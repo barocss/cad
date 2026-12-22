@@ -1405,20 +1405,20 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | FaceEndExtrudeNode
   | { kind: 'revolve'; sketch: number; region?: number; regions?: readonly number[]; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle?: number; direction?: 'one-side' | 'symmetric' | 'two-sided' | 1 | -1; angle2?: number; dir?: [number, number]; axisRef?: RevolveAxisRef; fromObject?: TerminationBoundaryNode; to?: TerminationBoundaryNode; op?: 'new' | 'join' | 'cut' | 'intersect'; target?: BodyRef; made?: Made }
   | { kind: 'translate'; parent: BodyRef; offset: [Dim, Dim, Dim]; made?: Made }
-  | { kind: 'rotate'; parent: BodyRef; axis: Axis; angle: number; pivot?: [Dim, Dim, Dim]; made?: Made }
-  | { kind: 'mirror'; parent: BodyRef; plane: 'xy' | 'xz' | 'yz'; keep?: boolean; made?: Made }
+  | { kind: 'rotate'; parent: BodyRef; axis: Axis; axisVector?: [number, number, number]; angle: number; pivot?: [Dim, Dim, Dim]; made?: Made }
+  | { kind: 'mirror'; parent: BodyRef; plane?: 'xy' | 'xz' | 'yz' | { origin: [number, number, number]; normal: [number, number, number] }; planeFace?: string; planeRef?: number; keep?: boolean; made?: Made }
   | AlignNode
   | PlaceOnFaceNode
   | { kind: 'scale'; parent: BodyRef; factor: number; scaleX?: number; scaleY?: number; scaleZ?: number; pivot?: [Dim, Dim, Dim] }
-  | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number; result?: 'one' | 'separate' }
-  | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; span: number; count: number }
+  | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; direction?: [number, number, number]; spacing: Dim; count: number; result?: 'one' | 'separate' }
+  | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; direction?: [number, number, number]; span: number; count: number }
   | { kind: 'linear-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number }
   | CircularFeaturePatternNode
   | { kind: 'fill-feature-pattern'; parent: BodyRef; source?: BodyRef; region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: number; spacing2: Dim; count2: number }
   | { kind: 'curve-feature-pattern'; parent: BodyRef; source?: BodyRef; path: CurveFeaturePatternPath; spacing: Dim; count: number }
   | CurveBodyPatternNode
   | { kind: 'rectangular-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number; axis2: Axis; spacing2: Dim; count2: number }
-  | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number }
+  | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; axisVector?: [number, number, number]; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number }
   | { kind: 'union'; left: BodyRef; right: BodyRef; made?: Made; bossPattern?: true }
   | { kind: 'intersect'; left: BodyRef; right: BodyRef; keepTool?: boolean }
   | {

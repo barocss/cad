@@ -66,12 +66,12 @@ type BaseSpec =
   | { readonly command: 'draft'; readonly faces: readonly string[]; readonly values: { readonly angle: number; readonly angle2?: number; readonly pull?: AxisName | '-x' | '-y' | '-z'; readonly pullX?: number; readonly pullY?: number; readonly pullZ?: number; readonly neutral?: number; readonly hingeEdge?: string } }
   | { readonly command: 'offset-face'; readonly face: string; readonly values: { readonly distance: number } }
   | { readonly command: BooleanCommand; readonly tool: string; readonly values: Record<string, never> }
-  | { readonly command: 'linear-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number } }
+  | { readonly command: 'linear-pattern'; readonly values: { readonly axis: AxisName | 'n'; readonly spacing: number; readonly count: number; readonly dx?: number; readonly dy?: number; readonly dz?: number } }
   | { readonly command: 'linear-feature-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number } }
   | { readonly command: 'rectangular-feature-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number; readonly axis2: AxisName; readonly spacing2: number; readonly count2: number } }
   | { readonly command: 'fill-feature-pattern'; readonly region: FillFeaturePatternRegion; readonly anchor: readonly [number, number]; readonly values: { readonly spacing: number; readonly count: number; readonly spacing2: number; readonly count2: number } }
   | { readonly command: 'curve-feature-pattern'; readonly path: CurveFeaturePatternPath; readonly values: { readonly spacing: number; readonly count: number } }
-  | { readonly command: 'circular-pattern'; readonly values: { readonly axis: AxisName; readonly count: number; readonly span: number; readonly px: number; readonly py: number } }
+  | { readonly command: 'circular-pattern'; readonly values: { readonly axis: AxisName | 'n'; readonly count: number; readonly span: number; readonly px: number; readonly py: number; readonly pz?: number; readonly ax?: number; readonly ay?: number; readonly az?: number } }
   | { readonly command: 'move'; readonly values: { readonly x: number; readonly y: number; readonly z: number } }
   | { readonly command: 'mirror'; readonly values: { readonly plane: 'yz' | 'xz' | 'xy'; readonly at: number } }
   | { readonly command: 'scale'; readonly values: { readonly factor: number; readonly px: number; readonly py: number; readonly pz: number } }
@@ -138,7 +138,7 @@ export interface DraftOptions {
 /** `offsetFace`: move a selected planar face along its outward normal by `distance` mm. */
 export interface OffsetFaceOptions { distance: Dim }
 /** `linear-pattern`: `count` copies (the original among them) `spacing` apart along an axis, joined into one body. */
-export interface LinearPatternOptions { axis: AxisName; spacing: Dim; count: Dim }
+export interface LinearPatternOptions { axis?: AxisName; direction?: readonly [number, number, number]; spacing: Dim; count: Dim }
 /** Repeat a difference tool on two distinct global axes; each count includes the original cut. */
 export interface RectangularFeaturePatternOptions { axis: AxisName; spacing: Dim; count: Dim; axis2: AxisName; spacing2: Dim; count2: Dim }
 /** An inline XY region snapshot masks authored reference points; counts include the original cut. */
@@ -152,7 +152,7 @@ export interface CurveFeaturePatternOptions { path: CurveFeaturePatternPath; spa
  * over `span` (360, the default: an even full turn) round the axis through (px, py); about X or Y the kernel steps by
  * quarter turns, so the copies are 2 to 4 and no span or axis position is taken.
  */
-export interface CircularPatternOptions { axis?: AxisName; count: Dim; span?: Dim; px?: Dim; py?: Dim }
+export interface CircularPatternOptions { axis?: AxisName; axisVector?: readonly [number, number, number]; count: Dim; span?: Dim; px?: Dim; py?: Dim; pz?: Dim }
 
 /** `mirror`: a mirrored copy, joined, across a coordinate plane — yz (across X), xz or xy — through `at` on its axis (0: the origin). */
 export interface MirrorOptions { plane: 'yz' | 'xz' | 'xy'; at?: Dim }
@@ -340,6 +340,11 @@ export function booleanSpec(command: BooleanCommand, tool: string): FeatureSpec 
 }
 
 export function linearPatternSpec(o: Resolved<LinearPatternOptions>): FeatureSpec {
+  if (o.direction !== undefined) {
+    const [dx, dy, dz] = tuple3('direction', o.direction);
+    if (!(Math.hypot(dx, dy, dz) > 1e-9)) throw refuse('VALUE', 'linearPattern direction must not be zero');
+    return { command: 'linear-pattern', values: { axis: 'n', dx, dy, dz, spacing: positive('spacing', o.spacing), count: count(o.count) } };
+  }
   return { command: 'linear-pattern', values: { axis: axisName(o.axis), spacing: positive('spacing', o.spacing), count: count(o.count) } };
 }
 
@@ -371,10 +376,17 @@ export function curveFeaturePatternSpec(o: Resolved<CurveFeaturePatternOptions>)
 }
 
 export function circularPatternSpec(o: Resolved<CircularPatternOptions>): FeatureSpec {
-  const axis = axisName(o.axis ?? 'z'), n = count(o.count), span = degrees('span', o.span ?? 360);
+  const n = count(o.count), span = degrees('span', o.span ?? 360);
+  if (n > 36) throw refuse('VALUE', `circularPattern count must be from 2 to 36, not ${n}`);
   if (!(span > 0 && span <= 360)) throw refuse('VALUE', `span is more than 0 and at most 360, not ${span}`);
-  if (axis !== 'z' && (n > 4 || span !== 360 || o.px !== undefined || o.py !== undefined)) throw refuse('VALUE', `about ${axis} the copies step by quarter turns: 2 to 4 of them, with no span or axis position`);
-  return { command: 'circular-pattern', values: { axis, count: n, span, px: finite('px', o.px ?? 0), py: finite('py', o.py ?? 0) } };
+  const px = finite('px', o.px ?? 0), py = finite('py', o.py ?? 0), pz = o.pz !== undefined ? finite('pz', o.pz) : undefined;
+  if (o.axisVector !== undefined) {
+    const [ax, ay, az] = tuple3('axisVector', o.axisVector);
+    if (!(Math.hypot(ax, ay, az) > 1e-9)) throw refuse('VALUE', 'circularPattern axisVector must not be zero');
+    return { command: 'circular-pattern', values: { axis: 'n', ax, ay, az, count: n, span, px, py, ...(pz !== undefined ? { pz } : {}) } };
+  }
+  const axis = axisName(o.axis ?? 'z');
+  return { command: 'circular-pattern', values: { axis, count: n, span, px, py, ...(pz !== undefined ? { pz } : {}) } };
 }
 
 export function moveSpec(offset: readonly [number, number, number]): FeatureSpec {

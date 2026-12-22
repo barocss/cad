@@ -443,12 +443,12 @@ export type CadPartModelingFeature = Base & (
   | { readonly kind: 'blind-drill-hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth: CadPartDim; readonly face: string; readonly pointAngle?: number }
   | { readonly kind: 'translate'; readonly target: string; readonly offset: CadPartPoint3 }
   /** About an axis through `pivot` (default the origin) by any angle; off quarter turns about X or Y the body leaves the upright family. */
-  | { readonly kind: 'rotate'; readonly target: string; readonly axis: CadPartAxis; readonly angle: CadPartDim; readonly pivot?: CadPartPoint3 }
+  | { readonly kind: 'rotate'; readonly target: string; readonly axis?: CadPartAxis; readonly axisVector?: CadPartPoint3; readonly angle: CadPartDim; readonly pivot?: CadPartPoint3 }
   /** Mirror in a coordinate plane through the origin or an arbitrary `{ origin, normal }` plane; `keep` also keeps the original (one body). */
-  | { readonly kind: 'mirror'; readonly target: string; readonly plane: 'xy' | 'xz' | 'yz' | { readonly origin: CadPartPoint3; readonly normal: CadPartPoint3 }; readonly keep?: boolean }
+  | { readonly kind: 'mirror'; readonly target: string; readonly plane?: 'xy' | 'xz' | 'yz' | { readonly origin: CadPartPoint3; readonly normal: CadPartPoint3 }; readonly planeFace?: string; readonly planeRef?: string; readonly keep?: boolean; readonly result?: 'combined' | 'separate' | 'reflected' }
   | { readonly kind: 'scale'; readonly target: string; readonly factor: CadPartDim; readonly scaleX?: CadPartDim; readonly scaleY?: CadPartDim; readonly scaleZ?: CadPartDim; readonly pivot?: CadPartPoint3 }
   /** `count` copies (the original included) joined into one body, or kept as separate bodies when `result === 'separate'`. */
-  | { readonly kind: 'linear-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number; readonly result?: 'one' | 'separate' }
+  | { readonly kind: 'linear-pattern'; readonly target: string; readonly axis?: CadPartAxis; readonly direction?: CadPartPoint3; readonly spacing: CadPartDim; readonly count: number; readonly result?: 'one' | 'separate' }
   /** Repeat an active difference/union/hole/detail feature rotated around an axis through `pivot` (default origin); count includes the original feature. */
   | { readonly kind: 'circular-feature-pattern'; readonly target: string; readonly source?: string; readonly axis: CadPartAxis; readonly axisVector?: CadPartPoint3; readonly pivot?: CadPartPoint3; readonly count: number; readonly span?: CadPartDim; readonly full?: boolean }
   /** Repeat an active difference tool, or an original rectangular difference's tool across a contiguous chain of same-stock rectangular cuts via source; count includes the original cut. */
@@ -478,8 +478,8 @@ export type CadPartModelingFeature = Base & (
       readonly anchor?: 'center' | 'origin' | 'relative';
       readonly result?: 'one' | 'separate';
     }
-  /** Copies k·angle about the axis through `pivot` (about X or Y: multiples of 90°). */
-  | { readonly kind: 'circular-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly angle: number; readonly count: number; readonly pivot?: CadPartPoint3 }
+  /** Copies k·angle about the axis (or 3D `axisVector`) through `pivot`. */
+  | { readonly kind: 'circular-pattern'; readonly target: string; readonly axis?: CadPartAxis; readonly axisVector?: CadPartPoint3; readonly angle: number; readonly count: number; readonly pivot?: CadPartPoint3; readonly result?: 'one' | 'separate' }
   /**
    * Parts /0 (below `at`) and /1 (above): across the plane `axis` = at, or with `normal` (any direction,
    * not necessarily unit) across the plane normal·p = at — x + y = at for [1, 1, 0], a mitre.

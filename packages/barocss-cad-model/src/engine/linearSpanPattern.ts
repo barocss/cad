@@ -2,7 +2,7 @@ import { CadPartLimits } from '@barocss/cad';
 import { NODE_EXTRA_FIELDS, type ModelNode } from '../doc/types';
 import { isObj as record } from '../util/guards';
 
-const fields = new Set(['kind', 'parent', 'axis', 'span', 'count']);
+const fields = new Set(['kind', 'parent', 'axis', 'direction', 'span', 'count']);
 type Input = { spacing: number } | { code: 'VALUE' | 'BAD_REFERENCE'; message: string };
 export type LinearPatternNode = Extract<ModelNode, { kind: 'linear-pattern' | 'linear-span-pattern' }>;
 export type LinearPatternDistanceMode = 'spacing' | 'span';
@@ -38,6 +38,12 @@ export function linearSpanPatternInput(node: Record<string, unknown>, index: num
     return { code: 'BAD_REFERENCE', message: 'Linear pattern total span needs a preceding body.' };
   }
   if (axis !== 'x' && axis !== 'y' && axis !== 'z') return { code: 'VALUE', message: 'Linear pattern total span needs direction X, Y or Z.' };
+  if (node.direction !== undefined) {
+    const d = node.direction;
+    if (!Array.isArray(d) || d.length !== 3 || !d.every(x => typeof x === 'number' && Number.isFinite(x)) || !(Math.hypot(d[0], d[1], d[2]) > 1e-12)) {
+      return { code: 'VALUE', message: 'Linear pattern total span direction must be a non-zero 3D vector.' };
+    }
+  }
   return linearSpanSpacing(span, count, maxCount);
 }
 

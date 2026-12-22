@@ -377,7 +377,14 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'cell-grid': return `Cell grid (${node.mode} ${node.cellShape})`;
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;
-    case 'mirror': return `${node.keep === false ? 'Reflect' : 'Mirror'} ${node.plane.toUpperCase()}`;
+    case 'mirror': {
+      const verb = node.keep === false ? 'Reflect' : 'Mirror';
+      if (typeof node.plane === 'string') return `${verb} ${node.plane.toUpperCase()}`;
+      if (node.planeFace) return `${verb} ${node.planeFace}`;
+      if (node.planeRef !== undefined) return `${verb} plane #${node.planeRef + 1}`;
+      if (node.plane && typeof node.plane === 'object' && Array.isArray(node.plane.normal)) return `${verb} ${planeText(node.plane.normal)}`;
+      return verb;
+    }
     case 'scale': return (node.scaleX !== undefined || node.scaleY !== undefined || node.scaleZ !== undefined)
       ? `Scale ${node.scaleX ?? node.factor} × ${node.scaleY ?? node.factor} × ${node.scaleZ ?? node.factor}`
       : `Scale ×${node.factor}`;

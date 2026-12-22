@@ -105,8 +105,22 @@ export function editFieldsCorePatternsAndPlastic(
       if (node.pivot) [0, 1, 2].forEach(k => number('p' + k, 'Pivot ' + 'XYZ'[k], 'mm', (n, ctx) => ctx.num((n as typeof node).pivot![k]), (n, v) => { const p = [...(n as typeof node).pivot!] as [Dim, Dim, Dim]; p[k] = v; return { ...(n as typeof node), pivot: p }; }));
       break;
     case 'mirror': {
-      const options = [{ value: 'yz', label: 'YZ' }, { value: 'xz', label: 'XZ' }, { value: 'xy', label: 'XY' }];
-      out.push({ kind: 'choice', key: 'plane', label: 'Plane', options, get: n => self<typeof node>(n).plane, set: (n, v) => replace(n, i, { ...self<typeof node>(n), plane: v as typeof node.plane }) });
+      if (typeof node.plane === 'string') {
+        const options = [{ value: 'yz', label: 'YZ' }, { value: 'xz', label: 'XZ' }, { value: 'xy', label: 'XY' }];
+        out.push({ kind: 'choice', key: 'plane', label: 'Plane', options, get: n => String(self<typeof node>(n).plane ?? 'yz'), set: (n, v) => replace(n, i, { ...self<typeof node>(n), plane: v as 'xy' | 'xz' | 'yz' }) });
+      } else if (node.plane && typeof node.plane === 'object') {
+        [0, 1, 2].forEach(k => number('n' + k, 'Normal ' + 'XYZ'[k], undefined, n => {
+          const pl = (n as typeof node).plane;
+          return pl && typeof pl === 'object' ? pl.normal[k] : 0;
+        }, (n, v) => {
+          const cur = n as typeof node;
+          if (!cur.plane || typeof cur.plane !== 'object') return cur;
+          const normal = [...cur.plane.normal] as [number, number, number];
+          normal[k] = v;
+          if (!(Math.hypot(normal[0], normal[1], normal[2]) > 1e-9)) return cur;
+          return { ...cur, plane: { ...cur.plane, normal } };
+        }));
+      }
       break;
     }
     case 'align':
@@ -278,27 +292,30 @@ export function editFieldsCorePatternsAndPlastic(
         get: current => circularPatternDirection(current, i)?.axis ?? '',
         set: (current, value) => setCircularPatternDirection(current, i, value),
       });
-      if (node.axis === 'z' && typeof node.span === 'number' && Number.isFinite(node.span)) {
+      if (typeof node.span === 'number' && Number.isFinite(node.span)) {
         number('span', 'Spread over', '°',
-          n => n.kind === 'circular-pattern' && n.axis === 'z' && typeof n.span === 'number' ? n.span : NaN,
+          n => n.kind === 'circular-pattern' && typeof n.span === 'number' ? n.span : NaN,
           (n, span) => {
-            if (n.kind !== 'circular-pattern' || n.axis !== 'z' || typeof n.span !== 'number' || !Number.isFinite(n.span) || !Number.isFinite(span) || n.span === span) return n;
+            if (n.kind !== 'circular-pattern' || typeof n.span !== 'number' || !Number.isFinite(n.span) || !Number.isFinite(span) || n.span === span || span === 0) return n;
             return { ...n, span, angle: circularPatternStep(span, n.count) };
           });
       }
-      if (node.axis === 'z') [0, 1].forEach(k => number('axisAt' + k, 'Axis at ' + 'XY'[k], 'mm',
-        (n, ctx) => n.kind === 'circular-pattern' && n.axis === 'z' ? ctx.num(n.pivot?.[k] ?? 0) : NaN,
-        (n, value) => {
-          if (n.kind !== 'circular-pattern' || n.axis !== 'z' || !Number.isFinite(value)) return n;
-          if ((n.pivot?.[k] ?? 0) === value) return n;
-          const pivot: [Dim, Dim, Dim] = n.pivot ? [...n.pivot] : [0, 0, 0];
-          pivot[k] = value;
-          return { ...n, pivot };
-        }));
+      {
+        const pivotIndices = node.axisVector ? [0, 1, 2] : node.axis === 'x' ? [1, 2] : node.axis === 'y' ? [0, 2] : [0, 1];
+        pivotIndices.forEach(k => number('axisAt' + k, 'Axis at ' + 'XYZ'[k], 'mm',
+          (n, ctx) => n.kind === 'circular-pattern' ? ctx.num(n.pivot?.[k] ?? 0) : NaN,
+          (n, value) => {
+            if (n.kind !== 'circular-pattern' || !Number.isFinite(value)) return n;
+            if ((n.pivot?.[k] ?? 0) === value) return n;
+            const pivot: [Dim, Dim, Dim] = n.pivot ? [...n.pivot] : [0, 0, 0];
+            pivot[k] = value;
+            return { ...n, pivot };
+          }));
+      }
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, count) => {
         const pattern = n as typeof node;
-        if (pattern.axis === 'z' && pattern.span !== undefined) return { ...pattern, count, angle: circularPatternStep(pattern.span, count) };
-        return { ...pattern, count, ...(pattern.axis === 'z' ? { angle: 360 / count } : {}) };
+        if (pattern.span !== undefined) return { ...pattern, count, angle: circularPatternStep(pattern.span, count) };
+        return { ...pattern, count, ...(pattern.axis === 'z' || pattern.axisVector ? { angle: 360 / count } : {}) };
       }, circularPatternCountRange(node.axis));
       break;
     case 'difference':

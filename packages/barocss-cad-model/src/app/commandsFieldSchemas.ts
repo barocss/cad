@@ -341,9 +341,21 @@ const MIRROR_PLANE_OPTIONS = [
   { value: 'xz', label: 'XZ (across Y)' },
   { value: 'xy', label: 'XY (across Z)' },
 ];
+const MIRROR_SOLID_PLANE_OPTIONS = [
+  ...MIRROR_PLANE_OPTIONS,
+  { value: 'n', label: 'Any direction' },
+];
+const MIRROR_PLANE_MODE_OPTIONS = [
+  { value: 'fixed', label: 'Fixed snapshot' },
+  { value: 'associative', label: 'Follow face / plane' },
+];
 export const MIRROR_SOLID_FIELDS: Field[] = [
-  { key: 'plane', label: 'Plane', kind: 'choice', options: MIRROR_PLANE_OPTIONS },
-  { key: 'at', label: 'Plane at', kind: 'mm' },
+  { key: 'plane', label: 'Plane', kind: 'choice', options: MIRROR_SOLID_PLANE_OPTIONS },
+  { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.plane === 'n' },
+  { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.plane === 'n' },
+  { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.plane === 'n' },
+  { key: 'at', label: 'Plane at', kind: 'mm', when: v => v.planeMode !== 'associative' },
+  { key: 'planeMode', label: 'Plane link', kind: 'choice', options: MIRROR_PLANE_MODE_OPTIONS, when: v => Boolean(v.planeFace || v.planeRef !== undefined) },
   { key: 'result', label: 'Result', kind: 'choice', options: [
     { value: 'combined', label: 'Original and reflection' },
     { value: 'separate', label: 'Separate bodies' },
@@ -351,8 +363,8 @@ export const MIRROR_SOLID_FIELDS: Field[] = [
   ] },
 ];
 export const MIRROR_SHEET_FIELDS: Field[] = [
-  MIRROR_SOLID_FIELDS[0],
-  MIRROR_SOLID_FIELDS[1],
+  { key: 'plane', label: 'Plane', kind: 'choice', options: MIRROR_PLANE_OPTIONS },
+  { key: 'at', label: 'Plane at', kind: 'mm' },
   { key: 'result', label: 'Result', kind: 'choice', options: [
     { value: 'combined', label: 'Original and reflection' },
     { value: 'reflected', label: 'Reflected body only' },

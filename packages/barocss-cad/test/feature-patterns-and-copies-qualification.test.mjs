@@ -284,7 +284,7 @@ test('refused pattern, mirror, and transform replacements throw typed errors and
   const invalidCases = [
     [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'linear-pattern', target: 'n1', axis: 'x', spacing: 0, count: 3 }]), 'PARAMETER'],
     [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'linear-pattern', target: 'n1', axis: 'x', spacing: 20, count: 65 }]), 'INPUT'],
-    [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'circular-pattern', target: 'n1', axis: 'x', angle: 60, count: 4 }]), 'CAPABILITY'],
+    [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'circular-pattern', target: 'n1', axis: 'x', angle: 400, count: 4 }]), 'INPUT'],
     [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'circular-pattern', target: 'n1', axis: 'z', angle: 0, count: 4 }]), 'INPUT'],
     [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'mirror', target: 'n1', plane: 'diagonal', keep: true }]), 'INPUT'],
     [partDoc([...acceptedDoc.features.slice(0, 2), { id: 'n2', kind: 'scale', target: 'n1', factor: 0 }]), 'INPUT'],
@@ -409,4 +409,51 @@ test('native linear-pattern result: "separate" emits independent valid bodies, c
     ])),
     err => err instanceof CadPartError && err.code === 'INPUT',
   );
+});
+
+test('X/Y non-90° circular pattern, custom 3D axisVector circular pattern, oblique linear pattern, and associative planeFace mirror evaluate strictly', () => {
+  // 1. X-axis 60° circular pattern (6 disjoint copies around pivot [0, 0, 0])
+  const xCirc = evaluateCadPart(partDoc([
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 18], max: [8, 24] },
+    { id: 'b0', kind: 'extrude', sketch: 's0', height: 4 },
+    { id: 'cp', kind: 'circular-pattern', target: 'b0', axis: 'x', angle: 60, count: 6, pivot: [0, 0, 0] },
+  ]));
+  assert.ok(Math.abs(massPropertiesOf(xCirc.outputs[0]).volume - 6 * (8 * 6 * 4)) < 1e-4);
+
+  // 2. Oblique 3D direction linear pattern ([3, 4, 0] unit step * 20 mm -> [12, 16, 0] per step)
+  const obLin = evaluateCadPart(partDoc([
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [6, 6] },
+    { id: 'b0', kind: 'extrude', sketch: 's0', height: 5 },
+    { id: 'lp', kind: 'linear-pattern', target: 'b0', direction: [3, 4, 0], spacing: 20, count: 3, result: 'separate' },
+  ]));
+  assert.equal(obLin.outputs.length, 3);
+  for (let k = 0; k < 3; k++) {
+    const c = massPropertiesOf(obLin.outputs[k]).centroid;
+    assert.ok(Math.hypot(c[0] - (3 + 12 * k), c[1] - (3 + 16 * k), c[2] - 2.5) < 1e-6);
+  }
+
+  // 2b. Custom 3D axisVector ([1, 1, 0]) circular pattern
+  const obCirc = evaluateCadPart(partDoc([
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [6, 6] },
+    { id: 'b0', kind: 'extrude', sketch: 's0', height: 4, from: 14 },
+    { id: 'cp', kind: 'circular-pattern', target: 'b0', axisVector: [1, 1, 0], angle: 120, count: 3, pivot: [0, 0, 0] },
+  ]));
+  assert.ok(Math.abs(massPropertiesOf(obCirc.outputs[0]).volume - 3 * (6 * 6 * 4)) < 1e-4);
+
+  // 3. Associative planeFace mirror across a tilted/drafted planar face that updates on upstream dimension change
+  const mirDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: { w: 15 },
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'w' }, 10] },
+      { id: 'b0', kind: 'extrude', sketch: 's0', height: 8 },
+      { id: 'm0', kind: 'mirror', target: 'b0', planeFace: 'b0.side1', keep: true },
+    ],
+  };
+  const mir1 = evaluateCadPart(mirDoc);
+  assert.ok(Math.abs(massPropertiesOf(mir1.outputs[0]).volume - 2 * (15 * 10 * 8)) < 1e-4);
+  const mir2 = reevaluate(mir1, { parameters: { w: 22 } });
+  assert.ok(Math.abs(massPropertiesOf(mir2.outputs[0]).volume - 2 * (22 * 10 * 8)) < 1e-4);
 });
