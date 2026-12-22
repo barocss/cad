@@ -227,6 +227,10 @@ export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, i
   }
 }
 
+function isOpenFace(f: BrepFace, open: ReadonlySet<string>): boolean {
+  return !!(f.name && (open.has(f.name) || open.has(f.name.replace(/#\d+$/, '')))) || open.has(f.id);
+}
+
 /**
  * Exact analytic cavity shell for multi-cylinder pipe manifolds (tees, crosses, Y-junctions) where
  * convex cylinders meet along sharp concave cylinder×cylinder curves and all end caps are planar
@@ -255,7 +259,7 @@ function tryCylinderManifoldShell(
     if (!sh) return null;
     if (sh.cylinder) {
       if (!(sh.cylinder.out > 0)) return null;
-      if (f.name && open.has(f.name)) return null;
+      if (isOpenFace(f, open)) return null;
       if (!(sh.cylinder.r - t > Math.max(0.01, tol * 10))) return null;
     } else if (!sh.plane) {
       return null;
@@ -359,7 +363,7 @@ function tryCylinderManifoldShell(
     if (!touchedGroups.size) return null;
     for (const ng of touchedGroups) {
       if (Math.abs(Math.abs(dot(pN, ng.a)) - 1) > 1e-5) return null;
-      capsOfGroup.get(ng)!.push({ face: f, plane: { n: pN, o: sh.plane.o }, isOpen: !!(f.name && open.has(f.name)) });
+      capsOfGroup.get(ng)!.push({ face: f, plane: { n: pN, o: sh.plane.o }, isOpen: isOpenFace(f, open) });
     }
   }
 
@@ -480,7 +484,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     if ((fi & 7) === 0) reportStageProgress('Shell', fi, faceTotal, id);
     const sh = shapeOf(f, size);
     allShapes.set(f.id, sh);
-    if (!(f.name && open.has(f.name))) shapes.set(f.id, sh);
+    if (!isOpenFace(f, open)) shapes.set(f.id, sh);
   }
   // A convex round face whose radius the wall all but reaches: its offset a circle of less than 0.01 mm, the kernel's
   // least arc — refused by name rather than made with a sliver core (D108).
@@ -511,7 +515,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   const openCylinders: { c: Point; a: Point; r: number; out: number }[] = [];
   const openSpheres: { c: Point; r: number }[] = [];
   for (const f of body.faces) {
-    if (!(f.name && open.has(f.name))) continue;
+    if (!isOpenFace(f, open)) continue;
     const os = shapeOf(f, size);
     if (os.plane) openPlanes.push({ n: unit(os.plane.n), o: os.plane.o });
     else if (os.cylinder) openCylinders.push(os.cylinder);
@@ -590,7 +594,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   type Rect = { th0: number; span: number; z0: number; z1: number; stop: [boolean, boolean, boolean, boolean]; growLow?: number; growHigh?: number; acrossNeighbors?: { k: 2 | 3; faceId: string }[] };
   const cylinders: { c: Point; a: Point; r: number; out: number; e1: Point; e2: Point; rects: Rect[]; name: string }[] = [];
   body.faces.forEach((f) => {
-    if (f.name && open.has(f.name)) return;
+    if (isOpenFace(f, open)) return;
     const name = f.name ?? f.id, sh = shapes.get(f.id)!;
     if (sh.plane) {
       // The face's region in the plane (e1, e2, n outward), grown by the wall; extruded from −t to out.
@@ -799,7 +803,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
         const m = meets.get(tag);
         if (m) return growthAcross(m, t, join);
         // Opened edge meeting a non-bounding drafted plane obliquely: grow enough for the inner offset to reach the opening.
-        const adj = facesOfEdge.get(tag)?.find(g => g.name && open.has(g.name));
+        const adj = facesOfEdge.get(tag)?.find(g => isOpenFace(g, open));
         if (adj) {
           const og = shapeOf(adj, size).plane;
           if (og) {
