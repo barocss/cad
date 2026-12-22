@@ -181,7 +181,7 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
       return fail(state, `${cmd.label} needs one current sketch with that ID from query.summary.`, { code: 'COMMAND_INPUT' });
     ctx = { ...ctx, selection: { ...selection, sketches: matches } };
     given = other;
-  } else if ((cmd.id === 'rectangular-feature-pattern' || cmd.id === 'linear-feature-pattern' || cmd.id === 'fill-feature-pattern' || cmd.id === 'curve-feature-pattern') && Object.hasOwn(given, 'source')) {
+  } else if ((cmd.id === 'rectangular-feature-pattern' || cmd.id === 'linear-feature-pattern' || cmd.id === 'circular-feature-pattern' || cmd.id === 'fill-feature-pattern' || cmd.id === 'curve-feature-pattern') && Object.hasOwn(given, 'source')) {
     const { source, ...other } = given;
     if (args.expectedRevision === undefined)
       return fail(state, 'An explicit cut source needs expectedRevision from query.rebuild for the same part.', { code: 'COMMAND_INPUT' });

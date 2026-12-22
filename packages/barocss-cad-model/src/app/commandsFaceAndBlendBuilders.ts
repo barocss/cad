@@ -3,7 +3,7 @@ import { parseThreadToleranceClass } from '@barocss/cad';
 import { fastenerSizesOf } from '../engine/fastenerSizeRows';
 import type { Axis, FilletSection, StudioDoc } from '../doc/types';
 import { leafBodies, withNode } from '../doc/graph';
-import { isEarlierHoleFeaturePatternSource, isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem } from '../doc/validate';
+import { isEarlierHoleOrBossFeaturePatternSource, isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem, resolveRaisedBossSourceNodeIndex } from '../doc/validate';
 import type { BodyResult } from '../engine/evaluate';
 import { circularFilletPair, closedCircularFilletPair } from './circularFilletPair';
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
@@ -18,10 +18,19 @@ import { decodeDraftPullValue, draftBodyEnd, draftPullUnit, originalCylinderDraf
 import type { Vec3 as V3 } from '../doc/refTypes';
 import { type FaceSel, type Ctx, type Values, type Command, type HandleSpec, ok, rectangularCutSource } from './commandsTypesAndContext';
 
-/** Resolve an earlier hole/blind-drill-hole source from either `ctx.rectangularCutSource` or a picked hole face/edge on the active body. */
+/** Resolve an earlier hole or raised-boss source from `ctx.rectangularCutSource` or a picked 3D face/edge on the active body. */
 export function resolvedFeaturePatternSource(ctx: Ctx, parent: typeof refOf extends (b: BodyResult) => infer R ? R : never, allowEarlierHole = false) {
   const explicit = rectangularCutSource(ctx, parent);
-  if (explicit || !allowEarlierHole) return explicit;
+  if (explicit) {
+    if (!allowEarlierHole) return explicit;
+    if (isEarlierHoleOrBossFeaturePatternSource(explicit, parent, ctx.doc.nodes)) return explicit;
+    const mapped = resolveRaisedBossSourceNodeIndex(explicit.node, parent, ctx.doc.nodes);
+    if (mapped !== null) {
+      return mapped < parent.node ? { node: mapped, side: 'solid' as const } : undefined;
+    }
+    return explicit;
+  }
+  if (!allowEarlierHole) return undefined;
   const sel = ctx.selection;
   const face = sel.faces.length === 1 && !sel.edges.length ? ctx.bodies[sel.faces[0].body]?.mesh.faces[sel.faces[0].face] : undefined;
   const edge = sel.edges.length === 1 && !sel.faces.length ? ctx.bodies[sel.edges[0].body]?.mesh.edges[sel.edges[0].edge] : undefined;
@@ -33,19 +42,26 @@ export function resolvedFeaturePatternSource(ctx: Ctx, parent: typeof refOf exte
   });
   if (!owners.length) return undefined;
   const owner = Math.max(...owners);
-  if (owner >= parent.node) return undefined;
-  const candidate = { node: owner, side: 'solid' as const };
-  return isEarlierHoleFeaturePatternSource(candidate, parent, ctx.doc.nodes) ? candidate : undefined;
+  if (owner < parent.node) {
+    const candidate = { node: owner, side: 'solid' as const };
+    if (isEarlierHoleOrBossFeaturePatternSource(candidate, parent, ctx.doc.nodes)) return candidate;
+  }
+  const bossUnion = resolveRaisedBossSourceNodeIndex(owner, parent, ctx.doc.nodes);
+  if (bossUnion !== null && bossUnion < parent.node) {
+    const candidate = { node: bossUnion, side: 'solid' as const };
+    if (isEarlierHoleOrBossFeaturePatternSource(candidate, parent, ctx.doc.nodes)) return candidate;
+  }
+  return undefined;
 }
 
-/** A feature pattern follows the active cut, hole, union boss, or detail producer (or an earlier picked hole), never an older body or direct geometry. */
+/** A feature pattern follows the active cut, hole, union boss, or detail producer (or an earlier picked hole or boss), never an older body or direct geometry. */
 function linearCutProblem(ctx: Ctx, allowEarlierHole = false) {
   if (ctx.direct?.length) return refusal('DIRECT_PICK', 'Select one solid feature result, not a direct curve or surface.');
   const body = oneBody(ctx);
   if (!body) return refusal('ONE_BODY', 'Select one feature result to repeat.');
   const parent = refOf(body), node = ctx.doc.nodes[parent.node];
   const source = resolvedFeaturePatternSource(ctx, parent, allowEarlierHole);
-  if (source && allowEarlierHole && isEarlierHoleFeaturePatternSource(source, parent, ctx.doc.nodes)) {
+  if (source && allowEarlierHole && isEarlierHoleOrBossFeaturePatternSource(source, parent, ctx.doc.nodes)) {
     return null;
   }
   if (parent.side !== 'solid' || !node || !isFeaturePatternTargetKind(node.kind) || node.suppressed || !leafBodies(ctx.doc.nodes).some(r => r.node === parent.node && r.side === parent.side))

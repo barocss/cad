@@ -785,5 +785,5 @@ export function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tool
 /** A point of a sketch's own XYZ in the part. */
 export const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [frame.m[0] * p[0] + frame.m[1] * p[1] + frame.m[2] * p[2] + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
 export const ADMITTED_PATTERN_TARGET_KINDS: ReadonlySet<CadPartFeature['kind']> = new Set([
-  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'cable-grommet', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
+  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'profile-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'cable-grommet', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
 ]);

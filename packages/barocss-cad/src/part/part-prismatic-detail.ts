@@ -16,7 +16,6 @@ interface PrismaticDetailHelpers {
   readonly empty: (s: Solid) => boolean;
   readonly exactVolume: (s: Solid) => number;
 }
-const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
 
 /** Resolve the same inputs now and return the same deferred operation closure. */
 export function prismaticDetailOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PrismaticDetailHelpers): () => Result {
@@ -62,7 +61,23 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         if (sketch.kind !== 'sketch') fail('REFERENCE', 'profile relief component references must name sketches');
         sketches.push(sketch as Extract<Result, { kind: 'sketch' }>);
       }
-      return () => one({ kind: 'upright', solid: profileRelief((source as Extract<Solid, { kind: 'upright' }>).solid, brepOf(target[0], at), face as string, sketches, depth, mode as 'emboss' | 'engrave', f.clearance as number | undefined, at, fail) });
+      return () => {
+        const basePrism = (source as Extract<Solid, { kind: 'upright' }>).solid;
+        const baseSlab = basePrism.slabs[0];
+        const resPrism = profileRelief(basePrism, brepOf(target[0], at), face as string, sketches, depth, mode as 'emboss' | 'engrave', f.clearance as number | undefined, at, fail);
+        const result: Solid = { kind: 'upright', solid: resPrism };
+        let tool: Solid;
+        if (mode === 'emboss' && resPrism.slabs.length === 2) {
+          const upper = resPrism.slabs[1];
+          const seatZ0 = Math.max(baseSlab.z0 + (baseSlab.z1 - baseSlab.z0) * 0.5, baseSlab.z1 - depth);
+          tool = { kind: 'upright', solid: { kind: 'prismatic-solid', slabs: [{ z0: seatZ0, z1: upper.z1, regions: upper.regions }] } };
+        } else {
+          tool = mode === 'emboss'
+            ? boolean(result, source, 'difference', `${at}.step`)
+            : boolean(source, result, 'difference', `${at}.step`);
+        }
+        return { kind: 'solid', parts: [{ solid: result, patternSteps: [{ op: mode === 'emboss' ? 'union' : 'difference', solid: tool }] }] };
+      };
     }
     case 'rectangular-relief': {
       const target = solids(f.target, 'target'), min = xy(f.min as CadPartPoint2, 'min'), max = xy(f.max as CadPartPoint2, 'max'), depth = dim(f.depth as CadPartDim, 'depth', true), mode = f.mode;

@@ -330,6 +330,7 @@ export const FEATURE_PATTERN_TARGET_KINDS: ReadonlySet<ModelNode['kind']> = new 
   'blind-drill-hole',
   'rib',
   'rectangular-relief',
+  'profile-relief',
   'mounting-boss',
   'lip-groove',
   'snap-fit',
@@ -353,6 +354,55 @@ const PLACING_FEATURE_KINDS: ReadonlySet<ModelNode['kind']> = new Set([
   'translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'linear-span-pattern', 'circular-pattern', 'curve-body-pattern',
 ]);
 
+function nextUnplacedSolidParent(cur: ModelNode | undefined): BodyRef | undefined {
+  if (!cur || cur.suppressed || cur.held !== undefined || PLACING_FEATURE_KINDS.has(cur.kind)) return undefined;
+  if (cur.kind === 'union') {
+    return textRecord(cur.left) && Number.isSafeInteger(cur.left.node) && cur.left.side === 'solid'
+      ? (cur.left as BodyRef)
+      : undefined;
+  }
+  if ('parent' in cur && textRecord(cur.parent) && Number.isSafeInteger(cur.parent.node) && cur.parent.side === 'solid') {
+    return cur.parent as BodyRef;
+  }
+  return undefined;
+}
+
+function reachesUnplacedSolidAncestor(startIdx: number, ancestorIdx: number, nodes: readonly ModelNode[]): boolean {
+  const visited = new Set<number>();
+  let idx = startIdx;
+  while (idx >= ancestorIdx) {
+    if (idx === ancestorIdx) return true;
+    if (visited.has(idx)) return false;
+    visited.add(idx);
+    const parentRef = nextUnplacedSolidParent(nodes[idx]);
+    if (!parentRef || parentRef.node < 0 || parentRef.node >= idx) return false;
+    idx = parentRef.node;
+  }
+  return false;
+}
+
+/** True when `node` is an unsuppressed additive raised-boss or embossed detail feature. */
+export function isRaisedBossFeatureNode(node: ModelNode | undefined): boolean {
+  if (!node || node.suppressed || node.held !== undefined) return false;
+  switch (node.kind) {
+    case 'union':
+    case 'mounting-boss':
+    case 'rib':
+    case 'snap-fit':
+    case 'web':
+    case 'plastic-rest':
+      return true;
+    case 'profile-relief':
+      return node.mode === 'emboss';
+    case 'rectangular-relief': {
+      const rec = node as unknown as Record<string, unknown>;
+      return rec.mode !== 'engrave' && rec.cut !== true;
+    }
+    default:
+      return false;
+  }
+}
+
 /** True when `prototype` names an earlier unsuppressed/unheld hole or blind-drill-hole on `parent`'s unplaced solid lineage. */
 export function isEarlierHoleFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
   if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
@@ -364,18 +414,64 @@ export function isEarlierHoleFeaturePatternSource(prototype: unknown, parent: Bo
   const parentNode = nodes[parent.node];
   if (!parentNode || parent.side !== 'solid' || parentNode.suppressed || parentNode.held !== undefined) return false;
   if (!leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return false;
+  return reachesUnplacedSolidAncestor(parent.node, sourceIndex, nodes);
+}
+
+/** True when `prototype` names an earlier unsuppressed/unheld raised-boss feature (`union` or additive detail/emboss) on `parent`'s unplaced solid lineage. */
+export function isEarlierRaisedBossFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
+  if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
+    || Object.keys(prototype).some(key => key !== 'node' && key !== 'side')) return false;
+  const sourceIndex = prototype.node as number;
+  if (sourceIndex < 0 || sourceIndex >= parent.node) return false;
+  const bossNode = nodes[sourceIndex];
+  if (!isRaisedBossFeatureNode(bossNode)) return false;
+  if (bossNode.kind === 'union') {
+    if (!textRecord(bossNode.left) || !textRecord(bossNode.right)
+      || !Number.isSafeInteger(bossNode.left.node) || bossNode.left.node < 0 || bossNode.left.node >= sourceIndex || bossNode.left.side !== 'solid'
+      || !Number.isSafeInteger(bossNode.right.node) || bossNode.right.node < 0 || bossNode.right.node >= sourceIndex || bossNode.right.side !== 'solid') {
+      return false;
+    }
+    const base = nodes[bossNode.left.node], tool = nodes[bossNode.right.node];
+    if (!base || base.suppressed || base.held !== undefined || !tool || tool.suppressed || tool.held !== undefined) return false;
+  }
+  const parentNode = nodes[parent.node];
+  if (!parentNode || parent.side !== 'solid' || parentNode.suppressed || parentNode.held !== undefined) return false;
+  if (!leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return false;
+  return reachesUnplacedSolidAncestor(parent.node, sourceIndex, nodes);
+}
+
+/** True when `prototype` names an earlier hole or raised-boss feature on `parent`'s unplaced solid lineage. */
+export function isEarlierHoleOrBossFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
+  return isEarlierHoleFeaturePatternSource(prototype, parent, nodes)
+    || isEarlierRaisedBossFeaturePatternSource(prototype, parent, nodes);
+}
+
+/**
+ * Map a picked face/edge owner node index (such as a boss tool `extrude`/`revolve`/`fillet` feeding `union.right`)
+ * to its consuming raised-boss feature index along `parent`'s unplaced solid lineage.
+ */
+export function resolveRaisedBossSourceNodeIndex(candidateIndex: number, parent: BodyRef, nodes: readonly ModelNode[]): number | null {
+  if (!Number.isSafeInteger(candidateIndex) || candidateIndex < 0 || candidateIndex > parent.node) return null;
+  if (candidateIndex < parent.node && isEarlierRaisedBossFeaturePatternSource({ node: candidateIndex, side: 'solid' }, parent, nodes)) {
+    return candidateIndex;
+  }
   const visited = new Set<number>();
-  const reaches = (idx: number): boolean => {
-    if (idx === sourceIndex) return true;
-    if (visited.has(idx)) return false;
+  let idx = parent.node;
+  while (idx >= 0 && !visited.has(idx)) {
     visited.add(idx);
     const cur = nodes[idx];
-    if (!cur || cur.suppressed || cur.held !== undefined || PLACING_FEATURE_KINDS.has(cur.kind)) return false;
-    if (!('parent' in cur) || !cur.parent || typeof cur.parent !== 'object' || !('node' in cur.parent) || cur.parent.side !== 'solid') return false;
-    const pIdx = cur.parent.node;
-    return Number.isSafeInteger(pIdx) && pIdx >= 0 && pIdx < idx && reaches(pIdx);
-  };
-  return reaches(parent.node);
+    if (!cur || cur.suppressed || cur.held !== undefined || PLACING_FEATURE_KINDS.has(cur.kind)) break;
+    if (cur.kind === 'union' && textRecord(cur.right) && Number.isSafeInteger(cur.right.node) && cur.right.side === 'solid') {
+      const toolNode = nodes[cur.right.node];
+      if (toolNode && !toolNode.suppressed && toolNode.held === undefined && reachesUnplacedSolidAncestor(cur.right.node, candidateIndex, nodes)) {
+        return idx;
+      }
+    }
+    const parentRef = nextUnplacedSolidParent(cur);
+    if (!parentRef || parentRef.node < 0 || parentRef.node >= idx) break;
+    idx = parentRef.node;
+  }
+  return null;
 }
 
 /** Shared target-admission check for feature patterns accepting cuts, holes, union bosses, or detail features. */
@@ -383,7 +479,7 @@ export function featurePatternTargetProblem(parent: unknown, nodes: readonly Mod
   if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) {
     return `[BAD_REFERENCE] ${label} needs one current solid feature reference.`;
   }
-  if (source !== undefined && isEarlierHoleFeaturePatternSource(source, parent as unknown as BodyRef, nodes)) {
+  if (source !== undefined && isEarlierHoleOrBossFeaturePatternSource(source, parent as unknown as BodyRef, nodes)) {
     return null;
   }
   const targetNode = nodes[parent.node as number];
@@ -409,16 +505,16 @@ export function rectangularFeaturePatternProblem(node: Record<string, unknown>, 
   const parent = node.parent as unknown as BodyRef;
   const problem = rectangularFeaturePatternSourceProblem(node.source, parent, nodes, 'Rectangular cut pattern', true);
   if (problem) return problem;
-  const holeSource = node.source !== undefined && isEarlierHoleFeaturePatternSource(node.source, parent, nodes);
-  if (node.source !== undefined && !holeSource && (node.axis === 'z' || node.axis2 === 'z'))
+  const freeAxisSource = node.source !== undefined && isEarlierHoleOrBossFeaturePatternSource(node.source, parent, nodes);
+  if (node.source !== undefined && !freeAxisSource && (node.axis === 'z' || node.axis2 === 'z'))
     return '[VALUE] An earlier Rectangular cut pattern source needs both X and Y directions.';
   return null;
 }
 
-/** An explicit prototype is an earlier Difference (or an earlier Hole on Linear/Rectangular feature patterns); it is never consumed again. */
+/** An explicit prototype is an earlier Difference (or an earlier Hole / Raised Boss on Linear, Rectangular, and Circular feature patterns); it is never consumed again. */
 export function rectangularFeaturePatternSourceProblem(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[], label = 'Rectangular cut pattern', allowEarlierHole = false): string | null {
   if (prototype !== undefined) {
-    if (allowEarlierHole && isEarlierHoleFeaturePatternSource(prototype, parent, nodes)) return null;
+    if (allowEarlierHole && isEarlierHoleOrBossFeaturePatternSource(prototype, parent, nodes)) return null;
     const bad = `[BAD_REFERENCE] ${label} source must be an earlier unsuppressed solid Difference in the current target's direct Difference chain.`;
     if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
       || Object.keys(prototype).some(key => key !== 'node' && key !== 'side') || (prototype.node as number) < 0
@@ -449,8 +545,8 @@ export function priorLinearFeaturePatternProblem(node: Record<string, unknown>, 
   if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side') ||
     !leafBodies(nodes).some(ref => ref.node === parent.node && ref.side === 'solid'))
     return '[BAD_REFERENCE] Linear cut pattern needs a current solid Difference reference.';
-  const holeSource = isEarlierHoleFeaturePatternSource(node.source, parent as unknown as BodyRef, nodes);
-  if (holeSource ? !['x', 'y', 'z'].includes(String(node.axis)) : (node.axis !== 'x' && node.axis !== 'y'))
+  const freeAxisSource = isEarlierHoleOrBossFeaturePatternSource(node.source, parent as unknown as BodyRef, nodes);
+  if (freeAxisSource ? !['x', 'y', 'z'].includes(String(node.axis)) : (node.axis !== 'x' && node.axis !== 'y'))
     return '[VALUE] An earlier Linear cut pattern source needs direction X or Y.';
   if (typeof node.count !== 'number' || !Number.isSafeInteger(node.count) || node.count < 2 || node.count > 64)
     return '[VALUE] Linear cut pattern count must be a whole number from 2 to 64 including the original cut.';
