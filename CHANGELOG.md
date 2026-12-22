@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.73] - 2026-12-22
+
+### Fixed
+- **blend/edge-finish**: Handled `clipTool` cylinder/cone/sphere end-pinch `StitchIncidenceError` (`NON_MANIFOLD_TANGENT_CONTACT`) with deterministic perturbation retry and direct fallback (#5017, #5025).
+
+### Added
+- **cad-model**: Enabled simultaneous multi-region `Extrude` & `Revolve` (`new`, `join`, `cut`, `intersect`) from a single master sketch in one atomic feature node (#5025).
+
 ## [0.5.72] - 2026-12-22
 
 ### Interactive Preview Performance
