@@ -1,0 +1,92 @@
+-- Formalization & Machine-Checked Proofs of Waves 42A–46A Kernel Invariants:
+--   1. 2-Use Manifold Edge Conservation (`boolean-stitch.ts`, `brep-stitch.ts`)
+--   2. Curvature Radius Feasibility Bound (`fillet-cyl-cyl` #5036)
+--   3. 27-Neighbor Spatial Cell Adjacency Soundness (`spatial-vertex-welder.ts`)
+--   4. Domain-Wall Excursion Bisection Strict Shrinkage (`face-intersection-curve.ts`)
+
+from Prim.Native.Nat use Ordering, compare, min, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from barocss-cad-invariants.Prelude use inl, inr, refl, ◌≡◌, ◌⊎◌
+
+-- ============================================================================
+-- 1. 2-Use Manifold Edge Conservation (`stitch_manifold_pairing`)
+-- ============================================================================
+
+pub record EdgeUse : Type 0 where
+  fwd : ℕ   -- Forward half-edge (coedge) incidences on undirected edge
+  rev : ℕ   -- Reverse half-edge (coedge) incidences on undirected edge
+
+abbrev pub ManifoldEdge : EdgeUse → Type 0
+ManifoldEdge e = (e.fwd ≡ 1) × (e.rev ≡ 1)
+
+-- Every valid closed manifold stitch edge has total incidence 2 and opposite-sense balance (fwd ≡ rev)
+pub stitch_manifold_pairing :
+    (e : EdgeUse) → ManifoldEdge e → (e.fwd + e.rev ≡ 2) × (e.fwd ≡ e.rev)
+stitch_manifold_pairing e h = (omega, omega)
+
+-- Open boundary edge (cnt = 1) is provably disjoint from valid manifold stitching
+pub stitch_open_edge_not_manifold :
+    (e : EdgeUse) → e.fwd + e.rev ≡ 1 → ManifoldEdge e → ⊥
+stitch_open_edge_not_manifold e hopen hman = omega
+
+-- Same-sense double forward edge (fwd = 2, rev = 0) is provably disjoint from valid manifold stitching
+pub stitch_same_sense_fwd_not_manifold :
+    (e : EdgeUse) → e.fwd ≡ 2 → e.rev ≡ 0 → ManifoldEdge e → ⊥
+stitch_same_sense_fwd_not_manifold e hfwd hrev hman = omega
+
+-- Same-sense double reverse edge (fwd = 0, rev = 2) is provably disjoint from valid manifold stitching
+pub stitch_same_sense_rev_not_manifold :
+    (e : EdgeUse) → e.fwd ≡ 0 → e.rev ≡ 2 → ManifoldEdge e → ⊥
+stitch_same_sense_rev_not_manifold e hfwd hrev hman = omega
+
+-- Non-manifold edge (cnt ≥ 3) is provably disjoint from valid manifold stitching
+pub stitch_nonmanifold_three_plus_not_manifold :
+    (e : EdgeUse) → 3 ≤ e.fwd + e.rev → ManifoldEdge e → ⊥
+stitch_nonmanifold_three_plus_not_manifold e hthree hman = omega
+
+-- ============================================================================
+-- 2. Curvature Radius Feasibility Bound (`#5036` cylinder-cylinder early refusal)
+-- ============================================================================
+
+-- If fillet radius r is strictly below both cylinder radii rA and rB, then r < min(rA, rB)
+pub fillet_radius_below_min_curvature :
+    (r rA rB : ℕ) → r < rA → r < rB → r < min rA rB
+fillet_radius_below_min_curvature r rA rB hA hB = omega
+
+-- Conversely, if r < min(rA, rB) then r < rA and r < rB
+pub fillet_radius_below_min_implies_both :
+    (r rA rB : ℕ) → r < min rA rB → (r < rA) × (r < rB)
+fillet_radius_below_min_implies_both r rA rB h = (omega, omega)
+
+-- Soundness of early refusal: if r ≥ min(rA, rB), then r ≥ rA or r ≥ rB
+fillet_radius_exceeds_min_curvature_go :
+    (r rA rB : ℕ) → min rA rB ≤ r → (ord : Ordering) → compare rA rB ≡ ord → (rA ≤ r) ⊎ (rB ≤ r)
+fillet_radius_exceeds_min_curvature_go r rA rB h Ordering.lt eq = inl grind
+fillet_radius_exceeds_min_curvature_go r rA rB h Ordering.eq eq = inl grind
+fillet_radius_exceeds_min_curvature_go r rA rB h Ordering.gt eq = inr grind
+
+pub fillet_radius_exceeds_min_curvature :
+    (r rA rB : ℕ) → min rA rB ≤ r → (rA ≤ r) ⊎ (rB ≤ r)
+fillet_radius_exceeds_min_curvature r rA rB h =
+    fillet_radius_exceeds_min_curvature_go r rA rB h (compare rA rB) refl
+
+-- ============================================================================
+-- 3. 27-Neighbor Spatial Cell Adjacency Soundness (`spatial-vertex-welder.ts`)
+-- ============================================================================
+
+-- For any 1D quantized grid with cell size 1000 (e.g. 1e-3 mm in nanometers):
+-- two coordinates within 1 cell width (|x - y| ≤ 1000) ALWAYS land in the same or adjacent cells
+-- (|floor(x/1000) - floor(y/1000)| ≤ 1), so a 3×3×3 (27-neighbor) lookup is 100% complete.
+pub spatial_cell_27_neighbor_sound :
+    (x y : ℕ) → x ≤ y + 1000 → y ≤ x + 1000
+    → (x / 1000 ≤ y / 1000 + 1) × (y / 1000 ≤ x / 1000 + 1)
+spatial_cell_27_neighbor_sound x y hxy hyx = (omega, omega)
+
+-- ============================================================================
+-- 4. Domain-Wall Excursion Bisection Strict Shrinkage
+-- ============================================================================
+
+-- Bisecting any non-trivial excursion interval [a, b] (with b - a ≥ 2) yields a midpoint
+-- strictly inside (a, b), guaranteeing strict interval shrinkage and termination.
+pub excursion_midpoint_strict_interior :
+    (a b : ℕ) → a + 2 ≤ b → (a < (a + b) / 2) × ((a + b) / 2 < b)
+excursion_midpoint_strict_interior a b h = (omega, omega)

@@ -1,0 +1,35 @@
+-- Self-contained foundational cubical path, logic, and boolean definitions
+-- for @barocss/cad formal specifications (zero external mounts, zero axioms).
+
+from Prim.Native.Nat use Ordering, compare, ℕ
+
+infix 4 ◌≡◌
+abbrev pub ◌≡◌ {ℓ} : {A : Type ℓ} → A → A → Type ℓ
+◌≡◌ {A = A} a b = (i : 𝕀) → A [ i = 0 ↦ a | i = 1 ↦ b ]
+
+abbrev pub refl {ℓ} : {A : Type ℓ} {a : A} → a ≡ a
+refl {a = a} = λ _. a
+
+infix 4 ◌≢◌
+abbrev pub ◌≢◌ {ℓ} : {A : Type ℓ} → A → A → Type ℓ
+a ≢ b = ¬ (a ≡ b)
+
+infixr 1 ◌⊎◌
+pub data ◌⊎◌ {ℓ ℓ'} (A : Type ℓ) (B : Type ℓ') : Type (ℓ ⊔ ℓ') where
+  inl : A → A ⊎ B
+  inr : B → A ⊎ B
+
+pub data Bool : Type 0 where
+  false true : Bool
+
+abbrev pub cond {ℓ} : {A : Type ℓ} → Bool → A → A → A
+cond true x y = x
+cond false x y = y
+
+abbrev pub is_le : Ordering → Bool
+is_le Ordering.lt = true
+is_le Ordering.eq = true
+is_le Ordering.gt = false
+
+abbrev pub leb : ℕ → ℕ → Bool
+leb m n = is_le (compare m n)

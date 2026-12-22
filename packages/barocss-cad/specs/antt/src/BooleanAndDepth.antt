@@ -2,9 +2,7 @@
 -- and Z-Buffer / Barycentric Rasterizer Invariants (`raster.ts`, `studio-preview.ts`).
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
-from native.Bool use leb
-from std.Bool use Bool, cond, false, true
-from std.Path use refl, ◌≡◌
+from barocss-cad-invariants.Prelude use Bool, cond, false, leb, refl, true, ◌≡◌
 
 -- ============================================================================
 -- 1. Nested Cavity Shell XOR Parity (`packages/barocss-cad/src/features/analytic-boolean.ts`)
@@ -35,7 +33,7 @@ zero_crossing_identity inside = refl
 -- whenever the interior point satisfies `w0 + w1 ≤ area`:
 pub bary_unnormalized_sum :
     (w0 w1 area : ℕ) → w0 + w1 ≤ area → w0 + w1 + (area - (w0 + w1)) ≡ area
-bary_unnormalized_sum w0 w1 area h = omega h
+bary_unnormalized_sum w0 w1 area h = omega
 
 -- Depth buffer update rule: write new depth `d` iff `d ≤ old`
 pub zbuf_update : ℕ → ℕ → ℕ

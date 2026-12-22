@@ -11,8 +11,25 @@ import {
 test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/antt with zero holes', () => {
   const res = auditAnttSpecDirectory(undefined, { skipNative: true });
   assert.equal(res.ok, true, `unexpected spec audit issues: ${res.issues.join('; ')}`);
-  assert.deepEqual(res.modulesChecked, ['BernsteinBounds', 'BooleanAndDepth', 'BrepEuler', 'Lib']);
-  assert.equal(res.theoremsVerified, 13);
+  assert.deepEqual(res.modulesChecked, [
+    'BernsteinBounds',
+    'BooleanAndDepth',
+    'BooleanStitchAndCurvature',
+    'BrepEuler',
+    'Lib',
+    'Prelude',
+  ]);
+  assert.equal(res.theoremsVerified, 23);
+});
+
+test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
+  if (!process.env.ANTT_BIN) return;
+  const res = auditAnttSpecDirectory();
+  assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
+  assert.equal(res.nativeChecker.ran, true);
+  assert.equal(res.nativeChecker.exitCode, 0);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 50, `expected >= 50 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
 test('auditAnttSpecDirectory rejects proof holes (?, {! !}), axioms, proved = False, and missing modules', t => {
@@ -62,4 +79,6 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.ok(report.bernstein.certifiedPositiveCurves > 50);
   assert.equal(report.booleanAndDepth.nestedShellCount, 3);
   assert.ok(report.booleanAndDepth.nestedVolumeErrorMm3 < 1e-3);
+  assert.ok(report.stitchAndCurvature.stitchedManifoldEdgesVerified >= 60);
+  assert.equal(report.stitchAndCurvature.spatialWeldPairsVerified, 500);
 });

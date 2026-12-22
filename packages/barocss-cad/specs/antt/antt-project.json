@@ -1,8 +1,5 @@
 {
   "name": "barocss-cad-invariants",
-  "version": "0.1.0",
   "src": "src",
-  "root": "Lib",
-  "license": "MIT",
-  "upstreamSyntax": "Apache-2.0 (anthropics/rattle AnTT)"
+  "native-extensions": ["nat"]
 }

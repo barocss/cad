@@ -1,10 +1,10 @@
 -- Formalization of @barocss/cad Bernstein Subdivision Bounds & Conservative BVH Culling
 -- (`packages/barocss-cad/src/brep/bernstein-vector-bound.ts`, `brep-bounds.ts`, `brep-hidden-bvh.ts`).
 
-from Prim.Native.Nat use min, max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from std.Path use refl, ◌≡◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌
 
-record pub Span : Type 0 where
+pub record Span : Type 0 where
   lo : ℕ
   hi : ℕ
   ordered : lo ≤ hi
@@ -15,8 +15,7 @@ InSpan x s = (s.lo ≤ x) × (x ≤ s.hi)
 -- Soundness of BVH / NURBS interval culling: if `a.hi < b.lo`, no point can belong to both `a` and `b`.
 pub disjoint_spans_sound :
     (a b : Span) (x y : ℕ) → a.hi < b.lo → InSpan x a → InSpan y b → x ≡ y → ⊥
-disjoint_spans_sound a b x y hsep hxa hyb heq =
-    omega (hsep, hxa.0, hxa.1, hyb.0, hyb.1, heq)
+disjoint_spans_sound a b x y hsep hxa hyb heq = omega
 
 -- De Casteljau midpoint subdivision stays strictly inside the parent control-polygon hull:
 pub midpoint : ℕ → ℕ → ℕ
@@ -25,7 +24,7 @@ midpoint p q = (p + q) / 2
 pub midpoint_in_span :
     (s : Span) (p q : ℕ) → InSpan p s → InSpan q s → InSpan (midpoint p q) s
 unfolding midpoint
-midpoint_in_span s p q hp hq = (omega (hp.0, hq.0), omega (hp.1, hq.1))
+midpoint_in_span s p q hp hq = (omega, omega)
 
 -- Recursive cubic Bézier De Casteljau left-half apex `m0123` stays enclosed in parent span `s`:
 pub cubic_left_subdivision_enclosed :
@@ -57,5 +56,4 @@ cubic_right_subdivision_enclosed s p1 p2 p3 h1 h2 h3 =
 -- `proj - threshold` is strictly positive (`1 ≤ proj - threshold`).
 pub projected_lower_bound_positive :
     (threshold lower proj : ℕ) → threshold < lower → lower ≤ proj → 1 ≤ proj - threshold
-projected_lower_bound_positive threshold lower proj hlt hle =
-    omega (hlt, hle)
+projected_lower_bound_positive threshold lower proj hlt hle = omega
