@@ -575,6 +575,33 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
     if (!B.has(toB.id)) { B.add(toB.id); sideB.push(toB); }
   }
   const tolMM = 0.25 * 10 * linearToleranceMM(scaleMM), names = loop.map(l => l.e.name ?? l.e.id);
+  if (!chamferProfile) {
+    const maxR = options.radii ? Math.max(...options.radii.map(x => x.radius)) : r;
+    const cylTol = linearToleranceMM(scaleMM);
+    for (let k = 0; k < loop.length; k++) {
+      const e = loop[k].e, us = usesOf.get(e.id);
+      if (!us || us.length !== 2) continue;
+      const g0 = us[0].geometry, g1 = us[1].geometry;
+      if (g0.kind === 'cylinder' && g1.kind === 'cylinder' && Math.abs(dot(g0.a, g1.a)) < 1 - 1e-6) {
+        const minCylR = Math.min(g0.r, g1.r);
+        if (maxR >= minCylR - cylTol) {
+          const edgeLabel = e.name ?? e.id;
+          refuseFillet(
+            'RADIUS_EXCEEDS_CURVATURE',
+            `edge ${edgeLabel}: fillet radius ${+maxR.toFixed(6)} mm exceeds intersecting cylinder radius ${+minCylR.toFixed(6)} mm`,
+            {
+              diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
+              entityIds: [edgeLabel],
+              measured: +maxR.toFixed(6),
+              limit: +minCylR.toFixed(6),
+              unit: 'mm',
+              recoveryHint: `Use a fillet radius strictly smaller than ${+minCylR.toFixed(6)} mm.`,
+            },
+          );
+        }
+      }
+    }
+  }
   let chamfer: RingChamfer | undefined;
   if (chamferProfile) {
     const alpha = Math.acos(Math.max(-1, Math.min(1, dot(into[0].w, into[1].w))));
