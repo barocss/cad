@@ -11,13 +11,13 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from barocss-cad-invariants.Prelude use refl, ◌≡◌
 
 pub record TopoCounts : Type 0 where
-  V : ℕ   -- Vertices
-  E : ℕ   -- Undirected B-Rep edges
-  C : ℕ   -- Directed half-edges (coedges)
-  L : ℕ   -- Boundary loops (outer + inner hole rings)
-  F : ℕ   -- Parametric surface faces
-  S : ℕ   -- Disconnected manifold shells
-  G : ℕ   -- Total topological genus (through-holes)
+  pub V : ℕ   -- Vertices
+  pub E : ℕ   -- Undirected B-Rep edges
+  pub C : ℕ   -- Directed half-edges (coedges)
+  pub L : ℕ   -- Boundary loops (outer + inner hole rings)
+  pub F : ℕ   -- Parametric surface faces
+  pub S : ℕ   -- Disconnected manifold shells
+  pub G : ℕ   -- Total topological genus (through-holes)
 
 -- Euler-Poincaré relation arranged without subtraction over ℕ:
 -- V - E + 2F - L = 2(S - G)  <==>  V + 2F + 2G ≡ E + L + 2S
