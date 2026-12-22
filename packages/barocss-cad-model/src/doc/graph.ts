@@ -111,10 +111,21 @@ export function parentsOf(node: ModelNode): number[] {
       if (node.derivedLink?.targetPlaneRef !== undefined && !planeDeps.includes(node.derivedLink.targetPlaneRef)) {
         planeDeps.push(node.derivedLink.targetPlaneRef);
       }
-      if (node.association === undefined) return node.pocketFloor && node.on ? [...planeDeps, node.on.node] : planeDeps;
+      if (node.projectedRefs?.length) {
+        for (const pref of node.projectedRefs) {
+          if (Number.isInteger(pref.sourceBody?.node) && pref.sourceBody.node >= 0 && !planeDeps.includes(pref.sourceBody.node)) {
+            planeDeps.push(pref.sourceBody.node);
+          }
+        }
+      }
+      if (node.association === undefined) {
+        if (node.pocketFloor && node.on && !planeDeps.includes(node.on.node)) planeDeps.push(node.on.node);
+        return planeDeps;
+      }
       const a = node.association;
       if (!a || a.kind !== 'planar-face-outline-inset' || a.version !== 1 || !a.source || !Number.isInteger(a.source.node) || a.source.node < 0 || a.source.side !== 'solid' || Object.keys(a.source).some(k => k !== 'node' && k !== 'side') || typeof a.sourceFeature !== 'string' || !a.sourceFeature || typeof a.face !== 'string' || !a.face || a.face.includes('+') || !Number.isFinite(a.insetMM) || a.insetMM <= 0) throw docRefusal('BAD_REFERENCE', 'Associative sketch: the stored recipe is malformed.');
-      return [...planeDeps, a.source.node];
+      if (!planeDeps.includes(a.source.node)) planeDeps.push(a.source.node);
+      return planeDeps;
     }
     case 'extrude': return [
       node.sketch,

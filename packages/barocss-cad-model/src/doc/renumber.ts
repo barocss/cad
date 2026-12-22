@@ -59,6 +59,9 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   }
   if ((n.kind === 'sketch' || n.kind === 'driven-sketch') && n.on) (n as { on: BodyRef }).on = ref(n.on);
   if (n.kind === 'sketch' && n.association !== undefined) n.association = { ...n.association, source: ref(n.association.source) };
+  if (n.kind === 'sketch' && Array.isArray(n.projectedRefs)) {
+    n.projectedRefs = n.projectedRefs.map(pr => ({ ...pr, sourceBody: ref(pr.sourceBody) }));
+  }
   if (n.kind === 'plane-along-path') {
     const src = n.source;
     if (src.kind === 'sketch') n.source = { ...src, sketch: map(src.sketch) };

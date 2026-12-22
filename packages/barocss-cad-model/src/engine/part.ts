@@ -1,4 +1,5 @@
 // Studio document -> kernel CadPartDocument compiler and bead-retry snapshot evaluation.
+import { resolveAssociativeSketchProjections, type AssociativeProjectionStatus } from './associativeSketchProjection';
 import { resolveOffsetPlaneDistance, resolveReplacementPlane } from './offsetPlane';
 import { splitOutputDocumentProblem } from './splitOutput';
 import { assertRevolveAxisBindings, linkedRevolveSource, resolveRevolveAxis } from './revolveAxis';
@@ -281,7 +282,99 @@ export function currentFaceEndDistance(doc: StudioDoc, index: number): number {
   return lowered.height;
 }
 
+/** Inspect live associative 3D-to-2D projection link health on a sketch node (#1195). */
+export function inspectSketchProjections(
+  doc: StudioDoc,
+  sketchIndex: number,
+): readonly AssociativeProjectionStatus[] {
+  const node = doc.nodes[sketchIndex];
+  if (node?.kind !== 'sketch' || !node.projectedRefs?.length) return [];
+  try {
+    const prefix = buildPartDocumentInternal(doc, sketchIndex);
+    const resolved = resolveAssociativeSketchProjections(
+      prefix.normalizedDoc,
+      sketchIndex,
+      prefix.normalizedDoc.nodes[sketchIndex] as SketchNode,
+      prefix.document.features,
+      prefix.prefixEnds,
+      prefix.gone,
+      prefix.params,
+    );
+    return resolved.statuses;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return node.projectedRefs.map(pr => ({
+      refId: pr.id,
+      entityName: pr.entityName,
+      entityKind: pr.entityKind,
+      mode: pr.mode,
+      sourceBody: pr.sourceBody,
+      status: 'broken' as const,
+      reason,
+    }));
+  }
+}
+
+/**
+ * Pure helper that bakes the latest live projected 2D coordinates into the sketch node
+ * and removes the specified `projectedRef` (or all `projectedRefs` when `refId` is omitted) (#1195).
+ */
+export function breakSketchProjectionLink(
+  doc: StudioDoc,
+  sketchIndex: number,
+  refId?: string,
+): StudioDoc {
+  const node = doc.nodes[sketchIndex];
+  if (node?.kind !== 'sketch' || !node.projectedRefs?.length) return doc;
+
+  let baked: SketchNode = node;
+  try {
+    const prefix = buildPartDocumentInternal(doc, sketchIndex);
+    const resolved = resolveAssociativeSketchProjections(
+      prefix.normalizedDoc,
+      sketchIndex,
+      prefix.normalizedDoc.nodes[sketchIndex] as SketchNode,
+      prefix.document.features,
+      prefix.prefixEnds,
+      prefix.gone,
+      prefix.params,
+    );
+    baked = resolved.sketch;
+  } catch {
+    // Keep last-known static 2D coordinates if prefix evaluation fails
+    baked = { ...node };
+  }
+
+  const remaining = refId === undefined
+    ? []
+    : (baked.projectedRefs ?? []).filter(pr => pr.id !== refId);
+
+  const detached = { ...baked } as SketchNode & { projectedRefs?: readonly import('../doc/types').SketchProjectedRef[] };
+  if (remaining.length > 0) {
+    detached.projectedRefs = remaining;
+  } else {
+    delete detached.projectedRefs;
+  }
+
+  return {
+    ...doc,
+    nodes: doc.nodes.map((n, idx) => (idx === sketchIndex ? detached : n)),
+  };
+}
+
+interface BuiltPartContext {
+  readonly document: CadPartDocument;
+  readonly prefixEnds: ReadonlyMap<number, number>;
+  readonly gone: ReadonlySet<number>;
+  readonly params: Readonly<Record<string, number>>;
+  readonly normalizedDoc: StudioDoc;
+}
+
 function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
+  return buildPartDocumentInternal(doc, before).document;
+}
+
+function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartContext {
   const planeProblem = constructionPlaneDocumentProblem(doc);
   if (planeProblem) throw coded('BAD_REFERENCE', planeProblem);
   const splitProblem = splitOutputDocumentProblem(doc);
@@ -642,15 +735,23 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
         return;
       }
-      if (node.profile === 'band') {
-        const banded = bandProfile(node, params, i);
+      let sketchNode: SketchNode = node;
+      if (sketchNode.projectedRefs?.length) {
+        if (hasText) checkTextExpansion(features);
+        const proj = resolveAssociativeSketchProjections(doc, i, sketchNode, features, prefixEnds, gone, workingParams);
+        sketchNode = proj.sketch;
+        pocketSketches.set(i, sketchNode);
+        setCurrentNodes(current.map((item, k) => k === i ? sketchNode : item));
+      }
+      if (sketchNode.profile === 'band') {
+        const banded = bandProfile(sketchNode, params, i);
         features.push(...featuresOf(banded.offsets?.length ? resolveSketchDims(banded, params) : banded, i, CadPartLimits.features - features.length));
         return;
       }
-      if (node.offsets?.length) {
+      if (sketchNode.offsets?.length) {
         let offsetResolved: SketchNode;
         try {
-          offsetResolved = resolveSketchDims(node, params);
+          offsetResolved = resolveSketchDims(sketchNode, params);
         } catch (err) {
           if (isRefusal(err, 'PARAMETER_UNKNOWN')) {
             throw refusal('PARAMETER_UNKNOWN', err.message.replace(/^\[\w+\] the sketch/, `Sketch ${i + 1}`));
@@ -660,14 +761,14 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         features.push(...featuresOf(offsetResolved, i, CadPartLimits.features - features.length));
         return;
       }
-      if (node.association !== undefined) {
+      if (sketchNode.association !== undefined) {
         const source = associationSource(doc, i), end = prefixEnds.get(source + 1);
         if (gone.has(source) || end === undefined) throw associationError('the source solid is unavailable in the evaluated prefix.');
         if (hasText) checkTextExpansion(features.slice(0, end));
         const resolved = associativeProfile(doc, i, features.slice(0, end));
         delete resolved.association;
         features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
-      } else features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+      } else features.push(...featuresOf(sketchNode, i, CadPartLimits.features - features.length));
       return;
     }
     if (node.kind === 'project-curve') {
@@ -958,7 +1059,13 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     }
   }
   if (hasText) checkTextExpansion(features);
-  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: resolvedDrivenCount > 0 ? workingParams : doc.parameters, features };
+  return {
+    document: { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: resolvedDrivenCount > 0 ? workingParams : doc.parameters, features },
+    prefixEnds,
+    gone,
+    params: workingParams,
+    normalizedDoc: doc,
+  };
 }
 
 // ——— FRk2 (D166), the outer lane's side: an O118 weld record → the kernel's `weld-bead` feature. A record whose kind is

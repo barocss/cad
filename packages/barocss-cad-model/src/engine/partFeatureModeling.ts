@@ -48,7 +48,7 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
         } as CadPartFeature;
       }
       const profile: Record<string, unknown> = { ...node };
-      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.derivedLink; delete profile.references; delete profile.texts; delete profile.offsets; delete profile.offsetSeq;
+      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.derivedLink; delete profile.projectedRefs; delete profile.references; delete profile.texts; delete profile.offsets; delete profile.offsetSeq;
       if (node.planeRef !== undefined) profile.planeRef = id(node.planeRef);
       if (profile.profile === 'loop') delete profile.slot;
       return { ...at, ...profile } as CadPartFeature;
