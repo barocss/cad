@@ -1,5 +1,5 @@
 // In the engine worker: the part's standard and axonometric views by the kernel's hidden-line projection.
-import { projectBrepHiddenLines, type Brep } from '@barocss/cad';
+import { projectBrepHiddenLines, type Brep, type BrepProjection } from '@barocss/cad';
 import { allViewsFor, type Orientation } from './views';
 import { ALL_VIEW_IDS, VIEW_IDS, type DrawingViews, type NativeTopEdge, type SheetViewId } from './types';
 
@@ -12,6 +12,20 @@ export type DrawingResult = { ok: true; views: DrawingViews; ms: number; section
 const EMPTY_PROJECT_OPTIONS: { tangentEdges?: boolean; orientation?: Orientation; views?: readonly SheetViewId[] } = {};
 const NO_BODY_TO_DRAW: DrawingResult = { ok: false, error: 'There is no body to draw.', empty: true };
 
+let nextBrepProjectionId = 1;
+const brepProjectionIds = new WeakMap<Brep, number>();
+function brepProjectionId(b: Brep): number {
+  let id = brepProjectionIds.get(b);
+  if (id === undefined) {
+    id = nextBrepProjectionId++;
+    brepProjectionIds.set(b, id);
+  }
+  return id;
+}
+
+const PROJECT_VIEW_CACHE_LIMIT = 32;
+const projectViewCache = new Map<string, BrepProjection>();
+
 /** `orientation` (R14.3b): the side the front view looks from (default −Y). */
 export function projectViews(breps: readonly Brep[], prefixes?: readonly string[], options: { tangentEdges?: boolean; orientation?: Orientation; views?: readonly SheetViewId[] } = EMPTY_PROJECT_OPTIONS): DrawingResult {
   const t0 = performance.now();
@@ -19,7 +33,22 @@ export function projectViews(breps: readonly Brep[], prefixes?: readonly string[
   try {
     const views = {} as DrawingViews, defs = allViewsFor(options.orientation);
     const targetIds = options.views ? [...new Set([...VIEW_IDS, ...options.views])] : ALL_VIEW_IDS;
-    for (const id of targetIds) views[id] = projectBrepHiddenLines(breps, defs[id], { ...(prefixes ? { prefixes } : {}), ...(options.tangentEdges ? { tangentEdges: true } : {}) });
+    const brepKey = breps.map((b, i) => `${brepProjectionId(b)}:${prefixes?.[i] ?? ''}`).join(',');
+    const orientKey = options.orientation ?? 'y-';
+    const tangentKey = options.tangentEdges ? '1' : '0';
+    for (const id of targetIds) {
+      const cacheKey = `${id}|${orientKey}|${tangentKey}|${brepKey}`;
+      let projected = projectViewCache.get(cacheKey);
+      if (projected) {
+        projectViewCache.delete(cacheKey);
+        projectViewCache.set(cacheKey, projected);
+      } else {
+        projected = projectBrepHiddenLines(breps, defs[id], { ...(prefixes ? { prefixes } : {}), ...(options.tangentEdges ? { tangentEdges: true } : {}) });
+        projectViewCache.set(cacheKey, projected);
+        if (projectViewCache.size > PROJECT_VIEW_CACHE_LIMIT) projectViewCache.delete(projectViewCache.keys().next().value!);
+      }
+      views[id] = projected;
+    }
     // DR-6b: exact face names and boundary vertices, before projection. No surface sampling or aliasing.
     views.faces = breps.flatMap((b, bi) => {
       const loops = new Map(b.loops.map(l => [l.id, l])), uses = new Map(b.coedges.map(c => [c.id, c])), edges = new Map(b.edges.map(e => [e.id, e])), vertices = new Map(b.vertices.map(v => [v.id, v]));

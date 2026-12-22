@@ -51,7 +51,7 @@ import { placementOf, rotationMatrix } from './placement';
 import { bodyKeyFor, bodyNodeOf, featureId, nodeIndexOf } from '../doc/ids';
 import { cutsOf, registerPartBox, type PartBox } from './assemblyCut';
 import { boundsOf } from './bounds';
-import { evaluationKey } from './evalMemo';
+import { evaluationKey, geometrySnapshotKey } from './evalMemo';
 import { revisionOf } from '../util/revision';
 import { sha256Text } from '../util/digest';
 import { beadNotes, bearingNotes, bevelGearNotes, bevelMeshNotes, camNotes, connectorNotes, decimateNotes, driveNotes, endCapNotes, gearNotes, glandNotes, gussetNotes, internalGearNotes, memberNotes, meshNotes, rackMeshNotes, rackNotes, recognitionNotes, shaftNotes, shaftPartNotes, sheetOf, springNotes, staleOf, subdNotes, wormMeshNotes, wormNotes, wormWheelNotes } from './bodyNotes';
@@ -236,7 +236,7 @@ export interface RebuildData { evaluated: readonly string[]; reused: readonly st
 const ALUMINIUM = 2.7;
 // The last successful evaluation: unchanged features are reused by the next one.
 let last: CadPartSnapshot | null = null;
-const PART_SNAPSHOT_CACHE_LIMIT = 8;
+const PART_SNAPSHOT_CACHE_LIMIT = 64;
 const partSnapshotCache = new Map<string, CadPartSnapshot>();
 const STRUCTURE_SEED_CACHE_LIMIT = 16;
 const seedByStructure = new Map<string, CadPartSnapshot>();
@@ -280,11 +280,11 @@ function rememberPartSnapshot(key: string, snapshot: CadPartSnapshot): void {
 function snapshotForDoc(doc: StudioDoc, build: () => CadPartSnapshot, options?: EvalOperationOptions): CadPartSnapshot {
   if (options?.signal?.aborted) throw new CadOperationAbortError();
   if (bearingContextOf(doc)) return build();
-  const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
-  const hit = partSnapshotCache.get(key);
+  const pluginSuffix = pluginEvaluationKeySuffix(doc);
+  const key = geometrySnapshotKey(doc) + pluginSuffix;
+  const hit = partSnapshotCache.get(key) ?? (pluginSuffix === '' ? originSnapshots.get(key) : undefined);
   if (hit) {
-    partSnapshotCache.delete(key);
-    partSnapshotCache.set(key, hit);
+    rememberPartSnapshot(key, hit);
     return hit;
   }
   const built = build();
@@ -306,8 +306,9 @@ async function snapshotForDocAsync(
     yieldTick,
   );
   if (bearingContextOf(doc)) return { snapshot: await build(), cachedHit: false };
-  const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
-  const hit = partSnapshotCache.get(key);
+  const pluginSuffix = pluginEvaluationKeySuffix(doc);
+  const key = geometrySnapshotKey(doc) + pluginSuffix;
+  const hit = partSnapshotCache.get(key) ?? (pluginSuffix === '' ? originSnapshots.get(key) : undefined);
   if (hit && (!requireProfile || hit.profile)) {
     partSnapshotCache.delete(key);
     partSnapshotCache.set(key, hit);
@@ -529,8 +530,9 @@ function snapshotOfWithHit(doc: StudioDoc, options?: EvalOperationOptions): { sn
     rememberSeed(doc, built);
     return { snapshot: built, cachedHit: false };
   }
-  const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
-  const hit = partSnapshotCache.get(key);
+  const pluginSuffix = pluginEvaluationKeySuffix(doc);
+  const key = geometrySnapshotKey(doc) + pluginSuffix;
+  const hit = partSnapshotCache.get(key) ?? (pluginSuffix === '' ? originSnapshots.get(key) : undefined);
   if (hit?.profile) {
     partSnapshotCache.delete(key);
     partSnapshotCache.set(key, hit);
@@ -1031,20 +1033,21 @@ export function resetOriginSnapshotCacheStats(): void {
   originSnapshotMisses = 0;
 }
 
-/** Cached origin snapshot for a part definition (LRU by evaluationKey), avoiding redundant B-Rep evaluation across repeated instances. */
+/** Cached origin snapshot for a part definition (LRU by geometrySnapshotKey), avoiding redundant B-Rep evaluation across repeated instances. */
 function cachedOriginSnapshot(base: StudioDoc): { snapshot: CadPartSnapshot; key: string } {
+  const geomKey = geometrySnapshotKey(base);
   const key = evaluationKey(base);
-  const hit = originSnapshots.get(key);
+  const hit = originSnapshots.get(geomKey);
   if (hit) {
     originSnapshotHits++;
-    originSnapshots.delete(key);
-    originSnapshots.set(key, hit);
+    originSnapshots.delete(geomKey);
+    originSnapshots.set(geomKey, hit);
     return { snapshot: hit, key };
   }
   originSnapshotMisses++;
   const snapshot = partSnapshot(base, part => lastBase ? reevaluate(lastBase, { document: part }) : evaluateCadPart(part));
   lastBase = snapshot;
-  originSnapshots.set(key, snapshot);
+  originSnapshots.set(geomKey, snapshot);
   if (originSnapshots.size > ORIGIN_SNAPSHOT_LIMIT) originSnapshots.delete(originSnapshots.keys().next().value!);
   return { snapshot, key };
 }
@@ -1700,6 +1703,9 @@ const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSn
 export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
 export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
+const rigidPlacedOutputsCache = new WeakMap<CadPartSnapshot, Map<string, CadPartSnapshot['outputs']>>();
+const RIGID_PLACED_PER_ORIGIN_LIMIT = 32;
+
 /** Exact derived bead & rigid placed B-reps reuse cached origin snapshots and transformBrep without redundant per-copy feature evaluation. */
 function placedOutputs(inst: PartInstance, placed = placedDoc(inst), parent?: StudioDoc): CadPartSnapshot['outputs'] {
   const base = placedBase(inst, parent), place = placementOf(inst);
@@ -1707,7 +1713,23 @@ function placedOutputs(inst: PartInstance, placed = placedDoc(inst), parent?: St
   if (isPureRigidPlacement(placed, base, baseKey, place)) {
     const m = place.m as [number, number, number, number, number, number, number, number, number], t = place.t;
     const identity = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 0 && m[4] === 1 && m[5] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1 && t[0] === 0 && t[1] === 0 && t[2] === 0;
-    return identity ? origin.outputs : origin.outputs.map(o => ({ ...o, brep: transformBrep(o.brep, { matrix: m, offset: t }) }));
+    if (identity) return origin.outputs;
+    const xformKey = `${m[0]},${m[1]},${m[2]},${m[3]},${m[4]},${m[5]},${m[6]},${m[7]},${m[8]}|${t[0]},${t[1]},${t[2]}`;
+    let byTransform = rigidPlacedOutputsCache.get(origin);
+    if (!byTransform) {
+      byTransform = new Map();
+      rigidPlacedOutputsCache.set(origin, byTransform);
+    }
+    const cached = byTransform.get(xformKey);
+    if (cached) {
+      byTransform.delete(xformKey);
+      byTransform.set(xformKey, cached);
+      return cached;
+    }
+    const transformed = origin.outputs.map(o => ({ ...o, brep: transformBrep(o.brep, { matrix: m, offset: t }) }));
+    byTransform.set(xformKey, transformed);
+    if (byTransform.size > RIGID_PLACED_PER_ORIGIN_LIMIT) byTransform.delete(byTransform.keys().next().value!);
+    return transformed;
   }
   const kept = placedKept.get(inst.id);
   const snapshot = partSnapshot(placed, part => kept ? reevaluate(kept.placed, { document: part }) : evaluateCadPart(part)), outputs = snapshot.outputs;

@@ -65,14 +65,29 @@ function sheetOf(i: SheetInputs) {
   const ctx = issueContext(i);
   return { ctx, sheet: { sheet: i.settings.sheet, scale: scaleLabel(ctx.layout.scale), fits: ctx.layout.fits, views: VIEW_IDS.filter(v => !ctx.layout.views[v].hidden), dimensions: ctx.sheet.dimensions.map(d => d.ok ? d.text : `lost: ${d.reason}`), tolerancing: i.settings.tolerancing ?? 'plus-minus' } };
 }
-const issueList = (i: SheetInputs, includeTargets = false) => {
+export function drawingIssuesWithContext(i: SheetInputs, includeTargets = false) {
   // (11 ④: a drawing with sheets: each sheet's views, and every issue naming its sheet — what is missing judged on the whole drawing.)
   if (i.settings.sheets?.length) {
-    const first = sheetOf({ ...i, settings: forSheet(i.settings, 0) }).sheet;
-    return { sheet: first, sheets: Array.from({ length: sheetCount(i.settings) }, (_, k) => ({ sheet: k + 1, name: sheetName(i.settings, k), size: sheetSize(i.settings, k), views: forSheet(i.settings, k).views })),
-      issues: sheetsIssues(i).map(x => ({ sheet: x.sheet, code: x.issue.code, severity: x.issue.severity, message: x.issue.message, ...(x.issue.fix ? { fix: x.issue.fix.kind } : {}), ...(includeTargets && x.issue.dims ? { dimension_ids: [...x.issue.dims] } : {}), ...(includeTargets && x.issue.view !== undefined ? { view: x.issue.view } : {}) })) };
+    const first = sheetOf({ ...i, settings: forSheet(i.settings, 0) });
+    return {
+      ctx: issueContext(i),
+      content: {
+        sheet: first.sheet,
+        sheets: Array.from({ length: sheetCount(i.settings) }, (_, k) => ({ sheet: k + 1, name: sheetName(i.settings, k), size: sheetSize(i.settings, k), views: forSheet(i.settings, k).views })),
+        issues: sheetsIssues(i).map(x => ({ sheet: x.sheet, code: x.issue.code, severity: x.issue.severity, message: x.issue.message, ...(x.issue.fix ? { fix: x.issue.fix.kind } : {}), ...(includeTargets && x.issue.dims ? { dimension_ids: [...x.issue.dims] } : {}), ...(includeTargets && x.issue.view !== undefined ? { view: x.issue.view } : {}) })),
+      },
+    };
   }
-  const { ctx, sheet } = sheetOf(i); return { sheet, issues: drawingIssues(ctx).map(x => ({ code: x.code, severity: x.severity, message: x.message, ...(x.fix ? { fix: x.fix.kind } : {}), ...(includeTargets && x.dims ? { dimension_ids: [...x.dims] } : {}), ...(includeTargets && x.view !== undefined ? { view: x.view } : {}) })) }; };
+  const { ctx, sheet } = sheetOf(i);
+  return {
+    ctx,
+    content: {
+      sheet,
+      issues: drawingIssues(ctx).map(x => ({ code: x.code, severity: x.severity, message: x.message, ...(x.fix ? { fix: x.fix.kind } : {}), ...(includeTargets && x.dims ? { dimension_ids: [...x.dims] } : {}), ...(includeTargets && x.view !== undefined ? { view: x.view } : {}) })),
+    },
+  };
+}
+const issueList = (i: SheetInputs, includeTargets = false) => drawingIssuesWithContext(i, includeTargets).content;
 
 /** Runs a drawing tool on the document. */
 export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string, unknown>): Outcome {
@@ -88,8 +103,51 @@ export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string
     const why = firstProblem(checkDrawingScope(args.scope)); if (why) return { error: why };
     try { settings = changeDrawingScope(original, args.scope as DrawingScope); } catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
   }
+  if (name === 'set_drawing') {
+    let s: DrawingSettings = { ...settings };
+    if (args.sheet === 'A4' || args.sheet === 'A3') s.sheet = args.sheet;
+    if (args.scale === 'auto') delete s.scale;
+    else if (args.scale !== undefined) { const v = Number(args.scale); if (!SCALES.includes(v)) return { error: `A scale is one of ${SCALES.join(', ')} or "auto".` }; s.scale = v; }
+    if (args.projection === 'third' || args.projection === 'first') s.projection = args.projection;
+    if (args.standard === 'none') delete s.standard; else if (args.standard === 'iso' || args.standard === 'asme') s.standard = args.standard;
+    if (args.units === 'inch') s.units = 'inch'; else if (args.units === 'mm') delete s.units;
+    if (typeof args.dual === 'boolean') { if (args.dual) s.dual = true; else delete s.dual; }
+    if (isRecord(args.precision)) { const p = readDrawing({ precision: args.precision }).precision; if (p) s.precision = p; else delete s.precision; }
+    if (args.inchFraction === 'none') delete s.inchFraction;
+    else if (inchFractionOk(args.inchFraction)) s.inchFraction = args.inchFraction;
+    if (typeof args.front === 'string' && args.front !== (s.orientation ?? 'y-')) {
+      if (!['y-', 'x+', 'y+', 'x-'].includes(args.front)) return { error: 'front is one of y-, x+, y+, x- (the side the front view looks from).' };
+      const prev = readDrawingInputs(doc, settings, false);
+      if (typeof prev === 'string') return { error: prev };
+      const other = readDrawingInputs(doc, args.front === 'y-' ? (() => { const x = { ...s }; delete x.orientation; return x; })() : { ...s, orientation: args.front as 'x+' }, false);
+      if (typeof other === 'string') return { error: other };
+      const t = reorient(prev.views, other.views, s, args.front as 'y-');
+      if (!t.ok) return { error: `[${t.code}] ${t.message}${t.code === 'ORIENTATION_REMAP_FAILED' ? ` ${t.failed.map(f => `${f.dim}: ${f.was} → ${f.now}`).join('; ')}` : ''}` };
+      s = t.settings;
+    }
+    if (Array.isArray(args.views)) {
+      const v = ALL_VIEW_IDS.filter(x => (args.views as unknown[]).includes(x) || x === 'front' || x === 'top');
+      const isDefaultFour = v.length === VIEW_IDS.length && VIEW_IDS.every(x => v.includes(x));
+      if (isDefaultFour) delete s.views; else s.views = v as SheetViewId[];
+    }
+    if (args.tolerancing === 'geometric' || args.tolerancing === 'plus-minus') s = withMode(s, args.tolerancing);
+    if (typeof args.title === 'string' && args.title.trim()) s.title = args.title.trim().slice(0, 80);
+    // Freeze the pre-change scope before BOM/balloons can affect legacy scope inference.
+    s = { ...s, scope: drawingScopeOf(settings) };
+    try { s = withManufacturingDrawing(s, args); } catch (e) { if (isRefusal(e, 'DRAWING_OPTIONS', 'DRAWING_SECTION_REFERENCES', 'DRAWING_DETAIL_REFERENCES', 'DRAWING_DETAIL_LETTER', 'DRAWING_DETAIL_PARENT')) return { error: e.message }; throw e; }
+    // Sections, weld symbols and source tables need their new projection/meta for this result too.
+    const updated = drawingInputs(doc, s);
+    if (typeof updated === 'string') return { error: updated };
+    const finalSettings = readDrawing({ ...s, scope: drawingScopeOf(s) });
+    return {
+      doc: { ...doc, drawing: finalSettings },
+      content: issueList({ ...updated, settings: finalSettings }),
+      changed: JSON.stringify(finalSettings) !== JSON.stringify(original),
+      summary: 'drawing settings changed',
+    };
+  }
   // Project the current geometry before an edit. Check the BOM only after the new settings are known.
-  const i = readDrawingInputs(doc, settings, name !== 'set_drawing');
+  const i = readDrawingInputs(doc, settings, true);
   if (typeof i === 'string') return { error: i };
   // (`from`: the projection the settings are for — another front side's when one was turned to.)
   const set = (settings: DrawingSettings, summary: string, extra: Record<string, unknown> = {}, from: SheetInputs = i): Outcome => {
@@ -199,41 +257,6 @@ export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string
       // (Datums first: a frame names them.)
       for (const x of [...offered.filter(o => ids.includes(o.id))].sort((a, b) => Number(b.kind === 'datum') - Number(a.kind === 'datum'))) settings = applySuggestion(settings, x);
       return set(settings, `${ids.length} tolerance suggestion${ids.length === 1 ? '' : 's'} accepted`, { accepted: offered.filter(o => ids.includes(o.id)).map(x => ({ id: x.id, message: x.message, estimate: x.estimate })) });
-    }
-    case 'set_drawing': {
-      let s: DrawingSettings = { ...i.settings };
-      if (args.sheet === 'A4' || args.sheet === 'A3') s.sheet = args.sheet;
-      if (args.scale === 'auto') delete s.scale;
-      else if (args.scale !== undefined) { const v = Number(args.scale); if (!SCALES.includes(v)) return { error: `A scale is one of ${SCALES.join(', ')} or "auto".` }; s.scale = v; }
-      if (args.projection === 'third' || args.projection === 'first') s.projection = args.projection;
-      if (args.standard === 'none') delete s.standard; else if (args.standard === 'iso' || args.standard === 'asme') s.standard = args.standard;
-      if (args.units === 'inch') s.units = 'inch'; else if (args.units === 'mm') delete s.units;
-      if (typeof args.dual === 'boolean') { if (args.dual) s.dual = true; else delete s.dual; }
-      if (isRecord(args.precision)) { const p = readDrawing({ precision: args.precision }).precision; if (p) s.precision = p; else delete s.precision; }
-      if (args.inchFraction === 'none') delete s.inchFraction;
-      else if (inchFractionOk(args.inchFraction)) s.inchFraction = args.inchFraction;
-      if (typeof args.front === 'string' && args.front !== (s.orientation ?? 'y-')) {
-        if (!['y-', 'x+', 'y+', 'x-'].includes(args.front)) return { error: 'front is one of y-, x+, y+, x- (the side the front view looks from).' };
-        const other = readDrawingInputs(doc, args.front === 'y-' ? (() => { const x = { ...s }; delete x.orientation; return x; })() : { ...s, orientation: args.front as 'x+' }, false);
-        if (typeof other === 'string') return { error: other };
-        const t = reorient(i.views, other.views, s, args.front as 'y-');
-        if (!t.ok) return { error: `[${t.code}] ${t.message}${t.code === 'ORIENTATION_REMAP_FAILED' ? ` ${t.failed.map(f => `${f.dim}: ${f.was} → ${f.now}`).join('; ')}` : ''}` };
-        s = t.settings;
-      }
-      if (Array.isArray(args.views)) {
-        const v = ALL_VIEW_IDS.filter(x => (args.views as unknown[]).includes(x) || x === 'front' || x === 'top');
-        const isDefaultFour = v.length === VIEW_IDS.length && VIEW_IDS.every(x => v.includes(x));
-        if (isDefaultFour) delete s.views; else s.views = v as SheetViewId[];
-      }
-      if (args.tolerancing === 'geometric' || args.tolerancing === 'plus-minus') s = withMode(s, args.tolerancing);
-      if (typeof args.title === 'string' && args.title.trim()) s.title = args.title.trim().slice(0, 80);
-      // Freeze the pre-change scope before BOM/balloons can affect legacy scope inference.
-      s = { ...s, scope: drawingScopeOf(i.settings) };
-      try { s = withManufacturingDrawing(s, args); } catch (e) { if (isRefusal(e, 'DRAWING_OPTIONS', 'DRAWING_SECTION_REFERENCES', 'DRAWING_DETAIL_REFERENCES', 'DRAWING_DETAIL_LETTER', 'DRAWING_DETAIL_PARENT')) return { error: e.message }; throw e; }
-      // Sections, weld symbols and source tables need their new projection/meta for this result too.
-      const updated = drawingInputs(doc, s);
-      if (typeof updated === 'string') return { error: updated };
-      return set(s, 'drawing settings changed', {}, updated);
     }
   }
   return { error: `No drawing tool ${name}.` };
