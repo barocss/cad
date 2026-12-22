@@ -479,6 +479,45 @@ export function shapeAt(shape: Exclude<SectionShape, { kind: 'circular' }>, st: 
     kB: B ? normalCurvature(B, st.uvB, unit(b), across(st.pB, unit(b))) : 0,
   };
 }
+/**
+ * Detects swallowtail fold-back on the outer apex spine `corners[2]` (which occurs when strongly curved faces meet at
+ * an acute dihedral angle so the offset tangent-plane intersection shoots past the chain's center of curvature, #5053).
+ * When a fold-back is present, replaces `corners[2]` with the chain-anchored outward apex `st.X + 2*g*unit(st.X - st.c)`
+ * (projected onto the section plane at open-chain end caps to preserve cap coplanarity).
+ */
+export function unfoldSectionApexes(sections: readonly Section[], sols: readonly Station[], g: number, closed: boolean): Section[] {
+  const M = sections.length;
+  if (M < 2 || sols.length !== M) return sections.slice();
+  const limit = closed ? M : M - 1;
+  let folded = false;
+  for (let i = 0; i < limit; i++) {
+    const j = (i + 1) % M;
+    const s0 = sections[i], s1 = sections[j];
+    const m0 = scale(add(s0.corners[1], s0.corners[3]), 0.5);
+    const m1 = scale(add(s1.corners[1], s1.corners[3]), 0.5);
+    const dm = sub(m1, m0);
+    if (dot(dm, dm) <= 1e-18) continue;
+    const dO = sub(s1.corners[2], s0.corners[2]);
+    if (dot(dO, dm) <= 0) { folded = true; break; }
+  }
+  if (!folded) return sections.slice();
+  return sections.map((sec, i) => {
+    const st = sols[i];
+    const xc = sub(st.X, sec.c), xcLen = len(xc);
+    if (!(xcLen > 1e-9)) return sec;
+    let O = add(st.X, scale(xc, (2 * g) / xcLen));
+    if (!closed && (i === 0 || i === M - 1)) {
+      const m = cross(sub(sec.corners[0], sec.c), sub(sec.corners[4], sec.c));
+      const mLen = len(m);
+      if (mLen > 1e-12) {
+        const mz = scale(m, 1 / mLen);
+        O = sub(O, scale(mz, dot(sub(O, sec.c), mz)));
+      }
+    }
+    return { ...sec, corners: [sec.corners[0], sec.corners[1], O, sec.corners[3], sec.corners[4]] };
+  });
+}
+
 /** The fillet's section curve at t (0 at T2, 1 at T1): the quartic of its poles, linear bevel, or the conic of mid and w. */
 export function sectionAt(s: Section, t: number): Point {
   if (s.linear) return add(scale(s.corners[4], 1 - t), scale(s.corners[0], t));

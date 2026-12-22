@@ -125,12 +125,18 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
     for (let k = 0; k < 4; k++) edges.push({ id: `s${k}_${b}`, curve: { kind: 'curve', id: `s${k}_${b}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [sc.corners[k], sc.corners[k + 1]], weights: [1, 1] }, vertices: [vid(k, b), vid(k + 1, b)] });
     edges.push({ id: `s4_${b}`, curve: sc.linear ? { kind: 'curve', id: `s4_${b}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [sc.corners[4], sc.corners[0]], weights: [1, 1] } : sc.poles ? { kind: 'curve', id: `s4_${b}`, degree: sc.poles.length + 1, knots: bezierKnots(sc.poles.length + 1), controlPoints: [sc.corners[4], ...sc.poles, sc.corners[0]], weights: [1, ...sc.poles.map(() => 1), 1] } : { kind: 'curve', id: `s4_${b}`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [sc.corners[4], sc.mid, sc.corners[0]], weights: [1, sc.w, 1] }, vertices: [vid(4, b), vid(0, b)] });
   }
+  // All 5 * patches side faces share the same cyclic (u, v) orientation around the lofted tube; compute one consistent
+  // outward orientation from the fillet faces (k = 4, tested against ball centre near.c without a polygon-centroid
+  // heuristic that can Möbius-flip acute dart sections, #5053).
+  const pendingSideFaces: { id: string; name: string; surface: Surface; uses: { edge: string; sense: 'forward' | 'reversed' }[]; fillet: boolean; near: Section }[] = [];
+  let filletOutVotes = 0;
   for (let p = 0; p < patches; p++) {
     const i0 = bounds[p], i1 = bounds[p + 1], spans = i1 - i0, knots = splineKnots(spans);
     const [sa, sb] = segOf(p), ends = (vals: number[][]) => { const d: number[][] = []; d[i0 % n] = segmentDerivative(vals, i0, sa, sb, closed).slice(); d[i1 % n] = segmentDerivative(vals, i1, sa, sb, closed).slice(); return d; };
     const along = [0, 1, 2, 3, 4].map(k => splinePoles(rows[k], ends(rows[k]), i0, i1) as Point[]);
     for (let k = 0; k < 5; k++) if (k !== 4 || !pole[p]) edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 3, knots, controlPoints: along[k], weights: along[k].map(() => 1) }, vertices: [vid(k, p), vid(k, p + 1)] });
     const hm = splinePoles(mid, ends(mid), i0, i1), midPoles = hm.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]] as Point), midW = hm.map(h => h[3]);
+    const near = used[(i0 + Math.floor(spans / 2)) % n];
     for (let k = 0; k < 5; k++) {
       // Face k: corner k to corner k+1 across (the fillet: corner 4 → mid → corner 0), along the patch.
       const fillet = k === 4, next = (k + 1) % 5, linear = !!used[0].linear;
@@ -143,10 +149,14 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       // start — clockwise in (u, v), so about −(Su × Sv). Facing out along +(Su × Sv) (away from the section's middle),
       // the loop is turned and the face kept forward; otherwise the face is reversed.
       const uses = [{ edge: `a${k}_${p}`, sense: 'forward' as const }, { edge: `s${k}_${closed ? (p + 1) % patches : p + 1}`, sense: 'forward' as const }, { edge: `a${next}_${p}`, sense: 'reversed' as const }, { edge: `s${k}_${p}`, sense: 'reversed' as const }].filter(u => !(pole[p] && u.edge === `a4_${p}`));
-      const out = facesOut(surface, used[(i0 + Math.floor(spans / 2)) % n], fillet);
-      // (The walls at the contacts are `${id}.wall`: a contact face, found by name after any clip.)
-      faces.push({ id: `f${k}_${p}`, name: fillet ? `${id}.face` : k === 0 || k === 3 ? `${id}.wall` : `${id}.tool`, surface, sense: out ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: out ? turned(uses) : uses }] });
+      if (fillet) filletOutVotes += facesOut(surface, near, true) ? 1 : -1;
+      pendingSideFaces.push({ id: `f${k}_${p}`, name: fillet ? `${id}.face` : k === 0 || k === 3 ? `${id}.wall` : `${id}.tool`, surface, uses, fillet, near });
     }
+  }
+  const tubeOut = filletOutVotes >= 0;
+  for (const pf of pendingSideFaces) {
+    // (The walls at the contacts are `${id}.wall`: a contact face, found by name after any clip.)
+    faces.push({ id: pf.id, name: pf.name, surface: pf.surface, sense: tubeOut ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: tubeOut ? turned(pf.uses) : pf.uses }] });
   }
   // An open loft's caps: the end sections, in their planes, facing back at the start and on at the end.
   if (!closed) for (const [b, sign] of [[0, -1], [patches, 1]] as const) {
