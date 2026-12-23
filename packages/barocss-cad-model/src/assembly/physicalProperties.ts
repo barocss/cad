@@ -22,6 +22,7 @@ import { refusal } from '../engine/refusal';
 import type { Vec3 } from '../engine/vec3';
 import { cutDocOf } from './cuts';
 import { solveDoc } from './edit';
+import { bodyDocOf, isExplicitlyRigidInstance } from './flexible';
 import { looksDocOf } from './looks';
 
 const KERNEL_DENSITY = 2.7;
@@ -259,7 +260,6 @@ export function resolveBodyPhysicalProperties(
       }
       inertiaLocalKgM2 = [...norm.value.matrix] as Mat3;
     } else if (body.inertia && body.volume !== null && body.volume > 0) {
-      // Scale shape inertia tensor proportionally to overridden mass (independent of density assumption)
       const kernelMassKg = body.volume * KERNEL_DENSITY * 1e-6;
       const scale = kernelMassKg > 0 ? (ov.massKg / kernelMassKg) * 1e-9 : 0;
       inertiaLocalKgM2 = symmetrize(body.inertia.flat().map(x => x * scale));
@@ -307,6 +307,20 @@ function collisionStateOf(override: CollisionOverride | undefined): { enabled: b
   return { enabled: override.enabled, mode: override.mode ?? 'convex_hull' };
 }
 
+/**
+ * Resolves the effective internal `StudioDoc` of a sub-assembly occurrence, settling `q = 0` mates when requested
+ * and applying articulated `flexible` joint offsets via `bodyDocOf`.
+ */
+function posedSubassemblyDocOf(inst: PartInstance, solveMates: boolean): StudioDoc {
+  if (!inst.doc.instances?.length) return inst.doc;
+  const baseSubDoc = solveMates && inst.doc.mates?.length ? solveDoc(inst.doc).doc : inst.doc;
+  if (!isExplicitlyRigidInstance(inst) && inst.joints && Object.keys(inst.joints).length > 0) {
+    const settledInst = baseSubDoc === inst.doc ? inst : { ...inst, doc: baseSubDoc };
+    return bodyDocOf(settledInst);
+  }
+  return baseSubDoc;
+}
+
 function resolveInstanceWorldPhysics(
   inst: PartInstance,
   container: StudioDoc,
@@ -316,6 +330,7 @@ function resolveInstanceWorldPhysics(
   host: PartInstance,
   nestedPath: readonly string[],
   preEvaluated: ReadonlyMap<string, readonly BodyResult[]> | undefined,
+  solveMates: boolean,
   itemsOut: AssemblyPhysicalItem[],
   missingOut: AssemblyPhysicalMissingItem[],
 ): void {
@@ -345,7 +360,7 @@ function resolveInstanceWorldPhysics(
     }
 
     // If CoM or inertia wasn't explicitly overridden, derive fallback from the instance's own geometry
-    // AND any nested visible sub-assembly instances (in this instance's local frame, #4028).
+    // AND any nested visible sub-assembly instances (using articulated flexible child poses, #4028).
     if (!comLocalMm || !inertiaLocalKgM2) {
       const instDoc = cutDocOf(inst, container);
       const localBodies = (nestedPath.length === 0 ? preEvaluated?.get(inst.id) : undefined) ?? (() => {
@@ -355,27 +370,30 @@ function resolveInstanceWorldPhysics(
       const geomParts: RigidBodyInertiaInput[] = [];
       const looked = looksDocOf(host, nestedPath);
       for (const b of localBodies) {
-        if (b.volume === null || !(b.volume > 0) || !b.centroid) continue;
-        const mat = materialOf(materialIdOf(looked, b));
-        const m = b.volume * mat.density * 1e-6;
-        const k = mat.density / KERNEL_DENSITY;
-        const I = b.inertia ? symmetrize(b.inertia.flat().map(x => x * k * 1e-9)) : [0, 0, 0, 0, 0, 0, 0, 0, 0];
-        geomParts.push({ massKg: m, comMm: b.centroid, inertiaKgM2: I });
+        const resolved = resolveBodyPhysicalProperties(looked, b);
+        if (!resolved) continue;
+        geomParts.push({
+          massKg: resolved.massKg,
+          comMm: resolved.comLocalMm,
+          inertiaKgM2: resolved.inertiaLocalKgM2 ?? [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        });
       }
-      if (inst.doc.instances?.length && nestedPath.length < 16) {
+      const subDoc = posedSubassemblyDocOf(inst, solveMates);
+      if (subDoc.instances?.length && nestedPath.length < 16) {
         const childItems: AssemblyPhysicalItem[] = [];
         const childMissing: AssemblyPhysicalMissingItem[] = [];
-        for (const child of inst.doc.instances) {
+        for (const child of subDoc.instances) {
           if (child.hidden) continue;
           resolveInstanceWorldPhysics(
             child,
-            inst.doc,
+            subDoc,
             IDENTITY_MAT3,
             [0, 0, 0],
             '',
             host,
             [...nestedPath, child.id],
             undefined,
+            solveMates,
             childItems,
             childMissing,
           );
@@ -429,7 +447,7 @@ function resolveInstanceWorldPhysics(
     return;
   }
 
-  // Otherwise roll up the instance's own bodies + nested visible instances
+  // Otherwise roll up the instance's own bodies + nested visible instances (posed via bodyDocOf)
   const instDoc = cutDocOf(inst, container);
   const lookedDoc = looksDocOf(host, nestedPath);
   const localBodies = (nestedPath.length === 0 ? preEvaluated?.get(inst.id) : undefined) ?? (() => {
@@ -469,17 +487,19 @@ function resolveInstanceWorldPhysics(
     });
   }
 
-  for (const child of inst.doc.instances ?? []) {
+  const subDoc = posedSubassemblyDocOf(inst, solveMates);
+  for (const child of subDoc.instances ?? []) {
     if (child.hidden) continue;
     resolveInstanceWorldPhysics(
       child,
-      inst.doc,
+      subDoc,
       worldR,
       worldT,
       fullId,
       host,
       [...nestedPath, child.id],
       undefined,
+      solveMates,
       itemsOut,
       missingOut,
     );
@@ -496,7 +516,8 @@ export function computeAssemblyPhysicalReport(
   bodies: readonly BodyResult[],
   options: ComputeAssemblyPhysicalReportOptions = {},
 ): AssemblyPhysicalReport {
-  const effectiveDoc = options.includeInstances !== false && options.solveMates !== false && doc.instances?.length
+  const solveMates = options.solveMates !== false;
+  const effectiveDoc = options.includeInstances !== false && solveMates && doc.instances?.length
     ? solveDoc(doc).doc
     : doc;
 
@@ -542,6 +563,7 @@ export function computeAssemblyPhysicalReport(
         inst,
         [],
         options.instanceBodies,
+        solveMates,
         items,
         missing,
       );
