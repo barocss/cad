@@ -942,6 +942,91 @@ function buildHealingDiagnostic(
   };
 }
 
+const LOCALIZED_ANALYTIC_SURFACES = new Set(['cylinder', 'cone', 'torus', 'sphere', 'circle', 'arc']);
+
+function aabbsDisjoint(
+  a: { readonly min: Point; readonly max: Point } | undefined,
+  b: { readonly min: Point; readonly max: Point } | undefined,
+  eps: number = 1e-6,
+): boolean {
+  if (!a || !b) return false;
+  for (let k = 0; k < 3; k++) {
+    if (a.max[k] < b.min[k] - eps || b.max[k] < a.min[k] - eps) return true;
+  }
+  return false;
+}
+
+function aabbMaxExtent(bounds: { readonly min: Point; readonly max: Point } | undefined): number {
+  if (!bounds) return 0;
+  return Math.max(
+    Math.abs(bounds.max[0] - bounds.min[0]),
+    Math.abs(bounds.max[1] - bounds.min[1]),
+    Math.abs(bounds.max[2] - bounds.min[2]),
+  );
+}
+
+function aabbDiag(bounds: { readonly min: Point; readonly max: Point } | undefined): number {
+  if (!bounds) return 0;
+  return Math.hypot(
+    bounds.max[0] - bounds.min[0],
+    bounds.max[1] - bounds.min[1],
+    bounds.max[2] - bounds.min[2],
+  );
+}
+
+/**
+ * Feature-local displacement gate (#5170): prevents a deleted localized feature (e.g. a hole or boss)
+ * from silently auto-healing onto an unrelated neighboring feature on a large body when their
+ * normalized bounding boxes have zero overlap and lateral/centroid displacement exceeds feature size.
+ * Preserves auto-healing under whole-body translation, uniform/non-uniform resize (where relativeBounds
+ * still overlap), and small local parametric shifts within feature span.
+ */
+function exceedsLocalizedFeatureDisplacementGate(
+  expected: SemanticEntityInvariantSignature,
+  candidate: SemanticEntityInvariantSignature,
+  centroidDistanceMM: number,
+  scaleMM: number,
+): boolean {
+  const relDisjoint = aabbsDisjoint(expected.relativeBounds, candidate.relativeBounds, 1e-6);
+  if (!relDisjoint) return false;
+  const worldDisjoint = aabbsDisjoint(expected.bounds, candidate.bounds, 1e-6);
+  if (!worldDisjoint) return false;
+  const bodyDiagApprox = Math.max(scaleMM * 4.0, 1e-3);
+  const expDiag = aabbDiag(expected.bounds);
+  // Gate applies to localized features whose AABB diagonal is small relative to the host body (< 15% of body diagonal)
+  // so legitimate parametric moves of major features on compact parts remain auto-healed, while deleted small
+  // holes/bosses on large plates cannot silently hijack an unrelated neighboring feature.
+  const isSmallLocalEntity = expected.bounds !== undefined && expDiag > 0 && expDiag < 0.15 * bodyDiagApprox;
+  if (!isSmallLocalEntity) return false;
+
+  const localSpanMM = Math.max(aabbMaxExtent(expected.bounds), 1e-3);
+  if (
+    LOCALIZED_ANALYTIC_SURFACES.has(expected.surfaceKind)
+    && expected.radiusMM !== undefined
+    && Number.isFinite(expected.radiusMM)
+    && expected.radiusMM > 0
+  ) {
+    let lateralDistanceMM = centroidDistanceMM;
+    if (
+      (expected.surfaceKind === 'cylinder' || expected.surfaceKind === 'cone')
+      && expected.normalOrAxis
+      && expected.axisOrigin
+      && candidate.axisOrigin
+    ) {
+      const dVec = sub(candidate.axisOrigin, expected.axisOrigin);
+      const axial = dot(dVec, expected.normalOrAxis);
+      const perpSq = Math.max(0, dot(dVec, dVec) - axial * axial);
+      lateralDistanceMM = Math.sqrt(perpSq);
+    }
+    const shiftThresholdMM = Math.max(3 * expected.radiusMM, localSpanMM);
+    if (lateralDistanceMM > shiftThresholdMM) {
+      return true;
+    }
+  }
+
+  return centroidDistanceMM > 1.5 * localSpanMM;
+}
+
 /**
  * Rebinds a single expected semantic entity signature against pre-extracted candidate signatures
  * (shared single source of truth for both B-Rep healing and `@barocss/cad-model` live `rematch.ts`).
@@ -952,14 +1037,21 @@ export function healSemanticSignatureAgainstCandidates(
   options: SemanticTnpHealOptions = {},
   reservedIds?: ReadonlySet<string>,
 ): SemanticTnpHealReceipt {
-  const autoAcceptConfidence = options.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
-  const reviewConfidence = options.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
-  const minMargin = options.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
-  const minAutoAcceptProximity = options.minAutoAcceptProximity ?? TOPOKEY_V2_HEAL_DEFAULTS.minAutoAcceptProximity;
-  const maxCandidates = options.maxCandidates ?? 3;
-  const maxTiltDeg = options.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
-  const coaxialEquiv = options.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
-  const scaleMM = options.scaleMM ?? 10.0;
+  if (!signature || typeof signature !== 'object' || typeof signature.kind !== 'string') {
+    throw new RangeError('healSemanticSignatureAgainstCandidates: signature must be a valid SemanticEntityInvariantSignature');
+  }
+  if (!Array.isArray(candidateSignatures)) {
+    throw new RangeError('healSemanticSignatureAgainstCandidates: candidateSignatures must be an array');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
+  const autoAcceptConfidence = opts.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
+  const reviewConfidence = opts.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
+  const minMargin = opts.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
+  const minAutoAcceptProximity = opts.minAutoAcceptProximity ?? TOPOKEY_V2_HEAL_DEFAULTS.minAutoAcceptProximity;
+  const maxCandidates = opts.maxCandidates ?? 3;
+  const maxTiltDeg = opts.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
+  const coaxialEquiv = opts.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
+  const scaleMM = opts.scaleMM ?? 10.0;
   const originalRef = signature.entityName ?? signature.entityId;
 
   // 1. Score all geometric candidates first (eliminates blind name-collision hijack when an upstream sketch
@@ -1056,7 +1148,12 @@ export function healSemanticSignatureAgainstCandidates(
     && best.breakdown.centroidProximity >= 0.99
     && best.centroidDistanceMM <= Math.max(1e-3, scaleMM * 1e-4);
   const margin = best && competitor ? best.score - competitor.score : isExactLoneMatch ? 1.0 : 0;
-  const hasPositionalSupport = best !== null && best.breakdown.centroidProximity >= minAutoAcceptProximity;
+  const displacedBeyondLocalGate = bestPair !== null
+    && exceedsLocalizedFeatureDisplacementGate(signature, bestPair.sig, bestPair.scored.centroidDistanceMM, scaleMM);
+  const hasPositionalSupport =
+    best !== null
+    && best.breakdown.centroidProximity >= minAutoAcceptProximity
+    && !displacedBeyondLocalGate;
 
   let status: SemanticTnpHealStatus = 'unrecoverable';
   if (best && (competitor || isExactLoneMatch) && confidence >= autoAcceptConfidence && margin >= minMargin && hasPositionalSupport) {
@@ -1129,8 +1226,15 @@ export function healBrokenSemanticReference(
   signature: SemanticEntityInvariantSignature,
   options: SemanticTnpHealOptions = {},
 ): SemanticTnpHealReceipt {
+  if (!targetBrep || typeof targetBrep !== 'object' || !Array.isArray(targetBrep.faces) || !Array.isArray(targetBrep.edges)) {
+    throw new RangeError('healBrokenSemanticReference: targetBrep must be a valid B-Rep object');
+  }
+  if (!signature || typeof signature !== 'object' || typeof signature.kind !== 'string') {
+    throw new RangeError('healBrokenSemanticReference: signature must be a valid SemanticEntityInvariantSignature');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
   const index = buildBrepTopologyIndex(targetBrep);
-  return healSingleReferenceWithIndex(targetBrep, index, signature, options);
+  return healSingleReferenceWithIndex(targetBrep, index, signature, opts);
 }
 
 function signaturesAreIncident(
@@ -1168,6 +1272,13 @@ export function healBrokenSemanticReferencesBatch(
   signatures: readonly SemanticEntityInvariantSignature[],
   options: SemanticTnpHealOptions = {},
 ): SemanticTnpBatchHealResult {
+  if (!targetBrep || typeof targetBrep !== 'object' || !Array.isArray(targetBrep.faces) || !Array.isArray(targetBrep.edges)) {
+    throw new RangeError('healBrokenSemanticReferencesBatch: targetBrep must be a valid B-Rep object');
+  }
+  if (!Array.isArray(signatures)) {
+    throw new RangeError('healBrokenSemanticReferencesBatch: signatures must be an array');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
   if (signatures.length === 0) {
     return {
       receipts: [],
@@ -1176,14 +1287,14 @@ export function healBrokenSemanticReferencesBatch(
     };
   }
   const index = buildBrepTopologyIndex(targetBrep);
-  const scaleMM = options.scaleMM ?? Math.max(index.diagonalMM * 0.25, 1.0);
-  const maxTiltDeg = options.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
-  const reviewConfidence = options.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
-  const autoAcceptConfidence = options.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
-  const minMargin = options.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
-  const minAutoAcceptProximity = options.minAutoAcceptProximity ?? TOPOKEY_V2_HEAL_DEFAULTS.minAutoAcceptProximity;
-  const maxCandidates = options.maxCandidates ?? 3;
-  const coaxialEquiv = options.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
+  const scaleMM = opts.scaleMM ?? Math.max(index.diagonalMM * 0.25, 1.0);
+  const maxTiltDeg = opts.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
+  const reviewConfidence = opts.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
+  const autoAcceptConfidence = opts.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
+  const minMargin = opts.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
+  const minAutoAcceptProximity = opts.minAutoAcceptProximity ?? TOPOKEY_V2_HEAL_DEFAULTS.minAutoAcceptProximity;
+  const maxCandidates = opts.maxCandidates ?? 3;
+  const coaxialEquiv = opts.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
 
   const faceCandidates: SemanticEntityInvariantSignature[] = [];
   for (let i = 0; i < targetBrep.faces.length; i++) {
@@ -1343,7 +1454,12 @@ export function healBrokenSemanticReferencesBatch(
         && best.breakdown.centroidProximity >= 0.99
         && best.centroidDistanceMM <= Math.max(1e-3, scaleMM * 1e-4);
       const margin = best && competitor ? best.score - competitor.score : isExactLoneMatch ? 1.0 : 0;
-      const hasPositionalSupport = best !== null && best.breakdown.centroidProximity >= minAutoAcceptProximity;
+      const displacedBeyondLocalGate = bestPair !== null
+        && exceedsLocalizedFeatureDisplacementGate(sig, bestPair.sig, bestPair.scored.centroidDistanceMM, scaleMM);
+      const hasPositionalSupport =
+        best !== null
+        && best.breakdown.centroidProximity >= minAutoAcceptProximity
+        && !displacedBeyondLocalGate;
       let status: SemanticTnpHealStatus = 'unrecoverable';
       if (best && (competitor || isExactLoneMatch) && confidence >= autoAcceptConfidence && margin >= minMargin && hasPositionalSupport) {
         status = 'auto-healed';

@@ -134,3 +134,33 @@ test('#3462: reports unrecoverable diagnostic when target geometry has no compat
   assert.equal(receipt.reboundEntityId, null);
   assert.equal(receipt.diagnostic.diagnosticCode, 'TNP_REF_UNRECOVERABLE');
 });
+
+
+test('#5170: deleted localized hole does NOT silently auto-heal onto neighboring hole 2.5 diameters away, and null inputs throw RangeError', () => {
+  const plate = makeBox('plate5170', 0, 0, 400, 400, 20);
+  const holeA = makeCylinder('holeA5170', 100, 100, 5, 22, -1);
+  const holeB = makeCylinder('holeB5170', 125, 100, 5, 22, -1);
+  const before = booleanAnalytic(booleanAnalytic(plate, holeA, 'difference'), holeB, 'difference');
+  const holeASig = before.faces
+    .map(f => captureSemanticEntitySignature(before, 'face', f.id))
+    .find(s => s && s.surfaceKind === 'cylinder' && Math.hypot(s.centroid[0] - 100, s.centroid[1] - 100) < 6);
+  assert.ok(holeASig, 'must capture signature for deleted hole A');
+
+  const afterDeleteA = booleanAnalytic(plate, holeB, 'difference');
+  const brokenSig = { ...holeASig, entityId: 'deleted_holeA', entityName: 'holeA.cyl' };
+  const single = healBrokenSemanticReference(afterDeleteA, brokenSig);
+  assert.notEqual(single.status, 'auto-healed', 'deleted hole must never silently auto-heal onto neighbor 2.5 diameters away');
+  assert.equal(single.status, 'needs-review');
+  assert.equal(single.diagnostic.diagnosticCode, 'TNP_REF_NEEDS_REVIEW');
+
+  const batch = healBrokenSemanticReferencesBatch(afterDeleteA, [brokenSig]);
+  assert.equal(batch.receipts.length, 1);
+  assert.equal(batch.receipts[0].status, 'needs-review');
+  assert.equal(batch.summary.autoHealed, 0);
+  assert.equal(batch.summary.needsReview, 1);
+
+  assert.throws(() => healBrokenSemanticReference(null, null), RangeError);
+  assert.throws(() => healBrokenSemanticReference(afterDeleteA, null), RangeError);
+  assert.throws(() => healBrokenSemanticReferencesBatch(null, []), RangeError);
+  assert.throws(() => healBrokenSemanticReferencesBatch(afterDeleteA, null), RangeError);
+});

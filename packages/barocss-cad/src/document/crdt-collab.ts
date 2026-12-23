@@ -112,6 +112,8 @@ export type FeatureGraphInvariantReason =
   | 'non-positive-extent'
   | 'invalid-radial-bounds'
   | 'self-reference'
+  | 'dependency-cycle'
+  | 'causal-order-inversion'
   | 'cross-feature-dimension-conflict'
   | 'brep-rebuild-failed'
   | 'invalid-rebuilt-brep'
@@ -579,9 +581,16 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
   features: readonly CrdtFeatureEntry[],
   options: ReconcileFeatureGraphOptions<TBrep> = {},
 ): FeatureGraphReconciliationReport {
+  if (!Array.isArray(features)) {
+    throw new RangeError('reconcileMergedFeatureGraph: features must be an array');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
   const deletedIds = new Set<string>();
   const activeEntries: CrdtFeatureEntry[] = [];
   for (const f of features) {
+    if (!f || typeof f !== 'object' || typeof f.id !== 'string') {
+      throw new RangeError('reconcileMergedFeatureGraph: every feature entry must be an object with a string id');
+    }
     if (f.deleted) {
       deletedIds.add(f.id);
     } else {
@@ -591,26 +600,32 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
   activeEntries.sort((a, b) => a.orderKey - b.orderKey || compareAscii(a.id, b.id));
 
   const activeById = new Map<string, CrdtFeatureEntry>();
-  for (const f of activeEntries) activeById.set(f.id, f);
+  const orderIndexById = new Map<string, number>();
+  for (let i = 0; i < activeEntries.length; i++) {
+    const f = activeEntries[i];
+    activeById.set(f.id, f);
+    orderIndexById.set(f.id, i);
+  }
 
   const featureRefKeys = new Set<string>(DEFAULT_FEATURE_REF_KEYS);
-  if (options.featureRefParamKeys) {
-    for (const k of options.featureRefParamKeys) featureRefKeys.add(k);
+  if (opts.featureRefParamKeys) {
+    for (const k of opts.featureRefParamKeys) featureRefKeys.add(k);
   }
 
   const tnpRefKeys = new Map<string, TnpEntityKind>(DEFAULT_TNP_REF_KEYS);
-  if (options.tnpRefParamKeys) {
-    for (const entry of options.tnpRefParamKeys) tnpRefKeys.set(entry.key, entry.entityKind);
+  if (opts.tnpRefParamKeys) {
+    for (const entry of opts.tnpRefParamKeys) tnpRefKeys.set(entry.key, entry.entityKind);
   }
 
   const unresolvedRefs: UnresolvedFeatureRef[] = [];
   const splitRebindCandidates: SplitRebindCandidate[] = [];
   const invariantViolations: FeatureGraphInvariantViolation[] = [];
   const reboundFeatures: CrdtFeatureEntry[] = [];
+  const depEdges = new Map<string, { readonly paramKey: string; readonly targetId: string }[]>();
 
   // Phase 1: Reference & topological split resolution + per-feature parameter validation.
   for (const feature of activeEntries) {
-    const nextParams = canonicalParamsCopy(feature.params);
+    const nextParams = canonicalParamsCopy(feature.params ?? {});
     const paramKeys = Object.keys(nextParams);
 
     for (const key of paramKeys) {
@@ -674,6 +689,25 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
             candidateIds: [],
             reason: `Referenced upstream feature "${val}" does not exist in merged graph`,
           });
+        } else {
+          let list = depEdges.get(feature.id);
+          if (!list) {
+            list = [];
+            depEdges.set(feature.id, list);
+          }
+          list.push({ paramKey: key, targetId: val });
+          const srcIdx = orderIndexById.get(feature.id)!;
+          const dstIdx = orderIndexById.get(val)!;
+          if (dstIdx > srcIdx) {
+            const targetEntry = activeById.get(val)!;
+            invariantViolations.push({
+              featureId: feature.id,
+              relatedFeatureId: val,
+              reason: 'causal-order-inversion',
+              affectedParams: [key],
+              message: `Feature "${feature.id}" (orderKey ${feature.orderKey}) references "${val}" (orderKey ${targetEntry.orderKey}) which is evaluated later`,
+            });
+          }
         }
         continue;
       }
@@ -683,8 +717,8 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
       if (!entityKind) continue;
 
       let resolution: TnpRefResolutionResult | null | undefined;
-      if (options.resolveTnpRef) {
-        resolution = options.resolveTnpRef(val, {
+      if (opts.resolveTnpRef) {
+        resolution = opts.resolveTnpRef(val, {
           featureId: feature.id,
           paramKey: key,
           entityKind,
@@ -803,8 +837,46 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
       params: nextParams,
       orderKey: feature.orderKey,
       deleted: false,
-      clock: { ...feature.clock },
+      clock: feature.clock ? { ...feature.clock } : { wallMs: 0, logical: 0, peerId: '' },
     });
+  }
+
+  // Phase 1.5: 3-color DFS multi-node dependency cycle detection over active featureRefKeys edges (#5170).
+  const dfsColor = new Map<string, 0 | 1 | 2>();
+  const dfsStack: string[] = [];
+  const reportedCycles = new Set<string>();
+  const dfsVisit = (u: string): void => {
+    dfsColor.set(u, 1);
+    dfsStack.push(u);
+    const outgoing = depEdges.get(u) ?? [];
+    for (const edge of outgoing) {
+      const v = edge.targetId;
+      const color = dfsColor.get(v) ?? 0;
+      if (color === 1) {
+        const startIdx = dfsStack.indexOf(v);
+        const cyclePath = startIdx >= 0 ? [...dfsStack.slice(startIdx), v] : [u, v];
+        const sigKey = `${u}|${edge.paramKey}|${v}`;
+        if (!reportedCycles.has(sigKey)) {
+          reportedCycles.add(sigKey);
+          invariantViolations.push({
+            featureId: u,
+            relatedFeatureId: v,
+            reason: 'dependency-cycle',
+            affectedParams: [edge.paramKey],
+            message: `Feature "${u}" participates in dependency cycle: ${cyclePath.join(' -> ')}`,
+          });
+        }
+      } else if (color === 0) {
+        dfsVisit(v);
+      }
+    }
+    dfsStack.pop();
+    dfsColor.set(u, 2);
+  };
+  for (const f of activeEntries) {
+    if ((dfsColor.get(f.id) ?? 0) === 0) {
+      dfsVisit(f.id);
+    }
   }
 
   // Phase 2: Cross-feature geometric / parametric invariants on rebound features.
@@ -939,8 +1011,8 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
   }
 
   // Phase 3: Optional custom invariant validator
-  if (options.validateFeatureInvariants) {
-    const customViolations = options.validateFeatureInvariants(reboundFeatures);
+  if (opts.validateFeatureInvariants) {
+    const customViolations = opts.validateFeatureInvariants(reboundFeatures);
     for (const v of customViolations) {
       invariantViolations.push({
         ...v,
@@ -952,10 +1024,10 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
 
   // Phase 4: Optional B-Rep rebuild + strict topology verification
   let brepCheck: BrepValidationSummary | undefined;
-  if (options.rebuildBrep) {
+  if (opts.rebuildBrep) {
     let rebuilt: TBrep | null | undefined;
     try {
-      rebuilt = options.rebuildBrep(reboundFeatures);
+      rebuilt = opts.rebuildBrep(reboundFeatures);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       invariantViolations.push({
@@ -969,8 +1041,8 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
 
     if (rebuilt !== null && rebuilt !== undefined) {
       try {
-        if (options.checkBrep) {
-          brepCheck = options.checkBrep(rebuilt, { strict: true });
+        if (opts.checkBrep) {
+          brepCheck = opts.checkBrep(rebuilt, { strict: true });
         } else if (isBrepValidationSummary(rebuilt)) {
           brepCheck = rebuilt;
         }

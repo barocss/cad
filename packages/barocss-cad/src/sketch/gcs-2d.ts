@@ -1120,20 +1120,24 @@ function presolveConstructiveCluster(
  * Owen/Fudos–Hoffmann rigid-cluster pre-pass, and damped analytic-Jacobian Levenberg-Marquardt.
  */
 export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsSolveResult2 {
+  if (!sketch || typeof sketch !== 'object' || !Array.isArray(sketch.points)) {
+    throw new RangeError('GCS2D: sketch must be a valid object with a points array');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
   for (const pt of sketch.points) {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       throw new RangeError(`GCS2D: point '${pt.id}' coordinates must be finite numbers`);
     }
   }
-  const tol = options.tolerance ?? 1e-7;
-  const maxIter = options.maxIterations ?? 80;
+  const tol = opts.tolerance ?? 1e-7;
+  const maxIter = opts.maxIterations ?? 80;
   const { layout, x0 } = buildLayout(sketch);
   const x = x0.slice();
   const dragMap = new Map<string, GcsDragTarget2>();
-  for (const d of options.drag ?? []) dragMap.set(d.pointId, d);
+  for (const d of opts.drag ?? []) dragMap.set(d.pointId, d);
 
-  const preventInversion = options.preventInversion ?? dragMap.size === 0;
-  const barriers = preventInversion ? extractOrientationBarriers(sketch, options.orientationBarriers) : [];
+  const preventInversion = opts.preventInversion ?? dragMap.size === 0;
+  const barriers = preventInversion ? extractOrientationBarriers(sketch, opts.orientationBarriers) : [];
   const ptFallbackMap = new Map<string, GcsPoint2>();
   for (const p of sketch.points) ptFallbackMap.set(p.id, p);
   const makeGetXY = (vec: Float64Array) => (id: string): readonly [number, number] =>

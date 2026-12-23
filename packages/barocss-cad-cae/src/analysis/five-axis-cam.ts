@@ -291,11 +291,15 @@ export function generateFiveAxisSwarfToolpath(
   topCurve: readonly Cam5Vec3[],
   options: { readonly toolLengthMM?: number; readonly minHeadClearanceZMM?: number; readonly feedMMPerMin?: number } = {},
 ): FiveAxisSwarfResult {
+  if (!Array.isArray(bottomCurve) || !Array.isArray(topCurve)) {
+    throw new RangeError('generateFiveAxisSwarfToolpath: bottomCurve and topCurve must be arrays');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
   const count = Math.min(bottomCurve.length, topCurve.length);
-  if (count < 2) throw new Error('5-axis swarf requires at least 2 guide points');
-  const toolLen = options.toolLengthMM ?? 60;
-  const minHeadZ = options.minHeadClearanceZMM ?? 5;
-  const feed = options.feedMMPerMin ?? 1200;
+  if (count < 2) throw new RangeError('5-axis swarf requires at least 2 guide points');
+  const toolLen = opts.toolLengthMM ?? 60;
+  const minHeadZ = opts.minHeadClearanceZMM ?? 5;
+  const feed = opts.feedMMPerMin ?? 1200;
   if (!Number.isFinite(toolLen) || toolLen <= 0) {
     throw new RangeError(`5-axis swarf toolLengthMM must be finite and positive (got ${toolLen})`);
   }

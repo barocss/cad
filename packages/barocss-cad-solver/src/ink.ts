@@ -411,18 +411,26 @@ export function beautifyInkStrokes(
   strokes: readonly { readonly id: string; readonly points: readonly InkPoint2[] }[],
   options: InkBeautifierOptions = {},
 ): BeautifiedSketchResult {
+  if (!Array.isArray(strokes)) {
+    throw new RangeError('beautifyInkStrokes: strokes must be an array');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
   const primitives: InkPrimitive[] = [];
   let rejectedStrokeCount = 0;
 
   for (const stroke of strokes) {
-    const primitive = recognizeInkStroke(stroke.id, stroke.points, options);
+    if (!stroke || typeof stroke !== 'object' || !Array.isArray(stroke.points)) {
+      rejectedStrokeCount += 1;
+      continue;
+    }
+    const primitive = recognizeInkStroke(stroke.id, stroke.points, opts);
     if (primitive) primitives.push(primitive);
     else rejectedStrokeCount += 1;
   }
 
   return {
     primitives,
-    constraints: inferInkConstraints(primitives, options),
+    constraints: inferInkConstraints(primitives, opts),
     rejectedStrokeCount,
   };
 }

@@ -321,3 +321,69 @@ test('#3444 (3): CamFollowerMate profiles & interoperability with sweepJointCont
     ['follower', 'stopBlock'],
   );
 });
+
+test('#5166: sweepJointContactLimits prevents thin-obstacle tunneling and solveAssembly flags undriven contradictory gear couplers', () => {
+  const makeRectBox = (x0, x1, y0, y1, dz) => {
+    const snap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1] },
+        { id: 'b', kind: 'extrude', sketch: 'sk', height: dz },
+      ],
+    });
+    return outputOf(snap, 'b').brep;
+  };
+
+  const asmTunnel = createAssembly('thin_wall_tunnel_5166')
+    .addPart('base', makeRectBox(0, 2, -50, -48, 10), { fixed: true })
+    .addPart('wall', makeRectBox(24.5, 25.5, 0, 10, 10), { fixed: true })
+    .addPart('pin', makeRectBox(0, 1, 0, 10, 10))
+    .addMate({
+      id: 'pinSlide',
+      kind: 'slider',
+      targetA: { part: 'base', origin: [0, 0, 0], axis: [1, 0, 0], xAxis: [0, 1, 0] },
+      targetB: { part: 'pin', origin: [0, 0, 0], axis: [1, 0, 0], xAxis: [0, 1, 0] },
+    });
+
+  const sw = sweepJointContactLimits(asmTunnel, { mateId: 'pinSlide', minValue: 0, maxValue: 100 });
+  assert.ok(sw.firstContactValue !== null, 'must not tunnel through 1 mm wall under default 18-step grid');
+  near(sw.firstContactValue, 23.5, 0.15, 'thin wall first contact mm');
+  assert.deepEqual([...(sw.contactPair ?? [])].sort(), ['pin', 'wall']);
+  assert.ok(sw.freeRange[1] < 24.0);
+
+  // Undriven contradictory parallel gear couplers (c_a: j2 = j1 + 30, c_b: j2 = j1 + 0)
+  const blk = createBoxBrep(10, 10, 10);
+  const asmConflict = createAssembly('undriven_coupler_conflict_5166')
+    .addPart('frame', createBoxBrep(50, 50, 10), { fixed: true })
+    .addPart('g1', blk)
+    .addPart('g2', blk)
+    .addMate({ id: 'j1', kind: 'revolute', targetA: { part: 'frame', origin: [0, 0, 10], axis: [0, 0, 1] }, targetB: { part: 'g1', origin: [0, 0, 0], axis: [0, 0, 1] } })
+    .addMate({ id: 'j2', kind: 'revolute', targetA: { part: 'frame', origin: [25, 0, 10], axis: [0, 0, 1] }, targetB: { part: 'g2', origin: [0, 0, 0], axis: [0, 0, 1] } })
+    .addMate({ id: 'c_a', kind: 'gear', driverMateId: 'j1', drivenMateId: 'j2', ratio: 1, direction: 'same', phaseOffsetDeg: 30 })
+    .addMate({ id: 'c_b', kind: 'gear', driverMateId: 'j1', drivenMateId: 'j2', ratio: 1, direction: 'same', phaseOffsetDeg: 0 });
+
+  const conflictRes = solveAssembly(asmConflict);
+  assert.equal(conflictRes.ok, false);
+  assert.notEqual(conflictRes.status, 'under-constrained');
+  assert.ok(conflictRes.conflictingMates.includes('c_a'));
+  assert.ok(conflictRes.conflictingMates.includes('c_b'));
+  assert.ok(conflictRes.residualRad > 0.5, `expected >= 30 deg (~0.52 rad) residual, got ${conflictRes.residualRad}`);
+
+  // Undriven consistent non-unit-gain cycle (j2 = j1 + 15 and j2 = -j1 -> unique solution j1 = -7.5, j2 = 7.5)
+  const asmUnique = createAssembly('undriven_coupler_unique_5166')
+    .addPart('frame', createBoxBrep(50, 50, 10), { fixed: true })
+    .addPart('g1', blk)
+    .addPart('g2', blk)
+    .addMate({ id: 'j1', kind: 'revolute', targetA: { part: 'frame', origin: [0, 0, 10], axis: [0, 0, 1] }, targetB: { part: 'g1', origin: [0, 0, 0], axis: [0, 0, 1] } })
+    .addMate({ id: 'j2', kind: 'revolute', targetA: { part: 'frame', origin: [25, 0, 10], axis: [0, 0, 1] }, targetB: { part: 'g2', origin: [0, 0, 0], axis: [0, 0, 1] } })
+    .addMate({ id: 'c_same', kind: 'gear', driverMateId: 'j1', drivenMateId: 'j2', ratio: 1, direction: 'same', phaseOffsetDeg: 15 })
+    .addMate({ id: 'c_opp', kind: 'gear', driverMateId: 'j1', drivenMateId: 'j2', ratio: 1, direction: 'opposite', phaseOffsetDeg: 0 });
+
+  const uniqueRes = solveAssembly(asmUnique);
+  assert.equal(uniqueRes.ok, true);
+  assert.equal(uniqueRes.conflictingMates.length, 0);
+  assert.ok(uniqueRes.residualRad < 1e-6);
+});

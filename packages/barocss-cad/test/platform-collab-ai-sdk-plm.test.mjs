@@ -588,3 +588,46 @@ test('#5002 reconcileMergedFeatureGraph is 100% commutative and order-independen
     }
   }
 });
+
+test('#5170 reconcileMergedFeatureGraph rejects 2-node and 3-node parent cycles, causal order inversions, and null inputs', () => {
+  const twoNodeCycle = reconcileMergedFeatureGraph([
+    {
+      id: 'f1',
+      kind: 'extrude',
+      orderKey: 1,
+      deleted: false,
+      clock: { wallMs: 1, logical: 0, peerId: 'A' },
+      params: { parentId: 'f2', width: 20, height: 10 },
+    },
+    {
+      id: 'f2',
+      kind: 'fillet',
+      orderKey: 2,
+      deleted: false,
+      clock: { wallMs: 2, logical: 0, peerId: 'B' },
+      params: { parentId: 'f1', filletRadius: 2 },
+    },
+  ]);
+  assert.equal(twoNodeCycle.valid, false);
+  assert.ok(twoNodeCycle.invariantViolations.some(v => v.reason === 'dependency-cycle'));
+  assert.ok(twoNodeCycle.invariantViolations.some(v => v.reason === 'causal-order-inversion'));
+
+  const threeNodeCycle = reconcileMergedFeatureGraph([
+    { id: 'a', kind: 'extrude', orderKey: 1, deleted: false, clock: { wallMs: 1, logical: 0, peerId: 'A' }, params: { parentId: 'b', height: 10 } },
+    { id: 'b', kind: 'fillet', orderKey: 2, deleted: false, clock: { wallMs: 2, logical: 0, peerId: 'B' }, params: { parentId: 'c', radius: 1 } },
+    { id: 'c', kind: 'chamfer', orderKey: 3, deleted: false, clock: { wallMs: 3, logical: 0, peerId: 'C' }, params: { parentId: 'a', distance: 1 } },
+  ]);
+  assert.equal(threeNodeCycle.valid, false);
+  assert.ok(threeNodeCycle.invariantViolations.some(v => v.reason === 'dependency-cycle'));
+
+  const forwardRefOnly = reconcileMergedFeatureGraph([
+    { id: 'early', kind: 'fillet', orderKey: 1, deleted: false, clock: { wallMs: 1, logical: 0, peerId: 'A' }, params: { parentId: 'late', radius: 1 } },
+    { id: 'late', kind: 'extrude', orderKey: 10, deleted: false, clock: { wallMs: 2, logical: 0, peerId: 'B' }, params: { width: 20, height: 10 } },
+  ]);
+  assert.equal(forwardRefOnly.valid, false);
+  assert.ok(forwardRefOnly.invariantViolations.some(v => v.reason === 'causal-order-inversion'));
+  assert.ok(!forwardRefOnly.invariantViolations.some(v => v.reason === 'dependency-cycle'));
+
+  assert.throws(() => reconcileMergedFeatureGraph(null), RangeError);
+  assert.throws(() => reconcileMergedFeatureGraph([null]), RangeError);
+});

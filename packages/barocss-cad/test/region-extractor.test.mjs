@@ -128,3 +128,109 @@ test('reports DUPLICATE_SEGMENT, OPEN_ENDPOINT, and MICRO_GAP diagnostics with l
   assert.ok(codes.has('OPEN_ENDPOINT'));
   assert.ok(codes.has('MICRO_GAP'));
 });
+
+test('#5165: extracts arc & spline loops, splits T-junctions, classifies concave C-holes, prunes inward spurs, and guards null input', () => {
+  // 1) Closed stadium (2 lines + 2 semicircular R=10 arcs) -> exact area = 40*20 + pi*100
+  const slot = extractPlanarRegions({
+    vertices: [
+      { id: 'v0', x: 0, y: -10 },
+      { id: 'v1', x: 40, y: -10 },
+      { id: 'v2', x: 40, y: 10 },
+      { id: 'v3', x: 0, y: 10 },
+      { id: 'cR', x: 40, y: 0 },
+      { id: 'cL', x: 0, y: 0 },
+    ],
+    segments: [
+      { id: 'bot', kind: 'line', startVertexId: 'v0', endVertexId: 'v1' },
+      { id: 'arcR', kind: 'arc', startVertexId: 'v1', endVertexId: 'v2', centerVertexId: 'cR', ccw: true },
+      { id: 'top', kind: 'line', startVertexId: 'v2', endVertexId: 'v3' },
+      { id: 'arcL', kind: 'arc', startVertexId: 'v3', endVertexId: 'v0', centerVertexId: 'cL', ccw: true },
+    ],
+  });
+  assert.equal(slot.regions.length, 1);
+  assert.equal(slot.diagnostics.length, 0);
+  assert.ok(Math.abs(slot.regions[0].area - (800 + Math.PI * 100)) < 1e-6);
+  assert.ok(Math.abs(slot.regions[0].perimeter - (80 + 2 * Math.PI * 10)) < 1e-6);
+
+  // 2) Closed quad with cubic Bezier spline edge
+  const splineQuad = extractPlanarRegions({
+    vertices: [
+      { id: 'q0', x: 0, y: 0 },
+      { id: 'q1', x: 20, y: 0 },
+      { id: 'q2', x: 20, y: 10 },
+      { id: 'q3', x: 0, y: 10 },
+    ],
+    segments: [
+      { id: 'sp', kind: 'spline', startVertexId: 'q0', endVertexId: 'q1', handles: { c1: [6, -5], c2: [14, -5] } },
+      { id: 'r', kind: 'line', startVertexId: 'q1', endVertexId: 'q2' },
+      { id: 't', kind: 'line', startVertexId: 'q2', endVertexId: 'q3' },
+      { id: 'l', kind: 'line', startVertexId: 'q3', endVertexId: 'q0' },
+    ],
+  });
+  assert.equal(splineQuad.regions.length, 1);
+  assert.equal(splineQuad.diagnostics.length, 0);
+  assert.ok(splineQuad.regions[0].area > 200);
+
+  // 3) T-junction partition splits 100x60 rectangle into two 3000 mm^2 regions without false OPEN_ENDPOINT
+  const tj = extractPlanarRegions({
+    vertices: [
+      { id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 100, y: 0 },
+      { id: 'v2', x: 100, y: 60 }, { id: 'v3', x: 0, y: 60 },
+      { id: 'm0', x: 50, y: 0 }, { id: 'm1', x: 50, y: 60 },
+    ],
+    segments: [
+      { id: 'b', kind: 'line', startVertexId: 'v0', endVertexId: 'v1' },
+      { id: 'r', kind: 'line', startVertexId: 'v1', endVertexId: 'v2' },
+      { id: 't', kind: 'line', startVertexId: 'v2', endVertexId: 'v3' },
+      { id: 'l', kind: 'line', startVertexId: 'v3', endVertexId: 'v0' },
+      { id: 'mid', kind: 'line', startVertexId: 'm0', endVertexId: 'm1' },
+    ],
+  });
+  assert.equal(tj.regions.length, 2);
+  assert.ok(tj.regions.every(r => Math.abs(r.area - 3000) < 1e-6));
+  assert.equal(tj.diagnostics.filter(d => d.code === 'OPEN_ENDPOINT').length, 0);
+
+  // 4) Deep concave C-shaped hole inside C-shaped outer ring
+  const cOuter = [[0, 0], [100, 0], [100, 20], [20, 20], [20, 80], [100, 80], [100, 100], [0, 100]];
+  const cInner = [[5, 5], [95, 5], [95, 15], [15, 15], [15, 85], [95, 85], [95, 95], [5, 95]];
+  const cRes = extractPlanarRegions({
+    vertices: [
+      ...cOuter.map(([x, y], i) => ({ id: `o${i}`, x, y })),
+      ...cInner.map(([x, y], i) => ({ id: `i${i}`, x, y })),
+    ],
+    segments: [
+      ...cOuter.map((_, i) => ({ id: `os${i}`, kind: 'line', startVertexId: `o${i}`, endVertexId: `o${(i + 1) % cOuter.length}` })),
+      ...cInner.map((_, i) => ({ id: `is${i}`, kind: 'line', startVertexId: `i${i}`, endVertexId: `i${(i + 1) % cInner.length}` })),
+    ],
+  });
+  assert.equal(cRes.regions.length, 2);
+  assert.equal(cRes.regions[0].area, 5200);
+  assert.equal(cRes.regions[0].netArea, 2700);
+  assert.equal(cRes.regions[1].isHole, true);
+  assert.equal(cRes.regions[1].depth, 1);
+  assert.equal(cRes.regions[1].parentRegionId, cRes.regions[0].id);
+
+  // 5) Inward spur is pruned from perimeter & boundarySegmentIds while preserving OPEN_ENDPOINT diagnostic
+  const spur = extractPlanarRegions({
+    vertices: [
+      { id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 100, y: 0 },
+      { id: 'v2', x: 100, y: 100 }, { id: 'v3', x: 0, y: 100 },
+      { id: 'sp', x: 30, y: 30 },
+    ],
+    segments: [
+      { id: 's0', kind: 'line', startVertexId: 'v0', endVertexId: 'v1' },
+      { id: 's1', kind: 'line', startVertexId: 'v1', endVertexId: 'v2' },
+      { id: 's2', kind: 'line', startVertexId: 'v2', endVertexId: 'v3' },
+      { id: 's3', kind: 'line', startVertexId: 'v3', endVertexId: 'v0' },
+      { id: 'spur', kind: 'line', startVertexId: 'v0', endVertexId: 'sp' },
+    ],
+  });
+  assert.equal(spur.regions.length, 1);
+  assert.ok(Math.abs(spur.regions[0].perimeter - 400) < 1e-6);
+  assert.ok(!spur.regions[0].boundarySegmentIds.includes('spur'));
+  assert.equal(spur.diagnostics.filter(d => d.code === 'OPEN_ENDPOINT').length, 1);
+
+  // 6) Null / malformed input guard (#5170)
+  assert.throws(() => extractPlanarRegions(null), RangeError);
+  assert.throws(() => extractPlanarRegions({}), RangeError);
+});
