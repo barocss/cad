@@ -10,15 +10,16 @@
 // occurrences keep their own `joints`. Cam couplings inside are read (a follower takes its leader's value); gear pairs are not built here, so a gear's follower holds its pose.
 import type { InstanceRigidity, PartInstance, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
-import { clean, eulerOf, placementOf, rotationMatrix, axisAngle, matMul, type Mat3 } from '../engine/placement';
-import { hostOf, splitPart } from '../engine/occurrences';
+import { clean, eulerOf, placementOf, axisAngle, matMul, type Mat3 } from '../engine/placement';
+import { splitPart } from '../engine/occurrences';
 import { add, cross, dot, len, sub, type Vec3 } from '../engine/vec3';
-import { BASE, mateCurveSegments, planesAligned, type FaceTable, type Mate, type MateFace } from './mates';
+import { BASE, mateCurveSegments, planesAligned, type Mate, type MateFace } from './mates';
 import { solveDoc, type Edited } from './edit';
 import { tablesFor } from './faces';
 import { evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathSample } from './pathCurve';
 import { jointTreeOf, type Joint, type JointTree } from '../robot/joints';
 import { forwardKinematics, invert, type Motion } from '../robot/fk';
+import { closeLoops, loopCloserOf, type LoopCloser } from '../robot/loop';
 import { jointValuesIn, jointValuesOut } from '../robot/units';
 import { drivenRefusal } from './patterns';
 import { valuesProblem } from '../engine/jointValues';
@@ -42,30 +43,97 @@ export function isExplicitlyRigidInstance(inst: Pick<PartInstance, 'rigidity' | 
   return inst.rigidity === 'rigid' || (inst.rigidity !== 'flexible' && inst.flexible === false);
 }
 
-const cachedTrees = new WeakMap<StudioDoc, JointTree | null>();
+interface SubKinematics {
+  readonly tree: JointTree;
+  readonly closer: LoopCloser | null;
+  readonly driverKeys: readonly string[];
+  readonly passiveLoopKeys: ReadonlySet<string>;
+}
+
+const WHO = '\u0001who\u0001';
+const cachedKinematics = new WeakMap<StudioDoc, { kin: SubKinematics } | { problem: string }>();
+
+function stripRefusalCode(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/^\[[A-Z0-9_]+\]\s*/, '');
+}
+
+function kinematicsOfSub(sub: StudioDoc, host: string): { kin: SubKinematics } | { problem: string } {
+  if (!sub.instances?.length) return { problem: `${host} is not a sub-assembly: it holds no parts, so it has no joints` };
+  if (!sub.mates?.length) return { problem: `${host} has no mates between its parts, so it has no joints` };
+  let entry = cachedKinematics.get(sub);
+  if (!entry) {
+    const solved = solveDoc(sub);
+    const tree = jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tablesFor(solved.doc));
+    const bad = tree.problems[0];
+    if (bad) {
+      entry = { problem: `${WHO}: ${bad.message}` };
+    } else if (tree.loops.length) {
+      try {
+        const closer = loopCloserOf(solved.doc, tree);
+        const passiveLoopKeys = new Set<string>(closer ? closer.free.filter(k => !closer.drivers.includes(k)) : []);
+        const driverKeys = tree.joints
+          .filter(j => j.type !== 'fixed' && !j.mimic && !passiveLoopKeys.has(j.key))
+          .map(j => j.key);
+        if (!driverKeys.length) {
+          entry = { problem: `${WHO}: its closed loop leaves 0 degrees of freedom` };
+        } else {
+          entry = { kin: { tree, closer, driverKeys, passiveLoopKeys } };
+        }
+      } catch (err) {
+        entry = { problem: `${WHO}: ${stripRefusalCode(err)}` };
+      }
+    } else {
+      const driverKeys = tree.joints.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key);
+      entry = { kin: { tree, closer: null, driverKeys, passiveLoopKeys: new Set() } };
+    }
+    cachedKinematics.set(sub, entry);
+  }
+  return 'problem' in entry ? { problem: entry.problem.split(WHO).join(host) } : entry;
+}
+
+function closeSubJoints(
+  kin: SubKinematics,
+  rawJoints: Readonly<Record<string, number>>,
+  who: string,
+  from?: Readonly<Record<string, number>>,
+): { ok: true; values: Record<string, number> } | { ok: false; problem: string } {
+  if (!kin.closer) return { ok: true, values: { ...rawJoints } };
+  const loopDrivers: Record<string, number> = {};
+  let anyNonZero = false;
+  for (const k of kin.closer.drivers) {
+    const v = rawJoints[k] ?? 0;
+    loopDrivers[k] = v;
+    if (Math.abs(v) > 1e-15) anyNonZero = true;
+  }
+  if (!anyNonZero && !from) {
+    const zeroed: Record<string, number> = { ...rawJoints };
+    for (const k of kin.closer.free) zeroed[k] ??= 0;
+    return { ok: true, values: zeroed };
+  }
+  try {
+    const closed = closeLoops(kin.tree, kin.closer, loopDrivers, from);
+    return { ok: true, values: { ...rawJoints, ...closed.q } };
+  } catch (err) {
+    if (from) {
+      try {
+        const fallback = closeLoops(kin.tree, kin.closer, loopDrivers);
+        return { ok: true, values: { ...rawJoints, ...fallback.q } };
+      } catch (err2) {
+        return { ok: false, problem: `${who}: ${stripRefusalCode(err2)}` };
+      }
+    }
+    return { ok: false, problem: `${who}: ${stripRefusalCode(err)}` };
+  }
+}
 
 /** The solved joint tree of a sub-assembly (cached per document object), or `null` when it cannot pose. */
 export function subassemblyTreeOf(sub: StudioDoc): JointTree | null {
   if (!sub.instances?.length || !sub.mates?.length) return null;
-  if (cachedTrees.has(sub)) return cachedTrees.get(sub)!;
-  const solved = solveDoc(sub);
-  const tree = jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tablesFor(solved.doc));
-  const ok = !tree.problems.length && !tree.loops.length ? tree : null;
-  cachedTrees.set(sub, ok);
-  return ok;
+  const k = kinematicsOfSub(sub, SUB_DUMMY);
+  return 'kin' in k ? k.kin.tree : null;
 }
-
-/** The joint tree of a sub-assembly as its saved placements stand, or why it has none that can pose it. */
-function treeOfSub(sub: StudioDoc, host: string): { tree: JointTree } | { problem: string } {
-  if (!sub.instances?.length) return { problem: `${host} is not a sub-assembly: it holds no parts, so it has no joints` };
-  if (!sub.mates?.length) return { problem: `${host} has no mates between its parts, so it has no joints` };
-  const solved = solveDoc(sub), tree = jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tablesFor(solved.doc));
-  const bad = tree.problems[0];
-  if (bad) return { problem: `${host}: ${bad.message}` };
-  if (tree.loops.length) return { problem: `${host}: ${tree.loops[0].message}` };
-  cachedTrees.set(sub, tree);
-  return { tree };
-}
+const SUB_DUMMY = 'sub';
 
 /** A joint of a sub-assembly as the studio and the tools list it (degrees for a turn, mm for a slide). */
 export interface InstanceJoint { key: string; type: 'revolute' | 'continuous' | 'prismatic'; parent: string; child: string; value: number; lower?: number; upper?: number }
@@ -85,26 +153,35 @@ export function instanceJointsOf(doc: StudioDoc, part: string): InstanceJoints {
 /** The same for an occurrence itself (the studio's panel reads it from the selected instance). */
 export function jointsOfInstance(inst: PartInstance): InstanceJoints {
   const part = inst.id, rigidity = instanceRigidity(inst), flexible = rigidity === 'flexible';
-  const t = treeOfSub(inst.doc, `${inst.name} (${inst.id})`);
-  if ('problem' in t) return { part, rigidity, flexible, joints: [], problem: t.problem };
+  const kRes = kinematicsOfSub(inst.doc, `${inst.name} (${inst.id})`);
+  if ('problem' in kRes) return { part, rigidity, flexible, joints: [], problem: kRes.problem };
+  const { kin } = kRes;
   const activeJoints = isExplicitlyRigidInstance(inst) ? {} : (inst.joints ?? {});
-  const own = jointValuesOut(t.tree, activeJoints), joints = t.tree.joints.filter(j => j.type !== 'fixed' && !j.mimic).map((j): InstanceJoint => {
+  const own = jointValuesOut(kin.tree, activeJoints);
+  const driverSet = new Set(kin.driverKeys);
+  const joints = kin.tree.joints.filter(j => driverSet.has(j.key)).map((j): InstanceJoint => {
     const turn = j.type !== 'prismatic', k = turn ? DEG : 1, l = j.limit;
     return { key: j.key, type: j.type as InstanceJoint['type'], parent: j.parent, child: j.child, value: own[j.key] ?? 0, ...(l?.lower !== undefined ? { lower: clean(l.lower / k, 1e-9) } : {}), ...(l?.upper !== undefined ? { upper: clean(l.upper / k, 1e-9) } : {}) };
   });
-  const why = isExplicitlyRigidInstance(inst) ? null : jointsProblem(inst, t.tree);
+  const why = isExplicitlyRigidInstance(inst) ? null : jointsProblem(inst, kin);
   return { part, rigidity, flexible, joints, ...(why ? { problem: why } : {}) };
 }
 
 /** Why an occurrence's stored values cannot pose its sub-assembly (plain words), or null. */
-function jointsProblem(inst: PartInstance, tree: JointTree, who = `${inst.name} (${inst.id})`): string | null {
+function jointsProblem(inst: PartInstance, kin: SubKinematics, who = `${inst.name} (${inst.id})`): string | null {
   if (!inst.joints) return null;
   const bad = valuesProblem(inst.joints, who);
   if (bad) return bad;
-  const fk = forwardKinematics(tree, inst.joints), movable = tree.joints.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key);
-  if (fk.unknown.length) return `${who} has no joint "${fk.unknown[0]}"; its joints: ${movable.join(', ') || 'none'}`;
+  const { tree, driverKeys, passiveLoopKeys } = kin;
+  const fk0 = forwardKinematics(tree, inst.joints);
+  if (fk0.unknown.length) return `${who} has no joint "${fk0.unknown[0]}"; its joints: ${driverKeys.join(', ') || 'none'}`;
   const follower = Object.keys(inst.joints).find(k => tree.joints.find(j => j.key === k)?.mimic);
   if (follower) return `${who}: joint "${follower}" follows another joint and takes no value of its own`;
+  const passive = Object.keys(inst.joints).find(k => passiveLoopKeys.has(k));
+  if (passive) return `${who}: joint "${passive}" is a passive loop joint solved from ${kin.closer?.drivers.join(', ') || 'its driver'} and takes no value of its own`;
+  const closed = closeSubJoints(kin, inst.joints, who);
+  if (!closed.ok) return closed.problem;
+  const fk = forwardKinematics(tree, closed.values);
   if (fk.outOfLimits.length) { const k = fk.outOfLimits[0], j = tree.joints.find(x => x.key === k)!, l = j.limit!, u = j.type === 'prismatic' ? 'mm' : 'degrees', s = j.type === 'prismatic' ? 1 : DEG; return `${who}: joint "${k}" is ${Number((fk.values[k] / s).toFixed(6))} ${u}, outside its limits ${l.lower !== undefined ? Number((l.lower / s).toFixed(6)) : 'no lower limit'} to ${l.upper !== undefined ? Number((l.upper / s).toFixed(6)) : 'no upper limit'}`; }
   return null;
 }
@@ -120,11 +197,8 @@ function moved(i: PartInstance, d: Motion): PartInstance {
 const still = (d: Motion) => d.t[0] === 0 && d.t[1] === 0 && d.t[2] === 0 && d.R[0] === 1 && d.R[1] === 0 && d.R[2] === 0 && d.R[3] === 0 && d.R[4] === 1 && d.R[5] === 0 && d.R[6] === 0 && d.R[7] === 0 && d.R[8] === 1;
 
 interface Posed { doc: StudioDoc; problem?: string }
-// (Per sub-assembly document object and values: posed once for as long as both stand, as the folds are.)
 const posed = new WeakMap<StudioDoc, Map<string, Posed>>();
 
-/** Stands in cached problem text for the occurrence's name and id (the same sub-assembly document can be several occurrences). */
-const WHO = '\u0001who\u0001';
 /** The sub-assembly of an occurrence with its joint values applied, and the problem when they cannot be (then the document as saved). */
 export function poseOf(inst: PartInstance): Posed {
   if (isExplicitlyRigidInstance(inst)) return { doc: inst.doc };
@@ -142,13 +216,14 @@ export function poseOf(inst: PartInstance): Posed {
 }
 
 function pose(inst: PartInstance): Posed {
-  const t = treeOfSub(inst.doc, WHO);
-  if ('problem' in t) return { doc: inst.doc, problem: t.problem };
-  const why = jointsProblem(inst, t.tree, WHO);
+  const kRes = kinematicsOfSub(inst.doc, WHO);
+  if ('problem' in kRes) return { doc: inst.doc, problem: kRes.problem };
+  const why = jointsProblem(inst, kRes.kin, WHO);
   if (why) return { doc: inst.doc, problem: why };
-  // (Checked first, then: all values zero is the saved pose, the very document.)
   if (Object.values(inst.joints!).every(v => v === 0)) return { doc: inst.doc };
-  const fk = forwardKinematics(t.tree, inst.joints!);
+  const closed = closeSubJoints(kRes.kin, inst.joints!, WHO);
+  if (!closed.ok) return { doc: inst.doc, problem: closed.problem };
+  const fk = forwardKinematics(kRes.kin.tree, closed.values);
   return { doc: { ...inst.doc, instances: inst.doc.instances!.map(n => { const d = fk.motions.get(n.id); return d && !still(d) ? moved(n, d) : n; }) } };
 }
 /**
@@ -213,27 +288,28 @@ export function setInstanceJoints(doc: StudioDoc, o: SetInstanceJointsOptions): 
   if (driven) throw driven;
   if (!o.joints || typeof o.joints !== 'object' || Array.isArray(o.joints)) throw refusal('VALUE', `${inst.name} (${inst.id}): "joints" is an object of joint key to value, e.g. {"base~lid": 45}.`);
   const who = `${inst.name} (${inst.id})`;
-  // (Back to the saved pose needs no tree: it clears values a sub-assembly edited since can no longer read.)
   if (o.replace && !Object.keys(o.joints).length) { const rigid: PartInstance = { ...inst }; delete rigid.joints; return solveDoc({ ...doc, instances: instances.map(i => i.id === inst.id ? rigid : i) }, instances); }
   if (isExplicitlyRigidInstance(inst)) throw refusal('VALUE', `${who} is set to Rigid; switch it to Flexible to articulate its joints.`);
-  const t = treeOfSub(inst.doc, who);
-  if ('problem' in t) throw refusal('VALUE', `${t.problem}.`);
-  const movable = t.tree.joints.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key);
+  const kRes = kinematicsOfSub(inst.doc, who);
+  if ('problem' in kRes) throw refusal('VALUE', `${kRes.problem}.`);
+  const { kin } = kRes;
+  const movable = kin.driverKeys;
   const given: Record<string, number> = {};
   for (const [k, v] of Object.entries(o.joints)) {
-    const j = t.tree.joints.find(x => x.key === k);
+    const j = kin.tree.joints.find(x => x.key === k);
     if (!j) throw refusal('VALUE', `${who} has no joint "${k}"${k.includes('/') ? ' (only the joints of its own parts, not of a sub-assembly inside it)' : ''}; its joints: ${movable.join(', ') || 'none'}.`);
     if (j.type === 'fixed' || j.mimic) throw refusal('VALUE', `${who}: joint "${k}" ${j.mimic ? `follows ${j.mimic.joint}` : 'is fixed'} and takes no value.`);
+    if (kin.passiveLoopKeys.has(k)) throw refusal('VALUE', `${who}: joint "${k}" is a passive loop joint solved from ${kin.closer?.drivers.join(', ') || 'its driver'} and takes no value of its own.`);
     if (v === null) continue;
     if (typeof v !== 'number' || !Number.isFinite(v)) throw refusal('VALUE', `${who}: joint "${k}" needs a number (${j.type === 'prismatic' ? 'mm' : 'degrees'}), not ${JSON.stringify(v)}.`);
     given[k] = v;
   }
   const radians: Record<string, number> = o.replace ? {} : { ...inst.joints };
   for (const k of Object.keys(o.joints)) if (o.joints[k] === null) delete radians[k];
-  Object.assign(radians, jointValuesIn(t.tree, given));
+  Object.assign(radians, jointValuesIn(kin.tree, given));
   for (const k of Object.keys(radians)) radians[k] = Math.round(radians[k] * 1e12) / 1e12;
   const next: PartInstance = { ...inst, joints: radians };
-  const why = jointsProblem(next, t.tree);
+  const why = jointsProblem(next, kin);
   if (why) throw refusal('VALUE', `${why}.`);
   if (!Object.keys(radians).length) delete next.joints;
   return solveDoc({ ...doc, instances: instances.map(i => i.id === inst.id ? next : i) }, instances);
@@ -266,8 +342,10 @@ export function linkOfPart(part: string): string {
   return path.length ? path[0] : BASE;
 }
 
-/** Movable non-mimic joints in `tree` sitting upstream of `linkId` from `tree.base`. */
-function upstreamJointKeys(tree: JointTree, linkId: string): Set<string> {
+/** Independent driver joint keys in `kin` that move `linkId` relative to `tree.base` (including closed-loop drivers). */
+function upstreamJointKeys(kin: SubKinematics, linkId: string): Set<string> {
+  const { tree, closer } = kin;
+  const loopAll = closer ? new Set(closer.all) : null;
   const parentOf = new Map<string, Joint>();
   for (const j of tree.joints) parentOf.set(j.child, j);
   const byKey = new Map<string, Joint>(tree.joints.map(j => [j.key, j]));
@@ -278,13 +356,21 @@ function upstreamJointKeys(tree: JointTree, linkId: string): Set<string> {
     const j = parentOf.get(cur);
     if (!j) break;
     if (j.type !== 'fixed') {
-      let root = j;
-      for (let g = 0; root.mimic && g < tree.joints.length; g++) {
-        const leader = byKey.get(root.mimic.joint);
-        if (!leader) break;
-        root = leader;
+      if (loopAll && loopAll.has(j.key)) {
+        for (const d of closer!.drivers) keys.add(d);
+      } else {
+        let root = j;
+        for (let g = 0; root.mimic && g < tree.joints.length; g++) {
+          const leader = byKey.get(root.mimic.joint);
+          if (!leader) break;
+          root = leader;
+        }
+        if (loopAll && loopAll.has(root.key)) {
+          for (const d of closer!.drivers) keys.add(d);
+        } else if (root.type !== 'fixed' && !root.mimic && !kin.passiveLoopKeys.has(root.key)) {
+          keys.add(root.key);
+        }
       }
-      if (root.type !== 'fixed' && !root.mimic) keys.add(root.key);
     }
     cur = j.parent;
   }
@@ -294,9 +380,9 @@ function upstreamJointKeys(tree: JointTree, linkId: string): Set<string> {
 /** Whether `part` (`<instId>/...`) lies on an articulated child link of a flexible sub-assembly occurrence. */
 export function isFlexibleChildPart(inst: PartInstance, part: string): boolean {
   if (!isFlexibleInstance(inst)) return false;
-  const tree = subassemblyTreeOf(inst.doc);
-  if (!tree) return false;
-  return upstreamJointKeys(tree, linkOfPart(part)).size > 0;
+  const kRes = kinematicsOfSub(inst.doc, SUB_DUMMY);
+  if ('problem' in kRes) return false;
+  return upstreamJointKeys(kRes.kin, linkOfPart(part)).size > 0;
 }
 
 const toMat3 = (r: ArrayLike<number>): Mat3 => [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]];
@@ -330,9 +416,11 @@ export function transformFace(f: MateFace, R: Mat3, t: Vec3): MateFace {
 /** Convert a face of `part` read from `inst`'s current `bodyDocOf(inst)` back to canonical `q = 0` sub-assembly frame. */
 export function unposeFlexibleFace(inst: PartInstance, part: string, face: MateFace): MateFace {
   if (isExplicitlyRigidInstance(inst) || !inst.joints || poseOf(inst).problem) return face;
-  const tree = subassemblyTreeOf(inst.doc);
-  if (!tree) return face;
-  const motion = forwardKinematics(tree, inst.joints).motions.get(linkOfPart(part));
+  const kRes = kinematicsOfSub(inst.doc, SUB_DUMMY);
+  if ('problem' in kRes) return face;
+  const closed = closeSubJoints(kRes.kin, inst.joints, SUB_DUMMY);
+  if (!closed.ok) return face;
+  const motion = forwardKinematics(kRes.kin.tree, closed.values).motions.get(linkOfPart(part));
   if (!motion || still(motion)) return face;
   const inv = invert(motion);
   return transformFace(face, toMat3(inv.R), toVec3(inv.t));
@@ -341,9 +429,11 @@ export function unposeFlexibleFace(inst: PartInstance, part: string, face: MateF
 /** Pose a canonical `q = 0` face of `part` on `inst` to joint values `q`. */
 export function reposeFlexibleFace(inst: PartInstance, part: string, faceAtQ0: MateFace, q: Readonly<Record<string, number>> | undefined): MateFace {
   if (!q || isExplicitlyRigidInstance(inst)) return faceAtQ0;
-  const tree = subassemblyTreeOf(inst.doc);
-  if (!tree) return faceAtQ0;
-  const motion = forwardKinematics(tree, q).motions.get(linkOfPart(part));
+  const kRes = kinematicsOfSub(inst.doc, SUB_DUMMY);
+  if ('problem' in kRes) return faceAtQ0;
+  const closed = closeSubJoints(kRes.kin, q, SUB_DUMMY);
+  if (!closed.ok) return faceAtQ0;
+  const motion = forwardKinematics(kRes.kin.tree, closed.values).motions.get(linkOfPart(part));
   if (!motion || still(motion)) return faceAtQ0;
   return transformFace(faceAtQ0, toMat3(motion.R), toVec3(motion.t));
 }
@@ -563,10 +653,13 @@ export function solveFlexibleOccurrenceMates(params: {
   partName: string;
 }): FlexibleSolveOutput {
   const { inst, R, t, baseTerms, childTerms, allowHostFreeDof, partName } = params;
-  const tree = subassemblyTreeOf(inst.doc);
-  if (!tree) return { R, t, joints: inst.joints, problems: [] };
+  const kRes = kinematicsOfSub(inst.doc, partName);
+  if ('problem' in kRes) return { R, t, joints: inst.joints, problems: [] };
+  const { kin } = kRes;
+  const { tree } = kin;
+  const driverSet = new Set(kin.driverKeys);
 
-  const freeJoints = tree.joints.filter(j => j.type !== 'fixed' && !j.mimic);
+  const freeJoints = tree.joints.filter(j => driverSet.has(j.key));
   const qBase: Record<string, number> = {};
   for (const j of freeJoints) {
     const raw = inst.joints?.[j.key] ?? 0;
@@ -574,7 +667,7 @@ export function solveFlexibleOccurrenceMates(params: {
     qBase[j.key] = clamp(raw, lo, hi);
   }
   const activeKeySet = new Set<string>();
-  for (const ct of childTerms) for (const k of upstreamJointKeys(tree, linkOfPart(ct.mate.b.part))) activeKeySet.add(k);
+  for (const ct of childTerms) for (const k of upstreamJointKeys(kin, linkOfPart(ct.mate.b.part))) activeKeySet.add(k);
   const activeJoints = freeJoints.filter(j => activeKeySet.has(j.key));
   if (!activeJoints.length) return { R, t, joints: inst.joints, problems: [] };
 
@@ -583,12 +676,39 @@ export function solveFlexibleOccurrenceMates(params: {
     if (term.mate.kind === 'path') preparedPaths.set(term, preparePathTerm(term));
   }
 
+  // Reference residual count at q=0 so unreachable/past-toggle loop trials return a dimension-consistent penalty vector
+  const sampleResCount = new Map<readonly FlexibleTermInput[], number>();
+  let warmLoopValues: Record<string, number> | undefined;
+
   const evalAll = (RCur: Mat3, tCur: Vec3, qVec: readonly number[], terms: readonly FlexibleTermInput[], flips?: (1 | -1 | undefined)[]) => {
     const qMap: Record<string, number> = { ...qBase };
     for (let i = 0; i < activeJoints.length; i++) qMap[activeJoints[i].key] = qVec[i];
-    const fk = forwardKinematics(tree, qMap);
+    const closed = closeSubJoints(kin, qMap, partName, warmLoopValues);
+    if (!closed.ok) {
+      const mCount = sampleResCount.get(terms) ?? Math.max(1, terms.length * 4);
+      const allRes = new Array<number>(mCount).fill(1e6);
+      const perTerm = terms.map(() => ({ residuals: [1e6], dirErr: 1e6, posErr: 1e6 }));
+      return { allRes, cost: 1e18, maxDir: 1e6, maxPos: 1e6, perTerm, closedValues: undefined as Record<string, number> | undefined };
+    }
+    const fk = forwardKinematics(tree, closed.values);
+    // Also penalize passive/mimic joint limit violations inside closed loops during LM search
+    let limitPenalty = 0;
+    if (kin.closer && fk.outOfLimits.length) {
+      for (const lk of fk.outOfLimits) {
+        if (driverSet.has(lk)) continue;
+        const lj = tree.joints.find(x => x.key === lk);
+        if (!lj?.limit) continue;
+        const val = fk.values[lk];
+        const over = lj.limit.lower !== undefined && val < lj.limit.lower
+          ? lj.limit.lower - val
+          : lj.limit.upper !== undefined && val > lj.limit.upper
+            ? val - lj.limit.upper
+            : 0;
+        limitPenalty += 1e6 * (over * over + over);
+      }
+    }
     const allRes: number[] = [];
-    let maxDir = 0, maxPos = 0, cost = 0;
+    let maxDir = 0, maxPos = 0, cost = limitPenalty;
     const perTerm = terms.map((term, ti) => {
       const m = fk.motions.get(linkOfPart(term.mate.b.part));
       const dR: Mat3 = m ? [m.R[0], m.R[1], m.R[2], m.R[3], m.R[4], m.R[5], m.R[6], m.R[7], m.R[8]] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -600,14 +720,17 @@ export function solveFlexibleOccurrenceMates(params: {
       if (ev.posErr > maxPos) maxPos = ev.posErr;
       return ev;
     });
-    return { allRes, cost, maxDir, maxPos, perTerm };
+    if (!sampleResCount.has(terms)) sampleResCount.set(terms, allRes.length);
+    return { allRes, cost, maxDir, maxPos, perTerm, closedValues: closed.values };
   };
 
   const clampJoints = (qVec: number[]) => qVec.map((v, i) => clamp(v, activeJoints[i].limit?.lower ?? -Infinity, activeJoints[i].limit?.upper ?? Infinity));
 
   const runJointLM = (seed: number[]): { q: number[]; cost: number; maxDir: number; maxPos: number } => {
+    warmLoopValues = undefined;
     let q = clampJoints(seed);
     let cur = evalAll(R, t, q, childTerms);
+    if (cur.closedValues) warmLoopValues = cur.closedValues;
     if (cur.maxDir < 1e-8 && cur.maxPos < 1e-7) return { q, cost: cur.cost, maxDir: cur.maxDir, maxPos: cur.maxPos };
     let lambda = 1e-4;
     const k = activeJoints.length;
@@ -640,7 +763,7 @@ export function solveFlexibleOccurrenceMates(params: {
         const cand = clampJoints(q.map((v, i) => v + alpha * step[i]));
         const next = evalAll(R, t, cand, childTerms);
         if (next.cost < cur.cost - 1e-16) {
-          q = cand; cur = next; lambda = Math.max(1e-7, lambda * 0.3); accepted = true; break;
+          q = cand; cur = next; if (next.closedValues) warmLoopValues = next.closedValues; lambda = Math.max(1e-7, lambda * 0.3); accepted = true; break;
         }
       }
       if (!accepted) {
@@ -657,7 +780,12 @@ export function solveFlexibleOccurrenceMates(params: {
   if (activeJoints.length === 1) {
     const j = activeJoints[0], lo = j.limit?.lower ?? -Math.PI, hi = j.limit?.upper ?? Math.PI;
     if (j.type === 'prismatic') seeds.push([clamp((lo + hi) / 2, lo, hi)]);
-    else for (const a of [Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI]) seeds.push([clamp(qBase[j.key] + a, lo, hi)]);
+    else {
+      const offsets = kin.closer
+        ? [0.25, -0.25, 0.5, -0.5, 0.85, -0.85, Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI]
+        : [Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI];
+      for (const a of offsets) seeds.push([clamp(qBase[j.key] + a, lo, hi)]);
+    }
   }
   let best = runJointLM(seeds[0]);
   for (let i = 1; i < seeds.length; i++) {
@@ -730,12 +858,13 @@ export function solveFlexibleOccurrenceMates(params: {
     }
   }
 
+  warmLoopValues = undefined;
   const finalCheck = evalAll(finalR, finalT, finalQ, childTerms);
   const problems: { mate: string; reason: string }[] = [];
   for (let i = 0; i < childTerms.length; i++) {
     const ev = finalCheck.perTerm[i], term = childTerms[i];
     if (ev.dirErr <= DIR_SOLVE_TOL && ev.posErr <= POS_SOLVE_TOL) continue;
-    const termJointKeys = upstreamJointKeys(tree, linkOfPart(term.mate.b.part));
+    const termJointKeys = upstreamJointKeys(kin, linkOfPart(term.mate.b.part));
     const hitLimit = activeJoints.find((j, idx) => termJointKeys.has(j.key) && (
       (j.limit?.lower !== undefined && Math.abs(finalQ[idx] - j.limit.lower) < 1e-4)
       || (j.limit?.upper !== undefined && Math.abs(finalQ[idx] - j.limit.upper) < 1e-4)
