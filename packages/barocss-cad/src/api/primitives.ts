@@ -37,6 +37,17 @@ export interface BrepStlExportOptions extends BrepTessellationOptions {
  */
 const MIN_PRIMITIVE_DIM_MM = 1e-6;
 
+function withPrimitivePersistentFaceNames(brep: Brep): Brep {
+  if (brep.faces.every(f => typeof f.name === 'string' && f.name.trim().length > 0)) {
+    return brep;
+  }
+  return {
+    ...brep,
+    faces: brep.faces.map(f => (f.name && f.name.trim().length > 0 ? f : { ...f, name: f.id })),
+  };
+}
+
+
 export function createBoxBrep(
   width: number,
   depth: number,
@@ -52,7 +63,7 @@ export function createBoxBrep(
   }
   const x1 = x0 + width;
   const y1 = y0 + depth;
-  return extrudeProfileWithHoles({
+  return withPrimitivePersistentFaceNames(extrudeProfileWithHoles({
     id: options.id ?? 'box',
     outer: [
       { kind: 'line', start: [x0, y0] },
@@ -62,7 +73,7 @@ export function createBoxBrep(
     ],
     height,
     ...(z0 !== 0 ? { from: z0 } : {}),
-  });
+  }));
 }
 
 /**
@@ -80,7 +91,7 @@ export function createCylinderBrep(
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(z0)) {
     throw new BrepError('INPUT', `createCylinderBrep: center coordinates must be finite`);
   }
-  return extrudeProfileWithHoles({
+  return withPrimitivePersistentFaceNames(extrudeProfileWithHoles({
     id: options.id ?? 'cylinder',
     outer: [
       { kind: 'arc', start: [cx + radius, cy], center: [cx, cy], direction: 'ccw' },
@@ -88,7 +99,7 @@ export function createCylinderBrep(
     ],
     height,
     ...(z0 !== 0 ? { from: z0 } : {}),
-  });
+  }));
 }
 
 /**
@@ -96,7 +107,7 @@ export function createCylinderBrep(
  * without loading `evaluateCadPart`.
  */
 export function createExtrudedBrep(input: ProfileWithHolesInput): Brep {
-  return extrudeProfileWithHoles(input);
+  return withPrimitivePersistentFaceNames(extrudeProfileWithHoles(input));
 }
 
 /**

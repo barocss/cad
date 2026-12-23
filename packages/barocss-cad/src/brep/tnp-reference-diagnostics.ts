@@ -68,10 +68,11 @@ export function buildBrokenReferenceDiagnostic(
   const bBox = mkBox();
   for (const v of brep.vertices) addPt(bBox, v.point);
   const diagMM = Math.max(dist(finBox(bBox).min, finBox(bBox).max), 1);
-  const exp = options.expected;
-  const targetAt: Point | null = exp?.at ? [exp.at[0], exp.at[1], exp.at[2]] : null;
-  let currentResolved: BrokenReferenceContext['currentResolved'];
   const safeTargetId = typeof missingTargetId === 'string' ? missingTargetId : String(missingTargetId ?? '');
+  const exp = options.expected;
+  const hasValidAt = Array.isArray(exp?.at) && exp.at.length === 3 && exp.at.every(c => typeof c === 'number' && Number.isFinite(c));
+  const targetAt: Point | null = hasValidAt ? [exp!.at![0], exp!.at![1], exp!.at![2]] : null;
+  let currentResolved: BrokenReferenceContext['currentResolved'];
   const mBase = safeTargetId.replace(/#\d+$/g, ''), mp = mBase.split('|');
 
   const raw: { id: string; entityId: string; name?: string; centroid: Point; normal: Point | null; bounds: { min: Point; max: Point }; geomKind: string; radius?: number }[] = [];

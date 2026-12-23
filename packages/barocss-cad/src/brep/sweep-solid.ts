@@ -15,8 +15,8 @@ export interface SweepSolidRequest {
   readonly id?: string;
   /** The profile in its plane's coordinates: an outer loop and holes (points in order, either way round). */
   readonly outer: readonly XY[]; readonly holes?: readonly (readonly XY[])[];
-  /** The profile's plane in the world: its X and Y axes (unit, square) — X is carried along the path. */
-  readonly xAxis: Point; readonly yAxis: Point;
+  /** The profile's plane in the world: its X and Y axes (unit, square) — X is carried along the path. Optional; defaults to a deterministic orthonormal basis perpendicular to the start tangent. */
+  readonly xAxis?: Point; readonly yAxis?: Point;
   /** The path. */
   readonly path: Curve;
   /** Positions along the path (default from its length and the profile's size, 32 to 512). */
@@ -25,6 +25,54 @@ export interface SweepSolidRequest {
 
 const unit = (a: readonly number[]): Point => { const l = Math.hypot(a[0], a[1], a[2]); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return [a[0] / l, a[1] / l, a[2] / l]; };
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
+
+function isValidSweepAxisVec3(v: unknown): v is Point {
+  return (
+    Array.isArray(v)
+    && v.length === 3
+    && typeof v[0] === 'number' && Number.isFinite(v[0])
+    && typeof v[1] === 'number' && Number.isFinite(v[1])
+    && typeof v[2] === 'number' && Number.isFinite(v[2])
+    && Math.hypot(v[0], v[1], v[2]) > 1e-12
+  );
+}
+
+function defaultPerpAxis(t0: Point): Point {
+  const ref: Point = Math.abs(t0[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  return unit(sub(ref, along([0, 0, 0], dot(ref, t0), t0)));
+}
+
+export function resolveSweepAxes(
+  req: { readonly xAxis?: Point; readonly yAxis?: Point },
+  t0: Point,
+): { readonly xAxis: Point; readonly yAxis: Point } {
+  if (req.xAxis !== undefined) {
+    if (!isValidSweepAxisVec3(req.xAxis)) {
+      throw new BrepError('INPUT', 'sweepSolid: xAxis must be a finite non-zero 3D vector');
+    }
+  }
+  if (req.yAxis !== undefined) {
+    if (!isValidSweepAxisVec3(req.yAxis)) {
+      throw new BrepError('INPUT', 'sweepSolid: yAxis must be a finite non-zero 3D vector');
+    }
+  }
+  if (req.xAxis !== undefined && req.yAxis !== undefined) {
+    return { xAxis: req.xAxis, yAxis: req.yAxis };
+  }
+  if (req.xAxis !== undefined) {
+    const proj = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, t0), t0));
+    const fx = Math.hypot(proj[0], proj[1], proj[2]) >= 1e-6 ? unit(proj) : defaultPerpAxis(t0);
+    return { xAxis: fx, yAxis: unit(cross(t0, fx)) };
+  }
+  if (req.yAxis !== undefined) {
+    const proj = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, t0), t0));
+    const fy = Math.hypot(proj[0], proj[1], proj[2]) >= 1e-6 ? unit(proj) : defaultPerpAxis(t0);
+    return { xAxis: unit(cross(fy, t0)), yAxis: fy };
+  }
+  const fx = defaultPerpAxis(t0);
+  return { xAxis: fx, yAxis: unit(cross(t0, fx)) };
+}
+
 const area = (r: readonly XY[]) => r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
 
 /**
@@ -163,9 +211,10 @@ function sweepSolidWithCorners(
     }
     let xStart: Point;
     if (!curX || !prevTOut) {
-      let x0 = sub(req.xAxis, along(zeroOrigin, dot(req.xAxis, T[0]), T[0]));
-      if (Math.hypot(...x0) < 1e-6) x0 = sub(req.yAxis, along(zeroOrigin, dot(req.yAxis, T[0]), T[0]));
-      xStart = unit(x0);
+      const axes = resolveSweepAxes(req, T[0]);
+      let x0 = sub(axes.xAxis, along(zeroOrigin, dot(axes.xAxis, T[0]), T[0]));
+      if (Math.hypot(...x0) < 1e-6) x0 = sub(axes.yAxis, along(zeroOrigin, dot(axes.yAxis, T[0]), T[0]));
+      xStart = Math.hypot(...x0) >= 1e-9 ? unit(x0) : defaultPerpAxis(T[0]);
     } else {
       xStart = rotateFrameVector(curX, prevTOut, T[0]);
       xStart = unit(sub(xStart, along(zeroOrigin, dot(xStart, T[0]), T[0])));
@@ -343,6 +392,15 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   if (!req || typeof req !== 'object' || !Array.isArray(req.outer)) {
     throw new BrepError('INPUT', 'sweepSolid: expected a request object with an outer profile array');
   }
+  if (!req.path || typeof req.path !== 'object') {
+    throw new BrepError('INPUT', 'sweepSolid: expected a path curve');
+  }
+  if (req.xAxis !== undefined && (!isValidSweepAxisVec3(req.xAxis))) {
+    throw new BrepError('INPUT', 'sweepSolid: xAxis must be a finite non-zero 3D vector');
+  }
+  if (req.yAxis !== undefined && (!isValidSweepAxisVec3(req.yAxis))) {
+    throw new BrepError('INPUT', 'sweepSolid: yAxis must be a finite non-zero 3D vector');
+  }
   if (req.outer.length < 3) throw new BrepError('INPUT', 'the profile needs three or more points');
   // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
   const outer0 = area(req.outer) > 0 ? [...req.outer] : [...req.outer].reverse();
@@ -372,9 +430,10 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
     }
   });
   // The frames: X square to the start tangent (the profile's X, else its Y), then carried by double reflection.
-  let x0 = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, T[0]), T[0]));
-  if (Math.hypot(...x0) < 1e-6) x0 = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, T[0]), T[0]));
-  const X: Point[] = [unit(x0)];
+  const axes = resolveSweepAxes(req, T[0]);
+  let x0 = sub(axes.xAxis, along([0, 0, 0], dot(axes.xAxis, T[0]), T[0]));
+  if (Math.hypot(...x0) < 1e-6) x0 = sub(axes.yAxis, along([0, 0, 0], dot(axes.yAxis, T[0]), T[0]));
+  const X: Point[] = [Math.hypot(...x0) >= 1e-9 ? unit(x0) : defaultPerpAxis(T[0])];
   for (let k = 0; k < N; k++) {
     const v1 = sub(P[k + 1], P[k]), c1 = dot(v1, v1);
     if (!(c1 > 0)) { X.push(X[k]); continue; }

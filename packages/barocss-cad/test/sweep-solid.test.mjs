@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, CadPartError, massPropertiesOf } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, CadPartError, massPropertiesOf, BrepError, brepMassProperties } from '../dist/index.js';
+import { sweepSolid } from '../dist/brep/sweep-solid.js';
+import { trySmoothSweepSolid } from '../dist/features/smooth-sweep-solid.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const w = Math.SQRT1_2;
@@ -44,5 +46,43 @@ test('a tight bend whose profile exceeds the path radius of curvature is refused
   assert.throws(
     () => evaluateCadPart(D([bigRect, { id: 'w', kind: 'sweep-curve', sketch: 'r', path: QUARTER }])),
     e => e instanceof CadPartError && e.code === 'GEOMETRY' && /bends too tightly/i.test(e.message),
+  );
+});
+
+test('#5094: sweepSolid and trySmoothSweepSolid derive deterministic orthonormal frames when xAxis/yAxis are omitted', () => {
+  const sq = [[-2, -2], [2, -2], [2, 2], [-2, 2]];
+  const zLine = { id: 'z_line', kind: 'curve', degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 25]], weights: [1, 1] };
+  const xLine = { id: 'x_line', kind: 'curve', degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [30, 0, 0]], weights: [1, 1] };
+  const lCornerPath = { id: 'l_path', kind: 'curve', degree: 1, knots: [0, 0, 0.5, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 20], [20, 0, 20]], weights: [1, 1, 1] };
+
+  for (const [path, expectedVol] of [[zLine, 16 * 25], [xLine, 16 * 30]]) {
+    const swept = sweepSolid({ id: 'sw_no_axes', outer: sq, path });
+    assert.equal(checkBrep(swept).valid, true);
+    const vol = brepMassProperties(swept, 1).volume;
+    assert.ok(Math.abs(vol - expectedVol) / expectedVol < 1e-3, `expected ${expectedVol}, got ${vol}`);
+  }
+
+  const cornerSwept = sweepSolid({ id: 'sw_corner_no_axes', outer: sq, path: lCornerPath });
+  assert.equal(checkBrep(cornerSwept).valid, true);
+  assert.ok(brepMassProperties(cornerSwept, 1).volume > 500);
+
+  const quarterArc = { id: 'q_arc', kind: 'curve', degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[20, 0, 0], [20, 0, 20], [0, 0, 20]], weights: [1, w, 1] };
+  const smoothProfile = [
+    { kind: 'line', start: [-1.5, -1.5] },
+    { kind: 'line', start: [1.5, -1.5] },
+    { kind: 'line', start: [1.5, 1.5] },
+    { kind: 'line', start: [-1.5, 1.5] },
+  ];
+  const smoothBrep = trySmoothSweepSolid({ id: 'sm_no_axes', outer: smoothProfile, path: quarterArc });
+  assert.ok(smoothBrep, 'trySmoothSweepSolid should succeed when xAxis/yAxis are omitted');
+  assert.equal(checkBrep(smoothBrep, { strict: true }).valid, true);
+
+  assert.throws(
+    () => sweepSolid({ outer: sq, path: zLine, xAxis: [NaN, 0, 0] }),
+    err => err instanceof BrepError && err.code === 'INPUT',
+  );
+  assert.throws(
+    () => sweepSolid({ outer: sq, path: null }),
+    err => err instanceof BrepError && err.code === 'INPUT',
   );
 });

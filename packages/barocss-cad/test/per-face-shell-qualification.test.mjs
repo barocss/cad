@@ -600,9 +600,11 @@ test('direct perFaceShell refuses non-positive, NaN, missing, disconnected, and 
   assert.ok(rAlt.valid, rAlt.issues.join('; '));
 });
 
-test('perFaceShell, groupLogicalFaces, and measureFaceWallThicknesses accept unnamed direct B-rep primitives via face.id fallback (#5104)', () => {
-  // 1. createBoxBrep (open + alternating walls, exact #5104 repro)
-  const box = createBoxBrep(40, 32, 24, { id: 'b' });
+test('perFaceShell, groupLogicalFaces, and measureFaceWallThicknesses accept API primitives and unnamed direct B-reps via face.id fallback (#5104)', () => {
+  // 1. createBoxBrep now carries persistent face.name === f.id, and stripping names also works via face.id fallback
+  const namedBox = createBoxBrep(40, 32, 24, { id: 'b' });
+  assert.ok(namedBox.faces.every(f => f.name === f.id));
+  const box = { ...namedBox, faces: namedBox.faces.map(({ name: _n, ...f }) => f) };
   assert.ok(box.faces.every(f => f.name === undefined));
   const grouped = groupLogicalFaces(box);
   assert.equal(grouped.groups.length, 6);

@@ -1,3 +1,4 @@
+import { resolveSweepAxes } from '../brep/sweep-solid.js';
 // Smooth tensor-product NURBS B-rep skinning for open 3D `sweep-curve` paths (issue #1068).
 //
 // Sweeps a validated closed line/arc profile (with optional holes) along an open, C1-smooth 3D NURBS
@@ -29,8 +30,8 @@ export interface SmoothSweepSolidRequest {
   readonly id?: string;
   readonly outer: readonly ProfileSegmentInput[];
   readonly holes?: readonly (readonly ProfileSegmentInput[])[];
-  readonly xAxis: Point;
-  readonly yAxis: Point;
+  readonly xAxis?: Point;
+  readonly yAxis?: Point;
   readonly path: Curve;
   readonly sideTags?: SideTags;
 }
@@ -514,9 +515,10 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       // Exact analytic closed-path sweep (#30761): for closed planar G1 line+arc paths (rounded rectangles,
       // obrounds, L-loops, multi-arc closed rails), emit exact analytic planes, cylinders, cones, and tori
       // instead of cubic NURBS walls.
-      let px = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, tStart), tStart));
+      const closedAxes = resolveSweepAxes(req, tStart);
+      let px = sub(closedAxes.xAxis, along([0, 0, 0], dot(closedAxes.xAxis, tStart), tStart));
       if (Math.hypot(px[0], px[1], px[2]) < 1e-6) {
-        px = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, tStart), tStart));
+        px = sub(closedAxes.yAxis, along([0, 0, 0], dot(closedAxes.yAxis, tStart), tStart));
       }
       if (Math.hypot(px[0], px[1], px[2]) > 1e-6) {
         const fx = unit(px);
@@ -627,7 +629,9 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   let CY: Point[] = [];
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const sampled = sampleRmfFrames(req.path, t0, t1, M, req.xAxis, req.yAxis, arcT, arcS, isClosed);
+    const initTan = unit(evalSmoothD1(req.path, t0, t0, t1).derivative);
+    const resolvedAxes = resolveSweepAxes(req, initTan);
+    const sampled = sampleRmfFrames(req.path, t0, t1, M, resolvedAxes.xAxis, resolvedAxes.yAxis, arcT, arcS, isClosed);
     if (!sampled) return null;
     frames = sampled.frames;
     const P = frames.map(f => f.p);
