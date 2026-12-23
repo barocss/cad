@@ -30,7 +30,7 @@ import {
 } from './edge-finish-reach.js';
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
-import { refuse, contactLeavesFaceDiagnostic, vertexBlendDiagnostic, sheetNormal, type Edge, type Ends, type FinishOptions } from './edge-finish-diagnostics.js';
+import { refuse, validateEdgeNames, validateRadiiSchedule, contactLeavesFaceDiagnostic, vertexBlendDiagnostic, sheetNormal, type Edge, type Ends, type FinishOptions } from './edge-finish-diagnostics.js';
 
 export type FinishBrepEdgesRunner = (
   body: Brep,
@@ -356,6 +356,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
 export function runFinishBrepEdgesWithFallback(
   runFinishEdges: (body: Brep, names: readonly string[], size: number, kind: EdgeFinishKind, id: string, options: FinishOptions, used?: { cylinder: boolean }) => Brep,
   body: Brep, names: readonly string[], size: number, kind: EdgeFinishKind, id: string, options: FinishOptions = {}): Brep {
+  validateEdgeNames(names);
   // (Where a closed-form tool cut at a cylinder its end runs across — R10.3c — leaves the analytic Boolean a result it
   // cannot close, the finish is made again with those ends stopped at their vertices, as before R10.3c, D94.)
   // (An edge whose closed form would run past a smooth edge onto another surface is the rolling ball's, R10.4a, D95.)
@@ -459,9 +460,9 @@ export function runFinishBrepEdgesWithFallback(
     if (sh.kind === 'g2' && !(sh.tension > 0 && sh.tension < 1)) refuse('PARAMETER', `a G2 section's tension must lie between 0 and 1 (not ${sh.tension})`);
     options = { ...options, general: true };
   }
-  if (options.radii) {
+  if (options.radii !== undefined) {
     if (kind !== 'fillet') refuse('PARAMETER', 'a variable size is a fillet\'s (radii); a chamfer has one distance');
-    if (!options.radii.length || options.radii.some(p => !(p.radius > 0) || !Number.isFinite(p.radius))) refuse('PARAMETER', 'radii must give positive radii at points of the edges');
+    validateRadiiSchedule(options.radii);
     options = { ...options, general: true };
   }
   const published = options.tangentTargets;

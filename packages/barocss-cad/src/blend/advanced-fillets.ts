@@ -13,6 +13,7 @@ import type { Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { computeChordWidthStations } from './blend-laws.js';
 import { finishBrepEdges } from './edge-finish.js';
+import { validateEdgeNames, validateRadiiSchedule } from './edge-finish-diagnostics.js';
 import type { FilletReport, RadiusAt } from './rolling-ball.js';
 
 export const CONIC_RHO_MIN = 0.05;
@@ -1009,9 +1010,10 @@ export function filletEdgesChordWidth(
   if (!Number.isFinite(chordWidthMM) || chordWidthMM <= 0) {
     throw new BrepError('INPUT', `PARAMETER: chordWidthMM must be finite and positive (got ${chordWidthMM})`);
   }
-  if (!edgeNames.length) {
+  if (!Array.isArray(edgeNames) || !edgeNames.length) {
     throw new BrepError('INPUT', 'SELECTION: at least one edge name is required for chord-width fillet');
   }
+  validateEdgeNames(edgeNames);
   if (options.conicRho !== undefined) validateConicRho(options.conicRho);
 
   const id = options.id ?? 'chord_fillet';
@@ -1059,10 +1061,12 @@ export function filletEdgesConicRho(
   if (!Number.isFinite(radiusMM) || radiusMM <= 0) {
     throw new BrepError('INPUT', `PARAMETER: radiusMM must be finite and positive (got ${radiusMM})`);
   }
-  if (!edgeNames.length) {
+  if (!Array.isArray(edgeNames) || !edgeNames.length) {
     throw new BrepError('INPUT', 'SELECTION: at least one edge name is required for conic-rho fillet');
   }
+  validateEdgeNames(edgeNames);
   validateConicRho(rho);
+  if (options.radii !== undefined) validateRadiiSchedule(options.radii);
 
   const id = options.id ?? 'conic_fillet';
   const brep = finishBrepEdges(body, edgeNames, radiusMM, 'fillet', id, {
@@ -1096,12 +1100,13 @@ export function filletSetbackVertexBlend(
   if (!Number.isFinite(radiusMM) || radiusMM <= 0) {
     throw new BrepError('INPUT', `PARAMETER: radiusMM must be finite and positive (got ${radiusMM})`);
   }
-  if (edgeNames.length < 3) {
+  if (!Array.isArray(edgeNames) || edgeNames.length < 3) {
     throw new BrepError(
       'INPUT',
-      `SELECTION: setback vertex blend requires at least 3 edges meeting at a vertex (got ${edgeNames.length})`,
+      `SELECTION: setback vertex blend requires at least 3 edges meeting at a vertex (got ${Array.isArray(edgeNames) ? edgeNames.length : String(edgeNames)})`,
     );
   }
+  validateEdgeNames(edgeNames);
 
   const baseId = options.id ?? 'setback_blend';
   // Auto-disambiguate default/colliding id prefix against existing face/edge names on chained calls (#4334).
