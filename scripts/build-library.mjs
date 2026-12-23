@@ -9,13 +9,14 @@
 //   its current dist/ contents against `.libbuild/<id>.digest.json`. Unchanged libraries skip in 0.0s.
 //
 // Usage:
-//   node scripts/build-library.mjs [--concurrency=N] [--clean] [--no-cache]
+//   node scripts/build-library.mjs [--concurrency=N] [--only=id1,id2,...] [--clean] [--no-cache]
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const CACHE_DIR = join(REPO_ROOT, '.libbuild');
@@ -28,7 +29,7 @@ const SHARED_BUILD_SCRIPTS = Object.freeze([
   'scripts/build-workspace-tsc.mjs',
 ]);
 
-const LIBRARIES = Object.freeze([
+export const LIBRARIES = Object.freeze([
   { id: 'barocss-cad', dir: 'packages/barocss-cad', deps: [] },
   { id: 'barocss-cad-solver', dir: 'packages/barocss-cad-solver', deps: ['barocss-cad'] },
   { id: 'barocss-cad-cae', dir: 'packages/barocss-cad-cae', deps: ['barocss-cad'] },
@@ -62,12 +63,13 @@ const esbuildVersion = require('esbuild/package.json').version;
 
 const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let clean = false;
   let noCache = false;
   let concurrency = process.env.BUILD_LIBRARY_CONCURRENCY
     ? Number(process.env.BUILD_LIBRARY_CONCURRENCY)
     : undefined;
+  let only = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--clean') {
@@ -78,6 +80,12 @@ function parseArgs(argv) {
       concurrency = Number(arg.slice('--concurrency='.length));
     } else if ((arg === '--concurrency' || arg === '-j') && i + 1 < argv.length) {
       concurrency = Number(argv[++i]);
+    } else if (arg.startsWith('--only=')) {
+      const items = arg.slice('--only='.length).split(',').map(s => s.trim()).filter(Boolean);
+      only = only ? [...only, ...items] : items;
+    } else if (arg === '--only' && i + 1 < argv.length) {
+      const items = argv[++i].split(',').map(s => s.trim()).filter(Boolean);
+      only = only ? [...only, ...items] : items;
     } else {
       console.error(`build-library: unknown argument "${arg}"`);
       process.exit(2);
@@ -86,7 +94,52 @@ function parseArgs(argv) {
   const effectiveConcurrency = Number.isInteger(concurrency) && concurrency > 0
     ? concurrency
     : Math.max(1, Math.min(4, availableParallelism()));
-  return { clean, noCache, concurrency: effectiveConcurrency };
+  return { clean, noCache, concurrency: effectiveConcurrency, only };
+}
+
+export function resolveTargetLibraries(onlyIds) {
+  if (!onlyIds || onlyIds.length === 0) {
+    return [...LIBRARIES];
+  }
+  for (const id of onlyIds) {
+    if (!LIB_BY_ID.has(id)) {
+      throw new Error(`build-library: unknown library id "${id}" in --only`);
+    }
+  }
+  const needed = new Set(transitiveDeps(onlyIds));
+  return LIBRARIES.filter(lib => needed.has(lib.id));
+}
+
+function canonicalizeJson(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeJson);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalizeJson(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Strips the lockstep `"version"` field from `package.json` before hashing so
+ * release version bumps (`0.5.85 -> 0.5.86`) do not invalidate unchanged `.libbuild` caches.
+ * Falls back to raw bytes if the input is not a JSON object.
+ */
+export function normalizePackageJsonForHash(raw) {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), 'utf8');
+  try {
+    const parsed = JSON.parse(buf.toString('utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const clone = { ...parsed };
+      delete clone.version;
+      return Buffer.from(JSON.stringify(canonicalizeJson(clone)), 'utf8');
+    }
+  } catch {
+    // Fallback to raw bytes below.
+  }
+  return buf;
 }
 
 function transitiveDeps(deps) {
@@ -184,8 +237,10 @@ function computeLibraryInputHash(lib, globalEnvHash, depDtsDigests) {
 
   const sortedFiles = [...files].sort((a, b) => toPosix(relative(pkgRoot, a)).localeCompare(toPosix(relative(pkgRoot, b))));
   for (const full of sortedFiles) {
-    hash.update(`file:${toPosix(relative(pkgRoot, full))}\0`);
-    hash.update(readFileSync(full));
+    const rel = toPosix(relative(pkgRoot, full));
+    const rawBytes = readFileSync(full);
+    hash.update(`file:${rel}\0`);
+    hash.update(rel === 'package.json' ? normalizePackageJsonForHash(rawBytes) : rawBytes);
     hash.update('\0');
   }
 
@@ -239,19 +294,36 @@ function runPackageBuild(lib) {
 }
 
 async function main() {
-  const { clean, noCache, concurrency } = parseArgs(process.argv.slice(2));
+  const { clean, noCache, concurrency, only } = parseArgs(process.argv.slice(2));
+  let targetLibs;
+  try {
+    targetLibs = resolveTargetLibraries(only);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+
   if (clean) {
-    rmSync(CACHE_DIR, { recursive: true, force: true });
-    for (const lib of LIBRARIES) {
-      rmSync(join(REPO_ROOT, lib.dir, 'dist'), { recursive: true, force: true });
+    if (only && only.length > 0) {
+      for (const lib of targetLibs) {
+        rmSync(digestPath(lib.id), { force: true });
+        rmSync(join(REPO_ROOT, lib.dir, 'dist'), { recursive: true, force: true });
+      }
+    } else {
+      rmSync(CACHE_DIR, { recursive: true, force: true });
+      for (const lib of LIBRARIES) {
+        rmSync(join(REPO_ROOT, lib.dir, 'dist'), { recursive: true, force: true });
+      }
     }
   }
   mkdirSync(CACHE_DIR, { recursive: true });
 
-  const dependentsCount = new Map(LIBRARIES.map(lib => [lib.id, 0]));
-  for (const lib of LIBRARIES) {
+  const dependentsCount = new Map(targetLibs.map(lib => [lib.id, 0]));
+  for (const lib of targetLibs) {
     for (const dep of transitiveDeps(lib.deps)) {
-      dependentsCount.set(dep, (dependentsCount.get(dep) ?? 0) + 1);
+      if (dependentsCount.has(dep)) {
+        dependentsCount.set(dep, (dependentsCount.get(dep) ?? 0) + 1);
+      }
     }
   }
 
@@ -259,7 +331,7 @@ async function main() {
   const depDtsDigests = new Map();
   const completed = new Set();
   const running = new Set();
-  const pending = new Set(LIBRARIES.map(lib => lib.id));
+  const pending = new Set(targetLibs.map(lib => lib.id));
   const failed = [];
   let cacheHits = 0;
 
@@ -271,7 +343,8 @@ async function main() {
     });
 
   const totalStarted = performance.now();
-  console.log(`build-library: building ${LIBRARIES.length} libraries (concurrency=${concurrency}${noCache ? ', no-cache' : ''})`);
+  const onlyLabel = only && only.length > 0 ? `, only=${only.join(',')}` : '';
+  console.log(`build-library: building ${targetLibs.length} libraries (concurrency=${concurrency}${noCache ? ', no-cache' : ''}${onlyLabel})`);
 
   await new Promise(resolveAll => {
     const schedule = () => {
@@ -349,7 +422,9 @@ async function main() {
     console.error(`build-library: ${failed.length} library build(s) failed in ${totalSecs}s`);
     process.exit(1);
   }
-  console.log(`build-library: all ${LIBRARIES.length} libraries ready in ${totalSecs}s (${cacheHits} cached)`);
+  console.log(`build-library: all ${targetLibs.length} libraries ready in ${totalSecs}s (${cacheHits} cached)`);
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

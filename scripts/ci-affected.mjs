@@ -39,6 +39,47 @@ const GLOBAL_CONFIG_FILES = Object.freeze([
   'scripts/ci-affected.mjs',
 ]);
 
+export const ALL_TEST_SUITES = Object.freeze([
+  'cad-api-and-step',
+  'cad-react',
+  'cad-parts-frames',
+  'cad-cli',
+  'cad-separated-packages',
+  'plugin-plm-streaming',
+  'plugin-wave2',
+  'plugin-wave3',
+  'cad-model-smoke',
+  'physics',
+  'viewer',
+  'gpu-contracts',
+  'starters',
+  'ci-scripts',
+]);
+
+const INTEROP_WORLD_READER_PREFIXES = Object.freeze([
+  'packages/barocss-cad-interop/',
+  'packages/barocss-cad/src/',
+  'packages/barocss-cad/package.json',
+  'packages/barocss-plugin-convergent-mesh/src/',
+  'packages/barocss-plugin-convergent-mesh/package.json',
+]);
+
+const SUITE_PATH_TRIGGERS = Object.freeze([
+  { suite: 'cad-api-and-step', prefixes: ['packages/barocss-cad/', 'packages/barocss-cad-model/', 'packages/barocss-cad-interop/'] },
+  { suite: 'cad-model-smoke', prefixes: ['packages/barocss-cad/', 'packages/barocss-cad-model/', 'packages/barocss-cad-interop/'] },
+  { suite: 'cad-react', prefixes: ['packages/barocss-cad-react/', 'packages/barocss-viewer/'] },
+  { suite: 'cad-parts-frames', prefixes: ['packages/barocss-cad-parts/', 'packages/barocss-cad-frames/', 'packages/barocss-cad-sheet/'] },
+  { suite: 'cad-cli', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
+  { suite: 'cad-separated-packages', prefixes: ['packages/barocss-cad-solver/', 'packages/barocss-cad-drawing/', 'packages/barocss-cad-agent/', 'packages/barocss-cad-cae/'] },
+  { suite: 'plugin-plm-streaming', prefixes: ['packages/barocss-plugin-plm-streaming/'] },
+  { suite: 'plugin-wave2', prefixes: ['packages/barocss-plugin-ai-diff/', 'packages/barocss-plugin-mold-plastics/'] },
+  { suite: 'plugin-wave3', prefixes: ['packages/barocss-plugin-convergent-mesh/', 'packages/barocss-plugin-lattice-3mf/', 'packages/barocss-plugin-vcarve-text/', 'packages/barocss-plugin-runtime/'] },
+  { suite: 'physics', prefixes: ['packages/barocss-physics/'] },
+  { suite: 'viewer', prefixes: ['packages/barocss-viewer/'] },
+  { suite: 'gpu-contracts', prefixes: ['packages/barocss-gpu/'] },
+  { suite: 'starters', prefixes: ['examples/starters/'] },
+]);
+
 const DOC_ONLY_EXT_RE = /\.(?:md|mdx|txt|png|jpg|jpeg|svg)$/i;
 const TS_OR_MANIFEST_RE = /(?:\.(?:ts|tsx|mts|cts|d\.ts)|tsconfig[^/]*\.json|package\.json)$/;
 const SEMVER_TOKEN_RE = /\b\d+\.\d+\.\d+\b/g;
@@ -216,6 +257,73 @@ export function isPureReleaseBumpCommit({ files, readFileDiff } = {}) {
 }
 
 /**
+ * Returns true if the change touches ONLY AnTT formal specs (`packages/barocss-cad/specs/antt/**`),
+ * AnTT invariant check scripts (`scripts/check-antt-invariants*`), and optional non-docs markdown/media.
+ */
+export function isAnTTOnlyChange(files, { forceAll = false } = {}) {
+  if (forceAll || !Array.isArray(files) || files.length === 0) return false;
+  let sawAnTT = false;
+  for (const raw of files) {
+    const file = normalizePosixRelPath(raw);
+    if (!file) continue;
+    if (isGlobalInfra(file)) return false;
+    if (
+      file.startsWith('packages/barocss-cad/specs/antt/') ||
+      file.startsWith('scripts/check-antt-invariants')
+    ) {
+      sawAnTT = true;
+      continue;
+    }
+    if (isMarkdownOrMedia(file)) {
+      continue;
+    }
+    return false;
+  }
+  return sawAnTT;
+}
+
+/**
+ * Returns true when `@barocss/cad-interop` world-reader source/physical contract type-checks
+ * should run on a pull request (i.e. interop, kernel src, convergent-mesh src, or global infra changed).
+ */
+export function shouldRunInteropWorldReader(files, { forceAll = false } = {}) {
+  if (forceAll || !Array.isArray(files) || files.length === 0) return true;
+  for (const raw of files) {
+    const file = normalizePosixRelPath(raw);
+    if (!file) continue;
+    if (isGlobalInfra(file)) return true;
+    if (INTEROP_WORLD_READER_PREFIXES.some(prefix => file.startsWith(prefix))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Selects the subset of `ALL_TEST_SUITES` affected by `files` for pull_request CI.
+ * Always includes `ci-scripts`; returns all suites on `forceAll`, empty file list, or global config edits.
+ */
+export function selectAffectedTestSuites(files, { forceAll = false } = {}) {
+  if (forceAll || !Array.isArray(files) || files.length === 0) {
+    return [...ALL_TEST_SUITES];
+  }
+  const selected = new Set(['ci-scripts']);
+  for (const raw of files) {
+    const file = normalizePosixRelPath(raw);
+    if (!file) continue;
+    if (isGlobalInfra(file)) {
+      return [...ALL_TEST_SUITES];
+    }
+    for (const { suite, prefixes } of SUITE_PATH_TRIGGERS) {
+      if (prefixes.some(prefix => file.startsWith(prefix))) {
+        selected.add(suite);
+      }
+    }
+  }
+  return ALL_TEST_SUITES.filter(suite => selected.has(suite));
+}
+
+/**
  * Resolves full GitHub Actions lane flags, routing verified pure release bumps
  * to the lightweight `release-check` lane instead of rebuilding/retesting unchanged code.
  */
@@ -307,12 +415,13 @@ export function classifyChangedFiles(files, { forceAll = false } = {}) {
       run_apps_build = true;
     }
 
-    // Unit/integration test lane: packages, apps (non-docs), or scripts.
+    // Unit/integration test lane: packages, apps (non-docs), starters, or scripts.
     if (
       file.startsWith('packages/') ||
       file.startsWith('apps/cad-studio/') ||
       file.startsWith('apps/casual-studio/') ||
       file.startsWith('apps/cad-viewer/') ||
+      file.startsWith('examples/starters/') ||
       file.startsWith('scripts/')
     ) {
       run_tests = true;
@@ -401,15 +510,27 @@ function main() {
     forceAll: detected.forceAll,
     readFileDiff,
   });
+  const run_antt_only = !result.run_release_check && isAnTTOnlyChange(detected.files, { forceAll: detected.forceAll });
+  const run_interop_world_reader = !result.run_release_check && shouldRunInteropWorldReader(detected.files, { forceAll: detected.forceAll });
+  const test_suites = selectAffectedTestSuites(detected.files, { forceAll: detected.forceAll }).join(',');
+
+  const outputs = {
+    ...result,
+    run_antt_only,
+    run_interop_world_reader,
+    test_suites,
+  };
   const summary = {
     forceAll: detected.forceAll,
     changedCount: detected.files.length,
-    ...result,
+    ...outputs,
   };
   console.log(JSON.stringify(summary, null, 2));
 
   if (outIdx >= 0 && args[outIdx + 1]) {
-    const lines = Object.entries(result).map(([k, v]) => `${k}=${v ? 'true' : 'false'}`).join('\n') + '\n';
+    const lines = Object.entries(outputs)
+      .map(([k, v]) => `${k}=${typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)}`)
+      .join('\n') + '\n';
     appendFileSync(args[outIdx + 1], lines, 'utf8');
   }
 }

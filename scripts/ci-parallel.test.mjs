@@ -15,6 +15,23 @@ test('#2984 parseParallelArgs parses concurrency and labeled tasks', () => {
   ]);
 });
 
+test('parseParallelArgs supports --only filtering and rejects unknown task labels', () => {
+  const filtered = parseParallelArgs(['--concurrency=4', '--only=a,c', 'a::echo a', 'b::echo b', 'c::echo c']);
+  assert.equal(filtered.concurrency, 2);
+  assert.deepEqual(filtered.tasks, [
+    { label: 'a', command: 'echo a' },
+    { label: 'c', command: 'echo c' },
+  ]);
+
+  const all = parseParallelArgs(['--concurrency=4', '--only=all', 'a::echo a', 'b::echo b']);
+  assert.equal(all.tasks.length, 2);
+
+  assert.throws(
+    () => parseParallelArgs(['--only=missing', 'a::echo a']),
+    /unknown task label "missing"/,
+  );
+});
+
 test('#2984 runParallelTasks runs tasks concurrently and captures failures', async () => {
   const results = await runParallelTasks(
     [
