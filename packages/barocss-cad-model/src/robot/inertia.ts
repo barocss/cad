@@ -65,14 +65,14 @@ export interface LinkInertia {
 export const rotateInertia = (I: Mat3, R: Mat3): Mat3 => mul(mul(transpose(R), I), R);
 
 /** One body's mass (kg), centre (mm, part coordinates) and inertia about it (kg·m²) at its own material's density or COTS physicalOverride. */
-function bodyMass(doc: StudioDoc, b: BodyResult, issuesOut: LinkInertia['issues']): {
+function bodyMass(doc: StudioDoc | null, b: BodyResult, issuesOut: LinkInertia['issues']): {
   m: number; c: V3; I: Mat3; material: string; assumed: boolean;
   provenance: PhysicalProvenance; overridden: boolean; sourceNote?: string;
   materialSnapshot?: NonNullable<LinkInertia['bodies'][number]['materialSnapshot']>;
   inertiaSource: NonNullable<LinkInertia['bodies'][number]['inertiaSource']>;
 } | null {
-  const look = lookOf(doc, b);
-  const id = materialIdOf(doc, b), mat = materialOf(id), density = mat.density, k = density / KERNEL_DENSITY;
+  const look = doc ? lookOf(doc, b) : {};
+  const id = doc ? materialIdOf(doc, b) : undefined, mat = materialOf(id), density = mat.density, k = density / KERNEL_DENSITY;
   if (look.physicalOverride !== undefined) {
     const ov = look.physicalOverride;
     const ovIssues = validatePhysicalOverride(ov, `${b.key}.physicalOverride`);
@@ -168,13 +168,25 @@ export function linkInertia(
       const norm = normalizeInertiaTensorLocal(instancePhysicalOverride.inertiaTensorLocal, `${link}.physicalOverride.inertiaTensorLocal`);
       if (norm.ok) I = [...norm.value.matrix] as Mat3;
     }
-    if ((!c || !I) && doc && bodies.length > 0) {
+    if ((!c || !I) && bodies.length > 0) {
       const baseCalc = linkInertia(link, part, doc, bodies, { origin: [0, 0, 0], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
       if (baseCalc.massKg > 0) {
-        if (!c) c = [baseCalc.comM[0] * 1000, baseCalc.comM[1] * 1000, baseCalc.comM[2] * 1000];
+        const baseComMm: V3 = [baseCalc.comM[0] * 1000, baseCalc.comM[1] * 1000, baseCalc.comM[2] * 1000];
+        if (!c) c = baseComMm;
         if (!I) {
           const scale = instancePhysicalOverride.massKg / baseCalc.massKg;
-          I = baseCalc.inertia.map(x => x * scale) as Mat3;
+          const scaled = baseCalc.inertia.map(x => x * scale) as Mat3;
+          const d = [(c[0] - baseComMm[0]) / 1000, (c[1] - baseComMm[1]) / 1000, (c[2] - baseComMm[2]) / 1000];
+          const dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+          if (dd > 0) {
+            const mOv = instancePhysicalOverride.massKg;
+            for (let r = 0; r < 3; r++) {
+              for (let col = 0; col < 3; col++) {
+                scaled[r * 3 + col] += mOv * ((r === col ? dd : 0) - d[r] * d[col]);
+              }
+            }
+          }
+          I = scaled;
         }
       }
     }
@@ -200,18 +212,25 @@ export function linkInertia(
     return { link, part, massKg: instancePhysicalOverride.massKg, comM: com, inertia: IL, principal: { moments: e.values, axes: e.vectors }, frame, bodies: counted, issues };
   }
 
-  const parts = doc ? bodies.map(b => {
+  let anyOverrideFailed = false;
+  const parts = bodies.map(b => {
+    const before = issues.length;
     const mass = bodyMass(doc, b, issues);
+    const hadOverrideIssue = issues.slice(before).some(i => i.code === 'NOT_SPD' || i.code === 'TRIANGLE' || i.code === 'INVALID_OVERRIDE');
+    if (hadOverrideIssue) anyOverrideFailed = true;
     const native = mass && !mass.overridden ? bodyInertia?.(b) : undefined;
-    return { b, mass: mass && native ? { ...mass, I: native, inertiaSource: 'callback-override' as const } : mass };
-  }) : [];
-  for (const { b, mass } of parts) if (!mass && !issues.some(i => i.code === 'NOT_SPD' || i.code === 'TRIANGLE' || i.code === 'INVALID_OVERRIDE')) issues.push({ code: 'NO_VOLUME', message: `${b.key} has no closed volume: its mass is not counted.` });
-  const ok = parts.filter((p): p is { b: BodyResult; mass: NonNullable<ReturnType<typeof bodyMass>> } => !!p.mass);
+    return { b, mass: mass && native ? { ...mass, I: native, inertiaSource: 'callback-override' as const } : mass, hadOverrideIssue };
+  });
+  for (const { b, mass, hadOverrideIssue } of parts) {
+    if (!mass && !hadOverrideIssue) issues.push({ code: 'NO_VOLUME', message: `${b.key} has no closed volume: its mass is not counted.` });
+  }
+  if (anyOverrideFailed) {
+    return { link, part, massKg: 0, comM: [0, 0, 0], inertia: [0, 0, 0, 0, 0, 0, 0, 0, 0], principal: { moments: [0, 0, 0], axes: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, frame, bodies: [], issues };
+  }
+  const ok = parts.filter((p): p is { b: BodyResult; mass: NonNullable<ReturnType<typeof bodyMass>>; hadOverrideIssue: boolean } => !!p.mass);
   const M = ok.reduce((s, p) => s + p.mass.m, 0);
   if (!ok.length || !(M > 0)) {
-    if (!issues.some(i => i.code === 'NOT_SPD' || i.code === 'TRIANGLE' || i.code === 'INVALID_OVERRIDE')) {
-      issues.push({ code: 'NO_BODY', message: part === null ? 'a dummy link of a joint chain: massless' : 'no body with a volume: massless' });
-    }
+    issues.push({ code: 'NO_BODY', message: part === null ? 'a dummy link of a joint chain: massless' : 'no body with a volume: massless' });
     return { link, part, massKg: 0, comM: [0, 0, 0], inertia: [0, 0, 0, 0, 0, 0, 0, 0, 0], principal: { moments: [0, 0, 0], axes: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, frame, bodies: [], issues };
   }
   // The common centre (mm), then each inertia moved to it: I + m (|d|² E − d dᵀ), d in metres.

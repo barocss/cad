@@ -195,15 +195,101 @@ function refine(p: Probe, tracks: readonly Track[], t0: Totals): Totals {
   return out;
 }
 
-/** A stop's output torque at a joint: from the instant its speed is greatest (over the samples), every moving joint
- * decelerating at `a` (RNEA there); its magnitude. */
+/** Peak reflected load inertia M_jj(q) across segment endpoints, interior samples, and analytical m·(π/2) crossings. */
+function peakLoadInertias(
+  tree: JointTree,
+  bodies: ReadonlyMap<string, LinkBody>,
+  out: MoveMotion,
+  q0: Readonly<Record<string, number>>,
+  q1: Readonly<Record<string, number>>,
+  tracks: readonly Track[],
+): Map<string, number> {
+  const zero = Object.fromEntries(out.keys.map(k => [k, 0]));
+  const poses: Record<string, number>[] = [{ ...zero, ...q0 }, { ...zero, ...q1 }];
+  for (const tr of tracks) for (const s of tr.segs) poses.push(moveState(tr.motion, s.seg, s.seg.t1).q);
+
+  const fracs: number[] = [];
+  for (let m = 1; m < 16; m++) fracs.push(m / 16);
+  const halfPi = Math.PI / 2;
+  for (const j of tree.joints) {
+    if (j.type === 'fixed' || j.type === 'prismatic') continue;
+    const dq = out.dq[j.key] ?? 0;
+    if (Math.abs(dq) <= 1e-12) continue;
+    const a0 = q0[j.key] ?? 0;
+    const a1 = a0 + dq;
+    const lo = Math.ceil(Math.min(a0, a1) / halfPi);
+    const hi = Math.floor(Math.max(a0, a1) / halfPi);
+    for (let n = lo; n <= hi; n++) {
+      const u = (n * halfPi - a0) / dq;
+      if (u > 1e-12 && u < 1 - 1e-12) fracs.push(u);
+    }
+  }
+  fracs.sort((x, y) => x - y);
+  let lastU = -1;
+  for (const u of fracs) {
+    if (u - lastU <= 1e-9) continue;
+    lastU = u;
+    const pose: Record<string, number> = { ...zero };
+    for (const k of out.keys) {
+      const start = q0[k] ?? 0;
+      pose[k] = start + u * (out.dq[k] ?? 0);
+    }
+    poses.push(pose);
+  }
+
+  const best = new Map<string, number>();
+  for (const q of poses) {
+    const { keys, M } = massMatrix(tree, bodies, q);
+    for (let i = 0; i < keys.length; i++) {
+      const cur = best.get(keys[i]) ?? -Infinity;
+      if (M[i][i] > cur) best.set(keys[i], M[i][i]);
+    }
+  }
+  return best;
+}
+
+/** A stop's worst-case output torque at a joint: across every peak-speed instant on both outbound and return strokes,
+ * every moving joint decelerating at `a` (RNEA there); its largest magnitude. */
 function stopTorque(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, tracks: readonly Track[], key: string, a: number, g: V3): number {
-  let best: { tr: Track; s: Track['segs'][number]; i: number } | null = null, fast = -1;
-  for (const tr of tracks) for (const s of tr.segs) for (let i = 0; i <= SAMPLES; i++) { const v = Math.abs(s.qd[i][key]); if (v > fast) { fast = v; best = { tr, s, i }; } }
-  if (!best) return 0;
-  const x = moveState(best.tr.motion, best.s.seg, best.s.t[best.i]), qdd: Record<string, number> = {};
-  for (const k of Object.keys(x.qd)) qdd[k] = -Math.sign(x.qd[k]) * a;
-  return Math.abs(rnea(tree, bodies, x.q, x.qd, qdd, g)[key]);
+  let fast = -1;
+  for (const tr of tracks) for (const s of tr.segs) for (let i = 0; i <= SAMPLES; i++) {
+    const v = Math.abs(s.qd[i][key]);
+    if (v > fast) fast = v;
+  }
+  if (!(fast >= 0)) return 0;
+
+  let worst = 0;
+  if (fast > 1e-12) {
+    const tol = Math.max(1e-12, fast * 1e-9);
+    for (const tr of tracks) for (const s of tr.segs) for (let i = 0; i <= SAMPLES; i++) {
+      if (Math.abs(s.qd[i][key]) < fast - tol) continue;
+      const x = moveState(tr.motion, s.seg, s.t[i]), qdd: Record<string, number> = {};
+      for (const k of Object.keys(x.qd)) qdd[k] = -Math.sign(x.qd[k]) * a;
+      const tau = Math.abs(rnea(tree, bodies, x.q, x.qd, qdd, g)[key]);
+      if (tau > worst) worst = tau;
+    }
+    return worst;
+  }
+
+  let fastSys = -1;
+  const sysSpeed = (qd: Readonly<Record<string, number>>) => {
+    let sum = 0;
+    for (const v of Object.values(qd)) sum += Math.abs(v);
+    return sum;
+  };
+  for (const tr of tracks) for (const s of tr.segs) for (let i = 0; i <= SAMPLES; i++) {
+    const v = sysSpeed(s.qd[i]);
+    if (v > fastSys) fastSys = v;
+  }
+  const sysTol = Math.max(1e-12, fastSys * 1e-9);
+  for (const tr of tracks) for (const s of tr.segs) for (let i = 0; i <= SAMPLES; i++) {
+    if (sysSpeed(s.qd[i]) < fastSys - sysTol) continue;
+    const x = moveState(tr.motion, s.seg, s.t[i]), qdd: Record<string, number> = {};
+    for (const k of Object.keys(x.qd)) qdd[k] = -Math.sign(x.qd[k]) * a;
+    const tau = Math.abs(rnea(tree, bodies, x.q, x.qd, qdd, g)[key]);
+    if (tau > worst) worst = tau;
+  }
+  return worst;
 }
 
 const kindOf = (x: Value): Check['limitSource'] => ('page' in x.src ? 'page' : 'derived' in x.src ? 'derived' : 'estimate');
@@ -241,16 +327,13 @@ export function sizeActuators(tree: JointTree, bodies: ReadonlyMap<string, LinkB
   const out = moveMotion(tree, q0, q1, kind, limits), back = moveMotion(tree, q1, q0, kind, limits), tracks = [track(tree, bodies, out, g), track(tree, bodies, back, g)];
   const moveS = out.profile?.duration ?? 0, cycleS = 2 * moveS + 2 * dwell;
   const zero = Object.fromEntries(out.keys.map(k => [k, 0])), hold = [rnea(tree, bodies, q1, zero, zero, g), rnea(tree, bodies, q0, zero, zero, g)];
-  // (The load's inertia at each joint: the largest diagonal of M over the segment ends of both moves.)
-  const poses: Record<string, number>[] = [{ ...zero, ...q0 }, { ...zero, ...q1 }];
-  for (const tr of tracks) for (const s of tr.segs) poses.push(moveState(tr.motion, s.seg, s.seg.t1).q);
-  const Ms = poses.map(q => massMatrix(tree, bodies, q));
+  const peakJ = peakLoadInertias(tree, bodies, out, q0, q1, tracks);
   const joints: JointSizing[] = [], skipped: Sizing['skipped'] = [];
   for (const key of coordinates(tree)) {
     const j = tree.joints.find(x => x.key === key)!;
     if (j.type === 'prismatic') { skipped.push({ key, why: 'a slide: no linear actuator data yet' }); continue; }
     if (!out.dq[key] && Math.max(...hold.map(h => Math.abs(h[key]))) === 0) { skipped.push({ key, why: 'neither moves nor holds a load in this cycle' }); continue; }
-    const jLoad = Math.max(...Ms.map(({ keys, M }) => { const i = keys.indexOf(key); return M[i][i]; })), stop = opts.estop === undefined ? null : stopTorque(tree, bodies, tracks, key, opts.estop, g);
+    const jLoad = peakJ.get(key) ?? 0, stop = opts.estop === undefined ? null : stopTorque(tree, bodies, tracks, key, opts.estop, g);
     const ranked: { m: Motor; r: Reducer; d: Drive; c: Check[]; mass: number; least: number }[] = [], rejected: Record<string, number> = {};
     for (const m of motors) for (const r of reducers) {
       const d = drive(m, r), c = checks(d, m, r, totals(d, key, tracks, hold.map(h => h[key]), dwell), cycleS || 1, jLoad, opts, stop), fail = c.find(x => !x.ok);
@@ -282,9 +365,7 @@ export function checkPair(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>
   const g = opts.g ?? [0, 0, -STANDARD_GRAVITY], dwell = opts.dwell ?? 0;
   const out = moveMotion(tree, q0, q1, kind, limits), back = moveMotion(tree, q1, q0, kind, limits), tracks = [track(tree, bodies, out, g), track(tree, bodies, back, g)];
   const cycleS = 2 * (out.profile?.duration ?? 0) + 2 * dwell, zero = Object.fromEntries(out.keys.map(k => [k, 0])), hold = [rnea(tree, bodies, q1, zero, zero, g), rnea(tree, bodies, q0, zero, zero, g)];
-  const poses: Record<string, number>[] = [{ ...zero, ...q0 }, { ...zero, ...q1 }];
-  for (const tr of tracks) for (const s of tr.segs) poses.push(moveState(tr.motion, s.seg, s.seg.t1).q);
-  const jLoad = Math.max(...poses.map(q => { const { keys, M } = massMatrix(tree, bodies, q), i = keys.indexOf(key); return M[i][i]; }));
+  const jLoad = peakLoadInertias(tree, bodies, out, q0, q1, tracks).get(key) ?? 0;
   const d = drive(motor, reducer), T = refine({ tree, bodies, g, d, key }, tracks, totals(d, key, tracks, hold.map(h => h[key]), dwell));
   return checks(d, motor, reducer, T, cycleS || 1, jLoad, opts, opts.estop === undefined ? null : stopTorque(tree, bodies, tracks, key, opts.estop, g));
 }
