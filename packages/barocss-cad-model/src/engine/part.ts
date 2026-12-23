@@ -495,310 +495,6 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
       gone.add(i);
       return;
     }
-    if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
-    if (node.kind === 'point-cloud') return;
-    if (node.kind === 'skeleton') {
-      if (node.suppressed) { gone.add(i); return; }
-      if (node.constraints !== undefined) {
-        if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
-        if (node.constraints.length) {
-          const b = boundConstraints(node.constraints, params);
-          const why = boundRefusal(node.points as [number, number, number][], node.segments, b);
-          if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
-        }
-      }
-      return;
-    }
-    if (
-      node.kind === 'plane-along-path'
-      || node.kind === 'tangent-plane'
-      || node.kind === 'plane-at-angle'
-      || node.kind === 'three-point-plane'
-      || node.kind === 'midplane'
-      || node.kind === 'offset-plane'
-    ) {
-      if (node.suppressed) { gone.add(i); return; }
-      features.push(resolveFeatureDims(lowerConstructionPlaneFeature(doc, node, i, id, ref, features)));
-      return;
-    }
-    if (node.kind === 'rounded-rectangle-inset') {
-      features.push(...featuresOf(resolveRoundedInsetRecipe(doc, i), i, CadPartLimits.features - features.length));
-      return;
-    }
-    if (node.kind === 'carve-views') {
-      if (node.suppressed || node.views.some(v => gone.has(v))) { gone.add(i); return; }
-      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
-      return;
-    }
-    if (node.kind === 'region-extrude') {
-      if (node.suppressed) { gone.add(i); return; }
-      if (features.length + 2 > CadPartLimits.features) throw refusal('LIMIT', 'Extrude region: the native feature limit was reached.');
-      const profile = resolveExtrudeRegion(node, doc.nodes, params), feature = id(i), sketch = `${feature}_region`;
-      if (sketch.length > 64 || doc.nodes.some((_, index) => id(index) === sketch) || features.some(item => item.id === sketch))
-        throw refusal('BAD_REFERENCE', 'Extrude region: the native sketch ID is unavailable.');
-      const native = featureOf(profile, i);
-      features.push({ ...native, id: sketch }, { id: feature, kind: 'extrude', sketch, height: node.height });
-      return;
-    }
-    if (node.kind === 'revolve') {
-      const selectedRegions = normalizedNodeRegions(node);
-      const op = node.op ?? 'new';
-      const hasBoolOp = op !== 'new' && node.target !== undefined;
-      if (selectedRegions !== null || hasBoolOp || node.axisRef !== undefined) {
-        if (node.suppressed) {
-          if (hasBoolOp && node.target && !gone.has(node.target.node)) pass(i, node.target);
-          else gone.add(i);
-          return;
-        }
-        if (gone.has(node.sketch) || (hasBoolOp && node.target && gone.has(node.target.node))) {
-          gone.add(i);
-          return;
-        }
-        let resolvedRevolve: Extract<ModelNode, { kind: 'revolve' }> = node;
-        if (node.axisRef !== undefined) {
-          const source = linkedRevolveSource(doc, i, node), end = prefixEnds.get(source + 1);
-          if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The Revolve axis source is unavailable.');
-          const prefix = features.slice(0, end);
-          if (hasText) checkTextExpansion(prefix);
-          resolvedRevolve = { ...node, ...resolveRevolveAxis(doc, i, node, prefix) };
-          delete resolvedRevolve.axisRef;
-        }
-        if (selectedRegions === null && !hasBoolOp) {
-          features.push(...featuresOf(resolvedRevolve, i, CadPartLimits.features - features.length));
-          return;
-        }
-        const feature = id(i);
-        const pureRevolve: Extract<ModelNode, { kind: 'revolve' }> = { ...resolvedRevolve };
-        delete pureRevolve.region;
-        delete pureRevolve.regions;
-        delete pureRevolve.op;
-        delete pureRevolve.target;
-
-        const toolIds: string[] = [];
-        if (selectedRegions !== null) {
-          const rawSource = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch];
-          const resolvedSource = rawSource?.kind === 'driven-sketch'
-            ? resolveDrivenSketch(rawSource, workingParams)
-            : rawSource?.kind === 'fit-mesh-section'
-              ? resolveFitMeshSectionSketch(doc, node.sketch)
-              : rawSource as SketchNode | undefined;
-          if (!resolvedSource || resolvedSource.kind !== 'sketch') {
-            throw refusal('BAD_REFERENCE', 'Region Revolve requires a valid finished sketch.');
-          }
-          const regionSketches = selectedRegions.map(r => extractSketchRegionNode(rawSource, resolvedSource, r, workingParams));
-          const needed = regionSketches.length * 2 + (hasBoolOp ? regionSketches.length + 1 : Math.max(0, regionSketches.length - 1));
-          if (features.length + needed > CadPartLimits.features) {
-            throw refusal('LIMIT', 'Multi-region Revolve: the native feature limit was reached.');
-          }
-          for (let k = 0; k < regionSketches.length; k++) {
-            const regSketchId = `${feature}_r${k}`;
-            const regRevId = regionSketches.length === 1 && !hasBoolOp ? feature : `${feature}_v${k}`;
-            const nativeSketch = resolveFeatureDims(featureOf(regionSketches[k], i));
-            const nativeRev = resolveFeatureDims(featureOf(pureRevolve, i));
-            features.push(
-              { ...nativeSketch, id: regSketchId },
-              { ...nativeRev, id: regRevId, sketch: regSketchId } as CadPartFeature,
-            );
-            toolIds.push(regRevId);
-          }
-          if (regionSketches.length === 1 && !hasBoolOp) return;
-        } else {
-          if (features.length + 2 > CadPartLimits.features) {
-            throw refusal('LIMIT', 'Revolve boolean: the native feature limit was reached.');
-          }
-          const singleRevId = `${feature}_v0`;
-          const nativeRev = resolveFeatureDims(featureOf(pureRevolve, i));
-          features.push({ ...nativeRev, id: singleRevId } as CadPartFeature);
-          toolIds.push(singleRevId);
-        }
-        emitMultiBodyCombine(features, feature, toolIds, op, hasBoolOp ? ref(node.target!) : undefined);
-        return;
-      }
-    }
-    if (node.kind === 'align') {
-      if (node.suppressed) {
-        if (gone.has(node.parent.node)) gone.add(i);
-        else pass(i, node.parent);
-      } else features.push(...alignFeatures(doc, node, i, features));
-      return;
-    }
-    if (node.kind === 'place-on-face') {
-      if (node.suppressed) {
-        if (gone.has(node.parent.node)) gone.add(i);
-        else pass(i, node.parent);
-      } else {
-        if (gone.has(node.parent.node)) throw refusal('BAD_REFERENCE', 'Place on face: the source body is suppressed or missing.');
-        features.push(...placeOnFaceFeatures(doc, node, i, features, ref(node.parent)));
-      }
-      return;
-    }
-    if (node.kind === 'face-end-extrude') {
-      if (node.suppressed) { gone.add(i); return; }
-      if (hasText) checkTextExpansion(features);
-      const height = faceEndExtrudeHeight(doc, node, features);
-      features.push(featureOf({ kind: 'extrude', sketch: node.sketch, height }, i));
-      return;
-    }
-    if (node.kind === 'extrude') {
-      const selectedRegions = normalizedNodeRegions(node);
-      if (selectedRegions !== null) {
-        const op = node.op ?? 'new';
-        const hasBoolOp = op !== 'new' && node.target !== undefined;
-        if (node.suppressed) {
-          if (hasBoolOp && node.target && !gone.has(node.target.node)) pass(i, node.target);
-          else gone.add(i);
-          return;
-        }
-        if (gone.has(node.sketch) || (hasBoolOp && node.target && gone.has(node.target.node))) {
-          gone.add(i);
-          return;
-        }
-        const rawSource = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch];
-        const resolvedSource = rawSource?.kind === 'driven-sketch'
-          ? resolveDrivenSketch(rawSource, workingParams)
-          : rawSource?.kind === 'fit-mesh-section'
-            ? resolveFitMeshSectionSketch(doc, node.sketch)
-            : rawSource as SketchNode | undefined;
-        if (!resolvedSource || resolvedSource.kind !== 'sketch') {
-          throw refusal('BAD_REFERENCE', 'Region Extrude requires a valid finished sketch.');
-        }
-        let baseExtrude: Extract<ModelNode, { kind: 'extrude' }> = { ...node };
-        if (node.cutDepth === 'through') {
-          const target = resolvedSource.on!;
-          if (gone.has(target.node)) { gone.add(i); return; }
-          if (hasText) checkTextExpansion(features);
-          const throughH = throughCutHeight(doc, features, ref(target), resolvedSource.plane);
-          baseExtrude = { ...node, height: throughH, from: -throughH };
-          delete baseExtrude.cutDepth;
-        }
-        delete baseExtrude.region;
-        delete baseExtrude.regions;
-
-        const feature = id(i);
-        const regionSketches = selectedRegions.map(r => extractSketchRegionNode(rawSource, resolvedSource, r, workingParams));
-        if (regionSketches.length === 1) {
-          if (features.length + 2 > CadPartLimits.features) {
-            throw refusal('LIMIT', 'Region Extrude: the native feature limit was reached.');
-          }
-          const regSketchId = `${feature}_r0`;
-          const nativeSketch = resolveFeatureDims(featureOf(regionSketches[0], i));
-          const nativeExt = resolveFeatureDims(featureOf(baseExtrude, i));
-          features.push(
-            { ...nativeSketch, id: regSketchId },
-            { ...nativeExt, id: feature, sketch: regSketchId } as CadPartFeature,
-          );
-          return;
-        }
-        const needed = regionSketches.length * 2 + (hasBoolOp ? regionSketches.length + 1 : regionSketches.length - 1);
-        if (features.length + needed > CadPartLimits.features) {
-          throw refusal('LIMIT', 'Multi-region Extrude: the native feature limit was reached.');
-        }
-        const pureExtrude: Extract<ModelNode, { kind: 'extrude' }> = { ...baseExtrude };
-        delete pureExtrude.op;
-        delete pureExtrude.target;
-        const toolIds: string[] = [];
-        for (let k = 0; k < regionSketches.length; k++) {
-          const regSketchId = `${feature}_r${k}`;
-          const regExtId = `${feature}_e${k}`;
-          const nativeSketch = resolveFeatureDims(featureOf(regionSketches[k], i));
-          const nativeExt = resolveFeatureDims(featureOf(pureExtrude, i));
-          features.push(
-            { ...nativeSketch, id: regSketchId },
-            { ...nativeExt, id: regExtId, sketch: regSketchId } as CadPartFeature,
-          );
-          toolIds.push(regExtId);
-        }
-        emitMultiBodyCombine(features, feature, toolIds, op, hasBoolOp ? ref(node.target!) : undefined);
-        return;
-      }
-      if (node.cutDepth === 'through') {
-        const sketch = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch] as SketchNode;
-        const target = sketch.on!;
-        if (node.suppressed || gone.has(target.node)) { gone.add(i); return; }
-        if (hasText) checkTextExpansion(features);
-        const height = throughCutHeight(doc, features, ref(target), sketch.plane);
-        features.push({ id: id(i), kind: 'extrude', sketch: id(node.sketch), height, from: -height });
-        return;
-      }
-    }
-    if (node.kind === 'sketch') {
-      // (B1: a band sketch is regenerated from its construction sources, parameters resolved, wherever it is evaluated.)
-      if (node.pocketFloor !== undefined) {
-        const source = pocketFloorSource(doc, i, node);
-        const end = source + 1 === i ? features.length : prefixEnds.get(source + 1);
-        if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The pocket floor source is unavailable.');
-        if (hasText) checkTextExpansion(features.slice(0, end));
-        const resolved = resolvePocketFloor(doc, i, node, features.slice(0, end));
-        delete resolved.pocketFloor;
-        pocketSketches.set(i, resolved);
-        setCurrentNodes(current.map((item, k) => k === i ? resolved : item));
-        features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
-        return;
-      }
-      let sketchNode: SketchNode = node;
-      if (sketchNode.projectedRefs?.length) {
-        if (hasText) checkTextExpansion(features);
-        const proj = resolveAssociativeSketchProjections(doc, i, sketchNode, features, prefixEnds, gone, workingParams);
-        sketchNode = proj.sketch;
-        pocketSketches.set(i, sketchNode);
-        setCurrentNodes(current.map((item, k) => k === i ? sketchNode : item));
-      }
-      if (sketchNode.profile === 'band') {
-        const banded = bandProfile(sketchNode, params, i);
-        features.push(...featuresOf(banded.offsets?.length ? resolveSketchDims(banded, params) : banded, i, CadPartLimits.features - features.length));
-        return;
-      }
-      if (sketchNode.offsets?.length) {
-        let offsetResolved: SketchNode;
-        try {
-          offsetResolved = resolveSketchDims(sketchNode, params);
-        } catch (err) {
-          if (isRefusal(err, 'PARAMETER_UNKNOWN')) {
-            throw refusal('PARAMETER_UNKNOWN', err.message.replace(/^\[\w+\] the sketch/, `Sketch ${i + 1}`));
-          }
-          throw err;
-        }
-        features.push(...featuresOf(offsetResolved, i, CadPartLimits.features - features.length));
-        return;
-      }
-      if (sketchNode.association !== undefined) {
-        const source = associationSource(doc, i), end = prefixEnds.get(source + 1);
-        if (gone.has(source) || end === undefined) throw associationError('the source solid is unavailable in the evaluated prefix.');
-        if (hasText) checkTextExpansion(features.slice(0, end));
-        const resolved = associativeProfile(doc, i, features.slice(0, end));
-        delete resolved.association;
-        features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
-      } else features.push(...featuresOf(sketchNode, i, CadPartLimits.features - features.length));
-      return;
-    }
-    if (node.kind === 'project-curve') {
-      if (node.suppressed || gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
-      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
-      return;
-    }
-    if (node.kind === 'fit-mesh-section') {
-      if (node.suppressed || gone.has(node.target.node) || (node.planeRef !== undefined && gone.has(node.planeRef))) { gone.add(i); return; }
-      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
-      return;
-    }
-    if (node.kind === 'text' && (node.style === 'single-line' || node.style === 'skeleton')) {
-      if (!node.suppressed) textFeatures(node, i, CadPartLimits.features - features.length);
-      gone.add(i);
-      return;
-    }
-    if (node.kind === 'surface-emboss') {
-      if (node.suppressed) {
-        if (gone.has(node.parent.node)) gone.add(i);
-        else pass(i, node.parent);
-        return;
-      }
-      if (gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch)) || node.sketches?.some(s => gone.has(s))) {
-        gone.add(i);
-        return;
-      }
-      features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
-      return;
-    }
     const boundaryGone = (spec: unknown): boolean => {
       if (!spec || typeof spec !== 'object') return false;
       const obj = spec as Record<string, unknown>;
@@ -813,75 +509,405 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
       }
       return false;
     };
-    const makes = (node.kind === 'text' && node.style !== 'single-line' && node.style !== 'skeleton') || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'rail-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
-    if (node.kind === 'extrude' && (node.op && node.op !== 'new' || node.fromObject || node.to)) {
-      const missingRef = gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to);
-      if (node.suppressed || missingRef) {
-        if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
-        else gone.add(i);
+
+    switch (node.kind) {
+      case 'driven-sketch':
+        features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length));
         return;
-      }
-      if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
-    }
-    if (node.kind === 'thin-extrude') {
-      const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
-        || (node.planeRef !== undefined && gone.has(node.planeRef))
-        || (node.toObject?.kind === 'plane' && gone.has(node.toObject.planeRef))
-        || (node.toObject?.kind === 'body' && gone.has(node.toObject.target.node));
-      if (node.suppressed || missingRef) {
-        if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
-        else gone.add(i);
+      case 'point-cloud':
         return;
-      }
-      if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
-      if (node.sketch !== undefined && node.edgeIndices?.length) {
-        const src = (pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch]) as SketchEdgeSource | undefined;
-        if (!src || (src.kind !== 'sketch' && src.kind !== 'driven-sketch')) {
-          throw refusal('BAD_REFERENCE', 'Thin extrude edge selection requires a valid 2D sketch node.');
+      case 'skeleton':
+        if (node.suppressed) { gone.add(i); return; }
+        if (node.constraints !== undefined) {
+          if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
+          if (node.constraints.length) {
+            const b = boundConstraints(node.constraints, params);
+            const why = boundRefusal(node.points as [number, number, number][], node.segments, b);
+            if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
+          }
         }
-        const extracted = extractSketchEdgeChain(src, node.edgeIndices, params);
-        if (extracted.kind === 'open-sketch') {
-          if (features.length + 2 > CadPartLimits.features) {
-            throw refusal('LIMIT', 'Thin extrude: the native feature limit was reached.');
+        return;
+      case 'plane-along-path':
+      case 'tangent-plane':
+      case 'plane-at-angle':
+      case 'three-point-plane':
+      case 'midplane':
+      case 'offset-plane':
+        if (node.suppressed) { gone.add(i); return; }
+        features.push(resolveFeatureDims(lowerConstructionPlaneFeature(doc, node, i, id, ref, features)));
+        return;
+      case 'rounded-rectangle-inset':
+        features.push(...featuresOf(resolveRoundedInsetRecipe(doc, i), i, CadPartLimits.features - features.length));
+        return;
+      case 'carve-views':
+        if (node.suppressed || node.views.some(v => gone.has(v))) { gone.add(i); return; }
+        features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+        return;
+      case 'region-extrude': {
+        if (node.suppressed) { gone.add(i); return; }
+        if (features.length + 2 > CadPartLimits.features) throw refusal('LIMIT', 'Extrude region: the native feature limit was reached.');
+        const profile = resolveExtrudeRegion(node, doc.nodes, params), feature = id(i), sketch = `${feature}_region`;
+        if (sketch.length > 64 || doc.nodes.some((_, index) => id(index) === sketch) || features.some(item => item.id === sketch))
+          throw refusal('BAD_REFERENCE', 'Extrude region: the native sketch ID is unavailable.');
+        const native = featureOf(profile, i);
+        features.push({ ...native, id: sketch }, { id: feature, kind: 'extrude', sketch, height: node.height });
+        return;
+      }
+      case 'revolve': {
+        const selectedRegions = normalizedNodeRegions(node);
+        const op = node.op ?? 'new';
+        const hasBoolOp = op !== 'new' && node.target !== undefined;
+        if (selectedRegions !== null || hasBoolOp || node.axisRef !== undefined) {
+          if (node.suppressed) {
+            if (hasBoolOp && node.target && !gone.has(node.target.node)) pass(i, node.target);
+            else gone.add(i);
+            return;
+          }
+          if (gone.has(node.sketch) || (hasBoolOp && node.target && gone.has(node.target.node))) {
+            gone.add(i);
+            return;
+          }
+          let resolvedRevolve: Extract<ModelNode, { kind: 'revolve' }> = node;
+          if (node.axisRef !== undefined) {
+            const source = linkedRevolveSource(doc, i, node), end = prefixEnds.get(source + 1);
+            if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The Revolve axis source is unavailable.');
+            const prefix = features.slice(0, end);
+            if (hasText) checkTextExpansion(prefix);
+            resolvedRevolve = { ...node, ...resolveRevolveAxis(doc, i, node, prefix) };
+            delete resolvedRevolve.axisRef;
+          }
+          if (selectedRegions === null && !hasBoolOp) {
+            features.push(...featuresOf(resolvedRevolve, i, CadPartLimits.features - features.length));
+            return;
           }
           const feature = id(i);
-          const edgeSketchId = `${feature}_edges`;
-          const nativeSketch = resolveFeatureDims(featureOf(extracted.sketch, i));
-          const nativeThin = convert(node, i).map(f => ({ ...f, sketch: edgeSketchId }));
-          features.push({ ...nativeSketch, id: edgeSketchId }, ...nativeThin);
+          const pureRevolve: Extract<ModelNode, { kind: 'revolve' }> = { ...resolvedRevolve };
+          delete pureRevolve.region;
+          delete pureRevolve.regions;
+          delete pureRevolve.op;
+          delete pureRevolve.target;
+
+          const toolIds: string[] = [];
+          if (selectedRegions !== null) {
+            const rawSource = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch];
+            const resolvedSource = rawSource?.kind === 'driven-sketch'
+              ? resolveDrivenSketch(rawSource, workingParams)
+              : rawSource?.kind === 'fit-mesh-section'
+                ? resolveFitMeshSectionSketch(doc, node.sketch)
+                : rawSource as SketchNode | undefined;
+            if (!resolvedSource || resolvedSource.kind !== 'sketch') {
+              throw refusal('BAD_REFERENCE', 'Region Revolve requires a valid finished sketch.');
+            }
+            const regionSketches = selectedRegions.map(r => extractSketchRegionNode(rawSource, resolvedSource, r, workingParams));
+            const needed = regionSketches.length * 2 + (hasBoolOp ? regionSketches.length + 1 : Math.max(0, regionSketches.length - 1));
+            if (features.length + needed > CadPartLimits.features) {
+              throw refusal('LIMIT', 'Multi-region Revolve: the native feature limit was reached.');
+            }
+            for (let k = 0; k < regionSketches.length; k++) {
+              const regSketchId = `${feature}_r${k}`;
+              const regRevId = regionSketches.length === 1 && !hasBoolOp ? feature : `${feature}_v${k}`;
+              const nativeSketch = resolveFeatureDims(featureOf(regionSketches[k], i));
+              const nativeRev = resolveFeatureDims(featureOf(pureRevolve, i));
+              features.push(
+                { ...nativeSketch, id: regSketchId },
+                { ...nativeRev, id: regRevId, sketch: regSketchId } as CadPartFeature,
+              );
+              toolIds.push(regRevId);
+            }
+            if (regionSketches.length === 1 && !hasBoolOp) return;
+          } else {
+            if (features.length + 2 > CadPartLimits.features) {
+              throw refusal('LIMIT', 'Revolve boolean: the native feature limit was reached.');
+            }
+            const singleRevId = `${feature}_v0`;
+            const nativeRev = resolveFeatureDims(featureOf(pureRevolve, i));
+            features.push({ ...nativeRev, id: singleRevId } as CadPartFeature);
+            toolIds.push(singleRevId);
+          }
+          emitMultiBodyCombine(features, feature, toolIds, op, hasBoolOp ? ref(node.target!) : undefined);
           return;
         }
+        if (node.suppressed || gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
       }
-      features.push(...convert(node, i));
-      return;
-    }
-    if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
-    if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') {
-      const ga = gone.has(node.plateA.node), gb = gone.has(node.plateB.node);
-      if (ga || gb) { gone.add(i); return; }
-      const lowered = featuresOf(node, i, CadPartLimits.features - features.length);
-      features.push(...(node.suppressed ? lowered.map(lf => ({ ...lf, bypass: true }) as CadPartFeature) : lowered));
-      return;
-    }
-    const two = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right] : node.kind === 'difference' ? [node.parent, node.tool] : null;
-    if (two) {
-      const [a, b] = two, ga = gone.has(a.node), gb = gone.has(b.node);
-      // (Suppressed, a Boolean keeps its first body as it was.)
-      if (node.suppressed) { if (ga) gone.add(i); else pass(i, a); return; }
-      if (ga && gb) { gone.add(i); return; }
-      if (node.kind === 'difference') { if (ga) { gone.add(i); return; } if (gb) { pass(i, a); return; } }
-      else if (node.kind === 'intersect') { if (ga || gb) { gone.add(i); return; } }
-      else if (ga || gb) { pass(i, ga ? b : a); return; }
-      features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return;
-    }
-    if (makes) {
-      // (A library part added to a body, suppressed or its body gone: the body passes on as it was, or is gone.)
-      if (node.kind === 'library' && node.addTo) { if (gone.has(node.addTo.node)) { gone.add(i); return; } if (node.suppressed) { pass(i, node.addTo); return; } features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return; }
-      // (A band whose either body is gone or suppressed is gone, as a Boolean's.)
-      if ((node.kind === 'band-surface' || node.kind === 'blend-surface') && (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node))) { gone.add(i); return; }
-      if (node.kind === 'network-surface' && (node.suppressed || [...(node.uSides ?? []), ...(node.vSides ?? [])].some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
-      if (node.kind === 'surface-patch' && (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
-      if (node.kind === 'surface-extrude') {
+      case 'align':
+        if (node.suppressed) {
+          if (gone.has(node.parent.node)) gone.add(i);
+          else pass(i, node.parent);
+        } else features.push(...alignFeatures(doc, node, i, features));
+        return;
+      case 'place-on-face':
+        if (node.suppressed) {
+          if (gone.has(node.parent.node)) gone.add(i);
+          else pass(i, node.parent);
+        } else {
+          if (gone.has(node.parent.node)) throw refusal('BAD_REFERENCE', 'Place on face: the source body is suppressed or missing.');
+          features.push(...placeOnFaceFeatures(doc, node, i, features, ref(node.parent)));
+        }
+        return;
+      case 'face-end-extrude': {
+        if (node.suppressed) { gone.add(i); return; }
+        if (hasText) checkTextExpansion(features);
+        const height = faceEndExtrudeHeight(doc, node, features);
+        features.push(featureOf({ kind: 'extrude', sketch: node.sketch, height }, i));
+        return;
+      }
+      case 'extrude': {
+        const selectedRegions = normalizedNodeRegions(node);
+        if (selectedRegions !== null) {
+          const op = node.op ?? 'new';
+          const hasBoolOp = op !== 'new' && node.target !== undefined;
+          if (node.suppressed) {
+            if (hasBoolOp && node.target && !gone.has(node.target.node)) pass(i, node.target);
+            else gone.add(i);
+            return;
+          }
+          if (gone.has(node.sketch) || (hasBoolOp && node.target && gone.has(node.target.node))) {
+            gone.add(i);
+            return;
+          }
+          const rawSource = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch];
+          const resolvedSource = rawSource?.kind === 'driven-sketch'
+            ? resolveDrivenSketch(rawSource, workingParams)
+            : rawSource?.kind === 'fit-mesh-section'
+              ? resolveFitMeshSectionSketch(doc, node.sketch)
+              : rawSource as SketchNode | undefined;
+          if (!resolvedSource || resolvedSource.kind !== 'sketch') {
+            throw refusal('BAD_REFERENCE', 'Region Extrude requires a valid finished sketch.');
+          }
+          let baseExtrude: Extract<ModelNode, { kind: 'extrude' }> = { ...node };
+          if (node.cutDepth === 'through') {
+            const target = resolvedSource.on!;
+            if (gone.has(target.node)) { gone.add(i); return; }
+            if (hasText) checkTextExpansion(features);
+            const throughH = throughCutHeight(doc, features, ref(target), resolvedSource.plane);
+            baseExtrude = { ...node, height: throughH, from: -throughH };
+            delete baseExtrude.cutDepth;
+          }
+          delete baseExtrude.region;
+          delete baseExtrude.regions;
+
+          const feature = id(i);
+          const regionSketches = selectedRegions.map(r => extractSketchRegionNode(rawSource, resolvedSource, r, workingParams));
+          if (regionSketches.length === 1) {
+            if (features.length + 2 > CadPartLimits.features) {
+              throw refusal('LIMIT', 'Region Extrude: the native feature limit was reached.');
+            }
+            const regSketchId = `${feature}_r0`;
+            const nativeSketch = resolveFeatureDims(featureOf(regionSketches[0], i));
+            const nativeExt = resolveFeatureDims(featureOf(baseExtrude, i));
+            features.push(
+              { ...nativeSketch, id: regSketchId },
+              { ...nativeExt, id: feature, sketch: regSketchId } as CadPartFeature,
+            );
+            return;
+          }
+          const needed = regionSketches.length * 2 + (hasBoolOp ? regionSketches.length + 1 : regionSketches.length - 1);
+          if (features.length + needed > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Multi-region Extrude: the native feature limit was reached.');
+          }
+          const pureExtrude: Extract<ModelNode, { kind: 'extrude' }> = { ...baseExtrude };
+          delete pureExtrude.op;
+          delete pureExtrude.target;
+          const toolIds: string[] = [];
+          for (let k = 0; k < regionSketches.length; k++) {
+            const regSketchId = `${feature}_r${k}`;
+            const regExtId = `${feature}_e${k}`;
+            const nativeSketch = resolveFeatureDims(featureOf(regionSketches[k], i));
+            const nativeExt = resolveFeatureDims(featureOf(pureExtrude, i));
+            features.push(
+              { ...nativeSketch, id: regSketchId },
+              { ...nativeExt, id: regExtId, sketch: regSketchId } as CadPartFeature,
+            );
+            toolIds.push(regExtId);
+          }
+          emitMultiBodyCombine(features, feature, toolIds, op, hasBoolOp ? ref(node.target!) : undefined);
+          return;
+        }
+        if (node.cutDepth === 'through') {
+          const sketch = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch] as SketchNode;
+          const target = sketch.on!;
+          if (node.suppressed || gone.has(target.node)) { gone.add(i); return; }
+          if (hasText) checkTextExpansion(features);
+          const height = throughCutHeight(doc, features, ref(target), sketch.plane);
+          features.push({ id: id(i), kind: 'extrude', sketch: id(node.sketch), height, from: -height });
+          return;
+        }
+        if (node.op && node.op !== 'new' || node.fromObject || node.to) {
+          const missingRef = gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to);
+          if (node.suppressed || missingRef) {
+            if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
+            else gone.add(i);
+            return;
+          }
+          if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
+        }
+        if (node.suppressed) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      }
+      case 'sketch': {
+        // (B1: a band sketch is regenerated from its construction sources, parameters resolved, wherever it is evaluated.)
+        if (node.pocketFloor !== undefined) {
+          const source = pocketFloorSource(doc, i, node);
+          const end = source + 1 === i ? features.length : prefixEnds.get(source + 1);
+          if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The pocket floor source is unavailable.');
+          if (hasText) checkTextExpansion(features.slice(0, end));
+          const resolved = resolvePocketFloor(doc, i, node, features.slice(0, end));
+          delete resolved.pocketFloor;
+          pocketSketches.set(i, resolved);
+          setCurrentNodes(current.map((item, k) => k === i ? resolved : item));
+          features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
+          return;
+        }
+        let sketchNode: SketchNode = node;
+        if (sketchNode.projectedRefs?.length) {
+          if (hasText) checkTextExpansion(features);
+          const proj = resolveAssociativeSketchProjections(doc, i, sketchNode, features, prefixEnds, gone, workingParams);
+          sketchNode = proj.sketch;
+          pocketSketches.set(i, sketchNode);
+          setCurrentNodes(current.map((item, k) => k === i ? sketchNode : item));
+        }
+        if (sketchNode.profile === 'band') {
+          const banded = bandProfile(sketchNode, params, i);
+          features.push(...featuresOf(banded.offsets?.length ? resolveSketchDims(banded, params) : banded, i, CadPartLimits.features - features.length));
+          return;
+        }
+        if (sketchNode.offsets?.length) {
+          let offsetResolved: SketchNode;
+          try {
+            offsetResolved = resolveSketchDims(sketchNode, params);
+          } catch (err) {
+            if (isRefusal(err, 'PARAMETER_UNKNOWN')) {
+              throw refusal('PARAMETER_UNKNOWN', err.message.replace(/^\[\w+\] the sketch/, `Sketch ${i + 1}`));
+            }
+            throw err;
+          }
+          features.push(...featuresOf(offsetResolved, i, CadPartLimits.features - features.length));
+          return;
+        }
+        if (sketchNode.association !== undefined) {
+          const source = associationSource(doc, i), end = prefixEnds.get(source + 1);
+          if (gone.has(source) || end === undefined) throw associationError('the source solid is unavailable in the evaluated prefix.');
+          if (hasText) checkTextExpansion(features.slice(0, end));
+          const resolved = associativeProfile(doc, i, features.slice(0, end));
+          delete resolved.association;
+          features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
+        } else features.push(...featuresOf(sketchNode, i, CadPartLimits.features - features.length));
+        return;
+      }
+      case 'project-curve':
+        if (node.suppressed || gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
+        features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+        return;
+      case 'fit-mesh-section':
+        if (node.suppressed || gone.has(node.target.node) || (node.planeRef !== undefined && gone.has(node.planeRef))) { gone.add(i); return; }
+        features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+        return;
+      case 'text':
+        if (node.style === 'single-line' || node.style === 'skeleton') {
+          if (!node.suppressed) textFeatures(node, i, CadPartLimits.features - features.length);
+          gone.add(i);
+          return;
+        }
+        if (node.suppressed) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'surface-emboss':
+        if (node.suppressed) {
+          if (gone.has(node.parent.node)) gone.add(i);
+          else pass(i, node.parent);
+          return;
+        }
+        if (gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch)) || node.sketches?.some(s => gone.has(s))) {
+          gone.add(i);
+          return;
+        }
+        features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+        return;
+      case 'thin-extrude': {
+        const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
+          || (node.planeRef !== undefined && gone.has(node.planeRef))
+          || (node.toObject?.kind === 'plane' && gone.has(node.toObject.planeRef))
+          || (node.toObject?.kind === 'body' && gone.has(node.toObject.target.node));
+        if (node.suppressed || missingRef) {
+          if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
+          else gone.add(i);
+          return;
+        }
+        if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
+        if (node.sketch !== undefined && node.edgeIndices?.length) {
+          const src = (pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch]) as SketchEdgeSource | undefined;
+          if (!src || (src.kind !== 'sketch' && src.kind !== 'driven-sketch')) {
+            throw refusal('BAD_REFERENCE', 'Thin extrude edge selection requires a valid 2D sketch node.');
+          }
+          const extracted = extractSketchEdgeChain(src, node.edgeIndices, params);
+          if (extracted.kind === 'open-sketch') {
+            if (features.length + 2 > CadPartLimits.features) {
+              throw refusal('LIMIT', 'Thin extrude: the native feature limit was reached.');
+            }
+            const feature = id(i);
+            const edgeSketchId = `${feature}_edges`;
+            const nativeSketch = resolveFeatureDims(featureOf(extracted.sketch, i));
+            const nativeThin = convert(node, i).map(f => ({ ...f, sketch: edgeSketchId }));
+            features.push({ ...nativeSketch, id: edgeSketchId }, ...nativeThin);
+            return;
+          }
+        }
+        features.push(...convert(node, i));
+        return;
+      }
+      case 'tab-and-slot':
+      case 'finger-joint': {
+        const ga = gone.has(node.plateA.node), gb = gone.has(node.plateB.node);
+        if (ga || gb) { gone.add(i); return; }
+        const lowered = featuresOf(node, i, CadPartLimits.features - features.length);
+        features.push(...(node.suppressed ? lowered.map(lf => ({ ...lf, bypass: true }) as CadPartFeature) : lowered));
+        return;
+      }
+      case 'union':
+      case 'intersect':
+      case 'difference': {
+        if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
+        const a = node.kind === 'difference' ? node.parent : node.left;
+        const b = node.kind === 'difference' ? node.tool : node.right;
+        const ga = gone.has(a.node), gb = gone.has(b.node);
+        // (Suppressed, a Boolean keeps its first body as it was.)
+        if (node.suppressed) { if (ga) gone.add(i); else pass(i, a); return; }
+        if (ga && gb) { gone.add(i); return; }
+        if (node.kind === 'difference') { if (ga) { gone.add(i); return; } if (gb) { pass(i, a); return; } }
+        else if (node.kind === 'intersect') { if (ga || gb) { gone.add(i); return; } }
+        else if (ga || gb) { pass(i, ga ? b : a); return; }
+        features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+        return;
+      }
+      case 'library':
+        // (A library part added to a body, suppressed or its body gone: the body passes on as it was, or is gone.)
+        if (node.addTo) {
+          if (gone.has(node.addTo.node)) { gone.add(i); return; }
+          if (node.suppressed) { pass(i, node.addTo); return; }
+          features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
+          return;
+        }
+        if (node.suppressed) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'band-surface':
+      case 'blend-surface':
+        // (A band whose either body is gone or suppressed is gone, as a Boolean's.)
+        if (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'network-surface':
+        if (node.suppressed || [...(node.uSides ?? []), ...(node.vSides ?? [])].some(s => gone.has(s.parent.node))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'surface-patch':
+        if (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'surface-extrude': {
         const missing = node.sketch !== undefined ? gone.has(node.sketch) : node.parent ? gone.has(node.parent.node) : true;
         if (node.suppressed || missing) { gone.add(i); return; }
         if (node.sketch !== undefined && node.edgeIndices?.length) {
@@ -938,50 +964,190 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
         features.push(...convert(node, i));
         return;
       }
-      if (node.kind === 'revolve' && (node.suppressed || gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to))) { gone.add(i); return; }
-      if (node.kind === 'surface-revolve' && (node.suppressed || gone.has(node.sketch))) { gone.add(i); return; }
-      if (node.kind === 'rail-revolve' && (node.suppressed || gone.has(node.profile) || gone.has(node.rail))) { gone.add(i); return; }
-      if (node.kind === 'surface-loft' && (node.suppressed || node.sections.some(s => gone.has(s)))) { gone.add(i); return; }
-      if (node.kind === 'surface-sweep' && (node.suppressed || gone.has(node.profile) || gone.has(node.path))) { gone.add(i); return; }
-      if (node.kind === 'sheet-lofted-flange' && (node.suppressed || gone.has(node.sketchA) || gone.has(node.sketchB))) { gone.add(i); return; }
-      if (node.kind === 'offset-surface' && (node.suppressed || gone.has(node.parent.node))) { gone.add(i); return; }
-      if (node.kind === 'ruled-surface' && (node.suppressed || (node.parent && gone.has(node.parent.node)))) { gone.add(i); return; }
-      if (node.kind === 'boundary-fill' && (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node)))) { gone.add(i); return; }
-      if (node.kind === 'sew' && (node.suppressed || node.targets?.some(t => gone.has(t.node)))) { gone.add(i); return; }
-      if (node.kind === 'weld-bead' && (gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap)))) { gone.add(i); return; }
-      if (node.suppressed || ('from' in node && Array.isArray(node.from) && node.from.some(p => gone.has(p))) || ((node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh && gone.has(node.mesh.gear)) || (node.kind === 'sheet-path-flange' && node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
-      features.push(...convert(node, i)); return;
+      case 'surface-revolve':
+        if (node.suppressed || gone.has(node.sketch)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'rail-revolve':
+        if (node.suppressed || gone.has(node.profile) || gone.has(node.rail)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'surface-loft':
+        if (node.suppressed || node.sections.some(s => gone.has(s))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'surface-sweep':
+        if (node.suppressed || gone.has(node.profile) || gone.has(node.path)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'sheet-lofted-flange':
+        if (node.suppressed || gone.has(node.sketchA) || gone.has(node.sketchB)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'offset-surface':
+        if (node.suppressed || gone.has(node.parent.node)) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'ruled-surface':
+        if (node.suppressed || (node.parent && gone.has(node.parent.node))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'boundary-fill':
+        if (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'sew':
+        if (node.suppressed || node.targets?.some(t => gone.has(t.node))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'weld-bead':
+        if (node.suppressed || gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'gear':
+      case 'rack':
+      case 'bevel-gear':
+      case 'worm':
+        if (node.suppressed || (node.mesh && gone.has(node.mesh.gear))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'loft':
+        if (node.suppressed || (Array.isArray(node.from) && node.from.some(p => gone.has(p)))) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
+      case 'sheet-path-flange':
+        if (!node.parent) {
+          if (node.suppressed || (node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
+          features.push(...convert(node, i));
+          return;
+        }
+        break;
+      case 'thicken':
+        if (!node.parent) {
+          if (node.suppressed) { gone.add(i); return; }
+          features.push(...convert(node, i));
+          return;
+        }
+        break;
+      case 'frame-base-plate':
+      case 'frame-lug':
+      case 'frame-clamp':
+      case 'frame-splice':
+        if (!node.join) {
+          if (node.suppressed) { gone.add(i); return; }
+          features.push(...convert(node, i));
+          return;
+        }
+        break;
+      case 'sweep':
+      case 'import':
+      case 'base-feature':
+      case 'mesh':
+      case 'subd':
+      case 'internal-gear':
+      case 'worm-wheel':
+      case 'spring':
+      case 'cam':
+      case 'pipe-flange':
+      case 'lobed-knob':
+      case 'ratchet-wheel':
+      case 'geneva-wheel':
+      case 'handwheel':
+      case 'eye-bolt':
+      case 'shaft-collar':
+      case 'bellcrank':
+      case 't-slot-nut':
+      case 'clevis-fork':
+      case 'turnbuckle':
+      case 'jaw-coupling':
+      case 'pillow-block':
+      case 'frame-corner-bracket':
+      case 'wing-nut':
+      case 'rod-end':
+      case 'sprocket':
+      case 'pulley':
+      case 'belt':
+      case 'coupling':
+      case 'connector-body':
+      case 'gusset':
+      case 'end-cap':
+      case 'shaft':
+      case 'key':
+      case 'retaining-ring':
+      case 'pin':
+      case 'bearing':
+      case 'oring':
+      case 'thread':
+      case 'sweep-curve':
+      case 'sheet-base':
+      case 'sheet-contour':
+      case 'frame-member':
+      case 'frame':
+        if (node.suppressed) { gone.add(i); return; }
+        features.push(...convert(node, i));
+        return;
     }
-    if (node.kind === 'rib' && !node.suppressed && Object.hasOwn(node, 'sigs')) {
-      const corners = resolveAttachedRib(doc, node, i, features);
-      features.push(resolveFeatureDims(featureOf({ ...node, ...corners }, i)));
-      return;
+
+    switch (node.kind) {
+      case 'rib':
+        if (!node.suppressed && Object.hasOwn(node, 'sigs')) {
+          const corners = resolveAttachedRib(doc, node, i, features);
+          features.push(resolveFeatureDims(featureOf({ ...node, ...corners }, i)));
+          return;
+        }
+        if (!node.suppressed) { features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return; }
+        break;
+      // Active cut patterns, ribs and reliefs must reach kernel source admission even when their parent is gone.
+      // Suppressing the pattern itself keeps the ordinary parent pass-through below.
+      case 'fill-feature-pattern':
+      case 'curve-feature-pattern':
+      case 'linear-feature-pattern':
+      case 'circular-feature-pattern':
+      case 'rectangular-feature-pattern':
+      case 'rectangular-relief':
+      case 'text-relief':
+        if (!node.suppressed) { features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return; }
+        break;
+      case 'replace-face':
+        if (!node.suppressed) {
+          if (hasText) checkTextExpansion(features);
+          const plane = resolveReplacementPlane(doc, node, features);
+          features.push({ id: id(i), kind: 'replace-face', target: ref(node.parent), face: node.faces[0], plane, ...expectOf(node, node.faces) });
+          return;
+        }
+        break;
+      case 'offset-face':
+        if (node.target && !node.suppressed) {
+          if (hasText) checkTextExpansion(features);
+          const { target, ...recipe } = node;
+          const distance = resolveOffsetPlaneDistance(doc, target, recipe, features);
+          features.push(featureOf({ ...recipe, distance }, i));
+          return;
+        }
+        break;
     }
-    // Active cut patterns, ribs and reliefs must reach kernel source admission even when their parent is gone.
-    // Suppressing the pattern itself keeps the ordinary parent pass-through below.
-    if ((node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'circular-feature-pattern' || node.kind === 'rectangular-feature-pattern' || node.kind === 'rib' || node.kind === 'rectangular-relief' || node.kind === 'text-relief') && !node.suppressed) { features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return; }
+
     const parent = (node as { parent: BodyRef }).parent;
-    if (node.kind === 'replace-face' && !node.suppressed) {
-      if (hasText) checkTextExpansion(features);
-      const plane = resolveReplacementPlane(doc, node, features);
-      features.push({ id: id(i), kind: 'replace-face', target: ref(node.parent), face: node.faces[0], plane, ...expectOf(node, node.faces) });
-      return;
-    }
-    if (node.kind === 'offset-face' && node.target && !node.suppressed) {
-      if (hasText) checkTextExpansion(features);
-      const { target, ...recipe } = node;
-      const distance = resolveOffsetPlaneDistance(doc, target, recipe, features);
-      features.push(featureOf({ ...recipe, distance }, i));
-      return;
-    }
     if (gone.has(parent.node)) { gone.add(i); return; }
     if (node.kind === 'trim-surface' && !node.suppressed && node.tool.kind === 'body' && gone.has(node.tool.target.node)) { pass(i, parent); return; }
     if (node.suppressed) { pass(i, parent); return; }
-    if (node.kind === 'hole' && (boundaryGone(node.fromObject) || boundaryGone(node.to))) { pass(i, parent); return; }
-    if (node.kind === 'profile-relief' && node.sketches.some(s => gone.has(s))) { gone.add(i); return; }
-    if (node.kind === 'sheet-bead' && node.sketch !== undefined && gone.has(node.sketch)) { gone.add(i); return; }
-    if (node.kind === 'sheet-perforate' && ((node.boundarySketch !== undefined && gone.has(node.boundarySketch)) || (node.sketch !== undefined && gone.has(node.sketch)))) { gone.add(i); return; }
-    if (node.kind === 'cell-grid' && ((node.sketch !== undefined && gone.has(node.sketch)) || (node.cellSketch !== undefined && gone.has(node.cellSketch)))) { pass(i, parent); return; }
+    switch (node.kind) {
+      case 'hole':
+        if (boundaryGone(node.fromObject) || boundaryGone(node.to)) { pass(i, parent); return; }
+        break;
+      case 'profile-relief':
+        if (node.sketches.some(s => gone.has(s))) { gone.add(i); return; }
+        break;
+      case 'sheet-bead':
+        if (node.sketch !== undefined && gone.has(node.sketch)) { gone.add(i); return; }
+        break;
+      case 'sheet-perforate':
+        if ((node.boundarySketch !== undefined && gone.has(node.boundarySketch)) || (node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
+        break;
+      case 'cell-grid':
+        if ((node.sketch !== undefined && gone.has(node.sketch)) || (node.cellSketch !== undefined && gone.has(node.cellSketch))) { pass(i, parent); return; }
+        break;
+    }
     features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
   };
   const resolveDrivenAfter = (i: number, node: ModelNode): void => {

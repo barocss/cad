@@ -75,18 +75,24 @@ function refKey(node: ModelNode): 'edges' | 'open' | 'faces' | null {
   return spec && 'parent' in node && node.parent ? spec.key : null;
 }
 /** A band surface's, tab-and-slot's, or freeform surface node's entity-name groups, each paired with its own parent body. */
-const bandGroups = (node: ModelNode): { parent: BodyRef; list: string[]; edge: boolean }[] | null =>
-  node.kind === 'band-surface' || node.kind === 'blend-surface'
-    ? [{ parent: node.a.parent, list: node.a.edges, edge: true }, { parent: node.b.parent, list: node.b.edges, edge: true }]
-    : node.kind === 'tab-and-slot'
-      ? [{ parent: node.plateA, list: node.edges, edge: true }, { parent: node.plateB, list: node.faces, edge: false }]
-      : node.kind === 'surface-patch' && node.sides?.length
-        ? node.sides.map(s => ({ parent: s.parent, list: s.edges, edge: true }))
-        : (node.kind === 'ruled-surface' || node.kind === 'surface-extrude') && node.parent && node.edges?.length
-          ? [{ parent: node.parent, list: node.edges, edge: true }]
-          : node.kind === 'extend-surface' && node.edges?.length
-            ? [{ parent: node.parent, list: node.edges, edge: true }]
-            : null;
+function bandGroups(node: ModelNode): { parent: BodyRef; list: string[]; edge: boolean }[] | null {
+  switch (node.kind) {
+    case 'band-surface':
+    case 'blend-surface':
+      return [{ parent: node.a.parent, list: node.a.edges, edge: true }, { parent: node.b.parent, list: node.b.edges, edge: true }];
+    case 'tab-and-slot':
+      return [{ parent: node.plateA, list: node.edges, edge: true }, { parent: node.plateB, list: node.faces, edge: false }];
+    case 'surface-patch':
+      return node.sides?.length ? node.sides.map(s => ({ parent: s.parent, list: s.edges, edge: true })) : null;
+    case 'ruled-surface':
+    case 'surface-extrude':
+      return node.parent && node.edges?.length ? [{ parent: node.parent, list: node.edges, edge: true }] : null;
+    case 'extend-surface':
+      return node.edges?.length ? [{ parent: node.parent, list: node.edges, edge: true }] : null;
+    default:
+      return null;
+  }
+}
 /** Where a reference's candidates are looked up: its feature and that feature's parent body (a band has two). */
 const parentKey = (node: number, parent: { node: number; side: string }) => `${node}|${parent.node}|${parent.side}`;
 function writableDimPoint(point: DimPoint): DimPoint {
@@ -100,14 +106,27 @@ function writableDimPoint(point: DimPoint): DimPoint {
  * an imported STEP text and all, on every check; every node then new to the engine's wire and memo).
  */
 function writable(d: StudioDoc): StudioDoc {
+  const patch = (n: ModelNode, fields: Record<string, unknown>): ModelNode =>
+    ({ ...(n as unknown as Record<string, unknown>), ...fields }) as ModelNode;
   const out: StudioDoc = { ...d, nodes: d.nodes.map(n => {
-    if (n.kind === 'band-surface' || n.kind === 'blend-surface') return { ...n, a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } };
-    if (n.kind === 'tab-and-slot') return { ...n, edges: [n.edges[0]], faces: [n.faces[0]] };
-    if (n.kind === 'surface-patch' && n.sides) return { ...n, sides: n.sides.map(s => ({ ...s, edges: [...s.edges] })) };
-    if ((n.kind === 'ruled-surface' || n.kind === 'surface-extrude') && n.edges) return { ...n, edges: [...n.edges] };
-    if (n.kind === 'extend-surface' && n.edges) return { ...n, edges: [...n.edges] };
-    if (n.kind === 'shell-walls' && 'version' in n && n.version === 2) return { ...n, open: [...n.open], walls: { ...n.walls } };
-    const key = refKey(n); return key ? { ...n, [key]: [...(n as unknown as Record<string, string[]>)[key]] } as ModelNode : n;
+    switch (n.kind) {
+      case 'band-surface':
+      case 'blend-surface':
+        return patch(n, { a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } });
+      case 'tab-and-slot':
+        return patch(n, { edges: [n.edges[0]], faces: [n.faces[0]] });
+      case 'surface-patch':
+        return n.sides ? patch(n, { sides: n.sides.map(s => ({ ...s, edges: [...s.edges] })) }) : n;
+      case 'ruled-surface':
+      case 'surface-extrude':
+      case 'extend-surface':
+        return n.edges ? patch(n, { edges: [...n.edges] }) : n;
+      case 'shell-walls':
+        if ('version' in n && n.version === 2) return patch(n, { open: [...n.open], walls: { ...n.walls } });
+        break;
+    }
+    const key = refKey(n);
+    return key ? patch(n, { [key]: [...(n as unknown as Record<string, string[]>)[key]] }) : n;
   }) };
   if (d.mates) out.mates = d.mates.map(m => ({ ...m, a: { ...m.a }, b: { ...m.b } }));
   if (d.drawing?.dimensions) out.drawing = {

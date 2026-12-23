@@ -30,113 +30,116 @@ function goneNodeIndices(nodes: readonly ModelNode[]): Set<number> {
   const gone = new Set<number>();
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
-    if (node.kind === 'skeleton' || node.kind === 'driven-sketch' || node.kind === 'rounded-rectangle-inset' || node.kind === 'sketch') continue;
-    if (node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle'
-      || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'offset-plane' || node.kind === 'region-extrude'
-      || node.kind === 'face-end-extrude') {
-      if (node.suppressed) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'revolve') {
-      if (node.suppressed) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'extrude') {
-      const target = node.cutDepth === 'through' ? (nodes[node.sketch] as Extract<ModelNode, { kind: 'sketch' }> | undefined)?.on : undefined;
-      if (node.suppressed || (target && gone.has(target.node))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'align' || node.kind === 'place-on-face') {
-      if (gone.has(node.parent.node)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'project-curve') {
-      if (node.suppressed || gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'fit-mesh-section') {
-      if (node.suppressed || gone.has(node.target.node) || (node.planeRef !== undefined && gone.has(node.planeRef))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'surface-emboss') {
-      if (node.suppressed) {
+    switch (node.kind) {
+      case 'skeleton':
+      case 'driven-sketch':
+      case 'rounded-rectangle-inset':
+      case 'sketch':
+        continue;
+      case 'plane-along-path':
+      case 'tangent-plane':
+      case 'plane-at-angle':
+      case 'three-point-plane':
+      case 'midplane':
+      case 'offset-plane':
+      case 'region-extrude':
+      case 'face-end-extrude':
+      case 'revolve':
+        if (node.suppressed) gone.add(i);
+        continue;
+      case 'extrude': {
+        const target = node.cutDepth === 'through' ? (nodes[node.sketch] as Extract<ModelNode, { kind: 'sketch' }> | undefined)?.on : undefined;
+        if (node.suppressed || (target && gone.has(target.node))) gone.add(i);
+        continue;
+      }
+      case 'align':
+      case 'place-on-face':
         if (gone.has(node.parent.node)) gone.add(i);
-      } else if (gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch)) || node.sketches?.some(s => gone.has(s))) {
-        gone.add(i);
+        continue;
+      case 'project-curve':
+        if (node.suppressed || gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch))) gone.add(i);
+        continue;
+      case 'fit-mesh-section':
+        if (node.suppressed || gone.has(node.target.node) || (node.planeRef !== undefined && gone.has(node.planeRef))) gone.add(i);
+        continue;
+      case 'surface-emboss':
+        if (node.suppressed) {
+          if (gone.has(node.parent.node)) gone.add(i);
+        } else if (gone.has(node.parent.node) || (node.sketch !== undefined && gone.has(node.sketch)) || node.sketches?.some(s => gone.has(s))) {
+          gone.add(i);
+        }
+        continue;
+      case 'tab-and-slot':
+      case 'finger-joint':
+        if (gone.has(node.plateA.node) || gone.has(node.plateB.node)) gone.add(i);
+        continue;
+      case 'union':
+      case 'intersect': {
+        const ga = gone.has(node.left.node), gb = gone.has(node.right.node);
+        if (node.suppressed) { if (ga) gone.add(i); }
+        else if (ga && gb) gone.add(i);
+        else if (node.kind === 'intersect' && (ga || gb)) gone.add(i);
+        continue;
       }
-      continue;
-    }
-    if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') {
-      if (gone.has(node.plateA.node) || gone.has(node.plateB.node)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'union' || node.kind === 'intersect') {
-      const ga = gone.has(node.left.node), gb = gone.has(node.right.node);
-      if (node.suppressed) { if (ga) gone.add(i); }
-      else if (ga && gb) gone.add(i);
-      else if (node.kind === 'intersect' && (ga || gb)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'difference') {
-      if (gone.has(node.parent.node)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'library') {
-      if (node.addTo) {
-        if (node.addTo.node < 0 || node.addTo.node >= i || gone.has(node.addTo.node)) gone.add(i);
-      } else if (node.suppressed) {
-        gone.add(i);
+      case 'difference':
+        if (gone.has(node.parent.node)) gone.add(i);
+        continue;
+      case 'library':
+        if (node.addTo) {
+          if (node.addTo.node < 0 || node.addTo.node >= i || gone.has(node.addTo.node)) gone.add(i);
+        } else if (node.suppressed) {
+          gone.add(i);
+        }
+        continue;
+      case 'band-surface':
+      case 'blend-surface':
+        if (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node)) gone.add(i);
+        continue;
+      case 'surface-patch':
+        if (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node))) gone.add(i);
+        continue;
+      case 'surface-extrude':
+        if (node.suppressed || (node.sketch !== undefined ? gone.has(node.sketch) : node.parent ? gone.has(node.parent.node) : true)) gone.add(i);
+        continue;
+      case 'surface-revolve':
+        if (node.suppressed || gone.has(node.sketch)) gone.add(i);
+        continue;
+      case 'surface-loft':
+        if (node.suppressed || node.sections.some(s => gone.has(s))) gone.add(i);
+        continue;
+      case 'surface-sweep':
+        if (node.suppressed || gone.has(node.profile) || gone.has(node.path)) gone.add(i);
+        continue;
+      case 'offset-surface':
+        if (node.suppressed || gone.has(node.parent.node)) gone.add(i);
+        continue;
+      case 'ruled-surface':
+        if (node.suppressed || (node.parent && gone.has(node.parent.node))) gone.add(i);
+        continue;
+      case 'boundary-fill':
+        if (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node))) gone.add(i);
+        continue;
+      case 'weld-bead':
+        if (gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap))) gone.add(i);
+        continue;
+      case 'gear':
+      case 'rack':
+      case 'bevel-gear':
+      case 'worm':
+        if (node.suppressed || (node.mesh && gone.has(node.mesh.gear))) gone.add(i);
+        continue;
+      case 'loft':
+        if (node.suppressed || (Array.isArray(node.from) && node.from.some(p => gone.has(p)))) gone.add(i);
+        continue;
+      default: {
+        const parent = (node as unknown as { parent?: { node?: unknown } }).parent;
+        if (parent && typeof parent === 'object' && typeof parent.node === 'number') {
+          if (gone.has(parent.node)) gone.add(i);
+          continue;
+        }
+        if (node.suppressed) gone.add(i);
+        continue;
       }
-      continue;
-    }
-    if (node.kind === 'band-surface' || node.kind === 'blend-surface') {
-      if (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'surface-patch') {
-      if (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'surface-extrude') {
-      if (node.suppressed || (node.sketch !== undefined ? gone.has(node.sketch) : node.parent ? gone.has(node.parent.node) : true)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'surface-revolve') {
-      if (node.suppressed || gone.has(node.sketch)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'surface-loft') {
-      if (node.suppressed || node.sections.some(s => gone.has(s))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'surface-sweep') {
-      if (node.suppressed || gone.has(node.profile) || gone.has(node.path)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'offset-surface') {
-      if (node.suppressed || gone.has(node.parent.node)) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'ruled-surface') {
-      if (node.suppressed || (node.parent && gone.has(node.parent.node))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'boundary-fill') {
-      if (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node))) gone.add(i);
-      continue;
-    }
-    if (node.kind === 'weld-bead') {
-      if (gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap))) gone.add(i);
-      continue;
-    }
-    if ('parent' in node && node.parent && typeof node.parent === 'object' && 'node' in node.parent) {
-      if (gone.has(node.parent.node)) gone.add(i);
-      continue;
-    }
-    if (node.suppressed
-      || ('from' in node && Array.isArray(node.from) && node.from.some(p => gone.has(p)))
-      || ((node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh && gone.has(node.mesh.gear))) {
-      gone.add(i);
     }
   }
   return gone;

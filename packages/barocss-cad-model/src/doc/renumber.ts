@@ -30,184 +30,240 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   const registered = remapRegisteredNodeRefs(node, map);
   if (registered) return registered;
   const ref = (r: BodyRef): BodyRef => ({ ...r, node: map(r.node) });
-  const n = { ...node } as Record<string, unknown> & ModelNode;
-  if ('sketch' in n && typeof n.sketch === 'number') n.sketch = map(n.sketch);
-  if (n.kind === 'rounded-rectangle-inset') n.sourceSketch = map(n.sourceSketch);
-  if (n.kind === 'carve-views') {
-    (n as Extract<ModelNode, { kind: 'carve-views' }>).views = n.views.map(map);
-  }
-  if (n.kind === 'cell-grid' && typeof n.cellSketch === 'number') {
-    (n as Extract<ModelNode, { kind: 'cell-grid' }>).cellSketch = map(n.cellSketch);
-  }
-  if (n.kind === 'rail-revolve') {
-    (n as Extract<ModelNode, { kind: 'rail-revolve' }>).profile = map(n.profile);
-    (n as Extract<ModelNode, { kind: 'rail-revolve' }>).rail = map(n.rail);
-  }
-  if (n.kind === 'surface-loft') {
-    (n as Extract<ModelNode, { kind: 'surface-loft' }>).sections = n.sections.map(map);
-  }
-  if (n.kind === 'surface-sweep') {
-    (n as Extract<ModelNode, { kind: 'surface-sweep' }>).profile = map(n.profile);
-    (n as Extract<ModelNode, { kind: 'surface-sweep' }>).path = map(n.path);
-  }
-  if (n.kind === 'sheet-perforate' && typeof n.boundarySketch === 'number') {
-    (n as Extract<ModelNode, { kind: 'sheet-perforate' }>).boundarySketch = map(n.boundarySketch);
-  }
-  if (n.kind === 'loft') {
-    (n as Extract<ModelNode, { kind: 'loft' }>).sections = n.sections.map(s => ({ ...s, sketch: map(s.sketch) }));
-    if (n.from) (n as { from: number[] }).from = n.from.map(map);
-  }
-  if ((n.kind === 'sketch' || n.kind === 'driven-sketch') && n.on) (n as { on: BodyRef }).on = ref(n.on);
-  if (n.kind === 'sketch' && n.association !== undefined) n.association = { ...n.association, source: ref(n.association.source) };
-  if (n.kind === 'sketch' && Array.isArray(n.projectedRefs)) {
-    n.projectedRefs = n.projectedRefs.map(pr => ({ ...pr, sourceBody: ref(pr.sourceBody) }));
-  }
-  if (n.kind === 'plane-along-path') {
-    const src = n.source;
-    if (src.kind === 'sketch') n.source = { ...src, sketch: map(src.sketch) };
-    else if (src.kind === 'skeleton') n.source = { ...src, skeleton: map(src.skeleton) };
-    else if (src.kind === 'edge') n.source = { ...src, parent: ref(src.parent) };
-  }
-  if (n.kind === 'tangent-plane' || n.kind === 'plane-at-angle' || n.kind === 'three-point-plane' || n.kind === 'midplane' || n.kind === 'offset-plane') {
-    const mapPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): typeof s =>
-      s.kind === 'face' ? { ...s, parent: ref(s.parent) }
-        : s.kind === 'plane-ref' ? { ...s, planeRef: map(s.planeRef) }
-          : s;
-    const mapPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
-      p.kind === 'vertex' || p.kind === 'edge-end' ? { ...p, parent: ref(p.parent) }
-        : p.kind === 'sketch-point' ? { ...p, sketch: map(p.sketch) }
-          : p.kind === 'skeleton-point' ? { ...p, skeleton: map(p.skeleton) }
-            : p;
-    if (n.kind === 'tangent-plane') {
-      n.source = { ...n.source, parent: ref(n.source.parent) };
-      if (n.referencePoint) n.referencePoint = mapPt(n.referencePoint);
-      if (n.parallelPlane) n.parallelPlane = mapPlanar(n.parallelPlane);
-    } else if (n.kind === 'plane-at-angle') {
-      const ax = n.axis;
+  const n: Record<string, unknown> = { ...(node as unknown as Record<string, unknown>) };
+  if (typeof n.sketch === 'number') n.sketch = map(n.sketch);
+  const mapPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): Extract<ModelNode, { kind: 'midplane' }>['a'] =>
+    s.kind === 'face' ? { ...s, parent: ref(s.parent) }
+      : s.kind === 'plane-ref' ? { ...s, planeRef: map(s.planeRef) }
+        : s;
+  const mapPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number] =>
+    p.kind === 'vertex' || p.kind === 'edge-end' ? { ...p, parent: ref(p.parent) }
+      : p.kind === 'sketch-point' ? { ...p, sketch: map(p.sketch) }
+        : p.kind === 'skeleton-point' ? { ...p, skeleton: map(p.skeleton) }
+          : p;
+
+  switch (node.kind) {
+    case 'rounded-rectangle-inset':
+      n.sourceSketch = map(node.sourceSketch);
+      break;
+    case 'carve-views':
+      n.views = node.views.map(map);
+      break;
+    case 'cell-grid':
+      if (typeof node.cellSketch === 'number') n.cellSketch = map(node.cellSketch);
+      break;
+    case 'rail-revolve':
+      n.profile = map(node.profile);
+      n.rail = map(node.rail);
+      break;
+    case 'surface-loft':
+      n.sections = node.sections.map(map);
+      break;
+    case 'surface-sweep':
+      n.profile = map(node.profile);
+      n.path = map(node.path);
+      break;
+    case 'sheet-perforate':
+      if (typeof node.boundarySketch === 'number') n.boundarySketch = map(node.boundarySketch);
+      break;
+    case 'loft':
+      n.sections = node.sections.map(s => ({ ...s, sketch: map(s.sketch) }));
+      if (node.from) n.from = node.from.map(map);
+      break;
+    case 'driven-sketch':
+      if (node.on) n.on = ref(node.on);
+      break;
+    case 'sketch':
+      if (node.on) n.on = ref(node.on);
+      if (node.association !== undefined) n.association = { ...node.association, source: ref(node.association.source) };
+      if (Array.isArray(node.projectedRefs)) n.projectedRefs = node.projectedRefs.map(pr => ({ ...pr, sourceBody: ref(pr.sourceBody) }));
+      if (node.planeRef !== undefined) n.planeRef = map(node.planeRef);
+      if (isObj(node.derivedLink) && typeof node.derivedLink.targetPlaneRef === 'number') {
+        n.derivedLink = { ...node.derivedLink, targetPlaneRef: map(node.derivedLink.targetPlaneRef) };
+      }
+      break;
+    case 'plane-along-path': {
+      const src = node.source;
+      if (src.kind === 'sketch') n.source = { ...src, sketch: map(src.sketch) };
+      else if (src.kind === 'skeleton') n.source = { ...src, skeleton: map(src.skeleton) };
+      else if (src.kind === 'edge') n.source = { ...src, parent: ref(src.parent) };
+      break;
+    }
+    case 'tangent-plane':
+      n.source = { ...node.source, parent: ref(node.source.parent) };
+      if (node.referencePoint) n.referencePoint = mapPt(node.referencePoint);
+      if (node.parallelPlane) n.parallelPlane = mapPlanar(node.parallelPlane);
+      break;
+    case 'plane-at-angle': {
+      const ax = node.axis;
       if (ax.kind === 'edge') n.axis = { ...ax, parent: ref(ax.parent) };
       else if (ax.kind === 'sketch') n.axis = { ...ax, sketch: map(ax.sketch) };
       else if (ax.kind === 'skeleton') n.axis = { ...ax, skeleton: map(ax.skeleton) };
-      if (n.referencePlane) n.referencePlane = mapPlanar(n.referencePlane);
-    } else if (n.kind === 'three-point-plane') {
-      n.points = [mapPt(n.points[0]), mapPt(n.points[1]), mapPt(n.points[2])];
-    } else if (n.kind === 'offset-plane') {
-      n.source = mapPlanar(n.source);
-    } else {
-      n.a = mapPlanar(n.a);
-      n.b = mapPlanar(n.b);
+      if (node.referencePlane) n.referencePlane = mapPlanar(node.referencePlane);
+      break;
     }
-  }
-  if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
-  if (n.kind === 'sketch' && isObj(n.derivedLink) && typeof n.derivedLink.targetPlaneRef === 'number') {
-    n.derivedLink = { ...n.derivedLink, targetPlaneRef: map(n.derivedLink.targetPlaneRef) };
-  }
-  if (n.kind === 'extrude' || n.kind === 'revolve' || n.kind === 'hole') {
-    if (n.fromObject !== undefined) (n as { fromObject: unknown }).fromObject = remapBoundarySpec(n.fromObject, map, ref);
-    if (n.to !== undefined) (n as { to: unknown }).to = remapBoundarySpec(n.to, map, ref);
-    if (n.kind === 'extrude' && n.target !== undefined) (n as { target: BodyRef }).target = ref(n.target);
-  }
-  if (n.kind === 'sweep') {
-    if (Array.isArray(n.path)) {
-      n.path = n.path.map(st =>
-        st.kind === 'straight' && st.branch?.childSweepNode !== undefined
-          ? { ...st, branch: { ...st.branch, childSweepNode: map(st.branch.childSweepNode) } }
-          : st,
-      );
-    }
-    if (n.parentBranch !== undefined) {
-      n.parentBranch = { ...n.parentBranch, sweepNode: map(n.parentBranch.sweepNode) };
-    }
-  }
-  if (n.kind === 'thin-extrude') {
-    if (n.sketch !== undefined) (n as { sketch: number }).sketch = map(n.sketch);
-    if (n.planeRef !== undefined) (n as { planeRef: number }).planeRef = map(n.planeRef);
-    if (n.target !== undefined) (n as { target: BodyRef }).target = ref(n.target);
-    if (n.toObject) {
-      if (n.toObject.kind === 'body') n.toObject = { ...n.toObject, target: ref(n.toObject.target) };
-      else if (n.toObject.kind === 'plane') n.toObject = { kind: 'plane', planeRef: map(n.toObject.planeRef) };
-    }
-    return n;
-  }
-  if (n.kind === 'hole' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
-  if (n.kind === 'fit-mesh-section') {
-    (n as { target: BodyRef }).target = ref(n.target);
-    if (n.planeRef !== undefined) n.planeRef = map(n.planeRef);
-  }
-  if (n.kind === 'align') n.target = 'plane' in n.target ? { plane: map(n.target.plane) } : { ...n.target, body: ref(n.target.body) };
-  if ((n.kind === 'rectangular-feature-pattern' || n.kind === 'linear-feature-pattern' || n.kind === 'circular-feature-pattern' || n.kind === 'fill-feature-pattern' || n.kind === 'curve-feature-pattern') && n.source) {
-    n.source = ref(n.source);
-  }
-  if (n.kind === 'replace-face' || n.kind === 'face-end-extrude' || (n.kind === 'offset-face' && n.target)) {
-    n.target = { ...n.target, body: ref(n.target.body) };
-  }
-  if ((n.kind === 'gear' || n.kind === 'rack' || n.kind === 'bevel-gear' || n.kind === 'worm') && n.mesh) {
-    (n as { mesh: GearMesh }).mesh = { ...n.mesh, gear: map(n.mesh.gear) };
-  }
-  if (n.kind === 'oring') (n as { gland: number }).gland = map(n.gland);
-  if (n.kind === 'belt') (n as { wheels: [number, number] }).wheels = [map(n.wheels[0]), map(n.wheels[1])];
-  if (n.kind === 'connector-body') (n as { opening: number }).opening = map(n.opening);
-  if (n.kind === 'gusset' || n.kind === 'end-cap') (n as { frame: number }).frame = map(n.frame);
-  if (n.kind === 'weld-bead') {
-    (n as { frame: number }).frame = map(n.frame);
-    n.on = 'member' in n.on ? n.on : 'gusset' in n.on ? { gusset: map(n.on.gusset) } : { cap: map(n.on.cap) };
-  }
-  if (n.kind === 'profile-relief') (n as { sketches: number[] }).sketches = n.sketches.map(map);
-  if (n.kind === 'surface-emboss' && n.sketches?.length) n.sketches = n.sketches.map(map);
-  if (n.kind === 'split-face' && n.curveNode !== undefined) n.curveNode = map(n.curveNode);
-  if (n.kind === 'sweep-curve' && n.pathNode !== undefined) n.pathNode = map(n.pathNode);
-  if (n.kind === 'sheet-lofted-flange') {
-    (n as { sketchA: number }).sketchA = map(n.sketchA);
-    (n as { sketchB: number }).sketchB = map(n.sketchB);
-  }
-  if (n.kind === 'bearing') {
-    (n as { shaft: number }).shaft = map(n.shaft);
-    if (n.housing !== undefined) (n as { housing: number }).housing = map(n.housing);
-  }
-  if (n.kind === 'key' || n.kind === 'retaining-ring' || n.kind === 'pin') {
-    (n as { shaft: number }).shaft = map(n.shaft);
-    if (n.kind === 'key' && n.hub !== undefined) (n as { hub: number }).hub = map(n.hub);
-  }
-  if (n.kind === 'band-surface' || n.kind === 'blend-surface') {
-    (n as { a: unknown }).a = { ...n.a, parent: ref(n.a.parent) };
-    (n as { b: unknown }).b = { ...n.b, parent: ref(n.b.parent) };
-  }
-  if (n.kind === 'surface-patch' && n.sides) n.sides = n.sides.map(s => ({ ...s, parent: ref(s.parent) }));
-  if (n.kind === 'network-surface') {
-    if (n.uSides) n.uSides = n.uSides.map(s => ({ ...s, parent: ref(s.parent) }));
-    if (n.vSides) n.vSides = n.vSides.map(s => ({ ...s, parent: ref(s.parent) }));
-  }
-  if (n.kind === 'trim-surface') {
-    n.parent = ref(n.parent);
-    if (n.tool.kind === 'body') n.tool = { ...n.tool, target: ref(n.tool.target) };
-    return n;
-  }
-  if (n.kind === 'boundary-fill') {
-    n.tools = n.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t);
-    return n;
-  }
-  if (n.kind === 'sew' && n.targets?.length) {
-    n.targets = n.targets.map(ref);
-    return n;
+    case 'three-point-plane':
+      n.points = [mapPt(node.points[0]), mapPt(node.points[1]), mapPt(node.points[2])];
+      break;
+    case 'offset-plane':
+      n.source = mapPlanar(node.source);
+      break;
+    case 'midplane':
+      n.a = mapPlanar(node.a);
+      n.b = mapPlanar(node.b);
+      break;
+    case 'extrude':
+      if (node.fromObject !== undefined) n.fromObject = remapBoundarySpec(node.fromObject, map, ref);
+      if (node.to !== undefined) n.to = remapBoundarySpec(node.to, map, ref);
+      if (node.target !== undefined) n.target = ref(node.target);
+      break;
+    case 'revolve':
+      if (node.fromObject !== undefined) n.fromObject = remapBoundarySpec(node.fromObject, map, ref);
+      if (node.to !== undefined) n.to = remapBoundarySpec(node.to, map, ref);
+      break;
+    case 'hole':
+      if (node.fromObject !== undefined) n.fromObject = remapBoundarySpec(node.fromObject, map, ref);
+      if (node.to !== undefined) n.to = remapBoundarySpec(node.to, map, ref);
+      if (node.planeRef !== undefined) n.planeRef = map(node.planeRef);
+      break;
+    case 'sweep':
+      if (Array.isArray(node.path)) {
+        n.path = node.path.map(st =>
+          st.kind === 'straight' && st.branch?.childSweepNode !== undefined
+            ? { ...st, branch: { ...st.branch, childSweepNode: map(st.branch.childSweepNode) } }
+            : st,
+        );
+      }
+      if (node.parentBranch !== undefined) {
+        n.parentBranch = { ...node.parentBranch, sweepNode: map(node.parentBranch.sweepNode) };
+      }
+      break;
+    case 'thin-extrude':
+      if (typeof n.sketch === 'number') n.sketch = map(n.sketch);
+      if (node.planeRef !== undefined) n.planeRef = map(node.planeRef);
+      if (node.target !== undefined) n.target = ref(node.target);
+      if (node.toObject) {
+        if (node.toObject.kind === 'body') n.toObject = { ...node.toObject, target: ref(node.toObject.target) };
+        else if (node.toObject.kind === 'plane') n.toObject = { kind: 'plane', planeRef: map(node.toObject.planeRef) };
+      }
+      return n as ModelNode;
+    case 'fit-mesh-section':
+      n.target = ref(node.target);
+      if (node.planeRef !== undefined) n.planeRef = map(node.planeRef);
+      break;
+    case 'align':
+      n.target = 'plane' in node.target ? { plane: map(node.target.plane) } : { ...node.target, body: ref(node.target.body) };
+      break;
+    case 'rectangular-feature-pattern':
+    case 'linear-feature-pattern':
+    case 'circular-feature-pattern':
+    case 'fill-feature-pattern':
+    case 'curve-feature-pattern':
+      if (node.source) n.source = ref(node.source);
+      break;
+    case 'replace-face':
+    case 'face-end-extrude':
+      n.target = { ...node.target, body: ref(node.target.body) };
+      break;
+    case 'offset-face':
+      if (node.target) n.target = { ...node.target, body: ref(node.target.body) };
+      break;
+    case 'gear':
+    case 'rack':
+    case 'bevel-gear':
+    case 'worm':
+      if (node.mesh) n.mesh = { ...node.mesh, gear: map(node.mesh.gear) } as GearMesh;
+      break;
+    case 'oring':
+      n.gland = map(node.gland);
+      break;
+    case 'belt':
+      n.wheels = [map(node.wheels[0]), map(node.wheels[1])];
+      break;
+    case 'connector-body':
+      n.opening = map(node.opening);
+      break;
+    case 'gusset':
+    case 'end-cap':
+      n.frame = map(node.frame);
+      break;
+    case 'weld-bead':
+      n.frame = map(node.frame);
+      n.on = 'member' in node.on ? node.on : 'gusset' in node.on ? { gusset: map(node.on.gusset) } : { cap: map(node.on.cap) };
+      break;
+    case 'profile-relief':
+      n.sketches = node.sketches.map(map);
+      break;
+    case 'surface-emboss':
+      if (node.sketches?.length) n.sketches = node.sketches.map(map);
+      break;
+    case 'split-face':
+      if (node.curveNode !== undefined) n.curveNode = map(node.curveNode);
+      break;
+    case 'sweep-curve':
+      if (node.pathNode !== undefined) n.pathNode = map(node.pathNode);
+      break;
+    case 'sheet-lofted-flange':
+      n.sketchA = map(node.sketchA);
+      n.sketchB = map(node.sketchB);
+      break;
+    case 'bearing':
+      n.shaft = map(node.shaft);
+      if (node.housing !== undefined) n.housing = map(node.housing);
+      break;
+    case 'key':
+      n.shaft = map(node.shaft);
+      if (node.hub !== undefined) n.hub = map(node.hub);
+      break;
+    case 'retaining-ring':
+    case 'pin':
+      n.shaft = map(node.shaft);
+      break;
+    case 'band-surface':
+    case 'blend-surface':
+      n.a = { ...node.a, parent: ref(node.a.parent) };
+      n.b = { ...node.b, parent: ref(node.b.parent) };
+      break;
+    case 'surface-patch':
+      if (node.sides) n.sides = node.sides.map(s => ({ ...s, parent: ref(s.parent) }));
+      break;
+    case 'network-surface':
+      if (node.uSides) n.uSides = node.uSides.map(s => ({ ...s, parent: ref(s.parent) }));
+      if (node.vSides) n.vSides = node.vSides.map(s => ({ ...s, parent: ref(s.parent) }));
+      break;
+    case 'trim-surface':
+      n.parent = ref(node.parent);
+      if (node.tool.kind === 'body') n.tool = { ...node.tool, target: ref(node.tool.target) };
+      return n as ModelNode;
+    case 'boundary-fill':
+      n.tools = node.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t);
+      return n as ModelNode;
+    case 'sew':
+      if (node.targets?.length) {
+        n.targets = node.targets.map(ref);
+        return n as ModelNode;
+      }
+      break;
+    case 'frame-member':
+      if (node.section.kind === 'sketch') n.section = { ...node.section, sketch: map(node.section.sketch) };
+      break;
+    case 'frame':
+      if (node.follows && !('part' in node.follows)) {
+        n.follows = 'skeleton' in node.follows ? { skeleton: map(node.follows.skeleton) } : { sketch: map(node.follows.sketch) };
+      }
+      if (node.section.kind === 'sketch') n.section = { ...node.section, sketch: map(node.section.sketch) };
+      if (node.overrides?.length) {
+        n.overrides = node.overrides.map(o => o.section?.kind === 'sketch'
+          ? { ...o, section: { ...o.section, sketch: map(o.section.sketch) } }
+          : o);
+      }
+      if (node.trims?.length) {
+        n.trims = node.trims.map(t => 'body' in t ? { ...t, body: ref(t.body) } : t);
+      }
+      break;
   }
   for (const key of ['parent', 'left', 'right', 'tool', 'addTo', 'plateA', 'plateB'] as const) {
-    if (isObj(n[key])) (n as Record<string, unknown>)[key] = ref(n[key] as unknown as BodyRef);
+    if (isObj(n[key])) n[key] = ref(n[key] as unknown as BodyRef);
   }
-  if (n.kind === 'frame-member' && n.section.kind === 'sketch') {
-    n.section = { ...n.section, sketch: map(n.section.sketch) };
-  }
-  if (n.kind === 'frame') {
-    if (n.follows && !('part' in n.follows)) {
-      (n as { follows: unknown }).follows = 'skeleton' in n.follows ? { skeleton: map(n.follows.skeleton) } : { sketch: map(n.follows.sketch) };
-    }
-    if (n.section.kind === 'sketch') n.section = { ...n.section, sketch: map(n.section.sketch) };
-    if (n.overrides?.length) {
-      n.overrides = n.overrides.map(o => o.section?.kind === 'sketch'
-        ? { ...o, section: { ...o.section, sketch: map(o.section.sketch) } }
-        : o);
-    }
-    if (n.trims?.length) {
-      n.trims = n.trims.map(t => 'body' in t ? { ...t, body: ref(t.body) } : t);
-    }
-  }
-  return n;
+  return n as ModelNode;
 }
