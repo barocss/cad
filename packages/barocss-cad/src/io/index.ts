@@ -103,7 +103,7 @@ export {
   type VerifiedStepExportResult,
 } from './export-cross-validation.js';
 export { stepGeometryRecipeKey } from './step-import.js';
-export { exportIGES, type IGESObjectReport, type IGESExportReport } from './iges.js';
+export { exportIGES, type IGESBrepExportOptions, type IGESObjectReport, type IGESExportReport } from './iges.js';
 export {
   importIGES,
   validateIGESImport,

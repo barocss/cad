@@ -143,6 +143,15 @@ function bilinearQuadSurface(id: string, p00: Point, p10: Point, p11: Point, p01
  * Builds a constant-thickness sheet-metal lofted flange solid between two separated closed profiles.
  */
 export function buildSheetLoftedFlange(options: SheetLoftedFlangeOptions): SheetLoftedFlangeResult {
+  if (!options || typeof options !== 'object' || !Array.isArray(options.curvesA) || !Array.isArray(options.curvesB)) {
+    throw new SheetLoftedFlangeError('INPUT', 'options.curvesA and options.curvesB must be arrays of curves');
+  }
+  if (
+    options.curvesA.some(c => !c || typeof c !== 'object' || !Array.isArray(c.controlPoints))
+    || options.curvesB.some(c => !c || typeof c !== 'object' || !Array.isArray(c.controlPoints))
+  ) {
+    throw new SheetLoftedFlangeError('INPUT', 'curvesA and curvesB must contain valid curves');
+  }
   const id = options.id ?? 'sheet_lofted_flange';
   const T = options.thickness;
   const R = options.bendRadius;

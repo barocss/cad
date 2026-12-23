@@ -88,7 +88,7 @@ export interface ViewerIgesDocumentExportResult {
   iges: string;
   report: IGESExportReport;
   selectedBodyIds: string[];
-  mappings: { bodyId: string; assetId: string; geometryId: string; directoryPointer: number; entity: 126 | 128 }[];
+  mappings: { bodyId: string; assetId: string; geometryId: string; directoryPointer: number; entity: 126 | 128 | 144 }[];
 }
 
 function parsePrepareOptions(input?: ViewerIgesPrepareOptions): {
