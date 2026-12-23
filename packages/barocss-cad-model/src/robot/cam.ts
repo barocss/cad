@@ -19,7 +19,7 @@ import { dot, cross } from '../engine/vec3';
 type V3 = readonly [number, number, number];
 /** A face of a part as a cam reads it, in the part's own coordinates: its kind, a round face's circle, its boundary's samples. */
 export interface CamFace { name: string; kind: 'plane' | 'cylinder' | 'other'; c?: V3; a?: V3; r?: number; outer?: boolean; n?: V3; pts: V3[]; /** A round face bounded by a closed edge: the whole circle. */ whole?: boolean }
-const EDGE_SAMPLES = 17;
+const CURVE_EDGE_SAMPLES = 361;
 const unitOf = (v: readonly number[]): V3 => { const q = [clean(v[0], 1e-12), clean(v[1], 1e-12), clean(v[2], 1e-12)], l = Math.hypot(q[0], q[1], q[2]); return [q[0] / l, q[1] / l, q[2] / l]; };
 const cache = new Map<string, CamFace[]>();
 /** The faces of a part (its B-rep, evaluated once per content): each one's geometry and its boundary sampled. */
@@ -35,7 +35,9 @@ export function camFacesOf(doc: StudioDoc): CamFace[] {
       for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
         const e = edges.get(coedges.get(cid)!.edge)!, [t0, t1] = curveDomain(e.curve);
         if (e.vertices[0] === e.vertices[1]) whole = true;
-        for (let k = 0; k < EDGE_SAMPLES; k++) { const p = evaluateCurve(e.curve, t0 + ((t1 - t0) * k) / (EDGE_SAMPLES - 1)); pts.push([p[0], p[1], p[2]]); }
+        const isLine = e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+        const samples = isLine ? 2 : CURVE_EDGE_SAMPLES;
+        for (let k = 0; k < samples; k++) { const p = evaluateCurve(e.curve, t0 + ((t1 - t0) * k) / (samples - 1)); pts.push([p[0], p[1], p[2]]); }
       }
       const name = (f.name ?? f.id).replace(/#\d+$/, '');
       let g: ReturnType<typeof faceGeometry>;

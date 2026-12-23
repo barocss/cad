@@ -166,9 +166,25 @@ function seatsOf(tree: JointTree, byId: ReadonlyMap<string, SweepLink>): Map<str
     // (The follower's triangles on its contact face; the driver's in its slab — a pushed part's: on the face it meets.)
     const fz = onPlane(f, s.p, s.n), dz = s.axis && s.slab ? inSlab(d, s.axis, s.slab[0], s.slab[1]) : onPlane(d, s.p, s.n);
     const why = `${c.kind === 'cam' ? 'a cam' : 'a push'} (${c.mate}): ${s.follower}'s face rides ${s.driver} by design`;
-    // (Certified: the whole follower against the driver outside the seat. Crossing only, at each step: the follower's other
-    // faces against the seat — they meet the driver where they meet its face, a graze, never a crossing unless they hit.)
-    const rest = complement(f, fz), seat: Seat = { why, first: f.link, checks: [[f.indices, complement(d, dz)]], probes: [], crossing: [[rest, dz, edgesOn(f.positions, rest, s.p, s.n), CROSSING_DEPTH]] };
+    // (Certified: the whole follower against the driver outside the seat. For a push seat, both parts' side faces meet the
+    // shared contact plane at zero clearance, so their non-seat faces are checked by crossing depth rather than distance.)
+    const rest = complement(f, fz), restD = complement(d, dz), maskF = edgesOn(f.positions, rest, s.p, s.n);
+    const seat: Seat = c.kind === 'push'
+      ? {
+          why,
+          first: f.link,
+          checks: [],
+          probes: [
+            ...(rest.length ? [{ link: f.link, tri: rest.subarray(0, 3) }] : []),
+            ...(restD.length ? [{ link: d.link, tri: restD.subarray(0, 3) }] : []),
+          ],
+          crossing: [
+            [rest, dz, maskF, CROSSING_DEPTH],
+            [fz, restD, edgesOn(f.positions, fz, s.p, s.n), CROSSING_DEPTH],
+            [rest, restD, maskF, CROSSING_DEPTH],
+          ],
+        }
+      : { why, first: f.link, checks: [[f.indices, restD]], probes: [], crossing: [[rest, dz, maskF, CROSSING_DEPTH]] };
     out.set(`${f.link}|${d.link}`, seat); out.set(`${d.link}|${f.link}`, seat);
   }
   for (const fit of tree.fits ?? []) {
