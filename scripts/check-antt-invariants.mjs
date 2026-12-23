@@ -98,6 +98,10 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'fillet_radius_exceeds_min_curvature',
     'spatial_cell_27_neighbor_sound',
     'excursion_midpoint_strict_interior',
+    'stitch_coalesce_shell_count_reduces',
+    'stitch_coalesce_closed_euler_poincare',
+    'stitch_orientation_flip_involutive',
+    'stitch_outward_normalization_positive',
   ]),
   RevolveShellAndFeatureDag: Object.freeze([
     'profile_simple_no_foldback',

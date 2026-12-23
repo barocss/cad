@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  brepMassProperties,
   buildEmbossWrapChart,
   checkBrep,
   evaluateCadPart,
+  exportStep,
+  importStep,
   massPropertiesOf,
   outputOf,
+  revolveProfile,
   surfaceEmbossOperation,
   tessellateBrep,
+  transformBrep,
 } from '../dist/index.js';
 import { facesOf } from '../dist/brep/analytic-boolean.js';
 
@@ -663,4 +668,109 @@ test('#3992 [6]: Reversed-sense planar wrap normal, wide-angle cone |dPsi|>=90°
     (err) => err && /EMBOSS_WRAP_HOLE_COLLISION/.test(err.message),
     'profile crossing opposite seam of 2-half 360-deg cone and engulfing hole on face1 MUST throw EMBOSS_WRAP_HOLE_COLLISION',
   );
+});
+
+test('#5126: STEP round-trip recovers analytic cone/cylinder descriptors and supports surfaceEmbossOperation wrap (including stripped-analytic fallback & tilted cone)', () => {
+  const cone = revolveProfile({
+    id: 'cn',
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+    profile: [
+      { kind: 'line', start: [8, 0] },
+      { kind: 'line', start: [24, 0] },
+      { kind: 'line', start: [14, 40] },
+      { kind: 'line', start: [8, 40] },
+    ],
+  });
+
+  const ring = {
+    id: 'r0',
+    role: 'outer',
+    curve: {
+      kind: 'curve',
+      id: 'r0',
+      degree: 1,
+      controlPoints: [[-4, -4, 0], [4, -4, 0], [4, 4, 0], [-4, 4, 0], [-4, -4, 0]],
+      knots: [0, 0, 0.25, 0.5, 0.75, 1, 1],
+      weights: [1, 1, 1, 1, 1],
+    },
+    inwardPointAt: () => [0, 0, 0],
+  };
+
+  // 1. Direct authored cone wrap emboss baseline
+  const directRes = surfaceEmbossOperation({
+    id: 'direct_wrap',
+    brep: cone,
+    faces: ['cn.side1#1', 'cn.side1#2'],
+    rings: [ring],
+    mode: 'emboss',
+    depth: 1.2,
+    projection: 'wrap',
+  });
+  assert.equal(checkBrep(directRes.brep, { strict: true }).valid, true);
+  const directVol = brepMassProperties(directRes.brep, 1).volume;
+
+  // 2. STEP export -> import round-trip recovers exact analytic descriptors
+  const reimported = importStep(exportStep(cone));
+  assert.equal(checkBrep(reimported, { strict: true }).valid, true, JSON.stringify(checkBrep(reimported, { strict: true }).issues));
+  const reimportedConeFaces = reimported.faces.filter(f => f.analytic?.kind === 'cone');
+  assert.equal(reimportedConeFaces.length, 2, 'STEP round-trip must recover both conical analytic descriptors');
+  const reimportedCylFaces = reimported.faces.filter(f => f.analytic?.kind === 'cylinder');
+  assert.equal(reimportedCylFaces.length, 2, 'STEP round-trip must recover both cylindrical inner-bore analytic descriptors');
+
+  const stepRes = surfaceEmbossOperation({
+    id: 'step_wrap',
+    brep: reimported,
+    faces: ['cn.side1#1', 'cn.side1#2'],
+    rings: [ring],
+    mode: 'emboss',
+    depth: 1.2,
+    projection: 'wrap',
+  });
+  assert.equal(checkBrep(stepRes.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(stepRes.brep, { strict: true }).issues));
+  assert.equal(stepRes.brep.faces.length, directRes.brep.faces.length, 'STEP wrap face count must match direct authored cone');
+  const stepVol = brepMassProperties(stepRes.brep, 1).volume;
+  assert.ok(Math.abs(stepVol - directVol) / directVol < 1e-4, `STEP wrap volume (${stepVol}) must match direct (${directVol})`);
+
+  // 3. Fallback path in emboss-wrap.ts when face.analytic is explicitly stripped (external NURBS cone)
+  const stripped = {
+    ...reimported,
+    faces: reimported.faces.map(f => {
+      const { analytic: _an, ...rest } = f;
+      return rest;
+    }),
+  };
+  const fallbackRes = surfaceEmbossOperation({
+    id: 'stripped_wrap',
+    brep: stripped,
+    faces: ['cn.side1#1', 'cn.side1#2'],
+    rings: [ring],
+    mode: 'emboss',
+    depth: 1.2,
+    projection: 'wrap',
+  });
+  assert.equal(checkBrep(fallbackRes.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(fallbackRes.brep, { strict: true }).issues));
+  const fallbackVol = brepMassProperties(fallbackRes.brep, 1).volume;
+  assert.ok(Math.abs(fallbackVol - directVol) / directVol < 1e-3, `fallback wrap volume (${fallbackVol}) must match direct (${directVol})`);
+
+  // 4. Tilted / off-origin cone STEP round-trip + wrap emboss (Pillar 2 affine frame invariance)
+  const cosT = 0.6, sinT = 0.8;
+  const tiltedCone = transformBrep(cone, {
+    matrix: [cosT, 0, sinT, 0, 1, 0, -sinT, 0, cosT],
+    offset: [35, -20, 15],
+  });
+  const tiltedReimported = importStep(exportStep(tiltedCone));
+  assert.equal(checkBrep(tiltedReimported, { strict: true }).valid, true);
+  assert.equal(tiltedReimported.faces.filter(f => f.analytic?.kind === 'cone').length, 2);
+  const tiltedWrap = surfaceEmbossOperation({
+    id: 'tilted_step_wrap',
+    brep: tiltedReimported,
+    faces: ['cn.side1#1', 'cn.side1#2'],
+    rings: [ring],
+    mode: 'emboss',
+    depth: 1.2,
+    projection: 'wrap',
+  });
+  assert.equal(checkBrep(tiltedWrap.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(tiltedWrap.brep, { strict: true }).issues));
+  assert.ok(Math.abs(brepMassProperties(tiltedWrap.brep, 1).volume - directVol) / directVol < 1e-4);
 });

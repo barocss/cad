@@ -828,7 +828,7 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
   let changed = false;
   const nextEdges = hasOversizedEdge
     ? brep.edges.map(edge => {
-        if (edge.tolerance <= TIGHTEN_TRIGGER) return edge;
+        if (edge.tolerance <= TIGHTEN_TRIGGER || (edge.toleranceGrowth && edge.toleranceGrowth.length > 0)) return edge;
         const [t0, t1] = curveDomain(edge.curve);
         const v0 = vertexById.get(edge.vertices[0]);
         const v1 = vertexById.get(edge.vertices[1]);
@@ -852,7 +852,9 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
         const tightened = Math.max(MIN_TIGHT_TOL, maxGap * 2);
         if (tightened < edge.tolerance * 0.99) {
           changed = true;
-          return { ...edge, tolerance: tightened };
+          const { toleranceGrowth, ...rest } = edge;
+          const keptGrowth = toleranceGrowth?.filter(rec => rec.newTolMM <= tightened + 1e-15);
+          return { ...rest, tolerance: tightened, ...(keptGrowth && keptGrowth.length > 0 ? { toleranceGrowth: keptGrowth } : {}) };
         }
         return edge;
       })
@@ -871,7 +873,7 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
       if (l1) l1.push(p1); else endpointsByV.set(edge.vertices[1], [p1]);
     }
     nextVertices = brep.vertices.map(v => {
-      if (v.tolerance <= TIGHTEN_TRIGGER) return v;
+      if (v.tolerance <= TIGHTEN_TRIGGER || (v.toleranceGrowth && v.toleranceGrowth.length > 0)) return v;
       const eps = endpointsByV.get(v.id);
       if (!eps || eps.length === 0) return v;
       let maxGap = 0;
@@ -882,7 +884,9 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
       const tightened = Math.max(MIN_TIGHT_TOL, maxGap * 2);
       if (tightened < v.tolerance * 0.99) {
         changed = true;
-        return { ...v, tolerance: tightened };
+        const { toleranceGrowth, ...rest } = v;
+        const keptGrowth = toleranceGrowth?.filter(rec => rec.newTolMM <= tightened + 1e-15);
+        return { ...rest, tolerance: tightened, ...(keptGrowth && keptGrowth.length > 0 ? { toleranceGrowth: keptGrowth } : {}) };
       }
       return v;
     });

@@ -2,6 +2,7 @@ import { KernelError } from '../core/barocss-error.js';
 import { basis, curveEvaluator, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
+import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { nurbsOf, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
 import { regionRings } from '../brep/analytic-boolean.js';
 import type { Brep } from '../brep/brep-core.js';
@@ -541,7 +542,10 @@ export function buildAnalyticOrFittedOffsetSurf(
   exactUvBounds?: { uLo: number; uHi: number; vLo: number; vHi: number };
 } {
   const s = baseGFace.surf;
-  const an = tf.face.analytic;
+  const an = tf.face.analytic
+    ?? (s.kind === 'nurbs' && tf.face.surface.kind === 'surface'
+      ? classifyNurbsAnalyticSurface(tf.face.surface, tf.face.sense, { toleranceMM: Math.max(tol, 1e-4) })?.descriptor
+      : undefined);
 
   if (s.kind === 'plane') {
     const nOut = s.n;
