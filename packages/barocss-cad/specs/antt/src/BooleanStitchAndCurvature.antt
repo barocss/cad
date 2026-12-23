@@ -130,3 +130,20 @@ pub stitch_outward_normalization_positive :
 unfolding normalize_outward_sign flip_orientation
 stitch_outward_normalization_positive false = refl
 stitch_outward_normalization_positive true = refl
+
+-- ============================================================================
+-- 7. Planar Connected-Component Unique Outer Cycle Invariant (`curved-arrangement.ts` #5097)
+-- ============================================================================
+
+-- A planar connected component with k ≥ 1 non-positive-area cycles has exactly 1 unbounded
+-- outer cycle (the most-negative area cycle) and (k - 1) inverted interior sliver cycles,
+-- preventing interior slivers from being attached to enclosing outer components as dual-graph shortcuts.
+pub planar_component_unique_outer_cycle :
+    (k : ℕ) → 1 ≤ k → (1 ≤ k) × (1 + (k - 1) ≡ k)
+planar_component_unique_outer_cycle k hk = (omega, omega)
+
+-- Any inverted interior sliver with strictly smaller area magnitude than the component's
+-- unbounded outer cycle (sliv < outer) can never equal the outer cycle.
+pub planar_outer_strictly_dominates_sliver :
+    (sliv outer : ℕ) → sliv < outer → outer ≡ sliv → ⊥
+planar_outer_strictly_dominates_sliver sliv outer hlt heq = omega

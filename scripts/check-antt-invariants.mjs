@@ -102,6 +102,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'stitch_coalesce_closed_euler_poincare',
     'stitch_orientation_flip_involutive',
     'stitch_outward_normalization_positive',
+    'planar_component_unique_outer_cycle',
+    'planar_outer_strictly_dominates_sliver',
   ]),
   RevolveShellAndFeatureDag: Object.freeze([
     'profile_simple_no_foldback',

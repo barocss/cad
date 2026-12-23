@@ -776,3 +776,63 @@ test('#5124: unrotated sphere ∪ revolve ∪ box stitches cleanly and conserves
   assert.ok(Math.abs((vU + vI) - (vu1 + vp2)) < 1e-4, `#5124 U+I=${vU + vI} vs u1+p2=${vu1 + vp2}`);
   assert.ok(Math.abs((vD + vI) - vu1) < 1e-4, `#5124 D+I=${vD + vI} vs u1=${vu1}`);
 });
+
+test('#5143: deep 5-primitive torus ∪ torus ∪ micro(cone) − sphere ∩ SO(3)-rot(box) stitches strictly manifold and conserves volume (seed 32125)', () => {
+  const mulberry = (a) => () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rng = mulberry(32125);
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const makeTorusAt = (R, r, cx, cy, cz, id) => transformBrep(makeRevolvedTorus(R, r, id), { matrix: I, offset: [cx, cy, cz] });
+  const makeConeAt = (rb, rt, h, cx, cy, cz, id) => transformBrep(revolveProfile({
+    id,
+    profile: [{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [rb, 0] }, { kind: 'line', start: [rt, h] }, { kind: 'line', start: [0, h] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [cx, cy, cz] });
+  const makeSphereAt = (r, cx, cy, cz, id) => transformBrep(revolveProfile({
+    id,
+    profile: [{ kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, r] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [cx, cy, cz] });
+
+  const t0 = makeTorusAt(6 + rng() * 4, 1.8 + rng() * 2, (rng() - 0.5) * 10, (rng() - 0.5) * 10, (rng() - 0.5) * 10, 's32125_t0');
+  const t1 = makeTorusAt(6 + rng() * 4, 1.8 + rng() * 2, (rng() - 0.5) * 10, (rng() - 0.5) * 10, (rng() - 0.5) * 10, 's32125_t1');
+  const micro = Math.pow(10, -4 + rng() * 2);
+  const cone = makeConeAt(5 + rng() * 5, 1 + rng() * 3, 10 + rng() * 10, (rng() - 0.5) * 10 + micro, (rng() - 0.5) * 10 + micro, (rng() - 0.5) * 10, 's32125_cone');
+  const sph = makeSphereAt(5 + rng() * 5, (rng() - 0.5) * 10, (rng() - 0.5) * 10, (rng() - 0.5) * 10, 's32125_sph');
+  const wx = 12 + rng() * 10, wy = 12 + rng() * 10, wz = 12 + rng() * 10;
+  const bxRaw = transformBrep(createBoxBrep(wx, wy, wz, { id: 's32125_bx' }), {
+    matrix: I,
+    offset: [(rng() - 0.5) * 6 - wx / 2, (rng() - 0.5) * 6 - wy / 2, (rng() - 0.5) * 6 - wz / 2],
+  });
+  const bx = transformBrep(bxRaw, {
+    matrix: axisAngleMat([rng() - 0.5 || 1, rng() - 0.5, rng() - 0.5], (rng() - 0.5) * Math.PI),
+    offset: [0, 0, 0],
+  }, '_rot');
+
+  const u1 = booleanAnalytic(t0, t1, 'union', { id: 's32125_u1' });
+  const u2 = booleanAnalytic(u1, cone, 'union', { id: 's32125_u2' });
+  const d3 = booleanAnalytic(u2, sph, 'difference', { id: 's32125_d3' });
+  const i4 = booleanAnalytic(d3, bx, 'intersection', { id: 's32125_i4' });
+  const u4 = booleanAnalytic(d3, bx, 'union', { id: 's32125_u4' });
+  const d4 = booleanAnalytic(d3, bx, 'difference', { id: 's32125_d4' });
+
+  for (const [label, b] of [['u1', u1], ['u2', u2], ['d3', d3], ['i4', i4], ['u4', u4], ['d4', d4]]) {
+    const rep = checkBrep(b, { strict: true });
+    assert.equal(rep.valid, true, `#5143 ${label}: ${rep.issues.join('; ')}`);
+    assert.ok(rep.counts.bodies >= 1, `#5143 ${label} bodies`);
+    assert.equal(rep.counts.shells, rep.counts.bodies, `#5143 ${label} shells`);
+  }
+  const vd3 = brepMassProperties(d3, 1, { quadratureSegments: 32 }).volume;
+  const vbx = wx * wy * wz;
+  const vU = brepMassProperties(u4, 1, { quadratureSegments: 32 }).volume;
+  const vD = brepMassProperties(d4, 1, { quadratureSegments: 32 }).volume;
+  const vI = brepMassProperties(i4, 1, { quadratureSegments: 32 }).volume;
+  assert.ok(Math.abs((vU + vI) - (vd3 + vbx)) < 1e-3, `#5143 U+I=${vU + vI} vs d3+bx=${vd3 + vbx}`);
+  assert.ok(Math.abs((vD + vI) - vd3) < 1e-3, `#5143 D+I=${vD + vI} vs d3=${vd3}`);
+});

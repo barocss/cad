@@ -43,11 +43,27 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
   for (let i = 0; i < edges.length; i++) root[find(edges[i].u)] = find(edges[i].v);
   const cycleComp = new Int32Array(cycles.length);
   const posCycles: number[] = [];
-  let hasNeg = false;
+  // Each connected component of a planar graph has at most one unbounded outer cycle (the
+  // cycle with the most-negative signed area). Any other non-positive cycle in the same
+  // component is a numerically inverted interior sliver/needle and must remain an interior
+  // face (faceOfCycle[i] = i) rather than being attached as a hole of an enclosing outer
+  // component, which would create a non-planar shortcut and corrupt winding numbers (#5097).
+  const compMinNeg = new Map<number, { idx: number; area: number }>();
   for (let i = 0; i < cycles.length; i++) {
-    cycleComp[i] = find(half[cycles[i][0]].from);
-    if (areas[i] > 0) posCycles.push(i);
-    else hasNeg = true;
+    const comp = find(half[cycles[i][0]].from);
+    cycleComp[i] = comp;
+    if (areas[i] > 0) {
+      posCycles.push(i);
+    } else {
+      const prev = compMinNeg.get(comp);
+      if (!prev || areas[i] < prev.area) compMinNeg.set(comp, { idx: i, area: areas[i] });
+    }
+  }
+  const isOuterNeg = new Uint8Array(cycles.length);
+  let hasNeg = false;
+  for (const entry of compMinNeg.values()) {
+    isOuterNeg[entry.idx] = 1;
+    hasNeg = true;
   }
   const faceOfCycle = new Array<number>(cycles.length);
   if (hasNeg) {
@@ -101,7 +117,7 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
       const bvh = buildCycleBvh2D(flatBoxes, m);
       const { order, nodeBox, nodeMinRank, nodeLeft, nodeRight } = bvh;
       for (let i = 0; i < cycles.length; i++) {
-        if (areas[i] > 0) { faceOfCycle[i] = i; continue; }
+        if (!isOuterNeg[i]) { faceOfCycle[i] = i; continue; }
         const p = points[half[cycles[i][0]].from], px = p[0], py = p[1], mine = cycleComp[i];
         let bestRank = m, best = -1;
         let sp = 1;
@@ -141,7 +157,7 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
       }
     } else {
       for (let i = 0; i < cycles.length; i++) {
-        if (areas[i] > 0) { faceOfCycle[i] = i; continue; }
+        if (!isOuterNeg[i]) { faceOfCycle[i] = i; continue; }
         const p = points[half[cycles[i][0]].from], mine = cycleComp[i];
         let best = -1;
         for (let pi = 0; pi < posCycles.length; pi++) {
