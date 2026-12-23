@@ -35,8 +35,18 @@ export function pathTo(tree: JointTree, link: string): Joint[] {
   for (let l = link, guard = 0; l !== tree.base && guard < 4096; guard++) { const j = byChild.get(l); if (!j) return []; out.push(j); l = j.parent; }
   return out.reverse();
 }
-/** The unknowns on a path: its moving joints that follow no other. */
-export const unknownsOf = (path: readonly Joint[]) => [...new Set(path.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key))];
+/** The unknowns on a path: its moving joints (or the root free joints they follow in `tree`). */
+export function unknownsOf(path: readonly Joint[], tree?: Pick<JointTree, 'joints'>): string[] {
+  if (!tree) return [...new Set(path.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key))];
+  const byKey = new Map(tree.joints.map(j => [j.key, j])), out: string[] = [];
+  for (const j of path) {
+    if (j.type === 'fixed') continue;
+    let cur: Joint | undefined = j;
+    for (let guard = 0; cur?.mimic && guard < tree.joints.length; guard++) cur = byKey.get(cur.mimic.joint);
+    if (cur && cur.type !== 'fixed' && !cur.mimic && !out.includes(cur.key)) out.push(cur.key);
+  }
+  return out;
+}
 
 // ——— small dense linear algebra (n ≤ 6 rows; scratch reused)
 const A = new Float64Array(36), L = new Float64Array(36), Y = new Float64Array(6), E = new Float64Array(36), V = new Float64Array(36);
@@ -104,8 +114,9 @@ function evaluateAt(p: Problem, q: Readonly<Record<string, number>>, jac: boolea
     for (const j of p.path) {
       if (j.type === 'fixed') continue;
       // (A follower's column into its root joint's, × its rate there: a gear's multiplier, a cam's lift rate, O24 a.)
-      const root = j.mimic ? rootOf(p.tree, j.key, fk.values) : null, col = p.keys.indexOf(root ? root.key : j.key), k = root ? root.rate : 1;
+      const root = j.mimic ? rootOf(p.tree, j.key, fk.values) : null, col = p.keys.indexOf(root ? root.key : j.key);
       if (col < 0) continue;
+      const k = (root ? root.rate : 1) * (p.scales[col] / (j.type === 'prismatic' ? 1000 : 1));
       const P = fk.motions.get(j.parent)!, R = P.R, a = j.axis, o = j.origin;
       const w0 = R[0] * a[0] + R[1] * a[1] + R[2] * a[2], w1 = R[3] * a[0] + R[4] * a[1] + R[5] * a[2], w2 = R[6] * a[0] + R[7] * a[1] + R[8] * a[2];
       if (j.type === 'prismatic') { J[col] += k * w0; J[n + col] += k * w1; J[2 * n + col] += k * w2; continue; }
@@ -184,7 +195,7 @@ export function frameTool(tree: JointTree, name: string): { link: string; tool: 
 export function solveIk(tree: JointTree, target: IkTarget, start: Readonly<Record<string, number>> = {}): IkResult {
   const path = pathTo(tree, target.link);
   if (target.link !== tree.base && !path.length) throw refusal('NO_LINK', `no link ${target.link} on the tree`);
-  const keys = unknownsOf(path);
+  const keys = unknownsOf(path, tree);
   if (!keys.length) throw refusal('NO_JOINTS', `nothing moves ${target.link}`);
   const tool = target.tool ?? path[path.length - 1].origin, m = target.motion;
   const xs: [number, number, number] = [m.R[0] * tool[0] + m.R[1] * tool[1] + m.R[2] * tool[2] + m.t[0], m.R[3] * tool[0] + m.R[4] * tool[1] + m.R[5] * tool[2] + m.t[1], m.R[6] * tool[0] + m.R[7] * tool[1] + m.R[8] * tool[2] + m.t[2]];
@@ -204,7 +215,7 @@ export function solveIk(tree: JointTree, target: IkTarget, start: Readonly<Recor
 }
 /** σmin / σmax of the Jacobian at q (the singularity measure alone). */
 export function jacobianConditioning(tree: JointTree, link: string, q: Readonly<Record<string, number>>, tool?: readonly number[], mode: 'pose' | 'position' = 'pose'): { sigmaMin: number; sigmaMax: number; singular: boolean } {
-  const path = pathTo(tree, link), keys = unknownsOf(path), t = tool ?? path[path.length - 1].origin, fk = forwardKinematics(tree, q), D = fk.motions.get(link)!;
+  const path = pathTo(tree, link), keys = unknownsOf(path, tree), t = tool ?? path[path.length - 1].origin, fk = forwardKinematics(tree, q), D = fk.motions.get(link)!;
   const p: Problem = { tree, path, keys, scales: scalesOf(tree, keys), link, tool: t, target: D, xs: [0, 0, 0], rows: mode === 'position' ? 3 : 6 };
   evaluateAt(p, q, true); const [smin, smax] = singularValues(keys.length, p.rows);
   return { sigmaMin: smin, sigmaMax: smax, singular: !(smax > 0) || smin / smax < SINGULAR_RATIO };
@@ -213,7 +224,7 @@ export function jacobianConditioning(tree: JointTree, link: string, q: Readonly<
 /** A tool point's probe for many poses (RM9b): its path and Jacobian set up once. */
 export interface ToolProbe { problem: Problem; n: number }
 export function toolProbe(tree: JointTree, link: string, tool?: readonly number[]): ToolProbe {
-  const path = pathTo(tree, link), keys = unknownsOf(path);
+  const path = pathTo(tree, link), keys = unknownsOf(path, tree);
   if (!keys.length) throw refusal('NO_JOINTS', `nothing moves link ${link}`);
   const t = tool ?? path[path.length - 1].origin, D = forwardKinematics(tree, {}).motions.get(link)!;
   return { problem: { tree, path, keys, scales: scalesOf(tree, keys), link, tool: t, target: D, xs: [0, 0, 0], rows: 3 }, n: keys.length };
