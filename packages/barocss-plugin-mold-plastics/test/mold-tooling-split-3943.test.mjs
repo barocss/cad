@@ -295,3 +295,111 @@ test('#4054 [2]: curved host inner-loop shut-off whose strict B-Rep check fails 
     assert.equal(chk.valid, true, `every returned shut-off must pass strict checkBrep: ${JSON.stringify(chk.issues)}`);
   }
 });
+
+test('#5100 [1]: repro_mold_4way stepped housing with orthogonal side-cores preserves exact pocket conservation, 0 mm^3 pairwise interference, and strictValid', () => {
+  const lower = makeBox('m_low_5100', -32, 32, -26, 26, 0, 16);
+  const upper = makeBox('m_up_5100', -24, 24, -19, 19, 14, 30);
+  let part = booleanAnalytic(lower, upper, 'union', { id: 'm_step_5100' });
+  part = booleanAnalytic(part, makeCylinder('m_z_5100', 7, 40, -4), 'difference', { id: 'm_wz_5100' });
+  part = booleanAnalytic(
+    part,
+    transformBrep(makeCylinder('m_x_5100', 4.5, 24, 12), {
+      matrix: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+      offset: [0, 0, 8],
+    }),
+    'difference',
+    { id: 'm_wxz_5100' },
+  );
+  part = booleanAnalytic(
+    part,
+    transformBrep(makeCylinder('m_y_5100', 4.0, 22, 10), {
+      matrix: [1, 0, 0, 0, 0, 1, 0, -1, 0],
+      offset: [0, 0, 8],
+    }),
+    'difference',
+    { id: 'm_housing_5100' },
+  );
+
+  const partVol = brepMassProperties(part, 1).volume;
+  const t0 = performance.now();
+  const split = buildMoldToolingSplit({
+    part,
+    id: 'repro_mold_4way',
+    pullDirection: [0, 0, 1],
+    sideCoreDirections: [[1, 0, 0], [0, 1, 0]],
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(split.strictValid.cavity, true);
+  assert.equal(split.strictValid.core, true);
+  assert.equal(split.strictValid.sideCores, true);
+  assert.equal(split.sideCoreSolids.length, 2);
+  assert.ok(elapsedMs < 1000, `repro_mold_4way should complete well under 1000 ms (got ${elapsedMs.toFixed(2)} ms)`);
+
+  const v = split.volumesMM3;
+  const sideVol = split.sideCoreSolids.reduce((acc, s) => acc + s.volumeMM3, 0);
+  assert.ok(
+    Math.abs((v.cavityPocket + v.corePocket) - partVol) < 1e-2,
+    `pocket conservation failed: ${v.cavityPocket + v.corePocket} vs ${partVol}`,
+  );
+  const conserved = v.cavitySolid + v.coreSolid + sideVol + v.cavityPocket + v.corePocket;
+  assert.ok(
+    Math.abs(conserved - v.moldBlockTotal) < 1e-2,
+    `total mold conservation failed: ${conserved} vs ${v.moldBlockTotal}`,
+  );
+
+  const solids = [
+    ['part', part],
+    ['cavity', split.cavitySolid],
+    ['core', split.coreSolid],
+    ...split.sideCoreSolids.map((s) => [s.id, s.solid]),
+  ];
+  for (let i = 0; i < solids.length; i++) {
+    for (let j = i + 1; j < solids.length; j++) {
+      const iv = intersectionVolume(solids[i][1], solids[j][1]);
+      assert.ok(
+        iv < 1e-3,
+        `expected 0 mm^3 pairwise interference between ${solids[i][0]} and ${solids[j][0]} (got ${iv})`,
+      );
+    }
+  }
+});
+
+test('#5100 [2]: straddling side-cores crossing partingZOverride preserve exact pocket conservation, strictValid, and 0 mm^3 pairwise interference', () => {
+  const lower = makeBox('m_low_5100_str', -32, 32, -26, 26, 0, 16);
+  const upper = makeBox('m_up_5100_str', -24, 24, -19, 19, 14, 30);
+  let part = booleanAnalytic(lower, upper, 'union', { id: 'm_step_5100_str' });
+  part = booleanAnalytic(
+    part,
+    transformBrep(makeCylinder('m_x_5100_str', 4.5, 24, 12), {
+      matrix: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+      offset: [0, 0, 8],
+    }),
+    'difference',
+    { id: 'm_wx_5100_str' },
+  );
+
+  const partVol = brepMassProperties(part, 1).volume;
+  // partingZOverride = 8 slices directly through the z = 8 side-hole bore, exercising the straddling-slider branch
+  const split = buildMoldToolingSplit({
+    part,
+    id: 'repro_mold_straddle_5100',
+    pullDirection: [0, 0, 1],
+    partingZOverride: 8,
+    sideCoreDirections: [[1, 0, 0]],
+  });
+
+  assert.equal(split.strictValid.cavity, true);
+  assert.equal(split.strictValid.core, true);
+  assert.equal(split.strictValid.sideCores, true);
+  assert.equal(split.sideCoreSolids.length, 1);
+
+  const v = split.volumesMM3;
+  const sideVol = split.sideCoreSolids.reduce((acc, s) => acc + s.volumeMM3, 0);
+  assert.ok(Math.abs((v.cavityPocket + v.corePocket) - partVol) < 1e-2);
+  const conserved = v.cavitySolid + v.coreSolid + sideVol + v.cavityPocket + v.corePocket;
+  assert.ok(Math.abs(conserved - v.moldBlockTotal) < 1e-2);
+  assert.ok(intersectionVolume(split.sideCoreSolids[0].solid, split.cavitySolid) < 1e-3);
+  assert.ok(intersectionVolume(split.sideCoreSolids[0].solid, split.coreSolid) < 1e-3);
+  assert.ok(intersectionVolume(split.sideCoreSolids[0].solid, part) < 1e-3);
+});
