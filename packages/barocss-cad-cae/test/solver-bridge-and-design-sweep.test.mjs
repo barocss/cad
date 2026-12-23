@@ -31,7 +31,7 @@ test('#3371 solver-bridge: CalculiX (.inp) exporter emits deterministic C3D8/C3D
   assert.equal(exportCalculixDeck, exportCalculixSubpath);
   assert.equal(parseCalculixFrd, parseFrdSubpath);
 
-  const hexBox = generateHexBoxFeaMesh([100, 20, 10], [4, 2, 1]);
+  const hexBox = generateHexBoxFeaMesh([[0, 0, 0], [100, 20, 10]], [4, 2, 1]);
   const fixed = hexBox.boundaryNodes.minX.map(nodeIndex => ({ nodeIndex }));
   const loads = hexBox.boundaryNodes.maxX.map(nodeIndex => ({
     nodeIndex,
@@ -78,7 +78,7 @@ test('#3371 solver-bridge: CalculiX (.inp) exporter emits deterministic C3D8/C3D
   assert.match(inp, /\*END STEP/);
 
   // Tet4 + Frequency modal deck
-  const tetBox = generateTetBoxFeaMesh([40, 20, 10], [2, 1, 1]);
+  const tetBox = generateTetBoxFeaMesh([[0, 0, 0], [40, 20, 10]], [2, 1, 1]);
   const modalDeck = exportCalculixDeck({
     jobName: 'modal_tet',
     mesh: tetBox.mesh,
@@ -132,7 +132,7 @@ test('#3371 solver-bridge: OpenFOAM & Elmer pure-TS exporters produce complete d
   assert.ok((foam.meshStats.triangleCount ?? 0) >= 12);
   assert.ok(foam.warnings.some(w => w.includes('Reynolds')), 'high Re should emit turbulence warning');
 
-  const hexBox = generateHexBoxFeaMesh([50, 20, 10], [2, 1, 1]);
+  const hexBox = generateHexBoxFeaMesh([[0, 0, 0], [50, 20, 10]], [2, 1, 1]);
   const elmer = exportElmerSif({
     jobName: 'thermal_bracket',
     mesh: hexBox.mesh,
