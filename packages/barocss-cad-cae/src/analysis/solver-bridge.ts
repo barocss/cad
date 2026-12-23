@@ -13,6 +13,11 @@ import {
   type FeaMesh3D,
   type FeaNodalLoad,
 } from './structural-fea.js';
+import {
+  SHEET_FORMING_MATERIALS,
+  type SheetFormingMaterial,
+  type SheetFormingMaterialId,
+} from '../manufacturing/sheet-metal-forming.js';
 import { assertOwnKey } from '../internal/validation.js';
 
 export type ExternalSolverKind = 'calculix' | 'openfoam' | 'elmer';
@@ -1669,5 +1674,1073 @@ export function externalSolverResultToEngineeringReport(
     ...(fea ? { fea } : {}),
     ...(thermal ? { thermal } : {}),
     kpis,
+  };
+}
+
+// ============================================================================
+// 6. Nonlinear Elasto-Plastic Sheet-Metal Forming & Springback CalculiX Bridge (#5239)
+// ============================================================================
+
+export interface PlasticHardeningPoint {
+  /** True yield / flow stress in MPa. */
+  readonly stressMPa: number;
+  /** Equivalent plastic strain (dimensionless, >= 0, starting at 0). */
+  readonly plasticStrain: number;
+}
+
+export interface HollomonMaterialInput {
+  readonly id?: string;
+  readonly name?: string;
+  readonly elasticModulusMPa: number;
+  readonly poissonsRatio?: number;
+  readonly yieldStrengthMPa: number;
+  readonly ultimateTensileMPa: number;
+  readonly strainHardeningN: number;
+}
+
+export interface HollomonPlasticCurveOptions {
+  /** Number of hardening points to generate (default: 12, integer in [2, 256]). */
+  readonly pointCount?: number;
+  /** Maximum equivalent plastic strain to sample (default: 0.35, in (0, 5]). */
+  readonly maxPlasticStrain?: number;
+  /** Optional explicit hardening curve; validated for strict monotonicity in plastic strain and non-decreasing stress. */
+  readonly customPoints?: readonly PlasticHardeningPoint[];
+}
+
+export type CalculixFormingElementType = 'S4R' | 'S3' | 'C3D8R' | 'C3D4';
+export type CalculixFormingBodyRole = 'strip' | 'punch' | 'die' | 'rocker' | 'holder' | 'rigid-tool';
+
+export interface CalculixFormingBodySpec {
+  readonly id: string;
+  readonly role: CalculixFormingBodyRole;
+  /** Rigid tool bodies emit *RIGID BODY tied to a reference node. */
+  readonly rigid?: boolean;
+  readonly elementType: CalculixFormingElementType;
+  /** Flat XYZ node coordinates in mm (length = 3 * nodeCount). */
+  readonly nodes: ArrayLike<number>;
+  /** Flat 0-based local node indices (length = nodesPerElement * elementCount). */
+  readonly elements: ArrayLike<number>;
+  /** Optional explicit shell thickness in mm (positive finite). */
+  readonly thicknessMm?: number;
+  /** Optional reference node coordinates [x, y, z] in mm for rigid bodies. */
+  readonly refNodeMm?: readonly [number, number, number];
+  /** Optional elastic modulus in MPa for non-strip tooling (default: 210000). */
+  readonly elasticModulusMPa?: number;
+  /** Optional Poisson's ratio for non-strip tooling (default: 0.3). */
+  readonly poissonsRatio?: number;
+}
+
+export interface CalculixFormingSurfaceSpec {
+  readonly name: string;
+  readonly bodyId: string;
+  /** 0-based local element indices within the target body. */
+  readonly elementIndices: readonly number[];
+  /** CalculiX face identifier (e.g. 'SPOS', 'SNEG', 'S1'..'S6'). */
+  readonly faceLabel: string;
+}
+
+export interface CalculixFormingContactPairSpec {
+  readonly name?: string;
+  readonly masterSurface: string;
+  readonly slaveSurface: string;
+  /** Optional per-pair Coulomb friction coefficient >= 0 (defaults to spec.frictionMu). */
+  readonly frictionMu?: number;
+  /** True when modeling strip self-contact (e.g. ring closure). */
+  readonly selfContact?: boolean;
+  /** Linear pressure-overclosure penalty stiffness in N/mm^3 (default: 1e4). */
+  readonly penaltyStiffness?: number;
+  /** Contact discretization formulation (default: 'SURFACE TO SURFACE'). */
+  readonly contactType?: 'SURFACE TO SURFACE' | 'NODE TO SURFACE';
+}
+
+export interface CalculixFormingBoundarySpec {
+  readonly bodyId: string;
+  /** 0-based local node indices; omitted means rigid ref node (if rigid) or all body nodes. */
+  readonly nodeIndices?: readonly number[];
+  readonly dofStart: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly dofEnd?: 1 | 2 | 3 | 4 | 5 | 6;
+  /** Prescribed displacement (mm) or rotation (rad). */
+  readonly value: number;
+  /** Whether to retain this boundary condition in Step 2 (springback). */
+  readonly retainInSpringback?: boolean;
+}
+
+export interface CalculixNonlinearStepOptions {
+  readonly initialIncrement?: number;
+  readonly totalTime?: number;
+  readonly minIncrement?: number;
+  readonly maxIncrement?: number;
+  readonly maxIncrements?: number;
+}
+
+export interface CalculixFormingDeckSpec {
+  readonly jobName?: string;
+  readonly bodies: readonly CalculixFormingBodySpec[];
+  /** Explicit sheet strip thickness in mm (must be finite > 0). */
+  readonly thicknessMm: number;
+  /** Material ID from SHEET_FORMING_MATERIALS or custom material spec (default: 'dc04-mild-steel'). */
+  readonly material?: SheetFormingMaterialId | HollomonMaterialInput;
+  /** Optional custom elasto-plastic hardening curve overriding Hollomon generation. */
+  readonly plasticCurve?: readonly PlasticHardeningPoint[];
+  /** Optional Hollomon generation options when `plasticCurve` is not supplied. */
+  readonly hardeningOptions?: Omit<HollomonPlasticCurveOptions, 'customPoints'>;
+  /** Optional elastic modulus override in MPa (used when supplying custom plasticCurve). */
+  readonly elasticModulusMPa?: number;
+  /** Optional Poisson's ratio override (used when supplying custom plasticCurve). */
+  readonly poissonsRatio?: number;
+  readonly surfaces: readonly CalculixFormingSurfaceSpec[];
+  readonly contactPairs: readonly CalculixFormingContactPairSpec[];
+  /** Default Coulomb friction coefficient mu >= 0 across contact pairs. */
+  readonly frictionMu: number;
+  /** Prescribed punch/rocker stroke/rotation and strip stabilization BCs for Step 1 (Forming). */
+  readonly formingBoundaryConditions: readonly CalculixFormingBoundarySpec[];
+  /** Optional explicit rigid-body-mode support BCs for Step 2 (Springback). */
+  readonly springbackSupportBoundaryConditions?: readonly CalculixFormingBoundarySpec[];
+  readonly formingStep?: CalculixNonlinearStepOptions;
+  readonly springbackStep?: CalculixNonlinearStepOptions;
+}
+
+export interface CalculixFormingDeckDiagnostics {
+  readonly nodeCount: number;
+  readonly elementCount: number;
+  readonly bodyCount: number;
+  readonly thicknessMm: number;
+  readonly frictionMu: number;
+  readonly maxPlasticStrain: number;
+  readonly yieldStrengthMPa: number;
+  readonly peakHardeningStressMPa: number;
+  readonly stepNames: readonly ['FORMING', 'SPRINGBACK'];
+  readonly warnings: readonly string[];
+}
+
+export interface CalculixFormingDeckResult {
+  readonly deckText: string;
+  readonly stepCount: 2;
+  readonly materialName: string;
+  readonly hardeningPoints: readonly PlasticHardeningPoint[];
+  readonly contactPairCount: number;
+  readonly hasSelfContact: boolean;
+  readonly unitSystem: 'mm-N-MPa';
+  readonly diagnostics: CalculixFormingDeckDiagnostics;
+}
+
+export interface SeesawFormingCalculixOptions {
+  readonly jobName?: string;
+  readonly material?: SheetFormingMaterialId | HollomonMaterialInput;
+  readonly stripLengthMm?: number;
+  readonly stripWidthMm?: number;
+  readonly thicknessMm?: number;
+  readonly stripSegmentsLength?: number;
+  readonly stripSegmentsWidth?: number;
+  readonly punchStrokeMm?: number;
+  readonly rockerSwingDeg?: number;
+  readonly frictionMu?: number;
+  readonly enableSelfContact?: boolean;
+  readonly punchRadiusMm?: number;
+  readonly rockerSpanMm?: number;
+  readonly hardeningPointCount?: number;
+}
+
+function resolveSheetFormingMaterial(
+  mat: SheetFormingMaterialId | HollomonMaterialInput,
+): {
+  readonly id: string;
+  readonly name: string;
+  readonly elasticModulusMPa: number;
+  readonly poissonsRatio: number;
+  readonly yieldStrengthMPa: number;
+  readonly ultimateTensileMPa: number;
+  readonly strainHardeningN: number;
+} {
+  if (typeof mat === 'string') {
+    if (!Object.prototype.hasOwnProperty.call(SHEET_FORMING_MATERIALS, mat)) {
+      throw new RangeError(`generateHollomonPlasticCurve: unknown sheet forming material "${mat}"`);
+    }
+    const found: SheetFormingMaterial = SHEET_FORMING_MATERIALS[mat];
+    return {
+      id: found.id,
+      name: found.name,
+      elasticModulusMPa: found.elasticModulusMPa,
+      poissonsRatio: found.poissonsRatio,
+      yieldStrengthMPa: found.yieldStrengthMPa,
+      ultimateTensileMPa: found.ultimateTensileMPa,
+      strainHardeningN: found.strainHardeningN,
+    };
+  }
+  if (!mat || typeof mat !== 'object') {
+    throw new RangeError('generateHollomonPlasticCurve: material must be a known material ID or valid material spec object');
+  }
+  const E = mat.elasticModulusMPa;
+  const nu = mat.poissonsRatio ?? 0.3;
+  const sy = mat.yieldStrengthMPa;
+  const su = mat.ultimateTensileMPa;
+  const n = mat.strainHardeningN;
+
+  if (!Number.isFinite(E) || !(E > 0)) {
+    throw new RangeError(`generateHollomonPlasticCurve: elasticModulusMPa must be finite and > 0 (got ${E})`);
+  }
+  if (!Number.isFinite(nu) || !(nu > -1 && nu < 0.5)) {
+    throw new RangeError(`generateHollomonPlasticCurve: poissonsRatio must be finite in (-1, 0.5) (got ${nu})`);
+  }
+  if (!Number.isFinite(sy) || !(sy > 0)) {
+    throw new RangeError(`generateHollomonPlasticCurve: yieldStrengthMPa must be finite and > 0 (got ${sy})`);
+  }
+  if (!Number.isFinite(su) || su < sy) {
+    throw new RangeError(`generateHollomonPlasticCurve: ultimateTensileMPa (${su}) must be finite and >= yieldStrengthMPa (${sy})`);
+  }
+  if (!Number.isFinite(n) || n < 0 || n > 1) {
+    throw new RangeError(`generateHollomonPlasticCurve: strainHardeningN must be finite in [0, 1] (got ${n})`);
+  }
+
+  return {
+    id: sanitizeIdentifier(mat.id, 'SHEET_MAT'),
+    name: mat.name && mat.name.trim().length > 0 ? mat.name.trim() : sanitizeIdentifier(mat.id, 'SHEET_MAT'),
+    elasticModulusMPa: E,
+    poissonsRatio: nu,
+    yieldStrengthMPa: sy,
+    ultimateTensileMPa: su,
+    strainHardeningN: n,
+  };
+}
+
+function validatePlasticCurvePoints(points: readonly PlasticHardeningPoint[], context: string): PlasticHardeningPoint[] {
+  if (!Array.isArray(points) || points.length < 2) {
+    throw new RangeError(`${context}: plastic hardening curve must contain at least 2 points`);
+  }
+  const out: PlasticHardeningPoint[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!pt || !Number.isFinite(pt.stressMPa) || !Number.isFinite(pt.plasticStrain)) {
+      throw new RangeError(`${context}: point[${i}] must have finite stressMPa and plasticStrain`);
+    }
+    if (!(pt.stressMPa > 0)) {
+      throw new RangeError(`${context}: point[${i}].stressMPa must be > 0 (got ${pt.stressMPa})`);
+    }
+    if (i === 0) {
+      if (pt.plasticStrain !== 0) {
+        throw new RangeError(`${context}: first hardening point must have plasticStrain === 0 (got ${pt.plasticStrain})`);
+      }
+    } else {
+      const prev = out[i - 1];
+      if (!(pt.plasticStrain > prev.plasticStrain)) {
+        throw new RangeError(
+          `${context}: plasticStrain must be strictly increasing (point[${i}]=${pt.plasticStrain} <= point[${i - 1}]=${prev.plasticStrain})`,
+        );
+      }
+      if (pt.stressMPa < prev.stressMPa) {
+        throw new RangeError(
+          `${context}: stressMPa must be monotonically non-decreasing (point[${i}]=${pt.stressMPa} < point[${i - 1}]=${prev.stressMPa})`,
+        );
+      }
+    }
+    out.push({ stressMPa: pt.stressMPa, plasticStrain: pt.plasticStrain });
+  }
+  return out;
+}
+
+/**
+ * Converts a `SheetFormingMaterial` (from `SHEET_FORMING_MATERIALS`) or custom hardening points
+ * into a strictly monotonic `PlasticHardeningPoint[]` (`stressMPa`, `plasticStrain`) starting at
+ * `(plasticStrain = 0, stressMPa = yieldStrengthMPa)` suitable for CalculiX `*PLASTIC`.
+ *
+ * Uses the shifted Swift-Hollomon law `sigma(eps_p) = K * (eps_0 + eps_p)^n` with
+ * `K = UTS * (e / n)^n` and `eps_0 = (sigma_y / K)^(1 / n)` so yield continuity is exact
+ * and hardening stress is strictly non-decreasing.
+ */
+export function generateHollomonPlasticCurve(
+  material: SheetFormingMaterialId | HollomonMaterialInput,
+  options: HollomonPlasticCurveOptions = {},
+): readonly PlasticHardeningPoint[] {
+  const mat = resolveSheetFormingMaterial(material);
+
+  if (options.customPoints !== undefined) {
+    return validatePlasticCurvePoints(options.customPoints, 'generateHollomonPlasticCurve');
+  }
+
+  const pointCount = options.pointCount ?? 12;
+  const maxPlasticStrain = options.maxPlasticStrain ?? 0.35;
+
+  if (!Number.isInteger(pointCount) || pointCount < 2 || pointCount > 256) {
+    throw new RangeError(`generateHollomonPlasticCurve: pointCount must be an integer in [2, 256] (got ${pointCount})`);
+  }
+  if (!Number.isFinite(maxPlasticStrain) || !(maxPlasticStrain > 0) || maxPlasticStrain > 5) {
+    throw new RangeError(`generateHollomonPlasticCurve: maxPlasticStrain must be finite in (0, 5] (got ${maxPlasticStrain})`);
+  }
+
+  const sy = mat.yieldStrengthMPa;
+  const su = mat.ultimateTensileMPa;
+  const n = mat.strainHardeningN;
+
+  const points: PlasticHardeningPoint[] = [];
+  if (n === 0 || su <= sy + 1e-12) {
+    for (let i = 0; i < pointCount; i++) {
+      const t = i / (pointCount - 1);
+      const epsP = i === 0 ? 0 : maxPlasticStrain * Math.pow(t, 1.5);
+      points.push({ stressMPa: sy, plasticStrain: epsP });
+    }
+    return points;
+  }
+
+  // Considere necking true stress sigma_u = UTS * exp(n) at true strain eps_u = n
+  const K = su * Math.pow(Math.E / n, n);
+  const eps0 = Math.pow(sy / K, 1 / n);
+
+  let prevStress = sy;
+  for (let i = 0; i < pointCount; i++) {
+    const t = i / (pointCount - 1);
+    const epsP = i === 0 ? 0 : maxPlasticStrain * Math.pow(t, 1.5);
+    const rawStress = i === 0 ? sy : K * Math.pow(eps0 + epsP, n);
+    const stressMPa = Math.max(prevStress, rawStress);
+    prevStress = stressMPa;
+    points.push({ stressMPa, plasticStrain: epsP });
+  }
+
+  return validatePlasticCurvePoints(points, 'generateHollomonPlasticCurve');
+}
+
+function formingElementNodeCount(elType: CalculixFormingElementType): number {
+  switch (elType) {
+    case 'S4R': return 4;
+    case 'S3': return 3;
+    case 'C3D8R': return 8;
+    case 'C3D4': return 4;
+  }
+}
+
+function isShellElementType(elType: CalculixFormingElementType): boolean {
+  return elType === 'S4R' || elType === 'S3';
+}
+
+function formatStepParams(step: CalculixNonlinearStepOptions | undefined): {
+  readonly initInc: number;
+  readonly totalTime: number;
+  readonly minInc: number;
+  readonly maxIncStep: number;
+  readonly maxIncrements: number;
+} {
+  const initInc = step?.initialIncrement ?? 0.05;
+  const totalTime = step?.totalTime ?? 1.0;
+  const minInc = step?.minIncrement ?? 1e-5;
+  const maxIncStep = step?.maxIncrement ?? 0.1;
+  const maxIncrements = step?.maxIncrements ?? 500;
+  if (
+    !Number.isFinite(initInc) || !(initInc > 0) ||
+    !Number.isFinite(totalTime) || !(totalTime > 0) ||
+    !Number.isFinite(minInc) || !(minInc > 0) ||
+    !Number.isFinite(maxIncStep) || !(maxIncStep > 0) ||
+    !Number.isInteger(maxIncrements) || maxIncrements < 1
+  ) {
+    throw new RangeError('exportCalculixFormingDeck: step increment parameters must be finite and positive');
+  }
+  if (minInc > initInc || initInc > totalTime) {
+    throw new RangeError('exportCalculixFormingDeck: step increments must satisfy 0 < minIncrement <= initialIncrement <= totalTime');
+  }
+  return { initInc, totalTime, minInc, maxIncStep, maxIncrements };
+}
+
+/**
+ * Exports a deterministic, syntactically valid 2-step nonlinear elasto-plastic sheet-metal forming
+ * and springback CalculiX (`.inp`) deck in `mm-N-MPa` units.
+ *
+ * - Step 1 (`FORMING`): `*STEP, NLGEOM`, `*STATIC`, active tool-strip & optional strip self-contact
+ *   with Coulomb friction, prescribed punch/rocker stroke/rotation `*BOUNDARY`, outputs `U`, `S`, `PEEQ`, `CDIS`, `CSTR`.
+ * - Step 2 (`SPRINGBACK`): `*STEP, NLGEOM`, `*STATIC`, `*MODEL CHANGE, TYPE=CONTACT PAIR, REMOVE`
+ *   and `*BOUNDARY, OP=NEW` retaining only strip rigid-body-mode supports for free elastic recovery.
+ */
+export function exportCalculixFormingDeck(spec: CalculixFormingDeckSpec): CalculixFormingDeckResult {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('exportCalculixFormingDeck: spec must be a non-null object');
+  }
+  if (!Number.isFinite(spec.thicknessMm) || !(spec.thicknessMm > 0)) {
+    throw new RangeError(`exportCalculixFormingDeck: thicknessMm must be finite and > 0 (got ${spec.thicknessMm})`);
+  }
+  if (!Number.isFinite(spec.frictionMu) || spec.frictionMu < 0) {
+    throw new RangeError(`exportCalculixFormingDeck: frictionMu must be finite and >= 0 (got ${spec.frictionMu})`);
+  }
+  if (!Array.isArray(spec.bodies) || spec.bodies.length === 0) {
+    throw new RangeError('exportCalculixFormingDeck: bodies must be a non-empty array');
+  }
+  if (!Array.isArray(spec.surfaces) || spec.surfaces.length === 0) {
+    throw new RangeError('exportCalculixFormingDeck: surfaces must be a non-empty array');
+  }
+  if (!Array.isArray(spec.contactPairs) || spec.contactPairs.length === 0) {
+    throw new RangeError('exportCalculixFormingDeck: contactPairs must be a non-empty array');
+  }
+  if (!Array.isArray(spec.formingBoundaryConditions) || spec.formingBoundaryConditions.length === 0) {
+    throw new RangeError('exportCalculixFormingDeck: formingBoundaryConditions must be a non-empty array');
+  }
+
+  const job = sanitizeIdentifier(spec.jobName, 'sheet_forming_springback');
+  const matResolved = resolveSheetFormingMaterial(spec.material ?? 'dc04-mild-steel');
+  const stripE = spec.elasticModulusMPa ?? matResolved.elasticModulusMPa;
+  const stripNu = spec.poissonsRatio ?? matResolved.poissonsRatio;
+  if (!Number.isFinite(stripE) || !(stripE > 0)) {
+    throw new RangeError(`exportCalculixFormingDeck: elasticModulusMPa must be finite and > 0 (got ${stripE})`);
+  }
+  if (!Number.isFinite(stripNu) || !(stripNu > -1 && stripNu < 0.5)) {
+    throw new RangeError(`exportCalculixFormingDeck: poissonsRatio must be finite in (-1, 0.5) (got ${stripNu})`);
+  }
+
+  const hardeningPoints: readonly PlasticHardeningPoint[] = spec.plasticCurve !== undefined
+    ? validatePlasticCurvePoints(spec.plasticCurve, 'exportCalculixFormingDeck')
+    : generateHollomonPlasticCurve(matResolved, spec.hardeningOptions);
+
+  const formingStepCfg = formatStepParams(spec.formingStep);
+  const springbackStepCfg = formatStepParams(spec.springbackStep);
+
+  interface IndexedBody {
+    readonly spec: CalculixFormingBodySpec;
+    readonly cleanId: string;
+    readonly nodeCount: number;
+    readonly elementCount: number;
+    readonly nodesPerElem: number;
+    readonly nodeOffset: number;     // 1-based first node ID
+    readonly elementOffset: number;  // 1-based first element ID
+    readonly refNodeId?: number;     // 1-based rigid body reference node ID
+  }
+
+  const bodyMap = new Map<string, IndexedBody>();
+  const indexedBodies: IndexedBody[] = [];
+  let nextNodeId = 1;
+  let nextElementId = 1;
+  let hasDeformableStrip = false;
+  let hasRigidOrToolBody = false;
+
+  for (const body of spec.bodies) {
+    if (!body || typeof body.id !== 'string' || body.id.trim().length === 0) {
+      throw new RangeError('exportCalculixFormingDeck: each body must have a non-empty id');
+    }
+    if (bodyMap.has(body.id)) {
+      throw new RangeError(`exportCalculixFormingDeck: duplicate body id "${body.id}"`);
+    }
+    const nodesPerElem = formingElementNodeCount(body.elementType);
+    if (!nodesPerElem) {
+      throw new RangeError(`exportCalculixFormingDeck: unsupported elementType "${body.elementType}" on body "${body.id}"`);
+    }
+    if (body.nodes.length < 3 || body.nodes.length % 3 !== 0) {
+      throw new RangeError(`exportCalculixFormingDeck: body "${body.id}" nodes array must have positive length divisible by 3`);
+    }
+    const nodeCount = body.nodes.length / 3;
+    for (let i = 0; i < body.nodes.length; i++) {
+      if (!Number.isFinite(body.nodes[i])) {
+        throw new RangeError(`exportCalculixFormingDeck: body "${body.id}" contains non-finite node coordinate at index ${i}`);
+      }
+    }
+    if (body.elements.length < nodesPerElem || body.elements.length % nodesPerElem !== 0) {
+      throw new RangeError(
+        `exportCalculixFormingDeck: body "${body.id}" elements array length (${body.elements.length}) must be a positive multiple of ${nodesPerElem}`,
+      );
+    }
+    const elementCount = body.elements.length / nodesPerElem;
+    for (let i = 0; i < body.elements.length; i++) {
+      const idx = body.elements[i];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= nodeCount) {
+        throw new RangeError(
+          `exportCalculixFormingDeck: body "${body.id}" element node index ${idx} out of bounds [0, ${nodeCount - 1}]`,
+        );
+      }
+    }
+    if (body.thicknessMm !== undefined && (!Number.isFinite(body.thicknessMm) || !(body.thicknessMm > 0))) {
+      throw new RangeError(`exportCalculixFormingDeck: body "${body.id}" thicknessMm must be finite and > 0`);
+    }
+    if (body.refNodeMm !== undefined) {
+      if (
+        body.refNodeMm.length !== 3 ||
+        !Number.isFinite(body.refNodeMm[0]) ||
+        !Number.isFinite(body.refNodeMm[1]) ||
+        !Number.isFinite(body.refNodeMm[2])
+      ) {
+        throw new RangeError(`exportCalculixFormingDeck: body "${body.id}" refNodeMm must contain 3 finite numbers`);
+      }
+    }
+
+    const nodeOffset = nextNodeId;
+    nextNodeId += nodeCount;
+    let refNodeId: number | undefined;
+    if (body.rigid) {
+      refNodeId = nextNodeId;
+      nextNodeId += 1;
+    }
+    const elementOffset = nextElementId;
+    nextElementId += elementCount;
+
+    if (body.role === 'strip' && !body.rigid) {
+      hasDeformableStrip = true;
+    } else {
+      hasRigidOrToolBody = true;
+    }
+
+    const entry: IndexedBody = {
+      spec: body,
+      cleanId: sanitizeIdentifier(body.id, `BODY_${indexedBodies.length + 1}`).toUpperCase(),
+      nodeCount,
+      elementCount,
+      nodesPerElem,
+      nodeOffset,
+      elementOffset,
+      ...(refNodeId !== undefined ? { refNodeId } : {}),
+    };
+    bodyMap.set(body.id, entry);
+    indexedBodies.push(entry);
+  }
+
+  if (!hasDeformableStrip) {
+    throw new RangeError('exportCalculixFormingDeck: at least one deformable body with role="strip" is required');
+  }
+
+  // Validate surfaces
+  interface IndexedSurface {
+    readonly spec: CalculixFormingSurfaceSpec;
+    readonly cleanName: string;
+    readonly body: IndexedBody;
+  }
+  const surfaceMap = new Map<string, IndexedSurface>();
+  const indexedSurfaces: IndexedSurface[] = [];
+  for (const surf of spec.surfaces) {
+    if (!surf || typeof surf.name !== 'string' || surf.name.trim().length === 0) {
+      throw new RangeError('exportCalculixFormingDeck: each surface must have a non-empty name');
+    }
+    if (surfaceMap.has(surf.name)) {
+      throw new RangeError(`exportCalculixFormingDeck: duplicate surface name "${surf.name}"`);
+    }
+    const body = bodyMap.get(surf.bodyId);
+    if (!body) {
+      throw new RangeError(`exportCalculixFormingDeck: surface "${surf.name}" references unknown body "${surf.bodyId}"`);
+    }
+    if (!Array.isArray(surf.elementIndices) || surf.elementIndices.length === 0) {
+      throw new RangeError(`exportCalculixFormingDeck: surface "${surf.name}" must reference at least one element`);
+    }
+    if (typeof surf.faceLabel !== 'string' || surf.faceLabel.trim().length === 0) {
+      throw new RangeError(`exportCalculixFormingDeck: surface "${surf.name}" must specify a non-empty faceLabel`);
+    }
+    for (const eIdx of surf.elementIndices) {
+      if (!Number.isInteger(eIdx) || eIdx < 0 || eIdx >= body.elementCount) {
+        throw new RangeError(
+          `exportCalculixFormingDeck: surface "${surf.name}" element index ${eIdx} out of bounds [0, ${body.elementCount - 1}]`,
+        );
+      }
+    }
+    const entry: IndexedSurface = {
+      spec: surf,
+      cleanName: sanitizeIdentifier(surf.name, `SURF_${indexedSurfaces.length + 1}`).toUpperCase(),
+      body,
+    };
+    surfaceMap.set(surf.name, entry);
+    indexedSurfaces.push(entry);
+  }
+
+  // Validate contact pairs
+  interface ResolvedContactPair {
+    readonly interactionName: string;
+    readonly master: IndexedSurface;
+    readonly slave: IndexedSurface;
+    readonly mu: number;
+    readonly penalty: number;
+    readonly contactType: 'SURFACE TO SURFACE' | 'NODE TO SURFACE';
+    readonly selfContact: boolean;
+  }
+  const resolvedPairs: ResolvedContactPair[] = [];
+  let hasSelfContact = false;
+  for (let i = 0; i < spec.contactPairs.length; i++) {
+    const pair = spec.contactPairs[i];
+    const master = surfaceMap.get(pair.masterSurface);
+    const slave = surfaceMap.get(pair.slaveSurface);
+    if (!master) {
+      throw new RangeError(`exportCalculixFormingDeck: contactPair[${i}] references unknown masterSurface "${pair.masterSurface}"`);
+    }
+    if (!slave) {
+      throw new RangeError(`exportCalculixFormingDeck: contactPair[${i}] references unknown slaveSurface "${pair.slaveSurface}"`);
+    }
+    const mu = pair.frictionMu ?? spec.frictionMu;
+    if (!Number.isFinite(mu) || mu < 0) {
+      throw new RangeError(`exportCalculixFormingDeck: contactPair[${i}] frictionMu must be finite and >= 0 (got ${mu})`);
+    }
+    const penalty = pair.penaltyStiffness ?? 1e4;
+    if (!Number.isFinite(penalty) || !(penalty > 0)) {
+      throw new RangeError(`exportCalculixFormingDeck: contactPair[${i}] penaltyStiffness must be finite and > 0 (got ${penalty})`);
+    }
+    const selfContact = Boolean(
+      pair.selfContact ||
+      pair.masterSurface === pair.slaveSurface ||
+      (master.body.spec.id === slave.body.spec.id && master.body.spec.role === 'strip'),
+    );
+    if (selfContact) hasSelfContact = true;
+    resolvedPairs.push({
+      interactionName: `INT_${sanitizeIdentifier(pair.name, `PAIR_${i + 1}`).toUpperCase()}`,
+      master,
+      slave,
+      mu,
+      penalty,
+      contactType: pair.contactType ?? 'SURFACE TO SURFACE',
+      selfContact,
+    });
+  }
+
+  // Validate boundary conditions helper
+  const validateBcs = (bcs: readonly CalculixFormingBoundarySpec[], label: string): void => {
+    for (let i = 0; i < bcs.length; i++) {
+      const bc = bcs[i];
+      const body = bodyMap.get(bc.bodyId);
+      if (!body) {
+        throw new RangeError(`exportCalculixFormingDeck: ${label}[${i}] references unknown body "${bc.bodyId}"`);
+      }
+      const dofEnd = bc.dofEnd ?? bc.dofStart;
+      if (
+        !Number.isInteger(bc.dofStart) || bc.dofStart < 1 || bc.dofStart > 6 ||
+        !Number.isInteger(dofEnd) || dofEnd < bc.dofStart || dofEnd > 6
+      ) {
+        throw new RangeError(`exportCalculixFormingDeck: ${label}[${i}] invalid DOF range [${bc.dofStart}, ${dofEnd}]`);
+      }
+      if (!Number.isFinite(bc.value)) {
+        throw new RangeError(`exportCalculixFormingDeck: ${label}[${i}] value must be finite (got ${bc.value})`);
+      }
+      if (bc.nodeIndices !== undefined) {
+        if (bc.nodeIndices.length === 0) {
+          throw new RangeError(`exportCalculixFormingDeck: ${label}[${i}] nodeIndices cannot be empty`);
+        }
+        for (const nIdx of bc.nodeIndices) {
+          if (!Number.isInteger(nIdx) || nIdx < 0 || nIdx >= body.nodeCount) {
+            throw new RangeError(
+              `exportCalculixFormingDeck: ${label}[${i}] nodeIndex ${nIdx} out of bounds [0, ${body.nodeCount - 1}]`,
+            );
+          }
+        }
+      }
+    }
+  };
+
+  validateBcs(spec.formingBoundaryConditions, 'formingBoundaryConditions');
+  if (spec.springbackSupportBoundaryConditions) {
+    validateBcs(spec.springbackSupportBoundaryConditions, 'springbackSupportBoundaryConditions');
+  }
+
+  const warnings: string[] = [];
+  const springbackBcs: CalculixFormingBoundarySpec[] = spec.springbackSupportBoundaryConditions
+    ? [...spec.springbackSupportBoundaryConditions]
+    : spec.formingBoundaryConditions.filter(bc => bc.retainInSpringback === true);
+
+  if (springbackBcs.length === 0) {
+    // Auto-pin the first node of the deformable strip in Step 2 to prevent unconstrained rigid-body modes
+    const stripBody = indexedBodies.find(b => b.spec.role === 'strip' && !b.spec.rigid)!;
+    springbackBcs.push({
+      bodyId: stripBody.spec.id,
+      nodeIndices: [0],
+      dofStart: 1,
+      dofEnd: 6,
+      value: 0,
+      retainInSpringback: true,
+    });
+    warnings.push('No explicit springbackSupportBoundaryConditions provided; auto-pinned strip node 0 (DOF 1-6) in Step 2 to suppress rigid-body modes.');
+  }
+
+  const emitBoundaryLines = (bcs: readonly CalculixFormingBoundarySpec[]): string[] => {
+    const out: string[] = [];
+    for (const bc of bcs) {
+      const body = bodyMap.get(bc.bodyId)!;
+      const dofEnd = bc.dofEnd ?? bc.dofStart;
+      if (bc.nodeIndices !== undefined) {
+        const sorted = [...bc.nodeIndices].sort((a, b) => a - b);
+        for (const nIdx of sorted) {
+          out.push(`${body.nodeOffset + nIdx}, ${bc.dofStart}, ${dofEnd}, ${fmtNum(bc.value)}`);
+        }
+      } else if (body.refNodeId !== undefined) {
+        out.push(`${body.refNodeId}, ${bc.dofStart}, ${dofEnd}, ${fmtNum(bc.value)}`);
+      } else {
+        out.push(`N_${body.cleanId}, ${bc.dofStart}, ${dofEnd}, ${fmtNum(bc.value)}`);
+      }
+    }
+    return out;
+  };
+
+  const matName = sanitizeIdentifier(matResolved.id, 'SHEET_MAT').toUpperCase();
+  const lines: string[] = [];
+
+  // Header with explicit mm-N-MPa unit contract
+  lines.push('*HEADING');
+  lines.push(`BaroCSS CAD-CAE Nonlinear Sheet-Metal Forming & Springback Deck — ${job}`);
+  lines.push('** UNIT SYSTEM: mm-N-MPa (length=mm, force=N, stress=MPa, mass=tonne, time=s)');
+  lines.push('** Generated deterministically by @barocss/cad-cae/solver-bridge');
+
+  // Nodes & Rigid Body reference nodes
+  for (const body of indexedBodies) {
+    lines.push(`*NODE, NSET=N_${body.cleanId}`);
+    for (let i = 0; i < body.nodeCount; i++) {
+      const x = body.spec.nodes[i * 3];
+      const y = body.spec.nodes[i * 3 + 1];
+      const z = body.spec.nodes[i * 3 + 2];
+      lines.push(`${body.nodeOffset + i}, ${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}`);
+    }
+    if (body.refNodeId !== undefined) {
+      const ref = body.spec.refNodeMm ?? (() => {
+        const bb = computePointsBbox(body.spec.nodes);
+        return [0.5 * (bb[0] + bb[3]), 0.5 * (bb[1] + bb[4]), 0.5 * (bb[2] + bb[5])] as const;
+      })();
+      lines.push(`*NODE, NSET=REF_${body.cleanId}`);
+      lines.push(`${body.refNodeId}, ${fmtNum(ref[0])}, ${fmtNum(ref[1])}, ${fmtNum(ref[2])}`);
+    }
+  }
+
+  // Elements
+  for (const body of indexedBodies) {
+    lines.push(`*ELEMENT, TYPE=${body.spec.elementType}, ELSET=E_${body.cleanId}`);
+    for (let e = 0; e < body.elementCount; e++) {
+      const base = e * body.nodesPerElem;
+      const conn: number[] = [];
+      for (let k = 0; k < body.nodesPerElem; k++) {
+        conn.push(body.nodeOffset + body.spec.elements[base + k]);
+      }
+      lines.push(`${body.elementOffset + e}, ${conn.join(', ')}`);
+    }
+  }
+
+  // Materials
+  lines.push(`*MATERIAL, NAME=${matName}`);
+  lines.push('*ELASTIC');
+  lines.push(`${fmtNum(stripE, 4)}, ${fmtNum(stripNu, 6)}`);
+  lines.push('*PLASTIC');
+  for (const pt of hardeningPoints) {
+    lines.push(`${fmtNum(pt.stressMPa, 4)}, ${fmtNum(pt.plasticStrain, 6)}`);
+  }
+
+  if (hasRigidOrToolBody) {
+    lines.push('*MATERIAL, NAME=TOOL_STEEL');
+    lines.push('*ELASTIC');
+    lines.push('210000, 0.3');
+  }
+
+  // Sections & Rigid Body constraints
+  for (const body of indexedBodies) {
+    const bodyMat = body.spec.role === 'strip' && !body.spec.rigid ? matName : 'TOOL_STEEL';
+    if (isShellElementType(body.spec.elementType)) {
+      const thk = body.spec.thicknessMm ?? spec.thicknessMm;
+      lines.push(`*SHELL SECTION, ELSET=E_${body.cleanId}, MATERIAL=${bodyMat}`);
+      lines.push(`${fmtNum(thk, 6)}`);
+    } else {
+      lines.push(`*SOLID SECTION, ELSET=E_${body.cleanId}, MATERIAL=${bodyMat}`);
+    }
+    if (body.refNodeId !== undefined) {
+      lines.push(`*RIGID BODY, NSET=N_${body.cleanId}, REF NODE=${body.refNodeId}`);
+    }
+  }
+
+  // Contact surfaces
+  for (const surf of indexedSurfaces) {
+    lines.push(`*SURFACE, TYPE=ELEMENT, NAME=${surf.cleanName}`);
+    const sortedElems = [...surf.spec.elementIndices].sort((a, b) => a - b);
+    for (const eIdx of sortedElems) {
+      lines.push(`${surf.body.elementOffset + eIdx}, ${surf.spec.faceLabel.trim().toUpperCase()}`);
+    }
+  }
+
+  // Surface interactions, friction & contact pairs
+  for (const pair of resolvedPairs) {
+    lines.push(`*SURFACE INTERACTION, NAME=${pair.interactionName}`);
+    lines.push('*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=LINEAR');
+    lines.push(`${fmtSci(pair.penalty)}`);
+    lines.push('*FRICTION');
+    lines.push(`${fmtNum(pair.mu, 6)}`);
+    lines.push(`*CONTACT PAIR, INTERACTION=${pair.interactionName}, TYPE=${pair.contactType}`);
+    lines.push(`${pair.slave.cleanName}, ${pair.master.cleanName}`);
+  }
+
+  // Step 1: Forming / Loading
+  lines.push('** ============================================================================');
+  lines.push('** STEP 1: FORMING / LOADING');
+  lines.push('** ============================================================================');
+  lines.push(`*STEP, NLGEOM, INC=${formingStepCfg.maxIncrements}`);
+  lines.push('*STATIC');
+  lines.push(
+    `${fmtNum(formingStepCfg.initInc, 6)}, ${fmtNum(formingStepCfg.totalTime, 6)}, ${fmtSci(formingStepCfg.minInc)}, ${fmtNum(formingStepCfg.maxIncStep, 6)}`,
+  );
+  lines.push('*BOUNDARY');
+  lines.push(...emitBoundaryLines(spec.formingBoundaryConditions));
+  lines.push('*NODE FILE');
+  lines.push('U');
+  lines.push('*EL FILE');
+  lines.push('S, PEEQ');
+  lines.push('*CONTACT FILE');
+  lines.push('CDIS, CSTR');
+  lines.push('*END STEP');
+
+  // Step 2: Unloading / Springback
+  lines.push('** ============================================================================');
+  lines.push('** STEP 2: UNLOADING / SPRINGBACK');
+  lines.push('** ============================================================================');
+  lines.push(`*STEP, NLGEOM, INC=${springbackStepCfg.maxIncrements}`);
+  lines.push('*STATIC');
+  lines.push(
+    `${fmtNum(springbackStepCfg.initInc, 6)}, ${fmtNum(springbackStepCfg.totalTime, 6)}, ${fmtSci(springbackStepCfg.minInc)}, ${fmtNum(springbackStepCfg.maxIncStep, 6)}`,
+  );
+  lines.push('*MODEL CHANGE, TYPE=CONTACT PAIR, REMOVE');
+  for (const pair of resolvedPairs) {
+    lines.push(`${pair.slave.cleanName}, ${pair.master.cleanName}`);
+  }
+  lines.push('*BOUNDARY, OP=NEW');
+  lines.push(...emitBoundaryLines(springbackBcs));
+  lines.push('*NODE FILE');
+  lines.push('U');
+  lines.push('*EL FILE');
+  lines.push('S, PEEQ');
+  lines.push('*END STEP');
+
+  const totalNodes = nextNodeId - 1;
+  const totalElements = nextElementId - 1;
+  const lastHardening = hardeningPoints[hardeningPoints.length - 1];
+
+  return {
+    deckText: lines.join('\n') + '\n',
+    stepCount: 2,
+    materialName: matResolved.name,
+    hardeningPoints,
+    contactPairCount: resolvedPairs.length,
+    hasSelfContact,
+    unitSystem: 'mm-N-MPa',
+    diagnostics: {
+      nodeCount: totalNodes,
+      elementCount: totalElements,
+      bodyCount: indexedBodies.length,
+      thicknessMm: spec.thicknessMm,
+      frictionMu: spec.frictionMu,
+      maxPlasticStrain: lastHardening.plasticStrain,
+      yieldStrengthMPa: hardeningPoints[0].stressMPa,
+      peakHardeningStressMPa: lastHardening.stressMPa,
+      stepNames: ['FORMING', 'SPRINGBACK'],
+      warnings,
+    },
+  };
+}
+
+function buildQuadGridShell(
+  xMin: number,
+  xMax: number,
+  yMin: number,
+  yMax: number,
+  zVal: number,
+  nx: number,
+  ny: number,
+): { readonly nodes: number[]; readonly elements: number[] } {
+  const nodes: number[] = [];
+  for (let iy = 0; iy <= ny; iy++) {
+    const y = yMin + ((yMax - yMin) * iy) / ny;
+    for (let ix = 0; ix <= nx; ix++) {
+      const x = xMin + ((xMax - xMin) * ix) / nx;
+      nodes.push(x, y, zVal);
+    }
+  }
+  const elements: number[] = [];
+  const stride = nx + 1;
+  for (let iy = 0; iy < ny; iy++) {
+    for (let ix = 0; ix < nx; ix++) {
+      const n0 = iy * stride + ix;
+      const n1 = n0 + 1;
+      const n2 = n1 + stride;
+      const n3 = n0 + stride;
+      elements.push(n0, n1, n2, n3);
+    }
+  }
+  return { nodes, elements };
+}
+
+/**
+ * Builds a ready-to-export `CalculixFormingDeckSpec` for the seesaw bending die
+ * (forming punch + left/right rockers + deformable sheet strip S4R shell mesh +
+ * tool-strip sliding contact + optional strip ring-closure self-contact).
+ */
+export function buildSeesawFormingCalculixJob(
+  options: SeesawFormingCalculixOptions = {},
+): CalculixFormingDeckSpec {
+  const stripLengthMm = options.stripLengthMm ?? 120;
+  const stripWidthMm = options.stripWidthMm ?? 20;
+  const thicknessMm = options.thicknessMm ?? 1.5;
+  const nx = options.stripSegmentsLength ?? 24;
+  const ny = options.stripSegmentsWidth ?? 4;
+  const punchStrokeMm = options.punchStrokeMm ?? 16;
+  const rockerSwingDeg = options.rockerSwingDeg ?? 28;
+  const frictionMu = options.frictionMu ?? 0.12;
+  const enableSelfContact = options.enableSelfContact ?? true;
+  const punchRadiusMm = options.punchRadiusMm ?? 8;
+  const rockerSpanMm = options.rockerSpanMm ?? 70;
+  const hardeningPointCount = options.hardeningPointCount ?? 12;
+
+  if (!Number.isFinite(stripLengthMm) || !(stripLengthMm > 0)) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: stripLengthMm must be finite and > 0 (got ${stripLengthMm})`);
+  }
+  if (!Number.isFinite(stripWidthMm) || !(stripWidthMm > 0)) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: stripWidthMm must be finite and > 0 (got ${stripWidthMm})`);
+  }
+  if (!Number.isFinite(thicknessMm) || !(thicknessMm > 0)) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: thicknessMm must be finite and > 0 (got ${thicknessMm})`);
+  }
+  if (!Number.isInteger(nx) || nx < 4) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: stripSegmentsLength must be an integer >= 4 (got ${nx})`);
+  }
+  if (!Number.isInteger(ny) || ny < 1) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: stripSegmentsWidth must be an integer >= 1 (got ${ny})`);
+  }
+  if (!Number.isFinite(punchStrokeMm) || !(punchStrokeMm > 0)) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: punchStrokeMm must be finite and > 0 (got ${punchStrokeMm})`);
+  }
+  if (!Number.isFinite(rockerSwingDeg) || rockerSwingDeg < 0 || rockerSwingDeg > 90) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: rockerSwingDeg must be finite in [0, 90] (got ${rockerSwingDeg})`);
+  }
+  if (!Number.isFinite(frictionMu) || frictionMu < 0) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: frictionMu must be finite and >= 0 (got ${frictionMu})`);
+  }
+  if (!Number.isFinite(punchRadiusMm) || !(punchRadiusMm > 0)) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: punchRadiusMm must be finite and > 0 (got ${punchRadiusMm})`);
+  }
+  if (!Number.isFinite(rockerSpanMm) || !(rockerSpanMm > 0)) {
+    throw new RangeError(`buildSeesawFormingCalculixJob: rockerSpanMm must be finite and > 0 (got ${rockerSpanMm})`);
+  }
+
+  const halfL = 0.5 * stripLengthMm;
+  const halfW = 0.5 * stripWidthMm;
+  const halfT = 0.5 * thicknessMm;
+
+  // 1. Deformable sheet strip (S4R shell mid-surface at Z = 0)
+  const stripMesh = buildQuadGridShell(-halfL, halfL, -halfW, halfW, 0, nx, ny);
+  const stripElemCount = nx * ny;
+  const allStripElems = Array.from({ length: stripElemCount }, (_, i) => i);
+
+  // 2. Rigid punch contact pad just above strip top surface
+  const punchMesh = buildQuadGridShell(-punchRadiusMm, punchRadiusMm, -halfW - 2, halfW + 2, halfT + 0.05, 4, 2);
+  const punchElems = Array.from({ length: 8 }, (_, i) => i);
+
+  // 3. Left & right rigid seesaw rockers below strip bottom surface
+  const rockerHalfW = Math.max(8, 0.22 * stripLengthMm);
+  const rockerCenterX = 0.5 * rockerSpanMm;
+  const rockerLeftMesh = buildQuadGridShell(
+    -rockerCenterX - rockerHalfW * 0.5,
+    -rockerCenterX + rockerHalfW * 0.5,
+    -halfW - 2,
+    halfW + 2,
+    -halfT - 0.05,
+    4,
+    2,
+  );
+  const rockerRightMesh = buildQuadGridShell(
+    rockerCenterX - rockerHalfW * 0.5,
+    rockerCenterX + rockerHalfW * 0.5,
+    -halfW - 2,
+    halfW + 2,
+    -halfT - 0.05,
+    4,
+    2,
+  );
+  const rockerElems = Array.from({ length: 8 }, (_, i) => i);
+
+  // Center node index on the strip for rigid-body-mode stabilization
+  const centerIx = Math.floor(nx / 2);
+  const centerIy = Math.floor(ny / 2);
+  const centerNodeIdx = centerIy * (nx + 1) + centerIx;
+
+  const surfaces: CalculixFormingSurfaceSpec[] = [
+    { name: 'SURF_PUNCH_BOTTOM', bodyId: 'punch', elementIndices: punchElems, faceLabel: 'SNEG' },
+    { name: 'SURF_ROCKER_LEFT_TOP', bodyId: 'rocker_left', elementIndices: rockerElems, faceLabel: 'SPOS' },
+    { name: 'SURF_ROCKER_RIGHT_TOP', bodyId: 'rocker_right', elementIndices: rockerElems, faceLabel: 'SPOS' },
+    { name: 'SURF_STRIP_TOP', bodyId: 'strip', elementIndices: allStripElems, faceLabel: 'SPOS' },
+    { name: 'SURF_STRIP_BOTTOM', bodyId: 'strip', elementIndices: allStripElems, faceLabel: 'SNEG' },
+  ];
+
+  const contactPairs: CalculixFormingContactPairSpec[] = [
+    { name: 'PUNCH_STRIP', masterSurface: 'SURF_PUNCH_BOTTOM', slaveSurface: 'SURF_STRIP_TOP', frictionMu },
+    { name: 'ROCKER_L_STRIP', masterSurface: 'SURF_ROCKER_LEFT_TOP', slaveSurface: 'SURF_STRIP_BOTTOM', frictionMu },
+    { name: 'ROCKER_R_STRIP', masterSurface: 'SURF_ROCKER_RIGHT_TOP', slaveSurface: 'SURF_STRIP_BOTTOM', frictionMu },
+  ];
+
+  if (enableSelfContact) {
+    const tipCols = Math.max(1, Math.min(4, Math.floor(nx / 6)));
+    const leftTipElems: number[] = [];
+    const rightTipElems: number[] = [];
+    for (let iy = 0; iy < ny; iy++) {
+      for (let c = 0; c < tipCols; c++) {
+        leftTipElems.push(iy * nx + c);
+        rightTipElems.push(iy * nx + (nx - 1 - c));
+      }
+    }
+    surfaces.push(
+      { name: 'SURF_STRIP_LEFT_TIP', bodyId: 'strip', elementIndices: leftTipElems, faceLabel: 'SPOS' },
+      { name: 'SURF_STRIP_RIGHT_TIP', bodyId: 'strip', elementIndices: rightTipElems, faceLabel: 'SPOS' },
+    );
+    contactPairs.push({
+      name: 'STRIP_SELF_CONTACT',
+      masterSurface: 'SURF_STRIP_LEFT_TIP',
+      slaveSurface: 'SURF_STRIP_RIGHT_TIP',
+      frictionMu,
+      selfContact: true,
+    });
+  }
+
+  const rockerSwingRad = (rockerSwingDeg * Math.PI) / 180;
+
+  return {
+    jobName: options.jobName ?? 'seesaw_die_forming_springback',
+    thicknessMm,
+    material: options.material ?? 'dc04-mild-steel',
+    hardeningOptions: { pointCount: hardeningPointCount },
+    frictionMu,
+    bodies: [
+      {
+        id: 'strip',
+        role: 'strip',
+        rigid: false,
+        elementType: 'S4R',
+        nodes: stripMesh.nodes,
+        elements: stripMesh.elements,
+        thicknessMm,
+      },
+      {
+        id: 'punch',
+        role: 'punch',
+        rigid: true,
+        elementType: 'S4R',
+        nodes: punchMesh.nodes,
+        elements: punchMesh.elements,
+        thicknessMm: 2.0,
+        refNodeMm: [0, 0, halfT + punchRadiusMm],
+      },
+      {
+        id: 'rocker_left',
+        role: 'rocker',
+        rigid: true,
+        elementType: 'S4R',
+        nodes: rockerLeftMesh.nodes,
+        elements: rockerLeftMesh.elements,
+        thicknessMm: 2.0,
+        refNodeMm: [-rockerCenterX, 0, -halfT - 6],
+      },
+      {
+        id: 'rocker_right',
+        role: 'rocker',
+        rigid: true,
+        elementType: 'S4R',
+        nodes: rockerRightMesh.nodes,
+        elements: rockerRightMesh.elements,
+        thicknessMm: 2.0,
+        refNodeMm: [rockerCenterX, 0, -halfT - 6],
+      },
+    ],
+    surfaces,
+    contactPairs,
+    formingBoundaryConditions: [
+      // Punch downward stroke along -Z (DOF 3), lock other 5 DOFs
+      { bodyId: 'punch', dofStart: 1, dofEnd: 2, value: 0 },
+      { bodyId: 'punch', dofStart: 3, dofEnd: 3, value: -punchStrokeMm },
+      { bodyId: 'punch', dofStart: 4, dofEnd: 6, value: 0 },
+      // Left rocker rotates inward (+Ry, DOF 5)
+      { bodyId: 'rocker_left', dofStart: 1, dofEnd: 4, value: 0 },
+      { bodyId: 'rocker_left', dofStart: 5, dofEnd: 5, value: rockerSwingRad },
+      { bodyId: 'rocker_left', dofStart: 6, dofEnd: 6, value: 0 },
+      // Right rocker rotates inward (-Ry, DOF 5)
+      { bodyId: 'rocker_right', dofStart: 1, dofEnd: 4, value: 0 },
+      { bodyId: 'rocker_right', dofStart: 5, dofEnd: 5, value: -rockerSwingRad },
+      { bodyId: 'rocker_right', dofStart: 6, dofEnd: 6, value: 0 },
+      // Strip center rigid-body-mode lateral stabilization during forming
+      { bodyId: 'strip', nodeIndices: [centerNodeIdx], dofStart: 1, dofEnd: 2, value: 0, retainInSpringback: true },
+    ],
+    springbackSupportBoundaryConditions: [
+      // Pin strip center node (DOFs 1..6) in Step 2 so both wings recover freely without rigid-body motion
+      { bodyId: 'strip', nodeIndices: [centerNodeIdx], dofStart: 1, dofEnd: 6, value: 0, retainInSpringback: true },
+    ],
   };
 }

@@ -34,6 +34,7 @@ const PACKAGES_DIR = join(ROOT, 'packages');
 
 const PACKAGE_DIST_MAP = new Map([
   ['@barocss/cad', join(PACKAGES_DIR, 'barocss-cad/dist')],
+  ['@barocss/cad-cae', join(PACKAGES_DIR, 'barocss-cad-cae/dist')],
   ['@barocss/cad-projection', join(PACKAGES_DIR, 'barocss-cad-projection/dist')],
   ['@barocss/physics', join(PACKAGES_DIR, 'barocss-physics/dist')],
   ['@barocss/plugin-vcarve-text', join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist')],
@@ -150,6 +151,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'spring_return_force_monotone',
     'unilateral_joint_limit_clamped',
     'trochoidal_slot_center_in_bounds',
+    'hollomon_hardening_monotonic',
+    'forming_unloading_step_count',
   ]),
 });
 
@@ -365,10 +368,11 @@ export async function runAnttConformanceSuite(options = {}) {
   const cadWelderDist = join(PACKAGES_DIR, 'barocss-cad/dist/core/spatial-vertex-welder.js');
   const projDistIndex = join(PACKAGES_DIR, 'barocss-cad-projection/dist/index.js');
   const physicsDistIndex = join(PACKAGES_DIR, 'barocss-physics/dist/index.js');
+  const cadCaeDistIndex = join(PACKAGES_DIR, 'barocss-cad-cae/dist/index.js');
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex)) {
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex)) {
     violations.push(
-      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-projection/dist, or packages/barocss-physics/dist. Run `pnpm build:library` first.',
+      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, or packages/barocss-cad-cae/dist. Run `pnpm build:library` first.',
     );
     return {
       ok: false,
@@ -404,6 +408,12 @@ export async function runAnttConformanceSuite(options = {}) {
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
   const { rasterDepthTriangle } = await import(pathToFileURL(projDistIndex).href);
   const { simulateSeesawDieMultiDof } = await import(pathToFileURL(physicsDistIndex).href);
+  const {
+    SHEET_FORMING_MATERIALS,
+    generateHollomonPlasticCurve,
+    buildSeesawFormingCalculixJob,
+    exportCalculixFormingDeck,
+  } = await import(pathToFileURL(cadCaeDistIndex).href);
 
   const rand = mulberry32(0xba20c55);
 
@@ -1071,6 +1081,8 @@ export async function runAnttConformanceSuite(options = {}) {
   let springMonotonicityChecksVerified = 0;
   let jointLimitChecksVerified = 0;
   let slotCenterChecksVerified = 0;
+  let hardeningCurveChecksVerified = 0;
+  let formingDeckChecksVerified = 0;
 
   try {
     const muValues = [0, 0.15, 0.3];
@@ -1141,6 +1153,47 @@ export async function runAnttConformanceSuite(options = {}) {
         slotCenterChecksVerified++;
       }
     }
+
+    // Hollomon elasto-plastic hardening monotonicity & 2-step forming+springback deck invariants (#5239)
+    for (const matId of Object.keys(SHEET_FORMING_MATERIALS)) {
+      const matSpec = SHEET_FORMING_MATERIALS[matId];
+      const curve = generateHollomonPlasticCurve(matId, { pointCount: 12, maxPlasticStrain: 0.35 });
+      if (curve.length < 2 || curve[0].plasticStrain !== 0 || Math.abs(curve[0].stressMPa - matSpec.yieldStrengthMPa) > 1e-9) {
+        violations.push(`[KinematicsAndContact.hollomon_hardening_monotonic] material=${matId} invalid yield origin`);
+      } else {
+        let monoOk = true;
+        for (let i = 1; i < curve.length; i++) {
+          if (!(curve[i].plasticStrain > curve[i - 1].plasticStrain) || curve[i].stressMPa < curve[i - 1].stressMPa) {
+            violations.push(
+              `[KinematicsAndContact.hollomon_hardening_monotonic] material=${matId} non-monotonic at index ${i}`,
+            );
+            monoOk = false;
+            break;
+          }
+        }
+        if (monoOk) hardeningCurveChecksVerified++;
+      }
+    }
+
+    const seesawJob = buildSeesawFormingCalculixJob({ material: 'dc04-mild-steel', thicknessMm: 1.5, frictionMu: 0.12 });
+    const formingDeck = exportCalculixFormingDeck(seesawJob);
+    const stepMatches = formingDeck.deckText.match(/^\*STEP,/gm) ?? [];
+    const endStepMatches = formingDeck.deckText.match(/^\*END STEP$/gm) ?? [];
+    if (
+      formingDeck.stepCount !== 2
+      || stepMatches.length !== 2
+      || endStepMatches.length !== 2
+      || formingDeck.unitSystem !== 'mm-N-MPa'
+      || !(formingDeck.diagnostics.thicknessMm > 0)
+      || !formingDeck.hasSelfContact
+      || !formingDeck.deckText.includes('*MODEL CHANGE, TYPE=CONTACT PAIR, REMOVE')
+    ) {
+      violations.push(
+        `[KinematicsAndContact.forming_unloading_step_count] invalid 2-step forming deck (steps=${formingDeck.stepCount}, unit=${formingDeck.unitSystem})`,
+      );
+    } else {
+      formingDeckChecksVerified++;
+    }
   } catch (err) {
     violations.push(
       `[KinematicsAndContact] Multi-DOF contact check failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -1191,6 +1244,8 @@ export async function runAnttConformanceSuite(options = {}) {
       springMonotonicityChecksVerified,
       jointLimitChecksVerified,
       slotCenterChecksVerified,
+      hardeningCurveChecksVerified,
+      formingDeckChecksVerified,
     },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
@@ -1229,7 +1284,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         ? `  SubdCrdt:  subdEuler=${report.subdCrdtAndHlr.subdEulerChecksVerified} stripMerges=${report.subdCrdtAndHlr.subdStripMergeChecksVerified} crdtComm=${report.subdCrdtAndHlr.crdtCommutativityVerified} rebindClasses=${report.subdCrdtAndHlr.crdtRebindClassesVerified} hlrChecks=${report.subdCrdtAndHlr.hlrCacheChecksVerified}\n`
         : '')
       + (report.kinematicsAndContact
-        ? `  KinContact: frames=${report.kinematicsAndContact.contactFramesVerified} frictionChecks=${report.kinematicsAndContact.frictionConeChecksVerified} springChecks=${report.kinematicsAndContact.springMonotonicityChecksVerified} limitChecks=${report.kinematicsAndContact.jointLimitChecksVerified} slotChecks=${report.kinematicsAndContact.slotCenterChecksVerified}\n`
+        ? `  KinContact: frames=${report.kinematicsAndContact.contactFramesVerified} frictionChecks=${report.kinematicsAndContact.frictionConeChecksVerified} springChecks=${report.kinematicsAndContact.springMonotonicityChecksVerified} limitChecks=${report.kinematicsAndContact.jointLimitChecksVerified} slotChecks=${report.kinematicsAndContact.slotCenterChecksVerified} hardeningChecks=${report.kinematicsAndContact.hardeningCurveChecksVerified} formingDeckChecks=${report.kinematicsAndContact.formingDeckChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {
