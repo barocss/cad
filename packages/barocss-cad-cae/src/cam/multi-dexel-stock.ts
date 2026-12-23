@@ -11,6 +11,10 @@ export interface MultiDexelGrid {
   readonly uMin: number;
   readonly vMin: number;
   readonly step: number;
+  /** Exact per-cell pitch along U (`(uMax - uMin) / uCount`). */
+  readonly uStep: number;
+  /** Exact per-cell pitch along V (`(vMax - vMin) / vCount`). */
+  readonly vStep: number;
   readonly rays: DexelSpan[][];
 }
 
@@ -69,11 +73,13 @@ function makeGrid(
 ): MultiDexelGrid {
   const uCount = Math.max(1, Math.round((uMax - uMin) / step));
   const vCount = Math.max(1, Math.round((vMax - vMin) / step));
+  const uStep = (uMax - uMin) / uCount;
+  const vStep = (vMax - vMin) / vCount;
   const rays: DexelSpan[][] = new Array(uCount * vCount);
   for (let i = 0; i < rays.length; i++) {
     rays[i] = [{ min: axisMin, max: axisMax }];
   }
-  return { uCount, vCount, uMin, vMin, step, rays };
+  return { uCount, vCount, uMin, vMin, step, uStep, vStep, rays };
 }
 
 /**
@@ -126,15 +132,14 @@ export function subtractCylinderFromStock(
   }
 
   const r2 = radius * radius;
-  const s = stock.step;
 
   // Z-rays: (u=x, v=y), cut interval [zBottom, zTop]
   for (let iy = 0; iy < stock.zGrid.vCount; iy++) {
-    const y = stock.zGrid.vMin + (iy + 0.5) * s;
+    const y = stock.zGrid.vMin + (iy + 0.5) * stock.zGrid.vStep;
     const dy = y - cy;
     if (Math.abs(dy) >= radius) continue;
     for (let ix = 0; ix < stock.zGrid.uCount; ix++) {
-      const x = stock.zGrid.uMin + (ix + 0.5) * s;
+      const x = stock.zGrid.uMin + (ix + 0.5) * stock.zGrid.uStep;
       const dx = x - cx;
       if (dx * dx + dy * dy <= r2) {
         const idx = iy * stock.zGrid.uCount + ix;
@@ -145,10 +150,10 @@ export function subtractCylinderFromStock(
 
   // X-rays: (u=y, v=z), cut interval [cx - halfX, cx + halfX]
   for (let iz = 0; iz < stock.xGrid.vCount; iz++) {
-    const z = stock.xGrid.vMin + (iz + 0.5) * s;
+    const z = stock.xGrid.vMin + (iz + 0.5) * stock.xGrid.vStep;
     if (z < zBottom || z > zTop) continue;
     for (let iy = 0; iy < stock.xGrid.uCount; iy++) {
-      const y = stock.xGrid.uMin + (iy + 0.5) * s;
+      const y = stock.xGrid.uMin + (iy + 0.5) * stock.xGrid.uStep;
       const dy = y - cy;
       if (Math.abs(dy) >= radius) continue;
       const halfX = Math.sqrt(Math.max(0, r2 - dy * dy));
@@ -159,10 +164,10 @@ export function subtractCylinderFromStock(
 
   // Y-rays: (u=x, v=z), cut interval [cy - halfY, cy + halfY]
   for (let iz = 0; iz < stock.yGrid.vCount; iz++) {
-    const z = stock.yGrid.vMin + (iz + 0.5) * s;
+    const z = stock.yGrid.vMin + (iz + 0.5) * stock.yGrid.vStep;
     if (z < zBottom || z > zTop) continue;
     for (let ix = 0; ix < stock.yGrid.uCount; ix++) {
-      const x = stock.yGrid.uMin + (ix + 0.5) * s;
+      const x = stock.yGrid.uMin + (ix + 0.5) * stock.yGrid.uStep;
       const dx = x - cx;
       if (Math.abs(dx) >= radius) continue;
       const halfY = Math.sqrt(Math.max(0, r2 - dx * dx));
@@ -173,7 +178,7 @@ export function subtractCylinderFromStock(
 }
 
 function gridVolume(grid: MultiDexelGrid): number {
-  const cellArea = grid.step * grid.step;
+  const cellArea = grid.uStep * grid.vStep;
   let totalLength = 0;
   for (const ray of grid.rays) {
     for (const span of ray) {
@@ -223,23 +228,31 @@ export function generateTrochoidalSlotPath(
     throw new Error('segmentsPerLoop must be an integer >= 4');
   }
 
-  const loopRadius = 0.5 * (slotWidth - toolDiameter);
-  const loopCount = Math.max(1, Math.ceil((xEnd - xStart) / stepover));
-  const pitch = (xEnd - xStart) / loopCount;
+  const toolRadius = 0.5 * toolDiameter;
+  if (xEnd - xStart < toolDiameter) {
+    throw new Error('Slot length (xEnd - xStart) must be at least toolDiameter');
+  }
+  const loopRadiusY = 0.5 * (slotWidth - toolDiameter);
+  const maxLoopRadiusX = Math.max(0, 0.5 * (xEnd - xStart) - toolRadius);
+  const loopRadiusX = Math.min(loopRadiusY, maxLoopRadiusX);
+  const cxMin = xStart + loopRadiusX + toolRadius;
+  const cxMax = xEnd - loopRadiusX - toolRadius;
+  const travelX = Math.max(0, cxMax - cxMin);
+  const loopCount = Math.max(1, Math.ceil(travelX / stepover));
+  const totalSteps = loopCount * segmentsPerLoop;
   const pts: TrochoidalPoint[] = [];
 
-  for (let i = 0; i < loopCount; i++) {
-    const cx = xStart + (i + 0.5) * pitch;
-    for (let s = 0; s < segmentsPerLoop; s++) {
-      const theta = (s / segmentsPerLoop) * Math.PI * 2;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-      pts.push({
-        x: cx + loopRadius * cosT,
-        y: yCenter + loopRadius * sinT,
-        feedMode: cosT >= 0 ? 'engage' : 'retract',
-      });
-    }
+  for (let k = 0; k < totalSteps; k++) {
+    const u = totalSteps > 1 ? k / (totalSteps - 1) : 0;
+    const cx = cxMin + travelX * u;
+    const theta = ((k % segmentsPerLoop) / segmentsPerLoop) * Math.PI * 2;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    pts.push({
+      x: cx + loopRadiusX * cosT,
+      y: yCenter + loopRadiusY * sinT,
+      feedMode: cosT >= 0 ? 'engage' : 'retract',
+    });
   }
 
   return pts;

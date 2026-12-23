@@ -9,6 +9,7 @@ import {
   CamGCodeReleaseGateError,
   emitGatedGCode,
   verifyGCodeReleaseBinding,
+  validateGCodeRapidClearance,
   generatePocketToolpath2D,
   generateProfileToolpath2D,
 } from '../src/index.ts';
@@ -271,4 +272,56 @@ test('#3751 CNC safety contract doc exists, replaces legacy README §4 reference
   assert.ok(camPkgSrc.includes(CNC_SAFETY_CONTRACT_DOC));
 
   assert.ok(CNC_VERIFICATION_AID_NOTICE.includes('not a safety guarantee'));
+});
+
+test('emitGatedGCode switches active tool envelope on T{n} M6 during multi-tool G-code replay', () => {
+  // T1 is a Ø2 mm spot drill (R = 1 mm); T2 is a Ø40 mm face mill (R = 20 mm)
+  // T2 rapid at y=10, z=5 is 8 mm from CLAMP (y in [18, 45], z in [0, 20]) -> 12 mm interference for T2, 0 for T1.
+  const tp1 = {
+    operation: 'drill',
+    tool: { number: 1, kind: 'drill', diameterMM: 2 },
+    params: { spindleRpm: 6000, feedRateMMPerMin: 400, safeZMM: 25, stepdownMM: 5 },
+    moves: [
+      { kind: 'rapid', x: 0, y: 0, z: 25 },
+      { kind: 'plunge', x: 0, y: 0, z: -5 },
+      { kind: 'rapid', x: 0, y: 0, z: 25 },
+    ],
+    stats: { moveCount: 3, cuttingLengthMM: 30, rapidLengthMM: 30, estimatedTimeSec: 5, minZMM: -5, maxZMM: 25 },
+  };
+  const tp2 = {
+    operation: 'face-2d',
+    tool: { number: 2, kind: 'flat-endmill', diameterMM: 40 },
+    params: { spindleRpm: 3000, feedRateMMPerMin: 800, safeZMM: 25, stepdownMM: 2 },
+    moves: [
+      { kind: 'rapid', x: 0, y: 10, z: 5 },
+      { kind: 'rapid', x: 60, y: 10, z: 5 },
+      { kind: 'rapid', x: 60, y: 10, z: 25 },
+    ],
+    stats: { moveCount: 3, cuttingLengthMM: 0, rapidLengthMM: 80, estimatedTimeSec: 2, minZMM: 5, maxZMM: 25 },
+  };
+  const fixtures = [{ id: 'CLAMP', min: [-20, 18, 0], max: [80, 45, 20] }];
+  const gated = emitGatedGCode([tp1, tp2], {
+    dialect: 'linuxcnc',
+    mode: 'preview',
+    verification: { clearance: { fixtures, startPosition: [0, 0, 25] } },
+  });
+  const directT1Only = validateGCodeRapidClearance(gated.gcode, tp1.tool, {
+    dialect: 'linuxcnc',
+    fixtures,
+    startPosition: [0, 0, 25],
+  });
+  const directMultiTool = validateGCodeRapidClearance(gated.gcode, tp1.tool, {
+    dialect: 'linuxcnc',
+    fixtures,
+    startPosition: [0, 0, 25],
+    toolTable: new Map([
+      [1, tp1.tool],
+      [2, tp2.tool],
+    ]),
+  });
+  assert.equal(directT1Only.collisions.length, 0, 'T1-only replay would miss T2 collisions');
+  assert.equal(gated.verification.replay.executed, true);
+  assert.equal(gated.verification.replay.passed, false);
+  assert.ok(gated.verification.replay.collisionCount >= 3, `expected >= 3 T2 collisions, got ${gated.verification.replay.collisionCount}`);
+  assert.equal(gated.verification.replay.collisionCount, directMultiTool.collisions.length);
 });

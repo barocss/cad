@@ -58,3 +58,61 @@ test('backplotGCodeProgram handles comments and empty programs cleanly', () => {
   assert.equal(res.moveCount, 0);
   assert.equal(res.boundsMM, null);
 });
+
+test('backplotGCodeProgram reconstructs G2/G3 arcs (360-deg full circle, fixture collisions, R-mode) and detects mid-segment rapid gouges & intra-block modal order', () => {
+  // 1) 360-deg full-circle finishing pass: G2 X35 Y0 I-35 J0 -> exact circumference 2*PI*35 = 219.911 mm
+  const fullCircleNc = [
+    'G21 G90 G17',
+    'G0 X35 Y0 Z10',
+    'G1 Z-2 F400',
+    'G2 X35 Y0 I-35 J0 F600',
+  ].join('\n');
+  const fullRes = backplotGCodeProgram(fullCircleNc);
+  assert.equal(fullRes.ok, true);
+  assert.ok(Math.abs(fullRes.moves[2].lengthMM - 219.911) < 0.01, `got ${fullRes.moves[2].lengthMM}`);
+  assert.ok(fullRes.boundsMM !== null);
+  assert.ok(Math.abs(fullRes.boundsMM.min[0] - (-35)) < 0.01);
+  assert.ok(Math.abs(fullRes.boundsMM.max[0] - 35) < 0.01);
+  assert.ok(Math.abs(fullRes.boundsMM.min[1] - (-35)) < 0.01);
+  assert.ok(Math.abs(fullRes.boundsMM.max[1] - 35) < 0.01);
+
+  // 2) Two 180-deg arcs sweeping to y = +-35 mm right through SOUTH_VISE_JAW & NORTH_VISE_JAW
+  const viseArcNc = [
+    'G21 G90 G17',
+    'G0 X35 Y0 Z10',
+    'G1 Z-5 F500',
+    'G2 X-35 Y0 I-35 J0 F800', // sweeps through y = -35 (SOUTH_VISE_JAW)
+    'G2 X35 Y0 I35 J0 F800',   // sweeps through y = +35 (NORTH_VISE_JAW)
+  ].join('\n');
+  const viseRes = backplotGCodeProgram(viseArcNc, {
+    fixtureZones: [
+      { id: 'SOUTH_VISE_JAW', minX: -60, maxX: 60, minY: -60, maxY: -25, minZ: -20, maxZ: 20 },
+      { id: 'NORTH_VISE_JAW', minX: -60, maxX: 60, minY: 25, maxY: 60, minZ: -20, maxZ: 20 },
+    ],
+  });
+  assert.equal(viseRes.ok, false);
+  assert.equal(viseRes.fixtureCollisionCount, 2);
+  assert.ok(viseRes.violations.some(v => v.code === 'FIXTURE_COLLISION' && v.fixtureId === 'SOUTH_VISE_JAW'));
+  assert.ok(viseRes.violations.some(v => v.code === 'FIXTURE_COLLISION' && v.fixtureId === 'NORTH_VISE_JAW'));
+  assert.ok(Math.abs(viseRes.totalCutDistanceMM - (15 + 2 * Math.PI * 35)) < 0.05);
+
+  // 3) Mid-segment rapid gouge across solid stock [-50..50, -50..50] at Z=-10 (endpoints outside stock)
+  const midGougeNc = [
+    'G21 G90',
+    'G0 X-80 Y0 Z10', // safe move outside stock
+    'G0 Z-10',        // descend outside stock (x=-80)
+    'G0 X80 Y0 Z-10', // plows 100 mm straight across stock [-50..50]
+    'G0 Z25',         // pure vertical retract outside stock: not a gouge
+  ].join('\n');
+  const gougeRes = backplotGCodeProgram(midGougeNc, {
+    stockTopZMM: 0,
+    stockBoundsXY: { minX: -50, maxX: 50, minY: -50, maxY: 50 },
+  });
+  assert.equal(gougeRes.ok, false);
+  assert.equal(gougeRes.rapidGougeCount, 1);
+  assert.ok(gougeRes.violations.some(v => v.code === 'RAPID_GOUGE' && v.lineNumber === 4));
+
+  // 4) Intra-block word order independence: X1.0 Y2.0 G20 applies G20 before X/Y
+  const orderRes = backplotGCodeProgram('G90\nG1 X1.0 Y2.0 G20 F10');
+  assert.deepEqual(orderRes.moves[0].to, [25.4, 50.8, 0]);
+});

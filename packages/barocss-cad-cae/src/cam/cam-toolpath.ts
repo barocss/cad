@@ -194,6 +194,8 @@ export interface CamGCodeReplayOptions {
   readonly units?: CamPostUnits;
   /** Optional machine definition (#3750) for G-code travel-envelope/feed/spindle/ATC validation. */
   readonly machine?: CamMachineDefinition;
+  /** Optional multi-tool lookup table (tool number -> spec) switched on `T{n}` / `M6` blocks during replay. */
+  readonly toolTable?: ReadonlyMap<number, CamToolSpec> | Readonly<Record<number, CamToolSpec>>;
 }
 
 export interface CamGCodeValidationResult {
@@ -1815,6 +1817,14 @@ export function validateGCodeRapidClearance(
   let totalBlocks = 0;
   let rapidMovesChecked = 0;
   let feedMovesChecked = 0;
+  let activeTool: CamToolSpec = tool;
+  let stagedToolNumber: number | null = tool.number ?? null;
+  const lookupTool = (toolNum: number): CamToolSpec | undefined => {
+    const tbl = options.toolTable;
+    if (!tbl) return undefined;
+    if (tbl instanceof Map) return tbl.get(toolNum);
+    return (tbl as Readonly<Record<number, CamToolSpec>>)[toolNum];
+  };
 
   const rawLines = gcode.split(/\r?\n/);
   for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
@@ -1829,6 +1839,8 @@ export function validateGCodeRapidClearance(
     let targetX = pos[0], targetY = pos[1], targetZ = pos[2];
     let hasAxis = false;
 
+    // Pass 1: Process modal words and tool staging/changes before evaluating coordinates.
+    let sawToolChange = false;
     for (const tok of tokens) {
       if (tok === 'G0' || tok === 'G00') motion = 'G0';
       else if (tok === 'G1' || tok === 'G01') motion = 'G1';
@@ -1848,8 +1860,17 @@ export function validateGCodeRapidClearance(
       else if (tok === 'G91') absoluteMode = false;
       else if (tok === 'G94') feedModePerMin = true;
       else if (tok === 'G93') feedModePerMin = false;
-      else if (!config.toolChange.supported && (tok === 'M6' || tok === 'M06')) {
-        modalErrors.push(`Line ${lineIdx + 1}: Post "${config.id}" does not support automatic tool change (${tok})`);
+      else if (/^T\d+$/.test(tok)) {
+        stagedToolNumber = Number(tok.slice(1));
+        if (!config.toolChange.supported) {
+          const resolved = lookupTool(stagedToolNumber);
+          if (resolved) activeTool = resolved;
+        }
+      } else if (tok === 'M6' || tok === 'M06') {
+        sawToolChange = true;
+        if (!config.toolChange.supported) {
+          modalErrors.push(`Line ${lineIdx + 1}: Post "${config.id}" does not support automatic tool change (${tok})`);
+        }
       } else if (tok === 'M7' || tok === 'M07') {
         if (!config.coolant.supportedModes.includes('mist') && !config.coolant.supportedModes.includes('both')) {
           modalErrors.push(`Line ${lineIdx + 1}: Post "${config.id}" does not support mist coolant (${tok})`);
@@ -1864,7 +1885,16 @@ export function validateGCodeRapidClearance(
         coolantOn = false;
       } else if ((tok === 'M30' || tok === 'M02' || tok === 'M2') && coolantOn) {
         modalErrors.push(`Line ${lineIdx + 1}: Program ended (${tok}) while coolant was still active (missing ${config.coolant.offCode})`);
-      } else if (/^[XYZ]-?\d/.test(tok) || /^[XYZ]\./.test(tok)) {
+      }
+    }
+    if (sawToolChange && stagedToolNumber !== null) {
+      const resolved = lookupTool(stagedToolNumber);
+      if (resolved) activeTool = resolved;
+    }
+
+    // Pass 2: Evaluate axis words using resolved modal state.
+    for (const tok of tokens) {
+      if (/^[XYZ][+-]?\d/.test(tok) || /^[XYZ][+-]?\./.test(tok)) {
         const val = Number(tok.slice(1));
         if (!Number.isFinite(val)) {
           modalErrors.push(`Line ${lineIdx + 1}: Non-finite coordinate word ${tok}`);
@@ -1896,7 +1926,7 @@ export function validateGCodeRapidClearance(
         });
       }
       if (fixtures.length > 0) {
-        checkSegmentFixtures(lineIdx + 1, prev, next, tool, fixtures, options.holder, margin, collisions);
+        checkSegmentFixtures(lineIdx + 1, prev, next, activeTool, fixtures, options.holder, margin, collisions);
       }
     } else if (motion === 'G1') {
       feedMovesChecked++;
