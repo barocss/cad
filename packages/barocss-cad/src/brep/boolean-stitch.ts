@@ -248,6 +248,23 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   });
   const keepNonManifold = nonManifold === 'keep';
   const sheetMode = nonManifold === 'sheet';
+  const droppedSpurPieces = new Set<number>();
+  if (!keepNonManifold && !sheetMode) {
+    const preSpurs: number[] = [];
+    for (let pi = 0; pi < loops.length; pi++) {
+      if (frozenAt[pi]) continue;
+      const fl = loops[pi];
+      if (fl.length === 1 && fl[0].length === 2 && fl[0][0].index === fl[0][1].index && fl[0][0].sense !== fl[0][1].sense) {
+        if (Math.abs(regionArea(pieces[pi].region)) <= marchTol * marchTol) preSpurs.push(pi);
+      }
+    }
+    if (preSpurs.length > 0 && preSpurs.length < pieces.length) {
+      for (const pi of preSpurs) {
+        loops[pi].length = 0;
+        droppedSpurPieces.add(pi);
+      }
+    }
+  }
   if (nonManifold === 'split') splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point in solid/split modes; shared geometric vertex in `keep` mode (#9).
   const vSlots = edges.length * 2;
@@ -402,9 +419,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
     return s.s * acc / 3;
   };
-  const shells = new Map<number, number[]>(); pieces.forEach((_, i) => { const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
+  const shells = new Map<number, number[]>(); pieces.forEach((_, i) => { if (droppedSpurPieces.has(i)) return; const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
   // Drop detached 0-volume degenerate 1-face spur shells (#4368) when real shells exist.
-  const droppedSpurPieces = new Set<number>();
   if (!sheetMode && shells.size > 1) {
     const spurRoots: number[] = [];
     for (const [root, members] of shells) {

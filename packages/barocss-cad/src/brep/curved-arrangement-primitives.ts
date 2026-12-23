@@ -54,30 +54,50 @@ export const GL8 = (() => {
   const x = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363], w = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
   return [...x.map((v, i) => [(1 - v) / 2, w[i] / 2]), ...x.map((v, i) => [(1 + v) / 2, w[i] / 2])] as [number, number][];
 })();
+// Gauss–Kronrod G7–K15 abscissae and weights on [-1, 1] (symmetric about 0).
+const GK_X = [0, 0.20778495500789847, 0.40584515137739717, 0.58608723546769113, 0.74153118559939444, 0.86486442335976907, 0.94910791234275852, 0.99145537112081264];
+const GK_WK = [0.20948214108472783, 0.20443294007529889, 0.19035057806478541, 0.16900472663926790, 0.14065325971552592, 0.10479001032225018, 0.06309209262997855, 0.02293532201052922];
+const GK_WG = [0.41795918367346939, 0, 0.38183005050511894, 0, 0.27970539148927667, 0, 0.12948496616886969, 0];
 const _intP: [number, number] = [0, 0], _intA: [number, number] = [0, 0], _intB: [number, number] = [0, 0], _intD: [number, number] = [0, 0];
-/** ∫ g(point, derivative) du over [0, 1] of a segment (zero-alloc evaluation via segAtInto). */
+/** ∫ g(point, derivative) du over [0, 1] of a segment (adaptive Gauss–Kronrod G7–K15, zero-alloc evaluation via segAtInto). */
 export function segIntegral(s: CurveSegment2, g: (p: XY, d: XY) => number): number { return integrate(s, g); }
 function integrate(s: CurveSegment2, g: (p: XY, d: XY) => number): number {
-  let acc = 0; const pieces = 16, h = 1e-6;
-  if (s.kind === 'curve' && s.nurbs) {
-    const dt = s.t1 - s.t0;
-    for (let k = 0; k < pieces; k++) for (let gi = 0; gi < GL8.length; gi++) {
-      const x = GL8[gi][0], w = GL8[gi][1];
-      const u = (k + x) / pieces;
-      const { point, derivative } = evaluateNurbs2D1(s.nurbs, s.t0 + dt * u);
+  const isNurbs = s.kind === 'curve' && s.nurbs !== undefined;
+  const nurbs = isNurbs ? s.nurbs! : null;
+  const t0 = isNurbs ? s.t0 : 0;
+  const dt = isNurbs ? s.t1 - s.t0 : 0;
+  const evalAt = (u: number, h: number): number => {
+    if (nurbs) {
+      const { point, derivative } = evaluateNurbs2D1(nurbs, t0 + dt * u);
       _intD[0] = derivative[0] * dt; _intD[1] = derivative[1] * dt;
-      acc += g(point, _intD) * w / pieces;
+      return g(point, _intD);
     }
-    return acc;
-  }
-  for (let k = 0; k < pieces; k++) for (let gi = 0; gi < GL8.length; gi++) {
-    const x = GL8[gi][0], w = GL8[gi][1];
-    const u = (k + x) / pieces;
     const ua = u > h ? u - h : 0, ub = u + h < 1 ? u + h : 1, invDu = 1 / (ub - ua);
     segAtInto(s, u, _intP); segAtInto(s, ua, _intA); segAtInto(s, ub, _intB);
     _intD[0] = (_intB[0] - _intA[0]) * invDu; _intD[1] = (_intB[1] - _intA[1]) * invDu;
-    acc += g(_intP, _intD) * w / pieces;
-  }
+    return g(_intP, _intD);
+  };
+  const MAX_DEPTH = 12;
+  const adapt = (a: number, b: number, depth: number): number => {
+    const mid = 0.5 * (a + b), half = 0.5 * (b - a);
+    const h = Math.min(1e-6, half * 1e-3);
+    const f0 = evalAt(mid, h);
+    let sumK = GK_WK[0] * f0;
+    let sumG = GK_WG[0] * f0;
+    for (let i = 1; i < 8; i++) {
+      const dx = half * GK_X[i];
+      const fSum = evalAt(mid - dx, h) + evalAt(mid + dx, h);
+      sumK += GK_WK[i] * fSum;
+      const wg = GK_WG[i];
+      if (wg !== 0) sumG += wg * fSum;
+    }
+    const ik = sumK * half, ig = sumG * half;
+    if (depth >= MAX_DEPTH || Math.abs(ik - ig) <= 1e-9 * Math.max(1, Math.abs(ik))) return ik;
+    return adapt(a, mid, depth + 1) + adapt(mid, b, depth + 1);
+  };
+  let acc = 0;
+  const pieces = 8;
+  for (let k = 0; k < pieces; k++) acc += adapt(k / pieces, (k + 1) / pieces, 0);
   return acc;
 }
 
