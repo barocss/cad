@@ -1,4 +1,5 @@
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
+import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 import { buildBrep, checkBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
@@ -727,7 +728,10 @@ export function importStepSolidsFromData(
     bodies: bodies.map(b => ({ id: b.id, color: b.color, kind: b.kind, shells: b.shells.map(sh => ({ id: sh.id, closed: sh.closed, faces: sh.faces.map(f => {
       const { surface, sense } = surfaceFor(f);
       const forward = (sense === 'forward') !== sh.flip;
-      const analytic = stepAnalytic(f.sd, f.same !== sh.flip, surface);
+      const analytic = stepAnalytic(f.sd, f.same !== sh.flip, surface)
+        ?? (surface.kind === 'surface'
+          ? classifyNurbsAnalyticSurface(surface, forward ? 'forward' : 'reversed', { toleranceMM: 1e-4 })?.descriptor
+          : undefined);
       return { id: f.id, color: f.color, surface, sense: forward ? 'forward' : 'reversed', ...(analytic ? { analytic } : {}), loops: f.loops.map(l => ({
         kind: l.outer ? 'outer' : 'inner',
         uses: (sh.flip ? l.uses.slice().reverse() : l.uses).map(us => ({ edge: us.edge, sense: us.fwd !== sh.flip ? 'forward' : 'reversed' })),

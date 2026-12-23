@@ -14,7 +14,13 @@ import {
   simplifyAnalyticFaces,
   inspectBrepHealth,
   healBrep,
+  brepMassProperties,
+  mergeBreps,
+  reverseSurfaceSheet,
+  transformBrep,
+  unstitchSurfaceSheet,
 } from '../dist/index.js';
+import { makeThroughHolePlate } from './helpers/adversarial-fixtures.mjs';
 
 const D = (features, parameters = {}) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters, features });
 const rectSketch = (id, x0, y0, x1, y1) => ({ id, kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1] });
@@ -533,4 +539,89 @@ test('#3662-3: stitchOpenBoundaryGapsPass flips opposing-orientation face cohere
   const sharedUses = healed.brep.coedges.filter(c => c.edge === healed.stitchedEdgePairs[0].keptEdgeId);
   assert.equal(sharedUses.length, 2);
   assert.notEqual(sharedUses[0].sense, sharedUses[1].sense);
+});
+
+test('#5125-1: healBrep coalesces multi-shell/multi-body open quilts (box, cylinder, holed plate, disjoint boxes) into closed solids', () => {
+  // 1. 6-face box unstitched -> merged -> stitched
+  const box = makeBox(40, 30, 20);
+  const unBox = unstitchSurfaceSheet({ brep: box });
+  assert.equal(unBox.breps.length, 6);
+  const quiltBox = mergeBreps(unBox.breps, 'quilt');
+  assert.equal(quiltBox.bodies.length, 6);
+  assert.equal(quiltBox.shells.length, 6);
+  const healedBox = healBrep(quiltBox, { stitchGaps: true });
+  assert.equal(healedBox.after.bodyCount, 1);
+  assert.equal(healedBox.after.closedShellCount, 1);
+  assert.equal(healedBox.after.openBoundaryEdgeCount, 0);
+  assert.equal(healedBox.after.valid, true);
+  assert.equal(checkBrep(healedBox.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(healedBox.brep, { strict: true }).issues));
+  assert.ok(Math.abs(brepMassProperties(healedBox.brep, 1).volume - 24000) < 1e-3);
+
+  // 2. 4-face cylinder unstitched -> merged -> stitched
+  const cyl = makeCylinder(12, 30);
+  const unCyl = unstitchSurfaceSheet({ brep: cyl });
+  const healedCyl = healBrep(mergeBreps(unCyl.breps, 'cyl_quilt'), { stitchGaps: true });
+  assert.equal(healedCyl.after.bodyCount, 1);
+  assert.equal(healedCyl.after.closedShellCount, 1);
+  assert.equal(healedCyl.after.openBoundaryEdgeCount, 0);
+  assert.equal(checkBrep(healedCyl.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(healedCyl.brep, { strict: true }).issues));
+  const expectedCylVol = Math.PI * 12 * 12 * 30;
+  assert.ok(Math.abs(brepMassProperties(healedCyl.brep, 1).volume - expectedCylVol) / expectedCylVol < 1e-3);
+
+  // 3. Through-hole plate (genus 1, inner loops) unstitched -> merged -> stitched
+  const plateBrep = makeThroughHolePlate(60, 40, 10, 8);
+  const expectedPlateVol = (60 * 40 - Math.PI * 8 * 8) * 10;
+  const unPlate = unstitchSurfaceSheet({ brep: plateBrep });
+  const healedPlate = healBrep(mergeBreps(unPlate.breps, 'plate_quilt'), { stitchGaps: true });
+  assert.equal(healedPlate.after.bodyCount, 1);
+  assert.equal(healedPlate.after.closedShellCount, 1);
+  assert.equal(healedPlate.after.openBoundaryEdgeCount, 0);
+  assert.equal(checkBrep(healedPlate.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(healedPlate.brep, { strict: true }).issues));
+  assert.ok(Math.abs(brepMassProperties(healedPlate.brep, 1).volume - expectedPlateVol) / expectedPlateVol < 1e-3);
+
+  // 4. Two disjoint unstitched boxes MUST coalesce into 2 separate closed shells/bodies (never 1)
+  const box2Raw = evaluateCadPart(D([
+    rectSketch('box2_sk', 0, 0, 20, 20),
+    extrude('box2_ex', 'box2_sk', 20),
+  ])).outputs[0].brep;
+  const box2 = transformBrep(box2Raw, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [100, 0, 0] });
+  const unBox2 = unstitchSurfaceSheet({ brep: box2 });
+  const twoQuilts = mergeBreps([...unBox.breps, ...unBox2.breps], 'two_quilts');
+  const healedTwo = healBrep(twoQuilts, { stitchGaps: true });
+  assert.equal(healedTwo.after.bodyCount, 2);
+  assert.equal(healedTwo.after.closedShellCount, 2);
+  assert.equal(healedTwo.after.openBoundaryEdgeCount, 0);
+  assert.equal(checkBrep(healedTwo.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(healedTwo.brep, 1).volume - (24000 + 8000)) < 1e-2);
+});
+
+test('#5125-2: healBrep normalizes inward (-V) newly closed solids to outward (+V) after stitching reversed sheets', () => {
+  const box = makeBox(40, 30, 20);
+  const un = unstitchSurfaceSheet({ brep: box });
+  // Reverse odd-indexed faces (including testing both odd-reversed and all-reversed!)
+  const oddReversed = un.breps.map((b, i) => (i % 2 === 1 ? reverseSurfaceSheet({ id: `rev_${i}`, brep: b }).brep : b));
+  const mergedOdd = mergeBreps(oddReversed, 'odd_quilt');
+
+  // Case A: Single open shell containing all 6 faces (with odd faces reversed)
+  const singleOpen = {
+    ...mergedOdd,
+    bodies: [{ id: 'single_b', kind: 'sheet', shells: ['single_sh'] }],
+    shells: [{ id: 'single_sh', body: 'single_b', faces: mergedOdd.faces.map(f => f.id), closed: false }],
+    faces: mergedOdd.faces.map(f => ({ ...f, shell: 'single_sh' })),
+  };
+  const healedSingle = healBrep(singleOpen, { stitchGaps: true });
+  assert.equal(healedSingle.after.bodyCount, 1);
+  assert.equal(healedSingle.after.closedShellCount, 1);
+  assert.equal(healedSingle.after.openBoundaryEdgeCount, 0);
+  assert.equal(checkBrep(healedSingle.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(healedSingle.brep, { strict: true }).issues));
+  assert.ok(Math.abs(brepMassProperties(healedSingle.brep, 1).volume - 24000) < 1e-3);
+
+  // Case B: ALL 6 faces reversed -> guarantees stitched orientation is -24000 before sign normalization!
+  const allReversed = un.breps.map((b, i) => reverseSurfaceSheet({ id: `allrev_${i}`, brep: b }).brep);
+  const healedAllRev = healBrep(mergeBreps(allReversed, 'allrev_quilt'), { stitchGaps: true });
+  assert.equal(healedAllRev.after.bodyCount, 1);
+  assert.equal(healedAllRev.after.closedShellCount, 1);
+  assert.equal(healedAllRev.after.openBoundaryEdgeCount, 0);
+  assert.equal(checkBrep(healedAllRev.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(healedAllRev.brep, { strict: true }).issues));
+  assert.ok(Math.abs(brepMassProperties(healedAllRev.brep, 1).volume - 24000) < 1e-3);
 });

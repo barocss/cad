@@ -9,6 +9,7 @@ import type { AnalyticConeDescriptor } from './analytic-descriptor.js';
 import { facesOf, regionRings } from './analytic-boolean.js';
 import { normalOut, to2, to3, type GFace } from './analytic-surface.js';
 import type { Brep } from './brep-core.js';
+import { sampleNurbsSurface, tryFitCone } from './brep-heal-fit.js';
 
 type Edge = Brep['edges'][number];
 type Face = Brep['faces'][number];
@@ -253,10 +254,23 @@ function buildFaceAdjacency(brep: Brep, tol: number): FaceAdjacencyEdge[] {
   return out;
 }
 
+const inferredConeCache = new WeakMap<Face, AnalyticConeDescriptor | null>();
+
+function coneDescriptorOf(face: Face, tol = 1e-4): AnalyticConeDescriptor | null {
+  if (face.analytic?.kind === 'cone') return face.analytic;
+  if (face.analytic || face.surface.kind !== 'surface') return null;
+  if (inferredConeCache.has(face)) return inferredConeCache.get(face) ?? null;
+  const samples = sampleNurbsSurface(face.surface, face.sense, 7);
+  const fit = tryFitCone(samples, Math.max(tol, 1e-4));
+  const desc = fit?.descriptor.kind === 'cone' ? fit.descriptor : null;
+  inferredConeCache.set(face, desc);
+  return desc;
+}
+
 function faceKindOf(face: Face, gf: GFace): 'plane' | 'cylinder' | 'cone' | 'other' {
   if (gf.surf.kind === 'plane') return 'plane';
   if (gf.surf.kind === 'cylinder') return 'cylinder';
-  if (face.analytic?.kind === 'cone') return 'cone';
+  if (coneDescriptorOf(face) !== null) return 'cone';
   return 'other';
 }
 
@@ -267,14 +281,14 @@ function outwardNormalAtFacePoint(face: Face, gf: GFace, pt: Point): Point {
   if (gf.surf.kind === 'cylinder') {
     return normalOut(gf, pt);
   }
-  if (face.analytic?.kind === 'cone') {
-    const an = face.analytic;
-    const rel = sub(pt, an.origin);
-    const perp = sub(rel, scale(an.axis, dot(rel, an.axis)));
+  const coneAn = coneDescriptorOf(face);
+  if (coneAn) {
+    const rel = sub(pt, coneAn.origin);
+    const perp = sub(rel, scale(coneAn.axis, dot(rel, coneAn.axis)));
     const rLen = len(perp);
     if (rLen > 1e-12) {
       const rHat = scale(perp, 1 / rLen);
-      return unit(scale(sub(scale(rHat, Math.cos(an.halfAngle)), scale(an.axis, Math.sin(an.halfAngle))), an.outward));
+      return unit(scale(sub(scale(rHat, Math.cos(coneAn.halfAngle)), scale(coneAn.axis, Math.sin(coneAn.halfAngle))), coneAn.outward));
     }
   }
   return normalOut(gf, pt);
@@ -410,15 +424,15 @@ export function resolveEmbossWrapFaces(
 
     if (hasCone) {
       // Expand across coaxial half-cone meridian seams
-      const seedCone = brep.faces[seedIndices.find(i => faceKindOf(brep.faces[i], allBaseFaces[i]) === 'cone')!].analytic as AnalyticConeDescriptor;
+      const seedCone = coneDescriptorOf(brep.faces[seedIndices.find(i => faceKindOf(brep.faces[i], allBaseFaces[i]) === 'cone')!], tol)!;
       const queue = [...seedIndices];
       while (queue.length > 0) {
         const cur = queue.shift()!;
         for (const e of adj) {
           const other = e.faceA === cur ? e.faceB : e.faceB === cur ? e.faceA : -1;
           if (other < 0 || finalSet.has(other)) continue;
-          const anOther = brep.faces[other].analytic;
-          if (anOther?.kind === 'cone' && sameCoaxialCone(seedCone, anOther, tol)) {
+          const anOther = coneDescriptorOf(brep.faces[other], tol);
+          if (anOther && sameCoaxialCone(seedCone, anOther, tol)) {
             const nA = outwardNormalAtFacePoint(brep.faces[cur], allBaseFaces[cur], e.midpoint);
             const nB = outwardNormalAtFacePoint(brep.faces[other], allBaseFaces[other], e.midpoint);
             if (dot(nA, nB) >= G1_NORMAL_DOT_TOL) {
@@ -552,9 +566,9 @@ export function buildEmbossWrapChart(
         message: 'Cannot mix conical faces with cylindrical/planar faces in one continuous wrap chart.',
       };
     }
-    const seedAn = brep.faces[faceIndices[0]].analytic as AnalyticConeDescriptor;
+    const seedAn = coneDescriptorOf(brep.faces[faceIndices[0]], tol)!;
     for (let i = 1; i < faceIndices.length; i++) {
-      const an = brep.faces[faceIndices[i]].analytic as AnalyticConeDescriptor;
+      const an = coneDescriptorOf(brep.faces[faceIndices[i]], tol)!;
       if (!sameCoaxialCone(seedAn, an, tol)) {
         return {
           ok: false,
@@ -1206,8 +1220,8 @@ export function validateWrappedProfilesInTrimmedFaces(
   } | null = null;
   if (chart.kind === 'cone' && chart.strips.length > 0) {
     const seedFace = brep.faces[chart.strips[0].brepFaceIndex];
-    if (seedFace.analytic?.kind === 'cone') {
-      const an = seedFace.analytic;
+    const an = coneDescriptorOf(seedFace, tol);
+    if (an) {
       const axis = unit(an.axis);
       const sinA = Math.sin(an.halfAngle);
       const tanA = Math.tan(an.halfAngle);

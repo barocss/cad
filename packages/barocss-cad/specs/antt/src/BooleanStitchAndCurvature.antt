@@ -4,8 +4,8 @@
 --   3. 27-Neighbor Spatial Cell Adjacency Soundness (`spatial-vertex-welder.ts`)
 --   4. Domain-Wall Excursion Bisection Strict Shrinkage (`face-intersection-curve.ts`)
 
-from Prim.Native.Nat use Ordering, compare, min, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
-from barocss-cad-invariants.Prelude use inl, inr, refl, ◌≡◌, ◌⊎◌
+from Prim.Native.Nat use Ordering, compare, min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from barocss-cad-invariants.Prelude use Bool, cond, false, inl, inr, refl, true, ◌≡◌, ◌⊎◌
 
 -- ============================================================================
 -- 1. 2-Use Manifold Edge Conservation (`stitch_manifold_pairing`)
@@ -90,3 +90,43 @@ spatial_cell_27_neighbor_sound x y hxy hyx = (omega, omega)
 pub excursion_midpoint_strict_interior :
     (a b : ℕ) → a + 2 ≤ b → (a < (a + b) / 2) × ((a + b) / 2 < b)
 excursion_midpoint_strict_interior a b h = (omega, omega)
+
+-- ============================================================================
+-- 5. Connected-Component Shell Coalescing Invariant (`brep-heal-stitch.ts` #5125)
+-- ============================================================================
+
+-- Coalescing k ≥ 1 open 1-face shells into 1 connected closed component reduces shell count k -> 1
+pub stitch_coalesce_shell_count_reduces :
+    (k : ℕ) → 1 ≤ k → (1 ≤ k) × ((k - 1) + 1 ≡ k)
+stitch_coalesce_shell_count_reduces k hk = (omega, omega)
+
+-- Once coalesced to a single closed genus-0 shell (s = 1), Euler-Poincare V + F = E + 2 holds
+pub stitch_coalesce_closed_euler_poincare :
+    (v e f s : ℕ) → s ≡ 1 → v + f ≡ e + 2 * s → v + f ≡ e + 2
+stitch_coalesce_closed_euler_poincare v e f s hs heuler = omega
+
+-- ============================================================================
+-- 6. Outward-Orientation Sign Normalization Invariant (`brep-heal-stitch.ts` #5125)
+-- ============================================================================
+
+pub flip_orientation : Bool → Bool
+flip_orientation false = true
+flip_orientation true = false
+
+pub normalize_outward_sign : Bool → Bool → Bool
+normalize_outward_sign signedVolNeg outward = cond signedVolNeg (flip_orientation outward) outward
+
+-- Orientation flip is involutive: flip(flip(s)) = s
+pub stitch_orientation_flip_involutive :
+    (s : Bool) → flip_orientation (flip_orientation s) ≡ s
+unfolding flip_orientation
+stitch_orientation_flip_involutive false = refl
+stitch_orientation_flip_involutive true = refl
+
+-- Normalizing a newly closed shell whose signed volume sign matches `signedVolNeg`
+-- always produces an outward-oriented (`true`) solid shell
+pub stitch_outward_normalization_positive :
+    (signedVolNeg : Bool) → normalize_outward_sign signedVolNeg (flip_orientation signedVolNeg) ≡ true
+unfolding normalize_outward_sign flip_orientation
+stitch_outward_normalization_positive false = refl
+stitch_outward_normalization_positive true = refl

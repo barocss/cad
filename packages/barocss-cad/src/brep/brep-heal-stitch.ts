@@ -33,7 +33,39 @@ import {
   tryFitCone,
   tryFitTorus,
 } from './brep-heal-fit.js';
+import { tessellateBrepWithParameters } from './brep-tessellate.js';
 import type { HealBrepOptions, MergedVertexRecord, StitchedEdgePair } from './brep-heal.js';
+
+function computeShellSignedVolume(brep: Brep, faceIds: readonly string[]): number {
+  if (faceIds.length === 0) return 0;
+  const { mesh } = tessellateBrepWithParameters(brep, { segmentsPerQuarter: 8 }, new Set(faceIds));
+  const P = mesh.positions;
+  const ix = mesh.indices;
+  if (ix.length < 3 || P.length < 3) return 0;
+  const rx = P[0];
+  const ry = P[1];
+  const rz = P[2];
+  let signedVol6 = 0;
+  for (let t = 0; t + 2 < ix.length; t += 3) {
+    const i0 = ix[t] * 3;
+    const i1 = ix[t + 1] * 3;
+    const i2 = ix[t + 2] * 3;
+    const x0 = P[i0] - rx;
+    const y0 = P[i0 + 1] - ry;
+    const z0 = P[i0 + 2] - rz;
+    const x1 = P[i1] - rx;
+    const y1 = P[i1 + 1] - ry;
+    const z1 = P[i1 + 2] - rz;
+    const x2 = P[i2] - rx;
+    const y2 = P[i2 + 1] - ry;
+    const z2 = P[i2 + 2] - rz;
+    signedVol6 +=
+      x0 * (y1 * z2 - z1 * y2)
+      + y0 * (z1 * x2 - x1 * z2)
+      + z0 * (x1 * y2 - y1 * x2);
+  }
+  return signedVol6 / 6;
+}
 
 export function findDisjointRoot(parent: Map<string, string>, id: string): string {
   let curr = id;
@@ -210,6 +242,7 @@ export function stitchOpenBoundaryGapsPass(
   }
 
   const stitchedEdgeIds = new Set<string>();
+  const stitchedFaceIds = new Set<string>();
   const stitchedTwins = new Map<string, string>();
   const flippedFaces = new Set<string>();
   const mergedEdgeRedirect = new Map<string, { readonly keptEdgeId: string; readonly reverseEdgeCurve: boolean }>();
@@ -297,6 +330,8 @@ export function stitchOpenBoundaryGapsPass(
 
     stitchedEdgeIds.add(edgeA.id);
     stitchedEdgeIds.add(edgeB.id);
+    if (faceA) stitchedFaceIds.add(faceA);
+    if (faceB) stitchedFaceIds.add(faceB);
     stitchedTwins.set(coedgeA.id, coedgeB.id);
     stitchedTwins.set(coedgeB.id, coedgeA.id);
     if (faceA && faceB) addFaceLink(faceA, faceB);
@@ -424,7 +459,8 @@ export function stitchOpenBoundaryGapsPass(
     }
   }
 
-  // Recompute shell closure & body kind after stitching.
+  // Coalesce connected face components across participating open shells into unified shells/bodies,
+  // recompute shell closure & body kind, and normalize newly closed shells to outward (+V) orientation (#5125).
   const finalEdgeUse = new Map<string, number>();
   for (let i = 0; i < nextCoedges.length; i++) {
     finalEdgeUse.set(nextCoedges[i].edge, (finalEdgeUse.get(nextCoedges[i].edge) ?? 0) + 1);
@@ -436,46 +472,224 @@ export function stitchOpenBoundaryGapsPass(
   const coedgeById = new Map<string, BrepCoedge>();
   for (let i = 0; i < nextCoedges.length; i++) coedgeById.set(nextCoedges[i].id, nextCoedges[i]);
 
-  const nextShells: BrepShell[] = brep.shells.map(shell => {
-    if (shell.faces.length === 0) return { ...shell, closed: false };
-    let allClosed = true;
-    for (let fi = 0; fi < shell.faces.length && allClosed; fi++) {
-      const face = faceById.get(shell.faces[fi]);
+  const origShellOrder = new Map<string, number>();
+  const origShellById = new Map<string, BrepShell>();
+  for (let i = 0; i < brep.shells.length; i++) {
+    origShellOrder.set(brep.shells[i].id, i);
+    origShellById.set(brep.shells[i].id, brep.shells[i]);
+  }
+  const origBodyOrder = new Map<string, number>();
+  const bodyParent = new Map<string, string>();
+  for (let i = 0; i < brep.bodies.length; i++) {
+    origBodyOrder.set(brep.bodies[i].id, i);
+    bodyParent.set(brep.bodies[i].id, brep.bodies[i].id);
+  }
+  const unionBodiesOrdered = (bA: string, bB: string): void => {
+    const rA = findDisjointRoot(bodyParent, bA);
+    const rB = findDisjointRoot(bodyParent, bB);
+    if (rA === rB) return;
+    const ordA = origBodyOrder.get(rA) ?? Number.MAX_SAFE_INTEGER;
+    const ordB = origBodyOrder.get(rB) ?? Number.MAX_SAFE_INTEGER;
+    if (ordA <= ordB) bodyParent.set(rB, rA);
+    else bodyParent.set(rA, rB);
+  };
+
+  const isFaceGroupClosed = (faceIds: readonly string[]): boolean => {
+    if (faceIds.length === 0) return false;
+    for (let fi = 0; fi < faceIds.length; fi++) {
+      const face = faceById.get(faceIds[fi]);
       if (!face) continue;
-      for (let li = 0; li < face.loops.length && allClosed; li++) {
+      for (let li = 0; li < face.loops.length; li++) {
         const loop = loopById.get(face.loops[li]);
         if (!loop) continue;
         for (let ci = 0; ci < loop.coedges.length; ci++) {
           const coedge = coedgeById.get(loop.coedges[ci]);
           if (coedge && (finalEdgeUse.get(coedge.edge) ?? 0) < 2) {
-            allClosed = false;
-            break;
+            return false;
           }
         }
       }
     }
-    return { ...shell, closed: allClosed };
+    return true;
+  };
+
+  const untouchedShellIds = new Set<string>();
+  const nextShellsRaw: { readonly order: number; readonly shell: BrepShell }[] = [];
+  for (let i = 0; i < brep.shells.length; i++) {
+    const sh = brep.shells[i];
+    const touched = sh.faces.some(fid => stitchedFaceIds.has(fid));
+    if (sh.closed && !touched) {
+      untouchedShellIds.add(sh.id);
+      nextShellsRaw.push({ order: i, shell: sh });
+    }
+  }
+
+  const participatingFaces: BrepFace[] = [];
+  const participatingFaceSet = new Set<string>();
+  const faceOrder = new Map<string, number>();
+  for (let i = 0; i < nextFaces.length; i++) {
+    const f = nextFaces[i];
+    faceOrder.set(f.id, i);
+    if (!untouchedShellIds.has(f.shell)) {
+      participatingFaces.push(f);
+      participatingFaceSet.add(f.id);
+    }
+  }
+
+  const usedShellIds = new Set<string>(untouchedShellIds);
+  const faceNewShell = new Map<string, string>();
+  const newlyClosedShellIds = new Set<string>();
+  const visitedPartFaces = new Set<string>();
+  let extraShellCounter = 0;
+
+  for (let i = 0; i < participatingFaces.length; i++) {
+    const startId = participatingFaces[i].id;
+    if (visitedPartFaces.has(startId)) continue;
+    const compFaces: string[] = [startId];
+    visitedPartFaces.add(startId);
+    for (let qi = 0; qi < compFaces.length; qi++) {
+      const nbs = faceAdj.get(compFaces[qi]);
+      if (!nbs) continue;
+      for (const nb of nbs) {
+        if (participatingFaceSet.has(nb) && !visitedPartFaces.has(nb)) {
+          visitedPartFaces.add(nb);
+          compFaces.push(nb);
+        }
+      }
+    }
+    compFaces.sort((a, b) => (faceOrder.get(a) ?? 0) - (faceOrder.get(b) ?? 0));
+
+    const origShellIdsSet = new Set<string>();
+    for (let ci = 0; ci < compFaces.length; ci++) {
+      const f = faceById.get(compFaces[ci]);
+      if (f) origShellIdsSet.add(f.shell);
+    }
+    const origShellIds = [...origShellIdsSet].sort(
+      (a, b) => (origShellOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (origShellOrder.get(b) ?? Number.MAX_SAFE_INTEGER),
+    );
+
+    let keptShellId = origShellIds.find(sid => !usedShellIds.has(sid));
+    if (!keptShellId) {
+      const baseId = origShellIds[0] ?? 'shell';
+      do {
+        keptShellId = `${baseId}_c${++extraShellCounter}`;
+      } while (usedShellIds.has(keptShellId));
+    }
+    usedShellIds.add(keptShellId);
+
+    const primaryOrigShell = origShellById.get(origShellIds[0]);
+    const keptBodyId = primaryOrigShell?.body ?? brep.bodies[0]?.id ?? 'body';
+    for (let si = 1; si < origShellIds.length; si++) {
+      const otherShell = origShellById.get(origShellIds[si]);
+      if (otherShell) unionBodiesOrdered(keptBodyId, otherShell.body);
+    }
+
+    const closed = isFaceGroupClosed(compFaces);
+    const wasAlreadyClosed = origShellIds.length === 1 && origShellById.get(origShellIds[0])?.closed === true;
+    if (closed && !wasAlreadyClosed) {
+      newlyClosedShellIds.add(keptShellId);
+    }
+    for (let ci = 0; ci < compFaces.length; ci++) {
+      faceNewShell.set(compFaces[ci], keptShellId);
+    }
+    nextShellsRaw.push({
+      order: origShellOrder.get(keptShellId) ?? (brep.shells.length + extraShellCounter),
+      shell: {
+        id: keptShellId,
+        body: keptBodyId,
+        faces: compFaces,
+        closed,
+      },
+    });
+  }
+
+  nextShellsRaw.sort((a, b) => a.order - b.order);
+  const nextShells: BrepShell[] = nextShellsRaw.map(entry => ({
+    ...entry.shell,
+    body: findDisjointRoot(bodyParent, entry.shell.body),
+  }));
+
+  const updatedFaces: BrepFace[] = nextFaces.map(f => {
+    const ns = faceNewShell.get(f.id);
+    return ns && ns !== f.shell ? { ...f, shell: ns } : f;
   });
 
-  const shellById = new Map<string, BrepShell>();
-  for (let i = 0; i < nextShells.length; i++) shellById.set(nextShells[i].id, nextShells[i]);
+  const shellsByBody = new Map<string, BrepShell[]>();
+  for (let i = 0; i < nextShells.length; i++) {
+    const sh = nextShells[i];
+    let list = shellsByBody.get(sh.body);
+    if (!list) { list = []; shellsByBody.set(sh.body, list); }
+    list.push(sh);
+  }
 
-  const nextBodies: BrepBody[] = brep.bodies.map(body => {
-    const allShellsClosed = body.shells.length > 0 && body.shells.every(sid => shellById.get(sid)?.closed === true);
-    return { ...body, kind: allShellsClosed ? 'solid' : 'sheet' };
-  });
+  const nextBodies: BrepBody[] = [];
+  for (let i = 0; i < brep.bodies.length; i++) {
+    const body = brep.bodies[i];
+    if (findDisjointRoot(bodyParent, body.id) !== body.id) continue;
+    const bodyShells = shellsByBody.get(body.id);
+    if (!bodyShells || bodyShells.length === 0) continue;
+    const allShellsClosed = bodyShells.every(s => s.closed === true);
+    nextBodies.push({
+      ...body,
+      kind: allShellsClosed ? 'solid' : 'sheet',
+      shells: bodyShells.map(s => s.id),
+    });
+  }
+
+  let candidateBrep: Brep = {
+    ...brep,
+    bodies: nextBodies,
+    shells: nextShells,
+    faces: updatedFaces,
+    loops: nextLoops,
+    coedges: nextCoedges,
+    edges: nextEdges,
+    vertices: nextVertices,
+  };
+
+  if (newlyClosedShellIds.size > 0) {
+    const invertFaceIds = new Set<string>();
+    for (let i = 0; i < nextShells.length; i++) {
+      const sh = nextShells[i];
+      if (!newlyClosedShellIds.has(sh.id)) continue;
+      const signedVol = computeShellSignedVolume(candidateBrep, sh.faces);
+      if (signedVol < 0) {
+        for (let fi = 0; fi < sh.faces.length; fi++) {
+          invertFaceIds.add(sh.faces[fi]);
+        }
+      }
+    }
+    if (invertFaceIds.size > 0) {
+      candidateBrep = {
+        ...candidateBrep,
+        faces: candidateBrep.faces.map(f => {
+          if (!invertFaceIds.has(f.id)) return f;
+          const nextAnalytic = invertAnalytic(f.analytic);
+          return {
+            ...f,
+            sense: flipSenseVal(f.sense),
+            ...(nextAnalytic ? { analytic: nextAnalytic } : {}),
+          };
+        }),
+        loops: candidateBrep.loops.map(l => (
+          invertFaceIds.has(l.face) ? { ...l, coedges: [...l.coedges].reverse() } : l
+        )),
+        coedges: candidateBrep.coedges.map(ce => {
+          const ownerFace = loopToFace.get(ce.loop);
+          if (!ownerFace || !invertFaceIds.has(ownerFace)) return ce;
+          return {
+            ...ce,
+            sense: flipSenseVal(ce.sense),
+            next: ce.prev,
+            prev: ce.next,
+          };
+        }),
+      };
+    }
+  }
 
   return {
-    brep: {
-      ...brep,
-      bodies: nextBodies,
-      shells: nextShells,
-      faces: nextFaces,
-      loops: nextLoops,
-      coedges: nextCoedges,
-      edges: nextEdges,
-      vertices: nextVertices,
-    },
+    brep: candidateBrep,
     stitchedEdgePairs,
   };
 }
