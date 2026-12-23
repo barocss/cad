@@ -471,6 +471,7 @@ export function solveContactStopSweep(input: ContactStopSweepInput): ContactStop
   let prevClearance = Infinity;
   let prevWarm = warmBodies;
   let prevPoses: readonly SolvedBodyPose[] = [];
+  let prevEval: ContactPairEvaluation | null = null;
   let minClearanceOverall = Infinity;
   let closestOverall: ContactPairEvaluation | null = null;
 
@@ -544,6 +545,32 @@ export function solveContactStopSweep(input: ContactStopSweepInput): ContactStop
       };
     }
 
+    if (i === 0 && margin <= 0) {
+      diagnostics.push({
+        code: 'CONTACT_STOPPED',
+        severity: 'info',
+        stepIndex: 0,
+        pair: minEval?.pair,
+        message: `Motion stopped immediately at ${driverParam}=${val.toFixed(6)} (flush contact) on contact pair ${minEval ? `[${minEval.pair[0]}, ${minEval.pair[1]}]` : ''}.`,
+      });
+      return {
+        ok: true,
+        status: 'stopped',
+        stopped: true,
+        driverParameter: driverParam,
+        stopValue: val,
+        ...(driverParam === 'angleDeg' ? { stopAngleRad: (val * Math.PI) / 180 } : {}),
+        contactPair: minEval?.pair ?? null,
+        contactPoint: minEval?.contactPoint ?? null,
+        contactNormal: minEval?.contactNormal ?? null,
+        signedClearanceMm: minEval?.signedClearanceMm ?? signedClearance,
+        interferenceVolumeMm3: 0,
+        poses: solved.poses,
+        steps: sweepSteps,
+        diagnostics,
+      };
+    }
+
     // Detect first bracketed crossing [prevVal, val] where margin drops below 0
     if (i > 0 && margin <= 0) {
       let loVal = prevVal;
@@ -552,7 +579,7 @@ export function solveContactStopSweep(input: ContactStopSweepInput): ContactStop
       let fHi = margin;
       let loWarm = prevWarm;
       let loPoses = prevPoses;
-      let loEval: ContactPairEvaluation | null = closestOverall;
+      let loEval: ContactPairEvaluation | null = prevEval;
       let stagnantSide: -1 | 0 | 1 = 0;
 
       for (let iter = 0; iter < 60; iter++) {
@@ -601,17 +628,18 @@ export function solveContactStopSweep(input: ContactStopSweepInput): ContactStop
         }
       }
 
+      const bestEval = loEval ?? minEval;
       // Evaluate at `loVal` only if `loPoses` was never updated inside the loop
       let finalPoses = loPoses;
-      let reportEval = loEval;
-      if (finalPoses.length === 0 || !reportEval) {
+      let reportEval = bestEval;
+      if (finalPoses.length === 0 || !loEval) {
         const finalSolved = solveMechanismAtDriver(loWarm, input.joints, {
           jointId: input.driver.jointId,
           parameter: driverParam,
           value: loVal,
         }, input.solveOptions);
         finalPoses = finalSolved.poses;
-        reportEval = evaluateAllContactPairsAtPoses(activePairs, preparedById, finalPoses).minEval ?? minEval;
+        reportEval = evaluateAllContactPairsAtPoses(activePairs, preparedById, finalPoses).minEval ?? bestEval;
       }
 
       const interferenceVol = input.verifyInterferenceVolume !== false && reportEval && reportEval.signedClearanceMm < 1e-5
@@ -652,6 +680,7 @@ export function solveContactStopSweep(input: ContactStopSweepInput): ContactStop
     prevVal = val;
     prevClearance = signedClearance;
     prevPoses = solved.poses;
+    prevEval = minEval;
     if (solved.converged) {
       const pm = new Map(solved.poses.map(p => [p.id, p]));
       warmBodies = warmBodies.map(b => {
@@ -695,7 +724,9 @@ export function solveContactStopSweep(input: ContactStopSweepInput): ContactStop
  * physical surface contact against the cam's exact B-Rep geometry (cylindrical or NURBS lobe).
  * Never throws on non-finite, degenerate, or non-contacting inputs.
  */
-export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamFollowerSweepResult {
+export function solveCamFollowerContactSweep(
+  input: CamFollowerSweepInput & { readonly allowDisengagement?: boolean },
+): CamFollowerSweepResult {
   const diagnostics: ContactDiagnostic[] = [];
   const fail = (status: CamFollowerSweepResult['status'], diag: ContactDiagnostic): CamFollowerSweepResult => ({
     ok: status === 'disabled' || status === 'no-contact',
@@ -864,10 +895,14 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
       const candPen = clamp(pred - sepDirSign * halfW, lowBound, highBound);
       const candSep = clamp(pred + sepDirSign * halfW, lowBound, highBound);
       if (Math.abs(candSep - candPen) > fTol) {
-        let pEval = evalAt(warmBodies, camAngleDeg, candPen);
-        let sEval = evalAt(warmBodies, camAngleDeg, candSep);
+        const candPenEval = evalAt(warmBodies, camAngleDeg, candPen);
+        const candSepEval = evalAt(warmBodies, camAngleDeg, candSep);
+        let pEval = candPenEval;
+        let sEval = candSepEval;
         let gp = pEval.ev.signedClearanceMm - clearanceMm;
         let gs = sEval.ev.signedClearanceMm - clearanceMm;
+        const gCandPen = gp;
+        const gCandSep = gs;
 
         // Expand up to 3 times toward whichever side has not yet crossed zero
         for (let exp = 0; exp < 3 && !(gp < 0 && gs >= 0) && !(gs < 0 && gp >= 0); exp++) {
@@ -881,12 +916,10 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
               loVal = nextPen;
               hiVal = candPen;
               gLo = gp;
-              gHi = (candPen === candSep ? gs : evalAt(warmBodies, camAngleDeg, candPen).ev.signedClearanceMm - clearanceMm);
+              gHi = gCandPen;
               if (gHi >= 0) {
-                const cPen = evalAt(warmBodies, camAngleDeg, candPen);
-                hiSolved = cPen.solved;
-                hiEval = cPen.ev;
-                gHi = cPen.ev.signedClearanceMm - clearanceMm;
+                hiSolved = candPenEval.solved;
+                hiEval = candPenEval.ev;
                 bracketed = true;
               }
               break;
@@ -899,7 +932,7 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
             if (gs >= 0) {
               loVal = candSep;
               hiVal = nextSep;
-              gLo = (candSep === candPen ? gp : evalAt(warmBodies, camAngleDeg, candSep).ev.signedClearanceMm - clearanceMm);
+              gLo = gCandSep;
               gHi = gs;
               hiSolved = sEval.solved;
               hiEval = sEval.ev;
@@ -932,9 +965,16 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
     }
 
     // Full-range fallback bracketing on step 0 or discontinuous jump
+    const fallbackGrid: Array<{
+      readonly val: number;
+      readonly solved: MechanismSolveResult;
+      readonly ev: ContactPairEvaluation;
+    }> = [];
     if (!bracketed) {
       const atMin = evalAt(warmBodies, camAngleDeg, fMin);
       const atMax = evalAt(warmBodies, camAngleDeg, fMax);
+      fallbackGrid.push({ val: fMin, solved: atMin.solved, ev: atMin.ev });
+      fallbackGrid.push({ val: fMax, solved: atMax.solved, ev: atMax.ev });
       const gMin0 = atMin.ev.signedClearanceMm - clearanceMm;
       const gMax0 = atMax.ev.signedClearanceMm - clearanceMm;
 
@@ -966,6 +1006,7 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
           for (let p = 1; p < probeN; p++) {
             const probeVal = fMin + ((fMax - fMin) * p) / probeN;
             const probe = evalAt(warmBodies, camAngleDeg, probeVal);
+            fallbackGrid.push({ val: probeVal, solved: probe.solved, ev: probe.ev });
             const gProbe = probe.ev.signedClearanceMm - clearanceMm;
             if (gProbe < 0) {
               loVal = probeVal;
@@ -984,6 +1025,61 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
     }
 
     if (!bracketed || !hiSolved || !hiEval) {
+      if (input.allowDisengagement === true) {
+        const atFMin = fallbackGrid.find(s => s.val === fMin);
+        let resting = atFMin && atFMin.ev.signedClearanceMm >= clearanceMm && !atFMin.ev.penetrating
+          ? atFMin
+          : null;
+        if (!resting) {
+          for (const sample of fallbackGrid) {
+            if (sample.ev.signedClearanceMm >= 0 && !sample.ev.penetrating) {
+              if (!resting || sample.ev.signedClearanceMm > resting.ev.signedClearanceMm) {
+                resting = sample;
+              }
+            }
+          }
+        }
+        if (resting) {
+          const folBasePose = poseOfBody(resting.solved.poses, followerJoint.bodyA);
+          const folKin = followerKinematicsAtContact(followerJoint, folBasePose, resting.ev.contactPoint);
+          const cosAlpha = clamp(Math.abs(dot(resting.ev.contactNormal, folKin.travelDirW)), 0, 1);
+          const pressureAngleDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
+          if (pressureAngleDeg > maxPressureAngleDeg) maxPressureAngleDeg = pressureAngleDeg;
+
+          if (resting.val < minVal) minVal = resting.val;
+          if (resting.val > maxVal) maxVal = resting.val;
+
+          const stepInterference = input.verifyInterferenceVolume ? 0 : undefined;
+          steps.push({
+            stepIndex: i,
+            camAngleDeg,
+            followerValue: resting.val,
+            contactPoint: resting.ev.contactPoint,
+            contactNormal: resting.ev.contactNormal,
+            pressureAngleDeg,
+            signedClearanceMm: resting.ev.signedClearanceMm,
+            ...(stepInterference !== undefined ? { interferenceVolumeMm3: stepInterference } : {}),
+            poses: resting.solved.poses,
+          });
+          diagnostics.push({
+            code: 'NO_CONTACT',
+            severity: 'info',
+            stepIndex: i,
+            pair: [input.camBodyId, input.followerBodyId],
+            message: `Follower disengaged at camAngleDeg=${camAngleDeg.toFixed(2)}; holding non-penetrating resting value ${resting.val.toFixed(6)}.`,
+          });
+          prevFollowerVal = null;
+          prevFollowerDelta = 0;
+          if (!directPoser && resting.solved.converged) {
+            const pm = new Map(resting.solved.poses.map(p => [p.id, p]));
+            warmBodies = warmBodies.map(b => {
+              const p = pm.get(b.id)!;
+              return { ...b, position: [...p.position], rotation: [...p.rotation] };
+            });
+          }
+          continue;
+        }
+      }
       return fail('no-contact', {
         code: 'NO_CONTACT',
         severity: 'warning',
