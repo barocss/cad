@@ -161,15 +161,87 @@ export function signedAabbDistance(aMin: V, aMax: V, bMin: V, bMax: V): number {
   return Math.hypot(dx, dy, dz);
 }
 
-/** Sampled minimum Euclidean distance from line segment `a -> b` to `Aabb3`. */
-export function segmentToAabbDistanceMM(a: V, b: V, box: Aabb3, samples = 8): number {
-  let minD = Number.POSITIVE_INFINITY;
-  for (let i = 0; i <= samples; i++) {
-    const d = pointToAabbDistanceMM(lerp3(a, b, i / samples), box);
-    if (d < minD) minD = d;
-    if (minD <= 0) return 0;
+/** Exact analytical minimum Euclidean distance from line segment `a -> b` to `Aabb3` in O(1). */
+export function segmentToAabbDistanceMM(a: V, b: V, box: Aabb3, _samples = 8): number {
+  const d0 = b[0] - a[0];
+  const d1 = b[1] - a[1];
+  const d2 = b[2] - a[2];
+  const d: readonly [number, number, number] = [d0, d1, d2];
+
+  // Fast slab intersection check: if segment intersects AABB, exact distance is 0.
+  let tEnter = 0;
+  let tExit = 1;
+  let intersects = true;
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(d[k]) < 1e-12) {
+      if (a[k] < box.minMM[k] || a[k] > box.maxMM[k]) {
+        intersects = false;
+        break;
+      }
+    } else {
+      const inv = 1 / d[k];
+      let tn = (box.minMM[k] - a[k]) * inv;
+      let tf = (box.maxMM[k] - a[k]) * inv;
+      if (tn > tf) {
+        const tmp = tn;
+        tn = tf;
+        tf = tmp;
+      }
+      if (tn > tEnter) tEnter = tn;
+      if (tf < tExit) tExit = tf;
+      if (tEnter > tExit) {
+        intersects = false;
+        break;
+      }
+    }
   }
-  return minD;
+  if (intersects) return 0;
+
+  // F(t) = sum_k dist_k(a_k + t*d_k, [min_k, max_k])^2 is convex piecewise-quadratic on [0, 1]
+  // with at most 6 breakpoints where the segment crosses a box face plane.
+  const breaks: number[] = [0, 1];
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(d[k]) < 1e-12) continue;
+    const tMin = (box.minMM[k] - a[k]) / d[k];
+    const tMax = (box.maxMM[k] - a[k]) / d[k];
+    if (tMin > 0 && tMin < 1) breaks.push(tMin);
+    if (tMax > 0 && tMax < 1) breaks.push(tMax);
+  }
+  breaks.sort((u, v) => u - v);
+
+  const evalDistSq = (t: number): number => {
+    let s = 0;
+    for (let k = 0; k < 3; k++) {
+      const pk = a[k] + t * d[k];
+      const delta = pk < box.minMM[k] ? box.minMM[k] - pk : pk > box.maxMM[k] ? pk - box.maxMM[k] : 0;
+      s += delta * delta;
+    }
+    return s;
+  };
+
+  let minSq = Math.min(evalDistSq(0), evalDistSq(1));
+  for (let i = 0; i < breaks.length - 1; i++) {
+    const t0 = breaks[i];
+    const t1 = breaks[i + 1];
+    if (t1 - t0 < 1e-12) continue;
+    const tMid = 0.5 * (t0 + t1);
+    let A = 0;
+    let B = 0;
+    for (let k = 0; k < 3; k++) {
+      const pMid = a[k] + tMid * d[k];
+      if (pMid < box.minMM[k]) {
+        A += d[k] * d[k];
+        B += 2 * d[k] * (a[k] - box.minMM[k]);
+      } else if (pMid > box.maxMM[k]) {
+        A += d[k] * d[k];
+        B += 2 * d[k] * (a[k] - box.maxMM[k]);
+      }
+    }
+    const tStar = A > 1e-15 ? clamp(-B / (2 * A), t0, t1) : t0;
+    const dSq = evalDistSq(tStar);
+    if (dSq < minSq) minSq = dSq;
+  }
+  return Math.sqrt(Math.max(0, minSq));
 }
 
 /** Exact Kay-Kajiya slab ray-AABB intersection returning entry distance in `[0, maxDist]` or `null`. */

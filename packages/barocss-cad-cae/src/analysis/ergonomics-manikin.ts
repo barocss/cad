@@ -221,7 +221,7 @@ const ANTHROPOMETRY: Record<ManikinPercentile, ManikinAnthropometry> = {
     upperArmLengthMM: 295,
     forearmLengthMM: 235,
     handLengthMM: 162,
-    armReachRadiusMM: 640,
+    armReachRadiusMM: 614.24,
     comfortableReachRadiusMM: 495,
     handBreadthMM: 74,
     torsoLengthMM: 450,
@@ -237,7 +237,7 @@ const ANTHROPOMETRY: Record<ManikinPercentile, ManikinAnthropometry> = {
     upperArmLengthMM: 342,
     forearmLengthMM: 274,
     handLengthMM: 189,
-    armReachRadiusMM: 760,
+    armReachRadiusMM: 714.28,
     comfortableReachRadiusMM: 590,
     handBreadthMM: 88,
     torsoLengthMM: 520,
@@ -253,7 +253,7 @@ const ANTHROPOMETRY: Record<ManikinPercentile, ManikinAnthropometry> = {
     upperArmLengthMM: 374,
     forearmLengthMM: 300,
     handLengthMM: 206,
-    armReachRadiusMM: 840,
+    armReachRadiusMM: 781.12,
     comfortableReachRadiusMM: 655,
     handBreadthMM: 98,
     torsoLengthMM: 565,
@@ -291,15 +291,22 @@ export function evaluateManikinServiceability(
   target: { readonly id: string; readonly positionMM: ErgoVec3; readonly accessApertureMM: number },
 ): ServiceabilityCheckResult {
   const anth = assertOwnKey(ANTHROPOMETRY, percentile, 'percentile');
-  const shoulder: ErgoVec3 = [manikinOriginMM[0], manikinOriginMM[1], manikinOriginMM[2] + anth.shoulderHeightMM];
+  const up: ErgoVec3 = [0, 0, 1];
+  const fwdFlatLen = Math.hypot(gazeForwardDir[0], gazeForwardDir[1]);
+  const fwdFlat: ErgoVec3 = fwdFlatLen > 1e-6
+    ? [gazeForwardDir[0] / fwdFlatLen, gazeForwardDir[1] / fwdFlatLen, 0]
+    : [0, 1, 0];
+  const right = norm3(cross3(fwdFlat, up));
+  const midShoulder: ErgoVec3 = [manikinOriginMM[0], manikinOriginMM[1], manikinOriginMM[2] + anth.shoulderHeightMM];
+  const rightShoulder = add3(midShoulder, scale3(right, anth.acromionHalfWidthMM));
+  const leftShoulder = add3(midShoulder, scale3(right, -anth.acromionHalfWidthMM));
   const eye: ErgoVec3 = [manikinOriginMM[0], manikinOriginMM[1], manikinOriginMM[2] + anth.eyeHeightMM];
 
-  const distShoulder = Math.hypot(
-    target.positionMM[0] - shoulder[0],
-    target.positionMM[1] - shoulder[1],
-    target.positionMM[2] - shoulder[2],
-  );
-  const withinReach = distShoulder <= anth.armReachRadiusMM;
+  const distRight = len3(sub3(target.positionMM, rightShoulder));
+  const distLeft = len3(sub3(target.positionMM, leftShoulder));
+  const distShoulder = Math.min(distRight, distLeft);
+  const kinematicReach = anth.upperArmLengthMM + anth.forearmLengthMM + anth.handLengthMM * 0.52;
+  const withinReach = distShoulder <= kinematicReach + 1e-3;
 
   const toTarget: ErgoVec3 = [
     target.positionMM[0] - eye[0],
@@ -375,29 +382,81 @@ export function solveManikinArmIk(
   const uprightShoulder = add3(uprightChest, scale3(right, armSide * anth.acromionHalfWidthMM));
   const uprightDist = len3(sub3(targetMM, uprightShoulder));
 
-  let trunkFlexionDeg = 0;
+  let desiredTrunkDeg = 0;
   if (allowTrunkLean && uprightDist > anth.comfortableReachRadiusMM) {
     const forwardProj = dot3(sub3(targetMM, lumbarMM), fwdFlat);
     const deficit = uprightDist - anth.comfortableReachRadiusMM;
     if (forwardProj > 0 && deficit > 0) {
       // Lean forward smoothly up to maxTrunkDeg (each deg leans shoulder ~7-9mm forward)
       const neededRad = Math.asin(clamp(deficit / Math.max(1, upperTorsoLen), 0, 0.95));
-      trunkFlexionDeg = clamp((neededRad * 180) / Math.PI, 0, maxTrunkDeg);
+      desiredTrunkDeg = clamp((neededRad * 180) / Math.PI, 0, maxTrunkDeg);
     }
   }
 
-  const trunkRad = (trunkFlexionDeg * Math.PI) / 180;
-  const torsoAxis = add3(scale3(up, Math.cos(trunkRad)), scale3(fwdFlat, Math.sin(trunkRad)));
-  const chestMM = add3(lumbarMM, scale3(torsoAxis, upperTorsoLen));
-  const shoulderMM = add3(chestMM, scale3(right, armSide * anth.acromionHalfWidthMM));
-  const offShoulderMM = add3(chestMM, scale3(right, -armSide * anth.acromionHalfWidthMM));
-  const neckMM = add3(chestMM, scale3(torsoAxis, neckToHead * 0.45));
-  const headMM = add3(chestMM, scale3(torsoAxis, neckToHead));
-  const ipdHalf = anth.interpupillaryMM * 0.5;
-  const eyeForwardOffset = 75;
-  const eyeCenter = add3(headMM, scale3(fwdFlat, eyeForwardOffset));
-  const leftEyeMM = add3(eyeCenter, scale3(right, -ipdHalf));
-  const rightEyeMM = add3(eyeCenter, scale3(right, ipdHalf));
+  const buildTorsoPose = (deg: number) => {
+    const trunkRad = (deg * Math.PI) / 180;
+    const torsoAxis = add3(scale3(up, Math.cos(trunkRad)), scale3(fwdFlat, Math.sin(trunkRad)));
+    const chestMM = add3(lumbarMM, scale3(torsoAxis, upperTorsoLen));
+    const shoulderMM = add3(chestMM, scale3(right, armSide * anth.acromionHalfWidthMM));
+    const offShoulderMM = add3(chestMM, scale3(right, -armSide * anth.acromionHalfWidthMM));
+    const neckMM = add3(chestMM, scale3(torsoAxis, neckToHead * 0.45));
+    const headMM = add3(chestMM, scale3(torsoAxis, neckToHead));
+    const ipdHalf = anth.interpupillaryMM * 0.5;
+    const eyeForwardOffset = 75;
+    const eyeCenter = add3(headMM, scale3(fwdFlat, eyeForwardOffset));
+    const leftEyeMM = add3(eyeCenter, scale3(right, -ipdHalf));
+    const rightEyeMM = add3(eyeCenter, scale3(right, ipdHalf));
+    return { torsoAxis, chestMM, shoulderMM, offShoulderMM, neckMM, headMM, eyeCenter, leftEyeMM, rightEyeMM };
+  };
+
+  const checkBodyCollisions = (p: ReturnType<typeof buildTorsoPose>): string[] => {
+    if (obstacles.length === 0) return [];
+    const torsoRadiusMM = 120;
+    const headRadiusMM = 90;
+    const eyeRadiusMM = 35;
+    const shoulderBridgeRadiusMM = 60;
+    const hits: string[] = [];
+    for (const obs of obstacles) {
+      const dTorso = segmentToAabbDistanceMM(lumbarMM, p.chestMM, obs) - torsoRadiusMM;
+      const dHead = segmentToAabbDistanceMM(p.neckMM, p.headMM, obs) - headRadiusMM;
+      const dEye = segmentToAabbDistanceMM(p.headMM, p.eyeCenter, obs) - eyeRadiusMM;
+      const dShoulder = segmentToAabbDistanceMM(p.chestMM, p.shoulderMM, obs) - shoulderBridgeRadiusMM;
+      const dOffShoulder = segmentToAabbDistanceMM(p.chestMM, p.offShoulderMM, obs) - shoulderBridgeRadiusMM;
+      if (Math.min(dTorso, dHead, dEye, dShoulder, dOffShoulder) < 0) {
+        hits.push(obs.id);
+      }
+    }
+    return hits;
+  };
+
+  // Validate trunk lean against torso/head/shoulder obstacle collisions; back off toward upright (0 deg) if blocked.
+  let trunkFlexionDeg = desiredTrunkDeg;
+  let torsoPose = buildTorsoPose(trunkFlexionDeg);
+  let bodyCollisions = checkBodyCollisions(torsoPose);
+  if (bodyCollisions.length > 0 && desiredTrunkDeg > 0) {
+    const steps = Math.max(4, Math.ceil(desiredTrunkDeg / 3));
+    let foundClear = false;
+    for (let s = steps - 1; s >= 0; s--) {
+      const candDeg = (desiredTrunkDeg * s) / steps;
+      const candPose = buildTorsoPose(candDeg);
+      const candHits = checkBodyCollisions(candPose);
+      if (candHits.length === 0) {
+        trunkFlexionDeg = candDeg;
+        torsoPose = candPose;
+        bodyCollisions = [];
+        foundClear = true;
+        break;
+      }
+    }
+    if (!foundClear) {
+      // Stay upright so torso/head never tunnel through an obstacle wall.
+      trunkFlexionDeg = 0;
+      torsoPose = buildTorsoPose(0);
+      bodyCollisions = checkBodyCollisions(torsoPose);
+    }
+  }
+
+  const { torsoAxis, chestMM, shoulderMM, offShoulderMM, neckMM, headMM, eyeCenter, leftEyeMM, rightEyeMM } = torsoPose;
 
   // Solve 2-bone analytic IK from shoulder -> elbow -> grip (with swivel optimization around obstacles)
   const shoulderToTarget = sub3(targetMM, shoulderMM);
@@ -491,12 +550,14 @@ export function solveManikinArmIk(
   checkRom('elbowFlexion', elbowFlexionDeg, MANIKIN_JOINT_ROM_LIMITS.elbowFlexionDeg);
   checkRom('wristDeviation', wristDeviationDeg, MANIKIN_JOINT_ROM_LIMITS.wristDeviationDeg);
 
+  const allCollisions = Array.from(new Set([...bodyCollisions, ...bestCollisions]));
+
   return {
     percentile,
     arm,
     reachable,
     withinRom: romViolations.length === 0,
-    armCollisionFree: bestCollisions.length === 0,
+    armCollisionFree: allCollisions.length === 0,
     residualErrorMM: round1(residualErrorMM),
     distanceFromShoulderMM: round1(rawDist),
     pose: {
@@ -522,7 +583,7 @@ export function solveManikinArmIk(
       wristDeviationDeg: round1(wristDeviationDeg),
     },
     romViolations,
-    collidingObstacleIds: bestCollisions,
+    collidingObstacleIds: allCollisions,
     solveTimeMs: performance.now() - t0,
   };
 }
@@ -722,10 +783,26 @@ export function evaluateBinocularVisionLineOfSight(
   gazeForwardRaw: ErgoVec3,
   targetMM: ErgoVec3,
   obstacles: readonly ErgoObstacleAabb[],
+  headUpRaw?: ErgoVec3,
 ): BinocularVisionResult {
-  const up: ErgoVec3 = [0, 0, 1];
   const fwd = norm3(gazeForwardRaw);
-  const right = norm3(cross3(fwd, up));
+  let right: ErgoVec3;
+  if (headUpRaw && len3(cross3(fwd, headUpRaw)) > 1e-6) {
+    right = norm3(cross3(fwd, headUpRaw));
+  } else if (Math.abs(dot3(fwd, [0, 0, 1])) < 0.999) {
+    right = norm3(cross3(fwd, [0, 0, 1]));
+  } else {
+    // Overhead/nadir gaze gimbal-lock guard: derive horizontal right axis from inter-ocular baseline,
+    // falling back to sagittal -Y/+Y reference up so camRight = +X and left/right FOV stays symmetric.
+    const eyeAxis = sub3(rightEyeMM, leftEyeMM);
+    const eyeRightProj = sub3(eyeAxis, scale3(fwd, dot3(eyeAxis, fwd)));
+    if (len3(eyeRightProj) > 1e-6) {
+      right = norm3(eyeRightProj);
+    } else {
+      const fallbackUp: ErgoVec3 = fwd[2] >= 0 ? [0, -1, 0] : [0, 1, 0];
+      right = norm3(cross3(fwd, fallbackUp));
+    }
+  }
   const camUp = norm3(cross3(right, fwd));
 
   const midEye: ErgoVec3 = [
@@ -810,15 +887,23 @@ export function evaluateBinocularVisionLineOfSight(
 export function computeManikinReachEnvelope(
   percentile: ManikinPercentile,
   manikinOriginMM: ErgoVec3,
-  azimuthSteps = 12,
-  elevationSteps = 7,
+  azimuthStepsOrOptions: number | { readonly azimuthSteps?: number; readonly elevationSteps?: number; readonly arm?: 'right' | 'left' } = 12,
+  elevationStepsArg = 7,
 ): ReachEnvelopeShell {
   const anth = assertOwnKey(ANTHROPOMETRY, percentile, 'percentile');
+  const azimuthSteps = typeof azimuthStepsOrOptions === 'number'
+    ? azimuthStepsOrOptions
+    : (azimuthStepsOrOptions.azimuthSteps ?? 12);
+  const elevationSteps = typeof azimuthStepsOrOptions === 'number'
+    ? elevationStepsArg
+    : (azimuthStepsOrOptions.elevationSteps ?? 7);
+  const armSide = typeof azimuthStepsOrOptions === 'object' && azimuthStepsOrOptions.arm === 'left' ? -1 : 1;
   const shoulderOriginMM: ErgoVec3 = [
-    manikinOriginMM[0] + anth.acromionHalfWidthMM,
+    manikinOriginMM[0] + armSide * anth.acromionHalfWidthMM,
     manikinOriginMM[1],
     manikinOriginMM[2] + anth.shoulderHeightMM,
   ];
+  const kinematicReach = anth.upperArmLengthMM + anth.forearmLengthMM + anth.handLengthMM * 0.52;
   const pts: ErgoVec3[] = [];
   for (let ie = 0; ie < elevationSteps; ie++) {
     const elevDeg = -55 + (125 * ie) / Math.max(1, elevationSteps - 1);
@@ -826,18 +911,18 @@ export function computeManikinReachEnvelope(
     for (let ia = 0; ia < azimuthSteps; ia++) {
       const azDeg = -35 + (145 * ia) / Math.max(1, azimuthSteps - 1);
       const azRad = (azDeg * Math.PI) / 180;
-      const r = anth.armReachRadiusMM;
+      const r = kinematicReach;
       pts.push([
-        round1(shoulderOriginMM[0] + r * Math.cos(elevRad) * Math.sin(azRad)),
-        round1(shoulderOriginMM[1] + r * Math.cos(elevRad) * Math.cos(azRad)),
-        round1(shoulderOriginMM[2] + r * Math.sin(elevRad)),
+        roundTo(shoulderOriginMM[0] + r * Math.cos(elevRad) * Math.sin(azRad), 3),
+        roundTo(shoulderOriginMM[1] + r * Math.cos(elevRad) * Math.cos(azRad), 3),
+        roundTo(shoulderOriginMM[2] + r * Math.sin(elevRad), 3),
       ]);
     }
   }
   return {
     percentile,
     shoulderOriginMM,
-    maxReachRadiusMM: anth.armReachRadiusMM,
+    maxReachRadiusMM: roundTo(kinematicReach, 2),
     comfortableReachRadiusMM: anth.comfortableReachRadiusMM,
     boundaryPointsMM: pts,
   };

@@ -395,6 +395,21 @@ export function emitGatedGCode(
       verificationInput.stock !== undefined ||
       verificationInput.clearance !== undefined)
   ) {
+    const toolTable = new Map<number, CamToolpath['tool']>();
+    for (const tp of activeToolpaths) {
+      if (typeof tp.tool.number === 'number') {
+        toolTable.set(tp.tool.number, tp.tool);
+      }
+    }
+    if (verificationInput.replay?.toolTable) {
+      if (verificationInput.replay.toolTable instanceof Map) {
+        for (const [k, v] of verificationInput.replay.toolTable) toolTable.set(k, v);
+      } else {
+        for (const [k, v] of Object.entries(verificationInput.replay.toolTable)) {
+          toolTable.set(Number(k), v);
+        }
+      }
+    }
     const replayOpts: CamGCodeReplayOptions = {
       dialect,
       postConfig: verificationInput.replay?.postConfig ?? resolvedPost,
@@ -403,6 +418,7 @@ export function emitGatedGCode(
       holder: verificationInput.replay?.holder ?? verificationInput.clearance?.holder ?? verificationInput.stock?.holder,
       startPosition: verificationInput.replay?.startPosition ?? verificationInput.clearance?.startPosition,
       clearanceMarginMM: verificationInput.replay?.clearanceMarginMM ?? verificationInput.clearance?.clearanceMarginMM,
+      toolTable,
     };
     replayResult = validateGCodeRapidClearance(rawGcode, activeToolpaths[0].tool, replayOpts);
   }

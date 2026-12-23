@@ -10,6 +10,7 @@ import {
   buildWatertightMoldToolingAssembly,
   renderMoldCrossSectionSvg,
 } from '../src/index.ts';
+import { booleanAnalytic, brepMassProperties, extrudeProfileWithHoles } from '@barocss/cad/brep';
 
 /** Builds a closed tapered frustum mesh (drafted box) with outward CCW normals. */
 function makeDraftedBoxMesh(halfBottom, halfTop, height) {
@@ -188,4 +189,79 @@ test('#1569 watertight 4-body B-Rep Core/Cavity/Slider tooling split (<1e-4 mm p
   assert.ok(tooling.conformalLoops.every(l => l.interferenceFree));
   const svg = renderMoldCrossSectionSvg(tooling);
   assert.ok(svg.startsWith('<svg') && svg.includes('MOLD SPLIT X-Z') && svg.includes('SLIDER +X'));
+});
+
+test('buildWatertightMoldToolingAssembly produces solid A-side ceiling steel, shut-off pins, zero pairwise body overlap, and enclosed conformal cooling', () => {
+  const asm = buildWatertightMoldToolingAssembly({
+    partWidthMM: 80,
+    partDepthMM: 60,
+    partHeightMM: 24,
+    wallThicknessMM: 2.5,
+    bossOuterRadiusMM: 6,
+    throughHoleRadiusMM: 3,
+    undercutPocketWidthMM: 18,
+    undercutPocketHeightMM: 10,
+    resin: 'abs',
+    steelMarginMM: 24,
+  });
+  assert.equal(asm.allWatertight, true);
+
+  // 1) Ceiling steel probe directly above molded housing (z in [28, 46] mm, 50x40x18 = 36,000 mm^3)
+  const roofProbe = extrudeProfileWithHoles({
+    id: 'probe',
+    outer: [
+      { kind: 'line', start: [-25, -20] },
+      { kind: 'line', start: [25, -20] },
+      { kind: 'line', start: [25, 20] },
+      { kind: 'line', start: [-25, 20] },
+    ],
+    holes: [],
+    from: 28,
+    height: 18,
+  });
+  const roofSteel = booleanAnalytic(asm.cavityBlockBrep, roofProbe, 'intersection');
+  assert.ok(roofSteel.faces.length >= 6, 'A-side cavity block must have solid ceiling steel above part');
+  const roofVol = brepMassProperties(roofSteel, 1).volume;
+  assert.ok(Math.abs(roofVol - 36_000) < 1e-2, `expected 36,000 mm^3 solid ceiling steel, got ${roofVol}`);
+
+  // 2) Central through-hole shut-off pin exists as solid steel inside cavityBlockBrep
+  const pinProbe = extrudeProfileWithHoles({
+    id: 'pin_probe',
+    outer: [
+      { kind: 'line', start: [-1, -1] },
+      { kind: 'line', start: [1, -1] },
+      { kind: 'line', start: [1, 1] },
+      { kind: 'line', start: [-1, 1] },
+    ],
+    holes: [],
+    from: 2,
+    height: 18,
+  });
+  const pinSteel = booleanAnalytic(asm.cavityBlockBrep, pinProbe, 'intersection');
+  const pinVol = brepMassProperties(pinSteel, 1).volume;
+  assert.ok(Math.abs(pinVol - 72) < 1e-2, `expected 72 mm^3 shut-off pin steel, got ${pinVol}`);
+
+  // 3) Pairwise intersections among {part, cavity, core, slider} all have zero overlap volume (< 1e-6 mm^3)
+  const bodies = [
+    ['part', asm.partBrep],
+    ['cavity', asm.cavityBlockBrep],
+    ['core', asm.coreBlockBrep],
+    ['slider', asm.sliderInsertBrep],
+  ];
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      const inter = booleanAnalytic(bodies[i][1], bodies[j][1], 'intersection');
+      const vol = inter.faces.length === 0 ? 0 : brepMassProperties(inter, 1).volume;
+      assert.ok(vol < 1e-6, `${bodies[i][0]} ∩ ${bodies[j][0]} overlap must be 0, got ${vol} mm^3`);
+    }
+  }
+
+  // 4) Conformal cavity cooling loop lies strictly inside solid ceiling steel
+  const cavLoop = asm.conformalLoops.find(l => l.half === 'cavity');
+  assert.ok(cavLoop !== undefined);
+  assert.equal(cavLoop.interferenceFree, true);
+  const ph = 24 * (1 + asm.shrinkageApplied);
+  const rCool = cavLoop.diameterMM * 0.5;
+  assert.ok(cavLoop.zLevelMM - rCool > ph, `cavity cooling loop cuts into part: z=${cavLoop.zLevelMM}, ph=${ph}`);
+  assert.ok(cavLoop.zLevelMM + rCool < ph + 24, `cavity cooling loop exits top face: z=${cavLoop.zLevelMM}`);
 });

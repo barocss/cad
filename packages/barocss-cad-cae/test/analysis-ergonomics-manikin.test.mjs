@@ -111,3 +111,50 @@ test('#1592 EV Service Bay benchmark achieves 100% 5th/95th reach, tool-swing & 
   });
   assert.equal(quick.serviceable, true);
 });
+
+test('reach envelope agrees 100% with upright IK across all percentiles, firewall blocks torso/head tunneling, overhead gaze is symmetric, and continuous shaft catches 23 mm post', () => {
+  // 1) 100% of reach-envelope boundary points are reachable by solveManikinArmIk without trunk lean
+  for (const pct of ['5th-female', '50th-male', '95th-male']) {
+    const env = computeManikinReachEnvelope(pct, [0, 0, 0], { azimuthSteps: 14, elevationSteps: 2 });
+    assert.equal(env.boundaryPointsMM.length, 28);
+    const hits = env.boundaryPointsMM.filter(
+      (pt) => solveManikinArmIk(pct, [0, 0, 0], [0, 1, 0], pt, { arm: 'right', allowTrunkLean: false }).reachable,
+    );
+    assert.equal(hits.length, env.boundaryPointsMM.length, `${pct}: ${hits.length}/${env.boundaryPointsMM.length} reachable`);
+  }
+
+  // 2) Floor-to-ceiling 60 mm solid steel firewall prevents torso/head from tunneling through
+  const wall = [{ id: 'FIREWALL', minMM: [-600, 100, 0], maxMM: [600, 160, 2000] }];
+  const ik = solveManikinArmIk('50th-male', [0, 0, 0], [0, 1, 0], [180, 620, 1250], {
+    arm: 'right',
+    allowTrunkLean: true,
+    maxTrunkFlexionDeg: 55,
+    obstacles: wall,
+  });
+  assert.equal(ik.armCollisionFree, false);
+  assert.ok(ik.collidingObstacleIds.includes('FIREWALL'));
+  assert.ok(ik.pose.shoulderMM[1] < 100, `shoulder tunneled into/past wall: y=${ik.pose.shoulderMM[1]}`);
+  assert.ok(ik.pose.leftEyeMM[1] < 100, `eye tunneled into/past wall: y=${ik.pose.leftEyeMM[1]}`);
+  const vis = evaluateBinocularVisionLineOfSight(ik.pose.leftEyeMM, ik.pose.rightEyeMM, [0, 1, 0], [180, 620, 1250], wall);
+  assert.equal(vis.status, 'occluded-by-obstacle');
+
+  // 3) Overhead vertical gaze [0, 0, 1] avoids gimbal lock and preserves left/right symmetry
+  const leftEye = [-32, 0, 1600];
+  const rightEye = [32, 0, 1600];
+  const visPos = evaluateBinocularVisionLineOfSight(leftEye, rightEye, [0, 0, 1], [148, 0, 1700], []);
+  const visNeg = evaluateBinocularVisionLineOfSight(leftEye, rightEye, [0, 0, 1], [-148, 0, 1700], []);
+  assert.equal(visPos.status, 'clear-binocular');
+  assert.equal(visNeg.status, 'clear-binocular');
+  assert.ok(Math.abs(visPos.horizontalAngleDeg + visNeg.horizontalAngleDeg) < 0.2);
+  assert.ok(Math.abs(visPos.verticalAngleDeg) < 0.2 && Math.abs(visNeg.verticalAngleDeg) < 0.2);
+
+  // 4) Continuous O(1) segment-to-AABB distance detects 23 mm solid steel post along 600 mm torque wrench shaft
+  const swing = evaluateToolSwingClearance(
+    [0, 0, 20],
+    [0, 0, 1],
+    { kind: 'torque-wrench', handleLengthMM: 600, headRadiusMM: 18, socketDepthMM: 0, requiredMinSwingDeg: 30 },
+    [{ id: 'STEEL_POST', minMM: [251, -10, 0], maxMM: [274, 10, 80] }],
+  );
+  assert.ok(swing.collidingObstacleIds.includes('STEEL_POST'), '600 mm shaft must collide with 23 mm steel post');
+  assert.ok(swing.maxContiguousFreeSwingDeg < 360, `expected blocked swing < 360 deg, got ${swing.maxContiguousFreeSwingDeg}`);
+});

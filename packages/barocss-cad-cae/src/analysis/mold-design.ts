@@ -2,11 +2,8 @@
 // Provides draft angle analysis, ray-occluded undercut detection & side-action clustering,
 // parting-line loop extraction, watertight B-Rep Core/Cavity/Slider tooling split (<1e-4 mm gap),
 // polymer shrinkage compensation, optimal pull-direction search, conformal cooling & cross-section SVG.
-import { checkBrep } from '@barocss/cad/brep';
-import type { Brep, BrepCheckReport } from '@barocss/cad';
-import { extrudeProfileWithHoles } from '@barocss/cad/brep';
-import { transformBrep } from '@barocss/cad/brep';
-import type { ProfileSegmentInput } from '@barocss/cad';
+import { booleanAnalytic, checkBrep, extrudeProfileWithHoles, transformBrep } from '@barocss/cad/brep';
+import type { Brep, BrepCheckReport, ProfileSegmentInput } from '@barocss/cad';
 import { norm3 as normalize3, dot3, cross3, sub3, dist3 } from '../internal/vec3.js';
 import { assertOwnKey } from '../internal/validation.js';
 import type { Vec3 } from '@barocss/cad';
@@ -1061,7 +1058,7 @@ export function buildWatertightMoldToolingAssembly(
   const partHd = pd * 0.5;
   const innerHw = Math.max(holeR + 4, partHw - wall * 2.2);
   const innerHd = Math.max(holeR + 4, partHd - wall * 2.2);
-  const partBrep = extrudeProfileWithHoles({
+  const rawPartBrep = extrudeProfileWithHoles({
     id: 'molded_housing',
     outer: rectLoop(-partHw, -partHd, partHw, partHd, false),
     holes: [
@@ -1075,19 +1072,38 @@ export function buildWatertightMoldToolingAssembly(
     height: ph,
   });
 
-  // 2. A-Side Cavity Steel Block spanning [partingZ, partingZ + cavityHeight] with machined cavity window
+  // 2. +X Side-Action Slider Insert (penetrates +X housing wall to form a real undercut pocket)
+  const slideW = Math.min(pd * 0.55, Math.max(12, spec.undercutPocketWidthMM * s));
+  const slideH = Math.min(ph * 0.65, Math.max(6, spec.undercutPocketHeightMM * s));
+  const sliderStrokeMM = Math.max(14, wall * 4.5);
+  const sliderZ0 = partingZ + Math.max(2, (ph - slideH) * 0.5);
+  const cornerHoleMaxX = innerHw * 0.72 + 2.2;
+  const maxSafeUndercut = Math.max(1.5, (partHw - cornerHoleMaxX) * 0.5);
+  const undercutDepth = Math.min(maxSafeUndercut, Math.max(2.0, wall));
+  const sliderInsertBrep = extrudeProfileWithHoles({
+    id: 'mold_side_slider',
+    outer: rectLoop(partHw - undercutDepth, -slideW * 0.5, bx + 10, slideW * 0.5, false),
+    from: sliderZ0,
+    height: slideH,
+  });
+
+  // Carve the side-action undercut pocket out of the molded housing so part ∩ slider = 0
+  const partBrep = booleanAnalytic(rawPartBrep, sliderInsertBrep, 'difference');
+
+  // 3. A-Side Cavity Steel Block spanning [partingZ, partingZ + cavityHeight]:
+  //    True 3D boolean split preserves solid ceiling steel in [ph, ph + margin], all 5 shut-off
+  //    core pins flush with z = partingZ, and the exact slider guideway channel (zero overlap).
   const cavityBottomZ = partingZ;
-  const cavityBlockBrep = extrudeProfileWithHoles({
+  const aSideBlank = extrudeProfileWithHoles({
     id: 'mold_cavity_a_side',
     outer: rectLoop(-bx, -by, bx, by, false),
-    holes: [
-      rectLoop(-partHw, -partHd, partHw, partHd, true),
-    ],
     from: cavityBottomZ,
     height: cavityHeight,
   });
+  const cavityMinusPart = booleanAnalytic(aSideBlank, rawPartBrep, 'difference');
+  const cavityBlockBrep = booleanAnalytic(cavityMinusPart, sliderInsertBrep, 'difference');
 
-  // 3. B-Side Core Steel Block spanning [partingZ - coreHeight, partingZ] meeting A-side flush at z = partingZ
+  // 4. B-Side Core Steel Block spanning [partingZ - coreHeight, partingZ] meeting A-side flush at z = partingZ
   const coreTopZ = partingZ;
   const coreBlockBrep = extrudeProfileWithHoles({
     id: 'mold_core_b_side',
@@ -1103,25 +1119,13 @@ export function buildWatertightMoldToolingAssembly(
     height: coreHeight,
   });
 
-  // 4. +X Side-Action Slider Insert (forms side undercut pocket along +X pull axis)
-  const slideW = Math.min(pd * 0.55, Math.max(12, spec.undercutPocketWidthMM * s));
-  const slideH = Math.min(ph * 0.65, Math.max(6, spec.undercutPocketHeightMM * s));
-  const sliderStrokeMM = Math.max(14, wall * 4.5);
-  const sliderZ0 = partingZ + Math.max(2, (ph - slideH) * 0.5);
-  const sliderInsertBrep = extrudeProfileWithHoles({
-    id: 'mold_side_slider',
-    outer: rectLoop(partHw, -slideW * 0.5, bx + 10, slideW * 0.5, false),
-    from: sliderZ0,
-    height: slideH,
-  });
-
   const partingGapMM = Math.abs(cavityBottomZ - coreTopZ);
 
   const checks = {
-    part: checkBrep(partBrep),
-    cavity: checkBrep(cavityBlockBrep),
-    core: checkBrep(coreBlockBrep),
-    slider: checkBrep(sliderInsertBrep),
+    part: checkBrep(partBrep, { strict: true }),
+    cavity: checkBrep(cavityBlockBrep, { strict: true }),
+    core: checkBrep(coreBlockBrep, { strict: true }),
+    slider: checkBrep(sliderInsertBrep, { strict: true }),
   };
   const allWatertight = checks.part.valid && checks.cavity.valid && checks.core.valid && checks.slider.valid;
 
@@ -1135,13 +1139,25 @@ export function buildWatertightMoldToolingAssembly(
     flowRateLPerMin: spec.coolingFlowLPerMin ?? 5.2,
   });
 
-  // Conformal serpentine cooling loops wrapping around cavity and core at constant 2D offset
+  // Conformal serpentine cooling loops routed strictly inside solid A-side ceiling steel and B-side core steel
   const off = dCool * 2.0;
-  const loopX = partHw + off * 0.6;
-  const loopY = partHd + off * 0.6;
-  const cavityLoopZ = ph + off * 0.65;
-  const coreLoopZ = -off * 0.75;
-  const minClearanceMM = +(off - dCool * 0.5).toFixed(2);
+  const rCool = dCool * 0.5;
+  const loopX = Math.min(bx - dCool, partHw + off * 0.6);
+  const loopY = Math.min(by - dCool, partHd + off * 0.6);
+  const cavityLoopZ = ph + margin * 0.5;
+  const coreLoopZ = -coreHeight * 0.5;
+  const cavityClearanceMM = +Math.min(
+    cavityLoopZ - ph - rCool,
+    ph + margin - cavityLoopZ - rCool,
+    bx - loopX - rCool,
+    by - loopY * 0.6 - rCool,
+  ).toFixed(2);
+  const coreClearanceMM = +Math.min(
+    -coreLoopZ - rCool,
+    coreHeight + coreLoopZ - rCool,
+    bx - loopX * 0.85 - rCool,
+    by - loopY * 0.5 - rCool,
+  ).toFixed(2);
   const conformalLoops: ConformalCoolingLoop[] = [
     {
       half: 'cavity',
@@ -1153,8 +1169,8 @@ export function buildWatertightMoldToolingAssembly(
         [-bx, loopY * 0.6, cavityLoopZ],
       ],
       diameterMM: dCool,
-      minWallClearanceMM: minClearanceMM,
-      interferenceFree: minClearanceMM >= dCool,
+      minWallClearanceMM: cavityClearanceMM,
+      interferenceFree: cavityClearanceMM >= rCool && checks.cavity.valid,
     },
     {
       half: 'core',
@@ -1166,8 +1182,8 @@ export function buildWatertightMoldToolingAssembly(
         [-bx, loopY * 0.5, coreLoopZ],
       ],
       diameterMM: dCool,
-      minWallClearanceMM: minClearanceMM,
-      interferenceFree: minClearanceMM >= dCool,
+      minWallClearanceMM: coreClearanceMM,
+      interferenceFree: coreClearanceMM >= rCool && checks.core.valid,
     },
   ];
 
