@@ -2038,6 +2038,20 @@ export function importGeneralIGESAsBrep(
 
   const vertexById = new Map<string, { id: string; point: Point }>();
   const edgeById = new Map<string, { id: string; curve: Curve; vertices: [string, string] }>();
+  const usedFaceNames = new Set<string>();
+  const uniqueFaceName = (raw: string): string => {
+    if (!usedFaceNames.has(raw)) {
+      usedFaceNames.add(raw);
+      return raw;
+    }
+    for (let n = 2; ; n++) {
+      const candidate = `${raw}#${n}`;
+      if (!usedFaceNames.has(candidate)) {
+        usedFaceNames.add(candidate);
+        return candidate;
+      }
+    }
+  };
 
   const weldVertex = (pt: Point): string => {
     for (let i = 0; i < vertices.length; i++) {
@@ -2150,7 +2164,7 @@ export function importGeneralIGESAsBrep(
     const faceSurf = { ...tf.surface, id: `${idPrefix}_s${faces.length}` };
     faces.push({
       id: `${idPrefix}_f${faces.length}`,
-      name: tf.label || tf.id,
+      name: uniqueFaceName(tf.label || tf.id),
       surface: faceSurf,
       sense: initialFaceSenseForOuterLoop(faceSurf, outer, edgeById),
       loops,
@@ -2164,7 +2178,7 @@ export function importGeneralIGESAsBrep(
     const faceSurf = { ...surf, id: `${idPrefix}_s${faces.length}` };
     faces.push({
       id: `${idPrefix}_f${faces.length}`,
-      name: iges.surfaceLabels[surf.id] || surf.id,
+      name: uniqueFaceName(iges.surfaceLabels[surf.id] || surf.id),
       surface: faceSurf,
       sense: initialFaceSenseForOuterLoop(faceSurf, outer, edgeById),
       loops: [outer],

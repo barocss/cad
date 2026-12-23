@@ -31,7 +31,7 @@ export {
 } from './core/vec3.js';
 export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, sampleCurve, sampleSurface } from './core/math.js';
 export { binary64Dyadic } from './core/dyadic.js';
-export { exportIGES, type IGESObjectReport, type IGESExportReport } from './io/iges.js';
+export { exportIGES, type IGESBrepExportOptions, type IGESObjectReport, type IGESExportReport } from './io/iges.js';
 export { validatePreviewPacket, copyPreviewPacket, type PreviewPacket } from './core/packet.js';
 export { tessellateSurface, type TessellationOptions, type ApproximationReport } from './core/preview.js';
 export { extrudeCurve, type ExtrusionOptions } from './core/extrusion.js';

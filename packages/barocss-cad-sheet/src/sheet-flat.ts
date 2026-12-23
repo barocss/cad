@@ -243,6 +243,46 @@ function tryUnfoldLoftedFlange(brep: Brep, T: number, K: number, options: FlatPa
     return null;
   }
 
+  // Detect closed tubular cycles in the outer skin adjacency graph (e.g. seamGap === 0 without a rip seam, #5127).
+  const loftFaceOfLoop = new Map(brep.loops.map(l => [l.id, l.face]));
+  const outerFaceIds = new Set<string>();
+  for (const f of outerByIdx.values()) outerFaceIds.add(f.id);
+  const outerAdj = new Map<string, Set<string>>();
+  for (const fid of outerFaceIds) outerAdj.set(fid, new Set());
+  const edgeToOuterFaces = new Map<string, string[]>();
+  for (const co of brep.coedges) {
+    const fid = loftFaceOfLoop.get(co.loop);
+    if (!fid || !outerFaceIds.has(fid)) continue;
+    const list = edgeToOuterFaces.get(co.edge);
+    if (list) list.push(fid);
+    else edgeToOuterFaces.set(co.edge, [fid]);
+  }
+  for (const fids of edgeToOuterFaces.values()) {
+    if (fids.length === 2 && fids[0] !== fids[1]) {
+      outerAdj.get(fids[0])!.add(fids[1]);
+      outerAdj.get(fids[1])!.add(fids[0]);
+    }
+  }
+  const visitedOuter = new Set<string>();
+  for (const startFid of outerFaceIds) {
+    if (visitedOuter.has(startFid)) continue;
+    const stack: { node: string; parent: string | null }[] = [{ node: startFid, parent: null }];
+    while (stack.length > 0) {
+      const { node, parent } = stack.pop()!;
+      if (visitedOuter.has(node)) {
+        throw flatPatternError('NOT_A_SHEET', 'closed tubular sheet requires a rip seam before unfolding');
+      }
+      visitedOuter.add(node);
+      for (const next of outerAdj.get(node) ?? []) {
+        if (next === parent) continue;
+        if (visitedOuter.has(next)) {
+          throw flatPatternError('NOT_A_SHEET', 'closed tubular sheet requires a rip seam before unfolding');
+        }
+        stack.push({ node: next, parent: node });
+      }
+    }
+  }
+
   interface NeutralPanel {
     readonly a0: V;
     readonly b0: V;
@@ -594,7 +634,22 @@ function developSkin(c: Ctx, fixed: string, kOf: KOf | null, skipFaces?: Readonl
     const fid = queue.shift()!, m = maps.get(fid)!, gF = c.geo.get(fid)!;
     for (const lid of c.faces.get(fid)!.loops) for (const cid of c.loopsOf.get(lid)!) {
       const e = c.edges.get(c.co.get(cid)!.edge)!, other = c.usedBy.get(e.id)!.find(f => f !== fid);
-      if (other === undefined || maps.has(other) || skipFaces?.has(other) || !smoothAcross(c, fid, other, e)) continue;
+      if (other === undefined || skipFaces?.has(other) || !smoothAcross(c, fid, other, e)) continue;
+      if (maps.has(other)) {
+        // Detect non-tree cycles in the development graph (e.g. closed tubular duct without a rip seam, #5127).
+        const mO = maps.get(other)!;
+        if (mO !== m) {
+          const posTol = Math.max(c.tol * 100, 1e-4);
+          for (const p of samples(e, 2)) {
+            const q1 = develop(m, p);
+            const q2 = develop(mO, p);
+            if (Math.hypot(q1[0] - q2[0], q1[1] - q2[1]) > posTol) {
+              throw flatPatternError('NOT_A_SHEET', 'closed tubular sheet requires a rip seam before unfolding');
+            }
+          }
+        }
+        continue;
+      }
       const gO = c.geo.get(other)!;
       if (gO.kind === 'other') throw flatPatternError('BEND_NOT_CYLINDRICAL', `${nameOf(c, other)} continues the sheet smoothly but is not a plane or a cylinder: only cylindrical bends unfold`);
       // Coplanar pieces and pieces of one cylinder share a development.

@@ -1,6 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { exportIGES, importIGES, validateIGESImport, IGESImportError } from '../dist/index.js'
+import {
+  BarocssError,
+  brepMassProperties,
+  checkBrep,
+  evaluateCadPart,
+  exportIGES,
+  extrudeProfileWithHoles,
+  finishBrepEdges,
+  importGeneralIGESAsBrep,
+  importIGES,
+  IGESImportError,
+  transformBrep,
+  validateIGESImport,
+} from '../dist/index.js'
 
 const curve = {
   kind: 'curve', id: 'circle', degree: 2, knots: [0, 0, 0, 1, 1, 1],
@@ -163,4 +176,102 @@ test('importIGES + validateIGESImport preserve Curve126/Surface128 coefficients,
   assert.throws(() => importIGES(trimmedRows.join('\n'), {
     sourceId: 'bad_trim', modelName: 'bad_trim', idPrefix: 'bt', maximumEntities: 16, maximumRecords: 8192,
   }), err => err instanceof IGESImportError && err.code === 'UNSUPPORTED')
+})
+
+test('#5105: exportIGES directly exports Brep and readonly Brep[] with round-trip via importGeneralIGESAsBrep across box, cylinder, holed block, and filleted solid', () => {
+  const assertRoundTrip = (label, brep, expectedVol, relTol = 1e-3, options = undefined) => {
+    const { iges, report } = exportIGES(brep, options)
+    assert.equal(report.format, 'IGES 5.3 ASCII')
+    assert.equal(report.lengthUnit, 'mm')
+    assert.equal(report.solid, true)
+    assert.equal(report.geometryLossScope, 'trimmed-brep-faces')
+    assert.deepEqual(report.unsupported, [])
+    for (const row of rows(iges)) assert.equal(row.length, 80, `${label}: 80-col IGES record`)
+    const rt = importGeneralIGESAsBrep(iges, { idPrefix: `rt_${label}` })
+    const chk = checkBrep(rt.brep, { strict: true })
+    assert.equal(chk.valid, true, `${label}: strict checkBrep failed: ${chk.issues.slice(0, 3).join('; ')}`)
+    const vol = brepMassProperties(rt.brep, 1).volume
+    const relErr = Math.abs(vol - expectedVol) / Math.max(1, Math.abs(expectedVol))
+    assert.ok(relErr <= relTol, `${label}: volume ${vol} vs expected ${expectedVol} (relErr=${relErr})`)
+    return { iges, report, rt }
+  }
+
+  // 1) Box (30 x 24 x 18)
+  const box = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 24] },
+      { id: 'e0', kind: 'extrude', sketch: 's0', height: 18 },
+    ],
+  }).outputs[0].brep
+  const boxRt = assertRoundTrip('box', box, 30 * 24 * 18, 1e-5, { name: 'box_30_24_18' })
+  assert.equal(boxRt.report.model, 'box_30_24_18')
+  assert.equal(boxRt.rt.brep.faces.length, 6)
+
+  // 2) Cylinder (R=12, H=25)
+  const cyl = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 },
+      { id: 'e0', kind: 'extrude', sketch: 's0', height: 25 },
+    ],
+  }).outputs[0].brep
+  assertRoundTrip('cylinder', cyl, Math.PI * 12 * 12 * 25, 1e-3)
+
+  // 3) Holed block (extrudeProfileWithHoles)
+  const holed = extrudeProfileWithHoles({
+    id: 'holed_block',
+    outer: [
+      { kind: 'line', start: [-20, -15], end: [20, -15] },
+      { kind: 'line', start: [20, -15], end: [20, 15] },
+      { kind: 'line', start: [20, 15], end: [-20, 15] },
+      { kind: 'line', start: [-20, 15], end: [-20, -15] },
+    ],
+    holes: [[{ kind: 'arc', start: [6, 0], center: [0, 0], direction: 'ccw' }]],
+    height: 12,
+  })
+  const expectedHoledVol = (40 * 30 - Math.PI * 36) * 12
+  const holedRt = assertRoundTrip('holed', holed, expectedHoledVol, 1e-3)
+  assert.ok(holedRt.rt.brep.loops.some(l => l.kind === 'inner'), 'holed block must preserve inner hole loops')
+
+  // 4) Filleted solid (finishBrepEdges)
+  const baseBox = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [24, 20] },
+      { id: 'e0', kind: 'extrude', sketch: 's0', height: 16 },
+    ],
+  }).outputs[0].brep
+  const topEdgeNames = baseBox.edges
+    .filter(e => {
+      const v0 = baseBox.vertices.find(v => v.id === e.vertices[0])
+      const v1 = baseBox.vertices.find(v => v.id === e.vertices[1])
+      return v0 && v1 && Math.abs(v0.point[2] - 16) < 1e-6 && Math.abs(v1.point[2] - 16) < 1e-6
+    })
+    .map(e => e.name ?? e.id)
+  const filleted = finishBrepEdges(baseBox, [topEdgeNames[0]], 3, 'fillet', 'f0')
+  const filletedVol = brepMassProperties(filleted, 1).volume
+  assertRoundTrip('filleted', filleted, filletedVol, 1e-3)
+
+  // 5) Multi-body readonly Brep[]
+  const shiftedCyl = transformBrep(cyl, {
+    matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    offset: [60, 0, 0],
+  })
+  const multiVol = 30 * 24 * 18 + Math.PI * 12 * 12 * 25
+  const multiRt = assertRoundTrip('multi', [box, shiftedCyl], multiVol, 1e-3, { name: 'multi_solid' })
+  assert.equal(multiRt.rt.brep.shells.length, 2)
+
+  // 6) Input guards for Brep mode
+  assert.throws(() => exportIGES([]), err => err instanceof BarocssError && err.code === 'INPUT')
+  assert.throws(() => exportIGES(box, ['not-options']), err => err instanceof BarocssError && err.code === 'INPUT')
 })
