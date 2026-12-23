@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.86] - 2026-12-23
+
+### Performance
+- **62× Fewer Faces & 4.70× Faster Helical Boolean via NURBS-Skinned Circular Twist Sweep** (#5101, #5118): Skinned circular `buildTwistLawSweepSolid` profiles into 4 exact rational quadratic × cubic NURBS lateral faces + 2 planar caps (`374 → 6` faces/start), cutting 3-start helical shaft Boolean union from `882 → 31` faces (`8,404 ms → 1,790 ms`) and difference from `507 → 27` faces (`3,562 ms → 1,485 ms`).
+
+### Fixed
+- **`perFaceShell` Unnamed Direct B-Rep Support** (#5104, #5118): Added `face.name ?? face.id` fallback across all 5 `perFaceShell` routes, `groupLogicalFaces`, and `measureFaceWallThicknesses` so solids from `createBoxBrep`, `createCylinderBrep`, and `createExtrudedBrep` shell cleanly.
+
+### Testing
+- **22-Occurrence Coupled Multi-Mechanism & 4-Bar Workcell Torture Suite** (#5108, #5112): Added comprehensive robotic workcell torture suite.
+
 ## [0.5.85] - 2026-12-23
 
 ### Added
