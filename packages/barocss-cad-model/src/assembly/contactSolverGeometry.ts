@@ -295,6 +295,75 @@ type PreparedPlaneEdge =
       readonly b: Vec3;
     };
 
+export interface LocalAabb {
+  readonly min: Vec3;
+  readonly max: Vec3;
+}
+
+export function aabbFromPoints(pts: readonly Vec3[], pad = 0): LocalAabb {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const p of pts) {
+    if (p[0] < minX) minX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[2] < minZ) minZ = p[2];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] > maxY) maxY = p[1];
+    if (p[2] > maxZ) maxZ = p[2];
+  }
+  if (!Number.isFinite(minX)) {
+    return { min: [0, 0, 0], max: [0, 0, 0] };
+  }
+  return {
+    min: [minX - pad, minY - pad, minZ - pad],
+    max: [maxX + pad, maxY + pad, maxZ + pad],
+  };
+}
+
+/**
+ * Fast zero-allocation Euclidean lower bound on the world-space separation between two local AABBs
+ * transformed by rigid poses `poseA` and `poseB`. Returns `0` when the world AABBs overlap.
+ */
+export function worldAabbGapBound(
+  bA: LocalAabb,
+  poseA: ContactPose,
+  bB: LocalAabb,
+  poseB: ContactPose,
+): number {
+  const cAx = 0.5 * (bA.min[0] + bA.max[0]);
+  const cAy = 0.5 * (bA.min[1] + bA.max[1]);
+  const cAz = 0.5 * (bA.min[2] + bA.max[2]);
+  const hAx = 0.5 * (bA.max[0] - bA.min[0]);
+  const hAy = 0.5 * (bA.max[1] - bA.min[1]);
+  const hAz = 0.5 * (bA.max[2] - bA.min[2]);
+  const MA = poseA.matrix;
+  const wAx = poseA.position[0] + MA[0] * cAx + MA[1] * cAy + MA[2] * cAz;
+  const wAy = poseA.position[1] + MA[3] * cAx + MA[4] * cAy + MA[5] * cAz;
+  const wAz = poseA.position[2] + MA[6] * cAx + MA[7] * cAy + MA[8] * cAz;
+  const eAx = Math.abs(MA[0]) * hAx + Math.abs(MA[1]) * hAy + Math.abs(MA[2]) * hAz;
+  const eAy = Math.abs(MA[3]) * hAx + Math.abs(MA[4]) * hAy + Math.abs(MA[5]) * hAz;
+  const eAz = Math.abs(MA[6]) * hAx + Math.abs(MA[7]) * hAy + Math.abs(MA[8]) * hAz;
+
+  const cBx = 0.5 * (bB.min[0] + bB.max[0]);
+  const cBy = 0.5 * (bB.min[1] + bB.max[1]);
+  const cBz = 0.5 * (bB.min[2] + bB.max[2]);
+  const hBx = 0.5 * (bB.max[0] - bB.min[0]);
+  const hBy = 0.5 * (bB.max[1] - bB.min[1]);
+  const hBz = 0.5 * (bB.max[2] - bB.min[2]);
+  const MB = poseB.matrix;
+  const wBx = poseB.position[0] + MB[0] * cBx + MB[1] * cBy + MB[2] * cBz;
+  const wBy = poseB.position[1] + MB[3] * cBx + MB[4] * cBy + MB[5] * cBz;
+  const wBz = poseB.position[2] + MB[6] * cBx + MB[7] * cBy + MB[8] * cBz;
+  const eBx = Math.abs(MB[0]) * hBx + Math.abs(MB[1]) * hBy + Math.abs(MB[2]) * hBz;
+  const eBy = Math.abs(MB[3]) * hBx + Math.abs(MB[4]) * hBy + Math.abs(MB[5]) * hBz;
+  const eBz = Math.abs(MB[6]) * hBx + Math.abs(MB[7]) * hBy + Math.abs(MB[8]) * hBz;
+
+  const dx = Math.max(0, Math.abs(wAx - wBx) - (eAx + eBx));
+  const dy = Math.max(0, Math.abs(wAy - wBy) - (eAy + eBy));
+  const dz = Math.max(0, Math.abs(wAz - wBz) - (eAz + eBz));
+  return Math.hypot(dx, dy, dz);
+}
+
 export interface PreparedPlaneFace {
   readonly kind: 'plane';
   readonly origin: Vec3;
@@ -305,6 +374,7 @@ export interface PreparedPlaneFace {
   readonly vertices3: readonly Vec3[];
   readonly edges3: readonly (readonly [Vec3, Vec3])[];
   readonly analyticEdges: readonly PreparedPlaneEdge[];
+  readonly localBounds: LocalAabb;
 }
 
 export interface PreparedCylinderFace {
@@ -322,6 +392,7 @@ export interface PreparedCylinderFace {
   /** Unwrapped angular span `[thetaMin, thetaMax]` in `(e1, e2)` frame when `!fullCircle`. */
   readonly thetaMin: number;
   readonly thetaMax: number;
+  readonly localBounds: LocalAabb;
 }
 
 export interface NurbsSeedSample {
@@ -338,6 +409,11 @@ export interface PreparedNurbsFace {
   readonly uRange: readonly [number, number];
   readonly vRange: readonly [number, number];
   readonly samples: readonly NurbsSeedSample[];
+  readonly midSamples: readonly NurbsSeedSample[];
+  readonly sampleStepBound: number;
+  readonly linearInV: boolean;
+  readonly pvConst: Vec3;
+  readonly localBounds: LocalAabb;
 }
 
 export interface PreparedContactBody {
@@ -352,6 +428,7 @@ export interface PreparedContactBody {
   readonly samplePoints: readonly Vec3[];
   readonly centerLocal: Vec3;
   readonly boundingRadius: number;
+  readonly localBounds: LocalAabb;
   readonly volumeMm3: number;
 }
 
@@ -479,6 +556,33 @@ export function collectFaceLoopPoints(brep: Brep, face: BrepFace): Vec3[][] {
   return allLoops;
 }
 
+export function evaluateNurbsFastWithPv(
+  S: Surface,
+  sign: 1 | -1,
+  u: number,
+  v: number,
+  uRange: readonly [number, number],
+  vRange: readonly [number, number],
+  pvConst?: Vec3,
+): { readonly p: Vec3; readonly n: Vec3; readonly pu: Vec3; readonly pv: Vec3 } {
+  if (!pvConst) {
+    return evaluateNurbsPointAndNormal(S, sign, u, v, uRange, vRange);
+  }
+  const uSpan = uRange[1] - uRange[0];
+  const hu = Math.max(1e-7, 1e-5 * uSpan);
+  const cu = clamp(u, uRange[0], uRange[1]);
+  const cv = clamp(v, vRange[0], vRange[1]);
+  const p = evaluateSurface(S, cu, cv) as Vec3;
+  let pu: Vec3;
+  if (cu + hu <= uRange[1]) {
+    pu = scale(sub(evaluateSurface(S, cu + hu, cv) as Vec3, p), 1 / hu);
+  } else {
+    pu = scale(sub(p, evaluateSurface(S, cu - hu, cv) as Vec3), 1 / hu);
+  }
+  const n = scale(safeUnit(cross(pu, pvConst)), sign);
+  return { p, n, pu, pv: pvConst };
+}
+
 export function evaluateNurbsPointAndNormal(S: Surface, sign: 1 | -1, u: number, v: number, uRange: readonly [number, number], vRange: readonly [number, number]): { readonly p: Vec3; readonly n: Vec3; readonly pu: Vec3; readonly pv: Vec3 } {
   const uSpan = uRange[1] - uRange[0];
   const vSpan = vRange[1] - vRange[0];
@@ -522,23 +626,41 @@ export function computeCylinderBounds(
   a: Vec3,
   e1: Vec3,
   e2: Vec3,
-): { readonly vMin: number; readonly vMax: number; readonly fullCircle: boolean; readonly thetaMin: number; readonly thetaMax: number } {
+  r = 1,
+): { readonly vMin: number; readonly vMax: number; readonly fullCircle: boolean; readonly thetaMin: number; readonly thetaMax: number; readonly localBounds: LocalAabb } {
+  const coedgeById = new Map(brep.coedges.map(ce => [ce.id, ce]));
+  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  let hasClosedRingEdge = false;
   const pts: Vec3[] = [];
-  if (face.surface.kind === 'surface') {
+
+  for (const loopId of face.loops) {
+    const loop = loopById.get(loopId);
+    if (!loop) continue;
+    for (const cid of loop.coedges) {
+      const ce = coedgeById.get(cid);
+      if (!ce) continue;
+      const edge = edgeById.get(ce.edge);
+      if (edge && edge.vertices[0] === edge.vertices[1]) {
+        hasClosedRingEdge = true;
+      }
+      const segPts = sampleEdgeCurveLocal(brep, ce.edge, ce.sense === 'forward', 48);
+      for (const p of segPts) pts.push(p);
+    }
+  }
+
+  // Fallback to untrimmed surface domain only when face carries no trim loops at all
+  if (pts.length === 0 && face.surface.kind === 'surface') {
     const S = face.surface;
     const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
-    for (let i = 0; i <= 16; i++) {
+    for (let i = 0; i <= 24; i++) {
       for (let j = 0; j <= 4; j++) {
-        const u = u0 + (u1 - u0) * (i / 16);
+        const u = u0 + (u1 - u0) * (i / 24);
         const v = v0 + (v1 - v0) * (j / 4);
         const p = evaluateSurface(S, u, v);
         pts.push([p[0], p[1], p[2]]);
       }
     }
-  }
-  const loops = collectFaceLoopPoints(brep, face);
-  for (const ring of loops) {
-    for (const p of ring) pts.push(p);
   }
 
   let vMin = Infinity;
@@ -563,9 +685,19 @@ export function computeCylinderBounds(
     vMax = 0;
   }
 
-  if (angles.length < 2) {
-    return { vMin, vMax, fullCircle: true, thetaMin: 0, thetaMax: 2 * Math.PI };
+  if (hasClosedRingEdge || angles.length < 2) {
+    const p0 = add(c, scale(a, vMin));
+    const p1 = add(c, scale(a, vMax));
+    return {
+      vMin,
+      vMax,
+      fullCircle: true,
+      thetaMin: 0,
+      thetaMax: 2 * Math.PI,
+      localBounds: aabbFromPoints([p0, p1], r + 1e-3),
+    };
   }
+
   angles.sort((x, y) => x - y);
   let maxGap = 0;
   let maxGapIdx = 0;
@@ -578,15 +710,40 @@ export function computeCylinderBounds(
     }
   }
 
-  // Largest angular gap < 30 deg indicates a full 360-degree cylinder.
-  if (maxGap < (30 * Math.PI) / 180) {
-    return { vMin, vMax, fullCircle: true, thetaMin: 0, thetaMax: 2 * Math.PI };
+  // With 48 samples per curved trim edge (7.5 deg spacing), maxGap < 16 deg indicates a full 360-deg seam cylinder.
+  if (maxGap < (16 * Math.PI) / 180) {
+    const p0 = add(c, scale(a, vMin));
+    const p1 = add(c, scale(a, vMax));
+    return {
+      vMin,
+      vMax,
+      fullCircle: true,
+      thetaMin: 0,
+      thetaMax: 2 * Math.PI,
+      localBounds: aabbFromPoints([p0, p1], r + 1e-3),
+    };
   }
 
   const startIdx = (maxGapIdx + 1) % angles.length;
   const thetaMin = angles[startIdx];
   const thetaMax = thetaMin + (2 * Math.PI - maxGap);
-  return { vMin, vMax, fullCircle: false, thetaMin, thetaMax };
+  // Build tight local AABB over the partial cylindrical arc (including cardinal extrema inside [thetaMin, thetaMax])
+  const arcPts: Vec3[] = [...pts];
+  for (const card of [0, 0.5 * Math.PI, Math.PI, 1.5 * Math.PI]) {
+    if (angleWithinSpan(card, thetaMin, thetaMax, 1e-4)) {
+      const radDir = add(scale(e1, Math.cos(card)), scale(e2, Math.sin(card)));
+      arcPts.push(add(add(c, scale(a, vMin)), scale(radDir, r)));
+      arcPts.push(add(add(c, scale(a, vMax)), scale(radDir, r)));
+    }
+  }
+  return {
+    vMin,
+    vMax,
+    fullCircle: false,
+    thetaMin,
+    thetaMax,
+    localBounds: aabbFromPoints(arcPts, 1e-3),
+  };
 }
 
 export function angleWithinSpan(theta: number, thetaMin: number, thetaMax: number, tol = 1e-4): boolean {
