@@ -5,6 +5,8 @@ import {
   subdivideCatmullClarkWithCreases,
   evaluateCatmullClarkLimitPoint,
   convertSubdToMinimalNurbsBrep,
+  checkBrep,
+  brepMassProperties,
   exportStep,
   importStep,
 } from '../dist/index.js';
@@ -213,4 +215,93 @@ test('#5089: high-density SubD-to-NURBS conversion (cube_384f) avoids redundant 
   assert.equal(res.edgeContinuity.length, 3072);
   assert.ok(res.edgeContinuity.every((e) => e.isG0 && e.isG1), 'all 3072 smooth SubD edges must be G1 continuous');
   assert.ok(elapsedMs < 10_000, `cube_384f conversion regressed: ${elapsedMs.toFixed(1)} ms (limit 10000 ms)`);
+});
+
+function makeRegularTorusCage(majorSegs = 8, minorSegs = 6, majorR = 30, minorR = 10) {
+  const positions = [];
+  for (let j = 0; j < minorSegs; j++) {
+    const phi = (2 * Math.PI * j) / minorSegs;
+    for (let i = 0; i < majorSegs; i++) {
+      const theta = (2 * Math.PI * i) / majorSegs;
+      positions.push([
+        (majorR + minorR * Math.cos(phi)) * Math.cos(theta),
+        (majorR + minorR * Math.cos(phi)) * Math.sin(theta),
+        minorR * Math.sin(phi),
+      ]);
+    }
+  }
+  const faces = [];
+  for (let j = 0; j < minorSegs; j++) {
+    const jNext = (j + 1) % minorSegs;
+    for (let i = 0; i < majorSegs; i++) {
+      const iNext = (i + 1) % majorSegs;
+      faces.push([
+        j * majorSegs + i,
+        j * majorSegs + iNext,
+        jNext * majorSegs + iNext,
+        jNext * majorSegs + i,
+      ]);
+    }
+  }
+  return { id: 'regular_torus', positions, faces };
+}
+
+test('#5096: T-junction-free conforming strip partitioning eliminates double sewSolid on cube_96f and preserves periodic torus strip merging', () => {
+  const cube = makeBoxCage(12);
+  const c96 = subdivideCatmullClarkWithCreases(cube, 2);
+  assert.equal(c96.faces.length, 96);
+
+  // Warmup JIT before timing comparison
+  convertSubdToMinimalNurbsBrep(c96, { mergeRegularStrips: false, verifyContinuity: false });
+  convertSubdToMinimalNurbsBrep(c96, { mergeRegularStrips: true, verifyContinuity: false });
+
+  let mergeFalseMs = 0;
+  let mergeTrueMs = 0;
+  let resFalse;
+  let resTrue;
+  for (let iter = 0; iter < 3; iter++) {
+    const t0 = performance.now();
+    resFalse = convertSubdToMinimalNurbsBrep(c96, { mergeRegularStrips: false });
+    const t1 = performance.now();
+    resTrue = convertSubdToMinimalNurbsBrep(c96, { mergeRegularStrips: true });
+    const t2 = performance.now();
+    mergeFalseMs += t1 - t0;
+    mergeTrueMs += t2 - t1;
+  }
+  mergeFalseMs /= 3;
+  mergeTrueMs /= 3;
+
+  assert.equal(resTrue.sewRetryCount, 0, 'cube_96f must succeed on 1st sewSolid pass with zero fallback retries');
+  assert.equal(checkBrep(resTrue.brep, { strict: true }).valid, true);
+  assert.equal(resTrue.brep.faces.length, resFalse.brep.faces.length);
+  const ratio = mergeTrueMs / mergeFalseMs;
+  assert.ok(
+    ratio <= 1.15,
+    `cube_96f mergeRegularStrips:true (${mergeTrueMs.toFixed(1)} ms) exceeded 1.15x of false (${mergeFalseMs.toFixed(1)} ms), ratio=${ratio.toFixed(3)}`,
+  );
+
+  // Regular periodic torus: conforming strips merge into 6 periodic rings on pass 1 with identical enclosed volume
+  const torus = makeRegularTorusCage(8, 6, 30, 10);
+  const torusUnmerged = convertSubdToMinimalNurbsBrep(torus, {
+    subdivisionLevels: 0,
+    mergeRegularStrips: false,
+  });
+  const torusMerged = convertSubdToMinimalNurbsBrep(torus, {
+    subdivisionLevels: 0,
+    mergeRegularStrips: true,
+  });
+  assert.equal(torusMerged.sewRetryCount, 0, 'periodic torus must succeed on 1st sewSolid pass');
+  assert.ok(torusMerged.mergedStripCount > 0, `expected mergedStripCount > 0, got ${torusMerged.mergedStripCount}`);
+  assert.ok(
+    torusMerged.finalPatchCount < torusMerged.rawQuadCount,
+    `expected finalPatchCount (${torusMerged.finalPatchCount}) < rawQuadCount (${torusMerged.rawQuadCount})`,
+  );
+  assert.equal(checkBrep(torusMerged.brep, { strict: true }).valid, true);
+  const volUnmerged = brepMassProperties(torusUnmerged.brep, 1).volume;
+  const volMerged = brepMassProperties(torusMerged.brep, 1).volume;
+  assert.ok(volMerged > 0, `expected positive torus volume, got ${volMerged}`);
+  assert.ok(
+    Math.abs(volMerged - volUnmerged) / volUnmerged < 1e-3,
+    `merged torus volume (${volMerged.toFixed(2)}) diverged from unmerged (${volUnmerged.toFixed(2)})`,
+  );
 });

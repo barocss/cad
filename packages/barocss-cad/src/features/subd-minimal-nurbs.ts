@@ -87,6 +87,8 @@ export interface SubdToMinimalNurbsResult {
   readonly extraordinaryVertexCount: number;
   readonly creaseEdgeCount: number;
   readonly edgeContinuity: readonly EdgeContinuityCheckResult[];
+  /** Number of fallback `sewSolid` retries required (0 when conforming strip partitioning succeeds on pass 1). */
+  readonly sewRetryCount?: number;
 }
 
 interface SubdTopology {
@@ -761,6 +763,160 @@ function subdAlignRegularNeighbor(
   return null;
 }
 
+function subdOppositeFace(topo: SubdTopology, a: number, b: number, faceIndex: number): number {
+  const adj = topo.edgeKeyToFaces.get(subdEdgeKey(a, b));
+  if (!adj || adj.length !== 2) return -1;
+  return adj[0] === faceIndex ? adj[1] : adj[1] === faceIndex ? adj[0] : -1;
+}
+
+function subdLateralEdgeVerts(
+  quad: readonly [number, number, number, number],
+  side: 'v0' | 'v1',
+  reversed: boolean,
+): readonly [number, number] {
+  const a = side === 'v0' ? quad[0] : quad[3];
+  const b = side === 'v0' ? quad[1] : quad[2];
+  return reversed ? [b, a] : [a, b];
+}
+
+function subdIsLateralSideConforming(
+  topo: SubdTopology,
+  chains: readonly (readonly SubdRawPatch[])[],
+  stripOfFace: Int32Array,
+  posInStrip: Int32Array,
+  stripIdx: number,
+  side: 'v0' | 'v1',
+): boolean {
+  const chain = chains[stripIdx];
+  const k = chain.length;
+  if (k <= 1) return true;
+
+  const [a0, b0] = subdLateralEdgeVerts(chain[0].quad, side, false);
+  const opp0 = subdOppositeFace(topo, a0, b0, chain[0].faceIndex);
+  if (opp0 < 0) return false;
+
+  const nbrStripIdx = stripOfFace[opp0];
+  if (nbrStripIdx === stripIdx) return false;
+  const nbrChain = chains[nbrStripIdx];
+  if (nbrChain.length !== k) return false;
+
+  const p0 = posInStrip[opp0];
+  let reverseOrder: boolean;
+  if (p0 === 0) {
+    reverseOrder = false;
+  } else if (p0 === k - 1) {
+    reverseOrder = true;
+  } else {
+    return false;
+  }
+
+  const nq0 = nbrChain[p0].quad;
+  const [nv0a, nv0b] = subdLateralEdgeVerts(nq0, 'v0', reverseOrder);
+  const [nv1a, nv1b] = subdLateralEdgeVerts(nq0, 'v1', reverseOrder);
+  let nbrSide: 'v0' | 'v1';
+  if (nv0a === a0 && nv0b === b0) {
+    nbrSide = 'v0';
+  } else if (nv1a === a0 && nv1b === b0) {
+    nbrSide = 'v1';
+  } else {
+    return false;
+  }
+
+  for (let m = 1; m < k; m++) {
+    const [am, bm] = subdLateralEdgeVerts(chain[m].quad, side, false);
+    const oppM = subdOppositeFace(topo, am, bm, chain[m].faceIndex);
+    if (oppM < 0) return false;
+    const expectedPos = reverseOrder ? k - 1 - m : m;
+    if (stripOfFace[oppM] !== nbrStripIdx || posInStrip[oppM] !== expectedPos) {
+      return false;
+    }
+    const [na, nb] = subdLateralEdgeVerts(nbrChain[expectedPos].quad, nbrSide, reverseOrder);
+    if (na !== am || nb !== bm) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Enforces T-junction-free 1-to-1 lateral boundary conformity across all candidate merged strips
+ * on a closed cage via an O(F) fixpoint worklist. Any merged strip whose `v=0` or `v=1` lateral
+ * boundary does not match a single neighboring strip of identical length and edge sequence is
+ * split back into 1-quad patches before `sewSolid` runs, eliminating wasted failed-sew retries.
+ */
+function subdEnforceConformingStrips(
+  topo: SubdTopology,
+  chains: SubdRawPatch[][],
+): void {
+  const faceCount = topo.faces.length;
+  const stripOfFace = new Int32Array(faceCount);
+  const posInStrip = new Int32Array(faceCount);
+  for (let s = 0; s < chains.length; s++) {
+    const ch = chains[s];
+    for (let m = 0; m < ch.length; m++) {
+      stripOfFace[ch[m].faceIndex] = s;
+      posInStrip[ch[m].faceIndex] = m;
+    }
+  }
+
+  const initialStripCount = chains.length;
+  const inQueue = new Uint8Array(initialStripCount);
+  const queue: number[] = [];
+  for (let s = 0; s < initialStripCount; s++) {
+    if (chains[s].length > 1) {
+      inQueue[s] = 1;
+      queue.push(s);
+    }
+  }
+
+  let qHead = 0;
+  while (qHead < queue.length) {
+    const s = queue[qHead++];
+    inQueue[s] = 0;
+    const ch = chains[s];
+    if (ch.length <= 1) continue;
+
+    if (
+      subdIsLateralSideConforming(topo, chains, stripOfFace, posInStrip, s, 'v0') &&
+      subdIsLateralSideConforming(topo, chains, stripOfFace, posInStrip, s, 'v1')
+    ) {
+      continue;
+    }
+
+    const affectedNeighbors = new Set<number>();
+    for (let m = 0; m < ch.length; m++) {
+      const q = ch[m].quad;
+      const fIdx = ch[m].faceIndex;
+      const v0Opp = subdOppositeFace(topo, q[0], q[1], fIdx);
+      if (v0Opp >= 0) {
+        const ns = stripOfFace[v0Opp];
+        if (ns !== s && chains[ns].length > 1) affectedNeighbors.add(ns);
+      }
+      const v1Opp = subdOppositeFace(topo, q[3], q[2], fIdx);
+      if (v1Opp >= 0) {
+        const ns = stripOfFace[v1Opp];
+        if (ns !== s && chains[ns].length > 1) affectedNeighbors.add(ns);
+      }
+    }
+
+    chains[s] = [ch[0]];
+    stripOfFace[ch[0].faceIndex] = s;
+    posInStrip[ch[0].faceIndex] = 0;
+    for (let m = 1; m < ch.length; m++) {
+      const newStripIdx = chains.length;
+      chains.push([ch[m]]);
+      stripOfFace[ch[m].faceIndex] = newStripIdx;
+      posInStrip[ch[m].faceIndex] = 0;
+    }
+
+    for (const ns of affectedNeighbors) {
+      if (!inQueue[ns]) {
+        inQueue[ns] = 1;
+        queue.push(ns);
+      }
+    }
+  }
+}
+
 function subdMergePatchChainAlongU(
   id: string,
   chain: readonly SubdRawPatch[],
@@ -1000,6 +1156,7 @@ export function convertSubdToMinimalNurbsBrep(
   const consumed = new Array<boolean>(rawPatches.length).fill(false);
 
   if (mergeStrips) {
+    const chains: SubdRawPatch[][] = [];
     for (let i = 0; i < rawPatches.length; i++) {
       if (consumed[i]) continue;
       consumed[i] = true;
@@ -1026,6 +1183,13 @@ export function convertSubdToMinimalNurbsBrep(
           }
         }
       }
+      chains.push(chain);
+    }
+    if (isClosedCage) {
+      subdEnforceConformingStrips(topo, chains);
+    }
+    for (let ci = 0; ci < chains.length; ci++) {
+      const chain = chains[ci];
       if (chain.length > 1) mergedStripCount++;
       descriptors.push(subdMergePatchChainAlongU(`${id}_p${descriptors.length}`, chain));
     }
@@ -1036,12 +1200,14 @@ export function convertSubdToMinimalNurbsBrep(
   }
 
   let brep: Brep;
+  let sewRetryCount = 0;
   if (isClosedCage) {
     try {
       brep = sewSolid({ id, surfaces: descriptors.map((d) => d.surface), tolerance: sewTol });
     } catch (cause) {
-      // If greedy regular-strip merging created T-junctions against unmerged neighbors, fall back to exact unmerged patches.
+      // Defensive fallback if geometric tolerances prevent sewing a conforming multi-span strip.
       if (mergeStrips && mergedStripCount > 0) {
+        sewRetryCount = 1;
         descriptors.length = 0;
         mergedStripCount = 0;
         for (let i = 0; i < rawPatches.length; i++) {
@@ -1072,5 +1238,6 @@ export function convertSubdToMinimalNurbsBrep(
     extraordinaryVertexCount,
     creaseEdgeCount,
     edgeContinuity,
+    sewRetryCount,
   };
 }
