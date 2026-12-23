@@ -77,7 +77,7 @@ test('Articulated flexible sub-assembly Steiner CoM and world inertia tensor mat
   const sbTop = sbFaces.find(([, f]) => f.kind === 'plane' && f.normal[2] > 0.9 && Math.abs(f.point[2] - 10) < 0.1)![0];
   const armPin = armFaces.find(([, f]) => f.kind === 'cylinder')![0];
   const armBot = armFaces.find(([, f]) => f.kind === 'plane' && f.normal[2] < -0.9)![0];
-  const armFrontY = armFaces.find(([, f]) => f.normal !== undefined && f.kind === 'plane' && f.normal[1] < -0.9)![0];
+  const armFrontY = armFaces.find(([, f]) => f.kind === 'plane' && f.normal[1] < -0.9)![0];
 
   subAsm = addMate(subAsm, { kind: 'concentric', a: { part: BASE, face: sbPin }, b: { part: addedArm.id, face: armPin } }).doc;
   subAsm = addMate(subAsm, { kind: 'coincident', a: { part: BASE, face: sbTop }, b: { part: addedArm.id, face: armBot } }).doc;

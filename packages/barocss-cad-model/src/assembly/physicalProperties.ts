@@ -480,7 +480,7 @@ function resolveInstanceWorldPhysics(
       inertiaWorldKgM2,
       provenance: resolved.provenance,
       overridden: resolved.overridden,
-      ...(resolved.sourceNote !== undefined ? { sourceNote: ovSource(resolved) } : {}),
+      ...(resolved.sourceNote !== undefined ? { sourceNote: resolved.sourceNote } : {}),
       ...(resolved.documentRef !== undefined ? { documentRef: resolved.documentRef } : {}),
       collisionEnabled: col.enabled,
       collisionMode: col.mode,
@@ -504,10 +504,6 @@ function resolveInstanceWorldPhysics(
       missingOut,
     );
   }
-}
-
-function ovSource(r: ResolvedBodyPhysical): string {
-  return r.sourceNote!;
 }
 
 /**
