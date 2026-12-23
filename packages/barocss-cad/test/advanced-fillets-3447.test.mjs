@@ -534,3 +534,118 @@ test('#5132: filletEdgesResilient on cyl − sphere ∪ cone − circ_pat stitch
   const postVol = brepMassProperties(res.brep, 1, { quadratureSegments: 32 }).volume;
   assert.ok(postVol > 0 && postVol < preVol, `#5132 convex rim fillet must reduce volume: ${postVol} vs ${preVol}`);
 });
+
+test('#5097: filletEdgesResilient on box minus tilted cylinder unioned with eccentric cylinder boss produces strict manifold solids without 1-use STITCH_OPEN_EDGE (seeds 30037, 30091, 30007, 30103)', () => {
+  const mulberry32 = (seed) => {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const rotMat = (rx, ry, rz) => {
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    return [
+      cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx,
+      sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx,
+      -sy, cy * sx, cy * cx,
+    ];
+  };
+  const makeNamedBox = (cx, cy, cz, dx, dy, dz, tag) => {
+    const x0 = cx - dx * 0.5, x1 = cx + dx * 0.5;
+    const y0 = cy - dy * 0.5, y1 = cy + dy * 0.5;
+    const z0 = cz - dz * 0.5;
+    return brepFromPrismatic(
+      prismaticFromProfile({
+        outer: [
+          { kind: 'line', start: [x0, y0] },
+          { kind: 'line', start: [x1, y0] },
+          { kind: 'line', start: [x1, y1] },
+          { kind: 'line', start: [x0, y1] },
+        ],
+        from: z0,
+        height: dz,
+        tag,
+      }),
+      { id: tag },
+    );
+  };
+  const ensureNames = (b, prefix = 'b') => {
+    const faces = b.faces.map((f, i) => (f.name ? f : { ...f, name: `${prefix}.face${i}` }));
+    const faceById = new Map(faces.map(f => [f.id, f]));
+    const loopFace = new Map(b.loops.map(l => [l.id, l.face]));
+    const edgeFaces = new Map();
+    for (const co of b.coedges) {
+      const fn = faceById.get(loopFace.get(co.loop))?.name;
+      if (!fn) continue;
+      const arr = edgeFaces.get(co.edge) ?? [];
+      if (!arr.includes(fn)) arr.push(fn);
+      edgeFaces.set(co.edge, arr);
+    }
+    const seen = new Map();
+    const edges = b.edges.map((e, i) => {
+      if (e.name) return e;
+      const fns = (edgeFaces.get(e.id) ?? []).sort();
+      const base = fns.length === 2 ? `${fns[0]}|${fns[1]}` : `${prefix}.edge${i}`;
+      const cnt = (seen.get(base) ?? 0) + 1;
+      seen.set(base, cnt);
+      return { ...e, name: cnt === 1 ? base : `${base}#${cnt}` };
+    });
+    return { ...b, faces, edges };
+  };
+
+  for (const seed of [30037, 30091, 30007, 30103]) {
+    const rng = mulberry32(seed);
+    const box = makeNamedBox(0, 0, 12, 46 + rng() * 14, 36 + rng() * 12, 24, `s${seed}_blk`);
+    const c1 = transformBrep(createCylinderBrep(4 + rng() * 3, 38, { id: `s${seed}_c1` }), {
+      matrix: rotMat((rng() - 0.5) * 0.18, (rng() - 0.5) * 0.18, (rng() - 0.5) * 0.25),
+      offset: [(rng() - 0.5) * 6, (rng() - 0.5) * 6, -4],
+    });
+    const c2 = createCylinderBrep(5.5 + rng() * 3, 32, {
+      center: [(rng() - 0.5) * 7, (rng() - 0.5) * 7, -2],
+      id: `s${seed}_c2`,
+    });
+    const b1 = ensureNames(booleanAnalytic(box, c1, 'difference', { id: `s${seed}_d0` }), `s${seed}_d0`);
+    const body = ensureNames(booleanAnalytic(b1, c2, 'union', { id: `s${seed}_u1` }), `s${seed}_u1`);
+    const preChk = checkBrep(body, { strict: true });
+    assert.equal(preChk.valid, true, `#5097 seed=${seed} pre-fillet strict check failed: ${preChk.issues.join('; ')}`);
+
+    const interEdges = body.edges.filter((e) => {
+      const n = e.name ?? '';
+      if (!n.includes('|')) return false;
+      const [lhs, rhs] = n.split('|');
+      return lhs.split('.')[0] !== rhs.split('.')[0];
+    });
+    const target = interEdges[Math.floor(rng() * interEdges.length)];
+    const radius = 0.8 + rng() * 1.1;
+
+    if (seed === 30037) {
+      // Seed 30037 target edge genuinely runs off its adjacent face near z=24; verify clean structured refusal
+      // (never a 1-use STITCH_OPEN_EDGE) and verify top rim edge succeeds strictly.
+      assert.throws(
+        () => filletEdgesResilient(body, [target.name], radius, { id: `s${seed}_fil` }),
+        (err) => err instanceof BrepError && /PARAMETER:\s*\[CONTACT_LEAVES_FACE\]/.test(err.message),
+        `#5097 seed=${seed} must emit structured CONTACT_LEAVES_FACE refusal`,
+      );
+      const topEdge = interEdges.find((e) => (e.name ?? '').includes('blk.top'));
+      assert.ok(topEdge, '#5097 seed=30037 should have a blk.top intersection edge');
+      const topRes = filletEdgesResilient(body, [topEdge.name], radius, { id: `s${seed}_top_fil` });
+      const topChk = checkBrep(topRes.brep, { strict: true });
+      assert.equal(topChk.valid, true, `#5097 seed=30037 top fillet invalid: ${topChk.issues.join('; ')}`);
+      assert.equal(topChk.counts.bodies, 1);
+      continue;
+    }
+
+    const res = filletEdgesResilient(body, [target.name], radius, { id: `s${seed}_fil` });
+    const postChk = checkBrep(res.brep, { strict: true });
+    assert.equal(postChk.valid, true, `#5097 seed=${seed} post-fillet invalid: ${postChk.issues.join('; ')}`);
+    assert.equal(postChk.counts.bodies, 1, `#5097 seed=${seed} post-fillet bodies`);
+    assert.equal(postChk.counts.shells, 1, `#5097 seed=${seed} post-fillet shells`);
+    assert.ok(res.volumeAfterMM3 > 0 && Number.isFinite(res.volumeAfterMM3), `#5097 seed=${seed} positive volume`);
+  }
+});

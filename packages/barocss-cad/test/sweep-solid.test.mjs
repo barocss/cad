@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, CadPartError, massPropertiesOf, BrepError, brepMassProperties } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, CadPartError, massPropertiesOf, BrepError, brepMassProperties, booleanAnalytic } from '../dist/index.js';
 import { sweepSolid } from '../dist/brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../dist/features/smooth-sweep-solid.js';
 
@@ -85,4 +85,45 @@ test('#5094: sweepSolid and trySmoothSweepSolid derive deterministic orthonormal
     () => sweepSolid({ outer: sq, path: null }),
     err => err instanceof BrepError && err.code === 'INPUT',
   );
+});
+
+test('#5093: sequential union of 4 curved hollow sweepSolid runners stays strictly manifold without degenerate 1-use STITCH_OPEN_EDGE', () => {
+  const circlePts = (r, n = 12) => Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2;
+    return [r * Math.cos(a), r * Math.sin(a)];
+  });
+  const makeRunner = (sx, i) => sweepSolid({
+    outer: circlePts(9, 12),
+    holes: [circlePts(6.5, 12)],
+    path: {
+      kind: 'curve',
+      id: `run_p${i}`,
+      degree: 3,
+      knots: [0, 0, 0, 0, 1, 1, 1, 1],
+      controlPoints: [
+        [sx, 0, 4],
+        [sx * 0.85, 0, 26],
+        [sx * 0.3, 0, 44],
+        [sx * 0.12, 0, 62],
+      ],
+      weights: [1, 1, 1, 1],
+    },
+    xAxis: [1, 0, 0],
+    yAxis: [0, 1, 0],
+    id: `run_${i}`,
+  });
+
+  const runners = [-45, -15, 15, 45].map((sx, i) => makeRunner(sx, i));
+  const singleVols = runners.map(r => brepMassProperties(r, 1).volume);
+  const sumVol = singleVols.reduce((a, b) => a + b, 0);
+  let merged = runners[0];
+  for (let i = 1; i < runners.length; i++) {
+    merged = booleanAnalytic(merged, runners[i], 'union', { id: `run_u${i}` });
+    const chk = checkBrep(merged, { strict: true });
+    assert.equal(chk.valid, true, `#5093 union ${i} strict check failed: ${chk.issues.join('; ')}`);
+    assert.equal(chk.counts.bodies, 1, `#5093 union ${i} bodies`);
+    assert.ok(chk.counts.shells >= 1, `#5093 union ${i} shells`);
+  }
+  const finalVol = brepMassProperties(merged, 1).volume;
+  assert.ok(finalVol > Math.max(...singleVols) && finalVol < sumVol, `#5093 merged volume ${finalVol} out of bounds (${Math.max(...singleVols)}..${sumVol})`);
 });

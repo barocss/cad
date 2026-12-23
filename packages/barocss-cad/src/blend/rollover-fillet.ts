@@ -1978,6 +1978,43 @@ export function filletEdgesResilient(
     }
   }
 
+  // Strategy 5: If post-boolean chain healing altered the requested edge set (e.g. bridging or
+  // splitting sliver edges across a kink) and Strategies 1–4 failed on the healed set, retry
+  // directly on the caller's original edgeNames (#5097).
+  const selectionChangedByHeal =
+    heal.bridgedSliverEdges.length > 0 ||
+    targetNames.length !== edgeNames.length ||
+    targetNames.some((n, i) => n !== edgeNames[i]);
+  if (selectionChangedByHeal && edgeNames.length > 0) {
+    try {
+      const rawBrep = finishBrepEdges(body, edgeNames, radiusMM, 'fillet', opId);
+      const val = validateFilletSolid(rawBrep, body.bodies.length);
+      if (val.ok) {
+        const applied = [...edgeNames];
+        warnings.push('Applied fillet directly on requested edges after post-boolean chain healing failed.');
+        const finalBrep = attachOperationLineage(rawBrep, [body], opId, 'fillet', { generatedSourceEdges: applied });
+        return {
+          brep: finalBrep,
+          strategy: 'direct',
+          radiusMM,
+          appliedEdgeNames: applied,
+          healedChains: heal.chains,
+          consumedFaceNames: [],
+          bridgedSliverEdges: [],
+          droppedTangentEdges: heal.droppedTangentEdges,
+          analysis,
+          volumeBeforeMM3: volBefore,
+          volumeAfterMM3: val.volume,
+          volumeDeltaMM3: val.volume - volBefore,
+          check: val.check,
+          warnings,
+        };
+      }
+    } catch {
+      // Keep lastError from Strategies 1–4.
+    }
+  }
+
   if (lastError instanceof BrepError) {
     throw lastError;
   }
