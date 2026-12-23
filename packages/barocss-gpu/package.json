@@ -1,6 +1,6 @@
 {
   "name": "@barocss/gpu",
-  "version": "0.5.90",
+  "version": "0.5.91",
   "private": false,
   "type": "module",
   "sideEffects": false,
