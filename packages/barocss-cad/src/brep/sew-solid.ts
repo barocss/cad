@@ -573,7 +573,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     const c0 = weldTrack(evaluateCurve(curve, t0));
     const c1 = weldTrack(evaluateCurve(curve, t1));
     if (maxGap[i] > maxObservedGap) maxObservedGap = maxGap[i];
-    const edgeTol = Math.max(sideMeta[i].origTol, sideMeta[j].origTol, maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0);
+    const edgeTol = Math.max(sideMeta[i].origTol, sideMeta[j].origTol, maxGap[i] > 1e-7 ? maxGap[i] * 1.15 : 0);
     edges.push({ id: eid, curve, vertices: [`${id}_v${c0}`, `${id}_v${c1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
     if (sides[i].face !== sides[j].face) adj.push([sides[i].face, (sides[j].face << 1) | same[i]]);
 
@@ -596,8 +596,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const edgeById = new Map(edges.map(e => [e.id, e]));
   const vertexByIdAll = new Map(vertices.map(v => [v.id, v]));
 
-  // Record actual observed seam gap tolerance instead of stamping the search radius onto 0-gap edges (#4381).
-  const brepTol = Math.min(tol, Math.max(maxInputTol, maxObservedGap * 2));
+  // Record actual observed seam gap tolerance instead of stamping the search radius onto 0-gap edges (#4381, #5128).
+  const brepTol = Math.min(tol, Math.max(maxInputTol, maxObservedGap * 1.15));
 
   const buildFaceInput = (fi: number, fl: Int8Array, seenNames: Map<string, number>): BrepFaceInput => {
     const { brepIdx, face, loopById } = faceEntries[fi];

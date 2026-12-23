@@ -155,7 +155,28 @@ function unitArc(sweep: number): { pts: XY[]; w: number[]; knots: number[] } {
   return { pts, w, knots };
 }
 
+function validateRevolveInput(input: RevolveInput): void {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.profile)) {
+    throw new BrepError('INPUT', 'revolve: input must be an object with a profile array');
+  }
+  if (
+    !input.axis ||
+    typeof input.axis !== 'object' ||
+    !Array.isArray(input.axis.origin) ||
+    input.axis.origin.length < 2 ||
+    !Number.isFinite(input.axis.origin[0]) ||
+    !Number.isFinite(input.axis.origin[1]) ||
+    !Array.isArray(input.axis.direction) ||
+    input.axis.direction.length < 2 ||
+    !Number.isFinite(input.axis.direction[0]) ||
+    !Number.isFinite(input.axis.direction[1])
+  ) {
+    throw new BrepError('INPUT', 'revolve: input.axis must have finite 2D origin and direction arrays');
+  }
+}
+
 export function revolveProfile(input: RevolveInput): Brep {
+  validateRevolveInput(input);
   if (input.holes?.length) return revolveHollow(input);
   return revolveOuterProfile(input);
 }
@@ -167,6 +188,7 @@ interface SweepClearance {
 
 /** Revolve a Sweep section while keeping every point strictly on the outward side of the axis. */
 export function revolveSweepProfile(input: RevolveInput, clearance: SweepClearance): Brep {
+  validateRevolveInput(input);
   return input.holes?.length ? revolveHollow(input, clearance) : revolveOuterProfile(input, clearance);
 }
 

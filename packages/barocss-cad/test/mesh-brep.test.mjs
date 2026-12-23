@@ -78,3 +78,22 @@ test('#2046 brepFromTriangles assigns persistent edge names so edges resolve in 
   assert.ok(checkBrep(filleted).valid);
   assert.ok(volume(filleted) < 1000 && volume(filleted) > 990);
 });
+
+test('#5129: readObj strips trailing inline # comments on v and f lines and rejects malformed extra non-numeric tokens on v lines', () => {
+  const obj = [
+    'v 0 0 0 # corner 0',
+    'v 10 0 0 # corner 1',
+    'v 10 10 0',
+    'v 0 10 0',
+    'f 1 2 3 4 # quad face',
+  ].join('\n');
+  const { positions, indices } = readObj(obj);
+  assert.equal(positions.length, 4 * 3);
+  assert.equal(indices.length, 2 * 3);
+  assert.deepEqual(positions.slice(0, 6), [0, 0, 0, 10, 0, 0]);
+
+  assert.throws(
+    () => readObj('v 0 0 0 junk\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'),
+    e => isMeshBrepError(e) && /not three numbers/.test(e.message),
+  );
+});

@@ -409,11 +409,15 @@ function triangulateObjPolygon(positions: readonly number[], vs: readonly number
 export function readObj(text: string): { positions: number[]; indices: number[] } {
   const positions: number[] = [], indices: number[] = [];
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
+    const hashIdx = raw.indexOf('#');
+    const line = (hashIdx >= 0 ? raw.slice(0, hashIdx) : raw).trim();
     if (line.startsWith('v ')) {
-      const [x, y, z] = line.slice(2).trim().split(/\s+/).map(Number);
-      if (![x, y, z].every(Number.isFinite)) throw meshBrepError(`the OBJ has a vertex that is not three numbers: ${line}`);
-      positions.push(x, y, z);
+      const tokens = line.slice(2).trim().split(/\s+/);
+      const nums = tokens.map(Number);
+      if (tokens.length < 3 || tokens.length > 6 || !nums.every(Number.isFinite)) {
+        throw meshBrepError(`the OBJ has a vertex that is not three numbers: ${line}`);
+      }
+      positions.push(nums[0], nums[1], nums[2]);
     } else if (line.startsWith('f ')) {
       const n = positions.length / 3;
       const vs = line.slice(2).trim().split(/\s+/).map(w => { const i = Number(w.split('/')[0]); return i < 0 ? n + i : i - 1; });
