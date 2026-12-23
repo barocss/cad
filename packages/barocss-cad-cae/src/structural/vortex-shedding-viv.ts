@@ -1,4 +1,4 @@
-// #2398 Wave 24 Item 1: Vortex-Induced Vibration (VIV) & Strouhal Vortex-Shedding Analyzer (ASME PTC 19.3 / Blevins)
+// Vortex-Induced Vibration (VIV) & Strouhal Vortex-Shedding Analyzer (ASME PTC 19.3 TW / Blevins / Eurocode EN 1991-1-4)
 
 export type VivLockInStatus = 'safe' | 'inline-lockin-risk' | 'crossflow-lockin-risk';
 
@@ -41,6 +41,12 @@ export interface VortexSheddingVivResult {
   readonly lockInStatus: VivLockInStatus;
   readonly asmeFrequencySafe: boolean;
 }
+
+// In the 4*pi Scruton convention Sc = 4*pi*m_eff*zeta / (rho * D^2) = 2*pi * N_s:
+//  - In-line VIV suppression requires Sc >= 10.0 (King 1977 / EN 1991-1-4, corresponding to N_s >= 1.6)
+//  - Upper-branch cross-flow synchronization (4 <= U_r <= 10) persists when Sc < 16.0 (N_s < 2.55)
+const INLINE_SCRUTON_SUPPRESSION = 10.0;
+const CROSSFLOW_UPPER_BRANCH_SCRUTON_SUPPRESSION = 16.0;
 
 /**
  * Evaluates vortex-induced vibration (VIV) of a circular cylinder (thermowell, mast, riser, pipe)
@@ -105,15 +111,27 @@ export function analyzeVortexSheddingViv(
   const resonantCrossFlowAmplitudeMm = resonantCrossFlowAmplitudeOverD * D * 1000;
 
   let lockInStatus: VivLockInStatus = 'safe';
-  if (frequencyRatioFsOverFn >= 0.8 && frequencyRatioFsOverFn <= 1.25) {
+  if (
+    (frequencyRatioFsOverFn >= 0.8 && frequencyRatioFsOverFn <= 1.25) ||
+    (reducedVelocityUr >= 4.0 &&
+      reducedVelocityUr <= 10.0 &&
+      scrutonNumber < CROSSFLOW_UPPER_BRANCH_SCRUTON_SUPPRESSION)
+  ) {
     lockInStatus = 'crossflow-lockin-risk';
-  } else if (frequencyRatioFsOverFn >= 0.4 && frequencyRatioFsOverFn < 0.8 && scrutonNumber < 2.5) {
+  } else if (
+    frequencyRatioFsOverFn >= 0.4 &&
+    frequencyRatioFsOverFn < 0.8 &&
+    scrutonNumber < INLINE_SCRUTON_SUPPRESSION
+  ) {
     lockInStatus = 'inline-lockin-risk';
   }
 
-  // ASME PTC 19.3 TW conservative criterion: f_s / f_n < 0.8 (and < 0.4 if low Scruton damping)
+  // ASME PTC 19.3 TW frequency criterion: stay below fundamental cross-flow resonance (f_s/f_n < 0.8)
+  // and below in-line resonance (f_s/f_n < 0.4) unless Scruton damping suppresses in-line lock-in.
   const asmeFrequencySafe =
-    frequencyRatioFsOverFn < 0.8 && (frequencyRatioFsOverFn < 0.4 || scrutonNumber >= 2.5);
+    lockInStatus === 'safe' &&
+    frequencyRatioFsOverFn < 0.8 &&
+    (frequencyRatioFsOverFn < 0.4 || scrutonNumber >= INLINE_SCRUTON_SUPPRESSION);
 
   return {
     reynoldsNumber,

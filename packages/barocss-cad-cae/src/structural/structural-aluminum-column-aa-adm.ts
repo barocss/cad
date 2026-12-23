@@ -3,9 +3,11 @@ import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
 /**
  * Aluminum Association ADM Structural Aluminum Compression Column & Weld HAZ Solver
  *
- * Benchmarks STAAD.Pro, Dlubal RFEM & Aluminum Design Manual (ADM Ch. B & E):
+ * Reference formulation: Aluminum Design Manual (ADM 2020 Ch. B & E):
  * - Extruded 6061-T6, 6063-T6, and 5083-H116 alloys with unwelded vs welded HAZ properties
- * - ADM buckling constants (B_c, D_c, C_c) for artificially aged and non-artificially aged tempers
+ * - ADM buckling constants (B_c, D_c, C_c) for artificially aged (Table B.4.2) and
+ *   non-artificially aged / welded HAZ (Table B.4.1) tempers
+ * - ADM Section E.3.1 Eq. E.3-1 welded member buckling capacity (including full-perimeter end welds)
  * - Yielding, inelastic straight-line buckling, and Euler elastic buckling limit states
  * - LRFD available axial capacity phi*P_n, demand utilization, and governing buckling regime
  */
@@ -27,6 +29,8 @@ export interface AluminumColumnAdmInput {
   effectiveLengthFactorK?: number;
   /** Welding condition affecting Heat-Affected Zone (HAZ) strength (default 'unwelded') */
   weldCondition?: AluminumWeldCondition;
+  /** Optional HAZ area ratio A_wz / A_g in (0, 1] for partial end welds (default 1.0 full-section weld) */
+  weldAreaRatio?: number;
   /** Factored axial compression demand P_u (kN) */
   factoredAxialLoadKn: number;
   /** LRFD column compression resistance factor phi_c (default 0.90 per ADM) */
@@ -85,10 +89,16 @@ const ALLOY_PROPS: Record<AluminumStructuralAlloy, AlloyProps> = {
   },
 };
 
+const VALID_WELD_CONDITIONS: Record<AluminumWeldCondition, true> = {
+  unwelded: true,
+  welded_ends_only: true,
+  welded_interior_or_full: true,
+};
+
 function computeAdmBucklingConstants(
   fcyMpa: number,
   ecMpa: number,
-  useArtificiallyAgedCurve: boolean
+  useArtificiallyAgedCurve: boolean,
 ): { bc: number; dc: number; cc: number } {
   if (useArtificiallyAgedCurve) {
     // ADM Table B.4.2 (2250 ksi = 15513 MPa)
@@ -104,12 +114,33 @@ function computeAdmBucklingConstants(
   return { bc, dc, cc };
 }
 
+function evaluateColumnBucklingStress(
+  slendernessRatio: number,
+  fcyMpa: number,
+  ecMpa: number,
+  bc: number,
+  dc: number,
+  cc: number,
+): { fcMpa: number; regime: AluminumColumnRegime } {
+  if (slendernessRatio >= cc) {
+    return {
+      fcMpa: (Math.PI * Math.PI * ecMpa) / (slendernessRatio * slendernessRatio),
+      regime: 'elastic_euler_buckling',
+    };
+  }
+  const inelastic = bc - dc * slendernessRatio;
+  if (inelastic >= fcyMpa) {
+    return { fcMpa: fcyMpa, regime: 'yielding' };
+  }
+  return { fcMpa: inelastic, regime: 'inelastic_buckling' };
+}
+
 /**
  * Evaluates structural aluminum compression column buckling capacity per Aluminum
  * Association ADM (Ch. B & E), including weld heat-affected zone (HAZ) softening.
  */
 export function analyzeAluminumColumnAdm(
-  input: AluminumColumnAdmInput
+  input: AluminumColumnAdmInput,
 ): AluminumColumnAdmResult {
   assertAllFiniteFields(input, 'analyzeAluminumColumnAdm');
   const {
@@ -119,44 +150,65 @@ export function analyzeAluminumColumnAdm(
     unbracedLengthM: L,
     effectiveLengthFactorK: K = 1.0,
     weldCondition = 'unwelded',
+    weldAreaRatio = 1.0,
     factoredAxialLoadKn: puKn,
     phiCompression: phi = 0.9,
   } = input;
 
-  if (ag <= 0 || r <= 0 || L <= 0 || K <= 0 || puKn < 0 || phi <= 0 || phi > 1) {
-    throw new Error('Column area, radius of gyration, length, K-factor, load, and phi must be valid');
+  if (
+    ag <= 0 ||
+    r <= 0 ||
+    L <= 0 ||
+    K <= 0 ||
+    puKn < 0 ||
+    phi <= 0 ||
+    phi > 1 ||
+    weldAreaRatio <= 0 ||
+    weldAreaRatio > 1
+  ) {
+    throw new RangeError('Column area, radius of gyration, length, K-factor, weldAreaRatio, load, and phi must be valid');
   }
 
   const props = assertOwnKey(ALLOY_PROPS, alloy, 'alloy');
+  assertOwnKey(VALID_WELD_CONDITIONS, weldCondition, 'weldCondition');
+
   const slendernessRatio = (K * L * 1000) / r;
 
-  const useHazForBuckling = weldCondition === 'welded_interior_or_full';
-  const effectiveFcyMpa = useHazForBuckling ? props.fcyWeldedMpa : props.fcyUnweldedMpa;
-  const useAgedCurve = props.artificiallyAged && !useHazForBuckling;
+  // ADM 2020 Section E.3.1 Eq. E.3-1: welded members use HAZ buckling constants (Table B.4.1, F_cyw)
+  // across the HAZ area fraction A_wz / A_g (1.0 for full-section welds, including full-perimeter end welds).
+  const isWelded = weldCondition !== 'unwelded';
+  const effectiveFcyMpa = isWelded ? props.fcyWeldedMpa : props.fcyUnweldedMpa;
+  const useAgedCurve = props.artificiallyAged && !isWelded;
 
   const { bc, dc, cc } = computeAdmBucklingConstants(effectiveFcyMpa, props.ecMpa, useAgedCurve);
+  const hazEval = evaluateColumnBucklingStress(
+    slendernessRatio,
+    effectiveFcyMpa,
+    props.ecMpa,
+    bc,
+    dc,
+    cc,
+  );
 
-  let nominalCriticalStressMpa: number;
-  let governingRegime: AluminumColumnRegime;
+  let nominalCriticalStressMpa = hazEval.fcMpa;
+  const governingRegime: AluminumColumnRegime = hazEval.regime;
 
-  if (slendernessRatio >= cc) {
-    nominalCriticalStressMpa = (Math.PI * Math.PI * props.ecMpa) / (slendernessRatio * slendernessRatio);
-    governingRegime = 'elastic_euler_buckling';
-  } else {
-    const inelastic = bc - dc * slendernessRatio;
-    if (inelastic >= effectiveFcyMpa) {
-      nominalCriticalStressMpa = effectiveFcyMpa;
-      governingRegime = 'yielding';
-    } else {
-      nominalCriticalStressMpa = inelastic;
-      governingRegime = 'inelastic_buckling';
-    }
-  }
-
-  // ADM E.2: welded ends only cap yielding at welded HAZ F_cy,w while column buckling uses unwelded curve
-  if (weldCondition === 'welded_ends_only' && nominalCriticalStressMpa > props.fcyWeldedMpa) {
-    nominalCriticalStressMpa = props.fcyWeldedMpa;
-    governingRegime = 'yielding';
+  if (weldCondition === 'welded_ends_only' && weldAreaRatio < 1.0 && K <= 1.0) {
+    const unweldedConsts = computeAdmBucklingConstants(
+      props.fcyUnweldedMpa,
+      props.ecMpa,
+      props.artificiallyAged,
+    );
+    const unweldedEval = evaluateColumnBucklingStress(
+      slendernessRatio,
+      props.fcyUnweldedMpa,
+      props.ecMpa,
+      unweldedConsts.bc,
+      unweldedConsts.dc,
+      unweldedConsts.cc,
+    );
+    nominalCriticalStressMpa =
+      weldAreaRatio * hazEval.fcMpa + (1 - weldAreaRatio) * unweldedEval.fcMpa;
   }
 
   const nominalAxialCapacityKn = (nominalCriticalStressMpa * ag) / 1000;
@@ -167,7 +219,7 @@ export function analyzeAluminumColumnAdm(
   return {
     alloy,
     weldCondition,
-    effectiveFcyMpa: weldCondition === 'unwelded' ? props.fcyUnweldedMpa : props.fcyWeldedMpa,
+    effectiveFcyMpa,
     compressiveModulusMpa: props.ecMpa,
     slendernessRatio,
     bucklingConstBcMpa: bc,

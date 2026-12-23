@@ -1,4 +1,4 @@
-// #2394 Wave 23 Item 4: Bonded Elastomer Vibration Mount & Rubber Bushing Stiffness (Gent-Lindley)
+// Bonded Elastomer Vibration Mount & Rubber Bushing Stiffness (Gent-Lindley)
 
 import { assertAllFiniteFields, assertFinite, assertPositive } from '../internal/validation.js';
 
@@ -21,15 +21,15 @@ export interface BondedElastomerPadInput {
   readonly layerThicknessMm: number;
   /** Number of identical rubber layers interleaved with rigid metal shims (default 1). */
   readonly layerCount?: number;
-  /** Shore A durometer hardness (30..85; used if shearModulusMpa not explicitly overridden). */
+  /** Shore A durometer hardness (20..90; used if shearModulusMpa not explicitly overridden). */
   readonly shoreA?: number;
   /** Optional explicit shear modulus G in MPa. */
   readonly shearModulusMpa?: number;
   /** Bulk modulus K in MPa (default 2000 MPa for natural/nitrile rubber). */
   readonly bulkModulusMpa?: number;
-  /** Optional static compressive axial load in N for deflection, strain, and natural frequency. */
+  /** Optional static axial load in N (+compressive, -tensile peel) for deflection, strain, and natural frequency. */
   readonly staticAxialLoadN?: number;
-  /** Optional static shear load in N. */
+  /** Optional signed static shear load in N. */
   readonly staticShearLoadN?: number;
 }
 
@@ -73,8 +73,20 @@ export interface RubberBushingResult {
   readonly radialToAxialRatio: number;
 }
 
+function lindleyFactorFromShoreA(shoreA: number): number {
+  return Math.max(0.5, Math.min(0.9, 0.85 - ((shoreA - 40) / 35) * 0.3));
+}
+
+function inferShoreAFromShearModulus(shearModulusMpa: number): number {
+  // Exact inverse of Gent (1958): E0 = 3*G = (0.0981 / 0.137505) * (56 + 7.62336*S) / (254 - 2.54*S)
+  const e0 = 3 * shearModulusMpa;
+  const r = (0.137505 / 0.0981) * e0;
+  const s = (254 * r - 56) / (7.62336 + 2.54 * r);
+  return Math.max(20, Math.min(90, s));
+}
+
 /**
- * Converts Shore A durometer hardness (30..85) to Young's modulus E0, shear modulus G,
+ * Converts Shore A durometer hardness (20..90) to Young's modulus E0, shear modulus G,
  * bulk modulus K, and Lindley empirical compression factor k per Gent (1958) & Lindley.
  */
 export function shoreAToElastomerModuli(
@@ -84,13 +96,12 @@ export function shoreAToElastomerModuli(
   assertFinite(shoreA, 'shoreA');
   assertPositive(bulkModulusMpa, 'bulkModulusMpa');
   if (shoreA < 20 || shoreA > 90) {
-    throw new Error('shoreA must be within [20, 90].');
+    throw new RangeError('shoreA must be within [20, 90].');
   }
   // Gent (1958) empirical relation: E0 [MPa] = 0.0981 * (56 + 7.62336 * S) / (0.137505 * (254 - 2.54 * S))
   const e0 = (0.0981 * (56 + 7.62336 * shoreA)) / (0.137505 * (254 - 2.54 * shoreA));
   const g = e0 / 3;
-  // Lindley empirical hardness factor k (0.85 @ 40A -> 0.55 @ 75A, clamped [0.5, 0.9])
-  const k = Math.max(0.5, Math.min(0.9, 0.85 - ((shoreA - 40) / 35) * 0.3));
+  const k = lindleyFactorFromShoreA(shoreA);
   return {
     shoreA,
     youngsModulusMpa: e0,
@@ -108,8 +119,12 @@ export function analyzeBondedElastomerPad(
   input: BondedElastomerPadInput,
 ): BondedElastomerPadResult {
   assertAllFiniteFields(input, 'analyzeBondedElastomerPad');
+  assertAllFiniteFields(input.geometry, 'analyzeBondedElastomerPad.geometry');
   if (input.layerThicknessMm <= 0) {
-    throw new Error('layerThicknessMm must be positive.');
+    throw new RangeError('layerThicknessMm must be positive.');
+  }
+  if (input.layerCount !== undefined && input.layerCount < 1) {
+    throw new RangeError('layerCount must be >= 1.');
   }
   const nLayers = Math.max(1, Math.round(input.layerCount ?? 1));
   const t = input.layerThicknessMm;
@@ -118,30 +133,49 @@ export function analyzeBondedElastomerPad(
   let bulgeAreaMm2: number;
   if (input.geometry.shape === 'circular') {
     const d = input.geometry.diameterMm;
-    if (d <= 0) throw new Error('diameterMm must be positive.');
+    if (d <= 0) throw new RangeError('diameterMm must be positive.');
     loadedAreaMm2 = (Math.PI * d * d) / 4;
     bulgeAreaMm2 = Math.PI * d * t;
   } else if (input.geometry.shape === 'rectangular') {
     const { lengthMm: l, widthMm: w } = input.geometry;
-    if (l <= 0 || w <= 0) throw new Error('lengthMm and widthMm must be positive.');
+    if (l <= 0 || w <= 0) throw new RangeError('lengthMm and widthMm must be positive.');
     loadedAreaMm2 = l * w;
     bulgeAreaMm2 = 2 * (l + w) * t;
-  } else {
+  } else if (input.geometry.shape === 'annular') {
     const { outerDiameterMm: dOut, innerDiameterMm: dIn } = input.geometry;
     if (dOut <= dIn || dIn <= 0) {
-      throw new Error('Require outerDiameterMm > innerDiameterMm > 0.');
+      throw new RangeError('Require outerDiameterMm > innerDiameterMm > 0.');
     }
     loadedAreaMm2 = (Math.PI * (dOut * dOut - dIn * dIn)) / 4;
     bulgeAreaMm2 = Math.PI * (dOut + dIn) * t;
+  } else {
+    throw new RangeError('Unsupported elastomer pad geometry shape.');
   }
 
   const shapeFactorS = loadedAreaMm2 / bulgeAreaMm2;
   const bulkK = input.bulkModulusMpa ?? 2000;
-  const shoreA = input.shoreA ?? 55;
-  const baseMod = shoreAToElastomerModuli(shoreA, bulkK);
-  const shearModulusMpa = input.shearModulusMpa ?? baseMod.shearModulusMpa;
+  assertPositive(bulkK, 'bulkModulusMpa');
+  if (input.shearModulusMpa !== undefined) {
+    assertPositive(input.shearModulusMpa, 'shearModulusMpa');
+  }
+
+  let shearModulusMpa: number;
+  let kLindley: number;
+  if (input.shoreA !== undefined) {
+    const baseMod = shoreAToElastomerModuli(input.shoreA, bulkK);
+    shearModulusMpa = input.shearModulusMpa ?? baseMod.shearModulusMpa;
+    kLindley = input.shearModulusMpa !== undefined
+      ? lindleyFactorFromShoreA(inferShoreAFromShearModulus(input.shearModulusMpa))
+      : baseMod.lindleyFactorK;
+  } else if (input.shearModulusMpa !== undefined) {
+    shearModulusMpa = input.shearModulusMpa;
+    kLindley = lindleyFactorFromShoreA(inferShoreAFromShearModulus(shearModulusMpa));
+  } else {
+    const baseMod = shoreAToElastomerModuli(55, bulkK);
+    shearModulusMpa = baseMod.shearModulusMpa;
+    kLindley = baseMod.lindleyFactorK;
+  }
   const youngsModulusMpa = shearModulusMpa * 3;
-  const kLindley = baseMod.lindleyFactorK;
 
   // Gent-Lindley apparent compression modulus with bulk compressibility
   const ecIncompressible = youngsModulusMpa * (1 + 2 * kLindley * shapeFactorS * shapeFactorS);
@@ -156,22 +190,44 @@ export function analyzeBondedElastomerPad(
   let axialDeflectionMm: number | null = null;
   let axialStrainPercent: number | null = null;
   let axialNaturalFreqHz: number | null = null;
-  if (input.staticAxialLoadN !== undefined && input.staticAxialLoadN > 0) {
-    axialDeflectionMm = input.staticAxialLoadN / compressionStiffnessNPerMm;
-    axialStrainPercent = (axialDeflectionMm / totalRubberThicknessMm) * 100;
-    // f_n = (1/(2*pi)) * sqrt(g / delta_static_m)
-    axialNaturalFreqHz = (1 / (2 * Math.PI)) * Math.sqrt(9.80665 / (axialDeflectionMm * 1e-3));
+  if (input.staticAxialLoadN !== undefined) {
+    if (input.staticAxialLoadN > 0) {
+      const epsLin = input.staticAxialLoadN / compressionStiffnessNPerMm / totalRubberThicknessMm;
+      // C1-continuous hyperelastic steric locking above 30% compression (asymptote 95% < 100% rubber thickness)
+      const eps = epsLin <= 0.30
+        ? epsLin
+        : 0.30 + 0.65 * (1 - Math.exp(-(epsLin - 0.30) / 0.65));
+      const tangentStiffnessNPerMm = epsLin <= 0.30
+        ? compressionStiffnessNPerMm
+        : compressionStiffnessNPerMm * Math.exp((epsLin - 0.30) / 0.65);
+      axialDeflectionMm = eps * totalRubberThicknessMm;
+      axialStrainPercent = eps * 100;
+      const supportedMassKg = input.staticAxialLoadN / 9.80665;
+      axialNaturalFreqHz =
+        (1 / (2 * Math.PI)) * Math.sqrt((tangentStiffnessNPerMm * 1e3) / supportedMassKg);
+    } else if (input.staticAxialLoadN === 0) {
+      axialDeflectionMm = 0;
+      axialStrainPercent = 0;
+      axialNaturalFreqHz = null;
+    } else {
+      // Negative axial load = tensile peel across bonded plates (unsafe for static isolation mounts)
+      const tensileModulusMpa = 1 / (1 / youngsModulusMpa + 1 / bulkK);
+      const tensileStiffnessNPerMm = (tensileModulusMpa * loadedAreaMm2) / totalRubberThicknessMm;
+      axialDeflectionMm = input.staticAxialLoadN / tensileStiffnessNPerMm;
+      axialStrainPercent = (axialDeflectionMm / totalRubberThicknessMm) * 100;
+      axialNaturalFreqHz = null;
+    }
   }
 
   let shearDeflectionMm: number | null = null;
   let shearStrainPercent: number | null = null;
-  if (input.staticShearLoadN !== undefined && input.staticShearLoadN > 0) {
+  if (input.staticShearLoadN !== undefined) {
     shearDeflectionMm = input.staticShearLoadN / shearStiffnessNPerMm;
-    shearStrainPercent = (shearDeflectionMm / totalRubberThicknessMm) * 100;
+    shearStrainPercent = (Math.abs(shearDeflectionMm) / totalRubberThicknessMm) * 100;
   }
 
   const staticStrainSafe =
-    (axialStrainPercent === null || axialStrainPercent <= 15) &&
+    (axialStrainPercent === null || (axialStrainPercent >= 0 && axialStrainPercent <= 15)) &&
     (shearStrainPercent === null || shearStrainPercent <= 50);
 
   return {
@@ -204,7 +260,10 @@ export function analyzeRubberBushingStiffness(
   const ro = input.outerRadiusMm;
   const L = input.lengthMm;
   if (ro <= ri || ri <= 0 || L <= 0) {
-    throw new Error('Require outerRadiusMm > innerRadiusMm > 0 and lengthMm > 0.');
+    throw new RangeError('Require outerRadiusMm > innerRadiusMm > 0 and lengthMm > 0.');
+  }
+  if (input.shearModulusMpa !== undefined) {
+    assertPositive(input.shearModulusMpa, 'shearModulusMpa');
   }
   const g =
     input.shearModulusMpa ?? shoreAToElastomerModuli(input.shoreA ?? 60).shearModulusMpa;

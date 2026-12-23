@@ -1,4 +1,4 @@
-// #2410 Wave 26 Item 4: Composite Overwrapped Pressure Vessel (COPV) Netting Analysis & Filament Winding
+// Composite Overwrapped Pressure Vessel (COPV) Netting Analysis & Filament Winding
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -36,6 +36,10 @@ export interface CopvFilamentWindingResult {
   readonly hoopLayerThicknessMm: number;
   readonly totalWallThicknessMm: number;
   readonly hoopToHelicalRatio: number;
+  /** Inward hoop compressive membrane load (N/mm) induced on liner when alpha > 54.7356 deg without axial plies. */
+  readonly unbalancedHoopCompressionNPerMm: number;
+  /** True when alpha <= 54.7356 deg so helical + 90-deg hoop plies achieve tensile netting equilibrium without liner hoop crush. */
+  readonly nettingBalancedOrHoopReinforced: boolean;
   readonly internalVolumeLiters: number;
   readonly compositeShellMassKg: number;
   readonly totalVesselMassKg: number;
@@ -50,7 +54,8 @@ export interface CopvFilamentWindingResult {
 /**
  * Performs classical Vasiliev / NASA SP-8049 filament-wound Composite Overwrapped Pressure
  * Vessel (COPV) netting analysis: Clairaut geodesic polar-boss angle, balanced 54.74 deg
- * netting reference, combined helical + hoop layer thickness sizing, mass, and PV/W efficiency.
+ * netting reference, combined helical + hoop layer thickness sizing, polar-boss-truncated
+ * isotensoid dome geometry/mass, high-angle hoop crush check, and PV/W efficiency.
  */
 export function analyzeCopvFilamentWinding(
   input: CopvFilamentWindingInput,
@@ -99,26 +104,35 @@ export function analyzeCopvFilamentWinding(
   const helicalLayerThicknessMm = (pBurst * R) / (2 * sigmaU * cosA * cosA);
 
   // Hoop load N_theta = P_b * R; helical plies contribute N_phi * tan^2(alpha):
-  const remainingHoopLoadNPerMm = Math.max(0, pBurst * R * (1 - 0.5 * tanA * tanA));
+  // When alpha > atan(sqrt(2)) = 54.7356 deg, 1 - 0.5*tan^2(alpha) < 0 induces inward hoop compression on the liner!
+  const rawHoopLoadNPerMm = pBurst * R * (1 - 0.5 * tanA * tanA);
+  const remainingHoopLoadNPerMm = Math.max(0, rawHoopLoadNPerMm);
+  const unbalancedHoopCompressionNPerMm = Math.max(0, -rawHoopLoadNPerMm);
+  const nettingBalancedOrHoopReinforced = rawHoopLoadNPerMm >= -1e-6;
   const hoopLayerThicknessMm = remainingHoopLoadNPerMm / sigmaU;
   const totalWallThicknessMm = helicalLayerThicknessMm + hoopLayerThicknessMm;
   const hoopToHelicalRatio =
     helicalLayerThicknessMm > 0 ? hoopLayerThicknessMm / helicalLayerThicknessMm : 0;
 
-  // Geometry & mass estimate: cylinder + two approximate isotensoid oblate domes (height ~ 0.65*R)
+  // Geometry & mass estimate: cylinder + two polar-boss-truncated isotensoid oblate domes (r in [r0, R])
   const rM = R * 1e-3;
   const lM = Lcyl * 1e-3;
-  const domeHeightM = 0.65 * rM;
+  const beta = r0 / R;
+  const beta2 = beta * beta;
+  const domeApexHeightM = 0.65 * rM;
+  // Exact truncated oblate dome height z_boss = h_0 * sqrt(1 - (r0/R)^2) and volume int_0^{z_boss} pi*r(z)^2 dz
+  const truncatedDomeHeightM = domeApexHeightM * Math.sqrt(1 - beta2);
   const cylVolM3 = Math.PI * rM * rM * lM;
-  const twoDomesVolM3 = (4 / 3) * Math.PI * rM * rM * domeHeightM;
+  const twoDomesVolM3 = 2 * Math.PI * rM * rM * truncatedDomeHeightM * ((2 + beta2) / 3);
   const internalVolumeM3 = cylVolM3 + twoDomesVolM3;
   const internalVolumeLiters = internalVolumeM3 * 1000;
 
-  // Cylindrical shell composite volume (helical + hoop) + two dome helical overwrap shells
+  // Cylindrical shell composite volume (helical + hoop) + two dome helical overwrap shells over annular span [r0, R]
   const rMeanM = rM + 0.5 * totalWallThicknessMm * 1e-3;
   const cylShellVolM3 = 2 * Math.PI * rMeanM * lM * (totalWallThicknessMm * 1e-3);
-  // Isotensoid dome fiber volume scales with helical thickness integrated over dome surface (~1.12 * 2*pi*R^2)
-  const twoDomesShellVolM3 = 2 * (1.12 * 2 * Math.PI * rM * rM) * (helicalLayerThicknessMm * 1e-3);
+  const annularDomeAreaFactor = 1 - beta2;
+  const twoDomesShellVolM3 =
+    2 * (1.12 * 2 * Math.PI * rM * rM * annularDomeAreaFactor) * (helicalLayerThicknessMm * 1e-3);
   const compositeShellMassKg = (cylShellVolM3 + twoDomesShellVolM3) * rhoC;
   const totalVesselMassKg = compositeShellMassKg + linerMass;
 
@@ -136,6 +150,8 @@ export function analyzeCopvFilamentWinding(
     hoopLayerThicknessMm,
     totalWallThicknessMm,
     hoopToHelicalRatio,
+    unbalancedHoopCompressionNPerMm,
+    nettingBalancedOrHoopReinforced,
     internalVolumeLiters,
     compositeShellMassKg,
     totalVesselMassKg,

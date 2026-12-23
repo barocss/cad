@@ -3,14 +3,14 @@ import { assertNonNegative, assertPositive } from '../internal/validation.js';
 /**
  * AISC 360 Chapter G Stiffened Steel Plate Girder Tension-Field Shear Buckling
  *
- * Benchmarks commercial steel bridge & structural CAE suites (STAAD.Pro,
- * SAP2000, RAM Elements, AISC 360-22 Chapter G2.1 & G2.2):
+ * Reference formulation (AISC 360-22 Chapter G2.1, G2.2 & G2.3):
  *  - Web plate shear buckling coefficient k_v = 5.34 + 4 / (a/h)^2 for stiffened
  *    panels (or 5.34 unstiffened when a/h > 3.0)
  *  - Shear buckling reduction coefficient C_v2 across yielding, inelastic, and
  *    elastic web buckling regimes
  *  - Post-buckling Tension-Field Action (TFA) nominal shear strength V_n (AISC G2.2)
- *    with Basler-Rockey flange proportion check (2*A_w / (A_fc + A_ft) <= 2.5)
+ *    with mandatory slenderness limit a/h <= min(3.0, (260 / (h/t_w))^2) and
+ *    Basler-Rockey flange proportion check (2*A_w / (A_fc + A_ft) <= 2.5)
  *  - Intermediate transverse stiffener minimum moment of inertia I_st check (AISC G2.3)
  */
 
@@ -155,9 +155,10 @@ export function analyzePlateGirderShear(
   const vpKn = (0.6 * fy * aw) / 1000;
   const vnBucklingOnly = vpKn * cv2;
 
-  // AISC 360-22 Section G2.2 Tension-Field Action (TFA) eligibility:
-  // a/h <= 3.0 and panel is interior (enableTensionFieldAction)
-  const tfaEligible = enableTensionFieldAction && aOverH <= 3.0;
+  // AISC 360-22 Section G2.2(a) Tension-Field Action (TFA) eligibility:
+  // Permitted only when panel is interior (enableTensionFieldAction) AND a/h <= min(3.0, (260 / (h/tw))^2)
+  const maxTfaAspectRatio = Math.min(3.0, Math.pow(260 / hOverTw, 2));
+  const tfaEligible = enableTensionFieldAction && aOverH <= maxTfaAspectRatio;
   let vnKn = vnBucklingOnly;
   let tfaContribKn = 0;
 
@@ -184,10 +185,9 @@ export function analyzePlateGirderShear(
     ? Math.max(0.5, 2.5 / (aOverH * aOverH) - 2)
     : 0;
   const ist1 = Number.isFinite(a) ? Math.min(a, h) * Math.pow(tw, 3) * jFactor : 0;
-  // Additional TFA stiffener demand I_st2 = (h^4 / 40) * (fy/E)^1.5 when Vu exceeds buckling shear
-  const rhoSt = Math.max(1.0, (fy / E) * 580); // normalized around Fy/E
+  // AISC 360-22 Eq. G2-13: I_st2 = (h^4 * rho_st^1.3 / 40) * (F_yw / E)^1.5 (rho_st = 1.0 for matching stiffener yield)
   const ist2 = tfaEligible
-    ? (Math.pow(h, 4) / 40) * Math.pow(fy / E, 1.5) * Math.min(1.0, rhoSt / 1.5)
+    ? (Math.pow(h, 4) / 40) * Math.pow(fy / E, 1.5)
     : 0;
   const istMin =
     !Number.isFinite(a) || aOverH > 3.0

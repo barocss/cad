@@ -1,6 +1,6 @@
-// Rhino / Alias / CATIA GSD Class-A Freeform Surface Construction (#2255 Item 1):
-// 1. Gordon Transfinite Interpolation Surface (NetworkSrf — exact Boolean sum S_U + S_V - T_UV over an M x N curve grid)
-// 2. G0 / G1 / G2 Hermite/Quintic Blend Surface (BlendSrf — controllable bulge, exact boundary tangent & curvature continuity)
+// Class-A Freeform Surface Construction:
+// 1. Gordon Transfinite Interpolation Surface (exact Boolean sum S_U + S_V - T_UV over an M x N curve grid)
+// 2. G0 / G1 / G2 Hermite/Quintic Blend Surface (controllable bulge, exact boundary tangent & curvature continuity)
 import type { Curve, Point, Surface } from '@barocss/cad';
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '@barocss/cad';
 import { basis } from '@barocss/cad/plugin';
@@ -195,7 +195,7 @@ function interpolatePointsToControlPoints(
 ): { readonly knots: number[]; readonly degree: number; readonly controlPoints: Point[] } {
   const p = Math.min(degree, points.length - 1);
   const knots = clampedAveragingKnots(params, p);
-  const A = buildCollocationMatrix(params, knots, p);
+  const A = buildCollocationMatrix(params, p === 0 ? [0, 1] : knots, p);
   const rhs = points.map((pt) => [pt[0], pt[1], pt[2]]);
   const sol = solveDenseMultiRhs(A, rhs);
   return {
@@ -206,13 +206,96 @@ function interpolatePointsToControlPoints(
 }
 
 // =====================================================================================================================
-// 1. GORDON TRANSFINITE INTERPOLATION SURFACE (NetworkSrf)
+// 1. GORDON TRANSFINITE INTERPOLATION SURFACE
 // =====================================================================================================================
 
 function evalNormalizedCurve(curve: Curve, uNorm: number): Point {
   const [t0, t1] = curveDomain(curve);
   const t = t0 + (t1 - t0) * Math.max(0, Math.min(1, uNorm));
   return curveEvaluator(curve)(t);
+}
+
+/**
+ * Strictly monotone Fritsch-Carlson C1 piecewise cubic Hermite parameter remap [0, 1] -> [0, 1]
+ * satisfying map(xs[k]) === ys[k] (reduces to exact identity map(t) === t when ys[k] === xs[k]).
+ */
+function buildMonotoneParameterMap(xsIn: readonly number[], ysIn: readonly number[]): (t: number) => number {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  if (xsIn[0] > 1e-6 && ysIn[0] > 1e-6) {
+    xs.push(0);
+    ys.push(0);
+  }
+  for (let i = 0; i < xsIn.length; i++) {
+    xs.push(xsIn[i]);
+    ys.push(ysIn[i]);
+  }
+  const last = xsIn.length - 1;
+  if (xsIn[last] < 1 - 1e-6 && ysIn[last] < 1 - 1e-6) {
+    xs.push(1);
+    ys.push(1);
+  }
+
+  const k = xs.length;
+  if (k < 2) return (t) => Math.max(0, Math.min(1, t));
+
+  const delta = new Array<number>(k - 1);
+  for (let i = 0; i < k - 1; i++) {
+    delta[i] = (ys[i + 1] - ys[i]) / Math.max(1e-12, xs[i + 1] - xs[i]);
+  }
+
+  const m = new Array<number>(k);
+  m[0] = delta[0];
+  m[k - 1] = delta[k - 2];
+  for (let i = 1; i < k - 1; i++) {
+    m[i] = delta[i - 1] * delta[i] <= 0 ? 0 : 0.5 * (delta[i - 1] + delta[i]);
+  }
+
+  for (let i = 0; i < k - 1; i++) {
+    if (Math.abs(delta[i]) < 1e-15) {
+      m[i] = 0;
+      m[i + 1] = 0;
+    } else {
+      const a = m[i] / delta[i];
+      const b = m[i + 1] / delta[i];
+      const hyp = Math.hypot(a, b);
+      if (hyp > 3) {
+        const tau = 3 / hyp;
+        m[i] = tau * a * delta[i];
+        m[i + 1] = tau * b * delta[i];
+      }
+    }
+  }
+
+  return (tRaw: number): number => {
+    const t = Math.max(0, Math.min(1, tRaw));
+    if (t <= xs[0]) {
+      if (xs[0] <= 1e-12) return ys[0];
+      return Math.max(0, ys[0] * (t / xs[0]));
+    }
+    if (t >= xs[k - 1]) {
+      if (xs[k - 1] >= 1 - 1e-12) return ys[k - 1];
+      return Math.min(1, ys[k - 1] + (1 - ys[k - 1]) * ((t - xs[k - 1]) / (1 - xs[k - 1])));
+    }
+    let lo = 0;
+    let hi = k - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (xs[mid] <= t) lo = mid;
+      else hi = mid - 1;
+    }
+    const h = xs[lo + 1] - xs[lo];
+    if (h <= 1e-15) return ys[lo];
+    const s = (t - xs[lo]) / h;
+    const s2 = s * s;
+    const s3 = s2 * s;
+    const val =
+      (2 * s3 - 3 * s2 + 1) * ys[lo] +
+      (s3 - 2 * s2 + s) * h * m[lo] +
+      (-2 * s3 + 3 * s2) * ys[lo + 1] +
+      (s3 - s2) * h * m[lo + 1];
+    return Math.max(0, Math.min(1, val));
+  };
 }
 
 /** Find closest parameter pair (uNorm, vNorm) in [0,1]^2 between two curves via coarse grid + Gauss-Newton refinement. */
@@ -281,9 +364,10 @@ function findCurveIntersectionNormalized(cU: Curve, cV: Curve): { readonly u: nu
 }
 
 /**
- * Construct a CATIA GSD / Rhino NetworkSrf Gordon Transfinite Interpolation Surface
- * passing through an M x N intersecting grid of U-curves and V-curves via the exact
- * Boolean sum S(u,v) = S_U(u,v) + S_V(u,v) - T_UV(u,v).
+ * Construct a Class-A Gordon Transfinite Interpolation Surface passing through an M x N
+ * intersecting grid of U-curves and V-curves via the exact Boolean sum
+ * S(u,v) = S_U(u,v) + S_V(u,v) - T_UV(u,v), including monotone curve reparameterization
+ * for slanted / non-isoparametric curve networks.
  */
 export function buildGordonSurface(
   uCurves: readonly Curve[],
@@ -297,11 +381,13 @@ export function buildGordonSurface(
   }
   const compatTol = options.compatibilityTolMM ?? 0.5;
 
-  // 1. Determine normalized intersection parameters uParams[0..N-1] and vParams[0..M-1]
+  // 1. Determine normalized intersection parameters uParams[0..N-1], vParams[0..M-1], and per-curve hit matrices
   let uParams: number[];
   let vParams: number[];
   let maxIntersectionGapMM = 0;
   const intersectionGrid: Point[][] = Array.from({ length: N }, () => new Array<Point>(M));
+  const hitU: number[][] = Array.from({ length: N }, () => new Array<number>(M));
+  const hitV: number[][] = Array.from({ length: N }, () => new Array<number>(M));
 
   if (options.uParams && options.vParams) {
     if (options.uParams.length !== N || options.vParams.length !== M) {
@@ -311,6 +397,8 @@ export function buildGordonSurface(
     vParams = [...options.vParams];
     for (let i = 0; i < N; i++) {
       for (let j = 0; j < M; j++) {
+        hitU[i][j] = uParams[i];
+        hitV[i][j] = vParams[j];
         const pu = evalNormalizedCurve(uCurves[j], uParams[i]);
         const pv = evalNormalizedCurve(vCurves[i], vParams[j]);
         const gap = len(sub(pu, pv));
@@ -324,6 +412,8 @@ export function buildGordonSurface(
     for (let i = 0; i < N; i++) {
       for (let j = 0; j < M; j++) {
         const hit = findCurveIntersectionNormalized(uCurves[j], vCurves[i]);
+        hitU[i][j] = hit.u;
+        hitV[i][j] = hit.v;
         uAccum[i] += hit.u / M;
         vAccum[j] += hit.v / N;
         if (hit.gapMM > maxIntersectionGapMM) maxIntersectionGapMM = hit.gapMM;
@@ -341,10 +431,24 @@ export function buildGordonSurface(
     if (!(uParams[i] > uParams[i - 1] + 1e-6)) {
       throw new Error(`V-curves must intersect U-curves in strictly increasing u order (got uParams=${uParams.join(',')})`);
     }
+    for (let j = 0; j < M; j++) {
+      if (!(hitU[i][j] > hitU[i - 1][j] + 1e-6)) {
+        throw new Error(
+          `V-curves must intersect U-curve[${j}] in strictly increasing parameter order (got ${hitU[i - 1][j].toFixed(4)} >= ${hitU[i][j].toFixed(4)})`,
+        );
+      }
+    }
   }
   for (let j = 1; j < M; j++) {
     if (!(vParams[j] > vParams[j - 1] + 1e-6)) {
       throw new Error(`U-curves must intersect V-curves in strictly increasing v order (got vParams=${vParams.join(',')})`);
+    }
+    for (let i = 0; i < N; i++) {
+      if (!(hitV[i][j] > hitV[i][j - 1] + 1e-6)) {
+        throw new Error(
+          `U-curves must intersect V-curve[${i}] in strictly increasing parameter order (got ${hitV[i][j - 1].toFixed(4)} >= ${hitV[i][j].toFixed(4)})`,
+        );
+      }
     }
   }
   if (maxIntersectionGapMM > compatTol) {
@@ -353,18 +457,41 @@ export function buildGordonSurface(
     );
   }
 
+  // Detect parameter skew on slanted non-isoparametric networks to size collocation density accurately
+  let maxParamSkew = 0;
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < M; j++) {
+      maxParamSkew = Math.max(maxParamSkew, Math.abs(hitU[i][j] - uParams[i]), Math.abs(hitV[i][j] - vParams[j]));
+    }
+  }
+
+  // Build monotone C1 curve-parameter remaps alpha_j(u) and beta_i(v) so C_j^U(alpha_j(u_i)) == Q_{i,j} == C_i^V(beta_i(v_j))
+  const uCurveParamMaps = Array.from({ length: M }, (_, j) =>
+    buildMonotoneParameterMap(
+      uParams,
+      Array.from({ length: N }, (__, i) => hitU[i][j]),
+    ),
+  );
+  const vCurveParamMaps = Array.from({ length: N }, (_, i) =>
+    buildMonotoneParameterMap(
+      vParams,
+      Array.from({ length: M }, (__, j) => hitV[i][j]),
+    ),
+  );
+
   // 2. Build cardinal B-spline blending functions psi_i(u) and phi_j(v)
   const psi = buildCardinalBlenders(uParams);
   const phi = buildCardinalBlenders(vParams);
 
   // 3. Evaluate exact Gordon Boolean sum G(u_a, v_b) on augmented collocation grid
-  const uGrid = buildAugmentedGrid(uParams, Math.max(options.samplesU ?? N * 4, N + 2));
-  const vGrid = buildAugmentedGrid(vParams, Math.max(options.samplesV ?? M * 4, M + 2));
+  const defaultDensity = maxParamSkew > 1e-4 ? 10 : 4;
+  const uGrid = buildAugmentedGrid(uParams, Math.max(options.samplesU ?? N * defaultDensity, N + 2));
+  const vGrid = buildAugmentedGrid(vParams, Math.max(options.samplesV ?? M * defaultDensity, M + 2));
   const Ku = uGrid.length;
   const Kv = vGrid.length;
 
-  const uCurveSamples: Point[][] = uCurves.map((c) => uGrid.map((u) => evalNormalizedCurve(c, u)));
-  const vCurveSamples: Point[][] = vCurves.map((c) => vGrid.map((v) => evalNormalizedCurve(c, v)));
+  const uCurveSamples: Point[][] = uCurves.map((c, j) => uGrid.map((u) => evalNormalizedCurve(c, uCurveParamMaps[j](u))));
+  const vCurveSamples: Point[][] = vCurves.map((c, i) => vGrid.map((v) => evalNormalizedCurve(c, vCurveParamMaps[i](v))));
   const psiAtU: number[][] = uGrid.map((u) => psi.evalWeights(u));
   const phiAtV: number[][] = vGrid.map((v) => phi.evalWeights(v));
 
@@ -372,7 +499,7 @@ export function buildGordonSurface(
     const wU = psiAtU[a];
     return Array.from({ length: Kv }, (__, b) => {
       const wV = phiAtV[b];
-      // S_U(u_a, v_b) = sum_j phi_j(v_b) * C_j^U(u_a)
+      // S_U(u_a, v_b) = sum_j phi_j(v_b) * C_j^U(alpha_j(u_a))
       let sx = 0;
       let sy = 0;
       let sz = 0;
@@ -383,7 +510,7 @@ export function buildGordonSurface(
         sy += w * pt[1];
         sz += w * pt[2];
       }
-      // + S_V(u_a, v_b) = sum_i psi_i(u_a) * C_i^V(v_b)
+      // + S_V(u_a, v_b) = sum_i psi_i(u_a) * C_i^V(beta_i(v_b))
       for (let i = 0; i < N; i++) {
         const w = wU[i];
         const pt = vCurveSamples[i][b];
@@ -459,7 +586,7 @@ export function buildGordonSurface(
     const vj = vParams[j];
     for (let k = 0; k < checkN; k++) {
       const u = k / (checkN - 1);
-      const err = len(sub(evalS(u, vj), evalNormalizedCurve(uCurves[j], u)));
+      const err = len(sub(evalS(u, vj), evalNormalizedCurve(uCurves[j], uCurveParamMaps[j](u))));
       if (err > maxUCurveErrorMM) maxUCurveErrorMM = err;
     }
   }
@@ -467,7 +594,7 @@ export function buildGordonSurface(
     const ui = uParams[i];
     for (let k = 0; k < checkN; k++) {
       const v = k / (checkN - 1);
-      const err = len(sub(evalS(ui, v), evalNormalizedCurve(vCurves[i], v)));
+      const err = len(sub(evalS(ui, v), evalNormalizedCurve(vCurves[i], vCurveParamMaps[i](v))));
       if (err > maxVCurveErrorMM) maxVCurveErrorMM = err;
     }
   }
@@ -484,7 +611,7 @@ export function buildGordonSurface(
 }
 
 // =====================================================================================================================
-// 2. G0 / G1 / G2 HERMITE / QUINTIC BLEND SURFACE (BlendSrf)
+// 2. G0 / G1 / G2 HERMITE / QUINTIC BLEND SURFACE
 // =====================================================================================================================
 
 interface BoundaryJet {
@@ -565,7 +692,7 @@ function angleDegBetweenNormals(n1: Point, n2: Point): number {
 }
 
 /**
- * Construct a Rhino BlendSrf / CATIA GSD Blend surface bridging `edgeA` of `surfaceA`
+ * Construct a Class-A Hermite/Quintic Blend surface bridging `edgeA` of `surfaceA`
  * to `edgeB` of `surfaceB` with selectable G0 / G1 / G2 continuity at each boundary
  * and controllable tangent bulge weights.
  */
@@ -717,11 +844,6 @@ export function buildBlendSurface(
     const s = sParams[i];
     const bJetA = sampleBoundaryJet(surface, 'v0', s, false);
     const bJetB = sampleBoundaryJet(surface, 'v1', s, false);
-    // For blend at v0, inward direction points into the blend (same direction as jetA.d1Out)
-    // sampleBoundaryJet returns d1Out pointing OUTWARD from the blend (opposite to jetA.d1Out).
-    // Its normal is tangentAlong x (-d1In), which is parallel (anti-parallel) to jetA.normal,
-    // and angleDegBetweenNormals uses |n1 . n2|.
-    // For kappaCross comparison, align normal signs!
     const gapA = len(sub(bJetA.p, jetsA[i].p));
     const gapB = len(sub(bJetB.p, jetsB[i].p));
     const angA = angleDegBetweenNormals(bJetA.normal, jetsA[i].normal);

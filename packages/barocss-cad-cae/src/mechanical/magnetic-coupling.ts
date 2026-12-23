@@ -1,4 +1,4 @@
-// #2410 Wave 26 Item 1: Concentric Synchronous Magnetic Coupling & Containment-Can Eddy-Current Loss
+// Concentric Synchronous Magnetic Coupling & Containment-Can Eddy-Current Loss
 import {
   assertAllFiniteFields,
   assertFiniteRange,
@@ -56,6 +56,7 @@ export interface MagneticCouplingResult {
   readonly pullOutTorqueNm: number;
   readonly torsionalStiffnessZeroLoadNmPerRad: number;
   readonly operatingLoadTorqueNm: number;
+  readonly requiredDriverInputTorqueNm: number;
   readonly torqueSafetyFactor: number;
   readonly synchronousSlipFree: boolean;
   readonly mechanicalLagAngleDeg: number;
@@ -69,7 +70,7 @@ export interface MagneticCouplingResult {
 /**
  * Evaluates a concentric radial-flux synchronous permanent-magnet coupling:
  * air-gap fundamental flux density, pull-out torque T_max, angular lag & torsional
- * magnetic stiffness, and metallic containment-shroud eddy-current power loss.
+ * magnetic stiffness, synchronous pole-slip cutoff, and containment-shroud eddy loss.
  */
 export function analyzeMagneticCoupling(
   input: MagneticCouplingInput,
@@ -143,6 +144,7 @@ export function analyzeMagneticCoupling(
 
   let eddyCurrentPowerLossW = 0;
   if (Number.isFinite(rhoS) && rhoS > 0 && ts > 0 && omega > 0) {
+    // Under pole-slip breakaway, RMS relative air-gap field average is 1/sqrt(2) = cos(45 deg)
     const bGapOperating = alignedPeakGapFluxDensityT * Math.cos(0.5 * electricalLoadAngleRad);
     const arg = (p * lm) / (2 * rg);
     const kEnd = arg > 1e-6 ? 1 - Math.tanh(arg) / arg : 0;
@@ -153,10 +155,18 @@ export function analyzeMagneticCoupling(
   }
 
   const eddyDragTorqueNm = omega > 1e-9 ? eddyCurrentPowerLossW / omega : 0;
-  const transmittedPowerW = loadTorqueNm * omega;
+  const requiredDriverInputTorqueNm = synchronousSlipFree
+    ? loadTorqueNm + eddyDragTorqueNm
+    : eddyDragTorqueNm;
+
+  // Once loadTorqueNm exceeds pullOutTorqueNm, synchronism breaks and net synchronous shaft power drops to zero.
+  const transmittedPowerW = synchronousSlipFree ? loadTorqueNm * omega : 0;
   const totalInputPowerW = transmittedPowerW + eddyCurrentPowerLossW;
-  const couplingEfficiency =
-    totalInputPowerW > 1e-9 ? transmittedPowerW / totalInputPowerW : 1;
+  const couplingEfficiency = !synchronousSlipFree
+    ? 0
+    : totalInputPowerW > 1e-9
+      ? transmittedPowerW / totalInputPowerW
+      : 1;
 
   return {
     totalPolesPerRotor: 2 * p,
@@ -165,6 +175,7 @@ export function analyzeMagneticCoupling(
     pullOutTorqueNm,
     torsionalStiffnessZeroLoadNmPerRad,
     operatingLoadTorqueNm: loadTorqueNm,
+    requiredDriverInputTorqueNm,
     torqueSafetyFactor,
     synchronousSlipFree,
     mechanicalLagAngleDeg,

@@ -1,7 +1,9 @@
-// Wave 19 Item 2 (#2368): Structural Stability — Eccentric Column Secant Formula,
+// Structural Stability — Eccentric Column Secant Formula,
 // P-Delta Beam-Column Magnification & AISC 360 / Timoshenko Lateral-Torsional Buckling (LTB).
 //
-// Benchmarks ANSYS / AISC 360-22 Ch. F2 / Timoshenko & Gere "Theory of Elastic Stability" / Shigley Ch. 4.
+// Reference formulation: AISC 360-22 Ch. F2 & Timoshenko & Gere, Theory of Elastic Stability.
+
+import { assertAllFiniteFields } from '../internal/validation.js';
 
 export interface EccentricColumnSecantSpec {
   /** Cross-sectional area A in mm^2. */
@@ -51,6 +53,7 @@ export interface EccentricColumnSecantResult {
 export function analyzeEccentricColumnSecant(
   spec: EccentricColumnSecantSpec,
 ): EccentricColumnSecantResult {
+  assertAllFiniteFields(spec, 'analyzeEccentricColumnSecant');
   const A = spec.areaMM2;
   const I = spec.inertiaMM4;
   const c = spec.extremeFiberDistanceMM;
@@ -61,8 +64,8 @@ export function analyzeEccentricColumnSecant(
   const E = spec.elasticModulusMPa;
   const Sy = spec.yieldStrengthMPa;
 
-  if (!(A > 0) || !(I > 0) || !(c > 0) || !(L > 0) || !(K > 0) || e < 0 || !(P > 0) || !(E > 0) || !(Sy > 0)) {
-    throw new Error('EccentricColumnSecantSpec requires strictly positive section/material/load parameters and eccentricityMM >= 0.');
+  if (!(A > 0) || !(I > 0) || !(c > 0) || !(L > 0) || !(K > 0) || !(e >= 0) || !(P > 0) || !(E > 0) || !(Sy > 0)) {
+    throw new RangeError('EccentricColumnSecantSpec requires strictly positive section/material/load parameters and eccentricityMM >= 0.');
   }
 
   const Le = K * L;
@@ -179,6 +182,7 @@ export interface LateralTorsionalBucklingResult {
 export function analyzeLateralTorsionalBuckling(
   spec: LateralTorsionalBucklingSpec,
 ): LateralTorsionalBucklingResult {
+  assertAllFiniteFields(spec, 'analyzeLateralTorsionalBuckling');
   const d = spec.sectionDepthMM;
   const bf = spec.flangeWidthMM;
   const tf = spec.flangeThicknessMM;
@@ -190,7 +194,7 @@ export function analyzeLateralTorsionalBuckling(
   const Cb = spec.momentGradientFactorCb ?? 1.0;
 
   if (!(d > 2 * tf) || !(bf > tw) || !(tf > 0) || !(tw > 0) || !(Lb > 0) || !(E > 0) || !(G > 0) || !(Sy > 0) || !(Cb >= 1.0)) {
-    throw new Error('LateralTorsionalBucklingSpec has invalid I-beam geometry, material constants, or Cb < 1.');
+    throw new RangeError('LateralTorsionalBucklingSpec has invalid I-beam geometry, material constants, or Cb < 1.');
   }
 
   const hw = d - 2 * tf;
@@ -240,7 +244,7 @@ export function analyzeLateralTorsionalBuckling(
     Mn = Math.min(Mp, Mcr);
   }
 
-  const safetyFactor = spec.appliedMomentNmm && Math.abs(spec.appliedMomentNmm) > 1e-12
+  const safetyFactor = spec.appliedMomentNmm !== undefined && Math.abs(spec.appliedMomentNmm) > 1e-12
     ? Mn / Math.abs(spec.appliedMomentNmm)
     : Infinity;
 

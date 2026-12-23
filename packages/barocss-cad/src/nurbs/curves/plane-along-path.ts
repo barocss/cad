@@ -1,5 +1,5 @@
 // Rotation-Minimizing Frame (RMF) construction plane along an arbitrary 3D NURBS curve.
-// Supports normalized arc-length ratio t in [0, 1] or exact arc-length distanceMm (with fromEnd & flip).
+// Supports normalized arc-length ratio t in [0, 1] or exact arc-length distanceMm (with fromEnd, flip, & periodic seam closure).
 import { KernelError } from '../../core/barocss-error.js';
 import { curveD1Evaluator } from '../../core/derivatives.js';
 import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../../core/math.js';
@@ -33,10 +33,12 @@ export interface PlaneAlongPathOptions {
   readonly fromEnd?: boolean;
   /** Flip the plane normal (normal = -T(s), xAxis = -X_rmf(s), preserving right-handed Y). */
   readonly flip?: boolean;
-  /** Optional hint direction for initial RMF X/Y orientation (ignored if collinear with start tangent). */
+  /** Optional non-zero hint direction for initial RMF X/Y orientation (ignored if collinear with start tangent). */
   readonly referenceDirection?: Point;
-  /** Arc-length quadrature and inversion tolerance in mm (default 1e-8, clamped to [1e-11, 1e-4]). */
+  /** Arc-length quadrature and inversion tolerance in mm (default 1e-8, must be positive finite, clamped to [1e-11, 1e-4]). */
   readonly toleranceMm?: number;
+  /** Distribute spherical holonomy twist uniformly over s/L on closed G1 3D loops so t=0 and t=1 frames match (default true). */
+  readonly closePeriodicLoop?: boolean;
 }
 
 export interface PlaneAlongPathResult {
@@ -79,8 +81,8 @@ const G5_INNER_W = (322 + 13 * Math.sqrt(70)) / 900;
 const G5_WEIGHTS = [G5_OUTER_W, G5_INNER_W, 128 / 225, G5_INNER_W, G5_OUTER_W] as const;
 const G5_NODES = [-G5_OUTER, -G5_INNER, 0, G5_INNER, G5_OUTER] as const;
 
-const MAX_PANELS = 4096;
-const MAX_DEPTH = 14;
+const MAX_PANELS = 8192;
+const MAX_DEPTH = 48;
 const MAX_TURN_RAD = 0.05;
 const MIN_RMF_STEPS_PER_SPAN = 16;
 const MAX_RMF_STEPS = 4096;
@@ -240,7 +242,14 @@ function integratePair(
     + G5_WEIGHTS[3] * speeds[4]
     + G5_WEIGHTS[4] * speeds[6]
   );
-  return { q3, q5, err: Math.abs(q5 - q3) };
+  // Two-chord midpoint polyline lower bound prevents missing high-weight rational boundary-layer spikes
+  const pA = evalPt(a);
+  const pMid = evalPt(mid);
+  const pB = evalPt(b);
+  const twoChord = len(sub(pMid, pA)) + len(sub(pB, pMid));
+  if (!Number.isFinite(twoChord)) fail('DEGENERATE', 'Curve segment chord length is not finite.');
+  const chordShortfall = Math.max(0, twoChord - q5);
+  return { q3, q5, err: Math.max(Math.abs(q5 - q3), chordShortfall) };
 }
 
 function measureNormalizedArcLength(normCurve: Curve, tol: number): CurveArcLengthTable {
@@ -271,6 +280,7 @@ function measureNormalizedArcLength(normCurve: Curve, tol: number): CurveArcLeng
   // Adaptive refinement on panels exceeding error threshold.
   const refined: RawPanel[] = [];
   let totalPanels = stack.length;
+  let hitBudgetLimit = false;
   // Process in span order using an explicit LIFO stack reversed per span.
   for (let i = 0; i < stack.length; i++) {
     const work: RawPanel[] = [stack[i]];
@@ -281,13 +291,20 @@ function measureNormalizedArcLength(normCurve: Curve, tol: number): CurveArcLeng
         spanWidth > 0 ? panelTol * ((p.u1 - p.u0) / spanWidth) : 0,
         1e-12 * Math.max(1, p.length),
       );
-      if (p.err <= localTol || p.depth >= MAX_DEPTH || totalPanels >= MAX_PANELS) {
+      if (p.err <= localTol) {
+        refined.push(p);
+        continue;
+      }
+      if (p.depth >= MAX_DEPTH || totalPanels >= MAX_PANELS) {
+        hitBudgetLimit = true;
         refined.push(p);
         continue;
       }
       const mid = 0.5 * (p.u0 + p.u1);
       if (!(mid > p.u0 && mid < p.u1)) {
-        refined.push(p);
+        // Floating-point underflow of parameter interval: use geometric chord fallback
+        const chord = len(sub(evalPt(p.u1), evalPt(p.u0)));
+        refined.push({ ...p, length: Math.max(p.length, chord), err: 0 });
         continue;
       }
       const left = integratePair(evalPt, evalD1, p.u0, mid);
@@ -300,24 +317,36 @@ function measureNormalizedArcLength(normCurve: Curve, tol: number): CurveArcLeng
     }
   }
 
+  let residualErr = 0;
   let acc = 0;
   const panels: CurveArcLengthPanel[] = refined.map(p => {
+    residualErr += p.err;
     const s0 = acc;
     acc += p.length;
     return { u0: p.u0, u1: p.u1, s0, s1: acc, length: p.length, spanIndex: p.spanIndex };
   });
+
+  if (hitBudgetLimit && residualErr > Math.max(tol * 16, 1e-4)) {
+    fail(
+      'BUDGET',
+      `Arc-length quadrature budget exhausted before reaching tolerance (${tol} mm; residual error ${residualErr.toExponential(3)} mm).`,
+    );
+  }
 
   return { totalLength: acc, breaks, panels };
 }
 
 /** Measure exact arc length of any valid degree 1..5 NURBS curve via adaptive Gauss-Legendre quadrature. */
 export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveArcLengthTable {
+  if (typeof toleranceMm !== 'number' || !Number.isFinite(toleranceMm) || toleranceMm <= 0) {
+    fail('RANGE', 'toleranceMm must be a positive finite number.');
+  }
   try {
     validateCurve(curve);
   } catch (cause) {
     fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
   }
-  const tol = Number.isFinite(toleranceMm) ? Math.min(1e-4, Math.max(1e-11, toleranceMm)) : 1e-8;
+  const tol = Math.min(1e-4, Math.max(1e-11, toleranceMm));
   const norm = normalizeCurveDomain(curve);
   const normTable = measureNormalizedArcLength(norm.normCurve, tol);
   if (norm.isIdentity) return normTable;
@@ -520,15 +549,84 @@ function doubleReflectionStep(p0: Point, t0: Point, r0: Point, p1: Point, t1: Po
 /** Canonical initial local X axis perpendicular to t0, matching XY/XZ/YZ standard plane conventions. */
 function initialRmfX(t0: Point, referenceDirection?: Point): Point {
   if (referenceDirection !== undefined) {
-    if (!Array.isArray(referenceDirection) || referenceDirection.length !== 3 || !referenceDirection.every(Number.isFinite)) {
-      fail('INPUT', 'referenceDirection must be a finite [x, y, z] vector.');
+    if (
+      !Array.isArray(referenceDirection) ||
+      referenceDirection.length !== 3 ||
+      !referenceDirection.every(Number.isFinite) ||
+      len(referenceDirection) <= 1e-12
+    ) {
+      fail('INPUT', 'referenceDirection must be a non-zero finite [x, y, z] vector.');
     }
-    const proj = sub(referenceDirection, scale(t0, dot(referenceDirection, t0)));
+    const refUnit = unit(referenceDirection);
+    const proj = sub(refUnit, scale(t0, dot(refUnit, t0)));
     const pl = len(proj);
     if (pl > 1e-6) return [proj[0] / pl, proj[1] / pl, proj[2] / pl];
   }
   const up: Point = Math.abs(t0[2]) < 1 - 1e-6 ? [0, 0, 1] : [0, 1, 0];
   return unit(cross(up, t0));
+}
+
+/** Transport initial frame (startState, startX) along normalized domain breaks up to tauEnd. */
+function transportRmfToParameter(
+  evalPt: (u: number) => Point,
+  evalD1: (u: number) => { point: Point; derivative: Point },
+  breaks: readonly number[],
+  startState: { point: Point; tangent: Point },
+  startX: Point,
+  tauEnd: number,
+): { state: { point: Point; tangent: Point }; x: Point } {
+  let curState = startState;
+  let curX = startX;
+  let stepCount = 0;
+  const spanCount = breaks.length - 1;
+
+  if (tauEnd > breaks[0]) {
+    const totalDomainSpan = breaks[spanCount] - breaks[0];
+    for (let s = 0; s < spanCount; s++) {
+      const a = breaks[s];
+      const b = breaks[s + 1];
+      if (tauEnd <= a) break;
+      const segEnd = Math.min(b, tauEnd);
+      if (!(segEnd > a)) break;
+
+      if (s > 0) {
+        const entry = evalSpanState(evalPt, evalD1, a, a, b, 'right');
+        curX = transportAcrossCorner(curX, curState.tangent, entry.tangent);
+        curState = entry;
+      }
+
+      const spanSteps = Math.max(MIN_RMF_STEPS_PER_SPAN, Math.ceil((64 * (segEnd - a)) / totalDomainSpan));
+      const uStack: number[] = [];
+      for (let k = spanSteps; k >= 1; k--) {
+        uStack.push(k === spanSteps ? segEnd : a + ((segEnd - a) * k) / spanSteps);
+      }
+
+      let curU = a;
+      while (uStack.length > 0) {
+        const nextU = uStack.pop()!;
+        if (nextU <= curU) continue;
+        const isSpanEnd = nextU === segEnd;
+        const nextState = evalSpanState(evalPt, evalD1, nextU, a, b, isSpanEnd ? 'left' : 'right');
+        const cosAngle = Math.max(-1, Math.min(1, dot(curState.tangent, nextState.tangent)));
+        const turnRad = Math.acos(cosAngle);
+        if (turnRad > MAX_TURN_RAD && stepCount < MAX_RMF_STEPS && nextU - curU > 1e-10 * (b - a)) {
+          const midU = 0.5 * (curU + nextU);
+          if (midU > curU && midU < nextU) {
+            uStack.push(nextU, midU);
+            continue;
+          }
+        }
+        curX = doubleReflectionStep(curState.point, curState.tangent, curX, nextState.point, nextState.tangent);
+        curState = nextState;
+        curU = nextU;
+        stepCount++;
+      }
+
+      if (tauEnd <= b) break;
+    }
+  }
+
+  return { state: curState, x: curX };
 }
 
 function cleanVector(v: Point): Point {
@@ -564,13 +662,21 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
   if (options.flip !== undefined && typeof options.flip !== 'boolean') {
     fail('INPUT', 'flip must be a boolean.');
   }
+  if (options.closePeriodicLoop !== undefined && typeof options.closePeriodicLoop !== 'boolean') {
+    fail('INPUT', 'closePeriodicLoop must be a boolean.');
+  }
+  if (options.toleranceMm !== undefined) {
+    if (typeof options.toleranceMm !== 'number' || !Number.isFinite(options.toleranceMm) || options.toleranceMm <= 0) {
+      fail('RANGE', 'toleranceMm must be a positive finite number.');
+    }
+  }
 
   try {
     validateCurve(curve);
   } catch (cause) {
     fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
   }
-  const tolMm = options.toleranceMm !== undefined && Number.isFinite(options.toleranceMm)
+  const tolMm = options.toleranceMm !== undefined
     ? Math.min(1e-4, Math.max(1e-11, options.toleranceMm))
     : 1e-8;
   const norm = normalizeCurveDomain(curve);
@@ -607,56 +713,46 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
   const breaks = table.breaks;
   const spanCount = breaks.length - 1;
 
-  // Start state at u0 in span 0.
-  let curState = evalSpanState(evalPt, evalD1, breaks[0], breaks[0], breaks[1], 'right');
-  let curX = initialRmfX(curState.tangent, options.referenceDirection);
-  let stepCount = 0;
+  // Start state at u0 in span 0 (validates referenceDirection immediately even when tauTarget === 0).
+  const startState = evalSpanState(evalPt, evalD1, breaks[0], breaks[0], breaks[1], 'right');
+  const startX = initialRmfX(startState.tangent, options.referenceDirection);
 
-  if (tauTarget > breaks[0]) {
-    const totalDomainSpan = breaks[spanCount] - breaks[0];
-    for (let s = 0; s < spanCount; s++) {
-      const a = breaks[s];
-      const b = breaks[s + 1];
-      if (tauTarget <= a) break;
-      const segEnd = Math.min(b, tauTarget);
-      if (!(segEnd > a)) break;
+  const transported = transportRmfToParameter(evalPt, evalD1, breaks, startState, startX, tauTarget);
+  let curState = transported.state;
+  let curX = transported.x;
 
-      // Cross C0 corner from previous span into this span if tangent jumps.
-      if (s > 0) {
-        const entry = evalSpanState(evalPt, evalD1, a, a, b, 'right');
-        curX = transportAcrossCorner(curX, curState.tangent, entry.tangent);
-        curState = entry;
-      }
+  const ratio = table.totalLength > 0 ? sTarget / table.totalLength : 0;
 
-      // Build adaptive RMF stations across [a, segEnd] inside smooth span [a, b].
-      const spanSteps = Math.max(MIN_RMF_STEPS_PER_SPAN, Math.ceil(64 * (segEnd - a) / totalDomainSpan));
-      const uStack: number[] = [];
-      for (let k = spanSteps; k >= 1; k--) {
-        uStack.push(k === spanSteps ? segEnd : a + ((segEnd - a) * k) / spanSteps);
-      }
-
-      let curU = a;
-      while (uStack.length > 0) {
-        const nextU = uStack.pop()!;
-        if (nextU <= curU) continue;
-        const isSpanEnd = nextU === segEnd;
-        const nextState = evalSpanState(evalPt, evalD1, nextU, a, b, isSpanEnd ? 'left' : 'right');
-        const cosAngle = Math.max(-1, Math.min(1, dot(curState.tangent, nextState.tangent)));
-        const turnRad = Math.acos(cosAngle);
-        if (turnRad > MAX_TURN_RAD && stepCount < MAX_RMF_STEPS && nextU - curU > 1e-10 * (b - a)) {
-          const midU = 0.5 * (curU + nextU);
-          if (midU > curU && midU < nextU) {
-            uStack.push(nextU, midU);
-            continue;
-          }
+  // Periodic holonomy twist compensation on closed G1 3D loops (default enabled; zero effect on planar circles)
+  if (options.closePeriodicLoop !== false && ratio > 0) {
+    const endState = evalSpanState(
+      evalPt,
+      evalD1,
+      breaks[spanCount],
+      breaks[spanCount - 1],
+      breaks[spanCount],
+      'left',
+    );
+    const seamGap = len(sub(endState.point, startState.point));
+    const seamCos = dot(startState.tangent, endState.tangent);
+    if (seamGap <= Math.max(1e-6, 1e-6 * table.totalLength) && seamCos >= 1 - 1e-6) {
+      const fullLoop =
+        tauTarget >= breaks[spanCount]
+          ? transported
+          : transportRmfToParameter(evalPt, evalD1, breaks, startState, startX, breaks[spanCount]);
+      const xEndAligned = transportAcrossCorner(fullLoop.x, fullLoop.state.tangent, startState.tangent);
+      const y0 = unit(cross(startState.tangent, startX));
+      const holonomyRad = Math.atan2(dot(xEndAligned, y0), dot(xEndAligned, startX));
+      if (Math.abs(holonomyRad) > 1e-12) {
+        if (sTarget >= table.totalLength) {
+          curState = startState;
+          curX = startX;
+        } else {
+          const thetaCorr = -ratio * holonomyRad;
+          const curY = unit(cross(curState.tangent, curX));
+          curX = add(scale(curX, Math.cos(thetaCorr)), scale(curY, Math.sin(thetaCorr)));
         }
-        curX = doubleReflectionStep(curState.point, curState.tangent, curX, nextState.point, nextState.tangent);
-        curState = nextState;
-        curU = nextU;
-        stepCount++;
       }
-
-      if (tauTarget <= b) break;
     }
   }
 
@@ -712,7 +808,6 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
     yAxis = cleanedY;
   }
 
-  const ratio = table.totalLength > 0 ? sTarget / table.totalLength : 0;
   return {
     origin,
     normal,
