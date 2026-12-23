@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   CONIC_RHO_MIN,
   CONIC_RHO_MAX,
+  BarocssError,
   BrepError,
   analyzeFullRoundFillet,
   brepFromPrismatic,
@@ -11,11 +12,14 @@ import {
   filletEdgesChordWidth,
   filletEdgesConicRho,
   filletSetbackVertexBlend,
+  finishBrepEdges,
   fullRoundFillet,
   kernelDiagnosticOf,
   brepMassProperties,
   prismaticFromProfile,
 } from '../dist/index.js';
+import { buildBrokenReferenceDiagnostic } from '../dist/brep/tnp-reference-diagnostics.js';
+import { createBoxBrep } from '../dist/api/index.js';
 
 function makeBox(dx, dy, dz, tag = 'box') {
   const prism = prismaticFromProfile({
@@ -346,4 +350,57 @@ test('filletSetbackVertexBlend: refuses fewer than 3 edges or non-positive radiu
     () => filletSetbackVertexBlend(box, cornerEdges, 0),
     err => err instanceof BrepError,
   );
+});
+
+test('#5102: filletEdgesConicRho / finishBrepEdges reject malformed options.radii and non-string edgeNames with structured BarocssError INPUT / INVALID_INPUT', () => {
+  const box = createBoxBrep(36, 30, 22, { id: 'b' });
+  const topEdge = box.edges.find(e => {
+    const v0 = box.vertices.find(v => v.id === e.vertices[0]);
+    const v1 = box.vertices.find(v => v.id === e.vertices[1]);
+    return v0.point[2] === 22 && v1.point[2] === 22;
+  });
+  assert.ok(topEdge);
+  const isInvalidInput = e =>
+    e instanceof BarocssError
+    && e instanceof BrepError
+    && e.code === 'INPUT'
+    && e.details?.diagnostic?.diagnosticCode === 'INVALID_INPUT';
+
+  const badRadiiCases = [
+    [{ t: 0.5, radius: 3.6 }],
+    [{ at: undefined, radius: 3.6 }],
+    [{ at: [NaN, 0, 0], radius: 3.6 }],
+    [{ at: [Infinity, 0, 22], radius: 3.6 }],
+    [{ at: [0, 0], radius: 3.6 }],
+    [{ at: [0, 0, 22], radius: -1 }],
+    [{ at: [0, 0, 22], radius: 0 }],
+    [{ at: [0, 0, 22], radius: NaN }],
+    [null],
+    [],
+  ];
+  for (const radii of badRadiiCases) {
+    assert.throws(() => filletEdgesConicRho(box, [topEdge.id], 3.0, 0.75, { radii }), isInvalidInput, `filletEdgesConicRho bad radii: ${JSON.stringify(radii)}`);
+    assert.throws(() => finishBrepEdges(box, [topEdge.id], 3.0, 'fillet', 'f', { radii }), isInvalidInput, `finishBrepEdges bad radii: ${JSON.stringify(radii)}`);
+  }
+
+  const badEdgeNamesCases = [
+    [undefined],
+    [null],
+    [123],
+    [''],
+    ['   '],
+    [topEdge.id, undefined],
+  ];
+  for (const edgeNames of badEdgeNamesCases) {
+    assert.throws(() => filletEdgesConicRho(box, edgeNames, 2.0, 0.5), isInvalidInput, `filletEdgesConicRho bad edgeNames: ${JSON.stringify(edgeNames)}`);
+    assert.throws(() => finishBrepEdges(box, edgeNames, 2.0, 'fillet', 'f'), isInvalidInput, `finishBrepEdges bad edgeNames: ${JSON.stringify(edgeNames)}`);
+    assert.throws(() => filletEdgesChordWidth(box, edgeNames, 2.0), isInvalidInput, `filletEdgesChordWidth bad edgeNames: ${JSON.stringify(edgeNames)}`);
+  }
+  assert.throws(() => filletSetbackVertexBlend(box, [topEdge.id, undefined, topEdge.id], 2.0), isInvalidInput);
+
+  for (const badId of [undefined, null, 123]) {
+    const diag = buildBrokenReferenceDiagnostic(box, 'edge', badId, { featureKind: 'fillet' });
+    assert.equal(diag.diagnosticCode, 'TNP_BROKEN_REFERENCE');
+    assert.equal(typeof diag.entityIds[0], 'string');
+  }
 });

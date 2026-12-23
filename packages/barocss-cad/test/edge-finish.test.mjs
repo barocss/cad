@@ -2,9 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { sphericalTrimAreas } from '../dist/brep/spherical-trim-area.js';
-import { finishBrepEdges, filletEdgesConicRho, filletEdgesChordWidth, filletSetbackVertexBlend, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, BarocssError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
-import { buildBrokenReferenceDiagnostic } from '../dist/brep/tnp-reference-diagnostics.js';
-import { createBoxBrep } from '../dist/api/index.js';
+import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
 import { openEdgesByBody } from '../scripts/rb/stages.mjs';
 
 const pi = Math.PI, corner = r => r * r * (1 - pi / 4), k = (10 - 3 * pi) / (12 - 3 * pi);
@@ -334,60 +332,4 @@ test('cone top chamfer: the existing plane-cylinder and box chamfer paths retain
   assert.equal(checkBrep(flat, { strict: true }).valid, true); assert.ok(watertight(flat));
   assert.ok(near(volume(flat), 1000 - 20 / 2, 1e-9));
   assert.deepEqual(box, boxBefore);
-});
-
-test('#5102: filletEdgesConicRho / finishBrepEdges reject malformed options.radii and non-string edgeNames with structured BarocssError INPUT / INVALID_INPUT', () => {
-  const box = createBoxBrep(36, 30, 22, { id: 'b' });
-  const topEdge = box.edges.find(e => {
-    const v0 = box.vertices.find(v => v.id === e.vertices[0]);
-    const v1 = box.vertices.find(v => v.id === e.vertices[1]);
-    return v0.point[2] === 22 && v1.point[2] === 22;
-  });
-  assert.ok(topEdge);
-  const isInvalidInput = e =>
-    e instanceof BarocssError
-    && e instanceof BrepError
-    && e.code === 'INPUT'
-    && e.details?.diagnostic?.diagnosticCode === 'INVALID_INPUT';
-
-  // Case 1: Malformed options.radii entries (missing `at`, undefined `at`, non-finite `at`, non-positive `radius`, empty array)
-  const badRadiiCases = [
-    [{ t: 0.5, radius: 3.6 }],
-    [{ at: undefined, radius: 3.6 }],
-    [{ at: [NaN, 0, 0], radius: 3.6 }],
-    [{ at: [Infinity, 0, 22], radius: 3.6 }],
-    [{ at: [0, 0], radius: 3.6 }],
-    [{ at: [0, 0, 22], radius: -1 }],
-    [{ at: [0, 0, 22], radius: 0 }],
-    [{ at: [0, 0, 22], radius: NaN }],
-    [null],
-    [],
-  ];
-  for (const radii of badRadiiCases) {
-    assert.throws(() => filletEdgesConicRho(box, [topEdge.id], 3.0, 0.75, { radii }), isInvalidInput, `filletEdgesConicRho bad radii: ${JSON.stringify(radii)}`);
-    assert.throws(() => finishBrepEdges(box, [topEdge.id], 3.0, 'fillet', 'f', { radii }), isInvalidInput, `finishBrepEdges bad radii: ${JSON.stringify(radii)}`);
-  }
-
-  // Case 2: Non-string or empty/whitespace-only edgeNames entries
-  const badEdgeNamesCases = [
-    [undefined],
-    [null],
-    [123],
-    [''],
-    ['   '],
-    [topEdge.id, undefined],
-  ];
-  for (const edgeNames of badEdgeNamesCases) {
-    assert.throws(() => filletEdgesConicRho(box, edgeNames, 2.0, 0.5), isInvalidInput, `filletEdgesConicRho bad edgeNames: ${JSON.stringify(edgeNames)}`);
-    assert.throws(() => finishBrepEdges(box, edgeNames, 2.0, 'fillet', 'f'), isInvalidInput, `finishBrepEdges bad edgeNames: ${JSON.stringify(edgeNames)}`);
-    assert.throws(() => filletEdgesChordWidth(box, edgeNames, 2.0), isInvalidInput, `filletEdgesChordWidth bad edgeNames: ${JSON.stringify(edgeNames)}`);
-  }
-  assert.throws(() => filletSetbackVertexBlend(box, [topEdge.id, undefined, topEdge.id], 2.0), isInvalidInput);
-
-  // Defensive guard on buildBrokenReferenceDiagnostic for non-string target IDs
-  for (const badId of [undefined, null, 123]) {
-    const diag = buildBrokenReferenceDiagnostic(box, 'edge', badId, { featureKind: 'fillet' });
-    assert.equal(diag.diagnosticCode, 'TNP_BROKEN_REFERENCE');
-    assert.equal(typeof diag.entityIds[0], 'string');
-  }
 });
