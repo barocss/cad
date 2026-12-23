@@ -53,8 +53,9 @@ export function exportIdfEmpLibrary(
     assertPositiveFinite(c.widthMm, `${c.refDes}.widthMm`);
     assertPositiveFinite(c.lengthMm, `${c.refDes}.lengthMm`);
     assertPositiveFinite(c.heightMm, `${c.refDes}.heightMm`);
-    if (seen.has(c.packageName)) continue;
-    seen.add(c.packageName);
+    const key = `${c.packageName}\0${c.partNumber}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
 
     const hw = c.widthMm / 2;
     const hl = c.lengthMm / 2;

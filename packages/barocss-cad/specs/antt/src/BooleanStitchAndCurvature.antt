@@ -147,3 +147,26 @@ planar_component_unique_outer_cycle k hk = (omega, omega)
 pub planar_outer_strictly_dominates_sliver :
     (sliv outer : ℕ) → sliv < outer → outer ≡ sliv → ⊥
 planar_outer_strictly_dominates_sliver sliv outer hlt heq = omega
+
+-- ============================================================================
+-- 8. Wave 72A IGES Void Shell & NURBS Knot/Continuity Invariants (#5193, #5199)
+-- ============================================================================
+
+-- An internal void shell (0 < vVoid < vOuter) strictly subtracts from net solid volume:
+-- net = vOuter - vVoid satisfies net + vVoid = vOuter and net < vOuter (never inflated to vOuter + vVoid).
+pub iges_void_shell_subtracts_volume :
+    (vOuter vVoid : ℕ) → 0 < vVoid → vVoid < vOuter
+    → ((vOuter - vVoid) + vVoid ≡ vOuter) × (vOuter - vVoid < vOuter)
+iges_void_shell_subtracts_volume vOuter vVoid hpos hlt = (omega, omega)
+
+-- A requested knot `req` beyond `snapTol` from interior knot `k` (k + snapTol < req)
+-- is provably disjoint from valid snapping (req ≤ k + snapTol), preventing cross-domain deletion.
+pub nurbs_knot_removal_strict_interior :
+    (k req snapTol : ℕ) → k + snapTol < req → req ≤ k + snapTol → ⊥
+nurbs_knot_removal_strict_interior k req snapTol hfar hnear = omega
+
+-- Equal-span C1-coupled degree reduction (q1 + q3 = 2 * p3) preserves exact tangent balance:
+-- whenever q1 ≤ p3, the right control arm equals the left control arm (q3 - p3 = p3 - q1).
+pub nurbs_c1_coupled_tangent_balance :
+    (q1 p3 q3 : ℕ) → q1 + q3 ≡ 2 * p3 → q1 ≤ p3 → (p3 ≤ q3) × (q3 - p3 ≡ p3 - q1)
+nurbs_c1_coupled_tangent_balance q1 p3 q3 heq hle = (omega, omega)

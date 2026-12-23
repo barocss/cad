@@ -8,6 +8,7 @@ import {
   compileSource0,
   computeAlignedRationalCurveDistanceBound,
   createFieldPatch,
+  decomposeCurveToBezierC0,
   type EditFail,
   emitSourceDecimal,
   findSourceDeclaration,
@@ -20,6 +21,7 @@ import {
   requireExactEditRecord,
   resolveMaximumObservations,
   snapshotEditValue,
+  tryRestoreSmoothInteriorKnots,
   type AlignedDistanceBound,
   type ObservationSummary,
   type SourceFieldPatch,
@@ -159,11 +161,16 @@ export function reduceSourceCurveDegree(
     );
   }
 
+  const decomp = decomposeCurveToBezierC0(
+    originalCurve,
+    SourceCurveDegreeReductionDiagnosticCode.CONTINUITY,
+    OPS,
+  );
   let stepped = {
-    degree: originalCurve.degree,
-    knots: [...originalCurve.knots],
-    controlPoints: originalCurve.controlPoints,
-    weights: originalCurve.weights,
+    degree: decomp.curve.degree,
+    knots: [...decomp.curve.knots],
+    controlPoints: decomp.curve.controlPoints,
+    weights: decomp.curve.weights,
   };
   while (stepped.degree > targetDegree) {
     stepped = reduceCurveC0OneDegreeStep(
@@ -172,6 +179,15 @@ export function reduceSourceCurveDegree(
       stepped.controlPoints,
       stepped.weights,
       SourceCurveDegreeReductionDiagnosticCode.CONTINUITY,
+      SourceCurveDegreeReductionDiagnosticCode.REDUCTION,
+      OPS,
+    );
+  }
+  if (!decomp.wasAlreadyC0) {
+    stepped = tryRestoreSmoothInteriorKnots(
+      stepped,
+      decomp.originalInteriorBlocks,
+      originalCurve.degree,
       SourceCurveDegreeReductionDiagnosticCode.REDUCTION,
       OPS,
     );
@@ -206,13 +222,18 @@ export function reduceSourceCurveDegree(
     fail(OPS.codes.geometry, 'Candidate reduced curve failed native NURBS validation', cause);
   }
 
-  const reElevated = reElevateCurveC0ToDegree(
+  const candBezier = decomposeCurveToBezierC0(
     candidateCurve,
+    SourceCurveDegreeReductionDiagnosticCode.CONTINUITY,
+    OPS,
+  ).curve;
+  const reElevated = reElevateCurveC0ToDegree(
+    candBezier,
     originalCurve.degree,
     SourceCurveDegreeReductionDiagnosticCode.CONTINUITY,
     OPS,
   );
-  const bound = computeAlignedRationalCurveDistanceBound(originalCurve, reElevated, OPS);
+  const bound = computeAlignedRationalCurveDistanceBound(decomp.curve, reElevated, OPS);
   if (bound.maxUpperBoundMM > toleranceMM) {
     fail(
       SourceCurveDegreeReductionDiagnosticCode.BOUND,

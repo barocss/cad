@@ -310,7 +310,7 @@ function exportBrepIGES(
   const allSolid = breps.every(b => b.bodies.length > 0 && b.bodies.every(body => body.kind === 'solid'))
   const date = hollerith('20000101.000000')
   const globals = pack([
-    hollerith(','), hollerith(';'), hollerith('barocss-cad'), hollerith(`${modelName}.igs`),
+    hollerith(','), hollerith(';'), hollerith(modelName), hollerith(`${modelName}.igs`),
     hollerith('barocss'), hollerith('cad-v0'), '32', '38', '6', '308', '17',
     hollerith('independent CAD consumer'), real(1), '2', hollerith('MM'), '1', real(0),
     date, real(1e-9), real(maximumCoordinate), hollerith('barocss'), hollerith('barocss'),
@@ -386,25 +386,7 @@ export function exportIGES(
   const directories: string[] = []
   const parameters: string[] = []
   const objects: IGESObjectReport[] = []
-  const usedFaceLabels = new Set<string>()
   let maximumCoordinate = 0
-
-  const uniqueFaceLabel = (raw: string): string => {
-    const base = sanitizeAsciiLabel(raw)
-    if (!usedFaceLabels.has(base)) {
-      usedFaceLabels.add(base)
-      return base
-    }
-    for (let n = 1; n < 100000; n++) {
-      const suffix = `_${n}`
-      const candidate = `${base.slice(0, Math.max(0, 8 - suffix.length))}${suffix}`
-      if (!usedFaceLabels.has(candidate)) {
-        usedFaceLabels.add(candidate)
-        return candidate
-      }
-    }
-    return base
-  }
   for (const object of selected) {
     const type = object.kind === 'curve' ? 126 : 128
     const pointerD = directories.length + 1
@@ -432,7 +414,7 @@ export function exportIGES(
   }
   const date = hollerith('20000101.000000')
   const globals = pack([
-    hollerith(','), hollerith(';'), hollerith('barocss-cad'), hollerith(`${model.name}.igs`),
+    hollerith(','), hollerith(';'), hollerith(model.name), hollerith(`${model.name}.igs`),
     hollerith('barocss'), hollerith('cad-v0'), '32', '38', '6', '308', '17',
     hollerith('independent CAD consumer'), real(1), '2', hollerith('MM'), '1', real(0),
     date, real(1e-9), real(maximumCoordinate), hollerith('barocss'), hollerith('barocss'),

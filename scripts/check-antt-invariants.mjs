@@ -104,6 +104,9 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'stitch_outward_normalization_positive',
     'planar_component_unique_outer_cycle',
     'planar_outer_strictly_dominates_sliver',
+    'iges_void_shell_subtracts_volume',
+    'nurbs_knot_removal_strict_interior',
+    'nurbs_c1_coupled_tangent_balance',
   ]),
   RevolveShellAndFeatureDag: Object.freeze([
     'profile_simple_no_foldback',

@@ -78,3 +78,14 @@ test('validateRigidFlexBend validates copper strain and minimum bend radius', ()
   });
   assert.equal(tooTight.pass, false);
 });
+
+test('exportKicadEdgeCuts emits both F.CrtYd and B.CrtYd zones when keepout side is both (#5193)', () => {
+  const kicad = exportKicadEdgeCuts({
+    name: 'PSU',
+    thicknessMM: 1.6,
+    outline: [[0, 0], [100, 0], [100, 60], [0, 60]],
+    keepouts: [{ id: 'KO_BOTH', minX: 40, minY: 10, maxX: 45, maxY: 50, maxHeightMM: 0, side: 'both' }],
+  });
+  assert.ok(kicad.includes('(layer "F.CrtYd") (name "KO_BOTH")'));
+  assert.ok(kicad.includes('(layer "B.CrtYd") (name "KO_BOTH")'));
+});

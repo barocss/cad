@@ -15,6 +15,7 @@ import { CadNumericPolicy, CadNurbsLimits } from '../../numeric-policy.js';
 import type { Curve, Model, Point, Surface } from '../../types.js';
 import type { C0ElevationKnotBlock } from '../curves/curve-c0-degree-elevation-internal.js';
 import { elevateC0BezierChainCoefficientsTrusted } from '../curves/curve-c0-degree-elevation-internal.js';
+import { insertCurveKnotCoefficientsTrusted } from '../curves/curve-knot-insertion.js';
 import { curveDecimal } from '../curves/curve-source.js';
 
 export type HomogeneousPole = [number, number, number, number];
@@ -452,15 +453,24 @@ export function computeAlignedRationalCurveDistanceBound<C extends string>(
   for (let s = p; s < n; s++) {
     if (!(a.knots[s] < a.knots[s + 1])) continue;
     spanCount++;
-    let minWa = Infinity;
-    let minWb = Infinity;
-    for (let i = s - p; i <= s; i++) {
-      minWa = Math.min(minWa, a.weights[i]);
-      minWb = Math.min(minWb, b.weights[i]);
-    }
+    // Exact continuous L-infinity upper bound via rational partition of unity (#5199):
+    // B(t) - A(t) = sum_i R_{b,i}(t) [ (P_{b,i} - P_{a,i}) + (1 - lambda * w_{a,i} / w_{b,i}) (P_{a,i} - A(t)) ]
+    // with sum_i R_{b,i}(t) = 1 and R_{b,i}(t) >= 0, avoiding artificial maxW / minW blowup.
+    const lambda = a.weights[s - p] > 0 && b.weights[s - p] > 0 ? b.weights[s - p] / a.weights[s - p] : 1;
     let forwardSpan = 0;
     let reverseSpan = 0;
+    const isBezierSpan =
+      a.knots[s - p + 1] === a.knots[s] &&
+      a.knots[s + 1] === a.knots[s + p];
+    const w0a = a.weights[s - p];
+    const w0b = b.weights[s - p];
+    let uniformWeights = isBezierSpan;
+    const fTerms: number[] = [];
+    const rTerms: number[] = [];
     for (let i = s - p; i <= s; i++) {
+      if (uniformWeights && (Math.abs(a.weights[i] - w0a) > 1e-12 * w0a || Math.abs(b.weights[i] - w0b) > 1e-12 * w0b)) {
+        uniformWeights = false;
+      }
       let diamA = 0;
       let diamB = 0;
       for (let j = s - p; j <= s; j++) {
@@ -468,9 +478,25 @@ export function computeAlignedRationalCurveDistanceBound<C extends string>(
         diamB = Math.max(diamB, pointDistance(b.controlPoints[i], b.controlPoints[j]));
       }
       const dP = pointDistance(b.controlPoints[i], a.controlPoints[i]);
-      const dW = Math.abs(b.weights[i] - a.weights[i]);
-      forwardSpan = Math.max(forwardSpan, (b.weights[i] * dP + dW * diamA) / minWb);
-      reverseSpan = Math.max(reverseSpan, (a.weights[i] * dP + dW * diamB) / minWa);
+      const wRelF = b.weights[i] > 0 ? Math.abs(1 - (lambda * a.weights[i]) / b.weights[i]) : Infinity;
+      const wRelR = a.weights[i] > 0 ? Math.abs(1 - b.weights[i] / (lambda * a.weights[i])) : Infinity;
+      const fTerm = dP + wRelF * diamA;
+      const rTerm = dP + wRelR * diamB;
+      fTerms.push(fTerm);
+      rTerms.push(rTerm);
+      forwardSpan = Math.max(forwardSpan, fTerm);
+      reverseSpan = Math.max(reverseSpan, rTerm);
+    }
+    // Exact Bernstein basis tightening on polynomial Bezier spans when endpoints match (e_0 = e_p = 0):
+    // sum_{i=1}^{p-1} B_i^p(t) <= 1 - 2^(1-p), and for cubic spans B_1^3(t), B_2^3(t) <= 4/9.
+    if (uniformWeights && p >= 2 && fTerms[0] === 0 && fTerms[p] === 0) {
+      const interiorFactor = 1 - Math.pow(2, 1 - p);
+      forwardSpan = Math.min(forwardSpan, interiorFactor * forwardSpan);
+      reverseSpan = Math.min(reverseSpan, interiorFactor * reverseSpan);
+      if (p === 3) {
+        forwardSpan = Math.min(forwardSpan, (4 / 9) * (fTerms[1] + fTerms[2]));
+        reverseSpan = Math.min(reverseSpan, (4 / 9) * (rTerms[1] + rTerms[2]));
+      }
     }
     maxUpperBoundMM = Math.max(maxUpperBoundMM, Math.min(forwardSpan, reverseSpan));
   }
@@ -515,14 +541,11 @@ export function computeAlignedRationalSurfaceDistanceBound<C extends string>(
     for (let sv = pV; sv < nv; sv++) {
       if (!(a.knotsV[sv] < a.knotsV[sv + 1])) continue;
       spanCount++;
-      let minWa = Infinity;
-      let minWb = Infinity;
-      for (let i = su - pU; i <= su; i++) {
-        for (let j = sv - pV; j <= sv; j++) {
-          minWa = Math.min(minWa, a.weights[i][j]);
-          minWb = Math.min(minWb, b.weights[i][j]);
-        }
-      }
+      // Exact continuous L-infinity upper bound via tensor-product rational partition of unity (#5199).
+      const lambda =
+        a.weights[su - pU][sv - pV] > 0 && b.weights[su - pU][sv - pV] > 0
+          ? b.weights[su - pU][sv - pV] / a.weights[su - pU][sv - pV]
+          : 1;
       let forwardCell = 0;
       let reverseCell = 0;
       for (let i = su - pU; i <= su; i++) {
@@ -536,9 +559,10 @@ export function computeAlignedRationalSurfaceDistanceBound<C extends string>(
             }
           }
           const dP = pointDistance(b.controlPoints[i][j], a.controlPoints[i][j]);
-          const dW = Math.abs(b.weights[i][j] - a.weights[i][j]);
-          forwardCell = Math.max(forwardCell, (b.weights[i][j] * dP + dW * diamA) / minWb);
-          reverseCell = Math.max(reverseCell, (a.weights[i][j] * dP + dW * diamB) / minWa);
+          const wRelF = b.weights[i][j] > 0 ? Math.abs(1 - (lambda * a.weights[i][j]) / b.weights[i][j]) : Infinity;
+          const wRelR = a.weights[i][j] > 0 ? Math.abs(1 - b.weights[i][j] / (lambda * a.weights[i][j])) : Infinity;
+          forwardCell = Math.max(forwardCell, dP + wRelF * diamA);
+          reverseCell = Math.max(reverseCell, dP + wRelR * diamB);
         }
       }
       maxUpperBoundMM = Math.max(maxUpperBoundMM, Math.min(forwardCell, reverseCell));
@@ -757,6 +781,14 @@ export function selectInteriorKnotTarget<C extends string>(
       chosen = interiorBlocks[i];
     }
   }
+  // Refuse cross-domain mismatches instead of silently snapping to a distant interior knot (#5199).
+  const snapTol = Math.max(1e-6, 0.02 * (domMax - domMin));
+  if (bestDist > snapTol) {
+    ops.fail(
+      removalCode,
+      `No interior knot within ${snapTol} of requested knot ${requestedKnot} (nearest is ${chosen.value}, distance ${bestDist})`,
+    );
+  }
   return {
     targetKnot: chosen.value,
     removalIndex: chosen.endIndex,
@@ -868,6 +900,221 @@ export function toC0ElevationBlocks(blocks: readonly DistinctKnotBlock[]): C0Ele
   }));
 }
 
+export interface BezierDecompositionResult {
+  readonly curve: Curve;
+  readonly originalInteriorBlocks: readonly { readonly value: number; readonly multiplicity: number }[];
+  readonly wasAlreadyC0: boolean;
+}
+
+/**
+ * Exact Bezier decomposition of any clamped B-spline curve by inserting interior knots to
+ * multiplicity `degree` (zero geometric error, #5199).
+ */
+export function decomposeCurveToBezierC0<C extends string>(
+  curve: Curve,
+  continuityCode: C,
+  ops: EditFail<C>,
+): BezierDecompositionResult {
+  const blocks = collectDistinctKnotBlocks(curve.knots);
+  if (
+    blocks.length < 2 ||
+    blocks[0].multiplicity !== curve.degree + 1 ||
+    blocks[blocks.length - 1].multiplicity !== curve.degree + 1
+  ) {
+    ops.fail(continuityCode, 'End knots must remain clamped with multiplicity degree + 1');
+  }
+  const originalInteriorBlocks: { value: number; multiplicity: number }[] = [];
+  let current = curve;
+  let wasAlreadyC0 = true;
+  for (let i = 1; i < blocks.length - 1; i++) {
+    const b = blocks[i];
+    originalInteriorBlocks.push({ value: b.value, multiplicity: b.multiplicity });
+    if (b.multiplicity > curve.degree) {
+      ops.fail(continuityCode, `Interior knot multiplicity ${b.multiplicity} exceeds curve degree ${curve.degree}`);
+    }
+    if (b.multiplicity < curve.degree) {
+      wasAlreadyC0 = false;
+      current = insertCurveKnotCoefficientsTrusted(current, b.value, curve.degree - b.multiplicity).candidate;
+    }
+  }
+  return { curve: current, originalInteriorBlocks, wasAlreadyC0 };
+}
+
+function reduceSingleSpanUnconstrained<C extends string>(
+  degree: number,
+  span: readonly HomogeneousPole[],
+  reductionCode: C,
+  ops: EditFail<C>,
+): HomogeneousPole[] {
+  if (degree === 2) {
+    return [span[0], span[2]];
+  }
+  const nRows = degree - 1;
+  const nCols = degree - 2;
+  const matrixM: number[][] = Array.from({ length: nRows }, () => new Array<number>(nCols).fill(0));
+  const rhs: HomogeneousPole[] = new Array<HomogeneousPole>(nRows);
+  for (let r = 0; r < nRows; r++) {
+    const k = r + 1;
+    const alpha = k / degree;
+    const beta = 1 - alpha;
+    const targetVec: HomogeneousPole = [span[k][0], span[k][1], span[k][2], span[k][3]];
+    if (r === 0) {
+      for (let d = 0; d < 4; d++) targetVec[d] -= alpha * span[0][d];
+    } else {
+      matrixM[r][r - 1] = alpha;
+    }
+    if (r === nRows - 1) {
+      for (let d = 0; d < 4; d++) targetVec[d] -= beta * span[degree][d];
+    } else {
+      matrixM[r][r] = beta;
+    }
+    rhs[r] = targetVec;
+  }
+  const interior = solveTinyHomogeneousLeastSquares(matrixM, rhs, nCols, ops, reductionCode);
+  return [span[0], ...interior, span[degree]];
+}
+
+interface AffinePoleExpr {
+  readonly varIdx: number; // -1 means constant pole (endpoint)
+  readonly coeff: number;
+  readonly offset: HomogeneousPole;
+}
+
+function detectG1CoupledLambda(
+  degree: number,
+  blocks: readonly DistinctKnotBlock[],
+  controlPoints: readonly Point[],
+  weights: readonly number[],
+  junctionSpanIdx: number,
+): number | null {
+  const k = junctionSpanIdx * degree;
+  const deltaL = blocks[junctionSpanIdx].value - blocks[junctionSpanIdx - 1].value;
+  const deltaR = blocks[junctionSpanIdx + 1].value - blocks[junctionSpanIdx].value;
+  if (!(deltaL > 0) || !(deltaR > 0)) return null;
+  const wL = weights[k - 1], wK = weights[k], wR = weights[k + 1];
+  if (!(wL > 0 && wK > 0 && wR > 0)) return null;
+  const scaleL = wL / (wK * deltaL);
+  const scaleR = wR / (wK * deltaR);
+  const tLx = (controlPoints[k][0] - controlPoints[k - 1][0]) * scaleL;
+  const tLy = (controlPoints[k][1] - controlPoints[k - 1][1]) * scaleL;
+  const tLz = (controlPoints[k][2] - controlPoints[k - 1][2]) * scaleL;
+  const tRx = (controlPoints[k + 1][0] - controlPoints[k][0]) * scaleR;
+  const tRy = (controlPoints[k + 1][1] - controlPoints[k][1]) * scaleR;
+  const tRz = (controlPoints[k + 1][2] - controlPoints[k][2]) * scaleR;
+  const lenL = Math.hypot(tLx, tLy, tLz);
+  const lenR = Math.hypot(tRx, tRy, tRz);
+  if (lenL <= 1e-12 || lenR <= 1e-12) return null;
+  const cosAngle = (tLx * tRx + tLy * tRy + tLz * tRz) / (lenL * lenR);
+  if (cosAngle < Math.cos(1e-3)) return null;
+  const rho = lenR / lenL;
+  const lambda = rho * (deltaR / deltaL);
+  return Number.isFinite(lambda) && lambda > 0 ? lambda : null;
+}
+
+function reduceCoupledChain<C extends string>(
+  degree: number,
+  homogP: readonly HomogeneousPole[],
+  sStart: number,
+  sEnd: number,
+  coupledLambda: readonly (number | null)[],
+  reductionCode: C,
+  ops: EditFail<C>,
+): HomogeneousPole[][] | null {
+  const q = degree - 1;
+  const chainLen = sEnd - sStart + 1;
+  const exprs: AffinePoleExpr[][] = new Array(chainLen);
+  let nextVar = 0;
+
+  for (let idx = 0; idx < chainLen; idx++) {
+    const s = sStart + idx;
+    const pStart = s * degree;
+    const spanExpr: AffinePoleExpr[] = new Array(q + 1);
+    spanExpr[0] = { varIdx: -1, coeff: 0, offset: [...homogP[pStart]] as HomogeneousPole };
+    spanExpr[q] = { varIdx: -1, coeff: 0, offset: [...homogP[pStart + degree]] as HomogeneousPole };
+    for (let j = 1; j < q; j++) {
+      if (j === 1 && idx > 0) {
+        const lambda = coupledLambda[s]!;
+        const prevLast = exprs[idx - 1][q - 1];
+        const jPole = homogP[pStart];
+        const onePlusL = 1 + lambda;
+        spanExpr[1] = {
+          varIdx: prevLast.varIdx,
+          coeff: -lambda * prevLast.coeff,
+          offset: [
+            onePlusL * jPole[0] - lambda * prevLast.offset[0],
+            onePlusL * jPole[1] - lambda * prevLast.offset[1],
+            onePlusL * jPole[2] - lambda * prevLast.offset[2],
+            onePlusL * jPole[3] - lambda * prevLast.offset[3],
+          ],
+        };
+      } else {
+        spanExpr[j] = { varIdx: nextVar++, coeff: 1, offset: [0, 0, 0, 0] };
+      }
+    }
+    exprs[idx] = spanExpr;
+  }
+
+  const nCols = nextVar;
+  if (nCols <= 0) return null;
+  const nRows = chainLen * (degree - 1);
+  const matrixM: number[][] = Array.from({ length: nRows }, () => new Array<number>(nCols).fill(0));
+  const rhs: HomogeneousPole[] = new Array<HomogeneousPole>(nRows);
+  let row = 0;
+  for (let idx = 0; idx < chainLen; idx++) {
+    const s = sStart + idx;
+    const pStart = s * degree;
+    const spanExpr = exprs[idx];
+    for (let r = 0; r < degree - 1; r++) {
+      const k = r + 1;
+      const alpha = k / degree;
+      const beta = 1 - alpha;
+      const eL = spanExpr[k - 1];
+      const eR = spanExpr[k];
+      const targetVec: HomogeneousPole = [
+        homogP[pStart + k][0] - alpha * eL.offset[0] - beta * eR.offset[0],
+        homogP[pStart + k][1] - alpha * eL.offset[1] - beta * eR.offset[1],
+        homogP[pStart + k][2] - alpha * eL.offset[2] - beta * eR.offset[2],
+        homogP[pStart + k][3] - alpha * eL.offset[3] - beta * eR.offset[3],
+      ];
+      if (eL.varIdx >= 0) matrixM[row][eL.varIdx] += alpha * eL.coeff;
+      if (eR.varIdx >= 0) matrixM[row][eR.varIdx] += beta * eR.coeff;
+      rhs[row] = targetVec;
+      row++;
+    }
+  }
+
+  let sol: HomogeneousPole[];
+  try {
+    sol = solveTinyHomogeneousLeastSquares(matrixM, rhs, nCols, ops, reductionCode);
+  } catch {
+    return null;
+  }
+
+  const spansOut: HomogeneousPole[][] = new Array(chainLen);
+  for (let idx = 0; idx < chainLen; idx++) {
+    const spanExpr = exprs[idx];
+    const out: HomogeneousPole[] = new Array(q + 1);
+    for (let j = 0; j <= q; j++) {
+      const ex = spanExpr[j];
+      if (ex.varIdx < 0) {
+        out[j] = ex.offset;
+      } else {
+        const v = sol[ex.varIdx];
+        const h: HomogeneousPole = [
+          ex.coeff * v[0] + ex.offset[0],
+          ex.coeff * v[1] + ex.offset[1],
+          ex.coeff * v[2] + ex.offset[2],
+          ex.coeff * v[3] + ex.offset[3],
+        ];
+        if (!Number.isFinite(h[3]) || h[3] <= 1e-12) return null;
+        out[j] = h;
+      }
+    }
+    spansOut[idx] = out;
+  }
+  return spansOut;
+}
+
 export function reduceCurveC0OneDegreeStep<C extends string>(
   degree: number,
   knots: readonly number[],
@@ -879,40 +1126,54 @@ export function reduceCurveC0OneDegreeStep<C extends string>(
 ): { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] } {
   const { blocks, spanCount } = validateC0ChainStructure(degree, knots, controlPoints.length, continuityCode, ops);
   const homogP = controlPoints.map((pt, i) => toHomogeneous(pt, weights[i]));
+
+  // Detect G1/C1 smooth interior junctions and couple adjacent spans so degree reduction
+  // never introduces artificial G1 -> G0 corner kinks (#5199).
+  const coupledLambda: (number | null)[] = new Array(spanCount).fill(null);
+  if (degree >= 3 && spanCount >= 2) {
+    for (let s = 1; s < spanCount; s++) {
+      coupledLambda[s] = detectG1CoupledLambda(degree, blocks, controlPoints, weights, s);
+    }
+  }
+
   const reducedHomog: HomogeneousPole[] = [];
-  for (let s = 0; s < spanCount; s++) {
-    const start = s * degree;
-    const span = homogP.slice(start, start + degree + 1);
-    let reducedSpan: HomogeneousPole[];
-    if (degree === 2) {
-      reducedSpan = [span[0], span[2]];
-    } else {
-      const nRows = degree - 1;
-      const nCols = degree - 2;
-      const matrixM: number[][] = Array.from({ length: nRows }, () => new Array<number>(nCols).fill(0));
-      const rhs: HomogeneousPole[] = new Array<HomogeneousPole>(nRows);
-      for (let r = 0; r < nRows; r++) {
-        const k = r + 1;
+  let s = 0;
+  while (s < spanCount) {
+    let sEnd = s;
+    while (sEnd + 1 < spanCount && coupledLambda[sEnd + 1] !== null) sEnd++;
+
+    // Always compute unconstrained per-span reduction first: if it is already an exact
+    // degree-elevation inverse (zero residual, e.g., symmetric rational arcs like `semi`),
+    // it preserves both exact geometry and exact 3D G1 continuity without altering weights.
+    const unconstrainedSpans: HomogeneousPole[][] = [];
+    let maxUnconstrainedResidual = 0;
+    let poleScale = 1;
+    for (let cs = s; cs <= sEnd; cs++) {
+      const start = cs * degree;
+      const span = homogP.slice(start, start + degree + 1);
+      const reducedSpan = reduceSingleSpanUnconstrained(degree, span, reductionCode, ops);
+      unconstrainedSpans.push(reducedSpan);
+      for (let k = 1; k < degree; k++) {
         const alpha = k / degree;
         const beta = 1 - alpha;
-        const targetVec: HomogeneousPole = [span[k][0], span[k][1], span[k][2], span[k][3]];
-        if (r === 0) {
-          for (let d = 0; d < 4; d++) targetVec[d] -= alpha * span[0][d];
-        } else {
-          matrixM[r][r - 1] = alpha;
+        for (let d = 0; d < 4; d++) {
+          poleScale = Math.max(poleScale, Math.abs(span[k][d]));
+          const recon = alpha * reducedSpan[k - 1][d] + beta * reducedSpan[k][d];
+          maxUnconstrainedResidual = Math.max(maxUnconstrainedResidual, Math.abs(recon - span[k][d]));
         }
-        if (r === nRows - 1) {
-          for (let d = 0; d < 4; d++) targetVec[d] -= beta * span[degree][d];
-        } else {
-          matrixM[r][r] = beta;
-        }
-        rhs[r] = targetVec;
       }
-      const interior = solveTinyHomogeneousLeastSquares(matrixM, rhs, nCols, ops, reductionCode);
-      reducedSpan = [span[0], ...interior, span[degree]];
     }
-    if (s === 0) reducedHomog.push(...reducedSpan);
-    else reducedHomog.push(...reducedSpan.slice(1));
+
+    let chosenSpans: HomogeneousPole[][] = unconstrainedSpans;
+    if (sEnd > s && maxUnconstrainedResidual > 1e-9 * poleScale) {
+      const coupled = reduceCoupledChain(degree, homogP, s, sEnd, coupledLambda, reductionCode, ops);
+      if (coupled) chosenSpans = coupled;
+    }
+    for (let idx = 0; idx < chosenSpans.length; idx++) {
+      if (s + idx === 0) reducedHomog.push(...chosenSpans[idx]);
+      else reducedHomog.push(...chosenSpans[idx].slice(1));
+    }
+    s = sEnd + 1;
   }
   const nextDegree = degree - 1;
   const nextPoints: Point[] = [];
@@ -928,6 +1189,49 @@ export function reduceCurveC0OneDegreeStep<C extends string>(
     for (let k = 0; k < mult; k++) nextKnots.push(blocks[i].value);
   }
   return { degree: nextDegree, knots: nextKnots, controlPoints: nextPoints, weights: nextWeights };
+}
+
+/**
+ * Re-removes redundant interior knots after degree reduction on a smooth B-spline so that
+ * interior multiplicities return toward the original smoothness (e.g., C2 cubic -> C1 quadratic, #5199).
+ */
+export function tryRestoreSmoothInteriorKnots<C extends string>(
+  stepped: { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] },
+  originalInteriorBlocks: readonly { readonly value: number; readonly multiplicity: number }[],
+  originalDegree: number,
+  removalCode: C,
+  ops: EditFail<C>,
+): { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] } {
+  let current = stepped;
+  for (const blk of originalInteriorBlocks) {
+    if (blk.multiplicity >= originalDegree) continue;
+    const desiredMult = Math.max(1, Math.min(current.degree, blk.multiplicity));
+    while (true) {
+      const blocksNow = collectDistinctKnotBlocks(current.knots);
+      const found = blocksNow.find(b => Math.abs(b.value - blk.value) <= 1e-12);
+      if (!found || found.multiplicity <= desiredMult) break;
+      try {
+        const next = removeOneKnotStepCoefficients(
+          current.degree,
+          current.knots,
+          current.controlPoints,
+          current.weights,
+          {
+            targetKnot: found.value,
+            removalIndex: found.endIndex,
+            multiplicityBefore: found.multiplicity,
+            multiplicityAfter: found.multiplicity - 1,
+          },
+          removalCode,
+          ops,
+        );
+        current = { degree: current.degree, ...next };
+      } catch {
+        break;
+      }
+    }
+  }
+  return current;
 }
 
 export function reElevateCurveC0ToDegree<C extends string>(

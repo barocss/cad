@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  booleanAnalytic,
+  brepMassProperties,
+  checkBrep,
+  exportIGES,
+  extrudeProfileWithHoles,
   importGeneralIGES,
+  importGeneralIGESAsBrep,
   isIGESGeneralError,
   IGES_GENERAL_IMPORTER_VERSION,
   evaluateCurve,
@@ -260,4 +266,49 @@ test('importGeneralIGES handles >16 entities, reports unsupported entities expli
     () => importGeneralIGES(cyclicIges),
     err => isIGESGeneralError(err) && err.code === 'TRANSFORM_CYCLE',
   );
+});
+
+test('importGeneralIGESAsBrep preserves internal void shell volume, disjoint multi-solid bodies, and >72-char Global productName (#5193)', () => {
+  const makeCube = (half, id, ox = 0) => extrudeProfileWithHoles({
+    id,
+    outer: [
+      { kind: 'line', start: [ox - half, -half] },
+      { kind: 'line', start: [ox + half, -half] },
+      { kind: 'line', start: [ox + half, half] },
+      { kind: 'line', start: [ox - half, half] },
+    ],
+    holes: [],
+    from: -half,
+    height: 2 * half,
+  });
+
+  // 1) Hollow 40x40x40 cube with 20x20x20 internal void: true volume = 64,000 - 8,000 = 56,000 mm^3
+  const hollow = booleanAnalytic(makeCube(20, 'outer'), makeCube(10, 'void'), 'difference');
+  const longName = 'AEROSPACE_TURBINE_HOUSING_PRIMARY_MANIFOLD_ASSEMBLY_REV_2026_QUALIFICATION_BUILD_001';
+  const igesOut = exportIGES(hollow, { name: longName });
+  const reimp = importGeneralIGESAsBrep(igesOut.iges);
+  assert.equal(reimp.valid, true, `reimp invalid: ${JSON.stringify(reimp.issues)}`);
+  assert.equal(checkBrep(reimp.brep, { strict: true }).valid, true);
+  assert.equal(reimp.brep.bodies.length, 1);
+  assert.equal(reimp.brep.bodies[0].kind, 'solid');
+  assert.equal(reimp.brep.bodies[0].shells.length, 2);
+  const volBefore = brepMassProperties(hollow, 1).volume;
+  const volAfter = brepMassProperties(reimp.brep, 1).volume;
+  assert.ok(Math.abs(volBefore - 56000) < 1e-3, `volBefore=${volBefore}`);
+  assert.ok(Math.abs(volAfter - 56000) < 1e-2, `volAfter=${volAfter} (expected 56000, not 72000)`);
+
+  // 2) >72-char Global Hollerith product name round-trips without corruption
+  assert.equal(reimp.iges.productName, longName);
+  assert.equal(importGeneralIGES(igesOut.iges).productName, longName);
+
+  // 3) Disjoint 2-solid export re-imports as 2 separate solid bodies with exact combined volume
+  const solidA = makeCube(10, 'solidA', 0);
+  const solidB = makeCube(10, 'solidB', 50);
+  const multi = importGeneralIGESAsBrep(exportIGES([solidA, solidB], { name: 'DISJOINT_TWO_SOLIDS' }).iges);
+  assert.equal(checkBrep(multi.brep, { strict: true }).valid, true);
+  assert.equal(multi.brep.bodies.length, 2);
+  assert.equal(multi.brep.bodies[0].kind, 'solid');
+  assert.equal(multi.brep.bodies[1].kind, 'solid');
+  const multiVol = brepMassProperties(multi.brep, 1).volume;
+  assert.ok(Math.abs(multiVol - 16000) < 1e-2, `multiVol=${multiVol}`);
 });

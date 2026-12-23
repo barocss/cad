@@ -161,10 +161,12 @@ export function exportKicadEdgeCuts(board: BoardOutlineSpec): string {
     );
   }
   for (const k of board.keepouts ?? []) {
-    const layer = k.side === 'top' ? 'F.CrtYd' : k.side === 'bottom' ? 'B.CrtYd' : 'F.CrtYd';
-    lines.push(
-      `  (zone (net 0) (net_name "") (layer "${layer}") (name "${k.id}") (keepout (tracks allowed) (vias allowed) (pads not_allowed) (copperpour allowed) (footprints not_allowed)) (polygon (pts (xy ${fmt(k.minX)} ${fmt(k.minY)}) (xy ${fmt(k.maxX)} ${fmt(k.minY)}) (xy ${fmt(k.maxX)} ${fmt(k.maxY)}) (xy ${fmt(k.minX)} ${fmt(k.maxY)}))))`,
-    );
+    const layers = k.side === 'top' ? ['F.CrtYd'] : k.side === 'bottom' ? ['B.CrtYd'] : ['F.CrtYd', 'B.CrtYd'];
+    for (const layer of layers) {
+      lines.push(
+        `  (zone (net 0) (net_name "") (layer "${layer}") (name "${k.id}") (keepout (tracks allowed) (vias allowed) (pads not_allowed) (copperpour allowed) (footprints not_allowed)) (polygon (pts (xy ${fmt(k.minX)} ${fmt(k.minY)}) (xy ${fmt(k.maxX)} ${fmt(k.minY)}) (xy ${fmt(k.maxX)} ${fmt(k.maxY)}) (xy ${fmt(k.minX)} ${fmt(k.maxY)}))))`,
+      );
+    }
   }
   return lines.join('\n');
 }
