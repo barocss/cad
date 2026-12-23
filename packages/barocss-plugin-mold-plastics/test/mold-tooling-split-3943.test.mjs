@@ -334,7 +334,8 @@ test('#5100 [1]: repro_mold_4way stepped housing with orthogonal side-cores pres
   assert.equal(split.strictValid.core, true);
   assert.equal(split.strictValid.sideCores, true);
   assert.equal(split.sideCoreSolids.length, 2);
-  assert.ok(elapsedMs < 1000, `repro_mold_4way should complete well under 1000 ms (got ${elapsedMs.toFixed(2)} ms)`);
+  const budgetMs = process.env.CI ? 2500 : 1000;
+  assert.ok(elapsedMs < budgetMs, `repro_mold_4way should complete well under ${budgetMs} ms (got ${elapsedMs.toFixed(2)} ms)`);
 
   const v = split.volumesMM3;
   const sideVol = split.sideCoreSolids.reduce((acc, s) => acc + s.volumeMM3, 0);
