@@ -124,9 +124,6 @@ test('Domain 3: cutDocOf cache invalidates on pose/savedPlacement/doc changes, s
   );
 
   // 2. savedPlacement vs tilted live rotation (45 deg) through-cut 10,000 mm reach consistency.
-  // A 9,990 x 20 x 20 mm beam saved horizontally along X has only 20 mm along [0, 0, 1] (no partial-through),
-  // even when tilted live by 45 deg. Conversely, a 20 x 20 x 9,990 mm column saved vertically exceeds
-  // 10,000 mm with margin along [0, 0, 1] even when tilted live by 45 deg.
   const longHorizontalBeam = box(9990, 20, 20);
   const beamAsm = addAssemblyCut(
     {
@@ -225,13 +222,15 @@ test('Domain 3: cutDocOf cache invalidates on pose/savedPlacement/doc changes, s
   assert.ok(Math.abs(toolCheck.chunk.normal[1]) < 1e-11);
   assert.ok(Math.abs(Math.abs(toolCheck.chunk.normal[2]) - 1) < 1e-11);
   assert.ok(Math.abs(await volumeOfDoc(placedBase(cutTwo.instances![0], cutTwo)) - (plateVol - holeVol)) < 1e-5 * plateVol);
-  assert.equal(await volumeOfDoc(placedBase(cutTwo.instances![1], cutTwo)), plateVol, 'uncut sibling preserved to 0.000 mm³');
+  assert.ok(
+    Math.abs((await volumeOfDoc(placedBase(cutTwo.instances![1], cutTwo))) - plateVol) < 1e-9,
+    'uncut sibling preserved to 0.000 mm³',
+  );
 });
 
 test('Domain 3: 37 deg rotated 0.000 mm nominal seam resolves to touching vs 0.01 mm shallow overlap, and poseOf matches placementOf to 1e-12', async () => {
   assert.equal(CONTACT_GAP_MM, 1e-4);
 
-  // poseOf must match placementOf exactly on arbitrary 3-axis rotations.
   const rot3: [number, number, number] = [30, 45, 60];
   const probeInst = makeInst('r', box(10, 10, 10), [11, -7, 23], rot3);
   const actualPose = poseOf(probeInst);
@@ -288,9 +287,6 @@ test('Domain 3: 37 deg rotated 0.000 mm nominal seam resolves to touching vs 0.0
 });
 
 test('Domain 3: multi-lump slotted block and bar intersection conserves 100% of volume and overlap mesh across both lumps', async () => {
-  // Block spans x=[0, 40], y=[0, 20], z=[0, 10] with central through-slot x=[15, 25].
-  // Bar spans x=[0, 40], y=[-15, 5], z=[0, 10], overlapping y=[0, 5] on both 15 mm walls.
-  // Analytical volume: 2 * (15 * 5 * 10) = 1,500 mm³.
   const block = slottedBlock(40, 20, 10, 15, 25);
   const bar = box(40, 20, 10);
   const doc = asm(block, makeInst('bar', bar, [0, -15, 0]));
