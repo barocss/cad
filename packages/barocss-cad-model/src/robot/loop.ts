@@ -15,8 +15,8 @@ import { mateFacesOf } from '../assembly/mates';
 import { solveDoc } from '../assembly/edit';
 import { refusal } from '../engine/refusal';
 import {
-  closeLoopsWithFk,
   LOOP_RESIDUAL_MM,
+  closeLoopsWithFk,
   loopCloserFromSolved,
   loopJointsOf,
   loopResidualWithFk,
@@ -24,7 +24,7 @@ import {
   termRows,
   type LoopCloser,
   type LoopTerm,
-} from './loop-core';
+} from './loopClosureCore';
 
 export { LOOP_RESIDUAL_MM, loopJointsOf, termRows, type LoopCloser, type LoopTerm };
 
@@ -114,20 +114,23 @@ export function closeLoop(tree: JointTree, c: Closure, driver: string, value: nu
 
 /** The loops' terms from the document's own mates (solved), refused where a mate has no term (LOOP_MATE_UNSUPPORTED). */
 export function loopTermsOf(doc: StudioDoc, tree: JointTree): LoopTerm[] {
-  const solved = solveDoc(doc).doc;
-  return loopTermsFromSolved(solved, tablesFor(solved), tree, mateFacesOf);
+  const solvedDoc = solveDoc(doc).doc;
+  return loopTermsFromSolved({ solvedDoc, tables: tablesFor(solvedDoc), hostOf, mateFacesOf }, tree);
 }
 
 /** How far the loops' mates are from holding at q (mm, the residual's norm): a chord's midpoint between two closed poses, RS6. */
 export function loopResidual(tree: JointTree, c: LoopCloser, q: Readonly<Record<string, number>>): number {
-  return loopResidualWithFk(tree, c, q, forwardKinematics);
+  return loopResidualWithFk(forwardKinematics, tree, c, q);
 }
 
 /** The closer of a document's loops (null: none): its loops' freedom from the Jacobian's rank at the solved pose. */
 export function loopCloserOf(doc: StudioDoc, tree: JointTree): LoopCloser | null {
   if (!tree.loops.length) return null;
-  const solved = solveDoc(doc).doc;
-  return loopCloserFromSolved(solved, tablesFor(solved), tree, mateFacesOf, forwardKinematics);
+  const solvedDoc = solveDoc(doc).doc;
+  return loopCloserFromSolved(
+    { solvedDoc, tables: tablesFor(solvedDoc), hostOf, mateFacesOf, forwardKinematics },
+    tree,
+  );
 }
 
 /**
@@ -135,6 +138,11 @@ export function loopCloserOf(doc: StudioDoc, tree: JointTree): LoopCloser | null
  * values; absent: the solved pose's 0) by continuation. Refused: more drivers than the loops' freedom (LOOP_PASSIVE), a
  * driver that is not round a loop, no closure (NO_CLOSURE), a dead point (DEAD_POINT).
  */
-export function closeLoops(tree: JointTree, c: LoopCloser, drivers: Readonly<Record<string, number>>, from: Readonly<Record<string, number>> = {}): { q: Record<string, number>; residual: number; steps: number } {
-  return closeLoopsWithFk(tree, c, drivers, forwardKinematics, from);
+export function closeLoops(
+  tree: JointTree,
+  c: LoopCloser,
+  drivers: Readonly<Record<string, number>>,
+  from: Readonly<Record<string, number>> = {},
+): { q: Record<string, number>; residual: number; steps: number } {
+  return closeLoopsWithFk(forwardKinematics, tree, c, drivers, from);
 }

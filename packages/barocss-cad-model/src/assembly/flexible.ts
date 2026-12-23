@@ -11,7 +11,7 @@
 import type { InstanceRigidity, PartInstance, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { clean, eulerOf, placementOf, axisAngle, matMul, type Mat3 } from '../engine/placement';
-import { splitPart } from '../engine/occurrences';
+import { hostOf, splitPart } from '../engine/occurrences';
 import { add, cross, dot, len, sub, type Vec3 } from '../engine/vec3';
 import { BASE, mateCurveSegments, mateFacesOf, planesAligned, type Mate, type MateFace } from './mates';
 import { solveDoc, type Edited } from './edit';
@@ -19,7 +19,7 @@ import { tablesFor } from './faces';
 import { evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathSample } from './pathCurve';
 import { jointTreeOf, type Joint, type JointTree } from '../robot/joints';
 import { forwardKinematics, invert, type Motion } from '../robot/fk';
-import { closeLoopsWithFk, loopCloserFromSolved, type LoopCloser } from '../robot/loop-core';
+import { closeLoopsWithFk, loopCloserFromSolved, type LoopCloser } from '../robot/loopClosureCore';
 import { jointValuesIn, jointValuesOut } from '../robot/units';
 import { drivenRefusal } from './patterns';
 import { valuesProblem } from '../engine/jointValues';
@@ -71,7 +71,10 @@ function kinematicsOfSub(sub: StudioDoc, host: string): { kin: SubKinematics } |
       entry = { problem: `${WHO}: ${bad.message}` };
     } else if (tree.loops.length) {
       try {
-        const closer = loopCloserFromSolved(solved.doc, tables, tree, mateFacesOf, forwardKinematics);
+        const closer = loopCloserFromSolved(
+          { solvedDoc: solved.doc, tables, hostOf, mateFacesOf, forwardKinematics },
+          tree,
+        );
         const passiveLoopKeys = new Set<string>(closer ? closer.free.filter(k => !closer.drivers.includes(k)) : []);
         const driverKeys = tree.joints
           .filter(j => j.type !== 'fixed' && !j.mimic && !passiveLoopKeys.has(j.key))
@@ -113,12 +116,12 @@ function closeSubJoints(
     return { ok: true, values: zeroed };
   }
   try {
-    const closed = closeLoopsWithFk(kin.tree, kin.closer, loopDrivers, forwardKinematics, from);
+    const closed = closeLoopsWithFk(forwardKinematics, kin.tree, kin.closer, loopDrivers, from);
     return { ok: true, values: { ...rawJoints, ...closed.q } };
   } catch (err) {
     if (from) {
       try {
-        const fallback = closeLoopsWithFk(kin.tree, kin.closer, loopDrivers, forwardKinematics);
+        const fallback = closeLoopsWithFk(forwardKinematics, kin.tree, kin.closer, loopDrivers);
         return { ok: true, values: { ...rawJoints, ...fallback.q } };
       } catch (err2) {
         return { ok: false, problem: `${who}: ${stripRefusalCode(err2)}` };
