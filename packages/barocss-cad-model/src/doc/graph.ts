@@ -68,6 +68,12 @@ export function usesOf(node: ModelNode, nodes?: readonly ModelNode[]): number[] 
       return [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])];
     case 'face-end-extrude': return [node.sketch, node.target.body.node];
     case 'sweep-curve': return node.pathNode !== undefined ? [node.sketch, node.pathNode] : parentsOf(node);
+    case 'split': {
+      const deps = [node.parent.node];
+      if (node.toolSketch !== undefined && !deps.includes(node.toolSketch)) deps.push(node.toolSketch);
+      if (node.toolSurface !== undefined && !deps.includes(node.toolSurface.node)) deps.push(node.toolSurface.node);
+      return deps;
+    }
     case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : parentsOf(node);
     case 'offset-face':
     case 'replace-face': return node.target ? [node.parent.node, node.target.body.node] : parentsOf(node);
@@ -171,6 +177,12 @@ export function parentsOf(node: ModelNode): number[] {
       ...(node.op && node.op !== 'new' && node.target ? [node.target.node] : []),
     ];
     case 'sweep-curve': return node.pathNode !== undefined ? [node.sketch, node.pathNode] : [node.sketch];
+    case 'split': {
+      const deps = [node.parent.node];
+      if (node.toolSketch !== undefined && !deps.includes(node.toolSketch)) deps.push(node.toolSketch);
+      if (node.toolSurface !== undefined && !deps.includes(node.toolSurface.node)) deps.push(node.toolSurface.node);
+      return deps;
+    }
     case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : [node.parent.node];
     case 'loft': return [...node.sections.map(s => s.sketch), ...(node.from ?? [])];
     case 'library': return node.addTo ? [node.addTo.node] : [];

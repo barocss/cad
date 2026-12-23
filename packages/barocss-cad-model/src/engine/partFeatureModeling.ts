@@ -746,7 +746,16 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
     case 'rectangular-feature-pattern': return { ...at, kind: 'rectangular-feature-pattern', target: ref(node.parent),
       ...(node.source ? { source: ref(node.source) } : {}), axis: node.axis, spacing: node.spacing, count: node.count, axis2: node.axis2, spacing2: node.spacing2, count2: node.count2 };
     case 'circular-pattern': return { ...at, kind: 'circular-pattern', target: ref(node.parent), ...(node.axisVector ? { axisVector: node.axisVector } : { axis: node.axis }), angle: node.angle, count: node.count, ...(node.pivot ? { pivot: node.pivot } : {}) } as CadPartFeature;
-    case 'split': return { ...at, kind: 'split', target: ref(node.parent), ...(node.normal ? { normal: node.normal } : { axis: node.axis }), at: node.at, ...(node.outputSide ? { outputSide: node.outputSide } : {}) };
+    case 'split': {
+      const toolKind = node.toolKind ?? (node.toolSketch !== undefined ? 'sketch' : node.toolSurface !== undefined ? 'surface' : 'plane');
+      if (toolKind === 'sketch' && node.toolSketch !== undefined) {
+        return { ...at, kind: 'split', target: ref(node.parent), toolKind: 'sketch', toolSketch: id(node.toolSketch), ...(node.outputSide ? { outputSide: node.outputSide } : {}) };
+      }
+      if (toolKind === 'surface' && node.toolSurface !== undefined) {
+        return { ...at, kind: 'split', target: ref(node.parent), toolKind: 'surface', toolSurface: ref(node.toolSurface), ...(node.outputSide ? { outputSide: node.outputSide } : {}) };
+      }
+      return { ...at, kind: 'split', target: ref(node.parent), ...(node.normal ? { normal: node.normal } : { axis: node.axis }), at: node.at, ...(node.outputSide ? { outputSide: node.outputSide } : {}) };
+    }
     case 'carve-views': return {
       ...at,
       kind: 'carve-views',

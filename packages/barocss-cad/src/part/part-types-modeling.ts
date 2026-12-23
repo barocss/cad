@@ -481,10 +481,21 @@ export type CadPartModelingFeature = Base & (
   /** Copies k·angle about the axis (or 3D `axisVector`) through `pivot`. */
   | { readonly kind: 'circular-pattern'; readonly target: string; readonly axis?: CadPartAxis; readonly axisVector?: CadPartPoint3; readonly angle: number; readonly count: number; readonly pivot?: CadPartPoint3; readonly result?: 'one' | 'separate' }
   /**
-   * Parts /0 (below `at`) and /1 (above): across the plane `axis` = at, or with `normal` (any direction,
-   * not necessarily unit) across the plane normal·p = at — x + y = at for [1, 1, 0], a mitre.
+   * Parts /0 (below `at` / negative side) and /1 (above `at` / positive side): across a plane (`axis` = at or
+   * `normal`·p = at), across a 2D sketch curve (`toolKind: 'sketch'`, `toolSketch`), or across an open
+   * surface/sheet body (`toolKind: 'surface'`, `toolSurface`).
    */
-  | { readonly kind: 'split'; readonly target: string; readonly axis?: CadPartAxis; readonly normal?: CadPartPoint3; readonly at: CadPartDim; readonly outputSide?: 'both' | 'negative' | 'positive' }
+  | {
+      readonly kind: 'split';
+      readonly target: string;
+      readonly toolKind?: 'plane' | 'sketch' | 'surface';
+      readonly axis?: CadPartAxis;
+      readonly normal?: CadPartPoint3;
+      readonly at?: CadPartDim;
+      readonly toolSketch?: string;
+      readonly toolSurface?: string;
+      readonly outputSide?: 'both' | 'negative' | 'positive';
+    }
   | { readonly kind: 'carve-views'; readonly views: readonly string[]; readonly autoAlignCenters?: boolean; readonly extrusionMarginMM?: CadPartDim; readonly softFilletRadius?: CadPartDim }
   /**
    * The sketch's profile swept along a path through its centroid, from the sketch plane up +Z: straight

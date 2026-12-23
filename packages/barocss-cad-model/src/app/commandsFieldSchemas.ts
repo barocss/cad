@@ -45,9 +45,14 @@ export const DUPLICATE_FIELDS: readonly Field[] = [
   { key: 'dx', label: 'Offset X', kind: 'mm' }, { key: 'dy', label: 'Offset Y', kind: 'mm' }, { key: 'dz', label: 'Offset Z', kind: 'mm' },
 ];
 export const SPLIT_FIELDS: readonly Field[] = [
-  { key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }] },
-  { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.axis === 'n' }, { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.axis === 'n' }, { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.axis === 'n' },
-  { key: 'at', label: 'At', kind: 'mm' },
+  { key: 'toolKind', label: 'Split tool', kind: 'choice', options: [{ value: 'plane', label: 'Plane' }, { value: 'sketch', label: 'Sketch curve' }, { value: 'surface', label: 'Surface' }] },
+  { key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }], when: v => !v.toolKind || v.toolKind === 'plane' },
+  { key: 'nx', label: 'Normal X', kind: 'number', when: v => (!v.toolKind || v.toolKind === 'plane') && v.axis === 'n' },
+  { key: 'ny', label: 'Normal Y', kind: 'number', when: v => (!v.toolKind || v.toolKind === 'plane') && v.axis === 'n' },
+  { key: 'nz', label: 'Normal Z', kind: 'number', when: v => (!v.toolKind || v.toolKind === 'plane') && v.axis === 'n' },
+  { key: 'at', label: 'At', kind: 'mm', when: v => !v.toolKind || v.toolKind === 'plane' },
+  { key: 'toolSketch', label: 'Sketch index', kind: 'number', when: v => v.toolKind === 'sketch' },
+  { key: 'toolSurface', label: 'Surface body', kind: 'text', maxLength: 128, optional: true, when: v => v.toolKind === 'surface' },
   { key: 'outputSide', label: 'Output side', kind: 'choice', options: [{ value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' }] },
 ];
 export const HOLLOW_FIELDS: readonly Field[] = [

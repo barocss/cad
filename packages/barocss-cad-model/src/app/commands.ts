@@ -464,7 +464,7 @@ const allCommands: Command[] = [
     fields: () => SPLIT_FIELDS,
     defaults: ctx => {
       const b = oneBody(ctx);
-      return { axis: 'x', nx: 1, ny: 1, nz: 0, outputSide: 'both', at: b ? r1((b.mesh.bounds.min[0] + b.mesh.bounds.max[0]) / 2) : 0,
+      return { toolKind: 'plane', axis: 'x', nx: 1, ny: 1, nz: 0, outputSide: 'both', at: b ? r1((b.mesh.bounds.min[0] + b.mesh.bounds.max[0]) / 2) : 0,
         ...splitPlaneOfPick(ctx, ctx.splitPlanePick) };
     },
     onPick: (ctx, v, hit) => {
@@ -473,6 +473,7 @@ const allCommands: Command[] = [
     },
     // A manual normal starts the plane through the body's middle: at = n·centre.
     derive: (ctx, v, changed) => {
+      if (v.toolKind && v.toolKind !== 'plane') return v;
       if (changed.includes('at') || changed.some(k => ['axis', 'nx', 'ny', 'nz'].includes(k))) v = { ...v, planeFace: '' };
       const b = oneBody(ctx); if (!b || !changed.some(k => ['axis', 'nx', 'ny', 'nz'].includes(k))) return v;
       if (v.axis === 'n') { const c = centreOf(b), n = splitNormal(v); return n ? { ...v, at: r1(n[0] * c[0] + n[1] * c[1] + n[2] * c[2]) } : v; }
@@ -480,6 +481,7 @@ const allCommands: Command[] = [
     },
     // The cutting plane: an arrow through the body's middle along the normal, held inside the body.
     handles: (ctx, v) => {
+      if (v.toolKind && v.toolKind !== 'plane') return [];
       const b = oneBody(ctx); if (!b) return [];
       if (v.axis === 'n') {
         const normal = splitNormal(v);
@@ -489,14 +491,34 @@ const allCommands: Command[] = [
       return [{ key: 'at', at, dir, min: Math.ceil((b.mesh.bounds.min[k] + 0.5) * 2) / 2, max: Math.floor((b.mesh.bounds.max[k] - 0.5) * 2) / 2, step: 0.5 }];
     },
     steps: (_ctx, v) => [
-      ...(v.axis === 'n' ? (splitNormal(v) ? [{ label: 'Plane', text: `${planeText(splitNormal(v)!)} = ${Number(v.at)}`, done: true }] : [])
-        : typeof v.planeFace === 'string' && v.planeFace ? [{ label: 'Plane face', text: v.planeFace, done: true }] : []),
+      ...(v.toolKind === 'sketch'
+        ? [{ label: 'Sketch curve', text: `Sketch #${Number(v.toolSketch ?? 0)}`, done: Number.isInteger(Number(v.toolSketch)) }]
+        : v.toolKind === 'surface'
+          ? [{ label: 'Surface', text: String(v.toolSurface || 'Select a surface body'), done: Boolean(v.toolSurface) }]
+          : v.axis === 'n' ? (splitNormal(v) ? [{ label: 'Plane', text: `${planeText(splitNormal(v)!)} = ${Number(v.at)}`, done: true }] : [])
+            : typeof v.planeFace === 'string' && v.planeFace ? [{ label: 'Plane face', text: v.planeFace, done: true }] : []),
       { label: 'Output side', text: 'Negative and Positive follow the plane normal; reversing it swaps sides. Restore Both in History before adding later features if you need both sides.', done: true },
     ],
     build: (ctx, v) => {
       const body = oneBody(ctx);
       if (!body || body.topology?.kind === 'sheet') throw refusal('ONE_BODY', 'Select a solid or mesh body to split: use Trim for open surfaces.');
       const side = splitOutputSide(v.outputSide), output = side ? { outputSide: side } : {};
+      const toolKind = v.toolKind === 'sketch' || v.toolKind === 'surface' ? v.toolKind : 'plane';
+      if (toolKind === 'sketch') {
+        const sketchIdx = Number(v.toolSketch);
+        if (!Number.isInteger(sketchIdx) || ctx.doc.nodes[sketchIdx]?.kind !== 'sketch') {
+          throw refusal('BAD_REFERENCE', 'Select a valid sketch feature to split the body.');
+        }
+        return withNode(ctx.doc, { kind: 'split', parent: refOf(body), axis: 'x', at: 0, toolKind: 'sketch', toolSketch: sketchIdx, ...output });
+      }
+      if (toolKind === 'surface') {
+        const key = typeof v.toolSurface === 'string' ? v.toolSurface.trim() : '';
+        const surfBody = ctx.bodies.find(b => b.key === key && b.key !== body.key);
+        if (!surfBody) {
+          throw refusal('BAD_REFERENCE', 'Select a valid cutting surface body distinct from the target solid.');
+        }
+        return withNode(ctx.doc, { kind: 'split', parent: refOf(body), axis: 'x', at: 0, toolKind: 'surface', toolSurface: refOf(surfBody), ...output });
+      }
       if (v.axis !== 'n') return withNode(ctx.doc, { kind: 'split', parent: refOf(body), axis: v.axis as Axis, at: Number(v.at), ...output });
       const n = splitNormal(v); if (!n) throw refusal('SPLIT_PLANE', 'Give the plane a direction: its normal must not be zero.');
       return withNode(ctx.doc, { kind: 'split', parent: refOf(body), axis: 'x', normal: n, at: Number(v.at), ...output });

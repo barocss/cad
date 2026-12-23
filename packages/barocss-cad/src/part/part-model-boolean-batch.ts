@@ -16,6 +16,7 @@ import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendi
 import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silhouette-carve.js';
+import { splitSolidWithCurve, splitSolidWithSheet, type SplitProfile2D, type SplitSketchPlane } from '../features/split-by-tool.js';
 import { offsetToolBodyForCut, validateCombineCutClearanceOptions, type CombineCutClearanceOptions, type CombineCutOffsetEdges, type CombineCutOffsetFaces } from '../features/combine-cut-offset.js';
 import { validateCurve } from '../core/math.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -685,28 +686,16 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       };
     }
     case 'split': {
-      const target = solids(f.target, 'target'), level = dim(f.at as CadPartDim, 'at');
+      const target = solids(f.target, 'target');
       if (target.length !== 1) fail('REFERENCE', 'split one part at a time (name it as id/k)');
       const side = f.outputSide ?? 'both';
       if (side !== 'both' && side !== 'negative' && side !== 'positive') fail('INPUT', 'split outputSide must be both, negative or positive');
       const wantNeg = side === 'both' || side === 'negative', wantPos = side === 'both' || side === 'positive';
       const emptySolid: Solid = { kind: 'upright', solid: { kind: 'prismatic-solid', slabs: [] } };
-      const normal = f.normal === undefined ? null : xyz(f.normal as CadPartPoint3, 'normal');
-      if (normal && !(len(normal) > 1e-12)) fail('INPUT', 'the split normal must not be zero');
-      const along = normal ? [0, 1, 2].filter(k => normal[k] !== 0) : [];
-      const validateSplitPieces = (pieces: Solid[]): Solid[] => {
-        if (pieces.some(empty)) fail('SELECTION', 'the split plane does not cross the target');
-        for (const piece of pieces) {
-          const pieceBrep = piece.kind === 'brep' ? piece.brep : brepOf({ solid: piece }, at);
-          const report = checkBrep(pieceBrep, { strict: true });
-          if (!report.valid) {
-            if (report.issues.some(issue => /sliver|loops cross or touch/i.test(issue)))
-              fail('SELECTION', 'the split plane grazes the target without producing two valid closed solids');
-            fail('GEOMETRY', `split produced an invalid solid: ${report.issues[0]}`);
-          }
-        }
-        return pieces;
-      };
+      const toolKind = (f.toolKind ?? (f.toolSketch !== undefined ? 'sketch' : f.toolSurface !== undefined ? 'surface' : 'plane')) as 'plane' | 'sketch' | 'surface';
+      if (toolKind !== 'plane' && toolKind !== 'sketch' && toolKind !== 'surface') {
+        fail('INPUT', 'split toolKind must be plane, sketch, or surface');
+      }
       const propagateSplitAppearance = (srcPart: Part, piece: Solid): Solid => {
         if (empty(piece)) return piece;
         const srcBrep = srcPart.solid.kind === 'brep' ? srcPart.solid.brep : srcPart.brep;
@@ -759,6 +748,103 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         return { kind: 'brep', brep: coloredBrep };
       };
       const wrapSplitPieces = (pieces: Solid[]): Result => many(pieces.map(p => propagateSplitAppearance(target[0], p)));
+      if (toolKind === 'sketch') {
+        if (typeof f.toolSketch !== 'string' || !f.toolSketch) {
+          return fail('INPUT', 'split with toolKind "sketch" requires a toolSketch id');
+        }
+        const skRec = ref(f.toolSketch, 'toolSketch');
+        if (skRec.result.kind !== 'sketch') {
+          return fail('REFERENCE', `toolSketch: ${skRec.id} is not a sketch`);
+        }
+        const sk = skRec.result;
+        const fr = sk.frame;
+        const plane: SplitSketchPlane = fr
+          ? {
+              origin: [fr.o[0], fr.o[1], fr.o[2]],
+              u: [fr.m[0], fr.m[3], fr.m[6]],
+              v: [fr.m[1], fr.m[4], fr.m[7]],
+              normal: [fr.m[2], fr.m[5], fr.m[8]],
+            }
+          : { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] };
+        let profile2D: SplitProfile2D;
+        if (sk.open && sk.openChain?.length) {
+          profile2D = { segments: sk.openChain, closed: false };
+        } else if (sk.open && sk.openCurves?.length) {
+          profile2D = { segments: sk.openCurves.map(curve => ({ kind: 'spline' as const, curve })), closed: false };
+        } else if (sk.outer.length > 0) {
+          profile2D = { segments: sk.outer, closed: !sk.open };
+        } else {
+          return fail('INPUT', `toolSketch ${skRec.id} has no curve or profile segments`);
+        }
+        return () => {
+          const targetBrep = brepOf(target[0], `${at}_src`);
+          try {
+            const res = splitSolidWithCurve(targetBrep, profile2D, plane, { id: at, outputSide: side });
+            const negSolid: Solid = res.negative ? { kind: 'brep', brep: res.negative } : emptySolid;
+            const posSolid: Solid = res.positive ? { kind: 'brep', brep: res.positive } : emptySolid;
+            return wrapSplitPieces([negSolid, posSolid]);
+          } catch (cause) {
+            if (cause instanceof BrepError) {
+              const msg = cause.message.replace(/^B-rep:\s*/, '');
+              const code = cause.code === 'INPUT' ? 'INPUT'
+                : msg.startsWith('SELECTION:') ? 'SELECTION'
+                : 'GEOMETRY';
+              return fail(code, msg.replace(/^SELECTION:\s*/, ''), kernelDiagnosticOf(cause));
+            }
+            throw cause;
+          }
+        };
+      }
+      if (toolKind === 'surface') {
+        if (typeof f.toolSurface !== 'string' || !f.toolSurface) {
+          return fail('INPUT', 'split with toolKind "surface" requires a toolSurface body reference');
+        }
+        const surfRec = ref(f.toolSurface, 'toolSurface');
+        if (surfRec.result.kind !== 'solid') {
+          return fail('REFERENCE', `toolSurface: ${surfRec.id} is not a surface/body feature`);
+        }
+        const surfParts = surfRec.part === null ? surfRec.result.parts : [surfRec.result.parts[surfRec.part]];
+        if (surfParts.length !== 1 || empty(surfParts[0].solid)) {
+          return fail('REFERENCE', `toolSurface: ${surfRec.id} must resolve to a single non-empty surface body`);
+        }
+        const surfPart = surfParts[0];
+        return () => {
+          const targetBrep = brepOf(target[0], `${at}_src`);
+          const sheetBrep = brepOf(surfPart, `${at}_sheet`);
+          try {
+            const res = splitSolidWithSheet(targetBrep, sheetBrep, { id: at, outputSide: side });
+            const negSolid: Solid = res.negative ? { kind: 'brep', brep: res.negative } : emptySolid;
+            const posSolid: Solid = res.positive ? { kind: 'brep', brep: res.positive } : emptySolid;
+            return wrapSplitPieces([negSolid, posSolid]);
+          } catch (cause) {
+            if (cause instanceof BrepError) {
+              const msg = cause.message.replace(/^B-rep:\s*/, '');
+              const code = cause.code === 'INPUT' ? 'INPUT'
+                : msg.startsWith('SELECTION:') ? 'SELECTION'
+                : 'GEOMETRY';
+              return fail(code, msg.replace(/^SELECTION:\s*/, ''), kernelDiagnosticOf(cause));
+            }
+            throw cause;
+          }
+        };
+      }
+      const level = dim(f.at as CadPartDim, 'at');
+      const normal = f.normal === undefined ? null : xyz(f.normal as CadPartPoint3, 'normal');
+      if (normal && !(len(normal) > 1e-12)) fail('INPUT', 'the split normal must not be zero');
+      const along = normal ? [0, 1, 2].filter(k => normal[k] !== 0) : [];
+      const validateSplitPieces = (pieces: Solid[]): Solid[] => {
+        if (pieces.some(empty)) fail('SELECTION', 'the split plane does not cross the target');
+        for (const piece of pieces) {
+          const pieceBrep = piece.kind === 'brep' ? piece.brep : brepOf({ solid: piece }, at);
+          const report = checkBrep(pieceBrep, { strict: true });
+          if (!report.valid) {
+            if (report.issues.some(issue => /sliver|loops cross or touch/i.test(issue)))
+              fail('SELECTION', 'the split plane grazes the target without producing two valid closed solids');
+            fail('GEOMETRY', `split produced an invalid solid: ${report.issues[0]}`);
+          }
+        }
+        return pieces;
+      };
       if (!normal || along.length === 1) {
         // Across a coordinate plane (a normal along one axis is that axis, below and above as its sign says).
         const a = normal ? along[0] : 'xyz'.indexOf(axisOf(f.axis)), axis = 'xyz'[a], cut = normal ? level / normal[a] : level, flip = !!normal && normal[a] < 0;

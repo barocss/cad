@@ -88,6 +88,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'bary_unnormalized_sum',
     'zbuf_monotone',
     'zbuf_idempotent',
+    'split_volume_conservation',
+    'split_tool_piece_count',
   ]),
   BooleanStitchAndCurvature: Object.freeze([
     'stitch_manifold_pairing',
@@ -399,6 +401,7 @@ export async function runAnttConformanceSuite(options = {}) {
     generalShell,
     reconcileMergedFeatureGraph,
     revolveProfile,
+    splitSolidWithCurve,
     subdivideCatmullClarkWithCreases,
   } = await import(
     pathToFileURL(cadDistIndex).href
@@ -575,6 +578,8 @@ export async function runAnttConformanceSuite(options = {}) {
   const innerCore = createBoxBrep(10, 10, 10, { origin: [-5, -5, -5] });
   let nestedShellCount = 0;
   let nestedVolumeErrorMm3 = Infinity;
+  let splitCurveVolumeErrorMm3 = Infinity;
+  let splitCurvePieceCountVerified = false;
   let stitchedManifoldEdgesVerified = 0;
   try {
     const hollow = booleanAnalytic(outerBox, cavityBox, 'difference');
@@ -620,6 +625,52 @@ export async function runAnttConformanceSuite(options = {}) {
   } catch (err) {
     violations.push(
       `[BooleanAndDepth.shell_crossing_involutive] nested cavity boolean failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 3b. Differential Conformance: BooleanAndDepth.split_volume_conservation & split_tool_piece_count
+  try {
+    const splitBox = createBoxBrep(20, 20, 10, { origin: [0, 0, 0] });
+    const splitBoxVol = brepMassProperties(splitBox, 1).volume;
+    const splitCurveRes = splitSolidWithCurve(
+      splitBox,
+      {
+        segments: [
+          { kind: 'line', start: [0, 8], end: [10, 12] },
+          { kind: 'line', start: [10, 12], end: [20, 8] },
+        ],
+        closed: false,
+      },
+      { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] },
+      { id: 'antt_split_curve', outputSide: 'both' },
+    );
+    const splitNegOnly = splitSolidWithCurve(
+      splitBox,
+      {
+        segments: [{ kind: 'line', start: [0, 10], end: [20, 10] }],
+        closed: false,
+      },
+      { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] },
+      { id: 'antt_split_neg', outputSide: 'negative' },
+    );
+    if (splitCurveRes.pieces.length !== 2 || splitNegOnly.pieces.length !== 1) {
+      violations.push(
+        `[BooleanAndDepth.split_tool_piece_count] expected (2, 1) pieces, got (${splitCurveRes.pieces.length}, ${splitNegOnly.pieces.length})`,
+      );
+    } else {
+      splitCurvePieceCountVerified = true;
+    }
+    const vNeg = brepMassProperties(splitCurveRes.pieces[0], 1).volume;
+    const vPos = brepMassProperties(splitCurveRes.pieces[1], 1).volume;
+    splitCurveVolumeErrorMm3 = Math.abs(vNeg + vPos - splitBoxVol);
+    if (splitCurveVolumeErrorMm3 > 1e-3 || !(vNeg > 0 && vNeg <= splitBoxVol + 1e-3) || !(vPos > 0 && vPos <= splitBoxVol + 1e-3)) {
+      violations.push(
+        `[BooleanAndDepth.split_volume_conservation] expected vNeg+vPos=${splitBoxVol}, got ${vNeg}+${vPos} (err=${splitCurveVolumeErrorMm3})`,
+      );
+    }
+  } catch (err) {
+    violations.push(
+      `[BooleanAndDepth.split_volume_conservation] splitSolidWithCurve failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
@@ -1218,6 +1269,8 @@ export async function runAnttConformanceSuite(options = {}) {
     booleanAndDepth: {
       nestedShellCount,
       nestedVolumeErrorMm3: Number(nestedVolumeErrorMm3.toFixed(6)),
+      splitCurveVolumeErrorMm3: Number(splitCurveVolumeErrorMm3.toFixed(6)),
+      splitCurvePieceCountVerified,
       rasterTriangles,
       zbufPixelChecks,
     },
