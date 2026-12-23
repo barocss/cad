@@ -13,13 +13,13 @@ import { refusal } from '../engine/refusal';
 import { clean, eulerOf, placementOf, axisAngle, matMul, type Mat3 } from '../engine/placement';
 import { splitPart } from '../engine/occurrences';
 import { add, cross, dot, len, sub, type Vec3 } from '../engine/vec3';
-import { BASE, mateCurveSegments, planesAligned, type Mate, type MateFace } from './mates';
+import { BASE, mateCurveSegments, mateFacesOf, planesAligned, type Mate, type MateFace } from './mates';
 import { solveDoc, type Edited } from './edit';
 import { tablesFor } from './faces';
 import { evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathSample } from './pathCurve';
 import { jointTreeOf, type Joint, type JointTree } from '../robot/joints';
 import { forwardKinematics, invert, type Motion } from '../robot/fk';
-import { closeLoops, loopCloserOf, type LoopCloser } from '../robot/loop';
+import { closeLoopsWithFk, loopCloserFromSolved, type LoopCloser } from '../robot/loop-core';
 import { jointValuesIn, jointValuesOut } from '../robot/units';
 import { drivenRefusal } from './patterns';
 import { valuesProblem } from '../engine/jointValues';
@@ -64,13 +64,14 @@ function kinematicsOfSub(sub: StudioDoc, host: string): { kin: SubKinematics } |
   let entry = cachedKinematics.get(sub);
   if (!entry) {
     const solved = solveDoc(sub);
-    const tree = jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tablesFor(solved.doc));
+    const tables = tablesFor(solved.doc);
+    const tree = jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tables);
     const bad = tree.problems[0];
     if (bad) {
       entry = { problem: `${WHO}: ${bad.message}` };
     } else if (tree.loops.length) {
       try {
-        const closer = loopCloserOf(solved.doc, tree);
+        const closer = loopCloserFromSolved(solved.doc, tables, tree, mateFacesOf, forwardKinematics);
         const passiveLoopKeys = new Set<string>(closer ? closer.free.filter(k => !closer.drivers.includes(k)) : []);
         const driverKeys = tree.joints
           .filter(j => j.type !== 'fixed' && !j.mimic && !passiveLoopKeys.has(j.key))
@@ -112,12 +113,12 @@ function closeSubJoints(
     return { ok: true, values: zeroed };
   }
   try {
-    const closed = closeLoops(kin.tree, kin.closer, loopDrivers, from);
+    const closed = closeLoopsWithFk(kin.tree, kin.closer, loopDrivers, forwardKinematics, from);
     return { ok: true, values: { ...rawJoints, ...closed.q } };
   } catch (err) {
     if (from) {
       try {
-        const fallback = closeLoops(kin.tree, kin.closer, loopDrivers);
+        const fallback = closeLoopsWithFk(kin.tree, kin.closer, loopDrivers, forwardKinematics);
         return { ok: true, values: { ...rawJoints, ...fallback.q } };
       } catch (err2) {
         return { ok: false, problem: `${who}: ${stripRefusalCode(err2)}` };
