@@ -61,6 +61,56 @@ export function timeSegments(keys: readonly string[], path: TimedPath): TimedSeg
   }
   return out;
 }
+/** Uniformly scales a segment's profile time axis by α = √max(1, peakTorqueRatio) so inertial torque τ ∝ q̈ stays bounded. */
+export function scaleSegmentForTorque(seg: TimedSegment, peakTorqueRatio: number): TimedSegment {
+  if (!Number.isFinite(peakTorqueRatio)) throw refusal('BAD_VALUES', 'peakTorqueRatio must be a finite number');
+  if (peakTorqueRatio <= 1 || !seg.profile) {
+    return {
+      from: seg.from,
+      to: seg.to,
+      t0: seg.t0,
+      duration: seg.duration,
+      profile: seg.profile
+        ? { ...seg.profile, segments: seg.profile.segments.map(g => ({ ...g })) }
+        : null,
+    };
+  }
+  const alpha = Math.sqrt(peakTorqueRatio);
+  const alpha2 = alpha * alpha;
+  const alpha3 = alpha2 * alpha;
+  const p = seg.profile;
+  const scaled: Profile = {
+    kind: p.kind,
+    distance: p.distance,
+    duration: p.duration * alpha,
+    segments: p.segments.map(g => ({
+      t0: g.t0 * alpha,
+      t1: g.t1 * alpha,
+      s: g.s,
+      v: g.v / alpha,
+      a: g.a / alpha2,
+      j: g.j / alpha3,
+    })),
+    vPeak: p.vPeak / alpha,
+    aPeak: p.aPeak / alpha2,
+    jPeak: p.jPeak / alpha3,
+  };
+  return { from: seg.from, to: seg.to, t0: seg.t0, duration: scaled.duration, profile: scaled };
+}
+/** Scales a sequence of timed segments by their respective peak torque ratios, recomputing cumulative start times `t0`. */
+export function scaleSegmentsForTorque(segs: readonly TimedSegment[], peakTorqueRatios: readonly number[]): TimedSegment[] {
+  if (segs.length !== peakTorqueRatios.length) {
+    throw refusal('BAD_VALUES', `expected ${segs.length} peak torque ratios, received ${peakTorqueRatios.length}`);
+  }
+  const out: TimedSegment[] = [];
+  let t = 0;
+  for (let i = 0; i < segs.length; i++) {
+    const scaled = scaleSegmentForTorque(segs[i], peakTorqueRatios[i]);
+    out.push({ ...scaled, t0: t });
+    t += scaled.duration;
+  }
+  return out;
+}
 /** The time within a segment at which its progress u(t) reaches s, by bisection (u is monotone). */
 export function timeAt(profile: Profile | null, s: number): number {
   if (!profile) return 0;
