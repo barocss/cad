@@ -32,6 +32,10 @@ export interface CopvFilamentWindingResult {
   /** Geodesic dome turnaround angle asin(r_0 / R) in degrees. */
   readonly geodesicDomeAngleDeg: number;
   readonly usedHelicalAngleDeg: number;
+  /** Clairaut geodesic minimum turnaround radius r_min = R * sin(alpha) in mm. */
+  readonly geodesicTurnaroundRadiusMm: number;
+  /** True when geodesic turnaround radius clears the polar boss opening (R * sin(alpha) >= r_0). */
+  readonly clairautBossClearanceValid: boolean;
   readonly helicalLayerThicknessMm: number;
   readonly hoopLayerThicknessMm: number;
   readonly totalWallThicknessMm: number;
@@ -95,8 +99,11 @@ export function analyzeCopvFilamentWinding(
     throw new RangeError('helicalAngleDeg must be finite and lie in (0, 85) degrees.');
   }
   const alphaRad = alphaDeg * DEG_TO_RAD;
+  const sinA = Math.sin(alphaRad);
   const cosA = Math.cos(alphaRad);
   const tanA = Math.tan(alphaRad);
+  const geodesicTurnaroundRadiusMm = R * sinA;
+  const clairautBossClearanceValid = geodesicTurnaroundRadiusMm >= r0 - 1e-6;
 
   // Netting analysis (membrane equilibrium at burst pressure P_b):
   // Axial load N_phi = P_b * R / 2 carried exclusively by +-alpha helical plies:
@@ -146,6 +153,8 @@ export function analyzeCopvFilamentWinding(
     balancedNettingAngleDeg,
     geodesicDomeAngleDeg,
     usedHelicalAngleDeg: alphaDeg,
+    geodesicTurnaroundRadiusMm,
+    clairautBossClearanceValid,
     helicalLayerThicknessMm,
     hoopLayerThicknessMm,
     totalWallThicknessMm,
