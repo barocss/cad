@@ -1,11 +1,11 @@
-import type { Mate, MateKind, MateRef, ScrewHand } from '../doc/domainTypes';
+import type { Mate, MateKind } from '../doc/domainTypes';
 import type { PartInstance } from '../doc/types';
 // Matches engine/occurrences#hostOf without pulling occurrences.ts into a circular runtime SCC with mates.ts.
 const hostOf = (part: string): string => {
   const slash = part.indexOf('/');
   return slash < 0 ? part : part.slice(0, slash);
 };
-import { axisAngle, clean, DEG, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
+import { axisAngle, clean, DEG, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import type { FaceTable, Freedom, MateFace, Problem } from './mates';
 
@@ -141,10 +141,13 @@ export interface ScrewTermSolveInput {
   R: Mat3;
   instPosition: Vec3;
   frameLocked: boolean;
+  /** True when part A is a rotatable shaft free to turn about `fixedWorld.axis` (e.g. anti-rotation ball-screw nut on rotatable leadscrew). */
+  canTurnRefA?: boolean;
   refA: { R: Mat3; t: Vec3 };
   wasInst?: PartInstance;
   refAWas?: { R: Mat3; t: Vec3 };
   unwrappedLinkDeltaRad?: number;
+  unwrappedLinkIsIncremental?: boolean;
   labelFn: (m: Mate) => string;
   partName: string;
 }
@@ -152,84 +155,142 @@ export interface ScrewTermSolveInput {
 export interface ScrewTermSolveResult {
   R: Mat3;
   targetAxialMm: number;
+  /** Wrapped incremental rotation (rad) to apply to part A around `uWorld` through `fixedWorld.point` when `b` is rotationally locked. */
+  refATurnRad?: number;
+  /** Unwrapped driven rotation (rad) of part A from screw home around `uWorld` (when `b` is rotationally locked and `a` turns). */
+  refAUnwrappedFromHomeRad?: number;
+  /** Unwrapped driven rotation (rad) of part B from screw home around `uWorld` (when `b` turns). */
+  movingUnwrappedFromHomeRad?: number;
   problem?: Problem;
 }
 
 /** Resolve angular sync (when driven or axial-dragged) and target axial displacement along `uWorld` for a Screw mate. */
 export function resolveScrewTerm(input: ScrewTermSolveInput): ScrewTermSolveResult {
-  const { mate, fixedWorld, movingLocal, fixedLocal, instPosition, frameLocked, refA, wasInst, refAWas, unwrappedLinkDeltaRad, labelFn, partName } = input;
+  const {
+    mate,
+    fixedWorld,
+    movingLocal,
+    fixedLocal,
+    instPosition,
+    frameLocked,
+    canTurnRefA = false,
+    refA,
+    wasInst,
+    refAWas,
+    unwrappedLinkDeltaRad,
+    unwrappedLinkIsIncremental = false,
+    labelFn,
+    partName,
+  } = input;
   let R = input.R;
   const uWorld = unit(fixedWorld.axis);
   const wA = projectOntoPerp(refA.R, fixedLocal.x, uWorld);
   const xLocalB = acrossDir(movingLocal.axis);
   const wB = projectOntoPerp(R, xLocalB, uWorld);
   const psiNow = relTwistRad(uWorld, wA, wB);
-  const lead = screwLeadMmPerRad(mate);
-  const homeA_rad = (mate.home?.a ?? 0) * DEG;
-  const homeB_mm = mate.home?.b ?? 0;
-
-  if (mate.driveAngle !== undefined || mate.driveDistance !== undefined) {
-    const deltaRad = mate.driveAngle !== undefined ? mate.driveAngle * DEG : mate.driveDistance! / lead;
-    const targetZ = mate.driveDistance !== undefined ? homeB_mm + mate.driveDistance : homeB_mm + lead * deltaRad;
-    const targetRelRad = homeA_rad + deltaRad;
-    if (unwrappedLinkDeltaRad !== undefined) {
-      const linkDiff = Math.abs(deltaRad - unwrappedLinkDeltaRad);
-      if (linkDiff > 1e-4) {
-        return { R, targetAxialMm: targetZ, problem: { mate: mate.id, reason: `Conflicts with coupled link: ${labelFn(mate)} driven motion disagrees with the gear/rack-pinion chain.` } };
-      }
-    }
-    const err = wrapRad(targetRelRad - psiNow);
-    if (Math.abs(err) > 1e-6) {
-      if (frameLocked) {
-        return {
-          R,
-          targetAxialMm: targetZ,
-          problem: { mate: mate.id, reason: `Conflicts with other mates: ${labelFn(mate)} requires turning ${partName} by ${fmtNum(err / DEG)}°, which is locked.` },
-        };
-      }
-      R = matMul(axisAngle(uWorld, err), R);
-    }
-    return { R, targetAxialMm: targetZ };
-  }
-
-  if (unwrappedLinkDeltaRad !== undefined) {
-    return { R, targetAxialMm: homeB_mm + lead * unwrappedLinkDeltaRad };
-  }
-
   const zNow = dot(uWorld, sub(add(apply(R, movingLocal.point), instPosition), fixedWorld.point));
+  const lead = screwLeadMmPerRad(mate);
+
+  // Baseline axial/twist coordinates from `wasInst` & `refAWas` when aligned, else current aligned placement.
+  let baselinePsiRad = psiNow;
+  let baselineZMm = zNow;
+  let hasAlignedBaseline = false;
   if (wasInst && refAWas) {
     const RwB = rotationMatrix(wasInst.rotation);
     const uWas = unit(apply(refAWas.R, fixedLocal.axis));
     if (len(cross(apply(RwB, movingLocal.axis), uWas)) < 1e-3) {
       const wAWas = projectOntoPerp(refAWas.R, fixedLocal.x, uWas);
       const wBWas = projectOntoPerp(RwB, xLocalB, uWas);
-      const psiWas = relTwistRad(uWas, wAWas, wBWas);
+      baselinePsiRad = relTwistRad(uWas, wAWas, wBWas);
       const fWasPt = add(apply(refAWas.R, fixedLocal.point), refAWas.t);
-      const zWas = dot(uWas, sub(add(apply(RwB, movingLocal.point), wasInst.position), fWasPt));
-      const dPsi = wrapRad(psiNow - psiWas);
-      const dZ = zNow - zWas;
-      if (Math.abs(dPsi) > 1e-11 && Math.abs(dZ) <= 1e-11) {
-        return { R, targetAxialMm: zWas + lead * dPsi };
+      baselineZMm = dot(uWas, sub(add(apply(RwB, movingLocal.point), wasInst.position), fWasPt));
+      hasAlignedBaseline = true;
+    }
+  }
+
+  const homeA_rad = mate.home !== undefined ? mate.home.a * DEG : 0;
+  const homeB_mm = mate.home !== undefined ? mate.home.b : 0;
+
+  if (mate.driveAngle !== undefined || mate.driveDistance !== undefined) {
+    const deltaRad = mate.driveAngle !== undefined ? mate.driveAngle * DEG : mate.driveDistance! / lead;
+    const targetZ = mate.driveDistance !== undefined ? homeB_mm + mate.driveDistance : homeB_mm + lead * deltaRad;
+    const targetRelRad = homeA_rad + deltaRad;
+    if (unwrappedLinkDeltaRad !== undefined && !unwrappedLinkIsIncremental) {
+      const linkDiff = Math.abs(deltaRad - unwrappedLinkDeltaRad);
+      if (linkDiff > 1e-4) {
+        return {
+          R,
+          targetAxialMm: targetZ,
+          problem: { mate: mate.id, reason: `Conflicts with coupled link: ${labelFn(mate)} driven motion disagrees with the gear/rack-pinion chain.` },
+        };
       }
-      if (Math.abs(dZ) > 1e-11 && Math.abs(dPsi) <= 1e-11) {
-        const rotRad = dZ / lead;
-        if (frameLocked) {
+    }
+    const err = wrapRad(targetRelRad - psiNow);
+    if (frameLocked) {
+      if (canTurnRefA) {
+        return {
+          R,
+          targetAxialMm: targetZ,
+          refATurnRad: Math.abs(err) > 1e-9 ? -err : 0,
+          refAUnwrappedFromHomeRad: -deltaRad,
+        };
+      }
+      if (Math.abs(err) > 1e-6) {
+        return {
+          R,
+          targetAxialMm: targetZ,
+          problem: { mate: mate.id, reason: `Conflicts with other mates: ${labelFn(mate)} requires turning ${partName} by ${fmtNum(err / DEG)}°, which is locked.` },
+        };
+      }
+      return { R, targetAxialMm: targetZ };
+    }
+    if (Math.abs(err) > 1e-9) {
+      R = matMul(axisAngle(uWorld, err), R);
+    }
+    return {
+      R,
+      targetAxialMm: targetZ,
+      movingUnwrappedFromHomeRad: deltaRad,
+    };
+  }
+
+  if (unwrappedLinkDeltaRad !== undefined) {
+    const effectiveHomeB = !unwrappedLinkIsIncremental && mate.home !== undefined ? homeB_mm : baselineZMm;
+    return { R, targetAxialMm: effectiveHomeB + lead * unwrappedLinkDeltaRad };
+  }
+
+  if (hasAlignedBaseline) {
+    const dPsi = wrapRad(psiNow - baselinePsiRad);
+    const dZ = zNow - baselineZMm;
+    if (Math.abs(dPsi) > 1e-11 && Math.abs(dZ) <= 1e-11) {
+      return { R, targetAxialMm: baselineZMm + lead * dPsi };
+    }
+    if (Math.abs(dZ) > 1e-11 && Math.abs(dPsi) <= 1e-11) {
+      const rotRad = dZ / lead;
+      if (frameLocked) {
+        if (canTurnRefA) {
           return {
             R,
             targetAxialMm: zNow,
-            problem: { mate: mate.id, reason: `Conflicts with other mates: moving ${partName} axially requires rotating ${fmtNum(rotRad / DEG)}°, which is locked.` },
+            refATurnRad: wrapRad(-rotRad),
+            refAUnwrappedFromHomeRad: -rotRad,
           };
         }
-        R = matMul(axisAngle(uWorld, rotRad), R);
-        return { R, targetAxialMm: zNow };
-      }
-      if (Math.abs(dZ) > 1e-11 && Math.abs(dZ - lead * dPsi) > POS_TOL) {
         return {
           R,
           targetAxialMm: zNow,
-          problem: { mate: mate.id, reason: `Axial displacement (${fmtNum(dZ)} mm) and rotation (${fmtNum(dPsi / DEG)}°) violate screw pitch (${fmtNum(mate.pitchMmPerRev!)} mm/rev).` },
+          problem: { mate: mate.id, reason: `Conflicts with other mates: moving ${partName} axially requires rotating ${fmtNum(rotRad / DEG)}°, which is locked.` },
         };
       }
+      R = matMul(axisAngle(uWorld, rotRad), R);
+      return { R, targetAxialMm: zNow, movingUnwrappedFromHomeRad: rotRad };
+    }
+    if (Math.abs(dZ) > 1e-11 && Math.abs(dZ - lead * dPsi) > POS_TOL) {
+      return {
+        R,
+        targetAxialMm: zNow,
+        problem: { mate: mate.id, reason: `Axial displacement (${fmtNum(dZ)} mm) and rotation (${fmtNum(dPsi / DEG)}°) violate screw pitch (${fmtNum(mate.pitchMmPerRev!)} mm/rev).` },
+      };
     }
   }
   return { R, targetAxialMm: zNow };
@@ -238,6 +299,8 @@ export function resolveScrewTerm(input: ScrewTermSolveInput): ScrewTermSolveResu
 export interface DrivenRotRecord {
   canonAxis: Vec3;
   unwrappedFromHomeRad: number;
+  /** True when `unwrappedFromHomeRad` is an incremental delta from `before` rather than absolute from `mate.home`. */
+  incrementalFromBefore?: boolean;
 }
 
 export interface LinkSolveResult {
@@ -305,10 +368,24 @@ export function solveLinkCouplings(params: {
   freeSlides: Map<string, Vec3[]>;
   facesOfFn: (mate: Mate) => { a: MateFace; b: MateFace };
   before?: readonly PartInstance[];
+  /** Unwrapped rotational states driven externally by active `screw` mates in Pass 1. */
+  externalDrivenRotByPart?: ReadonlyMap<string, DrivenRotRecord>;
   nameFn: (part: string) => string;
   labelFn: (m: Mate) => string;
 }): LinkSolveResult {
-  const { linkMates, placed, moved, freedom, hinges, freeSlides, facesOfFn, before, nameFn, labelFn } = params;
+  const {
+    linkMates,
+    placed,
+    moved,
+    freedom,
+    hinges,
+    freeSlides,
+    facesOfFn,
+    before,
+    externalDrivenRotByPart,
+    nameFn,
+    labelFn,
+  } = params;
   const problems: Problem[] = [];
   const updatedParts = new Set<string>();
   const drivenRotByPart = new Map<string, DrivenRotRecord>();
@@ -426,9 +503,9 @@ export function solveLinkCouplings(params: {
     const compEdges = edges.filter(e => compEdgesSet.has(e));
     if (!compEdges.length) continue;
 
-    // 1. Spanning forest & authored-order loop ratio compatibility check (refuses the closing edge in authored order).
+    // 1. Spanning forest & authored-order loop ratio compatibility check.
     const ufParent = new Map<string, string>(compNodeKeys.map(k => [k, k]));
-    const ufGain = new Map<string, number>(compNodeKeys.map(k => [k, 1])); // val(node) = ufGain[node] * val(ufRoot)
+    const ufGain = new Map<string, number>(compNodeKeys.map(k => [k, 1]));
     const find = (x: string): { root: string; gain: number } => {
       let cur = x, g = 1;
       while (ufParent.get(cur) !== cur) {
@@ -442,8 +519,6 @@ export function solveLinkCouplings(params: {
     for (const e of compEdges) {
       const ra = find(e.keyA), rb = find(e.keyB);
       if (ra.root !== rb.root) {
-        // Connect rb's root under ra's root such that val(keyB) = e.kAB * val(keyA).
-        // ra.gain * rootA * e.kAB = rb.gain * rootB => rootB = (ra.gain * e.kAB / rb.gain) * rootA
         ufParent.set(rb.root, ra.root);
         ufGain.set(rb.root, (ra.gain * e.kAB) / rb.gain);
       } else {
@@ -467,21 +542,47 @@ export function solveLinkCouplings(params: {
     for (const nk of compNodeKeys) allCompPartIds.add(nodes.get(nk)!.partId);
 
     const drivenEdges = activeEdges.filter(e => e.mate.driveAngle !== undefined || e.mate.driveDistance !== undefined);
-    if (drivenEdges.length > 0) {
-      const d0 = drivenEdges[0];
-      const seedSide: 'a' | 'b' = d0.mate.driveAngle !== undefined ? 'a' : 'b';
-      const seedNodeKey = seedSide === 'a' ? d0.keyA : d0.keyB;
-      const seedUnit = sideUnitRadOrMm(d0.mate, seedSide);
-      const seedHome = (d0.mate.home?.[seedSide] ?? 0) * seedUnit;
-      const seedSpec = d0.mate.driveAngle !== undefined ? d0.mate.driveAngle * DEG : d0.mate.driveDistance!;
-      const seedVal = seedHome + seedSpec;
+    const externalRotSeeds = compNodeKeys.filter(nk => {
+      const nd = nodes.get(nk)!;
+      if (nd.mode !== 'rot') return false;
+      const rec = externalDrivenRotByPart?.get(nd.partId);
+      return !!(rec && !rec.incrementalFromBefore && len(cross(rec.canonAxis, nd.canonAxis)) <= LINK_TOL);
+    });
 
+    if (drivenEdges.length > 0 || externalRotSeeds.length > 0) {
       interface NodeSolvedState {
         edge: LinkEdge;
         side: 'a' | 'b';
         val: number;
       }
-      const solvedState = new Map<string, NodeSolvedState>([[seedNodeKey, { edge: d0, side: seedSide, val: seedVal }]]);
+      let seedNodeKey: string;
+      let seedEdge: LinkEdge;
+      let seedSide: 'a' | 'b';
+      let seedVal: number;
+
+      if (drivenEdges.length > 0) {
+        seedEdge = drivenEdges[0];
+        seedSide = seedEdge.mate.driveAngle !== undefined ? 'a' : 'b';
+        seedNodeKey = seedSide === 'a' ? seedEdge.keyA : seedEdge.keyB;
+        const seedUnit = sideUnitRadOrMm(seedEdge.mate, seedSide);
+        const seedHome = (seedEdge.mate.home?.[seedSide] ?? 0) * seedUnit;
+        const seedSpec = seedEdge.mate.driveAngle !== undefined ? seedEdge.mate.driveAngle * DEG : seedEdge.mate.driveDistance!;
+        seedVal = seedHome + seedSpec;
+      } else {
+        seedNodeKey = externalRotSeeds[0];
+        const seedNode = nodes.get(seedNodeKey)!;
+        const extRec = externalDrivenRotByPart!.get(seedNode.partId)!;
+        seedEdge = activeEdges.find(e => e.keyA === seedNodeKey || e.keyB === seedNodeKey)!;
+        seedSide = seedEdge.keyA === seedNodeKey ? 'a' : 'b';
+        const pSeed = placed.get(seedNode.partId)!;
+        const curAngle = measureEdgeSide(seedEdge, seedSide, pSeed.R, pSeed.t);
+        const homeOnEdge = (seedEdge.mate.home?.[seedSide] ?? 0) * sideUnitRadOrMm(seedEdge.mate, seedSide);
+        const signAxis = dot(edgeAxis(seedEdge, seedSide), extRec.canonAxis) >= 0 ? 1 : -1;
+        const deltaOnEdge = signAxis * extRec.unwrappedFromHomeRad;
+        seedVal = homeOnEdge + deltaOnEdge + wrapRad(curAngle - (homeOnEdge + deltaOnEdge));
+      }
+
+      const solvedState = new Map<string, NodeSolvedState>([[seedNodeKey, { edge: seedEdge, side: seedSide, val: seedVal }]]);
       const bfsQueue = [seedNodeKey];
 
       while (bfsQueue.length) {
@@ -514,31 +615,53 @@ export function solveLinkCouplings(params: {
         }
       }
 
-      // Check additional driven mates in same component for disagreement.
-      for (const dOther of drivenEdges.slice(1)) {
-        const oSide: 'a' | 'b' = dOther.mate.driveAngle !== undefined ? 'a' : 'b';
-        const oKey = oSide === 'a' ? dOther.keyA : dOther.keyB;
-        const uState = solvedState.get(oKey);
-        if (!uState) continue;
-        const uNode = nodes.get(oKey)!;
-        const uPlaced = placed.get(uNode.partId)!;
-        const curPrev = measureEdgeSide(uState.edge, uState.side, uPlaced.R, uPlaced.t);
-        const curOther = measureEdgeSide(dOther, oSide, uPlaced.R, uPlaced.t);
-        const signRel = dot(edgeAxis(dOther, oSide), edgeAxis(uState.edge, uState.side)) >= 0 ? 1 : -1;
-        const rawPhase = curOther - signRel * curPrev;
-        const phase = uNode.mode === 'rot' ? wrapRad(rawPhase) : rawPhase;
-        const predicted = signRel * uState.val + phase;
-        const oUnit = sideUnitRadOrMm(dOther.mate, oSide);
-        const oHome = (dOther.mate.home?.[oSide] ?? 0) * oUnit;
-        const oSpec = dOther.mate.driveAngle !== undefined ? dOther.mate.driveAngle * DEG : dOther.mate.driveDistance!;
-        const expected = oHome + oSpec;
-        if (Math.abs(predicted - expected) > 1e-4) {
-          const gotInUnit = (predicted - oHome) / oUnit;
-          const wantInUnit = oSpec / oUnit;
-          problems.push({
-            mate: dOther.mate.id,
-            reason: `Conflicts with ${labelFn(d0.mate)}: driven value (${fmtNum(wantInUnit)}) disagrees with ${fmtNum(gotInUnit)} from the coupled chain.`,
-          });
+      // Check additional driven gear/rack-pinion mates in same component for disagreement.
+      if (drivenEdges.length > 1) {
+        const d0 = drivenEdges[0];
+        for (const dOther of drivenEdges.slice(1)) {
+          const oSide: 'a' | 'b' = dOther.mate.driveAngle !== undefined ? 'a' : 'b';
+          const oKey = oSide === 'a' ? dOther.keyA : dOther.keyB;
+          const uState = solvedState.get(oKey);
+          if (!uState) continue;
+          const uNode = nodes.get(oKey)!;
+          const uPlaced = placed.get(uNode.partId)!;
+          const curPrev = measureEdgeSide(uState.edge, uState.side, uPlaced.R, uPlaced.t);
+          const curOther = measureEdgeSide(dOther, oSide, uPlaced.R, uPlaced.t);
+          const signRel = dot(edgeAxis(dOther, oSide), edgeAxis(uState.edge, uState.side)) >= 0 ? 1 : -1;
+          const rawPhase = curOther - signRel * curPrev;
+          const phase = uNode.mode === 'rot' ? wrapRad(rawPhase) : rawPhase;
+          const predicted = signRel * uState.val + phase;
+          const oUnit = sideUnitRadOrMm(dOther.mate, oSide);
+          const oHome = (dOther.mate.home?.[oSide] ?? 0) * oUnit;
+          const oSpec = dOther.mate.driveAngle !== undefined ? dOther.mate.driveAngle * DEG : dOther.mate.driveDistance!;
+          const expected = oHome + oSpec;
+          if (Math.abs(predicted - expected) > 1e-4) {
+            const gotInUnit = (predicted - oHome) / oUnit;
+            const wantInUnit = oSpec / oUnit;
+            problems.push({
+              mate: dOther.mate.id,
+              reason: `Conflicts with ${labelFn(d0.mate)}: driven value (${fmtNum(wantInUnit)}) disagrees with ${fmtNum(gotInUnit)} from the coupled chain.`,
+            });
+          }
+        }
+      } else if (drivenEdges.length === 0 && externalRotSeeds.length > 1) {
+        for (const otherSeedKey of externalRotSeeds.slice(1)) {
+          const uState = solvedState.get(otherSeedKey);
+          if (!uState) continue;
+          const uNode = nodes.get(otherSeedKey)!;
+          const extRec = externalDrivenRotByPart!.get(uNode.partId)!;
+          const uPlaced = placed.get(uNode.partId)!;
+          const curAngle = measureEdgeSide(uState.edge, uState.side, uPlaced.R, uPlaced.t);
+          const homeOnEdge = (uState.edge.mate.home?.[uState.side] ?? 0) * sideUnitRadOrMm(uState.edge.mate, uState.side);
+          const signAxis = dot(edgeAxis(uState.edge, uState.side), extRec.canonAxis) >= 0 ? 1 : -1;
+          const deltaOnEdge = signAxis * extRec.unwrappedFromHomeRad;
+          const expected = homeOnEdge + deltaOnEdge + wrapRad(curAngle - (homeOnEdge + deltaOnEdge));
+          if (Math.abs(uState.val - expected) > 1e-4) {
+            problems.push({
+              mate: uState.edge.mate.id,
+              reason: `Conflicts with coupled link: ${labelFn(uState.edge.mate)} connects two driven screws at incompatible ratios.`,
+            });
+          }
         }
       }
 
@@ -580,11 +703,19 @@ export function solveLinkCouplings(params: {
       continue;
     }
 
-    // Free mode (no active driveAngle / driveDistance): propagate direct pose changes from `before`.
+    // Free mode (no active driveAngle / driveDistance): propagate direct pose changes from `before` (using unwrapped screw delta if present).
     if (!beforeMap) continue;
     const movedDrivers: { key: string; deltaCanon: number; edge: LinkEdge }[] = [];
     for (const uKey of compNodeKeys) {
       const uNode = nodes.get(uKey)!;
+      const extInc = uNode.mode === 'rot' ? externalDrivenRotByPart?.get(uNode.partId) : undefined;
+      if (extInc && extInc.incrementalFromBefore && len(cross(extInc.canonAxis, uNode.canonAxis)) <= LINK_TOL) {
+        const deltaCanon = dot(extInc.canonAxis, uNode.canonAxis) * extInc.unwrappedFromHomeRad;
+        if (Math.abs(deltaCanon) > 1e-9) {
+          movedDrivers.push({ key: uKey, deltaCanon, edge: adj.get(uKey)![0] });
+          continue;
+        }
+      }
       const was = beforeMap.get(uNode.partId);
       if (!was) continue;
       const pU = placed.get(uNode.partId)!;
@@ -609,7 +740,6 @@ export function solveLinkCouplings(params: {
     const driver = movedDrivers[0];
     const driverScale = scaleFromRoot.get(driver.key)!;
 
-    // Check if another pre-moved node contradicts the driver.
     const conflicted = new Set<string>();
     for (const other of movedDrivers.slice(1)) {
       const expected = (scaleFromRoot.get(other.key)! / driverScale) * driver.deltaCanon;
@@ -621,9 +751,16 @@ export function solveLinkCouplings(params: {
     if (conflicted.size) continue;
 
     for (const uKey of compNodeKeys) {
-      if (movedDrivers.some(d => d.key === uKey)) continue;
       const uNode = nodes.get(uKey)!;
       const deltaCanon = (scaleFromRoot.get(uKey)! / driverScale) * driver.deltaCanon;
+      if (uNode.mode === 'rot' && Math.abs(deltaCanon) > 1e-11) {
+        drivenRotByPart.set(uNode.partId, {
+          canonAxis: uNode.canonAxis,
+          unwrappedFromHomeRad: deltaCanon,
+          incrementalFromBefore: true,
+        });
+      }
+      if (movedDrivers.some(d => d.key === uKey)) continue;
       if (Math.abs(deltaCanon) <= 1e-11) continue;
       const refEdge = adj.get(uKey)![0];
       const refSide: 'a' | 'b' = refEdge.keyA === uKey ? 'a' : 'b';
@@ -651,6 +788,63 @@ export function solveLinkCouplings(params: {
   return { problems, updatedParts, drivenRotByPart, allCompPartIds };
 }
 
+function collectExistingDrivenRots(
+  instances: readonly PartInstance[],
+  matesBefore: readonly Mate[],
+  tables: (part: string) => FaceTable | undefined,
+  facesOfFn: (mate: Mate, faces: { a: MateFace; b: MateFace }) => { a: MateFace; b: MateFace },
+): Map<string, DrivenRotRecord> {
+  const byId = new Map(instances.map(i => [i.id, i]));
+  const placed = new Map<string, { R: Mat3; t: Vec3 }>();
+  for (const inst of instances) placed.set(inst.id, { R: rotationMatrix(inst.rotation), t: [...inst.position] as Vec3 });
+
+  const screwRots = new Map<string, DrivenRotRecord>();
+  for (const m of matesBefore) {
+    if (m.kind !== 'screw' || (m.driveAngle === undefined && m.driveDistance === undefined)) continue;
+    const ta = tables(m.a.part), tb = tables(m.b.part);
+    if (!ta?.[m.a.face] || !tb?.[m.b.face]) continue;
+    const sf = facesOfFn(m, { a: ta[m.a.face], b: tb[m.b.face] });
+    const locA = localFaceFrame(sf.a);
+    const pA = placementOf(byId, m.a.part);
+    const uWorld = unit(apply(pA.R, locA.axis));
+    const lead = screwLeadMmPerRad(m);
+    const deltaRad = m.driveAngle !== undefined ? m.driveAngle * DEG : m.driveDistance! / lead;
+    const hb = hostOf(m.b.part), ha = hostOf(m.a.part);
+    const bHasOtherDirMate = matesBefore.some(
+      o => o !== m && hostOf(o.b.part) === hb && (o.kind === 'coincident' || o.kind === 'distance' || o.kind === 'angle' || o.kind === 'fastened' || o.kind === 'lock'),
+    );
+    if (bHasOtherDirMate && ha !== BASE_ID && !byId.get(ha)?.grounded) {
+      screwRots.set(ha, { canonAxis: uWorld, unwrappedFromHomeRad: -deltaRad });
+    } else if (hb !== BASE_ID) {
+      screwRots.set(hb, { canonAxis: uWorld, unwrappedFromHomeRad: deltaRad });
+    }
+  }
+
+  const validLinks = matesBefore.filter(m => {
+    if (!isLinkMateKind(m.kind)) return false;
+    const ta = tables(m.a.part), tb = tables(m.b.part);
+    return !!(ta && tb && ta[m.a.face] && tb[m.b.face]);
+  });
+  if (!validLinks.length) return screwRots;
+
+  const res = solveLinkCouplings({
+    linkMates: validLinks,
+    allMates: matesBefore,
+    placed,
+    moved: new Set<string>(),
+    freedom: {},
+    hinges: new Map<string, Vec3>(),
+    freeSlides: new Map<string, Vec3[]>(),
+    facesOfFn: m => facesOfFn(m, { a: tables(m.a.part)![m.a.face], b: tables(m.b.part)![m.b.face] }),
+    externalDrivenRotByPart: screwRots,
+    nameFn: p => byId.get(p)?.name ?? p,
+    labelFn: m => m.id,
+  });
+  const merged = new Map<string, DrivenRotRecord>(screwRots);
+  for (const [pid, rec] of res.drivenRotByPart) merged.set(pid, rec);
+  return merged;
+}
+
 /** Capture immutable initial `{ a, b }` home offsets when creating a gear, rack-pinion, or screw mate. */
 export function captureLinkHome(
   instances: readonly PartInstance[],
@@ -670,6 +864,7 @@ export function captureLinkHome(
   const byId = new Map(instances.map(i => [i.id, i]));
   const pA = placementOf(byId, mate.a.part);
   const pB = placementOf(byId, mate.b.part);
+  const drivenRots = collectExistingDrivenRots(instances, matesBefore, tables, facesOfFn);
 
   if (mate.kind === 'screw') {
     const axisAW = unit(apply(pA.R, locA.axis));
@@ -682,68 +877,37 @@ export function captureLinkHome(
     const worldA = add(apply(pA.R, locA.point), pA.t);
     const worldB = add(apply(alignR, locB.point), pB.t);
     const zMm = dot(axisAW, sub(worldB, worldA));
-    return { a: clean(psiDeg), b: clean(zMm) };
+
+    const recA = drivenRots.get(hostOf(mate.a.part));
+    const recB = drivenRots.get(hostOf(mate.b.part));
+    const existingDeltaRad =
+      (recB ? dot(recB.canonAxis, axisAW) * recB.unwrappedFromHomeRad : 0) -
+      (recA ? dot(recA.canonAxis, axisAW) * recA.unwrappedFromHomeRad : 0);
+    const lead = screwLeadMmPerRad(mate);
+    return {
+      a: clean(wrapDeg(psiDeg - existingDeltaRad / DEG)),
+      b: clean(zMm - lead * existingDeltaRad),
+    };
   }
 
-  // For gear / rack-pinion: if a side is already in an active driven chain, capture its unwrapped coordinate so adding a chained link preserves phase seamlessly.
-  const unwrappedA = unwrapExistingRotDeg(instances, matesBefore, hostOf(mate.a.part), pA.R, locA.axis, locA.x, tables, facesOfFn, solveFn);
-  const aDeg = unwrappedA ?? measureWorldAngleRad(pA.R, locA.axis, locA.x).angleRad / DEG;
+  void solveFn;
+  const unwrapSideDeg = (partId: string, R: Mat3, localAxis: Vec3, localX: Vec3): number => {
+    const curWrappedDeg = measureWorldAngleRad(R, localAxis, localX).angleRad / DEG;
+    const rec = drivenRots.get(partId);
+    if (!rec) return curWrappedDeg;
+    const approxUnwrapped = (rec.unwrappedFromHomeRad / DEG) * (dot(unit(apply(R, localAxis)), rec.canonAxis) >= 0 ? 1 : -1);
+    const turns = Math.round((approxUnwrapped - curWrappedDeg) / 360);
+    return curWrappedDeg + turns * 360;
+  };
 
+  const aDeg = unwrapSideDeg(hostOf(mate.a.part), pA.R, locA.axis, locA.x);
   if (mate.kind === 'gear') {
-    const unwrappedB = unwrapExistingRotDeg(instances, matesBefore, hostOf(mate.b.part), pB.R, locB.axis, locB.x, tables, facesOfFn, solveFn);
-    const bDeg = unwrappedB ?? measureWorldAngleRad(pB.R, locB.axis, locB.x).angleRad / DEG;
+    const bDeg = unwrapSideDeg(hostOf(mate.b.part), pB.R, locB.axis, locB.x);
     return { a: clean(aDeg), b: clean(bDeg) };
   }
 
   const bMm = measureWorldLinearMm(pB.R, pB.t, locB.point, locB.axis).posMm;
   return { a: clean(aDeg), b: clean(bMm) };
-}
-
-function unwrapExistingRotDeg(
-  instances: readonly PartInstance[],
-  matesBefore: readonly Mate[],
-  partId: string,
-  R: Mat3,
-  localAxis: Vec3,
-  localX: Vec3,
-  tables: (part: string) => FaceTable | undefined,
-  facesOfFn: (mate: Mate, faces: { a: MateFace; b: MateFace }) => { a: MateFace; b: MateFace },
-  _solveFn: (insts: readonly PartInstance[], ms: readonly Mate[], tbls: (p: string) => FaceTable | undefined) => { instances: PartInstance[] },
-): number | undefined {
-  // Check if any existing driven gear/rack-pinion mate directly involves or reaches `partId`.
-  const links = matesBefore.filter(m => isLinkMateKind(m.kind));
-  if (!links.length) return undefined;
-  const byId = new Map(instances.map(i => [i.id, i]));
-  const placed = new Map<string, { R: Mat3; t: Vec3 }>();
-  for (const inst of instances) placed.set(inst.id, { R: rotationMatrix(inst.rotation), t: [...inst.position] as Vec3 });
-  const moved = new Set<string>();
-  const hinges = new Map<string, Vec3>();
-  const freeSlides = new Map<string, Vec3[]>();
-  const freedom: Record<string, Freedom> = {};
-  const validLinks = links.filter(m => {
-    const ta = tables(m.a.part), tb = tables(m.b.part);
-    return !!(ta && tb && ta[m.a.face] && tb[m.b.face]);
-  });
-  if (!validLinks.length) return undefined;
-  const res = solveLinkCouplings({
-    linkMates: validLinks,
-    allMates: matesBefore,
-    placed,
-    moved,
-    freedom,
-    hinges,
-    freeSlides,
-    facesOfFn: m => facesOfFn(m, { a: tables(m.a.part)![m.a.face], b: tables(m.b.part)![m.b.face] }),
-    nameFn: p => byId.get(p)?.name ?? p,
-    labelFn: m => m.id,
-  });
-  const rec = res.drivenRotByPart.get(partId);
-  if (!rec) return undefined;
-  const curWrappedDeg = measureWorldAngleRad(R, localAxis, localX).angleRad / DEG;
-  const approxUnwrapped = (rec.unwrappedFromHomeRad / DEG) * (dot(unit(apply(R, localAxis)), rec.canonAxis) >= 0 ? 1 : -1);
-  // Align wrapped pose modulo 360 to the unwrapped turn count.
-  const turns = Math.round((approxUnwrapped - curWrappedDeg) / 360);
-  return curWrappedDeg + turns * 360;
 }
 
 /**
@@ -807,7 +971,6 @@ export function solveMechanicalLinkDrag(params: {
     return null;
   }
 
-  // Find connected component of coupling mates containing `draggedId` and clear conflicting explicit drives during drag.
   const compParts = new Set<string>([draggedId]);
   let changed = true;
   while (changed) {
@@ -841,7 +1004,6 @@ export function solveMechanicalLinkDrag(params: {
   );
   const solved = solveFn(candidateInsts, freeMates, tables, prevInsts);
 
-  // Sync driven readout on the previously active driver mate (or direct screw mate if dragged part is a screw bolt) so Inspector sliders & .bcad stay in lockstep.
   const targetMate = activeDriver
     ?? mates.find(m => m.kind === 'screw' && (hostOf(m.a.part) === draggedId || hostOf(m.b.part) === draggedId))
     ?? mates.find(m => isCouplingMateKind(m.kind) && (hostOf(m.a.part) === draggedId || hostOf(m.b.part) === draggedId));
@@ -867,24 +1029,56 @@ export function solveMechanicalLinkDrag(params: {
       const uPrev = unit(apply(prevA.R, locA.axis)), uNext = unit(apply(nextA.R, locA.axis));
       const psiPrev = relTwistRad(uPrev, projectOntoPerp(prevA.R, locA.x, uPrev), projectOntoPerp(prevB.R, locB.x, uPrev));
       const psiNext = relTwistRad(uNext, projectOntoPerp(nextA.R, locA.x, uNext), projectOntoPerp(nextB.R, locB.x, uNext));
+      const zPrev = dot(uPrev, sub(add(apply(prevB.R, locB.point), prevB.t), add(apply(prevA.R, locA.point), prevA.t)));
       const zNext = dot(uNext, sub(add(apply(nextB.R, locB.point), nextB.t), add(apply(nextA.R, locA.point), nextA.t)));
-      if (activeDriver?.driveDistance !== undefined) {
-        return { ...m, driveDistance: clean(zNext - (m.home?.b ?? 0)) };
+      const lead = screwLeadMmPerRad(m);
+      const prevDriveDeg = activeDriver?.id === m.id
+        ? (activeDriver.driveAngle !== undefined ? activeDriver.driveAngle : (activeDriver.driveDistance! / lead) / DEG)
+        : 0;
+      const prevDriveMm = activeDriver?.id === m.id
+        ? (activeDriver.driveDistance !== undefined ? activeDriver.driveDistance : activeDriver.driveAngle! * DEG * lead)
+        : 0;
+      const home = m.home ?? {
+        a: clean(wrapDeg(psiPrev / DEG - prevDriveDeg)),
+        b: clean(zPrev - prevDriveMm),
+      };
+      if (Math.abs(zNext - zPrev) > 1e-6) {
+        if (activeDriver?.id === m.id && activeDriver.driveDistance !== undefined) {
+          return { ...m, home, driveDistance: clean(zNext - home.b) };
+        }
+        return { ...m, home, driveAngle: clean(((zNext - home.b) / lead) / DEG) };
       }
-      const baseAngle = activeDriver?.driveAngle ?? clean(wrapDeg(psiPrev / DEG - (m.home?.a ?? 0)));
+      const baseAngle = activeDriver?.id === m.id && activeDriver.driveAngle !== undefined
+        ? activeDriver.driveAngle
+        : clean(wrapDeg(psiPrev / DEG - home.a));
       const dDeg = wrapDeg((psiNext - psiPrev) / DEG);
-      return { ...m, driveAngle: clean(baseAngle + dDeg) };
+      return { ...m, home, driveAngle: clean(baseAngle + dDeg) };
     }
     if (m.kind === 'rack-pinion' && (activeDriver?.driveDistance !== undefined || (!activeDriver && hostOf(m.b.part) === draggedId))) {
+      const prevA = placementOf(prevById, m.a.part), prevB = placementOf(prevById, m.b.part);
       const nextB = placementOf(nextById, m.b.part);
+      const prevPosMm = measureWorldLinearMm(prevB.R, prevB.t, locB.point, locB.axis).posMm;
       const posMm = measureWorldLinearMm(nextB.R, nextB.t, locB.point, locB.axis).posMm;
-      return { ...m, driveDistance: clean(posMm - (m.home?.b ?? 0)) };
+      const home = m.home ?? {
+        a: clean(measureWorldAngleRad(prevA.R, locA.axis, locA.x).angleRad / DEG),
+        b: clean(prevPosMm - (activeDriver?.id === m.id && activeDriver.driveDistance !== undefined ? activeDriver.driveDistance : 0)),
+      };
+      return { ...m, home, driveDistance: clean(posMm - home.b) };
     }
     const prevA = placementOf(prevById, m.a.part), nextA = placementOf(nextById, m.a.part);
+    const prevB = placementOf(prevById, m.b.part);
     const thPrev = measureWorldAngleRad(prevA.R, locA.axis, locA.x).angleRad;
     const thNext = measureWorldAngleRad(nextA.R, locA.axis, locA.x).angleRad;
-    const prevDrive = activeDriver?.driveAngle ?? clean(wrapDeg(thPrev / DEG - (m.home?.a ?? 0)));
-    return { ...m, driveAngle: clean(prevDrive + wrapDeg((thNext - thPrev) / DEG)) };
+    const home = m.home ?? {
+      a: clean(thPrev / DEG - (activeDriver?.id === m.id && activeDriver.driveAngle !== undefined ? activeDriver.driveAngle : 0)),
+      b: clean(
+        m.kind === 'gear'
+          ? measureWorldAngleRad(prevB.R, locB.axis, locB.x).angleRad / DEG
+          : measureWorldLinearMm(prevB.R, prevB.t, locB.point, locB.axis).posMm,
+      ),
+    };
+    const prevDrive = activeDriver?.driveAngle ?? clean(wrapDeg(thPrev / DEG - home.a));
+    return { ...m, home, driveAngle: clean(prevDrive + wrapDeg((thNext - thPrev) / DEG)) };
   });
 
   return { instances: solved.instances, mates: updatedMates, problems: solved.problems };
