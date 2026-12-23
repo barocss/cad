@@ -533,3 +533,34 @@ test('#5090: revolveProfile classifies near-horizontal/near-vertical ~5e-10 tilt
   assert.ok(postVol > 0 && postVol < preVol, `#5090 convex fillet must remove material: ${postVol} vs ${preVol}`);
   assert.ok(Math.abs(postVol - volFine) / postVol < 1e-2, `#5090 volume parity: ${postVol} vs ${volFine}`);
 });
+
+test('#5110: single cylinder union/difference/intersection with SO(3)-rotated torus grazing cylinder seam stitches cleanly (seed 22647)', () => {
+  const makeCyl = (r, h, cx, cy, cz, id) =>
+    transformBrep(createCylinderBrep(r, h, { id }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [cx, cy, cz - h / 2] });
+  const makeTorus = (R, r, cx, cy, cz, id) =>
+    transformBrep(makeRevolvedTorus(R, r, id), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [cx, cy, cz] });
+  const cyl = makeCyl(7.513113955967128, 21.31119515001774, 3.9258204689249396, 6.475186948198825, 4.615774541161954, 's22647_p0');
+  const tor = makeTorus(7.606055416166782, 2.4820879218867047, 6.1336312857456505, 3.783251881133765, -1.817158090416342, 's22647_p1');
+  const tool = transformBrep(
+    tor,
+    { matrix: axisAngleMat([0.005378328962251544, 0.34127993509173393, 0.13383636437356472], 0.05094782202128694), offset: [0, 0, 0] },
+    '_r',
+  );
+  const vCyl = brepMassProperties(cyl, 1).volume;
+  const vTor = brepMassProperties(tool, 1).volume;
+  const vols = {};
+  for (const op of ['union', 'difference', 'intersection']) {
+    const out = booleanAnalytic(cyl, tool, op, { id: `s22647_${op}` });
+    const chk = checkBrep(out, { strict: true });
+    assert.equal(chk.valid, true, `#5110 ${op} strict checkBrep failed: ${chk.issues.join('; ')}`);
+    assert.equal(out.bodies.length, 1, `#5110 ${op} expected 1 body`);
+    assert.equal(out.shells.length, 1, `#5110 ${op} expected 1 shell`);
+    const volMp = brepMassProperties(out, 1).volume;
+    const { watertight, volFine } = fineMeshStats(out);
+    assert.equal(watertight, true, `#5110 ${op} fine tessellation must be watertight`);
+    assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5110 ${op} volume parity: ${volMp} vs ${volFine}`);
+    vols[op] = volMp;
+  }
+  assert.ok(Math.abs((vCyl + vTor - vols.union) - vols.intersection) < 1e-4, `#5110 inclusion-exclusion union vs intersection`);
+  assert.ok(Math.abs((vCyl - vols.difference) - vols.intersection) < 1e-4, `#5110 inclusion-exclusion difference vs intersection`);
+});

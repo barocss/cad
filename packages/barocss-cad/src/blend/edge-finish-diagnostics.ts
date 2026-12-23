@@ -104,6 +104,68 @@ export function guardTangentEdges(body: Brep, names: readonly string[]): void {
 export const refuse = (code: 'SELECTION' | 'CAPABILITY' | 'PARAMETER', detail: string, diagnostic?: KernelDiagnostic): never => {
   throw new BrepError(code === 'PARAMETER' ? 'INPUT' : 'GEOMETRY', `${code}: ${detail}`, undefined, undefined, diagnostic);
 };
+
+/** Validate `edgeNames` entries up front so non-string or empty entries throw structured `INPUT` / `INVALID_INPUT` errors instead of downstream `TypeError`s (#5102). */
+export function validateEdgeNames(names: readonly string[]): void {
+  if (!Array.isArray(names)) {
+    refuse('PARAMETER', '[INVALID_INPUT] edgeNames must be an array of non-empty strings', {
+      diagnosticCode: 'INVALID_INPUT',
+      recoveryHint: 'Pass an array of valid non-empty edge names or edge IDs.',
+    });
+  }
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      refuse(
+        'PARAMETER',
+        `[INVALID_INPUT] edgeNames[${i}] must be a non-empty string (got ${typeof name === 'string' ? JSON.stringify(name) : String(name)})`,
+        {
+          diagnosticCode: 'INVALID_INPUT',
+          recoveryHint: 'Pass valid non-empty edge name or edge ID strings.',
+        },
+      );
+    }
+  }
+}
+
+/** Validate `options.radii` station entries up front (`at: [x, y, z]` finite 3-tuple and finite `radius > 0`) (#5102). */
+export function validateRadiiSchedule(radii: readonly RadiusAt[]): void {
+  if (!Array.isArray(radii) || radii.length === 0) {
+    refuse('PARAMETER', '[INVALID_INPUT] radii must be a non-empty array of { at: [x, y, z], radius } stations', {
+      diagnosticCode: 'INVALID_INPUT',
+      recoveryHint: 'Provide a non-empty radii array where each entry has a finite 3D point at: [x, y, z] and finite radius > 0.',
+    });
+  }
+  for (let i = 0; i < radii.length; i++) {
+    const entry = radii[i] as unknown;
+    if (entry === null || typeof entry !== 'object') {
+      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}] must be an object with { at: [x, y, z], radius }`, {
+        diagnosticCode: 'INVALID_INPUT',
+        recoveryHint: 'Provide each variable-radius station as { at: [x, y, z], radius } with finite coordinates and radius > 0.',
+      });
+    }
+    const { at, radius } = entry as { at?: unknown; radius?: unknown };
+    if (
+      !Array.isArray(at)
+      || at.length !== 3
+      || typeof at[0] !== 'number' || !Number.isFinite(at[0])
+      || typeof at[1] !== 'number' || !Number.isFinite(at[1])
+      || typeof at[2] !== 'number' || !Number.isFinite(at[2])
+    ) {
+      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}].at must be a finite 3D point [x, y, z]`, {
+        diagnosticCode: 'INVALID_INPUT',
+        recoveryHint: 'Provide each variable-radius station with a finite 3D tuple at: [x, y, z] lying on a selected edge.',
+      });
+    }
+    if (typeof radius !== 'number' || !Number.isFinite(radius) || !(radius > 0)) {
+      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}].radius must be a finite positive number (got ${String(radius)})`, {
+        diagnosticCode: 'INVALID_INPUT',
+        ...(typeof radius === 'number' && Number.isFinite(radius) ? { measured: radius, unit: 'mm' as const } : {}),
+        recoveryHint: 'Provide a finite positive radius (> 0 mm) for every variable-radius station.',
+      });
+    }
+  }
+}
 export function contactLeavesFaceDiagnostic(edgeName: string | undefined, size: number): KernelDiagnostic {
   return edgeName
     ? { diagnosticCode: 'CONTACT_LEAVES_FACE', entityIds: [edgeName], measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' }

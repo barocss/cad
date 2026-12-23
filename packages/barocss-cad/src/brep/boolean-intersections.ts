@@ -185,9 +185,10 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     const pieces = ranges.map(([a, b]) => f.surf.kind === 'nurbs' ? { ...(curve2(f, { kind: 'param', at, t0: a, t1: b }, tol) as Extract<CurveSegment2, { kind: 'curve' }>), t0: a, t1: b } : { kind: 'curve' as const, f: domEval!, t0: a, t1: b });
     for (const [a, b] of ranges) params.push(a, b);
     const rings = regionRings(f.region);
-    // (Against a plane face's straight edges a shallow graze inside a chord is looked for too, by bisection: RB K9, D187.
-    // Not on a cylinder's domain lines: a cut running along a rounded tube's ruling would cross it at its rounding noise.)
-    const graze = f.surf.kind === 'plane', m4 = 4 * tol;
+    // (Against a plane's or cylinder's straight boundary edges, a shallow graze inside a chord is looked for too,
+    // by bisection: RB K9, D187, #5110. grazeCrossings already skips runs where both adjacent samples stay within tol
+    // of the line, so a cut running along a cylinder ruling within rounding noise emits no spurious crossings.)
+    const graze = f.surf.kind === 'plane' || f.surf.kind === 'cylinder', m4 = 4 * tol;
     for (const pr of pieces) {
       boxInto(pr, _prBox);
       const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];

@@ -71,7 +71,8 @@ export function buildBrokenReferenceDiagnostic(
   const exp = options.expected;
   const targetAt: Point | null = exp?.at ? [exp.at[0], exp.at[1], exp.at[2]] : null;
   let currentResolved: BrokenReferenceContext['currentResolved'];
-  const mBase = missingTargetId.replace(/#\d+$/g, ''), mp = mBase.split('|');
+  const safeTargetId = typeof missingTargetId === 'string' ? missingTargetId : String(missingTargetId ?? '');
+  const mBase = safeTargetId.replace(/#\d+$/g, ''), mp = mBase.split('|');
 
   const raw: { id: string; entityId: string; name?: string; centroid: Point; normal: Point | null; bounds: { min: Point; max: Point }; geomKind: string; radius?: number }[] = [];
   if (expectedKind === 'edge') {
@@ -181,15 +182,15 @@ export function buildBrokenReferenceDiagnostic(
   const loc = targetAt ?? currentResolved?.centroid ?? top?.centroid;
   return {
     diagnosticCode: code,
-    entityIds: [missingTargetId, ...candidates.slice(0, 3).map(c => c.id).filter(id => id !== missingTargetId)],
+    entityIds: [safeTargetId, ...candidates.slice(0, 3).map(c => c.id).filter(id => id !== safeTargetId)],
     measured: top ? top.score : 0,
     limit: 0.72,
     unit: 'ratio',
     ...(loc ? { location: [loc[0], loc[1], loc[2]] } : {}),
-    recoveryHint: top ? `${expectedKind} '${missingTargetId}' -> '${top.id}'` : missingTargetId,
+    recoveryHint: top ? `${expectedKind} '${safeTargetId}' -> '${top.id}'` : safeTargetId,
     context: {
       brokenReference: {
-        missingTargetId,
+        missingTargetId: safeTargetId,
         expectedKind,
         ...(options.featureKind ? { featureKind: options.featureKind } : {}),
         ...(exp ? { driftedFrom: exp } : {}),
