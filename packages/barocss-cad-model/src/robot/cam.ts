@@ -62,21 +62,24 @@ export interface CamLift {
   /** The support at θ = 0 (mm), and a bound on |dh/dθ| (mm per radian: the profile's farthest reach from the axis). */
   h0: number; reach: number;
 }
-const E = [0, 0, 0], B1 = [0, 0, 0], B2 = [0, 0, 0];
 /** The lobe's support at cam angle θ (radians, the cam joint's own sense), along u: the follower face's distance from the axis. */
 export function camSupport(c: CamLift, theta: number): number {
-  // (u turned back by θ about a — Rodrigues; u ⟂ a, so the a·u term vanishes.)
-  const ct = Math.cos(theta), st = Math.sin(-theta), axu = cross(c.a, c.u);
-  for (let i = 0; i < 3; i++) E[i] = c.u[i] * ct + axu[i] * st;
+  // Full 3D Rodrigues rotation R(a, -θ) u = u cos θ + (a × u) sin(-θ) + a (a · u) (1 - cos θ)
+  const ct = Math.cos(theta), st = Math.sin(-theta), axu = cross(c.a, c.u), au = dot(c.a, c.u) * (1 - ct);
+  const e0 = c.u[0] * ct + axu[0] * st + c.a[0] * au;
+  const e1 = c.u[1] * ct + axu[1] * st + c.a[1] * au;
+  const e2 = c.u[2] * ct + axu[2] * st + c.a[2] * au;
+  const E: V3 = [e0, e1, e2];
   let h = -Infinity;
-  for (const p of c.points) { const v = (p[0] - c.o[0]) * E[0] + (p[1] - c.o[1]) * E[1] + (p[2] - c.o[2]) * E[2]; if (v > h) h = v; }
+  for (const p of c.points) { const v = (p[0] - c.o[0]) * e0 + (p[1] - c.o[1]) * e1 + (p[2] - c.o[2]) * e2; if (v > h) h = v; }
   if (c.arcs.length) {
     // (E's angle about a, in the frame the arcs' spans are measured in.)
-    basis(c.a, B1, B2);
-    const ang = Math.atan2(dot(E, B2), dot(E, B1));
+    const b1 = [0, 0, 0], b2 = [0, 0, 0];
+    basis(c.a, b1, b2);
+    const ang = Math.atan2(dot(E, b2), dot(E, b1));
     for (const arc of c.arcs) {
       let d = ang - arc.from; d -= 2 * Math.PI * Math.floor(d / (2 * Math.PI));
-      if (d <= arc.width + 1e-12) { const v = (arc.c[0] - c.o[0]) * E[0] + (arc.c[1] - c.o[1]) * E[1] + (arc.c[2] - c.o[2]) * E[2] + arc.r; if (v > h) h = v; }
+      if (d <= arc.width + 1e-12) { const v = (arc.c[0] - c.o[0]) * e0 + (arc.c[1] - c.o[1]) * e1 + (arc.c[2] - c.o[2]) * e2 + arc.r; if (v > h) h = v; }
     }
   }
   return h;
@@ -111,7 +114,11 @@ export function camLiftOf(o: { mate: string; cam: string; follower: string; face
       if (Math.abs(dot(n, o.a)) > 1e-9) throw refusal('CAM_PROFILE_UNSUPPORTED', `${o.mate}: ${o.cam}.${f.name} is a flat face neither along the cam's axis nor across it: no lift is read from it`);
     } else if (f.kind === 'cylinder') {
       const ax = o.turn(f.a!);
-      if (Math.abs(Math.abs(dot(ax, o.a)) - 1) > 1e-9) throw refusal('CAM_PROFILE_UNSUPPORTED', `${o.mate}: ${o.cam}.${f.name} is a round face not along the cam's axis`);
+      const axial = Math.abs(Math.abs(dot(ax, o.a)) - 1) <= 1e-9;
+      if (!axial) {
+        if (!f.outer) continue;
+        throw refusal('CAM_PROFILE_UNSUPPORTED', `${o.mate}: ${o.cam}.${f.name} is a round face not along the cam's axis`);
+      }
       if (f.outer) {
         const c = o.place(f.c!), rel = (p: V3) => [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
         const angles = pts.map(p => { const v = rel(p); return Math.atan2(dot(v, b2), dot(v, b1)); }).sort((x, y) => x - y);
