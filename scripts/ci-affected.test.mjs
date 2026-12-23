@@ -1,12 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_TEST_SUITES,
   classifyChangedFiles,
+  isAnTTOnlyChange,
   isPureReleaseBumpCommit,
   isReleaseBumpAllowedFile,
   parsePureSemverBumpFileDiff,
   resolveCiLanes,
+  selectAffectedTestSuites,
+  shouldRunInteropWorldReader,
 } from './ci-affected.mjs';
+import {
+  normalizePackageJsonForHash,
+  parseArgs as parseBuildLibraryArgs,
+  resolveTargetLibraries,
+} from './build-library.mjs';
 
 test('docs-only PR runs ONLY docs lane (skips type-check, build, tests, and 4x projection shards)', () => {
   const res = classifyChangedFiles(['apps/library-docs/docs/packages/cad/modeling.md']);
@@ -284,4 +293,89 @@ test('AnTT formal spec and conformance script edits trigger run_libs_build and r
   const gateScript = classifyChangedFiles(['scripts/check-antt-invariants.mjs']);
   assert.equal(gateScript.run_libs_build, true);
   assert.equal(gateScript.run_tests, true);
+});
+
+test('isAnTTOnlyChange isolates AnTT-only PRs while rejecting mixed kernel or global edits', () => {
+  assert.equal(isAnTTOnlyChange(['packages/barocss-cad/specs/antt/src/BrepEuler.antt']), true);
+  assert.equal(
+    isAnTTOnlyChange([
+      'packages/barocss-cad/specs/antt/src/BrepEuler.antt',
+      'scripts/check-antt-invariants.mjs',
+      'scripts/check-antt-invariants.test.mjs',
+      'packages/barocss-cad/specs/antt/README.md',
+    ]),
+    true,
+  );
+  assert.equal(
+    isAnTTOnlyChange([
+      'packages/barocss-cad/specs/antt/src/BrepEuler.antt',
+      'packages/barocss-cad/src/brep/editor.ts',
+    ]),
+    false,
+  );
+  assert.equal(isAnTTOnlyChange(['README.md']), false);
+  assert.equal(isAnTTOnlyChange(['packages/barocss-cad/specs/antt/src/BrepEuler.antt'], { forceAll: true }), false);
+  assert.equal(isAnTTOnlyChange([]), false);
+});
+
+test('shouldRunInteropWorldReader gates world-reader contract checks to interop, kernel src, convergent-mesh, or global config', () => {
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-cad-interop/src/step.ts']), true);
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-cad/src/brep/editor.ts']), true);
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-plugin-convergent-mesh/src/index.ts']), true);
+  assert.equal(shouldRunInteropWorldReader(['pnpm-lock.yaml']), true);
+  assert.equal(shouldRunInteropWorldReader([], { forceAll: false }), true);
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-gpu/src/index.ts'], { forceAll: true }), true);
+
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-cad-model/src/doc.ts']), false);
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-plugin-ai-diff/src/index.ts']), false);
+  assert.equal(shouldRunInteropWorldReader(['packages/barocss-cad/test/api-part.test.mjs']), false);
+});
+
+test('selectAffectedTestSuites filters PR suites safely while preserving full suites on global config or forceAll', () => {
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-cad/src/brep/fillet.ts']),
+    ['cad-api-and-step', 'cad-model-smoke', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-plugin-ai-diff/src/index.ts']),
+    ['plugin-wave2', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-viewer/src/index.ts']),
+    ['cad-react', 'viewer', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['examples/starters/basic/index.ts']),
+    ['starters', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['scripts/check-bundle-size.mjs']),
+    ['ci-scripts'],
+  );
+  assert.deepEqual(selectAffectedTestSuites(['pnpm-lock.yaml']), [...ALL_TEST_SUITES]);
+  assert.deepEqual(selectAffectedTestSuites([]), [...ALL_TEST_SUITES]);
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-gpu/src/index.ts'], { forceAll: true }),
+    [...ALL_TEST_SUITES],
+  );
+});
+
+test('build-library normalizePackageJsonForHash strips version field and resolveTargetLibraries includes transitive deps', () => {
+  const pkgV85 = JSON.stringify({ name: '@barocss/cad', version: '0.5.85', type: 'module', dependencies: { a: '1.0.0' } }, null, 2);
+  const pkgV86 = JSON.stringify({ dependencies: { a: '1.0.0' }, type: 'module', version: '0.5.86', name: '@barocss/cad' });
+  const pkgDepChanged = JSON.stringify({ name: '@barocss/cad', version: '0.5.86', type: 'module', dependencies: { a: '2.0.0' } });
+
+  assert.deepEqual(normalizePackageJsonForHash(pkgV85), normalizePackageJsonForHash(pkgV86));
+  assert.notDeepEqual(normalizePackageJsonForHash(pkgV86), normalizePackageJsonForHash(pkgDepChanged));
+
+  const nonJson = Buffer.from('not-json{', 'utf8');
+  assert.deepEqual(normalizePackageJsonForHash(nonJson), nonJson);
+
+  const parsed = parseBuildLibraryArgs(['--only=barocss-cad-cae,barocss-gpu', '--concurrency=2']);
+  assert.deepEqual(parsed.only, ['barocss-cad-cae', 'barocss-gpu']);
+  assert.equal(parsed.concurrency, 2);
+
+  const targets = resolveTargetLibraries(['barocss-cad-cae', 'barocss-gpu']).map(l => l.id);
+  assert.deepEqual(targets, ['barocss-cad', 'barocss-cad-cae', 'barocss-gpu']);
+  assert.throws(() => resolveTargetLibraries(['nonexistent-pkg']), /unknown library id/);
 });

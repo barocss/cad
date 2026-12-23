@@ -2,7 +2,7 @@
 // Zero-dependency parallel command runner for CI build & test stages (#2984).
 //
 // Usage:
-//   node scripts/ci-parallel.mjs [--concurrency=N] "label::shell command" ...
+//   node scripts/ci-parallel.mjs [--concurrency=N] [--only=label1,label2,...] "label::shell command" ...
 import { spawn } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 
@@ -10,6 +10,7 @@ const DEFAULT_MAX_CONCURRENCY = 4;
 
 export function parseParallelArgs(argv) {
   let concurrency = Math.max(1, Math.min(DEFAULT_MAX_CONCURRENCY, availableParallelism()));
+  let onlyLabels = null;
   const tasks = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -23,6 +24,18 @@ export function parseParallelArgs(argv) {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1) throw new Error(`Invalid --concurrency value: ${n}`);
       concurrency = n;
+    } else if (arg.startsWith('--only=')) {
+      const raw = arg.slice('--only='.length).trim();
+      if (raw && raw !== 'all') {
+        const items = raw.split(',').map(s => s.trim()).filter(Boolean);
+        onlyLabels = onlyLabels ? [...onlyLabels, ...items] : items;
+      }
+    } else if (arg === '--only' && i + 1 < argv.length) {
+      const raw = argv[++i].trim();
+      if (raw && raw !== 'all') {
+        const items = raw.split(',').map(s => s.trim()).filter(Boolean);
+        onlyLabels = onlyLabels ? [...onlyLabels, ...items] : items;
+      }
     } else {
       const sepIdx = arg.indexOf('::');
       const label = sepIdx > 0 ? arg.slice(0, sepIdx).trim() : arg.trim();
@@ -35,7 +48,20 @@ export function parseParallelArgs(argv) {
   if (!tasks.length) {
     throw new Error('ci-parallel: expected at least one "label::command" argument');
   }
-  return { concurrency: Math.min(concurrency, tasks.length), tasks };
+
+  let selectedTasks = tasks;
+  if (onlyLabels && onlyLabels.length > 0) {
+    const availableLabels = new Set(tasks.map(t => t.label));
+    for (const label of onlyLabels) {
+      if (!availableLabels.has(label)) {
+        throw new Error(`ci-parallel: unknown task label "${label}" in --only`);
+      }
+    }
+    const onlySet = new Set(onlyLabels);
+    selectedTasks = tasks.filter(t => onlySet.has(t.label));
+  }
+
+  return { concurrency: Math.min(concurrency, selectedTasks.length), tasks: selectedTasks };
 }
 
 function runShellTask(task) {
