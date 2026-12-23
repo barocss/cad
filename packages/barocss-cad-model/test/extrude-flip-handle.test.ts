@@ -42,7 +42,7 @@ test('extrudeCommand handle exposes flipOnZero when extruding a sketch on a base
   assert.deepEqual(cutHandles[0].flipOnZero, { key: 'op', normal: 'cut', flipped: 'join', minAbs: 0.1 });
 });
 
-test('extrudeCommand handle on standalone sketch without base solid keeps min 0.1 and no flipOnZero', () => {
+test('extrudeCommand handle on standalone sketch allows negative opposite-direction drag and builds -Z solid', () => {
   const doc = {
     ...rectanglePart(20, 20, 8),
     nodes: [rectanglePart(20, 20, 8).nodes[0]],
@@ -56,6 +56,132 @@ test('extrudeCommand handle on standalone sketch without base solid keeps min 0.
   };
   const handles = extrudeCommand.handles!(ctx, { h: 8, draft: 0, depth: 'distance' });
   assert.equal(handles.length, 1);
-  assert.equal(handles[0].min, 0.1);
+  assert.ok((handles[0].min ?? 0) < 0, 'standalone sketch handle should allow dragging into negative opposite direction');
   assert.equal(handles[0].flipOnZero, undefined);
+
+  const fields = extrudeCommand.fields!(ctx, { direction: 'one-side', h: -10, draft: 0, depth: 'distance' });
+  const hField = fields.find(f => f.key === 'h');
+  assert.ok(hField, 'expected h field');
+  assert.equal(hField.min, undefined, 'one-side non-cut h field should allow negative distance');
+
+  const negDoc = extrudeCommand.build!(ctx, { direction: 'one-side', h: -10, from: 0, draft: 0, depth: 'distance' });
+  const negEval = evaluateDoc(negDoc, 2);
+  assert.equal(negEval.ok, true);
+  assert.equal(negEval.bodies.length, 1);
+  const b = negEval.bodies[0];
+  assert.ok(Math.abs(b.mesh.bounds.min[2] - (-10)) < 1e-3, `expected minZ=-10, got ${b.mesh.bounds.min[2]}`);
+  assert.ok(Math.abs(b.mesh.bounds.max[2] - 0) < 1e-3, `expected maxZ=0, got ${b.mesh.bounds.max[2]}`);
+  assert.ok(Math.abs((b.volume ?? 0) - 4000) < 1, `expected volume ~4000, got ${b.volume}`);
+});
+
+test('extrudeCommand supports simultaneous multi-face extrude (join, cut, new) and rejects mixed curved faces', () => {
+  const baseDoc = rectanglePart(64, 32, 8);
+  const baseEval = evaluateDoc(baseDoc, 1);
+  assert.equal(baseEval.ok, true);
+  const faces = baseEval.bodies[0].mesh.faces;
+  const topFace = faces.find(f => f.normal[2] > 0.99);
+  const rightFace = faces.find(f => f.normal[0] > 0.99);
+  assert.ok(topFace && rightFace, 'expected top (+Z) and right (+X) planar faces');
+
+  const ctx: Ctx = {
+    doc: baseDoc,
+    bodies: baseEval.bodies,
+    selection: {
+      bodies: [],
+      faces: [
+        { body: 0, face: topFace.index },
+        { body: 0, face: rightFace.index },
+      ],
+      edges: [],
+    },
+    direct: [],
+  };
+
+  assert.equal(extrudeCommand.available(ctx).ok, true);
+  const handles = extrudeCommand.handles!(ctx, { direction: 'one-side', h: 5, from: 0, draft: 0, op: 'join', depth: 'distance' });
+  assert.equal(handles.length, 1);
+  assert.ok((handles[0].min ?? 0) < 0);
+  assert.deepEqual(handles[0].flipOnZero, { key: 'op', normal: 'join', flipped: 'cut', minAbs: 0.1 });
+
+  // Multi-face Join (+5 mm on top +Z and right +X)
+  const joinDoc = extrudeCommand.build!(ctx, { direction: 'one-side', h: 5, from: 0, draft: 0, op: 'join', depth: 'distance' });
+  const joinEval = evaluateDoc(joinDoc, 2);
+  assert.equal(joinEval.ok, true);
+  assert.equal(joinEval.bodies.length, 1);
+  const joined = joinEval.bodies[0];
+  assert.ok(Math.abs(joined.mesh.bounds.max[0] - 69) < 1e-3, `expected maxX=69, got ${joined.mesh.bounds.max[0]}`);
+  assert.ok(Math.abs(joined.mesh.bounds.max[2] - 13) < 1e-3, `expected maxZ=13, got ${joined.mesh.bounds.max[2]}`);
+  // Base 64*32*8 (16384) + top 64*32*5 (10240) + right 5*32*8 (1280) = 27904
+  assert.ok(Math.abs((joined.volume ?? 0) - 27904) < 5, `expected volume ~27904, got ${joined.volume}`);
+
+  // Multi-face Cut (-2 mm into top and right faces)
+  const cutDoc = extrudeCommand.build!(ctx, { direction: 'one-side', h: 2, from: 0, draft: 0, op: 'cut', depth: 'distance' });
+  const cutEval = evaluateDoc(cutDoc, 3);
+  assert.equal(cutEval.ok, true);
+  assert.equal(cutEval.bodies.length, 1);
+  const cutBody = cutEval.bodies[0];
+  assert.ok(Math.abs(cutBody.mesh.bounds.max[0] - 62) < 1e-3, `expected maxX=62, got ${cutBody.mesh.bounds.max[0]}`);
+  assert.ok(Math.abs(cutBody.mesh.bounds.max[2] - 6) < 1e-3, `expected maxZ=6, got ${cutBody.mesh.bounds.max[2]}`);
+
+  // Multi-face New bodies (base + 2 new solids = 3 bodies)
+  const newDoc = extrudeCommand.build!(ctx, { direction: 'one-side', h: 4, from: 0, draft: 0, op: 'new', depth: 'distance' });
+  const newEval = evaluateDoc(newDoc, 4);
+  assert.equal(newEval.ok, true);
+  assert.equal(newEval.bodies.length, 3);
+
+  // Mixed planar + cylindrical curved face must be rejected cleanly
+  const cylSketchDoc = withNode(baseDoc, {
+    kind: 'sketch',
+    profile: 'circle',
+    center: [0, 0],
+    radius: 8,
+  });
+  const withCyl = withNode(cylSketchDoc, {
+    kind: 'extrude',
+    sketch: cylSketchDoc.nodes.length - 1,
+    height: 10,
+  });
+  const cylEval = evaluateDoc(withCyl, 5);
+  assert.equal(cylEval.ok, true);
+  const cylBody = cylEval.bodies.find(b => b.mesh.faces.some(f => f.kind !== 'plane'));
+  const cylBodyIdx = cylEval.bodies.indexOf(cylBody!);
+  assert.ok(cylBody && cylBodyIdx >= 0, 'expected cylinder body');
+  const planarFace = cylBody.mesh.faces.find(f => f.kind === 'plane');
+  const cylFace = cylBody.mesh.faces.find(f => f.kind !== 'plane');
+  assert.ok(planarFace && cylFace, 'expected planar and cylindrical faces');
+  const mixedCtx: Ctx = {
+    doc: withCyl,
+    bodies: cylEval.bodies,
+    selection: {
+      bodies: [],
+      faces: [
+        { body: cylBodyIdx, face: planarFace.index },
+        { body: cylBodyIdx, face: cylFace.index },
+      ],
+      edges: [],
+    },
+    direct: [],
+  };
+  assert.equal(extrudeCommand.available(mixedCtx).ok, false);
+});
+
+test('extrudeCommand supports negative distance with draft on standalone sketch', () => {
+  const doc = {
+    ...rectanglePart(20, 20, 8),
+    nodes: [rectanglePart(20, 20, 8).nodes[0]],
+  };
+  const eval1 = evaluateDoc(doc, 1);
+  const ctx: Ctx = {
+    doc,
+    bodies: eval1.bodies,
+    selection: { bodies: [], faces: [], edges: [], sketches: [0] },
+    direct: [],
+  };
+  const negDraftDoc = extrudeCommand.build!(ctx, { direction: 'one-side', h: -10, from: 0, draft: 5, depth: 'distance' });
+  const negDraftEval = evaluateDoc(negDraftDoc, 2);
+  assert.equal(negDraftEval.ok, true);
+  assert.equal(negDraftEval.bodies.length, 1);
+  const b = negDraftEval.bodies[0];
+  assert.ok(Math.abs(b.mesh.bounds.min[2] - (-10)) < 1e-3, `expected minZ=-10, got ${b.mesh.bounds.min[2]}`);
+  assert.ok(Math.abs(b.mesh.bounds.max[2] - 0) < 1e-3, `expected maxZ=0, got ${b.mesh.bounds.max[2]}`);
 });
