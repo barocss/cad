@@ -6,10 +6,11 @@
 // coincident (or offset distance) mates.
 
 import type { StudioDoc } from '../doc/types';
-import { clean, rotationMatrix } from '../engine/placement';
+import { axisAngle, clean, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { refusal } from '../engine/refusal';
-import { addMate, addPart, partCopy, type SolveProblem } from './edit';
+import { addMate, addPart, partCopy, solveDoc, type SolveProblem } from './edit';
 import { tablesFor } from './faces';
+import { bodyDocOf, isExplicitlyRigidInstance } from './flexible';
 import { BASE, type FaceTable, type Mate, type MateFace, type Vec3 } from './mates';
 
 export interface MatchedCylindricalHole {
@@ -26,7 +27,7 @@ export interface MatchedCylindricalHole {
 }
 
 export interface MatchHomogeneousHolesOptions {
-  /** Target part ID (`'base'` or an occurrence ID) containing the seed hole. */
+  /** Target part ID (`'base'`, a top-level occurrence ID, or a nested path like `'sub1/flange'`) containing the seed hole. */
   readonly targetPartId: string;
   /** Persistent face key of the seed inner cylindrical hole on `targetPartId`. */
   readonly seedHoleFaceKey: string;
@@ -85,19 +86,34 @@ export interface ReplicateOnHolePatternResult {
 const dot3 = (a: readonly number[], b: readonly number[]): number =>
   a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
+const cross3 = (a: readonly number[], b: readonly number[]): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+
 const dist3 = (a: readonly number[], b: readonly number[]): number =>
   Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-function partWorldTransform(doc: StudioDoc, partId: string): { pos: Vec3; R: readonly number[] } {
-  if (partId === BASE) {
-    return { pos: [0, 0, 0], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+function unit3(v: readonly number[]): Vec3 {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+function turnOntoDir(fromRaw: readonly number[], toRaw: readonly number[]): Mat3 {
+  const from = unit3(fromRaw);
+  const to = unit3(toRaw);
+  const c = dot3(from, to);
+  if (c > 1 - 1e-12) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (c < -1 + 1e-12) {
+    const pref: Vec3 = Math.abs(from[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const d = dot3(pref, from);
+    const axis = unit3([pref[0] - from[0] * d, pref[1] - from[1] * d, pref[2] - from[2] * d]);
+    return axisAngle(axis, Math.PI);
   }
-  const inst = doc.instances?.find(i => i.id === partId);
-  if (!inst) throw refusal('NO_PART', `Unknown target part "${partId}".`);
-  return {
-    pos: [inst.position[0], inst.position[1], inst.position[2]],
-    R: rotationMatrix(inst.rotation),
-  };
+  const k = cross3(from, to);
+  const s = Math.hypot(k[0], k[1], k[2]);
+  return axisAngle([k[0] / s, k[1] / s, k[2] / s], Math.atan2(s, c));
 }
 
 function toWorldPoint(tf: { pos: Vec3; R: readonly number[] }, pt: readonly number[]): Vec3 {
@@ -118,9 +134,43 @@ function toWorldDir(tf: { pos: Vec3; R: readonly number[] }, dir: readonly numbe
   return [x / l, y / l, z / l];
 }
 
+function partWorldTransform(doc: StudioDoc, partId: string): { pos: Vec3; R: Mat3 } {
+  if (partId === BASE) {
+    return { pos: [0, 0, 0], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+  }
+  const segments = partId.split('/');
+  let curDoc = doc;
+  let pos: Vec3 = [0, 0, 0];
+  let R: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  for (const seg of segments) {
+    const inst = curDoc.instances?.find(i => i.id === seg);
+    if (!inst) throw refusal('NO_PART', `Unknown target part "${partId}".`);
+    pos = toWorldPoint({ pos, R }, inst.position);
+    R = matMul(R, rotationMatrix(inst.rotation));
+    const settledSub = inst.doc.mates?.length ? solveDoc(inst.doc).doc : inst.doc;
+    curDoc =
+      !isExplicitlyRigidInstance(inst) && inst.joints && Object.keys(inst.joints).length > 0
+        ? bodyDocOf(settledSub === inst.doc ? inst : { ...inst, doc: settledSub })
+        : settledSub;
+  }
+  return { pos, R };
+}
+
+/**
+ * Note on `tablesFor(posedDoc)(partId)`: when `partId` is a nested occurrence path (`sub1/flange`),
+ * `tablesFor` reads `pathTable(tableOf(flatOf(bodyDocOf(sub1))), ...)` which returns faces ALREADY
+ * transformed into `sub1`'s coordinate frame (NOT `flange`'s own local coordinate frame!).
+ * Therefore, for nested paths `sub1/...`, the face table coordinates live in `host`'s (`sub1`'s) frame!
+ */
+function faceTableFrameWorldTransform(doc: StudioDoc, partId: string): { pos: Vec3; R: Mat3 } {
+  if (partId === BASE) {
+    return { pos: [0, 0, 0], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+  }
+  const hostId = partId.includes('/') ? partId.slice(0, partId.indexOf('/')) : partId;
+  return partWorldTransform(doc, hostId);
+}
+
 function isDuplicateAliasKey(key: string, table: FaceTable): boolean {
-  // When `promoteAssemblyCutFaceTable` adds `assembly-cut:<cutId>.side`, avoid double-counting raw `n<idx>.side`
-  // pointing at the exact same cylinder object reference.
   if (key.startsWith('assembly-cut:')) return false;
   const face = table[key];
   for (const [otherKey, otherFace] of Object.entries(table)) {
@@ -159,7 +209,7 @@ function findEntrySeatingPlane(
     return { seatingKey: explicitSeatingKey, plane: f, entryLocal };
   }
 
-  // Prefer external entry planes whose outward normal points away from the hole interior
+  // Only external entry planes whose outward normal strictly opposes `intoHoleDir` qualify (rejecting internal blind-hole floors).
   let best: {
     seatingKey: string;
     plane: Extract<MateFace, { kind: 'plane' }>;
@@ -179,9 +229,8 @@ function findEntrySeatingPlane(
     const intoHoleDir: Vec3 = atHi
       ? [-cyl.axis[0], -cyl.axis[1], -cyl.axis[2]]
       : [cyl.axis[0], cyl.axis[1], cyl.axis[2]];
-    // Outward seating cap face has normal opposite `intoHoleDir` (dot < 0)
-    const outwardBonus = dot3(f.normal, intoHoleDir) < 0 ? 0 : 10;
-    const score = outwardBonus + minOff;
+    if (dot3(f.normal, intoHoleDir) > -cosTol) continue;
+    const score = minOff;
     if (!best || score < best.score) {
       best = { seatingKey: k, plane: f, entryLocal, score };
     }
@@ -193,14 +242,13 @@ function findEntrySeatingPlane(
 function buildHoleDescriptor(
   doc: StudioDoc,
   partId: string,
-  table: FaceTable,
   holeKey: string,
   cyl: Extract<MateFace, { kind: 'cylinder' }>,
   seatingKey: string,
   seatingPlane: Extract<MateFace, { kind: 'plane' }>,
   entryLocal: Vec3,
 ): MatchedCylindricalHole {
-  const tf = partWorldTransform(doc, partId);
+  const tf = faceTableFrameWorldTransform(doc, partId);
   const depthMM = cyl.span ? clean(Math.abs(cyl.span[1] - cyl.span[0])) : 0;
   return {
     partId,
@@ -218,7 +266,7 @@ function buildHoleDescriptor(
 
 /**
  * Matches all homogeneous inner cylindrical holes sharing the seed hole's radius, axial depth,
- * and coplanar seating plane across `targetPartId` (and optional `scanPartIds`).
+ * and coplanar outward entry seating plane across `targetPartId` (and optional `scanPartIds`).
  */
 export function matchHomogeneousCylindricalHoles(
   doc: StudioDoc,
@@ -230,7 +278,10 @@ export function matchHomogeneousCylindricalHoles(
   const planeTol = options.planeTolMM ?? 1e-2;
   const cosTol = Math.cos(((options.angleTolDeg ?? 1.0) * Math.PI) / 180);
 
-  const lookup = tablesFor(doc);
+  const posedDoc = doc.mates?.length && doc.instances?.length ? solveDoc(doc).doc : doc;
+  // Ensure targetPartId exists (throws NO_PART for unknown top-level or nested path).
+  partWorldTransform(posedDoc, options.targetPartId);
+  const lookup = tablesFor(posedDoc);
   const seedTable = lookup(options.targetPartId);
   if (!seedTable) {
     throw refusal('NO_PART', `Target part "${options.targetPartId}" has no evaluable face table.`);
@@ -258,9 +309,8 @@ export function matchHomogeneousCylindricalHoles(
   }
 
   const seedHole = buildHoleDescriptor(
-    doc,
+    posedDoc,
     options.targetPartId,
-    seedTable,
     options.seedHoleFaceKey,
     seedFace,
     seedSeat.seatingKey,
@@ -270,7 +320,7 @@ export function matchHomogeneousCylindricalHoles(
 
   const occupied = new Set<string>();
   if (options.skipOccupiedHoles ?? true) {
-    for (const m of doc.mates ?? []) {
+    for (const m of posedDoc.mates ?? []) {
       if (m.kind === 'concentric') {
         occupied.add(`${m.a.part}::${m.a.face}`);
         occupied.add(`${m.b.part}::${m.b.face}`);
@@ -282,9 +332,10 @@ export function matchHomogeneousCylindricalHoles(
   const matched: MatchedCylindricalHole[] = [];
 
   for (const pid of scanIds) {
+    partWorldTransform(posedDoc, pid);
     const tbl = lookup(pid);
     if (!tbl) continue;
-    const tf = partWorldTransform(doc, pid);
+    const tf = faceTableFrameWorldTransform(posedDoc, pid);
 
     for (const [fkey, face] of Object.entries(tbl)) {
       if (face.kind !== 'cylinder' || face.outer) continue;
@@ -300,7 +351,7 @@ export function matchHomogeneousCylindricalHoles(
       const candDepth = face.span ? clean(Math.abs(face.span[1] - face.span[0])) : 0;
       if (matchDepth && Math.abs(candDepth - seedHole.depthMM) > depthTol) continue;
 
-      // Check coplanar seating face on `pid`
+      // Check coplanar outward entry seating face on `pid`
       let matchingSeatKey: string | null = null;
       let matchingSeatPlane: Extract<MateFace, { kind: 'plane' }> | null = null;
       let matchingEntryLocal: Vec3 | null = null;
@@ -336,13 +387,18 @@ export function matchHomogeneousCylindricalHoles(
         );
         if (coplanarOff > planeTol) continue;
 
-        // Verify one of the cylinder's axial caps lies on this coplanar seating plane
+        // Verify one of the cylinder's axial caps lies on this coplanar plane AND opens outward (not a stepped-boss blind floor)
         const dLo = Math.abs(dot3([endLo[0] - pf.point[0], endLo[1] - pf.point[1], endLo[2] - pf.point[2]], pf.normal));
         const dHi = Math.abs(dot3([endHi[0] - pf.point[0], endHi[1] - pf.point[1], endHi[2] - pf.point[2]], pf.normal));
         if (Math.min(dLo, dHi) <= Math.max(planeTol, 0.25)) {
+          const atHi = dHi <= dLo;
+          const intoHoleDir: Vec3 = atHi
+            ? [-face.axis[0], -face.axis[1], -face.axis[2]]
+            : [face.axis[0], face.axis[1], face.axis[2]];
+          if (dot3(pf.normal, intoHoleDir) > -cosTol) continue;
           matchingSeatKey = pk;
           matchingSeatPlane = pf;
-          matchingEntryLocal = dLo <= dHi ? endLo : endHi;
+          matchingEntryLocal = atHi ? endHi : endLo;
           break;
         }
       }
@@ -350,16 +406,14 @@ export function matchHomogeneousCylindricalHoles(
       if (!matchingSeatKey || !matchingSeatPlane || !matchingEntryLocal) continue;
 
       const holeDesc = buildHoleDescriptor(
-        doc,
+        posedDoc,
         pid,
-        tbl,
         fkey,
         face,
         matchingSeatKey,
         matchingSeatPlane,
         matchingEntryLocal,
       );
-      // Guard against duplicate hole centers
       if (matched.some(h => h.partId === pid && dist3(h.entryPointWorld, holeDesc.entryPointWorld) <= radiusTol)) {
         continue;
       }
@@ -426,12 +480,13 @@ export function replicateComponentOnHolePattern(
   doc: StudioDoc,
   options: ReplicateOnHolePatternOptions,
 ): ReplicateOnHolePatternResult {
+  const posedInputDoc = doc.mates?.length && doc.instances?.length ? solveDoc(doc).doc : doc;
   const inferred = options.seedComponentPartId
-    ? inferComponentMatesFromSeed(doc, options.seedComponentPartId, options.targetPartId)
+    ? inferComponentMatesFromSeed(posedInputDoc, options.seedComponentPartId, options.targetPartId)
     : {};
 
   const seedInst = options.seedComponentPartId
-    ? doc.instances?.find(i => i.id === options.seedComponentPartId)
+    ? posedInputDoc.instances?.find(i => i.id === options.seedComponentPartId)
     : undefined;
   if (options.seedComponentPartId && !seedInst) {
     throw refusal('NO_PART', `Seed component "${options.seedComponentPartId}" does not exist in assembly.`);
@@ -439,7 +494,7 @@ export function replicateComponentOnHolePattern(
 
   const compDoc =
     options.componentDoc
-    ?? (options.seedComponentPartId ? partCopy(doc, options.seedComponentPartId) : undefined);
+    ?? (options.seedComponentPartId ? partCopy(posedInputDoc, options.seedComponentPartId) : undefined);
   if (!compDoc) {
     throw refusal('VALUE', 'Either "seedComponentPartId" or "componentDoc" must be provided for hole replication.');
   }
@@ -453,7 +508,7 @@ export function replicateComponentOnHolePattern(
     );
   }
 
-  const { seedHole, matchedHoles } = matchHomogeneousCylindricalHoles(doc, {
+  const { seedHole, matchedHoles } = matchHomogeneousCylindricalHoles(posedInputDoc, {
     ...options,
     seedSeatingFaceKey: options.seedSeatingFaceKey ?? inferred.seatTargetFace,
   });
@@ -464,18 +519,35 @@ export function replicateComponentOnHolePattern(
   const coincFlip = options.coincidentFlip ?? inferred.coincidentFlip;
   const offsetMM = options.seatingOffsetMM ?? inferred.seatingOffsetMM ?? 0;
 
-  let curDoc = doc;
+  const compBaseTable = tablesFor(compDoc)(BASE);
+  const compSeatGeom = compBaseTable?.[compSeatFace];
+  const compSeatLocalNormal: Vec3 | null =
+    compSeatGeom && compSeatGeom.kind === 'plane' ? unit3(compSeatGeom.normal) : null;
+  const isFrameFace = (name: string) => name.startsWith('origin:') || name.startsWith('datum:');
+
+  let curDoc = posedInputDoc;
   const createdPartIds: string[] = [];
   const createdMateIds: string[] = [];
   let lastProblems: SolveProblem[] = [];
 
   for (let i = 0; i < matchedHoles.length; i++) {
     const hole = matchedHoles[i];
+    let holeInitRot: Vec3 = initRot;
+    if (compSeatLocalNormal) {
+      const aligned = Boolean(coincFlip) !== (isFrameFace(hole.seatingFaceKey) || isFrameFace(compSeatFace));
+      const wantWorldNormal: Vec3 = aligned
+        ? hole.seatingNormalWorld
+        : [-hole.seatingNormalWorld[0], -hole.seatingNormalWorld[1], -hole.seatingNormalWorld[2]];
+      const Rseed = rotationMatrix(initRot);
+      const curWorldNormal = toWorldDir({ pos: [0, 0, 0], R: Rseed }, compSeatLocalNormal);
+      holeInitRot = eulerOf(matMul(turnOntoDir(curWorldNormal, wantWorldNormal), Rseed));
+    }
+
     const added = addPart(curDoc, {
       name: `${baseName} ${i + 1}`,
       doc: compDoc,
       position: [...hole.entryPointWorld],
-      rotation: initRot,
+      rotation: holeInitRot,
     });
     curDoc = added.doc;
     createdPartIds.push(added.id);
