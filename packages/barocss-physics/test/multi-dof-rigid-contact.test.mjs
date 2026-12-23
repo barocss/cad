@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   solveMultiDofRigidContact,
   simulateSeesawDieMultiDof,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 test('Multi-DOF rigid-body contact: (1) free return after punch release at t=1 drives both rockers back to rest stops without overshoot', () => {
   const res = simulateSeesawDieMultiDof({
