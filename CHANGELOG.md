@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.90] - 2026-12-23
+
+### Performance
+- **P1 `rematchNames` Two-Phase Monotonic Prefix Evaluation (#5098, #5149)**: Eliminated single-slot `prev <-> next` cache ping-pong by evaluating unique `prev` prefixes monotonically before marching `next` prefixes, paired with longest-prefix seed matching (`matchingPrefixNodeCount`) in `evaluate.ts` (`61 -> 10` warm-prev feature rebuilds, `2.50 ms` warm repeat) + 2 native AnTT theorems (`106` admitted / `56` theorems).
+
+### Fixed
+- **Wide-Arc Cam-Follower Friction & Rocker Equilibrium (#5133, #5144)**: Fixed wide-arc (>338.8 deg) cam lobe inversion, 3D flat/rocker-arm friction & moment equilibrium, and warm-bracket push sweep latency.
+- **Involute Gear Couplings & 3D Backlash Contact (#5134, #5146)**: Preserved involute gear couplings under explicit gear mates (eliminating 288s sweep stall) and resolved 3D tooth-flank backlash contact stops.
+- **Multi-Loop Flexible Sub-Assemblies (#5135, #5147)**: Added multi-loop flexible sub-assembly & off-loop gear-coupled closed-loop kinematics, extracting pure `robot/loop-core.ts` with zero runtime SCC regression.
+
 ## [0.5.89] - 2026-12-23
 
 ### Added
