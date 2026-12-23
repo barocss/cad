@@ -521,10 +521,27 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // is, is dropped without that search. L4 fuzz 20261026 #184, D258.)
   // A cut made twice (a face's edge on the other surface, and a coplanar face's boundary) is kept once,
   // the exact copy (a line or an arc) over a fitted one.
+  const isTransverseCornerCut = (f: GFace, g: CurveSegment2): boolean => {
+    // A short cut slicing transversely across an acute face corner stays within curveSnapTol of the
+    // boundary everywhere, yet its midpoint is strictly interior (> tol) and its endpoints lie on
+    // different boundary edges. Dropping it asymmetrically leaves its neighbour's trimmed edge open (#5115).
+    const pm = segAtAny(g, 0.5);
+    if (locateInRegion(pm, f.region, tol) !== 'in') return false;
+    const p0 = segAtAny(g, 0), p1 = segAtAny(g, 1);
+    const rings = regionRings(f.region);
+    for (let ri = 0; ri < rings.length; ri++) {
+      const ring = rings[ri];
+      for (let si = 0; si < ring.length; si++) {
+        const h = ring[si];
+        if (segDistance(h, p0) <= tol && segDistance(h, p1) <= tol) return false;
+      }
+    }
+    return true;
+  };
   const cleanCuts = (faces: readonly GFace[]) => {
     for (const f of faces) f.cuts = f.cuts.flatMap(g => isNurbsCutWhollyOnBoundary3D(f, g, tols.curveSnapTol) ? []
       : !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
-      : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [] : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
+      : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? (isTransverseCornerCut(f, g) ? [g] : []) : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
     for (const f of faces) f.cuts = dedupeCuts(f.cuts, tol, f.surf.kind === 'plane');
   };
   cleanCuts([...A, ...B]);

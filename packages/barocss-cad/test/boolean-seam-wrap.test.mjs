@@ -564,3 +564,99 @@ test('#5110: single cylinder union/difference/intersection with SO(3)-rotated to
   assert.ok(Math.abs((vCyl + vTor - vols.union) - vols.intersection) < 1e-4, `#5110 inclusion-exclusion union vs intersection`);
   assert.ok(Math.abs((vCyl - vols.difference) - vols.intersection) < 1e-4, `#5110 inclusion-exclusion difference vs intersection`);
 });
+
+test('#5121: cone with mirrored sphere grazing a pole preserves all regions and conserves volume (seed 25418)', () => {
+  const mulberry = (a) => () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rng = mulberry(25418);
+  Math.floor(rng() * 6);
+  const cx0 = (rng() - 0.5) * 12, cy0 = (rng() - 0.5) * 12, cz0 = (rng() - 0.5) * 8;
+  const rb = 5 + rng() * 6, rt = 1 + rng() * 3, h = 10 + rng() * 12;
+  Math.floor(rng() * 2);
+  Math.floor(rng() * 6);
+  const cx1 = (rng() - 0.5) * 12, cy1 = (rng() - 0.5) * 12, cz1 = (rng() - 0.5) * 8;
+  const rs = 5 + rng() * 6;
+  rng(); rng();
+  const mn = [1, rng() < 0.5 ? 0 : 1, 0];
+  const mLen = Math.hypot(mn[0], mn[1], mn[2]);
+  const nx = mn[0] / mLen, ny = mn[1] / mLen, nz = mn[2] / mLen;
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const cone = transformBrep(revolveProfile({
+    id: 's25418_p0',
+    profile: [{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [rb, 0] }, { kind: 'line', start: [rt, h] }, { kind: 'line', start: [0, h] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [cx0, cy0, cz0] });
+  const sph = transformBrep(revolveProfile({
+    id: 's25418_p1',
+    profile: [{ kind: 'arc', start: [0, -rs], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, rs] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [cx1, cy1, cz1] });
+  const tool = transformBrep(sph, {
+    matrix: [
+      1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * nz,
+      -2 * ny * nx, 1 - 2 * ny * ny, -2 * ny * nz,
+      -2 * nz * nx, -2 * nz * ny, 1 - 2 * nz * nz,
+    ],
+    offset: [0, 0, 0],
+  });
+  const rU = booleanAnalytic(cone, tool, 'union', { id: 's25418_union' });
+  const rD = booleanAnalytic(cone, tool, 'difference', { id: 's25418_diff' });
+  const rI = booleanAnalytic(cone, tool, 'intersection', { id: 's25418_inter' });
+  for (const [label, r] of [['union', rU], ['difference', rD], ['intersection', rI]]) {
+    const rep = checkBrep(r, { strict: true });
+    assert.equal(rep.valid, true, `#5121 ${label}: ${rep.issues.join('; ')}`);
+    assert.equal(rep.counts.bodies, 1, `#5121 ${label} bodies`);
+    assert.equal(rep.counts.shells, 1, `#5121 ${label} shells`);
+  }
+  const vA = Math.PI * h / 3 * (rb * rb + rb * rt + rt * rt);
+  const vB = (4 / 3) * Math.PI * rs * rs * rs;
+  const vU = brepMassProperties(rU, 1, { quadratureSegments: 32 }).volume;
+  const vD = brepMassProperties(rD, 1, { quadratureSegments: 32 }).volume;
+  const vI = brepMassProperties(rI, 1, { quadratureSegments: 32 }).volume;
+  assert.ok(Math.abs((vU + vI) - (vA + vB)) < 1e-3, `#5121 U+I=${vU + vI} vs A+B=${vA + vB}`);
+  assert.ok(Math.abs((vD + vI) - vA) < 1e-3, `#5121 D+I=${vD + vI} vs A=${vA}`);
+});
+
+test('#5115: unrotated revolveProfile chain with transverse acute-corner micro-cut stitches cleanly across all ops (seed 24261)', () => {
+  const mkRev = (tag, r1, r2, h, ox, oy, oz) => {
+    const b = revolveProfile({
+      id: tag,
+      profile: [
+        { kind: 'line', start: [0, 0] },
+        { kind: 'line', start: [r1, 0] },
+        { kind: 'line', start: [r2, h * 0.6] },
+        { kind: 'line', start: [r1 * 0.7, h] },
+        { kind: 'line', start: [0, h] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+    return transformBrep(b, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [ox, oy, oz] });
+  };
+  const p0 = mkRev('s24261_p0', 5.087190435733646, 5.612979774363339, 11.275543088559061, 3.7558748479932547, -1.147303192410618, -3.741603346541524);
+  const p1 = mkRev('s24261_p1', 8.028763433685526, 6.436477961950004, 15.432720130775124, 4.949709495995194, 2.530788229778409, -2.2347732596099377);
+  const p2 = mkRev('s24261_p2', 8.178114773472771, 3.7458373606204987, 17.999376482330263, -1.5732481214217842, 3.470731950365007, 0.0024526622146368027);
+  const u = booleanAnalytic(p0, p1, 'union', { id: 's24261_u1' });
+  const uU = booleanAnalytic(u, p2, 'union', { id: 's24261_u2' });
+  const uD = booleanAnalytic(u, p2, 'difference', { id: 's24261_d2' });
+  const uI = booleanAnalytic(u, p2, 'intersection', { id: 's24261_i2' });
+  for (const [label, r] of [['p0∪p1', u], ['(p0∪p1)∪p2', uU], ['(p0∪p1)−p2', uD], ['(p0∪p1)∩p2', uI]]) {
+    const rep = checkBrep(r, { strict: true });
+    assert.equal(rep.valid, true, `#5115 ${label}: ${rep.issues.join('; ')}`);
+    assert.equal(rep.counts.bodies, 1, `#5115 ${label} bodies`);
+    assert.equal(rep.counts.shells, 1, `#5115 ${label} shells`);
+  }
+  const vu = brepMassProperties(u, 1).volume;
+  const vp2 = brepMassProperties(p2, 1).volume;
+  const vuU = brepMassProperties(uU, 1).volume;
+  const vuD = brepMassProperties(uD, 1).volume;
+  const vuI = brepMassProperties(uI, 1).volume;
+  assert.ok(Math.abs((vuU + vuI) - (vu + vp2)) < 1e-5, `#5115 U+I=${vuU + vuI} vs u+p2=${vu + vp2}`);
+  assert.ok(Math.abs((vuD + vuI) - vu) < 1e-5, `#5115 D+I=${vuD + vuI} vs u=${vu}`);
+});
