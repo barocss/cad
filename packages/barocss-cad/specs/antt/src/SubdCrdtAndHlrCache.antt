@@ -1,0 +1,144 @@
+-- Formalization & Machine-Checked Proofs of Wave 59A Core Kernel Invariants:
+--   Area #1: SubD Catmull-Clark Subdivision & Strip-Merging Topology (#5089)
+--   Area #2: CRDT HLC LWW Merge & TNP Split Rebinding (#5002)
+--   Area #3: Drawing HLR Bounded LRU Cache & Required View Set (#5044)
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from barocss-cad-invariants.Prelude use cond, leb, refl, ◌≡◌
+from barocss-cad-invariants.BrepEuler use EulerBalanced, TopoCounts
+
+-- ============================================================================
+-- Area #1: SubD Catmull-Clark Subdivision & Strip-Merging Topology (#5089)
+-- ============================================================================
+
+-- One Catmull-Clark subdivision step on a closed quad-mesh (`L = F`, `C = 2*E`):
+--   V' = V + E + F
+--   E' = 2*E + 4*F  (= 4*E whenever 2*E = 4*F)
+--   F' = 4*F
+--   L' = 4*F
+--   C' = 2*E'
+--   S' = S, G' = G
+pub subd_quad_step : TopoCounts → TopoCounts
+subd_quad_step t = record {
+  V = t.V + t.E + t.F;
+  E = 2 * t.E + 4 * t.F;
+  C = 2 * (2 * t.E + 4 * t.F);
+  L = 4 * t.F;
+  F = 4 * t.F;
+  S = t.S;
+  G = t.G
+}
+
+-- Euler-Poincaré balance (`V + 2*F + 2*G ≡ E + L + 2*S`) is invariant under
+-- arbitrary Catmull-Clark quad subdivision.
+pub subd_quad_step_preserves_euler_balanced :
+    (t : TopoCounts) → t.L ≡ t.F → EulerBalanced t → EulerBalanced (subd_quad_step t)
+unfolding subd_quad_step
+subd_quad_step_preserves_euler_balanced t hLF hBal = omega
+
+-- Closed quad-manifold edge-face incidence (`2*E ≡ 4*F`) is preserved by subdivision.
+pub subd_quad_step_edge_face_incidence :
+    (t : TopoCounts) → 2 * t.E ≡ 4 * t.F → 2 * (subd_quad_step t).E ≡ 4 * (subd_quad_step t).F
+unfolding subd_quad_step
+subd_quad_step_edge_face_incidence t hInc = omega
+
+-- Regular strip merging removes `merges` interior seams across `rawPatches` quad patches.
+pub subd_strip_merge_count : ℕ → ℕ → ℕ
+subd_strip_merge_count rawPatches merges = rawPatches - merges
+
+-- Strip merging always keeps `1 ≤ mergedFaces ≤ rawPatches`.
+pub subd_strip_merge_bounded :
+    (rawPatches merges : ℕ)
+    → merges + 1 ≤ rawPatches
+    → (1 ≤ subd_strip_merge_count rawPatches merges)
+      × (subd_strip_merge_count rawPatches merges ≤ rawPatches)
+unfolding subd_strip_merge_count
+subd_strip_merge_bounded rawPatches merges h = (omega, omega)
+
+-- Any non-empty strip merge (`1 ≤ merges`) strictly reduces the NURBS patch count.
+pub subd_strip_merge_strict_reduction :
+    (rawPatches merges : ℕ)
+    → 1 ≤ merges
+    → merges + 1 ≤ rawPatches
+    → subd_strip_merge_count rawPatches merges < rawPatches
+unfolding subd_strip_merge_count
+subd_strip_merge_strict_reduction rawPatches merges hPos hBound = omega
+
+-- ============================================================================
+-- Area #2: CRDT HLC LWW Merge & TNP Split Rebinding (#5002)
+-- ============================================================================
+
+-- TNP split rebinding classification determined by candidate count `c : ℕ`:
+--   0     -> Deleted
+--   1     -> Unique
+--   >= 2  -> Ambiguous
+pub data RebindStatus : Type 0 where
+  Unique    : RebindStatus
+  Ambiguous : RebindStatus
+  Deleted   : RebindStatus
+
+pub classify_rebind : ℕ → RebindStatus
+classify_rebind zero = Deleted
+classify_rebind (suc zero) = Unique
+classify_rebind (suc (suc _)) = Ambiguous
+
+pub tnp_rebind_zero_is_deleted : classify_rebind 0 ≡ Deleted
+unfolding classify_rebind
+tnp_rebind_zero_is_deleted = refl
+
+pub tnp_rebind_one_is_unique : classify_rebind 1 ≡ Unique
+unfolding classify_rebind
+tnp_rebind_one_is_unique = refl
+
+pub tnp_rebind_multi_is_ambiguous : (c : ℕ) → 2 ≤ c → classify_rebind c ≡ Ambiguous
+unfolding classify_rebind
+tnp_rebind_multi_is_ambiguous zero h = grind
+tnp_rebind_multi_is_ambiguous (suc zero) h = grind
+tnp_rebind_multi_is_ambiguous (suc (suc _)) h = refl
+
+-- HLC / LWW timestamp winner `lww_max(a, b)` forms a commutative, idempotent join semilattice.
+pub lww_max : ℕ → ℕ → ℕ
+lww_max a b = cond (leb a b) b a
+
+pub lww_max_commutative : (a b : ℕ) → lww_max a b ≡ lww_max b a
+unfolding lww_max
+lww_max_commutative a b = grind
+
+pub lww_max_idempotent : (a : ℕ) → lww_max a a ≡ a
+unfolding lww_max
+lww_max_idempotent a = grind
+
+pub lww_max_ge_left : (a b : ℕ) → a ≤ lww_max a b
+unfolding lww_max
+lww_max_ge_left a b = grind
+
+pub lww_max_ge_right : (a b : ℕ) → b ≤ lww_max a b
+unfolding lww_max
+lww_max_ge_right a b = grind
+
+-- ============================================================================
+-- Area #3: Drawing HLR Bounded LRU Cache & Required View Set (#5044)
+-- ============================================================================
+
+-- Bounded LRU cache insert: when `size == cap`, evicts 1 LRU entry before inserting,
+-- keeping size at `cap`; otherwise increments size by 1.
+pub hlr_cache_insert : ℕ → ℕ → ℕ
+hlr_cache_insert size cap = cond (leb cap size) cap (size + 1)
+
+pub hlr_cache_insert_stays_bounded :
+    (size cap : ℕ) → 1 ≤ cap → size ≤ cap → hlr_cache_insert size cap ≤ cap
+unfolding hlr_cache_insert
+hlr_cache_insert_stays_bounded size cap hCap hSize = grind
+
+-- Cache hit promotes entry to MRU without altering cache entry count.
+pub hlr_cache_hit : ℕ → ℕ
+hlr_cache_hit size = size
+
+pub hlr_cache_hit_preserves_size : (size : ℕ) → hlr_cache_hit size ≡ size
+unfolding hlr_cache_hit
+hlr_cache_hit_preserves_size size = refl
+
+-- Required drawing view set always includes at least the 4 base views (front, top, right, iso)
+-- plus any optional oblique views (dimetric / trimetric).
+pub hlr_required_views_at_least_four : (extra : ℕ) → 4 ≤ 4 + extra
+hlr_required_views_at_least_four extra = omega
