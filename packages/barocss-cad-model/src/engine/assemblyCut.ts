@@ -5,7 +5,7 @@ import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // so the viewport, the exports, the drawings, the BOM and the clearance all read the same cut part.
 import { prefixDoc } from '../doc/graph';
 import type { AssemblyCut, ModelNode, PartInstance, StudioDoc } from '../doc/types';
-import { clean, rotationMatrix } from './placement';
+import { clean, placementOf } from './placement';
 import { boughtOf } from './elements';
 import type { Vec3 as V3 } from '../doc/refTypes';
 import { dot } from './vec3';
@@ -41,7 +41,7 @@ export interface CutChunk { origin: V3; normal: V3; xAxis: V3; height: number }
  * when the part is longer along the axis than the kernel's length limit lets a tool be: the tool is then the middle of that length.
  */
 export function cutTool(cut: AssemblyCut, inst: PartInstance, box?: PartBox | null): { chunk: CutChunk; partial: boolean; foot: V3 } {
-  const R = rotationMatrix(inst.rotation), turn = (v: V3): V3 => [clean(R[0] * v[0] + R[3] * v[1] + R[6] * v[2], 1e-12), clean(R[1] * v[0] + R[4] * v[1] + R[7] * v[2], 1e-12), clean(R[2] * v[0] + R[5] * v[1] + R[8] * v[2], 1e-12)];
+  const R = placementOf(inst).m, turn = (v: V3): V3 => [clean(R[0] * v[0] + R[3] * v[1] + R[6] * v[2], 1e-12), clean(R[1] * v[0] + R[4] * v[1] + R[7] * v[2], 1e-12), clean(R[2] * v[0] + R[5] * v[1] + R[8] * v[2], 1e-12)];
   const n = turn(unit(cut.dir)), x = turn(profileAxis(cut.dir)), o = turn([cut.at[0] - inst.position[0], cut.at[1] - inst.position[1], cut.at[2] - inst.position[2]]);
   const along = dot(o, n), foot: V3 = [o[0] - along * n[0], o[1] - along * n[1], o[2] - along * n[2]];
   if (cut.depth !== 'through') return { chunk: { origin: o, normal: n, xAxis: x, height: cut.depth }, partial: false, foot };

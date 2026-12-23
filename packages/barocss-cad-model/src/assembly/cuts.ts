@@ -91,7 +91,7 @@ export function assemblyCutTrialProblem(doc: StudioDoc, cut: AssemblyCut): strin
     const inst = doc.instances?.find(i => i.id === id); if (!inst) continue;
     const bare = uncutOf(inst, doc), bodies = partBodyCount(bare), part = `${inst.name} (${inst.id})`;
     if (bodies === null) continue;   // (a part that does not build on its own is its own problem)
-    if (cut.depth === 'through') { const t = cutTool(cut, inst, partBoxOf(bare, bodyDocOf(inst))); if (t.partial) return `${who}: ${part} is longer along the cut than a through cut can reach (the kernel's limit is 10,000 mm): use a depth, or cut it in two.`; }
+    if (cut.depth === 'through') { const t = cutTool(cut, savedInstanceOf(inst), partBoxOf(bare, bodyDocOf(inst))); if (t.partial) return `${who}: ${part} is longer along the cut than a through cut can reach (the kernel's limit is 10,000 mm): use a depth, or cut it in two.`; }
     const next: StudioDoc = { ...doc, assemblyCuts: [...(doc.assemblyCuts ?? []).filter(c => c.id !== cut.id), cut] };
     const why = partBuildProblem(placedBase(inst, next), bodies);
     if (why) return `${who}: ${part} would not stand with it (${why}): a smaller or shorter cut, or one that stays inside the part, keeps it.`;
@@ -137,18 +137,27 @@ export function deleteAssemblyCut(doc: StudioDoc, id: string): Edited {
   return withCuts(doc, doc.assemblyCuts!.filter(c => c !== old));
 }
 
+type CutCacheEntry = { doc: StudioDoc; src: StudioDoc; poseKey: string };
+const cutDocs = new WeakMap<StudioDoc, Map<string, CutCacheEntry>>();
+const cutPoseKey = (inst: PartInstance): string => {
+  const p = savedInstanceOf(inst);
+  return JSON.stringify([p.position, p.rotation, inst.joints ?? null]);
+};
+
 /**
  * The part's own document as the assembly makes it for what reads it unplaced (the BOM): the definition itself when no cut
  * reaches this occurrence, else the placed part unplaced with the cuts taken from its bodies (the nodes grow; the bodies keep their keys).
  */
 export function cutDocOf(inst: PartInstance, parent: StudioDoc): StudioDoc {
   if (!cutsOf(inst, parent).length) return inst.doc;
-  // (Once per document and part: the BOM's evaluations are looked up by the document itself.)
+  // (Once per document, part, source doc, and saved/posed state: the BOM's evaluations are looked up by the document itself.)
   let made = cutDocs.get(parent); if (!made) cutDocs.set(parent, made = new Map());
-  let doc = made.get(inst.id); if (!doc) made.set(inst.id, doc = placedBase(inst, parent));
+  const poseKey = cutPoseKey(inst), had = made.get(inst.id);
+  if (had && had.src === inst.doc && had.poseKey === poseKey) return had.doc;
+  const doc = placedBase(inst, parent);
+  made.set(inst.id, { doc, src: inst.doc, poseKey });
   return doc;
 }
-const cutDocs = new WeakMap<StudioDoc, Map<string, StudioDoc>>();
 /** `doc` with the nodes the cut occurrence's bodies were evaluated from (its looks and bodies map kept): `doc` itself when no cut reaches it. */
 export function withCutNodes(doc: StudioDoc, inst: PartInstance, parent: StudioDoc): StudioDoc {
   return cutsOf(inst, parent).length ? { ...doc, nodes: placedBase(inst, parent).nodes } : doc;
@@ -172,7 +181,7 @@ export async function assemblyCutProblems(doc: StudioDoc, evaluate: Evaluate, pa
       const part = `${inst.name} (${path}${inst.id})`, without: StudioDoc = { ...doc, assemblyCuts: doc.assemblyCuts!.filter(c => c !== cut) };
       const before = volumeOf(await evaluate(placedBase(inst, without))), r = await evaluate(placedBase(inst, doc)), after = volumeOf(r);
       if (after === null) { out.push({ cut: cut.id, part: `${path}${inst.id}`, kind: 'not-made', message: `${nameOfCut(cut)} cannot be made in ${part}: ${r && !r.ok ? r.error.title : 'the part did not evaluate'}.` }); continue; }
-      if (cut.depth === 'through' && cutTool(cut, inst, partBoxOf(placedBase(inst, without), bodyDocOf(inst))).partial) out.push({ cut: cut.id, part: `${path}${inst.id}`, kind: 'partial-through', message: `${nameOfCut(cut)} cannot cut through the whole of ${part}: it is longer along the cut than the kernel's 10,000 mm tool length; only the middle of it is cut.` });
+      if (cut.depth === 'through' && cutTool(cut, savedInstanceOf(inst), partBoxOf(placedBase(inst, without), bodyDocOf(inst))).partial) out.push({ cut: cut.id, part: `${path}${inst.id}`, kind: 'partial-through', message: `${nameOfCut(cut)} cannot cut through the whole of ${part}: it is longer along the cut than the kernel's 10,000 mm tool length; only the middle of it is cut.` });
       if (after <= 1e-9) out.push({ cut: cut.id, part: `${path}${inst.id}`, kind: 'consumes-body', message: `${nameOfCut(cut)} consumes the whole of ${part}: nothing is left of it.` });
       else if (before !== null && before - after <= 1e-6 * Math.max(1, before)) out.push({ cut: cut.id, part: `${path}${inst.id}`, kind: 'removes-nothing', message: `${nameOfCut(cut)} removes nothing from ${part}: its tool does not reach the part.` });
       // (A note, not a failure: the bought elements — a key, a bearing — are left whole, so a cut that would cross one says so.)

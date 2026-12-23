@@ -18,7 +18,7 @@ import { booleanAnalytic, brepMassProperties, meshClearance, nearestDistance2, t
 import { placedBase } from '../engine/placedDoc';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
-import { rotationMatrix } from '../engine/placement';
+import { placementOf } from '../engine/placement';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { bodyMesh, type DisplayMesh } from '../engine/mesh';
 import type { Evaluate } from '../chat/tools';
@@ -28,6 +28,8 @@ import { dist as len } from '../engine/vec3';
 export const CLEARANCE_MAP_VERSION = 'clearance-map-v1';
 /** At most this overlap (mm³) is no volume: faces coincident, the Boolean's round-off. */
 export const TOUCHING_MM3 = 1e-6;
+/** At most this gap (mm) counts as contact: larger than Float32 rotation round-off, well below intentional clearances. */
+export const CONTACT_GAP_MM = 1e-4;
 /** A body as the assembly places it: world = m·local + t. */
 export interface Pose { m: number[]; t: Vec3 }
 /** One side's band: the refined triangles within the band of the other body, in this body's frame, the distance at each vertex (clamped at the band). */
@@ -151,7 +153,7 @@ export function designedSeats(doc: StudioDoc, bodies: readonly BodyResult[]): Ma
   for (const p of doc.fits?.pairs ?? []) tie(holding(p.hole), holding(p.shaft), `fit pair ${p.hole} / ${p.shaft}`);
   return out;
 }
-export const poseOf = (inst: PartInstance): Pose => ({ m: [...(rotationMatrix(inst.rotation) as unknown as number[])], t: [inst.position[0], inst.position[1], inst.position[2]] });
+export const poseOf = (inst: PartInstance): Pose => { const p = placementOf(inst); return { m: [...p.m], t: [p.t[0], p.t[1], p.t[2]] }; };
 
 /** Each body prepared once (its world mesh, box, K2 trees and hash), kept while the body object lives: a band asked for later reuses them. */
 const prepared = new WeakMap<PlacedBody, Prepared>();
@@ -181,13 +183,13 @@ export function clearanceMap(bodies: readonly PlacedBody[], o: { near?: number; 
   let bandMS = 0;
   for (const [i, j] of cand) {
     const A = ps[i], B = ps[j], c = meshClearance(A.world, A.mesh.indices, B.world, B.mesh.indices, { bvhA: A.bvh, bvhB: B.bvh });
-    const ring = A.squeeze ?? B.squeeze, gap = c.distance;
+    const ring = A.squeeze ?? B.squeeze, gap = c.distance, inContact = gap <= CONTACT_GAP_MM;
     const designed = A.designedWith?.get(B.key) ?? B.designedWith?.get(A.key) ?? (ring ? `O-ring ${ring.ring}: its squeeze, up to ${+ring.volume.toFixed(4)} mm³ (its gland's figure)` : undefined);
-    const state: ClearancePair['state'] = gap === 0 ? designed ? 'designed' : 'contact' : gap <= near ? 'near' : 'clear';
+    const state: ClearancePair['state'] = inContact ? designed ? 'designed' : 'contact' : gap <= near ? 'near' : 'clear';
     const pair: ClearancePair = { a: A.key, b: B.key, state, minGap: gap, closest: { a: c.pointA ? unapply(A.pose, c.pointA) : [0, 0, 0], b: c.pointB ? unapply(B.pose, c.pointB) : [0, 0, 0], faceA: faceOf(A.mesh, c.triangleA), faceB: faceOf(B.mesh, c.triangleB) }, pose: `${A.hash}.${B.hash}` };
     if (designed) pair.designed = designed;
     if (ring && !(A.designedWith?.get(B.key) ?? B.designedWith?.get(A.key))) pair.squeezeVolume = ring.volume;
-    if (gap === 0) pair.overlap = A.brep && B.brep ? { pending: true } : { refused: 'no exact solid for one of the two bodies (a mesh body): touching or overlapping is not told apart' };
+    if (inContact) pair.overlap = A.brep && B.brep ? { pending: true } : { refused: 'no exact solid for one of the two bodies (a mesh body): touching or overlapping is not told apart' };
     if (state !== 'clear' && o.bands) { const tb = performance.now(); pair.band = { a: bandOf(A, B, near), b: bandOf(B, A, near) }; bandMS += performance.now() - tb; }
     pairs.push(pair);
   }
@@ -254,6 +256,7 @@ export function fillOverlap(map: ClearanceMap, bodies: readonly PlacedBody[], pa
   try {
     // (B in A's frame: A's pose undone after B's done; the overlap is then in A's own frame.)
     const rel = relative(A.pose, B.pose), o = booleanAnalytic(A.brep, transformBrep(B.brep, { matrix: rel.m as never, offset: rel.t }), 'intersection');
+    // (`bodyMesh`'s second argument is an unused `_revision`; it tessellates the full B-rep including all `o.bodies`.)
     if (!o.bodies.length) return { ...base, overlap: { volume: 0, mesh: bodyMesh(o, 0, 8) } };
     return { ...base, overlap: { volume: brepMassProperties(o, 1).volume, mesh: bodyMesh(o, 0, 8) } };
   } catch (e) { return { ...base, overlap: { refused: e instanceof Error ? e.message : String(e) } }; }
