@@ -462,22 +462,69 @@ const POS_SOLVE_TOL = 1e-3;
 
 interface PreparedPath {
   segs: CurveSegment[] | null;
+  totalLen: number;
   fixedSample?: PathSample;
 }
 
 function preparePathTerm(term: FlexibleTermInput): PreparedPath {
   const segs = mateCurveSegments(term.fixed);
-  if (!segs || !segs.length) return { segs: null };
-  if (term.mate.pathDistance === undefined && term.mate.pathRatio === undefined) return { segs };
+  if (!segs || !segs.length) return { segs: null, totalLen: 0 };
   const totalLen = segmentsLength(segs);
+  if (term.mate.pathDistance === undefined && term.mate.pathRatio === undefined) return { segs, totalLen };
   const s = term.mate.pathDistance !== undefined
     ? clamp(term.mate.pathDistance, 0, totalLen)
     : clamp(term.mate.pathRatio!, 0, 1) * totalLen;
+  if (term.mate.kind === 'slot') {
+    const slotAxis: Vec3 = term.fixed.kind === 'slot' || term.fixed.kind === 'circle'
+      ? unitV(term.fixed.axis)
+      : perps(unitV((term.fixed as Extract<MateFace, { kind: 'line' }>).axis))[0];
+    return {
+      segs,
+      totalLen,
+      fixedSample: evaluatePathAtArcLength(segs, s, 'up-locked', slotAxis),
+    };
+  }
   const orient = term.mate.orientation ?? 'free';
   const worldUp: Vec3 = term.mate.upVector ?? [0, 0, 1];
   return {
     segs,
+    totalLen,
     fixedSample: evaluatePathAtArcLength(segs, s, orient, worldUp, !!term.mate.flip),
+  };
+}
+
+function evalSlotError(
+  term: FlexibleTermInput,
+  worldMoving: MateFace,
+  flipOverride?: 1 | -1,
+  prepared?: PreparedPath,
+): { residuals: number[]; dirErr: number; posErr: number } {
+  const f = term.fixed;
+  const ma = 'axis' in worldMoving ? unitV(worldMoving.axis) : [0, 0, 1] as Vec3;
+  let slotAxis: Vec3;
+  if (f.kind === 'slot' || f.kind === 'circle') {
+    slotAxis = unitV(f.axis);
+  } else if (f.kind === 'line') {
+    const lineDir = unitV(f.axis);
+    const perp = sub(ma, mulV(lineDir, dot(ma, lineDir)));
+    slotAxis = len(perp) > 1e-6 ? unitV(perp) : perps(lineDir)[0];
+  } else {
+    slotAxis = 'axis' in f ? unitV(f.axis) : [0, 0, 1];
+  }
+  const s = flipOverride ?? (term.mate.flip !== undefined ? (term.mate.flip ? -1 : 1) : (dot(ma, slotAxis) >= 0 ? 1 : -1));
+  const dn = sub(ma, mulV(slotAxis, s));
+  const prep = prepared ?? preparePathTerm(term);
+  const segs = prep.segs;
+  const target = !segs || !segs.length
+    ? f.point
+    : (prep.fixedSample ?? evaluatePathAtArcLength(segs, projectPointOntoSegments(segs, worldMoving.point).s, 'up-locked', slotAxis)).point;
+  const [e1, e2] = perps(slotAxis);
+  const dp = sub(worldMoving.point, target);
+  const p1 = dot(dp, e1), p2 = dot(dp, e2);
+  return {
+    residuals: [dn[0] * DIR_WEIGHT, dn[1] * DIR_WEIGHT, dn[2] * DIR_WEIGHT, p1, p2],
+    dirErr: len(dn),
+    posErr: Math.hypot(p1, p2),
   };
 }
 
@@ -521,6 +568,9 @@ function evalMateError(term: FlexibleTermInput, worldMoving: MateFace, flipOverr
 
   if (k === 'path') {
     return evalPathError(term, m, preparedPath);
+  }
+  if (k === 'slot') {
+    return evalSlotError(term, m, flipOverride, preparedPath);
   }
 
   if (k === 'fastened') {
@@ -677,7 +727,7 @@ export function solveFlexibleOccurrenceMates(params: {
 
   const preparedPaths = new Map<FlexibleTermInput, PreparedPath>();
   for (const term of [...baseTerms, ...childTerms]) {
-    if (term.mate.kind === 'path') preparedPaths.set(term, preparePathTerm(term));
+    if (term.mate.kind === 'path' || term.mate.kind === 'slot') preparedPaths.set(term, preparePathTerm(term));
   }
 
   // Reference residual count at q=0 so unreachable/past-toggle loop trials return a dimension-consistent penalty vector
@@ -789,6 +839,32 @@ export function solveFlexibleOccurrenceMates(params: {
         ? [0.25, -0.25, 0.5, -0.5, 0.85, -0.85, Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI]
         : [Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI];
       for (const a of offsets) seeds.push([clamp(qBase[j.key] + a, lo, hi)]);
+    }
+  } else {
+    const jointTarget = (j: Joint, sign: 1 | -1, mag: number): number => {
+      const lo = j.limit?.lower ?? -Infinity, hi = j.limit?.upper ?? Infinity;
+      if (j.type === 'prismatic') {
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          const mid = 0.5 * (lo + hi), half = 0.5 * (hi - lo);
+          return clamp(mid + sign * 0.5 * half, lo, hi);
+        }
+        return clamp(qBase[j.key] + sign * 25, lo, hi);
+      }
+      return clamp(qBase[j.key] + sign * mag, lo, hi);
+    };
+    for (const mag of [Math.PI / 2, 2.2]) {
+      seeds.push(activeJoints.map(j => jointTarget(j, 1, mag)));
+      seeds.push(activeJoints.map(j => jointTarget(j, -1, mag)));
+      seeds.push(activeJoints.map((j, idx) => jointTarget(j, idx % 2 === 0 ? 1 : -1, mag)));
+      seeds.push(activeJoints.map((j, idx) => jointTarget(j, idx % 2 === 0 ? -1 : 1, mag)));
+    }
+    for (let idx = 0; idx < activeJoints.length; idx++) {
+      const sPlus = q0.slice();
+      sPlus[idx] = jointTarget(activeJoints[idx], 1, Math.PI / 2);
+      seeds.push(sPlus);
+      const sMinus = q0.slice();
+      sMinus[idx] = jointTarget(activeJoints[idx], -1, Math.PI / 2);
+      seeds.push(sMinus);
     }
   }
   let best = runJointLM(seeds[0]);
