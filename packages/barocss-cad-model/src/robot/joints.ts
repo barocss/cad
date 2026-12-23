@@ -510,10 +510,29 @@ function gearCouplings(joints: Joint[], placed: Map<string, Placed>, gearsOf: (p
       return [];
     });
   }));
+  const mimicRootOf = (start: Joint): Joint => {
+    let cur = start;
+    for (let guard = 0; cur.mimic && guard < joints.length; guard++) {
+      const next = joints.find(x => x.key === cur.mimic!.joint);
+      if (!next) break;
+      cur = next;
+    }
+    return cur;
+  };
   const out: Coupling[] = [];
+  const recordedPairs = new Set<string>();
   for (let a = 0; a < onAxis.length; a++) for (let b = a + 1; b < onAxis.length; b++) {
-    const A = onAxis[a], B = onAxis[b];
-    if (A.j === B.j || B.j.mimic || len(cross(A.axis, B.axis)) > 1e-9) continue;
+    const rawA = onAxis[a], rawB = onAxis[b];
+    if (rawA.j === rawB.j || len(cross(rawA.axis, rawB.axis)) > 1e-9) continue;
+    const directAB = rawB.j.mimic?.joint === rawA.j.key;
+    const directBA = rawA.j.mimic?.joint === rawB.j.key;
+    const [A, B] = directBA ? [rawB, rawA] : [rawA, rawB];
+    const hasExplicitDirectMate = directAB || directBA;
+    if (!hasExplicitDirectMate) {
+      if (B.j.mimic || mimicRootOf(A.j) === mimicRootOf(B.j)) continue;
+    }
+    const pairKey = [A.j.key, B.j.key].sort().join('|');
+    if (recordedPairs.has(pairKey)) continue;
     const z = A.axis, [x, y] = across(z), o = A.point, frame = (g: typeof A): GearPlacement => {
       const d = sub(g.point, o), turn = Math.atan2(dot(g.xAxis, y), dot(g.xAxis, x));
       return { spec: g.g.spec, center: [dot(d, x), dot(d, y)], from: dot(d, z), rotation: g.g.rotation + turn };
@@ -524,10 +543,26 @@ function gearCouplings(joints: Joint[], placed: Map<string, Placed>, gearsOf: (p
     if (dot(A.axis, B.axis) < 0) { notes.push({ code: 'GEAR_NOT_COUPLED', message: `${A.j.key} and ${B.j.key}: their gears face opposite ways (not coupled yet).` }); continue; }
     if (A.j.parent !== B.j.parent) { notes.push({ code: 'GEAR_NOT_COUPLED', message: `${A.j.key} and ${B.j.key}: their gears mesh but turn on different links, so their angles are not tied.` }); continue; }
     try {
-      const c = checkPlacedSpurGears(g1, g2, { mode: 'verdict' }), multiplier = -g1.spec.teeth / g2.spec.teeth;
-      B.j.mimic = { joint: A.j.key, multiplier, offset: 0 };
-      out.push({ leader: A.j.key, follower: B.j.key, multiplier, centerDistance: c.centerDistance, nominalCenterDistance: c.nominalCenterDistance, backlash: c.backlash, contactRatio: c.usableContactRatio,
-        g1, g2, s1: dot(A.j.axis, z) < 0 ? -1 : 1, s2: dot(B.j.axis, z) < 0 ? -1 : 1 });
+      const c = checkPlacedSpurGears(g1, g2, { mode: 'verdict' });
+      const s1 = dot(A.j.axis, z) < 0 ? -1 : 1, s2 = dot(B.j.axis, z) < 0 ? -1 : 1;
+      const expectedMultiplier = -s1 * s2 * (g1.spec.teeth / g2.spec.teeth);
+      if (hasExplicitDirectMate) {
+        const mateMultiplier = B.j.mimic!.multiplier;
+        if (Math.abs(mateMultiplier - expectedMultiplier) > 1e-4) {
+          notes.push({ code: 'GEAR_NOT_COUPLED', message: `${A.j.key} and ${B.j.key}: explicit gear mate multiplier ${mateMultiplier.toFixed(6)} conflicts with spur gear tooth ratio ${expectedMultiplier.toFixed(6)}.` });
+          continue;
+        }
+        if (c.sweep.interference || !(c.usableContactRatio > 0)) {
+          notes.push({ code: 'GEAR_NOT_COUPLED', message: `${A.j.key} and ${B.j.key}: explicit gear mate teeth interfere or do not engage at placed phase (${c.relativePhase.toFixed(2)} deg).` });
+          continue;
+        }
+      } else {
+        if (!(c.usableContactRatio > 0)) continue;
+        B.j.mimic = { joint: A.j.key, multiplier: expectedMultiplier, offset: 0 };
+      }
+      recordedPairs.add(pairKey);
+      out.push({ leader: A.j.key, follower: B.j.key, multiplier: B.j.mimic!.multiplier, centerDistance: c.centerDistance, nominalCenterDistance: c.nominalCenterDistance, backlash: c.backlash, contactRatio: c.usableContactRatio,
+        g1, g2, s1, s2 });
     } catch (cause) { notes.push({ code: 'GEAR_NOT_COUPLED', message: `${A.j.key} and ${B.j.key}: ${cause instanceof Error ? cause.message.replace(/^gear: /, '') : String(cause)}` }); }
   }
   return out;
