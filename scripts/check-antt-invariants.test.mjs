@@ -22,7 +22,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'RevolveShellAndFeatureDag',
     'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 70);
+  assert.equal(res.theoremsVerified, 72);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -82,6 +82,8 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.ok(report.bernstein.certifiedPositiveCurves > 50);
   assert.equal(report.booleanAndDepth.nestedShellCount, 3);
   assert.ok(report.booleanAndDepth.nestedVolumeErrorMm3 < 1e-3);
+  assert.equal(report.booleanAndDepth.splitCurvePieceCountVerified, true);
+  assert.ok(report.booleanAndDepth.splitCurveVolumeErrorMm3 < 1e-3);
   assert.ok(report.stitchAndCurvature.stitchedManifoldEdgesVerified >= 60);
   assert.equal(report.stitchAndCurvature.spatialWeldPairsVerified, 500);
   assert.equal(report.revolveShellAndDag.revolveChecksVerified, 8);

@@ -1435,7 +1435,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
     }
   | { kind: 'rib'; parent: BodyRef; min: [Dim, Dim, Dim]; max: [Dim, Dim, Dim] }
   | { kind: 'rectangular-relief'; parent: BodyRef; min: [Dim, Dim]; max: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave' }
-  | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; outputSide?: 'negative' | 'positive' }
+  | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; toolKind?: 'plane' | 'sketch' | 'surface'; toolSketch?: number; toolSurface?: BodyRef; outputSide?: 'negative' | 'positive' }
   /** Multi-view silhouette carving (#3560): intersects 2–3 directional sketches into one watertight parametric B-Rep solid. */
   | { kind: 'carve-views'; views: number[]; autoAlignCenters?: boolean; extrusionMarginMM?: Dim; softFilletRadius?: Dim }
   | { kind: 'sweep'; sketch: number; path: SweepPathStep[]; spec?: SweepPipeSpecRef; parentBranch?: SweepParentBranchRef }

@@ -2349,3 +2349,17 @@ export type {
   ProjectedCurveBranch,
   ProjectedCurveFromViewsResult,
 } from './features/silhouette-carve.js';
+
+export {
+  splitSolidWithCurve,
+  splitSolidWithSheet,
+} from './features/split-by-tool.js';
+
+export type {
+  SplitOutputSide,
+  SplitSketchPlane,
+  SplitProfile2D,
+  SplitByToolOptions,
+  SplitByToolMethod,
+  SplitByToolResult,
+} from './features/split-by-tool.js';

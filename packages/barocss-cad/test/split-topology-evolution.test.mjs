@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, outputOf, reevaluate, saveCadPart, loadCadPart, brepMassProperties, faceGeometry, checkBrep,
-  splitTopologyEvolutionOf, resolveSplitTopologySource } from '../dist/index.js';
+  splitTopologyEvolutionOf, resolveSplitTopologySource, splitSolidWithCurve, splitSolidWithSheet,
+  extrudeSurfaceSheet, sketchToWorldCurves } from '../dist/index.js';
+import { createBoxBrep } from '../dist/api/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
 function document(options = {}) {
   return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: { Cut: 9 }, features: [
@@ -148,4 +151,281 @@ test('copied snapshots and synthetic or altered evolution claims are refused', (
   assert.throws(() => resolveSplitTopologySource(claimed, receipt.sources[0]), error => error.code === 'INPUT');
   assert.throws(() => resolveSplitTopologySource(receipt, { kind: 'vertex', id: 'missing' }), error => error.code === 'INPUT');
   assert.throws(() => resolveSplitTopologySource(receipt, receipt.sources[0], 'nearest'), error => error.code === 'INPUT');
+});
+
+// ---- Split by Sketch Curve & Split by Surface (exact analytic kernel + CadPart) ------------------------
+
+test('splitSolidWithCurve: open V-bend polyline splits box with exact volume conservation', () => {
+  const box = createBoxBrep(20, 20, 10, { origin: [0, 0, 0] });
+  const boxVol = brepMassProperties(box, 1).volume;
+  close(boxVol, 4000, 'box volume', 1e-6);
+
+  // V-bend from (0, 8) -> (10, 12) -> (20, 8): area below curve in [0,20]x[0,20] is 20*8 + 0.5*20*4 = 200 mm^2 -> vol = 2000 mm^3
+  const res = splitSolidWithCurve(
+    box,
+    {
+      segments: [
+        { kind: 'line', start: [0, 8], end: [10, 12] },
+        { kind: 'line', start: [10, 12], end: [20, 8] },
+      ],
+      closed: false,
+    },
+    { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] },
+    { id: 'v_bend_split', outputSide: 'both' },
+  );
+
+  assert.equal(res.method, 'sketch-open');
+  assert.equal(res.pieces.length, 2);
+  for (const p of res.pieces) {
+    const chk = checkBrep(p, { strict: true });
+    assert.equal(chk.valid, true, JSON.stringify(chk.issues));
+  }
+  const vNeg = brepMassProperties(res.negative, 1).volume;
+  const vPos = brepMassProperties(res.positive, 1).volume;
+  close(vNeg + vPos, boxVol, 'V-bend volume conservation', 1e-3);
+  close(vNeg, 2000, 'V-bend negative half volume', 1e-2);
+  close(vPos, 2000, 'V-bend positive half volume', 1e-2);
+});
+
+test('splitSolidWithCurve: open circular arc preserves exact analytic cylindrical split faces and conserves volume', () => {
+  const box = createBoxBrep(20, 20, 10, { origin: [-10, -10, 0] });
+  const boxVol = brepMassProperties(box, 1).volume;
+
+  // Semicircle/arc crossing box from (-10, 0) to (10, 0) curving upward with center (0, -10), R = sqrt(200)
+  const r = Math.hypot(10, 10);
+  const res = splitSolidWithCurve(
+    box,
+    {
+      segments: [
+        { kind: 'arc', start: [-10, 0], end: [10, 0], center: [0, -10], direction: 'cw' },
+      ],
+      closed: false,
+    },
+    { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] },
+    { id: 'arc_split', outputSide: 'both' },
+  );
+
+  assert.equal(res.method, 'sketch-open');
+  assert.equal(res.pieces.length, 2);
+  for (const p of res.pieces) {
+    const chk = checkBrep(p, { strict: true });
+    assert.equal(chk.valid, true, JSON.stringify(chk.issues));
+    const hasCyl = p.faces.some(f => {
+      try {
+        const g = faceGeometry(f);
+        return g.kind === 'cylinder' && Math.abs(g.r - r) < 1e-4;
+      } catch {
+        return false;
+      }
+    });
+    assert.equal(hasCyl, true, 'expected exact analytic cylindrical split face');
+  }
+  const vNeg = brepMassProperties(res.negative, 1).volume;
+  const vPos = brepMassProperties(res.positive, 1).volume;
+  close(vNeg + vPos, boxVol, 'open arc volume conservation', 1e-3);
+});
+
+test('splitSolidWithCurve: closed circle profile splits plate into inner cylindrical plug and holed outer plate', () => {
+  const plate = createBoxBrep(30, 30, 8, { origin: [-15, -15, 0] });
+  const plateVol = brepMassProperties(plate, 1).volume;
+  const radius = 6;
+  const expectedPlugVol = Math.PI * radius * radius * 8;
+  const expectedOuterVol = plateVol - expectedPlugVol;
+
+  const res = splitSolidWithCurve(
+    plate,
+    {
+      segments: [{ kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' }],
+      closed: true,
+    },
+    { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] },
+    { id: 'circle_split', outputSide: 'both' },
+  );
+
+  assert.equal(res.method, 'sketch-closed');
+  assert.equal(res.pieces.length, 2);
+  for (const p of res.pieces) {
+    const chk = checkBrep(p, { strict: true });
+    assert.equal(chk.valid, true, JSON.stringify(chk.issues));
+  }
+  const vPlug = brepMassProperties(res.negative, 1).volume;
+  const vOuter = brepMassProperties(res.positive, 1).volume;
+  close(vPlug, expectedPlugVol, 'inner cylindrical plug volume', 1e-2);
+  close(vOuter, expectedOuterVol, 'outer holed plate volume', 1e-2);
+  close(vPlug + vOuter, plateVol, 'closed circle split volume conservation', 1e-3);
+});
+
+test('splitSolidWithSheet: curved extruded surface sheet and planar sheet split box with exact volume conservation', () => {
+  const box = createBoxBrep(20, 20, 10, { origin: [-10, -10, 0] });
+  const boxVol = brepMassProperties(box, 1).volume;
+
+  // Build an open curved sheet via extrudeSurfaceSheet of an open circular arc spanning beyond the box
+  const arcCurves = sketchToWorldCurves(
+    'sheet_arc',
+    {
+      outer: [],
+      openChain: [
+        { kind: 'arc', start: [-15, 0], end: [15, 0], center: [0, -20], direction: 'cw' },
+      ],
+    },
+  );
+  const sheet = extrudeSurfaceSheet({
+    id: 'curved_sheet',
+    curves: arcCurves,
+    axis: [0, 0, 1],
+    distance: 20,
+    direction: 'symmetric',
+  });
+  const res = splitSolidWithSheet(box, sheet.brep, { id: 'sheet_split', outputSide: 'both' });
+
+  assert.equal(res.method, 'surface-sheet-exact');
+  assert.equal(res.pieces.length, 2);
+  for (const p of res.pieces) {
+    const chk = checkBrep(p, { strict: true });
+    assert.equal(chk.valid, true, JSON.stringify(chk.issues));
+  }
+  const vNeg = brepMassProperties(res.negative, 1).volume;
+  const vPos = brepMassProperties(res.positive, 1).volume;
+  close(vNeg + vPos, boxVol, 'curved sheet split volume conservation', 1e-2);
+
+  // Planar sheet fast path
+  const lineCurves = sketchToWorldCurves(
+    'sheet_line',
+    { outer: [], openChain: [{ kind: 'line', start: [-15, 2], end: [15, 2] }] },
+  );
+  const flatSheet = extrudeSurfaceSheet({
+    id: 'flat_sheet',
+    curves: lineCurves,
+    axis: [0, 0, 1],
+    distance: 20,
+    direction: 'symmetric',
+  });
+  const flatRes = splitSolidWithSheet(box, flatSheet.brep, { id: 'flat_sheet_split', outputSide: 'both' });
+  assert.equal(flatRes.method, 'surface-plane');
+  assert.equal(flatRes.pieces.length, 2);
+  close(
+    brepMassProperties(flatRes.negative, 1).volume + brepMassProperties(flatRes.positive, 1).volume,
+    boxVol,
+    'planar sheet split volume conservation',
+    1e-3,
+  );
+});
+
+test('evaluateCadPart round-trip with split toolKind sketch and surface across outputSide modes', () => {
+  // 1. Open sketch curve split (both, negative, positive)
+  for (const outputSide of ['both', 'negative', 'positive']) {
+    const snap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'base_sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+        { id: 'stock', kind: 'extrude', sketch: 'base_sk', height: 10 },
+        { id: 'cut_sk', kind: 'sketch', profile: 'polygon', points: [[0, 6], [10, 14], [20, 6]], closed: false },
+        { id: 'sp', kind: 'split', target: 'stock', toolKind: 'sketch', toolSketch: 'cut_sk', outputSide },
+      ],
+    });
+    if (outputSide === 'both') {
+      assert.equal(snap.outputs.length, 2);
+      const v0 = brepMassProperties(outputOf(snap, 'sp/0').brep, 1).volume;
+      const v1 = brepMassProperties(outputOf(snap, 'sp/1').brep, 1).volume;
+      close(v0 + v1, 4000, 'CadPart sketch split volume conservation', 1e-3);
+    } else {
+      assert.equal(snap.outputs.length, 1);
+      const v = brepMassProperties(snap.outputs[0].brep, 1).volume;
+      assert.ok(v > 100 && v < 3900, `expected single split piece volume in (100, 3900), got ${v}`);
+    }
+  }
+
+  // 2. Curved surface split via surface-extrude + split toolKind: 'surface'
+  const surfSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'base_sk', kind: 'sketch', profile: 'rectangle', min: [-10, -10], max: [10, 10] },
+      { id: 'stock', kind: 'extrude', sketch: 'base_sk', height: 10 },
+      {
+        id: 'arc_sk',
+        kind: 'sketch',
+        profile: 'loop',
+        closed: false,
+        segments: [{ kind: 'arc', start: [-15, 0], center: [0, -20], direction: 'cw' }],
+        end: [15, 0],
+      },
+      { id: 'cutter_surf', kind: 'surface-extrude', sketch: 'arc_sk', distance: 20, direction: 'symmetric' },
+      { id: 'sp', kind: 'split', target: 'stock', toolKind: 'surface', toolSurface: 'cutter_surf', outputSide: 'both' },
+    ],
+  });
+  const s0 = outputOf(surfSnap, 'sp/0');
+  const s1 = outputOf(surfSnap, 'sp/1');
+  assert.equal(checkBrep(s0.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(s1.brep, { strict: true }).valid, true);
+  close(
+    brepMassProperties(s0.brep, 1).volume + brepMassProperties(s1.brep, 1).volume,
+    4000,
+    'CadPart surface split volume conservation',
+    1e-2,
+  );
+});
+
+test('splitSolidWithCurve & splitSolidWithSheet refuse non-crossing tools and non-finite inputs', () => {
+  const box = createBoxBrep(10, 10, 10, { origin: [0, 0, 0] });
+
+  // Non-crossing open curve (completely misses the box)
+  assert.throws(
+    () => splitSolidWithCurve(
+      box,
+      { segments: [{ kind: 'line', start: [0, 50], end: [10, 50] }], closed: false },
+      { origin: [0, 0, 0], normal: [0, 0, 1] },
+    ),
+    err => /SELECTION/.test(err.message),
+  );
+
+  // Non-crossing sheet (completely misses the box)
+  const farLine = sketchToWorldCurves(
+    'far_line',
+    { outer: [], openChain: [{ kind: 'line', start: [-5, 50], end: [15, 50] }] },
+  );
+  const farSheet = extrudeSurfaceSheet({
+    id: 'far_sheet',
+    curves: farLine,
+    axis: [0, 0, 1],
+    distance: 20,
+    direction: 'symmetric',
+  });
+  assert.throws(
+    () => splitSolidWithSheet(box, farSheet.brep),
+    err => /SELECTION/.test(err.message),
+  );
+
+  // Non-finite inputs (NaN, Infinity, -Infinity) + zero normal
+  for (const bad of makeNonFiniteValues().filter(v => !Number.isFinite(v))) {
+    assert.throws(
+      () => splitSolidWithCurve(
+        box,
+        { segments: [{ kind: 'line', start: [bad, 5], end: [10, 5] }], closed: false },
+        { origin: [0, 0, 0], normal: [0, 0, 1] },
+      ),
+      err => err.code === 'INPUT',
+    );
+    assert.throws(
+      () => splitSolidWithCurve(
+        box,
+        { segments: [{ kind: 'line', start: [0, 5], end: [10, 5] }], closed: false },
+        { origin: [0, 0, 0], normal: [0, 0, bad] },
+      ),
+      err => err.code === 'INPUT',
+    );
+  }
+  assert.throws(
+    () => splitSolidWithCurve(
+      box,
+      { segments: [{ kind: 'line', start: [0, 5], end: [10, 5] }], closed: false },
+      { origin: [0, 0, 0], normal: [0, 0, 0] },
+    ),
+    err => err.code === 'INPUT',
+  );
 });

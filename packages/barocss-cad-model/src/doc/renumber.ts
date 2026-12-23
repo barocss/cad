@@ -197,6 +197,10 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     case 'surface-emboss':
       if (node.sketches?.length) n.sketches = node.sketches.map(map);
       break;
+    case 'split':
+      if (typeof node.toolSketch === 'number') n.toolSketch = map(node.toolSketch);
+      if (node.toolSurface) n.toolSurface = ref(node.toolSurface);
+      break;
     case 'split-face':
       if (node.curveNode !== undefined) n.curveNode = map(node.curveNode);
       break;

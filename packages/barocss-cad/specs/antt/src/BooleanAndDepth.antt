@@ -46,3 +46,25 @@ zbuf_monotone old d = grind
 pub zbuf_idempotent : (old d : ℕ) → zbuf_update (zbuf_update old d) d ≡ zbuf_update old d
 unfolding zbuf_update
 zbuf_idempotent old d = grind
+
+-- ============================================================================
+-- 3. Solid Split Volume Conservation & Output Piece Count (`split-by-tool.ts`)
+-- ============================================================================
+
+-- Splitting a solid of total volume `vTotal` into disjoint negative & positive pieces
+-- with `vNeg + vPos ≡ vTotal` guarantees each piece is bounded by the original volume.
+pub split_volume_conservation :
+    (vNeg vPos vTotal : ℕ) → vNeg + vPos ≡ vTotal → (vNeg ≤ vTotal) × (vPos ≤ vTotal)
+split_volume_conservation vNeg vPos vTotal h = (omega, omega)
+
+-- Output piece count of `splitSolidWithCurve` / `splitSolidWithSheet`:
+-- `keepBoth = true` ('both' mode) yields 2 pieces, while single-side mode (`false`) yields 1 piece.
+pub split_piece_count : Bool → ℕ
+split_piece_count true = 2
+split_piece_count false = 1
+
+pub split_tool_piece_count :
+    (keepBoth : Bool) → split_piece_count keepBoth ≡ cond keepBoth 2 1
+unfolding split_piece_count
+split_tool_piece_count true = refl
+split_tool_piece_count false = refl
