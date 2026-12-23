@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extrudeCommand } from '../src/app/profileCommands';
+import { buildDraft } from '../src/app/commandsFaceAndBlendBuilders';
 import type { Ctx } from '../src/app/commands';
 import { rectanglePart } from '../src/doc';
 import { withNode } from '../src/doc/graph';
@@ -184,4 +185,72 @@ test('extrudeCommand supports negative distance with draft on standalone sketch'
   const b = negDraftEval.bodies[0];
   assert.ok(Math.abs(b.mesh.bounds.min[2] - (-10)) < 1e-3, `expected minZ=-10, got ${b.mesh.bounds.min[2]}`);
   assert.ok(Math.abs(b.mesh.bounds.max[2] - 0) < 1e-3, `expected maxZ=0, got ${b.mesh.bounds.max[2]}`);
+});
+
+test('Draft succeeds on a concave step-ledge face created by 2-face Extrude (both +5 deg and -5 deg)', () => {
+  const baseDoc = rectanglePart(64, 32, 8);
+  const baseEval = evaluateDoc(baseDoc, 1);
+  assert.equal(baseEval.ok, true);
+  const faces = baseEval.bodies[0].mesh.faces;
+  const topFace = faces.find(f => f.normal[2] > 0.99);
+  const frontFace = faces.find(f => f.normal[1] < -0.99);
+  assert.ok(topFace && frontFace, 'expected top (+Z) and front (-Y) faces');
+
+  const multiCtx: Ctx = {
+    doc: baseDoc,
+    bodies: baseEval.bodies,
+    selection: {
+      bodies: [],
+      faces: [
+        { body: 0, face: topFace.index },
+        { body: 0, face: frontFace.index },
+      ],
+      edges: [],
+    },
+    direct: [],
+  };
+  const stepDoc = extrudeCommand.build!(multiCtx, { direction: 'one-side', h: 8, from: 0, draft: 0, op: 'join', depth: 'distance' });
+  const stepEval = evaluateDoc(stepDoc, 2);
+  assert.equal(stepEval.ok, true);
+  assert.equal(stepEval.bodies.length, 1);
+
+  // Pick the horizontal step ledge face at Z=8 (normal +Z, Y in [-8, 0])
+  const ledgeFace = stepEval.bodies[0].mesh.faces.find(
+    f => f.kind === 'plane' && f.normal[2] > 0.99 && f.centroid[1] < 0,
+  );
+  assert.ok(ledgeFace, 'expected concave step ledge face at Z=8, Y<0');
+
+  const draftCtx: Ctx = {
+    doc: stepDoc,
+    bodies: stepEval.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: ledgeFace.index }], edges: [] },
+    direct: [],
+  };
+  const draftedPos = buildDraft(draftCtx, { pull: 'x', deg: 5 });
+  const posEval = evaluateDoc(draftedPos, 3);
+  assert.equal(posEval.ok, true, `expected +5 deg step-ledge draft to succeed, got: ${!posEval.ok ? posEval.error.detail : ''}`);
+  assert.equal(posEval.bodies.length, 1);
+  assert.ok((posEval.bodies[0].volume ?? 0) < (stepEval.bodies[0].volume ?? 0), 'inward +5 deg draft should remove material');
+
+  const draftedNeg = buildDraft(draftCtx, { pull: 'x', deg: -5 });
+  const negEval = evaluateDoc(draftedNeg, 4);
+  assert.equal(negEval.ok, true, `expected -5 deg step-ledge draft to succeed, got: ${!negEval.ok ? negEval.error.detail : ''}`);
+  assert.equal(negEval.bodies.length, 1);
+  assert.ok((negEval.bodies[0].volume ?? 0) > (stepEval.bodies[0].volume ?? 0), 'outward -5 deg draft should add material');
+
+  // Also verify vertical step wall (normal -Y, Z in [8, 16]) with pull='z' (+5 deg and -5 deg)
+  const stepWall = stepEval.bodies[0].mesh.faces.find(
+    f => f.kind === 'plane' && f.normal[1] < -0.99 && f.centroid[2] > 8,
+  );
+  assert.ok(stepWall, 'expected vertical step wall at Y=0, Z>8');
+  const wallCtx: Ctx = {
+    doc: stepDoc,
+    bodies: stepEval.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: stepWall.index }], edges: [] },
+    direct: [],
+  };
+  const wallPosEval = evaluateDoc(buildDraft(wallCtx, { pull: 'z', deg: 5 }), 5);
+  assert.equal(wallPosEval.ok, true, `expected +5 deg vertical step-wall draft to succeed, got: ${!wallPosEval.ok ? wallPosEval.error.detail : ''}`);
+  const wallNegEval = evaluateDoc(buildDraft(wallCtx, { pull: 'z', deg: -5 }), 6);
+  assert.equal(wallNegEval.ok, true, `expected -5 deg vertical step-wall draft to succeed, got: ${!wallNegEval.ok ? wallNegEval.error.detail : ''}`);
 });
