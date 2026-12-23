@@ -6,9 +6,11 @@ import {
   applySourceFieldPatches,
   assembleSurfaceFromStrips,
   checkSiblingPreservation,
+  collectDistinctKnotBlocks,
   compileSource0,
   computeAlignedRationalSurfaceDistanceBound,
   createFieldPatch,
+  decomposeCurveToBezierC0,
   type EditFail,
   emitSourceDecimal,
   findSourceDeclaration,
@@ -18,6 +20,7 @@ import {
   observeSurfacePair,
   reduceCurveC0OneDegreeStep,
   reElevateCurveC0ToDegree,
+  removeOneKnotStepCoefficients,
   requireEditRecord,
   requireExactEditRecord,
   resolveMaximumObservations,
@@ -180,15 +183,30 @@ export function reduceSourceSurfaceAxisDegree(
 
   const stripCount =
     axis === 'u' ? originalSurface.controlPoints[0].length : originalSurface.controlPoints.length;
-  const reducedStrips: { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] }[] = [];
+  let reducedStrips: { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] }[] = [];
+  const origBezierStrips: { controlPoints: Point[]; weights: number[] }[] = [];
+  let origBezierKnots: number[] = [];
+  let origInteriorBlocks: readonly { readonly value: number; readonly multiplicity: number }[] = [];
+  let wasAlreadyC0 = true;
   for (let s = 0; s < stripCount; s++) {
     const strip = stripCurveFromSurface(originalSurface, axis, s);
     validateCurve(strip);
+    const decomp = decomposeCurveToBezierC0(
+      strip,
+      SourceSurfaceDegreeReductionDiagnosticCode.CONTINUITY,
+      OPS,
+    );
+    if (s === 0) {
+      origBezierKnots = decomp.curve.knots;
+      origInteriorBlocks = decomp.originalInteriorBlocks;
+      wasAlreadyC0 = decomp.wasAlreadyC0;
+    }
+    origBezierStrips.push({ controlPoints: decomp.curve.controlPoints, weights: decomp.curve.weights });
     let stepped = {
-      degree: strip.degree,
-      knots: [...strip.knots],
-      controlPoints: strip.controlPoints,
-      weights: strip.weights,
+      degree: decomp.curve.degree,
+      knots: [...decomp.curve.knots],
+      controlPoints: decomp.curve.controlPoints,
+      weights: decomp.curve.weights,
     };
     while (stepped.degree > targetDegree) {
       stepped = reduceCurveC0OneDegreeStep(
@@ -202,6 +220,43 @@ export function reduceSourceSurfaceAxisDegree(
       );
     }
     reducedStrips.push(stepped);
+  }
+  if (!wasAlreadyC0) {
+    for (const blk of origInteriorBlocks) {
+      if (blk.multiplicity >= originalDegree) continue;
+      const desiredMult = Math.max(1, Math.min(targetDegree, blk.multiplicity));
+      while (true) {
+        const blocksNow = collectDistinctKnotBlocks(reducedStrips[0].knots);
+        const found = blocksNow.find(b => Math.abs(b.value - blk.value) <= 1e-12);
+        if (!found || found.multiplicity <= desiredMult) break;
+        const nextStrips: { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] }[] = [];
+        let ok = true;
+        for (let s = 0; s < stripCount; s++) {
+          try {
+            const next = removeOneKnotStepCoefficients(
+              reducedStrips[s].degree,
+              reducedStrips[s].knots,
+              reducedStrips[s].controlPoints,
+              reducedStrips[s].weights,
+              {
+                targetKnot: found.value,
+                removalIndex: found.endIndex,
+                multiplicityBefore: found.multiplicity,
+                multiplicityAfter: found.multiplicity - 1,
+              },
+              SourceSurfaceDegreeReductionDiagnosticCode.REDUCTION,
+              OPS,
+            );
+            nextStrips.push({ degree: reducedStrips[s].degree, ...next });
+          } catch {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) break;
+        reducedStrips = nextStrips;
+      }
+    }
   }
 
   const degreeField = axis === 'u' ? 'degree-u' : 'degree-v';
@@ -254,12 +309,26 @@ export function reduceSourceSurfaceAxisDegree(
     fail(OPS.codes.geometry, 'Candidate reduced surface failed native NURBS validation', cause);
   }
 
+  const origBezierSurface = wasAlreadyC0
+    ? originalSurface
+    : assembleSurfaceFromStrips(
+        originalSurface,
+        axis,
+        originalDegree,
+        origBezierKnots,
+        origBezierStrips,
+      );
   const reElevatedStrips: { controlPoints: Point[]; weights: number[] }[] = [];
   let reElevatedKnots: number[] = [];
   for (let s = 0; s < stripCount; s++) {
     const candStrip = stripCurveFromSurface(candidateSurface, axis, s);
-    const up = reElevateCurveC0ToDegree(
+    const candBezier = decomposeCurveToBezierC0(
       candStrip,
+      SourceSurfaceDegreeReductionDiagnosticCode.CONTINUITY,
+      OPS,
+    ).curve;
+    const up = reElevateCurveC0ToDegree(
+      candBezier,
       originalDegree,
       SourceSurfaceDegreeReductionDiagnosticCode.CONTINUITY,
       OPS,
@@ -274,7 +343,7 @@ export function reduceSourceSurfaceAxisDegree(
     reElevatedKnots,
     reElevatedStrips,
   );
-  const bound = computeAlignedRationalSurfaceDistanceBound(originalSurface, reElevatedSurface, OPS);
+  const bound = computeAlignedRationalSurfaceDistanceBound(origBezierSurface, reElevatedSurface, OPS);
   if (bound.maxUpperBoundMM > toleranceMM) {
     fail(
       SourceSurfaceDegreeReductionDiagnosticCode.BOUND,

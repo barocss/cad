@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  analyzeCurveContinuity,
   curveDomain,
   editSourceCurveControlPolygon,
   editSourceSurfaceControlNetWide,
@@ -444,10 +445,12 @@ test('SURF-02 degree elevation <-> degree reduction 1..5..1 on multi-span C0 rat
     () => reduceSourceCurveDegree({ source: src, sourceVersion: 0, curveId: 'sibling_line', toleranceMM: 1 }),
     err => err instanceof SourceCurveDegreeReductionError && err.code === 'DEGREE',
   );
-  assert.throws(
-    () => reduceSourceCurveDegree({ source: src, sourceVersion: 0, curveId: 'smooth3', toleranceMM: 100 }),
-    err => err instanceof SourceCurveDegreeReductionError && err.code === 'CONTINUITY',
-  );
+  // Smooth multi-span B-spline degree reduction now succeeds cleanly via Bezier decomposition + smooth knot restoration (#5199).
+  const smoothRed = reduceSourceCurveDegree({ source: src, sourceVersion: 0, curveId: 'smooth3', toleranceMM: 100 });
+  validateSourceCurveDegreeReduction(smoothRed);
+  assert.equal(smoothRed.curve.degree, 2);
+  assert.deepEqual(smoothRed.curve.knots, [0, 0, 0, 0.5, 1, 1, 1]);
+  assert.ok(maxCurveDeviation(smoothRed.originalCurve, smoothRed.curve) <= smoothRed.report.bound.maxUpperBoundMM + 1e-12);
   assert.throws(
     () => elevateSourceCurveDegree({ source: src, sourceVersion: 0, curveId: 'smooth3', targetDegree: 4 }),
     err => err instanceof SourceCurveDegreeElevationError,
@@ -460,4 +463,37 @@ test('SURF-02 degree elevation <-> degree reduction 1..5..1 on multi-span C0 rat
     () => elevateSourceSurfaceAxisDegree({ source: sUpV.source, sourceVersion: 0, surfaceId: 'panel', axis: 'u', targetDegree: 6 }),
     err => err instanceof SourceSurfaceDegreeElevationError,
   );
+});
+
+test('SURF-02 knot-removal strict interior matching, G1-coupled degree reduction, and tight rational bounds (#5199)', () => {
+  // 1) Cross-domain knot removal refuses instead of silently deleting distant interior knot.
+  const srcFar = `@model m { version:0; length-unit:mm; @curve #c1 { type:nurbs; degree:2; knots:[0,0,0,0.15,1,1,1]; control-points:[[0,0,0],[15,30,0],[60,30,0],[100,0,0]]; weights:[1,1,1,1]; } }\n`;
+  assert.throws(
+    () => removeSourceCurveKnot({ source: srcFar, sourceVersion: 0, curveId: 'c1', knot: 0.95, toleranceMM: 50 }),
+    err => err instanceof SourceCurveKnotRemovalError && err.code === 'REMOVAL',
+  );
+
+  // 2) Exact G1/C1 smooth 2-span cubic Bezier chain preserves G1 continuity (no 49-deg kink).
+  const srcG1 = `@model m { version:0; length-unit:mm; @curve #ca { type:nurbs; degree:3; knots:[0,0,0,0,0.5,0.5,0.5,1,1,1,1]; control-points:[[0,0,0],[10,35,0],[35,20,0],[50,20,0],[65,20,0],[70,20,0],[100,0,0]]; weights:[1,1,1,1,1,1,1]; } }\n`;
+  const redG1 = reduceSourceCurveDegree({ source: srcG1, sourceVersion: 0, curveId: 'ca', toleranceMM: 20 });
+  validateSourceCurveDegreeReduction(redG1);
+  const cp = redG1.curve.controlPoints;
+  const s1 = { kind: 'curve', id: 'a1', degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: cp.slice(0, 3), weights: [1, 1, 1] };
+  const s2 = { kind: 'curve', id: 'a2', degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: cp.slice(2, 5), weights: [1, 1, 1] };
+  const cont = analyzeCurveContinuity(s1, s2);
+  assert.ok(cont.tangentAngleDeg < 1e-4, `expected G1 continuity (<1e-4 deg), got ${cont.tangentAngleDeg} deg`);
+
+  // 3) Smooth multi-span rational surface axis degree reduction succeeds cleanly.
+  const srcSmoothSurf = `@model ms { version:0; length-unit:mm; @surface #s1 { type:nurbs; degree-u:3; degree-v:1; knots-u:[0,0,0,0,0.5,1,1,1,1]; knots-v:[0,0,1,1]; control-points:[[[0,0,0],[0,10,0]],[[15,30,0],[15,40,0]],[[50,40,0],[50,50,0]],[[85,30,0],[85,40,0]],[[100,0,0],[100,10,0]]]; weights:[[1,1],[1,1],[1,1],[1,1],[1,1]]; } }\n`;
+  const redSurf = reduceSourceSurfaceAxisDegree({ source: srcSmoothSurf, sourceVersion: 0, surfaceId: 's1', axis: 'u', toleranceMM: 20 });
+  validateSourceSurfaceAxisDegreeReduction(redSurf);
+  assert.equal(redSurf.surface.degreeU, 2);
+  assert.deepEqual(redSurf.surface.knotsU, [0, 0, 0, 0.5, 1, 1, 1]);
+
+  // 4) High-weight rational cubic [1, 10, 10, 1] bound is tight (< 25 mm, not 183.33 mm).
+  const srcRat = `@model mr { version:0; length-unit:mm; @curve #cr { type:nurbs; degree:3; knots:[0,0,0,0,1,1,1,1]; control-points:[[0,0,0],[30,60,0],[70,60,0],[100,0,0]]; weights:[1,10,10,1]; } }\n`;
+  const redRat = reduceSourceCurveDegree({ source: srcRat, sourceVersion: 0, curveId: 'cr', toleranceMM: 25 });
+  validateSourceCurveDegreeReduction(redRat);
+  assert.ok(redRat.report.bound.maxUpperBoundMM <= 20, `bound=${redRat.report.bound.maxUpperBoundMM} mm`);
+  assert.ok(maxCurveDeviation(redRat.originalCurve, redRat.curve) <= redRat.report.bound.maxUpperBoundMM + 1e-12);
 });

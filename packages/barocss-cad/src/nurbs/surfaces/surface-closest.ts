@@ -24,6 +24,40 @@ const _hashBuf = new ArrayBuffer(24);
 const _hashF64 = new Float64Array(_hashBuf);
 const _hashU32 = new Uint32Array(_hashBuf);
 
+function mixFloat64(h: number, v: number): number {
+  _hashF64[0] = v === 0 ? 0 : v;
+  h = Math.imul(h ^ _hashU32[0], 0x9e3779b1);
+  return Math.imul(h ^ _hashU32[1], 0x85ebca6b) | 0;
+}
+
+/** Fast allocation-free content fingerprint to detect in-place control-point, weight, or knot mutations (#5200). */
+function surfaceFingerprint(surface: Surface): number {
+  const cp = surface.controlPoints;
+  const wt = surface.weights;
+  const ku = surface.knotsU;
+  const kv = surface.knotsV;
+  let h = 0x811c9dc5 | 0;
+  h = Math.imul(h ^ surface.degreeU, 0x01000193);
+  h = Math.imul(h ^ surface.degreeV, 0x01000193);
+  h = Math.imul(h ^ ku.length, 0x01000193);
+  h = Math.imul(h ^ kv.length, 0x01000193);
+  for (let i = 0; i < ku.length; i++) h = mixFloat64(h, ku[i]);
+  for (let i = 0; i < kv.length; i++) h = mixFloat64(h, kv[i]);
+  for (let i = 0; i < cp.length; i++) {
+    const row = cp[i];
+    const wRow = wt[i];
+    h = Math.imul(h ^ row.length, 0x01000193);
+    for (let j = 0; j < row.length; j++) {
+      const pt = row[j];
+      h = mixFloat64(h, pt[0]);
+      h = mixFloat64(h, pt[1]);
+      h = mixFloat64(h, pt[2]);
+      h = mixFloat64(h, wRow[j]);
+    }
+  }
+  return h | 0;
+}
+
 function hashPoint3Slot(x: number, y: number, z: number): number {
   _hashF64[0] = x === 0 ? 0 : x;
   _hashF64[1] = y === 0 ? 0 : y;
@@ -35,34 +69,43 @@ function hashPoint3Slot(x: number, y: number, z: number): number {
 }
 
 interface SurfaceClosestCache {
+  fingerprint: number;
   readonly qx: Float64Array;
   readonly qy: Float64Array;
   readonly qz: Float64Array;
   readonly results: (SurfaceClosestPoint | undefined)[];
 }
 
-const defaultGridCache = new WeakMap<Surface, SurfaceSeedGrid>();
-const surfaceClosestCache = new WeakMap<Surface, SurfaceClosestCache>();
-
-function defaultSeedGridOf(surface: Surface): SurfaceSeedGrid {
-  let g = defaultGridCache.get(surface);
-  if (!g) {
-    g = surfaceSeedGrid(surface, DEFAULT_GRID_N);
-    defaultGridCache.set(surface, g);
-  }
-  return g;
+interface DefaultGridCacheEntry {
+  fingerprint: number;
+  grid: SurfaceSeedGrid;
 }
 
-function closestCacheOf(surface: Surface): SurfaceClosestCache {
+const defaultGridCache = new WeakMap<Surface, DefaultGridCacheEntry>();
+const surfaceClosestCache = new WeakMap<Surface, SurfaceClosestCache>();
+
+function defaultSeedGridOf(surface: Surface, fingerprint: number): SurfaceSeedGrid {
+  const entry = defaultGridCache.get(surface);
+  if (entry && entry.fingerprint === fingerprint) return entry.grid;
+  const grid = surfaceSeedGrid(surface, DEFAULT_GRID_N);
+  defaultGridCache.set(surface, { fingerprint, grid });
+  return grid;
+}
+
+function closestCacheOf(surface: Surface, fingerprint: number): SurfaceClosestCache {
   let c = surfaceClosestCache.get(surface);
   if (!c) {
     c = {
+      fingerprint,
       qx: new Float64Array(CLOSEST_CACHE_SIZE),
       qy: new Float64Array(CLOSEST_CACHE_SIZE),
       qz: new Float64Array(CLOSEST_CACHE_SIZE),
       results: new Array<SurfaceClosestPoint | undefined>(CLOSEST_CACHE_SIZE),
     };
     surfaceClosestCache.set(surface, c);
+  } else if (c.fingerprint !== fingerprint) {
+    c.fingerprint = fingerprint;
+    c.results.fill(undefined);
   }
   return c;
 }
@@ -121,38 +164,26 @@ function secondDerivatives(E: SurfaceEvaluators, surface: Surface, u: number, v:
   try { return E.d2(u, v); } catch { return null; }
 }
 const dist2 = (q: Point, x: number, y: number, z: number) => (q[0] - x) ** 2 + (q[1] - y) ** 2 + (q[2] - z) ** 2;
-/** The point of `surface` nearest `p`, by Gauss–Newton from a seed (see the options). */
-export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, options: SurfaceClosestOptions = {}): SurfaceClosestPoint {
-  const x = p[0], y = p[1], z = p[2];
-  const steps = options.iterations ?? 30;
-  const cacheable = !options.seed && steps === 30
-    && (options.grid === undefined || options.grid === DEFAULT_GRID_N || (typeof options.grid === 'object' && options.grid.surface === surface));
-  let cache: SurfaceClosestCache | undefined;
-  let slot = 0;
-  if (cacheable) {
-    cache = closestCacheOf(surface);
-    slot = hashPoint3Slot(x, y, z);
-    const hit = cache.results[slot];
-    if (hit && cache.qx[slot] === x && cache.qy[slot] === y && cache.qz[slot] === z) return hit;
-  }
-  let U: readonly [number, number], V: readonly [number, number], u: number, v: number, E: SurfaceEvaluators | undefined;
-  if (options.seed) { const D = surfaceDomain(surface); U = D.u; V = D.v; u = options.seed[0]; v = options.seed[1]; }
-  else {
-    const G = typeof options.grid === 'object'
-      ? options.grid
-      : (options.grid === undefined || options.grid === DEFAULT_GRID_N ? defaultSeedGridOf(surface) : surfaceSeedGrid(surface, options.grid));
-    const P = G.points;
-    if (G.surface === surface && G.evaluators) E = G.evaluators;
-    U = G.u; V = G.v;
-    let best = 0, bd = Infinity;
-    for (let k = 0; k < P.length; k += 3) { const dx = P[k] - x, dy = P[k + 1] - y, dz = P[k + 2] - z, d = dx * dx + dy * dy + dz * dz; if (d < bd) { bd = d; best = k / 3; } }
-    u = U[0] + (U[1] - U[0]) * Math.floor(best / (G.n + 1)) / G.n; v = V[0] + (V[1] - V[0]) * (best % (G.n + 1)) / G.n;
-  }
-  // (The derivatives validated once: the grid's, built for this surface, else this query's own. K8, D185.)
-  const Ev = E ?? evaluatorsOf(surface), d1 = Ev.d1;
+
+const POLE_COLLAPSE_REL = 1e-10;
+const POLE_AZIMUTH_CANDIDATES = 24;
+
+function refineGaussNewton(
+  surface: Surface,
+  Ev: SurfaceEvaluators,
+  U: readonly [number, number],
+  V: readonly [number, number],
+  u0: number,
+  v0: number,
+  x: number,
+  y: number,
+  z: number,
+  steps: number,
+): { u: number; v: number; e: SurfaceD1Result; f2: number; it: number } {
+  const d1 = Ev.d1;
   const scale = 1 + x * x + y * y + z * z;
   const domSpan = (U[1] - U[0]) + (V[1] - V[0]);
-  let it = 0, e = d1Near(d1, u, v, U, V), f2 = dist2(e.point, x, y, z), last = Infinity, lastRatio = 0, stalledSteps = 0;
+  let u = u0, v = v0, it = 0, e = d1Near(d1, u, v, U, V), f2 = dist2(e.point, x, y, z), last = Infinity, lastRatio = 0, stalledSteps = 0;
   for (; it < steps; it++) {
     const rx = e.point[0] - x, ry = e.point[1] - y, rz = e.point[2] - z;
     const a = e.du[0] * e.du[0] + e.du[1] * e.du[1] + e.du[2] * e.du[2], b = e.du[0] * e.dv[0] + e.du[1] * e.dv[1] + e.du[2] * e.dv[2], c = e.dv[0] * e.dv[0] + e.dv[1] * e.dv[1] + e.dv[2] * e.dv[2];
@@ -206,7 +237,7 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
     if (ratio > 1 && n2 >= f2 && Math.abs(su) + Math.abs(sv) < 1e-8 * domSpan) { it++; break; }
     // Stalled-Newton short-step early exit (cadrs#685): stop once two consecutive short steps fail to improve distance.
     const stepMag = Math.abs(su) + Math.abs(sv);
-    const stalled = stepMag <= 1e-9 * domSpan && (n2 >= f2 * (1 - 1e-12) || Math.abs(f2 - n2) <= 1e-24 * scale);
+    const stalled = stepMag <= 1e-12 * domSpan && (n2 >= f2 * (1 - 1e-12) || Math.abs(f2 - n2) <= 1e-24 * scale);
     stalledSteps = stalled ? stalledSteps + 1 : 0;
     last = size; lastRatio = ratio;
     u = nu; v = nv; e = next; f2 = n2;
@@ -214,9 +245,148 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
     // (Done when the step is below rounding: 1e-15 of the parameters' own size.)
     if (stepMag < 1e-15 * (1 + Math.abs(u) + Math.abs(v))) { it++; break; }
   }
-  const nx = e.du[1] * e.dv[2] - e.du[2] * e.dv[1], ny = e.du[2] * e.dv[0] - e.du[0] * e.dv[2], nz = e.du[0] * e.dv[1] - e.du[1] * e.dv[0], l = Math.hypot(nx, ny, nz);
-  const normal: Point = l > 0 ? [nx / l, ny / l, nz / l] : [0, 0, 0];
-  const result: SurfaceClosestPoint = { u, v, point: e.point, distance: Math.hypot(e.point[0] - x, e.point[1] - y, e.point[2] - z), normal, iterations: it };
+  return { u, v, e, f2, it };
+}
+
+/**
+ * Unit surface normal at (u, v). At collapsed poles where |du| or |dv| vanishes to floating-point
+ * cancellation noise, computes the limiting normal via L'Hôpital's rule (duv × dv or du × duv)
+ * with an inward-step fallback (#5200).
+ */
+function computeSurfaceNormal(
+  Ev: SurfaceEvaluators,
+  surface: Surface,
+  u: number,
+  v: number,
+  U: readonly [number, number],
+  V: readonly [number, number],
+  e: SurfaceD1Result,
+): Point {
+  const lenU = Math.hypot(e.du[0], e.du[1], e.du[2]);
+  const lenV = Math.hypot(e.dv[0], e.dv[1], e.dv[2]);
+  const uCollapsed = lenU <= POLE_COLLAPSE_REL * (lenV + 1);
+  const vCollapsed = lenV <= POLE_COLLAPSE_REL * (lenU + 1);
+  const nx = e.du[1] * e.dv[2] - e.du[2] * e.dv[1];
+  const ny = e.du[2] * e.dv[0] - e.du[0] * e.dv[2];
+  const nz = e.du[0] * e.dv[1] - e.du[1] * e.dv[0];
+  const l = Math.hypot(nx, ny, nz);
+  if (!uCollapsed && !vCollapsed && l > POLE_COLLAPSE_REL * lenU * lenV) {
+    return [nx / l, ny / l, nz / l];
+  }
+  const h = secondDerivatives(Ev, surface, u, v);
+  if (h) {
+    const lenUV = Math.hypot(h.duv[0], h.duv[1], h.duv[2]);
+    if (uCollapsed && !vCollapsed && lenUV > 0 && lenV > 0) {
+      const s = v >= 0.5 * (V[0] + V[1]) ? -1 : 1;
+      const lx = s * (h.duv[1] * e.dv[2] - h.duv[2] * e.dv[1]);
+      const ly = s * (h.duv[2] * e.dv[0] - h.duv[0] * e.dv[2]);
+      const lz = s * (h.duv[0] * e.dv[1] - h.duv[1] * e.dv[0]);
+      const ll = Math.hypot(lx, ly, lz);
+      if (ll > 1e-12 * lenUV * lenV) return [lx / ll, ly / ll, lz / ll];
+    } else if (vCollapsed && !uCollapsed && lenUV > 0 && lenU > 0) {
+      const s = u >= 0.5 * (U[0] + U[1]) ? -1 : 1;
+      const lx = s * (e.du[1] * h.duv[2] - e.du[2] * h.duv[1]);
+      const ly = s * (e.du[2] * h.duv[0] - e.du[0] * h.duv[2]);
+      const lz = s * (e.du[0] * h.duv[1] - e.du[1] * h.duv[0]);
+      const ll = Math.hypot(lx, ly, lz);
+      if (ll > 1e-12 * lenU * lenUV) return [lx / ll, ly / ll, lz / ll];
+    }
+  }
+  if (uCollapsed !== vCollapsed) {
+    const uIn = vCollapsed
+      ? (u >= 0.5 * (U[0] + U[1]) ? U[1] - 1e-5 * (U[1] - U[0]) : U[0] + 1e-5 * (U[1] - U[0]))
+      : u;
+    const vIn = uCollapsed
+      ? (v >= 0.5 * (V[0] + V[1]) ? V[1] - 1e-5 * (V[1] - V[0]) : V[0] + 1e-5 * (V[1] - V[0]))
+      : v;
+    const eIn = d1Near(Ev.d1, uIn, vIn, U, V);
+    const lu = Math.hypot(eIn.du[0], eIn.du[1], eIn.du[2]);
+    const lv = Math.hypot(eIn.dv[0], eIn.dv[1], eIn.dv[2]);
+    const lx = eIn.du[1] * eIn.dv[2] - eIn.du[2] * eIn.dv[1];
+    const ly = eIn.du[2] * eIn.dv[0] - eIn.du[0] * eIn.dv[2];
+    const lz = eIn.du[0] * eIn.dv[1] - eIn.du[1] * eIn.dv[0];
+    const ll = Math.hypot(lx, ly, lz);
+    if (ll > POLE_COLLAPSE_REL * lu * lv) return [lx / ll, ly / ll, lz / ll];
+  }
+  return [0, 0, 0];
+}
+
+/** The point of `surface` nearest `p`, by Gauss–Newton from a seed (see the options). */
+export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, options: SurfaceClosestOptions = {}): SurfaceClosestPoint {
+  const x = p[0], y = p[1], z = p[2];
+  const steps = options.iterations ?? 30;
+  const cacheable = !options.seed && steps === 30
+    && (options.grid === undefined || options.grid === DEFAULT_GRID_N || (typeof options.grid === 'object' && options.grid.surface === surface));
+  const needsFp = cacheable || (!options.seed && (options.grid === undefined || options.grid === DEFAULT_GRID_N));
+  const fp = needsFp ? surfaceFingerprint(surface) : 0;
+  let cache: SurfaceClosestCache | undefined;
+  let slot = 0;
+  if (cacheable) {
+    cache = closestCacheOf(surface, fp);
+    slot = hashPoint3Slot(x, y, z);
+    const hit = cache.results[slot];
+    if (hit && cache.qx[slot] === x && cache.qy[slot] === y && cache.qz[slot] === z) return hit;
+  }
+  let U: readonly [number, number], V: readonly [number, number], u: number, v: number, E: SurfaceEvaluators | undefined;
+  if (options.seed) { const D = surfaceDomain(surface); U = D.u; V = D.v; u = options.seed[0]; v = options.seed[1]; }
+  else {
+    const G = typeof options.grid === 'object'
+      ? options.grid
+      : (options.grid === undefined || options.grid === DEFAULT_GRID_N ? defaultSeedGridOf(surface, fp) : surfaceSeedGrid(surface, options.grid));
+    const P = G.points;
+    if (G.surface === surface && G.evaluators) E = G.evaluators;
+    U = G.u; V = G.v;
+    let best = 0, bd = Infinity;
+    for (let k = 0; k < P.length; k += 3) { const dx = P[k] - x, dy = P[k + 1] - y, dz = P[k + 2] - z, d = dx * dx + dy * dy + dz * dz; if (d < bd) { bd = d; best = k / 3; } }
+    u = U[0] + (U[1] - U[0]) * Math.floor(best / (G.n + 1)) / G.n; v = V[0] + (V[1] - V[0]) * (best % (G.n + 1)) / G.n;
+  }
+  // (The derivatives validated once: the grid's, built for this surface, else this query's own. K8, D185.)
+  const Ev = E ?? evaluatorsOf(surface);
+  const seedD1 = d1Near(Ev.d1, u, v, U, V);
+  const seedLenU = Math.hypot(seedD1.du[0], seedD1.du[1], seedD1.du[2]);
+  const seedLenV = Math.hypot(seedD1.dv[0], seedD1.dv[1], seedD1.dv[2]);
+  const seedUCollapsed = seedLenU <= POLE_COLLAPSE_REL * (seedLenV + 1);
+  const seedVCollapsed = seedLenV <= POLE_COLLAPSE_REL * (seedLenU + 1);
+
+  let solved = refineGaussNewton(surface, Ev, U, V, u, v, x, y, z, steps);
+
+  // Escape collapsed-pole / cone-apex singular Jacobian traps by sweeping interior azimuths
+  // slightly off the collapsed boundary before running Gauss–Newton (#5200).
+  if (seedUCollapsed && !seedVCollapsed) {
+    const spanV = V[1] - V[0];
+    const vIn = v >= 0.5 * (V[0] + V[1]) ? V[1] - 1e-3 * spanV : V[0] + 1e-3 * spanV;
+    let bestU = u, bestD2 = Infinity;
+    for (let k = 0; k <= POLE_AZIMUTH_CANDIDATES; k++) {
+      const uk = U[0] + ((U[1] - U[0]) * k) / POLE_AZIMUTH_CANDIDATES;
+      const pk = evaluateSurface(surface, uk, vIn);
+      const dk = dist2(pk, x, y, z);
+      if (dk < bestD2) { bestD2 = dk; bestU = uk; }
+    }
+    const alt = refineGaussNewton(surface, Ev, U, V, bestU, vIn, x, y, z, steps);
+    if (alt.f2 < solved.f2) solved = alt;
+  } else if (seedVCollapsed && !seedUCollapsed) {
+    const spanU = U[1] - U[0];
+    const uIn = u >= 0.5 * (U[0] + U[1]) ? U[1] - 1e-3 * spanU : U[0] + 1e-3 * spanU;
+    let bestV = v, bestD2 = Infinity;
+    for (let k = 0; k <= POLE_AZIMUTH_CANDIDATES; k++) {
+      const vk = V[0] + ((V[1] - V[0]) * k) / POLE_AZIMUTH_CANDIDATES;
+      const pk = evaluateSurface(surface, uIn, vk);
+      const dk = dist2(pk, x, y, z);
+      if (dk < bestD2) { bestD2 = dk; bestV = vk; }
+    }
+    const alt = refineGaussNewton(surface, Ev, U, V, uIn, bestV, x, y, z, steps);
+    if (alt.f2 < solved.f2) solved = alt;
+  }
+
+  const normal = computeSurfaceNormal(Ev, surface, solved.u, solved.v, U, V, solved.e);
+  const result: SurfaceClosestPoint = {
+    u: solved.u,
+    v: solved.v,
+    point: solved.e.point,
+    distance: Math.hypot(solved.e.point[0] - x, solved.e.point[1] - y, solved.e.point[2] - z),
+    normal,
+    iterations: solved.it,
+  };
   if (cache) {
     cache.qx[slot] = x;
     cache.qy[slot] = y;

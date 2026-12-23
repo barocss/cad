@@ -69,3 +69,44 @@ test('K4 triangles: the closest point lies in the triangle, at the K2 distance, 
     assert.ok(d <= scan + 1e-12, `triangle ${k}: ${d} vs scan ${scan}`);
   }
 });
+
+test('K4 surfaces: cone-apex seam escape, sphere-pole limiting normal, and in-place mutation cache invalidation (#5200)', () => {
+  const R = 100, w = Math.SQRT1_2;
+  // 1) Rational quarter-sphere North Pole normal must be [0, 0, 1] (signed dot >= 1 - 1e-6), not 90-deg noise.
+  const quarterSphere = {
+    kind: 'surface', id: 's_pole', degreeU: 2, degreeV: 2,
+    knotsU: [0, 0, 0, 1, 1, 1], knotsV: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[[R, 0, 0], [R, 0, R], [0, 0, R]], [[R, R, 0], [R, R, R], [0, 0, R]], [[0, R, 0], [0, R, R], [0, 0, R]]],
+    weights: [[1, w, 1], [w, w * w, w], [1, w, 1]],
+  };
+  const poleRes = closestPointOnSurface(quarterSphere, [0, 0, 120]);
+  assert.ok(Math.abs(poleRes.distance - 20) <= 1e-9, `pole distance=${poleRes.distance}`);
+  const poleDot = poleRes.normal[0] * 0 + poleRes.normal[1] * 0 + poleRes.normal[2] * 1;
+  assert.ok(poleDot >= 1 - 1e-6, `expected signed normal [0,0,1], got ${JSON.stringify(poleRes.normal)}`);
+
+  // 2) Rational quarter-cone near apex [2, 2, 100]: true foot [1, 1, 100 - sqrt(2)], distance = 2.0000 mm.
+  const quarterCone = {
+    kind: 'surface', id: 'c_apex', degreeU: 2, degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1], knotsV: [0, 0, 1, 1],
+    controlPoints: [[[R, 0, 0], [0, 0, 100]], [[R, R, 0], [0, 0, 100]], [[0, R, 0], [0, 0, 100]]],
+    weights: [[1, 1], [w, w], [1, 1]],
+  };
+  const coneRes = closestPointOnSurface(quarterCone, [2, 2, 100]);
+  assert.ok(Math.abs(coneRes.distance - 2) <= 1e-6, `cone near-apex distance=${coneRes.distance}`);
+  assert.ok(Math.abs(coneRes.point[0] - 1) <= 1e-5 && Math.abs(coneRes.point[1] - 1) <= 1e-5, `cone foot=${JSON.stringify(coneRes.point)}`);
+  assert.ok(Math.abs(coneRes.point[2] - (100 - Math.SQRT2)) <= 1e-5, `cone foot z=${coneRes.point[2]}`);
+
+  // 3) In-place control-point mutation invalidates WeakMap caches immediately.
+  const plane = {
+    kind: 'surface', id: 'p_mut', degreeU: 1, degreeV: 1,
+    knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
+    controlPoints: [[[0, 0, 0], [0, 100, 0]], [[100, 0, 0], [100, 100, 0]]],
+    weights: [[1, 1], [1, 1]],
+  };
+  const before = closestPointOnSurface(plane, [50, 50, 20]);
+  assert.ok(Math.abs(before.distance - 20) <= 1e-9);
+  for (const row of plane.controlPoints) for (const pt of row) pt[2] = 20;
+  const after = closestPointOnSurface(plane, [50, 50, 20]);
+  assert.ok(after.distance <= 1e-9, `stale WeakMap cache returned distance=${after.distance}`);
+  assert.ok(Math.abs(after.point[2] - 20) <= 1e-9, `stale point=${JSON.stringify(after.point)}`);
+});

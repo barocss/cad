@@ -2000,6 +2000,129 @@ function computeClosedShellSignedVolume(
   }
 }
 
+interface ClosedShellContainmentProxy {
+  readonly absVolume: number;
+  readonly minX: number; readonly minY: number; readonly minZ: number;
+  readonly maxX: number; readonly maxY: number; readonly maxZ: number;
+  readonly positions: Float32Array | Float64Array;
+  readonly indices: Uint32Array | Int32Array | Uint16Array;
+  readonly witnessPoints: readonly Point[];
+}
+
+function buildClosedShellContainmentProxy(
+  compFaces: readonly BrepFaceInput[],
+  vertexById: ReadonlyMap<string, { readonly id: string; readonly point: Point }>,
+  edgeById: ReadonlyMap<string, { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string] }>,
+  shellId: string,
+  absVolume: number,
+): ClosedShellContainmentProxy | null {
+  const usedEdgeIds = new Set<string>();
+  const usedVertIds = new Set<string>();
+  const compEdges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const compVerts: { id: string; point: Point }[] = [];
+  for (const f of compFaces) {
+    for (const lp of f.loops) {
+      for (const u of lp.uses) {
+        if (usedEdgeIds.has(u.edge)) continue;
+        usedEdgeIds.add(u.edge);
+        const e = edgeById.get(u.edge);
+        if (!e) return null;
+        compEdges.push({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] });
+        for (const vid of e.vertices) {
+          if (!usedVertIds.has(vid)) {
+            usedVertIds.add(vid);
+            const v = vertexById.get(vid);
+            if (!v) return null;
+            compVerts.push({ id: v.id, point: v.point });
+          }
+        }
+      }
+    }
+  }
+  try {
+    const tmp = buildBrep({
+      source: { family: 'iges', id: `${shellId}_contain` },
+      vertices: compVerts,
+      edges: compEdges,
+      bodies: [{
+        id: `${shellId}_contain_body`,
+        kind: 'solid',
+        shells: [{ id: shellId, closed: true, faces: compFaces }],
+      }],
+    });
+    const mesh = tessellateBrep(tmp, { segmentsPerQuarter: 8 });
+    const p = mesh.positions;
+    const ix = mesh.indices;
+    if (p.length < 9 || ix.length < 3) return null;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      if (p[i] < minX) minX = p[i];
+      if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minY) minY = p[i + 1];
+      if (p[i + 1] > maxY) maxY = p[i + 1];
+      if (p[i + 2] < minZ) minZ = p[i + 2];
+      if (p[i + 2] > maxZ) maxZ = p[i + 2];
+    }
+    // Sample up to 3 triangle centroids as witness points (avoids shared-vertex boundary coincidences).
+    const triCount = Math.floor(ix.length / 3);
+    const witnessPoints: Point[] = [];
+    const stride = Math.max(1, Math.floor(triCount / 3));
+    for (let t = 0; t < triCount && witnessPoints.length < 3; t += stride) {
+      const i0 = ix[t * 3] * 3, i1 = ix[t * 3 + 1] * 3, i2 = ix[t * 3 + 2] * 3;
+      witnessPoints.push([
+        (p[i0] + p[i1] + p[i2]) / 3,
+        (p[i0 + 1] + p[i1 + 1] + p[i2 + 1]) / 3,
+        (p[i0 + 2] + p[i1 + 2] + p[i2 + 2]) / 3,
+      ]);
+    }
+    return { absVolume, minX, minY, minZ, maxX, maxY, maxZ, positions: p, indices: ix, witnessPoints };
+  } catch {
+    return null;
+  }
+}
+
+/** Van Oosterom–Strackee (1983) generalized solid-angle winding number for outward closed triangle mesh. */
+function pointInsideOutwardClosedMesh(q: Point, proxy: ClosedShellContainmentProxy): boolean {
+  const qx = q[0], qy = q[1], qz = q[2];
+  const p = proxy.positions;
+  const ix = proxy.indices;
+  let totalOmega = 0;
+  for (let t = 0; t < ix.length; t += 3) {
+    const i0 = ix[t] * 3, i1 = ix[t + 1] * 3, i2 = ix[t + 2] * 3;
+    const ax = p[i0] - qx, ay = p[i0 + 1] - qy, az = p[i0 + 2] - qz;
+    const bx = p[i1] - qx, by = p[i1 + 1] - qy, bz = p[i1 + 2] - qz;
+    const cx = p[i2] - qx, cy = p[i2 + 1] - qy, cz = p[i2 + 2] - qz;
+    const la = Math.hypot(ax, ay, az);
+    const lb = Math.hypot(bx, by, bz);
+    const lc = Math.hypot(cx, cy, cz);
+    if (la <= 1e-12 || lb <= 1e-12 || lc <= 1e-12) continue;
+    const det = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const ab = ax * bx + ay * by + az * bz;
+    const bc = bx * cx + by * cy + bz * cz;
+    const ca = cx * ax + cy * ay + cz * az;
+    const denom = la * lb * lc + ab * lc + bc * la + ca * lb;
+    totalOmega += 2 * Math.atan2(det, denom);
+  }
+  return totalOmega > 2 * Math.PI;
+}
+
+function shellContainsShell(outer: ClosedShellContainmentProxy, inner: ClosedShellContainmentProxy, tol: number): boolean {
+  if (!(outer.absVolume > inner.absVolume * (1 + 1e-6))) return false;
+  if (
+    inner.minX < outer.minX - tol || inner.maxX > outer.maxX + tol ||
+    inner.minY < outer.minY - tol || inner.maxY > outer.maxY + tol ||
+    inner.minZ < outer.minZ - tol || inner.maxZ > outer.maxZ + tol
+  ) {
+    return false;
+  }
+  let insideHits = 0;
+  for (const w of inner.witnessPoints) {
+    if (pointInsideOutwardClosedMesh(w, outer)) insideHits++;
+  }
+  return insideHits * 2 > inner.witnessPoints.length;
+}
+
 /**
  * Import an ASCII IGES 5.3 file (including Type 124 chained transforms, Type 142 curves on
  * parametric surface, Type 144 trimmed parametric surfaces with outer/inner hole loops, Type 186
@@ -2208,7 +2331,7 @@ export function importGeneralIGESAsBrep(
     }
   }
   const visited = new Uint8Array(faces.length);
-  const shells: { id: string; closed: boolean; faces: BrepFaceInput[] }[] = [];
+  const shells: { id: string; closed: boolean; faces: BrepFaceInput[]; absVolume: number }[] = [];
   for (let start = 0; start < faces.length; start++) {
     if (visited[start]) continue;
     const queue = [start];
@@ -2248,7 +2371,8 @@ export function importGeneralIGESAsBrep(
     const compClosed = orientedFaces.length >= 2
       && compEdgeSenses.size > 0
       && [...compEdgeSenses.values()].every(r => r.fwd === 1 && r.rev === 1);
-    // Step B: Positive-volume outward orientation for closed shells only (#4990).
+    // Step B: Canonical positive-volume outward orientation for closed shells (#4990, #5193).
+    let absVolume = 0;
     if (compClosed) {
       const signedVol = computeClosedShellSignedVolume(
         orientedFaces,
@@ -2256,14 +2380,18 @@ export function importGeneralIGESAsBrep(
         edgeById,
         `${idPrefix}_shell_${shells.length}`,
       );
-      if (signedVol !== null && signedVol < 0) {
-        orientedFaces = orientedFaces.map(flipFaceInputOrientation);
+      if (signedVol !== null) {
+        absVolume = Math.abs(signedVol);
+        if (signedVol < 0) {
+          orientedFaces = orientedFaces.map(flipFaceInputOrientation);
+        }
       }
     }
     shells.push({
       id: `${idPrefix}_shell`,
       closed: compClosed,
       faces: orientedFaces,
+      absVolume,
     });
   }
   if (shells.length > 1) {
@@ -2271,16 +2399,106 @@ export function importGeneralIGESAsBrep(
       shells[si].id = `${idPrefix}_shell_${si}`;
     }
   }
-  const allClosed = shells.length > 0 && shells.every(s => s.closed);
+
+  // Step C: Classify multi-shell containment depth so odd-depth void shells are oriented inward
+  // (negative signed volume) and attached to their enclosing solid body, while disjoint even-depth
+  // closed shells spawn separate solid bodies (#5193).
+  const closedIndices: number[] = [];
+  const openShells: { id: string; closed: boolean; faces: BrepFaceInput[] }[] = [];
+  for (let si = 0; si < shells.length; si++) {
+    if (shells[si].closed) closedIndices.push(si);
+    else openShells.push({ id: shells[si].id, closed: false, faces: shells[si].faces });
+  }
+
+  const bodies: { id: string; kind: 'solid' | 'sheet'; shells: { id: string; closed: boolean; faces: BrepFaceInput[] }[] }[] = [];
+  if (closedIndices.length === 1) {
+    const sh = shells[closedIndices[0]];
+    bodies.push({
+      id: `${idPrefix}_body`,
+      kind: 'solid',
+      shells: [{ id: sh.id, closed: true, faces: sh.faces }],
+    });
+  } else if (closedIndices.length >= 2) {
+    const proxies = new Map<number, ClosedShellContainmentProxy | null>();
+    for (const si of closedIndices) {
+      proxies.set(
+        si,
+        buildClosedShellContainmentProxy(shells[si].faces, vertexById, edgeById, shells[si].id, shells[si].absVolume),
+      );
+    }
+    const containers = new Map<number, number[]>();
+    for (const si of closedIndices) {
+      const pInner = proxies.get(si);
+      const enclosing: number[] = [];
+      if (pInner) {
+        for (const sj of closedIndices) {
+          if (sj === si) continue;
+          const pOuter = proxies.get(sj);
+          if (pOuter && shellContainsShell(pOuter, pInner, tol)) {
+            enclosing.push(sj);
+          }
+        }
+      }
+      containers.set(si, enclosing);
+    }
+    const bodyIndexByOuterShell = new Map<number, number>();
+    for (const si of closedIndices) {
+      const depth = containers.get(si)?.length ?? 0;
+      if (depth % 2 === 0) {
+        const sh = shells[si];
+        bodyIndexByOuterShell.set(si, bodies.length);
+        bodies.push({
+          id: `${idPrefix}_body`,
+          kind: 'solid',
+          shells: [{ id: sh.id, closed: true, faces: sh.faces }],
+        });
+      }
+    }
+    for (const si of closedIndices) {
+      const enclosing = containers.get(si) ?? [];
+      if (enclosing.length % 2 === 1) {
+        // Immediate enclosing parent is the enclosing shell with smallest volume (depth = current - 1).
+        let parentShell = enclosing[0];
+        let parentVol = shells[parentShell].absVolume;
+        for (let k = 1; k < enclosing.length; k++) {
+          const cand = enclosing[k];
+          if (shells[cand].absVolume < parentVol) {
+            parentShell = cand;
+            parentVol = shells[cand].absVolume;
+          }
+        }
+        const sh = shells[si];
+        const voidFaces = sh.faces.map(flipFaceInputOrientation);
+        const parentBodyIdx = bodyIndexByOuterShell.get(parentShell);
+        if (parentBodyIdx !== undefined) {
+          bodies[parentBodyIdx].shells.push({ id: sh.id, closed: true, faces: voidFaces });
+        } else {
+          bodies.push({
+            id: `${idPrefix}_body`,
+            kind: 'solid',
+            shells: [{ id: sh.id, closed: true, faces: sh.faces }],
+          });
+        }
+      }
+    }
+  }
+  if (openShells.length > 0) {
+    bodies.push({
+      id: `${idPrefix}_body`,
+      kind: 'sheet',
+      shells: openShells,
+    });
+  }
+  if (bodies.length > 1) {
+    for (let bi = 0; bi < bodies.length; bi++) {
+      bodies[bi].id = `${idPrefix}_body_${bi}`;
+    }
+  }
   const brep = buildBrep({
     source: { family: 'iges', id: idPrefix },
     vertices,
     edges,
-    bodies: [{
-      id: `${idPrefix}_body`,
-      kind: allClosed ? 'solid' : 'sheet',
-      shells,
-    }],
+    bodies,
   });
   const report = checkBrep(brep);
   return {

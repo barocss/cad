@@ -81,3 +81,14 @@ test('exportIdxEdmdEnvelope serializes board metadata and escaped ECO decisions'
   assert.ok(xml.includes('<Decision target="MH1" status="accept" />'));
   assert.ok(xml.includes('<Decision target="KO1" status="reject" />'));
 });
+
+test('exportIdfEmpLibrary preserves distinct (packageName, partNumber) heights sharing a footprint (#5193)', () => {
+  const emp = exportIdfEmpLibrary([
+    { refDes: 'C1', packageName: 'RADIAL_D8', partNumber: 'CAP_8x12MM', widthMm: 8, lengthMm: 8, heightMm: 12, xMm: 10, yMm: 10 },
+    { refDes: 'C2', packageName: 'RADIAL_D8', partNumber: 'CAP_8x28MM_HV', widthMm: 8, lengthMm: 8, heightMm: 28, xMm: 25, yMm: 10 },
+    { refDes: 'C3', packageName: 'RADIAL_D8', partNumber: 'CAP_8x28MM_HV', widthMm: 8, lengthMm: 8, heightMm: 28, xMm: 40, yMm: 10 },
+  ]);
+  assert.equal((emp.match(/\.ELECTRICAL/g) ?? []).length, 2);
+  assert.ok(emp.includes('RADIAL_D8 "CAP_8x12MM" MM 12.000'));
+  assert.ok(emp.includes('RADIAL_D8 "CAP_8x28MM_HV" MM 28.000'));
+});
