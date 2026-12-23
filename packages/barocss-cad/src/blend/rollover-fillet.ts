@@ -13,7 +13,7 @@ import {
   type BrepEdge,
   type BrepFace,
 } from '../brep/brep-core.js';
-import { BarocssError, type KernelDiagnostic } from '../core/barocss-error.js';
+import { BarocssError, kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { computeUnwrappedArcSpan } from '../core/kernel-ssot-utils.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -1981,10 +1981,11 @@ export function filletEdgesResilient(
   // Strategy 5: If post-boolean chain healing altered the requested edge set (e.g. bridging or
   // splitting sliver edges across a kink) and Strategies 1–4 failed on the healed set, retry
   // directly on the caller's original edgeNames (#5097).
+  const targetNameSet = new Set(targetNames);
   const selectionChangedByHeal =
     heal.bridgedSliverEdges.length > 0 ||
     targetNames.length !== edgeNames.length ||
-    targetNames.some((n, i) => n !== edgeNames[i]);
+    edgeNames.some(n => !targetNameSet.has(n));
   if (selectionChangedByHeal && edgeNames.length > 0) {
     try {
       const rawBrep = finishBrepEdges(body, edgeNames, radiusMM, 'fillet', opId);
@@ -2016,6 +2017,32 @@ export function filletEdgesResilient(
   }
 
   if (lastError instanceof BrepError) {
+    if (lastError.code === 'TOPOLOGY') {
+      // Unrecoverable manifold-stitch failure during internal tool boolean (e.g., grazing shallow-dihedral
+      // facets on a triangulated sweepSolid after booleanAnalytic, #5153): refuse cleanly with a typed
+      // GEOMETRY / CAPABILITY diagnostic instead of crashing with uncaught TOPOLOGY.
+      const origDiag = kernelDiagnosticOf(lastError);
+      const underlyingDiagCode = origDiag?.diagnosticCode;
+      throw new BrepError(
+        'GEOMETRY',
+        `CAPABILITY: [FILLET_TOPOLOGY_REFUSED] resilient fillet of ${+radiusMM.toFixed(6)} mm cannot stitch a manifold solid on [${targetNames.join(', ')}] (${lastError.message})`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'FILLET_TOPOLOGY_REFUSED',
+          entityIds: [...targetNames],
+          measured: radiusMM,
+          unit: 'mm',
+          ...(origDiag?.location ? { location: origDiag.location } : {}),
+          recoveryHint:
+            'The fillet tool intersects adjacent shallow or faceted faces at a grazing angle. Reduce the fillet radius, select fewer edges, or use a smoother analytic/NURBS surface.',
+          context: {
+            underlyingCode: lastError.code,
+            ...(underlyingDiagCode ? { underlyingDiagnosticCode: underlyingDiagCode } : {}),
+          },
+        },
+      );
+    }
     throw lastError;
   }
   if (lastError instanceof BarocssError) {

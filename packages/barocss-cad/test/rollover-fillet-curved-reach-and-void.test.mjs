@@ -12,6 +12,9 @@ import {
   tessellateBrep,
   analyzeFilletOverflow,
   filletEdgesResilient,
+  exportStep,
+  sweepSolid,
+  kernelDiagnosticOf,
   BrepError,
 } from '../dist/index.js';
 import { createCylinderBrep } from '../dist/api/index.js';
@@ -230,9 +233,11 @@ test('#5036: oversized fillet (r > hole r) on curved cylinder-cylinder intersect
     );
   }
   assert.equal(checkBrep(body, { strict: true }).valid, true);
+  const targetEdge = body.edges.find(ed => ed.name && ed.name.includes('cp0_0') && ed.name.includes('rv.side3#12'));
+  assert.ok(targetEdge?.name, '#5036 target edge on cp0_0|rv.side3#12 must exist');
   const t0 = Date.now();
   assert.throws(
-    () => filletEdgesResilient(body, ['cpc0_0.face|rv.side3#12'], 1.9112712342757732, { id: 'f1' }),
+    () => filletEdgesResilient(body, [targetEdge.name], 1.9112712342757732, { id: 'f1' }),
     err => err instanceof BrepError && err.code === 'INPUT' && /RADIUS_EXCEEDS_CURVATURE/.test(err.message),
   );
   const elapsedMs = Date.now() - t0;
@@ -254,8 +259,10 @@ test('#5042: clipTool deduplicates wrapped seam angles (0 and 2*pi) on tilted cy
   let tool = createCylinderBrep(2.2, 44, { id: 't0', center: [0, 0, -22] });
   tool = transformBrep(tool, { matrix: [1, 0, 0, 0, c, -s, 0, s, c], offset: [6.3, 8.1, 4] }, '_tr');
   const body1 = booleanAnalytic(body0, tool, 'difference', { id: 'b0' });
-  const edge = body1.edges.find(ed => ed.name === 'b0.face#1|rv_7201.side0');
-  assert.ok(edge, 'target edge b0.face#1|rv_7201.side0 must exist');
+  const edge = body1.edges.find(
+    ed => ed.name && ed.name.includes('rv_7201.side0') && ed.name.includes('t0_') && !ed.name.includes('#'),
+  ) ?? body1.edges.find(ed => ed.name && ed.name.includes('rv_7201.side0') && ed.name.includes('t0_'));
+  assert.ok(edge, 'target edge between t0 cylinder and rv_7201.side0 must exist');
   const res = filletEdgesResilient(body1, [edge.name], 0.5, { id: 'fi1' });
   const chk = checkBrep(res.brep, { strict: true });
   assert.equal(chk.valid, true, `#5042 strict checkBrep failed: ${chk.issues.join('; ')}`);
@@ -356,4 +363,107 @@ test('#5054: fillet on cylinder rim grazing 4 hole lips (exact + rotated-seam) s
   const volMpRot = brepMassProperties(resRot.brep, 1).volume;
   const volFineRot = fineTessellatedVolume(resRot.brep);
   assert.ok(volMpRot > 0 && Math.abs(volMpRot - volFineRot) / volMpRot < 1e-2, `#5054 rotated-seam volume parity: ${volMpRot} vs ${volFineRot}`);
+});
+
+test('#5152: straight planar pocket, boss, and pocket-in-pocket closed loops emit compact analytic cylinders + tori (0 non-analytic faces) across r=0.25..1.0', () => {
+  const straightVol = r => (1 - Math.PI / 4) * r * r;
+  const cornerVol = r => (Math.PI / 2) * r ** 3 * (5 / 6 - Math.PI / 4);
+
+  // 1. Rectangular pocket top loop (convex, pole on corners[4], perimeter 68 mm)
+  const pk = booleanAnalytic(
+    makeBox(-60, -30, -10, 60, 30, 10, 'blk'),
+    makeBox(-50, -12, -1, -40, 12, 13, 'pk0'),
+    'difference',
+    { id: 'blk' },
+  );
+  const pkVol0 = brepMassProperties(pk, 1).volume;
+  const pkEdges = pk.edges.filter(e => e.name?.startsWith('blk.top|pk0')).map(e => e.name);
+  assert.equal(pkEdges.length, 4);
+
+  for (const rad of [0.25, 0.5, 1.0]) {
+    const res = filletEdgesResilient(pk, pkEdges, rad, { id: 'pk_f' });
+    assert.equal(res.check.valid, true, `pocket r=${rad} strict checkBrep failed`);
+    const filletFaces = res.brep.faces.filter(f => f.name?.startsWith('pk_f.'));
+    const nonAnalytic = res.brep.faces.filter(f => !f.analytic).length;
+    assert.equal(filletFaces.length, 8, `pocket r=${rad} should emit 4 cylinders + 4 tori`);
+    assert.equal(nonAnalytic, 0, `pocket r=${rad} should emit 0 non-analytic faces`);
+    assert.equal(filletFaces.filter(f => f.analytic?.kind === 'cylinder').length, 4);
+    assert.equal(filletFaces.filter(f => f.analytic?.kind === 'torus').length, 4);
+
+    const exactRemoved = straightVol(rad) * 68 + 4 * cornerVol(rad);
+    const gotRemoved = pkVol0 - brepMassProperties(res.brep, 1).volume;
+    assert.ok(Math.abs(gotRemoved / exactRemoved - 1) < 1e-7, `pocket r=${rad} volume: ${gotRemoved} vs ${exactRemoved}`);
+
+    if (rad === 0.5) {
+      const stepBytes = Buffer.byteLength(exportStep(res.brep, { schema: 'AP242', name: 'pk1' }), 'utf8');
+      const tris = Math.floor(tessellateBrep(res.brep).indices.length / 3);
+      assert.ok(stepBytes < 100_000, `STEP AP242 size ${stepBytes} exceeds 100 KB`);
+      assert.ok(tris < 3_000, `triangle count ${tris} exceeds 3000`);
+    }
+  }
+
+  // 2. Rectangular boss base loop (concave, pole on corners[0], perimeter 88 mm)
+  const boss = booleanAnalytic(
+    makeBox(-30, -30, -5, 30, 30, 5, 'pl'),
+    makeBox(-10, -12, 5, 10, 12, 15, 'bs'),
+    'union',
+    { id: 'u' },
+  );
+  const bossVol0 = brepMassProperties(boss, 1).volume;
+  const bossEdges = boss.edges.filter(e => e.name?.includes('pl.top') && e.name?.includes('bs.side')).map(e => e.name);
+  assert.equal(bossEdges.length, 4);
+  for (const rad of [0.25, 0.5]) {
+    const res = filletEdgesResilient(boss, bossEdges, rad, { id: 'bs_f' });
+    assert.equal(res.check.valid, true, `boss r=${rad} strict checkBrep failed`);
+    assert.equal(res.brep.faces.filter(f => !f.analytic).length, 0, `boss r=${rad} should emit 0 non-analytic faces`);
+    const exactAdded = straightVol(rad) * 88 + 4 * cornerVol(rad);
+    const gotAdded = brepMassProperties(res.brep, 1).volume - bossVol0;
+    assert.ok(Math.abs(gotAdded / exactAdded - 1) < 1e-7, `boss r=${rad} volume: ${gotAdded} vs ${exactAdded}`);
+  }
+
+  // 3. Pocket-in-pocket inner rim (convex, r=0.25 and r=0.5)
+  let pip = booleanAnalytic(makeBox(-40, -30, -10, 40, 30, 10, 'blk'), makeBox(-20, -15, 3, 20, 15, 11, 'p1'), 'difference', { id: 'd1' });
+  pip = booleanAnalytic(pip, makeBox(-8, -6, -5, 8, 6, 5, 'p2'), 'difference', { id: 'd2' });
+  const pipEdges = pip.edges.filter(e => e.name?.includes('p1.bottom') && e.name?.includes('p2.side')).map(e => e.name);
+  assert.equal(pipEdges.length, 4);
+  for (const rad of [0.25, 0.5]) {
+    const res = filletEdgesResilient(pip, pipEdges, rad, { id: 'pip_f' });
+    assert.equal(res.check.valid, true, `pocket-in-pocket r=${rad} strict checkBrep failed`);
+    assert.equal(res.brep.faces.filter(f => !f.analytic).length, 0, `pocket-in-pocket r=${rad} should emit 0 non-analytic faces`);
+  }
+});
+
+test('#5153: filletEdgesResilient on faceted sweepSolid booleaned with box never throws uncaught TOPOLOGY open-edge error', () => {
+  const r = 3, len = 24, bend = 8;
+  const outer = Array.from({ length: 10 }, (_, k) => {
+    const a = (k / 10) * Math.PI * 2;
+    return [Math.cos(a) * r, Math.sin(a) * r];
+  });
+  const path = {
+    kind: 'curve', id: 'p', degree: 2, knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[0, 0, 0], [len * 0.5, bend, 0], [len, 0, bend * 0.5]],
+    weights: [1, 1, 1],
+  };
+  const sw = sweepSolid({ id: 'sw', outer, path, samples: 16 });
+  const bx = makeBox(-4, -5, -1, 6, 5, 11, 'bx');
+
+  for (const op of ['difference', 'union']) {
+    const boolRes = booleanAnalytic(sw, bx, op, { id: 'ch' });
+    assert.equal(checkBrep(boolRes, { strict: true }).valid, true, `${op} boolean should be strict-valid`);
+    const edNames = boolRes.edges.filter(e => e.name).slice(0, 2).map(e => e.name);
+    let outcome = null;
+    try {
+      const res = filletEdgesResilient(boolRes, edNames, 0.3, { id: `f5153_${op}` });
+      assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+      outcome = 'valid';
+    } catch (err) {
+      assert.ok(err instanceof BrepError, `${op}: expected BrepError, got ${err}`);
+      assert.notEqual(err.code, 'TOPOLOGY', `${op}: must not throw uncaught TOPOLOGY crash (${err.message})`);
+      assert.equal(err.code, 'GEOMETRY', `${op}: expected typed GEOMETRY refusal, got ${err.code}`);
+      const diag = kernelDiagnosticOf(err);
+      assert.equal(diag?.diagnosticCode, 'FILLET_TOPOLOGY_REFUSED');
+      outcome = 'refused';
+    }
+    assert.ok(outcome === 'valid' || outcome === 'refused');
+  }
 });
