@@ -158,9 +158,10 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
     `Expected peak Geneva velocity ratio ${expectedPeakRate}, got ${genevaRate(0)}`,
   );
 
-  // 1) Exact flush start boundary check (margin === 0 at step 0 with clearanceMm = 0 and clearanceMm = 0.5).
+  // 1) Flush start boundary checks at step 0:
+  //    (a) Sub-micron initial margin (-5e-7 mm within [-1e-6, 0]) must stop immediately at startVal = 0.
   const fixedStop = buildBoxBrep(20, 30, -10, 10, 10);
-  const moverFlushZero = buildBoxBrep(0, 20, -5, 5, 10);
+  const moverSubMicron = buildBoxBrep(0, 19.999998, -5, 5, 10); // signedClearance = 2.0e-6 mm
   const stopBodies: readonly MechanismBody[] = [
     { id: 'stop', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
     { id: 'mover', grounded: false, position: [0, 0, 0], rotation: [0, 0, 0] },
@@ -176,27 +177,28 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
       positionMm: 0,
     },
   ];
-  const stopResZero = solveContactStopSweep({
+  const stopResSubMicron = solveContactStopSweep({
     bodies: stopBodies,
     joints: stopJoints,
     geometries: [
       { id: 'stop', brep: fixedStop },
-      { id: 'mover', brep: moverFlushZero },
+      { id: 'mover', brep: moverSubMicron },
     ],
     contactPairs: [['mover', 'stop']],
     driver: { jointId: 'jSlide', parameter: 'positionMm', start: 0, end: 10 },
     steps: 10,
-    clearanceMm: 0,
+    clearanceMm: 2.5e-6, // margin = 2.0e-6 - 2.5e-6 = -5.0e-7 mm in [-1e-6, 0]
     verifyInterferenceVolume: false,
   });
-  assert.equal(stopResZero.status, 'stopped', `Expected flush initial boundary to report stopped, got ${stopResZero.status}`);
-  assert.ok(Math.abs(stopResZero.stopValue - 0) <= 1e-6, `Expected stopValue at 0, got ${stopResZero.stopValue}`);
-  assert.deepEqual(stopResZero.contactPair, ['mover', 'stop']);
+  assert.equal(stopResSubMicron.status, 'stopped', `Expected -5e-7 mm flush margin to report stopped, got ${stopResSubMicron.status}`);
+  assert.ok(Math.abs(stopResSubMicron.stopValue - 0) <= 1e-6, `Expected stopValue at 0, got ${stopResSubMicron.stopValue}`);
+  assert.deepEqual(stopResSubMicron.contactPair, ['mover', 'stop']);
   assert.ok(
-    Math.abs(stopResZero.signedClearanceMm) <= 1e-5,
-    `Expected flush clearance near 0, got ${stopResZero.signedClearanceMm}`,
+    Math.abs(stopResSubMicron.signedClearanceMm - 2e-6) <= 1e-6,
+    `Expected signed clearance near 2e-6 mm, got ${stopResSubMicron.signedClearanceMm}`,
   );
 
+  //    (b) Exact zero margin (margin === 0 at step 0 with clearanceMm = 0.5) must also stop immediately at startVal = 0.
   const moverFlushBand = buildBoxBrep(0, 19.5, -5, 5, 10);
   const stopResBand = solveContactStopSweep({
     bodies: stopBodies,
@@ -211,8 +213,9 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
     clearanceMm: 0.5,
     verifyInterferenceVolume: false,
   });
-  assert.equal(stopResBand.status, 'stopped', `Expected positive-clearance flush boundary to report stopped, got ${stopResBand.status}`);
+  assert.equal(stopResBand.status, 'stopped', `Expected exact-zero margin boundary to report stopped, got ${stopResBand.status}`);
   assert.ok(Math.abs(stopResBand.stopValue - 0) <= 1e-6);
+  assert.deepEqual(stopResBand.contactPair, ['mover', 'stop']);
   assert.ok(Math.abs(stopResBand.signedClearanceMm - 0.5) <= 1e-5);
 
   // 2) Multi-pair bracketed crossing attribution check: bystander pair starts closer (0.2 mm) than mover-stop (0.6 mm),
