@@ -117,6 +117,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'linear_pattern_count_pos',
     'rect_pattern_count_exact',
     'circular_pattern_count_pos',
+    'rematch_two_phase_linear_evals',
+    'rematch_lane_disjoint',
   ]),
   SubdCrdtAndHlrCache: Object.freeze([
     'subd_quad_step_preserves_euler_balanced',

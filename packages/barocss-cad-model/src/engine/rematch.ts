@@ -27,6 +27,9 @@ export type { Signature };
 import { splitShellFaceChecker } from './splitShellFace';
 import { isShellNode } from './shellCornerPolicy';
 import { hasUntaggedSketchSegmentCountChange, resolveRematchViaLineage, toStoredSig, type StoredSig } from './lineageResolve';
+import { evaluationKey } from './evalMemo';
+
+export type RematchEvalLane = 'prev' | 'next';
 
 export interface Rematch { node: number; from: string; to: string }
 
@@ -411,7 +414,7 @@ export function resolveTopoKeyV2OnBodies(
 export async function rematchNames(
   prev: StudioDoc,
   next: StudioDoc,
-  evaluate: (doc: StudioDoc) => Promise<EvalResult | null>,
+  evaluate: (doc: StudioDoc, lane?: RematchEvalLane) => Promise<EvalResult | null>,
 ): Promise<{ doc: StudioDoc; changes: Rematch[]; tnpReviewQueue?: TnpRematchReviewItem[] } | { error: string; tnpReviewQueue?: TnpRematchReviewItem[] }> {
   // From the first node the edit changed on: names before it cannot have moved.
   // When parameters changed, every downstream feature could have resized so scan from node 0.
@@ -423,14 +426,48 @@ export async function rematchNames(
   const tnpReviewQueue: TnpRematchReviewItem[] = [];
   let anyUpdated = false;
   const checkSplitShellFace = splitShellFaceChecker();
+
+  // Two-phase monotonic prefix evaluation (#5098):
+  // `prev` is immutable during rematching. Pre-evaluating all required unique `prev` prefixes in ascending
+  // `was` order on the `'prev'` lane before marching ascending `k` on the `'next'` lane eliminates
+  // prev/next snapshot cache ping-pong even for legacy 1-arg single-slot evaluators, reducing O(M * N)
+  // repeated feature rebuilds to <= 2 * N incremental evaluations.
+  const evalMemo = new Map<string, EvalResult | null>();
+  const evalPrefix = async (lane: RematchEvalLane, prefixIndex: number, doc: StudioDoc): Promise<EvalResult | null> => {
+    const key = `${lane}:${prefixIndex}:${evaluationKey(doc)}`;
+    if (evalMemo.has(key)) return evalMemo.get(key) ?? null;
+    const res = await evaluate(doc, lane);
+    evalMemo.set(key, res);
+    return res;
+  };
+
+  const neededPrevIndices = new Set<number>();
+  for (let k = first; k < nodes.length; k++) {
+    const node = nodes[k], what = named(node), was = node.id ? nodeIndexOf(prev.nodes, node.id) : -1;
+    if (node.kind === 'band-surface' && was >= first && prev.nodes[was]?.kind === 'band-surface') {
+      neededPrevIndices.add(was);
+      continue;
+    }
+    if (!what || was < 0 || was < first || !('parent' in node) || !node.parent) continue;
+    neededPrevIndices.add(was);
+  }
+
+  const prevPrefixResults = new Map<number, EvalResult | null>();
+  const sortedPrevIndices = [...neededPrevIndices].sort((a, b) => a - b);
+  for (const was of sortedPrevIndices) {
+    prevPrefixResults.set(was, await evalPrefix('prev', was, prefixDoc(prev, was)));
+  }
+
   for (let k = first; k < nodes.length; k++) {
     const node = nodes[k], what = named(node), was = node.id ? nodeIndexOf(prev.nodes, node.id) : -1;
     // A band surface's names are strict (B2, D-c) as the wrap's: each side is matched on its own parent body, and a name that is
     // gone, ambiguous or now another edge refuses the edit — a band's name is never re-matched or substituted here.
     if (node.kind === 'band-surface' && was >= first && prev.nodes[was]?.kind === 'band-surface') {
       const old = prev.nodes[was] as Extract<ModelNode, { kind: 'band-surface' }>;
-      const [pa, pb] = await Promise.all([evaluate(prefixDoc(prev, was)), evaluate(prefixDoc({ ...next, nodes }, k))]);
-      if (!pa?.ok || !pb?.ok) continue;
+      const pa = prevPrefixResults.get(was) ?? null;
+      if (!pa?.ok) continue;
+      const pb = await evalPrefix('next', k, prefixDoc({ ...next, nodes }, k));
+      if (!pb?.ok) continue;
       for (const side of ['a', 'b'] as const) {
         const before = pa.bodies.find(x => x.key === bodyKeyFor(prev.nodes, old[side].parent.node, old[side].parent.side)), after = pb.bodies.find(x => x.key === bodyKeyFor(nodes, node[side].parent.node, node[side].parent.side));
         if (!before || !after) continue;
@@ -450,8 +487,10 @@ export async function rematchNames(
     const nodeParent = node.parent;
     if (!nodeParent) continue;
     const parentBefore = (prev.nodes[was] as { parent: { node: number; side: string } }).parent;
-    const [a, b] = await Promise.all([evaluate(prefixDoc(prev, was)), evaluate(prefixDoc({ ...next, nodes }, k))]);
-    if (!a?.ok || !b?.ok) continue;
+    const a = prevPrefixResults.get(was) ?? null;
+    if (!a?.ok) continue;
+    const b = await evalPrefix('next', k, prefixDoc({ ...next, nodes }, k));
+    if (!b?.ok) continue;
     const before = a.bodies.find(x => x.key === bodyKeyFor(prev.nodes, parentBefore.node, parentBefore.side)), after = b.bodies.find(x => x.key === bodyKeyFor(nodes, nodeParent.node, nodeParent.side));
     if (!before || !after) continue;
     const nativeFaces = node.kind === 'replace-face' || node.kind === 'draft' && node.hingeEdge !== undefined ? 'plane'

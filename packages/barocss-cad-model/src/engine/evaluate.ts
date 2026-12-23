@@ -51,7 +51,7 @@ import { placementOf, rotationMatrix } from './placement';
 import { bodyKeyFor, bodyNodeOf, featureId, nodeIndexOf } from '../doc/ids';
 import { cutsOf, registerPartBox, type PartBox } from './assemblyCut';
 import { boundsOf } from './bounds';
-import { evaluationKey, geometrySnapshotKey } from './evalMemo';
+import { evaluationKey, geometrySnapshotKey, matchingPrefixNodeCount } from './evalMemo';
 import { revisionOf } from '../util/revision';
 import { sha256Text } from '../util/digest';
 import { beadNotes, bearingNotes, bevelGearNotes, bevelMeshNotes, camNotes, connectorNotes, decimateNotes, driveNotes, endCapNotes, gearNotes, glandNotes, gussetNotes, internalGearNotes, memberNotes, meshNotes, rackMeshNotes, rackNotes, recognitionNotes, shaftNotes, shaftPartNotes, sheetOf, springNotes, staleOf, subdNotes, wormMeshNotes, wormNotes, wormWheelNotes } from './bodyNotes';
@@ -236,10 +236,11 @@ export interface RebuildData { evaluated: readonly string[]; reused: readonly st
 const ALUMINIUM = 2.7;
 // The last successful evaluation: unchanged features are reused by the next one.
 let last: CadPartSnapshot | null = null;
+let lastDoc: StudioDoc | null = null;
 const PART_SNAPSHOT_CACHE_LIMIT = 64;
 const partSnapshotCache = new Map<string, CadPartSnapshot>();
 const STRUCTURE_SEED_CACHE_LIMIT = 16;
-const seedByStructure = new Map<string, CadPartSnapshot>();
+const seedByStructure = new Map<string, { readonly doc: StudioDoc; readonly snapshot: CadPartSnapshot }>();
 function structureKeyOf(doc: StudioDoc): string {
   const parts: string[] = [String(doc.nodes.length)];
   for (let i = 0; i < doc.nodes.length; i++) {
@@ -251,7 +252,7 @@ function structureKeyOf(doc: StudioDoc): string {
 function rememberSeed(doc: StudioDoc, snapshot: CadPartSnapshot): void {
   const sKey = structureKeyOf(doc);
   seedByStructure.delete(sKey);
-  seedByStructure.set(sKey, snapshot);
+  seedByStructure.set(sKey, { doc, snapshot });
   while (seedByStructure.size > STRUCTURE_SEED_CACHE_LIMIT) {
     const oldest = seedByStructure.keys().next().value;
     if (oldest === undefined) break;
@@ -260,11 +261,43 @@ function rememberSeed(doc: StudioDoc, snapshot: CadPartSnapshot): void {
 }
 function seedForDoc(doc: StudioDoc): CadPartSnapshot | null {
   const sKey = structureKeyOf(doc);
-  const hit = seedByStructure.get(sKey);
-  if (hit) {
-    seedByStructure.delete(sKey);
-    seedByStructure.set(sKey, hit);
-    return hit;
+  let bestSnapshot: CadPartSnapshot | null = null;
+  let bestMatch = -1;
+  let bestKey: string | null = null;
+
+  const exactHit = seedByStructure.get(sKey);
+  if (exactHit) {
+    bestSnapshot = exactHit.snapshot;
+    bestMatch = matchingPrefixNodeCount(doc, exactHit.doc);
+    bestKey = sKey;
+  }
+  if (last && lastDoc) {
+    const lastMatch = matchingPrefixNodeCount(doc, lastDoc);
+    if (lastMatch > bestMatch) {
+      bestSnapshot = last;
+      bestMatch = lastMatch;
+      bestKey = null;
+    }
+  }
+  if (bestMatch < doc.nodes.length) {
+    for (const [k, entry] of seedByStructure) {
+      if (k === sKey) continue;
+      const m = matchingPrefixNodeCount(doc, entry.doc);
+      if (m > bestMatch) {
+        bestSnapshot = entry.snapshot;
+        bestMatch = m;
+        bestKey = k;
+        if (bestMatch === doc.nodes.length) break;
+      }
+    }
+  }
+  if (bestSnapshot) {
+    if (bestKey !== null) {
+      const refreshed = seedByStructure.get(bestKey)!;
+      seedByStructure.delete(bestKey);
+      seedByStructure.set(bestKey, refreshed);
+    }
+    return bestSnapshot;
   }
   return last ?? lastPreview.preview ?? lastParts.get('agent') ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
 }
@@ -722,6 +755,7 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
     const { snapshot, cachedHit } = snapshotOfWithHit(doc, options);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
+    lastDoc = doc;
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
     return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true, cachedHit);
   } catch (cause) {
@@ -751,6 +785,7 @@ export async function evaluateDocAsync(
     const { snapshot, cachedHit } = await snapshotForDocAsync(doc, seedForDoc(doc), evalOpts, options, yieldTick, true);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
+    lastDoc = doc;
     const result = await partResultAsync(doc, snapshot, revision, quality, shopRows, t0, options, yieldTick);
     return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true, cachedHit);
   } catch (cause) {
@@ -1702,7 +1737,7 @@ const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSn
 /** Forget the placed parts' snapshots (tests: an export from nothing to compare the reused one with). */
 export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
-export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
+export function forgetSnapshots(): void { last = null; lastDoc = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 const rigidPlacedOutputsCache = new WeakMap<CadPartSnapshot, Map<string, CadPartSnapshot['outputs']>>();
 const RIGID_PLACED_PER_ORIGIN_LIMIT = 32;
 

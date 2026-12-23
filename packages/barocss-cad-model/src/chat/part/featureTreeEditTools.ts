@@ -385,7 +385,7 @@ export async function editFeatureTool(state: ChatState, args: Record<string, unk
     }
   }
   // (Names later features store, renumbered by this edit, matched again by their geometry: engine/rematch.ts.)
-  const rm = await rematchNames(state.doc, candidate, evaluate);
+  const rm = await rematchNames(state.doc, candidate, d => evaluate(d));
   if ('error' in rm) return fail(state, rm.error, { kept: 'the part is unchanged' });
   const evaluateEdit: Evaluate = screwField === smoothScrewAngleKey ? async candidate => {
     const result = await evaluate(candidate, index);
