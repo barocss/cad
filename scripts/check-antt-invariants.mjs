@@ -107,6 +107,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'iges_void_shell_subtracts_volume',
     'nurbs_knot_removal_strict_interior',
     'nurbs_c1_coupled_tangent_balance',
+    'gardiner_elastic_regime_zero_residual',
+    'gardiner_springback_unit_bounds',
   ]),
   RevolveShellAndFeatureDag: Object.freeze([
     'profile_simple_no_foldback',

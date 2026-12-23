@@ -128,3 +128,10 @@ export {
   type SheetFlatCutSpec,
   type FlatCutRefoldResult,
 } from './sheet-simultaneous.js';
+
+export {
+  computeSpringbackRatio,
+  computeBendSpringback,
+  type SpringbackInput,
+  type SpringbackResult,
+} from './bend-springback.js';

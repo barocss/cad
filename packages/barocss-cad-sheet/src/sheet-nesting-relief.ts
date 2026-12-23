@@ -254,9 +254,16 @@ export function generateCornerRelief(spec: CornerReliefSpec): CornerReliefGeomet
       break;
     }
     case 'obround': {
-      // Straight slot walls + semicircular cap at `depth` along bisector.
-      const capCenter = pt(Math.max(size, depth - size), 0);
-      points.push(entryPoint);
+      // Straight slot walls parallel to `bis` matching entry/exit perpendicular half-width,
+      // capped by a tangent semicircle of radius `halfWidth` at `capCenterBis >= entryBis`.
+      const entryBis = size * (uIn[0] * bis[0] + uIn[1] * bis[1]);
+      const halfWidth = Math.max(1e-6, size * Math.abs(uOut[0] * perp[0] + uOut[1] * perp[1]));
+      const capCenterBis = Math.max(entryBis, depth - halfWidth);
+      const capCenter = pt(capCenterBis, 0);
+      const hasStraightWalls = capCenterBis > entryBis + 1e-9;
+      if (hasStraightWalls) {
+        points.push(entryPoint);
+      }
       const startAngle = Math.atan2(-perp[1], -perp[0]);
       const endAngle = Math.atan2(perp[1], perp[0]);
       let sweep = endAngle - startAngle;
@@ -268,9 +275,14 @@ export function generateCornerRelief(spec: CornerReliefSpec): CornerReliefGeomet
       }
       for (let i = 0; i <= segs; i++) {
         const ang = startAngle + (sweep * i) / segs;
-        points.push([capCenter[0] + size * Math.cos(ang), capCenter[1] + size * Math.sin(ang)]);
+        points.push([
+          capCenter[0] + halfWidth * Math.cos(ang),
+          capCenter[1] + halfWidth * Math.sin(ang),
+        ]);
       }
-      points.push(exitPoint);
+      if (hasStraightWalls) {
+        points.push(exitPoint);
+      }
       break;
     }
   }
