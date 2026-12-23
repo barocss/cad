@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.87] - 2026-12-23
+
+### Fixed
+- **P1 B-Rep Healing & Sewing (#5125, #5136)**: Coalesced connected open shells/bodies during `stitchOpenBoundaryGapsPass` and normalized newly closed shells with negative signed volume to outward `+V` orientation.
+- **P1 STEP Analytic Round-Trip & Wrap Emboss (#5126, #5136)**: Recovered analytic cone/cylinder/sphere/torus descriptors on rational NURBS surfaces during `importStep` and added cone-fitting fallback in `emboss-wrap` and `surface-emboss-projection`.
+- **Default Sweep Axes & API Primitive Face Names (#5094, #5117)**: Derived deterministic orthonormal initial frames when `xAxis`/`yAxis` are omitted in `sweepSolid`/`trySmoothSweepSolid`, and attached persistent `face.name` on `createBoxBrep`/`createCylinderBrep`/`createExtrudedBrep`.
+
+### Performance & Infrastructure
+- **Mold Tooling Split (#5100, #5131)**: Eliminated redundant tessellation (3x->1x) and face classification (2x->1x) and ordered planar slider subtraction before part subtraction (1.51x-1.64x faster).
+- **CI Caching & Affected Filtering (#5120)**: Stripped `version` from library build cache hashes, restored read-only build cache in test jobs, and filtered PR test suites to affected packages.
+- **Native AnTT Formal Proofs (#5136)**: Expanded `BooleanStitchAndCurvature.antt` with 4 machine-checked shell coalescing & outward orientation theorems (`103` admitted declarations, `54` required theorems, `0` axioms/holes).
+
 ## [0.5.86] - 2026-12-23
 
 ### Performance

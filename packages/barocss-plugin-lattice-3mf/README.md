@@ -27,7 +27,7 @@ flowchart LR
 ## 2. Installation & Requirements
 
 - **Runtime**: Node.js `>= 22.19.0`, modern browsers, or Web Workers (pure ESM, `"type": "module"`, `"sideEffects": false`).
-- **Peer / Workspace Dependency**: `@barocss/cad` (`0.5.86`).
+- **Peer / Workspace Dependency**: `@barocss/cad` (`0.5.87`).
 - **License**: MIT.
 
 ### Install from GitHub Release Tarballs
@@ -35,8 +35,8 @@ flowchart LR
 ```json
 {
   "dependencies": {
-    "@barocss/cad": "https://github.com/barocss/cad/releases/download/v0.5.86/barocss-cad-0.5.86.tgz",
-    "@barocss/plugin-lattice-3mf": "https://github.com/barocss/cad/releases/download/v0.5.86/barocss-plugin-lattice-3mf-0.5.86.tgz"
+    "@barocss/cad": "https://github.com/barocss/cad/releases/download/v0.5.87/barocss-cad-0.5.87.tgz",
+    "@barocss/plugin-lattice-3mf": "https://github.com/barocss/cad/releases/download/v0.5.87/barocss-plugin-lattice-3mf-0.5.87.tgz"
   }
 }
 ```
