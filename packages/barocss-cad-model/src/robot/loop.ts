@@ -151,14 +151,25 @@ export function loopTermsOf(doc: StudioDoc, tree: JointTree): LoopTerm[] {
   return out;
 }
 
-/** The loops' joints: every moving joint round them (on one part's path, not both), and those that follow no other. */
+/**
+ * The loops' joints: every moving joint round them (on one part's path, not both), plus any upstream mimic leaders
+ * (e.g. an off-loop gear pinion or rack driving a loop crank) so coupled mechanisms expose their true free drivers.
+ */
 export function loopJointsOf(tree: JointTree): { all: string[]; free: string[] } {
+  const byKey = new Map(tree.joints.map(j => [j.key, j]));
   const all = new Set<string>();
   for (const l of tree.loops) {
     const pa = pathTo(tree, l.parts[0]), pb = pathTo(tree, l.parts[1]), common = new Set(pa.filter(j => pb.includes(j)).map(j => j.key));
-    for (const j of [...pa, ...pb]) if (!common.has(j.key) && j.type !== 'fixed') all.add(j.key);
+    for (const j of [...pa, ...pb]) {
+      if (common.has(j.key) || j.type === 'fixed') continue;
+      let cur: Joint | undefined = j;
+      for (let guard = 0; cur && guard <= tree.joints.length; guard++) {
+        if (cur.type !== 'fixed') all.add(cur.key);
+        cur = cur.mimic ? byKey.get(cur.mimic.joint) : undefined;
+      }
+    }
   }
-  const keys = [...all], free = keys.filter(k => !tree.joints.find(j => j.key === k)!.mimic);
+  const keys = [...all], free = keys.filter(k => !byKey.get(k)?.mimic);
   return { all: keys, free };
 }
 
@@ -284,8 +295,61 @@ function rankOf(J: Float64Array, m: number, n: number): number {
 export function loopResidual(tree: JointTree, c: LoopCloser, q: Readonly<Record<string, number>>): number {
   return Math.sqrt(evalLoop(tree, c.terms, q, new Float64Array(termRows(c.terms)), null, [], c.onPath));
 }
-/** A closer for a tree's loops: its terms, and which joints are round them. */
-export interface LoopCloser { terms: LoopTerm[]; all: string[]; free: string[]; freedom: number; onPath: Map<string, Set<string>> }
+/**
+ * Select `freedom` independent driver joints from `free` via matroid basis-complement deletion on `J` (`m × N`):
+ * removing a candidate driver column is valid iff the remaining passive columns retain full rank `totalRank`.
+ * Prefers joints explicitly configured in `doc.robot?.joints` and base-mounted joints (`j.parent === tree.base`).
+ */
+function selectIndependentLoopDrivers(
+  doc: StudioDoc,
+  tree: JointTree,
+  free: readonly string[],
+  J: Float64Array,
+  m: number,
+  totalRank: number,
+): string[] {
+  const N = free.length;
+  const freedom = N - totalRank;
+  if (freedom <= 0 || N === 0) return [];
+  if (totalRank === 0) return [...free];
+
+  const byKey = new Map(tree.joints.map(j => [j.key, j]));
+  const robotCfg = doc.robot?.joints ?? {};
+  const candidates = Array.from({ length: N }, (_, idx) => idx).sort((a, b) => {
+    const ka = free[a], kb = free[b];
+    const cfgA = robotCfg[ka] ? 0 : 1, cfgB = robotCfg[kb] ? 0 : 1;
+    if (cfgA !== cfgB) return cfgA - cfgB;
+    const baseA = byKey.get(ka)?.parent === tree.base ? 0 : 1;
+    const baseB = byKey.get(kb)?.parent === tree.base ? 0 : 1;
+    if (baseA !== baseB) return baseA - baseB;
+    return a - b;
+  });
+
+  const chosen = new Set<number>();
+  for (const cand of candidates) {
+    if (chosen.size >= freedom) break;
+    const remCols: number[] = [];
+    for (let c = 0; c < N; c++) {
+      if (c !== cand && !chosen.has(c)) remCols.push(c);
+    }
+    if (remCols.length < totalRank) continue;
+    const subJ = new Float64Array(m * remCols.length);
+    for (let row = 0; row < m; row++) {
+      for (let k = 0; k < remCols.length; k++) {
+        subJ[row * remCols.length + k] = J[row * N + remCols[k]];
+      }
+    }
+    if (rankOf(subJ, m, remCols.length) === totalRank) {
+      chosen.add(cand);
+    }
+  }
+  return Array.from({ length: N }, (_, idx) => idx)
+    .filter(idx => chosen.has(idx))
+    .map(idx => free[idx]);
+}
+
+/** A closer for a tree's loops: its terms, which joints are round them, and a canonical basis of independent drivers. */
+export interface LoopCloser { terms: LoopTerm[]; all: string[]; free: string[]; drivers: string[]; freedom: number; onPath: Map<string, Set<string>> }
 /** The closer of a document's loops (null: none): its loops' freedom from the Jacobian's rank at the solved pose. */
 export function loopCloserOf(doc: StudioDoc, tree: JointTree): LoopCloser | null {
   if (!tree.loops.length) return null;
@@ -296,7 +360,10 @@ export function loopCloserOf(doc: StudioDoc, tree: JointTree): LoopCloser | null
   for (const t of terms) for (const l of [t.a, t.b]) if (!onPath.has(l)) onPath.set(l, new Set(pathTo(tree, l).map(j => j.key)));
   const m = termRows(terms), r = new Float64Array(m), J = new Float64Array(m * free.length);
   evalLoop(tree, terms, {}, r, J, columnsOf(tree, free), onPath);
-  return { terms, all, free, freedom: free.length - rankOf(J, m, free.length), onPath };
+  const totalRank = rankOf(J, m, free.length);
+  const freedom = free.length - totalRank;
+  const drivers = selectIndependentLoopDrivers(doc, tree, free, J, m, totalRank);
+  return { terms, all, free, drivers, freedom, onPath };
 }
 /**
  * The loops closed with the drivers at their values: the other free loop joints solved, from `from` (their previous
