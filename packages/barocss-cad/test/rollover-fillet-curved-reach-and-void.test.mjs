@@ -233,9 +233,11 @@ test('#5036: oversized fillet (r > hole r) on curved cylinder-cylinder intersect
     );
   }
   assert.equal(checkBrep(body, { strict: true }).valid, true);
+  const targetEdge = body.edges.find(ed => ed.name && ed.name.includes('cp0_0') && ed.name.includes('rv.side3#12'));
+  assert.ok(targetEdge?.name, '#5036 target edge on cp0_0|rv.side3#12 must exist');
   const t0 = Date.now();
   assert.throws(
-    () => filletEdgesResilient(body, ['cpc0_0.face|rv.side3#12'], 1.9112712342757732, { id: 'f1' }),
+    () => filletEdgesResilient(body, [targetEdge.name], 1.9112712342757732, { id: 'f1' }),
     err => err instanceof BrepError && err.code === 'INPUT' && /RADIUS_EXCEEDS_CURVATURE/.test(err.message),
   );
   const elapsedMs = Date.now() - t0;
@@ -257,8 +259,10 @@ test('#5042: clipTool deduplicates wrapped seam angles (0 and 2*pi) on tilted cy
   let tool = createCylinderBrep(2.2, 44, { id: 't0', center: [0, 0, -22] });
   tool = transformBrep(tool, { matrix: [1, 0, 0, 0, c, -s, 0, s, c], offset: [6.3, 8.1, 4] }, '_tr');
   const body1 = booleanAnalytic(body0, tool, 'difference', { id: 'b0' });
-  const edge = body1.edges.find(ed => ed.name === 'b0.face#1|rv_7201.side0');
-  assert.ok(edge, 'target edge b0.face#1|rv_7201.side0 must exist');
+  const edge = body1.edges.find(
+    ed => ed.name && ed.name.includes('rv_7201.side0') && ed.name.includes('t0_') && !ed.name.includes('#'),
+  ) ?? body1.edges.find(ed => ed.name && ed.name.includes('rv_7201.side0') && ed.name.includes('t0_'));
+  assert.ok(edge, 'target edge between t0 cylinder and rv_7201.side0 must exist');
   const res = filletEdgesResilient(body1, [edge.name], 0.5, { id: 'fi1' });
   const chk = checkBrep(res.brep, { strict: true });
   assert.equal(chk.valid, true, `#5042 strict checkBrep failed: ${chk.issues.join('; ')}`);
