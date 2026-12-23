@@ -1169,6 +1169,19 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // Extend tool coverage beyond the face; keep the turn on the authored neutral plane.
         const lift = 1e-6 * R;
         const coedges = new Map(brep.coedges.map(c => [c.id, c])), edges = new Map(brep.edges.map(e => [e.id, e])), points = new Map(brep.vertices.map(v => [v.id, v.point]));
+        const facesByEdge = new Map<string, typeof brep.faces[number][]>();
+        for (const fc of brep.faces) {
+          for (const lid of fc.loops) {
+            const lp = brep.loops.find(l => l.id === lid);
+            if (!lp) continue;
+            for (const cid of lp.coedges) {
+              const eid = coedges.get(cid)!.edge;
+              const arr = facesByEdge.get(eid) ?? [];
+              arr.push(fc);
+              facesByEdge.set(eid, arr);
+            }
+          }
+        }
         // Each face's wedge, from the body as it was: the face pushed in (or out) as deep as the turn takes
         // its top, met with the half-space beyond its turned plane (through its line on the neutral plane).
         const wedges = names.map(name => {
@@ -1186,8 +1199,29 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const along: Point = a > 0 ? [-n[0], -n[1], -n[2]] : n, x = unit(cross([0, 0, 1], along)), y = cross(along, x);
           const m: BrepAffine['matrix'] = [x[0], y[0], along[0], x[1], y[1], along[1], x[2], y[2], along[2]], o = ring[0];
           const uv = ring.map(p => { const d = sub(p, o); return [dot(d, x), dot(d, y)]; });
-          // (A little wider and taller than the face, so the wedge's ends do not lie on its neighbours' planes.)
-          const e = 1e-3 * R, wide = a > 0 ? e : 0, u0 = Math.min(...uv.map(q => q[0])) - wide, u1 = Math.max(...uv.map(q => q[0])) + wide, minV = Math.min(...uv.map(q => q[1])), v0 = minV - (a > 0 ? 2 * lift : 0), v1 = Math.max(...uv.map(q => q[1])) + wide;
+          // (A little wider and taller than the face on convex boundaries, so the wedge's ends do not lie on its
+          // neighbours' planes; clamp to 0 on concave step-ledge boundaries so the wedge does not slice into adjacent walls.)
+          const e = 1e-3 * R, wide = a > 0 ? e : 0;
+          const minU = Math.min(...uv.map(q => q[0])), maxU = Math.max(...uv.map(q => q[0]));
+          const minV = Math.min(...uv.map(q => q[1])), maxV = Math.max(...uv.map(q => q[1]));
+          let concaveMinU = false, concaveMaxU = false, concaveMaxV = false;
+          if (wide > 0) {
+            for (const cid of loop.coedges) {
+              const c = coedges.get(cid)!, ed = edges.get(c.edge)!;
+              const p0 = points.get(ed.vertices[0])!, p1 = points.get(ed.vertices[1])!;
+              const uA = dot(sub(p0, o), x), uB = dot(sub(p1, o), x);
+              const vA = dot(sub(p0, o), y), vB = dot(sub(p1, o), y);
+              const nbrs = (facesByEdge.get(c.edge) ?? []).filter(nbr => nbr.id !== face.id);
+              for (const nbr of nbrs) {
+                const ng = faceGeometry(nbr);
+                if (ng.kind !== 'plane') continue;
+                if (Math.abs(uA - minU) < 1e-5 && Math.abs(uB - minU) < 1e-5 && dot(ng.n, [-x[0], -x[1], -x[2]]) < -1e-6) concaveMinU = true;
+                if (Math.abs(uA - maxU) < 1e-5 && Math.abs(uB - maxU) < 1e-5 && dot(ng.n, x) < -1e-6) concaveMaxU = true;
+                if (Math.abs(vA - maxV) < 1e-5 && Math.abs(vB - maxV) < 1e-5 && dot(ng.n, y) < -1e-6) concaveMaxV = true;
+              }
+            }
+          }
+          const u0 = minU - (concaveMinU ? 0 : wide), u1 = maxU + (concaveMaxU ? 0 : wide), v0 = minV - (a > 0 ? 2 * lift : 0), v1 = maxV + (concaveMaxV ? 0 : wide);
           const depth = height * Math.tan(Math.abs(a)) + 1;
           // Preserve the original profile admission separately from the outward tool's exact extent.
           const outline: ProfileSegmentInput[] = [[u0, minV - 2 * lift], [u1, minV - 2 * lift], [u1, v1], [u0, v1]].map(start => ({ kind: 'line', start: start as XY }));
