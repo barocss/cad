@@ -103,7 +103,12 @@ export function readUsda(text: string): RobotModel {
 /** Each link's frame at q (radians, metres; a follower from its leader), in the files' own terms. */
 export function modelFk(model: RobotModel, q: Readonly<Record<string, number>>): Map<string, { R: Mat3; o: V3 }> {
   const byName = new Map(model.links.map(l => [l.name, l])), out = new Map<string, { R: Mat3; o: V3 }>(), parentOf = new Map(model.joints.map(j => [j.child, j]));
-  const value = (j: ModelJoint): number => j.mimic ? j.mimic.multiplier * (q[j.mimic.joint] ?? 0) + j.mimic.offset : q[j.name] ?? 0;
+  const byJoint = new Map(model.joints.map(j => [j.name, j]));
+  const value = (j: ModelJoint, depth = 0): number => {
+    if (!j.mimic || depth > model.joints.length) return q[j.name] ?? 0;
+    const lead = byJoint.get(j.mimic.joint);
+    return j.mimic.multiplier * (lead ? value(lead, depth + 1) : (q[j.mimic.joint] ?? 0)) + j.mimic.offset;
+  };
   const pose = (name: string): { R: Mat3; o: V3 } => {
     const have = out.get(name); if (have) return have;
     const L = byName.get(name)!, j = parentOf.get(name);
