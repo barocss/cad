@@ -75,7 +75,7 @@ export function gravityTorques(tree: JointTree, masses: ReadonlyMap<string, Link
   const generalized: Record<string, number> = {};
   for (const j of tree.joints) if (j.type !== 'fixed' && !j.mimic && j.key in torques) generalized[j.key] = torques[j.key];
   // (A follower's share into its root joint by virtual work, × its rate there: a gear's multiplier, a cam's lift rate.)
-  for (const j of tree.joints) if (j.mimic && j.key in torques) { const r = rootOf(tree, j.key, fk.values); if (r.key in generalized) generalized[r.key] += r.rate * torques[j.key]; }
+  for (const j of tree.joints) if (j.mimic && j.key in torques) { const r = rootOf(tree, j.key, fk.values); if (r.key in generalized) generalized[r.key] += rateInSI(tree, j, r.key, r.rate) * torques[j.key]; }
   if (!links.length && !joints.length) return { torques, generalized };
   return { torques, generalized, notReady: { code: 'ROBOT_NOT_READY', links, joints, message: `not reached from the base yet: ${[...links.map(l => `link ${l}`), ...joints.map(k => `joint ${k}`)].join(', ')} — their torques are not given (a part not yet mated, or a joint mid-edit)` } };
 }
@@ -116,12 +116,21 @@ function posed(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: Readon
   }
   return { fk, joint, link, values: fk.values };
 }
-/** A joint's rate in SI (radians, or a slide's mm in metres); a follower's from its leader. */
-function jointRate(j: JointTree['joints'][number], m: Readonly<Record<string, number>>): number {
+const siScaleOf = (j: JointTree['joints'][number] | undefined): number => (j?.type === 'prismatic' ? 1e-3 : 1);
+const rateInSI = (tree: JointTree, j: JointTree['joints'][number], rootKey: string, rate: number): number =>
+  (rate * siScaleOf(j)) / siScaleOf(tree.joints.find(x => x.key === rootKey));
+
+/** A joint's rate in SI (radians, or a slide's mm in metres); a follower's from its root leader across multi-hop chains. */
+function jointRate(tree: JointTree, j: JointTree['joints'][number], m: Readonly<Record<string, number>>, values: Readonly<Record<string, number>>): number {
   // (A cam's follower moves with its lobe's lift, whose rate changes along the move: its accelerations need the lift's
   // second derivative, not taken yet — refused rather than run as linear.)
-  if (j.cam) throw refusal('CAM_UNSUPPORTED', `${j.key} follows a cam (${j.cam.mate}): motion torques through a cam are not worked out yet`);
-  const v = j.mimic ? j.mimic.multiplier * (m[j.mimic.joint] ?? 0) : m[j.key] ?? 0;
+  for (let cur: JointTree['joints'][number] | undefined = j, guard = 0; cur && guard <= tree.joints.length; guard++) {
+    if (cur.cam) throw refusal('CAM_UNSUPPORTED', `${j.key} follows a cam (${cur.cam.mate}): motion torques through a cam are not worked out yet`);
+    if (!cur.mimic) break;
+    cur = tree.joints.find(x => x.key === cur!.mimic!.joint);
+  }
+  const r = j.mimic ? rootOf(tree, j.key, values) : null;
+  const v = r ? r.rate * (m[r.key] ?? 0) : m[j.key] ?? 0;
   return j.type === 'prismatic' ? v * 1e-3 : v;
 }
 /** Each link's child joints, once a tree (the RNEA runs thousands of times a move). */
@@ -132,13 +141,13 @@ function childJoints(tree: JointTree): Map<string, JointTree['joints']> {
   return m;
 }
 
-/** τ = RNEA(q, q̇, q̈): each joint's torque (N·m) or force (N), gravity `g` (m/s²) included (none: pass [0, 0, 0]). */
+/** τ = RNEA(q, q̇, q̈): each joint's torque (N·m) or force (N), gravity `g` (m/s²) included (none: pass [0, 0, 0]), with follower shares folded into independent root leaders by virtual work. */
 export function rnea(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: Readonly<Record<string, number>>, qd: Readonly<Record<string, number>>, qdd: Readonly<Record<string, number>>, g: V3 = [0, 0, -STANDARD_GRAVITY]): Record<string, number> {
-  const { joint, link } = posed(tree, bodies, q), kids = childJoints(tree);
+  const { joint, link, values } = posed(tree, bodies, q), kids = childJoints(tree);
   // Outward: ω, ω̇ and the acceleration of a reference point (the joint point) of each link; the base accelerates at −g.
   const w = new Map<string, V3>([[tree.base, [0, 0, 0]]]), wd = new Map<string, V3>([[tree.base, [0, 0, 0]]]), ref = new Map<string, { o: V3; v: V3; acc: V3 }>([[tree.base, { o: [0, 0, 0], v: [0, 0, 0], acc: sc(g, -1) }]]);
   for (const j of tree.joints) {
-    const { a, p } = joint.get(j.key)!, wp = w.get(j.parent)!, wdp = wd.get(j.parent)!, r = ref.get(j.parent)!, d = j.type === 'fixed' ? 0 : jointRate(j, qd), dd = j.type === 'fixed' ? 0 : jointRate(j, qdd);
+    const { a, p } = joint.get(j.key)!, wp = w.get(j.parent)!, wdp = wd.get(j.parent)!, r = ref.get(j.parent)!, d = j.type === 'fixed' ? 0 : jointRate(tree, j, qd, values), dd = j.type === 'fixed' ? 0 : jointRate(tree, j, qdd, values);
     // (The parent's motion carried to the joint point.)
     const rp = sb(p, r.o), vP = ad(r.v, cr(wp, rp)), aP = ad(ad(r.acc, cr(wdp, rp)), cr(wp, cr(wp, rp)));
     if (j.type === 'prismatic') {
@@ -151,7 +160,7 @@ export function rnea(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: 
     }
   }
   // Inward: each link's force and moment about its joint point, summed into its parent's.
-  const F = new Map<string, V3>(), N = new Map<string, V3>(), tau: Record<string, number> = {};
+  const F = new Map<string, V3>(), N = new Map<string, V3>(), rawTau: Record<string, number> = {};
   for (let k = tree.joints.length - 1; k >= 0; k--) {
     const j = tree.joints[k], L = link.get(j.child)!, r = ref.get(j.child)!, wc = w.get(j.child)!, wdc = wd.get(j.child)!, rc = sb(L.c, r.o);
     const ac = ad(ad(r.acc, cr(wdc, rc)), cr(wc, cr(wc, rc))), f = sc(ac, L.m), n = ad(mv(L.I, wdc), cr(wc, mv(L.I, wc)));
@@ -159,7 +168,13 @@ export function rnea(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: 
     for (const c of kids.get(j.child) ?? []) { const Fc = F.get(c.child)!, Nc = N.get(c.child)!, rcj = sb(ref.get(c.child)!.o, r.o); Fj = ad(Fj, Fc); Nj = ad(ad(Nj, Nc), cr(rcj, Fc)); }
     F.set(j.child, Fj); N.set(j.child, Nj);
     const { a } = joint.get(j.key)!;
-    tau[j.key] = j.type === 'fixed' ? 0 : j.type === 'prismatic' ? dt3(a, Fj) : dt3(a, Nj);
+    rawTau[j.key] = j.type === 'fixed' ? 0 : j.type === 'prismatic' ? dt3(a, Fj) : dt3(a, Nj);
+  }
+  const tau: Record<string, number> = { ...rawTau };
+  for (const j of tree.joints) {
+    if (!j.mimic || j.type === 'fixed') continue;
+    const r = rootOf(tree, j.key, values);
+    if (r.key in tau && r.key !== j.key) tau[r.key] += rateInSI(tree, j, r.key, r.rate) * rawTau[j.key];
   }
   return tau;
 }
@@ -168,11 +183,11 @@ export function rnea(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: 
 export const coordinates = (tree: JointTree) => tree.joints.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key);
 /**
  * M(q) from the geometric Jacobians (not from the RNEA): M = Σ_L m_L J_v,Lᵀ J_v,L + J_ω,Lᵀ I_L J_ω,L over the
- * independent coordinates (a follower's column into its leader's, ×multiplier); a slide's column per metre.
+ * independent coordinates (a follower's column into its leader's, ×SI multiplier); a slide's column per metre.
  */
 export function massMatrix(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: Readonly<Record<string, number>>): { keys: string[]; M: number[][] } {
-  const { joint, link } = posed(tree, bodies, q), keys = coordinates(tree), n = keys.length, M = keys.map(() => new Array(n).fill(0));
-  const values = posed(tree, bodies, q).values, col = (j: (typeof tree.joints)[number]) => { if (!j.mimic) return { k: keys.indexOf(j.key), s: 1 }; const r = rootOf(tree, j.key, values); return { k: keys.indexOf(r.key), s: r.rate }; };
+  const { joint, link, values } = posed(tree, bodies, q), keys = coordinates(tree), n = keys.length, M = keys.map(() => new Array(n).fill(0));
+  const col = (j: (typeof tree.joints)[number]) => { if (!j.mimic) return { k: keys.indexOf(j.key), s: 1 }; const r = rootOf(tree, j.key, values); return { k: keys.indexOf(r.key), s: rateInSI(tree, j, r.key, r.rate) }; };
   for (const l of tree.links) {
     const L = link.get(l.id)!; if (!(L.m > 0)) continue;
     const Jv = keys.map(() => [0, 0, 0] as V3), Jw = keys.map(() => [0, 0, 0] as V3);

@@ -195,7 +195,12 @@ function jointMotion(j: UrdfJoint, q: number): M4 {
 }
 /** Each link's pose (metres) in the root link's frame at joint values `q` (by joint name; mimic joints from their leader). */
 export function urdfFk(model: UrdfModel, q: Readonly<Record<string, number>>): Map<string, M4> {
-  const value = (j: UrdfJoint) => (j.mimic ? j.mimic.multiplier * (q[j.mimic.joint] ?? 0) + j.mimic.offset : q[j.name] ?? 0);
+  const byJoint = new Map(model.joints.map(j => [j.name, j]));
+  const value = (j: UrdfJoint, depth = 0): number => {
+    if (!j.mimic || depth > model.joints.length) return q[j.name] ?? 0;
+    const lead = byJoint.get(j.mimic.joint);
+    return j.mimic.multiplier * (lead ? value(lead, depth + 1) : (q[j.mimic.joint] ?? 0)) + j.mimic.offset;
+  };
   const parentOf = new Map(model.joints.map(j => [j.child, j])), root = model.links.find(l => !parentOf.has(l.name))!, out = new Map<string, M4>([[root.name, { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] }]]);
   const place = (link: string): M4 => {
     const have = out.get(link); if (have) return have;
