@@ -1,8 +1,8 @@
-// Wave 12 Item 3 (#2320): Planar Four-Bar Linkage & Offset Slider-Crank Mechanism
+// Planar Four-Bar Linkage & Offset Slider-Crank Mechanism
 // Kinematic & Quasi-Static Force/Torque Solver (Grashof Classification, Vector-Loop Position,
 // Velocity, Acceleration, Coupler Curves, Transmission Angle & Instantaneous Crank Torque).
 //
-// Benchmarks SolidWorks Motion, CATIA DMU Kinematics & Norton Design of Machinery.
+// Reference formulation: Norton, Design of Machinery (Analytical Vector-Loop Kinematics).
 
 export type GrashofClassKind =
   | 'crank-rocker'
@@ -34,7 +34,7 @@ export function classifyGrashofFourBar(
   rockerL4MM: number,
 ): GrashofClassificationResult {
   const links = [groundL1MM, crankL2MM, couplerL3MM, rockerL4MM];
-  if (links.some(v => !(v > 0))) {
+  if (links.some(v => !Number.isFinite(v) || !(v > 0))) {
     return { kind: 'invalid', isValidAssembly: false, isGrashof: false, inputFullRotation: false, shortestMM: 0, longestMM: 0 };
   }
   const sorted = [...links].sort((a, b) => a - b);
@@ -136,11 +136,14 @@ export function solveFourBarKinematics(spec: FourBarLinkageSpec): FourBarKinemat
   }
   const grashof = classifyGrashofFourBar(L1, L2, L3, L4);
   if (!grashof.isValidAssembly) {
-    throw new Error('Four-bar link lengths violate triangle inequality and cannot assemble.');
+    throw new RangeError('Four-bar link lengths violate triangle inequality and cannot assemble.');
   }
 
   const w2 = spec.omega2RadPerS ?? 1.0;
   const a2 = spec.alpha2RadPerS2 ?? 0;
+  if (spec.circuit !== undefined && spec.circuit !== 'open' && spec.circuit !== 'crossed') {
+    throw new RangeError(`solveFourBarKinematics: circuit must be 'open' or 'crossed'`);
+  }
   const sign = spec.circuit === 'crossed' ? -1 : 1; // +1 = B above chord A->O4 (open)
   const rp = spec.couplerPoint?.radiusMM ?? L3 * 0.5;
   const deltaP = ((spec.couplerPoint?.angleDeg ?? 0) * Math.PI) / 180;
@@ -156,8 +159,12 @@ export function solveFourBarKinematics(spec: FourBarLinkageSpec): FourBarKinemat
   const poses: FourBarPoseResult[] = [];
   let minMu = Infinity;
   let maxMu = -Infinity;
-  let minTh4 = Infinity;
-  let maxTh4 = -Infinity;
+
+  // Unwrap theta4Deg continuously across assembled poses (including across toggle dead-zones crossing +-180 deg)
+  let prevRawTh4: number | null = null;
+  let curUnwrappedTh4 = 0;
+  let minUnwrappedTh4 = Infinity;
+  let maxUnwrappedTh4 = -Infinity;
 
   for (const th2Deg of spec.crankAnglesDeg) {
     const th2 = (th2Deg * Math.PI) / 180;
@@ -209,8 +216,20 @@ export function solveFourBarKinematics(spec: FourBarLinkageSpec): FourBarKinemat
 
     if (muDeg < minMu) minMu = muDeg;
     if (muDeg > maxMu) maxMu = muDeg;
-    if (th4Deg < minTh4) minTh4 = th4Deg;
-    if (th4Deg > maxTh4) maxTh4 = th4Deg;
+
+    if (prevRawTh4 === null) {
+      curUnwrappedTh4 = th4Deg;
+      minUnwrappedTh4 = curUnwrappedTh4;
+      maxUnwrappedTh4 = curUnwrappedTh4;
+    } else {
+      let deltaTh4 = th4Deg - prevRawTh4;
+      while (deltaTh4 > 180) deltaTh4 -= 360;
+      while (deltaTh4 < -180) deltaTh4 += 360;
+      curUnwrappedTh4 += deltaTh4;
+      if (curUnwrappedTh4 < minUnwrappedTh4) minUnwrappedTh4 = curUnwrappedTh4;
+      if (curUnwrappedTh4 > maxUnwrappedTh4) maxUnwrappedTh4 = curUnwrappedTh4;
+    }
+    prevRawTh4 = th4Deg;
 
     // Analytical velocities (Norton Eq. 6.18)
     const sin34 = Math.sin(th3 - th4);
@@ -258,12 +277,16 @@ export function solveFourBarKinematics(spec: FourBarLinkageSpec): FourBarKinemat
     });
   }
 
+  const rockerSweepDeg = Number.isFinite(minUnwrappedTh4)
+    ? Math.min(360, maxUnwrappedTh4 - minUnwrappedTh4)
+    : 0;
+
   return {
     grashof,
     poses,
     minTransmissionAngleDeg: Number.isFinite(minMu) ? minMu : 0,
     maxTransmissionAngleDeg: Number.isFinite(maxMu) ? maxMu : 0,
-    rockerSweepDeg: Number.isFinite(minTh4) ? maxTh4 - minTh4 : 0,
+    rockerSweepDeg,
     passesTransmissionGuideline40Deg: Number.isFinite(minMu) && minMu >= 40,
   };
 }
@@ -275,7 +298,7 @@ export interface SliderCrankSpec {
   readonly conRodLengthMM: number;
   /** Optional slider line-of-action Y offset e in mm (default: 0 = inline). */
   readonly offsetMM?: number;
-  /** Crank angles in degrees (0 = TDC). */
+  /** Crank angles in degrees from +X axis (0 = inline TDC when offsetMM === 0; exact dead-centers are tdcAngleDeg / bdcAngleDeg). */
   readonly crankAnglesDeg: readonly number[];
   /** Crank rotational speed in RPM (default: 1000 RPM). */
   readonly crankRpm?: number;
@@ -301,6 +324,10 @@ export interface SliderCrankPoseResult {
 
 export interface SliderCrankKinematicsResult {
   readonly strokeMM: number;
+  /** Exact crank angle (deg) of Top Dead Center (maximum slider extension, zero piston speed). */
+  readonly tdcAngleDeg: number;
+  /** Exact crank angle (deg) of Bottom Dead Center (minimum slider extension, zero piston speed). */
+  readonly bdcAngleDeg: number;
   readonly crankOmegaRadPerS: number;
   readonly poses: readonly SliderCrankPoseResult[];
   readonly maxSliderSpeedMPerS: number;
@@ -317,16 +344,31 @@ export function solveSliderCrankKinematics(spec: SliderCrankSpec): SliderCrankKi
   const r = spec.crankRadiusMM;
   const l = spec.conRodLengthMM;
   const e = spec.offsetMM ?? 0;
-  if (!(r > 0) || !(l > r + Math.abs(e))) {
-    throw new Error('SliderCrankSpec requires crankRadiusMM > 0 and conRodLengthMM > crankRadiusMM + |offsetMM|.');
-  }
-
   const rpm = spec.crankRpm ?? 1000;
-  const omega = (2 * Math.PI * rpm) / 60;
   const Fp = spec.pistonForceN ?? 0;
 
-  // Exact stroke for offset slider-crank: sqrt((l + r)^2 - e^2) - sqrt((l - r)^2 - e^2)
+  if (![r, l, e, rpm, Fp].every(Number.isFinite)) {
+    throw new RangeError(
+      'solveSliderCrankKinematics: crankRadiusMM, conRodLengthMM, offsetMM, crankRpm, and pistonForceN must be finite numbers.',
+    );
+  }
+  if (!(r > 0) || !(l > r + Math.abs(e))) {
+    throw new RangeError('SliderCrankSpec requires crankRadiusMM > 0 and conRodLengthMM > crankRadiusMM + |offsetMM|.');
+  }
+  for (let i = 0; i < spec.crankAnglesDeg.length; i++) {
+    if (!Number.isFinite(spec.crankAnglesDeg[i])) {
+      throw new RangeError(
+        `solveSliderCrankKinematics: crankAnglesDeg[${i}] must be finite (got ${String(spec.crankAnglesDeg[i])}).`,
+      );
+    }
+  }
+
+  const omega = (2 * Math.PI * rpm) / 60;
+
+  // Exact stroke and true dead-center crank angles for inline or offset slider-crank:
   const strokeMM = Math.sqrt((l + r) * (l + r) - e * e) - Math.sqrt((l - r) * (l - r) - e * e);
+  const tdcAngleDeg = (Math.asin(e / (l + r)) * 180) / Math.PI;
+  const bdcAngleDeg = 180 + (Math.asin(e / (l - r)) * 180) / Math.PI;
 
   const poses: SliderCrankPoseResult[] = [];
   let maxSpeed = 0;
@@ -379,6 +421,8 @@ export function solveSliderCrankKinematics(spec: SliderCrankSpec): SliderCrankKi
 
   return {
     strokeMM,
+    tdcAngleDeg,
+    bdcAngleDeg,
     crankOmegaRadPerS: omega,
     poses,
     maxSliderSpeedMPerS: maxSpeed,

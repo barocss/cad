@@ -3,11 +3,12 @@ import { assertAllFiniteFields } from '../internal/validation.js';
 /**
  * Active Magnetic Bearing (AMB) Radial Electromagnetic Actuator Analyzer.
  *
- * Benchmarks S2M / MECOS / Schweitzer & Maslen (Magnetic Bearings: Theory,
+ * Reference formulation (Schweitzer & Maslen, Magnetic Bearings: Theory,
  * Design, and Application):
  *  - Differential bias-current attractive force F_net(i_c, x) across opposing poles
  *  - Linearized force-current stiffness k_i (N/A) & negative position stiffness k_x (N/mm)
  *  - Peak pole airgap flux density B_peak, core saturation load capacity & min stability Kp
+ *  - Per-pole Maxwell force clamping at magnetic core saturation B_sat
  *  - Opposing electromagnet DC copper losses
  */
 
@@ -41,15 +42,15 @@ export interface ActiveMagneticBearingResult {
   negativePositionStiffnessNPerMm: number;
   /** Minimum proportional feedback gain K_p_min = |k_x| / k_i required for stability (A/mm). */
   minStabilizingGainAPerMm: number;
-  /** Nonlinear differential net electromagnetic force F_net at (i_c, x) (N). */
+  /** Nonlinear differential net electromagnetic force F_net at (i_c, x), bounded by core saturation (N). */
   netForceN: number;
   /** Linearized force approximation k_i * i_c + |k_x| * x (N). */
   linearizedForceN: number;
-  /** Peak airgap magnetic flux density in loaded pole B_peak (T). */
+  /** Peak unsaturated airgap magnetic flux density demand in loaded pole B_peak (T). */
   peakAirgapFluxDensityT: number;
-  /** True when peak airgap flux density remains below core saturation B_sat. */
+  /** True when peak airgap flux density remains at or below core saturation B_sat. */
   withinLinearFluxRegion: boolean;
-  /** Theoretical core-saturation maximum load capacity F_max_sat (N). */
+  /** Theoretical core-saturation maximum single-axis load capacity F_max_sat (N). */
   saturationLoadCapacityN: number;
   /** Total DC ohmic copper loss across both opposing coils (W). */
   copperLossW: number;
@@ -88,7 +89,7 @@ export function computeAmbLinearizedStiffness(params: {
     i0 <= 0 ||
     Math.abs(poleHalfAngleDeg) >= 85
   ) {
-    throw new Error('Pole area, turns, airgap, and bias current must be positive.');
+    throw new RangeError('Pole area, turns, airgap, and bias current must be positive.');
   }
 
   const agM2 = poleFaceAreaMm2 * 1e-6;
@@ -108,7 +109,7 @@ export function computeAmbLinearizedStiffness(params: {
 
 /**
  * Analyzes an opposing-pair radial Active Magnetic Bearing (AMB) actuator for
- * nonlinear & linearized forces, stiffnesses, saturation limits, and copper loss.
+ * nonlinear & linearized forces, stiffnesses, core saturation limits, and copper loss.
  */
 export function analyzeActiveMagneticBearing(
   input: ActiveMagneticBearingInput,
@@ -126,7 +127,9 @@ export function analyzeActiveMagneticBearing(
     bSat <= 0 ||
     rCoil < 0
   ) {
-    throw new Error('Require |controlCurrentA| <= biasCurrentA, |rotorDisplacementMm| < 0.95*g0, and valid B_sat/R_coil.');
+    throw new RangeError(
+      'Require |controlCurrentA| <= biasCurrentA, |rotorDisplacementMm| < 0.95*g0, and valid B_sat/R_coil.',
+    );
   }
 
   const lin = computeAmbLinearizedStiffness({
@@ -144,22 +147,26 @@ export function analyzeActiveMagneticBearing(
   const gPlus = g0M - xM;
   const gMinus = g0M + xM;
 
-  const fPlus = lin.magneticForceConstantNM2PerA2 * (iPlus / gPlus) ** 2;
-  const fMinus = lin.magneticForceConstantNM2PerA2 * (iMinus / gMinus) ** 2;
-  const netForceN = fPlus - fMinus;
-  const linearizedForceN =
-    lin.currentStiffnessNPerA * ic + lin.negativePositionStiffnessNPerMm * xMm;
+  // Theoretical core saturation force limit F_max = B_sat^2 * Ag * cos(alpha) / mu0
+  const agM2 = input.poleFaceAreaMm2 * 1e-6;
+  const cosAlpha = Math.cos((poleHalfAngleDeg * Math.PI) / 180);
+  const saturationLoadCapacityN = (bSat * bSat * agM2 * cosAlpha) / MU0_H_PER_M;
 
-  // Peak airgap magnetic flux density B = mu0 * N * I / (2 * g)
+  // Peak unsaturated airgap magnetic flux density B = mu0 * N * I / (2 * g)
   const bPlus = (MU0_H_PER_M * input.turnsPerPolePair * iPlus) / (2 * gPlus);
   const bMinus = (MU0_H_PER_M * input.turnsPerPolePair * iMinus) / (2 * gMinus);
   const peakAirgapFluxDensityT = Math.max(bPlus, bMinus);
   const withinLinearFluxRegion = peakAirgapFluxDensityT <= bSat + 1e-9;
 
-  // Theoretical core saturation force limit F_max = B_sat^2 * Ag * cos(alpha) / mu0
-  const agM2 = input.poleFaceAreaMm2 * 1e-6;
-  const cosAlpha = Math.cos((poleHalfAngleDeg * Math.PI) / 180);
-  const saturationLoadCapacityN = (bSat * bSat * agM2 * cosAlpha) / MU0_H_PER_M;
+  // Cap each pole's physical attractive Maxwell force at ferromagnetic core saturation B_sat
+  const fPlusRaw = lin.magneticForceConstantNM2PerA2 * (iPlus / gPlus) ** 2;
+  const fMinusRaw = lin.magneticForceConstantNM2PerA2 * (iMinus / gMinus) ** 2;
+  const fPlus = Math.min(fPlusRaw, saturationLoadCapacityN);
+  const fMinus = Math.min(fMinusRaw, saturationLoadCapacityN);
+  const netForceN = fPlus - fMinus;
+
+  const linearizedForceN =
+    lin.currentStiffnessNPerA * ic + lin.negativePositionStiffnessNPerMm * xMm;
 
   const minStabilizingGainAPerMm =
     lin.negativePositionStiffnessNPerMm / lin.currentStiffnessNPerA;

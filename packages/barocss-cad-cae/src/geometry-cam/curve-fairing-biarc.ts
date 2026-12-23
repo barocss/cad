@@ -1,7 +1,7 @@
-// Wave 14 Item 3 (#2336): Class-A Curve Fairing (Variational Thin-Beam Energy Minimization),
+// Class-A Curve Fairing (Variational Thin-Beam Energy Minimization),
 // Curvature-Comb / Jerk Diagnostics, & Tangent-Preserving G1 Biarc CNC Arc-Spline Approximation.
 //
-// Benchmarks Rhino `Fair` / Autodesk Alias Class-A diagnostics / Meek & Walton (1992) optimal biarcs.
+// Reference formulation: Meek & Walton (1992) G1 optimal equal-chord biarcs & variational biharmonic fairing.
 
 export type FairingPoint = readonly [number, number] | readonly [number, number, number];
 export type FairingPoint2D = readonly [number, number];
@@ -13,8 +13,9 @@ export interface CurveFairingCombSample {
   readonly point: FairingPoint3D;
   readonly tangent: FairingPoint3D;
   readonly normal: FairingPoint3D;
-  /** Unsigned curvature |kappa| in 1/mm (and signed curvature in XY plane for 2D curves). */
+  /** Unsigned curvature |kappa| in 1/mm. */
   readonly curvature: number;
+  /** Orientation-coherent signed curvature in 1/mm (planar XY or 3D tracked osculating plane). */
   readonly signedCurvature2D: number;
   readonly radiusOfCurvature: number;
   /** Curvature derivative d(kappa)/ds in 1/mm^2 (jerk / fairness metric). */
@@ -31,7 +32,7 @@ export interface CurveFairingCombResult {
   readonly bendingEnergy: number;
   /** Class-A fairness / jerk energy integral int (d kappa / ds)^2 ds. */
   readonly jerkEnergy: number;
-  /** Number of 2D curvature sign-reversal inflection points. */
+  /** Number of curvature sign-reversal inflection points. */
   readonly inflectionCount: number;
 }
 
@@ -48,6 +49,10 @@ function to3D(p: FairingPoint): [number, number, number] {
 
 function sub3(a: FairingPoint3D, b: FairingPoint3D): [number, number, number] {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function dot3(a: FairingPoint3D, b: FairingPoint3D): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
 function cross3(a: FairingPoint3D, b: FairingPoint3D): [number, number, number] {
@@ -69,7 +74,7 @@ function unit3(v: FairingPoint3D, fallback: [number, number, number] = [1, 0, 0]
 
 /**
  * Computes discrete Menger curvature comb, arc-length parameterization, bending energy,
- * Class-A jerk energy int (dk/ds)^2 ds, and 2D inflection point count for a 2D or 3D curve.
+ * Class-A jerk energy int (dk/ds)^2 ds, and inflection point count for a 2D or 3D curve.
  */
 export function computeCurveCurvatureComb(
   points: readonly FairingPoint[],
@@ -103,6 +108,43 @@ export function computeCurveCurvatureComb(
     }
   }
 
+  // Determine initial 3D binormal reference orientation:
+  // +Z for pure XY curves (exact 2D parity), or dominant osculating binormal for 3D curves (XZ, YZ, tilted, spatial)
+  const z0 = pts[0][2];
+  let isPureXY = true;
+  for (let i = 1; i < n; i++) {
+    if (Math.abs(pts[i][2] - z0) > 1e-12) {
+      isPureXY = false;
+      break;
+    }
+  }
+
+  let orientedB: [number, number, number] = [0, 0, 1];
+  if (!isPureXY) {
+    let bestArea2 = 0;
+    for (let i = 1; i < n - 1; i++) {
+      const a = sub3(pts[i], pts[i - 1]);
+      const b = sub3(pts[i + 1], pts[i]);
+      const cr = cross3(a, b);
+      const area2 = norm3(cr);
+      if (area2 > bestArea2) {
+        bestArea2 = area2;
+        orientedB = unit3(cr, [0, 0, 1]);
+        break; // anchor sign to first non-degenerate interior osculating plane
+      }
+    }
+    if (bestArea2 <= 1e-15) {
+      for (let i = 1; i < n - 1; i++) {
+        const cr = cross3(sub3(pts[i], pts[i - 1]), sub3(pts[i + 1], pts[i]));
+        const area2 = norm3(cr);
+        if (area2 > bestArea2) {
+          bestArea2 = area2;
+          orientedB = unit3(cr, [0, 0, 1]);
+        }
+      }
+    }
+  }
+
   for (let i = 1; i < n - 1; i++) {
     const a = sub3(pts[i], pts[i - 1]);
     const b = sub3(pts[i + 1], pts[i]);
@@ -116,15 +158,23 @@ export function computeCurveCurvatureComb(
     const k = denom > 1e-18 ? (2 * area2) / denom : 0;
     kappas[i] = k;
 
-    const sign2d = cr[2] >= 0 ? 1 : -1;
-    signedK2D[i] = sign2d * k;
-
-    // Principal normal points toward center of curvature: binormal x tangent
-    if (area2 > 1e-15) {
+    if (area2 > 1e-15 * Math.max(1e-18, la * lb)) {
       const binormal = unit3(cr);
+      const align = dot3(binormal, orientedB);
+      if (align >= 0) {
+        signedK2D[i] = k;
+        if (!isPureXY) orientedB = binormal;
+      } else {
+        signedK2D[i] = -k;
+        if (!isPureXY) orientedB = [-binormal[0], -binormal[1], -binormal[2]];
+      }
       normals[i] = unit3(cross3(binormal, tangents[i]));
     } else {
-      normals[i] = [-tangents[i][1], tangents[i][0], 0];
+      signedK2D[i] = 0;
+      const fallbackN = cross3(orientedB, tangents[i]);
+      normals[i] = norm3(fallbackN) > 1e-12
+        ? unit3(fallbackN)
+        : unit3([-tangents[i][1], tangents[i][0], 0], [0, 1, 0]);
     }
   }
   // Extrapolate endpoints from adjacent interior vertices
@@ -170,7 +220,7 @@ export function computeCurveCurvatureComb(
     }
     const p = pts[i];
     const nm = normals[i];
-    const len = combScale * kappas[i];
+    const toothLen = combScale * kappas[i];
     samples.push({
       index: i,
       arcLength: s[i],
@@ -181,7 +231,7 @@ export function computeCurveCurvatureComb(
       signedCurvature2D: signedK2D[i],
       radiusOfCurvature: kappas[i] > 1e-12 ? 1 / kappas[i] : Infinity,
       curvatureDerivative: dkds[i],
-      combTip: [p[0] - nm[0] * len, p[1] - nm[1] * len, p[2] - nm[2] * len],
+      combTip: [p[0] - nm[0] * toothLen, p[1] - nm[1] * toothLen, p[2] - nm[2] * toothLen],
     });
   }
 
@@ -489,7 +539,14 @@ function buildEqualChordBiarc(
 }
 
 function pointToSegmentDistance(p: FairingPoint2D, seg: BiarcSegment2D): number {
-  if (seg.kind === 'line' || !seg.center || seg.radius === undefined) {
+  if (
+    seg.kind === 'line' ||
+    !seg.center ||
+    seg.radius === undefined ||
+    seg.startAngleRad === undefined ||
+    seg.endAngleRad === undefined ||
+    seg.ccw === undefined
+  ) {
     const dx = seg.end[0] - seg.start[0];
     const dy = seg.end[1] - seg.start[1];
     const l2 = dx * dx + dy * dy;
@@ -497,8 +554,25 @@ function pointToSegmentDistance(p: FairingPoint2D, seg: BiarcSegment2D): number 
     const u = Math.max(0, Math.min(1, ((p[0] - seg.start[0]) * dx + (p[1] - seg.start[1]) * dy) / l2));
     return Math.hypot(p[0] - (seg.start[0] + u * dx), p[1] - (seg.start[1] + u * dy));
   }
-  const distToCenter = Math.hypot(p[0] - seg.center[0], p[1] - seg.center[1]);
-  return Math.abs(distToCenter - seg.radius);
+
+  // Verify polar angle of p lies within the finite directed arc sweep [startAngleRad, endAngleRad]
+  const ang = Math.atan2(p[1] - seg.center[1], p[0] - seg.center[0]);
+  let sweep = seg.ccw ? seg.endAngleRad - seg.startAngleRad : seg.startAngleRad - seg.endAngleRad;
+  while (sweep < 0) sweep += 2 * Math.PI;
+  while (sweep > 2 * Math.PI) sweep -= 2 * Math.PI;
+
+  let rel = seg.ccw ? ang - seg.startAngleRad : seg.startAngleRad - ang;
+  while (rel < -1e-12) rel += 2 * Math.PI;
+  while (rel > 2 * Math.PI) rel -= 2 * Math.PI;
+
+  if (rel <= sweep + 1e-12) {
+    const distToCenter = Math.hypot(p[0] - seg.center[0], p[1] - seg.center[1]);
+    return Math.abs(distToCenter - seg.radius);
+  }
+  return Math.min(
+    Math.hypot(p[0] - seg.start[0], p[1] - seg.start[1]),
+    Math.hypot(p[0] - seg.end[0], p[1] - seg.end[1]),
+  );
 }
 
 /**
@@ -531,8 +605,22 @@ export function approximateCurveWithBiarcs2D(
     const s1 = evalUnit(t1);
     const dotT = s0.tangent[0] * s1.tangent[0] + s0.tangent[1] * s1.tangent[1];
 
+    // Accumulate incremental tangent turning & polyline length to prevent multi-turn modulo-2*pi aliasing
+    let totalTurnRad = 0;
+    let polyLen = 0;
+    let prevSt = s0;
+    const turnSteps = 16;
+    for (let k = 1; k <= turnSteps; k++) {
+      const curSt = k === turnSteps ? s1 : evalUnit(t0 + (k / turnSteps) * (t1 - t0));
+      const c = Math.max(-1, Math.min(1, prevSt.tangent[0] * curSt.tangent[0] + prevSt.tangent[1] * curSt.tangent[1]));
+      const s = prevSt.tangent[0] * curSt.tangent[1] - prevSt.tangent[1] * curSt.tangent[0];
+      totalTurnRad += Math.abs(Math.atan2(s, c));
+      polyLen += Math.hypot(curSt.point[0] - prevSt.point[0], curSt.point[1] - prevSt.point[1]);
+      prevSt = curSt;
+    }
+
     // Split immediately if turning angle exceeds 85 degrees so biarc stays well-behaved
-    if (dotT < 0.087 && depth < maxDepth) {
+    if ((dotT < 0.087 || totalTurnRad > (85 * Math.PI) / 180) && depth < maxDepth) {
       const tm = 0.5 * (t0 + t1);
       subdivide(t0, tm, depth + 1);
       subdivide(tm, t1, depth + 1);
@@ -540,9 +628,10 @@ export function approximateCurveWithBiarcs2D(
     }
 
     const [arcA, arcB] = buildEqualChordBiarc(s0.point, s0.tangent, s1.point, s1.tangent);
+    const biarcLen = arcA.arcLength + arcB.arcLength;
 
-    let spanErr = 0;
-    const checks = 5;
+    let spanErr = Math.max(0, polyLen - biarcLen - tol);
+    const checks = 9;
     for (let k = 1; k < checks; k++) {
       const u = k / checks;
       const p = evaluate(t0 + u * (t1 - t0)).point;
