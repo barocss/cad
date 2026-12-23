@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.88] - 2026-12-23
+
+### Fixed
+- **P1 Adaptive Gauss-Kronrod G7-K15 Quadrature (#5121, #5138)**: Replaced fixed 16-panel GL8 quadrature in `curved-arrangement-primitives.ts` with adaptive G7-K15 quadrature so near-pole azimuth spikes on spheres/cones never flip Green-area sign or discard pole-cap regions.
+- **P1 Transverse Acute-Corner Cuts & Micro-Spur Pruning (#5115, #5123, #5138, #5139)**: Preserved strictly-interior transverse corner cuts in `analytic-boolean.ts` (`isTransverseCornerCut`) and pruned collapsed 2-edge self-canceling micro-spurs prior to edge-use counting in `boolean-stitch.ts` (fixing unrotated `revolveProfile` chains and `filletEdgesResilient` on `cyl ∪ rot(torus) ∪ rot(revolve)`).
+- **P1 Strict SSI Patch Hit (#5122, #5139)**: Replaced loose `1%` `nearBox` excursion in `surface-intersection.ts` (`chainCurve`) with strict `inPatch` + `validHit` (`|A(pa) - B(pb)| <= fitTol`), slashing `seed=25670` max edge-surface gap from `3.70e-3 mm` to `5.51e-7 mm`.
+- **P1 Open-Edge T-Junction Split (#5124, #5139)**: Added targeted open-edge T-junction split pass in `boolean-stitch.ts` (`stitchWith`) for sphere-seam vertices landing within `curveSnapTol` of opposing open edges.
+
 ## [0.5.87] - 2026-12-23
 
 ### Fixed
