@@ -181,3 +181,104 @@ test('#1560 variable K-factor bend table, press-brake sequence collision check, 
   const svg = exportNestedSheetSvg(nest.sheets[0]);
   assert.ok(svg.startsWith('<svg') && svg.includes('SHEET 1') && svg.includes('ENCL_BASE'));
 });
+
+function segmentsProperlyIntersect2D(a, b, c, d) {
+  const cross = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const d1 = cross(a, b, c);
+  const d2 = cross(a, b, d);
+  const d3 = cross(c, d, a);
+  const d4 = cross(c, d, b);
+  return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9))
+    && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+}
+
+function assertSimpleNonSpikePolyline(pts, label) {
+  assert.ok(pts.length >= 3, `${label}: expected >= 3 points`);
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    assert.ok(len > 1e-7, `${label}: zero-length duplicate segment at index ${i}`);
+  }
+  for (let i = 0; i + 1 < pts.length; i++) {
+    for (let j = i + 2; j + 1 < pts.length; j++) {
+      assert.equal(
+        segmentsProperlyIntersect2D(pts[i], pts[i + 1], pts[j], pts[j + 1]),
+        false,
+        `${label}: self-intersection between segments ${i} and ${j}`,
+      );
+    }
+  }
+}
+
+test('#5191 obround corner relief emits no backward flange spike or self-intersection across 90°, deep, acute, obtuse, and tilted corners', () => {
+  // 1) Exact #5191 repro: 90° corner with sizeMM = 4, depthMM = 4
+  const exact90 = generateCornerRelief({
+    style: 'obround',
+    corner: [0, 0],
+    dirIn: [-1, 0],
+    dirOut: [0, 1],
+    thicknessMM: 2,
+    bendRadiusMM: 2,
+    sizeMM: 4,
+    depthMM: 4,
+    arcSegments: 8,
+  });
+  assertSimpleNonSpikePolyline(exact90.points, '90deg depth=4');
+  assert.ok(Math.hypot(exact90.points[0][0] - 4, exact90.points[0][1] - 0) < 1e-9, 'starts at entryPoint [4, 0]');
+  const last90 = exact90.points[exact90.points.length - 1];
+  assert.ok(Math.hypot(last90[0] - 0, last90[1] - 4) < 1e-9, 'ends at exitPoint [0, 4]');
+  const bis90 = [Math.SQRT1_2, Math.SQRT1_2];
+  const perp90 = [-Math.SQRT1_2, Math.SQRT1_2];
+  const halfWidth90 = 4 * Math.SQRT1_2;
+  for (const [x, y] of exact90.points) {
+    assert.ok(x >= -1e-9 && y >= -1e-9, `point [${x}, ${y}] stays inside corner quadrant`);
+    const alongBis = x * bis90[0] + y * bis90[1];
+    const alongPerp = x * perp90[0] + y * perp90[1];
+    assert.ok(alongBis >= halfWidth90 - 1e-9, `point [${x}, ${y}] does not retreat behind entryBis (${alongBis})`);
+    assert.ok(Math.abs(alongPerp) <= halfWidth90 + 1e-9, `point [${x}, ${y}] stays within obround half-width ${halfWidth90} (got ${alongPerp})`);
+  }
+
+  // 2) Deep obround slot (depthMM = 10 > entryBis + halfWidth = 5.6569): straight walls + tangent semicircle
+  const deep90 = generateCornerRelief({
+    style: 'obround',
+    corner: [0, 0],
+    dirIn: [-1, 0],
+    dirOut: [0, 1],
+    thicknessMM: 2,
+    bendRadiusMM: 2,
+    sizeMM: 4,
+    depthMM: 10,
+    arcSegments: 12,
+  });
+  assertSimpleNonSpikePolyline(deep90.points, '90deg depth=10');
+  const maxBis = Math.max(...deep90.points.map(([x, y]) => x * bis90[0] + y * bis90[1]));
+  assert.ok(Math.abs(maxBis - 10) < 1e-6, `deep obround reaches exact depth 10 mm along bisector (got ${maxBis})`);
+  // First segment advances strictly forward along +bis (no backward spike along incoming flange)
+  const firstStepBis = (deep90.points[1][0] - deep90.points[0][0]) * bis90[0] + (deep90.points[1][1] - deep90.points[0][1]) * bis90[1];
+  assert.ok(firstStepBis > 1.0, `expected monotone forward entry wall along +bis (got ${firstStepBis})`);
+
+  // 3) Acute (60°), obtuse (120°), and off-origin tilted 30° frame
+  const rad30 = Math.PI / 6;
+  const rot = ([x, y]) => [x * Math.cos(rad30) - y * Math.sin(rad30), x * Math.sin(rad30) + y * Math.cos(rad30)];
+  for (const [label, corner, dirIn, dirOut] of [
+    ['acute-60', [0, 0], [-1, 0], [Math.cos(Math.PI / 3), Math.sin(Math.PI / 3)]],
+    ['obtuse-120', [0, 0], [-1, 0], [Math.cos((2 * Math.PI) / 3), Math.sin((2 * Math.PI) / 3)]],
+    ['tilted-off-origin-90', [50, -30], rot([-1, 0]), rot([0, 1])],
+  ]) {
+    const r = generateCornerRelief({
+      style: 'obround',
+      corner,
+      dirIn,
+      dirOut,
+      thicknessMM: 2,
+      bendRadiusMM: 2,
+      sizeMM: 4,
+      depthMM: 7,
+      arcSegments: 10,
+    });
+    assertSimpleNonSpikePolyline(r.points, label);
+    assert.ok(Math.hypot(r.points[0][0] - r.entryPoint[0], r.points[0][1] - r.entryPoint[1]) < 1e-9, `${label}: starts at entryPoint`);
+    const last = r.points[r.points.length - 1];
+    assert.ok(Math.hypot(last[0] - r.exitPoint[0], last[1] - r.exitPoint[1]) < 1e-9, `${label}: ends at exitPoint`);
+    assert.ok(r.cutoutAreaMM2 > 0, `${label}: positive cutout area`);
+  }
+});

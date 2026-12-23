@@ -46,6 +46,12 @@ export function computeSpringbackRatio(
   assertFinitePositive('youngsModulusMPa', youngsModulusMPa);
 
   const x = (innerRadiusMm * yieldStrengthMPa) / (youngsModulusMPa * thicknessMm);
+  // Gardiner's elastic-perfectly-plastic cubic K_s = 4x^3 - 3x + 1 is valid only in the
+  // plastic yielding domain x in (0, 0.5). For x >= 0.5, outer-fiber bending stress does
+  // not exceed yield (sigma_max <= sigma_y), so the sheet springs back completely flat (K_s = 0).
+  if (x >= 0.5) {
+    return 0;
+  }
   const raw = 4 * x ** 3 - 3 * x + 1;
   return Math.max(0, Math.min(1, raw));
 }
@@ -72,11 +78,18 @@ export function computeBendSpringback(input: SpringbackInput): SpringbackResult 
     input.youngsModulusMPa,
   );
 
-  if (springbackRatio === 0) {
-    throw new RangeError('Springback ratio evaluated to 0; bend cannot yield permanently');
+  if (springbackRatio <= 0) {
+    throw new RangeError(
+      'Springback ratio evaluated to 0 (purely elastic regime, x >= 0.5); bend cannot yield permanently',
+    );
   }
 
   const compensatedBendAngleDeg = input.targetBendAngleDeg / springbackRatio;
+  if (compensatedBendAngleDeg > 180) {
+    throw new RangeError(
+      `Required compensated bend angle (${compensatedBendAngleDeg.toFixed(2)} deg) exceeds the 180 deg physical sheet self-contact limit`,
+    );
+  }
   const springbackAngleDeg = compensatedBendAngleDeg - input.targetBendAngleDeg;
   const expectedFinalRadiusMm = input.innerRadiusMm / springbackRatio;
 

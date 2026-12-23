@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from 'node:inspector';
-import { evaluateCadPart, booleanAnalytic, brepMassProperties, massPropertiesOf, checkOutput } from '@barocss/cad';
+import { performance } from 'node:perf_hooks';
+import { evaluateCadPart, booleanAnalytic, brepMassProperties, massPropertiesOf, checkOutput, checkBrep } from '@barocss/cad';
 import { cutPiece, cutList, cutListCsv, registerCadFramesOperations } from '../src/index.ts';
 registerCadFramesOperations();
 
@@ -121,4 +122,37 @@ test('FRk6 unsafe placements and finite windows retain the general ordered-envel
     assert.equal(snapshot.outputs.length, 3);
     t.diagnostic(`${name}: observed Boolean calls=${booleans}`);
   }
+});
+
+test('#5159 rounded rect-tube space-frame combining 3-way ordered trim and 45-deg mitre stays fast (< 2 s) and strict-valid', t => {
+  const points = [
+    [0, 0, 0],
+    [500, 0, 0],
+    [500, 350, 0],
+    [0, 350, 0],
+    [0, 0, 300],
+    [500, 0, 300],
+  ];
+  const section = { kind: 'rect-tube', width: 40, height: 40, wall: 3, outerRadius: 5 };
+  // Closed-form cross-section area of 40x40x3 rounded rect-tube with outerRadius=5, innerRadius=2
+  const area5 = 1600 - (4 - Math.PI) * 25 - (34 * 34 - (4 - Math.PI) * 4);
+  const t0 = performance.now();
+  const snap7 = run({
+    id: 'f7_round',
+    kind: 'frame',
+    points,
+    segments: [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 5], [4, 5]],
+    section,
+    corners: { default: 'mitre' },
+  });
+  const elapsedMs = performance.now() - t0;
+  assert.equal(snap7.outputs.length, 7);
+  assert.ok(elapsedMs < 2000, `7-seg rounded frame with mitre + 3-way trim took ${elapsedMs.toFixed(1)} ms (expected < 2000 ms)`);
+  const expectedLengths = [500, 350, 500, 350, 300, 300, 500];
+  snap7.outputs.forEach((o, i) => {
+    assert.equal(o.bodyCount, 1, `member ${i} single body`);
+    assert.equal(checkBrep(o.brep, { strict: true }).valid, true, `member ${i} strict-valid B-Rep`);
+    near(volume(o), area5 * expectedLengths[i], `member ${i} volume`);
+  });
+  t.diagnostic(`#5159 7-seg rounded space-frame elapsed=${elapsedMs.toFixed(1)} ms`);
 });

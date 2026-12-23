@@ -55,9 +55,9 @@ export const GL8 = (() => {
   return [...x.map((v, i) => [(1 - v) / 2, w[i] / 2]), ...x.map((v, i) => [(1 + v) / 2, w[i] / 2])] as [number, number][];
 })();
 // Gauss–Kronrod G7–K15 abscissae and weights on [-1, 1] (symmetric about 0).
-const GK_X = [0, 0.20778495500789847, 0.40584515137739717, 0.58608723546769113, 0.74153118559939444, 0.86486442335976907, 0.94910791234275852, 0.99145537112081264];
-const GK_WK = [0.20948214108472783, 0.20443294007529889, 0.19035057806478541, 0.16900472663926790, 0.14065325971552592, 0.10479001032225018, 0.06309209262997855, 0.02293532201052922];
-const GK_WG = [0.41795918367346939, 0, 0.38183005050511894, 0, 0.27970539148927667, 0, 0.12948496616886969, 0];
+const GK_X = [0, 0.20778495500789848, 0.4058451513773972, 0.5860872354676911, 0.7415311855993945, 0.8648644233597691, 0.9491079123427585, 0.9914553711208126];
+const GK_WK = [0.20948214108472782, 0.20443294007529889, 0.19035057806478542, 0.1690047266392679, 0.14065325971552592, 0.10479001032225017, 0.06309209262997854, 0.02293532201052922];
+const GK_WG = [0.4179591836734694, 0, 0.3818300505051189, 0, 0.27970539148927664, 0, 0.1294849661688697, 0];
 const _intP: [number, number] = [0, 0], _intA: [number, number] = [0, 0], _intB: [number, number] = [0, 0], _intD: [number, number] = [0, 0];
 /** ∫ g(point, derivative) du over [0, 1] of a segment (adaptive Gauss–Kronrod G7–K15, zero-alloc evaluation via segAtInto). */
 export function segIntegral(s: CurveSegment2, g: (p: XY, d: XY) => number): number { return integrate(s, g); }
@@ -77,16 +77,19 @@ function integrate(s: CurveSegment2, g: (p: XY, d: XY) => number): number {
     _intD[0] = (_intB[0] - _intA[0]) * invDu; _intD[1] = (_intB[1] - _intA[1]) * invDu;
     return g(_intP, _intD);
   };
-  const MAX_DEPTH = 12;
+  // Optimal central-difference step in float64 is ~eps^(1/3) (~6e-6). Keeping h fixed at 1e-5
+  // avoids catastrophic cancellation (shrinking h with `half * 1e-3` drove h -> 1e-8 on
+  // large-coordinate curves, injecting float64 roundoff noise that stalled adapt() at MAX_DEPTH; #5159).
+  const FD_STEP = 1e-5;
+  const MAX_DEPTH = 10;
   const adapt = (a: number, b: number, depth: number): number => {
     const mid = 0.5 * (a + b), half = 0.5 * (b - a);
-    const h = Math.min(1e-6, half * 1e-3);
-    const f0 = evalAt(mid, h);
+    const f0 = evalAt(mid, FD_STEP);
     let sumK = GK_WK[0] * f0;
     let sumG = GK_WG[0] * f0;
     for (let i = 1; i < 8; i++) {
       const dx = half * GK_X[i];
-      const fSum = evalAt(mid - dx, h) + evalAt(mid + dx, h);
+      const fSum = evalAt(mid - dx, FD_STEP) + evalAt(mid + dx, FD_STEP);
       sumK += GK_WK[i] * fSum;
       const wg = GK_WG[i];
       if (wg !== 0) sumG += wg * fSum;
