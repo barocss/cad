@@ -1,11 +1,12 @@
 // Rolling-ball lofting, ring tool construction, and end-plane/contact helpers.
-import { BrepError, buildBrep, type Brep } from '../brep/brep-core.js';
+import { BrepError, buildBrep, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { analyticCylinder, analyticTorus } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { basis, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
-  invertOn, norm, pointOn, sectionAt, sheetOf,
+  invertOn, pointOn, sectionAt, sheetOf,
   type Section, type Sheet,
 } from './rolling-ball-sheet.js';
 
@@ -108,17 +109,21 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   const patches = bounds.length - 1, marks = closed ? [...cuts, ...cuts.map(c => c + n), ...cuts.map(c => c - n)] : [...cuts, n - 1];
   // Each patch's end tangents, from its stretch between breaks.
   const segOf = (p: number): [number, number] => { let lo = -Infinity, hi = Infinity; for (const c of marks) { if (c <= bounds[p] && c > lo) lo = c; if (c >= bounds[p + 1] && c < hi) hi = c; } return [lo, hi]; };
-  const vertices: { id: string; point: Point }[] = [], edges: { id: string; curve: Curve; vertices: [string, string] }[] = [], faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; loops: { kind: 'outer'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
+  const vertices: { id: string; point: Point }[] = [], edges: { id: string; curve: Curve; vertices: [string, string] }[] = [], faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; analytic?: AnalyticSurfaceDescriptor; loops: { kind: 'outer'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
   const nb = closed ? patches : patches + 1, bi = (b: number) => closed ? b % patches : b;
   // (A patch whose contact row stays at one point — the apex of a horn torus, where the ball rolls round an edge standing
   // square on a plane, R10.3a — has no edge there: its two faces meet that row in one vertex, a pole.)
   const same = (a: readonly number[], b: readonly number[]) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
   const pole = Array.from({ length: patches }, (_, p) => { for (let i = bounds[p]; i <= bounds[p + 1]; i++) if (!same(rows[4][i % n], rows[4][bounds[p] % n])) return false; return true; });
+  const pole0 = Array.from({ length: patches }, (_, p) => { for (let i = bounds[p]; i <= bounds[p + 1]; i++) if (!same(rows[0][i % n], rows[0][bounds[p] % n])) return false; return true; });
   const v4of = Array.from({ length: nb }, (_, b) => b);
   for (let b = 1; b < nb; b++) if (pole[b - 1]) v4of[b] = v4of[b - 1];
   if (closed && pole[patches - 1]) { const root = v4of[0]; for (let b = nb - 1; b >= 0 && (b === nb - 1 || pole[b]); b--) v4of[b] = root; }
-  const vid = (k: number, b: number) => k === 4 ? `v4_${v4of[bi(b)]}` : `v${k}_${bi(b)}`;
-  for (let b = 0; b < nb; b++) for (let k = 0; k < 5; k++) if (k !== 4 || v4of[b] === b) vertices.push({ id: vid(k, b), point: rows[k][bounds[b] % n] as Point });
+  const v0of = Array.from({ length: nb }, (_, b) => b);
+  for (let b = 1; b < nb; b++) if (pole0[b - 1]) v0of[b] = v0of[b - 1];
+  if (closed && pole0[patches - 1]) { const root = v0of[0]; for (let b = nb - 1; b >= 0 && (b === nb - 1 || pole0[b]); b--) v0of[b] = root; }
+  const vid = (k: number, b: number) => k === 4 ? `v4_${v4of[bi(b)]}` : k === 0 ? `v0_${v0of[bi(b)]}` : `v${k}_${bi(b)}`;
+  for (let b = 0; b < nb; b++) for (let k = 0; k < 5; k++) if ((k !== 4 || v4of[b] === b) && (k !== 0 || v0of[b] === b)) vertices.push({ id: vid(k, b), point: rows[k][bounds[b] % n] as Point });
   // Section edges at each bound: lines between corners k and k+1 (k < 4), the arc from corner 4 (T2) to 0 (T1).
   for (let b = 0; b < nb; b++) {
     const sc = used[bounds[b] % n];
@@ -128,35 +133,167 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // All 5 * patches side faces share the same cyclic (u, v) orientation around the lofted tube; compute one consistent
   // outward orientation from the fillet faces (k = 4, tested against ball centre near.c without a polygon-centroid
   // heuristic that can Möbius-flip acute dart sections, #5053).
-  const pendingSideFaces: { id: string; name: string; surface: Surface; uses: { edge: string; sense: 'forward' | 'reversed' }[]; fillet: boolean; near: Section }[] = [];
+  const pendingSideFaces: { id: string; name: string; surface: Surface; analytic?: AnalyticSurfaceDescriptor; uses: { edge: string; sense: 'forward' | 'reversed' }[]; fillet: boolean; near: Section }[] = [];
   let filletOutVotes = 0;
   for (let p = 0; p < patches; p++) {
     const i0 = bounds[p], i1 = bounds[p + 1], spans = i1 - i0, knots = splineKnots(spans);
     const [sa, sb] = segOf(p), ends = (vals: number[][]) => { const d: number[][] = []; d[i0 % n] = segmentDerivative(vals, i0, sa, sb, closed).slice(); d[i1 % n] = segmentDerivative(vals, i1, sa, sb, closed).slice(); return d; };
     const along = [0, 1, 2, 3, 4].map(k => splinePoles(rows[k], ends(rows[k]), i0, i1) as Point[]);
-    for (let k = 0; k < 5; k++) if (k !== 4 || !pole[p]) edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 3, knots, controlPoints: along[k], weights: along[k].map(() => 1) }, vertices: [vid(k, p), vid(k, p + 1)] });
+    // Recognize exact straight circular-cylinder fillet patches (constant cross-section translated linearly
+    // along a straight axis) and emit compact degree 2x1 analytic cylinder faces instead of cubic strips (#5152).
+    const linearSec = !!used[0].linear;
+    let exactCyl: { origin: Point; axis: Point; radius: number; sStart: Section; sEnd: Section } | null = null;
+    if (!pole[p] && !linearSec && !inner && spans >= 1) {
+      const sStart = used[i0 % n], sEnd = used[i1 % n];
+      const axisVec = sub(sEnd.c, sStart.c), axisLen = len(axisVec);
+      const r0 = len(sub(sStart.corners[0], sStart.c)), w0 = sStart.w;
+      if (axisLen > 1e-9 && r0 > 1e-9 && w0 > 1e-9 && w0 < 1 - 1e-9) {
+        const ax = scale(axisVec, 1 / axisLen);
+        const tolCyl = 1e-9 * Math.max(1, axisLen, r0);
+        const checkStation = (sc: Section, t: number): boolean => {
+          const cExp = add(sStart.c, scale(axisVec, t));
+          if (len(sub(sc.c, cExp)) > tolCyl) return false;
+          if (Math.abs(sc.w - w0) > 1e-9) return false;
+          if (len(sub(sc.corners[0], add(sStart.corners[0], scale(axisVec, t)))) > tolCyl) return false;
+          if (len(sub(sc.corners[4], add(sStart.corners[4], scale(axisVec, t)))) > tolCyl) return false;
+          if (len(sub(sc.mid, add(sStart.mid, scale(axisVec, t)))) > tolCyl) return false;
+          const v0 = sub(sc.corners[0], sc.c), v4 = sub(sc.corners[4], sc.c);
+          return Math.abs(dot(v0, ax)) <= tolCyl && Math.abs(dot(v4, ax)) <= tolCyl
+            && Math.abs(len(v0) - r0) <= tolCyl && Math.abs(len(v4) - r0) <= tolCyl;
+        };
+        let ok = true;
+        for (let idx = i0; idx <= i1 && ok; idx++) {
+          if (!checkStation(used[idx % n], (idx - i0) / spans)) ok = false;
+        }
+        for (let idx = i0; idx < i1 && ok; idx++) {
+          const biIdx = idx % n;
+          if (biIdx < between.length && !checkStation(between[biIdx], (idx - i0 + 0.5) / spans)) ok = false;
+        }
+        if (ok) exactCyl = { origin: sStart.c, axis: ax, radius: r0, sStart, sEnd };
+      }
+    }
+    let exactTorus: { poleCorner: 0 | 4; arcCorner: 0 | 4; center: Point; axis: Point; radius: number; wU: number; wV: number; A: Point; midM: Point; midArc: Point; sStart: Section; sEnd: Section } | null = null;
+    const torusPoleCorner: 0 | 4 | null = pole[p] && !pole0[p] ? 4 : pole0[p] && !pole[p] ? 0 : null;
+    if (torusPoleCorner !== null && !linearSec && !inner && spans >= 1) {
+      const arcCorner: 0 | 4 = torusPoleCorner === 4 ? 0 : 4;
+      const sStart = used[i0 % n], sEnd = used[i1 % n];
+      const A = sStart.corners[torusPoleCorner];
+      const u0 = sub(sStart.c, A), u1 = sub(sEnd.c, A);
+      const r0 = len(u0), r1 = len(u1), wU = sStart.w;
+      const cr = cross(u0, u1), crLen = len(cr);
+      if (r0 > 1e-9 && Math.abs(r1 - r0) <= 1e-9 * Math.max(1, r0) && wU > 1e-9 && wU < 1 - 1e-9 && crLen > 1e-9 * r0 * r0) {
+        const ax = scale(cr, 1 / crLen);
+        const e0 = scale(u0, 1 / r0), e1 = scale(u1, 1 / r1);
+        const cosTheta = Math.max(-1, Math.min(1, dot(e0, e1)));
+        if (cosTheta > -0.95) {
+          const theta = Math.acos(cosTheta), wV = Math.cos(theta / 2);
+          const tolT = 1e-7 * Math.max(1, r0);
+          const d0 = sub(sStart.corners[arcCorner], A), dM = sub(sStart.mid, A);
+          const h0 = dot(d0, ax), rad0 = dot(d0, e0);
+          const hM = dot(dM, ax), radM = dot(dM, e0);
+          const checkTorusStation = (sc: Section): boolean => {
+            if (len(sub(sc.corners[torusPoleCorner], A)) > tolT) return false;
+            if (Math.abs(sc.w - wU) > 1e-7) return false;
+            const u = sub(sc.c, A), ru = len(u);
+            if (Math.abs(dot(u, ax)) > tolT || Math.abs(ru - r0) > tolT) return false;
+            const er = scale(u, 1 / ru);
+            if (dot(cross(e0, er), ax) < -1e-6 || dot(cross(er, e1), ax) < -1e-6) return false;
+            const expArc = add(A, add(scale(ax, h0), scale(er, rad0)));
+            const expM = add(A, add(scale(ax, hM), scale(er, radM)));
+            return len(sub(sc.corners[arcCorner], expArc)) <= tolT && len(sub(sc.mid, expM)) <= tolT;
+          };
+          let ok = true;
+          for (let idx = i0; idx <= i1 && ok; idx++) {
+            if (!checkTorusStation(used[idx % n])) ok = false;
+          }
+          for (let idx = i0; idx < i1 && ok; idx++) {
+            const biIdx = idx % n;
+            if (biIdx < between.length && !checkTorusStation(between[biIdx])) ok = false;
+          }
+          if (ok) {
+            const bis = unit(add(e0, e1));
+            const midArc = add(A, add(scale(ax, h0), scale(bis, rad0 / wV)));
+            const midM = add(A, add(scale(ax, hM), scale(bis, radM / wV)));
+            exactTorus = { poleCorner: torusPoleCorner, arcCorner, center: A, axis: ax, radius: r0, wU, wV, A, midM, midArc, sStart, sEnd };
+          }
+        }
+      }
+    }
+    for (let k = 0; k < 5; k++) if ((k !== 4 || !pole[p]) && (k !== 0 || !pole0[p])) {
+      if (exactCyl && (k === 0 || k === 4)) {
+        edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [exactCyl.sStart.corners[k], exactCyl.sEnd.corners[k]], weights: [1, 1] }, vertices: [vid(k, p), vid(k, p + 1)] });
+      } else if (exactTorus && k === exactTorus.arcCorner) {
+        edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [exactTorus.sStart.corners[k], exactTorus.midArc, exactTorus.sEnd.corners[k]], weights: [1, exactTorus.wV, 1] }, vertices: [vid(k, p), vid(k, p + 1)] });
+      } else {
+        edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 3, knots, controlPoints: along[k], weights: along[k].map(() => 1) }, vertices: [vid(k, p), vid(k, p + 1)] });
+      }
+    }
     const hm = splinePoles(mid, ends(mid), i0, i1), midPoles = hm.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]] as Point), midW = hm.map(h => h[3]);
     const near = used[(i0 + Math.floor(spans / 2)) % n];
     for (let k = 0; k < 5; k++) {
       // Face k: corner k to corner k+1 across (the fillet: corner 4 → mid → corner 0), along the patch.
-      const fillet = k === 4, next = (k + 1) % 5, linear = !!used[0].linear;
-      const innerRows = fillet && !linear && inner ? inner.map(rowsJ => splinePoles(rowsJ, ends(rowsJ), i0, i1) as Point[]) : null;
-      const cps = fillet ? (linear ? [along[4], along[0]] : innerRows ? [along[4], ...innerRows, along[0]] : [along[4], midPoles, along[0]]) : [along[k], along[next]];
-      const wts = fillet ? (linear ? [along[4].map(() => 1), along[0].map(() => 1)] : innerRows ? cps.map(r => r.map(() => 1)) : [along[4].map(() => 1), midW, along[0].map(() => 1)]) : [along[k].map(() => 1), along[next].map(() => 1)];
-      const du = fillet ? cps.length - 1 : 1;
-      const surface: Surface = { kind: 'surface', id: `f${k}_${p}`, degreeU: du, degreeV: 3, knotsU: bezierKnots(du), knotsV: knots, controlPoints: cps, weights: wts };
+      const fillet = k === 4, next = (k + 1) % 5, linear = linearSec;
+      let surface: Surface;
+      let analytic: AnalyticSurfaceDescriptor | undefined;
+      if (fillet && exactCyl) {
+        const w0 = exactCyl.sStart.w;
+        surface = {
+          kind: 'surface',
+          id: `f${k}_${p}`,
+          degreeU: 2,
+          degreeV: 1,
+          knotsU: [0, 0, 0, 1, 1, 1],
+          knotsV: [0, 0, 1, 1],
+          controlPoints: [
+            [exactCyl.sStart.corners[4], exactCyl.sEnd.corners[4]],
+            [exactCyl.sStart.mid, exactCyl.sEnd.mid],
+            [exactCyl.sStart.corners[0], exactCyl.sEnd.corners[0]],
+          ],
+          weights: [[1, 1], [w0, w0], [1, 1]],
+        };
+        analytic = analyticCylinder(exactCyl.origin, exactCyl.axis, exactCyl.radius, -1);
+      } else if (fillet && exactTorus) {
+        const { poleCorner, A, wU, wV, midM, midArc, sStart, sEnd } = exactTorus;
+        const row4: Point[] = poleCorner === 4 ? [A, A, A] : [sStart.corners[4], midArc, sEnd.corners[4]];
+        const row0: Point[] = poleCorner === 0 ? [A, A, A] : [sStart.corners[0], midArc, sEnd.corners[0]];
+        surface = {
+          kind: 'surface',
+          id: `f${k}_${p}`,
+          degreeU: 2,
+          degreeV: 2,
+          knotsU: [0, 0, 0, 1, 1, 1],
+          knotsV: [0, 0, 0, 1, 1, 1],
+          controlPoints: [
+            row4,
+            [sStart.mid, midM, sEnd.mid],
+            row0,
+          ],
+          weights: [
+            [1, wV, 1],
+            [wU, wU * wV, wU],
+            [1, wV, 1],
+          ],
+        };
+        analytic = analyticTorus(exactTorus.center, exactTorus.axis, exactTorus.radius, exactTorus.radius, -1);
+      } else {
+        const innerRows = fillet && !linear && inner ? inner.map(rowsJ => splinePoles(rowsJ, ends(rowsJ), i0, i1) as Point[]) : null;
+        const cps = fillet ? (linear ? [along[4], along[0]] : innerRows ? [along[4], ...innerRows, along[0]] : [along[4], midPoles, along[0]]) : [along[k], along[next]];
+        const wts = fillet ? (linear ? [along[4].map(() => 1), along[0].map(() => 1)] : innerRows ? cps.map(r => r.map(() => 1)) : [along[4].map(() => 1), midW, along[0].map(() => 1)]) : [along[k].map(() => 1), along[next].map(() => 1)];
+        const du = fillet ? cps.length - 1 : 1;
+        surface = { kind: 'surface', id: `f${k}_${p}`, degreeU: du, degreeV: 3, knotsU: bezierKnots(du), knotsV: knots, controlPoints: cps, weights: wts };
+      }
       // Its loop: along corner k, the section edge at the patch's end, back along corner k+1, the section edge at its
       // start — clockwise in (u, v), so about −(Su × Sv). Facing out along +(Su × Sv) (away from the section's middle),
       // the loop is turned and the face kept forward; otherwise the face is reversed.
-      const uses = [{ edge: `a${k}_${p}`, sense: 'forward' as const }, { edge: `s${k}_${closed ? (p + 1) % patches : p + 1}`, sense: 'forward' as const }, { edge: `a${next}_${p}`, sense: 'reversed' as const }, { edge: `s${k}_${p}`, sense: 'reversed' as const }].filter(u => !(pole[p] && u.edge === `a4_${p}`));
+      const uses = [{ edge: `a${k}_${p}`, sense: 'forward' as const }, { edge: `s${k}_${closed ? (p + 1) % patches : p + 1}`, sense: 'forward' as const }, { edge: `a${next}_${p}`, sense: 'reversed' as const }, { edge: `s${k}_${p}`, sense: 'reversed' as const }].filter(u => !(pole[p] && u.edge === `a4_${p}`) && !(pole0[p] && u.edge === `a0_${p}`));
       if (fillet) filletOutVotes += facesOut(surface, near, true) ? 1 : -1;
-      pendingSideFaces.push({ id: `f${k}_${p}`, name: fillet ? `${id}.face` : k === 0 || k === 3 ? `${id}.wall` : `${id}.tool`, surface, uses, fillet, near });
+      pendingSideFaces.push({ id: `f${k}_${p}`, name: fillet ? `${id}.face` : k === 0 || k === 3 ? `${id}.wall` : `${id}.tool`, surface, analytic, uses, fillet, near });
     }
   }
   const tubeOut = filletOutVotes >= 0;
   for (const pf of pendingSideFaces) {
     // (The walls at the contacts are `${id}.wall`: a contact face, found by name after any clip.)
-    faces.push({ id: pf.id, name: pf.name, surface: pf.surface, sense: tubeOut ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: tubeOut ? turned(pf.uses) : pf.uses }] });
+    faces.push({ id: pf.id, name: pf.name, surface: pf.surface, ...(pf.analytic ? { analytic: pf.analytic } : {}), sense: tubeOut ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: tubeOut ? turned(pf.uses) : pf.uses }] });
   }
   // An open loft's caps: the end sections, in their planes, facing back at the start and on at the end.
   if (!closed) for (const [b, sign] of [[0, -1], [patches, 1]] as const) {

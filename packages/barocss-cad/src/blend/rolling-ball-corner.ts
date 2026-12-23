@@ -1,7 +1,7 @@
 // Rolling-ball corner & cliff fillet solver (R10.3a, D92 / R10.4b, D96).
 import { BrepError, type Brep } from '../brep/brep-core.js';
-import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { curveDomain, curveEvaluator, evaluateCurve } from '../core/math.js';
+import { planar } from '../brep/brep-tessellate.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
@@ -10,8 +10,8 @@ import {
 } from './rolling-ball-sheet.js';
 import { loftTool } from './rolling-ball-loft.js';
 import {
-  breakBeyond, breakOnEnd, chainPath, contactOk, contactsOf, curveDistance, curveTangent, extendedSurface, footOn, getFixedStations, growSides, insideFace, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
-  type Check, type Ext, type Face, type FilletCornerReport, type FilletReport, type FirstStation, type RingInput, type Side,
+  breakBeyond, breakOnEnd, chainPath, contactOk, contactsOf, curveDistance, curveTangent, extendedSurface, footOn, getFixedStations, insideFace, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
+  type Check, type Ext, type FilletReport, type FirstStation, type RingInput, type Side,
 } from './rolling-ball-chain.js';
 import {
   across, cornerStation, cornerTrace, edgeNormals, planeThrough, slerpUnit, smooth, solveCliff, solveCorner, spanAt, withinWedge,
@@ -181,8 +181,41 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     }
     return null;
   };
+  const isStraightLoopCurve = (c: Curve): boolean => {
+    if (c.degree === 1 && c.controlPoints.length === 2) return true;
+    const [t0, t1] = curveDomain(c);
+    const p0 = evaluateCurve(c, t0), p1 = evaluateCurve(c, t1);
+    const d = sub(p1, p0), cLen = len(d);
+    if (cLen <= 1e-12 * scaleMM) return false;
+    const u = scale(d, 1 / cLen);
+    for (const f of [0.25, 0.5, 0.75]) {
+      const q = sub(evaluateCurve(c, t0 + f * (t1 - t0)), p0);
+      if (len(sub(q, scale(u, dot(q, u)))) > 1e-9 * Math.max(scaleMM, cLen)) return false;
+    }
+    return true;
+  };
+  const loopStraight = input.loop.map(l => isStraightLoopCurve(l.curve));
+  const planeA = As.map(sd => sd.face.analytic?.kind === 'plane' || planar(sd.face.surface as Surface));
+  const planeB = Bs.map(sd => sd.face.analytic?.kind === 'plane' || planar(sd.face.surface as Surface));
+  const isStraightRange = (xA: number, xB: number, lo: number, hi: number): boolean => {
+    if (!(xB - xA > 1e-9 * L)) return false;
+    if (!closed && (xA < -1e-9 * L || xB > L + 1e-9 * L)) return false;
+    const shifts = closed ? [-L, 0, L] : [0];
+    for (let c = 0; c < n; c++) {
+      const c0 = path.starts[c], c1 = c + 1 < n ? path.starts[c + 1] : L;
+      for (const shift of shifts) {
+        if (Math.min(c1 + shift, xB) - Math.max(c0 + shift, xA) > 1e-9 * L && !loopStraight[c]) return false;
+      }
+    }
+    const tA = spanAt(P, hd, xA, lo, hi).t;
+    const tM = spanAt(P, hd, 0.5 * (xA + xB), lo, hi).t;
+    const tB = spanAt(P, hd, xB, lo, hi).t;
+    return dot(tA, tM) > 1 - 1e-9 && dot(tA, tB) > 1 - 1e-9;
+  };
   const cliffsIn = (sp: Extract<Span, { kind: 'edge' }>, si: number): Span[] => {
-    const m = Math.max(16, 2 * Math.ceil(N0 * sp.length / (L + rolls.reduce((a, x) => a + x.length, 0)) / 2)), parts: Span[] = [];
+    const { ia, ib } = facesIn(sp);
+    const spStraightPlanar = !prof && ia.every(i => planeA[i]) && ib.every(i => planeB[i]) && isStraightRange(sp.x0, sp.x1, sp.lo, sp.hi);
+    const m = spStraightPlanar ? 16 : Math.max(16, 2 * Math.ceil(N0 * sp.length / (L + rolls.reduce((a, x) => a + x.length, 0)) / 2)), parts: Span[] = [];
     let solver = solverOn(sp, seedOf(si, sp.x0)), cur: Extract<Span, { kind: 'edge' }> = { ...sp };
     let face: { st: Station; a: number; b: number; x: number } | null = null, cl: { c: Cliff; first: CliffBall; last: CliffBall; x0: number; xLast: number } | null = null;
     for (let j = 0; j <= m; j++) {
@@ -327,7 +360,9 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       continue;
     }
     if (sp.kind === 'cliff') { breaks.push({ rho: sp.rho, a: -1, b: -1, span: si }); continue; }
-    const { solve } = solverOn(sp, seedOf(si, sp.x0)), m = Math.max(8, 2 * Math.ceil(N0 * sp.length / total / 2)), first: { st: Station; a: number; b: number; x: number }[] = [];
+    const { solve, ia, ib } = solverOn(sp, seedOf(si, sp.x0));
+    const spStraightPlanar = !prof && ia.every(i => planeA[i]) && ib.every(i => planeB[i]) && isStraightRange(sp.x0, sp.x1, sp.lo, sp.hi);
+    const m = spStraightPlanar ? 16 : Math.max(8, 2 * Math.ceil(N0 * sp.length / total / 2)), first: { st: Station; a: number; b: number; x: number }[] = [];
     for (let j = 0; j <= m; j++) {
       const x = sp.x0 + sp.length * j / m, got = solve(x, first.at(-1), beside(x));
       if (!got) throw leaves(P(x));
@@ -375,12 +410,44 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
   // (Breaks at one place are one: the later's faces.)
   for (let k = breaks.length - 1; k > 0; k--) if (breaks[k].rho - breaks[k - 1].rho < 1e-6 * total && breaks[k].span === breaks[k - 1].span) { breaks[k - 1] = { ...breaks[k], rho: breaks[k - 1].rho }; breaks.splice(k, 1); }
   // 2. Stations evenly within each stretch between breaks, refined as the h⁴ rate predicts.
+  //    Straight planar–planar constant-radius stretches have an exact cylindrical fillet cross-section
+  //    at any station count, so keep them at 6 stations (1 lofted patch) and concentrate adaptive
+  //    refinement on curved / corner / cliff stretches (#5152).
   const edgesRolled = [...rolls.map(x => x.k.edge), ...spans.flatMap(sp => sp.kind === 'cliff' ? [sp.c.edge] : [])];
-  for (let N = getFixedStations() ?? N0, tries = 0; ; tries++) {
+  const fixedStations = getFixedStations();
+  const straightStretch = breaks.map((br, k) => {
+    if (prof || fixedStations) return false;
+    const sp = spans[br.span];
+    if (sp.kind !== 'edge' || br.a < 0 || br.b < 0 || !planeA[br.a] || !planeB[br.b]) return false;
+    const a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
+    return isStraightRange(sp.x0 + (a0 - sp.rho), sp.x0 + (a1 - sp.rho), sp.lo, sp.hi);
+  });
+  const hasStraightStretch = straightStretch.some(Boolean);
+  let curvedTotal = 0;
+  let curvedCount = 0;
+  for (let k = 0; k < breaks.length; k++) {
+    if (straightStretch[k]) continue;
+    const a0 = breaks[k].rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
+    curvedTotal += a1 - a0;
+    curvedCount++;
+  }
+  const initialN = fixedStations
+    ?? (hasStraightStretch
+      ? (curvedCount > 0
+        ? Math.max(curvedCount * 16, 2 * Math.ceil(curvedTotal / (rMin / 4) / 2))
+        : breaks.length * 6)
+      : N0);
+  for (let N = initialN, tries = 0; ; tries++) {
     if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [], radiiOf: number[] = [], sheetsOf: [Sheet | null, Sheet | null][] = [];
     for (let k = 0; k < breaks.length; k++) {
-      const br = breaks[k], a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total, cnt = Math.max(4, 2 * Math.round(N * (a1 - a0) / total / 2)), sp = spans[br.span], last = !closed && k === breaks.length - 1;
+      const br = breaks[k], a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
+      const cnt = straightStretch[k]
+        ? 6
+        : hasStraightStretch
+          ? Math.max(4, 2 * Math.round(N * (a1 - a0) / Math.max(curvedTotal, 1e-12) / 2))
+          : Math.max(4, 2 * Math.round(N * (a1 - a0) / total / 2));
+      const sp = spans[br.span], last = !closed && k === breaks.length - 1;
       cuts.push(sols.length / 2);
       if (sp.kind === 'corner') {
         const roll = rolls[sp.k];
