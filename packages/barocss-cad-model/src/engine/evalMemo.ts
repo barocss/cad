@@ -187,6 +187,19 @@ export function contentKey(doc: StudioDoc): string {
   return key;
 }
 const evaluationKeys = new WeakMap<StudioDoc, string>();
+/**
+ * Count of leading nodes shared identically by `a` and `b` (0 if parameters differ).
+ * Uses the per-node WeakMap `nodeKey` cache so prefix seed selection stays O(min(|a|, |b|)) without re-stringifying.
+ */
+export function matchingPrefixNodeCount(a: StudioDoc, b: StudioDoc): number {
+  if (plainJson(a.parameters ?? null) !== plainJson(b.parameters ?? null)) return 0;
+  const len = Math.min(a.nodes.length, b.nodes.length);
+  let matched = 0;
+  while (matched < len && (a.nodes[matched] === b.nodes[matched] || nodeKey(a.nodes[matched]) === nodeKey(b.nodes[matched]))) {
+    matched++;
+  }
+  return matched;
+}
 /** What an evaluation of the document reads, as a key. */
 export function evaluationKey(doc: StudioDoc): string {
   const hit = evaluationKeys.get(doc);

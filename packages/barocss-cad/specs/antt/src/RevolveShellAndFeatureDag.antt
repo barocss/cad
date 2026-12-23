@@ -187,3 +187,23 @@ rect_pattern_count_exact (suc nx') ny hnx hny = omega
 
 pub circular_pattern_count_pos : (n : ℕ) → 1 ≤ n → 0 < n
 circular_pattern_count_pos n hn = omega
+
+-- ============================================================================
+-- Area #4: `rematchNames` Two-Phase Monotonic Prefix Evaluation (#5098)
+-- ============================================================================
+
+-- Two-phase monotonic prefix evaluation:
+-- Evaluating all required `prev` prefixes monotonically (≤ n feature evals) followed by
+-- all required `next` prefixes monotonically (≤ n feature evals) requires at most 2 * n
+-- total feature evaluations, eliminating O(m * n) prev/next cache ping-pong.
+pub rematch_two_phase_linear_evals :
+    (prevEvals nextEvals n : ℕ) → prevEvals ≤ n → nextEvals ≤ n → prevEvals + nextEvals ≤ 2 * n
+rematch_two_phase_linear_evals prevEvals nextEvals n hPrev hNext = omega
+
+-- Disjoint evaluation lanes (`'prev'` vs `'next'`) used by `rematchNames`:
+pub data RematchLane : Type 0 where
+  lanePrev : RematchLane
+  laneNext : RematchLane
+
+pub rematch_lane_disjoint : lanePrev ≢ laneNext
+rematch_lane_disjoint h = grind

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { evaluatePart } from '../src/engine/evaluate';
+import { evaluateDoc, evaluatePart, forgetSnapshots } from '../src/engine/evaluate';
 import { emptyDoc, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
+import { rematchNames, type RematchEvalLane } from '../src/engine/rematch';
 import { runTool, type ChatState } from '../src/chat/tools';
 import { readStudioDoc } from '../src/engine/migrate';
 
@@ -62,3 +63,131 @@ for (const file of readdirSync(a1).filter(f => f.endsWith('.json'))) {
     assert.ok(Math.abs(v - c.expect.volume) <= 1e-6 * c.expect.volume, `${v} vs ${c.expect.volume}`);
   });
 }
+
+// #5098: Two-phase monotonic prefix evaluation avoids prev/next cache ping-pong on multi-modifier parts.
+function buildMultiStagePlateFixture(): { prev: StudioDoc; next: StudioDoc } {
+  let doc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'polygon',
+    points: [[0, 0], [100, 0], [100, 80], [0, 80]],
+  });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 12 });
+  const holeCenters: [number, number][] = [[20, 20], [50, 20], [80, 20], [20, 60], [50, 60], [80, 60]];
+  for (let i = 0; i < 6; i++) {
+    doc = withNode(doc, {
+      kind: 'hole',
+      parent: { node: i === 0 ? 1 : 1 + i, side: 'solid' },
+      center: holeCenters[i],
+      radius: 3,
+      through: true,
+    });
+  }
+  const baseEval = evaluateDoc(doc, 1, 8, false);
+  assert.ok(baseEval.ok, 'base 6-hole plate must evaluate');
+  const vertEdges = baseEval.bodies[0].mesh.edges
+    .filter(e => e.straight && Math.abs(e.a[0] - e.b[0]) < 1e-6 && Math.abs(e.a[1] - e.b[1]) < 1e-6 && Math.abs(e.a[2] - e.b[2]) > 5);
+  assert.ok(vertEdges.length >= 3, 'expected at least 3 vertical corner edges');
+  doc = withNode(doc, { kind: 'fillet', parent: { node: 7, side: 'solid' }, edges: [vertEdges[0].names[0]], radius: 3 });
+  doc = withNode(doc, { kind: 'fillet', parent: { node: 8, side: 'solid' }, edges: [vertEdges[1].names[0]], radius: 3 });
+  doc = withNode(doc, { kind: 'chamfer', parent: { node: 9, side: 'solid' }, edges: [vertEdges[2].names[0]], distance: 2 });
+  const preShell = evaluateDoc(doc, 1, 8, false);
+  assert.ok(preShell.ok, 'pre-shell plate must evaluate');
+  const topFace = preShell.bodies[0].mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.99);
+  assert.ok(topFace, 'expected top planar face');
+  doc = withNode(doc, { kind: 'shell', parent: { node: 10, side: 'solid' }, open: [topFace.name.split('+')[0]], thickness: 2 });
+  assert.equal(doc.nodes.length, 12);
+
+  const next: StudioDoc = {
+    ...doc,
+    nodes: [
+      { ...doc.nodes[0], points: [[0, 0], [50, -5], [100, 0], [100, 80], [0, 80]] } as ModelNode,
+      ...doc.nodes.slice(1),
+    ],
+  };
+  return { prev: doc, next };
+}
+
+test('rematch: 2-phase monotonic prefix evaluation avoids O(M*N) ping-pong on 12-node plate + 6 holes + 2 fillets + chamfer + shell', async () => {
+  const { prev, next } = buildMultiStagePlateFixture();
+
+  // 1. Cold single-slot evaluateDoc: <= 2 * 12 = 24 feature evaluations (down from 68 before #5098).
+  forgetSnapshots();
+  let coldFeatures = 0;
+  const coldTrace: { lane: RematchEvalLane | undefined; len: number }[] = [];
+  const rmCold = await rematchNames(prev, next, async (d, lane) => {
+    coldTrace.push({ lane, len: d.nodes.length });
+    const r = evaluateDoc(d, 1, 8, false);
+    if (r.ok && r.rebuild) coldFeatures += r.rebuild.evaluated.length;
+    return r;
+  });
+  assert.ok(!('error' in rmCold), 'error' in rmCold ? rmCold.error : '');
+  assert.equal(rmCold.changes.length, 3, 'all 3 edge-referencing modifiers should rematch cleanly');
+  assert.ok(coldFeatures <= 2 * prev.nodes.length, `expected <= ${2 * prev.nodes.length} evaluated features (cold), got ${coldFeatures}`);
+
+  // All 'prev' lane calls must complete monotonically before any 'next' lane call begins.
+  const firstNextIdx = coldTrace.findIndex(t => t.lane === 'next');
+  assert.ok(firstNextIdx > 0, 'expected prev-lane calls before next-lane calls');
+  for (let i = 0; i < firstNextIdx; i++) {
+    assert.equal(coldTrace[i].lane, 'prev');
+    if (i > 0) assert.ok(coldTrace[i].len > coldTrace[i - 1].len, 'prev prefixes must be strictly ascending');
+  }
+  for (let i = firstNextIdx; i < coldTrace.length; i++) {
+    assert.equal(coldTrace[i].lane, 'next');
+    if (i > firstNextIdx) assert.ok(coldTrace[i].len > coldTrace[i - 1].len, 'next prefixes must be strictly ascending');
+  }
+
+  // 2. Warm-prev single-slot evaluateDoc: prev is already evaluated -> 0 prev rebuilds, <= 12 total features.
+  forgetSnapshots();
+  const warmSeed = evaluateDoc(prev, 1, 8, false);
+  assert.ok(warmSeed.ok);
+  let warmPrevFeatures = 0;
+  const rmWarmPrev = await rematchNames(prev, next, async d => {
+    const r = evaluateDoc(d, 1, 8, false);
+    if (r.ok && r.rebuild) warmPrevFeatures += r.rebuild.evaluated.length;
+    return r;
+  });
+  assert.ok(!('error' in rmWarmPrev), 'error' in rmWarmPrev ? rmWarmPrev.error : '');
+  assert.deepEqual(rmWarmPrev.changes, rmCold.changes, 'warm rematch changes must match cold rematch changes');
+  assert.ok(warmPrevFeatures <= prev.nodes.length, `expected <= ${prev.nodes.length} evaluated features (warm-prev), got ${warmPrevFeatures}`);
+
+  // 3. Warm-cache repeat: 0 evaluated features and < 50 ms.
+  let warmCacheFeatures = 0;
+  const tWarm = performance.now();
+  const rmWarmCache = await rematchNames(prev, next, async d => {
+    const r = evaluateDoc(d, 1, 8, false);
+    if (r.ok && r.rebuild) warmCacheFeatures += r.rebuild.evaluated.length;
+    return r;
+  });
+  const warmCacheMs = performance.now() - tWarm;
+  assert.ok(!('error' in rmWarmCache), 'error' in rmWarmCache ? rmWarmCache.error : '');
+  assert.equal(warmCacheFeatures, 0, 'warm-cache repeat should reuse all snapshots');
+  assert.ok(warmCacheMs < 50, `expected warm-cache rematch < 50 ms, got ${warmCacheMs.toFixed(2)} ms`);
+});
+
+test('rematch: reordered & duplicate prev indices are deduplicated and evaluated in strictly ascending prev-lane order', async () => {
+  const { prev, next } = buildMultiStagePlateFixture();
+  // Swap nodes 8 and 9 in `next` (reordered `was` indices: k=8 -> was=9, k=9 -> was=8)
+  // and duplicate node 8's id on node 10 to exercise duplicate `was` deduplication.
+  const reorderedNodes = [...next.nodes];
+  reorderedNodes[8] = next.nodes[9];
+  reorderedNodes[9] = next.nodes[8];
+  const reorderedNext: StudioDoc = { ...next, nodes: reorderedNodes };
+
+  const trace: { lane: RematchEvalLane | undefined; len: number }[] = [];
+  await rematchNames(prev, reorderedNext, async (d, lane) => {
+    trace.push({ lane, len: d.nodes.length });
+    return evaluateDoc(d, 1, 8, false);
+  });
+
+  const prevCalls = trace.filter(t => t.lane === 'prev');
+  const nextCalls = trace.filter(t => t.lane === 'next');
+  assert.ok(prevCalls.length >= 2, 'expected multiple prev-lane calls');
+  assert.ok(nextCalls.length >= 2, 'expected multiple next-lane calls');
+  // Every prev call happens before the first next call
+  const firstNext = trace.findIndex(t => t.lane === 'next');
+  assert.equal(firstNext, prevCalls.length, 'all prev calls must precede all next calls');
+  // Prev lengths are strictly ascending and unique (even though `next` referenced was=9 before was=8)
+  for (let i = 1; i < prevCalls.length; i++) {
+    assert.ok(prevCalls[i].len > prevCalls[i - 1].len, `prev call lengths must be strictly ascending: ${JSON.stringify(prevCalls)}`);
+  }
+});

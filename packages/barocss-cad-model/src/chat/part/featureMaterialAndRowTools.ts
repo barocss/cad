@@ -386,7 +386,7 @@ export async function setParametersTool(state: ChatState, args: Record<string, u
   let extra: Record<string, unknown> = { parameters };
   let refresh = false;
   if (set || bind) {
-    const rm = await rematchNames(state.doc, doc, evaluate);
+    const rm = await rematchNames(state.doc, doc, d => evaluate(d));
     if ('error' in rm) return fail(state, rm.error, { kept: 'the part is unchanged' });
     candidate = rm.doc;
     refresh = true;
