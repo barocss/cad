@@ -221,8 +221,6 @@ function findBoxExcursion(
 }
 
 const inside = (P: Patch, p: XY, slack = 0) => p[0] >= P.box[0][0] - slack && p[0] <= P.box[1][0] + slack && p[1] >= P.box[0][1] - slack && p[1] <= P.box[1][1] + slack;
-/** Within a hundredth of each side's length of the patch's box. */
-const nearBox = (P: Patch, p: XY) => { const [[u0, v0], [u1, v1]] = P.box, su = 0.01 * (u1 - u0), sv = 0.01 * (v1 - v0); return p[0] >= u0 - su && p[0] <= u1 + su && p[1] >= v0 - sv && p[1] <= v1 + sv; };
 /** Nearest point of a patch to x by Newton (from a start), unclamped (callers test the box). */
 function project(P: Patch, x: Point, start: XY, s: MarchScratch): XY {
   let pu = start[0], pv = start[1];
@@ -1432,6 +1430,21 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       modelScale = Math.max(modelScale, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
     }
     const fitTol = 10 * linearToleranceMM(modelScale);
+    const inPatch = (P: Patch, p: XY): boolean => {
+      const [[u0, v0], [u1, v1]] = P.box;
+      const su = Math.min(fitTol, 1e-6 * Math.max(1, u1 - u0));
+      const sv = Math.min(fitTol, 1e-6 * Math.max(1, v1 - v0));
+      return p[0] >= u0 - su && p[0] <= u1 + su && p[1] >= v0 - sv && p[1] <= v1 + sv;
+    };
+    // Require true surface convergence (|A(pa) - B(pb)| <= fitTol) and strict domain containment so
+    // unconverged Newton midpoints or excursions onto a patch's tangent-plane extension (e.g. past
+    // a sphere pole, #5122) are never spliced into the Hermite chain.
+    const validHit = (r: { pa: XY; pb: XY; x: Point } | null, ref: Point, maxDisp: number): r is { pa: XY; pb: XY; x: Point } =>
+      r !== null
+      && len(sub(r.x, ref)) < maxDisp
+      && inPatch(on.A, r.pa)
+      && inPatch(on.B, r.pb)
+      && len(sub(on.A.at(r.pa), on.B.at(r.pb))) <= fitTol;
     const uvA = close(chain.uvA), uvB = close(chain.uvB), P: Point[] = [pts[0]], T: Point[] = [tans[0]];
     const refine = (x0: Point, t0: Point, a0: XY, b0: XY, x1: Point, t1: Point, a1: XY, b1: XY, depth: number): void => {
       const d = len(sub(x1, x0));
@@ -1445,10 +1458,13 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       const projA = project(on.A, x, seedA, scratch);
       const projB = project(on.B, x, seedB, scratch);
       let r = onBoth(on.A, on.B, projA, projB, scratch, { o: x, n: dir });
-      if (!r || !nearBox(on.A, r.pa) || !nearBox(on.B, r.pb)) {
+      if (!validHit(r, x, d * 0.5)) {
         r = onBoth(on.A, on.B, project(on.A, x, a0, scratch), project(on.B, x, b0, scratch), scratch, { o: x, n: dir });
       }
-      if (r && len(sub(r.x, x)) < d * 0.5 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
+      if (!validHit(r, x, d * 0.5)) {
+        r = onBoth(on.A, on.B, project(on.A, x, a1, scratch), project(on.B, x, b1, scratch), scratch, { o: x, n: dir });
+      }
+      if (validHit(r, x, d * 0.5)) {
         const c = cross(normalOf(on.A, r.pa, scratch), normalOf(on.B, r.pb, scratch));
         const cl = len(c);
         const tolNow = depth === 0 ? 3 * fitTol : fitTol;
@@ -1463,7 +1479,6 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
             surfDev > tolNow
             && dot(sub(r.x, x0), chord) > 0
             && dot(sub(x1, r.x), chord) > 0
-            && len(sub(on.A.at(r.pa), on.B.at(r.pb))) <= fitTol
           ) {
             needRefine = true;
           }
@@ -1484,11 +1499,12 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       const d = len(sub(pts[i + 1], pts[i])) || 1;
       const subs: { x: Point; t: Point; a: XY; b: XY }[] = [{ x: pts[i], t: tans[i], a: uvA[i], b: uvB[i] }];
       for (let j = 1; j < 4; j++) {
-        const { x, dx } = hermite(pts, tans, i, d, j / 4), k = j < 2 ? i : i + 1, dir = unit(dx);
-        const r = onBoth(on.A, on.B, project(on.A, x, uvA[k], scratch), project(on.B, x, uvB[k], scratch), scratch, { o: x, n: dir });
-        // (Not a point Newton took off either patch: beside a ball's pole, from a hint across it, the ball's u ran to
-        // −21091 and the point found lay on the surface's extension, 1.2e-5 mm off the ball. L4 fuzz 110, D235.)
-        if (r && len(sub(r.x, x)) < d / 4 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
+        const { x, dx } = hermite(pts, tans, i, d, j / 4), k = j < 2 ? i : i + 1, alt = j < 2 ? i + 1 : i, dir = unit(dx);
+        let r = onBoth(on.A, on.B, project(on.A, x, uvA[k], scratch), project(on.B, x, uvB[k], scratch), scratch, { o: x, n: dir });
+        if (!validHit(r, x, d / 4)) {
+          r = onBoth(on.A, on.B, project(on.A, x, uvA[alt], scratch), project(on.B, x, uvB[alt], scratch), scratch, { o: x, n: dir });
+        }
+        if (validHit(r, x, d / 4)) {
           subs.push({ x: r.x, t: tangentAtEndpoint(on.A, on.B, r.pa, r.pb, dir, scratch, 1e-4), a: r.pa, b: r.pb });
         }
       }

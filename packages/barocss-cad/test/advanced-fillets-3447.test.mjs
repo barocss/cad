@@ -7,19 +7,23 @@ import {
   BarocssError,
   BrepError,
   analyzeFullRoundFillet,
+  booleanAnalytic,
   brepFromPrismatic,
   checkBrep,
   filletEdgesChordWidth,
   filletEdgesConicRho,
+  filletEdgesResilient,
   filletSetbackVertexBlend,
   finishBrepEdges,
   fullRoundFillet,
   kernelDiagnosticOf,
   brepMassProperties,
   prismaticFromProfile,
+  revolveProfile,
+  transformBrep,
 } from '../dist/index.js';
 import { buildBrokenReferenceDiagnostic } from '../dist/brep/tnp-reference-diagnostics.js';
-import { createBoxBrep } from '../dist/api/index.js';
+import { createBoxBrep, createCylinderBrep } from '../dist/api/index.js';
 
 function makeBox(dx, dy, dz, tag = 'box') {
   const prism = prismaticFromProfile({
@@ -403,4 +407,70 @@ test('#5102: filletEdgesConicRho / finishBrepEdges reject malformed options.radi
     assert.equal(diag.diagnosticCode, 'TNP_BROKEN_REFERENCE');
     assert.equal(typeof diag.entityIds[0], 'string');
   }
+});
+
+test('#5123: filletEdgesResilient on cyl ∪ rot(torus) ∪ rot(revolve) stitches strictly manifold without STITCH_OPEN_EDGE (seed 25018)', () => {
+  const mulberry = (a) => () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rng = mulberry(25018);
+  const v = Array.from({ length: 40 }, () => rng());
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const axisAngleMat = (axis, ang) => {
+    const l = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+    const x = axis[0] / l, y = axis[1] / l, z = axis[2] / l;
+    const c = Math.cos(ang), s = Math.sin(ang), t = 1 - c;
+    return [
+      t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+      t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+      t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+    ];
+  };
+  const h0 = 10 + v[5] * 14;
+  const cyl = transformBrep(createCylinderBrep(3 + v[4] * 6, h0, { id: 's25018_p0' }), {
+    matrix: I,
+    offset: [(v[1] - 0.5) * 12, (v[2] - 0.5) * 12, (v[3] - 0.5) * 8 - h0 / 2],
+  });
+  const R = 6 + v[11] * 6, r = 1.8 + v[12] * 2.5;
+  const tor = transformBrep(revolveProfile({
+    id: 's25018_p1',
+    profile: [
+      { kind: 'arc', start: [R - r, 0], center: [R, 0], direction: 'ccw' },
+      { kind: 'arc', start: [R + r, 0], center: [R, 0], direction: 'ccw' },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [(v[8] - 0.5) * 12, (v[9] - 0.5) * 12, (v[10] - 0.5) * 8] });
+  const torRot = transformBrep(tor, { matrix: axisAngleMat([v[15] - 0.5, v[16] - 0.5, v[17] - 0.5], (v[18] - 0.5) * Math.PI), offset: [0, 0, 0] }, '_r');
+  const r1 = 5 + v[23] * 5, r2 = 3 + v[24] * 4, hr = 10 + v[25] * 10;
+  const rev = transformBrep(revolveProfile({
+    id: 's25018_p2',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [r1, 0] },
+      { kind: 'line', start: [r2, hr * 0.6] },
+      { kind: 'line', start: [r1 * 0.7, hr] },
+      { kind: 'line', start: [0, hr] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [(v[20] - 0.5) * 12, (v[21] - 0.5) * 12, (v[22] - 0.5) * 8] });
+  const revRot = transformBrep(rev, { matrix: axisAngleMat([v[28] - 0.5, v[29] - 0.5, v[30] - 0.5], (v[31] - 0.5) * Math.PI), offset: [0, 0, 0] }, '_r');
+
+  const u1 = booleanAnalytic(cyl, torRot, 'union', { id: 's25018_u1' });
+  const u2 = booleanAnalytic(u1, revRot, 'union', { id: 's25018_u2' });
+  const preChk = checkBrep(u2, { strict: true });
+  assert.equal(preChk.valid, true, `#5123 pre-fillet strict check failed: ${preChk.issues.join('; ')}`);
+  const preVol = brepMassProperties(u2, 1, { quadratureSegments: 32 }).volume;
+
+  const res = filletEdgesResilient(u2, [u2.edges[0].name], 0.35);
+  const postChk = checkBrep(res.brep, { strict: true });
+  assert.equal(postChk.valid, true, `#5123 post-fillet strict check failed: ${postChk.issues.join('; ')}`);
+  assert.equal(postChk.counts.bodies, 1, '#5123 post-fillet bodies');
+  assert.equal(postChk.counts.shells, 1, '#5123 post-fillet shells');
+  const postVol = brepMassProperties(res.brep, 1, { quadratureSegments: 32 }).volume;
+  assert.ok(postVol > 0 && postVol < preVol, `#5123 convex rim fillet must reduce volume: ${postVol} vs ${preVol}`);
 });

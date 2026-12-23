@@ -264,6 +264,74 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         droppedSpurPieces.add(pi);
       }
     }
+    // Targeted open-edge T-junction split (#5124): if a 1-use open edge passes within curveSnapTol
+    // (the same tolerance edgeOf uses to pair edges) of a vertex belonging to other 1-use open edges
+    // (e.g. a sphere seam crossing a cutting plane near a pole, 2.3e-6 mm off the plane), split ONLY
+    // that open edge at the open-edge vertices without disturbing already-manifold 2-use edges.
+    const preUse = new Int32Array(edges.length);
+    for (let pi = 0; pi < loops.length; pi++) {
+      for (let li = 0; li < loops[pi].length; li++) {
+        const ring = loops[pi][li];
+        for (let ki = 0; ki < ring.length; ki++) preUse[ring[ki].index]++;
+      }
+    }
+    const openVerts = new Set<number>();
+    for (let ei = 0; ei < preUse.length; ei++) {
+      if (preUse[ei] === 1) {
+        openVerts.add(edges[ei].v[0]);
+        openVerts.add(edges[ei].v[1]);
+      }
+    }
+    if (openVerts.size > 0) {
+      const openVertList = [...openVerts];
+      for (let pi = 0; pi < loops.length; pi++) {
+        if (frozenAt[pi]) continue;
+        piece = pi;
+        const ls = loops[pi];
+        for (let li = 0; li < ls.length; li++) {
+          const ring = ls[li];
+          let changed = false;
+          for (let ki = 0; ki < ring.length; ki++) {
+            const idx = ring[ki].index;
+            if (idx < preUse.length && preUse[idx] === 1) { changed = true; break; }
+          }
+          if (!changed) continue;
+          const nextRing: ReturnType<typeof edgeOf>[] = [];
+          for (let ki = 0; ki < ring.length; ki++) {
+            const co = ring[ki], idx = co.index;
+            if (idx >= preUse.length || preUse[idx] !== 1) { nextRing.push(co); continue; }
+            const rec = edges[idx], a = rec.v[0], b = rec.v[1], k = edgeCurveOf(rec);
+            let stops: { t: number; v: number }[] | null = null;
+            for (let vi = 0; vi < openVertList.length; vi++) {
+              const v = openVertList[vi];
+              if (v === a || v === b) continue;
+              const t = onCurve(k, P[v], curveSnapTol);
+              if (t !== null) {
+                if (stops === null) stops = [{ t: 0, v: a }];
+                stops.push({ t, v });
+              }
+            }
+            if (stops === null) { nextRing.push(co); continue; }
+            stops.sort((x, y) => x.t - y.t);
+            stops.push({ t: 1, v: b });
+            const subs: ReturnType<typeof edgeOf>[] = [];
+            for (let si = 0; si + 1 < stops.length; si++) {
+              if (stops[si].v !== stops[si + 1].v) {
+                subs.push(edgeOf(part(k, stops[si].t, stops[si + 1].t, P[stops[si].v], P[stops[si + 1].v]), stops[si].v, stops[si + 1].v));
+              }
+            }
+            if (co.sense === 'forward') {
+              for (let si = 0; si < subs.length; si++) nextRing.push(subs[si]);
+            } else {
+              for (let si = subs.length - 1; si >= 0; si--) {
+                nextRing.push({ edge: subs[si].edge, sense: subs[si].sense === 'forward' ? 'reversed' : 'forward', index: subs[si].index });
+              }
+            }
+          }
+          ls[li] = nextRing;
+        }
+      }
+    }
   }
   if (nonManifold === 'split') splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point in solid/split modes; shared geometric vertex in `keep` mode (#9).
