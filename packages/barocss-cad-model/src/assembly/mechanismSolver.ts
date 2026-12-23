@@ -73,6 +73,8 @@ export interface MechanismSolveOptions {
   readonly tolerance?: number;
   /** Angular residual scale factor in mm/rad (default 50). */
   readonly angularScaleMm?: number;
+  /** Enforce joint angleLimitsDeg and positionLimitsMm via an outer active-set loop (default false). */
+  readonly enforceLimits?: boolean;
 }
 
 export interface MechanismSolveResult {
@@ -188,6 +190,17 @@ function worldFrame(b: BodyState, f: OrthonormalFrame): OrthonormalFrame {
   };
 }
 
+function unwrapAngleDeg(rawDeg: number, refDeg: number): number {
+  return rawDeg + 360 * Math.round((refDeg - rawDeg) / 360);
+}
+
+interface ActiveJointLimit {
+  readonly jointIndex: number;
+  readonly kind: 'angle' | 'position';
+  readonly side: 'min' | 'max';
+  readonly boundValue: number;
+}
+
 function evalJointResiduals(
   joint: MechanismJoint,
   bA: BodyState,
@@ -196,19 +209,49 @@ function evalJointResiduals(
   fB: OrthonormalFrame,
   angScale: number,
   out: number[],
+  enforceLimits = false,
 ): void {
   const wA = worldFrame(bA, fA);
   const wB = worldFrame(bB, fB);
   const dp = sub(wB.o, wA.o);
 
   const pushZAlign = () => {
-    // 2 smooth equations enforcing zB || +zA (if dot < 0, use cross-product norm kick to escape 180 deg)
+    // 2 smooth equations enforcing zB || +zA (smooth C0 transition for c < -0.99 approaching angScale * PI at c = -1)
     const c = dot(wA.z, wB.z);
-    if (c >= -0.999) {
-      out.push(angScale * dot(wA.z, wB.x), angScale * dot(wA.z, wB.y));
+    const rx = dot(wA.z, wB.x);
+    const ry = dot(wA.z, wB.y);
+    if (c >= -0.99) {
+      out.push(angScale * rx, angScale * ry);
     } else {
-      out.push(angScale * Math.PI, 0);
+      const clampedC = Math.max(-1, Math.min(1, c));
+      const theta = Math.acos(clampedC);
+      const t = (-0.99 - clampedC) / 0.01;
+      const s0 = Math.sqrt(1 - 0.99 * 0.99);
+      const mag = s0 + t * (theta - s0);
+      const projLen = Math.hypot(rx, ry);
+      if (projLen > 1e-12) {
+        const k = (angScale * mag) / projLen;
+        out.push(rx * k, ry * k);
+      } else {
+        out.push(angScale * mag, 0);
+      }
     }
+  };
+
+  const clampAngleTarget = (targetDeg: number): number => {
+    if (enforceLimits && joint.angleLimitsDeg && joint.angleLimitsDeg[0] <= joint.angleLimitsDeg[1]) {
+      const [lo, hi] = joint.angleLimitsDeg;
+      return Math.max(lo, Math.min(hi, unwrapAngleDeg(targetDeg, 0.5 * (lo + hi))));
+    }
+    return targetDeg;
+  };
+
+  const clampPositionTarget = (targetMm: number): number => {
+    if (enforceLimits && joint.positionLimitsMm && joint.positionLimitsMm[0] <= joint.positionLimitsMm[1]) {
+      const [lo, hi] = joint.positionLimitsMm;
+      return Math.max(lo, Math.min(hi, targetMm));
+    }
+    return targetMm;
   };
 
   switch (joint.kind) {
@@ -223,7 +266,7 @@ function evalJointResiduals(
       out.push(dp[0], dp[1], dp[2]);
       pushZAlign();
       if (joint.angleDeg !== undefined) {
-        const rad = (joint.angleDeg * Math.PI) / 180;
+        const rad = (clampAngleTarget(joint.angleDeg) * Math.PI) / 180;
         const c = Math.cos(rad), s = Math.sin(rad);
         const xT = add(scale(wA.x, c), scale(wA.y, s));
         const yT = add(scale(wA.x, -s), scale(wA.y, c));
@@ -238,7 +281,7 @@ function evalJointResiduals(
       const twist = Math.atan2(dot(wA.y, wB.x), dot(wA.x, wB.x));
       out.push(angScale * twist);
       if (joint.positionMm !== undefined) {
-        out.push(dot(dp, wA.z) - joint.positionMm);
+        out.push(dot(dp, wA.z) - clampPositionTarget(joint.positionMm));
       }
       break;
     }
@@ -246,14 +289,14 @@ function evalJointResiduals(
       out.push(dot(dp, wA.x), dot(dp, wA.y));
       pushZAlign();
       if (joint.angleDeg !== undefined) {
-        const rad = (joint.angleDeg * Math.PI) / 180;
+        const rad = (clampAngleTarget(joint.angleDeg) * Math.PI) / 180;
         const c = Math.cos(rad), s = Math.sin(rad);
         const xT = add(scale(wA.x, c), scale(wA.y, s));
         const yT = add(scale(wA.x, -s), scale(wA.y, c));
         out.push(angScale * Math.atan2(dot(yT, wB.x), dot(xT, wB.x)));
       }
       if (joint.positionMm !== undefined) {
-        out.push(dot(dp, wA.z) - joint.positionMm);
+        out.push(dot(dp, wA.z) - clampPositionTarget(joint.positionMm));
       }
       break;
     }
@@ -262,7 +305,7 @@ function evalJointResiduals(
       break;
     }
     case 'planar': {
-      out.push(dot(dp, wA.z) - (joint.positionMm ?? 0));
+      out.push(dot(dp, wA.z) - clampPositionTarget(joint.positionMm ?? 0));
       pushZAlign();
       break;
     }
@@ -397,13 +440,35 @@ function buildSystem(bodies: readonly MechanismBody[], joints: readonly Mechanis
   return { states, stateById, freeIndices, frames };
 }
 
+function evalActiveLimitResidual(
+  item: ReturnType<typeof buildSystem>['frames'][number],
+  limit: ActiveJointLimit,
+  angScale: number,
+): number {
+  const wA = worldFrame(item.bA, item.fA);
+  const wB = worldFrame(item.bB, item.fB);
+  if (limit.kind === 'angle') {
+    const rawDeg = (Math.atan2(dot(wA.y, wB.x), dot(wA.x, wB.x)) * 180) / Math.PI;
+    return angScale * (((unwrapAngleDeg(rawDeg, limit.boundValue) - limit.boundValue) * Math.PI) / 180);
+  }
+  const dp = sub(wB.o, wA.o);
+  return dot(dp, wA.z) - limit.boundValue;
+}
+
 function evalAllResiduals(
   frames: ReturnType<typeof buildSystem>['frames'],
   angScale: number,
+  activeLimits?: readonly ActiveJointLimit[],
+  enforceLimits = false,
 ): number[] {
   const r: number[] = [];
   for (const item of frames) {
-    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, r);
+    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, r, enforceLimits);
+  }
+  if (activeLimits) {
+    for (const limit of activeLimits) {
+      r.push(evalActiveLimitResidual(frames[limit.jointIndex], limit, angScale));
+    }
   }
   return r;
 }
@@ -414,6 +479,8 @@ function computeJacobian(
   frames: ReturnType<typeof buildSystem>['frames'],
   m: number,
   angScale: number,
+  activeLimits?: readonly ActiveJointLimit[],
+  enforceLimits = false,
 ): number[][] {
   const nVars = freeIndices.length * 6;
   const J: number[][] = Array.from({ length: m }, () => new Array<number>(nVars).fill(0));
@@ -438,7 +505,7 @@ function computeJacobian(
         const w: Vec3 = [k === 3 ? h : 0, k === 4 ? h : 0, k === 5 ? h : 0];
         b.R = matMul(expSO3(w), origR);
       }
-      const rPlus = evalAllResiduals(frames, angScale);
+      const rPlus = evalAllResiduals(frames, angScale, activeLimits, enforceLimits);
 
       // -h perturbation
       if (k < 3) {
@@ -449,7 +516,7 @@ function computeJacobian(
         const w: Vec3 = [k === 3 ? -h : 0, k === 4 ? -h : 0, k === 5 ? -h : 0];
         b.R = matMul(expSO3(w), origR);
       }
-      const rMinus = evalAllResiduals(frames, angScale);
+      const rMinus = evalAllResiduals(frames, angScale, activeLimits, enforceLimits);
 
       // Restore
       b.p = origP;
@@ -467,13 +534,14 @@ function computeJacobian(
 function measureJointStates(
   frames: ReturnType<typeof buildSystem>['frames'],
   angScale: number,
+  enforceLimits = false,
 ): { readonly joints: SolvedJointState[]; readonly limitViolations: string[] } {
   const out: SolvedJointState[] = [];
   const violations: string[] = [];
 
   for (const item of frames) {
     const res: number[] = [];
-    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, res);
+    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, res, enforceLimits);
     const maxResidual = res.reduce((acc, v) => Math.max(acc, Math.abs(v)), 0);
     const wA = worldFrame(item.bA, item.fA);
     const wB = worldFrame(item.bB, item.fB);
@@ -485,13 +553,16 @@ function measureJointStates(
     let limitViolation: string | undefined;
 
     if (item.joint.kind === 'revolute' || item.joint.kind === 'cylindrical') {
-      angleDeg = (Math.atan2(dot(wA.y, wB.x), dot(wA.x, wB.x)) * 180) / Math.PI;
+      const rawAngleDeg = (Math.atan2(dot(wA.y, wB.x), dot(wA.x, wB.x)) * 180) / Math.PI;
       if (item.joint.angleLimitsDeg) {
         const [lo, hi] = item.joint.angleLimitsDeg;
+        angleDeg = unwrapAngleDeg(rawAngleDeg, 0.5 * (lo + hi));
         if (angleDeg < lo - 1e-4 || angleDeg > hi + 1e-4) {
           limitViolation = `${item.joint.id}: angle ${angleDeg.toFixed(2)}° outside [${lo}°, ${hi}°]`;
           violations.push(limitViolation);
         }
+      } else {
+        angleDeg = rawAngleDeg;
       }
     }
     if (item.joint.kind === 'slider' || item.joint.kind === 'cylindrical' || item.joint.kind === 'planar') {
@@ -533,80 +604,225 @@ export function solveClosedLoopMechanism(
   const maxIter = options.maxIterations ?? 80;
   const tol = options.tolerance ?? 1e-6;
   const angScale = options.angularScaleMm ?? 50;
+  const enforceLimits = options.enforceLimits === true;
   const { states, freeIndices, frames } = buildSystem(bodies, joints);
 
   const nVars = freeIndices.length * 6;
-  let r = evalAllResiduals(frames, angScale);
-  const m = r.length;
-  let cost = 0.5 * r.reduce((s, v) => s + v * v, 0);
-  let maxRes = r.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
-  let lambda = 1e-4;
-  let iter = 0;
+  const activeSet = new Map<string, ActiveJointLimit>();
+  const activeLimitWeight = 1e4;
+  const maxOuterPasses = enforceLimits ? 10 : 1;
 
-  while (iter < maxIter && maxRes > tol && nVars > 0 && m > 0) {
-    iter++;
-    const J = computeJacobian(states, freeIndices, frames, m, angScale);
+  let mBase = evalAllResiduals(frames, angScale, undefined, enforceLimits).length;
+  let totalIter = 0;
+  let rFinal: number[] = evalAllResiduals(frames, angScale, undefined, enforceLimits);
 
-    // Normal equations: (J^T J + lambda * I) delta = -J^T r
-    const JTJ: number[][] = Array.from({ length: nVars }, () => new Array<number>(nVars).fill(0));
-    const g = new Array<number>(nVars).fill(0);
-    for (let row = 0; row < m; row++) {
-      const Jr = J[row];
-      const rv = r[row];
+  for (let outer = 0; outer < maxOuterPasses; outer++) {
+    const activeList = enforceLimits ? Array.from(activeSet.values()) : [];
+    let r = evalAllResiduals(frames, angScale, activeList, enforceLimits);
+    const m = r.length;
+    mBase = m - activeList.length;
+
+    const weightedCost = (res: readonly number[]): number => {
+      let s = 0;
+      for (let i = 0; i < res.length; i++) {
+        const v = i >= mBase ? res[i] * activeLimitWeight : res[i];
+        s += v * v;
+      }
+      return 0.5 * s;
+    };
+
+    let cost = weightedCost(r);
+    let maxRes = r.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+    let lambda = 1e-4;
+    let iter = 0;
+
+    while (iter < maxIter && maxRes > tol && nVars > 0 && m > 0) {
+      iter++;
+      const J = computeJacobian(states, freeIndices, frames, m, angScale, activeList, enforceLimits);
+
+      // Normal equations: (J^T W^2 J + lambda * I) delta = -J^T W^2 r
+      const JTJ: number[][] = Array.from({ length: nVars }, () => new Array<number>(nVars).fill(0));
+      const g = new Array<number>(nVars).fill(0);
+      for (let row = 0; row < m; row++) {
+        const w = row >= mBase ? activeLimitWeight : 1;
+        const w2 = w * w;
+        const Jr = J[row];
+        const rv = r[row];
+        for (let i = 0; i < nVars; i++) {
+          const Jri = Jr[i];
+          if (Jri === 0) continue;
+          const w2Jri = w2 * Jri;
+          g[i] -= w2Jri * rv;
+          for (let j = i; j < nVars; j++) {
+            JTJ[i][j] += w2Jri * Jr[j];
+          }
+        }
+      }
       for (let i = 0; i < nVars; i++) {
-        const Jri = Jr[i];
-        if (Jri === 0) continue;
-        g[i] -= Jri * rv;
-        for (let j = i; j < nVars; j++) {
-          JTJ[i][j] += Jri * Jr[j];
+        for (let j = 0; j < i; j++) JTJ[i][j] = JTJ[j][i];
+      }
+
+      let accepted = false;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const A = JTJ.map((row, i) => row.map((v, j) => (i === j ? v + lambda : v)));
+        const delta = solveLinear(A, g);
+        if (!delta) {
+          lambda = Math.min(1e10, lambda * 10);
+          continue;
+        }
+
+        // Trial update
+        const saved = freeIndices.map(idx => ({ p: [...states[idx].p] as Vec3, R: [...states[idx].R] as Mat3 }));
+        for (let fi = 0; fi < freeIndices.length; fi++) {
+          const b = states[freeIndices[fi]];
+          const base = fi * 6;
+          b.p = [b.p[0] + delta[base], b.p[1] + delta[base + 1], b.p[2] + delta[base + 2]];
+          b.R = matMul(expSO3([delta[base + 3], delta[base + 4], delta[base + 5]]), b.R);
+        }
+
+        const rNew = evalAllResiduals(frames, angScale, activeList, enforceLimits);
+        const costNew = weightedCost(rNew);
+        if (costNew < cost) {
+          r = rNew;
+          cost = costNew;
+          maxRes = r.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+          lambda = Math.max(1e-10, lambda * 0.3);
+          accepted = true;
+          break;
+        }
+        // Reject and increase damping
+        for (let fi = 0; fi < freeIndices.length; fi++) {
+          states[freeIndices[fi]].p = saved[fi].p;
+          states[freeIndices[fi]].R = saved[fi].R;
+        }
+        lambda = Math.min(1e10, lambda * 5);
+      }
+
+      if (!accepted) break;
+    }
+
+    totalIter += iter;
+    rFinal = r;
+
+    if (!enforceLimits) break;
+
+    // 1. Check inactive joint limits and activate any violated bounds.
+    let activatedAny = false;
+    for (let ji = 0; ji < frames.length; ji++) {
+      const item = frames[ji];
+      const wA = worldFrame(item.bA, item.fA);
+      const wB = worldFrame(item.bB, item.fB);
+      if ((item.joint.kind === 'revolute' || item.joint.kind === 'cylindrical') && item.joint.angleLimitsDeg) {
+        const [lo, hi] = item.joint.angleLimitsDeg;
+        const rawDeg = (Math.atan2(dot(wA.y, wB.x), dot(wA.x, wB.x)) * 180) / Math.PI;
+        const angDeg = unwrapAngleDeg(rawDeg, 0.5 * (lo + hi));
+        const minKey = `${ji}:angle:min`;
+        const maxKey = `${ji}:angle:max`;
+        if (!activeSet.has(minKey) && !activeSet.has(maxKey)) {
+          if (angDeg < lo - 1e-5) {
+            activeSet.set(minKey, { jointIndex: ji, kind: 'angle', side: 'min', boundValue: lo });
+            activatedAny = true;
+          } else if (angDeg > hi + 1e-5) {
+            activeSet.set(maxKey, { jointIndex: ji, kind: 'angle', side: 'max', boundValue: hi });
+            activatedAny = true;
+          }
+        }
+      }
+      if (
+        (item.joint.kind === 'slider' || item.joint.kind === 'cylindrical' || item.joint.kind === 'planar') &&
+        item.joint.positionLimitsMm
+      ) {
+        const [lo, hi] = item.joint.positionLimitsMm;
+        const posMm = dot(sub(wB.o, wA.o), wA.z);
+        const minKey = `${ji}:position:min`;
+        const maxKey = `${ji}:position:max`;
+        if (!activeSet.has(minKey) && !activeSet.has(maxKey)) {
+          if (posMm < lo - 1e-5) {
+            activeSet.set(minKey, { jointIndex: ji, kind: 'position', side: 'min', boundValue: lo });
+            activatedAny = true;
+          } else if (posMm > hi + 1e-5) {
+            activeSet.set(maxKey, { jointIndex: ji, kind: 'position', side: 'max', boundValue: hi });
+            activatedAny = true;
+          }
         }
       }
     }
-    for (let i = 0; i < nVars; i++) {
-      for (let j = 0; j < i; j++) JTJ[i][j] = JTJ[j][i];
+
+    if (activatedAny) {
+      continue;
     }
 
-    let accepted = false;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const A = JTJ.map((row, i) => row.map((v, j) => (i === j ? v + lambda : v)));
-      const delta = solveLinear(A, g);
-      if (!delta) {
-        lambda = Math.min(1e10, lambda * 10);
-        continue;
+    // 2. All inactive bounds are feasible; check least-squares Lagrange multipliers for active bounds.
+    if (activeList.length > 0 && nVars > 0) {
+      const JFull = computeJacobian(states, freeIndices, frames, m, angScale, activeList, enforceLimits);
+      const gBase = new Array<number>(nVars).fill(0);
+      for (let row = 0; row < mBase; row++) {
+        const Jr = JFull[row];
+        const rv = rFinal[row];
+        for (let i = 0; i < nVars; i++) {
+          gBase[i] += Jr[i] * rv;
+        }
       }
 
-      // Trial update
-      const saved = freeIndices.map(idx => ({ p: [...states[idx].p] as Vec3, R: [...states[idx].R] as Mat3 }));
-      for (let fi = 0; fi < freeIndices.length; fi++) {
-        const b = states[freeIndices[fi]];
-        const base = fi * 6;
-        b.p = [b.p[0] + delta[base], b.p[1] + delta[base + 1], b.p[2] + delta[base + 2]];
-        b.R = matMul(expSO3([delta[base + 3], delta[base + 4], delta[base + 5]]), b.R);
+      const nAct = activeList.length;
+      const gram: number[][] = Array.from({ length: nAct }, () => new Array<number>(nAct).fill(0));
+      const rhs = new Array<number>(nAct).fill(0);
+      for (let i = 0; i < nAct; i++) {
+        const Ji = JFull[mBase + i];
+        let rg = 0;
+        for (let k = 0; k < nVars; k++) rg += Ji[k] * gBase[k];
+        rhs[i] = -rg;
+        for (let j = i; j < nAct; j++) {
+          const Jj = JFull[mBase + j];
+          let s = 0;
+          for (let k = 0; k < nVars; k++) s += Ji[k] * Jj[k];
+          gram[i][j] = s + (i === j ? 1e-12 : 0);
+          gram[j][i] = gram[i][j];
+        }
       }
 
-      const rNew = evalAllResiduals(frames, angScale);
-      const costNew = 0.5 * rNew.reduce((s, v) => s + v * v, 0);
-      if (costNew < cost) {
-        r = rNew;
-        cost = costNew;
-        maxRes = r.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
-        lambda = Math.max(1e-10, lambda * 0.3);
-        accepted = true;
-        break;
+      const multipliers = solveLinear(gram, rhs);
+      if (multipliers) {
+        let worstKey: string | null = null;
+        let worstViolation = 1e-6;
+        for (let i = 0; i < nAct; i++) {
+          const lim = activeList[i];
+          const lam = multipliers[i];
+          // For 'max' (q <= hi), valid multiplier has lam >= 0; invalid has lam < 0.
+          // For 'min' (q >= lo), valid multiplier has lam <= 0; invalid has lam > 0.
+          const violation = lim.side === 'max' ? -lam : lam;
+          if (violation > worstViolation) {
+            worstViolation = violation;
+            worstKey = `${lim.jointIndex}:${lim.kind}:${lim.side}`;
+          }
+        }
+        if (worstKey !== null) {
+          activeSet.delete(worstKey);
+          continue;
+        }
       }
-      // Reject and increase damping
-      for (let fi = 0; fi < freeIndices.length; fi++) {
-        states[freeIndices[fi]].p = saved[fi].p;
-        states[freeIndices[fi]].R = saved[fi].R;
-      }
-      lambda = Math.min(1e10, lambda * 5);
     }
 
-    if (!accepted) break;
+    break;
   }
 
-  const rmsResidual = m > 0 ? Math.sqrt((2 * cost) / m) : 0;
-  const { joints: jointStates, limitViolations } = measureJointStates(frames, angScale);
+  let baseSumSq = 0;
+  let maxResBase = 0;
+  for (let i = 0; i < mBase; i++) {
+    const v = rFinal[i];
+    baseSumSq += v * v;
+    const av = Math.abs(v);
+    if (av > maxResBase) maxResBase = av;
+  }
+  let activeLimitsSatisfied = true;
+  for (let i = mBase; i < rFinal.length; i++) {
+    if (Math.abs(rFinal[i]) > tol) {
+      activeLimitsSatisfied = false;
+      break;
+    }
+  }
+  const rmsResidual = mBase > 0 ? Math.sqrt(baseSumSq / mBase) : 0;
+  const { joints: jointStates, limitViolations } = measureJointStates(frames, angScale, enforceLimits);
   const poses: SolvedBodyPose[] = states.map(s => ({
     id: s.id,
     position: s.p,
@@ -615,9 +831,9 @@ export function solveClosedLoopMechanism(
   }));
 
   return {
-    converged: maxRes <= tol,
-    iterations: iter,
-    maxResidual: maxRes,
+    converged: maxResBase <= tol && activeLimitsSatisfied,
+    iterations: totalIter,
+    maxResidual: maxResBase,
     rmsResidual,
     poses,
     joints: jointStates,

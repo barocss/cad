@@ -11,6 +11,13 @@ export type CurveSegment =
   | { kind: 'arc'; center: Vec3; axis: Vec3; radius: number; start: Vec3; end: Vec3; sweep: number }
   | { kind: 'nurbs'; degree: number; knots: number[]; controlPoints: Vec3[]; weights: number[] };
 
+export interface PathEvalOptions {
+  /** Wrap arc-length / normalized ratio periodically across `u = 1 -> 0` for closed loops. */
+  readonly closed?: boolean;
+  /** Select left (`1`, default) or right (`-1`) limit at exact interior segment seams and C0 NURBS knots. */
+  readonly seamBias?: -1 | 1;
+}
+
 export interface PathSample {
   point: Vec3;
   tangent: Vec3;
@@ -18,9 +25,9 @@ export interface PathSample {
   normal: Vec3;
   /** Frame +Y (`cross(normal, tangent)`), forming right-handed `[tangent, binormal, normal]`. */
   binormal: Vec3;
-  /** Clamped arc-length in `[0, length]` (mm). */
+  /** Clamped (or wrapped when `closed: true`) arc-length in `[0, length]` (mm). */
   s: number;
-  /** Clamped normalized ratio in `[0, 1]`. */
+  /** Clamped (or wrapped when `closed: true`) normalized ratio in `[0, 1]`. */
   u: number;
   /** Total path length (mm). */
   length: number;
@@ -45,6 +52,10 @@ const GL8_W = [
 ] as const;
 
 const clamp = (v: number, lo: number, hi: number) => v <= lo ? lo : v >= hi ? hi : v;
+const wrapPeriodic = (v: number, period: number) => {
+  const m = v % period;
+  return m < 0 ? m + period : m;
+};
 const applyMat3 = (m: Mat3, v: Vec3): Vec3 => [
   m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
   m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
@@ -66,6 +77,7 @@ function defaultPerp(t: Vec3, preferred?: Vec3): Vec3 {
 }
 
 interface NurbsArcEntry {
+  rawEval: (t: number) => { point: Vec3; derivative: Vec3 };
   evalD1: (t: number) => { point: Vec3; derivative: Vec3 };
   tMin: number;
   tMax: number;
@@ -162,7 +174,7 @@ function compileNurbs(seg: Extract<CurveSegment, { kind: 'nurbs' }>): NurbsArcEn
       cumS.push(total);
     }
   }
-  const entry: NurbsArcEntry = { evalD1, tMin, tMax, ts, cumS, interiorC0, length: total };
+  const entry: NurbsArcEntry = { rawEval, evalD1, tMin, tMax, ts, cumS, interiorC0, length: total };
   nurbsCache.set(seg, entry);
   return entry;
 }
@@ -223,7 +235,7 @@ export function segmentsLength(segments: readonly CurveSegment[]): number {
 }
 
 /** Evaluate position and unit tangent on one segment at local arc-length `ls ∈ [0, segmentLength(seg)]`. */
-export function evaluateSegmentAt(seg: CurveSegment, ls: number): { point: Vec3; tangent: Vec3 } {
+export function evaluateSegmentAt(seg: CurveSegment, ls: number, seamBias: -1 | 1 = 1): { point: Vec3; tangent: Vec3 } {
   if (seg.kind === 'line') {
     const d = sub(seg.end, seg.start);
     const l = len(d);
@@ -234,8 +246,9 @@ export function evaluateSegmentAt(seg: CurveSegment, ls: number): { point: Vec3;
   }
   if (seg.kind === 'arc') {
     const l = seg.radius * Math.abs(seg.sweep);
+    const ax = unit(seg.axis);
     const e0 = unit(sub(seg.start, seg.center));
-    const e1 = cross(seg.axis, e0);
+    const e1 = cross(ax, e0);
     const sign = seg.sweep >= 0 ? 1 : -1;
     const u = l > 1e-15 ? clamp(ls, 0, l) / l : 0;
     const angle = u * seg.sweep;
@@ -246,7 +259,7 @@ export function evaluateSegmentAt(seg: CurveSegment, ls: number): { point: Vec3;
   }
   const entry = compileNurbs(seg);
   const t = nurbsParamAtArcLength(entry, ls);
-  const { point, derivative } = entry.evalD1(t);
+  const { point, derivative } = safeEvalD1(entry.rawEval, t, entry.tMin, entry.tMax, entry.interiorC0, seamBias);
   let dl = len(derivative);
   if (dl > 1e-12) return { point, tangent: scale(derivative, 1 / dl) };
   // Degenerate endpoint derivative fallback via tiny interior step.
@@ -257,10 +270,11 @@ export function evaluateSegmentAt(seg: CurveSegment, ls: number): { point: Vec3;
   return { point, tangent: dl > 1e-15 ? scale(diff, 1 / dl) : [1, 0, 0] };
 }
 
-/** Evaluate position and unit tangent on a piecewise curve at global arc-length `s ∈ [0, L]`. */
+/** Evaluate position and unit tangent on a piecewise curve at global arc-length `s ∈ [0, L]` (or wrapped when `options.closed`). */
 export function evaluateSegmentsPointTangent(
   segments: readonly CurveSegment[],
   sInput: number,
+  options?: PathEvalOptions,
 ): { point: Vec3; tangent: Vec3; s: number; u: number; length: number } {
   const lengths = segments.map(segmentLength);
   const total = lengths.reduce((a, b) => a + b, 0);
@@ -270,23 +284,31 @@ export function evaluateSegmentsPointTangent(
       : segments[0]?.kind === 'nurbs' ? [...segments[0].controlPoints[0]] : [0, 0, 0];
     return { point: p, tangent: [1, 0, 0], s: 0, u: 0, length: 0 };
   }
-  const s = clamp(sInput, 0, total);
+  const s = options?.closed ? wrapPeriodic(sInput, total) : clamp(sInput, 0, total);
+  const seamBias: -1 | 1 = options?.seamBias === -1 ? -1 : 1;
   let acc = 0;
   for (let i = 0; i < segments.length; i++) {
     const segLen = lengths[i];
-    if (s <= acc + segLen || i === segments.length - 1) {
-      const { point, tangent } = evaluateSegmentAt(segments[i], s - acc);
+    const inSeg = seamBias === -1 ? s < acc + segLen : s <= acc + segLen;
+    if (inSeg || i === segments.length - 1) {
+      const { point, tangent } = evaluateSegmentAt(segments[i], s - acc, seamBias);
       return { point, tangent, s, u: s / total, length: total };
     }
     acc += segLen;
   }
-  const last = evaluateSegmentAt(segments[segments.length - 1], lengths[lengths.length - 1]);
+  const last = evaluateSegmentAt(segments[segments.length - 1], lengths[lengths.length - 1], seamBias);
   return { ...last, s: total, u: 1, length: total };
 }
 
 /** Double-reflection RMF transport (Wang et al. 2008) from s=0 to target s. */
-function rmfNormalAt(segments: readonly CurveSegment[], sTarget: number, length: number, initialUp?: Vec3): Vec3 {
-  const start = evaluateSegmentsPointTangent(segments, 0);
+function rmfNormalAt(
+  segments: readonly CurveSegment[],
+  sTarget: number,
+  length: number,
+  initialUp?: Vec3,
+  options?: PathEvalOptions,
+): Vec3 {
+  const start = evaluateSegmentsPointTangent(segments, 0, options);
   let x = defaultPerp(start.tangent, initialUp);
   if (!(sTarget > 1e-12) || !(length > 1e-15)) return x;
   // Exact shortcut for a single straight segment: tangent is constant, so initial normal stays constant.
@@ -298,7 +320,7 @@ function rmfNormalAt(segments: readonly CurveSegment[], sTarget: number, length:
   let prevT = start.tangent;
   for (let i = 1; i <= steps; i++) {
     const s = (sTarget * i) / steps;
-    const cur = evaluateSegmentsPointTangent(segments, s);
+    const cur = evaluateSegmentsPointTangent(segments, s, options);
     const v1 = sub(cur.point, prevP);
     const c1 = dot(v1, v1);
     if (c1 > 1e-18) {
@@ -324,7 +346,7 @@ function rmfNormalAt(segments: readonly CurveSegment[], sTarget: number, length:
 
 /**
  * Evaluate exact position, tangent, and orthonormal right-handed frame `[tangent, binormal, normal]`
- * on a piecewise path at arc-length `s ∈ [0, L]`.
+ * on a piecewise path at arc-length `s ∈ [0, L]` (or wrapped when `options.closed`).
  */
 export function evaluatePathAtArcLength(
   segments: readonly CurveSegment[],
@@ -332,34 +354,36 @@ export function evaluatePathAtArcLength(
   orientation: PathOrientation = 'tangent',
   upVector?: Vec3,
   flip = false,
+  options?: PathEvalOptions,
 ): PathSample {
-  const base = evaluateSegmentsPointTangent(segments, sInput);
+  const base = evaluateSegmentsPointTangent(segments, sInput, options);
   const rawT = base.tangent;
   let normal: Vec3;
   if (orientation === 'up-locked') {
     const up = upVector && len(upVector) > 1e-12 ? unit(upVector) : ([0, 0, 1] as Vec3);
     const perp = sub(up, scale(rawT, dot(up, rawT)));
     const pl = len(perp);
-    normal = pl > 1e-6 ? scale(perp, 1 / pl) : rmfNormalAt(segments, base.s, base.length, up);
+    normal = pl > 1e-6 ? scale(perp, 1 / pl) : rmfNormalAt(segments, base.s, base.length, up, options);
   } else {
-    normal = rmfNormalAt(segments, base.s, base.length, upVector);
+    normal = rmfNormalAt(segments, base.s, base.length, upVector, options);
   }
   const tangent: Vec3 = flip ? scale(rawT, -1) : rawT;
   const binormal = unit(cross(normal, tangent));
   return { point: base.point, tangent, normal, binormal, s: base.s, u: base.u, length: base.length };
 }
 
-/** Evaluate exact path frame at normalized ratio `u ∈ [0, 1]`. */
+/** Evaluate exact path frame at normalized ratio `u ∈ [0, 1]` (or wrapped when `options.closed`). */
 export function evaluatePathAtRatio(
   segments: readonly CurveSegment[],
   uInput: number,
   orientation: PathOrientation = 'tangent',
   upVector?: Vec3,
   flip = false,
+  options?: PathEvalOptions,
 ): PathSample {
   const total = segmentsLength(segments);
-  const u = clamp(uInput, 0, 1);
-  return evaluatePathAtArcLength(segments, u * total, orientation, upVector, flip);
+  const u = options?.closed ? wrapPeriodic(uInput, 1) : clamp(uInput, 0, 1);
+  return evaluatePathAtArcLength(segments, u * total, orientation, upVector, flip, options);
 }
 
 function projectPointOntoSegment(seg: CurveSegment, query: Vec3): { ls: number; point: Vec3; distance: number } {
@@ -374,10 +398,11 @@ function projectPointOntoSegment(seg: CurveSegment, query: Vec3): { ls: number; 
   }
   if (seg.kind === 'arc') {
     const l = seg.radius * Math.abs(seg.sweep);
+    const ax = unit(seg.axis);
     const e0 = unit(sub(seg.start, seg.center));
-    const e1 = cross(seg.axis, e0);
+    const e1 = cross(ax, e0);
     const rel = sub(query, seg.center);
-    const inPlane = sub(rel, scale(seg.axis, dot(rel, seg.axis)));
+    const inPlane = sub(rel, scale(ax, dot(rel, ax)));
     const sign = seg.sweep >= 0 ? 1 : -1;
     const absSweep = Math.abs(seg.sweep);
     const candidates: number[] = [0, l];
