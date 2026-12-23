@@ -8,3 +8,4 @@ pub mod BooleanAndDepth
 pub mod BooleanStitchAndCurvature
 pub mod RevolveShellAndFeatureDag
 pub mod SubdCrdtAndHlrCache
+pub mod KinematicsAndContact

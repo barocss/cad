@@ -312,3 +312,19 @@ export {
   type ActiveMagneticBearingInput,
   type ActiveMagneticBearingResult,
 } from './mechanical/magnetic-bearing-active-amb.js';
+export {
+  solveMultiDofRigidContact,
+  simulateSeesawDieMultiDof,
+  type MultiDofPunchDriveMode,
+  type MultiDofPunchSpec,
+  type MultiDofRockerSpec,
+  type MultiDofDieSpec,
+  type MultiDofRigidContactInput,
+  type MultiDofBodyPoseState,
+  type MultiDofMotionFrame,
+  type MultiDofContactInterval,
+  type MultiDofDynamicsEventKind,
+  type MultiDofDynamicsEvent,
+  type MultiDofRigidContactResult,
+  type SeesawDieMultiDofOptions,
+} from './mechanical/multi-dof-contact.js';

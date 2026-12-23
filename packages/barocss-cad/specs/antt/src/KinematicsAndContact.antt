@@ -1,0 +1,87 @@
+-- Formalization & Machine-Checked Proofs of Wave 75A Kinematics, Contact,
+-- Coulomb Friction, Spring Return Force, Joint Limit Clamping, and Trochoidal Slot Bounds (#5238).
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use cond, leb
+
+-- ============================================================================
+-- 1. Unilateral Contact Non-Negativity (`lambdaN >= 0`)
+-- ============================================================================
+
+-- Unilateral normal contact impulse clamping:
+-- a signed trial normal impulse `(pos - neg)` is clamped to `0` when separating (`pos <= neg`),
+-- and retains `pos - neg` when approaching/penetrating (`pos > neg`).
+pub unilateral_normal_impulse : ℕ → ℕ → ℕ
+unilateral_normal_impulse pos neg = cond (leb pos neg) 0 (pos - neg)
+
+pub unilateral_contact_nonnegative : (pos neg : ℕ) → 0 ≤ unilateral_normal_impulse pos neg
+unfolding unilateral_normal_impulse
+unilateral_contact_nonnegative pos neg = omega
+
+-- ============================================================================
+-- 2. Coulomb Friction Cone Bound (`|lambdaT| <= mu * lambdaN`)
+-- ============================================================================
+
+-- Tangential impulse magnitude `absTrial` projected onto the Coulomb cone `[0, muScaled * lambdaN]`
+-- in integer-scaled fixed-point arithmetic (e.g. `muScaled = floor(mu * 1000)`).
+pub coulomb_clamp : ℕ → ℕ → ℕ → ℕ
+coulomb_clamp absTrial muScaled lambdaN =
+  cond (leb absTrial (muScaled * lambdaN)) absTrial (muScaled * lambdaN)
+
+pub coulomb_friction_cone_bound :
+    (absTrial muScaled lambdaN : ℕ)
+    → coulomb_clamp absTrial muScaled lambdaN ≤ muScaled * lambdaN
+unfolding coulomb_clamp
+coulomb_friction_cone_bound absTrial muScaled lambdaN = grind
+
+-- ============================================================================
+-- 3. Spring Return Force Monotonicity (`k >= 1`, `c1 <= c2` => `F(c1) <= F(c2)`)
+-- ============================================================================
+
+pub mul_le_mono_right : (k a b : ℕ) → a ≤ b → k * a ≤ k * b
+mul_le_mono_right zero a b h = omega
+mul_le_mono_right (suc k) a b h =
+  let ih = mul_le_mono_right k a b h in
+  omega
+
+pub spring_return_force : ℕ → ℕ → ℕ → ℕ
+spring_return_force preload k comp = preload + k * comp
+
+pub spring_return_force_monotone :
+    (preload k c1 c2 : ℕ)
+    → 1 ≤ k
+    → c1 ≤ c2
+    → spring_return_force preload k c1 ≤ spring_return_force preload k c2
+unfolding spring_return_force
+spring_return_force_monotone preload k c1 c2 hk hc =
+  let hmul = mul_le_mono_right k c1 c2 hc in
+  omega
+
+-- ============================================================================
+-- 4. Unilateral Joint Limit Clamping (`lo <= clamp(lo, hi, q) <= hi`)
+-- ============================================================================
+
+pub clamp_joint_limit : ℕ → ℕ → ℕ → ℕ
+clamp_joint_limit lo hi q = cond (leb q lo) lo (cond (leb hi q) hi q)
+
+pub unilateral_joint_limit_clamped :
+    (lo hi q : ℕ)
+    → lo ≤ hi
+    → (lo ≤ clamp_joint_limit lo hi q) × (clamp_joint_limit lo hi q ≤ hi)
+unfolding clamp_joint_limit
+unilateral_joint_limit_clamped lo hi q h = (grind, grind)
+
+-- ============================================================================
+-- 5. Trochoidal Slot Center Bounds (`xMin + r <= xc <= xMax - r`)
+-- ============================================================================
+
+pub clamp_slot_center : ℕ → ℕ → ℕ → ℕ → ℕ
+clamp_slot_center xMin xMax r xc = clamp_joint_limit (xMin + r) (xMax - r) xc
+
+pub trochoidal_slot_center_in_bounds :
+    (xMin xMax r xc : ℕ)
+    → xMin + 2 * r ≤ xMax
+    → (xMin + r ≤ clamp_slot_center xMin xMax r xc)
+      × (clamp_slot_center xMin xMax r xc ≤ xMax - r)
+unfolding clamp_slot_center clamp_joint_limit
+trochoidal_slot_center_in_bounds xMin xMax r xc h = (grind, grind)

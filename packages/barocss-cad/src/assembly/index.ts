@@ -161,6 +161,7 @@ export type {
   ExplodedTransformOptions,
   ExportSolvedAssemblyStepOptions,
   FastenedMateSpec,
+  LinearSpringDamperMateSpec,
   LockMateSpec,
   Matrix4,
   ResolvedAssemblyBody,
@@ -169,6 +170,7 @@ export type {
   RigidTransformInput,
   SliderMateSpec,
   TangentMateSpec,
+  TorsionalSpringDamperMateSpec,
   UniversalMateSpec,
 } from './types.js';
 
