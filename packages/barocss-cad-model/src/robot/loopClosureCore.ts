@@ -481,7 +481,8 @@ export function loopResidualWithFk(
 /**
  * Select `freedom` independent driver joints from `free` via matroid basis-complement deletion on `J` (`m × N`):
  * removing a candidate driver column is valid iff the remaining passive columns retain full rank `totalRank`.
- * Prefers joints explicitly configured in `doc.robot?.joints` and base-mounted joints (`j.parent === tree.base`).
+ * Prefers joints explicitly configured in `doc.robot?.joints`, primary 1-DOF joints over decomposed `#0/#1/#2` sub-joints,
+ * and joints mounted on `tree.base` or links rigidly fixed to `tree.base`.
  */
 function selectIndependentLoopDrivers(
   doc: StudioDoc,
@@ -497,6 +498,16 @@ function selectIndependentLoopDrivers(
   if (totalRank === 0) return [...free];
 
   const byKey = new Map(tree.joints.map(j => [j.key, j]));
+  const groundedLinks = new Set<string>([tree.base]);
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const j of tree.joints) {
+      if (j.type === 'fixed' && groundedLinks.has(j.parent) && !groundedLinks.has(j.child)) {
+        groundedLinks.add(j.child);
+        changed = true;
+      }
+    }
+  }
   const robotCfg = doc.robot?.joints ?? {};
   const candidates = Array.from({ length: N }, (_, idx) => idx).sort((a, b) => {
     const ka = free[a];
@@ -504,8 +515,11 @@ function selectIndependentLoopDrivers(
     const cfgA = robotCfg[ka] ? 0 : 1;
     const cfgB = robotCfg[kb] ? 0 : 1;
     if (cfgA !== cfgB) return cfgA - cfgB;
-    const baseA = byKey.get(ka)?.parent === tree.base ? 0 : 1;
-    const baseB = byKey.get(kb)?.parent === tree.base ? 0 : 1;
+    const dummyA = ka.includes('#') ? 1 : 0;
+    const dummyB = kb.includes('#') ? 1 : 0;
+    if (dummyA !== dummyB) return dummyA - dummyB;
+    const baseA = groundedLinks.has(byKey.get(ka)?.parent ?? '') ? 0 : 1;
+    const baseB = groundedLinks.has(byKey.get(kb)?.parent ?? '') ? 0 : 1;
     if (baseA !== baseB) return baseA - baseB;
     return a - b;
   });
@@ -642,4 +656,60 @@ export function closeLoopsWithFk(
   }
   const res = Math.sqrt(evalLoop(fkFn, tree, c.terms, q, r, null, cols, c.onPath));
   return { q, residual: res, steps };
+}
+
+export interface LoopCouplingMatrix {
+  readonly drivers: string[];
+  readonly passive: string[];
+  /** Row-major passive.length × drivers.length sensitivity matrix d(q_passive)/d(q_driver) in native joint units. */
+  readonly G: Float64Array;
+}
+
+/**
+ * First-order closed-loop kinematic sensitivity matrix G = -J_passive^+ J_driver at closed pose q,
+ * mapping independent loop driver rates/virtual displacements into passive free loop joint rates.
+ */
+export function loopCouplingMatrixAt(
+  fkFn: typeof ForwardKinematicsFn,
+  tree: JointTree,
+  c: LoopCloser,
+  q: Readonly<Record<string, number>>,
+  activeDrivers?: readonly string[],
+): LoopCouplingMatrix {
+  const requested = activeDrivers?.length ? c.free.filter(k => activeDrivers.includes(k)) : [];
+  const drivers = requested.length > 0 && requested.length <= c.freedom ? requested : [...c.drivers];
+  const driverSet = new Set(drivers);
+  const passive = c.free.filter(k => !driverSet.has(k));
+  const nD = drivers.length;
+  const nP = passive.length;
+  const G = new Float64Array(nP * nD);
+  if (nD === 0 || nP === 0) return { drivers, passive, G };
+
+  const N = c.free.length;
+  const m = termRows(c.terms);
+  if (m === 0) return { drivers, passive, G };
+
+  const r = new Float64Array(m);
+  const Jall = new Float64Array(m * N);
+  evalLoop(fkFn, tree, c.terms, q, r, Jall, columnsOf(tree, c.free), c.onPath);
+
+  const colIndex = new Map(c.free.map((k, idx) => [k, idx]));
+  const Jp = new Float64Array(m * nP);
+  for (let row = 0; row < m; row++) {
+    for (let p = 0; p < nP; p++) {
+      Jp[row * nP + p] = Jall[row * N + colIndex.get(passive[p])!];
+    }
+  }
+
+  const rhs = new Float64Array(m);
+  const A = new Float64Array(nP * nP);
+  const b = new Float64Array(nP);
+  for (let d = 0; d < nD; d++) {
+    const dCol = colIndex.get(drivers[d])!;
+    for (let row = 0; row < m; row++) rhs[row] = Jall[row * N + dCol];
+    if (solveNormal(Jp, rhs, m, nP, A, b)) {
+      for (let p = 0; p < nP; p++) G[p * nD + d] = b[p];
+    }
+  }
+  return { drivers, passive, G };
 }
