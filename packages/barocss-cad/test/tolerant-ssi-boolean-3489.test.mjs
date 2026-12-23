@@ -15,10 +15,13 @@ import {
   quarterTurn,
   revolveProfile,
   setEntityTolerance,
+  sewBreps,
   solveFacePairSSI,
   solveUnifiedSSI,
   transformBrep,
+  unstitchSurfaceSheet,
 } from '../dist/index.js';
+import { createBoxBrep } from '../dist/api/index.js';
 
 function makeBox(id, x0, y0, z0, x1, y1, z1) {
   const prism = prismaticFromProfile({
@@ -527,4 +530,38 @@ test('32. booleanTolerant: rectangular boss union onto spherical dome passes che
   assert.equal(res.checkReport.valid, true);
   const vDome = (4 / 3) * Math.PI * 14 * 14 * 14;
   assert.ok(res.volumeMM3 > vDome + 300 && res.volumeMM3 < vDome + 1500, `vol=${res.volumeMM3}, vDome=${vDome}`);
+});
+
+test('33. #5128: sewBreps (1.15x gap multiplier) + healTolerantBrep tightening passes strict 0.05 mm checkBrep cap at 0.04 mm seam gap', () => {
+  const gapMM = 0.04;
+  const un = unstitchSurfaceSheet({ brep: createBoxBrep(50, 40, 30, { id: 'bx5128' }) });
+  const shifted = un.breps.map((sh, idx) =>
+    idx % 2 === 0
+      ? sh
+      : {
+          ...sh,
+          vertices: sh.vertices.map(v => ({ ...v, point: [v.point[0], v.point[1], v.point[2] + gapMM] })),
+          edges: sh.edges.map(e => ({
+            ...e,
+            curve: { ...e.curve, controlPoints: e.curve.controlPoints.map(p => [p[0], p[1], p[2] + gapMM]) },
+          })),
+        },
+  );
+  const sewn = sewBreps({ id: 'ts5128', breps: shifted, tolerance: gapMM * 3 });
+  assert.ok(Math.max(...sewn.edges.map(e => e.tolerance)) <= 0.05, 'sewBreps 1.15x multiplier keeps 0.04 mm gap under 0.05 mm cap');
+  const healed = healTolerantBrep(sewn, { maxToleranceMM: 0.5 });
+  const strictRep = checkBrep(healed.brep, { strict: true });
+  assert.equal(strictRep.valid, true, `#5128 strict checkBrep failed: ${strictRep.issues.join('; ')}`);
+
+  // Also verify healTolerantBrep tightens pre-existing oversized (2x = 0.08 mm) tolerances back under 0.05 mm.
+  const inflated = {
+    ...sewn,
+    edges: sewn.edges.map(e => ({ ...e, tolerance: Math.max(e.tolerance, 0.08) })),
+    vertices: sewn.vertices.map(v => ({ ...v, tolerance: Math.max(v.tolerance, 0.08) })),
+  };
+  assert.equal(checkBrep(inflated, { strict: true }).valid, false, 'inflated 0.08 mm tolerances should fail strict 0.05 mm cap');
+  const tightened = healTolerantBrep(inflated, { maxToleranceMM: 0.5 });
+  assert.ok(tightened.maxEdgeToleranceMM <= 0.05, `tightened maxEdgeToleranceMM=${tightened.maxEdgeToleranceMM}`);
+  assert.ok(tightened.maxVertexToleranceMM <= 0.05, `tightened maxVertexToleranceMM=${tightened.maxVertexToleranceMM}`);
+  assert.equal(checkBrep(tightened.brep, { strict: true }).valid, true, 'tightened B-Rep passes strict checkBrep');
 });

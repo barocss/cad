@@ -204,3 +204,25 @@ test('#5063: revolveProfile preserves manifold orientation for valid cubic Bézi
     assert.ok(vBrep > 0 && Math.abs(vBrep - vExact) < 1e-2, `${cfg.id} volume parity: ${vBrep} vs ${vExact}`);
   }
 });
+
+test('#5130: revolveProfile refuses missing/malformed input, profile, or axis with BrepError(INPUT) instead of raw TypeError', () => {
+  const profile = [
+    { kind: 'line', start: [0, -10] },
+    { kind: 'arc', start: [0, 10], center: [0, 0], direction: 'cw' },
+  ];
+  const badInputs = [
+    null,
+    undefined,
+    { id: 'no_profile', angle: 360, axis: { origin: [0, 0], direction: [0, 1] } },
+    { id: 'no_axis', angle: 360, profile },
+    { id: 'bad_origin', angle: 360, profile, axis: { origin: null, direction: [0, 1] } },
+    { id: 'nan_dir', angle: 360, profile, axis: { origin: [0, 0], direction: [NaN, 1] } },
+  ];
+  for (const bad of badInputs) {
+    assert.throws(
+      () => revolveProfile(bad),
+      e => e instanceof BrepError && e.code === 'INPUT',
+      `expected BrepError('INPUT') for ${JSON.stringify(bad)}`,
+    );
+  }
+});

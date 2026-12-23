@@ -767,6 +767,12 @@ export function build3mfModelXml(
   objects: readonly ThreeMfObjectInput[],
   options: ThreeMfBuildOptions = {},
 ): string {
+  if (!Array.isArray(objects)) {
+    throw kernelRefusal('3mf', 'INPUT', '3MF objects must be an array of ThreeMfObjectInput.');
+  }
+  if (options === null || typeof options !== 'object') {
+    throw kernelRefusal('3mf', 'INPUT', '3MF options must be an object.');
+  }
   const maxTriangles = options.maxTriangles ?? 2_000_000;
   if (typeof maxTriangles !== 'number' || !Number.isFinite(maxTriangles) || maxTriangles < 0) {
     throw kernelRefusal('3mf', 'INPUT', `3MF maxTriangles must be a finite non-negative number (got ${String(maxTriangles)}).`);
@@ -777,8 +783,22 @@ export function build3mfModelXml(
   }
   let totalTris = 0;
   for (let oi = 0; oi < objects.length; oi++) {
-    const pos = objects[oi].mesh.positions;
-    const idx = objects[oi].mesh.indices;
+    const obj = objects[oi];
+    if (!obj || typeof obj !== 'object' || !obj.mesh || typeof obj.mesh !== 'object') {
+      throw kernelRefusal('3mf', 'INPUT', `3MF object[${oi}] must be an object with a valid mesh.`);
+    }
+    const posRaw: unknown = obj.mesh.positions;
+    const idxRaw: unknown = obj.mesh.indices;
+    if (
+      (!Array.isArray(posRaw) && !ArrayBuffer.isView(posRaw)) ||
+      typeof (posRaw as { length?: unknown }).length !== 'number' ||
+      (!Array.isArray(idxRaw) && !ArrayBuffer.isView(idxRaw)) ||
+      typeof (idxRaw as { length?: unknown }).length !== 'number'
+    ) {
+      throw kernelRefusal('3mf', 'INPUT', `3MF object[${oi}] mesh.positions and mesh.indices must be numeric arrays or typed arrays.`);
+    }
+    const pos = obj.mesh.positions;
+    const idx = obj.mesh.indices;
     if (pos.length % 3 !== 0) {
       throw new RangeError(`3MF object[${oi}] mesh.positions length (${pos.length}) must be a multiple of 3.`);
     }

@@ -474,3 +474,63 @@ test('#5123: filletEdgesResilient on cyl ∪ rot(torus) ∪ rot(revolve) stitche
   const postVol = brepMassProperties(res.brep, 1, { quadratureSegments: 32 }).volume;
   assert.ok(postVol > 0 && postVol < preVol, `#5123 convex rim fillet must reduce volume: ${postVol} vs ${preVol}`);
 });
+
+test('#5132: filletEdgesResilient on cyl − sphere ∪ cone − circ_pat stitches strictly manifold without STITCH_SAME_SENSE_EDGE (seed 26763)', () => {
+  const mulberry = (a) => () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rng = mulberry(26763);
+  const v = Array.from({ length: 40 }, () => rng());
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const h0 = 10 + v[5] * 14;
+  const cyl = transformBrep(createCylinderBrep(3 + v[4] * 6, h0, { id: 's26763_p0' }), {
+    matrix: I,
+    offset: [(v[1] - 0.5) * 12, (v[2] - 0.5) * 12, (v[3] - 0.5) * 8 - h0 / 2],
+  });
+  const rs = 5 + v[11] * 6;
+  const sph = transformBrep(revolveProfile({
+    id: 's26763_p1',
+    profile: [
+      { kind: 'arc', start: [0, -rs], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [0, rs] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [(v[8] - 0.5) * 12, (v[9] - 0.5) * 12, (v[10] - 0.5) * 8] });
+  const rb = 5 + v[19] * 6, rt = 1 + v[20] * 3, h2 = 10 + v[21] * 12;
+  const cone = transformBrep(revolveProfile({
+    id: 's26763_p2',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [rb, 0] },
+      { kind: 'line', start: [rt, h2] },
+      { kind: 'line', start: [0, h2] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), { matrix: I, offset: [(v[16] - 0.5) * 12, (v[17] - 0.5) * 12, (v[18] - 0.5) * 8] });
+
+  let cur = booleanAnalytic(booleanAnalytic(cyl, sph, 'difference', { id: 's26763_d1' }), cone, 'union', { id: 's26763_u2' });
+  const patCount = 3 + Math.floor(v[24] * 3);
+  const patRad = 7 + v[25] * 5;
+  const patHoleR = 1.5 + v[26] * 1.5;
+  for (let k = 0; k < patCount; k++) {
+    const a = (k * 2 * Math.PI) / patCount;
+    const hole = createCylinderBrep(patHoleR, 40, { id: `s26763_cp${k}`, center: [patRad * Math.cos(a), patRad * Math.sin(a), -20] });
+    cur = booleanAnalytic(cur, hole, 'difference', { id: `s26763_c${k}` });
+  }
+  const preChk = checkBrep(cur, { strict: true });
+  assert.equal(preChk.valid, true, `#5132 pre-fillet strict check failed: ${preChk.issues.join('; ')}`);
+  const preVol = brepMassProperties(cur, 1, { quadratureSegments: 32 }).volume;
+
+  const res = filletEdgesResilient(cur, [cur.edges[0].name], 0.35);
+  const postChk = checkBrep(res.brep, { strict: true });
+  assert.equal(postChk.valid, true, `#5132 post-fillet strict check failed: ${postChk.issues.join('; ')}`);
+  assert.equal(postChk.counts.bodies, 1, '#5132 post-fillet bodies');
+  assert.equal(postChk.counts.shells, 1, '#5132 post-fillet shells');
+  const postVol = brepMassProperties(res.brep, 1, { quadratureSegments: 32 }).volume;
+  assert.ok(postVol > 0 && postVol < preVol, `#5132 convex rim fillet must reduce volume: ${postVol} vs ${preVol}`);
+});

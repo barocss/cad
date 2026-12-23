@@ -254,3 +254,12 @@ test('#30836: 3MF enforces configurable maxTriangles & maxBytes safety budgets w
     },
   );
 });
+
+test('#5130: build3mfModelXml and build3mfPackageFiles refuse non-array objects or malformed mesh entries with BarocssError(INPUT)', () => {
+  const isInputErr = (err) => err instanceof BarocssError && err.code === 'INPUT';
+  assert.throws(() => build3mfPackageFiles({ unit: 'millimeter', objects: [] }), isInputErr);
+  assert.throws(() => build3mfModelXml(null), isInputErr);
+  assert.throws(() => build3mfModelXml([null]), isInputErr);
+  assert.throws(() => build3mfModelXml([{ name: 'no_mesh' }]), isInputErr);
+  assert.throws(() => build3mfModelXml([{ name: 'bad_mesh', mesh: { positions: null, indices: [] } }]), isInputErr);
+});

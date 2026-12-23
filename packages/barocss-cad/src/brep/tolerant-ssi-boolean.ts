@@ -29,7 +29,7 @@ import {
   type BrepLoop,
   type BrepVertex,
 } from './brep-core.js';
-import { analyticOfFace } from './analytic-descriptor.js';
+import { analyticOfFace, pointOnAnalyticSurfaceDist, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import {
   booleanAnalytic,
   type AnalyticBooleanOperation,
@@ -271,9 +271,35 @@ function buildSurfacePatch(surface: Surface): Patch {
   return patch;
 }
 
+function planarDescriptorFromNurbs(surface: Surface): AnalyticSurfaceDescriptor | null {
+  if (surface.degreeU !== 1 || surface.degreeV !== 1) return null;
+  const rows = surface.controlPoints;
+  if (rows.length < 2 || rows[0].length < 2) return null;
+  const p00 = rows[0][0];
+  const p10 = rows[rows.length - 1][0];
+  const p01 = rows[0][rows[0].length - 1];
+  const ux = p10[0] - p00[0], uy = p10[1] - p00[1], uz = p10[2] - p00[2];
+  const vx = p01[0] - p00[0], vy = p01[1] - p00[1], vz = p01[2] - p00[2];
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  const nl = Math.hypot(nx, ny, nz);
+  if (!(nl > 1e-12)) return null;
+  const normal: Point = [nx / nl, ny / nl, nz / nl];
+  for (let i = 0; i < rows.length; i++) {
+    for (let j = 0; j < rows[i].length; j++) {
+      const p = rows[i][j];
+      const d = Math.abs((p[0] - p00[0]) * normal[0] + (p[1] - p00[1]) * normal[1] + (p[2] - p00[2]) * normal[2]);
+      if (d > 1e-7) return null;
+    }
+  }
+  return { kind: 'plane', origin: p00, normal };
+}
+
 function measureBrepGaps(brep: Brep, samples: number): {
   readonly vertexGaps: Map<string, number>;
   readonly edgeGaps: Map<string, number>;
+  readonly edgeFullyMeasured: Map<string, boolean>;
 } {
   const vertexById = new Map<string, BrepVertex>();
   for (const v of brep.vertices) vertexById.set(v.id, v);
@@ -286,6 +312,8 @@ function measureBrepGaps(brep: Brep, samples: number): {
 
   const vertexGaps = new Map<string, number>();
   const edgeGaps = new Map<string, number>();
+  const edgeFullyMeasured = new Map<string, boolean>();
+  for (const e of brep.edges) edgeFullyMeasured.set(e.id, true);
 
   for (const e of brep.edges) {
     const v0 = vertexById.get(e.vertices[0]);
@@ -303,28 +331,43 @@ function measureBrepGaps(brep: Brep, samples: number): {
 
   const n = Math.max(3, Math.floor(samples));
   for (const co of brep.coedges) {
-    if (co.pcurve == null) continue;
     const face = faceByLoop.get(co.loop);
     const edge = edgeById.get(co.edge);
-    if (face === undefined || edge === undefined || !isNurbsSurface(face.surface)) continue;
-    const [p0, p1] = curveDomain(co.pcurve);
+    if (face === undefined || edge === undefined) continue;
     const [e0, e1] = curveDomain(edge.curve);
-    const [[u0, v0], [u1, v1]] = surfaceDomain(face.surface);
-    let maxGap = edgeGaps.get(edge.id) ?? 0;
-    for (let i = 0; i < n; i++) {
-      const frac = n === 1 ? 0.5 : i / (n - 1);
-      const uvPt = evaluateCurve(co.pcurve, p0 + (p1 - p0) * frac);
-      const cu = uvPt[0] < u0 ? u0 : uvPt[0] > u1 ? u1 : uvPt[0];
-      const cv = uvPt[1] < v0 ? v0 : uvPt[1] > v1 ? v1 : uvPt[1];
-      const onSurf = evaluateSurface(face.surface, cu, cv);
-      const onEdge = evaluateCurve(edge.curve, e0 + (e1 - e0) * frac);
-      const gap = dist3(onSurf, onEdge);
-      if (gap > maxGap) maxGap = gap;
+    if (co.pcurve != null && isNurbsSurface(face.surface)) {
+      const [p0, p1] = curveDomain(co.pcurve);
+      const [[u0, v0], [u1, v1]] = surfaceDomain(face.surface);
+      let maxGap = edgeGaps.get(edge.id) ?? 0;
+      for (let i = 0; i < n; i++) {
+        const frac = n === 1 ? 0.5 : i / (n - 1);
+        const uvPt = evaluateCurve(co.pcurve, p0 + (p1 - p0) * frac);
+        const cu = uvPt[0] < u0 ? u0 : uvPt[0] > u1 ? u1 : uvPt[0];
+        const cv = uvPt[1] < v0 ? v0 : uvPt[1] > v1 ? v1 : uvPt[1];
+        const onSurf = evaluateSurface(face.surface, cu, cv);
+        const onEdge = evaluateCurve(edge.curve, e0 + (e1 - e0) * frac);
+        const gap = dist3(onSurf, onEdge);
+        if (gap > maxGap) maxGap = gap;
+      }
+      edgeGaps.set(edge.id, maxGap);
+      continue;
     }
-    edgeGaps.set(edge.id, maxGap);
+    const analytic = analyticOfFace(face) ?? (isNurbsSurface(face.surface) ? planarDescriptorFromNurbs(face.surface) : null);
+    if (analytic != null) {
+      let maxGap = edgeGaps.get(edge.id) ?? 0;
+      for (let i = 0; i < n; i++) {
+        const frac = n === 1 ? 0.5 : i / (n - 1);
+        const onEdge = evaluateCurve(edge.curve, e0 + (e1 - e0) * frac);
+        const gap = pointOnAnalyticSurfaceDist(analytic, onEdge);
+        if (gap > maxGap) maxGap = gap;
+      }
+      edgeGaps.set(edge.id, maxGap);
+    } else {
+      edgeFullyMeasured.set(edge.id, false);
+    }
   }
 
-  return { vertexGaps, edgeGaps };
+  return { vertexGaps, edgeGaps, edgeFullyMeasured };
 }
 
 /**
@@ -403,60 +446,83 @@ export function healTolerantBrep(
   }
 
   const inspectionBefore = inspectTolerantBrep(brep, { samples, safetyFactor });
+  const { vertexGaps, edgeGaps, edgeFullyMeasured } = measureBrepGaps(brep, samples);
+  const minFloor = 1e-6;
   const healedVertexIds: string[] = [];
   const healedEdgeIds: string[] = [];
   const ledgerAdditions: ToleranceGrowthRecord[] = [];
+  let tightened = false;
 
   const vViolationById = new Map(inspectionBefore.violatingVertices.map(v => [v.id, v]));
   const eViolationById = new Map(inspectionBefore.violatingEdges.map(e => [e.id, e]));
 
   const nextVertices = brep.vertices.map(v => {
     const viol = vViolationById.get(v.id);
-    if (viol === undefined) return v;
-    if (viol.requiredTolMM > maxToleranceMM) {
-      throw new BrepError(
-        'GEOMETRY',
-        `healTolerantBrep: vertex ${v.id} gap ${viol.measuredGapMM.toExponential(3)} mm exceeds maxToleranceMM ${maxToleranceMM} mm`,
-      );
+    if (viol !== undefined) {
+      if (viol.requiredTolMM > maxToleranceMM) {
+        throw new BrepError(
+          'GEOMETRY',
+          `healTolerantBrep: vertex ${v.id} gap ${viol.measuredGapMM.toExponential(3)} mm exceeds maxToleranceMM ${maxToleranceMM} mm`,
+        );
+      }
+      const grown = growVertexTolerance(v, viol.requiredTolMM, {
+        measuredGapMM: viol.measuredGapMM,
+        reason,
+        predicate: 'tolerant-brep-vertex-gap',
+      });
+      healedVertexIds.push(v.id);
+      const rec = grown.toleranceGrowth?.[grown.toleranceGrowth.length - 1];
+      if (rec !== undefined) ledgerAdditions.push(rec);
+      return grown;
     }
-    const grown = growVertexTolerance(v, viol.requiredTolMM, {
-      measuredGapMM: viol.measuredGapMM,
-      reason,
-      predicate: 'tolerant-brep-vertex-gap',
-    });
-    healedVertexIds.push(v.id);
-    const rec = grown.toleranceGrowth?.[grown.toleranceGrowth.length - 1];
-    if (rec !== undefined) ledgerAdditions.push(rec);
-    return grown;
+    const measuredGap = vertexGaps.get(v.id) ?? 0;
+    const tightTol = Math.max(minFloor, measuredGap * safetyFactor + 1e-12);
+    if (v.tolerance > tightTol * (1 + 1e-9)) {
+      healedVertexIds.push(v.id);
+      tightened = true;
+      return { ...v, tolerance: tightTol };
+    }
+    return v;
   });
 
   const nextEdges = brep.edges.map(e => {
     const viol = eViolationById.get(e.id);
-    if (viol === undefined) return e;
-    if (viol.requiredTolMM > maxToleranceMM) {
-      throw new BrepError(
-        'GEOMETRY',
-        `healTolerantBrep: edge ${e.id} pcurve gap ${viol.measuredGapMM.toExponential(3)} mm exceeds maxToleranceMM ${maxToleranceMM} mm`,
-      );
+    if (viol !== undefined) {
+      if (viol.requiredTolMM > maxToleranceMM) {
+        throw new BrepError(
+          'GEOMETRY',
+          `healTolerantBrep: edge ${e.id} pcurve gap ${viol.measuredGapMM.toExponential(3)} mm exceeds maxToleranceMM ${maxToleranceMM} mm`,
+        );
+      }
+      const grown = growEdgeTolerance(e, viol.requiredTolMM, {
+        measuredGapMM: viol.measuredGapMM,
+        reason,
+        predicate: 'tolerant-brep-pcurve-gap',
+      });
+      healedEdgeIds.push(e.id);
+      const rec = grown.toleranceGrowth?.[grown.toleranceGrowth.length - 1];
+      if (rec !== undefined) ledgerAdditions.push(rec);
+      return grown;
     }
-    const grown = growEdgeTolerance(e, viol.requiredTolMM, {
-      measuredGapMM: viol.measuredGapMM,
-      reason,
-      predicate: 'tolerant-brep-pcurve-gap',
-    });
-    healedEdgeIds.push(e.id);
-    const rec = grown.toleranceGrowth?.[grown.toleranceGrowth.length - 1];
-    if (rec !== undefined) ledgerAdditions.push(rec);
-    return grown;
+    if (edgeFullyMeasured.get(e.id) === true) {
+      const measuredGap = edgeGaps.get(e.id) ?? 0;
+      const tightTol = Math.max(minFloor, measuredGap * safetyFactor + 1e-12);
+      if (e.tolerance > tightTol * (1 + 1e-9)) {
+        healedEdgeIds.push(e.id);
+        tightened = true;
+        return { ...e, tolerance: tightTol };
+      }
+    }
+    return e;
   });
 
-  const healedBrep: Brep = ledgerAdditions.length === 0
+  const healedBrep: Brep = ledgerAdditions.length === 0 && !tightened
     ? brep
     : {
         ...brep,
         vertices: nextVertices,
         edges: nextEdges,
-        toleranceLedger: [...(brep.toleranceLedger ?? []), ...ledgerAdditions],
+        ...(ledgerAdditions.length > 0 ? { toleranceLedger: [...(brep.toleranceLedger ?? []), ...ledgerAdditions] } : {}),
       };
 
   const inspectionAfter = inspectTolerantBrep(healedBrep, { samples, safetyFactor });
