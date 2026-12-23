@@ -3,7 +3,7 @@ import { brepEnclosingBounds, brepMassProperties, faceGeometry, tessellateBrep }
 import { partBreps } from '../engine/evaluate';
 import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
 import type { StudioDoc } from '../doc/types';
-import { type ContactBodyInput, type ContactPose, type ContactPairEvaluation, toWorldPoint, toWorldDir, safeUnit, orthoBasis, clamp, type PlaneFace2DLoop, type PreparedPlaneFace, type PreparedCylinderFace, type NurbsSeedSample, type PreparedNurbsFace, type PreparedContactBody, preparedBodyCache, collectFaceAnalyticEdges, collectFaceLoopPoints, evaluateNurbsPointAndNormal, computeCylinderBounds, angleWithinSpan } from './contactSolverGeometry';
+import { type ContactBodyInput, type ContactPose, type ContactPairEvaluation, toWorldPoint, toWorldDir, safeUnit, orthoBasis, clamp, type PlaneFace2DLoop, type PreparedPlaneFace, type PreparedCylinderFace, type NurbsSeedSample, type PreparedNurbsFace, type PreparedContactBody, preparedBodyCache, collectFaceAnalyticEdges, collectFaceLoopPoints, evaluateNurbsPointAndNormal, computeCylinderBounds, angleWithinSpan, aabbFromPoints } from './contactSolverGeometry';
 
 /**
  * Prepare a local-space B-Rep solid for high-precision analytic surface contact evaluation.
@@ -78,7 +78,7 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
       }
       if (loops.length > 0) {
         const analyticEdges = collectFaceAnalyticEdges(brep, face);
-        planes.push({ kind: 'plane', origin, normal, e1, e2, loops, vertices3, edges3, analyticEdges });
+        planes.push({ kind: 'plane', origin, normal, e1, e2, loops, vertices3, edges3, analyticEdges, localBounds: aabbFromPoints(vertices3, 1e-3) });
         for (const edge of analyticEdges) {
           if (edge.kind === 'line') {
             if (samplePoints.length < 512) samplePoints.push(edge.a);
@@ -99,7 +99,7 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
       const center: Vec3 = [fg.c[0], fg.c[1], fg.c[2]];
       const axis = safeUnit([fg.a[0], fg.a[1], fg.a[2]]);
       const { e1, e2 } = orthoBasis(axis);
-      const { vMin, vMax, fullCircle, thetaMin, thetaMax } = computeCylinderBounds(brep, face, center, axis, e1, e2);
+      const { vMin, vMax, fullCircle, thetaMin, thetaMax, localBounds: cylBounds } = computeCylinderBounds(brep, face, center, axis, e1, e2, fg.r);
       cylinders.push({
         kind: 'cylinder',
         center,
@@ -113,6 +113,7 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
         fullCircle,
         thetaMin,
         thetaMax,
+        localBounds: cylBounds,
       });
       // Seed surface points for point-in-solid checks
       const vMid = 0.5 * (vMin + vMax);
@@ -132,21 +133,74 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
       const S = face.surface;
       const { u: uRange, v: vRange } = surfaceDomain(S);
       const sign: 1 | -1 = face.sense === 'forward' ? 1 : -1;
-      const nu = 36;
+      const nu = 32;
       const nv = 4;
+      const midJ = 2;
       const samples: NurbsSeedSample[] = [];
+      const midSamples: NurbsSeedSample[] = [];
       for (let i = 0; i <= nu; i++) {
         const u = uRange[0] + ((uRange[1] - uRange[0]) * i) / nu;
         for (let j = 0; j <= nv; j++) {
           const v = vRange[0] + ((vRange[1] - vRange[0]) * j) / nv;
           const ev = evaluateNurbsPointAndNormal(S, sign, u, v, uRange, vRange);
-          samples.push({ u, v, p: ev.p, n: ev.n });
-          if (j === Math.floor(nv / 2) && i % 3 === 0 && samplePoints.length < 512) {
-            samplePoints.push(ev.p);
+          const samp = { u, v, p: ev.p, n: ev.n };
+          samples.push(samp);
+          if (j === midJ) {
+            midSamples.push(samp);
+            if (i % 4 === 0 && samplePoints.length < 1024) {
+              samplePoints.push(ev.p);
+            }
           }
         }
       }
-      nurbs.push({ kind: 'nurbs', surface: S, sign, uRange, vRange, samples });
+      // Detect extruded / ruled-constant-v NURBS surfaces (e.g. gear tooth flanks & extruded cam walls)
+      const vSpan = vRange[1] - vRange[0];
+      let linearInV = vSpan > 1e-9;
+      const spanRef = sub(samples[midJ + 2].p, samples[0].p); // i=0: j=4 minus j=0
+      for (const testI of [0, 8, 16, 24, 32]) {
+        const base = testI * (nv + 1);
+        const p0 = samples[base].p;
+        const pMid = samples[base + midJ].p;
+        const p1 = samples[base + nv].p;
+        const midErr = len(sub(add(p0, p1), scale(pMid, 2)));
+        const spanDiff = len(sub(sub(p1, p0), spanRef));
+        if (midErr > 1e-6 || spanDiff > 1e-6) {
+          linearInV = false;
+          break;
+        }
+      }
+      const pvConst: Vec3 = linearInV ? scale(spanRef, 1 / vSpan) : [0, 0, 0];
+      let uStepMax = 0;
+      for (let i = 0; i < midSamples.length - 1; i++) {
+        const d = len(sub(midSamples[i + 1].p, midSamples[i].p));
+        if (d > uStepMax) uStepMax = d;
+      }
+      let vStepMax = 0;
+      if (!linearInV) {
+        for (let i = 0; i <= nu; i += 8) {
+          const base = i * (nv + 1);
+          for (let j = 0; j < nv; j++) {
+            const d = len(sub(samples[base + j + 1].p, samples[base + j].p));
+            if (d > vStepMax) vStepMax = d;
+          }
+        }
+      }
+      const sampleStepBound = 0.65 * Math.hypot(uStepMax, vStepMax) + 1e-2;
+      const nurbsPts = samples.map(s => s.p);
+      const aabbPad = Math.max(1.5e-2, 0.25 * uStepMax);
+      nurbs.push({
+        kind: 'nurbs',
+        surface: S,
+        sign,
+        uRange,
+        vRange,
+        samples,
+        midSamples,
+        sampleStepBound,
+        linearInV,
+        pvConst,
+        localBounds: aabbFromPoints(nurbsPts, aabbPad),
+      });
     }
   }
 
@@ -172,6 +226,7 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
     samplePoints,
     centerLocal,
     boundingRadius,
+    localBounds: bounds,
     volumeMm3,
   };
   let map = preparedBodyCache.get(brep);
@@ -354,7 +409,19 @@ const CONTAINMENT_RAYS: readonly Vec3[] = [
   safeUnit([0.2413, -0.3519, 0.9044]),
 ];
 
+const RAY_ORIGIN_BUF = new Float64Array(3);
+const RAY_DIR_BUF = new Float64Array(3);
+
 export function isPointStrictlyInsidePreparedBody(body: PreparedContactBody, localPt: Vec3, surfaceTol = 1e-6): boolean {
+  const bMin = body.localBounds.min;
+  const bMax = body.localBounds.max;
+  if (
+    localPt[0] < bMin[0] - surfaceTol || localPt[0] > bMax[0] + surfaceTol
+    || localPt[1] < bMin[1] - surfaceTol || localPt[1] > bMax[1] + surfaceTol
+    || localPt[2] < bMin[2] - surfaceTol || localPt[2] > bMax[2] + surfaceTol
+  ) {
+    return false;
+  }
   if (len(sub(localPt, body.centerLocal)) > body.boundingRadius + surfaceTol) return false;
   // Exact analytic bore/cavity exclusion: never let tessellated bore chords falsely mark a point inside an empty circular bore/slot as solid!
   for (const cyl of body.cylinders) {
@@ -371,8 +438,8 @@ export function isPointStrictlyInsidePreparedBody(body: PreparedContactBody, loc
     }
   }
   let insideVotes = 0;
-  const oBuf = new Float64Array(3);
-  const dBuf = new Float64Array(3);
+  const oBuf = RAY_ORIGIN_BUF;
+  const dBuf = RAY_DIR_BUF;
 
   for (const dir of CONTAINMENT_RAYS) {
     let hits = 0;
