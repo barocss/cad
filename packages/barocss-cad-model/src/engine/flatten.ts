@@ -72,12 +72,24 @@ function shiftBoundary<T>(spec: T, k: number): T {
 function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
   const ref = (r: BodyRef): BodyRef => ({ ...r, node: r.node + k });
   const id = (x: string) => x.replace(/^n(\d+)/, (_, d: string) => `n${Number(d) + s}`), name = (x: string) => renameFeatureIds(x, id);
-  if (node.id !== undefined) node = { ...node, id: id(node.id) };
+  const patch = (base: ModelNode, fields: Record<string, unknown>): ModelNode =>
+    ({ ...(base as unknown as Record<string, unknown>), ...fields }) as ModelNode;
+  if (node.id !== undefined) node = patch(node, { id: id(node.id) });
   if ((node.kind === 'union' || node.kind === 'difference') && node.made?.command === 'offset-face'
-    && typeof node.made.values?.face === 'string') node = { ...node, made: { ...node.made, values: { ...node.made.values, face: name(node.made.values.face) } } };
+    && typeof node.made.values?.face === 'string') node = patch(node, { made: { ...node.made, values: { ...node.made.values, face: name(node.made.values.face) } } });
   // (What the studio keeps by name — references' signatures, re-match marks — renamed alike.)
-  if (node.sigs) node = { ...node, sigs: Object.fromEntries(Object.entries(node.sigs).map(([n, v]) => [name(n), v])) };
-  if (node.rematched) node = { ...node, rematched: Object.fromEntries(Object.entries(node.rematched).map(([n, v]) => [name(n), name(v)])) };
+  if (node.sigs) node = patch(node, { sigs: Object.fromEntries(Object.entries(node.sigs).map(([n, v]) => [name(n), v])) });
+  if (node.rematched) node = patch(node, { rematched: Object.fromEntries(Object.entries(node.rematched).map(([n, v]) => [name(n), name(v)])) });
+  const shiftPlanar = (src: Extract<ModelNode, { kind: 'midplane' }>['a']): Extract<ModelNode, { kind: 'midplane' }>['a'] =>
+    src.kind === 'face' ? { ...src, parent: ref(src.parent), faces: src.faces.map(name) }
+      : src.kind === 'plane-ref' ? { ...src, planeRef: src.planeRef + k }
+        : src;
+  const shiftPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number] =>
+    p.kind === 'vertex' ? { ...p, parent: ref(p.parent) }
+      : p.kind === 'edge-end' ? { ...p, parent: ref(p.parent), edge: name(p.edge) }
+        : p.kind === 'sketch-point' ? { ...p, sketch: p.sketch + k }
+          : p.kind === 'skeleton-point' ? { ...p, skeleton: p.skeleton + k }
+            : p;
   switch (node.kind) {
     case 'rounded-rectangle-inset': throw refusal('BAD_REFERENCE', 'Rounded inset: flattening the stored recipe is not supported.');
     case 'driven-sketch': throw refusal('BAD_REFERENCE', 'Driven sketch: flattening named recipes is not supported.');
@@ -85,73 +97,51 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'plane-along-path': {
       const src = node.source;
       if (src.kind === 'direct') throw refusal('BAD_REFERENCE', 'Plane along path: flattening a direct-curve plane is not supported.');
-      if (src.kind === 'sketch') return { ...node, source: { ...src, sketch: src.sketch + k } };
-      if (src.kind === 'skeleton') return { ...node, source: { ...src, skeleton: src.skeleton + k } };
-      if (src.kind === 'edge') return { ...node, source: { ...src, parent: ref(src.parent), edge: name(src.edge) } };
+      if (src.kind === 'sketch') return patch(node, { source: { ...src, sketch: src.sketch + k } });
+      if (src.kind === 'skeleton') return patch(node, { source: { ...src, skeleton: src.skeleton + k } });
+      if (src.kind === 'edge') return patch(node, { source: { ...src, parent: ref(src.parent), edge: name(src.edge) } });
       return node;
     }
     case 'tangent-plane':
-    case 'plane-at-angle':
-    case 'three-point-plane':
-    case 'midplane':
-    case 'offset-plane': {
-      const shiftPlanar = (s: Extract<typeof node, { kind: 'midplane' }>['a']): typeof s =>
-        s.kind === 'face' ? { ...s, parent: ref(s.parent), faces: s.faces.map(name) }
-          : s.kind === 'plane-ref' ? { ...s, planeRef: s.planeRef + k }
-            : s;
-      const shiftPt = (p: Extract<typeof node, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
-        p.kind === 'vertex' ? { ...p, parent: ref(p.parent) }
-          : p.kind === 'edge-end' ? { ...p, parent: ref(p.parent), edge: name(p.edge) }
-            : p.kind === 'sketch-point' ? { ...p, sketch: p.sketch + k }
-              : p.kind === 'skeleton-point' ? { ...p, skeleton: p.skeleton + k }
-                : p;
-      if (node.kind === 'tangent-plane') {
-        return {
-          ...node,
-          source: { parent: ref(node.source.parent), faces: node.source.faces.map(name) },
-          ...(node.referencePoint ? { referencePoint: shiftPt(node.referencePoint) } : {}),
-          ...(node.parallelPlane ? { parallelPlane: shiftPlanar(node.parallelPlane) } : {}),
-        };
-      }
-      if (node.kind === 'plane-at-angle') {
-        const ax = node.axis;
-        const axis = ax.kind === 'edge' ? { ...ax, parent: ref(ax.parent), edge: name(ax.edge) }
-          : ax.kind === 'sketch' ? { ...ax, sketch: ax.sketch + k }
-            : ax.kind === 'skeleton' ? { ...ax, skeleton: ax.skeleton + k }
-              : ax;
-        return {
-          ...node,
-          axis,
-          ...(node.referencePlane ? { referencePlane: shiftPlanar(node.referencePlane) } : {}),
-        };
-      }
-      if (node.kind === 'three-point-plane') {
-        return { ...node, points: [shiftPt(node.points[0]), shiftPt(node.points[1]), shiftPt(node.points[2])] };
-      }
-      if (node.kind === 'offset-plane') {
-        return { ...node, source: shiftPlanar(node.source) };
-      }
-      return { ...node, a: shiftPlanar(node.a), b: shiftPlanar(node.b) };
+      return patch(node, {
+        source: { parent: ref(node.source.parent), faces: node.source.faces.map(name) },
+        ...(node.referencePoint ? { referencePoint: shiftPt(node.referencePoint) } : {}),
+        ...(node.parallelPlane ? { parallelPlane: shiftPlanar(node.parallelPlane) } : {}),
+      });
+    case 'plane-at-angle': {
+      const ax = node.axis;
+      const axis = ax.kind === 'edge' ? { ...ax, parent: ref(ax.parent), edge: name(ax.edge) }
+        : ax.kind === 'sketch' ? { ...ax, sketch: ax.sketch + k }
+          : ax.kind === 'skeleton' ? { ...ax, skeleton: ax.skeleton + k }
+            : ax;
+      return patch(node, {
+        axis,
+        ...(node.referencePlane ? { referencePlane: shiftPlanar(node.referencePlane) } : {}),
+      });
     }
-    case 'sketch': return {
-      ...node, ...(node.on ? { on: ref(node.on) } : {}),
+    case 'three-point-plane':
+      return patch(node, { points: [shiftPt(node.points[0]), shiftPt(node.points[1]), shiftPt(node.points[2])] });
+    case 'offset-plane':
+      return patch(node, { source: shiftPlanar(node.source) });
+    case 'midplane':
+      return patch(node, { a: shiftPlanar(node.a), b: shiftPlanar(node.b) });
+    case 'sketch': return patch(node, {
+      ...(node.on ? { on: ref(node.on) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
       ...(node.pocketFloor ? { pocketFloor: { ...node.pocketFloor, sourceFeature: id(node.pocketFloor.sourceFeature), face: name(node.pocketFloor.face) } } : {}),
-    };
-    case 'thicken': return node.parent ? { ...node, parent: ref(node.parent) } : node;
+    });
+    case 'thicken': return node.parent ? patch(node, { parent: ref(node.parent) }) : node;
     case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
-    case 'sew': return node.targets?.length ? { ...node, targets: node.targets.map(ref) } : node;
-    case 'region-extrude': return { ...node, sketch: node.sketch + k, sourceFeature: id(node.sourceFeature) };
-    case 'revolve': return {
-      ...node,
+    case 'sew': return node.targets?.length ? patch(node, { targets: node.targets.map(ref) }) : node;
+    case 'region-extrude': return patch(node, { sketch: node.sketch + k, sourceFeature: id(node.sourceFeature) });
+    case 'revolve': return patch(node, {
       sketch: node.sketch + k,
       ...(node.target ? { target: ref(node.target) } : {}),
       ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}),
       ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
       ...(node.to ? { to: shiftBoundary(node.to, k) } : {}),
-    };
-    case 'extrude': return {
-      ...node,
+    });
+    case 'extrude': return patch(node, {
       sketch: node.sketch + k,
       ...(node.target ? { target: ref(node.target) } : {}),
       ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
@@ -162,18 +152,16 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
             ? { ...node.to, target: ref(node.to.target), ...(node.to.faces ? { faces: node.to.faces.map(name) } : {}) }
             : shiftBoundary(node.to, k),
       } : {}),
-    };
-    case 'sweep': return {
-      ...node,
+    });
+    case 'sweep': return patch(node, {
       sketch: node.sketch + k,
       path: node.path.map(st => st.kind === 'straight' && st.branch?.childSweepNode !== undefined
         ? { ...st, branch: { ...st.branch, childSweepNode: st.branch.childSweepNode + k } }
         : st),
       ...(node.parentBranch ? { parentBranch: { ...node.parentBranch, sweepNode: node.parentBranch.sweepNode + k } } : {}),
-    };
-    case 'sheet-base': return { ...node, sketch: node.sketch + k };
-    case 'thin-extrude': return {
-      ...node,
+    });
+    case 'sheet-base': return patch(node, { sketch: node.sketch + k });
+    case 'thin-extrude': return patch(node, {
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
       ...(node.target !== undefined ? { target: ref(node.target) } : {}),
@@ -184,242 +172,183 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
             ? { kind: 'plane', planeRef: node.toObject.planeRef + k }
             : node.toObject,
       } : {}),
-    };
-    case 'sweep-curve': return { ...node, sketch: node.sketch + k, ...(node.pathNode !== undefined ? { pathNode: node.pathNode + k } : {}) };
-    case 'project-curve': return { ...node, parent: ref(node.parent), faces: node.faces.map(name), ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}) };
-    case 'surface-emboss': return {
-      ...node,
+    });
+    case 'sweep-curve': return patch(node, { sketch: node.sketch + k, ...(node.pathNode !== undefined ? { pathNode: node.pathNode + k } : {}) });
+    case 'project-curve': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name), ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}) });
+    case 'surface-emboss': return patch(node, {
       parent: ref(node.parent),
       faces: node.faces.map(name),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
       ...(node.sketches !== undefined ? { sketches: node.sketches.map(s => s + k) } : {}),
-    };
-    case 'frame-member': return node.section.kind === 'sketch' ? { ...node, section: { kind: 'sketch', sketch: node.section.sketch + k } } : node;
+    });
+    case 'frame-member': return node.section.kind === 'sketch' ? patch(node, { section: { kind: 'sketch', sketch: node.section.sketch + k } }) : node;
     case 'skeleton': return node;
     case 'band-surface': throw refusal('BAD_REFERENCE', 'Band surface: a part with a band cannot be placed in an assembly yet.');
-    case 'blend-surface': return { ...node, a: { parent: ref(node.a.parent), edges: node.a.edges.map(name) }, b: { parent: ref(node.b.parent), edges: node.b.edges.map(name) } };
-    case 'surface-patch': return { ...node, ...(node.sides ? { sides: node.sides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name), ...(s.face ? { face: name(s.face) } : {}) })) } : {}) };
-    case 'network-surface': return {
-      ...node,
+    case 'blend-surface': return patch(node, { a: { parent: ref(node.a.parent), edges: node.a.edges.map(name) }, b: { parent: ref(node.b.parent), edges: node.b.edges.map(name) } });
+    case 'surface-patch': return patch(node, { ...(node.sides ? { sides: node.sides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name), ...(s.face ? { face: name(s.face) } : {}) })) } : {}) });
+    case 'network-surface': return patch(node, {
       ...(node.uSides ? { uSides: node.uSides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name) })) } : {}),
       ...(node.vSides ? { vSides: node.vSides.map(s => ({ ...s, parent: ref(s.parent), edges: s.edges.map(name) })) } : {}),
-    };
-    case 'surface-extrude': return {
-      ...node,
+    });
+    case 'surface-extrude': return patch(node, {
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
       ...(node.parent ? { parent: ref(node.parent) } : {}),
       ...(node.edges ? { edges: node.edges.map(name) } : {}),
       ...(node.referenceFace ? { referenceFace: name(node.referenceFace) } : {}),
-    };
-    case 'surface-revolve': return { ...node, sketch: node.sketch + k };
-    case 'rail-revolve': return { ...node, profile: node.profile + k, rail: node.rail + k };
-    case 'surface-loft': return { ...node, sections: node.sections.map(s => s + k) };
-    case 'surface-sweep': return { ...node, profile: node.profile + k, path: node.path + k };
-    case 'offset-surface': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
-    case 'ruled-surface': return { ...node, ...(node.parent ? { parent: ref(node.parent) } : {}), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.referenceFace ? { referenceFace: name(node.referenceFace) } : {}) };
-    case 'trim-surface': return { ...node, parent: ref(node.parent), tool: node.tool.kind === 'body' ? { ...node.tool, target: ref(node.tool.target) } : node.tool };
-    case 'extend-surface': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}) };
-    case 'cap-surface': return { ...node, parent: ref(node.parent) };
-    case 'reverse-surface': return { ...node, parent: ref(node.parent) };
-    case 'unstitch-surface': return { ...node, parent: ref(node.parent), ...(node.faces ? { faces: node.faces.map(name) } : {}) };
-    case 'untrim-surface': return { ...node, parent: ref(node.parent), ...(node.faces ? { faces: node.faces.map(name) } : {}) };
-    case 'boundary-fill': return { ...node, tools: node.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t) };
+    });
+    case 'surface-revolve': return patch(node, { sketch: node.sketch + k });
+    case 'rail-revolve': return patch(node, { profile: node.profile + k, rail: node.rail + k });
+    case 'surface-loft': return patch(node, { sections: node.sections.map(s => s + k) });
+    case 'surface-sweep': return patch(node, { profile: node.profile + k, path: node.path + k });
+    case 'offset-surface': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name) });
+    case 'ruled-surface': return patch(node, { ...(node.parent ? { parent: ref(node.parent) } : {}), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.referenceFace ? { referenceFace: name(node.referenceFace) } : {}) });
+    case 'trim-surface': return patch(node, { parent: ref(node.parent), tool: node.tool.kind === 'body' ? { ...node.tool, target: ref(node.tool.target) } : node.tool });
+    case 'extend-surface': return patch(node, { parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}) });
+    case 'cap-surface': return patch(node, { parent: ref(node.parent) });
+    case 'reverse-surface': return patch(node, { parent: ref(node.parent) });
+    case 'unstitch-surface': return patch(node, { parent: ref(node.parent), ...(node.faces ? { faces: node.faces.map(name) } : {}) });
+    case 'untrim-surface': return patch(node, { parent: ref(node.parent), ...(node.faces ? { faces: node.faces.map(name) } : {}) });
+    case 'boundary-fill': return patch(node, { tools: node.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t) });
     // (R12c.6b, D161: the wheels a belt runs on.)
-    case 'belt': return { ...node, wheels: [node.wheels[0] + k, node.wheels[1] + k] };
-    case 'connector-body': return { ...node, opening: node.opening + k };
-    case 'gusset': case 'end-cap': return { ...node, frame: node.frame + k };
-    case 'weld-bead': return {
-      ...node,
+    case 'belt': return patch(node, { wheels: [node.wheels[0] + k, node.wheels[1] + k] });
+    case 'connector-body': return patch(node, { opening: node.opening + k });
+    case 'gusset': case 'end-cap': return patch(node, { frame: node.frame + k });
+    case 'weld-bead': return patch(node, {
       frame: node.frame + k,
       on: 'member' in node.on ? node.on : 'gusset' in node.on ? { gusset: node.on.gusset + k } : { cap: node.on.cap + k },
-    };
+    });
     case 'frame': {
       const shift = (sec: MemberSection): MemberSection => sec.kind === 'sketch' ? { kind: 'sketch', sketch: sec.sketch + k } : sec;
-      return { ...node, ...(node.follows && !('part' in node.follows) ? { follows: 'skeleton' in node.follows ? { skeleton: node.follows.skeleton + k } : { sketch: node.follows.sketch + k } } : {}), section: shift(node.section), ...(node.overrides ? { overrides: node.overrides.map(o => o.section ? { ...o, section: shift(o.section) } : o) } : {}), ...(node.trims ? { trims: node.trims.map(t => 'body' in t ? { ...t, body: ref(t.body) } : t) } : {}) };
+      return patch(node, { ...(node.follows && !('part' in node.follows) ? { follows: 'skeleton' in node.follows ? { skeleton: node.follows.skeleton + k } : { sketch: node.follows.sketch + k } } : {}), section: shift(node.section), ...(node.overrides ? { overrides: node.overrides.map(o => o.section ? { ...o, section: shift(o.section) } : o) } : {}), ...(node.trims ? { trims: node.trims.map(t => 'body' in t ? { ...t, body: ref(t.body) } : t) } : {}) });
     }
-    case 'loft': return { ...node, sections: node.sections.map(s => ({ ...s, sketch: s.sketch + k })), ...(node.from ? { from: node.from.map(i => i + k) } : {}) };
-    case 'union': case 'intersect': return { ...node, left: ref(node.left), right: ref(node.right) };
-    case 'difference': return { ...node, parent: ref(node.parent), tool: ref(node.tool) };
+    case 'loft': return patch(node, { sections: node.sections.map(s => ({ ...s, sketch: s.sketch + k })), ...(node.from ? { from: node.from.map(i => i + k) } : {}) });
+    case 'union': case 'intersect': return patch(node, { left: ref(node.left), right: ref(node.right) });
+    case 'difference': return patch(node, { parent: ref(node.parent), tool: ref(node.tool) });
     case 'linear-feature-pattern': case 'circular-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern':
-      return { ...node, parent: ref(node.parent), ...(node.source ? { source: ref(node.source) } : {}) };
+      return patch(node, { parent: ref(node.parent), ...(node.source ? { source: ref(node.source) } : {}) });
     case 'curve-body-pattern': {
       const path = 'sketch' in node.path ? { sketch: node.path.sketch + k }
         : 'skeleton' in node.path ? { skeleton: node.path.skeleton + k }
         : 'body' in node.path ? { body: ref(node.path.body), edges: node.path.edges.map(name), ...(node.path.face ? { face: name(node.path.face) } : {}) }
         : node.path;
-      return { ...node, parent: ref(node.parent), path };
+      return patch(node, { parent: ref(node.parent), path });
     }
-    case 'chamfer': case 'fillet': return { ...node, parent: ref(node.parent), edges: node.edges.map(name) };
-    case 'sheet-flange': case 'sheet-hem': case 'sheet-jog': case 'sheet-bend': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
-    case 'sheet-path-flange': return {
-      ...node,
+    case 'chamfer': case 'fillet': return patch(node, { parent: ref(node.parent), edges: node.edges.map(name) });
+    case 'sheet-flange': case 'sheet-hem': case 'sheet-jog': case 'sheet-bend': case 'sheet-corner-relief': return patch(node, { parent: ref(node.parent), edges: [name(node.edges[0])] });
+    case 'sheet-path-flange': return patch(node, {
       ...(node.parent ? { parent: ref(node.parent) } : {}),
       ...(node.edges ? { edges: node.edges.map(name) } : {}),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
-    };
-    case 'sheet-bead': return {
-      ...node,
+    });
+    case 'sheet-bead': return patch(node, {
       parent: ref(node.parent),
       face: name(node.face),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
-    };
-    case 'sheet-louver': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-extruded-hole': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-bridge-lance': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-knockout': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-card-guide': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-half-shear': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-lance-tab': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-flat-cut': return {
-      ...node,
-      parent: ref(node.parent),
-    };
-    case 'sheet-dimple': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-convert': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-gusset': return {
-      ...node,
-      parent: ref(node.parent),
-      face: name(node.face),
-    };
-    case 'sheet-lofted-flange': return {
-      ...node,
+    });
+    case 'sheet-louver':
+    case 'sheet-extruded-hole':
+    case 'sheet-bridge-lance':
+    case 'sheet-knockout':
+    case 'sheet-card-guide':
+    case 'sheet-half-shear':
+    case 'sheet-lance-tab':
+    case 'sheet-dimple':
+    case 'sheet-convert':
+    case 'sheet-gusset':
+      return patch(node, { parent: ref(node.parent), face: name(node.face) });
+    case 'sheet-flat-cut':
+      return patch(node, { parent: ref(node.parent) });
+    case 'sheet-lofted-flange': return patch(node, {
       sketchA: node.sketchA + k,
       sketchB: node.sketchB + k,
-    };
-    case 'sheet-perforate': return {
-      ...node,
+    });
+    case 'sheet-perforate': return patch(node, {
       parent: ref(node.parent),
       face: name(node.face),
       ...(node.boundarySketch !== undefined ? { boundarySketch: node.boundarySketch + k } : {}),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
-    };
-    case 'cell-grid': return {
-      ...node,
+    });
+    case 'cell-grid': return patch(node, {
       parent: ref(node.parent),
       face: name(node.face),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
       ...(node.cellSketch !== undefined ? { cellSketch: node.cellSketch + k } : {}),
-    };
-    case 'tab-and-slot': return { ...node, plateA: ref(node.plateA), edges: [name(node.edges[0])], plateB: ref(node.plateB), faces: [name(node.faces[0])] };
-    case 'finger-joint': return { ...node, plateA: ref(node.plateA), plateB: ref(node.plateB) };
-    case 'dogbone': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.faces ? { faces: node.faces.map(name) } : {}) };
-    case 'draft': return { ...node, parent: ref(node.parent), faces: node.faces.map(name),
-      ...(node.hingeEdge !== undefined ? { hingeEdge: name(node.hingeEdge) } : {}) };
-    case 'full-round': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
-    case 'replace-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])],
-      target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } };
+    });
+    case 'tab-and-slot': return patch(node, { plateA: ref(node.plateA), edges: [name(node.edges[0])], plateB: ref(node.plateB), faces: [name(node.faces[0])] });
+    case 'finger-joint': return patch(node, { plateA: ref(node.plateA), plateB: ref(node.plateB) });
+    case 'dogbone': return patch(node, { parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.faces ? { faces: node.faces.map(name) } : {}) });
+    case 'draft': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name),
+      ...(node.hingeEdge !== undefined ? { hingeEdge: name(node.hingeEdge) } : {}) });
+    case 'full-round': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name) });
+    case 'replace-face': return patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])],
+      target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } });
     case 'offset-face':
       return node.target
-        ? { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } }
-        : { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
-    case 'cylindrical-wrap': case 'text-relief': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
-    case 'delete-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) as [string, ...string[]] };
-    case 'defeature': return {
-      ...node,
+        ? patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])], target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } })
+        : patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])] });
+    case 'cylindrical-wrap': case 'text-relief': return patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])] });
+    case 'delete-face': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name) as [string, ...string[]] });
+    case 'defeature': return patch(node, {
       parent: ref(node.parent),
       ...(node.keepFaces?.length ? { keepFaces: node.keepFaces.map(name) } : {}),
-    };
-    case 'split-line': return {
-      ...node,
+    });
+    case 'split-line': return patch(node, {
       parent: ref(node.parent),
       faces: node.faces.map(name),
       ...(node.sketch !== undefined ? { sketch: node.sketch } : {}),
-    };
-    case 'profile-relief': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], sketches: node.sketches.map(s => s + k) };
-    case 'transform-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
-    case 'direct-move-edge': return { ...node, parent: ref(node.parent), edges: node.edges.map(name), ...(node.targetFace ? { targetFace: name(node.targetFace) } : {}) };
-    case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
-    case 'face-thread': case 'face-dome': case 'crush-rib': case 'face-knurl': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
-    case 'split-face': return {
-      ...node,
+    });
+    case 'profile-relief': return patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])], sketches: node.sketches.map(s => s + k) });
+    case 'transform-face': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name) });
+    case 'direct-move-edge': return patch(node, { parent: ref(node.parent), edges: node.edges.map(name), ...(node.targetFace ? { targetFace: name(node.targetFace) } : {}) });
+    case 'face-fillet': return patch(node, { parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] });
+    case 'face-thread': case 'face-dome': case 'crush-rib': case 'face-knurl': case 'blind-drill-hole': return patch(node, { parent: ref(node.parent), face: name(node.face) });
+    case 'split-face': return patch(node, {
       parent: ref(node.parent),
       face: name(node.face),
       ...(node.names !== undefined ? { names: node.names.map(name) } : {}),
       ...(node.curveNode !== undefined ? { curveNode: node.curveNode + k } : {}),
-    };
-    case 'shell': case 'shell-corner': return { ...node, parent: ref(node.parent), open: node.open.map(name) };
+    });
+    case 'shell': case 'shell-corner': return patch(node, { parent: ref(node.parent), open: node.open.map(name) });
     case 'shell-walls':
       if ('version' in node && node.version === 2) {
-        return {
-          ...node,
+        return patch(node, {
           parent: ref(node.parent),
           open: node.open.map(name),
           walls: Object.fromEntries(Object.entries(node.walls).map(([face, thickness]) => [name(face), thickness])),
-        };
+        });
       }
-      return { ...node, parent: ref(node.parent), opening: node.opening === null ? null : name(node.opening),
+      return patch(node, { parent: ref(node.parent), opening: node.opening === null ? null : name(node.opening),
         ...(node.secondOpening === undefined ? {} : { secondOpening: name(node.secondOpening) }),
         ...(node.thirdOpening === undefined ? {} : { thirdOpening: name(node.thirdOpening) }),
         ...(node.fourthOpening === undefined ? {} : { fourthOpening: name(node.fourthOpening) }),
-        walls: Object.fromEntries(Object.entries(node.walls).map(([face, thickness]) => [name(face), thickness])) };
-    case 'align': return {
-      ...node,
+        walls: Object.fromEntries(Object.entries(node.walls).map(([face, thickness]) => [name(face), thickness])) });
+    case 'align': return patch(node, {
       parent: ref(node.parent),
       source: { ...node.source, feature: id(node.source.feature), face: name(node.source.face) },
       target: 'plane' in node.target
         ? { plane: node.target.plane + k }
         : { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) },
-    };
-    case 'hole': return {
-      ...node,
+    });
+    case 'hole': return patch(node, {
       parent: ref(node.parent),
       ...(node.face ? { face: name(node.face) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
       ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
       ...(node.to !== undefined ? { to: node.to === 'through' ? 'through' : shiftBoundary(node.to, k) } : {}),
-    };
-    case 'carve-views': return {
-      ...node,
+    });
+    case 'carve-views': return patch(node, {
       views: node.views.map(v => v + k),
-    };
-    case 'mirror': return {
-      ...node,
+    });
+    case 'mirror': return patch(node, {
       parent: ref(node.parent),
       ...(node.planeFace ? { planeFace: name(node.planeFace) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
-    };
-    case 'fit-mesh-section': return {
-      ...node,
+    });
+    case 'fit-mesh-section': return patch(node, {
       target: ref(node.target),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
-    };
-    default: return { ...node, parent: ref(node.parent) };
+    });
+    default: return patch(node, { parent: ref(node.parent) });
   }
 }
 

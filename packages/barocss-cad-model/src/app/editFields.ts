@@ -19,75 +19,80 @@ export { createDimContext, isSketchAnchoredCut, type BindableField, type DimCont
 
 function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boolean {
   if (f.kind !== 'number' || 'bind' in f) return true;
-  return (node?.kind === 'sew' && f.key === 'tol')
-    || (node?.kind === 'fillet' && (f.key === 'stationAt' || f.key === 'station2At'))
-    || (node?.kind === 'fillet' && (f.key === 'rho' || f.key === 'tension'))
-    || (node?.kind === 'extrude' && f.key === 'draft')
-    || (node?.kind === 'thin-extrude' && (f.key === 'draft' || f.key === 'draft2'))
-    || ((node?.kind === 'revolve' || node?.kind === 'rotate' || node?.kind === 'draft') && f.key === 'deg')
-    || (node?.kind === 'sheet-flange' && (f.key === 'ownBendRadius' || f.key === 'overlapRatio'))
-    || (node?.kind === 'sheet-perforate' && f.key === 'angle')
-    || (node?.kind === 'revolve' && f.key === 'fixedAxisPosition')
-    || (node?.kind === 'keyway' && f.key === 'angle')
-    || (node?.kind === 'scale' && f.key === 'k')
-    || (node?.kind === 'sweep-curve' && sweepFixedAxes.some(axis => axis.key === f.key))
-    || (node?.kind === 'sweep' && /^bendAngle\d+$/.test(f.key))
-    || ((node?.kind === 'linear-pattern' || node?.kind === 'circular-pattern') && f.key === 'count')
-    || (node?.kind === 'circular-pattern' && f.key === 'span')
-    || (node?.kind === 'shaft' && (f.key.startsWith('keyseatOffset') || f.key.startsWith('grooveOffset')))
-    || f.key === smoothLoftHeightKey
+  if (
+    f.key === smoothLoftHeightKey
     || f.key === smoothTurnAngleKey
     || f.key === smoothTurnWidthKey
     || f.key.startsWith('loftGuideControl')
     || f.key.endsWith('linkedInsetMM')
-    || (node?.kind === 'extrude' && f.key === 'insetMM')
-    || (node?.kind === 'hole' && /^(step|about)[01]$/.test(f.key))
-    || (node?.kind === 'mounting-boss' && (f.key === 'draft' || f.key === 'ribCount'))
-    || (node?.kind === 'snap-fit' && (f.key === 'entryAngle' || f.key === 'retentionAngle' || f.key === 'direction'))
-    || (node?.kind === 'snap-groove' && f.key === 'angle')
-    || (node?.kind === 'keyhole-slot' && f.key === 'angle')
-    || (node?.kind === 'captive-nut-slot' && f.key === 'angle')
-    || (node?.kind === 'panel-cutout' && f.key === 'angle')
-    || (node?.kind === 'cable-grommet' && f.key === 'angle')
-    || (node?.kind === 'vent' && (f.key === 'spokeCount' || f.key === 'angle'))
-    || (node?.kind === 'web' && (f.key === 'rows' || f.key === 'columns' || f.key === 'spokeCount' || f.key === 'draft' || f.key === 'angle'))
-    || (node?.kind === 'plastic-rest' && (f.key === 'draft' || f.key === 'angle'))
-    || (node?.kind === 'crush-rib' && (f.key === 'count' || f.key === 'angle'))
-    || (node?.kind === 'sheet-bridge-lance' && (f.key === 'legAngle' || f.key === 'count' || f.key === 'angle'))
-    || (node?.kind === 'sheet-extruded-hole' && (f.key === 'count' || f.key === 'angle'))
-    || (node?.kind === 'face-knurl' && (f.key === 'count' || f.key === 'helixAngle'))
-    || (node?.kind === 'sheet-knockout' && (f.key === 'tabCount' || f.key === 'angle'))
-    || (node?.kind === 'sheet-card-guide' && f.key === 'angle')
-    || (node?.kind === 'sheet-half-shear' && f.key === 'angle')
-    || (node?.kind === 'sheet-lance-tab' && (f.key === 'bendAngle' || f.key === 'angle'))
-    || (node?.kind === 'sheet-flat-cut' && f.key === 'angleDeg')
-    || (node?.kind === 'living-hinge' && f.key === 'angle')
-    || (node?.kind === 'cell-grid' && (f.key === 'draft' || f.key === 'angle' || f.key === 'maxCells' || f.key === 'stagger' || f.key === 'cellAngle' || f.key === 'minClippedAreaRatio'))
-    || (node?.kind === 'profile-relief' && f.key === 'clearance')
-    || (node?.kind === 'sheet-lofted-flange' && (f.key === 'height' || f.key === 'baseW' || f.key === 'baseD' || f.key === 'topD' || f.key === 'topDepth' || f.key === 'facetsPerQuarter' || f.key === 'kFactor'))
-    || (node?.kind === 'network-surface' && f.key === 'twist')
-    || node?.kind === 'gusset'
-    || node?.kind === 'end-cap'
-    || (node?.kind === 'frame-base-plate' && f.key === 'angle')
-    || (node?.kind === 'frame-lug' && f.key === 'angle')
-    || (node?.kind === 'frame-clamp' && f.key === 'angle')
-    || (node?.kind === 'frame-splice' && (f.key === 'boltsPerSide' || f.key === 'angle'))
-    || (node?.kind === 'pipe-flange' && (f.key === 'boltCount' || f.key === 'rotation'))
-    || (node?.kind === 'lobed-knob' && (f.key === 'lobeCount' || f.key === 'rotation'))
-    || (node?.kind === 'ratchet-wheel' && (f.key === 'toothCount' || f.key === 'rakeAngle' || f.key === 'rotation'))
-    || (node?.kind === 'geneva-wheel' && (f.key === 'slotCount' || f.key === 'rotation'))
-    || (node?.kind === 'handwheel' && (f.key === 'spokeCount' || f.key === 'rotation'))
-    || (node?.kind === 'eye-bolt' && f.key === 'rotation')
-    || (node?.kind === 'shaft-collar' && (f.key === 'screwCount' || f.key === 'rotation'))
-    || (node?.kind === 'bellcrank' && (f.key === 'armAngle' || f.key === 'rotation'))
-    || (node?.kind === 't-slot-nut' && f.key === 'rotation')
-    || (node?.kind === 'clevis-fork' && f.key === 'rotation')
-    || (node?.kind === 'turnbuckle' && f.key === 'rotation')
-    || (node?.kind === 'jaw-coupling' && (f.key === 'jawCount' || f.key === 'jawFillRatio' || f.key === 'rotation'))
-    || (node?.kind === 'pillow-block' && f.key === 'rotation')
-    || (node?.kind === 'frame-corner-bracket' && f.key === 'rotation')
-    || (node?.kind === 'wing-nut' && f.key === 'rotation')
-    || (node?.kind === 'rod-end' && f.key === 'rotation');
+  ) return true;
+  if (!node) return false;
+  switch (node.kind) {
+    case 'sew': return f.key === 'tol';
+    case 'fillet': return f.key === 'stationAt' || f.key === 'station2At' || f.key === 'rho' || f.key === 'tension';
+    case 'extrude': return f.key === 'draft' || f.key === 'insetMM';
+    case 'thin-extrude': return f.key === 'draft' || f.key === 'draft2';
+    case 'revolve': return f.key === 'deg' || f.key === 'fixedAxisPosition';
+    case 'rotate':
+    case 'draft': return f.key === 'deg';
+    case 'sheet-flange': return f.key === 'ownBendRadius' || f.key === 'overlapRatio';
+    case 'sheet-perforate':
+    case 'keyway':
+    case 'snap-groove':
+    case 'keyhole-slot':
+    case 'captive-nut-slot':
+    case 'panel-cutout':
+    case 'cable-grommet':
+    case 'sheet-card-guide':
+    case 'sheet-half-shear':
+    case 'living-hinge':
+    case 'frame-base-plate':
+    case 'frame-lug':
+    case 'frame-clamp': return f.key === 'angle';
+    case 'scale': return f.key === 'k';
+    case 'sweep-curve': return sweepFixedAxes.some(axis => axis.key === f.key);
+    case 'sweep': return /^bendAngle\d+$/.test(f.key);
+    case 'linear-pattern': return f.key === 'count';
+    case 'circular-pattern': return f.key === 'count' || f.key === 'span';
+    case 'shaft': return f.key.startsWith('keyseatOffset') || f.key.startsWith('grooveOffset');
+    case 'hole': return /^(step|about)[01]$/.test(f.key);
+    case 'mounting-boss': return f.key === 'draft' || f.key === 'ribCount';
+    case 'snap-fit': return f.key === 'entryAngle' || f.key === 'retentionAngle' || f.key === 'direction';
+    case 'vent': return f.key === 'spokeCount' || f.key === 'angle';
+    case 'web': return f.key === 'rows' || f.key === 'columns' || f.key === 'spokeCount' || f.key === 'draft' || f.key === 'angle';
+    case 'plastic-rest': return f.key === 'draft' || f.key === 'angle';
+    case 'crush-rib':
+    case 'sheet-extruded-hole': return f.key === 'count' || f.key === 'angle';
+    case 'sheet-bridge-lance': return f.key === 'legAngle' || f.key === 'count' || f.key === 'angle';
+    case 'face-knurl': return f.key === 'count' || f.key === 'helixAngle';
+    case 'sheet-knockout': return f.key === 'tabCount' || f.key === 'angle';
+    case 'sheet-lance-tab': return f.key === 'bendAngle' || f.key === 'angle';
+    case 'sheet-flat-cut': return f.key === 'angleDeg';
+    case 'cell-grid': return f.key === 'draft' || f.key === 'angle' || f.key === 'maxCells' || f.key === 'stagger' || f.key === 'cellAngle' || f.key === 'minClippedAreaRatio';
+    case 'profile-relief': return f.key === 'clearance';
+    case 'sheet-lofted-flange': return f.key === 'height' || f.key === 'baseW' || f.key === 'baseD' || f.key === 'topD' || f.key === 'topDepth' || f.key === 'facetsPerQuarter' || f.key === 'kFactor';
+    case 'network-surface': return f.key === 'twist';
+    case 'gusset':
+    case 'end-cap': return true;
+    case 'frame-splice': return f.key === 'boltsPerSide' || f.key === 'angle';
+    case 'pipe-flange': return f.key === 'boltCount' || f.key === 'rotation';
+    case 'lobed-knob': return f.key === 'lobeCount' || f.key === 'rotation';
+    case 'ratchet-wheel': return f.key === 'toothCount' || f.key === 'rakeAngle' || f.key === 'rotation';
+    case 'geneva-wheel': return f.key === 'slotCount' || f.key === 'rotation';
+    case 'handwheel': return f.key === 'spokeCount' || f.key === 'rotation';
+    case 'eye-bolt':
+    case 't-slot-nut':
+    case 'clevis-fork':
+    case 'turnbuckle':
+    case 'pillow-block':
+    case 'frame-corner-bracket':
+    case 'wing-nut':
+    case 'rod-end': return f.key === 'rotation';
+    case 'shaft-collar': return f.key === 'screwCount' || f.key === 'rotation';
+    case 'bellcrank': return f.key === 'armAngle' || f.key === 'rotation';
+    case 'jaw-coupling': return f.key === 'jawCount' || f.key === 'jawFillRatio' || f.key === 'rotation';
+    default: return false;
+  }
 }
 
 function samePath(a: readonly (string | number)[], b: readonly (string | number)[]): boolean {

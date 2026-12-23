@@ -7,7 +7,7 @@ import { renumber } from './renumber';
 import { splitOutputNodesProblem } from './splitOutput';
 import {
   dimNumber, emptyDoc, followsIndex, frameSegmentEnds, isSolidNode, STUDIO_DOC_FIELDS,
-  type BodyRef, type Dim, type FrameGeometryCode, type Made, type ModelFrameSegment,
+  type BodyRef, type Dim, type FrameGeometryCode, type ModelFrameSegment,
   type ModelNode, type PartInstance, type SketchNode, type StudioDoc,
 } from './types';
 
@@ -35,25 +35,48 @@ export function carryOver(next: StudioDoc, was: StudioDoc, doc: StudioDoc): Stud
  * What a node depends on: what it is built on (`parentsOf`), and what it only refers to — a meshing gear's other
  * gear. Deleting and moving features keep to these; a body's own line (its look, its steps) follows `parentsOf`.
  */
-export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] => node.kind === 'oring' ? [node.gland] : node.kind === 'connector-body' ? [node.opening] : node.kind === 'gusset' || node.kind === 'end-cap' ? [node.frame] : node.kind === 'weld-bead' ? [node.frame, ...('gusset' in node.on ? [node.on.gusset] : 'cap' in node.on ? [node.on.cap] : [])] : node.kind === 'belt' ? [...node.wheels] : node.kind === 'bearing' ? [node.shaft, ...(node.housing !== undefined ? [node.housing] : [])] : node.kind === 'key' ? [node.shaft, ...(node.hub !== undefined ? [node.hub] : [])] : node.kind === 'retaining-ring' || node.kind === 'pin' ? [node.shaft]
-  : (node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh ? [node.mesh.gear]
-  // (A frame refers to the bodies its members are trimmed to, FR3b: not built on them.)
-  : node.kind === 'frame' && node.trims?.some(t => 'body' in t) ? [...parentsOf(node), ...node.trims.flatMap(t => 'body' in t ? [t.body.node] : [])]
-  : node.kind === 'revolve' && node.axisRef
-    ? [...new Set([...parentsOf(node), ...(nodes ? nodes.flatMap((_, i) => featureId(nodes, i) === node.axisRef!.sourceFeature ? [i] : []) : [])])]
-  : node.kind === 'align' ? [node.parent.node, 'plane' in node.target ? node.target.plane : node.target.body.node]
-  : node.kind === 'hole' ? parentsOf(node)
-  : (node.kind === 'rectangular-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'circular-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
-    ? [node.parent.node, node.source.node]
-  : node.kind === 'curve-body-pattern'
-    ? [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])]
-  : node.kind === 'face-end-extrude' ? [node.sketch, node.target.body.node]
-  : node.kind === 'sweep-curve' && node.pathNode !== undefined ? [node.sketch, node.pathNode]
-  : node.kind === 'split-face' && node.curveNode !== undefined ? [node.parent.node, node.curveNode]
-  : (node.kind === 'offset-face' || node.kind === 'replace-face') && node.target ? [node.parent.node, node.target.body.node]
-  : node.kind === 'trim-surface' && node.tool.kind === 'body' ? [node.parent.node, node.tool.target.node]
-  : node.kind === 'thin-extrude' ? parentsOf(node)
-  : node.kind === 'extrude' && node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);
+export function usesOf(node: ModelNode, nodes?: readonly ModelNode[]): number[] {
+  switch (node.kind) {
+    case 'oring': return [node.gland];
+    case 'connector-body': return [node.opening];
+    case 'gusset':
+    case 'end-cap': return [node.frame];
+    case 'weld-bead': return [node.frame, ...('gusset' in node.on ? [node.on.gusset] : 'cap' in node.on ? [node.on.cap] : [])];
+    case 'belt': return [...node.wheels];
+    case 'bearing': return [node.shaft, ...(node.housing !== undefined ? [node.housing] : [])];
+    case 'key': return [node.shaft, ...(node.hub !== undefined ? [node.hub] : [])];
+    case 'retaining-ring':
+    case 'pin': return [node.shaft];
+    case 'gear':
+    case 'rack':
+    case 'bevel-gear':
+    case 'worm': return node.mesh ? [node.mesh.gear] : parentsOf(node);
+    // (A frame refers to the bodies its members are trimmed to, FR3b: not built on them.)
+    case 'frame': return node.trims?.some(t => 'body' in t) ? [...parentsOf(node), ...node.trims.flatMap(t => 'body' in t ? [t.body.node] : [])] : parentsOf(node);
+    case 'revolve': return node.axisRef
+      ? [...new Set([...parentsOf(node), ...(nodes ? nodes.flatMap((_, i) => featureId(nodes, i) === node.axisRef!.sourceFeature ? [i] : []) : [])])]
+      : parentsOf(node);
+    case 'align': return [node.parent.node, 'plane' in node.target ? node.target.plane : node.target.body.node];
+    case 'hole': return parentsOf(node);
+    case 'rectangular-feature-pattern':
+    case 'linear-feature-pattern':
+    case 'circular-feature-pattern':
+    case 'fill-feature-pattern':
+    case 'curve-feature-pattern':
+      return node.source ? [node.parent.node, node.source.node] : parentsOf(node);
+    case 'curve-body-pattern':
+      return [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])];
+    case 'face-end-extrude': return [node.sketch, node.target.body.node];
+    case 'sweep-curve': return node.pathNode !== undefined ? [node.sketch, node.pathNode] : parentsOf(node);
+    case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : parentsOf(node);
+    case 'offset-face':
+    case 'replace-face': return node.target ? [node.parent.node, node.target.body.node] : parentsOf(node);
+    case 'trim-surface': return node.tool.kind === 'body' ? [node.parent.node, node.tool.target.node] : parentsOf(node);
+    case 'thin-extrude': return parentsOf(node);
+    case 'extrude': return node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);
+    default: return parentsOf(node);
+  }
+}
 
 function throughCutSources(node: Extract<ModelNode, { kind: 'extrude' }>, nodes?: readonly ModelNode[]): number[] {
   const sketch = nodes?.[node.sketch];
@@ -234,63 +257,110 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   const splitProblem = splitOutputNodesProblem(nodes);
   if (splitProblem) throw docRefusal('BAD_REFERENCE', splitProblem);
   const consumed = new Set<string>();
+  const addConsumed = (r: BodyRef) => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`);
   nodes.forEach(node => {
-    if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
-    if (node.kind === 'extrude') {
-      if (node.op && node.op !== 'new' && node.target) {
-        consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);
+    switch (node.kind) {
+      case 'face-end-extrude':
+      case 'region-extrude':
+        return;
+      case 'extrude':
+      case 'thin-extrude':
+        if (node.op && node.op !== 'new' && node.target) addConsumed(node.target);
+        return;
+      case 'library':
+        if (node.addTo) addConsumed(node.addTo);
+        return;
+      case 'untrim-surface':
+        if (node.keepParent) return;
+        addConsumed(node.parent);
+        return;
+      case 'union':
+        addConsumed(node.left);
+        addConsumed(node.right);
+        return;
+      case 'intersect':
+        addConsumed(node.left);
+        if (!node.keepTool) addConsumed(node.right);
+        return;
+      case 'difference':
+        addConsumed(node.parent);
+        if (!node.keepTool) addConsumed(node.tool);
+        return;
+      case 'tab-and-slot':
+      case 'finger-joint':
+        addConsumed(node.plateA);
+        addConsumed(node.plateB);
+        return;
+      case 'boundary-fill':
+        for (const t of node.tools) if (t.kind === 'body') addConsumed(t.target);
+        return;
+      case 'sew':
+        for (const t of node.targets ?? []) addConsumed(t);
+        return;
+      case 'sheet-path-flange':
+      case 'thicken':
+        if (node.parent) addConsumed(node.parent);
+        return;
+      default: {
+        if (isBodyRootNode(node)) return;
+        const parent = (node as unknown as { parent?: BodyRef }).parent;
+        if (parent) addConsumed(parent);
+        return;
       }
-      return;
     }
-    if (node.kind === 'thin-extrude') {
-      if (node.op && node.op !== 'new' && node.target) {
-        consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);
-      }
-      return;
-    }
-    if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
-    if (node.kind === 'untrim-surface' && node.keepParent) return;
-    if (isBodyRootNode(node)) return;
-    const refs = node.kind === 'union' ? [node.left, node.right]
-      : node.kind === 'intersect' ? (node.keepTool ? [node.left] : [node.left, node.right])
-      : node.kind === 'difference' ? (node.keepTool ? [node.parent] : [node.parent, node.tool])
-      : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
-      : node.kind === 'boundary-fill' ? node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target)
-      : node.kind === 'sew' ? (node.targets ?? [])
-      : node.kind === 'sheet-path-flange' || node.kind === 'thicken' ? (node.parent ? [node.parent] : [])
-      : ('parent' in node && node.parent ? [node.parent] : []);
-    refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));
   });
   const refs: BodyRef[] = [];
   nodes.forEach((node, index) => {
     if (!isSolidNode(node) || consumed.has(String(index))) return;
-    if (node.kind === 'split') (['negative', 'positive'] as const).forEach(side => { if ((!node.outputSide || node.outputSide === side) && !consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-    else if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') (['part0', 'part1'] as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-    else if (node.kind === 'import' && (node.solids ?? 1) > 1) Array.from({ length: node.solids! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-    else if (node.kind === 'frame') {
-      const indices = frameIndices(nodes, node);
-      if (node.bends !== undefined || indices.length > 1) indices.forEach(k => { const side = `part${k}` as const; if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-      else refs.push({ node: index, side: 'solid' });
-    }
-    else if (node.kind === 'mesh' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-    else if (node.kind === 'unstitch-surface' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-    else if (node.kind === 'linear-pattern' && node.result === 'separate') {
-      const total = separatePatternPartCount(nodes, index);
-      if (total > 1) {
-        Array.from({ length: total }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-      } else {
-        refs.push({ node: index, side: 'solid' });
+    switch (node.kind) {
+      case 'split':
+        (['negative', 'positive'] as const).forEach(side => { if ((!node.outputSide || node.outputSide === side) && !consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        return;
+      case 'tab-and-slot':
+      case 'finger-joint':
+        (['part0', 'part1'] as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        return;
+      case 'import':
+        if ((node.solids ?? 1) > 1) {
+          Array.from({ length: node.solids! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+          return;
+        }
+        break;
+      case 'frame': {
+        const indices = frameIndices(nodes, node);
+        if (node.bends !== undefined || indices.length > 1) {
+          indices.forEach(k => { const side = `part${k}` as const; if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+          return;
+        }
+        break;
       }
+      case 'mesh':
+      case 'unstitch-surface':
+        if ((node.pieces ?? 1) > 1) {
+          Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+          return;
+        }
+        break;
+      case 'linear-pattern':
+        if (node.result === 'separate') {
+          const total = separatePatternPartCount(nodes, index);
+          if (total > 1) {
+            Array.from({ length: total }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+            return;
+          }
+        }
+        break;
+      case 'curve-body-pattern':
+        if (node.result === 'separate') {
+          const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
+          if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {
+            Array.from({ length: staticCount }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+            return;
+          }
+        }
+        break;
     }
-    else if (node.kind === 'curve-body-pattern' && node.result === 'separate') {
-      const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
-      if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {
-        Array.from({ length: staticCount }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
-      } else {
-        refs.push({ node: index, side: 'solid' });
-      }
-    }
-    else refs.push({ node: index, side: 'solid' });
+    refs.push({ node: index, side: 'solid' });
   });
   return refs;
 }
@@ -340,7 +410,7 @@ export function spliceRolledBackSuffix(original: StudioDoc, insertedPrefix: Stud
     }
     const id = `n${serial++}`;
     usedIds.add(id);
-    return { ...node, id };
+    return ({ ...(node as unknown as Record<string, unknown>), id }) as ModelNode;
   });
 
   // Detect whether the inserted step(s) modified one existing solid body before `marker` into a single new leaf solid.
@@ -386,7 +456,7 @@ export const bodyKey = (ref: BodyRef, nodes?: readonly ModelNode[]) => nodes ? b
 
 export function withNode(doc: StudioDoc, node: ModelNode): StudioDoc {
   const k = nextSerial(doc), fresh = node.id === undefined;
-  const next = { ...doc, nodes: [...doc.nodes, fresh ? { ...node, id: `n${k}` } : node], nextId: fresh ? k + 1 : doc.nextId };
+  const next = { ...doc, nodes: [...doc.nodes, fresh ? ({ ...(node as unknown as Record<string, unknown>), id: `n${k}` }) as ModelNode : node], nextId: fresh ? k + 1 : doc.nextId };
   return prefixDoc(next, next.nodes.length);
 }
 
@@ -444,7 +514,12 @@ export function dropStaleMade(before: readonly ModelNode[], after: ModelNode[]):
     for (let k = Math.max(0, from); k <= i; k++) if (!same(k)) return true;
     return n.kind !== 'union' && 'sketch' in n && typeof n.sketch === 'number' && !same(n.sketch);
   };
-  return after.map((n, i) => 'made' in n && stale(n, i) ? (({ made: _made, ...rest }) => rest as ModelNode)(n as ModelNode & { made?: Made }) : n);
+  return after.map((n, i) => {
+    if (!('made' in n) || !stale(n, i)) return n;
+    const copy = { ...(n as unknown as Record<string, unknown>) };
+    delete copy.made;
+    return copy as ModelNode;
+  });
 }
 
 /** The internal sketch and extrusion of an explicitly authored Offset History group. */
