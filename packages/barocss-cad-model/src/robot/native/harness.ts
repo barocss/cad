@@ -94,7 +94,7 @@ export function checkDesign(tree: JointTree, bodies: ReadonlyMap<string, LinkBod
     }
     // ——— consistency: RNEA's holding torques against RD1's; the mass matrix SPD
     for (const [at, q] of [['from', m.from], ['to', m.to]] as const) {
-      const h = rnea(tree, bodies, q, zero, zero, g), G = gravityTorques(tree, bodies, q, g).torques, scale = Math.max(1, ...keys.map(k => Math.abs(h[k])));
+      const h = rnea(tree, bodies, q, zero, zero, g), G = gravityTorques(tree, bodies, q, g).generalized, scale = Math.max(1, ...keys.map(k => Math.abs(h[k])));
       const d = Math.max(0, ...keys.map(k => Math.abs(h[k] - (G[k] ?? 0))));
       consistency.push({ check: 'holding torque: RNEA = RD1', move: i, at, ok: d <= 1e-9 * scale, value: d, tol: 1e-9 * scale });
       const { M } = massMatrix(tree, bodies, q), n = M.length; let asym = 0, spd = true;

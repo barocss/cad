@@ -53,7 +53,7 @@ export function workspaceMap(tree: JointTree, o: WorkspaceOptions): WorkspaceMap
   if (!(Number.isSafeInteger(o.samples) && o.samples >= 1 && Number.isFinite(o.h) && o.h > 0)) throw refusal('BAD_VALUES', `samples must be a positive safe integer and h must be finite and > 0 (samples ${o.samples}, h ${o.h})`);
   const at = o.frame !== undefined ? frameTool(tree, o.frame) : o.link !== undefined ? { link: o.link, tool: o.tool } : null;
   if (!at) throw refusal('BAD_VALUES', 'a link or a frame');
-  const path = pathTo(tree, at.link), keys = unknownsOf(path), ranges: Record<string, [number, number]> = {};
+  const path = pathTo(tree, at.link), keys = unknownsOf(path, tree), ranges: Record<string, [number, number]> = {};
   for (const k of keys) {
     const j = tree.joints.find(x => x.key === k)!, l = j.limit;
     if (l?.lower !== undefined && l.upper !== undefined) ranges[k] = [l.lower, l.upper];
@@ -62,7 +62,7 @@ export function workspaceMap(tree: JointTree, o: WorkspaceOptions): WorkspaceMap
   }
   if (keys.length > PRIMES.length) throw refusal('BAD_VALUES', `${keys.length} joints: at most ${PRIMES.length}`);
   const probe = toolProbe(tree, at.link, at.tool), x = new Float64Array(3), cells = new Map<string, WorkspaceVoxel>(), q: Record<string, number> = {};
-  const first = path.find(j => j.type !== 'fixed' && !j.mimic)!, c0 = first.origin;
+  const first = path.find(j => j.type !== 'fixed' && !j.mimic) ?? path.find(j => j.type !== 'fixed')!, c0 = first.origin;
   // (The links' pairs for the contact filter: every pair but parent and child.)
   const parentOf = new Map(tree.joints.map(j => [j.child, j.parent])), links = o.links ?? [], pairs: [number, number][] = [];
   for (let a = 0; a < links.length; a++) for (let b = a + 1; b < links.length; b++) if (partParent(parentOf, links[a].link) !== links[b].link && partParent(parentOf, links[b].link) !== links[a].link) pairs.push([a, b]);
