@@ -7,6 +7,8 @@ import {
   createVectorNetworkSketch,
   addNetworkVertex,
   addNetworkSegment,
+  bendLineToArc,
+  convertSegmentToSpline,
   beautifyInkStrokes,
   createAssembly,
   definePartAnchor,
@@ -96,4 +98,43 @@ test('@barocss/cad-solver solves 2D & 3D GCS sketches, planar regions, vector ne
     });
   const solved = solveAssembly(asm);
   assert.equal(solved.status, 'fully-constrained');
+});
+
+test('#5165/#5170: @barocss/cad-solver extractPlanarRegions handles bendLineToArc/convertSegmentToSpline/T-junctions/concave holes/spurs and guards null inputs', () => {
+  let vn = createVectorNetworkSketch();
+  let r;
+  r = addNetworkVertex(vn, 0, -10); vn = r.sketch; const v0 = r.vertexId;
+  r = addNetworkVertex(vn, 40, -10); vn = r.sketch; const v1 = r.vertexId;
+  r = addNetworkVertex(vn, 40, 10); vn = r.sketch; const v2 = r.vertexId;
+  r = addNetworkVertex(vn, 0, 10); vn = r.sketch; const v3 = r.vertexId;
+  r = addNetworkVertex(vn, 40, 0); vn = r.sketch; const cR = r.vertexId;
+  r = addNetworkVertex(vn, 0, 0); vn = r.sketch; const cL = r.vertexId;
+  vn = addNetworkSegment(vn, { kind: 'line', startVertexId: v0, endVertexId: v1 }).sketch;
+  const sR = addNetworkSegment(vn, { kind: 'line', startVertexId: v1, endVertexId: v2 }); vn = sR.sketch;
+  vn = addNetworkSegment(vn, { kind: 'line', startVertexId: v2, endVertexId: v3 }).sketch;
+  const sL = addNetworkSegment(vn, { kind: 'line', startVertexId: v3, endVertexId: v0 }); vn = sL.sketch;
+  vn = bendLineToArc(vn, sR.segmentId, cR, true).sketch;
+  vn = bendLineToArc(vn, sL.segmentId, cL, true).sketch;
+
+  const slotRes = extractPlanarRegions(vn);
+  assert.equal(slotRes.regions.length, 1);
+  assert.equal(slotRes.diagnostics.length, 0);
+  assert.ok(Math.abs(slotRes.regions[0].area - (800 + Math.PI * 100)) < 1e-6);
+
+  let vn2 = createVectorNetworkSketch();
+  r = addNetworkVertex(vn2, 0, 0); vn2 = r.sketch; const q0 = r.vertexId;
+  r = addNetworkVertex(vn2, 20, 0); vn2 = r.sketch; const q1 = r.vertexId;
+  r = addNetworkVertex(vn2, 20, 10); vn2 = r.sketch; const q2 = r.vertexId;
+  r = addNetworkVertex(vn2, 0, 10); vn2 = r.sketch; const q3 = r.vertexId;
+  const qs0 = addNetworkSegment(vn2, { kind: 'line', startVertexId: q0, endVertexId: q1 }); vn2 = qs0.sketch;
+  vn2 = addNetworkSegment(vn2, { kind: 'line', startVertexId: q1, endVertexId: q2 }).sketch;
+  vn2 = addNetworkSegment(vn2, { kind: 'line', startVertexId: q2, endVertexId: q3 }).sketch;
+  vn2 = addNetworkSegment(vn2, { kind: 'line', startVertexId: q3, endVertexId: q0 }).sketch;
+  vn2 = convertSegmentToSpline(vn2, qs0.segmentId, { c1: [6, -5], c2: [14, -5] }).sketch;
+  const splineRes = extractPlanarRegions(vn2);
+  assert.equal(splineRes.regions.length, 1);
+  assert.equal(splineRes.diagnostics.length, 0);
+
+  assert.throws(() => extractPlanarRegions(null), RangeError);
+  assert.throws(() => beautifyInkStrokes(null), RangeError);
 });

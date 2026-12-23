@@ -140,7 +140,7 @@ export function evaluateCompositeLaminateClt(plies: readonly CompositePlySpec[])
  * symmetry, balance (+theta/-theta pairing), and areal density.
  */
 export function evaluateCompositeLaminateAbd(plies: readonly CompositePlySpec[]): LaminateAbdSummary {
-  if (!plies.length) throw new Error('Composite laminate requires at least one ply');
+  if (!Array.isArray(plies) || !plies.length) throw new RangeError('Composite laminate requires at least one ply');
   const totalT = plies.reduce((acc, p) => acc + p.thicknessMM, 0);
   if (totalT <= 0) throw new Error('Composite laminate total thickness must be > 0');
 
@@ -402,6 +402,9 @@ function stepGeodesicAxis(
  * plus 3D laser projection boundary contours.
  */
 export function simulatePinJointedDraping(params: DoublyCurvedFairingParams): PinJointedDrapingResult {
+  if (!params || typeof params !== 'object') {
+    throw new RangeError('simulatePinJointedDraping: params must be a valid object');
+  }
   const t0 = performance.now();
   const halfL = params.halfLengthMM;
   const halfW = params.halfWidthMM;

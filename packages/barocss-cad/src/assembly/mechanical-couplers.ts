@@ -780,6 +780,113 @@ export function propagateKinematicCouplers(
     }
   }
 
+  // Solve undriven connected components in the affine coupler graph (#5166) so contradictory
+  // undriven coupler loops (e.g. two conflicting gear couplers between j1 and j2 with no drives)
+  // are never silently skipped during residual and conflict evaluation.
+  const cycleConflictingCouplers = new Set<string>();
+  const unseededVisited = new Set<string>();
+  const collectPathCouplers = (
+    nodeA: string,
+    nodeB: string,
+    parentMap: ReadonlyMap<string, { readonly parent: string; readonly couplerId: string }>,
+  ): string[] => {
+    const ancA = new Set<string>();
+    let cur: string | undefined = nodeA;
+    while (cur !== undefined) {
+      ancA.add(cur);
+      cur = parentMap.get(cur)?.parent;
+    }
+    let lca: string | undefined = nodeB;
+    const couplers: string[] = [];
+    while (lca !== undefined && !ancA.has(lca)) {
+      const p = parentMap.get(lca);
+      if (!p) break;
+      couplers.push(p.couplerId);
+      lca = p.parent;
+    }
+    cur = nodeA;
+    while (cur !== undefined && cur !== lca) {
+      const p = parentMap.get(cur);
+      if (!p) break;
+      couplers.push(p.couplerId);
+      cur = p.parent;
+    }
+    return couplers;
+  };
+
+  for (const root of affineAdj.keys()) {
+    if (values.has(root) || unseededVisited.has(root)) continue;
+    const affineMap = new Map<string, { readonly slope: number; readonly intercept: number }>([
+      [root, { slope: 1, intercept: 0 }],
+    ]);
+    const parentMap = new Map<string, { readonly parent: string; readonly couplerId: string }>();
+    const compNodes: string[] = [root];
+    unseededVisited.add(root);
+
+    let fixedRoot: number | null = null;
+    let fixedRootCouplers: string[] = [];
+
+    for (let q = 0; q < compNodes.length; q++) {
+      const u = compNodes[q];
+      const au = affineMap.get(u)!;
+      for (const e of affineAdj.get(u) ?? []) {
+        if (!e.affine || values.has(e.to)) continue;
+        const nextSlope = e.affine.slope * au.slope;
+        const nextIntercept = e.affine.slope * au.intercept + e.affine.intercept;
+        const existing = affineMap.get(e.to);
+        if (!existing) {
+          affineMap.set(e.to, { slope: nextSlope, intercept: nextIntercept });
+          parentMap.set(e.to, { parent: u, couplerId: e.couplerId });
+          unseededVisited.add(e.to);
+          compNodes.push(e.to);
+        } else {
+          // Cycle equation: (existing.slope - nextSlope) * v_root = nextIntercept - existing.intercept
+          const a = existing.slope - nextSlope;
+          const b = nextIntercept - existing.intercept;
+          const tol = e.unit === 'mm' ? KMC_CONSISTENCY_TOL : KMC_CONSISTENCY_TOL * KMC_RAD2DEG;
+          if (Math.abs(a) <= 1e-12) {
+            if (Math.abs(b) > tol) {
+              cycleConflictingCouplers.add(e.couplerId);
+              for (const cid of collectPathCouplers(u, e.to, parentMap)) {
+                cycleConflictingCouplers.add(cid);
+              }
+            }
+          } else {
+            const candidateRoot = b / a;
+            const cycleCouplers = [e.couplerId, ...collectPathCouplers(u, e.to, parentMap)];
+            if (fixedRoot === null) {
+              fixedRoot = candidateRoot;
+              fixedRootCouplers = cycleCouplers;
+            } else if (Math.abs(candidateRoot - fixedRoot) > tol) {
+              for (const cid of fixedRootCouplers) cycleConflictingCouplers.add(cid);
+              for (const cid of cycleCouplers) cycleConflictingCouplers.add(cid);
+            }
+          }
+        }
+      }
+    }
+
+    const vRoot = fixedRoot ?? 0;
+    const newlySeeded: string[] = [];
+    for (const id of compNodes) {
+      const af = affineMap.get(id)!;
+      values.set(id, af.slope * vRoot + af.intercept);
+      newlySeeded.push(id);
+    }
+    // Propagate newly solved component values into any downstream non-affine (cam-follower) couplers.
+    let nsHead = 0;
+    while (nsHead < newlySeeded.length) {
+      const cur = newlySeeded[nsHead++];
+      const curVal = values.get(cur)!;
+      for (const edge of adj.get(cur) ?? []) {
+        if (!values.has(edge.to)) {
+          values.set(edge.to, edge.evaluate(curVal));
+          newlySeeded.push(edge.to);
+        }
+      }
+    }
+  }
+
   // When clampLimits is enabled on a coupled mechanism, intersect all joint limits across each
   // invertible affine coupler component (gear, rack-pinion, screw, belt-pulley) so clamping
   // preserves exact transmission ratios instead of silently breaking them (#4405).
@@ -931,7 +1038,7 @@ export function propagateKinematicCouplers(
 
   // Evaluate residuals across all forward coupler relations.
   const couplerRecords: CouplerEvaluationRecord[] = [];
-  const conflictingSet = new Set<string>();
+  const conflictingSet = new Set<string>(cycleConflictingCouplers);
   let couplerResidualMm = 0;
   let couplerResidualRad = 0;
 

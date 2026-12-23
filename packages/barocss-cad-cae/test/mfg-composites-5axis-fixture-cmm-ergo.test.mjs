@@ -168,3 +168,10 @@ test('#1592 Ergonomics Manikin evaluates 5th-female and 95th-male reach, FOV con
   assert.equal(tight.handAccessClearanceOk, false);
   assert.equal(tight.serviceable, false);
 });
+
+
+test('#5170: composite laminate, pin-jointed draping, and 5-axis swarf entrypoints throw RangeError on null inputs', () => {
+  assert.throws(() => evaluateCompositeLaminateAbd(null), RangeError);
+  assert.throws(() => simulatePinJointedDraping(null), RangeError);
+  assert.throws(() => generateFiveAxisSwarfToolpath(null, null), RangeError);
+});

@@ -41,3 +41,9 @@ test('solveGcs2D continues to solve valid finite sketches cleanly (#4718)', () =
   assert.equal(res.converged, true);
   assert.ok(Math.abs(Math.hypot(res.points[1].x, res.points[1].y) - 10) < 1e-6);
 });
+
+test('solveGcs2D throws RangeError on null or malformed sketch input (#5170)', () => {
+  assert.throws(() => solveGcs2D(null), RangeError);
+  assert.throws(() => solveGcs2D(undefined), RangeError);
+  assert.throws(() => solveGcs2D({}), RangeError);
+});
