@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.85] - 2026-12-23
+
+### Added
+- **Native AnTT Core Verification Expansion** (#5095): Expanded `packages/barocss-cad/specs/antt` to 8 modules, 97 declarations admitted, and 50 required theorems (0 rejected, 0 holes, 0 axioms) covering SubD Catmull-Clark Euler & strip-merging, CRDT HLC LWW & TNP split rebinding, and Drawing HLR bounded cache.
+
+### Fixed
+- **Cylinder Seam Graze Bisection** (#5110, #5113): Enabled shallow chord-graze bisection for cylindrical faces in `boolean-intersections.ts` so cylinder-torus union/difference/intersection across seam grazes (`seed=22647`) stitch strictly valid with `1.04e-8 mm³` volume parity.
+- **Fillet Input Validation** (#5102, #5113): Rejected malformed `options.radii` and non-string/empty `edgeNames` up front with structured `BrepError` (`INPUT` / `INVALID_INPUT`) across `finishBrepEdges`, `filletEdgesConicRho`, `filletEdgesChordWidth`, and `filletSetbackVertexBlend`.
+- **Robot Coupled Mimic & SI Jacobian Scaling** (#5106, #5109, #5107, #5111): Fixed SI unit scaling, multi-hop mimic propagation, and off-path sibling mimic leaders across dynamics, RNEA, `checkDesign`, URDF/SDF/USD FK, `solveIk`, and `workspaceMap`.
+
 ## [0.5.84] - 2026-12-23
 
 ### Performance
