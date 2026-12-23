@@ -11,7 +11,7 @@ import {
   projectPointOntoSegments,
   segmentsLength,
   type CurveSegment,
-} from '../src/assembly/pathCurve';
++} from '../src/assembly/pathCurve';
 import {
   solveCamFollowerContactSweep,
   solveContactStopSweep,
@@ -158,10 +158,9 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
     `Expected peak Geneva velocity ratio ${expectedPeakRate}, got ${genevaRate(0)}`,
   );
 
-  // Flush start boundary check for solveContactStopSweep: -5e-7 mm initial margin must stop cleanly at startVal
-  // with consistent contactPair/signedClearanceMm (never polluted by penetrating step i closestOverall).
+  // 1) Exact flush start boundary check (margin === 0 at step 0 with clearanceMm = 0 and clearanceMm = 0.5).
   const fixedStop = buildBoxBrep(20, 30, -10, 10, 10);
-  const moverBlock = buildBoxBrep(0, 20.0000005, -5, 5, 10); // -5e-7 mm flush overlap at x = 20
+  const moverFlushZero = buildBoxBrep(0, 20, -5, 5, 10);
   const stopBodies: readonly MechanismBody[] = [
     { id: 'stop', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
     { id: 'mover', grounded: false, position: [0, 0, 0], rotation: [0, 0, 0] },
@@ -177,12 +176,12 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
       positionMm: 0,
     },
   ];
-  const stopRes = solveContactStopSweep({
+  const stopResZero = solveContactStopSweep({
     bodies: stopBodies,
     joints: stopJoints,
     geometries: [
       { id: 'stop', brep: fixedStop },
-      { id: 'mover', brep: moverBlock },
+      { id: 'mover', brep: moverFlushZero },
     ],
     contactPairs: [['mover', 'stop']],
     driver: { jointId: 'jSlide', parameter: 'positionMm', start: 0, end: 10 },
@@ -190,17 +189,66 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
     clearanceMm: 0,
     verifyInterferenceVolume: false,
   });
-  assert.equal(stopRes.status, 'stopped', `Expected flush initial boundary to report stopped, got ${stopRes.status}`);
-  assert.ok(Math.abs(stopRes.stopValue - 0) <= 1e-6, `Expected stopValue at 0, got ${stopRes.stopValue}`);
-  assert.ok(stopRes.contactPair !== null, 'Expected non-null contactPair at flush stop');
+  assert.equal(stopResZero.status, 'stopped', `Expected flush initial boundary to report stopped, got ${stopResZero.status}`);
+  assert.ok(Math.abs(stopResZero.stopValue - 0) <= 1e-6, `Expected stopValue at 0, got ${stopResZero.stopValue}`);
+  assert.deepEqual(stopResZero.contactPair, ['mover', 'stop']);
   assert.ok(
-    Math.abs(stopRes.signedClearanceMm) <= 1e-5,
-    `Expected flush clearance near 0, got ${stopRes.signedClearanceMm}`,
+    Math.abs(stopResZero.signedClearanceMm) <= 1e-5,
+    `Expected flush clearance near 0, got ${stopResZero.signedClearanceMm}`,
   );
 
-  // Intermittent disengagement check for solveCamFollowerContactSweep with allowDisengagement: true.
-  // Eccentric cam (center [15, 0], radius 12) sweeps x_max in [12, 27]. Follower range [18, 40] loses
-  // contact on the back side where cam drops below x = 18 mm, then re-engages on the next lobe pass.
+  const moverFlushBand = buildBoxBrep(0, 19.5, -5, 5, 10);
+  const stopResBand = solveContactStopSweep({
+    bodies: stopBodies,
+    joints: stopJoints,
+    geometries: [
+      { id: 'stop', brep: fixedStop },
+      { id: 'mover', brep: moverFlushBand },
+    ],
+    contactPairs: [['mover', 'stop']],
+    driver: { jointId: 'jSlide', parameter: 'positionMm', start: 0, end: 10 },
+    steps: 10,
+    clearanceMm: 0.5,
+    verifyInterferenceVolume: false,
+  });
+  assert.equal(stopResBand.status, 'stopped', `Expected positive-clearance flush boundary to report stopped, got ${stopResBand.status}`);
+  assert.ok(Math.abs(stopResBand.stopValue - 0) <= 1e-6);
+  assert.ok(Math.abs(stopResBand.signedClearanceMm - 0.5) <= 1e-5);
+
+  // 2) Multi-pair bracketed crossing attribution check: bystander pair starts closer (0.2 mm) than mover-stop (0.6 mm),
+  //    but mover-stop crosses 0 at x = 0.6 mm and must be reported as the stopping contactPair.
+  const bystanderA = buildBoxBrep(100, 110, -5, 5, 10);
+  const bystanderB = buildBoxBrep(110.2, 120, -5, 5, 10);
+  const moverBracket = buildBoxBrep(0, 19.4, -5, 5, 10);
+  const bracketRes = solveContactStopSweep({
+    bodies: [
+      ...stopBodies,
+      { id: 'bystanderA', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+      { id: 'bystanderB', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    ],
+    joints: stopJoints,
+    geometries: [
+      { id: 'stop', brep: fixedStop },
+      { id: 'mover', brep: moverBracket },
+      { id: 'bystanderA', brep: bystanderA },
+      { id: 'bystanderB', brep: bystanderB },
+    ],
+    contactPairs: [
+      ['bystanderA', 'bystanderB'],
+      ['mover', 'stop'],
+    ],
+    driver: { jointId: 'jSlide', parameter: 'positionMm', start: 0, end: 10 },
+    steps: 10,
+    clearanceMm: 0,
+    verifyInterferenceVolume: false,
+  });
+  assert.equal(bracketRes.status, 'stopped');
+  assert.ok(Math.abs(bracketRes.stopValue - 0.6) <= 1e-3, `Expected stopValue near 0.6 mm, got ${bracketRes.stopValue}`);
+  assert.deepEqual(bracketRes.contactPair, ['mover', 'stop']);
+
+  // 3) Intermittent disengagement check for solveCamFollowerContactSweep with allowDisengagement: true.
+  //    Eccentric cam (center [15, 0], radius 12) sweeps x_max in [-3, 27]. Follower range [18, 40] loses
+  //    contact on the back side where cam drops below x = 18 mm, then re-engages on the next lobe pass.
   const camBrep = buildCylinderBrep(15, 0, 12, 10);
   const followerBrep = buildBoxBrep(0, 10, -4, 4, 10);
   const camBodies: readonly MechanismBody[] = [
@@ -245,7 +293,7 @@ test('Intermittent Slot/Path Torture 2: 4-slot Geneva kinematics, flush contact-
     steps: 36,
     verifyInterferenceVolume: false,
     allowDisengagement: true,
-  } as Parameters<typeof solveCamFollowerContactSweep>[0] & { allowDisengagement: boolean });
+  });
 
   assert.equal(camRes.status, 'solved', `Expected intermittent sweep to complete without aborting, got ${camRes.status}`);
   assert.equal(camRes.steps.length, 37, 'Expected all 37 steps across 0..360 deg');
@@ -283,11 +331,11 @@ test('Intermittent Slot/Path Torture 3: Simultaneous multi-joint unilateral limi
     },
   ];
 
-  // Single-shot simultaneous over-limit target must saturate both bounds cleanly.
+  // 1) Single-shot simultaneous over-limit driven target must saturate both bounds cleanly.
   const clamped = solveClosedLoopMechanism(
     bodies,
     joints.map(j => (j.id === 'jSlider' ? { ...j, positionMm: 28 } : { ...j, angleDeg: 225 })),
-    { enforceLimits: true } as Parameters<typeof solveClosedLoopMechanism>[2] & { enforceLimits: boolean },
+    { enforceLimits: true },
   );
   assert.equal(clamped.converged, true, 'Expected active-set solve to converge');
   assert.deepEqual(clamped.limitViolations, [], 'Expected zero limit violations under enforceLimits');
@@ -296,7 +344,7 @@ test('Intermittent Slot/Path Torture 3: Simultaneous multi-joint unilateral limi
   assert.ok(Math.abs((jS.positionMm ?? 0) - 20) <= 1e-4, `Expected slider clamped to 20 mm, got ${jS.positionMm}`);
   assert.ok(Math.abs((jR.angleDeg ?? 0) - 210) <= 1e-3, `Expected revolute clamped to 210 deg, got ${jR.angleDeg}`);
 
-  // Forward saturation sweep across 180 deg branch cut, then return inside interior to verify release.
+  // 2) Forward saturation sweep across 180 deg branch cut, then return inside interior to verify release.
   const forwardSweep = sweepMechanismMotion({
     bodies,
     joints,
@@ -305,7 +353,7 @@ test('Intermittent Slot/Path Torture 3: Simultaneous multi-joint unilateral limi
       { jointId: 'jRev', parameter: 'angleDeg', start: 170, end: 230 },
     ],
     steps: 5,
-    solveOptions: { enforceLimits: true } as Parameters<typeof solveClosedLoopMechanism>[2] & { enforceLimits: boolean },
+    solveOptions: { enforceLimits: true },
   });
   assert.equal(forwardSweep.allConverged, true, 'Expected forward sweep convergence');
   assert.equal(forwardSweep.anyLimitViolations, false, 'Expected no false violation crossing 180 deg');
@@ -315,7 +363,7 @@ test('Intermittent Slot/Path Torture 3: Simultaneous multi-joint unilateral limi
   const releaseCheck = solveClosedLoopMechanism(
     clamped.poses.map(p => ({ id: p.id, grounded: p.id === 'ground', position: p.position, rotation: p.rotation })),
     joints.map(j => (j.id === 'jSlider' ? { ...j, positionMm: 10 } : { ...j, angleDeg: 185 })),
-    { enforceLimits: true } as Parameters<typeof solveClosedLoopMechanism>[2] & { enforceLimits: boolean },
+    { enforceLimits: true },
   );
   assert.equal(releaseCheck.converged, true, 'Expected return release solve to converge');
   assert.deepEqual(releaseCheck.limitViolations, [], 'Expected zero limit violations at 185 deg');
@@ -323,4 +371,40 @@ test('Intermittent Slot/Path Torture 3: Simultaneous multi-joint unilateral limi
   const relR = releaseCheck.joints.find(j => j.id === 'jRev')!;
   assert.ok(Math.abs((relS.positionMm ?? 0) - 10) <= 1e-4, `Expected slider released to 10 mm, got ${relS.positionMm}`);
   assert.ok(Math.abs((relR.angleDeg ?? 0) - 185) <= 1e-3, `Expected revolute unwrapped to 185 deg, got ${relR.angleDeg}`);
+
+  // 3) Passive-joint outer active-set activation and release:
+  //    (a) Free-DOF passive slider initialized outside [0, 20] activates bound and converges to 20 mm.
+  const frameZ = { origin: [0, 0, 0] as const, xAxis: [1, 0, 0] as const, zAxis: [0, 0, 1] as const };
+  const passiveFree = solveClosedLoopMechanism(
+    [
+      { id: 'ground', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+      { id: 'block', grounded: false, position: [0, 0, 26], rotation: [0, 0, 0] },
+    ],
+    [
+      { id: 'rail', kind: 'slider', bodyA: 'ground', bodyB: 'block', frameA: frameZ, frameB: frameZ, positionLimitsMm: [0, 20] },
+    ],
+    { enforceLimits: true },
+  );
+  assert.equal(passiveFree.converged, true, 'Expected passive free-DOF active-set clamp to converge');
+  assert.deepEqual(passiveFree.limitViolations, []);
+  assert.ok(Math.abs((passiveFree.joints.find(j => j.id === 'rail')?.positionMm ?? 0) - 20) <= 1e-4);
+
+  //    (b) Distance-coupled passive slider pulled against upper stop (zPusher=35 => clamped at 20 mm), then released into interior (zPusher=22 => 12 mm).
+  const coupledBodies = (zPusher: number, zInit: number): readonly MechanismBody[] => [
+    { id: 'ground', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'block', grounded: false, position: [0, 0, zInit], rotation: [0, 0, 0] },
+    { id: 'pusher', grounded: true, position: [0, 0, zPusher], rotation: [0, 0, 0] },
+  ];
+  const coupledJoints: readonly MechanismJoint[] = [
+    { id: 'rail', kind: 'slider', bodyA: 'ground', bodyB: 'block', frameA: frameZ, frameB: frameZ, positionLimitsMm: [0, 20] },
+    { id: 'link', kind: 'distance', bodyA: 'pusher', bodyB: 'block', frameA: frameZ, frameB: frameZ, distanceMm: 10 },
+  ];
+  const passiveSat = solveClosedLoopMechanism(coupledBodies(35, 25), coupledJoints, { enforceLimits: true });
+  assert.deepEqual(passiveSat.limitViolations, []);
+  assert.ok(Math.abs((passiveSat.joints.find(j => j.id === 'rail')?.positionMm ?? 0) - 20) <= 1e-4);
+
+  const passiveRel = solveClosedLoopMechanism(coupledBodies(22, 15), coupledJoints, { enforceLimits: true });
+  assert.equal(passiveRel.converged, true);
+  assert.deepEqual(passiveRel.limitViolations, []);
+  assert.ok(Math.abs((passiveRel.joints.find(j => j.id === 'rail')?.positionMm ?? 0) - 12) <= 1e-4);
 });

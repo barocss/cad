@@ -209,6 +209,7 @@ function evalJointResiduals(
   fB: OrthonormalFrame,
   angScale: number,
   out: number[],
+  enforceLimits = false,
 ): void {
   const wA = worldFrame(bA, fA);
   const wB = worldFrame(bB, fB);
@@ -237,6 +238,22 @@ function evalJointResiduals(
     }
   };
 
+  const clampAngleTarget = (targetDeg: number): number => {
+    if (enforceLimits && joint.angleLimitsDeg && joint.angleLimitsDeg[0] <= joint.angleLimitsDeg[1]) {
+      const [lo, hi] = joint.angleLimitsDeg;
+      return Math.max(lo, Math.min(hi, unwrapAngleDeg(targetDeg, 0.5 * (lo + hi))));
+    }
+    return targetDeg;
+  };
+
+  const clampPositionTarget = (targetMm: number): number => {
+    if (enforceLimits && joint.positionLimitsMm && joint.positionLimitsMm[0] <= joint.positionLimitsMm[1]) {
+      const [lo, hi] = joint.positionLimitsMm;
+      return Math.max(lo, Math.min(hi, targetMm));
+    }
+    return targetMm;
+  };
+
   switch (joint.kind) {
     case 'fastened': {
       out.push(dp[0], dp[1], dp[2]);
@@ -249,7 +266,7 @@ function evalJointResiduals(
       out.push(dp[0], dp[1], dp[2]);
       pushZAlign();
       if (joint.angleDeg !== undefined) {
-        const rad = (joint.angleDeg * Math.PI) / 180;
+        const rad = (clampAngleTarget(joint.angleDeg) * Math.PI) / 180;
         const c = Math.cos(rad), s = Math.sin(rad);
         const xT = add(scale(wA.x, c), scale(wA.y, s));
         const yT = add(scale(wA.x, -s), scale(wA.y, c));
@@ -264,7 +281,7 @@ function evalJointResiduals(
       const twist = Math.atan2(dot(wA.y, wB.x), dot(wA.x, wB.x));
       out.push(angScale * twist);
       if (joint.positionMm !== undefined) {
-        out.push(dot(dp, wA.z) - joint.positionMm);
+        out.push(dot(dp, wA.z) - clampPositionTarget(joint.positionMm));
       }
       break;
     }
@@ -272,14 +289,14 @@ function evalJointResiduals(
       out.push(dot(dp, wA.x), dot(dp, wA.y));
       pushZAlign();
       if (joint.angleDeg !== undefined) {
-        const rad = (joint.angleDeg * Math.PI) / 180;
+        const rad = (clampAngleTarget(joint.angleDeg) * Math.PI) / 180;
         const c = Math.cos(rad), s = Math.sin(rad);
         const xT = add(scale(wA.x, c), scale(wA.y, s));
         const yT = add(scale(wA.x, -s), scale(wA.y, c));
         out.push(angScale * Math.atan2(dot(yT, wB.x), dot(xT, wB.x)));
       }
       if (joint.positionMm !== undefined) {
-        out.push(dot(dp, wA.z) - joint.positionMm);
+        out.push(dot(dp, wA.z) - clampPositionTarget(joint.positionMm));
       }
       break;
     }
@@ -288,7 +305,7 @@ function evalJointResiduals(
       break;
     }
     case 'planar': {
-      out.push(dot(dp, wA.z) - (joint.positionMm ?? 0));
+      out.push(dot(dp, wA.z) - clampPositionTarget(joint.positionMm ?? 0));
       pushZAlign();
       break;
     }
@@ -442,10 +459,11 @@ function evalAllResiduals(
   frames: ReturnType<typeof buildSystem>['frames'],
   angScale: number,
   activeLimits?: readonly ActiveJointLimit[],
+  enforceLimits = false,
 ): number[] {
   const r: number[] = [];
   for (const item of frames) {
-    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, r);
+    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, r, enforceLimits);
   }
   if (activeLimits) {
     for (const limit of activeLimits) {
@@ -462,6 +480,7 @@ function computeJacobian(
   m: number,
   angScale: number,
   activeLimits?: readonly ActiveJointLimit[],
+  enforceLimits = false,
 ): number[][] {
   const nVars = freeIndices.length * 6;
   const J: number[][] = Array.from({ length: m }, () => new Array<number>(nVars).fill(0));
@@ -486,7 +505,7 @@ function computeJacobian(
         const w: Vec3 = [k === 3 ? h : 0, k === 4 ? h : 0, k === 5 ? h : 0];
         b.R = matMul(expSO3(w), origR);
       }
-      const rPlus = evalAllResiduals(frames, angScale, activeLimits);
+      const rPlus = evalAllResiduals(frames, angScale, activeLimits, enforceLimits);
 
       // -h perturbation
       if (k < 3) {
@@ -497,7 +516,7 @@ function computeJacobian(
         const w: Vec3 = [k === 3 ? -h : 0, k === 4 ? -h : 0, k === 5 ? -h : 0];
         b.R = matMul(expSO3(w), origR);
       }
-      const rMinus = evalAllResiduals(frames, angScale, activeLimits);
+      const rMinus = evalAllResiduals(frames, angScale, activeLimits, enforceLimits);
 
       // Restore
       b.p = origP;
@@ -515,13 +534,14 @@ function computeJacobian(
 function measureJointStates(
   frames: ReturnType<typeof buildSystem>['frames'],
   angScale: number,
+  enforceLimits = false,
 ): { readonly joints: SolvedJointState[]; readonly limitViolations: string[] } {
   const out: SolvedJointState[] = [];
   const violations: string[] = [];
 
   for (const item of frames) {
     const res: number[] = [];
-    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, res);
+    evalJointResiduals(item.joint, item.bA, item.bB, item.fA, item.fB, angScale, res, enforceLimits);
     const maxResidual = res.reduce((acc, v) => Math.max(acc, Math.abs(v)), 0);
     const wA = worldFrame(item.bA, item.fA);
     const wB = worldFrame(item.bB, item.fB);
@@ -592,13 +612,13 @@ export function solveClosedLoopMechanism(
   const activeLimitWeight = 1e4;
   const maxOuterPasses = enforceLimits ? 10 : 1;
 
-  let mBase = evalAllResiduals(frames, angScale).length;
+  let mBase = evalAllResiduals(frames, angScale, undefined, enforceLimits).length;
   let totalIter = 0;
-  let rFinal: number[] = evalAllResiduals(frames, angScale);
+  let rFinal: number[] = evalAllResiduals(frames, angScale, undefined, enforceLimits);
 
   for (let outer = 0; outer < maxOuterPasses; outer++) {
     const activeList = enforceLimits ? Array.from(activeSet.values()) : [];
-    let r = evalAllResiduals(frames, angScale, activeList);
+    let r = evalAllResiduals(frames, angScale, activeList, enforceLimits);
     const m = r.length;
     mBase = m - activeList.length;
 
@@ -618,7 +638,7 @@ export function solveClosedLoopMechanism(
 
     while (iter < maxIter && maxRes > tol && nVars > 0 && m > 0) {
       iter++;
-      const J = computeJacobian(states, freeIndices, frames, m, angScale, activeList);
+      const J = computeJacobian(states, freeIndices, frames, m, angScale, activeList, enforceLimits);
 
       // Normal equations: (J^T W^2 J + lambda * I) delta = -J^T W^2 r
       const JTJ: number[][] = Array.from({ length: nVars }, () => new Array<number>(nVars).fill(0));
@@ -660,7 +680,7 @@ export function solveClosedLoopMechanism(
           b.R = matMul(expSO3([delta[base + 3], delta[base + 4], delta[base + 5]]), b.R);
         }
 
-        const rNew = evalAllResiduals(frames, angScale, activeList);
+        const rNew = evalAllResiduals(frames, angScale, activeList, enforceLimits);
         const costNew = weightedCost(rNew);
         if (costNew < cost) {
           r = rNew;
@@ -734,7 +754,7 @@ export function solveClosedLoopMechanism(
 
     // 2. All inactive bounds are feasible; check least-squares Lagrange multipliers for active bounds.
     if (activeList.length > 0 && nVars > 0) {
-      const JFull = computeJacobian(states, freeIndices, frames, m, angScale, activeList);
+      const JFull = computeJacobian(states, freeIndices, frames, m, angScale, activeList, enforceLimits);
       const gBase = new Array<number>(nVars).fill(0);
       for (let row = 0; row < mBase; row++) {
         const Jr = JFull[row];
@@ -794,8 +814,15 @@ export function solveClosedLoopMechanism(
     const av = Math.abs(v);
     if (av > maxResBase) maxResBase = av;
   }
+  let activeLimitsSatisfied = true;
+  for (let i = mBase; i < rFinal.length; i++) {
+    if (Math.abs(rFinal[i]) > tol) {
+      activeLimitsSatisfied = false;
+      break;
+    }
+  }
   const rmsResidual = mBase > 0 ? Math.sqrt(baseSumSq / mBase) : 0;
-  const { joints: jointStates, limitViolations } = measureJointStates(frames, angScale);
+  const { joints: jointStates, limitViolations } = measureJointStates(frames, angScale, enforceLimits);
   const poses: SolvedBodyPose[] = states.map(s => ({
     id: s.id,
     position: s.p,
@@ -804,7 +831,7 @@ export function solveClosedLoopMechanism(
   }));
 
   return {
-    converged: maxResBase <= tol,
+    converged: maxResBase <= tol && activeLimitsSatisfied,
     iterations: totalIter,
     maxResidual: maxResBase,
     rmsResidual,
