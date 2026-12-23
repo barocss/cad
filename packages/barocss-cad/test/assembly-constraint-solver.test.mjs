@@ -24,6 +24,7 @@ import {
   definePartAnchor,
   exportSolvedAssemblyStep,
   flattenAssembly,
+  fromUnifiedMateKind,
   generateAssemblyBom,
   importAssemblyFromStep,
   lookupScopedAnchor,
@@ -31,6 +32,8 @@ import {
   measureMinClearance,
   resolveAssemblyOccurrenceId,
   solveAssembly,
+  solveUnifiedAssembly,
+  toUnifiedMateKind,
 } from '../dist/assembly/index.js';
 
 function approx(actual, expected, tol = 1e-4, msg = '') {
@@ -814,4 +817,107 @@ test('#31112 hierarchical slash-path occurrence addressing ("Frame:1/Stop:1") re
     ignorePairs: [['Frame:1/Stop:1', 'Pin:1']],
   });
   assert.equal(ignored.hasInterference, false);
+});
+
+test('Spring/damper mates: solveAssembly and solveUnifiedAssembly gracefully pass through force-only mates and validate inputs', () => {
+  const baseBox = createBoxBrep(80, 40, 10);
+  const sliderBox = createBoxBrep(20, 20, 20);
+  const rockerBox = createBoxBrep(40, 12, 10);
+
+  const asm = createAssembly('SeesawSpringAssembly')
+    .addPart('base', baseBox, { fixed: true })
+    .addPart('punch', sliderBox)
+    .addPart('rocker', rockerBox)
+    .addMate({
+      id: 'punch_slide',
+      kind: 'slider',
+      targetA: { part: 'base', origin: [0, 0, 10], axis: [0, 0, 1], xAxis: [1, 0, 0] },
+      targetB: { part: 'punch', origin: [0, 0, 0], axis: [0, 0, 1], xAxis: [1, 0, 0] },
+      travelMm: 12,
+      limitsMm: [0, 25],
+    })
+    .addMate({
+      id: 'rocker_hinge',
+      kind: 'revolute',
+      targetA: { part: 'base', origin: [30, 0, 10], axis: [0, 1, 0], xAxis: [1, 0, 0] },
+      targetB: { part: 'rocker', origin: [0, 0, 0], axis: [0, 1, 0], xAxis: [1, 0, 0] },
+      angleDeg: 15,
+      limitsDeg: [0, 35],
+    })
+    .addMate({
+      id: 'punch_return_spring',
+      kind: 'linear-spring-damper',
+      targetA: { part: 'base', origin: [0, 0, 10], axis: [0, 0, 1] },
+      targetB: { part: 'punch', origin: [0, 0, 0], axis: [0, 0, 1] },
+      stiffnessNPerMm: 2.5,
+      dampingNsPerMm: 0.15,
+      preloadN: 20,
+      freeLengthMm: 25,
+      minLengthMm: 5,
+      maxLengthMm: 25,
+      compressionOnly: true,
+    })
+    .addMate({
+      id: 'rocker_return_spring',
+      kind: 'torsional-spring-damper',
+      targetA: { part: 'base', origin: [30, 0, 10], axis: [0, 1, 0] },
+      targetB: { part: 'rocker', origin: [0, 0, 0], axis: [0, 1, 0] },
+      stiffnessNmmPerRad: 8000,
+      dampingNmmSPerRad: 1200,
+      preloadNmm: 1500,
+      freeAngleDeg: 0,
+      minAngleDeg: 0,
+      maxAngleDeg: 35,
+      compressionOnly: true,
+    });
+
+  const solved = solveAssembly(asm);
+  assert.equal(solved.ok, true);
+  assert.equal(solved.degreesOfFreedom, 0);
+  approx(solved.residualMm, 0, 1e-4, 'kinematic residualMm');
+  approx(solved.residualRad, 0, 1e-4, 'kinematic residualRad');
+
+  const unified = solveUnifiedAssembly(asm);
+  assert.equal(unified.ok, true);
+  assert.equal(unified.solverPath, 'dag-fast-path', 'force-only springs must not break acyclic DAG fast-path');
+  assert.equal(toUnifiedMateKind('linear-spring-damper'), 'distance');
+  assert.equal(toUnifiedMateKind('torsional-spring-damper'), 'angle');
+  const linEdge = unified.graph.mates.find(m => m.id === 'punch_return_spring');
+  const torEdge = unified.graph.mates.find(m => m.id === 'rocker_return_spring');
+  assert.ok(linEdge && torEdge);
+  assert.equal(fromUnifiedMateKind(linEdge), 'linear-spring-damper');
+  assert.equal(fromUnifiedMateKind(torEdge), 'torsional-spring-damper');
+  assert.equal(linEdge.metadata.forceOnly, true);
+  assert.equal(torEdge.metadata.forceOnly, true);
+
+  // Validation refusal on negative stiffness or invalid limits
+  const badLinear = createAssembly('BadLinearSpring')
+    .addPart('base', baseBox, { fixed: true })
+    .addPart('punch', sliderBox)
+    .addMate({
+      id: 'bad_lin',
+      kind: 'linear-spring-damper',
+      targetA: { part: 'base', origin: [0, 0, 0], axis: [0, 0, 1] },
+      targetB: { part: 'punch', origin: [0, 0, 0], axis: [0, 0, 1] },
+      stiffnessNPerMm: -1,
+      dampingNsPerMm: 0.1,
+      preloadN: 0,
+      freeLengthMm: 10,
+    });
+  assert.throws(() => solveAssembly(badLinear), /non-negative/);
+
+  const badTorsional = createAssembly('BadTorsionalSpring')
+    .addPart('base', baseBox, { fixed: true })
+    .addPart('rocker', rockerBox)
+    .addMate({
+      id: 'bad_tor',
+      kind: 'torsional-spring-damper',
+      targetA: { part: 'base', origin: [0, 0, 0], axis: [0, 1, 0] },
+      targetB: { part: 'rocker', origin: [0, 0, 0], axis: [0, 1, 0] },
+      stiffnessNmmPerRad: 1000,
+      dampingNmmSPerRad: -5,
+      preloadNmm: 100,
+      freeAngleDeg: 0,
+    });
+  assert.throws(() => solveAssembly(badTorsional), /non-negative/);
 });

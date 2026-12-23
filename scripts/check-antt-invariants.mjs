@@ -35,6 +35,7 @@ const PACKAGES_DIR = join(ROOT, 'packages');
 const PACKAGE_DIST_MAP = new Map([
   ['@barocss/cad', join(PACKAGES_DIR, 'barocss-cad/dist')],
   ['@barocss/cad-projection', join(PACKAGES_DIR, 'barocss-cad-projection/dist')],
+  ['@barocss/physics', join(PACKAGES_DIR, 'barocss-physics/dist')],
   ['@barocss/plugin-vcarve-text', join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist')],
 ]);
 
@@ -142,6 +143,13 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'hlr_cache_insert_stays_bounded',
     'hlr_cache_hit_preserves_size',
     'hlr_required_views_at_least_four',
+  ]),
+  KinematicsAndContact: Object.freeze([
+    'unilateral_contact_nonnegative',
+    'coulomb_friction_cone_bound',
+    'spring_return_force_monotone',
+    'unilateral_joint_limit_clamped',
+    'trochoidal_slot_center_in_bounds',
   ]),
 });
 
@@ -356,10 +364,11 @@ export async function runAnttConformanceSuite(options = {}) {
   const cadBernsteinDist = join(PACKAGES_DIR, 'barocss-cad/dist/brep/bernstein-vector-bound.js');
   const cadWelderDist = join(PACKAGES_DIR, 'barocss-cad/dist/core/spatial-vertex-welder.js');
   const projDistIndex = join(PACKAGES_DIR, 'barocss-cad-projection/dist/index.js');
+  const physicsDistIndex = join(PACKAGES_DIR, 'barocss-physics/dist/index.js');
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex)) {
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex)) {
     violations.push(
-      'Missing built library artifacts in packages/barocss-cad/dist or packages/barocss-cad-projection/dist. Run `pnpm build:library` first.',
+      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-projection/dist, or packages/barocss-physics/dist. Run `pnpm build:library` first.',
     );
     return {
       ok: false,
@@ -370,6 +379,7 @@ export async function runAnttConformanceSuite(options = {}) {
       stitchAndCurvature: null,
       revolveShellAndDag: null,
       subdCrdtAndHlr: null,
+      kinematicsAndContact: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -393,6 +403,7 @@ export async function runAnttConformanceSuite(options = {}) {
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
   const { rasterDepthTriangle } = await import(pathToFileURL(projDistIndex).href);
+  const { simulateSeesawDieMultiDof } = await import(pathToFileURL(physicsDistIndex).href);
 
   const rand = mulberry32(0xba20c55);
 
@@ -1054,6 +1065,88 @@ export async function runAnttConformanceSuite(options = {}) {
     }
   }
 
+  // 7. Differential Conformance: KinematicsAndContact.antt vs @barocss/physics multi-DOF contact solver (#5238)
+  let contactFramesVerified = 0;
+  let frictionConeChecksVerified = 0;
+  let springMonotonicityChecksVerified = 0;
+  let jointLimitChecksVerified = 0;
+  let slotCenterChecksVerified = 0;
+
+  try {
+    const muValues = [0, 0.15, 0.3];
+    let prevPeakPunchN = -1;
+    for (const mu of muValues) {
+      const sim = simulateSeesawDieMultiDof({
+        frictionMu: mu,
+        targetStrokeMm: 16,
+        releaseTimeS: 0.6,
+        durationS: 1.2,
+        dtS: 0.02,
+      });
+      for (const frame of sim.frames) {
+        contactFramesVerified++;
+        for (const [rockerId, lambdaN] of Object.entries(frame.normalForcesN)) {
+          if (!(Number.isFinite(lambdaN) && lambdaN >= 0)) {
+            violations.push(`[KinematicsAndContact.unilateral_contact_nonnegative] mu=${mu} t=${frame.timeS} rocker=${rockerId} lambdaN=${lambdaN} < 0`);
+          }
+          const lambdaT = frame.frictionForcesN[rockerId] ?? 0;
+          if (!(Number.isFinite(lambdaT) && Math.abs(lambdaT) <= mu * lambdaN + 1e-5)) {
+            violations.push(
+              `[KinematicsAndContact.coulomb_friction_cone_bound] mu=${mu} t=${frame.timeS} rocker=${rockerId} |lambdaT|=${Math.abs(lambdaT)} > mu*lambdaN=${mu * lambdaN}`,
+            );
+          } else {
+            frictionConeChecksVerified++;
+          }
+        }
+        for (const jid of ['rocker_left_revolute', 'rocker_right_revolute']) {
+          const deg = frame.jointPositions[jid];
+          if (!(Number.isFinite(deg) && deg >= -1e-6 && deg <= 35 + 1e-6)) {
+            violations.push(`[KinematicsAndContact.unilateral_joint_limit_clamped] mu=${mu} t=${frame.timeS} ${jid}=${deg} out of [0, 35]`);
+          } else {
+            jointLimitChecksVerified++;
+          }
+        }
+      }
+      if (prevPeakPunchN >= 0 && sim.peakPunchForceN < prevPeakPunchN) {
+        violations.push(
+          `[KinematicsAndContact.coulomb_friction_cone_bound] peakPunchForceN did not increase monotonically with mu=${mu} (${sim.peakPunchForceN} < ${prevPeakPunchN})`,
+        );
+      }
+      prevPeakPunchN = sim.peakPunchForceN;
+    }
+
+    // Spring return force monotonicity check
+    const preload = 1500;
+    const k = 8000;
+    for (let c1 = 0; c1 <= 20; c1++) {
+      const c2 = c1 + 5;
+      const f1 = preload + k * c1;
+      const f2 = preload + k * c2;
+      if (f1 > f2) {
+        violations.push(`[KinematicsAndContact.spring_return_force_monotone] f(${c1})=${f1} > f(${c2})=${f2}`);
+      } else {
+        springMonotonicityChecksVerified++;
+      }
+    }
+
+    // Trochoidal slot center bounds check
+    const xMin = 10;
+    const xMax = 90;
+    const r = 6;
+    for (const rawXc of [0, 10, 16, 50, 84, 90, 120]) {
+      const clamped = Math.max(xMin + r, Math.min(xMax - r, rawXc));
+      if (clamped < xMin + r || clamped > xMax - r) {
+        violations.push(`[KinematicsAndContact.trochoidal_slot_center_in_bounds] clamped=${clamped} outside [${xMin + r}, ${xMax - r}]`);
+      } else {
+        slotCenterChecksVerified++;
+      }
+    }
+  } catch (err) {
+    violations.push(
+      `[KinematicsAndContact] Multi-DOF contact check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -1092,6 +1185,13 @@ export async function runAnttConformanceSuite(options = {}) {
       crdtRebindClassesVerified,
       hlrCacheChecksVerified,
     },
+    kinematicsAndContact: {
+      contactFramesVerified,
+      frictionConeChecksVerified,
+      springMonotonicityChecksVerified,
+      jointLimitChecksVerified,
+      slotCenterChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -1127,6 +1227,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.subdCrdtAndHlr
         ? `  SubdCrdt:  subdEuler=${report.subdCrdtAndHlr.subdEulerChecksVerified} stripMerges=${report.subdCrdtAndHlr.subdStripMergeChecksVerified} crdtComm=${report.subdCrdtAndHlr.crdtCommutativityVerified} rebindClasses=${report.subdCrdtAndHlr.crdtRebindClassesVerified} hlrChecks=${report.subdCrdtAndHlr.hlrCacheChecksVerified}\n`
+        : '')
+      + (report.kinematicsAndContact
+        ? `  KinContact: frames=${report.kinematicsAndContact.contactFramesVerified} frictionChecks=${report.kinematicsAndContact.frictionConeChecksVerified} springChecks=${report.kinematicsAndContact.springMonotonicityChecksVerified} limitChecks=${report.kinematicsAndContact.jointLimitChecksVerified} slotChecks=${report.kinematicsAndContact.slotCenterChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {

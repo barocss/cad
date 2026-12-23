@@ -16,12 +16,13 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'BooleanAndDepth',
     'BooleanStitchAndCurvature',
     'BrepEuler',
+    'KinematicsAndContact',
     'Lib',
     'Prelude',
     'RevolveShellAndFeatureDag',
     'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 63);
+  assert.equal(res.theoremsVerified, 68);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -30,7 +31,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 113, `expected >= 113 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 124, `expected >= 124 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -92,4 +93,9 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.subdCrdtAndHlr.crdtCommutativityVerified, true);
   assert.equal(report.subdCrdtAndHlr.crdtRebindClassesVerified, 3);
   assert.equal(report.subdCrdtAndHlr.hlrCacheChecksVerified, 35);
+  assert.ok(report.kinematicsAndContact.contactFramesVerified >= 180);
+  assert.ok(report.kinematicsAndContact.frictionConeChecksVerified >= 360);
+  assert.equal(report.kinematicsAndContact.springMonotonicityChecksVerified, 21);
+  assert.ok(report.kinematicsAndContact.jointLimitChecksVerified >= 360);
+  assert.equal(report.kinematicsAndContact.slotCenterChecksVerified, 7);
 });

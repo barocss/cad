@@ -73,6 +73,10 @@ export function toUnifiedMateKind(kind: AssemblyMateKind | UnifiedMateKind): Uni
       return 'distance';
     case 'cam-follower':
       return 'cam';
+    case 'linear-spring-damper':
+      return 'distance';
+    case 'torsional-spring-damper':
+      return 'angle';
     default:
       return kind;
   }
@@ -95,6 +99,8 @@ export interface UnifiedMateMetadata {
   readonly couplerVariant?: 'gear' | 'belt-pulley';
   readonly symmetricWidth?: boolean;
   readonly camVariant?: 'cam' | 'cam-follower';
+  readonly forceOnly?: boolean;
+  readonly springDamperVariant?: 'linear-spring-damper' | 'torsional-spring-damper';
   readonly limitsDeg?: readonly [number, number];
   readonly limitsMm?: readonly [number, number];
 }
@@ -202,6 +208,22 @@ function extractMateMetadata(mate: AssemblyMate): UnifiedMateMetadata {
         ...(mate.limitsDeg ? { limitsDeg: mate.limitsDeg } : {}),
         ...(mate.limitsMm ? { limitsMm: mate.limitsMm } : {}),
       };
+    case 'linear-spring-damper':
+      return {
+        forceOnly: true,
+        springDamperVariant: 'linear-spring-damper',
+        ...(mate.minLengthMm !== undefined && mate.maxLengthMm !== undefined
+          ? { limitsMm: [mate.minLengthMm, mate.maxLengthMm] as const }
+          : {}),
+      };
+    case 'torsional-spring-damper':
+      return {
+        forceOnly: true,
+        springDamperVariant: 'torsional-spring-damper',
+        ...(mate.minAngleDeg !== undefined && mate.maxAngleDeg !== undefined
+          ? { limitsDeg: [mate.minAngleDeg, mate.maxAngleDeg] as const }
+          : {}),
+      };
     default:
       return {};
   }
@@ -242,6 +264,7 @@ function detectClosedLoops(nodeIds: readonly string[], edges: readonly UnifiedAs
   };
   for (const id of nodeIds) parent.set(id, id);
   for (const e of edges) {
+    if (e.metadata.forceOnly) continue;
     if (e.partA === e.partB) continue;
     const ra = find(e.partA);
     const rb = find(e.partB);

@@ -7,6 +7,7 @@ import {
   generateHexBoxFeaMesh,
   parseMotionLoadCaseJson,
   serializeMotionLoadCaseJson,
+  simulateSeesawDieMultiDof,
   solveMotionLoadCaseStaticFea,
   validateMotionLoadCase,
 } from '../src/index.ts';
@@ -330,4 +331,37 @@ test('#4051 QA hardening: non-finite mesh guard, loadSelection whitelist, moment
     localLoads: [{ ...baseLoadCase.localLoads[0], label: 42 }],
   };
   assert.ok(validateMotionLoadCase(badLabelCase)?.includes('label'));
+});
+
+test('Multi-DOF Seesaw Die contact solver handoff feeds directly into solveMotionLoadCaseStaticFea', () => {
+  const sim = simulateSeesawDieMultiDof({
+    frictionMu: 0.2,
+    targetStrokeMm: 18,
+    releaseTimeS: 1.0,
+    durationS: 1.8,
+    dtS: 0.01,
+    torqueThresholdNmm: 2500,
+  });
+
+  assert.equal(validateMotionLoadCase(sim.feaLoadCaseHandoff), null);
+  assert.ok(sim.peakContactForceN > 10);
+  assert.ok(sim.events.some(e => e.kind === 'contact'));
+  assert.ok(sim.events.some(e => e.kind === 'torque_exceedance'));
+
+  // Solve 3D static FEA directly on a rocker arm mesh using the multi-DOF peak contact load case
+  const rockerMesh = generateHexBoxFeaMesh([[-45, -6, 25], [5, 6, 45]], [6, 2, 2]);
+  const fixedPivot = rockerMesh.boundaryNodes.minX.map(nodeIndex => ({ nodeIndex }));
+  const feaRes = solveMotionLoadCaseStaticFea(sim.feaLoadCaseHandoff, rockerMesh.mesh, {
+    material: 'aluminum-6061',
+    constraints: fixedPivot,
+    loadSelection: 'contact-only',
+    distributionRadiusMM: 8,
+  });
+
+  assert.equal(feaRes.ok, true, feaRes.ok ? '' : feaRes.error);
+  if (feaRes.ok) {
+    assert.ok(feaRes.fea.converged, 'Static FEA from multi-DOF contact handoff must converge');
+    assert.ok(feaRes.fea.maxVonMisesMPa > 0 && Number.isFinite(feaRes.fea.maxVonMisesMPa));
+    assert.ok(feaRes.fea.maxDisplacementMM > 0 && Number.isFinite(feaRes.fea.maxDisplacementMM));
+  }
 });

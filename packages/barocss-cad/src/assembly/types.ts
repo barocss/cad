@@ -97,7 +97,9 @@ export type AssemblyMateKind =
   | 'slot'
   | 'path'
   | 'cam'
-  | 'cam-follower';
+  | 'cam-follower'
+  | 'linear-spring-damper'
+  | 'torsional-spring-damper';
 
 export interface RigidMateSpec {
   readonly id: string;
@@ -264,6 +266,48 @@ export interface CylindricalMateSpec {
   readonly limitsDeg?: readonly [number, number];
 }
 
+export interface LinearSpringDamperMateSpec {
+  readonly id: string;
+  readonly kind: 'linear-spring-damper';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  /** Linear spring stiffness in N/mm (`>= 0`). */
+  readonly stiffnessNPerMm: number;
+  /** Viscous linear damping coefficient in N·s/mm (`>= 0`). */
+  readonly dampingNsPerMm: number;
+  /** Installed preload force at free length in N (`>= 0`). */
+  readonly preloadN: number;
+  /** Uncompressed free length in mm (`>= 0`). */
+  readonly freeLengthMm: number;
+  /** Optional minimum compressed length in mm. */
+  readonly minLengthMm?: number;
+  /** Optional maximum extended length in mm. */
+  readonly maxLengthMm?: number;
+  /** When true, spring resists compression only and exerts zero tension above `freeLengthMm`. */
+  readonly compressionOnly?: boolean;
+}
+
+export interface TorsionalSpringDamperMateSpec {
+  readonly id: string;
+  readonly kind: 'torsional-spring-damper';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  /** Torsional spring stiffness in N·mm/rad (`>= 0`). */
+  readonly stiffnessNmmPerRad: number;
+  /** Viscous torsional damping coefficient in N·mm·s/rad (`>= 0`). */
+  readonly dampingNmmSPerRad: number;
+  /** Installed preload torque at free angle in N·mm (`>= 0`). */
+  readonly preloadNmm: number;
+  /** Unloaded free angle in degrees. */
+  readonly freeAngleDeg: number;
+  /** Optional minimum angular travel stop in degrees. */
+  readonly minAngleDeg?: number;
+  /** Optional maximum angular travel stop in degrees. */
+  readonly maxAngleDeg?: number;
+  /** When true, spring resists compression only (one-sided return torque). */
+  readonly compressionOnly?: boolean;
+}
+
 export type AssemblyMate =
   | RigidMateSpec
   | FastenedMateSpec
@@ -286,7 +330,9 @@ export type AssemblyMate =
   | SlotMateSpec
   | PathMateSpec
   | CamMateSpec
-  | CamFollowerMateSpec;
+  | CamFollowerMateSpec
+  | LinearSpringDamperMateSpec
+  | TorsionalSpringDamperMateSpec;
 
 export interface AssemblyPartOptions {
   readonly name?: string;

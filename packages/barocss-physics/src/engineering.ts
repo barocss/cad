@@ -18,6 +18,26 @@ export type {
   HarmonicOscillatorInput,
   HarmonicOscillatorResult,
 } from './engineering/mbd-solver.js';
+export {
+  solveMultiDofRigidContact,
+  simulateSeesawDieMultiDof,
+} from './engineering/multi-dof-contact-solver.js';
+export type {
+  MultiDofPunchDriveMode,
+  MultiDofPunchSpec,
+  MultiDofRockerSpec,
+  MultiDofDieSpec,
+  MultiDofRigidContactInput,
+  MultiDofBodyPoseState,
+  MultiDofMotionFrame,
+  MultiDofContactInterval,
+  MultiDofDynamicsEventKind,
+  MultiDofDynamicsEvent,
+  MultiDofFeaLoadVector,
+  MultiDofFeaLoadCaseHandoff,
+  MultiDofRigidContactResult,
+  SeesawDieMultiDofOptions,
+} from './engineering/multi-dof-contact-solver.js';
 export { buildContactStopBvh, getCachedContactStopBvh, minDistanceBetweenBvhs, querySweptContact } from './contact-stop.js';
 export type {
   BvhDistanceResult,

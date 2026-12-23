@@ -1857,6 +1857,66 @@ export function solveAssembly(
   for (let idx = 0; idx < flattened.mates.length; idx++) {
     const mate = flattened.mates[idx];
     if (kmc_isCouplerOnlyMate(mate)) continue;
+    if (mate.kind === 'linear-spring-damper') {
+      if (
+        !Number.isFinite(mate.stiffnessNPerMm) || mate.stiffnessNPerMm < 0
+        || !Number.isFinite(mate.dampingNsPerMm) || mate.dampingNsPerMm < 0
+        || !Number.isFinite(mate.preloadN) || mate.preloadN < 0
+        || !Number.isFinite(mate.freeLengthMm) || mate.freeLengthMm < 0
+      ) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.INPUT,
+          `linear-spring-damper mate "${mate.id}" requires finite non-negative stiffnessNPerMm, dampingNsPerMm, preloadN, and freeLengthMm`,
+        );
+      }
+      if (
+        (mate.minLengthMm !== undefined && !Number.isFinite(mate.minLengthMm))
+        || (mate.maxLengthMm !== undefined && !Number.isFinite(mate.maxLengthMm))
+        || (mate.minLengthMm !== undefined && mate.maxLengthMm !== undefined && mate.minLengthMm > mate.maxLengthMm)
+      ) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.INPUT,
+          `linear-spring-damper mate "${mate.id}" has invalid length limits`,
+        );
+      }
+      const bodyA = resolvePartId(mate.targetA.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      const bodyB = resolvePartId(mate.targetB.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      if (bodyA === bodyB) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `mate "${mate.id}" cannot constrain part "${bodyA}" to itself`);
+      }
+      // Force-only dynamic element: no kinematic constraint added to SE(3) solver.
+      continue;
+    }
+    if (mate.kind === 'torsional-spring-damper') {
+      if (
+        !Number.isFinite(mate.stiffnessNmmPerRad) || mate.stiffnessNmmPerRad < 0
+        || !Number.isFinite(mate.dampingNmmSPerRad) || mate.dampingNmmSPerRad < 0
+        || !Number.isFinite(mate.preloadNmm) || mate.preloadNmm < 0
+        || !Number.isFinite(mate.freeAngleDeg)
+      ) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.INPUT,
+          `torsional-spring-damper mate "${mate.id}" requires finite non-negative stiffnessNmmPerRad, dampingNmmSPerRad, preloadNmm, and finite freeAngleDeg`,
+        );
+      }
+      if (
+        (mate.minAngleDeg !== undefined && !Number.isFinite(mate.minAngleDeg))
+        || (mate.maxAngleDeg !== undefined && !Number.isFinite(mate.maxAngleDeg))
+        || (mate.minAngleDeg !== undefined && mate.maxAngleDeg !== undefined && mate.minAngleDeg > mate.maxAngleDeg)
+      ) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.INPUT,
+          `torsional-spring-damper mate "${mate.id}" has invalid angle limits`,
+        );
+      }
+      const bodyA = resolvePartId(mate.targetA.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      const bodyB = resolvePartId(mate.targetB.part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
+      if (bodyA === bodyB) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `mate "${mate.id}" cannot constrain part "${bodyA}" to itself`);
+      }
+      // Force-only dynamic element: no kinematic constraint added to SE(3) solver.
+      continue;
+    }
     if (mate.kind === 'width') {
       const bodyA = resolvePartId(mate.widthTargets[0].part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
       const bodyA2 = resolvePartId(mate.widthTargets[1].part, leafById, flattened.subassemblyRepresentative, flattened.occurrenceAliases, mate.id);
