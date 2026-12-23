@@ -17,6 +17,7 @@ import {
   transformBrep,
   triangleBvh,
 } from '../dist/index.js';
+import { createBoxBrep, createCylinderBrep, createExtrudedBrep } from '../dist/api/index.js';
 
 const partDoc = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const evalPart = features => evaluateCadPart(partDoc(features));
@@ -597,4 +598,65 @@ test('direct perFaceShell refuses non-positive, NaN, missing, disconnected, and 
   const alt = perFaceShell(box, { 'b.bottom': 2, 'b.top': 2, 'b.side1': 2, 'b.side3': 2 }, ['b.side0', 'b.side2'], { id: 'alt' });
   const rAlt = checkBrep(alt.brep, { strict: true });
   assert.ok(rAlt.valid, rAlt.issues.join('; '));
+});
+
+test('perFaceShell, groupLogicalFaces, and measureFaceWallThicknesses accept unnamed direct B-rep primitives via face.id fallback (#5104)', () => {
+  // 1. createBoxBrep (open + alternating walls, exact #5104 repro)
+  const box = createBoxBrep(40, 32, 24, { id: 'b' });
+  assert.ok(box.faces.every(f => f.name === undefined));
+  const grouped = groupLogicalFaces(box);
+  assert.equal(grouped.groups.length, 6);
+  const [openFace, ...wallFaces] = box.faces.map(f => f.name ?? f.id);
+  const walls = Object.fromEntries(wallFaces.map((id, i) => [id, i % 2 === 0 ? 1.5 : 3.0]));
+  const resBox = perFaceShell(box, walls, [openFace]);
+  const chkBox = checkBrep(resBox.brep, { strict: true });
+  assert.equal(chkBox.valid, true, chkBox.issues.join('; '));
+  // Input box must remain unmutated
+  assert.ok(box.faces.every(f => f.name === undefined));
+  const measBox = measureFaceWallThicknesses(box, resBox.brep, walls, [openFace]);
+  for (const [k, m] of Object.entries(measBox)) {
+    assert.ok(m.error < 1e-4, `createBoxBrep wall ${k} error ${m.error} >= 1e-4 mm`);
+  }
+
+  // 2. createBoxBrep (closed cavity shell)
+  const closedWalls = Object.fromEntries(box.faces.map((f, i) => [f.id, i % 2 === 0 ? 1.5 : 2.5]));
+  const resBoxClosed = perFaceShell(box, closedWalls, []);
+  const chkBoxClosed = checkBrep(resBoxClosed.brep, { strict: true });
+  assert.equal(chkBoxClosed.valid, true, chkBoxClosed.issues.join('; '));
+  assert.equal(resBoxClosed.brep.shells.length, 2);
+
+  // 3. createCylinderBrep (open top, unequal floor/barrel walls)
+  const cyl = createCylinderBrep(15, 30, { id: 'c' });
+  const cylOpen = cyl.faces[0].id;
+  const cylWalls = Object.fromEntries(cyl.faces.slice(1).map((f, i) => [f.id, i === 0 ? 2.5 : 2.0]));
+  const resCyl = perFaceShell(cyl, cylWalls, [cylOpen]);
+  const chkCyl = checkBrep(resCyl.brep, { strict: true });
+  assert.equal(chkCyl.valid, true, chkCyl.issues.join('; '));
+  const measCyl = measureFaceWallThicknesses(cyl, resCyl.brep, cylWalls, [cylOpen]);
+  for (const [k, m] of Object.entries(measCyl)) {
+    assert.ok(m.error < 5e-3, `createCylinderBrep wall ${k} error ${m.error} >= 5e-3 mm`);
+  }
+
+  // 4. createExtrudedBrep (non-convex L-shape, open top, alternating walls)
+  const extL = createExtrudedBrep({
+    id: 'l_ext',
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [30, 0] },
+      { kind: 'line', start: [30, 20] },
+      { kind: 'line', start: [12, 20] },
+      { kind: 'line', start: [12, 10] },
+      { kind: 'line', start: [0, 10] },
+    ],
+    height: 18,
+  });
+  const extOpen = extL.faces[1].id;
+  const extWalls = Object.fromEntries(extL.faces.filter(f => f.id !== extOpen).map((f, i) => [f.id, i % 2 === 0 ? 1.2 : 2.0]));
+  const resExtL = perFaceShell(extL, extWalls, [extOpen]);
+  const chkExtL = checkBrep(resExtL.brep, { strict: true });
+  assert.equal(chkExtL.valid, true, chkExtL.issues.join('; '));
+  const measExtL = measureFaceWallThicknesses(extL, resExtL.brep, extWalls, [extOpen]);
+  for (const [k, m] of Object.entries(measExtL)) {
+    assert.ok(m.error < 1e-4, `createExtrudedBrep wall ${k} error ${m.error} >= 1e-4 mm`);
+  }
 });

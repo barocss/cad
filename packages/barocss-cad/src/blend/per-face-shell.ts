@@ -12,7 +12,6 @@ import {
   type Brep,
   type BrepEdge,
   type BrepFace,
-  type BrepVertex,
 } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { transformBrep } from '../brep/brep-transform.js';
@@ -82,6 +81,20 @@ function failShell(category: PerFaceCategory, message: string): never {
 }
 
 const stripSeamSuffix = (name: string): string => name.replace(/#\d+$/, '');
+const faceKey = (face: BrepFace): string => {
+  const trimmed = face.name?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : face.id;
+};
+function ensureFaceNames(brep: Brep): Brep {
+  if (brep.faces.every(f => f.name && f.name.trim())) return brep;
+  return {
+    ...brep,
+    faces: brep.faces.map(f => {
+      const trimmed = f.name?.trim();
+      return trimmed ? f : { ...f, name: f.id };
+    }),
+  };
+}
 const safeId = (raw: string): string => {
   const cleaned = raw.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^[^A-Za-z0-9]+/, '');
   return cleaned.length > 0 ? cleaned : 's';
@@ -129,7 +142,8 @@ export function groupLogicalFaces(brep: Brep): {
   const extent = geometryScaleMM(brep.vertices.map(v => v.point));
   const loopToFace = new Map<string, BrepFace>();
   for (const face of brep.faces) {
-    if (!face.name || !face.name.trim()) failShell('REFERENCE', 'Per-face Shell requires every face of the body to carry a persistent name.');
+    const key = faceKey(face);
+    if (!key) failShell('REFERENCE', 'Per-face Shell requires every face of the body to carry a persistent name or id.');
     for (const lid of face.loops) loopToFace.set(lid, face);
   }
   const edgeIncidentFaces = new Map<string, BrepFace[]>();
@@ -148,7 +162,7 @@ export function groupLogicalFaces(brep: Brep): {
 
   const byBase = new Map<string, BrepFace[]>();
   for (const face of brep.faces) {
-    const base = stripSeamSuffix(face.name!);
+    const base = stripSeamSuffix(faceKey(face));
     const list = byBase.get(base) ?? [];
     list.push(face);
     byBase.set(base, list);
@@ -166,7 +180,7 @@ export function groupLogicalFaces(brep: Brep): {
 
   for (const [base, list] of byBase) {
     if (list.length === 1) {
-      register({ name: list[0].name!, faces: list, seamSplit: false });
+      register({ name: faceKey(list[0]), faces: list, seamSplit: false });
       continue;
     }
     const keys = list.map(f => faceSupportKey(f, extent));
@@ -196,11 +210,11 @@ export function groupLogicalFaces(brep: Brep): {
       }
       connected = seen.size === list.length;
     }
-    if (sameSupport && connected && list.every(f => f.name !== base && /^#\d+$/.test(f.name!.slice(base.length)))) {
+    if (sameSupport && connected && list.every(f => { const fn = faceKey(f); return fn !== base && /^#\d+$/.test(fn.slice(base.length)); })) {
       register({ name: base, faces: list, seamSplit: true });
     } else {
       for (const face of list) {
-        register({ name: face.name!, faces: [face], seamSplit: false });
+        register({ name: faceKey(face), faces: [face], seamSplit: false });
       }
     }
   }
@@ -255,7 +269,7 @@ function resolveAndValidateInput(
   const halfNameToGroup = new Map<string, LogicalFaceGroup>();
   for (const g of groups) {
     if (g.seamSplit) {
-      for (const f of g.faces) halfNameToGroup.set(f.name!, g);
+      for (const f of g.faces) halfNameToGroup.set(faceKey(f), g);
     }
   }
 
@@ -2242,10 +2256,10 @@ export function measureFaceWallThicknesses(
     const target = walls[g.name];
     // Find face triangles belonging to this original face on `shelled` (`f.name === face.name`), pick interior centroid of largest triangle.
     const candidates: { center: Point; normal: Point; area: number }[] = [];
-    const origFaceNames = new Set(g.faces.map(f => f.name!));
+    const origFaceNames = new Set(g.faces.map(f => faceKey(f)));
     for (const mf of mesh.faces) {
       const bf = shelled.faces.find(f => f.id === mf.faceId);
-      if (!bf || !origFaceNames.has(bf.name ?? '')) continue;
+      if (!bf || !origFaceNames.has(faceKey(bf))) continue;
       for (let tIdx = mf.indexOffset / 3; tIdx < (mf.indexOffset + mf.indexCount) / 3; tIdx++) {
         const i0 = 3 * I[3 * tIdx], i1 = 3 * I[3 * tIdx + 1], i2 = 3 * I[3 * tIdx + 2];
         const v0: Point = [P[i0], P[i0 + 1], P[i0 + 2]], v1: Point = [P[i1], P[i1 + 1], P[i1 + 2]], v2: Point = [P[i2], P[i2 + 1], P[i2 + 2]];
@@ -2313,10 +2327,10 @@ function verifyPerFaceShellResult(
     failShell('PARAMETER', '[SHELL_NO_HOLLOW] Per-face wall thicknesses leave no valid solid material volume.');
   }
   // Ensure every kept face name keeps surviving exterior surface on result.
-  const resultFaceNames = new Set(brep.faces.map(f => f.name).filter((n): n is string => typeof n === 'string'));
+  const resultFaceNames = new Set(brep.faces.map(f => faceKey(f)));
   for (const g of resolved.groups) {
     if (resolved.openSet.has(g.name)) continue;
-    if (!g.faces.some(f => resultFaceNames.has(f.name!))) {
+    if (!g.faces.some(f => resultFaceNames.has(faceKey(f)))) {
       failShell('PARAMETER', `[SHELL_NO_HOLLOW] Wall thicknesses eliminate outer face "${g.name}".`);
     }
   }
@@ -2338,24 +2352,25 @@ export function perFaceShell(
   const id = options.id ?? 'shell';
   const join: ShellJoin = options.join ?? 'sharp';
   const minT = options.minimumThicknessMM ?? MIN_THICKNESS_DEFAULT;
-  const resolved = resolveAndValidateInput(body, walls, open, minT);
+  const namedBody = ensureFaceNames(body);
+  const resolved = resolveAndValidateInput(namedBody, walls, open, minT);
 
   let result: PerFaceShellResult | null = null;
   if (join === 'sharp') {
-    result = tryPerFaceRevolvedShell(body, resolved, id, options.revolved);
-    if (!result) result = tryPerFacePolyhedralShell(body, resolved, id);
+    result = tryPerFaceRevolvedShell(namedBody, resolved, id, options.revolved);
+    if (!result) result = tryPerFacePolyhedralShell(namedBody, resolved, id);
   }
-  if (!result) result = tryPerFaceExtrudedPrismShell(body, resolved, join, id);
+  if (!result) result = tryPerFaceExtrudedPrismShell(namedBody, resolved, join, id);
   if (!result && join === 'sharp') {
     // Allow closed/single-open revolved solids after explicit 'sharp' join as well.
-    result = tryPerFaceRevolvedShell(body, resolved, id, options.revolved);
+    result = tryPerFaceRevolvedShell(namedBody, resolved, id, options.revolved);
   }
   if (!result && join === 'sharp') {
-    const drilled = crossBoreShell(body, resolved.groups, resolved.wallMap, resolved.openSet, resolved.tol, id);
+    const drilled = crossBoreShell(namedBody, resolved.groups, resolved.wallMap, resolved.openSet, resolved.tol, id);
     if (drilled) result = { brep: drilled };
   }
-  if (!result) result = perFaceGeneralShell(body, resolved, join, id);
+  if (!result) result = perFaceGeneralShell(namedBody, resolved, join, id);
 
-  verifyPerFaceShellResult(body, result, resolved);
+  verifyPerFaceShellResult(namedBody, result, resolved);
   return result;
 }

@@ -7,6 +7,7 @@ import { BarocssError } from '../core/barocss-error.js';
 import { evalSafeExpressionAst, parseSafeExpression, type SafeExprAst } from '../core/safe-expression.js';
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
+import { analyticPlane } from '../brep/analytic-descriptor.js';
 import {
   buildBrep,
   checkBrep,
@@ -17,6 +18,7 @@ import {
 } from '../brep/brep-core.js';
 import {
   averagedKnots,
+  chordParameters,
   interpolateCurvePlain,
   type PlainPoint,
 } from './fit-plain.js';
@@ -677,6 +679,436 @@ function sweepMakePlanarCapSurface(
   return sweepMakeBilinearQuadSurface(p00, p10, p11, p01, id);
 }
 
+const CIRCLE_ARC_WEIGHT = Math.SQRT1_2;
+
+function sweepMakeQuarterCircleArcCurve(
+  p0: PlainPoint,
+  p1: PlainPoint,
+  p2: PlainPoint,
+  id: string,
+): Curve {
+  return {
+    kind: 'curve',
+    id,
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [
+      [p0[0], p0[1], p0[2]],
+      [p1[0], p1[1], p1[2]],
+      [p2[0], p2[1], p2[2]],
+    ],
+    weights: [1, CIRCLE_ARC_WEIGHT, 1],
+  };
+}
+
+function sweepMakeSkinnedQuarterCircleSurface(
+  rail0: readonly PlainPoint[],
+  rail1: readonly PlainPoint[],
+  rail2: readonly PlainPoint[],
+  vParams: readonly number[],
+  knotsV: readonly number[],
+  degV: number,
+  id: string,
+): { readonly surface: Surface; readonly startRailCurve: Curve; readonly endRailCurve: Curve } {
+  const c0 = interpolateCurvePlain(rail0, degV, vParams, knotsV);
+  const c1 = interpolateCurvePlain(rail1, degV, vParams, knotsV);
+  const c2 = interpolateCurvePlain(rail2, degV, vParams, knotsV);
+  const nv = c0.points.length;
+  const wOnes: number[] = [];
+  const wMids: number[] = [];
+  for (let j = 0; j < nv; j++) {
+    wOnes.push(1);
+    wMids.push(CIRCLE_ARC_WEIGHT);
+  }
+  const surface: Surface = {
+    kind: 'surface',
+    id,
+    degreeU: 2,
+    degreeV: degV,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: knotsV.slice(),
+    controlPoints: [
+      c0.points.map(helixClonePt),
+      c1.points.map(helixClonePt),
+      c2.points.map(helixClonePt),
+    ],
+    weights: [wOnes, wMids, wOnes.slice()],
+  };
+  const startRailCurve: Curve = {
+    kind: 'curve',
+    id: `${id}_u0`,
+    degree: degV,
+    knots: knotsV.slice(),
+    controlPoints: c0.points.map(helixClonePt),
+    weights: wOnes.slice(),
+  };
+  const endRailCurve: Curve = {
+    kind: 'curve',
+    id: `${id}_u1`,
+    degree: degV,
+    knots: knotsV.slice(),
+    controlPoints: c2.points.map(helixClonePt),
+    weights: wOnes.slice(),
+  };
+  return { surface, startRailCurve, endRailCurve };
+}
+
+function sweepCircleStationQuarterFrames(
+  spinePts: readonly PlainPoint[],
+  uRots: readonly PlainPoint[],
+  vRots: readonly PlainPoint[],
+  scales: readonly number[],
+  radiusMM: number,
+): {
+  readonly corners: readonly (readonly PlainPoint[])[];
+  readonly mids: readonly (readonly PlainPoint[])[];
+} {
+  const nStations = spinePts.length;
+  const corners: PlainPoint[][] = [];
+  const mids: PlainPoint[][] = [];
+  const cosQ = [1, 0, -1, 0];
+  const sinQ = [0, 1, 0, -1];
+  for (let i = 0; i < nStations; i++) {
+    const r = radiusMM * scales[i];
+    const sp = spinePts[i];
+    const u = uRots[i];
+    const v = vRots[i];
+    const cRow: PlainPoint[] = [];
+    const mRow: PlainPoint[] = [];
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      const c0 = cosQ[q];
+      const s0 = sinQ[q];
+      const c1 = cosQ[qn];
+      const s1 = sinQ[qn];
+      cRow.push([
+        sp[0] + r * (c0 * u[0] + s0 * v[0]),
+        sp[1] + r * (c0 * u[1] + s0 * v[1]),
+        sp[2] + r * (c0 * u[2] + s0 * v[2]),
+      ]);
+      const cm = c0 + c1;
+      const sm = s0 + s1;
+      mRow.push([
+        sp[0] + r * (cm * u[0] + sm * v[0]),
+        sp[1] + r * (cm * u[1] + sm * v[1]),
+        sp[2] + r * (cm * u[2] + sm * v[2]),
+      ]);
+    }
+    corners.push(cRow);
+    mids.push(mRow);
+  }
+  return { corners, mids };
+}
+
+function buildSkinnedCircleSweepBrep(
+  bodyId: string,
+  spinePts: readonly PlainPoint[],
+  tangents: readonly PlainPoint[],
+  baseN: readonly PlainPoint[],
+  baseB: readonly PlainPoint[],
+  uRots: readonly PlainPoint[],
+  vRots: readonly PlainPoint[],
+  scales: readonly number[],
+  radiusMM: number,
+  isClosedSpine: boolean,
+  closeShiftQuad: number,
+  capped: boolean,
+): Brep {
+  const stationCount = spinePts.length;
+  const { corners, mids } = sweepCircleStationQuarterFrames(spinePts, uRots, vRots, scales, radiusMM);
+  const vertices: { id: string; point: Point }[] = [];
+  const edges: { id: string; vertices: readonly [string, string]; curve: Curve }[] = [];
+  const faces: BrepFaceInput[] = [];
+
+  if (!isClosedSpine) {
+    const lastIdx = stationCount - 1;
+    const vParams = chordParameters(spinePts);
+    const degV = Math.min(3, stationCount - 1);
+    const knotsV = averagedKnots(vParams, degV);
+
+    for (let q = 0; q < 4; q++) {
+      vertices.push({ id: `v_0_${q}`, point: helixClonePt(corners[0][q]) });
+      vertices.push({ id: `v_1_${q}`, point: helixClonePt(corners[lastIdx][q]) });
+    }
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      edges.push({
+        id: `er_0_${q}`,
+        vertices: [`v_0_${q}`, `v_0_${qn}`],
+        curve: sweepMakeQuarterCircleArcCurve(corners[0][q], mids[0][q], corners[0][qn], `${bodyId}_er_0_${q}`),
+      });
+      edges.push({
+        id: `er_1_${q}`,
+        vertices: [`v_1_${q}`, `v_1_${qn}`],
+        curve: sweepMakeQuarterCircleArcCurve(
+          corners[lastIdx][q],
+          mids[lastIdx][q],
+          corners[lastIdx][qn],
+          `${bodyId}_er_1_${q}`,
+        ),
+      });
+    }
+
+    const railCurves: Curve[] = [];
+    const surfaces: Surface[] = [];
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      const r0: PlainPoint[] = [];
+      const r1: PlainPoint[] = [];
+      const r2: PlainPoint[] = [];
+      for (let i = 0; i < stationCount; i++) {
+        r0.push(corners[i][q]);
+        r1.push(mids[i][q]);
+        r2.push(corners[i][qn]);
+      }
+      const skinned = sweepMakeSkinnedQuarterCircleSurface(
+        r0,
+        r1,
+        r2,
+        vParams,
+        knotsV,
+        degV,
+        `${bodyId}_wall_0_${q}_s`,
+      );
+      surfaces.push(skinned.surface);
+      railCurves.push(skinned.startRailCurve);
+    }
+
+    for (let q = 0; q < 4; q++) {
+      edges.push({
+        id: `el_0_${q}`,
+        vertices: [`v_0_${q}`, `v_1_${q}`],
+        curve: { ...railCurves[q], id: `${bodyId}_el_0_${q}` },
+      });
+    }
+
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      faces.push({
+        id: `wall_0_${q}`,
+        surface: surfaces[q],
+        sense: 'forward',
+        loops: [
+          {
+            kind: 'outer',
+            uses: [
+              { edge: `er_0_${q}`, sense: 'forward' },
+              { edge: `el_0_${qn}`, sense: 'forward' },
+              { edge: `er_1_${q}`, sense: 'reversed' },
+              { edge: `el_0_${q}`, sense: 'reversed' },
+            ],
+          },
+        ],
+      });
+    }
+
+    if (capped) {
+      const t0 = tangents[0];
+      const tLast = tangents[lastIdx];
+      faces.push({
+        id: 'cap_start',
+        surface: sweepMakePlanarCapSurface(
+          spinePts[0],
+          baseN[0],
+          baseB[0],
+          radiusMM * scales[0],
+          true,
+          `${bodyId}_cap_start_s`,
+        ),
+        sense: 'forward',
+        analytic: analyticPlane(helixClonePt(spinePts[0]), [-t0[0], -t0[1], -t0[2]]),
+        loops: [
+          {
+            kind: 'outer',
+            uses: [
+              { edge: 'er_0_3', sense: 'reversed' },
+              { edge: 'er_0_2', sense: 'reversed' },
+              { edge: 'er_0_1', sense: 'reversed' },
+              { edge: 'er_0_0', sense: 'reversed' },
+            ],
+          },
+        ],
+      });
+      faces.push({
+        id: 'cap_end',
+        surface: sweepMakePlanarCapSurface(
+          spinePts[lastIdx],
+          baseN[lastIdx],
+          baseB[lastIdx],
+          radiusMM * scales[lastIdx],
+          false,
+          `${bodyId}_cap_end_s`,
+        ),
+        sense: 'forward',
+        analytic: analyticPlane(helixClonePt(spinePts[lastIdx]), [tLast[0], tLast[1], tLast[2]]),
+        loops: [
+          {
+            kind: 'outer',
+            uses: [
+              { edge: 'er_1_0', sense: 'forward' },
+              { edge: 'er_1_1', sense: 'forward' },
+              { edge: 'er_1_2', sense: 'forward' },
+              { edge: 'er_1_3', sense: 'forward' },
+            ],
+          },
+        ],
+      });
+    }
+  } else {
+    // Closed spine: split into 2 smooth longitudinal spans [0..mid] and [mid..stationCount->0]
+    const midIdx = Math.max(2, Math.floor(stationCount / 2));
+    for (let q = 0; q < 4; q++) {
+      vertices.push({ id: `v_0_${q}`, point: helixClonePt(corners[0][q]) });
+      vertices.push({ id: `v_1_${q}`, point: helixClonePt(corners[midIdx][q]) });
+    }
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      edges.push({
+        id: `er_0_${q}`,
+        vertices: [`v_0_${q}`, `v_0_${qn}`],
+        curve: sweepMakeQuarterCircleArcCurve(corners[0][q], mids[0][q], corners[0][qn], `${bodyId}_er_0_${q}`),
+      });
+      edges.push({
+        id: `er_1_${q}`,
+        vertices: [`v_1_${q}`, `v_1_${qn}`],
+        curve: sweepMakeQuarterCircleArcCurve(
+          corners[midIdx][q],
+          mids[midIdx][q],
+          corners[midIdx][qn],
+          `${bodyId}_er_1_${q}`,
+        ),
+      });
+    }
+
+    const spanSpine0 = spinePts.slice(0, midIdx + 1);
+    const spanSpine1 = [...spinePts.slice(midIdx), spinePts[0]];
+    const vParams0 = chordParameters(spanSpine0);
+    const vParams1 = chordParameters(spanSpine1);
+    const degV0 = Math.min(3, spanSpine0.length - 1);
+    const degV1 = Math.min(3, spanSpine1.length - 1);
+    const knotsV0 = averagedKnots(vParams0, degV0);
+    const knotsV1 = averagedKnots(vParams1, degV1);
+
+    const span0Surfaces: Surface[] = [];
+    const span1Surfaces: Surface[] = [];
+    const span0Rails: Curve[] = [];
+    const span1Rails: Curve[] = [];
+
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      const r0a: PlainPoint[] = [];
+      const r1a: PlainPoint[] = [];
+      const r2a: PlainPoint[] = [];
+      for (let i = 0; i <= midIdx; i++) {
+        r0a.push(corners[i][q]);
+        r1a.push(mids[i][q]);
+        r2a.push(corners[i][qn]);
+      }
+      const sk0 = sweepMakeSkinnedQuarterCircleSurface(
+        r0a,
+        r1a,
+        r2a,
+        vParams0,
+        knotsV0,
+        degV0,
+        `${bodyId}_wall_0_${q}_s`,
+      );
+      span0Surfaces.push(sk0.surface);
+      span0Rails.push(sk0.startRailCurve);
+
+      const r0b: PlainPoint[] = [];
+      const r1b: PlainPoint[] = [];
+      const r2b: PlainPoint[] = [];
+      for (let i = midIdx; i < stationCount; i++) {
+        r0b.push(corners[i][q]);
+        r1b.push(mids[i][q]);
+        r2b.push(corners[i][qn]);
+      }
+      const qEnd = (q + closeShiftQuad) & 3;
+      const qnEnd = (qn + closeShiftQuad) & 3;
+      r0b.push(corners[0][qEnd]);
+      r1b.push(mids[0][qEnd]);
+      r2b.push(corners[0][qnEnd]);
+      const sk1 = sweepMakeSkinnedQuarterCircleSurface(
+        r0b,
+        r1b,
+        r2b,
+        vParams1,
+        knotsV1,
+        degV1,
+        `${bodyId}_wall_1_${q}_s`,
+      );
+      span1Surfaces.push(sk1.surface);
+      span1Rails.push(sk1.startRailCurve);
+    }
+
+    for (let q = 0; q < 4; q++) {
+      const qEnd = (q + closeShiftQuad) & 3;
+      edges.push({
+        id: `el_0_${q}`,
+        vertices: [`v_0_${q}`, `v_1_${q}`],
+        curve: { ...span0Rails[q], id: `${bodyId}_el_0_${q}` },
+      });
+      edges.push({
+        id: `el_1_${q}`,
+        vertices: [`v_1_${q}`, `v_0_${qEnd}`],
+        curve: { ...span1Rails[q], id: `${bodyId}_el_1_${q}` },
+      });
+    }
+
+    for (let q = 0; q < 4; q++) {
+      const qn = (q + 1) & 3;
+      const qEnd = (q + closeShiftQuad) & 3;
+      faces.push({
+        id: `wall_0_${q}`,
+        surface: span0Surfaces[q],
+        sense: 'forward',
+        loops: [
+          {
+            kind: 'outer',
+            uses: [
+              { edge: `er_0_${q}`, sense: 'forward' },
+              { edge: `el_0_${qn}`, sense: 'forward' },
+              { edge: `er_1_${q}`, sense: 'reversed' },
+              { edge: `el_0_${q}`, sense: 'reversed' },
+            ],
+          },
+        ],
+      });
+      faces.push({
+        id: `wall_1_${q}`,
+        surface: span1Surfaces[q],
+        sense: 'forward',
+        loops: [
+          {
+            kind: 'outer',
+            uses: [
+              { edge: `er_1_${q}`, sense: 'forward' },
+              { edge: `el_1_${qn}`, sense: 'forward' },
+              { edge: `er_0_${qEnd}`, sense: 'reversed' },
+              { edge: `el_1_${q}`, sense: 'reversed' },
+            ],
+          },
+        ],
+      });
+    }
+  }
+
+  const isClosedSolid = isClosedSpine || capped;
+  return buildBrep({
+    source: { family: 'twist-law-sweep', id: bodyId },
+    vertices,
+    edges,
+    bodies: [
+      {
+        id: bodyId,
+        kind: isClosedSolid ? 'solid' : 'sheet',
+        shells: [{ id: 'sweep_shell', closed: isClosedSolid, faces }],
+      },
+    ],
+  });
+}
+
 // ─── Public API 2: Twist-Law φ(s) & Guide-Surface Controlled 3D Sweeps ───────
 
 /**
@@ -732,11 +1164,20 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
     if (Math.abs(endScale - startScale) > 1e-6) {
       helixFail('Closed spine sweep requires startScale === endScale for periodic closure');
     }
-    const matchedShift = sweepFindClosedTwistShift(profPts, twistEndRad - twistStartRad, maxProfRadius);
-    if (matchedShift === null) {
-      helixFail('Closed spine twist span must be a multiple of 360° or match a rotational symmetry of the 2D profile');
+    if (req.profile.kind === 'circle') {
+      const delta = twistEndRad - twistStartRad;
+      const qExact = delta / (Math.PI / 2);
+      if (Math.abs(qExact - Math.round(qExact)) > 1e-4) {
+        helixFail('Closed spine circular sweep twist span must be a multiple of 90° for quarter-span seam closure');
+      }
+      closeShift = ((Math.round(qExact) % 4) + 4) & 3;
+    } else {
+      const matchedShift = sweepFindClosedTwistShift(profPts, twistEndRad - twistStartRad, maxProfRadius);
+      if (matchedShift === null) {
+        helixFail('Closed spine twist span must be a multiple of 360° or match a rotational symmetry of the 2D profile');
+      }
+      closeShift = matchedShift;
     }
-    closeShift = matchedShift;
   }
 
   const spinePts: PlainPoint[] = [];
@@ -847,14 +1288,22 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
     }
   }
 
+  const isCircleProfile = req.profile.kind === 'circle';
   const rings: PlainPoint[][] = [];
+  const uRots: PlainPoint[] = [];
+  const vRots: PlainPoint[] = [];
+  const scales: number[] = [];
 
   let profArea2D = 0;
-  for (let k = 0; k < nProf; k++) {
-    const kn = (k + 1) % nProf;
-    profArea2D += profPts[k][0] * profPts[kn][1] - profPts[kn][0] * profPts[k][1];
+  if (isCircleProfile) {
+    profArea2D = Math.PI * req.profile.radiusMM * req.profile.radiusMM;
+  } else {
+    for (let k = 0; k < nProf; k++) {
+      const kn = (k + 1) % nProf;
+      profArea2D += profPts[k][0] * profPts[kn][1] - profPts[kn][0] * profPts[k][1];
+    }
+    profArea2D = 0.5 * Math.abs(profArea2D);
   }
-  profArea2D = 0.5 * Math.abs(profArea2D);
 
   for (let i = 0; i < stationCount; i++) {
     const s = isClosedSpine ? i / stationCount : i / (stationCount - 1);
@@ -866,17 +1315,22 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
     const B = baseB[i];
     const uRot: PlainPoint = [cp * N[0] + sp * B[0], cp * N[1] + sp * B[1], cp * N[2] + sp * B[2]];
     const vRot: PlainPoint = [-sp * N[0] + cp * B[0], -sp * N[1] + cp * B[1], -sp * N[2] + cp * B[2]];
-    const ring: PlainPoint[] = [];
-    for (let k = 0; k < nProf; k++) {
-      const lx = profPts[k][0] * sc;
-      const ly = profPts[k][1] * sc;
-      ring.push([
-        spinePts[i][0] + lx * uRot[0] + ly * vRot[0],
-        spinePts[i][1] + lx * uRot[1] + ly * vRot[1],
-        spinePts[i][2] + lx * uRot[2] + ly * vRot[2],
-      ]);
+    uRots.push(uRot);
+    vRots.push(vRot);
+    scales.push(sc);
+    if (!isCircleProfile) {
+      const ring: PlainPoint[] = [];
+      for (let k = 0; k < nProf; k++) {
+        const lx = profPts[k][0] * sc;
+        const ly = profPts[k][1] * sc;
+        ring.push([
+          spinePts[i][0] + lx * uRot[0] + ly * vRot[0],
+          spinePts[i][1] + lx * uRot[1] + ly * vRot[1],
+          spinePts[i][2] + lx * uRot[2] + ly * vRot[2],
+        ]);
+      }
+      rings.push(ring);
     }
-    rings.push(ring);
   }
 
   let volEst = 0;
@@ -893,6 +1347,34 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   }
 
   const bodyId = req.id ?? 'twist_law_sweep';
+
+  if (isCircleProfile) {
+    const brep = buildSkinnedCircleSweepBrep(
+      bodyId,
+      spinePts,
+      tangents,
+      baseN,
+      baseB,
+      uRots,
+      vRots,
+      scales,
+      req.profile.radiusMM,
+      isClosedSpine,
+      closeShift,
+      capped,
+    );
+    const checkReport = checkBrep(brep, { strict: true });
+    const totalTwistDeg = (((isClosedSpine ? twistEndRad : twistRads[stationCount - 1]) - twistRads[0]) * 180) / Math.PI;
+    return {
+      brep,
+      valid: checkReport.valid,
+      checkReport,
+      frameMode,
+      stationCount,
+      totalTwistDeg,
+      volumeEstimateMM3: volEst,
+    };
+  }
   const vertices: { id: string; point: Point }[] = [];
   for (let i = 0; i < stationCount; i++) {
     for (let k = 0; k < nProf; k++) {
