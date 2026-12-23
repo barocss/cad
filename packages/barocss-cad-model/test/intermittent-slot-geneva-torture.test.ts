@@ -11,7 +11,7 @@ import {
   projectPointOntoSegments,
   segmentsLength,
   type CurveSegment,
-+} from '../src/assembly/pathCurve';
+} from '../src/assembly/pathCurve';
 import {
   solveCamFollowerContactSweep,
   solveContactStopSweep,
