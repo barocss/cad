@@ -11,9 +11,9 @@ function makeSixDofArm(): JointTree {
     { key: 'j1', type: 'revolute', parent: 'base', child: 'l1', origin: [0, 0, 100], axis: [0, 0, 1], limit: { lower: -Math.PI, upper: Math.PI }, mates: [] },
     { key: 'j2', type: 'revolute', parent: 'l1', child: 'l2', origin: [0, 0, 100], axis: [0, 1, 0], limit: { lower: -Math.PI, upper: Math.PI }, mates: [] },
     { key: 'j3', type: 'revolute', parent: 'l2', child: 'l3', origin: [400, 0, 100], axis: [0, 1, 0], limit: { lower: -Math.PI, upper: Math.PI }, mates: [] },
-    { key: 'j4', type: 'revolute', parent: 'l3', child: 'l4', origin: [750, 0, 100], axis: [1, 0, 0], limit: { lower: -Math.PI, upper: Math.PI }, mates: [] },
-    { key: 'j5', type: 'revolute', parent: 'l4', child: 'l5', origin: [750, 0, 100], axis: [0, 1, 0], limit: { lower: -Math.PI, upper: Math.PI }, mates: [] },
-    { key: 'j6', type: 'revolute', parent: 'l5', child: 'ee', origin: [750, 0, 100], axis: [1, 0, 0], limit: { lower: -Math.PI, upper: Math.PI }, mates: [] },
+    { key: 'j4', type: 'revolute', parent: 'l3', child: 'l4', origin: [750, 0, 100], axis: [1, 0, 0], limit: { lower: -2 * Math.PI, upper: 2 * Math.PI }, mates: [] },
+    { key: 'j5', type: 'revolute', parent: 'l4', child: 'l5', origin: [750, 0, 100], axis: [0, 1, 0], limit: { lower: -2 * Math.PI, upper: 2 * Math.PI }, mates: [] },
+    { key: 'j6', type: 'revolute', parent: 'l5', child: 'ee', origin: [750, 0, 100], axis: [1, 0, 0], limit: { lower: -2 * Math.PI, upper: 2 * Math.PI }, mates: [] },
   ];
   return {
     version: 1,
@@ -79,28 +79,69 @@ function rotAxisAngle(axis: readonly [number, number, number], theta: number): F
   ]);
 }
 
+function rotMul(a: Float64Array, b: Float64Array): Float64Array {
+  const out = new Float64Array(9);
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      out[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+    }
+  }
+  return out;
+}
+
+function matVec(r: Float64Array, v: readonly number[]): [number, number, number] {
+  return [
+    r[0] * v[0] + r[1] * v[1] + r[2] * v[2],
+    r[3] * v[0] + r[4] * v[1] + r[5] * v[2],
+    r[6] * v[0] + r[7] * v[1] + r[8] * v[2],
+  ];
+}
+
 test('half-turn (theta -> pi) rotation error converges smoothly with zero 2*pi flip', () => {
   const tree = makeSixDofArm();
-  const basePose = forwardKinematics(tree, { j1: 0.2, j2: 0.4, j3: -0.6, j4: 0.1, j5: 0.5, j6: -0.2 }).motions.get('ee')!;
+  const tool: readonly [number, number, number] = [750, 0, 100];
+  const baseQ = { j1: 0.2, j2: 0.4, j3: -0.6, j4: 0.1, j5: 0.5, j6: -0.2 };
+  const basePose = forwardKinematics(tree, baseQ).motions.get('ee')!;
+  const bRotTool = matVec(basePose.R, tool);
+  const xWorld: readonly [number, number, number] = [
+    bRotTool[0] + basePose.t[0],
+    bRotTool[1] + basePose.t[1],
+    bRotTool[2] + basePose.t[2],
+  ];
   const axes: readonly [number, number, number][] = [
     [-1, 0, 0],
     [-1, 1, 0],
+    [0, -1, 1],
   ];
-  const epsilons = [1.1e-6, 0.9e-6, 0];
+  const epsilons = [1.2e-4, 0.8e-4, 1.1e-6, 0.9e-6, 0];
 
   for (const axis of axes) {
     let prevQ: Record<string, number> | null = null;
     for (const eps of epsilons) {
-      const targetR = rotAxisAngle(axis, Math.PI - eps);
-      const motion: Motion = { R: targetR, t: Float64Array.from([basePose.t[0], basePose.t[1], basePose.t[2]]) };
-      const res = solveIk(tree, { link: 'ee', motion, tool: [750, 0, 100], mode: 'pose' }, prevQ ?? { j1: 0.2, j2: 0.4, j3: -0.6, j4: 0.1, j5: 0.5, j6: -0.2 });
-      assert.equal(res.reached, true, `axis=${axis.join(',')} eps=${eps} did not reach target`);
+      const targetR = rotMul(rotAxisAngle(axis, Math.PI - eps), basePose.R);
+      const tRotTool = matVec(targetR, tool);
+      const targetT = Float64Array.from([
+        xWorld[0] - tRotTool[0],
+        xWorld[1] - tRotTool[1],
+        xWorld[2] - tRotTool[2],
+      ]);
+      const motion: Motion = { R: targetR, t: targetT };
+
+      // Cold start from baseQ (initial orientation error is pi - eps).
+      const coldRes = solveIk(tree, { link: 'ee', motion, tool, mode: 'pose' }, baseQ);
+      assert.equal(coldRes.reached, true, `cold start axis=${axis.join(',')} eps=${eps} did not reach target`);
+      assert.ok(coldRes.errorM <= IK_POSITION_TOL_M, `cold position error ${coldRes.errorM} exceeded tolerance`);
+      assert.ok(coldRes.errorRad <= IK_ANGLE_TOL_RAD, `cold angle error ${coldRes.errorRad} exceeded tolerance`);
+
+      // Warm-start continuation crossing s = 1e-4 and s = 1e-6 thresholds.
+      const res = solveIk(tree, { link: 'ee', motion, tool, mode: 'pose' }, prevQ ?? baseQ);
+      assert.equal(res.reached, true, `warm start axis=${axis.join(',')} eps=${eps} did not reach target`);
       assert.ok(res.errorM <= IK_POSITION_TOL_M, `position error ${res.errorM} exceeded tolerance`);
       assert.ok(res.errorRad <= IK_ANGLE_TOL_RAD, `angle error ${res.errorRad} exceeded tolerance`);
       if (prevQ) {
         for (const key of Object.keys(res.q)) {
           assert.ok(Number.isFinite(res.q[key]), `non-finite joint value for ${key}`);
-          assert.ok(Math.abs(res.q[key] - prevQ[key]) < 0.25, `discontinuous jump on ${key} for eps=${eps}`);
+          assert.ok(Math.abs(res.q[key] - prevQ[key]) < 0.05, `discontinuous jump on ${key} for axis=${axis.join(',')} eps=${eps}`);
         }
       }
       prevQ = res.q;
@@ -117,9 +158,10 @@ test('singularity damping bounds steps and effective mimic follower limits are e
   const fkSing = forwardKinematics(arm, singularQ).motions.get('ee')!;
   const slightlyOut: Motion = { R: Float64Array.from(fkSing.R), t: Float64Array.from([fkSing.t[0] + 5, fkSing.t[1], fkSing.t[2]]) };
   const singRes = solveIk(arm, { link: 'ee', motion: slightlyOut, tool: [750, 0, 100], mode: 'pose' }, singularQ);
-  for (const v of Object.values(singRes.q)) {
+  for (const [k, v] of Object.entries(singRes.q)) {
+    const lim = k === 'j4' || k === 'j5' || k === 'j6' ? 2 * Math.PI : Math.PI;
     assert.ok(Number.isFinite(v), 'near-singular solve produced non-finite joint value');
-    assert.ok(Math.abs(v) <= Math.PI + 1e-12, `near-singular solve violated limit: ${v}`);
+    assert.ok(Math.abs(v) <= lim + 1e-12, `near-singular solve violated limit on ${k}: ${v}`);
   }
 
   // Symmetric positive mimic: |q_f| <= 0.3 with mult = 2.0 => |q_r| <= 0.15.
