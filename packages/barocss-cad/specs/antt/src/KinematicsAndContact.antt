@@ -85,3 +85,41 @@ pub trochoidal_slot_center_in_bounds :
       × (clamp_slot_center xMin xMax r xc ≤ xMax - r)
 unfolding clamp_slot_center clamp_joint_limit
 trochoidal_slot_center_in_bounds xMin xMax r xc h = (grind, grind)
+
+-- ============================================================================
+-- 6. Elasto-Plastic Hardening Monotonicity (#5239)
+-- ============================================================================
+
+-- Scaled piecewise-linear / Hollomon hardening stress above yield:
+-- `sigma(epsP) = yield + hSlope * epsP` (in integer-scaled MPa & plastic-strain units).
+pub hardening_stress : ℕ → ℕ → ℕ → ℕ
+hardening_stress yield hSlope epsP = yield + hSlope * epsP
+
+pub hollomon_hardening_monotonic :
+    (yield hSlope eps1 eps2 : ℕ)
+    → eps1 ≤ eps2
+    → (yield ≤ hardening_stress yield hSlope eps1)
+      × (hardening_stress yield hSlope eps1 ≤ hardening_stress yield hSlope eps2)
+unfolding hardening_stress
+hollomon_hardening_monotonic yield hSlope eps1 eps2 heps =
+  let hmul = mul_le_mono_right hSlope eps1 eps2 heps in
+  (omega, omega)
+
+-- ============================================================================
+-- 7. Two-Step Forming & Springback Unloading Deck Invariant (#5239)
+-- ============================================================================
+
+pub total_deck_steps : ℕ → ℕ → ℕ
+total_deck_steps formingSteps unloadingSteps = formingSteps + unloadingSteps
+
+pub forming_unloading_step_count :
+    (thicknessScaled formingSteps unloadingSteps : ℕ)
+    → 1 ≤ thicknessScaled
+    → 1 ≤ formingSteps
+    → 1 ≤ unloadingSteps
+    → (2 ≤ total_deck_steps formingSteps unloadingSteps)
+      × ((formingSteps + 1 ≤ total_deck_steps formingSteps unloadingSteps)
+        × (1 ≤ thicknessScaled))
+unfolding total_deck_steps
+forming_unloading_step_count thicknessScaled formingSteps unloadingSteps ht hf hu =
+  (omega, (omega, ht))

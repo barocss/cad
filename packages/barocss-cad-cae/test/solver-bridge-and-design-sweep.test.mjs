@@ -14,17 +14,24 @@ import {
   generateDesignSweepSamples,
   extractParetoFrontier,
   runDesignSweep,
+  SHEET_FORMING_MATERIALS,
+  generateHollomonPlasticCurve,
+  exportCalculixFormingDeck,
+  buildSeesawFormingCalculixJob,
 } from '../dist/index.js';
 import {
   exportCalculixDeck as exportCalculixSubpath,
   parseCalculixFrd as parseFrdSubpath,
+  generateHollomonPlasticCurve as generateHollomonSubpath,
+  exportCalculixFormingDeck as exportFormingSubpath,
+  buildSeesawFormingCalculixJob as buildSeesawSubpath,
 } from '../dist/analysis/solver-bridge.js';
 
 test('#3371 solver-bridge: CalculiX (.inp) exporter emits deterministic C3D8/C3D4 static & frequency decks', () => {
   assert.equal(exportCalculixDeck, exportCalculixSubpath);
   assert.equal(parseCalculixFrd, parseFrdSubpath);
 
-  const hexBox = generateHexBoxFeaMesh([100, 20, 10], [4, 2, 1]);
+  const hexBox = generateHexBoxFeaMesh([[0, 0, 0], [100, 20, 10]], [4, 2, 1]);
   const fixed = hexBox.boundaryNodes.minX.map(nodeIndex => ({ nodeIndex }));
   const loads = hexBox.boundaryNodes.maxX.map(nodeIndex => ({
     nodeIndex,
@@ -71,7 +78,7 @@ test('#3371 solver-bridge: CalculiX (.inp) exporter emits deterministic C3D8/C3D
   assert.match(inp, /\*END STEP/);
 
   // Tet4 + Frequency modal deck
-  const tetBox = generateTetBoxFeaMesh([40, 20, 10], [2, 1, 1]);
+  const tetBox = generateTetBoxFeaMesh([[0, 0, 0], [40, 20, 10]], [2, 1, 1]);
   const modalDeck = exportCalculixDeck({
     jobName: 'modal_tet',
     mesh: tetBox.mesh,
@@ -125,7 +132,7 @@ test('#3371 solver-bridge: OpenFOAM & Elmer pure-TS exporters produce complete d
   assert.ok((foam.meshStats.triangleCount ?? 0) >= 12);
   assert.ok(foam.warnings.some(w => w.includes('Reynolds')), 'high Re should emit turbulence warning');
 
-  const hexBox = generateHexBoxFeaMesh([50, 20, 10], [2, 1, 1]);
+  const hexBox = generateHexBoxFeaMesh([[0, 0, 0], [50, 20, 10]], [2, 1, 1]);
   const elmer = exportElmerSif({
     jobName: 'thermal_bracket',
     mesh: hexBox.mesh,
@@ -354,4 +361,206 @@ test('#3371 design-sweep: deterministic Grid & LHS sampling, Pareto frontier, co
   assert.deepEqual(ranked.frontier.map(x => x.sampleIndex), [0, 1]);
   assert.equal(ranked.ranked[2].paretoRank, 1);
   assert.equal(ranked.ranked[2].paretoOptimal, false);
+});
+
+test('#5239 solver-bridge: generateHollomonPlasticCurve produces strictly monotonic curves and rejects malformed inputs', () => {
+  assert.equal(generateHollomonPlasticCurve, generateHollomonSubpath);
+  assert.equal(exportCalculixFormingDeck, exportFormingSubpath);
+  assert.equal(buildSeesawFormingCalculixJob, buildSeesawSubpath);
+
+  for (const [id, mat] of Object.entries(SHEET_FORMING_MATERIALS)) {
+    const curve = generateHollomonPlasticCurve(id, { pointCount: 14, maxPlasticStrain: 0.4 });
+    assert.equal(curve.length, 14);
+    assert.equal(curve[0].plasticStrain, 0);
+    assert.equal(curve[0].stressMPa, mat.yieldStrengthMPa);
+    assert.ok(Math.abs(curve[curve.length - 1].plasticStrain - 0.4) < 1e-12);
+    for (let i = 1; i < curve.length; i++) {
+      assert.ok(curve[i].plasticStrain > curve[i - 1].plasticStrain, `${id}: plasticStrain strictly increasing`);
+      assert.ok(curve[i].stressMPa >= curve[i - 1].stressMPa, `${id}: stressMPa monotonically non-decreasing`);
+    }
+    if (mat.strainHardeningN > 0 && mat.ultimateTensileMPa > mat.yieldStrengthMPa) {
+      assert.ok(curve[curve.length - 1].stressMPa > mat.yieldStrengthMPa, `${id}: strain hardening increases flow stress`);
+    }
+  }
+
+  // Perfectly plastic custom material (n = 0)
+  const perfPlastic = generateHollomonPlasticCurve({
+    elasticModulusMPa: 200000,
+    yieldStrengthMPa: 250,
+    ultimateTensileMPa: 250,
+    strainHardeningN: 0,
+  }, { pointCount: 5, maxPlasticStrain: 0.2 });
+  assert.equal(perfPlastic.length, 5);
+  assert.ok(perfPlastic.every(p => p.stressMPa === 250));
+
+  // Valid custom curve passthrough
+  const custom = generateHollomonPlasticCurve('dc04-mild-steel', {
+    customPoints: [
+      { stressMPa: 185, plasticStrain: 0 },
+      { stressMPa: 240, plasticStrain: 0.05 },
+      { stressMPa: 310, plasticStrain: 0.2 },
+    ],
+  });
+  assert.equal(custom.length, 3);
+  assert.equal(custom[2].stressMPa, 310);
+
+  // Validation guards (RangeError)
+  assert.throws(() => generateHollomonPlasticCurve('nonexistent-alloy'), RangeError);
+  assert.throws(() => generateHollomonPlasticCurve({
+    elasticModulusMPa: -100,
+    yieldStrengthMPa: 200,
+    ultimateTensileMPa: 300,
+    strainHardeningN: 0.2,
+  }), RangeError);
+  assert.throws(() => generateHollomonPlasticCurve({
+    elasticModulusMPa: 200000,
+    yieldStrengthMPa: 350,
+    ultimateTensileMPa: 300, // UTS < yield
+    strainHardeningN: 0.2,
+  }), RangeError);
+  assert.throws(() => generateHollomonPlasticCurve({
+    elasticModulusMPa: Number.NaN,
+    yieldStrengthMPa: 200,
+    ultimateTensileMPa: 300,
+    strainHardeningN: 0.2,
+  }), RangeError);
+  assert.throws(() => generateHollomonPlasticCurve('dc04-mild-steel', {
+    customPoints: [
+      { stressMPa: 200, plasticStrain: 0.01 }, // must start at 0
+      { stressMPa: 250, plasticStrain: 0.1 },
+    ],
+  }), RangeError);
+  assert.throws(() => generateHollomonPlasticCurve('dc04-mild-steel', {
+    customPoints: [
+      { stressMPa: 200, plasticStrain: 0 },
+      { stressMPa: 250, plasticStrain: 0.1 },
+      { stressMPa: 240, plasticStrain: 0.2 }, // softening / non-monotonic stress
+    ],
+  }), RangeError);
+  assert.throws(() => generateHollomonPlasticCurve('dc04-mild-steel', {
+    customPoints: [
+      { stressMPa: 200, plasticStrain: 0 },
+      { stressMPa: 250, plasticStrain: 0.1 },
+      { stressMPa: 260, plasticStrain: 0.1 }, // duplicate plasticStrain
+    ],
+  }), RangeError);
+});
+
+test('#5239 solver-bridge: buildSeesawFormingCalculixJob + exportCalculixFormingDeck emits deterministic 2-step nonlinear forming & springback deck', () => {
+  const job = buildSeesawFormingCalculixJob({
+    material: 'ss304-stainless',
+    thicknessMm: 1.8,
+    stripLengthMm: 110,
+    stripWidthMm: 24,
+    punchStrokeMm: 18,
+    rockerSwingDeg: 30,
+    frictionMu: 0.15,
+    enableSelfContact: true,
+  });
+
+  const resA = exportCalculixFormingDeck(job);
+  const resB = exportCalculixFormingDeck(job);
+  assert.equal(resA.deckText, resB.deckText, 'forming deck export must be byte-deterministic');
+  assert.equal(resA.stepCount, 2);
+  assert.equal(resA.unitSystem, 'mm-N-MPa');
+  assert.equal(resA.contactPairCount, 4);
+  assert.equal(resA.hasSelfContact, true);
+  assert.equal(resA.hardeningPoints.length, 12);
+  assert.equal(resA.hardeningPoints[0].plasticStrain, 0);
+  assert.equal(resA.hardeningPoints[0].stressMPa, SHEET_FORMING_MATERIALS['ss304-stainless'].yieldStrengthMPa);
+  assert.equal(resA.diagnostics.thicknessMm, 1.8);
+  assert.equal(resA.diagnostics.frictionMu, 0.15);
+  assert.deepEqual(resA.diagnostics.stepNames, ['FORMING', 'SPRINGBACK']);
+  assert.equal(resA.diagnostics.warnings.length, 0);
+
+  const deck = resA.deckText;
+  assert.match(deck, /\*\* UNIT SYSTEM: mm-N-MPa/);
+  assert.match(deck, /\*NODE, NSET=N_STRIP/);
+  assert.match(deck, /\*ELEMENT, TYPE=S4R, ELSET=E_STRIP/);
+  assert.match(deck, /\*SHELL SECTION, ELSET=E_STRIP, MATERIAL=SS304-STAINLESS\n1\.8/);
+  assert.match(deck, /\*RIGID BODY, NSET=N_PUNCH, REF NODE=/);
+  assert.match(deck, /\*ELASTIC\n193000, 0\.29/);
+  assert.match(deck, /\*PLASTIC\n260, 0/);
+  assert.match(deck, /\*SURFACE, TYPE=ELEMENT, NAME=SURF_STRIP_TOP/);
+  assert.match(deck, /\*SURFACE, TYPE=ELEMENT, NAME=SURF_STRIP_LEFT_TIP/);
+  assert.match(deck, /\*SURFACE INTERACTION, NAME=INT_STRIP_SELF_CONTACT/);
+  assert.match(deck, /\*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=LINEAR/);
+  assert.match(deck, /\*FRICTION\n0\.15/);
+  assert.match(deck, /\*CONTACT PAIR, INTERACTION=INT_PUNCH_STRIP, TYPE=SURFACE TO SURFACE/);
+  assert.match(deck, /\*CONTACT PAIR, INTERACTION=INT_STRIP_SELF_CONTACT, TYPE=SURFACE TO SURFACE/);
+  assert.match(deck, /\*STEP, NLGEOM, INC=500/);
+  assert.match(deck, /\*EL FILE\nS, PEEQ/);
+  assert.match(deck, /\*CONTACT FILE\nCDIS, CSTR/);
+  assert.match(deck, /\*MODEL CHANGE, TYPE=CONTACT PAIR, REMOVE/);
+  assert.match(deck, /\*BOUNDARY, OP=NEW/);
+
+  const stepHeaders = deck.match(/^\*STEP,/gm) ?? [];
+  const endSteps = deck.match(/^\*END STEP$/gm) ?? [];
+  assert.equal(stepHeaders.length, 2);
+  assert.equal(endSteps.length, 2);
+
+  // Without self-contact
+  const noSelfJob = buildSeesawFormingCalculixJob({ enableSelfContact: false, frictionMu: 0 });
+  const noSelfRes = exportCalculixFormingDeck(noSelfJob);
+  assert.equal(noSelfRes.hasSelfContact, false);
+  assert.equal(noSelfRes.contactPairCount, 3);
+  assert.match(noSelfRes.deckText, /\*FRICTION\n0/);
+
+  // Solid element (C3D8R) forming strip support
+  const solidDeck = exportCalculixFormingDeck({
+    jobName: 'solid_strip_test',
+    thicknessMm: 2.0,
+    frictionMu: 0.1,
+    bodies: [
+      {
+        id: 'strip',
+        role: 'strip',
+        elementType: 'C3D8R',
+        nodes: [
+          0, 0, 0,  10, 0, 0,  10, 10, 0,  0, 10, 0,
+          0, 0, 2,  10, 0, 2,  10, 10, 2,  0, 10, 2,
+        ],
+        elements: [0, 1, 2, 3, 4, 5, 6, 7],
+      },
+      {
+        id: 'punch',
+        role: 'punch',
+        rigid: true,
+        elementType: 'S3',
+        nodes: [2, 2, 2.1,  8, 2, 2.1,  5, 8, 2.1],
+        elements: [0, 1, 2],
+        refNodeMm: [5, 4, 5],
+      },
+    ],
+    surfaces: [
+      { name: 'PUNCH_BOT', bodyId: 'punch', elementIndices: [0], faceLabel: 'SNEG' },
+      { name: 'STRIP_TOP', bodyId: 'strip', elementIndices: [0], faceLabel: 'S2' },
+    ],
+    contactPairs: [{ masterSurface: 'PUNCH_BOT', slaveSurface: 'STRIP_TOP' }],
+    formingBoundaryConditions: [{ bodyId: 'punch', dofStart: 3, dofEnd: 3, value: -5 }],
+  });
+  assert.match(solidDeck.deckText, /\*ELEMENT, TYPE=C3D8R, ELSET=E_STRIP/);
+  assert.match(solidDeck.deckText, /\*SOLID SECTION, ELSET=E_STRIP, MATERIAL=/);
+  assert.match(solidDeck.deckText, /\*ELEMENT, TYPE=S3, ELSET=E_PUNCH/);
+  assert.ok(solidDeck.diagnostics.warnings.length === 1, 'missing springback BCs emits auto-pin warning');
+
+  // Negative validation guards (RangeError)
+  assert.throws(() => exportCalculixFormingDeck({ ...job, thicknessMm: 0 }), RangeError);
+  assert.throws(() => exportCalculixFormingDeck({ ...job, thicknessMm: -1 }), RangeError);
+  assert.throws(() => exportCalculixFormingDeck({ ...job, frictionMu: -0.05 }), RangeError);
+  assert.throws(() => exportCalculixFormingDeck({ ...job, contactPairs: [] }), RangeError);
+  assert.throws(() => exportCalculixFormingDeck({
+    ...job,
+    contactPairs: [{ masterSurface: 'MISSING_SURF', slaveSurface: 'SURF_STRIP_TOP' }],
+  }), RangeError);
+  assert.throws(() => exportCalculixFormingDeck({
+    ...job,
+    plasticCurve: [
+      { stressMPa: 200, plasticStrain: 0 },
+      { stressMPa: 180, plasticStrain: 0.1 },
+    ],
+  }), RangeError);
+  assert.throws(() => buildSeesawFormingCalculixJob({ thicknessMm: Number.NaN }), RangeError);
+  assert.throws(() => buildSeesawFormingCalculixJob({ frictionMu: -0.1 }), RangeError);
+  assert.throws(() => buildSeesawFormingCalculixJob({ stripSegmentsLength: 2 }), RangeError);
 });
