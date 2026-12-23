@@ -6,7 +6,7 @@
 // smallest move from where it stands. A mate that disagrees with the ones before it is refused with the
 // reason; nothing is fitted or iterated, so a solved assembly stays put when it is solved again.
 import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions } from './connectors';
-import { computeFreeSlideBasis, isLinkMateKind, isRackFace, localFaceFrame, resolveScrewTerm, captureLinkHome as captureLinkHomeImpl, prepareCouplingEdit, solveLinkCouplings, solveMechanicalLinkDrag as solveMechanicalLinkDragImpl } from './mechanicalLinks';
+import { computeFreeSlideBasis, isLinkMateKind, isRackFace, localFaceFrame, resolveScrewTerm, captureLinkHome as captureLinkHomeImpl, prepareCouplingEdit, solveLinkCouplings, solveMechanicalLinkDrag as solveMechanicalLinkDragImpl, type DrivenRotRecord } from './mechanicalLinks';
 import { reconcileClosedLoopSubgraphs } from './closedLoopDocSolver';
 import { isRefusal, refusal } from '../engine/refusal';
 import type { PartInstance } from '../doc/types';
@@ -21,7 +21,7 @@ export { prepareCouplingEdit };
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
 import type { Vec3 } from '../engine/vec3';
 export type { Vec3 };
-import type { Mate, MateKind, MateRef, PathOrientation, ScrewHand } from '../doc/domainTypes';
+import type { Mate, MateKind, MateRef } from '../doc/domainTypes';
 export type { Mate, MateKind, MateRef, PathOrientation, ScrewHand } from '../doc/domainTypes';
 
 /**
@@ -416,6 +416,25 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
   for (const inst of instances) if (!moved.has(inst.id)) placed.set(inst.id, { R: rotationMatrix(inst.rotation), t: [...inst.position] });
   const out = new Map(instances.map(i => [i.id, i])), freedom: Record<string, Freedom> = {};
   const hinges = new Map<string, Vec3>(), freeSlides = new Map<string, Vec3[]>();
+  const screwDrivenRotByPart = new Map<string, DrivenRotRecord>();
+  const retroRotatedParts = new Set<string>();
+  const preRetroOut = new Map<string, PartInstance>();
+
+  const canTurnScrewRefA = (m: Mate, fixedWorld: MateFace): boolean => {
+    if (m.kind !== 'screw') return false;
+    const ha = host(m.a.part);
+    if (ha === BASE) return false;
+    const instA = byId.get(ha);
+    if (!instA || instA.grounded || isFlexibleChildPart(instA, m.a.part)) return false;
+    const uW = unit((fixedWorld as Cylinder).axis);
+    if (!moved.has(ha)) return true;
+    const fA = freedom[ha];
+    if (!fA || fA.turns === 0) return false;
+    if (fA.turns >= 2) return true;
+    const hA = hinges.get(ha);
+    return !!hA && len(cross(hA, uW)) <= 1e-4;
+  };
+
   let waiting = [...moved];
   while (waiting.length) {
     const ready = waiting.filter(id => valid.every(m => host(m.b.part) !== id || placed.has(host(m.a.part))));
@@ -447,7 +466,8 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
               if (R2.some((v, k) => Math.abs(v - R[k]) > DIR_TOL) || len(sub(t2, t)) > POS_TOL) why = `it holds ${name(id)} somewhere else.`;
             } else {
               const refA = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
-              const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedLocal, refA.R, refA.t), moving: movingFace(m), fixedLocal, refR: refA.R, refA, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) }], label, name(id));
+              const fW = placeFace(fixedLocal, refA.R, refA.t);
+              const one = solveOne(at, [{ mate: m, fixed: fW, moving: movingFace(m), fixedLocal, refR: refA.R, refA, canTurnRefA: canTurnScrewRefA(m, fW), wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) }], label, name(id));
               const turn = degBetween((one.R[0] * R[0] + one.R[1] * R[1] + one.R[2] * R[2] + one.R[3] * R[3] + one.R[4] * R[4] + one.R[5] * R[5] + one.R[6] * R[6] + one.R[7] * R[7] + one.R[8] * R[8] - 1) / 2), off = len(sub(one.t, t));
               if (one.problems.length) why = one.problems[0].reason;
               else if (turn > 1e-6 || off > POS_TOL) why = `it holds ${name(id)} ${off > POS_TOL ? `${fmtNum(off)} mm` : ''}${off > POS_TOL && turn > 1e-6 ? ' and ' : ''}${turn > 1e-6 ? `${fmtNum(turn)}°` : ''} from where this mate puts it.`;
@@ -460,13 +480,42 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
         const inst = carried(curInst, host(own[0].a.part), placed.get(host(own[0].a.part))!, before);
         const r = solveOne(inst, own.map(m => {
           const ref = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
-          return { mate: m, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
+          const fW = placeFace(fixedLocal, ref.R, ref.t);
+          return { mate: m, fixed: fW, moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, canTurnRefA: canTurnScrewRefA(m, fW), wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
         }), label, name(id));
         problems.push(...r.problems);
         placed.set(id, { R: r.R, t: r.t }); freedom[id] = r.freedom;
         if (r.hinge) hinges.set(id, r.hinge);
         freeSlides.set(id, r.freeSlides);
-        if (own.length > r.problems.length) out.set(id, { ...inst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
+        if (own.length > r.problems.length) {
+          out.set(id, { ...inst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
+          if (r.movingScrewRot) {
+            screwDrivenRotByPart.set(id, {
+              canonAxis: r.movingScrewRot.axis,
+              unwrappedFromHomeRad: r.movingScrewRot.unwrappedFromHomeRad,
+              incrementalFromBefore: r.movingScrewRot.incremental,
+            });
+          }
+          for (const rt of r.refATurns) {
+            const ha = host(rt.mate.a.part);
+            if (ha === BASE) continue;
+            if (!preRetroOut.has(ha)) preRetroOut.set(ha, out.get(ha)!);
+            if (Math.abs(rt.refATurnRad) > 1e-9) {
+              const pA = placed.get(ha)!;
+              const D = axisAngle(rt.axis, rt.refATurnRad);
+              const nextR = matMul(D, pA.R);
+              const nextT = add(apply(D, sub(pA.t, rt.pivot)), rt.pivot);
+              placed.set(ha, { R: nextR, t: nextT });
+              out.set(ha, { ...out.get(ha)!, rotation: eulerOf(nextR), position: nextT.map(v => clean(v)) as Vec3 });
+              retroRotatedParts.add(ha);
+            }
+            screwDrivenRotByPart.set(ha, {
+              canonAxis: rt.axis,
+              unwrappedFromHomeRad: rt.refAUnwrappedFromHomeRad,
+              incrementalFromBefore: rt.incremental,
+            });
+          }
+        }
         continue;
       }
 
@@ -505,7 +554,8 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
           baseInst = carried(curInst, host(anchorOwn[0].a.part), placed.get(host(anchorOwn[0].a.part))!, before);
           const rb = solveOne(baseInst, anchorOwn.map(m => {
             const ref = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
-            return { mate: m, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
+            const fW = placeFace(fixedLocal, ref.R, ref.t);
+            return { mate: m, fixed: fW, moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, canTurnRefA: canTurnScrewRefA(m, fW), wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
           }), label, name(id));
           problems.push(...rb.problems);
           baseProblemsCount = rb.problems.length;
@@ -539,22 +589,25 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     waiting = waiting.filter(id => !ready.includes(id));
   }
 
-  if (linkCandidates.length) {
-    const baselineInsts = instances.map(i => out.get(i.id)!);
+  if (linkCandidates.length > 0 || retroRotatedParts.size > 0) {
+    const baselineInsts = instances.map(i => preRetroOut.get(i.id) ?? out.get(i.id)!);
     const baselineById = new Map(baselineInsts.map(i => [i.id, i]));
-    const linkRes = solveLinkCouplings({
-      linkMates: linkCandidates,
-      allMates: mates,
-      placed,
-      moved,
-      freedom,
-      hinges,
-      freeSlides,
-      facesOfFn: m => faces.get(m.id)!,
-      before,
-      nameFn: name,
-      labelFn: label,
-    });
+    const linkRes = linkCandidates.length > 0
+      ? solveLinkCouplings({
+          linkMates: linkCandidates,
+          allMates: mates,
+          placed,
+          moved,
+          freedom,
+          hinges,
+          freeSlides,
+          facesOfFn: m => faces.get(m.id)!,
+          before,
+          externalDrivenRotByPart: screwDrivenRotByPart,
+          nameFn: name,
+          labelFn: label,
+        })
+      : { problems: [], updatedParts: new Set<string>(), drivenRotByPart: new Map<string, DrivenRotRecord>(), allCompPartIds: new Set<string>() };
     problems.push(...linkRes.problems);
     for (const pid of linkRes.updatedParts) {
       const p = placed.get(pid)!;
@@ -562,7 +615,10 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       out.set(pid, { ...cur, rotation: eulerOf(p.R), position: p.t.map(v => clean(v)) as Vec3 });
     }
 
-    const dirty = new Set<string>(linkRes.updatedParts);
+    const combinedDrivenRots = new Map<string, DrivenRotRecord>(screwDrivenRotByPart);
+    for (const [pid, rec] of linkRes.drivenRotByPart) combinedDrivenRots.set(pid, rec);
+
+    const dirty = new Set<string>([...retroRotatedParts, ...linkRes.updatedParts]);
     if (linkRes.drivenRotByPart.size) {
       for (const m of valid) {
         if (m.kind !== 'screw') continue;
@@ -572,17 +628,19 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     }
 
     if (dirty.size) {
-      const linkScrewDelta = new Map<string, number>();
+      const linkScrewDelta = new Map<string, { deltaRad: number; incremental: boolean }>();
       if (linkRes.drivenRotByPart.size) {
         for (const m of valid) {
           if (m.kind !== 'screw') continue;
           const ha = host(m.a.part), hb = host(m.b.part);
-          const recA = linkRes.drivenRotByPart.get(ha), recB = linkRes.drivenRotByPart.get(hb);
+          if (!linkRes.drivenRotByPart.has(ha) && !linkRes.drivenRotByPart.has(hb)) continue;
+          const recA = combinedDrivenRots.get(ha), recB = combinedDrivenRots.get(hb);
           if (!recA && !recB) continue;
           const pA = placed.get(ha)!;
           const uWorld = unit(apply(pA.R, localFaceFrame(fixedFace(m)).axis));
           const deltaRad = (recB ? dot(recB.canonAxis, uWorld) * recB.unwrappedFromHomeRad : 0) - (recA ? dot(recA.canonAxis, uWorld) * recA.unwrappedFromHomeRad : 0);
-          linkScrewDelta.set(m.id, deltaRad);
+          const incremental = Boolean(recA?.incrementalFromBefore || recB?.incrementalFromBefore);
+          linkScrewDelta.set(m.id, { deltaRad, incremental });
         }
       }
 
@@ -594,7 +652,8 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
         for (const id of ready2) {
           solvedInPass2.add(id);
           const own = valid.filter(m => host(m.b.part) === id);
-          const directLinkScrew = dirty.has(id) && own.some(m => m.kind === 'screw');
+          const hasScrew = own.some(m => m.kind === 'screw');
+          const directLinkScrew = dirty.has(id) && hasScrew;
           const parentMoved = own.some(m => dirty.has(host(m.a.part)));
           if (!directLinkScrew && !parentMoved) continue;
 
@@ -617,21 +676,25 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
             return ri ? { R: rotationMatrix(ri.rotation), t: [...ri.position] as Vec3 } : undefined;
           };
 
-          const seedInst = directLinkScrew
+          const seedInst = (directLinkScrew || hasScrew)
             ? out.get(id)!
             : carried(baselineById.get(id)!, host(own[0].a.part), placed.get(host(own[0].a.part))!, baselineInsts);
           const r = solveOne(seedInst, own.map(m => {
             const ref = placed.get(host(m.a.part))!;
+            const fW = placeFace(fixedFace(m), ref.R, ref.t);
+            const lsd = linkScrewDelta.get(m.id);
             return {
               mate: m,
-              fixed: placeFace(fixedFace(m), ref.R, ref.t),
+              fixed: fW,
               moving: movingFace(m),
               fixedLocal: fixedFace(m),
               refR: ref.R,
               refA: ref,
+              canTurnRefA: canTurnScrewRefA(m, fW),
               wasInst: refInstById.get(id),
               refAWas: refPlacement(m.a.part),
-              unwrappedLinkDeltaRad: linkScrewDelta.get(m.id),
+              unwrappedLinkDeltaRad: lsd?.deltaRad,
+              unwrappedLinkIsIncremental: lsd?.incremental,
             };
           }), label, name(id));
           if (!r.problems.length) {
@@ -725,9 +788,11 @@ interface Term {
   fixedLocal?: MateFace;
   refR?: Mat3;
   refA?: { R: Mat3; t: Vec3 };
+  canTurnRefA?: boolean;
   wasInst?: PartInstance;
   refAWas?: { R: Mat3; t: Vec3 };
   unwrappedLinkDeltaRad?: number;
+  unwrappedLinkIsIncremental?: boolean;
   pathSample?: PathSample;
   slotAxis?: Vec3;
   slotSegments?: CurveSegment[];
@@ -735,11 +800,31 @@ interface Term {
   screwAxialMm?: number;
 }
 
+interface ScrewRefATurn {
+  mate: Mate;
+  refATurnRad: number;
+  refAUnwrappedFromHomeRad: number;
+  incremental: boolean;
+  pivot: Vec3;
+  axis: Vec3;
+}
+
+interface SolveOneResult {
+  R: Mat3;
+  t: Vec3;
+  problems: Problem[];
+  freedom: Freedom;
+  hinge: Vec3 | null;
+  freeSlides: Vec3[];
+  refATurns: ScrewRefATurn[];
+  movingScrewRot?: { axis: Vec3; unwrappedFromHomeRad: number; incremental: boolean };
+}
+
 const clamp01 = (v: number) => v <= 0 ? 0 : v >= 1 ? 1 : v;
 const clampRange = (v: number, lo: number, hi: number) => v <= lo ? lo : v >= hi ? hi : v;
 
 /** One instance placed by its mates (each to faces already placed), from where it stands. */
-function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string, partName: string): { R: Mat3; t: Vec3; problems: Problem[]; freedom: Freedom; hinge: Vec3 | null; freeSlides: Vec3[] } {
+function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string, partName: string): SolveOneResult {
   const problems: Problem[] = [];
   // 1. Rotation: each mate asks R·u = v for a direction u of the moving face (a normal, an axis).
   const dirs: { u: Vec3; v: Vec3; mate: Mate }[] = [], accepted: Term[] = [];
@@ -982,12 +1067,15 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   const t0: Vec3 = [...inst.position] as Vec3;
   // Resolve Screw helical twist & axial target after R's axis is established.
   const screwRefused: Term[] = [];
+  const refATurns: ScrewRefATurn[] = [];
+  let movingScrewRot: SolveOneResult['movingScrewRot'];
   let screwFrameLocked = !!frame;
   for (const term of ordered) {
     if (term.mate.kind === 'screw') {
       const fWorld = term.fixed as Cylinder;
       const mLocal = term.moving as Cylinder;
       const fLocal = localFaceFrame(term.fixedLocal ?? fWorld);
+      const isDriven = term.mate.driveAngle !== undefined || term.mate.driveDistance !== undefined;
       const sRes = resolveScrewTerm({
         mate: term.mate,
         fixedWorld: { point: fWorld.point, axis: fWorld.axis },
@@ -996,10 +1084,12 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
         R,
         instPosition: t0,
         frameLocked: screwFrameLocked,
+        canTurnRefA: term.canTurnRefA,
         refA: term.refA ?? { R: IDENTITY, t: [0, 0, 0] },
         wasInst: term.wasInst,
         refAWas: term.refAWas,
         unwrappedLinkDeltaRad: term.unwrappedLinkDeltaRad,
+        unwrappedLinkIsIncremental: term.unwrappedLinkIsIncremental,
         labelFn: label,
         partName,
       });
@@ -1010,7 +1100,24 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
       }
       R = sRes.R;
       term.screwAxialMm = sRes.targetAxialMm;
-      if (term.mate.driveAngle !== undefined || term.mate.driveDistance !== undefined) screwFrameLocked = true;
+      if (sRes.refAUnwrappedFromHomeRad !== undefined) {
+        refATurns.push({
+          mate: term.mate,
+          refATurnRad: sRes.refATurnRad ?? 0,
+          refAUnwrappedFromHomeRad: sRes.refAUnwrappedFromHomeRad,
+          incremental: !isDriven,
+          pivot: fWorld.point,
+          axis: unit(fWorld.axis),
+        });
+      }
+      if (sRes.movingUnwrappedFromHomeRad !== undefined) {
+        movingScrewRot = {
+          axis: unit(fWorld.axis),
+          unwrappedFromHomeRad: sRes.movingUnwrappedFromHomeRad,
+          incremental: !isDriven,
+        };
+      }
+      if (isDriven) screwFrameLocked = true;
     }
   }
   const activeOrdered = ordered.filter(x => !screwRefused.includes(x));
@@ -1069,7 +1176,16 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   // A mate refused for its position (or parallel axis spacing or screw angle) gives up its direction too: solve again without it.
   if (refused.length || axialRefused.length || screwRefused.length) {
     const again = solveOne(inst, activeOrdered.filter(x => !refused.includes(x)), label, partName);
-    return { R: again.R, t: again.t, problems: [...problems, ...again.problems], freedom: again.freedom, hinge: again.hinge, freeSlides: again.freeSlides };
+    return {
+      R: again.R,
+      t: again.t,
+      problems: [...problems, ...again.problems],
+      freedom: again.freedom,
+      hinge: again.hinge,
+      freeSlides: again.freeSlides,
+      refATurns: again.refATurns,
+      movingScrewRot: again.movingScrewRot,
+    };
   }
   let slides = Math.max(0, 3 - basis.length - roundHolds);
   let freeTravelTangent: Vec3 | undefined;
@@ -1108,7 +1224,7 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
     if (len(freeT) > 1e-6) slides = Math.min(3, slides + 1);
   }
   const freeSlides = computeFreeSlideBasis(held, freeTravelTangent);
-  return { R, t, problems, freedom: { turns, slides }, hinge, freeSlides };
+  return { R, t, problems, freedom: { turns, slides }, hinge, freeSlides, refATurns, movingScrewRot };
 }
 
 /** How far a pair of round faces' axes must be apart (outside each other; inside a hole, or flipped: the difference). */
