@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.89] - 2026-12-23
+
+### Added
+- **Direct `Brep` IGES Export (#5105, #5142)**: Extended `exportIGES` to accept direct `Brep` and `readonly Brep[]` inputs alongside legacy `version: 0` models (emitting millimetre IGES 5.3 Type `144`/`128`/`142`/`102`/`126` entities) with face-label deduplication in `importGeneralIGESAsBrep` for strict round-trip validity.
+
+### Fixed
+- **Tolerant Sewing & Gap Tightening (#5128, #5141)**: Aligned `sewBreps` gap multiplier `2.0x -> 1.15x` and tightened oversized vertex/edge tolerances in `healTolerantBrep` so `0.03–0.04 mm` gaps pass strict `0.05 mm` `checkBrep`.
+- **OBJ Inline Comments (#5129, #5141)**: Stripped trailing inline `#` comments on OBJ `v`/`f` lines in `readObj` and validated vertex token count/finiteness.
+- **Structured Input Guards (#5130, #5141)**: Added up-front structured `INPUT` refusal validation in `revolveProfile`, `revolveSweepProfile`, `build3mfModelXml`, and `build3mfPackageFiles`.
+- **Sheet-Metal Closed Duct Cycle Refusal (#5127, #5142)**: Refused unseamed closed tubular ducts (`seamGap: 0`) in `flatPattern` with `NOT_A_SHEET` and added structured `INPUT` guards for missing `curvesA`/`curvesB` in `buildSheetLoftedFlange`.
+- **P1 Fillet Regression Lock (#5132, #5141)**: Verified `cyl − sphere ∪ cone − circ_pat` + `filletEdgesResilient` passes strict `checkBrep` with zero `STITCH_SAME_SENSE_EDGE`.
+
 ## [0.5.88] - 2026-12-23
 
 ### Fixed
