@@ -18,6 +18,8 @@ import {
   LOOP_RESIDUAL_MM,
   closeLoopsWithFk,
   loopCloserFromSolved,
+  loopCouplingMatrixAt,
+  type LoopCouplingMatrix,
   loopJointsOf,
   loopResidualWithFk,
   loopTermsFromSolved,
@@ -26,7 +28,7 @@ import {
   type LoopTerm,
 } from './loopClosureCore';
 
-export { LOOP_RESIDUAL_MM, loopJointsOf, termRows, type LoopCloser, type LoopTerm };
+export { LOOP_RESIDUAL_MM, loopCouplingMatrixAt, loopJointsOf, termRows, type LoopCloser, type LoopCouplingMatrix, type LoopTerm };
 
 export interface Closure {
   /** The loop's two parts (links), and the pin both share at the solved pose (world, mm) and its axis. */
@@ -70,7 +72,7 @@ export function closureOfDoc(doc: StudioDoc, tree: JointTree, loop: Loop): Closu
   const side = conc.a, fa = tables(side.part)?.[side.face], fb = tables(conc.b.part)?.[conc.b.face];
   const f = fa && fb ? mateFacesOf(conc, { a: fa, b: fb }).a : undefined;
   if (!f || f.kind !== 'cylinder') throw refusal('NO_PIN', `${side.part}.${side.face} is not a round face`);
-  const inst = (solved.instances ?? []).find(i => i.id === hostOf(side.part)), R = inst ? rotationMatrix(inst.rotation) : [1, 0, 0, 0, 1, 0, 0, 0, 1], t = inst ? inst.position : [0, 0, 0];
+  const inst = (solved.instances ?? []).find(i => i.id === hostOf(side.part)), R = inst ? rotationMatrix(inst.rotation) : [1, 0, 0, 0, 1, 0, 0, 0, 0, 1], t = inst ? inst.position : [0, 0, 0];
   const p = [0, 1, 2].map(i => R[i * 3] * f.point[0] + R[i * 3 + 1] * f.point[1] + R[i * 3 + 2] * f.point[2] + t[i]), n = [0, 1, 2].map(i => R[i * 3] * f.axis[0] + R[i * 3 + 1] * f.axis[1] + R[i * 3 + 2] * f.axis[2]);
   const [a, b] = loop.parts;
   return closureOf(tree, a, b, p, n);
@@ -91,7 +93,6 @@ export function closeLoop(tree: JointTree, c: Closure, driver: string, value: nu
     const fk = forwardKinematics(tree, q), pa = point(fk.motions.get(c.a)!, c.point), pb = point(fk.motions.get(c.b)!, c.point);
     const r = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]]; res = Math.hypot(r[0], r[1], r[2]);
     if (res <= RESIDUAL_MM) break;
-    // (d r / d q_j: the joint's ω × (pin − p) on a's side, minus it on b's.)
     JTJ.fill(0); JTR.fill(0);
     const cols: number[][] = [];
     for (const j of unknown) {
@@ -102,7 +103,6 @@ export function closeLoop(tree: JointTree, c: Closure, driver: string, value: nu
     const det = JTJ[0] * JTJ[3] - JTJ[1] * JTJ[2];
     if (!(Math.abs(det) > 1e-18 * Math.max(1, JTJ[0] * JTJ[3]))) break;
     const d0 = (JTJ[3] * JTR[0] - JTJ[1] * JTR[1]) / det, d1 = (JTJ[0] * JTR[1] - JTJ[2] * JTR[0]) / det;
-    // (A step no larger than a quarter turn: past a dead point Newton would wander across to anything.)
     const k = Math.min(1, (Math.PI / 4) / Math.max(Math.abs(d0), Math.abs(d1), 1e-300));
     q[unknown[0].key] -= k * d0; q[unknown[1].key] -= k * d1;
   }

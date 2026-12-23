@@ -1,11 +1,11 @@
 // Closed-Loop Subgraph Bridge for Document Mate Solver (`barocss/cad#4845`).
 // Routes anchored multi-link closed kinematic loops (4-bar linkages, crank-sliders, parallel grippers,
-// 6-bar linkages) from `solveAssembly` to the simultaneous SE(3) Levenberg-Marquardt solver
-// (`solveClosedLoopMechanism`), preserving driven link poses when feasible and reporting exact
-// residual diagnostics when a loop is geometrically unreachable.
+// 6-bar linkages, spatial 3D ball-joint linkages) from `solveAssembly` to the simultaneous SE(3)
+// Levenberg-Marquardt solver (`solveClosedLoopMechanism`), preserving driven link poses when feasible
+// and reporting exact residual diagnostics when a loop is geometrically unreachable.
 import type { PartInstance } from '../doc/types';
 import { eulerOf, rotationMatrix, type Mat3 } from '../engine/placement';
-import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
+import { add, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import {
   diagnoseMechanismDof,
   solveClosedLoopMechanism,
@@ -108,7 +108,7 @@ function buildJointsForComponent(
       continue;
     }
 
-    if (m.kind === 'ball' || (m.kind === 'coincident' && sf.a.kind === 'sphere' && sf.b.kind === 'sphere')) {
+    if (m.kind === 'ball' || ((m.kind === 'concentric' || m.kind === 'coincident') && sf.a.kind === 'sphere' && sf.b.kind === 'sphere')) {
       joints.push({
         id: m.id,
         kind: 'ball',
@@ -168,9 +168,6 @@ function buildJointsForComponent(
         if (Math.abs(dotA) > 0.999 && Math.abs(dotB) > 0.999) {
           pairedCoin = cand;
           const aligned = planesAligned(cand);
-          // Enforce planar normal alignment: R_B * plB.normal = (aligned ? +1 : -1) * R_A * plA.normal
-          // Since plA.normal = sign(dotA)*zA and plB.normal = sign(dotB)*unit(sf.b.axis),
-          // R_B * (revSignB * unit(sf.b.axis)) = R_A * zA where revSignB = (aligned ? +1 : -1) * sign(dotA * dotB).
           const revSignB = (aligned ? 1 : -1) * (dotA * dotB >= 0 ? 1 : -1);
           const zBRev = scale(unit(sf.b.axis), revSignB);
           const origA = projectPointOntoAxis(sf.a.point, zA, plA.point);
@@ -238,17 +235,36 @@ function trySolveWithCollinearEscape(
   if (baseRes.converged) return baseRes;
 
   let best = baseRes;
-  // Escape exact collinear dead-center initial configurations (e.g. horizontal bars placed at rotation [0,0,0])
-  const yawOffsets: readonly number[] = [18, -18, 42, -42];
-  for (const yaw of yawOffsets) {
+  // Escape exact collinear/coplanar dead-center initial configurations (planar Z-yaw first, then 3D spatial roll/pitch/yaw)
+  const hasSpatial3D = joints.some(j => j.kind === 'ball' || j.kind === 'distance');
+  const eulerSeeds: readonly Vec3[] = [
+    [0, 0, 18],
+    [0, 0, -18],
+    [0, 0, 42],
+    [0, 0, -42],
+    ...(hasSpatial3D
+      ? ([
+          [16, -12, 18],
+          [-16, 12, -18],
+          [34, -26, 32],
+          [-34, 26, -32],
+        ] as readonly Vec3[])
+      : []),
+  ];
+  for (const seedEuler of eulerSeeds) {
     let freeIdx = 0;
     const perturbed: MechanismBody[] = bodies.map(b => {
       if (b.grounded) return b;
       freeIdx++;
       const sign = freeIdx % 2 === 1 ? 1 : -1;
+      const scaleIdx = freeIdx * 0.5;
       return {
         ...b,
-        rotation: [b.rotation[0], b.rotation[1], b.rotation[2] + sign * yaw * freeIdx * 0.5] as Vec3,
+        rotation: [
+          b.rotation[0] + sign * seedEuler[0] * scaleIdx,
+          b.rotation[1] + sign * seedEuler[1] * scaleIdx,
+          b.rotation[2] + sign * seedEuler[2] * scaleIdx,
+        ] as Vec3,
       };
     });
     const res = solveClosedLoopMechanism(perturbed, joints, {
@@ -423,7 +439,6 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
       if (groundMates.length === 0) return false;
       if (groundMates.some(m => problemMateIds.has(m.id))) return false;
       const f = freedom[mid];
-      // Must either have sequential free DOF or be directly mated to ground before a directed waiting loop
       return f === undefined || f.turns > 0 || f.slides > 0;
     });
 
@@ -454,7 +469,6 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
     const allBodiesUnpinned: MechanismBody[] = [...fixedBodies, ...movableBodies];
     const stage2 = solved ?? trySolveWithCollinearEscape(allBodiesUnpinned, joints);
     if (!stage2.converged) {
-      // Enhance any loop or sequential conflict messages in this anchored closed-loop component with exact residual (mm).
       const compMateIdSet = new Set(compMates.map(m => m.id));
       const diagSuffix = `closed-loop mechanism cannot close (residual ${fmtResidualMm(stage2.maxResidual)} mm — check link lengths or dead-center limits).`;
       for (let pi = 0; pi < problems.length; pi++) {
@@ -502,7 +516,6 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
         rotation: sp.rotation.map(cleanNum) as Vec3,
       });
 
-      // Classify per-link DOF representation (rotary vs sliding) from its incident joints & overall loop mobility.
       const incidentJoints = joints.filter(j => j.bodyA === mid || j.bodyB === mid);
       const hasPlanar = incidentJoints.some(j => j.kind === 'planar');
       const hasRevolute = incidentJoints.some(j => j.kind === 'revolute');
@@ -520,7 +533,6 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
         hinges.delete(mid);
         freeSlides.set(mid, []);
       } else if (hasOrthogonalCyls && !hasRevolute) {
-        // E.g. slider-crank piston (wrist pin along Z + bore along X -> pure 1-DOF linear translation along bore axis!)
         freedom[mid] = { turns: 0, slides: 1 };
         hinges.delete(mid);
         freeSlides.set(mid, [cylAxes[cylAxes.length - 1]!]);
