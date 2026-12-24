@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyDoc, type DocPlane, type SketchNode, type StudioDoc } from '../src/doc/types';
+import { emptyDoc, type DocPlane, type LoopSegment, type SketchNode, type StudioDoc } from '../src/doc/types';
 import { parentsOf, usesOf } from '../src/doc/graph';
 import { renumber } from '../src/doc/renumber';
 import { SketchNodeSchema } from '../src/schema/nodes';
@@ -369,4 +369,75 @@ test('Wave 41A (#1195): dependency graph, node renumbering, and Zod schema prese
   // Zod schema validation
   const parsed = SketchNodeSchema.safeParse(sketch);
   assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues));
+});
+
+test('Wave 41A: projected outer loop edited with corner fillet arcs preserves 8-segment loop and sideTags on extrude', () => {
+  const baseDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+    ],
+  };
+
+  const box1 = findBodyByNodeIndex(baseDoc, 1);
+  const topFace = box1.mesh.faces.find(
+    f => f.kind === 'plane' && f.normal[2] > 0.99 && Math.abs(f.centroid[2] - 20) < 1e-3,
+  );
+  assert.ok(topFace, 'expected top face on 40x40x20 box');
+
+  // 40x40 square filleted with R=5 corners -> 8 segments (4 lines + 4 arcs) and 8 sideTags
+  const r = 5;
+  const filletedSegments: LoopSegment[] = [
+    { kind: 'line', start: [r, 0] },
+    { kind: 'arc', start: [40 - r, 0], center: [40 - r, r], direction: 'ccw' },
+    { kind: 'line', start: [40, r] },
+    { kind: 'arc', start: [40, 40 - r], center: [40 - r, 40 - r], direction: 'ccw' },
+    { kind: 'line', start: [40 - r, 40] },
+    { kind: 'arc', start: [r, 40], center: [r, 40 - r], direction: 'ccw' },
+    { kind: 'line', start: [0, 40 - r] },
+    { kind: 'arc', start: [0, r], center: [r, r], direction: 'ccw' },
+  ];
+
+  const doc: StudioDoc = {
+    ...baseDoc,
+    nodes: [
+      ...baseDoc.nodes,
+      {
+        kind: 'sketch',
+        profile: 'loop',
+        plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        segments: filletedSegments,
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8'] },
+        projectedRefs: [
+          {
+            id: 'proj_top_loop',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: topFace.name,
+            entityKind: 'face',
+            target: { kind: 'loop', loop: 'outer' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 10 },
+    ],
+  };
+
+  const boss = findBodyByNodeIndex(doc, 3);
+  assert.ok(Math.abs(boss.mesh.bounds.min[0] - 0) < 0.05);
+  assert.ok(Math.abs(boss.mesh.bounds.max[0] - 40) < 0.05);
+  assert.ok(Math.abs(boss.mesh.bounds.min[1] - 0) < 0.05);
+  assert.ok(Math.abs(boss.mesh.bounds.max[1] - 40) < 0.05);
+  assert.ok(Math.abs(boss.mesh.bounds.min[2] - 20) < 0.05);
+  assert.ok(Math.abs(boss.mesh.bounds.max[2] - 30) < 0.05);
+  const expectedVolume = (40 * 40 - (4 - Math.PI) * r * r) * 10;
+  assert.ok(
+    boss.volume !== null && Math.abs(boss.volume - expectedVolume) < 10,
+    `expected volume ~${expectedVolume.toFixed(2)} mm³, got ${boss.volume}`,
+  );
+  const statuses = inspectSketchProjections(doc, 2);
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].status, 'broken');
+  assert.match(statuses[0].reason ?? '', /curved segments/i);
 });
