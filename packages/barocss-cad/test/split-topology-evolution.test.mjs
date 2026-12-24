@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, outputOf, reevaluate, saveCadPart, loadCadPart, brepMassProperties, faceGeometry, checkBrep,
   splitTopologyEvolutionOf, resolveSplitTopologySource, splitSolidWithCurve, splitSolidWithSheet,
-  extrudeSurfaceSheet, sketchToWorldCurves } from '../dist/index.js';
+  extrudeSurfaceSheet, revolveSurfaceSheet, lineCurve, sketchToWorldCurves } from '../dist/index.js';
 import { createBoxBrep } from '../dist/api/index.js';
 import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
@@ -428,4 +428,98 @@ test('splitSolidWithCurve & splitSolidWithSheet refuse non-crossing tools and no
     ),
     err => err.code === 'INPUT',
   );
+});
+
+test('splitSolidWithSheet: 180° and 360° revolved sheets with C0 interior knots split box without derivative crash (#5272)', () => {
+  const box = createBoxBrep(40, 40, 40, { origin: [-20, -20, -20] });
+  const meridian = lineCurve('meridian', [28, 0, -30], [34, 0, 30]);
+
+  for (const angle of [180, 360]) {
+    const sheet = revolveSurfaceSheet({
+      id: `rev_${angle}`,
+      curves: [meridian],
+      axisOrigin: [25, 0, 0],
+      axisDirection: [0, 0, 1],
+      angle,
+    });
+    const res = splitSolidWithSheet(box, sheet.brep, { id: `split_rev_${angle}`, outputSide: 'both' });
+    assert.equal(res.pieces.length, 2, `revolve ${angle}° must produce 2 pieces`);
+    for (const piece of res.pieces) {
+      assert.equal(checkBrep(piece, { strict: true }).valid, true);
+    }
+    const vols = res.pieces.map(p => brepMassProperties(p, 1).volume).sort((a, b) => a - b);
+    assert.ok(vols[0] > 100 && vols[1] > 60000, `unexpected piece volumes for ${angle}°: ${vols}`);
+    close(vols[0] + vols[1], 64000, `volume conservation (${angle}°)`, 1e-2);
+    if (angle === 360) {
+      // Closed-form numerical integral of circular cap area inside x <= 20 for r(z) = 3 + (z + 30) / 10, z in [-10, 20]:
+      // int_{-10}^{20} [r^2 * acos(5/r) - 5 * sqrt(r^2 - 25)] dz = 299.505... mm^3.
+      close(vols[0], 299.505, '360° revolved cone-box cap volume', 0.5);
+    }
+  }
+});
+
+test('splitSolidWithCurve: 3D splines on XZ, YZ, and tilted planes project onto sketch frame accurately (#5272)', () => {
+  const box = createBoxBrep(40, 40, 40, { origin: [-20, -20, -20] });
+
+  // XZ plane (normal +Y), horizontal 3D spline at z = +16 mm -> 40*40*4 = 6400 and 40*40*36 = 57600 mm^3
+  const xzSpline = {
+    kind: 'curve',
+    id: 'xz_spl',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[-35, 0, 16], [0, 0, 16], [35, 0, 16]],
+    weights: [1, 1, 1],
+  };
+  const resXZ = splitSolidWithCurve(
+    box,
+    { segments: [{ kind: 'spline', curve: xzSpline }], closed: false },
+    { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 0, 1], normal: [0, 1, 0] },
+    { id: 'split_xz', outputSide: 'both' },
+  );
+  assert.equal(resXZ.pieces.length, 2);
+  for (const p of resXZ.pieces) assert.equal(checkBrep(p, { strict: true }).valid, true);
+  const volsXZ = resXZ.pieces.map(p => brepMassProperties(p, 1).volume).sort((a, b) => a - b);
+  close(volsXZ[0], 6400, 'XZ small piece volume', 1e-2);
+  close(volsXZ[1], 57600, 'XZ large piece volume', 1e-2);
+
+  // YZ plane (normal +X), vertical 3D spline at y = +8 mm -> 40*12*40 = 19200 and 40*28*40 = 44800 mm^3
+  const yzSpline = {
+    kind: 'curve',
+    id: 'yz_spl',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[0, 8, -35], [0, 8, 0], [0, 8, 35]],
+    weights: [1, 1, 1],
+  };
+  const resYZ = splitSolidWithCurve(
+    box,
+    { segments: [{ kind: 'spline', curve: yzSpline }], closed: false },
+    { origin: [0, 0, 0], u: [0, 1, 0], v: [0, 0, 1], normal: [1, 0, 0] },
+    { id: 'split_yz', outputSide: 'both' },
+  );
+  assert.equal(resYZ.pieces.length, 2);
+  for (const p of resYZ.pieces) assert.equal(checkBrep(p, { strict: true }).valid, true);
+  const volsYZ = resYZ.pieces.map(p => brepMassProperties(p, 1).volume).sort((a, b) => a - b);
+  close(volsYZ[0], 19200, 'YZ small piece volume', 1e-2);
+  close(volsYZ[1], 44800, 'YZ large piece volume', 1e-2);
+
+  // Translated & tilted plane (origin [5, -3, 2], normal [-0.8, 0, 0.6]) with 3D spline through origin
+  const tiltedSpline = {
+    kind: 'curve',
+    id: 'tilted_spl',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[-25, -35, -38], [5, -3, 2], [35, 29, 42]],
+    weights: [1, 1, 1],
+  };
+  const resTilted = splitSolidWithCurve(
+    box,
+    { segments: [{ kind: 'spline', curve: tiltedSpline }], closed: false },
+    { origin: [5, -3, 2], normal: [-0.8, 0, 0.6] },
+    { id: 'split_tilted', outputSide: 'both' },
+  );
+  assert.equal(resTilted.pieces.length, 2);
+  for (const p of resTilted.pieces) assert.equal(checkBrep(p, { strict: true }).valid, true);
+  const volsTilted = resTilted.pieces.map(p => brepMassProperties(p, 1).volume);
+  close(volsTilted[0] + volsTilted[1], 64000, 'tilted plane spline volume conservation', 1e-2);
 });

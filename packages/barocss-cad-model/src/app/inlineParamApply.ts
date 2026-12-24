@@ -27,7 +27,7 @@ import {
   type CommandStackState,
 } from '../history/commandStack';
 import { outlineOf } from '../sketch/loops';
-import { outlineSegments, slotSegments, type P2 } from '../sketch/profile';
+import { openOutlineSegments, outlineSegments, slotSegments, type P2 } from '../sketch/profile';
 import { resolveSketchDims } from '../sketch/reopen';
 import { commitDimension, type Polygon } from '../sketch/rules';
 import { editFields, type BindableField } from './editFields';
@@ -499,9 +499,15 @@ export function applyInlineParamToSketchDimension(
           outline: committedOutline,
         };
       } else if (updatedSketchBase.profile === 'loop') {
+        const segs = isClosed
+          ? outlineSegments(edited.shape.points as P2[], edited.shape.bulges, edited.shape.beziers)
+          : openOutlineSegments(edited.shape.points as P2[], edited.shape.bulges, edited.shape.beziers);
         updatedSketch = {
           ...updatedSketchBase,
-          segments: outlineSegments(edited.shape.points as P2[], edited.shape.bulges, edited.shape.beziers),
+          segments: segs,
+          ...(!isClosed && edited.shape.points.length >= 2
+            ? { end: [edited.shape.points[edited.shape.points.length - 1][0], edited.shape.points[edited.shape.points.length - 1][1]] as [number, number] }
+            : {}),
           outline: committedOutline,
         };
       } else {

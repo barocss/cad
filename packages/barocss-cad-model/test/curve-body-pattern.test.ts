@@ -213,3 +213,40 @@ test('curve-body-pattern refuses invalid fields on readStudioDoc', () => {
     assert.ok('error' in opened, `expected error for patch ${JSON.stringify(patch)}`);
   }
 });
+
+test('sketchNodeToCurvePaths preserves open arc and open polygon endpoints when closed === false', async () => {
+  const { sketchNodeToCurvePaths } = await import('../src/engine/curveBodyPattern');
+  // Single open 90° arc (R = 12.4 mm)
+  const R = 12.4;
+  const openArc = {
+    kind: 'sketch' as const,
+    profile: 'loop' as const,
+    closed: false as const,
+    segments: [{
+      kind: 'arc' as const,
+      start: [R, 0] as [number, number],
+      end: [0, R] as [number, number],
+      center: [0, 0] as [number, number],
+      direction: 'ccw' as const,
+    }],
+    end: [0, R] as [number, number],
+  };
+  const res = sketchNodeToCurvePaths(openArc, {});
+  assert.equal(res.curves.length, 1);
+  const cps = res.curves[0].controlPoints;
+  assert.ok(Math.hypot(cps[0][0] - R, cps[0][1]) < 1e-6, 'open arc start preserved');
+  assert.ok(Math.hypot(cps[cps.length - 1][0], cps[cps.length - 1][1] - R) < 1e-6, 'open arc end preserved (not closed to 360°)');
+  assert.ok(Math.hypot(cps[0][0] - cps[cps.length - 1][0], cps[0][1] - cps[cps.length - 1][1]) > 10);
+
+  // Open polygon polyline
+  const openPoly = {
+    kind: 'sketch' as const,
+    profile: 'polygon' as const,
+    closed: false as const,
+    points: [[0, 0], [20, 0], [20, 15]] as [number, number][],
+  };
+  const polyRes = sketchNodeToCurvePaths(openPoly, {});
+  assert.equal(polyRes.curves.length, 1);
+  assert.equal(polyRes.curves[0].controlPoints.length, 3);
+  assert.deepEqual(polyRes.curves[0].controlPoints[2], [20, 15, 0]);
+});

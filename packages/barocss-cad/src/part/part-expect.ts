@@ -177,6 +177,16 @@ function radiusOf(face: BrepFace): number | undefined {
   return r?.profile.kind === 'arc' && Math.abs(r.profile.c[0]) < 1e-9 * (1 + r.profile.r) ? r.profile.r : undefined;
 }
 
+/** Semantic cap face tokens (`top`, `bottom`, `start`, `end`) carried by an edge name. */
+function capRoleKey(name: string): string {
+  return name
+    .split('|')
+    .map(part => part.replace(/#\d+$/, ''))
+    .filter(part => /\.(top|bottom|start|end)$/.test(part))
+    .sort()
+    .join('|');
+}
+
 /**
  * Refuses when a stored name resolves to other geometry than it named: (a) the named edge or face is not alike its
  * expectation, or (b) another one alike it is clearly nearer the expectation (at half the named one's distance or less).
@@ -191,7 +201,14 @@ export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edge
     if (!alike(old, now, edges)) failMoved(name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way');
     const d = dist(now.at, old.at);
     const baseName = name.replace(/#\d+$/, '');
-    for (const [other, s] of sigs) if (other !== name && other.replace(/#\d+$/, '') !== baseName && d > 0 && alike(old, s, edges) && CLEARLY_NEARER * dist(s.at, old.at) <= d) failMoved(name, old, now, `; ${other} is at ${fmt(s.at)}`);
+    const nameCapRole = edges ? capRoleKey(name) : '';
+    for (const [other, s] of sigs) {
+      if (other === name || other.replace(/#\d+$/, '') === baseName) continue;
+      if (edges && nameCapRole !== capRoleKey(other)) continue;
+      if (d > 0 && alike(old, s, edges) && CLEARLY_NEARER * dist(s.at, old.at) <= d) {
+        failMoved(name, old, now, `; ${other} is at ${fmt(s.at)}`);
+      }
+    }
   }
 }
 const moved = (kind: string, what: string, name: string, old: Sig, now: Sig, why: string) => `[REFERENCE_MOVED] ${kind} ${what} ${name} is no longer the ${what} it named (was at ${fmt(old.at)}, now at ${fmt(now.at)}${why})`;

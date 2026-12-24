@@ -20,7 +20,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { extrudeCurve } from '../core/extrusion.js';
 import { surfaceDomain } from '../core/math.js';
-import { evaluateSurfaceD1 } from '../core/derivatives.js';
+import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateNurbs2, evaluateNurbs2D1, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
@@ -188,7 +188,7 @@ function projectBoundsOntoFrame(
   return { uMin, uMax, vMin, vMax, wMin, wMax };
 }
 
-function projectCurveTo2D(curve: Curve): {
+function projectCurveTo2D(curve: Curve, frame: OrthonormalPlaneFrame): {
   readonly start: XY;
   readonly end: XY;
   readonly degree: number;
@@ -201,7 +201,8 @@ function projectCurveTo2D(curve: Curve): {
   }
   const cps: XY[] = curve.controlPoints.map(p => {
     if (!isFinitePoint3(p)) throw new BrepError('INPUT', 'splitSolidWithCurve: spline control point must be finite');
-    return [p[0], p[1]];
+    const d = sub(p, frame.origin);
+    return [dot(d, frame.u), dot(d, frame.v)];
   });
   const weights = curve.weights.map(w => {
     if (!(typeof w === 'number' && Number.isFinite(w) && w > 0)) {
@@ -219,7 +220,7 @@ function projectCurveTo2D(curve: Curve): {
   };
 }
 
-function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput): ProfileSegmentInput {
+function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput, frame: OrthonormalPlaneFrame): ProfileSegmentInput {
   if (seg.kind === 'line') {
     if (!isFiniteXY(seg.start)) throw new BrepError('INPUT', 'splitSolidWithCurve: line start must be finite');
     return { kind: 'line', start: [seg.start[0], seg.start[1]] };
@@ -262,7 +263,7 @@ function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput)
     };
   }
   if (seg.kind === 'spline') {
-    const projected = projectCurveTo2D(seg.curve);
+    const projected = projectCurveTo2D(seg.curve, frame);
     return {
       kind: 'nurbs',
       start: projected.start,
@@ -277,7 +278,8 @@ function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput)
 
 function normalizeOpenChain(
   segments: readonly (ProfileSegmentInput | ThinChainSegmentInput)[],
-  explicitEnd?: XY,
+  explicitEnd: XY | undefined,
+  frame: OrthonormalPlaneFrame,
 ): NormalizedChainSegment[] {
   if (explicitEnd !== undefined && !isFiniteXY(explicitEnd)) {
     throw new BrepError('INPUT', 'splitSolidWithCurve: end point must be finite');
@@ -288,7 +290,7 @@ function normalizeOpenChain(
     const nextSeg = segments[i + 1];
     const nextStart: XY | undefined = nextSeg
       ? nextSeg.kind === 'spline'
-        ? projectCurveTo2D(nextSeg.curve).start
+        ? projectCurveTo2D(nextSeg.curve, frame).start
         : nextSeg.start
       : explicitEnd;
 
@@ -324,7 +326,7 @@ function normalizeOpenChain(
         direction: seg.direction,
       });
     } else if (seg.kind === 'nurbs') {
-      const converted = toProfileSegmentInput(seg) as Extract<ProfileSegmentInput, { kind: 'nurbs' }>;
+      const converted = toProfileSegmentInput(seg, frame) as Extract<ProfileSegmentInput, { kind: 'nurbs' }>;
       const [u0, u1] = nurbs2Domain(converted);
       const sPt = evaluateNurbs2(converted, u0);
       const ePt = evaluateNurbs2(converted, u1);
@@ -338,7 +340,7 @@ function normalizeOpenChain(
         weights: converted.weights,
       });
     } else if (seg.kind === 'spline') {
-      const proj = projectCurveTo2D(seg.curve);
+      const proj = projectCurveTo2D(seg.curve, frame);
       out.push({
         kind: 'nurbs',
         start: proj.start,
@@ -698,11 +700,11 @@ export function splitSolidWithCurve(
   } else {
     const first = profile2D.segments[0];
     const last = profile2D.segments[profile2D.segments.length - 1];
-    const firstStart = first.kind === 'spline' ? projectCurveTo2D(first.curve).start : first.start;
+    const firstStart = first.kind === 'spline' ? projectCurveTo2D(first.curve, frame).start : first.start;
     const lastEnd = ('end' in last && last.end !== undefined)
       ? last.end
       : last.kind === 'spline'
-        ? projectCurveTo2D(last.curve).end
+        ? projectCurveTo2D(last.curve, frame).end
         : last.kind === 'nurbs'
           ? evaluateNurbs2(last, nurbs2Domain(last)[1])
           : undefined;
@@ -710,9 +712,9 @@ export function splitSolidWithCurve(
   }
 
   const outerLoop: ProfileSegmentInput[] = isClosed
-    ? profile2D.segments.map(toProfileSegmentInput)
+    ? profile2D.segments.map(seg => toProfileSegmentInput(seg, frame))
     : buildOpenCurveHalfSpaceLoop(
-        normalizeOpenChain(profile2D.segments, profile2D.end),
+        normalizeOpenChain(profile2D.segments, profile2D.end, frame),
         proj.uMin,
         proj.uMax,
         proj.vMin,
@@ -768,21 +770,51 @@ function trySinglePlaneOfSheet(sheetBrep: Brep): { readonly origin: Point; reado
   return refOrigin && refNormal ? { origin: refOrigin, normal: refNormal } : null;
 }
 
+function uniqueKnotSpanMidpoints(knots: readonly number[], degree: number, lo: number, hi: number): { readonly mid: number; readonly width: number }[] {
+  const uniq: number[] = [lo];
+  const tol = Math.max(1e-12, (hi - lo) * 1e-10);
+  for (let i = degree; i < knots.length - degree; i++) {
+    const k = knots[i];
+    if (k > lo + tol && k < hi - tol && k - uniq[uniq.length - 1] > tol) {
+      uniq.push(k);
+    }
+  }
+  if (hi - uniq[uniq.length - 1] > tol) uniq.push(hi);
+  const out: { readonly mid: number; readonly width: number }[] = [];
+  for (let i = 0; i < uniq.length - 1; i++) {
+    const width = uniq[i + 1] - uniq[i];
+    if (width > tol) {
+      const mid = nudgeOffSingularInteriorKnot(knots, degree, 0.5 * (uniq[i] + uniq[i + 1]), degree);
+      out.push({ mid, width });
+    }
+  }
+  if (out.length === 0) {
+    const mid = nudgeOffSingularInteriorKnot(knots, degree, 0.5 * (lo + hi), degree);
+    out.push({ mid, width: Math.max(hi - lo, 1) });
+  }
+  return out;
+}
+
 function computeSheetMeanNormal(sheetBrep: Brep): Point | null {
   let sx = 0, sy = 0, sz = 0;
   for (const f of sheetBrep.faces) {
     if (f.surface.kind !== 'facets') {
       const dom = surfaceDomain(f.surface);
-      const uMid = 0.5 * (dom.u[0] + dom.u[1]);
-      const vMid = 0.5 * (dom.v[0] + dom.v[1]);
-      const d1 = evaluateSurfaceD1(f.surface, uMid, vMid);
-      const raw = cross(d1.du, d1.dv);
-      const mag = len(raw);
-      if (mag > 1e-12) {
-        const sign = f.sense === 'reversed' ? -1 : 1;
-        sx += sign * raw[0];
-        sy += sign * raw[1];
-        sz += sign * raw[2];
+      const uSpans = uniqueKnotSpanMidpoints(f.surface.knotsU, f.surface.degreeU, dom.u[0], dom.u[1]);
+      const vSpans = uniqueKnotSpanMidpoints(f.surface.knotsV, f.surface.degreeV, dom.v[0], dom.v[1]);
+      const sign = f.sense === 'reversed' ? -1 : 1;
+      for (const us of uSpans) {
+        for (const vs of vSpans) {
+          const d1 = evaluateSurfaceD1(f.surface, us.mid, vs.mid);
+          const raw = cross(d1.du, d1.dv);
+          const mag = len(raw);
+          if (mag > 1e-12) {
+            const w = sign * us.width * vs.width;
+            sx += w * raw[0];
+            sy += w * raw[1];
+            sz += w * raw[2];
+          }
+        }
       }
     }
   }
