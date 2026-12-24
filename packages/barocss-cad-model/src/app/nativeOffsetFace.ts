@@ -383,7 +383,7 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
   parent: ReturnType<typeof refOf>; face: string; anchor: XYZ; normal: XYZ; allowsPlane: boolean; signature?: Sig;
 } | undefined {
   const { body, display, ref } = offsetPick(ctx, true);
-  if (ref.side !== 'solid') return undefined;
+  if (ref.side !== 'solid' && ref.side !== 'negative' && ref.side !== 'positive') return undefined;
   const node = ctx.doc.nodes[ref.node];
   const perpendicularEnd = perpendicularAnnularOffsetEnd(ctx.doc.nodes, ref.node, display.name);
   if (node?.kind === 'sweep-curve' && display.exact?.kind === 'plane'
@@ -523,18 +523,40 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       signature: { k: 'plane', p: [...currentDisplay.centroid] as XYZ, d: normal, s: area },
     };
   }
-  const boredPlate = isBoredPlateOffsetSource(ctx.doc.nodes, ref.node);
-  const box = isBoxCapOffsetSource(ctx.doc.nodes, ref.node);
+  const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'shell';
+  const derivedPlanarFallback = () => {
+    if (!derivedBacked) return undefined;
+    const current = currentOffsetBody(ctx.doc, body);
+    const currentDisplay = current.mesh.faces[ctx.selection.faces[0].face];
+    if (!currentDisplay || currentDisplay.name !== display.name)
+      return missing('the picked display no longer agrees with the current document.');
+    nativeOffsetBody(ctx, body, currentDisplay);
+    const rawDir = currentDisplay.exact?.kind === 'plane' ? currentDisplay.exact.n : currentDisplay.normal;
+    const mag = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+    if (!(mag > 1e-12)) return unsupported('the selected planar face normal is degenerate.');
+    const normal: XYZ = [rawDir[0] / mag, rawDir[1] / mag, rawDir[2] / mag];
+    const area = Number.isFinite(currentDisplay.area) && currentDisplay.area > 0 ? currentDisplay.area : 1;
+    return {
+      parent: ref,
+      face: display.name,
+      anchor: [...currentDisplay.centroid] as XYZ,
+      normal,
+      allowsPlane: false,
+      signature: { k: 'plane' as const, p: [...currentDisplay.centroid] as XYZ, d: normal, s: area },
+    };
+  };
+  const boredPlate = ref.side === 'solid' && isBoredPlateOffsetSource(ctx.doc.nodes, ref.node);
+  const box = ref.side === 'solid' && isBoxCapOffsetSource(ctx.doc.nodes, ref.node);
   const axis = display.nativeAxisPlane?.axis;
   const boxCap = box && axis === 'z';
   const sameOriginalWall = node.kind === 'offset-face' && node.target === undefined
     && node.faces.length === 1 && node.faces[0] === display.name && ctx.doc.nodes[node.parent.node]?.kind === 'extrude';
   const boxWall = box && (node.kind === 'extrude' || sameOriginalWall) && (axis === 'x' || axis === 'y');
-  if (box && !boxCap && !boxWall) return undefined;
-  if (!boredPlate && node.kind !== 'draft' && node.kind !== 'offset-face' && node.kind !== 'extrude') return undefined;
+  if (box && !boxCap && !boxWall) return derivedPlanarFallback();
+  if (!boredPlate && node.kind !== 'draft' && node.kind !== 'offset-face' && node.kind !== 'extrude') return derivedPlanarFallback();
   const hex = isStraightHexagonalExtrusion(ctx.doc.nodes, node);
   const polygonWall = !hex && isStraightPolygonOffsetSource(ctx.doc.nodes, node);
-  if (!box && node.kind === 'extrude' && !node.draft && ((!hex && !polygonWall) || axis === 'z')) return undefined;
+  if (!box && node.kind === 'extrude' && !node.draft && ((!hex && !polygonWall) || axis === 'z')) return derivedPlanarFallback();
   currentOffsetBody(ctx.doc, body);
   const { brep } = nativeOffsetBody(ctx, body, display);
   const frame = queryFaceEditCapabilities(brep, display.name, {
@@ -544,7 +566,7 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
         : ['drafted-face', 'prism-wall'],
     allowOriginalPolygon: polygonWall,
   }).offset;
-  return frame ? { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: !boredPlate && !box } : undefined;
+  return frame ? { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: !boredPlate && !box } : derivedPlanarFallback();
 }
 
 /** Current native semantic identity is resolved before qualification; every returned snapshot is owned. */

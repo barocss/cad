@@ -334,3 +334,35 @@ test('#3597 Unhealable cases return structured KernelDiagnostic refusal receipts
     },
   );
 });
+
+test('#5292: single-face Delete Face on 4-edge box top Fillet R3 auto-expands connected blend loop and heals back to exact 16384 mm3 box', () => {
+  const sk = { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 32] };
+  const box = { id: 'b1', kind: 'extrude', sketch: 'sk1', height: 16 };
+  const boxBrep = evalPart([sk, box], 'b1');
+  const topEdges = boxBrep.edges
+    .filter(e => Math.abs(e.curve.controlPoints[0][2] - 16) < 1e-4 && Math.abs(e.curve.controlPoints.at(-1)[2] - 16) < 1e-4)
+    .map(e => e.name);
+  assert.equal(topEdges.length, 4);
+
+  const fil = { id: 'f1', kind: 'fillet', target: 'b1', edges: topEdges, radius: 3 };
+  const filBrep = evalPart([sk, box, fil], 'f1');
+  assert.ok(vol(filBrep) < 16384 - 200, `expected filleted volume < 16184, got ${vol(filBrep)}`);
+
+  const singleFilletFace = filBrep.faces.find(f => f.name?.startsWith('f1.face#'));
+  assert.ok(singleFilletFace, 'expected numbered fillet face on 4-edge box top fillet');
+
+  const healedDirect = deleteFacesAndHeal(filBrep, [singleFilletFace.name]);
+  assert.equal(healedDirect.check.valid, true);
+  assert.equal(healedDirect.brep.faces.length, 6);
+  assert.equal(healedDirect.removedFaceNames.length, 4);
+  assert.ok(Math.abs(healedDirect.volumeAfterMM3 - 16384) < 1e-3,
+    `expected exact 16384 mm3 after healing 4-edge fillet loop, got ${healedDirect.volumeAfterMM3}`);
+
+  const healedPart = evalPart(
+    [sk, box, fil, { id: 'df1', kind: 'delete-face', target: 'f1', face: singleFilletFace.name, generalized: true }],
+    'df1',
+  );
+  assert.equal(checkBrep(healedPart, { strict: true }).valid, true);
+  assert.equal(healedPart.faces.length, 6);
+  assert.ok(Math.abs(vol(healedPart) - 16384) < 1e-3);
+});

@@ -1491,6 +1491,107 @@ export function deleteFacesAndHeal(
     };
   }
 
+  // Strategy 4 (connected fillet/blend chain expansion, #5292):
+  // When a single curved fillet face (e.g. one side of a 4-edge box top fillet loop) cannot heal alone
+  // because its ends meet sibling fillet/corner faces, expand via shared-edge BFS across adjacent
+  // non-planar blend faces of the same fillet chain and heal the full loop.
+  if (expandCoaxial && deleteIds.size > 0) {
+    const allCurvedSeed = [...deleteIds].every(fid => {
+      const g = idx.faceGeo.get(fid);
+      return g !== undefined && g.kind !== 'plane';
+    });
+    if (allCurvedSeed) {
+      const featurePrefixOf = (f: BrepFace): string | null => {
+        const nm = f.name ?? '';
+        const dotIdx = nm.indexOf('.');
+        return dotIdx > 0 ? nm.slice(0, dotIdx) : null;
+      };
+      const blendRadiusOf = (fid: string): number | undefined => {
+        const g = idx.faceGeo.get(fid);
+        if (g?.kind === 'cylinder') return g.r;
+        const a = idx.faceById.get(fid)?.analytic;
+        if (a?.kind === 'cylinder' || a?.kind === 'sphere') return a.radius;
+        if (a?.kind === 'torus') return a.minorRadius;
+        return undefined;
+      };
+      const seedPrefixes = new Set<string>();
+      const seedRadii: number[] = [];
+      for (const fid of deleteIds) {
+        const f = idx.faceById.get(fid);
+        if (f) {
+          const pfx = featurePrefixOf(f);
+          if (pfx) seedPrefixes.add(pfx);
+        }
+        const r = blendRadiusOf(fid);
+        if (r !== undefined) seedRadii.push(r);
+      }
+      const matchesBlendChain = (candId: string): boolean => {
+        const cg = idx.faceGeo.get(candId);
+        if (!cg || cg.kind === 'plane') return false;
+        const cf = idx.faceById.get(candId);
+        if (cf && seedPrefixes.size > 0) {
+          const cpfx = featurePrefixOf(cf);
+          if (cpfx && seedPrefixes.has(cpfx)) return true;
+        }
+        if (seedRadii.length > 0) {
+          const r = blendRadiusOf(candId);
+          if (r !== undefined && seedRadii.some(sr => Math.abs(sr - r) <= Math.max(1e-3, 1e-3 * sr))) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const expandedIds = new Set<string>(deleteIds);
+      const queue = [...deleteIds];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const nbId of idx.faceNeighbors.get(cur) ?? []) {
+          if (expandedIds.has(nbId)) continue;
+          if (matchesBlendChain(nbId)) {
+            expandedIds.add(nbId);
+            queue.push(nbId);
+          }
+        }
+      }
+      if (expandedIds.size > deleteIds.size && expandedIds.size < brep.faces.length) {
+        attemptedStrategies.push('connected-blend-chain-expansion');
+        const expandedRemovedNames = [...expandedIds].map(id => idx.faceById.get(id)!.name ?? id);
+        const chainUnblend = tryUnblendBlendStrip(brep, expandedIds, idx, opId);
+        if (chainUnblend) {
+          const volAfter = safeVolume(chainUnblend);
+          return {
+            brep: chainUnblend,
+            operation: 'unblend',
+            removedFaceNames: expandedRemovedNames,
+            modifiedFaceNames: [],
+            volumeBeforeMM3: volBefore,
+            volumeAfterMM3: volAfter,
+            volumeDeltaMM3: volAfter - volBefore,
+            check: checkBrep(chainUnblend, { strict: true }),
+          };
+        }
+        const chainAnalytic = tryHealByAnalyticExtension(brep, expandedIds, idx, opId, volBefore, {
+          rebuildBilinearPlaneSurface,
+          affinePcurveOnBilinearPlane,
+          stableFaceName,
+        });
+        if (chainAnalytic.brep) {
+          const volAfter = safeVolume(chainAnalytic.brep);
+          return {
+            brep: chainAnalytic.brep,
+            operation: 'delete-face-heal',
+            removedFaceNames: expandedRemovedNames,
+            modifiedFaceNames: [],
+            volumeBeforeMM3: volBefore,
+            volumeAfterMM3: volAfter,
+            volumeDeltaMM3: volAfter - volBefore,
+            check: checkBrep(chainAnalytic.brep, { strict: true }),
+          };
+        }
+      }
+    }
+  }
+
   const neighborFaceNames = new Set<string>();
   for (const fid of deleteIds) {
     for (const nbId of idx.faceNeighbors.get(fid) ?? []) {

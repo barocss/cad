@@ -557,8 +557,35 @@ export function resolveDirectEditInverse(
   let multiFeatureEdge = false;
   let parametricFailureReason: string | undefined;
 
+  // 0. Guard (#5278): if the target body is at or downstream of a `split` feature, NEVER mutate
+  //    upstream sketch/extrude parameters (which would corrupt the pre-split geometry and sibling body);
+  //    route directly to Class 3 downstream `offset-face`.
+  const isSplitDerivedBody = (ref: BodyRef | undefined): boolean => {
+    if (!ref) return false;
+    if (ref.side === 'negative' || ref.side === 'positive') return true;
+    let idx = ref.node;
+    const seen = new Set<number>();
+    while (idx >= 0 && idx < doc.nodes.length && !seen.has(idx)) {
+      seen.add(idx);
+      const cur = doc.nodes[idx];
+      if (!cur) break;
+      if (cur.kind === 'split') return true;
+      if ('parent' in cur && cur.parent && typeof cur.parent === 'object' && 'node' in cur.parent) {
+        if (cur.parent.side === 'negative' || cur.parent.side === 'positive') return true;
+        idx = cur.parent.node;
+      } else {
+        break;
+      }
+    }
+    return false;
+  };
+  const splitDerived = isSplitDerivedBody(target.body);
+  if (splitDerived) {
+    parametricFailureReason = 'Target body is downstream of a Split feature; apply a downstream direct Offset Face so only the selected split body is modified.';
+  }
+
   // 1. Check custom high-coverage inverse cases first (polygon side shift & sweep-curve wall).
-  if (target.face) {
+  if (!splitDerived && target.face) {
     const parsed = parseFaceSource(doc, target.face);
     if (parsed) {
       const node = doc.nodes[parsed.nodeIndex];
@@ -592,7 +619,7 @@ export function resolveDirectEditInverse(
 
   // 2. Otherwise consult Instant3D entity provenance (extrude height/bottom, rect min/max, circle radius,
   //    hole radius/depth, fillet radius, chamfer distance, revolve angle, shell thickness, bound parameters).
-  if (!primary) {
+  if (!splitDerived && !primary) {
     const isCompoundFace = Boolean(target.face && baseFaceName(target.face).includes('+'));
     const prov = isCompoundFace
       ? { parameters: [] as Instant3dParameter[], reason: `Compound merged face "${target.face}" spans multiple source faces; use direct offset.` }

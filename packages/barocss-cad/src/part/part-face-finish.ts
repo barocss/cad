@@ -20,7 +20,7 @@ import {
   type KnurlMode, type KnurlPattern,
 } from '../features/face-knurl.js';
 import {
-  buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError,
+  buildFaceDomeSolid, extractPlanarFacesLoop2D, FaceDomeError,
   type FaceDomeDirection, type FaceDomeShape,
 } from '../features/face-dome.js';
 import {
@@ -702,12 +702,68 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('CAPABILITY', 'dome on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
-        const face = brep.faces.find(x => x.name === name || x.id === name);
-        if (!face) return fail('REFERENCE', `no face ${name} on the target`);
-        const g = faceGeometry(face);
+        const baseFaceName = (faceName: string) => {
+          const h = faceName.lastIndexOf('#');
+          return h >= 0 && /^\d+$/.test(faceName.slice(h + 1)) ? faceName.slice(0, h) : faceName;
+        };
+        const exact = brep.faces.find(x => x.name === name || x.id === name);
+        const wantBase = baseFaceName(name);
+        const siblings = brep.faces.filter(x => x.name !== undefined && baseFaceName(x.name) === wantBase);
+        const seed = exact ?? siblings[0];
+        if (!seed) return fail('REFERENCE', `no face ${name} on the target`);
+        const g = faceGeometry(seed);
         if (g.kind !== 'plane') return fail('CAPABILITY', `[FACE_DOME_FACE] ${name} is not a planar face`);
 
         const n = unit(g.n);
+        // Merge topologically adjacent coplanar sibling halves (e.g. 360° Revolve circular cap #1/#2 sharing radial seam edges)
+        const domeFaces = [seed];
+        if (siblings.length > 1) {
+          const loopMap = new Map(brep.loops.map(l => [l.id, l]));
+          const coMap = new Map(brep.coedges.map(c => [c.id, c]));
+          const faceEdges = (fc: typeof seed) => {
+            const set = new Set<string>();
+            for (const lid of fc.loops) {
+              const lp = loopMap.get(lid);
+              if (!lp) continue;
+              for (const cid of lp.coedges) {
+                const ce = coMap.get(cid);
+                if (ce) set.add(ce.edge);
+              }
+            }
+            return set;
+          };
+          const coplanarSiblings = siblings.filter(fc => {
+            const fg = faceGeometry(fc);
+            if (fg.kind !== 'plane') return false;
+            const fn = unit(fg.n);
+            return dot(fn, n) >= 1 - 1e-6 && Math.abs(dot(sub(fg.o, g.o), n)) <= 1e-4;
+          });
+          const edgeSets = new Map(coplanarSiblings.map(fc => [fc.id, faceEdges(fc)]));
+          const visited = new Set<string>([seed.id]);
+          const queue = [seed];
+          while (queue.length > 0) {
+            const cur = queue.shift()!;
+            const curEdges = edgeSets.get(cur.id);
+            if (!curEdges) continue;
+            for (const cand of coplanarSiblings) {
+              if (visited.has(cand.id)) continue;
+              const candEdges = edgeSets.get(cand.id);
+              if (!candEdges) continue;
+              let sharesEdge = false;
+              for (const eid of curEdges) {
+                if (candEdges.has(eid)) {
+                  sharesEdge = true;
+                  break;
+                }
+              }
+              if (sharesEdge) {
+                visited.add(cand.id);
+                domeFaces.push(cand);
+                queue.push(cand);
+              }
+            }
+          }
+        }
         const e1 = Math.abs(n[2] - 1) <= 1e-12
           ? [1, 0, 0] as Point
           : unit(cross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n));
@@ -717,7 +773,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
 
         let built: { brep: Brep; faceArea: number };
         try {
-          const loop2D = extractPlanarFaceLoop2D(brep, face.id, o, e1, e2);
+          const loop2D = extractPlanarFacesLoop2D(brep, domeFaces.map(fc => fc.id), o, e1, e2);
           built = buildFaceDomeSolid({
             id: at,
             boundary2D: loop2D,

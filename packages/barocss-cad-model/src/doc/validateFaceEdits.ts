@@ -158,6 +158,10 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         if (node.target !== undefined) return 'Offset face: frozen base features take a signed distance.';
         continue;
       }
+      if (parent.kind === 'split' || parent.kind === 'shell') {
+        if (node.target !== undefined) return 'Offset face: split and shelled bodies take a signed distance.';
+        continue;
+      }
       if (parent.kind === 'extrude') {
         if (typeof parent.draft === 'number' && Number.isFinite(parent.draft) && parent.draft !== 0) continue;
         if (isStraightHexagonalExtrusion(value.nodes, parent) || isStraightPolygonOffsetSource(value.nodes, parent)) continue;

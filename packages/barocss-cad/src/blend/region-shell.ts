@@ -358,7 +358,8 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
             if (!conv) { canUsePlanarSlab = false; break; }
             if (conv.kind === 'concave') {
               const otherPlane = planes.get(other.id);
-              if (!otherPlane || conv.cosAngle < -1e-12) { canUsePlanarSlab = false; break; }
+              const otherOffsetable = offsetable.get(other.id);
+              if ((!otherPlane && !otherOffsetable) || conv.cosAngle < (otherPlane ? -1e-12 : -0.15)) { canUsePlanarSlab = false; break; }
             }
             edgeKind.set(eid, conv);
           }
@@ -386,6 +387,10 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
   for (const { e, a, b } of sharp) {
     if (bandOf.has(a.id) || bandOf.has(b.id)) continue;
     if (planarSlabOfMap.has(a.id) || planarSlabOfMap.has(b.id)) continue;
+    // At a right-angle or obtuse convex sharp edge between two smooth regions, the two inward/outward
+    // region slabs overlap inside the corner and their union miters the convex wall cleanly (#5287).
+    const conv = edgeConvexity(e, a, b);
+    if (conv && conv.kind === 'convex' && conv.cosAngle >= -1e-6) continue;
     const at = facesOf.get(e) && body.edges.find(x => x.id === e), p = at ? evaluateCurve(at.curve, (curveDomain(at.curve)[0] + curveDomain(at.curve)[1]) / 2) : regionZeroPt;
     const loc: [number, number, number] = [+p[0].toFixed(4), +p[1].toFixed(4), +p[2].toFixed(4)];
     const flatOne = [a, b].find(f => crossed.has(f.id));

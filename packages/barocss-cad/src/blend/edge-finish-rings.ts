@@ -513,10 +513,40 @@ export function halfSpace(o: Point, n: Point, size: number, id: string): Brep {
   const prism = brepFromPrismatic(prismaticFromProfile({ outer: [{ kind: 'line', start: [-h, -h] }, { kind: 'line', start: [h, -h] }, { kind: 'line', start: [h, h] }, { kind: 'line', start: [-h, h] }], height: size, from: 0, tag: id }), { id });
   return transformBrep(prism, { matrix: [e1[0], e2[0], m[0], e1[1], e2[1], m[1], e1[2], e2[2], m[2]], offset: [o[0], o[1], o[2]] });
 }
-/** A face's outward normal at x from its surface (any face). */
+/** A face's outward normal at x from its surface (any face).
+ *  If the two adjacent faces are instantaneously tangent at the start vertex (e.g. equatorial
+ *  singularity of an equal-radius cylinder intersection / Steinmetz Saddle, #5302), evaluate
+ *  interior parameters along the edge curve and return the sharpest dihedral sample. */
 export function generalInto(first: { e: Edge; reversed: boolean }, usesOf: Map<string, Use[]>, ends: Ends): { n: Point; w: Point }[] {
   const [E0, E1] = ends(first.e), X0 = first.reversed ? E1.x : E0.x, own = first.reversed ? scale(E1.out, -1) : E0.out;
-  return usesOf.get(first.e.id)!.map(u => { const n = sheetNormal(u.face, X0); return { n, w: unit(cross(n, u.sense === 'forward' ? own : scale(own, -1))) }; });
+  const uses = usesOf.get(first.e.id)!;
+  const evalAt = (X: Point, tangent: Point) => uses.map(u => {
+    const n = sheetNormal(u.face, X);
+    return { n, w: unit(cross(n, u.sense === 'forward' ? tangent : scale(tangent, -1))) };
+  });
+  let best = evalAt(X0, own);
+  if (best.length === 2 && dot(best[0].w, best[1].w) <= -1 + 1e-5) {
+    const [t0, t1] = curveDomain(first.e.curve);
+    const dt = t1 - t0;
+    const h = Math.max(1e-6 * dt, 1e-9);
+    let bestDot = dot(best[0].w, best[1].w);
+    for (const frac of [0.15, 0.35, 0.5, 0.65, 0.85]) {
+      const t = t0 + frac * dt;
+      const X = evaluateCurve(first.e.curve, t);
+      const pA = evaluateCurve(first.e.curve, Math.max(t0, t - h));
+      const pB = evaluateCurve(first.e.curve, Math.min(t1, t + h));
+      const d = sub(pB, pA);
+      if (len(d) <= 1e-12) continue;
+      const tangent = unit(d);
+      const cand = evalAt(X, tangent);
+      const dW = dot(cand[0].w, cand[1].w);
+      if (dW > bestDot) {
+        bestDot = dW;
+        best = cand;
+      }
+    }
+  }
+  return best;
 }
 /** Two finished edges meeting at an inside corner of their shared face, the ball rolling round `edge` between their other faces. */
 export interface CornerJoin { readonly e: string; readonly shared: string; readonly edge: Edge; readonly before: string; readonly next: string }

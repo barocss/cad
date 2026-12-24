@@ -120,20 +120,139 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const clippedEnds = closed ? [] : pastEnds((input.past ?? []).map((pl, k) => input.clipped?.[k] ? pl : null), path.at(L / 2).X, scaleMM);
   const trimmedEnds = closed ? [] : pastEnds((input.past ?? []).map((pl, k) => input.clipped?.[k] ? null : pl), path.at(L / 2).X, scaleMM);
   const reach = back + 2 * g, endsPast = closed ? [] : pastEnds(input.past, path.at(L / 2).X, scaleMM), beside = (x: number): Check => closed || (x >= (input.past?.[0] ? reach : 0) && x <= L - (input.past?.[1] ? reach : 0)) || endsPast;
-  for (let j = 0; j < (closed ? N0 : N0 + 1); j++) {
-    const x = L * j / N0;
-    let got = solveAt(x, first.at(-1), beside(x));
-    // (Off its faces: where the last contact's face goes on smoothly across an edge — a round already made — the ball
-    // rolls on over it, R10.4a, D95.)
-    for (let k = 0; !got && k < 3 && growSides(body, As, Bs, first.at(-1) ?? { a: 0, b: 0 }, !closed, scaleMM); k++) got = solveAt(x, first.at(-1), beside(x));
-    // (Still off them: perhaps at a sharp edge of a face, where the ball rolls on along that edge — the span machinery's,
-    // R10.4b, D96.)
-    if (!got && !chamfer && input.facesOf && !input.noCliffs) return cornerFillet(body, { ...input, corners: [], noCliffs: true });
-    if (!got) throw leaves(x);
-    first.push({ ...got, s: x });
+  // Detect equatorial tangency-singularity endpoints on open chains (e.g. equal-radius intersecting cylinders /
+  // Steinmetz Saddle where nA || nB at the equatorial vertex while the interior arc is sharp, #5302).
+  const isTangentAt = (x: number): boolean => {
+    const pt = path.at(x).X;
+    let minSin = Infinity;
+    for (const A of As) {
+      const nA = normalOn(A.sheet, ...invertOn(A.sheet, pt));
+      for (const B of Bs) {
+        const nB = normalOn(B.sheet, ...invertOn(B.sheet, pt));
+        const sinA = len(cross(nA, nB));
+        if (sinA < minSin) minSin = sinA;
+      }
+    }
+    return minSin < 1e-2;
+  };
+  const startTangentSingularity = !closed && !chamfer && isTangentAt(0);
+  const endTangentSingularity = !closed && !chamfer && isTangentAt(L);
+  let clippedStartSingularity = false;
+  let clippedEndSingularity = false;
+
+  if (startTangentSingularity || endTangentSingularity) {
+    // March outward from a sharp interior station toward both ends, clipping cleanly just before
+    // any tangential singularity vertex where constant/variable rolling-ball contacts cross the X-junction
+    // or become too shallow (dihedral sin < 0.05) for a clean manifold end-cap (#5302).
+    const isShallowSingularityStation = (st: Station, aIdx: number, bIdx: number, rx: number): boolean => {
+      const nA = normalOn(As[aIdx].sheet, st.uvA[0], st.uvA[1]);
+      const nB = normalOn(Bs[bIdx].sheet, st.uvB[0], st.uvB[1]);
+      if (len(cross(nA, nB)) < 0.05) return true;
+      const dA = len(sub(st.pA, st.X)), dB = len(sub(st.pB, st.X));
+      return Math.min(dA, dB) < Math.max(0.05 * rx, 0.02);
+    };
+    const solveSeedAt = (x: number) => {
+      const { X, t } = at(x);
+      const rx = rAt(x);
+      for (let a = 0; a < As.length; a++) {
+        const A = As[a];
+        const uvA0 = invertOn(A.sheet, X);
+        const nA = normalOn(A.sheet, uvA0[0], uvA0[1]);
+        for (let b = 0; b < Bs.length; b++) {
+          const B = Bs[b];
+          const uvB0 = invertOn(B.sheet, X);
+          const nB = normalOn(B.sheet, uvB0[0], uvB0[1]);
+          const sinA = len(cross(nA, nB));
+          if (sinA < 0.05) continue;
+          const localAlpha = Math.acos(Math.max(-1, Math.min(1, -dot(nA, nB))));
+          const localBack = rx / Math.max(1e-3, Math.tan(localAlpha / 2));
+          const dirA0 = unit(cross(nA, t));
+          const dirB0 = unit(cross(nB, t));
+          for (const sa of [1, -1]) for (const sb of [1, -1]) {
+            const gA = add(X, scale(dirA0, sa * localBack));
+            const gB = add(X, scale(dirB0, sb * localBack));
+            const st = solvePair(A.sheet, B.sheet, x, X, t, invertOn(A.sheet, gA, uvA0), invertOn(B.sheet, gB, uvB0));
+            if (st && contactOk(A, st.uvA, st.pA, beside(x)) && contactOk(B, st.uvB, st.pB, beside(x))) {
+              return { st, a, b };
+            }
+          }
+        }
+      }
+      return null;
+    };
+    let jMid = Math.max(1, Math.min(N0 - 1, Math.floor(N0 / 4)));
+    let midGot: { st: Station; a: number; b: number } | null = null;
+    for (const candJ of [Math.floor(N0 / 4), Math.floor(N0 / 2) - 1, Math.floor((3 * N0) / 4), Math.floor(N0 / 2)]) {
+      const clampedJ = Math.max(1, Math.min(N0 - 1, candJ));
+      const xCand = L * clampedJ / N0;
+      midGot = solveSeedAt(xCand);
+      for (let k = 0; !midGot && k < 3 && growSides(body, As, Bs, { a: 0, b: 0 }, !closed, scaleMM); k++) {
+        midGot = solveSeedAt(xCand);
+      }
+      if (midGot) { jMid = clampedJ; break; }
+    }
+    const xMid = L * jMid / N0;
+    if (!midGot) throw leaves(xMid);
+    const fwd: { st: Station; a: number; b: number; s: number }[] = [{ ...midGot, s: xMid }];
+    for (let j = jMid + 1; j <= N0; j++) {
+      const x = L * j / N0;
+      let got = solveAt(x, fwd.at(-1), beside(x));
+      for (let k = 0; !got && k < 3 && growSides(body, As, Bs, fwd.at(-1)!, !closed, scaleMM); k++) {
+        got = solveAt(x, fwd.at(-1), beside(x));
+      }
+      if (!got) {
+        if (endTangentSingularity) { clippedEndSingularity = true; break; }
+        throw leaves(x);
+      }
+      if (endTangentSingularity && (isShallowSingularityStation(got.st, got.a, got.b, rAt(x)) || !makeSection(got.st, x, As[got.a].sheet, Bs[got.b].sheet))) {
+        clippedEndSingularity = true;
+        break;
+      }
+      fwd.push({ ...got, s: x });
+    }
+    const bwd: { st: Station; a: number; b: number; s: number }[] = [];
+    let prevBwd: { st: Station; a: number; b: number; s: number } = fwd[0];
+    for (let j = jMid - 1; j >= 0; j--) {
+      const x = L * j / N0;
+      let got = solveAt(x, prevBwd, beside(x));
+      for (let k = 0; !got && k < 3 && growSides(body, As, Bs, prevBwd, !closed, scaleMM); k++) {
+        got = solveAt(x, prevBwd, beside(x));
+      }
+      if (!got) {
+        if (startTangentSingularity) { clippedStartSingularity = true; break; }
+        throw leaves(x);
+      }
+      if (startTangentSingularity && (isShallowSingularityStation(got.st, got.a, got.b, rAt(x)) || !makeSection(got.st, x, As[got.a].sheet, Bs[got.b].sheet))) {
+        clippedStartSingularity = true;
+        break;
+      }
+      prevBwd = { ...got, s: x };
+      bwd.push(prevBwd);
+    }
+    bwd.reverse();
+    // Step 1 station inward from any clipped singularity end so refined loft stations stay strictly inside both faces
+    if (clippedStartSingularity && bwd.length > 1) bwd.shift();
+    if (clippedEndSingularity && fwd.length > 2) fwd.pop();
+    first.push(...bwd, ...fwd);
+    if (first.length < 3) throw leaves(xMid);
+  } else {
+    for (let j = 0; j < (closed ? N0 : N0 + 1); j++) {
+      const x = L * j / N0;
+      let got = solveAt(x, first.at(-1), beside(x));
+      // (Off its faces: where the last contact's face goes on smoothly across an edge — a round already made — the ball
+      // rolls on over it, R10.4a, D95.)
+      for (let k = 0; !got && k < 3 && growSides(body, As, Bs, first.at(-1) ?? { a: 0, b: 0 }, !closed, scaleMM); k++) got = solveAt(x, first.at(-1), beside(x));
+      // (Still off them: perhaps at a sharp edge of a face, where the ball rolls on along that edge — the span machinery's,
+      // R10.4b, D96.)
+      if (!got && !chamfer && input.facesOf && !input.noCliffs) return cornerFillet(body, { ...input, corners: [], noCliffs: true });
+      if (!got) throw leaves(x);
+      first.push({ ...got, s: x });
+    }
   }
-  let s0 = 0, s1 = L;
+  let s0 = first[0].s, s1 = closed ? L : first.at(-1)!.s;
   if (!closed) for (const [k, plane] of (input.past ?? []).entries()) if (plane) {
+    if (k === 0 && clippedStartSingularity) continue;
+    if (k === 1 && clippedEndSingularity) continue;
     const x = marchPast(k as 0 | 1, plane, { path, ext, As, Bs, first, solveAt, sigma, r: rAt(k ? L : 0), g, h, N0, scaleMM, name, leaves, sectionOfSt: st => makeSection(st, k ? L : 0) });
     if (k) s1 = x; else s0 = x;
   }
