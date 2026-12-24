@@ -56,9 +56,15 @@ export function workspaceMap(tree: JointTree, o: WorkspaceOptions): WorkspaceMap
   const path = pathTo(tree, at.link), keys = unknownsOf(path, tree), ranges: Record<string, [number, number]> = {};
   for (const k of keys) {
     const j = tree.joints.find(x => x.key === k)!, l = j.limit;
-    if (l?.lower !== undefined && l.upper !== undefined) ranges[k] = [l.lower, l.upper];
-    else if (j.type === 'prismatic') throw refusal('NO_RANGE', `slide ${k} has no limits: its range is not known`);
-    else ranges[k] = [-Math.PI, Math.PI];
+    if (j.type === 'prismatic') {
+      if (l?.lower === undefined || l.upper === undefined) throw refusal('NO_RANGE', `slide ${k} has no limits: its range is not known`);
+      if (l.lower > l.upper) throw refusal('BAD_VALUES', `slide ${k} has inverted limits (${l.lower} > ${l.upper})`);
+      ranges[k] = [l.lower, l.upper];
+    } else {
+      const lo = l?.lower ?? -Math.PI, hi = l?.upper ?? Math.PI;
+      if (lo > hi) throw refusal('BAD_VALUES', `joint ${k} has inverted limits (${lo} > ${hi})`);
+      ranges[k] = [lo, hi];
+    }
   }
   if (keys.length > PRIMES.length) throw refusal('BAD_VALUES', `${keys.length} joints: at most ${PRIMES.length}`);
   const probe = toolProbe(tree, at.link, at.tool), x = new Float64Array(3), cells = new Map<string, WorkspaceVoxel>(), q: Record<string, number> = {};
@@ -67,10 +73,12 @@ export function workspaceMap(tree: JointTree, o: WorkspaceOptions): WorkspaceMap
   const parentOf = new Map(tree.joints.map(j => [j.child, j.parent])), links = o.links ?? [], pairs: [number, number][] = [];
   for (let a = 0; a < links.length; a++) for (let b = a + 1; b < links.length; b++) if (partParent(parentOf, links[a].link) !== links[b].link && partParent(parentOf, links[b].link) !== links[a].link) pairs.push([a, b]);
   const posed = links.map(l => ({ hull: new Float64Array(l.hull.length), mesh: new Float64Array(l.positions.length) }));
+  const hasLimitedFollowers = tree.joints.some(j => j.mimic && (j.limit?.lower !== undefined || j.limit?.upper !== undefined));
   let excluded = 0, reach = 0;
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (let i = 1; i <= o.samples; i++) {
     for (let d = 0; d < keys.length; d++) { const [lo, hi] = ranges[keys[d]]; q[keys[d]] = lo + halton(i, PRIMES[d]) * (hi - lo); }
+    if (hasLimitedFollowers && forwardKinematics(tree, q).outOfLimits.length > 0) { excluded++; continue; }
     if (pairs.length && inContact(tree, links, q, pairs, posed)) { excluded++; continue; }
     const w = probeAt(probe, q, x), ix = Math.floor(x[0] / o.h), iy = Math.floor(x[1] / o.h), iz = Math.floor(x[2] / o.h), key = `${ix},${iy},${iz}`;
     const cell = cells.get(key);

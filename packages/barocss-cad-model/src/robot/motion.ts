@@ -5,6 +5,7 @@
 // mm for a sliding one (conventions §2); `timedPathOf` gives the radians path the kernel-side math takes.
 import { at } from './profile';
 import { timePath, timeSegments, type JointLimits, type TimedPath, type TimedSegment } from './ccd';
+import { forwardKinematics } from './fk';
 import type { Joint, JointTree } from './joints';
 import { problem, refusal, refused, type Problem } from '../engine/refusal';
 
@@ -38,6 +39,26 @@ function inputProblem(path: TimedPath): Problem | undefined {
   return undefined;
 }
 
+/** Carries omitted joint keys forward from earlier waypoints (defaulting keys absent at waypoint 0 to 0). */
+function densePathOf(path: TimedPath): TimedPath {
+  const keys = [...new Set(path.waypoints.flatMap(w => Object.keys(w)))];
+  if (keys.length === 0) return path;
+  let needsFill = false;
+  for (const w of path.waypoints) {
+    for (const k of keys) {
+      if (!(k in w)) { needsFill = true; break; }
+    }
+    if (needsFill) break;
+  }
+  if (!needsFill) return path;
+  const cur: Record<string, number> = Object.fromEntries(keys.map(k => [k, 0]));
+  const waypoints = path.waypoints.map(w => {
+    for (const [k, v] of Object.entries(w)) cur[k] = v;
+    return { ...cur };
+  });
+  return { ...path, waypoints };
+}
+
 /** The joint values at time `t` (s, clamped to the path's span) along a timed path: driven joints only (FK adds followers). */
 export function poseAt(tree: JointTree, path: TimedPath, t: number): Record<string, number> {
   if (typeof t !== 'number' || !Number.isFinite(t)) throw refusal('VALUE', 'a time is a finite number of seconds');
@@ -46,7 +67,8 @@ export function poseAt(tree: JointTree, path: TimedPath, t: number): Record<stri
 /** How long a timed path takes (s), timed as poseAt and sweepTimed time it, over the joints its waypoints name. */
 export function duration(path: TimedPath): number {
   const invalid = inputProblem(path); if (invalid) throw refused(invalid);
-  const keys = [...new Set(path.waypoints.flatMap(w => Object.keys(w)))], segs = timeSegments(keys, path), last = segs[segs.length - 1];
+  const dense = densePathOf(path);
+  const keys = [...new Set(dense.waypoints.flatMap(w => Object.keys(w)))], segs = timeSegments(keys, dense), last = segs[segs.length - 1];
   return last ? last.t0 + last.duration : 0;
 }
 
@@ -55,21 +77,25 @@ const timed = new WeakMap<TimedPath, { tree: JointTree; segments: TimedSegment[]
 function segmentsOf(tree: JointTree, path: TimedPath): TimedSegment[] {
   const had = timed.get(path); if (had && had.tree === tree) return had.segments;
   const invalid = inputProblem(path); if (invalid) throw refused(invalid);
-  const segments = timePath(tree, path); timed.set(path, { tree, segments }); return segments;
+  const segments = timePath(tree, densePathOf(path)); timed.set(path, { tree, segments }); return segments;
 }
 function valuesAt(segments: readonly TimedSegment[], t: number): Record<string, number> {
   if (!segments.length) return {};
   let k = 0;
   while (k + 1 < segments.length && t >= segments[k].t0 + segments[k].duration) k++;
   const g = segments[k], local = Math.min(Math.max(t - g.t0, 0), g.duration), s = g.profile ? (local >= g.duration ? 1 : at(g.profile, local).s) : 1, out: Record<string, number> = {};
-  for (const key of new Set([...Object.keys(g.from), ...Object.keys(g.to)])) { const a = g.from[key] ?? 0; out[key] = a + s * ((g.to[key] ?? 0) - a); }
+  for (const key of new Set([...Object.keys(g.from), ...Object.keys(g.to)])) {
+    const a = g.from[key] ?? 0;
+    const b = g.to[key] ?? a;
+    out[key] = a + s * (b - a);
+  }
   return out;
 }
 
 /**
  * What is wrong with a timed path on this robot: a key that is no joint (JOINT_UNKNOWN) or a gear follower's
- * (JOINT_MIMIC, it follows its leader), a waypoint past a joint's lower or upper (JOINT_LIMIT: the straight segments
- * between waypoints inside the limits stay inside), or limits missing for a joint that moves (LIMITS_MISSING).
+ * (JOINT_MIMIC, it follows its leader), a waypoint or coupled mimic/cam follower stroke past a joint's lower or upper
+ * (JOINT_LIMIT), or limits missing for a joint that moves (LIMITS_MISSING).
  * Malformed/nonfinite values or an unsupported profile give VALUE; malformed/nonfinite rates give LIMITS_BAD.
  */
 export function checkPath(tree: JointTree, path: TimedPath): Problem[] {
@@ -82,7 +108,51 @@ export function checkPath(tree: JointTree, path: TimedPath): Problem[] {
     if (j.mimic) { out.push(problem('JOINT_MIMIC', `waypoint ${i}: ${key} follows ${j.mimic.joint} (${j.cam ? 'a cam' : 'gears'}): give ${j.mimic.joint} instead`)); continue; }
     if ((j.limit?.lower !== undefined && v < j.limit.lower - 1e-12) || (j.limit?.upper !== undefined && v > j.limit.upper + 1e-12)) out.push(problem('JOINT_LIMIT', `waypoint ${i}: ${key} = ${v} is outside its limits ${j.limit?.lower ?? '−∞'} to ${j.limit?.upper ?? '∞'}`));
   }
-  if (!out.length) try { timePath(tree, path); } catch (e) { if (e instanceof Error && /^\[LIMITS_(MISSING|BAD)\]/.test(e.message)) out.push(problem(e.message.startsWith('[LIMITS_BAD]') ? 'LIMITS_BAD' : 'LIMITS_MISSING', e.message.replace(/^\[\w+\] /, ''))); else throw e; }
+  const dense = densePathOf(path);
+  if (!out.some(p => p.code === 'JOINT_UNKNOWN' || p.code === 'JOINT_MIMIC')) {
+    const limitedFollowers = tree.joints.filter(j => j.mimic && (j.limit?.lower !== undefined || j.limit?.upper !== undefined));
+    if (limitedFollowers.length > 0) {
+      const flaggedAtWaypoint = new Set<string>();
+      for (const [i, w] of dense.waypoints.entries()) {
+        const fk = forwardKinematics(tree, w);
+        for (const fj of limitedFollowers) {
+          if (!fk.outOfLimits.includes(fj.key)) continue;
+          flaggedAtWaypoint.add(`${i}:${fj.key}`);
+          out.push(problem('JOINT_LIMIT', `waypoint ${i}: follower ${fj.key} = ${fk.values[fj.key]} (follows ${fj.mimic!.joint}) is outside its limits ${fj.limit?.lower ?? '−∞'} to ${fj.limit?.upper ?? '∞'}`));
+        }
+      }
+      if (tree.joints.some(j => j.cam)) {
+        const SAMPLE_N = 64;
+        for (let i = 0; i + 1 < dense.waypoints.length; i++) {
+          const w0 = dense.waypoints[i], w1 = dense.waypoints[i + 1];
+          const keys = Object.keys(w0);
+          const worstByFollower = new Map<string, number>();
+          for (let step = 1; step < SAMPLE_N; step++) {
+            const u = step / SAMPLE_N;
+            const q: Record<string, number> = {};
+            for (const k of keys) q[k] = w0[k] + u * (w1[k] - w0[k]);
+            const fk = forwardKinematics(tree, q);
+            for (const fj of limitedFollowers) {
+              if (!fk.outOfLimits.includes(fj.key)) continue;
+              if (flaggedAtWaypoint.has(`${i}:${fj.key}`) || flaggedAtWaypoint.has(`${i + 1}:${fj.key}`)) continue;
+              const val = fk.values[fj.key];
+              const prev = worstByFollower.get(fj.key);
+              const over = (v: number) => Math.max(
+                fj.limit?.lower !== undefined ? fj.limit.lower - v : 0,
+                fj.limit?.upper !== undefined ? v - fj.limit.upper : 0,
+              );
+              if (prev === undefined || over(val) > over(prev)) worstByFollower.set(fj.key, val);
+            }
+          }
+          for (const [fkey, val] of worstByFollower) {
+            const fj = byKey.get(fkey)!;
+            out.push(problem('JOINT_LIMIT', `segment ${i}->${i + 1}: follower ${fj.key} = ${val} (follows ${fj.mimic!.joint}) is outside its limits ${fj.limit?.lower ?? '−∞'} to ${fj.limit?.upper ?? '∞'}`));
+          }
+        }
+      }
+    }
+  }
+  if (!out.length) try { timePath(tree, dense); } catch (e) { if (e instanceof Error && /^\[LIMITS_(MISSING|BAD)\]/.test(e.message)) out.push(problem(e.message.startsWith('[LIMITS_BAD]') ? 'LIMITS_BAD' : 'LIMITS_MISSING', e.message.replace(/^\[\w+\] /, ''))); else throw e; }
   return out;
 }
 
