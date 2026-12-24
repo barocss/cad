@@ -90,6 +90,8 @@ function loopSegmentsToCurve(
   parameters: Readonly<Record<string, number>>,
   segmentIndex: number | undefined,
   id: string,
+  closed = true,
+  openEnd?: readonly [unknown, unknown],
 ): Curve {
   const n = segments.length;
   if (n < 1) throw refusal('VALUE', 'Plane along path: sketch loop has no segments.');
@@ -122,9 +124,15 @@ function loopSegmentsToCurve(
   const spans: { p0: Vec3; p1: Vec3; p2: Vec3; w: number }[] = [];
   for (const idx of indices) {
     const seg = segments[idx];
-    const nextSeg = segments[(idx + 1) % n];
     const a2 = pt2(seg.start);
-    const b2 = pt2(nextSeg.start);
+    let b2: [number, number];
+    if (!closed && idx === n - 1) {
+      const rawEnd = ('end' in seg && seg.end) ? seg.end : openEnd;
+      b2 = rawEnd ? pt2(rawEnd) : pt2(segments[0].start);
+    } else {
+      const nextSeg = segments[(idx + 1) % n];
+      b2 = pt2(nextSeg.start);
+    }
     if (seg.kind === 'line') {
       const A = toWorld(plane, a2);
       const B = toWorld(plane, b2);
@@ -136,7 +144,7 @@ function loopSegmentsToCurve(
       const t0 = Math.atan2(a2[1] - c2[1], a2[0] - c2[0]);
       const t1 = Math.atan2(b2[1] - c2[1], b2[0] - c2[0]);
       let sw = seg.direction === 'ccw' ? t1 - t0 : t0 - t1;
-      if (n === 1 || Math.abs(a2[0] - b2[0]) + Math.abs(a2[1] - b2[1]) < 1e-9) {
+      if ((closed && n === 1) || Math.abs(a2[0] - b2[0]) + Math.abs(a2[1] - b2[1]) < 1e-9) {
         sw = 2 * Math.PI;
       } else {
         while (sw <= 1e-12) sw += 2 * Math.PI;
@@ -220,18 +228,20 @@ function sketchNodeToCurve(
   }
   if (sk.profile === 'polygon') {
     const pts: [number, number][] = sk.points.map(p => [dimNumber(p[0], params), dimNumber(p[1], params)]);
+    const isClosed = sk.closed !== false;
+    const segCount = isClosed ? pts.length : pts.length - 1;
     if (segmentIndex !== undefined) {
-      if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= pts.length) {
+      if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= segCount) {
         throw refusal('BAD_REFERENCE', `Plane along path: polygon segment ${segmentIndex} is out of range.`);
       }
       const a = toWorld(plane, pts[segmentIndex]);
       const b = toWorld(plane, pts[(segmentIndex + 1) % pts.length]);
       return { kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [a, b], weights: [1, 1] };
     }
-    return toKernelCurve(outlineCurve(plane, pts, undefined, true), id);
+    return toKernelCurve(outlineCurve(plane, pts, undefined, isClosed), id);
   }
   if (sk.profile === 'loop') {
-    return loopSegmentsToCurve(plane, sk.segments, params, segmentIndex, id);
+    return loopSegmentsToCurve(plane, sk.segments, params, segmentIndex, id, sk.closed !== false, sk.end);
   }
   if (sk.profile === 'equation-curve') {
     const input = sk.mode === 'parametric'

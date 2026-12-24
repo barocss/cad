@@ -3,7 +3,7 @@
 import { evaluateSafeExpression } from '@barocss/cad';
 import { dimParameterNames, isDimExpr, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOffsetSpec, type SketchOutline } from '../doc/types';
 import type { SketchShape } from './types';
-import { outlineSegments, slotSegments, type P2 } from './profile';
+import { openOutlineSegments, outlineSegments, slotSegments, type P2 } from './profile';
 import { toLocal, xyPlane } from './plane';
 import { commitDimension, dimensionValue, drivingDimensionValue, rulesWithoutCircle, type Polygon } from './rules';
 import { loopOf, outlineOf } from './loops';
@@ -112,7 +112,15 @@ function resolveSketchExpressions(node: SketchNode, params: Params): SketchNode 
       } else if (out.profile === 'polygon') {
         out = { ...out, points: poly.points.map(p => [p[0], p[1]]), ...(nextOutline ? { outline: nextOutline } : {}) };
       } else if (out.profile === 'loop') {
-        out = { ...out, segments: outlineSegments(poly.points as P2[], poly.bulges, poly.beziers), ...(nextOutline ? { outline: nextOutline } : {}) };
+        const segs = isClosed
+          ? outlineSegments(poly.points as P2[], poly.bulges, poly.beziers)
+          : openOutlineSegments(poly.points as P2[], poly.bulges, poly.beziers);
+        out = {
+          ...out,
+          segments: segs,
+          ...(!isClosed && poly.points.length >= 2 ? { end: [poly.points[poly.points.length - 1][0], poly.points[poly.points.length - 1][1]] as [number, number] } : {}),
+          ...(nextOutline ? { outline: nextOutline } : {}),
+        };
       }
     }
   }

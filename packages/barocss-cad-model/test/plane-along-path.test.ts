@@ -332,3 +332,17 @@ test('issue #1243: translated/scaled knot origin K=0 vs K=1e9, distance/ratio/fr
   const badEval = evaluateDoc(badDoc, 1);
   assert.equal(badEval.ok, false);
 });
+
+test('plane-along-path preserves open arc endpoint (does not close 1-segment open arc into 360° circle)', () => {
+  const R = 12.4;
+  let doc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    closed: false,
+    segments: [{ kind: 'arc', start: [R, 0], end: [0, R], center: [0, 0], direction: 'ccw' }],
+    end: [0, R],
+  });
+  doc = withNode(doc, { kind: 'plane-along-path', source: { kind: 'sketch', sketch: 0 }, t: 1 });
+  const endPlane = evaluatePlaneAlongPathNode(doc, 1);
+  assert.ok(dist(endPlane.plane.origin, [0, R, 0]) <= 1e-6, `expected open arc end (0, ${R}, 0), got ${endPlane.plane.origin}`);
+});

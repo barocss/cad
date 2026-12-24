@@ -138,14 +138,23 @@ function loopSegmentsToSpans(
   frame: { origin: Vec3; xAxis: Vec3; yAxis: Vec3 },
   segments: readonly LoopSegment[],
   params: Readonly<Record<string, number>>,
+  closed = true,
+  openEnd?: readonly [Dim, Dim],
 ): QuadSpan[] {
   const n = segments.length;
   const spans: QuadSpan[] = [];
   for (let i = 0; i < n; i++) {
     const seg = segments[i];
-    const next = segments[(i + 1) % n];
     const a: [number, number] = [dimVal(seg.start[0], params), dimVal(seg.start[1], params)];
-    const b: [number, number] = [dimVal(next.start[0], params), dimVal(next.start[1], params)];
+    let b: [number, number];
+    if (!closed && i === n - 1) {
+      const rawEnd = ('end' in seg && seg.end) ? seg.end : openEnd;
+      if (!rawEnd) continue;
+      b = [dimVal(rawEnd[0], params), dimVal(rawEnd[1], params)];
+    } else {
+      const next = segments[(i + 1) % n];
+      b = [dimVal(next.start[0], params), dimVal(next.start[1], params)];
+    }
     if (seg.kind === 'line') {
       const A = toWorld2D(frame, a), B = toWorld2D(frame, b);
       if (Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]) > 1e-12) {
@@ -183,9 +192,11 @@ function loopSegmentsToCurvePaths(
   frame: { origin: Vec3; xAxis: Vec3; yAxis: Vec3 },
   segments: readonly LoopSegment[],
   params: Readonly<Record<string, number>>,
+  closed = true,
+  openEnd?: readonly [Dim, Dim],
 ): RawNurbsPath[] {
   if (!segments.some(s => s.kind === 'nurbs')) {
-    return splitQuadSpans(loopSegmentsToSpans(frame, segments, params));
+    return splitQuadSpans(loopSegmentsToSpans(frame, segments, params, closed, openEnd));
   }
   const paths: RawNurbsPath[] = [];
   const n = segments.length;
@@ -199,9 +210,16 @@ function loopSegmentsToCurvePaths(
         weights: [...(seg.weights ?? seg.controlPoints.map(() => 1))],
       });
     } else {
-      const next = segments[(i + 1) % n];
       const a: [number, number] = [dimVal(seg.start[0], params), dimVal(seg.start[1], params)];
-      const b: [number, number] = [dimVal(next.start[0], params), dimVal(next.start[1], params)];
+      let b: [number, number];
+      if (!closed && i === n - 1) {
+        const rawEnd = ('end' in seg && seg.end) ? seg.end : openEnd;
+        if (!rawEnd) continue;
+        b = [dimVal(rawEnd[0], params), dimVal(rawEnd[1], params)];
+      } else {
+        const next = segments[(i + 1) % n];
+        b = [dimVal(next.start[0], params), dimVal(next.start[1], params)];
+      }
       if (seg.kind === 'line') {
         const A = toWorld2D(frame, a), B = toWorld2D(frame, b);
         if (Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]) > 1e-12) {
@@ -250,9 +268,10 @@ export function sketchNodeToCurvePaths(
     return { curves: splitQuadSpans(spans), referenceNormal: frame.normal };
   }
   if (node.profile === 'polygon') {
+    const isClosed = node.closed !== false;
     if (node.outline?.points?.length && node.outline.points.length >= 2) {
       const pts = node.outline.points;
-      const closed = node.outline.spline ? node.outline.spline.closed : true;
+      const closed = isClosed && (node.outline.spline ? node.outline.spline.closed : true);
       const bulges = node.outline.bulges;
       const count = closed ? pts.length : pts.length - 1;
       const spans: QuadSpan[] = [];
@@ -264,11 +283,11 @@ export function sketchNodeToCurvePaths(
     }
     if (node.points.length < 2) throw refusal('VALUE', 'Curve pattern: polygon sketch needs at least 2 points.');
     const pts = node.points.map(p => toWorld2D(frame, [dimVal(p[0], params), dimVal(p[1], params)]));
-    pts.push(pts[0]);
+    if (isClosed) pts.push(pts[0]);
     return { curves: [polylineToNurbs(pts)], referenceNormal: frame.normal };
   }
   if (node.profile === 'loop') {
-    const curves = loopSegmentsToCurvePaths(frame, node.segments, params);
+    const curves = loopSegmentsToCurvePaths(frame, node.segments, params, node.closed !== false, node.end);
     if (!curves.length) throw refusal('VALUE', 'Curve pattern: loop sketch has no usable segments.');
     return { curves, referenceNormal: frame.normal };
   }
