@@ -137,11 +137,17 @@ export function analyzeOrificePlateIso5167(
     isentropicExponentKappa: kappa = 1.4,
   } = input;
 
+  if (tappingType !== 'corner' && tappingType !== 'flange' && tappingType !== 'd_and_d2') {
+    throw new RangeError(`tappingType must be 'corner', 'flange', or 'd_and_d2' (got ${String(tappingType)})`);
+  }
+  if (fluidPhase !== 'liquid' && fluidPhase !== 'gas') {
+    throw new RangeError(`fluidPhase must be 'liquid' or 'gas' (got ${String(fluidPhase)})`);
+  }
   if (dPipeMm <= 0 || dBoreMm <= 0 || dBoreMm >= dPipeMm) {
-    throw new Error('Pipe and bore diameters must satisfy 0 < d < D');
+    throw new RangeError('Pipe and bore diameters must satisfy 0 < d < D');
   }
   if (dpKpa <= 0 || p1Kpa <= 0 || dpKpa >= p1Kpa || rho1 <= 0 || mu <= 0 || kappa <= 1) {
-    throw new Error('Pressures (0 < dp < p1), density, viscosity, and kappa must be valid');
+    throw new RangeError('Pressures (0 < dp < p1), density, viscosity, and kappa must be valid');
   }
 
   const betaRatio = dBoreMm / dPipeMm;
@@ -155,6 +161,9 @@ export function analyzeOrificePlateIso5167(
       : 1 -
         (0.351 + 0.256 * b4 + 0.93 * b4 * b4) *
           (1 - Math.pow(pressureRatioTau, 1 / kappa));
+  if (!Number.isFinite(expansibilityFactorEpsilon) || expansibilityFactorEpsilon <= 0) {
+    throw new RangeError('Gas expansibility factor epsilon is non-positive for the given pressure ratio and beta');
+  }
 
   const dPipeM = dPipeMm / 1000;
   const dBoreM = dBoreMm / 1000;

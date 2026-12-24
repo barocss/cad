@@ -23,7 +23,7 @@ import {
   type StudioDoc,
 } from '../doc/types';
 import { bodyKeyFor, withIds } from '../doc/ids';
-import type { KicadPcbComponentState, KicadPcbDocState, KicadPcbHoleState, KicadPcbLayerState } from '../doc/kicadPcbTypes';
+import type { KicadPcbComponentState, KicadPcbDocState, KicadPcbHoleState, KicadPcbKeepoutState, KicadPcbLayerState } from '../doc/kicadPcbTypes';
 import { sha256Text } from '../util/digest';
 import { solveDoc, type SolveProblem } from '../assembly/edit';
 import { tableOf } from '../assembly/faces';
@@ -421,6 +421,15 @@ function buildPcbState(
     };
   });
 
+  const keepouts: KicadPcbKeepoutState[] = parsed.keepouts.map(k => ({
+    id: k.id,
+    ...(k.name ? { name: k.name } : {}),
+    layers: [...k.layers],
+    outlineMM: k.outlineMM.map(([x, y]) => [x, y] as const),
+    rules: { ...k.rules },
+    ...(k.maxHeightMM !== undefined ? { maxHeightMM: k.maxHeightMM } : {}),
+  }));
+
   return {
     version: 1,
     fileName,
@@ -442,6 +451,7 @@ function buildPcbState(
     textVariables: { ...parsed.raw.textVariables },
     drills: normDrills,
     holes,
+    ...(keepouts.length ? { keepouts } : {}),
     layers,
     components: [...components],
     boardSketchNodeIndex,

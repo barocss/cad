@@ -41,7 +41,8 @@ export const viewWith = (view: RobotView, doc: StudioDoc): RobotView => ({ ...vi
 export function treeOf(view: RobotView): JointTree {
   const solved = solveDoc(view.doc), gearsOf = (bs: readonly BodyResult[]) => bs.flatMap(b => (b.gear ? [b.gear] : [])), gears = new Map<string, GearPlacement[]>([[BASE, gearsOf(view.bodies)]]);
   for (const inst of solved.doc.instances ?? []) gears.set(inst.id, gearsOf(view.parts.get(inst.id) ?? []));
-  return jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tablesFor(solved.doc), p => gears.get(p) ?? []);
+  const baseHasSolid = view.bodies.length > 0 ? view.bodies.some(b => b.volume !== null && b.volume > 0) : undefined;
+  return jointTreeOf(solved.doc, { instances: solved.doc.instances ?? [], problems: solved.problems }, tablesFor(solved.doc), p => gears.get(p) ?? [], { baseHasSolid });
 }
 export function partsOf(view: RobotView) {
   const solved = solveDoc(view.doc).doc;

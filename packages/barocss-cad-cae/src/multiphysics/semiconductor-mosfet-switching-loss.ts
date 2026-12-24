@@ -77,8 +77,12 @@ export interface MosfetSwitchingThermalResult {
   junctionTempMarginC: number;
   /** True when thermal runaway is avoided and T_j <= T_j,max */
   withinThermalLimit: boolean;
-  /** Maximum allowable heatsink R_th,SA to keep T_j <= T_j,max (C/W) */
+  /** Maximum allowable heatsink R_th,SA to keep T_j <= T_j,max (C/W, clamped >= 0; 0 when passive heatsink alone cannot keep T_j <= T_j,max) */
   maxAllowableHeatsinkRThetaSaCPerW: number;
+  /** True when passive heatsink cooling can achieve T_j <= T_j,max (raw R_th,SA,max >= 0 and no thermal runaway) */
+  heatsinkCoolingFeasible: boolean;
+  /** Diagnostic reason when passive heatsink cooling alone is physically infeasible (R_th,JC + R_th,CS alone exceeds T_j,max) */
+  coolingDiagnostic?: string;
 }
 
 /**
@@ -123,9 +127,13 @@ export function analyzeMosfetSwitchingThermal(
     iRef <= 0 ||
     rJc < 0 ||
     rCs < 0 ||
-    rSa < 0
+    rSa < 0 ||
+    qrrNc < 0 ||
+    qgNc < 0 ||
+    dvGs < 0 ||
+    tjMax <= tAmb
   ) {
-    throw new Error('Electrical, switching, and thermal resistance parameters must be valid');
+    throw new RangeError('Electrical, switching, thermal resistance, and temperature parameters must be valid (tjMax > tAmb, non-negative charges/resistances)');
   }
 
   const fHz = fKhz * 1000;
@@ -166,8 +174,13 @@ export function analyzeMosfetSwitchingThermal(
 
   // Max heatsink R_th,SA evaluated at T_j = T_j,max
   const pDieAtTjMax = fixedDieLossW + pCond25W * (1 + alphaR * (tjMax - 25));
-  const maxAllowableHeatsinkRThetaSaCPerW =
+  const rawMaxSinkRSa =
     pDieAtTjMax > 1e-12 ? (tjMax - tAmb) / pDieAtTjMax - rJc - rCs : Infinity;
+  const heatsinkCoolingFeasible = !thermalRunaway && rawMaxSinkRSa >= 0;
+  const maxAllowableHeatsinkRThetaSaCPerW = Math.max(0, rawMaxSinkRSa);
+  const coolingDiagnostic = rawMaxSinkRSa < 0
+    ? `Passive heatsink cooling infeasible: internal thermal resistance (R_jc + R_cs = ${(rJc + rCs).toFixed(3)} K/W) alone exceeds T_j,max (${tjMax} C) at ${pDieAtTjMax.toFixed(1)} W die dissipation (required R_th,SA = ${rawMaxSinkRSa.toFixed(3)} K/W < 0).`
+    : undefined;
 
   return {
     totalRThetaJaCPerW,
@@ -185,5 +198,7 @@ export function analyzeMosfetSwitchingThermal(
     junctionTempMarginC,
     withinThermalLimit,
     maxAllowableHeatsinkRThetaSaCPerW,
+    heatsinkCoolingFeasible,
+    ...(coolingDiagnostic !== undefined ? { coolingDiagnostic } : {}),
   };
 }

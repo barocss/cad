@@ -2,18 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  analyzeBondedElastomerPad,
   analyzeExpansionChamberMuffler,
   analyzeFiniteWingAero,
+  analyzeFrictionPlateClutch,
   analyzeGasSpringCurve,
   analyzeHelmholtzResonator,
+  analyzeHoistDrumCapacity,
   analyzeIso6358PneumaticFlow,
+  analyzeMosfetSwitchingThermal,
+  analyzeOrificePlateIso5167,
   analyzePneumaticTankBlowdown,
   analyzeQuarterWaveStub,
+  analyzeSteelWebCripplingAisc,
   analyzeSupersonicObliqueShock,
+  analyzeUltrasonicHorn,
+  analyzeVortexSheddingViv,
+  analyzeWireRopeHoist,
+  beamSectionHollowTube,
+  clipElementsByStoreyElevation,
   computePrandtlMeyerAngleDeg,
+  detectBimMepClashes,
   evaluateThetaBetaM,
   generateNaca4Airfoil,
+  shoreAToElastomerModuli,
+  sizeControlValveGas,
+  sizeControlValveLiquid,
   solvePrandtlMeyerExpansion,
+  solveSpaceFrame3D,
 } from '../src/index.ts';
 
 const NON_FINITE = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
@@ -281,4 +297,113 @@ test('#3932: pneumatic-gas-spring sibling guards integrationSteps, sampleInterva
   }
   assert.throws(() => analyzeGasSpringCurve({ ...baseSpring, operatingTempC: -300 }), RangeError);
   assert.throws(() => analyzeGasSpringCurve({ ...baseSpring, polytropicIndex: Number.NaN }), RangeError);
+});
+
+test('#5294: multiphysics domain guards reject negative/out-of-domain inputs and prevent negative SF / negative R_SA / hypersonic silent pass', () => {
+  // 1. Wire-rope hoist: negative load, negative g+aLift, invalid partsOfLine rejected; fatigue SF clamped >= 0
+  const baseHoist = {
+    ropeDiameterMm: 12,
+    construction: '6x19',
+    loadMassKg: 500,
+    sheavePitchDiameterMm: 300,
+    drumPitchDiameterMm: 300,
+  };
+  assert.throws(() => analyzeWireRopeHoist({ ...baseHoist, loadMassKg: -50 }));
+  assert.throws(() => analyzeWireRopeHoist({ ...baseHoist, liftAccelerationMs2: -20 }), RangeError);
+  assert.throws(() => analyzeWireRopeHoist({ ...baseHoist, partsOfLine: 0 }), RangeError);
+  assert.throws(() => analyzeWireRopeHoist({ ...baseHoist, suspendedRopeMassKg: -5 }), RangeError);
+  assert.throws(() => analyzeWireRopeHoist({ ...baseHoist, wireGradeMpa: -100 }), RangeError);
+  assert.throws(() => analyzeWireRopeHoist({ ...baseHoist, hookSpeedMs: -1 }), RangeError);
+  // Tiny sheave where bending load exceeds breaking strength: fatigueAdjustedSafetyFactor must be 0 (never negative) and overallPass false
+  const extremeBend = analyzeWireRopeHoist({ ...baseHoist, loadMassKg: 1, sheavePitchDiameterMm: 10, drumPitchDiameterMm: 10 });
+  assert.equal(extremeBend.fatigueAdjustedSafetyFactor, 0);
+  assert.equal(extremeBend.overallPass, false);
+  assert.throws(() => analyzeHoistDrumCapacity({
+    ropeDiameterMm: 12, drumPitchDiameterMm: 300, drumFaceWidthMm: 400, activeRopeLengthM: -10, leadDistanceMm: 5000,
+  }), RangeError);
+  assert.throws(() => analyzeHoistDrumCapacity({
+    ropeDiameterMm: 12, drumPitchDiameterMm: 300, drumFaceWidthMm: 400, activeRopeLengthM: 20, leadDistanceMm: 5000, groovePitchFactor: 0.5,
+  }), RangeError);
+
+  // 2. 3D Space Frame & Web Crippling: negative wall thickness & non-positive beam inertia rejected
+  assert.throws(() => beamSectionHollowTube(50, -10));
+  assert.throws(() => solveSpaceFrame3D({
+    nodes: [
+      { id: 'n1', position: [0, 0, 0], support: { tx: true, ty: true, tz: true, rx: true, ry: true, rz: true } },
+      { id: 'n2', position: [1000, 0, 0], forceN: [0, -1000, 0] },
+    ],
+    members: [{
+      id: 'm1', startNode: 'n1', endNode: 'n2',
+      section: { areaMM2: 100, iyMM4: -50, izMM4: 100, torsionJMM4: 100 },
+      material: { youngsModulusMPa: 200_000 },
+    }],
+  }), RangeError);
+  assert.throws(() => analyzeSteelWebCripplingAisc({
+    sectionDepthMm: 300, webThicknessMm: -10, flangeThicknessMm: 15, filletDistanceKMm: 25,
+    bearingLengthLbMm: 100, distanceFromMemberEndMm: 500, factoredLoadKn: 200, webYieldStrengthMpa: 345,
+  }), RangeError);
+
+  // 3. ISO 5167 Orifice & ANSI/ISA-75.01 Control Valve: negative bore/dp and reverse pressure P1 < P2 rejected
+  assert.throws(() => analyzeOrificePlateIso5167({
+    pipeInnerDiameterMm: 100, orificeBoreDiameterMm: -10, tappingType: 'flange',
+    differentialPressureKpa: -50, upstreamPressureKpa: 500, fluidDensityKgPerM3: 1000,
+    dynamicViscosityPaS: 1e-3, fluidPhase: 'liquid',
+  }), RangeError);
+  assert.throws(() => sizeControlValveLiquid({
+    flowRateLpm: 100, inletPressureBarAbs: 2, outletPressureBarAbs: 10,
+  }));
+  assert.throws(() => sizeControlValveGas({
+    gas: 'air', flowRateNm3PerH: 100, inletPressureBarAbs: 2, outletPressureBarAbs: 10,
+  }));
+
+  // 4. Power Semiconductor Thermal: infeasible heatsink R_th,SA < 0 clamped to 0 with diagnostic
+  const runaway = analyzeMosfetSwitchingThermal({
+    dcBusVoltageV: 800, rmsSwitchCurrentA: 120, switchingCurrentA: 120, switchingFrequencyKhz: 50,
+    rdsOn25CMOhm: 40, eOnRefMj: 2.0, eOffRefMj: 1.5, refTestVoltageV: 800, refTestCurrentA: 60,
+    rThetaJcCPerW: 0.4, rThetaCsCPerW: 0.3, rThetaSaCPerW: 1.0, ambientTempC: 45, maxJunctionTempC: 175,
+  });
+  assert.equal(runaway.maxAllowableHeatsinkRThetaSaCPerW, 0);
+  assert.equal(runaway.heatsinkCoolingFeasible, false);
+  assert.ok(typeof runaway.coolingDiagnostic === 'string' && runaway.coolingDiagnostic.length > 0);
+  assert.throws(() => analyzeMosfetSwitchingThermal({
+    dcBusVoltageV: 800, rmsSwitchCurrentA: 10, switchingCurrentA: 10, switchingFrequencyKhz: 20,
+    rdsOn25CMOhm: 40, eOnRefMj: 1, eOffRefMj: 1, refTestVoltageV: 800, refTestCurrentA: 20,
+    rThetaJcCPerW: 0.3, rThetaCsCPerW: 0.2, rThetaSaCPerW: 0.5, ambientTempC: 200, maxJunctionTempC: 175,
+  }), RangeError);
+
+  // 5. Elastomer Mount, Cone Clutch, VIV, Ultrasonic Horn domain guards
+  assert.throws(() => shoreAToElastomerModuli(550), RangeError);
+  assert.throws(() => analyzeBondedElastomerPad({
+    geometry: { shape: 'circular', diameterMm: 50 }, layerThicknessMm: -10, shoreA: 550,
+  }), RangeError);
+  assert.throws(() => analyzeFrictionPlateClutch({
+    outerRadiusM: 0.12, innerRadiusM: 0.08, frictionCoeff: -0.3, semiConeAngleDeg: 900, axialClampForceN: 1000,
+  }));
+  assert.throws(() => analyzeFrictionPlateClutch({
+    outerRadiusM: 0.12, innerRadiusM: 0.08, frictionCoeff: 0.3, semiConeAngleDeg: 15, axialClampForceN: 1000, frictionSurfaceCount: 0,
+  }), RangeError);
+  assert.throws(() => analyzeVortexSheddingViv({
+    diameterM: 0.05, exposedLengthM: 1.0, naturalFrequencyHz: -10, structuralMassPerLengthKgM: 5,
+    dampingRatio: -10, flowVelocityMs: -50, fluidDensityKgM3: 1000,
+  }), RangeError);
+  assert.throws(() => analyzeUltrasonicHorn({
+    profile: 'stepped', frequencyHz: 20000, inputDiameterMm: 40, outputDiameterMm: 20, inputAmplitudeUm: -15,
+  }), RangeError);
+
+  // 6. Aero Wing: Mach 5.9 hypersonic airspeed reports Mach, invalidates incompressible model, and emits warning
+  const hypersonicWing = analyzeFiniteWingAero({
+    nacaCode: '2412', spanM: 10, meanChordM: 1.2, angleOfAttackDeg: 4, airspeedMPerSec: 2010,
+  });
+  assert.ok(hypersonicWing.machNumber > 5.8 && hypersonicWing.machNumber < 6.0);
+  assert.equal(hypersonicWing.compressibilityRegime, 'transonic-or-supersonic');
+  assert.equal(hypersonicWing.incompressibleModelValid, false);
+  assert.ok(hypersonicWing.warnings.length > 0 && /Mach/i.test(hypersonicWing.warnings[0]));
+
+  // 7. BIM Clash: inverted storey slice Z Min > Z Max and negative minPenetrationMM throw RangeError
+  const sampleBim = [{
+    globalId: 'g1', ifcClass: 'IfcBeam', discipline: 'structural', storeyName: 'L1',
+    worldMinMM: [0, 0, 0], worldMaxMM: [1000, 200, 300],
+  }];
+  assert.throws(() => clipElementsByStoreyElevation(sampleBim, 5000, -10), RangeError);
+  assert.throws(() => detectBimMepClashes(sampleBim, -5), RangeError);
 });
