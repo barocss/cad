@@ -325,3 +325,152 @@ test('emitGatedGCode switches active tool envelope on T{n} M6 during multi-tool 
   assert.ok(gated.verification.replay.collisionCount >= 3, `expected >= 3 T2 collisions, got ${gated.verification.replay.collisionCount}`);
   assert.equal(gated.verification.replay.collisionCount, directMultiTool.collisions.length);
 });
+
+test('#5289 emitGatedGCode blocks G1 fixture cuts, plunge holder-stock crashes, stock-bottom through-cuts, and G2/G3 arc collisions', () => {
+  const tool = { number: 1, kind: 'flat-endmill', diameterMM: 6, fluteLengthMM: 12 };
+  const holder = { diameterMM: 32, lengthMM: 45, fluteLengthMM: 12 };
+  const stock = {
+    minX: 0,
+    minY: 0,
+    maxX: 60,
+    maxY: 60,
+    stockTopZMM: 14,
+    stockBottomZMM: 0,
+    nx: 40,
+    ny: 40,
+    holder,
+  };
+  const fixtures = [
+    { id: 'VISE_JAW', min: [0, 0, 0], max: [60, 5, 14] },
+    { id: 'TABLE', min: [-10, -10, -20], max: [70, 70, -0.5] },
+  ];
+
+  // 1. Deep plunge Z=-46 mm on 14 mm stock -> hits holder-stock, stock-bottom, and TABLE fixture
+  const deepPlungeTp = {
+    operation: 'roughing',
+    tool,
+    params: { spindleRpm: 10000, feedRateMMPerMin: 600, safeZMM: 20, stepdownMM: 5 },
+    moves: [
+      { kind: 'rapid', x: 30, y: 30, z: 20 },
+      { kind: 'plunge', x: 30, y: 30, z: -46 },
+      { kind: 'rapid', x: 30, y: 30, z: 20 },
+    ],
+    stats: { moveCount: 3, cuttingLengthMM: 66, rapidLengthMM: 66, estimatedTimeSec: 8, minZMM: -46, maxZMM: 20 },
+  };
+  assert.throws(
+    () => emitGatedGCode([deepPlungeTp], {
+      mode: 'release',
+      dialect: 'fanuc',
+      verification: {
+        stock: { ...stock, fixtures },
+        clearance: { stock, fixtures, holder, startPosition: [0, 0, 20] },
+      },
+    }),
+    CamGCodeReleaseGateError,
+  );
+
+  // 2. Cutting (G1) move straight through VISE_JAW (Y=2, Z=5)
+  const viseCutTp = {
+    operation: 'profile-2d',
+    tool,
+    params: { spindleRpm: 10000, feedRateMMPerMin: 600, safeZMM: 20, stepdownMM: 5 },
+    moves: [
+      { kind: 'rapid', x: 10, y: 20, z: 20 },
+      { kind: 'plunge', x: 10, y: 20, z: 5 },
+      { kind: 'cut', x: 10, y: 2, z: 5 },
+      { kind: 'rapid', x: 10, y: 2, z: 20 },
+    ],
+    stats: { moveCount: 4, cuttingLengthMM: 33, rapidLengthMM: 15, estimatedTimeSec: 5, minZMM: 5, maxZMM: 20 },
+  };
+  assert.throws(
+    () => emitGatedGCode([viseCutTp], {
+      mode: 'release',
+      dialect: 'fanuc',
+      verification: {
+        stock: { ...stock, fixtures },
+        clearance: { stock, fixtures, holder, startPosition: [0, 0, 20] },
+      },
+    }),
+    CamGCodeReleaseGateError,
+  );
+
+  // 3. validateGCodeRapidClearance parses G2/G3 modals: helical G2 after G0 is NOT a diagonal rapid descent,
+  // and full-circle G2 I10 J0 (with X/Y/Z omitted) detects fixture collision along the swept arc bulge.
+  const helicalArcGcode = [
+    'G21 G90 G94 G17',
+    'G0 Z20',
+    'G0 X20 Y20',
+    'G1 Z10 F600',
+    'G2 X20 Y20 Z6 I5 J0',
+    'G0 Z20',
+    'M30',
+  ].join('\n');
+  const helicalCheck = validateGCodeRapidClearance(helicalArcGcode, tool, {
+    dialect: 'fanuc',
+    units: 'mm',
+    startPosition: [0, 0, 20],
+    fixtures: [{ id: 'VISE_JAW', min: [0, 0, 0], max: [60, 5, 14] }],
+  });
+  assert.equal(helicalCheck.ok, true, `helical G2 must not false-trigger diagonal rapid descent: ${JSON.stringify(helicalCheck)}`);
+  assert.equal(helicalCheck.feedMovesChecked, 2);
+
+  const fullCircleHitGcode = [
+    'G21 G90 G94 G17',
+    'G0 Z20',
+    'G0 X20 Y12',
+    'G1 Z5 F600',
+    'G2 I0 J-10', // full circle centered at (20, 2) sweeps down to Y=-8 through VISE_JAW (Y: 0..5)
+    'G0 Z20',
+    'M30',
+  ].join('\n');
+  const arcHitCheck = validateGCodeRapidClearance(fullCircleHitGcode, tool, {
+    dialect: 'fanuc',
+    units: 'mm',
+    startPosition: [0, 0, 20],
+    fixtures: [{ id: 'VISE_JAW', min: [0, 0, 0], max: [60, 5, 14] }],
+  });
+  assert.equal(arcHitCheck.ok, false);
+  assert.ok(arcHitCheck.collisions.some(c => c.target === 'fixture' && c.fixtureId === 'VISE_JAW'));
+
+  // 4. G18 (XZ plane viewed from +Y, right-handed ZX):
+  // From (0, 20, 0) to (20, 20, 0) with center (10, 20, 0):
+  // - G3 (CCW from +Y) arcs through +Z (reaches Z = +10) -> hits UPPER_CLAMP (Z: 7..12), clears LOWER_TABLE (Z: -12..-7)
+  // - G2 (CW from +Y) arcs through -Z (reaches Z = -10) -> hits LOWER_TABLE (Z: -12..-7), clears UPPER_CLAMP (Z: 7..12)
+  const g18UpperClamp = [{ id: 'UPPER_CLAMP', min: [8, 15, 7], max: [12, 25, 12] }];
+  const g18LowerTable = [{ id: 'LOWER_TABLE', min: [8, 15, -12], max: [12, 25, -7] }];
+  const g18Opts = (fx) => ({
+    dialect: 'fanuc',
+    units: 'mm',
+    startPosition: [0, 20, 20],
+    fixtures: fx,
+  });
+
+  for (const arcSpec of ['I10 K0', 'R10']) {
+    const g3Code = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', `G3 X20 Z0 ${arcSpec}`, 'G0 Z20', 'M30'].join('\n');
+    const g2Code = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', `G2 X20 Z0 ${arcSpec}`, 'G0 Z20', 'M30'].join('\n');
+
+    const g3Upper = validateGCodeRapidClearance(g3Code, tool, g18Opts(g18UpperClamp));
+    const g3Lower = validateGCodeRapidClearance(g3Code, tool, g18Opts(g18LowerTable));
+    assert.equal(g3Upper.ok, false, `G18 G3 (${arcSpec}) must arc through +Z and hit UPPER_CLAMP`);
+    assert.ok(g3Upper.collisions.some(c => c.fixtureId === 'UPPER_CLAMP'));
+    assert.equal(g3Lower.ok, true, `G18 G3 (${arcSpec}) must clear LOWER_TABLE: ${JSON.stringify(g3Lower)}`);
+
+    const g2Lower = validateGCodeRapidClearance(g2Code, tool, g18Opts(g18LowerTable));
+    const g2Upper = validateGCodeRapidClearance(g2Code, tool, g18Opts(g18UpperClamp));
+    assert.equal(g2Lower.ok, false, `G18 G2 (${arcSpec}) must arc through -Z and hit LOWER_TABLE`);
+    assert.ok(g2Lower.collisions.some(c => c.fixtureId === 'LOWER_TABLE'));
+    assert.equal(g2Upper.ok, true, `G18 G2 (${arcSpec}) must clear UPPER_CLAMP: ${JSON.stringify(g2Upper)}`);
+  }
+
+  // Non-180° G18 R-mode arc (R=15, chord=20 -> bulge = 3.82 mm) exercises h > 0 center-side sign.
+  // Tool flute extends [z, z + 12]: G3 (z=+3.82 -> flute [3.82, 15.82]) hits Z: 14..18 & clears Z: -5..-2;
+  // G2 (z=-3.82 -> flute [-3.82, 8.18]) hits Z: -5..-2 & clears Z: 14..18.
+  const g18UpperShallow = [{ id: 'UPPER_SHALLOW', min: [9, 15, 14], max: [11, 25, 18] }];
+  const g18LowerShallow = [{ id: 'LOWER_SHALLOW', min: [9, 15, -5], max: [11, 25, -2] }];
+  const g3R15 = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', 'G3 X20 Z0 R15', 'G0 Z20', 'M30'].join('\n');
+  const g2R15 = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', 'G2 X20 Z0 R15', 'G0 Z20', 'M30'].join('\n');
+  assert.equal(validateGCodeRapidClearance(g3R15, tool, g18Opts(g18UpperShallow)).ok, false);
+  assert.equal(validateGCodeRapidClearance(g3R15, tool, g18Opts(g18LowerShallow)).ok, true);
+  assert.equal(validateGCodeRapidClearance(g2R15, tool, g18Opts(g18LowerShallow)).ok, false);
+  assert.equal(validateGCodeRapidClearance(g2R15, tool, g18Opts(g18UpperShallow)).ok, true);
+});

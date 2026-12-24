@@ -151,6 +151,7 @@ export interface CamToolHolderSpec {
 
 export type CamRapidCollisionTarget =
   | 'stock'
+  | 'stock-bottom'
   | 'fixture'
   | 'holder-stock'
   | 'holder-fixture'
@@ -228,6 +229,8 @@ export interface CamZMapSpec {
   readonly holder?: CamToolHolderSpec;
   /** Penetration threshold for flagging rapid-in-stock collisions (default: 0.05 mm). */
   readonly rapidClearanceToleranceMM?: number;
+  /** Allowed over-travel below stockBottomZMM before flagging machine-bed/bottom through-cut (default: 0.05 mm). */
+  readonly throughCutAllowanceMM?: number;
   /** Optional 2D circular zones (e.g. dogbone corner reliefs, #3744) excluded from gouge alerts. */
   readonly ignoreGougeCircles?: readonly { readonly x: number; readonly y: number; readonly radiusMM: number }[];
 }
@@ -1144,6 +1147,7 @@ function checkSegmentFixtures(
   holder: CamToolHolderSpec | undefined,
   margin: number,
   out: CamRapidCollision[],
+  moveLabel = 'Rapid',
 ): void {
   const toolR = 0.5 * tool.diameterMM;
   const fluteLen = resolveFluteLengthMM(tool, holder);
@@ -1163,7 +1167,7 @@ function checkSegmentFixtures(
         fixtureId: fx.id,
         position: pos,
         penetrationMM: toolHit.penetrationMM,
-        message: `Rapid move #${moveIndex} cutter intersects fixture "${fx.id}" by ${toolHit.penetrationMM.toFixed(3)} mm`,
+        message: `${moveLabel} move #${moveIndex} cutter intersects fixture "${fx.id}" by ${toolHit.penetrationMM.toFixed(3)} mm`,
       });
     }
     if (holder && holder.lengthMM > 0 && holderR > 0) {
@@ -1180,7 +1184,7 @@ function checkSegmentFixtures(
           fixtureId: fx.id,
           position: pos,
           penetrationMM: holderHit.penetrationMM,
-          message: `Rapid move #${moveIndex} tool holder intersects fixture "${fx.id}" by ${holderHit.penetrationMM.toFixed(3)} mm`,
+          message: `${moveLabel} move #${moveIndex} tool holder intersects fixture "${fx.id}" by ${holderHit.penetrationMM.toFixed(3)} mm`,
         });
       }
     }
@@ -1239,10 +1243,34 @@ export function simulateCutZMap(
   };
 
   const rapidTol = stock.rapidClearanceToleranceMM ?? 0.05;
+  const throughCutTol = Math.max(0, stock.throughCutAllowanceMM ?? 0.05);
   const rapidCollisions: CamRapidCollision[] = [];
   const holder = stock.holder;
   const fluteLen = resolveFluteLengthMM(toolpath.tool, holder);
   const holderR = holder ? 0.5 * holder.diameterMM : 0;
+
+  const checkHolderPointAgainstStock = (tx: number, ty: number, tz: number): number => {
+    if (!holder || holderR <= 0) return 0;
+    let holderPen = 0;
+    const holderBottomZ = tz + fluteLen;
+    const ixMin = Math.max(0, Math.floor((tx - holderR - stock.minX) / dx));
+    const ixMax = Math.min(nx - 1, Math.ceil((tx + holderR - stock.minX) / dx));
+    const iyMin = Math.max(0, Math.floor((ty - holderR - stock.minY) / dy));
+    const iyMax = Math.min(ny - 1, Math.ceil((ty + holderR - stock.minY) / dy));
+    for (let iy = iyMin; iy <= iyMax; iy++) {
+      const cy = stock.minY + (iy + 0.5) * dy;
+      const ddy = cy - ty;
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        const cx = stock.minX + (ix + 0.5) * dx;
+        const dist = Math.hypot(cx - tx, ddy);
+        if (dist <= holderR + 1e-9) {
+          const pen = zGrid[iy * nx + ix] - holderBottomZ;
+          if (pen > holderPen) holderPen = pen;
+        }
+      }
+    }
+    return holderPen;
+  };
 
   const checkRapidPointAgainstStock = (tx: number, ty: number, tz: number): { stockPen: number; holderPen: number } => {
     let stockPen = 0;
@@ -1401,15 +1429,43 @@ export function simulateCutZMap(
       continue;
     }
 
+    // Feed / plunge / retract safety checks: fixture collision, stock-bottom through-cut,
+    // and non-cutting holder collision against uncut stock (#5289).
+    if (stock.fixtures && stock.fixtures.length > 0) {
+      checkSegmentFixtures(
+        i,
+        [prev.x, prev.y, prev.z],
+        [curr.x, curr.y, curr.z],
+        toolpath.tool,
+        stock.fixtures,
+        holder,
+        0,
+        rapidCollisions,
+        'Feed',
+      );
+    }
+    const minMoveZ = Math.min(prev.z, curr.z);
+    if (minMoveZ < stock.stockBottomZMM - throughCutTol) {
+      const pen = stock.stockBottomZMM - minMoveZ;
+      rapidCollisions.push({
+        moveIndex: i,
+        target: 'stock-bottom',
+        position: prev.z <= curr.z ? [prev.x, prev.y, prev.z] : [curr.x, curr.y, curr.z],
+        penetrationMM: pen,
+        message: `Feed move #${i} cuts ${pen.toFixed(3)} mm below stockBottomZMM (${stock.stockBottomZMM.toFixed(3)} mm)`,
+      });
+    }
+
+    const cutCheckR = Math.max(R, holderR);
     const cutClip = clipSegmentXYToBox(
       prev.x,
       prev.y,
       curr.x,
       curr.y,
-      stock.minX - R,
-      stock.maxX + R,
-      stock.minY - R,
-      stock.maxY + R,
+      stock.minX - cutCheckR,
+      stock.maxX + cutCheckR,
+      stock.minY - cutCheckR,
+      stock.maxY + cutCheckR,
     );
     if (!cutClip) continue;
     const [tStart, tEnd] = cutClip;
@@ -1426,13 +1482,30 @@ export function simulateCutZMap(
         `simulateCutZMap: total interpolation steps (${totalInterpolatedSteps}) exceeds safe limit (${MAX_ZMAP_TOTAL_STEPS})`,
       );
     }
+    let worstFeedHolderPen = 0;
+    let worstFeedHolderPos: CamVec3 = [curr.x, curr.y, curr.z];
     for (let s = 0; s <= steps; s++) {
       const t = tStart + ((tEnd - tStart) * s) / steps;
-      stampToolAt(
-        prev.x + (curr.x - prev.x) * t,
-        prev.y + (curr.y - prev.y) * t,
-        prev.z + (curr.z - prev.z) * t,
-      );
+      const px = prev.x + (curr.x - prev.x) * t;
+      const py = prev.y + (curr.y - prev.y) * t;
+      const pz = prev.z + (curr.z - prev.z) * t;
+      stampToolAt(px, py, pz);
+      if (holder && holderR > 0) {
+        const holderPen = checkHolderPointAgainstStock(px, py, pz);
+        if (holderPen > worstFeedHolderPen) {
+          worstFeedHolderPen = holderPen;
+          worstFeedHolderPos = [px, py, pz];
+        }
+      }
+    }
+    if (worstFeedHolderPen > rapidTol) {
+      rapidCollisions.push({
+        moveIndex: i,
+        target: 'holder-stock',
+        position: worstFeedHolderPos,
+        penetrationMM: worstFeedHolderPen,
+        message: `Feed move #${i} tool holder intersects uncut stock by ${worstFeedHolderPen.toFixed(3)} mm`,
+      });
     }
   }
 
@@ -1734,29 +1807,32 @@ export function validateCamToolpathClearance(
   const moves = toolpath.moves;
   for (let i = 0; i < moves.length; i++) {
     const curr = moves[i];
-    if (curr.kind !== 'rapid') continue;
     const prevPos: CamVec3 | null = i === 0
       ? (options.startPosition ?? null)
       : [moves[i - 1].x, moves[i - 1].y, moves[i - 1].z];
     if (!prevPos) continue;
-    rapidMovesChecked++;
     const currPos: CamVec3 = [curr.x, curr.y, curr.z];
 
-    const hasXY = Math.hypot(currPos[0] - prevPos[0], currPos[1] - prevPos[1]) > 1e-6;
-    const dz = currPos[2] - prevPos[2];
-    if (flagDiag && hasXY && dz < -1e-6) {
-      collisions.push({
-        moveIndex: i,
-        target: 'diagonal-rapid-descent',
-        position: currPos,
-        penetrationMM: Math.abs(dz),
-        message: `Rapid move #${i} descends (${dz.toFixed(3)} mm) while moving laterally`,
-      });
-    }
-
-    // If stock simulation already checked fixtures on i > 0 with margin === 0, only check i === 0 or non-zero margin here
-    if (fixtures.length > 0 && (!options.stock || i === 0 || margin > 0)) {
-      checkSegmentFixtures(i, prevPos, currPos, toolpath.tool, fixtures, options.holder, margin, collisions);
+    if (curr.kind === 'rapid') {
+      rapidMovesChecked++;
+      const hasXY = Math.hypot(currPos[0] - prevPos[0], currPos[1] - prevPos[1]) > 1e-6;
+      const dz = currPos[2] - prevPos[2];
+      if (flagDiag && hasXY && dz < -1e-6) {
+        collisions.push({
+          moveIndex: i,
+          target: 'diagonal-rapid-descent',
+          position: currPos,
+          penetrationMM: Math.abs(dz),
+          message: `Rapid move #${i} descends (${dz.toFixed(3)} mm) while moving laterally`,
+        });
+      }
+      // If stock simulation already checked fixtures on i > 0 with margin === 0, only check i === 0 or non-zero margin here
+      if (fixtures.length > 0 && (!options.stock || i === 0 || margin > 0)) {
+        checkSegmentFixtures(i, prevPos, currPos, toolpath.tool, fixtures, options.holder, margin, collisions, 'Rapid');
+      }
+    } else if (fixtures.length > 0 && (!options.stock || i === 0 || margin > 0)) {
+      // Cutting / plunge / retract moves must also clear fixture keep-out zones (#5289)
+      checkSegmentFixtures(i, prevPos, currPos, toolpath.tool, fixtures, options.holder, margin, collisions, 'Feed');
     }
   }
 
@@ -1808,7 +1884,8 @@ export function validateGCodeRapidClearance(
   let pos: [number, number, number] = options.startPosition
     ? [options.startPosition[0], options.startPosition[1], options.startPosition[2]]
     : [0, 0, 0];
-  let motion: 'G0' | 'G1' | null = null;
+  let motion: 'G0' | 'G1' | 'G2' | 'G3' | null = null;
+  let plane: 'XY' | 'XZ' | 'YZ' = 'XY';
   let absoluteMode = true;
   let feedModePerMin = false;
   let unitScaleToMM = config.units === 'inch' ? MM_PER_INCH : 1;
@@ -1826,6 +1903,70 @@ export function validateGCodeRapidClearance(
     return (tbl as Readonly<Record<number, CamToolSpec>>)[toolNum];
   };
 
+  const sampleGCodeArcPolyline = (
+    start: CamVec3,
+    end: CamVec3,
+    dir: 'G2' | 'G3',
+    arcPlane: 'XY' | 'XZ' | 'YZ',
+    offsets: { i?: number; j?: number; k?: number; r?: number },
+  ): readonly CamVec3[] | null => {
+    // Right-handed ISO 6983 / RS-274D arc planes (e_u x e_v = +e_w):
+    // G17 XY viewed from +Z: [X, Y, Z] = [0, 1, 2]
+    // G18 ZX viewed from +Y: [Z, X, Y] = [2, 0, 1] (u=Z/K, v=X/I, w=Y)
+    // G19 YZ viewed from +X: [Y, Z, X] = [1, 2, 0]
+    const [uAxis, vAxis, wAxis]: [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] =
+      arcPlane === 'XY' ? [0, 1, 2] : arcPlane === 'XZ' ? [2, 0, 1] : [1, 2, 0];
+    const offArr = [offsets.i, offsets.j, offsets.k];
+    const hasIJK = offsets.i !== undefined || offsets.j !== undefined || offsets.k !== undefined;
+    let cu = 0;
+    let cv = 0;
+    let radius = 0;
+    if (hasIJK) {
+      cu = start[uAxis] + (offArr[uAxis] ?? 0);
+      cv = start[vAxis] + (offArr[vAxis] ?? 0);
+      radius = Math.hypot(start[uAxis] - cu, start[vAxis] - cv);
+      if (radius <= 1e-9) return null;
+    } else if (offsets.r !== undefined && Math.abs(offsets.r) > 1e-9) {
+      const du = end[uAxis] - start[uAxis];
+      const dv = end[vAxis] - start[vAxis];
+      const chord = Math.hypot(du, dv);
+      if (chord <= 1e-9) return null;
+      radius = Math.max(Math.abs(offsets.r), chord * 0.5);
+      const h = Math.sqrt(Math.max(0, radius * radius - chord * chord * 0.25));
+      const mu = (start[uAxis] + end[uAxis]) * 0.5;
+      const mv = (start[vAxis] + end[vAxis]) * 0.5;
+      const side = (dir === 'G3' ? 1 : -1) * (offsets.r >= 0 ? 1 : -1);
+      cu = mu + side * h * (-dv / chord);
+      cv = mv + side * h * (du / chord);
+    } else {
+      return null;
+    }
+    const startAngle = Math.atan2(start[vAxis] - cv, start[uAxis] - cu);
+    const endAngle = Math.atan2(end[vAxis] - cv, end[uAxis] - cu);
+    let sweep = endAngle - startAngle;
+    if (dir === 'G3') {
+      if (sweep <= 1e-9) sweep += Math.PI * 2;
+    } else {
+      if (sweep >= -1e-9) sweep -= Math.PI * 2;
+    }
+    const arcLen = Math.hypot(radius * Math.abs(sweep), end[wAxis] - start[wAxis]);
+    const stepsByAngle = Math.ceil((Math.abs(sweep) * 180) / (Math.PI * 5));
+    const stepsByLen = Math.ceil(arcLen / 2);
+    const steps = Math.max(8, Math.min(360, Math.max(stepsByAngle, stepsByLen)));
+    const pts: CamVec3[] = [start];
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const angle = startAngle + sweep * t;
+      const p: [number, number, number] = [0, 0, 0];
+      p[uAxis] = cu + radius * Math.cos(angle);
+      p[vAxis] = cv + radius * Math.sin(angle);
+      p[wAxis] = start[wAxis] + (end[wAxis] - start[wAxis]) * t;
+      pts.push(p);
+    }
+    pts.push(end);
+    return pts;
+  };
+
   const rawLines = gcode.split(/\r?\n/);
   for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
     const cleaned = rawLines[lineIdx]
@@ -1838,12 +1979,19 @@ export function validateGCodeRapidClearance(
     const tokens = cleaned.toUpperCase().split(/\s+/).filter(t => !/^N\d+$/.test(t));
     let targetX = pos[0], targetY = pos[1], targetZ = pos[2];
     let hasAxis = false;
+    let hasArcOffset = false;
+    const arcOffsets: { i?: number; j?: number; k?: number; r?: number } = {};
 
     // Pass 1: Process modal words and tool staging/changes before evaluating coordinates.
     let sawToolChange = false;
     for (const tok of tokens) {
       if (tok === 'G0' || tok === 'G00') motion = 'G0';
       else if (tok === 'G1' || tok === 'G01') motion = 'G1';
+      else if (tok === 'G2' || tok === 'G02') motion = 'G2';
+      else if (tok === 'G3' || tok === 'G03') motion = 'G3';
+      else if (tok === 'G17') plane = 'XY';
+      else if (tok === 'G18') plane = 'XZ';
+      else if (tok === 'G19') plane = 'YZ';
       else if (tok === 'G20') {
         sawUnitWord = true;
         unitScaleToMM = MM_PER_INCH;
@@ -1892,23 +2040,27 @@ export function validateGCodeRapidClearance(
       if (resolved) activeTool = resolved;
     }
 
-    // Pass 2: Evaluate axis words using resolved modal state.
+    // Pass 2: Evaluate axis and arc offset words (X/Y/Z/I/J/K/R) using resolved modal state.
     for (const tok of tokens) {
-      if (/^[XYZ][+-]?\d/.test(tok) || /^[XYZ][+-]?\./.test(tok)) {
+      if (/^[XYZIJKR][+-]?\d/.test(tok) || /^[XYZIJKR][+-]?\./.test(tok)) {
         const val = Number(tok.slice(1));
         if (!Number.isFinite(val)) {
           modalErrors.push(`Line ${lineIdx + 1}: Non-finite coordinate word ${tok}`);
           continue;
         }
         const valMM = val * unitScaleToMM;
-        hasAxis = true;
-        if (tok[0] === 'X') targetX = absoluteMode ? valMM : pos[0] + valMM;
-        else if (tok[0] === 'Y') targetY = absoluteMode ? valMM : pos[1] + valMM;
-        else if (tok[0] === 'Z') targetZ = absoluteMode ? valMM : pos[2] + valMM;
+        const ch = tok[0];
+        if (ch === 'X') { hasAxis = true; targetX = absoluteMode ? valMM : pos[0] + valMM; }
+        else if (ch === 'Y') { hasAxis = true; targetY = absoluteMode ? valMM : pos[1] + valMM; }
+        else if (ch === 'Z') { hasAxis = true; targetZ = absoluteMode ? valMM : pos[2] + valMM; }
+        else if (ch === 'I') { hasArcOffset = true; arcOffsets.i = valMM; }
+        else if (ch === 'J') { hasArcOffset = true; arcOffsets.j = valMM; }
+        else if (ch === 'K') { hasArcOffset = true; arcOffsets.k = valMM; }
+        else if (ch === 'R') { hasArcOffset = true; arcOffsets.r = valMM; }
       }
     }
 
-    if (!hasAxis) continue;
+    if (!hasAxis && !(hasArcOffset && (motion === 'G2' || motion === 'G3'))) continue;
     const prev: CamVec3 = [pos[0], pos[1], pos[2]];
     const next: CamVec3 = [targetX, targetY, targetZ];
 
@@ -1926,12 +2078,39 @@ export function validateGCodeRapidClearance(
         });
       }
       if (fixtures.length > 0) {
-        checkSegmentFixtures(lineIdx + 1, prev, next, activeTool, fixtures, options.holder, margin, collisions);
+        checkSegmentFixtures(lineIdx + 1, prev, next, activeTool, fixtures, options.holder, margin, collisions, 'Rapid');
       }
     } else if (motion === 'G1') {
       feedMovesChecked++;
       if (config.requireFeedModePerMin && !feedModePerMin) {
         modalErrors.push(`Line ${lineIdx + 1}: G1 feed move issued without G94 units-per-minute feed mode`);
+      }
+      if (fixtures.length > 0) {
+        checkSegmentFixtures(lineIdx + 1, prev, next, activeTool, fixtures, options.holder, margin, collisions, 'Feed');
+      }
+    } else if (motion === 'G2' || motion === 'G3') {
+      feedMovesChecked++;
+      if (config.requireFeedModePerMin && !feedModePerMin) {
+        modalErrors.push(`Line ${lineIdx + 1}: ${motion} arc feed move issued without G94 units-per-minute feed mode`);
+      }
+      const arcPts = sampleGCodeArcPolyline(prev, next, motion, plane, arcOffsets);
+      if (!arcPts) {
+        modalErrors.push(`Line ${lineIdx + 1}: ${motion} arc move missing valid I/J/K or R offset`);
+      } else if (fixtures.length > 0) {
+        const lineHits: CamRapidCollision[] = [];
+        for (let k = 1; k < arcPts.length; k++) {
+          checkSegmentFixtures(lineIdx + 1, arcPts[k - 1], arcPts[k], activeTool, fixtures, options.holder, margin, lineHits, 'Arc');
+        }
+        // Keep worst penetration per (fixtureId, target) on this arc block
+        const worstByKey = new Map<string, CamRapidCollision>();
+        for (const h of lineHits) {
+          const key = `${h.target}:${h.fixtureId ?? ''}`;
+          const prevHit = worstByKey.get(key);
+          if (!prevHit || h.penetrationMM > prevHit.penetrationMM) {
+            worstByKey.set(key, h);
+          }
+        }
+        collisions.push(...worstByKey.values());
       }
     }
     pos = [targetX, targetY, targetZ];

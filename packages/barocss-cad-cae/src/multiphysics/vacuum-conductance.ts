@@ -1,5 +1,8 @@
 // #2410 Wave 26 Item 3: Vacuum Chamber Conductance (Knudsen/Molecular/Viscous) & Pump-Down Time Analyzer
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
+const ALLOW_INF_MANIFOLD = new Set(['manifoldConductanceLs']);
 const BOLTZMANN_K = 1.380649e-23; // J/K
 const UNIVERSAL_R = 8314.462618; // J/(kmol*K)
 
@@ -67,6 +70,7 @@ export interface VacuumChamberPumpdownResult {
 export function analyzeVacuumTubeConductance(
   input: VacuumTubeConductanceInput,
 ): VacuumTubeConductanceResult {
+  assertAllFiniteFields(input, 'analyzeVacuumTubeConductance');
   const D = input.diameterM;
   const L = input.lengthM;
   const P = input.averagePressurePa;
@@ -101,15 +105,17 @@ export function analyzeVacuumTubeConductance(
   // Finite tube Clausing-Dushman transmission probability: 1 / (1 + 3L/(4D))
   const cMolM3s = cApertureM3s / (1 + (3 * L) / (4 * D));
 
-  // Viscous laminar Poiseuille conductance (or aperture choked limit if L == 0)
-  const cViscM3s =
-    L > 1e-12
-      ? (Math.PI * Math.pow(D, 4) * P) / (128 * mu * L)
-      : cApertureM3s * 2;
+  // Continuum viscous conductance: Poiseuille tube resistance in series with entrance choked aperture
+  // ceiling (C_choked = 2 * C_a), attenuated by Knudsen factor 1 / (1 + Kn) so UHV (Kn >> 1) vanishes
+  // and ultra-thin orifices (L -> 0+) smoothly approach C_choked without 1/L divergence (#5283).
+  const cChokedM3s = 2 * cApertureM3s;
+  const rTubeSm3 = (128 * mu * L) / (Math.PI * Math.pow(D, 4) * P);
+  const cViscSeriesM3s = cChokedM3s / (1 + cChokedM3s * rTubeSm3);
+  const cViscM3s = cViscSeriesM3s / (1 + knudsenNumber);
 
-  // Knudsen empirical transitional bridging formula
+  // Knudsen empirical transitional bridging formula, bounded by physical choked aperture ceiling
   const z = (Math.sqrt(M / (UNIVERSAL_R * tK)) * D * P) / mu;
-  const cTotalM3s = cViscM3s + cMolM3s * ((1 + z) / (1 + 1.24 * z));
+  const cTotalM3s = Math.min(cChokedM3s, cViscM3s + cMolM3s * ((1 + z) / (1 + 1.24 * z)));
 
   return {
     meanFreePathM,
@@ -130,6 +136,7 @@ export function analyzeVacuumTubeConductance(
 export function analyzeVacuumChamberPumpdown(
   input: VacuumChamberPumpdownInput,
 ): VacuumChamberPumpdownResult {
+  assertAllFiniteFields(input, 'analyzeVacuumChamberPumpdown', ALLOW_INF_MANIFOLD);
   if (
     input.chamberVolumeL <= 0 ||
     input.chamberSurfaceAreaM2 < 0 ||

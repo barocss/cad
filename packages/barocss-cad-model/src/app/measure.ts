@@ -99,10 +99,14 @@ export function measureBetween(ma: DisplayMesh, pa: MeasurePick, mb: DisplayMesh
     }
   } else if (fa.line && fb.line) result.angle = deg(dot(fa.line, fb.line));
   // Two round faces: their axes (coaxial within 0.001° and 0.001 mm).
+  // For parallel or near-parallel axes (< 0.1°), measure transverse separation between the faces'
+  // axis points rather than infinite-line skew distance, which collapses to 0 for coplanar slightly-tilted holes (#5300).
   const xa = pa.face !== undefined ? roundFaceAxis(ma, pa.face) : null, xb = pb.face !== undefined ? roundFaceAxis(mb, pb.face) : null;
   if (xa && xb) {
-    const angle = deg(dot(xa.dir, xb.dir)), w = sub(xb.point, xa.point), off = sub(w, scale(xa.dir, dot(w, xa.dir)));
-    const offset = angle < 1e-6 ? len(off) : (() => { const n = cross(xa.dir, xb.dir); return Math.abs(dot(w, n)) / len(n); })();
+    const angle = deg(dot(xa.dir, xb.dir)), w = sub(xb.point, xa.point);
+    const offset = angle < 0.1
+      ? 0.5 * (len(sub(w, scale(xa.dir, dot(w, xa.dir)))) + len(sub(w, scale(xb.dir, dot(w, xb.dir)))))
+      : (() => { const n = cross(xa.dir, xb.dir); return Math.abs(dot(w, n)) / len(n); })();
     result.axes = { angle, offset, coaxial: angle < 1e-3 && offset < 1e-3 };
   }
   else if ((fa.plane && fb.line) || (fa.line && fb.plane)) { const n = (fa.plane ?? fb.plane)!.n, l = (fa.line ?? fb.line)!; result.angle = 90 - deg(dot(n, l)); }

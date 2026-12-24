@@ -89,9 +89,24 @@ function isoclinePoint(N: Normal, a: readonly number[], b: readonly number[], d:
   return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])];
 }
 
+function normalizePull(pull: readonly number[], fnName: string): Vec3 {
+  if (!Array.isArray(pull) || pull.length < 3 || !Number.isFinite(pull[0]) || !Number.isFinite(pull[1]) || !Number.isFinite(pull[2])) {
+    throw new RangeError(`${fnName}: pull direction must be a finite 3D vector`);
+  }
+  const l = Math.hypot(pull[0], pull[1], pull[2]);
+  if (!(l > 1e-12)) {
+    throw new RangeError(`${fnName}: pull direction must be non-zero (|pull|=${l})`);
+  }
+  return [pull[0] / l, pull[1] / l, pull[2] / l];
+}
+
 /** The draft field of the part's bodies against a pull (a unit vector is taken) and a least draft (degrees). */
 export function draftField(doc: StudioDoc, bodies: readonly BodyResult[], pull: readonly number[], minDeg: number): DraftField {
-  const l = Math.hypot(pull[0], pull[1], pull[2]), d: Vec3 = [pull[0] / l, pull[1] / l, pull[2] / l], sinMin = Math.sin(minDeg / DEG);
+  const d = normalizePull(pull, 'draftField');
+  if (!Number.isFinite(minDeg) || minDeg < 0 || minDeg > 90) {
+    throw new RangeError(`draftField: minDeg must be finite and within [0, 90] degrees (got ${String(minDeg)})`);
+  }
+  const sinMin = Math.sin(minDeg / DEG);
   let breps: { key: string; brep: Brep }[] = [];
   try { breps = partBreps(doc); } catch { /* no B-rep: planes and cylinders still exact; the rest the triangles' */ }
   const faces: DraftFace[] = [];
@@ -170,7 +185,7 @@ export function exactNormals(doc: StudioDoc, body: BodyResult): (face: number, p
  * vertex takes its display normal (a facet has no other). `pull` is taken as a unit vector.
  */
 export function draftSamples(doc: StudioDoc, body: BodyResult, pull: readonly number[]): Float32Array {
-  const l = Math.hypot(pull[0], pull[1], pull[2]), dx = pull[0] / l, dy = pull[1] / l, dz = pull[2] / l;
+  const [dx, dy, dz] = normalizePull(pull, 'draftSamples');
   let brep: Brep | undefined;
   try { brep = partBreps(doc).find(x => x.key === body.key)?.brep; } catch { /* planes and cylinders still exact */ }
   const m = body.mesh, normals = normalsOf(body, brep), V = m.faceOfVertex.length, out = new Float32Array(V);

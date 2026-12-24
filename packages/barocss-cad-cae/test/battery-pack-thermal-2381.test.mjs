@@ -63,4 +63,25 @@ test('Wave 21 Item 1 (#2381) — EV Battery Pack Electro-Thermal & Cold-Plate Co
     assert.equal(lfp.withinOperatingWindow, true);
     assert.ok(lfp.thermalRunawayMarginC > 180);
   });
+
+  await t.test('preserves initial peak temperature during cooling transient so overheating is not masked (#5299)', () => {
+    const cooling = analyzeBatteryPackThermal({
+      chemistry: 'nmc811', // maxOperatingTempC = 55 C, runawayOnsetTempC = 150 C
+      seriesCount: 96,
+      parallelCount: 2,
+      cellCapacityAh: 50,
+      cellMassKg: 0.85,
+      cellInternalResistanceOhm: 0.0012,
+      cRate: 1.0,
+      initialTempC: 75,
+      coolantInletTempC: 25,
+      coolantMassFlowKgS: 0.35,
+      packThermalResistanceKW: 0.0025,
+      durationS: 1200,
+    });
+    assert.ok(cooling.steadyStateMaxCellTempC < 55, `sanity: steady state ${cooling.steadyStateMaxCellTempC} C should be below 55 C`);
+    assert.equal(cooling.transientMaxCellTempC, 75);
+    assert.equal(cooling.withinOperatingWindow, false);
+    assert.equal(cooling.thermalRunawayMarginC, 150 - 75);
+  });
 });

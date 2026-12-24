@@ -74,6 +74,12 @@ export function computeMeshDiscreteCurvature(
   if (nVerts === 0) {
     throw new Error('Mesh must have at least one vertex.');
   }
+  for (let i = 0; i < nVerts; i++) {
+    const v = mesh.vertices[i];
+    if (!Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+      throw new RangeError(`computeMeshDiscreteCurvature: non-finite vertex coordinate at index ${i}`);
+    }
+  }
 
   const areaMixed = new Float64Array(nVerts);
   const angleSum = new Float64Array(nVerts);
@@ -83,9 +89,27 @@ export function computeMeshDiscreteCurvature(
   const normX = new Float64Array(nVerts);
   const normY = new Float64Array(nVerts);
   const normZ = new Float64Array(nVerts);
+  const edgeCounts = new Map<number, number>();
+  const neighbors: Set<number>[] = Array.from({ length: nVerts }, () => new Set<number>());
   let totalArea = 0;
 
+  const recordEdge = (a: number, b: number) => {
+    const lo = a < b ? a : b;
+    const hi = a < b ? b : a;
+    const key = lo * nVerts + hi;
+    edgeCounts.set(key, (edgeCounts.get(key) ?? 0) + 1);
+    neighbors[a].add(b);
+    neighbors[b].add(a);
+  };
+
   for (const [i, j, k] of mesh.triangles) {
+    if (
+      !Number.isInteger(i) || i < 0 || i >= nVerts
+      || !Number.isInteger(j) || j < 0 || j >= nVerts
+      || !Number.isInteger(k) || k < 0 || k >= nVerts
+    ) {
+      throw new RangeError(`computeMeshDiscreteCurvature: triangle index out of bounds [${i}, ${j}, ${k}]`);
+    }
     const vi = mesh.vertices[i];
     const vj = mesh.vertices[j];
     const vk = mesh.vertices[k];
@@ -102,6 +126,10 @@ export function computeMeshDiscreteCurvature(
     if (doubleArea < 1e-18) continue;
     const triArea = 0.5 * doubleArea;
     totalArea += triArea;
+
+    recordEdge(i, j);
+    recordEdge(j, k);
+    recordEdge(k, i);
 
     // Area-weighted outward vertex normals
     normX[i] += cr[0]; normY[i] += cr[1]; normZ[i] += cr[2];
@@ -155,30 +183,147 @@ export function computeMeshDiscreteCurvature(
     }
   }
 
-  const out: MeshCurvatureVertex[] = [];
-  let totalGaussianCurvature = 0;
-  let weightedAbsH = 0;
-  let weightedK = 0;
+  // Identify open-mesh boundary vertices via boundary edge multiplicity === 1 (#5300)
+  const isBoundary = new Uint8Array(nVerts);
+  for (const [key, count] of edgeCounts) {
+    if (count === 1) {
+      const hi = key % nVerts;
+      const lo = (key - hi) / nVerts;
+      isBoundary[lo] = 1;
+      isBoundary[hi] = 1;
+    }
+  }
 
+  const unitNormals: [number, number, number][] = new Array(nVerts);
+  const hArr = new Float64Array(nVerts);
+  const kArr = new Float64Array(nVerts);
+  let totalGaussianCurvature = 0;
+
+  // Pass 1: Interior vertices use Meyer et al. (2003) cotangent H and 2*pi angle-deficit K
   for (let i = 0; i < nVerts; i++) {
-    const am = areaMixed[i];
     const nLen = Math.hypot(normX[i], normY[i], normZ[i]) || 1;
     const nx = normX[i] / nLen;
     const ny = normY[i] / nLen;
     const nz = normZ[i] / nLen;
+    unitNormals[i] = [nx, ny, nz];
 
-    let H = 0;
-    let K = 0;
-    if (am > 1e-18) {
+    const am = areaMixed[i];
+    if (!isBoundary[i] && am > 1e-18) {
       // K_vec = (1 / (2*A_mixed)) * laplacian, H = 0.5 * (K_vec . n)
       // Note: for convex outward sphere, (v_i - v_j) . n > 0 so H = +1/R > 0
       const kx = lapX[i] / (2 * am);
       const ky = lapY[i] / (2 * am);
       const kz = lapZ[i] / (2 * am);
-      H = 0.5 * (kx * nx + ky * ny + kz * nz);
+      hArr[i] = 0.5 * (kx * nx + ky * ny + kz * nz);
       const deficit = 2 * Math.PI - angleSum[i];
-      K = deficit / am;
+      kArr[i] = deficit / am;
       totalGaussianCurvature += deficit;
+    }
+  }
+
+  // Local quadratic height-patch fit h(u,v) = 0.5*a*u^2 + b*u*v + 0.5*c*v^2 for boundary vertices
+  // with no adjacent interior vertices (e.g. flat open patches or 1-ring open strips) (#5300).
+  const fitBoundaryQuadraticCurvature = (viIdx: number): { H: number; K: number } => {
+    const vi = mesh.vertices[viIdx];
+    const n = unitNormals[viIdx];
+    const sampleSet = new Set<number>(neighbors[viIdx]);
+    if (sampleSet.size < 4) {
+      for (const nb of neighbors[viIdx]) {
+        for (const nb2 of neighbors[nb]) {
+          if (nb2 !== viIdx) sampleSet.add(nb2);
+        }
+      }
+    }
+    if (sampleSet.size === 0) return { H: 0, K: 0 };
+
+    const refAxis: [number, number, number] = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const e1Raw = cross3(n, refAxis);
+    const e1Len = len3(e1Raw) || 1;
+    const e1: [number, number, number] = [e1Raw[0] / e1Len, e1Raw[1] / e1Len, e1Raw[2] / e1Len];
+    const e2 = cross3(n, e1);
+
+    // 3x3 normal equations for [a, b, c] with basis [0.5*u^2, u*v, 0.5*v^2]
+    const M = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const rhs = [0, 0, 0];
+    let maxAbsH = 0;
+    for (const j of sampleSet) {
+      const d = sub3(mesh.vertices[j], vi);
+      const u = dot3(d, e1);
+      const v = dot3(d, e2);
+      const h = dot3(d, n);
+      if (Math.abs(h) > maxAbsH) maxAbsH = Math.abs(h);
+      const b0 = 0.5 * u * u;
+      const b1 = u * v;
+      const b2 = 0.5 * v * v;
+      M[0] += b0 * b0; M[1] += b0 * b1; M[2] += b0 * b2;
+      M[3] += b1 * b0; M[4] += b1 * b1; M[5] += b1 * b2;
+      M[6] += b2 * b0; M[7] += b2 * b1; M[8] += b2 * b2;
+      rhs[0] += b0 * h; rhs[1] += b1 * h; rhs[2] += b2 * h;
+    }
+    if (maxAbsH <= 1e-12) return { H: 0, K: 0 };
+
+    const det3 = (
+      a00: number, a01: number, a02: number,
+      a10: number, a11: number, a12: number,
+      a20: number, a21: number, a22: number,
+    ) =>
+      a00 * (a11 * a22 - a12 * a21)
+      - a01 * (a10 * a22 - a12 * a20)
+      + a02 * (a10 * a21 - a11 * a20);
+
+    const reg = 1e-12 * Math.max(1, M[0] + M[4] + M[8]);
+    const a00 = M[0] + reg, a01 = M[1], a02 = M[2];
+    const a10 = M[3], a11 = M[4] + reg, a12 = M[5];
+    const a20 = M[6], a21 = M[7], a22 = M[8] + reg;
+    const D = det3(a00, a01, a02, a10, a11, a12, a20, a21, a22);
+    if (!Number.isFinite(D) || Math.abs(D) < 1e-24) return { H: 0, K: 0 };
+
+    const a = det3(rhs[0], a01, a02, rhs[1], a11, a12, rhs[2], a21, a22) / D;
+    const b = det3(a00, rhs[0], a02, a10, rhs[1], a12, a20, rhs[2], a22) / D;
+    const c = det3(a00, a01, rhs[0], a10, a11, rhs[1], a20, a21, rhs[2]) / D;
+    // Outward convex sphere has h = -(u^2 + v^2)/(2R) < 0 => a = c = -1/R => H = -0.5*(a+c) = +1/R
+    return { H: -0.5 * (a + c), K: a * c - b * b };
+  };
+
+  // Pass 2: Boundary vertices interpolate adjacent interior curvature (or fit local quadratic patch)
+  for (let i = 0; i < nVerts; i++) {
+    const am = areaMixed[i];
+    if (!isBoundary[i] || am <= 1e-18) continue;
+
+    let wSum = 0;
+    let hSum = 0;
+    let kSum = 0;
+    const vi = mesh.vertices[i];
+    for (const j of neighbors[i]) {
+      if (!isBoundary[j] && areaMixed[j] > 1e-18) {
+        const dist = len3(sub3(mesh.vertices[j], vi));
+        const w = 1 / Math.max(dist, 1e-9);
+        wSum += w;
+        hSum += w * hArr[j];
+        kSum += w * kArr[j];
+      }
+    }
+    if (wSum > 0) {
+      hArr[i] = hSum / wSum;
+      kArr[i] = kSum / wSum;
+    } else {
+      const fitted = fitBoundaryQuadraticCurvature(i);
+      hArr[i] = fitted.H;
+      kArr[i] = fitted.K;
+    }
+    totalGaussianCurvature += kArr[i] * am;
+  }
+
+  const out: MeshCurvatureVertex[] = [];
+  let weightedAbsH = 0;
+  let weightedK = 0;
+
+  for (let i = 0; i < nVerts; i++) {
+    const am = areaMixed[i];
+    const [nx, ny, nz] = unitNormals[i];
+    const H = hArr[i];
+    const K = kArr[i];
+    if (am > 1e-18) {
       weightedAbsH += Math.abs(H) * am;
       weightedK += K * am;
     }
