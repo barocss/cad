@@ -426,7 +426,14 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
     converged = Number.isFinite(maxResidualC) && alpha > 0;
   }
 
-  // Compute heat flux magnitude |q| = k * |grad(T)| and temperature stats
+  // Compute heat flux magnitude |q| including boundary half-cell wall fluxes (Dirichlet/convection/heat-flux) (#5299)
+  const fMinX = faceTerm(bcMinX, dx, gx);
+  const fMaxX = faceTerm(bcMaxX, dx, gx);
+  const fMinY = faceTerm(bcMinY, dy, gy);
+  const fMaxY = faceTerm(bcMaxY, dy, gy);
+  const fMinZ = faceTerm(bcMinZ, dz, gz);
+  const fMaxZ = faceTerm(bcMaxZ, dz, gz);
+
   const heatFluxMagWPerM2 = new Float64Array(nTotal);
   let minTempC = Infinity, maxTempC = -Infinity, sumT = 0, maxHeatFluxWPerM2 = 0;
 
@@ -439,16 +446,35 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
         if (tc > maxTempC) maxTempC = tc;
         sumT += tc;
 
-        const dTdx = ix > 0 && ix < nx - 1
-          ? (T[c + 1] - T[c - 1]) / (2 * dx)
-          : ix === 0 ? (T[c + 1] - tc) / dx : (tc - T[c - 1]) / dx;
-        const dTdy = iy > 0 && iy < ny - 1
-          ? (T[c + nx] - T[c - nx]) / (2 * dy)
-          : iy === 0 ? (T[c + nx] - tc) / dy : (tc - T[c - nx]) / dy;
-        const dTdz = iz > 0 && iz < nz - 1
-          ? (T[c + nx * ny] - T[c - nx * ny]) / (2 * dz)
-          : iz === 0 ? (T[c + nx * ny] - tc) / dz : (tc - T[c - nx * ny]) / dz;
-        const qMag = k * Math.hypot(dTdx, dTdy, dTdz);
+        const qxInt = nx <= 1
+          ? 0
+          : ix > 0 && ix < nx - 1
+            ? (k * (T[c + 1] - T[c - 1])) / (2 * dx)
+            : ix === 0 ? (k * (T[c + 1] - tc)) / dx : (k * (tc - T[c - 1])) / dx;
+        const qyInt = ny <= 1
+          ? 0
+          : iy > 0 && iy < ny - 1
+            ? (k * (T[c + nx] - T[c - nx])) / (2 * dy)
+            : iy === 0 ? (k * (T[c + nx] - tc)) / dy : (k * (tc - T[c - nx])) / dy;
+        const qzInt = nz <= 1
+          ? 0
+          : iz > 0 && iz < nz - 1
+            ? (k * (T[c + nx * ny] - T[c - nx * ny])) / (2 * dz)
+            : iz === 0 ? (k * (T[c + nx * ny] - tc)) / dz : (k * (tc - T[c - nx * ny])) / dz;
+
+        let qx = Math.abs(qxInt);
+        if (ix === 0) qx = Math.max(qx, Math.abs((fMinX.rhs - fMinX.coeff * tc) * dx));
+        if (ix === nx - 1) qx = Math.max(qx, Math.abs((fMaxX.rhs - fMaxX.coeff * tc) * dx));
+
+        let qy = Math.abs(qyInt);
+        if (iy === 0) qy = Math.max(qy, Math.abs((fMinY.rhs - fMinY.coeff * tc) * dy));
+        if (iy === ny - 1) qy = Math.max(qy, Math.abs((fMaxY.rhs - fMaxY.coeff * tc) * dy));
+
+        let qz = Math.abs(qzInt);
+        if (iz === 0) qz = Math.max(qz, Math.abs((fMinZ.rhs - fMinZ.coeff * tc) * dz));
+        if (iz === nz - 1) qz = Math.max(qz, Math.abs((fMaxZ.rhs - fMaxZ.coeff * tc) * dz));
+
+        const qMag = Math.hypot(qx, qy, qz);
         heatFluxMagWPerM2[c] = qMag;
         if (qMag > maxHeatFluxWPerM2) maxHeatFluxWPerM2 = qMag;
       }
@@ -560,6 +586,49 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
     }
   }
 
+  // Verify at least one open fluid path connects inlet (x=0) to outlet (x=nx-1) (#5299).
+  // Without an open path, Zou-He velocity inlet continuously injects mass into a sealed chamber.
+  const visited = new Uint8Array(nCells);
+  const queue = new Int32Array(nCells);
+  let qHead = 0;
+  let qTail = 0;
+  for (let y = 0; y < ny; y++) {
+    const startIdx = y * nx;
+    if (!solid[startIdx]) {
+      visited[startIdx] = 1;
+      queue[qTail++] = startIdx;
+    }
+  }
+  let outletReachable = false;
+  while (qHead < qTail) {
+    const cur = queue[qHead++];
+    const cx = cur % nx;
+    const cy = (cur - cx) / nx;
+    if (cx === nx - 1) {
+      outletReachable = true;
+      break;
+    }
+    const pushNb = (nxPos: number, nyPos: number) => {
+      if (nxPos < 0 || nxPos >= nx) return;
+      const wy = channelWalls ? nyPos : (nyPos + ny) % ny;
+      if (wy < 0 || wy >= ny) return;
+      const nb = wy * nx + nxPos;
+      if (!solid[nb] && !visited[nb]) {
+        visited[nb] = 1;
+        queue[qTail++] = nb;
+      }
+    };
+    pushNb(cx + 1, cy);
+    pushNb(cx - 1, cy);
+    pushNb(cx, cy + 1);
+    pushNb(cx, cy - 1);
+  }
+  if (!outletReachable) {
+    throw new RangeError(
+      'solveLbmCfd2D: channel is completely blocked between inlet (x=0) and outlet (x=nx-1); no open fluid path exists',
+    );
+  }
+
   let f = new Float64Array(nCells * 9);
   let fNext = new Float64Array(nCells * 9);
   const feqBuf = new Float64Array(9);
@@ -606,8 +675,16 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
           mx += fq * D2Q9_EX[q];
           my += fq * D2Q9_EY[q];
         }
-        if (!Number.isFinite(rho) || !(rho > 1e-6) || !Number.isFinite(mx) || !Number.isFinite(my)) {
-          throw new RangeError(`solveLbmCfd2D: numerical divergence detected at step ${step + 1}, cell (${x},${y})`);
+        if (
+          !Number.isFinite(rho)
+          || !(rho > 1e-6)
+          || Math.abs(rho - 1) > 0.5
+          || !Number.isFinite(mx)
+          || !Number.isFinite(my)
+        ) {
+          throw new RangeError(
+            `solveLbmCfd2D: numerical divergence or compressibility limit exceeded (rho=${rho.toFixed(4)}) at step ${step + 1}, cell (${x},${y})`,
+          );
         }
         const invRho = 1 / rho;
         const ux = mx * invRho;
@@ -681,8 +758,10 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
         continue;
       }
       const sp = Math.hypot(uxArr[i], uyArr[i]);
-      if (!Number.isFinite(sp) || !Number.isFinite(rhoArr[i])) {
-        throw new RangeError(`solveLbmCfd2D: non-finite final flow field at cell (${x},${y})`);
+      if (!Number.isFinite(sp) || !Number.isFinite(rhoArr[i]) || Math.abs(rhoArr[i] - 1) > 0.3) {
+        throw new RangeError(
+          `solveLbmCfd2D: final flow field violates low-Mach incompressibility (rho=${rhoArr[i].toFixed(4)}) at cell (${x},${y})`,
+        );
       }
       speed[i] = sp;
       if (sp > maxSpeedLU) maxSpeedLU = sp;

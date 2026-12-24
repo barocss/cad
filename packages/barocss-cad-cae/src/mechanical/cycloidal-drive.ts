@@ -73,46 +73,64 @@ export function analyzeCycloidalDrive(
   }
 
   const profilePointsMm: [number, number][] = [];
-  let minConvexRadius = Infinity;
-  let maxPressureAngleRad = 0;
-  let maxRadius = 0;
-  let minRadius = Infinity;
-
   for (let i = 0; i < samples; i++) {
     const th = (2 * Math.PI * i) / samples;
     const phi = z1 * th;
 
     // Contact pressure angle psi(theta)
     const psi = Math.atan2(Math.sin(phi), 1 / K1 - Math.cos(phi));
-    if (Math.abs(psi) > maxPressureAngleRad) {
-      maxPressureAngleRad = Math.abs(psi);
-    }
 
     // Exact equidistant curtate epitrochoid point (outward normal angle is th - psi for base Rp*cos(th) - e*cos(z2*th))
     const x = Rp * Math.cos(th) - rr * Math.cos(th - psi) - e * Math.cos(z2 * th);
     const y = Rp * Math.sin(th) - rr * Math.sin(th - psi) - e * Math.sin(z2 * th);
     profilePointsMm.push([x, y]);
+  }
 
-    const r = Math.hypot(x, y);
-    if (r > maxRadius) maxRadius = r;
-    if (r < minRadius) minRadius = r;
+  // Evaluate aliasing-free lobe invariants over a single symmetric half-lobe phi in [0, pi]
+  // plus exact closed-form Litvin extrema so high reduction ratios (z1 up to 1000) never alias (#5281).
+  let minConvexRadius = Infinity;
+  let maxRadius = 0;
+  let minRadius = Infinity;
 
-    // Exact base epitrochoid analytical curvature for undercut check:
-    // X(th) = Rp*cos(th) - e*cos(z2*th), Y(th) = Rp*sin(th) - e*sin(z2*th)
-    const xp = -Rp * Math.sin(th) + e * z2 * Math.sin(z2 * th);
-    const yp = Rp * Math.cos(th) - e * z2 * Math.cos(z2 * th);
-    const xpp = -Rp * Math.cos(th) + e * z2 * z2 * Math.cos(z2 * th);
-    const ypp = -Rp * Math.sin(th) + e * z2 * z2 * Math.sin(z2 * th);
-    const speedSq = xp * xp + yp * yp;
-    const cross = xp * ypp - yp * xpp;
-    // Outward convex curvature has cross > 0; inward offset by rr forms a cusp if R_base <= rr
-    if (cross > 1e-12) {
+  const evalBaseConvexRhoAtCosPhi = (u: number): void => {
+    const speedSq = Rp * Rp * Math.max(0, 1 + K1 * K1 - 2 * K1 * u);
+    const cross = Rp * Rp * (1 + K1 * K1 * z2 - K1 * (1 + z2) * u);
+    if (cross > 1e-12 && speedSq > 0) {
       const rhoBase = Math.pow(speedSq, 1.5) / cross;
       if (rhoBase < minConvexRadius) {
         minConvexRadius = rhoBase;
       }
     }
+  };
+
+  // Exact closed-form Litvin critical point for minimum convex base curvature radius
+  const uStar = (2 - z2 + K1 * K1 * (2 * z2 - 1)) / (K1 * (z2 + 1));
+  if (uStar >= -1 && uStar <= 1) {
+    evalBaseConvexRhoAtCosPhi(uStar);
   }
+  evalBaseConvexRhoAtCosPhi(1);
+  evalBaseConvexRhoAtCosPhi(-1);
+
+  const HALF_LOBE_SCAN_STEPS = 720;
+  for (let i = 0; i <= HALF_LOBE_SCAN_STEPS; i++) {
+    const phi = (Math.PI * i) / HALF_LOBE_SCAN_STEPS;
+    const cosPhi = Math.cos(phi);
+    const sinPhi = Math.sin(phi);
+    const psi = Math.atan2(sinPhi, 1 / K1 - cosPhi);
+
+    // Radius in rotating frame (independent of theta, depends only on lobe phase phi = z1 * theta)
+    const xRot = Rp - rr * Math.cos(psi) - e * cosPhi;
+    const yRot = rr * Math.sin(psi) - e * sinPhi;
+    const r = Math.hypot(xRot, yRot);
+    if (r > maxRadius) maxRadius = r;
+    if (r < minRadius) minRadius = r;
+
+    evalBaseConvexRhoAtCosPhi(cosPhi);
+  }
+
+  // Exact closed-form maximum contact pressure angle: psi_max = asin(K1) for K1 < 1
+  const maxPressureAngleRad =
+    K1 < 1 ? Math.asin(K1) : K1 === 1 ? Math.PI / 2 : Math.PI;
 
   const undercutFree = K1 < 1.0 && minConvexRadius > rr;
 

@@ -325,3 +325,110 @@ test('emitGatedGCode switches active tool envelope on T{n} M6 during multi-tool 
   assert.ok(gated.verification.replay.collisionCount >= 3, `expected >= 3 T2 collisions, got ${gated.verification.replay.collisionCount}`);
   assert.equal(gated.verification.replay.collisionCount, directMultiTool.collisions.length);
 });
+
+test('#5289 emitGatedGCode blocks G1 fixture cuts, plunge holder-stock crashes, stock-bottom through-cuts, and G2/G3 arc collisions', () => {
+  const tool = { number: 1, kind: 'flat-endmill', diameterMM: 6, fluteLengthMM: 12 };
+  const holder = { diameterMM: 32, lengthMM: 45, fluteLengthMM: 12 };
+  const stock = {
+    minX: 0,
+    minY: 0,
+    maxX: 60,
+    maxY: 60,
+    stockTopZMM: 14,
+    stockBottomZMM: 0,
+    nx: 40,
+    ny: 40,
+    holder,
+  };
+  const fixtures = [
+    { id: 'VISE_JAW', min: [0, 0, 0], max: [60, 5, 14] },
+    { id: 'TABLE', min: [-10, -10, -20], max: [70, 70, -0.5] },
+  ];
+
+  // 1. Deep plunge Z=-46 mm on 14 mm stock -> hits holder-stock, stock-bottom, and TABLE fixture
+  const deepPlungeTp = {
+    operation: 'roughing',
+    tool,
+    params: { spindleRpm: 10000, feedRateMMPerMin: 600, safeZMM: 20, stepdownMM: 5 },
+    moves: [
+      { kind: 'rapid', x: 30, y: 30, z: 20 },
+      { kind: 'plunge', x: 30, y: 30, z: -46 },
+      { kind: 'rapid', x: 30, y: 30, z: 20 },
+    ],
+    stats: { moveCount: 3, cuttingLengthMM: 66, rapidLengthMM: 66, estimatedTimeSec: 8, minZMM: -46, maxZMM: 20 },
+  };
+  assert.throws(
+    () => emitGatedGCode([deepPlungeTp], {
+      mode: 'release',
+      dialect: 'fanuc',
+      verification: {
+        stock: { ...stock, fixtures },
+        clearance: { stock, fixtures, holder, startPosition: [0, 0, 20] },
+      },
+    }),
+    CamGCodeReleaseGateError,
+  );
+
+  // 2. Cutting (G1) move straight through VISE_JAW (Y=2, Z=5)
+  const viseCutTp = {
+    operation: 'profile-2d',
+    tool,
+    params: { spindleRpm: 10000, feedRateMMPerMin: 600, safeZMM: 20, stepdownMM: 5 },
+    moves: [
+      { kind: 'rapid', x: 10, y: 20, z: 20 },
+      { kind: 'plunge', x: 10, y: 20, z: 5 },
+      { kind: 'cut', x: 10, y: 2, z: 5 },
+      { kind: 'rapid', x: 10, y: 2, z: 20 },
+    ],
+    stats: { moveCount: 4, cuttingLengthMM: 33, rapidLengthMM: 15, estimatedTimeSec: 5, minZMM: 5, maxZMM: 20 },
+  };
+  assert.throws(
+    () => emitGatedGCode([viseCutTp], {
+      mode: 'release',
+      dialect: 'fanuc',
+      verification: {
+        stock: { ...stock, fixtures },
+        clearance: { stock, fixtures, holder, startPosition: [0, 0, 20] },
+      },
+    }),
+    CamGCodeReleaseGateError,
+  );
+
+  // 3. validateGCodeRapidClearance parses G2/G3 modals: helical G2 after G0 is NOT a diagonal rapid descent,
+  // and full-circle G2 I10 J0 (with X/Y/Z omitted) detects fixture collision along the swept arc bulge.
+  const helicalArcGcode = [
+    'G21 G90 G94 G17',
+    'G0 Z20',
+    'G0 X20 Y20',
+    'G1 Z10 F600',
+    'G2 X20 Y20 Z6 I5 J0',
+    'G0 Z20',
+    'M30',
+  ].join('\n');
+  const helicalCheck = validateGCodeRapidClearance(helicalArcGcode, tool, {
+    dialect: 'fanuc',
+    units: 'mm',
+    startPosition: [0, 0, 20],
+    fixtures: [{ id: 'VISE_JAW', min: [0, 0, 0], max: [60, 5, 14] }],
+  });
+  assert.equal(helicalCheck.ok, true, `helical G2 must not false-trigger diagonal rapid descent: ${JSON.stringify(helicalCheck)}`);
+  assert.equal(helicalCheck.feedMovesChecked, 2);
+
+  const fullCircleHitGcode = [
+    'G21 G90 G94 G17',
+    'G0 Z20',
+    'G0 X20 Y12',
+    'G1 Z5 F600',
+    'G2 I0 J-10', // full circle centered at (20, 2) sweeps down to Y=-8 through VISE_JAW (Y: 0..5)
+    'G0 Z20',
+    'M30',
+  ].join('\n');
+  const arcHitCheck = validateGCodeRapidClearance(fullCircleHitGcode, tool, {
+    dialect: 'fanuc',
+    units: 'mm',
+    startPosition: [0, 0, 20],
+    fixtures: [{ id: 'VISE_JAW', min: [0, 0, 0], max: [60, 5, 14] }],
+  });
+  assert.equal(arcHitCheck.ok, false);
+  assert.ok(arcHitCheck.collisions.some(c => c.target === 'fixture' && c.fixtureId === 'VISE_JAW'));
+});

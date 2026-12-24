@@ -40,4 +40,51 @@ test('Wave 24 Item 2 (#2398) — Cycloidal Pin-Wheel Speed Reducer (Epitrochoid 
     });
     assert.equal(undercut.undercutFree, false);
   });
+
+  await t.test('high-ratio z1=360 with default 360 profile samples avoids Nyquist aliasing and catches undercut (#5281)', () => {
+    const z1 = 360;
+    const z2 = 361;
+    const Rp = 100;
+    const K1 = 0.75;
+    const e = (K1 * Rp) / z2;
+    const rr = 3.0;
+    const drive = analyzeCycloidalDrive({
+      lobeCount: z1,
+      pinCircleRadiusMm: Rp,
+      eccentricityMm: e,
+      pinRollerRadiusMm: rr,
+      discThicknessMm: 15,
+      outputTorqueNm: 250,
+    });
+
+    const exactToothDepth = 2 * e;
+    const exactMaxPsiDeg = (Math.asin(K1) * 180) / Math.PI; // 48.5904 deg
+    // Undercut profile does not collapse to 0 depth (outer - root >= 2*e; cusp protrudes further when rr > rho_min)
+    assert.ok(
+      drive.discOuterRadiusMm - drive.discRootRadiusMm >= exactToothDepth - 1e-6,
+      `expected non-collapsed tooth depth >= ${exactToothDepth.toFixed(6)}, got ${(drive.discOuterRadiusMm - drive.discRootRadiusMm).toFixed(6)}`,
+    );
+    assert.ok(
+      Math.abs(drive.maxPressureAngleDeg - exactMaxPsiDeg) < 1e-6,
+      `expected maxPressureAngleDeg=${exactMaxPsiDeg.toFixed(4)}, got ${drive.maxPressureAngleDeg.toFixed(4)}`,
+    );
+    // Exact Litvin minimum convex curvature radius for z1=360, Rp=100, K1=0.75 is 0.946803 mm < rr=3.0 mm
+    assert.ok(
+      Math.abs(drive.minConvexCurvatureRadiusMm - 0.946803) < 1e-4,
+      `expected minConvexCurvatureRadiusMm~=0.9468, got ${drive.minConvexCurvatureRadiusMm}`,
+    );
+    assert.equal(drive.undercutFree, false);
+
+    // Safe high-ratio case (z1=180, smaller roller rr=0.5 mm < rho_min)
+    const safeHigh = analyzeCycloidalDrive({
+      lobeCount: 180,
+      pinCircleRadiusMm: 100,
+      eccentricityMm: (0.65 * 100) / 181,
+      pinRollerRadiusMm: 0.5,
+      discThicknessMm: 15,
+      outputTorqueNm: 250,
+    });
+    assert.equal(safeHigh.undercutFree, true);
+    assert.ok(Math.abs(safeHigh.maxPressureAngleDeg - (Math.asin(0.65) * 180) / Math.PI) < 1e-6);
+  });
 });

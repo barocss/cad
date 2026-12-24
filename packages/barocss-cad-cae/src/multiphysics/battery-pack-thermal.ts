@@ -205,8 +205,10 @@ export function analyzeBatteryPackThermal(
   if (input.durationS !== undefined) {
     if (input.durationS < 0) throw new Error('durationS must be non-negative.');
     const decay = Math.exp(-input.durationS / thermalTimeConstantS);
-    transientMaxCellTempC =
+    const endCellTempC =
       steadyStateMaxCellTempC + (tInit - steadyStateMaxCellTempC) * decay;
+    // Monotonic 1st-order ODE reaches its peak over [0, durationS] at either t=0 or t=durationS (#5299).
+    transientMaxCellTempC = Math.max(tInit, endCellTempC);
   }
 
   const refPeakTemp = transientMaxCellTempC ?? steadyStateMaxCellTempC;

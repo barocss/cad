@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { evaluateDoc, type BodyResult } from '../src/engine/evaluate';
 import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
 import { withLook } from '../src/app/bodies';
-import { draftField } from '../src/mould/draft';
+import { draftField, draftSamples } from '../src/mould/draft';
 import { printability } from '../src/print/rules';
 import { dispatchTool } from '../src/chat/tools';
 
@@ -93,4 +93,15 @@ test('IM2 through the agent\'s tools: query.draft (v1 draft) judges curved faces
   assert.ok(!r.isError, r.content);
   const spec = JSON.parse((await dispatchTool(r.state, 'check_spec', {}, evaluate)).content);
   assert.deepEqual([spec.summary.pass, spec.summary.fail], [1, 0], JSON.stringify(spec).slice(0, 400));
+});
+
+test('#5300 draftField and draftSamples refuse zero/non-finite pull vector and out-of-range minDeg', () => {
+  const doc = extrude({ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] }, 10);
+  const bodies = bodiesOf(doc);
+  assert.throws(() => draftField(doc, bodies, [0, 0, 0], 2), RangeError);
+  assert.throws(() => draftField(doc, bodies, [Number.NaN, 0, 1], 2), RangeError);
+  assert.throws(() => draftField(doc, bodies, [0, 0, 1], 95), RangeError);
+  assert.throws(() => draftField(doc, bodies, [0, 0, 1], -1), RangeError);
+  assert.throws(() => draftSamples(doc, bodies[0], [0, 0, 0]), RangeError);
+  assert.throws(() => draftSamples(doc, bodies[0], [0, Number.POSITIVE_INFINITY, 0]), RangeError);
 });
