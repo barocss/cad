@@ -4,6 +4,52 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.97] - 2026-12-24
+
+### Fixed
+- **C0 Knot Sheet Split, 3D Spline Frame Projection, Cap-Role TNP Expect & Open-Arc Closure (#5272, #5279, refs #5277, #5280)**: Integrated `computeSheetMeanNormal` across non-degenerate knot spans to avoid C0 interior knot derivative crashes in `splitSolidWithSheet`; projected 3D splines onto active orthonormal plane frames in `splitSolidWithCurve`; scoped `checkExpected` cap-role comparisons to eliminate false `[REFERENCE_MOVED]` failures on >3× extrude height growth; stopped `@barocss/cad-model` open-arc helpers from wrapping 1-segment open arcs to 360°.
+- **Rational NURBS Loft Weights & COPV/VIV Diagnostics (#5242, #5243, #5245)**: Preserved homogeneous rational NURBS weights, unified section knot bases, and split C0 creases in `loftSurfaceSheet`; diagnosed COPV Clairaut polar-boss aperture bridging and resolved super-resonant VIV lock-in contradictions.
+- **Actuator E-Stop Peak Torque & Link Inertia (#5249, #5252)**: Resolved bidirectional E-stop peak torque underestimation, mid-cruise outstretched load inertia misses, and null-doc/shifted-CoM link inertia.
+- **Mimic/Cam Follower Limits & 3D Rodrigues Cam Support (#5251, #5254)**: Enforced mimic/cam follower path limits, sparse waypoint state hold, full 3D Rodrigues cam support, and workspace follower-limit filtering.
+- **Flexible Slot Mates, Dead-Center Escape & Mirror/Hinge-Cable (#5250, #5255)**: Supported flexible sub-assembly slot mates, multi-DOF dead-center escape, off-origin/handed mirror overrides, and rotated hinge-cable obstacle checks.
+
+## [0.5.96] - 2026-12-24
+
+### Fixed
+- **Concave Step-Ledge Draft Wedge Clamp (#5262, #5266)**: Clamped draft wedge expansion to `0` at concave step-ledge boundaries in `part-face-finish.ts` to prevent `shell self-touches` on Draft after multi-face extrude.
+
+## [0.5.95] - 2026-12-23
+
+### Added
+- **Opposite-Direction Negative Extrude & Simultaneous Multi-Face Extrude (#5259, #5260)**: Allowed negative one-side extrude heights (`min: -10000`) and simultaneous multi-face extrude (`join`/`cut`/`new`).
+
+## [0.5.94] - 2026-12-23
+
+### Added
+- **Exact Analytic Split by Sketch Curve & Split by Surface (#5256, #5257)**: Added analytic curve/surface solid splitting in `@barocss/cad` and `@barocss/cad-model` with AnTT verification.
+- **Phase 3 Nonlinear Sheet-Metal Forming & Springback CalculiX Export (#5239, #5253)**: Added nonlinear sheet-forming CalculiX deck export and springback analysis in `@barocss/cad-cae`.
+
+## [0.5.93] - 2026-12-23
+
+### Added
+- **Phase 2 Spring/Damper Mates & Multi-DOF Rigid Contact/Friction Solver (#5238, #5246, #5248)**: Added spring/damper mates, multi-DOF rigid contact/friction solving, and `KinematicsAndContact.antt`.
+
+### Fixed
+- **TNP Heal, CRDT Cycles, Anti-Tunneling & Planar Region Extractor (#5170, #5166, #5165, #5247)**: Hardened semantic TNP heal, CRDT cycle detection, null guards, contact-sweep anti-tunneling, undriven couplers, and planar region extraction.
+
+## [0.5.92] - 2026-12-23
+
+### Performance
+- **3.5× Faster `@barocss/cad-model` Type-Check (#5201, #5244)**: Eliminated quadratic `ModelNode` union narrowing in TypeScript type-checking.
+
+### Fixed
+- **Sheet Springback, IGES/ECAD, NURBS, CAM/Mold/Ergonomics & Assembly Kinematics (#5202, #5214–#5216, #5227–#5230, #5240–#5241)**: Resolved Wave 53/72A/73A/74A core kernel, sheet-metal springback/obround, frame perf, 3D ball-joint closed loops, half-turn IK sign flip, and unilateral joint-limit defects.
+
+## [0.5.91] - 2026-12-23
+
+### Performance & Fixed
+- **Conforming SubD Strips, Exact Cylinder+Torus Pocket Loops & Curved Arrangement Outer Cycle (#5096, #5097, #5151, #5154, #5156, #5157)**: Enforced `O(F)` T-junction-free regular strips in `convertSubdToMinimalNurbsBrep`, added exact analytic cylinder+torus pocket loops and structured sweep-fillet refusals, and fixed unique outer negative cycle handling in `curved-arrangement`.
+
 ## [0.5.90] - 2026-12-23
 
 ### Performance
