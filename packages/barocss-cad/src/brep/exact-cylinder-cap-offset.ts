@@ -6,6 +6,14 @@ import { validateSurface } from '../core/math.js';
 import { len } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
+
+const withoutLineage = (brep: Brep): Omit<Brep, 'lineage'> => {
+  const { lineage: _lineage, ...rest } = brep;
+  void _lineage;
+  return rest;
+};
+const sameBrep = (a: Brep, b: Brep): boolean => JSON.stringify(withoutLineage(a)) === JSON.stringify(withoutLineage(b));
+
 import { encloseAxialSideTrims, mapCapStation } from './bored-cap-offset.js';
 
 type Source = { id: string; surface: Surface; thickness: number; side?: 'normal' | 'reverse' | 'both' };
@@ -48,7 +56,7 @@ function admitted(brep: Brep, faceName: string, source: Source) {
     // Reuse the exact dyadic two-quarter admission and the actual native producer, not a circle fit.
     // Equality binds every current support, trim, name and ID to the original authored Thicken.
     const original = thickenCylinderSolid(source);
-    if (JSON.stringify(brep) !== JSON.stringify(original)) return;
+    if (!sameBrep(brep, original)) return;
     const [a, b] = source.surface.controlPoints[0], lo = Math.min(a[2], b[2]), hi = Math.max(a[2], b[2]);
     const upper = `${source.id}.${a[2] < b[2] ? 'v-max' : 'v-min'}`;
     const lower = `${source.id}.${a[2] < b[2] ? 'v-min' : 'v-max'}`;
@@ -178,7 +186,7 @@ function admittedSecondWall(brep: Brep, faceName: string, source: Source, prior:
     const first = admittedWall(original, prior.face, source), next = admittedWall(original, faceName, source);
     if (!first || !next || first.skin === next.skin) return;
     const replay = offsetWall(original, source, first, prior.distance);
-    if (JSON.stringify(brep) !== JSON.stringify(replay)) return;
+    if (!sameBrep(brep, replay)) return;
     const moving = brep.faces.find(face => face.id === next.moving.id)!, fixed = brep.faces.find(face => face.id === first.moving.id)!;
     const support = faceGeometry(moving), retained = faceGeometry(fixed);
     if (support.kind !== 'cylinder' || retained.kind !== 'cylinder') return;
@@ -234,7 +242,7 @@ function admittedMixed(brep: Brep, faceName: string, source: Source, prior: Prio
     const cap = admitted(original, upper, source), wall = admittedWall(original, radialFirst ? prior.face : faceName, source);
     if (!cap || cap.sign !== 1 || !wall) return;
     const replay = radialFirst ? offsetWall(original, source, wall, prior.distance) : offsetCap(original, cap, prior.distance);
-    if (JSON.stringify(brep) !== JSON.stringify(replay)) return;
+    if (!sameBrep(brep, replay)) return;
     return { original, cap, wall, radialFirst, upper };
   } catch { return; }
 }
@@ -366,7 +374,7 @@ function admittedWallAfterReplacement(brep: Brep, faceName: string, source: Sour
     const original = thickenCylinderSolid(source), cap = admitted(original, prior.face, source), wall = admittedWall(original, faceName, source);
     if (!cap || cap.sign !== 1 || !wall) return;
     const replay = replaceCap(original, cap, prior.plane);
-    if (JSON.stringify(brep) !== JSON.stringify(replay)) return;
+    if (!sameBrep(brep, replay)) return;
     return { original, cap, wall };
   } catch { return; }
 }
@@ -405,7 +413,7 @@ export function offsetExactSemicylinderOuterAfterPairedEditsIfAdmitted(current: 
   if (admittedWall(original, wall.face, source)?.skin !== 'outer') return;
   const replay = wallFirst ? replaceExactSemicylinderCapAfterWallIfAdmitted(first, cap.face, source, wall, cap.plane)
     : offsetExactSemicylinderWallAfterReplacementIfAdmitted(first, wall.face, source, cap, wall.distance);
-  if (!replay || JSON.stringify(replay) !== JSON.stringify(current)) return;
+  if (!replay || !sameBrep(replay, current)) return;
   const total = wall.distance + distance;
   if (total === 0) return replaceExactSemicylinderCapIfAdmitted(original, cap.face, source, cap.plane);
   const updatedWall = offsetExactSemicylinderOuterWallIfAdmitted(original, wall.face, source, total);

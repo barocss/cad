@@ -78,7 +78,21 @@ export const primitives: Command[] = [
     fields: () => BEVEL_GEAR_FIELDS,
     defaults: ctx => ({ m: 2, teeth: 20, mate: 40, sigma: 90, b: 10, bore: 8, backlash: 0, spiral: 0, hand: 'left', rc: 0, ...beside(ctx, 30) }),
     place: centred,
-    handles: (_, v) => { const [m, z, x, y, zz] = n(v, 'm', 'teeth', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z / 2, y, zz], X)]; },
+    handles: (_, v) => {
+      const [m, z, zm, sigma, b, x, y, zz] = n(v, 'm', 'teeth', 'mate', 'sigma', 'b', 'x', 'y', 'z');
+      const Sigma = (Number.isFinite(sigma) && sigma > 0 && sigma < 180 ? sigma : 90) * Math.PI / 180;
+      const delta = z > 0 && zm > 0 ? Math.atan2(Math.sin(Sigma), zm / z + Math.cos(Sigma)) : Math.PI / 4;
+      const sinD = Math.sin(delta), cosD = Math.cos(delta);
+      const Re = sinD > 1e-6 ? (m * z) / (2 * sinD) : m * z / 2;
+      const Ri = Math.max(0.5, Re - b);
+      const tipPolar = delta + (Re > 1e-6 ? Math.atan(m / Re) : 0);
+      const low = Ri * Math.cos(tipPolar);
+      const apexZ = zz - low;
+      return [
+        puck([x, y, zz]),
+        arrow('b', [x + Re * sinD, y, apexZ + Re * cosD], [sinD, 0, cosD], { min: 0.5 }),
+      ];
+    },
     build: (ctx, v) => {
       const [m, z, zm, sigma, b, bore, backlash, x, y, zz, beta, rc] = n(v, 'm', 'teeth', 'mate', 'sigma', 'b', 'bore', 'backlash', 'x', 'y', 'z', 'spiral', 'rc');
       // (Standing on At Z: its apex below by the toe's lowest point, Ri cos(δ + θa), the teeth above it.)
@@ -95,7 +109,7 @@ export const primitives: Command[] = [
     defaults: ctx => ({ m: 3, starts: 2, d1: 44, hand: 'right', wheel: 'cylindrical', form: 'ZI', z2: 30, b: 20, bore: 20, wbore: 12, backlash: 0, ...beside(ctx, 60) }),
     // (Not placed at the pointer: placed commands fill the top bar's shapes strip, which is full at 1440 px — one more
     // pushes the page sideways. It sits in the side toolbar, which scrolls; its position by its fields.)
-    handles: (_, v) => { const [m, z2, x, y, zz] = n(v, 'm', 'z2', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z2 / 2, y, zz], X)]; },
+    handles: (_, v) => { const [m, z2, b, x, y, zz] = n(v, 'm', 'z2', 'b', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z2 / 2, y, zz + b], Z)]; },
     build: (ctx, v) => {
       const [m, z1, d1, z2, b, bore, wbore, backlash, x, y, zz] = n(v, 'm', 'starts', 'd1', 'z2', 'b', 'bore', 'wbore', 'backlash', 'x', 'y', 'z'), hand = v.hand === 'left' ? 'left' as const : 'right' as const, throated = v.wheel === 'throated', form = throated || v.form === 'ZA' ? 'ZA' as const : 'ZI' as const;
       // (The wheel: a helical gear at β = γ of the worm's hand, its normal module m_x cos γ. The worm long enough for the
@@ -115,7 +129,7 @@ export const primitives: Command[] = [
     available: () => ok,
     fields: () => WORM_WHEEL_FIELDS,
     defaults: ctx => ({ m: 3, starts: 2, d1: 44, hand: 'right', z2: 30, b: 20, bore: 20, backlash: 0, ...beside(ctx, 60) }),
-    handles: (_, v) => { const [m, z2, x, y, zz] = n(v, 'm', 'z2', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z2 / 2, y, zz], X)]; },
+    handles: (_, v) => { const [m, z2, b, x, y, zz] = n(v, 'm', 'z2', 'b', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z2 / 2, y, zz + b], Z)]; },
     build: (ctx, v) => {
       const [m, z1, d1, z2, b, bore, backlash, x, y, zz] = n(v, 'm', 'starts', 'd1', 'z2', 'b', 'bore', 'backlash', 'x', 'y', 'z');
       const hand = v.hand === 'left' ? 'left' as const : 'right' as const;

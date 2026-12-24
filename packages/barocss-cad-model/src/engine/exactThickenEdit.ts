@@ -86,7 +86,11 @@ export function isExactThickenEdit(doc: StudioDoc, snapshot: CadPartSnapshot, in
         });
       }
     }
-    return expected !== undefined && canonical(expected) === canonical(brep);
+    if (expected === undefined) return false;
+    const { lineage: _el, ...expectedCore } = expected;
+    const { lineage: _bl, ...brepCore } = brep;
+    void _el; void _bl;
+    return canonical(expectedCore) === canonical(brepCore);
   } catch {
     return false;
   }

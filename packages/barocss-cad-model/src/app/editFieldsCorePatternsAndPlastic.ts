@@ -186,29 +186,29 @@ export function editFieldsCorePatternsAndPlastic(
       out.push({ kind: 'choice', key: 'region', label: 'Region snapshot', options: [{ value: '', label: 'Current region snapshot' }, ...eligibleFillPatternRegions({ nodes: [...nodes], parameters })], get: () => '', set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), region: fillRegionSnapshot({ nodes: [...n], parameters }, Number(v)) }) });
       [0, 1].forEach(k => number('anchor' + 'XY'[k], 'Reference ' + 'XY'[k], undefined, n => (n as typeof node).anchor[k], (n, v) => { const anchor = [...(n as typeof node).anchor] as [number, number]; anchor[k] = v; return { ...(n as typeof node), anchor }; }));
       number('spacing', 'X spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
-      number('count', 'Columns', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('count', 'Columns', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 1, max: 64 });
       number('spacing2', 'Y spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing2), (n, v) => ({ ...(n as typeof node), spacing2: v }));
-      number('count2', 'Rows', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }));
+      number('count2', 'Rows', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }), { min: 1, max: 64 });
       break;
     case 'curve-feature-pattern':
       out.push({ kind: 'choice', key: 'path', label: 'Path', options: [...('objectId' in node.path ? [] : [{ value: '', label: 'Inline path' }]), ...eligibleCurvePatternPaths(scope?.doc ?? {})], get: n => { const p = self<typeof node>(n).path; return 'objectId' in p ? p.objectId : ''; }, set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), path: { objectId: v } }) });
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
-      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 2, max: 64 });
       break;
     case 'rectangular-feature-pattern': {
       const directions = axes(node.source ? ['x', 'y'] : ['x', 'y', 'z']);
       out.push({ kind: 'choice', key: 'axis', label: 'First direction', options: directions, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('spacing', 'First spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
-      number('count', 'First count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('count', 'First count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 1, max: 64 });
       out.push({ kind: 'choice', key: 'axis2', label: 'Second direction', options: directions, get: n => self<typeof node>(n).axis2, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis2: v as Axis }) });
       number('spacing2', 'Second spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing2), (n, v) => ({ ...(n as typeof node), spacing2: v }));
-      number('count2', 'Second count', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }));
+      number('count2', 'Second count', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }), { min: 1, max: 64 });
       break;
     }
     case 'linear-feature-pattern':
       out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(node.source ? ['x', 'y'] : ['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
-      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 2, max: 64 });
       break;
     case 'circular-feature-pattern':
       out.push({ kind: 'choice', key: 'axis', label: 'Axis', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
@@ -229,7 +229,7 @@ export function editFieldsCorePatternsAndPlastic(
     case 'linear-pattern':
       out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(isJoinedBossPatternSource(nodes, i) ? ['x', 'y'] : ['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
-      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 2, max: 24 });
       if (!isJoinedBossPatternSource(nodes, i)) {
         out.push({
           kind: 'choice', key: 'result', label: 'Result',
@@ -246,7 +246,7 @@ export function editFieldsCorePatternsAndPlastic(
     case 'linear-span-pattern':
       out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('span', 'Total span', 'mm', n => (n as typeof node).span, (n, v) => ({ ...(n as typeof node), span: v }));
-      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 2, max: 24 });
       break;
     case 'curve-body-pattern':
       out.push({

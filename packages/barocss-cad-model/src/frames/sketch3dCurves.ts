@@ -1124,13 +1124,18 @@ export function skeletonPathToSweepCurve(
       if (cMeta.kind === 'arc' && pMeta.kind === 'arc') {
         const arcA = resolveSkeletonArc3D(sketch.points[a], sketch.points[b], cMeta);
         const arcB = resolveSkeletonArc3D(sketch.points[pa], sketch.points[pb], pMeta);
-        if (arcA && arcB) return dist3(arcA.mid, arcB.mid) <= 1e-4;
-        return Boolean(cMeta.mid && pMeta.mid && dist3(cMeta.mid, pMeta.mid) <= 1e-4);
+        if (arcA && arcB) {
+          const scaleTol = Math.max(1e-6, Math.min(1e-3, 1e-5 * Math.max(arcA.radius, arcB.radius)));
+          return dist3(arcA.mid, arcB.mid) <= scaleTol;
+        }
+        const chordScale = Math.max(1e-6, 1e-5 * dist3(sketch.points[a], sketch.points[b]));
+        return Boolean(cMeta.mid && pMeta.mid && dist3(cMeta.mid, pMeta.mid) <= chordScale);
       }
       if (cMeta.kind === 'cubic-bezier' && pMeta.kind === 'cubic-bezier') {
         const c1 = revOrder ? cMeta.c2 : cMeta.c1;
         const c2 = revOrder ? cMeta.c1 : cMeta.c2;
-        return dist3(c1, pMeta.c1) <= 1e-4 && dist3(c2, pMeta.c2) <= 1e-4;
+        const chordScale = Math.max(1e-6, 1e-5 * dist3(sketch.points[a], sketch.points[b]));
+        return dist3(c1, pMeta.c1) <= chordScale && dist3(c2, pMeta.c2) <= chordScale;
       }
       return false;
     });

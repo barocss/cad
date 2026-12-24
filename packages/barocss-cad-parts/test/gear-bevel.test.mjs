@@ -140,7 +140,12 @@ test('refusals and warnings, each with its code', () => {
   const code = (spec, c, re) => assert.throws(() => bevelGear({ module: 2, teeth: 20, mateTeeth: 40, faceWidth: 10, ...spec }), e => isGearError(e) && e.code === c && (!re || re.test(e.message)), `${JSON.stringify(spec)} → ${c}`);
   code({ teeth: 40, mateTeeth: 20, shaftAngle: 120 }, 'UNSUPPORTED_GEAR_KIND', /crown gear/);
   code({ teeth: 60, mateTeeth: 20, shaftAngle: 120 }, 'UNSUPPORTED_GEAR_KIND', /internal bevel/);
-  code({ pressureAngle: 25 }, 'UNSUPPORTED_GEAR_KIND'); code({ profileShiftCoefficient: 0.2 }, 'UNSUPPORTED_GEAR_KIND', /Gleason/); code({ system: 'gleason' }, 'UNSUPPORTED_GEAR_KIND', /Gleason/);
+  code({ pressureAngle: 10 }, 'UNSUPPORTED_GEAR_KIND'); code({ pressureAngle: 40 }, 'UNSUPPORTED_GEAR_KIND'); code({ profileShiftCoefficient: 0.2 }, 'UNSUPPORTED_GEAR_KIND', /Gleason/); code({ system: 'gleason' }, 'UNSUPPORTED_GEAR_KIND', /Gleason/);
+  // #5304: standard non-20° pressure angles (14.5°, 25°) work on bevel gears
+  for (const pa of [14.5, 25]) {
+    const bd = bevelGearDimensions({ module: 2, teeth: 36, mateTeeth: 36, faceWidth: 10, pressureAngle: pa });
+    assert.ok(Math.abs(bd.alpha - pa * Math.PI / 180) < 1e-12, `bevel pressureAngle ${pa}°`);
+  }
   code({ faceWidth: 45 }, 'INVALID_INPUT', /cone distance 44\.7214/); code({ shaftAngle: 180 }, 'INVALID_INPUT'); code({ teeth: 4 }, 'INVALID_INPUT'); code({ mateTeeth: 201 }, 'INVALID_INPUT');
   code({ boreDiameter: 30 }, 'BORE_INTERSECTION', /at most Ø23\.541/); code({ toothThicknessReduction: 3.2 }, 'INVALID_INPUT', /no tooth/); code({ module: 0 }, 'INVALID_INPUT');
   // The face over R/3: a warning; the schematic root always said.

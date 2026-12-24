@@ -75,8 +75,18 @@ function extrudeHandles(nodes: readonly ModelNode[], index: number, params: Read
   } else if (sk.profile === 'circle') {
     const [cx, cy] = sk.center.map(num), r = num(sk.radius);
     if ([cx, cy, r].every(Number.isFinite)) { out.push({ key: 'dia', at: at(cx + r, cy, mid), dir: [...x] as V3, scale: 2, min: 0.5, step: 0.5 }); c = [cx, cy]; }
+  } else {
+    try {
+      const m = profileMiddle(sk, params);
+      if (Number.isFinite(m[0]) && Number.isFinite(m[1])) c = m;
+    } catch { /* fall through */ }
   }
-  if (c) out.push({ key: 'h', at: at(c[0], c[1], top), dir: [n[0] * sign, n[1] * sign, n[2] * sign], scale, min: scale > 0 ? 0.1 : -Infinity, ...(scale < 0 ? { max: -0.1 } : {}) });
+  if (c) {
+    out.push({ key: 'h', at: at(c[0], c[1], top), dir: [n[0] * sign, n[1] * sign, n[2] * sign], scale, min: scale > 0 ? 0.1 : -Infinity, ...(scale < 0 ? { max: -0.1 } : {}) });
+    if (e.cutDepth !== 'through') {
+      out.push({ key: 'draft', at: at(c[0], c[1], top), dir: [...x] as V3, scale: 1, min: -60, max: 60, step: 1, unit: '°' });
+    }
+  }
   return out;
 }
 
@@ -92,7 +102,15 @@ function thinExtrudeHandles(nodes: readonly ModelNode[], index: number, params: 
   const p = toWorld(plane, mid);
   const tip = from + ((e.extent ?? 'blind') === 'symmetric' ? 0.5 * h : h);
   const sign = h >= 0 ? 1 : -1;
-  return [{ key: 'h', at: [p[0] + n[0] * tip, p[1] + n[1] * tip, p[2] + n[2] * tip], dir: [n[0] * sign, n[1] * sign, n[2] * sign], min: 0.1 }];
+  const out: HandleSpec[] = [{ key: 'h', at: [p[0] + n[0] * tip, p[1] + n[1] * tip, p[2] + n[2] * tip], dir: [n[0] * sign, n[1] * sign, n[2] * sign], min: 0.1 }];
+  if (e.extent === 'two-sided') {
+    const h2 = num(e.height2 ?? 0);
+    if (Number.isFinite(h2)) {
+      const tip2 = from - h2;
+      out.push({ key: 'height2', at: [p[0] + n[0] * tip2, p[1] + n[1] * tip2, p[2] + n[2] * tip2], dir: [-n[0], -n[1], -n[2]], min: 0 });
+    }
+  }
+  return out;
 }
 
 /** The box round the bodies feature `index` made (a split's two halves together). */
@@ -164,6 +182,15 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
   const rx = from[0] - centre[0], ry = from[1] - centre[1], rz = from[2] - centre[2];
   const cx = axis[1] * rz - axis[2] * ry, cy = axis[2] * rx - axis[0] * rz, cz = axis[0] * ry - axis[1] * rx;
   const sweepAxis: V3 = cx * plane.normal[0] + cy * plane.normal[1] + cz * plane.normal[2] >= 0 ? axis : [-axis[0], -axis[1], -axis[2]];
+  const axisOffsetHandle = (): HandleSpec[] => {
+    if (r.axisRef || r.dir) return [];
+    const offset2D: [number, number] = r.axis === 'x' ? [0, 1] : [1, 0];
+    const offTip = toWorld(plane, [foot[0] + offset2D[0], foot[1] + offset2D[1]]);
+    const offDir: V3 = [offTip[0] - centre[0], offTip[1] - centre[1], offTip[2] - centre[2]];
+    const ol = Math.hypot(offDir[0], offDir[1], offDir[2]);
+    if (!(ol > 1e-6)) return [];
+    return [{ key: 'axisOffset', at: centre, dir: [offDir[0] / ol, offDir[1] / ol, offDir[2] / ol], step: 1 }];
+  };
   if (r.direction === 'symmetric') {
     const al = Math.hypot(sweepAxis[0], sweepAxis[1], sweepAxis[2]) || 1;
     const kx = sweepAxis[0] / al, ky = sweepAxis[1] / al, kz = sweepAxis[2] / al;
@@ -173,7 +200,7 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
       centre[1] + ry * c + (kz * rx - kx * rz) * s + ky * dotK * (1 - c),
       centre[2] + rz * c + (kx * ry - ky * rx) * s + kz * dotK * (1 - c),
     ];
-    return [{ key: 'deg', at: symFrom, dir: sweepAxis, scale: 2, min: 1, max: 360, step: 15, arc: { centre, axis: sweepAxis, from: symFrom } }];
+    return [{ key: 'deg', at: symFrom, dir: sweepAxis, scale: 2, min: 1, max: 360, step: 15, arc: { centre, axis: sweepAxis, from: symFrom } }, ...axisOffsetHandle()];
   }
   if (r.direction === 'two-sided') {
     const oppAxis: V3 = [-sweepAxis[0], -sweepAxis[1], -sweepAxis[2]];
@@ -181,9 +208,10 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
     return [
       { key: 'deg', at: from, dir: sweepAxis, min: 1, max: Math.max(1, 360 - a2), step: 15, arc: { centre, axis: sweepAxis, from } },
       { key: 'deg2', at: from, dir: oppAxis, min: 1, max: Math.max(1, 360 - (r.angle ?? 360)), step: 15, arc: { centre, axis: oppAxis, from } },
+      ...axisOffsetHandle(),
     ];
   }
-  return [{ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } }];
+  return [{ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } }, ...axisOffsetHandle()];
 }
 
 /** A hole's centre (a puck on its face) and diameter (an arrow at the rim), where it goes in. */
@@ -215,6 +243,19 @@ function holeHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Hand
         out.push({ key: 'depth', at: pt(c[0], c[1], depth), dir: [-n[0], -n[1], -n[2]], min: 0.5, step: 0.5 });
       }
     }
+    if (h.counterbore !== undefined) {
+      const cbDia = num(h.counterbore.diameter), cbDepth = num(h.counterbore.depth);
+      if (Number.isFinite(cbDia) && cbDia > 0) {
+        out.push({ key: 'cbDia', at: pt(c[0] - cbDia / 2, c[1]), dir: [-u[0], -u[1], -u[2]], scale: 2, min: 1, step: 0.5 });
+      }
+      if (Number.isFinite(cbDepth) && cbDepth > 0) {
+        const off = Number.isFinite(cbDia) ? -(cbDia + 2 * r) / 4 : -r;
+        out.push({ key: 'cbDepth', at: pt(c[0] + off, c[1], cbDepth), dir: [-n[0], -n[1], -n[2]], min: 0.5, step: 0.5 });
+      }
+    }
+    if (h.countersink !== undefined && Number.isFinite(h.countersink) && h.countersink > 0) {
+      out.push({ key: 'csk', at: pt(c[0] - h.countersink / 2, c[1]), dir: [-u[0], -u[1], -u[2]], scale: 2, min: 1, step: 0.5 });
+    }
     return out;
   }
   const axis = h.axis ?? 'z', k = 'xyz'.indexOf(axis);
@@ -224,19 +265,37 @@ function holeHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Hand
   const side = h.side ?? entry?.side ?? 'max';
   let level = entry?.coordinate ?? (side === 'min' ? Infinity : -Infinity);
   if (!entry) {
-    const mesh = ctx.bodies.find(x => x.key === bodyKeyFor(nodes, index))?.mesh; if (!mesh) return [];
+    const key = bodyKeyFor(nodes, index);
+    const mesh = ctx.bodies.find(x => x.key === key || x.key.startsWith(`${key}_`))?.mesh; if (!mesh) return [];
     const fid = `${featureId(nodes, index)}.`, own = new Set(mesh.faces.flatMap(f => f.name.split('+').some(s => s.startsWith(fid)) ? [f.index] : []));
     for (let v = 0; v < mesh.faceOfVertex.length; v++) if (own.has(mesh.faceOfVertex[v])) level = side === 'min' ? Math.min(level, mesh.positions[v * 3 + k]) : Math.max(level, mesh.positions[v * 3 + k]);
   }
   if (!Number.isFinite(level)) return [];
   const point = (u: number, w: number): V3 => { const p: V3 = [0, 0, 0]; p[a] = u; p[b] = w; p[k] = level; return p; };
   const unit = (i: number): V3 => { const d: V3 = [0, 0, 0]; d[i] = 1; return d; };
+  const negUnit = (i: number): V3 => { const d: V3 = [0, 0, 0]; d[i] = -1; return d; };
+  const inward = side === 'min' ? 1 : -1;
+  const down: V3 = [0, 0, 0]; down[k] = inward;
   const out: HandleSpec[] = [{ key: 'c0', at: point(c[0], c[1]), dir: unit(a), pair: { key: 'c1', dir: unit(b) } }, { key: 'dia', at: point(c[0] + r, c[1]), dir: unit(a), scale: 2, min: 0.5, step: 0.5 }];
   // A blind hole's depth: an arrow down the bore from where it goes in; deeper is further in.
   if (h.depth !== undefined) {
-    const depth = num(h.depth), was = ctx.doc.nodes[index], d0 = was?.kind === 'hole' ? num(was.depth ?? NaN) : NaN, inward = side === 'min' ? 1 : -1, down: V3 = [0, 0, 0]; down[k] = inward;
+    const depth = num(h.depth), was = ctx.doc.nodes[index], d0 = was?.kind === 'hole' ? num(was.depth ?? NaN) : NaN;
     // (The bore's end now is the start level plus the depth it has; the arrow sits at the depth being dragged.)
     if (Number.isFinite(depth + d0)) { const p = point(c[0], c[1]); p[k] = level + inward * depth; out.push({ key: 'depth', at: p, dir: down, min: 0.5, step: 0.5 }); }
+  }
+  if (h.counterbore !== undefined) {
+    const cbDia = num(h.counterbore.diameter), cbDepth = num(h.counterbore.depth);
+    if (Number.isFinite(cbDia) && cbDia > 0) {
+      out.push({ key: 'cbDia', at: point(c[0] - cbDia / 2, c[1]), dir: negUnit(a), scale: 2, min: 1, step: 0.5 });
+    }
+    if (Number.isFinite(cbDepth) && cbDepth > 0) {
+      const p = point(c[0] - (Number.isFinite(cbDia) ? (cbDia + 2 * r) / 4 : r), c[1]);
+      p[k] = level + inward * cbDepth;
+      out.push({ key: 'cbDepth', at: p, dir: down, min: 0.5, step: 0.5 });
+    }
+  }
+  if (h.countersink !== undefined && Number.isFinite(h.countersink) && h.countersink > 0) {
+    out.push({ key: 'csk', at: point(c[0] - h.countersink / 2, c[1]), dir: negUnit(a), scale: 2, min: 1, step: 0.5 });
   }
   return out;
 }
@@ -249,10 +308,10 @@ const orderIndependentPrimitives = new Set(['box', 'cylinder', 'sphere', 'cone',
  * nodes were changed since (by the feature editor), so its values no longer describe them.
  */
 function shapeEdit(index: number, nodes: readonly ModelNode[], rows: Pick<StudioDoc, 'fastenerSizes'> & Partial<Pick<StudioDoc, 'parameters'>>): Command | null {
-  const node = nodes[index], solid = node && (node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'union' || node.kind === 'rotate') ? node : null, made = solid?.made;
+  const node = nodes[index], solid = node && (node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'union' || node.kind === 'rotate' || node.kind === 'thread') ? node : null, made = solid?.made;
   const cmd = made && commands.find(c => c.id === made.command), n = made?.nodes ?? 2, start = index - n + 1;
   if (!solid || !made || !cmd?.build || start < 0) return null;
-  if (n === 2 && (solid.kind === 'union' || solid.kind === 'rotate' || solid.sketch !== index - 1 || nodes[index - 1]?.kind !== 'sketch')) return null;
+  if (n === 2 && (solid.kind === 'union' || solid.kind === 'rotate' || solid.kind === 'thread' || solid.sketch !== index - 1 || nodes[index - 1]?.kind !== 'sketch')) return null;
   // (Rebuilt in place; a different number of steps — a bolt made a nut — renumbers what follows.)
   const rebuild = (ctx: Ctx, v: Values) => replaceRange(ctx.doc, start, n, cmd.build!({ ...ctx, doc: { ...ctx.doc, nodes: ctx.doc.nodes.slice(0, start) } }, v).nodes.slice(start));
   // (The probe has the document's fastener sizes, O7: a fastener rebuilds from its size's row.)
@@ -384,7 +443,19 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
   return {
     id: 'edit', label: node.kind === 'split' ? 'Edit Split' : `Edit ${featureLabel(node, index, nodes)}`, icon: 'edit', group: 'modify', hint: 'Change this feature',
     available: () => ok,
-    fields: (): Field[] => fields.map(f => f.kind === 'choice' ? { key: f.key, label: f.label, kind: 'choice' as const, options: f.options } : { key: f.key, label: f.label, kind: (f.kind === 'number' && f.unit === '°' ? 'deg' : 'mm') as 'deg' | 'mm' }),
+    fields: (): Field[] => fields.map(f => {
+      if (f.kind === 'choice') return { key: f.key, label: f.label, kind: 'choice' as const, options: f.options };
+      if (f.kind !== 'number') return { key: f.key, label: f.label, kind: 'number' as const };
+      const isCount = Boolean(f.integerRange) || (!f.unit && /(?:^count\d*$|Count$|PerSide$|^teeth$|^starts$|^z$|^n$)/.test(f.key));
+      const kind: 'deg' | 'mm' | 'count' | 'number' =
+        f.unit === '°' ? 'deg' : f.unit === 'mm' ? 'mm' : isCount ? 'count' : 'number';
+      return {
+        key: f.key,
+        label: f.label,
+        kind,
+        ...(f.integerRange ? { min: f.integerRange.min, max: f.integerRange.max, step: 1 } : isCount ? { min: 1, step: 1 } : {}),
+      };
+    }),
     defaults: (ctx: Ctx) => Object.fromEntries(fields.map(f => [f.key, f.get(ctx.doc.nodes) as number | string])),
     ...(node.kind === 'split' ? { steps: (ctx: Ctx, v: Values) => {
       const current = edited(ctx.doc.nodes, index, v, ctx.doc.parameters)[index];
@@ -454,6 +525,162 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
         if (!face) return [];
         return [{ key: n.kind === 'fillet' ? 'r' : 'd', at: [...face.centroid] as V3, dir: [...face.normal] as V3, min: 0.1, step: 0.5,
           ...(upper ? { max: closedFilletDragLimit(upper.majorRadius + upper.radius, upper.height) } : {}) }];
+      }
+      // Transform & pattern re-edit handles (#5270)
+      if (n.kind === 'translate') {
+        const box = madeBounds(ctx, index);
+        const c: V3 = box ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2] : [num(n.offset[0]) || 0, num(n.offset[1]) || 0, num(n.offset[2]) || 0];
+        return [
+          { key: 'o0', at: c, dir: [1, 0, 0] },
+          { key: 'o1', at: c, dir: [0, 1, 0] },
+          { key: 'o2', at: c, dir: [0, 0, 1] },
+        ];
+      }
+      if (n.kind === 'rotate') {
+        const box = madeBounds(ctx, index);
+        const pivot: V3 = n.pivot
+          ? [num(n.pivot[0]) || 0, num(n.pivot[1]) || 0, num(n.pivot[2]) || 0]
+          : box ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2] : [0, 0, 0];
+        const axis: V3 = n.axis === 'x' ? [1, 0, 0] : n.axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+        const r = box ? Math.max(8, Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) * 0.35) : 12;
+        const radial: V3 = n.axis === 'x' ? [0, r, 0] : [r, 0, 0];
+        const from: V3 = [pivot[0] + radial[0], pivot[1] + radial[1], pivot[2] + radial[2]];
+        return [{ key: 'deg', at: from, dir: axis, step: 5, unit: '°', arc: { centre: pivot, axis, from } }];
+      }
+      if (n.kind === 'scale') {
+        const box = madeBounds(ctx, index);
+        const pivot: V3 = n.pivot
+          ? [num(n.pivot[0]) || 0, num(n.pivot[1]) || 0, num(n.pivot[2]) || 0]
+          : box ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2] : [0, 0, 0];
+        const half: V3 = box ? [Math.max(1, (box.max[0] - box.min[0]) / 2), Math.max(1, (box.max[1] - box.min[1]) / 2), Math.max(1, (box.max[2] - box.min[2]) / 2)] : [10, 10, 10];
+        if (n.scaleX !== undefined || n.scaleY !== undefined || n.scaleZ !== undefined) {
+          return [
+            { key: 'sx', at: [pivot[0] + half[0], pivot[1], pivot[2]], dir: [1, 0, 0], scale: 1 / half[0], min: 0.05, max: 1000, step: 0.05, unit: '×' },
+            { key: 'sy', at: [pivot[0], pivot[1] + half[1], pivot[2]], dir: [0, 1, 0], scale: 1 / half[1], min: 0.05, max: 1000, step: 0.05, unit: '×' },
+            { key: 'sz', at: [pivot[0], pivot[1], pivot[2] + half[2]], dir: [0, 0, 1], scale: 1 / half[2], min: 0.05, max: 1000, step: 0.05, unit: '×' },
+          ];
+        }
+        return [{ key: 'k', at: [pivot[0] + half[0], pivot[1], pivot[2]], dir: [1, 0, 0], scale: 1 / half[0], min: 0.05, max: 1000, step: 0.05, unit: '×' }];
+      }
+      if (n.kind === 'circular-pattern') {
+        const box = madeBounds(ctx, index);
+        const pivot: V3 = [num(n.pivot?.[0] ?? 0) || 0, num(n.pivot?.[1] ?? 0) || 0, num(n.pivot?.[2] ?? 0) || 0];
+        const axis: V3 = n.axisVector
+          ? (() => { const l = Math.hypot(n.axisVector[0], n.axisVector[1], n.axisVector[2]) || 1; return [n.axisVector[0] / l, n.axisVector[1] / l, n.axisVector[2] / l]; })()
+          : n.axis === 'x' ? [1, 0, 0] : n.axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+        const r = box ? Math.max(8, Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) * 0.35) : 15;
+        const radial: V3 = Math.abs(axis[0]) < 0.9 ? [r, 0, 0] : [0, r, 0];
+        const from: V3 = [pivot[0] + radial[0], pivot[1] + radial[1], pivot[2] + radial[2]];
+        const out: HandleSpec[] = [];
+        if (typeof n.span === 'number' && Number.isFinite(n.span)) {
+          out.push({ key: 'span', at: from, dir: axis, min: 1, max: 360, step: 15, unit: '°', arc: { centre: pivot, axis, from } });
+        } else {
+          out.push({ key: 'count', at: from, dir: axis, min: 2, max: 64, step: 1, unit: '' });
+        }
+        return out;
+      }
+      if (n.kind === 'curve-body-pattern') {
+        const box = madeBounds(ctx, index);
+        const c: V3 = box ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, box.max[2]] : [0, 0, 0];
+        const out: HandleSpec[] = [];
+        if (n.spacingMode === 'spacing') {
+          out.push({ key: 'spacing', at: c, dir: [1, 0, 0], min: 0.5, step: 1 });
+        } else if (n.spacingMode === 'count') {
+          out.push({ key: 'count', at: c, dir: [1, 0, 0], scale: 0.1, min: 1, max: 64, step: 1, unit: '' });
+        }
+        out.push({ key: 'startOffset', at: box ? [box.min[0], (box.min[1] + box.max[1]) / 2, box.max[2]] : c, dir: [1, 0, 0], step: 1 });
+        return out;
+      }
+      // Machine-element re-edit handles (#5304)
+      if (n.kind === 'gear' || n.kind === 'internal-gear' || n.kind === 'worm-wheel') {
+        const m = dimNumber(n.module, ctx.doc.parameters), z = n.teeth, b = dimNumber(n.faceWidth, ctx.doc.parameters);
+        const cx = n.center ? dimNumber(n.center[0], ctx.doc.parameters) : 0;
+        const cy = n.center ? dimNumber(n.center[1], ctx.doc.parameters) : 0;
+        const zz = n.from !== undefined ? dimNumber(n.from, ctx.doc.parameters) : 0;
+        if ([m, z, b, cx, cy, zz].every(Number.isFinite)) {
+          return [{ key: 'b', at: [cx + (m * z) / 2, cy, zz + b], dir: [0, 0, 1], min: 0.5 }];
+        }
+        return [];
+      }
+      if (n.kind === 'bevel-gear') {
+        const m = dimNumber(n.module, ctx.doc.parameters), z = n.teeth, zm = n.mateTeeth, b = dimNumber(n.faceWidth, ctx.doc.parameters);
+        const cx = n.center ? dimNumber(n.center[0], ctx.doc.parameters) : 0;
+        const cy = n.center ? dimNumber(n.center[1], ctx.doc.parameters) : 0;
+        const apexZ = n.from !== undefined ? dimNumber(n.from, ctx.doc.parameters) : 0;
+        const sigma = n.shaftAngle ?? 90;
+        if ([m, z, zm, b, cx, cy, apexZ].every(Number.isFinite) && z > 0 && zm > 0) {
+          const Sigma = (sigma > 0 && sigma < 180 ? sigma : 90) * Math.PI / 180;
+          const delta = Math.atan2(Math.sin(Sigma), zm / z + Math.cos(Sigma));
+          const sinD = Math.sin(delta), cosD = Math.cos(delta);
+          const Re = sinD > 1e-6 ? (m * z) / (2 * sinD) : (m * z) / 2;
+          return [{ key: 'b', at: [cx + Re * sinD, cy, apexZ + Re * cosD], dir: [sinD, 0, cosD], min: 0.5 }];
+        }
+        return [];
+      }
+      if (n.kind === 'shaft') {
+        const cx = n.center ? dimNumber(n.center[0], ctx.doc.parameters) : 0;
+        const cy = n.center ? dimNumber(n.center[1], ctx.doc.parameters) : 0;
+        const zz = n.from !== undefined ? dimNumber(n.from, ctx.doc.parameters) : 0;
+        const s0 = n.steps[0];
+        if (s0 && [cx, cy, zz].every(Number.isFinite)) {
+          const d1 = dimNumber(s0.diameter, ctx.doc.parameters), l1 = dimNumber(s0.length, ctx.doc.parameters);
+          if (Number.isFinite(d1) && Number.isFinite(l1)) {
+            return [
+              { key: 'l1', at: [cx, cy, zz + l1], dir: [0, 0, 1], min: 0.5 },
+              { key: 'd1', at: [cx + d1 / 2, cy, zz + l1 / 2], dir: [1, 0, 0], scale: 2, min: 1 },
+            ];
+          }
+        }
+        return [];
+      }
+      if (n.kind === 'keyway') {
+        const box = madeBounds(ctx, index);
+        const body = ctx.bodies.find(b => b.key === bodyKeyFor(now, index));
+        const fid = `${featureId(now, index)}.`;
+        const kwFace = body?.mesh.faces.find(f => f.name.split('+').some(s => s.startsWith(fid)));
+        const at: V3 = kwFace ? [...kwFace.centroid] : box ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, box.max[2]] : [0, 0, 0];
+        const dir: V3 = kwFace ? [-kwFace.normal[0], -kwFace.normal[1], -kwFace.normal[2]] : [1, 0, 0];
+        return [
+          { key: 't2', at, dir, min: 0.2, step: 0.2 },
+          { key: 'b', at, dir: [0, 1, 0], min: 0.5, step: 0.5 },
+        ];
+      }
+      if (n.kind === 'bearing') {
+        const box = madeBounds(ctx, index);
+        if (!box) return [];
+        const c: V3 = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+        return [{ key: 'housing', at: [box.max[0], c[1], c[2]], dir: [1, 0, 0] }];
+      }
+      if (n.kind === 'pillow-block') {
+        const cx = n.center ? dimNumber(n.center[0], ctx.doc.parameters) : 0;
+        const cy = n.center ? dimNumber(n.center[1], ctx.doc.parameters) : 0;
+        const zz = n.from !== undefined ? dimNumber(n.from, ctx.doc.parameters) : 0;
+        const ch = dimNumber(n.centerHeight, ctx.doc.parameters), hw = dimNumber(n.housingWidth, ctx.doc.parameters);
+        if ([cx, cy, zz, ch, hw].every(Number.isFinite)) {
+          return [
+            { key: 'centerHeight', at: [cx, cy, zz + ch], dir: [0, 0, 1], min: 5 },
+            { key: 'housingWidth', at: [cx, cy + hw / 2, zz + ch], dir: [0, 1, 0], scale: 2, min: 5 },
+          ];
+        }
+        return [];
+      }
+      if (n.kind === 'spring') {
+        const D = dimNumber(n.diameter, ctx.doc.parameters);
+        const cx = n.center ? dimNumber(n.center[0], ctx.doc.parameters) : 0;
+        const cy = n.center ? dimNumber(n.center[1], ctx.doc.parameters) : 0;
+        const zz = n.from !== undefined ? dimNumber(n.from, ctx.doc.parameters) : 0;
+        if ([D, cx, cy, zz].every(Number.isFinite)) {
+          return [{ key: 'D', at: [cx + D / 2, cy, zz], dir: [1, 0, 0], scale: 2, min: 1 }];
+        }
+        return [];
+      }
+      if (n.kind === 'face-thread') {
+        const body = ctx.bodies.find(b => b.key === bodyKeyFor(now, index));
+        const fid = `${featureId(now, index)}.`;
+        const face = body?.mesh.faces.find(f => f.name.split('+').some(s => s.startsWith(fid)));
+        const box = madeBounds(ctx, index);
+        const at: V3 = face ? [...face.centroid] : box ? [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, box.max[2]] : [0, 0, 0];
+        return [{ key: 'len', at, dir: [0, 0, 1], min: 0, step: 0.5 }];
       }
       return [];
     },

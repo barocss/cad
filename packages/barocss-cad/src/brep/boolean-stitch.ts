@@ -12,7 +12,7 @@ import { add, scale, unit, sub, len, dot, cross } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { type P3, type Curve3, arcAt, paramAt, type Surf, wrap, nurbsParam, to3, type GFace, normalOut, TWO_PI } from './analytic-surface.js';
-import { Refused, INNER_QUARTERS, midOf, curve3, onCurve, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, nearCurve, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources } from './boolean-geometry.js';
+import { Refused, INNER_QUARTERS, midOf, curve3, onCurve, offSurface, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, nearCurve, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources } from './boolean-geometry.js';
 import { faceViewOf, classify, clearWhere } from './boolean-regions.js';
 
 const _volP: [number, number] = [0, 0], _volA: [number, number] = [0, 0], _volB: [number, number] = [0, 0];
@@ -249,21 +249,40 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const keepNonManifold = nonManifold === 'keep';
   const sheetMode = nonManifold === 'sheet';
   const droppedSpurPieces = new Set<number>();
+  const collapsedLensEdges = new Set<number>();
   if (!keepNonManifold && !sheetMode) {
-    const preSpurs: number[] = [];
-    for (let pi = 0; pi < loops.length; pi++) {
-      if (frozenAt[pi]) continue;
+    const lensDropTol = Math.max(marchTol, 2 * Math.max(curveSnapTol, inputTol));
+    const isSelfCancelingLensPiece = (pi: number): boolean => {
+      if (frozenAt[pi] || droppedSpurPieces.has(pi)) return false;
       const fl = loops[pi];
-      if (fl.length === 1 && fl[0].length === 2 && fl[0][0].index === fl[0][1].index && fl[0][0].sense !== fl[0][1].sense) {
-        if (Math.abs(regionArea(pieces[pi].region)) <= marchTol * marchTol) preSpurs.push(pi);
+      if (fl.length !== 1 || fl[0].length !== 2 || fl[0][0].index !== fl[0][1].index || fl[0][0].sense === fl[0][1].sense) return false;
+      const area = Math.abs(regionArea(pieces[pi].region));
+      if (area <= marchTol * marchTol) return true;
+      // Thin self-canceling lens [e rev, e fwd] whose interior witness lies on the shared edge within tolerance (#5290).
+      // Genuine closed periodic faces (e.g. full sphere with one seam edge) have interior witness far from the seam.
+      const e = fl[0][0].index, rec = edges[e];
+      if (area > regionLength(pieces[pi].region) * lensDropTol) return false;
+      const witness = pieces[pi].key;
+      const p0 = P[rec.v[0]], p1 = P[rec.v[1]];
+      if (
+        hypotWithin3(witness[0] - p0[0], witness[1] - p0[1], witness[2] - p0[2], lensDropTol)
+        || hypotWithin3(witness[0] - p1[0], witness[1] - p1[1], witness[2] - p1[2], lensDropTol)
+        || onCurve(edgeCurveOf(rec), witness, lensDropTol) !== null
+      ) return true;
+      return false;
+    };
+    const dropSelfCancelingLenses = (): void => {
+      const preSpurs: number[] = [];
+      for (let pi = 0; pi < loops.length; pi++) if (isSelfCancelingLensPiece(pi)) preSpurs.push(pi);
+      if (preSpurs.length > 0 && preSpurs.length + droppedSpurPieces.size < pieces.length) {
+        for (const pi of preSpurs) {
+          collapsedLensEdges.add(loops[pi][0][0].index);
+          loops[pi].length = 0;
+          droppedSpurPieces.add(pi);
+        }
       }
-    }
-    if (preSpurs.length > 0 && preSpurs.length < pieces.length) {
-      for (const pi of preSpurs) {
-        loops[pi].length = 0;
-        droppedSpurPieces.add(pi);
-      }
-    }
+    };
+    dropSelfCancelingLenses();
     // Targeted open-edge T-junction split (#5124): if a 1-use open edge passes within curveSnapTol
     // (the same tolerance edgeOf uses to pair edges) of a vertex belonging to other 1-use open edges
     // (e.g. a sphere seam crossing a cutting plane near a pole, 2.3e-6 mm off the plane), split ONLY
@@ -588,11 +607,28 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     clusterSortAxis(list, centerAt, 0, marchTol, fallbackByKey).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
   }
   if (names) names.forEach((n, i) => { if (n !== undefined) faceNames[i] = n; });
+  const baseEdgeTol = Math.max(tol, inputTol);
+  const lensTolCap = Math.max(marchTol, 2 * Math.max(curveSnapTol, inputTol));
   const edgeList = edges.map((e, i) => {
     let edgeName = '';
+    let edgeTolerance: number | undefined;
     if (useCount[i] === 2) {
       const n0 = faceNames[usePiece0[i]], n1 = faceNames[usePiece1[i]];
       edgeName = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+      if (collapsedLensEdges.has(i)) {
+        // Record true tolerant-edge gap (bounded by lensTolCap) when a degenerate lens collapsed onto this edge (#5290).
+        const ev = curveEvaluator(edgeCurves[i]);
+        const [t0, t1] = curveDomain(edgeCurves[i]);
+        const f0 = pieces[usePiece0[i]].face, f1 = pieces[usePiece1[i]].face;
+        let maxGap = 0;
+        for (let s = 0; s <= 8; s++) {
+          const pt = ev(t0 + (t1 - t0) * (s / 8));
+          const g0 = offSurface(f0, pt, lensTolCap), g1 = offSurface(f1, pt, lensTolCap);
+          if (g0 > maxGap) maxGap = g0;
+          if (g1 > maxGap) maxGap = g1;
+        }
+        if (maxGap > 10 * baseEdgeTol && maxGap <= lensTolCap) edgeTolerance = Math.max(baseEdgeTol, Math.min(lensTolCap, maxGap / 8));
+      }
     } else if (useCount[i] === 1) {
       edgeName = faceNames[usePiece0[i]];
     }
@@ -601,6 +637,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       curve: edgeCurves[i],
       vertices: [vertexAt(e.v[0], i), vertexAt(e.v[1], i)] as [string, string],
       name: edgeName,
+      ...(edgeTolerance !== undefined ? { tolerance: edgeTolerance } : {}),
     };
   });
   nameEdges(edgeList);

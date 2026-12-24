@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { compileCadModel } from '../dist/index.js';
+import { compileCadModel, booleanAnalytic, transformBrep, checkBrep, tessellateBrep, revolveProfile } from '../dist/index.js';
+import { createCylinderBrep } from '../dist/api/primitives.js';
+import { brepBounds } from '../dist/brep/brep-bounds.js';
+import { surfaceTriangles } from '../dist/brep/tessellate-surface.js';
 import { tessellateSurface } from '../dist/core/preview.js';
 import { validatePreviewPacket, copyPreviewPacket } from '../dist/core/packet.js';
 
@@ -426,4 +429,75 @@ test('R7 preview report uses canonical deviation in mm without an old-name alias
   assert.equal(Number.isFinite(report.maxSampledDeviation), true);
   assert.equal(Object.hasOwn(report, 'maxSampledDeviationMM'), false);
   assert.equal(JSON.parse(JSON.stringify(report)).maxSampledDeviation, report.maxSampledDeviation);
+});
+
+test('curved boolean strict-PASS brepBounds and multi-hole / UV-spike surfaceTriangles robustness (#5265)', () => {
+  const rng = ((a) => () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  })(38651);
+  const rr = (lo, hi) => lo + rng() * (hi - lo);
+  const ri = (lo, hi) => Math.floor(rr(lo, hi + 1));
+  const pk = (a) => a[Math.floor(rng() * a.length)];
+  const mo = () => (rng() < 0.5 ? -1 : 1) * Math.pow(10, rr(-4, -2));
+  const rm = () => {
+    const ax = rr(-1, 1), ay = rr(-1, 1), az = rr(-1, 1), l = Math.hypot(ax, ay, az) || 1;
+    const x = ax / l, y = ay / l, z = az / l, a = rr(0.05, Math.PI * 1.95), c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+    return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c];
+  };
+  const mm = (ax, m) => { const s = [ax === 0 ? -1 : 1, ax === 1 ? -1 : 1, ax === 2 ? -1 : 1]; return m.map((v, i) => v * s[Math.floor(i / 3)]); };
+  const mk = (k, id) => {
+    if (k === 'cyl') { const r = rr(4, 14), h = rr(10, 30); return createCylinderBrep(r, h, { center: [0, 0, -h / 2], id }); }
+    if (k === 'sphere') { const r = rr(5, 14); return revolveProfile({ id, profile: [{ kind: 'line', start: [0, r] }, { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }); }
+    if (k === 'torus') { const R = rr(8, 16), r = rr(2, Math.min(5, R * 0.45)); return revolveProfile({ id, profile: [{ kind: 'arc', start: [R + r, 0], center: [R, 0], direction: 'ccw' }, { kind: 'arc', start: [R - r, 0], center: [R, 0], direction: 'ccw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }); }
+    if (k === 'revolve') { const r0 = rr(3, 8), r1 = r0 + rr(4, 9), h = rr(8, 22), ang = pk([90, 120, 180, 270, 360]); return revolveProfile({ id, profile: [{ kind: 'line', start: [r0, -h / 2] }, { kind: 'line', start: [r1, -h / 2] }, { kind: 'line', start: [r1 * 0.85, h / 2] }, { kind: 'line', start: [r0, h / 2] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: ang }); }
+    throw new Error(`unexpected ${k}`);
+  };
+  const PRIMS = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve', 'sweep', 'loft'];
+  const OPS = ['union', 'difference', 'intersection'];
+  const n = ri(4, 6);
+  let acc = mk(pk(PRIMS), 'p0');
+  if (rng() < 0.6) {
+    let m = rng() < 0.7 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    acc = transformBrep(acc, { matrix: m, offset: [mo(), mo(), mo()] });
+  }
+  for (let i = 1; i < n; i++) {
+    const op = i === 1 ? (rng() < 0.65 ? 'union' : 'difference') : pk(OPS), k = pk(PRIMS);
+    let b = mk(k, `p${i}`), m = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    b = transformBrep(b, { matrix: m, offset: rng() < 0.45 ? [mo(), mo(), mo()] : [rr(-8, 8), rr(-8, 8), rr(-8, 8)] });
+    acc = booleanAnalytic(acc, b, op, { id: `b${i}`, allowEmpty: true });
+  }
+  assert.equal(checkBrep(acc, { strict: true }).valid, true);
+  const bnd = brepBounds(acc);
+  assert.ok([...bnd.min, ...bnd.max].every(Number.isFinite));
+  for (let k = 0; k < 3; k++) assert.ok(bnd.max[k] > bnd.min[k]);
+  const mesh = tessellateBrep(acc);
+  assert.ok(mesh.indices.length > 0);
+  // Direct surfaceTriangles adversarial checks:
+  // 1) Multi-hole curved patch (holes.length === 2) with exact analytic area verification.
+  const cylFace = { id: 'f_multi_hole', surface: cylinder, sense: 'forward', loops: [], shell: 's0' };
+  const outer = [cylinderPoint(0, 0), cylinderPoint(0.5, 0), cylinderPoint(1, 0), cylinderPoint(1, 0.5), cylinderPoint(1, 1), cylinderPoint(0.5, 1), cylinderPoint(0, 1), cylinderPoint(0, 0.5)];
+  const hole1 = [cylinderPoint(0.15, 0.2), cylinderPoint(0.15, 0.4), cylinderPoint(0.35, 0.4), cylinderPoint(0.35, 0.2)];
+  const hole2 = [cylinderPoint(0.6, 0.55), cylinderPoint(0.6, 0.8), cylinderPoint(0.85, 0.8), cylinderPoint(0.85, 0.55)];
+  const resMulti = surfaceTriangles(cylFace, [outer, hole1, hole2], Math.PI / 16);
+  assert.equal('crossingRings' in resMulti, false);
+  let triArea = 0;
+  for (const [a, b, c] of resMulti.tris) triArea += 0.5 * norm(cross(sub(resMulti.pts[b], resMulti.pts[a]), sub(resMulti.pts[c], resMulti.pts[a])));
+  // Quarter cylinder area = (pi/2 * 10) * 30; minus two UV-rectangle holes on arc-length parameterization.
+  assert.ok(triArea > 400 && triArea < 472, `unexpected multi-hole curved area ${triArea}`);
+  // 2) Duplicate / hairpin UV spike compaction preserves valid triangulation.
+  const spikedOuter = [cylinderPoint(0, 0), cylinderPoint(0.5, 0), cylinderPoint(0.5, 0), cylinderPoint(1, 0), cylinderPoint(1, 1), cylinderPoint(0, 1)];
+  const resSpiked = surfaceTriangles(cylFace, [spikedOuter], Math.PI / 16);
+  assert.equal('crossingRings' in resSpiked, false);
+  assert.ok(resSpiked.tris.length >= 4);
+  // 3) Hole crossing the outer boundary returns crossingRings for chord-refinement rather than throwing 'Planar face'.
+  const crossingHole = [cylinderPoint(0.2, 0.2), cylinderPoint(0.2, 0.9), cylinderPoint(0.95, 0.9), cylinderPoint(0.95, 0.2)];
+  const narrowOuter = [cylinderPoint(0, 0), cylinderPoint(0.8, 0), cylinderPoint(0.8, 1), cylinderPoint(0, 1)];
+  const resCrossing = surfaceTriangles(cylFace, [narrowOuter, crossingHole], Math.PI / 16);
+  assert.equal('crossingRings' in resCrossing, true);
 });
