@@ -113,7 +113,7 @@ export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { a
   if (!(Number.isInteger(z) && z >= 1)) throw gearError('INVALID_INPUT', 'teeth must be a whole number');
   if (!(Number.isFinite(b) && b > 0 && b <= 10000)) throw gearError('INVALID_INPUT', 'faceWidth must be a number of mm above 0');
   const alphaDeg = spec.pressureAngle ?? 20;
-  if (alphaDeg !== 20) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: only 20° in this stage`);
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: must be between 12° and 35°`);
   const x = spec.profileShiftCoefficient ?? 0;
   if (!Number.isFinite(x)) throw gearError('INVALID_INPUT', 'profileShiftCoefficient must be a number');
   // (R12b.1a, R12b.1b: the generated root, spur and helical.)
@@ -128,7 +128,7 @@ export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { a
   // (about 17.1 at 20° unshifted); a helical gear by its virtual tooth number z_v = z / cos³β.
   const zv = z / cb ** 3, zMin = 2 * (1 - x) / Math.sin(alphaN) ** 2;
   // (A generated root takes the undercut as the tool cuts it: the involute trimmed, said with UNDERCUT.)
-  if (zv < zMin && !generated) throw gearError('UNSUPPORTED_PROFILE_SHIFT', `${z} teeth${helical ? ` (virtual ${zv.toFixed(2)} at β ${spec.helixAngle}°)` : ''} at 20°${x ? ` with x = ${x}` : ' without profile shift'} are undercut (below ${zMin.toFixed(1)}): a shift of at least x = ${(1 - zv * Math.sin(alphaN) ** 2 / 2).toFixed(3)} would avoid it`);
+  if (zv < zMin && !generated) throw gearError('UNSUPPORTED_PROFILE_SHIFT', `${z} teeth${helical ? ` (virtual ${zv.toFixed(2)} at β ${spec.helixAngle}°)` : ''} at ${alphaDeg}°${x ? ` with x = ${x}` : ' without profile shift'} are undercut (below ${zMin.toFixed(1)}): a shift of at least x = ${(1 - zv * Math.sin(alphaN) ** 2 / 2).toFixed(3)} would avoid it`);
   if (z > MAX_TEETH) throw gearError('INVALID_INPUT', `teeth at most ${MAX_TEETH} in this stage`);
   // The shifted gear cut by the standard rack (addendum m, dedendum 1.25 m) moved out by x m: tip and root move out by
   // x m, the reference tooth thickens by 2 x m tan α. (No tip shortening: that depends on the mate; the pair checks

@@ -257,6 +257,27 @@ export function editFieldsCoreHolesAndFinishes(
       });
       break;
     case 'sew': number('tol', SEW_TOLERANCE_LABEL, 'mm', n => (n as typeof node).tolerance ?? 0, (n, v) => { const next = { ...(n as typeof node) }; if (next.targets?.length) { if (!Number.isFinite(v) || v < 0 || v > 1) return next; } else { sewTolerance(next.surfaces ?? [], v); } if (v > 0) next.tolerance = v; else delete next.tolerance; return next; }); break;
+    case 'thread': {
+      const th = (n: ModelNode) => n as typeof node;
+      number('d', 'Nominal Ø', 'mm', n => th(n).diameter, (n, diameter) => ({ ...th(n), diameter }));
+      number('pitch', 'Pitch', 'mm', n => th(n).pitch, (n, pitch) => ({ ...th(n), pitch }));
+      if (node.length !== undefined) {
+        number('len', 'Length', 'mm', n => th(n).length ?? 0, (n, length) => ({ ...th(n), length }));
+      }
+      number('seat', 'Seat Z', 'mm', n => th(n).seat, (n, seat) => ({ ...th(n), seat }));
+      (['X', 'Y'] as const).forEach((axis, k) => number('c' + k, 'Centre ' + axis, 'mm', n => th(n).center[k], (n, v) => {
+        const center: [number, number] = [...th(n).center];
+        center[k] = v;
+        return { ...th(n), center };
+      }));
+      out.push({
+        kind: 'choice', key: 'form', label: 'Form',
+        options: [{ value: 'helical', label: 'Helical' }, { value: 'faceted', label: 'Faceted' }],
+        get: ns => self<typeof node>(ns).form ?? 'helical',
+        set: (ns, value) => replace(ns, i, { ...self<typeof node>(ns), form: value === 'faceted' ? 'faceted' : 'helical' }),
+      });
+      break;
+    }
     case 'face-thread':
       number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).pitch), (n, pitch) => ({ ...(n as typeof node), pitch }));
       number('len', 'Length (0: whole face)', 'mm', (n, ctx) => ctx.num((n as typeof node).length ?? 0), (n, length) => {

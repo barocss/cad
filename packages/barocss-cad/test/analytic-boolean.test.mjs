@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { booleanAnalytic, brepFromPrismatic, prismaticFromProfile, transformBrep, quarterTurn, checkBrep, tessellateBrep, brepMassProperties, evaluateCadPart, outputOf } from '../dist/index.js';
+import { booleanAnalytic, brepFromPrismatic, prismaticFromProfile, transformBrep, quarterTurn, checkBrep, tessellateBrep, brepMassProperties, evaluateCadPart, outputOf, revolveProfile, sweepSolid } from '../dist/index.js';
+import { createBoxBrep, createCylinderBrep } from '../dist/api/primitives.js';
+import { brepBounds } from '../dist/brep/brep-bounds.js';
+import { fitPieces } from '../dist/brep/boolean-stitch-curve-fit.js';
 import { caseOf, documentOf } from '../scripts/rb/fuzz-gen.mjs';
 import { random } from '../scripts/rb/property.mjs';
 const load = name => JSON.parse(readFileSync(new URL(`./fixtures/legacy-inputs/${name}.json`, import.meta.url), 'utf8'));
@@ -292,4 +295,153 @@ test('full-turn walls with a seam (schema-1 cylinders) are accepted', () => {
     assert.equal(checkBrep(r).valid, true, name); assert.ok(mesh(r, 16).watertight, name);
     assert.ok(Math.abs(vol(r) - expected) < 2e-4 * expected, `${name}: ${vol(r)} vs ${expected}`);
   }
+});
+
+function makeFuzzHelpers(seed) {
+  const rng = ((a) => () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  })(seed);
+  const rr = (lo, hi) => lo + rng() * (hi - lo);
+  const ri = (lo, hi) => Math.floor(rr(lo, hi + 1));
+  const pk = (a) => a[Math.floor(rng() * a.length)];
+  const mo = () => (rng() < 0.5 ? -1 : 1) * Math.pow(10, rr(-4, -2));
+  const rm = () => {
+    const ax = rr(-1, 1), ay = rr(-1, 1), az = rr(-1, 1);
+    const l = Math.hypot(ax, ay, az) || 1;
+    const x = ax / l, y = ay / l, z = az / l;
+    const a = rr(0.05, Math.PI * 1.95), c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+    return [
+      t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+      t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+      t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+    ];
+  };
+  const mm = (ax, m) => {
+    const s = [ax === 0 ? -1 : 1, ax === 1 ? -1 : 1, ax === 2 ? -1 : 1];
+    return m.map((v, i) => v * s[Math.floor(i / 3)]);
+  };
+  const mk = (k, id) => {
+    if (k === 'box') { const w = rr(10, 28), d = rr(10, 28), h = rr(10, 28); return createBoxBrep(w, d, h, { origin: [-w / 2, -d / 2, -h / 2], id }); }
+    if (k === 'cyl') { const r = rr(4, 14), h = rr(10, 30); return createCylinderBrep(r, h, { center: [0, 0, -h / 2], id }); }
+    if (k === 'sphere') { const r = rr(5, 14); return revolveProfile({ id, profile: [{ kind: 'line', start: [0, r] }, { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }); }
+    if (k === 'cone') { const r1 = rr(6, 14), r2 = rr(2, r1 * 0.7), h = rr(10, 26); return revolveProfile({ id, profile: [{ kind: 'line', start: [0, -h / 2] }, { kind: 'line', start: [r1, -h / 2] }, { kind: 'line', start: [r2, h / 2] }, { kind: 'line', start: [0, h / 2] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }); }
+    if (k === 'torus') { const R = rr(8, 16), r = rr(2, Math.min(5, R * 0.45)); return revolveProfile({ id, profile: [{ kind: 'arc', start: [R + r, 0], center: [R, 0], direction: 'ccw' }, { kind: 'arc', start: [R - r, 0], center: [R, 0], direction: 'ccw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }); }
+    if (k === 'revolve') { const r0 = rr(3, 8), r1 = r0 + rr(4, 9), h = rr(8, 22), ang = pk([90, 120, 180, 270, 360]); return revolveProfile({ id, profile: [{ kind: 'line', start: [r0, -h / 2] }, { kind: 'line', start: [r1, -h / 2] }, { kind: 'line', start: [r1 * 0.85, h / 2] }, { kind: 'line', start: [r0, h / 2] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: ang }); }
+    if (k === 'sweep') { const hw = rr(2.5, 5.5), hh = rr(2.5, 5.5), len = rr(14, 28), bend = rr(-5, 5); return sweepSolid({ id, outer: [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], path: { kind: 'curve', id: `${id}_path`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[0, 0, -len / 2], [bend, bend * 0.5, 0], [0, 0, len / 2]], weights: [1, 1, 1] }, samples: 16 }); }
+    throw new Error(`unexpected ${k}`);
+  };
+  return { rng, rr, ri, pk, mo, rm, mm, mk };
+}
+
+test('self-canceling 2-edge lens piece on NURBS face is discarded cleanly while full periodic sphere seams stay intact (#5290)', () => {
+  const { rng, rr, ri, pk, mo, rm, mm, mk } = makeFuzzHelpers(43174);
+  const PRIMS = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve', 'sweep', 'loft'];
+  const OPS = ['union', 'difference', 'intersection'];
+  const n = ri(4, 6);
+  let acc = mk(pk(PRIMS), 'p0');
+  if (rng() < 0.6) {
+    let m = rng() < 0.7 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    acc = transformBrep(acc, { matrix: m, offset: [mo(), mo(), mo()] });
+  }
+  for (let i = 1; i < n; i++) {
+    const op = i === 1 ? (rng() < 0.65 ? 'union' : 'difference') : pk(OPS);
+    const k = pk(PRIMS);
+    let b = mk(k, `p${i}`);
+    let m = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    b = transformBrep(b, { matrix: m, offset: rng() < 0.45 ? [mo(), mo(), mo()] : [rr(-8, 8), rr(-8, 8), rr(-8, 8)] });
+    acc = booleanAnalytic(acc, b, op, { id: `b${i}`, allowEmpty: true });
+  }
+  const report = checkBrep(acc, { strict: true });
+  assert.equal(report.valid, true, report.issues.join('\n'));
+  const bounds = brepBounds(acc);
+  assert.ok([...bounds.min, ...bounds.max].every(Number.isFinite));
+  assert.ok(brepMassProperties(acc, 1).volume > 0);
+  // Adversarial counter-check: a full sphere (single periodic seam loop) unioned with a disjoint box must retain its full analytic volume.
+  const sphere = revolveProfile({ id: 'sp', profile: [{ kind: 'line', start: [0, 5] }, { kind: 'arc', start: [0, -5], center: [0, 0], direction: 'ccw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+  const disjoint = booleanAnalytic(sphere, createBoxBrep(4, 4, 4, { origin: [20, 0, 0], id: 'bx' }), 'union', { id: 'sp_bx' });
+  assert.equal(checkBrep(disjoint, { strict: true }).valid, true);
+  const expectedVol = (4 / 3) * Math.PI * 125 + 64;
+  assert.ok(Math.abs(brepMassProperties(disjoint, 1).volume - expectedVol) < 1e-4 * expectedVol);
+});
+
+test('flipped full-turn cylinder seamHalves preserves CW winding and avoids STITCH_SAME_SENSE_EDGE (#5271)', () => {
+  const { rng, rr, ri, pk, mo, rm, mm, mk } = makeFuzzHelpers(39299);
+  const PRIMS = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve', 'sweep', 'loft'];
+  const OPS = ['union', 'difference', 'intersection'];
+  const n = ri(4, 6);
+  let acc = mk(pk(PRIMS), 'p0');
+  if (rng() < 0.6) {
+    let m = rng() < 0.7 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    acc = transformBrep(acc, { matrix: m, offset: [mo(), mo(), mo()] });
+  }
+  for (let i = 1; i < n; i++) {
+    const op = i === 1 ? (rng() < 0.65 ? 'union' : 'difference') : pk(OPS);
+    const k = pk(PRIMS);
+    let b = mk(k, `p${i}`);
+    let m = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    b = transformBrep(b, { matrix: m, offset: rng() < 0.45 ? [mo(), mo(), mo()] : [rr(-8, 8), rr(-8, 8), rr(-8, 8)] });
+    acc = booleanAnalytic(acc, b, op, { id: `b${i}`, allowEmpty: true });
+  }
+  const report = checkBrep(acc, { strict: true });
+  assert.equal(report.valid, true, report.issues.join('\n'));
+  const bounds = brepBounds(acc);
+  assert.ok([...bounds.min, ...bounds.max].every(Number.isFinite));
+  assert.ok(brepMassProperties(acc, 1).volume > 0);
+});
+
+test('steep cylinder-plane ellipse uses grid-based tangents without 1024x edge explosion (#5264)', () => {
+  const { rng, rr, ri, pk, mo, rm, mm, mk } = makeFuzzHelpers(38111);
+  const PRIMS = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve', 'sweep', 'loft'];
+  const OPS = ['union', 'difference', 'intersection'];
+  ri(4, 6);
+  pk(PRIMS);
+  let p0 = mk('revolve', 'p0');
+  if (rng() < 0.6) {
+    let m = rng() < 0.7 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    p0 = transformBrep(p0, { matrix: m, offset: [mo(), mo(), mo()] });
+  }
+  rng();
+  pk(PRIMS);
+  let p1 = mk('sweep', 'p1');
+  let m = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (rng() < 0.25) m = mm(ri(0, 2), m);
+  p1 = transformBrep(p1, { matrix: m, offset: [mo(), mo(), mo()] });
+  const t0 = Date.now();
+  const out = booleanAnalytic(p0, p1, 'union', { id: 'b1' });
+  const ms1 = Date.now() - t0;
+  assert.equal(checkBrep(out, { strict: true }).valid, true);
+  assert.ok(out.edges.length < 500, `expected < 500 edges, got ${out.edges.length}`);
+  assert.ok(ms1 < 10000, `expected op 1 < 10s, took ${ms1}ms`);
+  // Subsequent op must also finish quickly without super-linear hang.
+  const op2 = pk(OPS);
+  pk(PRIMS);
+  let p2 = mk('sweep', 'p2');
+  let m2 = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (rng() < 0.25) m2 = mm(ri(0, 2), m2);
+  p2 = transformBrep(p2, { matrix: m2, offset: rng() < 0.45 ? [mo(), mo(), mo()] : [rr(-8, 8), rr(-8, 8), rr(-8, 8)] });
+  const t1 = Date.now();
+  const out2 = booleanAnalytic(out, p2, op2, { id: 'b2', allowEmpty: true });
+  const ms2 = Date.now() - t1;
+  assert.equal(checkBrep(out2, { strict: true }).valid, true);
+  assert.ok(ms2 < 10000, `expected op 2 < 10s, took ${ms2}ms`);
+  // Direct fitPieces check on steep cylinder-plane ellipse (dot(n, axis) = -1.07e-5).
+  const C = { c: [0, -9.741044299211353, 0], r: 7.070082250982524 };
+  const P = { o: [3.764358944365126, 4.620459060428176, 4.755343149294945], n: [0.9999965437573103, -0.000010721236564706832, -0.0026291364531106478] };
+  const along = P.n[1];
+  const dP = P.n[0] * P.o[0] + P.n[1] * P.o[1] + P.n[2] * P.o[2];
+  const at = (th) => {
+    const bx = C.r * Math.cos(th), by = C.c[1], bz = C.r * Math.sin(th);
+    return [bx, by + (dP - (P.n[0] * bx + P.n[1] * by + P.n[2] * bz)) / along, bz];
+  };
+  const pcs = fitPieces({ kind: 'param', at, t0: 1.008786453434744, t1: 1.0087990782235212 }, 2.5e-7, 0, false);
+  assert.ok(pcs.length <= 4, `expected <= 4 fitted pieces, got ${pcs.length}`);
 });

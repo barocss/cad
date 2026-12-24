@@ -715,10 +715,14 @@ function seamHalves(group: readonly Piece[], spans: readonly (readonly [number, 
     for (const ring of regionRings(p.region)) for (const g of ring) for (let k = 0; k <= 8; k++) { const q = segAtAny(g, k / 8); v0 = Math.min(v0, q[1]); v1 = Math.max(v1, q[1]); }
     const cuts: CurveSegment2[] = [];
     for (let si = 0; si < seamAngles.length; si++) { const U = sf.s * sf.r * seamAngles[si]; cuts.push({ kind: 'line', a: [U, v0 - 1], b: [U, v1 + 1] }); }
-    const regions = curveFaceRegions(regionRings(p.region), cuts, tol).filter(r => regionInteriorPoint(r) !== null && Math.abs(regionArea(r)) > tol * tol);
+    const reverseRing = (ring: readonly CurveSegment2[]) => [...ring].reverse().map(segReverse);
+    const inputRings = p.out < 0 ? regionRings(p.region).map(reverseRing) : regionRings(p.region);
+    const regions = curveFaceRegions(inputRings, cuts, tol).filter(r => regionInteriorPoint(r) !== null && Math.abs(regionArea(r)) > tol * tol);
     if (!regions.length) return null;
-    for (const region of regions) {
-      const q: Piece = { face: p.face, region, out: p.out, key: to3(p.face, regionInteriorPoint(region)!) };
+    for (const r of regions) {
+      // Preserve CW winding for flipped (p.out < 0) pieces since curveFaceRegions always emits CCW regions (#5271).
+      const region = p.out < 0 ? { outer: reverseRing(r.outer), holes: r.holes.map(reverseRing) } : r;
+      const q: Piece = { face: p.face, region, out: p.out, key: to3(p.face, regionInteriorPoint(r)!) };
       if (trace) trace.pieces.set(q, sourcesOfPiece(p, trace));
       halves[sideOf(q)].push(q);
     }

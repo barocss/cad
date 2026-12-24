@@ -100,7 +100,7 @@ export interface BevelGearReport {
   readonly diagnostics: readonly GearDiagnostic[];
 }
 
-const ALPHA = 20 * Math.PI / 180, MAX_PIECES = 6, PIECES_PER_FACE = 3, MAX_TEETH = 200, MIN_TEETH = 5, MAX_TWIST_PER_SEGMENT = 5, MAX_SEGMENTS = 16;
+const MAX_PIECES = 6, PIECES_PER_FACE = 3, MAX_TEETH = 200, MIN_TEETH = 5, MAX_TWIST_PER_SEGMENT = 5, MAX_SEGMENTS = 16;
 
 /** The roll at which the base cone δb's spherical involute reaches polar angle θ. */
 const rollAt = (cb: number, sb: number, th: number) => Math.acos(Math.min(1, Math.cos(th) / cb)) / sb;
@@ -222,7 +222,8 @@ export function bevelGearDimensions(spec: BevelGearSpec) {
   if (!(Number.isInteger(z) && z >= MIN_TEETH && z <= MAX_TEETH)) throw gearError('INVALID_INPUT', `teeth must be a whole number from ${MIN_TEETH} to ${MAX_TEETH}`);
   if (!(Number.isInteger(zm) && zm >= MIN_TEETH && zm <= MAX_TEETH)) throw gearError('INVALID_INPUT', `mateTeeth must be a whole number from ${MIN_TEETH} to ${MAX_TEETH}`);
   if (!(Number.isFinite(SigmaDeg) && SigmaDeg > 0 && SigmaDeg < 180)) throw gearError('INVALID_INPUT', 'shaftAngle must be above 0 and below 180°');
-  if ((spec.pressureAngle ?? 20) !== 20) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${spec.pressureAngle}°: only 20° in this stage`);
+  const alphaDeg = spec.pressureAngle ?? 20;
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: must be between 12° and 35°`);
   if (spec.system !== undefined && spec.system !== 'standard') throw gearError('UNSUPPORTED_GEAR_KIND', `the ${String(spec.system)} system: only the standard proportions (addendum m, dedendum 1.25 m, the cones through the apex) in this stage — the Gleason uniform-clearance system and its shifts are not built`);
   if ((spec.profileShiftCoefficient ?? 0) !== 0) throw gearError('UNSUPPORTED_GEAR_KIND', `profile shift ${spec.profileShiftCoefficient}: a bevel gear's shifts belong to the Gleason system, not built in this stage`);
   if ((spec.offset ?? 0) !== 0) throw gearError('UNSUPPORTED_GEAR_KIND', `an offset of ${spec.offset} mm makes a hypoid pair: not built in this stage`);
@@ -234,7 +235,8 @@ export function bevelGearDimensions(spec: BevelGearSpec) {
     if (!(Number.isFinite(sp.cutterRadius) && sp.cutterRadius > 0)) throw gearError('INVALID_INPUT', 'the spiral\'s cutterRadius must be a number of mm above 0');
   }
   // (Spiral: the section's pressure angle is the transverse one at the mean point.)
-  const betaM = sp ? sp.angle * Math.PI / 180 : 0, alpha = sp ? Math.atan(Math.tan(ALPHA) / Math.cos(betaM)) : ALPHA;
+  const alphaN = alphaDeg * Math.PI / 180;
+  const betaM = sp ? sp.angle * Math.PI / 180 : 0, alpha = sp ? Math.atan(Math.tan(alphaN) / Math.cos(betaM)) : alphaN;
   const Sigma = SigmaDeg * Math.PI / 180, delta = Math.atan2(Math.sin(Sigma), zm / z + Math.cos(Sigma));
   if (!(delta < Math.PI / 2 - 1e-9)) throw gearError('UNSUPPORTED_GEAR_KIND', `a pitch angle of ${(delta * 180 / Math.PI).toFixed(4)}°: ${delta < Math.PI / 2 + 1e-9 ? 'a crown gear' : 'an internal bevel gear'} is not built in this stage (below 90° only)`);
   const Re = m * z / (2 * Math.sin(delta));
@@ -492,6 +494,7 @@ export interface BevelGearPairCheck {
 
 function compatible(g1: BevelGearSpec, g2: BevelGearSpec, a: BevelGearDimensions, b: BevelGearDimensions): void {
   if (a.m !== b.m) throw gearError('MATE_INCOMPATIBLE', `the modules differ (${a.m} and ${b.m} mm)`);
+  if (Math.abs((g1.pressureAngle ?? 20) - (g2.pressureAngle ?? 20)) > 1e-9) throw gearError('MATE_INCOMPATIBLE', `the pressure angles differ (${g1.pressureAngle ?? 20}° and ${g2.pressureAngle ?? 20}°)`);
   if (a.Sigma !== b.Sigma) throw gearError('MATE_INCOMPATIBLE', `the shaft angles differ (${(a.Sigma * 180 / Math.PI)}° and ${(b.Sigma * 180 / Math.PI)}°)`);
   if (g1.mateTeeth !== g2.teeth || g2.mateTeeth !== g1.teeth) throw gearError('MATE_INCOMPATIBLE', `each gear's mateTeeth must be the other's teeth (${g1.teeth} with mate ${g1.mateTeeth}, ${g2.teeth} with mate ${g2.mateTeeth}): their pitch cones are another pair's`);
   // (A spiral pair shares its tooth trace: one spiral angle, cutter radius and face width, the hands opposite.)

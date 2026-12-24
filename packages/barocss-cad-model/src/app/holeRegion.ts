@@ -24,6 +24,11 @@ export function holeRegions(nodes: readonly ModelNode[], indices: readonly numbe
     for (const [ca, cb] of holeCentres(h.center.map(num), h.pattern)) {
       const start: Vec3 = [0, 0, 0]; start[k] = face; start[a] = ca; start[b] = cb;
       out.push({ start, dir, length: depth, r0: r, r1: r });
+      // An inline counterbore: a wider cylinder from the entry face down to counterbore.depth.
+      if (h.counterbore) {
+        const cbR = num(h.counterbore.diameter) / 2, cbD = Math.min(num(h.counterbore.depth), extent);
+        if (cbR > r && cbD > 0) out.push({ start, dir, length: cbD, r0: cbR, r1: cbR });
+      }
       // A countersink: a 90° cone from its diameter at the face down to the hole.
       const csk = h.countersink ?? h.csk;
       if (csk && csk / 2 > r) out.push({ start, dir, length: Math.min(csk / 2 - r, depth), r0: csk / 2, r1: Math.max(r, csk / 2 - depth) });

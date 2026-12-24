@@ -329,6 +329,17 @@ export function editFieldsCore(
         get: ns => fixedRevolveAxisPosition(ns, i)?.value ?? NaN, set: (ns, value) => setFixedRevolveAxisPosition(ns, i, value),
       });
       if (editableRevolveSketchAxis(nodes, i)) out.push(revolveSketchAxisField(i));
+      if (!node.axisRef && !node.dir) {
+        const offsetCoord = node.axis === 'x' ? 1 : 0;
+        number('axisOffset', 'Axis offset', 'mm',
+          (n, ctx) => ctx.num((n as typeof node).origin?.[offsetCoord] ?? 0),
+          (n, value) => {
+            const cur = n as typeof node;
+            const origin: [typeof cur.origin extends [infer A, unknown] ? A : number, typeof cur.origin extends [unknown, infer B] ? B : number] = cur.origin ? [...cur.origin] as [number, number] : [0, 0];
+            origin[offsetCoord] = value;
+            return { ...cur, origin };
+          });
+      }
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',

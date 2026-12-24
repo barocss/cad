@@ -101,3 +101,34 @@ test('model builder: sketch.loop authors the same node and a full-circle loop ex
   assert.equal(disc.faces.length, 3);
   assert.deepEqual(disc.report.bounds.min.map(v => Math.round(v * 1e9) / 1e9), [-10, -10, -1]);
 });
+
+test('#5322: re-projects arc center for tiny transform-induced radial drift while rejecting genuinely off-circle arcs', () => {
+  // Simulate R=34.5 mm arc (23 * 1.5x) after Z+30 deg rotation & scaling with ~1.56e-5 mm drift
+  const R = 34.50786666631248;
+  const rEnd = 34.50785110463994;
+  const cx = 20.41, cy = -4.18;
+  const a0 = -Math.PI / 6;
+  const a1 = Math.PI / 2;
+  const start = [cx + R * Math.cos(a0), cy + R * Math.sin(a0)];
+  const end = [cx + rEnd * Math.cos(a1), cy + rEnd * Math.sin(a1)];
+  const loop = buildProfileLoop([
+    { kind: 'line', start: [cx - 20, cy + 20] },
+    { kind: 'arc', start, center: [cx, cy], direction: 'ccw' },
+    { kind: 'line', start: end },
+  ]);
+  const arcSeg = loop.segments.find(s => s.kind === 'arc');
+  assert.ok(arcSeg);
+  close(Math.hypot(arcSeg.start[0] - arcSeg.center[0], arcSeg.start[1] - arcSeg.center[1]), arcSeg.radius, 1e-12, 're-projected r0');
+  close(Math.hypot(arcSeg.end[0] - arcSeg.center[0], arcSeg.end[1] - arcSeg.center[1]), arcSeg.radius, 1e-12, 're-projected r1');
+  const solid = buildExtrudedProfileSolid(loop, { id: 'arc-drift', height: 8 });
+  assert.equal(solid.report.eulerCharacteristic, 2);
+
+  // Genuinely off-circle arc (0.01 mm center offset) must still be rejected
+  assert.throws(
+    () => buildProfileLoop([
+      { kind: 'line', start: [-8, 6] },
+      { kind: 'arc', start: [8, 6], center: [0.01, 0], direction: 'ccw' },
+    ]),
+    e => isExtrudedProfileError(e) && e.code === 'GEOMETRY' && /not on one circle/.test(e.message),
+  );
+});
