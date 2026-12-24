@@ -436,6 +436,9 @@ function applyProjectedGeometry(
         return `Polygon outer loop target requires loop projected geometry (got "${geom.kind}").`;
       }
       sketch.points = geom.points.map(p => [p[0], p[1]]);
+      if (sketch.sideTags && sketch.sideTags.outer.length !== sketch.points.length) {
+        delete sketch.sideTags;
+      }
       return null;
     }
     if (sketch.profile !== 'loop') {
@@ -450,8 +453,17 @@ function applyProjectedGeometry(
     if (!nextSegs) {
       return `Target "loop" requires loop or circle projected geometry (got "${geom.kind}").`;
     }
+    const curvedEditGuard = (prev: readonly LoopSegment[]) =>
+      geom.kind === 'loop' && prev.some(s => s.kind === 'arc')
+        ? 'Target "loop" was locally edited with curved segments; keeping edited geometry instead of overwriting with projected lines.'
+        : null;
     if (target.loop === 'outer') {
+      const guardErr = curvedEditGuard(sketch.segments);
+      if (guardErr) return guardErr;
       sketch.segments = nextSegs;
+      if (sketch.sideTags && sketch.sideTags.outer.length !== nextSegs.length) {
+        delete sketch.sideTags;
+      }
       return null;
     }
     const loopIndex = target.loopIndex ?? 0;
@@ -459,14 +471,24 @@ function applyProjectedGeometry(
       if (!sketch.regions || loopIndex < 0 || loopIndex >= sketch.regions.length) {
         return `Target region loop index ${loopIndex} is out of bounds.`;
       }
+      const guardErr = curvedEditGuard(sketch.regions[loopIndex]);
+      if (guardErr) return guardErr;
       sketch.regions[loopIndex] = nextSegs;
+      if (sketch.sideTags?.regions?.[loopIndex] && sketch.sideTags.regions[loopIndex].length !== nextSegs.length) {
+        delete sketch.sideTags;
+      }
       return null;
     }
     if (target.loop === 'hole') {
       if (!sketch.holes || loopIndex < 0 || loopIndex >= sketch.holes.length) {
         return `Target hole loop index ${loopIndex} is out of bounds.`;
       }
+      const guardErr = curvedEditGuard(sketch.holes[loopIndex]);
+      if (guardErr) return guardErr;
       sketch.holes[loopIndex] = nextSegs;
+      if (sketch.sideTags?.holes?.[loopIndex] && sketch.sideTags.holes[loopIndex].length !== nextSegs.length) {
+        delete sketch.sideTags;
+      }
       return null;
     }
     return `Unsupported target loop "${String(target.loop)}".`;
