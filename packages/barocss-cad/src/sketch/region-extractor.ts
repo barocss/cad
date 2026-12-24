@@ -815,8 +815,9 @@ export function extractPlanarRegions(
     }
   }
 
-  // Build virtual planar edge list
+  // Build virtual planar edge list, deduplicating post-split collinear/coincident undirected edges
   const edges: VirtualEdge[] = [];
+  const edgesByPair = new Map<string, { canonicalCorr: number; exactLength: number }[]>();
   for (let i = 0; i < polySegments.length; i++) {
     const seg = polySegments[i];
     const startNode = getNode(seg.a);
@@ -837,11 +838,30 @@ export function extractPlanarRegions(
         : seg.areaCorrection !== 0
           ? seg.exactLength * dt
           : Math.hypot(nodes[v].x - nodes[u].x, nodes[v].y - nodes[u].y);
+      const areaCorr = isUnsplit ? seg.areaCorrection : seg.areaCorrection * dt;
+      const swapped = u > v;
+      const pairKey = swapped ? `${v}:${u}` : `${u}:${v}`;
+      const canonicalCorr = swapped ? -areaCorr : areaCorr;
+      const corrTol = Math.max(1e-9, eps * Math.max(1, edgeLen));
+      const lenTol = Math.max(1e-9, eps);
+      const existing = edgesByPair.get(pairKey);
+      if (existing) {
+        const isDup = existing.some(ex =>
+          canonicalCorr === 0 && ex.canonicalCorr === 0
+            ? true
+            : Math.abs(ex.canonicalCorr - canonicalCorr) <= corrTol &&
+              Math.abs(ex.exactLength - edgeLen) <= lenTol,
+        );
+        if (isDup) continue;
+        existing.push({ canonicalCorr, exactLength: edgeLen });
+      } else {
+        edgesByPair.set(pairKey, [{ canonicalCorr, exactLength: edgeLen }]);
+      }
       edges.push({
         sourceId: seg.sourceId,
         a: u,
         b: v,
-        areaCorrection: isUnsplit ? seg.areaCorrection : seg.areaCorrection * dt,
+        areaCorrection: areaCorr,
         exactLength: edgeLen,
       });
     }

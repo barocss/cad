@@ -389,3 +389,55 @@ test('#5308: splits closed circles analytically against circles, lines, rectangl
   assert.equal(dup.regions.length, 1);
   assert.ok(dup.diagnostics.some(diag => diag.code === 'DUPLICATE_SEGMENT'));
 });
+
+test('#5318: deduplicates post-split collinear overlapping edges without collapsing distinct curved arcs', () => {
+  // 1) Two overlapping rectangles sharing collinear top/bottom spans -> 3 cells of 50 mm^2 (total 150)
+  const rectSegs = [
+    [0, 0, 10, 0], [10, 0, 10, 10], [10, 10, 0, 10], [0, 10, 0, 0],
+    [5, 0, 15, 0], [15, 0, 15, 10], [15, 10, 5, 10], [5, 10, 5, 0],
+  ];
+  const rVerts = [];
+  const rLines = [];
+  rectSegs.forEach(([x1, y1, x2, y2], i) => {
+    const a = `rv${i * 2}`, b = `rv${i * 2 + 1}`;
+    rVerts.push({ id: a, x: x1, y: y1 }, { id: b, x: x2, y: y2 });
+    rLines.push({ id: `rs${i}`, kind: 'line', startVertexId: a, endVertexId: b });
+  });
+  const rectRes = extractPlanarRegions({ vertices: rVerts, segments: rLines });
+  assert.equal(rectRes.regions.length, 3);
+  const rectTotal = rectRes.regions.reduce((s, r) => s + r.area, 0);
+  assert.ok(Math.abs(rectTotal - 150) < 1e-6, `expected total 150, got ${rectTotal}`);
+  for (const r of rectRes.regions) {
+    assert.ok(Math.abs(r.area - 50) < 1e-6, `expected cell area 50, got ${r.area}`);
+  }
+
+  // 2) Two shifted cubic-arch profiles sharing a collinear flat baseline y=0 -> 3 elementary regions
+  const archRes = extractPlanarRegions({
+    vertices: [
+      { id: 'a0', x: 0, y: 0 }, { id: 'a1', x: 10, y: 0 },
+      { id: 'b0', x: 5, y: 0 }, { id: 'b1', x: 15, y: 0 },
+    ],
+    segments: [
+      { id: 'baseA', kind: 'line', startVertexId: 'a0', endVertexId: 'a1' },
+      { id: 'archA', kind: 'spline', startVertexId: 'a0', endVertexId: 'a1', handles: { c1: [0, 12], c2: [10, 12] } },
+      { id: 'baseB', kind: 'line', startVertexId: 'b0', endVertexId: 'b1' },
+      { id: 'archB', kind: 'spline', startVertexId: 'b0', endVertexId: 'b1', handles: { c1: [5, 12], c2: [15, 12] } },
+    ],
+  });
+  assert.equal(archRes.regions.length, 3);
+
+  // 3) Two distinct curved arcs sharing the same two endpoints must remain distinct (lens area = pi*r^2)
+  const lensRes = extractPlanarRegions({
+    vertices: [
+      { id: 'p0', x: -10, y: 0 },
+      { id: 'p1', x: 10, y: 0 },
+      { id: 'c0', x: 0, y: 0 },
+    ],
+    segments: [
+      { id: 'arcTop', kind: 'arc', startVertexId: 'p0', endVertexId: 'p1', centerVertexId: 'c0', ccw: false },
+      { id: 'arcBot', kind: 'arc', startVertexId: 'p0', endVertexId: 'p1', centerVertexId: 'c0', ccw: true },
+    ],
+  });
+  assert.equal(lensRes.regions.length, 1);
+  assert.ok(Math.abs(lensRes.regions[0].area - Math.PI * 100) < 1e-6);
+});
