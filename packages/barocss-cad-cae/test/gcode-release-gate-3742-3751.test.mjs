@@ -431,4 +431,46 @@ test('#5289 emitGatedGCode blocks G1 fixture cuts, plunge holder-stock crashes, 
   });
   assert.equal(arcHitCheck.ok, false);
   assert.ok(arcHitCheck.collisions.some(c => c.target === 'fixture' && c.fixtureId === 'VISE_JAW'));
+
+  // 4. G18 (XZ plane viewed from +Y, right-handed ZX):
+  // From (0, 20, 0) to (20, 20, 0) with center (10, 20, 0):
+  // - G3 (CCW from +Y) arcs through +Z (reaches Z = +10) -> hits UPPER_CLAMP (Z: 7..12), clears LOWER_TABLE (Z: -12..-7)
+  // - G2 (CW from +Y) arcs through -Z (reaches Z = -10) -> hits LOWER_TABLE (Z: -12..-7), clears UPPER_CLAMP (Z: 7..12)
+  const g18UpperClamp = [{ id: 'UPPER_CLAMP', min: [8, 15, 7], max: [12, 25, 12] }];
+  const g18LowerTable = [{ id: 'LOWER_TABLE', min: [8, 15, -12], max: [12, 25, -7] }];
+  const g18Opts = (fx) => ({
+    dialect: 'fanuc',
+    units: 'mm',
+    startPosition: [0, 20, 20],
+    fixtures: fx,
+  });
+
+  for (const arcSpec of ['I10 K0', 'R10']) {
+    const g3Code = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', `G3 X20 Z0 ${arcSpec}`, 'G0 Z20', 'M30'].join('\n');
+    const g2Code = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', `G2 X20 Z0 ${arcSpec}`, 'G0 Z20', 'M30'].join('\n');
+
+    const g3Upper = validateGCodeRapidClearance(g3Code, tool, g18Opts(g18UpperClamp));
+    const g3Lower = validateGCodeRapidClearance(g3Code, tool, g18Opts(g18LowerTable));
+    assert.equal(g3Upper.ok, false, `G18 G3 (${arcSpec}) must arc through +Z and hit UPPER_CLAMP`);
+    assert.ok(g3Upper.collisions.some(c => c.fixtureId === 'UPPER_CLAMP'));
+    assert.equal(g3Lower.ok, true, `G18 G3 (${arcSpec}) must clear LOWER_TABLE: ${JSON.stringify(g3Lower)}`);
+
+    const g2Lower = validateGCodeRapidClearance(g2Code, tool, g18Opts(g18LowerTable));
+    const g2Upper = validateGCodeRapidClearance(g2Code, tool, g18Opts(g18UpperClamp));
+    assert.equal(g2Lower.ok, false, `G18 G2 (${arcSpec}) must arc through -Z and hit LOWER_TABLE`);
+    assert.ok(g2Lower.collisions.some(c => c.fixtureId === 'LOWER_TABLE'));
+    assert.equal(g2Upper.ok, true, `G18 G2 (${arcSpec}) must clear UPPER_CLAMP: ${JSON.stringify(g2Upper)}`);
+  }
+
+  // Non-180° G18 R-mode arc (R=15, chord=20 -> bulge = 3.82 mm) exercises h > 0 center-side sign.
+  // Tool flute extends [z, z + 12]: G3 (z=+3.82 -> flute [3.82, 15.82]) hits Z: 14..18 & clears Z: -5..-2;
+  // G2 (z=-3.82 -> flute [-3.82, 8.18]) hits Z: -5..-2 & clears Z: 14..18.
+  const g18UpperShallow = [{ id: 'UPPER_SHALLOW', min: [9, 15, 14], max: [11, 25, 18] }];
+  const g18LowerShallow = [{ id: 'LOWER_SHALLOW', min: [9, 15, -5], max: [11, 25, -2] }];
+  const g3R15 = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', 'G3 X20 Z0 R15', 'G0 Z20', 'M30'].join('\n');
+  const g2R15 = ['G21 G90 G94 G18', 'G0 X0 Y20', 'G1 Z0 F600', 'G2 X20 Z0 R15', 'G0 Z20', 'M30'].join('\n');
+  assert.equal(validateGCodeRapidClearance(g3R15, tool, g18Opts(g18UpperShallow)).ok, false);
+  assert.equal(validateGCodeRapidClearance(g3R15, tool, g18Opts(g18LowerShallow)).ok, true);
+  assert.equal(validateGCodeRapidClearance(g2R15, tool, g18Opts(g18LowerShallow)).ok, false);
+  assert.equal(validateGCodeRapidClearance(g2R15, tool, g18Opts(g18UpperShallow)).ok, true);
 });

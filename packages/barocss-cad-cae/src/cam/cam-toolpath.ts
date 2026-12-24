@@ -1910,8 +1910,12 @@ export function validateGCodeRapidClearance(
     arcPlane: 'XY' | 'XZ' | 'YZ',
     offsets: { i?: number; j?: number; k?: number; r?: number },
   ): readonly CamVec3[] | null => {
+    // Right-handed ISO 6983 / RS-274D arc planes (e_u x e_v = +e_w):
+    // G17 XY viewed from +Z: [X, Y, Z] = [0, 1, 2]
+    // G18 ZX viewed from +Y: [Z, X, Y] = [2, 0, 1] (u=Z/K, v=X/I, w=Y)
+    // G19 YZ viewed from +X: [Y, Z, X] = [1, 2, 0]
     const [uAxis, vAxis, wAxis]: [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] =
-      arcPlane === 'XY' ? [0, 1, 2] : arcPlane === 'XZ' ? [0, 2, 1] : [1, 2, 0];
+      arcPlane === 'XY' ? [0, 1, 2] : arcPlane === 'XZ' ? [2, 0, 1] : [1, 2, 0];
     const offArr = [offsets.i, offsets.j, offsets.k];
     const hasIJK = offsets.i !== undefined || offsets.j !== undefined || offsets.k !== undefined;
     let cu = 0;
