@@ -75,6 +75,44 @@ export function withOperationCancel<T>(scope: CancelScope, fn: () => T): T {
   }
 }
 
+/** A wall-clock budget installed by {@link withOperationDeadline}. */
+export interface OperationDeadline {
+  /** The budget in milliseconds this deadline was created with. */
+  readonly budgetMs: number;
+  /** Whether the budget has run out. */
+  readonly expired: () => boolean;
+  /** Milliseconds left before the budget runs out (0 once expired). */
+  readonly remainingMs: () => number;
+  /** Whether the enclosing (caller's) cancel signal was aborted — a real cancel, not this budget. */
+  readonly outerAborted: () => boolean;
+}
+
+const monotonicNow = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/**
+ * Run `fn` under a wall-clock budget composed with the active cancel scope: every cooperative
+ * `throwIfCancelled()` checkpoint inside `fn` (per Boolean face pair, per shell slab union, per fillet wave …)
+ * throws {@link CadOperationAbortError} once the budget runs out, so a pathological retry ladder stops instead of
+ * hanging. Nested deadlines compose (the tightest wins) and a caller's real abort still wins over the budget;
+ * use `deadline.outerAborted()` to tell the two apart when converting the abort into a typed refusal.
+ */
+export function withOperationDeadline<T>(budgetMs: number, fn: (deadline: OperationDeadline) => T): T {
+  const outer = activeScope?.signal;
+  const limit = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : Number.POSITIVE_INFINITY;
+  const end = monotonicNow() + limit;
+  const deadline: OperationDeadline = {
+    budgetMs: limit,
+    expired: () => monotonicNow() >= end,
+    remainingMs: () => Math.max(0, end - monotonicNow()),
+    outerAborted: () => outer?.aborted === true,
+  };
+  const signal = {
+    get aborted() { return outer?.aborted === true || deadline.expired(); },
+    get reason() { return outer?.aborted ? outer.reason : `operation exceeded its ${limit} ms budget`; },
+  } as unknown as CadAbortSignal;
+  return withOperationCancel({ signal }, () => fn(deadline));
+}
+
 /**
  * Drive a cancelable generator step-by-step, restoring cancel scope between `yieldTick()` awaits
  * so worker message loops can receive incoming cancel messages between steps.

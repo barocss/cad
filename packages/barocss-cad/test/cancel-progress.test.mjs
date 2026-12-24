@@ -144,3 +144,37 @@ test('importStep and importStepAssembly emit progress and abort mid-import on Ab
   );
   assert.ok(asmStages.includes('Importing STEP assembly'));
 });
+
+test('#5303/#5295 withOperationDeadline: budget aborts cooperative checkpoints, composes with caller cancel, tightest nested budget wins', async () => {
+  const { withOperationDeadline, withOperationCancel, throwIfCancelled } = await import('../dist/core/cancel.js');
+  const spin = ms => { const end = performance.now() + ms; while (performance.now() < end) { /* busy wait */ } };
+  // Within budget: checkpoints pass and the value is returned.
+  assert.equal(withOperationDeadline(5_000, d => { throwIfCancelled(); assert.ok(d.remainingMs() > 0); return 42; }), 42);
+  // Past budget: the next checkpoint throws a typed abort, and the deadline reports expiry (not an outer cancel).
+  let seen;
+  assert.throws(() => withOperationDeadline(5, d => { seen = d; spin(15); throwIfCancelled(); }),
+    err => isAbortError(err) && /exceeded its 5 ms budget/.test(err.message));
+  assert.equal(seen.expired(), true);
+  assert.equal(seen.outerAborted(), false);
+  assert.equal(seen.remainingMs(), 0);
+  // A caller's real abort wins over (and is distinguishable from) the budget.
+  const ac = new AbortController();
+  ac.abort('user cancelled');
+  assert.throws(() => withOperationCancel({ signal: ac.signal }, () => withOperationDeadline(60_000, () => throwIfCancelled())),
+    err => isAbortError(err) && /user cancelled/.test(err.message));
+  const ac2 = new AbortController();
+  assert.throws(() => withOperationCancel({ signal: ac2.signal }, () => withOperationDeadline(60_000, d => {
+    ac2.abort('late cancel');
+    assert.equal(d.outerAborted(), true);
+    assert.equal(d.expired(), false);
+    throwIfCancelled();
+  })), err => isAbortError(err) && /late cancel/.test(err.message));
+  // Nested: an expired outer budget still aborts inside a generous inner budget; a tight inner one aborts inside a generous outer.
+  assert.throws(() => withOperationDeadline(5, () => { spin(15); withOperationDeadline(60_000, () => throwIfCancelled()); }), isAbortError);
+  assert.throws(() => withOperationDeadline(60_000, outer => withOperationDeadline(5, () => { spin(15); assert.equal(outer.expired(), false); throwIfCancelled(); })), isAbortError);
+  // Scope is restored afterwards: no stale deadline leaks out.
+  throwIfCancelled();
+  // Non-finite budget means unbounded (never expires).
+  assert.equal(withOperationDeadline(Number.POSITIVE_INFINITY, d => (spin(2), d.expired())), false);
+  assert.equal(withOperationDeadline(Number.NaN, d => d.expired()), false);
+});

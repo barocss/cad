@@ -467,3 +467,117 @@ test('8. #5076: shellSolidResilient on rotated 10-face box minus 2 cylinders (se
   assert.equal(shClosed.brep.faces.length, 18);
   assert.ok(Math.abs(shClosed.shelledVolumeMM3 - 4081.2671) < 1e-2, `unexpected closed shelled volume ${shClosed.shelledVolumeMM3}`);
 });
+
+// #5295: deterministic fuzz seed 44964 (box − box ∪ loft ∩ cyl − loft → three disjoint lumps, 21 faces / 54 edges)
+// used to stall shellSolidResilient for > 60 s. Lumps are now shelled cheapest-first so a lump that cannot be
+// shelled refuses before seconds of slab unions on a larger one, and the whole ladder runs under a hard budget.
+async function buildFuzzSeed5295(seed) {
+  const { createCylinderBrep } = await import('../dist/api/index.js');
+  const { loftSolid } = await import('../dist/index.js');
+  const rng = (a => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; })(seed);
+  const rr = (lo, hi) => lo + rng() * (hi - lo), ri = (lo, hi) => Math.floor(rr(lo, hi + 1)), pk = a => a[Math.floor(rng() * a.length)];
+  const mo = () => (rng() < 0.5 ? -1 : 1) * Math.pow(10, rr(-4, -2));
+  const rm = () => { const ax = rr(-1, 1), ay = rr(-1, 1), az = rr(-1, 1), l = Math.hypot(ax, ay, az) || 1, x = ax / l, y = ay / l, z = az / l, a = rr(0.05, Math.PI * 1.95), c = Math.cos(a), s = Math.sin(a), t = 1 - c; return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c]; };
+  const mm = (ax, m) => { const s = [ax === 0 ? -1 : 1, ax === 1 ? -1 : 1, ax === 2 ? -1 : 1]; return m.map((v, i) => v * s[Math.floor(i / 3)]); };
+  const mk = (k, id) => {
+    if (k === 'box') { const w = rr(10, 28), d = rr(10, 28), h = rr(10, 28); return createBoxBrep(w, d, h, { origin: [-w / 2, -d / 2, -h / 2], id }); }
+    if (k === 'cyl') { const r = rr(4, 14), h = rr(10, 30); return createCylinderBrep(r, h, { center: [0, 0, -h / 2], id }); }
+    const r0 = rr(5, 11), r1 = rr(3, 9), h = rr(12, 24);
+    return loftSolid({ id, sections: [
+      { z: -h / 2, profile: [{ kind: 'line', start: [-r0, -r0 * 0.8] }, { kind: 'line', start: [r0, -r0 * 0.8] }, { kind: 'line', start: [r0, r0 * 0.8] }, { kind: 'line', start: [-r0, r0 * 0.8] }] },
+      { z: h / 2, profile: [{ kind: 'line', start: [-r1, -r1] }, { kind: 'line', start: [r1, -r1] }, { kind: 'line', start: [r1, r1] }, { kind: 'line', start: [-r1, r1] }] },
+    ] }).brep;
+  };
+  const PRIMS = ['box', 'cyl', 'loft'], OPS = ['union', 'difference', 'intersection'];
+  const n = ri(4, 6);
+  let acc = mk(pk(PRIMS), `s${seed}_p0`);
+  if (rng() < 0.6) { let m = rng() < 0.7 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1]; if (rng() < 0.25) m = mm(ri(0, 2), m); acc = transformBrep(acc, { matrix: m, offset: [mo(), mo(), mo()] }); }
+  for (let i = 1; i < n; i++) {
+    const op = i === 1 ? (rng() < 0.65 ? 'union' : 'difference') : pk(OPS), k = pk(PRIMS);
+    let b = mk(k, `s${seed}_p${i}`), m = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    b = transformBrep(b, { matrix: m, offset: rng() < 0.45 ? [mo(), mo(), mo()] : [rr(-8, 8), rr(-8, 8), rr(-8, 8)] });
+    acc = booleanAnalytic(acc, b, op, { id: `s${seed}_b${i}`, allowEmpty: true });
+  }
+  return acc;
+}
+
+test('#5295: seed 44964 shellSolidResilient finishes in < 3 s with a strict-valid shell or a typed refusal (was > 60 s)', async () => {
+  const acc = await buildFuzzSeed5295(44964);
+  assert.equal(checkBrep(acc, { strict: true }).valid, true);
+  assert.equal(acc.faces.length, 21);
+  assert.equal(acc.edges.length, 54);
+  assert.equal(acc.bodies.length, 3, 'the seed is three disjoint lumps');
+  const t0 = performance.now();
+  try {
+    const r = shellSolidResilient(acc, { thicknessMM: 0.5, openFaces: [acc.faces[0].id], id: 's44964_sh' });
+    assert.equal(checkBrep(r.brep, { strict: true }).valid, true);
+    assert.ok(r.shelledVolumeMM3 < r.originalVolumeMM3);
+  } catch (err) {
+    assert.ok(err instanceof BrepError, `untyped failure: ${err}`);
+    assert.match(err.message, /CAPABILITY|PARAMETER/);
+  }
+  const ms = performance.now() - t0;
+  assert.ok(ms < 3_000, `seed 44964 shell took ${ms.toFixed(0)} ms`);
+});
+
+test('#5295: multi-lump shell keeps input body order/ids when shelling cheapest-first, and a thin lump refuses fast', () => {
+  // Lump 0: an 8-face L prism; lump 1: a 6-face box (cheaper, shelled first). Both shellable at t = 1.
+  const L = evalLast([
+    { id: 'ls', kind: 'sketch', profile: 'polygon', points: [[0, 0], [30, 0], [30, 10], [10, 10], [10, 25], [0, 25]] },
+    { id: 'le', kind: 'extrude', sketch: 'ls', height: 12 },
+  ]);
+  const box = transformBrep(createBoxBrep(14, 12, 10, { origin: [0, 0, 0], id: 'bx' }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [60, 0, 0] });
+  const two = booleanAnalytic(L, box, 'union', { id: 'two' });
+  assert.equal(two.bodies.length, 2);
+  const top = two.faces.find(f => (f.name ?? '').startsWith('le.top'));
+  assert.ok(top, 'expected the L prism top face');
+  const r = shellSolidResilient(two, { thicknessMM: 1, openFaces: [top.name], id: 'ml' });
+  assert.equal(checkBrep(r.brep, { strict: true }).valid, true);
+  assert.equal(r.brep.bodies.length, 2);
+  assert.ok(r.shelledVolumeMM3 < r.originalVolumeMM3 && r.shelledVolumeMM3 > 0);
+  // Input order is preserved: the first output body is the L lump (x < 31), the second the box (x >= 59).
+  const bodyMinX = bi => {
+    const faceIds = new Set(r.brep.shells.filter(s => r.brep.bodies[bi].shells.includes(s.id)).flatMap(s => s.faces));
+    const loops = r.brep.loops.filter(l => faceIds.has(l.face)).map(l => l.id);
+    const verts = new Set(r.brep.coedges.filter(c => loops.includes(c.loop)).flatMap(c => r.brep.edges.find(e => e.id === c.edge).vertices));
+    return Math.min(...r.brep.vertices.filter(v => verts.has(v.id)).map(v => v.point[0]));
+  };
+  assert.ok(bodyMinX(0) < 1 && bodyMinX(1) > 59, `body order ${bodyMinX(0)} / ${bodyMinX(1)}`);
+
+  // A 0.8 mm thin 6-face lump beside the L lump (shelled first as the cheaper lump): the call stays bounded and
+  // either shells strictly valid or refuses typed — never a stall on the larger lump.
+  const thin = transformBrep(createBoxBrep(20, 20, 0.8, { origin: [0, 0, 0], id: 'thin' }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [60, 0, 0] });
+  const pair = booleanAnalytic(L, thin, 'union', { id: 'pair' });
+  assert.equal(pair.bodies.length, 2);
+  const t0 = performance.now();
+  try {
+    const rr = shellSolidResilient(pair, { thicknessMM: 0.5, openFaces: [top.name], id: 'thin_sh' });
+    assert.equal(checkBrep(rr.brep, { strict: true }).valid, true);
+  } catch (err) {
+    assert.ok(err instanceof BrepError, String(err));
+  }
+  assert.ok(performance.now() - t0 < 3_000);
+});
+
+test('#5295: shellSolidResilient hard budget refuses with typed SHELL_WALL_UNION; caller cancel stays an abort; bad budgets rejected', async () => {
+  const { withOperationCancel } = await import('../dist/core/cancel.js');
+  const { isAbortError } = await import('../dist/index.js');
+  const body = makeFilletedBox();
+  assert.throws(() => shellSolidResilient(body, { thicknessMM: 1, openFaces: ['e.top'], id: 'tight', budgetMs: 1 }), err => {
+    assert.ok(err instanceof BrepError, String(err));
+    assert.match(err.message, /\[SHELL_WALL_UNION\].*budget/);
+    assert.equal(kernelDiagnosticOf(err)?.diagnosticCode, 'SHELL_WALL_UNION');
+    return true;
+  });
+  const ac = new AbortController();
+  ac.abort('user cancelled shell');
+  assert.throws(() => withOperationCancel({ signal: ac.signal }, () => shellSolidResilient(body, { thicknessMM: 1, openFaces: ['e.top'] })),
+    err => isAbortError(err) && /user cancelled shell/.test(err.message));
+  for (const budgetMs of [0, -1, Number.NaN, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => shellSolidResilient(body, { thicknessMM: 1, budgetMs }), err => err instanceof BrepError && err.code === 'INPUT');
+  }
+  // Default budget: the ordinary filleted-box shell still succeeds.
+  const ok = shellSolidResilient(body, { thicknessMM: 1, openFaces: ['e.top'], id: 'ok' });
+  assert.equal(ok.strictValid, true);
+});
