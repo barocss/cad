@@ -100,7 +100,11 @@ export function robotParts(tree: JointTree, partOf: (part: string) => UrdfPart |
   // Link frames: a part's in its coordinates (RM3), then into the world through its placement; a dummy's on its joint.
   const local = linkFrames(tree, p => partOf(p)), world = new Map<string, { R: Mat3; o: V3 }>(), inertias = new Map<string, LinkInertia>(), meshes: RobotParts['meshes'] = new Map();
   for (const l of tree.links) {
-    if (l.part === null) { const j = tree.joints.find(x => x.child === l.id)!; world.set(l.id, frameOnAxis(j)); continue; }
+    if (l.part === null) {
+      const j = tree.joints.find(x => x.child === l.id);
+      world.set(l.id, j ? frameOnAxis(j) : { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], o: [0, 0, 0] });
+      continue;
+    }
     const part = partOf(l.part), F = local.get(l.id)!, P = (part ? rotationMatrix(part.rotation) : [1, 0, 0, 0, 1, 0, 0, 0, 1]) as Mat3, t = (part?.position ?? [0, 0, 0]) as V3;
     const o = ap(P, F.origin);
     world.set(l.id, { R: mul(P, F.R), o: [o[0] + t[0], o[1] + t[1], o[2] + t[2]] });

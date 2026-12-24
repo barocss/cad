@@ -93,10 +93,20 @@ export function analyzeFrictionPlateClutch(
   if (ro <= ri || ri <= 0 || mu <= 0) {
     throw new Error('Require outerRadiusM > innerRadiusM > 0 and frictionCoeff > 0.');
   }
-  const nSurf = Math.max(1, Math.round(input.frictionSurfaceCount ?? 2));
+  if (
+    input.frictionSurfaceCount !== undefined
+    && (!Number.isInteger(input.frictionSurfaceCount) || input.frictionSurfaceCount < 1)
+  ) {
+    throw new RangeError('frictionSurfaceCount must be a positive integer >= 1.');
+  }
+  const nSurf = input.frictionSurfaceCount ?? 2;
   const alphaDeg = input.semiConeAngleDeg ?? 90;
   if (alphaDeg <= 0 || alphaDeg > 90) {
-    throw new Error('semiConeAngleDeg must be in (0, 90].');
+    throw new RangeError('semiConeAngleDeg must be in (0, 90].');
+  }
+  const model: ClutchPressureModel = input.model ?? 'uniform-wear';
+  if (model !== 'uniform-wear' && model !== 'uniform-pressure') {
+    throw new RangeError(`model must be 'uniform-wear' or 'uniform-pressure' (got ${String(model)}).`);
   }
   const alphaRad = alphaDeg * DEG_TO_RAD;
   const sinA = Math.sin(alphaRad);
@@ -104,7 +114,6 @@ export function analyzeFrictionPlateClutch(
   const isConeClutch = alphaDeg < 89.999;
   const coneWedgingSelfLocking = isConeClutch && Math.tan(alphaRad) <= mu;
 
-  const model: ClutchPressureModel = input.model ?? 'uniform-wear';
   const effectiveRadiusWearM = 0.5 * (ro + ri);
   const effectiveRadiusPressureM = (2 / 3) * ((ro * ro * ro - ri * ri * ri) / (ro * ro - ri * ri));
 
@@ -150,11 +159,17 @@ export function analyzeFrictionPlateClutch(
   let engagementTimeS: number | null = null;
   let bulkTempRiseC: number | null = null;
   if (input.engagementDeltaRpm !== undefined && input.reflectedInertiaKgM2 !== undefined) {
+    if (input.reflectedInertiaKgM2 <= 0) {
+      throw new RangeError('reflectedInertiaKgM2 must be positive.');
+    }
+    const mass = input.absorbingMassKg ?? 3.0;
+    const cp = input.specificHeatJKgK ?? 480;
+    if (mass <= 0 || cp <= 0) {
+      throw new RangeError('absorbingMassKg and specificHeatJKgK must be positive.');
+    }
     const dOmega = (2 * Math.PI * Math.abs(input.engagementDeltaRpm)) / 60;
     slipEnergyJ = 0.5 * input.reflectedInertiaKgM2 * dOmega * dOmega;
     engagementTimeS = torqueCapacityNm > 0 ? (input.reflectedInertiaKgM2 * dOmega) / torqueCapacityNm : Infinity;
-    const mass = input.absorbingMassKg ?? 3.0;
-    const cp = input.specificHeatJKgK ?? 480;
     bulkTempRiseC = slipEnergyJ / (mass * cp);
   }
 

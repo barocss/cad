@@ -62,6 +62,8 @@ export interface PcbEnclosureDraftInput {
   readonly connectorPorts: readonly PcbConnectorPortInput[];
   readonly tallestComponentHeightMM?: number;
   readonly tallestComponentRefdes?: string;
+  /** Tallest component height on the bottom (`B.Cu`) side of the PCB (mm). Ensures standoff height >= this + bottomComponentClearanceMM. */
+  readonly tallestBottomComponentHeightMM?: number;
 }
 
 export interface PcbEnclosureDraftOptions {
@@ -74,6 +76,8 @@ export interface PcbEnclosureDraftOptions {
   readonly lidClearanceMM?: number;
   readonly extraCavityHeightMM?: number;
   readonly cutoutMarginMM?: number;
+  readonly minTopRimThicknessMM?: number;
+  readonly bottomComponentClearanceMM?: number;
   readonly toleranceMM?: number;
   readonly enclosureBaseTargetName?: string;
   readonly enclosureLidTargetName?: string;
@@ -301,7 +305,16 @@ export function generatePcbEnclosureDraft(
   const wallT = requirePositiveFinite(options.wallThicknessMM ?? DEFAULTS.wallThicknessMM, 'wallThicknessMM');
   const floorT = requirePositiveFinite(options.floorThicknessMM ?? DEFAULTS.floorThicknessMM, 'floorThicknessMM');
   const boardClearance = requireNonNegativeFinite(options.boardClearanceMM ?? DEFAULTS.boardClearanceMM, 'boardClearanceMM');
-  const standoffH = requirePositiveFinite(options.standoffHeightMM ?? DEFAULTS.standoffHeightMM, 'standoffHeightMM');
+  const requestedStandoffH = requirePositiveFinite(options.standoffHeightMM ?? DEFAULTS.standoffHeightMM, 'standoffHeightMM');
+  const tallestBottomH = requireNonNegativeFinite(
+    input.tallestBottomComponentHeightMM ?? 0,
+    'tallestBottomComponentHeightMM',
+  );
+  const bottomClearance = requireNonNegativeFinite(
+    options.bottomComponentClearanceMM ?? 1.0,
+    'bottomComponentClearanceMM',
+  );
+  const standoffH = Math.max(requestedStandoffH, tallestBottomH > 0 ? tallestBottomH + bottomClearance : 0);
   const defaultBoreClearance = requireNonNegativeFinite(
     options.standoffBoreClearanceMM ?? DEFAULTS.standoffBoreClearanceMM,
     'standoffBoreClearanceMM',
@@ -312,6 +325,10 @@ export function generatePcbEnclosureDraft(
     'extraCavityHeightMM',
   );
   const defaultCutoutMargin = requireNonNegativeFinite(options.cutoutMarginMM ?? DEFAULTS.cutoutMarginMM, 'cutoutMarginMM');
+  const minTopRim = requireNonNegativeFinite(
+    options.minTopRimThicknessMM ?? Math.max(wallT, 2.0),
+    'minTopRimThicknessMM',
+  );
   const toleranceMM = requirePositiveFinite(options.toleranceMM ?? DEFAULTS.toleranceMM, 'toleranceMM');
   const baseTargetName = options.enclosureBaseTargetName?.trim() || DEFAULTS.enclosureBaseTargetName;
   const lidTargetName = options.enclosureLidTargetName?.trim() || DEFAULTS.enclosureLidTargetName;
@@ -319,7 +336,18 @@ export function generatePcbEnclosureDraft(
   const tallestH = requireNonNegativeFinite(input.tallestComponentHeightMM ?? 6.0, 'tallestComponentHeightMM');
   const standoffTopZ = floorT + standoffH;
   const boardTopZ = standoffTopZ + boardT;
-  const lidInnerZ = boardTopZ + tallestH + lidClearance;
+
+  let maxPortVMax = -Infinity;
+  for (const port of input.connectorPorts) {
+    const portId = port.id?.trim() || `PORT_${port.refdes.trim()}`;
+    const portH = requirePositiveFinite(port.heightMM, `port ${portId} heightMM`);
+    const margin = requireNonNegativeFinite(port.cutoutMarginMM ?? defaultCutoutMargin, `port ${portId} cutoutMarginMM`);
+    const zOffset = requireFinite(port.centerZOffsetMM ?? portH / 2, `port ${portId} centerZOffsetMM`);
+    const vMax = boardTopZ + zOffset + (portH + 2 * margin) / 2;
+    if (vMax > maxPortVMax) maxPortVMax = vMax;
+  }
+  const minOuterHForPorts = Number.isFinite(maxPortVMax) ? maxPortVMax + minTopRim : 0;
+  const lidInnerZ = Math.max(boardTopZ + tallestH + lidClearance, minOuterHForPorts);
   const outerH = lidInnerZ + extraCavityH;
 
   const innerMinX = boardOx - boardClearance;

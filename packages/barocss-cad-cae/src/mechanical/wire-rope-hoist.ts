@@ -172,15 +172,27 @@ export function analyzeWireRopeHoist(input: WireRopeHoistInput): WireRopeHoistRe
   }
   const spec = assertOwnKey(ROPE_SPECS, input.construction, 'construction');
   const duty = assertOwnKey(ISO4308_DUTY_GROUPS, input.dutyGroup ?? 'M5', 'dutyGroup');
-  const parts = Math.max(1, Math.round(input.partsOfLine ?? 1));
+  if (input.partsOfLine !== undefined && (!Number.isInteger(input.partsOfLine) || input.partsOfLine < 1)) {
+    throw new RangeError('partsOfLine must be a positive integer >= 1.');
+  }
+  const parts = input.partsOfLine ?? 1;
   const etaSheave = input.sheaveEfficiency ?? 0.985;
   if (etaSheave <= 0 || etaSheave > 1) {
-    throw new Error('sheaveEfficiency must be in (0, 1].');
+    throw new RangeError('sheaveEfficiency must be in (0, 1].');
   }
   const aLift = input.liftAccelerationMs2 ?? 0.5;
   const ropeMass = input.suspendedRopeMassKg ?? 0;
   const wireGrade = input.wireGradeMpa ?? 1770;
   const hookSpeed = input.hookSpeedMs ?? 0.15;
+  if (ropeMass < 0) throw new RangeError('suspendedRopeMassKg must be >= 0.');
+  if (wireGrade <= 0) throw new RangeError('wireGradeMpa must be positive.');
+  if (hookSpeed < 0) throw new RangeError('hookSpeedMs must be >= 0.');
+  if (input.minimumBreakingLoadN !== undefined && input.minimumBreakingLoadN <= 0) {
+    throw new RangeError('minimumBreakingLoadN must be positive.');
+  }
+  if (GRAVITY + aLift <= 0) {
+    throw new RangeError('liftAccelerationMs2 must satisfy g + liftAccelerationMs2 > 0 so rope tension remains positive.');
+  }
 
   const d = input.ropeDiameterMm;
   const dw = d * spec.wireDiameterRatio;
@@ -206,7 +218,7 @@ export function analyzeWireRopeHoist(input: WireRopeHoistInput): WireRopeHoistRe
   const totalStressMpa = tensileStressMpa + bendingStressMpa;
 
   const staticSafetyFactor = fBreak / leadLineTensionN;
-  const fatigueAdjustedSafetyFactor = (fBreak - equivalentBendingLoadN) / leadLineTensionN;
+  const fatigueAdjustedSafetyFactor = Math.max(0, (fBreak - equivalentBendingLoadN) / leadLineTensionN);
 
   // Bearing pressure p = 2*F_t / (d * D_min) [N / mm^2 = MPa]
   const bearingPressureMpa = (2 * leadLineTensionN) / (d * dMin);
@@ -265,13 +277,22 @@ export function analyzeHoistDrumCapacity(
     throw new Error('Rope diameter, drum pitch diameter, and face width must be positive.');
   }
   if (input.leadDistanceMm <= 0) {
-    throw new Error('leadDistanceMm must be positive.');
+    throw new RangeError('leadDistanceMm must be positive.');
+  }
+  if (input.activeRopeLengthM <= 0) {
+    throw new RangeError('activeRopeLengthM must be positive.');
   }
   const grooved = input.grooved ?? true;
   const pitchFactor = input.groovePitchFactor ?? (grooved ? 1.12 : 1.05);
+  if (pitchFactor < 1.0) {
+    throw new RangeError('groovePitchFactor must be >= 1.0.');
+  }
   const deadTurns = input.deadTurns ?? 3;
   const reserveTurns = input.reserveTurns ?? 2;
-  const maxLayers = Math.max(1, Math.round(input.maxLayers ?? 1));
+  if (deadTurns < 0 || reserveTurns < 0) {
+    throw new RangeError('deadTurns and reserveTurns must be >= 0.');
+  }
+  const maxLayers = input.maxLayers ?? 1;
   assertIntegerRange(maxLayers, 'maxLayers', 1, MAX_DRUM_LAYERS);
 
   const d = input.ropeDiameterMm;

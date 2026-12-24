@@ -86,7 +86,17 @@ export interface KicadVia {
   readonly netName?: string;
 }
 
+export interface KicadKeepoutRules {
+  readonly tracks: 'allowed' | 'not_allowed';
+  readonly vias: 'allowed' | 'not_allowed';
+  readonly pads: 'allowed' | 'not_allowed';
+  readonly copperpour: 'allowed' | 'not_allowed';
+  readonly footprints: 'allowed' | 'not_allowed';
+  readonly maxHeightMM?: number;
+}
+
 export interface KicadZone {
+  readonly name?: string;
   readonly layer: string;
   readonly layers: readonly string[];
   readonly netId: number;
@@ -97,6 +107,7 @@ export interface KicadZone {
     readonly pts: readonly KicadPoint2[];
   }[];
   readonly keepout: boolean;
+  readonly keepoutRules?: KicadKeepoutRules;
 }
 
 export interface KicadPad {
@@ -138,6 +149,7 @@ export interface KicadFootprint {
   readonly at: { readonly x: number; readonly y: number; readonly angle: number };
   readonly refdes: string;
   readonly value: string;
+  readonly heightMM?: number;
   readonly properties: Readonly<Record<string, string>>;
   readonly pads: readonly KicadPad[];
   readonly graphics: readonly KicadGraphicShape[];
@@ -583,8 +595,37 @@ export function parseKicadPcbRaw(
       const pts = parsePointsList(sexprChild(fp, 'pts'));
       if (pts.length >= 3) filledPolygons.push({ layer: fLayer, pts });
     }
-    const keepout = !!sexprChild(node, 'keepout');
-    zones.push({ layer, layers: zLayers.length ? zLayers : [layer], netId, netName, outline, filledPolygons, keepout });
+    const keepoutNode = sexprChild(node, 'keepout');
+    const keepout = !!keepoutNode;
+    let keepoutRules: KicadKeepoutRules | undefined;
+    if (keepoutNode) {
+      const ruleOf = (tag: string): 'allowed' | 'not_allowed' =>
+        sexprText(sexprChild(keepoutNode, tag)?.[1]) === 'not_allowed' ? 'not_allowed' : 'allowed';
+      const maxHeightRaw = sexprNum(sexprChild(keepoutNode, 'max_height')?.[1])
+        ?? sexprNum(sexprChild(node, 'max_height')?.[1]);
+      keepoutRules = {
+        tracks: ruleOf('tracks'),
+        vias: ruleOf('vias'),
+        pads: ruleOf('pads'),
+        copperpour: ruleOf('copperpour'),
+        footprints: ruleOf('footprints'),
+        ...(maxHeightRaw !== null && Number.isFinite(maxHeightRaw) && maxHeightRaw >= 0
+          ? { maxHeightMM: maxHeightRaw }
+          : {}),
+      };
+    }
+    const zoneName = sexprText(sexprChild(node, 'name')?.[1]) ?? undefined;
+    zones.push({
+      ...(zoneName ? { name: zoneName } : {}),
+      layer,
+      layers: zLayers.length ? zLayers : [layer],
+      netId,
+      netName,
+      outline,
+      filledPolygons,
+      keepout,
+      ...(keepoutRules ? { keepoutRules } : {}),
+    });
   }
 
   // Footprints (`footprint` in KiCad 6+ or `module` in KiCad 5)
@@ -728,6 +769,19 @@ export function parseKicadPcbRaw(
       });
     }
 
+    let heightMM: number | undefined;
+    for (const key of ['Height', 'Max_Height', 'HEIGHT', 'MAX_HEIGHT', 'height', 'max_height']) {
+      const rawH = props[key];
+      if (!rawH) continue;
+      const m = /^\s*([+-]?\d+(?:\.\d+)?)\s*(mm)?\s*$/i.exec(rawH);
+      if (!m) continue;
+      const v = Number(m[1]);
+      if (Number.isFinite(v) && v > 0) {
+        heightMM = v;
+        break;
+      }
+    }
+
     footprints.push({
       id,
       libraryName,
@@ -735,6 +789,7 @@ export function parseKicadPcbRaw(
       at,
       refdes,
       value,
+      ...(heightMM !== undefined ? { heightMM } : {}),
       properties: props,
       pads,
       graphics: fpGraphics,

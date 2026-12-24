@@ -1,15 +1,24 @@
 /**
  * Persistent document state for linked KiCad PCB imports (`StudioDoc.pcb`).
  */
-import type { KicadBoardSide, KicadDrillSelectionOptions, KicadTitleBlock } from '@barocss/cad-interop/kicad-pcb';
+import type { KicadBoardSide, KicadDrillSelectionOptions, KicadKeepoutRules, KicadTitleBlock } from '@barocss/cad-interop/kicad-pcb';
 
 export interface KicadPcbLayerState {
   readonly name: string;
-  readonly kind: 'copper' | 'mask' | 'silkscreen' | 'courtyard' | 'fab' | 'edge';
+  readonly kind: 'copper' | 'mask' | 'silkscreen' | 'courtyard' | 'fab' | 'edge' | 'keepout';
   readonly zMM: number;
   readonly color: readonly [number, number, number];
   readonly opacity: number;
   readonly visible: boolean;
+}
+
+export interface KicadPcbKeepoutState {
+  readonly id: string;
+  readonly name?: string;
+  readonly layers: readonly string[];
+  readonly outlineMM: readonly (readonly [number, number])[];
+  readonly rules: KicadKeepoutRules;
+  readonly maxHeightMM?: number;
 }
 
 export interface KicadPcbHoleState {
@@ -85,6 +94,7 @@ export interface KicadPcbDocState {
   readonly textVariables: Readonly<Record<string, string>>;
   readonly drills: KicadDrillSelectionOptions;
   readonly holes: readonly KicadPcbHoleState[];
+  readonly keepouts?: readonly KicadPcbKeepoutState[];
   readonly layers: readonly KicadPcbLayerState[];
   readonly components: readonly KicadPcbComponentState[];
   readonly boardSketchNodeIndex: number;

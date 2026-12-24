@@ -249,6 +249,8 @@ export interface FiniteWingAeroSpec {
   readonly oswaldEfficiencyE?: number;
   /** Boundary-layer friction regime: 'laminar' (Blasius) or 'turbulent' (Prandtl-Schlichting; default: 'turbulent'). */
   readonly boundaryLayerRegime?: 'laminar' | 'turbulent';
+  /** Local speed of sound a in m/s for Mach compressibility regime check (default: 340.29 m/s ISA sea level). */
+  readonly speedOfSoundMPerSec?: number;
 }
 
 export interface FiniteWingAeroResult {
@@ -256,6 +258,10 @@ export interface FiniteWingAeroResult {
   readonly aspectRatio: number;
   readonly dynamicPressurePa: number;
   readonly reynoldsNumber: number;
+  readonly machNumber: number;
+  readonly compressibilityRegime: 'incompressible' | 'subsonic-compressible' | 'transonic-or-supersonic';
+  readonly incompressibleModelValid: boolean;
+  readonly warnings: readonly string[];
   readonly zeroLiftAngleDeg: number;
   /** 3D finite-wing lift-curve slope dCL/dalpha in 1/rad. */
   readonly liftCurveSlopePerRad: number;
@@ -296,6 +302,7 @@ export function analyzeFiniteWingAero(spec: FiniteWingAeroSpec): FiniteWingAeroR
   const mu = spec.airViscosityPaSec ?? 1.789e-5;
   const e = spec.oswaldEfficiencyE ?? 0.85;
   const bl = spec.boundaryLayerRegime ?? 'turbulent';
+  const aSound = spec.speedOfSoundMPerSec ?? 340.29;
 
   if (!VALID_BOUNDARY_LAYER_REGIMES.has(bl)) {
     throw new RangeError(
@@ -310,15 +317,34 @@ export function analyzeFiniteWingAero(spec: FiniteWingAeroSpec): FiniteWingAeroR
     || !Number.isFinite(rho) || !(rho > 0)
     || !Number.isFinite(mu) || !(mu > 0)
     || !Number.isFinite(e) || !(e > 0.3 && e <= 1.0)
+    || !Number.isFinite(aSound) || !(aSound > 0)
     || !Number.isFinite(spec.angleOfAttackDeg)
   ) {
-    throw new RangeError('FiniteWingAeroSpec requires positive finite span, chord, airspeed, fluid properties, finite angleOfAttackDeg, and e in (0.3, 1].');
+    throw new RangeError('FiniteWingAeroSpec requires positive finite span, chord, airspeed, fluid properties, speedOfSound, finite angleOfAttackDeg, and e in (0.3, 1].');
   }
 
   const S = b * c;
   const AR = b / c;
   const q = 0.5 * rho * V * V;
   const Re = (rho * V * c) / mu;
+  const machNumber = V / aSound;
+  const compressibilityRegime: FiniteWingAeroResult['compressibilityRegime'] =
+    machNumber < 0.3
+      ? 'incompressible'
+      : machNumber < 0.7
+        ? 'subsonic-compressible'
+        : 'transonic-or-supersonic';
+  const incompressibleModelValid = machNumber < 0.3;
+  const warnings: string[] = [];
+  if (machNumber >= 0.7) {
+    warnings.push(
+      `Mach ${machNumber.toFixed(2)} >= 0.70 (transonic/supersonic/hypersonic): incompressible Prandtl lifting-line theory is invalid in this flow regime; use compressible/shock aerodynamics.`,
+    );
+  } else if (machNumber >= 0.3) {
+    warnings.push(
+      `Mach ${machNumber.toFixed(2)} >= 0.30 (subsonic compressible): Prandtl-Glauert compressibility corrections are required for accurate lift and drag.`,
+    );
+  }
 
   const { alphaL0Deg } = computeGlauertThinAirfoil(m, p);
   // Prandtl finite-wing lift-curve slope a = 2*pi / (1 + 2 / (e * AR))
@@ -354,6 +380,10 @@ export function analyzeFiniteWingAero(spec: FiniteWingAeroSpec): FiniteWingAeroR
     aspectRatio: AR,
     dynamicPressurePa: q,
     reynoldsNumber: Re,
+    machNumber,
+    compressibilityRegime,
+    incompressibleModelValid,
+    warnings,
     zeroLiftAngleDeg: alphaL0Deg,
     liftCurveSlopePerRad: a3D,
     liftCoeffCL: CL,
