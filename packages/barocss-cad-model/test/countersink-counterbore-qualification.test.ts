@@ -111,27 +111,27 @@ test('DETAIL-03 command creation: Through/Blind Countersink, Through/Blind Count
   if (floorGeom.kind === 'plane') near(floorGeom.o[2], 18 - 10, 1e-9, 'blind csk floor Z');
   assert.equal(holeCallout(blindCsk.nodes, 'n2.side0|n1.top'), 'Ø6 × 10 DEEP  CSK Ø12 × 90°');
 
-  // 3. Through Counterbore
+  // 3. Through Counterbore (atomic single hole node, #5270)
   const thruCb = holeCmd.build!(ctx, { ...base, type: 'counterbore', tend: 'through', d: 6, cd: 12, ch: 4, x: 20, y: 20 });
-  assert.equal(thruCb.nodes.length, plate.nodes.length + 2);
+  assert.equal(thruCb.nodes.length, plate.nodes.length + 1);
   const thruCbVol = 40 * 40 * 18 - Math.PI * 9 * 18 - Math.PI * (36 - 9) * 4;
   const thruCbBrep = verifyStrictNative(thruCb, 1, thruCbVol, 'through cbore');
-  const shoulder = faceGeometry(thruCbBrep.faces.find(f => f.name === 'n3.bottom')!);
+  const shoulder = faceGeometry(thruCbBrep.faces.find(f => f.name?.startsWith('n2.') && faceGeometry(f).kind === 'plane')!);
   assert.equal(shoulder.kind, 'plane');
   if (shoulder.kind === 'plane') near(shoulder.o[2], 18 - 4, 1e-9, 'through cbore shoulder Z');
-  assert.equal(holeCallout(thruCb.nodes, 'n3.side0|n1.top'), 'Ø6 THRU  CBORE Ø12 × 4 DEEP');
+  assert.equal(holeCallout(thruCb.nodes, 'n2.side0|n1.top'), 'Ø6 THRU  CBORE Ø12 × 4 DEEP');
 
-  // 4. Blind Counterbore (new bounded creation profile)
+  // 4. Blind Counterbore (atomic single hole node, #5270)
   const blindCb = holeCmd.build!(ctx, { ...base, type: 'counterbore', tend: 'blind', d: 6, depth: 11, cd: 12, ch: 4, x: 20, y: 20 });
+  assert.equal(blindCb.nodes.length, plate.nodes.length + 1);
   const blindCbVol = 40 * 40 * 18 - Math.PI * 36 * 4 - Math.PI * 9 * (11 - 4);
   const blindCbBrep = verifyStrictNative(blindCb, 0, blindCbVol, 'blind cbore');
-  const blindShoulder = faceGeometry(blindCbBrep.faces.find(f => f.name === 'n3.bottom')!);
-  const blindPilotFloor = faceGeometry(blindCbBrep.faces.find(f => f.name === 'n2.bottom')!);
-  assert.equal(blindShoulder.kind, 'plane');
-  assert.equal(blindPilotFloor.kind, 'plane');
-  if (blindShoulder.kind === 'plane') near(blindShoulder.o[2], 18 - 4, 1e-9, 'blind cbore shoulder Z');
-  if (blindPilotFloor.kind === 'plane') near(blindPilotFloor.o[2], 18 - 11, 1e-9, 'blind cbore floor Z');
-  assert.equal(holeCallout(blindCb.nodes, 'n3.side0|n1.top'), 'Ø6 × 11 DEEP  CBORE Ø12 × 4 DEEP');
+  const blindPlanes = blindCbBrep.faces.filter(f => f.name?.startsWith('n2.') && faceGeometry(f).kind === 'plane').map(f => faceGeometry(f));
+  const blindZs = blindPlanes.map(g => (g.kind === 'plane' ? g.o[2] : NaN)).sort((a, b) => a - b);
+  assert.equal(blindZs.length, 2);
+  near(blindZs[0], 18 - 11, 1e-9, 'blind cbore floor Z');
+  near(blindZs[1], 18 - 4, 1e-9, 'blind cbore shoulder Z');
+  assert.equal(holeCallout(blindCb.nodes, 'n2.side0|n1.top'), 'Ø6 × 11 DEEP  CBORE Ø12 × 4 DEEP');
 
   // 5. Blind-Drill (118° conical tip) + Counterbore shoulder
   const drillDoc = holeCmd.build!(ctx, { ...base, type: 'blind-drill', d: 6, drillDepth: 10, x: 20, y: 20 });
@@ -178,7 +178,7 @@ test('DETAIL-03 History lifecycle: editable dimensions, refused out-of-range edi
   verifyStrictNative(initialDoc, 1, volumeFor(16, 2, 12, 9, 10, 4), 'initial combined');
 
   const stack = new CommandStack<StudioDoc>(initialDoc);
-  const cskIndex = 3, cbIndex = 5;
+  const cskIndex = 3, cbIndex = 4;
 
   // Helper: apply an editable field change via editFields, refusing invalid edits without pushing to history
   function applyEdit(index: number, key: string, value: number, label: string): boolean {
@@ -202,7 +202,7 @@ test('DETAIL-03 History lifecycle: editable dimensions, refused out-of-range edi
   verifyStrictNative(state1, 1, volumeFor(16, 2, 10, 9, 10, 4), 'after csk 10');
 
   // Valid edit 2: Counterbore depth 4 -> 6
-  assert.equal(applyEdit(cbIndex, 'depth', 6, 'Counterbore depth 6'), true);
+  assert.equal(applyEdit(cbIndex, 'cbDepth', 6, 'Counterbore depth 6'), true);
   const state2 = stack.doc;
   verifyStrictNative(state2, 1, volumeFor(16, 2, 10, 9, 10, 6), 'after cbore depth 6');
 
@@ -211,8 +211,8 @@ test('DETAIL-03 History lifecycle: editable dimensions, refused out-of-range edi
   assert.equal(applyEdit(cskIndex, 'csk', 6, 'refused csk == dia'), false);
   assert.equal(applyEdit(cskIndex, 'depth', 2, 'refused blind depth == cone depth'), false);
   assert.equal(applyEdit(cskIndex, 'depth', 1, 'refused blind depth < cone depth'), false);
-  assert.equal(applyEdit(cbIndex, 'dia', 5, 'refused cbore dia == pilot dia'), false);
-  assert.equal(applyEdit(cbIndex, 'depth', 0, 'refused cbore depth 0'), false);
+  assert.equal(applyEdit(cbIndex, 'cbDia', 5, 'refused cbore dia == pilot dia'), false);
+  assert.equal(applyEdit(cbIndex, 'cbDepth', 0, 'refused cbore depth 0'), false);
   assert.equal(stack.depth.undo, historyBeforeRefusal.undo);
   assert.equal(stack.depth.redo, historyBeforeRefusal.redo);
   assert.equal(JSON.stringify(stack.doc), historyBeforeRefusal.doc);

@@ -62,7 +62,7 @@ export interface WormReport {
   readonly diagnostics: readonly GearDiagnostic[];
 }
 
-const ALPHA_N = 20 * Math.PI / 180, MAX_FLANK = 20, PER_FACE = 5, MAX_SEGMENTS = 128, PER_SEGMENT = 4;
+const MAX_FLANK = 20, PER_FACE = 5, MAX_SEGMENTS = 128, PER_SEGMENT = 4;
 
 /** The worm's dimensions and the values the solid and the pair need; refusals typed. */
 export function wormDimensions(spec: WormSpec) {
@@ -70,7 +70,8 @@ export function wormDimensions(spec: WormSpec) {
   if (form === 'ZN' || form === 'ZK' || form === 'ZC') throw gearError('UNSUPPORTED_GEAR_KIND', `a ${form} worm (${form === 'ZN' ? 'straight in the normal section' : form === 'ZK' ? 'cut by a disc' : 'concave, circular in the axial section'}): ZI and ZA only in this stage`);
   if (form !== 'ZI' && form !== 'ZA') throw gearError('INVALID_INPUT', `worm form ${String(form)}: 'ZI' or 'ZA'`);
   if (spec.envelope !== undefined && spec.envelope !== 'cylindrical') throw gearError('UNSUPPORTED_GEAR_KIND', 'a double-enveloping (globoid) worm: cylindrical worms only in this stage');
-  if ((spec.pressureAngle ?? 20) !== 20) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${spec.pressureAngle}°: only 20° (normal, at the reference cylinder) in this stage`);
+  const alphaDeg = spec.pressureAngle ?? 20;
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: must be between 12° and 35° (normal, at the reference cylinder)`);
   if (!(Number.isFinite(m) && m > 0 && m <= 100)) throw gearError('INVALID_INPUT', 'axialModule must be a number of mm above 0, at most 100');
   if (!(Number.isInteger(z1) && z1 >= 1 && z1 <= 4)) throw gearError('INVALID_INPUT', 'starts must be a whole number from 1 to 4');
   if (spec.hand !== 'right' && spec.hand !== 'left') throw gearError('INVALID_INPUT', "a worm needs its hand, 'right' or 'left'");
@@ -85,7 +86,8 @@ export function wormDimensions(spec: WormSpec) {
   if (!(sx > 0)) throw gearError('INVALID_INPUT', `a thickness reduction of ${red} mm leaves no thread (its axial thickness is ${(Math.PI * m / 2).toFixed(4)} mm)`);
   // The thread's half-thickness angle at r1 in the section: the axial half-thickness over p.
   const psiRef = sx / (2 * p);
-  const alphaT = Math.atan(Math.tan(ALPHA_N) / Math.sin(gamma)), rb = r1 * Math.cos(alphaT), alphaX = Math.atan(Math.tan(ALPHA_N) / Math.cos(gamma));
+  const alphaN = alphaDeg * Math.PI / 180;
+  const alphaT = Math.atan(Math.tan(alphaN) / Math.sin(gamma)), rb = r1 * Math.cos(alphaT), alphaX = Math.atan(Math.tan(alphaN) / Math.cos(gamma));
   const psiAt = (r: number) => form === 'ZI' ? psiRef + inv(alphaT) - inv(Math.acos(Math.min(1, rb / r))) : psiRef - (r - r1) * Math.tan(alphaX) / p;
   const r0 = form === 'ZI' ? Math.max(rb, rf) : rf;
   if (!(psiAt(ra) > 0)) throw gearError('SELF_INTERSECTION', 'the thread comes to a point below its tip');
@@ -93,7 +95,7 @@ export function wormDimensions(spec: WormSpec) {
   const bd = spec.boreDiameter ?? 0;
   if (!(Number.isFinite(bd) && bd >= 0)) throw gearError('INVALID_INPUT', 'boreDiameter must be a number of mm, 0 or more');
   if (bd > 0 && !(bd / 2 <= rf - m)) throw gearError('BORE_INTERSECTION', `a bore of ${bd} mm leaves less than the ${m} mm rim below the root (Ø${(2 * rf).toFixed(3)} mm): at most Ø${Math.max(0, 2 * (rf - m)).toFixed(3)} (a geometric margin, not a strength check)`);
-  return { m, z1, d1, r1, ra, rf, rb, r0, gamma, p, h, mn, L, form, red, sx, psiRef, alphaT, alphaX, psiAt, bore: bd / 2 };
+  return { m, z1, d1, r1, ra, rf, rb, r0, gamma, p, h, mn, L, form, red, sx, psiRef, alphaDeg, alphaT, alphaX, psiAt, bore: bd / 2 };
 }
 export type WormDimensions = ReturnType<typeof wormDimensions>;
 
@@ -181,7 +183,7 @@ export function worm(spec: WormSpec, options: { readonly id?: string } = {}): { 
 /** The cylindrical worm wheel's spec (R12b.5): a helical gear at β = γ of the worm's hand, its normal module m_x cos γ. */
 export function wormWheelSpec(w: WormSpec, wheel: { readonly teeth: number; readonly faceWidth: number } & Omit<SpurGearSpec, 'teeth' | 'faceWidth' | 'module' | 'normalModule' | 'helixAngle' | 'hand'>): SpurGearSpec {
   const g = wormDimensions(w);
-  return { ...wheel, normalModule: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand: w.hand };
+  return { ...(w.pressureAngle !== undefined ? { pressureAngle: w.pressureAngle } : {}), ...wheel, normalModule: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand: w.hand };
 }
 
 // ——— The pair ———
@@ -217,7 +219,7 @@ function compatible(w: WormDimensions, wheel: SpurGearSpec, d2: ReturnType<typeo
   if ((hand === 'right' ? 1 : -1) !== w.h) throw gearError('MATE_INCOMPATIBLE', `the wheel is ${hand}-handed, the worm ${w.h > 0 ? 'right' : 'left'}-handed: a worm and its wheel at 90° are of one hand`);
   if (Math.abs(beta - w.gamma) > 1e-9) throw gearError('MATE_INCOMPATIBLE', `the wheel's helix angle ${(beta * 180 / Math.PI).toFixed(5)}° is not the worm's lead angle ${(w.gamma * 180 / Math.PI).toFixed(5)}°`);
   if (Math.abs(d2.mn - w.mn) > 1e-9 * w.mn) throw gearError('MATE_INCOMPATIBLE', `the wheel's normal module ${d2.mn} is not the worm's m_x cos γ = ${w.mn}`);
-  if ((wheel.pressureAngle ?? 20) !== 20) throw gearError('MATE_INCOMPATIBLE', 'the pressure angles differ');
+  if (Math.abs((wheel.pressureAngle ?? 20) - w.alphaDeg) > 1e-9) throw gearError('MATE_INCOMPATIBLE', 'the pressure angles differ');
 }
 
 /**

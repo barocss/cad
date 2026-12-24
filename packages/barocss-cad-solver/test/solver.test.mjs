@@ -138,3 +138,43 @@ test('#5165/#5170: @barocss/cad-solver extractPlanarRegions handles bendLineToAr
   assert.throws(() => extractPlanarRegions(null), RangeError);
   assert.throws(() => beautifyInkStrokes(null), RangeError);
 });
+
+test('#5308: @barocss/cad-solver extractPlanarRegions splits overlapping circles and circle-line chords analytically', () => {
+  const r = 10, d = 10;
+  const lensExpected = r * r * ((2 * Math.PI) / 3 - Math.sqrt(3) / 2);
+  const crescentExpected = Math.PI * r * r - lensExpected;
+  const ov = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: r, y: 0 },
+      { id: 'c1', x: d, y: 0 },
+      { id: 'p1', x: d + r, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'ci1', kind: 'circle', startVertexId: 'p1', endVertexId: 'p1', centerVertexId: 'c1' },
+    ],
+  });
+  assert.equal(ov.regions.length, 3);
+  assert.ok(ov.virtualSplits.length >= 2);
+  const areas = ov.regions.map(x => x.netArea).sort((a, b) => a - b);
+  assert.ok(Math.abs(areas[0] - lensExpected) < 1e-6);
+  assert.ok(Math.abs(areas[1] - crescentExpected) < 1e-6);
+  assert.ok(Math.abs(areas[2] - crescentExpected) < 1e-6);
+
+  const cl = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+      { id: 'la', x: -15, y: 0 },
+      { id: 'lb', x: 15, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'l0', kind: 'line', startVertexId: 'la', endVertexId: 'lb' },
+    ],
+  });
+  assert.equal(cl.regions.length, 2);
+  assert.ok(cl.virtualSplits.length >= 2);
+  for (const reg of cl.regions) assert.ok(Math.abs(reg.netArea - 0.5 * Math.PI * 100) < 1e-6);
+});

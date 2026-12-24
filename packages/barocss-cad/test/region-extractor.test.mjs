@@ -234,3 +234,158 @@ test('#5165: extracts arc & spline loops, splits T-junctions, classifies concave
   assert.throws(() => extractPlanarRegions(null), RangeError);
   assert.throws(() => extractPlanarRegions({}), RangeError);
 });
+
+test('#5308: splits closed circles analytically against circles, lines, rectangles, arcs, splines, and handles tangency/concentricity', () => {
+  // 1) Two overlapping circles (r=10, d=10) -> 3 exact regions [191.3223, 191.3223, 122.8370], sum = 505.4816
+  const r = 10, d = 10;
+  const lensExpected = r * r * ((2 * Math.PI) / 3 - Math.sqrt(3) / 2);
+  const crescentExpected = Math.PI * r * r - lensExpected;
+  const ov = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: r, y: 0 },
+      { id: 'c1', x: d, y: 0 },
+      { id: 'p1', x: d + r, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'ci1', kind: 'circle', startVertexId: 'p1', endVertexId: 'p1', centerVertexId: 'c1' },
+    ],
+  });
+  assert.equal(ov.regions.length, 3);
+  assert.ok(ov.virtualSplits.length >= 2);
+  const ovAreas = ov.regions.map(x => x.netArea).sort((a, b) => a - b);
+  assert.ok(Math.abs(ovAreas[0] - lensExpected) < 1e-6, `lens=${ovAreas[0]} vs ${lensExpected}`);
+  assert.ok(Math.abs(ovAreas[1] - crescentExpected) < 1e-6, `crescent1=${ovAreas[1]} vs ${crescentExpected}`);
+  assert.ok(Math.abs(ovAreas[2] - crescentExpected) < 1e-6, `crescent2=${ovAreas[2]} vs ${crescentExpected}`);
+  const ovSum = ovAreas.reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(ovSum - (2 * crescentExpected + lensExpected)) < 1e-6);
+  // Exact perimeters: lens = 2 * r * (2pi/3), crescent = r*(4pi/3) + r*(2pi/3) = 2*pi*r
+  const lensRegion = ov.regions.find(x => Math.abs(x.area - lensExpected) < 1e-4);
+  assert.ok(lensRegion && Math.abs(lensRegion.perimeter - (4 * Math.PI * r) / 3) < 1e-6);
+
+  // 2) Circle bisected by a line chord -> 2 exact semicircles
+  const cl = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+      { id: 'la', x: -15, y: 0 },
+      { id: 'lb', x: 15, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'l0', kind: 'line', startVertexId: 'la', endVertexId: 'lb' },
+    ],
+  });
+  assert.equal(cl.regions.length, 2);
+  assert.ok(cl.virtualSplits.length >= 2);
+  for (const reg of cl.regions) {
+    assert.ok(Math.abs(reg.netArea - 0.5 * Math.PI * 100) < 1e-6);
+    assert.ok(Math.abs(reg.perimeter - (Math.PI * 10 + 20)) < 1e-6);
+  }
+
+  // 3) Circle overlapping a rectangle (r=10 at (0,0), rect [0,20]x[-15,15]) -> 3 regions
+  const rect = rectGraph('r', 0, -15, 20, 15);
+  const cr = extractPlanarRegions({
+    vertices: [
+      ...rect.vertices,
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+    ],
+    segments: [
+      ...rect.segments,
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+    ],
+  });
+  assert.equal(cr.regions.length, 3);
+  assert.ok(cr.virtualSplits.length >= 2);
+  const crAreas = cr.regions.map(x => x.netArea).sort((a, b) => a - b);
+  assert.ok(Math.abs(crAreas[0] - 0.5 * Math.PI * 100) < 1e-6);
+  assert.ok(Math.abs(crAreas[1] - 0.5 * Math.PI * 100) < 1e-6);
+  assert.ok(Math.abs(crAreas[2] - (600 - 0.5 * Math.PI * 100)) < 1e-6);
+
+  // 4) Circle intersecting an arc (semicircular arc splitting a circle into 2 exact regions)
+  const ca = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+      { id: 'ca', x: 10, y: 0 },
+      { id: 'as', x: 10, y: -10 },
+      { id: 'ae', x: 10, y: 10 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'arc0', kind: 'arc', startVertexId: 'as', endVertexId: 'ae', centerVertexId: 'ca', ccw: false },
+    ],
+  });
+  assert.equal(ca.regions.length, 2);
+  assert.ok(ca.virtualSplits.length >= 2);
+  const caAreas = ca.regions.map(x => x.netArea).sort((a, b) => a - b);
+  assert.ok(Math.abs(caAreas[0] - lensExpected) < 1e-5);
+  assert.ok(Math.abs(caAreas[1] - crescentExpected) < 1e-5);
+
+  // 5) Circle bisected by a cubic Bezier spline -> 2 regions summing to pi*r^2
+  const cs = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+      { id: 'sa', x: -15, y: 0 },
+      { id: 'sb', x: 15, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'sp0', kind: 'spline', startVertexId: 'sa', endVertexId: 'sb', handles: { c1: [-5, 4], c2: [5, -4] } },
+    ],
+  });
+  assert.equal(cs.regions.length, 2);
+  const csSum = cs.regions.reduce((s, reg) => s + reg.netArea, 0);
+  assert.ok(Math.abs(csSum - Math.PI * 100) < 1e-3);
+
+  // 6) Externally tangent circles -> 2 clean full-circle regions without degeneracy
+  const tan = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+      { id: 'c1', x: 20, y: 0 },
+      { id: 'p1', x: 30, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'ci1', kind: 'circle', startVertexId: 'p1', endVertexId: 'p1', centerVertexId: 'c1' },
+    ],
+  });
+  assert.equal(tan.regions.length, 2);
+  assert.equal(tan.virtualSplits.length, 0);
+  for (const reg of tan.regions) assert.ok(Math.abs(reg.netArea - Math.PI * 100) < 1e-6);
+
+  // 7) Concentric circles -> outer ring + inner hole (exact annulus netArea)
+  const conc = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'pOuter', x: 10, y: 0 },
+      { id: 'pInner', x: 5, y: 0 },
+    ],
+    segments: [
+      { id: 'cOut', kind: 'circle', startVertexId: 'pOuter', endVertexId: 'pOuter', centerVertexId: 'c0' },
+      { id: 'cIn', kind: 'circle', startVertexId: 'pInner', endVertexId: 'pInner', centerVertexId: 'c0' },
+    ],
+  });
+  assert.equal(conc.regions.length, 2);
+  assert.equal(conc.regions[0].isHole, false);
+  assert.equal(conc.regions[1].isHole, true);
+  assert.ok(Math.abs(conc.regions[0].netArea - Math.PI * (100 - 25)) < 1e-6);
+
+  // 8) Coincident duplicate circles -> DUPLICATE_SEGMENT diagnostic and 1 region
+  const dup = extractPlanarRegions({
+    vertices: [
+      { id: 'c0', x: 0, y: 0 },
+      { id: 'p0', x: 10, y: 0 },
+    ],
+    segments: [
+      { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+      { id: 'ci1', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+    ],
+  });
+  assert.equal(dup.regions.length, 1);
+  assert.ok(dup.diagnostics.some(diag => diag.code === 'DUPLICATE_SEGMENT'));
+});
