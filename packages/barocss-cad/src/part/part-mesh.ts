@@ -90,16 +90,18 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
           }
           const built = buildSubd(
             { positions, faces: faces as number[][], ...(creases ? { creases: creases as [number, number][] } : {}) },
-            { id: at, ...(steps !== undefined ? { steps } : {}) },
+            { id: at, ...(steps !== undefined ? { steps } : {}), ...(f.rejectSelfIntersection === true ? { rejectSelfIntersection: true } : {}) },
           );
           return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, subd: subdSummary(built) }] };
         }
-        catch (cause) { if (cause instanceof SubdError) fail(cause.code, cause.message.replace(/^SubD: /, '')); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, '')); throw cause; }
+        catch (cause) { if (cause instanceof SubdError) fail(cause.code, cause.message.replace(/^SubD: /, ''), kernelDiagnosticOf(cause)); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, '')); throw cause; }
       };
     }
     case 'sew': {
       const tol = f.tolerance as unknown;
       if (tol !== undefined && !(typeof tol === 'number' && Number.isFinite(tol) && tol > 0 && tol <= 1)) fail('INPUT', 'tolerance must be a number of mm above 0, at most 1');
+      if (f.allowOpenShell !== undefined && typeof f.allowOpenShell !== 'boolean') fail('INPUT', 'allowOpenShell must be true or false');
+      const allowOpenShell = f.allowOpenShell === true;
       if (Array.isArray(f.targets)) {
         const maxSewTargets = CadPartLimits.sewTargets ?? 256;
         if (f.targets.length < 2 || f.targets.length > maxSewTargets) fail('INPUT', `targets must list 2 to ${maxSewTargets} surface body references`);
@@ -109,7 +111,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
           return brepOf(picked[0], at);
         });
         return () => {
-          try { return one({ kind: 'brep', brep: sewBreps({ id: at, breps, ...(tol === undefined ? {} : { tolerance: tol as number }) }) }); }
+          try { return one({ kind: 'brep', brep: sewBreps({ id: at, breps, ...(tol === undefined ? {} : { tolerance: tol as number }), ...(allowOpenShell ? { allowOpenShell: true } : {}) }) }); }
           catch (cause) { if (isSewError(cause)) fail('GEOMETRY', cause.message, kernelDiagnosticOf(cause)); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause)); throw cause; }
         };
       }
@@ -122,7 +124,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
         return s;
       });
       return () => {
-        try { return one({ kind: 'brep', brep: sewSolid({ id: at, surfaces, ...(tol === undefined ? {} : { tolerance: tol as number }) }) }); }
+        try { return one({ kind: 'brep', brep: sewSolid({ id: at, surfaces, ...(tol === undefined ? {} : { tolerance: tol as number }), ...(allowOpenShell ? { allowOpenShell: true } : {}) }) }); }
         catch (cause) { if (isSewError(cause)) fail('GEOMETRY', cause.message, kernelDiagnosticOf(cause)); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause)); throw cause; }
       };
     }

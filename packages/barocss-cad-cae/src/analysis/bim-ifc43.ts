@@ -77,6 +77,9 @@ export function clipElementsByStoreyElevation(
   zMinMM: number,
   zMaxMM: number,
 ): readonly Ifc43Element[] {
+  if (!Number.isFinite(zMinMM) || !Number.isFinite(zMaxMM) || zMinMM > zMaxMM) {
+    throw new RangeError(`Storey elevation slice requires finite zMinMM <= zMaxMM (got [${zMinMM}, ${zMaxMM}]).`);
+  }
   return elements.filter(e => e.worldMaxMM[2] >= zMinMM && e.worldMinMM[2] <= zMaxMM);
 }
 
@@ -84,6 +87,17 @@ export function clipElementsByStoreyElevation(
  * Detects hard clashes between cross-discipline BIM/MEP elements (e.g. MEP duct vs structural beam).
  */
 export function detectBimMepClashes(elements: readonly Ifc43Element[], minPenetrationMM = 1.0): BimClashReport {
+  if (!Number.isFinite(minPenetrationMM) || minPenetrationMM < 0) {
+    throw new RangeError(`minPenetrationMM must be a finite number >= 0 (got ${minPenetrationMM}).`);
+  }
+  for (const e of elements) {
+    for (let k = 0; k < 3; k++) {
+      const lo = e.worldMinMM[k], hi = e.worldMaxMM[k];
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi) {
+        throw new RangeError(`Element "${e.globalId}" has invalid world bounds along axis ${k} ([${lo}, ${hi}]).`);
+      }
+    }
+  }
   const clashes: { elementA: string; elementB: string; disciplinePair: string; penetrationMM: number }[] = [];
   for (let i = 0; i < elements.length; i++) {
     for (let j = i + 1; j < elements.length; j++) {

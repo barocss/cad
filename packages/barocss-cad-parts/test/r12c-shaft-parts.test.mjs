@@ -108,3 +108,44 @@ test('R12c.3b part model: a shaft turned and moved, its key, a hub with its keyw
   refused({ id: 'p', diameter: 4.5 }, 'GEOMETRY', 'PIN_FIT');
   assert.throws(() => evaluateCadPart(D([...feats, { id: 'x', kind: 'key', shaft: 'hb', keyseat: 1, height: 6 }])), e => e.code === 'REFERENCE');
 });
+
+test('#5304: keywayCut refuses outer wall breakthrough, corner breakthrough, adjacent hole breakthrough, and body splitting with KEY_FIT', () => {
+  const hub = hubBody();
+  // 1) Full outer-wall breakthrough (bore r=10, outer R=20, depth=20 -> floor radius 30 > 20)
+  assert.throws(
+    () => keywayCut(hub, { face: 'be.side0', width: 6, depth: 20 }, 'kw'),
+    e => code('KEY_FIT')(e) && /breaks through|no floor|splits/i.test(e.message),
+  );
+  // 2) Corner breakthrough (centerline 10 + 9.9 = 19.9 < 20, but corners at sqrt(19.9^2 + 3^2) = 20.12 > 20)
+  assert.throws(
+    () => keywayCut(hub, { face: 'be.side0', width: 6, depth: 9.9 }, 'kw'),
+    e => code('KEY_FIT')(e) && /breaks through|corners|no floor|splits/i.test(e.message),
+  );
+  // 3) Bracket (64 x 32 x 8) with two Ø8 holes at x=16 and x=48: keyway breaking into adjacent hole or outer wall
+  const bracket = outputOf(evaluateCadPart(D([
+    { id: 'pl', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [64, 32], plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'pe', kind: 'extrude', sketch: 'pl', height: 8 },
+    { id: 'h1s', kind: 'sketch', profile: 'circle', center: [16, 16], radius: 4, plane: { origin: [0, 0, -1], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'h1e', kind: 'extrude', sketch: 'h1s', height: 10 },
+    { id: 'd1', kind: 'difference', target: 'pe', tool: 'h1e' },
+    { id: 'h2s', kind: 'sketch', profile: 'circle', center: [48, 16], radius: 4, plane: { origin: [0, 0, -1], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'h2e', kind: 'extrude', sketch: 'h2s', height: 10 },
+    { id: 'd2', kind: 'difference', target: 'd1', tool: 'h2e' },
+  ])), 'd2').brep;
+  // Valid shallow keyway on left Ø8 bore succeeds
+  const validKw = keywayCut(bracket, { face: 'h1e.side0', width: 3, depth: 1.5 }, 'kw_ok');
+  assert.equal(checkBrep(validKw.brep).valid, true);
+  // Depth 50 breaks through right hole and outer X=64 wall -> refused
+  assert.throws(
+    () => keywayCut(bracket, { face: 'h1e.side0', width: 6, depth: 50 }, 'kw_50'),
+    e => code('KEY_FIT')(e),
+  );
+  // Depth 38 passes completely through adjacent right Ø8 hole (x=44..52) and stops at x=58 -> refused as adjacent hole breakthrough
+  assert.throws(
+    () => keywayCut(bracket, { face: 'h1e.side0', width: 6, depth: 38 }, 'kw_38'),
+    e => code('KEY_FIT')(e) && /adjacent hole/i.test(e.message),
+  );
+  // Explicit opt-in allowOpenSlot permits intentional open slot when it does not split the body
+  const openSlot = keywayCut(hub, { face: 'be.side0', width: 6, depth: 20, allowOpenSlot: true }, 'kw_open');
+  assert.equal(openSlot.report.openSlot, true);
+});

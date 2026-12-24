@@ -161,3 +161,25 @@ test('measure: two round faces on one axis are coaxial; off it, by how much', as
   const off = measureBetween(r.bodies[plate].mesh, { body: plate, face: round(plate) }, r.bodies[other].mesh, { body: other, face: round(other) });
   assert.ok(off.axes && !off.axes.coaxial && Math.abs(off.axes.offset - 3) < 1e-6 && off.axes.angle < 1e-6);
 });
+
+test('#5300 measureBetween does not mark 100 mm offset coplanar holes with 0.0005 deg tilt as coaxial', () => {
+  const rad = (0.0005 * Math.PI) / 180;
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 20 });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'circle',
+    center: [0, 0],
+    radius: 5,
+    plane: { origin: [100, 0, 0], normal: [Math.sin(rad), 0, Math.cos(rad)], xAxis: [Math.cos(rad), 0, -Math.sin(rad)] },
+  });
+  doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 20 });
+  const r = evaluateDoc(doc, 1);
+  assert.ok(r.ok);
+  const faceA = r.bodies[0].mesh.faces.findIndex(f => f.kind === 'curved');
+  const faceB = r.bodies[1].mesh.faces.findIndex(f => f.kind === 'curved');
+  const res = measureBetween(r.bodies[0].mesh, { body: 0, face: faceA }, r.bodies[1].mesh, { body: 1, face: faceB });
+  assert.ok(res.axes, 'expected cylindrical axes comparison');
+  assert.equal(res.axes!.coaxial, false, `100 mm offset holes must not be coaxial: ${JSON.stringify(res.axes)}`);
+  assert.ok(Math.abs(res.axes!.offset - 100) < 0.1, `expected offset ~= 100 mm, got ${res.axes!.offset}`);
+});

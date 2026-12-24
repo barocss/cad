@@ -32,7 +32,7 @@ test('partial, malformed, changed or overlapping saved groups never gain a Histo
  const nested={...doc,nodes:doc.nodes.map((n,i)=>i===1?{...n,made:{...owner.made!,nodes:2}}:n)};assert.equal(open(nested,0),null);
  assert.equal(fastenerHistoryEdit(-1,doc.nodes,doc),null);assert.equal(fastenerHistoryEdit(0.5,doc.nodes,doc),null);
  assert.equal(open({...doc,fastenerSizes:undefined}),null);
- const thread=create.build!(ctx,{...create.defaults!(ctx),size:'M8',length:'20',model:'modelled'});assert.equal(open(thread),null,'terminal thread recognition remains outside the existing shapeEdit scope');
+ const thread=create.build!(ctx,{...create.defaults!(ctx),size:'M8',length:'20',model:'modelled'});assert.ok(open(thread),'#5304: modelled helix fastener opens in fastenerHistoryEdit');
 });
 
 test('legacy incompatible hole evidence can open for repair, but unchanged Apply remains refused',()=>{
@@ -75,4 +75,23 @@ test('saved fit is an unchecked snapshot in grouped and direct History, not a cu
  }
  const live=create.steps!(ctx,group.defaults!(c));assert.equal(live.find(s=>s.label==='Hole')?.done,true);assert.equal(live.some(s=>s.label==='Saved hole'),false);
  assert.deepEqual(doc,original);
+});
+
+test('#5304: Modelled (helix) ISO 4017 bolt and ISO 4032 nut remain re-editable via shapeEdit, fastenerHistoryEdit, and editFields',()=>{
+ const bolt=create.build!(ctx,{...create.defaults!(ctx),kind:'hex-bolt',size:'M6',length:'20',model:'modelled'});
+ const boltEdit=open(bolt);
+ assert.ok(boltEdit,'modelled bolt opens via fastenerHistoryEdit');
+ const boltDirect=editCommand(bolt.nodes.length-1,bolt.nodes,bolt);
+ assert.ok(boltDirect,'modelled bolt opens via editCommand');
+ const bc={...ctx,doc:bolt};
+ const resized=boltEdit.command.build!(bc,{...boltEdit.command.defaults!(bc),length:'25'});
+ assert.ok(evaluateDoc(resized,1).ok);
+ const reEdit=open(resized);
+ assert.ok(reEdit,'resized modelled bolt stays re-editable');
+ assert.equal(reEdit.command.defaults!({...ctx,doc:resized}).length,'25');
+
+ const nut=create.build!(ctx,{...create.defaults!(ctx),kind:'hex-nut',size:'M6',model:'modelled'});
+ const nutEdit=open(nut);
+ assert.ok(nutEdit,'modelled nut opens via fastenerHistoryEdit');
+ assert.ok(editCommand(nut.nodes.length-1,nut.nodes,nut),'modelled nut opens via editCommand');
 });

@@ -663,11 +663,17 @@ export const coreModelingAndBlendCommands: Command[] = [
       const circleProblem = pattern && 'about' in pattern && holeCircleCentreProblem([Number(v.x), Number(v.y)], pattern.about);
       if (circleProblem) throw refusal('HOLE_PATTERN', circleProblem);
       const pat = pattern ? { pattern } : {};
-      const doc = withNode(ctx.doc, { kind: 'hole', parent: refOf(body), radius: Number(v.d) / 2, ...at, ...(blind ? { depth: Number(v.depth) } : {}), ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}), ...(v.type === 'countersink' ? { countersink: Number(v.csd), ...(csa !== 90 ? { countersinkAngle: csa } : {}) } : {}), ...pat });
-      if (v.type === 'counterbore') {
-        const cbDoc = withNode(doc, { kind: 'hole', parent: { node: doc.nodes.length - 1, side: 'solid' }, radius: Number(v.cd) / 2, depth: Number(v.ch), ...at, ...pat });
-        return verifyHole(cbDoc, cbDoc.nodes.length - 1);
-      }
+      const doc = withNode(ctx.doc, {
+        kind: 'hole',
+        parent: refOf(body),
+        radius: Number(v.d) / 2,
+        ...at,
+        ...(blind ? { depth: Number(v.depth) } : {}),
+        ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}),
+        ...(v.type === 'counterbore' ? { counterbore: { diameter: Number(v.cd), depth: Number(v.ch) } } : {}),
+        ...(v.type === 'countersink' ? { countersink: Number(v.csd), ...(csa !== 90 ? { countersinkAngle: csa } : {}) } : {}),
+        ...pat,
+      });
       return verifyHole(doc, doc.nodes.length - 1);
     },
   },

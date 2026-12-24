@@ -213,6 +213,7 @@ interface MutableEntityState {
   endTangent?: Point;
   startCurvatureTarget?: Point;
   endCurvatureTarget?: Point;
+  onSurface?: Surface;
   arcIsFullCircle?: boolean;
   curve: Curve;
   pcurve?: Curve;
@@ -725,6 +726,70 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
   const hasT1 = spec.endTangent !== undefined;
 
   if (!hasT0 && !hasT1) {
+    // Closed 3D spline with >= 3 distinct points: enforce exact C² periodic continuity
+    // across the closing seam (C'(0) = C'(1) and C''(0) = C''(1)) so there is zero G0 kink (#5275).
+    if (spec.closed && pts.length >= 4) {
+      const m = pts.length;
+      const params = chordLengthParams(pts);
+      const nCtrl = m + 2;
+      const deg = 3;
+      const knots: number[] = [];
+      for (let i = 0; i <= deg; i++) knots.push(0);
+      const interiorCount = nCtrl - deg - 1;
+      for (let i = 1; i <= interiorCount; i++) {
+        const idx = (i * (m - 1)) / (interiorCount + 1);
+        const lo = Math.floor(idx);
+        const hi = Math.min(m - 1, lo + 1);
+        const frac = idx - lo;
+        knots.push(params[lo] * (1 - frac) + params[hi] * frac);
+      }
+      for (let i = 0; i <= deg; i++) knots.push(1);
+
+      const A: Float64Array[] = Array.from({ length: nCtrl }, () => new Float64Array(nCtrl));
+      const B: Float64Array[] = Array.from({ length: nCtrl }, () => new Float64Array(3));
+      for (let i = 0; i < m; i++) {
+        A[i] = evalBasisAt(knots, deg, nCtrl, params[i]);
+        B[i][0] = pts[i][0];
+        B[i][1] = pts[i][1];
+        B[i][2] = pts[i][2];
+      }
+      // C'(0) - C'(1) = 0
+      const h1 = Math.max(knots[4], 1e-9);
+      const h2 = Math.max(knots[5], 1e-9);
+      const g1 = Math.max(1 - knots[nCtrl - 1], 1e-9);
+      const g2 = Math.max(1 - knots[nCtrl - 2], 1e-9);
+      const s0 = deg / h1;
+      const s1 = deg / g1;
+      A[m][0] = -s0;
+      A[m][1] = s0;
+      A[m][nCtrl - 2] = s1;
+      A[m][nCtrl - 1] = -s1;
+      // C''(0) - C''(1) = 0
+      const c00 = 6 / (h1 * h1);
+      const c01 = -(6 / h1) * (1 / h1 + 1 / h2);
+      const c02 = 6 / (h1 * h2);
+      const c12 = 6 / (g1 * g2);
+      const c11 = -(6 / g1) * (1 / g1 + 1 / g2);
+      const c10 = 6 / (g1 * g1);
+      A[m + 1][0] += c00;
+      A[m + 1][1] += c01;
+      A[m + 1][2] += c02;
+      A[m + 1][nCtrl - 3] -= c12;
+      A[m + 1][nCtrl - 2] -= c11;
+      A[m + 1][nCtrl - 1] -= c10;
+
+      const sol = solveLinearSystem(A, B);
+      const controlPoints: Point[] = sol.map((r) => [r[0], r[1], r[2]]);
+      return {
+        kind: 'curve',
+        id: spec.id,
+        degree: deg,
+        knots,
+        controlPoints,
+        weights: new Array(controlPoints.length).fill(1),
+      };
+    }
+
     const deg = Math.min(3, pts.length - 1);
     const params = chordLengthParams(pts);
     const knots = averagedKnots(params, deg);
@@ -1308,6 +1373,54 @@ function rebuildEntityCurve(st: MutableEntityState): void {
       endTangent: st.endTangent,
       closed: sSpec.closed,
     });
+    if (st.onSurface !== undefined && !sSpec.closed) {
+      // Densify and project interior spline samples onto the target surface so the
+      // cubic curve stays within linear tolerance everywhere on curved surfaces (#5275).
+      const surf = st.onSurface;
+      const [u0, u1] = curveDomain(st.curve);
+      const denseN = 20;
+      let maxDrift = 0;
+      const projected: Point[] = [];
+      for (let k = 0; k <= denseN; k++) {
+        const u = u0 + ((u1 - u0) * k) / denseN;
+        const p = evaluateCurve(st.curve, u);
+        const cp = closestPointOnSurface(surf, p);
+        const d = vDist(p, cp.point);
+        if (d > maxDrift) maxDrift = d;
+        projected.push(k === 0 ? st.points[0] : k === denseN ? st.points[st.points.length - 1] : cp.point);
+      }
+      if (maxDrift > 1e-5) {
+        // Provide both endpoint tangents projected onto the surface tangent plane so the
+        // clamped cubic B-spline uses exact Piegl-Tiller interior knots params[1..m-2]
+        // with zero endpoint oscillation (< 1e-5 mm surface residual).
+        const projectTanToSurface = (pt: Point, rawTan: Point): Point => {
+          const cp = closestPointOnSurface(surf, pt);
+          const d1s = safeEvaluateSurfaceD1(surf, cp.u, cp.v);
+          const n = vNorm(vCross(d1s.du, d1s.dv));
+          if (vLen(n) <= 0.5) return vNorm(rawTan);
+          const proj = vNorm(vSub(rawTan, vScale(n, vDot(rawTan, n))));
+          return vLen(proj) > 0.5 ? proj : vNorm(rawTan);
+        };
+        const rawEndTan = vSub(
+          vAdd(vScale(projected[denseN], 3), projected[denseN - 2]),
+          vScale(projected[denseN - 1], 4),
+        );
+        const rawStartTan = vSub(
+          vScale(projected[1], 4),
+          vAdd(vScale(projected[0], 3), projected[2]),
+        );
+        const tStart = st.startTangent ?? projectTanToSurface(projected[0], rawStartTan);
+        const tEnd = st.endTangent ?? projectTanToSurface(projected[denseN], rawEndTan);
+        st.curve = buildSketch3DSplineCurve({
+          id: st.id,
+          kind: 'spline',
+          points: projected,
+          startTangent: vLen(tStart) > 0.5 ? tStart : undefined,
+          endTangent: vLen(tEnd) > 0.5 ? tEnd : undefined,
+          closed: false,
+        });
+      }
+    }
     if (st.startCurvatureTarget !== undefined) {
       adjustCubicSplineCurvatureAtEnd(st, 'start', st.startCurvatureTarget);
     }
@@ -1334,46 +1447,79 @@ function moveEntityEndpoint(st: MutableEntityState, end: Sketch3DEndpoint, targe
   }
 }
 
+function maxCurveSurfaceDistance(curve: Curve, surface: Surface, nSamples = 24): number {
+  const [u0, u1] = curveDomain(curve);
+  let maxDist = 0;
+  for (let k = 0; k <= nSamples; k++) {
+    const p = evaluateCurve(curve, u0 + ((u1 - u0) * k) / nSamples);
+    const cp = closestPointOnSurface(surface, p);
+    const d = vDist(p, cp.point);
+    if (d > maxDist) maxDist = d;
+  }
+  return maxDist;
+}
+
 function adjustCubicSplineCurvatureAtEnd(
   st: MutableEntityState,
   end: Sketch3DEndpoint,
   targetCurvVec: Point,
 ): void {
   if (st.kind !== 'spline') return;
-  const elevated = ensureMinCubicSplineControlPoints(st.curve, 6);
-  if (elevated.degree !== 3 || elevated.controlPoints.length < 6) return;
-  st.curve = elevated;
-  const cps = st.curve.controlPoints.map((p) => [p[0], p[1], p[2]] as Point);
-  const knots = st.curve.knots;
-  const n = cps.length;
-  const kin = curveEndpointKinematics(st.curve, end);
-  const d1 = evaluateCurveD1(st.curve, end === 'start' ? knots[3] : knots[n]);
-  const speed = vLen(d1.derivative);
-  if (speed <= 1e-9) return;
-  const speed2 = speed * speed;
+  let baseCurve = ensureMinCubicSplineControlPoints(st.curve, 6);
+  if (baseCurve.degree !== 3 || baseCurve.controlPoints.length < 6) return;
 
-  const deltaKappa = vSub(targetCurvVec, kin.curvatureVec);
-  const orthDeltaKappa = vSub(deltaKappa, vScale(kin.tangent, vDot(deltaKappa, kin.tangent)));
-  const desiredDeltaC2 = vScale(orthDeltaKappa, speed2);
+  const applyOnce = (curve: Curve): Curve => {
+    const cps = curve.controlPoints.map((p) => [p[0], p[1], p[2]] as Point);
+    const knots = curve.knots;
+    const n = cps.length;
+    const kin = curveEndpointKinematics(curve, end);
+    const d1 = evaluateCurveD1(curve, end === 'start' ? knots[3] : knots[n]);
+    const speed = vLen(d1.derivative);
+    if (speed <= 1e-9) return curve;
+    const speed2 = speed * speed;
 
-  if (end === 'start') {
-    const h1 = Math.max(knots[4] - knots[3], 1e-6);
-    const h2 = Math.max(knots[5] - knots[3], 1e-6);
-    const coeff = 6 / (h1 * h2);
-    const dP2 = vScale(desiredDeltaC2, 1 / coeff);
-    cps[2] = vAdd(cps[2], dP2);
-  } else {
-    const h1 = Math.max(knots[n] - knots[n - 1], 1e-6);
-    const h2 = Math.max(knots[n] - knots[n - 2], 1e-6);
-    const coeff = 6 / (h1 * h2);
-    const dPm3 = vScale(desiredDeltaC2, 1 / coeff);
-    cps[n - 3] = vAdd(cps[n - 3], dPm3);
-  }
+    const deltaKappa = vSub(targetCurvVec, kin.curvatureVec);
+    const orthDeltaKappa = vSub(deltaKappa, vScale(kin.tangent, vDot(deltaKappa, kin.tangent)));
+    const desiredDeltaC2 = vScale(orthDeltaKappa, speed2);
 
-  st.curve = {
-    ...st.curve,
-    controlPoints: cps,
+    if (end === 'start') {
+      const h1 = Math.max(knots[4] - knots[3], 1e-6);
+      const h2 = Math.max(knots[5] - knots[3], 1e-6);
+      const coeff = 6 / (h1 * h2);
+      const dP2 = vScale(desiredDeltaC2, 1 / coeff);
+      cps[2] = vAdd(cps[2], dP2);
+    } else {
+      const h1 = Math.max(knots[n] - knots[n - 1], 1e-6);
+      const h2 = Math.max(knots[n] - knots[n - 2], 1e-6);
+      const coeff = 6 / (h1 * h2);
+      const dPm3 = vScale(desiredDeltaC2, 1 / coeff);
+      cps[n - 3] = vAdd(cps[n - 3], dPm3);
+    }
+
+    return {
+      ...curve,
+      controlPoints: cps,
+    };
   };
+
+  let candidate = applyOnce(baseCurve);
+  // If constrained to a surface, localize the curvature adjustment via endpoint knot insertion
+  // so cps[2]/cps[n-3] does not pull the spline off the surface (#5275).
+  if (st.onSurface !== undefined) {
+    for (let refine = 0; refine < 6; refine++) {
+      if (maxCurveSurfaceDistance(candidate, st.onSurface, 24) <= 5e-5) break;
+      const knots = baseCurve.knots;
+      const n = baseCurve.controlPoints.length;
+      const uInsert = end === 'start'
+        ? 0.5 * (knots[3] + knots[4])
+        : 0.5 * (knots[n - 1] + knots[n]);
+      if (end === 'start' && uInsert - knots[3] <= 1e-7) break;
+      if (end === 'end' && knots[n] - uInsert <= 1e-7) break;
+      baseCurve = insertKnotNonRational(baseCurve, uInsert);
+      candidate = applyOnce(baseCurve);
+    }
+  }
+  st.curve = candidate;
 }
 
 function setSplineCurvatureTarget(
@@ -1475,7 +1621,9 @@ function applyConstraintStep(
 
     const kinA = curveEndpointKinematics(a.curve, c.endA);
     const kinB = curveEndpointKinematics(b.curve, c.endB);
-    const sameSense = vDot(kinA.tangent, kinB.tangent) >= 0;
+    // Topological G1 polarity (#5275): end->start / start->end require matching travel direction
+    // (T_A = +T_B), whereas end->end / start->start require opposing travel direction (T_A = -T_B).
+    const sameSense = c.endA !== c.endB;
     const tA = kinA.tangent;
     const tBAligned = sameSense ? kinB.tangent : vScale(kinB.tangent, -1);
 
@@ -1552,16 +1700,22 @@ function evaluateConstraintDiagnostic(
     const st = byId.get(c.entityId)!;
     const target = c.target ?? 'all-points';
     let maxDist = 0;
-    const checkPts =
-      target === 'start'
-        ? [st.points[getEndpointIndex(st, 'start')]]
-        : target === 'end'
-          ? [st.points[getEndpointIndex(st, 'end')]]
-          : st.points;
-    for (const p of checkPts) {
-      const cp = closestPointOnSurface(c.surface, p);
-      const d = vDist(p, cp.point);
-      if (d > maxDist) maxDist = d;
+    if (target === 'start') {
+      const p = curveEndpointKinematics(st.curve, 'start').point;
+      maxDist = vDist(p, closestPointOnSurface(c.surface, p).point);
+    } else if (target === 'end') {
+      const p = curveEndpointKinematics(st.curve, 'end').point;
+      maxDist = vDist(p, closestPointOnSurface(c.surface, p).point);
+    } else {
+      for (const p of st.points) {
+        const d = vDist(p, closestPointOnSurface(c.surface, p).point);
+        if (d > maxDist) maxDist = d;
+      }
+      // For splines (and curves-on-face / SSI), measure the actual curve along its domain so
+      // control-point edits like equal-curvature cannot hide off-surface curve drift (#5275).
+      if (st.kind === 'spline' || st.kind === 'curve-on-face' || st.kind === 'ssi') {
+        maxDist = Math.max(maxDist, maxCurveSurfaceDistance(st.curve, c.surface, 24));
+      }
     }
     return { id: cid, kind: 'on-surface', satisfied: maxDist <= linTol, residualMM: maxDist, angleErrorDeg: 0, curvatureError: 0 };
   }
@@ -1578,7 +1732,9 @@ function evaluateConstraintDiagnostic(
     }
     const b = byId.get(c.entityB!)!;
     const kinB = curveEndpointKinematics(b.curve, c.endB!);
-    const cosAng = clampVal(Math.abs(vDot(kinA.tangent, kinB.tangent)), 0, 1);
+    const sameSense = c.endA !== c.endB!;
+    const signedDot = sameSense ? vDot(kinA.tangent, kinB.tangent) : -vDot(kinA.tangent, kinB.tangent);
+    const cosAng = clampVal(signedDot, -1, 1);
     const angleErrorDeg = (Math.acos(cosAng) * 180) / Math.PI;
     return { id: cid, kind: '3d-tangent', satisfied: angleErrorDeg <= angTolDeg, residualMM: 0, angleErrorDeg, curvatureError: 0 };
   }
@@ -1628,6 +1784,9 @@ export function solveSketch3D(options: SolveSketch3DOptions): Sketch3DSolveResul
       const st = byId.get(c.entityId);
       if (!st) failInvalid(`fixed constraint references unknown entity '${c.entityId}'`);
       st.fixed = true;
+    } else if (c.kind === 'on-surface' && (c.target ?? 'all-points') === 'all-points') {
+      const st = byId.get(c.entityId);
+      if (st) st.onSurface = c.surface;
     }
   }
 

@@ -12,7 +12,7 @@ import { wholePatchTest } from '../brep/brep-mass-quadrature.js';
 import { coTessellateBrepWatertight } from '../brep/watertight-cotessellation.js';
 import type { Point, Surface } from '../types.js';
 import { validateCage, type Cage, type CageValidation } from './subd-cage.js';
-import { buildSubd, subdSummary, type SubdBuild, type SubdCage, type SubdOptions, type SubdSummary } from './subd.js';
+import { buildSubd, subdSummary, type SubdBuild, type SubdCage, type SubdOptions, type SubdSummary, type SubdWarning } from './subd.js';
 
 export interface SemiSharpCrease {
   readonly edge: readonly [number, number];
@@ -52,6 +52,10 @@ export interface SubdToNurbsBridgeResult {
   readonly resolvedCage: SubdCage;
   /** Bidirectional provenance: original input cage face index → generated B-Rep face IDs. */
   readonly cageFaceToBrepFaces: Readonly<Record<number, readonly string[]>>;
+  /** Count of detected non-adjacent self-intersecting patch pairs (0 when clean). */
+  readonly selfIntersections: number;
+  /** Structured warnings emitted during SubD → NURBS conversion (e.g. `SELF_INTERSECTING_SUBD_SHELL`). */
+  readonly warnings: readonly SubdWarning[];
 }
 
 export interface NurbsToSubdOptions {
@@ -611,6 +615,8 @@ export function subdToNurbsBridge(
   const build = buildSubd(resolvedCage, {
     ...(options.id !== undefined ? { id: options.id } : {}),
     ...(options.steps !== undefined ? { steps: options.steps } : {}),
+    ...(options.checkSelfIntersection !== undefined ? { checkSelfIntersection: options.checkSelfIntersection } : {}),
+    ...(options.rejectSelfIntersection !== undefined ? { rejectSelfIntersection: options.rejectSelfIntersection } : {}),
   });
   const summary = subdSummary(build);
 
@@ -650,6 +656,8 @@ export function subdToNurbsBridge(
     semiSharpSteps,
     resolvedCage,
     cageFaceToBrepFaces,
+    selfIntersections: build.selfIntersections,
+    warnings: build.warnings,
   };
 }
 

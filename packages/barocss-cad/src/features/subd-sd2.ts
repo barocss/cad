@@ -14,10 +14,17 @@
 import type { Point, Surface } from '../types.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { evaluateSurface } from '../core/math.js';
-import { KernelError } from '../core/barocss-error.js';
+import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 
 export class SubdError extends KernelError {
-  constructor(readonly code: 'INPUT' | 'CAPABILITY', detail: string) { super(`SubD: ${detail}`); this.name = 'SubdError'; }
+  constructor(
+    readonly code: 'INPUT' | 'CAPABILITY' | 'GEOMETRY',
+    detail: string,
+    diagnostic?: KernelDiagnostic,
+  ) {
+    super(`SubD: ${detail}`, diagnostic ? { code, details: { source: 'subd', diagnostic } } : undefined);
+    this.name = 'SubdError';
+  }
 }
 export interface PolyCage { readonly positions: ArrayLike<number>; readonly faces: readonly (readonly number[])[]; readonly creases?: readonly (readonly [number, number])[] }
 type P3 = [number, number, number];

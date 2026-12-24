@@ -58,11 +58,14 @@ export function analyzeUltrasonicHorn(
   input: UltrasonicHornInput,
 ): UltrasonicHornResult {
   assertAllFiniteFields(input, 'analyzeUltrasonicHorn');
+  if (input.profile !== 'stepped' && input.profile !== 'exponential' && input.profile !== 'catenoidal') {
+    throw new RangeError(`profile must be 'stepped', 'exponential', or 'catenoidal' (got ${String(input.profile)}).`);
+  }
   if (input.frequencyHz <= 0 || input.inputDiameterMm <= 0 || input.outputDiameterMm <= 0) {
-    throw new Error('frequencyHz, inputDiameterMm, and outputDiameterMm must be positive.');
+    throw new RangeError('frequencyHz, inputDiameterMm, and outputDiameterMm must be positive.');
   }
   if (input.inputDiameterMm <= input.outputDiameterMm) {
-    throw new Error('inputDiameterMm must exceed outputDiameterMm for an amplifying horn.');
+    throw new RangeError('inputDiameterMm must exceed outputDiameterMm for an amplifying horn.');
   }
 
   const alloy = assertOwnKey(HORN_ALLOYS, input.alloy ?? 'ti-6al-4v', 'alloy');
@@ -70,8 +73,15 @@ export function analyzeUltrasonicHorn(
   const k = (2 * Math.PI * input.frequencyHz) / c; // rad/m
   const halfWavelengthM = c / (2 * input.frequencyHz);
   const N = input.inputDiameterMm / input.outputDiameterMm;
-  const xi1M = (input.inputAmplitudeUm ?? 15) * 1e-6;
+  const inputAmplitudeUm = input.inputAmplitudeUm ?? 15;
+  if (inputAmplitudeUm <= 0) {
+    throw new RangeError('inputAmplitudeUm must be positive.');
+  }
+  const xi1M = inputAmplitudeUm * 1e-6;
   const kt = input.stressConcentrationKt ?? (input.profile === 'stepped' ? 1.6 : 1.0);
+  if (kt <= 0) {
+    throw new RangeError('stressConcentrationKt must be positive.');
+  }
 
   let lengthM: number;
   let nodeFromInputM: number;

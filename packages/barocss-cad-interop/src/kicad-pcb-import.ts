@@ -39,6 +39,7 @@ import {
   type KicadEmbeddedFile,
   type KicadFootprint,
   type KicadGraphicShape,
+  type KicadKeepoutRules,
   type KicadPad,
   type KicadPcbRaw,
   type KicadPoint2,
@@ -50,6 +51,7 @@ export type {
   KicadFootprint,
   KicadFootprintModel,
   KicadGraphicShape,
+  KicadKeepoutRules,
   KicadLayerDef,
   KicadPad,
   KicadPcbRaw,
@@ -97,7 +99,7 @@ export interface KicadPcbHole {
 
 export interface KicadLayerOverlayData {
   readonly name: string;
-  readonly kind: 'copper' | 'mask' | 'silkscreen' | 'courtyard' | 'fab' | 'edge';
+  readonly kind: 'copper' | 'mask' | 'silkscreen' | 'courtyard' | 'fab' | 'edge' | 'keepout';
   readonly zMM: number;
   readonly color: readonly [number, number, number];
   readonly opacity: number;
@@ -106,6 +108,15 @@ export interface KicadLayerOverlayData {
   readonly normals: Float32Array;
   readonly indices: Uint32Array;
   readonly linePositions: Float32Array;
+}
+
+export interface KicadPcbKeepout {
+  readonly id: string;
+  readonly name?: string;
+  readonly layers: readonly string[];
+  readonly outlineMM: readonly (readonly [number, number])[];
+  readonly rules: KicadKeepoutRules;
+  readonly maxHeightMM?: number;
 }
 
 export interface KicadComponent3D {
@@ -170,6 +181,7 @@ export interface KicadPcbImportResult {
   readonly boardMesh: BrepMesh;
   readonly profileRegions: readonly KicadBoardProfileRegion[];
   readonly holes: readonly KicadPcbHole[];
+  readonly keepouts: readonly KicadPcbKeepout[];
   readonly layers: readonly KicadLayerOverlayData[];
   readonly components: readonly KicadComponent3D[];
   readonly diagnostics: readonly string[];
@@ -856,6 +868,9 @@ function layerDefaultVisual(canonicalName: string): {
   if (canonicalName === 'F.Fab' || canonicalName === 'B.Fab') {
     return { kind: 'fab', color: [0.65, 0.75, 0.88], opacity: 0.75, defaultVisible: false };
   }
+  if (canonicalName === 'F.Keepout' || canonicalName === 'B.Keepout' || canonicalName === 'Keepout') {
+    return { kind: 'keepout', color: [0.95, 0.28, 0.25], opacity: 0.45, defaultVisible: true };
+  }
   return { kind: 'edge', color: [0.98, 0.92, 0.35], opacity: 0.95, defaultVisible: false };
 }
 
@@ -872,6 +887,9 @@ function computeLayerZElevations(raw: KicadPcbRaw, thicknessMM: number): Map<str
 
   zMap.set('F.Cu', thicknessMM + 0.022);
   zMap.set('B.Cu', -0.022);
+  zMap.set('F.Keepout', thicknessMM + 0.048);
+  zMap.set('B.Keepout', -0.048);
+  zMap.set('Keepout', thicknessMM + 0.048);
   zMap.set('F.Mask', thicknessMM + 0.012);
   zMap.set('B.Mask', -0.012);
   zMap.set('F.SilkS', thicknessMM + 0.036);
@@ -932,8 +950,22 @@ function buildLayerOverlays(
     edgeBuilder.addPolyline(sampleRing(r), true, 0.12, 1, true);
   }
 
-  // Zones
+  // Zones (keepout zones are routed to dedicated keepout overlays, never electrical copper layers)
   for (const z of raw.zones) {
+    if (z.keepout) {
+      if (z.outline.length >= 3) {
+        const pts = z.outline.map(p => toCad(p, ox, oy));
+        const hasFront = z.layers.some(l => l === 'F.Cu' || l.startsWith('F.') || /^In\d+\.Cu$/.test(l));
+        const hasBack = z.layers.some(l => l === 'B.Cu' || l.startsWith('B.'));
+        if (hasFront || !hasBack) {
+          getBuilder('F.Keepout').addPolyline(pts, true, 0.14, 1, true);
+        }
+        if (hasBack) {
+          getBuilder('B.Keepout').addPolyline(pts, true, 0.14, -1, true);
+        }
+      }
+      continue;
+    }
     if (z.filledPolygons.length) {
       for (const fp of z.filledPolygons) {
         const b = getBuilder(fp.layer);
@@ -1243,6 +1275,27 @@ function footprintLocalBounds(fp: KicadFootprint): { min: [number, number]; max:
   return { min: [minX, minY], max: [maxX, maxY] };
 }
 
+function measureComponentHeightMM(
+  positions: ArrayLike<number> | undefined,
+  side: KicadBoardSide,
+  zSurf: number,
+): number | undefined {
+  if (!positions || positions.length < 3) return undefined;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 2; i < positions.length; i += 3) {
+    const z = positions[i];
+    if (!Number.isFinite(z)) continue;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) return undefined;
+  const spanFromBoard = side === 'B.Cu' ? zSurf - minZ : maxZ - zSurf;
+  const totalSpan = maxZ - minZ;
+  const measured = spanFromBoard > 1e-4 ? spanFromBoard : totalSpan;
+  return Number.isFinite(measured) && measured > 1e-4 ? measured : undefined;
+}
+
 function classifyParametricPackage(fp: KicadFootprint): {
   skip: boolean;
   heightMM: number;
@@ -1252,36 +1305,51 @@ function classifyParametricPackage(fp: KicadFootprint): {
   if (/mountinghole|fiducial|testpoint|castellat/i.test(fp.libraryName) || /^H\d+$|^MH\d+$|^TP\d+$/i.test(fp.refdes)) {
     return { skip: true, heightMM: 0, color: [0.3, 0.3, 0.3] };
   }
-  if (!fp.pads.some(p => p.type === 'smd' || p.type === 'thru_hole' || p.type === 'connect')) {
-    return { skip: true, heightMM: 0, color: [0.3, 0.3, 0.3] };
+  const withDeclaredHeight = (heightMM: number, color: [number, number, number]) => ({
+    skip: false,
+    heightMM: fp.heightMM ?? heightMM,
+    color,
+  });
+  const hasElectricalPad = fp.pads.some(p => p.type === 'smd' || p.type === 'thru_hole' || p.type === 'connect');
+  if (!hasElectricalPad) {
+    const hasMechanicalOutline = fp.graphics.some(g =>
+      !g.hidden && g.kind !== 'text' && (g.layer === 'F.Fab' || g.layer === 'B.Fab' || g.layer === 'F.CrtYd' || g.layer === 'B.CrtYd'),
+    );
+    const isMechanicalPart = /shield|heatsink|heat_sink|can\b|bracket|stiffener|frame|standoff|spacer|cover/i.test(name)
+      || /^(SH|HS)\d+$/i.test(fp.refdes);
+    if (!hasMechanicalOutline || (fp.heightMM === undefined && !isMechanicalPart)) {
+      return { skip: true, heightMM: 0, color: [0.3, 0.3, 0.3] };
+    }
+    const defaultMechH = /heatsink|heat_sink/i.test(name) ? 10.0 : 3.1;
+    return withDeclaredHeight(defaultMechH, [0.75, 0.77, 0.79]);
   }
   if (/usb|conn|header|jst|rj45|jack|barrel|terminal|pinheader/i.test(name) || /^J\d+$/i.test(fp.refdes)) {
     const h = /usb/i.test(name) ? 3.2 : 5.4;
     const color: [number, number, number] = /usb/i.test(name) ? [0.76, 0.78, 0.80] : [0.22, 0.24, 0.27];
-    return { skip: false, heightMM: h, color };
+    return withDeclaredHeight(h, color);
   }
   if (/wroom|esp32|module|shield/i.test(name)) {
-    return { skip: false, heightMM: 3.1, color: [0.75, 0.77, 0.79] };
+    return withDeclaredHeight(3.1, [0.75, 0.77, 0.79]);
   }
   if (/^SW\d*|button|switch/i.test(name)) {
-    return { skip: false, heightMM: 3.4, color: [0.25, 0.26, 0.29] };
+    return withDeclaredHeight(3.4, [0.25, 0.26, 0.29]);
   }
   if (/^U\d+|qfp|qfn|bga|soic|tssop|sot|ic\b/i.test(name)) {
-    return { skip: false, heightMM: 1.8, color: [0.14, 0.15, 0.17] };
+    return withDeclaredHeight(1.8, [0.14, 0.15, 0.17]);
   }
   if (/^L\d+|inductor/i.test(name)) {
-    return { skip: false, heightMM: 2.4, color: [0.28, 0.29, 0.32] };
+    return withDeclaredHeight(2.4, [0.28, 0.29, 0.32]);
   }
   if (/^D\d+|led/i.test(name)) {
-    return { skip: false, heightMM: 1.1, color: /led/i.test(name) ? [0.92, 0.78, 0.22] : [0.16, 0.17, 0.19] };
+    return withDeclaredHeight(1.1, /led/i.test(name) ? [0.92, 0.78, 0.22] : [0.16, 0.17, 0.19]);
   }
   if (/^C\d+|cap/i.test(name)) {
-    return { skip: false, heightMM: 0.95, color: [0.76, 0.56, 0.34] };
+    return withDeclaredHeight(0.95, [0.76, 0.56, 0.34]);
   }
   if (/^R\d+|res/i.test(name)) {
-    return { skip: false, heightMM: 0.65, color: [0.15, 0.22, 0.32] };
+    return withDeclaredHeight(0.65, [0.15, 0.22, 0.32]);
   }
-  return { skip: false, heightMM: 1.4, color: [0.20, 0.21, 0.24] };
+  return withDeclaredHeight(1.4, [0.20, 0.21, 0.24]);
 }
 
 function buildComponents3D(
@@ -1374,6 +1442,8 @@ function buildComponents3D(
           if (breps.length) {
             const pkg = classifyParametricPackage(fp);
             const b2 = footprintLocalBounds(fp);
+            const previewMesh = mergeBrepMeshes(breps);
+            const measuredH = measureComponentHeightMM(previewMesh?.positions, fp.side, zSurf);
             out.push({
               id: compId,
               refdes: fp.refdes,
@@ -1383,13 +1453,13 @@ function buildComponents3D(
               positionMM: [cadX, cadY, zSurf],
               angleDeg: fp.at.angle,
               bounds2D: b2,
-              heightMM: pkg.heightMM || 2.0,
+              heightMM: measuredH ?? fp.heightMM ?? (pkg.heightMM || 2.0),
               color: pkg.color,
               opacity: 1,
               sourceKind: hit.kind === 'embedded' ? 'embedded-step' : 'step',
               modelPath: m.expandedPath,
               breps,
-              previewMesh: mergeBrepMeshes(breps),
+              previewMesh,
             });
             resolved = true;
           }
@@ -1409,6 +1479,8 @@ function buildComponents3D(
               breps = [];
             }
             const b2 = footprintLocalBounds(fp);
+            const previewMesh = breps.length > 0 ? mergeBrepMeshes(breps) : undefined;
+            const measuredH = measureComponentHeightMM(previewMesh?.positions ?? transformedMesh.positions, fp.side, zSurf);
             out.push({
               id: compId,
               refdes: fp.refdes,
@@ -1418,13 +1490,13 @@ function buildComponents3D(
               positionMM: [cadX, cadY, zSurf],
               angleDeg: fp.at.angle,
               bounds2D: b2,
-              heightMM: 2.0,
+              heightMM: measuredH ?? fp.heightMM ?? 2.0,
               color: transformedMesh.color,
               opacity: transformedMesh.opacity,
               sourceKind: hit.kind === 'embedded' ? 'embedded-vrml' : 'vrml',
               modelPath: m.expandedPath,
               breps,
-              ...(breps.length > 0 ? { previewMesh: mergeBrepMeshes(breps) } : {}),
+              ...(previewMesh ? { previewMesh } : {}),
               ...(breps.length === 0 ? {
                 fallbackMesh: {
                   positions: transformedMesh.positions,
@@ -1763,6 +1835,27 @@ function computeBoardImportFromRaw(
   }
   const layers = buildLayerOverlays(raw, ox, oy, thicknessMM, outers, cutouts);
   const components = buildComponents3D(raw, ox, oy, thicknessMM, options, diagnostics);
+  const keepouts: KicadPcbKeepout[] = [];
+  let keepoutIdx = 0;
+  for (const z of raw.zones) {
+    if (!z.keepout || z.outline.length < 3) continue;
+    keepoutIdx += 1;
+    const rules: KicadKeepoutRules = z.keepoutRules ?? {
+      tracks: 'not_allowed',
+      vias: 'not_allowed',
+      pads: 'not_allowed',
+      copperpour: 'not_allowed',
+      footprints: 'not_allowed',
+    };
+    keepouts.push({
+      id: `keepout_${keepoutIdx}`,
+      ...(z.name ? { name: z.name } : {}),
+      layers: [...z.layers],
+      outlineMM: z.outline.map(p => toCad(p, ox, oy)),
+      rules,
+      ...(rules.maxHeightMM !== undefined ? { maxHeightMM: rules.maxHeightMM } : {}),
+    });
+  }
 
   return {
     raw,
@@ -1775,6 +1868,7 @@ function computeBoardImportFromRaw(
     boardMesh,
     profileRegions,
     holes: holeEntries.map(e => e.hole),
+    keepouts,
     layers,
     components,
     diagnostics,

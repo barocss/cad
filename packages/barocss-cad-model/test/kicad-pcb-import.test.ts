@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { brepFromPrismatic, exportStep, prismaticFromProfile } from '@barocss/cad';
 import {
   emptyDoc,
   readStudioDoc,
@@ -388,4 +389,117 @@ test('#4145 reloadKicadPcbDocument shifts targetPlaneRef and constructPoint (num
   };
   assert.equal(shiftedParentSweep.path[0].branch?.childSweepNode, skIdx + 3 + delta);
   assert.equal(shiftedChildSweep.parentBranch?.sweepNode, skIdx + 2 + delta);
+});
+
+test('#5298: keepout zones stay off copper layers, STEP/VRML measure real 3D height, and padless RF shield cans are preserved', () => {
+  const capBrep = brepFromPrismatic(prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [-4, -4] },
+      { kind: 'line', start: [4, -4] },
+      { kind: 'line', start: [4, 4] },
+      { kind: 'line', start: [-4, 4] },
+    ],
+    height: 16.5,
+    from: 0,
+  }));
+  const capStep = exportStep(capBrep, { name: 'C12_16p5mm' });
+  const vrmlBox12 = `#VRML V2.0 utf8
+Transform {
+  translation 0 0 6.0
+  children [
+    Shape {
+      appearance Appearance { material Material { diffuseColor 0.2 0.2 0.2 } }
+      geometry Box { size 4.0 4.0 12.0 }
+    }
+  ]
+}`;
+  const pcbSrc = `(kicad_pcb (version 20240108) (generator pcbnew)
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+    (48 "B.Fab" user)
+    (49 "F.Fab" user)
+  )
+  (net 0 "")
+  (net 1 "GND")
+  (gr_rect (start 0 0) (end 60 40) (stroke (width 0.15) (type solid)) (layer "Edge.Cuts"))
+  (zone (net 0) (net_name "") (name "RF_ANTENNA_KEEPOUT") (layers "F&B.Cu")
+    (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints not_allowed) (max_height 4.5))
+    (polygon (pts (xy 42 5) (xy 56 5) (xy 56 20) (xy 42 20)))
+  )
+  (footprint "Capacitor_THT:CP_Radial_D8.0mm" (layer "F.Cu") (at 15 20 0)
+    (property "Reference" "C12")
+    (property "Value" "470uF")
+    (property "Height" "16.5")
+    (pad "1" thru_hole circle (at -1.75 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net 1 "GND"))
+    (pad "2" thru_hole rect (at 1.75 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net 0 ""))
+    (model "C12.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+  )
+  (footprint "Inductor_SMD:L_10x10" (layer "F.Cu") (at 30 20 0)
+    (property "Reference" "L1")
+    (property "Value" "10uH")
+    (pad "1" smd rect (at -4 0) (size 2 4) (layers "F.Cu" "F.Mask") (net 1 "GND"))
+    (pad "2" smd rect (at 4 0) (size 2 4) (layers "F.Cu" "F.Mask") (net 0 ""))
+    (model "L1.wrl" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+  )
+  (footprint "RF_Shielding:Shield_Can_20x15" (layer "F.Cu") (at 20 10 0)
+    (property "Reference" "SH1")
+    (property "Value" "RF_Shield")
+    (property "Height" "8.0")
+    (fp_rect (start -10 -7.5) (end 10 7.5) (stroke (width 0.12) (type solid)) (layer "F.Fab"))
+  )
+  (footprint "Capacitor_SMD:C_1206" (layer "F.Cu") (at 10 30 0)
+    (property "Reference" "C99")
+    (property "Value" "100uF")
+    (property "Height" "5.2mm")
+    (pad "1" smd rect (at -1.5 0) (size 1 1.6) (layers "F.Cu") (net 1 "GND"))
+    (pad "2" smd rect (at 1.5 0) (size 1 1.6) (layers "F.Cu") (net 0 ""))
+  )
+)`;
+
+  const { doc, parsed } = importKicadPcbDocument(pcbSrc, {
+    fileName: 'rf_board.kicad_pcb',
+    externalModels: { 'C12.step': capStep, 'L1.wrl': vrmlBox12 },
+  });
+
+  // 1. Keepout zone must NOT pollute F.Cu or B.Cu overlays, and must be preserved in keepout overlay + doc.pcb.keepouts
+  const fKeepout = parsed.layers.find(l => l.name === 'F.Keepout');
+  const bKeepout = parsed.layers.find(l => l.name === 'B.Keepout');
+  assert.ok(fKeepout && fKeepout.kind === 'keepout' && fKeepout.linePositions.length > 0, 'Expected F.Keepout overlay');
+  assert.ok(bKeepout && bKeepout.kind === 'keepout' && bKeepout.linePositions.length > 0, 'Expected B.Keepout overlay');
+  const fCu = parsed.layers.find(l => l.name === 'F.Cu');
+  const bCu = parsed.layers.find(l => l.name === 'B.Cu');
+  assert.equal(fCu?.linePositions.length ?? 0, 0, 'Keepout polygon outline must not pollute F.Cu');
+  assert.equal(bCu?.linePositions.length ?? 0, 0, 'Keepout polygon outline must not pollute B.Cu');
+
+  assert.equal(parsed.keepouts.length, 1);
+  assert.equal(doc.pcb?.keepouts?.length, 1);
+  const ko = doc.pcb!.keepouts![0];
+  assert.equal(ko.name, 'RF_ANTENNA_KEEPOUT');
+  assert.equal(ko.rules.tracks, 'not_allowed');
+  assert.equal(ko.rules.footprints, 'not_allowed');
+  assert.equal(ko.rules.pads, 'allowed');
+  assert.equal(ko.maxHeightMM, 4.5);
+
+  // 2. STEP component C12 must report true 16.5 mm height (not 0.95 mm heuristic)
+  const c12 = parsed.components.find(c => c.refdes === 'C12');
+  assert.ok(c12, 'Expected C12 component');
+  assert.ok(Math.abs(c12.heightMM - 16.5) < 1e-3, `Expected C12 STEP height ~16.5 mm, got ${c12.heightMM}`);
+
+  // 3. VRML component L1 (4.7244094 in * 2.54 mm = 12.0 mm) must report true ~12.0 mm height (not fixed 2.0 mm)
+  const l1 = parsed.components.find(c => c.refdes === 'L1');
+  assert.ok(l1, 'Expected L1 VRML component');
+  assert.ok(Math.abs(l1.heightMM - 12.0) < 0.05, `Expected L1 VRML height ~12.0 mm, got ${l1.heightMM}`);
+
+  // 4. Padless RF shield can SH1 with F.Fab outline + Height="8.0" must be preserved
+  const sh1 = parsed.components.find(c => c.refdes === 'SH1');
+  assert.ok(sh1, 'Expected padless RF shield can SH1 to be preserved');
+  assert.ok(Math.abs(sh1.heightMM - 8.0) < 1e-6, `Expected SH1 height 8.0 mm, got ${sh1.heightMM}`);
+
+  // 5. Parametric fallback C99 must honor declared Height="5.2mm" over capacitor regex default 0.95 mm
+  const c99 = parsed.components.find(c => c.refdes === 'C99');
+  assert.ok(c99, 'Expected C99 component');
+  assert.ok(Math.abs(c99.heightMM - 5.2) < 1e-6, `Expected C99 declared height 5.2 mm, got ${c99.heightMM}`);
 });

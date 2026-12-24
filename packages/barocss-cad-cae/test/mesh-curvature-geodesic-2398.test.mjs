@@ -81,4 +81,62 @@ test('Wave 24 Item 4 (#2398) — Discrete Mesh Curvature (Meyer et al.) & Geodes
     assert.equal(geo.targetPathIndices[0], 0);
     assert.equal(geo.targetPathIndices[geo.targetPathIndices.length - 1], 3);
   });
+
+  await t.test('open planar patch and open cylinder strip avoid fake boundary Gaussian curvature and preserve k1*k2=K (#5300)', () => {
+    // 10x10 mm flat square patch on Z=0 (all 4 vertices are boundary vertices)
+    const flatPatch = {
+      vertices: [
+        [0, 0, 0],
+        [10, 0, 0],
+        [10, 10, 0],
+        [0, 10, 0],
+      ],
+      triangles: [
+        [0, 1, 2],
+        [0, 2, 3],
+      ],
+    };
+    const flatCurv = computeMeshDiscreteCurvature(flatPatch);
+    assert.ok(Math.abs(flatCurv.totalGaussianCurvature) < 1e-12, `expected totalGaussianCurvature=0, got ${flatCurv.totalGaussianCurvature}`);
+    for (const v of flatCurv.vertices) {
+      assert.ok(Math.abs(v.gaussianCurvatureK) < 1e-12, `vertex ${v.index} expected K=0, got ${v.gaussianCurvatureK}`);
+      assert.ok(Math.abs(v.meanCurvatureH) < 1e-12, `vertex ${v.index} expected H=0, got ${v.meanCurvatureH}`);
+      assert.ok(Math.abs(v.principalK1 * v.principalK2 - v.gaussianCurvatureK) < 1e-12);
+    }
+
+    // Open cylinder (radius R=10 mm, 24 segments, 3 rings -> interior ring + 2 boundary rims)
+    const R = 10;
+    const nSeg = 24;
+    const zLevels = [0, 5, 10];
+    const cylVerts = [];
+    const cylTris = [];
+    for (const z of zLevels) {
+      for (let s = 0; s < nSeg; s++) {
+        const th = (2 * Math.PI * s) / nSeg;
+        cylVerts.push([R * Math.cos(th), R * Math.sin(th), z]);
+      }
+    }
+    for (let r = 0; r < zLevels.length - 1; r++) {
+      for (let s = 0; s < nSeg; s++) {
+        const sNext = (s + 1) % nSeg;
+        const a = r * nSeg + s;
+        const b = r * nSeg + sNext;
+        const c = (r + 1) * nSeg + sNext;
+        const d = (r + 1) * nSeg + s;
+        cylTris.push([a, b, c], [a, c, d]);
+      }
+    }
+    const cylCurv = computeMeshDiscreteCurvature({ vertices: cylVerts, triangles: cylTris });
+    assert.ok(Math.abs(cylCurv.totalGaussianCurvature) < 1e-9, `open cylinder must have K=0, got totalK=${cylCurv.totalGaussianCurvature}`);
+    assert.ok(Math.abs(cylCurv.meanAbsH - 1 / (2 * R)) < 0.005, `expected H~=1/(2R)=0.05, got ${cylCurv.meanAbsH}`);
+    for (const v of cylCurv.vertices) {
+      assert.ok(Math.abs(v.gaussianCurvatureK) < 1e-9);
+      assert.ok(Math.abs(v.principalK1 * v.principalK2 - v.gaussianCurvatureK) < 1e-9);
+    }
+
+    assert.throws(
+      () => computeMeshDiscreteCurvature({ vertices: [[Number.NaN, 0, 0]], triangles: [] }),
+      RangeError,
+    );
+  });
 });

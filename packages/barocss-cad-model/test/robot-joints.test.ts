@@ -10,6 +10,11 @@ import { solveDoc } from '../src/assembly/edit';
 import { dispatchTool, runTool, type ChatState } from '../src/chat/tools';
 import { treeOfDoc } from '../src/chat/robot';
 import { jointTreeOf, motionOf, readRobot, type JointTree } from '../src/robot/joints';
+import { exportUrdf } from '../src/robot/urdf';
+import { exportMjcf } from '../src/robot/mjcf';
+import { exportSdf } from '../src/robot/sdf';
+import { exportUsd } from '../src/robot/usd';
+import { partsOf, robotViewOf, treeOf as robotTreeOf } from '../src/robot/verbs';
 
 // RM1 (O14): the mate graph as a joint tree. Each case is an assembly built here, its mates solved, the tree read;
 // the cases are also conformance/rm/<case>/case.json (the document and the expected joints; UPDATE_RM_FIXTURES=1).
@@ -169,4 +174,118 @@ test('the settings: read leniently, versioned; the tools — get_joints reads, s
   assert.equal(cleared.state.doc.robot, undefined);
   const p = await runTool(s, 'propose', { title: 'arm limits', ops: [{ tool: 'set_joints', args: { joints: { 'base~arm': { lower: -1, upper: 1 } } } }] }, evaluate);
   assert.ok(!p.isError, p.content); assert.deepEqual(JSON.parse(p.content).risk.approval, ['robot']);
+});
+
+test('pure assembly with solidless empty root Part Studio: single grounded part becomes root and all 4 robot exports succeed (#5293)', async () => {
+  const p1 = plateWithHoles(80, 40, 10, [[20, 20]]);
+  const p2 = plateWithHoles(60, 20, 6, [[10, 10]]);
+  const p3 = rectanglePart(16, 16, 6);
+  const mates: Mate[] = [
+    ...revoluteMates('m1', 'n2.side0', 'p2', 'n2.side0', ['p1', 'n1.top']),
+    mate('m2a', 'coincident', ['p2', 'n1.top'], ['p3', 'n1.bottom']),
+    mate('m2b', 'coincident', ['p2', 'n1.side0'], ['p3', 'n1.side0'], { flip: true }),
+  ];
+  const limits = {
+    'p1~p2': { lower: -90, upper: 90, effort: 5000, velocity: 90 },
+    'p2~p3': { lower: -50, upper: 50, effort: 50, velocity: 100 },
+  };
+
+  for (const baseSetting of [undefined, 'base', 'p1'] as const) {
+    const doc = assembly(
+      emptyDoc(),
+      [
+        inst('p1', p1, [0, 0, 0], { grounded: true }),
+        inst('p2', p2, [0, 0, 20]),
+        inst('p3', p3, [0, 0, 40]),
+      ],
+      mates,
+      { version: 1, ...(baseSetting ? { base: baseSetting } : {}), joints: limits },
+    );
+    const view = await robotViewOf(doc, [], evaluate);
+    const t = robotTreeOf(view);
+    assert.equal(t.base, 'p1', `baseSetting=${String(baseSetting)}`);
+    assert.deepEqual(t.links.map(l => l.id), ['p1', 'p2', 'p3'], 'empty root base must not be pulled in as a link');
+    assert.deepEqual(t.problems, []);
+    assert.deepEqual(t.joints.map(j => [j.key, j.type, j.parent, j.child]), [
+      ['p1~p2', 'revolute', 'p1', 'p2'],
+      ['p2~p3', 'prismatic', 'p2', 'p3'],
+    ]);
+
+    const partOf = partsOf(view);
+    const urdf = exportUrdf(t, partOf, 'pure_asm_bot');
+    const mjcf = exportMjcf(t, partOf, 'pure_asm_bot');
+    const sdf = exportSdf(t, partOf, 'pure_asm_bot');
+    const usd = exportUsd(t, partOf, 'pure_asm_bot');
+    assert.ok(urdf.ok, `URDF failed: ${!urdf.ok ? JSON.stringify(urdf.refusals) : ''}`);
+    assert.ok(mjcf.ok, `MJCF failed: ${!mjcf.ok ? JSON.stringify(mjcf.refusals) : ''}`);
+    assert.ok(sdf.ok, `SDF failed: ${!sdf.ok ? JSON.stringify(sdf.refusals) : ''}`);
+    assert.ok(usd.ok, `USD failed: ${!usd.ok ? JSON.stringify(usd.refusals) : ''}`);
+  }
+
+  // Re-rooting to another instance ('p2') must also never pull empty 'base' in as a reverse child.
+  const rerootDoc = assembly(
+    emptyDoc(),
+    [
+      inst('p1', p1, [0, 0, 0], { grounded: true }),
+      inst('p2', p2, [0, 0, 20]),
+      inst('p3', p3, [0, 0, 40]),
+    ],
+    mates,
+    { version: 1, base: 'p2', joints: limits },
+  );
+  const rerootView = await robotViewOf(rerootDoc, [], evaluate);
+  const rerootTree = robotTreeOf(rerootView);
+  assert.equal(rerootTree.base, 'p2');
+  assert.deepEqual(rerootTree.links.map(l => l.id).sort(), ['p1', 'p2', 'p3']);
+  assert.deepEqual(rerootTree.problems, []);
+  const rerootPartOf = partsOf(rerootView);
+  assert.ok(exportUrdf(rerootTree, rerootPartOf, 'reroot_bot').ok);
+  assert.ok(exportMjcf(rerootTree, rerootPartOf, 'reroot_bot').ok);
+  assert.ok(exportSdf(rerootTree, rerootPartOf, 'reroot_bot').ok);
+  assert.ok(exportUsd(rerootTree, rerootPartOf, 'reroot_bot').ok);
+});
+
+test('pure assembly with solidless empty root and multiple grounded parts binds them via a virtual world anchor (#5293)', async () => {
+  const p1 = plateWithHoles(80, 40, 10, [[20, 20]]);
+  const p2 = rectanglePart(30, 30, 10);
+  const p3 = plateWithHoles(60, 20, 6, [[10, 10]]);
+  const doc = assembly(
+    emptyDoc(),
+    [
+      inst('p1', p1, [0, 0, 0], { grounded: true }),
+      inst('p2', p2, [120, 0, 0], { grounded: true }),
+      inst('p3', p3, [0, 0, 20]),
+    ],
+    revoluteMates('m1', 'n2.side0', 'p3', 'n2.side0', ['p1', 'n1.top']),
+    { version: 1, joints: { 'p1~p3': { lower: -90, upper: 90, effort: 5000, velocity: 90 } } },
+  );
+  const view = await robotViewOf(doc, [], evaluate);
+  const t = robotTreeOf(view);
+  assert.equal(t.base, 'world');
+  assert.deepEqual(t.links.map(l => [l.id, l.part]), [
+    ['world', null],
+    ['p1', 'p1'],
+    ['p2', 'p2'],
+    ['p3', 'p3'],
+  ]);
+  assert.deepEqual(t.problems, []);
+  assert.deepEqual(t.joints.map(j => [j.parent, j.child, j.type]), [
+    ['world', 'p1', 'fixed'],
+    ['world', 'p2', 'fixed'],
+    ['p1', 'p3', 'revolute'],
+  ]);
+
+  const partOf = partsOf(view);
+  const urdf = exportUrdf(t, partOf, 'multi_ground_bot');
+  const mjcf = exportMjcf(t, partOf, 'multi_ground_bot');
+  const sdf = exportSdf(t, partOf, 'multi_ground_bot');
+  const usd = exportUsd(t, partOf, 'multi_ground_bot');
+  assert.ok(urdf.ok, `URDF failed: ${!urdf.ok ? JSON.stringify(urdf.refusals) : ''}`);
+  assert.ok(mjcf.ok, `MJCF failed: ${!mjcf.ok ? JSON.stringify(mjcf.refusals) : ''}`);
+  assert.ok(sdf.ok, `SDF failed: ${!sdf.ok ? JSON.stringify(sdf.refusals) : ''}`);
+  assert.ok(usd.ok, `USD failed: ${!usd.ok ? JSON.stringify(usd.refusals) : ''}`);
+  assert.match(urdf.urdf, /<link name="world">/);
+  assert.match(mjcf.xml, /<body name="world"/);
+  assert.match(sdf.sdf, /<link name="world">/);
+  assert.match(usd.usda, /def Xform "world"/);
 });

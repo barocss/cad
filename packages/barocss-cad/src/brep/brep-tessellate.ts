@@ -570,7 +570,27 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         if (ring(outerId).length < 3 || !isSmoothPatch(face.surface)) throw new BrepError('GEOMETRY', `face ${face.id}: a singular surface or a degenerate loop cannot be tessellated`);
         // (Its edges' own tolerance: a fitted offset's edges lie within theirs of its cells, D112.)
         const near = Math.max(0, ...[outerId, ...innerIds].flatMap(l => loops.get(l)!.coedges.map(c => edges.get(coedges.get(c)!.edge)!.tolerance)));
-        const rings = [ring(outerId), ...innerIds.map(ring)], { pts, tris, uv, domain, normals: exact } = surfaceTriangles(face, rings, Math.PI / 2 / perQuarter, near, capacity);
+        const rings = [ring(outerId), ...innerIds.map(ring)];
+        const surfRes = surfaceTriangles(face, rings, Math.PI / 2 / perQuarter, near, capacity);
+        if ('crossingRings' in surfRes) {
+          const totalRingPts = surfRes.crossingRings.reduce((sum, r) => sum + r.length, 0);
+          remainingCrossingChecks -= Math.max(0, totalRingPts * (totalRingPts - 3) / 2);
+          const boundaries = [outerId, ...innerIds].map(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!));
+          const retry = remainingCrossingChecks >= 0
+            ? (innerIds.length > 0
+              ? requestMultiRingCrossingChordSplits(surfRes.crossingRings, boundaries, edges, params, facetEdges, splits)
+              : requestCrossingChordSplits(surfRes.crossingRings[0], boundaries[0], edges, params, facetEdges, splits))
+            : 'blocked';
+          if (retry === 'split' && curvedRounds < 6) {
+            curvedSplit = true;
+            continue;
+          }
+          throw new BrepError(
+            'GEOMETRY',
+            `Curved surface face ${face.id} could not be triangulated in UV domain (holes=${innerIds.length}, ringVertices=[${surfRes.crossingRings.map(r => r.length).join(',')}])`,
+          );
+        }
+        const { pts, tris, uv, domain, normals: exact } = surfRes;
         // (A boundary point at a pole stands twice, its normal null at both: the boundary's points come before the interior's.)
         const poleTwice = exact.reduce((n, x) => x ? n : n + 1, 0) / 2, boundary = rings.reduce((n, r) => n + r.length, 0) + poleTwice;
         // (A point added there takes the surface's own normal, along Su × Sv, as the others have.)

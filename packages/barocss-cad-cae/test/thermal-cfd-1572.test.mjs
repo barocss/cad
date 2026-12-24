@@ -165,3 +165,39 @@ test('#1572 open channel with periodic transverse boundaries preserves row symme
     }
   }
 });
+
+test('#5299 3D thermal conduction recovers exact half-cell wall heat flux on symmetric heated slab (nx=2 and nx=10)', () => {
+  // L = 20 mm = 0.02 m, k = 50 W/(m*K), qDot = 1e6 W/m^3, minX & maxX fixed at 25 C -> q_wall = qDot * L / 2 = 10,000 W/m^2
+  for (const nx of [2, 10]) {
+    const res = solveThermalConduction3D({
+      boundsMM: [[0, 0, 0], [20, 10, 10]],
+      resolution: [nx, 2, 2],
+      material: { name: 'SlabSteel', conductivityWPerMK: 50, densityKgPerM3: 7850, specificHeatJPerKgK: 500 },
+      volumetricHeatWPerM3: 1e6,
+      boundaries: {
+        minX: { kind: 'fixed-temp', tempC: 25 },
+        maxX: { kind: 'fixed-temp', tempC: 25 },
+      },
+      mode: 'steady',
+    });
+    assert.equal(res.converged, true);
+    assert.ok(
+      Math.abs(res.maxHeatFluxWPerM2 - 10_000) < 1e-2,
+      `nx=${nx}: expected exact wall heat flux 10,000 W/m^2, got ${res.maxHeatFluxWPerM2}`,
+    );
+  }
+});
+
+test('#5299 solveLbmCfd2D refuses 100% blocked channel instead of accumulating unbounded mass', () => {
+  const nx = 24;
+  const ny = 12;
+  const solidMask = new Uint8Array(nx * ny);
+  const blockX = Math.floor(nx / 2);
+  for (let y = 0; y < ny; y++) {
+    solidMask[y * nx + blockX] = 1;
+  }
+  assert.throws(
+    () => solveLbmCfd2D({ nx, ny, steps: 200, solidMask }),
+    RangeError,
+  );
+});

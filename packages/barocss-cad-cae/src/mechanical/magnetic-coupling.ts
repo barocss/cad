@@ -148,9 +148,11 @@ export function analyzeMagneticCoupling(
     const bGapOperating = alignedPeakGapFluxDensityT * Math.cos(0.5 * electricalLoadAngleRad);
     const arg = (p * lm) / (2 * rg);
     const kEnd = arg > 1e-6 ? 1 - Math.tanh(arg) / arg : 0;
+    // Cylindrical thin-shell Joule integral: <E_z^2> = 0.5*(omega*Rg*B_gap)^2 over V_s = 2*pi*Rg*Lm*ts
+    // => P_eddy = (pi * Rg^3 * Lm * ts * omega^2 * B_gap^2 / rhoS) * kEnd (#5282).
     eddyCurrentPowerLossW =
       ((Math.PI * Math.pow(rg, 3) * lm * ts * omega * omega * bGapOperating * bGapOperating) /
-        (2 * rhoS)) *
+        rhoS) *
       kEnd;
   }
 

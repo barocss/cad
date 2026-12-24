@@ -174,6 +174,9 @@ export interface TreeInput {
   gears?: (part: string) => readonly GearPlacement[];
   mateProblems?: readonly { mate: string; reason: string }[];
   camFaces?: (part: string) => readonly CamFace[];
+  /** Explicit flag indicating whether the root Part Studio ('base') has a closed solid body.
+   *  When omitted, inferred from `tables(BASE)` having at least one non-origin, non-curve face. */
+  baseHasSolid?: boolean;
 }
 export interface Fit { kind?: 'cylinder' | 'sphere'; mate: string; a: string; b: string; pa: Vec3; da: Vec3; ra: number; pb: Vec3; db: Vec3; rb: number }
 export interface CamCoupling {
@@ -182,16 +185,26 @@ export interface CamCoupling {
 }
 type PairMotion = ReturnType<typeof motionOf> & { universal?: Mate; cylindrical?: Mate; screw?: Mate };
 
+function hasSolidFaces(table: FaceTable | undefined): boolean {
+  if (!table) return false;
+  for (const [k, f] of Object.entries(table)) {
+    if (k.startsWith('origin:')) continue;
+    if (f.kind === 'curve') continue;
+    return true;
+  }
+  return false;
+}
+
 export function jointTree(input: TreeInput): JointTree {
   const settings = input.settings ?? { version: 1 }, problems: RobotIssue[] = [], notes: RobotIssue[] = [];
-  const parts = [BASE, ...input.instances.map(i => i.id)], byId = new Map(input.instances.map(i => [i.id, i]));
+  const allParts = [BASE, ...input.instances.map(i => i.id)], byId = new Map(input.instances.map(i => [i.id, i]));
   const nameOf = (p: string) => (p === BASE ? 'Base part' : byId.get(p)?.name ?? p);
-  let base = settings.base ?? BASE;
-  if (!parts.includes(base)) { problems.push({ code: 'BASE_UNKNOWN', message: `The base link "${base}" is not a part of this assembly; the base part is used.`, parts: [base] }); base = BASE; }
-  const placed = new Map<string, Placed>(parts.map(p => { const i = byId.get(p); return [p, i ? { R: rotationMatrix(i.rotation), t: [...i.position] as Vec3 } : { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] as Vec3 }]; }));
+  const placed = new Map<string, Placed>(allParts.map(p => { const i = byId.get(p); return [p, i ? { R: rotationMatrix(i.rotation), t: [...i.position] as Vec3 } : { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] as Vec3 }]; }));
   const L = Math.max(1, ...input.instances.map(i => len(i.position as Vec3)));
   const failed = new Set((input.mateProblems ?? []).map(p => p.mate)), pairs = new Map<string, Mate[]>();
-  const pairKey = (a: string, b: string) => [hostOf(a), hostOf(b)].sort((x, y) => parts.indexOf(x) - parts.indexOf(y)).join('~');
+  const worldId = input.instances.some(i => i.id === 'world') ? '__world__' : 'world';
+  const orderIndex = (x: string) => (x === worldId ? -1 : allParts.indexOf(x));
+  const pairKey = (a: string, b: string) => [hostOf(a), hostOf(b)].sort((x, y) => orderIndex(x) - orderIndex(y)).join('~');
   for (const m of input.mates) {
     if (m.kind === 'cam' || m.kind === 'gear' || m.kind === 'rack-pinion') continue;
     if (failed.has(m.id)) { problems.push({ code: 'MATE_PROBLEM', message: `${m.id} is not met (${(input.mateProblems ?? []).find(p => p.mate === m.id)!.reason}): it makes no joint.`, mates: [m.id] }); continue; }
@@ -203,9 +216,21 @@ export function jointTree(input: TreeInput): JointTree {
     const k = pairKey(m.a.part, m.b.part); (pairs.get(k) ?? pairs.set(k, []).get(k)!).push(m);
   }
   const grounded = input.instances.filter(i => i.grounded).map(i => i.id);
+  const baseHasSolid = input.baseHasSolid ?? hasSolidFaces(input.tables(BASE));
+  const baseHasDirectMate = [...pairs.keys()].some(k => { const [a, b] = k.split('~'); return a === BASE || b === BASE; });
+  const pureAssemblyEmptyBase = !baseHasSolid && !baseHasDirectMate && grounded.length > 0;
+  const virtualWorldId = pureAssemblyEmptyBase && grounded.length >= 2 ? worldId : null;
+  const parts = pureAssemblyEmptyBase
+    ? (virtualWorldId ? [virtualWorldId, ...input.instances.map(i => i.id)] : input.instances.map(i => i.id))
+    : allParts;
+  if (virtualWorldId) placed.set(virtualWorldId, { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] as Vec3 });
+  const defaultBase = pureAssemblyEmptyBase ? (virtualWorldId ?? grounded[0]) : BASE;
+  const linkNameOf = (p: string) => (p === virtualWorldId ? 'World' : nameOf(p));
+  let base = settings.base === undefined || (pureAssemblyEmptyBase && settings.base === BASE) ? defaultBase : settings.base;
+  if (!parts.includes(base)) { problems.push({ code: 'BASE_UNKNOWN', message: `The base link "${base}" is not a part of this assembly; the base part is used.`, parts: [base] }); base = defaultBase; }
   const isWorldFixed = (p: string): boolean => {
     const h = hostOf(p);
-    return h === BASE || grounded.includes(h);
+    return h === BASE || h === virtualWorldId || grounded.includes(h);
   };
   const motions = new Map<string, PairMotion>();
   for (const [k, ms] of pairs) {
@@ -225,7 +250,11 @@ export function jointTree(input: TreeInput): JointTree {
   }
   const weight = (k: string) => { const m = motions.get(k); return m === undefined ? 0 : 'steps' in m ? m.steps.length : 7; };
   const edges = [...pairs.keys()].map(k => k.split('~') as [string, string]);
-  for (const g of grounded) if (!pairs.has(pairKey(BASE, g))) edges.push([BASE, g]);
+  if (!pureAssemblyEmptyBase) {
+    for (const g of grounded) if (!pairs.has(pairKey(BASE, g))) edges.push([BASE, g]);
+  } else if (virtualWorldId) {
+    for (const g of grounded) if (!pairs.has(pairKey(virtualWorldId, g))) edges.push([virtualWorldId, g]);
+  }
   for (const [key, ms] of pairs) {
     const connectorJoint = ms.find(m => m.kind === 'universal' || m.kind === 'cylindrical');
     if (!connectorJoint) continue;
@@ -252,8 +281,8 @@ export function jointTree(input: TreeInput): JointTree {
     if (!best) break;
     parent.set(best[1], best[0]); order.push(best[1]); used.add(pairKey(best[0], best[1]));
   }
-  const links: Link[] = order.map(p => ({ id: p, part: p, name: nameOf(p) })), joints: Joint[] = [];
-  for (const p of parts) if (!parent.has(p)) problems.push({ code: 'NOT_CONNECTED', message: `${nameOf(p)} (${p}) is not reachable from the selected base ${nameOf(base)} (${base}) through the accepted mate/fixed paths, so it is excluded from this joint tree. Check the selected base and existing relationships.`, parts: [p] });
+  const links: Link[] = order.map(p => ({ id: p, part: p === virtualWorldId ? null : p, name: linkNameOf(p) })), joints: Joint[] = [];
+  for (const p of parts) if (!parent.has(p)) problems.push({ code: 'NOT_CONNECTED', message: `${linkNameOf(p)} (${p}) is not reachable from the selected base ${linkNameOf(base)} (${base}) through the accepted mate/fixed paths, so it is excluded from this joint tree. Check the selected base and existing relationships.`, parts: [p] });
 
   const limitOf = (key: string, type: JointType): Joint['limit'] => { const s = settings.joints?.[key]; return s ? jointSettingsIn(type, s) : undefined; };
   for (const child of order.slice(1)) {
@@ -325,7 +354,7 @@ export function jointTree(input: TreeInput): JointTree {
     }
   }
   const cams = cams0.filter(c => joints.find(j => j.key === c.follower)?.mimic);
-  const frames: ToolFrame[] = [], partIds = new Set(parts), names = settings.frames ? exportNames({ links, joints }) : null;
+  const frames: ToolFrame[] = [], partIds = new Set(allParts), names = settings.frames ? exportNames({ links, joints }) : null;
   for (const [name, f] of Object.entries(settings.frames ?? {})) {
     const [why] = checkFrame(name, f, { links }, partIds, names!);
     if (why) problems.push({ ...why, frame: name, parts: [f.link] }); else frames.push(resolveFrame(name, f, placed.get(f.link)!));
@@ -553,7 +582,22 @@ function camCouplings(mates: readonly Mate[], joints: Joint[], placed: Map<strin
   return out;
 }
 
-export function jointTreeOf(doc: StudioDoc, solved: { instances: readonly PartInstance[]; problems: readonly { mate: string; reason: string }[] }, tables: TreeInput['tables'], gears?: TreeInput['gears']): JointTree {
+export function jointTreeOf(
+  doc: StudioDoc,
+  solved: { instances: readonly PartInstance[]; problems: readonly { mate: string; reason: string }[] },
+  tables: TreeInput['tables'],
+  gears?: TreeInput['gears'],
+  options?: { baseHasSolid?: boolean },
+): JointTree {
   const docOf = (part: string) => part === BASE ? doc : solved.instances.find(i => i.id === part)?.doc;
-  return jointTree({ instances: solved.instances, mates: doc.mates ?? [], tables, settings: readRobot(doc.robot), mateProblems: solved.problems, ...(gears ? { gears } : {}), camFaces: part => { const d = docOf(part); return d ? camFacesOf(d) : []; } });
+  return jointTree({
+    instances: solved.instances,
+    mates: doc.mates ?? [],
+    tables,
+    settings: readRobot(doc.robot),
+    mateProblems: solved.problems,
+    ...(gears ? { gears } : {}),
+    ...(options?.baseHasSolid !== undefined ? { baseHasSolid: options.baseHasSolid } : {}),
+    camFaces: part => { const d = docOf(part); return d ? camFacesOf(d) : []; },
+  });
 }

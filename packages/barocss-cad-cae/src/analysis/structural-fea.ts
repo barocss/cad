@@ -987,7 +987,8 @@ export function finalizeStructuralFeaResult(
     if (mag > maxDisplacementMM) maxDisplacementMM = mag;
   }
 
-  // Post-process element center stresses & nodal averaged von Mises stress
+  // Post-process element stresses (8-Gauss integration points for hex8, constant-strain for tet4)
+  // and nodal averaged von Mises stress (#5299).
   const nodalVmSum = new Float64Array(nNodes);
   const nodalVmCount = new Uint32Array(nNodes);
   const elementStresses: FeaElementStress[] = [];
@@ -1002,40 +1003,95 @@ export function finalizeStructuralFeaResult(
       coords[i * 3 + 1] = mesh.nodes[ni * 3 + 1];
       coords[i * 3 + 2] = mesh.nodes[ni * 3 + 2];
     }
-    const ders = mesh.elementKind === 'hex8'
-      ? hex8ShapeDersAt(0, 0, 0, coords)
-      : buildTet4Stiffness(coords, D);
 
-    // Strain vector [exx, eyy, ezz, gxy, gyz, gzx] = B * u_e
-    let exx = 0, eyy = 0, ezz = 0, gxy = 0, gyz = 0, gzx = 0;
-    for (let i = 0; i < nodesPerElem; i++) {
-      const g = mesh.elements[eOff + i] * 3;
-      const ux = u[g], uy = u[g + 1], uz = u[g + 2];
-      const gx = ders.dNdx[i], gy = ders.dNdy[i], gz = ders.dNdz[i];
-      exx += gx * ux;
-      eyy += gy * uy;
-      ezz += gz * uz;
-      gxy += gy * ux + gx * uy;
-      gyz += gz * uy + gy * uz;
-      gzx += gz * ux + gx * uz;
+    let sig: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+    let vm = 0;
+
+    if (mesh.elementKind === 'hex8') {
+      // Evaluate normal strains at all 8 Gauss points (+/- 1/sqrt(3)) matching corner ordering
+      // HEX8_XI/ETA/ZET so 1-layer bending elements capture bending stress without neutral-axis
+      // (0,0,0) cancellation (#5299). For SRI elements, use reduced center shear strains consistent
+      // with ANS-SRI stiffness integration so parasitic corner shear modes are not amplified.
+      const useReducedShear = system.input.formulation === 'sri';
+      let gxyCenter = 0, gyzCenter = 0, gzxCenter = 0;
+      if (useReducedShear) {
+        const cDers = hex8ShapeDersAt(0, 0, 0, coords);
+        for (let i = 0; i < 8; i++) {
+          const g = mesh.elements[eOff + i] * 3;
+          const ux = u[g], uy = u[g + 1], uz = u[g + 2];
+          const gx = cDers.dNdx[i], gy = cDers.dNdy[i], gz = cDers.dNdz[i];
+          gxyCenter += gy * ux + gx * uy;
+          gyzCenter += gz * uy + gy * uz;
+          gzxCenter += gz * ux + gx * uz;
+        }
+      }
+      for (let gp = 0; gp < 8; gp++) {
+        const [gxi, geta, gzet] = HEX8_GAUSS[gp];
+        const ders = hex8ShapeDersAt(gxi, geta, gzet, coords);
+        let exx = 0, eyy = 0, ezz = 0, gxy = 0, gyz = 0, gzx = 0;
+        for (let i = 0; i < 8; i++) {
+          const g = mesh.elements[eOff + i] * 3;
+          const ux = u[g], uy = u[g + 1], uz = u[g + 2];
+          const gx = ders.dNdx[i], gy = ders.dNdy[i], gz = ders.dNdz[i];
+          exx += gx * ux;
+          eyy += gy * uy;
+          ezz += gz * uz;
+          if (!useReducedShear) {
+            gxy += gy * ux + gx * uy;
+            gyz += gz * uy + gy * uz;
+            gzx += gz * ux + gx * uz;
+          }
+        }
+        const eps = useReducedShear
+          ? [exx, eyy, ezz, gxyCenter, gyzCenter, gzxCenter]
+          : [exx, eyy, ezz, gxy, gyz, gzx];
+        const gpS: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+        for (let rIdx = 0; rIdx < 6; rIdx++) {
+          let s = 0;
+          for (let k = 0; k < 6; k++) s += D[rIdx * 6 + k] * eps[k];
+          gpS[rIdx] = s;
+        }
+        const gpVm = vonMisesFromStress(gpS);
+        const ni = mesh.elements[eOff + gp];
+        nodalVmSum[ni] += gpVm;
+        nodalVmCount[ni]++;
+        if (gpVm >= vm) {
+          vm = gpVm;
+          sig = gpS;
+        }
+      }
+    } else {
+      const ders = buildTet4Stiffness(coords, D);
+      // Strain vector [exx, eyy, ezz, gxy, gyz, gzx] = B * u_e
+      let exx = 0, eyy = 0, ezz = 0, gxy = 0, gyz = 0, gzx = 0;
+      for (let i = 0; i < nodesPerElem; i++) {
+        const g = mesh.elements[eOff + i] * 3;
+        const ux = u[g], uy = u[g + 1], uz = u[g + 2];
+        const gx = ders.dNdx[i], gy = ders.dNdy[i], gz = ders.dNdz[i];
+        exx += gx * ux;
+        eyy += gy * uy;
+        ezz += gz * uz;
+        gxy += gy * ux + gx * uy;
+        gyz += gz * uy + gy * uz;
+        gzx += gz * ux + gx * uz;
+      }
+      const eps = [exx, eyy, ezz, gxy, gyz, gzx];
+      for (let rIdx = 0; rIdx < 6; rIdx++) {
+        let s = 0;
+        for (let k = 0; k < 6; k++) s += D[rIdx * 6 + k] * eps[k];
+        sig[rIdx] = s;
+      }
+      vm = vonMisesFromStress(sig);
+      for (let i = 0; i < nodesPerElem; i++) {
+        const ni = mesh.elements[eOff + i];
+        nodalVmSum[ni] += vm;
+        nodalVmCount[ni]++;
+      }
     }
-    const eps = [exx, eyy, ezz, gxy, gyz, gzx];
-    const sig: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
-    for (let rIdx = 0; rIdx < 6; rIdx++) {
-      let s = 0;
-      for (let k = 0; k < 6; k++) s += D[rIdx * 6 + k] * eps[k];
-      sig[rIdx] = s;
-    }
-    const vm = vonMisesFromStress(sig);
+
     const sf = vm > 1e-9 ? mat.yieldStrengthMPa / vm : Infinity;
     if (vm > maxVonMisesMPa) maxVonMisesMPa = vm;
     if (sf < minSafetyFactor) minSafetyFactor = sf;
-
-    for (let i = 0; i < nodesPerElem; i++) {
-      const ni = mesh.elements[eOff + i];
-      nodalVmSum[ni] += vm;
-      nodalVmCount[ni]++;
-    }
 
     elementStresses.push({
       elementIndex: e,

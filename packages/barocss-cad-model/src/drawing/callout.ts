@@ -165,7 +165,14 @@ function formatHoleCallout(nodes: readonly ModelNode[], edge: string, parameters
   const end = depth === undefined ? 'THRU' : `× ${length(depth)} DEEP`;
   let out = `${count}${h.thread ? h.thread : `Ø${length(d)}`} ${end}`;
   const next = nodes[i + 1];
-  if (next?.kind === 'hole' && next.parent.node === i && (source.patterned ? source.paired : same(next.center, h.center))) {
+  if (h.counterbore) {
+    const cbDia = lengthOf(h.counterbore.diameter, parameters);
+    const cbDepth = lengthOf(h.counterbore.depth, parameters);
+    if (cbDia === null || cbDepth === null) return null;
+    if (cbDia > d) {
+      out += `  CBORE Ø${length(exact ? cbDia : n(cbDia))} × ${length(cbDepth)} DEEP`;
+    }
+  } else if (next?.kind === 'hole' && next.parent.node === i && (source.patterned ? source.paired : same(next.center, h.center))) {
     const nextRadius = lengthOf(next.radius, parameters);
     if (nextRadius === null) return null;
     if (nextRadius > radius) {

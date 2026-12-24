@@ -40,7 +40,17 @@ export const GL3_W: readonly number[] = Object.freeze([0.2777777777777778, 0.444
 /** A C¹ cubic Bézier chain through the curve (Hermite data at n + 1 points), adaptively refined when a single 16-span fit exceeds `tol`. */
 function fitCubic(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P3, tol: number, strict = false, endTol = tol): Curve {
   let best = fitWith(k, id, p, q, FIT_PIECES, strict, strict ? 'five-point' : 'fd');
-  if (!strict) return best.curve;
+  if (!strict) {
+    if (tol > 0 && best.error > tol) {
+      const five = fitWith(k, id, p, q, FIT_PIECES, false, 'five-point');
+      if (five.error <= tol && five.error * 10 < best.error) best = five;
+      else if (best.error > tol) {
+        const cat = fitWith(k, id, p, q, FIT_PIECES, false, 'catmull');
+        if (cat.error <= tol && cat.error * 10 < best.error) best = cat;
+      }
+    }
+    return best.curve;
+  }
   if (best.endShift > Math.max(tol, endTol)) {
     throw new BrepError('GEOMETRY', `analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.endShift}, requestedMM=${Math.max(tol, endTol)})`);
   }
@@ -155,6 +165,15 @@ export function fitPieces(k: Curve3, tol: number, depth = 0, strict = false): Cu
   const p0 = k.at(k.t0), p1 = k.at(k.t1);
   let fit = fitWith(k, 'fit', p0, p1, FIT_PIECES, strict, strict ? 'five-point' : 'fd');
   if (fit.error <= tol) return [k];
+  if (!strict) {
+    // Steep parametric intersections (e.g. plane nearly parallel to cylinder axis) suffer
+    // cancellation noise under h=1e-6 finite differences; switch to grid-based tangents
+    // when they are >=10x more accurate and meet tol before subdividing (#5264).
+    const five = fitWith(k, 'fit', p0, p1, FIT_PIECES, false, 'five-point');
+    if (five.error <= tol && five.error * 10 < fit.error) return [k];
+    const cat = fitWith(k, 'fit', p0, p1, FIT_PIECES, false, 'catmull');
+    if (cat.error <= tol && cat.error * 10 < fit.error) return [k];
+  }
   if (depth >= FIT_MAX_DEPTH || (!strict && depth >= 10)) {
     for (let ri = 0; ri < FIT_REFINEMENT_PIECES.length; ri++) {
       const n = FIT_REFINEMENT_PIECES[ri];

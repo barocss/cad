@@ -108,7 +108,7 @@ function bezierAt(poles: readonly Point[], t: number): Point {
   return level[0];
 }
 
-function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
+function openRail(path: Curve, tolerance: number, refuse: Refuse, allowPlanar = false): { kind: 'polynomial'; spans: RailSpan[] } | { kind: 'rational'; knots: number[] } {
   const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs a nonplanar clamped degree 3–5 NURBS path with at most 20 knot spans, positive weights, and interior knot multiplicity at most its degree.');
   const [start, end] = curveDomain(path);
   const width = end - start, knots = [...new Set(path.knots)];
@@ -122,7 +122,7 @@ function openRail(path: Curve, tolerance: number, refuse: Refuse): { kind: 'poly
   const longest = relative.reduce((a, b) => len(a) >= len(b) ? a : b);
   const normals = relative.map(p => cross(longest, p));
   const normal = unit(normals.reduce((a, b) => len(a) >= len(b) ? a : b));
-  if (!relative.some(p => Math.abs(dot(p, normal)) > 10 * tolerance)) return unsupported();
+  if (!allowPlanar && !relative.some(p => Math.abs(dot(p, normal)) > 10 * tolerance)) return unsupported();
   if (dist(origin, path.controlPoints[path.controlPoints.length - 1]) <= 10 * tolerance)
     return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Fitted open sweep needs distinct rail ends.');
   if (!commonWeights) return { kind: 'rational', knots };
@@ -469,36 +469,90 @@ function fitSegmentedSection(id: string, stations: Station[], corners: Section, 
   return { carriers, report: { sampledDeviationMM, fitTargetMM, spanCount, frameConvergenceMM, sampleCount: dense.length } };
 }
 
+function rangeIsInjective(
+  range: readonly { readonly columns: readonly (readonly Point[])[]; readonly axes: readonly Point[] }[],
+  tolerance: number,
+): boolean {
+  const axes = range[Math.floor((range.length - 1) / 2)].axes;
+  // 1. Column diagonal dominance in the midpoint orthonormal frame.
+  const dominates = (d: Point, k: number) => dot(d, axes[k]) >
+    Math.abs(dot(d, axes[(k + 1) % 3])) + Math.abs(dot(d, axes[(k + 2) % 3])) + 16 * tolerance;
+  if (range.every(piece => piece.columns.every((column, k) => column.every(d => dominates(d, k))))) {
+    return true;
+  }
+  // 2. Rescaled row diagonal dominance (Levy-Desplanques / H-matrix theorem, #5301):
+  // Scaling column 2 (parameter t) by λ > 0 preserves invertibility of every averaged Jacobian J̄
+  // whose columns are convex combinations of columns[k]. Existence of λ > 0 making [c0, c1, λ c2]
+  // strictly row diagonally dominant in the fixed orthonormal frame certifies det(J̄) ≠ 0 across
+  // the entire convex parameter range, even under high twist + scale expansion.
+  const margin = 16 * tolerance;
+  let a00 = Infinity, a01 = 0, a02 = 0;
+  let a10 = 0, a11 = Infinity, a12 = 0;
+  let a20 = 0, a21 = 0, a22 = Infinity;
+  for (const piece of range) {
+    for (const d of piece.columns[0]) {
+      a00 = Math.min(a00, dot(d, axes[0]));
+      a10 = Math.max(a10, Math.abs(dot(d, axes[1])));
+      a20 = Math.max(a20, Math.abs(dot(d, axes[2])));
+    }
+    for (const d of piece.columns[1]) {
+      a01 = Math.max(a01, Math.abs(dot(d, axes[0])));
+      a11 = Math.min(a11, dot(d, axes[1]));
+      a21 = Math.max(a21, Math.abs(dot(d, axes[2])));
+    }
+    for (const d of piece.columns[2]) {
+      a02 = Math.max(a02, Math.abs(dot(d, axes[0])));
+      a12 = Math.max(a12, Math.abs(dot(d, axes[1])));
+      a22 = Math.min(a22, dot(d, axes[2]));
+    }
+  }
+  const m0 = a00 - a01 - margin;
+  const m1 = a11 - a10 - margin;
+  const m2 = a22 - margin;
+  if (!(m0 > 0 && m1 > 0 && m2 > 0)) return false;
+  const lowerNum = a20 + a21 + margin;
+  const upper0Ok = a02 <= 1e-18 || lowerNum * a02 < m0 * m2;
+  const upper1Ok = a12 <= 1e-18 || lowerNum * a12 < m1 * m2;
+  return upper0Ok && upper1Ok;
+}
+
 function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: number, refuse: Refuse, closed = false): void {
-  const rails = four.map(k => {
+  let rails = four.map(k => {
     const pieces = carriers.flatMap(tracks => bezierSpans(tracks[k]).flatMap(span => quarters(span.poles)));
     return closed ? pieces.flatMap(splitHalf) : pieces;
   });
-  const pieces = rails[0].map((_, index) => {
-    const a = rails[0][index], b = rails[1][index], c = rails[2][index], d = rails[3][index];
-    const controls = [a, b, c, d];
-    const mean = (points: readonly Point[]) => scale(points.reduce((sum, p) => add(sum, p), [0, 0, 0] as Point), 1 / points.length);
-    const across = a.flatMap((p, k) => [sub(b[k], p), sub(c[k], d[k])]);
-    const up = a.flatMap((p, k) => [sub(d[k], p), sub(c[k], b[k])]);
-    const along = controls.flatMap(derivativePoles), hull = controls.flat();
-    const x = unit(mean(across)), z = unit(cross(x, mean(up))), y = cross(z, x);
-    return { hull, center: mean(hull), columns: [across, up, along], axes: [x, y, z] };
-  });
-  for (let i = 0; i < pieces.length; i++) for (let j = i; j < pieces.length; j++) {
-    const a = pieces[i], b = pieces[j];
-    if (i !== j && separated(a.hull, b.hull, sub(b.center, a.center), tolerance)) continue;
-    // The volume chart joins the same four corner splines by bilinear interpolation. Its three partials
-    // are convex combinations of the listed control vectors. Column diagonal dominance in a fixed frame
-    // makes the averaged Jacobian along any straight parameter segment invertible, so the chart is injective.
-    if (rangesBetween(pieces, i, j, closed).some(range => {
-      const axes = range[Math.floor((range.length - 1) / 2)].axes;
-      const dominates = (d: Point, k: number) => dot(d, axes[k]) >
-        Math.abs(dot(d, axes[(k + 1) % 3])) + Math.abs(dot(d, axes[(k + 2) % 3])) + 16 * tolerance;
-      return range.every(piece => piece.columns.every((column, k) => column.every(d => dominates(d, k))));
-    })) continue;
-    if (!closed && carriers.length === 1 && fittedSweepIsInjective(carriers[0])) return;
-    return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The fitted solid cannot separate two of its parameter ranges.');
+  const mean = (points: readonly Point[]) => scale(points.reduce((sum, p) => add(sum, p), [0, 0, 0] as Point), 1 / points.length);
+  const maxRefinements = 2;
+  for (let level = 0; level <= maxRefinements; level++) {
+    const currentRails = rails;
+    const pieces = currentRails[0].map((_, index) => {
+      const a = currentRails[0][index], b = currentRails[1][index], c = currentRails[2][index], d = currentRails[3][index];
+      const controls = [a, b, c, d];
+      const across = a.flatMap((p, k) => [sub(b[k], p), sub(c[k], d[k])]);
+      const up = a.flatMap((p, k) => [sub(d[k], p), sub(c[k], b[k])]);
+      const along = controls.flatMap(derivativePoles), hull = controls.flat();
+      const x = unit(mean(across)), z = unit(cross(x, mean(up))), y = cross(z, x);
+      return { hull, center: mean(hull), columns: [across, up, along], axes: [x, y, z] };
+    });
+    let certified = true;
+    outer: for (let i = 0; i < pieces.length; i++) for (let j = i; j < pieces.length; j++) {
+      const a = pieces[i], b = pieces[j];
+      if (i !== j && separated(a.hull, b.hull, sub(b.center, a.center), tolerance)) continue;
+      // The volume chart joins the same four corner splines by bilinear interpolation. Its three partials
+      // are convex combinations of the listed control vectors. Diagonal dominance (or rescaled row diagonal
+      // dominance) in a fixed frame makes the averaged Jacobian along any straight parameter segment
+      // invertible, so the chart is injective.
+      if (rangesBetween(pieces, i, j, closed).some(range => rangeIsInjective(range, tolerance))) continue;
+      certified = false;
+      break outer;
+    }
+    if (certified) return;
+    if (level < maxRefinements) {
+      rails = rails.map(trackPieces => trackPieces.flatMap(splitHalf));
+    }
   }
+  if (!closed && carriers.length === 1 && fittedSweepIsInjective(carriers[0])) return;
+  return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The fitted solid cannot separate two of its parameter ranges.');
 }
 
 function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined, cavityMiddles?: Four<Curve>): ReturnType<typeof buildBrep> {
@@ -584,7 +638,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   const extent = geometryScaleMM(path.controlPoints);
   if (extent > CadNumericPolicy.coordinateAbs)
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
-  const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse);
+  const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse, law !== undefined);
   const knots = [...new Set(path.knots)], railDegree = path.degree;
   // Keep the polynomial cubic fallback and two-span joined cubic as one carrier; split multi-span rational or higher-degree rails at curvature jumps.
   const splitLayout = (rail.kind === 'rational' && !(knots.length === 3 && path.controlPoints.length === 7 && railDegree === 3))

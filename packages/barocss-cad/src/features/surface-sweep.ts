@@ -389,6 +389,15 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
       `closed sweep path requires endScale = 1 (got ${endScale}) so start and end sections join without a step`,
     );
   }
+  if (pathSampler.closed) {
+    const nearest360 = Math.round(twistAngle / 360) * 360;
+    if (Math.abs(twistAngle - nearest360) > 1e-6) {
+      throw new SurfaceSweepError(
+        'PARAMETER',
+        `closed sweep path requires twistAngle to be a multiple of 360° (got ${twistAngle}°) so start and end sections join without reverse-twist pinching`,
+      );
+    }
+  }
   const inferred = inferProfileFrame(options.profile, tol);
   const profFrame: SurfaceSweepProfileFrame = options.profileFrame
     ? {

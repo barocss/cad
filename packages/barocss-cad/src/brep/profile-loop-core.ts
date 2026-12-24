@@ -216,15 +216,44 @@ export function buildProfileLoop(input: readonly ProfileSegmentInput[], options:
     }
     const r0 = dist(s.start, s.center), r1 = dist(end, s.center);
     if (r0 < ExtrudedProfileLimits.minimumRadiusMM) fail('GEOMETRY', `Arc ${i} radius ${r0} is below ${ExtrudedProfileLimits.minimumRadiusMM} mm`);
-    if (Math.abs(r0 - r1) > Math.max(tol, r0 * 1e-9)) fail('GEOMETRY', `Arc ${i} start and end are not on one circle (radii ${r0} and ${r1})`);
-    const a0 = Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]);
-    const a1 = Math.atan2(end[1] - s.center[1], end[0] - s.center[0]);
-    let sweep = a1 - a0;
+    const strictArcTol = Math.max(tol, r0 * 1e-9);
+    const snapArcTol = Math.max(strictArcTol, 1e-4, r0 * 1e-6);
+    const radialDrift = Math.abs(r0 - r1);
+    if (radialDrift > snapArcTol) fail('GEOMETRY', `Arc ${i} start and end are not on one circle (radii ${r0} and ${r1})`);
+    let center: XY = s.center;
+    let radius = r0;
     const closed = dist(s.start, end) <= tol;
+    if (radialDrift > strictArcTol && !closed) {
+      // Re-project center onto the chord's perpendicular bisector to absorb tiny
+      // rigid-transform / serialization drift while keeping start and end exact.
+      const mx = 0.5 * (s.start[0] + end[0]);
+      const my = 0.5 * (s.start[1] + end[1]);
+      const dx = end[0] - s.start[0];
+      const dy = end[1] - s.start[1];
+      const chord = Math.hypot(dx, dy);
+      if (chord > tol) {
+        const nx = -dy / chord;
+        const ny = dx / chord;
+        const h = (s.center[0] - mx) * nx + (s.center[1] - my) * ny;
+        const proj: XY = [mx + h * nx, my + h * ny];
+        if (dist(proj, s.center) <= snapArcTol * 10) {
+          center = proj;
+          radius = dist(s.start, center);
+        } else {
+          fail('GEOMETRY', `Arc ${i} start and end are not on one circle (radii ${r0} and ${r1})`);
+        }
+      }
+      if (radius < ExtrudedProfileLimits.minimumRadiusMM) {
+        fail('GEOMETRY', `Arc ${i} radius ${radius} is below ${ExtrudedProfileLimits.minimumRadiusMM} mm`);
+      }
+    }
+    const a0 = Math.atan2(s.start[1] - center[1], s.start[0] - center[0]);
+    const a1 = Math.atan2(end[1] - center[1], end[0] - center[0]);
+    let sweep = a1 - a0;
     if (s.direction === 'ccw') { while (sweep <= 0) sweep += TAU; if (closed) sweep = TAU; }
     else { while (sweep >= 0) sweep -= TAU; if (closed) sweep = -TAU; }
     if (closed && raw.length !== 1) fail('GEOMETRY', `Arc ${i} is a full circle; a full circle must be the only segment`);
-    return { kind: 'arc', start: s.start, end, center: s.center, radius: r0, startAngle: a0, sweep, length: Math.abs(sweep) * r0 };
+    return { kind: 'arc', start: s.start, end, center, radius, startAngle: a0, sweep, length: Math.abs(sweep) * radius };
   });
   let loop = segments;
   checkSimple(loop, tol);

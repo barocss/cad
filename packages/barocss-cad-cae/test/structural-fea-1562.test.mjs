@@ -6,6 +6,8 @@ import {
   FEA_MATERIALS,
   generateHexBoxFeaMesh,
   generateTetBoxFeaMesh,
+  prepareStructuralFeaSystem,
+  finalizeStructuralFeaResult,
   solveStructuralFea3D,
   buildFeaMatvecWgsl,
   voxelizeBrepToHexFeaMesh,
@@ -287,4 +289,34 @@ test('#1562 SRI locking-free cantilever (<5% deflection & stress error), B-Rep L
   // 3. Stress heatmap SVG projection includes deformed overlay, Safety Factor & colorbar
   const svg = renderFeaStressHeatmapSvg(vox.mesh, lRes, { title: 'L-BRACKET FEA', view: 'xz' });
   assert.ok(svg.startsWith('<svg') && svg.includes('MIN SF') && svg.includes('feaGrad') && svg.includes('Dashed = Undeformed'));
+});
+
+test('#5299 1-layer hex8 pure bending recovers Gauss-point bending stress instead of 0 MPa centroid cancellation', () => {
+  // Single-layer plate [0, 20] x [0, 10] x [-2, 2] mm with nz = 1
+  const { mesh, boundaryNodes } = generateHexBoxFeaMesh([[0, 0, -2], [20, 10, 2]], [2, 1, 1]);
+  const mat = { name: 'LinearElasticTest', youngsModulusMPa: 200_000, poissonsRatio: 0, yieldStrengthMPa: 250, densityKgPerM3: 7850 };
+  const system = prepareStructuralFeaSystem({
+    mesh,
+    material: mat,
+    constraints: boundaryNodes.minX.map(nodeIndex => ({ nodeIndex })),
+    loads: [],
+    formulation: 'sri',
+  });
+  // Exact pure bending displacement field: u_x = kappa * x * z, u_z = -0.5 * kappa * x^2
+  // Strain eps_xx = kappa * z -> at Gauss points z = +/- 2/sqrt(3): sigma_xx = E * kappa * 2/sqrt(3) = 23.094 MPa
+  const kappa = 1e-4;
+  const u = new Float64Array(mesh.nodeCount * 3);
+  for (let i = 0; i < mesh.nodeCount; i++) {
+    const x = mesh.nodes[i * 3];
+    const z = mesh.nodes[i * 3 + 2];
+    u[i * 3] = kappa * x * z;
+    u[i * 3 + 2] = -0.5 * kappa * x * x;
+  }
+  const res = finalizeStructuralFeaResult(system, u, { converged: true, iterations: 1, relativeResidual: 0 });
+  const expectedGaussMPa = (200_000 * kappa * 2) / Math.sqrt(3); // 23.09401 MPa
+  assert.ok(
+    Math.abs(res.maxVonMisesMPa - expectedGaussMPa) < 1e-3,
+    `expected 1-layer hex8 Gauss bending stress ${expectedGaussMPa.toFixed(3)} MPa, got ${res.maxVonMisesMPa.toFixed(3)} MPa`,
+  );
+  assert.ok(Number.isFinite(res.minSafetyFactor) && res.minSafetyFactor < 20);
 });

@@ -93,6 +93,7 @@ interface PolySegment {
   readonly endVertexId: string | null;
   readonly areaCorrection: number;
   readonly exactLength: number;
+  readonly fromCircle?: boolean;
 }
 
 interface VirtualEdge {
@@ -217,6 +218,105 @@ function evalCubicBezier(p0: Pt, c1: readonly [number, number], c2: readonly [nu
   };
 }
 
+const TWO_PI = 2 * Math.PI;
+
+function normalizeAngle(a: number): number {
+  let out = a % TWO_PI;
+  if (out < 0) out += TWO_PI;
+  return out;
+}
+
+function dedupSortedAngles(angles: readonly number[], angEps: number): number[] {
+  if (angles.length === 0) return [];
+  const sorted = angles.map(normalizeAngle).sort((a, b) => a - b);
+  const out: number[] = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] - out[out.length - 1] > angEps) {
+      out.push(sorted[i]);
+    }
+  }
+  if (out.length > 1 && TWO_PI - (out[out.length - 1] - out[0]) <= angEps) {
+    out.pop();
+  }
+  return out;
+}
+
+function angleOnArc(theta: number, a0: number, dTheta: number, angEps: number): number | null {
+  const sweep = Math.abs(dTheta);
+  if (sweep <= 0) return null;
+  let rel = dTheta > 0 ? normalizeAngle(theta - a0) : normalizeAngle(a0 - theta);
+  if (rel > TWO_PI - angEps) rel = 0;
+  if (rel <= sweep + angEps) {
+    return Math.max(0, Math.min(1, rel / sweep));
+  }
+  return null;
+}
+
+function circleCircleIntersections(
+  c1: Pt,
+  r1: number,
+  c2: Pt,
+  r2: number,
+  eps: number,
+): { readonly kind: 'coincident' | 'none' | 'points'; readonly points: readonly Pt[] } {
+  const dx = c2.x - c1.x;
+  const dy = c2.y - c1.y;
+  const d = Math.hypot(dx, dy);
+  if (d <= eps && Math.abs(r1 - r2) <= eps) return { kind: 'coincident', points: [] };
+  if (d <= eps) return { kind: 'none', points: [] };
+  if (d > r1 + r2 + eps || d < Math.abs(r1 - r2) - eps) return { kind: 'none', points: [] };
+  const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+  const h2 = r1 * r1 - a * a;
+  if (h2 < -eps * Math.max(r1, r2)) return { kind: 'none', points: [] };
+  const px = c1.x + (a * dx) / d;
+  const py = c1.y + (a * dy) / d;
+  if (h2 <= eps * eps) {
+    return { kind: 'points', points: [{ x: px, y: py }] };
+  }
+  const h = Math.sqrt(Math.max(0, h2));
+  const rx = (-dy * h) / d;
+  const ry = (dx * h) / d;
+  return {
+    kind: 'points',
+    points: [
+      { x: px + rx, y: py + ry },
+      { x: px - rx, y: py - ry },
+    ],
+  };
+}
+
+function segmentCircleIntersections(a: Pt, b: Pt, c: Pt, r: number, eps: number): { readonly t: number; readonly p: Pt }[] {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= eps * eps) return [];
+  const len = Math.sqrt(lenSq);
+  const tMargin = eps / len;
+  const fx = a.x - c.x;
+  const fy = a.y - c.y;
+  const halfB = fx * dx + fy * dy;
+  const cc = fx * fx + fy * fy - r * r;
+  const disc = halfB * halfB - lenSq * cc;
+  if (disc < -eps * len * r) return [];
+  const out: { readonly t: number; readonly p: Pt }[] = [];
+  if (disc <= eps * eps * lenSq) {
+    const t = -halfB / lenSq;
+    if (t >= -tMargin && t <= 1 + tMargin) {
+      const tc = Math.max(0, Math.min(1, t));
+      out.push({ t: tc, p: { x: a.x + tc * dx, y: a.y + tc * dy } });
+    }
+    return out;
+  }
+  const sqrtDisc = Math.sqrt(Math.max(0, disc));
+  for (const t of [(-halfB - sqrtDisc) / lenSq, (-halfB + sqrtDisc) / lenSq]) {
+    if (t >= -tMargin && t <= 1 + tMargin) {
+      const tc = Math.max(0, Math.min(1, t));
+      out.push({ t: tc, p: { x: a.x + tc * dx, y: a.y + tc * dy } });
+    }
+  }
+  return out;
+}
+
 /**
  * Extract closed planar regions, nesting depth (outer/hole/island), virtual splits, and diagnostics
  * without mutating the input graph or its persistent segment IDs.
@@ -242,10 +342,29 @@ export function extractPlanarRegions(
 
   const active = graph.segments.filter(s => !s.construction);
   const polySegments: PolySegment[] = [];
-  const circleSegments: { seg: PlanarSegment; center: Pt; r: number }[] = [];
+  interface ArcInfo {
+    readonly seg: PlanarSegment;
+    readonly center: Pt;
+    readonly r: number;
+    readonly a0: number;
+    readonly dTheta: number;
+    readonly va: Pt;
+    readonly vb: Pt;
+    readonly splitFracs: number[];
+  }
+  interface CircleInfo {
+    readonly seg: PlanarSegment;
+    readonly center: Pt;
+    readonly r: number;
+    readonly splitAngles: number[];
+  }
+  const arcInfos: ArcInfo[] = [];
+  const circleInfos: CircleInfo[] = [];
+  const linePolyIndices: number[] = [];
+  const splinePolyIndices: number[] = [];
   const sourceEndpoints: { pt: Pt; sourceId: string }[] = [];
 
-  // Duplicate endpoint check for non-construction lines, plus discretization of arcs & splines (#5165)
+  // Duplicate endpoint check for non-construction lines, plus discretization of splines and analytic collection of arcs & circles (#5165, #5308)
   const seenPairs = new Map<string, string>();
   for (const seg of active) {
     const va = vertexById.get(seg.startVertexId);
@@ -270,6 +389,7 @@ export function extractPlanarRegions(
       seenPairs.set(key, seg.id);
       const a = { x: va.x, y: va.y };
       const b = { x: vb.x, y: vb.y };
+      linePolyIndices.push(polySegments.length);
       polySegments.push({
         sourceId: seg.id,
         a,
@@ -300,32 +420,23 @@ export function extractPlanarRegions(
       const ccw = seg.ccw ?? true;
       let dTheta = a1 - a0;
       if (ccw) {
-        while (dTheta <= eps) dTheta += 2 * Math.PI;
+        while (dTheta <= eps) dTheta += TWO_PI;
       } else {
-        while (dTheta >= -eps) dTheta -= 2 * Math.PI;
+        while (dTheta >= -eps) dTheta -= TWO_PI;
       }
-      const steps = Math.max(8, Math.ceil((Math.abs(dTheta) / (2 * Math.PI)) * circleSamples));
-      const delta = dTheta / steps;
-      const subAreaCorr = 0.5 * r * r * (delta - Math.sin(delta));
-      const subArcLen = r * Math.abs(delta);
-      const pts: Pt[] = [{ x: va.x, y: va.y }];
-      for (let k = 1; k < steps; k++) {
-        const ang = a0 + delta * k;
-        pts.push({ x: vc.x + r * Math.cos(ang), y: vc.y + r * Math.sin(ang) });
-      }
-      pts.push({ x: vb.x, y: vb.y });
-      for (let k = 0; k < steps; k++) {
-        polySegments.push({
-          sourceId: seg.id,
-          a: pts[k],
-          b: pts[k + 1],
-          startVertexId: k === 0 ? seg.startVertexId : null,
-          endVertexId: k === steps - 1 ? seg.endVertexId : null,
-          areaCorrection: subAreaCorr,
-          exactLength: subArcLen,
-        });
-      }
-      sourceEndpoints.push({ pt: pts[0], sourceId: seg.id }, { pt: pts[steps], sourceId: seg.id });
+      const pStart: Pt = { x: va.x, y: va.y };
+      const pEnd: Pt = { x: vb.x, y: vb.y };
+      arcInfos.push({
+        seg,
+        center: { x: vc.x, y: vc.y },
+        r,
+        a0,
+        dTheta,
+        va: pStart,
+        vb: pEnd,
+        splitFracs: [],
+      });
+      sourceEndpoints.push({ pt: pStart, sourceId: seg.id }, { pt: pEnd, sourceId: seg.id });
     } else if (seg.kind === 'spline') {
       const p0: Pt = { x: va.x, y: va.y };
       const p3: Pt = { x: vb.x, y: vb.y };
@@ -334,6 +445,7 @@ export function extractPlanarRegions(
         let prev = p0;
         for (let k = 1; k <= steps; k++) {
           const curr = k === steps ? p3 : evalCubicBezier(p0, seg.handles.c1, seg.handles.c2, p3, k / steps);
+          splinePolyIndices.push(polySegments.length);
           polySegments.push({
             sourceId: seg.id,
             a: prev,
@@ -346,6 +458,7 @@ export function extractPlanarRegions(
           prev = curr;
         }
       } else {
+        splinePolyIndices.push(polySegments.length);
         polySegments.push({
           sourceId: seg.id,
           a: p0,
@@ -370,7 +483,20 @@ export function extractPlanarRegions(
         });
         continue;
       }
-      circleSegments.push({ seg, center: { x: vc.x, y: vc.y }, r });
+      const center = { x: vc.x, y: vc.y };
+      const dup = circleInfos.find(
+        c => Math.hypot(c.center.x - center.x, c.center.y - center.y) <= eps && Math.abs(c.r - r) <= eps,
+      );
+      if (dup) {
+        diagnostics.push({
+          code: 'DUPLICATE_SEGMENT',
+          message: `Duplicate circle segment "${seg.id}" overlaps "${dup.seg.id}".`,
+          entityIds: [dup.seg.id, seg.id],
+          at: [center.x, center.y],
+        });
+        continue;
+      }
+      circleInfos.push({ seg, center, r, splitAngles: [] });
     }
   }
 
@@ -405,12 +531,225 @@ export function extractPlanarRegions(
     return idx;
   };
 
+  // Analytic virtual intersection splitting for closed circles against circles, lines, arcs, and splines (#5308)
+  interface PendingCircleHit {
+    readonly otherSourceId: string;
+    readonly point: Pt;
+    readonly properCrossing: boolean;
+    readonly polyIdx?: number;
+    readonly polyT?: number;
+    readonly arcIdx?: number;
+    readonly arcFrac?: number;
+    readonly otherCircleIdx?: number;
+  }
+  const pendingCircleHits: PendingCircleHit[][] = circleInfos.map(() => []);
+
+  // 1) Circle vs Circle
+  for (let i = 0; i < circleInfos.length; i++) {
+    const ci = circleInfos[i];
+    for (let j = i + 1; j < circleInfos.length; j++) {
+      const cj = circleInfos[j];
+      const hit = circleCircleIntersections(ci.center, ci.r, cj.center, cj.r, eps);
+      if (hit.kind !== 'points' || hit.points.length === 0) continue;
+      const isCrossing = hit.points.length === 2;
+      for (const p of hit.points) {
+        ci.splitAngles.push(Math.atan2(p.y - ci.center.y, p.x - ci.center.x));
+        cj.splitAngles.push(Math.atan2(p.y - cj.center.y, p.x - cj.center.x));
+        pendingCircleHits[i].push({
+          otherSourceId: cj.seg.id,
+          point: p,
+          properCrossing: isCrossing,
+          otherCircleIdx: j,
+        });
+      }
+    }
+  }
+
+  // 2) Circle vs Line & Spline chords
+  const circleTargetPolyIndices = [...linePolyIndices, ...splinePolyIndices];
+  for (let ciIdx = 0; ciIdx < circleInfos.length; ciIdx++) {
+    const ci = circleInfos[ciIdx];
+    for (const pIdx of circleTargetPolyIndices) {
+      const seg = polySegments[pIdx];
+      const hits = segmentCircleIntersections(seg.a, seg.b, ci.center, ci.r, eps);
+      if (hits.length === 0) continue;
+      const segLen = Math.hypot(seg.b.x - seg.a.x, seg.b.y - seg.a.y);
+      const tMargin = segLen > eps ? eps / segLen : 0;
+      for (const h of hits) {
+        ci.splitAngles.push(Math.atan2(h.p.y - ci.center.y, h.p.x - ci.center.x));
+        const interiorOnSeg = h.t > tMargin && h.t < 1 - tMargin;
+        pendingCircleHits[ciIdx].push({
+          otherSourceId: seg.sourceId,
+          point: h.p,
+          properCrossing: interiorOnSeg || hits.length === 2,
+          ...(interiorOnSeg ? { polyIdx: pIdx, polyT: h.t } : {}),
+        });
+      }
+    }
+  }
+
+  // 3) Circle vs Arc (exact analytic)
+  for (let ciIdx = 0; ciIdx < circleInfos.length; ciIdx++) {
+    const ci = circleInfos[ciIdx];
+    for (let aiIdx = 0; aiIdx < arcInfos.length; aiIdx++) {
+      const ai = arcInfos[aiIdx];
+      const hit = circleCircleIntersections(ci.center, ci.r, ai.center, ai.r, eps);
+      if (hit.kind !== 'points' || hit.points.length === 0) continue;
+      const angEps = Math.max(1e-9, eps / ai.r);
+      const fracMargin = eps / (ai.r * Math.abs(ai.dTheta));
+      for (const p of hit.points) {
+        const u = angleOnArc(Math.atan2(p.y - ai.center.y, p.x - ai.center.x), ai.a0, ai.dTheta, angEps);
+        if (u === null) continue;
+        ci.splitAngles.push(Math.atan2(p.y - ci.center.y, p.x - ci.center.x));
+        const interiorOnArc = u > fracMargin && u < 1 - fracMargin;
+        pendingCircleHits[ciIdx].push({
+          otherSourceId: ai.seg.id,
+          point: p,
+          properCrossing: interiorOnArc || hit.points.length === 2,
+          ...(interiorOnArc ? { arcIdx: aiIdx, arcFrac: u } : {}),
+        });
+      }
+    }
+  }
+
+  // Determine which circles actually split (>= 2 distinct intersection angles) vs fast-path unsplit circles
+  const circleSplitAngles: number[][] = circleInfos.map(ci =>
+    dedupSortedAngles(ci.splitAngles, Math.max(1e-9, (2 * eps) / ci.r)),
+  );
+  const circleIsSplit: boolean[] = circleSplitAngles.map(a => a.length >= 2);
+  const unsplitCircles: CircleInfo[] = [];
+
+  // Pre-seed splitParams for existing polySegments (lines & splines) before adding arcs & split circle sub-arcs
+  const prePolySplits = new Map<number, { t: number; nodeId: number }[]>();
+  const seenCircleSplitKeys = new Set<string>();
+  for (let ciIdx = 0; ciIdx < circleInfos.length; ciIdx++) {
+    const ci = circleInfos[ciIdx];
+    if (!circleIsSplit[ciIdx]) {
+      unsplitCircles.push(ci);
+      continue;
+    }
+    for (const ev of pendingCircleHits[ciIdx]) {
+      if (ev.otherCircleIdx !== undefined && !circleIsSplit[ev.otherCircleIdx]) continue;
+      const nId = getNode(ev.point);
+      if (ev.polyIdx !== undefined && ev.polyT !== undefined) {
+        let list = prePolySplits.get(ev.polyIdx);
+        if (!list) {
+          list = [];
+          prePolySplits.set(ev.polyIdx, list);
+        }
+        list.push({ t: ev.polyT, nodeId: nId });
+      }
+      if (ev.arcIdx !== undefined && ev.arcFrac !== undefined) {
+        arcInfos[ev.arcIdx].splitFracs.push(ev.arcFrac);
+      }
+      const splitKey = `${ci.seg.id}|${ev.otherSourceId}|${nId}`;
+      if (!seenCircleSplitKeys.has(splitKey)) {
+        seenCircleSplitKeys.add(splitKey);
+        virtualSplits.push({
+          segmentIds: [ci.seg.id, ev.otherSourceId],
+          point: [ev.point.x, ev.point.y],
+        });
+        if (ev.properCrossing) {
+          diagnostics.push({
+            code: 'SELF_INTERSECTION',
+            message: `Segments "${ci.seg.id}" and "${ev.otherSourceId}" cross; virtually split during extraction.`,
+            entityIds: [ci.seg.id, ev.otherSourceId],
+            at: [ev.point.x, ev.point.y],
+          });
+        }
+      }
+    }
+  }
+
+  // Discretize analytic arcs (preserving any exact circle-arc split fractions as exact vertices)
+  for (const ai of arcInfos) {
+    const fracMargin = Math.max(1e-9, eps / (ai.r * Math.abs(ai.dTheta)));
+    const sortedFracs = ai.splitFracs.sort((a, b) => a - b);
+    const stops: number[] = [0];
+    for (const f of sortedFracs) {
+      if (f > stops[stops.length - 1] + fracMargin && f < 1 - fracMargin) {
+        stops.push(f);
+      }
+    }
+    stops.push(1);
+    for (let sIdx = 0; sIdx < stops.length - 1; sIdx++) {
+      const f0 = stops[sIdx];
+      const f1 = stops[sIdx + 1];
+      const subStartAng = ai.a0 + ai.dTheta * f0;
+      const subDTheta = ai.dTheta * (f1 - f0);
+      const steps = Math.max(8, Math.ceil((Math.abs(subDTheta) / TWO_PI) * circleSamples));
+      const delta = subDTheta / steps;
+      const subAreaCorr = 0.5 * ai.r * ai.r * (delta - Math.sin(delta));
+      const subArcLen = ai.r * Math.abs(delta);
+      const pts: Pt[] = [];
+      for (let k = 0; k <= steps; k++) {
+        if (sIdx === 0 && k === 0) {
+          pts.push(ai.va);
+        } else if (sIdx === stops.length - 2 && k === steps) {
+          pts.push(ai.vb);
+        } else {
+          const ang = subStartAng + delta * k;
+          pts.push({ x: ai.center.x + ai.r * Math.cos(ang), y: ai.center.y + ai.r * Math.sin(ang) });
+        }
+      }
+      for (let k = 0; k < steps; k++) {
+        polySegments.push({
+          sourceId: ai.seg.id,
+          a: pts[k],
+          b: pts[k + 1],
+          startVertexId: sIdx === 0 && k === 0 ? ai.seg.startVertexId : null,
+          endVertexId: sIdx === stops.length - 2 && k === steps - 1 ? ai.seg.endVertexId : null,
+          areaCorrection: subAreaCorr,
+          exactLength: subArcLen,
+        });
+      }
+    }
+  }
+
+  // Discretize split circles into exact analytic CCW sub-arcs between consecutive split angles
+  for (let ciIdx = 0; ciIdx < circleInfos.length; ciIdx++) {
+    if (!circleIsSplit[ciIdx]) continue;
+    const ci = circleInfos[ciIdx];
+    const angles = circleSplitAngles[ciIdx];
+    for (let m = 0; m < angles.length; m++) {
+      const aStart = angles[m];
+      const aEnd = m + 1 < angles.length ? angles[m + 1] : angles[0] + TWO_PI;
+      const dTheta = aEnd - aStart;
+      if (dTheta <= 1e-12) continue;
+      const steps = Math.max(8, Math.ceil((dTheta / TWO_PI) * circleSamples));
+      const delta = dTheta / steps;
+      const subAreaCorr = 0.5 * ci.r * ci.r * (delta - Math.sin(delta));
+      const subArcLen = ci.r * delta;
+      const pts: Pt[] = [];
+      for (let k = 0; k <= steps; k++) {
+        const ang = aStart + delta * k;
+        pts.push({ x: ci.center.x + ci.r * Math.cos(ang), y: ci.center.y + ci.r * Math.sin(ang) });
+      }
+      for (let k = 0; k < steps; k++) {
+        polySegments.push({
+          sourceId: ci.seg.id,
+          a: pts[k],
+          b: pts[k + 1],
+          startVertexId: null,
+          endVertexId: null,
+          areaCorrection: subAreaCorr,
+          exactLength: subArcLen,
+          fromCircle: true,
+        });
+      }
+    }
+  }
+
   // Detect proper intersections for virtual splitting (source segments stay untouched)
-  const splitParams: { t: number; nodeId: number }[][] = polySegments.map(() => []);
+  const splitParams: { t: number; nodeId: number }[][] = polySegments.map((_, idx) =>
+    prePolySplits.has(idx) ? [...prePolySplits.get(idx)!] : [],
+  );
   for (let i = 0; i < polySegments.length; i++) {
+    const li = polySegments[i];
+    if (li.fromCircle) continue;
     for (let j = i + 1; j < polySegments.length; j++) {
-      const li = polySegments[i];
       const lj = polySegments[j];
+      if (lj.fromCircle) continue;
       if (
         (li.startVertexId && (li.startVertexId === lj.startVertexId || li.startVertexId === lj.endVertexId)) ||
         (li.endVertexId && (li.endVertexId === lj.startVertexId || li.endVertexId === lj.endVertexId))
@@ -440,6 +779,7 @@ export function extractPlanarRegions(
   const seenTJunctions = new Set<string>();
   for (let i = 0; i < polySegments.length; i++) {
     const seg = polySegments[i];
+    if (seg.fromCircle) continue;
     const dx = seg.b.x - seg.a.x;
     const dy = seg.b.y - seg.a.y;
     const lenSq = dx * dx + dy * dy;
@@ -475,8 +815,9 @@ export function extractPlanarRegions(
     }
   }
 
-  // Build virtual planar edge list
+  // Build virtual planar edge list, deduplicating post-split collinear/coincident undirected edges
   const edges: VirtualEdge[] = [];
+  const edgesByPair = new Map<string, { canonicalCorr: number; exactLength: number }[]>();
   for (let i = 0; i < polySegments.length; i++) {
     const seg = polySegments[i];
     const startNode = getNode(seg.a);
@@ -497,11 +838,30 @@ export function extractPlanarRegions(
         : seg.areaCorrection !== 0
           ? seg.exactLength * dt
           : Math.hypot(nodes[v].x - nodes[u].x, nodes[v].y - nodes[u].y);
+      const areaCorr = isUnsplit ? seg.areaCorrection : seg.areaCorrection * dt;
+      const swapped = u > v;
+      const pairKey = swapped ? `${v}:${u}` : `${u}:${v}`;
+      const canonicalCorr = swapped ? -areaCorr : areaCorr;
+      const corrTol = Math.max(1e-9, eps * Math.max(1, edgeLen));
+      const lenTol = Math.max(1e-9, eps);
+      const existing = edgesByPair.get(pairKey);
+      if (existing) {
+        const isDup = existing.some(ex =>
+          canonicalCorr === 0 && ex.canonicalCorr === 0
+            ? true
+            : Math.abs(ex.canonicalCorr - canonicalCorr) <= corrTol &&
+              Math.abs(ex.exactLength - edgeLen) <= lenTol,
+        );
+        if (isDup) continue;
+        existing.push({ canonicalCorr, exactLength: edgeLen });
+      } else {
+        edgesByPair.set(pairKey, [{ canonicalCorr, exactLength: edgeLen }]);
+      }
       edges.push({
         sourceId: seg.sourceId,
         a: u,
         b: v,
-        areaCorrection: isUnsplit ? seg.areaCorrection : seg.areaCorrection * dt,
+        areaCorrection: areaCorr,
         exactLength: edgeLen,
       });
     }
@@ -694,8 +1054,8 @@ export function extractPlanarRegions(
     });
   }
 
-  // Add closed circle regions with exact analytic area & perimeter
-  for (const c of circleSegments) {
+  // Add unsplit closed circle regions with exact analytic area & perimeter
+  for (const c of unsplitCircles) {
     const poly: Pt[] = [];
     for (let k = 0; k < circleSamples; k++) {
       const ang = (2 * Math.PI * k) / circleSamples;

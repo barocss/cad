@@ -801,6 +801,54 @@ export function editFieldsMachineElements(
     }
     case 'spring': {
       const g = (n: ModelNode) => n as typeof node;
+      out.push({
+        kind: 'choice',
+        key: 'type',
+        label: 'Type',
+        options: [
+          { value: 'compression', label: 'Compression' },
+          { value: 'extension', label: 'Extension' },
+          { value: 'torsion', label: 'Torsion' },
+        ],
+        get: n => self<typeof node>(n).type ?? 'compression',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'extension') {
+            next.type = 'extension';
+            delete next.ends;
+            delete next.freeLength;
+            delete next.legLengths;
+            delete next.youngsModulus;
+            delete next.youngsModulusEstimate;
+            delete next.moment;
+            next.hooks = next.hooks ?? 'machine-loop';
+            delete next.pitch;
+          } else if (v === 'torsion') {
+            next.type = 'torsion';
+            delete next.ends;
+            delete next.freeLength;
+            delete next.hooks;
+            delete next.initialTension;
+            delete next.shearModulus;
+            delete next.shearModulusEstimate;
+            delete next.load;
+            next.legLengths = next.legLengths ?? [20, 20];
+            delete next.pitch;
+          } else {
+            delete next.type;
+            delete next.hooks;
+            delete next.initialTension;
+            delete next.legLengths;
+            delete next.youngsModulus;
+            delete next.youngsModulusEstimate;
+            delete next.moment;
+            next.ends = next.ends ?? 'closed-ground';
+            if (next.pitch === undefined && next.freeLength === undefined) next.pitch = 5;
+          }
+          return replace(n, i, next);
+        },
+      });
       number('d', 'Wire Ø', 'mm', (n, ctx) => ctx.num(g(n).wire), (n, v) => ({ ...g(n), wire: v }));
       number('D', 'Mean coil Ø', 'mm', (n, ctx) => ctx.num(g(n).diameter), (n, v) => ({ ...g(n), diameter: v }));
       number('n', 'Active coils', undefined, n => g(n).activeCoils, (n, v) => ({ ...g(n), activeCoils: v }));

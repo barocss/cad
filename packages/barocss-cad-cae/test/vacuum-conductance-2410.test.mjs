@@ -65,4 +65,43 @@ test('Wave 26 Item 3 (#2410) — Vacuum Chamber Conductance & Pump-Down Analyzer
     assert.equal(unreachable.targetReachable, false);
     assert.equal(unreachable.pumpdownTimeS, null);
   });
+
+  await t.test('converges to exact aperture conductance at UHV L=0 and bounds ultra-thin orifice L->0+ without 1/L divergence (#5283)', () => {
+    const uhvOrifice = analyzeVacuumTubeConductance({
+      diameterM: 0.05,
+      lengthM: 0,
+      averagePressurePa: 1e-5,
+      tempC: 20,
+    });
+    assert.equal(uhvOrifice.flowRegime, 'molecular');
+    assert.ok(uhvOrifice.knudsenNumber > 1e4);
+    assert.ok(
+      Math.abs(uhvOrifice.totalConductanceLs - uhvOrifice.apertureConductanceLs) / uhvOrifice.apertureConductanceLs < 1e-3,
+      `UHV L=0 conductance must converge to aperture conductance ${uhvOrifice.apertureConductanceLs.toFixed(2)} L/s, got ${uhvOrifice.totalConductanceLs.toFixed(2)} L/s`,
+    );
+    assert.ok(uhvOrifice.viscousConductanceLs < 0.1, `UHV viscous term must vanish, got ${uhvOrifice.viscousConductanceLs}`);
+
+    for (const L of [0, 1e-11, 1e-8, 1e-5]) {
+      const thin = analyzeVacuumTubeConductance({
+        diameterM: 0.05,
+        lengthM: L,
+        averagePressurePa: 100,
+        tempC: 20,
+      });
+      const chokedCeiling = 2 * thin.apertureConductanceLs;
+      assert.ok(
+        Number.isFinite(thin.totalConductanceLs) && thin.totalConductanceLs <= chokedCeiling + 1e-9,
+        `L=${L}: totalConductanceLs=${thin.totalConductanceLs} must not exceed choked ceiling ${chokedCeiling}`,
+      );
+      assert.ok(
+        thin.viscousConductanceLs <= chokedCeiling + 1e-9,
+        `L=${L}: viscousConductanceLs=${thin.viscousConductanceLs} must not exceed choked ceiling ${chokedCeiling}`,
+      );
+    }
+
+    assert.throws(
+      () => analyzeVacuumTubeConductance({ diameterM: Number.NaN, lengthM: 0.1, averagePressurePa: 1 }),
+      RangeError,
+    );
+  });
 });

@@ -12,13 +12,23 @@
 // Extraordinary vertices (valence ≠ 4), n-gons and darts (a crease ending inside the surface) are SD2's (R7,
 // subd-sd2.ts): a Catmull–Clark step, then G1 caps at those vertices; the quads away from them stay exact here.
 import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildCaps, capKnots, polyMesh, refine, SubdError, type Cap, type PolyMesh } from './subd-sd2.js';
 import { dot as dot3 } from '../core/vec3.js';
+import { weldPositions27 } from '../core/spatial-vertex-welder.js';
+import { selfIntersections } from '../mesh/mesh-repair.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 
 export { SubdError } from './subd-sd2.js';
+
+export interface SubdWarning {
+  readonly code: 'SELF_INTERSECTING_SUBD_SHELL';
+  readonly message: string;
+  readonly count: number;
+  readonly locations: readonly Point[];
+}
 
 export interface SubdCage {
   /** x, y, z per vertex (mm). */
@@ -32,6 +42,10 @@ export interface SubdOptions {
   readonly id?: string;
   /** SD2: at least this many Catmull–Clark steps where the cage is not regular (1 or 2): two make the caps a quarter the area, nearer the limit, at four times the faces. */
   readonly steps?: 1 | 2;
+  /** Detect non-adjacent patch/triangle self-intersections on the converted NURBS B-Rep (default: true). */
+  readonly checkSelfIntersection?: boolean;
+  /** When true, throw a structured SubdError (`SELF_INTERSECTING_SUBD_SHELL`) if self-intersection is detected (default: false — reports warning). */
+  readonly rejectSelfIntersection?: boolean;
 }
 
 /** The most quads along a face's side: 13 spans are 16 poles, the surface's limit. */
@@ -49,14 +63,69 @@ export function subdBrep(cage: SubdCage, options: SubdOptions = {}): Brep { retu
  * largest distance from the limit surface (on the fit's samples), and that at crease, corner and boundary vertices
  * (where the caps' even angles cost the most); the body's size (its cage's bounding diagonal).
  */
-export interface SubdSummary { readonly steps: number; readonly irregularVertices: number; readonly caps: number; readonly maxDeviation: number; readonly creaseDeviation: number; readonly size: number }
+export interface SubdSummary {
+  readonly steps: number;
+  readonly irregularVertices: number;
+  readonly caps: number;
+  readonly maxDeviation: number;
+  readonly creaseDeviation: number;
+  readonly size: number;
+  readonly selfIntersections: number;
+  readonly warnings: readonly SubdWarning[];
+}
 export function subdSummary(build: SubdBuild): SubdSummary {
   let max = 0, crease = 0;
   for (const c of build.caps.values()) { max = Math.max(max, c.deviationMM); if (c.kind !== 'smooth') crease = Math.max(crease, c.deviationMM); }
   const P = build.quads.positions, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], P[i + a]); hi[a] = Math.max(hi[a], P[i + a]); }
   const vertices = new Set([...build.caps.values()].map(c => c.vertex));
-  return { steps: build.steps, irregularVertices: vertices.size, caps: build.caps.size, maxDeviation: max, creaseDeviation: crease, size: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) };
+  return {
+    steps: build.steps,
+    irregularVertices: vertices.size,
+    caps: build.caps.size,
+    maxDeviation: max,
+    creaseDeviation: crease,
+    size: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]),
+    selfIntersections: build.selfIntersections,
+    warnings: build.warnings,
+  };
+}
+/**
+ * Detects global non-adjacent triangle self-intersections on a SubD-converted NURBS B-Rep
+ * using 27-neighbor vertex welding and spatial-grid triangle-triangle intersection (#5285).
+ */
+export function detectSubdSelfIntersection(brep: Brep): { readonly count: number; readonly locations: readonly Point[] } {
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 3 });
+  if (mesh.positions.length < 9 || mesh.indices.length < 6) return { count: 0, locations: [] };
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    const x = mesh.positions[i], y = mesh.positions[i + 1], z = mesh.positions[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  const weldTol = Math.max(1e-5, diag * 1e-5);
+  const welded = weldPositions27(mesh.positions, weldTol);
+  const P = new Float64Array(welded.points.length * 3);
+  for (let i = 0; i < welded.points.length; i++) {
+    P[3 * i] = welded.points[i][0];
+    P[3 * i + 1] = welded.points[i][1];
+    P[3 * i + 2] = welded.points[i][2];
+  }
+  const tris: number[] = [];
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const a = welded.remap[mesh.indices[i]];
+    const b = welded.remap[mesh.indices[i + 1]];
+    const c = welded.remap[mesh.indices[i + 2]];
+    if (a !== b && b !== c && a !== c) {
+      tris.push(a, b, c);
+    }
+  }
+  if (tris.length < 6) return { count: 0, locations: [] };
+  const result = selfIntersections(P, Uint32Array.from(tris));
+  return { count: result.count, locations: result.at };
 }
 /** A face's side along an edge: its block (the B-rep face of the same index), side, first cell and cells. */
 export interface EdgeRun { readonly face: number; readonly side: number; readonly q0: number; readonly count: number; readonly K: number; readonly L: number }
@@ -67,10 +136,42 @@ export interface SubdBuild {
   readonly quads: SubdCage;
   /** Each B-rep face's quads: the cage face, its frame and its place in the face's grid. */
   readonly cells: readonly { readonly face: number; readonly r: number; readonly i: number; readonly j: number }[][];
+  readonly selfIntersections: number;
+  readonly warnings: readonly SubdWarning[];
 }
 export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild {
   throwIfCancelled();
   const id = (options.id ?? 'subd').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
+  const finalize = (raw: Omit<SubdBuild, 'selfIntersections' | 'warnings'>): SubdBuild => {
+    const checkSI = options.checkSelfIntersection !== false || options.rejectSelfIntersection === true;
+    let siCount = 0;
+    const warnings: SubdWarning[] = [];
+    if (checkSI) {
+      const si = detectSubdSelfIntersection(raw.brep);
+      siCount = si.count;
+      if (siCount > 0) {
+        const message = `SubD shell has ${siCount} self-intersecting non-adjacent patch pair${siCount === 1 ? '' : 's'}`;
+        warnings.push({
+          code: 'SELF_INTERSECTING_SUBD_SHELL',
+          message,
+          count: siCount,
+          locations: si.locations.slice(0, 16),
+        });
+        if (options.rejectSelfIntersection === true) {
+          throw new SubdError('GEOMETRY', message, {
+            diagnosticCode: 'SELF_INTERSECTING_SUBD_SHELL',
+            measured: siCount,
+            limit: 0,
+            unit: 'count',
+            ...(si.locations[0] ? { location: si.locations[0] } : {}),
+            recoveryHint: 'Move penetrating SubD cage vertices back so opposite or non-adjacent patches do not intersect.',
+            context: { selfIntersectionCount: siCount },
+          });
+        }
+      }
+    }
+    return { ...raw, selfIntersections: siCount, warnings };
+  };
   const first = polyMesh(cage);
   if (first.F.every(f => f.length === 4) && first.fans.every(f => !f || f.regular)) {
     // SD1: regular everywhere, the cage is the B-spline net.
@@ -80,7 +181,7 @@ export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild 
     // (A closed cage wound inward is turned outward: each face's corners the other way round.)
     if (!t.across.some(x => x < 0) && cageVolume(t) < 0) { quads = { ...cage, faces: cage.faces.map(f => [...f].reverse()) }; t = topoOf(polyMesh(quads)); checkVertices(t); }
     const blocks = packBlocks(t, new Map()), sharpEdges = new Set<string>(), runs = new Map<string, EdgeRun[]>();
-    return { brep: assemble(id, t, blocks, null, sharpEdges, runs), steps: 0, caps: new Map(), mesh: null, labels: null, sharpEdges, runs, cells: cellsOf(blocks), quads };
+    return finalize({ brep: assemble(id, t, blocks, null, sharpEdges, runs), steps: 0, caps: new Map(), mesh: null, labels: null, sharpEdges, runs, cells: cellsOf(blocks), quads });
   }
   // SD2: one Catmull–Clark step; a second when a quad would hold two irregular corners.
   const finish = (refined: ReturnType<typeof refine>, refinedMesh: PolyMesh, steps: number): SubdBuild => {
@@ -91,7 +192,7 @@ export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild 
     if (!t.across.some(x => x < 0) && cageVolume(t) < 0) { quads = { ...quads, faces: quads.faces.map(f => [...f].reverse()) }; mesh = polyMesh(quads); t = topoOf(mesh); }
     let lo = Infinity, hi = -Infinity; for (let i = 0; i < t.P.length; i++) { lo = Math.min(lo, t.P[i]); hi = Math.max(hi, t.P[i]); }
     const caps = buildCaps(mesh, hi - lo), blocks = packBlocks(t, caps), sharpEdges = new Set<string>(), runs = new Map<string, EdgeRun[]>();
-    return { brep: assemble(id, t, blocks, refined.labels, sharpEdges, runs), steps, caps, mesh, labels: refined.labels, sharpEdges, runs, cells: cellsOf(blocks), quads };
+    return finalize({ brep: assemble(id, t, blocks, refined.labels, sharpEdges, runs), steps, caps, mesh, labels: refined.labels, sharpEdges, runs, cells: cellsOf(blocks), quads });
   };
   reportStageProgress('SubD', 0, 2, 'Catmull–Clark refine');
   let r = refine(first), steps = 1, mesh = polyMesh(r.cage);

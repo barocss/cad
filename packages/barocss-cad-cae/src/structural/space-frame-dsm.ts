@@ -426,6 +426,26 @@ export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
     if (!(E > 0)) throw new RangeError(`member "${m.id}": youngsModulusMPa must be positive (got ${E})`);
     if (!(nu > -1 && nu < 0.5)) throw new RangeError(`member "${m.id}": poissonRatio must be in (-1, 0.5) (got ${nu})`);
     if (!(m.section.areaMM2 > 0)) throw new RangeError(`member "${m.id}": section.areaMM2 must be positive (got ${m.section.areaMM2})`);
+    if (m.elementType !== 'truss') {
+      if (!(m.section.iyMM4 > 0) || !(m.section.izMM4 > 0) || !(m.section.torsionJMM4 > 0)) {
+        throw new RangeError(`member "${m.id}": beam section iyMM4, izMM4, and torsionJMM4 must be positive`);
+      }
+    }
+    if (m.section.syMM3 !== undefined && !(m.section.syMM3 > 0)) {
+      throw new RangeError(`member "${m.id}": section.syMM3 must be positive`);
+    }
+    if (m.section.szMM3 !== undefined && !(m.section.szMM3 > 0)) {
+      throw new RangeError(`member "${m.id}": section.szMM3 must be positive`);
+    }
+    if (m.section.torsionRadiusMM !== undefined && !(m.section.torsionRadiusMM > 0)) {
+      throw new RangeError(`member "${m.id}": section.torsionRadiusMM must be positive`);
+    }
+    if (m.bucklingK !== undefined && !(m.bucklingK > 0)) {
+      throw new RangeError(`member "${m.id}": bucklingK must be positive`);
+    }
+    if (m.material.shearModulusMPa !== undefined && !(m.material.shearModulusMPa > 0)) {
+      throw new RangeError(`member "${m.id}": shearModulusMPa must be positive`);
+    }
     if (m.material.yieldStrengthMPa !== undefined && !(m.material.yieldStrengthMPa > 0)) {
       throw new RangeError(`member "${m.id}": yieldStrengthMPa must be positive`);
     }

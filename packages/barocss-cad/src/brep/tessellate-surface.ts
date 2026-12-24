@@ -3,7 +3,7 @@ import { surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } 
 import type { Point, Surface, XY } from '../types.js';
 import { cross, dot, sub, unit } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { matchesPolygonBoundary, turn } from './brep-planar-boundary.js';
+import { matchesMultiRingPolygonBoundary, matchesPolygonBoundary, turn } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
 import { createEdgeAdjacency, type NativeMeshPreparationGuard } from './tessellate-edges.js';
 import { flat } from './tessellate-planar-ruled.js';
@@ -249,7 +249,7 @@ function localNormalSurface(S: Surface): Surface | null {
   }
   return { ...S, controlPoints };
 }
-export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[] } {
+export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[] } | { crossingRings: XY[][] } {
   if (capacity) { let count = 0; for (const r of rings) count += r.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S);
   let worldD1Into: ReturnType<typeof surfaceD1Into> | null = null;
@@ -460,14 +460,94 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(q => mirror(flat(q))); off += r.length; return out; });
   const size = (a: XY, b: XY, c: XY) => Math.max(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(b[0] - c[0], b[1] - c[1]), Math.hypot(c[0] - a[0], c[1] - a[1]));
   const outer = ringsUV[0], holes = ringsUV.slice(1);
-  let tris = triangulatePolygon(outer, holes, size, false, capacity, face.id);
-  // A nearest bridge can turn back along a genuine hole boundary and leave no ear.
-  // Retry from the rightmost hole vertex toward a visible vertex to its right.
-  if (!tris && holes.length === 1 && hasDisjointSimpleRings(outer, holes[0])) {
-    const retry = triangulatePolygon(outer, holes, size, true, capacity, face.id);
-    if (retry && matchesPolygonBoundary(outer, holes[0], retry)) tris = retry;
+  const tryTriangulate = (
+    o: readonly XY[],
+    hs: readonly (readonly XY[])[],
+    cost: ((a: XY, b: XY, c: XY) => number) | undefined,
+    rightward: boolean,
+  ): [number, number, number][] | null => {
+    try {
+      return triangulatePolygon(o, hs, cost, rightward, capacity, face.id);
+    } catch (e) {
+      if (e instanceof BrepError && e.code === 'GEOMETRY' && e.message.includes('hole is not inside')) return null;
+      throw e;
+    }
+  };
+  let tris = tryTriangulate(outer, holes, size, false);
+  // A nearest bridge can turn back along a hole boundary (single or multi-hole) and leave no ear (#5265).
+  // Retry with rightward bridge and/or default ear-cost ordering, verifying exact multi-ring boundary parity.
+  if (!tris && holes.length >= 1) {
+    const retry = tryTriangulate(outer, holes, size, true);
+    if (retry && (holes.length === 1 && hasDisjointSimpleRings(outer, holes[0]) ? matchesPolygonBoundary(outer, holes[0], retry) : matchesMultiRingPolygonBoundary(outer, holes, retry))) {
+      tris = retry;
+    }
   }
-  if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+  if (!tris) {
+    for (const rightward of holes.length >= 1 ? [false, true] : [false]) {
+      const retry = tryTriangulate(outer, holes, undefined, rightward);
+      if (retry && matchesMultiRingPolygonBoundary(outer, holes, retry)) { tris = retry; break; }
+    }
+  }
+  if (!tris) {
+    // Compact sub-tolerance duplicate / zero-length hairpin UV spikes while preserving exact vertex index mapping (#5265).
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let r = 0; r < ringsUV.length; r++) for (let i = 0; i < ringsUV[r].length; i++) {
+      const q = ringsUV[r][i];
+      if (q[0] < minX) minX = q[0]; if (q[0] > maxX) maxX = q[0];
+      if (q[1] < minY) minY = q[1]; if (q[1] > maxY) maxY = q[1];
+    }
+    const uvTol = 1e-12 * Math.max(1, Math.hypot(maxX - minX, maxY - minY));
+    const compactRings: XY[][] = [];
+    const indexMap: number[] = [];
+    let baseOff = 0;
+    let compacted = false;
+    for (let r = 0; r < ringsUV.length; r++) {
+      const src = ringsUV[r];
+      const keepIdx: number[] = [];
+      for (let i = 0; i < src.length; i++) {
+        const cur = src[i];
+        if (keepIdx.length > 0) {
+          const prev = src[keepIdx[keepIdx.length - 1]];
+          if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) <= uvTol) { compacted = true; continue; }
+        }
+        keepIdx.push(i);
+      }
+      while (keepIdx.length > 2) {
+        const first = src[keepIdx[0]], last = src[keepIdx[keepIdx.length - 1]];
+        if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= uvTol) { keepIdx.pop(); compacted = true; } else break;
+      }
+      // Remove back-and-forth hairpin spikes (prev == next within uvTol).
+      let trimmed = true;
+      while (trimmed && keepIdx.length > 3) {
+        trimmed = false;
+        for (let i = 0; i < keepIdx.length && keepIdx.length > 3; i++) {
+          const prev = src[keepIdx[(i - 1 + keepIdx.length) % keepIdx.length]];
+          const next = src[keepIdx[(i + 1) % keepIdx.length]];
+          if (Math.hypot(next[0] - prev[0], next[1] - prev[1]) <= uvTol) {
+            keepIdx.splice(i, 1);
+            compacted = true;
+            trimmed = true;
+            break;
+          }
+        }
+      }
+      compactRings.push(keepIdx.map(i => src[i]));
+      for (let i = 0; i < keepIdx.length; i++) indexMap.push(baseOff + keepIdx[i]);
+      baseOff += src.length;
+    }
+    if (compacted && compactRings[0].length >= 3 && compactRings.slice(1).every(h => h.length >= 3)) {
+      const cOuter = compactRings[0], cHoles = compactRings.slice(1);
+      for (const [cost, rightward] of [[size, false], [size, true], [undefined, false], [undefined, true]] as const) {
+        if (rightward && cHoles.length === 0) continue;
+        const retry = tryTriangulate(cOuter, cHoles, cost, rightward);
+        if (retry && matchesMultiRingPolygonBoundary(cOuter, cHoles, retry)) {
+          tris = retry.map(([a, b, c]) => [indexMap[a], indexMap[b], indexMap[c]] as [number, number, number]);
+          break;
+        }
+      }
+    }
+  }
+  if (!tris) return { crossingRings: ringsUV };
   const cosStep = Math.cos(1.5 * step);
   let nTris = tris.length;
   let triCap = Math.max(64, nTris * 2);

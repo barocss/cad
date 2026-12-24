@@ -72,7 +72,14 @@ test('refusals with their codes: bad input, a pressure angle other than 20°, a 
   const g = { module: 2, teeth: 20, faceWidth: 10 }, code = (spec, c, re) => assert.throws(() => spurGear(spec), e => isGearError(e) && e.code === c && (!re || re.test(e.message)));
   code({ ...g, module: 0 }, 'INVALID_INPUT'); code({ ...g, module: NaN }, 'INVALID_INPUT'); code({ ...g, teeth: 20.5 }, 'INVALID_INPUT'); code({ ...g, faceWidth: -1 }, 'INVALID_INPUT');
   code({ ...g, profileTolerance: 0 }, 'INVALID_INPUT'); code({ ...g, toothThicknessReduction: 4 }, 'INVALID_INPUT', /leaves no tooth/);
-  code({ ...g, pressureAngle: 14.5 }, 'UNSUPPORTED_GEAR_KIND');
+  code({ ...g, pressureAngle: 10 }, 'UNSUPPORTED_GEAR_KIND');
+  code({ ...g, pressureAngle: 40 }, 'UNSUPPORTED_GEAR_KIND');
+  code({ ...g, pressureAngle: NaN }, 'UNSUPPORTED_GEAR_KIND');
+  // #5304: standard non-20° pressure angles (14.5°, 25°) produce exact base diameters d * cos(α)
+  for (const pa of [14.5, 25]) {
+    const dim = spurGearDimensions({ module: 2, teeth: 36, faceWidth: 10, pressureAngle: pa });
+    assert.ok(Math.abs(dim.baseDiameter - 72 * Math.cos(pa * Math.PI / 180)) < 1e-9, `spur pressureAngle ${pa}° baseDiameter`);
+  }
   code({ ...g, profileShiftCoefficient: 1.2 }, 'UNSUPPORTED_PROFILE_SHIFT', /from -0\.5 to 1/); code({ ...g, profileShiftCoefficient: -0.6 }, 'UNSUPPORTED_PROFILE_SHIFT');
   code({ ...g, teeth: 12, profileShiftCoefficient: 0.2 }, 'UNSUPPORTED_PROFILE_SHIFT', /with x = 0\.2 are undercut \(below 13\.7\): a shift of at least x = 0\.298/);
   // (A large shift on few teeth points the tooth.)

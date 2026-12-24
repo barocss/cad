@@ -297,3 +297,52 @@ test('#3684 (3): 90-deg and 180-deg short-radius circular arc paths preserve exa
   assert.ok(startErr180 < 0.5, `180-deg arc start section tangent error=${startErr180.toFixed(3)} deg (expected < 0.5 deg)`);
   assert.ok(endErr180 < 0.5, `180-deg arc end section tangent error=${endErr180.toFixed(3)} deg (expected < 0.5 deg)`);
 });
+
+test('#5273: closed sweep path rejects non-periodic twistAngle (e.g. 180 deg) and preserves full ribbon width for 360 deg multiples', () => {
+  const R = 30;
+  const closedCircle = [
+    rational90Arc('c0', [R, 0, 0], [R, R, 0], [0, R, 0]),
+    rational90Arc('c1', [0, R, 0], [-R, R, 0], [-R, 0, 0]),
+    rational90Arc('c2', [-R, 0, 0], [-R, -R, 0], [0, -R, 0]),
+    rational90Arc('c3', [0, -R, 0], [R, -R, 0], [R, 0, 0]),
+  ];
+  const ribbonProfile = [lineCurve('rib', [22, 0, 0], [38, 0, 0])];
+
+  // Non-periodic twist angles (180, 135, 225, -90, 540) must be rejected with PARAMETER refusal
+  for (const badTwist of [180, 135, 225, -90, 540]) {
+    assert.throws(
+      () =>
+        sweepSurfaceSheet({
+          id: `closed_bad_twist_${badTwist}`,
+          profile: ribbonProfile,
+          path: closedCircle,
+          twistAngle: badTwist,
+        }),
+      err => err instanceof SurfaceSweepError && err.refusal === 'PARAMETER',
+      `expected PARAMETER refusal for closed path with twistAngle=${badTwist}`,
+    );
+  }
+
+  // Periodic twistAngle = 360 deg succeeds and maintains ~16 mm ribbon width with zero pinch collapse
+  const periodic = sweepSurfaceSheet({
+    id: 'closed_twist_360',
+    profile: ribbonProfile,
+    path: closedCircle,
+    twistAngle: 360,
+  });
+  const chk = checkBrep(periodic.brep, { strict: true });
+  assert.equal(chk.valid, true, `closed 360 deg twist sweep failed strict check: ${chk.issues.join('; ')}`);
+  let minWidth = Infinity;
+  for (const face of periodic.brep.faces) {
+    const s = nurbsOf(face);
+    const d = surfaceDomain(s);
+    for (let k = 0; k <= 40; k++) {
+      const v = d.v[0] + ((d.v[1] - d.v[0]) * k) / 40;
+      const p0 = evaluateSurface(s, d.u[0], v);
+      const p1 = evaluateSurface(s, d.u[1], v);
+      const w = len3(sub3(p1, p0));
+      if (w < minWidth) minWidth = w;
+    }
+  }
+  assert.ok(minWidth > 15.0, `expected uniform ~16 mm ribbon width across closing span, got minWidth=${minWidth.toFixed(4)} mm`);
+});
