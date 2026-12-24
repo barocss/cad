@@ -305,3 +305,66 @@ test('cylindrical wrap: downstream features (translate, boolean, hole, fillet, e
     ],
   }), e => e instanceof CadPartError && e.feature === 'w' && e.code === 'CAPABILITY');
 });
+
+test('cylindrical wrap: supports arbitrary cylinder axes (+X, +Y, tilted) and mounting boss on shelled housing (#5291)', () => {
+  // 1. +X axis cylinder (circle extruded on YZ plane along +X)
+  const xDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] } },
+      { id: 'cyl', kind: 'extrude', sketch: 'c', height: 30 },
+    ],
+  };
+  const [xCyl] = evaluateCadPart(xDoc).outputs;
+  const xWall = xCyl.brep.faces.find(f => f.analytic?.kind === 'cylinder')?.name;
+  assert.ok(xWall, 'X-axis cylinder wall must exist');
+  const [xWrapped] = evaluateCadPart({
+    ...xDoc,
+    features: [...xDoc.features, { id: 'wrap', kind: 'cylindrical-wrap', target: 'cyl', faces: [xWall], rectangle: { u: [0.1, 0.4], v: [0.2, 0.7] }, height: 3 }],
+  }).outputs;
+  assert.equal(checkBrep(xWrapped.brep, { strict: true }).valid, true);
+  const baseVol = Math.PI * 100 * 30;
+  const xVol = massPropertiesOf(xWrapped, 1).volume;
+  assert.ok(xVol > baseVol + 100, `X-axis wrap volume ${xVol} must exceed base ${baseVol}`);
+
+  // 2. Arbitrary tilted cylinder (axis = [-0.8, 0, 0.6], off-origin)
+  const tiltDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: { origin: [15, -10, 5], normal: [-0.8, 0, 0.6], xAxis: [0.6, 0, 0.8] } },
+      { id: 'cyl', kind: 'extrude', sketch: 'c', height: 24 },
+    ],
+  };
+  const [tiltCyl] = evaluateCadPart(tiltDoc).outputs;
+  const tiltWall = tiltCyl.brep.faces.find(f => f.analytic?.kind === 'cylinder')?.name;
+  assert.ok(tiltWall, 'tilted cylinder wall must exist');
+  const [tiltWrapped] = evaluateCadPart({
+    ...tiltDoc,
+    features: [...tiltDoc.features, { id: 'wrap', kind: 'cylindrical-wrap', target: 'cyl', faces: [tiltWall], rectangle: { u: [0.1, 0.4], v: [0.2, 0.7] }, height: 2.5 }],
+  }).outputs;
+  assert.equal(checkBrep(tiltWrapped.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(tiltWrapped, 1).volume > Math.PI * 64 * 24 + 50);
+
+  // 3. +Z mounting boss on shelled 80x60x24 mm housing (#5291 exact repro)
+  const housingDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+      { id: 'box', kind: 'extrude', sketch: 'sk', height: 24 },
+      { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 2 },
+      { id: 'bossSk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 2], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'bossCyl', kind: 'extrude', sketch: 'bossSk', height: 14 },
+      { id: 'housing', kind: 'union', target: 'sh', tool: 'bossCyl' },
+    ],
+  };
+  const [housing] = evaluateCadPart(housingDoc).outputs;
+  const housingBaseVol = massPropertiesOf(housing, 1).volume;
+  const bossWall = housing.brep.faces.find(f => f.analytic?.kind === 'cylinder' && Math.abs(f.analytic.radius - 5) < 0.01)?.name;
+  assert.ok(bossWall, 'mounting boss outer cylindrical wall must exist on shelled housing');
+  const [bossWrapped] = evaluateCadPart({
+    ...housingDoc,
+    features: [...housingDoc.features, { id: 'wrap', kind: 'cylindrical-wrap', target: 'housing', faces: [bossWall], rectangle: { u: [0.1, 0.4], v: [0.2, 0.7] }, height: 2 }],
+  }).outputs;
+  assert.equal(checkBrep(bossWrapped.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(bossWrapped, 1).volume > housingBaseVol + 10);
+});

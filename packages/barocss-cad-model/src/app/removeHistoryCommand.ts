@@ -55,9 +55,12 @@ function directRefsOf(node: ModelNode, nodes: readonly ModelNode[]): number[] {
   if (node.kind === 'region-extrude') addId(node.sourceFeature);
   if (node.kind === 'revolve' && node.axisRef) addId(node.axisRef.sourceFeature);
   if (node.kind === 'sketch' && node.pocketFloor) addId(node.pocketFloor.sourceFeature);
-  if (node.kind === 'replace-face' || node.kind === 'face-end-extrude' || (node.kind === 'offset-face' && node.target)) {
+  if ((node.kind === 'replace-face' && node.target) || node.kind === 'face-end-extrude' || (node.kind === 'offset-face' && node.target)) {
     out.add(node.target.body.node);
     addId(node.target.feature);
+  }
+  if (node.kind === 'replace-face' && node.sheet) {
+    out.add(node.sheet.node);
   }
   if (node.kind === 'align') {
     if ('body' in node.target) {

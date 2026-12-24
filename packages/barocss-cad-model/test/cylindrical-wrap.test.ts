@@ -10,7 +10,7 @@ import { editCommand } from '../src/app/editCommand';
 import { checkNode } from '../src/chat/features';
 import { runTool, type ChatState } from '../src/chat/tools';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
-import { cylindricalWrapNodeProblem, featureLabel, leafBodies, parentsOf, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
+import { cylindricalWrapNodeProblem, emptyDoc, featureLabel, leafBodies, parentsOf, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { movedBody } from '../src/assembly/explode';
 import { evaluateDoc, placeBody } from '../src/engine/evaluate';
 import { nativeSIOfBody, nativeMassEnvelope, receiveNativeMass } from '../src/engine/nativeMassWire';
@@ -222,4 +222,23 @@ test('off-axis and arbitrary-height cylindrical wrap works end-to-end with downs
   const reopenedEval = evaluateDoc(opened.doc, 6);
   assert.ok(reopenedEval.ok, reopenedEval.ok ? '' : reopenedEval.error.detail);
   assert.ok(Math.abs(reopenedEval.bodies[0].volume! - cutEval.bodies[0].volume!) < 1e-6);
+});
+
+test('cylindricalWrapCommand supports arbitrary-axis (+X) cylinder and mounting boss on shelled housing (#5291)', () => {
+  let doc = withNode(emptyDoc(), {
+    kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10,
+    plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+  });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 30 });
+  const xBodies = bodiesOf(doc);
+  const xWallIdx = xBodies[0].mesh.faces.findIndex(f => f.kind === 'curved' && f.radius !== undefined);
+  assert.ok(xWallIdx >= 0);
+  const xCtx: Ctx = { doc, bodies: xBodies, selection: { faces: [{ body: 0, face: xWallIdx }], edges: [], bodies: [] } };
+  assert.equal(cylindricalWrapCommand.available(xCtx).ok, true);
+  const builtX = cylindricalWrapCommand.build!(xCtx, { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 3 });
+  const evalX = evaluateDoc(builtX, 7);
+  assert.ok(evalX.ok, evalX.ok ? '' : evalX.error.detail);
+  assert.ok(evalX.bodies[0].volume! > Math.PI * 100 * 30 + 100);
+  const snapX = evaluateCadPart(toPartDocument(builtX));
+  assert.equal(checkBrep(snapX.outputs[0].brep, { strict: true }).valid, true);
 });

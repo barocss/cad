@@ -162,6 +162,9 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
       if (node.source) n.source = ref(node.source);
       break;
     case 'replace-face':
+      if (node.target) n.target = { ...node.target, body: ref(node.target.body) };
+      if (node.sheet) n.sheet = ref(node.sheet);
+      break;
     case 'face-end-extrude':
       n.target = { ...node.target, body: ref(node.target.body) };
       break;

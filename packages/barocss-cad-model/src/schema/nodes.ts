@@ -703,8 +703,12 @@ export const ReplaceFaceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('replace-face'),
   parent: BodyRefSchema,
   faces: z.tuple([z.string().min(1)]),
-  target: OffsetPlaneRefSchema,
-});
+  target: OffsetPlaneRefSchema.optional(),
+  sheet: BodyRefSchema.optional(),
+}).refine(
+  node => (node.target !== undefined) !== (node.sheet !== undefined),
+  'replace-face requires either target plane or sheet body, not both',
+);
 
 export const DeleteFaceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('delete-face'),

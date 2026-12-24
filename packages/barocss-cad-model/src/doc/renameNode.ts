@@ -116,6 +116,9 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
     case 'transform-face':
       return patch({ faces: node.faces.map(r) });
     case 'replace-face':
+      if (node.sheet) {
+        return patch({ faces: [r(node.faces[0])], sheet: node.sheet });
+      }
       return patch({
         faces: [r(node.faces[0])],
         target: { ...node.target, feature: rename(node.target.feature), face: r(node.target.face) },

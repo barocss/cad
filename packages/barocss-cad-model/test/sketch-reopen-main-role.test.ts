@@ -226,3 +226,36 @@ test('attachCircle: ids out of step stay out of step; in-step ids gain exactly t
   const first = attachCircle(state(poly), 0); assert.ok(first);
   assert.deepEqual((first.state.shape as { circleIds?: string[] }).circleIds, ['e1']);
 });
+
+test('open 3-pt arc reopen deduplicates identical non-construction open arc copy stored in construction (#5277)', () => {
+  const r = 12.4, sweep = (130 * Math.PI) / 180;
+  const p0: [number, number] = [r, 0];
+  const p1: [number, number] = [r * Math.cos(sweep), r * Math.sin(sweep)];
+  const bulge = Math.tan(sweep / 4);
+  const openArcShape: SketchShape = { kind: 'polygon', points: [p0, p1], bulges: [bulge, 0], closed: false };
+  const nodeWithDup = {
+    kind: 'sketch',
+    profile: 'loop',
+    closed: false,
+    segments: [{ kind: 'arc', start: p0, end: p1, center: [0, 0], direction: 'ccw' }],
+    end: p1,
+    construction: [openArcShape],
+  } as unknown as SketchNode;
+  const reopened = sketchShapes(nodeWithDup);
+  assert.equal(reopened.shape?.kind, 'polygon');
+  assert.equal(reopened.shape && reopened.shape.kind === 'polygon' ? reopened.shape.closed : true, false);
+  // Duplicate non-construction open arc must NOT appear a second time in `done`.
+  const solidPolys = [
+    ...(reopened.shape && !reopened.shape.construction ? [reopened.shape] : []),
+    ...reopened.done.filter(s => !s.construction),
+  ];
+  assert.equal(solidPolys.length, 1);
+  // Genuine construction geometry beside the open arc is preserved.
+  const withGenuineRef = {
+    ...nodeWithDup,
+    construction: [openArcShape, { kind: 'polygon', points: [[-5, 0], [5, 0]], bulges: [0, 0], closed: false, construction: true }],
+  } as unknown as SketchNode;
+  const reopened2 = sketchShapes(withGenuineRef);
+  assert.equal(reopened2.done.length, 1);
+  assert.equal(reopened2.done[0].construction, true);
+});

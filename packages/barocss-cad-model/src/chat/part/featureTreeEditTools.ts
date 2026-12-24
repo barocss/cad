@@ -96,7 +96,7 @@ function isReviewedLinkedCapWall(state: ChatState, index: number, node: Extract<
   const bore = exactSemicylinderRadialBoreSource(nodes, parent, parameters);
   const paired = bore ? undefined : exactSemicylinderWallAfterReplacement(nodes, parent, parameters, face);
   const replace = bore ? nodes[bore.replacementIndex] : paired?.prior;
-  if (replace?.kind !== 'replace-face') return false;
+  if (replace?.kind !== 'replace-face' || !replace.target) return false;
   const donor = replace.target.body.node;
   if (![index, donor].every(owner => {
     const key = bodyKeyFor(nodes, owner, 'solid');

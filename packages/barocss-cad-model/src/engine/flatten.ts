@@ -280,8 +280,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'draft': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name),
       ...(node.hingeEdge !== undefined ? { hingeEdge: name(node.hingeEdge) } : {}) });
     case 'full-round': return patch(node, { parent: ref(node.parent), faces: node.faces.map(name) });
-    case 'replace-face': return patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])],
-      target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } });
+    case 'replace-face':
+      return node.sheet
+        ? patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])], sheet: ref(node.sheet) })
+        : patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])],
+          target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } });
     case 'offset-face':
       return node.target
         ? patch(node, { parent: ref(node.parent), faces: [name(node.faces[0])], target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } })

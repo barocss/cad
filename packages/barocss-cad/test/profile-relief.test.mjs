@@ -131,17 +131,53 @@ test('profile relief: selected cap names and stored signatures remain authored r
   refused(withRelief('emboss', { expect: { wrong: signature } }), 'INPUT');
 });
 
-test('profile relief: only one physical line-only upright slab is admitted', () => {
+test('profile relief: non-slab targets fall back to B-Rep surface emboss while multi-body and sheet targets still refuse (#5291)', () => {
   const curved = [{ id: 's', kind: 'sketch', profile: 'circle', center: [20, 15], radius: 20 }, { id: 'base', kind: 'extrude', sketch: 's', height: 10 }];
-  refused(document('emboss', [...curved, ...components(), relief('emboss')]), 'CAPABILITY');
+  const curvedOut = outputOf(evaluateCadPart(document('emboss', [...curved, ...components(), relief('emboss')])), 'relief');
+  assert.equal(checkBrep(curvedOut.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(curvedOut, 1).volume > Math.PI * 400 * 10);
   const stepped = [...base(), rect('extraSketch', [5, 5], [35, 25]), { id: 'extra', kind: 'extrude', sketch: 'extraSketch', height: 15 }, { id: 'steps', kind: 'union', target: 'base', tool: 'extra' }];
-  refused(document('emboss', [...stepped, ...components(), { ...relief('emboss'), target: 'steps' }]), 'CAPABILITY');
+  const steppedOut = outputOf(evaluateCadPart(document('emboss', [...stepped, ...components(), { ...relief('emboss'), target: 'steps', faces: ['extra.top'] }])), 'relief');
+  assert.equal(checkBrep(steppedOut.brep, { strict: true }).valid, true);
   const multiple = [...base(), rect('otherSketch', [50, 0], [60, 10]), { id: 'other', kind: 'extrude', sketch: 'otherSketch', height: 10 }, { id: 'both', kind: 'union', target: 'base', tool: 'other' }];
   refused(document('emboss', [...multiple, ...components(), { ...relief('emboss'), target: 'both' }]), 'REFERENCE');
   const source = prismaticFromProfile({ outer: rectangle(0, 0, 40, 30), height: 10, tag: 'base' }), original = brepFromPrismatic(source, { id: 'base' });
   const sheet = { ...original, bodies: original.bodies.map(body => ({ ...body, kind: 'sheet' })) }, fail = (code, detail) => { throw new CadPartError(code, 'relief', detail); };
   assert.throws(() => profileRelief(source, sheet, 'base.top', [{ outer: rectangle(10, 10, 20, 20) }], 3, 'emboss', 0.25, 'relief', fail), e => e instanceof CadPartError && e.code === 'REFERENCE');
   assert.equal(original.bodies[0].kind, 'solid');
+});
+
+test('profile relief: emboss and engrave work on shelled 80x60x24 housing interior floor with mounting boss (#5291)', () => {
+  const housingFeatures = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 24 },
+    { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 2 },
+    { id: 'bossSk', kind: 'sketch', profile: 'circle', center: [-20, 0], radius: 5, plane: { origin: [0, 0, 2], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'bossCyl', kind: 'extrude', sketch: 'bossSk', height: 14 },
+    { id: 'housing', kind: 'union', target: 'sh', tool: 'bossCyl' },
+  ];
+  const [housing] = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: housingFeatures }).outputs;
+  const baseVol = massPropertiesOf(housing, 1).volume;
+  // Find the interior floor face (z=2, normal +Z)
+  const floorFace = housing.brep.faces.find(f =>
+    f.analytic?.kind === 'plane' && Math.abs(f.analytic.origin[2] - 2) < 0.05 &&
+    ((f.sense === 'reversed' ? -f.analytic.normal[2] : f.analytic.normal[2]) > 0.99),
+  )?.name;
+  assert.ok(floorFace, 'interior +Z floor face of shelled housing must exist');
+  const markSketch = { id: 'mark', kind: 'sketch', profile: 'loop', segments: rectangle(5, -5, 15, 5), plane: { origin: [0, 0, 2], normal: [0, 0, 1], xAxis: [1, 0, 0] } };
+  const [embossed] = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...housingFeatures, markSketch, { id: 'rel', kind: 'profile-relief', target: 'housing', faces: [floorFace], sketches: ['mark'], depth: 1.5, mode: 'emboss' }],
+  }).outputs;
+  assert.equal(checkBrep(embossed.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(embossed, 1).volume, baseVol + 10 * 10 * 1.5, 1e-2);
+
+  const [engraved] = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...housingFeatures, markSketch, { id: 'rel', kind: 'profile-relief', target: 'housing', faces: [floorFace], sketches: ['mark'], depth: 0.8, mode: 'engrave' }],
+  }).outputs;
+  assert.equal(checkBrep(engraved.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(engraved, 1).volume, baseVol - 10 * 10 * 0.8, 1e-2);
 });
 
 test('profile relief: non-XY sketch frames, arcs and multiple outer regions refuse; an XY translation preserves area', () => {

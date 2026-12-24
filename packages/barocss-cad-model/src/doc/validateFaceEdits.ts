@@ -64,6 +64,12 @@ export function directFaceDocumentProblem(input: unknown): string | null {
       const [face] = node.faces as [string];
       const signature = (node.sigs as Record<string, Sig>)[face];
       if (node.kind === 'replace-face') {
+        if (node.sheet !== undefined) {
+          const sheetBody = value.nodes[(node.sheet as BodyRef).node];
+          if (signature.k !== 'plane' || !textRecord(sheetBody) || sheetBody.suppressed || sheetBody.held !== undefined)
+            return 'Replace face: sheet target requires a planar source face and an active preceding open surface sheet.';
+          continue;
+        }
         if (isPairedFiveSpanCapPlaneSource(value.nodes, parentIndex, face) ||
             pairedFiveSpanOppositeReplacementSourceIndex(value.nodes, parentIndex, face) !== undefined) {
           const donor = value.nodes[(node.target as OffsetPlaneRef).body.node];

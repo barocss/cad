@@ -1106,7 +1106,38 @@ export function skeletonPathToSweepCurve(
     ? opts.segmentIndices.filter(i => Number.isInteger(i) && i >= 0 && i < sketch.segments.length)
     : sketch.segments.map((_, i) => i);
 
-  const steps = orderSkeletonChain(sketch.segments, indices);
+  // Deduplicate identical overlapping segments (same unordered endpoints AND identical curve geometry)
+  // so a duplicated open arc/line never creates a fold-back round-trip rail, while distinct arcs
+  // sharing two endpoints (e.g. a closed two-arc circle/lens) are preserved.
+  const dedupedIndices: number[] = [];
+  for (const idx of indices) {
+    const [a, b] = sketch.segments[idx];
+    const cMeta = sketch.curves?.[idx] ?? null;
+    const dup = dedupedIndices.some(prevIdx => {
+      const [pa, pb] = sketch.segments[prevIdx];
+      const sameOrder = pa === a && pb === b;
+      const revOrder = pa === b && pb === a;
+      if (!sameOrder && !revOrder) return false;
+      const pMeta = sketch.curves?.[prevIdx] ?? null;
+      if (!cMeta && !pMeta) return true;
+      if (!cMeta || !pMeta || cMeta.kind !== pMeta.kind) return false;
+      if (cMeta.kind === 'arc' && pMeta.kind === 'arc') {
+        const arcA = resolveSkeletonArc3D(sketch.points[a], sketch.points[b], cMeta);
+        const arcB = resolveSkeletonArc3D(sketch.points[pa], sketch.points[pb], pMeta);
+        if (arcA && arcB) return dist3(arcA.mid, arcB.mid) <= 1e-4;
+        return Boolean(cMeta.mid && pMeta.mid && dist3(cMeta.mid, pMeta.mid) <= 1e-4);
+      }
+      if (cMeta.kind === 'cubic-bezier' && pMeta.kind === 'cubic-bezier') {
+        const c1 = revOrder ? cMeta.c2 : cMeta.c1;
+        const c2 = revOrder ? cMeta.c1 : cMeta.c2;
+        return dist3(c1, pMeta.c1) <= 1e-4 && dist3(c2, pMeta.c2) <= 1e-4;
+      }
+      return false;
+    });
+    if (!dup) dedupedIndices.push(idx);
+  }
+
+  const steps = orderSkeletonChain(sketch.segments, dedupedIndices);
   if (!steps || steps.length === 0) {
     return { ok: false, reason: 'Could not order 3D skeleton segments into a connected path.' };
   }

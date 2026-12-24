@@ -75,8 +75,8 @@ export function usesOf(node: ModelNode, nodes?: readonly ModelNode[]): number[] 
       return deps;
     }
     case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : parentsOf(node);
-    case 'offset-face':
-    case 'replace-face': return node.target ? [node.parent.node, node.target.body.node] : parentsOf(node);
+    case 'offset-face': return node.target ? [node.parent.node, node.target.body.node] : parentsOf(node);
+    case 'replace-face': return node.target ? [node.parent.node, node.target.body.node] : node.sheet ? [node.parent.node, node.sheet.node] : parentsOf(node);
     case 'trim-surface': return node.tool.kind === 'body' ? [node.parent.node, node.tool.target.node] : parentsOf(node);
     case 'thin-extrude': return parentsOf(node);
     case 'extrude': return node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);

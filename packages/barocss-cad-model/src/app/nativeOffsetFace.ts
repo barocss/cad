@@ -427,7 +427,7 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       thickness: source.thickness, side: stock.side };
     if (replaced) {
       const id = featureId(ctx.doc.nodes, ref.node), prior = snapshotOf(ctx.doc).document.features.find(feature => feature.id === id);
-      if (prior?.kind !== 'replace-face' || prior.target !== source.id || prior.face !== replaced.prior.faces[0])
+      if (prior?.kind !== 'replace-face' || !prior.plane || prior.target !== source.id || prior.face !== replaced.prior.faces[0])
         return missing('the linked upper-cap replacement is missing or changed.');
       const frame = queryFaceEditCapabilities(brep, display.name, {
         mode: 'offset',

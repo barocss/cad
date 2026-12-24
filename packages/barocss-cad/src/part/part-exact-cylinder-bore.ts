@@ -20,7 +20,7 @@ export function exactCylinderBorePlan(t: Tools, target: string, invalidSketch: s
   const { author: first, result: firstResult } = t.ref(last.target, 'first stock edit');
   const offset = last.kind === 'offset-face' ? last : first?.kind === 'offset-face' ? first : undefined;
   const replace = last.kind === 'replace-face' ? last : first?.kind === 'replace-face' ? first : undefined;
-  if (!first || !offset || !replace || (first.kind !== 'offset-face' && first.kind !== 'replace-face')) return;
+  if (!first || !offset || !replace || !replace.plane || (first.kind !== 'offset-face' && first.kind !== 'replace-face')) return;
   const { author: source, result: originResult } = t.ref(first.target, 'original stock');
   if (source?.kind !== 'thicken' || source.mode !== 'exact-cylinder' || !source.surface) return;
   const stock = singleBrep(stockResult), original = singleBrep(originResult), firstStock = singleBrep(firstResult);
