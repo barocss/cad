@@ -132,13 +132,21 @@ test('profile relief: selected cap names and stored signatures remain authored r
 });
 
 test('profile relief: non-slab targets fall back to B-Rep surface emboss while multi-body and sheet targets still refuse (#5291)', () => {
+  // Ring (200 - 72) + stroke 20 = 148 mm^2 at depth 3: every fallback emboss/engrave changes volume by exactly +/-444.
   const curved = [{ id: 's', kind: 'sketch', profile: 'circle', center: [20, 15], radius: 20 }, { id: 'base', kind: 'extrude', sketch: 's', height: 10 }];
-  const curvedOut = outputOf(evaluateCadPart(document('emboss', [...curved, ...components(), relief('emboss')])), 'relief');
-  assert.equal(checkBrep(curvedOut.brep, { strict: true }).valid, true);
-  assert.ok(massPropertiesOf(curvedOut, 1).volume > Math.PI * 400 * 10);
   const stepped = [...base(), rect('extraSketch', [5, 5], [35, 25]), { id: 'extra', kind: 'extrude', sketch: 'extraSketch', height: 15 }, { id: 'steps', kind: 'union', target: 'base', tool: 'extra' }];
-  const steppedOut = outputOf(evaluateCadPart(document('emboss', [...stepped, ...components(), { ...relief('emboss'), target: 'steps', faces: ['extra.top'] }])), 'relief');
-  assert.equal(checkBrep(steppedOut.brep, { strict: true }).valid, true);
+  for (const [features, target, face] of [[curved, 'base', 'base.top'], [stepped, 'steps', 'extra.top']]) {
+    const baseVolume = massPropertiesOf(evaluateCadPart(document('emboss', features)).outputs.at(-1), 1).volume;
+    for (const mode of ['emboss', 'engrave']) {
+      for (const clearance of [undefined, 0]) {
+        const out = outputOf(evaluateCadPart(document(mode, [...features, ...components(), { ...relief(mode), target, faces: [face], clearance }])), 'relief');
+        assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+        assert.ok(Math.abs(massPropertiesOf(out, 1).volume - baseVolume - (mode === 'emboss' ? 444 : -444)) <= 1e-6);
+      }
+      // The surface-emboss fallback has no clearance audit: a positive clearance is refused, never silently dropped.
+      refused(document(mode, [...features, ...components(), { ...relief(mode), target, faces: [face], clearance: 0.25 }]), 'CAPABILITY', /clearance/);
+    }
+  }
   const multiple = [...base(), rect('otherSketch', [50, 0], [60, 10]), { id: 'other', kind: 'extrude', sketch: 'otherSketch', height: 10 }, { id: 'both', kind: 'union', target: 'base', tool: 'other' }];
   refused(document('emboss', [...multiple, ...components(), { ...relief('emboss'), target: 'both' }]), 'REFERENCE');
   const source = prismaticFromProfile({ outer: rectangle(0, 0, 40, 30), height: 10, tag: 'base' }), original = brepFromPrismatic(source, { id: 'base' });

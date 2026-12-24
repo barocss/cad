@@ -3,7 +3,6 @@ import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { brepMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
-import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
@@ -13,6 +12,7 @@ import { composeCylindricalWrapCurve, isCylindricalWrapCurveError } from './cyli
 import type { CylindricalWrapReport } from './cylindrical-wrap-feature.js';
 import type { FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
+import { isPointInsideBrep } from './termination-helpers.js';
 
 type GeneralWrapErrorCode = 'INPUT' | 'CAPABILITY' | 'GEOMETRY';
 type Fail = (code: GeneralWrapErrorCode, detail: string) => never;
@@ -270,66 +270,23 @@ function buildArbitraryAxisCylindricalWrap(
     fail('CAPABILITY', 'cylindrical wrap: height is below the native minimum thickness');
   }
 
-  // Sample the target cylindrical face to establish axial span [zMin, zMax], angular span, and outward sense.
-  const samples: Point[] = [];
-  let midPoint: Point | null = null;
-  let midOutwardNormal: Point | null = null;
-  if (targetFace.surface.kind === 'surface') {
-    const { u: [uLo, uHi], v: [vLo, vHi] } = surfaceDomain(targetFace.surface);
-    // Avoid exact interior C0/multiplicity knots (e.g. u = 0.5 on two-quarter cylinder walls) when querying D1.
-    const uMid = uLo + 0.25 * (uHi - uLo), vMid = 0.5 * (vLo + vHi);
-    const d1 = evaluateSurfaceD1(targetFace.surface, uMid, vMid);
-    midPoint = d1.point;
-    const rawN = unit3(cross3(d1.du, d1.dv));
-    if (rawN) {
-      midOutwardNormal = targetFace.sense === 'reversed' ? [-rawN[0], -rawN[1], -rawN[2]] : rawN;
-    }
-    const nU = 12, nV = 4;
-    for (let iu = 0; iu <= nU; iu++) {
-      const uu = uLo + ((uHi - uLo) * iu) / nU;
-      for (let iv = 0; iv <= nV; iv++) {
-        const vv = vLo + ((vHi - vLo) * iv) / nV;
-        samples.push(evaluateSurface(targetFace.surface, uu, vv));
-      }
-    }
+  // The rectangle is expressed in the target face's native NURBS (u, v) parameters, exactly like the upright
+  // quarter path (`quarterAngle`): u/v in [0, 1] map affinely onto the surface knot domain and are evaluated
+  // through the rational surface, never through a linear-in-angle proxy.
+  if (targetFace.surface.kind !== 'surface') {
+    fail('CAPABILITY', 'cylindrical wrap requires a native NURBS cylindrical face carrier');
   }
-  // Also collect boundary loop vertices so trimmed axial bounds are exact.
-  const loopMap = new Map(srcBrep.loops.map(l => [l.id, l]));
-  const coedgeMap = new Map(srcBrep.coedges.map(c => [c.id, c]));
-  const edgeMap = new Map(srcBrep.edges.map(e => [e.id, e]));
-  const vertMap = new Map(srcBrep.vertices.map(v => [v.id, v.point]));
-  const boundaryPts: Point[] = [];
-  for (const lid of targetFace.loops) {
-    const lp = loopMap.get(lid);
-    if (!lp) continue;
-    for (const cid of lp.coedges) {
-      const ce = coedgeMap.get(cid);
-      const ed = ce ? edgeMap.get(ce.edge) : undefined;
-      if (!ed) continue;
-      const v0 = vertMap.get(ed.vertices[0]), v1 = vertMap.get(ed.vertices[1]);
-      if (v0) boundaryPts.push(v0);
-      if (v1) boundaryPts.push(v1);
-    }
-  }
-  const extentPts = boundaryPts.length >= 2 ? boundaryPts : samples;
-  if (extentPts.length < 2) {
-    fail('GEOMETRY', 'cylindrical wrap: could not determine target cylindrical face bounds');
-  }
+  const surface = targetFace.surface;
+  const u0 = rectangle.u[0], u1 = rectangle.u[1], v0 = rectangle.v[0], v1 = rectangle.v[1];
+  const { u: [uLo, uHi], v: [vLo, vHi] } = surfaceDomain(surface);
+  const nu = (u: number): number => uLo + (uHi - uLo) * u;
+  const nv = (v: number): number => vLo + (vHi - vLo) * v;
+  const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
+  const midPoint: Point = evaluateSurface(surface, nu(um), nv(vm));
 
-  let zMin = Infinity, zMax = -Infinity;
-  for (const p of extentPts) {
-    const z = dot3([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], axis);
-    if (z < zMin) zMin = z;
-    if (z > zMax) zMax = z;
-  }
-  const H = zMax - zMin;
-  if (!Number.isFinite(H) || !(H > 1e-4)) {
-    fail('GEOMETRY', 'cylindrical wrap: target cylindrical face has zero axial height');
-  }
-
-  // Establish local orthonormal frame (eX, eY, axis) centered at origin, with eX pointing toward face midpoint.
-  const refPt = midPoint ?? extentPts[0];
-  const relMid: Point = [refPt[0] - origin[0], refPt[1] - origin[1], refPt[2] - origin[2]];
+  // Establish local orthonormal frame (eX, eY, axis) centered at origin, with eX pointing toward the rectangle's
+  // native-parameter midpoint so both rectangle edges map into (-pi, pi) (the public U bound keeps the span < pi).
+  const relMid: Point = [midPoint[0] - origin[0], midPoint[1] - origin[1], midPoint[2] - origin[2]];
   const zMid = dot3(relMid, axis);
   const radialMid: Point = [
     relMid[0] - zMid * axis[0],
@@ -341,35 +298,51 @@ function buildArbitraryAxisCylindricalWrap(
   const eY = unit3(cross3(axis, eX));
   if (!eY) fail('GEOMETRY', 'cylindrical wrap: degenerate local cylindrical frame');
 
-  // Verify outward-facing cylinder wall (refuse concave inner bore walls).
-  if (midOutwardNormal && dot3(midOutwardNormal, eX) < -0.1) {
-    fail('CAPABILITY', 'cylindrical wrap requires an outward-facing cylindrical wall');
-  }
-
-  // Measure angular span around eX in [-pi, pi].
-  let thetaMin = 0, thetaMax = 0;
-  for (const p of (samples.length ? samples : extentPts)) {
+  // Map the rectangle's native u edges through the rational surface to exact local angles, and its native v edges
+  // to exact axial stations. The parametrization may run either way around the axis, so sort the images.
+  const angleAt = (u: number): number => {
+    const p = evaluateSurface(surface, nu(u), nv(vm));
     const rel: Point = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
-    const ang = Math.atan2(dot3(rel, eY), dot3(rel, eX));
-    if (ang < thetaMin) thetaMin = ang;
-    if (ang > thetaMax) thetaMax = ang;
-  }
-  const rawSpan = thetaMax - thetaMin;
-  const span = rawSpan > 1.95 * Math.PI ? 2 * Math.PI : Math.max(1e-3, Math.min(2 * Math.PI, rawSpan));
-  const thetaStart = rawSpan > 1.95 * Math.PI ? -Math.PI : thetaMin;
-
-  const u0 = rectangle.u[0], u1 = rectangle.u[1], v0 = rectangle.v[0], v1 = rectangle.v[1];
-  const alpha = thetaStart + span * u0;
-  const beta = thetaStart + span * u1;
-  const zL = zMin + H * v0;
-  const zU = zMin + H * v1;
+    return Math.atan2(dot3(rel, eY), dot3(rel, eX));
+  };
+  const axialAt = (v: number): number => {
+    const p = evaluateSurface(surface, nu(um), nv(v));
+    return dot3([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], axis);
+  };
+  const a0 = angleAt(u0), a1 = angleAt(u1);
+  const alpha = Math.min(a0, a1), beta = Math.max(a0, a1);
+  const z0n = axialAt(v0), z1n = axialAt(v1);
+  const zL = Math.min(z0n, z1n), zU = Math.max(z0n, z1n);
   if (!(beta > alpha) || radius * (beta - alpha) < 1e-4 || !(zU - zL > 1e-4)) {
     fail('CAPABILITY', 'cylindrical wrap: pad dimensions are below the native minimum length');
   }
 
+  // Footprint audit: across a grid on the pad footprint, material must lie just inside radius R and nothing just
+  // outside it. This refuses inner bore walls (material outside R), ink hanging past a trimmed/cut end of the wall
+  // (no material inside R), and pads that would collide with neighbouring features.
+  // The ray classifier tessellates at 16 segments per quarter (chord sag R(1 - cos(pi/64)) ~ 0.0012 R), so probe
+  // at 0.005 R: comfortably beyond the facet sag yet thin enough to resolve neighbouring walls and bores.
+  const probe = 0.005 * radius;
+  const at = (r: number, theta: number, z: number): Point => {
+    const c = r * Math.cos(theta), s = r * Math.sin(theta);
+    return [
+      origin[0] + c * eX[0] + s * eY[0] + z * axis[0],
+      origin[1] + c * eX[1] + s * eY[1] + z * axis[1],
+      origin[2] + c * eX[2] + s * eY[2] + z * axis[2],
+    ];
+  };
+  const fractions = [1e-3, 0.25, 0.5, 0.75, 1 - 1e-3];
+  for (const fa of fractions) for (const fz of fractions) {
+    const theta = alpha + (beta - alpha) * fa, z = zL + (zU - zL) * fz;
+    if (!isPointInsideBrep(at(radius - probe, theta, z), srcBrep) || isPointInsideBrep(at(radius + probe, theta, z), srcBrep)) {
+      fail('CAPABILITY', 'cylindrical wrap: the pad footprint must lie on an outward-facing portion of the target wall with no material just outside it');
+    }
+  }
+
   // Build exact analytic annular-sector pad in local (eX, eY, axis) frame.
-  // Embed inner radius slightly inside the cylinder wall so booleanAnalytic union has a clean non-coincident seam.
-  const rIn = Math.max(0.01, radius - Math.min(radius * 0.25, 0.5));
+  // The pad's inner face lies exactly on the target cylinder (radius R) so the union never adds material inside R
+  // (a bore or void just under the wall must stay empty). booleanAnalytic merges the coincident cylindrical faces.
+  const rIn = radius;
   const pOutA: [number, number] = [outerRadius * Math.cos(alpha), outerRadius * Math.sin(alpha)];
   const pOutB: [number, number] = [outerRadius * Math.cos(beta), outerRadius * Math.sin(beta)];
   const pInB: [number, number] = [rIn * Math.cos(beta), rIn * Math.sin(beta)];
@@ -401,12 +374,20 @@ function buildArbitraryAxisCylindricalWrap(
   if (!checked.valid || unioned.bodies.length !== 1 || unioned.bodies[0].kind !== 'solid') {
     fail('GEOMETRY', `cylindrical wrap: arbitrary-axis B-rep union failed strict validation: ${checked.issues.join('; ')}`);
   }
+  // Closed-form audit: the union must add exactly the annular sector R..R+h over [alpha, beta] x [zL, zU].
+  // Any deviation means the pad overlapped other material (or the union dropped/duplicated a region): refuse.
+  const expectedAdded = 0.5 * (beta - alpha) * height * (2 * radius + height) * (zU - zL);
+  const srcVolume = brepMassProperties(srcBrep, 1).volume;
+  const addedVolume = brepMassProperties(unioned, 1).volume - srcVolume;
+  if (!(Math.abs(addedVolume - expectedAdded) <= 1e-7 * Math.max(1, srcVolume + expectedAdded))) {
+    fail('GEOMETRY', `cylindrical wrap: union added ${addedVolume} mm^3 instead of the exact pad sector ${expectedAdded} mm^3`);
+  }
 
   const brep = freezeDeep(unioned);
   const rect: FormalPadRectangle = freezeDeep({ u: [u0, u1], v: [v0, v1] });
   const report: CylindricalWrapReport = Object.freeze({
     authority: 'closed-original-radial-reference',
-    coordinates: 'original-native-uv-first-positive-y-quarter',
+    coordinates: 'target-face-native-uv',
     sourceFace: faceName,
     rectangle: rect,
     height,

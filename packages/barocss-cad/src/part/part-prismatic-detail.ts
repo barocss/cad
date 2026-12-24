@@ -63,6 +63,10 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
       const source = target[0].solid;
       if (source.kind !== 'upright' || !lineOnly(source.solid) || source.solid.slabs.length !== 1) {
         // Fallback to general B-Rep surface-emboss / deboss pipeline for shelled, bossed, stepped, or curved housings (#5291).
+        // That pipeline has no cap/material clearance audit, so a requested positive clearance is refused, never dropped.
+        if (typeof f.clearance === 'number' && f.clearance > 0) {
+          fail('CAPABILITY', 'profile relief clearance is only supported on one line-only upright slab; remove clearance for B-Rep surface emboss targets');
+        }
         const embossFeature = {
           id: at,
           kind: 'surface-emboss',

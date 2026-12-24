@@ -238,7 +238,11 @@ test('cylindricalWrapCommand supports arbitrary-axis (+X) cylinder and mounting 
   const builtX = cylindricalWrapCommand.build!(xCtx, { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 3 });
   const evalX = evaluateDoc(builtX, 7);
   assert.ok(evalX.ok, evalX.ok ? '' : evalX.error.detail);
-  assert.ok(evalX.bodies[0].volume! > Math.PI * 100 * 30 + 100);
+  // Native rational-NURBS U mapping (same as the upright quarter path): R10 x 30, u[.1,.4], v[.2,.7], h3 adds 504.2373.
+  const quarterAngle = (u: number) => { const t = 2 * u, s = 1 - t, w = Math.SQRT1_2; return Math.atan2(2 * w * s * t + t * t, s * s + 2 * w * s * t); };
+  const sector = (quarterAngle(0.4) - quarterAngle(0.1)) / 2 * (13 ** 2 - 10 ** 2) * 15;
+  assert.ok(Math.abs(sector - 504.2373064594817) < 1e-9);
+  assert.ok(Math.abs(evalX.bodies[0].volume! - (Math.PI * 100 * 30 + sector)) < 1e-6, `${evalX.bodies[0].volume} vs ${Math.PI * 100 * 30 + sector}`);
   const snapX = evaluateCadPart(toPartDocument(builtX));
   assert.equal(checkBrep(snapX.outputs[0].brep, { strict: true }).valid, true);
 });

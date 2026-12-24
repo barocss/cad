@@ -9,7 +9,7 @@ import { buildGeneralCylindricalWrap, isOriginFactorTwoCandidate } from './cylin
 /** A bounded reference feature. The stored surfaces approximate this closed reference. */
 export interface CylindricalWrapReport {
   readonly authority: 'closed-original-radial-reference';
-  readonly coordinates: 'original-native-uv-first-positive-y-quarter';
+  readonly coordinates: 'original-native-uv-first-positive-y-quarter' | 'target-face-native-uv';
   readonly sourceFace: string;
   readonly rectangle: FormalPadRectangle;
   readonly height: number;
