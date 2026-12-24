@@ -70,8 +70,9 @@ test('#5287: box -> top 4-edge fillet R3 -> vertical chamfer 2 -> through-hole D
       version: 1,
       units: 'mm',
       parameters: {},
-      features: [sk1, b1, f1, ch1, h1, { id: 'sh1', kind: 'shell', target: 'h1', openFaces: ['b1.top'], thickness }],
+      features: [sk1, b1, f1, ch1, h1, { id: 'sh1', kind: 'shell', target: 'h1', open: ['b1.top'], thickness }],
     }), 'sh1').brep;
+    assert.equal(shOut.shells.length, 1, `expected open shell to have 1 shell, got ${shOut.shells.length}`);
     const report = checkBrep(shOut, { strict: true });
     assert.equal(report.valid, true, JSON.stringify(report.issues));
     const v = brepMassProperties(shOut, 1).volume;
@@ -116,8 +117,14 @@ test('#5269: drafted (3 deg) arc-loop extrude -> hole -> split -> fillet R1.5 ->
       version: 1,
       units: 'mm',
       parameters: {},
-      features: [sk2, ex2, h2, sp2, fil2, { id: 'sh2', kind: 'shell', target: 'fil2', openFaces: [bottomFace.name], thickness }],
+      features: [sk2, ex2, h2, sp2, fil2, { id: 'sh2', kind: 'shell', target: 'fil2', open: [bottomFace.name], thickness }],
     }), 'sh2').brep;
+    assert.equal(shBrep.shells.length, 1, `expected open shell to have 1 shell at t=${thickness}, got ${shBrep.shells.length}`);
+    // The open rim must stay flush with the opened bottom (z = 0): before the fix the drafted wall slab's corner ear
+    // dipped to z ~ -0.03..-0.07 at t = 0.5 / 1.2 and made a 3-use edge (SHELL_WALL_UNION).
+    const zs = shBrep.vertices.map(vx => vx.point[2]);
+    assert.ok(Math.min(...zs) > -1e-6, `open rim dips below z=0 at t=${thickness}: min z ${Math.min(...zs)}`);
+    assert.ok(Math.max(...zs) < 20 + 1e-6, `shell exceeds solid top at t=${thickness}: max z ${Math.max(...zs)}`);
     const report = checkBrep(shBrep, { strict: true });
     assert.equal(report.valid, true, JSON.stringify(report.issues));
     const v = brepMassProperties(shBrep, 1).volume;
@@ -125,4 +132,14 @@ test('#5269: drafted (3 deg) arc-loop extrude -> hole -> split -> fillet R1.5 ->
     vols.push(v);
   }
   assert.ok(vols[2] > vols[1] && vols[1] > vols[0], `expected strictly increasing shell volumes: ${vols.join(' < ')}`);
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [sk2, ex2, h2, sp2, fil2, { id: 'sh2_over', kind: 'shell', target: 'fil2', open: [bottomFace.name], thickness: 8 }],
+    }),
+    /leaves no hollow/,
+  );
 });

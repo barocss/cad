@@ -590,7 +590,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   const slabs: Brep[] = [], revolutions: { R: Revolution; face: BrepFace; name: string; sh: Shape }[] = [];
   let usedObliqueGeometry = false;
   // Faces on one plane (or one cylinder) — a face split by an earlier Boolean — share one slab.
-  const planes: { n: Point; o: Point; e1: Point; e2: Point; regions: CurveRegion2[]; bounding?: boolean; faces: BrepFace[] }[] = [];
+  const planes: { n: Point; o: Point; e1: Point; e2: Point; regions: CurveRegion2[]; bounding?: boolean; sampled?: boolean; faces: BrepFace[] }[] = [];
   /** A cylinder face's rectangle and which of its sides the slab stops at (angle start, end; height low, high). */
   type Rect = { th0: number; span: number; z0: number; z1: number; stop: [boolean, boolean, boolean, boolean]; growLow?: number; growHigh?: number; acrossNeighbors?: { k: 2 | 3; faceId: string }[] };
   const cylinders: { c: Point; a: Point; r: number; out: number; e1: Point; e2: Point; rects: Rect[]; name: string }[] = [];
@@ -677,6 +677,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
           refuse(`face ${name} is bounded by a curve that is not a line or an arc`);
         }
         usedObliqueGeometry = true;
+        P.sampled = true;
       }
       const rings = parsed.map(r => unify(r!));
       P.regions.push({ outer: rings[L.findIndex(l => l.outer)], holes: rings.filter((_, k) => !L[k].outer) });
@@ -843,7 +844,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
         }
       }
       return t;
-    }, tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol);
+    }, tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol, !!P.sampled);
     const prism = brepFromPrismatic(prismaticExtrude(ringsOf(grown), -t, out), { id: `${id}_p${k}` });
     slabs.push(transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [o[0], o[1], o[2]] }));
   });
@@ -1054,7 +1055,12 @@ function stripBeyondFlush(ring: readonly CurveSegment2[], i: number, G: number, 
  * edge is one of two lines (the offsets meeting there), else a round; the strip beyond each side that does not grow
  * taken off, and the region itself kept whole. Grown by t everywhere it is the region grown by the wall (D106).
  */
-export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | undefined) => number, mitre: (tag: string | undefined) => boolean, t: number, tol: number): CurveRegion2[] {
+export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | undefined) => number, mitre: (tag: string | undefined) => boolean, t: number, tol: number, flushMitre = false): CurveRegion2[] {
+  // A stopped concave (mitre) side normally takes off only the strip within its own normals. On a plane whose boundary
+  // was chord-sampled from a non-circular trim (e.g. a drafted wall cut by a cone/ellipse, #5269) the sampled growing
+  // neighbour leaves a corner ear past the stopped side's end that pokes below the open face; `flushMitre` extends
+  // that strip past convex corners (as for non-mitre stopped sides) so the ear is sheared flush.
+  const stopStrip = (ring: readonly CurveSegment2[], i: number, G: number) => mitre(ring[i].tag) && !flushMitre ? stripBeyond(ring[i], G) : stripBeyondFlush(ring, i, G, g);
   // Every side grown by the wall or not at all, and no corner of two growing sides at a concave edge: the region grown
   // by the wall (rounds at every corner), less the strips beyond the sides it stops at — as before D107, to the bit.
   const rings = ringsOf(regions), simple = rings.every(ring => ring.every((s, i) => {
@@ -1062,13 +1068,13 @@ export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | 
     return (gs === 0 || gs === t) && !(gs > 0 && gn > 0 && s.kind === 'line' && n.kind === 'line' && (mitre(s.tag) || mitre(n.tag)) && turnsLeft(s, n));
   }));
   if (simple) {
-    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? (mitre(s.tag) ? stripBeyond(s, 1.5 * t) : stripBeyondFlush(ring, i, 1.5 * t, g)) : [])), grown = growSection(regions, t, tol);
+    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? stopStrip(ring, i, 1.5 * t) : [])), grown = growSection(regions, t, tol);
     return cut.length ? booleanCurveRegions(ringsOf(booleanCurveRegions(ringsOf(grown), cut, 'difference', tol)), rings, 'union', tol) : grown;
   }
   const add: CurveSegment2[][] = [], cut: CurveSegment2[][] = [];
   for (const ring of ringsOf(regions)) ring.forEach((s, i) => {
     const gs = g(s.tag);
-    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...(mitre(s.tag) ? stripBeyond(s, 1.5 * Math.max(t, gs)) : stripBeyondFlush(ring, i, 1.5 * Math.max(t, gs), g)));
+    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...stopStrip(ring, i, 1.5 * Math.max(t, gs)));
     const n = ring[(i + 1) % ring.length], gn = g(n.tag);
     if (!(gs > 0 || gn > 0)) return;
     const d1 = tangentAt(s, 1), d2 = tangentAt(n, 0), v = endOf(s, 1);
