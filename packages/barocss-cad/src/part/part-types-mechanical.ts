@@ -179,8 +179,9 @@ export type CadPartMechanicalFeature = Base & (
     readonly hingeEdge?: string; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Move a named end cap of a rectangular taper in its outward direction and continue its original side planes. */
   | { readonly kind: 'offset-face'; readonly target: string; readonly face: string; readonly distance: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
-  /** Replace a supported planar face with a tilted plane and keep the remaining supports. */
-  | { readonly kind: 'replace-face'; readonly target: string; readonly face: string; readonly plane: { readonly origin: Point; readonly normal: Point }; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Replace a supported planar face with a tilted plane or an independent open surface sheet (#5296). */
+  | { readonly kind: 'replace-face'; readonly target: string; readonly face: string; readonly plane: { readonly origin: Point; readonly normal: Point }; readonly sheet?: never; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'replace-face'; readonly target: string; readonly face: string; readonly sheet: string; readonly plane?: never; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Heal a sole circular through bore, fillet, chamfer, or (with `generalized: true`) general face set via `deleteFacesAndHeal` (#3619). */
   | {
       readonly kind: 'delete-face';

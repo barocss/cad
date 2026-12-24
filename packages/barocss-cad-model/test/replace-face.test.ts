@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { editSavedOffsetFaceCommand } from '../src/app/offsetFaceEdit';
+import { replaceFaceCommand } from '../src/app/replaceFaceCommand';
 import { offsetFaceCommand } from '../src/app/profileCommands';
 import { brepMassProperties, checkBrep, faceGeometry } from '@barocss/cad';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
@@ -613,4 +614,57 @@ test('a pending bored wall image and exact inspection share one candidate review
   const current = await call(await stateOf(read.doc), { action: 'render', expectedRevision: meta.revision });
   assert.ok(!current.isError, current.content);
   assert.equal(current.images?.[0].data, png);
+});
+
+test('Replace face accepts an independent open curved surface sheet via replaceFaceCommand and evaluateDoc (#5296)', async () => {
+  // Exact #5296 StudioDoc workflow: 40x40x20 mm box + open 3-pt arc on XZ plane + Surface Extrude (50 mm symmetric)
+  const R = 30.4, cz = 5;
+  const endZ = cz + Math.sqrt(R * R - 24.8 * 24.8);
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 20 });
+  // XZ plane: origin [0, 0, 0], normal [0, -1, 0], xAxis [1, 0, 0] => local (u, v) -> world (u, 0, v)
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'loop',
+    closed: false,
+    plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    segments: [{ kind: 'arc', start: [-24.8, endZ], end: [24.8, endZ], center: [0, cz], direction: 'cw' }],
+    end: [24.8, endZ],
+  });
+  doc = withNode(doc, {
+    kind: 'surface-extrude',
+    version: 1,
+    sketch: 2,
+    direction: 'symmetric',
+    distance: 50,
+  });
+  const st = await stateOf(doc);
+  const boxIdx = st.bodies.findIndex(b => b.ref?.node === 1);
+  const sheetIdx = st.bodies.findIndex(b => b.ref?.node === 3);
+  assert.ok(boxIdx >= 0 && sheetIdx >= 0);
+  assert.equal(st.bodies[sheetIdx].topology?.kind, 'sheet');
+  const topFaceIdx = st.bodies[boxIdx].mesh.faces.findIndex(f => f.name === 'n1.top');
+  assert.ok(topFaceIdx >= 0);
+
+  const ctx = {
+    doc,
+    bodies: st.bodies,
+    selection: { faces: [{ body: boxIdx, face: topFaceIdx }], edges: [], bodies: [] },
+  };
+  assert.equal(replaceFaceCommand.available(ctx).ok, true);
+  const pickedValues = replaceFaceCommand.onPick!(ctx, {}, { face: { body: sheetIdx, face: 0 }, edge: null, body: sheetIdx });
+  assert.ok(pickedValues && !('error' in pickedValues), JSON.stringify(pickedValues));
+  const built = replaceFaceCommand.build!(ctx, pickedValues);
+  const ev = await evaluate(built);
+  assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+  const replacedBrep = partBreps(built).find(b => b.key === 'b4')?.brep;
+  assert.ok(replacedBrep);
+  assert.equal(checkBrep(replacedBrep, { strict: true }).valid, true);
+  const exactVol = 40 * (5 * 40 + 20 * Math.sqrt(R * R - 400) + R * R * Math.asin(20 / R));
+  near(brepMassProperties(replacedBrep, 1).volume, exactVol, 0.05);
+
+  // Save/Open round-trip preserves sheet target
+  const opened = await readStudioFile(encodeStudioFile(built));
+  assert.ok('doc' in opened);
+  assert.deepEqual(opened.doc, built);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep, evaluateCadPart, evaluateCurve } from '@barocss/cad';
+import { brepMassProperties, checkBrep, evaluateCadPart, evaluateCurve, sweepSolid } from '@barocss/cad';
 import {
   applyFillet3DCornerToSkeleton,
   bend3DSegmentToArc,
@@ -351,4 +351,44 @@ test('#3564 (4b): 3D S-curve Cubic Bézier skeleton path sweeps into strict wate
     Math.abs(actualVol - expectedVol) / expectedVol < 0.015,
     `3D Bézier sweep volume ${actualVol} mm³ must match exact Pappus volume ${expectedVol} mm³`,
   );
+});
+
+test('skeletonPathToSweepCurve deduplicates identical overlapping open arc segments without fold-back (#5277)', () => {
+  const r = 12.4;
+  const sweep = (140 * Math.PI) / 180;
+  const p0: [number, number, number] = [r, 0, 0];
+  const pMid: [number, number, number] = [r * Math.cos(sweep * 0.5), r * Math.sin(sweep * 0.5), 0];
+  const p1: [number, number, number] = [r * Math.cos(sweep), r * Math.sin(sweep), 0];
+
+  // Duplicate identical arc segments on [0, 1] must collapse to one open arc rail (NOT fold back 0->1->0)
+  const deduped = skeletonPathToSweepCurve({
+    points: [p0, p1],
+    segments: [[0, 1], [0, 1]],
+    curves: [{ kind: 'arc', mid: pMid }, { kind: 'arc', mid: pMid }],
+  });
+  assert.equal(deduped.ok, true);
+  if (!deduped.ok) return;
+  assert.equal(deduped.closed, false);
+  const expectedLen = r * sweep;
+  assert.ok(Math.abs(deduped.totalLengthMm - expectedLen) < 1e-3, `expected arc length ${expectedLen}, got ${deduped.totalLengthMm}`);
+
+  // Build Ø8×1.5 hollow pipe along the converted 3D arc path -> must pass strict B-Rep check with exact Pappus volume
+  const outer = Array.from({ length: 24 }, (_, i) => [4 * Math.cos((2 * Math.PI * i) / 24), 4 * Math.sin((2 * Math.PI * i) / 24)] as [number, number]);
+  const hole = Array.from({ length: 24 }, (_, i) => [2.5 * Math.cos((-2 * Math.PI * i) / 24), 2.5 * Math.sin((-2 * Math.PI * i) / 24)] as [number, number]);
+  const pipe = sweepSolid({ id: 'pipe_arc_5277', outer, holes: [hole], path: deduped.curve });
+  assert.equal(checkBrep(pipe, { strict: true }).valid, true);
+  const expectedVol = Math.PI * (4 * 4 - 2.5 * 2.5) * expectedLen;
+  const actualVol = brepMassProperties(pipe, 1).volume;
+  assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 0.02, `hollow pipe vol ${actualVol} vs Pappus ${expectedVol}`);
+
+  // Distinct arcs sharing endpoints (closed circle of two semicircles) must STILL stay closed (not deduplicated!)
+  const closedLens = skeletonPathToSweepCurve({
+    points: [[r, 0, 0], [-r, 0, 0]],
+    segments: [[0, 1], [1, 0]],
+    curves: [{ kind: 'arc', mid: [0, r, 0] }, { kind: 'arc', mid: [0, -r, 0] }],
+  });
+  assert.equal(closedLens.ok, true);
+  if (!closedLens.ok) return;
+  assert.equal(closedLens.closed, true);
+  assert.ok(Math.abs(closedLens.totalLengthMm - 2 * Math.PI * r) < 1e-3);
 });

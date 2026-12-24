@@ -3,6 +3,7 @@ import { profileReliefWithTool, type ReliefSketch } from '../features/profile-re
 import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
+import { surfaceEmbossPartOperation } from './part-surface-emboss.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, CadPartPoint3, Part, Result, Solid } from './part-types.js';
 import type { Tools } from './part-model.js';
 
@@ -51,8 +52,6 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
       if (f.clearance !== undefined && (typeof f.clearance !== 'number' || !Number.isFinite(f.clearance) || f.clearance < 0 || f.clearance > CadPartLimits.length)) fail('INPUT', 'profile relief clearance must be a finite nonnegative native length');
       if (!Array.isArray(names) || !names.length || names.length > CadPartLimits.edges) fail('INPUT', 'profile relief needs 1..64 distinct component sketch references');
       if (target.length !== 1) fail('REFERENCE', 'profile relief target must be one nonempty solid');
-      const source = target[0].solid;
-      if (source.kind !== 'upright' || !lineOnly(source.solid) || source.solid.slabs.length !== 1) fail('CAPABILITY', 'profile relief requires one line-only upright slab');
       const seen = new Set<string>(), sketches: ReliefSketch[] = [];
       for (const name of names as unknown[]) {
         if (typeof name !== 'string' || !name || seen.has(name)) fail('INPUT', 'profile relief needs distinct component sketch names');
@@ -60,6 +59,26 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         const sketch = ref(name, 'component sketch').result;
         if (sketch.kind !== 'sketch') fail('REFERENCE', 'profile relief component references must name sketches');
         sketches.push(sketch as Extract<Result, { kind: 'sketch' }>);
+      }
+      const source = target[0].solid;
+      if (source.kind !== 'upright' || !lineOnly(source.solid) || source.solid.slabs.length !== 1) {
+        // Fallback to general B-Rep surface-emboss / deboss pipeline for shelled, bossed, stepped, or curved housings (#5291).
+        // That pipeline has no cap/material clearance audit, so a requested positive clearance is refused, never dropped.
+        if (typeof f.clearance === 'number' && f.clearance > 0) {
+          fail('CAPABILITY', 'profile relief clearance is only supported on one line-only upright slab; remove clearance for B-Rep surface emboss targets');
+        }
+        const embossFeature = {
+          id: at,
+          kind: 'surface-emboss',
+          target: f.target,
+          faces: [face],
+          sketches: names as string[],
+          mode: mode === 'engrave' ? 'deboss' : 'emboss',
+          depth: f.depth,
+          projection: 'along-direction',
+          ...(f.expect !== undefined ? { expect: f.expect } : {}),
+        } as unknown as CadPartFeature & Record<string, unknown>;
+        return surfaceEmbossPartOperation(embossFeature, t);
       }
       return () => {
         const { solid, tool } = profileReliefWithTool((source as Extract<Solid, { kind: 'upright' }>).solid, brepOf(target[0], at), face as string, sketches, depth, mode as 'emboss' | 'engrave', f.clearance as number | undefined, at, fail);

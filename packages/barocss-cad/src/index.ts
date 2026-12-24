@@ -587,6 +587,7 @@ export {
   type ExtendSurfaceMode, type ExtendBoundarySide, type ExtendSurfaceOptions, type ExtendSurfaceReport, type ExtendSurfaceResult,
   type TrimKeepSide, type TrimSurfaceTool, type TrimSurfaceOptions, type TrimSurfaceReport, type TrimSurfaceResult,
 } from './features/trim-extend-surface.js';
+export { replaceFaceWithSheet, type ReplaceFaceWithSheetOptions } from './features/replace-face-sheet.js';
 export {
   boundaryFillSolid, inspectBoundaryFillCells, BoundaryFillError,
   type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,

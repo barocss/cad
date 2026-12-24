@@ -114,6 +114,7 @@ export function resolveOffsetPlaneDistance(doc: StudioDoc, binding: OffsetPlaneR
 
 export function resolveReplacementPlane(doc: StudioDoc, node: ReplaceFaceNode, prefix: CadPartFeature[], build?: BuildPart) {
   const missing = (reason: string) => refusal('BAD_REFERENCE', `Replace face: ${reason}`);
+  if (!node.target) throw missing('a reference plane is required.');
   const face = node.faces[0];
   const originalSweep = pairedFiveSpanOppositeReplacementSourceIndex(doc.nodes, node.parent.node, face);
   const pairedCap = originalSweep !== undefined || isPairedFiveSpanCapPlaneSource(doc.nodes, node.parent.node, face);

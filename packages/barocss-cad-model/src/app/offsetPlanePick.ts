@@ -16,7 +16,7 @@ export function isReferencePlaneEdit(command: string, values: Values): boolean {
 }
 
 export function awaitingOffsetPlane(command: string, values: Values): boolean {
-  return isReferencePlaneEdit(command, values) && values.endFace === undefined && values.keepPlane !== 1;
+  return isReferencePlaneEdit(command, values) && values.endFace === undefined && values.sheetBody === undefined && values.keepPlane !== 1;
 }
 
 const OFFSET_DISTANCE_FIELD: Field = { key: 'd', label: 'Offset', kind: 'mm', when: values => values.offsetMode !== 'to-plane' };

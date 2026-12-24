@@ -497,6 +497,25 @@ function holeShape(stored: SketchNode, index: number, loop: LoopSegment[], ids: 
   return loopShape(loop);
 }
 
+function sameOpenPolygonGeometry(a: Polygon, b: Polygon, tol = 1e-5): boolean {
+  if (a.closed || b.closed || a.points.length !== b.points.length || a.points.length < 2) return false;
+  const n = a.points.length;
+  const ptEq = (p: readonly [number, number], q: readonly [number, number]) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1]) <= tol;
+  const bulgeEq = (ba: number, bb: number) => Math.abs(ba - bb) <= 1e-5 * Math.max(1, Math.abs(ba), Math.abs(bb));
+  let forward = true;
+  for (let i = 0; i < n; i++) {
+    if (!ptEq(a.points[i], b.points[i])) { forward = false; break; }
+    if (i < n - 1 && !bulgeEq(a.bulges?.[i] ?? 0, b.bulges?.[i] ?? 0)) { forward = false; break; }
+  }
+  if (forward) return true;
+  for (let i = 0; i < n; i++) {
+    if (!ptEq(a.points[i], b.points[n - 1 - i])) return false;
+    if (i < n - 1 && !bulgeEq(a.bulges?.[i] ?? 0, -(b.bulges?.[n - 2 - i] ?? 0))) return false;
+  }
+  return true;
+}
+
 /**
  * The shapes of a sketch node: the main profile, then its other regions and holes — each with its sides' ids (R10a,
  * D86): the node's `sideTags`, or, for a node from before them, new ones in the order its loops run, with `positional`
@@ -578,7 +597,11 @@ function extractSketchShapes(
   const done = loops.filter(x => !!x.s
     && !attached.some(c => sameCircle(x.s, c))
     && !derived.some(d => d.sideId === x.ids[0] || sameCircle(x.s, d))).map(x => ({ ...x.s!, ids: x.ids }) as SketchShape);
-  return { shape, done: [...done, ...sketchTextsToShapes(node.texts, params), ...constructionOf(node)], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
+  const mainOpenPoly = shape?.kind === 'polygon' && !shape.closed ? shape : null;
+  const constructionShapes = mainOpenPoly
+    ? constructionOf(node).filter(c => !(c.kind === 'polygon' && !c.construction && sameOpenPolygonGeometry(mainOpenPoly, c)))
+    : constructionOf(node);
+  return { shape, done: [...done, ...sketchTextsToShapes(node.texts, params), ...constructionShapes], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
 }
 
 export function sketchShapes(stored: SketchNode, params: Params = {}): {

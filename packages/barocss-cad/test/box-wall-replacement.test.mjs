@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CadPartError, checkBrep, evaluateCadPart, faceGeometry } from '../dist/index.js';
+import { CadPartError, checkBrep, evaluateCadPart, extrudeProfileWithHoles, extrudeSurfaceSheet, faceGeometry, replaceFaceWithSheet } from '../dist/index.js';
+import { makeLShapePolygon2D } from './helpers/adversarial-fixtures.mjs';
 import { brepMassProperties } from '../dist/brep/solid-mass.js';
 import {
   boxCapOffsetFrame, boxFaceReplacementFrame, boxWallReplacementFrame, draftedCapReplacementFrame, draftedFaceOffsetFrame, draftedWallReplacementFrame,
@@ -312,4 +313,85 @@ test('Replace face refuses corner collapse, unsupported slope and stale picks', 
   refuses({ expect: { [face]: { kind: 'plane', at: [40, 15, 5], dir: [0, 1, 0], size: 300 } } }, 'REFERENCE', /REFERENCE_MOVED/);
 
   assert.equal(offsetBoxCapIfAdmitted(before, face, 2), undefined, 'the existing cap helper does not admit wall offsets');
+});
+
+test('Replace face with independent open curved surface sheet (analytic arc extrusion & NURBS freeform) (#5296)', () => {
+  // 1. Exact #5296 repro: 40x40x20 mm box + extruded open 3-pt arc (R=30.4 mm, 50 mm symmetric)
+  const box40 = extrudeProfileWithHoles({
+    id: 'box40',
+    outer: [
+      { kind: 'line', start: [-20, -20] },
+      { kind: 'line', start: [20, -20] },
+      { kind: 'line', start: [20, 20] },
+      { kind: 'line', start: [-20, 20] },
+    ],
+    from: 0,
+    height: 20,
+  });
+  const R = 30.4, cz = 5;
+  const a0 = Math.atan2(22.58 - cz, -24.8), a1 = Math.atan2(22.58 - cz, 24.8);
+  const dTheta = a1 - a0, count = 2, d = dTheta / count, w = Math.cos(d / 2), rMid = R / w;
+  const pts = [], wts = [], knots = [0, 0, 0];
+  const at = (ang, rr) => [rr * Math.cos(ang), 0, cz + rr * Math.sin(ang)];
+  pts.push(at(a0, R)); wts.push(1);
+  for (let k = 0; k < count; k++) {
+    const ta = a0 + d * k, tb = ta + d, tm = (ta + tb) / 2;
+    pts.push(at(tm, rMid), at(tb, R));
+    wts.push(w, 1);
+    knots.push(...(k === count - 1 ? [1, 1, 1] : [0.5, 0.5]));
+  }
+  const arcCurve = { kind: 'curve', id: 'arc1', degree: 2, knots, controlPoints: pts, weights: wts };
+  const archSheet = extrudeSurfaceSheet({ id: 'arch_sheet', curves: [arcCurve], axis: [0, 1, 0], direction: 'symmetric', distance: 50 }).brep;
+  assert.equal(archSheet.bodies[0].kind, 'sheet');
+
+  const topFaceObj = box40.faces.find(f => {
+    const g = faceGeometry(f);
+    return g.kind === 'plane' && g.n[2] > 0.99 && Math.abs(g.o[2] - 20) < 1e-6;
+  });
+  const topFace = topFaceObj?.name ?? topFaceObj?.id;
+  assert.ok(topFace);
+  const replaced = replaceFaceWithSheet(box40, topFace, archSheet, { id: 'rf_arch' });
+  assert.equal(checkBrep(replaced, { strict: true }).valid, true);
+  assert.ok(replaced.faces.some(f => f.analytic?.kind === 'cylinder'), 'analytic cylindrical arch face preserved');
+  const exactVol = 40 * (5 * 40 + 20 * Math.sqrt(R * R - 400) + R * R * Math.asin(20 / R));
+  close(brepMassProperties(replaced, 1).volume, exactVol, 0.05);
+
+  // 2. NURBS freeform curved sheet (cubic S-wave curve extruded into an open NURBS sheet)
+  const waveCurve = {
+    kind: 'curve', id: 'wave1', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [[-26, 0, 22], [-8, 0, 32], [8, 0, 14], [26, 0, 26]],
+    weights: [1, 1, 1, 1],
+  };
+  const waveSheet = extrudeSurfaceSheet({ id: 'wave_sheet', curves: [waveCurve], axis: [0, 1, 0], direction: 'symmetric', distance: 50 }).brep;
+  const waveReplaced = replaceFaceWithSheet(box40, topFace, waveSheet, { id: 'rf_wave' });
+  assert.equal(checkBrep(waveReplaced, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(waveReplaced, 1).volume > 25000);
+
+  // 3. Non-convex L-shape solid replaced with open curved sheet (Pillar 2)
+  const lPts = makeLShapePolygon2D().map(([x, y]) => [x - 20, y - 20]);
+  const lSolid = extrudeProfileWithHoles({
+    id: 'l_solid',
+    outer: lPts.map(start => ({ kind: 'line', start })),
+    from: 0,
+    height: 18,
+  });
+  const lTopObj = lSolid.faces.find(f => {
+    const g = faceGeometry(f);
+    return g.kind === 'plane' && g.n[2] > 0.99 && Math.abs(g.o[2] - 18) < 1e-6;
+  });
+  const lTop = lTopObj?.name ?? lTopObj?.id;
+  assert.ok(lTop);
+  const lReplaced = replaceFaceWithSheet(lSolid, lTop, archSheet, { id: 'rf_l' });
+  assert.equal(checkBrep(lReplaced, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(lReplaced, 1).volume > 300 * 18);
+
+  // 4. Adversarial refusals: under-coverage sheet, opposite-crossing sheet, non-sheet solid
+  const narrowSheet = extrudeSurfaceSheet({ id: 'narrow', curves: [arcCurve], axis: [0, 1, 0], direction: 'symmetric', distance: 10 }).brep;
+  assert.throws(() => replaceFaceWithSheet(box40, topFace, narrowSheet), /does not completely cover/);
+
+  const lowArcCurve = { ...arcCurve, controlPoints: arcCurve.controlPoints.map(([x, y, z]) => [x, y, z - 40]) };
+  const lowSheet = extrudeSurfaceSheet({ id: 'low', curves: [lowArcCurve], axis: [0, 1, 0], direction: 'symmetric', distance: 50 }).brep;
+  assert.throws(() => replaceFaceWithSheet(box40, topFace, lowSheet), /opposite side/);
+
+  assert.throws(() => replaceFaceWithSheet(box40, topFace, box40), /open surface sheet/);
 });

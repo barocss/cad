@@ -305,3 +305,105 @@ test('cylindrical wrap: downstream features (translate, boolean, hole, fillet, e
     ],
   }), e => e instanceof CadPartError && e.feature === 'w' && e.code === 'CAPABILITY');
 });
+
+// #5291: arbitrary-axis wrap maps the rectangle through the target face's native rational NURBS (u, v) exactly like
+// the upright quarter path, so every axis yields the same closed-form annular-sector volume.
+const wrapPartDoc = (features, target, face, rectangle, height) => ({
+  format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+  features: face ? [...features, { id: 'wrap', kind: 'cylindrical-wrap', target, faces: [face], rectangle, height }] : features,
+});
+const sectorVolume = (r, h, rect, length) => (angle(rect.u[1]) - angle(rect.u[0])) / 2 * ((r + h) ** 2 - r * r) * length * (rect.v[1] - rect.v[0]);
+function wrapDelta(features, target, face, rectangle = bounds, height = 3) {
+  const [source] = evaluateCadPart(wrapPartDoc(features, target)).outputs.slice(-1);
+  const [wrapped] = evaluateCadPart(wrapPartDoc(features, target, face, rectangle, height)).outputs.slice(-1);
+  const report = checkBrep(wrapped.brep, { strict: true });
+  assert.equal(report.valid, true, report.issues.join('\n'));
+  return { dV: massPropertiesOf(wrapped, 1).volume - massPropertiesOf(source, 1).volume, wrapped };
+}
+const AXES = {
+  z: undefined,
+  x: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+  y: { origin: [3, 0, -4], normal: [0, 1, 0], xAxis: [0, 0, 1] },
+  tilted: { origin: [15, -10, 5], normal: [-0.8, 0, 0.6], xAxis: [0.6, 0, 0.8] },
+};
+const tubeFeatures = (plane, bore) => [
+  { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, ...(plane ? { plane } : {}) },
+  { id: 't', kind: 'extrude', sketch: 'c', height: 30 },
+  ...(bore ? [
+    { id: 'b', kind: 'sketch', profile: 'circle', center: [0, 0], radius: bore, ...(plane ? { plane } : {}) },
+    { id: 'bc', kind: 'extrude', sketch: 'b', height: 30 },
+    { id: 'tube', kind: 'difference', target: 't', tool: 'bc' },
+  ] : []),
+];
+
+test('cylindrical wrap: Z (upright), X, Y and tilted axes agree on the native-UV closed-form sector volume (#5291)', () => {
+  const expected = sectorVolume(10, 3, bounds, 30);
+  close(expected, 504.2373064594817, 1e-9);
+  for (const [name, plane] of Object.entries(AXES)) {
+    // The upright Z path keeps its exact first-quarter carrier contract (side0#2 only); other axes accept either wall.
+    for (const face of name === 'z' ? ['t.side0#2'] : ['t.side0#2', 't.side0#1']) {
+      const { dV, wrapped } = wrapDelta(tubeFeatures(plane), 't', face);
+      close(dV, expected, 1e-6);
+      assert.equal(wrapped.cylindricalWrap.coordinates, name === 'z' ? 'original-native-uv-first-positive-y-quarter' : 'target-face-native-uv');
+    }
+  }
+  // Tilted, off-origin R8 x 24 with h = 2.5 keeps its own closed form.
+  const tilted = [
+    { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: AXES.tilted },
+    { id: 't', kind: 'extrude', sketch: 'c', height: 24 },
+  ];
+  close(wrapDelta(tilted, 't', 't.side0#2', bounds, 2.5).dV, sectorVolume(8, 2.5, bounds, 24), 1e-6);
+});
+
+test('cylindrical wrap: thin tube (R10, bore R9.7) never fills the bore under the pad on any axis (#5291)', () => {
+  const expected = sectorVolume(10, 3, bounds, 30);
+  for (const plane of [AXES.z, AXES.x, AXES.tilted]) {
+    const { dV, wrapped } = wrapDelta(tubeFeatures(plane, 9.7), 'tube', 't.side0#2');
+    close(dV, expected, 1e-6);
+    close(dV, 504.2373064594817, 1e-6);
+    // Only the original wall/bore radii and the pad outer radius remain: no embedded r = 9.5 band face.
+    for (const f of wrapped.brep.faces) {
+      if (f.analytic?.kind !== 'cylinder') continue;
+      const r = f.analytic.radius;
+      assert.ok([9.7, 10, 13].some(k => Math.abs(r - k) < 1e-9), `unexpected cylinder radius ${r}`);
+    }
+  }
+});
+
+test('cylindrical wrap: mounting boss on shelled housing adds the exact sector; refusals for bore walls, cut ends and collisions (#5291)', () => {
+  const housing = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 24 },
+    { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 2 },
+    { id: 'bossSk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 2], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'bossCyl', kind: 'extrude', sketch: 'bossSk', height: 14 },
+    { id: 'housing', kind: 'union', target: 'sh', tool: 'bossCyl' },
+  ];
+  const [h] = evaluateCadPart(wrapPartDoc(housing)).outputs;
+  const bossWall = h.brep.faces.find(f => f.analytic?.kind === 'cylinder' && Math.abs(f.analytic.radius - 5) < 0.01)?.name;
+  assert.ok(bossWall, 'mounting boss outer cylindrical wall must exist on shelled housing');
+  close(wrapDelta(housing, 'housing', bossWall, bounds, 2).dV, sectorVolume(5, 2, bounds, 14), 1e-6);
+
+  const refusedWrap = (features, target, face, rectangle = bounds, height = 3, pattern) => {
+    const doc = wrapPartDoc(features, target, face, rectangle, height), before = structuredClone(doc);
+    assert.throws(() => evaluateCadPart(doc), e => e instanceof CadPartError && e.feature === 'wrap' && (!pattern || pattern.test(e.message)));
+    assert.deepEqual(doc, before);
+  };
+  // Inner bore wall: material lies just outside R.
+  refusedWrap(tubeFeatures(AXES.z, 9.7), 'tube', 'bc.side0#2', bounds, 3, /outward-facing/);
+  // Ink hanging past a slanted cut end of the wall: no material just inside R.
+  const slant = [...tubeFeatures(AXES.x),
+    { id: 'ks', kind: 'sketch', profile: 'rectangle', min: [-40, -40], max: [40, 40], plane: { origin: [22, 0, 0], normal: [Math.SQRT1_2, 0, Math.SQRT1_2], xAxis: [0, 1, 0] } },
+    { id: 'k', kind: 'extrude', sketch: 'ks', height: 40 },
+    { id: 'cut', kind: 'difference', target: 't', tool: 'k' }];
+  refusedWrap(slant, 'cut', 't.side0#2', { u: [0.1, 0.4], v: [0.5, 0.95] }, 3, /outward-facing/);
+  close(wrapDelta(slant, 'cut', 't.side0#2').dV, sectorVolume(10, 3, bounds, 30), 1e-6);
+  // A plate floating 1 mm above the wall (joined by a web) collides with the raised pad: closed-form audit refuses.
+  const X = AXES.x;
+  const plate = [...tubeFeatures(X),
+    { id: 'ws', kind: 'sketch', profile: 'rectangle', min: [-1, 9], max: [1, 12], plane: X }, { id: 'web', kind: 'extrude', sketch: 'ws', height: 30 },
+    { id: 'u1', kind: 'union', target: 't', tool: 'web' },
+    { id: 'ps', kind: 'sketch', profile: 'rectangle', min: [-20, 11], max: [20, 13], plane: X }, { id: 'pl', kind: 'extrude', sketch: 'ps', height: 30 },
+    { id: 'u2', kind: 'union', target: 'u1', tool: 'pl' }];
+  refusedWrap(plate, 'u2', 't.side0', { u: [0.01, 0.1], v: [0.2, 0.7] }, 3, /exact pad sector/);
+});

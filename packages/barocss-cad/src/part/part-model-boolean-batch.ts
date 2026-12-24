@@ -40,6 +40,7 @@ import { transformFaceBrep } from '../features/transform-face.js';
 import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder } from './part-exact-cylinder-bore.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { offsetBoxCapIfAdmitted, offsetBoxWallIfAdmitted, offsetBoxWallAfterOffsetIfAdmitted, offsetDraftedFace, replaceRectangularSolidFace } from '../features/drafted-cap-offset.js';
+import { replaceFaceWithSheet } from '../features/replace-face-sheet.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
 import { annularCapReplacementFrame, offsetBoredCapIfAdmitted, offsetBoredPlateWallIfAdmitted, offsetBoreWallIfAdmitted, offsetCircularWallIfAdmitted, replaceAnnularCapIfAdmitted, replaceBoredCapIfAdmitted, replaceCircularCapIfAdmitted } from '../features/bored-cap-offset.js';
@@ -217,7 +218,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       const secondBoxWall = secondBoxWallPart && secondBoxWallSketch?.kind === 'sketch' && secondBoxWallSketch.profile === 'rectangle'
         && originalRectangularPrism(firstOffset!.target, secondBoxWallPart, t, 'second box wall Offset stock');
       const secondCylinder = exactCylSpec(original);
-      const firstReplacement = hole?.kind === 'replace-face' ? hole : undefined;
+      const firstReplacement = hole?.kind === 'replace-face' && hole.plane ? hole : undefined;
       const replacementSource = firstReplacement ? ref(firstReplacement.target, 'original replacement source') : undefined;
       const replacementCylinder = exactCylSpec(replacementSource?.author);
       return () => {
@@ -365,12 +366,35 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       };
     }
     case 'replace-face': {
-      const target = solids(f.target, 'target'), face = f.face, plane = f.plane;
+      const target = solids(f.target, 'target'), face = f.face;
       if (target.length !== 1) return fail('REFERENCE', 'Replace face needs one closed solid.');
       if (typeof face !== 'string' || !face.trim() || /[+\0]/.test(face)) return fail('INPUT', 'Replace face needs one exact native face name.');
+      if (f.sheet !== undefined) {
+        if (typeof f.sheet !== 'string' || !f.sheet.trim()) return fail('INPUT', 'Replace face sheet must name an open surface sheet feature.');
+        const sheetRef = ref(f.sheet, 'target sheet');
+        if (sheetRef.result.kind !== 'solid') return fail('REFERENCE', 'Replace face sheet target must resolve to an open surface sheet.');
+        const sheetParts = sheetRef.part === null ? sheetRef.result.parts : [sheetRef.result.parts[sheetRef.part]];
+        if (sheetParts.length !== 1 || !sheetParts[0]) return fail('REFERENCE', 'Replace face sheet target must resolve to one open surface sheet.');
+        return () => {
+          const brep = namedFaceTargetBrep(t, f.target, target[0]);
+          if (brep.faces.filter(candidate => candidate.name === face).length !== 1)
+            return fail('REFERENCE', 'Replace face: the selected native face is missing or ambiguous.');
+          const sheetBrep = brepOf(sheetParts[0], `${at}_sheet`);
+          if (sheetBrep.bodies.length !== 1 || sheetBrep.bodies[0].kind !== 'sheet')
+            return fail('REFERENCE', 'Replace face sheet target must be an open surface sheet (kind: "sheet").');
+          try {
+            const replaced = replaceFaceWithSheet(brep, face, sheetBrep, { id: at });
+            return one({ kind: 'brep', brep: replaced });
+          } catch (cause) {
+            if (cause instanceof BrepError) return fail(cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause));
+            throw cause;
+          }
+        };
+      }
+      const plane = f.plane;
       const author = ref(f.target, 'target').author;
       const sweep = exactSweepFaceEditSource(author, ref);
-      const firstReplacement = author?.kind === 'replace-face' ? author : undefined;
+      const firstReplacement = author?.kind === 'replace-face' && author.plane ? author : undefined;
       const replacedSweep = firstReplacement ? exactSweepFaceEditSource(ref(firstReplacement.target, 'original sweep source').author, ref) : undefined;
       const exactCylinder = author?.kind === 'thicken' && author.mode === 'exact-cylinder' && author.surface ? {
         id: author.id, surface: cloneSurface(author.surface, 'surface'),

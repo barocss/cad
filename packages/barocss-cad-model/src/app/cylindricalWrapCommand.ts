@@ -9,18 +9,25 @@ import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 type Wrap = Extract<ModelNode, { kind: 'cylindrical-wrap' }>;
 const KEYS = new Set(['u0', 'u1', 'v0', 'v1', 'height']);
-const HINT = "One rectangle on the selected cylinder's original +Y half, first native quarter. 0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range. No text or holes.";
-function regionSteps(): { label: string; text: string; done: boolean }[] {
+const HINT = 'One rectangle wrapped onto the selected cylindrical wall (any axis or boss). 0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range.';
+function regionSteps(ctx?: Ctx): { label: string; text: string; done: boolean }[] {
+  const pick = ctx?.selection.faces[0];
+  const face = pick ? ctx?.bodies[pick.body]?.mesh.faces[pick.face] : undefined;
+  const cyl = face?.exact?.kind === 'cylinder' ? face.exact : undefined;
+  const isZAxis = !cyl || (Math.abs(cyl.a[0]) < 1e-6 && Math.abs(cyl.a[1]) < 1e-6 && Math.abs(Math.abs(cyl.a[2]) - 1) < 1e-6);
+  const source = pick && ctx?.bodies[pick.body]?.ref ? ctx.doc.nodes[ctx.bodies[pick.body].ref!.node] : undefined;
+  const sketch = source?.kind === 'extrude' ? ctx?.doc.nodes[source.sketch] : undefined;
+  const isUprightCircle = !ctx || (isZAxis && sketch?.kind === 'sketch' && sketch.profile === 'circle');
   return [
-    { label: 'Region', text: 'Original +Y half, first native quarter', done: true },
+    { label: 'Region', text: isUprightCircle ? 'Original +Y half, first native quarter' : 'Selected cylindrical wall native UV span', done: true },
     { label: 'Limits', text: '0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range. One rectangle only; no text or holes.', done: true },
   ];
 }
 function picked(ctx: Ctx) {
-  if (ctx.selection.faces.length !== 1 || ctx.selection.edges.length || ctx.selection.sketches?.length) return 'Pick the original +Y cylinder wall.';
+  if (ctx.selection.faces.length !== 1 || ctx.selection.edges.length || ctx.selection.sketches?.length) return 'Pick one cylindrical wall face.';
   const pick = ctx.selection.faces[0], body = ctx.bodies[pick.body], face = body?.mesh.faces[pick.face];
-  if (!body || !face || face.kind !== 'curved' || !face.radius || !face.name || face.name.includes('+')) return 'Pick one uniquely named original +Y cylinder wall.';
-  try { return { body, face: cylindricalWrapCarrier(face), radius: cylindricalWrapRadius(ctx.doc, body) }; } catch { return 'Pick the original cylinder wall with its unique +Y half.'; }
+  if (!body || !face || face.kind !== 'curved' || !face.radius || !face.name || face.name.includes('+')) return 'Pick one uniquely named cylindrical wall face.';
+  try { return { body, face: cylindricalWrapCarrier(face), radius: cylindricalWrapRadius(ctx.doc, body, face) }; } catch { return 'Pick one cylindrical wall face with a unique native surface.'; }
 }
 const CYLINDRICAL_WRAP_FIELDS: readonly Field[] = [
   { key: 'u0', label: 'U start (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },

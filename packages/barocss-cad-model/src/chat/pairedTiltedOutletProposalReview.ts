@@ -54,7 +54,7 @@ export const pairedTiltedInletProposal = (doc: StudioDoc, proposal: Proposal) =>
 export function pairedTiltedOppositeCapProposal(doc: StudioDoc, proposal: Proposal) {
   if (doc.nodes.length !== 9) return;
   const faces = currentTiltedReplaceFaces(doc, proposal), sweep = doc.nodes[1], first = doc.nodes[8];
-  if (!faces || sweep.kind !== 'sweep-curve' || sweep.sketch !== 0 || first.kind !== 'replace-face') return;
+  if (!faces || sweep.kind !== 'sweep-curve' || sweep.sketch !== 0 || first.kind !== 'replace-face' || !first.target) return;
   const [sourceFace, referenceFace] = faces;
   if (pairedFiveSpanOppositeReplacementSourceIndex(doc.nodes, 8, sourceFace) !== 1) return;
   const priorIndex = first.target.body.node;
@@ -119,7 +119,7 @@ function reviewedPairedTiltedCapEvidence(base: StudioDoc, preview: StudioDoc, re
   if (canonicalOf(base) !== review.source || preview.nodes.length !== base.nodes.length + 1 ||
     canonical(preview.nodes.slice(0, -1)) !== canonical(base.nodes)) return;
   const index = base.nodes.length, edit = preview.nodes[index];
-  if (edit.kind !== 'replace-face' || canonical(edit.parent) !== canonical(solid(sourceIndex)) ||
+  if (edit.kind !== 'replace-face' || !edit.target || canonical(edit.parent) !== canonical(solid(sourceIndex)) ||
     edit.faces[0] !== review.sourceFace || canonical(edit.target.body) !== canonical(solid(referenceIndex)) ||
     edit.target.feature !== review.referenceFeature || edit.target.face !== review.referenceFace) return;
   const candidateFeature = featureId(preview.nodes, index), candidateBody = bodyKeyFor(preview.nodes, index, 'solid');

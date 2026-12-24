@@ -12,7 +12,7 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
   const label = kind === 'offset-face' ? 'Offset face' : 'Replace face';
   if (!textRecord(input) || input.kind !== kind) return kind === 'offset-face'
     ? 'Offset face: an offset recipe is required.' : 'Replace face: a replacement recipe is required.';
-  const allowed = new Set(['kind', 'parent', 'faces', 'target', ...(kind === 'offset-face' ? ['distance'] : []), ...NODE_EXTRA_FIELDS]);
+  const allowed = new Set(['kind', 'parent', 'faces', 'target', ...(kind === 'offset-face' ? ['distance'] : ['sheet']), ...NODE_EXTRA_FIELDS]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) return `${label}: unknown field ${key}.`;
   const parent = input.parent;
   if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || parent.side !== 'solid' ||
@@ -21,8 +21,16 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
   }
   const face = Array.isArray(input.faces) && input.faces.length === 1 ? input.faces[0] : undefined;
   if (typeof face !== 'string' || !face.trim() || face.includes('+') || face.includes('\0')) return `${label}: one exact individual face name is required.`;
-  if (kind === 'replace-face' && !Object.hasOwn(input, 'target')) return 'Replace face: a reference plane is required.';
-  if (Object.hasOwn(input, 'target')) {
+  if (kind === 'replace-face' && !Object.hasOwn(input, 'target') && !Object.hasOwn(input, 'sheet')) return 'Replace face: a reference plane or open surface sheet is required.';
+  if (kind === 'replace-face' && Object.hasOwn(input, 'sheet')) {
+    if (Object.hasOwn(input, 'target')) return 'Replace face: give one reference plane or one open surface sheet, not both.';
+    const sheet = input.sheet;
+    if (!textRecord(sheet) || Object.keys(sheet).sort().join(',') !== 'node,side' ||
+        (sheet.side !== 'solid' && sheet.side !== 'sheet') ||
+        typeof sheet.node !== 'number' || !Number.isSafeInteger(sheet.node) || sheet.node < 0 || sheet.node >= index || sheet.node === parent.node) {
+      return 'Replace face: pick one preceding open surface sheet body.';
+    }
+  } else if (Object.hasOwn(input, 'target')) {
     const target = input.target;
     if (Object.hasOwn(input, 'distance') || !textRecord(target) ||
         Object.keys(target).sort().join(',') !== 'body,face,feature,localAnchor,localSupport,normal') {
