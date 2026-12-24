@@ -2,8 +2,12 @@
 // is the document's (`instancePatterns`); its occurrences are instances regenerated from the seed after every edit
 // (expandPatterns), driven — grounded, so no mate moves them — and sharing the seed's part definition, so the BOM, the
 // revisions and every export see one part placed `count` times. A mate may hold an occurrence as its fixed side.
+import { brepEnclosingBounds, evaluateCadPart } from '@barocss/cad';
 import type { InstanceMirror, InstanceMirrorPlane, InstancePattern, ModelNode, PartInstance, StudioDoc } from '../doc/types';
+import type { InertiaTensor6, Mat3Tuple, PhysicalOverride, PrincipalInertiaSpec } from '../doc/physicalOverride';
 import { withIds } from '../doc/ids';
+import { contentKey } from '../engine/evalMemo';
+import { withBeadRetry } from '../engine/part';
 import { firstProblem, refusal, type CadModelCode } from '../engine/refusal';
 import { axisAngle, clean, DEG, eulerOf, matMul, placementOf, type Mat3 } from '../engine/placement';
 import { mirrorPlaneProblem } from '../engine/linkedDesignCheck';
@@ -70,6 +74,110 @@ function mirrorPartDocLocally(doc: StudioDoc, localPlane: 'xy' | 'xz' | 'yz'): S
   return withIds({ ...doc, nodes, outputs });
 }
 
+const localBoundsCache = new Map<string, { min: Tuple3; max: Tuple3 } | null>();
+
+function localBoundsOf(doc: StudioDoc, depth = 0): { min: Tuple3; max: Tuple3 } | null {
+  if (depth > 8) return null;
+  if (!doc.nodes.length && !doc.instances?.length) return null;
+  const ownKey = doc.nodes.length ? contentKey(doc) : '';
+  const instSig = doc.instances?.length
+    ? doc.instances.map(ci => `${ci.id}:${ci.position.join(',')}:${ci.rotation.join(',')}:${ci.hidden ? 'h' : 'v'}:${contentKey(ci.doc)}`).join('|')
+    : '';
+  const cacheKey = `${ownKey}#${instSig}`;
+  if (localBoundsCache.has(cacheKey)) return localBoundsCache.get(cacheKey)!;
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const includePoint = (x: number, y: number, z: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  };
+  if (doc.nodes.length) {
+    try {
+      const outputs = withBeadRetry(doc, part => evaluateCadPart(part)).outputs;
+      for (const o of outputs) {
+        const b = brepEnclosingBounds(o.brep);
+        if (b && b.min.length === 3 && b.max.length === 3) {
+          includePoint(b.min[0], b.min[1], b.min[2]);
+          includePoint(b.max[0], b.max[1], b.max[2]);
+        }
+      }
+    } catch { /* non-evaluable seed doc: fall back cleanly */ }
+  }
+  if (doc.instances?.length) {
+    for (const ci of doc.instances) {
+      if (ci.hidden) continue;
+      const cb = localBoundsOf(ci.doc, depth + 1);
+      if (!cb) continue;
+      const { m: cm, t: ct } = placementOf(ci);
+      for (let mask = 0; mask < 8; mask++) {
+        const lx = mask & 1 ? cb.max[0] : cb.min[0];
+        const ly = mask & 2 ? cb.max[1] : cb.min[1];
+        const lz = mask & 4 ? cb.max[2] : cb.min[2];
+        includePoint(
+          cm[0] * lx + cm[1] * ly + cm[2] * lz + ct[0],
+          cm[3] * lx + cm[4] * ly + cm[5] * lz + ct[1],
+          cm[6] * lx + cm[7] * ly + cm[8] * lz + ct[2],
+        );
+      }
+    }
+  }
+  const res = minX <= maxX ? { min: [minX, minY, minZ] as Tuple3, max: [maxX, maxY, maxZ] as Tuple3 } : null;
+  localBoundsCache.set(cacheKey, res);
+  if (localBoundsCache.size > 128) localBoundsCache.delete(localBoundsCache.keys().next().value!);
+  return res;
+}
+
+function reflectPhysicalOverride(ov: PhysicalOverride, fDiag: Tuple3): PhysicalOverride {
+  if (!ov || typeof ov !== 'object') return ov;
+  const [f0, f1, f2] = fDiag;
+  let next: PhysicalOverride = { ...ov };
+  if (Array.isArray(ov.centerOfMassLocal) && ov.centerOfMassLocal.length === 3 && ov.centerOfMassLocal.every(Number.isFinite)) {
+    next = {
+      ...next,
+      centerOfMassLocal: [
+        clean(ov.centerOfMassLocal[0] * f0),
+        clean(ov.centerOfMassLocal[1] * f1),
+        clean(ov.centerOfMassLocal[2] * f2),
+      ],
+    };
+  }
+  if (ov.inertiaTensorLocal !== undefined) {
+    if (Array.isArray(ov.inertiaTensorLocal) && ov.inertiaTensorLocal.length === 6 && ov.inertiaTensorLocal.every(Number.isFinite)) {
+      const [ixx, iyy, izz, ixy, ixz, iyz] = ov.inertiaTensorLocal as unknown as InertiaTensor6;
+      next = {
+        ...next,
+        inertiaTensorLocal: [
+          ixx,
+          iyy,
+          izz,
+          clean(f0 * f1 * ixy),
+          clean(f0 * f2 * ixz),
+          clean(f1 * f2 * iyz),
+        ],
+      };
+    } else if (typeof ov.inertiaTensorLocal === 'object' && ov.inertiaTensorLocal !== null) {
+      const spec = ov.inertiaTensorLocal as PrincipalInertiaSpec;
+      if (Array.isArray(spec.axes) && spec.axes.length === 9 && spec.axes.every(Number.isFinite)) {
+        const a = spec.axes;
+        // Right-handed reflected principal basis A' = F · A · F (det(A') = +1, A' D A'ᵀ = F (A D Aᵀ) F)
+        const axes: Mat3Tuple = [
+          clean(f0 * a[0] * f0), clean(f0 * a[1] * f1), clean(f0 * a[2] * f2),
+          clean(f1 * a[3] * f0), clean(f1 * a[4] * f1), clean(f1 * a[5] * f2),
+          clean(f2 * a[6] * f0), clean(f2 * a[7] * f1), clean(f2 * a[8] * f2),
+        ];
+        next = { ...next, inertiaTensorLocal: { ...spec, axes } };
+      }
+    }
+  }
+  return next;
+}
+
 /** Builds the mirrored occurrence derived from `seed` across `mirror.plane` (#3870). */
 function mirroredOccurrenceOf(seed: PartInstance, mirror: InstanceMirror): PartInstance {
   const { origin: O, normal: n } = resolveMirrorPlane(mirror.plane);
@@ -81,10 +189,10 @@ function mirroredOccurrenceOf(seed: PartInstance, mirror: InstanceMirror): PartI
     -2 * n[2] * n[0], -2 * n[2] * n[1], 1 - 2 * n[2] * n[2],
   ];
   const d: Tuple3 = [t[0] - O[0], t[1] - O[1], t[2] - O[2]];
-  const position: Tuple3 = [
-    clean(O[0] + H[0] * d[0] + H[1] * d[1] + H[2] * d[2]),
-    clean(O[1] + H[3] * d[0] + H[4] * d[1] + H[5] * d[2]),
-    clean(O[2] + H[6] * d[0] + H[7] * d[1] + H[8] * d[2]),
+  const t0: Tuple3 = [
+    O[0] + H[0] * d[0] + H[1] * d[1] + H[2] * d[2],
+    O[1] + H[3] * d[0] + H[4] * d[1] + H[5] * d[2],
+    O[2] + H[6] * d[0] + H[7] * d[1] + H[8] * d[2],
   ];
   // Choose dominant local normal axis from seed-local normal nLocal = Rᵀ · n so rotated seeds flip the plane-aligned axis
   const nLocal: Tuple3 = [
@@ -97,17 +205,49 @@ function mirroredOccurrenceOf(seed: PartInstance, mirror: InstanceMirror): PartI
     : Math.abs(nLocal[1]) >= Math.abs(nLocal[2])
       ? 1
       : 2;
+  const fDiag: Tuple3 = [ax === 0 ? -1 : 1, ax === 1 ? -1 : 1, ax === 2 ? -1 : 1];
   const F: Mat3 = [
-    ax === 0 ? -1 : 1, 0, 0,
-    0, ax === 1 ? -1 : 1, 0,
-    0, 0, ax === 2 ? -1 : 1,
+    fDiag[0], 0, 0,
+    0, fDiag[1], 0,
+    0, 0, fDiag[2],
   ];
   const HR = matMul(H, m as Mat3);
   const properR = matMul(HR, F);
   const rotation = [...eulerOf(properR)] as Tuple3;
+  // When handed=false, local geometry is unreflected so properR · cLocal + position must equal O + H(R · cLocal + t - O) = t0 + H · R · cLocal;
+  // adding H · R · (I - F) · cLocal = 2 · cLocal[ax] · col_ax(HR) places off-origin parts at their exact Householder mirror center.
+  let position: Tuple3;
+  if (mirror.handed) {
+    position = [clean(t0[0]), clean(t0[1]), clean(t0[2])];
+  } else {
+    const lb = localBoundsOf(seed.doc);
+    const twoCAx = lb ? lb.min[ax] + lb.max[ax] : 0;
+    position = [
+      clean(t0[0] + twoCAx * HR[ax]),
+      clean(t0[1] + twoCAx * HR[3 + ax]),
+      clean(t0[2] + twoCAx * HR[6 + ax]),
+    ];
+  }
   // When handed=true, reflect local geometry across F's cardinal plane: properR · (F · x) = H · R · x (exact world mirror!)
   const localPlane: 'xy' | 'xz' | 'yz' = ax === 0 ? 'yz' : ax === 1 ? 'xz' : 'xy';
   const copyDoc = mirror.handed ? mirrorPartDocLocally(seed.doc, localPlane) : seed.doc;
+  const meta = inheritedSeedMeta(seed);
+  if (mirror.handed) {
+    if (meta.physicalOverride) meta.physicalOverride = reflectPhysicalOverride(meta.physicalOverride, fDiag);
+    if (meta.looks) {
+      let changedLooks = false;
+      const nextLooks: NonNullable<PartInstance['looks']> = {};
+      for (const [k, look] of Object.entries(meta.looks)) {
+        if (look?.physicalOverride) {
+          changedLooks = true;
+          nextLooks[k] = { ...look, physicalOverride: reflectPhysicalOverride(look.physicalOverride, fDiag) };
+        } else {
+          nextLooks[k] = look;
+        }
+      }
+      if (changedLooks) meta.looks = nextLooks;
+    }
+  }
   return {
     id: `${mirror.id}-1`,
     name: `${seed.name} (Mirror)`,
@@ -115,7 +255,7 @@ function mirroredOccurrenceOf(seed: PartInstance, mirror: InstanceMirror): PartI
     position,
     rotation,
     grounded: true,
-    ...inheritedSeedMeta(seed),
+    ...meta,
     mirror: { id: mirror.id, seed: mirror.seed },
   };
 }
