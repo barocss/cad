@@ -391,3 +391,75 @@ test('(4) plane trim on lofted, extended (linear & natural), patched (multi-isla
   assert.equal(extWithExpect.faces.length, 2);
   assert.ok(tessellateBrep(extWithExpect).indices.length > 0);
 });
+
+test('#5274: multi-face keep.point preserves all seam-connected walls and closed 3D curve does not ghost-project onto uncut back wall', () => {
+  // 40 x 40 x 60 mm 4-wall open square duct: [-20, 20] x [-20, 20] x [0, 60], area = 4 * 40 * 60 = 9600 mm^2
+  const duct = extrudeSurfaceSheet({
+    id: 'duct5274',
+    curves: [
+      lineCurve('d0', [-20, -20, 0], [20, -20, 0]),
+      lineCurve('d1', [20, -20, 0], [20, 20, 0]),
+      lineCurve('d2', [20, 20, 0], [-20, 20, 0]),
+      lineCurve('d3', [-20, 20, 0], [-20, -20, 0]),
+    ],
+    axis: [0, 0, 1],
+    distance: 60,
+  }).brep;
+  assert.equal(duct.faces.length, 4);
+
+  // 1. Open horizontal sheet cut at z = 30 mm with keep: { point: [20, 0, 10] } must keep all 4 bottom walls (4800 mm^2)
+  const cutSheet = surfacePatch({
+    id: 'cut_z30',
+    curves: [
+      lineCurve('cz0', [-30, -30, 30], [30, -30, 30]),
+      lineCurve('cz1', [30, -30, 30], [30, 30, 30]),
+      lineCurve('cz2', [30, 30, 30], [-30, 30, 30]),
+      lineCurve('cz3', [-30, 30, 30], [-30, -30, 30]),
+    ],
+  }).brep;
+  const ptKept = trimSurfaceSheet({
+    id: 'duct_keep_pt',
+    target: duct,
+    tool: { kind: 'brep', brep: cutSheet },
+    keep: { point: [20, 0, 10] },
+  });
+  assert.equal(checkBrep(ptKept.brep, { strict: true }).valid, true);
+  assert.equal(ptKept.report.keptFaces, 4, `expected 4 connected bottom walls, got ${ptKept.report.keptFaces}`);
+  assert.ok(
+    Math.abs(ptKept.report.surfaceArea - 4800) < 1e-1,
+    `expected 4800 mm^2 bottom half area, got ${ptKept.report.surfaceArea}`,
+  );
+
+  // 2. Closed 16 x 20 mm window 3D curve loop on +X wall (x = +20, y in [-8,8], z in [20,40], area = 320 mm^2)
+  const winCurves = [
+    lineCurve('w0', [20, -8, 20], [20, 8, 20]),
+    lineCurve('w1', [20, 8, 20], [20, 8, 40]),
+    lineCurve('w2', [20, 8, 40], [20, -8, 40]),
+    lineCurve('w3', [20, -8, 40], [20, -8, 20]),
+  ];
+  const insideRes = trimSurfaceSheet({
+    id: 'duct_win_in',
+    target: duct,
+    tool: { kind: 'curves', curves: winCurves },
+    keep: 'inside',
+  });
+  assert.equal(checkBrep(insideRes.brep, { strict: true }).valid, true);
+  assert.equal(insideRes.report.keptFaces, 1, `expected only 1 window patch inside, got ${insideRes.report.keptFaces}`);
+  assert.ok(
+    Math.abs(insideRes.report.surfaceArea - 320) < 1e-1,
+    `expected 320 mm^2 window patch area (no ghost back wall), got ${insideRes.report.surfaceArea}`,
+  );
+
+  const outsideRes = trimSurfaceSheet({
+    id: 'duct_win_out',
+    target: duct,
+    tool: { kind: 'curves', curves: winCurves },
+    keep: 'outside',
+  });
+  assert.equal(checkBrep(outsideRes.brep, { strict: true }).valid, true);
+  assert.equal(outsideRes.report.keptFaces, 4, `expected all 4 walls preserved outside window, got ${outsideRes.report.keptFaces}`);
+  assert.ok(
+    Math.abs(outsideRes.report.surfaceArea - 9280) < 1e-1,
+    `expected 9280 mm^2 area outside window, got ${outsideRes.report.surfaceArea}`,
+  );
+});

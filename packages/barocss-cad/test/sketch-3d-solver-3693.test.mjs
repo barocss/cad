@@ -492,3 +492,110 @@ test('Fix 4: traceGeodesicUv clips cleanly at surface boundary without duplicate
     /\[INVALID_INPUT\]/,
   );
 });
+
+test('#5275: 3d-tangent enforces topological polarity (no 180 deg hairpin), closed spline has 0 deg seam kink, and equal-curvature stays on-surface', () => {
+  const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const norm3 = (v) => {
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / l, v[1] / l, v[2] / l];
+  };
+
+  // 1. 3d-tangent end->start must align +T_A = +T_B even when initial angle > 90 deg (no 180 deg hairpin)
+  const hairpinRes = solveSketch3D({
+    entities: [
+      { id: 'L1', kind: 'line', start: [0, 0, 0], end: [25, 0, 0] },
+      { id: 'S2', kind: 'spline', points: [[25, 0, 0], [18, 5, 1], [8, 11, 1.5]] },
+    ],
+    constraints: [
+      { id: 'fix_L1', kind: 'fixed', entityId: 'L1' },
+      { id: 'c_join', kind: 'coincident', entityA: 'L1', endA: 'end', entityB: 'S2', endB: 'start' },
+      { id: 't_join', kind: '3d-tangent', entityA: 'L1', endA: 'end', entityB: 'S2', endB: 'start' },
+    ],
+  });
+  assert.equal(hairpinRes.converged, true, `hairpin solve failed: ${JSON.stringify(hairpinRes.constraints)}`);
+  const l1 = hairpinRes.entities.find(e => e.id === 'L1');
+  const s2 = hairpinRes.entities.find(e => e.id === 'S2');
+  const signedCos = dot3(l1.endTangent, s2.startTangent);
+  assert.ok(signedCos > 0.9999, `expected +1 tangent alignment (0 deg turn), got dot=${signedCos}`);
+
+  // Opposite-polarity (end->end) must enforce opposing tangents (T_A = -T_B)
+  const endToEndRes = solveSketch3D({
+    entities: [
+      { id: 'LA', kind: 'line', start: [0, 0, 0], end: [25, 0, 0] },
+      { id: 'SB', kind: 'spline', points: [[8, 11, 1.5], [18, 5, 1], [25, 0, 0]] },
+    ],
+    constraints: [
+      { id: 'fix_LA', kind: 'fixed', entityId: 'LA' },
+      { id: 'c_ee', kind: 'coincident', entityA: 'LA', endA: 'end', entityB: 'SB', endB: 'end' },
+      { id: 't_ee', kind: '3d-tangent', entityA: 'LA', endA: 'end', entityB: 'SB', endB: 'end' },
+    ],
+  });
+  assert.equal(endToEndRes.converged, true);
+  const la = endToEndRes.entities.find(e => e.id === 'LA');
+  const sb = endToEndRes.entities.find(e => e.id === 'SB');
+  assert.ok(dot3(la.endTangent, sb.endTangent) < -0.9999, `expected opposing end->end tangents, got dot=${dot3(la.endTangent, sb.endTangent)}`);
+
+  // 2. Closed 3D spline must have C1/C2 seam continuity (0 deg seam tangent kink) for 3, 4, and 5 points
+  const closedLoops = [
+    [[10, 0, 0], [0, 12, 4], [-10, -4, -3]],
+    [[12, 0, 0], [2, 14, 5], [-12, 2, -2], [-1, -11, 3]],
+    [[15, 0, 0], [5, 12, 4], [-8, 9, -2], [-14, -5, 3], [2, -13, -4]],
+  ];
+  for (let idx = 0; idx < closedLoops.length; idx++) {
+    const curve = buildSketch3DSplineCurve({ id: `loop_${idx}`, kind: 'spline', points: closedLoops[idx], closed: true });
+    const [u0, u1] = [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]];
+    const p0 = evaluateCurve(curve, u0);
+    const p1 = evaluateCurve(curve, u1);
+    assert.ok(vDist(p0, p1) < 1e-8, `closed loop ${idx} seam G0 gap=${vDist(p0, p1)}`);
+    const eps = 1e-6 * (u1 - u0);
+    const tStart = norm3(evaluateCurve(curve, u0 + eps).map((v, k) => v - p0[k]));
+    const tEnd = norm3(p1.map((v, k) => v - evaluateCurve(curve, u1 - eps)[k]));
+    const seamKinkDeg = (Math.acos(Math.max(-1, Math.min(1, dot3(tStart, tEnd)))) * 180) / Math.PI;
+    assert.ok(seamKinkDeg < 0.05, `closed loop ${idx} seam tangent kink=${seamKinkDeg.toFixed(4)} deg (expected < 0.05 deg)`);
+  }
+
+  // 3. on-surface + coincident + 3d-tangent + equal-curvature on R=25mm cylinder stays on surface (<= 1e-4 mm)
+  const cyl = makeCylinderSurface('cyl_5275', 25, 40);
+  const surfRes = solveSketch3D({
+    entities: [
+      {
+        id: 'A1',
+        kind: 'arc',
+        center: [0, 0, 10],
+        normal: [0, 0, 1],
+        startPoint: [25, 0, 10],
+        sweepAngleDeg: 45,
+      },
+      {
+        id: 'S1',
+        kind: 'spline',
+        points: [
+          [25 * Math.cos(Math.PI / 4), 25 * Math.sin(Math.PI / 4), 10],
+          [25 * Math.cos(Math.PI / 3), 25 * Math.sin(Math.PI / 3), 13],
+          [25 * Math.cos((5 * Math.PI) / 12), 25 * Math.sin((5 * Math.PI) / 12), 18],
+          [0, 25, 24],
+        ],
+      },
+    ],
+    constraints: [
+      { id: 'fix_a1', kind: 'fixed', entityId: 'A1' },
+      { id: 's1_on_cyl', kind: 'on-surface', entityId: 'S1', surface: cyl, target: 'all-points' },
+      { id: 'c_a1_s1', kind: 'coincident', entityA: 'A1', endA: 'end', entityB: 'S1', endB: 'start' },
+      { id: 't_a1_s1', kind: '3d-tangent', entityA: 'A1', endA: 'end', entityB: 'S1', endB: 'start' },
+      { id: 'k_a1_s1', kind: 'equal-curvature', entityA: 'A1', endA: 'end', entityB: 'S1', endB: 'start' },
+    ],
+  });
+  assert.equal(surfRes.converged, true, `cylinder G2 solve failed: ${JSON.stringify(surfRes.constraints)}`);
+  const s1Ent = surfRes.entities.find(e => e.id === 'S1');
+  const [su0, su1] = [s1Ent.curve.knots[s1Ent.curve.degree], s1Ent.curve.knots[s1Ent.curve.controlPoints.length]];
+  let maxRadialDrift = 0;
+  for (let k = 0; k <= 40; k++) {
+    const p = evaluateCurve(s1Ent.curve, su0 + ((su1 - su0) * k) / 40);
+    const drift = Math.abs(Math.hypot(p[0], p[1]) - 25);
+    if (drift > maxRadialDrift) maxRadialDrift = drift;
+  }
+  assert.ok(maxRadialDrift <= 1e-4, `expected spline to stay on R=25 cylinder (<= 1e-4 mm), got maxRadialDrift=${maxRadialDrift.toFixed(6)} mm`);
+  const onSurfDiag = surfRes.constraints.find(c => c.id === 's1_on_cyl');
+  assert.ok(onSurfDiag.satisfied);
+  assert.ok(onSurfDiag.residualMM <= 1e-4);
+});

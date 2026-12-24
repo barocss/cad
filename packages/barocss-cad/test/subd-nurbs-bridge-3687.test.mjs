@@ -13,6 +13,9 @@ import {
   applySubdSculptBrush,
   checkBrep,
   evaluateSurface,
+  evaluateCadPart,
+  SubdError,
+  kernelDiagnosticOf,
 } from '../dist/index.js';
 
 function makeSymmetricGridCage(halfX = 6, halfZ = 4, step = 1) {
@@ -385,4 +388,87 @@ test('#3687 (4): DeRose–Kass–Truong sAvg averages before clamping and subdTo
     }
   }
   assert.ok(maxZ > 9.9, `promoted crease top rim should stay crisp near z=10, got maxZ=${maxZ.toFixed(4)}`);
+});
+
+test('#5285: self-intersecting SubD shell (top vertex piercing Z=0 floor to Z=-30mm) reports SELF_INTERSECTING_SUBD_SHELL warning and refuses in strict mode', () => {
+  // Build a 30 x 20 x 16 mm closed SubD box with 3x3 quads per face (54 quads), floor at Z=0, top at Z=16
+  const nx = 3, ny = 3, nz = 3;
+  const W = 30, D = 20, H = 16;
+  const vertIndex = new Map();
+  const positions = [];
+  const getV = (ix, iy, iz) => {
+    const k = `${ix},${iy},${iz}`;
+    if (vertIndex.has(k)) return vertIndex.get(k);
+    const id = positions.length / 3;
+    positions.push((ix / nx) * W, (iy / ny) * D, (iz / nz) * H);
+    vertIndex.set(k, id);
+    return id;
+  };
+  const faces = [];
+  // Bottom (iz = 0, normal -Z) and Top (iz = nz, normal +Z)
+  for (let ix = 0; ix < nx; ix++) for (let iy = 0; iy < ny; iy++) {
+    faces.push([getV(ix, iy, 0), getV(ix, iy + 1, 0), getV(ix + 1, iy + 1, 0), getV(ix + 1, iy, 0)]);
+    faces.push([getV(ix, iy, nz), getV(ix + 1, iy, nz), getV(ix + 1, iy + 1, nz), getV(ix, iy + 1, nz)]);
+  }
+  // Front (iy = 0, normal -Y) and Back (iy = ny, normal +Y)
+  for (let ix = 0; ix < nx; ix++) for (let iz = 0; iz < nz; iz++) {
+    faces.push([getV(ix, 0, iz), getV(ix + 1, 0, iz), getV(ix + 1, 0, iz + 1), getV(ix, 0, iz + 1)]);
+    faces.push([getV(ix, ny, iz), getV(ix, ny, iz + 1), getV(ix + 1, ny, iz + 1), getV(ix + 1, ny, iz)]);
+  }
+  // Left (ix = 0, normal -X) and Right (ix = nx, normal +X)
+  for (let iy = 0; iy < ny; iy++) for (let iz = 0; iz < nz; iz++) {
+    faces.push([getV(0, iy, iz), getV(0, iy, iz + 1), getV(0, iy + 1, iz + 1), getV(0, iy + 1, iz)]);
+    faces.push([getV(nx, iy, iz), getV(nx, iy + 1, iz), getV(nx, iy + 1, iz + 1), getV(nx, iy, iz + 1)]);
+  }
+  assert.equal(faces.length, 54);
+
+  // 1. Clean SubD box has 0 self-intersections and 0 warnings
+  const cleanRes = subdToNurbsBridge({ positions: Float64Array.from(positions), faces }, { id: 'subd_clean_5285' });
+  assert.equal(cleanRes.selfIntersections, 0);
+  assert.equal(cleanRes.warnings.length, 0);
+  assert.equal(cleanRes.summary.selfIntersections, 0);
+  assert.equal(checkBrep(cleanRes.brep, { strict: true }).valid, true);
+
+  // 2. Pull top interior vertex (ix=1, iy=1, iz=3) down by -46 mm to Z = -30 mm (piercing Z=0 floor)
+  const piercedPositions = Float64Array.from(positions);
+  const topV = getV(1, 1, nz);
+  piercedPositions[3 * topV + 2] = -30;
+  const piercedCage = { positions: piercedPositions, faces };
+
+  // Default mode: reports structured SELF_INTERSECTING_SUBD_SHELL warning on bridge & summary
+  const warnRes = subdToNurbsBridge(piercedCage, { id: 'subd_pierced_warn' });
+  assert.ok(warnRes.selfIntersections > 0, `expected self-intersections > 0, got ${warnRes.selfIntersections}`);
+  assert.equal(warnRes.warnings.length, 1);
+  assert.equal(warnRes.warnings[0].code, 'SELF_INTERSECTING_SUBD_SHELL');
+  assert.ok(warnRes.warnings[0].locations.length > 0);
+  assert.equal(warnRes.summary.selfIntersections, warnRes.selfIntersections);
+  assert.equal(warnRes.summary.warnings[0].code, 'SELF_INTERSECTING_SUBD_SHELL');
+
+  // Strict mode: refuses with SubdError + SELF_INTERSECTING_SUBD_SHELL diagnostic
+  assert.throws(
+    () => subdToNurbsBridge(piercedCage, { id: 'subd_pierced_strict', rejectSelfIntersection: true }),
+    err => err instanceof SubdError && err.code === 'GEOMETRY' && kernelDiagnosticOf(err)?.diagnosticCode === 'SELF_INTERSECTING_SUBD_SHELL',
+  );
+
+  // evaluateCadPart kind='subd' also surfaces warning in summary and refuses when rejectSelfIntersection=true
+  const partWarn = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [{ id: 'sd', kind: 'subd', cage: { positions: Array.from(piercedPositions), faces } }],
+  });
+  assert.ok(partWarn.outputs[0].subd.selfIntersections > 0);
+  assert.equal(partWarn.outputs[0].subd.warnings[0].code, 'SELF_INTERSECTING_SUBD_SHELL');
+
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [{ id: 'sd', kind: 'subd', cage: { positions: Array.from(piercedPositions), faces }, rejectSelfIntersection: true }],
+    }),
+    err => kernelDiagnosticOf(err)?.diagnosticCode === 'SELF_INTERSECTING_SUBD_SHELL',
+  );
 });

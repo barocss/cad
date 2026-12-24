@@ -26,15 +26,27 @@ export interface SewSolidRequest {
   readonly surfaces: readonly Surface[];
   /** Edges and corners within this distance (mm) are one; default 1e-3 of the largest control-hull axis span, at least 1e-6 mm. */
   readonly tolerance?: number;
+  /**
+   * When true, allow free outer boundary edges (unmatched edges) as long as at least one shared
+   * edge is sewn, returning a connected open sheet B-Rep (`closed: false`) if unmatched edges remain
+   * or a closed solid if all edges close. Default `false` (watertight solid required).
+   */
+  readonly allowOpenShell?: boolean;
 }
 
 export interface SewBrepsRequest {
-  /** The sewn solid body's id. */
+  /** The sewn solid or open sheet body's id. */
   readonly id?: string;
   /** Two or more open sheet B-reps (preserving trim loops, inner holes, pcurves, and analytic descriptors). */
   readonly breps: readonly Brep[];
   /** Edges and corners within this distance (mm) are welded; default 1e-3 of the combined vertex span, at least 1e-6 mm. */
   readonly tolerance?: number;
+  /**
+   * When true, allow free outer boundary edges (unmatched edges) as long as at least one shared
+   * edge is sewn across the input sheets, returning a connected open sheet B-Rep (`closed: false`)
+   * if unmatched edges remain or a closed solid if all edges close. Default `false` (watertight solid required).
+   */
+  readonly allowOpenShell?: boolean;
 }
 
 
@@ -127,6 +139,7 @@ const tetra = (a: Point, b: Point, c: Point) => (a[0] * (b[1] * c[2] - b[2] * c[
  * when they run the same way and the first is not reversed, or the other way and it is.
  */
 function runsForward(sides: readonly Side[], mate: Int32Array, same: Uint8Array, i: number): boolean {
+  if (mate[i] < 0) return !sides[i].reversed;
   const first = Math.min(i, mate[i]);
   return i === first ? !sides[i].reversed : (same[i] === 1) === !sides[first].reversed;
 }
@@ -145,10 +158,12 @@ function pairSides(
   sides: readonly Side[],
   tol: number,
   surfaceIndexOf: (sideIndex: number) => number,
-): { mate: Int32Array; same: Uint8Array; maxGap: Float64Array } {
+  allowOpenShell = false,
+): { mate: Int32Array; same: Uint8Array; maxGap: Float64Array; openCount: number; matchedPairs: number } {
   const mate = new Int32Array(sides.length).fill(-1);
   const same = new Uint8Array(sides.length);
   const maxGap = new Float64Array(sides.length);
+  let matchedPairs = 0;
   const byCorners = new Map<string, number[]>();
   for (let i = 0; i < sides.length; i++) {
     const key = `${Math.min(sides[i].from, sides[i].to)}-${Math.max(sides[i].from, sides[i].to)}`;
@@ -170,6 +185,7 @@ function pairSides(
           `more than two surfaces meet along one edge (surfaces ${surfaceIndexOf(slot)}, ${surfaceIndexOf(existing)} and ${surfaceIndexOf(attempted)})`,
         );
       });
+      matchedPairs++;
       same[i] = same[j] = fitA[0][0] < fitA[3][0] ? 1 : 0;
       let g = 0;
       for (const [, d] of fitA) if (d > g) g = d;
@@ -182,7 +198,7 @@ function pairSides(
   for (let i = 0; i < sides.length; i++) {
     if (mate[i] < 0) { open++; openFaces.add(surfaceIndexOf(i)); }
   }
-  if (open) {
+  if ((!allowOpenShell && open > 0) || (allowOpenShell && matchedPairs === 0 && open > 0)) {
     const surfaceIndices = [...openFaces].sort((x, y) => x - y);
     throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${surfaceIndices.join(', ')})`, {
       diagnosticCode: 'SEW_UNMATCHED_EDGES',
@@ -191,10 +207,10 @@ function pairSides(
       limit: 0,
       unit: 'count',
       recoveryHint: 'Check the gap between the unmatched surfaces and adjust the sew tolerance.',
-      context: { unmatchedEdgeCount: open, surfaceIndices, toleranceMM: tol },
+      context: { unmatchedEdgeCount: open, matchedPairs, surfaceIndices, toleranceMM: tol, allowOpenShell },
     });
   }
-  return { mate, same, maxGap };
+  return { mate, same, maxGap, openCount: open, matchedPairs };
 }
 
 function orientShellComponents(faceCount: number, adj: readonly (readonly [number, number])[]): { flip: Int8Array; components: number[][] } {
@@ -294,27 +310,32 @@ export function sewSolid(req: SewSolidRequest): Brep {
     if (loop.length < 2) throw sewError(`surface ${k + 1} has no area`);
     loops.push(loop);
   }
-  const { mate, same, maxGap } = pairSides(sides, tol, i => sides[i].face + 1);
+  const allowOpenShell = req.allowOpenShell === true;
+  const { mate, same, maxGap, openCount } = pairSides(sides, tol, i => sides[i].face + 1, allowOpenShell);
   const adj: [number, number][] = [];
   for (let i = 0; i < sides.length; i++) {
-    if (i < mate[i]) adj.push([sides[i].face, (sides[mate[i]].face << 1) | same[i]]);
+    if (mate[i] >= 0 && i < mate[i]) adj.push([sides[i].face, (sides[mate[i]].face << 1) | same[i]]);
   }
   const flip = orientShell(surfaces.length, adj);
-  // Outward: the enclosed volume (divergence theorem over each face's sampled triangles) positive.
-  let volume = 0;
-  for (let k = 0; k < surfaces.length; k++) { const v = sampledVolume(surfaces[k]); volume += flip[k] ? -v : v; }
-  if (!(Math.abs(volume) > tol * tol * tol)) throw sewError('the sewn shell encloses no volume');
-  if (volume < 0) for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
-  // The edges: one per matched pair, its curve the first side's (forward as that curve runs).
+  const isOpenSheet = openCount > 0;
+  if (!isOpenSheet) {
+    // Outward: the enclosed volume (divergence theorem over each face's sampled triangles) positive.
+    let volume = 0;
+    for (let k = 0; k < surfaces.length; k++) { const v = sampledVolume(surfaces[k]); volume += flip[k] ? -v : v; }
+    if (!(Math.abs(volume) > tol * tol * tol)) throw sewError('the sewn shell encloses no volume');
+    if (volume < 0) for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
+  }
+  // The edges: one per matched pair (curve = first side's), plus one per free boundary side when open.
   const edgeOf = new Int32Array(sides.length), edges: { id: string; curve: Curve; vertices: [string, string]; tolerance?: number }[] = [];
   for (let i = 0; i < sides.length; i++) {
-    if (i > mate[i]) continue;
+    if (mate[i] >= 0 && i > mate[i]) continue;
     const e = edges.length, curve: Curve = { ...sides[i].curve, id: `${id}_e${e}` }, [t0, t1] = curveDomain(curve);
     const v0 = weldTrack(evaluateCurve(curve, t0)), v1 = weldTrack(evaluateCurve(curve, t1));
-    if (maxGap[i] > maxObservedGap) maxObservedGap = maxGap[i];
-    const edgeTol = maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0;
+    if (mate[i] >= 0 && maxGap[i] > maxObservedGap) maxObservedGap = maxGap[i];
+    const edgeTol = mate[i] >= 0 && maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0;
     edges.push({ id: curve.id, curve, vertices: [`${id}_v${v0}`, `${id}_v${v1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
-    edgeOf[i] = edgeOf[mate[i]] = e;
+    edgeOf[i] = e;
+    if (mate[i] >= 0) edgeOf[mate[i]] = e;
   }
   const faces: BrepFaceInput[] = [];
   for (let k = 0; k < surfaces.length; k++) {
@@ -327,7 +348,13 @@ export function sewSolid(req: SewSolidRequest): Brep {
   for (let c = 0; c < corners.points.length; c++) if (used.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   // Record actual observed seam gap tolerance instead of blindly stamping the search tolerance onto 0-gap edges (#4381).
   const brepTol = Math.min(tol, Math.max(1e-5, maxObservedGap * 2));
-  const brep = buildBrep({ source: { family: 'sew', id }, tolerance: brepTol, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
+  const brep = buildBrep({
+    source: { family: 'sew', id },
+    tolerance: brepTol,
+    vertices,
+    edges,
+    bodies: [{ id, kind: isOpenSheet ? 'sheet' : 'solid', shells: [{ id: `${id}_shell`, faces, closed: !isOpenSheet }] }],
+  });
   assertValidBrep(brep);
   return brep;
 }
@@ -555,7 +582,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     }
   }
 
-  const { mate, same, maxGap } = pairSides(sides, tol, i => sideMeta[i].brepIdx + 1);
+  const allowOpenShell = req.allowOpenShell === true;
+  const { mate, same, maxGap, openCount } = pairSides(sides, tol, i => sideMeta[i].brepIdx + 1, allowOpenShell);
   const putCoedgeSub = (meta: typeof sideMeta[number], rec: CoedgeUseRec) => {
     let arr = coedgeMap.get(meta.coedgeKey);
     if (!arr) {
@@ -566,6 +594,18 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   };
   for (let i = 0; i < sides.length; i++) {
     const j = mate[i];
+    if (j < 0) {
+      // Free outer boundary edge of an open sewn sheet (#5286).
+      const eid = `${id}_e${edges.length}`;
+      const curve: Curve = { ...sides[i].curve, id: eid };
+      const [t0, t1] = curveDomain(curve);
+      const c0 = weldTrack(evaluateCurve(curve, t0));
+      const c1 = weldTrack(evaluateCurve(curve, t1));
+      const edgeTol = sideMeta[i].origTol;
+      edges.push({ id: eid, curve, vertices: [`${id}_v${c0}`, `${id}_v${c1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
+      putCoedgeSub(sideMeta[i], { edgeId: eid, baseForward: !sides[i].reversed, pcurve: sideMeta[i].pcurve });
+      continue;
+    }
     if (i >= j) continue;
     const eid = `${id}_e${edges.length}`;
     const curve: Curve = { ...sides[i].curve, id: eid };
@@ -687,6 +727,27 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       bodies: [{ id, kind: 'solid', shells }],
     });
   };
+
+  const isOpenSheet = openCount > 0;
+  if (isOpenSheet) {
+    if (components.length > 1) {
+      throw sewError('the surfaces are not all joined into one shell');
+    }
+    const seenNames = new Map<string, number>();
+    const brep = buildBrep({
+      source: { family: 'sew', id },
+      tolerance: brepTol,
+      vertices,
+      edges,
+      bodies: [{
+        id,
+        kind: 'sheet',
+        shells: [{ id: `${id}_shell`, faces: components[0].map(fi => buildFaceInput(fi, flip, seenNames)), closed: false }],
+      }],
+    });
+    assertValidBrep(brep);
+    return brep;
+  }
 
   const minVol = brepTol * brepTol * brepTol;
   if (components.length === 1) {

@@ -473,7 +473,7 @@ export { interpolateCurvePlain, approximateCurvePlain, interpolateSurfacePlain, 
 // K1 (D140): generic convex geometry moved down from the studio's robot track.
 export { convexHull, HullError, type ConvexHull, type HullErrorCode } from './brep/convex-hull.js';
 export { convexDistance } from './brep/convex-distance.js';
-export { subdBrep, SubdError, subdSummary, type SubdCage, type SubdOptions, type SubdSummary } from './features/subd.js';
+export { subdBrep, SubdError, subdSummary, detectSubdSelfIntersection, type SubdCage, type SubdOptions, type SubdSummary, type SubdWarning } from './features/subd.js';
 export { subdReport, type SubdReport, type SubdReportOptions } from './features/subd-report.js';
 export { cageTopology, validateCage, edgeLoop, edgeRing, moveVertices, selectionVertices, extrudeFaces, extrudeEdges, insertEdgeLoop, deleteFaces, compact, boundaryLoop, fillHole, bridge, weldVertices, weldWithin, setCreases, bevelEdges, relaxVertices, planarizeVertices, thickenCage, flattenVertices, mirrorCage, halfCage, keepOnPlane, subdPreviewMesh, type Cage, type CageTopology, type CageValidation, type MirrorAxis, type RelaxVerticesOptions, type PlanarizeVerticesResult, type ThickenCageDirection, type ThickenCageOptions, type ThickenCageResult, type FlattenAxis, type FlattenVerticesResult } from './features/subd-cage.js';
 export { facetBoolean, facetBooleanError, isFacetBooleanError, type FacetBooleanOptions } from './mesh/facet-boolean.js';

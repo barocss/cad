@@ -89,3 +89,60 @@ test('open 3D cubic NURBS sweep refuses invalid or clearance-violating sectionLa
     err => err.code === 'OPEN_SWEEP_CLEARANCE',
   );
 });
+
+test('straight vertical rail (L=35mm, k=0) with Twist=180 deg and Scale=2.0x..3.0x succeeds with exact frustum volume (#5301)', () => {
+  const straightRail = {
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [
+      [0, 0, 0],
+      [0, 0, 35 / 3],
+      [0, 0, (2 * 35) / 3],
+      [0, 0, 35],
+    ],
+    weights: [1, 1, 1, 1],
+  };
+  const makeDoc = (twist, scale, rail = straightRail, plane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }) => ({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch', profile: 'rectangle', min: [-4, -4], max: [4, 4], plane },
+      { id: 'sw', kind: 'sweep-curve', sketch: 'sec', mode: 'exact', path: rail, sectionLaw: { twist, scale } },
+    ],
+  });
+
+  // Exact frustum volume of 8x8 square scaling linearly from 1 to s over L = 35 mm:
+  // V = L * A0 * (1 + s + s^2) / 3, where A0 = 64 mm^2.
+  for (const [twist, scale] of [[180, 2.0], [180, 3.0], [-180, 2.0]]) {
+    const out = evaluateCadPart(makeDoc(twist, scale)).outputs[0];
+    const chk = checkBrep(out.brep, { strict: true });
+    assert.equal(chk.valid, true, `twist=${twist}, scale=${scale} strict check failed: ${chk.issues.join('; ')}`);
+    assert.equal(out.brep.bodies[0].kind, 'solid');
+    assert.equal(out.brep.shells[0].closed, true);
+    const expectedVol = (35 * 64 * (1 + scale + scale * scale)) / 3;
+    const actualVol = massPropertiesOf(out, 1).volume;
+    assert.ok(
+      Math.abs(actualVol - expectedVol) / expectedVol < 2e-3,
+      `twist=${twist}, scale=${scale}: expected frustum vol=${expectedVol.toFixed(2)}, got ${actualVol.toFixed(2)}`,
+    );
+  }
+
+  // Tilted off-origin straight rail (Pillar 2: skew normal [-0.8, 0, 0.6], origin != [0,0,0])
+  const p0 = [12, -7, 5];
+  const dir = [-0.8, 0, 0.6];
+  const ptAt = (f) => [p0[0] + dir[0] * 35 * f, p0[1] + dir[1] * 35 * f, p0[2] + dir[2] * 35 * f];
+  const tiltedRail = {
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [ptAt(0), ptAt(1 / 3), ptAt(2 / 3), ptAt(1)],
+    weights: [1, 1, 1, 1],
+  };
+  const tiltedOut = evaluateCadPart(
+    makeDoc(180, 2.0, tiltedRail, { origin: p0, normal: dir, xAxis: [0, 1, 0] }),
+  ).outputs[0];
+  assert.equal(checkBrep(tiltedOut.brep, { strict: true }).valid, true);
+  const tiltedExpected = (35 * 64 * (1 + 2 + 4)) / 3;
+  assert.ok(Math.abs(massPropertiesOf(tiltedOut, 1).volume - tiltedExpected) / tiltedExpected < 2e-3);
+});
