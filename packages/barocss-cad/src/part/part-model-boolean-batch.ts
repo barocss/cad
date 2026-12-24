@@ -190,6 +190,8 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       }
       const baseFeatureBacked = baseCursor?.kind === 'base-feature';
       const filletedBacked = baseCursor?.kind === 'fillet';
+      const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'shell'
+        || baseCursor?.kind === 'difference' || baseCursor?.kind === 'union' || baseCursor?.kind === 'intersect';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
         && originalPolygonPrism(f.target, target[0], t, 'Offset polygon stock');
@@ -294,9 +296,10 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             if (matches.length === 1) {
               const targetFace = matches[0];
               const geo = faceGeometry(targetFace);
-              // Support direct planar cap offset on base-feature solids AND vertically filleted/extruded solids
-              // whose adjacent faces are perpendicular planes or parallel-axis cylinders (#4349).
-              let allowTransformFallback = baseFeatureBacked && geo.kind === 'plane';
+              // Support direct planar cap/wall offset on base-feature solids, split/shell/boolean derived solids
+              // (#5276/#5278), AND vertically filleted/extruded solids whose adjacent faces are perpendicular planes
+              // or parallel-axis cylinders (#4349).
+              let allowTransformFallback = (baseFeatureBacked || derivedBacked) && geo.kind === 'plane';
               if (!allowTransformFallback && filletedBacked && geo.kind === 'plane') {
                 const loopById = new Map(brep.loops.map(l => [l.id, l]));
                 const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));

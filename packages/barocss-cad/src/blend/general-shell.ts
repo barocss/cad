@@ -590,7 +590,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   const slabs: Brep[] = [], revolutions: { R: Revolution; face: BrepFace; name: string; sh: Shape }[] = [];
   let usedObliqueGeometry = false;
   // Faces on one plane (or one cylinder) — a face split by an earlier Boolean — share one slab.
-  const planes: { n: Point; o: Point; e1: Point; e2: Point; regions: CurveRegion2[]; bounding?: boolean; faces: BrepFace[] }[] = [];
+  const planes: { n: Point; o: Point; e1: Point; e2: Point; regions: CurveRegion2[]; bounding?: boolean; sampled?: boolean; faces: BrepFace[] }[] = [];
   /** A cylinder face's rectangle and which of its sides the slab stops at (angle start, end; height low, high). */
   type Rect = { th0: number; span: number; z0: number; z1: number; stop: [boolean, boolean, boolean, boolean]; growLow?: number; growHigh?: number; acrossNeighbors?: { k: 2 | 3; faceId: string }[] };
   const cylinders: { c: Point; a: Point; r: number; out: number; e1: Point; e2: Point; rects: Rect[]; name: string }[] = [];
@@ -606,7 +606,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       if (P.bounding) return;
       const { e1, e2, o } = P;
       const to2 = (p: Point): XY => { const d = sub(p, o); return [dot(d, e1), dot(d, e2)]; };
-      const ring = (uses: ReturnType<typeof usesOf>[number]['uses']): CurveSegment2[] | null => {
+      const ring = (uses: ReturnType<typeof usesOf>[number]['uses'], allowSampledCurve = false): CurveSegment2[] | null => {
         const segs: CurveSegment2[] = [];
         for (const u of uses) {
           const c = u.curve, { s, m, e } = ends(u);
@@ -614,14 +614,37 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
           // An arc, exact or fitted (a Boolean's curve on a curved face): the circle through its ends and middle, if it lies on it.
           const circ = circleOf(c);
           let c2: XY, r: number;
+          let isArc = true;
           if (circ) { c2 = to2(circ.c); r = circ.r; }
           else {
             const [A, B, C] = [to2(s), to2(m), to2(e)], d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
-            if (Math.abs(d) < 1e-12 * size * size) return null;
-            const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
-            c2 = [(aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / d, (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / d]; r = Math.hypot(A[0] - c2[0], A[1] - c2[1]);
+            if (Math.abs(d) < 1e-12 * size * size) {
+              isArc = false;
+              c2 = [0, 0]; r = 0;
+            } else {
+              const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
+              c2 = [(aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / d, (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / d]; r = Math.hypot(A[0] - c2[0], A[1] - c2[1]);
+              const [t0, t1] = curveDomain(c);
+              for (let i = 1; i < 16; i++) { const q = to2(evaluateCurve(c, t0 + (t1 - t0) * i / 16)); if (Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r) > 1e-6 * size) { isArc = false; break; } }
+            }
+          }
+          if (!isArc) {
+            if (!allowSampledCurve) return null;
+            // Sample smooth non-circular trim curves (e.g. plane-cylinder ellipse on chamfer/drafted wall beside fillet, #5287/#5269)
+            // into chordal line segments; grownRegion extends these side walls into the adjacent slab while keeping the planar offset exact.
             const [t0, t1] = curveDomain(c);
-            for (let i = 1; i < 16; i++) { const q = to2(evaluateCurve(c, t0 + (t1 - t0) * i / 16)); if (Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r) > 1e-6 * size) return null; }
+            const nSeg = 8;
+            let prev = to2(s);
+            for (let i = 1; i <= nSeg; i++) {
+              const frac = i / nSeg;
+              const tParam = u.forward ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+              const next = i === nSeg ? to2(e) : to2(evaluateCurve(c, tParam));
+              if (Math.hypot(next[0] - prev[0], next[1] - prev[1]) > 1e-9 * size) {
+                segs.push({ kind: 'line', a: prev, b: next, tag: u.edge });
+                prev = next;
+              }
+            }
+            continue;
           }
           const ang = (p: Point) => { const q = to2(p); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
           const a0 = ang(s), ccw = wrap(ang(e) - a0) || TAU, viaM = wrap(ang(m) - a0);
@@ -645,10 +668,16 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
         }
         return out;
       };
-      const L = usesOf(f), parsed = L.map(l => ring(l.uses));
+      const L = usesOf(f);
+      let parsed = L.map(l => ring(l.uses, false));
       if (parsed.some(r => r === null)) {
         if (canBoundPlane(P.n, P.o)) { P.bounding = true; P.regions.length = 0; usedObliqueGeometry = true; return; }
-        refuse(`face ${name} is bounded by a curve that is not a line or an arc`);
+        parsed = L.map(l => ring(l.uses, true));
+        if (parsed.some(r => r === null || r.length < 3)) {
+          refuse(`face ${name} is bounded by a curve that is not a line or an arc`);
+        }
+        usedObliqueGeometry = true;
+        P.sampled = true;
       }
       const rings = parsed.map(r => unify(r!));
       P.regions.push({ outer: rings[L.findIndex(l => l.outer)], holes: rings.filter((_, k) => !L[k].outer) });
@@ -815,7 +844,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
         }
       }
       return t;
-    }, tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol);
+    }, tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol, !!P.sampled);
     const prism = brepFromPrismatic(prismaticExtrude(ringsOf(grown), -t, out), { id: `${id}_p${k}` });
     slabs.push(transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [o[0], o[1], o[2]] }));
   });
@@ -1026,7 +1055,12 @@ function stripBeyondFlush(ring: readonly CurveSegment2[], i: number, G: number, 
  * edge is one of two lines (the offsets meeting there), else a round; the strip beyond each side that does not grow
  * taken off, and the region itself kept whole. Grown by t everywhere it is the region grown by the wall (D106).
  */
-export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | undefined) => number, mitre: (tag: string | undefined) => boolean, t: number, tol: number): CurveRegion2[] {
+export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | undefined) => number, mitre: (tag: string | undefined) => boolean, t: number, tol: number, flushMitre = false): CurveRegion2[] {
+  // A stopped concave (mitre) side normally takes off only the strip within its own normals. On a plane whose boundary
+  // was chord-sampled from a non-circular trim (e.g. a drafted wall cut by a cone/ellipse, #5269) the sampled growing
+  // neighbour leaves a corner ear past the stopped side's end that pokes below the open face; `flushMitre` extends
+  // that strip past convex corners (as for non-mitre stopped sides) so the ear is sheared flush.
+  const stopStrip = (ring: readonly CurveSegment2[], i: number, G: number) => mitre(ring[i].tag) && !flushMitre ? stripBeyond(ring[i], G) : stripBeyondFlush(ring, i, G, g);
   // Every side grown by the wall or not at all, and no corner of two growing sides at a concave edge: the region grown
   // by the wall (rounds at every corner), less the strips beyond the sides it stops at — as before D107, to the bit.
   const rings = ringsOf(regions), simple = rings.every(ring => ring.every((s, i) => {
@@ -1034,13 +1068,13 @@ export function grownRegion(regions: readonly CurveRegion2[], g: (tag: string | 
     return (gs === 0 || gs === t) && !(gs > 0 && gn > 0 && s.kind === 'line' && n.kind === 'line' && (mitre(s.tag) || mitre(n.tag)) && turnsLeft(s, n));
   }));
   if (simple) {
-    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? (mitre(s.tag) ? stripBeyond(s, 1.5 * t) : stripBeyondFlush(ring, i, 1.5 * t, g)) : [])), grown = growSection(regions, t, tol);
+    const cut = rings.flatMap(ring => ring.flatMap((s, i) => g(s.tag) === 0 ? stopStrip(ring, i, 1.5 * t) : [])), grown = growSection(regions, t, tol);
     return cut.length ? booleanCurveRegions(ringsOf(booleanCurveRegions(ringsOf(grown), cut, 'difference', tol)), rings, 'union', tol) : grown;
   }
   const add: CurveSegment2[][] = [], cut: CurveSegment2[][] = [];
   for (const ring of ringsOf(regions)) ring.forEach((s, i) => {
     const gs = g(s.tag);
-    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...(mitre(s.tag) ? stripBeyond(s, 1.5 * Math.max(t, gs)) : stripBeyondFlush(ring, i, 1.5 * Math.max(t, gs), g)));
+    if (gs > 0) add.push(...stripBeyond(s, gs)); else cut.push(...stopStrip(ring, i, 1.5 * Math.max(t, gs)));
     const n = ring[(i + 1) % ring.length], gn = g(n.tag);
     if (!(gs > 0 || gn > 0)) return;
     const d1 = tangentAt(s, 1), d2 = tangentAt(n, 0), v = endOf(s, 1);
@@ -1090,10 +1124,16 @@ const keyOf = (xs: readonly number[], q: number) => xs.map(x => Math.round(x / q
 function concaveCorner(m: EdgeMeet, curve: Curve, t: number, size: number, join: ShellJoin): Corner | null {
   const [c0, c1] = curveDomain(curve), P0 = evaluateCurve(curve, c0), P1 = evaluateCurve(curve, c1), Pm = evaluateCurve(curve, (c0 + c1) / 2);
   const uA3 = cross(m.nA, m.T), uB3 = cross(m.nB, scale(m.T, -1)), names = `${m.a.name} and ${m.b.name}`, q = 1e-7 * size;
-  const straight = len(cross(sub(Pm, P0), sub(P1, P0))) < 1e-9 * size * size && len(sub(P1, P0)) > 1e-9 * size;
-  if (straight) {
+  const chordLen = len(sub(P1, P0));
+  const sag = chordLen > 1e-9 * size ? len(cross(sub(Pm, P0), sub(P1, P0))) / chordLen : Infinity;
+  const straight = sag < 1e-9 * size && chordLen > 1e-9 * size;
+  const isPlaneCone = (m.a.plane && m.b.rev?.R.profile.kind === 'line') || (m.b.plane && m.a.rev?.R.profile.kind === 'line');
+  const gentlePlaneCone = isPlaneCone && chordLen > 1e-9 * size && sag < Math.max(0.25 * t, 0.05 * chordLen);
+  if (straight || gentlePlaneCone) {
     const { d, e1, e2 } = canonical(unit(sub(P1, P0)));
-    for (const s of [m.a, m.b]) if (!(s.plane ? Math.abs(dot(s.plane.n, d)) < 1e-9 : s.cylinder ? len(cross(s.cylinder.a, d)) < 1e-9 : false)) refuse(`the concave edge between ${names} is straight, but not along both faces (not supported yet)`);
+    if (!gentlePlaneCone) {
+      for (const s of [m.a, m.b]) if (!(s.plane ? Math.abs(dot(s.plane.n, d)) < 1e-9 : s.cylinder ? len(cross(s.cylinder.a, d)) < 1e-9 : false)) refuse(`the concave edge between ${names} is straight, but not along both faces (not supported yet)`);
+    }
     const to2 = (p: Point): XY => [dot(p, e1), dot(p, e2)], v2 = (v: Point): XY => [dot(v, e1), dot(v, e2)];
     const sec = (s: Shape, n: Point, u: Point): Section => s.cylinder ? { kind: 'circle', c: to2(s.cylinder.c), r: s.cylinder.r, convex: s.cylinder.out > 0, n: unit2(v2(n)), u: unit2(v2(u)) } : { kind: 'line', n: unit2(v2(n)), u: unit2(v2(u)) };
     const regions = cornerRegion(to2(m.p), sec(m.a, m.nA, uA3), sec(m.b, m.nB, uB3), t, false, names, join);
@@ -1256,7 +1296,16 @@ function revolutionSlab(R: Revolution, f: BrepFace, name: string, uses: { curve:
     const [t0, t1] = curveDomain(u.curve), P = [0, 0.25, 0.5, 0.75, 1].map(x => evaluateCurve(u.curve, t0 + (t1 - t0) * x)), M = P.map(mer);
     const circle = M.every(m => Math.hypot(m[0] - M[0][0], m[1] - M[0][1]) < 1e-6 * size);
     const meridian = P.every(p => mer(p)[0] < 1e-9 * size || Math.abs(wrap(angle(p) - angle(P[2]) + Math.PI) - Math.PI) < 1e-6);
-    if (!circle && !meridian) refuse(`face ${name} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+    if (!circle && !meridian) {
+      if (R.profile.kind !== 'line') {
+        refuse(`face ${name} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      }
+      // Trimmed conical face (e.g. drafted arc side cut by a split plane or fillet, #5269):
+      // sample along the oblique trim curve so the bounding cone-sector slab encloses the full face
+      // and grows across the oblique trim edge before intersecting with `body`.
+      for (let i = 0; i <= 16; i++) pts.push(evaluateCurve(u.curve, t0 + (t1 - t0) * i / 16));
+      continue;
+    }
     pts.push(...P); sides.push({ circle, at: P[2], stop: u.stop });
   }
   // The outward side in the meridian plane, from the face's normal at its middle.

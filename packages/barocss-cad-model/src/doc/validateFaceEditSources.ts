@@ -15,7 +15,9 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
   const allowed = new Set(['kind', 'parent', 'faces', 'target', ...(kind === 'offset-face' ? ['distance'] : ['sheet']), ...NODE_EXTRA_FIELDS]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) return `${label}: unknown field ${key}.`;
   const parent = input.parent;
-  if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || parent.side !== 'solid' ||
+  const validParentSide = parent && textRecord(parent)
+    && (parent.side === 'solid' || (kind === 'offset-face' && (parent.side === 'negative' || parent.side === 'positive')));
+  if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !validParentSide ||
       typeof parent.node !== 'number' || !Number.isSafeInteger(parent.node) || parent.node < 0 || parent.node >= index) {
     return `${label}: a preceding solid parent is required.`;
   }

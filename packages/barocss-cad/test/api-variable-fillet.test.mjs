@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { part, param, sketch, EdgeQuery, BarocssError } from '../dist/api/index.js';
-import { CadPartError, checkBrep, evaluateCadPart, evaluateCurve, evaluateSurface, loadCadPart, massPropertiesOf, outputOf, saveCadPart } from '../dist/index.js';
+import { CadPartError, brepMassProperties, checkBrep, evaluateCadPart, evaluateCurve, evaluateSurface, loadCadPart, massPropertiesOf, outputOf, saveCadPart } from '../dist/index.js';
 
 // Fixed before candidate source: work/k04-variable-fillet-51a59/oracle.json.
 // MMGS; the removed-volume relative comparison is the existing R10.5 1e-9 contract.
@@ -308,4 +308,78 @@ test('fractional kernel fillet: both inclined ends trim the drafted top rim at 8
       assert.ok(cap && wall, `${draft}° ${side}: trim must meet both support contacts`);
     }
   }
+});
+
+test('#5302: equal-radius cylinder intersection (±30 deg & 90 deg Steinmetz Saddle) supports constant & variable fillets without false TANGENT_FACES refusal', () => {
+  const skB = { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [-40, -45], max: [40, 45] };
+  const bx = { id: 'bx', kind: 'extrude', sketch: 'skB', height: 50 };
+  const skC = { id: 'skC', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 };
+  const c1raw = { id: 'c1raw', kind: 'extrude', sketch: 'skC', height: 90, from: -45 };
+  const c2raw = { id: 'c2raw', kind: 'extrude', sketch: 'skC', height: 90, from: -45 };
+  const c1r = { id: 'c1r', kind: 'rotate', target: 'c1raw', axis: 'y', angle: 30 };
+  const c2r = { id: 'c2r', kind: 'rotate', target: 'c2raw', axis: 'y', angle: -30 };
+  const c1 = { id: 'c1', kind: 'translate', target: 'c1r', offset: [0, 0, 25] };
+  const c2 = { id: 'c2', kind: 'translate', target: 'c2r', offset: [0, 0, 25] };
+  const d1 = { id: 'd1', kind: 'difference', target: 'bx', tool: 'c1' };
+  const d2 = { id: 'd2', kind: 'difference', target: 'd1', tool: 'c2' };
+  const base = [skB, bx, skC, c1raw, c2raw, c1r, c2r, c1, c2, d1, d2];
+
+  const baseSnap = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: base });
+  const baseVol = brepMassProperties(outputOf(baseSnap, 'd2').brep, 1).volume;
+  assert.ok(Math.abs(baseVol - 318404.3) < 1.0, `expected Steinmetz base volume ~318404.3, got ${baseVol}`);
+
+  const r1Snap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...base, { id: 'fil1', kind: 'fillet', target: 'd2', edges: ['c1raw.side0#1|c2raw.side0#1#1'], radius: 1 }],
+  });
+  const b1 = outputOf(r1Snap, 'fil1').brep;
+  assert.equal(checkBrep(b1, { strict: true }).valid, true);
+  const dV1 = baseVol - brepMassProperties(b1, 1).volume;
+  assert.ok(dV1 > 0.5 && dV1 < 2.0, `expected positive removed volume for R=1, got ${dV1}`);
+
+  const r2Snap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...base, { id: 'fil2', kind: 'fillet', target: 'd2', edges: ['c1raw.side0#1|c2raw.side0#1#1'], radius: 2 }],
+  });
+  const b2 = outputOf(r2Snap, 'fil2').brep;
+  assert.equal(checkBrep(b2, { strict: true }).valid, true);
+  const dV2 = baseVol - brepMassProperties(b2, 1).volume;
+  assert.ok(Math.abs(dV2 / dV1 - 4.0) < 0.25, `expected quadratic R^2 scaling (~4x), got ${(dV2 / dV1).toFixed(3)}`);
+
+  const xMid = -12 / Math.cos(Math.PI / 6);
+  const varSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...base, {
+      id: 'filV', kind: 'fillet', target: 'd2',
+      edges: ['c1raw.side0#1|c2raw.side0#1#1'],
+      radii: [
+        { at: [0, -12, 25], radius: 0.8 },
+        { at: [xMid, 0, 25], radius: 2.0 },
+        { at: [0, 12, 25], radius: 0.8 },
+      ],
+    }],
+  });
+  const bVar = outputOf(varSnap, 'filV').brep;
+  assert.equal(checkBrep(bVar, { strict: true }).valid, true);
+  const dVVar = baseVol - brepMassProperties(bVar, 1).volume;
+  assert.ok(dVVar > dV1 && dVVar < dV2, `expected variable fillet delta ${dVVar} between R=1 (${dV1}) and R=2 (${dV2})`);
+
+  const c90r1 = { id: 'c90r1', kind: 'rotate', target: 'c1raw', axis: 'y', angle: 45 };
+  const c90r2 = { id: 'c90r2', kind: 'rotate', target: 'c2raw', axis: 'y', angle: -45 };
+  const c90t1 = { id: 'c90t1', kind: 'translate', target: 'c90r1', offset: [0, 0, 25] };
+  const c90t2 = { id: 'c90t2', kind: 'translate', target: 'c90r2', offset: [0, 0, 25] };
+  const d90_1 = { id: 'd90_1', kind: 'difference', target: 'bx', tool: 'c90t1' };
+  const d90_2 = { id: 'd90_2', kind: 'difference', target: 'd90_1', tool: 'c90t2' };
+  const base90 = [skB, bx, skC, c1raw, c2raw, c90r1, c90r2, c90t1, c90t2, d90_1, d90_2];
+  const snap90 = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: base90 });
+  const vol90 = brepMassProperties(outputOf(snap90, 'd90_2').brep, 1).volume;
+  const edge90 = outputOf(snap90, 'd90_2').brep.edges.find(e => e.name?.includes('c1raw') && e.name?.includes('c2raw'));
+  assert.ok(edge90, 'expected 90-deg Steinmetz saddle edge');
+  const fil90Snap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...base90, { id: 'fil90', kind: 'fillet', target: 'd90_2', edges: [edge90.name], radius: 1.5 }],
+  });
+  const b90 = outputOf(fil90Snap, 'fil90').brep;
+  assert.equal(checkBrep(b90, { strict: true }).valid, true);
+  assert.ok(vol90 - brepMassProperties(b90, 1).volume > 3.0);
 });

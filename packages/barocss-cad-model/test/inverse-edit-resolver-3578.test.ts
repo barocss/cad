@@ -282,4 +282,29 @@ describe('InverseEditResolver (#3578 Wave 2 K3)', () => {
     const afterBase = evalStrictVolume(resBase.doc);
     assert.ok(Math.abs(afterBase.volume - 30 * 20 * 14) <= 1e-6);
   });
+
+  it('11. #5278: split-derived body bypasses upstream Sketch.max.x mutation and emits downstream offset-face (+1 node)', () => {
+    const splitDoc = withNode(rectanglePart(32, 32, 16), {
+      kind: 'split',
+      parent: { node: 1, side: 'solid' },
+      normal: [1, 0, 0],
+      at: 16,
+    });
+    const ev = evaluateDoc(splitDoc, 0);
+    assert.equal(ev.ok, true);
+    const posBody = ev.bodies.find(b => b.ref?.side === 'positive');
+    assert.ok(posBody?.ref, 'expected positive split body');
+    const res = resolveDirectEditInverse(
+      splitDoc,
+      { face: 'n1.side1', body: posBody.ref },
+      { delta: 5 },
+      { bodies: ev.bodies },
+    );
+    assert.equal(res.classification, 'DIRECT_DELTA_FALLBACK');
+    assert.equal(res.nodeCountDelta, 1);
+    assert.equal(res.primary.kind, 'direct-offset');
+    // Upstream rectangle sketch max.x must remain untouched at 32 (never corrupted to 37)
+    assert.deepEqual((res.doc.nodes[0] as { max: [number, number] }).max, [32, 32]);
+    assert.equal(res.doc.nodes.at(-1)?.kind, 'offset-face');
+  });
 });

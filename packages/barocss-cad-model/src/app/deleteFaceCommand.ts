@@ -25,8 +25,16 @@ function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
   if (isDeleteFaceFilletSource(ctx.doc.nodes, parent.node)) {
     if (face.name !== featureId(ctx.doc.nodes, parent.node) + '.face' || !face.radius ||
         !Number.isFinite(face.radius) || !Number.isFinite(face.area) || face.area <= 0) return;
-    return { parent, name: face.name,
+    return { parent, name: face.name, generalized: false as const,
       signature: toSig({ kind: 'curved', at: face.centroid, dir: null, size: face.area, radius: face.radius }) };
+  }
+  const parentNode = ctx.doc.nodes[parent.node];
+  if (parentNode && parentNode.kind === 'fillet' && face.name && !/[+\0]/.test(face.name)) {
+    const filletPrefix = featureId(ctx.doc.nodes, parent.node) + '.';
+    if (face.name.startsWith(filletPrefix) && face.name !== filletPrefix + 'face') {
+      return { parent, name: face.name, generalized: true as const,
+        signature: toSig({ kind: 'curved', at: face.centroid, dir: null, size: face.area, radius: face.radius }) };
+    }
   }
   const radialBore = radialBoreDeleteFaces(ctx.doc.nodes, parent.node, ctx.doc.parameters);
   if (!radialBore && !isBoredPlateHealSource(ctx.doc.nodes, parent.node)) return;
@@ -73,9 +81,9 @@ export const deleteFaceCommand: Command = {
     const picked = pickedHealFaces(ctx);
     if (!picked) throw refusal('BAD_REFERENCE', PICK_FACE);
     let doc = ctx.doc;
-    for (const [index, { parent, name, signature }] of picked.entries()) {
+    for (const [index, { parent, name, signature, generalized }] of picked.entries()) {
       doc = withNode(doc, { kind: 'delete-face', parent: index ? { node: doc.nodes.length - 1, side: 'solid' } : parent,
-        faces: [name], sigs: { [name]: signature } });
+        faces: [name], ...(generalized ? { generalized: true } : { sigs: { [name]: signature } }) });
     }
     return doc;
   },

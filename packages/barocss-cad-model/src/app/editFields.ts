@@ -279,7 +279,7 @@ export function editFields(
         if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'circular-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
           || ((n[i]?.kind === 'rectangular-feature-pattern' || n[i]?.kind === 'fill-feature-pattern') && (f.key === 'count' || f.key === 'count2'))) return null;
         if (n[i]?.kind === 'fill-feature-pattern' && (f.key === 'anchorX' || f.key === 'anchorY')) return null;
-        if (n[i]?.kind === 'extrude' && f.key === 'draft' && isSketchAnchoredCut(n, i)) return null;
+        if (n[i]?.kind === 'extrude' && (f.key === 'draft' || f.key === 'h') && isSketchAnchoredCut(n, i)) return null;
         const trimmed = rawExpr.trim();
         if (!trimmed) return null;
         if (isBareParamName(trimmed, params)) {
@@ -301,7 +301,7 @@ export function editFields(
         if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'circular-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
           || ((n[i]?.kind === 'rectangular-feature-pattern' || n[i]?.kind === 'fill-feature-pattern') && (f.key === 'count' || f.key === 'count2'))) return null;
         if (n[i]?.kind === 'fill-feature-pattern' && (f.key === 'anchorX' || f.key === 'anchorY')) return null;
-        if (n[i]?.kind === 'extrude' && f.key === 'draft' && isSketchAnchoredCut(n, i)) return null;
+        if (n[i]?.kind === 'extrude' && (f.key === 'draft' || f.key === 'h') && isSketchAnchoredCut(n, i)) return null;
         if (!Object.hasOwn(params, name)) return null;
         if (!Number.isFinite(optionScale) || optionScale === 0) return null;
 

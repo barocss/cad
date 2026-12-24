@@ -143,16 +143,129 @@ function findNamedFace(brep: Brep, name: string): BrepFace {
   throw new BrepError('INPUT', `face "${name}" not found on B-rep`);
 }
 
-function faceOuterLoopPoints(brep: Brep, face: BrepFace): { readonly points: Point[]; readonly isCircular: boolean; readonly center?: Point; readonly radius?: number } {
-  const outerLoopId = face.loops[0];
-  const loop = brep.loops.find(l => l.id === outerLoopId);
-  if (!loop) throw new BrepError('GEOMETRY', `face ${face.name ?? face.id} has no outer loop`);
+function findNamedFaces(brep: Brep, name: string): BrepFace[] {
+  const exact = brep.faces.find(f => f.name === name || f.id === name);
+  const want = baseFaceName(name);
+  const siblings = brep.faces.filter(f => baseFaceName(f.name ?? f.id) === want);
+  const seed = exact ?? siblings[0];
+  if (!seed) throw new BrepError('INPUT', `face "${name}" not found on B-rep`);
+  const g0 = faceGeometry(seed);
+  if (g0.kind !== 'plane' || siblings.length <= 1) return [seed];
+  const loopMap = new Map(brep.loops.map(l => [l.id, l]));
+  const coMap = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgesOf = (fc: BrepFace) => {
+    const s = new Set<string>();
+    for (const lid of fc.loops) {
+      const lp = loopMap.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coMap.get(cid);
+        if (ce) s.add(ce.edge);
+      }
+    }
+    return s;
+  };
+  const coplanar = siblings.filter(fc => {
+    const g = faceGeometry(fc);
+    return g.kind === 'plane' && dot(g.n, g0.n) >= 1 - 1e-6 && Math.abs(dot(sub(g.o, g0.o), g0.n)) <= 1e-4;
+  });
+  const eSets = new Map(coplanar.map(fc => [fc.id, edgesOf(fc)]));
+  const group: BrepFace[] = [seed];
+  const visited = new Set<string>([seed.id]);
+  const queue = [seed];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curE = eSets.get(cur.id);
+    if (!curE) continue;
+    for (const cand of coplanar) {
+      if (visited.has(cand.id)) continue;
+      const candE = eSets.get(cand.id);
+      if (!candE) continue;
+      let shared = false;
+      for (const eid of curE) {
+        if (candE.has(eid)) { shared = true; break; }
+      }
+      if (shared) {
+        visited.add(cand.id);
+        group.push(cand);
+        queue.push(cand);
+      }
+    }
+  }
+  return group;
+}
+
+function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly points: Point[]; readonly isCircular: boolean; readonly center?: Point; readonly radius?: number } {
   const coMap = new Map(brep.coedges.map(c => [c.id, c]));
   const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+  const allCoedges: { readonly id: string; readonly edge: string; readonly sense: 'forward' | 'reversed' }[] = [];
+  for (const face of faces) {
+    const outerLoopId = face.loops[0];
+    const loop = brep.loops.find(l => l.id === outerLoopId);
+    if (!loop) throw new BrepError('GEOMETRY', `face ${face.name ?? face.id} has no outer loop`);
+    for (const cid of loop.coedges) {
+      const ce = coMap.get(cid);
+      if (ce) allCoedges.push(ce);
+    }
+  }
+  // Cancel internal/shared seam edges and skip degenerate pole edges
+  const counts = new Map<string, { fwd: number; rev: number }>();
+  for (const ce of allCoedges) {
+    const rec = counts.get(ce.edge) ?? { fwd: 0, rev: 0 };
+    if (ce.sense === 'forward') rec.fwd++;
+    else rec.rev++;
+    counts.set(ce.edge, rec);
+  }
+  const exterior = allCoedges.filter(ce => {
+    const rec = counts.get(ce.edge)!;
+    if (rec.fwd > 0 && rec.rev > 0 && rec.fwd === rec.rev) return false;
+    const e = edgeMap.get(ce.edge);
+    if (!e) return false;
+    const p0 = e.curve.controlPoints[0];
+    if (e.curve.controlPoints.every(cp => len(sub(cp, p0)) <= 1e-9)) return false;
+    return true;
+  });
+  let ordered = exterior;
+  if (faces.length > 1 || exterior.length !== allCoedges.length) {
+    const eps = exterior.map(ce => {
+      const e = edgeMap.get(ce.edge)!;
+      const [t0, t1] = curveDomain(e.curve);
+      return {
+        ce,
+        vStart: ce.sense === 'forward' ? e.vertices[0] : e.vertices[1],
+        vEnd: ce.sense === 'forward' ? e.vertices[1] : e.vertices[0],
+        pStart: evaluateCurve(e.curve, ce.sense === 'forward' ? t0 : t1),
+        pEnd: evaluateCurve(e.curve, ce.sense === 'forward' ? t1 : t0),
+      };
+    });
+    if (eps.length > 0) {
+      const used = new Uint8Array(eps.length);
+      const chained: typeof exterior = [eps[0].ce];
+      used[0] = 1;
+      let curV = eps[0].vEnd;
+      let curP = eps[0].pEnd;
+      for (let step = 1; step < eps.length; step++) {
+        let nextIdx = eps.findIndex((item, j) => !used[j] && item.vStart === curV);
+        if (nextIdx < 0) {
+          let best = 1e-4;
+          for (let j = 0; j < eps.length; j++) {
+            if (used[j]) continue;
+            const d = len(sub(eps[j].pStart, curP));
+            if (d < best) { best = d; nextIdx = j; }
+          }
+        }
+        if (nextIdx < 0) break;
+        used[nextIdx] = 1;
+        chained.push(eps[nextIdx].ce);
+        curV = eps[nextIdx].vEnd;
+        curP = eps[nextIdx].pEnd;
+      }
+      ordered = chained;
+    }
+  }
 
   const pts: Point[] = [];
-  for (const cid of loop.coedges) {
-    const ce = coMap.get(cid)!;
+  for (const ce of ordered) {
     const e = edgeMap.get(ce.edge)!;
     const [t0, t1] = curveDomain(e.curve);
     const nSamp = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : 16;
@@ -164,7 +277,7 @@ function faceOuterLoopPoints(brep: Brep, face: BrepFace): { readonly points: Poi
   if (pts.length < 3) throw new BrepError('GEOMETRY', 'face outer loop has fewer than 3 sampled points');
 
   // Test if all sampled outer-loop points lie on a single circle in the face plane
-  const geo = faceGeometry(face);
+  const geo = faceGeometry(faces[0]);
   if (geo.kind === 'plane') {
     const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
     const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
@@ -173,8 +286,8 @@ function faceOuterLoopPoints(brep: Brep, face: BrepFace): { readonly points: Poi
     const dists = pts.map(p => len(sub(p, center)));
     const avgR = dists.reduce((s, d) => s + d, 0) / dists.length;
     const maxDev = Math.max(...dists.map(d => Math.abs(d - avgR)));
-    // Only treat as exact circle if every edge has degree > 1 (rational circular arcs) AND deviation < 1e-4 * R
-    const allCurved = loop.coedges.every(cid => edgeMap.get(coMap.get(cid)!.edge)!.curve.degree > 1);
+    // Only treat as exact circle if every exterior edge has degree > 1 (rational circular arcs) AND deviation < 1e-4 * R
+    const allCurved = ordered.every(ce => edgeMap.get(ce.edge)!.curve.degree > 1);
     if (allCurved && avgR > 1e-5 && maxDev <= 1e-4 * Math.max(1, avgR)) {
       return { points: pts, isCircular: true, center, radius: avgR };
     }
@@ -224,13 +337,14 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
     throw new BrepError('INPUT', `[DOME_HEIGHT] dome height must be > 0 mm (got ${height})`);
   }
 
-  const face = findNamedFace(brep, input.face);
+  const faces = findNamedFaces(brep, input.face);
+  const face = faces[0];
   const geo = faceGeometry(face);
   if (geo.kind !== 'plane') {
     throw new BrepError('GEOMETRY', `[DOME_NOT_PLANAR] face ${face.name ?? face.id} is ${geo.kind}; dome requires a planar face`);
   }
 
-  const loopInfo = faceOuterLoopPoints(brep, face);
+  const loopInfo = faceOuterLoopPoints(brep, faces);
   const n = geo.n;
   const [e1] = basisForNormal(n);
   const faceDir = direction === 'convex' ? n : scale(n, -1);

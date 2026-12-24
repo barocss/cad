@@ -184,7 +184,14 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
   const faces = kept.filter(isPatch), exacts = kept.filter(isExact);
   const minRadius = Math.min(foldCheck(faces, t), exactFold(exacts, t));
   // A slab's outer sheet: 1.37 walls out (the slab route's reach), or half the tightest concave radius where that is less.
-  const reach = slab ? Math.min(1.37 * t, 0.5 * Math.min(foldCheck(faces, 0, -1), ...exacts.filter(X => X.cylinder && X.cylinder.out < 0).map(X => X.cylinder!.r))) : 0;
+  const reach = slab ? Math.min(
+    1.37 * t,
+    0.5 * Math.min(
+      foldCheck(faces, 0, -1),
+      ...exacts.filter(X => X.cylinder && X.cylinder.out < 0).map(X => X.cylinder!.r),
+      ...exacts.filter(X => X.cone && X.cone.out < 0).map(X => X.cone!.minPrincipalR),
+    ),
+  ) : 0;
   // Each face's grid of cells, fitted within the target; a slab's two sheets on one grid (each refitted on the other's).
   let fits = faces.map(F => fitFace(F, t, target)), outs: FaceFit[] = [];
   if (slab) for (let round = 0; ; round++) {
@@ -479,7 +486,24 @@ function fitBand(F: Patch, side: 0 | 1 | 2 | 3, sa: number, sb: number, t: numbe
  * its axis (a convex one to r − t, a hole to r + t) — affine maps, so the face's own NURBS surface and its edges map onto
  * the offset exactly, and the face keeps whatever trims it (a Boolean's, a fillet's contact).
  */
-interface Exact { readonly kind: 'exact'; readonly face: BrepFace; readonly name: string; readonly plane?: { readonly n: Point; readonly o: Point }; readonly cylinder?: { readonly c: Point; readonly a: Point; readonly r: number; readonly out: number } }
+interface ExactCone {
+  /** Apex point of the cone. */
+  readonly apex: Point;
+  /** Unit axis pointing from apex toward increasing radius. */
+  readonly a: Point;
+  /** Half-angle in radians (0 < alpha < pi/2). */
+  readonly alpha: number;
+  readonly sinA: number;
+  readonly cosA: number;
+  readonly tanA: number;
+  /** Mid-height from apex along `a` (for zero-drift affine offset). */
+  readonly hMid: number;
+  /** Minimum principal radius r_min / cos(alpha) on this face. */
+  readonly minPrincipalR: number;
+  /** +1 if outward normal points away from axis, -1 if inward (conical hole). */
+  readonly out: number;
+}
+interface Exact { readonly kind: 'exact'; readonly face: BrepFace; readonly name: string; readonly plane?: { readonly n: Point; readonly o: Point }; readonly cylinder?: { readonly c: Point; readonly a: Point; readonly r: number; readonly out: number }; readonly cone?: ExactCone }
 const isExact = (k: Patch | Exact): k is Exact => 'kind' in k && k.kind === 'exact';
 const isPatch = (k: Patch | Exact): k is Patch => !isExact(k);
 function exactOf(f: BrepFace, size: number): Exact | null {
@@ -488,35 +512,89 @@ function exactOf(f: BrepFace, size: number): Exact | null {
   const name = f.name ?? f.id;
   if (g.kind === 'plane') return { kind: 'exact', face: f, name, plane: { n: unit(g.n), o: g.o } };
   if (g.kind === 'cylinder') return { kind: 'exact', face: f, name, cylinder: { c: g.c, a: unit(g.a), r: g.r, out: g.out } };
+  if (f.analytic?.kind === 'cone') {
+    const c = f.analytic;
+    const alpha = c.halfAngle;
+    if (!(alpha > 1e-6 && alpha < Math.PI / 2 - 1e-6)) return null;
+    const a = unit(c.axis);
+    const sinA = Math.sin(alpha), cosA = Math.cos(alpha), tanA = Math.tan(alpha);
+    const apex = sub(c.origin, scale(a, c.radius / tanA));
+    const S = nurbsOf(f);
+    let hMin = Infinity, hMax = -Infinity;
+    for (const row of S.controlPoints) {
+      for (const p of row) {
+        const h = dot(sub(p, apex), a);
+        if (h < hMin) hMin = h;
+        if (h > hMax) hMax = h;
+      }
+    }
+    if (!(hMin > 1e-6 * size && hMax >= hMin)) return null;
+    const hMid = 0.5 * (hMin + hMax);
+    const minPrincipalR = (hMin * tanA) / cosA;
+    return {
+      kind: 'exact',
+      face: f,
+      name,
+      cone: { apex, a, alpha, sinA, cosA, tanA, hMid, minPrincipalR, out: c.outward },
+    };
+  }
   return null;
 }
 /** A point of the exact face's surface, t inside it. */
 function mapExact(X: Exact, t: number, p: Point): Point {
   if (X.plane) return sub(p, scale(X.plane.n, t));
-  const { c, a, r, out } = X.cylinder!, d = sub(p, c), h = dot(d, a);
-  return add(add(c, scale(a, h)), scale(sub(d, scale(a, h)), (r - t * out) / r));
+  if (X.cylinder) {
+    const { c, a, r, out } = X.cylinder, d = sub(p, c), h = dot(d, a);
+    return add(add(c, scale(a, h)), scale(sub(d, scale(a, h)), (r - t * out) / r));
+  }
+  const { apex, a, sinA, hMid, out } = X.cone!;
+  // Exact affine offset of a circular cone: shift apex by dh = t*out/sin(alpha) along axis and
+  // uniformly scale about the apex by lambda = 1 - dh/hMid so the offset cone is exact (0 deviation)
+  // with zero axial drift at mid-height.
+  const dh = (t * out) / sinA;
+  const lambda = 1 - dh / hMid;
+  const newApex = add(apex, scale(a, dh));
+  return add(newApex, scale(sub(p, apex), lambda));
 }
 function exactNormal(X: Exact, p: Point): Point {
   if (X.plane) return X.plane.n;
-  const { c, a, out } = X.cylinder!, d = sub(p, c);
-  return scale(unit(sub(d, scale(a, dot(d, a)))), out > 0 ? 1 : -1);
+  if (X.cylinder) {
+    const { c, a, out } = X.cylinder, d = sub(p, c);
+    return scale(unit(sub(d, scale(a, dot(d, a)))), out > 0 ? 1 : -1);
+  }
+  const { apex, a, sinA, cosA, out } = X.cone!;
+  const d = sub(p, apex), h = dot(d, a), radial = sub(d, scale(a, h));
+  const uR = unit(radial);
+  return scale(sub(scale(uR, cosA), scale(a, sinA)), out > 0 ? 1 : -1);
 }
 /** The point of the exact face's surface nearest q (along its normal). */
 function exactFoot(X: Exact, q: Point): Point {
   if (X.plane) return sub(q, scale(X.plane.n, dot(sub(q, X.plane.o), X.plane.n)));
-  const { c, a, r } = X.cylinder!, d = sub(q, c), h = dot(d, a), radial = sub(d, scale(a, h)), l = len(radial);
-  return add(add(c, scale(a, h)), l > 0 ? scale(radial, r / l) : scale(unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), r));
+  if (X.cylinder) {
+    const { c, a, r } = X.cylinder, d = sub(q, c), h = dot(d, a), radial = sub(d, scale(a, h)), l = len(radial);
+    return add(add(c, scale(a, h)), l > 0 ? scale(radial, r / l) : scale(unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), r));
+  }
+  const { apex, a, sinA, cosA } = X.cone!;
+  const d = sub(q, apex), h = dot(d, a), radial = sub(d, scale(a, h)), l = len(radial);
+  const uR = l > 0 ? scale(radial, 1 / l) : unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+  const s = Math.max(0, h * cosA + l * sinA);
+  return add(apex, add(scale(a, s * cosA), scale(uR, s * sinA)));
 }
 const mapCurve = (X: Exact, t: number, c: Curve, id: string): Curve => ({ ...c, id, controlPoints: c.controlPoints.map(p => mapExact(X, t, p)) });
 const mapSurface = (X: Exact, t: number, S: Surface, id: string): Surface => ({ ...S, id, controlPoints: S.controlPoints.map(row => row.map(p => mapExact(X, t, p))) });
-/** Refused where a convex cylinder is no wider than the wall (its offset gone, or a line); its radius, against the wall. */
+/** Refused where a convex cylinder or cone is no wider than the wall (its offset gone, or a line); its radius, against the wall. */
 function exactFold(exacts: readonly Exact[], t: number): number {
   let min = Infinity;
   for (const X of exacts) {
-    if (!X.cylinder || X.cylinder.out < 0) continue;
-    const r = X.cylinder.r;
-    if (t >= r) refuse(`[OFFSET_FOLDS] face ${X.name} (a cylinder) curves more tightly than the wall: its radius ${+r.toPrecision(6)} mm, the wall ${t} mm — the offset turns over`);
-    min = Math.min(min, r);
+    if (X.cylinder && X.cylinder.out > 0) {
+      const r = X.cylinder.r;
+      if (t >= r) refuse(`[OFFSET_FOLDS] face ${X.name} (a cylinder) curves more tightly than the wall: its radius ${+r.toPrecision(6)} mm, the wall ${t} mm — the offset turns over`);
+      min = Math.min(min, r);
+    } else if (X.cone && X.cone.out > 0) {
+      const r = X.cone.minPrincipalR;
+      if (t >= r) refuse(`[OFFSET_FOLDS] face ${X.name} (a cone) curves more tightly than the wall: its minimum principal radius ${+r.toPrecision(6)} mm, the wall ${t} mm — the offset turns over`);
+      min = Math.min(min, r);
+    }
   }
   return min;
 }
@@ -891,26 +969,48 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     for (let k = 0; k < 3; k++) { const q = 3 * I[3 * i + k]; x0 = Math.min(x0, P[q]); x1 = Math.max(x1, P[q]); y0 = Math.min(y0, P[q + 1]); y1 = Math.max(y1, P[q + 1]); z0 = Math.min(z0, P[q + 2]); z1 = Math.max(z1, P[q + 2]); }
     for (let a = Math.floor(x0 / h); a <= Math.floor(x1 / h); a++) for (let b = Math.floor(y0 / h); b <= Math.floor(y1 / h); b++) for (let c = Math.floor(z0 / h); c <= Math.floor(z1 / h); c++) { const key = `${a},${b},${c}`, list = grid.get(key); if (list) list.push(i); else grid.set(key, [i]); }
   }
-  // Track face-to-opened-face adjacency so obtuse drafted/filleted side faces meeting an opened face
-  // at 90° + θ are not falsely rejected by [WALL_TOO_THIN] for their untrimmed rim overhang t·sin(θ) (#4316).
+  // Track face-to-face shared-edge adjacency for (a) opened-face rim overhang (#4316) and
+  // (b) right/obtuse convex sharp corners between kept faces whose inward offsets naturally approach 0 mm at the corner (#5287).
   const openedAdjacent = new Map<string, Set<string>>();
-  if (openedFaces.length) {
+  const keptAdjacent = new Map<string, Set<string>>();
+  {
     const faceOfLoop = new Map(body.loops.map(l => [l.id, l.face]));
     const edgeFaces = new Map<string, string[]>();
+    const edgeById = new Map(body.edges.map(e => [e.id, e]));
+    const vertFaces = new Map<string, Set<string>>();
     for (const c of body.coedges) {
       const fid = faceOfLoop.get(c.loop);
       if (!fid) continue;
       const list = edgeFaces.get(c.edge);
       if (list) list.push(fid);
       else edgeFaces.set(c.edge, [fid]);
+      if (exactOfFace.has(fid) || patchOfFace.has(fid)) {
+        const ed = edgeById.get(c.edge);
+        if (ed) {
+          for (const vid of ed.vertices) {
+            let vf = vertFaces.get(vid);
+            if (!vf) { vf = new Set(); vertFaces.set(vid, vf); }
+            vf.add(fid);
+          }
+        }
+      }
     }
     for (const list of edgeFaces.values()) {
       if (list.length < 2) continue;
       for (const a of list) {
-        if (!openedOf.has(a)) continue;
-        let adj = openedAdjacent.get(a);
-        if (!adj) { adj = new Set(); openedAdjacent.set(a, adj); }
-        for (const b of list) if (b !== a) adj.add(b);
+        if (openedOf.has(a)) {
+          let adj = openedAdjacent.get(a);
+          if (!adj) { adj = new Set(); openedAdjacent.set(a, adj); }
+          for (const b of list) if (b !== a) adj.add(b);
+        }
+      }
+    }
+    for (const vf of vertFaces.values()) {
+      if (vf.size < 2) continue;
+      for (const a of vf) {
+        let adj = keptAdjacent.get(a);
+        if (!adj) { adj = new Set(); keptAdjacent.set(a, adj); }
+        for (const b of vf) if (b !== a) adj.add(b);
       }
     }
   }
@@ -937,8 +1037,13 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
         const mf = mesh.faces[faceOfTri[i]], G = patchOfFace.get(mf.faceId), j0 = I[3 * i], X = exactOfFace.get(mf.faceId);
         if (X) {
           // An exact face: the foot of q on its surface, if that lies on this triangle (else another triangle's foot decides).
+          if (X.face.id === Fid) continue;
           const foot = exactFoot(X, q);
           if (triangleDistance(P, I, i, foot) > chord) continue;
+          if (keptAdjacent.get(Fid)?.has(X.face.id) && srcP) {
+            const nF = (() => { const dv = sub(srcP, q), l = len(dv); return l > 1e-12 ? scale(dv, 1 / l) : null; })();
+            if (nF && dot(nF, exactNormal(X, foot)) >= -1e-6) continue;
+          }
           const d = len(sub(q, foot));
           if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${X.name}: the body is thinner than twice the wall there`);
           continue;

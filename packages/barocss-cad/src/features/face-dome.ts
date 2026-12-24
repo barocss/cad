@@ -49,33 +49,120 @@ export class FaceDomeError extends KernelError {
   }
 }
 
-/** Extract a clean ordered 2D CCW boundary polygon from a planar B-rep face's outer loop. */
-export function extractPlanarFaceLoop2D(
+/** Extract a clean ordered 2D CCW boundary polygon from one or more coplanar planar B-rep faces,
+ *  cancelling internal/shared seam edges (e.g. 360° Revolve radial seam/pole caps) and skipping degenerate pole edges. */
+export function extractPlanarFacesLoop2D(
   brep: Brep,
-  faceId: string,
+  faceIds: readonly string[],
   origin: Point,
   e1: Point,
   e2: Point,
 ): [number, number][] {
-  const face = brep.faces.find(f => f.id === faceId);
-  if (!face) throw new FaceDomeError('REFERENCE', `face ${faceId} not found`);
+  if (faceIds.length === 0) throw new FaceDomeError('REFERENCE', 'no face specified');
   const loopsById = new Map(brep.loops.map(l => [l.id, l]));
   const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
   const edgesById = new Map(brep.edges.map(e => [e.id, e]));
 
-  const faceLoops = face.loops
-    .map(lid => loopsById.get(lid))
-    .filter((l): l is NonNullable<typeof l> => Boolean(l));
-  const innerLoops = faceLoops.filter(l => l.kind === 'inner' && l.coedges.length > 0);
-  if (innerLoops.length > 0) {
-    throw new FaceDomeError(
-      'CAPABILITY',
-      `picked face has ${innerLoops.length} inner hole loop(s); dome on faces with holes is not supported`,
-    );
+  const outerCoedges: { readonly id: string; readonly edge: string; readonly sense: 'forward' | 'reversed' }[] = [];
+  for (const faceId of faceIds) {
+    const face = brep.faces.find(f => f.id === faceId);
+    if (!face) throw new FaceDomeError('REFERENCE', `face ${faceId} not found`);
+    const faceLoops = face.loops
+      .map(lid => loopsById.get(lid))
+      .filter((l): l is NonNullable<typeof l> => Boolean(l));
+    const innerLoops = faceLoops.filter(l => l.kind === 'inner' && l.coedges.length > 0);
+    if (innerLoops.length > 0) {
+      throw new FaceDomeError(
+        'CAPABILITY',
+        `picked face has ${innerLoops.length} inner hole loop(s); dome on faces with holes is not supported`,
+      );
+    }
+    const outerLoop = faceLoops.find(l => l.kind === 'outer');
+    if (!outerLoop || !outerLoop.coedges.length) {
+      throw new FaceDomeError('GEOMETRY', 'picked face has no outer boundary loop');
+    }
+    for (const cid of outerLoop.coedges) {
+      const ce = coedgesById.get(cid);
+      if (ce) outerCoedges.push(ce);
+    }
   }
-  const outerLoop = faceLoops.find(l => l.kind === 'outer');
-  if (!outerLoop || !outerLoop.coedges.length) {
-    throw new FaceDomeError('GEOMETRY', 'picked face has no outer boundary loop');
+
+  // Cancel internal seam edges (edges used twice with opposite sense within a single face or shared between coplanar halves)
+  const edgeCounts = new Map<string, { fwd: number; rev: number }>();
+  for (const ce of outerCoedges) {
+    const rec = edgeCounts.get(ce.edge) ?? { fwd: 0, rev: 0 };
+    if (ce.sense === 'forward') rec.fwd++;
+    else rec.rev++;
+    edgeCounts.set(ce.edge, rec);
+  }
+
+  const boundaryCoedges = outerCoedges.filter(ce => {
+    const rec = edgeCounts.get(ce.edge)!;
+    if (rec.fwd > 0 && rec.rev > 0 && rec.fwd === rec.rev) return false;
+    const edge = edgesById.get(ce.edge);
+    if (!edge) return false;
+    // Skip degenerate zero-length pole edges
+    const cps = edge.curve.controlPoints;
+    if (cps.length >= 2) {
+      const p0 = cps[0];
+      if (cps.every(cp => len(sub(cp, p0)) <= 1e-9)) return false;
+    }
+    return true;
+  });
+
+  if (boundaryCoedges.length === 0) {
+    throw new FaceDomeError('GEOMETRY', 'picked face boundary is degenerate');
+  }
+
+  // Chain exterior boundary coedges head-to-tail into one closed loop
+  const orientedEndpoints = (ce: { readonly edge: string; readonly sense: 'forward' | 'reversed' }) => {
+    const edge = edgesById.get(ce.edge)!;
+    const [t0, t1] = curveDomain(edge.curve);
+    const pStart = evaluateCurve(edge.curve, ce.sense === 'forward' ? t0 : t1);
+    const pEnd = evaluateCurve(edge.curve, ce.sense === 'forward' ? t1 : t0);
+    const vStart = ce.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
+    const vEnd = ce.sense === 'forward' ? edge.vertices[1] : edge.vertices[0];
+    return { pStart, pEnd, vStart, vEnd };
+  };
+
+  let orderedCoedges = boundaryCoedges;
+  if (faceIds.length > 1 || boundaryCoedges.length !== outerCoedges.length) {
+    const eps = boundaryCoedges.map(ce => ({ ce, ...orientedEndpoints(ce) }));
+    const used = new Uint8Array(eps.length);
+    const chained: typeof boundaryCoedges = [eps[0].ce];
+    used[0] = 1;
+    let curV = eps[0].vEnd;
+    let curP = eps[0].pEnd;
+    for (let step = 1; step < eps.length; step++) {
+      let nextIdx = -1;
+      for (let j = 0; j < eps.length; j++) {
+        if (used[j]) continue;
+        if (eps[j].vStart === curV) {
+          nextIdx = j;
+          break;
+        }
+      }
+      if (nextIdx < 0) {
+        let bestDist = 1e-4;
+        for (let j = 0; j < eps.length; j++) {
+          if (used[j]) continue;
+          const d = len(sub(eps[j].pStart, curP));
+          if (d < bestDist) {
+            bestDist = d;
+            nextIdx = j;
+          }
+        }
+      }
+      if (nextIdx < 0) break;
+      used[nextIdx] = 1;
+      chained.push(eps[nextIdx].ce);
+      curV = eps[nextIdx].vEnd;
+      curP = eps[nextIdx].pEnd;
+    }
+    if (chained.length !== eps.length) {
+      throw new FaceDomeError('CAPABILITY', 'picked coplanar faces have disconnected outer boundary loops');
+    }
+    orderedCoedges = chained;
   }
 
   const project2 = (p: Point): [number, number] => {
@@ -84,9 +171,7 @@ export function extractPlanarFaceLoop2D(
   };
 
   const pts: [number, number][] = [];
-  for (const cid of outerLoop.coedges) {
-    const ce = coedgesById.get(cid);
-    if (!ce) continue;
+  for (const ce of orderedCoedges) {
     const edge = edgesById.get(ce.edge);
     if (!edge) continue;
     const [t0, t1] = curveDomain(edge.curve);
@@ -120,6 +205,17 @@ export function extractPlanarFaceLoop2D(
   }
   if (area2 < 0) pts.reverse();
   return pts;
+}
+
+/** Extract a clean ordered 2D CCW boundary polygon from a planar B-rep face's outer loop. */
+export function extractPlanarFaceLoop2D(
+  brep: Brep,
+  faceId: string,
+  origin: Point,
+  e1: Point,
+  e2: Point,
+): [number, number][] {
+  return extractPlanarFacesLoop2D(brep, [faceId], origin, e1, e2);
 }
 
 type Vec2 = [number, number];

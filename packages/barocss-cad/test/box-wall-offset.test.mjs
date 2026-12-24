@@ -116,8 +116,20 @@ test('the native API restricts this wall route to the original rectangular Extru
   const d = document(); d.features.splice(2, 0,
     { id: 'outside', kind: 'sketch', profile: 'rectangle', min: [50, 0], max: [52, 2] },
     { id: 'tool', kind: 'extrude', sketch: 'outside', height: 20 }, { id: 'cut', kind: 'difference', target: 'box', tool: 'tool' });
-  d.features.at(-1).target = 'cut'; assert.doesNotThrow(() => evaluateCadPart({ ...d, features: d.features.slice(0, -1) }));
-  assert.throws(() => evaluateCadPart(d), error => ['GEOMETRY', 'CAPABILITY'].includes(error.code));
+  d.features.at(-1).target = 'cut';
+  // Boolean-derived targets are admitted since #5276/#5278 (derivedBacked transform fallback): the untouched
+  // planar wall moves exactly — the cut body's volume plus side0's 40 x 20 = 800 mm^2 swept by 2 mm, y_min -> -2.
+  const cutBrep = evaluateCadPart({ ...d, features: d.features.slice(0, -1) }).outputs.at(-1).brep, cutVolume = brepMassProperties(cutBrep, 1).volume;
+  const moved = evaluateCadPart(d).outputs.at(-1).brep, movedReport = checkBrep(moved, { strict: true });
+  assert.ok(movedReport.valid, JSON.stringify(movedReport.issues)); assert.equal(movedReport.counts.shells, 1);
+  close(brepMassProperties(moved, 1).volume, cutVolume + 2 * 800, 'disjoint cut + side0 offset volume', 1e-6);
+  close(Math.min(...moved.vertices.map(v => v.point[1])), -2, 'offset side0 y_min', 1e-9);
+  // A full-height notch through side0 splits that wall into two faces: the offset still refuses (no single face).
+  const notch = document(); notch.features.splice(2, 0,
+    { id: 'slot', kind: 'sketch', profile: 'rectangle', min: [18, -1], max: [22, 5] },
+    { id: 'tool', kind: 'extrude', sketch: 'slot', height: 20 }, { id: 'cut', kind: 'difference', target: 'box', tool: 'tool' });
+  notch.features.at(-1).target = 'cut'; assert.doesNotThrow(() => evaluateCadPart({ ...notch, features: notch.features.slice(0, -1) }));
+  assert.throws(() => evaluateCadPart(notch), error => ['GEOMETRY', 'CAPABILITY', 'REFERENCE'].includes(error.code) && /missing or ambiguous/.test(error.message));
 });
 
 test('legacy cap native bytes, cap refusal strings and tilted Replace remain unchanged', () => {

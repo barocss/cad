@@ -64,6 +64,12 @@ export function resolveDirectBody(doc: StudioDoc, snapshot: CadPartSnapshot, bod
     return { ref: { node, side: 'solid' }, outputId, brep: output.brep };
   };
   if (body) {
+    if (body.side === 'negative' || body.side === 'positive') {
+      const splitId = `${featureId(doc.nodes, body.node)}/${body.side === 'negative' ? 0 : 1}`;
+      const output = snapshot.outputs.find(o => o.id === splitId);
+      if (!output) throw refusal('BAD_REFERENCE', `Split body ${splitId} is not a current solid output.`);
+      return { ref: { node: body.node, side: body.side }, outputId: splitId, brep: output.brep };
+    }
     if (body.side !== 'solid') throw refusal('BAD_REFERENCE', `Direct manipulation targets a whole solid body (side "solid"), not "${body.side}".`);
     const hit = pick(featureId(doc.nodes, body.node));
     if (!hit) throw refusal('BAD_REFERENCE', `Body of feature ${body.node} is not a current solid output.`);
@@ -411,6 +417,8 @@ const OFFSET_FACE_COMPATIBLE_PARENTS: ReadonlySet<ModelNode['kind']> = new Set([
   'draft',
   'hole',
   'offset-face',
+  'split',
+  'shell',
 ]);
 
 function planarFaceNormalFromBodies(bodies: readonly BodyResult[], faceName: string): Vec3 | null {

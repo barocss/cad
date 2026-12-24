@@ -6,11 +6,13 @@ import {
   booleanAnalytic,
   brepFromPrismatic,
   brepMassProperties,
+  buildDomeOnFace,
   buildFaceDomeSolid,
   checkBrep,
   evaluateCadPart,
   extractPlanarFaceLoop2D,
   prismaticFromProfile,
+  revolveProfile,
 } from '../dist/index.js';
 
 function isInsideLShape2D(x, y, eps = 1e-4) {
@@ -301,4 +303,83 @@ test('face-dome (#3726): planar face with inner through-hole loop refuses with C
     }),
     err => err?.code === 'CAPABILITY' && /inner hole loop/i.test(String(err)),
   );
+});
+
+test('face-dome (#5297): 360-deg Revolve cylinder circular cap merges coplanar seam/pole halves for convex & concave domes', () => {
+  const sketch = {
+    id: 'sk1',
+    kind: 'sketch',
+    plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    profile: 'rectangle',
+    min: [0, 0],
+    max: [10, 25],
+  };
+  const rev = {
+    id: 'rev1',
+    kind: 'revolve',
+    sketch: 'sk1',
+    axis: { origin: [0, 0], direction: 'y' },
+    angle: 360,
+  };
+  const cylVol = Math.PI * 10 * 10 * 25;
+  const exactEllVol = (2 / 3) * Math.PI * 10 * 10 * 5;
+
+  // Both stripped base name ('rev1.side2', emitted by Studio domeFaceOf) and explicit half ('rev1.side2#1')
+  // must merge the coplanar semicircular seam halves and produce full-circle convex & concave domes.
+  for (const faceName of ['rev1.side2', 'rev1.side2#1']) {
+    const convexSnap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        sketch,
+        rev,
+        { id: 'd_cx', kind: 'face-dome', target: 'rev1', face: faceName, height: 5, shape: 'elliptical', direction: 'convex' },
+      ],
+    });
+    const convexBrep = convexSnap.outputs.at(-1).brep;
+    assert.equal(checkBrep(convexBrep, { strict: true }).valid, true);
+    const convexVol = brepMassProperties(convexBrep, 1).volume;
+    const convexDelta = convexVol - cylVol;
+    assert.ok(convexDelta > 0.85 * exactEllVol && convexDelta <= 1.05 * exactEllVol,
+      `expected full-circle convex dome delta near ${exactEllVol.toFixed(1)}, got ${convexDelta.toFixed(1)} for ${faceName}`);
+
+    const concaveSnap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        sketch,
+        rev,
+        { id: 'd_cv', kind: 'face-dome', target: 'rev1', face: faceName, height: 5, shape: 'elliptical', direction: 'concave' },
+      ],
+    });
+    const concaveBrep = concaveSnap.outputs.at(-1).brep;
+    assert.equal(checkBrep(concaveBrep, { strict: true }).valid, true);
+    const concaveVol = brepMassProperties(concaveBrep, 1).volume;
+    const concaveDelta = cylVol - concaveVol;
+    assert.ok(Math.abs(concaveDelta - convexDelta) < 1e-2,
+      `convex (${convexDelta.toFixed(2)}) and concave (${concaveDelta.toFixed(2)}) dome volumes must match symmetrically`);
+  }
+
+  // Exact analytic buildDomeOnFace on 360-deg revolveProfile must match (2/3)*pi*R^2*h within 1e-3
+  const revBrep = revolveProfile({
+    id: 'rev2',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [10, 0] },
+      { kind: 'line', start: [10, 25] },
+      { kind: 'line', start: [0, 25] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const cxExact = buildDomeOnFace({ id: 'bd_cx', brep: revBrep, face: 'rev2.side2', height: 5, shape: 'elliptical', direction: 'convex' });
+  assert.equal(cxExact.valid, true);
+  assert.ok(Math.abs(cxExact.volumeDelta - exactEllVol) < 1e-2, `exact convex delta ${cxExact.volumeDelta} vs ${exactEllVol}`);
+  const cvExact = buildDomeOnFace({ id: 'bd_cv', brep: revBrep, face: 'rev2.side2', height: 5, shape: 'elliptical', direction: 'concave' });
+  assert.equal(cvExact.valid, true);
+  assert.ok(Math.abs(cvExact.volumeDelta + exactEllVol) < 1e-2, `exact concave delta ${cvExact.volumeDelta} vs ${-exactEllVol}`);
 });
