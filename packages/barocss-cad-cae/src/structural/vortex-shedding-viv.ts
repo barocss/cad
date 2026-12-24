@@ -112,11 +112,13 @@ export function analyzeVortexSheddingViv(
 
   let lockInStatus: VivLockInStatus = 'safe';
   if (
-    (frequencyRatioFsOverFn >= 0.8 && frequencyRatioFsOverFn <= 1.25) ||
+    frequencyRatioFsOverFn >= 0.8 ||
     (reducedVelocityUr >= 4.0 &&
       reducedVelocityUr <= 10.0 &&
       scrutonNumber < CROSSFLOW_UPPER_BRANCH_SCRUTON_SUPPRESSION)
   ) {
+    // Operating in or above fundamental cross-flow resonance (f_s/f_n >= 0.8) either locks in directly
+    // or requires traversing the full cross-flow resonance band during flow ramp-up (ASME PTC 19.3 TW Section 6-4).
     lockInStatus = 'crossflow-lockin-risk';
   } else if (
     frequencyRatioFsOverFn >= 0.4 &&

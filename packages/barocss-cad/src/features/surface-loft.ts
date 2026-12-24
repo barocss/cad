@@ -4,6 +4,7 @@
 // via Piegl & Tiller global NURBS surface skinning (ruled linear or smooth cubic across sections).
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
+import { splitCurveAtParameterExact } from '../io/step-nurbs-split.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
@@ -221,6 +222,7 @@ function isoCurveFromGrid(
   degree: number,
   knots: readonly number[],
   poles: readonly Point[],
+  weights?: readonly number[],
 ): Curve {
   const c: Curve = {
     kind: 'curve',
@@ -228,10 +230,678 @@ function isoCurveFromGrid(
     degree,
     knots: [...knots],
     controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point),
-    weights: poles.map(() => 1),
+    weights: weights ? [...weights] : poles.map(() => 1),
   };
   validateCurve(c);
   return c;
+}
+
+type Homogeneous4D = [number, number, number, number];
+
+interface PatchGrid {
+  surface: Surface;
+  uCurveStart: Curve; // v = 0
+  uCurveEnd: Curve;   // v = 1
+  vCurveStart: Curve; // u = 0
+  vCurveEnd: Curve;   // u = 1
+}
+
+function solveLinear4D(A: number[][], rhs: readonly Homogeneous4D[]): Homogeneous4D[] {
+  const n = rhs.length;
+  const M = A.map((row, i) => [...row, rhs[i][0], rhs[i][1], rhs[i][2], rhs[i][3]]);
+  for (let col = 0; col < n; col++) {
+    let piv = col;
+    let best = Math.abs(M[col][col]);
+    for (let r = col + 1; r < n; r++) {
+      const v = Math.abs(M[r][col]);
+      if (v > best) { best = v; piv = r; }
+    }
+    if (best < 1e-14) {
+      throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across rational loft sections');
+    }
+    if (piv !== col) {
+      const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
+    }
+    const diag = M[col][col];
+    for (let c = col; c < n + 4; c++) M[col][c] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const f = M[r][col];
+      if (Math.abs(f) < 1e-16) continue;
+      for (let c = col; c < n + 4; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  return M.map(row => [row[n], row[n + 1], row[n + 2], row[n + 3]]);
+}
+
+function normalizeCurveKnots01(c: Curve, newId = c.id): Curve {
+  validateCurve(c);
+  const p = c.degree;
+  const n = c.controlPoints.length;
+  const [u0, u1] = curveDomain(c);
+  const span = u1 - u0;
+  if (!(span > 0) || !Number.isFinite(span)) {
+    throw new SurfaceLoftError('INPUT', 'invalid rational section curve knot domain');
+  }
+  const knots = c.knots.map((k, idx) => {
+    if (idx <= p) return 0;
+    if (idx >= n) return 1;
+    return Math.max(0, Math.min(1, (k - u0) / span));
+  });
+  return {
+    kind: 'curve',
+    id: newId,
+    degree: p,
+    knots,
+    controlPoints: c.controlPoints.map(pt => [pt[0], pt[1], pt[2]] as Point),
+    weights: [...c.weights],
+  };
+}
+
+function reverseNormalizedCurve(c: Curve, newId = c.id): Curve {
+  const p = c.degree;
+  const n = c.controlPoints.length;
+  const knots = c.knots.map(k => 1 - k).reverse().map((k, idx) => {
+    if (idx <= p) return 0;
+    if (idx >= n) return 1;
+    return Math.max(0, Math.min(1, k));
+  });
+  return {
+    kind: 'curve',
+    id: newId,
+    degree: p,
+    knots,
+    controlPoints: c.controlPoints.slice().reverse().map(pt => [pt[0], pt[1], pt[2]] as Point),
+    weights: c.weights.slice().reverse(),
+  };
+}
+
+function distinctInteriorKnotsWithMultiplicity(knots: readonly number[], degree: number, count: number): { u: number; mult: number }[] {
+  const out: { u: number; mult: number }[] = [];
+  let i = degree + 1;
+  while (i < count) {
+    const val = knots[i];
+    let last = i;
+    while (last + 1 < count && Math.abs(knots[last + 1] - val) <= 1e-12) last++;
+    if (val > 1e-11 && val < 1 - 1e-11) {
+      out.push({ u: val, mult: last - i + 1 });
+    }
+    i = last + 1;
+  }
+  return out;
+}
+
+function splitNormalizedCurveAtParameters(c: Curve, splitParams: readonly number[]): Curve[] {
+  const sorted = [...splitParams].filter(u => u > 1e-9 && u < 1 - 1e-9).sort((a, b) => a - b);
+  if (sorted.length === 0) return [c];
+  const pieces: Curve[] = [];
+  let rem: Curve = c;
+  for (let i = 0; i < sorted.length; i++) {
+    const uOrig = sorted[i];
+    const [r0, r1] = curveDomain(rem);
+    if (!(uOrig > r0 + 1e-10 * (r1 - r0) && uOrig < r1 - 1e-10 * (r1 - r0))) continue;
+    const [left, right] = splitCurveAtParameterExact(rem, uOrig, `${c.id}_s${i}`, `${c.id}_rem${i}`);
+    pieces.push(normalizeCurveKnots01(left, `${c.id}_s${i}`));
+    rem = right;
+  }
+  pieces.push(normalizeCurveKnots01(rem, `${c.id}_s${sorted.length}`));
+  return pieces;
+}
+
+function insertHomogeneousKnotOnce(
+  knots: readonly number[],
+  degree: number,
+  hom: readonly Homogeneous4D[],
+  u: number,
+): { knots: number[]; hom: Homogeneous4D[] } {
+  const n = hom.length;
+  let span = degree;
+  for (let i = degree; i < n; i++) {
+    if (u >= knots[i] && u < knots[i + 1]) {
+      span = i;
+      break;
+    }
+  }
+  let mult = 0;
+  for (let i = 0; i < knots.length; i++) {
+    if (Math.abs(knots[i] - u) <= 1e-12) mult++;
+  }
+  const nextHom: Homogeneous4D[] = new Array(n + 1);
+  for (let i = 0; i <= span - degree; i++) {
+    nextHom[i] = [...hom[i]] as Homogeneous4D;
+  }
+  for (let i = span - degree + 1; i <= span - mult; i++) {
+    const den = knots[i + degree] - knots[i];
+    const alpha = den > 1e-15 ? (u - knots[i]) / den : 0;
+    const beta = 1 - alpha;
+    const prev = hom[i - 1];
+    const curr = hom[i];
+    nextHom[i] = [
+      beta * prev[0] + alpha * curr[0],
+      beta * prev[1] + alpha * curr[1],
+      beta * prev[2] + alpha * curr[2],
+      beta * prev[3] + alpha * curr[3],
+    ];
+  }
+  for (let i = span - mult + 1; i <= n; i++) {
+    nextHom[i] = [...hom[i - 1]] as Homogeneous4D;
+  }
+  const nextKnots = [...knots];
+  nextKnots.splice(span + 1, 0, u);
+  return { knots: nextKnots, hom: nextHom };
+}
+
+function elevateBezierHomogeneous(hom: readonly Homogeneous4D[], fromDeg: number, toDeg: number): Homogeneous4D[] {
+  let cur = hom.map(h => [...h] as Homogeneous4D);
+  for (let d = fromDeg; d < toDeg; d++) {
+    const q = d + 1;
+    const next: Homogeneous4D[] = new Array(q + 1);
+    next[0] = [...cur[0]] as Homogeneous4D;
+    next[q] = [...cur[d]] as Homogeneous4D;
+    for (let i = 1; i < q; i++) {
+      const a = i / q;
+      const b = 1 - a;
+      next[i] = [
+        a * cur[i - 1][0] + b * cur[i][0],
+        a * cur[i - 1][1] + b * cur[i][1],
+        a * cur[i - 1][2] + b * cur[i][2],
+        a * cur[i - 1][3] + b * cur[i][3],
+      ];
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+function elevateNormalizedCurveDegree(c: Curve, targetDegree: number): Curve {
+  if (c.degree === targetDegree) return c;
+  const interior = distinctInteriorKnotsWithMultiplicity(c.knots, c.degree, c.controlPoints.length);
+  const breaks = [0, ...interior.map(k => k.u), 1];
+  const bezSpans = splitNormalizedCurveAtParameters(c, interior.map(k => k.u));
+  const elevatedHom: Homogeneous4D[] = [];
+  const knots: number[] = [];
+  for (let i = 0; i <= targetDegree; i++) knots.push(0);
+  for (let s = 0; s < bezSpans.length; s++) {
+    const sp = bezSpans[s];
+    const hIn: Homogeneous4D[] = sp.controlPoints.map((pt, idx) => {
+      const w = sp.weights[idx];
+      return [pt[0] * w, pt[1] * w, pt[2] * w, w];
+    });
+    const hElev = elevateBezierHomogeneous(hIn, sp.degree, targetDegree);
+    const startIdx = s === 0 ? 0 : 1;
+    for (let idx = startIdx; idx < hElev.length; idx++) {
+      elevatedHom.push(hElev[idx]);
+    }
+    if (s + 1 < bezSpans.length) {
+      const kv = breaks[s + 1];
+      for (let m = 0; m < targetDegree; m++) knots.push(kv);
+    }
+  }
+  for (let i = 0; i <= targetDegree; i++) knots.push(1);
+  const controlPoints: Point[] = elevatedHom.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+  const weights: number[] = elevatedHom.map(h => h[3]);
+  const out: Curve = { kind: 'curve', id: c.id, degree: targetDegree, knots, controlPoints, weights };
+  validateCurve(out);
+  return out;
+}
+
+function unifyStripGroupAndSplitC0(stripCurvesBySec: readonly Curve[]): Curve[][] | null {
+  const nSec = stripCurvesBySec.length;
+  const targetDeg = Math.max(...stripCurvesBySec.map(c => c.degree));
+  if (targetDeg < 1 || targetDeg > 5) return null;
+
+  const elevated = stripCurvesBySec.map(c => elevateNormalizedCurveDegree(c, targetDeg));
+
+  // Cluster distinct interior knots within 1e-9 across all sections
+  const rawInterior: number[] = [];
+  for (const c of elevated) {
+    for (const k of distinctInteriorKnotsWithMultiplicity(c.knots, c.degree, c.controlPoints.length)) {
+      rawInterior.push(k.u);
+    }
+  }
+  rawInterior.sort((a, b) => a - b);
+  const clusters: number[] = [];
+  for (const u of rawInterior) {
+    if (clusters.length === 0 || u - clusters[clusters.length - 1] > 1e-9) {
+      clusters.push(u);
+    }
+  }
+
+  // Snap near-coincident interior knots to canonical cluster values and find max multiplicity
+  const maxMult = new Array<number>(clusters.length).fill(0);
+  const snappedCurves: Curve[] = elevated.map(c => {
+    const knots = c.knots.map((kv, idx) => {
+      if (idx <= c.degree) return 0;
+      if (idx >= c.controlPoints.length) return 1;
+      for (let ci = 0; ci < clusters.length; ci++) {
+        if (Math.abs(kv - clusters[ci]) <= 1e-9) return clusters[ci];
+      }
+      return kv;
+    });
+    const list = distinctInteriorKnotsWithMultiplicity(knots, c.degree, c.controlPoints.length);
+    for (const item of list) {
+      const ci = clusters.findIndex(cl => Math.abs(cl - item.u) <= 1e-9);
+      if (ci >= 0 && item.mult > maxMult[ci]) {
+        maxMult[ci] = Math.min(targetDeg, item.mult);
+      }
+    }
+    return { ...c, knots };
+  });
+
+  const unified: Curve[] = [];
+  for (let k = 0; k < nSec; k++) {
+    const c = snappedCurves[k];
+    let curKnots = [...c.knots];
+    let curHom: Homogeneous4D[] = c.controlPoints.map((pt, idx) => {
+      const w = c.weights[idx];
+      return [pt[0] * w, pt[1] * w, pt[2] * w, w];
+    });
+    const curMults = distinctInteriorKnotsWithMultiplicity(curKnots, targetDeg, curHom.length);
+    for (let ci = 0; ci < clusters.length; ci++) {
+      const uVal = clusters[ci];
+      const existing = curMults.find(m => Math.abs(m.u - uVal) <= 1e-9)?.mult ?? 0;
+      const need = maxMult[ci] - existing;
+      for (let ins = 0; ins < need; ins++) {
+        const res = insertHomogeneousKnotOnce(curKnots, targetDeg, curHom, uVal);
+        curKnots = res.knots;
+        curHom = res.hom;
+      }
+    }
+    if (curHom.length > 64) return null;
+    const controlPoints: Point[] = [];
+    const weights: number[] = [];
+    for (const h of curHom) {
+      const w = h[3];
+      if (!Number.isFinite(w) || w < 1e-6 || w > 1e6) return null;
+      controlPoints.push([h[0] / w, h[1] / w, h[2] / w]);
+      weights.push(w);
+    }
+    const cand: Curve = { kind: 'curve', id: c.id, degree: targetDeg, knots: curKnots, controlPoints, weights };
+    validateCurve(cand);
+    unified.push(cand);
+  }
+
+  // Split at shared interior C0 knots (multiplicity >= targetDeg) so every resulting face strip is C1+ smooth everywhere
+  const c0Splits = clusters.filter((_, ci) => maxMult[ci] >= targetDeg);
+  if (c0Splits.length === 0) {
+    return unified.map(c => [c]);
+  }
+  return unified.map(c => splitNormalizedCurveAtParameters(c, c0Splits));
+}
+
+function fitHomogeneousLoftColumn(
+  ptsBySec: readonly Point[],
+  weightsBySec: readonly number[],
+  normV: readonly number[],
+  degV: number,
+): { degree: number; knots: number[]; poles: Point[]; weights: number[] } {
+  const n = ptsBySec.length;
+  const p = Math.min(degV, n - 1);
+  if (p <= 1) {
+    return {
+      degree: 1,
+      knots: [0, ...normV, 1],
+      poles: ptsBySec.map(pt => [pt[0], pt[1], pt[2]] as Point),
+      weights: [...weightsBySec],
+    };
+  }
+  const knots = averagedKnots(normV, p);
+  const A = normV.map(v => evalBasisRow(v, p, knots, n));
+  const homRhs: Homogeneous4D[] = ptsBySec.map((pt, i) => {
+    const w = weightsBySec[i];
+    return [pt[0] * w, pt[1] * w, pt[2] * w, w];
+  });
+  const homPoles = solveLinear4D(A, homRhs);
+  homPoles[0] = [...homRhs[0]] as Homogeneous4D;
+  homPoles[n - 1] = [...homRhs[n - 1]] as Homogeneous4D;
+  const minW = Math.min(...weightsBySec);
+  const floorW = Math.max(1e-6, 0.1 * minW);
+  const allPositive = homPoles.every(h => Number.isFinite(h[3]) && h[3] >= floorW && h[3] <= 1e6);
+  if (allPositive) {
+    const poles: Point[] = homPoles.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+    poles[0] = [ptsBySec[0][0], ptsBySec[0][1], ptsBySec[0][2]];
+    poles[n - 1] = [ptsBySec[n - 1][0], ptsBySec[n - 1][1], ptsBySec[n - 1][2]];
+    const weights = homPoles.map(h => h[3]);
+    weights[0] = weightsBySec[0];
+    weights[n - 1] = weightsBySec[n - 1];
+    return { degree: p, knots, poles, weights };
+  }
+
+  // Strictly positive log-monotone weight fallback on Greville abscissae when cubic weight ringing would underflow
+  const logW = weightsBySec.map(w => Math.log(w));
+  const pchipLogW = buildMonotonePchip(normV, logW);
+  const poleWeights = Array.from({ length: n }, (_, j) => {
+    if (j === 0) return weightsBySec[0];
+    if (j === n - 1) return weightsBySec[n - 1];
+    let gSum = 0;
+    for (let m = 1; m <= p; m++) gSum += knots[j + m];
+    return Math.min(1e6, Math.max(1e-6, Math.exp(pchipLogW(gSum / p))));
+  });
+  const scaledRhs: Point[] = ptsBySec.map((pt, k) => {
+    let wEff = 0;
+    for (let j = 0; j < n; j++) wEff += A[k][j] * poleWeights[j];
+    return [pt[0] * wEff, pt[1] * wEff, pt[2] * wEff];
+  });
+  const numPoles = solveLinear3D(A, scaledRhs);
+  const poles: Point[] = numPoles.map((np, j) => [np[0] / poleWeights[j], np[1] / poleWeights[j], np[2] / poleWeights[j]]);
+  poles[0] = [ptsBySec[0][0], ptsBySec[0][1], ptsBySec[0][2]];
+  poles[n - 1] = [ptsBySec[n - 1][0], ptsBySec[n - 1][1], ptsBySec[n - 1][2]];
+  return { degree: p, knots, poles, weights: poleWeights };
+}
+
+function sampleStripChainPoints(strips: readonly Curve[], samplesPerStrip: number, closed: boolean): Point[] {
+  const pts: Point[] = [];
+  for (let s = 0; s < strips.length; s++) {
+    const startJ = s === 0 ? 0 : 1;
+    for (let j = startJ; j <= samplesPerStrip; j++) {
+      pts.push(evaluateCurve(strips[s], j / samplesPerStrip));
+    }
+  }
+  if (closed && pts.length > 1) {
+    pts[pts.length - 1] = [pts[0][0], pts[0][1], pts[0][2]];
+  }
+  return pts;
+}
+
+function tryBuildCompatibleRationalLoftPatches(
+  id: string,
+  sections: readonly (readonly Curve[])[],
+  closedSections: boolean,
+  closedLoft: boolean,
+  smooth: boolean,
+  preserveAlignment: boolean,
+  tol: number,
+  continuousAlignedSamples: readonly (readonly Point[])[],
+): { patches: PatchGrid[][]; uStripCount: number; vSectorCount: number } | null {
+  try {
+    // Extract initial normalized strip chains per section
+    let stripCount = 0;
+    const rawStripsBySec: Curve[][] = [];
+    if (closedSections) {
+      const allSameGe3 = sections.every(sec => sec.length === sections[0].length && sec.length >= 3);
+      if (allSameGe3) {
+        stripCount = sections[0].length;
+        for (const sec of sections) {
+          rawStripsBySec.push(sec.map(c => normalizeCurveKnots01(c)));
+        }
+      } else if (sections.every(sec => sec.length === 1 || sec.length === 4)) {
+        stripCount = 4;
+        for (const sec of sections) {
+          if (sec.length === 4) {
+            rawStripsBySec.push(sec.map(c => normalizeCurveKnots01(c)));
+          } else {
+            const c0 = normalizeCurveKnots01(sec[0]);
+            const c0Interior = distinctInteriorKnotsWithMultiplicity(c0.knots, c0.degree, c0.controlPoints.length)
+              .filter(k => k.mult >= c0.degree)
+              .map(k => k.u);
+            const splits = c0Interior.length === 3 ? c0Interior : [0.25, 0.5, 0.75];
+            const quarters = splitNormalizedCurveAtParameters(c0, splits);
+            if (quarters.length !== 4) return null;
+            rawStripsBySec.push(quarters);
+          }
+        }
+      } else {
+        return null;
+      }
+    } else {
+      if (!sections.every(sec => sec.length === sections[0].length && sec.length >= 1)) {
+        return null;
+      }
+      stripCount = sections[0].length;
+      for (const sec of sections) {
+        rawStripsBySec.push(sec.map(c => normalizeCurveKnots01(c)));
+      }
+    }
+
+    // Align orientation & cyclic strip shift across sections
+    const alignedStrips: Curve[][] = [rawStripsBySec[0]];
+    const samplesPerStrip = 6;
+    const sectionFrame = (pts: readonly Point[]): { centroid: Point; normal: Point | null } => {
+      const n = closedSections ? pts.length - 1 : pts.length;
+      const count = Math.max(1, n);
+      let cx = 0, cy = 0, cz = 0;
+      for (let i = 0; i < count; i++) {
+        cx += pts[i][0]; cy += pts[i][1]; cz += pts[i][2];
+      }
+      const centroid: Point = [cx / count, cy / count, cz / count];
+      if (!closedSections || count < 3) return { centroid, normal: null };
+      let ax = 0, ay = 0, az = 0, r2Max = 0;
+      for (let i = 0; i < count; i++) {
+        const a = sub(pts[i], centroid);
+        const b = sub(pts[(i + 1) % count], centroid);
+        r2Max = Math.max(r2Max, dot(a, a));
+        const c = cross(a, b);
+        ax += c[0]; ay += c[1]; az += c[2];
+      }
+      const aLen = Math.hypot(ax, ay, az);
+      if (aLen <= 1e-8 * Math.max(1e-12, r2Max)) return { centroid, normal: null };
+      return { centroid, normal: [ax / aLen, ay / aLen, az / aLen] };
+    };
+    const transport = (v: Point, nFrom: Point, nTo: Point): Point => {
+      const c = dot(nFrom, nTo);
+      if (c >= 1 - 1e-12 || c <= -1 + 1e-12) return v;
+      const axis = cross(nFrom, nTo);
+      const s2 = dot(axis, axis);
+      if (s2 <= 1e-24) return v;
+      const k = scale(axis, 1 / Math.sqrt(s2));
+      return add(add(scale(v, c), scale(cross(k, v), Math.sqrt(s2))), scale(k, dot(k, v) * (1 - c)));
+    };
+
+    for (let k = 1; k < rawStripsBySec.length; k++) {
+      const cur = rawStripsBySec[k];
+      if (preserveAlignment) {
+        alignedStrips.push(cur);
+        continue;
+      }
+      const prevSampled = sampleStripChainPoints(alignedStrips[k - 1], samplesPerStrip, closedSections);
+      if (!closedSections) {
+        const fwdSampled = sampleStripChainPoints(cur, samplesPerStrip, false);
+        const revStrips = cur.slice().reverse().map(c => reverseNormalizedCurve(c));
+        const revSampled = sampleStripChainPoints(revStrips, samplesPerStrip, false);
+        let costFwd = 0, costRev = 0;
+        for (let i = 0; i < prevSampled.length; i++) {
+          const df = sub(fwdSampled[i], prevSampled[i]);
+          const dr = sub(revSampled[i], prevSampled[i]);
+          costFwd += dot(df, df);
+          costRev += dot(dr, dr);
+        }
+        alignedStrips.push(costRev + 1e-9 < costFwd ? revStrips : cur);
+      } else {
+        const prevFrame = sectionFrame(prevSampled);
+        const fwdBase = sampleStripChainPoints(cur, samplesPerStrip, true);
+        const candFrameFwd = sectionFrame(fwdBase);
+        const chord = sub(candFrameFwd.centroid, prevFrame.centroid);
+        const chordLen = len(chord);
+        const chordDir = chordLen > 1e-9 ? scale(chord, 1 / chordLen) : null;
+        let allowedRevs: readonly boolean[] = [false, true];
+        const hasNormals = prevFrame.normal !== null && candFrameFwd.normal !== null;
+        if (hasNormals) {
+          const nPrev = prevFrame.normal!;
+          const nCand = candFrameFwd.normal!;
+          let consistentFwd: boolean | null = null;
+          if (chordDir) {
+            const dp = dot(nPrev, chordDir);
+            const dc = dot(nCand, chordDir);
+            if (Math.abs(dp) > 0.05 && Math.abs(dc) > 0.05) consistentFwd = dp * dc > 0;
+          }
+          if (consistentFwd === null) {
+            const nn = dot(nPrev, nCand);
+            if (Math.abs(nn) > 0.05) consistentFwd = nn > 0;
+          }
+          if (consistentFwd !== null) allowedRevs = [consistentFwd ? false : true];
+        }
+
+        let bestStrips: Curve[] | null = null;
+        let bestCost = Infinity;
+        for (const rev of allowedRevs) {
+          const nCand = hasNormals ? (rev ? scale(candFrameFwd.normal!, -1) : candFrameFwd.normal!) : null;
+          const useTransport = hasNormals && nCand !== null && dot(prevFrame.normal!, nCand) > -0.9999;
+          const prevRel = useTransport
+            ? prevSampled.map(p => transport(sub(p, prevFrame.centroid), prevFrame.normal!, nCand!))
+            : null;
+          for (let shift = 0; shift < stripCount; shift++) {
+            const candStrips = Array.from({ length: stripCount }, (_, i) => {
+              if (!rev) return cur[(i + shift) % stripCount];
+              const srcIdx = (shift - 1 - i + stripCount * 2) % stripCount;
+              return reverseNormalizedCurve(cur[srcIdx]);
+            });
+            const candSampled = sampleStripChainPoints(candStrips, samplesPerStrip, true);
+            let cost = 0;
+            if (prevRel) {
+              for (let i = 0; i < prevSampled.length; i++) {
+                const d = sub(sub(candSampled[i], candFrameFwd.centroid), prevRel[i]);
+                cost += dot(d, d);
+              }
+            } else {
+              for (let i = 0; i < prevSampled.length; i++) {
+                const d = sub(candSampled[i], prevSampled[i]);
+                cost += dot(d, d);
+              }
+            }
+            if (cost < bestCost) {
+              bestCost = cost;
+              bestStrips = candStrips;
+            }
+          }
+        }
+        if (!bestStrips) return null;
+
+        // Verify discrete strip shift did not introduce sub-quarter twist relative to 64-shift continuous alignment (e.g. square-to-circle 45 deg offset)
+        const contPrev = continuousAlignedSamples[k - 1];
+        const contCur = continuousAlignedSamples[k];
+        if (contPrev.length === prevSampled.length) {
+          let contCost = 0;
+          const cfPrev = sectionFrame(contPrev);
+          const cfCur = sectionFrame(contCur);
+          const useContTr = cfPrev.normal !== null && cfCur.normal !== null && dot(cfPrev.normal, cfCur.normal) > -0.9999;
+          for (let i = 0; i < contPrev.length; i++) {
+            const d = useContTr
+              ? sub(sub(contCur[i], cfCur.centroid), transport(sub(contPrev[i], cfPrev.centroid), cfPrev.normal!, cfCur.normal!))
+              : sub(contCur[i], contPrev[i]);
+            contCost += dot(d, d);
+          }
+          if (bestCost > contCost * 1.08 + tol * tol * contPrev.length) {
+            return null;
+          }
+        }
+        alignedStrips.push(bestStrips);
+      }
+    }
+
+    // Unify degree & interior knot basis per initial strip and split shared interior C0 knots into smooth strips
+    const nSec = alignedStrips.length;
+    const finalStripsBySec: Curve[][] = Array.from({ length: nSec }, () => []);
+    for (let s = 0; s < stripCount; s++) {
+      const group = alignedStrips.map(sec => sec[s]);
+      const splitSubStripsBySec = unifyStripGroupAndSplitC0(group);
+      if (!splitSubStripsBySec) return null;
+      for (let k = 0; k < nSec; k++) {
+        finalStripsBySec[k].push(...splitSubStripsBySec[k]);
+      }
+    }
+
+    const finalUStripCount = finalStripsBySec[0].length;
+    if (finalUStripCount < 1) return null;
+
+    // Partition into V-sectors matching standard loft topology (#4437)
+    const vSections: Curve[][][] = [];
+    if (!smooth && nSec > 2) {
+      const spanCount = closedLoft ? nSec : nSec - 1;
+      for (let k = 0; k < spanCount; k++) {
+        vSections.push([finalStripsBySec[k], finalStripsBySec[(k + 1) % nSec]]);
+      }
+    } else if (closedLoft) {
+      const wrapped = [...finalStripsBySec, finalStripsBySec[0]];
+      const split = Math.floor(nSec / 2);
+      vSections.push(wrapped.slice(0, split + 1));
+      vSections.push(wrapped.slice(split));
+    } else {
+      vSections.push(finalStripsBySec);
+    }
+
+    const vSectorCount = vSections.length;
+    const patches: PatchGrid[][] = [];
+    for (let vs = 0; vs < vSectorCount; vs++) {
+      const secList = vSections[vs];
+      const nV = secList.length;
+      const sampledBySec = secList.map(st => sampleStripChainPoints(st, 6, closedSections));
+      const paramsV: number[] = [0];
+      let totalV = 0;
+      for (let k = 1; k < nV; k++) {
+        let avgDist = 0;
+        for (let u = 0; u < sampledBySec[k].length; u++) {
+          avgDist += len(sub(sampledBySec[k][u], sampledBySec[k - 1][u]));
+        }
+        avgDist /= sampledBySec[k].length;
+        if (!(avgDist > tol * 5)) {
+          throw new SurfaceLoftError('GEOMETRY', `loft sections ${k - 1} and ${k} are coincident`);
+        }
+        totalV += avgDist;
+        paramsV.push(totalV);
+      }
+      const normV = paramsV.map(v => v / totalV);
+      const degV = smooth ? Math.min(3, nV - 1) : 1;
+
+      const rowPatches: PatchGrid[] = [];
+      for (let us = 0; us < finalUStripCount; us++) {
+        const refCurve = secList[0][us];
+        const actualDegU = refCurve.degree;
+        const knotsU = [...refCurve.knots];
+        const nPolesU = refCurve.controlPoints.length;
+
+        let knotsV: number[] = [];
+        let actualDegV = degV;
+        const controlPoints: Point[][] = [];
+        const weights: number[][] = [];
+        for (let ui = 0; ui < nPolesU; ui++) {
+          const colPts = secList.map(sec => sec[us].controlPoints[ui]);
+          const colWeights = secList.map(sec => sec[us].weights[ui]);
+          const fittedV = fitHomogeneousLoftColumn(colPts, colWeights, normV, degV);
+          knotsV = fittedV.knots;
+          actualDegV = fittedV.degree;
+          controlPoints.push(fittedV.poles);
+          weights.push(fittedV.weights);
+        }
+
+        const fId = `${id}_f${vs}_${us}`;
+        const surface: Surface = {
+          kind: 'surface',
+          id: fId,
+          degreeU: actualDegU,
+          degreeV: actualDegV,
+          knotsU,
+          knotsV,
+          controlPoints,
+          weights,
+        };
+        validateSurface(surface);
+
+        const nColsV = controlPoints[0].length;
+        const uStartPoles = controlPoints.map(row => row[0]);
+        const uStartWeights = weights.map(row => row[0]);
+        const uEndPoles = controlPoints.map(row => row[nColsV - 1]);
+        const uEndWeights = weights.map(row => row[nColsV - 1]);
+        const vStartPoles = controlPoints[0];
+        const vStartWeights = weights[0];
+        const vEndPoles = controlPoints[nPolesU - 1];
+        const vEndWeights = weights[nPolesU - 1];
+
+        rowPatches.push({
+          surface,
+          uCurveStart: isoCurveFromGrid(`${id}_eu_${vs}_${us}_0`, actualDegU, knotsU, uStartPoles, uStartWeights),
+          uCurveEnd: isoCurveFromGrid(`${id}_eu_${vs}_${us}_1`, actualDegU, knotsU, uEndPoles, uEndWeights),
+          vCurveStart: isoCurveFromGrid(`${id}_ev_${vs}_${us}_0`, actualDegV, knotsV, vStartPoles, vStartWeights),
+          vCurveEnd: isoCurveFromGrid(`${id}_ev_${vs}_${us}_1`, actualDegV, knotsV, vEndPoles, vEndWeights),
+        });
+      }
+      patches.push(rowPatches);
+    }
+
+    return { patches, uStripCount: finalUStripCount, vSectorCount };
+  } catch (e) {
+    if (e instanceof SurfaceLoftError) throw e;
+    return null;
+  }
 }
 
 // ---- Section alignment (zero-twist orientation & seam phase matching) -----------------------------------
@@ -959,132 +1629,156 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     effectiveSmooth = true;
   }
 
-  // Build V-sectors:
-  // - Ruled loft (`!effectiveSmooth`) with 3+ sections: split into one single-span sector per adjacent
-  //   section pair so C0 creases become exact B-rep edges instead of multi-span internal kinks (#4437).
-  // - Smooth closed loft: 2 sectors (avoiding a V self-seam).
-  // - Smooth open loft: 1 sector.
-  const vSections: Point[][][] = [];
-  if (!effectiveSmooth && effectiveSections.length > 2) {
-    const nSec = effectiveSections.length;
-    const spanCount = closedLoft ? nSec : nSec - 1;
-    for (let k = 0; k < spanCount; k++) {
-      vSections.push([effectiveSections[k], effectiveSections[(k + 1) % nSec]]);
-    }
-  } else if (closedLoft) {
-    const wrapped = [...effectiveSections, effectiveSections[0]];
-    const split = Math.floor(effectiveSections.length / 2);
-    vSections.push(wrapped.slice(0, split + 1));
-    vSections.push(wrapped.slice(split));
-  } else {
-    vSections.push(effectiveSections);
-  }
+  const hasGuideRails = Boolean(options.guides && options.guides.length > 0);
+  const hasNonUnitRationalWeights = !hasGuideRails && options.sections.some(sec =>
+    sec.some(c => c.weights.some(w => Math.abs(w - 1) > 1e-12)),
+  );
+  const rationalGrid = hasNonUnitRationalWeights
+    ? tryBuildCompatibleRationalLoftPatches(
+        id,
+        options.sections,
+        closedSections,
+        closedLoft,
+        effectiveSmooth,
+        options.preserveAlignment === true,
+        tol,
+        alignedSections,
+      )
+    : null;
 
-  const vSectorCount = vSections.length;
-  const uStationCount = closedSections ? uStripCount : uStripCount + 1;
-  const vStationCount = closedLoft ? vSectorCount : vSectorCount + 1;
-
-  // Compute chord-length V parameter vectors for each V-sector
-  const sectorData = vSections.map(secList => {
-    const nV = secList.length;
-    const paramsV: number[] = [0];
-    let totalV = 0;
-    for (let k = 1; k < nV; k++) {
-      let avgDist = 0;
-      for (let u = 0; u < totalUSamples; u++) {
-        avgDist += len(sub(secList[k][u], secList[k - 1][u]));
-      }
-      avgDist /= totalUSamples;
-      if (!(avgDist > tol * 5)) {
-        throw new SurfaceLoftError('GEOMETRY', `loft sections ${k - 1} and ${k} are coincident`);
-      }
-      totalV += avgDist;
-      paramsV.push(totalV);
-    }
-    const normV = paramsV.map(v => v / totalV);
-    const degV = effectiveSmooth ? Math.min(3, nV - 1) : 1;
-    return { secList, normV, degV };
-  });
-
-  // For each (vSector, uStrip), fit the exact tensor-product B-spline surface S(u, v)
-  const paramsU = Array.from({ length: ptsPerStrip }, (_, i) => i / (ptsPerStrip - 1));
-  const degU = Math.min(3, ptsPerStrip - 1);
-
-  interface PatchGrid {
-    surface: Surface;
-    uCurveStart: Curve; // v = 0
-    uCurveEnd: Curve;   // v = 1
-    vCurveStart: Curve; // u = 0
-    vCurveEnd: Curve;   // u = 1
-  }
-
+  let actualUStripCount = uStripCount;
+  let vSectorCount: number;
   const patches: PatchGrid[][] = [];
-  for (let vs = 0; vs < vSectorCount; vs++) {
-    const { secList, normV, degV } = sectorData[vs];
-    const rowPatches: PatchGrid[] = [];
-    for (let us = 0; us < uStripCount; us++) {
-      const uOffset = us * (ptsPerStrip - 1);
-      // Step 1: Fit U-curves for every section in this V-sector
-      let knotsU: number[] = [];
-      let actualDegU = degU;
-      const uPolesBySec: Point[][] = [];
-      for (let k = 0; k < secList.length; k++) {
-        const stripPts = secList[k].slice(uOffset, uOffset + ptsPerStrip);
-        const fitted = fitSplinePoles(stripPts, paramsU, degU);
-        knotsU = fitted.knots;
-        actualDegU = fitted.degree;
-        uPolesBySec.push(fitted.poles);
+
+  if (rationalGrid) {
+    actualUStripCount = rationalGrid.uStripCount;
+    vSectorCount = rationalGrid.vSectorCount;
+    patches.push(...rationalGrid.patches);
+  } else {
+    // Build V-sectors:
+    // - Ruled loft (`!effectiveSmooth`) with 3+ sections: split into one single-span sector per adjacent
+    //   section pair so C0 creases become exact B-rep edges instead of multi-span internal kinks (#4437).
+    // - Smooth closed loft: 2 sectors (avoiding a V self-seam).
+    // - Smooth open loft: 1 sector.
+    const vSections: Point[][][] = [];
+    if (!effectiveSmooth && effectiveSections.length > 2) {
+      const nSec = effectiveSections.length;
+      const spanCount = closedLoft ? nSec : nSec - 1;
+      for (let k = 0; k < spanCount; k++) {
+        vSections.push([effectiveSections[k], effectiveSections[(k + 1) % nSec]]);
       }
-
-      // Step 2: Interpolate across V for every U-pole index
-      let knotsV: number[] = [];
-      let actualDegV = degV;
-      const controlPoints: Point[][] = [];
-      for (let ui = 0; ui < ptsPerStrip; ui++) {
-        const colPts = uPolesBySec.map(row => row[ui]);
-        const fittedV = fitSplinePoles(colPts, normV, degV);
-        knotsV = fittedV.knots;
-        actualDegV = fittedV.degree;
-        controlPoints.push(fittedV.poles);
-      }
-      const weights = controlPoints.map(row => row.map(() => 1));
-      const fId = `${id}_f${vs}_${us}`;
-      const surface: Surface = {
-        kind: 'surface',
-        id: fId,
-        degreeU: actualDegU,
-        degreeV: actualDegV,
-        knotsU,
-        knotsV,
-        controlPoints,
-        weights,
-      };
-      validateSurface(surface);
-
-      const nV = controlPoints[0].length;
-      const uStartPoles = controlPoints.map(row => row[0]);
-      const uEndPoles = controlPoints.map(row => row[nV - 1]);
-      const vStartPoles = controlPoints[0];
-      const vEndPoles = controlPoints[ptsPerStrip - 1];
-
-      rowPatches.push({
-        surface,
-        uCurveStart: isoCurveFromGrid(`${id}_eu_${vs}_${us}_0`, actualDegU, knotsU, uStartPoles),
-        uCurveEnd: isoCurveFromGrid(`${id}_eu_${vs}_${us}_1`, actualDegU, knotsU, uEndPoles),
-        vCurveStart: isoCurveFromGrid(`${id}_ev_${vs}_${us}_0`, actualDegV, knotsV, vStartPoles),
-        vCurveEnd: isoCurveFromGrid(`${id}_ev_${vs}_${us}_1`, actualDegV, knotsV, vEndPoles),
-      });
+    } else if (closedLoft) {
+      const wrapped = [...effectiveSections, effectiveSections[0]];
+      const split = Math.floor(effectiveSections.length / 2);
+      vSections.push(wrapped.slice(0, split + 1));
+      vSections.push(wrapped.slice(split));
+    } else {
+      vSections.push(effectiveSections);
     }
-    patches.push(rowPatches);
+
+    vSectorCount = vSections.length;
+
+    // Compute chord-length V parameter vectors for each V-sector
+    const sectorData = vSections.map(secList => {
+      const nV = secList.length;
+      const paramsV: number[] = [0];
+      let totalV = 0;
+      for (let k = 1; k < nV; k++) {
+        let avgDist = 0;
+        for (let u = 0; u < totalUSamples; u++) {
+          avgDist += len(sub(secList[k][u], secList[k - 1][u]));
+        }
+        avgDist /= totalUSamples;
+        if (!(avgDist > tol * 5)) {
+          throw new SurfaceLoftError('GEOMETRY', `loft sections ${k - 1} and ${k} are coincident`);
+        }
+        totalV += avgDist;
+        paramsV.push(totalV);
+      }
+      const normV = paramsV.map(v => v / totalV);
+      const degV = effectiveSmooth ? Math.min(3, nV - 1) : 1;
+      return { secList, normV, degV };
+    });
+
+    // For each (vSector, uStrip), fit the exact tensor-product B-spline surface S(u, v)
+    const paramsU = Array.from({ length: ptsPerStrip }, (_, i) => i / (ptsPerStrip - 1));
+    const degU = Math.min(3, ptsPerStrip - 1);
+
+    for (let vs = 0; vs < vSectorCount; vs++) {
+      const { secList, normV, degV } = sectorData[vs];
+      const rowPatches: PatchGrid[] = [];
+      for (let us = 0; us < actualUStripCount; us++) {
+        const uOffset = us * (ptsPerStrip - 1);
+        // Step 1: Fit U-curves for every section in this V-sector
+        let knotsU: number[] = [];
+        let actualDegU = degU;
+        const uPolesBySec: Point[][] = [];
+        for (let k = 0; k < secList.length; k++) {
+          const stripPts = secList[k].slice(uOffset, uOffset + ptsPerStrip);
+          const fitted = fitSplinePoles(stripPts, paramsU, degU);
+          knotsU = fitted.knots;
+          actualDegU = fitted.degree;
+          uPolesBySec.push(fitted.poles);
+        }
+
+        // Step 2: Interpolate across V for every U-pole index
+        let knotsV: number[] = [];
+        let actualDegV = degV;
+        const controlPoints: Point[][] = [];
+        for (let ui = 0; ui < ptsPerStrip; ui++) {
+          const colPts = uPolesBySec.map(row => row[ui]);
+          const fittedV = fitSplinePoles(colPts, normV, degV);
+          knotsV = fittedV.knots;
+          actualDegV = fittedV.degree;
+          controlPoints.push(fittedV.poles);
+        }
+        const weights = controlPoints.map(row => row.map(() => 1));
+        const fId = `${id}_f${vs}_${us}`;
+        const surface: Surface = {
+          kind: 'surface',
+          id: fId,
+          degreeU: actualDegU,
+          degreeV: actualDegV,
+          knotsU,
+          knotsV,
+          controlPoints,
+          weights,
+        };
+        validateSurface(surface);
+
+        const nV = controlPoints[0].length;
+        const uStartPoles = controlPoints.map(row => row[0]);
+        const uEndPoles = controlPoints.map(row => row[nV - 1]);
+        const vStartPoles = controlPoints[0];
+        const vEndPoles = controlPoints[ptsPerStrip - 1];
+
+        rowPatches.push({
+          surface,
+          uCurveStart: isoCurveFromGrid(`${id}_eu_${vs}_${us}_0`, actualDegU, knotsU, uStartPoles),
+          uCurveEnd: isoCurveFromGrid(`${id}_eu_${vs}_${us}_1`, actualDegU, knotsU, uEndPoles),
+          vCurveStart: isoCurveFromGrid(`${id}_ev_${vs}_${us}_0`, actualDegV, knotsV, vStartPoles),
+          vCurveEnd: isoCurveFromGrid(`${id}_ev_${vs}_${us}_1`, actualDegV, knotsV, vEndPoles),
+        });
+      }
+      patches.push(rowPatches);
+    }
   }
+
+  const uStationCount = closedSections ? actualUStripCount : actualUStripCount + 1;
+  const vStationCount = closedLoft ? vSectorCount : vSectorCount + 1;
 
   // Assemble exact shared vertices, edges, and faces into a strict sheet B-rep
   const vertices: BrepVertexInput[] = [];
   const vertId = (vk: number, uk: number) => `${id}_v${vk}_${uk}`;
   for (let vk = 0; vk < vStationCount; vk++) {
-    const secPts = vk < vSectorCount ? vSections[vk][0] : vSections[vSectorCount - 1][vSections[vSectorCount - 1].length - 1];
     for (let uk = 0; uk < uStationCount; uk++) {
-      const pt = secPts[uk * (ptsPerStrip - 1)];
+      const patch = vk < vSectorCount
+        ? (uk < actualUStripCount ? patches[vk][uk] : patches[vk][actualUStripCount - 1])
+        : (uk < actualUStripCount ? patches[vSectorCount - 1][uk] : patches[vSectorCount - 1][actualUStripCount - 1]);
+      const cp = patch.surface.controlPoints;
+      const uIdx = uk < actualUStripCount ? 0 : cp.length - 1;
+      const vIdx = vk < vSectorCount ? 0 : cp[0].length - 1;
+      const pt = cp[uIdx][vIdx];
       vertices.push({ id: vertId(vk, uk), point: [pt[0], pt[1], pt[2]], tolerance: tol });
     }
   }
@@ -1092,12 +1786,12 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   const edges: BrepEdgeInput[] = [];
   const uEdgeId = (vk: number, us: number) => `${id}_eu${vk}_${us}`;
   const vEdgeId = (vs: number, uk: number) => `${id}_ev${vs}_${uk}`;
-  const nextU = (us: number) => (closedSections ? (us + 1) % uStripCount : us + 1);
+  const nextU = (us: number) => (closedSections ? (us + 1) % actualUStripCount : us + 1);
   const nextV = (vs: number) => (closedLoft ? (vs + 1) % vSectorCount : vs + 1);
 
   // U-edges (section boundaries at each V station)
   for (let vk = 0; vk < vStationCount; vk++) {
-    for (let us = 0; us < uStripCount; us++) {
+    for (let us = 0; us < actualUStripCount; us++) {
       const eId = uEdgeId(vk, us);
       const curve = vk < vSectorCount
         ? { ...patches[vk][us].uCurveStart, id: eId }
@@ -1111,9 +1805,9 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     const vNext = nextV(vs);
     for (let uk = 0; uk < uStationCount; uk++) {
       const eId = vEdgeId(vs, uk);
-      const curve = uk < uStripCount
+      const curve = uk < actualUStripCount
         ? { ...patches[vs][uk].vCurveStart, id: eId }
-        : { ...patches[vs][uStripCount - 1].vCurveEnd, id: eId };
+        : { ...patches[vs][actualUStripCount - 1].vCurveEnd, id: eId };
       edges.push({ id: eId, curve, vertices: [vertId(vs, uk), vertId(vNext, uk)], tolerance: tol });
     }
   }
@@ -1124,12 +1818,12 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   // (∂S/∂u × ∂S/∂v) yield a positive enclosed signed volume; otherwise flip all faces to
   // outward orientation (`sense: 'reversed'` + reversed outer loop traversal) (#4436).
   let flipClosedOrientation = false;
-  if (isClosedSheet && vSectorCount > 0 && uStripCount > 0) {
+  if (isClosedSheet && vSectorCount > 0 && actualUStripCount > 0) {
     const ref = evaluateSurface(patches[0][0].surface, 0, 0);
     const nSub = 4;
     let signedVol6 = 0;
     for (let vs = 0; vs < vSectorCount; vs++) {
-      for (let us = 0; us < uStripCount; us++) {
+      for (let us = 0; us < actualUStripCount; us++) {
         const surf = patches[vs][us].surface;
         const grid: Point[][] = [];
         for (let iu = 0; iu <= nSub; iu++) {
@@ -1159,7 +1853,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   const faces: BrepFaceInput[] = [];
   for (let vs = 0; vs < vSectorCount; vs++) {
     const vNext = nextV(vs);
-    for (let us = 0; us < uStripCount; us++) {
+    for (let us = 0; us < actualUStripCount; us++) {
       const uNext = nextU(us);
       faces.push({
         id: `${id}_f${vs}_${us}`,
