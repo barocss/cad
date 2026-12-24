@@ -1529,10 +1529,13 @@ export function deleteFacesAndHeal(
         const cg = idx.faceGeo.get(candId);
         if (!cg || cg.kind === 'plane') return false;
         const cf = idx.faceById.get(candId);
-        if (cf && seedPrefixes.size > 0) {
-          const cpfx = featurePrefixOf(cf);
-          if (cpfx && seedPrefixes.has(cpfx)) return true;
+        const cpfx = cf ? featurePrefixOf(cf) : null;
+        if (seedPrefixes.size > 0) {
+          // Never cross from a named fillet/blend feature into a DIFFERENT named feature
+          // (e.g. a cylinder boss, bore wall, or separate fillet) that happens to share the same radius.
+          return cpfx !== null && seedPrefixes.has(cpfx);
         }
+        if (cpfx !== null) return false;
         if (seedRadii.length > 0) {
           const r = blendRadiusOf(candId);
           if (r !== undefined && seedRadii.some(sr => Math.abs(sr - r) <= Math.max(1e-3, 1e-3 * sr))) {
