@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { part, param, sewSpec, BarocssError, Location } from '../dist/api/index.js';
-import { evaluateCadPart, checkBrep, outputOf, saveCadPart, loadCadPart, surfaceAreaOf, tessellateBrep, brepMassProperties, sewBreps, unstitchSurfaceSheet, reverseSurfaceSheet } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, outputOf, saveCadPart, loadCadPart, surfaceAreaOf, tessellateBrep, brepMassProperties, sewBreps, sewSolid, unstitchSurfaceSheet, reverseSurfaceSheet, extrudeSurfaceSheet, extendSurfaceSheet, trimSurfaceSheet, lineCurve } from '../dist/index.js';
 
 // Independent asymmetric 40 × 30 × 12 box; mixed authored orientations and nonunit domains.
 const points = [
@@ -236,4 +236,124 @@ test('sewBreps restores strict-valid watertight solid on large thickened 3-pt op
     () => sewBreps({ id: 'sewZero', breps: [unstitched[0], unstitched[0]] }),
     e => /encloses no volume/i.test(e?.message ?? ''),
   );
+});
+
+test('sewBreps & sewSolid with allowOpenShell stitch adjacent extended/trimmed open sheets and chain to Thicken (#5286)', () => {
+  // 1. Extended open sheet + adjacent extruded open sheet meeting at X = 67.3 mm
+  const s1 = extrudeSurfaceSheet({
+    id: 'se1',
+    curves: [lineCurve('l1', [4.9, 0, 0], [45.5, 0, 0])],
+    axis: [0, 0, 1],
+    distance: 20,
+  }).brep;
+  // Find the right-hand open boundary edge at X = 45.5 mm to extend by 21.8 mm -> X = 67.3 mm
+  const rightEdge = s1.edges.find(e => {
+    const v0 = s1.vertices.find(v => v.id === e.vertices[0]).point;
+    const v1 = s1.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(v0[0] - 45.5) < 1e-3 && Math.abs(v1[0] - 45.5) < 1e-3;
+  });
+  assert.ok(rightEdge, 'expected right-hand boundary edge at X=45.5');
+  const ext1 = extendSurfaceSheet({ id: 'ext1', brep: s1, edges: [rightEdge.id], distance: 21.8, mode: 'linear' }).brep;
+  const s2 = extrudeSurfaceSheet({
+    id: 'se2',
+    curves: [lineCurve('l2', [67.3, 0, 0], [100, 0, 0])],
+    axis: [0, 0, 1],
+    distance: 20,
+  }).brep;
+
+  // Default allowOpenShell=false still refuses open sheet sewing with SEW_UNMATCHED_EDGES
+  assert.throws(
+    () => sewBreps({ id: 'sew_closed_refuse', breps: [ext1, s2], tolerance: 0.5 }),
+    e => /SEW_UNMATCHED_EDGES/.test(e?.details?.diagnostic?.diagnosticCode ?? '') || /do not close/.test(e?.message ?? ''),
+  );
+
+  // allowOpenShell=true stitches the shared seam at X=67.3 mm into a valid 3-face open sheet
+  const sewnOpen = sewBreps({ id: 'sew_open_ext', breps: [ext1, s2], tolerance: 0.5, allowOpenShell: true });
+  assert.equal(sewnOpen.bodies[0].kind, 'sheet');
+  assert.equal(sewnOpen.shells[0].closed, false);
+  assert.equal(sewnOpen.faces.length, 3);
+  const chkOpen = checkBrep(sewnOpen, { strict: true });
+  assert.equal(chkOpen.valid, true, `open sewn sheet strict check failed: ${JSON.stringify(chkOpen.issues)}`);
+  // Total area = (40.6 + 21.8 + 32.7) * 20 = 95.1 * 20 = 1902 mm^2
+  near(surfaceAreaOf({ kind: 'brep', brep: sewnOpen }), 1902, 1e-2);
+
+  // 2. End-to-end hybrid workflow: Trim (X-crossing sheets -> L-corner) -> Sew (allowOpenShell)
+  const wallA = extrudeSurfaceSheet({
+    id: 'wA',
+    curves: [lineCurve('cA', [-20, 0, 0], [30, 0, 0])],
+    axis: [0, 1, 0],
+    distance: 40,
+  }).brep;
+  const wallB = extrudeSurfaceSheet({
+    id: 'wB',
+    curves: [lineCurve('cB', [0, 0, -20], [0, 0, 30])],
+    axis: [0, 1, 0],
+    distance: 40,
+  }).brep;
+  const trimmedA = trimSurfaceSheet({ id: 'tA', target: wallA, tool: { kind: 'brep', brep: wallB }, keep: { point: [15, 20, 0] } }).brep;
+  const trimmedB = trimSurfaceSheet({ id: 'tB', target: wallB, tool: { kind: 'brep', brep: wallA }, keep: { point: [0, 20, 15] } }).brep;
+  const sewnL = sewBreps({ id: 'sewL', breps: [trimmedA, trimmedB], tolerance: 0.1, allowOpenShell: true });
+  assert.equal(sewnL.bodies[0].kind, 'sheet');
+  assert.equal(sewnL.faces.length, 2);
+  assert.equal(checkBrep(sewnL, { strict: true }).valid, true);
+  // 30*40 + 30*40 = 2400 mm^2
+  near(surfaceAreaOf({ kind: 'brep', brep: sewnL }), 2400, 1e-1);
+
+  // 3. Disjoint sheets with 0 matched edges still refuse even with allowOpenShell=true
+  const farSheet = extrudeSurfaceSheet({
+    id: 'far',
+    curves: [lineCurve('cf', [200, 0, 0], [230, 0, 0])],
+    axis: [0, 0, 1],
+    distance: 20,
+  }).brep;
+  assert.throws(
+    () => sewBreps({ id: 'sew_disjoint', breps: [s1, farSheet], tolerance: 0.5, allowOpenShell: true }),
+    e => /SEW_UNMATCHED_EDGES/.test(e?.details?.diagnostic?.diagnosticCode ?? '') || /do not close/.test(e?.message ?? ''),
+  );
+
+  // 4. sewSolid with allowOpenShell=true stitches 3 adjacent faces of a box into a valid open sheet
+  const openBoxSurfaces = boxSurfaces().slice(0, 3).map((s, i) => ({ kind: 'surface', id: `bs${i}`, ...s }));
+  const openBox3 = sewSolid({ id: 'open_box3', surfaces: openBoxSurfaces, tolerance: 0.01, allowOpenShell: true });
+  assert.equal(openBox3.bodies[0].kind, 'sheet');
+  assert.equal(openBox3.shells[0].closed, false);
+  assert.equal(openBox3.faces.length, 3);
+  assert.equal(checkBrep(openBox3, { strict: true }).valid, true);
+
+  // 5. evaluateCadPart sew feature forwards allowOpenShell=true and chains directly to Thicken
+  const partOut = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk1', kind: 'sketch', profile: 'polygon', points: [[0, 0], [30, 0]], closed: false },
+      { id: 'sk2', kind: 'sketch', profile: 'polygon', points: [[30, 0], [30, 30]], closed: false },
+      { id: 'sh1', kind: 'surface-extrude', sketch: 'sk1', distance: 20 },
+      { id: 'sh2', kind: 'surface-extrude', sketch: 'sk2', distance: 20 },
+      { id: 'sw', kind: 'sew', targets: ['sh1', 'sh2'], tolerance: 0.1, allowOpenShell: true },
+    ],
+  }).outputs[0].brep;
+  assert.equal(partOut.bodies[0].kind, 'sheet');
+  assert.equal(partOut.faces.length, 2);
+  assert.equal(checkBrep(partOut, { strict: true }).valid, true);
+  near(surfaceAreaOf({ kind: 'brep', brep: partOut }), 1200, 1e-2);
+
+  const thickenedOut = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk1', kind: 'sketch', profile: 'polygon', points: [[0, 0], [30, 0]], closed: false },
+      { id: 'sk2', kind: 'sketch', profile: 'polygon', points: [[30, 0], [30, 30]], closed: false },
+      { id: 'sh1', kind: 'surface-extrude', sketch: 'sk1', distance: 20 },
+      { id: 'sh2', kind: 'surface-extrude', sketch: 'sk2', distance: 20 },
+      { id: 'sw', kind: 'sew', targets: ['sh1', 'sh2'], tolerance: 0.1, allowOpenShell: true },
+      { id: 'th', kind: 'thicken', target: 'sw', thickness: 2, side: 'both' },
+    ],
+  }).outputs[0].brep;
+  assert.equal(thickenedOut.bodies[0].kind, 'solid');
+  assert.equal(checkBrep(thickenedOut, { strict: true }).valid, true);
+  const thVol = brepMassProperties(thickenedOut, 1).volume;
+  assert.ok(thVol > 2300 && thVol < 2500, `expected thickened sewn L-sheet volume ~2400 mm^3, got ${thVol}`);
 });

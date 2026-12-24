@@ -657,6 +657,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
   if (!targetEntries.length) throw new TrimExtendError('REFERENCE', 'target sheet has no faces');
 
   let toolGFaces: GFace[] = [];
+  const curveTouchedFaces = new Set<GFace>();
   if (options.tool.kind === 'plane') {
     const nLen = len(options.tool.normal);
     if (!(nLen > 1e-12)) throw new TrimExtendError('INPUT', 'trim plane normal cannot be zero');
@@ -694,7 +695,11 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
           if (minD <= curveTouchTol) break;
         }
         if (minD <= curveTouchTol) {
+          const beforeCuts = te.face.cuts.length;
           te.face.cuts.push(...projectCurve3CutsToGFace(te.face, k3, tol));
+          if (te.face.cuts.length > beforeCuts) {
+            curveTouchedFaces.add(te.face);
+          }
         }
       }
     }
@@ -889,7 +894,77 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     } else if (toolIsSolid && signHint !== 0) {
       keptPieces = pieces.filter(p => (isInsideToolSolid(p.point3) ? -1 : 1) === signHint);
     } else {
-      keptPieces = [pieces[bestPi]];
+      // Open sheet or 3D curve tool (#5274): collect the connected component of pieces
+      // reachable from bestPi across shared uncut seams between distinct original faces.
+      const seamTol = Math.max(tol * 25, 1e-3 * scaleSize, 1e-3);
+      type Edge3Sample = { p0: Point; pm: Point; p1: Point; span: number };
+      const pieceEdges: Edge3Sample[][] = pieces.map(p => {
+        const out: Edge3Sample[] = [];
+        const rings = [p.region.outer, ...p.region.holes];
+        for (const ring of rings) {
+          for (const seg of ring) {
+            const p0 = to3(p.face, segStart(seg));
+            const pm = to3(p.face, segAtAny(seg, 0.5));
+            const p1 = to3(p.face, segEnd(seg));
+            const span = Math.max(len(sub(p1, p0)), len(sub(pm, p0)), len(sub(p1, pm)));
+            if (span > seamTol) out.push({ p0, pm, p1, span });
+          }
+        }
+        return out;
+      });
+      const edgesShareSeam = (a: Edge3Sample, b: Edge3Sample): boolean => {
+        if (
+          len(sub(a.pm, b.pm)) <= seamTol
+          && (
+            (len(sub(a.p0, b.p0)) <= seamTol && len(sub(a.p1, b.p1)) <= seamTol)
+            || (len(sub(a.p0, b.p1)) <= seamTol && len(sub(a.p1, b.p0)) <= seamTol)
+          )
+        ) {
+          return true;
+        }
+        // Handle partial collinear overlap when one face's seam edge was subdivided by a T-junction.
+        const da = sub(a.p1, a.p0), la = len(da);
+        const db = sub(b.p1, b.p0), lb = len(db);
+        if (la <= seamTol || lb <= seamTol) return false;
+        const ua = scale(da, 1 / la), ub = scale(db, 1 / lb);
+        if (Math.abs(dot(ua, ub)) < 0.995) return false;
+        const distToLineA = (pt: Point): number => {
+          const v = sub(pt, a.p0);
+          const proj = dot(v, ua);
+          return len(sub(v, scale(ua, proj)));
+        };
+        if (distToLineA(b.p0) > seamTol || distToLineA(b.p1) > seamTol || distToLineA(b.pm) > seamTol) return false;
+        const tB0 = dot(sub(b.p0, a.p0), ua);
+        const tB1 = dot(sub(b.p1, a.p0), ua);
+        const overlap = Math.min(la, Math.max(tB0, tB1)) - Math.max(0, Math.min(tB0, tB1));
+        return overlap > seamTol;
+      };
+      const visited = new Set<number>([bestPi]);
+      const queue: number[] = [bestPi];
+      for (let head = 0; head < queue.length; head++) {
+        const cur = queue[head];
+        const curFace = pieces[cur].face;
+        const curEdges = pieceEdges[cur];
+        for (let nxt = 0; nxt < pieces.length; nxt++) {
+          if (visited.has(nxt) || pieces[nxt].face === curFace) continue;
+          const nxtEdges = pieceEdges[nxt];
+          let connected = false;
+          for (const ea of curEdges) {
+            for (const eb of nxtEdges) {
+              if (edgesShareSeam(ea, eb)) {
+                connected = true;
+                break;
+              }
+            }
+            if (connected) break;
+          }
+          if (connected) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+      keptPieces = pieces.filter((_, idx) => visited.has(idx));
     }
   } else if (options.tool.kind === 'plane') {
     const n = unit(options.tool.normal), o = options.tool.origin;
@@ -910,6 +985,10 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       if (isClosedCurveLoop) {
         const wantIn = keep === 'inside' || keep === 'negative';
         keptPieces = pieces.filter(p => {
+          if (!curveTouchedFaces.has(p.face)) {
+            // Uncut faces not contacted by the closed cutting curve loop are strictly outside (#5274).
+            return !wantIn;
+          }
           const uvs = tool.curves.map(c => curve3ToSegment2(p.face, curve3FromBrepCurve(c, true), tol));
           const loc = locateInRegion(regionInteriorPoint(p.region) ?? p.key, { outer: uvs, holes: [] }, tol);
           return wantIn ? loc === 'in' : loc === 'out';
