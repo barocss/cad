@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, checkBrep, brepMassProperties, exportStep, importStep, evaluateSurface, surfaceDomain, outputOf, checkOutput } from '@barocss/cad';
-import { worm, wormWheelSpec, checkWormPair, checkPlacedWormPair, spurGear, isGearError } from '../src/index.ts';
+import { worm, wormDimensions, wormWheelSpec, checkWormPair, checkPlacedWormPair, spurGear, isGearError } from '../src/index.ts';
 import { registerCadPartsOperations } from '../src/registry.ts';
 
 registerCadPartsOperations();
@@ -108,7 +108,14 @@ test('refusals: ZN, ZK, ZC, double-enveloping, the pressure angle, the starts, a
   const base = { axialModule: 3, starts: 2, diameter: 44, hand: 'right', length: 60 };
   const code = (spec, c, re) => assert.throws(() => worm({ ...base, ...spec }), e => isGearError(e) && e.code === c && (!re || re.test(e.message)), `${JSON.stringify(spec)} → ${c}`);
   for (const f of ['ZN', 'ZK', 'ZC']) code({ form: f }, 'UNSUPPORTED_GEAR_KIND', new RegExp(f));
-  code({ envelope: 'double' }, 'UNSUPPORTED_GEAR_KIND', /double-enveloping/); code({ pressureAngle: 14.5 }, 'UNSUPPORTED_GEAR_KIND'); code({ starts: 5 }, 'INVALID_INPUT');
+  code({ envelope: 'double' }, 'UNSUPPORTED_GEAR_KIND', /double-enveloping/); code({ pressureAngle: 10 }, 'UNSUPPORTED_GEAR_KIND'); code({ pressureAngle: 40 }, 'UNSUPPORTED_GEAR_KIND'); code({ starts: 5 }, 'INVALID_INPUT');
+  // #5304: standard non-20° pressure angles (14.5°, 25°) work on worms & worm-wheel pairs
+  for (const pa of [14.5, 25]) {
+    const wd = wormDimensions({ axialModule: 3, starts: 2, diameter: 44, hand: 'right', length: 40, pressureAngle: pa });
+    assert.equal(wd.alphaDeg, pa);
+    const wh = wormWheelSpec({ axialModule: 3, starts: 2, diameter: 44, hand: 'right', length: 40, pressureAngle: pa }, { teeth: 36, faceWidth: 20 });
+    assert.equal(wh.pressureAngle, pa);
+  }
   code({ diameter: 7 }, 'INVALID_INPUT', /2\.5 m_x/); code({ starts: 4, diameter: 10, axialModule: 3 }, 'UNSUPPORTED_GEAR_KIND', /45°/); code({ boreDiameter: 34 }, 'BORE_INTERSECTION', /at most Ø30\.500/); code({ hand: undefined }, 'INVALID_INPUT', /hand/);
   const wh = wormWheelSpec(base, { teeth: 30, faceWidth: 20 });
   for (const [g, re] of [[{ module: 3, teeth: 30, faceWidth: 20 }, /straight/], [{ ...wh, hand: 'left' }, /one hand/], [{ ...wh, helixAngle: 8 }, /lead angle/], [{ ...wh, normalModule: 3 }, /normal module/]])
