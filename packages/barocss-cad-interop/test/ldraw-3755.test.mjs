@@ -112,4 +112,32 @@ describe('LDraw (.ldr / .mpd) import and export', () => {
     assert.ok(err.maxMatrixElementError < 1e-4, `maxMatrixElementError=${err.maxMatrixElementError}`);
     assert.equal(reimported.stepCount, 3);
   });
+
+  it('#5439: aborts acyclic MPD diamond DAG exponential blowup (2^31) safely via maxInstances budget', () => {
+    const lines = [];
+    for (let i = 0; i < 31; i += 1) {
+      lines.push(`0 FILE m${i}.ldr`);
+      lines.push(`1 16 0 0 0 1 0 0 0 1 0 0 0 1 m${i + 1}.ldr`);
+      lines.push(`1 16 20 0 0 1 0 0 0 1 0 0 0 1 m${i + 1}.ldr`);
+      lines.push('0 NOFILE');
+    }
+    lines.push('0 FILE m31.ldr');
+    lines.push('1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat');
+    lines.push('0 NOFILE');
+    const dagBomb = lines.join('\n');
+
+    // Default placeholder policy hits maxInstances (100_000) immediately without OOM
+    const t0 = performance.now();
+    assert.throws(() => importLDrawAssembly(dagBomb), LDrawFormatError);
+    assert.ok(performance.now() - t0 < 100, 'default placeholder DAG rejection must complete in < 100 ms');
+    // Custom tight maxInstances budget also triggers cleanly
+    assert.throws(() => importLDrawAssembly(dagBomb, { maxInstances: 64 }), /maxInstances/i);
+    // Even under missingPartPolicy: 'skip' with default maxInstances, O(V+E) pre-pass aborts promptly (< 100 ms)
+    const tSkip = performance.now();
+    assert.throws(
+      () => importLDrawAssembly(dagBomb, { missingPartPolicy: 'skip' }),
+      LDrawFormatError,
+    );
+    assert.ok(performance.now() - tSkip < 100, 'skip-policy default-budget DAG rejection must complete in < 100 ms');
+  });
 });

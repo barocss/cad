@@ -333,3 +333,34 @@ test('#1561 emitGCode splits multi-axis rapids and validateGCodeRapidClearance i
     assert.ok(audit.rapidMovesChecked >= 6);
   }
 });
+
+test('#5434: 2.5D CAM generators reject inverted (topZMM < bottomZMM) and zero-depth (topZMM === bottomZMM) cuts', () => {
+  const tool = { kind: 'flat-endmill', diameterMM: 6, fluteLengthMM: 18, flutes: 3 };
+  const params = {
+    spindleRpm: 12000,
+    feedRateMMPerMin: 800,
+    plungeRateMMPerMin: 250,
+    stepdownMM: 2,
+    stepoverRatio: 0.4,
+    safeZMM: 5,
+  };
+  const boundary = rectPoly(0, 0, 40, 30);
+
+  for (const [topZMM, bottomZMM] of [[-10, 0], [0, 0], [2, 2.5], [NaN, -5], [0, -Infinity]]) {
+    assert.throws(
+      () => generatePocketToolpath2D(tool, params, { boundary, topZMM, bottomZMM }),
+      RangeError,
+      `generatePocketToolpath2D must reject topZMM=${topZMM}, bottomZMM=${bottomZMM}`,
+    );
+    assert.throws(
+      () => generateProfileToolpath2D(tool, params, { contour: boundary, topZMM, bottomZMM, side: 'outside' }),
+      RangeError,
+      `generateProfileToolpath2D must reject topZMM=${topZMM}, bottomZMM=${bottomZMM}`,
+    );
+    assert.throws(
+      () => generateDrillToolpath(tool, params, { holes: [[10, 10]], topZMM, bottomZMM }),
+      RangeError,
+      `generateDrillToolpath must reject topZMM=${topZMM}, bottomZMM=${bottomZMM}`,
+    );
+  }
+});

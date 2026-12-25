@@ -522,6 +522,9 @@ function buildZLevels(topZ: number, bottomZ: number, stepdown: number): number[]
   assertFinite(topZ, 'topZ');
   assertFinite(bottomZ, 'bottomZ');
   assertPositive(stepdown, 'stepdown');
+  if (bottomZ > topZ) {
+    throw new RangeError(`buildZLevels: bottomZ (${bottomZ}) must not exceed topZ (${topZ})`);
+  }
   const sd = Math.max(0.05, stepdown);
   if (bottomZ >= topZ - 1e-9) return [bottomZ];
   const estimatedLevels = Math.ceil((topZ - bottomZ) / sd);
@@ -554,6 +557,11 @@ function validateCamCommon(
   }
   if (!Number.isFinite(topZ) || !Number.isFinite(bottomZ)) {
     throw new RangeError(`${caller}: topZMM and bottomZMM must be finite`);
+  }
+  if (!(bottomZ < topZ)) {
+    throw new RangeError(
+      `${caller}: bottomZMM (${bottomZ}) must be strictly below topZMM (${topZ})`,
+    );
   }
   if (!Number.isFinite(params.safeZMM) || !(params.safeZMM > topZ)) {
     throw new RangeError(`${caller}: params.safeZMM (${String(params.safeZMM)}) must be finite and strictly above topZMM (${topZ})`);

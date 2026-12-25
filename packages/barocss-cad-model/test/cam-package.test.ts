@@ -153,3 +153,53 @@ test('O166: a hole narrower than the tool is refused by name, CAM_TOOL_TOO_LARGE
   // (Without such a hole, no refusals key at all: cam-package-v1 readers see what they saw.)
   assert.equal('refusals' in camPackage(s.doc, s.bodies, { toolDiameter: 5 }), false);
 });
+
+test('#5435: camPackage rejects zero/negative/non-finite toolDiameter and non-physical tool dimensions with CAM_INVALID_TOOL', async () => {
+  const s = await build(POCKET);
+  const doc = withStock(s.doc);
+
+  for (const badDiameter of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => camPackage(doc, s.bodies, { toolDiameter: badDiameter }),
+      (e: unknown) => e instanceof RangeError && e.message.includes('[CAM_INVALID_TOOL]'),
+      `expected CAM_INVALID_TOOL for toolDiameter=${String(badDiameter)}`,
+    );
+    assert.throws(
+      () => camPackage(doc, s.bodies, { tool: { kind: 'flat', diameter: badDiameter } }),
+      (e: unknown) => e instanceof RangeError && e.message.includes('[CAM_INVALID_TOOL]'),
+      `expected CAM_INVALID_TOOL for tool.diameter=${String(badDiameter)}`,
+    );
+  }
+
+  for (const badTool of [
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 25 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 3.01 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: -0.5 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: Number.NaN },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 1, fluteLength: 0 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 1, fluteLength: -10 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 1, fluteLength: Number.POSITIVE_INFINITY },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 1, shankDiameter: 0 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 1, shankDiameter: -8 },
+    { kind: 'bull' as const, diameter: 6, cornerRadius: 1, shankDiameter: Number.NaN },
+  ]) {
+    assert.throws(
+      () => camPackage(doc, s.bodies, { tool: badTool }),
+      (e: unknown) => e instanceof RangeError && e.message.includes('[CAM_INVALID_TOOL]'),
+      `expected CAM_INVALID_TOOL for tool=${JSON.stringify(badTool)}`,
+    );
+  }
+
+  // Valid bull endmill with cornerRadius === D / 2 is accepted
+  const validBull = camPackage(doc, s.bodies, {
+    tool: { kind: 'bull', diameter: 6, cornerRadius: 3, fluteLength: 18, shankDiameter: 6 },
+  });
+  assert.deepEqual(validBull.tool, {
+    kind: 'bull',
+    diameter: 6,
+    cornerRadius: 3,
+    fluteLength: 18,
+    shankDiameter: 6,
+    basis: { diameter: 'given', shape: 'given' },
+  });
+});
