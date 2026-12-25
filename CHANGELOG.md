@@ -4,6 +4,27 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.99] - 2026-12-25
+
+### Added
+- **Spec Track 1 — Permanent 7×9 `Shape × Operation` Matrix Gate & Sketch Fixes (#5386, refs #5370, #5366, #5354, #5368, #5349)**: Added a permanent 7×9 `Shape × Operation` sketch verification matrix gate covering all canonical sketch shapes and operations, alongside 5 sketch correctness fixes uncovered by the matrix.
+- **AnTT Formal Conformance for Waves 4A–5A (#5390, refs #5360, #5371, #5374, #5378, #5376, #5386)**: Added 10 zero-hole formal AnTT theorems (bringing the total to 94 theorems, `admitted=164/rejected=0`) and runtime differential conformance checks across Waves 4A–5A and Spec Track 1.
+
+### Performance
+- **Speed Track — `tsgo` Default Type-Check/Build & CI Cache Isolation (#5387)**: Integrated `@typescript/native-preview` (`tsgo`) as the default type-check and workspace build accelerator with isolated CI cache keys.
+- **Bundle Headroom — Layer-0 SSOT Deduplication (#5392)**: Deduplicated Layer-0 `vec3`/SSOT/NURBS/surface helpers to reclaim bundle headroom, reducing `@barocss/cad/api#part` from `1344.9 KB` to `1333.0 KB` gzip.
+
+### Fixed
+- **Wave 5B — Sketch Transform Constraints, `hv`/Ellipse Orientation & `Polygon.beziers` (#5391)**: Preserved sketch constraints, horizontal/vertical and ellipse orientation, and `Polygon.beziers` metadata across 2D sketch transforms in `@barocss/cad-model`.
+- **Wave 5A — Direct-Edit Wedge Move-Edge, Split-Line Half-Face Offset, Compound Delete-Face & `Polygon.beziers` Preservation (#5378, refs #5365, #5373, #5367, #5364, #5356)**: Fixed wedge move-edge geometry, split-line half-face offset, compound delete-face healing, and `Polygon.beziers` preservation.
+- **Wave 4D — Watertight V-Carve, 2mm Shell USB-C Cutout, Gear/Drive Interference & Sheet Bend Table BD Parity (#5376, refs #5321, #5315, #5313, #5312)**: Fixed watertight V-carve toolpaths, 2mm shell USB-C cutouts, gear/drive interference checks, and sheet-metal bend table bend-deduction parity.
+- **Wave 4C — Open-Sheet Sew/Fillet, G2 Extend/Patch Guards, Guided Loft & TPMS/Trim/Blend (#5374, refs #5330, #5329, #5319, #5317)**: Fixed open-sheet sew/fillet stability, G2 surface extend/patch guards, guided loft auto-reverse/midpoint handling, and TPMS/trim/blend mesh operations.
+- **Wave 4B — Curved-Pipe Shell, Draft Sign-Flip TNP, Sphere Split & Gear Interference Perf (#5371, refs #5348, #5347, #5320, #5324)**: Fixed curved-pipe shell generation, draft sign-flip topological naming, sphere splitting, and gear interference performance.
+- **Wave 4A — Sketch Cubic Bézier Preservation, Crescent Miter Cap & GCS Drag-Recovery/DOF (#5360, refs #5350, #5342, #5328, #5341, #5323)**: Preserved cubic Béziers in `joinOpen`/`offset`, capped crescent miter spikes, and fixed GCS drag-recovery and redundant DOF detection.
+
+### Documentation
+- **Engineering Governance — `AGENTS.md` Rule 11 (#5389)**: Documented Rule 11 covering the self-improving loop, matrix spec gates, and `tsgo` default workflow.
+
 ## [0.5.98] - 2026-12-25
 
 ### Added
