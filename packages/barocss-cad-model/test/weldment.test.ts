@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { evaluateDoc, evaluatePart } from '../src/engine/evaluate';
 import { emptyDoc, featureLabel, usesOf, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { commands, type Ctx } from '../src/app/commands';
+import { friendlyCause } from '../src/engine/errors';
+import { refusal } from '../src/engine/refusal';
 import { flattenAssembly } from '../src/engine/flatten';
 import { dispatchTool, runTool, type ChatState } from '../src/chat/tools';
 
@@ -86,4 +88,24 @@ test('Gusset and End cap (FRk1) in the chat: v2 features commands on bodies by k
   const c = await dispatchTool(state, 'features', { action: 'command', command: 'end-cap', values: { end: 'start', fit: 'inset', t: 4 }, bodies: [keys[0]] }, evaluate);
   assert.ok(!c.isError, c.content);
   assert.deepEqual(c.state.doc.nodes.at(-1), { id: 'n2', kind: 'end-cap', frame: 0, member: 0, end: 'start', fit: 'inset', thickness: 4 });
+});
+
+test('Gusset, End cap, and Weld bead expose structured diagnostic codes and friendly pick refusals (#5428)', () => {
+  const bead = commands.find(c => c.id === 'weld-bead')!;
+  const one = gusset.available(ctxOf(L(), [0]));
+  assert.ok(!one.ok && one.code === 'GUSSET_PICK_COUNT');
+  const twoFrames = withNode(L(), { kind: 'frame', points: [[0, 300, 0], [0, 300, 300]], segments: [[0, 1]], section: SHARP });
+  const diff = gusset.available(ctxOf(twoFrames, [0, 2]));
+  assert.ok(!diff.ok && diff.code === 'GUSSET_PICK_SAME_FRAME');
+  const capNone = cap.available(ctxOf(L(), []));
+  assert.ok(!capNone.ok && capNone.code === 'CAP_PICK_MEMBER');
+  const beadNone = bead.available(ctxOf(L(), []));
+  assert.ok(!beadNone.ok && beadNone.code === 'BEAD_PICK_TARGET');
+
+  const gussetFriendly = friendlyCause(refusal('GUSSET_PICK', 'Pick the two members of a frame the gusset joins.'));
+  assert.equal(gussetFriendly.code, 'GUSSET_PICK');
+  assert.equal(gussetFriendly.title, 'Pick two meeting frame members for the gusset');
+  const capFriendly = friendlyCause(refusal('CAP_PICK', 'Pick one frame member for the cap.'));
+  assert.equal(capFriendly.code, 'CAP_PICK');
+  assert.equal(capFriendly.title, 'Pick one frame member for the end cap');
 });

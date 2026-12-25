@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cellText, headerText, tableLayout, type TableContent } from '../src/drawing/table';
+import { bomSource, DEFAULT_BOM_TABLE_LABELS, resolveBomTableLabels, tableContent } from '../src/drawing/tables';
+import { emptyDoc } from '../src/engine/doc';
 import { readDrawing, type TableColumn } from '../src/drawing/types';
 
 // Numeric-limit and snapshot cases only. These are not physical experiment inputs,
@@ -64,4 +66,57 @@ test('table layout preserves caller input and snapshots text, units, values and 
     'Read only', 'VALUE [mm]', '1e+308', '—', 'Source revision unchanged',
   ]);
   assert.equal(laid.box[0], 30); assert.equal(laid.box[1], 40);
+});
+
+test('BOM table source supports locale-aware Korean labels and custom label overrides (#5428)', () => {
+  const sampleBom = {
+    lines: [
+      { item: 'Bracket', qty: 2, material: 'Steel', row: null, catalogue: null, source: null, estimate: false, kind: undefined, override: false, mass: 85.1, parts: ['p1'], level: 0, parent: undefined, assembly: false },
+      { item: 'M6 Bolt', qty: 4, material: 'Stainless', row: 'M6x16', catalogue: 'DIN 912', source: 'shop', estimate: true, kind: 'fastener', override: true, mass: 12.4, parts: ['p2'], level: 0, parent: undefined, assembly: false },
+    ],
+    totalQty: 2,
+    elementQty: 4,
+    totalMass: 97.5,
+  } as unknown as NonNullable<Parameters<typeof bomSource>[0]['bom']>;
+
+  // Default English preserved
+  const en = bomSource({ doc: emptyDoc(), bom: sampleBom });
+  assert.ok(!('error' in en));
+  assert.equal(en.title, DEFAULT_BOM_TABLE_LABELS.en.title);
+  assert.deepEqual(en.columns.map(c => c.label), ['NO.', 'ITEM', 'QTY', 'MATERIAL', 'ROW', 'SOURCE', 'BOUGHT', 'MASS']);
+  assert.equal(en.rows[0][6], 'made');
+  assert.equal(en.rows[1][5], 'estimate');
+  assert.equal(en.rows[1][6], 'bought (set)');
+  assert.match(en.notes![0], /^2 parts, 4 bought elements; the mass is each line's whole/);
+
+  // Korean locale ('ko' and 'ko-KR')
+  for (const locale of ['ko', 'ko-KR']) {
+    const ko = tableContent({ id: 'bom', from: 'bom' }, { doc: emptyDoc(), bom: sampleBom, locale });
+    assert.ok(!('error' in ko));
+    assert.equal(ko.title, '부품표 (BOM)');
+    assert.deepEqual(ko.columns.map(c => c.label), ['번호', '품목', '수량', '재질', '규격', '출처', '구분', '질량']);
+    assert.equal(ko.rows[0][6], '제작품');
+    assert.equal(ko.rows[1][5], '추정치');
+    assert.equal(ko.rows[1][6], '구매품 (지정)');
+    assert.match(ko.notes![0], /총 부품 2개, 구매 요소 4개/);
+    assert.match(ko.notes![1], /제조 적합성은 검증되지 않았습니다/);
+  }
+
+  // Korean error messages
+  const koMissing = bomSource({ doc: emptyDoc(), locale: 'ko' });
+  assert.ok('error' in koMissing && /계산되지 않았습니다/.test(koMissing.error));
+
+  // Custom overrides merge cleanly over locale base
+  const custom = bomSource({
+    doc: emptyDoc(),
+    bom: sampleBom,
+    locale: 'ko',
+    bomLabels: { title: 'CUSTOM BOM', columns: { item: '부품명' }, notes: { disclaimer: '사내 검토용' } },
+  });
+  assert.ok(!('error' in custom));
+  assert.equal(custom.title, 'CUSTOM BOM');
+  assert.equal(custom.columns[1].label, '부품명');
+  assert.equal(custom.columns[0].label, '번호');
+  assert.equal(custom.notes![1], '사내 검토용');
+  assert.equal(resolveBomTableLabels('en').columns.mass, 'MASS');
 });

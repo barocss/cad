@@ -181,6 +181,8 @@ function withRegisteredSheetForm(
     readonly spanX?: number;
     readonly spanY?: number;
     readonly angleDeg?: number;
+    readonly count?: number;
+    readonly spacing?: number;
     readonly pilotHoleDiameter?: number;
     readonly outerDiameter?: number;
   },
@@ -207,19 +209,26 @@ function withRegisteredSheetForm(
     const cs = Math.cos(rad), sn = Math.sin(rad);
     const hx = Math.max(0.5, (meta.spanX ?? meta.width) * 0.5);
     const hy = Math.max(0.5, (meta.spanY ?? meta.width) * 0.5);
+    const count = Math.max(1, Math.trunc(meta.count ?? 1));
+    const spacing = meta.spacing ?? 0;
     const mapPt = (lx: number, ly: number): Point => {
       const u = meta.center2D![0] + lx * cs - ly * sn;
       const v = meta.center2D![1] + lx * sn + ly * cs;
       return add(add(meta.frame!.origin, scale(meta.frame!.uAxis, u)), scale(meta.frame!.vAxis, v));
     };
-    centerline3D = [{ kind: 'line', from: mapPt(-hx, 0), to: mapPt(hx, 0) }];
-    const c0 = mapPt(-hx, -hy), c1 = mapPt(hx, -hy), c2 = mapPt(hx, hy), c3 = mapPt(-hx, hy);
-    footprint3D = [[
-      { kind: 'line', from: c0, to: c1 },
-      { kind: 'line', from: c1, to: c2 },
-      { kind: 'line', from: c2, to: c3 },
-      { kind: 'line', from: c3, to: c0 },
-    ]];
+    centerline3D = [];
+    footprint3D = [];
+    for (let idx = 0; idx < count; idx++) {
+      const shiftY = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
+      centerline3D.push({ kind: 'line', from: mapPt(-hx, shiftY), to: mapPt(hx, shiftY) });
+      const c0 = mapPt(-hx, shiftY - hy), c1 = mapPt(hx, shiftY - hy), c2 = mapPt(hx, shiftY + hy), c3 = mapPt(-hx, shiftY + hy);
+      footprint3D.push([
+        { kind: 'line', from: c0, to: c1 },
+        { kind: 'line', from: c1, to: c2 },
+        { kind: 'line', from: c2, to: c3 },
+        { kind: 'line', from: c3, to: c0 },
+      ]);
+    }
   }
   const form: SheetFormFeature = {
     id: meta.id,
@@ -1200,6 +1209,8 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           spanX: length,
           spanY: width,
           angleDeg,
+          count,
+          spacing,
         });
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };
@@ -1313,6 +1324,8 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           spanX: length,
           spanY: width,
           angleDeg,
+          count,
+          spacing,
         });
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };

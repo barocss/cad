@@ -49,7 +49,8 @@ function boundSolids(doc: StudioDoc, binding: OffsetPlaneRef, parent: OffsetFace
   missing: (reason: string) => Error, build: BuildPart = evaluateCadPart) {
   if (doc.nodes[binding.body.node]?.suppressed) throw missing('the reference body is suppressed.');
   const { outputs } = build({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: doc.parameters, features: prefix });
-  const source = liveSolid(outputs, featureId(doc.nodes, parent.node), missing);
+  const parentSuffix = parent.side === 'negative' ? '/0' : parent.side === 'positive' ? '/1' : '';
+  const source = liveSolid(outputs, `${featureId(doc.nodes, parent.node)}${parentSuffix}`, missing);
   const target = liveSolid(outputs, binding.feature, missing);
   return { source, target };
 }

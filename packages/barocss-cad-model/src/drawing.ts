@@ -34,6 +34,20 @@ export * from './drawing/layout';
 export { autoDimensions, relayoutAutoDimensionsForScale, retainedDimensions, sectionCutLevels, type AutoDimensionReport } from './drawing/auto';
 export * from './drawing/table';
 export {
+  bendTable,
+  bomSource,
+  tableContent,
+  TABLE_SOURCES,
+  DEFAULT_BOM_TABLE_LABELS,
+  resolveBomTableLabels,
+  type BendTableOptions,
+  type BomTableLabels,
+  type BomTableLabelOverrides,
+  type BomTableSummaryContext,
+  type TableSource,
+  type TableSourceContext,
+} from './drawing/tables';
+export {
   familyTableSource,
   csvGeneralTableSource,
   parseCsvToTableContent,

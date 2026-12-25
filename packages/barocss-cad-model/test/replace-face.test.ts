@@ -668,3 +668,103 @@ test('Replace face accepts an independent open curved surface sheet via replaceF
   assert.ok('doc' in opened);
   assert.deepEqual(opened.doc, built);
 });
+
+test('Replace face admits planar faces on split, offset-face, and delete-face healed solids without sheet bodies (#5428)', async () => {
+  // Exact #5428 workflow: Box 60x40x30 + center Ø16 through hole -> YZ(X=0) split negative -> side offset -5 mm -> delete-face heal
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 30 });
+  doc = withNode(doc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [0, 0], radius: 8 });
+  doc = withNode(doc, { kind: 'split', parent: { node: 2, side: 'solid' }, axis: 'x', at: 0 });
+  const splitState = await stateOf(doc);
+  const negBody = splitState.bodies.find(b => b.ref?.node === 3 && b.ref?.side === 'negative')!;
+  const sideFace = negBody.mesh.faces.find(f => f.nativeAxisPlane?.axis === 'y' && f.nativeAxisPlane.at > 0)!;
+  assert.ok(sideFace && sideFace.exact?.kind === 'plane');
+  doc = withNode(doc, {
+    kind: 'offset-face',
+    parent: { node: 3, side: 'negative' },
+    faces: [sideFace.name],
+    distance: -5,
+    sigs: { [sideFace.name]: { k: 'plane', p: sideFace.centroid, d: sideFace.exact.n, s: sideFace.area } },
+  });
+  const offsetState = await stateOf(doc);
+  const offBody = offsetState.bodies.find(b => b.ref?.node === 4)!;
+  const holeFace = offBody.mesh.faces.find(f => f.exact?.kind === 'cylinder')!;
+  doc = withNode(doc, { kind: 'delete-face', parent: { node: 4, side: 'solid' }, faces: [holeFace.name], generalized: true });
+
+  // Add a tilted reference donor solid (NO open sheet bodies in scene)
+  const n = Math.hypot(1, 0, 10);
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [-10, -10],
+    max: [10, 10],
+    plane: { origin: [-15, 0, 28], normal: [1 / n, 0, 10 / n], xAxis: [10 / n, 0, -1 / n] },
+  });
+  doc = withNode(doc, { kind: 'extrude', sketch: 6, height: 4 });
+  const st = await stateOf(doc);
+  assert.equal(st.bodies.some(b => b.topology?.kind === 'sheet'), false, 'no open sheet bodies present');
+
+  const healedIdx = st.bodies.findIndex(b => b.ref?.node === 5);
+  const donorIdx = st.bodies.findIndex(b => b.ref?.node === 7);
+  assert.ok(healedIdx >= 0 && donorIdx >= 0);
+  near(st.bodies[healedIdx].volume, 31500);
+  const topFaceIdx = st.bodies[healedIdx].mesh.faces.findIndex(f => f.nativeAxisPlane?.axis === 'z' && f.nativeAxisPlane.at > 0);
+  const donorBottomIdx = st.bodies[donorIdx].mesh.faces.findIndex(f => f.name === 'n7.bottom');
+  assert.ok(topFaceIdx >= 0 && donorBottomIdx >= 0);
+
+  const ctx = {
+    doc,
+    bodies: st.bodies,
+    selection: { faces: [{ body: healedIdx, face: topFaceIdx }], edges: [], bodies: [] },
+  };
+  assert.equal(replaceFaceCommand.available(ctx).ok, true, 'healed solid planar face must be admitted to replace-face');
+  const pickedValues = replaceFaceCommand.onPick!(ctx, {}, { face: { body: donorIdx, face: donorBottomIdx }, edge: null });
+  assert.ok(pickedValues && !('error' in pickedValues), JSON.stringify(pickedValues));
+  const built = replaceFaceCommand.build!(ctx, pickedValues);
+  assert.equal(directFaceDocumentProblem(built), null);
+  const ev = await evaluate(built);
+  assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+  const replacedBrep = partBreps(built).find(b => b.key === 'b8')?.brep;
+  assert.ok(replacedBrep);
+  assert.equal(checkBrep(replacedBrep, { strict: true }).valid, true);
+  // Plane passes through (-15, 0, 28) with normal (1, 0, 10)/sqrt(101); average z over x in [-30, 0] is 28 -> V = 30 * 35 * 28 = 29400 mm³
+  near(brepMassProperties(replacedBrep, 1).volume, 30 * 35 * 28);
+  const replacedTop = replacedBrep.faces.find(f => f.name === 'n1.top')!;
+  const topGeo = faceGeometry(replacedTop);
+  assert.equal(topGeo.kind, 'plane');
+  const signedDot = topGeo.n[0] * (1 / n) + topGeo.n[1] * 0 + topGeo.n[2] * (10 / n);
+  assert.ok(signedDot >= 1 - 1e-6, `outward normal must match tilted plane (signedDot=${signedDot})`);
+
+  // Also verify direct replace-face on a split negative half (parent.side === 'negative')
+  let splitOnly = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] });
+  splitOnly = withNode(splitOnly, { kind: 'extrude', sketch: 0, height: 30 });
+  splitOnly = withNode(splitOnly, { kind: 'split', parent: { node: 1, side: 'solid' }, axis: 'x', at: 0 });
+  splitOnly = withNode(splitOnly, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [-10, -10],
+    max: [10, 10],
+    plane: { origin: [-15, 0, 26], normal: [1 / n, 0, 10 / n], xAxis: [10 / n, 0, -1 / n] },
+  });
+  splitOnly = withNode(splitOnly, { kind: 'extrude', sketch: 3, height: 4 });
+  const splitSt = await stateOf(splitOnly);
+  const splitNegIdx = splitSt.bodies.findIndex(b => b.ref?.node === 2 && b.ref?.side === 'negative');
+  const splitDonorIdx = splitSt.bodies.findIndex(b => b.ref?.node === 4);
+  const splitTopIdx = splitSt.bodies[splitNegIdx].mesh.faces.findIndex(f => f.nativeAxisPlane?.axis === 'z' && f.nativeAxisPlane.at > 0);
+  const splitDonorBotIdx = splitSt.bodies[splitDonorIdx].mesh.faces.findIndex(f => f.name === 'n4.bottom');
+  const splitCtx = {
+    doc: splitOnly,
+    bodies: splitSt.bodies,
+    selection: { faces: [{ body: splitNegIdx, face: splitTopIdx }], edges: [], bodies: [] },
+  };
+  assert.equal(replaceFaceCommand.available(splitCtx).ok, true, 'split half planar face must be admitted');
+  const splitPicked = replaceFaceCommand.onPick!(splitCtx, {}, { face: { body: splitDonorIdx, face: splitDonorBotIdx }, edge: null });
+  assert.ok(splitPicked && !('error' in splitPicked), JSON.stringify(splitPicked));
+  const splitBuilt = replaceFaceCommand.build!(splitCtx, splitPicked);
+  assert.equal(directFaceDocumentProblem(splitBuilt), null);
+  const splitEv = await evaluate(splitBuilt);
+  assert.ok(splitEv.ok, splitEv.ok ? '' : splitEv.error.detail);
+  const splitBrep = partBreps(splitBuilt).find(b => b.key === 'b5')?.brep;
+  assert.ok(splitBrep && checkBrep(splitBrep, { strict: true }).valid);
+  near(brepMassProperties(splitBrep, 1).volume, 30 * 40 * 26);
+});
