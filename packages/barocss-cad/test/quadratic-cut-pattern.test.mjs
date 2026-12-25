@@ -155,18 +155,106 @@ test('canonical quarter arc: fixed-orientation translations agree with the indep
   }
 });
 
-test('canonical quarter arc: close-to-end, noncanonical knots and approximate shapes cannot be substituted', () => {
+test('canonical quarter arc: close-to-end and malformed rational shapes remain refused', () => {
   const quarter = { ...path(), weights: [1, Math.SQRT1_2, 1] };
   assert.deepEqual(planCurveFeaturePatternPath(quarter, 10000, 1).offsets, [[0, 0, 0]]);
   assert.equal(planCurveFeaturePatternPath(quarter, 31.41592653588, 2).offsets.length, 2);
   refused(() => planCurveFeaturePatternPath(quarter, 10 * Math.PI, 2));
   refused(() => planCurveFeaturePatternPath(quarter, 16, 3));
   for (const raw of [
-    { ...quarter, weights: [1, .7071067811865475, 1] },
     { ...quarter, weights: [1.000001, Math.SQRT1_2, 1] },
-    { ...quarter, knots: [-1, -1, -1, 1, 1, 1] },
-    { ...quarter, controlPoints: [[0, 0, 0], [20, 0, Number.MIN_VALUE], [20, 20, 0]] },
-    { ...quarter, controlPoints: [[0, 0, 0], [20, 0, 0], [20, 19.999999999999996, 0]] },
-    { ...quarter, controlPoints: [[0, 0, 0], [16, 12, 0], [4, 28, 0]] },
+    { ...quarter, weights: [1, 0.5, 1] },
+    { ...quarter, weights: [1, 0.75, 1] },
+    { ...quarter, controlPoints: [[0, 0, 0], [20, 0, 0], [20, 15, 0]] },
+    { ...quarter, knots: [0, 0, 0.25, 1, 1, 1] },
   ]) refused(() => planCurveFeaturePatternPath(raw, 10, 1));
+});
+
+test('general rational circular arcs (arbitrary central angle, rotated, multi-span, tilted 3D) place cuts by exact arc length', () => {
+  const makeArcPath = (radius, startDeg, sweepDeg, origin = [0, 0, 0], xAxis = [1, 0, 0], yAxis = [0, 1, 0]) => {
+    const start = startDeg * Math.PI / 180, sweep = sweepDeg * Math.PI / 180;
+    const n = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9));
+    const d = sweep / n, w = Math.cos(d / 2), rMid = radius / w;
+    const to3 = (ang, r) => {
+      const lx = r * Math.cos(ang), ly = r * Math.sin(ang);
+      return [origin[0] + lx * xAxis[0] + ly * yAxis[0], origin[1] + lx * xAxis[1] + ly * yAxis[1], origin[2] + lx * xAxis[2] + ly * yAxis[2]];
+    };
+    const controlPoints = [to3(start, radius)], weights = [1], knots = [0, 0, 0];
+    for (let k = 0; k < n; k++) {
+      const a = start + k * d, b = a + d;
+      controlPoints.push(to3(0.5 * (a + b), rMid), to3(b, radius));
+      weights.push(w, 1);
+      if (k === n - 1) knots.push(k + 1, k + 1, k + 1); else knots.push(k + 1, k + 1);
+    }
+    return { degree: 2, knots, controlPoints, weights };
+  };
+
+  // 1) Single-span 60° arc (R = 34.3 mm, w1 = cos(30°) ≠ √2/2)
+  const arc60 = makeArcPath(34.3, 15, 60);
+  const plan60 = planCurveFeaturePatternPath(arc60, 10, 4);
+  const expectedLen60 = 34.3 * (Math.PI / 3);
+  assert.ok(Math.abs(plan60.length.estimate - expectedLen60) <= 1e-9);
+  for (let k = 0; k < 4; k++) {
+    const a0 = 15 * Math.PI / 180, ak = a0 + (k * 10) / 34.3;
+    const ex = 34.3 * (Math.cos(ak) - Math.cos(a0)), ey = 34.3 * (Math.sin(ak) - Math.sin(a0));
+    assert.ok(Math.hypot(plan60.offsets[k][0] - ex, plan60.offsets[k][1] - ey, plan60.offsets[k][2]) <= 1e-9);
+  }
+  refused(() => planCurveFeaturePatternPath(arc60, 15, 4)); // 45 > 35.918
+
+  // 2) Multi-span 150° arc (2 spans of 75°, w1 = cos(37.5°)) & 240° arc (3 spans of 80°)
+  for (const [radius, sweepDeg, spacing, count] of [[25, 150, 15, 5], [20, 240, 20, 5]]) {
+    const raw = makeArcPath(radius, -30, sweepDeg);
+    const plan = planCurveFeaturePatternPath(raw, spacing, count);
+    const expectedLen = radius * (sweepDeg * Math.PI / 180);
+    assert.ok(Math.abs(plan.length.estimate - expectedLen) <= 1e-9);
+    const a0 = -30 * Math.PI / 180;
+    for (let k = 0; k < count; k++) {
+      const ak = a0 + (k * spacing) / radius;
+      const ex = radius * (Math.cos(ak) - Math.cos(a0)), ey = radius * (Math.sin(ak) - Math.sin(a0));
+      assert.ok(Math.hypot(plan.offsets[k][0] - ex, plan.offsets[k][1] - ey, plan.offsets[k][2]) <= 1e-9);
+    }
+  }
+
+  // 3) Rotated 90° arc (Pythagorean 3-4-5 frame, radius 20)
+  const rot90 = { degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[0, 0, 0], [16, 12, 0], [4, 28, 0]], weights: [1, Math.SQRT1_2, 1] };
+  const planRot = planCurveFeaturePatternPath(rot90, 10, 4);
+  assert.ok(Math.abs(planRot.length.estimate - 10 * Math.PI) <= 1e-9);
+  assert.equal(planRot.offsets.length, 4);
+
+  // 4) Tilted / off-origin 3D plane circular arc (normal = [-0.8, 0, 0.6], xAxis = [0.6, 0, 0.8], yAxis = [0, 1, 0])
+  const tilted = makeArcPath(30, 0, 120, [10, -5, 12], [0.6, 0, 0.8], [0, 1, 0]);
+  const planTilted = planCurveFeaturePatternPath(tilted, 15, 4);
+  assert.ok(Math.abs(planTilted.length.estimate - 30 * (2 * Math.PI / 3)) <= 1e-9);
+  for (let k = 0; k < 4; k++) {
+    const a = (k * 15) / 30;
+    const lx = 30 * (Math.cos(a) - 1), ly = 30 * Math.sin(a);
+    const ex = lx * 0.6, ey = ly, ez = lx * 0.8;
+    assert.ok(Math.hypot(planTilted.offsets[k][0] - ex, planTilted.offsets[k][1] - ey, planTilted.offsets[k][2] - ez) <= 1e-9);
+  }
+
+  // 5) Mixed straight + circular arc multi-span path
+  const mixed = {
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 2, 2, 2],
+    controlPoints: [[0, 0, 0], [5, 0, 0], [10, 0, 0], [20, 0, 0], [20, 10, 0]],
+    weights: [1, 1, 1, Math.SQRT1_2, 1],
+  };
+  const planMixed = planCurveFeaturePatternPath(mixed, 10, 3);
+  assert.ok(Math.abs(planMixed.length.estimate - (10 + 5 * Math.PI)) <= 1e-9);
+  assert.ok(Math.hypot(planMixed.offsets[1][0] - 10, planMixed.offsets[1][1]) <= 1e-9);
+  const a2 = 10 / 10;
+  assert.ok(Math.hypot(planMixed.offsets[2][0] - (10 + 10 * Math.sin(a2)), planMixed.offsets[2][1] - (10 * (1 - Math.cos(a2)))) <= 1e-9);
+
+  // 6) End-to-end solid evaluation on a 60° arc
+  const model = part('arc60 cut', seed()).curveFeaturePattern({ path: makeArcPath(20, 0, 60), spacing: 8, count: 3 });
+  const out = evaluateCadPart(model.doc);
+  assert.equal(out.outputs.length, 1);
+  const report = checkBrep(out.outputs[0].brep, { strict: true });
+  assert.equal(report.valid, true, report.issues.join('\n'));
+  assert.ok(Math.abs(massPropertiesOf(out.outputs[0], 1).volume - (24000 - 3 * 3 * 5 * 10)) <= 1e-7);
+
+  // 7) Closed 360° circular arc and kernel sketch reference are refused
+  const closed360 = makeArcPath(20, 0, 360);
+  refused(() => planCurveFeaturePatternPath(closed360, 10, 2));
+  assert.throws(() => curveCutOffsets({ sketch: 0 }, 10, 2, 10000, fail), /direct or sketch references require cad-model/);
 });

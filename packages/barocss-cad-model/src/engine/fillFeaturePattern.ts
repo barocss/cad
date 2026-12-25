@@ -100,10 +100,18 @@ export function eligibleFillPatternRegions(doc: Pick<StudioDoc, 'nodes' | 'param
 
 export function fillFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>): string | null {
   try {
-    const allowed = new Set(['kind', 'parent', 'source', 'region', 'anchor', 'spacing', 'count', 'spacing2', 'count2', ...NODE_EXTRA_FIELDS]);
+    const allowed = new Set(['kind', 'parent', 'source', 'region', 'anchor', 'spacing', 'count', 'spacing2', 'count2', 'margin', ...NODE_EXTRA_FIELDS]);
     if (Object.keys(node).some(k => !allowed.has(k))) return fail('unknown feature field.');
     // Use the same strict finite-binary64 polygon and anchor admission as the public facade.
-    fillFeaturePatternSpec({ region: node.region, anchor: node.anchor, spacing: dimension(node.spacing, parameters), count: node.count, spacing2: dimension(node.spacing2, parameters), count2: node.count2 } as Parameters<typeof fillFeaturePatternSpec>[0]);
+    fillFeaturePatternSpec({
+      region: node.region,
+      anchor: node.anchor,
+      spacing: dimension(node.spacing, parameters),
+      count: node.count,
+      spacing2: dimension(node.spacing2, parameters),
+      count2: node.count2,
+      ...(node.margin !== undefined ? { margin: dimension(node.margin, parameters) } : {}),
+    } as Parameters<typeof fillFeaturePatternSpec>[0]);
     const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Fill cut pattern');
     if (parentProblem) return parentProblem;
     return rectangularFeaturePatternSourceProblem(node.source, node.parent as unknown as BodyRef, nodes, 'Fill cut pattern');

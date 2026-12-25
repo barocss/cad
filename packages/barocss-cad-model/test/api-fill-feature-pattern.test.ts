@@ -196,3 +196,35 @@ test('Fill command repeats the selected older circle past a later rectangle and 
   close(part('mixed native', opened.doc).mass({ density: 1 }).volume, 23920 - 210 * Math.PI);
   assert.deepEqual(doc, before);
 });
+
+test('fill command, editFields, and StudioPart support border margin to prevent boundary breakthrough', () => {
+  const { doc, index } = sketchDoc();
+  const result = evaluateDoc(doc, 1);
+  assert.ok(result.ok, result.ok ? '' : result.error.detail);
+  const ctx: Ctx = { doc, bodies: result.bodies, selection: { faces: [], edges: [], bodies: [0] } };
+  const cmd = commandById('fill-feature-pattern')!;
+  assert.ok(cmd.fields!(ctx).some(f => f.key === 'margin' && f.label === 'Border margin'));
+  assert.equal(cmd.defaults!(ctx).margin, 0);
+
+  const values = { region: String(index), anchorX: 8.5, anchorY: 8.5, spacing: 12, count: 4, spacing2: 10, count2: 3, margin: 5 };
+  const made = cmd.build!(ctx, values);
+  const node = made.nodes.at(-1);
+  assert.ok(node?.kind === 'fill-feature-pattern' && node.margin === 5);
+  // With margin=5 on the L-shape region, only original (0,0) + @1,1 + @1,2 remain = 3 cuts -> 24000 - 450 = 23550
+  close(part('margin command', made).mass({ density: 1 }).volume, 23550);
+  const [brepOut] = partBreps(made);
+  assert.equal(checkBrep(brepOut.brep, { strict: true }).valid, true);
+
+  // editFields allows updating margin down to 0 (which omits margin field)
+  const fields = editFields(made.nodes, made.nodes.length - 1, made.parameters);
+  const marginField = fields.find(f => f.key === 'margin');
+  assert.ok(marginField?.kind === 'number');
+  assert.equal(marginField.get(made.nodes, { num: v => Number(v) }), 5);
+  const zeroed = { ...made, nodes: marginField.set(made.nodes, 0) };
+  close(part('margin zeroed', zeroed).mass({ density: 1 }).volume, 22500);
+
+  // Invalid margin refused atomically
+  for (const bad of [-2, NaN, Infinity, 10001]) {
+    assert.throws(() => cmd.build!(ctx, { ...values, margin: bad }));
+  }
+});

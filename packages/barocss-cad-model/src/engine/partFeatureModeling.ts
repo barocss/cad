@@ -719,9 +719,9 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.span !== undefined ? { span: node.span } : {}),
       ...(node.full !== undefined ? { full: node.full } : {}) };
     case 'fill-feature-pattern': return { ...at, kind: 'fill-feature-pattern', target: ref(node.parent),
-      ...(node.source ? { source: ref(node.source) } : {}), region: node.region, anchor: node.anchor, spacing: node.spacing, count: node.count, spacing2: node.spacing2, count2: node.count2 };
+      ...(node.source ? { source: ref(node.source) } : {}), region: node.region, anchor: node.anchor, spacing: node.spacing, count: node.count, spacing2: node.spacing2, count2: node.count2, ...(node.margin !== undefined ? { margin: node.margin } : {}) };
     case 'curve-feature-pattern': return { ...at, kind: 'curve-feature-pattern', target: ref(node.parent),
-      ...(node.source ? { source: ref(node.source) } : {}), path: resolveCurveFeaturePatternPath(curvePathDoc, node.path), spacing: node.spacing, count: node.count };
+      ...(node.source ? { source: ref(node.source) } : {}), path: resolveCurveFeaturePatternPath({ direct: curvePathDoc.direct, nodes: current, parameters: params }, node.path), spacing: node.spacing, count: node.count };
     case 'curve-body-pattern': {
       const guide = resolveCurveBodyPatternGuide(curvePathDoc, current, node.path, ref, params);
       return {

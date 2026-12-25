@@ -1,11 +1,18 @@
 import { assemblyDocumentCountProblem } from '../doc/validateHelpers';
 import { planCurveFeaturePatternPath, type CurveFeaturePatternPath, type RawNurbsPath } from '@barocss/cad/api';
+import { sketchNodeToCurvePaths } from './curveBodyPattern';
 import { modelOf } from './directModel';
 import { finiteBinary64Integer } from './binary64';
-import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
+import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type SketchNode, type StudioDoc } from '../doc/types';
 import { featurePatternTargetProblem, rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { BarocssError, refusal } from './refusal';
 import { isObj as record } from '../util/guards';
+
+export type CurvePatternDoc = {
+  readonly direct?: StudioDoc['direct'];
+  readonly nodes?: readonly ModelNode[];
+  readonly parameters?: Readonly<Record<string, number>>;
+};
 
 // Error-free TwoSum: bounded coordinates cannot overflow and doubling is exact.
 function exactMidpoint(a: number, middle: number, b: number): boolean {
@@ -130,7 +137,70 @@ function ownObjectId(path: Record<string, unknown>): string {
   return id;
 }
 
+function ownSketchIndex(path: Record<string, unknown>): number {
+  const keys = Reflect.ownKeys(path);
+  if (keys.length !== 1 || keys[0] !== 'sketch') return fail('use exactly one sketch reference.');
+  const index = ownData(path, 'sketch');
+  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return fail('sketch index must be a non-negative whole number.');
+  return index;
+}
+
 const singleQuadratic = (raw: RawNurbsPath): boolean => raw.degree === 2 && raw.controlPoints.length === 3;
+const hasCircularArcWeight = (raw: RawNurbsPath): boolean =>
+  raw.degree === 2 && raw.controlPoints.length >= 3 && raw.controlPoints.length % 2 === 1
+  && raw.weights.some((w, i) => i % 2 === 1 && w > 0 && w < 1);
+const usesSharedPlan = (raw: RawNurbsPath): boolean => singleQuadratic(raw) || hasCircularArcWeight(raw);
+
+function isOpenPathSketch(node: ModelNode | undefined): node is SketchNode {
+  if (!node || node.kind !== 'sketch' || node.suppressed) return false;
+  if ((node.profile === 'polygon' || node.profile === 'loop') && node.closed === false) return true;
+  if (node.profile === 'equation-curve' && !node.close) return true;
+  return false;
+}
+
+/** Collapse a multi-span degree-2 straight-only NURBS path (from sketch outline/loop) to a degree-1 polyline. */
+function simplifyStraightQuadraticToPolyline(raw: RawNurbsPath): RawNurbsPath {
+  if (raw.degree !== 2 || raw.controlPoints.length < 3 || raw.controlPoints.length % 2 !== 1) return raw;
+  if (!raw.weights.every(w => w === 1)) return raw;
+  const pts: [number, number, number][] = [];
+  for (let i = 0; i + 2 < raw.controlPoints.length; i += 2) {
+    const a = raw.controlPoints[i], m = raw.controlPoints[i + 1], b = raw.controlPoints[i + 2];
+    const chord = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const tol = 1e-7 * Math.max(1, chord);
+    if (Math.abs(m[0] - 0.5 * (a[0] + b[0])) > tol || Math.abs(m[1] - 0.5 * (a[1] + b[1])) > tol || Math.abs(m[2] - 0.5 * (a[2] + b[2])) > tol) {
+      return raw;
+    }
+    pts.push([a[0], a[1], a[2]]);
+  }
+  const last = raw.controlPoints[raw.controlPoints.length - 1];
+  pts.push([last[0], last[1], last[2]]);
+  const knots: number[] = [0];
+  for (let i = 0; i < pts.length; i++) knots.push(i);
+  knots.push(pts.length - 1);
+  return { degree: 1, knots, controlPoints: pts, weights: pts.map(() => 1) };
+}
+
+function resolveSketchPathData(doc: CurvePatternDoc, index: number): RawNurbsPath {
+  const nodes = doc.nodes;
+  if (!Array.isArray(nodes) || index < 0 || index >= nodes.length) return fail('the referenced sketch is missing.');
+  const node = nodes[index];
+  if (!isOpenPathSketch(node)) return fail('the referenced sketch must be an unsuppressed open 2D sketch.');
+  const { curves } = sketchNodeToCurvePaths(node, doc.parameters ?? {});
+  if (curves.length !== 1) return fail('the open sketch must produce one continuous path curve.');
+  const owned = ownRawPath(simplifyStraightQuadraticToPolyline(curves[0]));
+  return usesSharedPlan(owned) ? owned : legacyCurvePatternPath(owned, true).path;
+}
+
+export function parseCurvePatternPathChoice(value: string): { objectId: string } | { sketch: number } {
+  const match = /^sketch:(0|[1-9][0-9]*)$/.exec(value);
+  return match ? { sketch: Number(match[1]) } : { objectId: value };
+}
+
+export function formatCurvePatternPathChoice(path: CurveFeaturePatternPath): string {
+  if ('sketch' in path) return `sketch:${path.sketch}`;
+  if ('objectId' in path) return path.objectId;
+  return '';
+}
 
 /** The public query maps known Core input/capability/parameter refusals to VALUE. */
 function sharedPathPlan(raw: RawNurbsPath, spacing: number, count: number): ReturnType<typeof planCurveFeaturePatternPath> {
@@ -145,12 +215,13 @@ function sharedPathPlan(raw: RawNurbsPath, spacing: number, count: number): Retu
 /** The Number facade is informational. Curved placement admission uses the complete shared plan. */
 export function curvePatternPathLength(value: unknown): number {
   const raw = ownRawPath(value);
-  return singleQuadratic(raw) ? sharedPathPlan(raw, 1, 1).length.estimate : legacyCurvePatternPath(raw).length;
+  return usesSharedPlan(raw) ? sharedPathPlan(raw, 1, 1).length.estimate : legacyCurvePatternPath(raw).length;
 }
 
-/** Resolve a live base-document object on every build. Hidden and renamed objects retain their identity. */
-function resolveCurveFeaturePatternPathData(doc: Pick<StudioDoc, 'direct'>, path: unknown): RawNurbsPath {
+/** Resolve a live base-document object or open 2D sketch on every build. Hidden and renamed objects retain their identity. */
+function resolveCurveFeaturePatternPathData(doc: CurvePatternDoc, path: unknown): RawNurbsPath {
   if (!record(path)) return fail('a path is required.');
+  if ('sketch' in path) return resolveSketchPathData(doc, ownSketchIndex(path));
   if (!('objectId' in path)) return ownRawPath(path);
   const objectId = ownObjectId(path);
   const direct = doc.direct;
@@ -169,25 +240,34 @@ function resolveCurveFeaturePatternPathData(doc: Pick<StudioDoc, 'direct'>, path
   if (Object.keys(curve).some(k => !['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'].includes(k))) return fail('the curve has unsupported metadata.');
   const raw = { degree: curve.degree, knots: curve.knots, controlPoints: curve.controlPoints, weights: curve.weights };
   const owned = ownRawPath(raw);
-  return singleQuadratic(owned) ? owned : legacyCurvePatternPath(owned, true).path;
+  return usesSharedPlan(owned) ? owned : legacyCurvePatternPath(owned, true).path;
 }
 
-export function resolveCurveFeaturePatternPath(doc: Pick<StudioDoc, 'direct'>, path: unknown): RawNurbsPath {
+export function resolveCurveFeaturePatternPath(doc: CurvePatternDoc, path: unknown): RawNurbsPath {
   const raw = resolveCurveFeaturePatternPathData(doc, path);
-  if (singleQuadratic(raw)) sharedPathPlan(raw, 1, 1);
+  if (usesSharedPlan(raw)) sharedPathPlan(raw, 1, 1);
   else legacyCurvePatternPath(raw);
   return raw;
 }
 
-export function eligibleCurvePatternPaths(doc: Pick<StudioDoc, 'direct'>): { value: string; label: string }[] {
+export function eligibleCurvePatternPaths(doc: CurvePatternDoc): { value: string; label: string }[] {
   const choices: { value: string; label: string }[] = [];
   for (const object of doc.direct?.objects ?? []) {
     try { resolveCurveFeaturePatternPath(doc, { objectId: object.id }); choices.push({ value: object.id, label: object.name }); } catch { /* Unsupported curves do not appear in the choice. */ }
   }
+  const nodes = doc.nodes ?? [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (!isOpenPathSketch(node)) continue;
+    try {
+      resolveCurveFeaturePatternPath(doc, { sketch: i });
+      choices.push({ value: `sketch:${i}`, label: `Sketch ${i + 1}` });
+    } catch { /* Unsupported open sketches do not appear in the choice. */ }
+  }
   return choices;
 }
 
-export function curveFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>, doc?: Pick<StudioDoc, 'direct'>): string | null {
+export function curveFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>, doc?: CurvePatternDoc): string | null {
   try {
     const allowed = new Set(['kind', 'parent', 'source', 'path', 'spacing', 'count', ...NODE_EXTRA_FIELDS]);
     if (Object.keys(node).some(k => !allowed.has(k))) return fail('unknown feature field.');
@@ -203,11 +283,16 @@ export function curveFeaturePatternProblem(node: Record<string, unknown>, nodes:
       ownObjectId(node.path);
       return null; // Chat structural admission; complete document admission resolves the current source.
     }
-    const raw = resolveCurveFeaturePatternPathData(doc ?? {}, node.path);
+    if (record(node.path) && 'sketch' in node.path) {
+      const idx = ownSketchIndex(node.path);
+      if (idx >= nodes.length) return fail('the sketch path must precede the pattern feature.');
+    }
+    const resolveDoc: CurvePatternDoc = doc ? { ...doc, nodes: doc.nodes ?? nodes, parameters: doc.parameters ?? parameters } : { nodes, parameters };
+    const raw = resolveCurveFeaturePatternPathData(resolveDoc, node.path);
     if (node.source !== undefined && raw.controlPoints.some(point => point[2] !== raw.controlPoints[0][2]))
-      return fail('an earlier source needs a straight-segment, single polynomial quadratic or canonical quarter-arc path in one XY plane.');
-    if (singleQuadratic(raw) && (node.source === undefined || raw.controlPoints[0].some((value, axis) =>
-      !exactMidpoint(value, raw.controlPoints[1][axis], raw.controlPoints[2][axis])))) {
+      return fail('an earlier source needs a straight-segment, single polynomial quadratic or planar circular arc path in one XY plane.');
+    if (hasCircularArcWeight(raw) || (singleQuadratic(raw) && (node.source === undefined || raw.controlPoints[0].some((value, axis) =>
+      !exactMidpoint(value, raw.controlPoints[1][axis], raw.controlPoints[2][axis]))))) {
       sharedPathPlan(raw, spacing, node.count);
       return null;
     }
@@ -258,13 +343,18 @@ export function curvePatternDocumentProblem(input: unknown): string | null {
   return null;
 }
 
-/** Consumer indices that need staged evaluation after a direct-source edit or replacement. */
+/** Consumer indices that need staged evaluation after a direct-source or sketch-path edit. */
 export function affectedCurveFeaturePatterns(before: StudioDoc, next: StudioDoc): number[] {
-  if (JSON.stringify(before.direct) === JSON.stringify(next.direct)) return [];
+  const directChanged = JSON.stringify(before.direct) !== JSON.stringify(next.direct);
   const affected: number[] = [];
   for (let i = 0; i < next.nodes.length; i++) {
     const node = next.nodes[i];
-    if (node.kind !== 'curve-feature-pattern' || !('objectId' in node.path) || node.suppressed) continue;
+    if (node.kind !== 'curve-feature-pattern' || node.suppressed) continue;
+    if ('objectId' in node.path) {
+      if (!directChanged) continue;
+    } else if (!('sketch' in node.path)) {
+      continue;
+    }
     try {
       const oldPath = resolveCurveFeaturePatternPath(before, node.path), newPath = resolveCurveFeaturePatternPath(next, node.path);
       if (JSON.stringify(oldPath) !== JSON.stringify(newPath)) affected.push(i);

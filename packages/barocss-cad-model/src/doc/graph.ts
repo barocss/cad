@@ -62,8 +62,11 @@ export function usesOf(node: ModelNode, nodes?: readonly ModelNode[]): number[] 
     case 'linear-feature-pattern':
     case 'circular-feature-pattern':
     case 'fill-feature-pattern':
-    case 'curve-feature-pattern':
       return node.source ? [node.parent.node, node.source.node] : parentsOf(node);
+    case 'curve-feature-pattern': {
+      const deps = node.source ? [node.parent.node, node.source.node] : parentsOf(node);
+      return 'sketch' in node.path ? [...deps, node.path.sketch] : deps;
+    }
     case 'curve-body-pattern':
       return [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])];
     case 'face-end-extrude': return [node.sketch, node.target.body.node];

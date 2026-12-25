@@ -1,7 +1,7 @@
 // Core feature-editor fields for body transforms, patterns, booleans, plastic features, cutouts, and cell grids.
 import { dimNumber, type Axis, type Dim, type ModelNode } from '../doc/types';
 import { circularPatternCountRange, circularPatternStep } from '../engine/circularPatternSpan';
-import { eligibleCurvePatternPaths } from '../engine/curveFeaturePattern';
+import { eligibleCurvePatternPaths, formatCurvePatternPathChoice, parseCurvePatternPathChoice } from '../engine/curveFeaturePattern';
 import { eligibleFillPatternRegions, fillRegionSnapshot } from '../engine/fillFeaturePattern';
 import { isJoinedBossPatternSource } from '../engine/joinedBossPattern';
 import { setSplitOutputSide } from '../engine/splitOutput';
@@ -189,9 +189,21 @@ export function editFieldsCorePatternsAndPlastic(
       number('count', 'Columns', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 1, max: 64 });
       number('spacing2', 'Y spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing2), (n, v) => ({ ...(n as typeof node), spacing2: v }));
       number('count2', 'Rows', undefined, n => (n as typeof node).count2, (n, v) => ({ ...(n as typeof node), count2: v }), { min: 1, max: 64 });
+      number('margin', 'Border margin', 'mm', (n, ctx) => ctx.num((n as typeof node).margin ?? 0), (n, v) => {
+        const cur = { ...(n as typeof node) };
+        if (v > 0) cur.margin = v; else delete cur.margin;
+        return cur;
+      }, { min: 0, max: 10000 });
       break;
     case 'curve-feature-pattern':
-      out.push({ kind: 'choice', key: 'path', label: 'Path', options: [...('objectId' in node.path ? [] : [{ value: '', label: 'Inline path' }]), ...eligibleCurvePatternPaths(scope?.doc ?? {})], get: n => { const p = self<typeof node>(n).path; return 'objectId' in p ? p.objectId : ''; }, set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), path: { objectId: v } }) });
+      out.push({
+        kind: 'choice',
+        key: 'path',
+        label: 'Path',
+        options: [...('objectId' in node.path || 'sketch' in node.path ? [] : [{ value: '', label: 'Inline path' }]), ...eligibleCurvePatternPaths(scope?.doc ?? { nodes: [...nodes], parameters })],
+        get: n => formatCurvePatternPathChoice(self<typeof node>(n).path),
+        set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), path: parseCurvePatternPathChoice(v) }),
+      });
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }), { min: 2, max: 64 });
       break;

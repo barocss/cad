@@ -500,10 +500,12 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
     case 'fill-feature-pattern': {
       const spacing = dim(f.spacing as CadPartDim, 'spacing'), spacing2 = dim(f.spacing2 as CadPartDim, 'spacing2');
       if (spacing === 0 || spacing2 === 0) fail('PARAMETER', 'fill feature pattern spacing must not be zero');
+      const margin = f.margin === undefined ? 0 : dim(f.margin as CadPartDim, 'margin');
+      if (margin < 0 || margin > CadPartLimits.length) fail('PARAMETER', 'fill feature pattern margin must be between 0 and 10000 mm');
       const count = integer(f.count, 'count', 1, CadPartLimits.copies), count2 = integer(f.count2, 'count2', 1, CadPartLimits.copies);
       if (count * count2 > CadPartLimits.copies) fail('INPUT', `fill feature pattern must have at most ${CadPartLimits.copies} candidate cells`);
       const snapshot = fillCutSnapshot(f.region, f.anchor, fail);
-      const placements = fillCutPlacements(snapshot.region, snapshot.anchor, spacing, count, spacing2, count2);
+      const placements = fillCutPlacements(snapshot.region, snapshot.anchor, spacing, count, spacing2, count2, margin);
       const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, f.source, 'fill');
       if (prior) certifyPriorCutPlacements(prior, placements.map(placement => placement.offset), fail);
       if (priorCircular) certifyPriorCircularPlacements(priorCircular, placements.map(placement => placement.offset), fail, 'fill');
