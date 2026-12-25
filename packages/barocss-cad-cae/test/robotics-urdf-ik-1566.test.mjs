@@ -360,15 +360,27 @@ test('#5171 analyzeRobotSelfCollisionAndTorque detects adjacent-index sibling co
   const inverted = analyzeRobotSelfCollisionAndTorque(cylSphereBot, { j1: 0, j2: Math.PI });
   assert.equal(inverted.selfCollisionClear, false);
 
-  // 4) Zero-length spherical wrist cluster does not report false self-collision between j4-parent and j5-child
-  const sphericalWrist = {
-    name: 'wrist_cluster',
+  // 4) Zero-length 2-DOF and 3-DOF industrial spherical wrist clusters do not report false self-collisions
+  const sphericalWrist2 = {
+    name: 'wrist_cluster_2dof',
     links: [{ name: 'arm' }, { name: 'wrist_mid' }, { name: 'flange' }],
     joints: [
       { name: 'w1', type: 'revolute', parent: 'arm', child: 'wrist_mid', origin: { xyz: [0.3, 0, 0] }, axis: [1, 0, 0] },
       { name: 'w2', type: 'revolute', parent: 'wrist_mid', child: 'flange', origin: { xyz: [0, 0, 0] }, axis: [0, 1, 0] },
     ],
   };
-  const wristAudit = analyzeRobotSelfCollisionAndTorque(sphericalWrist, { w1: 0.5, w2: 0.5 });
-  assert.equal(wristAudit.selfCollisionClear, true);
+  const wristAudit2 = analyzeRobotSelfCollisionAndTorque(sphericalWrist2, { w1: 0.5, w2: 0.5 });
+  assert.equal(wristAudit2.selfCollisionClear, true);
+
+  const sphericalWrist3 = {
+    name: 'wrist_cluster_3dof',
+    links: [{ name: 'arm' }, { name: 'w1' }, { name: 'w2' }, { name: 'flange' }],
+    joints: [
+      { name: 'j4', type: 'revolute', parent: 'arm', child: 'w1', origin: { xyz: [0.3, 0, 0] }, axis: [1, 0, 0] },
+      { name: 'j5', type: 'revolute', parent: 'w1', child: 'w2', origin: { xyz: [0, 0, 0] }, axis: [0, 1, 0] },
+      { name: 'j6', type: 'revolute', parent: 'w2', child: 'flange', origin: { xyz: [0, 0, 0] }, axis: [1, 0, 0] },
+    ],
+  };
+  const wristAudit3 = analyzeRobotSelfCollisionAndTorque(sphericalWrist3, { j4: 0.4, j5: -0.6, j6: 0.8 });
+  assert.equal(wristAudit3.selfCollisionClear, true);
 });

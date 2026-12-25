@@ -1264,30 +1264,39 @@ export function analyzeRobotSelfCollisionAndTorque(
     adjacent.add(`${j.parent}|${j.child}`);
     adjacent.add(`${j.child}|${j.parent}`);
   }
-  // Exclude 2-hop pairs sharing an identical world origin through a zero-length wrist/gimbal link
+  // Exclude N-hop pairs connected through consecutive zero-length wrist/gimbal links
+  // sharing an identical world origin (handles 2-DOF, 3-DOF, and N-DOF spherical wrists
+  // without exempting sibling branches).
   for (const link of robot.links) {
-    const pose = fk.linkPoses[link.name];
-    const parentJoint = parentByChild.get(link.name);
-    const kids = childrenByParent.get(link.name) ?? [];
-    if (!pose || !parentJoint || kids.length === 0) continue;
-    const parentPose = fk.linkPoses[parentJoint.parent];
-    if (!parentPose) continue;
-    const dParent = Math.hypot(
-      pose.position[0] - parentPose.position[0],
-      pose.position[1] - parentPose.position[1],
-      pose.position[2] - parentPose.position[2],
-    );
-    for (const kid of kids) {
-      const childPose = fk.linkPoses[kid.child];
-      if (!childPose) continue;
-      const dChild = Math.hypot(
-        childPose.position[0] - pose.position[0],
-        childPose.position[1] - pose.position[1],
-        childPose.position[2] - pose.position[2],
+    const startPose = fk.linkPoses[link.name];
+    if (!startPose) continue;
+    let cur = link.name;
+    let curPose = startPose;
+    let walkedZeroLength = false;
+    const seen = new Set<string>([cur]);
+    while (true) {
+      const pj = parentByChild.get(cur);
+      if (!pj || seen.has(pj.parent)) break;
+      const pPose = fk.linkPoses[pj.parent];
+      if (!pPose) break;
+      const d = Math.hypot(
+        curPose.position[0] - pPose.position[0],
+        curPose.position[1] - pPose.position[1],
+        curPose.position[2] - pPose.position[2],
       );
-      if (dParent < 1e-6 || dChild < 1e-6) {
-        adjacent.add(`${parentJoint.parent}|${kid.child}`);
-        adjacent.add(`${kid.child}|${parentJoint.parent}`);
+      if (d < 1e-6) {
+        walkedZeroLength = true;
+        adjacent.add(`${link.name}|${pj.parent}`);
+        adjacent.add(`${pj.parent}|${link.name}`);
+        seen.add(pj.parent);
+        cur = pj.parent;
+        curPose = pPose;
+      } else {
+        if (walkedZeroLength) {
+          adjacent.add(`${link.name}|${pj.parent}`);
+          adjacent.add(`${pj.parent}|${link.name}`);
+        }
+        break;
       }
     }
   }
