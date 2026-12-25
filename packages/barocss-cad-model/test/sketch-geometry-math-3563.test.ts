@@ -579,3 +579,109 @@ test('#3563 (7): sliceSketchShapes splits a Slot with an open circular Arc into 
   assert.equal(slicedRects.shapes.length, 3, '2 overlapping rectangles must slice into 3 pieces');
   close(slicedRects.totalAreaMm2, 600, 1e-2, 'union area of 3 sliced pieces');
 });
+
+test('#5352 evaluateSketchShapesBoolean2D drops operands with NaN/non-finite Bézier control points or arc bulges instead of degrading to straight lines', () => {
+  const rect = (x: number, y: number, w: number, h: number): SketchShape => ({
+    kind: 'polygon',
+    points: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+    closed: true,
+  });
+
+  // 1) Corrupted 2-vertex cubic Bézier lens (cp1: [NaN, 5]) must be dropped, not degraded to a line
+  const badBezierLens: SketchShape = {
+    kind: 'polygon',
+    points: [[0, 0], [10, 0]],
+    closed: true,
+    beziers: [
+      { cp1: [Number.NaN, 5], cp2: [8, 5] },
+      { cp1: [8, -5], cp2: [2, -5] },
+    ],
+  };
+  const unionBez = evaluateSketchShapesBoolean2D([badBezierLens, rect(0, 0, 10, 10)], 'union');
+  assert.equal(unionBez.regions.length, 1);
+  close(unionBez.area, 100, 1e-3, 'union must only keep valid 10x10 rect (area=100), dropping corrupted Bézier lens');
+  const intersectBez = evaluateSketchShapesBoolean2D([badBezierLens, rect(0, 0, 10, 10)], 'intersect');
+  assert.equal(intersectBez.regions.length, 0);
+  assert.equal(intersectBez.area, 0);
+
+  // 2) Corrupted polygon with NaN / Infinity arc bulge must be dropped, not silently treated as 0 (straight line)
+  for (const badBulge of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const badArcPoly: SketchShape = {
+      kind: 'polygon',
+      points: [[0, 0], [10, 0], [10, 10], [0, 10]],
+      closed: true,
+      bulges: [badBulge, 0, 0, 0],
+    };
+    const unionArc = evaluateSketchShapesBoolean2D([badArcPoly, rect(5, 5, 10, 10)], 'union');
+    assert.equal(unionArc.regions.length, 1);
+    close(unionArc.area, 100, 1e-3, `union must drop polygon with bulge=${String(badBulge)} and keep only valid 10x10 rect`);
+  }
+
+  // 3) Corrupted VectorNetwork arc edge with NaN bulge must not degrade to a straight line
+  const badNet: VectorNetwork = {
+    vertices: [
+      { id: 'v1', x: 0, y: 0 },
+      { id: 'v2', x: 10, y: 0 },
+      { id: 'v3', x: 10, y: 10 },
+      { id: 'v4', x: 0, y: 10 },
+    ],
+    edges: [
+      { id: 'e1', startVertexId: 'v1', endVertexId: 'v2', kind: 'arc', bulge: Number.NaN },
+      { id: 'e2', startVertexId: 'v2', endVertexId: 'v3', kind: 'line' },
+      { id: 'e3', startVertexId: 'v3', endVertexId: 'v4', kind: 'line' },
+      { id: 'e4', startVertexId: 'v4', endVertexId: 'v1', kind: 'line' },
+    ],
+  };
+  const netUnion = evaluateSketchBoolean2D(
+    [
+      { id: 'bad', kind: 'network', network: badNet },
+      { id: 'good', kind: 'shapes', shapes: [rect(5, 5, 10, 10)] },
+    ],
+    'union',
+  );
+  assert.equal(netUnion.regions.length, 1);
+  close(netUnion.area, 100, 1e-3);
+});
+
+test('#5351 joinVectorNetworkSelection rejects non-finite endpoint vertex coordinates and weldTolMm', () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const net: VectorNetwork = {
+      vertices: [
+        { id: 'v1', x: bad, y: 0 },
+        { id: 'v2', x: 10, y: 0 },
+        { id: 'v3', x: 20, y: 0 },
+        { id: 'v4', x: 30, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', startVertexId: 'v1', endVertexId: 'v2', kind: 'line' },
+        { id: 'e2', startVertexId: 'v3', endVertexId: 'v4', kind: 'line' },
+      ],
+    };
+
+    const smoothRes = joinVectorNetworkSelection(net, { vertexIds: ['v1', 'v3'], smooth: true });
+    assert.equal(smoothRes.ok, false, `expected refusal for smooth join with x=${String(bad)}`);
+    if (!smoothRes.ok) assert.match(smoothRes.reason, /finite/i);
+
+    const lineRes = joinVectorNetworkSelection(net, { vertexIds: ['v1', 'v3'], smooth: false });
+    assert.equal(lineRes.ok, false, `expected refusal for line join with x=${String(bad)}`);
+    if (!lineRes.ok) assert.match(lineRes.reason, /finite/i);
+  }
+
+  // Non-finite or negative weldTolMm must also be rejected
+  const validNet: VectorNetwork = {
+    vertices: [
+      { id: 'v1', x: 0, y: 0 },
+      { id: 'v2', x: 10, y: 0 },
+      { id: 'v3', x: 20, y: 0 },
+      { id: 'v4', x: 30, y: 0 },
+    ],
+    edges: [
+      { id: 'e1', startVertexId: 'v1', endVertexId: 'v2', kind: 'line' },
+      { id: 'e2', startVertexId: 'v3', endVertexId: 'v4', kind: 'line' },
+    ],
+  };
+  for (const badTol of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    const tolRes = joinVectorNetworkSelection(validNet, { vertexIds: ['v1', 'v3'], weldTolMm: badTol });
+    assert.equal(tolRes.ok, false);
+  }
+});

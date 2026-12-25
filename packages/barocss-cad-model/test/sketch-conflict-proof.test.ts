@@ -153,3 +153,15 @@ test('malformed indices are outside the class and do not throw', () => {
   assert.deepEqual(rectilinearConflict(RECT, { hv: FREE, rules: [{ kind: 'dx', a: 0.5, b: 1, value: 1 }] }, zeros(RECT)), { proven: false, why: 'outside-class' });
   assert.deepEqual(rectilinearConflict(RECT, { hv: FREE, rules: [{ kind: 'dy', a: 0, b: 1.5, value: 1 }] }, zeros(RECT)), { proven: false, why: 'outside-class' });
 });
+
+test('#5357 rectilinearConflict treats non-finite bulges (NaN/Infinity/-Infinity) as outside-class', () => {
+  const pts: [number, number][] = [[0, 0], [100, 0], [100, 50], [0, 50]];
+  assert.deepEqual(rectilinearConflict(pts, { lengths: { 0: 100, 2: 50 } }, [0, 0, 0, 0]), { proven: true });
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.deepEqual(
+      rectilinearConflict(pts, { lengths: { 0: 100, 2: 50 } }, [bad, 0, 0, 0]),
+      { proven: false, why: 'outside-class' },
+      `expected outside-class for bulge=${String(bad)}`,
+    );
+  }
+});

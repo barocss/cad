@@ -5,7 +5,7 @@ import {
   drivingDimensionValue, findDerivedPatternCircle, linearPatternsProblem, patternCopyDimensionKeys, patternCopySideId,
   removeLinearPattern, solveShape, updateLinearPattern, type Polygon,
 } from '../src/sketch/rules';
-import { patternCopyCenter, patternOffset } from '../src/sketch/linearPattern';
+import { patternCopyCenter, patternOffset, SKETCH_PATTERN_MAX_COUNT } from '../src/sketch/linearPattern';
 import { outlineOf, profileOf } from '../src/sketch/loops';
 import { outlinePolygon, sketchShapes } from '../src/sketch/reopen';
 import { outlineFields } from '../src/sketch/outlineFields';
@@ -232,4 +232,83 @@ test('#5478 linear pattern helpers patternOffset and patternCopyCenter reject no
     assert.throws(() => patternCopyCenter([5, 10], { ...validPat, spacing: bad }, 1), RangeError);
     assert.throws(() => patternCopyCenter([5, 10], validPat, bad), RangeError);
   }
+});
+
+test('#5358 linearPatternsProblem rejects invalid seed circles and derivedPatternCircles enforces SKETCH_PATTERN_MAX_COUNT', () => {
+  const platePts: [number, number][] = [[0, 0], [200, 0], [200, 100], [0, 100]];
+  const basePat = [{ id: 'sp1', seedCircle: 0, axis: 'x' as const, sign: 1 as const, spacing: 30, count: 3 }];
+
+  // Invalid seed circle radii and centers must be rejected
+  for (const badCircle of [
+    { c: [20, 50] as [number, number], r: Number.NaN },
+    { c: [20, 50] as [number, number], r: 0 },
+    { c: [20, 50] as [number, number], r: -10 },
+    { c: [20, 50] as [number, number], r: Number.POSITIVE_INFINITY },
+    { c: [Number.NaN, 50] as [number, number], r: 5 },
+    { c: [20, Number.POSITIVE_INFINITY] as [number, number], r: 5 },
+  ]) {
+    const err = linearPatternsProblem({
+      points: platePts,
+      circles: [badCircle],
+      patterns: basePat,
+    });
+    assert.ok(typeof err === 'string' && err.length > 0, `expected refusal for circle ${JSON.stringify(badCircle)}`);
+  }
+
+  // Non-finite outline point must also be rejected
+  assert.ok(
+    linearPatternsProblem({
+      points: [[Number.NaN, 0], [200, 0], [200, 100], [0, 100]],
+      circles: [{ c: [20, 50], r: 5 }],
+      patterns: basePat,
+    }),
+  );
+
+  // derivedPatternCircles must enforce SKETCH_PATTERN_MAX_COUNT and skip invalid seed circles
+  assert.equal(
+    derivedPatternCircles({
+      circles: [{ c: [20, 50], r: 5 }],
+      patterns: [{ id: 'sp1', seedCircle: 0, axis: 'x', sign: 1, spacing: 20, count: 500 }],
+    }).length,
+    0,
+  );
+  assert.equal(
+    derivedPatternCircles({
+      circles: [{ c: [20, 50], r: 5 }],
+      patterns: [{ id: 'sp1', seedCircle: 0, axis: 'x', sign: 1, spacing: 20, count: SKETCH_PATTERN_MAX_COUNT + 1 }],
+    }).length,
+    0,
+  );
+  assert.equal(
+    derivedPatternCircles({
+      circles: [{ c: [20, 50], r: 5 }],
+      patterns: [{ id: 'sp1', seedCircle: 0, axis: 'x', sign: 1, spacing: 20, count: SKETCH_PATTERN_MAX_COUNT }],
+    }).length,
+    SKETCH_PATTERN_MAX_COUNT - 1,
+  );
+  assert.equal(
+    derivedPatternCircles({
+      circles: [{ c: [Number.NaN, 50], r: 5 }],
+      patterns: basePat,
+    }).length,
+    0,
+  );
+  assert.equal(
+    derivedPatternCircles({
+      circles: [{ c: [20, 50], r: -5 }],
+      patterns: basePat,
+    }).length,
+    0,
+  );
+  assert.equal(
+    findDerivedPatternCircle(
+      {
+        circles: [{ c: [20, 50], r: 5 }],
+        patterns: [{ id: 'sp1', seedCircle: 0, axis: 'x', sign: 1, spacing: 20, count: 500 }],
+      },
+      'sp1',
+      1,
+    ),
+    null,
+  );
 });

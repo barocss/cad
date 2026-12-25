@@ -4,6 +4,7 @@ import {
   applyCircularSketchPattern,
   bindMasterSketchFeature,
   bindMasterSketchFeatureAtPoints,
+  CIRCULAR_PATTERN_MAX_COUNT,
   computeCircularPatternAngles,
   computePiercePointsOnPlane,
   createMasterSketch,
@@ -13,6 +14,7 @@ import {
   rotatePointAround,
   solveEverydayConstraints,
   updateMasterSketchShapes,
+  validateCircularPattern,
   withIds,
   xyPlane,
   type SketchShape,
@@ -378,4 +380,44 @@ test('#5478 circular pattern helpers reject non-finite (NaN/Infinity/-Infinity) 
       RangeError,
     );
   }
+});
+
+test('#5359 circularPattern enforces upper bound on count and strict (0, 360] totalAngleDeg', () => {
+  const seed: SketchShape = { kind: 'circle', c: [30, 0], r: 5, ids: ['e1'] };
+
+  // Unbounded count must be refused
+  const huge = validateCircularPattern([seed], { seedIds: ['e1'], center: [0, 0], count: 1_000_000 });
+  assert.equal(huge?.code, 'INVALID_COUNT');
+  const overMax = validateCircularPattern([seed], { seedIds: ['e1'], center: [0, 0], count: CIRCULAR_PATTERN_MAX_COUNT + 1 });
+  assert.equal(overMax?.code, 'INVALID_COUNT');
+  assert.throws(
+    () => computeCircularPatternAngles({ seedIds: ['e1'], center: [0, 0], count: 1_000_000 }),
+    RangeError,
+  );
+  assert.throws(
+    () => computeCircularPatternAngles({ seedIds: ['e1'], center: [0, 0], count: CIRCULAR_PATTERN_MAX_COUNT + 1 }),
+    RangeError,
+  );
+  // Exact max boundary is accepted
+  assert.equal(
+    validateCircularPattern([seed], { seedIds: ['e1'], center: [0, 0], count: CIRCULAR_PATTERN_MAX_COUNT }),
+    null,
+  );
+
+  // Negative, zero, and >360 totalAngleDeg must be refused
+  for (const badAngle of [-360, -180, -0.01, 0, 360.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const err = validateCircularPattern([seed], {
+      seedIds: ['e1'],
+      center: [0, 0],
+      count: 4,
+      totalAngleDeg: badAngle,
+    });
+    assert.equal(err?.code, 'INVALID_ANGLE', `expected INVALID_ANGLE for totalAngleDeg=${String(badAngle)}`);
+  }
+
+  // Clockwise direction uses clockwise: true with positive totalAngleDeg in (0, 360]
+  assert.equal(
+    validateCircularPattern([seed], { seedIds: ['e1'], center: [0, 0], count: 4, totalAngleDeg: 180, clockwise: true }),
+    null,
+  );
 });

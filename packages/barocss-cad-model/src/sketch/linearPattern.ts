@@ -91,13 +91,28 @@ export function patternCopyCenter(seed: readonly [number, number], pattern: Sket
   return [seed[0] + dx, seed[1] + dy];
 }
 
+function isValidPatternCircle(circle: { c: [number, number]; r: number } | undefined): circle is { c: [number, number]; r: number } {
+  return Boolean(
+    circle
+    && Array.isArray(circle.c)
+    && circle.c.length >= 2
+    && Number.isFinite(circle.c[0])
+    && Number.isFinite(circle.c[1])
+    && Number.isFinite(circle.r)
+    && circle.r > 0,
+  );
+}
+
 /** All derived circles for valid patterns on the outline (ordinals 1..count-1). */
 export function derivedPatternCircles(s: Pick<PatternOutlineLike, 'circles' | 'patterns'>): DerivedPatternCircle[] {
   const circles = s.circles ?? [];
   const out: DerivedPatternCircle[] = [];
   for (const p of s.patterns ?? []) {
     const seed = circles[p.seedCircle];
-    if (!seed || !Number.isInteger(p.count) || p.count < SKETCH_PATTERN_MIN_COUNT) continue;
+    if (!isValidPatternCircle(seed)) continue;
+    if (!Number.isInteger(p.count) || p.count < SKETCH_PATTERN_MIN_COUNT || p.count > SKETCH_PATTERN_MAX_COUNT) continue;
+    if (p.axis !== 'x' && p.axis !== 'y') continue;
+    if (p.sign !== 1 && p.sign !== -1) continue;
     if (!Number.isFinite(p.spacing) || p.spacing < SKETCH_PATTERN_MIN_SPACING) continue;
     for (let ordinal = 1; ordinal < p.count; ordinal++) {
       out.push({
@@ -121,9 +136,21 @@ export function findDerivedPatternCircle(
 ): DerivedPatternCircle | null {
   if (!Number.isInteger(ordinal) || ordinal < 1) return null;
   const p = (s.patterns ?? []).find(item => item.id === patternId);
-  if (!p || ordinal >= p.count) return null;
+  if (
+    !p
+    || !Number.isInteger(p.count)
+    || p.count < SKETCH_PATTERN_MIN_COUNT
+    || p.count > SKETCH_PATTERN_MAX_COUNT
+    || ordinal >= p.count
+    || (p.axis !== 'x' && p.axis !== 'y')
+    || (p.sign !== 1 && p.sign !== -1)
+    || !Number.isFinite(p.spacing)
+    || p.spacing < SKETCH_PATTERN_MIN_SPACING
+  ) {
+    return null;
+  }
   const seed = s.circles?.[p.seedCircle];
-  if (!seed) return null;
+  if (!isValidPatternCircle(seed)) return null;
   return {
     patternId: p.id,
     seedCircle: p.seedCircle,
@@ -195,6 +222,14 @@ export function linearPatternsProblem(s: PatternOutlineLike): string | null {
   }
   if (!patterns.length) return null;
   if (s.points.length < 3) return 'Linear circle patterns require a closed outline';
+  if (!s.points.every(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))) {
+    return 'Outline points must be finite 2D coordinates';
+  }
+  for (let j = 0; j < circles.length; j++) {
+    if (!isValidPatternCircle(circles[j])) {
+      return `Circle ${j + 1} must have a finite center and finite positive radius`;
+    }
+  }
   const ring = sampleOutline(s.points as P2[], s.bulges, true);
   const allCircles: { label: string; c: [number, number]; r: number }[] = circles.map((c, j) => ({
     label: `circle ${j + 1}`,
@@ -219,7 +254,7 @@ export function linearPatternsProblem(s: PatternOutlineLike): string | null {
     for (let j = i + 1; j < allCircles.length; j++) {
       const a = allCircles[i], b = allCircles[j];
       const dist = Math.hypot(b.c[0] - a.c[0], b.c[1] - a.c[1]);
-      if (dist <= a.r + b.r + 1e-6) {
+      if (!(dist > a.r + b.r + 1e-6)) {
         return `${a.label} and ${b.label} would overlap or touch (centre spacing ${Math.round(dist * 1e4) / 1e4} mm ≤ ${Math.round((a.r + b.r) * 1e4) / 1e4} mm)`;
       }
     }

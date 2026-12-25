@@ -103,6 +103,9 @@ export function sketchTextShapeError(shape: SketchTextShape): string | null {
   if (shape.tracking !== undefined && (!Number.isFinite(shape.tracking) || Math.abs(shape.tracking) > CadNumericPolicy.coordinateAbs)) {
     return 'Text tracking must be finite.';
   }
+  if (shape.tolerance !== undefined && (!Number.isFinite(shape.tolerance) || shape.tolerance <= 0)) {
+    return 'Curve tolerance must be finite and positive.';
+  }
   const tol = normalizedTextTolerance(shape.size, shape.tolerance);
   if (!Number.isFinite(tol) || tol < CadNumericPolicy.linearTolerance) return 'Curve tolerance is invalid.';
   return null;
@@ -145,6 +148,9 @@ export function explodeSketchTextShape(
 ): ExplodedSketchTextResult {
   const err = sketchTextShapeError(textShape);
   if (err) throw refusal('VALUE', err);
+  if (options.tolerance !== undefined && (!Number.isFinite(options.tolerance) || options.tolerance <= 0)) {
+    throw refusal('VALUE', 'Curve tolerance must be finite and positive.');
+  }
   const font = readFontSource(textShape.font);
   const tolerance = options.tolerance ?? normalizedTextTolerance(textShape.size, textShape.tolerance);
   const exploded: ExplodedFontTextResult = explodeFontText(font, textShape.text, {
