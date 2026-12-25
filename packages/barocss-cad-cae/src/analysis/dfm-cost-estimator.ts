@@ -215,13 +215,42 @@ export interface ProcessComparisonResult {
   readonly crossovers: readonly ProcessCrossoverPoint[];
 }
 
-const IM_P20_START = 5_000;
-const IM_TWO_CAVITY_START = 10_000;
-const IM_FOUR_CAVITY_START = 50_000;
-const IM_H13_START = 100_000;
+const IM_MOLD_CLASSES = ['prototype-aluminum', 'production-p20', 'high-volume-h13'] as const;
+type ImMoldClass = (typeof IM_MOLD_CLASSES)[number];
+const IM_CAVITY_OPTIONS = [1, 2, 4] as const;
+const IM_MOLD_SHOT_LIFE: Readonly<Record<ImMoldClass, number>> = {
+  'prototype-aluminum': 5_000,
+  'production-p20': 100_000,
+  'high-volume-h13': 1_000_000,
+};
 const AM_BUILD_CAPACITY = 4;
 const SLS_BUILD_CAPACITY = 12;
 const CROSSOVER_MAX_QUANTITY = 100_000;
+
+function validateDfmCostInput(input: DfmPartCostInput): void {
+  if (!input || !Array.isArray(input.boundingBoxMM) || input.boundingBoxMM.length !== 3) {
+    throw new RangeError('DfmPartCostInput requires a 3-element boundingBoxMM.');
+  }
+  const [sx, sy, sz] = input.boundingBoxMM;
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz) || sx <= 0 || sy <= 0 || sz <= 0) {
+    throw new RangeError(`DfmPartCostInput boundingBoxMM dimensions must be finite and positive, got [${sx}, ${sy}, ${sz}].`);
+  }
+  if (!Number.isFinite(input.partVolumeMM3) || input.partVolumeMM3 <= 0) {
+    throw new RangeError(`DfmPartCostInput partVolumeMM3 must be finite and positive, got ${input.partVolumeMM3}.`);
+  }
+  const bboxVol = sx * sy * sz;
+  if (input.partVolumeMM3 > bboxVol * (1 + 1e-4)) {
+    throw new RangeError(
+      `DfmPartCostInput partVolumeMM3 (${input.partVolumeMM3} mm^3) exceeds bounding box volume (${bboxVol} mm^3).`,
+    );
+  }
+  if (!Number.isFinite(input.surfaceAreaMM2) || input.surfaceAreaMM2 < 0) {
+    throw new RangeError(`DfmPartCostInput surfaceAreaMM2 must be finite and non-negative, got ${input.surfaceAreaMM2}.`);
+  }
+  if (!Number.isFinite(input.quantity) || input.quantity < 1) {
+    throw new RangeError(`DfmPartCostInput quantity must be finite and >= 1, got ${input.quantity}.`);
+  }
+}
 
 function resolveMaterial(mat: DfmMaterialId | DfmMaterialSpec): DfmMaterialSpec {
   if (typeof mat !== 'string') return mat;
@@ -238,6 +267,7 @@ function partMassKg(volumeMM3: number, mat: DfmMaterialSpec): number {
  * (billet buy-to-fly waste, MRR roughing + surface finishing, multi-setup, tight tolerances, deep pockets, 5-axis).
  */
 export function estimateCncCost(input: DfmPartCostInput): ManufacturingCostEstimate {
+  validateDfmCostInput(input);
   const mat = resolveMaterial(input.material);
   const qty = Math.max(1, Math.floor(input.quantity));
   const [sx, sy, sz] = input.boundingBoxMM;
@@ -357,10 +387,18 @@ export function estimateCncCost(input: DfmPartCostInput): ManufacturingCostEstim
  * Estimates Sheet Metal Laser Cutting + Press-Brake Bending cost.
  */
 export function estimateSheetMetalCost(input: DfmPartCostInput): ManufacturingCostEstimate {
+  validateDfmCostInput(input);
   const mat = resolveMaterial(input.material);
   const qty = Math.max(1, Math.floor(input.quantity));
   const [sx, sy, sz] = input.boundingBoxMM;
-  const sm = input.sheetMetal ?? { sheetThicknessMM: Math.min(sx, sy, sz) || 2.0 };
+  const minDim = Math.min(sx, sy, sz);
+  const inferredThickness =
+    minDim <= 6.0
+      ? minDim
+      : input.surfaceAreaMM2 > 0
+        ? Math.min(minDim, (2 * input.partVolumeMM3) / input.surfaceAreaMM2)
+        : minDim;
+  const sm = input.sheetMetal ?? { sheetThicknessMM: inferredThickness || 2.0 };
   const t = Math.max(0.3, sm.sheetThicknessMM);
   const util = Math.max(0.2, Math.min(0.98, sm.nestingUtilization ?? 0.72));
 
@@ -432,27 +470,32 @@ export function estimateSheetMetalCost(input: DfmPartCostInput): ManufacturingCo
   };
 }
 
-/**
- * Estimates Injection Molding cost (amortized steel/aluminum mold tooling NRE + resin + cooling cycle).
- */
-export function estimateInjectionMoldingCost(input: DfmPartCostInput): ManufacturingCostEstimate {
-  const mat = resolveMaterial(input.material);
-  const qty = Math.max(1, Math.floor(input.quantity));
+function evaluateImConfigCoefficients(
+  input: DfmPartCostInput,
+  mat: DfmMaterialSpec,
+  moldClass: ImMoldClass,
+  cavities: number,
+  sideActions: number,
+  wallT: number,
+): {
+  readonly moldClass: ImMoldClass;
+  readonly cavities: number;
+  readonly toolingCostTotalUSD: number;
+  readonly sideActionUSD: number;
+  readonly fixedTotalUSD: number;
+  readonly variablePerUnitUSD: number;
+  readonly materialCostPerUnitUSD: number;
+  readonly cycleCostPerUnit: number;
+  readonly cycleTimeMinPerUnit: number;
+  readonly pressRatePerHr: number;
+} {
   const [sx, sy, sz] = input.boundingBoxMM;
-  const im = input.injectionMold ?? {};
-
-  const cavities = Math.max(1, Math.floor(im.cavityCount ?? (qty >= IM_FOUR_CAVITY_START ? 4 : qty >= IM_TWO_CAVITY_START ? 2 : 1)));
-  const sideActions = Math.max(0, Math.floor(im.sideActionsCount ?? 0));
-  const wallT = Math.max(0.8, im.wallThicknessMM ?? 2.5);
-  const moldClass = im.moldClass ?? (qty >= IM_H13_START ? 'high-volume-h13' : qty >= IM_P20_START ? 'production-p20' : 'prototype-aluminum');
-
   const classMult = moldClass === 'high-volume-h13' ? 2.4 : moldClass === 'production-p20' ? 1.55 : 1.0;
   const envCm3 = Math.max(10, (sx * sy * sz) / 1000);
   const baseMoldUSD = (2800 + Math.pow(envCm3, 0.55) * 85) * classMult;
   const cavityMult = 1 + (cavities - 1) * 0.55;
   const sideActionUSD = sideActions * 1650 * classMult;
   const toolingCostTotalUSD = baseMoldUSD * cavityMult + sideActionUSD;
-  const amortizedToolingPerUnitUSD = toolingCostTotalUSD / qty;
 
   // Shot mass includes ~12% sprue/runner scrap
   const massKg = partMassKg(input.partVolumeMM3, mat);
@@ -462,8 +505,70 @@ export function estimateInjectionMoldingCost(input: DfmPartCostInput): Manufactu
   const cycleSecPerShot = 8 + 2.2 * wallT * wallT;
   const cycleTimeMinPerUnit = cycleSecPerShot / (60 * cavities);
   const pressRatePerHr = 65 + Math.min(120, (sx * sy) / 600);
-  const cycleCostPerUnit = (cycleTimeMinPerUnit / 60) * pressRatePerHr;
+  // Continuous per-shot mold wear / refurbishment amortization ensures smooth economic transition
+  // across Al-7075 -> P20 -> H13 and 1 -> 2 -> 4 cavities with zero step cliffs.
+  const shotLife = IM_MOLD_SHOT_LIFE[moldClass];
+  const moldWearPerUnitUSD = toolingCostTotalUSD / (cavities * shotLife);
+  const cycleCostPerUnit = (cycleTimeMinPerUnit / 60) * pressRatePerHr + moldWearPerUnitUSD;
 
+  const fixedTotalUSD = toolingCostTotalUSD + 250;
+  const variablePerUnitUSD = materialCostPerUnitUSD + cycleCostPerUnit;
+  return {
+    moldClass,
+    cavities,
+    toolingCostTotalUSD,
+    sideActionUSD,
+    fixedTotalUSD,
+    variablePerUnitUSD,
+    materialCostPerUnitUSD,
+    cycleCostPerUnit,
+    cycleTimeMinPerUnit,
+    pressRatePerHr,
+  };
+}
+
+function getImCandidateConfigs(input: DfmPartCostInput, mat: DfmMaterialSpec) {
+  const im = input.injectionMold ?? {};
+  const sideActions = Math.max(0, Math.floor(im.sideActionsCount ?? 0));
+  const wallT = Math.max(0.8, im.wallThicknessMM ?? 2.5);
+  const classes: readonly ImMoldClass[] = im.moldClass ? [im.moldClass] : IM_MOLD_CLASSES;
+  const cavityList: readonly number[] = im.cavityCount
+    ? [Math.max(1, Math.floor(im.cavityCount))]
+    : IM_CAVITY_OPTIONS;
+
+  const configs: ReturnType<typeof evaluateImConfigCoefficients>[] = [];
+  for (const mc of classes) {
+    for (const cav of cavityList) {
+      configs.push(evaluateImConfigCoefficients(input, mat, mc, cav, sideActions, wallT));
+    }
+  }
+  return { configs, sideActions, wallT };
+}
+
+/**
+ * Estimates Injection Molding cost (amortized steel/aluminum mold tooling NRE + resin + cooling cycle).
+ * Selects the minimum-total-cost feasible `(moldClass, cavityCount)` configuration so total order cost
+ * is strictly monotone and cliff-free across all production quantities.
+ */
+export function estimateInjectionMoldingCost(input: DfmPartCostInput): ManufacturingCostEstimate {
+  validateDfmCostInput(input);
+  const mat = resolveMaterial(input.material);
+  const qty = Math.max(1, Math.floor(input.quantity));
+  const { configs, sideActions, wallT } = getImCandidateConfigs(input, mat);
+
+  let best = configs[0];
+  let bestTotal = best.fixedTotalUSD + best.variablePerUnitUSD * qty;
+  for (let i = 1; i < configs.length; i++) {
+    const cfg = configs[i];
+    const total = cfg.fixedTotalUSD + cfg.variablePerUnitUSD * qty;
+    if (total < bestTotal - 1e-9) {
+      best = cfg;
+      bestTotal = total;
+    }
+  }
+
+  const massKg = partMassKg(input.partVolumeMM3, mat);
+  const amortizedToolingPerUnitUSD = best.toolingCostTotalUSD / qty;
   const setupCostPerUnitUSD = 250 / qty;
 
   const drivers: DfmCostDriverItem[] = [];
@@ -471,15 +576,15 @@ export function estimateInjectionMoldingCost(input: DfmPartCostInput): Manufactu
     drivers.push({
       code: 'SIDE_ACTIONS',
       label: `${sideActions} undercut side-action slider(s)/lifter(s)`,
-      impactPerUnitUSD: sideActionUSD / qty,
-      impactTotalUSD: sideActionUSD,
+      impactPerUnitUSD: best.sideActionUSD / qty,
+      impactTotalUSD: best.sideActionUSD,
       severity: 'high',
       suggestion: 'Redesign undercuts with pass-through shutoffs to eliminate mechanical sliders.',
     });
   }
   if (wallT > 3.5) {
-    const baselineCycleMin = (8 + 2.2 * 2.5 * 2.5) / (60 * cavities);
-    const extraPerUnit = (Math.max(0, cycleTimeMinPerUnit - baselineCycleMin) / 60) * pressRatePerHr;
+    const baselineCycleMin = (8 + 2.2 * 2.5 * 2.5) / (60 * best.cavities);
+    const extraPerUnit = (Math.max(0, best.cycleTimeMinPerUnit - baselineCycleMin) / 60) * best.pressRatePerHr;
     drivers.push({
       code: 'THICK_WALL_COOLING',
       label: `Thick nominal wall (${wallT.toFixed(1)} mm) slows cooling cycle`,
@@ -490,21 +595,21 @@ export function estimateInjectionMoldingCost(input: DfmPartCostInput): Manufactu
     });
   }
 
-  const unitCostUSD = materialCostPerUnitUSD + cycleCostPerUnit + setupCostPerUnitUSD + amortizedToolingPerUnitUSD;
+  const unitCostUSD = best.materialCostPerUnitUSD + best.cycleCostPerUnit + setupCostPerUnitUSD + amortizedToolingPerUnitUSD;
   return {
     process: 'injection-molding',
     materialId: mat.id,
     quantity: qty,
     partMassKg: massKg,
-    materialCostPerUnitUSD,
-    machiningOrCycleCostPerUnitUSD: cycleCostPerUnit,
+    materialCostPerUnitUSD: best.materialCostPerUnitUSD,
+    machiningOrCycleCostPerUnitUSD: best.cycleCostPerUnit,
     setupCostPerUnitUSD,
-    toolingCostTotalUSD,
+    toolingCostTotalUSD: best.toolingCostTotalUSD,
     amortizedToolingPerUnitUSD,
     unitCostUSD,
     totalCostUSD: unitCostUSD * qty,
-    cycleTimeMinPerUnit,
-    estimatedLeadTimeDays: moldClass === 'prototype-aluminum' ? 12 : moldClass === 'production-p20' ? 24 : 38,
+    cycleTimeMinPerUnit: best.cycleTimeMinPerUnit,
+    estimatedLeadTimeDays: best.moldClass === 'prototype-aluminum' ? 12 : best.moldClass === 'production-p20' ? 24 : 38,
     drivers,
   };
 }
@@ -516,6 +621,7 @@ export function estimateAdditiveCost(
   input: DfmPartCostInput,
   amProcess: 'additive-fdm' | 'additive-sla' | 'additive-sls' | 'additive-dmls',
 ): ManufacturingCostEstimate {
+  validateDfmCostInput(input);
   const mat = resolveMaterial(input.material);
   const qty = Math.max(1, Math.floor(input.quantity));
   const [, , sz] = input.boundingBoxMM;
@@ -589,10 +695,17 @@ export function compareManufacturingProcesses(
   input: DfmPartCostInput,
   processes?: readonly ManufacturingProcessKind[],
 ): ProcessComparisonResult {
+  validateDfmCostInput(input);
   const mat = resolveMaterial(input.material);
+  const [sx, sy, sz] = input.boundingBoxMM;
+  const minDim = Math.min(sx, sy, sz);
+  const isSheetMetalCandidate =
+    Boolean(input.sheetMetal) ||
+    minDim <= 6.0 ||
+    (input.surfaceAreaMM2 > 0 && (2 * input.partVolumeMM3) / input.surfaceAreaMM2 <= 6.0);
   const list: readonly ManufacturingProcessKind[] = processes ?? (
     mat.isMetal
-      ? (input.sheetMetal
+      ? (isSheetMetalCandidate
           ? ['cnc-milling', 'sheet-metal', 'additive-dmls']
           : ['cnc-milling', 'additive-dmls'])
       : ['cnc-milling', 'injection-molding', 'additive-sls', 'additive-fdm']
@@ -610,13 +723,29 @@ export function compareManufacturingProcesses(
 
   const estimates = list.map(p => evalOne(p, input.quantity)).sort((a, b) => a.unitCostUSD - b.unitCostUSD);
 
-  // Every unit-cost formula is A + B/q between these model breakpoints.
-  // Search inside each monotone segment and compare across each model jump.
-  // Binary searching across a jump can miss an earlier switch and reversal.
-  const starts = [
-    1, AM_BUILD_CAPACITY, SLS_BUILD_CAPACITY, IM_P20_START, IM_TWO_CAVITY_START,
-    IM_FOUR_CAVITY_START, IM_H13_START, CROSSOVER_MAX_QUANTITY + 1,
-  ];
+  // Every unit-cost formula is A + B/q between model breakpoints (including IM envelope transitions).
+  const breakpointSet = new Set<number>([
+    1,
+    AM_BUILD_CAPACITY,
+    SLS_BUILD_CAPACITY,
+    CROSSOVER_MAX_QUANTITY + 1,
+  ]);
+  if (list.includes('injection-molding')) {
+    const { configs } = getImCandidateConfigs(input, mat);
+    for (let a = 0; a < configs.length; a++) {
+      for (let b = a + 1; b < configs.length; b++) {
+        const dVar = configs[a].variablePerUnitUSD - configs[b].variablePerUnitUSD;
+        if (Math.abs(dVar) <= 1e-12) continue;
+        const qCross = (configs[b].fixedTotalUSD - configs[a].fixedTotalUSD) / dVar;
+        if (qCross > 1 && qCross < CROSSOVER_MAX_QUANTITY) {
+          const qFloor = Math.floor(qCross);
+          if (qFloor >= 1) breakpointSet.add(qFloor);
+          if (qFloor + 1 <= CROSSOVER_MAX_QUANTITY) breakpointSet.add(qFloor + 1);
+        }
+      }
+    }
+  }
+  const starts = [...breakpointSet].sort((a, b) => a - b);
   const crossovers: ProcessCrossoverPoint[] = [];
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {

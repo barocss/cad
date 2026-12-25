@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { part, sketch, Plane } from '@barocss/cad/api';
+import { evaluateCadPart } from '@barocss/cad';
+import { transformBrep } from '@barocss/cad/brep';
 import { analyzeDfm, DFM_PROCESS_DEFAULTS } from '../src/analysis/dfm.js';
 
 test('DFM Oracle 1 — Wall Thickness & CNC 3-Axis / 5-Axis (sharp vs filleted pocket, deep hole L/D, thin wall)', () => {
@@ -144,4 +146,46 @@ test('DFM Oracle 6 — Unknown material ID throws descriptive RangeError instead
     () => analyzeDfm(plate, { process: 'sheet-metal', material: 'unknown-alloy-9999' }),
     (err) => err instanceof RangeError && /Unknown DFM material/.test(err.message),
   );
+});
+
+test('#5188 CNC_DEEP_POCKET detects 22:1 deep narrow slots along +Z, +X, and +Y pullDirections', () => {
+  // 50x50x50 block with 44 mm deep x 2x2 mm slot along +X (floor at x=6, opening at x=50)
+  const partX = part('deep-slot-x')
+    .box({ w: 50, d: 50, h: 50, x: 0, y: -25, z: -25 })
+    .subtract(t => t.box({ w: 46, d: 2, h: 2, x: 6, y: -1, z: -1 }));
+  const repX = analyzeDfm(partX, { process: 'cnc-3axis', pullDirection: [1, 0, 0], maxPocketAspect: 4.0 });
+  const deepX = repX.findings.filter(f => f.code === 'CNC_DEEP_POCKET');
+  assert.equal(deepX.length, 1, `expected 1 CNC_DEEP_POCKET along +X, got ${JSON.stringify(repX.findings)}`);
+  assert.equal(deepX[0].severity, 'error');
+  assert.ok(Math.abs(deepX[0].measured - 22) < 0.5, `expected measured aspect ~22, got ${deepX[0].measured}`);
+
+  // 50x50x50 block with 44 mm deep x 2x2 mm slot along +Y (floor at y=6, opening at y=50)
+  const partY = part('deep-slot-y')
+    .box({ w: 50, d: 50, h: 50, x: -25, y: 0, z: -25 })
+    .subtract(t => t.box({ w: 2, d: 46, h: 2, x: -1, y: 6, z: -1 }));
+  const repY = analyzeDfm(partY, { process: 'cnc-3axis', pullDirection: [0, 1, 0], maxPocketAspect: 4.0 });
+  const deepY = repY.findings.filter(f => f.code === 'CNC_DEEP_POCKET');
+  assert.equal(deepY.length, 1, `expected 1 CNC_DEEP_POCKET along +Y, got ${JSON.stringify(repY.findings)}`);
+  assert.equal(deepY[0].severity, 'error');
+  assert.ok(Math.abs(deepY[0].measured - 22) < 0.5, `expected measured aspect ~22, got ${deepY[0].measured}`);
+
+  // 36.87-deg tilted plain box (normal [0.6, 0, 0.8]) must NOT emit false CNC_UNDERCUT_3AXIS or CNC_DEEP_POCKET
+  const rotY3687 = { matrix: [0.8, 0, 0.6, 0, 1, 0, -0.6, 0, 0.8] };
+  const tiltedDir = [0.6, 0, 0.8];
+  const plainBrep = evaluateCadPart(part('plain-tilted-box').box({ w: 120, d: 40, h: 20 }).doc).outputs[0].brep;
+  const plainTilted = transformBrep(plainBrep, rotY3687);
+  const repPlain = analyzeDfm(plainTilted, { process: 'cnc-3axis', pullDirection: tiltedDir, maxPocketAspect: 4.0 });
+  assert.equal(repPlain.findings.filter(f => f.code === 'CNC_UNDERCUT_3AXIS').length, 0, `plain tilted box must not trigger CNC_UNDERCUT_3AXIS: ${JSON.stringify(repPlain.findings)}`);
+  assert.equal(repPlain.findings.filter(f => f.code === 'CNC_DEEP_POCKET').length, 0);
+
+  // 36.87-deg tilted 120x40x20 plate with shallow 10x10x10 pocket (true aspect = 1.0:1 < 4.0:1) must NOT trigger CNC_DEEP_POCKET
+  const shallowBrep = evaluateCadPart(
+    part('tilted-shallow-pocket')
+      .box({ w: 120, d: 40, h: 20 })
+      .subtract(t => t.box({ w: 10, d: 10, h: 12, x: 55, y: 15, z: 10 }))
+      .doc,
+  ).outputs[0].brep;
+  const tiltedShallow = transformBrep(shallowBrep, rotY3687);
+  const repShallow = analyzeDfm(tiltedShallow, { process: 'cnc-3axis', pullDirection: tiltedDir, maxPocketAspect: 4.0 });
+  assert.equal(repShallow.findings.filter(f => f.code === 'CNC_DEEP_POCKET').length, 0, `shallow 1:1 tilted pocket must not trigger CNC_DEEP_POCKET: ${JSON.stringify(repShallow.findings)}`);
 });

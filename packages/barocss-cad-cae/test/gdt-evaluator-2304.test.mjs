@@ -132,3 +132,56 @@ test('Composite Position (PLTZF + FRTZF Kabsch 2D Best-Fit) & Dynamic MMC Bonus 
   assert.ok(Math.abs(mmcCheck.features[0].upperBonusMM - 0.15) < 1e-9);
   assert.ok(Math.abs(mmcCheck.features[0].upperAllowedToleranceMM - 0.40) < 1e-9);
 });
+
+test('#5189 evaluateTruePositionPattern clamps MMC/LMC bonus tolerance to |LMC - MMC| for out-of-spec features', () => {
+  // Oversized Ø13.00 mm hole on Ø10.0 +0.20/-0.10 (MMC=9.90, LMC=10.20, max legal bonus = 0.30 mm)
+  const tp = evaluateTruePositionPattern({
+    featureKind: 'internal',
+    nominalSizeMM: 10.0,
+    upperDevMM: 0.20,
+    lowerDevMM: -0.10,
+    upperToleranceMM: 0.20,
+    upperModifier: 'MMC',
+    lowerCompositeToleranceMM: 0.10,
+    lowerCompositeModifier: 'MMC',
+    features: [
+      { id: 'H1_OVERSIZE', nominalXY: [0, 0], measuredXY: [1.20, 0], measuredDiameterMM: 13.00 },
+      { id: 'H2', nominalXY: [50, 0], measuredXY: [50.02, 0], measuredDiameterMM: 10.00 },
+    ],
+  });
+  const h1 = tp.features[0];
+  assert.equal(h1.sizeInSpec, false);
+  assert.ok(Math.abs(h1.upperBonusMM - 0.30) < 1e-9, `expected capped upperBonusMM=0.30, got ${h1.upperBonusMM}`);
+  assert.ok(Math.abs(h1.upperAllowedToleranceMM - 0.50) < 1e-9);
+  assert.ok(Math.abs(h1.upperMarginMM - (0.50 - 2.40)) < 1e-9, `expected negative margin -1.90, got ${h1.upperMarginMM}`);
+  assert.equal(h1.upperPasses, false);
+  assert.ok(Math.abs((h1.lowerBonusMM ?? -1) - 0.30) < 1e-9, `expected capped lowerBonusMM=0.30, got ${h1.lowerBonusMM}`);
+  assert.ok((h1.lowerMarginMM ?? 1) < 0, `expected negative lowerMarginMM, got ${h1.lowerMarginMM}`);
+  assert.equal(tp.overallPasses, false);
+
+  // External pin undersized at MMC (Ø10.0 +0.0/-0.20 -> MMC=10.0, LMC=9.80, max bonus = 0.20 mm)
+  const extMmc = evaluateTruePositionPattern({
+    featureKind: 'external',
+    nominalSizeMM: 10.0,
+    upperDevMM: 0.0,
+    lowerDevMM: -0.20,
+    upperToleranceMM: 0.15,
+    upperModifier: 'MMC',
+    features: [{ id: 'P1_UNDER', nominalXY: [0, 0], measuredXY: [0.50, 0], measuredDiameterMM: 8.00 }],
+  });
+  assert.ok(Math.abs(extMmc.features[0].upperBonusMM - 0.20) < 1e-9);
+  assert.ok(extMmc.features[0].upperMarginMM < 0);
+
+  // Internal hole undersized at LMC (max bonus = 0.30 mm)
+  const intLmc = evaluateTruePositionPattern({
+    featureKind: 'internal',
+    nominalSizeMM: 10.0,
+    upperDevMM: 0.20,
+    lowerDevMM: -0.10,
+    upperToleranceMM: 0.20,
+    upperModifier: 'LMC',
+    features: [{ id: 'H1_UNDER', nominalXY: [0, 0], measuredXY: [0.50, 0], measuredDiameterMM: 8.00 }],
+  });
+  assert.ok(Math.abs(intLmc.features[0].upperBonusMM - 0.30) < 1e-9);
+  assert.ok(intLmc.features[0].upperMarginMM < 0);
+});

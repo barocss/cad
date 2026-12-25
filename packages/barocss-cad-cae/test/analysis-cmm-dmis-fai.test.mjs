@@ -142,3 +142,119 @@ test('#1591 Gearbox Casing (22 GD&T items) plans zero-collision DMIS/QIF path in
   assert.equal(hopped.collisionCount, 0);
   assert.ok(hopped.clearanceHopsInserted >= 1, 'must insert safe Z clearance hop over center wall');
 });
+
+test('#5189 #5169 Datum A-B-C alignment handles vertical, bottom & tilted planes, rejects degenerates, and exports full QIF 3.0 & consistent whiskers', () => {
+  // 1) Vertical Datum A wall (x = 50 mm) -> exact [1, 0, 0] normal & 0.0000 mm planarity
+  const vert = alignMeasuredCloudToDatumAbc(
+    [[50, -40, 10], [50, 0, 10], [50, 40, 10], [50, -40, 90], [50, 0, 90], [50, 40, 90]],
+    [[50, -40, 10], [50, 40, 10]],
+    [50, 0, 50],
+  );
+  assert.ok(vert.axisZ[0] > 1 - 1e-9 && Math.abs(vert.axisZ[1]) < 1e-9 && Math.abs(vert.axisZ[2]) < 1e-9, `expected axisZ=[1,0,0], got ${vert.axisZ}`);
+  assert.equal(vert.residualPlanarityMM, 0);
+  // Right-handed orthonormal basis
+  const detVert =
+    vert.axisX[0] * (vert.axisY[1] * vert.axisZ[2] - vert.axisY[2] * vert.axisZ[1]) -
+    vert.axisX[1] * (vert.axisY[0] * vert.axisZ[2] - vert.axisY[2] * vert.axisZ[0]) +
+    vert.axisX[2] * (vert.axisY[0] * vert.axisZ[1] - vert.axisY[1] * vert.axisZ[0]);
+  assert.ok(Math.abs(detVert - 1) < 1e-9, `expected det=+1, got ${detVert}`);
+
+  // 2) Downward-facing bottom Datum A plane with nominalDatumANormal = [0, 0, -1]
+  const bottom = alignMeasuredCloudToDatumAbc(
+    [[-30, -20, 0], [30, -20, 0], [30, 20, 0], [-30, 20, 0]],
+    [[0, 0, 0], [20, 0, 0]],
+    [0, 0, 0],
+    [0, 0, -1],
+  );
+  assert.ok(bottom.axisZ[2] < -1 + 1e-9, `expected signed downward normal [0,0,-1], got ${bottom.axisZ}`);
+  assert.equal(bottom.residualPlanarityMM, 0);
+  assert.equal(bottom.appliedTiltDeg, 0);
+
+  // 3) Tilted off-origin plane (normal = [-0.8, 0, 0.6], passing through [25, -15, 40])
+  const nExp = [-0.8, 0, 0.6];
+  const uTilt = [0.6, 0, 0.8];
+  const vTilt = [0, 1, 0];
+  const orig = [25, -15, 40];
+  const mkPt = (s, t) => [orig[0] + s * uTilt[0] + t * vTilt[0], orig[1] + s * uTilt[1] + t * vTilt[1], orig[2] + s * uTilt[2] + t * vTilt[2]];
+  const tilted = alignMeasuredCloudToDatumAbc(
+    [mkPt(-20, -20), mkPt(20, -20), mkPt(20, 20), mkPt(-20, 20)],
+    [mkPt(0, 0), mkPt(10, 0)],
+    orig,
+    nExp,
+  );
+  const signedDot = tilted.axisZ[0] * nExp[0] + tilted.axisZ[1] * nExp[1] + tilted.axisZ[2] * nExp[2];
+  assert.ok(signedDot > 1 - 1e-9, `expected signed dot ~ 1, got ${signedDot}`);
+  assert.equal(tilted.residualPlanarityMM, 0);
+
+  // 4) Degenerate inputs throw RangeError
+  assert.throws(() => alignMeasuredCloudToDatumAbc([], [[0, 0, 0], [1, 0, 0]], [0, 0, 0]), RangeError);
+  assert.throws(() => alignMeasuredCloudToDatumAbc([[0, 0, 0], [10, 0, 0], [20, 0, 0]], [[0, 0, 0], [1, 0, 0]], [0, 0, 0]), RangeError);
+  assert.throws(() => alignMeasuredCloudToDatumAbc([[0, 0, 0], [10, 0, 0], [0, 10, 0]], [[0, 0, 0], [0, 0, 0]], [0, 0, 0]), RangeError);
+  assert.throws(() => alignMeasuredCloudToDatumAbc([[0, 0, 0], [10, 0, 0], [0, 10, 0]], [[0, 0, 0], [0, 0, 10]], [0, 0, 0]), RangeError);
+  assert.throws(() => alignMeasuredCloudToDatumAbc([[NaN, 0, 0], [10, 0, 0], [0, 10, 0]], [[0, 0, 0], [1, 0, 0]], [0, 0, 0]), RangeError);
+
+  // 5) QIF 3.0 XML exports all 22 features & whiskers share consistent Datum A-B-C frame
+  const bench = runGearboxCmmInspectionBenchmark();
+  const qifFeatureCount = (bench.pathPlan.qifXml.match(/<FeatureInspection /g) ?? []).length;
+  assert.equal(qifFeatureCount, bench.features.length, `expected ${bench.features.length} QIF features, got ${qifFeatureCount}`);
+  for (const w of bench.whiskers) {
+    const dx = w.measuredMM[0] - w.nominalMM[0];
+    const dy = w.measuredMM[1] - w.nominalMM[1];
+    const dz = w.measuredMM[2] - w.nominalMM[2];
+    const dist = Math.hypot(dx, dy, dz);
+    assert.ok(dist < 1.0, `whisker ${w.featureId}[${w.pointIndex}] frame mismatch: dist=${dist} mm`);
+    const proj = dx * w.normal[0] + dy * w.normal[1] + dz * w.normal[2];
+    assert.ok(Math.abs(proj - w.signedDeviationMM) < 1e-3, `whisker signedDeviationMM must match dot(measured-nominal, normal)`);
+  }
+
+  // 6) Overhanging thin bridge obstacle above feature triggers lateral detour with 0 collisions
+  const overhangPlan = planCmmCollisionFreePath(
+    [
+      { id: 'P_UNDER', charNo: 1, label: 'Under Bridge', kind: 'plane', gdtType: 'flatness', datumRef: '—', centerMM: [0, 0, 30], axisDir: [0, 0, 1], nominalMM: 30, toleranceMM: 0.03, depthOrSpanMM: 10, widthMM: 10, minPointCount: 4 },
+      { id: 'P_CLEAR', charNo: 2, label: 'Clear Pad', kind: 'plane', gdtType: 'flatness', datumRef: '—', centerMM: [90, 0, 30], axisDir: [0, 0, 1], nominalMM: 30, toleranceMM: 0.03, depthOrSpanMM: 10, widthMM: 10, minPointCount: 4 },
+    ],
+    // Thin horizontal bridge at z in [95, 103] directly over P_UNDER (above probe head at z=74.5+7.7=82.2, blocking vertical plunge from z=160)
+    [{ id: 'OVERHANG_BRIDGE', minMM: [-18, -18, 95], maxMM: [18, 18, 103] }],
+    { clearanceZMM: 160, stylusLengthMM: 40 },
+  );
+  assert.equal(overhangPlan.collisionCount, 0, `expected 0 collisions with lateral detour, got ${overhangPlan.collidingSegments.join(', ')}`);
+  assert.ok(overhangPlan.clearanceHopsInserted >= 1);
+
+  // 7) Continuous capsule check catches thin shaft obstacle between tip (z=30) and 0.55*L (z=52)
+  const thinShaftBlock = planCmmCollisionFreePath(
+    [
+      { id: 'P_L', charNo: 1, label: 'Left', kind: 'plane', gdtType: 'flatness', datumRef: '—', centerMM: [-60, 0, 30], axisDir: [0, 0, 1], nominalMM: 30, toleranceMM: 0.03, depthOrSpanMM: 10, widthMM: 10, minPointCount: 4 },
+      { id: 'P_R', charNo: 2, label: 'Right', kind: 'plane', gdtType: 'flatness', datumRef: '—', centerMM: [60, 0, 30], axisDir: [0, 0, 1], nominalMM: 30, toleranceMM: 0.03, depthOrSpanMM: 10, widthMM: 10, minPointCount: 4 },
+    ],
+    // Thin 4 mm bar at z in [42, 46] — sits in the old 3-point gap (tip=34.5, mid=56.5)
+    [{ id: 'THIN_BAR', minMM: [-10, -40, 42], maxMM: [10, 40, 46] }],
+    { clearanceZMM: 120, stylusLengthMM: 40 },
+  );
+  assert.equal(thinShaftBlock.collisionCount, 0);
+  assert.ok(thinShaftBlock.clearanceHopsInserted >= 1, 'continuous capsule check must detect thin bar at 0.25*L and insert hop');
+
+  // 8) QIF 3.0 XML escapes special characters (&, <, >, ", ') in probeId and feature attributes
+  const escapedPlan = planCmmCollisionFreePath(
+    [
+      {
+        id: 'BORE_<1>&"A"\'',
+        charNo: 1,
+        label: 'Special XML Id',
+        kind: 'plane',
+        gdtType: 'flatness',
+        datumRef: 'A',
+        centerMM: [0, 0, 20],
+        axisDir: [0, 0, 1],
+        nominalMM: 20,
+        toleranceMM: 0.03,
+        depthOrSpanMM: 10,
+        widthMM: 10,
+        minPointCount: 4,
+      },
+    ],
+    [],
+    { probeId: 'PH10M&<"TP20\'>' },
+  );
+  assert.ok(escapedPlan.qifXml.includes('Probe="PH10M&amp;&lt;&quot;TP20&apos;&gt;"'), `expected escaped Probe attr in ${escapedPlan.qifXml}`);
+  assert.ok(escapedPlan.qifXml.includes('Id="BORE_&lt;1&gt;&amp;&quot;A&quot;&apos;"'), `expected escaped Id attr in ${escapedPlan.qifXml}`);
+});

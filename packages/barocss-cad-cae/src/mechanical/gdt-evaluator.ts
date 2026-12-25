@@ -192,13 +192,15 @@ function computeBonusTolerance(
   measuredSize: number,
 ): number {
   if (modifier === 'RFS') return 0;
+  // ASME Y14.5-2018 Section 2.8 / 7.3.3: bonus tolerance cannot exceed the size tolerance band |LMC - MMC|
+  const maxBonus = Math.abs(lmcSize - mmcSize);
   if (modifier === 'MMC') {
     const dep = kind === 'internal' ? measuredSize - mmcSize : mmcSize - measuredSize;
-    return Math.max(0, dep);
+    return Math.min(maxBonus, Math.max(0, dep));
   }
   // LMC
   const dep = kind === 'internal' ? lmcSize - measuredSize : measuredSize - lmcSize;
-  return Math.max(0, dep);
+  return Math.min(maxBonus, Math.max(0, dep));
 }
 
 /**
