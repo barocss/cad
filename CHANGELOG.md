@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.102] - 2026-12-25
+
+### Added
+- **Per-Operation & Drill Tool Overrides in `camPackage` / `output_cam_package` (#5468, refs #5456)**: Added `drillToolDiameter` and `operationTools` overrides to `camPackage` and `output_cam_package`, enabling independent drill and per-operation tool diameter selection across multi-operation CAM setups.
+
+### Fixed
+- **CAM WCS (`G54`–`G59`), Fanuc Safety Modals & Internal Hole Zero-Clearance Gate (#5460, refs #5449)**: Enforced WCS (`G54`–`G59`) and Fanuc `G43 Hn` / `G49` / `G91 G28 Z0` post-processor safety modals, wired an unconditional `auditGCodeSafetyModals` post-condition gate in `emitGatedGCode`, and added an internal hole zero-clearance (`toolDiameterMM >= holeDiameterMM`) safety gate.
+- **`extrude` `direction: -1`, Single-Segment `plane-along-path`, Boolean `revolve` `leafBodies` & Feature `renumber` (#5466, refs #5463, #5462, #5461)**: Honored `extrude` `direction: -1` for both `op: 'new'` and `fromObject`/boolean terminations; supported single-segment `plane-along-path` loop sketches with explicit `seg.end`; recorded boolean `revolve` consumption in `leafBodies`; and fixed `renumber` / `spliceRolledBackSuffix` remapping for `mirror`, `curve-body-pattern`, `revolve`, and `bearing`.
+- **Exact MTD Interference Penetration Depth & Miter-Delta Ruled-Surface Thicken Normals (#5468, refs #5464, #5451)**: Replaced bounding-box interference estimates with exact geometric minimum translational distance (MTD) penetration depth via `computeIntersectionDepthMm` (preserving coaxial press-fit band thickness), and fixed miter-delta `ruledSurface` and angle-weighted `thickenSheetBrep` normals to eliminate false `[OFFSET_FOLDS]` rejections on gentle arc ruled surfaces.
+
 ## [0.5.101] - 2026-12-25
 
 ### Performance
