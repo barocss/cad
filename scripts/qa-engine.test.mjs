@@ -81,3 +81,32 @@ test('INV-1 strict checkBrep hook fails when B-Rep validity fails', () => {
     /INV-1: strict checkBrep failed: open shell edge/,
   );
 });
+
+test('INV-2 rejects non-finite or non-positive body.volume (with and without expectedVolume) and inverted signedVolume', () => {
+  for (const badVol of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5]) {
+    const body = makeUnitCubeBody(6);
+    body.volume = badVol;
+    assert.throws(
+      () => assertSolidInvariants(body),
+      /INV-2: non-finite or non-positive body\.volume/,
+      `expected failure for body.volume=${String(badVol)}`,
+    );
+    assert.throws(
+      () => assertSolidInvariants(body, { allowOpen: true, expectedVolume: 1 }),
+      /INV-2: body\.volume=/,
+      `expected expectedVolume guard failure for body.volume=${String(badVol)}`,
+    );
+  }
+
+  // Flip all triangle windings to produce negative signedVolume (-1)
+  const inverted = makeUnitCubeBody(6);
+  for (let i = 0; i < inverted.mesh.indices.length; i += 3) {
+    const tmp = inverted.mesh.indices[i + 1];
+    inverted.mesh.indices[i + 1] = inverted.mesh.indices[i + 2];
+    inverted.mesh.indices[i + 2] = tmp;
+  }
+  assert.throws(
+    () => assertSolidInvariants(inverted),
+    /INV-2: non-positive or non-finite signed volume/,
+  );
+});

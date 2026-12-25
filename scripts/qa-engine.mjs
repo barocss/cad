@@ -208,21 +208,24 @@ export function assertSolidInvariants(body, opts = {}) {
   if (!opts.allowOpen && (m.boundaryEdges > 0 || m.nonManifoldEdges > 0)) {
     throw new Error(`INV-1: non-watertight mesh (boundary=${m.boundaryEdges}, nonManifold=${m.nonManifoldEdges})`);
   }
-  if (!opts.allowOpen && m.signedVolume <= 0) {
-    throw new Error(`INV-2: non-positive signed volume (${m.signedVolume.toFixed(3)})`);
+  if (!opts.allowOpen && (!Number.isFinite(m.signedVolume) || m.signedVolume <= 0)) {
+    throw new Error(`INV-2: non-positive or non-finite signed volume (${String(m.signedVolume)})`);
   }
-  if (!opts.allowOpen && Number.isFinite(body.volume) && body.volume > 0) {
+  if (!opts.allowOpen && body.volume !== undefined) {
+    if (!Number.isFinite(body.volume) || body.volume <= 0) {
+      throw new Error(`INV-2: non-finite or non-positive body.volume (${String(body.volume)})`);
+    }
     const relErr = Math.abs(m.signedVolume - body.volume) / body.volume;
     const tol = opts.volumeRelTol ?? 0.03;
-    if (relErr > tol) {
+    if (!Number.isFinite(relErr) || relErr > tol) {
       throw new Error(`INV-2: mesh signedVolume (${m.signedVolume.toFixed(2)}) diverges from body.volume (${body.volume.toFixed(2)}), relErr=${(relErr * 100).toFixed(2)}%`);
     }
   }
   if (opts.expectedVolume !== undefined) {
     const tol = opts.expectedVolumeRelTol ?? 0.025;
     const rel = Math.abs(body.volume - opts.expectedVolume) / Math.max(1e-6, opts.expectedVolume);
-    if (rel > tol) {
-      throw new Error(`INV-2: body.volume=${body.volume.toFixed(2)} != expected ${opts.expectedVolume.toFixed(2)} (rel=${(rel * 100).toFixed(2)}%)`);
+    if (!Number.isFinite(body.volume) || !Number.isFinite(rel) || rel > tol) {
+      throw new Error(`INV-2: body.volume=${String(body.volume)} != expected ${opts.expectedVolume.toFixed(2)} (rel=${Number.isFinite(rel) ? `${(rel * 100).toFixed(2)}%` : String(rel)})`);
     }
   }
   if (opts.envelope) {
@@ -646,7 +649,7 @@ function buildSuites(rt) {
                   throw new Error(`INV-1 (#4200 ${label}): silently returned invalid B-Rep: ${chk.issues.join('; ')}`);
                 }
               } catch (err) {
-                if (!(err instanceof BarocssError) && !err?.code) {
+                if (!(err instanceof BarocssError)) {
                   throw new Error(`INV-1 (#4200 ${label}): expected structured BarocssError refusal, got ${err}`);
                 }
               }
