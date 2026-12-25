@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnoseMesh, repairMesh, selfIntersections, facetBrepFromTriangles, facetBrepsFromTriangles, checkBrep, evaluateCadPart, CadPartError, DEFAULT_REPAIR, outputOf, massPropertiesOf } from '../dist/index.js';
+import { diagnoseMesh, repairMesh, selfIntersections, facetBrepFromTriangles, facetBrepsFromTriangles, checkBrep, evaluateCadPart, CadPartError, DEFAULT_REPAIR, outputOf, massPropertiesOf, tessellateBrep } from '../dist/index.js';
 
 // M3 (R3.4): the broken set — a hole, flipped triangles, a fin, floaters, degenerate and duplicate triangles, crossing
 // shells, an open sheet — each diagnosed, repaired by explicit steps, with the report it should give.
@@ -202,4 +202,25 @@ test('#5470 / #5429: face-split indexed meshes do not invert welded count (> uni
   const openTriI = [0, 1, 2];
   const diagOpen = diagnoseMesh(openTriP, openTriI);
   assert.equal(diagOpen.closed, false, 'mesh with open boundary edges must never report closed=true');
+});
+
+test('#5429: Solid Box (40x40x30) intersect Mesh Cylinder (D24x40 at 30,20,0) produces watertight 0-hole tessellation', () => {
+  const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+  const cyl = outputOf(evaluateCadPart(D([
+    { id: 'sc', kind: 'sketch', profile: 'circle', center: [30, 20], radius: 12 },
+    { id: 'c', kind: 'extrude', sketch: 'sc', height: 40 },
+  ])), 'c');
+  const cylMesh = tessellateBrep(cyl.brep);
+  const res = outputOf(evaluateCadPart(D([
+    { id: 'sb', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'b', kind: 'extrude', sketch: 'sb', height: 30 },
+    { id: 'mc', kind: 'mesh', positions: Array.from(cylMesh.positions), indices: Array.from(cylMesh.indices), representation: 'facets' },
+    { id: 'ix', kind: 'intersect', target: 'b', tool: 'mc' },
+  ])), 'ix');
+  assert.deepEqual(checkBrep(res.brep, { strict: true }).issues, []);
+  const tm = tessellateBrep(res.brep);
+  const diag = diagnoseMesh(tm.positions, tm.indices);
+  assert.equal(diag.holes.length, 0, `expected 0 open boundary holes, got ${diag.holes.length}`);
+  assert.equal(diag.closed, true, 'expected watertight closed mesh');
+  assert.ok(Math.abs(massPropertiesOf(res).volume - 12960.8) < 25, `volume ${massPropertiesOf(res).volume}`);
 });

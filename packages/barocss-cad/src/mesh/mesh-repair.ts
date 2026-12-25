@@ -161,37 +161,21 @@ function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null
     ({ P, remap } = groups ? weldVerticesByGroup(positions, n, weld, groups) : weldVertices(positions, n, weld));
   } else { P = Float64Array.from(positions); remap = new Uint32Array(n); for (let v = 0; v < n; v++) remap[v] = v; }
   const nv = P.length / 3;
-  // Count geometrically distinct input vertices collapsed into each welded output vertex (#5470):
-  // per-face normal-split duplicates sharing bit-identical (x, y, z) coordinates are deduplicated
-  // without inflating `welded` above the mesh's actual unique vertex count.
+  // Count geometrically distinct input vertices collapsed into each welded vertex (#5470).
+  counts.welded = 0;
   if (s.weld !== false && n > nv) {
-    const first = new Int32Array(nv).fill(-1);
-    const extra = new Map<number, number[]>();
-    let weldedDistinct = 0;
+    const first = new Int32Array(nv).fill(-1), extra = new Map<number, number[]>();
     for (let v = 0; v < n; v++) {
-      const out = remap[v];
-      const f = first[out];
+      const out = remap[v], f = first[out];
       if (f < 0) { first[out] = v; continue; }
       const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
       if (x === positions[3 * f] && y === positions[3 * f + 1] && z === positions[3 * f + 2]) continue;
       let list = extra.get(out);
-      let seenCoord = false;
-      if (list) {
-        for (let i = 0; i < list.length; i += 3) {
-          if (x === list[i] && y === list[i + 1] && z === list[i + 2]) { seenCoord = true; break; }
-        }
-      } else {
-        list = [];
-        extra.set(out, list);
-      }
-      if (!seenCoord) {
-        list.push(x, y, z);
-        weldedDistinct++;
-      }
+      if (!list) extra.set(out, list = []);
+      let i = 0;
+      for (; i < list.length; i += 3) if (x === list[i] && y === list[i + 1] && z === list[i + 2]) break;
+      if (i === list.length) { list.push(x, y, z); counts.welded++; }
     }
-    counts.welded = weldedDistinct;
-  } else {
-    counts.welded = 0;
   }
   const T: number[] = [], seen = new Map<number, number[]>();
   for (let t = 0; t < count; t++) {

@@ -281,43 +281,27 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   const brepScale = bMinX <= bMaxX ? Math.hypot(bMaxX - bMinX, bMaxY - bMinY, bMaxZ - bMinZ) : 0;
   const params = new Map<string, number[]>();
   const facetEdges = new Set<string>();
-  const curvedNurbsEdges = new Set<string>();
-  for (const face of brep.faces) {
-    if (face.surface.kind === 'facets') {
-      for (const eid of edgesOf.get(face.id)!) facetEdges.add(eid);
-    } else if (!planar(face.surface)) {
-      for (const eid of edgesOf.get(face.id)!) curvedNurbsEdges.add(eid);
-    }
-  }
-  const vertPairEdgeCounts = new Map<string, number>();
-  const multiPtPairs = new Set<string>();
+  for (const f of brep.faces) if (f.surface.kind === 'facets') for (const eid of edgesOf.get(f.id)!) facetEdges.add(eid);
+  const vertPairEdgeCounts = new Map<string, number>(), multiPtPairs = new Set<string>();
   for (const e of brep.edges) {
     if (neededEdges && !neededEdges.has(e.id)) continue;
     const ts = edgeParameters(e.curve, perQuarter, capacity, e.id, brepScale);
     params.set(e.id, ts);
     if (e.vertices.length >= 2 && e.vertices[0] !== e.vertices[1]) {
-      const va = e.vertices[0], vb = e.vertices[1];
-      const pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
+      const va = e.vertices[0], vb = e.vertices[1], pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
       incMapCount(vertPairEdgeCounts, pk);
       if (ts.length > 2) multiPtPairs.add(pk);
     }
   }
-  // Multi-edge lune guard (#4376): when 2+ distinct B-rep edges share the same endpoint pair
-  // (e.g. opposite seams of a thin sphere-sphere intersection lens), ensure each edge has >= 1
-  // interior sample point so distinct curved edges never collapse onto one shared mesh edge.
-  // Skip straight 2-point facet-adjacent edges meeting only planar NURBS faces when a sibling edge already has >2 samples:
-  // the loop cannot collapse and subdividing a planar facet edge creates a T-junction open boundary (#5429).
+  // Multi-edge lune guard (#4376): skip straight 2-point planar facet edges with a >2-sample sibling (#5429).
   for (const e of brep.edges) {
     if (neededEdges && !neededEdges.has(e.id)) continue;
     if (e.vertices.length < 2 || e.vertices[0] === e.vertices[1]) continue;
-    const va = e.vertices[0], vb = e.vertices[1];
-    const pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
+    const va = e.vertices[0], vb = e.vertices[1], pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
     if ((vertPairEdgeCounts.get(pk) ?? 0) < 2) continue;
-    if (facetEdges.has(e.id) && !curvedNurbsEdges.has(e.id) && e.curve.degree === 1 && e.curve.controlPoints.length === 2 && multiPtPairs.has(pk)) continue;
+    if (facetEdges.has(e.id) && e.curve.degree === 1 && e.curve.controlPoints.length === 2 && multiPtPairs.has(pk) && !brep.faces.some(f => f.surface.kind !== 'facets' && !planar(f.surface) && edgesOf.get(f.id)!.has(e.id))) continue;
     const ts = params.get(e.id);
-    if (ts && ts.length === 2) {
-      params.set(e.id, [ts[0], 0.5 * (ts[0] + ts[1]), ts[1]]);
-    }
+    if (ts && ts.length === 2) params.set(e.id, [ts[0], 0.5 * (ts[0] + ts[1]), ts[1]]);
   }
   const curveEvs = new Map<string, (t: number) => Point>();
   const curveEvOf = (e: BrepEdge): (t: number) => Point => {
