@@ -103,7 +103,7 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
     const g = (x: number): XY => gAt(x, at3(x));
     // (The source curve's interior knots as fractions of the range: its pieces' joins, D150.)
     const breaks = k.kind === 'param' && k.src ? [...new Set(k.src.knots)].map(x => (x - t0) / (t1 - t0)).filter(u => u > 0 && u < 1) : [];
-    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, gAt, at3, t0, t1, breaks, 128, hint, d3), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, gAt, at3, t0, t1, breaks, s.poles.length ? 32 : 16, hint, d3), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
   }
   if (k.kind === 'param') {
     const at = k.at as ((t: number) => P3) & { readonly into?: (t: number, out: Float64Array) => void };

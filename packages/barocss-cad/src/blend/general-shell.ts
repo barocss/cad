@@ -41,7 +41,20 @@ const Y_AXIS: Point = [0, 1, 0];
 const ID_MATRIX: [number, number, number, number, number, number, number, number, number] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const QUARTERS = [0, 0.25, 0.5, 0.75, 1] as const;
 const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
+const orthoBasis = (a: Point): [Point, Point] => { const e1 = unit(Math.abs(a[0]) < 0.9 ? cross(X_AXIS, a) : cross(Y_AXIS, a)); return [e1, cross(a, e1)]; };
+const frameMat = (e1: Point, e2: Point, n: Point): [number, number, number, number, number, number, number, number, number] =>
+  [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]];
+const rectRing = (x0: number, y0: number, x1: number, y1: number): CurveSegment2[] => {
+  const q: XY[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  return q.map((p, i) => lineSeg2(p, q[(i + 1) % 4]));
+};
+const revProfileOf = (outer: readonly CurveSegment2[]) =>
+  outer.map(g => g.kind === 'line' ? { kind: 'line' as const, start: [g.a[0], g.a[1]] as XY } : g.kind === 'arc' ? { kind: 'arc' as const, start: endOf(g, 0), center: g.c as XY, direction: (g.sweep > 0 ? 'ccw' : 'cw') as 'ccw' | 'cw' } : refuse('a slab profile with a free curve'));
 const refuse = (detail: string): never => { brepGeometry(`CAPABILITY: shell: ${detail}`); };
+const refuseTrim = (name: string, rev = true): never =>
+  refuse(`face ${name} (${rev ? 'a surface of revolution) is trimmed by a curve other than its circles and meridians' : 'a cylinder) is trimmed by a curve other than its rulings and circles'} (not supported yet)`);
+const refuseSlabLimit = (count: number): never =>
+  refuse(`[SHELL_WALL_UNION] shelling a solid with ${count} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
 /** Below this angle (rad) between two faces' normals their edge is smooth (tangent). */
 const SMOOTH = 1e-6;
 /** Maximum analytic wall slabs joined in generalShell before failing closed to avoid O(N²) hangs on fine biarc/faceted solids. */
@@ -59,7 +72,7 @@ interface Shape {
   readonly face: BrepFace; readonly name: string;
   readonly plane?: { readonly n: Point; readonly o: Point };
   readonly cylinder?: { readonly c: Point; readonly a: Point; readonly r: number; readonly out: number };
-  readonly rev?: { readonly R: Revolution; readonly nm: XY; readonly m0: XY };
+  readonly rev?: { readonly R: Revolution; readonly nm: XY; readonly m0: XY; readonly P0: Point };
 }
 /** How an edge's two faces meet: `a` is the face whose loop runs along `T` (the other runs against it). */
 interface EdgeMeet { readonly kind: 'smooth' | 'convex' | 'concave'; readonly a: Shape; readonly b: Shape; readonly p: Point; readonly T: Point; readonly nA: Point; readonly nB: Point }
@@ -78,7 +91,7 @@ function shapeOf(f: BrepFace, size: number): Shape {
   const S = nurbsOf(f), u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1], v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1], um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
   const P0 = evaluateSurface(S, um, vm), Pu = evaluateSurface(S, um + 1e-6 * (u1 - u0), vm), Pv = evaluateSurface(S, um, vm + 1e-6 * (v1 - v0));
   const N = scale(triCross(P0, Pu, Pv), senseSign(f.sense)), radial = unit(subScaled(sub(P0, R.c), R.a, dotSub(P0, R.c, R.a)));
-  return { face: f, name, rev: { R, nm: [dot(N, radial), dot(N, R.a)], m0: meridianOf(R, P0) } };
+  return { face: f, name, rev: { R, nm: [dot(N, radial), dot(N, R.a)], m0: meridianOf(R, P0), P0 } };
 }
 /** The outward unit normal of a shape at a point on it, or null for a face of another kind. */
 function normalAt(s: Shape, p: Point): Point | null {
@@ -502,7 +515,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   // Fail closed BEFORE running edgeMeets / growSection on >MAX_GENERAL_SHELL_SLABS analytic (planar/biarc) faces
   // (preserve freeform-face refusal so >64-face SubD bodies still route to smooth offsetShell/offsetCavity).
   if (shapes.size > MAX_GENERAL_SHELL_SLABS && [...shapes.values()].every(sh => sh.plane || sh.cylinder || sh.rev)) {
-    refuse(`[SHELL_WALL_UNION] shelling a solid with ${shapes.size} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
+    refuseSlabLimit(shapes.size);
   }
   const meets = edgeMeets(body, shapes);
   const allMeets = open.size > 0 ? edgeMeets(body, allShapes) : meets;
@@ -534,35 +547,16 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     for (let i = 0; i < P.length; i += 3) if ((P[i] - o[0]) * n[0] + (P[i + 1] - o[1]) * n[1] + (P[i + 2] - o[2]) * n[2] > btol) return false;
     return true;
   };
-  const boundsCylinderWedge = (c: Point, a: Point, e1: Point, e2: Point, r: number, th0: number, span: number, z0: number, z1: number): boolean => {
+  const boundsWedge = (c: Point, a: Point, e1: Point, e2: Point, r: number, th0: number, span: number, z0: number, z1: number, outer: boolean): boolean => {
     if (openCylinders.some(oc => Math.abs(oc.r - r) < 1e-5 * size && len(cross(oc.a, a)) < 1e-6 && len(cross(sub(oc.c, c), a)) < 1e-5 * size)) return false;
     const btol = 1e-5 * size, full = span >= TAU - 1e-6;
     const check = (px: number, py: number, pz: number): boolean => {
       const dx = px - c[0], dy = py - c[1], dz = pz - c[2];
       const h = dx * a[0] + dy * a[1] + dz * a[2];
-      if (h < z0 - btol || h > z1 + btol) return true;
+      if (outer ? (h < z0 - btol || h > z1 + btol) : (h < z0 + btol || h > z1 - btol)) return true;
       const rx = dx - h * a[0], ry = dy - h * a[1], rz = dz - h * a[2];
       const rho = Math.hypot(rx, ry, rz);
-      if (rho <= r + btol) return true;
-      if (full) return false;
-      const th = wrap(Math.atan2(rx * e2[0] + ry * e2[1] + rz * e2[2], rx * e1[0] + ry * e1[1] + rz * e1[2]));
-      return wrap(th - th0 + 1e-5) > span + 2e-5;
-    };
-    for (const v of body.vertices) if (!check(v.point[0], v.point[1], v.point[2])) return false;
-    const P = bodyPoints();
-    for (let i = 0; i < P.length; i += 3) if (!check(P[i], P[i + 1], P[i + 2])) return false;
-    return true;
-  };
-  const boundsHoleWedge = (c: Point, a: Point, e1: Point, e2: Point, r: number, th0: number, span: number, z0: number, z1: number): boolean => {
-    if (openCylinders.some(oc => Math.abs(oc.r - r) < 1e-5 * size && len(cross(oc.a, a)) < 1e-6 && len(cross(sub(oc.c, c), a)) < 1e-5 * size)) return false;
-    const btol = 1e-5 * size, full = span >= TAU - 1e-6;
-    const check = (px: number, py: number, pz: number): boolean => {
-      const dx = px - c[0], dy = py - c[1], dz = pz - c[2];
-      const h = dx * a[0] + dy * a[1] + dz * a[2];
-      if (h < z0 + btol || h > z1 - btol) return true;
-      const rx = dx - h * a[0], ry = dy - h * a[1], rz = dz - h * a[2];
-      const rho = Math.hypot(rx, ry, rz);
-      if (rho >= r - btol) return true;
+      if (outer ? rho <= r + btol : rho >= r - btol) return true;
       if (full) return false;
       const th = wrap(Math.atan2(rx * e2[0] + ry * e2[1] + rz * e2[2], rx * e1[0] + ry * e1[1] + rz * e1[2]));
       return wrap(th - th0 + 1e-5) > span + 2e-5;
@@ -603,7 +597,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       // The face's region in the plane (e1, e2, n outward), grown by the wall; extruded from −t to out.
       const g = sh.plane;
       let P = planes.find(q => dist(q.n, g.n) < 1e-9 && Math.abs(dotSub(g.o, q.o, q.n)) < tol);
-      if (!P) { const n = g.n, e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)); P = { n, o: scale(n, dot(g.o, n)), e1, e2: cross(n, e1), regions: [], faces: [] }; planes.push(P); }
+      if (!P) { const n = g.n, [e1, e2] = orthoBasis(n); P = { n, o: scale(n, dot(g.o, n)), e1, e2, regions: [], faces: [] }; planes.push(P); }
       P.faces.push(f);
       if (P.bounding) return;
       const { e1, e2, o } = P;
@@ -690,7 +684,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       // locally bounding the body — oblique trim curves (ellipses on drafted caps, cylinder-cylinder miters) extended axially.
       const g = sh.cylinder, a0 = g.a;
       let C = cylinders.find(q => Math.abs(q.r - g.r) < tol && q.out === g.out && len(cross(q.a, a0)) < 1e-9 && len(cross(sub(g.c, q.c), q.a)) < 1e-7 * size);
-      if (!C) { const e1 = unit(Math.abs(a0[0]) < 0.9 ? cross([1, 0, 0], a0) : cross([0, 1, 0], a0)); C = { c: g.c, a: a0, r: g.r, out: g.out, e1, e2: cross(a0, e1), rects: [], name }; cylinders.push(C); }
+      if (!C) { const [e1, e2] = orthoBasis(a0); C = { c: g.c, a: a0, r: g.r, out: g.out, e1, e2, rects: [], name }; cylinders.push(C); }
       const { a, e1, e2 } = C, cc = C.c;
       const angle = (p: Point) => { const d = sub(p, cc); return Math.atan2(dot(d, e2), dot(d, e1)); }, height = (p: Point) => dotSub(p, cc, a);
       const pts: Point[] = [], sides: { along: boolean; at: Point; stop: boolean; edge: string }[] = [];
@@ -703,7 +697,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
             usedObliqueGeometry = true;
             continue;
           }
-          refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+          refuseTrim(name, false);
         }
         for (const u of l.uses) {
           const c = u.curve, [t0, t1] = curveDomain(c), P = [0, 0.25, 0.5, 0.75, 1].map(x => evaluateCurve(c, t0 + (t1 - t0) * x));
@@ -712,7 +706,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
           if (!along && !across) {
             const allowOblique = meets.get(u.edge)?.kind !== 'concave' && (C.out > 0 || f.loops.length === 1);
             if (!allowOblique) {
-              refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+              refuseTrim(name, false);
             }
             const edgePts: Point[] = [];
             for (let i = 0; i <= 16; i++) edgePts.push(evaluateCurve(c, t0 + (t1 - t0) * i / 16));
@@ -763,10 +757,10 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
           }
         }
         const boundsOk = C.out > 0
-          ? boundsCylinderWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0 - (R.stop[2] ? 0 : growLow), R.z1 + (R.stop[3] ? 0 : growHigh))
-          : boundsHoleWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0, R.z1);
+          ? boundsWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0 - (R.stop[2] ? 0 : growLow), R.z1 + (R.stop[3] ? 0 : growHigh), true)
+          : boundsWedge(C.c, C.a, C.e1, C.e2, C.r, R.th0, R.span, R.z0, R.z1, false);
         if (!boundsOk) {
-          refuse(`face ${name} (a cylinder) is trimmed by a curve other than its rulings and circles (not supported yet)`);
+          refuseTrim(name, false);
         }
         R.growLow = growLow; R.growHigh = growHigh;
         usedObliqueGeometry = true;
@@ -778,14 +772,14 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     revolutions.push({ R: sh.rev.R, face: f, name, sh });
   });
   const estimatedSlabs = planes.length + cylinders.reduce((acc, c) => acc + c.rects.length, 0) + revolutions.length;
-  if (estimatedSlabs > MAX_GENERAL_SHELL_SLABS) {
-    refuse(`[SHELL_WALL_UNION] shelling a solid with ${estimatedSlabs} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
-  }
+  if (estimatedSlabs > MAX_GENERAL_SHELL_SLABS) refuseSlabLimit(estimatedSlabs);
   const trimmedSpheres: { c: Point; r: number; faces: BrepFace[]; names: string[] }[] = [];
   const revSlabs: Brep[] = [];
   revolutions.forEach((x, k) => {
     try {
-      revSlabs.push(...revolutionSlab(x.R, x.face, x.name, usesOf(x.face).flatMap(l => l.uses).map(u => ({ curve: u.curve, stop: stops(u.edge) })), t, out, size, `${id}_v${k}`));
+      const sl = revolutionSlab(x.sh.rev!, x.name, usesOf(x.face).flatMap(l => l.uses).map(u => ({ curve: u.curve, stop: stops(u.edge), concave: meets.get(u.edge)?.kind === 'concave' })), t, out, size, `${id}_v${k}`);
+      if (sl.oblique) usedObliqueGeometry = true;
+      revSlabs.push(...sl.slabs);
     } catch (cause) {
       const isTrimRefusal = cause instanceof BrepError && /trimmed by a curve other than its circles and meridians/.test(cause.message);
       const pr = x.R.profile, rev = x.sh.rev!;
@@ -822,10 +816,8 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     const { n, e1, e2, o } = P;
     if (P.bounding) {
       const L = 4 * size * (1 + 0.013 * k);
-      const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]];
-      const ring: CurveSegment2[] = sq.map((a, i) => (lineSeg2(a, sq[(i + 1) % 4])));
-      const prism = brepFromPrismatic(prismaticExtrude([ring], -t, out), { id: `${id}_p${k}` });
-      slabs.push(transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: clone3(o) }));
+      const prism = brepFromPrismatic(prismaticExtrude([rectRing(-L, -L, L, L)], -t, out), { id: `${id}_p${k}` });
+      slabs.push(transformBrep(prism, { matrix: frameMat(e1, e2, n), offset: clone3(o) }));
       return;
     }
     // (Its sides keep their edges as tags through the union of the faces on the plane.)
@@ -848,7 +840,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       return t;
     }, tag => { const m = tag === undefined ? undefined : meets.get(tag); return !!m && m.kind === 'concave'; }, t, tol, !!P.sampled);
     const prism = brepFromPrismatic(prismaticExtrude(ringsOf(grown), -t, out), { id: `${id}_p${k}` });
-    slabs.push(transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: clone3(o) }));
+    slabs.push(transformBrep(prism, { matrix: frameMat(e1, e2, n), offset: clone3(o) }));
   });
   cylinders.forEach((C, k) => {
     // Pieces of one turn with one height range join (two halves: the whole ring); others stay apart.
@@ -881,15 +873,22 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     for (const f of sp.faces) for (const l of usesOf(f)) for (const u of l.uses) {
       const nf = otherFace(u.edge, f);
       if (!nf || groupIds.has(nf.id)) continue;
-      if (meets.get(u.edge)?.kind === 'concave') refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      if (meets.get(u.edge)?.kind === 'concave') refuseTrim(sp.names[0]);
       const circ = circleOf(u.curve);
       let ax: Point | null = null;
       if (circ && dist(circ.c, sc) < 1e-5 * size) ax = unitCross(circ.e1, circ.e2);
       else {
         const ns = shapes.get(nf.id) ?? shapeOf(nf, size);
         if (ns.cylinder && len(cross(sub(sc, ns.cylinder.c), ns.cylinder.a)) < 1e-5 * size) ax = ns.cylinder.a;
+        else if (ns.rev) {
+          const tr = ns.rev.R, pr = tr.profile;
+          if (pr.kind === 'arc' && Math.abs(pr.c[0]) >= 1e-6 * size) {
+            const dv = sub(sc, tr.c), rad = cross(tr.a, dv), rLen = len(rad);
+            if (rLen > 1e-9 * size && Math.abs(dot(dv, tr.a) - pr.c[1]) < 1e-5 * size && Math.abs(rLen - pr.c[0]) < 1e-5 * size) ax = scale(rad, 1 / rLen);
+          }
+        }
       }
-      if (!ax) return refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      if (!ax) return refuseTrim(sp.names[0]);
       // Orient axis so the sphere patch lies on the non-positive side (p − sc)·axis ≤ 0.
       const baseAx: Point = ax;
       let maxD = -Infinity, minD = Infinity;
@@ -897,11 +896,11 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       let axis: Point;
       if (maxD <= 1e-4 * size && minD < -1e-5 * size) axis = baseAx;
       else if (minD >= -1e-4 * size && maxD > 1e-5 * size) axis = neg(baseAx);
-      else return refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      else return refuseTrim(sp.names[0]);
       if (!halfSpaces.some(q => dist(q, axis) < 1e-5)) halfSpaces.push(axis);
     }
     if (!boundsSphereCone(sc, sr, halfSpaces)) {
-      refuse(`face ${sp.names[0]} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
+      refuseTrim(sp.names[0]);
     }
     const inner = sr - t > tol ? sr - t : 0, outer = sr + out, sid = `${id}_sp${k}`;
     const prof = inner > 0
@@ -914,9 +913,8 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     let ball = transformBrep(revolveProfile({ id: sid, profile: prof, axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }), { matrix: ID_MATRIX, offset: clone3(sc) });
     const L = 4 * outer;
     halfSpaces.forEach((ax, j) => {
-      const e1 = unit(Math.abs(ax[0]) < 0.9 ? cross(X_AXIS, ax) : cross(Y_AXIS, ax)), e2 = cross(ax, e1);
-      const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]], ring: CurveSegment2[] = sq.map((a, i) => (lineSeg2(a, sq[(i + 1) % 4])));
-      const hs = transformBrep(brepFromPrismatic(prismaticExtrude([ring], -L, 0), { id: `${sid}_h${j}` }), { matrix: [e1[0], e2[0], ax[0], e1[1], e2[1], ax[1], e1[2], e2[2], ax[2]], offset: clone3(sc) });
+      const [e1, e2] = orthoBasis(ax);
+      const hs = transformBrep(brepFromPrismatic(prismaticExtrude([rectRing(-L, -L, L, L)], -L, 0), { id: `${sid}_h${j}` }), { matrix: frameMat(e1, e2, ax), offset: clone3(sc) });
       ball = booleanAnalytic(ball, hs, 'intersection', { id: `${sid}_c${j}`, exactEdges: true });
     });
     slabs.push(ball);
@@ -933,9 +931,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     if ([...concaveAt.values()].some(n => n >= 2)) refuse('an arc join at a vertex where concave edges meet is not supported yet');
   }
   if (!slabs.length) refuse('every face is opened');
-  if (slabs.length > MAX_GENERAL_SHELL_SLABS) {
-    refuse(`[SHELL_WALL_UNION] shelling a solid with ${slabs.length} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
-  }
+  if (slabs.length > MAX_GENERAL_SHELL_SLABS) refuseSlabLimit(slabs.length);
   const usePolyFast = slabs.length > 10;
   const wall = joined(slabs, `${id}_wall`, usePolyFast);
   const shelled = usePolyFast ? booleanShellFast(body, wall, 'intersection', id) : booleanAnalytic(body, wall, 'intersection', { id, exactEdges: true });
@@ -1106,9 +1102,8 @@ type Corner =
   | { readonly kind: 'circle'; readonly key: string; readonly circle: string; readonly a: Point; readonly c0: Point; readonly e1: Point; readonly e2: Point; readonly start: number; readonly span: number; readonly regions: CurveRegion2[] };
 /** A direction with its first clear component positive, and a frame square to it (the same for every parallel one). */
 function canonical(d: Point): { d: Point; e1: Point; e2: Point } {
-  const k = Math.abs(d[0]) > 1e-9 ? 0 : Math.abs(d[1]) > 1e-9 ? 1 : 2, v = d[k] < 0 ? neg(d) : d;
-  const e1 = unit(Math.abs(v[0]) < 0.9 ? cross([1, 0, 0], v) : cross([0, 1, 0], v));
-  return { d: v, e1, e2: cross(v, e1) };
+  const k = Math.abs(d[0]) > 1e-9 ? 0 : Math.abs(d[1]) > 1e-9 ? 1 : 2, v = d[k] < 0 ? neg(d) : d, [e1, e2] = orthoBasis(v);
+  return { d: v, e1, e2 };
 }
 const keyOf = (xs: readonly number[], q: number) => xs.map(x => Math.round(x / q)).join(',');
 
@@ -1181,14 +1176,13 @@ function cornerSolids(corners: readonly Corner[], size: number, id: string): Bre
     const regions = booleanCurveRegions(cs.flatMap(c => ringsOf(c.regions)), [], 'union', tol), c = cs[0], sid = `${id}_k${n++}`;
     if (c.kind === 'line') {
       const prism = brepFromPrismatic(prismaticExtrude(ringsOf(regions), c.s0, c.s1), { id: sid }), { d, e1, e2 } = c;
-      out.push(transformBrep(prism, { matrix: [e1[0], e2[0], d[0], e1[1], e2[1], d[1], e1[2], e2[2], d[2]], offset: [0, 0, 0] }));
+      out.push(transformBrep(prism, { matrix: frameMat(e1, e2, d), offset: [0, 0, 0] }));
       continue;
     }
     const whole = !k.endsWith(`:${c.start}:${c.span}`), span = whole ? TAU : c.span, start = whole ? 0 : c.start;
     regions.forEach((reg, j) => {
       if (reg.holes.length) refuse('the corner of a concave edge has a hole in its section');
-      const profile = reg.outer.map(g => g.kind === 'line' ? { kind: 'line' as const, start: [g.a[0], g.a[1]] as XY } : g.kind === 'arc' ? { kind: 'arc' as const, start: endOf(g, 0), center: g.c as XY, direction: (g.sweep > 0 ? 'ccw' : 'cw') as 'ccw' | 'cw' } : refuse('a corner profile with a free curve'));
-      const pid = `${sid}_${j}`, turned = revolveProfile({ id: pid, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: whole ? 360 : span * 180 / Math.PI });
+      const pid = `${sid}_${j}`, turned = revolveProfile({ id: pid, profile: revProfileOf(reg.outer), axis: { origin: [0, 0], direction: [0, 1] }, angle: whole ? 360 : span * 180 / Math.PI });
       out.push(placeTurned(turned, pid, span, start, c.c0, c.a, c.e1, c.e2));
     });
   }
@@ -1284,32 +1278,26 @@ function placeTurned(turned: Brep, sid: string, span: number, start: number, c: 
  * radius; not grown at the edges it stops at. Every edge of the face must be a circle about the axis or
  * a meridian.
  */
-function revolutionSlab(R: Revolution, f: BrepFace, name: string, uses: { curve: Curve; stop: boolean }[], t: number, out: number, size: number, id: string): Brep[] {
-  const { c, a, e1, e2 } = R, tol = 1e-9 * size;
+function revolutionSlab(rev: NonNullable<Shape['rev']>, name: string, uses: { curve: Curve; stop: boolean; concave?: boolean }[], t: number, out: number, size: number, id: string): { slabs: Brep[]; oblique: boolean } {
+  const { R, nm, m0, P0 } = rev, { c, a, e1, e2 } = R, tol = 1e-9 * size;
   const angle = (p: Point) => { const d = sub(p, c); return Math.atan2(dot(d, e2), dot(d, e1)); };
   const mer = (p: Point): XY => meridianOf(R, p);
   const pts: Point[] = [], sides: { circle: boolean; at: Point; stop: boolean }[] = [];
+  let oblique = false;
   for (const u of uses) {
-    const [t0, t1] = curveDomain(u.curve), P = [0, 0.25, 0.5, 0.75, 1].map(x => evaluateCurve(u.curve, t0 + (t1 - t0) * x)), M = P.map(mer);
+    const [t0, t1] = curveDomain(u.curve), P = QUARTERS.map(x => evaluateCurve(u.curve, t0 + (t1 - t0) * x)), M = P.map(mer);
     const circle = M.every(m => Math.hypot(m[0] - M[0][0], m[1] - M[0][1]) < 1e-6 * size);
     const meridian = P.every(p => mer(p)[0] < 1e-9 * size || Math.abs(wrap(angle(p) - angle(P[2]) + Math.PI) - Math.PI) < 1e-6);
     if (!circle && !meridian) {
-      if (R.profile.kind !== 'line') {
-        refuse(`face ${name} (a surface of revolution) is trimmed by a curve other than its circles and meridians (not supported yet)`);
-      }
-      // Trimmed conical face (e.g. drafted arc side cut by a split plane or fillet, #5269):
-      // sample along the oblique trim curve so the bounding cone-sector slab encloses the full face
-      // and grows across the oblique trim edge before intersecting with `body`.
+      const isTorus = R.profile.kind === 'arc' && Math.abs(R.profile.c[0]) >= 1e-6 * size;
+      if (R.profile.kind !== 'line' && (!isTorus || u.concave)) refuseTrim(name);
+      oblique = true;
       for (let i = 0; i <= 16; i++) pts.push(evaluateCurve(u.curve, t0 + (t1 - t0) * i / 16));
       continue;
     }
     pts.push(...P); sides.push({ circle, at: P[2], stop: u.stop });
   }
-  // The outward side in the meridian plane, from the face's normal at its middle.
-  const S = nurbsOf(f), u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1], v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1], um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
-  const P0 = evaluateSurface(S, um, vm), Pu = evaluateSurface(S, um + 1e-6 * (u1 - u0), vm), Pv = evaluateSurface(S, um, vm + 1e-6 * (v1 - v0));
-  const N = scale(triCross(P0, Pu, Pv), senseSign(f.sense)), m0 = mer(P0), radial = unit(subScaled(sub(P0, c), a, dotSub(P0, c, a)));
-  const nm: XY = [dot(N, radial), dot(N, a)], M = pts.map(mer);
+  const M = pts.map(mer);
   // Which end of the meridian strip a circle edge is (low, high), and the angular end a meridian edge is.
   const stop = [false, false, false, false];
   let ring: CurveSegment2[];
@@ -1327,7 +1315,7 @@ function revolutionSlab(R: Revolution, f: BrepFace, name: string, uses: { curve:
     const ri = convex ? (r - t > tol ? r - t : 0) : Math.max(r - CONCAVE_REACH * t, 0), ro = convex ? r + out : r + t;
     const phiOf = (m: XY) => wrap(Math.atan2(m[1] - C[1], m[0] - C[0])), phis = [...new Set(M.map(phiOf))].sort((x, y) => x - y);
     const gaps = phis.map((x, i) => ({ size: i ? x - phis[i - 1] : x + TAU - phis[phis.length - 1], start: x })).sort((x, y) => y.size - x.size);
-    const dphi = t / Math.max(ri, r / 4), lo = gaps[0].start, sweep0 = TAU - gaps[0].size;
+    const dphi = Math.min(t / Math.max(ri, r / 4), Math.PI / 2), lo = gaps[0].start, sweep0 = TAU - gaps[0].size;
     for (const s of sides) if (s.circle && s.stop) stop[wrap(phiOf(mer(s.at)) - lo + 1e-9) < sweep0 / 2 ? 0 : 1] = true;
     const f0 = lo - (stop[0] ? 0 : dphi), sweep = Math.min(TAU - 1e-6, sweep0 + (stop[0] ? 0 : dphi) + (stop[1] ? 0 : dphi)), f1 = f0 + sweep;
     const pt = (rr: number, ph: number): XY => [C[0] + rr * Math.cos(ph), C[1] + rr * Math.sin(ph)];
@@ -1336,8 +1324,13 @@ function revolutionSlab(R: Revolution, f: BrepFace, name: string, uses: { curve:
   }
   // Counter-clockwise, then only the side of the axis the face is on (ρ ≥ 0).
   ring = ccw(ring);
-  const big = 4 * size + 10, half: CurveSegment2[] = [[0, -big], [big, -big], [big, big], [0, big]].map((x, i, arr) => (lineSeg2(x as XY, arr[(i + 1) % 4] as XY)));
-  const regions = booleanCurveRegions([ring], [half], 'intersection', tol);
+  let big = 4 * size + 10;
+  for (const g of ring) {
+    if (g.kind === 'line') big = Math.max(big, Math.abs(g.a[0]), Math.abs(g.a[1]), Math.abs(g.b[0]), Math.abs(g.b[1]));
+    else if (g.kind === 'arc') big = Math.max(big, Math.abs(g.c[0]) + g.r, Math.abs(g.c[1]) + g.r);
+  }
+  big = big * 2 + 10;
+  const regions = booleanCurveRegions([ring], [rectRing(0, -big, big, big)], 'intersection', tol);
   const angs = [...new Set(pts.map(p => wrap(angle(p))))].sort((x, y) => x - y);
   const rawGaps = angs.map((x, i) => ({ size: i ? x - angs[i - 1] : x + TAU - angs[angs.length - 1], start: x }));
   // Disambiguate equal angular gaps (e.g. 2-hemisphere 360° revolveProfile sphere with edges at 0 and π)
@@ -1351,11 +1344,10 @@ function revolutionSlab(R: Revolution, f: BrepFace, name: string, uses: { curve:
   const gaps = (containingMid.length ? containingMid : rawGaps).sort((x, y) => y.size - x.size);
   const th0 = gaps[0].start, span0 = TAU - gaps[0].size;
   for (const s of sides) if (!s.circle && s.stop) stop[wrap(angle(s.at) - th0 + 1e-9) < span0 / 2 ? 2 : 3] = true;
-  return regions.map((reg, j) => {
+  return { oblique, slabs: regions.map((reg, j) => {
     const rmin = Math.min(...reg.outer.flatMap(g => g.kind === 'line' ? [g.a[0], g.b[0]] : g.kind === 'arc' ? [Math.max(0, g.c[0] - g.r)] : [0]));
     const dth = rmin > 1e-6 * size ? t / rmin : TAU, g0 = stop[2] ? 0 : dth, g1 = stop[3] ? 0 : dth, span = span0 + g0 + g1, full = span >= TAU - 1e-9, start = full ? 0 : th0 - g0;
-    const profile = reg.outer.map(g => g.kind === 'line' ? { kind: 'line' as const, start: [g.a[0], g.a[1]] as XY } : g.kind === 'arc' ? { kind: 'arc' as const, start: endOf(g, 0), center: g.c as XY, direction: (g.sweep > 0 ? 'ccw' : 'cw') as 'ccw' | 'cw' } : refuse('a slab profile with a free curve'));
-    const sid = `${id}_${j}`, turned = revolveProfile({ id: sid, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: full ? 360 : span * 180 / Math.PI });
+    const sid = `${id}_${j}`, turned = revolveProfile({ id: sid, profile: revProfileOf(reg.outer), axis: { origin: [0, 0], direction: [0, 1] }, angle: full ? 360 : span * 180 / Math.PI });
     return placeTurned(turned, sid, span, start, c, a, e1, e2);
-  });
+  }) };
 }

@@ -833,13 +833,12 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   let out = body;
   const apply = (tools: Brep[], op: 'difference' | 'union') => {
     if (!tools.length) return;
-    const groups = touchingGroups(tools), apart = groups.filter(g => g.length === 1).map(g => g[0]), was = out;
-    if (!groups.some(g => g.length > 1)) { out = booleanAnalytic(out, combine(apart, id), op, { id }); return; }
-    // Overlapping tools each on its own (cheaper than joining them first, the result the same); where
-    // that fails (a step meets the last along an edge, a drafted wall), joined first as before.
+    const { groups, batches } = touchingGroups(tools), was = out;
+    if (batches.length === 1) { out = booleanAnalytic(out, combine(batches[0], id), op, { id }); return; }
+    // Disjoint batches (greedy coloring, analytic-only tools first) cut boolean steps while preserving exactness;
+    // where that fails (a step meets the last along an edge, a drafted wall), joined first as before.
     try {
-      if (apart.length) out = booleanAnalytic(out, combine(apart, id), op, { id });
-      for (const g of groups) if (g.length > 1) for (const t of g) out = booleanAnalytic(out, t, op, { id });
+      for (const b of batches) out = booleanAnalytic(out, combine(b, id), op, { id });
       out = renumbered(out, id);
     } catch (cause) {
       if (!(cause instanceof BrepError)) throw cause;

@@ -5,11 +5,17 @@ import {
   emptyCadPart,
   evaluateCadPart,
   exportStep,
+  extrudeSurfaceSheet,
   faceGeometry,
   importStep,
   massPropertiesOf,
   outputOf,
+  replaceFaceWithSheet,
 } from '../dist/index.js';
+import { brepMassProperties } from '../dist/brep/solid-mass.js';
+import { finishBrepEdges } from '../dist/blend/edge-finish.js';
+import { generalShell } from '../dist/blend/general-shell.js';
+import { transformBrep } from '../dist/brep/brep-transform.js';
 import { dot, len, scale, sub, unit } from '../dist/core/vec3.js';
 
 const XY = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
@@ -370,4 +376,97 @@ test('#5415: Draft angle re-edit (+12° -> -8° -> +15°) preserves side slanted
     err => err && /REFERENCE_MOVED/.test(err.message),
     'perpendicular (90°) expectation on a drafted edge must still refuse with [REFERENCE_MOVED]',
   );
+});
+
+test('#5448: arch replace-face -> 4-edge top-rim fillet (R2) -> closed/open shell (t=1, 2, 3 mm) preserves trimmed torus offset and stays fast', () => {
+  const boxBrep = evalLast([
+    { id: 'sk', kind: 'sketch', plane: XY, profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 25 },
+  ]).brep;
+
+  // Oversize shallow arch cylinder (80x80x5.08 mm, R ≈ 160.02 mm)
+  const R = (40 * 40 + 5.08 * 5.08) / (2 * 5.08);
+  const halfAng = Math.asin(40 / R);
+  const arcCurve = {
+    kind: 'curve', id: 'arch_arc', degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[-40, 0, 18], [0, 0, 18 + 40 * Math.tan(halfAng)], [40, 0, 18]],
+    weights: [1, Math.cos(halfAng), 1],
+  };
+  const archSheet = extrudeSurfaceSheet({ id: 'arch', curves: [arcCurve], axis: [0, 1, 0], direction: 'symmetric', distance: 40 }).brep;
+  const replaced = replaceFaceWithSheet(boxBrep, 'box.top', archSheet, { id: 'rep' });
+  assertStrictValid(replaced, '#5448 replace-face arch', 1, 0);
+  const vRep = brepMassProperties(replaced, 1).volume;
+  // Exact arch-capped box volume: 30 * ( (23.08 - R)*40 + 20*sqrt(R^2 - 400) + R^2*asin(20/R) )
+  const exactRepVol = 30 * ((23.08 - R) * 40 + 20 * Math.sqrt(R * R - 400) + R * R * Math.asin(20 / R));
+  assert.ok(Math.abs(vRep - exactRepVol) < 0.2, `replaced arch vol ${vRep} vs exact ${exactRepVol}`);
+
+  const topFace = replaced.faces.find(f => f.analytic?.kind === 'cylinder');
+  assert.ok(topFace, 'arch cylinder face must exist');
+  const topEdges = replaced.edges
+    .filter(e => replaced.coedges.filter(c => c.edge === e.id).some(c => replaced.loops.find(l => l.id === c.loop)?.face === topFace.id))
+    .map(e => e.name);
+  assert.equal(topEdges.length, 4, 'expected 4 top rim edges');
+
+  // Warm-up + timed 4-edge fillet (disjoint batching + adaptive NURBS tabulation)
+  finishBrepEdges(replaced, topEdges, 2, 'fillet', 'f_warm');
+  const t0 = performance.now();
+  const filleted = finishBrepEdges(replaced, topEdges, 2, 'fillet', 'fillet1');
+  const filletMs = performance.now() - t0;
+  assertStrictValid(filleted, '#5448 filleted arch', 1, 0);
+  const vFil = brepMassProperties(filleted, 1).volume;
+  assert.ok(Math.abs(vFil - 27089.6) < 2, `filleted vol ${vFil} expected ~27089.6`);
+  assert.equal(filleted.faces.filter(f => f.analytic?.kind === 'torus').length, 2, 'expected 2 torus fillet faces');
+  assert.equal(filleted.faces.filter(f => f.analytic?.kind === 'cylinder').length, 3, 'expected 1 arch + 2 cylinder fillet faces');
+  assert.ok(filletMs < 2000, `4-edge arch fillet took ${filletMs.toFixed(1)} ms (regression guard)`);
+
+  // Shell t=1 mm (< R=2): must preserve 2 concentric inner torus faces (minorRadius = R - t = 1 mm) and 2 closed shells
+  const sh1Closed = generalShell(filleted, 1, new Set(), 'sh1_closed');
+  assertStrictValid(sh1Closed, '#5448 shell t=1 closed', 2, 0);
+  assertExactWallThickness(filleted, sh1Closed, 1, new Set(), '#5448 shell t=1 closed');
+  const innerTori1 = sh1Closed.faces.filter(f => f.analytic?.kind === 'torus' && f.name?.startsWith('sh1_closed'));
+  assert.equal(innerTori1.length, 2, 't=1 < R=2 closed shell must contain 2 concentric inner torus faces');
+  for (const tf of innerTori1) {
+    assert.ok(Math.abs(tf.analytic.minorRadius - 1) < 1e-6, `inner torus minorRadius ${tf.analytic.minorRadius} != 1`);
+  }
+  const vSh1 = brepMassProperties(sh1Closed, 1).volume;
+  assert.ok(vSh1 > 4900 && vSh1 < 5300, `t=1 closed shell vol ${vSh1} out of expected range`);
+
+  // Shell t=2 mm (= R=2): closed, bottom-open, and side0-open (issue #5448 primary case)
+  const sh2Closed = generalShell(filleted, 2, new Set(), 'sh2_closed');
+  assertStrictValid(sh2Closed, '#5448 shell t=2 closed', 2, 0);
+  assertExactWallThickness(filleted, sh2Closed, 2, new Set(), '#5448 shell t=2 closed');
+  const sh2Open = generalShell(filleted, 2, new Set(['box.bottom']), 'sh2_open');
+  assertStrictValid(sh2Open, '#5448 shell t=2 bottom-open', 1, 0);
+  assertExactWallThickness(filleted, sh2Open, 2, new Set(['box.bottom']), '#5448 shell t=2 bottom-open');
+  const sh2Side = generalShell(filleted, 2, new Set(['box.side0']), 'sh2_side');
+  assertStrictValid(sh2Side, '#5448 shell t=2 side0-open', 1, 0);
+
+  const vSh2Closed = brepMassProperties(sh2Closed, 1).volume;
+  const vSh2Open = brepMassProperties(sh2Open, 1).volume;
+  const vSh2Side = brepMassProperties(sh2Side, 1).volume;
+  assert.ok(vSh2Closed > vSh2Side && vSh2Side > vSh2Open && vSh2Open > 0,
+    `expected V(closed)=${vSh2Closed.toFixed(1)} > V(side0-open)=${vSh2Side.toFixed(1)} > V(bottom-open)=${vSh2Open.toFixed(1)} > 0`);
+
+  // Shell t=3 mm (> R=2) and simultaneous 4 vertical + 4 top rim fillets -> shell 2 mm
+  const sh3Open = generalShell(filleted, 3, new Set(['box.bottom']), 'sh3_open');
+  assertStrictValid(sh3Open, '#5448 shell t=3 bottom-open', 1, 0);
+  assert.ok(brepMassProperties(sh3Open, 1).volume > vSh2Open, 't=3 shell volume must exceed t=2');
+
+  const vertEdges = replaced.edges.map(e => e.name).filter(n => /side\d+\|box\.side\d+/.test(n));
+  const f8 = finishBrepEdges(replaced, [...vertEdges, ...topEdges], 2, 'fillet', 'f8');
+  assertStrictValid(f8, '#5448 8-edge arch fillet', 1, 0);
+  const sh8 = generalShell(f8, 2, new Set(['box.bottom']), 'sh8_open');
+  assertStrictValid(sh8, '#5448 8-edge arch fillet shell 2mm', 1, 0);
+
+  // Pillar 2 (tilted/off-origin frame): rotate & translate filleted arch solid and verify identical volume under shell
+  const c = Math.cos(0.45), s = Math.sin(0.45);
+  const tilted = transformBrep(filleted, { matrix: [c, 0, s, 0, 1, 0, -s, 0, c], offset: [37, -19, 11] });
+  const shTilted = generalShell(tilted, 2, new Set(['box.bottom']), 'sh2_tilted');
+  assertStrictValid(shTilted, '#5448 tilted off-origin arch shell', 1, 0);
+  assert.ok(Math.abs(brepMassProperties(shTilted, 1).volume - vSh2Open) < 1e-2, 'tilted shell volume must match axis-aligned volume');
+
+  // Pillar 3 (non-finite & excessive thickness refusal)
+  assert.throws(() => generalShell(filleted, Number.NaN, new Set(), 'sh_nan'), /thickness|finite|positive/i);
+  assert.throws(() => generalShell(filleted, 20, new Set(), 'sh_huge'), /SHELL_NO_HOLLOW|no hollow/i);
 });
