@@ -41,8 +41,8 @@ const Y_AXIS: Point = [0, 1, 0];
 const ID_MATRIX: [number, number, number, number, number, number, number, number, number] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const QUARTERS = [0, 0.25, 0.5, 0.75, 1] as const;
 const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
-const orthoBasis = (a: Point): [Point, Point] => { const e1 = unit(Math.abs(a[0]) < 0.9 ? cross(X_AXIS, a) : cross(Y_AXIS, a)); return [e1, cross(a, e1)]; };
-const frameMat = (e1: Point, e2: Point, n: Point): [number, number, number, number, number, number, number, number, number] =>
+export const orthoBasis = (a: Point): [Point, Point] => { const e1 = unit(Math.abs(a[0]) < 0.9 ? cross(X_AXIS, a) : cross(Y_AXIS, a)); return [e1, cross(a, e1)]; };
+export const frameMat = (e1: Point, e2: Point, n: Point): [number, number, number, number, number, number, number, number, number] =>
   [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]];
 const rectRing = (x0: number, y0: number, x1: number, y1: number): CurveSegment2[] => {
   const q: XY[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -188,6 +188,64 @@ function extractSingleBodyBrep(brep: Brep, bodyIndex: number): Brep {
     vertices,
     ...(brep.lineage ? { lineage: brep.lineage } : {}),
   };
+}
+
+/** Parse a planar face's coedge ring into 2D line/arc segments in `(o, e1, e2)` (shared with `region-shell.ts`). */
+export function parsePlanarRing2D(
+  uses: readonly { readonly edge: string; readonly curve: Curve; readonly forward: boolean }[],
+  to2: (p: Point) => XY,
+  size: number,
+  allowSampledCurve = false,
+): CurveSegment2[] | null {
+  const segs: CurveSegment2[] = [];
+  for (const u of uses) {
+    const c = u.curve, [t0, t1] = curveDomain(c);
+    const p0 = evaluateCurve(c, t0), m = evaluateCurve(c, (t0 + t1) / 2), p1 = evaluateCurve(c, t1);
+    const s = u.forward ? p0 : p1, e = u.forward ? p1 : p0;
+    if (isLineCurve(c)) { segs.push({ kind: 'line', a: to2(s), b: to2(e), tag: u.edge }); continue; }
+    const circ = circleOf(c);
+    let c2: XY, r: number, isArc = true;
+    if (circ) { c2 = to2(circ.c); r = circ.r; }
+    else {
+      const [A, B, C] = [to2(s), to2(m), to2(e)], d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
+      if (Math.abs(d) < 1e-12 * size * size) { isArc = false; c2 = [0, 0]; r = 0; }
+      else {
+        const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
+        c2 = [(aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / d, (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / d];
+        r = dist2(A, c2);
+        for (let i = 1; i < 16; i++) { const q = to2(evaluateCurve(c, t0 + (t1 - t0) * i / 16)); if (Math.abs(dist2(q, c2) - r) > 1e-6 * size) { isArc = false; break; } }
+      }
+    }
+    if (!isArc) {
+      if (!allowSampledCurve) return null;
+      let prev = to2(s);
+      for (let i = 1; i <= 8; i++) {
+        const frac = i / 8, tParam = u.forward ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+        const next = i === 8 ? to2(e) : to2(evaluateCurve(c, tParam));
+        if (dist2(next, prev) > 1e-9 * size) { segs.push({ kind: 'line', a: prev, b: next, tag: u.edge }); prev = next; }
+      }
+      continue;
+    }
+    const ang = (p: Point) => { const q = to2(p); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
+    const a0 = ang(s), ccw = wrap(ang(e) - a0) || TAU, viaM = wrap(ang(m) - a0);
+    segs.push({ kind: 'arc', c: c2, r, t0: a0, sweep: viaM < ccw ? ccw : ccw - TAU, tag: u.edge });
+  }
+  return segs;
+}
+/** Merge neighbouring arcs on one circle so fitted rings share centre and radius exactly (shared with `region-shell.ts`). */
+export function unifyArcRing2D(rg: CurveSegment2[], size: number): CurveSegment2[] {
+  const out = rg.map(g => Object.assign({}, g));
+  for (let i = 0; i < out.length; i++) {
+    const g = out[i]; if (g.kind !== 'arc') continue;
+    const run = [i]; for (let j = i + 1; j < out.length; j++) { const h = out[j]; if (h.kind === 'arc' && dist2(h.c, g.c) < 1e-5 * size && Math.abs(h.r - g.r) < 1e-5 * size) run.push(j); else break; }
+    if (run.length < 2) continue;
+    const arcs = run.map(j => out[j] as Extract<CurveSegment2, { kind: 'arc' }>), c: XY = [arcs.reduce((x, a) => x + a.c[0], 0) / arcs.length, arcs.reduce((x, a) => x + a.c[1], 0) / arcs.length], r = arcs.reduce((x, a) => x + a.r, 0) / arcs.length;
+    const ang = (p: XY) => Math.atan2(p[1] - c[1], p[0] - c[0]);
+    const ends = arcs.map(a => [[a.c[0] + a.r * Math.cos(a.t0), a.c[1] + a.r * Math.sin(a.t0)] as XY, [a.c[0] + a.r * Math.cos(a.t0 + a.sweep), a.c[1] + a.r * Math.sin(a.t0 + a.sweep)] as XY]);
+    run.forEach((j, k) => { const a = arcs[k], t0 = ang(ends[k][0]), t1 = k + 1 < run.length ? ang(ends[k + 1][0]) : ang(ends[k][1]), d = ((t1 - t0) % TAU + TAU) % TAU; out[j] = { ...a, c, r, t0, sweep: a.sweep >= 0 ? (d || TAU) : -(((t0 - t1) % TAU + TAU) % TAU || TAU) }; });
+    i = run[run.length - 1];
+  }
+  return out;
 }
 
 export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin = 'sharp'): Brep {
@@ -581,7 +639,6 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   };
   /** A face's loops as point chains, each coedge as its curve in its direction (and its edge). */
   const usesOf = (f: BrepFace) => f.loops.map(lid => { const l = loops.get(lid)!; return { outer: l.kind === 'outer', uses: l.coedges.map(cid => { const c = coedges.get(cid)!; return { curve: edges.get(c.edge)!.curve, forward: isForward(c), edge: c.edge }; }) }; });
-  const ends = (u: { curve: Curve; forward: boolean }) => { const [t0, t1] = curveDomain(u.curve), a = evaluateCurve(u.curve, t0), b = evaluateCurve(u.curve, t1), m = evaluateCurve(u.curve, (t0 + t1) / 2); return u.forward ? { s: a, m, e: b } : { s: b, m, e: a }; };
   const stops = (edge: string) => stopsAt(meets.get(edge), join) || allMeets.get(edge)?.kind === 'smooth';
   const slabs: Brep[] = [], revolutions: { R: Revolution; face: BrepFace; name: string; sh: Shape }[] = [];
   let usedObliqueGeometry = false;
@@ -602,68 +659,8 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       if (P.bounding) return;
       const { e1, e2, o } = P;
       const to2 = (p: Point): XY => { const d = sub(p, o); return [dot(d, e1), dot(d, e2)]; };
-      const ring = (uses: ReturnType<typeof usesOf>[number]['uses'], allowSampledCurve = false): CurveSegment2[] | null => {
-        const segs: CurveSegment2[] = [];
-        for (const u of uses) {
-          const c = u.curve, { s, m, e } = ends(u);
-          if (isLineCurve(c)) { segs.push({ kind: 'line', a: to2(s), b: to2(e), tag: u.edge }); continue; }
-          // An arc, exact or fitted (a Boolean's curve on a curved face): the circle through its ends and middle, if it lies on it.
-          const circ = circleOf(c);
-          let c2: XY, r: number;
-          let isArc = true;
-          if (circ) { c2 = to2(circ.c); r = circ.r; }
-          else {
-            const [A, B, C] = [to2(s), to2(m), to2(e)], d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
-            if (Math.abs(d) < 1e-12 * size * size) {
-              isArc = false;
-              c2 = [0, 0]; r = 0;
-            } else {
-              const aa = A[0] ** 2 + A[1] ** 2, bb = B[0] ** 2 + B[1] ** 2, cc = C[0] ** 2 + C[1] ** 2;
-              c2 = [(aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / d, (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / d]; r = dist2(A, c2);
-              const [t0, t1] = curveDomain(c);
-              for (let i = 1; i < 16; i++) { const q = to2(evaluateCurve(c, t0 + (t1 - t0) * i / 16)); if (Math.abs(dist2(q, c2) - r) > 1e-6 * size) { isArc = false; break; } }
-            }
-          }
-          if (!isArc) {
-            if (!allowSampledCurve) return null;
-            // Sample smooth non-circular trim curves (e.g. plane-cylinder ellipse on chamfer/drafted wall beside fillet, #5287/#5269)
-            // into chordal line segments; grownRegion extends these side walls into the adjacent slab while keeping the planar offset exact.
-            const [t0, t1] = curveDomain(c);
-            const nSeg = 8;
-            let prev = to2(s);
-            for (let i = 1; i <= nSeg; i++) {
-              const frac = i / nSeg;
-              const tParam = u.forward ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
-              const next = i === nSeg ? to2(e) : to2(evaluateCurve(c, tParam));
-              if (dist2(next, prev) > 1e-9 * size) {
-                segs.push({ kind: 'line', a: prev, b: next, tag: u.edge });
-                prev = next;
-              }
-            }
-            continue;
-          }
-          const ang = (p: Point) => { const q = to2(p); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
-          const a0 = ang(s), ccw = wrap(ang(e) - a0) || TAU, viaM = wrap(ang(m) - a0);
-          segs.push({ kind: 'arc', c: c2, r, t0: a0, sweep: viaM < ccw ? ccw : ccw - TAU, tag: u.edge });
-        }
-        return segs;
-      };
-      // Neighbouring arcs on one circle (a circle a Boolean fitted in pieces) share its centre and
-      // radius exactly, so the ring closes.
-      const unify = (rg: CurveSegment2[]): CurveSegment2[] => {
-        const out = rg.map(g => Object.assign({}, g));
-        for (let i = 0; i < out.length; i++) {
-          const g = out[i]; if (g.kind !== 'arc') continue;
-          const run = [i]; for (let j = i + 1; j < out.length; j++) { const h = out[j]; if (h.kind === 'arc' && dist2(h.c, g.c) < 1e-5 * size && Math.abs(h.r - g.r) < 1e-5 * size) run.push(j); else break; }
-          if (run.length < 2) continue;
-          const arcs = run.map(j => out[j] as Extract<CurveSegment2, { kind: 'arc' }>), c: XY = [arcs.reduce((x, a) => x + a.c[0], 0) / arcs.length, arcs.reduce((x, a) => x + a.c[1], 0) / arcs.length], r = arcs.reduce((x, a) => x + a.r, 0) / arcs.length;
-          const ang = (p: XY) => Math.atan2(p[1] - c[1], p[0] - c[0]);
-          const ends = arcs.map(a => [[a.c[0] + a.r * Math.cos(a.t0), a.c[1] + a.r * Math.sin(a.t0)] as XY, [a.c[0] + a.r * Math.cos(a.t0 + a.sweep), a.c[1] + a.r * Math.sin(a.t0 + a.sweep)] as XY]);
-          run.forEach((j, k) => { const a = arcs[k], t0 = ang(ends[k][0]), t1 = k + 1 < run.length ? ang(ends[k + 1][0]) : ang(ends[k][1]), d = ((t1 - t0) % TAU + TAU) % TAU; out[j] = { ...a, c, r, t0, sweep: a.sweep >= 0 ? (d || TAU) : -(((t0 - t1) % TAU + TAU) % TAU || TAU) }; });
-          i = run[run.length - 1];
-        }
-        return out;
-      };
+      const ring = (uses: ReturnType<typeof usesOf>[number]['uses'], allowSampledCurve = false) => parsePlanarRing2D(uses, to2, size, allowSampledCurve);
+      const unify = (rg: CurveSegment2[]) => unifyArcRing2D(rg, size);
       const L = usesOf(f);
       let parsed = L.map(l => ring(l.uses, false));
       if (parsed.some(r => r === null)) {

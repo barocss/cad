@@ -30,7 +30,7 @@ import { makeDiagnostic } from '../core/barocss-error.js';
  * centre). Then as the plain ring: refined until the lofted contacts lie within `tolMM` of their faces.
  */
 export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: FilletReport; contactFaces: string[]; sides: string[] } {
-  const { r, id, scaleMM, tolMM } = input, sigma = input.convex ? -1 : 1, name = input.names[0], n = input.loop.length;
+  const { r, id, scaleMM, tolMM } = input, secTolMM = input.sectionTolMM ?? 4 * tolMM, sigma = input.convex ? -1 : 1, name = input.names[0], n = input.loop.length;
   const unsupported = (why: string, atPoint?: Point) => new BrepError('GEOMETRY', `CAPABILITY: [VERTEX_BLEND_UNSUPPORTED] edge ${name}: ${why}`, undefined, undefined, {
     diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
     entityIds: [name],
@@ -430,7 +430,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       : N0);
   for (let N = initialN, tries = 0; ; tries++) {
     throwIfCancelled();
-    if (N > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
+    if (N > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${secTolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [], radiiOf: number[] = [], sheetsOf: [Sheet | null, Sheet | null][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const br = breaks[k], a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
@@ -508,7 +508,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     let ball = 0; sols.forEach((st, i) => { ball = Math.max(ball, Math.abs(dist(st.c, st.pA) - radiiOf[i]), Math.abs(dist(st.c, st.pB) - radiiOf[i])); });
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
-    const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));
+    const worst = Math.max(contact / tolMM, report.maxDeviationMM / secTolMM);
     if (worst <= 1 || getFixedStations()) return { brep, contactFaces, sides: As.concat(Bs).map(sd => sd.face.name ?? sd.face.id), report: { edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
     if (tries >= 6) N = 8192;
     else N = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * worst ** 0.25) / 2);

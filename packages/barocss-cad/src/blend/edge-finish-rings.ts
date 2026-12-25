@@ -634,7 +634,11 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
     if (!A.has(toA.id)) { A.add(toA.id); sideA.push(toA); }
     if (!B.has(toB.id)) { B.add(toB.id); sideB.push(toB); }
   }
-  const tolMM = 0.25 * 10 * linearToleranceMM(scaleMM), names = loop.map(l => l.e.name ?? l.e.id);
+  const hasFreeform = loop.some(l => (usesOf.get(l.e.id) ?? []).some(u => u.geometry.kind === 'other'));
+  const maxEdgeTol = hasFreeform ? loop.reduce((m, l) => Math.max(m, l.e.tolerance ?? 0), 0) : 0;
+  const tolMM = 0.25 * 10 * linearToleranceMM(scaleMM);
+  const sectionTolMM = hasFreeform ? Math.max(40 * tolMM, 10 * maxEdgeTol) : undefined;
+  const names = loop.map(l => l.e.name ?? l.e.id);
   if (!chamferProfile) {
     const maxR = options.radii ? Math.max(...options.radii.map(x => x.radius)) : r;
     const cylTol = linearToleranceMM(scaleMM);
@@ -674,7 +678,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
   }
   const { brep, report, contactFaces, sides } = ringFillet(body, {
     ...options, chamfer, loop: loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), facesOf: loop.map(l => usesOf.get(l.e.id)!.map(u => u.face.id)),
-    names, sideA, sideB, start: { wA: into[0].w, wB: into[1].w }, convex, r, id, scaleMM, tolMM, corners,
+    names, sideA, sideB, start: { wA: into[0].w, wB: into[1].w }, convex, r, id, scaleMM, tolMM, ...(sectionTolMM !== undefined ? { sectionTolMM } : {}), corners,
   });
   // (A point of the chain halfway along it: the side of an end plane the fillet lies on.)
   const m = loop[Math.floor(loop.length / 2)], [t0, t1] = curveDomain(m.e.curve), mid = evaluateCurve(m.e.curve, (t0 + t1) / 2);
