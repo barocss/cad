@@ -215,6 +215,7 @@ export const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
 
 /** Exact binomial coefficient C(n, k) for small non-negative integers. */
 export function binomialCoeff(n: number, k: number): number {
+  if (k < 0 || k > n) return 0;
   let value = 1;
   for (let i = 1; i <= k; i++) value = (value * (n - i + 1)) / i;
   return value;

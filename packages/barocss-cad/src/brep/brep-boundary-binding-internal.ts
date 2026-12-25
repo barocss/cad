@@ -7,7 +7,7 @@ import { SectionRationalContext, type SectionRational } from '../section-rationa
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import type { Surface } from '../types.js';
 
-import { isNurbsFace } from './brep-core.js';
+import { isNurbsFace } from './brep-types-internal.js';
 
 interface Graph { x: number[]; z: number[]; xAxis: number; zAxis: number }
 interface ExactGraph { q: SectionRationalContext; x: SectionRational[]; z: SectionRational[]; factor: SectionRational }

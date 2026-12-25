@@ -1,5 +1,6 @@
 // B-rep builder, tolerance growth helpers, and merge helper.
 import { CadNumericPolicy } from '../numeric-policy.js';
+import { bilinearSurface } from '../core/math.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { mergeLineageTables, type BrepLineageTable } from './brep-lineage.js';
@@ -8,6 +9,13 @@ import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { neg } from '../core/vec3.js';
 import {
   BrepError,
+  brepEdgeMaps,
+  coedgeEndVertex,
+  coedgeStartVertex,
+  isForward,
+  isLineCurve,
+  isNurbsFace,
+  orientSense,
   type Brep,
   type BrepBody,
   type BrepCheckReport,
@@ -284,27 +292,7 @@ export function assertBrepShape(brep: unknown, errMsg: string): asserts brep is 
 export const flipSense = (s: 'forward' | 'reversed'): 'forward' | 'reversed' =>
   s === 'forward' ? 'reversed' : 'forward';
 
-/** True when `c` is a degree-1 2-pole straight line segment curve. */
-export const isLineCurve = (c: Curve): boolean => c.degree === 1 && c.controlPoints.length === 2;
-
-/** Construct a degree-(1,1) clamped bilinear NURBS surface from 4 corner points. */
-export const bilinearSurface = (id: string, p00: Point, p01: Point, p10: Point, p11: Point): Surface => ({
-  kind: 'surface',
-  id,
-  degreeU: 1,
-  degreeV: 1,
-  knotsU: [0, 0, 1, 1],
-  knotsV: [0, 0, 1, 1],
-  controlPoints: [[p00, p01], [p10, p11]],
-  weights: [[1, 1], [1, 1]],
-});
-
-/** Build `{ loops, coedges, edges }` id lookup maps for a B-rep. */
-export const brepEdgeMaps = (brep: Brep) => ({
-  loops: indexById(brep.loops),
-  coedges: indexById(brep.coedges),
-  edges: indexById(brep.edges),
-});
+export { bilinearSurface, isLineCurve, brepEdgeMaps, orientSense, coedgeStartVertex, coedgeEndVertex, isNurbsFace, isForward };
 
 /** Visit every coedge on `face` using pre-indexed `loops` and `coedges` maps. */
 export function forEachFaceCoedge(
@@ -339,17 +327,6 @@ export const brepMaps = (brep: Brep) => ({
 /** Signed orientation multiplier (`1` for `'forward'`, `-1` for `'reversed'`). */
 export const senseSign = (s: 'forward' | 'reversed'): 1 | -1 => (s === 'forward' ? 1 : -1);
 
-/** Orient vector `v` according to topological sense (`v` when `'forward'`, `-v` when `'reversed'`). */
-export const orientSense = (v: Point, s: 'forward' | 'reversed'): Point => (s === 'forward' ? v : neg(v));
-
-/** Start vertex id of a directed coedge on `edge`. */
-export const coedgeStartVertex = (ce: { readonly sense: 'forward' | 'reversed' }, edge: { readonly vertices: readonly [string, string] }): string =>
-  ce.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
-
-/** End vertex id of a directed coedge on `edge`. */
-export const coedgeEndVertex = (ce: { readonly sense: 'forward' | 'reversed' }, edge: { readonly vertices: readonly [string, string] }): string =>
-  ce.sense === 'forward' ? edge.vertices[1] : edge.vertices[0];
-
 /** Throw a typed `BrepError('INPUT', ...)` refusal. */
 export function brepInput(detail: string, report?: BrepCheckReport, reason?: BrepErrorReason, diagnostic?: KernelDiagnostic): never {
   throw new BrepError('INPUT', detail, report, reason, diagnostic);
@@ -359,14 +336,6 @@ export function brepInput(detail: string, report?: BrepCheckReport, reason?: Bre
 export function brepGeometry(detail: string, report?: BrepCheckReport, reason?: BrepErrorReason, diagnostic?: KernelDiagnostic): never {
   throw new BrepError('GEOMETRY', detail, report, reason, diagnostic);
 }
-
-/** Type guard: true when `face` carries a parametric NURBS `Surface` (not a `FacetPatch`). */
-export const isNurbsFace = <T extends { readonly surface: Surface | FacetPatch }>(face: T): face is T & { readonly surface: Surface } =>
-  face.surface.kind === 'surface';
-
-/** True when a topological entity has `'forward'` sense. */
-export const isForward = (entity: { readonly sense: string }): boolean =>
-  entity.sense === 'forward';
 
 /** Map every loop id in `brep` to its owning `BrepFace`. */
 export function brepLoopToFace(brep: Brep): Map<string, BrepFace> {

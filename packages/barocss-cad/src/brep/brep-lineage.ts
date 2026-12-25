@@ -11,7 +11,7 @@ import { clamp, midpoint3, dot, clone3 } from '../core/vec3.js';
 
 import { appendToMapArray, addToMapSet } from '../core/kernel-ssot-utils.js';
 
-import { isForward } from './brep-core.js';
+import { isForward } from './brep-types-internal.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';

@@ -2,7 +2,7 @@ import type { Brep, BrepBody, BrepCoedge, BrepEdge, BrepFace, BrepLoop, BrepShel
 
 import { incMapCount } from '../core/kernel-ssot-utils.js';
 
-import { isForward } from './brep-core.js';
+import { isForward } from './brep-types-internal.js';
 
 interface TopologyIndex {
   readonly shells: ReadonlyMap<string, BrepShell>; readonly faces: ReadonlyMap<string, BrepFace>;

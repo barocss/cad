@@ -20,7 +20,7 @@ import {
 import { checkClosedSolidPinchAndCurvedSelfTouch } from './brep-check-pinch.js';
 import { indexById, appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
-import { isLineCurve, brepEdgeMaps, coedgeStartVertex, isNurbsFace, isForward } from './brep-core.js';
+import { isLineCurve, brepEdgeMaps, coedgeStartVertex, isNurbsFace, isForward } from './brep-types-internal.js';
 
 /** Every polyline edge vertex of a facet face is one of its patch's vertices (exactly). */
 function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (kind: string, detail: string) => void): void {

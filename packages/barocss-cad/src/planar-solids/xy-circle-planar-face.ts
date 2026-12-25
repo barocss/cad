@@ -1,6 +1,6 @@
 import { buildXYArc } from '../xy-arc.js';
 import type { XYArcRequest, XYArcResult } from '../xy-arc.js';
-import { validateModel, validateCurve, validateSurface, evaluateCurve, curveDomain, surfaceDomain } from '../core/math.js';
+import { bilinearSurface, validateModel, validateCurve, validateSurface, evaluateCurve, curveDomain, surfaceDomain } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Model, Point, Surface } from '../types.js';
@@ -8,7 +8,6 @@ import type { XYPoint } from '../sketch/xy-profile.js';
 
 import { dist2 } from '../core/vec3.js';
 
-import { bilinearSurface } from '../brep/brep-core.js';
 
 export type XYCircleFaceProfile = Extract<XYArcRequest, { kind: 'circle' }>;
 export interface XYCirclePlanarFaceOptions { faceId: string }

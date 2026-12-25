@@ -259,6 +259,8 @@ test('Layer-0 SSOT pass-2 vec3, collection, NURBS & diagnostic helpers', () => {
   assert.equal(isPlainRecord([1]), false);
   assert.equal(isPlainRecord(null), false);
   assert.equal(binomialCoeff(5, 2), 10);
+  assert.equal(Object.is(binomialCoeff(5, 6), 0), true);
+  assert.equal(Object.is(binomialCoeff(5, -1), 0), true);
 
   const arith = makeCheckedArithmetic(msg => { throw new Error(msg); });
   assert.equal(arith.product(3, 4), 12);

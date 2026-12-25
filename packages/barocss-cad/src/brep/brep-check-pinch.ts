@@ -6,7 +6,7 @@ import type { Maps } from './brep-check-geometry.js';
 
 import { appendToMapArray, isFiniteNum, incMapCount } from '../core/kernel-ssot-utils.js';
 
-import { orientSense, coedgeEndVertex, isNurbsFace } from './brep-core.js';
+import { orientSense, coedgeEndVertex, isNurbsFace } from './brep-types-internal.js';
 
 let _pinchDeps!: PinchCheckDeps;
 export interface PinchCheckDeps {

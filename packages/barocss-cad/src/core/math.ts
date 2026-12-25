@@ -536,6 +536,18 @@ export function makeSurface(
   return { kind: 'surface', id, degreeU, degreeV, knotsU, knotsV, controlPoints, weights };
 }
 
+/** Construct a degree-(1,1) clamped bilinear NURBS surface from 4 corner points. */
+export const bilinearSurface = (id: string, p00: Point, p01: Point, p10: Point, p11: Point): Surface => ({
+  kind: 'surface',
+  id,
+  degreeU: 1,
+  degreeV: 1,
+  knotsU: [0, 0, 1, 1],
+  knotsV: [0, 0, 1, 1],
+  controlPoints: [[p00, p01], [p10, p11]],
+  weights: [[1, 1], [1, 1]],
+});
+
 export function evaluateSurface(surface: Surface, u: number, v: number): Point {
   validateSurface(surface);
   return surfacePoint(surface, u, v);
