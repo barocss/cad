@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { checkBrep } from '@barocss/cad';
 import { emptyDoc, type DocPlane, type SketchNode, type StudioDoc } from '../src/doc/types';
 import { parentsOf, usesOf } from '../src/doc/graph';
 import { renumber } from '../src/doc/renumber';
@@ -8,6 +9,7 @@ import { evaluateDoc } from '../src/engine/evaluate';
 import {
   breakSketchProjectionLink,
   inspectSketchProjections,
+  partSnapshot,
 } from '../src/engine/part';
 
 const TOP_PLANE_Z10: DocPlane = {
@@ -477,4 +479,348 @@ test('#5325: 3D projected rectangle with R=5 corner fillets extrudes without sid
   };
   const bodyPlain = findBodyByNodeIndex(mismatchDoc, 3);
   assert.ok(Math.abs(bodyPlain.volume - 40 * 40 * 10) < 1, `reconciled plain extrude vol ${bodyPlain.volume}`);
+});
+
+test('#5482: parent Box resize (40x30x20 -> 60x40x20) recalculates associative 3D projection + inward 3mm offset (plain & R5 filleted) + Extrude chain with strict B-Rep validity', () => {
+  const topPlaneZ20: DocPlane = { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+
+  // Helper: verify every native solid output passes strict B-Rep check
+  const assertAllStrictBrepsValid = (doc: StudioDoc, label: string) => {
+    const snap = partSnapshot(doc);
+    assert.ok(snap.outputs.length > 0, `${label}: expected outputs`);
+    for (const out of snap.outputs) {
+      const check = checkBrep(out.brep, { strict: true });
+      assert.equal(check.valid, true, `${label}: strict B-Rep failed for ${out.id}: ${JSON.stringify(check)}`);
+    }
+  };
+
+  // Case A: Exact #5482 chain with polygon sketch (including stale outline), inward 3mm offset + R=5 top-right corner fillet, and union Extrude 10mm
+  const filletedInner5Segs: Extract<SketchNode, { profile: 'loop' }>['segments'] = [
+    { kind: 'line', start: [3, 3] },
+    { kind: 'line', start: [37, 3] },
+    { kind: 'arc', start: [37, 22], center: [32, 22], direction: 'ccw' },
+    { kind: 'line', start: [32, 27] },
+    { kind: 'line', start: [3, 27] },
+  ];
+
+  const makeFilletedChainDoc = (w: number, d: number, op: 'new' | 'join' = 'join'): StudioDoc => ({
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [w, d] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'polygon',
+        plane: topPlaneZ20,
+        points: [[0, 0], [40, 0], [40, 30], [0, 30]],
+        // Stale authored outline from 40x30 must NEVER freeze re-projection or offset recomputation!
+        outline: { points: [[0, 0], [40, 0], [40, 30], [0, 30]], hv: { h: [0, 2], v: [1, 3] } },
+        holes: [filletedInner5Segs],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4'], holes: [['e5', 'e6', 'e9', 'e7', 'e8']] },
+        offsets: [{ id: 'off1', source: 'e1', distance: 3, side: 'in', tags: [['e5', 'e6', 'e7', 'e8']] }],
+        offsetSeq: 1,
+        projectedRefs: [
+          {
+            id: 'proj_top_face',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'loop', loop: 'outer' },
+          },
+        ],
+      },
+      op === 'join'
+        ? { kind: 'extrude', sketch: 2, height: 10, op: 'join', target: { node: 1, side: 'solid' } }
+        : { kind: 'extrude', sketch: 2, height: 10 },
+    ],
+  });
+
+  const filletAreaLoss = (1 - Math.PI / 4) * 25; // R=5 single 90-deg corner = 5.3650459 mm^2
+
+  // 1. Initial 40x30x20 Box + joined R2 ring extrude (10mm)
+  const doc40 = makeFilletedChainDoc(40, 30, 'join');
+  assert.equal(inspectSketchProjections(doc40, 2)[0]?.status, 'resolved');
+  const body40 = findBodyByNodeIndex(doc40, 3);
+  const expectedRing40 = (40 * 30 - (34 * 24 - filletAreaLoss)) * 10; // 3,893.65046 mm^3
+  const expectedTotal40 = 40 * 30 * 20 + expectedRing40; // 27,893.65046 mm^3
+  assert.ok(
+    Math.abs((body40.volume ?? 0) - expectedTotal40) < 2,
+    `40x30x20 joined vol ${body40.volume} vs expected ${expectedTotal40}`,
+  );
+  assertAllStrictBrepsValid(doc40, '40x30x20 joined R5');
+
+  // 2. Resize parent Box 40x30x20 -> 60x40x20 -> projected outer becomes 60x40, derived offset becomes 54x34 R5!
+  const doc60 = makeFilletedChainDoc(60, 40, 'join');
+  assert.equal(inspectSketchProjections(doc60, 2)[0]?.status, 'resolved');
+  const body60 = findBodyByNodeIndex(doc60, 3);
+  const expectedRing60 = (60 * 40 - (54 * 34 - filletAreaLoss)) * 10; // 5,693.65046 mm^3
+  const expectedTotal60 = 60 * 40 * 20 + expectedRing60; // 53,693.65046 mm^3
+  assert.ok(
+    Math.abs((body60.volume ?? 0) - expectedTotal60) < 2,
+    `60x40x20 joined vol ${body60.volume} vs expected ${expectedTotal60} (frozen bug was 63893.65)`,
+  );
+  assert.ok(Math.abs(body60.mesh.bounds.max[0] - 60) < 1e-3);
+  assert.ok(Math.abs(body60.mesh.bounds.max[1] - 40) < 1e-3);
+  assert.ok(Math.abs(body60.mesh.bounds.max[2] - 30) < 1e-3);
+  assertAllStrictBrepsValid(doc60, '60x40x20 joined R5');
+
+  // 3. Shrink parent Box so R=5 fillet no longer fits on 5x4 inner offset (11x10x20) -> degrades cleanly to sharp 5x4 offset
+  const docShrunk = makeFilletedChainDoc(11, 10, 'new');
+  const bodyShrunk = findBodyByNodeIndex(docShrunk, 3);
+  const expectedSharpShrunk = (11 * 10 - 5 * 4) * 10; // 900 mm^3
+  assert.ok(
+    Math.abs((bodyShrunk.volume ?? 0) - expectedSharpShrunk) < 1,
+    `shrunk degraded sharp vol ${bodyShrunk.volume} vs expected ${expectedSharpShrunk}`,
+  );
+  assertAllStrictBrepsValid(docShrunk, '11x10x20 shrunk sharp fallback');
+
+  // Case B: Profile/target interoperability (`profile: 'rectangle'` with `target: 'loop'` AND `profile: 'polygon'` with `target: 'rectangle'`) + region Extrude (`region: 0`)
+  const rectWithLoopTarget: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'rectangle',
+        plane: topPlaneZ20,
+        min: [0, 0],
+        max: [40, 30],
+        holes: [[
+          { kind: 'line', start: [3, 3] },
+          { kind: 'line', start: [37, 3] },
+          { kind: 'line', start: [37, 27] },
+          { kind: 'line', start: [3, 27] },
+        ]],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4'], holes: [['e5', 'e6', 'e7', 'e8']] },
+        offsets: [{ id: 'off1', source: 'e1', distance: 3, side: 'in', tags: [['e5', 'e6', 'e7', 'e8']] }],
+        offsetSeq: 1,
+        projectedRefs: [
+          {
+            id: 'proj_rect_via_loop',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'loop', loop: 'outer' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 10, region: 0 },
+    ],
+  };
+  assert.equal(inspectSketchProjections(rectWithLoopTarget, 2)[0]?.status, 'resolved');
+  const regionBody60 = findBodyByNodeIndex(rectWithLoopTarget, 3);
+  const expectedSharpRing60 = (60 * 40 - 54 * 34) * 10; // 5,640 mm^3
+  assert.ok(
+    Math.abs((regionBody60.volume ?? 0) - expectedSharpRing60) < 1,
+    `region:0 extrude vol ${regionBody60.volume} vs expected ${expectedSharpRing60}`,
+  );
+  assertAllStrictBrepsValid(rectWithLoopTarget, 'rectangle+loop+offset+region:0');
+
+  // breakSketchProjectionLink bakes both projected outer 60x40 and recomputed 54x34 offset
+  const bakedDoc = breakSketchProjectionLink(rectWithLoopTarget, 2, 'proj_rect_via_loop');
+  const bakedSketch = bakedDoc.nodes[2] as Extract<SketchNode, { profile: 'rectangle' }>;
+  assert.equal(bakedSketch.projectedRefs, undefined);
+  assert.deepEqual(bakedSketch.min, [0, 0]);
+  assert.deepEqual(bakedSketch.max, [60, 40]);
+  const bakedBody = findBodyByNodeIndex(bakedDoc, 3);
+  assert.ok(Math.abs((bakedBody.volume ?? 0) - expectedSharpRing60) < 1);
+
+  // Case C: Non-finite sketch plane degrades cleanly to broken diagnostic without crashing
+  const nonFinitePlaneDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'rectangle',
+        plane: { origin: [0, 0, Number.NaN], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        min: [0, 0],
+        max: [40, 30],
+        projectedRefs: [
+          {
+            id: 'proj_nan_plane',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'rectangle' },
+          },
+        ],
+      },
+    ],
+  };
+  const nanStatuses = inspectSketchProjections(nonFinitePlaneDoc, 2);
+  assert.equal(nanStatuses.length, 1);
+  assert.equal(nanStatuses[0].status, 'broken');
+  assert.match(nanStatuses[0].reason ?? '', /non-finite|degenerate/i);
+
+  // Case D: Non-convex L-shape parent solid + associative projection + inward 2mm offset + Extrude (Pillar 2)
+  const makeLShapeChainDoc = (outerSpan: number): StudioDoc => ({
+    ...emptyDoc(),
+    nodes: [
+      {
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [outerSpan, 0] },
+          { kind: 'line', start: [outerSpan, 15] },
+          { kind: 'line', start: [15, 15] },
+          { kind: 'line', start: [15, outerSpan] },
+          { kind: 'line', start: [0, outerSpan] },
+        ],
+      },
+      { kind: 'extrude', sketch: 0, height: 10 },
+      {
+        kind: 'sketch',
+        profile: 'loop',
+        plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [30, 0] },
+          { kind: 'line', start: [30, 15] },
+          { kind: 'line', start: [15, 15] },
+          { kind: 'line', start: [15, 30] },
+          { kind: 'line', start: [0, 30] },
+        ],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4', 'e5', 'e6'] },
+        offsets: [{ id: 'off1', source: 'e1', distance: 2, side: 'in' }],
+        offsetSeq: 1,
+        projectedRefs: [
+          {
+            id: 'proj_l_top',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'loop', loop: 'outer' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 5 },
+    ],
+  });
+  const lDoc40 = makeLShapeChainDoc(40);
+  const lBody40 = findBodyByNodeIndex(lDoc40, 3);
+  // Outer L area = 40*15 + 25*15 = 975 mm^2; inner L (inward 2mm): arm width 11, arm spans 36 -> 36*11 + 25*11 = 671 mm^2
+  // Ring area = 975 - 671 = 304 mm^2, height 5 -> 1,520 mm^3
+  const expectedLVol40 = (975 - 671) * 5;
+  assert.ok(
+    Math.abs((lBody40.volume ?? 0) - expectedLVol40) < 1,
+    `L-shape projected+offset extrude vol ${lBody40.volume} vs expected ${expectedLVol40}`,
+  );
+  assertAllStrictBrepsValid(lDoc40, 'L-shape projected+offset');
+
+  // Case E: polygon & unfilleted loop with target: { kind: 'rectangle' } + associative 2D linear pattern
+  const polyRectTargetDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'polygon',
+        plane: topPlaneZ20,
+        points: [[0, 0], [40, 0], [40, 30], [0, 30]],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4'] },
+        projectedRefs: [
+          {
+            id: 'proj_poly_rect',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'rectangle' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 5 },
+    ],
+  };
+  const polyRectBody = findBodyByNodeIndex(polyRectTargetDoc, 3);
+  assert.ok(Math.abs((polyRectBody.volume ?? 0) - 60 * 40 * 5) < 1);
+  assertAllStrictBrepsValid(polyRectTargetDoc, 'polygon+rectangle-target');
+
+  const unfilletedLoopRectTargetDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'loop',
+        plane: topPlaneZ20,
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [40, 0] },
+          { kind: 'line', start: [40, 30] },
+          { kind: 'line', start: [0, 30] },
+        ],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4'] },
+        projectedRefs: [
+          {
+            id: 'proj_loop_rect',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'rectangle' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 5 },
+    ],
+  };
+  const loopRectBody = findBodyByNodeIndex(unfilletedLoopRectTargetDoc, 3);
+  assert.ok(Math.abs((loopRectBody.volume ?? 0) - 60 * 40 * 5) < 1);
+  assertAllStrictBrepsValid(unfilletedLoopRectTargetDoc, 'unfilleted-loop+rectangle-target');
+
+  // Associative 2D linear pattern synced from projected rectangle (2 copies along +X with spacing 80 -> 2 * (60*40*5) = 24,000 mm^3)
+  const patternedProjDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'rectangle',
+        plane: topPlaneZ20,
+        min: [0, 0],
+        max: [40, 30],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4'] },
+        patterns: [
+          {
+            kind: 'linear',
+            id: 'pat1',
+            sourceShapeIds: ['e1'],
+            count1: 2,
+            spacing1: 80,
+            angle1Deg: 0,
+            count2: 1,
+            spacing2: 0,
+            angle2Deg: 90,
+            generatedShapeIds: ['pat_pat1_1_0'],
+          },
+        ],
+        projectedRefs: [
+          {
+            id: 'proj_pat_rect',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'rectangle' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 5 },
+    ],
+  };
+  const patBody = findBodyByNodeIndex(patternedProjDoc, 3);
+  assert.ok(Math.abs((patBody.volume ?? 0) - 2 * 60 * 40 * 5) < 2, `patterned projected vol ${patBody.volume}`);
+  assertAllStrictBrepsValid(patternedProjDoc, 'projected+associative-pattern');
 });

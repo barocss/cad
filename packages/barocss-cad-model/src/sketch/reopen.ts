@@ -6,8 +6,9 @@ import type { SketchShape } from './types';
 import { openOutlineSegments, outlineSegments, slotSegments, type P2 } from './profile';
 import { toLocal, xyPlane } from './plane';
 import { commitDimension, dimensionValue, drivingDimensionValue, rulesWithoutCircle, type Polygon } from './rules';
-import { loopOf, outlineOf } from './loops';
+import { loopOf, openProfileOf, outlineOf, profileOf } from './loops';
 import { nextIdOf, tagsOf } from './entityIds';
+import { syncAssociativeSketchPatterns } from './associativePattern';
 import { nurbsSegmentToCubicBezier, wellFormedBezier, wellFormedBezierSegment } from './bezier';
 import { wellFormedEquationCurve } from './equationCurve';
 import type { SplineDef } from './spline';
@@ -17,7 +18,7 @@ import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem, patternsWithoutCircle } from './linearPattern';
 import { sketchTextsToShapes } from './explodeText';
-import { rebuildSketchNodeWithOffsets, tagReopenedOffsetShapes } from './offsets';
+import { hasMultiInstanceOffset, rebuildSketchNodeWithOffsets, tagReopenedOffsetShapes } from './offsets';
 
 type Params = Readonly<Record<string, number>>;
 
@@ -151,13 +152,75 @@ function resolveSketchExpressions(node: SketchNode, params: Params): SketchNode 
   return out;
 }
 
-/** The sketch node with every parameterized `Dim` reference/expression replaced by its value now and associative offsets recomputed. */
+function rebuildSketchNodeWithPatterns(
+  resolvedBaseNode: SketchNode,
+  extractedShapes: readonly SketchShape[],
+  params: Params,
+): SketchNode {
+  const patterns = resolvedBaseNode.patterns;
+  if (!patterns?.length) return resolvedBaseNode;
+  const synced = syncAssociativeSketchPatterns(extractedShapes, patterns);
+  const allShapes = synced.shapes;
+  const construction = allShapes.filter(s => s.construction);
+  const activeShapes = allShapes.filter(s => !s.construction);
+  const hasOpen = activeShapes.some(s => (s.kind === 'polygon' && !s.closed) || s.kind === 'bezier');
+  let rebuilt: SketchNode;
+  if (hasOpen) {
+    const plane = resolvedBaseNode.plane
+      ? {
+          origin: resolvedBaseNode.plane.origin as [number, number, number],
+          normal: resolvedBaseNode.plane.normal as [number, number, number],
+          xAxis: resolvedBaseNode.plane.xAxis as [number, number, number],
+        }
+      : xyPlane();
+    const res = openProfileOf(activeShapes, plane, params);
+    if ('error' in res) throw refusal('VALUE', res.error);
+    rebuilt = res.node;
+  } else {
+    const res = profileOf(activeShapes, params, {
+      allowNested: hasMultiInstanceOffset(resolvedBaseNode.offsets, params),
+    });
+    if ('error' in res) throw refusal('VALUE', res.error);
+    rebuilt = res.node;
+  }
+  const extraMeta = resolvedBaseNode as SketchNode & { id?: string; name?: string; suppressed?: boolean };
+  const planeFields: Partial<SketchNode> = resolvedBaseNode.planeRef !== undefined
+    ? { planeRef: resolvedBaseNode.planeRef }
+    : resolvedBaseNode.plane !== undefined
+      ? { plane: resolvedBaseNode.plane }
+      : resolvedBaseNode.on !== undefined
+        ? { on: resolvedBaseNode.on }
+        : {};
+  return {
+    ...rebuilt,
+    ...planeFields,
+    ...(extraMeta.id !== undefined ? { id: extraMeta.id } : {}),
+    ...(extraMeta.name !== undefined ? { name: extraMeta.name } : {}),
+    ...(extraMeta.suppressed !== undefined ? { suppressed: extraMeta.suppressed } : {}),
+    ...(resolvedBaseNode.references?.length ? { references: resolvedBaseNode.references } : {}),
+    ...(resolvedBaseNode.texts?.length ? { texts: resolvedBaseNode.texts } : {}),
+    ...(resolvedBaseNode.projectedRefs?.length ? { projectedRefs: resolvedBaseNode.projectedRefs } : {}),
+    ...(construction.length ? { construction } : {}),
+    ...(resolvedBaseNode.offsets?.length ? { offsets: resolvedBaseNode.offsets } : {}),
+    ...(resolvedBaseNode.offsetSeq !== undefined ? { offsetSeq: resolvedBaseNode.offsetSeq } : {}),
+    ...(synced.patterns.length ? { patterns: synced.patterns } : {}),
+  } as SketchNode;
+}
+
+/** The sketch node with every parameterized `Dim` reference/expression replaced by its value now and associative offsets/patterns recomputed. */
 export function resolveSketchDims(node: SketchNode, params: Params = {}): SketchNode {
-  const resolved = resolveBaseSketchDims(node, params);
-  if (!resolved.offsets?.length) return resolved;
-  const extracted = extractSketchShapes(resolved, resolved, params);
-  const all = [...(extracted.shape ? [extracted.shape] : []), ...extracted.done];
-  return rebuildSketchNodeWithOffsets(resolved, all, resolved.offsets, params);
+  let out = resolveBaseSketchDims(node, params);
+  if (out.offsets?.length) {
+    const extracted = extractSketchShapes(out, out, params);
+    const all = [...(extracted.shape ? [extracted.shape] : []), ...extracted.done];
+    out = rebuildSketchNodeWithOffsets(out, all, out.offsets, params);
+  }
+  if (out.patterns?.length) {
+    const extracted = extractSketchShapes(out, out, params);
+    const all = [...(extracted.shape ? [extracted.shape] : []), ...extracted.done];
+    out = rebuildSketchNodeWithPatterns(out, all, params);
+  }
+  return out;
 }
 
 const sameIds = (a: readonly string[] | undefined, b: readonly string[]) => !!a && a.length === b.length && a.every((x, i) => x === b[i]);
