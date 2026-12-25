@@ -710,8 +710,8 @@ export function renumbered(brep: Brep, id: string): Brep {
   nameEdges(renamed);
   return { ...brep, faces, edges: renamed };
 }
-/** Tools meeting over a face or a volume, in groups: bounding boxes overlapping in at least two directions. */
-export function touchingGroups(tools: Brep[]): Brep[][] {
+/** Tools meeting over a face or a volume, in groups (connected components) and disjoint batches (greedy coloring, analytic-only tools first). */
+export function touchingGroups(tools: Brep[]): { groups: Brep[][]; batches: Brep[][] } {
   const tight = (b: Brep) => { const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
     for (const e of b.edges) for (const q of e.curve.controlPoints) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
     for (const f of b.faces) if (isNurbsFace(f) && !planar(f.surface)) for (const row of f.surface.controlPoints) for (const q of row) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
@@ -721,7 +721,14 @@ export function touchingGroups(tools: Brep[]): Brep[][] {
   const root = tools.map((_, i) => i), find = (x: number): number => root[x] === x ? x : (root[x] = find(root[x]));
   for (let i = 0; i < tools.length; i++) for (let j = i + 1; j < tools.length; j++) if (meet(boxes[i], boxes[j])) root[find(i)] = find(j);
   const members = new Map<number, Brep[]>(); tools.forEach((t, i) => members.set(find(i), [...(members.get(find(i)) ?? []), t]));
-  return [...members.values()];
+  const isFree = (b: Brep) => b.faces.some(f => f.analytic ? f.analytic.kind !== 'plane' && f.analytic.kind !== 'cylinder' : isNurbsFace(f) && !planar(f.surface));
+  const order = tools.map((t, i) => ({ i, free: isFree(t) ? 1 : 0 })).sort((a, b) => a.free - b.free || a.i - b.i);
+  const batchIdx: number[][] = [];
+  for (const { i } of order) {
+    const slot = batchIdx.find(b => b.every(j => !meet(boxes[i], boxes[j])));
+    if (slot) slot.push(i); else batchIdx.push([i]);
+  }
+  return { groups: [...members.values()], batches: batchIdx.map(b => b.map(i => tools[i])) };
 }
 /** Several B-reps apart from each other (or touching along lines) as one B-rep of several bodies. */
 export function combine(breps: Brep[], id: string): Brep {
