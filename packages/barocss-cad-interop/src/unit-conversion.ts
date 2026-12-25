@@ -60,7 +60,11 @@ export function convertLength(value: number, fromUnit: LengthUnit, toUnit: Lengt
   if (fromUnit === toUnit) {
     return value;
   }
-  return value * getLengthScaleFactor(fromUnit, toUnit);
+  const result = value * getLengthScaleFactor(fromUnit, toUnit);
+  if (!Number.isFinite(result)) {
+    throw new RangeError(`Converted length overflowed finite range: ${value} ${fromUnit} -> ${toUnit}`);
+  }
+  return result;
 }
 
 /**
@@ -86,7 +90,15 @@ export function convertPoint3(
   if (scale === 1) {
     return [point[0], point[1], point[2]];
   }
-  return [point[0] * scale, point[1] * scale, point[2] * scale];
+  const x = point[0] * scale;
+  const y = point[1] * scale;
+  const z = point[2] * scale;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new RangeError(
+      `Converted point overflowed finite range: [${point[0]}, ${point[1]}, ${point[2]}] ${fromUnit} -> ${toUnit}`,
+    );
+  }
+  return [x, y, z];
 }
 
 /**

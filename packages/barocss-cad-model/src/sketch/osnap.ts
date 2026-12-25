@@ -32,10 +32,14 @@ const roundModelSnap = (point: XY): XY => [Math.round(point[0] * 1e4) / 1e4, Mat
 const inRange = (point: XY) => point.every(c => Number.isFinite(c) && Math.abs(c) <= CadNumericPolicy.coordinateAbs);
 
 function arcMiddle(a: XY, b: XY, bulge: number): XY | null {
-  if (!Number.isFinite(bulge) || !inRange(a) || !inRange(b)) return null;
+  if (!Number.isFinite(bulge) || bulge === 0 || !inRange(a) || !inRange(b)) return null;
   const x = b[0] - a[0], y = b[1] - a[1];
   if (Math.hypot(x, y) <= CadNumericPolicy.linearTolerance) return null;
-  if (!Number.isFinite(arcOf(a, b, bulge).radius)) return null;
+  try {
+    if (!Number.isFinite(arcOf(a, b, bulge).radius)) return null;
+  } catch {
+    return null;
+  }
   // The signed sagitta is half the chord times the bulge, toward the right of A→B.
   // This gives the half-sweep point without subtracting a large centre and radius.
   const [u, v] = mid(a, b);

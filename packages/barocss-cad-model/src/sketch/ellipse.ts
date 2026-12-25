@@ -20,7 +20,11 @@ export interface EllipseDef { center: [number, number]; rx: number; ry: number; 
 
 type Poly = Extract<SketchShape, { kind: 'polygon' }>;
 /** An angle in degrees as stored: in [0, 360), never -0. */
-export const normalAngle = (a: number): number => { const r = ((a % 360) + 360) % 360; return r === 0 ? 0 : r; };
+export const normalAngle = (a: number): number => {
+  if (!Number.isFinite(a)) throw new RangeError(`Ellipse angle must be a finite number, received ${a}`);
+  const r = ((a % 360) + 360) % 360;
+  return r === 0 ? 0 : r;
+};
 const copyDef = (d: EllipseDef): EllipseDef => ({ center: [d.center[0], d.center[1]], rx: d.rx, ry: d.ry, angle: normalAngle(d.angle) });
 
 /** The fit points (parameter steps 2πk/N from the +rx end) and the tangent directions there in degrees. */
@@ -36,6 +40,8 @@ function fitOf(d: EllipseDef): { fit: P2[]; handles: number[] } {
 
 /** The ellipse as a closed polygon outline of tangent arcs: 2 × ELLIPSE_POINTS points, the fit points at the even indices. */
 export function ellipseOutline(d: EllipseDef): { points: P2[]; bulges: number[] } {
+  const why = ellipseShapeError(d);
+  if (why) throw new RangeError(why);
   const { fit, handles } = fitOf(d);
   return splineOutline(fit, true, handles);
 }

@@ -10,27 +10,51 @@ export type LoopSegment =
 
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
 const cross = (a: P2, b: P2) => a[0] * b[1] - a[1] * b[0];
+const isFinitePt = (p: P2): boolean => Number.isFinite(p[0]) && Number.isFinite(p[1]);
 /** v on the 1e-6 mm grid (never −0). */
 
-/** Bulge of the arc from a to b that passes through p; 0 when p is (nearly) on the chord line. */
+/** Bulge of the arc from a to b that passes through p; 0 when p is (nearly) on the chord line or inputs are non-finite. */
 export function bulgeThrough(a: P2, b: P2, p: P2): number {
+  if (!isFinitePt(a) || !isFinitePt(b) || !isFinitePt(p)) return 0;
   const pa = sub(a, p), pb = sub(b, p);
   const chord = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  if (chord < 1e-9 || Math.abs(cross(sub(b, a), sub(p, a))) / chord < chord * 0.02) return 0;
-  const inscribed = Math.acos(Math.max(-1, Math.min(1, (pa[0] * pb[0] + pa[1] * pb[1]) / (Math.hypot(...pa) * Math.hypot(...pb)))));
+  const dPa = Math.hypot(...pa), dPb = Math.hypot(...pb);
+  if (!Number.isFinite(chord) || chord < 1e-9 || !Number.isFinite(dPa) || !Number.isFinite(dPb) || dPa < 1e-12 || dPb < 1e-12) return 0;
+  const cr = cross(sub(b, a), sub(p, a));
+  if (!Number.isFinite(cr) || Math.abs(cr) / chord < chord * 0.02) return 0;
+  const inscribed = Math.acos(Math.max(-1, Math.min(1, (pa[0] * pb[0] + pa[1] * pb[1]) / (dPa * dPb))));
+  const tanHalf = Math.tan(inscribed / 2);
+  if (!Number.isFinite(tanHalf) || Math.abs(tanHalf) < 1e-15) return 0;
   // A counter-clockwise arc from a to b bulges to the right of the chord.
-  const sign = cross(sub(b, a), sub(p, a)) < 0 ? 1 : -1;
-  return sign / Math.tan(inscribed / 2);
+  const sign = cr < 0 ? 1 : -1;
+  const bulge = sign / tanHalf;
+  return Number.isFinite(bulge) ? bulge : 0;
 }
 
 export interface Arc { center: P2; radius: number; start: number; sweep: number }
 /** Centre, radius and signed sweep of the arc a→b with this bulge. */
 export function arcOf(a: P2, b: P2, bulge: number): Arc {
-  const c = Math.hypot(b[0] - a[0], b[1] - a[1]); const m: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  if (!isFinitePt(a) || !isFinitePt(b)) {
+    throw new RangeError('arcOf requires finite start and end points.');
+  }
+  if (!Number.isFinite(bulge) || bulge === 0) {
+    throw new RangeError(`arcOf requires a non-zero finite bulge, received ${bulge}.`);
+  }
+  const c = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError('arcOf requires distinct endpoints with positive finite chord length.');
+  }
+  const m: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const n: P2 = [-(b[1] - a[1]) / c, (b[0] - a[0]) / c]; // left normal of the chord
   const d = (c / 2) * (1 - bulge * bulge) / (2 * bulge);
   const center: P2 = [m[0] + n[0] * d, m[1] + n[1] * d];
-  return { center, radius: Math.hypot(a[0] - center[0], a[1] - center[1]), start: Math.atan2(a[1] - center[1], a[0] - center[0]), sweep: 4 * Math.atan(bulge) };
+  const radius = Math.hypot(a[0] - center[0], a[1] - center[1]);
+  const start = Math.atan2(a[1] - center[1], a[0] - center[0]);
+  const sweep = 4 * Math.atan(bulge);
+  if (!isFinitePt(center) || !Number.isFinite(radius) || !Number.isFinite(start) || !Number.isFinite(sweep)) {
+    throw new RangeError('arcOf produced non-finite arc geometry.');
+  }
+  return { center, radius, start, sweep };
 }
 export function radiusToBulge(a: P2, b: P2, radius: number, sign: number): number | null {
   const halfChord = Math.hypot(b[0] - a[0], b[1] - a[1]) / 2;
@@ -83,8 +107,11 @@ export function inferredHV(
 ): { h: number[]; v: number[] } {
   const h: number[] = [], v: number[] = [], n = points.length;
   for (let i = 0; i < n; i++) {
-    if (bulges?.[i] || beziers?.[i]) continue;
-    const a = points[i], b = points[(i + 1) % n]; if (a[1] === b[1]) h.push(i); else if (a[0] === b[0]) v.push(i);
+    const bulge = bulges?.[i];
+    if (beziers?.[i] || (bulge !== undefined && (!Number.isFinite(bulge) || bulge !== 0))) continue;
+    const a = points[i], b = points[(i + 1) % n];
+    if (!isFinitePt(a) || !isFinitePt(b)) continue;
+    if (a[1] === b[1]) h.push(i); else if (a[0] === b[0]) v.push(i);
   }
   return { h, v };
 }

@@ -4,6 +4,7 @@ type Point = [number, number];
 
 /** Decode a DXF polyline segment. A null result is read as a straight segment. */
 export function dxfBulge(a: Point, b: Point, bulge: number, type: string): { center: Point; radius: number; sweep: number } | null {
+  if (!Number.isFinite(bulge)) throw refusal('DXF_MALFORMED', `a ${type} bulge is nonfinite`);
   if (bulge === 0) return null;
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const chord = Math.hypot(dx, dy);

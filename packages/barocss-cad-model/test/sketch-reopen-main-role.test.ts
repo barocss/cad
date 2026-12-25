@@ -3,8 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { editFields } from '../src/app/editFields';
-import { rebindDims, reopenedOrder, sketchShapes } from '../src/sketch/reopen';
-import { profileOf } from '../src/sketch/loops';
+import { loopShape, openLoopShape, rebindDims, reopenedOrder, sketchShapes } from '../src/sketch/reopen';
+import { circleRelation, loopOf, openShapeNode, profileOf, shapeNode, shapeOutline } from '../src/sketch/loops';
 import { joinOpen, splitAt } from '../src/sketch/trim';
 import { attachCircle, sketchClick, startPicking } from '../src/sketch/select';
 import { commitDimension, rulesWithoutCircle } from '../src/sketch/rules';
@@ -258,4 +258,71 @@ test('open 3-pt arc reopen deduplicates identical non-construction open arc copy
   const reopened2 = sketchShapes(withGenuineRef);
   assert.equal(reopened2.done.length, 1);
   assert.equal(reopened2.done[0].construction, true);
+});
+
+test('#5430 loops and reopen reject non-finite coordinates, bulges, Bézier CPs, and circle centers/radii', () => {
+  // 1. shapeNode must return null on NaN Bézier CPs (never silently flatten to 'line')
+  const badBezPoly: SketchShape = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [100, 0], [100, 50], [0, 50]],
+    beziers: [{ cp1: [Number.NaN, 0], cp2: [70, 50] }, null, null, null],
+  };
+  assert.equal(shapeNode(badBezPoly), null);
+
+  // 2. openShapeNode must return null on Infinity bulge or NaN points/beziers
+  assert.equal(
+    openShapeNode({ kind: 'polygon', closed: false, points: [[0, 0], [50, 0]], bulges: [Number.POSITIVE_INFINITY, 0] }),
+    null,
+  );
+  assert.equal(
+    openShapeNode({ kind: 'polygon', closed: false, points: [[0, Number.NaN], [50, 0]] }),
+    null,
+  );
+  assert.equal(
+    openShapeNode({
+      kind: 'polygon',
+      closed: false,
+      points: [[0, 0], [50, 0]],
+      beziers: [{ cp1: [10, Number.POSITIVE_INFINITY], cp2: [40, 10] }, null],
+    }),
+    null,
+  );
+
+  // 3. circleRelation must refuse NaN/Infinity center or non-positive radius instead of returning 'outside'
+  const validQuad: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [100, 0], [100, 100], [0, 100]],
+  };
+  assert.throws(() => circleRelation(validQuad, { c: [Number.NaN, 50], r: 5 }), RangeError);
+  assert.throws(() => circleRelation(validQuad, { c: [50, 50], r: Number.NaN }), RangeError);
+  assert.throws(() => circleRelation(validQuad, { c: [50, 50], r: 0 }), RangeError);
+
+  // 4. shapeOutline and loopOf must not leak NaN
+  assert.deepEqual(shapeOutline({ kind: 'rectangle', a: [0, 0], b: [Number.NaN, 10] }), []);
+  assert.deepEqual(shapeOutline({ kind: 'circle', c: [0, 0], r: Number.NaN }), []);
+  assert.deepEqual(shapeOutline(badBezPoly), []);
+  assert.throws(
+    () => loopOf({ kind: 'sketch', profile: 'circle', center: [0, 0], radius: Number.NaN } as SketchNode),
+    RangeError,
+  );
+  assert.throws(
+    () => loopOf({ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [Number.POSITIVE_INFINITY, 10] } as SketchNode),
+    RangeError,
+  );
+
+  // 5. openLoopShape and loopShape must return null on NaN/Infinity segments
+  assert.equal(
+    openLoopShape([{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [Number.NaN, 10] }], [20, 20]),
+    null,
+  );
+  assert.equal(
+    loopShape([{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [10, 0] }, { kind: 'line', start: [Number.NaN, 10] }]),
+    null,
+  );
+  assert.equal(
+    loopShape([{ kind: 'arc', start: [10, 0], center: [Number.NaN, 0], direction: 'ccw' }]),
+    null,
+  );
 });

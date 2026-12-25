@@ -65,3 +65,18 @@ test('validation rejects non-finite numbers and unsupported units', () => {
   assert.throws(() => getLengthScaleFactor('mm', 'px'), RangeError);
   assert.throws(() => convertPoint3([0, Number.NaN, 1], 'mm', 'm'), RangeError);
 });
+
+test('#5369 convertLength, convertPoint3, and scaleBoundingBox throw RangeError on finite overflow', () => {
+  assert.throws(() => convertLength(1e308, 'm', 'mm'), RangeError);
+  assert.throws(() => convertLength(-1e308, 'm', 'mm'), RangeError);
+  assert.throws(() => normalizeLengthToMm(1e308, 'm'), RangeError);
+  assert.throws(() => convertPoint3([1e308, 0, 0], 'm', 'mm'), RangeError);
+  assert.throws(() => convertPoint3([0, -1e308, 0], 'ft', 'mil'), RangeError);
+  assert.throws(
+    () => scaleBoundingBox({ min: [0, 0, 0], max: [0, 0, 1e308] }, 'm', 'mm'),
+    RangeError,
+  );
+  // Identity conversion of large finite values does not overflow and stays exact.
+  assert.equal(convertLength(1e308, 'mm', 'mm'), 1e308);
+  assert.deepEqual(convertPoint3([1e308, -1e308, 0], 'mm', 'mm'), [1e308, -1e308, 0]);
+});

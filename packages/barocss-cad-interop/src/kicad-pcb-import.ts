@@ -1570,7 +1570,16 @@ function computeBoardImportFromRaw(
 ): KicadPcbImportResult {
   const diagnostics: string[] = [];
   const [ox, oy] = resolveOriginOffset(raw, options.origin ?? 'board-center');
-  const thicknessMM = Math.max(0.1, raw.thicknessMM || 1.6);
+  if (!Number.isFinite(raw.thicknessMM) || raw.thicknessMM <= 0) {
+    throw new RangeError(
+      `Invalid KiCad board thickness (${raw.thicknessMM}): thickness must be a positive finite number in mm`,
+    );
+  }
+  let thicknessMM = raw.thicknessMM;
+  if (thicknessMM < 0.1) {
+    diagnostics.push(`Board thickness ${raw.thicknessMM} mm is below minimum 0.1 mm; clamped to 0.1 mm.`);
+    thicknessMM = 0.1;
+  }
   const stitchTol = options.stitchToleranceMM ?? 0.02;
   const { outers, cutouts } = buildEdgeCutsLoops(raw, ox, oy, stitchTol);
 

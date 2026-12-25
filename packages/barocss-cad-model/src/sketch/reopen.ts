@@ -347,6 +347,7 @@ export function rebindDims(stored: SketchNode, next: SketchNode, params: Params 
 }
 
 const pt = (p: readonly unknown[]): P2 => [Number(p[0]), Number(p[1])];
+const isFinitePt = (p: P2): boolean => Number.isFinite(p[0]) && Number.isFinite(p[1]);
 
 /** A stored spline definition only when well-formed (else ignored). */
 function wellFormedSpline(x: unknown): SplineDef | null {
@@ -389,8 +390,9 @@ export function openLoopShape(segments: readonly LoopSegment[], end?: readonly [
     : last.kind === 'nurbs'
       ? (last.controlPoints.length ? pt(last.controlPoints[last.controlPoints.length - 1]) : null)
       : last.end ? pt(last.end) : null;
-  if (!endPt) return null;
+  if (!endPt || !isFinitePt(endPt)) return null;
   const starts = segments.map(s => pt(s.start));
+  if (!starts.every(isFinitePt)) return null;
   const points = [...starts, endPt];
   const beziers: ({ cp1: P2; cp2: P2 } | null)[] = [];
   let hasBeziers = false;
@@ -408,11 +410,14 @@ export function openLoopShape(segments: readonly LoopSegment[], end?: readonly [
     beziers.push(null);
     if (s.kind !== 'arc') { bulges.push(0); continue; }
     const c = pt(s.center), a = points[i], b = points[i + 1];
+    if (!isFinitePt(c)) return null;
     const u = [a[0] - c[0], a[1] - c[1]], w = [b[0] - c[0], b[1] - c[1]];
     let sweep = Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]);
     if (s.direction === 'ccw' && sweep <= 0) sweep += 2 * Math.PI;
     if (s.direction === 'cw' && sweep >= 0) sweep -= 2 * Math.PI;
-    bulges.push(Math.tan(sweep / 4));
+    const bulge = Math.tan(sweep / 4);
+    if (!Number.isFinite(bulge)) return null;
+    bulges.push(bulge);
   }
   bulges.push(0);
   beziers.push(null);
@@ -425,9 +430,13 @@ export function loopShape(segments: readonly LoopSegment[]): SketchShape | null 
   if (segments.length === 1) {
     const s = segments[0]; if (s.kind !== 'arc') return null;
     const c = pt(s.center), a = pt(s.start);
-    return { kind: 'circle', c, r: Math.hypot(a[0] - c[0], a[1] - c[1]) };
+    if (!isFinitePt(c) || !isFinitePt(a)) return null;
+    const r = Math.hypot(a[0] - c[0], a[1] - c[1]);
+    if (!Number.isFinite(r) || !(r > 0)) return null;
+    return { kind: 'circle', c, r };
   }
   const points = segments.map(s => pt(s.start)), n = points.length;
+  if (!points.every(isFinitePt)) return null;
   const beziers: ({ cp1: P2; cp2: P2 } | null)[] = [];
   let hasBeziers = false;
   const bulges: number[] = [];
@@ -444,11 +453,14 @@ export function loopShape(segments: readonly LoopSegment[]): SketchShape | null 
     beziers.push(null);
     if (s.kind !== 'arc') { bulges.push(0); continue; }
     const c = pt(s.center), a = points[i], b = points[(i + 1) % n];
+    if (!isFinitePt(c)) return null;
     const u = [a[0] - c[0], a[1] - c[1]], w = [b[0] - c[0], b[1] - c[1]];
     let sweep = Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]);
     if (s.direction === 'ccw' && sweep <= 0) sweep += 2 * Math.PI;
     if (s.direction === 'cw' && sweep >= 0) sweep -= 2 * Math.PI;
-    bulges.push(Math.tan(sweep / 4));
+    const bulge = Math.tan(sweep / 4);
+    if (!Number.isFinite(bulge)) return null;
+    bulges.push(bulge);
   }
   return { kind: 'polygon', points, closed: true, bulges, ...(hasBeziers ? { beziers } : {}) };
 }

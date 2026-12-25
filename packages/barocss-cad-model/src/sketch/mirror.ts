@@ -41,10 +41,16 @@ export type MirrorShapesResult =
 const AXIS_EPS = 1e-9;
 
 function axisUnitDirection(axis: MirrorAxis2D): readonly [number, number] | null {
+  if (
+    !Number.isFinite(axis.a[0]) || !Number.isFinite(axis.a[1]) ||
+    !Number.isFinite(axis.b[0]) || !Number.isFinite(axis.b[1])
+  ) {
+    return null;
+  }
   const dx = axis.b[0] - axis.a[0];
   const dy = axis.b[1] - axis.a[1];
   const len = Math.hypot(dx, dy);
-  if (!(len > AXIS_EPS)) return null;
+  if (!Number.isFinite(len) || !(len > AXIS_EPS)) return null;
   return [dx / len, dy / len];
 }
 
@@ -81,6 +87,10 @@ function mirrorSingleShape(
   const baseMeta = {
     ...(shape.construction ? { construction: true as const } : {}),
     ...(preserveIds && shape.ids ? { ids: [...shape.ids] } : {}),
+    ...(shape.dimHints ? { dimHints: { ...shape.dimHints } } : {}),
+    ...(shape.pendingParams
+      ? { pendingParams: Object.fromEntries(Object.entries(shape.pendingParams).map(([k, v]) => [k, { ...v }])) }
+      : {}),
   };
 
   if (shape.kind === 'rectangle') {
@@ -177,10 +187,12 @@ function mirrorSingleShape(
       ...(shape.lengths ? { lengths: { ...shape.lengths } } : {}),
       ...(shape.radii ? { radii: { ...shape.radii } } : {}),
       ...(shape.tangents ? { tangents: [...shape.tangents] } : {}),
+      ...(shape.expressions ? { expressions: { ...shape.expressions } } : {}),
       ...(shape.equalRadii ? { equalRadii: shape.equalRadii.map(([x, y]) => [x, y] as [number, number]) } : {}),
       ...(shape.concentric ? { concentric: shape.concentric.map(([x, y]) => [x, y] as [number, number]) } : {}),
       ...(hv ? { hv } : {}),
       ...(rules ? { rules } : {}),
+      ...(shape.fromRectangle && (axisKind === 'hv' || axisKind === 'diag') ? { fromRectangle: true as const } : {}),
       ...(shape.fromSpline ? { fromSpline: true as const } : {}),
       ...(spline ? { spline } : {}),
       ...(shape.fromEllipse ? { fromEllipse: true as const } : {}),
