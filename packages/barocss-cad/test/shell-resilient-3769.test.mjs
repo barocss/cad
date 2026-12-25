@@ -13,6 +13,9 @@ import {
   pruneLocalOffsetSelfIntersections,
   shellSolidResilient,
   generalShell,
+  regionShell,
+  regionShellWithReport,
+  loftSolid,
   transformBrep,
   kernelDiagnosticOf,
   BrepError,
@@ -580,4 +583,112 @@ test('#5295: shellSolidResilient hard budget refuses with typed SHELL_WALL_UNION
   // Default budget: the ordinary filleted-box shell still succeeds.
   const ok = shellSolidResilient(body, { thicknessMM: 1, openFaces: ['e.top'], id: 'ok' });
   assert.equal(ok.strictValid, true);
+});
+
+test('#5388: 3-section heterogeneous loft (40x40 -> Ø24 -> 16x16) shells cleanly across all opening modes, tilted frame, and refuses excessive wall', () => {
+  const rect = (w, d) => [
+    { kind: 'line', start: [-w / 2, -d / 2] },
+    { kind: 'line', start: [w / 2, -d / 2] },
+    { kind: 'line', start: [w / 2, d / 2] },
+    { kind: 'line', start: [-w / 2, d / 2] },
+  ];
+  const circle = r => [
+    { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' },
+  ];
+
+  const { brep } = loftSolid({
+    id: 'loft1',
+    name: 'loft1',
+    sections: [
+      { profile: rect(40, 40), z: 0 },
+      { profile: circle(12), z: 20 },
+      { profile: rect(16, 16), z: 45 },
+    ],
+  });
+  // Verify every face of the 3-section loft carries a unique deterministic name.
+  assert.equal(brep.faces.length, 10);
+  const faceNames = brep.faces.map(f => f.name);
+  assert.equal(new Set(faceNames).size, 10, `expected 10 unique face names, got ${JSON.stringify(faceNames)}`);
+  const origVol = brepMassProperties(brep, 1).volume;
+  assert.ok(Math.abs(origVol - 28311.4) < 5, `unexpected loft volume ${origVol}`);
+
+  // All 4 opening configurations: open top, open bottom, open both (through-tube), closed cavity.
+  const t0 = performance.now();
+  const openTop = regionShellWithReport(brep, 2, new Set(['loft1.top']), 'sh_top');
+  assert.ok(performance.now() - t0 < 2_000, '3-section loft open-top shell must finish fast');
+  assert.equal(checkBrep(openTop.brep, { strict: true }).valid, true);
+  assert.equal(openTop.brep.shells.length, 1);
+  assert.equal(openTop.brep.faces.length, 19);
+  const volTop = brepMassProperties(openTop.brep, 1).volume;
+  assert.ok(volTop > 9000 && volTop < 12000 && volTop < origVol, `unexpected open-top shell volume ${volTop}`);
+
+  const openBot = regionShell(brep, 2, new Set(['loft1.bottom']), 'sh_bot');
+  assert.equal(checkBrep(openBot, { strict: true }).valid, true);
+  assert.equal(openBot.shells.length, 1);
+  const volBot = brepMassProperties(openBot, 1).volume;
+
+  const openBoth = regionShell(brep, 2, new Set(['loft1.top', 'loft1.bottom']), 'sh_both');
+  assert.equal(checkBrep(openBoth, { strict: true }).valid, true);
+  assert.equal(openBoth.shells.length, 1);
+  assert.equal(openBoth.faces.length, 18);
+  const volBoth = brepMassProperties(openBoth, 1).volume;
+
+  const closed = regionShell(brep, 2, new Set(), 'sh_closed');
+  assert.equal(checkBrep(closed, { strict: true }).valid, true);
+  assert.equal(closed.shells.length, 2);
+  assert.equal(closed.faces.length, 20);
+  const volClosed = brepMassProperties(closed, 1).volume;
+
+  // Quantitative consistency: removing the top cap from closed vs open-bottom removes the same top-wall volume.
+  assert.ok(Math.abs((volClosed - volTop) - (volBot - volBoth)) < 1.0, 'top cap volume delta must be consistent');
+  assert.ok(volBoth < volBot && volBot < volTop && volTop < volClosed && volClosed < origVol);
+
+  // shellSolidResilient end-to-end route.
+  const res = shellSolidResilient(brep, { thicknessMM: 2, openFaces: ['loft1.top'], id: 'sh_res' });
+  assert.equal(res.strictValid, true);
+  assert.ok(Math.abs(brepMassProperties(res.brep, 1).volume - volTop) < 1e-2);
+
+  // Pillar 2: tilted & off-origin affine frame must produce invariant volume and strict-valid B-rep.
+  const tilted = transformBrep(brep, {
+    matrix: [0.6, 0, -0.8, 0, 1, 0, 0.8, 0, 0.6],
+    offset: [15, -20, 30],
+  });
+  const shTilted = regionShell(tilted, 2, new Set(['loft1.top']), 'sh_tilted');
+  assert.equal(checkBrep(shTilted, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(shTilted, 1).volume - volTop) < 0.5, 'tilted loft shell volume must match');
+
+  // Pure planar 3-section loft and pure conical 3-section loft both shell strictly valid.
+  const { brep: rectLoft } = loftSolid({
+    id: 'rl', name: 'rl',
+    sections: [{ profile: rect(40, 40), z: 0 }, { profile: rect(24, 24), z: 20 }, { profile: rect(16, 16), z: 45 }],
+  });
+  const shRect = regionShell(rectLoft, 2, new Set(['rl.top']), 'sh_rl');
+  assert.equal(checkBrep(shRect, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(shRect, 1).volume - 11216.4) < 5);
+
+  const { brep: coneLoft } = loftSolid({
+    id: 'cl', name: 'cl',
+    sections: [{ profile: circle(20), z: 0 }, { profile: circle(12), z: 20 }, { profile: circle(8), z: 45 }],
+  });
+  const shCone = regionShell(coneLoft, 2, new Set(['cl.top']), 'sh_cl');
+  assert.equal(checkBrep(shCone, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(shCone, 1).volume - 8812) < 15);
+
+  // Pillar 3 & 4: excessive wall thickness refuses with typed [WALL_TOO_THIN] (9 mm > 8 mm top half-width),
+  // curvature-folding wall (15 mm > 10.688 mm neck radius) refuses with [OFFSET_FOLDS], and non-finite walls refuse cleanly.
+  assert.throws(() => regionShell(brep, 9, new Set(['loft1.top']), 'sh_thin'), err => {
+    assert.ok(err instanceof BrepError, String(err));
+    assert.match(err.message, /\[WALL_TOO_THIN\]/);
+    assert.equal(kernelDiagnosticOf(err)?.diagnosticCode, 'WALL_TOO_THIN');
+    return true;
+  });
+  assert.throws(() => regionShell(brep, 15, new Set(['loft1.top']), 'sh_fold'), err => {
+    assert.ok(err instanceof BrepError, String(err));
+    assert.match(err.message, /\[OFFSET_FOLDS\]/);
+    return true;
+  });
+  for (const badT of [0, -2, ...makeNonFiniteValues().filter(v => typeof v !== 'number' || !(v > 0))]) {
+    assert.throws(() => regionShell(brep, badT, new Set(['loft1.top']), 'sh_bad'), err => err instanceof BrepError);
+  }
 });

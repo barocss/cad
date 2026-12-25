@@ -1,5 +1,6 @@
 // Rolling-ball corner & cliff fillet solver (R10.3a, D92 / R10.4b, D96).
 import { BrepError, type Brep } from '../brep/brep-core.js';
+import { throwIfCancelled } from '../core/cancel.js';
 import { planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
@@ -439,6 +440,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
         : breaks.length * 6)
       : N0);
   for (let N = initialN, tries = 0; ; tries++) {
+    throwIfCancelled();
     if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [], radiiOf: number[] = [], sheetsOf: [Sheet | null, Sheet | null][] = [];
     for (let k = 0; k < breaks.length; k++) {
@@ -454,6 +456,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
         const roll = rolls[sp.k];
         let prev: { uvS: XY; t: number } = roll.b0;
         for (let j = 0; j < cnt; j++) {
+          if ((j & 7) === 0) throwIfCancelled();
           const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length, prev.uvS, prev.t, scaleMM);
           if (!b) throw unsupported('the ball does not roll round the edge all the way');
           sols.push(cornerStation(b, roll.k.side, sigma, roll.rk, b.foot, unit(curveTangent(roll.k.edge, b.t)))); prev = b;
@@ -467,6 +470,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       if (sp.kind === 'cliff') {
         let prev: CliffBall = sp.first;
         for (let j = 0; j < cnt + (last ? 1 : 0); j++) {
+          if ((j & 7) === 0) throwIfCancelled();
           const x = sp.x0 + (a0 + (a1 - a0) * j / cnt - sp.rho), { X, t } = spanAt(P, hd, x, sp.lo, sp.hi), rx = rAt(x);
           const b = j === 0 ? sp.first : solveCliff(sp.c.S.sheet, sigma, rx, sp.c.edge, X, t, prev.uvS, prev.t, scaleMM);
           if (!b) throw leaves(X);
@@ -483,6 +487,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       const tIn = target(neighbour(br.span, -1), false), tOut = target(neighbour(br.span, 1), true), blend = Math.min(2 * r, sp.length / 3);
       const A = As[br.a], B = Bs[br.b];
       for (let j = 0; j < cnt + (last ? 1 : 0); j++) {
+        if ((j & 7) === 0) throwIfCancelled();
         const x = sp.x0 + (a0 + (a1 - a0) * j / cnt - sp.rho), { X, t } = spanAt(P, hd, x, sp.lo, sp.hi), prev = sols.at(-1), rx = rAt(x);
         // (A stretch's first station seeded afresh on its faces from the last contact — or, the chain's first, from the
         // first pass's nearest.)

@@ -406,3 +406,105 @@ test('#5303: resilient fillet total budget refuses with typed FILLET_BUDGET_EXCE
   const ok = filletEdgesResilient(box, ['bud.side0|bud.top'], 1, { id: 'bud_fil' });
   assert.equal(checkBrep(ok.brep, { strict: true }).valid, true);
 });
+
+test('#5384: SubD extruded 58-quad 100% crease solid boolean cut + 8-edge crease chain fillet enforces hard finishBrepEdges budget without hanging', async () => {
+  const {
+    subdBrep,
+    extrudeFaces,
+    setCreases,
+    loftSolid,
+    finishBrepEdges,
+    DEFAULT_FINISH_BUDGET_MS,
+    isAbortError,
+  } = await import('../dist/index.js');
+  const { withOperationCancel } = await import('../dist/core/cancel.js');
+
+  assert.ok(Number.isFinite(DEFAULT_FINISH_BUDGET_MS) && DEFAULT_FINISH_BUDGET_MS > 0);
+
+  // Build 3x3x3 subdivided SubD box (54 quads, 30x20x16 mm)
+  const positions = [];
+  const idx = new Map();
+  const addPt = (i, j, k) => {
+    const key = `${i},${j},${k}`;
+    if (idx.has(key)) return idx.get(key);
+    const id = positions.length / 3;
+    positions.push(-15 + 10 * i, -10 + (20 * j) / 3, (16 * k) / 3);
+    idx.set(key, id);
+    return id;
+  };
+  const faces = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+    faces.push([addPt(i, j, 0), addPt(i, j + 1, 0), addPt(i + 1, j + 1, 0), addPt(i + 1, j, 0)]);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+    faces.push([addPt(i, j, 3), addPt(i + 1, j, 3), addPt(i + 1, j + 1, 3), addPt(i, j + 1, 3)]);
+  for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++)
+    faces.push([addPt(i, 0, k), addPt(i + 1, 0, k), addPt(i + 1, 0, k + 1), addPt(i, 0, k + 1)]);
+  for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++)
+    faces.push([addPt(i, 3, k), addPt(i, 3, k + 1), addPt(i + 1, 3, k + 1), addPt(i + 1, 3, k)]);
+  for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++)
+    faces.push([addPt(0, j, k), addPt(0, j, k + 1), addPt(0, j + 1, k + 1), addPt(0, j + 1, k)]);
+  for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++)
+    faces.push([addPt(3, j, k), addPt(3, j + 1, k), addPt(3, j + 1, k + 1), addPt(3, j, k + 1)]);
+
+  const cage0 = { positions, faces };
+  assert.equal(cage0.faces.length, 54);
+  const ext = extrudeFaces(cage0, [13], 4);
+  const topQuad = ext.cage.faces[ext.faces[0]];
+  const cage1 = setCreases(ext.cage, [
+    [topQuad[0], topQuad[1]],
+    [topQuad[1], topQuad[2]],
+    [topQuad[2], topQuad[3]],
+    [topQuad[3], topQuad[0]],
+  ], true);
+  assert.equal(cage1.faces.length, 58);
+
+  const b1 = subdBrep(cage1, { id: 's1' });
+  const rect = (x0, x1, y0, y1) => [
+    { kind: 'line', start: [x0, y0] },
+    { kind: 'line', start: [x1, y0] },
+    { kind: 'line', start: [x1, y1] },
+    { kind: 'line', start: [x0, y1] },
+  ];
+  const cutter = loftSolid({
+    id: 'cut',
+    name: 'cut',
+    sections: [{ profile: rect(6, 18, -16, 16), z: 0 }, { profile: rect(6, 18, -16, 16), z: 16 }],
+  }).brep;
+  const b2 = booleanAnalytic(b1, cutter, 'difference', { id: 'sub' });
+
+  const vMap = new Map(b2.vertices.map(v => [v.id, v.point]));
+  const topEdges = b2.edges.filter(e => {
+    const p0 = vMap.get(e.vertices[0]), p1 = vMap.get(e.vertices[1]);
+    return p0[2] > 18.5 && p1[2] > 18.5;
+  }).map(e => e.name);
+  assert.equal(topEdges.length, 8, 'expected 8 top crease edges around extruded SubD boss');
+
+  // 1. Tight budget on finishBrepEdges must stop promptly with typed [FILLET_BUDGET_EXCEEDED] (never hang).
+  const t0 = performance.now();
+  assert.throws(() => finishBrepEdges(b2, topEdges, 1.5, 'fillet', 'f_tight', { budgetMs: 300 }), err => {
+    assert.ok(err instanceof BrepError, String(err));
+    assert.match(err.message, /\[FILLET_BUDGET_EXCEEDED\]/);
+    const diag = kernelDiagnosticOf(err);
+    assert.equal(diag?.diagnosticCode, 'FILLET_BUDGET_EXCEEDED');
+    assert.deepEqual(diag?.entityIds, topEdges);
+    return true;
+  });
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 2_000, `tight 300ms finishBrepEdges budget must stop promptly, took ${elapsedMs.toFixed(0)} ms`);
+
+  // 2. Caller AbortSignal stays an AbortError (not reclassified as FILLET_BUDGET_EXCEEDED).
+  const ac = new AbortController();
+  ac.abort('user cancelled subd fillet');
+  assert.throws(
+    () => withOperationCancel({ signal: ac.signal }, () => finishBrepEdges(b2, topEdges, 1.5, 'fillet', 'f_cancel')),
+    err => isAbortError(err) && /user cancelled subd fillet/.test(err.message),
+  );
+
+  // 3. Invalid budgetMs inputs throw structured INPUT error.
+  for (const budgetMs of [0, -10, Number.NaN, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => finishBrepEdges(b2, topEdges, 1.5, 'fillet', 'f_bad', { budgetMs }),
+      err => err instanceof BrepError && err.code === 'INPUT',
+    );
+  }
+});

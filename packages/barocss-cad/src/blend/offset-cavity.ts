@@ -9,7 +9,8 @@
 // the body (`WALL_TOO_THIN`), a fit that does not reach the target (`APPROX_TOLERANCE_NOT_MET`), a body this is not for.
 import { BrepError, buildBrep, isFacetFace, lineCurve, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { basis, curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { tessellateBrepWithParameters } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, lerp } from '../core/vec3.js';
@@ -128,8 +129,15 @@ export function offsetShell(body: Brep, t: number, open: ReadonlySet<string>, id
  * cylinders — offset t in (the inner sheet, turned inside out) and out by 1.37 t (or half the tightest concave radius),
  * closed along every edge of the region by bands ruled along its normals. Its reach out is reported as `reachMM`.
  */
-export function regionSlab(body: Brep, region: ReadonlySet<string>, t: number, id: string, label = id): { slab: Brep; report: OffsetCavityReport } {
-  const made = offsetWall(body, t, id, label, new Set(), { region });
+export function regionSlab(
+  body: Brep,
+  region: ReadonlySet<string>,
+  t: number,
+  id: string,
+  label = id,
+  options?: { readonly rimExtend?: ReadonlyMap<string, number> },
+): { slab: Brep; report: OffsetCavityReport } {
+  const made = offsetWall(body, t, id, label, new Set(), { region, ...(options?.rimExtend?.size ? { rimExtend: options.rimExtend } : {}) });
   return { slab: made.brep, report: made.report };
 }
 
@@ -173,7 +181,7 @@ export const SMOOTH_EDGE = SMOOTH;
  * The cavity (nothing opened), the opened shell, or a region's slab (`slab`: the faces whose ids it names offset t in and a
  * reach out, closed along the region's edges; R11.2c-2, D113).
  */
-function offsetWall(body: Brep, t: number, id: string, label: string, open: ReadonlySet<string>, slab?: { readonly region: ReadonlySet<string> }): { brep: Brep; report: OffsetCavityReport } {
+function offsetWall(body: Brep, t: number, id: string, label: string, open: ReadonlySet<string>, slab?: { readonly region: ReadonlySet<string>; readonly rimExtend?: ReadonlyMap<string, number> }): { brep: Brep; report: OffsetCavityReport } {
   assertValidBrepForOffset(body, 'offsetWall');
   if (!Number.isFinite(t) || !(t > 0)) refuse('the wall must be positive');
   const opened = slab ? (f: BrepFace) => !slab.region.has(f.id) : (f: BrepFace) => !!f.name && open.has(f.name);
@@ -336,32 +344,264 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
   function slabOf(): { brep: Brep; report: OffsetCavityReport } {
     const outer = sheet(-reach, outs, `${id}_out`, `${label}.out`);
     const bands: FaceInput[] = [], radials = new Map<string, { id: string; curve: Curve; a: string; b: string }>();
+    const extraVerts: { id: string; point: Point }[] = [];
+    const extraEdges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
     const radialAt = (key: string) => {
       let r = radials.get(key);
       if (!r) { const p = outer.offsetAt.get(key) ?? refuse(`a slab's vertex has no outer offset (${key})`), q = inner.offsetAt.get(key) ?? refuse(`a slab's vertex has no inner offset (${key})`); r = { id: `${id}_r_${key}`, curve: lineCurve(ident(`${id}_r_${key}`), p, q), a: `${id}_out_${key}`, b: `${id}_${key}` }; radials.set(key, r); }
       return r;
     };
+    const rimExtend = slab?.rimExtend;
+    // Helper: outward-from-region unit tangent perpendicular to edge tangent and face outward normal.
+    const outwardTangentAt = (
+      eCurve: Curve,
+      keptSense: 'forward' | 'reversed',
+      F: Patch | undefined,
+      X: Exact | undefined,
+      p: Point,
+      uHint?: number,
+    ): Point => {
+      const [c0, c1] = curveDomain(eCurve);
+      const u = uHint !== undefined ? Math.max(c0, Math.min(c1, uHint)) : curveParam(eCurve, p);
+      const h = 1e-6 * (c1 - c0);
+      const uLo = Math.max(c0, u - h), uHi = Math.min(c1, u + h);
+      const tEdge = unit(sub(evaluateCurve(eCurve, uHi), evaluateCurve(eCurve, uLo)));
+      const tCcw = keptSense === 'forward' ? tEdge : scale(tEdge, -1);
+      const N: Point = F
+        ? (() => { const [su, sv] = project(F, p); return normalOf(F, su, sv); })()
+        : X
+          ? exactNormal(X, p)
+          : refuse('rim extension requires a patch or exact face');
+      return unit(cross(tCcw, N));
+    };
+    // Precompute per-vertex extension shift & incidence count across all extended rim pieces so smooth
+    // chains / split pieces share one shifted vertex & radial edge while corners against non-extended rims get an end cap.
+    const extVertInc = new Map<string, number>();
+    const extVertShiftAccum = new Map<string, { dirs: { dir: Point; d: number }[] }>();
+    if (rimExtend && rimExtend.size) {
+      for (const e of rim) {
+        const d = rimExtend.get(e.id);
+        if (!(d && d > 0)) continue;
+        const keptUse = facesOfEdge.get(e.id)!.find(x => !opened(x.face))!;
+        const F = faces.find(x => x.face === keptUse.face);
+        const X = F ? undefined : exacts.find(x => x.face === keptUse.face);
+        const out = outer.piecesOf.get(e.id)!;
+        const ts = cutsOf.get(e.id)!;
+        for (let k = 0; k < out.length; k++) {
+          const po = out[k];
+          extVertInc.set(po.a, (extVertInc.get(po.a) ?? 0) + 1);
+          extVertInc.set(po.b, (extVertInc.get(po.b) ?? 0) + 1);
+          for (const [key, pt, uVal] of [[po.a, po.from, ts[k]], [po.b, po.to, ts[k + 1]]] as const) {
+            const dir = outwardTangentAt(e.curve, keptUse.sense, F, X, pt, uVal);
+            let cur = extVertShiftAccum.get(key);
+            if (!cur) { cur = { dirs: [] }; extVertShiftAccum.set(key, cur); }
+            cur.dirs.push({ dir, d });
+          }
+        }
+      }
+    }
+    const extNodes = new Map<string, { outId: string; inId: string; outPt: Point; inPt: Point; extOId: string; extIId: string; radExtId: string }>();
+    const extNodeAt = (key: string) => {
+      let node = extNodes.get(key);
+      if (node) return node;
+      const acc = extVertShiftAccum.get(key)!;
+      let shift: Point;
+      if (acc.dirs.length === 1) {
+        shift = scale(acc.dirs[0].dir, acc.dirs[0].d);
+      } else {
+        const a = acc.dirs[0], b = acc.dirs[1];
+        const c = dot(a.dir, b.dir);
+        if (c > 0.99) {
+          shift = scale(unit(add(a.dir, b.dir)), Math.max(a.d, b.d));
+        } else {
+          // Exact miter intersection of two non-parallel tangent extensions: shift · a.dir = a.d, shift · b.dir = b.d.
+          const denom = Math.max(1e-6, 1 - c * c);
+          const alpha = (a.d - c * b.d) / denom;
+          const beta = (b.d - c * a.d) / denom;
+          shift = add(scale(a.dir, alpha), scale(b.dir, beta));
+        }
+      }
+      const pOut = outer.offsetAt.get(key) ?? refuse(`a slab's vertex has no outer offset (${key})`);
+      const pIn = inner.offsetAt.get(key) ?? refuse(`a slab's vertex has no inner offset (${key})`);
+      const outPt = add(pOut, shift), inPt = add(pIn, shift);
+      const outId = `${id}_eo_${key}`, inId = `${id}_ei_${key}`;
+      const extOId = `${id}_exo_${key}`, extIId = `${id}_exi_${key}`, radExtId = `${id}_exr_${key}`;
+      extraVerts.push({ id: outId, point: outPt }, { id: inId, point: inPt });
+      extraEdges.push(
+        { id: extOId, curve: lineCurve(ident(extOId), pOut, outPt), vertices: [`${id}_out_${key}`, outId] },
+        { id: extIId, curve: lineCurve(ident(extIId), pIn, inPt), vertices: [`${id}_${key}`, inId] },
+        { id: radExtId, curve: lineCurve(ident(radExtId), outPt, inPt), vertices: [outId, inId] },
+      );
+      node = { outId, inId, outPt, inPt, extOId, extIId, radExtId };
+      extNodes.set(key, node);
+      return node;
+    };
+    const shiftCurveByTangent = (
+      C: Curve,
+      eCurve: Curve,
+      u0: number,
+      u1: number,
+      keptSense: 'forward' | 'reversed',
+      F: Patch | undefined,
+      X: Exact | undefined,
+      d: number,
+      q0: Point,
+      q1: Point,
+      cid: string,
+    ): Curve => {
+      const m = C.controlPoints.length, deg = C.degree;
+      if (m === 2 && deg === 1) return { ...C, id: cid, controlPoints: [q0, q1] };
+      const [c0, c1] = curveDomain(C);
+      const taus: number[] = [];
+      for (let i = 0; i < m; i++) {
+        let sum = 0;
+        for (let j = 1; j <= deg; j++) sum += C.knots[i + j];
+        taus.push(sum / deg);
+      }
+      const targets: Point[] = taus.map((tau, i) => {
+        if (i === 0) return q0;
+        if (i === m - 1) return q1;
+        const frac = c1 > c0 ? (tau - c0) / (c1 - c0) : 0;
+        const uEdge = u0 + (u1 - u0) * frac;
+        const pEdge = evaluateCurve(eCurve, uEdge);
+        const dir = outwardTangentAt(eCurve, keptSense, F, X, pEdge, uEdge);
+        return addScaled(evaluateCurve(C, tau), dir, d);
+      });
+      const A: number[][] = taus.map(tau => {
+        const { start, values } = basis(C.knots, deg, m, tau);
+        const row = new Array<number>(m).fill(0);
+        let wSum = 0;
+        for (let j = 0; j <= deg; j++) {
+          const col = start + j;
+          if (col >= 0 && col < m) {
+            const wv = values[j] * C.weights[col];
+            row[col] = wv;
+            wSum += wv;
+          }
+        }
+        if (wSum !== 0) for (let col = 0; col < m; col++) row[col] /= wSum;
+        return row;
+      });
+      const poles = solveLinearPoints(A, targets);
+      poles[0] = q0;
+      poles[m - 1] = q1;
+      return { ...C, id: cid, controlPoints: poles };
+    };
+    const sameCurveSpace = (a: Curve, b: Curve): boolean =>
+      a.degree === b.degree
+      && a.controlPoints.length === b.controlPoints.length
+      && a.knots.length === b.knots.length
+      && a.knots.every((k, i) => Math.abs(k - b.knots[i]) <= 1e-12)
+      && a.weights.every((w, i) => Math.abs(w - b.weights[i]) <= 1e-12);
     for (const e of rim) {
       const keptUse = facesOfEdge.get(e.id)!.find(x => !opened(x.face))!, F = faces.find(x => x.face === keptUse.face), use = F ? sides.get(F)!.find(x => x.edge === e.id)! : null;
+      const X = F ? undefined : exacts.find(x => x.face === keptUse.face);
       const out = outer.piecesOf.get(e.id)!, inn = inner.piecesOf.get(e.id)!;
+      const extD = rimExtend?.get(e.id) ?? 0;
+      const ts = cutsOf.get(e.id)!;
       // eslint-disable-next-line no-loop-func -- run at once: each band's deviation is gathered into the slab's
       out.forEach((po, k) => {
         let band: { surface: Surface; deviation: number };
         if (F && use) { const sa = sideParam(F, use.side, po.from).s, sb = sideParam(F, use.side, po.to).s; band = fitBand(F, use.side, sa, sb, t, target, ident(`${id}_b_${e.id}_${k}`), -reach); }
         else band = { surface: ruledBetween(po.curve, inn[k].curve, ident(`${id}_b_${e.id}_${k}`)), deviation: 0 };
         deviation = Math.max(deviation, band.deviation);
-        // Along the piece (u), from the outer sheet to the inner (v): as the opened shell's bands (D111), the outer piece for the edge.
-        const r0 = radialAt(po.a), r1 = radialAt(po.b);
-        const loop: Use[] = [{ edge: `${id}_out_${po.id}`, sense: 'forward' }, { edge: r1.id, sense: 'forward' }, { edge: `${id}_${inn[k].id}`, sense: 'reversed' }, { edge: r0.id, sense: 'reversed' }];
         const sense = keptUse.sense === 'forward' ? 'reversed' : 'forward';
-        bands.push({ id: `${id}_band_${ident(e.id)}_${k}`, name: `${label}.end.${e.name ?? e.id}${out.length > 1 ? `#${k + 1}` : ''}`, surface: band.surface, sense, loops: [{ kind: 'outer', uses: sense === 'forward' ? loop : flip(loop) }] });
+        if (!(extD > 0)) {
+          const r0 = radialAt(po.a), r1 = radialAt(po.b);
+          // Along the piece (u), from the outer sheet to the inner (v): as the opened shell's bands (D111), the outer piece for the edge.
+          const loop: Use[] = [{ edge: `${id}_out_${po.id}`, sense: 'forward' }, { edge: r1.id, sense: 'forward' }, { edge: `${id}_${inn[k].id}`, sense: 'reversed' }, { edge: r0.id, sense: 'reversed' }];
+          bands.push({ id: `${id}_band_${ident(e.id)}_${k}`, name: `${label}.end.${e.name ?? e.id}${out.length > 1 ? `#${k + 1}` : ''}`, surface: band.surface, sense, loops: [{ kind: 'outer', uses: sense === 'forward' ? loop : flip(loop) }] });
+          return;
+        }
+        const n0 = extNodeAt(po.a), n1 = extNodeAt(po.b);
+        const u0 = ts[k], u1 = ts[k + 1];
+        const outExtEdgeId = `${id}_exo_e_${ident(e.id)}_${k}`;
+        const inExtEdgeId = `${id}_exi_e_${ident(e.id)}_${k}`;
+        const outExtCurve = shiftCurveByTangent(po.curve, e.curve, u0, u1, keptUse.sense, F, X, extD, n0.outPt, n1.outPt, ident(outExtEdgeId));
+        const inExtCurve = shiftCurveByTangent(inn[k].curve, e.curve, u0, u1, keptUse.sense, F, X, extD, n0.inPt, n1.inPt, ident(inExtEdgeId));
+        extraEdges.push(
+          { id: outExtEdgeId, curve: outExtCurve, vertices: [n0.outId, n1.outId] },
+          { id: inExtEdgeId, curve: inExtCurve, vertices: [n0.inId, n1.inId] },
+        );
+        // 1. Outer tangent skirt face (continuing outer sheet tangentially by extD).
+        const outExtSurf = ruledBetween(po.curve, outExtCurve, ident(`${id}_os_${e.id}_${k}`));
+        const outExtLoop: Use[] = [
+          { edge: `${id}_out_${po.id}`, sense: 'forward' },
+          { edge: n1.extOId, sense: 'forward' },
+          { edge: outExtEdgeId, sense: 'reversed' },
+          { edge: n0.extOId, sense: 'reversed' },
+        ];
+        bands.push({
+          id: `${id}_os_${ident(e.id)}_${k}`,
+          name: `${label}.out.ext.${e.name ?? e.id}${out.length > 1 ? `#${k + 1}` : ''}`,
+          surface: outExtSurf,
+          sense,
+          loops: [{ kind: 'outer', uses: sense === 'forward' ? outExtLoop : flip(outExtLoop) }],
+        });
+        // 2. Inner tangent skirt face (continuing inner sheet tangentially by extD so concave walls miter cleanly).
+        const inExtSurf = ruledBetween(inn[k].curve, inExtCurve, ident(`${id}_is_${e.id}_${k}`));
+        const inExtSense: 'forward' | 'reversed' = keptUse.sense === 'forward' ? 'forward' : 'reversed';
+        const inExtLoop: Use[] = [
+          { edge: `${id}_${inn[k].id}`, sense: 'forward' },
+          { edge: n1.extIId, sense: 'forward' },
+          { edge: inExtEdgeId, sense: 'reversed' },
+          { edge: n0.extIId, sense: 'reversed' },
+        ];
+        bands.push({
+          id: `${id}_is_${ident(e.id)}_${k}`,
+          name: `${label}.in.ext.${e.name ?? e.id}${out.length > 1 ? `#${k + 1}` : ''}`,
+          surface: inExtSurf,
+          sense: inExtSense,
+          loops: [{ kind: 'outer', uses: inExtSense === 'forward' ? inExtLoop : flip(inExtLoop) }],
+        });
+        // 3. Shifted end band face connecting outExtCurve to inExtCurve.
+        const shiftedBandSurf = sameCurveSpace(outExtCurve, inExtCurve)
+          ? ruledBetween(outExtCurve, inExtCurve, ident(`${id}_be_${e.id}_${k}`))
+          : ruledBetweenCompatible(outExtCurve, inExtCurve, ident(`${id}_be_${e.id}_${k}`));
+        const bandExtLoop: Use[] = [
+          { edge: outExtEdgeId, sense: 'forward' },
+          { edge: n1.radExtId, sense: 'forward' },
+          { edge: inExtEdgeId, sense: 'reversed' },
+          { edge: n0.radExtId, sense: 'reversed' },
+        ];
+        bands.push({
+          id: `${id}_band_${ident(e.id)}_${k}`,
+          name: `${label}.end.${e.name ?? e.id}${out.length > 1 ? `#${k + 1}` : ''}`,
+          surface: shiftedBandSurf,
+          sense,
+          loops: [{ kind: 'outer', uses: sense === 'forward' ? bandExtLoop : flip(bandExtLoop) }],
+        });
+        // 4. Side end-cap quads at endpoints where an extended rim meets a non-extended rim.
+        const emitEndCap = (key: string, node: typeof n0, isCcwEnd: boolean, tag: string) => {
+          if ((extVertInc.get(key) ?? 0) !== 1) return;
+          const rad = radialAt(key);
+          const extOCurve = lineCurve(ident(`${id}_co_${e.id}_${k}_${tag}`), outer.offsetAt.get(key)!, node.outPt);
+          const extICurve = lineCurve(ident(`${id}_ci_${e.id}_${k}_${tag}`), inner.offsetAt.get(key)!, node.inPt);
+          const capSurf = ruledBetween(extOCurve, extICurve, ident(`${id}_cap_${e.id}_${k}_${tag}`));
+          const capSense: 'forward' | 'reversed' = isCcwEnd ? 'forward' : 'reversed';
+          const capLoop: Use[] = [
+            { edge: node.extOId, sense: 'forward' },
+            { edge: node.radExtId, sense: 'forward' },
+            { edge: node.extIId, sense: 'reversed' },
+            { edge: rad.id, sense: 'reversed' },
+          ];
+          bands.push({
+            id: `${id}_cap_${ident(e.id)}_${k}_${tag}`,
+            name: `${label}.cap.${e.name ?? e.id}.${tag}`,
+            surface: capSurf,
+            sense: capSense,
+            loops: [{ kind: 'outer', uses: capSense === 'forward' ? capLoop : flip(capLoop) }],
+          });
+        };
+        emitEndCap(po.a, n0, keptUse.sense !== 'forward', 'a');
+        emitEndCap(po.b, n1, keptUse.sense === 'forward', 'b');
       });
     }
     const tolerance = Math.max(2 * deviation, near), report = { deviationMM: deviation, targetMM: target, faces: inner.faceInputs.length + outer.faceInputs.length + bands.length, minRadiusMM: minRadius };
     const brep = buildBrep({
       source: { family: 'shell', id },
-      vertices: [...outer.verts, ...inner.verts].map(v => ({ ...v, tolerance: tolerance })),
-      edges: [...outer.edgeInputs, ...inner.edgeInputs, ...[...radials.values()].map(r => ({ id: r.id, curve: r.curve, vertices: [r.a, r.b] as [string, string] }))].map(e => ({ ...e, tolerance: tolerance })),
+      vertices: [...outer.verts, ...inner.verts, ...extraVerts].map(v => ({ ...v, tolerance: tolerance })),
+      edges: [...outer.edgeInputs, ...inner.edgeInputs, ...[...radials.values()].map(r => ({ id: r.id, curve: r.curve, vertices: [r.a, r.b] as [string, string] })), ...extraEdges].map(e => ({ ...e, tolerance: tolerance })),
       tolerance: tolerance,
       bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: [
         ...outer.faceInputs.map(f => ({ id: f.id, name: f.name, surface: f.surface, sense: f.sense, loops: f.loops.map(l => ({ kind: l.kind, uses: outer.prefixed(l.uses) })) })),
@@ -614,6 +854,117 @@ export function chunksOf(c: Curve): number[] {
   ts.push(c1);
   return ts;
 }
+/** Solve small n×n linear system A * X = B (each row of B is a 3D point) via Gaussian elimination with partial pivoting. */
+function solveLinearPoints(A: number[][], B: Point[]): Point[] {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, B[i][0], B[i][1], B[i][2]]);
+  for (let col = 0; col < n; col++) {
+    let piv = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    if (Math.abs(M[piv][col]) < 1e-14) refuse('singular rational curve interpolation while extending a concave region rim');
+    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
+    const diag = M[col][col];
+    for (let c = col; c < n + 3; c++) M[col][c] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = M[r][col];
+      if (factor === 0) continue;
+      for (let c = col; c < n + 3; c++) M[r][c] -= factor * M[col][c];
+    }
+  }
+  return M.map(row => [row[n], row[n + 1], row[n + 2]] as Point);
+}
+
+/** Build an exact or Greville-matched ruled surface between two curves on possibly different knot vectors. */
+function ruledBetweenCompatible(a: Curve, b: Curve, id: string): Surface {
+  const norm = (c: Curve): Curve => {
+    const [t0, t1] = curveDomain(c), span = t1 - t0;
+    if (Math.abs(t0) <= 1e-12 && Math.abs(t1 - 1) <= 1e-12) return c;
+    return { ...c, knots: c.knots.map(k => span > 0 ? (k - t0) / span : 0) };
+  };
+  let ca = norm(a), cb = norm(b);
+  if (ca.degree === cb.degree && ca.weights.every(w => Math.abs(w - 1) <= 1e-12) && cb.weights.every(w => Math.abs(w - 1) <= 1e-12)) {
+    const deg = ca.degree;
+    const countMult = (knots: readonly number[]) => {
+      const m = new Map<number, number>();
+      for (let i = deg + 1; i < knots.length - deg - 1; i++) {
+        const k = knots[i];
+        let found: number | undefined;
+        for (const existing of m.keys()) if (Math.abs(existing - k) <= 1e-10) { found = existing; break; }
+        const key = found ?? k;
+        m.set(key, (m.get(key) ?? 0) + 1);
+      }
+      return m;
+    };
+    const ma = countMult(ca.knots), mb = countMult(cb.knots);
+    const allKnots = new Map<number, number>(ma);
+    for (const [k, cnt] of mb) {
+      let found: number | undefined;
+      for (const existing of allKnots.keys()) if (Math.abs(existing - k) <= 1e-10) { found = existing; break; }
+      const key = found ?? k;
+      allKnots.set(key, Math.max(allKnots.get(key) ?? 0, cnt));
+    }
+    let extraA = 0, extraB = 0;
+    for (const [k, cnt] of allKnots) {
+      let curA = 0, curB = 0;
+      for (const [ka, c] of ma) if (Math.abs(ka - k) <= 1e-10) curA = c;
+      for (const [kb, c] of mb) if (Math.abs(kb - k) <= 1e-10) curB = c;
+      extraA += Math.max(0, cnt - curA);
+      extraB += Math.max(0, cnt - curB);
+    }
+    if (ca.controlPoints.length + extraA <= MAX_POLES && cb.controlPoints.length + extraB <= MAX_POLES) {
+      for (const [k, cnt] of allKnots) {
+        let curA = 0, curB = 0;
+        for (const [ka, c] of ma) if (Math.abs(ka - k) <= 1e-10) curA = c;
+        for (const [kb, c] of mb) if (Math.abs(kb - k) <= 1e-10) curB = c;
+        if (cnt > curA) {
+          ca = insertCurveKnotCoefficientsTrusted(ca, k, cnt - curA).candidate;
+        }
+        if (cnt > curB) {
+          cb = insertCurveKnotCoefficientsTrusted(cb, k, cnt - curB).candidate;
+        }
+      }
+      if (ca.controlPoints.length === cb.controlPoints.length && ca.knots.length === cb.knots.length) {
+        return ruledBetween(ca, cb, id);
+      }
+    }
+  }
+  // Fallback: interpolate both curves on the finer curve's knot vector (capped at MAX_POLES).
+  const ref = ca.controlPoints.length >= cb.controlPoints.length ? ca : cb;
+  const deg = ref.degree, m = ref.controlPoints.length, knots = ref.knots;
+  const taus: number[] = [];
+  for (let i = 0; i < m; i++) {
+    let sum = 0;
+    for (let j = 1; j <= deg; j++) sum += knots[i + j];
+    taus.push(sum / deg);
+  }
+  const A: number[][] = taus.map(tau => {
+    const { start, values } = basis(knots, deg, m, tau);
+    const row = new Array<number>(m).fill(0);
+    for (let j = 0; j <= deg; j++) { const col = start + j; if (col >= 0 && col < m) row[col] = values[j]; }
+    return row;
+  });
+  const fitOnRef = (c: Curve): Point[] => {
+    const [d0, d1] = curveDomain(c);
+    const pts = taus.map((tau, i) => i === 0 ? c.controlPoints[0] : i === m - 1 ? c.controlPoints[c.controlPoints.length - 1] : evaluateCurve(c, d0 + (d1 - d0) * tau));
+    const solved = solveLinearPoints(A, pts);
+    solved[0] = c.controlPoints[0];
+    solved[m - 1] = c.controlPoints[c.controlPoints.length - 1];
+    return solved;
+  };
+  const pA = fitOnRef(ca), pB = fitOnRef(cb);
+  return {
+    kind: 'surface',
+    id,
+    degreeU: deg,
+    degreeV: 1,
+    knotsU: [...knots],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: pA.map((p, i) => [p, pB[i]]),
+    weights: Array.from({ length: m }, () => [1, 1]),
+  };
+}
+
 /** The ruled surface from curve a (v = 0) to curve b (v = 1), the two of one degree, knots and weights. */
 function ruledBetween(a: Curve, b: Curve, id: string): Surface {
   return { kind: 'surface', id, degreeU: a.degree, degreeV: 1, knotsU: [...a.knots], knotsV: [0, 0, 1, 1], controlPoints: a.controlPoints.map((p, i) => [p, b.controlPoints[i]]), weights: a.weights.map(w => [w, w]) };

@@ -1,4 +1,5 @@
 import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { throwIfCancelled } from '../core/cancel.js';
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
@@ -92,6 +93,7 @@ export function tryBuildLocalSetbackSolid(
   if (body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed) {
     return null;
   }
+  throwIfCancelled();
 
   const perEdgeRadii = resolvePerEdgeRadii(body, chain, defaultSize, options);
   const radiusOf = (eid: string) => perEdgeRadii?.get(eid) ?? defaultSize;

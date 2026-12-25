@@ -895,6 +895,11 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
         hint: `${count} ${count === 1 ? 'edge' : 'edges'} unmatched on ${indices.length === 1 ? 'surface' : 'surfaces'} ${indices.join(', ')}. Check gap and tolerance.`,
       };
     }
+    case 'FILLET_BUDGET_EXCEEDED':
+      return {
+        title: 'Fillet exceeded the time limit',
+        hint: 'Reduce the radius, select fewer edges, or finish interacting edge chains in separate features.',
+      };
     case 'FINISH_EDGES_LIMIT':
       return {
         title: 'Too many edges in one finish',

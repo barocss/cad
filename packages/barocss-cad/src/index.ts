@@ -743,7 +743,7 @@ export { curveFaceRegions, extractMinimalCurveRegions, mergeCurveRegions, locate
 export { revolveProfile, revolveMassProperties } from './features/revolve.js';
 export type { RevolveInput } from './features/revolve.js';
 export { blindDrillPointHeight } from './part/part-blind-drill-hole.js';
-export { finishBrepEdges, type FilletContinuity, type FilletCornerMode } from './blend/edge-finish.js';
+export { DEFAULT_FINISH_BUDGET_MS, finishBrepEdges, type FilletContinuity, type FilletCornerMode } from './blend/edge-finish.js';
 export { g2PlanarFilletSection } from './blend/fillet-section.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
 export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
