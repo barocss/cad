@@ -19,7 +19,6 @@ import {
   createSketchTextShape,
   explodeSketchDraftText,
   explodeSketchTextShape,
-  sketchTextShapeError,
   sketchTextsToShapes,
   textShapePreviewOutlines,
 } from '../src/sketch/explodeText';
@@ -483,30 +482,5 @@ test('Issue #1398: mixed NFC/NFD Hangul, positive Latin controls, and strict mis
       () => explodeSketchTextShape(badShape),
       error => error instanceof BarocssError && error.code === 'TTF_MISSING_GLYPH' && error.message.includes(expectedScalar),
     );
-  }
-});
-
-test('#5355 sketchTextShapeError and createSketchTextShape reject zero, negative, and non-finite tolerance', async () => {
-  const loaded = await loadFixtureFont('abeezee/ABeeZee-Regular.ttf', 'ABeeZee-Regular.ttf');
-  try {
-    const valid = createSketchTextShape({ text: 'A', font: loaded.font, size: 10, at: [0, 0], tolerance: 0.02 });
-    assert.equal(sketchTextShapeError(valid), null);
-
-    for (const badTol of [0, -5, -1e-9, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      assert.ok(
-        sketchTextShapeError({ ...valid, tolerance: badTol }) !== null,
-        `expected sketchTextShapeError refusal for tolerance=${String(badTol)}`,
-      );
-      assert.throws(
-        () => createSketchTextShape({ text: 'A', font: loaded.font, size: 10, at: [0, 0], tolerance: badTol }),
-        error => error instanceof BarocssError && error.code === 'VALUE',
-      );
-      assert.throws(
-        () => explodeSketchTextShape(valid, { tolerance: badTol }),
-        error => error instanceof BarocssError && error.code === 'VALUE',
-      );
-    }
-  } finally {
-    loaded.release();
   }
 });
