@@ -4,7 +4,7 @@ import { indexOpenBodyGenus, openBodyGenus } from './brep-open-genus-internal.js
 import { validateCurve, validateSurface, curveEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { cross, dist, dist as distance, dot, clamp, len } from '../core/vec3.js';
+import { cross, dist, dist as distance, dot, len } from '../core/vec3.js';
 import { strictGeometry } from './brep-check-geometry.js';
 import {
   brepSurfaceDigest,
@@ -430,7 +430,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       const t = k < uniformCount ? t0 + (t1 - t0) * k / (samples - 1) : c.pcurve.knots[2 + k - uniformCount];
       const uv = pcurveEv(t);
       if (uv[0] < u0 - 1e-9 || uv[0] > u1 + 1e-9 || uv[1] < v0 - 1e-9 || uv[1] > v1 + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); pcurveOk = false; break; }
-      surfEv(clamp(uv[0], u0, u1), clamp(uv[1], v0, v1), _bcP0);
+      surfEv(Math.min(u1, Math.max(u0, uv[0])), Math.min(v1, Math.max(v0, uv[1])), _bcP0);
       const ep = edgeEv(t);
       const gap = dist(_bcP0, ep);
       if (gap > localMaxGap) localMaxGap = gap;

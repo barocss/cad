@@ -431,7 +431,10 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
   // on the inside of the bend (eliminating surface normal fold-over so Thicken stays watertight).
   const positions: Point[] = [];
   const tangents: Point[] = [];
-  const tanWindow = clamp((inferred.radius * 1.2) / Math.max(pathSampler.totalLength, 1e-6), 0.5 / stationCount, 0.2);
+  const tanWindow = Math.min(
+    0.2,
+    Math.max(0.5 / stationCount, (inferred.radius * 1.2) / Math.max(pathSampler.totalLength, 1e-6)),
+  );
   for (let i = 0; i < stationCount; i++) {
     const s = pathSampler.closed ? i / stationCount : i / (stationCount - 1);
     positions.push(pathSampler.evalAt(s));

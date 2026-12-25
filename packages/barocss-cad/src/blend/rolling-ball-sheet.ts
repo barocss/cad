@@ -48,11 +48,11 @@ export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
 }
 export const clampU = (s: Sheet, u: number) => {
   if (!Number.isFinite(u)) return 0.5 * (s.u0 + s.u1);
-  return s.pu ? u : clamp(u, s.u0, s.u1);
+  return s.pu ? u : Math.min(s.u1, Math.max(s.u0, u));
 };
 export const clampV = (s: Sheet, v: number) => {
   if (!Number.isFinite(v)) return 0.5 * (s.v0 + s.v1);
-  return s.pv ? v : clamp(v, s.v0, s.v1);
+  return s.pv ? v : Math.min(s.v1, Math.max(s.v0, v));
 };
 function sheetRawAtInto(s: Sheet, u: number, v: number, out: Float64Array): void {
   if (s.atInto) s.atInto(u, v, out);

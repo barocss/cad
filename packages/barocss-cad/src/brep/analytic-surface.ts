@@ -5,7 +5,7 @@ import { circleOf, polesOf } from './brep-tessellate.js';
 import type { CurveRegion2, CurveSegment2, XY } from './curved-arrangement.js';
 import { evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import { add, cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, clamp, dir3, neg, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, dir3, neg, triCross } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export type P3 = Point;
@@ -253,7 +253,7 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         lastDist = Math.hypot(rx, ry, rz);
         break;
       }
-      const na = clamp(a + da, u0, u1), nb = clamp(b + db, v0, v1);
+      const na = Math.min(u1, Math.max(u0, a + da)), nb = Math.min(v1, Math.max(v0, b + db));
       const unchanged = na === a && nb === b;
       a = na; b = nb;
       if (unchanged || (Math.abs(da) < tolU && Math.abs(db) < tolV)) {
@@ -296,8 +296,8 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         const sx = bestU > (u0 + u1) * 0.5 ? -1 : 1;
         const sy = bestV > (v0 + v1) * 0.5 ? -1 : 1;
         for (let i = 0; i < CORNER_NUDGES.length && bestDist > acceptDist; i++) {
-          const nu = clamp(bestU + sx * CORNER_NUDGES[i][0] * du, u0, u1);
-          const nv = clamp(bestV + sy * CORNER_NUDGES[i][1] * dv, v0, v1);
+          const nu = Math.min(u1, Math.max(u0, bestU + sx * CORNER_NUDGES[i][0] * du));
+          const nv = Math.min(v1, Math.max(v0, bestV + sy * CORNER_NUDGES[i][1] * dv));
           const qn = newton(nu, nv);
           const dqn = lastDist < bestDist ? lastDist : near(qn);
           if (dqn < bestDist) { bestP = qn; bestDist = dqn; }
@@ -376,7 +376,7 @@ export function to3(f: { surf: Surf }, p: XY): P3 {
     const p0 = p[0], p1 = p[1];
     return [s.o[0] + s.e1[0] * p0 + s.e2[0] * p1, s.o[1] + s.e1[1] * p0 + s.e2[1] * p1, s.o[2] + s.e1[2] * p0 + s.e2[2] * p1];
   }
-  if (s.kind === 'nurbs') return s.ev(clamp(p[0] / s.ku, s.U[0], s.U[1]), clamp(p[1] / s.kv, s.V[0], s.V[1]));
+  if (s.kind === 'nurbs') return s.ev(Math.min(s.U[1], Math.max(s.U[0], p[0] / s.ku)), Math.min(s.V[1], Math.max(s.V[0], p[1] / s.kv)));
   const th = p[0] / (s.s * s.r), p1 = p[1], rc = s.r * Math.cos(th), rs = s.r * Math.sin(th);
   return [s.c[0] + s.a[0] * p1 + s.e1[0] * rc + s.e2[0] * rs, s.c[1] + s.a[1] * p1 + s.e1[1] * rc + s.e2[1] * rs, s.c[2] + s.a[2] * p1 + s.e1[2] * rc + s.e2[2] * rs];
 }
@@ -387,7 +387,7 @@ export function to3(f: { surf: Surf }, p: XY): P3 {
 export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   const s = f.surf;
   if (s.kind !== 'nurbs') return to3(f, p);
-  const u = p[0] / s.ku, v = p[1] / s.kv, cu = clamp(u, s.U[0], s.U[1]), cv = clamp(v, s.V[0], s.V[1]);
+  const u = p[0] / s.ku, v = p[1] / s.kv, cu = Math.min(s.U[1], Math.max(s.U[0], u)), cv = Math.min(s.V[1], Math.max(s.V[0], v));
   if (cu === u && cv === v) return s.ev(cu, cv);
   const h = 1e-7, du = u - cu, dv = v - cv;
   const evInto = s.evInto;

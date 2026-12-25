@@ -585,7 +585,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (finite && k.kind === 'param') {
           let added = false, clipped = false;
           for (const [a, b] of finite.ranges) {
-            const lo = clamp(k.t1, a, k.t0), hi = clamp(k.t1, k.t0, b);
+            const lo = clamp(k.t1, a, k.t0), hi = Math.min(Math.max(k.t0, k.t1), b);
             if (!(hi > lo)) continue;
             const piece = { ...k, t0: k.t1 > k.t0 ? lo : hi, t1: k.t1 > k.t0 ? hi : lo };
             if (dist(startOf(piece), endOf(piece)) <= tol) continue;
@@ -668,7 +668,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const lo: XY = [minX - mx, minY - my], hi: XY = [maxX + mx, maxY + my], s = f.surf;
       // A patch ends at its domain: the march stops exactly there (its boundary is the face's edge).
       if (s.kind === 'nurbs') { const u0 = s.U[0] * s.ku, u1 = s.U[1] * s.ku, v0 = s.V[0] * s.kv, v1 = s.V[1] * s.kv;
-        lo[0] = clamp(u1, lo[0], u0); hi[0] = clamp(u1, u0, hi[0]); lo[1] = clamp(v1, lo[1], v0); hi[1] = clamp(v1, v0, hi[1]); }
+        lo[0] = clamp(u1, lo[0], u0); hi[0] = Math.min(hi[0], Math.max(u0, u1)); lo[1] = clamp(v1, lo[1], v0); hi[1] = Math.min(hi[1], Math.max(v0, v1)); }
       const made: [XY, XY] = [lo, hi]; marchBoxes.set(f, made); return made; };
     const diag = Math.min(dist(fa.max, fa.min), dist(fb.max, fb.min));
     // Two general faces on one surface (a torus and its copy turned about its axis, or a sub-patch sitting
@@ -1189,7 +1189,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const kA = (pA.q[0] - pA.p[0]) / (hA1 - hA0), rA0 = pA.p[0] - kA * hA0;
           const kB = (pB.q[0] - pB.p[0]) / (hB1 - hB0), rB0 = pB.p[0] - kB * hB0;
           const hLo = clamp(hB1, Math.min(hA0, hA1), hB0);
-          const hHi = clamp(hB1, hB0, Math.max(hA0, hA1));
+          const hHi = Math.min(Math.max(hA0, hA1), Math.max(hB0, hB1));
           if (hHi <= hLo + tol) return true;
           const y2At = (h: number) => {
             const ra = rA0 + kA * h, rb = rB0 + kB * h;
@@ -1364,7 +1364,10 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       // for every θ, the curve is two closed branches.
       const w = cross(A.a, B.a), gap = Math.abs(dotSub(B.c, A.c, unit(w)));
       if (gap >= A.r + B.r - tol) return;
-      const mitreTol = clamp((tol * tol) / Math.max(1e-6, 2 * Math.max(A.r, B.r)), 1e-11 * Math.max(1, A.r, B.r), tol * 1e-2);
+      const mitreTol = Math.min(
+        tol * 1e-2,
+        Math.max(1e-11 * Math.max(1, A.r, B.r), (tol * tol) / Math.max(1e-6, 2 * Math.max(A.r, B.r))),
+      );
       if (Math.abs(A.r - B.r) <= mitreTol && gap <= mitreTol) {
         // Equal radii, axes meeting at O (two fillets meeting in a mitre): the points equally far from both
         // axes lie on the planes through O normal to a₁ − a₂ and a₁ + a₂ — two ellipses, on either cylinder.

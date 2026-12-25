@@ -94,8 +94,8 @@ function fastPolynomialPrincipalCurvatures(S: Surface, uIn: number, vIn: number)
   const v0 = S.knotsV[q], v1 = S.knotsV[nV];
   const epsU = 1e-12 * Math.max(1, u1 - u0);
   const epsV = 1e-12 * Math.max(1, v1 - v0);
-  const u = clamp(uIn, u0, u1 - epsU);
-  const v = clamp(vIn, v0, v1 - epsV);
+  const u = Math.min(u1 - epsU, Math.max(u0, uIn));
+  const v = Math.min(v1 - epsV, Math.max(v0, vIn));
 
   const bu = bsplineBasisDers(S.knotsU, p, nU, u, 2);
   const bv = bsplineBasisDers(S.knotsV, q, nV, v, 2);
@@ -201,8 +201,8 @@ function maxDirectionalSurfaceCurvature(S: Surface, dirSign: number): number {
   const loV = v0 + padV, hiV = v1 - padV;
 
   const evalDirK = (u: number, v: number): number => {
-    const uc = clamp(u, loU, hiU);
-    const vc = clamp(v, loV, hiV);
+    const uc = Math.min(hiU, Math.max(loU, u));
+    const vc = Math.min(hiV, Math.max(loV, v));
     if (isPoly) {
       const ks = fastPolynomialPrincipalCurvatures(S, uc, vc);
       if (!ks) return 0;
@@ -247,8 +247,8 @@ function maxDirectionalSurfaceCurvature(S: Surface, dirSign: number): number {
     for (let it = 0; it < refineSteps; it++) {
       let improved = false;
       for (let d = 0; d < dirs.length; d++) {
-        const nu = clamp(u + dirs[d][0] * stepU, loU, hiU);
-        const nv = clamp(v + dirs[d][1] * stepV, loV, hiV);
+        const nu = Math.min(hiU, Math.max(loU, u + dirs[d][0] * stepU));
+        const nv = Math.min(hiV, Math.max(loV, v + dirs[d][1] * stepV));
         const nk = evalDirK(nu, nv);
         if (nk > k) {
           u = nu;
@@ -331,7 +331,7 @@ export function analyzeShellFeasibility(
     const folds = Number.isFinite(minRadiusMM) && t >= minRadiusMM;
     const nearFold = !folds && Number.isFinite(minRadiusMM) && minRadiusMM - t < NEAR_RADIUS_MM;
     if (Number.isFinite(minRadiusMM)) {
-      maxUniformThicknessMM = clamp(minRadiusMM - NEAR_RADIUS_MM, 0, maxUniformThicknessMM);
+      maxUniformThicknessMM = Math.min(maxUniformThicknessMM, Math.max(0, minRadiusMM - NEAR_RADIUS_MM));
     }
     if (folds) {
       issues.push({

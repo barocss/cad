@@ -3,7 +3,7 @@ import type { Brep } from './brep-core.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { locateInRegion, type CurveRegion2, segAt as segAtAny, type XY, regionBox, regionInteriorPoint, type CurveSegment2, regionRings, segDistance, segReverse, booleanCurveRegions, curveFaceRegions, regionArea } from './curved-arrangement.js';
 import type { BooleanTolerances } from '../numeric-policy.js';
-import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, clamp, neg } from '../core/vec3.js';
+import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, neg } from '../core/vec3.js';
 import { Bvh3, Bvh2 } from '../core/bvh.js';
 import { type P3, to2, type GFace, to3, normalOut, type Nurbs, type Cylinder, TWO_PI } from './analytic-surface.js';
 import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
@@ -254,8 +254,8 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
     let pu = a.p[0] + (b.p[0] - a.p[0]) * u + (c.p[0] - a.p[0]) * v;
     let pv = a.p[1] + (b.p[1] - a.p[1]) * u + (c.p[1] - a.p[1]) * v;
     let t = invA * (e2x * q1x + e2y * q1y + e2z * q1z);
-    pu = clamp(pu, uMin, uMax);
-    pv = clamp(pv, vMin, vMax);
+    pu = Math.min(uMax, Math.max(uMin, pu));
+    pv = Math.min(vMax, Math.max(vMin, pv));
     let ok = false;
     if (d1Into === null) d1Into = s.d1Into;
     for (let it = 0; it < 30; it++) {
@@ -305,8 +305,8 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
         if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv) || atSkippedPole(p0, p1, p2)) break;
         return false;
       }
-      pu = clamp(pu - du, uMin, uMax);
-      pv = clamp(pv - dv, vMin, vMax);
+      pu = Math.min(uMax, Math.max(uMin, pu - du));
+      pv = Math.min(vMax, Math.max(vMin, pv - dv));
       t -= dt;
       if (Math.hypot(f0, f1, f2) < solveTolerance) { ok = true; break; }
     }

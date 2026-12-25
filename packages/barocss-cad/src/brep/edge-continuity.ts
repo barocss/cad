@@ -1,7 +1,7 @@
 import { curveD1Evaluator, surfaceD1Evaluator, type CurveD1Result, type SurfaceD1Result } from '../core/derivatives.js';
 import { curveD1Into, curveDomain, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, unit, addScaled, subScaled, clamp } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, unit, addScaled, subScaled } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace } from './brep-core.js';
@@ -147,7 +147,7 @@ function prepareSide(pcurve: Curve, surface: Surface, sense: BrepFace['sense'], 
 function chartParameter(parameter: number, [start, end]: readonly [number, number]): number | undefined {
   const rounding = 32 * Number.EPSILON * Math.max(Math.abs(start), Math.abs(end));
   if (parameter < start - rounding || parameter > end + rounding) return undefined;
-  return clamp(parameter, start, end);
+  return Math.min(end, Math.max(start, parameter));
 }
 
 function orientedNormal(du: Point, dv: Point, orientation: number): Point | undefined {

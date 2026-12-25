@@ -176,7 +176,7 @@ export function evaluateNurbs2D2(
   const p = c.degree, cps = c.controlPoints, U = c.knots, w = nurbs2Weights(c);
   const n = cps.length - 1;
   const [uMin, uMax] = nurbs2Domain(c);
-  const u = clamp(uRaw, uMin, uMax);
+  const u = Math.min(uMax, Math.max(uMin, uRaw));
   let span = findSpan(n, p, u, U);
   if (fromLeft && u > uMin) {
     while (span > p && U[span] >= u) span--;
@@ -224,7 +224,7 @@ export function insertKnotNurbs2(c: NurbsCurve2, uRaw: number): NurbsCurve2 {
   const p = c.degree, U = c.knots, Q = c.controlPoints, w = nurbs2Weights(c);
   const n = Q.length - 1;
   const [uMin, uMax] = nurbs2Domain(c);
-  const u = clamp(uRaw, uMin, uMax);
+  const u = Math.min(uMax, Math.max(uMin, uRaw));
   const k = findSpan(n, p, u, U);
   const nextKnots: number[] = [];
   for (let i = 0; i <= k; i++) nextKnots.push(U[i]);

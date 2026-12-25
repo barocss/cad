@@ -95,8 +95,8 @@ export function checkOffsetCurvatureAndClearance(
   const hV = Math.max(1e-5, 1e-4 * (domV[1] - domV[0]));
 
   for (const [uRaw, vRaw] of sampleUVs) {
-    const u = clamp(uRaw, domU[0] + 2 * hU, domU[1] - 2 * hU);
-    const v = clamp(vRaw, domV[0] + 2 * hV, domV[1] - 2 * hV);
+    const u = Math.min(domU[1] - 2 * hU, Math.max(domU[0] + 2 * hU, uRaw));
+    const v = Math.min(domV[1] - 2 * hV, Math.max(domV[0] + 2 * hV, vRaw));
     const n0 = nrm(u, v);
     const pPu = ev(u + hU, v), pMu = ev(u - hU, v);
     const pPv = ev(u, v + hV), pMv = ev(u, v - hV);

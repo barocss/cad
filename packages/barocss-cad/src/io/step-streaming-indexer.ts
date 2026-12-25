@@ -762,7 +762,7 @@ export async function importStepStreamParallel(
     peakSliceBytes: 0,
   };
 
-  const workersToSpawn = clamp(partitions.length, 1, concurrency);
+  const workersToSpawn = Math.min(concurrency, Math.max(1, partitions.length));
   await Promise.all(Array.from({ length: workersToSpawn }, () => runParallelImportWorkerSlot(ctx)));
 
   ctx.solids.sort((a, b) => a.partitionIndex - b.partitionIndex);

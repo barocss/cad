@@ -9,7 +9,7 @@ import { evaluateSurface, surfaceDomain } from '../../core/math.js';
 import { surfaceD1Evaluator, type SurfaceD1Result } from '../../core/derivatives.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../../core/second-derivatives.js';
 import type { Point, Surface } from '../../types.js';
-import { clamp, len, dot } from '../../core/vec3.js';
+import { len, dot } from '../../core/vec3.js';
 
 /** A surface's points on an (n + 1) × (n + 1) grid of its domain, for seeds: build once per surface, pass to every query. */
 export interface SurfaceSeedGrid {
@@ -117,9 +117,9 @@ const evaluatorsOf = (surface: Surface): SurfaceEvaluators => ({ d1: surfaceD1Ev
 export function surfaceSeedGrid(surface: Surface, n = 24): SurfaceSeedGrid {
   const D = surfaceDomain(surface), points = new Float64Array(3 * (n + 1) * (n + 1));
   for (let i = 0; i <= n; i++) {
-    const u = i === 0 ? D.u[0] : (i === n ? D.u[1] : clamp(D.u[0] + (D.u[1] - D.u[0]) * i / n, D.u[0], D.u[1]));
+    const u = i === 0 ? D.u[0] : (i === n ? D.u[1] : Math.min(D.u[1], Math.max(D.u[0], D.u[0] + (D.u[1] - D.u[0]) * i / n)));
     for (let j = 0; j <= n; j++) {
-      const v = j === 0 ? D.v[0] : (j === n ? D.v[1] : clamp(D.v[0] + (D.v[1] - D.v[0]) * j / n, D.v[0], D.v[1]));
+      const v = j === 0 ? D.v[0] : (j === n ? D.v[1] : Math.min(D.v[1], Math.max(D.v[0], D.v[0] + (D.v[1] - D.v[0]) * j / n)));
       const p = evaluateSurface(surface, u, v), k = 3 * (i * (n + 1) + j);
       points[k] = p[0]; points[k + 1] = p[1]; points[k + 2] = p[2];
     }
@@ -152,7 +152,7 @@ export function surfaceD1Near(surface: Surface, u: number, v: number, U: readonl
 function d1Near(d1: SurfaceEvaluators['d1'], u: number, v: number, U: readonly [number, number], V: readonly [number, number]): SurfaceD1Result {
   try { return d1(u, v); } catch { /* on a C0 knot */ }
   for (const [eu, ev] of NUDGE) {
-    const uu = clamp(u + eu * (U[1] - U[0]), U[0], U[1]), vv = clamp(v + ev * (V[1] - V[0]), V[0], V[1]);
+    const uu = Math.min(U[1], Math.max(U[0], u + eu * (U[1] - U[0]))), vv = Math.min(V[1], Math.max(V[0], v + ev * (V[1] - V[0])));
     try { return d1(uu, vv); } catch { /* the next */ }
   }
   throw new RangeError(`closestPointOnSurface: no first derivative near (${u}, ${v})`);
@@ -203,7 +203,7 @@ function refineGaussNewton(
     // overshoots by about 1 + distance × curvature and would swing round the surface without converging.
     let t = 1, nu = u, nv = v, next = e, n2 = f2;
     for (let half = 0; half < 40; half++, t /= 2) {
-      nu = clamp(u + t * du, U[0], U[1]); nv = clamp(v + t * dv, V[0], V[1]);
+      nu = Math.min(U[1], Math.max(U[0], u + t * du)); nv = Math.min(V[1], Math.max(V[0], v + t * dv));
       next = d1Near(d1, nu, nv, U, V); n2 = dist2(next.point, x, y, z);
       if (n2 <= f2 * (1 + 1e-12) + 1e-28 * scale) break;
     }
@@ -220,14 +220,14 @@ function refineGaussNewton(
       // (Along an edge, Newton's step in its one parameter.)
       if (h && edge === 0) {
         const A = a + rx * h.duu[0] + ry * h.duu[1] + rz * h.duu[2];
-        if (A > 0) { const wu = clamp(u - gu / A, U[0], U[1]), w = d1Near(d1, wu, v, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = wu - u; sv = 0; nu = wu; nv = v; next = w; n2 = w2; } }
+        if (A > 0) { const wu = Math.min(U[1], Math.max(U[0], u - gu / A)), w = d1Near(d1, wu, v, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = wu - u; sv = 0; nu = wu; nv = v; next = w; n2 = w2; } }
       } else if (h && edge === 1) {
         const C = c + rx * h.dvv[0] + ry * h.dvv[1] + rz * h.dvv[2];
-        if (C > 0) { const wv = clamp(v - gv / C, V[0], V[1]), w = d1Near(d1, u, wv, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = 0; sv = wv - v; nu = u; nv = wv; next = w; n2 = w2; } }
+        if (C > 0) { const wv = Math.min(V[1], Math.max(V[0], v - gv / C)), w = d1Near(d1, u, wv, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = 0; sv = wv - v; nu = u; nv = wv; next = w; n2 = w2; } }
       } else if (h) {
         const A = a + rx * h.duu[0] + ry * h.duu[1] + rz * h.duu[2], B = b + rx * h.duv[0] + ry * h.duv[1] + rz * h.duv[2], C = c + rx * h.dvv[0] + ry * h.dvv[1] + rz * h.dvv[2], D = A * C - B * B;
         if (A > 0 && D > 0) {
-          const wu = clamp(u - (C * gu - B * gv) / D, U[0], U[1]), wv = clamp(v - (A * gv - B * gu) / D, V[0], V[1]), w = d1Near(d1, wu, wv, U, V), w2 = dist2(w.point, x, y, z);
+          const wu = Math.min(U[1], Math.max(U[0], u - (C * gu - B * gv) / D)), wv = Math.min(V[1], Math.max(V[0], v - (A * gv - B * gu) / D)), w = d1Near(d1, wu, wv, U, V), w2 = dist2(w.point, x, y, z);
           if (w2 < n2) { su = wu - u; sv = wv - v; nu = wu; nv = wv; next = w; n2 = w2; }
         }
       }

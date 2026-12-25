@@ -9,7 +9,7 @@ import { KernelError } from '../core/barocss-error.js';
 import { isFacetFace, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { bandSheetBrep } from '../brep/band-sheet.js';
 import { buildAlignedRationalRuledSurface, SectionKnotAlignmentError } from './section-knot-alignment.js';
-import { cross, dist, dot, len, sub, dotSub, clamp } from '../core/vec3.js';
+import { cross, dist, dot, len, sub, dotSub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
@@ -63,7 +63,7 @@ const lo = (c: Piece) => c.knots[0], hi = (c: Piece) => c.knots[c.knots.length -
 function pieceOf(curve: Curve): Piece {
   const h = curve.controlPoints.map((p, i) => [p[0] * curve.weights[i], p[1] * curve.weights[i], p[2] * curve.weights[i], curve.weights[i]]);
   const base = curveEvaluator(curve), a = curve.knots[0], b = curve.knots[curve.knots.length - 1];
-  return { degree: curve.degree, knots: [...curve.knots], h, ev: s => base(clamp(s, a, b)) };
+  return { degree: curve.degree, knots: [...curve.knots], h, ev: s => base(Math.min(b, Math.max(a, s))) };
 }
 /** The piece as a curve on [0, 1] (an affine map of its parameter; the end knots are exactly 0 and 1). */
 function curveOf(c: Piece, id: string): Curve {
@@ -73,7 +73,7 @@ function curveOf(c: Piece, id: string): Curve {
 /** The same curve run the other way (exact: poles and knots mirrored). */
 function reversePiece(c: Piece): Piece {
   const a = lo(c), b = hi(c), ev = c.ev;
-  return { degree: c.degree, knots: [...c.knots].reverse().map(k => k === a ? b : k === b ? a : a + b - k), h: [...c.h].reverse(), ev: s => ev(clamp(a + b - s, a, b)) };
+  return { degree: c.degree, knots: [...c.knots].reverse().map(k => k === a ? b : k === b ? a : a + b - k), h: [...c.h].reverse(), ev: s => ev(Math.min(b, Math.max(a, a + b - s))) };
 }
 /** One Boehm knot insertion of `u` (strictly inside the domain). */
 function insertKnot(c: Piece, u: number): Piece {

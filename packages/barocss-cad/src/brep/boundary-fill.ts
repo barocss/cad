@@ -332,7 +332,7 @@ function rayHitsAabb(origin: P3, dir: P3, min: P3, max: P3, pad: number, maxT: n
       const invD = 1 / dir[k];
       const t0 = (a - origin[k]) * invD, t1 = (b - origin[k]) * invD;
       tMin = clamp(t1, tMin, t0);
-      tMax = clamp(t1, t0, tMax);
+      tMax = Math.min(tMax, Math.max(t0, t1));
       if (tMin > tMax) return false;
     }
   }
@@ -531,7 +531,7 @@ function findVerifiedCellInteriorPoint(
         const done = tryPoint(add(origin, scaleVec(inward, f * tExit)));
         if (done) return done;
       }
-      const step = clamp(tol * 50, 0.05, 0.5 * tExit);
+      const step = Math.min(0.5 * tExit, Math.max(tol * 50, 0.05));
       if (step > minClearance) {
         const done = tryPoint(add(origin, scaleVec(inward, step)));
         if (done) return done;

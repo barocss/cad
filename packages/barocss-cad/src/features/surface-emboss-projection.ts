@@ -1,6 +1,6 @@
 import { KernelError } from '../core/barocss-error.js';
 import { basis, curveEvaluator, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { nurbsOf, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
@@ -407,8 +407,8 @@ export function fitPairedCubicPieces(
 /** Robust outward normal handling near NURBS UV poles (degenerate du x dv). */
 export function safeSurfaceNormalOutward(tf: TargetFace, u: number, v: number): Point {
   const U = tf.domain.u, V = tf.domain.v;
-  const uC = clamp(u, U[0], U[1]);
-  const vC = clamp(v, V[0], V[1]);
+  const uC = Math.min(U[1], Math.max(U[0], u));
+  const vC = Math.min(V[1], Math.max(V[0], v));
   if (tf.face.analytic?.kind === 'sphere') {
     const p = surfaceEvaluator(tf.surface)(uC, vC);
     const radial = sub(p, tf.face.analytic.center);
@@ -423,8 +423,8 @@ export function safeSurfaceNormalOutward(tf: TargetFace, u: number, v: number): 
   }
   // Probe slightly interior from any pole boundary
   const du = (U[1] - U[0]) * 1e-3, dv = (V[1] - V[0]) * 1e-3;
-  const uu = clamp(uC, U[0] + du, U[1] - du);
-  const vv = clamp(vC, V[0] + dv, V[1] - dv);
+  const uu = Math.min(U[1] - du, Math.max(U[0] + du, uC));
+  const vv = Math.min(V[1] - dv, Math.max(V[0] + dv, vC));
   return surfaceNormalOutward(tf, uu, vv);
 }
 
@@ -449,8 +449,8 @@ function buildOffsetCubicNurbsCell(
   const AvInv = invertSmallMatrix(knotsV, deg, n, tauV);
 
   const domU = tf.domain.u, domV = tf.domain.v;
-  const clampU = (u: number) => clamp(Math.min(domU[1], Math.max(domU[0], u)), uLo, uHi);
-  const clampV = (v: number) => clamp(Math.min(domV[1], Math.max(domV[0], v)), vLo, vHi);
+  const clampU = (u: number) => Math.min(uHi, Math.max(uLo, Math.min(domU[1], Math.max(domU[0], u))));
+  const clampV = (v: number) => Math.min(vHi, Math.max(vLo, Math.min(domV[1], Math.max(domV[0], v))));
 
   const Q = new Float64Array(n * n * 3);
   for (let i = 0; i < n; i++) {

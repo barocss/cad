@@ -410,7 +410,7 @@ function rayHitBox2D(
     if (s > 1e-12 && s < bestS) {
       const x = origin[0] + s * dir[0];
       if (x >= U0 - 1e-9 && x <= U1 + 1e-9) {
-        const xc = clamp(x, U0, U1);
+        const xc = Math.min(U1, Math.max(U0, x));
         bestS = s;
         bestPt = [xc, V0];
         bestParam = (xc - U0) / (U1 - U0);
@@ -421,7 +421,7 @@ function rayHitBox2D(
     if (sTop > 1e-12 && sTop < bestS) {
       const x = origin[0] + sTop * dir[0];
       if (x >= U0 - 1e-9 && x <= U1 + 1e-9) {
-        const xc = clamp(x, U0, U1);
+        const xc = Math.min(U1, Math.max(U0, x));
         bestS = sTop;
         bestPt = [xc, V1];
         bestParam = 2 + (U1 - xc) / (U1 - U0);
@@ -434,7 +434,7 @@ function rayHitBox2D(
     if (s > 1e-12 && s < bestS) {
       const y = origin[1] + s * dir[1];
       if (y >= V0 - 1e-9 && y <= V1 + 1e-9) {
-        const yc = clamp(y, V0, V1);
+        const yc = Math.min(V1, Math.max(V0, y));
         bestS = s;
         bestPt = [U1, yc];
         bestParam = 1 + (yc - V0) / (V1 - V0);
@@ -445,7 +445,7 @@ function rayHitBox2D(
     if (sLeft > 1e-12 && sLeft < bestS) {
       const y = origin[1] + sLeft * dir[1];
       if (y >= V0 - 1e-9 && y <= V1 + 1e-9) {
-        const yc = clamp(y, V0, V1);
+        const yc = Math.min(V1, Math.max(V0, y));
         bestS = sLeft;
         bestPt = [U0, yc];
         bestParam = 3 + (V1 - yc) / (V1 - V0);

@@ -526,7 +526,7 @@ function segmentAndFitMesh(
 ): RegionInfo[] {
   const cosPlanar = Math.cos(planarAngleDeg * Math.PI / 180);
   const cosSmooth = Math.cos(smoothAngleDeg * Math.PI / 180);
-  const planeVertexTol = clamp(2e-4 * mesh.scaleMM, 1e-3, residualTol);
+  const planeVertexTol = Math.min(residualTol, Math.max(1e-3, 2e-4 * mesh.scaleMM));
   const { triCount: T } = mesh;
 
   // Step 1: Partition by hard creases (dihedralAngle >= smoothAngleDeg) into smooth connected components
@@ -562,7 +562,7 @@ function segmentAndFitMesh(
   };
 
   const cosCompoundPlanar = Math.cos(Math.min(planarAngleDeg, 0.5) * Math.PI / 180);
-  const strictCompoundPlaneTol = clamp(2e-5 * mesh.extentMM, 1e-4, planeVertexTol);
+  const strictCompoundPlaneTol = Math.min(planeVertexTol, Math.max(1e-4, 2e-5 * mesh.extentMM));
 
   /** Split a compound/multi-primitive component first into strictly coplanar patches, then curved patches, then facets. */
   const splitCompoundComponent = (compTris: readonly number[]) => {
@@ -722,7 +722,7 @@ function segmentAndFitMesh(
   const fitBestCurved = (tris: readonly number[], subPatch = false): FitOutcome<CylinderModel | ConeModel | SphereModel> | null => {
     if (tris.length < minCurvedTriangles) return null;
     const verts = uniqueVerticesOf(mesh, tris);
-    const tolUse = subPatch ? clamp(3e-4 * mesh.extentMM, 2e-3, residualTol) : residualTol;
+    const tolUse = subPatch ? Math.min(residualTol, Math.max(2e-3, 3e-4 * mesh.extentMM)) : residualTol;
     const cyl = fitCylinder(mesh, geom, tris, verts);
     const sph = fitSphere(mesh, geom, tris, verts);
     const cone = fitCone(mesh, geom, tris, verts);
@@ -778,7 +778,7 @@ function segmentAndFitMesh(
         if (!seedFit) continue;
 
         // Grow region across all subComp triangles conforming to seedFit
-        const subTol = clamp(3e-4 * mesh.extentMM, 2e-3, residualTol);
+        const subTol = Math.min(residualTol, Math.max(2e-3, 3e-4 * mesh.extentMM));
         const grown = new Set<number>([...nbh]);
         const gq = [...nbh];
         for (let qi = 0; qi < gq.length; qi++) {
@@ -1806,7 +1806,7 @@ function buildComponentBrep(
         if (g > maxGap) { maxGap = g; gapStart = phis[i]; }
       }
       const phiStart = gapStart + maxGap;
-      const phiSpan = clamp(TAU - maxGap, 0, TAU - 1e-4);
+      const phiSpan = Math.min(TAU - 1e-4, Math.max(0, TAU - maxGap));
       let hMin = Infinity, hMax = -Infinity;
       for (const p of verts) {
         const h = dotSub(p, refOrigin, axis);

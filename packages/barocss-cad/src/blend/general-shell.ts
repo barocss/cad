@@ -30,7 +30,7 @@ import { growSection } from '../brep/section-offset.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, len2, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, dir3, neg, len2, triCross } from '../core/vec3.js';
 import { booleanCurveRegions, segReverse, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point } from '../types.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
@@ -755,7 +755,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
         let growLow = t, growHigh = t;
         const hSpan = Math.max(tol, R.z1 - R.z0);
         for (const os of obliqueSides) {
-          const pad = clamp(t * (os.tanA + 1), 2 * t, 2 * size);
+          const pad = Math.min(2 * size, Math.max(2 * t, t * (os.tanA + 1)));
           let lo = Infinity, hi = -Infinity;
           for (const h of os.edgeHs) { if (h < lo) lo = h; if (h > hi) hi = h; }
           const nearLo = lo <= R.z0 + 0.25 * hSpan, nearHi = hi >= R.z1 - 0.25 * hSpan;

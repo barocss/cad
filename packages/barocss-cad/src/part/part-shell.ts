@@ -1602,7 +1602,7 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
     if (!sides.has(name) && !tops.has(name) && !bottoms.has(name)) fail('SELECTION', `no face named ${name} to open; faces: ${[...tops, ...bottoms, ...sides].slice(0, 12).join(', ')}`);
   }
   const openTop = open.some(n => tops.has(n)), openBottom = open.some(n => bottoms.has(n)), openSides = new Set(open.filter(n => sides.has(n)));
-  const openPad = clamp(t * 0.5, tol * 10, 1);
+  const openPad = Math.min(1, Math.max(tol * 10, t * 0.5));
   const lo = openBottom ? zmin - openPad : zmin + (floorThickness ?? t), hi = openTop ? zmax + openPad : zmax - t;
   if (!(hi > lo + tol)) failNoHollow(fail, t, 'between the top and the bottom', openTop || openBottom ? zmax - zmin : (zmax - zmin) / 2);
   // Heights where the window [z − t, z + t] takes in another section.

@@ -126,7 +126,7 @@ function normalizeCurveDomain(curve: Curve): NormalizedCurveDomain {
       if (tau <= 0) return uMin;
       if (tau >= 1) return uMax;
       const raw = tau <= 0.5 ? uMin + tau * uSpan : uMax - (1 - tau) * uSpan;
-      return clamp(raw, uMin, uMax);
+      return Math.min(uMax, Math.max(uMin, raw));
     };
   } else {
     const scaleFactor = Math.max(Math.abs(uMin), Math.abs(uMax));
@@ -138,7 +138,7 @@ function normalizeCurveDomain(curve: Curve): NormalizedCurveDomain {
       if (tau <= 0) return uMin;
       if (tau >= 1) return uMax;
       const s = tau <= 0.5 ? u0s + tau * spanS : u1s - (1 - tau) * spanS;
-      return clamp(s * scaleFactor, uMin, uMax);
+      return Math.min(uMax, Math.max(uMin, s * scaleFactor));
     };
   }
 
@@ -496,7 +496,7 @@ function evalSpanState(
   if (direct) return { point, tangent: direct };
 
   for (const frac of epsSteps) {
-    const shifted = clamp(u + dir * frac * width, spanLo, spanHi);
+    const shifted = Math.min(spanHi, Math.max(spanLo, u + dir * frac * width));
     if (shifted > spanLo && shifted < spanHi) {
       const t = tryTangent(shifted);
       if (t) return { point, tangent: t };
@@ -693,13 +693,13 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
     if (d > table.totalLength + 1e-6) {
       fail('RANGE', `distanceMm (${d} mm) exceeds path arc length (${table.totalLength.toFixed(6)} mm).`);
     }
-    const clampedD = clamp(d, 0, table.totalLength);
+    const clampedD = Math.min(table.totalLength, Math.max(0, d));
     sTarget = fromEnd ? table.totalLength - clampedD : clampedD;
   } else {
     const ratio = fromEnd ? 1 - options.t! : options.t!;
     sTarget = ratio * table.totalLength;
   }
-  sTarget = clamp(sTarget, 0, table.totalLength);
+  sTarget = Math.min(table.totalLength, Math.max(0, sTarget));
 
   const evalPt = curveEvaluator(norm.normCurve);
   const evalD1 = curveD1Evaluator(norm.normCurve);

@@ -56,7 +56,7 @@ interface Side { face: number; curve: Curve; at: (t: number) => Point; reversed:
 /** The side's point a share f (0 … 1) of the way as it runs. */
 function sideAt(b: Side, f: number): Point {
   const raw = b.reversed ? b.t1 - (b.t1 - b.t0) * f : b.t0 + (b.t1 - b.t0) * f;
-  return b.at(clamp(raw, b.t0, b.t1));
+  return b.at(Math.min(b.t1, Math.max(b.t0, raw)));
 }
 /** Only unit-weight bilinear natural patches have the supported represented straight-line corners. */
 function naturalLinearCorners(surface: Surface): boolean {
@@ -347,7 +347,7 @@ export function sewSolid(req: SewSolidRequest): Brep {
   const vertices: { id: string; point: Point }[] = [];
   for (let c = 0; c < corners.points.length; c++) if (used.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   // Record actual observed seam gap tolerance instead of blindly stamping the search tolerance onto 0-gap edges (#4381).
-  const brepTol = clamp(maxObservedGap * 2, 1e-5, tol);
+  const brepTol = Math.min(tol, Math.max(1e-5, maxObservedGap * 2));
   const brep = buildBrep({
     source: { family: 'sew', id },
     tolerance: brepTol,
@@ -637,7 +637,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const vertexByIdAll = indexById(vertices);
 
   // Record actual observed seam gap tolerance instead of stamping the search radius onto 0-gap edges (#4381, #5128).
-  const brepTol = clamp(maxObservedGap * 1.15, maxInputTol, tol);
+  const brepTol = Math.min(tol, Math.max(maxInputTol, maxObservedGap * 1.15));
 
   const buildFaceInput = (fi: number, fl: Int8Array, seenNames: Map<string, number>): BrepFaceInput => {
     const { brepIdx, face, loopById } = faceEntries[fi];

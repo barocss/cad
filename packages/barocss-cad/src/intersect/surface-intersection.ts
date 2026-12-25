@@ -577,7 +577,7 @@ function finishTangentBoundary(
         const sEst = Math.abs(rate) > 1e-12 ? Math.max(0, delta / rate) : (Math.abs(delta) <= tol ? 0 : Infinity);
         if (!(sEst <= 2 * maxFinishDist)) continue;
         const sPred = clamp(p[1 - axis] + sRate * sEst, sMin, sMax);
-        const hw = clamp(1e-3 * span, 2 * sEst * (Math.abs(sRate) + 0.5) + Math.min(0.05 * span, 2 * tol), span);
+        const hw = Math.min(span, Math.max(2 * sEst * (Math.abs(sRate) + 0.5) + Math.min(0.05 * span, 2 * tol), 1e-3 * span));
         const a = Math.max(sMin, sPred - hw), b = Math.min(sMax, sPred + hw);
         if (!(b > a)) continue;
         const evPred = evalWall(P, Q, axis, edge, sPred, sMin, sMax, q);

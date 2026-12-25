@@ -24,7 +24,7 @@ export function slerpUnit(a: Point, b: Point, theta: number): Point {
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, at the angle θ round it. */
 export function cornerResidual(S: Sheet, sigma: number, r: number, C: Curve, n1: Point, n2: Point, theta: number, q: readonly number[]): number[] {
-  const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = clamp(q[2], t0, t1);
+  const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = Math.min(t1, Math.max(t0, q[2]));
   const e = unit(curveTangent(C, t)), d = sub(c, ev(t)), m = slerpUnit(across(scale(n1, sigma), e), across(scale(n2, sigma), e), theta);
   return [dot(d, e), len(d) - r, dot(d, cross(e, m))];
 }
@@ -41,7 +41,7 @@ export function edgeNormals(before: Sheet, next: Sheet, p: Point, hints: [XY | u
  */
 export const ZERO_JACOBIAN_ROW = () => [0, 0, 0];
 export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before: Sheet, next: Sheet, theta: number, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
-  const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => clamp(t, t0, t1), tol = 1e-12 * size;
+  const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size;
   let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], frame = edgeNormals(before, next, ev(q[2]), [undefined, undefined]);
   const hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
   for (let outer = 0; outer < 4; outer++) {
@@ -79,7 +79,7 @@ export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, its centre in the station's plane. */
 export function cliffResidual(S: Sheet, sigma: number, r: number, C: Curve, X: Point, tn: Point, q: readonly number[]): number[] {
-  const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = clamp(q[2], t0, t1);
+  const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = Math.min(t1, Math.max(t0, q[2]));
   const e = unit(curveTangent(C, t)), d = sub(c, ev(t));
   return [dot(d, e), len(d) - r, dotSub(c, X, tn)];
 }
@@ -89,7 +89,7 @@ export function cliffResidual(S: Sheet, sigma: number, r: number, C: Curve, X: P
  * converge; `m` the unit way from the foot to the centre.
  */
 export function solveCliff(S: Sheet, sigma: number, r: number, C: Curve, X: Point, tn: Point, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
-  const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => clamp(t, t0, t1), tol = 1e-12 * size, hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
+  const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size, hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
   let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], f = cliffResidual(S, sigma, r, C, X, tn, q);
   for (let it = 0; it < 40 && norm(f) > tol; it++) {
     const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];

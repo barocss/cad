@@ -231,8 +231,8 @@ export function surfaceFrameAt(
   sense: 'forward' | 'reversed' = 'forward',
 ): { point: Point; su: Point; sv: Point; suu: Point; suv: Point; svv: Point; normal: Point } {
   const dom = surfaceDomain(surface);
-  const uc = clamp(u, dom.u[0], dom.u[1]);
-  const vc = clamp(v, dom.v[0], dom.v[1]);
+  const uc = Math.min(dom.u[1], Math.max(dom.u[0], u));
+  const vc = Math.min(dom.v[1], Math.max(dom.v[0], v));
   const duSpan = Math.max(1e-6, dom.u[1] - dom.u[0]);
   const dvSpan = Math.max(1e-6, dom.v[1] - dom.v[0]);
   const d1 = surfaceD1Into(surface);
@@ -1705,7 +1705,7 @@ export function buildSheetBrepFromPieces(
     const gap = edgeSurfGap.get(ei) ?? 0;
     const baseEdgeTol = edgeSurfGap.has(ei) ? tol : topo.edges[ei].tolerance;
     // Cap speculative coarse-projection tolerance below strict cap (0.03 mm); checkBrep still verifies true exact gap.
-    const edgeTol = clamp(gap * 1.15, baseEdgeTol, 0.025);
+    const edgeTol = Math.min(0.025, Math.max(baseEdgeTol, gap * 1.15));
     return {
       id: topo.edges[ei].id,
       name: topo.edges[ei].id,

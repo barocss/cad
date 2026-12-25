@@ -209,7 +209,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
     const samplePoleTol = 1e-6 * (s.size + 1), samplePoleTol2 = samplePoleTol * samplePoleTol;
     const evInto = s.evInto;
     const eval3Err2 = (ux: number, vx: number, pm: P3): number => {
-      const uu = clamp(ux / s.ku, s.U[0], s.U[1]), vv = clamp(vx / s.kv, s.V[0], s.V[1]);
+      const uu = Math.min(s.U[1], Math.max(s.U[0], ux / s.ku)), vv = Math.min(s.V[1], Math.max(s.V[0], vx / s.kv));
       if (evInto) {
         evInto(uu, vv, _abP0);
         const dx = _abP0[0] - pm[0], dy = _abP0[1] - pm[1], dz = _abP0[2] - pm[2];
@@ -220,7 +220,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       return dx * dx + dy * dy + dz * dz;
     };
     const rateXYZ = (q: XY, dPx: number, dPy: number, dPz: number, towardX?: number, towardY?: number): XY | null => {
-      const u = clamp(q[0] / s.ku, s.U[0], s.U[1]), v = clamp(q[1] / s.kv, s.V[0], s.V[1]);
+      const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv));
       let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
       if (towardX === undefined && s.d1Into && s.d1Into(u, v, _rateD1)) {
         su0 = _rateD1[3]; su1 = _rateD1[4]; su2 = _rateD1[5];

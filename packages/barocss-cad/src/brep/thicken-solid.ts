@@ -65,7 +65,7 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
     let d: Point;
     try { const r = evaluateSurfaceD1(s, u, v); d = cross(r.du, r.dv); } catch { d = [0, 0, 0]; }
     if (!(Math.hypot(...d) > 1e-12)) {
-      const h = 1e-4, uu = clamp(u, u0, u1), vv = clamp(v, v0, v1);
+      const h = 1e-4, uu = Math.min(u1, Math.max(u0, u)), vv = Math.min(v1, Math.max(v0, v));
       const duStep = h * (u1 - u0), dvStep = h * (v1 - v0);
       const uPlus = uPeriodic ? wrapDom(uu + duStep, u0, u1) : Math.min(u1, uu + duStep);
       const uMinus = uPeriodic ? wrapDom(uu - duStep, u0, u1) : Math.max(u0, uu - duStep);

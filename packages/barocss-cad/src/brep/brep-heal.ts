@@ -1,4 +1,4 @@
-import { add, cross, dist, dot, len, scale, sub, subScaled, dotSub, clamp, triCross } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, subScaled, dotSub, triCross } from '../core/vec3.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { Point, Surface } from '../types.js';
 import {
@@ -791,8 +791,8 @@ function distanceToSurfaceApprox(surface: Surface, p: Point): number | null {
   for (let iter = 0; iter < 24 && bestD > 1e-12; iter++) {
     let improved = false;
     for (const [du, dv] of [[stepU, 0], [-stepU, 0], [0, stepV], [0, -stepV]]) {
-      const nu = clamp(bestU + du, u0, u1);
-      const nv = clamp(bestV + dv, v0, v1);
+      const nu = Math.min(u1, Math.max(u0, bestU + du));
+      const nv = Math.min(v1, Math.max(v0, bestV + dv));
       const d = dist(evaluateSurface(surface, nu, nv), p);
       if (d < bestD) { bestD = d; bestU = nu; bestV = nv; improved = true; }
     }

@@ -310,8 +310,8 @@ function faceNormalAtPoint(face: BrepFace, pt: Point, scaleMM: number): Point | 
       const v = dom.v[0] + (dom.v[1] - dom.v[0]) * (iv / vSteps);
       const epsU = 1e-4 * (dom.u[1] - dom.u[0]);
       const epsV = 1e-4 * (dom.v[1] - dom.v[0]);
-      const uc = clamp(u, dom.u[0] + epsU, dom.u[1] - epsU);
-      const vc = clamp(v, dom.v[0] + epsV, dom.v[1] - epsV);
+      const uc = Math.min(dom.u[1] - epsU, Math.max(dom.u[0] + epsU, u));
+      const vc = Math.min(dom.v[1] - epsV, Math.max(dom.v[0] + epsV, v));
       try {
         const ev = evaluateSurfaceD1(surf, uc, vc);
         const d = dist(ev.point, pt);

@@ -350,7 +350,7 @@ function makeRuledExtendedPatch(
       const pTop = addScaled(d11.point, duRightTop, s);
       return addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
     }
-    const vc = clamp(v, v0, v1);
+    const vc = Math.min(v1, Math.max(v0, v));
     if (vc === v) return evaluateSurface(surface, u, v);
     const r = evaluateSurfaceD1(surface, u, vc);
     return addScaled(r.point, r.dv, v - vc);
@@ -382,7 +382,7 @@ function makeRuledExtendedPatch(
       out[6] = dvVec[0]; out[7] = dvVec[1]; out[8] = dvVec[2];
       return true;
     }
-    const vc = clamp(v, v0, v1);
+    const vc = Math.min(v1, Math.max(v0, v));
     const r = evaluateSurfaceD1(surface, u, vc);
     const pt = vc === v ? r.point : addScaled(r.point, r.dv, v - vc);
     out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];

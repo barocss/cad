@@ -446,7 +446,7 @@ function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: 
   const inside = (x: number, y: number) => onEdge(x, y) || segs.filter(([p, q]) => (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])).length % 2 === 1;
   const xs = [x0, x1];
   for (const [p, q] of segs) { if (Math.abs(p[1] - h) <= tol) xs.push(p[0]); if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); }
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
   const spans: [number, number][] = [];
   for (let k = 1; k < cuts.length; k++) {
     const a = cuts[k - 1], b = cuts[k];
@@ -466,7 +466,7 @@ export function lineInSoup(lines: readonly (readonly XY2[])[], h: number, x0: nu
   const inside = (x: number, y: number) => onEdge(x, y) || segs.filter(([p, q]) => (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])).length % 2 === 1;
   const xs = [x0, x1];
   for (const [p, q] of segs) { if (Math.abs(p[1] - h) <= tol) xs.push(p[0]); if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); }
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
   return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
 }
 
@@ -563,7 +563,7 @@ function lineIntervalsInFace(rings: readonly (readonly [number, number][])[], h:
   for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
     if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
     if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
   const spans: [number, number][] = [];
   for (let k = 1; k < cuts.length; k++) {
     const a = cuts[k - 1], b = cuts[k];
@@ -589,7 +589,7 @@ export function lineInFace(rings: readonly (readonly [number, number][])[], h: n
   for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
     if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
     if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
   return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
 }
 

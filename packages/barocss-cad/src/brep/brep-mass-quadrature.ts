@@ -85,7 +85,7 @@ function sortedNearest(grid: readonly { readonly p: Point }[], p: Point, out: nu
 function inverter(S: Surface) {
   const at = surfaceEvaluator(S), { u: U, v: V } = surfaceDomain(S), N = 24, grid: { a: number; b: number; p: Point }[] = [];
   for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) { const a = U[0] + (U[1] - U[0]) * i / N, b = V[0] + (V[1] - V[0]) * j / N; grid.push({ a, b, p: at(a, b) }); }
-  const size = Math.max(1, ...grid.map(g => Math.hypot(...g.p))), clampR = (x: number, r: readonly number[]) => clamp(x, r[0], r[1]);
+  const size = Math.max(1, ...grid.map(g => Math.hypot(...g.p))), clampR = (x: number, r: readonly number[]) => Math.min(r[1], Math.max(r[0], x));
   const newton = (a: number, b: number, p: Point): [number, number, number] => {
     for (let it = 0; it < 30; it++) {
       const ha = 1e-7 * (U[1] - U[0]), hb = 1e-7 * (V[1] - V[0]), ia = a + ha <= U[1] ? ha : -ha, ib = b + hb <= V[1] ? hb : -hb;

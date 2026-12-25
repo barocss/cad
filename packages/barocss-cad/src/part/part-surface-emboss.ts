@@ -233,7 +233,7 @@ function makeRingFromLoop(
   const charScale = Math.sqrt(Math.abs(area));
   const step = clamp(1e-3 * charScale, 1e-3, 0.02);
   const inwardPointAt = (t: number): Point => {
-    const clamped = clamp(t, d0, d1);
+    const clamped = Math.min(d1, Math.max(d0, t));
     const h = Math.min(1e-4, 0.05 * (d1 - d0));
     const tA = Math.max(d0, clamped - h);
     const tB = Math.min(d1, clamped + h);
@@ -250,7 +250,7 @@ function makeRingFromLoop(
     role,
     inwardPointAt,
     domain2D: [d0, d1],
-    evaluate2D: (t: number) => to2D(evaluateCurve(curve, clamp(t, d0, d1))),
+    evaluate2D: (t: number) => to2D(evaluateCurve(curve, Math.min(d1, Math.max(d0, t)))),
     inwardPointAt2D: (t: number) => to2D(inwardPointAt(t)),
   };
 }

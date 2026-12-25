@@ -953,8 +953,8 @@ function isoclineCuts(f: GFace, d: P3, tols: BooleanTolerances, span: number): S
     const P = line.uv, M = line.closed ? P.length : P.length - 1;
     if (M < 1) return;
     const uvAt = (t: number): XY => {
-      const i = clamp(Math.floor(t), 0, M - 1), [p0, p1, p2, p3] = chainNeighbours(P, i, line.closed), q = catmullRom(p0, p1, p2, p3, t - i);
-      return [clamp(q[0], s.U[0], s.U[1]), clamp(q[1], s.V[0], s.V[1])];
+      const i = Math.min(M - 1, Math.max(0, Math.floor(t))), [p0, p1, p2, p3] = chainNeighbours(P, i, line.closed), q = catmullRom(p0, p1, p2, p3, t - i);
+      return [Math.min(s.U[1], Math.max(s.U[0], q[0])), Math.min(s.V[1], Math.max(s.V[0], q[1]))];
     };
     const at3 = (t: number): P3 => { const q = uvAt(t); return s.ev(q[0], q[1]); };
     const seg = { kind: 'curve' as const, f: (t: number): XY => { const q = uvAt(t); return [q[0] * s.ku, q[1] * s.kv]; }, t0: 0, t1: M, src: at3, exact: true } as CurveSegment2 & { kind: 'curve' };

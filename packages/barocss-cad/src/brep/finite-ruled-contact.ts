@@ -187,7 +187,7 @@ export function finiteRuledContactIntervals(chart: FiniteRuledContactChart, curv
     let start = 0, end = 1;
     const delta = qb[0] - qa[0];
     if (delta === 0) { if (qa[0] < 0 || qa[0] > 1) continue; }
-    else { const x = -qa[0] / delta, y = (1 - qa[0]) / delta; start = clamp(y, 0, x); end = clamp(y, x, 1); }
+    else { const x = -qa[0] / delta, y = (1 - qa[0]) / delta; start = clamp(y, 0, x); end = Math.min(1, Math.max(x, y)); }
     if (!(end > start)) continue;
     const lower = start === 0 ? a : a + (b - a) * start, upper = end === 1 ? b : a + (b - a) * end;
     const last = result[result.length - 1];

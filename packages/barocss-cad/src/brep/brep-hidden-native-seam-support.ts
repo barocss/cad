@@ -4,7 +4,7 @@ import type { Point } from '../types.js';
 import { tessellateBrepWithParameters, segmentKey, type BrepMesh } from './brep-tessellate.js';
 import { createNativeMeshPreparationAccount, NativeMeshPreparationCapacity } from './brep-hidden-native-mesh-capacity.js';
 import { curveEvaluator } from '../core/math.js';
-import { dot, dist, clamp } from '../core/vec3.js';
+import { dot, dist } from '../core/vec3.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoJoin, type NativeRectangle } from './brep-hidden-native-iso-binding.js';
 import { createNativeProbeBudget, maximumNativeProbeQueries, NativeProbeInvariantError, NativeProbePreparationCapacity, type NativeProbeQueryLease } from './brep-hidden-native-probe-budget.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -215,7 +215,7 @@ export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes:
         const descriptor: NativeSeamDescriptor = Object.freeze({ kind: 'native-seam-source', indexDomain: Object.freeze([0, n]) as readonly [number, number] });
         const nativeAt = (parameter: number): Point => {
           source(Number.isFinite(parameter) && parameter >= 0 && parameter <= n, 'Native query outside its original index domain.');
-          const i = clamp(Math.floor(parameter), 0, n - 1), fraction = parameter - i;
+          const i = Math.min(n - 1, Math.max(0, Math.floor(parameter))), fraction = parameter - i;
           const t = fraction === 0 ? parameters[i] : fraction === 1 ? parameters[i + 1] : parameters[i] + (parameters[i + 1] - parameters[i]) * fraction;
           return evaluate(t);
         };

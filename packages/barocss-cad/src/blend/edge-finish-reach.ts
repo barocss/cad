@@ -171,7 +171,7 @@ function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: nu
     } else {
       const tLo = (loLim - a0) / da, tHi = (hiLim - a0) / da;
       u0 = clamp(tHi, 0, tLo);
-      u1 = clamp(tHi, tLo, 1);
+      u1 = Math.min(1, Math.max(tLo, tHi));
       if (u0 > u1) return Infinity;
     }
     const p0: Point = lerp(a, b, u0);

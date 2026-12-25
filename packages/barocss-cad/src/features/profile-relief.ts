@@ -383,7 +383,7 @@ function covered(line: BoundaryLine, others: readonly BoundaryLine[], ctx: Conte
     if (Math.max(line.a[0], line.b[0]) < Math.min(other.a[0], other.b[0]) || Math.max(other.a[0], other.b[0]) < Math.min(line.a[0], line.b[0])
       || Math.max(line.a[1], line.b[1]) < Math.min(other.a[1], other.b[1]) || Math.max(other.a[1], other.b[1]) < Math.min(line.a[1], line.b[1])) continue;
     if (orient(ctx, line.a, line.b, other.a) !== 0 || orient(ctx, line.a, line.b, other.b) !== 0 || (end > start) !== (other.b[axis] > other.a[axis])) continue;
-    const left = clamp(other.b[axis], lo, other.a[axis]), right = clamp(other.b[axis], other.a[axis], hi);
+    const left = clamp(other.b[axis], lo, other.a[axis]), right = Math.min(hi, Math.max(other.a[axis], other.b[axis]));
     if (left < right) intervals.push({ lo: left, hi: right });
   }
   intervals.sort(compareIntervals);

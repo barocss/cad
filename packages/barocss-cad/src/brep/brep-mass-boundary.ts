@@ -262,7 +262,7 @@ export function nearBoundary(
         const tx = _sideTmp2[0] - p0x, ty = _sideTmp2[1] - p0y, tz = _sideTmp2[2] - p0z;
         const tl2 = tx * tx + ty * ty + tz * tz;
         if (tl2 > 1e-300) {
-          const sNext = clamp(sProj + hStep * (-(ex * tx + ey * ty + ez * tz)) / tl2, aLim, bLim);
+          const sNext = Math.min(bLim, Math.max(aLim, sProj + hStep * (-(ex * tx + ey * ty + ez * tz)) / tl2));
           sidePointInto(ev, U, V, side, sNext, _sideTmp);
           const rx = _sideTmp[0] - px, ry = _sideTmp[1] - py, rz = _sideTmp[2] - pz;
           if (rx * rx + ry * ry + rz * rz <= near2 && Math.hypot(rx, ry, rz) <= near) return true;

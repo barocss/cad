@@ -12,7 +12,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { tessellateBrepWithParameters } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, lerp } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, lerp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
@@ -1097,13 +1097,13 @@ function triangleDistance(P: ArrayLike<number>, I: ArrayLike<number>, i: number,
 function surfaceDistance(F: Patch, q: Point, u0: number, v0: number): number { const [u, v] = nearestOn(F, q, u0, v0); return dist(F.at(u, v), q); }
 /** The face's nearest point to q, by Newton from (u, v) (kept in the domain). */
 function nearestOn(F: Patch, q: Point, u0: number, v0: number): [number, number] {
-  let u = clamp(u0, F.U[0], F.U[1]), v = clamp(v0, F.V[0], F.V[1]);
+  let u = Math.min(F.U[1], Math.max(F.U[0], u0)), v = Math.min(F.V[1], Math.max(F.V[0], v0));
   for (let it = 0; it < 40; it++) {
     const d = F.d2; d.at(u, v, 1);
     const r = sub(d.P, q), a = dot(d.Su, d.Su), b = dot(d.Su, d.Sv), c = dot(d.Sv, d.Sv), g1 = dot(r, d.Su), g2 = dot(r, d.Sv), det = a * c - b * b;
     if (!(Math.abs(det) > 1e-300)) break;
     const du = (c * g1 - b * g2) / det, dv = (a * g2 - b * g1) / det;
-    u = clamp(u - du, F.U[0], F.U[1]); v = clamp(v - dv, F.V[0], F.V[1]);
+    u = Math.min(F.U[1], Math.max(F.U[0], u - du)); v = Math.min(F.V[1], Math.max(F.V[0], v - dv));
     if (Math.abs(du) + Math.abs(dv) < 1e-15 * (F.U[1] - F.U[0] + F.V[1] - F.V[0])) break;
   }
   return [u, v];

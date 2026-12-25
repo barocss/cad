@@ -220,8 +220,8 @@ function intersectLineWithSheet(
       try {
         d1 = evaluateSurfaceD1(g.surface, u, v);
       } catch {
-        u = clamp(u + 1e-4 * uSpan, g.u0 + 1e-7 * uSpan, g.u1 - 1e-7 * uSpan);
-        v = clamp(v + 1e-4 * vSpan, g.v0 + 1e-7 * vSpan, g.v1 - 1e-7 * vSpan);
+        u = Math.min(g.u1 - 1e-7 * uSpan, Math.max(g.u0 + 1e-7 * uSpan, u + 1e-4 * uSpan));
+        v = Math.min(g.v1 - 1e-7 * vSpan, Math.max(g.v0 + 1e-7 * vSpan, v + 1e-4 * vSpan));
         d1 = evaluateSurfaceD1(g.surface, u, v);
       }
       const d = sub3(d1.point, p);

@@ -1293,7 +1293,7 @@ function polylineCandidate(name: string, kind: Candidate['kind'], poly: Point[],
   }
   if (L <= 1e-9 * h * 300 && !keepPoint) return null;
   const n = poly.length - 1;
-  const at = (s: number): Point => { const i = clamp(Math.floor(s), 0, n - 1); return lerp3(poly[i], poly[i + 1], s - i); };
+  const at = (s: number): Point => { const i = Math.min(n - 1, Math.max(0, Math.floor(s))); return lerp3(poly[i], poly[i + 1], s - i); };
   const candidate: Candidate = { name, kind, ends: [poly[0], poly[n]], circle: null, s0: 0, s1: n, eps, at,
     out: (s0, s1, nativeVisibleOutput = false) => { const endpoint = (s: number, side: 'start' | 'end') => nativeVisibleOutput && candidate.nativeOutputAt ? candidate.nativeOutputAt(s, side) : at(s), pts: XY[] = [P(endpoint(s0, 'start'))]; for (let k = Math.floor(s0) + 1; k < s1; k++) pts.push(q[k]); pts.push(P(endpoint(s1, 'end'))); return { kind: 'polyline', points: pts }; },
     samples: () => { const out: number[] = []; for (let k = 0; k < n; k++) { const m = Math.max(1, Math.ceil(Math.hypot(q[k + 1][0] - q[k][0], q[k + 1][1] - q[k][1]) / h)); for (let j = 0; j < m; j++) out.push(k + j / m); } out.push(n); return out; } };

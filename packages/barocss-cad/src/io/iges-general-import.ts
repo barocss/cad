@@ -604,8 +604,8 @@ function sampleCurvesToUvLoop(
   vBounds: readonly [number, number],
 ): [number, number][] {
   const pts: [number, number][] = [];
-  const clampU = (u: number) => clamp(u, uBounds[0], uBounds[1]);
-  const clampV = (v: number) => clamp(v, vBounds[0], vBounds[1]);
+  const clampU = (u: number) => Math.min(uBounds[1], Math.max(uBounds[0], u));
+  const clampV = (v: number) => Math.min(vBounds[1], Math.max(vBounds[0], v));
 
   for (const curve of curves) {
     const [t0, t1] = curveDomain(curve);

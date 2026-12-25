@@ -970,7 +970,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
         if (distToLineA(b.p0) > seamTol || distToLineA(b.p1) > seamTol || distToLineA(b.pm) > seamTol) return false;
         const tB0 = dotSub(b.p0, a.p0, ua);
         const tB1 = dotSub(b.p1, a.p0, ua);
-        const overlap = clamp(tB1, tB0, la) - clamp(tB1, 0, tB0);
+        const overlap = Math.min(la, Math.max(tB0, tB1)) - clamp(tB1, 0, tB0);
         return overlap > seamTol;
       };
       const visited = new Set<number>([bestPi]);

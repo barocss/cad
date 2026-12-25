@@ -1,5 +1,5 @@
 import { maxOf, minOf } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, neg } from '../core/vec3.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
 import type { SideTags } from '../document/side-names.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
@@ -150,7 +150,7 @@ function sectionBoundary(brep: Brep, name: string, centre: Point, normal: Point,
   // Reconstructing a normal subtracts world chart poles. A small cap at a large bend radius has a shorter lever arm.
   const grid = face.surface.controlPoints, first = grid[0][0];
   const span = Math.min(dist(grid[grid.length - 1][0], first), dist(grid[0][grid[0].length - 1], first));
-  const angularRoundoff = clamp(2 * tolerance / span, 256 * Number.EPSILON, CadNumericPolicy.relativeComparison);
+  const angularRoundoff = Math.min(CadNumericPolicy.relativeComparison, Math.max(256 * Number.EPSILON, 2 * tolerance / span));
   if (plane.kind !== 'plane' || !(span > 0) || dist(plane.n, normal) > angularRoundoff) return;
   const loops = face.loops.map(id => brep.loops.find(candidate => candidate.id === id));
   const outer = loops.find(loop => loop?.kind === 'outer'), inner = loops.filter(loop => loop?.kind === 'inner');

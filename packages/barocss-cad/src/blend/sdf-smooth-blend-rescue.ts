@@ -119,7 +119,7 @@ export function sdfCylinderZ(
   return (x, y, z) => {
     const dr = Math.hypot(x - cx, y - cy) - r;
     const dz = Math.abs(z - cz) - hz;
-    return Math.hypot(Math.max(dr, 0), Math.max(dz, 0)) + clamp(dz, dr, 0);
+    return Math.hypot(Math.max(dr, 0), Math.max(dz, 0)) + Math.min(Math.max(dr, dz), 0);
   };
 }
 

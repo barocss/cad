@@ -208,8 +208,8 @@ function descend(
     for (let tries = 0; tries < 12 && !moved; tries++) {
       const d11 = g11 + lambda * sc, d22 = g22 + lambda * sc, det = d11 * d22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) { lambda *= 10; continue; }
-      const na = clamp(a + (r1 * d22 - r2 * g12) / det, u0, u1);
-      const nb = clamp(b + (d11 * r2 - g12 * r1) / det, v0, v1);
+      const na = Math.min(u1, Math.max(u0, a + (r1 * d22 - r2 * g12) / det));
+      const nb = Math.min(v1, Math.max(v0, b + (d11 * r2 - g12 * r1) / det));
       atInto(na, nb, _lmNq);
       const nqx = _lmNq[0], nqy = _lmNq[1], nqz = _lmNq[2];
       const nf = (nqx - px) * (nqx - px) + (nqy - py) * (nqy - py) + (nqz - pz) * (nqz - pz);

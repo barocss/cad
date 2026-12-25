@@ -539,7 +539,7 @@ function refine(at: (u: number, v: number) => Point, U: readonly number[], V: re
     const A = a + damp, C = c + damp, det = A * C - b * b;
     if (!(Math.abs(det) > 1e-300)) break;
     const su = (C * ru - b * rv) / det, sv = (A * rv - b * ru) / det;
-    u = clamp(u + su, U[0], U[1]); v = clamp(v + sv, V[0], V[1]);
+    u = Math.min(U[1], Math.max(U[0], u + su)); v = Math.min(V[1], Math.max(V[0], v + sv));
     if (Math.abs(su) < 1e-13 * (U[1] - U[0]) && Math.abs(sv) < 1e-13 * (V[1] - V[0])) break;
   }
   const q = at(u, v);

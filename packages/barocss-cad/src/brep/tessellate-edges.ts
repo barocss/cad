@@ -179,7 +179,7 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
       turning = Math.min(turning, evalTurning);
     }
   }
-  let n = clamp(Math.ceil(turning / (Math.PI / 2) * perQuarter), 2, areaCapN);
+  let n = Math.min(areaCapN, Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter)));
   const buildStations = (segCount: number): number[] => {
     capacity?.check('edge-stations', owner, segCount + 1);
     return rationalEdgeStations(curve, segCount + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined)

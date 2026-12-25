@@ -1,5 +1,4 @@
 import { indexById } from '../core/kernel-ssot-utils.js';
-import { clamp } from '../core/vec3.js';
 // #1579: Open CAD Visual Node-Programming Engine, Bidirectional TypeScript Sync & Sandboxed Plugin SDK
 
 export type PluginCapability = 'read-geometry' | 'emit-features' | 'read-parameters' | 'export-mesh';
@@ -393,7 +392,7 @@ export class CadNodeGraphEngine {
         const raw = Number(cfg.value ?? cfg.defaultValue ?? 0);
         const min = cfg.min !== undefined ? Number(cfg.min) : -Infinity;
         const max = cfg.max !== undefined ? Number(cfg.max) : Infinity;
-        return clamp(raw, min, max);
+        return Math.min(max, Math.max(min, raw));
       },
     });
     this.registry.set('math.add', {
@@ -426,7 +425,7 @@ export class CadNodeGraphEngine {
         const v = Number(inputs.value ?? cfg.value ?? 0);
         const min = Number(inputs.min ?? cfg.min ?? 0);
         const max = Number(inputs.max ?? cfg.max ?? 100);
-        return clamp(v, min, max);
+        return Math.min(max, Math.max(min, v));
       },
     });
     this.registry.set('math.sin', {

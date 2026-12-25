@@ -32,8 +32,8 @@ export interface SetbackCornerAuditResult {
 /** Compute outward surface normal on B-spline or general NURBS surface `S` at `(u, v)`. */
 export function unitSurfaceNormal(surface: Surface, sense: 'forward' | 'reversed', u: number, v: number): Point | null {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  const cu = clamp(u, u0, u1);
-  const cv = clamp(v, v0, v1);
+  const cu = Math.min(u1, Math.max(u0, u));
+  const cv = Math.min(v1, Math.max(v0, v));
   let du: Point | null = null;
   let dv: Point | null = null;
   try {

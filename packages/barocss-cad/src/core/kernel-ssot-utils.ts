@@ -148,7 +148,7 @@ export function resolveDynamicBarrierMargin(
   const clampedRatio = clamp(Number.isFinite(lengthScaleRatio) ? lengthScaleRatio : 1, 1e-6, 1);
   const scaleMult = dimensionOrder === 1 ? clampedRatio : clampedRatio * clampedRatio;
   const refScale = Math.max(1e-6, safeBase * scaleMult);
-  return clamp(fraction * refScale, minMargin, maxFraction * refScale);
+  return Math.min(maxFraction * refScale, Math.max(minMargin, fraction * refScale));
 }
 
 /** Build an `id -> item` lookup `Map` from any array of `{ id: string }` entities. */

@@ -4,7 +4,6 @@
 // kernel's triangle hierarchy (K2); and marching tetrahedra — six a cell about its diagonal, so no ambiguous case and a
 // closed manifold surface, its vertices shared by grid edge. Loops over typed arrays; no closure per node or cell.
 import { nearestDistance2, triangleBvh } from './triangle-bvh.js';
-import { clamp } from '../core/vec3.js';
 
 export type VoxelPoint = [number, number, number];
 /** A scalar field on a grid: node (i, j, k) at o + h(i, j, k), its value phi[(k·n₁ + j)·n₀ + i]. */
@@ -126,7 +125,7 @@ function vertexOn(m: March, a: number, b: number): number {
   const key = a < b ? a * m.N + b : b * m.N + a, have = m.vert.get(key); if (have !== undefined) return have;
   // (Strictly inside the edge: a field exactly 0 at a node would put every edge's vertex there, coincident, and their
   // triangles of no area crack the mesh. 1e-9 of an edge moves nothing.)
-  const s = clamp(m.g.phi[a] / (m.g.phi[a] - m.g.phi[b]), 1e-9, 1 - 1e-9), pa = voxelNode(m.g, a), pb = voxelNode(m.g, b);
+  const s = Math.min(1 - 1e-9, Math.max(1e-9, m.g.phi[a] / (m.g.phi[a] - m.g.phi[b]))), pa = voxelNode(m.g, a), pb = voxelNode(m.g, b);
   m.positions.push(pa[0] + s * (pb[0] - pa[0]), pa[1] + s * (pb[1] - pa[1]), pa[2] + s * (pb[2] - pa[2]));
   const v = m.positions.length / 3 - 1; m.vert.set(key, v); return v;
 }

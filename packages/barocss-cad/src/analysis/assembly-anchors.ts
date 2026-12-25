@@ -1435,10 +1435,10 @@ function countRayCrossingsBvh(pt: Point, dir: Point, prep: PreparedMesh): number
     let tmin = Math.min(tx1, tx2), tmax = Math.max(tx1, tx2);
     const ty1 = (bvh.minY[n] - oy) * invY, ty2 = (bvh.maxY[n] - oy) * invY;
     tmin = clamp(ty2, tmin, ty1);
-    tmax = clamp(ty2, ty1, tmax);
+    tmax = Math.min(tmax, Math.max(ty1, ty2));
     const tz1 = (bvh.minZ[n] - oz) * invZ, tz2 = (bvh.maxZ[n] - oz) * invZ;
     tmin = clamp(tz2, tmin, tz1);
-    tmax = clamp(tz2, tz1, tmax);
+    tmax = Math.min(tmax, Math.max(tz1, tz2));
     if (tmax < Math.max(0, tmin)) continue;
     const cnt = bvh.countOrNegRight[n];
     if (cnt > 0) {

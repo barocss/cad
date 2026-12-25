@@ -10,7 +10,7 @@ import {
   validateCurve,
 } from '../core/math.js';
 import { evaluateCurveD1, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
-import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit, addScaled, subScaled, dotSub, clamp, midpoint3 } from '../core/vec3.js';
+import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit, addScaled, subScaled, dotSub, midpoint3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { closestPointOnSurface, surfaceD1Near, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
@@ -309,15 +309,15 @@ function solveRayNurbs(
   const uSpan = U[1] - U[0], vSpan = V[1] - V[0];
   const d1 = getD1(tf);
   const safeD1 = (uu: number, vv: number): SurfaceD1Result | null => {
-    const cu = clamp(uu, U[0], U[1]);
-    const cv = clamp(vv, V[0], V[1]);
+    const cu = Math.min(U[1], Math.max(U[0], uu));
+    const cv = Math.min(V[1], Math.max(V[0], vv));
     try { return d1(cu, cv); } catch {
       try { return surfaceD1Near(tf.surface, cu, cv, U, V); } catch { return null; }
     }
   };
 
-  let u = clamp(uInit, U[0], U[1]);
-  let v = clamp(vInit, V[0], V[1]);
+  let u = Math.min(U[1], Math.max(U[0], uInit));
+  let v = Math.min(V[1], Math.max(V[0], vInit));
   let s = sInit;
   const epsPos = Math.max(1e-9, 1e-10 * tf.scaleMM);
   const padU = 1e-3 * uSpan, padV = 1e-3 * vSpan;
@@ -354,19 +354,19 @@ function solveRayNurbs(
         while (nu < U[0]) nu += uSpan;
         while (nu > U[1]) nu -= uSpan;
       } else {
-        nu = clamp(nu, U[0] - padU, U[1] + padU);
+        nu = Math.min(U[1] + padU, Math.max(U[0] - padU, nu));
       }
       if (tf.closedV) {
         while (nv < V[0]) nv += vSpan;
         while (nv > V[1]) nv -= vSpan;
       } else {
-        nv = clamp(nv, V[0] - padV, V[1] + padV);
+        nv = Math.min(V[1] + padV, Math.max(V[0] - padV, nv));
       }
       const next = safeD1(nu, nv);
       if (!next) continue;
       // If slightly outside open domain, linearize outward so boundary exit is detected cleanly.
-      const cu = clamp(nu, U[0], U[1]);
-      const cv = clamp(nv, V[0], V[1]);
+      const cu = Math.min(U[1], Math.max(U[0], nu));
+      const cv = Math.min(V[1], Math.max(V[0], nv));
       const px = next.point[0] + (nu - cu) * next.du[0] + (nv - cv) * next.dv[0];
       const py = next.point[1] + (nu - cu) * next.du[1] + (nv - cv) * next.dv[1];
       const pz = next.point[2] + (nu - cu) * next.du[2] + (nv - cv) * next.dv[2];
@@ -388,8 +388,8 @@ function solveRayNurbs(
   const domEpsU = 1e-6 * uSpan, domEpsV = 1e-6 * vSpan;
   if (!tf.closedU && (u < U[0] - domEpsU || u > U[1] + domEpsU)) return null;
   if (!tf.closedV && (v < V[0] - domEpsV || v > V[1] + domEpsV)) return null;
-  const cu = clamp(u, U[0], U[1]);
-  const cv = clamp(v, V[0], V[1]);
+  const cu = Math.min(U[1], Math.max(U[0], u));
+  const cv = Math.min(V[1], Math.max(V[0], v));
   const p = evaluateSurface(tf.surface, cu, cv);
   const rayPt = addScaled(Q, D, s);
   const residual = dist(p, rayPt);

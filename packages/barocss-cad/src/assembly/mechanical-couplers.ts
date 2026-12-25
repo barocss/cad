@@ -345,7 +345,7 @@ function kmc_jointLimitOf(mate: AssemblyMate): JointLimitInfo | null {
       const a0 = (mate.limitsMm[0] / lead) * 360;
       const a1 = (mate.limitsMm[1] / lead) * 360;
       min = clamp(a1, min, a0);
-      max = clamp(a1, a0, max);
+      max = Math.min(max, Math.max(a0, a1));
     }
     if (Number.isFinite(min) || Number.isFinite(max)) {
       return { min, max, unit: 'deg', kind: 'screw' };
@@ -991,7 +991,7 @@ export function propagateKinematicCouplers(
         const t0 = (lim.min - af.intercept) / af.slope;
         const t1 = (lim.max - af.intercept) / af.slope;
         loR = clamp(t1, loR, t0);
-        hiR = clamp(t1, t0, hiR);
+        hiR = Math.min(hiR, Math.max(t0, t1));
       }
 
       if (affineConsistent && loR <= hiR + 1e-9) {

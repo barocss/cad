@@ -9,7 +9,7 @@ import type { PriorCircularCut, PriorCircularPattern } from './part-prior-circul
 import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import type { Point } from '../types.js';
-import { cross, dot, len, scale, unit, subScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
+import { cross, dot, len, scale, unit, subScaled, dotSub, neg, len2 } from '../core/vec3.js';
 import type { EndpointBeadFeature } from './part-registry.js';
 import { checkCosmeticThreadDiameter, parseThreadDesignation, type ParsedThreadDesignation } from '../features/thread-standards.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -130,7 +130,7 @@ function rebindCosmeticThreadOnBrep(
     axialScale = Math.hypot(ct.axisDirection[0] * kx, ct.axisDirection[1] * ky, ct.axisDirection[2] * kz) || 1;
   }
 
-  const startOff = clamp(ct.startOffsetMM * axialScale, 0, L);
+  const startOff = Math.min(Math.max(0, ct.startOffsetMM * axialScale), L);
   const avail = Math.max(0, L - startOff);
   const eff = ct.fullLength ? avail : Math.min(ct.effectiveDepthMM * axialScale, avail);
   if (eff < ct.pitchMM - 1e-6) {

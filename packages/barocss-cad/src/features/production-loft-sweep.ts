@@ -674,8 +674,8 @@ function sampleFaceTangentAndCurvatureAtPoint(
       const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * iu) / 8;
       for (let iv = 0; iv <= 8; iv++) {
         const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * iv) / 8;
-        const uc = clamp(u, dom.u[0] + 1e-4, dom.u[1] - 1e-4);
-        const vc = clamp(v, dom.v[0] + 1e-4, dom.v[1] - 1e-4);
+        const uc = Math.min(dom.u[1] - 1e-4, Math.max(dom.u[0] + 1e-4, u));
+        const vc = Math.min(dom.v[1] - 1e-4, Math.max(dom.v[0] + 1e-4, v));
         try {
           const ev = evaluateSurfaceD1(surf, uc, vc);
           const d2 = dist(ev.point, pt);

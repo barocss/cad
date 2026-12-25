@@ -127,7 +127,7 @@ function newtonUV(x: Inversion, startA: number, startB: number, px: number, py: 
     const r1 = rx * sux + ry * suy + rz * suz;
     const r2 = rx * svx + ry * svy + rz * svz;
     const stepA = (r1 * g22 - r2 * g12) / det, stepB = (g11 * r2 - g12 * r1) / det;
-    a = clamp(a + stepA, u0, u1); b = clamp(b + stepB, v0, v1);
+    a = Math.min(u1, Math.max(u0, a + stepA)); b = Math.min(v1, Math.max(v0, b + stepB));
     if (Math.abs(stepA) < tolU && Math.abs(stepB) < tolV) break;
   }
   outUV[0] = a; outUV[1] = b;
@@ -223,7 +223,7 @@ function snapIsoRuns(ring: XY[], U: readonly number[], V: readonly number[]): XY
       const a = (start + i) % n; let j = i + 1;
       while (j < n && Math.abs(out[(start + j) % n][k] - out[a][k]) <= eps) j++;
       // (The mean kept within the run's own values: (x + x + x) / 3 can round past x, at the domain's end outside it.)
-      if (j - i >= 3) { let m = 0, lo = Infinity, hi = -Infinity; for (let q = i; q < j; q++) { const x = out[(start + q) % n][k]; m += x; lo = Math.min(lo, x); hi = Math.max(hi, x); } m = clamp(m / (j - i), lo, hi); for (let q = i; q < j; q++) out[(start + q) % n][k] = m; }
+      if (j - i >= 3) { let m = 0, lo = Infinity, hi = -Infinity; for (let q = i; q < j; q++) { const x = out[(start + q) % n][k]; m += x; lo = Math.min(lo, x); hi = Math.max(hi, x); } m = Math.min(hi, Math.max(lo, m / (j - i))); for (let q = i; q < j; q++) out[(start + q) % n][k] = m; }
       i = j;
     }
   }

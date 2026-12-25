@@ -671,7 +671,7 @@ function sampleSideAtArcLength(segs: readonly ChainSeg[], closed: boolean): Side
           // Interpolate normalized arc length of knot kv inside segment si.
           const fracU = (kv - t0) / span;
           const idxFloat = fracU * perSeg;
-          const kLo = clamp(Math.floor(idxFloat), 0, perSeg - 1);
+          const kLo = Math.min(perSeg - 1, Math.max(0, Math.floor(idxFloat)));
           const baseIdx = segStartSampleIdx[si];
           const sampleLo = baseIdx + kLo;
           const sampleHi = baseIdx + kLo + 1;

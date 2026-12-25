@@ -878,7 +878,7 @@ export function tryHealByAnalyticExtension(
     // Pad interior AABB boundaries slightly into the host solid so curved grooves/fillets intersect
     // transversely rather than tangentially, while exact outward neighborPlanes clamp the exterior flush!
     const dSpan = Math.max(dMaxX - dMinX, dMaxY - dMinY, dMaxZ - dMinZ, 1);
-    const padCandidates = [0, clamp(0.1 * dSpan, 0.5, 0.15 * bodySpan)];
+    const padCandidates = [0, Math.min(Math.max(0.5, 0.1 * dSpan), 0.15 * bodySpan)];
     for (const inPad of padCandidates) {
       const aabbPlanes: AnalyticPlane[] = [
         { o: [dMaxX + inPad, delCenter[1], delCenter[2]], n: [1, 0, 0] },

@@ -472,7 +472,7 @@ export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderF
     restoreDelaunay(outerEdges, 256);
   };
   const initialTris = Math.max(1, tris.length);
-  const maxBisections = clamp(initialTris * 32, 4_000, 100_000);
+  const maxBisections = Math.min(100_000, Math.max(4_000, initialTris * 32));
   const minBisectWidth = 1e-6 * span;
   for (let t = 0, guard = 0; t < tris.length && guard < maxBisections; guard++) {
     const [a, b] = widest(t), [p0, p1, p2] = tris[t];

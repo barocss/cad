@@ -30,7 +30,7 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
       if (i <= 0) return c.reversed ? t1 : t0;
       if (i >= K) return c.reversed ? t0 : t1;
       const raw = c.reversed ? t1 - (t1 - t0) * i / K : t0 + (t1 - t0) * i / K;
-      return clamp(raw, t0, t1);
+      return Math.min(t1, Math.max(t0, raw));
     };
     const ev = evals[k];
     let prev = ev(par(0));
@@ -48,7 +48,7 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     const a = rows[lo], b = rows[lo + 1] && rows[lo + 1].k === a.k ? rows[lo + 1] : { s: lo + 1 < rows.length ? rows[lo + 1].s : total, k: a.k, t: ends[a.k] };
     const f = b.s > a.s ? clamp((y - a.s) / (b.s - a.s), 0, 1) : 0;
     const [tMin, tMax] = domains[a.k];
-    return { k: a.k, t: clamp(a.t + (b.t - a.t) * f, tMin, tMax) };
+    return { k: a.k, t: Math.min(tMax, Math.max(tMin, a.t + (b.t - a.t) * f)) };
   };
   const pointAt = (x: number): Point => {
     // (An open chain's end is its last curve's own end point, exactly: a cap there lies in the end face's plane.)
@@ -553,7 +553,7 @@ export function footOn(c: Curve, x: Point, hint?: number): number {
     const p = ev(t), a = Math.max(t0, t - h), b = Math.min(t1, t + h), d1 = scale(sub(ev(b), ev(a)), 1 / (b - a));
     const f = dotSub(p, x, d1), g = dot(d1, d1);
     if (!(g > 0)) break;
-    const next = clamp(t - f / g, t0, t1);
+    const next = Math.min(t1, Math.max(t0, t - f / g));
     if (Math.abs(next - t) <= 1e-15 * (t1 - t0 + 1)) { t = next; break; }
     t = next;
   }

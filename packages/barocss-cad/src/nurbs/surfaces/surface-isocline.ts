@@ -8,7 +8,7 @@
 import { surfaceDomain, surfaceEvaluator, validateSurface } from '../../core/math.js';
 import { surfaceD1Near } from './surface-closest.js';
 import type { Point, Surface } from '../../types.js';
-import { cross, dot, len, dist, dist2, clamp } from '../../core/vec3.js';
+import { cross, dot, len, dist, dist2 } from '../../core/vec3.js';
 
 /** One isocline in the surface's domain: points on n·d = 0 in order, `closed` when it returns to its start. */
 export interface SurfaceIsocline { readonly closed: boolean; readonly uv: readonly (readonly [number, number])[] }
@@ -61,7 +61,7 @@ function onIsocline(F: Field, q: UV): UV {
     const gu = (fieldAt(F, ua, v) - g) / (ua - u), gv = (fieldAt(F, u, va) - g) / (va - v), g2 = gu * gu + gv * gv;
     if (!(g2 > 0)) break;
     const du = -g * gu / g2, dv = -g * gv / g2;
-    u = clamp(u + du, F.U[0], F.U[1]); v = clamp(v + dv, F.V[0], F.V[1]);
+    u = Math.min(F.U[1], Math.max(F.U[0], u + du)); v = Math.min(F.V[1], Math.max(F.V[0], v + dv));
     if (Math.abs(du) <= 1e-15 * (F.U[1] - F.U[0]) && Math.abs(dv) <= 1e-15 * (F.V[1] - F.V[0])) break;
   }
   return [u, v];
@@ -179,8 +179,8 @@ function traceFieldZero(
     if (!ch.closed && P.length >= 3) for (const [e, n1, n2] of [[0, 1, 2], [P.length - 1, P.length - 2, P.length - 3]]) {
       const q = P[e], a = P[n1], b = P[n2];
       const onV = (q[1] === D.v[0] && degV[0]) || (q[1] === D.v[1] && degV[1]), onU = (q[0] === D.u[0] && degU[0]) || (q[0] === D.u[1] && degU[1]);
-      if (onV && a[1] !== b[1]) P[e] = [clamp(a[0] + (a[0] - b[0]) * (q[1] - a[1]) / (a[1] - b[1]), D.u[0], D.u[1]), q[1]];
-      else if (onU && a[0] !== b[0]) P[e] = [q[0], clamp(a[1] + (a[1] - b[1]) * (q[0] - a[0]) / (a[0] - b[0]), D.v[0], D.v[1])];
+      if (onV && a[1] !== b[1]) P[e] = [Math.min(D.u[1], Math.max(D.u[0], a[0] + (a[0] - b[0]) * (q[1] - a[1]) / (a[1] - b[1]))), q[1]];
+      else if (onU && a[0] !== b[0]) P[e] = [q[0], Math.min(D.v[1], Math.max(D.v[0], a[1] + (a[1] - b[1]) * (q[0] - a[0]) / (a[0] - b[0])))];
     }
     // Deduplicate grid-vertex double crossings before refinement so Catmull-Rom never sees zero-length chords (#4367).
     const domSpan = Math.max(F.U[1] - F.U[0], F.V[1] - F.V[0], 1e-9);
@@ -213,7 +213,7 @@ function traceFieldZero(
         const a = P[i], b = P[(i + 1) % P.length]; if (dist(F.at(a[0], a[1]), F.at(b[0], b[1])) <= 4 * tol) continue;
         // (The curve's middle clamped to the domain: near its edge the curve can bulge past it.)
         const [p0, p1, p2, p3] = chainNeighbours(P, i, ch.closed), c = catmullRom(p0, p1, p2, p3, 0.5);
-        const m: UV = [clamp(c[0], F.U[0], F.U[1]), clamp(c[1], F.V[0], F.V[1])];
+        const m: UV = [Math.min(F.U[1], Math.max(F.U[0], c[0])), Math.min(F.V[1], Math.max(F.V[0], c[1]))];
         const abx = b[0] - a[0], aby = b[1] - a[1], ab2 = abx * abx + aby * aby;
         const projOnChord = (pt: UV) => (ab2 > 1e-24 ? ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby) / ab2 : 0.5);
         let q = onIsocline(F, m);

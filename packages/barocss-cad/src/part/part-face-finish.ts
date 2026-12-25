@@ -70,26 +70,26 @@ function resolveCylinderFinishFace(
   brep: Brep,
   name: string,
   expectedOut: 1 | -1,
-  codeTag: string,
+  codePrefix: '[FACE_KNURL_FACE]' | '[CRUSH_RIB_FACE]',
   kindLabel: string,
   fail: Tools['fail'],
 ) {
   const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
   if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
   const g = faceGeometry(group[0]);
-  if (g.kind !== 'cylinder') return fail('CAPABILITY', `[${codeTag}] ${name} is not a cylindrical face`);
+  if (g.kind !== 'cylinder') return fail('CAPABILITY', `${codePrefix} ${name} is not a cylindrical face`);
   if (g.out !== expectedOut) {
     return fail(
       'CAPABILITY',
       expectedOut === 1
-        ? `[${codeTag}] ${kindLabel} requires an external cylindrical face, not an internal bore`
-        : `[${codeTag}] ${kindLabel} require an internal cylindrical bore face, not an external shaft`,
+        ? `${codePrefix} ${kindLabel} requires an external cylindrical face, not an internal bore`
+        : `${codePrefix} ${kindLabel} require an internal cylindrical bore face, not an external shaft`,
     );
   }
   for (const x of group.slice(1)) {
     const h = faceGeometry(x);
     if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) {
-      fail('CAPABILITY', `[${codeTag}] the faces named ${name} are not one cylinder`);
+      fail('CAPABILITY', `${codePrefix} the faces named ${name} are not one cylinder`);
     }
   }
   const loops = new Set(group.flatMap(x => x.loops));
@@ -628,7 +628,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('CAPABILITY', 'knurling on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
-        const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, 1, 'FACE_KNURL_FACE', 'knurling', fail);
+        const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, 1, '[FACE_KNURL_FACE]', 'knurling', fail);
         if (!(L > 1.2)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
 
         // Leave a clean small axial inset when user leaves full-length default so sleeve caps don't sit coplanar with cylinder ends.
@@ -874,7 +874,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('CAPABILITY', 'crush ribs on faceted mesh faces are not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
-        const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, -1, 'CRUSH_RIB_FACE', 'crush ribs', fail);
+        const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, -1, '[CRUSH_RIB_FACE]', 'crush ribs', fail);
         if (!(L > 1.2)) fail('PARAMETER', 'bore is too short for crush ribs (minimum 1.2 mm)');
 
         const maxAvail = L - startOffset;

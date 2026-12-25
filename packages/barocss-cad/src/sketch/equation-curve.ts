@@ -244,7 +244,7 @@ function computeAccuracyTolerance(b: Bounds2D): number {
   const minorExtent = Math.min(spanX, spanY);
   const linearBound = Math.max(1e-5, Math.min(0.05, 2e-3 * extent), 5e-4 * extent);
   return minorExtent > 1e-4
-    ? clamp(0.05 * minorExtent, 1e-5, linearBound)
+    ? Math.min(linearBound, Math.max(1e-5, 0.05 * minorExtent))
     : linearBound;
 }
 
@@ -647,7 +647,7 @@ function buildAdaptiveUs(
   refTotalLen: number,
   tolMM: number,
 ): number[] | null {
-  const seedN = clamp(Math.min(13, Math.ceil(budgetN / 3)), MIN_SAMPLES + 1, budgetN);
+  const seedN = Math.min(budgetN, Math.max(MIN_SAMPLES + 1, Math.min(13, Math.ceil(budgetN / 3))));
   let us = uniformUs(u0, u1, seedN);
   while (us.length < budgetN) {
     const built = buildCandidateSpline(us, 'u', true, evalFn, u0, u1, refTotalLen);
@@ -687,7 +687,7 @@ function buildAdaptiveUs(
     spanScore.sort((a, b) => b.err - a.err);
     if (!spanScore.length || spanScore[0].err <= 0.25 * tolMM) break;
     const room = budgetN - us.length;
-    const addCount = clamp(Math.ceil(room / 3), 1, room);
+    const addCount = Math.min(room, Math.max(1, Math.ceil(room / 3)));
     const next = [...us];
     for (let k = 0; k < addCount && k < spanScore.length; k++) {
       if (spanScore[k].err <= 0.1 * tolMM && k > 0) break;
@@ -870,7 +870,7 @@ export function evaluateEquationCurve(
   };
 
   const initialN = input.samples !== undefined
-    ? clamp(input.samples, MIN_SAMPLES, MAX_INTERP_POINTS)
+    ? Math.min(MAX_INTERP_POINTS, Math.max(MIN_SAMPLES, input.samples))
     : clamp(Math.ceil(Math.max(probe.totalTurn, verify.totalTurn) / (Math.PI / 10)) + 10, 12, 48);
 
   const pass1 = evaluateAtBudget(initialN);

@@ -1388,8 +1388,8 @@ function estimateCurvedSeamFaceReachMM(
       }
       if (Number.isFinite(sampleBound) && sampleBound < minReach) minReach = sampleBound;
     }
-    const fallback = clamp(g.r, diagMM, Math.max(axialSpan, g.r));
-    const reachMM = Number.isFinite(minReach) ? clamp(circBound, axialSpan, minReach) : fallback;
+    const fallback = Math.min(Math.max(axialSpan, g.r), Math.max(diagMM, g.r));
+    const reachMM = Number.isFinite(minReach) ? Math.min(minReach, Math.max(axialSpan, circBound)) : fallback;
     return { reachMM: Math.max(1e-6, reachMM), isClosedPlanarCap: false };
   }
 
@@ -1453,7 +1453,7 @@ function estimateCurvedSeamFaceReachMM(
         angles.push(Math.atan2(dh, dr));
       }
       const rawSweep = computeCircularArcSpanRad(angles);
-      const sweep = angles.length >= 2 ? clamp(rawSweep, 1e-3, 2 * Math.PI) : Math.PI;
+      const sweep = angles.length >= 2 ? Math.min(Math.max(rawSweep, 1e-3), 2 * Math.PI) : Math.PI;
       const reachMM = Math.min(rArc * sweep, diagMM);
       return { reachMM: Math.max(1e-6, reachMM), isClosedPlanarCap: false };
     }

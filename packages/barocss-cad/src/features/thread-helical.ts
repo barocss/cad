@@ -148,7 +148,7 @@ export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
       return out;
     }
     const z0 = seat - totalLen, zSplit = seat - startOffset;
-    const relief = clamp(0.5 * (threadLen - P), 0.05 * P, 0.5 * P);
+    const relief = Math.min(0.5 * P, Math.max(0.05 * P, 0.5 * (threadLen - P)));
     const zHelixTop = zSplit - relief;
     let base: Brep = cylSolid(d / 2 + clear, z0, totalLen + (hex ? 0.5 * hex.height : 0), id);
     if (hex) {
