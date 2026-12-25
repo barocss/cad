@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { scalePolygonProportionally } from '../src/sketch/autoScale';
 import { bezierPoint } from '../src/sketch/bezier';
 import { rotateSketchShape } from '../src/sketch/circularPattern';
 import { copySketchEntities, pasteSketchEntities } from '../src/sketch/clipboard';
@@ -13,6 +14,7 @@ import { chamferCorner, roundCorner } from '../src/sketch/corner';
 import { applyCornerSmoothingG2 } from '../src/sketch/cornerSmoothingG2';
 import { ellipseShape } from '../src/sketch/ellipse';
 import { shapeNode } from '../src/sketch/loops';
+import { mirrorSketchShapes } from '../src/sketch/mirror';
 import { offsetShape, offsetShapes } from '../src/sketch/offset';
 import { shapeSnaps } from '../src/sketch/osnap';
 import { arcOf } from '../src/sketch/profile';
@@ -21,6 +23,7 @@ import {
   computeShapeBounds,
   flipShapeAcrossAxis,
   rectangleToPolygon,
+  rotateShapeAround,
   scaleShapeFromBox,
   slotToEditablePolygon,
 } from '../src/sketch/shapeBounds2d';
@@ -588,4 +591,207 @@ test('Matrix Op 9 [non-finite guards]: shapeSnaps (#5354), sketchGraphMigration 
   // Sanity: arcOf check on 2-vertex curved loop confirms finite positive radius
   const lensArc = arcOf([0, 0], [20, 0], 0.6);
   assert.ok(Number.isFinite(lensArc.radius) && lensArc.radius > 0);
+});
+
+// ---- Wave 5B Regressions: #5382, #5377, #5380, #5379 -------------------------------------------------
+
+test('Regression #5382: rotateShapeAround(90°/270°) swaps hv.h/hv.v and flipShapeAcrossAxis horizontal uses 180-angle', () => {
+  const rectPoly: Polygon = {
+    kind: 'polygon',
+    points: [[0, 0], [20, 0], [20, 10], [0, 10]],
+    closed: true,
+    hv: { h: [0, 2], v: [1, 3] },
+    rules: [
+      { kind: 'dx', a: 0, b: 1, value: 20 },
+      { kind: 'dy', a: 1, b: 2, value: 10 },
+      { kind: 'fix', point: 1, at: [20, 0] },
+    ],
+  };
+
+  // 90° and 270° (and -90°): horizontal edges become vertical and vice versa
+  const r90 = rotateShapeAround(rectPoly, [0, 0], 90) as Polygon;
+  assert.deepEqual(r90.hv, { h: [1, 3], v: [0, 2] });
+  assert.deepEqual(r90.rules, [
+    { kind: 'dy', a: 0, b: 1, value: 20 },
+    { kind: 'dx', a: 1, b: 2, value: 10 },
+    { kind: 'fix', point: 1, at: [0, 20] },
+  ]);
+
+  const r270 = rotateShapeAround(rectPoly, [0, 0], 270) as Polygon;
+  assert.deepEqual(r270.hv, { h: [1, 3], v: [0, 2] });
+
+  const rNeg90 = rotateShapeAround(rectPoly, [0, 0], -90) as Polygon;
+  assert.deepEqual(rNeg90.hv, { h: [1, 3], v: [0, 2] });
+
+  // 180°: horizontal stays horizontal, vertical stays vertical (and cloned, not aliased)
+  const r180 = rotateShapeAround(rectPoly, [0, 0], 180) as Polygon;
+  assert.deepEqual(r180.hv, { h: [0, 2], v: [1, 3] });
+  assert.notEqual(r180.hv?.h, rectPoly.hv?.h);
+
+  // 45° oblique: hv and axis-aligned dx/dy dropped, fix.at rotated
+  const r45 = rotateShapeAround(rectPoly, [0, 0], 45) as Polygon;
+  assert.equal(r45.hv, undefined);
+  assert.equal(r45.rules?.length, 1);
+  assert.equal(r45.rules?.[0].kind, 'fix');
+
+  // Horizontal flip (across vertical line x = cx): ellipse angle -> 180 - angle
+  const ellipsePoly: Polygon = {
+    kind: 'polygon',
+    points: [[0, 0], [10, 0], [10, 5], [0, 5]],
+    closed: true,
+    ellipse: { center: [5, 2.5], rx: 5, ry: 2.5, angle: 30 },
+  };
+  const flippedH = flipShapeAcrossAxis(ellipsePoly, 'horizontal', [0, 0]) as Polygon;
+  assert.equal(flippedH.ellipse?.angle, 150);
+  assert.deepEqual(flippedH.ellipse?.center, [-5, 2.5]);
+
+  // Vertical flip (across horizontal line y = cy): ellipse angle -> -angle
+  const flippedV = flipShapeAcrossAxis(ellipsePoly, 'vertical', [0, 0]) as Polygon;
+  assert.equal(flippedV.ellipse?.angle, -30);
+  assert.deepEqual(flippedV.ellipse?.center, [5, -2.5]);
+});
+
+test('Regression #5377: scalePolygonProportionally scales Polygon.beziers control points alongside vertices', () => {
+  const poly: Polygon = {
+    kind: 'polygon',
+    points: [[0, 0], [20, 0], [20, 10], [0, 10]],
+    closed: true,
+    bulges: [0, 0, 0, 0],
+    beziers: [{ cp1: [6, 12], cp2: [14, 12] }, null, null, null],
+  };
+
+  const scaled = scalePolygonProportionally(poly, [0, 0], 2);
+  assert.deepEqual(scaled.points, [[0, 0], [40, 0], [40, 20], [0, 20]]);
+  assert.deepEqual(scaled.beziers, [{ cp1: [12, 24], cp2: [28, 24] }, null, null, null]);
+  // Source beziers must not be mutated
+  assert.deepEqual(poly.beziers?.[0], { cp1: [6, 12], cp2: [14, 12] });
+
+  // Non-origin anchor scaling
+  const scaledAroundCenter = scalePolygonProportionally(poly, [10, 5], 0.5);
+  assert.deepEqual(scaledAroundCenter.beziers?.[0], { cp1: [8, 8.5], cp2: [12, 8.5] });
+
+  // Non-finite Bézier control point falls back cleanly without propagating NaN
+  const badPoly: Polygon = {
+    ...poly,
+    beziers: [{ cp1: [NaN, 12], cp2: [14, 12] }, null, null, null],
+  };
+  assert.equal(scalePolygonProportionally(badPoly, [0, 0], 2), badPoly);
+});
+
+test('Regression #5380: rotateSketchShape preserves Polygon constraints, swaps hv on 90°/270°, and rotates fix.at', () => {
+  const poly: Polygon = {
+    kind: 'polygon',
+    points: [[0, 0], [20, 0], [20, 10], [0, 10]],
+    closed: true,
+    bulges: [0, 0, 0.25, 0],
+    lengths: { 0: 20, 1: 10 },
+    radii: { 2: 15 },
+    tangents: [2],
+    equalRadii: [[2, 2]],
+    concentric: [[2, 2]],
+    hv: { h: [0, 2], v: [1, 3] },
+    rules: [
+      { kind: 'parallel', a: 0, b: 2 },
+      { kind: 'perpendicular', a: 0, b: 1 },
+      { kind: 'equal', a: 1, b: 3 },
+      { kind: 'distance', a: 0, b: 2, value: Math.hypot(20, 10) },
+      { kind: 'angle', a: 0, b: 1, value: 90 },
+      { kind: 'dx', a: 0, b: 1, value: 20 },
+      { kind: 'fix', point: 1, at: [20, 0] },
+    ],
+  };
+
+  // 90° CCW rotation
+  const r90 = rotateSketchShape(poly, [0, 0], Math.PI / 2) as Polygon;
+  assert.deepEqual(r90.lengths, { 0: 20, 1: 10 });
+  assert.deepEqual(r90.radii, { 2: 15 });
+  assert.deepEqual(r90.tangents, [2]);
+  assert.deepEqual(r90.equalRadii, [[2, 2]]);
+  assert.deepEqual(r90.concentric, [[2, 2]]);
+  assert.deepEqual(r90.hv, { h: [1, 3], v: [0, 2] });
+  assert.deepEqual(r90.rules, [
+    { kind: 'parallel', a: 0, b: 2 },
+    { kind: 'perpendicular', a: 0, b: 1 },
+    { kind: 'equal', a: 1, b: 3 },
+    { kind: 'distance', a: 0, b: 2, value: Math.hypot(20, 10) },
+    { kind: 'angle', a: 0, b: 1, value: 90 },
+    { kind: 'dy', a: 0, b: 1, value: 20 },
+    { kind: 'fix', point: 1, at: [0, 20] },
+  ]);
+
+  // 180° rotation keeps hv unswapped
+  const r180 = rotateSketchShape(poly, [0, 0], Math.PI) as Polygon;
+  assert.deepEqual(r180.hv, { h: [0, 2], v: [1, 3] });
+
+  // 45° oblique rotation drops hv & dx, preserves rotation-invariant constraints & rotates fix.at
+  const r45 = rotateSketchShape(poly, [0, 0], Math.PI / 4) as Polygon;
+  assert.equal(r45.hv, undefined);
+  assert.deepEqual(r45.lengths, { 0: 20, 1: 10 });
+  assert.deepEqual(r45.radii, { 2: 15 });
+  assert.deepEqual(r45.tangents, [2]);
+  assert.deepEqual(r45.equalRadii, [[2, 2]]);
+  assert.deepEqual(r45.concentric, [[2, 2]]);
+  assert.equal(r45.rules?.some(r => r.kind === 'dx' || r.kind === 'dy'), false);
+  assert.equal(r45.rules?.length, 6);
+  const fix45 = r45.rules?.find(r => r.kind === 'fix');
+  assert.ok(fix45 && fix45.kind === 'fix');
+  assert.ok(Math.abs(fix45.at[0] - 20 * Math.SQRT1_2) < 1e-9 && Math.abs(fix45.at[1] - 20 * Math.SQRT1_2) < 1e-9);
+});
+
+test('Regression #5379: mirrorSketchShapes preserves Polygon.rules and reflects fix.at across mirror axis', () => {
+  const poly: Polygon = {
+    kind: 'polygon',
+    points: [[10, 0], [30, 0], [30, 10], [10, 10]],
+    closed: true,
+    hv: { h: [0], v: [1] },
+    lengths: { 0: 20, 1: 10 },
+    equalRadii: [[2, 2]],
+    rules: [
+      { kind: 'parallel', a: 0, b: 2 },
+      { kind: 'perpendicular', a: 0, b: 1 },
+      { kind: 'equal', a: 1, b: 3 },
+      { kind: 'distance', a: 0, b: 2, value: Math.hypot(20, 10) },
+      { kind: 'angle', a: 0, b: 1, value: 90 },
+      { kind: 'symmetric', a: 0, b: 1, line: 3 },
+      { kind: 'dx', a: 0, b: 1, value: 20 },
+      { kind: 'fix', point: 0, at: [10, 0] },
+    ],
+  };
+
+  // Vertical mirror axis x = 0: preserves hv, dx, geometric rules, and reflects fix.at [10,0] -> [-10,0]
+  const verticalRes = mirrorSketchShapes([poly], { axis: { a: [0, 0], b: [0, 10] }, copy: true });
+  assert.ok(!('error' in verticalRes));
+  const mirroredV = verticalRes.shapes[1] as Polygon;
+  assert.deepEqual(mirroredV.hv, { h: [0], v: [1] });
+  assert.deepEqual(mirroredV.lengths, { 0: 20, 1: 10 });
+  assert.deepEqual(mirroredV.equalRadii, [[2, 2]]);
+  assert.deepEqual(mirroredV.rules, [
+    { kind: 'parallel', a: 0, b: 2 },
+    { kind: 'perpendicular', a: 0, b: 1 },
+    { kind: 'equal', a: 1, b: 3 },
+    { kind: 'distance', a: 0, b: 2, value: Math.hypot(20, 10) },
+    { kind: 'angle', a: 0, b: 1, value: 90 },
+    { kind: 'symmetric', a: 0, b: 1, line: 3 },
+    { kind: 'dx', a: 0, b: 1, value: 20 },
+    { kind: 'fix', point: 0, at: [-10, 0] },
+  ]);
+  // Source rule must remain untouched
+  assert.deepEqual(poly.rules?.[7], { kind: 'fix', point: 0, at: [10, 0] });
+
+  // 45° diagonal mirror axis y = x: swaps hv and dx -> dy, reflects fix.at [10,0] -> [0,10]
+  const diagRes = mirrorSketchShapes([poly], { axis: { a: [0, 0], b: [10, 10] }, copy: true });
+  assert.ok(!('error' in diagRes));
+  const mirroredD = diagRes.shapes[1] as Polygon;
+  assert.deepEqual(mirroredD.hv, { h: [1], v: [0] });
+  assert.ok(mirroredD.rules?.some(r => r.kind === 'dy' && r.a === 0 && r.b === 1 && r.value === 20));
+  const fixD = mirroredD.rules?.find(r => r.kind === 'fix');
+  assert.ok(fixD && fixD.kind === 'fix' && Math.abs(fixD.at[0]) < 1e-9 && Math.abs(fixD.at[1] - 10) < 1e-9);
+
+  // Oblique mirror axis: drops hv & dx, preserves geometric rules & reflects fix.at
+  const obliqueRes = mirrorSketchShapes([poly], { axis: { a: [0, 0], b: [10, 3] }, copy: true });
+  assert.ok(!('error' in obliqueRes));
+  const mirroredO = obliqueRes.shapes[1] as Polygon;
+  assert.equal(mirroredO.hv, undefined);
+  assert.equal(mirroredO.rules?.some(r => r.kind === 'dx' || r.kind === 'dy'), false);
+  assert.equal(mirroredO.rules?.length, 7);
 });

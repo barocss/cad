@@ -114,6 +114,22 @@ export function scalePolygonProportionally<T extends Polygon>(
     scaledPoints.push(next);
   }
 
+  let scaledBeziers = shape.beziers;
+  if (shape.beziers?.length) {
+    const out: (NonNullable<Polygon['beziers']>[number])[] = [];
+    for (const bz of shape.beziers) {
+      if (!bz) {
+        out.push(null);
+        continue;
+      }
+      const cp1 = scalePoint(bz.cp1, anchor, scale);
+      const cp2 = scalePoint(bz.cp2, anchor, scale);
+      if (!cp1 || !cp2) return shape;
+      out.push({ cp1, cp2 });
+    }
+    scaledBeziers = out;
+  }
+
   let scaledCircles = shape.circles;
   if (shape.circles?.length) {
     const out: NonNullable<Polygon['circles']> = [];
@@ -160,6 +176,7 @@ export function scalePolygonProportionally<T extends Polygon>(
   return {
     ...shape,
     points: scaledPoints,
+    ...(scaledBeziers !== undefined ? { beziers: scaledBeziers } : {}),
     ...(scaledCircles !== undefined ? { circles: scaledCircles } : {}),
     ...(scaledPatterns !== undefined ? { patterns: scaledPatterns } : {}),
     ...(scaledSpline !== undefined ? { spline: scaledSpline } : {}),

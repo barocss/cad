@@ -6,6 +6,7 @@
 
 import type { XY as P2 } from '../doc/drawingTypes';
 import { withIds } from './entityIds';
+import { transformRulesForMirror } from './internal/transformConstraints';
 import type { SketchShape } from './types';
 
 export interface MirrorAxis2D {
@@ -138,6 +139,7 @@ function mirrorSingleShape(
   }
 
   if (shape.kind === 'polygon') {
+    const mapPt = (pt: readonly [number, number]): [number, number] => reflectPointAcrossAxis([pt[0], pt[1]], axis);
     const points = shape.points.map(pt => reflectPointAcrossAxis(pt, axis));
     // Reflection reverses orientation, so every circular arc bulge negates.
     const bulges = shape.bulges ? shape.bulges.map(b => (b === 0 ? 0 : -b)) : undefined;
@@ -149,11 +151,23 @@ function mirrorSingleShape(
     const circles = shape.circles
       ? shape.circles.map(c => ({ c: reflectPointAcrossAxis(c.c, axis), r: c.r }))
       : undefined;
+    const spline = shape.spline
+      ? { ...shape.spline, fit: shape.spline.fit.map(pt => reflectPointAcrossAxis(pt, axis)) }
+      : undefined;
+    const axisAngleDeg = (Math.atan2(dir[1], dir[0]) * 180) / Math.PI;
+    const ellipse = shape.ellipse
+      ? {
+          ...shape.ellipse,
+          center: reflectPointAcrossAxis(shape.ellipse.center, axis),
+          angle: Math.abs(2 * axisAngleDeg - shape.ellipse.angle) < 1e-13 ? 0 : 2 * axisAngleDeg - shape.ellipse.angle,
+        }
+      : undefined;
     let hv: { h: number[]; v: number[] } | undefined;
     if (shape.hv) {
       if (axisKind === 'hv') hv = { h: [...shape.hv.h], v: [...shape.hv.v] };
       else if (axisKind === 'diag') hv = { h: [...shape.hv.v], v: [...shape.hv.h] };
     }
+    const rules = transformRulesForMirror(shape.rules, axisKind, dir, mapPt);
     return {
       kind: 'polygon',
       points,
@@ -166,6 +180,11 @@ function mirrorSingleShape(
       ...(shape.equalRadii ? { equalRadii: shape.equalRadii.map(([x, y]) => [x, y] as [number, number]) } : {}),
       ...(shape.concentric ? { concentric: shape.concentric.map(([x, y]) => [x, y] as [number, number]) } : {}),
       ...(hv ? { hv } : {}),
+      ...(rules ? { rules } : {}),
+      ...(shape.fromSpline ? { fromSpline: true as const } : {}),
+      ...(spline ? { spline } : {}),
+      ...(shape.fromEllipse ? { fromEllipse: true as const } : {}),
+      ...(ellipse ? { ellipse } : {}),
       ...(circles ? { circles } : {}),
       ...(preserveIds && shape.circleIds ? { circleIds: [...shape.circleIds] } : {}),
       ...baseMeta,

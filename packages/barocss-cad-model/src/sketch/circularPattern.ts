@@ -7,6 +7,10 @@
 // - `skipOrdinals` to omit specific 1-based patterned copies (e.g. `[2, 4]`),
 // - deterministic fresh entity IDs via `withIds` while preserving exact circular arcs (`bulges`).
 import { withIds } from './entityIds';
+import {
+  transformHvForRotation,
+  transformRulesForRotation,
+} from './internal/transformConstraints';
 import type { SketchShape } from './types';
 
 export type Point2 = readonly [number, number];
@@ -149,27 +153,52 @@ export function rotateSketchShape(
   }
 
   if (shape.kind === 'polygon') {
-    const rotatedPoints = shape.points.map((pt) => rotatePointAround(pt, center, angleRad));
+    const angleDeg = angleRad / DEG_TO_RAD;
+    const rotPt = (pt: Point2): [number, number] => rotatePointAround(pt, center, angleRad);
+    const rotatedPoints = shape.points.map(rotPt);
     const rotatedBeziers = shape.beziers
       ? shape.beziers.map((bz) => (bz
           ? {
-              cp1: rotatePointAround(bz.cp1, center, angleRad),
-              cp2: rotatePointAround(bz.cp2, center, angleRad),
+              cp1: rotPt(bz.cp1),
+              cp2: rotPt(bz.cp2),
             }
           : null))
       : undefined;
     const rotatedCircles = shape.circles
       ? shape.circles.map((circle) => ({
-          c: rotatePointAround(circle.c, center, angleRad),
+          c: rotPt(circle.c),
           r: circle.r,
         }))
       : undefined;
+    const rotatedSpline = shape.spline
+      ? { ...shape.spline, fit: shape.spline.fit.map(rotPt) }
+      : undefined;
+    const rotatedEllipse = shape.ellipse
+      ? {
+          ...shape.ellipse,
+          center: rotPt(shape.ellipse.center),
+          angle: cleanZero(shape.ellipse.angle + angleDeg),
+        }
+      : undefined;
+    const rotatedHv = transformHvForRotation(shape.hv, angleDeg);
+    const rotatedRules = transformRulesForRotation(shape.rules, angleDeg, rotPt);
     return {
       kind: 'polygon',
       points: rotatedPoints,
       closed: shape.closed,
       ...(shape.bulges ? { bulges: [...shape.bulges] } : {}),
       ...(rotatedBeziers ? { beziers: rotatedBeziers } : {}),
+      ...(shape.lengths ? { lengths: { ...shape.lengths } } : {}),
+      ...(shape.radii ? { radii: { ...shape.radii } } : {}),
+      ...(shape.tangents ? { tangents: [...shape.tangents] } : {}),
+      ...(shape.equalRadii ? { equalRadii: shape.equalRadii.map(([x, y]) => [x, y] as [number, number]) } : {}),
+      ...(shape.concentric ? { concentric: shape.concentric.map(([x, y]) => [x, y] as [number, number]) } : {}),
+      ...(rotatedHv ? { hv: rotatedHv } : {}),
+      ...(rotatedRules ? { rules: rotatedRules } : {}),
+      ...(shape.fromSpline ? { fromSpline: true as const } : {}),
+      ...(rotatedSpline ? { spline: rotatedSpline } : {}),
+      ...(shape.fromEllipse ? { fromEllipse: true as const } : {}),
+      ...(rotatedEllipse ? { ellipse: rotatedEllipse } : {}),
       ...(rotatedCircles ? { circles: rotatedCircles } : {}),
       ...baseFlags,
     };
