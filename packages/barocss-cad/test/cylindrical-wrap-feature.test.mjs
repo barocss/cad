@@ -465,7 +465,7 @@ test('cylindrical wrap: upright Z cylinders with non-canonical half-turns (CW, s
   }
 });
 
-test('cylindrical wrap: thin-walled large-radius shells (R1000 wall 3 mm & 1.5 mm, R500 wall 3 mm, R10 wall 0.06 mm) succeed with exact closed-form dV (#5335)', () => {
+test('cylindrical wrap: thin-walled large-radius shells (R2000 wall 2 mm, R1000 wall 3 mm & 1 mm, R500 wall 3 mm, R10 wall 0.06 mm) succeed with exact closed-form dV and refuse inner bores (#5335)', () => {
   const thinTube = (plane, R, wall, L) => [
     { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: R, ...(plane ? { plane } : {}) },
     { id: 't', kind: 'extrude', sketch: 'c', height: L },
@@ -485,9 +485,22 @@ test('cylindrical wrap: thin-walled large-radius shells (R1000 wall 3 mm & 1.5 m
       }
     }
   }
-  // R1000, wall 1.5 mm exercises coaxial-bore probe clamping (1.2045 mm chordSag < 1.5 mm wall < 1.807 mm baseProbe)
-  const { dV: dVThin } = wrapDelta(thinTube(AXES.x, 1000, 1.5, 30), 'tube', 't.side0#2', bounds, 3);
-  close(dVThin, expR1000, 1e-4);
+  // Sub-chord-sag walls: R2000 wall 2 mm (chordSag = 2.409 mm > 2 mm) on both halves, and R1000 wall 1.0 mm (chordSag = 1.205 mm > 1 mm)
+  const expR2000 = sectorVolume(2000, 3, bounds, 30);
+  for (const face of ['t.side0#2', 't.side0#1']) {
+    const { dV, wrapped } = wrapDelta(thinTube(AXES.x, 2000, 2, 30), 'tube', face, bounds, 3);
+    close(dV, expR2000, 1e-3);
+    for (const f of wrapped.brep.faces) {
+      if (f.analytic?.kind !== 'cylinder') continue;
+      assert.ok([1998, 2000, 2003].some(r => Math.abs(f.analytic.radius - r) < 1e-6), `unexpected cylinder radius ${f.analytic.radius}`);
+    }
+  }
+  close(wrapDelta(thinTube(AXES.z, 1000, 1, 30), 'tube', 't.side0#2', bounds, 3).dV, expR1000, 1e-4);
+  // Inner bore wall of large thin shell must still be refused cleanly
+  assert.throws(
+    () => evaluateCadPart(wrapPartDoc(thinTube(AXES.x, 2000, 2, 30), 'tube', 'bc.side0#2', bounds, 3)),
+    e => e instanceof CadPartError && e.feature === 'wrap' && e.code === 'CAPABILITY' && /outward-facing/.test(e.message),
+  );
   // R500, wall 3 mm and R10, wall 0.06 mm
   close(wrapDelta(thinTube(AXES.x, 500, 3, 30), 'tube', 't.side0#2', bounds, 3).dV, sectorVolume(500, 3, bounds, 30), 1e-5);
   close(wrapDelta(thinTube(AXES.x, 10, 0.06, 30), 'tube', 't.side0#2', bounds, 3).dV, sectorVolume(10, 3, bounds, 30), 1e-6);

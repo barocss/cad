@@ -14,7 +14,7 @@ import type { FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
 import { freezeDeep, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { same as sameData } from '../core/structural-equality.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
-import { isPointInsideBrep } from './termination-helpers.js';
+import { castRayAgainstBrep } from './termination-helpers.js';
 import { len, sub, dot, cross, div3 } from '../core/vec3.js';
 
 type GeneralWrapErrorCode = 'INPUT' | 'CAPABILITY' | 'GEOMETRY';
@@ -343,30 +343,15 @@ function buildArbitraryAxisCylindricalWrap(
     fail('CAPABILITY', 'cylindrical wrap: pad dimensions are below the native minimum length');
   }
 
-  // Footprint audit: across a grid on the pad footprint, material must lie just inside radius R and nothing just
-  // outside it. This refuses inner bore walls (material outside R), ink hanging past a trimmed/cut end of the wall
-  // (no material inside R), and pads that would collide with neighbouring features.
-  // The ray classifier tessellates at 16 segments per quarter (chord sag R(1 - cos(pi/64)) ~ 0.0012045 R), so the
-  // probe depth must clear the facet sag while staying bounded so thin-walled large-radius shells (e.g. R1000,
-  // wall 3 mm) are not probed past their inner bore (#5335).
-  const chordSag = radius * (1 - Math.cos(Math.PI / 64));
-  let probeIn = Math.min(0.005 * radius, Math.max(1.5 * chordSag, 5e-3));
-  const probeOut = probeIn;
-  for (const f of srcBrep.faces) {
-    if (f.id === targetFace.id || f.analytic?.kind !== 'cylinder') continue;
-    const fa = f.analytic;
-    if (!(fa.radius < radius)) continue;
-    const fAxis = unit3([fa.axis[0], fa.axis[1], fa.axis[2]]);
-    if (!fAxis || Math.abs(dot3(fAxis, axis)) < 1 - 1e-6) continue;
-    const dOrig = sub([fa.origin[0], fa.origin[1], fa.origin[2]], origin);
-    const axial = dot3(dOrig, axis);
-    const radialDist = len([dOrig[0] - axial * axis[0], dOrig[1] - axial * axis[1], dOrig[2] - axial * axis[2]]);
-    if (radialDist > 1e-4 * Math.max(1, radius)) continue;
-    const wall = radius - fa.radius;
-    if (wall > chordSag && probeIn >= wall) {
-      probeIn = 0.5 * (chordSag + wall);
-    }
-  }
+  // Footprint audit: cast an inward radial ray from strictly outside the target cylinder at `radius + probeOut`
+  // along `-radialDir`. Because the ray starts outside, the tessellated target triangle always has `triT >= probeOut > 0`
+  // and `refineHitAnalytically` resolves the exact analytic cylinder hit at `t = probeOut` regardless of wall/R ratio
+  // (including ultra-thin large-radius vessels where wall < tessellation chord sag, e.g. R2000/wall 2 mm or R1000/wall 1 mm, #5335).
+  // Require: (1) first hit is `targetFace` at `t ≈ probeOut` with `entering === true` (outward-facing wall present at (theta, z)
+  // with no material just outside it — refuses inner bores, cut ends, and outside occluders), and (2) a subsequent exit hit
+  // strictly behind `targetFace` (positive solid wall thickness).
+  const probeOut = Math.min(0.005 * radius, 0.5);
+  const hitTol = Math.max(1e-4, 1e-6 * radius);
   const at = (r: number, theta: number, z: number): Point => {
     const c = r * Math.cos(theta), s = r * Math.sin(theta);
     return [
@@ -389,7 +374,17 @@ function buildArbitraryAxisCylindricalWrap(
   const fractions = [1e-3, 0.25, 0.5, 0.75, 1 - 1e-3];
   for (const fa of fractions) for (const fz of fractions) {
     const theta = alpha + (beta - alpha) * fa, z = zL + (zU - zL) * fz;
-    if (!isPointInsideBrep(at(radius - probeIn, theta, z), srcBrep) || isPointInsideBrep(at(radius + probeOut, theta, z), srcBrep)) {
+    const c = Math.cos(theta), s = Math.sin(theta);
+    const inwardDir: Point = [
+      -(c * eX[0] + s * eY[0]),
+      -(c * eX[1] + s * eY[1]),
+      -(c * eX[2] + s * eY[2]),
+    ];
+    const hits = castRayAgainstBrep(srcBrep, at(radius + probeOut, theta, z), inwardDir, 1e-7);
+    const first = hits[0], next = hits[1];
+    if (!first || first.faceId !== targetFace.id || !first.entering
+      || Math.abs(first.t - probeOut) > hitTol
+      || !next || !(next.t > first.t + 1e-5)) {
       fail('CAPABILITY', 'cylindrical wrap: the pad footprint must lie on an outward-facing portion of the target wall with no material just outside it');
     }
   }
