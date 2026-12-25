@@ -108,7 +108,7 @@ export type CadPartLoopSegment =
 export type CadPartPathSegment =
   | { readonly kind: 'line'; readonly start: CadPartPoint2; readonly end?: CadPartPoint2 }
   | { readonly kind: 'arc'; readonly start: CadPartPoint2; readonly end?: CadPartPoint2; readonly center: CadPartPoint2; readonly direction: 'ccw' | 'cw' };
-export type Base = { readonly id: string };
+export type Base = { readonly id: string; readonly suppressed?: boolean };
 /**
  * Where a sketch lies: its X runs along `xAxis` and its Y along normal × xAxis from `origin`, and its
  * solids grow along `normal` (both directions are unit vectors after normalising); any plane, tilted

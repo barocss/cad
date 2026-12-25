@@ -276,3 +276,57 @@ test('Overflow fail-closed safety and fluent part() API support', () => {
     .fillet(b => b.faces().facing('+z').edges().straight().sortBy('y').first(1), { radius: 8, overflow: 'auto' });
   assert.ok(relErr(filleted.mass({ density: 1 }).volume, 30 * (20 * 20 - 64 * (1 - Math.PI / 4))) < 1e-6, 'fluent fillet overflow exact volume');
 });
+
+test('Simultaneous chamfer on concave inner corners: L-bracket mitered reflex corner, all-edges mixed corner, tilted frame, and concave boss foot', () => {
+  const lSegs = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [40, 0] },
+    { kind: 'line', start: [40, 20] },
+    { kind: 'line', start: [20, 20] },
+    { kind: 'line', start: [20, 40] },
+    { kind: 'line', start: [0, 40] },
+  ];
+  const lFeats = [
+    { id: 's', kind: 'sketch', profile: 'loop', segments: lSegs },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 20 },
+  ];
+  const lBrep = outputOf(evaluateCadPart(doc(lFeats)), 'e').brep;
+  const baseVol = 40 * 40 * 20 - 20 * 20 * 20;
+
+  // 1. Two convex bottom edges meeting at the 270° reflex corner of the bottom face: exact miter pyramid d^3/3.
+  const d = 1.0;
+  const innerBot = ['e.bottom|e.side2', 'e.bottom|e.side3'];
+  const ch2 = outputOf(evaluateCadPart(doc([...lFeats, { id: 'c', kind: 'chamfer', target: 'e', edges: innerBot, distance: d }])), 'c').brep;
+  const exp2 = baseVol - 2 * (0.5 * d * d * 20) - (d * d * d) / 3;
+  assertValidAndStepRoundTrip(ch2, 'concave_l_inner_2edge_chamfer', exp2, 1e-9);
+
+  // 2. Simultaneous chamfer on ALL 18 sharp edges of the concave L-bracket (mixed 2 convex + 1 concave at inner corners).
+  const allEdges = lBrep.edges.map(e => e.name);
+  const chAll = outputOf(evaluateCadPart(doc([...lFeats, { id: 'c', kind: 'chamfer', target: 'e', edges: allEdges, distance: d }])), 'c').brep;
+  assertValidAndStepRoundTrip(chAll, 'concave_l_all_edges_chamfer');
+  assert.equal(chAll.faces.length, 26);
+
+  // 3. Tilted off-origin affine frame parity (Pillar 2): identical volume to axis-aligned reflex chamfer.
+  const tiltedPlane = { origin: [15, -7, 12], normal: [-0.8, 0, 0.6], xAxis: [0.6, 0, 0.8] };
+  const tiltedFeats = [
+    { id: 's', kind: 'sketch', profile: 'loop', segments: lSegs, plane: tiltedPlane },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 20 },
+  ];
+  const chTilted = outputOf(evaluateCadPart(doc([...tiltedFeats, { id: 'c', kind: 'chamfer', target: 'e', edges: innerBot, distance: d }])), 'c').brep;
+  assertValidAndStepRoundTrip(chTilted, 'concave_l_tilted_inner_chamfer', exp2, 1e-7);
+
+  // 4. Concave boss foot: two concave horizontal edges meeting at a convex vertical corner (inside corner of plate top).
+  const bossFeats = [
+    { id: 'sp', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sp', height: 10 },
+    { id: 'sb', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+    { id: 'b', kind: 'extrude', sketch: 'sb', from: 10, height: 15 },
+    { id: 'u', kind: 'union', target: 'p', tool: 'b' },
+  ];
+  const uBrep = outputOf(evaluateCadPart(doc(bossFeats)), 'u').brep;
+  const bossFoot = uBrep.edges.filter(e => e.name.includes('p.top') && (e.name.includes('b.side1') || e.name.includes('b.side2'))).map(e => e.name);
+  assert.equal(bossFoot.length, 2);
+  const chFoot = outputOf(evaluateCadPart(doc([...bossFeats, { id: 'c', kind: 'chamfer', target: 'u', edges: bossFoot, distance: d }])), 'c').brep;
+  const expFoot = (40 * 40 * 10 + 20 * 20 * 15) + 2 * (0.5 * d * d * 20) + (d * d * d) / 3;
+  assertValidAndStepRoundTrip(chFoot, 'concave_boss_foot_2edge_chamfer', expFoot, 1e-9);
+});

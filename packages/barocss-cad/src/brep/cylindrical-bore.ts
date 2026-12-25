@@ -42,8 +42,8 @@ function inwardCylinder(face: BrepFace): Cylinder | undefined {
   return Number.isFinite(cosine) && cosine < -1 + ANGULAR_TOLERANCE ? cylinder : undefined;
 }
 
-function sameCylinder(a: Cylinder, b: Cylinder, tolerance: number): boolean {
-  return Math.abs(a.r - b.r) <= tolerance && len(cross(a.a, b.a)) <= ANGULAR_TOLERANCE
+export function sameCylinder(a: Cylinder, b: Cylinder, tolerance: number, angleTolerance = ANGULAR_TOLERANCE): boolean {
+  return Math.abs(a.r - b.r) <= tolerance && len(cross(a.a, b.a)) <= angleTolerance
     && len(cross(sub(a.c, b.c), b.a)) <= tolerance;
 }
 

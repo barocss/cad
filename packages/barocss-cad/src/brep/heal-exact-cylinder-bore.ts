@@ -1,3 +1,4 @@
+import { sameCylinder } from './cylindrical-bore.js';
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
 import { checkBrep, type Brep, type BrepFace, isSingleClosedSolid, brepMaps, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { cross, dot, len, sub, unit, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
@@ -13,11 +14,6 @@ function closedSolid(brep: Brep, genus: number): boolean {
   if (!isSingleClosedSolid(brep)) return false;
   const report = checkBrepStrict(brep);
   return report.valid && report.topology.length === 1 && report.topology[0].genus === genus;
-}
-
-function sameCylinder(a: Cylinder, b: Cylinder, tolerance: number, angleTolerance: number = angularTolerance): boolean {
-  return Math.abs(a.r - b.r) <= tolerance && len(cross(a.a, b.a)) <= angleTolerance
-    && len(cross(sub(a.c, b.c), a.a)) <= tolerance;
 }
 
 function sameSupport(a: FaceGeometry, b: FaceGeometry, tolerance: number, angleTolerance: number = angularTolerance): boolean {

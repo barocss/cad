@@ -291,6 +291,11 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
       }
     }
   }
+  if (wedges.length >= 2) {
+    const vCount = new Map<string, number>();
+    for (const w of wedges) for (const v of w.vertices) incMapCount(vCount, v);
+    for (let i = wedges.length - 1; i >= 0; i--) if (wedges[i].vertices.some(v => vCount.get(v)! >= 2)) general.push(wedges.splice(i, 1)[0].name ?? '');
+  }
   // A vertical edge meeting another finished edge at a vertex goes with it (their corner is one blend).
   if (general.length || wedges.length) {
     const ends = [...general.map(n => byName.get(n)!), ...wedges].flatMap(e => [e.curve.controlPoints[0], e.curve.controlPoints[e.curve.controlPoints.length - 1]]);
@@ -587,22 +592,25 @@ function endPlaneOf(source: Brep, edge: Brep['edges'][number], k: 0 | 1): { o: P
 function prismBrep(T0: Point[], T1: Point[], name: string): Brep {
   const a = T0[0], A = T1[0];
   let [b, c] = [T0[1], T0[2]], [B, C] = [T1[1], T1[2]];
-  // Orient so the T0 triangle faces away from T1.
   if (dot(triCross(a, b, c), sub(A, a)) > 0) { [b, c] = [c, b]; [B, C] = [C, B]; }
-  const pts = [a, b, c, A, B, C];
-  const faces = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]];
-  const plane = (ids: number[]) => { const p = ids.map(i => pts[i]), n = unit(triCross(p[0], p[1], p[2])), e1 = dir3(p[1], p[0]), e2 = cross(n, e1);
-    const uv = p.map(q => [dotSub(q, p[0], e1), dotSub(q, p[0], e2)]), u0 = Math.min(...uv.map(x => x[0])) - 1, u1 = Math.max(...uv.map(x => x[0])) + 1, v0 = Math.min(...uv.map(x => x[1])) - 1, v1 = Math.max(...uv.map(x => x[1])) + 1;
-    const pt = (u: number, v: number): Point => add(p[0], addScaled(scale(e1, u), e2, v));
-    return bilinearSurface('w', pt(u0, v0), pt(u0, v1), pt(u1, v0), pt(u1, v1));
+  const pts = [a, b, c, A, B, C], edgeIds = new Map<string, { id: string; v: [number, number] }>();
+  const use = (i: number, j: number) => {
+    const k = i < j ? `${i}-${j}` : `${j}-${i}`;
+    let e = edgeIds.get(k);
+    if (!e) edgeIds.set(k, e = { id: 'e' + edgeIds.size, v: i < j ? [i, j] : [j, i] });
+    return { edge: e.id, sense: (e.v[0] === i ? 'forward' : 'reversed') as 'forward' | 'reversed' };
   };
-  const edgeIds = new Map<string, { id: string; v: [number, number] }>();
-  const use = (i: number, j: number) => { const k = i < j ? `${i}-${j}` : `${j}-${i}`; let e = edgeIds.get(k); if (!e) { e = { id: 'e' + edgeIds.size, v: i < j ? [i, j] : [j, i] }; edgeIds.set(k, e); } return { edge: e.id, sense: (e.v[0] === i ? 'forward' : 'reversed') as 'forward' | 'reversed' }; };
-  const faceInputs = faces.map((ids, fi) => ({ id: 'f' + fi, name, surface: plane(ids), sense: 'forward' as const, loops: [{ kind: 'outer' as const, uses: ids.map((v, k) => use(v, ids[(k + 1) % ids.length])) }] }));
-  return buildBrepLocal(pts, [...edgeIds.values()], faceInputs);
-}
-function buildBrepLocal(pts: Point[], edges: { id: string; v: [number, number] }[], faces: Parameters<typeof buildBrep>[0]['bodies'][number]['shells'][number]['faces']): Brep {
-  return buildBrep({ source: { family: 'wedge', id: 'wedge' }, vertices: pts.map((p, i) => ({ id: 'v' + i, point: p })),
-    edges: edges.map(e => ({ id: e.id, curve: lineCurve(e.id, pts[e.v[0]], pts[e.v[1]]), vertices: ['v' + e.v[0], 'v' + e.v[1]] as [string, string] })),
-    bodies: [brepSolidBody('wedge', [{ id: 's', closed: true, faces }])] });
+  const faces = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]].map((ids, fi) => {
+    const p = ids.map(i => pts[i]), n = unit(triCross(p[0], p[1], p[2])), e1 = dir3(p[1], p[0]), e2 = cross(n, e1);
+    const us = p.map(q => dotSub(q, p[0], e1)), vs = p.map(q => dotSub(q, p[0], e2));
+    const u0 = Math.min(...us) - 1, u1 = Math.max(...us) + 1, v0 = Math.min(...vs) - 1, v1 = Math.max(...vs) + 1;
+    const pt = (u: number, v: number): Point => add(p[0], addScaled(scale(e1, u), e2, v));
+    return { id: 'f' + fi, name, surface: bilinearSurface('w', pt(u0, v0), pt(u0, v1), pt(u1, v0), pt(u1, v1)), sense: 'forward' as const, loops: [{ kind: 'outer' as const, uses: ids.map((v, k) => use(v, ids[(k + 1) % ids.length])) }] };
+  });
+  return buildBrep({
+    source: { family: 'wedge', id: 'wedge' },
+    vertices: pts.map((p, i) => ({ id: 'v' + i, point: p })),
+    edges: [...edgeIds.values()].map(e => ({ id: e.id, curve: lineCurve(e.id, pts[e.v[0]], pts[e.v[1]]), vertices: ['v' + e.v[0], 'v' + e.v[1]] as [string, string] })),
+    bodies: [brepSolidBody('wedge', [{ id: 's', closed: true, faces }])],
+  });
 }

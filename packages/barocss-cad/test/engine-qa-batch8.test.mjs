@@ -12,6 +12,7 @@ import {
   extrudeSurfaceSheet,
   isMeshBrepError,
   isSewError,
+  nurbsOf,
   nurbs2LengthAndMoments,
   buildZAxisRevolvedSurface,
   reverseSurfaceSheet,
@@ -21,6 +22,7 @@ import {
   trimSurfaceSheet,
   unstitchSurfaceSheet,
 } from '../dist/index.js';
+import { part } from '../dist/api/index.js';
 
 function makeBoxTriangles(min, max, flipWinding = false) {
   const [x0, y0, z0] = min;
@@ -296,4 +298,26 @@ test('#4290: sewBreps round-trips 2-shell hollow solid after unstitchSurfaceShee
     () => sewBreps({ id: 'disjoint_boxes', breps: disjointSheets }),
     err => isSewError(err) && /not all joined into one shell/.test(err.message),
   );
+});
+
+test('#5452: thickenSolid uses exact 6-face analytic fast-path on R5 cylindrical fillet and planar patches without facet explosion', () => {
+  const filleted = part('b').box({ w: 20, d: 20, h: 20 }).fillet(b => b.edges().along('z'), { radius: 5 });
+  const brep = evaluateCadPart(filleted.doc).outputs[0].brep;
+  const cylFace = brep.faces.find(f => f.analytic?.kind === 'cylinder');
+  assert.ok(cylFace);
+  const cylSurf = nurbsOf(cylFace);
+
+  for (const [side, rIn, rOut] of [['normal', 5, 6.5], ['reverse', 3.5, 5], ['both', 4.25, 5.75]]) {
+    const solid = thickenSolid({ id: `th_cyl_${side}`, surface: cylSurf, thickness: 1.5, side });
+    assert.equal(checkBrep(solid, { strict: true }).valid, true, `side=${side} strict check failed`);
+    assert.equal(solid.faces.length, 6, `side=${side} expected 6 exact faces, got ${solid.faces.length}`);
+    const expectedVol = 0.25 * Math.PI * (rOut * rOut - rIn * rIn) * 20;
+    const actualVol = brepMassProperties(solid, 1).volume;
+    assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-6, `side=${side} vol=${actualVol} vs ${expectedVol}`);
+  }
+
+  // Explicit grid parameter still exercises the sampled grid path (Pillar 4 branch coverage).
+  const sampled = thickenSolid({ id: 'th_sampled', surface: cylSurf, thickness: 1.5, grid: 6 });
+  assert.equal(checkBrep(sampled, { strict: true }).valid, true);
+  assert.ok(sampled.faces.length > 6);
 });

@@ -3,8 +3,9 @@ import type { Curve, Point, Surface } from '../types.js';
 import { cross, dot, len, sub, unit, dist, subScaled, clamp, unitCross } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
+import { checkedCircle, roundoff } from './brep-hidden-circle-support.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError } from './brep-hidden-native-iso-binding.js';
-import { circleOf } from './brep-tessellate.js';
+import type { circleOf } from './brep-tessellate.js';
 
 type Circle = NonNullable<ReturnType<typeof circleOf>>;
 interface Torus { center: Point; axis: Point; major: number; minor: number }
@@ -73,40 +74,6 @@ export function axialRimInterval(chain: Point[], circle: Circle): [number, numbe
   return direction ? [lo, hi] : undefined;
 }
 
-function roundoff(points: readonly Point[], radius = 0): number {
-  let magnitude = Math.max(1, radius);
-  for (const p of points) for (let k = 0; k < 3; k++) magnitude = Math.max(magnitude, Math.abs(p[k]));
-  return 1024 * Number.EPSILON * magnitude;
-}
-function quadraticSpans(curve: Curve): boolean {
-  const count = (curve.controlPoints.length - 1) / 2, K = curve.knots;
-  if (curve.degree !== 2 || !Number.isInteger(count) || count < 1 || K.length !== 2 * count + 4) return false;
-  if (K[0] !== K[1] || K[1] !== K[2] || K[K.length - 1] !== K[K.length - 2] || K[K.length - 2] !== K[K.length - 3]) return false;
-  for (let i = 0; i < count; i++) {
-    if (!(K[2 + 2 * i] < K[3 + 2 * i])) return false;
-    if (i && K[1 + 2 * i] !== K[2 + 2 * i]) return false;
-  }
-  return true;
-}
-function checkedCircle(curve: Curve): Circle | null {
-  if (!quadraticSpans(curve)) return null;
-  const c = circleOf(curve); if (!c || !(c.r > 0)) return null;
-  const eps = roundoff(curve.controlPoints, c.r), n = unitCross(c.e1, c.e2);
-  // At unresolved coordinate/radius ratios, preserve the existing generic route.
-  if (eps > c.r * 1e-6) return null;
-  for (let i = 0; i < curve.controlPoints.length; i += 2) {
-    const d = sub(curve.controlPoints[i], c.c);
-    if (Math.abs(len(d) - c.r) > eps || Math.abs(dot(d, n)) > eps || Math.abs(curve.weights[i] - 1) > ANGULAR) return null;
-  }
-  for (let i = 1; i < curve.controlPoints.length; i += 2) {
-    const w = curve.weights[i]; if (!(w > 0 && w < 1)) return null;
-    const a = sub(curve.controlPoints[i - 1], c.c), b = sub(curve.controlPoints[i + 1], c.c);
-    const expected: Point = [c.c[0] + (a[0] + b[0]) / (2 * w * w), c.c[1] + (a[1] + b[1]) / (2 * w * w), c.c[2] + (a[2] + b[2]) / (2 * w * w)];
-    if (dist(curve.controlPoints[i], expected) > eps || dot(cross(a, b), n) * c.sign <= 0
-      || Math.abs(dot(a, b) / (c.r * c.r) - (2 * w * w - 1)) > 8 * eps / c.r) return null;
-  }
-  return c;
-}
 function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Torus | null {
   if (S.degreeU !== 2 || S.degreeV !== 2) return null;
   const eps = roundoff(S.controlPoints.flat()), R = revolutionOf(S, Math.max(1, eps / (1024 * Number.EPSILON)));

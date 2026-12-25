@@ -82,3 +82,30 @@ test('refusals are typed: the facade\'s own, and the kernel\'s passed through wi
   assert.equal(e5.code, 'VALUE');
   assert.equal(e3.message.indexOf(`[${e3.code}]`), e3.message.lastIndexOf(`[${e3.code}]`), 'the code appears once');
 });
+
+test('KernelPart.suppressed(id, flag) suppresses and restores features with exact closed-form volume and typed refusals', () => {
+  const base = part('k')
+    .box({ w: 20, d: 20, h: 10 })
+    .hole(b => b.faces().facing('+z'), { d: 6, x: 10, y: 10 })
+    .fillet(b => b.edges().along('z'), { radius: 2 });
+  const boxFilletVol = (20 * 20 - 4 * 2 * 2 * (1 - Math.PI / 4)) * 10;
+  const holeVol = Math.PI * 3 * 3 * 10;
+  assert.ok(Math.abs(base.mass({ density: 1 }).volume - (boxFilletVol - holeVol)) < 1e-6);
+
+  const sup = base.suppressed('hole1', true);
+  assert.equal(sup.doc.features.find(f => f.id === 'hole1')?.suppressed, true);
+  assert.equal(base.doc.features.find(f => f.id === 'hole1')?.suppressed, undefined, 'immutable');
+  assert.ok(Math.abs(sup.mass({ density: 1 }).volume - boxFilletVol) < 1e-6);
+  // Idempotent re-suppress returns equivalent volume.
+  assert.equal(sup.suppressed('hole1', true).mass({ density: 1 }).volume, sup.mass({ density: 1 }).volume);
+
+  const restored = sup.suppressed('hole1', false);
+  assert.equal(restored.doc.features.find(f => f.id === 'hole1')?.suppressed, undefined);
+  assert.ok(Math.abs(restored.mass({ density: 1 }).volume - (boxFilletVol - holeVol)) < 1e-6);
+
+  assert.throws(() => base.suppressed('sketch1', true), e => e instanceof BarocssError && e.code === 'UNAVAILABLE');
+  assert.throws(() => base.suppressed('missing99', true), e => e instanceof BarocssError && e.code === 'FEATURE_UNKNOWN');
+  for (const bad of ['false', 'true', 1, 0, null]) {
+    assert.throws(() => base.suppressed('hole1', bad), e => e instanceof BarocssError && e.code === 'VALUE');
+  }
+});

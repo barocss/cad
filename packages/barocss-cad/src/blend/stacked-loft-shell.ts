@@ -6,7 +6,7 @@ import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { basis, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
 import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
-import { add, addScaled, clamp, cross, dist, dot, len, scale, sub, subScaled, unit, midpoint3, solveDenseLinearMulti, lenSq } from '../core/vec3.js';
+import { add, addScaled, clamp, cross, dist, dot, len, scale, sub, subScaled, unit, midpoint3, solveDenseLinear, solveDenseLinearMulti, lenSq } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { edgeAngles, offsetFace, SMOOTH_EDGE, thickenFoldCheck, type OffsetCavityReport } from './offset-cavity.js';
 
@@ -18,36 +18,26 @@ interface PatchEval {
   readonly evalOffset: (un: number, vn: number, t: number) => { Q: Point; N: Point; Su: Point; Sv: Point; P: Point };
 }
 
-function solveLinearPoints(A: readonly (readonly number[])[], B: readonly Point[]): Point[] | null {
-  return solveDenseLinearMulti(A, B, 1e-14) as Point[] | null;
-}
+const solveLinearPoints = (A: readonly (readonly number[])[], B: readonly Point[]): Point[] | null => solveDenseLinearMulti(A, B, 1e-14) as Point[] | null;
+const solve3x3 = (n0: Point, d0: number, n1: Point, d1: number, n2: Point, d2: number): Point | null => solveDenseLinear([n0, n1, n2], [d0, d1, d2], 1e-14) as Point | null;
 
-function solve3x3(n0: Point, d0: number, n1: Point, d1: number, n2: Point, d2: number): Point | null {
-  const c12 = cross(n1, n2);
-  const det = dot(n0, c12);
-  if (Math.abs(det) < 1e-14) return null;
-  const c20 = cross(n2, n0);
-  const c01 = cross(n0, n1);
-  return scale(addScaled(add(scale(c12, d0), scale(c20, d1)), c01, d2), 1 / det);
-}
-
-function uniformClampedKnots(nCtrl: number, deg: number): number[] {
-  const m = nCtrl + deg + 1;
-  const knots = new Array<number>(m);
-  const nInner = nCtrl - deg - 1;
-  for (let i = 0; i <= deg; i++) knots[i] = 0;
-  for (let i = 1; i <= nInner; i++) knots[deg + i] = i / (nInner + 1);
-  for (let i = 0; i <= deg; i++) knots[m - 1 - i] = 1;
+export function uniformClampedKnots(nCtrl: number, deg: number, u0 = 0, u1 = 1): number[] {
+  const m = nCtrl + deg + 1, knots = new Array<number>(m), nInner = nCtrl - deg - 1;
+  for (let i = 0; i <= deg; i++) knots[i] = u0;
+  for (let i = 1; i <= nInner; i++) knots[deg + i] = u0 + ((u1 - u0) * i) / (nInner + 1);
+  for (let i = m - deg - 1; i < m; i++) knots[i] = u1;
   return knots;
 }
 
-function greville(knots: readonly number[], deg: number, nCtrl: number): number[] {
-  const taus: number[] = [];
+export function greville(knots: readonly number[], deg: number, nCtrl: number): number[] {
+  const taus = new Array<number>(nCtrl);
   for (let i = 0; i < nCtrl; i++) {
     let s = 0;
     for (let k = 1; k <= deg; k++) s += knots[i + k];
-    taus.push(s / deg);
+    taus[i] = s / deg;
   }
+  taus[0] = knots[0];
+  taus[nCtrl - 1] = knots[knots.length - 1];
   return taus;
 }
 

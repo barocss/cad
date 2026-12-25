@@ -151,13 +151,13 @@ test('rectangular cut: bad axes, dimensions, counts and total size refuse with t
   for (const edit of [{ axis: 'q' }, { axis2: 'q' }, { axis2: 'x' }, ...[0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].flatMap(count => [{ count }, { count2: count }]), ...[0, -1, NaN, Infinity, -Infinity].flatMap(spacing => [{ spacing }, { spacing2: spacing }])]) {
     facadeRefused(() => source.rectangularFeaturePattern({ ...options(), ...edit }), 'VALUE');
   }
-  for (const edit of [{ count: 9, count2: 8 }, { count: 65 }, { count2: 65 }, { count: Number.MAX_SAFE_INTEGER }]) facadeRefused(() => source.rectangularFeaturePattern({ ...options(), ...edit }), 'INPUT', 'evaluate');
+  for (const edit of [{ count: 33, count2: 32 }, { count: 1025 }, { count2: 1025 }, { count: Number.MAX_SAFE_INTEGER }]) facadeRefused(() => source.rectangularFeaturePattern({ ...options(), ...edit }), 'INPUT', 'evaluate');
   for (const key of ['spacing', 'spacing2']) facadeRefused(() => source.rectangularFeaturePattern({ ...options(), [key]: 10001 }), 'PARAMETER', 'evaluate');
   const bound = source.parameter('copies', 3), boundBefore = bound.doc;
   for (const key of ['count', 'count2']) facadeRefused(() => bound.rectangularFeaturePattern({ ...options(), [key]: param('copies') }), 'PARAMETER_UNBINDABLE');
   assert.deepEqual(bound.doc, boundBefore);
   for (const [edit, code] of [
-    [{ axis2: 'x' }, 'INPUT'], [{ axis: 'q' }, 'INPUT'], [{ axis2: 'q' }, 'INPUT'], [{ count: 9, count2: 8 }, 'INPUT'],
+    [{ axis2: 'x' }, 'INPUT'], [{ axis: 'q' }, 'INPUT'], [{ axis2: 'q' }, 'INPUT'], [{ count: 33, count2: 32 }, 'INPUT'],
     ...[0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].flatMap(count => [[{ count }, 'INPUT'], [{ count2: count }, 'INPUT']]),
     ...[0, NaN, Infinity, -Infinity, 10001].flatMap(spacing => [[{ spacing }, 'PARAMETER'], [{ spacing2: spacing }, 'PARAMETER']]),
   ]) {
@@ -165,4 +165,29 @@ test('rectangular cut: bad axes, dimensions, counts and total size refuse with t
     coreRefused(doc, code); assert.deepEqual(doc, snapshot);
   }
   assert.deepEqual(source.doc, before); grid(evaluateCadPart(source.rectangularFeaturePattern(options()).doc));
+});
+
+test('rectangular cut: single-call 12x12 (144-hole) plate builds 294 exact faces within budget and supports analytic-batch B-rep blind holes', () => {
+  const t0 = performance.now();
+  const plate = part('grid144')
+    .box({ w: 140, d: 140, h: 6 })
+    .hole(b => b.faces().facing('+z'), { d: 5, x: 15, y: 15 })
+    .rectangularFeaturePattern({ axis: 'x', count: 12, spacing: 10, axis2: 'y', count2: 12, spacing2: 10 });
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs <= 5000, `144-hole single-call took ${elapsedMs.toFixed(1)} ms (> 5000 ms)`);
+  const brep = evaluateCadPart(plate.doc).outputs[0].brep;
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+  assert.equal(brep.faces.length, 294);
+  const expectedVol = 140 * 140 * 6 - 144 * Math.PI * 2.5 * 2.5 * 6;
+  assert.ok(Math.abs(plate.mass({ density: 1 }).volume - expectedVol) / expectedVol < 1e-9);
+
+  // Non-upright blind-hole B-rep pattern exercises booleanAnalyticBatch path.
+  const blind = part('blind_grid')
+    .box({ w: 40, d: 40, h: 10 })
+    .hole(b => b.faces().facing('+z'), { d: 4, x: 10, y: 10, depth: 5 })
+    .rectangularFeaturePattern({ axis: 'x', count: 3, spacing: 10, axis2: 'y', count2: 3, spacing2: 10 });
+  const blindBrep = evaluateCadPart(blind.doc).outputs[0].brep;
+  assert.equal(checkBrep(blindBrep, { strict: true }).valid, true);
+  const expBlind = 40 * 40 * 10 - 9 * Math.PI * 2 * 2 * 5;
+  assert.ok(Math.abs(blind.mass({ density: 1 }).volume - expBlind) / expBlind < 1e-6);
 });

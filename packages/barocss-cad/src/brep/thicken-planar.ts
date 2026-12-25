@@ -1,5 +1,5 @@
 // Explicit planar Thicken. The legacy sampled route and its persistent facet names stay separate.
-import { binary64Dyadic } from '../core/dyadic.js';
+import { binary64Dyadic, dyadicIntPoints, dyadicRatio } from '../core/dyadic.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { cross, len, scale, sub } from '../core/vec3.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
@@ -28,28 +28,11 @@ const integerSub = (a: IntegerPoint, b: IntegerPoint): IntegerPoint => [a[0] - b
 const integerCross = (a: IntegerPoint, b: IntegerPoint): IntegerPoint => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const magnitude = (value: bigint) => value < 0n ? -value : value;
 
-/** Positive rational to binary64, with one ties-to-even rounding and no intermediate bigint overflow. */
-function ratio(numerator: bigint, denominator: bigint): number {
-  const n = magnitude(numerator), d = magnitude(denominator);
-  let exponent = n.toString(2).length - d.toString(2).length;
-  if (exponent >= 0 ? n < (d << BigInt(exponent)) : (n << BigInt(-exponent)) < d) exponent--;
-  if (exponent < -1022 || exponent > 1023) return fail('the convex sheet has unrepresentable chart coordinates.');
-  const shift = 52 - exponent, a = shift >= 0 ? n << BigInt(shift) : n, b = shift >= 0 ? d : d << BigInt(-shift);
-  let quotient = a / b;
-  const remainder = a % b;
-  if (2n * remainder > b || 2n * remainder === b && (quotient & 1n) !== 0n) quotient++;
-  return Number(quotient) * 2 ** (exponent - 52);
-}
+const ratio = (n: bigint, d: bigint): number => dyadicRatio(n, d) ?? fail('the convex sheet has unrepresentable chart coordinates.');
 
 /** Exact positive bilinear Jacobians at all four UV corners prove an unfurled convex planar sheet. */
 function convexCorner(origin: Point, p01: Point, p10: Point, p11: Point, tolerance: number): XY {
-  const points = [origin, p10, p11, p01], dyadics = points.map(point => point.map(binary64Dyadic));
-  let exponent = -Infinity;
-  for (const row of dyadics) for (const value of row) exponent = Math.max(exponent, value.k);
-  const [o, a, b, c] = dyadics.map(point => {
-    const at = (axis: number) => point[axis].m << BigInt(exponent - point[axis].k);
-    return [at(0), at(1), at(2)] as const;
-  });
+  const points = [origin, p10, p11, p01], [o, a, b, c] = dyadicIntPoints(points);
   const u = integerSub(a, o), v = integerSub(c, o), w = integerSub(b, o), normal = integerCross(u, v);
   if (normal.every(value => value === 0n)) return fail('collinear UV corner controls do not define a plane.');
   if (normal.reduce((sum, value, axis) => sum + value * w[axis], 0n) !== 0n)

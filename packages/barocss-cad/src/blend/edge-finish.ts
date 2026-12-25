@@ -733,18 +733,40 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // How far the tool may run past each end: past the end of the body, else not at all. Where another
     // finished edge leaves the same vertex (a corner of a rounded box top), both tools run past it: with
     // one size, removing (or adding) both is exactly the mitre between the two finishes.
-    const [E0, E1] = ends(e), sharedCorner = [false, false], blocked = [false, false], endPlanes: (EndClip | null)[] = [null, null], ends1 = [0, 0], endKind: ('ends' | 'wall' | null)[] = [null, null];
+    const [E0, E1] = ends(e), sharedCorner = [false, false], miterClip = [false, false], blocked = [false, false], endPlanes: (EndClip | null)[] = [null, null], ends1 = [0, 0], endKind: ('ends' | 'wall' | null)[] = [null, null];
     // eslint-disable-next-line no-loop-func -- run at once: an end squared at a cylinder is noted in usedCylinder
     const reach = [E0, E1].map((end, i) => {
       if (continues(e, end).some(o => chain.has(o.id))) return 0;
       const meeting = (atVertex.get(end.v) ?? []).filter(o => o.id !== e.id && chain.has(o.id) && facesOf(o).some(f => facesOf(e).includes(f)));
       if (meeting.length) {
         // Only where their shared face turns outward (a convex corner of it): at a reflex corner the
-        // tools would run on into the material beyond.
+        // tools would run on into the material beyond; for straight planar chamfers, clip both by their exact miter plane.
         const tangent = sub(E1.x, E0.x), sides = intoFaces(e, uses, end.x, len(tangent) > 0 ? unit(tangent) : end.out);
         for (const o of meeting) {
           const shared = uses.findIndex(u => facesOf(o).includes(u.face.id)), oe = ends(o).find(x => x.v === end.v)!;
-          if (dot(oe.out, sides[shared].w) < 1e-9) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${e.name} and ${o.name} meet at an inside corner of their face; finishing both there is not supported yet`, vertexBlendDiagnostic(e.name ?? o.name));
+          if (dot(oe.out, sides[shared].w) < 1e-9) {
+            const oUses = usesOf.get(o.id) ?? [];
+            const planeOf = (ed: Brep['edges'][number], ul: Use[]) => {
+              const [a0, a1] = ends(ed), d = dir3(a1.x, a0.x), sd = intoFaces(ed, ul, end.x, d);
+              const [t0, t1] = chamferLegs(ul[0].face.name, ul[1].face.name, Math.acos(clamp(dot(sd[0].w, sd[1].w), -1, 1)), size, options.chamfer, ed.name ?? ed.id);
+              const a = addScaled(end.x, sd[0].w, t0), raw = cross(sub(addScaled(end.x, sd[1].w, t1), a), d);
+              if (len(raw) <= 1e-12) return null;
+              let n = unit(raw), fv = dotSub(end.x, a, n);
+              if (fv < 0) { n = neg(n); fv = -fv; }
+              return { n, fv, convex: convexAt(sd) };
+            };
+            const pe = kind === 'chamfer' && meeting.length === 1 && isStraightCurve(e.curve) && isStraightCurve(o.curve) && [...uses, ...oUses].every(u => u.geometry.kind === 'plane') ? planeOf(e, uses) : null;
+            const po = pe ? planeOf(o, oUses) : null;
+            const nM = po && pe!.convex === po.convex ? sub(scale(pe!.n, po.fv), scale(po.n, pe!.fv)) : null;
+            if (nM && len(nM) > 1e-12) {
+              const uM = unit(nM);
+              endPlanes[i] = { kind: 'plane', o: end.x, n: uM };
+              ends1[i] = 1 / Math.max(Math.abs(dot(uM, end.out)), 0.25);
+              miterClip[i] = true;
+              return ends1[i];
+            }
+            refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${e.name} and ${o.name} meet at an inside corner of their face; finishing both there is not supported yet`, vertexBlendDiagnostic(e.name ?? o.name));
+          }
         }
         sharedCorner[i] = true; return 1;
       }
@@ -795,8 +817,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // would leave a wedge (added beyond the end, or left unrounded): it runs past and is cut by that face's plane.
     // (Straight tools: their sections are the same along the edge, so a cut at the plane is the fillet's own end there.)
     const curve = e.curve, straight = isStraightCurve(curve), pair = pairOf(e, uses, straight, kind, tol);
-    const clipAt = [0, 1].map(i => (pair === 'planes' || pair === 'translational') && !sharedCorner[i] && !continues(e, i === 0 ? E0 : E1).some(o => chain.has(o.id)) && endPlanes[i] && endKind[i] === (convex ? 'wall' : 'ends') ? endPlanes[i] : null);
-    const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
+    const clipAt = [0, 1].map(i => miterClip[i] ? endPlanes[i] : (pair === 'planes' || pair === 'translational') && !sharedCorner[i] && !continues(e, i === 0 ? E0 : E1).some(o => chain.has(o.id)) && endPlanes[i] && endKind[i] === (convex ? 'wall' : 'ends') ? endPlanes[i] : null);
+    const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] || miterClip[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
     const cliffPlan = cliffPlans.get(e.id);
     const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim, options.chamfer, cliffPlan)

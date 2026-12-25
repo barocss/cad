@@ -100,7 +100,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
   } });
 }
 
-function roundoff(points: readonly Point[], radius = 0): number {
+export function roundoff(points: readonly Point[], radius = 0): number {
   let magnitude = Math.max(1, radius);
   for (const p of points) for (let k = 0; k < 3; k++) magnitude = Math.max(magnitude, Math.abs(p[k]));
   return 1024 * Number.EPSILON * magnitude;
@@ -115,7 +115,7 @@ function quadraticSpans(curve: Curve): boolean {
   }
   return true;
 }
-function checkedCircle(curve: Curve): Circle | null {
+export function checkedCircle(curve: Curve): Circle | null {
   if (!quadraticSpans(curve)) return null;
   const c = circleOf(curve); if (!c || !(c.r > 0)) return null;
   const eps = roundoff(curve.controlPoints, c.r), n = unitCross(c.e1, c.e2);

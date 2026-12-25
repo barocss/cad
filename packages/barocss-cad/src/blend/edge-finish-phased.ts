@@ -47,11 +47,11 @@ export function tryPhasedMixedOrSetbackFillet(params: {
   // Corners where convex and concave finished edges meet (2-edge inside/step corners, 3-edge boss/L-plate corners,
   // multi-corner precedence chains, and constant-radius circular 4+ edge mixed corners) are blended in topological
   // waves so earlier passes create smooth tangent faces that later waves roll across cleanly.
-  if (kind === 'fillet' && !options.phased) {
+  if ((kind === 'fillet' || kind === 'chamfer') && !options.phased) {
     const isPlainCircular = !options.radii && !perEdgeRadii && (!options.shape || options.shape.kind === 'circular');
     const hasCustomSetback = options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length > 0;
     const hasExplicitSetback = hasCustomSetback || options.corner === 'g2' || options.setback !== undefined;
-    if (isPlainCircular && !hasExplicitSetback) {
+    if (kind === 'fillet' && isPlainCircular && !hasExplicitSetback) {
       const alternating = tryBuildAlternatingCornerSolid(
         body,
         chain,

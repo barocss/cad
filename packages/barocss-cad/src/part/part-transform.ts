@@ -1,5 +1,5 @@
 import { planarScaleSliver } from '../brep/brep-check-geometry.js';
-import { checkBrep, BrepError, checkBrepStrict } from '../brep/brep-core.js';
+import { checkBrep, BrepError, checkBrepStrict, isFacetFace } from '../brep/brep-core.js';
 // Transform and pattern operation cases. Shared geometry/state stays with part-model.ts.
 import { fillCutSnapshot, fillCutPlacements } from '../features/fill-cut-pattern.js';
 import { curveCutOffsets, priorCurveCutPlan, type RawNurbsPath } from '../features/curve-cut-pattern.js';
@@ -13,10 +13,10 @@ import {
 } from '../features/curve-body-pattern.js';
 import { certifyPriorCutPlacements, certifyPriorRectangularCut } from './part-prior-rectangular-cut.js';
 import { certifyPriorCircularCut, certifyPriorCircularGrid, certifyPriorCircularPlacements } from './part-prior-circular-cut.js';
-import { faceGeometry } from '../brep/analytic-boolean.js';
+import { booleanAnalyticBatch, faceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
-import { add, dot, div3, clone3 } from '../core/vec3.js';
+import { add, div3, clone3 } from '../core/vec3.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { holeFaceGeometry } from './part-model-geometry-utils.js';
 import { isRecord, rotationAboutVector } from './part-runtime.js';
@@ -36,7 +36,7 @@ interface TransformHelpers {
   readonly rotate: (s: Solid, axis: CadPartAxis, deg: number, pivot: Point, rename?: (n: string) => string) => Solid;
   readonly empty: (s: Solid) => boolean;
   readonly exactVolume: (s: Solid) => number;
-  readonly CadPartLimits: { readonly copies: number; readonly length: number };
+  readonly CadPartLimits: { readonly copies: number; readonly patternCells?: number; readonly length: number };
 }
 const many = (parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) });
 const identity: BrepAffine['matrix'] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -97,24 +97,6 @@ function copySuffixes(seed: Solid | readonly Solid[], source: Solid | readonly S
   return scoped;
 }
 
-function axisAngleRotation(axisDir: Point, deg: number, pivot: Point): { m: BrepAffine['matrix']; o: Point } {
-  const rad = (deg * Math.PI) / 180;
-  const snap = (v: number) => Math.abs(v) < 1e-12 ? 0 : v;
-  const c = snap(Math.cos(rad)), s = snap(Math.sin(rad)), t = 1 - c;
-  const [ux, uy, uz] = axisDir;
-  const m: BrepAffine['matrix'] = [
-    snap(t * ux * ux + c), snap(t * ux * uy - s * uz), snap(t * ux * uz + s * uy),
-    snap(t * ux * uy + s * uz), snap(t * uy * uy + c), snap(t * uy * uz - s * ux),
-    snap(t * ux * uz - s * uy), snap(t * uy * uz + s * ux), snap(t * uz * uz + c),
-  ];
-  const o: Point = [
-    pivot[0] - (dot(m, pivot)),
-    pivot[1] - (m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2]),
-    pivot[2] - (m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2]),
-  ];
-  return { m, o };
-}
-
 /**
  * Apply patterned feature steps (difference/union/hole/detail) across copy transforms and emit
  * a non-fatal diagnostic when copies produce zero volume change or detached bodies.
@@ -147,11 +129,18 @@ function applyFeaturePatternSteps(
   const bodiesBefore = brepOf(seed, at).bodies.length;
   const suffixes = copySuffixes(seed.solid, steps.map(s => s.solid), at, copies.map(c => c.rawSuffix));
   let current = seed.solid;
-  for (let idx = 0; idx < copies.length; idx++) {
-    const matrix = copies[idx].matrix ?? identity;
-    const offset = copies[idx].offset, suffix = suffixes[idx];
-    for (const step of steps) {
-      current = boolean(current, affine(step.solid, matrix, offset, n => `${n}${suffix}`), step.op, at);
+  if (steps.length === 1 && copies.length >= 2 && current.kind === 'brep' && steps[0].solid.kind === 'brep'
+    && !current.brep.faces.some(isFacetFace) && !steps[0].solid.brep.faces.some(isFacetFace)) {
+    const step = steps[0];
+    const tools = copies.map((c, idx) => (affine(step.solid, c.matrix ?? identity, c.offset, n => `${n}${suffixes[idx]}`) as Extract<Solid, { kind: 'brep' }>).brep);
+    current = { kind: 'brep', brep: booleanAnalyticBatch(current.brep, tools, step.op, { id: at }) };
+  } else {
+    for (let idx = 0; idx < copies.length; idx++) {
+      const matrix = copies[idx].matrix ?? identity;
+      const offset = copies[idx].offset, suffix = suffixes[idx];
+      for (const step of steps) {
+        current = boolean(current, affine(step.solid, matrix, offset, n => `${n}${suffix}`), step.op, at);
+      }
     }
   }
   return {
@@ -477,9 +466,10 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       if (axis === axis2) fail('INPUT', 'rectangular feature pattern axes must be distinct');
       const spacing = dim(f.spacing as CadPartDim, 'spacing'), spacing2 = dim(f.spacing2 as CadPartDim, 'spacing2');
       if (spacing === 0 || spacing2 === 0) fail('PARAMETER', 'rectangular feature pattern spacing must not be zero');
-      const count = integer(f.count, 'count', 1, CadPartLimits.copies), count2 = integer(f.count2, 'count2', 1, CadPartLimits.copies);
+      const maxCells = CadPartLimits.patternCells ?? 1024;
+      const count = integer(f.count, 'count', 1, maxCells), count2 = integer(f.count2, 'count2', 1, maxCells);
       const cells = count * count2;
-      if (!Number.isSafeInteger(cells) || cells > CadPartLimits.copies) fail('INPUT', `rectangular feature pattern must have at most ${CadPartLimits.copies} cells`);
+      if (!Number.isSafeInteger(cells) || cells > maxCells) fail('INPUT', `rectangular feature pattern must have at most ${maxCells} cells`);
       const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, f.source), first = 'xyz'.indexOf(axis), second = 'xyz'.indexOf(axis2);
       if (prior) certifyPriorRectangularCut(prior, first, spacing, count, second, spacing2, count2, fail);
       if (priorCircular) certifyPriorCircularGrid(priorCircular, first, spacing, count, second, spacing2, count2, fail);
@@ -630,7 +620,7 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
         const copies = Array.from({ length: Math.max(0, count - 1) }, (_, idx) => {
           const i = idx + 1;
           const angleDeg = isFull ? (360 * i) / count : (span * i) / (count - 1);
-          const { m, o } = axisAngleRotation(axisDir, angleDeg, pivot);
+          const { m, o } = rotationAboutVector(axisDir, angleDeg, pivot);
           return { matrix: m, offset: o, rawSuffix: String(i) };
         });
         return applyFeaturePatternSteps(seed, resolveSteps(at), copies, count > 1, at, k);
