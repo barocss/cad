@@ -5,7 +5,8 @@ import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { circleOf, tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
+import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
+import { withOperationDeadline } from '../core/cancel.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -135,6 +136,12 @@ export interface ClearanceResult3D {
   readonly minClearanceMm: number;
   readonly closestPointA: Point;
   readonly closestPointB: Point;
+  /** Exact Boolean intersection volume (mm³) when computed during curved-surface verification (#5324). */
+  readonly exactIntersectionVolumeMm3?: number;
+  /** Exact Boolean intersection surface area (mm²) when computed during curved-surface verification (#5324). */
+  readonly exactIntersectionAreaMm2?: number;
+  /** True when exact B-Rep Boolean intersection already ran for this pair. */
+  readonly exactBooleanChecked?: boolean;
 }
 
 export interface AssemblyInterferencePair {
@@ -144,6 +151,9 @@ export interface AssemblyInterferencePair {
   readonly minClearanceMm: number;
   readonly closestPointA: Point;
   readonly closestPointB: Point;
+  readonly exactIntersectionVolumeMm3?: number;
+  readonly exactIntersectionAreaMm2?: number;
+  readonly exactBooleanChecked?: boolean;
 }
 
 export interface AssemblyInterferenceReport {
@@ -169,6 +179,8 @@ export interface ClearanceOptions {
    * Defaults to `true` for 2-body precision queries and `computeExactVolume: true` calls.
    */
   readonly exactCurvedBoolean?: boolean;
+  /** Maximum wall-clock budget (ms) per pair for exact B-Rep Boolean intersection before bounded fallback (default: `5000`). */
+  readonly pairBudgetMs?: number;
 }
 
 type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
@@ -1642,6 +1654,7 @@ function measurePreparedClearance(
   prepB: PreparedMesh,
   touchTol: number,
   exactCurvedBoolean = true,
+  pairBudgetMs = 5000,
 ): ClearanceResult3D {
   const PA = prepA.mesh.positions;
   const IA = prepA.mesh.indices;
@@ -1771,6 +1784,9 @@ function measurePreparedClearance(
   // (2) expanded AABBs are provably disjoint (`boxGapSq > (sagBound + touchTol)^2`, #4904),
   // (3) an interior witness point lies strictly inside both solids beyond `maxCurvedSagittaMm + touchTol` (provable true penetration), or
   // (4) `exactCurvedBoolean === false` on high-face-count (`> 48` combined faces) SubD/architectural solids.
+  let exactIntersectionVolumeMm3: number | undefined;
+  let exactIntersectionAreaMm2: number | undefined;
+  let exactBooleanChecked = false;
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
   const planarCrossingExact = strictCrossing && crossingPairSagitta <= touchTol * 0.5;
   if (
@@ -1786,26 +1802,43 @@ function measurePreparedClearance(
       booleanConfirmed = false;
     } else if (interfering && hasDeepInteriorWitnessBeyondSagitta(prepA, prepB, bestA, touchTol)) {
       booleanConfirmed = true;
-    } else try {
-      const inter = booleanAnalytic(prepA.brep, prepB.brep, 'intersection', { id: 'clearance_exact_inter' });
-      if (inter.bodies.length > 0 && inter.faces.length > 0) {
-        const vol = brepMassProperties(inter, 1).volume;
-        if (Number.isFinite(vol) && vol > 1e-6) {
-          booleanConfirmed = true;
-          if (inter.vertices.length > 0) {
-            let sx = 0, sy = 0, sz = 0;
-            for (const v of inter.vertices) { sx += v.point[0]; sy += v.point[1]; sz += v.point[2]; }
-            const inv = 1 / inter.vertices.length;
-            interPt = [sx * inv, sy * inv, sz * inv];
+    } else {
+      let outerCancelled = false;
+      try {
+        const budget = Number.isFinite(pairBudgetMs) && pairBudgetMs > 0 ? pairBudgetMs : 5000;
+        const inter = withOperationDeadline(budget, deadline => {
+          try {
+            return booleanAnalytic(prepA.brep, prepB.brep, 'intersection', { id: 'clearance_exact_inter' });
+          } catch (err) {
+            if (deadline.outerAborted()) outerCancelled = true;
+            throw err;
+          }
+        });
+        exactBooleanChecked = true;
+        if (inter.bodies.length > 0 && inter.faces.length > 0) {
+          const vol = brepMassProperties(inter, 1).volume;
+          if (Number.isFinite(vol) && vol > 1e-6) {
+            booleanConfirmed = true;
+            exactIntersectionVolumeMm3 = vol;
+            try { exactIntersectionAreaMm2 = brepSurfaceArea(inter); } catch { exactIntersectionAreaMm2 = 0; }
+            if (inter.vertices.length > 0) {
+              let sx = 0, sy = 0, sz = 0;
+              for (const v of inter.vertices) { sx += v.point[0]; sy += v.point[1]; sz += v.point[2]; }
+              const inv = 1 / inter.vertices.length;
+              interPt = [sx * inv, sy * inv, sz * inv];
+            }
+          } else {
+            booleanConfirmed = false;
+            exactIntersectionVolumeMm3 = 0;
           }
         } else {
           booleanConfirmed = false;
+          exactIntersectionVolumeMm3 = 0;
         }
-      } else {
-        booleanConfirmed = false;
+      } catch (err) {
+        if (outerCancelled) throw err;
+        booleanConfirmed = null;
       }
-    } catch {
-      booleanConfirmed = null;
     }
 
     if (booleanConfirmed === true) {
@@ -1983,6 +2016,7 @@ function measurePreparedClearance(
     minClearanceMm: interfering ? 0 : finalDist,
     closestPointA: cleanPt(finalA),
     closestPointB: cleanPt(finalB),
+    ...(exactBooleanChecked ? { exactBooleanChecked: true, exactIntersectionVolumeMm3: exactIntersectionVolumeMm3 ?? 0, ...(exactIntersectionAreaMm2 !== undefined ? { exactIntersectionAreaMm2 } : {}) } : {}),
   };
 }
 
@@ -2013,6 +2047,7 @@ export function measureMinClearance(
     prepareClearanceMesh(brepB, segs),
     touchTol,
     options.exactCurvedBoolean !== false,
+    options.pairBudgetMs,
   );
 }
 
@@ -2058,7 +2093,7 @@ export function checkAssemblyInterference(
           res = measurePreparedClearance(a.prep, b.prep, touchTol, false);
         }
       } else {
-        res = measurePreparedClearance(a.prep, b.prep, touchTol, options.exactCurvedBoolean !== false);
+        res = measurePreparedClearance(a.prep, b.prep, touchTol, options.exactCurvedBoolean !== false, options.pairBudgetMs);
       }
       pairs.push({
         idA: a.id,
@@ -2067,6 +2102,11 @@ export function checkAssemblyInterference(
         minClearanceMm: res.minClearanceMm,
         closestPointA: res.closestPointA,
         closestPointB: res.closestPointB,
+        ...(res.exactBooleanChecked ? {
+          exactBooleanChecked: true,
+          exactIntersectionVolumeMm3: res.exactIntersectionVolumeMm3,
+          ...(res.exactIntersectionAreaMm2 !== undefined ? { exactIntersectionAreaMm2: res.exactIntersectionAreaMm2 } : {}),
+        } : {}),
       });
       if (res.interfering) interferingPairCount++;
       if (res.minClearanceMm < minClearanceMm) minClearanceMm = res.minClearanceMm;

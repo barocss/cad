@@ -6,6 +6,7 @@ import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { withOperationDeadline } from '../core/cancel.js';
 import {
   checkAssemblyInterference as checkAnchoredInterference,
   measureMinClearance as measureBrepPairClearance,
@@ -176,11 +177,21 @@ export function queryTlasOverlapPairs(
 function exactIntersectionMm3(
   bodyA: ResolvedAssemblyBody,
   bodyB: ResolvedAssemblyBody,
+  pairBudgetMs = 5000,
 ): { readonly volume: number; readonly depth: number; readonly unchecked?: AssemblyUncheckedPair } {
   const boxVol = aabbOverlapVolume(bodyA.bounds, bodyB.bounds);
   if (!(boxVol > 0)) return NO_OVERLAP;
+  let outerCancelled = false;
   try {
-    const inter = booleanAnalytic(bodyA.brep, bodyB.brep, 'intersection', { id: 'asm_inter' });
+    const budget = Number.isFinite(pairBudgetMs) && pairBudgetMs > 0 ? pairBudgetMs : 5000;
+    const inter = withOperationDeadline(budget, deadline => {
+      try {
+        return booleanAnalytic(bodyA.brep, bodyB.brep, 'intersection', { id: 'asm_inter' });
+      } catch (err) {
+        if (deadline.outerAborted()) outerCancelled = true;
+        throw err;
+      }
+    });
     if (!inter.bodies.length || !inter.faces.length) return NO_OVERLAP;
     const vol = brepMassProperties(inter, 1).volume;
     if (!Number.isFinite(vol)) {
@@ -195,6 +206,7 @@ function exactIntersectionMm3(
     try { area = brepSurfaceArea(inter); } catch { area = 0; }
     return { volume: vol, depth: Number.isFinite(area) && area > 0 ? (2 * vol) / area : boxDepth(bodyA, bodyB) };
   } catch (err) {
+    if (outerCancelled) throw err;
     return {
       volume: boxVol,
       depth: boxDepth(bodyA, bodyB),
@@ -272,6 +284,7 @@ export function checkAssemblyInterference(
       touchToleranceMm: options.touchToleranceMm,
       ignorePairs: resolvedIgnorePairs,
       exactCurvedBoolean: computeExactVolume,
+      pairBudgetMs: options.pairBudgetMs,
     },
   );
   const touchTol = options.touchToleranceMm ?? 1e-3;
@@ -297,15 +310,27 @@ export function checkAssemblyInterference(
     const bB = bodyById.get(p.idB);
     const hasAabbOverlap = bA && bB ? aabbOverlapVolume(bA.bounds, bB.bounds) > 1e-6 : false;
     if ((interfering || (p.minClearanceMm <= touchTol && hasAabbOverlap)) && computeExactVolume && bA && bB) {
-      const overlap = exactIntersectionMm3(bA, bB);
-      if (overlap.unchecked) unchecked.push(overlap.unchecked);
-      // Ground-truth solid penetration: positive Boolean intersection volume separates true interference from flush contact.
-      if (overlap.volume > 1e-6) {
-        interfering = true;
-        interferenceVolumeMm3 = overlap.volume;
-        interferenceDepthMm = overlap.depth;
+      if (p.exactBooleanChecked) {
+        const vol = p.exactIntersectionVolumeMm3 ?? 0;
+        if (vol > 1e-6) {
+          const area = p.exactIntersectionAreaMm2 ?? 0;
+          interfering = true;
+          interferenceVolumeMm3 = vol;
+          interferenceDepthMm = Number.isFinite(area) && area > 0 ? (2 * vol) / area : boxDepth(bA, bB);
+        } else {
+          interfering = false;
+        }
       } else {
-        interfering = false;
+        const overlap = exactIntersectionMm3(bA, bB, options.pairBudgetMs);
+        if (overlap.unchecked) unchecked.push(overlap.unchecked);
+        // Ground-truth solid penetration: positive Boolean intersection volume separates true interference from flush contact.
+        if (overlap.volume > 1e-6) {
+          interfering = true;
+          interferenceVolumeMm3 = overlap.volume;
+          interferenceDepthMm = overlap.depth;
+        } else {
+          interfering = false;
+        }
       }
     } else if (interfering && bA && bB) {
       interferenceDepthMm = boxDepth(bA, bB);

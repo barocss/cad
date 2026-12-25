@@ -292,15 +292,25 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             offset = undefined;
           }
           if (!offset) {
-            const matches = brep.faces.filter(candidate => candidate.name === face);
-            if (matches.length === 1) {
+            const exactMatches = brep.faces.filter(candidate => candidate.name === face);
+            const baseMatches = exactMatches.length === 0 && derivedBacked
+              ? brep.faces.filter(candidate => candidate.name !== undefined && candidate.name.replace(/(?:#\d+)+$/, '') === face)
+              : [];
+            const matches = exactMatches.length === 1 ? exactMatches : baseMatches;
+            if (matches.length >= 1) {
               const targetFace = matches[0];
               const geo = faceGeometry(targetFace);
+              const allCoplanar = geo.kind === 'plane' && matches.every(m => {
+                const mg = faceGeometry(m);
+                return mg.kind === 'plane'
+                  && dot(mg.n, geo.n) > 1 - 1e-4
+                  && Math.abs(dot(sub(mg.o, geo.o), geo.n)) <= 1e-3;
+              });
               // Support direct planar cap/wall offset on base-feature solids, split/shell/boolean derived solids
-              // (#5276/#5278), AND vertically filleted/extruded solids whose adjacent faces are perpendicular planes
+              // (#5276/#5278/#5348), AND vertically filleted/extruded solids whose adjacent faces are perpendicular planes
               // or parallel-axis cylinders (#4349).
-              let allowTransformFallback = (baseFeatureBacked || derivedBacked) && geo.kind === 'plane';
-              if (!allowTransformFallback && filletedBacked && geo.kind === 'plane') {
+              let allowTransformFallback = (baseFeatureBacked || derivedBacked) && allCoplanar;
+              if (!allowTransformFallback && matches.length === 1 && filletedBacked && geo.kind === 'plane') {
                 const loopById = new Map(brep.loops.map(l => [l.id, l]));
                 const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
                 const targetEdgeIds = new Set<string>();
@@ -340,18 +350,41 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                 }
               }
               if (allowTransformFallback && geo.kind === 'plane') {
+                const targetNames = matches.map(m => m.name!);
                 try {
-                  offset = transformFaceBrep(brep, { faces: [face], mode: 'translate', offset: scale(geo.n, distance) }, at);
+                  offset = transformFaceBrep(brep, { faces: targetNames, mode: 'translate', offset: scale(geo.n, distance) }, at);
                 } catch (cause) {
-                  if (cause instanceof BrepError) {
-                    const msg = cause.message.replace(/^B-rep: /, '');
-                    const code = cause.code === 'INPUT' ? 'INPUT'
-                      : msg.startsWith('SELECTION:') ? 'SELECTION'
-                      : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
-                      : 'GEOMETRY';
-                    return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+                  // When a planar cut/bounding face on a derived solid (e.g. Union -> Split) borders curved walls,
+                  // direct vertex-sliding fails; an inward offset of a bounding plane is exact intersection with the shifted half-space (#5348).
+                  if (derivedBacked && allCoplanar && distance < 0) {
+                    let minProj = Infinity, maxProj = -Infinity;
+                    const planeD = dot(geo.o, geo.n);
+                    for (const v of brep.vertices) {
+                      const p = dot(v.point, geo.n);
+                      if (p < minProj) minProj = p;
+                      if (p > maxProj) maxProj = p;
+                    }
+                    const targetD = planeD + distance;
+                    if (maxProj - planeD <= 1e-3 && targetD > minProj + 1e-3) {
+                      const half = exactObliqueHalf(geo.n, targetD, bounds(target[0].solid), true, at, face);
+                      const cutSolid = boolean({ kind: 'brep', brep }, half, 'intersection', at);
+                      const cutBrep = brepOf({ solid: cutSolid }, at);
+                      if (cutBrep.bodies.length > 0 && checkBrep(cutBrep, { strict: true }).valid) {
+                        offset = cutBrep;
+                      }
+                    }
                   }
-                  throw cause;
+                  if (!offset) {
+                    if (cause instanceof BrepError) {
+                      const msg = cause.message.replace(/^B-rep: /, '');
+                      const code = cause.code === 'INPUT' ? 'INPUT'
+                        : msg.startsWith('SELECTION:') ? 'SELECTION'
+                        : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+                        : 'GEOMETRY';
+                      return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+                    }
+                    throw cause;
+                  }
                 }
               } else if (baseFeatureBacked) {
                 return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);

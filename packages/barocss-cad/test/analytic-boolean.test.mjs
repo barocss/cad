@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { booleanAnalytic, brepFromPrismatic, prismaticFromProfile, transformBrep, quarterTurn, checkBrep, tessellateBrep, brepMassProperties, evaluateCadPart, outputOf, revolveProfile, sweepSolid } from '../dist/index.js';
+import { booleanAnalytic, splitFaceAlongIsocline, brepFromPrismatic, prismaticFromProfile, transformBrep, quarterTurn, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, evaluateCadPart, outputOf, revolveProfile, sweepSolid } from '../dist/index.js';
 import { createBoxBrep, createCylinderBrep } from '../dist/api/primitives.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
 import { fitPieces } from '../dist/brep/boolean-stitch-curve-fit.js';
@@ -448,4 +448,34 @@ test('steep cylinder-plane ellipse uses grid-based tangents without 1024x edge e
   };
   const pcs = fitPieces({ kind: 'param', at, t0: 1.008786453434744, t1: 1.0087990782235212 }, 2.5e-7, 0, false);
   assert.ok(pcs.length <= 4, `expected <= 4 fitted pieces, got ${pcs.length}`);
+});
+
+test('#5320: splitFaceAlongIsocline splits both seam-mate hemispheres of a sphere cleanly without [AMBIGUOUS]', () => {
+  const R = 15;
+  const raw = revolveProfile({
+    id: 'sp',
+    profile: [
+      { kind: 'arc', start: [0, 0], end: [0, 2 * R], center: [0, R], direction: 'ccw' },
+      { kind: 'line', start: [0, 2 * R], end: [0, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  // Rotate so sphere poles lie along Z (matching Studio upright Sphere primitive)
+  const sphere = transformBrep(raw, { matrix: [1, 0, 0, 0, 0, -1, 0, 1, 0], offset: [0, 0, 0] });
+  assert.equal(sphere.faces.length, 2);
+  assert.notEqual(sphere.faces[0].name, sphere.faces[1].name, 'hemispheres must have distinct B-Rep face names');
+
+  for (const pull of [[0, 0, 1], [1, 0, 0]]) {
+    const res = splitFaceAlongIsocline(sphere, 'sp.side0', pull, { id: 'parting' });
+    const chk = checkBrep(res.brep, { strict: true });
+    assert.equal(chk.valid, true, `pull=${pull.join(',')} invalid: ${chk.issues.join('; ')}`);
+    assert.equal(res.brep.faces.length, 4, `pull=${pull.join(',')} must yield 4 hemisphere quadrants`);
+    const expVol = (4 / 3) * Math.PI * R ** 3;
+    const expArea = 4 * Math.PI * R ** 2;
+    assert.ok(Math.abs(brepMassProperties(res.brep, 1).volume - expVol) / expVol < 1e-5);
+    assert.ok(Math.abs(brepSurfaceArea(res.brep) - expArea) / expArea < 1e-5);
+  }
+  // Pull along Y coincides with the sphere's XZ seam meridian, so neither hemisphere is crossed.
+  assert.throws(() => splitFaceAlongIsocline(sphere, 'sp.side0', [0, 1, 0], { id: 'parting_y' }), /NO_ISOCLINE/);
 });

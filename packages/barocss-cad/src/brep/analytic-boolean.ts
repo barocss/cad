@@ -496,6 +496,28 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (candidatePairs.length >= 4 && (pi & 3) === 0) reportStageProgress('Boolean', pi, candidatePairs.length, id);
     const packed = candidatePairs[pi], ia = Math.floor(packed / nB), ib = packed - ia * nB;
     const fa = A[ia], fb = B[ib];
+    // For solid intersection (A ∩ B), a face lying wholly on the outward (+n) half-space of the other
+    // solid's planar face — either opposite-facing coplanar (n_A · n_B = -1) or grazing it strictly from
+    // the outside without entering the interior (-n) side — can never bound a positive-volume overlap (#5324).
+    if (operation === 'intersection' && !contact.size && !finite) {
+      const boxOutsidePlane = (plane: Extract<GFace['surf'], { kind: 'plane' }>, other: GFace): boolean => {
+        const n = plane.n, d = dot(plane.o, n), bmin = other.min, bmax = other.max;
+        const minD = (n[0] >= 0 ? bmin[0] : bmax[0]) * n[0]
+          + (n[1] >= 0 ? bmin[1] : bmax[1]) * n[1]
+          + (n[2] >= 0 ? bmin[2] : bmax[2]) * n[2];
+        if (minD < d - tol) return false;
+        const maxD = (n[0] >= 0 ? bmax[0] : bmin[0]) * n[0]
+          + (n[1] >= 0 ? bmax[1] : bmin[1]) * n[1]
+          + (n[2] >= 0 ? bmax[2] : bmin[2]) * n[2];
+        // Strictly on the outward side (grazing along the plane), or opposite-facing coplanar plane.
+        if (maxD > d + tol) return true;
+        return other.surf.kind === 'plane' && dot(n, other.surf.n) < 0;
+      };
+      if ((fa.surf.kind === 'plane' && boxOutsidePlane(fa.surf, fb))
+        || (fb.surf.kind === 'plane' && boxOutsidePlane(fb.surf, fa))) {
+        continue;
+      }
+    }
     if (fa.surf.kind === 'nurbs') void fa.region;
     if (fb.surf.kind === 'nurbs') void fb.region;
     const before = fa.cuts.length, beforeB = fb.cuts.length;
@@ -619,6 +641,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   const pieces: (Piece & { where: Where })[] = [], touches: { x: P3; n: P3 }[] = surfaceTouches.slice();
   const boxA = facesBox(A), boxB = facesBox(B), far = new Set<Piece>();
   for (const f of [...A, ...B]) {
+    throwIfCancelled();
     // (Broad phase: a face with no cut whose box lies broadPhasePadTol clear of the other solid's box is outside it,
     // whole: no ray is cast, and its 2D region & point inside are materialized only if asked for.)
     if (!f.cuts.length && boxesApart(f, f.solid === 0 ? boxB : boxA, tols.broadPhasePadTol)) {
@@ -1066,6 +1089,29 @@ function seamGroups(brep: Brep, target: BrepFace, pieces: readonly Piece[], tols
 }
 const byKey = (a: Piece, b: Piece) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2];
 
+function sameAnalyticCarrier(a: Brep['faces'][number]['analytic'], b: Brep['faces'][number]['analytic']): boolean {
+  if (!a || !b || a.kind !== b.kind || a.kind === 'plane') return false;
+  const close3 = (p: readonly number[], q: readonly number[]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) <= 1e-4;
+  if (a.kind === 'sphere' && b.kind === 'sphere') {
+    return a.outward === b.outward && Math.abs(a.radius - b.radius) <= 1e-4 && close3(a.center, b.center);
+  }
+  if (a.kind === 'cylinder' && b.kind === 'cylinder') {
+    if (a.outward !== b.outward || Math.abs(a.radius - b.radius) > 1e-4) return false;
+    if (Math.abs(dot(a.axis, b.axis)) < 1 - 1e-5) return false;
+    const d = sub(a.origin, b.origin);
+    return len(sub(d, scale(a.axis, dot(d, a.axis)))) <= 1e-4;
+  }
+  if (a.kind === 'cone' && b.kind === 'cone') {
+    return a.outward === b.outward && Math.abs(a.radius - b.radius) <= 1e-4 && Math.abs(a.halfAngle - b.halfAngle) <= 1e-5
+      && dot(a.axis, b.axis) > 1 - 1e-5 && close3(a.origin, b.origin);
+  }
+  if (a.kind === 'torus' && b.kind === 'torus') {
+    return a.outward === b.outward && Math.abs(a.majorRadius - b.majorRadius) <= 1e-4 && Math.abs(a.minorRadius - b.minorRadius) <= 1e-4
+      && Math.abs(dot(a.axis, b.axis)) > 1 - 1e-5 && close3(a.center, b.center);
+  }
+  return false;
+}
+
 function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (f: GFace, tols: BooleanTolerances, span: number) => SourcedCut[], pull: P3 | null): FaceSplit {
   const what = pull ? 'isocline' : 'curve';
   if (typeof ref !== 'string' || !ref) throw splitError('INPUT', 'NO_FACE', 'name the face to split (its id or name)');
@@ -1075,7 +1121,32 @@ function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (
   if (!isSolid && !isSheet) throw splitError('INPUT', 'NOT_SOLID', 'the body must be a closed solid or open sheet');
   const byBase = brep.faces.filter(x => x.name !== undefined && baseName(x.name) === ref);
   const target = brep.faces.find(x => x.id === ref) ?? brep.faces.find(x => x.name === ref) ?? (byBase.length === 1 ? byBase[0] : undefined);
-  if (!target) throw splitError('INPUT', byBase.length ? 'AMBIGUOUS' : 'NO_FACE', byBase.length ? `${ref} names ${byBase.length} faces (${byBase.map(x => x.name).join(', ')}): name one` : `no face ${ref}`);
+  if (!target) {
+    // Full-turn revolved/periodic analytic surfaces (e.g. sphere hemispheres `n1.side0#1`, `n1.side0#2`) share one
+    // base name across seam-mate patches; split all seam-mates along the parting isocline cleanly (#5320).
+    if (pull && options.names === undefined && byBase.length > 1 && byBase.every(f => f.name && sameAnalyticCarrier(byBase[0].analytic, f.analytic))) {
+      let current = brep;
+      const allPieces: FaceSplitPiece[] = [];
+      let lastErr: unknown;
+      for (let i = 0; i < byBase.length; i++) {
+        const subName = byBase[i].name!;
+        try {
+          const sub = splitFace(current, subName, { id: `${options.id ?? 'split'}_${i}` }, cutsOf, pull);
+          current = sub.brep;
+          allPieces.push(...sub.pieces);
+        } catch (err) {
+          if (err instanceof BrepError && /\[(NO_ISOCLINE|ON_BOUNDARY|NO_SPLIT)\]/.test(err.message)) {
+            lastErr = err;
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (allPieces.length > 0) return { brep: current, pieces: allPieces };
+      if (lastErr) throw lastErr;
+    }
+    throw splitError('INPUT', byBase.length ? 'AMBIGUOUS' : 'NO_FACE', byBase.length ? `${ref} names ${byBase.length} faces (${byBase.map(x => x.name).join(', ')}): name one` : `no face ${ref}`);
+  }
   let scaleMM = 1; for (const v of brep.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
   const tols = booleanTolerancesMM(scaleMM), tol = tols.baseTol, span = 4 * scaleMM + 1, index = brep.faces.indexOf(target);
   const F = facesOf(brep, 0, tol), f = F[index];

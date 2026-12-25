@@ -1185,6 +1185,30 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             if (hasAdjacent) {
               const drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
               if (drafted) return one({ kind: 'brep', brep: drafted });
+            } else if (a < 0 && names.length === 1) {
+              // Outward (a < 0) single-wall draft via surface-turning preserves clean unfragmented neighbor faces
+              // and exact TNP edge identity across +angle <-> -angle sign flips (#5347).
+              let drafted: Brep | undefined;
+              try {
+                drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
+              } catch {
+                drafted = undefined;
+              }
+              if (drafted) {
+                const srcName = names[0];
+                const dstName = `${at}.draft.bottom`;
+                const faces = drafted.faces.map(fc =>
+                  fc.name === srcName || (fc.name ?? '').split('#')[0] === srcName ? { ...fc, name: dstName } : fc,
+                );
+                const edges = drafted.edges.map(ed => {
+                  if (!ed.name) return ed;
+                  const parts = ed.name.split('|');
+                  if (!parts.some(p => p === srcName || p.split('#')[0] === srcName)) return ed;
+                  const mapped = parts.map(p => (p === srcName || p.split('#')[0] === srcName ? dstName : p)).sort();
+                  return { ...ed, name: mapped.join('|') };
+                });
+                return one({ kind: 'brep', brep: { ...drafted, faces, edges } });
+              }
             }
           } else if (allResolved && !allPlanar) {
             // Preserve legacy cardinal-pull refusals on translated/rotated/post-Hole/placed full-circle cylinder halves.
@@ -1284,7 +1308,45 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const prism = prismaticFromProfile({ outer: outline, height: depth, from: a > 0 ? 0 : -1e-3, tag: `${at}.draft` });
           // Retain the former finite half-box's coordinate admission, not its rounded far-corner plane.
           boxSolid([-R, -R, 0], [R, R, R], `${at}.draft`);
-          return draftWedge(prism, u0, u1, v0, v1, zN - o[2], a, m, o, `${at}.draft`);
+          const wedge = draftWedge(prism, u0, u1, v0, v1, zN - o[2], a, m, o, `${at}.draft`);
+          // Preserve neighbor face lineage across outward (a < 0) draft sign flips (#5347):
+          // when unioning the outward wedge, coplanar side caps on the wedge belong to the parent's adjacent
+          // faces (e.g. `n1.top`, `n1.side1`, `n1.side3`), so the drafted edge keeps its exact face-pair TNP name
+          // (`n1.top|n2.draft.bottom`) identically for both +angle and -angle.
+          if (a < 0 && wedge.kind === 'brep') {
+            const adjPlanes: { name: string; o: Point; n: Point }[] = [];
+            const seenNbr = new Set<string>();
+            for (const cid of loop.coedges) {
+              const c = coedges.get(cid)!;
+              for (const nbr of facesByEdge.get(c.edge) ?? []) {
+                if (nbr.id === face.id || !nbr.name || seenNbr.has(nbr.id)) continue;
+                seenNbr.add(nbr.id);
+                const ng = faceGeometry(nbr);
+                if (ng.kind === 'plane') adjPlanes.push({ name: nbr.name, o: ng.o, n: ng.n });
+              }
+            }
+            const sidePrefix = `${at}.draft.side`;
+            const renameMap = new Map<string, string>();
+            for (const wf of wedge.brep.faces) {
+              if (!wf.name || !wf.name.startsWith(sidePrefix)) continue;
+              const wg = faceGeometry(wf);
+              if (wg.kind !== 'plane') continue;
+              const match = adjPlanes.find(ap =>
+                dot(ap.n, wg.n) > 1 - 1e-5 && Math.abs(dot(sub(ap.o, wg.o), wg.n)) <= 1e-4,
+              );
+              if (match) renameMap.set(wf.name, match.name);
+            }
+            if (renameMap.size > 0) {
+              return {
+                kind: 'brep' as const,
+                brep: {
+                  ...wedge.brep,
+                  faces: wedge.brep.faces.map(wf => wf.name && renameMap.has(wf.name) ? { ...wf, name: renameMap.get(wf.name)! } : wf),
+                },
+              };
+            }
+          }
+          return wedge;
         });
         // The wedge path still takes only disjoint faces.
         const edgesOf = (name: string) => { const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name)!; return new Set(face.loops.flatMap(l => brep.loops.find(x => x.id === l)!.coedges.map(c => coedges.get(c)!.edge))); };
