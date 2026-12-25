@@ -7,7 +7,7 @@
 // UNCERTIFIED: these produce no report and no certificate — no basis matrix, pivots or through-point observations, no
 // bounds on size or count beyond what the arithmetic needs. Documents that need those take the certified path,
 // `buildInterpolatingCurve` / `buildInterpolatingSurface`, which these equal to rounding where both apply (D146).
-import { dist, len } from '../core/vec3.js';
+import { dist, len, solveDenseLinearMulti } from '../core/vec3.js';
 
 export type PlainPoint = [number, number, number];
 export interface PlainFitCurve { degree: number; knots: number[]; points: PlainPoint[]; weights: number[] }
@@ -48,14 +48,9 @@ export function averagedKnots(params: readonly number[], p: number): number[] {
 }
 /** Solves A x = b for each column of b (Gaussian elimination with partial pivoting); refused when a pivot vanishes. */
 function solve(A: number[][], B: number[][]): number[][] {
-  const n = A.length, M = A.map((r, i) => [...r, ...B[i]]), w = B[0].length;
-  for (let c = 0; c < n; c++) {
-    let piv = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    if (Math.abs(M[piv][c]) < 1e-14) throw new RangeError('the points cannot be fitted (they repeat or line up badly)');
-    [M[c], M[piv]] = [M[piv], M[c]];
-    for (let r = 0; r < n; r++) { if (r === c) continue; const f = M[r][c] / M[c][c]; if (f) for (let k = c; k < n + w; k++) M[r][k] -= f * M[c][k]; }
-  }
-  return M.map((r, i) => r.slice(n).map(x => x / M[i][i]));
+  const res = solveDenseLinearMulti(A, B, 1e-14);
+  if (!res) throw new RangeError('the points cannot be fitted (they repeat or line up badly)');
+  return res;
 }
 /** One row of the collocation matrix: the n + 1 basis functions of degree p at u. */
 function basisRow(n: number, p: number, U: readonly number[], u: number): number[] {

@@ -207,7 +207,14 @@ function singleBrepFromRef(
   return brepOf(picked[0], tools.at);
 }
 
-const PATCH_KEYS = new Set(['id', 'kind', 'sides', 'curves', 'continuity', 'bulge', 'expect', 'suppressed']);
+function requireTargetBrep(f: Record<string, unknown>, t: Tools, label: string, consume = true): Brep {
+  if (typeof f.target !== 'string' || !f.target.length) t.fail('INPUT', `${label} requires target body id`);
+  return singleBrepFromRef(t, f.target as string, `${label} target`, consume);
+}
+
+const keySet = (extra: string) => new Set(['id', 'kind', 'suppressed', ...extra.split(' ')]);
+
+const PATCH_KEYS = keySet('sides curves sketch continuity bulge expect');
 
 export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -222,7 +229,12 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
   }
 
   let resolvedSides: { side: SurfacePatchSideInput; names: string[] }[] | undefined;
-  if (f.sides !== undefined) {
+  let sketchCurves: Curve[] | undefined;
+  if (typeof f.sketch === 'string') {
+    const skRes = requireSketchRef(t, f.sketch, 'surface-patch sketch', 'surface-patch sketch must be a 2D sketch');
+    if (!skRes.outer?.length || skRes.openChain?.length || skRes.openCurves?.length) return fail('INPUT', 'surface-patch requires a closed sketch');
+    sketchCurves = sketchToWorldCurves(at, skRes);
+  } else if (f.sides !== undefined) {
     if (!Array.isArray(f.sides) || !f.sides.length) {
       fail('INPUT', 'surface-patch sides must be a non-empty array');
     }
@@ -247,27 +259,25 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
       };
     });
   } else if (!Array.isArray(f.curves) || (f.curves as unknown[]).length < 2) {
-    fail('INPUT', 'surface-patch requires either `sides` edge references or `curves` (at least 2)');
+    fail('INPUT', 'surface-patch requires `sides`, a closed `sketch`, or `curves` (at least 2)');
   }
 
   return () => {
     if (resolvedSides) {
       for (const s of resolvedSides) checkSubExpect(s.side.brep, expect, s.names, true, 'surface-patch', fail);
     }
+    const curves = sketchCurves ?? (f.curves as readonly Curve[] | undefined);
     return runSurfaceOp(SurfacePatchError, 'surfacePatch', fail, () => surfacePatch({
       id: at,
       ...(resolvedSides ? { sides: resolvedSides.map(s => s.side) } : {}),
-      ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
+      ...(curves ? { curves } : {}),
       continuity,
       ...(f.bulge !== undefined ? { bulge: f.bulge as number } : {}),
     }));
   };
 }
 
-const RULED_KEYS = new Set([
-  'id', 'kind', 'target', 'edges', 'curves', 'referenceFace', 'referenceNormal',
-  'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', 'expect', 'suppressed',
-]);
+const RULED_KEYS = keySet('target edges curves referenceFace referenceNormal directionMode length draftAngle direction flip cornerMode expect');
 
 export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
@@ -322,13 +332,12 @@ export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown
   };
 }
 
-const TRIM_KEYS = new Set(['id', 'kind', 'target', 'tool', 'keep', 'suppressed']);
+const TRIM_KEYS = keySet('target tool keep');
 
 export function trimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, TRIM_KEYS, 'trim-surface', fail);
-  if (typeof f.target !== 'string') return fail('INPUT', 'trim-surface requires target sheet id');
-  const targetBrep = singleBrepFromRef(t, f.target, 'trim-surface target', true);
+  const targetBrep = requireTargetBrep(f, t, 'trim-surface', true);
 
   const rawTool = f.tool as unknown;
   if (!isRecord(rawTool) || typeof rawTool.kind !== 'string') {
@@ -358,19 +367,18 @@ export function trimSurfaceOperation(f: CadPartFeature & Record<string, unknown>
   }));
 }
 
-const EXTEND_KEYS = new Set(['id', 'kind', 'target', 'edges', 'side', 'distance', 'mode', 'expect', 'suppressed']);
+const EXTEND_KEYS = keySet('target edges side distance mode expect');
 
 export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
   assertAllowedKeys(f, EXTEND_KEYS, 'extend-surface', fail);
   const expect = expectOf(f, fail);
-  if (typeof f.target !== 'string') return fail('INPUT', 'extend-surface requires target sheet id');
+  const targetBrep = requireTargetBrep(f, t, 'extend-surface', true);
   const distance = dim(f.distance as CadPartDim, 'distance', true);
   const mode = (f.mode ?? 'natural') as ExtendSurfaceMode;
   if (mode !== 'linear' && mode !== 'natural') {
     fail('PARAMETER', 'extend-surface mode must be "linear" or "natural"');
   }
-  const targetBrep = singleBrepFromRef(t, f.target, 'extend-surface target', true);
 
   return () => {
     if (Array.isArray(f.edges)) checkSubExpect(targetBrep, expect, f.edges as readonly string[], true, 'extend-surface', fail);
@@ -385,7 +393,7 @@ export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknow
   };
 }
 
-const BOUNDARY_FILL_KEYS = new Set(['id', 'kind', 'tools', 'select', 'consume', 'suppressed']);
+const BOUNDARY_FILL_KEYS = keySet('tools select consume');
 
 export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -430,21 +438,18 @@ export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown
   });
 }
 
-const OFFSET_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'distance', 'flip', 'expect', 'suppressed']);
+const OFFSET_SURFACE_KEYS = keySet('target faces distance flip expect');
 
 export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
   assertAllowedKeys(f, OFFSET_SURFACE_KEYS, 'offset-surface', fail);
   const expect = expectOf(f, fail);
-  if (typeof f.target !== 'string' || !f.target.length) {
-    fail('INPUT', 'offset-surface requires target body reference');
-  }
+  const sourceBrep = requireTargetBrep(f, t, 'offset-surface', false);
   if (!Array.isArray(f.faces) || !(f.faces as unknown[]).length || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
     fail('INPUT', 'offset-surface requires non-empty faces array of face names');
   }
   const distance = dim(f.distance as CadPartDim, 'distance', false);
   const flip = f.flip === true;
-  const sourceBrep = singleBrepFromRef(t, f.target as string, 'offset-surface target');
   const faceNames = f.faces as string[];
 
   return () => {
@@ -459,7 +464,7 @@ export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknow
   };
 }
 
-const SURFACE_EXTRUDE_KEYS = new Set(['id', 'kind', 'sketch', 'distance', 'direction', 'distance2', 'draftAngle', 'flip', 'suppressed']);
+const SURFACE_EXTRUDE_KEYS = keySet('sketch distance direction distance2 draftAngle flip');
 
 export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
@@ -497,7 +502,7 @@ export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unkno
   }));
 }
 
-const SURFACE_REVOLVE_KEYS = new Set(['id', 'kind', 'sketch', 'axis', 'angle', 'direction', 'angle2', 'flip', 'suppressed']);
+const SURFACE_REVOLVE_KEYS = keySet('sketch axis angle direction angle2 flip');
 
 export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -564,7 +569,7 @@ function mapSketch2DDir(fr: { readonly m: readonly number[] } | undefined, d: re
     : [d[0], d[1], 0];
 }
 
-const RAIL_REVOLVE_KEYS = new Set(['id', 'kind', 'profile', 'rail', 'axis', 'scaleMode', 'referenceRadius', 'capEnds', 'solid', 'suppressed']);
+const RAIL_REVOLVE_KEYS = keySet('profile rail axis scaleMode referenceRadius capEnds solid');
 
 export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim, xyz } = t;
@@ -636,7 +641,7 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
   }, true);
 }
 
-const SURFACE_LOFT_KEYS = new Set(['id', 'kind', 'sections', 'smooth', 'closed', 'suppressed']);
+const SURFACE_LOFT_KEYS = keySet('sections smooth closed');
 
 export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -668,9 +673,7 @@ export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>
   }));
 }
 
-const SURFACE_SWEEP_KEYS = new Set([
-  'id', 'kind', 'profile', 'path', 'orientation', 'twistAngle', 'endScale', 'suppressed',
-]);
+const SURFACE_SWEEP_KEYS = keySet('profile path orientation twistAngle endScale');
 
 export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -726,44 +729,36 @@ export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown
   });
 }
 
-const CAP_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'mode', 'suppressed']);
+const CAP_SURFACE_KEYS = keySet('target mode');
 
 export function capSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, CAP_SURFACE_KEYS, 'cap-surface', fail);
-  if (typeof f.target !== 'string' || !f.target.length) {
-    fail('INPUT', 'cap-surface requires target: open sheet body id');
-  }
+  const targetBrep = requireTargetBrep(f, t, 'cap-surface', true);
   const mode = (f.mode ?? 'solid') as CapSurfaceMode;
   if (mode !== 'solid' && mode !== 'sheet') {
     fail('PARAMETER', 'cap-surface mode must be "solid" or "sheet"');
   }
-  const targetBrep = singleBrepFromRef(t, f.target as string, 'cap-surface target', true);
 
   return () => runSurfaceOp(CapSurfaceError, 'capSurface', fail, () => capSurfaceSheet({ id: at, brep: targetBrep, mode }));
 }
 
-const REVERSE_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'suppressed']);
+const REVERSE_SURFACE_KEYS = keySet('target');
 
 export function reverseSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, REVERSE_SURFACE_KEYS, 'reverse-surface', fail);
-  if (typeof f.target !== 'string' || !f.target.length) {
-    fail('INPUT', 'reverse-surface requires target: open sheet body id');
-  }
-  const targetBrep = singleBrepFromRef(t, f.target as string, 'reverse-surface target', true);
+  const targetBrep = requireTargetBrep(f, t, 'reverse-surface', true);
 
   return () => runSurfaceOp(ReverseSurfaceError, 'reverseSurface', fail, () => reverseSurfaceSheet({ id: at, brep: targetBrep }));
 }
 
-const UNSTITCH_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'suppressed']);
+const UNSTITCH_SURFACE_KEYS = keySet('target faces');
 
 export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, UNSTITCH_SURFACE_KEYS, 'unstitch-surface', fail);
-  if (typeof f.target !== 'string' || !f.target.length) {
-    fail('INPUT', 'unstitch-surface requires target: body id');
-  }
+  const targetBrep = requireTargetBrep(f, t, 'unstitch-surface', true);
   let faces: readonly string[] | undefined;
   if (f.faces !== undefined) {
     if (!Array.isArray(f.faces) || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
@@ -771,7 +766,6 @@ export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unkn
     }
     faces = f.faces as readonly string[];
   }
-  const targetBrep = singleBrepFromRef(t, f.target as string, 'unstitch-surface target', true);
 
   return () => {
     try {
@@ -790,8 +784,8 @@ export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unkn
   };
 }
 
-const UNTRIM_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'mode', 'keepParent', 'suppressed']);
-const BLEND_SURFACE_KEYS = new Set(['id', 'kind', 'a', 'b', 'continuity', 'bulge1', 'bulge2', 'flipA', 'flipB', 'reverse', 'expect', 'suppressed']);
+const UNTRIM_SURFACE_KEYS = keySet('target faces mode keepParent');
+const BLEND_SURFACE_KEYS = keySet('a b continuity bulge1 bulge2 flipA flipB reverse expect');
 const BLEND_SIDE_KEYS = new Set(['target', 'edges', 'face']);
 const BLEND_SIDE_NAMES = ['a', 'b'] as const;
 const BLEND_MAX_EDGES = 32;
@@ -851,7 +845,7 @@ export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown
   return () => {
     if (expect) {
       for (const s of sides) {
-        checkExpected(s.brep, new Map([...expect].filter(([n]) => s.edges.includes(n))), true, 'blend surface', fail);
+        checkSubExpect(s.brep, expect, s.edges, true, 'blend surface', fail);
       }
     }
     return runSurfaceOp(BlendSurfaceError, 'blendSurface', fail, () => blendSurfaceSheet({

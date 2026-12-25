@@ -30,7 +30,7 @@ function reverseCopy<T>(arr: readonly T[]): T[] {
 }
 import { circleOf } from './brep-tessellate.js';
 import { curveFaceRegions, intersectSegments, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segAt as segAtAny, segDistance, segReverse, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
-import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export type { P3, XY, GFace, Surf, Plane, Cylinder, Nurbs, Curve3 };
 
@@ -64,7 +64,7 @@ export function closestPointOnCurve(curve: Curve, pt: P3, samples = 16): { t: nu
 }
 
 /** Partition sheet faces into edge-connected open shells for strict B-rep validity. */
-export function partitionSheetShells(faces: readonly BrepFaceInput[], id: string): BrepBodyInput['shells'][number][] {
+export function partitionSheetShells(faces: readonly BrepFaceInput[], id: string, detectClosed = false): BrepBodyInput['shells'][number][] {
   const edgeToFaces = new Map<string, number[]>();
   faces.forEach((f, idx) => {
     for (const lp of f.loops) for (const u of lp.uses) {
@@ -86,7 +86,13 @@ export function partitionSheetShells(faces: readonly BrepFaceInput[], id: string
         }
       }
     }
-    shells.push({ id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`, closed: false, faces: comp });
+    let closed = false;
+    if (detectClosed && comp.length >= 2) {
+      const uses = new Map<string, number>();
+      for (const f of comp) for (const lp of f.loops) for (const u of lp.uses) incMapCount(uses, u.edge);
+      closed = uses.size > 0 && [...uses.values()].every(c => c === 2);
+    }
+    shells.push({ id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`, closed, faces: comp });
   }
   return shells;
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  brepEnclosingBounds,
   buildBrep,
   checkBrep,
   emptyCadPart,
@@ -9,6 +10,7 @@ import {
   extrudeSurfaceSheet,
   lineCurve,
   loftSurfaceSheet,
+  reevaluate,
   ruledSurface,
   sketchToWorldCurves,
   surfacePatch,
@@ -527,4 +529,23 @@ test('#5329 & #5317: natural extend blocks >360° self-intersection without Z di
   assert.equal(checkBrep(trimmed.brep, { strict: true }).valid, true);
   assert.equal(trimmed.report.keptFaces, 1);
   assert.ok(trimmed.report.surfaceArea > 600 && trimmed.report.surfaceArea < 750, `expected ~675 mm^2 half-patch area, got ${trimmed.report.surfaceArea}`);
+
+  // #5445(b): Trimmed sheet enclosing bounds never leak untrimmed carrier Z=60 domain before or after extend+undo.
+  const trimDoc = {
+    ...emptyCadPart(),
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', closed: false, segments: [{ kind: 'line', start: [0, 0], end: [0, 32.2] }] },
+      { id: 'se', kind: 'surface-extrude', sketch: 'sk', distance: 60 },
+      { id: 'tr', kind: 'trim-surface', target: 'se', tool: { kind: 'plane', origin: [0, 0, 30], normal: [0, 0, 1] }, keep: 'positive' },
+    ],
+  };
+  const extDoc = {
+    ...trimDoc,
+    features: [...trimDoc.features, { id: 'ex', kind: 'extend-surface', target: 'tr', side: 'u-max', distance: 10 }],
+  };
+  const s1 = evaluateCadPart(trimDoc);
+  const s2 = reevaluate(s1, { document: extDoc });
+  const s3 = reevaluate(s2, { document: trimDoc });
+  const b3 = brepEnclosingBounds(s3.outputs[0].brep);
+  assert.ok(Math.abs((b3.max[2] - b3.min[2]) - 30) < 1e-6, `trimmed Z height must stay 30 mm after extend+undo, got ${b3.max[2] - b3.min[2]}`);
 });

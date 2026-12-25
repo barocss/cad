@@ -6,7 +6,8 @@
 // upgrades fully closed shells into strict watertight solids with positive per-shell volume.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateSurface, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, addScaled, dotSub, neg, div3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, addScaled, dotSub, neg, div3, orthonormalBasis3, signedArea2D, pointInPolygon2D } from '../core/vec3.js';
+import { symmetricEigen3 } from '../core/section-properties.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   analyticPlane,
@@ -16,6 +17,7 @@ import { buildBrep, checkBrep, type Brep, type BrepFaceInput, type BrepLoopInput
 import { brepMassProperties } from '../brep/solid-mass.js';
 import {
   normalizeBrepEdgeNames,
+  partitionSheetShells,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Point, Surface } from '../types.js';
@@ -57,62 +59,7 @@ function unit3(v: Point): Point {
   return div3(v, l);
 }
 
-function anyPerp(v: Point): Point {
-  const ref: Point = Math.abs(v[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  return unit3(cross(v, ref));
-}
-
-/** Deterministic 3×3 symmetric Jacobi eigendecomposition returning eigenvalues and unit eigenvectors. */
-function eigen3x3Symmetric(
-  a00: number, a01: number, a02: number,
-  a11: number, a12: number, a22: number,
-): { values: [number, number, number]; vectors: [Point, Point, Point] } {
-  const A = [
-    [a00, a01, a02],
-    [a01, a11, a12],
-    [a02, a12, a22],
-  ];
-  const V = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ];
-  for (let sweep = 0; sweep < 32; sweep++) {
-    let p = 0, q = 1, maxOff = Math.abs(A[0][1]);
-    if (Math.abs(A[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(A[0][2]); }
-    if (Math.abs(A[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(A[1][2]); }
-    if (maxOff < 1e-15) break;
-    const app = A[p][p], aqq = A[q][q], apq = A[p][q];
-    const tau = (aqq - app) / (2 * apq);
-    const t = tau >= 0
-      ? 1 / (tau + Math.sqrt(1 + tau * tau))
-      : -1 / (-tau + Math.sqrt(1 + tau * tau));
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
-    A[p][p] = app - t * apq;
-    A[q][q] = aqq + t * apq;
-    A[p][q] = 0;
-    A[q][p] = 0;
-    const r = 3 - p - q;
-    const arp = A[r][p], arq = A[r][q];
-    A[r][p] = A[p][r] = c * arp - s * arq;
-    A[r][q] = A[q][r] = s * arp + c * arq;
-    for (let i = 0; i < 3; i++) {
-      const vip = V[i][p], viq = V[i][q];
-      V[i][p] = c * vip - s * viq;
-      V[i][q] = s * vip + c * viq;
-    }
-  }
-  const order = [0, 1, 2].sort((i, j) => A[i][i] - A[j][j]);
-  return {
-    values: [A[order[0]][order[0]], A[order[1]][order[1]], A[order[2]][order[2]]],
-    vectors: [
-      unit3([V[0][order[0]], V[1][order[0]], V[2][order[0]]]),
-      unit3([V[0][order[1]], V[1][order[1]], V[2][order[1]]]),
-      unit3([V[0][order[2]], V[1][order[2]], V[2][order[2]]]),
-    ],
-  };
-}
+const anyPerp = (v: Point): Point => orthonormalBasis3(v).u as Point;
 
 interface FittedPlane {
   readonly origin: Point;
@@ -134,21 +81,19 @@ function fitPlaneFromPoints(pts: readonly Point[], planeTol: number): FittedPlan
     a00 += dx * dx; a01 += dx * dy; a02 += dx * dz;
     a11 += dy * dy; a12 += dy * dz; a22 += dz * dz;
   }
-  const trace = a00 + a11 + a22;
-  if (trace < 1e-12) return null;
+  if (a00 + a11 + a22 < 1e-12) return null;
 
-  const { values, vectors } = eigen3x3Symmetric(a00, a01, a02, a11, a12, a22);
-  // Reject collinear point sets (second-smallest eigenvalue ~ 0 relative to largest).
-  if (values[1] <= 1e-10 * Math.max(values[2], 1e-12)) return null;
+  const { values, vectors } = symmetricEigen3([a00, a01, a02, a01, a11, a12, a02, a12, a22]);
+  const [i0, i1, i2] = [0, 1, 2].sort((i, j) => values[i] - values[j]);
+  if (values[i1] <= 1e-10 * Math.max(values[i2], 1e-12)) return null;
 
-  const normal = vectors[0];
+  const normal = unit3([vectors[i0], vectors[3 + i0], vectors[6 + i0]]);
   let maxDist = 0;
   for (const p of pts) {
     const d = Math.abs(dotSub(p, origin, normal));
     if (d > maxDist) maxDist = d;
   }
-  if (maxDist > planeTol) return null;
-  return { origin, normal, maxDist };
+  return maxDist > planeTol ? null : { origin, normal, maxDist };
 }
 
 interface NakedDirectedEdge {
@@ -367,32 +312,6 @@ function loopsAreCoplanar(a: PlanarLoopInfo, b: PlanarLoopInfo, planeTol: number
 
 type XY2 = readonly [number, number];
 
-function signedArea2D(poly: readonly XY2[]): number {
-  let area2 = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % poly.length];
-    area2 += a[0] * b[1] - b[0] * a[1];
-  }
-  return area2 * 0.5;
-}
-
-/** Standard ray-casting point-in-polygon test in 2D. */
-function pointInPolygon2D(pt: XY2, poly: readonly XY2[]): boolean {
-  const [px, py] = pt;
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i];
-    const [xj, yj] = poly[j];
-    const crosses = (yi > py) !== (yj > py);
-    if (crosses) {
-      const xHit = xj + ((py - yj) * (xi - xj)) / (yi - yj);
-      if (px < xHit) inside = !inside;
-    }
-  }
-  return inside;
-}
-
 function isLoopStrictlyInside2D(
   innerPoly: readonly XY2[],
   innerBbox: readonly [number, number, number, number],
@@ -469,42 +388,6 @@ function flipFaceOrientation(f: BrepFaceInput): BrepFaceInput {
 
 function flipFacesOrientation(faces: readonly BrepFaceInput[]): BrepFaceInput[] {
   return faces.map(flipFaceOrientation);
-}
-
-function partitionFacesIntoEdgeConnectedComponents(faces: readonly BrepFaceInput[]): BrepFaceInput[][] {
-  const edgeToFaces = new Map<string, number[]>();
-  faces.forEach((f, idx) => {
-    for (const lp of f.loops) {
-      for (const u of lp.uses) {
-        appendToMapArray(edgeToFaces, u.edge, idx);
-      }
-    }
-  });
-  const visited = new Uint8Array(faces.length);
-  const components: BrepFaceInput[][] = [];
-  for (let start = 0; start < faces.length; start++) {
-    if (visited[start]) continue;
-    const comp: BrepFaceInput[] = [];
-    const queue = [start];
-    visited[start] = 1;
-    let head = 0;
-    while (head < queue.length) {
-      const cur = queue[head++];
-      comp.push(faces[cur]);
-      for (const lp of faces[cur].loops) {
-        for (const u of lp.uses) {
-          for (const nb of edgeToFaces.get(u.edge) ?? []) {
-            if (!visited[nb]) {
-              visited[nb] = 1;
-              queue.push(nb);
-            }
-          }
-        }
-      }
-    }
-    components.push(comp);
-  }
-  return components;
 }
 
 function computeSourceFaceComponents(
@@ -590,22 +473,6 @@ function buildFacesFromExisting(
       ? flipFaceOrientation(base)
       : base;
   });
-}
-
-function isComponentClosedManifold(comp: readonly BrepFaceInput[]): boolean {
-  const counts = new Map<string, number>();
-  for (const f of comp) {
-    for (const lp of f.loops) {
-      for (const u of lp.uses) {
-        incMapCount(counts, u.edge);
-      }
-    }
-  }
-  if (counts.size === 0) return false;
-  for (const c of counts.values()) {
-    if (c !== 2) return false;
-  }
-  return true;
 }
 
 function componentSignedVolume(
@@ -979,13 +846,13 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
   const allFaces = [...existingFaces, ...capFaces];
 
   // Partition output faces into edge-connected shells with per-shell closedness and outward volume orientation (#3728).
-  const rawComponents = partitionFacesIntoEdgeConnectedComponents(allFaces);
+  const rawShells = partitionSheetShells(allFaces, id, true);
   const shells: BrepBodyInput['shells'][number][] = [];
   let allShellsClosed = uncappedNakedEdges === 0;
 
-  for (let ci = 0; ci < rawComponents.length; ci++) {
-    let comp = rawComponents[ci];
-    const compClosed = isComponentClosedManifold(comp);
+  for (let ci = 0; ci < rawShells.length; ci++) {
+    let comp = [...rawShells[ci].faces];
+    const compClosed = rawShells[ci].closed;
     if (!compClosed) allShellsClosed = false;
     if (compClosed && mode === 'solid') {
       const minVol = Math.max(1e-9, tol * tol * tol);
