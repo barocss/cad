@@ -11,6 +11,8 @@ import {
   fillet3DCorner,
   healDelete3DVertex,
   insertMidPathVertex3D,
+  skeletonLoopToPlanarSketchProfile,
+  skeletonPathToPatchCurves,
   skeletonPathToSweepCurve,
   solve3DArcThroughPoints,
   split3DArc,
@@ -19,6 +21,8 @@ import {
   type Skeleton3DCurveSketch,
   type V3,
 } from '../src/sketch';
+import { emptyDoc, withNode } from '../src/engine/doc';
+import { evaluatePart } from '../src/engine/evaluate';
 
 function close(actual: number, expected: number, tol = 1e-6, label = ''): void {
   assert.ok(
@@ -391,4 +395,84 @@ test('skeletonPathToSweepCurve deduplicates identical overlapping open arc segme
   if (!closedLens.ok) return;
   assert.equal(closedLens.closed, true);
   assert.ok(Math.abs(closedLens.totalLengthMm - 2 * Math.PI * r) < 1e-3);
+});
+
+test('#5417 (A): surface-patch referencing a live 3D skeleton updates patch & thicken solid when skeleton vertex moves', async () => {
+  const buildDoc = (zPeak: number) => {
+    let doc = withNode(emptyDoc(), {
+      kind: 'skeleton',
+      points: [[0, 0, 0], [40, 0, 0], [40, 40, zPeak], [0, 40, 0]],
+      segments: [[0, 1], [1, 2], [2, 3], [3, 0]],
+    });
+    doc = withNode(doc, { kind: 'surface-patch', version: 1, skeleton: 0, continuity: 'G1' });
+    doc = withNode(doc, { kind: 'thicken', parent: { node: 1, side: 'solid' }, thickness: 2, direction: 'positive' });
+    return doc;
+  };
+
+  const r20 = await evaluatePart(buildDoc(20), 1);
+  assert.ok(r20.ok, `Z=20 skeleton->patch->thicken failed: ${!r20.ok ? JSON.stringify(r20.error) : ''}`);
+  const r45 = await evaluatePart(buildDoc(45), 1);
+  assert.ok(r45.ok, `Z=45 skeleton->patch->thicken failed: ${!r45.ok ? JSON.stringify(r45.error) : ''}`);
+
+  const maxZ20 = r20.bodies[0].mesh.bounds.max[2];
+  const maxZ45 = r45.bodies[0].mesh.bounds.max[2];
+  assert.ok(maxZ20 >= 19 && maxZ20 <= 24, `expected Z=20 thickened patch maxZ ~21.7, got ${maxZ20}`);
+  assert.ok(maxZ45 >= 44 && maxZ45 <= 49, `expected Z=45 thickened patch maxZ ~46.5, got ${maxZ45}`);
+  const v20 = r20.bodies[0].volume ?? 0;
+  const v45 = r45.bodies[0].volume ?? 0;
+  assert.ok(v45 > v20 + 500, `expected volume increase when Z moves 20->45: ${v20} -> ${v45}`);
+
+  const patchCurves = skeletonPathToPatchCurves({
+    points: [[0, 0, 0], [40, 0, 0], [40, 40, 45], [0, 40, 0]],
+    segments: [[0, 1], [1, 2], [2, 3], [3, 0]],
+  });
+  assert.equal(patchCurves.ok, true);
+  if (patchCurves.ok) {
+    assert.equal(patchCurves.closed, true);
+    assert.equal(patchCurves.curves.length, 4);
+  }
+});
+
+test('#5417 (B): skeletonLoopToPlanarSketchProfile preserves planar 3D Bézier curvature for extrude and refuses non-planar Bézier loops', () => {
+  // 1. Planar XZ rectangle (Y=0) with top edge bent in-plane (+Z arch) via bend3DSegmentToBezier
+  const pts: V3[] = [[-18, 0, 26.9], [-29.74, 0, 26.9], [-29.74, 0, 33.09], [-18, 0, 33.09]];
+  const segs: [number, number][] = [[0, 1], [1, 2], [2, 3], [3, 0]];
+  const bendInPlane = bend3DSegmentToBezier(pts[2], pts[3], [-23.87, 0, 38.0]);
+  assert.equal(bendInPlane.ok, true);
+  if (!bendInPlane.ok) return;
+  const planarBent: Skeleton3DCurveSketch = { points: pts, segments: segs, curves: [null, null, bendInPlane.curve, null] };
+
+  const prof = skeletonLoopToPlanarSketchProfile(planarBent);
+  assert.equal(prof.ok, true, `planar Bézier loop should extract cleanly: ${!prof.ok ? prof.reason : ''}`);
+  if (!prof.ok) return;
+  assert.equal(prof.segments.filter(s => s.kind === 'nurbs').length, 1, 'must preserve exact cubic Bézier as nurbs segment');
+  assert.ok(prof.outline.beziers?.some(Boolean), 'outline must carry Bézier handles');
+
+  const ext = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', plane: prof.plane, segments: prof.segments },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 10 },
+    ],
+  });
+  const out = ext.outputs[0];
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  const flatBoxVol = 11.74 * 6.19 * 10; // ~726.7 mm³ (what straight-chord flattening wrongly produced!)
+  const curvedVol = brepMassProperties(out.brep, 1).volume;
+  assert.ok(curvedVol > flatBoxVol + 250, `extruded Bézier loop volume (${curvedVol.toFixed(1)}) must strictly exceed flattened box (${flatBoxVol.toFixed(1)})`);
+
+  // 2. Non-planar 3D Bézier loop (bent out of Y=0 plane by +6 mm in Y) MUST refuse with NON_PLANAR_3D_LOOP
+  const bendOutOfPlane = bend3DSegmentToBezier(pts[2], pts[3], [-23.87, 6.0, 36.0]);
+  assert.equal(bendOutOfPlane.ok, true);
+  if (!bendOutOfPlane.ok) return;
+  const nonPlanarBent: Skeleton3DCurveSketch = { points: pts, segments: segs, curves: [null, null, bendOutOfPlane.curve, null] };
+  const nonPlanarRes = skeletonLoopToPlanarSketchProfile(nonPlanarBent);
+  assert.equal(nonPlanarRes.ok, false);
+  if (!nonPlanarRes.ok) {
+    assert.equal(nonPlanarRes.code, 'NON_PLANAR_3D_LOOP');
+    assert.ok((nonPlanarRes.maxDeviationMm ?? 0) > 2.0, `expected out-of-plane deviation > 2 mm, got ${nonPlanarRes.maxDeviationMm}`);
+  }
 });

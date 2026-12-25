@@ -2,7 +2,7 @@
 // for 3D Skeleton Sketches, Sweep, Loft Guide Rails & Frames (#3564).
 // 100% pure TypeScript, zero DOM/React/UI dependencies.
 import type { Curve, Point } from '@barocss/cad';
-import type { SkeletonCurveTangentSymmetry, SkeletonSegmentCurve, SweepCurvePath } from '../doc/nodeTypes';
+import type { LoopSegment, SkeletonCurveTangentSymmetry, SkeletonSegmentCurve, SketchOutline, SweepCurvePath } from '../doc/nodeTypes';
 import type { V3 } from '../doc/renderTypes';
 import { cross, dot, sub } from '../engine/vec3';
 
@@ -1252,5 +1252,298 @@ export function skeletonPathToSweepCurve(
     closed,
     startFrame,
     traversedSegmentIndices: steps.map(s => s.segIndex),
+  };
+}
+
+export type SkeletonPatchCurvesOutcome =
+  | { readonly ok: true; readonly curves: Curve[]; readonly closed: boolean; readonly traversedSegmentIndices: readonly number[] }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Convert an ordered 3D skeleton loop (mix of straight lines, 3D circular arcs, and 3D cubic Béziers)
+ * into individual `@barocss/cad` NURBS boundary `Curve[]` for live `surface-patch` evaluation (#5417).
+ */
+export function skeletonPathToPatchCurves(
+  sketch: Skeleton3DCurveSketch,
+  opts: { readonly segmentIndices?: readonly number[]; readonly idPrefix?: string } = {},
+): SkeletonPatchCurvesOutcome {
+  if (sketch.segments.length === 0 || sketch.points.length < 2) {
+    return { ok: false, reason: '3D skeleton patch requires at least 2 points and 1 segment.' };
+  }
+  const curveErr = validateSkeletonCurvesRefusal(sketch.points, sketch.segments, sketch.curves);
+  if (curveErr) return { ok: false, reason: curveErr };
+
+  const indices = opts.segmentIndices
+    ? opts.segmentIndices.filter(i => Number.isInteger(i) && i >= 0 && i < sketch.segments.length)
+    : sketch.segments.map((_, i) => i);
+
+  const steps = orderSkeletonChain(sketch.segments, indices);
+  if (!steps || steps.length < 2) {
+    return { ok: false, reason: 'Could not order 3D skeleton segments into a connected boundary loop.' };
+  }
+
+  const prefix = opts.idPrefix ?? 'skeleton_patch';
+  const curves: Curve[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const pFrom = sketch.points[step.from];
+    const pTo = sketch.points[step.to];
+    if (!pFrom || !pTo) return { ok: false, reason: 'Missing segment endpoint coordinates.' };
+    const curveMeta = sketch.curves?.[step.segIndex] ?? null;
+
+    if (curveMeta?.kind === 'cubic-bezier') {
+      const c1 = step.reversed ? curveMeta.c2 : curveMeta.c1;
+      const c2 = step.reversed ? curveMeta.c1 : curveMeta.c2;
+      curves.push({
+        kind: 'curve',
+        id: `${prefix}_${i}`,
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [
+          [pFrom[0], pFrom[1], pFrom[2]],
+          [c1[0], c1[1], c1[2]],
+          [c2[0], c2[1], c2[2]],
+          [pTo[0], pTo[1], pTo[2]],
+        ],
+        weights: [1, 1, 1, 1],
+      });
+    } else if (curveMeta?.kind === 'arc') {
+      const rawA = sketch.points[sketch.segments[step.segIndex][0]];
+      const rawB = sketch.points[sketch.segments[step.segIndex][1]];
+      const rawArc = resolveSkeletonArc3D(rawA, rawB, curveMeta);
+      if (!rawArc) return { ok: false, reason: `Segment ${step.segIndex} has invalid 3D arc data.` };
+      const orientedArc = step.reversed ? solve3DArcThroughPoints(pFrom, rawArc.mid, pTo) : rawArc;
+      if (!orientedArc) return { ok: false, reason: `Segment ${step.segIndex} reversed 3D arc failed.` };
+      const spans = arc3DToRationalCubicSpans(orientedArc);
+      let totalLen = 0;
+      for (const sp of spans) totalLen += sp.length;
+      const controlPoints: Point[] = [[spans[0].p0[0], spans[0].p0[1], spans[0].p0[2]]];
+      const weights: number[] = [1];
+      const knots: number[] = [0, 0, 0, 0];
+      let acc = 0;
+      for (let si = 0; si < spans.length; si++) {
+        const sp = spans[si];
+        controlPoints.push(
+          [sp.p1[0], sp.p1[1], sp.p1[2]],
+          [sp.p2[0], sp.p2[1], sp.p2[2]],
+          [sp.p3[0], sp.p3[1], sp.p3[2]],
+        );
+        weights.push(sp.w1, sp.w2, 1);
+        acc += sp.length;
+        const u = si === spans.length - 1 ? 1 : acc / Math.max(1e-9, totalLen);
+        if (si === spans.length - 1) knots.push(1, 1, 1, 1);
+        else knots.push(u, u, u);
+      }
+      curves.push({
+        kind: 'curve',
+        id: `${prefix}_${i}`,
+        degree: 3,
+        knots,
+        controlPoints,
+        weights,
+      });
+    } else {
+      if (dist3(pFrom, pTo) < 1e-6) continue;
+      curves.push({
+        kind: 'curve',
+        id: `${prefix}_${i}`,
+        degree: 1,
+        knots: [0, 0, 1, 1],
+        controlPoints: [[pFrom[0], pFrom[1], pFrom[2]], [pTo[0], pTo[1], pTo[2]]],
+        weights: [1, 1],
+      });
+    }
+  }
+
+  if (curves.length < 2) {
+    return { ok: false, reason: '3D skeleton patch requires at least 2 non-degenerate boundary curves.' };
+  }
+  const firstPt = curves[0].controlPoints[0];
+  const lastCurve = curves[curves.length - 1];
+  const lastPt = lastCurve.controlPoints[lastCurve.controlPoints.length - 1];
+  const closed = dist3(
+    [firstPt[0], firstPt[1], firstPt[2]],
+    [lastPt[0], lastPt[1], lastPt[2]],
+  ) < 1e-4;
+  return { ok: true, curves, closed, traversedSegmentIndices: steps.map(s => s.segIndex) };
+}
+
+export type SkeletonPlanarProfileOutcome =
+  | {
+      readonly ok: true;
+      readonly plane: { readonly origin: V3; readonly normal: V3; readonly xAxis: V3 };
+      readonly segments: LoopSegment[];
+      readonly outline: SketchOutline;
+      readonly maxDeviationMm: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'NON_PLANAR_3D_LOOP' | 'INVALID_LOOP';
+      readonly reason: string;
+      readonly maxDeviationMm?: number;
+    };
+
+/**
+ * Extract an exact analytic 2D planar sketch profile (`LoopSegment[]` + `SketchOutline`) from a closed
+ * 3D skeleton loop, preserving planar 3D cubic Béziers (`kind: 'nurbs'`) and circular arcs (`kind: 'arc'`).
+ * Refuses out-of-plane 3D Bézier/arc loops with `NON_PLANAR_3D_LOOP` instead of silently flattening them (#5417).
+ */
+export function skeletonLoopToPlanarSketchProfile(
+  sketch: Skeleton3DCurveSketch,
+  opts: { readonly segmentIndices?: readonly number[]; readonly planarityTolMm?: number } = {},
+): SkeletonPlanarProfileOutcome {
+  const tol = opts.planarityTolMm ?? 1e-2;
+  if (!Number.isFinite(tol) || tol <= 0) {
+    return { ok: false, code: 'INVALID_LOOP', reason: 'planarityTolMm must be a positive finite number.' };
+  }
+  const curveErr = validateSkeletonCurvesRefusal(sketch.points, sketch.segments, sketch.curves);
+  if (curveErr) return { ok: false, code: 'INVALID_LOOP', reason: curveErr };
+
+  const indices = opts.segmentIndices
+    ? opts.segmentIndices.filter(i => Number.isInteger(i) && i >= 0 && i < sketch.segments.length)
+    : sketch.segments.map((_, i) => i);
+  const steps = orderSkeletonChain(sketch.segments, indices);
+  if (!steps || steps.length < 2) {
+    return { ok: false, code: 'INVALID_LOOP', reason: 'A closed 3D loop requires at least 2 connected segments.' };
+  }
+  const firstPt = sketch.points[steps[0].from];
+  const lastPt = sketch.points[steps[steps.length - 1].to];
+  if (!firstPt || !lastPt || dist3(firstPt, lastPt) > Math.max(1e-4, tol)) {
+    return { ok: false, code: 'INVALID_LOOP', reason: '3D skeleton loop must be closed to extract an extrude profile.' };
+  }
+
+  // Collect ALL geometric witness points including Bézier control points and arc midpoints.
+  const allPts: V3[] = [];
+  const resolvedArcs = new Map<number, Arc3D>();
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const pFrom = sketch.points[step.from];
+    const pTo = sketch.points[step.to];
+    allPts.push(pFrom);
+    const meta = sketch.curves?.[step.segIndex] ?? null;
+    if (meta?.kind === 'cubic-bezier') {
+      allPts.push(meta.c1, meta.c2);
+    } else if (meta?.kind === 'arc') {
+      const rawA = sketch.points[sketch.segments[step.segIndex][0]];
+      const rawB = sketch.points[sketch.segments[step.segIndex][1]];
+      const rawArc = resolveSkeletonArc3D(rawA, rawB, meta);
+      if (!rawArc) return { ok: false, code: 'INVALID_LOOP', reason: `Segment ${step.segIndex} has invalid 3D arc data.` };
+      const oriented = step.reversed ? solve3DArcThroughPoints(pFrom, rawArc.mid, pTo) : rawArc;
+      if (!oriented) return { ok: false, code: 'INVALID_LOOP', reason: `Segment ${step.segIndex} reversed 3D arc failed.` };
+      resolvedArcs.set(i, oriented);
+      allPts.push(oriented.mid);
+    }
+  }
+
+  if (allPts.length < 3) {
+    return { ok: false, code: 'INVALID_LOOP', reason: 'Loop has fewer than 3 defining points.' };
+  }
+  let ox = 0, oy = 0, oz = 0;
+  for (const p of allPts) { ox += p[0]; oy += p[1]; oz += p[2]; }
+  const origin: V3 = [ox / allPts.length, oy / allPts.length, oz / allPts.length];
+
+  // Find pair of vectors from origin with largest cross product to define the exact loop plane normal.
+  let bestNormal: V3 | null = null;
+  let bestArea2 = 0;
+  for (let i = 0; i < allPts.length; i++) {
+    const u = sub(allPts[i], origin);
+    for (let j = i + 1; j < allPts.length; j++) {
+      const cr = cross(u, sub(allPts[j], origin));
+      const a2 = cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2];
+      if (a2 > bestArea2) {
+        bestArea2 = a2;
+        const l = Math.sqrt(a2);
+        bestNormal = [cr[0] / l, cr[1] / l, cr[2] / l];
+      }
+    }
+  }
+  if (!bestNormal || bestArea2 < 1e-12) {
+    return { ok: false, code: 'INVALID_LOOP', reason: '3D loop is degenerate (collinear points).' };
+  }
+
+  let maxDev = 0;
+  for (const p of allPts) {
+    const dev = Math.abs(dot(sub(p, origin), bestNormal));
+    if (dev > maxDev) maxDev = dev;
+  }
+  if (maxDev > tol) {
+    return {
+      ok: false,
+      code: 'NON_PLANAR_3D_LOOP',
+      maxDeviationMm: maxDev,
+      reason: `Non-planar 3D curve loop (max out-of-plane deviation ${maxDev.toFixed(3)} mm > ${tol} mm). Use Surface Patch + Thicken instead.`,
+    };
+  }
+
+  const firstChord = sub(sketch.points[steps[0].to], sketch.points[steps[0].from]);
+  const xProj: V3 = [
+    firstChord[0] - dot(firstChord, bestNormal) * bestNormal[0],
+    firstChord[1] - dot(firstChord, bestNormal) * bestNormal[1],
+    firstChord[2] - dot(firstChord, bestNormal) * bestNormal[2],
+  ];
+  const xAxis = unit3(xProj) ?? buildOrthonormalFrame(origin, bestNormal).xAxis;
+  const yAxis = unit3(cross(bestNormal, xAxis))!;
+  const to2D = (p: V3): [number, number] => {
+    const rel = sub(p, origin);
+    return [dot(rel, xAxis), dot(rel, yAxis)];
+  };
+
+  const segments: LoopSegment[] = [];
+  const outlinePts: [number, number][] = [];
+  const bulges: number[] = [];
+  const beziers: ({ cp1: [number, number]; cp2: [number, number] } | null)[] = [];
+  let hasCurve = false;
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const pFrom = sketch.points[step.from];
+    const pTo = sketch.points[step.to];
+    const p0 = to2D(pFrom);
+    const p1 = to2D(pTo);
+    outlinePts.push(p0);
+    const meta = sketch.curves?.[step.segIndex] ?? null;
+
+    if (meta?.kind === 'cubic-bezier') {
+      hasCurve = true;
+      const c1 = to2D(step.reversed ? meta.c2 : meta.c1);
+      const c2 = to2D(step.reversed ? meta.c1 : meta.c2);
+      segments.push({
+        kind: 'nurbs',
+        start: p0,
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [p0, c1, c2, p1],
+        weights: [1, 1, 1, 1],
+      });
+      bulges.push(0);
+      beziers.push({ cp1: c1, cp2: c2 });
+    } else if (meta?.kind === 'arc') {
+      hasCurve = true;
+      const arc = resolvedArcs.get(i)!;
+      const center = to2D(arc.center);
+      const signedSweep = dot(arc.normal, bestNormal) >= 0 ? arc.sweep : -arc.sweep;
+      const direction: 'ccw' | 'cw' = signedSweep >= 0 ? 'ccw' : 'cw';
+      segments.push({ kind: 'arc', start: p0, end: p1, center, direction });
+      bulges.push(Math.tan(signedSweep / 4));
+      beziers.push(null);
+    } else {
+      segments.push({ kind: 'line', start: p0, end: p1 });
+      bulges.push(0);
+      beziers.push(null);
+    }
+  }
+
+  const outline: SketchOutline = {
+    points: outlinePts,
+    ...(hasCurve ? { bulges } : {}),
+    ...(beziers.some(Boolean) ? { beziers } : {}),
+  };
+
+  return {
+    ok: true,
+    plane: { origin, normal: bestNormal, xAxis },
+    segments,
+    outline,
+    maxDeviationMm: maxDev,
   };
 }

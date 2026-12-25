@@ -50,6 +50,9 @@ export interface TnpRematchReviewItem {
 
 /** Cosine of the largest angle between directions taken as the same (1°). */
 export const SAME_DIRECTION = Math.cos(Math.PI / 180);
+/** Cosine of max valid rotation for draft-derived faces/edges across draft angle edits (60°, #5415). */
+const DRAFT_SAME_DIRECTION = Math.cos(Math.PI / 3);
+const isDraftedEntityName = (name: string): boolean => /(?:^|[|+])[^|+]*\.draft(?:\.|#|$)/.test(name);
 /** Maximum angular tilt (degrees) accepted by TopoKey v2 semantic rematch (15°, #3576). */
 export const TOPOKEY_V2_MAX_TILT_DEG = TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
 /** Cosine of TopoKey v2 maximum compatible tilt (15°). */
@@ -91,12 +94,12 @@ export function signaturesOf(body: BodyResult, nativeFaces: boolean | 'plane' | 
 /** Radii taken as the same (relative). */
 export const SAME_RADIUS = 1e-6;
 /** Same kind, the same radius where there is one, and the same direction where there is one (an edge's either way). */
-function alike(a: Signature, b: Signature, edge: boolean): boolean {
+function alike(a: Signature, b: Signature, edge: boolean, draftTolerant = false): boolean {
   if (a.kind !== b.kind) return false;
   if ((a.radius === undefined) !== (b.radius === undefined) || (a.radius !== undefined && Math.abs(a.radius - b.radius!) > SAME_RADIUS * Math.max(1, a.radius))) return false;
   if (!a.dir || !b.dir) return !a.dir && !b.dir;
   const c = a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] + a.dir[2] * b.dir[2];
-  return (edge ? Math.abs(c) : c) >= SAME_DIRECTION;
+  return (edge ? Math.abs(c) : c) >= (draftTolerant ? DRAFT_SAME_DIRECTION : SAME_DIRECTION);
 }
 
 /** A generated Split cap has a specific output role. A nearby stock face cannot replace it. */
@@ -146,7 +149,7 @@ export function matchSignature(
 /** Whether two bodies' names are the same, each of the same kind and facing the same way. */
 function sameNames(a: Map<string, Signature>, b: Map<string, Signature>, edge: boolean): boolean {
   if (a.size !== b.size) return false;
-  for (const [name, s] of a) { const t = b.get(name); if (!t || !alike(s, t, edge)) return false; }
+  for (const [name, s] of a) { const t = b.get(name); if (!t || !alike(s, t, edge, isDraftedEntityName(name))) return false; }
   return true;
 }
 
@@ -599,6 +602,17 @@ export async function rematchNames(
         return { resolved: name };
       }
       if (!sig) return { resolved: name };
+      // Exact 1:1 topological match for a draft-derived face/edge whose slope rotated within ±60° (#5415).
+      if (isDraftedEntityName(name)) {
+        const liveDraft = now.get(name);
+        if (liveDraft && alike(sig, liveDraft, what.edge, true)) {
+          if (nextSigs && nextSigs[name] && !rematched[name]) {
+            nextSigs[name] = toStoredSig(liveDraft);
+            sigsChanged = true;
+          }
+          return { resolved: name };
+        }
+      }
       // Fallback: legacy geometric signature matching (`CLEARLY_NEARER = 2`), escalated to
       // TopoKey v2 (L2 Calibrated Semantic-TNP #3462 + L3 Relative BBox + Coaxial Seam Equivalence + 15° tilt)
       // when rigid 1°/radius/absolute-distance matching returns empty, ambiguous, or exceeds single-candidate distance cap (#3600).

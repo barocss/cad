@@ -199,13 +199,43 @@ function sweepSolidWithCorners(
   let curX: Point | null = null;
   let prevTOut: Point | null = null;
 
+  // Distinct interior knots (including G1 straight-to-arc transitions) so curved arcs get exact boundary stations (#5417).
+  const allDistinctKnots: number[] = [];
+  for (const k of req.path.knots) {
+    if (k <= t0 + 1e-10 * (t1 - t0) || k >= t1 - 1e-10 * (t1 - t0)) continue;
+    if (!allDistinctKnots.length || k - allDistinctKnots[allDistinctKnots.length - 1] > 1e-10 * (t1 - t0)) allDistinctKnots.push(k);
+  }
+
   for (let s = 0; s < spanCount; s++) {
     const a = knots[s], b = knots[s + 1];
-    const ns = Math.max(4, Math.round(N * (spanLengths[s] / Math.max(1e-9, totalLength))));
+    const subKnots = [a, ...allDistinctKnots.filter(k => k > a + 1e-10 * (t1 - t0) && k < b - 1e-10 * (t1 - t0)), b];
+    const uSamples: number[] = [a];
+    for (let si = 0; si < subKnots.length - 1; si++) {
+      const sa = subKnots[si], sb = subKnots[si + 1];
+      let subLen = 0, turn = 0;
+      let pPrev = evaluateCurve(req.path, sa);
+      let tPrev = evalSideTangent(sa, sa, sb);
+      for (let m = 1; m <= 8; m++) {
+        const um = sa + (sb - sa) * m / 8;
+        const pCur = evaluateCurve(req.path, um);
+        const tCur = evalSideTangent(um, sa, sb);
+        subLen += dist(pCur, pPrev);
+        turn += Math.acos(clamp(dot(tPrev, tCur), -1, 1));
+        pPrev = pCur;
+        tPrev = tCur;
+      }
+      const nSub = turn > 1e-3
+        ? Math.max(6, Math.ceil(turn / (Math.PI / 18)))
+        : Math.max(2, Math.round(N * (subLen / Math.max(1e-9, totalLength))));
+      for (let m = 1; m <= nSub; m++) {
+        uSamples.push(m === nSub ? sb : sa + (sb - sa) * m / nSub);
+      }
+    }
+    const ns = uSamples.length - 1;
     const P: Point[] = [];
     const T: Point[] = [];
     for (let k = 0; k <= ns; k++) {
-      const u = k === 0 ? a : k === ns ? b : a + (b - a) * k / ns;
+      const u = uSamples[k];
       P.push(evaluateCurve(req.path, u));
       T.push(evalSideTangent(u, a, b));
     }

@@ -127,3 +127,51 @@ test('#5093: sequential union of 4 curved hollow sweepSolid runners stays strict
   const finalVol = brepMassProperties(merged, 1).volume;
   assert.ok(finalVol > Math.max(...singleVols) && finalVol < sumVol, `#5093 merged volume ${finalVol} out of bounds (${Math.max(...singleVols)}..${sumVol})`);
 });
+
+test('#5417: closed non-planar 3D loop with R=5 corner fillet sweeps 8x6 cleanly with exact G1 arc transitions', () => {
+  // Closed non-planar 4-corner loop (0,0,0)-(40,0,0)-(40,40,45)-(0,40,0) with R=5 arc fillet at (40,0,0)
+  // Exact tangent points for R=5 at (40,0,0): pA=(35,0,0), pB=(40, 3.321819194, 3.737046593)
+  const p0 = [0, 0, 0];
+  const pA = [35, 0, 0];
+  const pB = [40, 3.3218191941496, 3.7370465934183];
+  const p2 = [40, 40, 45];
+  const p3 = [0, 40, 0];
+  // Quarter-circle rational cubic Bézier control points for 90° arc from pA to pB (tangent +X -> +[0, 0.66436, 0.74741])
+  const k = (4 / 3) * Math.tan(Math.PI / 8) * 5;
+  const c1 = [35 + k, 0, 0];
+  const c2 = [40, pB[1] - k * (40 / Math.hypot(40, 45)), pB[2] - k * (45 / Math.hypot(40, 45))];
+  const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const spans = [
+    [p0, lerp3(p0, pA, 1 / 3), lerp3(p0, pA, 2 / 3), pA],
+    [pA, c1, c2, pB],
+    [pB, lerp3(pB, p2, 1 / 3), lerp3(pB, p2, 2 / 3), p2],
+    [p2, lerp3(p2, p3, 1 / 3), lerp3(p2, p3, 2 / 3), p3],
+    [p3, lerp3(p3, p0, 1 / 3), lerp3(p3, p0, 2 / 3), p0],
+  ];
+  const controlPoints = [spans[0][0]];
+  const weights = [1];
+  const knots = [0, 0, 0, 0];
+  const lens = [35, 0.5 * Math.PI * 5, Math.hypot(0, 40 - pB[1], 45 - pB[2]), Math.hypot(40, 0, 45), 40];
+  const totalL = lens.reduce((a, b) => a + b, 0);
+  let acc = 0;
+  for (let i = 0; i < spans.length; i++) {
+    controlPoints.push(spans[i][1], spans[i][2], spans[i][3]);
+    weights.push(1, 1, 1);
+    acc += lens[i];
+    if (i === spans.length - 1) knots.push(1, 1, 1, 1);
+    else { const u = acc / totalL; knots.push(u, u, u); }
+  }
+  const path = { kind: 'curve', id: 'loop5417', degree: 3, knots, controlPoints, weights };
+  const brep = sweepSolid({
+    id: 'swp5417',
+    outer: [[-4, -3], [4, -3], [4, 3], [-4, 3]],
+    xAxis: [0, 1, 0],
+    yAxis: [0, 0, 1],
+    path,
+  });
+  const chk = checkBrep(brep, { strict: true });
+  assert.equal(chk.valid, true, `#5417 closed filleted loop sweep strict check failed: ${chk.issues.join('; ')}`);
+  const vol = brepMassProperties(brep, 1).volume;
+  // Cross-section area = 8 * 6 = 48 mm², path length ≈ 198.27 mm -> Pappus volume ≈ 9517 mm³
+  assert.ok(Math.abs(vol - 48 * totalL) / (48 * totalL) < 0.02, `expected sweep volume near ${(48 * totalL).toFixed(1)}, got ${vol.toFixed(1)}`);
+});

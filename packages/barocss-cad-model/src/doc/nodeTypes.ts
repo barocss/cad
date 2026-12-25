@@ -1679,7 +1679,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'band-surface'; version: 1; a: BandSide; b: BandSide; flip?: true }
   | { kind: 'blend-surface'; version: 1; a: BandSide; b: BandSide; continuity?: 'g0' | 'g1' | 'g2'; bulge1?: number; bulge2?: number; flipA?: true; flipB?: true; reverse?: true }
   | { kind: 'network-surface'; version: 1; uCurves?: Curve[]; vCurves?: Curve[]; uSides?: BandSide[]; vSides?: BandSide[]; intersectionTolerance?: number; width?: Dim; depth?: Dim; uCrown?: Dim; vCrown?: Dim; centerHeight?: Dim; twist?: number; origin?: [number, number, number]; xAxis?: [number, number, number]; normal?: [number, number, number]; mode?: 'smooth' | 'ruled'; uSamples?: number; vSamples?: number; flip?: boolean }
-  | { kind: 'surface-patch'; version: 1; sides?: SurfacePatchSide[]; curves?: Curve[]; continuity?: 'C0' | 'G1'; bulge?: number }
+  | { kind: 'surface-patch'; version: 1; sides?: SurfacePatchSide[]; curves?: Curve[]; skeleton?: number; continuity?: 'C0' | 'G1'; bulge?: number }
   | {
       kind: 'surface-extrude';
       version: 1;

@@ -29,7 +29,8 @@ export interface CadPartNameSignature {
 type Sig = { kind: CadPartNameSignature['kind']; at: Point; dir: Point | null; radius?: number };
 
 /** cad-model's tolerances (rematch.ts): directions within 1°, radii to 1e-6 relative, "clearly" at twice the distance. */
-const SAME_DIRECTION = Math.cos(Math.PI / 180), SAME_RADIUS = 1e-6, CLEARLY_NEARER = 2;
+const SAME_DIRECTION = Math.cos(Math.PI / 180), DRAFT_SAME_DIRECTION = Math.cos(Math.PI / 3), SAME_RADIUS = 1e-6, CLEARLY_NEARER = 2;
+const isDraftedName = (name: string): boolean => /(?:^|[|+])[^|+]*\.draft(?:\.|#|$)/.test(name);
 const KINDS = new Set(['line', 'curve', 'plane', 'curved']);
 const isVec = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(c => typeof c === 'number' && Number.isFinite(c));
 
@@ -84,12 +85,12 @@ export function expectOf(f: { readonly kind: string } & Record<string, unknown>,
 }
 
 /** Same kind, the same radius where there is one, the same direction where there is one (an edge's either way): rematch.ts's `alike`. */
-function alike(a: Sig, b: Sig, edge: boolean): boolean {
+function alike(a: Sig, b: Sig, edge: boolean, draftTolerant = false): boolean {
   if (a.kind !== b.kind) return false;
   if ((a.radius === undefined) !== (b.radius === undefined) || (a.radius !== undefined && Math.abs(a.radius - b.radius!) > SAME_RADIUS * Math.max(1, a.radius))) return false;
   if (!a.dir || !b.dir) return !a.dir && !b.dir;
   const c = dot(a.dir, b.dir);
-  return (edge ? Math.abs(c) : c) >= SAME_DIRECTION;
+  return (edge ? Math.abs(c) : c) >= (draftTolerant ? DRAFT_SAME_DIRECTION : SAME_DIRECTION);
 }
 const dist = (p: readonly number[], q: readonly number[]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 const fmt = (p: readonly number[]) => `(${p.map(x => +x.toFixed(4)).join(', ')})`;
@@ -200,7 +201,8 @@ export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edge
     fail('REFERENCE', moved(kind, what, name, old, now, why), buildBrokenReferenceDiagnostic(brep, what, name, { expected: old, diagnosticCode: 'REFERENCE_MOVED', featureKind: kind, excludeId: name }));
   for (const [name, old] of expect) {
     const now = sigs.get(name); if (!now) continue;
-    if (!alike(old, now, edges)) failMoved(name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way');
+    const draftTol = isDraftedName(name) || brep.source.family === 'drafted-extrusion';
+    if (!alike(old, now, edges, draftTol)) failMoved(name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way');
     const d = dist(now.at, old.at);
     const baseName = name.replace(/#\d+$/, '');
     const nameCapRole = edges ? capRoleKey(name) : '';

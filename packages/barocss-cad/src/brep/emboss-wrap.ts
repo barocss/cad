@@ -621,8 +621,20 @@ export function buildEmbossWrapChart(
       if (th < seedThMin) seedThMin = th;
       if (th > seedThMax) seedThMax = th;
     }
-    const rho0 = 0.5 * (seedRhoMin + seedRhoMax);
+    let rho0 = 0.5 * (seedRhoMin + seedRhoMax);
     theta0 = 0.5 * (seedThMin + seedThMax);
+    // Align chart origin with an explicit facing 3D sketchPlane (#5409) so along-direction and wrap share coordinates.
+    if (options.sketchPlane && Math.abs(dot(unit(options.sketchPlane.normal), axis)) < 0.9) {
+      const relSk = sub(options.sketchPlane.origin, apex);
+      const zSk = dot(relSk, axis);
+      const rhoSk = zSk / cosA;
+      if (Number.isFinite(rhoSk) && rhoSk > 1e-4) rho0 = rhoSk;
+      const rvSk = subScaled(relSk, axis, zSk);
+      if (len(rvSk) > 1e-6) {
+        const thSk = wrapAngleNear(Math.atan2(dot(rvSk, e2), dot(rvSk, e1)), theta0);
+        if (thSk >= seedThMin - 1e-3 && thSk <= seedThMax + 1e-3) theta0 = thSk;
+      }
+    }
 
     const coneTo3D = (s: number, v: number): { readonly point: Point; readonly normal: Point } => {
       const dRho = rho0 + vSign * v;
@@ -823,7 +835,7 @@ export function buildEmbossWrapChart(
     internalSeamEdgeIds.add(e.edge.id);
   }
 
-  // Reference v = 0 origin at seed face's trimmed v-center
+  // Reference v = 0 origin: align with an explicit facing 3D sketchPlane (#5409), else seed face's trimmed v-center
   const seedBi = faceIndices[0];
   const seedPts = sampleRegionWorldPoints(allBaseFaces[seedBi], 24);
   let seedVMin = Infinity, seedVMax = -Infinity;
@@ -832,7 +844,8 @@ export function buildEmbossWrapChart(
     if (vp < seedVMin) seedVMin = vp;
     if (vp > seedVMax) seedVMax = vp;
   }
-  const vOriginDot = 0.5 * (seedVMin + seedVMax);
+  const skFacing = Boolean(options.sketchPlane && Math.abs(dot(unit(options.sketchPlane.normal), vAxis)) < 0.5);
+  const vOriginDot = skFacing ? dot(options.sketchPlane!.origin, vAxis) : 0.5 * (seedVMin + seedVMax);
   const projectToV0 = (p: Point): Point => addScaled(p, vAxis!, vOriginDot - dot(p, vAxis!));
 
   interface RawStrip {
@@ -867,6 +880,11 @@ export function buildEmbossWrapChart(
       let s0 = anchorS;
       if (anchorPointOnFace) {
         originV0 = projectToV0(anchorPointOnFace);
+      } else if (skFacing) {
+        const p0 = projectToV0(pts[0]);
+        const skOnPlane = subScaled(options.sketchPlane!.origin, nOut, dotSub(options.sketchPlane!.origin, p0, nOut));
+        originV0 = projectToV0(skOnPlane);
+        s0 = 0;
       } else {
         // Center seed plane at s = 0
         let uLo = Infinity, uHi = -Infinity;
@@ -930,6 +948,13 @@ export function buildEmbossWrapChart(
       s0 = anchorS;
     } else {
       th0 = 0.5 * (thMin + thMax);
+      if (skFacing) {
+        const relSk = sub(options.sketchPlane!.origin, c0);
+        if (len(subScaled(relSk, vAxis!, dot(relSk, vAxis!))) > 1e-6) {
+          const thSk = wrapAngleNear(angleOf(options.sketchPlane!.origin), thInterior);
+          if (thSk >= thMin - 1e-3 && thSk <= thMax + 1e-3) th0 = thSk;
+        }
+      }
       s0 = 0;
     }
 

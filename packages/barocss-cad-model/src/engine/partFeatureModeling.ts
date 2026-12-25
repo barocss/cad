@@ -5,7 +5,8 @@ import { resolveCurveBodyPatternGuide } from './curveBodyPattern';
 import { explodeSketchTextItemsToLoops } from './font/explode';
 import { scale } from './vec3';
 import type { CadPartFeature } from '@barocss/cad';
-import { type Dim, type ModelNode } from '../doc/types';
+import { type Dim, type ModelNode, resolveDim } from '../doc/types';
+import { skeletonPathToPatchCurves } from '../frames/sketch3dCurves';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { coded, refusal } from './refusal';
 import { mirrorReplacementProblem } from './mirrorReplacement';
@@ -297,15 +298,40 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.vSamples !== undefined ? { vSamples: node.vSamples } : {}),
       ...(node.flip ? { flip: true } : {}),
     };
-    case 'surface-patch': return {
-      ...at,
-      kind: 'surface-patch',
-      ...(node.sides ? { sides: node.sides.map(s => ({ target: ref(s.parent), edges: [...s.edges], ...(s.face ? { face: s.face } : {}) })) } : {}),
-      ...(node.curves ? { curves: structuredClone(node.curves) } : {}),
-      ...(node.continuity ? { continuity: node.continuity } : {}),
-      ...(node.bulge !== undefined ? { bulge: node.bulge } : {}),
-      ...(node.sides ? expectOf(node, node.sides.flatMap(s => s.edges)) : {}),
-    };
+    case 'surface-patch': {
+      let liveCurves = node.curves ? structuredClone(node.curves) : undefined;
+      if (node.skeleton !== undefined) {
+        const skel = current[node.skeleton];
+        if (!skel || skel.kind !== 'skeleton') {
+          throw refusal('BAD_REFERENCE', `Surface patch: feature ${node.skeleton} is not a 3D skeleton.`);
+        }
+        const dimNum = (d: Dim): number => {
+          const v = resolveDim(d, params);
+          if (v === null || !Number.isFinite(v)) throw refusal('VALUE', 'Surface patch: 3D skeleton coordinate must be a finite number.');
+          return v;
+        };
+        const resolvedPts: [number, number, number][] = skel.points.map(p => [
+          dimNum(p[0]),
+          dimNum(p[1]),
+          dimNum(p[2]),
+        ]);
+        const patchRes = skeletonPathToPatchCurves(
+          { points: resolvedPts, segments: skel.segments, curves: skel.curves },
+          { idPrefix: `${at.id}_sk` },
+        );
+        if (!patchRes.ok) throw refusal('VALUE', `Surface patch: ${patchRes.reason}`);
+        liveCurves = patchRes.curves;
+      }
+      return {
+        ...at,
+        kind: 'surface-patch',
+        ...(node.sides ? { sides: node.sides.map(s => ({ target: ref(s.parent), edges: [...s.edges], ...(s.face ? { face: s.face } : {}) })) } : {}),
+        ...(liveCurves ? { curves: liveCurves } : {}),
+        ...(node.continuity ? { continuity: node.continuity } : {}),
+        ...(node.bulge !== undefined ? { bulge: node.bulge } : {}),
+        ...(node.sides ? expectOf(node, node.sides.flatMap(s => s.edges)) : {}),
+      };
+    }
     case 'surface-extrude': {
       if (node.parent && node.edges?.length) {
         const dirVec = node.directionAxis === 'x'

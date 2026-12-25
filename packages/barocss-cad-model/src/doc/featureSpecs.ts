@@ -122,7 +122,7 @@ export const SPECS: Record<string, Spec> = {
   'band-surface': { 'version?': 'any', a: 'any', b: 'any', 'flip?': 'bool', 'thickness?': 'any', 'side?': 'any' },
   'blend-surface': { 'version?': 'any', a: 'any', b: 'any', 'continuity?': 'enum:g0|g1|g2', 'bulge1?': 'num', 'bulge2?': 'num', 'flipA?': 'bool', 'flipB?': 'bool', 'reverse?': 'bool' },
   'network-surface': { 'version?': 'any', 'uCurves?': 'any', 'vCurves?': 'any', 'uSides?': 'any', 'vSides?': 'any', 'intersectionTolerance?': 'num', 'width?': 'dim', 'depth?': 'dim', 'uCrown?': 'dim', 'vCrown?': 'dim', 'centerHeight?': 'dim', 'twist?': 'num', 'origin?': 'vec3', 'xAxis?': 'vec3', 'normal?': 'vec3', 'mode?': 'enum:smooth|ruled', 'uSamples?': 'num', 'vSamples?': 'num', 'flip?': 'bool' },
-  'surface-patch': { version: 'any', 'sides?': 'any', 'curves?': 'any', 'continuity?': 'enum:C0|G1', 'bulge?': 'num' },
+  'surface-patch': { version: 'any', 'sides?': 'any', 'curves?': 'any', 'skeleton?': 'idx', 'continuity?': 'enum:C0|G1', 'bulge?': 'num' },
   'surface-extrude': { version: 'any', 'sketch?': 'sketch', 'edgeIndices?': 'any', 'parent?': 'ref', 'edges?': 'any', 'directionAxis?': 'any', 'referenceFace?': 'text', distance: 'dim', 'direction?': 'enum:one|symmetric|two', 'distance2?': 'dim', 'draftAngle?': 'num', 'flip?': 'bool' },
   'surface-revolve': { version: 'any', sketch: 'sketch', 'axis?': 'any', 'angle?': 'num', 'direction?': 'enum:one|symmetric|two', 'angle2?': 'num', 'flip?': 'bool' },
   'rail-revolve': { 'version?': 'any', profile: 'sketch', rail: 'sketch', 'axis?': 'any', 'scaleMode?': 'enum:radial-proportional|rigid-offset', 'referenceRadius?': 'dim', 'capEnds?': 'bool', 'solid?': 'bool' },
