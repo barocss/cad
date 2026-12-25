@@ -77,11 +77,21 @@ function buildGcsFromSketchGraph(
   const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
   let hasInvalidGeometry = false;
 
+  // Vertices that already have an explicit driving `{ kind: 'fixed', vertexId }` constraint must NOT
+  // also be marked `fixed: true` on `GcsPoint2`, otherwise the 2 fixed DOFs are double-counted and
+  // the solver reports the entire sketch graph over-constrained (#5419).
+  const explicitFixedVertexIds = new Set<string>();
+  for (const c of state.constraints) {
+    if (c.kind === 'fixed' && c.vertexId && !c.segmentId && vMap.has(c.vertexId)) {
+      explicitFixedVertexIds.add(c.vertexId);
+    }
+  }
+
   const points: GcsPoint2[] = state.vertices.map(v => ({
     id: v.id,
     x: v.x,
     y: v.y,
-    fixed: Boolean(v.fixed),
+    fixed: Boolean(v.fixed) && !explicitFixedVertexIds.has(v.id),
   }));
 
   // Detect paired full-circle semicircles (two opposite-direction |bulge|≈1 arcs sharing the

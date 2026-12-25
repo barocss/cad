@@ -69,3 +69,36 @@ test('illustration preserves real occluded gaps and does not form a junction acr
   for (const [edge, curves] of faceGuideStrokes(separated, 1)) if (edge.guideSource?.kind === 'normal-region-guide') for (const curve of curves) for (const p of curvePoints(curve)) assert.ok(Math.hypot(p[0] - 50, p[1] - 50) > 25, 'overlapping body projections do not manufacture a shared Y junction');
   assert.throws(() => renderSvg(documentOf(projection), { faceGuideStyle: 'unknown' as never }), /faceGuideStyle/);
 });
+
+test('#5427 faceGuideStrokes validates positive finite scale and rejects non-finite curves in continuous mode', () => {
+  const projection = fixture();
+  for (const badScale of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => faceGuideStrokes(projection, badScale, 'illustration'),
+      /scale must be a finite positive number/i,
+      `illustration mode must reject scale=${String(badScale)}`,
+    );
+    assert.throws(
+      () => faceGuideStrokes(projection, badScale, 'continuous'),
+      /scale must be a finite positive number/i,
+      `continuous mode must reject scale=${String(badScale)}`,
+    );
+  }
+
+  const badCurveProj: BrepProjection = {
+    ...projection,
+    edges: [
+      guide('nan-guide', [X, Y], [line([Number.NaN, 0], [Number.POSITIVE_INFINITY, 10])]),
+    ],
+  };
+  assert.throws(
+    () => faceGuideStrokes(badCurveProj, 1, 'continuous'),
+    /finite/i,
+    'continuous mode must reject non-finite line points instead of leaking them',
+  );
+  assert.throws(
+    () => faceGuideStrokes(badCurveProj, 1, 'illustration'),
+    /finite/i,
+    'illustration mode must reject non-finite line points consistently',
+  );
+});

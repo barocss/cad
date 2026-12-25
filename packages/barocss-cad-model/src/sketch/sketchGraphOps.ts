@@ -495,9 +495,9 @@ export function applySketchGraphOps(
   const stage2SolverOk = finalSolve.solved && conflicts.every(c => c.rolledBack);
   const stage3RegionsOk =
     regions.every(r => r.area > 0)
-    && !warnings.some(w => w.stage === 3 && (w.code === 'SELF_INTERSECTION' || w.code === 'OPEN_ENDPOINT' || w.code === 'MICRO_GAP' || w.code === 'REVOLVE_AXIS_CROSSING'));
+    && !warnings.some(w => w.stage === 3 && (w.code === 'INVALID_COORDINATE' || w.code === 'SELF_INTERSECTION' || w.code === 'OPEN_ENDPOINT' || w.code === 'MICRO_GAP' || w.code === 'REVOLVE_AXIS_CROSSING'));
   const stage4ExtrudeOk = extrudeValidation ? extrudeValidation.valid : null;
-  const stage5IntentOk = !warnings.some(w => w.stage === 5 && (w.code === 'ZERO_LENGTH_SEGMENT' || w.code === 'DUPLICATE_SEGMENT' || w.code === 'OVERCONSTRAINED'));
+  const stage5IntentOk = !warnings.some(w => w.stage === 5 && (w.code === 'INVALID_COORDINATE' || w.code === 'ZERO_LENGTH_SEGMENT' || w.code === 'DUPLICATE_SEGMENT' || w.code === 'OVERCONSTRAINED'));
 
   return {
     sketch: finalSketch,

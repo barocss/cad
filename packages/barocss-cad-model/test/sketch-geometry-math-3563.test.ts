@@ -705,3 +705,37 @@ test('#5385 bulgeThrough, arcOf, and inferredHV guard NaN, Infinity, and zero-ch
   const hvInf = inferredHV([[0, 0], [10, 0], [10, 10], [0, 10]], [Number.POSITIVE_INFINITY, 0, 0, 0]);
   assert.deepEqual(hvInf, { h: [2], v: [1, 3] });
 });
+
+test('#5424 applyCornerSmoothingG2 refuses Polygon.beziers and non-finite vertices; cubicBezierMath guards NaN/Infinity', () => {
+  const polyWithBezier: PolygonShape = {
+    kind: 'polygon',
+    points: [[0, 0], [40, 0], [40, 20], [0, 20]],
+    beziers: [{ cp1: [10, 10], cp2: [30, 10] }, null, null, null],
+    closed: true,
+    pending: false,
+  };
+  for (const [r, smooth] of [[0, 0], [4, 0], [4, 60]] as const) {
+    const res = applyCornerSmoothingG2(polyWithBezier, r, smooth);
+    assert.equal(res.ok, false, `applyCornerSmoothingG2(r=${r}, s=${smooth}) must not silently strip Polygon.beziers`);
+    if (!res.ok) assert.match(res.reason, /bézier/i);
+  }
+
+  const nanPoly: PolygonShape = {
+    kind: 'polygon',
+    points: [[Number.NaN, 0], [40, 0], [40, 20], [0, 20]],
+    closed: true,
+    pending: false,
+  };
+  const nanRes = applyCornerSmoothingG2(nanPoly, 4, 50);
+  assert.equal(nanRes.ok, false);
+
+  const nanRect: SketchShape = { kind: 'rectangle', a: [Number.NaN, 0], b: [40, 20] };
+  assert.equal(applyCornerSmoothingG2(nanRect, 4, 50).ok, false);
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => evaluateCubicBezier2D([0, 0], [1, 2], [3, 2], [4, 0], bad), RangeError);
+    assert.throws(() => evaluateCubicBezier2D([bad, 0], [1, 2], [3, 2], [4, 0], 0.5), RangeError);
+    assert.throws(() => splitCubicBezierDeCasteljau([0, 0], [1, 2], [3, 2], [4, 0], bad), RangeError);
+    assert.throws(() => splitCubicBezierDeCasteljau([0, 0], [1, bad], [3, 2], [4, 0], 0.5), RangeError);
+  }
+});

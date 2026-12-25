@@ -21,6 +21,45 @@ export function dist2(a: P2, b: P2): number {
   return Math.hypot(b[0] - a[0], b[1] - a[1]);
 }
 
+// 5-point Gauss-Legendre nodes and weights on [-1, 1] for exact cubic Bézier arc-length quadrature.
+const GL5_NODES: readonly number[] = [
+  -0.906179845938664,
+  -0.5384693101056831,
+  0,
+  0.5384693101056831,
+  0.906179845938664,
+];
+const GL5_WEIGHTS: readonly number[] = [
+  0.2369268850561891,
+  0.4786286704993665,
+  0.5688888888888889,
+  0.4786286704993665,
+  0.2369268850561891,
+];
+
+function cubicBezierArcLength2D(p0: P2, c1: P2, c2: P2, p3: P2, subIntervals = 8): number {
+  let total = 0;
+  const h = 1 / subIntervals;
+  for (let s = 0; s < subIntervals; s++) {
+    const tLo = s * h;
+    const half = h * 0.5;
+    const mid = tLo + half;
+    let segSum = 0;
+    for (let k = 0; k < 5; k++) {
+      const t = mid + half * GL5_NODES[k];
+      const mt = 1 - t;
+      const a0 = 3 * mt * mt;
+      const a1 = 6 * mt * t;
+      const a2 = 3 * t * t;
+      const dx = a0 * (c1[0] - p0[0]) + a1 * (c2[0] - c1[0]) + a2 * (p3[0] - c2[0]);
+      const dy = a0 * (c1[1] - p0[1]) + a1 * (c2[1] - c1[1]) + a2 * (p3[1] - c2[1]);
+      segSum += GL5_WEIGHTS[k] * Math.hypot(dx, dy);
+    }
+    total += segSum * half;
+  }
+  return total;
+}
+
 export function nextUniqueId(prefix: string, existingIds: ReadonlySet<string>): string {
   let n = existingIds.size;
   while (existingIds.has(`${prefix}${n}`)) n++;
@@ -112,7 +151,27 @@ export function measureSketchGraphDimensionValue(
       const e = eMap.get(c.segmentId);
       if (!e) return null;
       const a = vMap.get(e.startVertexId), b = vMap.get(e.endVertexId);
-      return a && b ? dist2([a.x, a.y], [b.x, b.y]) : null;
+      if (!a || !b) return null;
+      const p0: P2 = [a.x, a.y];
+      const p3: P2 = [b.x, b.y];
+      if (!isFiniteP2(p0) || !isFiniteP2(p3)) return null;
+      if (e.kind === 'arc') {
+        if (e.bulge !== undefined && !isFiniteNum(e.bulge)) return null;
+        const bulge = e.bulge ?? 0;
+        if (Math.abs(bulge) > 1e-9) {
+          const arc = arcOf(p0, p3, bulge);
+          if (!Number.isFinite(arc.radius) || !Number.isFinite(arc.sweep)) return null;
+          return arc.radius * Math.abs(arc.sweep);
+        }
+      }
+      if (e.kind === 'bezier') {
+        const cp1: P2 = e.cp1 ?? [p0[0] + (p3[0] - p0[0]) / 3, p0[1] + (p3[1] - p0[1]) / 3];
+        const cp2: P2 = e.cp2 ?? [p0[0] + (2 * (p3[0] - p0[0])) / 3, p0[1] + (2 * (p3[1] - p0[1])) / 3];
+        if (!isFiniteP2(cp1) || !isFiniteP2(cp2)) return null;
+        const arcLen = cubicBezierArcLength2D(p0, cp1, cp2, p3);
+        return Number.isFinite(arcLen) ? arcLen : null;
+      }
+      return dist2(p0, p3);
     }
     case 'angle': {
       const ea = eMap.get(c.segmentAId), eb = eMap.get(c.segmentBId);

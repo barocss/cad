@@ -351,6 +351,15 @@ export function applySingleOpStage1(
       }
       const va = vMap.get(op.startVertexId)!;
       const vb = vMap.get(op.endVertexId)!;
+      if (!isFiniteP2([va.x, va.y]) || !isFiniteP2([vb.x, vb.y])) {
+        return {
+          ok: false,
+          state,
+          entityIds: [op.startVertexId, op.endVertexId],
+          code: 'INVALID_COORDINATE',
+          message: `Segment endpoints '${op.startVertexId}' and '${op.endVertexId}' must have finite coordinates.`,
+        };
+      }
       if (dist2([va.x, va.y], [vb.x, vb.y]) <= GEOM_EPS) {
         return {
           ok: false,

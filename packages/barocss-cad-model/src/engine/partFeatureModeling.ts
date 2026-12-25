@@ -3,11 +3,11 @@ import { linearSpanPatternInput } from './linearSpanPattern';
 import { resolveCurveFeaturePatternPath } from './curveFeaturePattern';
 import { resolveCurveBodyPatternGuide } from './curveBodyPattern';
 import { explodeSketchTextItemsToLoops } from './font/explode';
-import { scale } from './vec3';
 import type { CadPartFeature } from '@barocss/cad';
 import { type Dim, type ModelNode, resolveDim } from '../doc/types';
 import { skeletonPathToPatchCurves } from './sketch3dCurves';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
+import { plasticFeatureFieldsProblem } from './plasticFeatureValidate';
 import { coded, refusal } from './refusal';
 import { mirrorReplacementProblem } from './mirrorReplacement';
 import { current, curvePathDoc, params, id, ref, expectOf, lowerTerminationBoundary, associationError } from './partConversionState';
@@ -500,19 +500,23 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.clearance !== undefined ? { clearance: node.clearance } : {}),
       ...expectOf(node, node.faces),
     };
-    case 'mounting-boss': return {
-      ...at, kind: 'mounting-boss', target: ref(node.parent), face: node.face,
-      center: structuredClone(node.center), outerDiameter: structuredClone(node.outerDiameter), height: structuredClone(node.height),
-      ...(node.holeDiameter !== undefined ? { holeDiameter: structuredClone(node.holeDiameter) } : {}),
-      ...(node.holeDepth !== undefined ? { holeDepth: structuredClone(node.holeDepth) } : {}),
-      ...(node.draft !== undefined ? { draft: node.draft } : {}),
-      ...(node.ribCount !== undefined ? { ribCount: node.ribCount } : {}),
-      ...(node.ribThickness !== undefined ? { ribThickness: structuredClone(node.ribThickness) } : {}),
-      ...(node.ribHeight !== undefined ? { ribHeight: structuredClone(node.ribHeight) } : {}),
-      ...(node.ribLength !== undefined ? { ribLength: structuredClone(node.ribLength) } : {}),
-      ...(node.ribAngle !== undefined ? { ribAngle: node.ribAngle } : {}),
-      ...expectOf(node, [node.face]),
-    };
+    case 'mounting-boss': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'mounting-boss', target: ref(node.parent), face: node.face,
+        center: structuredClone(node.center), outerDiameter: structuredClone(node.outerDiameter), height: structuredClone(node.height),
+        ...(node.holeDiameter !== undefined ? { holeDiameter: structuredClone(node.holeDiameter) } : {}),
+        ...(node.holeDepth !== undefined ? { holeDepth: structuredClone(node.holeDepth) } : {}),
+        ...(node.draft !== undefined ? { draft: node.draft } : {}),
+        ...(node.ribCount !== undefined ? { ribCount: node.ribCount } : {}),
+        ...(node.ribThickness !== undefined ? { ribThickness: structuredClone(node.ribThickness) } : {}),
+        ...(node.ribHeight !== undefined ? { ribHeight: structuredClone(node.ribHeight) } : {}),
+        ...(node.ribLength !== undefined ? { ribLength: structuredClone(node.ribLength) } : {}),
+        ...(node.ribAngle !== undefined ? { ribAngle: node.ribAngle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
     case 'lip-groove': return {
       ...at, kind: 'lip-groove', target: ref(node.parent), face: node.face,
       lipHeight: structuredClone(node.lipHeight), lipThickness: structuredClone(node.lipThickness),
@@ -521,17 +525,21 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.mode !== undefined ? { mode: node.mode } : {}),
       ...expectOf(node, [node.face]),
     };
-    case 'snap-fit': return {
-      ...at, kind: 'snap-fit', target: ref(node.parent), face: node.face,
-      position: structuredClone(node.position),
-      ...(node.direction !== undefined ? { direction: node.direction } : {}),
-      baseThickness: structuredClone(node.baseThickness), tipThickness: structuredClone(node.tipThickness),
-      beamLength: structuredClone(node.beamLength), width: structuredClone(node.width),
-      hookUndercut: structuredClone(node.hookUndercut),
-      ...(node.entryAngle !== undefined ? { entryAngle: node.entryAngle } : {}),
-      ...(node.retentionAngle !== undefined ? { retentionAngle: node.retentionAngle } : {}),
-      ...expectOf(node, [node.face]),
-    };
+    case 'snap-fit': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'snap-fit', target: ref(node.parent), face: node.face,
+        position: structuredClone(node.position),
+        ...(node.direction !== undefined ? { direction: node.direction } : {}),
+        baseThickness: structuredClone(node.baseThickness), tipThickness: structuredClone(node.tipThickness),
+        beamLength: structuredClone(node.beamLength), width: structuredClone(node.width),
+        hookUndercut: structuredClone(node.hookUndercut),
+        ...(node.entryAngle !== undefined ? { entryAngle: node.entryAngle } : {}),
+        ...(node.retentionAngle !== undefined ? { retentionAngle: node.retentionAngle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
     case 'vent': return {
       ...at, kind: 'vent', target: ref(node.parent), face: node.face,
       ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
@@ -560,99 +568,127 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.angle !== undefined ? { angle: node.angle } : {}),
       ...expectOf(node, [node.face]),
     };
-    case 'plastic-rest': return {
-      ...at, kind: 'plastic-rest', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.shape !== undefined ? { shape: node.shape } : {}),
-      ...(node.mode !== undefined ? { mode: node.mode } : {}),
-      width: structuredClone(node.width),
-      ...(node.length !== undefined ? { length: structuredClone(node.length) } : {}),
-      height: structuredClone(node.height),
-      ...(node.cornerRadius !== undefined ? { cornerRadius: structuredClone(node.cornerRadius) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...(node.draft !== undefined ? { draft: node.draft } : {}),
-      ...(node.rimWidth !== undefined ? { rimWidth: structuredClone(node.rimWidth) } : {}),
-      ...(node.recessDepth !== undefined ? { recessDepth: structuredClone(node.recessDepth) } : {}),
-      ...expectOf(node, [node.face]),
-    };
-    case 'living-hinge': return {
-      ...at, kind: 'living-hinge', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.pattern !== undefined ? { pattern: node.pattern } : {}),
-      hingeLength: structuredClone(node.hingeLength),
-      hingeWidth: structuredClone(node.hingeWidth),
-      slitWidth: structuredClone(node.slitWidth),
-      slitPitch: structuredClone(node.slitPitch),
-      bridgeWidth: structuredClone(node.bridgeWidth),
-      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...expectOf(node, [node.face]),
-    };
-    case 'snap-groove': return {
-      ...at, kind: 'snap-groove', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.style !== undefined ? { style: node.style } : {}),
-      width: structuredClone(node.width),
-      height: structuredClone(node.height),
-      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
-      ...(node.wallThickness !== undefined ? { wallThickness: structuredClone(node.wallThickness) } : {}),
-      ...(node.leadIn !== undefined ? { leadIn: structuredClone(node.leadIn) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...expectOf(node, [node.face]),
-    };
-    case 'keyhole-slot': return {
-      ...at, kind: 'keyhole-slot', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.style !== undefined ? { style: node.style } : {}),
-      headDiameter: structuredClone(node.headDiameter),
-      neckWidth: structuredClone(node.neckWidth),
-      slotLength: structuredClone(node.slotLength),
-      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
-      ...(node.ledgeThickness !== undefined ? { ledgeThickness: structuredClone(node.ledgeThickness) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...expectOf(node, [node.face]),
-    };
-    case 'captive-nut-slot': return {
-      ...at, kind: 'captive-nut-slot', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.entry !== undefined ? { entry: node.entry } : {}),
-      acrossFlats: structuredClone(node.acrossFlats),
-      nutDepth: structuredClone(node.nutDepth),
-      ...(node.boltDiameter !== undefined ? { boltDiameter: structuredClone(node.boltDiameter) } : {}),
-      ...(node.seatDepth !== undefined ? { seatDepth: structuredClone(node.seatDepth) } : {}),
-      ...(node.slotLength !== undefined ? { slotLength: structuredClone(node.slotLength) } : {}),
-      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...expectOf(node, [node.face]),
-    };
-    case 'panel-cutout': return {
-      ...at, kind: 'panel-cutout', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.style !== undefined ? { style: node.style } : {}),
-      diameter: structuredClone(node.diameter),
-      ...(node.flatSpan !== undefined ? { flatSpan: structuredClone(node.flatSpan) } : {}),
-      ...(node.keyWidth !== undefined ? { keyWidth: structuredClone(node.keyWidth) } : {}),
-      ...(node.keyDepth !== undefined ? { keyDepth: structuredClone(node.keyDepth) } : {}),
-      ...(node.mountHoleDiameter !== undefined ? { mountHoleDiameter: structuredClone(node.mountHoleDiameter) } : {}),
-      ...(node.mountHoleSpacing !== undefined ? { mountHoleSpacing: structuredClone(node.mountHoleSpacing) } : {}),
-      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...expectOf(node, [node.face]),
-    };
-    case 'cable-grommet': return {
-      ...at, kind: 'cable-grommet', target: ref(node.parent), face: node.face,
-      center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
-      ...(node.style !== undefined ? { style: node.style } : {}),
-      boreDiameter: structuredClone(node.boreDiameter),
-      ...(node.span !== undefined ? { span: structuredClone(node.span) } : {}),
-      ...(node.flangeDiameter !== undefined ? { flangeDiameter: structuredClone(node.flangeDiameter) } : {}),
-      ...(node.flangeDepth !== undefined ? { flangeDepth: structuredClone(node.flangeDepth) } : {}),
-      ...(node.collarHeight !== undefined ? { collarHeight: structuredClone(node.collarHeight) } : {}),
-      ...(node.collarWall !== undefined ? { collarWall: structuredClone(node.collarWall) } : {}),
-      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
-      ...(node.angle !== undefined ? { angle: node.angle } : {}),
-      ...expectOf(node, [node.face]),
-    };
+    case 'plastic-rest': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'plastic-rest', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.shape !== undefined ? { shape: node.shape } : {}),
+        ...(node.mode !== undefined ? { mode: node.mode } : {}),
+        width: structuredClone(node.width),
+        ...(node.length !== undefined ? { length: structuredClone(node.length) } : {}),
+        height: structuredClone(node.height),
+        ...(node.cornerRadius !== undefined ? { cornerRadius: structuredClone(node.cornerRadius) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...(node.draft !== undefined ? { draft: node.draft } : {}),
+        ...(node.rimWidth !== undefined ? { rimWidth: structuredClone(node.rimWidth) } : {}),
+        ...(node.recessDepth !== undefined ? { recessDepth: structuredClone(node.recessDepth) } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
+    case 'living-hinge': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'living-hinge', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.pattern !== undefined ? { pattern: node.pattern } : {}),
+        hingeLength: structuredClone(node.hingeLength),
+        hingeWidth: structuredClone(node.hingeWidth),
+        slitWidth: structuredClone(node.slitWidth),
+        slitPitch: structuredClone(node.slitPitch),
+        bridgeWidth: structuredClone(node.bridgeWidth),
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
+    case 'snap-groove': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'snap-groove', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.style !== undefined ? { style: node.style } : {}),
+        width: structuredClone(node.width),
+        height: structuredClone(node.height),
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.wallThickness !== undefined ? { wallThickness: structuredClone(node.wallThickness) } : {}),
+        ...(node.leadIn !== undefined ? { leadIn: structuredClone(node.leadIn) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
+    case 'keyhole-slot': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'keyhole-slot', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.style !== undefined ? { style: node.style } : {}),
+        headDiameter: structuredClone(node.headDiameter),
+        neckWidth: structuredClone(node.neckWidth),
+        slotLength: structuredClone(node.slotLength),
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.ledgeThickness !== undefined ? { ledgeThickness: structuredClone(node.ledgeThickness) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
+    case 'captive-nut-slot': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'captive-nut-slot', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.entry !== undefined ? { entry: node.entry } : {}),
+        acrossFlats: structuredClone(node.acrossFlats),
+        nutDepth: structuredClone(node.nutDepth),
+        ...(node.boltDiameter !== undefined ? { boltDiameter: structuredClone(node.boltDiameter) } : {}),
+        ...(node.seatDepth !== undefined ? { seatDepth: structuredClone(node.seatDepth) } : {}),
+        ...(node.slotLength !== undefined ? { slotLength: structuredClone(node.slotLength) } : {}),
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
+    case 'panel-cutout': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'panel-cutout', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.style !== undefined ? { style: node.style } : {}),
+        diameter: structuredClone(node.diameter),
+        ...(node.flatSpan !== undefined ? { flatSpan: structuredClone(node.flatSpan) } : {}),
+        ...(node.keyWidth !== undefined ? { keyWidth: structuredClone(node.keyWidth) } : {}),
+        ...(node.keyDepth !== undefined ? { keyDepth: structuredClone(node.keyDepth) } : {}),
+        ...(node.mountHoleDiameter !== undefined ? { mountHoleDiameter: structuredClone(node.mountHoleDiameter) } : {}),
+        ...(node.mountHoleSpacing !== undefined ? { mountHoleSpacing: structuredClone(node.mountHoleSpacing) } : {}),
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
+    case 'cable-grommet': {
+      const problem = plasticFeatureFieldsProblem(node as unknown as Record<string, unknown>);
+      if (problem) throw refusal('BAD_VALUE', problem);
+      return {
+        ...at, kind: 'cable-grommet', target: ref(node.parent), face: node.face,
+        center: [structuredClone(node.center[0]), structuredClone(node.center[1])],
+        ...(node.style !== undefined ? { style: node.style } : {}),
+        boreDiameter: structuredClone(node.boreDiameter),
+        ...(node.span !== undefined ? { span: structuredClone(node.span) } : {}),
+        ...(node.flangeDiameter !== undefined ? { flangeDiameter: structuredClone(node.flangeDiameter) } : {}),
+        ...(node.flangeDepth !== undefined ? { flangeDepth: structuredClone(node.flangeDepth) } : {}),
+        ...(node.collarHeight !== undefined ? { collarHeight: structuredClone(node.collarHeight) } : {}),
+        ...(node.collarWall !== undefined ? { collarWall: structuredClone(node.collarWall) } : {}),
+        ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+        ...(node.angle !== undefined ? { angle: node.angle } : {}),
+        ...expectOf(node, [node.face]),
+      };
+    }
     case 'cell-grid': return {
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,

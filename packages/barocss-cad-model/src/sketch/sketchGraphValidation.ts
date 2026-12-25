@@ -14,14 +14,16 @@ function edgeChordSamplePolyline(
 ): P2[] {
   const va = vMap.get(edge.startVertexId);
   const vb = vMap.get(edge.endVertexId);
-  if (!va || !vb) return [];
+  if (!va || !vb || !isFiniteNum(va.x) || !isFiniteNum(va.y) || !isFiniteNum(vb.x) || !isFiniteNum(vb.y)) return [];
   const a: P2 = [va.x, va.y];
   const b: P2 = [vb.x, vb.y];
   if (edge.kind === 'line') return [a, b];
   if (edge.kind === 'arc') {
     const bulge = edge.bulge ?? 0;
+    if (!isFiniteNum(bulge)) return [];
     if (Math.abs(bulge) < 1e-9) return [a, b];
     const arc = arcOf(a, b, bulge);
+    if (!isFiniteNum(arc.center[0]) || !isFiniteNum(arc.center[1]) || !isFiniteNum(arc.radius) || !isFiniteNum(arc.start) || !isFiniteNum(arc.sweep)) return [];
     const pts: P2[] = [];
     for (let i = 0; i <= steps; i++) {
       const ang = arc.start + (arc.sweep * i) / steps;
@@ -31,6 +33,7 @@ function edgeChordSamplePolyline(
   }
   const cp1: P2 = edge.cp1 ?? [a[0] + (b[0] - a[0]) / 3, a[1] + (b[1] - a[1]) / 3];
   const cp2: P2 = edge.cp2 ?? [a[0] + (2 * (b[0] - a[0])) / 3, a[1] + (2 * (b[1] - a[1])) / 3];
+  if (!isFiniteNum(cp1[0]) || !isFiniteNum(cp1[1]) || !isFiniteNum(cp2[0]) || !isFiniteNum(cp2[1])) return [];
   const pts: P2[] = [];
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
@@ -61,8 +64,24 @@ export function detectStage3TopologyWarnings(
   microGapThresholdMm: number,
 ): SketchGraphWarning[] {
   const warnings: SketchGraphWarning[] = [];
+  const safeMicroGapThresholdMm = isFiniteNum(microGapThresholdMm) && microGapThresholdMm >= 0 ? microGapThresholdMm : 0;
   const vMap = new Map(state.vertices.map(v => [v.id, v]));
   const activeEdges = state.edges.filter(e => !e.construction);
+
+  // 0. Flag non-finite vertex coordinates explicitly without emitting NaN locations.
+  const nonFiniteVertexIds = new Set<string>();
+  for (const v of state.vertices) {
+    if (!isFiniteNum(v.x) || !isFiniteNum(v.y)) {
+      nonFiniteVertexIds.add(v.id);
+      warnings.push({
+        stage: 3,
+        code: 'INVALID_COORDINATE',
+        severity: 'error',
+        entityIds: [v.id],
+        message: `Vertex ${v.id} has non-finite coordinates (${String(v.x)}, ${String(v.y)}).`,
+      });
+    }
+  }
 
   // 1. Open endpoints (degree-1 vertices on non-construction edges) & micro-gaps.
   const degree = new Map<string, number>();
@@ -73,6 +92,7 @@ export function detectStage3TopologyWarnings(
   const openVerts: VectorNetworkVertex[] = [];
   for (const [vid, deg] of degree) {
     if (deg === 1) {
+      if (nonFiniteVertexIds.has(vid)) continue;
       const v = vMap.get(vid);
       if (v) openVerts.push(v);
     }
@@ -89,7 +109,7 @@ export function detectStage3TopologyWarnings(
       const d = dist2([a.x, a.y], [b.x, b.y]);
       if (d < bestDist) { bestDist = d; bestJ = j; }
     }
-    if (bestJ >= 0 && bestDist <= microGapThresholdMm) {
+    if (bestJ >= 0 && bestDist <= safeMicroGapThresholdMm) {
       const b = openVerts[bestJ];
       pairedMicroGap.add(a.id);
       pairedMicroGap.add(b.id);
@@ -100,7 +120,7 @@ export function detectStage3TopologyWarnings(
         entityIds: [a.id, b.id],
         location: [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)],
         measuredMm: +bestDist.toFixed(6),
-        message: `Open endpoints ${a.id} and ${b.id} have a ${bestDist.toFixed(3)} mm micro-gap (<= ${microGapThresholdMm} mm).`,
+        message: `Open endpoints ${a.id} and ${b.id} have a ${bestDist.toFixed(3)} mm micro-gap (<= ${safeMicroGapThresholdMm} mm).`,
       });
     } else {
       warnings.push({
@@ -152,21 +172,38 @@ export function detectStage5IntentWarnings(
   const warnings: SketchGraphWarning[] = [];
   const vMap = new Map(state.vertices.map(v => [v.id, v]));
 
-  // 1. Zero-length / near-degenerate segments.
+  // 1. Non-finite & zero-length / near-degenerate segments.
   for (const e of state.edges) {
     const va = vMap.get(e.startVertexId);
     const vb = vMap.get(e.endVertexId);
     if (!va || !vb) continue;
+    const endpointsFinite = isFiniteNum(va.x) && isFiniteNum(va.y) && isFiniteNum(vb.x) && isFiniteNum(vb.y);
+    const curveParamsFinite =
+      (e.kind !== 'arc' || e.bulge === undefined || isFiniteNum(e.bulge))
+      && (e.kind !== 'bezier' || (
+        (e.cp1 === undefined || (isFiniteNum(e.cp1[0]) && isFiniteNum(e.cp1[1])))
+        && (e.cp2 === undefined || (isFiniteNum(e.cp2[0]) && isFiniteNum(e.cp2[1])))
+      ));
+    if (!endpointsFinite || !curveParamsFinite) {
+      warnings.push({
+        stage: 5,
+        code: 'INVALID_COORDINATE',
+        severity: 'error',
+        entityIds: [e.id],
+        message: `Segment ${e.id} has non-finite endpoint or curve coordinates.`,
+      });
+      continue;
+    }
     const chord = dist2([va.x, va.y], [vb.x, vb.y]);
-    if (chord < ZERO_LEN_EPS) {
+    if (!isFiniteNum(chord) || chord < ZERO_LEN_EPS) {
       warnings.push({
         stage: 5,
         code: 'ZERO_LENGTH_SEGMENT',
         severity: 'warning',
         entityIds: [e.id],
         location: [va.x, va.y],
-        measuredMm: +chord.toFixed(6),
-        message: `Segment ${e.id} has near-zero length (${chord.toFixed(6)} mm).`,
+        measuredMm: isFiniteNum(chord) ? +chord.toFixed(6) : 0,
+        message: `Segment ${e.id} has near-zero length (${isFiniteNum(chord) ? chord.toFixed(6) : String(chord)} mm).`,
       });
     }
   }

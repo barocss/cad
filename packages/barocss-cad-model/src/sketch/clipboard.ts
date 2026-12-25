@@ -70,17 +70,20 @@ function collectShapePoints(shape: SketchShape, out: P2[]): void {
 function computeShapesAnchor(shapes: readonly SketchShape[]): P2 {
   const pts: P2[] = [];
   for (const s of shapes) collectShapePoints(s, pts);
-  if (pts.length === 0) return [0, 0];
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
+  let count = 0;
   for (const [x, y] of pts) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
     if (x < minX) minX = x;
     if (y < minY) minY = y;
     if (x > maxX) maxX = x;
     if (y > maxY) maxY = y;
+    count++;
   }
+  if (count === 0) return [0, 0];
   return [0.5 * (minX + maxX), 0.5 * (minY + maxY)];
 }
 
@@ -201,12 +204,32 @@ export function pasteSketchEntities(
   if (payload.shapes.length === 0) {
     return { shapes: [...existingShapes], pastedIndices: [] };
   }
-  const dx = options.targetAnchor
-    ? options.targetAnchor[0] - payload.anchor[0]
-    : (options.offset?.[0] ?? 10);
-  const dy = options.targetAnchor
-    ? options.targetAnchor[1] - payload.anchor[1]
-    : (options.offset?.[1] ?? 10);
+  let dx: number;
+  let dy: number;
+  if (options.targetAnchor) {
+    if (
+      !Number.isFinite(options.targetAnchor[0])
+      || !Number.isFinite(options.targetAnchor[1])
+      || !Number.isFinite(payload.anchor[0])
+      || !Number.isFinite(payload.anchor[1])
+    ) {
+      return { shapes: [...existingShapes], pastedIndices: [] };
+    }
+    dx = options.targetAnchor[0] - payload.anchor[0];
+    dy = options.targetAnchor[1] - payload.anchor[1];
+  } else if (options.offset) {
+    if (!Number.isFinite(options.offset[0]) || !Number.isFinite(options.offset[1])) {
+      return { shapes: [...existingShapes], pastedIndices: [] };
+    }
+    dx = options.offset[0];
+    dy = options.offset[1];
+  } else {
+    dx = 10;
+    dy = 10;
+  }
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return { shapes: [...existingShapes], pastedIndices: [] };
+  }
 
   const startIdx = existingShapes.length;
   const pasted = payload.shapes.map(s => cloneAndTranslateShape(s, dx, dy));

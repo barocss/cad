@@ -5,8 +5,15 @@ export type MirrorAxisOrientation = 'hv' | 'diag' | 'oblique';
 
 const ANGLE_EPS = 1e-6;
 
+function isFinitePoint2(p: readonly [number, number]): boolean {
+  return Number.isFinite(p[0]) && Number.isFinite(p[1]);
+}
+
 /** Classifies a rotation angle (in degrees, CCW positive) into right-angle buckets or oblique. */
 export function classifyRotationAngle(angleDeg: number): RotationRightAngleKind {
+  if (!Number.isFinite(angleDeg)) {
+    throw new RangeError(`Rotation angle must be finite (received ${String(angleDeg)}).`);
+  }
   const normDeg = ((angleDeg % 360) + 360) % 360;
   if (normDeg < ANGLE_EPS || 360 - normDeg < ANGLE_EPS) return 'identity';
   if (Math.abs(normDeg - 90) < ANGLE_EPS) return 'ccw90';
@@ -25,8 +32,8 @@ export function transformHvForRotation(
   hv: { h: number[]; v: number[] } | undefined,
   angleDeg: number,
 ): { h: number[]; v: number[] } | undefined {
-  if (!hv) return undefined;
   const kind = classifyRotationAngle(angleDeg);
+  if (!hv) return undefined;
   if (kind === 'identity' || kind === 'half') {
     return { h: [...hv.h], v: [...hv.v] };
   }
@@ -46,8 +53,8 @@ export function transformRulesForRotation(
   angleDeg: number,
   mapPoint: (p: readonly [number, number]) => [number, number],
 ): SketchRule[] | undefined {
-  if (!rules || rules.length === 0) return undefined;
   const rotKind = classifyRotationAngle(angleDeg);
+  if (!rules || rules.length === 0) return undefined;
   const isQuarter = rotKind === 'ccw90' || rotKind === 'cw90';
   const isRightAngle = rotKind !== 'oblique';
 
@@ -71,9 +78,12 @@ export function transformRulesForRotation(
       case 'csym':
         out.push({ ...rule });
         break;
-      case 'fix':
-        out.push({ ...rule, at: mapPoint(rule.at) });
+      case 'fix': {
+        if (!isFinitePoint2(rule.at)) break;
+        const mapped = mapPoint(rule.at);
+        if (isFinitePoint2(mapped)) out.push({ ...rule, at: mapped });
         break;
+      }
       case 'dx':
       case 'dy':
         if (isRightAngle) {
@@ -151,7 +161,16 @@ export function transformRulesForMirror(
   dir: readonly [number, number],
   mapPoint: (p: readonly [number, number]) => [number, number],
 ): SketchRule[] | undefined {
+  if (!isFinitePoint2(dir)) {
+    throw new RangeError('Mirror direction vector must have finite coordinates.');
+  }
+  const dirLen = Math.hypot(dir[0], dir[1]);
+  if (!Number.isFinite(dirLen) || dirLen <= ANGLE_EPS) {
+    throw new RangeError('Mirror direction vector must be non-zero.');
+  }
   if (!rules || rules.length === 0) return undefined;
+  const ux = dir[0] / dirLen;
+  const uy = dir[1] / dirLen;
 
   const out: SketchRule[] = [];
   for (const rule of rules) {
@@ -173,9 +192,12 @@ export function transformRulesForMirror(
       case 'csym':
         out.push({ ...rule });
         break;
-      case 'fix':
-        out.push({ ...rule, at: mapPoint(rule.at) });
+      case 'fix': {
+        if (!isFinitePoint2(rule.at)) break;
+        const mapped = mapPoint(rule.at);
+        if (isFinitePoint2(mapped)) out.push({ ...rule, at: mapped });
         break;
+      }
       case 'dx':
       case 'dy':
         if (axisKind === 'hv') {
@@ -209,13 +231,13 @@ export function transformRulesForMirror(
         break;
       case 'cgap':
         if (axisKind === 'hv') {
-          const flippedAxis: 0 | 1 = Math.abs(dir[0]) < ANGLE_EPS ? 0 : 1;
+          const flippedAxis: 0 | 1 = Math.abs(ux) < ANGLE_EPS ? 0 : 1;
           out.push({
             ...rule,
             side: (rule.axis === flippedAxis ? -rule.side : rule.side) as -1 | 1,
           });
         } else if (axisKind === 'diag') {
-          const sameSign = dir[0] * dir[1] > 0;
+          const sameSign = ux * uy > 0;
           out.push({
             ...rule,
             axis: rule.axis === 0 ? 1 : 0,

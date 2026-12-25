@@ -1,5 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedXY } from '@barocss/cad';
-import { curvePoints } from './curves.js';
+import { curvePoints, validateCurve } from './curves.js';
 
 export type FaceGuideStyle = 'illustration' | 'continuous';
 type XY = ProjectedXY;
@@ -34,11 +34,15 @@ function clip(fragment: Fragment, from: number, to: number, scale: number): Proj
 /** Shared SVG/PNG stroke plan. Ordinary edges and source projection data are never changed. */
 export function faceGuideStrokes(projection: BrepProjection, scale: number, style: FaceGuideStyle = 'illustration'): ReadonlyMap<ProjectedEdge, readonly ProjectedCurve[]> {
   if (style !== 'illustration' && style !== 'continuous') throw new Error('faceGuideStyle must be illustration or continuous.');
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    throw new RangeError(`faceGuideStrokes scale must be a finite positive number (received ${String(scale)}).`);
+  }
   const selected = new Map<ProjectedEdge, ProjectedCurve[]>(), fragments: Fragment[] = [];
   for (const edge of projection.edges) {
     if (!edge.faceGuide) continue;
     const pieces = edge.pieces.filter(piece => piece.ink !== false && piece.visible);
     if (style === 'continuous' || edge.guideSource?.kind !== 'normal-region-guide') {
+      for (const piece of pieces) validateCurve(piece.curve);
       selected.set(edge, pieces.map(piece => piece.curve)); continue;
     }
     const source = edge.guideSource;

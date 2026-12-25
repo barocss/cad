@@ -283,3 +283,26 @@ test('#5400 mirrorSketchShapes preserves Polygon.rules/metadata and rejects ±In
     assert.ok('error' in errRes, `expected error for axis=${JSON.stringify(axis)}`);
   }
 });
+
+test('#5408 pasteSketchEntities refuses NaN/Infinity offset and targetAnchor without emitting non-finite coordinates', () => {
+  const rect: SketchShape = { kind: 'rectangle', a: [0, 0], b: [10, 10] };
+  const clip = copySketchEntities([rect], [0]);
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const rOffsetX = pasteSketchEntities([rect], clip, { offset: [bad, 5] });
+    assert.equal(rOffsetX.shapes.length, 1);
+    assert.deepEqual(rOffsetX.pastedIndices, []);
+
+    const rOffsetY = pasteSketchEntities([rect], clip, { offset: [5, bad] });
+    assert.equal(rOffsetY.shapes.length, 1);
+    assert.deepEqual(rOffsetY.pastedIndices, []);
+
+    const rAnchorX = pasteSketchEntities([rect], clip, { targetAnchor: [bad, 10] });
+    assert.equal(rAnchorX.shapes.length, 1);
+    assert.deepEqual(rAnchorX.pastedIndices, []);
+
+    const rAnchorY = pasteSketchEntities([rect], clip, { targetAnchor: [10, bad] });
+    assert.equal(rAnchorY.shapes.length, 1);
+    assert.deepEqual(rAnchorY.pastedIndices, []);
+  }
+});
