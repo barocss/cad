@@ -55,21 +55,37 @@ function roundLineArc(s: Polygon, i: number, r: number): { shape: Polygon } | { 
 /** The outline with corner `i` rounded to radius `r`, or why it cannot be. */
 export function roundCorner(s: Polygon, i: number, r: number): { shape: Polygon } | { error: string } {
   const n = s.points.length, bulges = s.bulges ?? s.points.map(() => 0);
+  if (n < 2 || !Number.isInteger(i) || i < 0 || i >= n) return ERR_PICK_CORNER;
   if (!s.closed && (i === 0 || i === n - 1)) return ERR_PICK_CORNER;
-  if (!(r > 0)) return ERR_GIVE_RADIUS;
-  const prev = (i - 1 + n) % n;
+  if (!Number.isFinite(r) || !(r > 0)) return ERR_GIVE_RADIUS;
+  const prev = (i - 1 + n) % n, next = (i + 1) % n;
+  const p = s.points[i], a = s.points[prev], b = s.points[next];
+  if (
+    !p || !a || !b ||
+    !Number.isFinite(p[0]) || !Number.isFinite(p[1]) ||
+    !Number.isFinite(a[0]) || !Number.isFinite(a[1]) ||
+    !Number.isFinite(b[0]) || !Number.isFinite(b[1])
+  ) {
+    return ERR_PICK_CORNER;
+  }
   if (s.beziers?.[prev] || s.beziers?.[i]) return ERR_BEZIER_CORNER;
+  if (!Number.isFinite(bulges[prev]) || !Number.isFinite(bulges[i]) || (s.bulges && !s.bulges.every(Number.isFinite))) {
+    return ERR_PICK_CORNER;
+  }
   if (bulges[prev] || bulges[i]) return roundLineArc(s, i, r);
-  const p = s.points[i], a = s.points[prev], b = s.points[(i + 1) % n];
   const la = Math.hypot(a[0] - p[0], a[1] - p[1]), lb = Math.hypot(b[0] - p[0], b[1] - p[1]);
+  if (!Number.isFinite(la) || !Number.isFinite(lb) || la <= 1e-9 || lb <= 1e-9) return ERR_STRAIGHT_EDGES;
   const ua: P2 = [(a[0] - p[0]) / la, (a[1] - p[1]) / la], ub: P2 = [(b[0] - p[0]) / lb, (b[1] - p[1]) / lb];
   const theta = Math.acos(Math.max(-1, Math.min(1, ua[0] * ub[0] + ua[1] * ub[1])));
-  if (theta < 1e-3 || Math.PI - theta < 1e-3) return ERR_STRAIGHT_EDGES;
+  if (!Number.isFinite(theta) || theta < 1e-3 || Math.PI - theta < 1e-3) return ERR_STRAIGHT_EDGES;
   const t = r / Math.tan(theta / 2);
-  if (t >= la - 1e-6 || t >= lb - 1e-6) return { error: `R${r} does not fit there: the edges are too short (at most R${Math.floor(Math.min(la, lb) * Math.tan(theta / 2) * 10) / 10}).` };
+  if (!Number.isFinite(t) || t >= la - 1e-6 || t >= lb - 1e-6) return { error: `R${r} does not fit there: the edges are too short (at most R${Math.floor(Math.min(la, lb) * Math.tan(theta / 2) * 10) / 10}).` };
   const A: P2 = [r6(p[0] + ua[0] * t), r6(p[1] + ua[1] * t)], B: P2 = [r6(p[0] + ub[0] * t), r6(p[1] + ub[1] * t)];
   // The arc turns as the outline turns there (left: a positive bulge), through π − θ.
   const din: P2 = [-ua[0], -ua[1]], turn = Math.sign(din[0] * ub[1] - din[1] * ub[0]), bulge = turn * Math.tan((Math.PI - theta) / 4);
+  if (!Number.isFinite(A[0]) || !Number.isFinite(A[1]) || !Number.isFinite(B[0]) || !Number.isFinite(B[1]) || !Number.isFinite(bulge)) {
+    return ERR_STRAIGHT_EDGES;
+  }
   const out = replaceCorner(s, i, A, B, bulge);
   out.radii = { ...out.radii, [i]: r };
   out.tangents = [...(out.tangents ?? []), i, i + 1];

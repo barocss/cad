@@ -33,7 +33,8 @@ export function pickSketch(s: Polygon, project: Project, x: number, y: number, d
   done.forEach((c, i) => { if (c.kind !== 'circle') return; const d = circleDistance(c.c, c.r); if (d <= bestD) { bestD = d; best = { kind: 'circle', i, done: true }; } });
   derivedPatternCircles(s).forEach(dc => { const d = circleDistance(dc.c, dc.r); if (d <= bestD) { bestD = d; best = { kind: 'pattern-circle', pattern: dc.patternId, i: dc.ordinal }; } });
   (s.circles ?? []).forEach((c, i) => { const d = circleDistance(c.c, c.r); if (d <= bestD) { bestD = d; best = { kind: 'circle', i }; } });
-  for (let i = 0; i < n; i++) {
+  const segCount = s.closed ? n : Math.max(0, n - 1);
+  for (let i = 0; i < segCount; i++) {
     const a = s.points[i] as P2, b = s.points[(i + 1) % n] as P2;
     const bez = s.beziers?.[i];
     const pts = outlinePath

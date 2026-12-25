@@ -112,6 +112,9 @@ export function rotateSketchShape(
   center: Point2,
   angleRad: number,
 ): SketchShape {
+  if (!isFinitePoint2(center) || !Number.isFinite(angleRad)) {
+    return shape;
+  }
   const baseFlags: { construction?: true } = shape.construction ? { construction: true } : {};
 
   if (shape.kind === 'circle') {

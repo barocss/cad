@@ -199,7 +199,53 @@ const DEFAULT_VERIFY_DEPTH_MM = 10;
 const DEFAULT_MAX_REL_ERROR = 1e-4;
 
 function deepClone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
+  return structuredClone(value);
+}
+
+function isFinitePoint2(pt: readonly number[] | undefined): pt is P2 {
+  return Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]);
+}
+
+function validateLegacyShapeFinite(s: SketchShape, idx: number): string | null {
+  if (!s || typeof s !== 'object') return `Shape #${idx} is invalid.`;
+  switch (s.kind) {
+    case 'rectangle':
+      if (!isFinitePoint2(s.a) || !isFinitePoint2(s.b)) {
+        return `Shape #${idx} (rectangle) contains non-finite coordinates.`;
+      }
+      return null;
+    case 'circle':
+      if (!isFinitePoint2(s.c) || !Number.isFinite(s.r)) {
+        return `Shape #${idx} (circle) contains non-finite coordinates or radius.`;
+      }
+      return null;
+    case 'slot':
+      if (!isFinitePoint2(s.a) || !isFinitePoint2(s.b) || !Number.isFinite(s.r)) {
+        return `Shape #${idx} (slot) contains non-finite coordinates or radius.`;
+      }
+      return null;
+    case 'bezier':
+      if (!Array.isArray(s.poles) || s.poles.some(p => !isFinitePoint2(p))) {
+        return `Shape #${idx} (bezier) contains non-finite pole coordinates.`;
+      }
+      return null;
+    case 'polygon':
+      if (!Array.isArray(s.points) || s.points.some(p => !isFinitePoint2(p))) {
+        return `Shape #${idx} (polygon) contains non-finite vertex coordinates.`;
+      }
+      if (s.bulges && s.bulges.some(b => !Number.isFinite(b))) {
+        return `Shape #${idx} (polygon) contains non-finite bulge values.`;
+      }
+      if (s.beziers && s.beziers.some(bz => bz !== null && (!isFinitePoint2(bz.cp1) || !isFinitePoint2(bz.cp2)))) {
+        return `Shape #${idx} (polygon) contains non-finite Bézier control points.`;
+      }
+      if (s.circles && s.circles.some(c => !isFinitePoint2(c.c) || !Number.isFinite(c.r))) {
+        return `Shape #${idx} (polygon) contains an attached circle with non-finite coordinates or radius.`;
+      }
+      return null;
+    default:
+      return null;
+  }
 }
 
 function normalizeLegacyInput(input: LegacySketchInput): LegacySketchSnapshot {
@@ -442,6 +488,47 @@ export function migrateLegacySketchToGraph(
 
   const legacySnapshot = normalizeLegacyInput(input);
   const shapes = legacySnapshot.shapes;
+
+  for (let si = 0; si < shapes.length; si++) {
+    const invalidReason = validateLegacyShapeFinite(shapes[si], si);
+    if (invalidReason) {
+      const report: SketchMigrationVerificationReport = {
+        passed: false,
+        depthMm,
+        maxRelError,
+        hasClosedGeometry: false,
+        beforeRegionCount: 0,
+        afterRegionCount: 0,
+        beforeAreaMm2: 0,
+        afterAreaMm2: 0,
+        areaRelError: 0,
+        beforeVolumeMm3: 0,
+        afterVolumeMm3: 0,
+        volumeRelError: 0,
+        extrudeValid: false,
+        solverConverged: false,
+        remappedConstraintCount: 0,
+        skippedConstraintKeys: [],
+        warnings: [invalidReason],
+      };
+      return {
+        ok: false,
+        migrated: null,
+        report,
+        diagnostic: {
+          code: 'MIGRATION_INVALID_INPUT',
+          beforeAreaMm2: 0,
+          afterAreaMm2: 0,
+          areaRelError: 0,
+          beforeVolumeMm3: 0,
+          afterVolumeMm3: 0,
+          volumeRelError: 0,
+          tolerance: maxRelError,
+          message: `Migration aborted: ${invalidReason}`,
+        },
+      };
+    }
+  }
 
   const vertices: VectorNetworkVertex[] = [];
   const edges: VectorNetworkEdge[] = [];

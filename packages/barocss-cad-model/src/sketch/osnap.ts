@@ -6,11 +6,11 @@ import { CadNumericPolicy } from '@barocss/cad';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { cross, len } from '../engine/vec3';
 import { edgePlaneCrossing } from './edgePlaneCrossing';
-import { wellFormedBezier } from './bezier';
+import { bezierPoint, wellFormedBezier, wellFormedBezierSegment } from './bezier';
 import { evaluateEquationCurveShape, wellFormedEquationCurve, type EquationCurveShapeFields } from './equationCurve';
 import { toLocal, type SketchPlane } from './plane';
 import { arcOf } from './profile';
-import type { SketchShape } from './types';
+import type { SketchBezierSegment, SketchShape } from './types';
 import type { XY } from '../doc/drawingTypes';
 
 export type SnapKind = 'end' | 'mid' | 'centre' | 'quadrant' | 'origin' | 'calculated' | 'crossing';
@@ -19,12 +19,14 @@ export interface SnapPoint { at: XY; kind: SnapKind }
 export type SnapShape =
   | { kind: 'rectangle'; a: XY; b: XY }
   | { kind: 'circle'; c: XY; r: number }
-  | { kind: 'polygon'; points: XY[]; closed: boolean; bulges?: number[] }
+  | { kind: 'polygon'; points: XY[]; closed: boolean; bulges?: number[]; beziers?: readonly (SketchBezierSegment | null)[] }
   | { kind: 'slot'; a: XY; b: XY; r: number }
   | { kind: 'bezier'; poles: XY[] }
   | ({ kind: 'equation-curve' } & EquationCurveShapeFields)
   | { kind: 'text'; at: XY };
 
+const isFiniteXY = (point: XY | undefined): point is XY =>
+  Array.isArray(point) && point.length >= 2 && Number.isFinite(point[0]) && Number.isFinite(point[1]);
 const mid = (a: XY, b: XY): XY => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const roundModelSnap = (point: XY): XY => [Math.round(point[0] * 1e4) / 1e4, Math.round(point[1] * 1e4) / 1e4];
 const inRange = (point: XY) => point.every(c => Number.isFinite(c) && Math.abs(c) <= CadNumericPolicy.coordinateAbs);
@@ -43,17 +45,40 @@ function arcMiddle(a: XY, b: XY, bulge: number): XY | null {
 
 /** A shape's snap points. `moving`: leave out the point the pointer is placing (a rectangle's far corner). */
 export function shapeSnaps(s: SnapShape, moving = false, parameters: Readonly<Record<string, number>> = {}): SnapPoint[] {
+  const onlyFinite = (pts: SnapPoint[]): SnapPoint[] => pts.filter(p => isFiniteXY(p.at));
   switch (s.kind) {
     case 'rectangle': {
+      if (!isFiniteXY(s.a)) return [];
       if (moving) return [{ at: s.a, kind: 'end' }];
+      if (!isFiniteXY(s.b)) return [];
       const c: XY[] = [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
-      return [...c.map(at => ({ at, kind: 'end' as const })), ...c.map((p, i) => ({ at: mid(p, c[(i + 1) % 4]), kind: 'mid' as const })), { at: mid(s.a, s.b), kind: 'centre' }];
+      return onlyFinite([
+        ...c.map(at => ({ at, kind: 'end' as const })),
+        ...c.map((p, i) => ({ at: mid(p, c[(i + 1) % 4]), kind: 'mid' as const })),
+        { at: mid(s.a, s.b), kind: 'centre' },
+      ]);
     }
-    case 'circle':
-      return moving ? [{ at: s.c, kind: 'centre' }] : [{ at: s.c, kind: 'centre' }, ...[[1, 0], [0, 1], [-1, 0], [0, -1]].map(([u, v]) => ({ at: [s.c[0] + u * s.r, s.c[1] + v * s.r] as XY, kind: 'quadrant' as const }))];
-    case 'slot': return moving ? [{ at: s.a, kind: 'centre' }] : [{ at: s.a, kind: 'centre' }, { at: s.b, kind: 'centre' }, { at: mid(s.a, s.b), kind: 'mid' }];
+    case 'circle': {
+      if (!isFiniteXY(s.c)) return [];
+      if (moving || !Number.isFinite(s.r)) return [{ at: s.c, kind: 'centre' }];
+      return onlyFinite([
+        { at: s.c, kind: 'centre' },
+        ...[[1, 0], [0, 1], [-1, 0], [0, -1]].map(([u, v]) => ({ at: [s.c[0] + u * s.r, s.c[1] + v * s.r] as XY, kind: 'quadrant' as const })),
+      ]);
+    }
+    case 'slot': {
+      if (moving) return isFiniteXY(s.a) ? [{ at: s.a, kind: 'centre' }] : [];
+      const out: SnapPoint[] = [];
+      if (isFiniteXY(s.a)) out.push({ at: s.a, kind: 'centre' });
+      if (isFiniteXY(s.b)) out.push({ at: s.b, kind: 'centre' });
+      if (isFiniteXY(s.a) && isFiniteXY(s.b)) {
+        const m = mid(s.a, s.b);
+        if (isFiniteXY(m)) out.push({ at: m, kind: 'mid' });
+      }
+      return out;
+    }
     // (A Bézier curve snaps to its end poles, not to the middle ones it does not pass through.)
-    case 'bezier': return wellFormedBezier(s) ? [{ at: s.poles[0], kind: 'end' }, { at: s.poles[s.poles.length - 1], kind: 'end' }] : [];
+    case 'bezier': return wellFormedBezier(s) ? onlyFinite([{ at: s.poles[0], kind: 'end' }, { at: s.poles[s.poles.length - 1], kind: 'end' }]) : [];
     case 'equation-curve': {
       if (!wellFormedEquationCurve(s)) return [];
       const ev = evaluateEquationCurveShape(s, parameters);
@@ -67,19 +92,27 @@ export function shapeSnaps(s: SnapShape, moving = false, parameters: Readonly<Re
         const m = pts[Math.floor(pts.length / 2)];
         out.push({ at: [m[0], m[1]], kind: 'mid' });
       }
-      return out;
+      return onlyFinite(out);
     }
-    case 'text': return [{ at: s.at, kind: 'end' }];
+    case 'text': return isFiniteXY(s.at) ? [{ at: s.at, kind: 'end' }] : [];
     case 'polygon': {
       const polygon: Extract<SketchShape, { kind: 'polygon' }> = s;
       const authored = !polygon.fromSpline && !polygon.spline && !polygon.fromEllipse && !polygon.ellipse;
-      const out: SnapPoint[] = s.points.map(at => ({ at, kind: 'end' }));
+      const out: SnapPoint[] = s.points.filter(isFiniteXY).map(at => ({ at, kind: 'end' }));
       const n = s.points.length, segments = s.closed ? n : n - 1;
       for (let i = 0; i < segments; i++) {
         if (polygon.pending && i === segments - 1) continue;
-        const a = s.points[i], b = s.points[(i + 1) % n], bulge = s.bulges?.[i] ?? 0;
-        const at = bulge === 0 ? mid(a, b) : authored ? arcMiddle(a, b, bulge) : null;
-        if (at) out.push({ at, kind: 'mid' });
+        const a = s.points[i], b = s.points[(i + 1) % n];
+        if (!isFiniteXY(a) || !isFiniteXY(b)) continue;
+        const bez = polygon.beziers?.[i];
+        let at: XY | null;
+        if (bez && wellFormedBezierSegment(bez)) {
+          at = bezierPoint([a, bez.cp1, bez.cp2, b], 0.5);
+        } else {
+          const bulge = s.bulges?.[i] ?? 0;
+          at = bulge === 0 ? mid(a, b) : authored ? arcMiddle(a, b, bulge) : null;
+        }
+        if (at && isFiniteXY(at)) out.push({ at, kind: 'mid' });
       }
       return out;
     }

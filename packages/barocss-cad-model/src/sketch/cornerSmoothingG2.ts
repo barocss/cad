@@ -144,6 +144,9 @@ export function applyCornerSmoothingG2(
   if (!Number.isFinite(radiusMm) || radiusMm < 0) {
     return { ok: false, reason: 'Corner radius must be >= 0 mm.' };
   }
+  if (!Number.isFinite(smoothingPercent)) {
+    return { ok: false, reason: 'Corner smoothing percent must be a finite number.' };
+  }
   const smoothing = Math.max(0, Math.min(100, Math.round(smoothingPercent)));
 
   let baseCorners: P2[];
