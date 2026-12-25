@@ -633,10 +633,16 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
   let fNext = new Float64Array(nCells * 9);
   const feqBuf = new Float64Array(9);
 
-  // Initialize equilibrium at rest (rho = 1, u = 0)
+  // Initialize fluid cells to uniform equilibrium (rho = 1, ux = uIn, uy = 0)
+  // to avoid launching a spurious start-up acoustic shockwave across the channel.
   for (let i = 0; i < nCells; i++) {
     const o = i * 9;
-    for (let q = 0; q < 9; q++) f[o + q] = D2Q9_W[q];
+    const u0 = solid[i] ? 0 : uIn;
+    const u0Sq = u0 * u0;
+    for (let q = 0; q < 9; q++) {
+      const eu = D2Q9_EX[q] * u0;
+      f[o + q] = D2Q9_W[q] * (1 + 3 * eu + 4.5 * eu * eu - 1.5 * u0Sq);
+    }
   }
 
   const rhoArr = new Float64Array(nCells);
@@ -730,12 +736,29 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
       }
     }
 
-    // 3. Zero-gradient outflow at x = nx - 1
+    // 3. Non-reflecting characteristic Zou-He outflow at x = nx - 1:
+    // preserves streamed outgoing populations (q = 0, 1, 2, 4, 5, 8) and reconstructs
+    // only the 3 unknown incoming west-pointing populations (q = 3, 6, 7) using the
+    // 1D acoustic Riemann invariant rhoOut - sqrt(3)*uOut = 1 - sqrt(3)*uIn to absorb
+    // outgoing pressure waves while anchoring outlet density and conserving mass.
+    const kChar = Math.SQRT2 * Math.sqrt(1.5); // sqrt(3) = 1 / c_s
+    const bChar = -(1 - kChar * (1 + uIn));
     for (let y = 0; y < ny; y++) {
       const iOut = y * nx + (nx - 1);
-      const iPrev = iOut - 1;
-      if (solid[iOut] || solid[iPrev]) continue;
-      for (let q = 0; q < 9; q++) fNext[iOut * 9 + q] = fNext[iPrev * 9 + q];
+      if (solid[iOut]) continue;
+      const o = iOut * 9;
+      const f0 = fNext[o];
+      const f1 = fNext[o + 1];
+      const f2 = fNext[o + 2];
+      const f4 = fNext[o + 4];
+      const f5 = fNext[o + 5];
+      const f8 = fNext[o + 8];
+      const sKnown = f0 + f2 + f4 + 2 * (f1 + f5 + f8);
+      const rhoOut = 0.5 * (-bChar + Math.sqrt(bChar * bChar + 4 * kChar * sKnown));
+      const uOut = sKnown / rhoOut - 1;
+      fNext[o + 3] = f1 - (2 / 3) * rhoOut * uOut;
+      fNext[o + 6] = f8 - 0.5 * (f2 - f4) - (1 / 6) * rhoOut * uOut;
+      fNext[o + 7] = f5 + 0.5 * (f2 - f4) - (1 / 6) * rhoOut * uOut;
     }
 
     const tmp = f; f = fNext; fNext = tmp;

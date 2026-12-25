@@ -359,3 +359,52 @@ test('point cloud imports expose the shared BarocssError refusal without rewriti
     return true;
   });
 });
+
+test('#5178 encodeBinaryE57 preserves unit metadata on round-trip and sanitizes spaced/special XML scalar keys', () => {
+  // 1) Unit round-trip without explicit parser unit override: inches, mm, cm, ft
+  for (const unit of ['in', 'mm', 'cm', 'ft', 'm']) {
+    const pts = new Float64Array([25.4, 50.8, 76.2, -12.7, 0, 304.8]);
+    const e57 = encodeBinaryE57({
+      positions: pts,
+      unit,
+      scalars: {
+        'return count': new Float32Array([1, 2]),
+        '123 sensor/temp': new Float32Array([22.5, 24.0]),
+      },
+    });
+    const parsed = parseE57PointCloud(e57);
+    assert.equal(parsed.pointCount, 2);
+    for (let i = 0; i < pts.length; i++) {
+      assert.ok(
+        Math.abs(parsed.positions[i] - pts[i]) < 1e-6,
+        `unit=${unit} coord[${i}]: expected ${pts[i]}, got ${parsed.positions[i]}`,
+      );
+    }
+    assert.ok('return_count' in parsed.scalars, `expected sanitized scalar 'return_count', got ${Object.keys(parsed.scalars)}`);
+    assert.ok('_123_sensor_temp' in parsed.scalars, `expected sanitized scalar '_123_sensor_temp', got ${Object.keys(parsed.scalars)}`);
+    assert.equal('return' in parsed.scalars, false, 'must not truncate spaced scalar key to bogus tag');
+    assert.equal(parsed.scalars.return_count.values[0], 1);
+    assert.equal(parsed.scalars.return_count.values[1], 2);
+    assert.equal(parsed.scalars._123_sensor_temp.values[0], 22.5);
+  }
+
+  // 2) Duplicate colliding scalar keys after sanitization are deduplicated cleanly
+  const dupE57 = encodeBinaryE57({
+    positions: new Float64Array([1, 2, 3]),
+    unit: 'mm',
+    scalars: {
+      'a b': new Float32Array([10]),
+      'a/b': new Float32Array([20]),
+    },
+  });
+  const dupParsed = parseE57PointCloud(dupE57);
+  assert.deepEqual(Object.keys(dupParsed.scalars).sort(), ['a_b', 'a_b_2']);
+  assert.equal(dupParsed.scalars.a_b.values[0], 10);
+  assert.equal(dupParsed.scalars.a_b_2.values[0], 20);
+
+  // 3) Empty/whitespace scalar key is refused with RangeError
+  assert.throws(
+    () => encodeBinaryE57({ positions: new Float64Array([0, 0, 0]), scalars: { '   ': new Float32Array([1]) } }),
+    RangeError,
+  );
+});

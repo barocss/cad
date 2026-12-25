@@ -847,6 +847,7 @@ interface E57Data3dMeta {
   readonly recordCount: number;
   readonly fields: E57PrototypeField[];
   readonly pose?: E57ScanPose;
+  readonly coordinateUnit?: PointCloudUnit;
   readonly hasUnsupportedCodec: boolean;
 }
 
@@ -900,7 +901,7 @@ function parseE57XmlMetadata(xml: string): E57Data3dMeta[] {
     if (!protoBlock) continue;
 
     const fields: E57PrototypeField[] = [];
-    const fieldRegex = /<([A-Za-z0-9_:-]+)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g;
+    const fieldRegex = /<([A-Za-z_][A-Za-z0-9_.:-]*)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g;
     let fm: RegExpExecArray | null;
     while ((fm = fieldRegex.exec(protoBlock)) !== null) {
       const tagName = fm[1];
@@ -943,7 +944,13 @@ function parseE57XmlMetadata(xml: string): E57Data3dMeta[] {
       };
     }
 
-    scans.push({ fileOffset, recordCount, fields, pose, hasUnsupportedCodec });
+    const rawUnit = extractXmlInnerText(scanXml, 'coordinateUnit');
+    const coordinateUnit: PointCloudUnit | undefined =
+      rawUnit === 'mm' || rawUnit === 'cm' || rawUnit === 'm' || rawUnit === 'in' || rawUnit === 'ft'
+        ? rawUnit
+        : undefined;
+
+    scans.push({ fileOffset, recordCount, fields, pose, coordinateUnit, hasUnsupportedCodec });
   }
 
   return scans;
@@ -1303,7 +1310,29 @@ export function parseE57PointCloud(
   }
 
   const warnings = scans.length > 1 ? [`E57 contains ${scans.length} scans; imported scan 1 (${n} points).`] : [];
-  return finalizePointCloud('e57', options.unit ?? 'm', positions, colors, undefined, rawScalars, warnings);
+  return finalizePointCloud('e57', options.unit ?? scan.coordinateUnit ?? 'm', positions, colors, undefined, rawScalars, warnings);
+}
+
+const E57_XML_TAG_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
+function sanitizeE57XmlFieldName(rawKey: string, usedNames: Set<string>): string {
+  const trimmed = rawKey.trim();
+  if (trimmed.length === 0) {
+    throw new RangeError('encodeBinaryE57: scalar key must be a non-empty string.');
+  }
+  let sanitized = E57_XML_TAG_RE.test(trimmed)
+    ? trimmed
+    : trimmed.replace(/[^A-Za-z0-9_.-]+/g, '_');
+  if (!/^[A-Za-z_]/.test(sanitized)) {
+    sanitized = `_${sanitized}`;
+  }
+  let candidate = sanitized;
+  let suffix = 2;
+  while (usedNames.has(candidate)) {
+    candidate = `${sanitized}_${suffix++}`;
+  }
+  usedNames.add(candidate);
+  return candidate;
 }
 
 /**
@@ -1324,7 +1353,8 @@ export function encodeBinaryE57(input: {
   const n = Math.floor(input.positions.length / 3);
   const pageSize = Math.floor(input.pageSize ?? 1024);
   const payloadPerPage = pageSize - 4;
-  const invScale = 1 / unitScaleToMM(input.unit ?? 'm');
+  const unit: PointCloudUnit = input.unit ?? 'm';
+  const invScale = 1 / unitScaleToMM(unit);
   const useDouble = input.positions instanceof Float64Array;
   const coordPrecision = useDouble ? 'double' : 'single';
   const coordBytes = useDouble ? 8 : 4;
@@ -1366,9 +1396,12 @@ export function encodeBinaryE57(input: {
     fieldDefs.push({ name: 'intensity', tagXml: '<intensity type="Float" precision="single"/>', bytesPerRecord: 4, pack: (d, r, s) => d.setFloat32(r * 4, input.intensity![s], true) });
   }
   if (input.scalars) {
+    const usedFieldNames = new Set(fieldDefs.map(f => f.name));
+    usedFieldNames.add('intensity');
     for (const [k, vals] of Object.entries(input.scalars)) {
       if (k === 'intensity' || vals.length < n) continue;
-      fieldDefs.push({ name: k, tagXml: `<${k} type="Float" precision="single"/>`, bytesPerRecord: 4, pack: (d, r, s) => d.setFloat32(r * 4, vals[s], true) });
+      const xmlName = sanitizeE57XmlFieldName(k, usedFieldNames);
+      fieldDefs.push({ name: xmlName, tagXml: `<${xmlName} type="Float" precision="single"/>`, bytesPerRecord: 4, pack: (d, r, s) => d.setFloat32(r * 4, vals[s], true) });
     }
   }
 
@@ -1416,7 +1449,7 @@ export function encodeBinaryE57(input: {
 
   const xmlStartLogical = logicalStreamStart + sectionLogicalLen;
   const xmlPhysicalOffset = Math.floor(xmlStartLogical / payloadPerPage) * pageSize + (xmlStartLogical % payloadPerPage);
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<e57Root type="Structure">\n  <formatName type="String">ASTM E57 3D Imaging Data File</formatName>\n  <versionMajor type="Integer">1</versionMajor>\n  <versionMinor type="Integer">0</versionMinor>\n  <data3D type="Vector">\n    <vectorChild type="Structure">\n      <points type="CompressedVector" fileOffset="${sectionFileOffset}" recordCount="${n}">\n        <prototype type="Structure">\n          ${fieldDefs.map(f => f.tagXml).join('\n          ')}\n        </prototype>\n      </points>\n    </vectorChild>\n  </data3D>\n</e57Root>\n`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<e57Root type="Structure">\n  <formatName type="String">ASTM E57 3D Imaging Data File</formatName>\n  <versionMajor type="Integer">1</versionMajor>\n  <versionMinor type="Integer">0</versionMinor>\n  <data3D type="Vector">\n    <vectorChild type="Structure">\n      <coordinateUnit type="String">${unit}</coordinateUnit>\n      <points type="CompressedVector" fileOffset="${sectionFileOffset}" recordCount="${n}">\n        <prototype type="Structure">\n          ${fieldDefs.map(f => f.tagXml).join('\n          ')}\n        </prototype>\n      </points>\n    </vectorChild>\n  </data3D>\n</e57Root>\n`;
   const xmlBytes = utf8Encoder.encode(xml);
   const totalLogical = xmlStartLogical + xmlBytes.length;
   const totalPages = Math.ceil(totalLogical / payloadPerPage);

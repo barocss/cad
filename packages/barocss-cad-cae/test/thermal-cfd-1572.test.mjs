@@ -201,3 +201,47 @@ test('#5299 solveLbmCfd2D refuses 100% blocked channel instead of accumulating u
     RangeError,
   );
 });
+
+test('#5173 symmetric heated slab heat flux (nx=2 & nx=20) and LBM cylinder wake mass conservation', () => {
+  // 1) 10 x 100 x 100 mm slab (k=200), 100 W uniform heat source, minX=maxX=20 C -> exact wall flux = 5000 W/m^2
+  for (const nx of [2, 20]) {
+    const th = solveThermalConduction3D({
+      material: { name: 'Al', conductivityWPerMK: 200, densityKgPerM3: 2700, specificHeatJPerKgK: 900 },
+      boundsMM: [[0, 0, 0], [10, 100, 100]],
+      resolution: [nx, 2, 2],
+      heatSources: [{ id: 'chip', boundsMM: [[0, 0, 0], [10, 100, 100]], powerW: 100 }],
+      boundaries: { minX: { kind: 'fixed-temp', tempC: 20 }, maxX: { kind: 'fixed-temp', tempC: 20 } },
+    });
+    assert.equal(th.converged, true);
+    assert.ok(
+      Math.abs(th.maxHeatFluxWPerM2 - 5000) < 1e-2,
+      `nx=${nx}: expected exact 5000 W/m^2 wall heat flux, got ${th.maxHeatFluxWPerM2}`,
+    );
+  }
+
+  // 2) LBM 2D cylinder wake mass conservation at steps=300 and steady steps=600
+  const nx = 60, ny = 20;
+  const mask = new Uint8Array(nx * ny);
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      if (Math.hypot(x - 18, y - 10) <= 3.2) mask[y * nx + x] = 1;
+    }
+  }
+  const checkFlux = (steps, maxRelErr) => {
+    const lbm = solveLbmCfd2D({ nx, ny, steps, inletVelocityLU: 0.08, viscosityLU: 0.02, solidMask: mask });
+    let fluxIn = 0, fluxOut = 0;
+    for (let y = 1; y < ny - 1; y++) {
+      fluxIn += lbm.density[y * nx + 2] * lbm.ux[y * nx + 2];
+      fluxOut += lbm.density[y * nx + (nx - 3)] * lbm.ux[y * nx + (nx - 3)];
+    }
+    const relErr = Math.abs(fluxOut - fluxIn) / fluxIn;
+    assert.ok(
+      relErr < maxRelErr,
+      `steps=${steps}: mass flux error ${(relErr * 100).toFixed(2)}% >= ${(maxRelErr * 100).toFixed(1)}% (fluxIn=${fluxIn.toFixed(4)}, fluxOut=${fluxOut.toFixed(4)})`,
+    );
+    assert.ok(lbm.pressureDropLU > 0, `steps=${steps}: expected positive pressure drop, got ${lbm.pressureDropLU}`);
+    assert.ok(lbm.obstacleDragLU > 0, `steps=${steps}: expected positive cylinder drag, got ${lbm.obstacleDragLU}`);
+  };
+  checkFlux(300, 0.035);
+  checkFlux(600, 0.005);
+});
