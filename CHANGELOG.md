@@ -4,6 +4,23 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.100] - 2026-12-25
+
+### Added
+- **Permanent `FEATURE_SPECS` Schema Parity CI Gate (#5421, refs #5410)**: Added a permanent CI schema parity gate synchronizing `FEATURE_SPECS` across `@barocss/cad-model` and `@barocss/cad-sheet`.
+- **Open 2D Sketch Paths, General Circular Arcs & Fill Cut Border Margin (#5416, refs #5403)**: Added support for open 2D sketch paths in curve cut patterns, general circular arcs, and configurable fill cut pattern border `margin`.
+
+### Performance
+- **Bundle Headroom — Layer-0 SSOT Deduplication Pass 2 (#5431)**: Deduplicated Layer-0 helpers across `@barocss/cad` (`-3,019` net lines), reducing `@barocss/cad/api#part` from `1344.1 KB` to `1329.3 KB` gzip (`15+ KB` headroom).
+
+### Fixed
+- **Draft Side-Edge TNP Rematch, `surface-emboss` Wrap Plane Alignment & Live Skeleton Patch/Extrude/Sweep (#5425, refs #5415, #5409, #5417)**: Fixed draft side-edge topological naming rematch, aligned `surface-emboss` `wrap` projection planes, and hardened live `skeleton → surface-patch`, 3D Bézier extrude preservation, and closed filleted loop sweep.
+- **`extendToNext` Cubic Bézier Guard & `sheet-lofted-flange` 3D `bendRadius`/Thickness Limits (#5421, refs #5407, #5411)**: Guarded `extendToNext` against cubic Bézier segments and enforced 3D `bendRadius` and thickness limits on `sheet-lofted-flange`.
+- **Sheet-Metal Post-Flange 2-Bend Corner Relief, Auto-Butt Adjacent Flange Defaults, Thickness-Edit Corner Sweep & Span Guard (#5418, refs #5398)**: Fixed post-flange 2-bend corner relief, applied auto-butt adjacent flange defaults, regenerated corner sweeps on thickness edits, and added the `[SHEET_THICKNESS_EXCEEDS_SPAN]` guard.
+- **Circular Hole Pattern Source, Multi-Step Adjacent Draft & Filleted Projection `sideTags` (#5404, refs #5397, #5396, #5325)**: Fixed `circular-feature-pattern` hole source resolution, stepped multi-wall adjacent draft geometry, and associative filleted projection `sideTags`.
+- **Direct Stacked-Loft Shell & `finishBrepEdges` 12 s Hard Budget (#5395, refs #5388, #5384)**: Added direct stacked-loft shell generation (`stacked-loft-shell.ts`) and enforced a 12 s hard budget (`[FILLET_BUDGET_EXCEEDED]`) in `finishBrepEdges`.
+- **Mounting-Boss Rib Clipping, Shell-Floor Rib Binding, Sheet Bend Clearance, NURBS Circular Domes & CI AnTT Cold-Cache Hardening (#5394, refs #5372)**: Clipped mounting-boss ribs to host bounds, bound shell-floor attached ribs, enforced `[SHEET_BEND_CLEARANCE]` guards, supported NURBS/analytic circular face domes, and hardened `cad-ci.yml` AnTT cold-cache execution.
+
 ## [0.5.99] - 2026-12-25
 
 ### Added
