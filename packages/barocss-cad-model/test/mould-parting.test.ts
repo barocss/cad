@@ -5,6 +5,8 @@ import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
 import { withLook } from '../src/app/bodies';
 import { dispatchTool } from '../src/chat/tools';
 import { partingLine } from '../src/mould/parting';
+import { undercuts } from '../src/mould/undercut';
+import { splitStraddles, toolingPlan } from '../src/mould/tooling';
 import { printability } from '../src/print/rules';
 
 // IM5 (O81): the parting line against closed forms — a box (its walls along the pull: by default in the − half, the
@@ -68,4 +70,42 @@ test('IM5 in the manufacturability report: a box passes (one flat loop); the cro
   const out = JSON.parse((await dispatchTool(s, 'check_printability', { sides: { 'n1.side0': '+' } }, evaluate)).content);
   assert.equal(out.rules.find((r: { id: string }) => r.id === 'parting').status, 'pass'); assert.equal(out.mould.parting.loops.length, 2);
   assert.ok((await dispatchTool(s, 'check_printability', { sides: { 'n1.side0': 'up' } }, evaluate)).isError);
+});
+
+test('#5473 toolingPlan excludes side-core undercut loops from main parting plane check (no false MOULD_STEPPED on shelled housing with side hole)', async () => {
+  // 60x40x20 box -> +3° draft -> open-bottom 2mm shell -> top Ø10 through-hole -> side Ø6 horizontal through-hole
+  let doc = extrude({ kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] }, 20, 3);
+  doc = withNode(doc, { kind: 'shell', parent: { node: 1, side: 'solid' }, thickness: 2, open: ['n1.bottom'] });
+  doc = withNode(doc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 15], normal: [0, 0, 1], xAxis: [1, 0, 0] } });
+  doc = withNode(doc, { kind: 'extrude', sketch: 3, height: 10 });
+  doc = withNode(doc, { kind: 'difference', parent: { node: 2, side: 'solid' }, tool: { node: 4, side: 'solid' } });
+  doc = withNode(doc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3, plane: { origin: [20, 0, 9], normal: [1, 0, 0], xAxis: [0, 1, 0] } });
+  doc = withNode(doc, { kind: 'extrude', sketch: 6, height: 20 });
+  doc = withNode(doc, { kind: 'difference', parent: { node: 5, side: 'solid' }, tool: { node: 7, side: 'solid' } });
+
+  const bodies = bodiesOf(doc);
+  const uc = undercuts(bodies, [0, 0, 1]);
+  assert.ok(uc.regions.some(r => r.sideAction !== null), `expected side-core undercut region, got ${JSON.stringify(uc.regions)}`);
+
+  const sp = splitStraddles(doc, bodies, [0, 0, 1]);
+  assert.ok(sp.ok, !sp.ok ? sp.message : '');
+
+  const tp = toolingPlan(sp.bodies, [0, 0, 1], sp.parting, uc.regions, undefined, sp.resolved);
+  assert.ok(tp.ok, `toolingPlan must succeed instead of MOULD_STEPPED: ${!tp.ok ? `[${tp.code}] ${tp.message}` : ''}`);
+  assert.ok(tp.plan.sideCores.length >= 1, 'plan must retain classified side-core');
+  assert.ok(Math.abs(tp.plan.planeAt - 0) <= 1e-4, `expected flat main parting plane at z=0, got ${tp.plan.planeAt}`);
+
+  // Also verify via full manufacturability report (`tooling` rule passes)
+  const mouldedDoc: StudioDoc = withLook({ ...doc, process: 'injection', mould: { version: 1, pull: [0, 0, 1], finish: 'pm-t1' } }, bodies[0], { material: 'abs' });
+  const rep = await printability(mouldedDoc, bodies, evaluate);
+  const toolingRule = rep.rules.find(r => r.id === 'tooling')!;
+  assert.equal(toolingRule.status, 'pass', `expected tooling rule pass, got ${JSON.stringify(toolingRule)}`);
+
+  // Negative control: a cross cylinder (no side-core undercut, genuinely non-flat parting loop) still reports MOULD_STEPPED or MOULD_STRADDLE
+  const cylDoc = crossCylinder();
+  const cylBodies = bodiesOf(cylDoc);
+  const cylParting = partingLine(cylDoc, cylBodies, [0, 0, 1], { 'n1.side0': '+' });
+  const cylTp = toolingPlan(cylBodies, [0, 0, 1], cylParting, []);
+  assert.equal(cylTp.ok, false, 'non-side-core stepped parting loop must still be refused');
+  assert.equal(cylTp.code, 'MOULD_STEPPED');
 });

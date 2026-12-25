@@ -104,6 +104,10 @@ export interface MoldToolingSplitResult {
     readonly core: boolean;
     readonly sideCores: boolean;
   };
+  readonly warnings?: readonly string[];
+  readonly unresolvedUndercutFaceIds?: readonly string[];
+  readonly autoInferredSideCoreDirections?: readonly Point[];
+  readonly partingZClamped?: boolean;
 }
 
 interface OrthoFrame {
@@ -1959,6 +1963,556 @@ function computeFaceSetBoundsInFrame(
   return { minU, maxU, minV, maxV, minW, maxW };
 }
 
+function buildSubBrepFromFaceGroups(
+  source: Brep,
+  shellFaceGroups: readonly (readonly Brep['faces'][number][])[],
+  id: string,
+): Brep {
+  const loopById = new Map(source.loops.map((l) => [l.id, l]));
+  const coedgeById = new Map(source.coedges.map((ce) => [ce.id, ce]));
+  const edgeById = new Map(source.edges.map((e) => [e.id, e]));
+  const vertexById = new Map(source.vertices.map((v) => [v.id, v]));
+
+  const usedVertexIds = new Set<string>();
+  const usedEdgeIds = new Set<string>();
+  for (const group of shellFaceGroups) {
+    for (const face of group) {
+      for (const lid of face.loops) {
+        const loop = loopById.get(lid);
+        if (!loop) continue;
+        for (const cid of loop.coedges) {
+          const ce = coedgeById.get(cid);
+          if (!ce) continue;
+          usedEdgeIds.add(ce.edge);
+          const edge = edgeById.get(ce.edge);
+          if (edge) {
+            usedVertexIds.add(edge.vertices[0]);
+            usedVertexIds.add(edge.vertices[1]);
+          }
+        }
+      }
+    }
+  }
+
+  const vertices: Array<BrepBuildInput['vertices'][number]> = [];
+  for (const vid of usedVertexIds) {
+    const v = vertexById.get(vid);
+    if (!v) continue;
+    vertices.push({
+      id: v.id,
+      point: [v.point[0], v.point[1], v.point[2]],
+      ...(v.tolerance !== undefined ? { tolerance: v.tolerance } : {}),
+    });
+  }
+
+  const edges: Array<BrepBuildInput['edges'][number]> = [];
+  for (const eid of usedEdgeIds) {
+    const e = edgeById.get(eid);
+    if (!e) continue;
+    edges.push({
+      id: e.id,
+      vertices: [e.vertices[0], e.vertices[1]],
+      curve: cloneCurveWithId(e.curve, e.curve.id),
+      ...(e.tolerance !== undefined ? { tolerance: e.tolerance } : {}),
+    });
+  }
+
+  const shells: Array<BrepBuildInput['bodies'][number]['shells'][number]> = shellFaceGroups.map(
+    (group, sIdx) => ({
+      id: `${id}_shell_${sIdx}`,
+      closed: true,
+      faces: group.map((face) => ({
+        id: face.id,
+        surface: cloneSurfaceWithId(nurbsOf(face, 'mold lump surface'), face.surface.id),
+        sense: face.sense,
+        ...(face.analytic !== undefined ? { analytic: face.analytic } : {}),
+        loops: face.loops
+          .map((lid) => loopById.get(lid))
+          .filter((l): l is Brep['loops'][number] => Boolean(l))
+          .map((loop) => ({
+            kind: loop.kind,
+            uses: loop.coedges
+              .map((cid) => coedgeById.get(cid))
+              .filter((ce): ce is Brep['coedges'][number] => Boolean(ce))
+              .map((ce) => ({
+                edge: ce.edge,
+                sense: ce.sense,
+                ...(ce.pcurve ? { pcurve: cloneCurveWithId(ce.pcurve, ce.pcurve.id) } : {}),
+              })),
+          })),
+      })),
+    }),
+  );
+
+  return buildBrep({
+    source: { family: 'mold-solid', id },
+    vertices,
+    edges,
+    bodies: [
+      {
+        id: `${id}_body`,
+        kind: 'solid',
+        shells,
+      },
+    ],
+  });
+}
+
+/**
+ * Partitions a potentially multi-lump solid B-Rep into individual connected solid B-Reps
+ * via exact topological shared-edge adjacency (grouping any enclosed negative-volume void
+ * shells with their enclosing outer shell).
+ */
+function splitBrepIntoConnectedSolids(brep: Brep, idPrefix: string): Brep[] {
+  if (brep.faces.length === 0) return [];
+  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map((ce) => [ce.id, ce]));
+  const edgeToFaces = new Map<string, number[]>();
+
+  for (let fi = 0; fi < brep.faces.length; fi++) {
+    const face = brep.faces[fi];
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      for (const cid of loop.coedges) {
+        const ce = coedgeById.get(cid);
+        if (!ce) continue;
+        let list = edgeToFaces.get(ce.edge);
+        if (!list) {
+          list = [];
+          edgeToFaces.set(ce.edge, list);
+        }
+        if (list[list.length - 1] !== fi) list.push(fi);
+      }
+    }
+  }
+
+  const visited = new Uint8Array(brep.faces.length);
+  const components: Array<Brep['faces'][number][]> = [];
+  for (let fi = 0; fi < brep.faces.length; fi++) {
+    if (visited[fi]) continue;
+    visited[fi] = 1;
+    const queue = [fi];
+    const group: Array<Brep['faces'][number]> = [];
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      const face = brep.faces[cur];
+      group.push(face);
+      for (const lid of face.loops) {
+        const loop = loopById.get(lid);
+        if (!loop) continue;
+        for (const cid of loop.coedges) {
+          const ce = coedgeById.get(cid);
+          if (!ce) continue;
+          const neighbors = edgeToFaces.get(ce.edge);
+          if (!neighbors) continue;
+          for (const nb of neighbors) {
+            if (!visited[nb]) {
+              visited[nb] = 1;
+              queue.push(nb);
+            }
+          }
+        }
+      }
+    }
+    components.push(group);
+  }
+
+  if (components.length <= 1) return [brep];
+
+  interface CompEntry {
+    readonly faces: readonly Brep['faces'][number][];
+    readonly brep: Brep;
+    readonly signedVolume: number;
+    readonly bounds: LocalBounds | null;
+  }
+  const outers: CompEntry[] = [];
+  const voids: CompEntry[] = [];
+
+  for (let ci = 0; ci < components.length; ci++) {
+    const sub = buildSubBrepFromFaceGroups(brep, [components[ci]], `${idPrefix}_comp_${ci}`);
+    let signedVol = 0;
+    try {
+      signedVol = brepMassProperties(sub, 1).volume;
+    } catch {
+      signedVol = 0;
+    }
+    const entry: CompEntry = {
+      faces: components[ci],
+      brep: sub,
+      signedVolume: signedVol,
+      bounds: conservativeWorldBounds(sub),
+    };
+    if (signedVol >= -1e-6) {
+      outers.push(entry);
+    } else {
+      voids.push(entry);
+    }
+  }
+
+  if (outers.length === 0) return [brep];
+  if (voids.length === 0) return outers.map((o) => o.brep);
+
+  // Attach each negative-volume void shell to its smallest enclosing outer shell
+  const attachedVoids: Array<Array<readonly Brep['faces'][number][]>> = outers.map(() => []);
+  for (const v of voids) {
+    let bestIdx = -1;
+    let bestVol = Infinity;
+    for (let oi = 0; oi < outers.length; oi++) {
+      const o = outers[oi];
+      if (v.bounds && o.bounds && boundsContainedIn(v.bounds, o.bounds, 1e-3)) {
+        if (o.signedVolume < bestVol) {
+          bestVol = o.signedVolume;
+          bestIdx = oi;
+        }
+      }
+    }
+    if (bestIdx >= 0) {
+      attachedVoids[bestIdx].push(v.faces);
+    }
+  }
+
+  return outers.map((o, oi) =>
+    attachedVoids[oi].length === 0
+      ? o.brep
+      : buildSubBrepFromFaceGroups(brep, [o.faces, ...attachedVoids[oi]], `${idPrefix}_lump_${oi}`),
+  );
+}
+
+/**
+ * Classifies a single connected solid lump of (moldBlock \ part \ sliders) as 'cavity' (+pull)
+ * or 'core' (-pull) by ±pullDirection ray visibility against the part from interior lump samples.
+ */
+function classifyMoldLump(
+  lump: Brep,
+  rayMesh: RayMeshAccelerator | null,
+  frame: OrthoFrame,
+  partingW: number,
+  fallbackHalf: 'cavity' | 'core',
+): 'cavity' | 'core' {
+  if (!rayMesh) return fallbackHalf;
+  let tess;
+  try {
+    tess = tessellateBrep(lump);
+  } catch {
+    return fallbackHalf;
+  }
+  const { positions, indices } = tess;
+  if (!indices || indices.length < 3) return fallbackHalf;
+
+  const tris: Array<{ t: number; area: number; nx: number; ny: number; nz: number }> = [];
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t] * 3;
+    const i1 = indices[t + 1] * 3;
+    const i2 = indices[t + 2] * 3;
+    const ux = positions[i1] - positions[i0];
+    const uy = positions[i1 + 1] - positions[i0 + 1];
+    const uz = positions[i1 + 2] - positions[i0 + 2];
+    const vx = positions[i2] - positions[i0];
+    const vy = positions[i2 + 1] - positions[i0 + 1];
+    const vz = positions[i2 + 2] - positions[i0 + 2];
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const area2 = Math.hypot(nx, ny, nz);
+    if (area2 > 1e-12) {
+      tris.push({ t, area: 0.5 * area2, nx: nx / area2, ny: ny / area2, nz: nz / area2 });
+    }
+  }
+  if (tris.length === 0) return fallbackHalf;
+  tris.sort((a, b) => b.area - a.area);
+
+  const up = frame.e3;
+  const down = vScale(frame.e3, -1);
+  let voteCavity = 0;
+  let voteCore = 0;
+  const maxSamples = Math.min(32, tris.length);
+
+  for (let k = 0; k < maxSamples; k++) {
+    const tri = tris[k];
+    const i0 = indices[tri.t] * 3;
+    const i1 = indices[tri.t + 1] * 3;
+    const i2 = indices[tri.t + 2] * 3;
+    const hair = Math.min(1e-3, Math.max(1e-5, 0.05 * Math.sqrt(tri.area)));
+    const p: Point = [
+      (positions[i0] + positions[i1] + positions[i2]) / 3 - hair * tri.nx,
+      (positions[i0 + 1] + positions[i1 + 1] + positions[i2 + 1]) / 3 - hair * tri.ny,
+      (positions[i0 + 2] + positions[i1 + 2] + positions[i2 + 2]) / 3 - hair * tri.nz,
+    ];
+    const over = isRayOccludedByPart(rayMesh, p, up, '', 1e-5);
+    const under = isRayOccludedByPart(rayMesh, p, down, '', 1e-5);
+    if (over && !under) {
+      // Shadowed from +pull (cavity side), open to -pull (core side): male core protrusion!
+      voteCore += tri.area;
+    } else if (under && !over) {
+      // Shadowed from -pull (core side), open to +pull (cavity side): cavity protrusion!
+      voteCavity += tri.area;
+    } else {
+      const w = toLocal(p, frame)[2];
+      if (w >= partingW) {
+        voteCavity += tri.area;
+      } else {
+        voteCore += tri.area;
+      }
+    }
+  }
+
+  return voteCore > voteCavity ? 'core' : 'cavity';
+}
+
+function brepsAabbTouchOrOverlap(a: Brep, b: Brep, tol = 1e-3): boolean {
+  const ba = conservativeWorldBounds(a);
+  const bb = conservativeWorldBounds(b);
+  if (!ba || !bb) return false;
+  return !(
+    ba.maxU < bb.minU - tol || bb.maxU < ba.minU - tol
+    || ba.maxV < bb.minV - tol || bb.maxV < ba.minV - tol
+    || ba.maxW < bb.minW - tol || bb.maxW < ba.minW - tol
+  );
+}
+
+function combineDisjointSolids(solids: readonly Brep[], id: string): Brep {
+  const vertices: Array<BrepBuildInput['vertices'][number]> = [];
+  const edges: Array<BrepBuildInput['edges'][number]> = [];
+  const shells: Array<BrepBuildInput['bodies'][number]['shells'][number]> = [];
+
+  for (let si = 0; si < solids.length; si++) {
+    const s = solids[si];
+    const pfx = `p${si}_`;
+    const loopById = new Map(s.loops.map((l) => [l.id, l]));
+    const coedgeById = new Map(s.coedges.map((ce) => [ce.id, ce]));
+    for (const v of s.vertices) {
+      vertices.push({
+        id: `${pfx}${v.id}`,
+        point: [v.point[0], v.point[1], v.point[2]],
+        ...(v.tolerance !== undefined ? { tolerance: v.tolerance } : {}),
+      });
+    }
+    for (const e of s.edges) {
+      edges.push({
+        id: `${pfx}${e.id}`,
+        vertices: [`${pfx}${e.vertices[0]}`, `${pfx}${e.vertices[1]}`],
+        curve: cloneCurveWithId(e.curve, `${pfx}${e.curve.id}`),
+        ...(e.tolerance !== undefined ? { tolerance: e.tolerance } : {}),
+      });
+    }
+    for (const sh of s.shells) {
+      const shFaceSet = new Set(sh.faces);
+      shells.push({
+        id: `${pfx}${sh.id}`,
+        closed: sh.closed,
+        faces: s.faces
+          .filter((f) => shFaceSet.has(f.id))
+          .map((face) => ({
+            id: `${pfx}${face.id}`,
+            surface: cloneSurfaceWithId(nurbsOf(face, 'mold union surface'), `${pfx}${face.surface.id}`),
+            sense: face.sense,
+            ...(face.analytic !== undefined ? { analytic: face.analytic } : {}),
+            loops: face.loops
+              .map((lid) => loopById.get(lid))
+              .filter((l): l is Brep['loops'][number] => Boolean(l))
+              .map((loop) => ({
+                kind: loop.kind,
+                uses: loop.coedges
+                  .map((cid) => coedgeById.get(cid))
+                  .filter((ce): ce is Brep['coedges'][number] => Boolean(ce))
+                  .map((ce) => ({
+                    edge: `${pfx}${ce.edge}`,
+                    sense: ce.sense,
+                    ...(ce.pcurve ? { pcurve: cloneCurveWithId(ce.pcurve, `${pfx}${ce.pcurve.id}`) } : {}),
+                  })),
+              })),
+          })),
+      });
+    }
+  }
+
+  return buildBrep({
+    source: { family: 'mold-solid', id },
+    vertices,
+    edges,
+    bodies: [{ id: `${id}_body`, kind: 'solid', shells }],
+  });
+}
+
+function unionMoldLumps(lumps: readonly Brep[], idPrefix: string): Brep {
+  if (lumps.length === 1) return lumps[0];
+  const sorted = [...lumps].sort((a, b) => safeVolume(b) - safeVolume(a));
+  let acc = sorted[0];
+  const remaining = sorted.slice(1);
+  const disjoint: Brep[] = [];
+  let mergeIdx = 0;
+
+  while (remaining.length > 0) {
+    let mergedAny = false;
+    for (let i = 0; i < remaining.length; i++) {
+      if (!brepsAabbTouchOrOverlap(acc, remaining[i], 1e-3)) continue;
+      try {
+        const merged = booleanAnalytic(acc, remaining[i], 'union', { id: `${idPrefix}_u${mergeIdx++}` });
+        if (merged.faces.length > 0 && checkBrep(merged, { strict: true }).valid) {
+          acc = merged;
+          remaining.splice(i, 1);
+          mergedAny = true;
+          break;
+        }
+      } catch {
+        // Try other touching lumps before falling back to disjoint shell combination
+      }
+    }
+    if (!mergedAny) {
+      disjoint.push(...remaining);
+      break;
+    }
+  }
+
+  return disjoint.length === 0 ? acc : combineDisjointSolids([acc, ...disjoint], `${idPrefix}_multi`);
+}
+
+function extractInteriorShutOffHeights(
+  shutOffs: readonly MoldShutOffPatch[],
+  frame: OrthoFrame,
+  bounds: LocalBounds,
+  partingW: number,
+): number[] {
+  const heights: number[] = [];
+  const tol = 1e-3;
+  for (const so of shutOffs) {
+    if (so.sheet.vertices.length === 0) continue;
+    let minW = Infinity;
+    let maxW = -Infinity;
+    let sumW = 0;
+    for (const v of so.sheet.vertices) {
+      const w = toLocal(v.point, frame)[2];
+      if (w < minW) minW = w;
+      if (w > maxW) maxW = w;
+      sumW += w;
+    }
+    if (maxW - minW > 1e-2) continue;
+
+    // Verify planar pull-facing shut-off normal from bilinear quad corners (avoids C0 interior knots on curved hosts)
+    const surf = so.surface;
+    if (surf.degreeU !== 1 || surf.degreeV !== 1 || surf.controlPoints.length < 2 || surf.controlPoints[0].length < 2) {
+      continue;
+    }
+    const p00 = surf.controlPoints[0][0];
+    const p01 = surf.controlPoints[0][surf.controlPoints[0].length - 1];
+    const p10 = surf.controlPoints[surf.controlPoints.length - 1][0];
+    const n = vNorm(vCross(vSub(p10, p00), vSub(p01, p00)));
+    if (Math.abs(vDot(n, frame.e3)) < 0.7) continue;
+
+    const avgW = sumW / so.sheet.vertices.length;
+    // Keep strictly interior pull-facing shut-off planes (e.g. inner ceiling/floor of a shelled housing)
+    if (avgW <= bounds.minW + tol || avgW >= bounds.maxW - tol) continue;
+    if (Math.abs(avgW - partingW) <= tol) continue;
+    if (!heights.some((h) => Math.abs(h - avgW) <= tol)) {
+      heights.push(avgW);
+    }
+  }
+  heights.sort((a, b) => a - b);
+  return heights;
+}
+
+interface UndercutFaceStat {
+  readonly faceId: string;
+  readonly analyticAxis: Point | null;
+  readonly meanNormal: Point;
+  readonly meanNormalLen: number;
+  readonly normal: Point;
+  readonly centroid: Point;
+  readonly sampleNormals: readonly Point[];
+  readonly samplePoints: readonly Point[];
+}
+
+function inferOrthogonalSideCoreDirections(
+  part: Brep,
+  frame: OrthoFrame,
+  undercutFaceStats: readonly UndercutFaceStat[],
+  rayMesh: RayMeshAccelerator | null,
+  sinMinDraft: number,
+): Point[] {
+  if (undercutFaceStats.length === 0) return [];
+  const candidates: Point[] = [
+    frame.e1,
+    vScale(frame.e1, -1),
+    frame.e2,
+    vScale(frame.e2, -1),
+  ];
+  const addCandidate = (raw: Point): void => {
+    const proj = vSub(raw, vScale(frame.e3, vDot(raw, frame.e3)));
+    const len = vLen(proj);
+    if (len <= 0.2) return;
+    const dir = vScale(proj, 1 / len);
+    if (!candidates.some((c) => vDot(c, dir) > 0.965)) {
+      candidates.push(dir);
+    }
+  };
+  for (const st of undercutFaceStats) {
+    if (st.analyticAxis) {
+      addCandidate(st.analyticAxis);
+      addCandidate(vScale(st.analyticAxis, -1));
+    }
+    if (st.meanNormalLen > 0.05) {
+      addCandidate(st.normal);
+    }
+  }
+
+  const candFrames = candidates.map((d) => buildPullFrame(d));
+  const candBounds = candFrames.map((sf) => computeLocalBounds(part, sf));
+  const chosenIndices = new Set<number>();
+
+  for (const st of undercutFaceStats) {
+    let bestIdx = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < candidates.length; i++) {
+      const sf = candFrames[i];
+      const sb = candBounds[i];
+      const midW = 0.5 * (sb.minW + sb.maxW);
+      const spanW = Math.max(1e-6, sb.maxW - sb.minW);
+      let maxAbsDot = 0;
+      let maxSampleW = -Infinity;
+      let unoccluded = 0;
+      const nSamples = st.samplePoints.length;
+      for (let k = 0; k < nSamples; k++) {
+        const sn = st.sampleNormals[k];
+        const sp = st.samplePoints[k];
+        const d = Math.abs(vDot(sn, sf.e3));
+        if (d > maxAbsDot) maxAbsDot = d;
+        const w = toLocal(sp, sf)[2];
+        if (w > maxSampleW) maxSampleW = w;
+        if (rayMesh) {
+          const origin: Point = [
+            sp[0] + sn[0] * 1e-3,
+            sp[1] + sn[1] * 1e-3,
+            sp[2] + sn[2] * 1e-3,
+          ];
+          if (!isRayOccludedByPart(rayMesh, origin, sf.e3, st.faceId, 1e-3)) {
+            unoccluded++;
+          }
+        }
+      }
+      const dotSide = vDot(st.normal, sf.e3);
+      const isFullBore = st.meanNormalLen < 0.05 && maxAbsDot <= 0.25;
+      if (!isFullBore && dotSide < -sinMinDraft) continue;
+      const visFrac = rayMesh && nSamples > 0 ? unoccluded / nSamples : 1;
+      if (rayMesh && visFrac <= 0.5) continue;
+      const faceW = toLocal(st.centroid, sf)[2];
+      const extFrac = (maxSampleW - midW) / (0.5 * spanW);
+      const centFrac = (faceW - midW) / (0.5 * spanW);
+      const alignedBonus = isFullBore || maxAbsDot <= 0.25 ? 0.5 : Math.max(0, dotSide);
+      const score = visFrac * 4.0 + alignedBonus + 0.5 * extFrac + 0.25 * centFrac;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      chosenIndices.add(bestIdx);
+    }
+  }
+
+  return [...chosenIndices].sort((a, b) => a - b).map((idx) => candidates[idx]);
+}
+
 /**
  * Executes an exact B-Rep Mold Core / Cavity / Side-Core tooling split:
  * 1. Classifies faces via ray-visibility occlusion along `±pullDirection`.
@@ -1995,12 +2549,27 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   const rayMesh = buildRayMeshAccelerator(options.part);
   const bounds = computeLocalBounds(options.part, frame);
   const faceClassifications = classifyMoldFacesInternal(options.part, frame, minDraftAngleDeg, rayMesh);
+
+  const warnings: string[] = [];
+  let effectivePartingZOverride = options.partingZOverride;
+  let partingZClamped = false;
+  if (effectivePartingZOverride !== undefined) {
+    const clamped = Math.max(bounds.minW, Math.min(bounds.maxW, effectivePartingZOverride));
+    if (Math.abs(clamped - effectivePartingZOverride) > 1e-9) {
+      partingZClamped = true;
+      warnings.push(
+        `[PARTING_Z_CLAMPED] partingZOverride (${effectivePartingZOverride} mm) is outside part pull bounds [${bounds.minW}, ${bounds.maxW}] mm and was clamped to ${clamped} mm`,
+      );
+      effectivePartingZOverride = clamped;
+    }
+  }
+
   const psRes = buildMoldPartingAndShutOffsInternal(
     options.part,
     frame,
     padXY,
     partingMode,
-    options.partingZOverride,
+    effectivePartingZOverride,
     minDraftAngleDeg,
     faceClassifications,
     bounds,
@@ -2053,15 +2622,7 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       .filter((fc) => fc.category === 'undercut')
       .map((fc) => fc.faceId),
   );
-  const undercutFaceStats: Array<{
-    readonly faceId: string;
-    readonly meanNormal: Point;
-    readonly meanNormalLen: number;
-    readonly normal: Point;
-    readonly centroid: Point;
-    readonly sampleNormals: readonly Point[];
-    readonly samplePoints: readonly Point[];
-  }> = [];
+  const undercutFaceStats: UndercutFaceStat[] = [];
   for (const face of options.part.faces) {
     if (!undercutFaceIdSet.has(face.id)) continue;
     const samples = collectFaceSamples(face, rayMesh);
@@ -2074,8 +2635,13 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     }
     const meanNormal: Point = [nx / samples.length, ny / samples.length, nz / samples.length];
     const meanNormalLen = vLen(meanNormal);
+    const analyticAxis: Point | null =
+      face.analytic && ('axis' in face.analytic) && Array.isArray(face.analytic.axis)
+        ? [face.analytic.axis[0], face.analytic.axis[1], face.analytic.axis[2]]
+        : null;
     undercutFaceStats.push({
       faceId: face.id,
+      analyticAxis,
       meanNormal,
       meanNormalLen,
       normal: meanNormalLen > 1e-6 ? vNorm(meanNormal) : ([0, 0, 0] as Point),
@@ -2096,7 +2662,17 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     readonly inCoreOnly: boolean;
   }
   const activeSliders: ActiveSliderEntry[] = [];
-  const sideDirs = options.sideCoreDirections ?? [];
+  let autoInferredSideCoreDirections: Point[] = [];
+  const explicitSideDirs = options.sideCoreDirections ?? [];
+  const sideDirs = explicitSideDirs.length > 0
+    ? explicitSideDirs
+    : (autoInferredSideCoreDirections = inferOrthogonalSideCoreDirections(
+        options.part,
+        frame,
+        undercutFaceStats,
+        rayMesh,
+        sinMinDraft,
+      ));
   const minSliderSpan = Math.max(0.5, Math.min(2, padXY * 0.25));
 
   const sideFrames = sideDirs.map((dir) => buildPullFrame(dir));
@@ -2318,83 +2894,150 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   }
 
   if (partIsSolid) {
+    const shutOffCutWs = extractInteriorShutOffHeights(psRes.shutOffs, frame, bounds, partingW);
+    const cavLevels = [
+      partingW,
+      ...shutOffCutWs.filter((w) => w > partingW + 1e-3 && w < outMaxW - 1e-3),
+      outMaxW,
+    ];
+    const coreLevels = [
+      outMinW,
+      ...shutOffCutWs.filter((w) => w > outMinW + 1e-3 && w < partingW - 1e-3),
+      partingW,
+    ];
+
     const allSlidersSingleHalf = activeSliders.every((s) => s.inCavityOnly || s.inCoreOnly);
+    const cavityLumps: Brep[] = [];
+    const coreLumps: Brep[] = [];
+    let lumpsFromCavVol = 0;
+    let lumpsFromCoreVol = 0;
+
+    const processHalfSlabs = (
+      levels: readonly number[],
+      halfTag: 'cavity' | 'core',
+      slidersForHalf: readonly ActiveSliderEntry[],
+      applySlidersBeforePart: boolean,
+    ): boolean => {
+      let anyNonEmptyBeforePart = false;
+      for (let li = 0; li + 1 < levels.length; li++) {
+        const w0 = levels[li];
+        const w1 = levels[li + 1];
+        if (w1 - w0 <= 1e-6) continue;
+        let slab = levels.length === 2
+          ? (halfTag === 'cavity' ? cavityBlank : coreBlank)
+          : buildBoxBrepInFrame(`${id}_${halfTag}_slab${li}`, frame, outMinU, outMaxU, outMinV, outMaxV, w0, w1);
+
+        if (applySlidersBeforePart) {
+          let consumed = false;
+          for (const s of slidersForHalf) {
+            const nextSlab = subtractSolidIfOverlapping(slab, s.envelope, `${id}_${halfTag}_s${li}_sc${s.index}`, false);
+            if (nextSlab.kind === 'empty') {
+              consumed = true;
+              break;
+            }
+            slab = nextSlab.brep;
+          }
+          if (consumed) continue;
+        }
+        anyNonEmptyBeforePart = true;
+
+        const sub = subtractSolidIfOverlapping(slab, options.part, `${id}_${halfTag}_s${li}_part`, false);
+        if (sub.kind === 'empty') continue;
+        let piece = sub.brep;
+
+        if (!applySlidersBeforePart) {
+          let consumed = false;
+          for (const s of slidersForHalf) {
+            const nextPiece = subtractSolidIfOverlapping(piece, s.envelope, `${id}_${halfTag}_s${li}_sc${s.index}`, false);
+            if (nextPiece.kind === 'empty') {
+              consumed = true;
+              break;
+            }
+            piece = nextPiece.brep;
+          }
+          if (consumed) continue;
+        }
+
+        const lumps = splitBrepIntoConnectedSolids(piece, `${id}_${halfTag}_s${li}`);
+        for (const lump of lumps) {
+          const vol = safeVolume(lump);
+          if (vol <= 1e-6) continue;
+          if (halfTag === 'cavity') lumpsFromCavVol += vol;
+          else lumpsFromCoreVol += vol;
+
+          const assigned = lumps.length > 1 || levels.length > 2
+            ? classifyMoldLump(lump, rayMesh, frame, partingW, halfTag)
+            : halfTag;
+          if (assigned === 'cavity') cavityLumps.push(lump);
+          else coreLumps.push(lump);
+        }
+      }
+      return anyNonEmptyBeforePart;
+    };
+
     if (allSlidersSingleHalf) {
-      // Subtract planar slider envelopes from the 6-face cavity/core blanks BEFORE subtracting `options.part`
-      // once from each half: (B \ P) \ E = (B \ E) \ P, replacing curved-vs-box Booleans with planar box subtractions (#5100).
-      let cavityPrePart = cavityBlank;
-      let corePrePart = coreBlank;
-      let cavitySliderVol = 0;
-      let coreSliderVol = 0;
-      for (const s of activeSliders) {
-        if (s.inCavityOnly) {
-          const nextCav = subtractSolidIfOverlapping(cavityPrePart, s.envelope, `${id}_cavity_sc${s.index}`, false);
-          if (nextCav.kind === 'empty') {
-            throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider "${s.id}" completely consumed cavity half "${id}_cavity_sc${s.index}"`);
-          }
-          cavityPrePart = nextCav.brep;
-          cavitySliderVol += s.volumeMM3;
-        } else {
-          const nextCore = subtractSolidIfOverlapping(corePrePart, s.envelope, `${id}_core_sc${s.index}`, false);
-          if (nextCore.kind === 'empty') {
-            throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider "${s.id}" completely consumed core half "${id}_core_sc${s.index}"`);
-          }
-          corePrePart = nextCore.brep;
-          coreSliderVol += s.volumeMM3;
-        }
-      }
+      const cavSliders = activeSliders.filter((s) => s.inCavityOnly);
+      const coreSliders = activeSliders.filter((s) => s.inCoreOnly);
+      const cavSliderVol = cavSliders.reduce((acc, s) => acc + s.volumeMM3, 0);
+      const coreSliderVol = coreSliders.reduce((acc, s) => acc + s.volumeMM3, 0);
 
-      const cavSub = subtractSolidIfOverlapping(cavityPrePart, options.part, `${id}_cavity_part`, false);
-      if (cavSub.kind === 'empty') {
+      const cavHadSteel = processHalfSlabs(cavLevels, 'cavity', cavSliders, true);
+      if (!cavHadSteel) {
+        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed cavity half "${id}_cavity"`);
+      }
+      const coreHadSteel = processHalfSlabs(coreLevels, 'core', coreSliders, true);
+      if (!coreHadSteel) {
+        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed core half "${id}_core"`);
+      }
+      if (cavityLumps.length === 0) {
         throw new Error(`[MOLD_BOOLEAN_FAILED] cavity blank "${id}_cavity_part" was completely consumed by part`);
       }
-      cavitySolid = cavSub.brep;
-      cavityVol = cavSub.kind === 'subtracted' ? cavSub.volume : safeVolume(cavitySolid);
-
-      const coreSub = subtractSolidIfOverlapping(corePrePart, options.part, `${id}_core_part`, false);
-      if (coreSub.kind === 'empty') {
+      if (coreLumps.length === 0) {
         throw new Error(`[MOLD_BOOLEAN_FAILED] core blank "${id}_core_part" was completely consumed by part`);
       }
-      coreSolid = coreSub.brep;
-      coreVol = coreSub.kind === 'subtracted' ? coreSub.volume : safeVolume(coreSolid);
 
-      cavityPocket = Math.max(0, cavityBlankVol - cavityVol - cavitySliderVol);
-      corePocket = Math.max(0, coreBlankVol - coreVol - coreSliderVol);
+      cavitySolid = unionMoldLumps(cavityLumps, `${id}_cavity`);
+      coreSolid = unionMoldLumps(coreLumps, `${id}_core`);
+      cavityVol = safeVolume(cavitySolid);
+      coreVol = safeVolume(coreSolid);
+      cavityPocket = Math.max(0, cavityBlankVol - lumpsFromCavVol - cavSliderVol);
+      corePocket = Math.max(0, coreBlankVol - lumpsFromCoreVol - coreSliderVol);
     } else {
-      // Straddling slider crosses partingW: subtract `options.part` first so cavityPocket & corePocket
-      // remain exact per-half part volumes, then subtract planar slider envelopes (not curved sliders).
-      const cavSub = subtractSolidIfOverlapping(cavityBlank, options.part, `${id}_cavity_part`, false);
-      if (cavSub.kind === 'empty') {
+      // Straddling slider crosses partingW: compute per-half part pockets before sliders, then subtract planar slider envelopes.
+      const cavPre = subtractSolidIfOverlapping(cavityBlank, options.part, `${id}_cavity_part_pre`, false);
+      if (cavPre.kind === 'empty') {
         throw new Error(`[MOLD_BOOLEAN_FAILED] cavity blank "${id}_cavity_part" was completely consumed by part`);
       }
-      cavitySolid = cavSub.brep;
-      cavityVol = cavSub.kind === 'subtracted' ? cavSub.volume : cavityBlankVol;
-
-      const coreSub = subtractSolidIfOverlapping(coreBlank, options.part, `${id}_core_part`, false);
-      if (coreSub.kind === 'empty') {
+      const corePre = subtractSolidIfOverlapping(coreBlank, options.part, `${id}_core_part_pre`, false);
+      if (corePre.kind === 'empty') {
         throw new Error(`[MOLD_BOOLEAN_FAILED] core blank "${id}_core_part" was completely consumed by part`);
       }
-      coreSolid = coreSub.brep;
-      coreVol = coreSub.kind === 'subtracted' ? coreSub.volume : coreBlankVol;
+      cavityPocket = Math.max(0, cavityBlankVol - (cavPre.kind === 'subtracted' ? cavPre.volume : cavityBlankVol));
+      corePocket = Math.max(0, coreBlankVol - (corePre.kind === 'subtracted' ? corePre.volume : coreBlankVol));
 
-      cavityPocket = Math.max(0, cavityBlankVol - cavityVol);
-      corePocket = Math.max(0, coreBlankVol - coreVol);
-
-      for (const s of activeSliders) {
-        const nextCav = subtractSolidIfOverlapping(cavitySolid, s.envelope, `${id}_cavity_sc${s.index}`, false);
-        if (nextCav.kind === 'empty') {
-          throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider "${s.id}" completely consumed cavity half "${id}_cavity_sc${s.index}"`);
-        }
-        const nextCore = subtractSolidIfOverlapping(coreSolid, s.envelope, `${id}_core_sc${s.index}`, false);
-        if (nextCore.kind === 'empty') {
-          throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider "${s.id}" completely consumed core half "${id}_core_sc${s.index}"`);
-        }
-        cavitySolid = nextCav.brep;
-        if (nextCav.kind === 'subtracted') cavityVol = nextCav.volume;
-        coreSolid = nextCore.brep;
-        if (nextCore.kind === 'subtracted') coreVol = nextCore.volume;
+      processHalfSlabs(cavLevels, 'cavity', activeSliders, false);
+      processHalfSlabs(coreLevels, 'core', activeSliders, false);
+      if (cavityLumps.length === 0) {
+        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed cavity half "${id}_cavity"`);
       }
+      if (coreLumps.length === 0) {
+        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed core half "${id}_core"`);
+      }
+      cavitySolid = unionMoldLumps(cavityLumps, `${id}_cavity`);
+      coreSolid = unionMoldLumps(coreLumps, `${id}_core`);
+      cavityVol = safeVolume(cavitySolid);
+      coreVol = safeVolume(coreSolid);
     }
+  }
+
+  const claimedUndercutIds = new Set(sideCoreSolids.flatMap((sc) => sc.undercutFaceIds));
+  const unresolvedUndercutFaceIds = undercutFaceStats
+    .map((st) => st.faceId)
+    .filter((fid) => !claimedUndercutIds.has(fid));
+  if (unresolvedUndercutFaceIds.length > 0) {
+    warnings.push(
+      `[UNRESOLVED_UNDERCUT] ${unresolvedUndercutFaceIds.length} undercut face(s) could not be freed by orthogonal side-core sliders (die-lock risk): ${unresolvedUndercutFaceIds.join(', ')}`,
+    );
   }
 
   const cavityCheck = checkBrep(cavitySolid, { strict: true });
@@ -2433,5 +3076,9 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       core: coreCheck.valid,
       sideCores: sideCoresValid,
     },
+    warnings,
+    unresolvedUndercutFaceIds,
+    autoInferredSideCoreDirections,
+    partingZClamped,
   };
 }
