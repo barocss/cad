@@ -31,20 +31,44 @@ function cleanZero(v: number): number {
   return Object.is(v, -0) ? 0 : v;
 }
 
-function makeBounds(minX: number, minY: number, maxX: number, maxY: number): Bounds2D {
+function isFinitePt(p: readonly number[] | undefined): p is readonly [number, number] {
+  return Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+}
+
+function isFiniteBox(box: Bounds2D | null | undefined): box is Bounds2D {
+  if (!box) return false;
+  if (!Number.isFinite(box.minX) || !Number.isFinite(box.minY) || !Number.isFinite(box.maxX) || !Number.isFinite(box.maxY)) {
+    return false;
+  }
+  if (box.width !== undefined && !Number.isFinite(box.width)) return false;
+  if (box.height !== undefined && !Number.isFinite(box.height)) return false;
+  return true;
+}
+
+function makeBounds(minX: number, minY: number, maxX: number, maxY: number): Bounds2D | null {
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    return null;
+  }
   const x0 = cleanZero(Math.min(minX, maxX));
   const x1 = cleanZero(Math.max(minX, maxX));
   const y0 = cleanZero(Math.min(minY, maxY));
   const y1 = cleanZero(Math.max(minY, maxY));
+  const cx = cleanZero((x0 + x1) * 0.5);
+  const cy = cleanZero((y0 + y1) * 0.5);
+  const width = cleanZero(x1 - x0);
+  const height = cleanZero(y1 - y0);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null;
+  }
   return {
     minX: x0,
     minY: y0,
     maxX: x1,
     maxY: y1,
-    cx: cleanZero((x0 + x1) * 0.5),
-    cy: cleanZero((y0 + y1) * 0.5),
-    width: cleanZero(x1 - x0),
-    height: cleanZero(y1 - y0),
+    cx,
+    cy,
+    width,
+    height,
   };
 }
 
@@ -236,6 +260,7 @@ export function promoteCircleToFourArcPolygon(
 export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
   switch (shape.kind) {
     case 'circle':
+      if (!isFinitePt(shape.c) || !Number.isFinite(shape.r) || shape.r < 0) return null;
       return makeBounds(
         shape.c[0] - shape.r,
         shape.c[1] - shape.r,
@@ -243,8 +268,10 @@ export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
         shape.c[1] + shape.r,
       );
     case 'rectangle':
+      if (!isFinitePt(shape.a) || !isFinitePt(shape.b)) return null;
       return makeBounds(shape.a[0], shape.a[1], shape.b[0], shape.b[1]);
     case 'slot': {
+      if (!isFinitePt(shape.a) || !isFinitePt(shape.b) || !Number.isFinite(shape.r) || shape.r < 0) return null;
       const minX = Math.min(shape.a[0], shape.b[0]) - shape.r;
       const maxX = Math.max(shape.a[0], shape.b[0]) + shape.r;
       const minY = Math.min(shape.a[1], shape.b[1]) - shape.r;
@@ -255,6 +282,7 @@ export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
       if (shape.points.length === 0) return null;
       const acc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
       for (let i = 0; i < shape.points.length; i++) {
+        if (!isFinitePt(shape.points[i])) return null;
         includePt(acc, shape.points[i][0], shape.points[i][1]);
       }
       const n = shape.points.length;
@@ -270,6 +298,7 @@ export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
           continue;
         }
         const bulge = shape.bulges?.[i] ?? 0;
+        if (!Number.isFinite(bulge)) return null;
         if (Math.abs(bulge) >= 1e-6) {
           includeBulgeArcBounds(a, b, bulge, acc);
         }
@@ -277,6 +306,7 @@ export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
       if (shape.circles) {
         for (let i = 0; i < shape.circles.length; i++) {
           const hole = shape.circles[i];
+          if (!isFinitePt(hole.c) || !Number.isFinite(hole.r) || hole.r < 0) return null;
           includePt(acc, hole.c[0] - hole.r, hole.c[1] - hole.r);
           includePt(acc, hole.c[0] + hole.r, hole.c[1] + hole.r);
         }
@@ -285,7 +315,7 @@ export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
     }
     case 'bezier': {
       const poles = shape.poles;
-      if (poles.length === 0) return null;
+      if (poles.length === 0 || poles.some(p => !isFinitePt(p))) return null;
       if (poles.length === 4) {
         const bb = cubicBezierTightBounds(poles[0], poles[1], poles[2], poles[3]);
         return makeBounds(bb.min[0], bb.min[1], bb.max[0], bb.max[1]);
@@ -314,6 +344,7 @@ export function computeShapeBounds(shape: SketchShape): Bounds2D | null {
       return Number.isFinite(acc.minX) ? makeBounds(acc.minX, acc.minY, acc.maxX, acc.maxY) : null;
     }
     case 'text': {
+      if (!isFinitePt(shape.at) || !Number.isFinite(shape.size) || shape.size <= 0) return null;
       const preview = textShapePreviewOutlines(shape);
       if (
         preview?.bounds &&
@@ -489,6 +520,7 @@ function mapBezierSegments(
 
 /** Translate any `SketchShape` analytically by `(dx, dy)` in mm. */
 export function translateShape(shape: SketchShape, dx: number, dy: number): SketchShape {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return shape;
   if (Math.abs(dx) < EPS && Math.abs(dy) < EPS) return shape;
   const move = (p: readonly [number, number]): [number, number] => [cleanZero(p[0] + dx), cleanZero(p[1] + dy)];
   switch (shape.kind) {
@@ -536,7 +568,7 @@ export function scaleShapeProportionally(
   factor: number,
   anchor: P2,
 ): SketchShape {
-  if (!Number.isFinite(factor) || factor <= 0) return shape;
+  if (!Number.isFinite(factor) || factor <= 0 || !isFinitePt(anchor)) return shape;
   if (Math.abs(factor - 1) < EPS) return shape;
   const mapPt = (p: readonly [number, number]): [number, number] => [
     cleanZero(anchor[0] + (p[0] - anchor[0]) * factor),
@@ -599,17 +631,25 @@ export function scaleShapeFromBox(
   baseBox: Bounds2D,
   nextBox: Bounds2D,
 ): SketchShape {
-  const sx = baseBox.width > EPS ? nextBox.width / baseBox.width : 1;
-  const sy = baseBox.height > EPS ? nextBox.height / baseBox.height : 1;
+  if (!isFiniteBox(baseBox) || !isFiniteBox(nextBox)) return shape;
+  const baseW = Number.isFinite(baseBox.width) ? baseBox.width : baseBox.maxX - baseBox.minX;
+  const baseH = Number.isFinite(baseBox.height) ? baseBox.height : baseBox.maxY - baseBox.minY;
+  const nextW = Number.isFinite(nextBox.width) ? nextBox.width : nextBox.maxX - nextBox.minX;
+  const nextH = Number.isFinite(nextBox.height) ? nextBox.height : nextBox.maxY - nextBox.minY;
+  if (!Number.isFinite(baseW) || !Number.isFinite(baseH) || !Number.isFinite(nextW) || !Number.isFinite(nextH)) {
+    return shape;
+  }
+  const sx = baseW > EPS ? nextW / baseW : 1;
+  const sy = baseH > EPS ? nextH / baseH : 1;
   const mapPt = (p: readonly [number, number]): [number, number] => [
-    cleanZero(nextBox.minX + (baseBox.width > EPS ? ((p[0] - baseBox.minX) / baseBox.width) * nextBox.width : 0)),
-    cleanZero(nextBox.minY + (baseBox.height > EPS ? ((p[1] - baseBox.minY) / baseBox.height) * nextBox.height : 0)),
+    cleanZero(nextBox.minX + (baseW > EPS ? ((p[0] - baseBox.minX) / baseW) * nextW : 0)),
+    cleanZero(nextBox.minY + (baseH > EPS ? ((p[1] - baseBox.minY) / baseH) * nextH : 0)),
   ];
 
   switch (shape.kind) {
     case 'circle': {
-      const wChanged = Math.abs(nextBox.width - baseBox.width) > 1e-6;
-      const hChanged = Math.abs(nextBox.height - baseBox.height) > 1e-6;
+      const wChanged = Math.abs(nextW - baseW) > 1e-6;
+      const hChanged = Math.abs(nextH - baseH) > 1e-6;
       const scaleFactor = wChanged && !hChanged ? sx : hChanged && !wChanged ? sy : (sx + sy) * 0.5;
       return { ...shape, c: mapPt(shape.c), r: Math.max(1e-4, shape.r * scaleFactor), expressions: undefined };
     }
@@ -657,7 +697,7 @@ export function scaleShapeFromBox(
 
 /** Rotate any `SketchShape` analytically by `angleDeg` around `center`. */
 export function rotateShapeAround(shape: SketchShape, center: P2, angleDeg: number): SketchShape {
-  if (!Number.isFinite(angleDeg) || Math.abs(angleDeg) < 1e-9) return shape;
+  if (!isFinitePt(center) || !Number.isFinite(angleDeg) || Math.abs(angleDeg) < 1e-9) return shape;
   const rad = (angleDeg * Math.PI) / 180;
   const cosA = Math.cos(rad);
   const sinA = Math.sin(rad);
@@ -742,6 +782,7 @@ export function flipShapeAcrossAxis(
   axis: 'horizontal' | 'vertical',
   center: P2,
 ): SketchShape {
+  if (!isFinitePt(center)) return shape;
   const flipPt = (p: readonly [number, number]): [number, number] =>
     axis === 'horizontal'
       ? [cleanZero(2 * center[0] - p[0]), p[1]]

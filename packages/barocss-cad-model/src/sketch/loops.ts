@@ -49,8 +49,13 @@ function scaleDimExpr(expr: string, factor: number, neg = false): Dim {
   return base;
 }
 
+function isFinitePt2(p: readonly number[] | undefined): p is [number, number] {
+  return Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+}
+
 export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, number>> = {}): SketchNode | null {
   if (s.kind === 'rectangle') {
+    if (!isFinitePt2(s.a) || !isFinitePt2(s.b)) return null;
     if (Math.abs(s.a[0] - s.b[0]) < 1 || Math.abs(s.a[1] - s.b[1]) < 1) return null;
     const loX = Math.min(s.a[0], s.b[0]), hiX = Math.max(s.a[0], s.b[0]);
     const loY = Math.min(s.a[1], s.b[1]), hiY = Math.max(s.a[1], s.b[1]);
@@ -77,6 +82,7 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
     return { kind: 'sketch', profile: 'rectangle', min: [min0, min1], max: [max0, max1] };
   }
   if (s.kind === 'circle') {
+    if (!isFinitePt2(s.c) || !Number.isFinite(s.r) || !(s.r > 0)) return null;
     let radius: Dim = s.r;
     if (s.expressions?.diameter) radius = scaleDimExpr(s.expressions.diameter, 0.5, false);
     else if (s.expressions?.radius) radius = dimFromExpression(s.expressions.radius);
@@ -99,11 +105,12 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
     };
   }
   if (s.kind === 'slot') {
-    if (!(s.r > 0 && (s.a[0] !== s.b[0] || s.a[1] !== s.b[1]))) return null;
+    if (!isFinitePt2(s.a) || !isFinitePt2(s.b) || !Number.isFinite(s.r) || !(s.r > 0 && (s.a[0] !== s.b[0] || s.a[1] !== s.b[1]))) return null;
     const exprs = s.expressions && (s.expressions.length || s.expressions.width) ? { ...s.expressions } : undefined;
     return { kind: 'sketch', profile: 'loop', segments: slotSegments(s.a, s.b, s.r), slot: { a: [...s.a], b: [...s.b], r: s.r, ...(exprs ? { expressions: exprs } : {}) } };
   }
   if (!s.closed || s.pending) return null;
+  if (s.points.length < 2 || !s.points.every(isFinitePt2) || (s.bulges && !s.bulges.every(Number.isFinite))) return null;
   const rect = rectangleNode(s); if (rect) return rect;
   // Straight convex outlines keep the polygon path (all features); concave or curved ones become a line + arc + NURBS loop.
   const hasBeziers = (s.beziers ?? []).some(Boolean);

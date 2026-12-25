@@ -27,6 +27,12 @@ const REVERSE_DEP_TEST_MAP = [
       'packages/barocss-cad-cli/test/mcp-cae-tools.test.ts',
     ],
   },
+  {
+    prefix: 'packages/barocss-cad-model/src/sketch/',
+    tests: [
+      'packages/barocss-cad-model/test/sketch-operation-matrix.test.ts',
+    ],
+  },
 ];
 
 function tryGit(args, cwd = REPO_ROOT) {

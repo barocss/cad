@@ -126,3 +126,20 @@ test('planChangedTestRuns includes downstream barocss-cad-cli CAE tests when bar
     'mcp-cae-tools.test.ts',
   ]);
 });
+
+test('planChangedTestRuns always includes sketch-operation-matrix.test.ts when barocss-cad-model/src/sketch/ changes', () => {
+  const existing = [
+    'packages/barocss-cad-model/scripts/test.mjs',
+    'packages/barocss-cad-model/test/sketch-operation-matrix.test.ts',
+  ];
+  const plans = planChangedTestRuns(
+    ['packages/barocss-cad-model/src/sketch/corner.ts'],
+    { repoRoot: FAKE_ROOT, exists: makeExists(existing), nodeBin: 'node' },
+  );
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0].pkgDir, 'barocss-cad-model');
+  assert.deepEqual(plans[0].args, [
+    'scripts/test.mjs',
+    'sketch-operation-matrix.test.ts',
+  ]);
+});

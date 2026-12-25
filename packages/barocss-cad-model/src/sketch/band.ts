@@ -84,7 +84,24 @@ function gensOf(src: number, segs: Seg[], tags: string[]): Gen[] | 'closed' | 'c
   }
   return Math.abs(turned - TAU) < 1e-6 ? gens : 'convex';
 }
-function sourceOf(shape: SketchShape, ref: string, k: number): Src | 'closed' | 'convex' {
+function isMalformedSourceShape(shape: SketchShape): boolean {
+  if (!shape || typeof shape !== 'object') return true;
+  switch (shape.kind) {
+    case 'circle':
+      return !Array.isArray(shape.c) || shape.c.length < 2 || typeof shape.r !== 'number';
+    case 'rectangle':
+      return !Array.isArray(shape.a) || shape.a.length < 2 || !Array.isArray(shape.b) || shape.b.length < 2;
+    case 'slot':
+      return !Array.isArray(shape.a) || shape.a.length < 2 || !Array.isArray(shape.b) || shape.b.length < 2 || typeof shape.r !== 'number';
+    case 'polygon':
+      return !Array.isArray(shape.points);
+    default:
+      return false;
+  }
+}
+
+function sourceOf(shape: SketchShape, ref: string, k: number): Src | 'closed' | 'convex' | 'malformed' {
+  if (isMalformedSourceShape(shape)) return 'malformed';
   const node = shapeNode(shape);
   if (!node) return 'closed';
   const loop = loopOf(node), tags = tagsOf(shape, loop), raw = toSegs(loop);
@@ -234,6 +251,7 @@ function sourcesOf(shapes: readonly SketchShape[], refs: readonly unknown[]): Sr
       if (e instanceof TypeError) return `source ${ref} is malformed`;
       throw e;
     }
+    if (s === 'malformed') return `source ${ref} is malformed`;
     if (s === 'closed') return `source ${ref} is not a closed shape`;
     if (s === 'convex') return `source ${ref} is not convex (v1 bands wrap convex shapes only)`;
     srcs.push(s);

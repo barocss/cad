@@ -132,6 +132,13 @@ function cloneAndTranslateShape(shape: SketchShape, dx: number, dy: number): Ske
           ? { cp1: translatePoint(bz.cp1, dx, dy), cp2: translatePoint(bz.cp2, dx, dy) }
           : null))
       : undefined;
+    const rules = shape.rules
+      ? shape.rules.map(rule => (
+          rule.kind === 'fix'
+            ? { ...rule, at: translatePoint(rule.at, dx, dy) }
+            : { ...rule }
+        ))
+      : undefined;
     return {
       kind: 'polygon',
       points: shape.points.map(pt => translatePoint(pt, dx, dy)),
@@ -144,6 +151,9 @@ function cloneAndTranslateShape(shape: SketchShape, dx: number, dy: number): Ske
       ...(shape.equalRadii ? { equalRadii: shape.equalRadii.map(([x, y]) => [x, y] as [number, number]) } : {}),
       ...(shape.concentric ? { concentric: shape.concentric.map(([x, y]) => [x, y] as [number, number]) } : {}),
       ...(shape.hv ? { hv: { h: [...shape.hv.h], v: [...shape.hv.v] } } : {}),
+      ...(rules ? { rules } : {}),
+      ...(shape.fromEllipse ? { fromEllipse: true as const } : {}),
+      ...(shape.ellipse ? { ellipse: { ...shape.ellipse, center: translatePoint(shape.ellipse.center, dx, dy) } } : {}),
       ...(shape.circles
         ? { circles: shape.circles.map(c => ({ c: translatePoint(c.c, dx, dy), r: c.r })) }
         : {}),
