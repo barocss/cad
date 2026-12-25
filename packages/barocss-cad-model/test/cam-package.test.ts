@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { emptyDoc, type StudioDoc } from '../src/engine/doc';
 import { dispatchTool, type ChatState } from '../src/chat/tools';
+import { runOutputTool } from '../src/chat/outputs';
 import { NOT_FOR_PRODUCTION } from '../src/machining/cam';
 import { camPackage, type Move, type SetupProgram } from '../src/machining/camPackage';
 
@@ -270,4 +271,26 @@ test('#5456: camPackage evaluates drillToolDiameter / drillTool / operationTools
       (e: unknown) => e instanceof RangeError && e.message.includes('[CAM_INVALID_TOOL]'),
     );
   }
+
+  // End-to-end output_cam_package tool schema + validation passthrough (drillToolDiameter & operationTools)
+  const outDrill8 = await runOutputTool(doc, s.bodies, 'output_cam_package', { toolDiameter: 6, drillToolDiameter: 8 }, evaluate);
+  assert.ok('content' in outDrill8, 'error' in outDrill8 ? outDrill8.error : '');
+  const outPack8 = outDrill8.content.package as ReturnType<typeof camPackage>;
+  assert.equal(outPack8.tool.diameter, 6);
+  assert.equal(outPack8.drillTool?.diameter, 8);
+  assert.equal(outPack8.refusals?.length, 3);
+  assert.deepEqual(outPack8.refusals!.map(r => r.holeDiameterMM).sort((a, b) => a - b), [4, 6, 6]);
+
+  const outPerOp = await runOutputTool(doc, s.bodies, 'output_cam_package', { toolDiameter: 6, operationTools: { [oneHoleId]: 8 } }, evaluate);
+  assert.ok('content' in outPerOp, 'error' in outPerOp ? outPerOp.error : '');
+  const outPackPerOp = outPerOp.content.package as ReturnType<typeof camPackage>;
+  assert.equal(outPackPerOp.refusals?.length, 2);
+  assert.ok(outPackPerOp.refusals!.some(r => r.feature === oneHoleId && r.toolDiameterMM === 8));
+
+  const badOutDrill = await runOutputTool(doc, s.bodies, 'output_cam_package', { drillToolDiameter: -2 }, evaluate);
+  assert.ok('error' in badOutDrill && badOutDrill.error.includes('[OUTPUT_INPUT]'));
+  const badOutOp = await runOutputTool(doc, s.bodies, 'output_cam_package', { operationTools: { [oneHoleId]: 0 } }, evaluate);
+  assert.ok('error' in badOutOp && badOutOp.error.includes('[OUTPUT_INPUT]'));
+  const badOutOpType = await runOutputTool(doc, s.bodies, 'output_cam_package', { operationTools: [8] as unknown as Record<string, number> }, evaluate);
+  assert.ok('error' in badOutOpType && badOutOpType.error.includes('[OUTPUT_INPUT]'));
 });
