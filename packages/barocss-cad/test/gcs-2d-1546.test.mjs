@@ -299,3 +299,122 @@ test('#1546 Phase 2: 60fps interactive soft-drag performance budget (<16.6ms/fra
   const avgMs = (performance.now() - t0) / 60;
   assert.ok(avgMs < 16.6, `expected 60fps interactive drag (<16.6ms/frame), got ${avgMs.toFixed(2)}ms/frame`);
 });
+
+test('#5341 solveGcs2D recovers constrained 40x25 rectangle across large drag perturbations (±30mm & ±100mm)', () => {
+  const makeRect = (dx, dy) => ({
+    points: [
+      { id: 'p0', x: 0, y: 0, fixed: true },
+      { id: 'p1', x: 40 + dx, y: dy },
+      { id: 'p2', x: 40 - dy, y: 25 + dx * 0.5 },
+      { id: 'p3', x: dx * 0.3, y: 25 + dy },
+    ],
+    lines: [
+      { id: 'l0', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'l1', startPointId: 'p1', endPointId: 'p2' },
+      { id: 'l2', startPointId: 'p2', endPointId: 'p3' },
+      { id: 'l3', startPointId: 'p3', endPointId: 'p0' },
+    ],
+    constraints: [
+      { id: 'c0', kind: 'horizontal', lineId: 'l0' },
+      { id: 'c1', kind: 'horizontal', lineId: 'l2' },
+      { id: 'c2', kind: 'vertical', lineId: 'l1' },
+      { id: 'c3', kind: 'vertical', lineId: 'l3' },
+      { id: 'c4', kind: 'length', lineId: 'l0', value: 40 },
+      { id: 'c5', kind: 'length', lineId: 'l1', value: 25 },
+    ],
+  });
+
+  // Exact issue repro
+  const exact = solveGcs2D(makeRect(-9.1, 25.6));
+  assert.equal(exact.converged, true);
+  assert.equal(exact.status, 'fully-constrained');
+  assert.equal(exact.dof, 0);
+  assert.ok(exact.maxResidual < 1e-7, `maxResidual=${exact.maxResidual}`);
+
+  // 25/25 at ±30mm and 25/25 at ±100mm
+  for (const amp of [30, 100]) {
+    for (let i = 0; i < 25; i++) {
+      const dx = Math.sin(i * 1.7 + 0.3) * amp;
+      const dy = Math.cos(i * 2.3 + 0.7) * amp;
+      const r = solveGcs2D(makeRect(dx, dy));
+      assert.equal(r.converged, true, `amp=${amp} i=${i} failed: status=${r.status} maxRes=${r.maxResidual}`);
+      assert.equal(r.status, 'fully-constrained');
+      assert.equal(r.dof, 0);
+      assert.ok(r.maxResidual < 1e-7);
+    }
+  }
+
+  // Genuine geometric conflict still reports status='conflicting'
+  const conflict = solveGcs2D({
+    ...makeRect(-9.1, 25.6),
+    constraints: [
+      ...makeRect(-9.1, 25.6).constraints,
+      { id: 'c_bad', kind: 'length', lineId: 'l2', value: 55 },
+    ],
+  });
+  assert.equal(conflict.converged, false);
+  assert.equal(conflict.status, 'conflicting');
+});
+
+test('#5323 solveGcs2D DOF accuracy for 2 radius-constrained circles and duplicate horizontal constraints', () => {
+  // Case A: 2 circles with only radii constrained -> centers (x1,y1),(x2,y2) are free => DOF = 4
+  const twoCircles = solveGcs2D({
+    points: [
+      { id: 'c0', x: -20, y: 20 },
+      { id: 'c1', x: -10, y: 20 },
+    ],
+    circles: [
+      { id: 'cir0', centerPointId: 'c0', radius: 10 },
+      { id: 'cir1', centerPointId: 'c1', radius: 10 },
+    ],
+    constraints: [
+      { id: 'r0', kind: 'radius', circleId: 'cir0', value: 10 },
+      { id: 'r1', kind: 'radius', circleId: 'cir1', value: 10 },
+    ],
+  });
+  assert.equal(twoCircles.converged, true);
+  assert.equal(twoCircles.unknownCount, 6);
+  assert.equal(twoCircles.rank, 2);
+  assert.equal(twoCircles.dof, 4);
+  assert.equal(twoCircles.status, 'under-constrained');
+  assert.deepEqual(twoCircles.redundantConstraintIds, []);
+
+  // Case B: duplicate horizontal constraint must NOT double-subtract DOF (stays 3, not 2) and reports redundant
+  const baseLine = {
+    points: [
+      { id: 'p0', x: 0, y: 0 },
+      { id: 'p1', x: 20, y: 0 },
+    ],
+    lines: [{ id: 'l0', startPointId: 'p0', endPointId: 'p1' }],
+  };
+  const singleH = solveGcs2D({ ...baseLine, constraints: [{ id: 'h0', kind: 'horizontal', lineId: 'l0' }] });
+  assert.equal(singleH.dof, 3);
+  assert.equal(singleH.rank, 1);
+  assert.deepEqual(singleH.redundantConstraintIds, []);
+
+  const dupH = solveGcs2D({
+    ...baseLine,
+    constraints: [
+      { id: 'h0', kind: 'horizontal', lineId: 'l0' },
+      { id: 'h1', kind: 'horizontal', lineId: 'l0' },
+    ],
+  });
+  assert.equal(dupH.converged, true);
+  assert.equal(dupH.dof, 3, 'duplicate horizontal must not double-subtract DOF');
+  assert.equal(dupH.rank, 1);
+  assert.equal(dupH.status, 'over-constrained');
+  assert.equal(dupH.redundantConstraintIds.length, 1);
+
+  // Case C: fully-fixed line (0 free vars) + horizontal constraint reports redundant
+  const fixedLine = solveGcs2D({
+    points: [
+      { id: 'p0', x: 0, y: 0, fixed: true },
+      { id: 'p1', x: 20, y: 0, fixed: true },
+    ],
+    lines: [{ id: 'l0', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [{ id: 'h0', kind: 'horizontal', lineId: 'l0' }],
+  });
+  assert.equal(fixedLine.dof, 0);
+  assert.equal(fixedLine.status, 'over-constrained');
+  assert.deepEqual(fixedLine.redundantConstraintIds, ['h0']);
+});

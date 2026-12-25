@@ -41,3 +41,22 @@ test('#1546 Phase 2: gcsBridge converts Polygon with HV/lengths/bulged arc, drag
   assert.ok(Math.abs(dragged.shape.points[1][1]) < 1e-6);
   assert.ok(Math.abs(dragged.shape.points[2][1] - 10) < 1e-5);
 });
+
+test('#5323 gcsBridge duplicate HV constraint does not double-subtract DOF and reports redundancy', () => {
+  const baseRect: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [20, 0], [20, 10], [0, 10]],
+    hv: { h: [0], v: [] },
+  };
+  const dupRect: Polygon = {
+    ...baseRect,
+    hv: { h: [0, 0], v: [] },
+  };
+  const dBase = diagnoseSketchWithGcs(baseRect);
+  const dDup = diagnoseSketchWithGcs(dupRect);
+  assert.ok(dBase && dDup);
+  assert.equal(dDup.dof, dBase.dof, 'duplicate horizontal must not reduce DOF');
+  assert.equal(dDup.status, 'over-constrained');
+  assert.equal(dDup.redundantConstraintIds.length, 1);
+});

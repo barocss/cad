@@ -4,7 +4,7 @@ import { bezierCurve, bezierError, bezierPoint, bezierSamples, bezierTangent, we
 import { shapeNode, shapeOutline } from '../src/sketch/loops';
 import { cornersOf } from '../src/sketch/entityIds';
 import { nearestSnap, shapeSnaps } from '../src/sketch/osnap';
-import { extendAt, splitAt, trimAt } from '../src/sketch/trim';
+import { extendAt, joinOpen, splitAt, trimAt } from '../src/sketch/trim';
 import { offsetShape } from '../src/sketch/offset';
 import { sketchDxf } from '../src/sketch/dxf';
 import { startPicking } from '../src/sketch/select';
@@ -202,4 +202,89 @@ test('Select: a current Bezier goes aside like a circle and the profile is picke
   r = pick(null, [bz]); assert.equal(r.shape, null); assert.deepEqual(r.done, [bz]);
   // Without any Bezier nothing changes: the rectangle comes back.
   r = pick(null, [rect]); assert.equal(r.shape?.kind, 'polygon'); assert.deepEqual(r.done, []);
+});
+
+test('#5350 joinOpen preserves cubic Bézier edges on join, close, and reversal (swapping cp1/cp2)', () => {
+  // 1) Straight line + open cubic Bézier -> preserves beziers
+  const openLine: SketchShape = { kind: 'polygon', points: [[0, 0], [10, 0]], closed: false };
+  const openBez: SketchShape = {
+    kind: 'polygon',
+    points: [[10, 0], [20, 0]],
+    bulges: [0],
+    beziers: [{ cp1: [12, 10], cp2: [18, 10] }],
+    closed: false,
+  };
+  const j1 = joinOpen([openLine, openBez], 1e-4);
+  assert.equal(j1.length, 1);
+  assert.equal(j1[0].kind, 'polygon');
+  if (j1[0].kind === 'polygon') {
+    assert.equal(j1[0].closed, false);
+    assert.deepEqual(j1[0].points, [[0, 0], [10, 0], [20, 0]]);
+    assert.deepEqual(j1[0].beziers, [null, { cp1: [12, 10], cp2: [18, 10] }, null]);
+  }
+
+  // 2) Two open cubic Béziers closing into a 2-vertex loop -> preserves both beziers on close
+  const b1: SketchShape = {
+    kind: 'polygon',
+    points: [[0, 0], [20, 0]],
+    bulges: [0],
+    beziers: [{ cp1: [5, 10], cp2: [15, 10] }],
+    closed: false,
+  };
+  const b2: SketchShape = {
+    kind: 'polygon',
+    points: [[20, 0], [0, 0]],
+    bulges: [0],
+    beziers: [{ cp1: [15, -10], cp2: [5, -10] }],
+    closed: false,
+  };
+  const j2 = joinOpen([b1, b2], 1e-4);
+  assert.equal(j2.length, 1);
+  assert.equal(j2[0].kind, 'polygon');
+  if (j2[0].kind === 'polygon') {
+    assert.equal(j2[0].closed, true);
+    assert.deepEqual(j2[0].points, [[0, 0], [20, 0]]);
+    assert.deepEqual(j2[0].beziers, [
+      { cp1: [5, 10], cp2: [15, 10] },
+      { cp1: [15, -10], cp2: [5, -10] },
+    ]);
+  }
+
+  // 3) Line + reversed open cubic Bézier -> reverses points and swaps cp1/cp2
+  const l2: SketchShape = { kind: 'polygon', points: [[0, 0], [20, 0]], closed: false };
+  const bRev: SketchShape = {
+    kind: 'polygon',
+    points: [[30, 10], [20, 0]],
+    bulges: [0],
+    beziers: [{ cp1: [28, 2], cp2: [22, 8] }],
+    closed: false,
+  };
+  const j3 = joinOpen([l2, bRev], 1e-4);
+  assert.equal(j3.length, 1);
+  assert.equal(j3[0].kind, 'polygon');
+  if (j3[0].kind === 'polygon') {
+    assert.equal(j3[0].closed, false);
+    assert.deepEqual(j3[0].points, [[0, 0], [20, 0], [30, 10]]);
+    assert.deepEqual(j3[0].beziers, [null, { cp1: [22, 8], cp2: [28, 2] }, null]);
+  }
+
+  // 4) Two open cubic Béziers meeting tail-to-tail -> reverses second and closes cleanly into 2-vertex loop
+  const b2TailRev: SketchShape = {
+    kind: 'polygon',
+    points: [[0, 0], [20, 0]],
+    bulges: [0],
+    beziers: [{ cp1: [5, -10], cp2: [15, -10] }],
+    closed: false,
+  };
+  const j4 = joinOpen([b1, b2TailRev], 1e-4);
+  assert.equal(j4.length, 1);
+  assert.equal(j4[0].kind, 'polygon');
+  if (j4[0].kind === 'polygon') {
+    assert.equal(j4[0].closed, true);
+    assert.deepEqual(j4[0].points, [[0, 0], [20, 0]]);
+    assert.deepEqual(j4[0].beziers, [
+      { cp1: [5, 10], cp2: [15, 10] },
+      { cp1: [15, -10], cp2: [5, -10] },
+    ]);
+  }
 });

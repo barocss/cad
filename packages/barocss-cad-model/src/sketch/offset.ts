@@ -2,7 +2,13 @@
 // unidirectional or symmetric bidirectional) with self-intersection and collapse diagnostics.
 import { ExtrudedProfileLimits } from '@barocss/cad';
 import type { SketchOffsetCornerStyle, SketchOffsetSide } from '../doc/sketchTypes';
-import type { SketchShape } from './types';
+import type { SketchBezierSegment, SketchShape } from './types';
+import {
+  evaluateCubicBezier2D,
+  evaluateCubicBezierDerivative2D,
+  evaluateCubicBezierSecondDerivative2D,
+  splitCubicBezierDeCasteljau,
+} from './cubicBezierMath';
 import { arcOf, type P2 } from './profile';
 import { r6Signed as r6 } from '../util/round';
 
@@ -264,12 +270,46 @@ interface MovedArc {
   tanEnd: P2;
 }
 
-type MovedPiece = MovedLine | MovedArc;
+interface MovedBezier {
+  kind: 'bezier';
+  origIdx: number;
+  origStart: P2;
+  origEnd: P2;
+  start: P2;
+  end: P2;
+  cp1: P2;
+  cp2: P2;
+  tanStart: P2;
+  tanEnd: P2;
+}
 
-function arcOutlineArea(pts: readonly P2[], bulges?: readonly number[]): number {
+type MovedPiece = MovedLine | MovedArc | MovedBezier;
+
+function cubicBezierSignedArea(p0: P2, c1: P2, c2: P2, p3: P2): number {
+  return (
+    6 * (p0[0] * c1[1] - c1[0] * p0[1]) +
+    3 * (p0[0] * c2[1] - c2[0] * p0[1]) +
+    (p0[0] * p3[1] - p3[0] * p0[1]) +
+    3 * (c1[0] * c2[1] - c2[0] * c1[1]) +
+    3 * (c1[0] * p3[1] - p3[0] * c1[1]) +
+    6 * (c2[0] * p3[1] - p3[0] * c2[1])
+  ) / 20;
+}
+
+function arcOutlineArea(
+  pts: readonly P2[],
+  bulges?: readonly number[],
+  beziers?: readonly (SketchBezierSegment | null)[],
+): number {
   let area = 0;
   for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length], bulge = bulges?.[i] ?? 0;
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const bz = beziers?.[i];
+    if (bz) {
+      area += cubicBezierSignedArea(a, bz.cp1, bz.cp2, b);
+      continue;
+    }
+    const bulge = bulges?.[i] ?? 0;
     area += (a[0] * b[1] - b[0] * a[1]) / 2;
     if (Math.abs(bulge) >= 1e-9) {
       const { radius, sweep } = arcOf(a, b, bulge);
@@ -279,6 +319,171 @@ function arcOutlineArea(pts: readonly P2[], bulges?: readonly number[]): number 
   return area;
 }
 
+function unitDirOrFallback(a: P2, b: P2, f1a: P2, f1b: P2, f2a: P2, f2b: P2): P2 {
+  for (const [p, q] of [[a, b], [f1a, f1b], [f2a, f2b]] as const) {
+    const dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy);
+    if (len > 1e-9) return [dx / len, dy / len];
+  }
+  return [1, 0];
+}
+
+function offsetCubicBezierPieces(
+  origIdx: number,
+  p0: P2,
+  c1: P2,
+  c2: P2,
+  p3: P2,
+  d: number,
+  outSign: number,
+  normalOf: (t: P2) => P2,
+  depth: number,
+  out: MovedBezier[],
+): 'ok' | 'radius-neg' | 'radius-min' {
+  // Check evolute / center-of-curvature inversion along the cubic segment.
+  for (let s = 0; s <= 8; s++) {
+    const t = s / 8;
+    const d1 = evaluateCubicBezierDerivative2D(p0, c1, c2, p3, t);
+    const speed = Math.hypot(d1[0], d1[1]);
+    if (speed > 1e-8) {
+      const d2 = evaluateCubicBezierSecondDerivative2D(p0, c1, c2, p3, t);
+      const kappa = (d1[0] * d2[1] - d1[1] * d2[0]) / (speed * speed * speed);
+      const factor = 1 + d * outSign * kappa;
+      if (!Number.isFinite(factor) || factor <= 1e-5) {
+        return 'radius-neg';
+      }
+      if (d * outSign * kappa < 0 && Math.abs(kappa) > 1e-9 && factor / Math.abs(kappa) <= MIN_RADIUS_MM) {
+        return 'radius-min';
+      }
+    }
+  }
+
+  const t0 = unitDirOrFallback(p0, c1, p0, c2, p0, p3);
+  const t1 = unitDirOrFallback(c2, p3, c1, p3, p0, p3);
+  const n0 = normalOf(t0);
+  const n1 = normalOf(t1);
+  const q0: P2 = [p0[0] + d * n0[0], p0[1] + d * n0[1]];
+  const q3: P2 = [p3[0] + d * n1[0], p3[1] + d * n1[1]];
+
+  // Compute Hermite curvature-scaled fallback control points (exact position & tangent at endpoints).
+  const kappaAt = (t: number): number => {
+    const d1 = evaluateCubicBezierDerivative2D(p0, c1, c2, p3, t);
+    const speed = Math.hypot(d1[0], d1[1]);
+    if (speed <= 1e-8) return 0;
+    const d2 = evaluateCubicBezierSecondDerivative2D(p0, c1, c2, p3, t);
+    return (d1[0] * d2[1] - d1[1] * d2[0]) / (speed * speed * speed);
+  };
+  const scale0 = Math.max(0.05, 1 + d * outSign * kappaAt(0));
+  const scale1 = Math.max(0.05, 1 + d * outSign * kappaAt(1));
+  const hermiteD1: P2 = [q0[0] + scale0 * (c1[0] - p0[0]), q0[1] + scale0 * (c1[1] - p0[1])];
+  const hermiteD2: P2 = [q3[0] - scale1 * (p3[0] - c2[0]), q3[1] - scale1 * (p3[1] - c2[1])];
+
+  // Tiller-Hanson control-polygon offset intersection, falling back to Hermite when legs are nearly parallel or flipped.
+  let d1: P2 = hermiteD1;
+  let d2: P2 = hermiteD2;
+  const midDx = c2[0] - c1[0], midDy = c2[1] - c1[1], midLen = Math.hypot(midDx, midDy);
+  if (midLen > 1e-8) {
+    const tm: P2 = [midDx / midLen, midDy / midLen];
+    const nm = normalOf(tm);
+    const m0: P2 = [c1[0] + d * nm[0], c1[1] + d * nm[1]];
+    const m1: P2 = [c2[0] + d * nm[0], c2[1] + d * nm[1]];
+    const i1 = meet({ kind: 'line', p: q0, dir: t0 }, { kind: 'line', p: m0, dir: tm });
+    if (i1.length > 0) {
+      const cand = i1[0];
+      const proj = (cand[0] - q0[0]) * t0[0] + (cand[1] - q0[1]) * t0[1];
+      const maxArm = Math.max(1e-3, Math.hypot(c1[0] - p0[0], c1[1] - p0[1]) * 4 + Math.abs(d) * 4);
+      if (proj > 0 && proj <= maxArm) d1 = cand;
+    }
+    const i2 = meet({ kind: 'line', p: m1, dir: tm }, { kind: 'line', p: q3, dir: t1 });
+    if (i2.length > 0) {
+      const cand = i2[0];
+      const proj = (q3[0] - cand[0]) * t1[0] + (q3[1] - cand[1]) * t1[1];
+      const maxArm = Math.max(1e-3, Math.hypot(p3[0] - c2[0], p3[1] - c2[1]) * 4 + Math.abs(d) * 4);
+      if (proj > 0 && proj <= maxArm) d2 = cand;
+    }
+  }
+
+  // Adaptive accuracy check at interior parameters; subdivide via De Casteljau if needed.
+  const errTol = Math.max(0.02, 0.005 * Math.abs(d));
+  let maxErr = 0;
+  for (const t of [0.25, 0.5, 0.75]) {
+    const pt = evaluateCubicBezier2D(p0, c1, c2, p3, t);
+    const der = evaluateCubicBezierDerivative2D(p0, c1, c2, p3, t);
+    const speed = Math.hypot(der[0], der[1]);
+    if (speed > 1e-8) {
+      const nrm = normalOf([der[0] / speed, der[1] / speed]);
+      const exact: P2 = [pt[0] + d * nrm[0], pt[1] + d * nrm[1]];
+      const approx = evaluateCubicBezier2D(q0, d1, d2, q3, t);
+      const err = Math.hypot(approx[0] - exact[0], approx[1] - exact[1]);
+      if (err > maxErr) maxErr = err;
+    }
+  }
+
+  if (maxErr > errTol && depth < 3) {
+    const sub = splitCubicBezierDeCasteljau(p0, c1, c2, p3, 0.5);
+    const rL = offsetCubicBezierPieces(origIdx, sub.left[0], sub.left[1], sub.left[2], sub.left[3], d, outSign, normalOf, depth + 1, out);
+    if (rL !== 'ok') return rL;
+    return offsetCubicBezierPieces(origIdx, sub.right[0], sub.right[1], sub.right[2], sub.right[3], d, outSign, normalOf, depth + 1, out);
+  }
+
+  out.push({
+    kind: 'bezier',
+    origIdx,
+    origStart: p0,
+    origEnd: p3,
+    start: q0,
+    end: q3,
+    cp1: d1,
+    cp2: d2,
+    tanStart: t0,
+    tanEnd: t1,
+  });
+  return 'ok';
+}
+
+function sampleClosedPolygonLoop(
+  pts: readonly P2[],
+  bulges?: readonly number[],
+  beziers?: readonly (SketchBezierSegment | null)[],
+): P2[] {
+  const out: P2[] = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const bz = beziers?.[i];
+    if (bz) {
+      for (let k = 0; k < 16; k++) {
+        out.push(evaluateCubicBezier2D(a, bz.cp1, bz.cp2, b, k / 16));
+      }
+      continue;
+    }
+    const bulge = bulges?.[i] ?? 0;
+    if (Math.abs(bulge) >= 1e-9) {
+      const { center, radius, start, sweep } = arcOf(a, b, bulge);
+      const steps = Math.max(4, Math.ceil(Math.abs(sweep) / (Math.PI / 16)));
+      for (let k = 0; k < steps; k++) {
+        const ang = start + (sweep * k) / steps;
+        out.push([center[0] + radius * Math.cos(ang), center[1] + radius * Math.sin(ang)]);
+      }
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
+}
+
+function pointInSampledPolygon(p: P2, poly: readonly P2[]): boolean {
+  let inside = false;
+  const n = poly.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    if (((yi > p[1]) !== (yj > p[1])) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 function offsetPolygon(
   s: Extract<SketchShape, { kind: 'polygon' }>,
   d: number,
@@ -286,14 +491,15 @@ function offsetPolygon(
 ): SingleResult {
   const n = s.points.length;
   const hasInputArc = Boolean(s.bulges?.some(b => Math.abs(b) >= 1e-9));
-  if (s.closed ? (n < 2 || (!hasInputArc && n < 3)) : n < 2) {
+  const hasInputBezier = Boolean(s.beziers?.some(b => b != null));
+  if (s.closed ? (n < 2 || (!(hasInputArc || hasInputBezier) && n < 3)) : n < 2) {
     return s.closed ? ERR_OFFSET_MIN_CLOSED : ERR_OFFSET_MIN_OPEN;
   }
 
   let origArea = 0;
   let outSign = 1;
   if (s.closed) {
-    origArea = arcOutlineArea(s.points, s.bulges);
+    origArea = arcOutlineArea(s.points, s.bulges, s.beziers);
     if (Math.abs(origArea) <= AREA_EPS) {
       return ERR_OFFSET_NO_AREA;
     }
@@ -304,7 +510,23 @@ function offsetPolygon(
 
   const moved: MovedPiece[] = [];
   for (let i = 0; i < segCount; i++) {
-    const a = s.points[i], b = s.points[(i + 1) % n], bulge = s.bulges?.[i] ?? 0;
+    const a = s.points[i], b = s.points[(i + 1) % n];
+    const bz = s.beziers?.[i];
+    if (bz) {
+      const ctrlLen = Math.hypot(bz.cp1[0] - a[0], bz.cp1[1] - a[1])
+        + Math.hypot(bz.cp2[0] - bz.cp1[0], bz.cp2[1] - bz.cp1[1])
+        + Math.hypot(b[0] - bz.cp2[0], b[1] - bz.cp2[1]);
+      if (!(ctrlLen > 1e-9)) {
+        return ERR_OFFSET_ZERO_SEG;
+      }
+      const bezPieces: MovedBezier[] = [];
+      const bRes = offsetCubicBezierPieces(i, a, bz.cp1, bz.cp2, b, d, outSign, normalOf, 0, bezPieces);
+      if (bRes === 'radius-neg') return ERR_OFFSET_ARC_NEG;
+      if (bRes === 'radius-min') return ERR_OFFSET_ARC_MIN;
+      moved.push(...bezPieces);
+      continue;
+    }
+    const bulge = s.bulges?.[i] ?? 0;
     const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
     if (!(len > 1e-9)) {
       return ERR_OFFSET_ZERO_SEG;
@@ -359,17 +581,21 @@ function offsetPolygon(
   }
 
   const m = moved.length;
-  const geomOf = (p: MovedPiece) => p.kind === 'line'
+  const geomOf = (p: MovedPiece, atEnd: boolean) => p.kind === 'line'
     ? ({ kind: 'line' as const, p: p.start, dir: p.dir })
-    : ({ kind: 'circle' as const, c: p.center, r: p.radius });
+    : p.kind === 'arc'
+      ? ({ kind: 'circle' as const, c: p.center, r: p.radius })
+      : ({ kind: 'line' as const, p: atEnd ? p.end : p.start, dir: atEnd ? p.tanEnd : p.tanStart });
 
   type OutSeg = {
     start: P2;
     end: P2;
-    kind: 'line' | 'arc';
+    kind: 'line' | 'arc' | 'bezier';
     center?: P2;
     radius?: number;
     ccw?: boolean;
+    cp1?: P2;
+    cp2?: P2;
     origPiece?: MovedPiece;
   };
 
@@ -384,7 +610,27 @@ function offsetPolygon(
   }
 
   const jointCount = s.closed ? m : m - 1;
-  const miterLimit = Math.max(1e5, 1000 * Math.abs(d));
+
+  const capOpenCorner = (
+    i: number,
+    iNext: number,
+    p0: MovedPiece,
+    p1: MovedPiece,
+    V: P2,
+    cross: number,
+    hairpinOpen: boolean,
+    preferRound: boolean,
+  ) => {
+    segEndPt[i] = p0.end;
+    segStartPt[iNext] = p1.start;
+    const radius = Math.abs(d);
+    if (preferRound && radius >= MIN_RADIUS_MM) {
+      const ccw = hairpinOpen ? (outSign * d > 0) : (cross > 0);
+      cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'arc', center: V, radius, ccw };
+    } else {
+      cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'line' };
+    }
+  };
 
   for (let i = 0; i < jointCount; i++) {
     const iNext = (i + 1) % m;
@@ -404,31 +650,28 @@ function offsetPolygon(
 
     const hairpinOpen = gapDist > 1e-5 && tDot < -0.9999 && Math.abs(cross) <= 1e-5;
     const opensGap = gapDist > 1e-5 && ((cross * outSign * d > 1e-10) || hairpinOpen);
+    const isOpposingArcCusp = p0.kind === 'arc' && p1.kind === 'arc' && p0.ccw !== p1.ccw;
+    const isSameSenseArcPair = p0.kind === 'arc' && p1.kind === 'arc' && p0.ccw === p1.ccw;
+    const jointMiterLimit = !opensGap || isSameSenseArcPair
+      ? Math.max(1e5, 1000 * Math.abs(d))
+      : isOpposingArcCusp
+        ? 2 * Math.abs(d)
+        : Math.max(4 * Math.abs(d), 1e-3);
 
     if (opensGap && (cornerStyle === 'round' || cornerStyle === 'bevel')) {
-      segEndPt[i] = p0.end;
-      segStartPt[iNext] = p1.start;
-      if (cornerStyle === 'round') {
-        const radius = Math.abs(d);
-        if (radius < MIN_RADIUS_MM) {
-          return ERR_OFFSET_CORNER_ARC_MIN;
-        }
-        const ccw = hairpinOpen ? (outSign * d > 0) : (cross > 0);
-        cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'arc', center: V, radius, ccw };
-      } else {
-        cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'line' };
+      if (cornerStyle === 'round' && Math.abs(d) < MIN_RADIUS_MM) {
+        return ERR_OFFSET_CORNER_ARC_MIN;
       }
+      capOpenCorner(i, iNext, p0, p1, V, cross, hairpinOpen, cornerStyle === 'round');
       continue;
     }
 
-    const candidates = meet(geomOf(p0), geomOf(p1));
+    const candidates = meet(geomOf(p0, true), geomOf(p1, false));
     if (!candidates.length) {
-      // Hairpin 180° reversal when cornerStyle === 'miter': bevel across the gap instead of crashing,
-      // or refuse if pieces actually moved apart without meeting cleanly.
-      if (hairpinOpen && cornerStyle === 'miter') {
-        segEndPt[i] = p0.end;
-        segStartPt[iNext] = p1.start;
-        cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'line' };
+      // Exterior gap whose offset curves pulled apart (e.g. sharp crescent cusp or 180° hairpin):
+      // cap cleanly with a round arc (for arc cusps) or bevel instead of failing or flattening (#5328).
+      if (opensGap && cornerStyle === 'miter') {
+        capOpenCorner(i, iNext, p0, p1, V, cross, hairpinOpen, isOpposingArcCusp);
         continue;
       }
       return ERR_OFFSET_PULL_APART;
@@ -443,12 +686,10 @@ function offsetPolygon(
         best = c;
       }
     }
-    if (!Number.isFinite(bestDist) || bestDist > miterLimit) {
+    if (!Number.isFinite(bestDist) || bestDist > jointMiterLimit) {
       if (cornerStyle === 'miter' && opensGap) {
-        // Guard extreme near-180 spike miters from shooting to astronomical coordinates.
-        segEndPt[i] = p0.end;
-        segStartPt[iNext] = p1.start;
-        cornerAfter[i] = { start: p0.end, end: p1.start, kind: 'line' };
+        // Guard acute miter spikes (e.g. crescent tips or needle corners) from exploding (#5328).
+        capOpenCorner(i, iNext, p0, p1, V, cross, hairpinOpen, isOpposingArcCusp);
         continue;
       }
       return ERR_OFFSET_DEGEN_CORNER;
@@ -471,6 +712,22 @@ function offsetPolygon(
         return ERR_OFFSET_SEG_FLIP;
       }
       assembled.push({ start, end, kind: 'line', origPiece: piece });
+    } else if (piece.kind === 'bezier') {
+      const cp1: P2 = [
+        piece.cp1[0] + (start[0] - piece.start[0]),
+        piece.cp1[1] + (start[1] - piece.start[1]),
+      ];
+      const cp2: P2 = [
+        piece.cp2[0] + (end[0] - piece.end[0]),
+        piece.cp2[1] + (end[1] - piece.end[1]),
+      ];
+      const polyLen = Math.hypot(cp1[0] - start[0], cp1[1] - start[1])
+        + Math.hypot(cp2[0] - cp1[0], cp2[1] - cp1[1])
+        + Math.hypot(end[0] - cp2[0], end[1] - cp2[1]);
+      if (!(polyLen > MIN_EDGE_MM)) {
+        return ERR_OFFSET_SEG_FLIP;
+      }
+      assembled.push({ start, end, kind: 'bezier', cp1, cp2, origPiece: piece });
     } else {
       const a0 = Math.atan2(start[1] - piece.center[1], start[0] - piece.center[0]);
       const a1 = Math.atan2(end[1] - piece.center[1], end[0] - piece.center[0]);
@@ -491,7 +748,7 @@ function offsetPolygon(
     }
   }
 
-  if (assembled.length < (s.closed ? (assembled.some(x => x.kind === 'arc') ? 2 : 3) : 1)) {
+  if (assembled.length < (s.closed ? (assembled.some(x => x.kind !== 'line') ? 2 : 3) : 1)) {
     return ERR_OFFSET_TOO_FEW;
   }
 
@@ -500,9 +757,10 @@ function offsetPolygon(
     return ERR_OFFSET_SELF_INT;
   }
 
-  // Emit SketchShape polygon points and bulges (rounded with `r6`).
+  // Emit SketchShape polygon points, bulges, and optional cubic Bézier handles (rounded with `r6`).
   const points: P2[] = [];
   const bulges: number[] = [];
+  const beziers: (SketchBezierSegment | null)[] = [];
   for (let i = 0; i < assembled.length; i++) {
     const seg = assembled[i];
     points.push([r6(seg.start[0]), r6(seg.start[1])]);
@@ -515,45 +773,94 @@ function offsetPolygon(
       } else {
         bulges.push(Math.tan(sweep / 4));
       }
+      beziers.push(null);
+    } else if (seg.kind === 'bezier') {
+      bulges.push(0);
+      beziers.push({
+        cp1: [r6(seg.cp1![0]), r6(seg.cp1![1])],
+        cp2: [r6(seg.cp2![0]), r6(seg.cp2![1])],
+      });
     } else {
       bulges.push(0);
+      beziers.push(null);
     }
   }
   if (!s.closed) {
     const last = assembled[assembled.length - 1];
     points.push([r6(last.end[0]), r6(last.end[1])]);
-  }
-
-  if (s.closed) {
-    const newArea = arcOutlineArea(points, bulges);
-    if (Math.abs(newArea) <= AREA_EPS || newArea * origArea <= 0) {
-      return ERR_OFFSET_INSIDE_OUT;
-    }
+    beziers.push(null);
   }
 
   const hasArc = bulges.some(b => Math.abs(b) > 1e-12);
+  const hasBezier = beziers.some(b => b !== null);
+
+  if (s.closed) {
+    const newArea = arcOutlineArea(points, bulges, hasBezier ? beziers : undefined);
+    if (Math.abs(newArea) <= AREA_EPS || newArea * origArea <= 0) {
+      return ERR_OFFSET_INSIDE_OUT;
+    }
+    if (d < 0 && Math.abs(newArea) >= Math.abs(origArea) - AREA_EPS) {
+      return ERR_OFFSET_INSIDE_OUT;
+    }
+    if (d > 0 && Math.abs(newArea) <= Math.abs(origArea) + AREA_EPS) {
+      return ERR_OFFSET_INSIDE_OUT;
+    }
+    // Verify inward offset lies strictly inside the original closed loop (refuses inverted ribbons, #5328).
+    if (d < 0) {
+      const origPoly = sampleClosedPolygonLoop(s.points, s.bulges, s.beziers);
+      for (let i = 0; i < assembled.length; i++) {
+        const seg = assembled[i];
+        let mid: P2;
+        if (seg.kind === 'line') {
+          mid = [(seg.start[0] + seg.end[0]) * 0.5, (seg.start[1] + seg.end[1]) * 0.5];
+        } else if (seg.kind === 'bezier') {
+          mid = evaluateCubicBezier2D(seg.start, seg.cp1!, seg.cp2!, seg.end, 0.5);
+        } else {
+          const c = seg.center!, r = seg.radius!;
+          const a0 = Math.atan2(seg.start[1] - c[1], seg.start[0] - c[0]);
+          const a1 = Math.atan2(seg.end[1] - c[1], seg.end[0] - c[0]);
+          const midAng = a0 + 0.5 * clampAngleDelta(a0, a1, seg.ccw!);
+          mid = [c[0] + r * Math.cos(midAng), c[1] + r * Math.sin(midAng)];
+        }
+        if (!pointInSampledPolygon(mid, origPoly)) {
+          return ERR_OFFSET_INSIDE_OUT;
+        }
+      }
+    }
+  }
+
   return {
     ok: true,
     shape: {
       kind: 'polygon',
       points,
       closed: s.closed,
-      ...(hasArc ? { bulges } : {}),
+      ...(hasArc || hasBezier ? { bulges } : {}),
+      ...(hasBezier ? { beziers } : {}),
     },
   };
 }
 
 /** Strict interior intersection / crossing test for closed and open offset chains. */
 function hasSelfIntersection(
-  segs: readonly { start: P2; end: P2; kind: 'line' | 'arc'; center?: P2; radius?: number; ccw?: boolean }[],
+  segs: readonly { start: P2; end: P2; kind: 'line' | 'arc' | 'bezier'; center?: P2; radius?: number; ccw?: boolean; cp1?: P2; cp2?: P2 }[],
   closed: boolean,
 ): boolean {
   const m = segs.length;
   if (m < 2) return false;
 
-  // Represent each segment as exact polyline samples (lines stay exact 1 segment; arcs sampled at ~10° / 12 steps)
+  // Represent each segment as exact polyline samples (lines stay exact 1 segment; arcs & cubics sampled densely)
   const chains: P2[][] = segs.map(seg => {
     if (seg.kind === 'line') return [seg.start, seg.end];
+    if (seg.kind === 'bezier') {
+      const steps = 16;
+      const pts: P2[] = [seg.start];
+      for (let k = 1; k < steps; k++) {
+        pts.push(evaluateCubicBezier2D(seg.start, seg.cp1!, seg.cp2!, seg.end, k / steps));
+      }
+      pts.push(seg.end);
+      return pts;
+    }
     const c = seg.center!, r = seg.radius!, ccw = seg.ccw!;
     const a0 = Math.atan2(seg.start[1] - c[1], seg.start[0] - c[0]);
     const a1 = Math.atan2(seg.end[1] - c[1], seg.end[0] - c[0]);

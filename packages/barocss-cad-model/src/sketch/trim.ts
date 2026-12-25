@@ -230,7 +230,21 @@ export function joinOpen(shapes: SketchShape[], tol = 1e-4, protectedShapes?: Re
   const same = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
   type Open = Extract<SketchShape, { kind: 'polygon' }>;
   const isOpen = (s: SketchShape): s is Open => !protectedShapes?.has(s) && s.kind === 'polygon' && !s.closed && !s.pending && s.points.length >= 2;
-  const reversed = (s: Open): Open => { const n = s.points.length, b = s.bulges ?? s.points.map(() => 0); return { ...s, points: [...s.points].reverse(), bulges: [...Array.from({ length: n - 1 }, (_, k) => -(b[n - 2 - k] ?? 0)), 0] }; };
+  const hasBeziers = (s: Open): boolean => Boolean(s.beziers?.some(Boolean));
+  const revBezier = (bz: NonNullable<Open['beziers']>[number] | undefined) =>
+    bz ? { cp1: [bz.cp2[0], bz.cp2[1]] as [number, number], cp2: [bz.cp1[0], bz.cp1[1]] as [number, number] } : null;
+  const reversed = (s: Open): Open => {
+    const n = s.points.length, b = s.bulges ?? s.points.map(() => 0);
+    const beziers = hasBeziers(s)
+      ? [...Array.from({ length: n - 1 }, (_, k) => revBezier(s.beziers?.[n - 2 - k])), null]
+      : undefined;
+    return {
+      ...s,
+      points: [...s.points].reverse(),
+      bulges: [...Array.from({ length: n - 1 }, (_, k) => -(b[n - 2 - k] ?? 0)), 0],
+      ...(beziers ? { beziers } : {}),
+    };
+  };
   const out = [...shapes];
   for (let changed = true; changed;) {
     changed = false;
@@ -239,7 +253,15 @@ export function joinOpen(shapes: SketchShape[], tol = 1e-4, protectedShapes?: Re
       // Meeting itself: closed.
       if (a.points.length >= 3 && same(a.points[0], a.points[a.points.length - 1])) {
         const n = a.points.length - 1, b = a.bulges ?? a.points.map(() => 0);
-        out[i] = { kind: 'polygon', points: a.points.slice(0, n), bulges: b.slice(0, n), closed: true, ...(a.construction ? { construction: true as const } : {}) };
+        const beziers = hasBeziers(a) ? Array.from({ length: n }, (_, k) => a.beziers?.[k] ?? null) : undefined;
+        out[i] = {
+          kind: 'polygon',
+          points: a.points.slice(0, n),
+          bulges: b.slice(0, n),
+          ...(beziers ? { beziers } : {}),
+          closed: true,
+          ...(a.construction ? { construction: true as const } : {}),
+        };
         changed = true; break;
       }
       for (let j = 0; j < out.length && !changed; j++) {
@@ -247,8 +269,21 @@ export function joinOpen(shapes: SketchShape[], tol = 1e-4, protectedShapes?: Re
         const end = a.points[a.points.length - 1];
         const next = same(end, c.points[0]) ? c : same(end, c.points[c.points.length - 1]) ? reversed(c) : null;
         if (!next) continue;
-        const ab = (a.bulges ?? a.points.map(() => 0)).slice(0, a.points.length - 1);
-        out[i] = { ...a, points: [...a.points, ...next.points.slice(1)], bulges: [...ab, ...(next.bulges ?? next.points.map(() => 0))] };
+        const ab = Array.from({ length: a.points.length - 1 }, (_, k) => a.bulges?.[k] ?? 0);
+        const nb = next.bulges ?? next.points.map(() => 0);
+        const beziers = (hasBeziers(a) || hasBeziers(next))
+          ? [
+              ...Array.from({ length: a.points.length - 1 }, (_, k) => a.beziers?.[k] ?? null),
+              ...Array.from({ length: next.points.length - 1 }, (_, k) => next.beziers?.[k] ?? null),
+              null,
+            ]
+          : undefined;
+        out[i] = {
+          ...a,
+          points: [...a.points, ...next.points.slice(1)],
+          bulges: [...ab, ...nb],
+          ...(beziers ? { beziers } : {}),
+        };
         out.splice(j, 1); changed = true;
       }
     }
