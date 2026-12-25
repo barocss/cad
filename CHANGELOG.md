@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.104] - 2026-12-25
+
+### Added
+- **Exact Analytic Rolling-Ball B-Rep for 6-Valent Alternating Teddy Bear Corners (#5487)**: Added exact analytic rolling-ball B-Rep synthesis for 6-valent alternating convex/concave "Teddy Bear" corners supporting both `'hollow'` and `'raised'` solutions with `0.000136°` G1 continuity, exact volume duality, and Pillar 1 planar inner-loop containment guards.
+- **End-to-End Fillet `cornerSolution` Wiring (`'hollow' | 'raised'`) (#5489)**: Wired `cornerSolution` (`'hollow' | 'raised'`) across `@barocss/cad` (`part-model`, `api/spec`) and `@barocss/cad-model` (Zod `CoreModelNodeSchema`, `FEATURE_SPECS`, create/re-edit fields, and command registry), and fixed split-coplanar far-end wall `split_cap` handling.
+
+### Performance
+- **CI Test Parallelization (#5490)**: Sharded `cad-cli` 3-way with interleaved distribution, parallelized Wave 3 plugins 4-way without serialization, and applied Longest Processing Time (LPT) scheduling across CI test jobs.
+
 ## [0.5.103] - 2026-12-25
 
 ### Added
