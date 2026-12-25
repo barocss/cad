@@ -31,6 +31,22 @@ const sprocketCommand: Command = {
     const row = rowsOf(ctx.doc, ['chain'])[0] as ChainRow, z = 17, l = sprocketLimits(row, z);
     return { row: row.id, teeth: z, tip: r3(l.seatEdgeDiameter + 0.75 * (l.pointedTipDiameter - l.seatEdgeDiameter)), w: r3((row.innerWidth ?? 6) * 0.9), seat: row.rollerDiameter, bore: 0, ...beside(ctx, 10 + l.pitchDiameter / 2) };
   },
+  derive: (ctx, v, changed) => {
+    if (!changed.some(k => k === 'teeth' || k === 'row' || k === 'seat')) return v;
+    const row = rowsOf(ctx.doc, ['chain']).find(r => r.id === v.row) as ChainRow | undefined;
+    if (!row) return v;
+    const z = Math.round(Number(v.teeth));
+    if (!(Number.isInteger(z) && z >= 6 && z <= 200)) return v;
+    const next: Values = { ...v };
+    if (changed.includes('row') && !changed.includes('seat')) next.seat = row.rollerDiameter;
+    if (changed.includes('row') && !changed.includes('w')) next.w = r3((row.innerWidth ?? 6) * 0.9);
+    const seat = Math.max(row.rollerDiameter, Number(next.seat) || row.rollerDiameter);
+    const l = sprocketLimits(row, z, seat);
+    if (!changed.includes('tip')) {
+      next.tip = r3(l.seatEdgeDiameter + 0.75 * (l.pointedTipDiameter - l.seatEdgeDiameter));
+    }
+    return next;
+  },
   place: centred,
   handles: (_, v): HandleSpec[] => {
     const x = Number(v.x) || 0, y = Number(v.y) || 0, z = Number(v.z) || 0;

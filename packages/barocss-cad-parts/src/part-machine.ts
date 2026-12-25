@@ -227,7 +227,22 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
         switch (f.kind) {
           case 'sprocket': { const m = sprocket({ chain: row as never, teeth: int('teeth') as number, tipDiameter: opt('tip') as number, width: opt('width') as number, ...(g.seat !== undefined ? { seatDiameter: opt('seat') } : {}), ...(g.toothForm !== undefined ? { toothForm: g.toothForm as 'pivot-clearance' } : {}), ...(g.bore !== undefined ? { boreDiameter: opt('bore') } : {}), ...(g.minimumRim !== undefined ? { minimumRim: opt('minimumRim') } : {}) }, { id: at }); return { brep: m.brep, part: { sprocket: m.report } }; }
           case 'pulley': { const m = pulley({ belt: row as never, ...(g.teeth !== undefined ? { teeth: int('teeth') } : {}), ...(g.diameter !== undefined ? { diameter: opt('diameter') } : {}), ...(g.grooves !== undefined ? { grooves: int('grooves') } : {}), ...(g.width !== undefined ? { width: opt('width') } : {}), ...(g.crown !== undefined ? { crown: opt('crown') } : {}), ...(g.bore !== undefined ? { boreDiameter: opt('bore') } : {}), ...(g.minimumRim !== undefined ? { minimumRim: opt('minimumRim') } : {}) }, { id: at }); return { brep: m.brep, part: { pulley: m.report } }; }
-          case 'belt': { const r = radii as CadPartDim[], m = beltBand({ row: row as never, pitchRadii: [dim(r[0], 'pitchRadii[0]', true), dim(r[1], 'pitchRadii[1]', true)], centerDistance: dim(g.centerDistance as CadPartDim, 'centerDistance', true), ...(g.rounding !== undefined ? { rounding: g.rounding as 'whole' | 'even' } : {}), ...(g.width !== undefined ? { width: opt('width') } : {}) }, { id: at }); return { brep: m.brep, part: { belt: m.report } }; }
+          case 'belt': {
+            const r = radii as CadPartDim[];
+            const tr = Array.isArray(g.tipRadii) && g.tipRadii.length === 2
+              ? [dim((g.tipRadii as CadPartDim[])[0], 'tipRadii[0]', true), dim((g.tipRadii as CadPartDim[])[1], 'tipRadii[1]', true)] as const
+              : undefined;
+            const m = beltBand({
+              row: row as never,
+              pitchRadii: [dim(r[0], 'pitchRadii[0]', true), dim(r[1], 'pitchRadii[1]', true)],
+              centerDistance: dim(g.centerDistance as CadPartDim, 'centerDistance', true),
+              ...(g.rounding !== undefined ? { rounding: g.rounding as 'whole' | 'even' } : {}),
+              ...(g.width !== undefined ? { width: opt('width') } : {}),
+              ...(tr ? { tipRadii: tr } : {}),
+              ...(g.grooves !== undefined ? { grooves: int('grooves') } : {}),
+            }, { id: at });
+            return { brep: m.brep, part: { belt: m.report } };
+          }
           default: { const m = couplingEnvelope(row as never, { id: at }); return { brep: m.brep, part: { coupling: m.report } }; }
         }
       };

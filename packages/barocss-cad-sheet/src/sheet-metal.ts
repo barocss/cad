@@ -393,6 +393,10 @@ export interface SheetFormFeature {
   readonly footprint3D: readonly (readonly SheetFormSegment[])[];
   readonly lanceCuts3D?: readonly (readonly SheetFormSegment[])[];
   readonly faceNames: readonly string[];
+  /** Pre-pierced pilot hole diameter in mm for burring / extruded-hole forms (#5312). */
+  readonly pilotHoleDiameter?: number;
+  /** Finished outer collar diameter in mm for burring / extruded-hole forms (#5312). */
+  readonly outerDiameter?: number;
 }
 
 /** A sheet-metal body's rules and bends (R12.1, D116). */

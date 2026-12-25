@@ -69,11 +69,12 @@ test('a rack meshing with a gear in the part model (R6a.5b): under it at r + x m
     const c = checkPlacedSpurRack(gp, kp, { mode: 'verdict' });
     assert.equal(c.rackPhase, 0); assert.equal(c.sweep.interference, false); close(c.centerDistance, 18, 1e-12, 'D');
   }
-  const off = evaluateCadPart(D([g(7), k({ phase: 1 })])), c = checkPlacedSpurRack(outputOf(off, 'g').gearPlacement, outputOf(off, 'k').rackPlacement);
-  close(c.rackPhase, 1, 1e-9, 'phase'); assert.ok(c.sweep.interference);
+  // A phase offset causing tooth collision is refused by part-gears (#5313).
+  assert.throws(() => evaluateCadPart(D([g(7), k({ phase: 1 })])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[SELF_INTERSECTION\]/.test(e.message));
   // Turned half round about the pitch line's normal: the teeth face away.
-  const away = { ...outputOf(off, 'k').rackPlacement, angle: outputOf(off, 'k').rackPlacement.angle + Math.PI };
-  assert.throws(() => checkPlacedSpurRack(outputOf(off, 'g').gearPlacement, away), e => isGearError(e) && e.code === 'MATE_INCOMPATIBLE' && /face away/.test(e.message));
+  const okRack = evaluateCadPart(D([g(7), k()]));
+  const away = { ...outputOf(okRack, 'k').rackPlacement, angle: outputOf(okRack, 'k').rackPlacement.angle + Math.PI };
+  assert.throws(() => checkPlacedSpurRack(outputOf(okRack, 'g').gearPlacement, away), e => isGearError(e) && e.code === 'MATE_INCOMPATIBLE' && /face away/.test(e.message));
   assert.throws(() => evaluateCadPart(D([g(0), { ...k(), module: 3 }])), e => (e.details?.category ?? e.code) === 'INPUT' && /MATE_INCOMPATIBLE/.test(e.message));
   // A rack on its own: along its angle from its origin.
   const free = outputOf(evaluateCadPart(D([{ id: 'k', kind: 'spur-rack', module: 2, teeth: 5, faceWidth: 4, height: 8, origin: [1, 2], angle: 90, from: 3 }])), 'k');

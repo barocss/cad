@@ -212,29 +212,24 @@ test('placed: the part model\'s ring (z 40) and a pinion (z 24) inside it (spur-
   // The same direction, the ring turned: the pinion turns z2/z1 = 40/24 as far, the same way.
   const a0 = outputOf(evaluateCadPart(D(feats(0, 30))), 'p').gearPlacement.rotation, a7 = outputOf(evaluateCadPart(D(feats(7, 30))), 'p').gearPlacement.rotation;
   close(a7 - a0, 40 / 24 * 7 * Math.PI / 180, 1e-12, 'z2/z1 the same way');
-  // The exact Boolean intersection of the placed solids, apart from the sweep: none meshed, some half a pitch off.
+  // The exact Boolean intersection of the placed solids, apart from the sweep: none meshed.
   assert.throws(() => outputOf(evaluateCadPart(D([...feats(7, 30), { id: 'i', kind: 'intersect', target: 'r', tool: 'p' }])), 'i'), e => (e.details?.category ?? e.code) === 'REFERENCE' && /no output i/.test(e.message));
-  if (SURVEY) { const off = outputOf(evaluateCadPart(D([...feats(0, 0, 9), { id: 'i', kind: 'intersect', target: 'r', tool: 'p' }])), 'i'); assert.ok(brepMassProperties(off.brep, 1).volume > 1, 'a phase off: the teeth overlap'); }
-  // Unshifted (x2 0), the ring's tip corners run into the rack-cut pinion's root fillet: the sweep crosses (formMargin
-  // −2.25 mm along the line of action — elsewhere a negative formMargin passes clear: it is no verdict).
-  const un = evaluateCadPart(D(feats(0, 0, 0, 0))), unc = checkPlacedInternalGears(outputOf(un, 'r').internalGearPlacement, outputOf(un, 'p').gearPlacement);
-  assert.equal(unc.sweep.interference, true); assert.ok(unc.interference.formMargin < 0 && unc.interference.involuteMargin > 0);
-  // At x2 0.25 without backlash the sweep crosses by 0.0118 mm at 11.254° of the pinion; turned there, the exact Boolean
-  // of the two solids is not empty (apart from the sweep); with 0.05 + 0.05 it is, and at x2 0.5 without backlash too.
-  const pose = (x2, red, turn) => [{ id: 'r', kind: 'internal-gear', module: 2, teeth: 40, faceWidth: 3, rim: 100, profileShift: x2, thicknessReduction: red, rotation: turn * 24 / 40 }, { id: 'p', kind: 'spur-gear', module: 2, teeth: 24, faceWidth: 3, thicknessReduction: red, mesh: { gear: 'r' }, generator: 'spur-gear@1' }];
-  const z0 = evaluateCadPart(D(pose(0.25, 0, 0))), zc = checkPlacedInternalGears(outputOf(z0, 'r').internalGearPlacement, outputOf(z0, 'p').gearPlacement);
-  assert.ok(zc.sweep.minimumClearance < -0.01, String(zc.sweep.minimumClearance));
-  // (Their exact intersection there is flank slivers 0.0118 mm thin: before D186 it came back as a body with a face of
-  // width 2e-19 mm, its loops crossing (strict L0) and its volume 5 % off its mesh's — a wrong body. Now either a body
-  // valid under the strict check, or the typed graze refusal; the sweep above says they overlap.)
-  try {
-    const hit = outputOf(evaluateCadPart(D([...pose(0.25, 0, zc.sweep.at), { id: 'i', kind: 'intersect', target: 'r', tool: 'p' }])), 'i');
-    assert.ok(checkBrep(hit.brep, { strict: true }).valid, 'a body is valid under the strict check');
-    assert.ok(brepMassProperties(hit.brep, 1).volume > 1e-4, 'the solids overlap where the sweep says');
-  } catch (e) { if (!((e.details?.category ?? e.code) === 'GEOMETRY' && /graze within .* the sliver between them cannot be built/.test(e.message))) throw e; }
-  for (const [x2, red] of SURVEY ? [[0.25, 0.05], [0.5, 0]] : []) assert.throws(() => outputOf(evaluateCadPart(D([...pose(x2, red, zc.sweep.at), { id: 'i', kind: 'intersect', target: 'r', tool: 'p' }])), 'i'), e => (e.details?.category ?? e.code) === 'REFERENCE' && /no output i/.test(e.message));
-  const offCheck = checkPlacedInternalGears(outputOf(evaluateCadPart(D(feats(0, 0, 9))), 'r').internalGearPlacement, outputOf(evaluateCadPart(D(feats(0, 0, 9))), 'p').gearPlacement, { mode: 'verdict' });
-  assert.equal(offCheck.sweep.interference, true);
+  // Interfering internal meshes (phase off, unshifted x2=0 fillet collision, or trochoid interference z1=55/z2=60) are refused by part-gears (#5313).
+  assert.throws(() => evaluateCadPart(D(feats(0, 0, 9))), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[SELF_INTERSECTION\]/.test(e.message));
+  assert.throws(() => evaluateCadPart(D([
+    { id: 'r', kind: 'internal-gear', module: 2, teeth: 40, faceWidth: 3, rim: 100, profileShift: 0 },
+    { id: 'p', kind: 'spur-gear', module: 2, teeth: 24, faceWidth: 3, mesh: { gear: 'r' }, generator: 'spur-gear@1' },
+  ])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[SELF_INTERSECTION\]/.test(e.message));
+  assert.throws(() => evaluateCadPart(D([
+    { id: 'r40t', kind: 'internal-gear', module: 2, teeth: 40, faceWidth: 10, rim: 100, profileShift: 0 },
+    { id: 'p36t', kind: 'spur-gear', module: 2, teeth: 36, faceWidth: 10, mesh: { gear: 'r40t' } },
+  ])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[TROCHOID_INTERFERENCE\]/.test(e.message));
+  // Clear shifted pair (x2 = 0.5, no backlash) passes both part-gears gate and exact Boolean emptiness.
+  const clear50 = evaluateCadPart(D([
+    { id: 'r', kind: 'internal-gear', module: 2, teeth: 40, faceWidth: 3, rim: 100, profileShift: 0.5 },
+    { id: 'p', kind: 'spur-gear', module: 2, teeth: 24, faceWidth: 3, mesh: { gear: 'r' }, generator: 'spur-gear@1' },
+  ]));
+  assert.equal(checkPlacedInternalGears(outputOf(clear50, 'r').internalGearPlacement, outputOf(clear50, 'p').gearPlacement, { mode: 'verdict' }).sweep.interference, false);
   // Refusals in the part model: another module, a feature that is no gear.
   assert.throws(() => outputOf(evaluateCadPart(D([feats(0, 0)[0], { ...feats(0, 0)[1], module: 2.5 }])), 'p'), e => (e.details?.category ?? e.code) === 'INPUT' && /MATE_INCOMPATIBLE/.test(e.message));
   assert.throws(() => outputOf(evaluateCadPart(D([{ id: 'r', kind: 'internal-gear', module: 2, teeth: 30, faceWidth: 5, rim: 90 }])), 'r'), e => (e.details?.category ?? e.code) === 'CAPABILITY' && /UNSUPPORTED_PROFILE_SHIFT/.test(e.message));

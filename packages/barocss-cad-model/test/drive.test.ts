@@ -59,7 +59,9 @@ test('Belt or chain (R12c.6b): two sprockets picked — the chain on them, the s
   assert.ok(Math.abs(L(R1, R2, moved.center[0]) - 58 * 12.7) < 1e-6 && moved.center[1] === 0, JSON.stringify(moved.center));
   assert.equal(featureLabel(belt, 2, doc.nodes), 'chain-a on features 1 and 2');
   const b = bodyOf(doc, 'belt')[0], notes = b.notes!.map(n => n.text);
-  assert.ok(Math.abs(b.volume! - 58 * 12.7 * 11.8 * 7.75) < 1e-6 * 67362, String(b.volume));
+  // #5313: chain envelope clears sprocket tips [Rt1, Rt2], so its centerline sits at [Rt1 + t/2, Rt2 + t/2] (0 mm³ tooth interference).
+  const expectedChainVol = L(75 / 2 + 11.8 / 2, 145 / 2 + 11.8 / 2, moved.center[0]) * 11.8 * 7.75;
+  assert.ok(Math.abs(b.volume! - expectedChainVol) < 1e-4 * expectedChainVol, `${b.volume} vs ${expectedChainVol}`);
   assert.ok(notes.some(t => /^Chain chain-a \(an estimate\): length 736\.6 mm on pitch radii 34\.5579 and 68\.821 at 203\.0146; wraps/.test(t)), JSON.stringify(notes));
   assert.ok(notes.some(t => /^58 pitches: 58 links .*chordal effect\) is not modelled$/.test(t)), JSON.stringify(notes));
   assert.match(String((deleteFeature(doc, 0) as { error?: string }).error), /used by feature/);
@@ -90,4 +92,25 @@ test('Drive commands (R12c.6b) in the chat: v2 features commands, their values b
   const made = await runTool(state, 'features', { action: 'command', command: 'pulley', values: { row: 'flat-a', d: 60, w: 45, bore: 10, x: 0, y: 0, z: 0 } }, evaluate);
   assert.ok(!made.isError && made.changed, made.content.slice(0, 400));
   assert.deepEqual([made.state.doc.nodes[0].kind, (made.state.doc.nodes[0] as { diameter?: number }).diameter], ['pulley', 60]);
+});
+
+test('#5313 sprocketCommand.derive auto-updates tip Ø when teeth change (17 -> 25) and editFields expose Centre X/Y/At Z', async () => {
+  const { editFields } = await import('../src/app/editFields');
+  const { commands } = await import('../src/app/commands');
+  let doc = rows(emptyDoc(), [CHAIN]);
+  const cmd = commands.find(c => c.id === 'sprocket')!;
+  const ctx = { doc, bodies: [], selection: { faces: [], edges: [], bodies: [] } };
+  const def = cmd.defaults!(ctx);
+  assert.equal(def.teeth, 17);
+  // Changing teeth from 17 -> 25 via derive must recompute a valid tip Ø so building succeeds without TOOTH_FORM refusal
+  const derived = cmd.derive!(ctx, { ...def, teeth: 25 }, ['teeth']);
+  assert.ok(Number(derived.tip) > Number(def.tip) + 20, `expected derived tip Ø > ${Number(def.tip) + 20}, got ${derived.tip}`);
+  doc = cmd.build!(ctx, derived);
+  const res = evaluatePart(doc, 0);
+  assert.equal(res.ok, true, res.ok ? '' : res.error.detail);
+
+  // editFields on sprocket must expose x, y, z (Centre X, Centre Y, At Z)
+  const fields = editFields(doc.nodes, 0);
+  const keys = fields.map(f => f.key);
+  assert.ok(keys.includes('x') && keys.includes('y') && keys.includes('z'), `expected x, y, z in sprocket editFields, got ${keys.join(', ')}`);
 });

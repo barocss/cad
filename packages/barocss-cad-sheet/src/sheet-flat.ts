@@ -7,6 +7,7 @@ import { tessellateBrep } from '@barocss/cad/plugin';
 import { brepMassProperties } from '@barocss/cad/plugin';
 import type { DxfDocument, DxfEntity, DxfLayer } from '@barocss/cad/plugin';
 import {
+  bendDeduction,
   classifyBendDin6935,
   DIN_6935_ROLL_RATIO_THRESHOLD,
   lookupBend,
@@ -66,6 +67,8 @@ export interface FlatBend {
   readonly radius: number; readonly kFactor: number;
   /** The developed width θ(R + K·T). */
   readonly allowance: number;
+  /** The SSOT bend deduction 2·OSSB − BA (undefined for θ >= 180° hems, #5312). */
+  readonly deduction?: number;
   readonly centre: readonly [XY, XY]; readonly tangents: readonly [readonly [XY, XY], readonly [XY, XY]];
   /** Present on curved path-flange bends whose centerline in flat space is a circular arc. */
   readonly arc?: { readonly center: XY; readonly radius: number; readonly start: XY; readonly end: XY; readonly ccw: boolean };
@@ -526,7 +529,7 @@ export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPatter
         }
       }
     }
-    flatForms = projectSheetForms(options.forms, faceDevByName);
+    flatForms = projectSheetForms(options.forms, faceDevByName, bends);
     for (const fm of flatForms) {
       if (!fm.lanceCuts) continue;
       for (const slitSegs of fm.lanceCuts) {
@@ -958,7 +961,8 @@ function bendsOf(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, names: re
     k++;
     const angle = theta * 180 / Math.PI;
     const incl = includedBendAngle(angle);
-    out.push({ name: named?.name ?? `bend${k}`, direction: g.out === 1 ? 'down' : 'up', angle, angleDeg: angle, includedAngle: incl, includedAngleDeg: incl, classification: m.classification, radius: inner, kFactor: m.k, ...(m.use ? { table: m.use } : {}), allowance: theta * m.rn,
+    const bd = bendDeduction(theta, inner, c.T, m.k);
+    out.push({ name: named?.name ?? `bend${k}`, direction: g.out === 1 ? 'down' : 'up', angle, angleDeg: angle, includedAngle: incl, includedAngleDeg: incl, classification: m.classification, radius: inner, kFactor: m.k, ...(m.use ? { table: m.use } : {}), allowance: theta * m.rn, ...(Number.isFinite(bd) ? { deduction: bd } : {}),
       centre: [devAt(m, s0, (w0 + w1) / 2), devAt(m, s1, (w0 + w1) / 2)], tangents: [[devAt(m, s0, w0), devAt(m, s1, w0)], [devAt(m, s0, w1), devAt(m, s1, w1)]], faces: [...new Set(names_)].sort() });
   }
   return out;

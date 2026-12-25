@@ -148,12 +148,28 @@ export function connectorOpening(target: Brep, spec: ConnectorSpec, id: string):
   const f = connectorFrame(c, pl.n, spec.rotation ?? 0), op = row.opening;
   // (The cutter from the face down its depth, and a hair proud of it so the cut is clean at the face.)
   const cutter = transformBrep(prism(id, op, -op.depth, op.depth + 1, 'opening'), affine(f));
-  const before = vol(target), brep = booleanAnalytic(target, cutter, 'difference'), removed = before - vol(brep), want = connectorSectionArea(op) * op.depth;
-  if (Math.abs(removed - want) > 1e-6 * Math.max(1, want)) fail('CONNECTOR_PLACEMENT', `the opening runs off the face (it took ${r6(removed)} mm³ of the ${r6(want)} its full section and depth would): move it onto the face, or the panel is thinner than its depth`);
+  const area = connectorSectionArea(op);
+  const before = vol(target), brep = booleanAnalytic(target, cutter, 'difference'), removed = before - vol(brep), want = area * op.depth;
+  if (Math.abs(removed - want) > 1e-6 * Math.max(1, want)) {
+    // Distinguish (a) lateral run-off / off-body placement from (b) a clean through-wall cutout
+    // on a thin injection shell (wallThickness < op.depth, #5315) using a shallow surface probe slice.
+    const effDepth = area > 0 ? removed / area : 0;
+    let fitsFace = false;
+    if (effDepth > 1e-4) {
+      const probeDepth = Math.min(op.depth * 0.5, 0.05, effDepth * 0.5);
+      const probe = transformBrep(prism(`${id}__probe`, op, -probeDepth, probeDepth + 0.5, 'opening'), affine(f));
+      const probeRemoved = before - vol(booleanAnalytic(target, probe, 'difference'));
+      const probeWant = area * probeDepth;
+      fitsFace = Math.abs(probeRemoved - probeWant) <= 1e-4 * Math.max(1, probeWant);
+    }
+    if (!fitsFace) {
+      fail('CONNECTOR_PLACEMENT', `the opening runs off the face (it took ${r6(removed)} mm³ of the ${r6(want)} its full section and depth would): move it onto the face, or the panel is thinner than its depth`);
+    }
+  }
   const b = row.body;
   const body = b ? { ...b, area: connectorSectionArea(b), gapWidth: (op.width - b.width) / 2, gapHeight: (op.height - b.height) / 2, standsOut: b.length - op.depth } : undefined;
   const keepOut = connectorKeepOut(row, c, pl.n, spec.rotation ?? 0);
-  return { brep, report: { generator: 'connector@0', row: row.id, ...(row.name ? { name: row.name } : {}), estimate: row.estimate === true, ...(row.source ? { source: row.source } : {}), opening: { ...op, area: connectorSectionArea(op) }, frame: f, ...(body ? { body } : {}), ...(keepOut ? { keepOut } : {}), envelopeOnly: true } };
+  return { brep, report: { generator: 'connector@0', row: row.id, ...(row.name ? { name: row.name } : {}), estimate: row.estimate === true, ...(row.source ? { source: row.source } : {}), opening: { ...op, area }, frame: f, ...(body ? { body } : {}), ...(keepOut ? { keepOut } : {}), envelopeOnly: true } };
 }
 /** The body's envelope seated in its opening (from the opening's bottom, `length` out along its axis), and its overlap with the panel (the declared fit). */
 export function connectorBody(panel: Brep, report: ConnectorReport, id: string): { readonly brep: Brep; readonly overlap: number } {
