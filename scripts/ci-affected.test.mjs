@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   ALL_TEST_SUITES,
   classifyChangedFiles,
@@ -342,7 +345,31 @@ test('selectAffectedTestSuites filters PR suites safely while preserving full su
   );
   assert.deepEqual(
     selectAffectedTestSuites(['packages/barocss-viewer/src/index.ts']),
-    ['cad-react', 'viewer', 'ci-scripts'],
+    ['viewer', 'cad-react', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-cad-cli/src/cli.ts']),
+    ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-cad-agent/src/index.ts']),
+    ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'cad-separated-packages', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-plugin-convergent-mesh/src/index.ts']),
+    ['plugin-convergent-mesh', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-plugin-lattice-3mf/src/index.ts']),
+    ['plugin-lattice-3mf', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-plugin-vcarve-text/src/index.ts']),
+    ['plugin-vcarve-text', 'ci-scripts'],
+  );
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-plugin-runtime/src/index.ts']),
+    ['plugin-runtime', 'ci-scripts'],
   );
   assert.deepEqual(
     selectAffectedTestSuites(['examples/starters/basic/index.ts']),
@@ -378,4 +405,70 @@ test('build-library normalizePackageJsonForHash strips version field and resolve
   const targets = resolveTargetLibraries(['barocss-cad-cae', 'barocss-gpu']).map(l => l.id);
   assert.deepEqual(targets, ['barocss-cad', 'barocss-cad-cae', 'barocss-gpu']);
   assert.throws(() => resolveTargetLibraries(['nonexistent-pkg']), /unknown library id/);
+});
+
+test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml ci-parallel labels', () => {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const workflow = readFileSync(resolve(repoRoot, '.github/workflows/cad-ci.yml'), 'utf8');
+  const parallelMatch = workflow.match(/node scripts\/ci-parallel\.mjs[^\n]*\n([\s\S]*?)\n\n/);
+  assert.ok(parallelMatch, 'expected ci-parallel.mjs invocation in cad-ci.yml');
+  const labels = [...parallelMatch[1].matchAll(/"([a-z0-9-]+)::/g)].map(m => m[1]);
+  assert.deepEqual(labels, [...ALL_TEST_SUITES]);
+});
+
+test('cad-cli test runner --shard=1/3, 2/3, 3/3 partitions all 76 tests disjointly and completely', () => {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const cliScript = resolve(repoRoot, 'packages/barocss-cad-cli/scripts/test.mjs');
+  const list = args => {
+    const res = spawnSync(process.execPath, [cliScript, '--list', ...args], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim().split('\n').filter(Boolean);
+  };
+
+  const all = list([]);
+  assert.equal(all.length, 76, `expected 76 cad-cli tests, got ${all.length}`);
+
+  const shards = [list(['--shard=1/3']), list(['--shard=2/3']), list(['--shard=3/3'])];
+  assert.deepEqual(shards.map(s => s.length), [26, 25, 25]);
+
+  // Pairwise intersection === 0
+  for (let i = 0; i < shards.length; i++) {
+    const setI = new Set(shards[i]);
+    for (let j = i + 1; j < shards.length; j++) {
+      for (const name of shards[j]) {
+        assert.ok(!setI.has(name), `duplicate test ${name} in shards ${i + 1} and ${j + 1}`);
+      }
+    }
+  }
+
+  // Union === all 76 tests
+  const union = shards.flat().sort();
+  assert.equal(union.length, all.length);
+  assert.deepEqual(union, [...all].sort());
+
+  // Deterministic interleaved distribution (not alphabetical contiguous chunks)
+  assert.equal(shards[0][0], all[0]);
+  assert.equal(shards[1][0], all[1]);
+  assert.equal(shards[2][0], all[2]);
+  assert.equal(shards[0][1], all[3]);
+
+  // Invalid shard and concurrency arguments exit 1
+  for (const badArgs of [
+    ['--shard=0/3'],
+    ['--shard=4/3'],
+    ['--shard=1/0'],
+    ['--shard=abc'],
+    ['--shard=1/2/3'],
+    ['--test-concurrency=0'],
+    ['--test-concurrency=abc'],
+  ]) {
+    const res = spawnSync(process.execPath, [cliScript, '--list', ...badArgs], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    assert.notEqual(res.status, 0, `expected non-zero exit for ${badArgs.join(' ')}`);
+  }
 });
