@@ -613,3 +613,58 @@ test('Issue #1202: subd-creased-top supports union, difference, intersect, and o
     assert.ok(Math.abs(brepMassProperties(res, 1).volume - (vol(curvedBrep) - Math.PI * r * r * 20)) < 500);
   }
 });
+
+test('Issue #5475: 54-quad SubD box 100% crease edge preserves sharp dihedral for chamfer 0.5 mm and emits exact UV pcurves for edge continuity', async () => {
+  const { buildSubd } = await import('../dist/features/subd.js');
+  const { finishBrepEdges } = await import('../dist/blend/edge-finish.js');
+  const { measureBrepEdgeContinuity, cageTopology } = await import('../dist/index.js');
+
+  const box = boxCage(30, 20, 16, 3);
+  assert.equal(box.faces.length, 54);
+  const topo = cageTopology(box);
+  const topFrontEdges = [...topo.edges.values()].filter(e =>
+    Math.abs(box.positions[3 * e.a + 2] - 16) < 1e-6 &&
+    Math.abs(box.positions[3 * e.b + 2] - 16) < 1e-6 &&
+    Math.abs(box.positions[3 * e.a + 1] + 10) < 1e-6 &&
+    Math.abs(box.positions[3 * e.b + 1] + 10) < 1e-6,
+  );
+  const midRidge = topFrontEdges.find(e => topo.neighbours[e.a].length === 4 && topo.neighbours[e.b].length === 4);
+  assert.ok(midRidge, 'expected middle top-front ridge edge');
+
+  const built = buildSubd({ ...box, creases: [[midRidge.a, midRidge.b]] }, { id: 'subd' });
+  const baseChk = checkBrep(built.brep, { strict: true });
+  assert.equal(baseChk.valid, true, `creased SubD B-Rep strict check failed: ${baseChk.issues.join('; ')}`);
+
+  // Every SubD B-Rep coedge must carry a native UV pcurve so continuity inspection never fails with missing-pcurve
+  assert.equal(built.brep.coedges.every(c => c.pcurve !== undefined), true, 'all SubD coedges must have pcurves');
+  assert.ok(built.sharpEdges.size >= 1, 'expected at least one sharp B-Rep edge from 100% crease');
+
+  const baseVol = brepMassProperties(built.brep, 1).volume;
+  for (const sharpId of built.sharpEdges) {
+    const edge = built.brep.edges.find(e => e.id === sharpId);
+    assert.ok(edge, `missing sharp edge ${sharpId}`);
+
+    // Continuity inspection must succeed and report a sharp (non-tangent) dihedral angle
+    const cont = measureBrepEdgeContinuity(built.brep, sharpId);
+    assert.equal(cont.status, 'measured', `expected measured continuity, got ${JSON.stringify(cont)}`);
+    assert.ok(cont.maximumAngleDegrees > 45, `expected sharp dihedral angle > 45 deg, got ${cont.maximumAngleDegrees}`);
+
+    // Chamfer 0.5 mm must NOT falsely refuse with TANGENT_FACES; it must produce a strict-valid chamfered solid
+    const chamfered = finishBrepEdges(built.brep, [edge.name ?? edge.id], 0.5, 'chamfer', 'ch5475');
+    const chChk = checkBrep(chamfered, { strict: true });
+    assert.equal(chChk.valid, true, `chamfered SubD B-Rep strict check failed: ${chChk.issues.join('; ')}`);
+    const chVol = brepMassProperties(chamfered, 1).volume;
+    assert.ok(chVol < baseVol && baseVol - chVol < 50, `expected small positive chamfer volume removal, base=${baseVol}, after=${chVol}`);
+  }
+
+  // Smooth uncreased SubD edge must measure near-tangent and STILL be refused by chamfer with TANGENT_FACES
+  const smoothEdge = built.brep.edges.find(e => !built.sharpEdges.has(e.id));
+  assert.ok(smoothEdge, 'expected at least one smooth SubD edge');
+  const smoothCont = measureBrepEdgeContinuity(built.brep, smoothEdge.id);
+  assert.equal(smoothCont.status, 'measured', `expected measured continuity on smooth edge, got ${JSON.stringify(smoothCont)}`);
+  assert.ok(smoothCont.maximumAngleDegrees < 0.5, `expected near-tangent smooth edge, got ${smoothCont.maximumAngleDegrees} deg`);
+  assert.throws(
+    () => finishBrepEdges(built.brep, [smoothEdge.name ?? smoothEdge.id], 0.5, 'chamfer', 'chSmooth'),
+    /tangentially/,
+  );
+});

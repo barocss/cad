@@ -486,7 +486,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           // (The end's other faces: not the sides, nor a side's smooth continuation past the end — the same normal there.)
           const nOf = (f: string) => normalOf(geom(f), end.x) ?? sheetNormal(faces.get(f)!, end.x);
           const sideNs = Array.from(sideFaces).filter(f => (atVertex.get(end.v) ?? []).some(x => facesOf(x).includes(f))).map(nOf);
-          const others = Array.from(new Set((atVertex.get(end.v) ?? []).flatMap(facesOf).filter(x => !sideFaces.has(x)))).filter(f => !sideNs.some(n => dist(n, nOf(f)) < 1e-9));
+          const others = Array.from(new Set((atVertex.get(end.v) ?? []).flatMap(facesOf).filter(x => !sideFaces.has(x)))).filter(f => !sideNs.some(n => dist(n, nOf(f)) < 1e-5));
           let worst = Infinity;
           for (const f of others) worst = Math.min(worst, -dot(nOf(f), end.out));
           if (worst === Infinity) { computedPast[i] = null; continue; }

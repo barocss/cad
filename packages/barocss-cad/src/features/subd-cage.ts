@@ -375,8 +375,13 @@ export function bevelEdges(
   const faceCornerVerts = new Map<string, number[]>();
   // Corner vertex of face f at original vertex v (the vertex touching the beveled edge on f's side).
   const edgeSideVert = new Map<string, number>(); // key `${f}:${v}` -> vertex index
-  // For k=1, m>=4 open ends: store the original anchor vertex v that closes the bevel pentagon.
-  const openEndAnchor = new Map<string, number>(); // key `${ek(a,b)}:${v}` -> v
+  // Per-face open-end ear splits for k=1, m>=4 so adjacent quads become quad+tri instead of 5-gons (#5484).
+  const faceEarSplits = new Map<number, { q: number; expectedAdj: number; dir: 'after' | 'before' }[]>();
+  const addEarSplit = (fi: number, split: { q: number; expectedAdj: number; dir: 'after' | 'before' }) => {
+    const list = faceEarSplits.get(fi);
+    if (list) list.push(split);
+    else faceEarSplits.set(fi, [split]);
+  };
   const cornerCaps: number[][] = [];
 
   for (const v of touched) {
@@ -427,7 +432,6 @@ export function bevelEdges(
       // Open end of a bevel chain: only edge e0 = (v, rFan[0].next) === (v, rFan[m-1].prev) is beveled!
       // rFan[0] has v -> w0 (beveled) and w1 -> v (non-beveled, where w1 = rFan[0].prev).
       // rFan[m-1] has w0 -> v (beveled) and v -> w_{m-1} (non-beveled, where w_{m-1} = rFan[m-1].next).
-      const w0 = rFan[0].next;
       const wRight = rFan[0].prev;
       const wLeft = rFan[m - 1].next;
       const qRight = pushPt(lerpPt(v, wRight, ratio));
@@ -444,12 +448,13 @@ export function bevelEdges(
         // creates half-edge qLeft -> qRight, canceling the bevel quad's qRight -> qLeft!
         faceCornerVerts.set(`${rFan[1].face}:${v}`, [qLeft, qRight]);
       } else {
-        // m >= 4: keep original vertex v as the apex closing the bevel pentagon!
-        // rFan[1] has v -> wRight (next): edge order is rFan[1].prev -> v -> wRight => [v, qRight]
+        // m >= 4: close the bevel quad with a clean planar triangle cap [qLeft, qRight, v]
+        // and split rFan[1] / rFan[m-2] across qRight / qLeft into quad+tri (zero n-gons, #5484).
         faceCornerVerts.set(`${rFan[1].face}:${v}`, [v, qRight]);
-        // rFan[m-2] has wLeft -> v (prev): edge order is wLeft -> v -> rFan[m-2].next => [qLeft, v]
+        addEarSplit(rFan[1].face, { q: qRight, expectedAdj: wRight, dir: 'after' });
         faceCornerVerts.set(`${rFan[m - 2].face}:${v}`, [qLeft, v]);
-        openEndAnchor.set(`${ek(v, w0)}:${v}`, v);
+        addEarSplit(rFan[m - 2].face, { q: qLeft, expectedAdj: wLeft, dir: 'before' });
+        cornerCaps.push([qLeft, qRight, v]);
       }
       continue;
     }
@@ -513,18 +518,60 @@ export function bevelEdges(
     }
   }
 
-  // 1. Rebuild original faces with replaced corners.
-  const newFaces: number[][] = c.faces.map((f, fi) => {
-    const out: number[] = [];
+  // 1. Rebuild original faces with replaced corners, splitting k=1 m>=4 open-end ears into quad+tri.
+  const newFaces: number[][] = [];
+  const earTris: number[][] = [];
+  const posAt = (idx: number): V3 => [positions[3 * idx], positions[3 * idx + 1], positions[3 * idx + 2]];
+  c.faces.forEach((f, fi) => {
+    const poly: number[] = [];
     for (const v of f) {
       const rep = faceCornerVerts.get(`${fi}:${v}`);
-      if (rep) out.push(...rep);
-      else out.push(v);
+      if (rep) poly.push(...rep);
+      else poly.push(v);
     }
-    return out;
+    const splits = faceEarSplits.get(fi);
+    if (splits) {
+      for (const sp of splits) {
+        if (poly.length < 4) break;
+        const idx = poly.indexOf(sp.q);
+        if (idx < 0) continue;
+        const n = poly.length;
+        if (sp.dir === 'after') {
+          const i1 = (idx + 1) % n;
+          const i2 = (idx + 2) % n;
+          const n1 = poly[i1], n2 = poly[i2];
+          if (n1 === sp.expectedAdj && n2 !== sp.q) {
+            const p0 = posAt(sp.q), p1 = posAt(n1), p2 = posAt(n2);
+            const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+            const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+            const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+            if (area2 > 1e-12) {
+              earTris.push([sp.q, n1, n2]);
+              poly.splice(i1, 1);
+            }
+          }
+        } else {
+          const i1 = (idx - 1 + n) % n;
+          const i2 = (idx - 2 + n) % n;
+          const p1v = poly[i1], p2v = poly[i2];
+          if (p1v === sp.expectedAdj && p2v !== sp.q) {
+            const p0 = posAt(p2v), p1 = posAt(p1v), p2 = posAt(sp.q);
+            const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+            const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+            const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+            if (area2 > 1e-12) {
+              earTris.push([p2v, p1v, sp.q]);
+              poly.splice(i1, 1);
+            }
+          }
+        }
+      }
+    }
+    newFaces.push(poly);
   });
+  for (const tri of earTris) newFaces.push(tri);
 
-  // 2. Build one bevel strip face per beveled edge (a, b).
+  // 2. Build one quad bevel strip face per beveled edge (a, b).
   const bevelFaces: number[] = [];
   for (const [a, b] of bevelList) {
     const ab = t.half.get(`${a}>${b}`);
@@ -540,15 +587,8 @@ export function bevelEdges(
       throw new SubdError('INPUT', `bevel: failed to resolve bevel corners for edge ${a}–${b}`);
     }
     // Cancel fAB's (qAB_a -> qAB_b) with (qAB_b -> qAB_a), and fBA's (qBA_b -> qBA_a) with (qBA_a -> qBA_b).
-    const key = ek(a, b);
-    const ancA = openEndAnchor.get(`${key}:${a}`);
-    const ancB = openEndAnchor.get(`${key}:${b}`);
-    const poly: number[] = [qAB_b, qAB_a];
-    if (ancA !== undefined) poly.push(ancA);
-    poly.push(qBA_a, qBA_b);
-    if (ancB !== undefined) poly.push(ancB);
     bevelFaces.push(newFaces.length);
-    newFaces.push(poly);
+    newFaces.push([qAB_b, qAB_a, qBA_a, qBA_b]);
   }
 
   // 3. Append corner cap faces.

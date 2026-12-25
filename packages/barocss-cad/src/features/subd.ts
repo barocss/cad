@@ -23,7 +23,7 @@ import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 
 import { incMapCount } from '../core/kernel-ssot-utils.js';
 
-import { makeCurve, makeSurface } from '../core/math.js';
+import { curveDomain, makeCurve, makeSurface } from '../core/math.js';
 
 export { SubdError } from './subd-sd2.js';
 
@@ -404,7 +404,7 @@ function assemble(id: string, t: Topo, blocks: Block[], labels: readonly string[
   blocks.forEach((b, k) => b.grid.forEach((row, j) => row.forEach((p, i) => { blockOf[p.face] = k; at[2 * p.face] = i; at[2 * p.face + 1] = j; })));
   const nets = blocks.map(b => b.cap ? null : blockNet(t, b));
   const vertexIds = new Map<number, string>(), vertices: { id: string; point: Point }[] = [];
-  const edges: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [], edgeOf = new Map<number, { id: string; from: number }>();
+  const edges: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [], edgeOf = new Map<number, { id: string; from: number; curve: Curve }>();
   const faces: BrepFaceInput[] = [];
   const vertexAt = (cv: number, p: P3) => { let v = vertexIds.get(cv); if (!v) { v = `${id}_v${cv}`; vertexIds.set(cv, v); vertices.push({ id: v, point: clone3(p) }); } return v; };
   blocks.forEach((b, k) => {
@@ -418,7 +418,7 @@ function assemble(id: string, t: Topo, blocks: Block[], labels: readonly string[
       surface = makeSurface(`${id}_s${k}`, 3, 3, clampedKnots(K), clampedKnots(L), control, control.map(r => r.map(() => 1)));
     }
     // Its boundary, counter-clockwise in (u, v): each side in runs that end at a corner of this block or the one across.
-    const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+    const uses: { edge: string; sense: 'forward' | 'reversed'; pcurve: Curve }[] = [];
     for (let side = 0; side < 4; side++) {
       const n = side % 2 === 0 ? K : L, cells: Placed[] = [];
       for (let q = 0; q < n; q++) cells.push(side === 0 ? b.grid[0][q] : side === 1 ? b.grid[q][K - 1] : side === 2 ? b.grid[L - 1][K - 1 - q] : b.grid[L - 1 - q][0]);
@@ -437,12 +437,25 @@ function assemble(id: string, t: Topo, blocks: Block[], labels: readonly string[
           const curve = b.cap ? capCurve(b.cap, side, `${id}_e${edges.length}`) : runCurve(net!, K, L, side, run.cells[0], run.cells.length, `${id}_e${edges.length}`);
           { const p = cells[run.cells[0]]; if (t.sharp[4 * p.face + (p.r + side) % 4]) sharpEdges.add(curve.id); }
           const p0 = curve.controlPoints[0], p1 = curve.controlPoints[curve.controlPoints.length - 1];
-          e = { id: curve.id, from: run.from };
+          e = { id: curve.id, from: run.from, curve };
           edges.push({ id: curve.id, curve, vertices: [vertexAt(run.from, p0 as P3), vertexAt(run.to, p1 as P3)] });
           edgeOf.set(key, e);
         }
-        uses.push({ edge: e.id, sense: e.from === run.from ? 'forward' : 'reversed' });
-        const list = edgeRuns.get(e.id) ?? []; list.push({ face: k, side, q0: run.cells[0], count: run.cells.length, K, L }); edgeRuns.set(e.id, list);
+        const sense: 'forward' | 'reversed' = e.from === run.from ? 'forward' : 'reversed';
+        // Exact linear iso-parameter UV pcurve on [t0, t1] matching edge.curve(t) = S(pcurve(t)) (#5475).
+        const q0 = run.cells[0], count = run.cells.length;
+        const uvStart: Point = side === 0 ? [q0, 0, 0] : side === 1 ? [K, q0, 0] : side === 2 ? [K - q0, L, 0] : [0, L - q0, 0];
+        const uvEnd: Point = side === 0 ? [q0 + count, 0, 0] : side === 1 ? [K, q0 + count, 0] : side === 2 ? [K - q0 - count, L, 0] : [0, L - q0 - count, 0];
+        const [t0, t1] = curveDomain(e.curve);
+        const pcurve = makeCurve(
+          `${id}_f${k}_pc${uses.length}`,
+          1,
+          [t0, t0, t1, t1],
+          sense === 'forward' ? [uvStart, uvEnd] : [uvEnd, uvStart],
+          [1, 1],
+        );
+        uses.push({ edge: e.id, sense, pcurve });
+        const list = edgeRuns.get(e.id) ?? []; list.push({ face: k, side, q0, count, K, L }); edgeRuns.set(e.id, list);
       }
     }
     faces.push({ id: `${id}_f${k}`, name: `${id}.${b.cap ? 'cap' : 'patch'}${labels ? labels[b.seed] : b.seed}`, surface, sense: 'forward', loops: [brepOuterLoop(uses)] });

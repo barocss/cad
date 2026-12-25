@@ -31,7 +31,7 @@ import {
 } from './edge-finish-reach.js';
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
-import { TAU, bodyScaleMM, refuse, radiusExceedsFaceDiagnostic, sheetNormal, named, type Edge, type Ends, type StraightCliffPlan } from './edge-finish-diagnostics.js';
+import { TAU, bodyScaleMM, refuse, radiusExceedsFaceDiagnostic, sheetNormal, named, isTangentEdge, type Edge, type Ends, type StraightCliffPlan } from './edge-finish-diagnostics.js';
 import { indexById, indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
@@ -66,10 +66,15 @@ export function finishTopology(body: Brep) {
   const sameSection = (e: Brep['edges'][number], o: Brep['edges'][number], x: Point) => {
     if (e.curve.degree === 1 || o.curve.degree === 1) return false;
     const a = normalsAt(e, x), b = normalsAt(o, x);
-    return a.length === 2 && b.length === 2 && [...a, ...b].every(n => n) && b.every(n => a.some(m => dist(m!, n!) < 1e-9));
+    return a.length === 2 && b.length === 2 && [...a, ...b].every(n => n) && b.every(n => a.some(m => dist(m!, n!) < 1e-5));
   };
   // (Not onto a smooth edge — its faces tangent there, a seam or a split of one surface: there is no corner to go on.)
-  const smoothAt = (o: Brep['edges'][number], x: Point) => { const ns = (usesOf.get(o.id) ?? []).map(u => normalOf(u.geometry, x) ?? sheetNormal(u.face, x)); return ns.length === 2 && dist(ns[0], ns[1]) < 1e-9; };
+  const smoothAt = (o: Brep['edges'][number], x: Point) => {
+    const uses = usesOf.get(o.id) ?? [];
+    if (isTangentEdge(o, uses)) return true;
+    const ns = uses.map(u => normalOf(u.geometry, x) ?? sheetNormal(u.face, x));
+    return ns.length === 2 && dist(ns[0], ns[1]) < 1e-5;
+  };
   const continues = (e: Brep['edges'][number], end: { v: string; x: Point; out: Point }) => (atVertex.get(end.v) ?? []).filter(o => {
     if (o.id === e.id || !(facesOf(o).some(f => facesOf(e).includes(f)) || sameSection(e, o, end.x)) || smoothAt(o, end.x)) return false;
     return ends(o).some(oe => oe.v === end.v && dot(oe.out, end.out) <= -1 + 1e-9);
