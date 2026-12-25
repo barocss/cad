@@ -288,18 +288,23 @@ jobs:
             ONLY_FLAG="--only=${AFFECTED_TEST_SUITES}"
           fi
           node scripts/ci-parallel.mjs --concurrency=4 $ONLY_FLAG \
-            "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/adversarial-fixtures-meta.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
-            "cad-react::pnpm --filter @barocss/cad-react test" \
-            "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
-            "cad-cli::pnpm --filter @barocss/cad-cli test" \
-            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test" \
-            "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
-            "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
-            "plugin-wave3::pnpm --filter @barocss/plugin-convergent-mesh test && pnpm --filter @barocss/plugin-lattice-3mf test && pnpm --filter @barocss/plugin-vcarve-text test && pnpm --filter @barocss/plugin-runtime test" \
-            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts p0-command-matrix-and-overflow.test.ts thin-wall-edge-defaults.test.ts" \
-            "physics::pnpm --filter @barocss/physics test" \
+            "cad-cli-1::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=1/3 --test-concurrency=2" \
+            "cad-cli-2::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=2/3 --test-concurrency=2" \
+            "cad-cli-3::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=3/3 --test-concurrency=2" \
             "viewer::pnpm --filter @barocss/viewer test" \
+            "plugin-convergent-mesh::pnpm --filter @barocss/plugin-convergent-mesh test" \
+            "plugin-lattice-3mf::pnpm --filter @barocss/plugin-lattice-3mf test" \
+            "plugin-vcarve-text::pnpm --filter @barocss/plugin-vcarve-text test" \
+            "plugin-runtime::pnpm --filter @barocss/plugin-runtime test" \
             "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
+            "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/adversarial-fixtures-meta.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
+            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test" \
+            "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
+            "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
+            "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
+            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts p0-command-matrix-and-overflow.test.ts thin-wall-edge-defaults.test.ts" \
+            "cad-react::pnpm --filter @barocss/cad-react test" \
+            "physics::pnpm --filter @barocss/physics test" \
             "starters::pnpm test:starters" \
             "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/run-changed-tests.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs scripts/check-kernel-antipatterns.test.mjs"
 
