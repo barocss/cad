@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.103] - 2026-12-25
+
+### Added
+- **Analytic 2D Sketch Parametric Standard Profile Generators (#5480)**: Added `buildInvoluteGearProfile2D` (dynamic `<= 1024` segment budget for `z = 6..120`, exact involute flanks, arc-bulge tips/roots, optional bore & DIN 6885 hub keyway with corner-hypotenuse rim check), `buildBoltCircleProfile2D` (PCD holes with overlap/clearance validation & `skipIndices`), `buildKeywayShaftProfile2D` (`shaft`/`hub` modes with exact `Math.tan(remainingSweep / 4)` arc bulge), `buildHexNutProfile2D`, and unified `buildParametricSketchProfile2D` SSOT dispatcher in `@barocss/cad-model/sketch`.
+- **Associative 2D Sketch Linear & Circular Pattern Engine (#5481)**: Added `createAssociativeSketchPattern`, `syncAssociativeSketchPatterns`, `updateAssociativeSketchPattern`, `explodeAssociativeSketchPattern`, and `deleteAssociativeSketchPattern` in `@barocss/cad-model/sketch` with `CoreModelNodeSchema` / `FEATURE_SPECS` `SketchNode.patterns` parity, exact `Polygon.beziers` / `hv` / `rules` / `ellipse` preservation, cycle & prefix-collision guards, and source-edit auto-sync.
+
 ## [0.5.102] - 2026-12-25
 
 ### Added
