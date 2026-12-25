@@ -5,6 +5,7 @@
 // parametric sketch workflows.
 
 import type { XY as P2 } from '../doc/drawingTypes';
+import { wellFormedBezierSegment } from './bezier';
 import { extendAt, extendPreview } from './trim';
 import type { SketchShape } from './types';
 
@@ -34,6 +35,17 @@ function endpointOfOpenPolygon(
   return [pt[0], pt[1]];
 }
 
+function isBezierEndSegment(
+  shape: SketchShape | undefined,
+  which: 'start' | 'end',
+): boolean {
+  if (!shape || shape.kind !== 'polygon' || shape.closed || shape.points.length < 2) {
+    return false;
+  }
+  const segIdx = which === 'start' ? 0 : shape.points.length - 2;
+  return wellFormedBezierSegment(shape.beziers?.[segIdx]);
+}
+
 /**
  * Extends an open polygon/line/arc entity at `shapeIndex` to the nearest forward intersection
  * boundary in `shapes`. Supports `'start'`, `'end'`, or `'both'` endpoints.
@@ -60,7 +72,13 @@ export function extendToNext(
   let lastError = 'No forward boundary crossing found to extend onto.';
 
   for (const which of order) {
-    const pt = endpointOfOpenPolygon(current[shapeIndex], which);
+    const curTarget = current[shapeIndex];
+    if (isBezierEndSegment(curTarget, which)) {
+      lastError = 'Cannot extend a cubic Bézier segment.';
+      if (end !== 'both') return { error: lastError };
+      continue;
+    }
+    const pt = endpointOfOpenPolygon(curTarget, which);
     if (!pt) continue;
     const step = extendAt(current, pt, tolerance, protectedShapes);
     if ('error' in step) {
@@ -88,6 +106,7 @@ export function previewExtendToNext(
   tolerance = 1e-3,
   protectedShapes?: ReadonlySet<SketchShape>,
 ): P2[] | null {
+  if (isBezierEndSegment(shapes[shapeIndex], which)) return null;
   const pt = endpointOfOpenPolygon(shapes[shapeIndex], which);
   if (!pt) return null;
   return extendPreview([...shapes], pt, tolerance, protectedShapes);

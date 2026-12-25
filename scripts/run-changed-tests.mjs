@@ -33,6 +33,24 @@ const REVERSE_DEP_TEST_MAP = [
       'packages/barocss-cad-model/test/sketch-operation-matrix.test.ts',
     ],
   },
+  {
+    prefix: 'packages/barocss-cad-model/src/doc/featureSpecs.ts',
+    tests: [
+      'packages/barocss-cad-model/test/zod-schema.test.ts',
+    ],
+  },
+  {
+    prefix: 'packages/barocss-cad-model/src/schema/',
+    tests: [
+      'packages/barocss-cad-model/test/zod-schema.test.ts',
+    ],
+  },
+  {
+    prefix: 'packages/barocss-cad-model/src/chat/features.ts',
+    tests: [
+      'packages/barocss-cad-model/test/zod-schema.test.ts',
+    ],
+  },
 ];
 
 function tryGit(args, cwd = REPO_ROOT) {

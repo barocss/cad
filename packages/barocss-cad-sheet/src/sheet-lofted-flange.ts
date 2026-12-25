@@ -64,43 +64,179 @@ const REV_CHOICES: readonly boolean[] = [false, true];
 interface ClosedLoopSampler {
   readonly totalLength: number;
   readonly centroid: Point;
+  readonly minRadius: number;
   evalAt(sNorm: number): Point;
 }
 
-function buildClosedLoopSampler(curves: readonly Curve[], label: string, tol: number): ClosedLoopSampler {
+function samplePolylineAtDistance(poly: readonly Point[], cum: readonly number[], dist: number): Point {
+  const total = cum[cum.length - 1];
+  const target = Math.max(0, Math.min(total, dist));
+  let lo = 0;
+  let hi = cum.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= target) lo = mid;
+    else hi = mid;
+  }
+  const seg = cum[hi] - cum[lo];
+  const frac = seg > 1e-12 ? (target - cum[lo]) / seg : 0;
+  return add(scale(poly[lo], 1 - frac), scale(poly[hi], frac));
+}
+
+function buildClosedLoopSampler(
+  curves: readonly Curve[],
+  label: string,
+  tol: number,
+  cornerRadius = 0,
+): ClosedLoopSampler {
   if (!curves.length) throw new SheetLoftedFlangeError('INPUT', `${label} has no curves`);
   const samplesPerCurve = 32;
-  const pts: Point[] = [];
-  const cumLen: number[] = [0];
-  let total = 0;
+  const polys: Point[][] = [];
+  const segCums: number[][] = [];
+  const segLens: number[] = [];
+  const tStarts: Point[] = [];
+  const tEnds: Point[] = [];
 
   for (let ci = 0; ci < curves.length; ci++) {
     const c = curves[ci];
     const [t0, t1] = curveDomain(c);
-    const startIdx = ci === 0 ? 0 : 1;
-    for (let k = startIdx; k <= samplesPerCurve; k++) {
+    const segPts: Point[] = [];
+    const segCum: number[] = [0];
+    let acc = 0;
+    for (let k = 0; k <= samplesPerCurve; k++) {
       const u = t0 + ((t1 - t0) * k) / samplesPerCurve;
       const p = evaluateCurve(c, u);
-      if (pts.length > 0) {
-        total += len(sub(p, pts[pts.length - 1]));
-        cumLen.push(total);
+      if (segPts.length > 0) {
+        acc += len(sub(p, segPts[segPts.length - 1]));
+        segCum.push(acc);
       }
-      pts.push(p);
+      segPts.push(p);
     }
+    if (!(acc > tol)) continue;
+    polys.push(segPts);
+    segCums.push(segCum);
+    segLens.push(acc);
+
+    let ts: Point = [0, 0, 0];
+    for (let k = 1; k < segPts.length; k++) {
+      const d = sub(segPts[k], segPts[0]);
+      if (len(d) > 1e-9) { ts = unit(d); break; }
+    }
+    let te: Point = [0, 0, 0];
+    for (let k = segPts.length - 2; k >= 0; k--) {
+      const d = sub(segPts[segPts.length - 1], segPts[k]);
+      if (len(d) > 1e-9) { te = unit(d); break; }
+    }
+    tStarts.push(ts);
+    tEnds.push(te);
   }
-  if (!(total > tol * 10)) throw new SheetLoftedFlangeError('GEOMETRY', `${label} has zero perimeter`);
-  if (len(sub(pts[0], pts[pts.length - 1])) > Math.max(tol * 50, 1e-2)) {
+
+  const m = polys.length;
+  if (m === 0) throw new SheetLoftedFlangeError('GEOMETRY', `${label} has zero perimeter`);
+
+  const rawStart = polys[0][0];
+  const rawEnd = polys[m - 1][polys[m - 1].length - 1];
+  if (len(sub(rawStart, rawEnd)) > Math.max(tol * 50, 1e-2)) {
     throw new SheetLoftedFlangeError('INPUT', `${label} must be a closed profile loop`);
   }
 
-  let cx = 0, cy = 0, cz = 0;
-  const nUnique = pts.length - 1;
-  for (let i = 0; i < nUnique; i++) {
-    cx += pts[i][0];
-    cy += pts[i][1];
-    cz += pts[i][2];
+  // Fillet sharp curve-to-curve corners with an exact 3D circular arc of radius `cornerRadius` (#5411).
+  interface CornerArc {
+    readonly center: Point;
+    readonly e1: Point;
+    readonly uIn: Point;
+    readonly rArc: number;
+    readonly alpha: number;
   }
-  const centroid: Point = [cx / nUnique, cy / nUnique, cz / nUnique];
+  const trimStart = new Array<number>(m).fill(0);
+  const trimEnd = new Array<number>(m).fill(0);
+  const cornerArcs = new Array<CornerArc | null>(m).fill(null);
+
+  if (cornerRadius > tol && m >= 2) {
+    for (let i = 0; i < m; i++) {
+      const prev = (i - 1 + m) % m;
+      const uIn = tEnds[prev];
+      const uOut = tStarts[i];
+      if (len(uIn) <= 0.5 || len(uOut) <= 0.5) continue;
+      const cosA = Math.max(-1, Math.min(1, dot(uIn, uOut)));
+      const alpha = Math.acos(cosA);
+      if (!(alpha > 1e-3 && alpha < Math.PI - 1e-3)) continue;
+      const tanHalf = Math.tan(alpha * 0.5);
+      const maxTrim = 0.48 * Math.min(segLens[prev], segLens[i]);
+      const d = Math.min(cornerRadius * tanHalf, maxTrim);
+      if (!(d > tol)) continue;
+      const rArc = d / tanHalf;
+      const bisRaw = sub(uOut, uIn);
+      if (len(bisRaw) <= 1e-9) continue;
+      const bis = unit(bisRaw);
+      const vertex = polys[i][0];
+      const aPt = sub(vertex, scale(uIn, d));
+      const center = add(vertex, scale(bis, rArc / Math.cos(alpha * 0.5)));
+      const radial = sub(aPt, center);
+      if (len(radial) <= 1e-9) continue;
+      trimEnd[prev] = d;
+      trimStart[i] = d;
+      cornerArcs[i] = { center, e1: unit(radial), uIn, rArc, alpha };
+    }
+  }
+
+  const pts: Point[] = [];
+  const pushPt = (p: Point) => {
+    if (pts.length === 0 || len(sub(p, pts[pts.length - 1])) > 1e-9) {
+      pts.push(p);
+    }
+  };
+  const arcSamples = 12;
+  for (let i = 0; i < m; i++) {
+    const arc = cornerArcs[i];
+    if (arc) {
+      for (let k = 0; k <= arcSamples; k++) {
+        const theta = (arc.alpha * k) / arcSamples;
+        const p = add(
+          arc.center,
+          scale(add(scale(arc.e1, Math.cos(theta)), scale(arc.uIn, Math.sin(theta))), arc.rArc),
+        );
+        pushPt(p);
+      }
+    }
+    const poly = polys[i];
+    const cum = segCums[i];
+    const s0 = trimStart[i];
+    const s1 = segLens[i] - trimEnd[i];
+    if (s1 > s0 + 1e-9) {
+      pushPt(samplePolylineAtDistance(poly, cum, s0));
+      for (let k = 1; k < poly.length - 1; k++) {
+        if (cum[k] > s0 + 1e-9 && cum[k] < s1 - 1e-9) pushPt(poly[k]);
+      }
+      pushPt(samplePolylineAtDistance(poly, cum, s1));
+    }
+  }
+  if (pts.length < 3) throw new SheetLoftedFlangeError('GEOMETRY', `${label} has zero perimeter`);
+  if (len(sub(pts[0], pts[pts.length - 1])) > 1e-9) pts.push(pts[0]);
+
+  const cumLen: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += len(sub(pts[i], pts[i - 1]));
+    cumLen.push(total);
+  }
+  if (!(total > tol * 10)) throw new SheetLoftedFlangeError('GEOMETRY', `${label} has zero perimeter`);
+
+  // Arc-length weighted centroid so non-uniform corner arc sampling cannot bias centroid.
+  let cx = 0, cy = 0, cz = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = cumLen[i] - cumLen[i - 1];
+    cx += 0.5 * (pts[i - 1][0] + pts[i][0]) * seg;
+    cy += 0.5 * (pts[i - 1][1] + pts[i][1]) * seg;
+    cz += 0.5 * (pts[i - 1][2] + pts[i][2]) * seg;
+  }
+  const centroid: Point = [cx / total, cy / total, cz / total];
+
+  let minRadius = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const r = len(sub(pts[i], centroid));
+    if (r < minRadius) minRadius = r;
+  }
 
   const evalAt = (sNorm: number): Point => {
     const wrapped = ((sNorm % 1) + 1) % 1;
@@ -117,7 +253,7 @@ function buildClosedLoopSampler(curves: readonly Curve[], label: string, tol: nu
     return add(scale(pts[lo], 1 - frac), scale(pts[hi], frac));
   };
 
-  return { totalLength: total, centroid, evalAt };
+  return { totalLength: total, centroid, minRadius, evalAt };
 }
 
 function bilinearQuadSurface(id: string, p00: Point, p10: Point, p11: Point, p01: Point): Surface {
@@ -162,6 +298,17 @@ export function buildSheetLoftedFlange(options: SheetLoftedFlangeOptions): Sheet
   if (forming !== 'bent' && forming !== 'formed') {
     throw new SheetLoftedFlangeError('PARAMETER', 'forming must be bent or formed');
   }
+  if (forming === 'bent') {
+    if (!(R > 0)) {
+      throw new SheetLoftedFlangeError('PARAMETER', '[BEND_RADIUS] bent lofted flange requires positive bendRadius > 0');
+    }
+    if (T > 4 * R + 1e-9) {
+      throw new SheetLoftedFlangeError(
+        'PARAMETER',
+        `[BEND_RADIUS] sheet thickness (${T} mm) exceeds bent sheet-metal limit 4×bendRadius (bendRadius=${R} mm, ratio=${(T / R).toFixed(2)})`,
+      );
+    }
+  }
   const side: LoftedFlangeSide = options.side ?? 'outside';
   if (side !== 'outside' && side !== 'inside' && side !== 'midplane') {
     throw new SheetLoftedFlangeError('PARAMETER', 'side must be outside, inside, or midplane');
@@ -183,8 +330,19 @@ export function buildSheetLoftedFlange(options: SheetLoftedFlangeOptions): Sheet
   ];
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
 
-  const samplerA = buildClosedLoopSampler(options.curvesA, 'profile A', tol);
-  const samplerB = buildClosedLoopSampler(options.curvesB, 'profile B', tol);
+  const cornerRadius = R > tol
+    ? (side === 'outside' ? R : side === 'midplane' ? R + T * 0.5 : R + T)
+    : 0;
+  const samplerA = buildClosedLoopSampler(options.curvesA, 'profile A', tol, cornerRadius);
+  const samplerB = buildClosedLoopSampler(options.curvesB, 'profile B', tol, cornerRadius);
+
+  const minProfileRadius = Math.min(samplerA.minRadius, samplerB.minRadius);
+  if (T >= minProfileRadius) {
+    throw new SheetLoftedFlangeError(
+      'PARAMETER',
+      `[SHEET_THICKNESS_EXCEEDS_SPAN] sheet thickness (${T} mm) must be smaller than the minimum profile radius (${minProfileRadius.toFixed(3)} mm)`,
+    );
+  }
 
   const axisVec = sub(samplerB.centroid, samplerA.centroid);
   const loftHeight = len(axisVec);
@@ -322,6 +480,18 @@ export function buildSheetLoftedFlange(options: SheetLoftedFlangeOptions): Sheet
       const avgCosB = Math.max(0.35, 0.5 * (cosBList[0] + cosBList[last]));
       cosBList[0] = avgCosB;
       cosBList[last] = avgCosB;
+    }
+  }
+
+  if (inOffset < 0) {
+    const inwardDist = Math.abs(inOffset);
+    const maxInA = Math.max(...cosAList.map(c => inwardDist / c));
+    const maxInB = Math.max(...cosBList.map(c => inwardDist / c));
+    if (maxInA >= samplerA.minRadius * 0.95 || maxInB >= samplerB.minRadius * 0.95) {
+      throw new SheetLoftedFlangeError(
+        'PARAMETER',
+        `[SHEET_THICKNESS_EXCEEDS_SPAN] inward sheet offset collapses profile cavity (thickness=${T} mm, side=${side})`,
+      );
     }
   }
 

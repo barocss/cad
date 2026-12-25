@@ -183,7 +183,9 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     if (node.sections.some(section => !Object.hasOwn(section, position) || Object.keys(section).some(key => key !== 'sketch' && key !== position)))
       return 'loft.sections: use either heights or explicit frames for every section';
   }
-  if (kind === 'fillet' && node.radius === undefined && node.radii === undefined) return 'fillet: "radius" or "radii" is required.';
+  if (kind === 'extrude' && node.height === undefined && node.to === undefined) return 'extrude: "height" or "to" is required.';
+  if (kind === 'revolve' && node.angle === undefined && node.to === undefined) return 'revolve: "angle" or "to" is required.';
+  if (kind === 'fillet' && node.radius === undefined && node.radii === undefined && node.edgeRadii === undefined) return 'fillet: "radius", "radii", or "edgeRadii" is required.';
   if (kind === 'finger-joint' && node.fingerCount === undefined && node.fingerWidth === undefined) return 'finger-joint: "fingerCount" or "fingerWidth" is required.';
   if (kind === 'dogbone' && (!Array.isArray(node.edges) || !node.edges.length) && (!Array.isArray(node.faces) || !node.faces.length)) return 'dogbone: give at least one edge or pocket face.';
   if (kind === 'sheet-path-flange') {
@@ -325,6 +327,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'shaft-node': return typeof v === 'number' && Number.isInteger(v) && nodes[v]?.kind === 'shaft' ? null : 'an existing shaft node index';
     case 'body-node': return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < nodes.length && nodes[v].kind !== 'sketch' && nodes[v].kind !== 'driven-sketch' ? null : 'an existing body node index';
     case 'text': return typeof v === 'string' ? null : 'text';
+    case 'int': return typeof v === 'number' && Number.isSafeInteger(v) ? null : 'a whole number';
     case 'num': return FiniteNumberSchema.safeParse(v).success ? null : 'a number';
     case 'pos': return PositiveNumberSchema.safeParse(v).success ? null : 'a positive number';
     case 'bool': return typeof v === 'boolean' ? null : 'true or false';
