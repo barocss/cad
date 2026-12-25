@@ -488,3 +488,77 @@ test('#5365 direct-move-edge wedge (28416 mm³), split-line half-face offset (+5
   assert.ok(Math.abs(healedHlEv.bodies[0].volume! - 23680) < 1e-2, `expected 23680, got ${healedHlEv.bodies[0].volume}`);
   assert.equal(checkBrep(partSnapshot(healedHlDoc).outputs[0].brep, { strict: true }).valid, true);
 });
+
+test('#5471: Delete Face heals both coexisting Chamfer 3mm (+180 mm³) and single-edge Fillet R3 (+77.26 mm³) on 40x40x20 box in either order', () => {
+  const deleteCmd = commandById('delete-face')!;
+  const box40 = rectanglePart(40, 40, 20);
+  const exactBoxVol = 40 * 40 * 20; // 32,000 mm³
+  const exactChamferDelta = 0.5 * 3 * 3 * 40; // 180 mm³
+  const exactFilletDelta = 40 * 3 * 3 * (1 - Math.PI / 4); // ~77.25666 mm³
+
+  // Order A: Box -> Chamfer 3mm -> Fillet R3 (exact #5471 flow)
+  let docA = withNode(box40, { kind: 'chamfer', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], distance: 3 });
+  docA = withNode(docA, { kind: 'fillet', parent: { node: 2, side: 'solid' }, edges: ['n1.side2|n1.top'], radius: 3 });
+  const evA = evaluateDoc(docA, 1);
+  assert.equal(evA.ok, true);
+  assert.ok(Math.abs(evA.bodies[0].volume! - (exactBoxVol - exactChamferDelta - exactFilletDelta)) < 1e-2);
+
+  // (1) Delete Chamfer face -> +180 mm³
+  const chIdxA = evA.bodies[0].mesh.faces.findIndex(f => f.name === 'n2.face');
+  assert.ok(chIdxA >= 0);
+  const chCtxA = { doc: docA, bodies: evA.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: chIdxA }] } } as never;
+  assert.equal(deleteCmd.available(chCtxA).ok, true, 'delete-face must be available on chamfer face');
+  const healedChA = deleteCmd.build!(chCtxA, {});
+  const evChA = evaluateDoc(healedChA, 1);
+  assert.equal(evChA.ok, true);
+  assert.ok(Math.abs(evChA.bodies[0].volume! - (exactBoxVol - exactFilletDelta)) < 1e-2);
+  assert.equal(checkBrep(partSnapshot(healedChA).outputs[0].brep, { strict: true }).valid, true);
+
+  // (2) Delete single-edge Fillet R3 face -> +77.26 mm³ (31,742.74 -> 31,820.00 mm³)
+  const filIdxA = evA.bodies[0].mesh.faces.findIndex(f => f.name === 'n3.face');
+  assert.ok(filIdxA >= 0);
+  const filCtxA = { doc: docA, bodies: evA.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: filIdxA }] } } as never;
+  assert.equal(deleteCmd.available(filCtxA).ok, true, 'delete-face must be available on coexisting single-edge fillet face');
+  const healedFilA = deleteCmd.build!(filCtxA, {});
+  const evFilA = evaluateDoc(healedFilA, 1);
+  assert.equal(evFilA.ok, true);
+  assert.ok(Math.abs(evFilA.bodies[0].volume! - (exactBoxVol - exactChamferDelta)) < 1e-2);
+  assert.equal(checkBrep(partSnapshot(healedFilA).outputs[0].brep, { strict: true }).valid, true);
+
+  // (3) Sequential delete: now delete remaining chamfer face -> restores exact 32,000 mm³ box
+  const chIdxAfter = evFilA.bodies[0].mesh.faces.findIndex(f => f.name === 'n2.face');
+  assert.ok(chIdxAfter >= 0);
+  const chCtxAfter = { doc: healedFilA, bodies: evFilA.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: chIdxAfter }] } } as never;
+  assert.equal(deleteCmd.available(chCtxAfter).ok, true);
+  const healedBoth = deleteCmd.build!(chCtxAfter, {});
+  const evBoth = evaluateDoc(healedBoth, 1);
+  assert.equal(evBoth.ok, true);
+  assert.ok(Math.abs(evBoth.bodies[0].volume! - exactBoxVol) < 1e-2);
+  assert.equal(checkBrep(partSnapshot(healedBoth).outputs[0].brep, { strict: true }).valid, true);
+
+  // (4) Negative guard: forged multi-edge fillet with single-edge '.face' name must stay refused
+  const forged = structuredClone(docA);
+  const filNode = forged.nodes[3];
+  assert.ok(filNode.kind === 'fillet');
+  filNode.edges.push('n1.side1|n1.top');
+  assert.equal(deleteCmd.available({ doc: forged, bodies: evA.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: filIdxA }] } } as never).ok, false);
+
+  // Order B (symmetric): Box -> Fillet R3 -> Chamfer 3mm -> Delete Face heals BOTH chamfer and fillet
+  let docB = withNode(box40, { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: ['n1.side2|n1.top'], radius: 3 });
+  docB = withNode(docB, { kind: 'chamfer', parent: { node: 2, side: 'solid' }, edges: ['n1.side0|n1.top'], distance: 3 });
+  const evB = evaluateDoc(docB, 1);
+  assert.equal(evB.ok, true);
+  const chIdxB = evB.bodies[0].mesh.faces.findIndex(f => f.name === 'n3.face');
+  const filIdxB = evB.bodies[0].mesh.faces.findIndex(f => f.name === 'n2.face');
+  assert.ok(chIdxB >= 0 && filIdxB >= 0);
+  const chCtxB = { doc: docB, bodies: evB.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: chIdxB }] } } as never;
+  const filCtxB = { doc: docB, bodies: evB.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: filIdxB }] } } as never;
+  assert.equal(deleteCmd.available(chCtxB).ok, true, 'delete-face must be available on latest single-edge chamfer over fillet');
+  assert.equal(deleteCmd.available(filCtxB).ok, true, 'delete-face must be available on earlier fillet under chamfer');
+  const evDelChB = evaluateDoc(deleteCmd.build!(chCtxB, {}), 1);
+  assert.equal(evDelChB.ok, true);
+  assert.ok(Math.abs(evDelChB.bodies[0].volume! - (exactBoxVol - exactFilletDelta)) < 1e-2);
+  const evDelFilB = evaluateDoc(deleteCmd.build!(filCtxB, {}), 1);
+  assert.equal(evDelFilB.ok, true);
+  assert.ok(Math.abs(evDelFilB.bodies[0].volume! - (exactBoxVol - exactChamferDelta)) < 1e-2);
+});
