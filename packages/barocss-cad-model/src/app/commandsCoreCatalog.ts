@@ -1080,7 +1080,8 @@ export const coreModelingAndBlendCommands: Command[] = [
       const keepTopEdge = (v as Record<string, unknown>).keepTopEdge === true || v.keepTopEdge === 'yes';
       const rollOver = (v as Record<string, unknown>).rollOver === true || v.rollOver === 'yes';
       const overflow = v.overflow === 'auto' ? 'auto' as const : undefined;
-      const cliff = { ...(keepTopEdge ? { keepTopEdge: true } : {}), ...(rollOver ? { rollOver: true } : {}), ...(overflow ? { overflow } : {}) };
+      const cornerSolution = v.cornerSolution === 'raised' ? 'raised' as const : undefined;
+      const cliff = { ...(keepTopEdge ? { keepTopEdge: true } : {}), ...(rollOver ? { rollOver: true } : {}), ...(overflow ? { overflow } : {}), ...(cornerSolution ? { cornerSolution } : {}) };
       if (v.stationMode === 'interior' || v.stationMode === 'two-interior') {
         const [edge] = edges;
         if (ctx.selection.edges.length !== 1 || edges.length !== 1 || names.length !== 1 || !(edge.nativeLine || edge.nativeFinishLine))

@@ -1,6 +1,7 @@
 // Exact analytic rolling-ball B-rep builder for 6-valent alternating orthogonal corners
 // (Blake Courter's Teddy Bear corner fillet: both 'hollow' and 'raised' solutions).
 import {
+  bilinearSurface,
   buildBrep,
   checkBrepStrict,
   lineCurve,
@@ -14,7 +15,7 @@ import {
   type BrepFaceInput,
   type BrepLoopInput,
 } from '../brep/brep-core.js';
-import { analyticSphere } from '../brep/analytic-descriptor.js';
+import { analyticPlane, analyticSphere } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve, makeCurve, makeSurface, validateCurve, validateSurface } from '../core/math.js';
@@ -1043,6 +1044,7 @@ export function tryBuildAlternatingCornerSolid(
   const shellPrefix = `${body.bodies[0].id}/${body.shells[0].id}/`;
   const origFaceOutId = (fid: string, idx: number) => (fid.startsWith(shellPrefix) ? fid.slice(shellPrefix.length) : `${id}.of${idx}`);
   let lineSeq = 0;
+  const splitConcaveCaps = new Map<string, { readonly cap: FreeEndCap; readonly strip: EdgeStripData; readonly origV: Point; readonly planeNormal: Point }>();
 
   for (let fIdx = 0; fIdx < body.faces.length; fIdx++) {
     const origFace = body.faces[fIdx];
@@ -1144,6 +1146,32 @@ export function tryBuildAlternatingCornerSolid(
               if (startPt && endPt) {
                 const capEdgeRes = ensureEdge(`freeEnd:${st.edge.id}:${vId}`, cap.curve, cap.p0, cap.p1, `${id}.cap_${vId}`, edgeTol);
                 newCoedges.push({ edge: capEdgeRes.edge, sense: orientTo(capEdgeRes.edge, startPt, endPt) });
+              } else if (!st.convex && cap.planeFaceIds.size >= 2) {
+                const origV = origVertexById.get(vId)!.point;
+                const curTouches0 = curFaces.includes(st.f0Id);
+                const curTouches1 = curFaces.includes(st.f1Id);
+                const nxtTouches0 = nxtFaces.includes(st.f0Id);
+                const nxtTouches1 = nxtFaces.includes(st.f1Id);
+                const fg = ctx.geom(faceId);
+                if (fg.kind === 'plane') {
+                  if (curTouches0 && !nxtTouches0 && !nxtTouches1) {
+                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:0`, lineCurve(gid(`${id}.cl_${++lineSeq}`), cap.p0, origV), cap.p0, origV, `${id}.cleg0_${vId}`, edgeTol);
+                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, cap.p0, origV) });
+                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
+                  } else if (nxtTouches0 && !curTouches0 && !curTouches1) {
+                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:0`, lineCurve(gid(`${id}.cl_${++lineSeq}`), origV, cap.p0), origV, cap.p0, `${id}.cleg0_${vId}`, edgeTol);
+                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, origV, cap.p0) });
+                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
+                  } else if (curTouches1 && !nxtTouches0 && !nxtTouches1) {
+                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:1`, lineCurve(gid(`${id}.cl_${++lineSeq}`), cap.p1, origV), cap.p1, origV, `${id}.cleg1_${vId}`, edgeTol);
+                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, cap.p1, origV) });
+                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
+                  } else if (nxtTouches1 && !curTouches0 && !curTouches1) {
+                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:1`, lineCurve(gid(`${id}.cl_${++lineSeq}`), origV, cap.p1), origV, cap.p1, `${id}.cleg1_${vId}`, edgeTol);
+                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, origV, cap.p1) });
+                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
+                  }
+                }
               }
             }
           }
@@ -1176,6 +1204,42 @@ export function tryBuildAlternatingCornerSolid(
       sense: origFace.sense,
       ...(origFace.analytic ? { analytic: origFace.analytic } : {}),
       loops: faceLoops,
+    });
+  }
+
+  // Emit exact planar quarter-disk cap faces for concave free ends sitting on split coplanar walls.
+  let splitCapSeq = 0;
+  for (const { cap, strip: st, origV, planeNormal } of splitConcaveCaps.values()) {
+    const vId = cap.endVertexId;
+    const capEdgeRes = ensureEdge(`freeEnd:${st.edge.id}:${vId}`, cap.curve, cap.p0, cap.p1, `${id}.cap_${vId}`, edgeTol);
+    const leg0 = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:0`, lineCurve(gid(`${id}.cl_${++lineSeq}`), origV, cap.p0), origV, cap.p0, `${id}.cleg0_${vId}`, edgeTol);
+    const leg1 = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:1`, lineCurve(gid(`${id}.cl_${++lineSeq}`), origV, cap.p1), origV, cap.p1, `${id}.cleg1_${vId}`, edgeTol);
+    const uVec = sub(cap.p0, origV);
+    const vVec = sub(cap.p1, origV);
+    const ccw01 = dot(cross(uVec, vVec), planeNormal) >= 0;
+    const p11 = add(origV, add(uVec, vVec));
+    const capFaceId = `${id}.split_cap#${++splitCapSeq}`;
+    const capSurface = ccw01
+      ? bilinearSurface(gid(capFaceId), origV, cap.p1, cap.p0, p11)
+      : bilinearSurface(gid(capFaceId), origV, cap.p0, cap.p1, p11);
+    const capLoop = ccw01
+      ? [
+          { edge: leg0.edge, sense: orientTo(leg0.edge, origV, cap.p0) },
+          { edge: capEdgeRes.edge, sense: orientTo(capEdgeRes.edge, cap.p0, cap.p1) },
+          { edge: leg1.edge, sense: orientTo(leg1.edge, cap.p1, origV) },
+        ]
+      : [
+          { edge: leg1.edge, sense: orientTo(leg1.edge, origV, cap.p1) },
+          { edge: capEdgeRes.edge, sense: orientTo(capEdgeRes.edge, cap.p1, cap.p0) },
+          { edge: leg0.edge, sense: orientTo(leg0.edge, cap.p0, origV) },
+        ];
+    facesAll.push({
+      id: capFaceId,
+      name: capFaceId,
+      surface: capSurface,
+      sense: 'forward',
+      analytic: analyticPlane(origV, planeNormal, unit(ccw01 ? uVec : vVec), unit(ccw01 ? vVec : uVec)),
+      loops: [makeLoopInput('outer', capLoop)],
     });
   }
 

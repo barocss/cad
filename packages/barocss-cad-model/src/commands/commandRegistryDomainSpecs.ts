@@ -828,6 +828,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         edgeRadii: { type: 'array', items: { type: 'number', exclusiveMinimum: 0 }, minItems: 1, description: 'Optional 1:1 per-edge radii in mm matching edges.' },
         continuity: { type: 'string', enum: ['tangent', 'g1', 'curvature', 'g2'], description: 'Cross-section continuity mode.' },
         corner: { type: 'string', enum: ['ball', 'g2'], description: 'Corner treatment at 3+ edge vertices.' },
+        cornerSolution: { type: 'string', enum: ['hollow', 'raised'], description: 'Corner blend solution for 6-valent alternating corners (hollow or raised).' },
         setback: { type: 'number', exclusiveMinimum: 0, description: 'Uniform corner setback distance in mm (defaults to 1.5 * radius for corner: "g2").' },
         targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
         overflow: { type: 'string', enum: ['auto', 'none'], description: 'Overflow rollover behavior.' },
@@ -873,6 +874,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         ...(edgeRadii ? { edgeRadii } : { radius: params.radius as number }),
         ...(params.continuity === 'tangent' || params.continuity === 'g1' || params.continuity === 'curvature' || params.continuity === 'g2' ? { continuity: params.continuity } : {}),
         ...(params.corner === 'ball' || params.corner === 'g2' ? { corner: params.corner } : {}),
+        ...(params.cornerSolution === 'hollow' || params.cornerSolution === 'raised' ? { cornerSolution: params.cornerSolution } : {}),
         ...(typeof params.setback === 'number' ? { setback: params.setback } : {}),
         ...(params.overflow === 'auto' || params.overflow === 'none' ? { overflow: params.overflow } : {}),
       });

@@ -11,6 +11,7 @@ const FILLET_RADIUS_MODE_OPTIONS = [{ value: 'constant', label: 'Constant' }, { 
 const OVERFLOW_ROLL_OPTIONS = [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }] as const;
 const KEEP_EDGE_OPTIONS = [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }] as const;
 const OVERFLOW_MODE_OPTIONS = Object.freeze([{ value: 'none', label: 'Strict' }, { value: 'auto', label: 'Auto consume' }]);
+const CORNER_SOLUTION_OPTIONS = Object.freeze([{ value: 'hollow', label: 'Hollow' }, { value: 'raised', label: 'Raised' }]);
 const CHAMFER_PROFILE_OPTIONS = [
   { value: 'equal', label: 'Equal (45°)' },
   { value: 'two-distance', label: 'Two distances' },
@@ -174,6 +175,16 @@ export function editFieldsCoreHolesAndFinishes(
         set: (ns, value) => {
           const next = { ...self<typeof node>(ns) };
           if (value === 'auto') next.overflow = 'auto'; else delete next.overflow;
+          return replace(ns, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice', key: 'cornerSolution', label: 'Corner solution',
+        options: CORNER_SOLUTION_OPTIONS,
+        get: ns => self<typeof node>(ns).cornerSolution ?? 'hollow',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'raised') next.cornerSolution = 'raised'; else delete next.cornerSolution;
           return replace(ns, i, next);
         },
       });

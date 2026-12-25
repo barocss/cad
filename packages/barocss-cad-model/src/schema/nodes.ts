@@ -539,6 +539,7 @@ export const FilletNodeSchema = NodeExtrasSchema.extend({
   radii: FilletRadiiSchema.optional(),
   continuity: z.enum(['tangent', 'g1', 'curvature', 'g2']).optional(),
   corner: z.enum(['ball', 'g2']).optional(),
+  cornerSolution: z.enum(['hollow', 'raised']).optional(),
   setback: DimSchema.optional(),
   section: FilletSectionSchema.optional(),
   keepTopEdge: z.boolean().optional(),

@@ -419,6 +419,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
           : { radius: node.radius }),
       ...(node.continuity ? { continuity: node.continuity } : {}),
       ...(node.corner ? { corner: node.corner } : {}),
+      ...(node.cornerSolution ? { cornerSolution: node.cornerSolution } : {}),
       ...(node.setback !== undefined ? { setback: structuredClone(node.setback) } : {}),
       ...(node.section ? { section: node.section } : {}),
       ...(node.keepTopEdge ? { keepTopEdge: true } : {}),

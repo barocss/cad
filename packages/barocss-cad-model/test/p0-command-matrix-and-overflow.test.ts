@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkBrep } from '@barocss/cad';
 import { commandById } from '../src/app/commands';
+import { editFields } from '../src/app/editFields';
+import { createDefaultCadCommandRegistry } from '../src/commands/commandRegistry';
 import { emptyDoc } from '../src/doc/types';
 import { cylinderPart, rectanglePart, withNode } from '../src/doc/graph';
 import { evaluateDoc } from '../src/engine/evaluate';
@@ -133,4 +135,85 @@ test('#146 Wave 9 overflow="auto" wired cleanly on chamfer and fillet commands c
   const fEv = evaluateDoc(overFillet, 2);
   assert.equal(fEv.ok, true, `overflow='auto' fillet failed: ${!fEv.ok ? JSON.stringify(fEv.error) : ''}`);
   assert.equal(checkBrep(partSnapshot(overFillet).outputs[0].brep, { strict: true }).valid, true);
+});
+
+test('fillet cornerSolution create + re-edit + commandRegistry wiring produces hollow vs raised duality', () => {
+  const zPlane = { origin: [0, 0, -10] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+  let doc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', plane: zPlane, min: [-10, -10], max: [10, 0] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 10 });
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', plane: zPlane, min: [-10, -10], max: [0, 10] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 10 });
+  doc = withNode(doc, { kind: 'union', left: { node: 1, side: 'solid' }, right: { node: 3, side: 'solid' } });
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', plane: zPlane, min: [-10, -10], max: [0, 0] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 5, height: 20 });
+  doc = withNode(doc, { kind: 'union', left: { node: 4, side: 'solid' }, right: { node: 6, side: 'solid' } });
+
+  const bodies = evalBodies(doc);
+  const brep = partSnapshot(doc).outputs[0].brep;
+  const cornerVertex = brep.vertices.find(v => Math.hypot(v.point[0], v.point[1], v.point[2]) < 1e-5);
+  assert.ok(cornerVertex, 'expected 6-valent Teddy Bear corner vertex at origin');
+  const cornerEdgeNames = brep.edges.filter(e => e.vertices.includes(cornerVertex.id)).map(e => e.name);
+  assert.equal(cornerEdgeNames.length, 6);
+
+  const selectedEdges = cornerEdgeNames.map(name => {
+    const idx = bodies[0].mesh.edges.findIndex(e => e.names.includes(name));
+    assert.ok(idx >= 0, `expected mesh edge for ${name}`);
+    return { body: 0, edge: idx };
+  });
+
+  const filletCmd = commandById('fillet')!;
+  const ctx = { doc, bodies, selection: { faces: [], edges: selectedEdges, bodies: [] } };
+  const defaults = filletCmd.defaults!(ctx as never);
+  assert.equal(defaults.cornerSolution, 'hollow');
+
+  const fields = filletCmd.fields!(ctx as never, defaults);
+  const csField = fields.find(f => f.key === 'cornerSolution');
+  assert.ok(csField && csField.kind === 'choice', 'expected cornerSolution choice field on fillet command');
+  assert.deepEqual(csField.options.map(o => o.value), ['hollow', 'raised']);
+
+  // Create with default ('hollow') omits cornerSolution on the persisted node; create with 'raised' persists it.
+  const hollowDoc = filletCmd.build!(ctx as never, { ...defaults, radius: 1, cornerSolution: 'hollow' });
+  const hollowNode = hollowDoc.nodes[hollowDoc.nodes.length - 1] as { kind: string; cornerSolution?: string };
+  assert.equal(hollowNode.kind, 'fillet');
+  assert.equal(hollowNode.cornerSolution, undefined);
+
+  const raisedDoc = filletCmd.build!(ctx as never, { ...defaults, radius: 1, cornerSolution: 'raised' });
+  const raisedNode = raisedDoc.nodes[raisedDoc.nodes.length - 1] as { kind: string; cornerSolution?: string };
+  assert.equal(raisedNode.kind, 'fillet');
+  assert.equal(raisedNode.cornerSolution, 'raised');
+
+  const hollowBodies = evalBodies(hollowDoc);
+  const raisedBodies = evalBodies(raisedDoc);
+  const vH = hollowBodies[0].volume!;
+  const vR = raisedBodies[0].volume!;
+  assert.ok(Math.abs(vH - 3999.659) < 0.02, `expected hollow volume ~3999.659, got ${vH}`);
+  assert.ok(Math.abs(vR - 4000.341) < 0.02, `expected raised volume ~4000.341, got ${vR}`);
+  assert.ok(Math.abs(vH + vR - 8000) < 0.02, `expected Vol(hollow)+Vol(raised)=8000, got ${vH + vR}`);
+
+  // History re-edit toggles cornerSolution cleanly between 'hollow' and 'raised'.
+  const filletIdx = raisedDoc.nodes.length - 1;
+  const reEditFields = editFields(raisedDoc.nodes, filletIdx);
+  const reEditCs = reEditFields.find(f => f.key === 'cornerSolution');
+  assert.ok(reEditCs && reEditCs.kind === 'choice', 'expected cornerSolution choice field in fillet re-edit');
+  assert.equal(reEditCs.get(raisedDoc.nodes), 'raised');
+
+  const toggledToHollowNodes = reEditCs.set(raisedDoc.nodes, 'hollow');
+  assert.equal((toggledToHollowNodes[filletIdx] as { cornerSolution?: string }).cornerSolution, undefined);
+  assert.ok(Math.abs(evalBodies({ ...raisedDoc, nodes: toggledToHollowNodes })[0].volume! - vH) < 1e-3);
+
+  const toggledBackField = editFields(toggledToHollowNodes, filletIdx).find(f => f.key === 'cornerSolution')!;
+  assert.equal(toggledBackField.kind === 'choice' && toggledBackField.get(toggledToHollowNodes), 'hollow');
+  const backNodes = toggledBackField.kind === 'choice' ? toggledBackField.set(toggledToHollowNodes, 'raised') : toggledToHollowNodes;
+  assert.equal((backNodes[filletIdx] as { cornerSolution?: string }).cornerSolution, 'raised');
+  assert.ok(Math.abs(evalBodies({ ...raisedDoc, nodes: backNodes })[0].volume! - vR) < 1e-3);
+
+  // Command registry exposes and executes cornerSolution: 'raised'.
+  const registry = createDefaultCadCommandRegistry();
+  const regResult = registry.execute({ doc }, 'fillet', { edges: cornerEdgeNames, radius: 1, cornerSolution: 'raised' });
+  assert.equal(regResult.ok, true, `registry fillet failed: ${!regResult.ok ? JSON.stringify(regResult.refusal) : ''}`);
+  if (regResult.ok) {
+    assert.equal((regResult.doc.nodes[regResult.doc.nodes.length - 1] as { cornerSolution?: string }).cornerSolution, 'raised');
+    assert.ok(Math.abs(evalBodies(regResult.doc)[0].volume! - vR) < 1e-3);
+  }
 });

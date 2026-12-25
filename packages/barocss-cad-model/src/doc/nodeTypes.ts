@@ -1772,6 +1772,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       section?: FilletSection;
       continuity?: 'tangent' | 'g1' | 'curvature' | 'g2';
       corner?: 'ball' | 'g2';
+      cornerSolution?: 'hollow' | 'raised';
       setback?: Dim;
       edgeRadii?: Dim[];
       keepTopEdge?: boolean;
