@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { brepMassProperties, checkBrep } from '@barocss/cad';
 import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
-import { evaluateDoc, type BodyResult } from '../src/engine/evaluate';
+import { evaluateDoc, partBreps, type BodyResult } from '../src/engine/evaluate';
 import { commands, type Ctx } from '../src/app/commands';
 
 function bodiesOf(doc: StudioDoc): BodyResult[] {
@@ -120,4 +121,111 @@ test('#5317: multi-piece faceted mesh node (e.g. TPMS gyroid) evaluates cleanly 
   const res = evaluateDoc(doc, 1);
   assert.ok(res.ok, res.ok ? '' : `${res.error.title}: ${res.error.detail}`);
   assert.equal(res.bodies.length, 2, 'expected both disconnected TPMS components to evaluate as bodies');
+});
+
+const filletCmd = commands.find(c => c.id === 'fillet')!;
+const chamferCmd = commands.find(c => c.id === 'chamfer')!;
+
+test('#5446: untrimmed stitched solid (40x30x25 surface-extrude + 2 C0 patches -> sew) supports Face-selected boundary expansion and Body-wide Fillet/Chamfer', () => {
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] });
+  doc = withNode(doc, { kind: 'surface-extrude', version: 1, sketch: 0, distance: 25, direction: 'one' });
+  const seBodies = bodiesOf(doc);
+  const seBody = seBodies[0];
+  const botEdges = seBody.mesh.edges.filter(e => Math.abs((e.a[2] + e.b[2]) / 2) < 1e-3).flatMap(e => e.names);
+  const topEdges = seBody.mesh.edges.filter(e => Math.abs((e.a[2] + e.b[2]) / 2 - 25) < 1e-3).flatMap(e => e.names);
+  assert.equal(botEdges.length, 4);
+  assert.equal(topEdges.length, 4);
+
+  doc = withNode(doc, { kind: 'surface-patch', version: 1, sides: [{ parent: { node: 1, side: 'solid' }, edges: botEdges }], continuity: 'C0', bulge: 0 });
+  doc = withNode(doc, { kind: 'surface-patch', version: 1, sides: [{ parent: { node: 1, side: 'solid' }, edges: topEdges }], continuity: 'C0', bulge: 0 });
+  doc = withNode(doc, { kind: 'sew', targets: [{ node: 1, side: 'solid' }, { node: 2, side: 'solid' }, { node: 3, side: 'solid' }] });
+
+  const bodies = bodiesOf(doc);
+  const sewnIdx = bodies.findIndex(b => b.ref?.node === 4);
+  assert.ok(sewnIdx >= 0);
+  const sewn = bodies[sewnIdx];
+  assert.equal(sewn.topology?.kind, 'solid');
+  assert.ok(Math.abs((sewn.volume ?? 0) - 30000) < 1e-2);
+  assert.equal(sewn.mesh.edges.length, 12);
+  // Every display edge must carry a canonical faceA|faceB name (not fallback n4_e*).
+  assert.ok(sewn.mesh.edges.every(e => e.names.length > 0 && e.names.every(n => n.includes('|'))));
+
+  // 1. Face selection -> Fillet R2 expands all 4 boundary edges (2 vertical + 2 sewn horizontal) and succeeds.
+  const frontFaceIdx = sewn.mesh.faces.findIndex(f => Math.abs(f.normal[1] + 1) < 1e-3);
+  assert.ok(frontFaceIdx >= 0);
+  const faceCtx: Ctx = { doc, bodies, selection: { bodies: [], faces: [{ body: sewnIdx, face: frontFaceIdx }], edges: [] } };
+  assert.equal(filletCmd.available(faceCtx).ok, true);
+  const faceFilletDoc = filletCmd.build!(faceCtx, { ...filletCmd.defaults!(faceCtx), radius: 2 });
+  const faceFilletBodies = bodiesOf(faceFilletDoc);
+  const faceFilletBrep = partBreps(faceFilletDoc)[0].brep;
+  assert.equal(checkBrep(faceFilletBrep, { strict: true }).valid, true);
+  const faceFilletVol = brepMassProperties(faceFilletBrep, 1).volume;
+  assert.ok(faceFilletVol > 29700 && faceFilletVol < 29950, `unexpected face-fillet vol ${faceFilletVol}`);
+  assert.ok(faceFilletBodies.length === 1);
+
+  // 2. Body selection -> Fillet R2 (all 12 sharp edges) & Chamfer 2 mm both succeed.
+  const bodyCtx: Ctx = { doc, bodies, selection: { bodies: [sewnIdx], faces: [], edges: [] } };
+  assert.equal(filletCmd.available(bodyCtx).ok, true);
+  const bodyFilletDoc = filletCmd.build!(bodyCtx, { ...filletCmd.defaults!(bodyCtx), radius: 2 });
+  bodiesOf(bodyFilletDoc);
+  assert.equal(checkBrep(partBreps(bodyFilletDoc)[0].brep, { strict: true }).valid, true);
+
+  assert.equal(chamferCmd.available(bodyCtx).ok, true);
+  const bodyChamferDoc = chamferCmd.build!(bodyCtx, { ...chamferCmd.defaults!(bodyCtx), distance: 2 });
+  bodiesOf(bodyChamferDoc);
+  assert.equal(checkBrep(partBreps(bodyChamferDoc)[0].brep, { strict: true }).valid, true);
+});
+
+test('#5446: mutual Trim + Patch (C0) + Stitch solid (35,040 mm³) supports Body-wide, Face-expanded, and single-edge Fillet R2 in cad-model', () => {
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20] });
+  doc = withNode(doc, { kind: 'surface-extrude', version: 1, sketch: 0, distance: 30, direction: 'one' });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    plane: { origin: [0, 30, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    profile: 'polygon',
+    closed: false,
+    points: [[-30, 21.9], [30, 21.9]],
+  });
+  doc = withNode(doc, { kind: 'surface-extrude', version: 1, sketch: 2, distance: 60, direction: 'one' });
+  doc = withNode(doc, { kind: 'trim-surface', version: 1, parent: { node: 1, side: 'solid' }, tool: { kind: 'body', target: { node: 3, side: 'solid' } }, keep: 'positive' });
+  doc = withNode(doc, { kind: 'trim-surface', version: 1, parent: { node: 3, side: 'solid' }, tool: { kind: 'body', target: { node: 1, side: 'solid' } }, keep: 'inside' });
+
+  const trimmedBodies = bodiesOf(doc);
+  const t1Body = trimmedBodies.find(b => b.ref?.node === 4)!;
+  assert.ok(t1Body);
+  const botEdges = t1Body.mesh.edges.filter(e => Math.abs((e.a[2] + e.b[2]) / 2) < 1e-3).flatMap(e => e.names);
+  assert.equal(botEdges.length, 4);
+  doc = withNode(doc, { kind: 'surface-patch', version: 1, sides: [{ parent: { node: 4, side: 'solid' }, edges: botEdges }], continuity: 'C0', bulge: 0 });
+  doc = withNode(doc, { kind: 'sew', targets: [{ node: 4, side: 'solid' }, { node: 5, side: 'solid' }, { node: 6, side: 'solid' }] });
+
+  const bodies = bodiesOf(doc);
+  const sewnIdx = bodies.findIndex(b => b.ref?.node === 7);
+  assert.ok(sewnIdx >= 0);
+  const sewn = bodies[sewnIdx];
+  assert.equal(sewn.topology?.kind, 'solid');
+  assert.ok(Math.abs((sewn.volume ?? 0) - 35040) < 1e-2);
+
+  // Body-wide all 12 sharp edges -> Fillet R2
+  const bodyCtx: Ctx = { doc, bodies, selection: { bodies: [sewnIdx], faces: [], edges: [] } };
+  const bodyFilletDoc = filletCmd.build!(bodyCtx, { ...filletCmd.defaults!(bodyCtx), radius: 2 });
+  bodiesOf(bodyFilletDoc);
+  assert.equal(checkBrep(partBreps(bodyFilletDoc)[0].brep, { strict: true }).valid, true);
+
+  // Single bottom-patch edge -> Fillet R2
+  const botEdgeIdx = sewn.mesh.edges.findIndex(e => Math.abs((e.a[2] + e.b[2]) / 2) < 1e-3);
+  assert.ok(botEdgeIdx >= 0);
+  const edgeCtx: Ctx = { doc, bodies, selection: { bodies: [], faces: [], edges: [{ body: sewnIdx, edge: botEdgeIdx }] } };
+  const edgeFilletDoc = filletCmd.build!(edgeCtx, { ...filletCmd.defaults!(edgeCtx), radius: 2 });
+  bodiesOf(edgeFilletDoc);
+  const edgeFilletBrep = partBreps(edgeFilletDoc)[0].brep;
+  assert.equal(checkBrep(edgeFilletBrep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(edgeFilletBrep, 1).volume - (35040 - 40 * 4 * (1 - Math.PI / 4))) < 1e-2);
+
+  // Face selection -> Fillet R2
+  const sideFaceIdx = sewn.mesh.faces.findIndex(f => Math.abs(f.normal[0] - 1) < 1e-3);
+  assert.ok(sideFaceIdx >= 0);
+  const faceCtx: Ctx = { doc, bodies, selection: { bodies: [], faces: [{ body: sewnIdx, face: sideFaceIdx }], edges: [] } };
+  const faceFilletDoc = filletCmd.build!(faceCtx, { ...filletCmd.defaults!(faceCtx), radius: 2 });
+  bodiesOf(faceFilletDoc);
+  assert.equal(checkBrep(partBreps(faceFilletDoc)[0].brep, { strict: true }).valid, true);
 });

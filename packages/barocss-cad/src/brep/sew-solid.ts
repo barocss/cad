@@ -5,6 +5,7 @@
 // edge's curve is the first of its two faces' boundary curves (the other lies on it within the
 // tolerance). Surfaces trimmed inside their domain, and gaps wider than the tolerance, do not sew.
 import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, isNurbsFace, isForward, brepOuterLoop, brepSolidBody } from './brep-core.js';
+import { assignBrepEdgeNames } from './edge-names.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
 import { bindSymmetricMate, indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
@@ -331,13 +332,13 @@ export function sewSolid(req: SewSolidRequest): Brep {
   for (let c = 0; c < corners.points.length; c++) if (used.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   // Record actual observed seam gap tolerance instead of blindly stamping the search tolerance onto 0-gap edges (#4381).
   const brepTol = Math.min(tol, Math.max(1e-5, maxObservedGap * 2));
-  const brep = buildBrep({
+  const brep = assignBrepEdgeNames(buildBrep({
     source: { family: 'sew', id },
     tolerance: brepTol,
     vertices,
     edges,
     bodies: [{ id, kind: isOpenSheet ? 'sheet' : 'solid', shells: [{ id: `${id}_shell`, faces, closed: !isOpenSheet }] }],
-  });
+  }));
   assertValidBrep(brep);
   return brep;
 }
@@ -715,7 +716,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       throw sewError('the surfaces are not all joined into one shell');
     }
     const seenNames = new Map<string, number>();
-    const brep = buildBrep({
+    const brep = assignBrepEdgeNames(buildBrep({
       source: { family: 'sew', id },
       tolerance: brepTol,
       vertices,
@@ -725,7 +726,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
         kind: 'sheet',
         shells: [{ id: `${id}_shell`, faces: components[0].map(fi => buildFaceInput(fi, flip, seenNames)), closed: false }],
       }],
-    });
+    }));
     assertValidBrep(brep);
     return brep;
   }
@@ -740,6 +741,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       vol = posVol(brep);
     }
     if (!(vol > minVol)) throw sewError('the sewn shell encloses no volume');
+    brep = assignBrepEdgeNames(brep);
     assertValidBrep(brep);
     return brep;
   }
@@ -788,7 +790,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     orderedComps.push(inner.comp);
   }
 
-  const brep = buildWith(flip, orderedComps);
+  const brep = assignBrepEdgeNames(buildWith(flip, orderedComps));
   const vol = posVol(brep);
   if (!(vol > minVol)) throw sewError('the sewn shell encloses no volume');
   assertValidBrep(brep);
