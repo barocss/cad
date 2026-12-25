@@ -322,6 +322,17 @@ test('buildInvoluteGearProfile2D: exact pitch/addendum/root radii, tip & root ar
   assert.equal((highPoly.bulges ?? []).filter(b => b > 0).length, 96);
   const highBrep = extrudeShapesToBrep(highTeethGear.shapes, 6);
   assert.ok(brepMassProperties(highBrep, 1).volume > 0);
+
+  // Case C: High-tooth gears z = 60 and z = 120 stay <= 1024 loop segments and extrude watertight
+  for (const z of [60, 120]) {
+    const g = buildInvoluteGearProfile2D({ module: 1, teeth: z, boreDiameter: 10 });
+    const poly = g.shapes[0];
+    assert.equal(poly.kind, 'polygon');
+    assert.ok(poly.points.length <= 1024, `z=${z} exceeded 1024 loop segments (got ${poly.points.length})`);
+    assert.equal((poly.bulges ?? []).filter(b => b > 0).length, 2 * z);
+    const brep = extrudeShapesToBrep(g.shapes, 5);
+    assert.ok(brepMassProperties(brep, 1).volume > 0);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -421,6 +432,10 @@ test('refuses non-finite, out-of-range, self-overlapping, pointed-tooth, and inv
   assertRefusesValue(() => buildInvoluteGearProfile2D({ module: 2, teeth: 12, boreDiameter: 3, keyway: true }), 'gear keyway with bore < 4');
   assertRefusesValue(() => buildInvoluteGearProfile2D({ module: 2, teeth: 6, profileShift: 0.8 }), 'gear pointed tooth tip self-intersection');
   assertRefusesValue(() => buildInvoluteGearProfile2D({ module: 2, teeth: 12, boreDiameter: 16, keyway: true }), 'gear keyway violates min rim');
+  assertRefusesValue(
+    () => buildInvoluteGearProfile2D({ module: 1, teeth: 50, boreDiameter: 39.8, keyway: true }),
+    'gear keyway corner hypotenuse exceeds root circle rim',
+  );
 
   // Bolt circle refusals
   assertRefusesValue(() => buildBoltCircleProfile2D({ pcd: 10, holeDiameter: 8, count: 6 }), 'overlapping bolt holes');
@@ -433,7 +448,8 @@ test('refuses non-finite, out-of-range, self-overlapping, pointed-tooth, and inv
   assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 3, mode: 'shaft' }), 'keyway diameter < 4');
   assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 20, mode: 'shaft', keyWidth: 20 }), 'keyWidth >= diameter');
   assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 20, mode: 'shaft', keyWidth: 6, keyDepth: 0.2 }), 'shaft keyDepth <= chord sagitta');
-  assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 20, mode: 'shaft', keyWidth: 6, keyDepth: 19.6 }), 'shaft keyDepth exits bottom');
+  assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 20, mode: 'shaft', keyWidth: 6, keyDepth: 10 }), 'shaft keyDepth >= diameter / 2');
+  assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 20, mode: 'shaft', keyWidth: 6, keyDepth: 12 }), 'shaft keyDepth > diameter / 2');
   assertRefusesValue(() => buildKeywayShaftProfile2D({ diameter: 20, mode: 'hub', keyDepth: 25 }), 'hub keyDepth > diameter');
   assertRefusesValue(
     () => buildKeywayShaftProfile2D({ diameter: 20, mode: 'invalid' as 'shaft' }),

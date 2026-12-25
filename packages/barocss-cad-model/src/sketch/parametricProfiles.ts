@@ -122,6 +122,7 @@ export interface ParametricProfileBuildResult<
 const DEG_TO_RAD = Math.PI / 180;
 const CLEARANCE_EPS = 1e-3;
 const INVOLUTE_FLANK_STEPS = 8;
+const MAX_LOOP_SEGMENTS = 1024;
 
 const cleanZero = (v: number): number => (Object.is(v, -0) || Math.abs(v) < 1e-15 ? 0 : v);
 
@@ -260,11 +261,11 @@ function buildKeywayPolygonCore(
         { field: 'keyDepth', keyDepth, minDepth: chordSagitta },
       );
     }
-    if (ySlot <= -yInt + 1e-4) {
+    if (keyDepth >= r - CLEARANCE_EPS) {
       throw refusal(
         'VALUE',
-        `shaft keyDepth (${keyDepth} mm) is too deep and exits the opposite side of the shaft (max < ${(r + yInt).toFixed(4)} mm).`,
-        { field: 'keyDepth', keyDepth, maxDepth: r + yInt },
+        `shaft keyDepth (${keyDepth} mm) must be strictly less than shaft radius (${r.toFixed(4)} mm).`,
+        { field: 'keyDepth', keyDepth, maxDepth: r - CLEARANCE_EPS },
       );
     }
   } else {
@@ -390,12 +391,15 @@ export function buildInvoluteGearProfile2D(
         { field: 'boreDiameter', boreDiameter, maxBoreDiameter, rootDiameter },
       );
     }
-    if (keywayDims && boreDiameter / 2 + keywayDims.hubDepth >= rf - minRim) {
-      throw refusal(
-        'VALUE',
-        `Bore keyway top radius (${(boreDiameter / 2 + keywayDims.hubDepth).toFixed(4)} mm) violates minimum rim thickness (${minRim.toFixed(4)} mm) under root radius (${rf.toFixed(4)} mm).`,
-        { field: 'keyway', boreDiameter, hubDepth: keywayDims.hubDepth, rootRadius: rf, minRim },
-      );
+    if (keywayDims) {
+      const keywayCornerR = Math.hypot(keywayDims.keyWidth / 2, boreDiameter / 2 + keywayDims.hubDepth);
+      if (keywayCornerR >= rf - minRim) {
+        throw refusal(
+          'VALUE',
+          `Bore keyway corner radius (${keywayCornerR.toFixed(4)} mm) violates minimum rim thickness (${minRim.toFixed(4)} mm) under root radius (${rf.toFixed(4)} mm).`,
+          { field: 'keyway', boreDiameter, keyWidth: keywayDims.keyWidth, hubDepth: keywayDims.hubDepth, keywayCornerR, rootRadius: rf, minRim },
+        );
+      }
     }
   }
 
@@ -455,10 +459,17 @@ export function buildInvoluteGearProfile2D(
     return xf([x * ca - y * sa, x * sa + y * ca]);
   };
 
+  // Dynamically adapt involute flank steps so total loop segments stay <= 1024 for all z in [6, 120].
+  const fixedSegsPerTooth = rootBelowBase ? 4 : 2;
+  const flankSteps = Math.max(
+    2,
+    Math.min(INVOLUTE_FLANK_STEPS, Math.floor((MAX_LOOP_SEGMENTS / z - fixedSegsPerTooth) / 2)),
+  );
+
   // Precompute exact involute coordinates (x(t), y(t)) along [tStart, tAddendum].
   const flankCoords: [number, number][] = [];
-  for (let s = 0; s <= INVOLUTE_FLANK_STEPS; s++) {
-    const t = tStart + ((tAddendum - tStart) * s) / INVOLUTE_FLANK_STEPS;
+  for (let s = 0; s <= flankSteps; s++) {
+    const t = tStart + ((tAddendum - tStart) * s) / flankSteps;
     const ix = rb * (Math.cos(t) + t * Math.sin(t));
     const iy = rb * (Math.sin(t) - t * Math.cos(t));
     flankCoords.push([ix, iy]);
@@ -479,19 +490,19 @@ export function buildInvoluteGearProfile2D(
     }
 
     // 2. Right involute flank (from tStart up to tAddendum)
-    for (let s = 0; s < INVOLUTE_FLANK_STEPS; s++) {
+    for (let s = 0; s < flankSteps; s++) {
       const [ix, iy] = flankCoords[s];
       points.push(rotPt(ix, iy, rightBaseAngle));
       bulges.push(0);
     }
 
     // 3. Addendum tip arc from right tip to left tip (exact circular arc bulge)
-    const [tipX, tipY] = flankCoords[INVOLUTE_FLANK_STEPS];
+    const [tipX, tipY] = flankCoords[flankSteps];
     points.push(rotPt(tipX, tipY, rightBaseAngle));
     bulges.push(tipArcBulge);
 
     // 4. Left involute flank (mirror: (x(t), -y(t)) rotated by leftBaseAngle, from tAddendum down to tStart)
-    for (let s = INVOLUTE_FLANK_STEPS; s >= 1; s--) {
+    for (let s = flankSteps; s >= 1; s--) {
       const [ix, iy] = flankCoords[s];
       points.push(rotPt(ix, -iy, leftBaseAngle));
       bulges.push(0);
