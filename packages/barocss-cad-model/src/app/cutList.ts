@@ -22,10 +22,14 @@ export function partCutList(doc: StudioDoc, bodies: readonly BodyResult[], fallb
   const members = bodies.filter(b => b.cutPiece);
   if (!members.length) return null;
   const base = MATERIALS.find(m => m.id === fallback) ?? MATERIALS[0], names: Record<string, string> = {};
+  let memberMass = 0;
   const pieces = members.map(b => {
     const mat = MATERIALS.find(m => m.id === materialIdOf(doc, b)) ?? base;
     names[b.key] = bodyName(doc, b);
-    return { ...b.cutPiece!, id: b.key, material: mat.label, density: mat.density };
+    const piece = b.cutPiece!;
+    const geomVolume = piece.fromVolume ? piece.volume : piece.area * piece.axisLength;
+    memberMass += resolvedBodyMassG(doc, b, geomVolume, mat.density);
+    return { ...piece, id: b.key, material: mat.label, density: mat.density };
   });
   const baseList = cutList(pieces, { density: base.density, material: base.label });
 
@@ -74,9 +78,9 @@ export function partCutList(doc: StudioDoc, bodies: readonly BodyResult[], fallb
   const plateMass = plates.reduce((sum, p) => sum + p.mass, 0);
   const weldBeadVolume = weldBeads.reduce((sum, w) => sum + w.volume, 0);
   const weldBeadMass = weldBeads.reduce((sum, w) => sum + w.mass, 0);
-  const totalMassG = baseList.totals.mass + plateMass + weldBeadMass;
+  const totalMassG = memberMass + plateMass + weldBeadMass;
   const summary: CutListMassSummary = {
-    memberMass: baseList.totals.mass,
+    memberMass,
     plateCount: plates.length,
     plateMass,
     weldBeadCount: weldBeads.length,

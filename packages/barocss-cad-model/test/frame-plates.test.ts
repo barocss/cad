@@ -8,6 +8,7 @@ import { bomPanelDataOf, purchaseCsv } from '../src/bom/bom';
 import { checkBom } from '../src/team/assembly';
 import { weldList, weldListTable } from '../src/frames/welds';
 import { partCutList, cutListTable } from '../src/app/cutList';
+import { withLook } from '../src/app/bodies';
 import { massProperties } from '../src/analysis/analysis';
 import { dispatchTool } from '../src/chat/tools';
 import { outputSchemaOf, validate } from '../src/chat/contract';
@@ -110,4 +111,34 @@ test('#5476 & #5479 cut list reconciles symmetric table members (3 rows 4/2/2), 
   assert.equal(parsed.plates.length, 2);
   assert.equal(parsed.weldBeads.length, 1);
   assert.ok(Math.abs(parsed.summary.totalMassG - exactPartMassG) <= 1e-9);
+
+  // CE3b: physicalOverride.massKg on a frame member, an accessory plate, and a weld bead simultaneously
+  const memberBody = bodies.find(b => b.cutPiece)!;
+  const plateBody = bodies.find(b => b.element?.kind === 'end-cap')!;
+  const beadBody = bodies.find(b => b.element?.kind === 'weld-bead')!;
+  let overriddenDoc = withLook(doc, memberBody, { physicalOverride: { massKg: 2.5, provenance: 'measured' } });
+  overriddenDoc = withLook(overriddenDoc, plateBody, { physicalOverride: { massKg: 0.05, provenance: 'measured' } });
+  overriddenDoc = withLook(overriddenDoc, beadBody, { physicalOverride: { massKg: 0.01, provenance: 'measured' } });
+  const overriddenList = partCutList(overriddenDoc, bodies)!;
+  const overriddenExactMassG = bodies.reduce((sum, b) => {
+    if (b.key === memberBody.key) return sum + 2500;
+    if (b.key === plateBody.key) return sum + 50;
+    if (b.key === beadBody.key) return sum + 10;
+    return sum + (b.volume ?? 0) * 2.7 * 1e-3;
+  }, 0);
+  assert.ok(Math.abs(overriddenList.summary!.totalMassG - overriddenExactMassG) <= 1e-9, `override exact reconciliation: ${overriddenList.summary!.totalMassG} vs ${overriddenExactMassG}`);
+  const overriddenMassPropsG = (massProperties(overriddenDoc, bodies) as { mass: number }[]).reduce((s, m) => s + m.mass, 0);
+  assert.ok(Math.abs(overriddenList.summary!.totalMassG - overriddenMassPropsG) <= 0.005, `override massProperties reconciliation: ${overriddenList.summary!.totalMassG} vs ${overriddenMassPropsG}`);
+  assert.ok(Math.abs(overriddenList.summary!.weldBeadMass - 10) <= 1e-9);
+
+  // When no plates or weld beads exist, arrays are empty and drawing table omits accessory note
+  const bareDoc = withNode(emptyDoc(), { kind: 'frame', points, segments, section: ROUND, corners: { default: 'mitre', multi: 'order' } });
+  const bareBodies = evaluated(bareDoc).bodies;
+  const bareList = partCutList(bareDoc, bareBodies)!;
+  assert.equal(bareList.plates!.length, 0);
+  assert.equal(bareList.weldBeads!.length, 0);
+  assert.equal(bareList.summary!.plateCount, 0);
+  assert.equal(bareList.summary!.weldBeadCount, 0);
+  assert.ok(Math.abs(bareList.summary!.totalMassG - bareList.totals.mass) <= 1e-9);
+  assert.ok(!cutListTable(bareList).notes!.some(n => n.startsWith('Accessories:')));
 });
