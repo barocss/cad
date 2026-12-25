@@ -662,3 +662,35 @@ test('perFaceShell, groupLogicalFaces, and measureFaceWallThicknesses accept API
     assert.ok(m.error < 1e-4, `createExtrudedBrep wall ${k} error ${m.error} >= 1e-4 mm`);
   }
 });
+
+test('groupLogicalFaces preserves logical base name for connected multi-patch variable-fillet NURBS faces (#5337)', () => {
+  const fil = evalPart([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'b', kind: 'extrude', sketch: 'sk', height: 20 },
+    {
+      id: 'f',
+      kind: 'fillet',
+      target: 'b',
+      edges: ['b.side0|b.top'],
+      radii: [
+        { at: [0, 0, 20], radius: 2, atEnd: true },
+        { at: [40, 0, 20], radius: 8, atEnd: true },
+      ],
+    },
+  ]).outputs[0].brep;
+  const grouped = groupLogicalFaces(fil);
+  const filletGroup = grouped.groups.find(g => g.name === 'f.face');
+  assert.ok(filletGroup, `expected logical group "f.face", got: ${grouped.groups.map(g => g.name).join(', ')}`);
+  assert.ok(filletGroup.faces.length >= 2, 'variable fillet should span multiple connected NURBS patches');
+  assert.equal(filletGroup.seamSplit, true);
+  // Passing "f.face" to perFaceShell must NOT fail with "unknown face", and opening "f.face" succeeds as a strict solid.
+  const walls = Object.fromEntries(grouped.groups.filter(g => g.name !== 'b.top').map(g => [g.name, 2]));
+  try {
+    perFaceShell(fil, walls, ['b.top']);
+  } catch (err) {
+    assert.doesNotMatch(err.message, /unknown face/i);
+  }
+  const openFilletWalls = Object.fromEntries(grouped.groups.filter(g => g.name !== 'f.face').map(g => [g.name, 2]));
+  const openFilletRes = perFaceShell(fil, openFilletWalls, ['f.face']);
+  assertStrictSolid(openFilletRes, 1);
+});

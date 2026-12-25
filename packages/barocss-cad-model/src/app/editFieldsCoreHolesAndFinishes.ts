@@ -56,6 +56,72 @@ const FACE_DOME_STYLE_OPTIONS = [
   { value: 'faceted', label: 'Faceted' },
 ] as const;
 
+type V3 = [number, number, number];
+const v3Unit = (v: readonly number[]): V3 | null => {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : null;
+};
+const v3Cross = (a: readonly number[], b: readonly number[]): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const v3Dot = (a: readonly number[], b: readonly number[]): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const v3Rotate = (v: readonly number[], axis: V3, deg: number): V3 => {
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.cos(rad), s = Math.sin(rad), kDotV = v3Dot(axis, v), kXv = v3Cross(axis, v);
+  return [
+    v[0] * c + kXv[0] * s + axis[0] * kDotV * (1 - c),
+    v[1] * c + kXv[1] * s + axis[1] * kDotV * (1 - c),
+    v[2] * c + kXv[2] * s + axis[2] * kDotV * (1 - c),
+  ];
+};
+function holePlaneAxisAndAngle(plane: { origin: readonly number[]; normal: readonly number[]; xAxis: readonly number[] }) {
+  const n = v3Unit(plane.normal), u = v3Unit(plane.xAxis);
+  if (!n || !u) return null;
+  const axis = v3Unit(v3Cross(n, u));
+  if (!axis) return null;
+  const fallback: V3 = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const fDot = v3Dot(fallback, axis);
+  const r0 = v3Unit([fallback[0] - axis[0] * fDot, fallback[1] - axis[1] * fDot, fallback[2] - axis[2] * fDot]);
+  if (!r0) return null;
+  const r90 = v3Cross(axis, r0);
+  const angle = Math.round(((Math.atan2(v3Dot(n, r90), v3Dot(n, r0)) * 180) / Math.PI) * 1e6) / 1e6;
+  return { n, u, axis, angle };
+}
+function holeParentAxisPoint(
+  nodes: Nodes,
+  parentNode: number,
+  origin: readonly number[],
+  axis: V3,
+  parameters: Record<string, number>,
+): V3 {
+  const parent = nodes[parentNode];
+  if (parent?.kind === 'extrude') {
+    const sk = nodes[parent.sketch];
+    if (sk?.kind === 'sketch' && sk.profile === 'circle') {
+      const cx = dimNumber(sk.center[0], parameters);
+      const cy = dimNumber(sk.center[1], parameters);
+      if (Number.isFinite(cx) && Number.isFinite(cy)) {
+        const pl = sk.plane;
+        let center3: V3 = [cx, cy, 0];
+        if (pl) {
+          const yAx = v3Cross(pl.normal, pl.xAxis);
+          center3 = [
+            pl.origin[0] + pl.xAxis[0] * cx + yAx[0] * cy,
+            pl.origin[1] + pl.xAxis[1] * cx + yAx[1] * cy,
+            pl.origin[2] + pl.xAxis[2] * cx + yAx[2] * cy,
+          ];
+        }
+        const t = v3Dot([origin[0] - center3[0], origin[1] - center3[1], origin[2] - center3[2]], axis);
+        return [center3[0] + axis[0] * t, center3[1] + axis[1] * t, center3[2] + axis[2] * t];
+      }
+    }
+  }
+  const t = v3Dot(origin, axis);
+  return [axis[0] * t, axis[1] * t, axis[2] * t];
+}
+
 export function editFieldsCoreHolesAndFinishes(
   nodes: Nodes,
   i: number,
@@ -83,6 +149,33 @@ export function editFieldsCoreHolesAndFinishes(
       number('dia', 'Diameter', 'mm', (n, ctx) => ctx.num((n as typeof node).radius) * 2, (n, v) => ({ ...(n as typeof node), radius: v / 2 }));
       if (node.plane) {
         (['Tangent offset', 'Axial offset'] as const).forEach((label, k) => number('c' + k, label, 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => { const c = [...(n as typeof node).center] as [Dim, Dim]; c[k] = v; return { ...(n as typeof node), center: c }; }));
+        if (holePlaneAxisAndAngle(node.plane)) {
+          number('angle', 'Angle', '°', n => {
+            const pl = (n as typeof node).plane;
+            return pl ? (holePlaneAxisAndAngle(pl)?.angle ?? 0) : 0;
+          }, (n, v) => {
+            const hole = n as typeof node;
+            const info = hole.plane ? holePlaneAxisAndAngle(hole.plane) : null;
+            if (!info || !hole.plane || !Number.isFinite(v)) return hole;
+            const delta = v - info.angle;
+            if (Math.abs(delta) < 1e-9) return hole;
+            const pivot = holeParentAxisPoint(nodes, hole.parent.node, hole.plane.origin, info.axis, parameters);
+            const rel: V3 = [
+              hole.plane.origin[0] - pivot[0],
+              hole.plane.origin[1] - pivot[1],
+              hole.plane.origin[2] - pivot[2],
+            ];
+            const rotRel = v3Rotate(rel, info.axis, delta);
+            const nextOrigin: V3 = [pivot[0] + rotRel[0], pivot[1] + rotRel[1], pivot[2] + rotRel[2]];
+            const nextNormal = v3Unit(v3Rotate(info.n, info.axis, delta)) ?? info.n;
+            const nextXAxis = v3Unit(v3Rotate(info.u, info.axis, delta)) ?? info.u;
+            const nextPlane = { origin: nextOrigin, normal: nextNormal, xAxis: nextXAxis };
+            const nextFromObject = hole.fromObject && typeof hole.fromObject === 'object' && 'plane' in hole.fromObject
+              ? { ...hole.fromObject, plane: nextPlane }
+              : hole.fromObject;
+            return { ...hole, plane: nextPlane, ...(nextFromObject !== undefined ? { fromObject: nextFromObject } : {}) };
+          });
+        }
       } else {
         HOLE_PLANE[node.axis ?? 'z'].forEach((axis, k) => number('c' + k, 'Centre ' + axis.toUpperCase(), 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => { const c = [...(n as typeof node).center] as [Dim, Dim]; c[k] = v; return { ...(n as typeof node), center: c }; }));
       }
