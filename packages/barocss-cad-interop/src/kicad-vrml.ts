@@ -44,24 +44,57 @@ function mul4(a: Mat4, b: Mat4): Mat4 {
   return out;
 }
 
-function trsMatrix(
-  t: readonly [number, number, number],
-  rot: readonly [number, number, number, number],
-  s: readonly [number, number, number],
-): Mat4 {
-  const [rx, ry, rz, angle] = rot;
-  const len = Math.hypot(rx, ry, rz) || 1;
-  const x = rx / len, y = ry / len, z = rz / len;
-  const c = Math.cos(angle), si = Math.sin(angle), oneC = 1 - c;
-  const r00 = c + x * x * oneC, r01 = x * y * oneC - z * si, r02 = x * z * oneC + y * si;
-  const r10 = y * x * oneC + z * si, r11 = c + y * y * oneC, r12 = y * z * oneC - x * si;
-  const r20 = z * x * oneC - y * si, r21 = z * y * oneC + x * si, r22 = c + z * z * oneC;
+function trans4(t: readonly [number, number, number]): Mat4 {
   return [
-    r00 * s[0], r01 * s[1], r02 * s[2], t[0],
-    r10 * s[0], r11 * s[1], r12 * s[2], t[1],
-    r20 * s[0], r21 * s[1], r22 * s[2], t[2],
+    1, 0, 0, t[0],
+    0, 1, 0, t[1],
+    0, 0, 1, t[2],
     0, 0, 0, 1,
   ];
+}
+
+function scale4(s: readonly [number, number, number]): Mat4 {
+  return [
+    s[0], 0, 0, 0,
+    0, s[1], 0, 0,
+    0, 0, s[2], 0,
+    0, 0, 0, 1,
+  ];
+}
+
+function rot4(rot: readonly [number, number, number, number]): Mat4 {
+  const [rx, ry, rz, angle] = rot;
+  if (angle === 0) return ident4();
+  const len = Math.hypot(rx, ry, rz);
+  if (!(len > 1e-12)) return ident4();
+  const x = rx / len, y = ry / len, z = rz / len;
+  const c = Math.cos(angle), si = Math.sin(angle), oneC = 1 - c;
+  return [
+    c + x * x * oneC, x * y * oneC - z * si, x * z * oneC + y * si, 0,
+    y * x * oneC + z * si, c + y * y * oneC, y * z * oneC - x * si, 0,
+    z * x * oneC - y * si, z * y * oneC + x * si, c + z * z * oneC, 0,
+    0, 0, 0, 1,
+  ];
+}
+
+/** VRML97 Transform matrix: T * C * R * SR * S * SR^-1 * C^-1 (in raw VRML local units). */
+function vrmlTransformMatrix(
+  t: readonly [number, number, number],
+  c: readonly [number, number, number],
+  r: readonly [number, number, number, number],
+  sr: readonly [number, number, number, number],
+  s: readonly [number, number, number],
+): Mat4 {
+  let m = trans4(t);
+  const hasCenter = c[0] !== 0 || c[1] !== 0 || c[2] !== 0;
+  if (hasCenter) m = mul4(m, trans4(c));
+  if (r[3] !== 0) m = mul4(m, rot4(r));
+  const hasSR = sr[3] !== 0;
+  if (hasSR) m = mul4(m, rot4(sr));
+  if (s[0] !== 1 || s[1] !== 1 || s[2] !== 1) m = mul4(m, scale4(s));
+  if (hasSR) m = mul4(m, rot4([sr[0], sr[1], sr[2], -sr[3]]));
+  if (hasCenter) m = mul4(m, trans4([-c[0], -c[1], -c[2]]));
+  return m;
 }
 
 function xformPt(m: Mat4, x: number, y: number, z: number): [number, number, number] {
@@ -136,6 +169,12 @@ interface VrmlNode {
  * Auto-detects KiCad library `.wrl` files (or obeys explicit `unitScaleMM`).
  */
 export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): VrmlTriangleMesh | null {
+  if (
+    options.unitScaleMM !== undefined
+    && (!Number.isFinite(options.unitScaleMM) || options.unitScaleMM <= 0)
+  ) {
+    throw new RangeError(`unitScaleMM must be a positive finite number (got ${options.unitScaleMM})`);
+  }
   const unitScale = options.unitScaleMM ?? (/kicad|wings3d/i.test(source.slice(0, 512)) ? 2.54 : 1);
   const tokens = tokenizeVrml(source);
   if (!tokens.length) return null;
@@ -228,7 +267,7 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       }
       next();
       const first = parseValue(depth + 1);
-      const vecCount = fieldName === 'translation' || fieldName === 'scale' || fieldName === 'size' || fieldName === 'diffuseColor' || fieldName === 'emissiveColor' || fieldName === 'specularColor'
+      const vecCount = fieldName === 'translation' || fieldName === 'center' || fieldName === 'scale' || fieldName === 'size' || fieldName === 'diffuseColor' || fieldName === 'emissiveColor' || fieldName === 'specularColor'
         ? 3 : (fieldName === 'rotation' || fieldName === 'scaleOrientation' ? 4 : 1);
       if (vecCount > 1 && typeof first === 'number') {
         const arr: number[] = [first];
@@ -259,6 +298,8 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
   const posOut: number[] = [];
   const normOut: number[] = [];
   const idxOut: number[] = [];
+  let totalEmittedArea = 0;
+  let bestMaterialArea = -1;
   let chosenColor: [number, number, number] | null = null;
   let chosenOpacity = 1;
 
@@ -266,20 +307,25 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
     if (idxOut.length / 3 >= MAX_TRIANGLES) {
       throw new RangeError(`VRML scene expansion exceeded maximum triangle budget (${MAX_TRIANGLES}).`);
     }
-    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
-    const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+    const q0x = p0[0] * unitScale, q0y = p0[1] * unitScale, q0z = p0[2] * unitScale;
+    const q1x = p1[0] * unitScale, q1y = p1[1] * unitScale, q1z = p1[2] * unitScale;
+    const q2x = p2[0] * unitScale, q2y = p2[1] * unitScale, q2z = p2[2] * unitScale;
+    const ux = q1x - q0x, uy = q1y - q0y, uz = q1z - q0z;
+    const vx = q2x - q0x, vy = q2y - q0y, vz = q2z - q0z;
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const len = Math.hypot(nx, ny, nz);
     if (!(len > 1e-12)) return;
+    totalEmittedArea += 0.5 * len;
     nx /= len; ny /= len; nz /= len;
     const base = posOut.length / 3;
-    posOut.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    posOut.push(q0x, q0y, q0z, q1x, q1y, q1z, q2x, q2y, q2z);
     normOut.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
     idxOut.push(base, base + 1, base + 2);
   };
 
   const emitBox = (m: Mat4, sx: number, sy: number, sz: number) => {
-    const hx = sx * 0.5 * unitScale, hy = sy * 0.5 * unitScale, hz = sz * 0.5 * unitScale;
+    if (!(sx > 0) || !(sy > 0) || !(sz > 0) || !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) return;
+    const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
     const v = [
       xformPt(m, -hx, -hy, -hz), xformPt(m, hx, -hy, -hz),
       xformPt(m, hx, hy, -hz), xformPt(m, -hx, hy, -hz),
@@ -292,8 +338,9 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
     for (const [a, b, c, d] of faces) { pushTri(v[a], v[b], v[c]); pushTri(v[a], v[c], v[d]); }
   };
 
-  const emitCylinder = (m: Mat4, radius: number, height: number, segs = 20) => {
-    const r = radius * unitScale, hh = height * 0.5 * unitScale;
+  const emitCylinder = (m: Mat4, radius: number, height: number, side = true, top = true, bottom = true, segs = 20) => {
+    if (!(radius > 0) || !(height > 0) || !Number.isFinite(radius) || !Number.isFinite(height)) return;
+    const r = radius, hh = height * 0.5;
     const topC = xformPt(m, 0, hh, 0), botC = xformPt(m, 0, -hh, 0);
     for (let i = 0; i < segs; i++) {
       const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
@@ -301,8 +348,186 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       const x1 = r * Math.cos(a1), z1 = r * Math.sin(a1);
       const b0 = xformPt(m, x0, -hh, z0), b1 = xformPt(m, x1, -hh, z1);
       const t0 = xformPt(m, x0, hh, z0), t1 = xformPt(m, x1, hh, z1);
-      pushTri(b1, b0, t0); pushTri(b1, t0, t1);
-      pushTri(topC, t1, t0); pushTri(botC, b0, b1);
+      if (side) { pushTri(b1, b0, t0); pushTri(b1, t0, t1); }
+      if (top) pushTri(topC, t1, t0);
+      if (bottom) pushTri(botC, b0, b1);
+    }
+  };
+
+  const emitSphere = (m: Mat4, radius: number, latSegs = 12, lonSegs = 20) => {
+    if (!(radius > 0) || !Number.isFinite(radius)) return;
+    const rings: [number, number, number][][] = [];
+    for (let lat = 0; lat <= latSegs; lat++) {
+      const phi = -Math.PI * 0.5 + (lat / latSegs) * Math.PI;
+      const y = radius * Math.sin(phi);
+      const ringR = radius * Math.cos(phi);
+      const ring: [number, number, number][] = [];
+      for (let lon = 0; lon < lonSegs; lon++) {
+        const theta = (lon / lonSegs) * Math.PI * 2;
+        ring.push(xformPt(m, ringR * Math.cos(theta), y, ringR * Math.sin(theta)));
+      }
+      rings.push(ring);
+    }
+    for (let lat = 0; lat < latSegs; lat++) {
+      for (let lon = 0; lon < lonSegs; lon++) {
+        const nextLon = (lon + 1) % lonSegs;
+        const a = rings[lat][lon];
+        const b = rings[lat + 1][lon];
+        const c = rings[lat + 1][nextLon];
+        const d = rings[lat][nextLon];
+        if (lat < latSegs - 1) pushTri(a, b, c);
+        if (lat > 0) pushTri(a, c, d);
+      }
+    }
+  };
+
+  const emitCone = (m: Mat4, bottomRadius: number, height: number, side = true, bottom = true, segs = 20) => {
+    if (!(bottomRadius > 0) || !(height > 0) || !Number.isFinite(bottomRadius) || !Number.isFinite(height)) return;
+    const hh = height * 0.5;
+    const apex = xformPt(m, 0, hh, 0);
+    const botC = xformPt(m, 0, -hh, 0);
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+      const b0 = xformPt(m, bottomRadius * Math.cos(a0), -hh, bottomRadius * Math.sin(a0));
+      const b1 = xformPt(m, bottomRadius * Math.cos(a1), -hh, bottomRadius * Math.sin(a1));
+      if (side) pushTri(b1, b0, apex);
+      if (bottom) pushTri(botC, b0, b1);
+    }
+  };
+
+  const emitPolygon = (pts: readonly [number, number, number][], ccw: boolean) => {
+    // Strip consecutive duplicates
+    const ring: [number, number, number][] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const prev = ring[ring.length - 1];
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-12) {
+        ring.push(p);
+      }
+    }
+    while (
+      ring.length > 2
+      && Math.hypot(
+        ring[0][0] - ring[ring.length - 1][0],
+        ring[0][1] - ring[ring.length - 1][1],
+        ring[0][2] - ring[ring.length - 1][2],
+      ) <= 1e-12
+    ) {
+      ring.pop();
+    }
+    if (ring.length < 3) return;
+    if (ring.length === 3) {
+      if (ccw) pushTri(ring[0], ring[1], ring[2]);
+      else pushTri(ring[0], ring[2], ring[1]);
+      return;
+    }
+
+    // Newell's normal for exact orientation of arbitrary non-convex polygons
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      nx += (a[1] - b[1]) * (a[2] + b[2]);
+      ny += (a[2] - b[2]) * (a[0] + b[0]);
+      nz += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!(nLen > 1e-12)) return;
+    nx /= nLen; ny /= nLen; nz /= nLen;
+
+    // Right-handed orthonormal 2D basis (U, V) with U x V = N
+    const ref: [number, number, number] = Math.abs(nz) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    let ux = ref[1] * nz - ref[2] * ny;
+    let uy = ref[2] * nx - ref[0] * nz;
+    let uz = ref[0] * ny - ref[1] * nx;
+    const uLen = Math.hypot(ux, uy, uz);
+    if (!(uLen > 1e-12)) return;
+    ux /= uLen; uy /= uLen; uz /= uLen;
+    const vx = ny * uz - nz * uy;
+    const vy = nz * ux - nx * uz;
+    const vz = nx * uy - ny * ux;
+
+    const origin = ring[0];
+    const pts2: [number, number][] = ring.map((p) => {
+      const dx = p[0] - origin[0], dy = p[1] - origin[1], dz = p[2] - origin[2];
+      return [dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz];
+    });
+
+    const cross2 = (a: [number, number], b: [number, number], c: [number, number]) =>
+      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+
+    const pointInTri2 = (p: [number, number], a: [number, number], b: [number, number], c: [number, number]) => {
+      const c1 = cross2(a, b, p);
+      const c2 = cross2(b, c, p);
+      const c3 = cross2(c, a, p);
+      return c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12;
+    };
+
+    const indices = ring.map((_, i) => i);
+    // Ensure positive 2D winding (matches Newell normal)
+    let area2 = 0;
+    for (let i = 0; i < pts2.length; i++) {
+      const a = pts2[i], b = pts2[(i + 1) % pts2.length];
+      area2 += a[0] * b[1] - b[0] * a[1];
+    }
+    const flipped2D = area2 < 0;
+    if (flipped2D) indices.reverse();
+
+    const emitTriIdx = (ia: number, ib: number, ic: number) => {
+      const forward = flipped2D ? !ccw : ccw;
+      if (forward) pushTri(ring[ia], ring[ib], ring[ic]);
+      else pushTri(ring[ia], ring[ic], ring[ib]);
+    };
+
+    let guard = indices.length * indices.length;
+    while (indices.length > 3 && guard-- > 0) {
+      let clipped = false;
+      const m = indices.length;
+      for (let i = 0; i < m; i++) {
+        const ip = indices[(i + m - 1) % m];
+        const ic = indices[i];
+        const inx = indices[(i + 1) % m];
+        const a = pts2[ip], b = pts2[ic], c = pts2[inx];
+        if (cross2(a, b, c) <= 1e-12) continue;
+        let hasInside = false;
+        for (let j = 0; j < m; j++) {
+          const ij = indices[j];
+          if (ij === ip || ij === ic || ij === inx) continue;
+          if (pointInTri2(pts2[ij], a, b, c)) {
+            hasInside = true;
+            break;
+          }
+        }
+        if (!hasInside) {
+          emitTriIdx(ip, ic, inx);
+          indices.splice(i, 1);
+          clipped = true;
+          break;
+        }
+      }
+      if (!clipped) {
+        // Fallback for collinear/degenerate boundary vertices: clip largest positive/near-zero ear
+        let bestIdx = 0;
+        let bestArea = -Infinity;
+        for (let i = 0; i < m; i++) {
+          const ip = indices[(i + m - 1) % m];
+          const ic = indices[i];
+          const inx = indices[(i + 1) % m];
+          const cr = cross2(pts2[ip], pts2[ic], pts2[inx]);
+          if (cr > bestArea) {
+            bestArea = cr;
+            bestIdx = i;
+          }
+        }
+        const ip = indices[(bestIdx + m - 1) % m];
+        const ic = indices[bestIdx];
+        const inx = indices[(bestIdx + 1) % m];
+        emitTriIdx(ip, ic, inx);
+        indices.splice(bestIdx, 1);
+      }
+    }
+    if (indices.length === 3) {
+      emitTriIdx(indices[0], indices[1], indices[2]);
     }
   };
 
@@ -322,12 +547,20 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
     }
     if (node.kind === 'Transform') {
       const t = vecOf(node.fields.translation, [0, 0, 0]);
+      const c = vecOf(node.fields.center, [0, 0, 0]);
       const r = vecOf(node.fields.rotation, [0, 0, 1, 0]);
+      const sr = vecOf(node.fields.scaleOrientation, [0, 0, 1, 0]);
       const s = vecOf(node.fields.scale, [1, 1, 1]);
-      const local = trsMatrix([t[0], t[1], t[2]], [r[0], r[1], r[2], r[3] ?? 0], [s[0], s[1], s[2]]);
+      const local = vrmlTransformMatrix(
+        [t[0] ?? 0, t[1] ?? 0, t[2] ?? 0],
+        [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0],
+        [r[0] ?? 0, r[1] ?? 0, r[2] ?? 1, r[3] ?? 0],
+        [sr[0] ?? 0, sr[1] ?? 0, sr[2] ?? 1, sr[3] ?? 0],
+        [s[0] ?? 1, s[1] ?? 1, s[2] ?? 1],
+      );
       const nextM = mul4(m, local);
       const ch = node.fields.children;
-      if (Array.isArray(ch)) for (const c of ch) if (isNode(c)) walk(c, nextM, depth + 1);
+      if (Array.isArray(ch)) for (const child of ch) if (isNode(child)) walk(child, nextM, depth + 1);
       else if (isNode(ch)) walk(ch, nextM, depth + 1);
       return;
     }
@@ -345,17 +578,24 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       return;
     }
     if (node.kind === 'Shape') {
+      const areaBefore = totalEmittedArea;
+      if (isNode(node.fields.geometry)) walk(node.fields.geometry, m, depth + 1);
+      const shapeArea = totalEmittedArea - areaBefore;
       if (isNode(node.fields.appearance) && isNode(node.fields.appearance.fields.material)) {
         const mat = node.fields.appearance.fields.material;
         const dc = vecOf(mat.fields.diffuseColor, []);
-        if (dc.length >= 3 && !chosenColor) {
-          chosenColor = [Math.min(1, Math.max(0, dc[0])), Math.min(1, Math.max(0, dc[1])), Math.min(1, Math.max(0, dc[2]))];
-        }
-        if (typeof mat.fields.transparency === 'number') {
-          chosenOpacity = Math.min(1, Math.max(0.1, 1 - mat.fields.transparency));
+        const hasColor = dc.length >= 3;
+        const hasTransparency = typeof mat.fields.transparency === 'number';
+        if ((hasColor || hasTransparency) && shapeArea > bestMaterialArea) {
+          bestMaterialArea = shapeArea;
+          chosenColor = hasColor
+            ? [Math.min(1, Math.max(0, dc[0])), Math.min(1, Math.max(0, dc[1])), Math.min(1, Math.max(0, dc[2]))]
+            : [0.8, 0.8, 0.8];
+          chosenOpacity = hasTransparency
+            ? Math.min(1, Math.max(0.1, 1 - (mat.fields.transparency as number)))
+            : 1;
         }
       }
-      if (isNode(node.fields.geometry)) walk(node.fields.geometry, m, depth + 1);
       return;
     }
     if (node.kind === 'Box') {
@@ -366,7 +606,23 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
     if (node.kind === 'Cylinder') {
       const r = typeof node.fields.radius === 'number' ? node.fields.radius : 1;
       const h = typeof node.fields.height === 'number' ? node.fields.height : 2;
-      emitCylinder(m, r, h);
+      const side = node.fields.side !== 0;
+      const top = node.fields.top !== 0;
+      const bottom = node.fields.bottom !== 0;
+      emitCylinder(m, r, h, side, top, bottom);
+      return;
+    }
+    if (node.kind === 'Sphere') {
+      const r = typeof node.fields.radius === 'number' ? node.fields.radius : 1;
+      emitSphere(m, r);
+      return;
+    }
+    if (node.kind === 'Cone') {
+      const br = typeof node.fields.bottomRadius === 'number' ? node.fields.bottomRadius : 1;
+      const h = typeof node.fields.height === 'number' ? node.fields.height : 2;
+      const side = node.fields.side !== 0;
+      const bottom = node.fields.bottom !== 0;
+      emitCone(m, br, h, side, bottom);
       return;
     }
     if (node.kind === 'IndexedFaceSet') {
@@ -374,20 +630,19 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       const ptNums = coordNode && Array.isArray(coordNode.fields.point) ? coordNode.fields.point.filter((x): x is number => typeof x === 'number') : [];
       const coords: [number, number, number][] = [];
       for (let i = 0; i + 2 < ptNums.length; i += 3) {
-        coords.push(xformPt(m, ptNums[i] * unitScale, ptNums[i + 1] * unitScale, ptNums[i + 2] * unitScale));
+        coords.push(xformPt(m, ptNums[i], ptNums[i + 1], ptNums[i + 2]));
       }
       const idxNums = Array.isArray(node.fields.coordIndex) ? node.fields.coordIndex.filter((x): x is number => typeof x === 'number') : [];
       const ccw = node.fields.ccw !== 0;
       let poly: number[] = [];
       const flushPoly = () => {
         if (poly.length >= 3) {
-          const i0 = poly[0];
-          for (let k = 1; k + 1 < poly.length; k++) {
-            const a = coords[i0], b = coords[poly[k]], c = coords[poly[k + 1]];
-            if (!a || !b || !c) continue;
-            if (ccw) pushTri(a, b, c);
-            else pushTri(a, c, b);
+          const pts: [number, number, number][] = [];
+          for (let k = 0; k < poly.length; k++) {
+            const p = coords[poly[k]];
+            if (p) pts.push(p);
           }
+          if (pts.length >= 3) emitPolygon(pts, ccw);
         }
         poly = [];
       };

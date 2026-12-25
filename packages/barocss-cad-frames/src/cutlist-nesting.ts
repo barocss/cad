@@ -5,6 +5,7 @@ export interface NestedStockBar {
   readonly stockLengthMm: number;
   readonly cutsMm: readonly number[];
   readonly usedLengthMm: number;
+  readonly kerfLossMm: number;
   readonly wasteLengthMm: number;
 }
 
@@ -14,6 +15,7 @@ export interface LinearNestingResult {
   readonly bars: readonly NestedStockBar[];
   readonly totalStockMm: number;
   readonly totalCutMm: number;
+  readonly totalKerfMm: number;
   readonly totalWasteMm: number;
   readonly utilization: number;
 }
@@ -68,11 +70,13 @@ export function nestCutLengths1D(
     stockLengthMm,
     cutsMm: b.cuts,
     usedLengthMm: b.used,
+    kerfLossMm: Math.max(0, b.cuts.length - 1) * kerfMm,
     wasteLengthMm: Math.max(0, stockLengthMm - b.used),
   }));
 
   const totalStockMm = outBars.length * stockLengthMm;
   const totalCutMm = sorted.reduce((acc, v) => acc + v, 0);
+  const totalKerfMm = outBars.reduce((acc, b) => acc + b.kerfLossMm, 0);
   const totalWasteMm = outBars.reduce((acc, b) => acc + b.wasteLengthMm, 0);
   const utilization = totalStockMm > 0 ? totalCutMm / totalStockMm : 0;
 
@@ -82,6 +86,7 @@ export function nestCutLengths1D(
     bars: outBars,
     totalStockMm,
     totalCutMm,
+    totalKerfMm,
     totalWasteMm,
     utilization,
   };

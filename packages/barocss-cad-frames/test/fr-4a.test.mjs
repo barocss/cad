@@ -39,7 +39,7 @@ test('FR4a an ordered table: legs (720, square, ×4) and two rails each way (by 
   const b = listOf(run([{ id: 'f', kind: 'frame', points: [[0, 0, 0], P, F], segments: [[0, 1], [2, 1]], section: SHARP, corners: { at: [{ point: 1, kind: 'butt', through: 0 }] } }]));
   const [through, butt] = b.rows, Lc = 300 - 20 / Math.sin(phi);
   near(through.axisLength, 400 + 20 * Math.sin(phi), 1e-12, 'through'); near(butt.axisLength, Lc, 1e-12, 'butt');
-  near(butt.ends[1].mitre, 30, 1e-12, 'butt cut'); near(butt.ends[1].bevel, 0, 1e-12, 'no bevel');
+  near(butt.ends[1].mitre, -30, 1e-12, 'butt cut'); near(butt.ends[1].bevel, 0, 1e-12, 'no bevel');
   near(butt.longPoint, Lc + 20 * Math.tan(Math.PI / 6), 1e-12, 'butt long point');
 });
 
@@ -52,7 +52,7 @@ test('FR4a a compound mitre: a 3D corner, both members rolled ρ — mitre atan(
     const r = rho * Math.PI / 180, mitre = Math.atan(Math.cos(r) * Math.tan(theta)) * 180 / Math.PI, bevel = Math.atan(Math.sin(r) * Math.tan(theta)) * 180 / Math.PI;
     const ends = list.rows.flatMap(row => row.ends.filter(e => e.kind === 'mitre'));
     assert.equal(ends.length, 2, `roll ${rho}`);
-    ends.forEach(e => { near(e.mitre, mitre, 1e-9, `roll ${rho} mitre`); near(e.bevel, bevel, 1e-9, `roll ${rho} bevel`); });
+    ends.forEach(e => { near(e.mitre, mitre, 1e-9, `roll ${rho} mitre`); near(e.bevel, -bevel, 1e-9, `roll ${rho} bevel`); });
   }
 });
 
@@ -96,4 +96,98 @@ test('FR4a the CSV: a header, a row a group, the total; refusals NOT_A_MEMBER an
   const box = outputOf(run([{ id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] }, { id: 'e', kind: 'extrude', sketch: 's', height: 5 }]), 'e');
   assert.throws(() => cutPiece(box), /\[NOT_A_MEMBER\] e is not a frame member/);
   assert.throws(() => cutList([], { density: 0 }), /\[DENSITY\]/);
+});
+
+test('#5192 signed miter/bevel angles separate chiral L-angles and distinguish trapezoids from parallelograms; endAt guards nu == 0', () => {
+  const s45 = Math.SQRT1_2;
+  const dummyOut = outputOf(run([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, -15], max: [500, 15] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 50 },
+  ]), 'e');
+
+  const makeMemberPiece = (id, opts) => cutPiece({
+    id,
+    brep: dummyOut.brep,
+    member: {
+      section: opts.section,
+      area: 375,
+      reversible: opts.reversible,
+      mirrored: false,
+      length: 500,
+      axis: [1, 0, 0],
+      xAxis: [0, 1, 0],
+      yAxis: [0, 0, 1],
+      centroidLine: { start: [0, 0, 0], end: [500, 0, 0] },
+      ends: opts.ends,
+    },
+  }, { volume: 375 * 500 });
+
+  // 1) Asymmetric non-reversible L-angle: +45 deg vs -45 deg are physically chiral and must NEVER merge
+  const leftAngle = makeMemberPiece('LEFT_L_ANGLE', {
+    section: 'L50x30x5',
+    reversible: false,
+    ends: [
+      { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [-s45, s45, 0] } },
+      { end: 'end', kind: 'square', point: 500 },
+    ],
+  });
+  const rightAngle = makeMemberPiece('RIGHT_L_ANGLE', {
+    section: 'L50x30x5',
+    reversible: false,
+    ends: [
+      { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [-s45, -s45, 0] } },
+      { end: 'end', kind: 'square', point: 500 },
+    ],
+  });
+  near(leftAngle.ends[0].mitre, 45, 1e-12, 'left L-angle signed mitre');
+  near(rightAngle.ends[0].mitre, -45, 1e-12, 'right L-angle signed mitre');
+  const angleList = cutList([leftAngle, rightAngle], { density: RHO });
+  assert.equal(angleList.rows.length, 2, 'chiral L-angles must remain in 2 separate BOM rows');
+  assert.deepEqual(angleList.rows.map(r => r.pieces), [['LEFT_L_ANGLE'], ['RIGHT_L_ANGLE']]);
+  assert.match(cutListCsv(angleList), /mitre -45°/);
+
+  // 2) Reversible symmetric tube: trapezoid (+45/+45) vs parallelogram (+45/-45) stay distinct,
+  // while flipped trapezoid (-45/-45) merges with (+45/+45) under rigid 3D rotation.
+  const trapA = makeMemberPiece('TRAP_POS', {
+    section: 'SHS40x40x3',
+    reversible: true,
+    ends: [
+      { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [-s45, s45, 0] } },
+      { end: 'end', kind: 'mitre', point: 500, plane: { origin: [500, 0, 0], normal: [s45, s45, 0] } },
+    ],
+  });
+  const trapB = makeMemberPiece('TRAP_NEG', {
+    section: 'SHS40x40x3',
+    reversible: true,
+    ends: [
+      { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [-s45, -s45, 0] } },
+      { end: 'end', kind: 'mitre', point: 500, plane: { origin: [500, 0, 0], normal: [s45, -s45, 0] } },
+    ],
+  });
+  const para = makeMemberPiece('PARA', {
+    section: 'SHS40x40x3',
+    reversible: true,
+    ends: [
+      { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [-s45, s45, 0] } },
+      { end: 'end', kind: 'mitre', point: 500, plane: { origin: [500, 0, 0], normal: [s45, -s45, 0] } },
+    ],
+  });
+  near(para.ends[0].mitre, 45, 1e-12, 'parallelogram start mitre');
+  near(para.ends[1].mitre, -45, 1e-12, 'parallelogram end mitre');
+  const symList = cutList([trapA, trapB, para], { density: RHO });
+  assert.equal(symList.rows.length, 2, 'trapezoids merge with each other but never with parallelogram');
+  assert.deepEqual(symList.rows.map(r => r.pieces), [['TRAP_POS', 'TRAP_NEG'], ['PARA']]);
+
+  // 3) Degenerate cut plane parallel to member axis (dot(n, u) === 0) falls back cleanly to fromVolume
+  const deg = makeMemberPiece('DEG_PARALLEL', {
+    section: 'SHS40x40x3',
+    reversible: true,
+    ends: [
+      { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [0, 1, 0] } },
+      { end: 'end', kind: 'square', point: 500 },
+    ],
+  });
+  assert.equal(deg.fromVolume, true);
+  assert.equal(Number.isFinite(deg.axisLength), true);
+  near(deg.axisLength, 500, 1e-12, 'fallback axisLength from volume/area');
 });

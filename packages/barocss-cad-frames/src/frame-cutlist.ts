@@ -75,8 +75,17 @@ function endCut(e: FrameEndReport, m: FrameMemberReport): CutEnd {
     const rotate = (v: V3): V3 => { const c = [n[1] * v[2] - n[2] * v[1], n[2] * v[0] - n[0] * v[2], n[0] * v[1] - n[1] * v[0]]; return [0, 1, 2].map(i => v[i] * Math.cos(a) + sign * c[i] * Math.sin(a) + n[i] * dot(n, v) * (1 - Math.cos(a))) as unknown as V3; };
     x = rotate(x); y = rotate(y);
   }
-  const n = e.plane.normal, nu = Math.abs(dot(n, axis));
-  return { ...base, mitre: Math.atan2(Math.abs(dot(n, x)), nu) * 180 / Math.PI, bevel: Math.atan2(Math.abs(dot(n, y)), nu) * 180 / Math.PI };
+  // Orient plane normal outward from the member end (start: -axis, end: +axis) so miter/bevel carry exact sign.
+  const outAxis: V3 = e.end === 'start' ? [-axis[0], -axis[1], -axis[2]] : axis;
+  const rawNu = dot(e.plane.normal, outAxis);
+  const orient = rawNu < 0 ? -1 : 1;
+  const n: V3 = [e.plane.normal[0] * orient, e.plane.normal[1] * orient, e.plane.normal[2] * orient];
+  const nu = Math.abs(rawNu);
+  const rawMitre = Math.atan2(dot(n, x), nu) * 180 / Math.PI;
+  const rawBevel = Math.atan2(dot(n, y), nu) * 180 / Math.PI;
+  const mitre = Math.abs(rawMitre) <= 1e-12 ? 0 : rawMitre;
+  const bevel = Math.abs(rawBevel) <= 1e-12 ? 0 : rawBevel;
+  return { ...base, mitre, bevel };
 }
 /** Where an end lies along the centroidal line (mm past its start), or null where it is no plane. */
 function endAt(e: FrameEndReport | undefined, m: FrameMemberReport, which: 0 | 1): number | null {
@@ -86,6 +95,7 @@ function endAt(e: FrameEndReport | undefined, m: FrameMemberReport, which: 0 | 1
   if (!e.plane) return null;
   // The line c0 + s·u meets the plane n·(x − o) = 0.
   const n = e.plane.normal, o = e.plane.origin, nu = dot(n, u);
+  if (!Number.isFinite(nu) || Math.abs(nu) <= 1e-12) return null;
   return (dot(n, [o[0] - c0[0], o[1] - c0[1], o[2] - c0[2]])) / nu;
 }
 /** A body's extent along a direction: its vertices, and its curved edges at 64 points each. */
@@ -115,21 +125,44 @@ export function cutPiece(output: CadPartOutput & { readonly member?: FrameMember
   };
 }
 
-const r6 = (x: number | null) => x === null ? 'n' : (Math.round(x * 1e6) / 1e6).toFixed(6);
+const cleanZero = (x: number) => Math.abs(x) < 1e-12 ? 0 : x;
+const r6 = (x: number | null) => x === null ? 'n' : (Math.round(cleanZero(x) * 1e6) / 1e6).toFixed(6);
+const flipAngle = (x: number | null, s: 1 | -1) => x === null ? null : cleanZero(x * s);
 /** An end as a cut, for telling pieces apart: a through end is cut square. */
-const endKey = (e: CutEnd) => `${e.kind === 'through' ? 'square' : e.kind}:${r6(e.mitre)}:${r6(e.bevel)}${e.gap ? `:gap${r6(e.gap)}` : ''}${e.notch ? `:${JSON.stringify(e.notch)}` : ''}`;
+const endKeyWith = (e: CutEnd, sx: 1 | -1, sy: 1 | -1) =>
+  `${e.kind === 'through' ? 'square' : e.kind}:${r6(flipAngle(e.mitre, sx))}:${r6(flipAngle(e.bevel, sy))}${e.gap ? `:gap${r6(e.gap)}` : ''}${e.notch ? `:${JSON.stringify(e.notch)}` : ''}`;
+/**
+ * Canonicalizes a `(start, end)` cut pair under proper 3D rigid rotations (D2 symmetry group)
+ * when `reversible` is true, and keeps signed `(mitre, bevel)` in exact `(start, end)` order
+ * when `reversible` is false so chiral asymmetric profiles never merge.
+ */
+const endPairKey = (ends: readonly [CutEnd, CutEnd], reversible: boolean): string => {
+  const [e0, e1] = ends;
+  if (!reversible) {
+    return `${endKeyWith(e0, 1, 1)}|${endKeyWith(e1, 1, 1)}`;
+  }
+  const candidates = [
+    `${endKeyWith(e0, 1, 1)}|${endKeyWith(e1, 1, 1)}`,
+    `${endKeyWith(e0, -1, -1)}|${endKeyWith(e1, -1, -1)}`,
+    `${endKeyWith(e1, 1, -1)}|${endKeyWith(e0, 1, -1)}`,
+    `${endKeyWith(e1, -1, 1)}|${endKeyWith(e0, -1, 1)}`,
+  ];
+  candidates.sort();
+  return candidates[0];
+};
 /**
  * The cut list of pieces (FR4a, D127): identical pieces on one row — the same section (mirrored apart), axis length and
- * long point to 1e-6 mm, and end cuts (kind, mitre and bevel to 1e-6°; as an unordered pair where the piece is reversible,
- * in order where it is not); a piece with an end that is no plane also by its volume (to 1e-3 mm³). In first-seen
- * order; pieces of different materials apart. Mass (g) by each piece's density, else `density` (g/cm³), the caller's.
+ * long point to 1e-6 mm, and end cuts (kind, signed mitre and bevel to 1e-6°; canonicalized under rigid bar symmetries
+ * where the piece is reversible, in exact signed order where it is not); a piece with an end that is no plane also by
+ * its volume (to 1e-3 mm³). In first-seen order; pieces of different materials apart. Mass (g) by each piece's density,
+ * else `density` (g/cm³), the caller's.
  */
 export function cutList(pieces: readonly CutPiece[], options: { readonly density: number; readonly material?: string }): CutList {
   const rhoOf = (p: CutPiece) => p.density ?? options.density;
   for (const r of [options.density, ...pieces.map(rhoOf)]) if (!(r > 0) || !Number.isFinite(r)) throw new CutListError(`[DENSITY] a density above 0 g/cm³ is needed (${r})`);
   const rows: { key: string; row: { item: number; section: string; mirrored: boolean; material?: string; pieces: string[]; axisLength: number; fromVolume: boolean; longPoint: number; ends: readonly [CutEnd, CutEnd]; mass: number } }[] = [];
   for (const p of pieces) {
-    const ends = [endKey(p.ends[0]), endKey(p.ends[1])], pair = p.reversible ? [...ends].sort().join('|') : ends.join('|'), rho = rhoOf(p), material = p.material ?? options.material;
+    const pair = endPairKey(p.ends, p.reversible), rho = rhoOf(p), material = p.material ?? options.material;
     const curveKey = p.curve ? [p.curve.kind, r6(p.curve.radius), r6(p.curve.angle), ...p.curve.straightLengths.map(r6)].join(':') : '';
     const key = [curveKey, p.section, p.mirrored, material ?? '', rho, r6(p.axisLength), r6(p.longPoint), pair, p.fromVolume ? (Math.round(p.volume * 1e3) / 1e3).toFixed(3) : ''].join('#');
     const hit = rows.find(r => r.key === key);

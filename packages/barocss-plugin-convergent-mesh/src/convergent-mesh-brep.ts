@@ -315,7 +315,11 @@ export function meshToBrep(
         bestMax = cylFit.maxDev;
       }
       const sphFit = convFitSphere(pts, tris, cl.triIndices);
-      if (sphFit && sphFit.rms < bestRms * 0.85) {
+      if (
+        sphFit
+        && sphFit.rms < bestRms * 0.85
+        && !(bestPrim.kind === 'cylinder' && bestRms <= 1e-9)
+      ) {
         bestPrim = sphFit.params;
         bestRms = sphFit.rms;
         bestMax = sphFit.maxDev;
@@ -491,6 +495,50 @@ function convAssertNonZeroFiniteVec3(v: readonly number[] | undefined, label: st
   }
 }
 
+function convBuildPriorFaceGroupMap(
+  mesh: ScanTriangleMesh,
+  origTriCount: number,
+): {
+  readonly priorGroups: ConvergentAnalyticFaceGroup[];
+  readonly triGroupIdx: Int32Array;
+} {
+  const rawGroups = 'faceGroups' in mesh && Array.isArray((mesh as Partial<ConvergentTaggedMesh>).faceGroups)
+    ? (mesh as ConvergentTaggedMesh).faceGroups
+    : [];
+  const triGroupIdx = new Int32Array(origTriCount).fill(-1);
+  const priorGroups: ConvergentAnalyticFaceGroup[] = [];
+
+  for (const g of rawGroups) {
+    if (!g || g.triangleCount <= 0) continue;
+    const gIdx = priorGroups.length;
+    priorGroups.push(g);
+    const start = Math.max(0, Math.floor(g.triangleStart));
+    const end = Math.min(origTriCount, start + Math.floor(g.triangleCount));
+    for (let t = start; t < end; t++) {
+      triGroupIdx[t] = gIdx;
+    }
+  }
+
+  // Assign any untagged triangles to a scan-mesh group
+  let fallbackIdx = -1;
+  for (let t = 0; t < origTriCount; t++) {
+    if (triGroupIdx[t] < 0) {
+      if (fallbackIdx < 0) {
+        fallbackIdx = priorGroups.length;
+        priorGroups.push({
+          groupId: `${mesh.id ?? 'scan'}_original_facets`,
+          source: 'scan-mesh',
+          triangleStart: 0,
+          triangleCount: 0,
+        });
+      }
+      triGroupIdx[t] = fallbackIdx;
+    }
+  }
+
+  return { priorGroups, triGroupIdx };
+}
+
 function convApplyDatumPlaneCut(
   mesh: ScanTriangleMesh,
   op: ConvergentDatumPlaneCutOp,
@@ -500,6 +548,8 @@ function convApplyDatumPlaneCut(
   const n = convUnitSafe(op.normal);
   const planeD = dot(n, op.origin);
   const origTriCount = mesh.indices.length / 3;
+  const { priorGroups, triGroupIdx } = convBuildPriorFaceGroupMap(mesh, origTriCount);
+  const capGroupId = priorGroups.length;
 
   let maxCoord = 1;
   for (let i = 0; i < mesh.positions.length; i++) {
@@ -509,7 +559,7 @@ function convApplyDatumPlaneCut(
   const weldTol = Math.max(1e-6, maxCoord * 1e-6);
   const { points: weldedPts, remap } = weldPoints27(mesh.positions, weldTol);
 
-  // Build welded soup and count triangles strictly above the cutting plane
+  // Build welded soup preserving prior per-triangle face-group IDs and count triangles strictly above the cutting plane
   const flatP = new Float64Array(weldedPts.length * 3);
   for (let i = 0; i < weldedPts.length; i++) {
     flatP[3 * i] = weldedPts[i][0];
@@ -533,7 +583,7 @@ function convApplyDatumPlaneCut(
     if (a === b || b === c || c === a) continue;
     if (convTriangleArea(weldedPts[a], weldedPts[b], weldedPts[c]) <= 1e-12) continue;
     flatI.push(a, b, c);
-    flatG.push(0);
+    flatG.push(triGroupIdx[t]);
   }
 
   const inputTopo = convAnalyzeMeshTopology(mesh.positions, mesh.indices);
@@ -543,24 +593,24 @@ function convApplyDatumPlaneCut(
       { P: flatP, I: flatI, G: flatG },
       n,
       planeD,
-      { weld: weldTol, cap: inputTopo.watertight ? 'below' : 'none', capGroup: 1 },
+      { weld: weldTol, cap: inputTopo.watertight ? 'below' : 'none', capGroup: capGroupId },
     );
   } catch {
     split = splitSoup(
       { P: flatP, I: flatI, G: flatG },
       n,
       planeD,
-      { weld: weldTol, cap: 'none', capGroup: 1 },
+      { weld: weldTol, cap: 'none', capGroup: capGroupId },
     );
   }
 
-  // Re-pack kept scan triangles (group 0) followed by cap triangles (group 1), dropping any <= 1e-12 degenerates
+  // Re-pack kept triangles grouped by prior face-group index, followed by cap triangles, dropping <= 1e-12 degenerates
   const belowTris = split.tris[0];
   const belowGroups = split.groups[0];
   const splitP = split.P;
   const pointOf = (vi: number): Point => [splitP[3 * vi], splitP[3 * vi + 1], splitP[3 * vi + 2]];
 
-  const scanTris: Array<readonly [number, number, number]> = [];
+  const priorBuckets: Array<Array<readonly [number, number, number]>> = priorGroups.map(() => []);
   const capTris: Array<readonly [number, number, number]> = [];
   for (let t = 0; t < belowGroups.length; t++) {
     const a = belowTris[3 * t];
@@ -568,8 +618,14 @@ function convApplyDatumPlaneCut(
     const c = belowTris[3 * t + 2];
     if (a === b || b === c || c === a) continue;
     if (convTriangleArea(pointOf(a), pointOf(b), pointOf(c)) <= 1e-12) continue;
-    if (belowGroups[t] === 1) capTris.push([a, b, c]);
-    else scanTris.push([a, b, c]);
+    const g = belowGroups[t];
+    if (g === capGroupId) {
+      capTris.push([a, b, c]);
+    } else if (g >= 0 && g < priorBuckets.length) {
+      priorBuckets[g].push([a, b, c]);
+    } else if (priorBuckets.length > 0) {
+      priorBuckets[0].push([a, b, c]);
+    }
   }
 
   const outPos: Point[] = [];
@@ -587,35 +643,38 @@ function convApplyDatumPlaneCut(
       outIdx.push(mapped);
     }
   };
-  for (const tri of scanTris) emitTri(tri);
-  for (const tri of capTris) emitTri(tri);
 
-  const scanTriCount = scanTris.length;
-  const capTriCount = capTris.length;
-  const outTopo = convAnalyzeMeshTopology(outPos, outIdx);
-  const groupId = op.id ?? 'datum_cut_plane';
   const faceGroups: ConvergentAnalyticFaceGroup[] = [];
-  if (scanTriCount > 0) {
+  let cursor = 0;
+  for (let gi = 0; gi < priorGroups.length; gi++) {
+    const bucket = priorBuckets[gi];
+    if (bucket.length === 0) continue;
+    for (const tri of bucket) emitTri(tri);
     faceGroups.push({
-      groupId: `${mesh.id ?? 'scan'}_original_facets`,
-      source: 'scan-mesh',
-      triangleStart: 0,
-      triangleCount: scanTriCount,
+      ...priorGroups[gi],
+      triangleStart: cursor,
+      triangleCount: bucket.length,
     });
+    cursor += bucket.length;
   }
-  let analyticFaceGroupCount = 0;
+
+  const capTriCount = capTris.length;
+  const groupId = op.id ?? 'datum_cut_plane';
   if (capTriCount > 0) {
+    for (const tri of capTris) emitTri(tri);
     faceGroups.push({
       groupId,
       source: 'analytic-feature',
       analyticKind: 'plane',
       origin: op.origin,
       axisOrNormal: n,
-      triangleStart: scanTriCount,
+      triangleStart: cursor,
       triangleCount: capTriCount,
     });
-    analyticFaceGroupCount = 1;
   }
+
+  const outTopo = convAnalyzeMeshTopology(outPos, outIdx);
+  const analyticFaceGroupCount = faceGroups.filter((g) => g.source === 'analytic-feature').length;
 
   return {
     mesh: {
@@ -657,8 +716,9 @@ function convApplyMountingBossOrHole(
   const topCenter: Point = add(op.origin, scale(axis, height));
   const groupId = op.id ?? op.kind;
   const origTriCount = mesh.indices.length / 3;
+  const { priorGroups, triGroupIdx } = convBuildPriorFaceGroupMap(mesh, origTriCount);
 
-  // Build watertight facet B-Rep from input scan mesh
+  // Build watertight facet B-Rep from input scan mesh, preserving prior face-group indices
   let maxCoord = 1;
   for (let i = 0; i < mesh.positions.length; i++) {
     const p = mesh.positions[i];
@@ -675,7 +735,8 @@ function convApplyMountingBossOrHole(
     id: `${mesh.id ?? 'scan'}_src`,
     maximumTriangles: Infinity,
     weldDistance: weldTol,
-    groupName: () => 'scan_original',
+    groups: triGroupIdx,
+    groupName: (g) => `__conv_grp_${g}__`,
   });
 
   // Build exact analytic cylinder tool and run real mesh-analytic Boolean (union or difference)
@@ -686,9 +747,9 @@ function convApplyMountingBossOrHole(
     segmentsPerQuarter: segsPerQuarter,
   });
 
-  // Extract unified watertight triangle soup preserving scan vs analytic cylinder/cap face groups
+  // Extract unified watertight triangle soup preserving prior groups + new analytic cylinder/cap face groups
   const rawPos: Point[] = [];
-  const scanTris: Array<readonly [number, number, number]> = [];
+  const priorBuckets: Array<Array<readonly [number, number, number]>> = priorGroups.map(() => []);
   const cylTris: Array<readonly [number, number, number]> = [];
   const capTris: Array<readonly [number, number, number]> = [];
 
@@ -728,7 +789,16 @@ function convApplyMountingBossOrHole(
     const fname = face.name ?? face.id;
     const isCyl = fname.includes('tool_cylinder');
     const isCap = fname.includes('tool_cap');
-    const target = isCyl ? cylTris : isCap ? capTris : scanTris;
+    let target: Array<readonly [number, number, number]>;
+    if (isCyl) {
+      target = cylTris;
+    } else if (isCap) {
+      target = capTris;
+    } else {
+      const m = /__conv_grp_(\d+)__/.exec(fname);
+      const gi = m ? Number(m[1]) : 0;
+      target = gi >= 0 && gi < priorBuckets.length ? priorBuckets[gi] : priorBuckets[0];
+    }
     if (face.surface.kind === 'facets') {
       const fp = face.surface;
       appendFaceSoup(fp.positions, fp.indices, face.sense === 'reversed', target);
@@ -768,22 +838,28 @@ function convApplyMountingBossOrHole(
     return count;
   };
 
-  const keptScanTriCount = emitGroup(scanTris);
-  const cylStart = keptScanTriCount;
+  const faceGroups: ConvergentAnalyticFaceGroup[] = [];
+  let cursor = 0;
+  let keptPriorTriCount = 0;
+  for (let gi = 0; gi < priorGroups.length; gi++) {
+    const count = emitGroup(priorBuckets[gi]);
+    if (count === 0) continue;
+    faceGroups.push({
+      ...priorGroups[gi],
+      triangleStart: cursor,
+      triangleCount: count,
+    });
+    cursor += count;
+    keptPriorTriCount += count;
+  }
+
+  const cylStart = cursor;
   const cylTriCount = emitGroup(cylTris);
-  const capStart = cylStart + cylTriCount;
+  cursor += cylTriCount;
+  const capStart = cursor;
   const capTriCount = emitGroup(capTris);
 
   const outTopo = convAnalyzeMeshTopology(outPos, outIdx);
-  const faceGroups: ConvergentAnalyticFaceGroup[] = [
-    {
-      groupId: `${mesh.id ?? 'scan'}_original_facets`,
-      source: 'scan-mesh',
-      triangleStart: 0,
-      triangleCount: keptScanTriCount,
-    },
-  ];
-  let analyticFaceGroupCount = 0;
   if (cylTriCount > 0) {
     faceGroups.push({
       groupId: `${groupId}_cylinder`,
@@ -795,7 +871,6 @@ function convApplyMountingBossOrHole(
       triangleStart: cylStart,
       triangleCount: cylTriCount,
     });
-    analyticFaceGroupCount++;
   }
   if (capTriCount > 0) {
     faceGroups.push({
@@ -807,8 +882,9 @@ function convApplyMountingBossOrHole(
       triangleStart: capStart,
       triangleCount: capTriCount,
     });
-    analyticFaceGroupCount++;
   }
+
+  const analyticFaceGroupCount = faceGroups.filter((g) => g.source === 'analytic-feature').length;
 
   return {
     mesh: {
@@ -820,7 +896,7 @@ function convApplyMountingBossOrHole(
     watertight: outTopo.watertight,
     openBoundaryEdgeCount: outTopo.openBoundaryEdgeCount,
     analyticFaceGroupCount,
-    removedTriangleCount: Math.max(0, origTriCount - keptScanTriCount),
+    removedTriangleCount: Math.max(0, origTriCount - keptPriorTriCount),
     addedTriangleCount: cylTriCount + capTriCount,
   };
 }
