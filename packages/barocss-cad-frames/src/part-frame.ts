@@ -776,6 +776,46 @@ function envelopeAround(PT: MemberPlace, start: Point, L: number, at: { end?: 0 
   if (at.s !== undefined) return envelopeOf(PT, start, Math.max(0, at.s - E), Math.min(L, at.s + E), name);
   return at.end ? envelopeOf(PT, start, Math.max(0, L - E), L + on, name) : envelopeOf(PT, start, -on, Math.min(L, E), name);
 }
+/** Canonical undirected unit direction (first non-zero component positive), invariant to +u / -u traversal. */
+function canonicalAxisDir(u: Point): Point {
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(u[k]) > 1e-9) return u[k] < 0 ? [-u[0], -u[1], -u[2]] : [u[0], u[1], u[2]];
+  }
+  return [u[0], u[1], u[2]];
+}
+/** Strict total order on undirected 3D member axes (x desc, y desc, z desc), symmetric for opposite parallel rails. */
+function compareCanonicalAxis(a: Point, b: Point): number {
+  const da = canonicalAxisDir(a), db = canonicalAxisDir(b);
+  for (let k = 0; k < 3; k++) {
+    const diff = db[k] - da[k];
+    if (Math.abs(diff) > 1e-9) return diff;
+  }
+  return 0;
+}
+/**
+ * Default ordered-trim ranking at a multi-member joint:
+ * - Through member (rank 0): largest section area, then lowest member index (preserves leg-through & explicit-index conventions).
+ * - Trimmed members (rank >= 1): largest section area, then longest member, then canonical undirected axis direction
+ *   (so opposing parallel horizontal rails receive identical trim ranks across all corners regardless of segment index),
+ *   then member index.
+ */
+function defaultOrderedMembers(members: readonly number[], places: readonly MemberPlace[], lengths: readonly number[]): number[] {
+  const byAreaAndIndex = [...members].sort((a, b) => {
+    const areaDiff = places[b].area - places[a].area;
+    return Math.abs(areaDiff) > 1e-9 ? areaDiff : a - b;
+  });
+  const first = byAreaAndIndex[0];
+  const rest = byAreaAndIndex.slice(1).sort((a, b) => {
+    const areaDiff = places[b].area - places[a].area;
+    if (Math.abs(areaDiff) > 1e-9) return areaDiff;
+    const lenDiff = lengths[b] - lengths[a];
+    if (Math.abs(lenDiff) > 1e-9) return lenDiff;
+    const axisDiff = compareCanonicalAxis(places[a].u, places[b].u);
+    if (axisDiff !== 0) return axisDiff;
+    return a - b;
+  });
+  return [first, ...rest];
+}
 /** Whether v is a signed unit axis, ±x, ±y or ±z, exactly. */
 function signedUnitAxis(v: Point): boolean {
   let ones = 0;
@@ -873,7 +913,7 @@ function planCorners(spec: CornerSpec, points: readonly Point[], pairs: readonly
     const kind = set?.kind ?? spec.multi;
     if (kind === 'none') { squareEnds(plan, list, p); continue; }
     if (kind !== 'order') fail('PARAMETER', `[CORNER_NOT_A_JOINT] point ${p}: ${list.length} member ends meet there; a ${kind} joins two (an ordered trim joins three or more)`);
-    const members = list.map(e => e.member), order = set?.order ?? [...members].sort((a, b) => (places[b].area - places[a].area) || a - b);
+    const members = list.map(e => e.member), order = set?.order ?? defaultOrderedMembers(members, places, lengths);
     if (order.length !== members.length || !members.every(m => order.includes(m))) fail('INPUT', `corners at point ${p}: order must list members ${members.join(', ')}, each once`);
     const byMember = new Map(list.map(e => [e.member, e])), first = byMember.get(order[0])!, P0 = places[first.member], in0 = first.end ? P0.u : scale(P0.u, -1);
     const run0 = Math.max(0, ...order.slice(1).flatMap(m => boxCorners(places[m], there).map(v => dot(sub(v, there), in0))));

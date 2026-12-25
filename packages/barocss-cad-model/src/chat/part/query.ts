@@ -416,7 +416,22 @@ async function cutListTool(state: ChatState, args: Record<string, unknown>): Pro
   // (FRb, O116: with stock lengths loaded, the pieces nested into them; else the result says how to load them.)
   const rows = list.rows.map(r => ({ ...r, names: r.pieces.map(k => list.names[k] ?? k) })), nest = nestCutList(state.doc, list);
   const nesting = nest.ok ? nest.nesting : { error: `[${nest.code}] ${nest.message}` };
-  return { state, content: json({ rows, totals: list.totals, densities: 'estimates (the materials library\'s)', nesting, ...(args.csv === true ? { csv: cutListCsv(list) } : {}) }), isError: false, changed: false, summary: `${list.totals.quantity} pieces in ${list.rows.length} rows${nest.ok ? `; ${nest.nesting.totals.bars} bars, ${nest.nesting.totals.waste} mm waste` : ''}` };
+  return {
+    state,
+    content: json({
+      rows,
+      totals: list.totals,
+      ...(list.plates?.length ? { plates: list.plates } : {}),
+      ...(list.weldBeads?.length ? { weldBeads: list.weldBeads } : {}),
+      ...(list.summary ? { summary: list.summary } : {}),
+      densities: 'estimates (the materials library\'s)',
+      nesting,
+      ...(args.csv === true ? { csv: cutListCsv(list) } : {}),
+    }),
+    isError: false,
+    changed: false,
+    summary: `${list.totals.quantity} pieces in ${list.rows.length} rows${nest.ok ? `; ${nest.nesting.totals.bars} bars, ${nest.nesting.totals.waste} mm waste` : ''}`,
+  };
 }
 
 /** The query group's handlers, by v1 tool name (R3). */

@@ -93,11 +93,13 @@ test('FRk6 the ordinary rounded ordered table uses capped tools and preserves D1
   assert.equal(booleans, 12, 'four intermediate envelope Booleans are absent');
   const { bonus, delta } = roundEndOracles();
   assert.ok(delta > 227 && delta < 228, 'D126 leg-round sliver is retained, not removed by the opposite stub');
-  const expected = [A * 720, A * 720, A * 720, A * 720, A * 560 + 2 * bonus, A * 360 + 2 * bonus - delta, A * 560 + 2 * bonus - delta, A * 360 + 2 * bonus - 2 * delta];
+  const expected = [A * 720, A * 720, A * 720, A * 720, A * 560 + 2 * bonus, A * 360 + 2 * bonus - 2 * delta, A * 560 + 2 * bonus, A * 360 + 2 * bonus - 2 * delta];
   assert.equal(s.outputs.length, 8);
   s.outputs.forEach((o, i) => { near(volume(o), expected[i], `member ${i}`); assert.equal(o.bodyCount, 1); assert.equal(checkOutput(o).valid, true); });
   const pieces = s.outputs.map(o => cutPiece(o)), list = cutList(pieces, { density: 7.85 });
   assert.equal(list.totals.quantity, 8);
+  assert.equal(list.rows.length, 3, 'symmetric 8-member table groups into 3 cut-list rows (4/2/2)');
+  assert.deepEqual(list.rows.map(r => [r.quantity, r.pieces]), [[4, ['t/0', 't/1', 't/2', 't/3']], [2, ['t/4', 't/6']], [2, ['t/5', 't/7']]]);
   pieces.forEach((p, i) => { near(p.volume, expected[i], `cut piece ${i}`); assert.equal(p.fromVolume, i >= 4); });
   near(list.totals.mass, expected.reduce((a, b) => a + b, 0) * 7.85e-3, 'cut-list total mass');
   const csv = cutListCsv(list); s.outputs.forEach(o => assert.ok(csv.includes(o.id), `CSV retains ${o.id}`));
@@ -155,4 +157,41 @@ test('#5159 rounded rect-tube space-frame combining 3-way ordered trim and 45-de
     near(volume(o), area5 * expectedLengths[i], `member ${i} volume`);
   });
   t.diagnostic(`#5159 7-seg rounded space-frame elapsed=${elapsedMs.toFixed(1)} ms`);
+});
+
+test('#5476 symmetric rounded ordered tables (square, reversed segments, tilted off-origin 3D) group into 3 rows (4/2/2) with zero pair asymmetry', () => {
+  const { bonus, delta } = roundEndOracles();
+  // 1. Square table (600 x 600 x 700): equal-length rails tie-break symmetrically by canonical undirected axis.
+  const sqPoints = [[0, 0, 0], [600, 0, 0], [600, 600, 0], [0, 600, 0], [0, 0, 700], [600, 0, 700], [600, 600, 700], [0, 600, 700]];
+  const sqSnap = run(frame({ points: sqPoints }));
+  const sqList = cutList(sqSnap.outputs.map(o => cutPiece(o)), { density: 2.7 });
+  assert.deepEqual(sqList.rows.map(r => [r.quantity, r.pieces]), [[4, ['t/0', 't/1', 't/2', 't/3']], [2, ['t/4', 't/6']], [2, ['t/5', 't/7']]]);
+  near(volume(sqSnap.outputs[4]), A * 560 + 2 * bonus, 'square X-rail 4');
+  near(volume(sqSnap.outputs[6]), A * 560 + 2 * bonus, 'square X-rail 6');
+  near(volume(sqSnap.outputs[5]), A * 560 + 2 * bonus - 2 * delta, 'square Y-rail 5');
+  near(volume(sqSnap.outputs[7]), A * 560 + 2 * bonus - 2 * delta, 'square Y-rail 7');
+
+  // 2. Reversed horizontal segment traversal order: opposing pairs stay identical.
+  const revSnap = run(frame({ segments: [[0, 4], [1, 5], [2, 6], [3, 7], [5, 4], [6, 5], [6, 7], [4, 7]] }));
+  const revList = cutList(revSnap.outputs.map(o => cutPiece(o)), { density: 2.7 });
+  assert.deepEqual(revList.rows.map(r => r.quantity), [4, 2, 2]);
+  near(volume(revSnap.outputs[4]), volume(revSnap.outputs[6]), 'reversed long rails identical');
+  near(volume(revSnap.outputs[5]), volume(revSnap.outputs[7]), 'reversed short rails identical');
+
+  // 3. Off-origin rotated & tilted 3D table (Pillar 2: skew affine frame): symmetric 3 rows (4/2/2) and strict-valid B-Reps.
+  const c = Math.cos(0.65), s = Math.sin(0.65); // ~37.2 deg around Z, then 3-4-5 tilt in XZ + off-origin shift
+  const tilt = ([x, y, z]) => {
+    const rx = c * x - s * y, ry = s * x + c * y;
+    return [120 + 0.8 * rx + 0.6 * z, -45 + ry, 30 - 0.6 * rx + 0.8 * z];
+  };
+  const basePoints = [[0, 0, 0], [600, 0, 0], [600, 400, 0], [0, 400, 0], [0, 0, 700], [600, 0, 700], [600, 400, 700], [0, 400, 700]];
+  const tiltSnap = run(frame({ points: basePoints.map(tilt), up: [0.6, 0, 0.8] }));
+  const tiltList = cutList(tiltSnap.outputs.map(o => cutPiece(o)), { density: 2.7 });
+  assert.deepEqual(tiltList.rows.map(r => r.quantity), [4, 2, 2]);
+  tiltSnap.outputs.forEach((o, i) => {
+    assert.equal(o.bodyCount, 1, `tilted member ${i} single body`);
+    assert.equal(checkBrep(o.brep, { strict: true }).valid, true, `tilted member ${i} strict-valid`);
+  });
+  near(volume(tiltSnap.outputs[4]), volume(tiltSnap.outputs[6]), 'tilted long rails identical');
+  near(volume(tiltSnap.outputs[5]), volume(tiltSnap.outputs[7]), 'tilted short rails identical');
 });
