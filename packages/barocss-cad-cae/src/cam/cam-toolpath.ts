@@ -1,6 +1,7 @@
 // #1561: 2.5D / 3-Axis CAM Toolpath Generator, Stock Z-Map Cut Simulation & ISO/GRBL/LinuxCNC G-Code Post-Processor.
 import {
   MM_PER_INCH,
+  VALID_WCS_CODES,
   formatPostComment,
   renderPostTemplate,
   resolveOperationCoolant,
@@ -12,6 +13,7 @@ import {
   type CamPostDialect,
   type CamPostTemplateContext,
   type CamPostUnits,
+  type CamWorkCoordinateSystem,
 } from './post-processor.js';
 import {
   validateGCodeAgainstMachine,
@@ -89,6 +91,8 @@ export interface CamToolpath {
   readonly stats: CamToolpathStats;
   /** Optional profile side metadata set by `generateProfileToolpath2D` for downstream dressups. */
   readonly profileSide?: 'outside' | 'inside' | 'on';
+  /** Optional internal hole metadata for zero-clearance / helical entry validation (#5449). */
+  readonly internalHoles?: readonly CamClearanceHoleSpec[];
 }
 
 export interface CamProfileOptions {
@@ -100,6 +104,8 @@ export interface CamProfileOptions {
   readonly side?: 'outside' | 'inside' | 'on';
   /** 'climb' (default) or 'conventional' cutting direction. */
   readonly cutDirection?: 'climb' | 'conventional';
+  /** Optional internal circular holes included in this 2.5D operation for clearance checks (#5449). */
+  readonly internalHoles?: readonly CamClearanceHoleSpec[];
 }
 
 export interface CamPocketOptions {
@@ -111,6 +117,8 @@ export interface CamPocketOptions {
   readonly rasterAngleDeg?: number;
   /** Add a finishing perimeter contour pass at each Z level (default: true). */
   readonly finishPerimeter?: boolean;
+  /** Optional internal circular holes included in this 2.5D operation for clearance checks (#5449). */
+  readonly internalHoles?: readonly CamClearanceHoleSpec[];
 }
 
 export interface CamDrillOptions {
@@ -155,7 +163,16 @@ export type CamRapidCollisionTarget =
   | 'fixture'
   | 'holder-stock'
   | 'holder-fixture'
-  | 'diagonal-rapid-descent';
+  | 'diagonal-rapid-descent'
+  | 'zero-clearance-hole';
+
+export interface CamClearanceHoleSpec {
+  readonly id?: string;
+  readonly center: CamXY2D;
+  readonly diameterMM: number;
+  /** Optional minimum radial clearance (mm) required for helical/ramp entry (default: strictly > 0 mm). */
+  readonly minRadialClearanceMM?: number;
+}
 
 export interface CamRapidCollision {
   readonly moveIndex: number;
@@ -173,6 +190,8 @@ export interface CamClearanceOptions {
   readonly startPosition?: CamVec3;
   readonly clearanceMarginMM?: number;
   readonly flagDiagonalRapidDescent?: boolean;
+  /** Optional internal circular holes to check for zero-clearance / oversized milling tools (#5449). */
+  readonly holes?: readonly CamClearanceHoleSpec[];
   /** Optional machine definition (#3750) for travel-envelope/feed/spindle validation. */
   readonly machine?: CamMachineDefinition;
 }
@@ -197,6 +216,25 @@ export interface CamGCodeReplayOptions {
   readonly machine?: CamMachineDefinition;
   /** Optional multi-tool lookup table (tool number -> spec) switched on `T{n}` / `M6` blocks during replay. */
   readonly toolTable?: ReadonlyMap<number, CamToolSpec> | Readonly<Record<number, CamToolSpec>>;
+  /**
+   * When true, enforces mandatory CNC safety modal post-conditions before motion (`G90`, `G21|G20`,
+   * `G17`, `G54..G59`, and `G43 Hn` after every `Tn M06`/`M6` before any Z move on Fanuc/ATC posts).
+   * Always enforced by `emitGatedGCode` (#5449).
+   */
+  readonly requireSafetyModals?: boolean;
+}
+
+export interface CamGCodeSafetyModalAuditResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly modals: {
+    readonly hasG90: boolean;
+    readonly hasUnits: boolean;
+    readonly hasG17: boolean;
+    readonly wcs: CamWorkCoordinateSystem | null;
+    readonly toolChangeCount: number;
+    readonly lengthCompCount: number;
+  };
 }
 
 export interface CamGCodeValidationResult {
@@ -261,6 +299,8 @@ export interface CamGCodeOptions {
   readonly postConfig?: CamPostConfig | CamPostConfigOverride;
   /** Optional unit override (`mm` -> G21, `inch` -> G20). */
   readonly units?: CamPostUnits;
+  /** Optional active work coordinate system override (`G54`..`G59`, default `G54`). */
+  readonly wcs?: CamWorkCoordinateSystem;
   /** Optional default coolant mode override (`off`, `flood`, `mist`, `both`). */
   readonly coolant?: CamCoolantMode;
   /** Optional per-operation coolant overrides keyed by `toolpath.operation`. */
@@ -620,6 +660,7 @@ export function generateProfileToolpath2D(
       moves: [],
       stats: estimateToolpathStats([], params.feedRateMMPerMin, params.rapidRateMMPerMin),
       profileSide: side,
+      ...(options.internalHoles ? { internalHoles: options.internalHoles } : {}),
     };
   }
 
@@ -656,6 +697,7 @@ export function generateProfileToolpath2D(
     moves,
     stats: estimateToolpathStats(moves, feed, params.rapidRateMMPerMin),
     profileSide: side,
+    ...(options.internalHoles ? { internalHoles: options.internalHoles } : {}),
   };
 }
 
@@ -702,6 +744,7 @@ export function generatePocketToolpath2D(
       params,
       moves: [],
       stats: estimateToolpathStats([], params.feedRateMMPerMin, params.rapidRateMMPerMin),
+      ...(options.internalHoles ? { internalHoles: options.internalHoles } : {}),
     };
   }
 
@@ -789,6 +832,7 @@ export function generatePocketToolpath2D(
     params,
     moves,
     stats: estimateToolpathStats(moves, feed, params.rapidRateMMPerMin),
+    ...(options.internalHoles ? { internalHoles: options.internalHoles } : {}),
   };
 }
 
@@ -1582,11 +1626,13 @@ export function emitGCode(
         ...options.postConfig,
         ...(options.dialect ? { dialect: options.dialect } : {}),
         ...(options.units ? { units: options.units } : {}),
+        ...(options.wcs ? { wcs: options.wcs } : {}),
         ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
       }
     : {
         dialect: options.dialect ?? 'grbl',
         ...(options.units ? { units: options.units } : {}),
+        ...(options.wcs ? { wcs: options.wcs } : {}),
         ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
       };
   const config = resolvePostConfig(baseInput);
@@ -1628,6 +1674,7 @@ export function emitGCode(
     postId: config.id,
     units: config.units,
     unitCode,
+    wcsCode: config.wcs,
     policyState: options.templateContext?.policyState,
     jobHash: options.templateContext?.jobHash,
     evidenceHash: options.templateContext?.evidenceHash,
@@ -1711,26 +1758,59 @@ export function emitGCode(
         config.commentStyle,
       ));
     }
+    const clearanceZStr = fmt(clearanceZ * coordScale);
     if (config.toolChange.supported && tNum !== lastToolNum) {
+      if (lastToolNum !== -1) {
+        emitCoolantTransition('off');
+        push(config.spindle.stopCode);
+        if (config.toolChange.cancelLengthOffsetCode) {
+          push(config.toolChange.cancelLengthOffsetCode);
+        }
+        if (config.toolChange.safeRetractBlock) {
+          push(config.toolChange.safeRetractBlock);
+          if (/\bG91\b/i.test(config.toolChange.safeRetractBlock)) {
+            push('G90');
+          }
+        }
+      }
       const toolCtx: CamPostTemplateContext = {
         ...templateCtx,
         toolNumber: Math.round(tNum),
         toolName: `${tp.tool.kind}_D${fmt(tp.tool.diameterMM)}`,
+        clearanceZ: clearanceZStr,
       };
       if (config.toolChange.format) {
         push(renderPostTemplate(config.toolChange.format, toolCtx));
       }
+      push(`S${Math.round(tp.params.spindleRpm)} ${config.spindle.cwCode}`);
+      emitCoolantTransition(opCoolant);
       if (config.toolChange.lengthOffsetFormat) {
         push(renderPostTemplate(config.toolChange.lengthOffsetFormat, toolCtx));
       }
       lastToolNum = tNum;
+    } else if (!config.toolChange.supported && !config.toolChange.requireSingleTool && lastToolNum !== -1 && tNum !== lastToolNum) {
+      emitCoolantTransition('off');
+      push(config.spindle.stopCode);
+      push(`G0 Z${clearanceZStr}`);
+      if (comments) {
+        lines.push(formatPostComment(
+          `MANUAL TOOL CHANGE: T${Math.round(tNum)} ${sanitizePostComment(tp.tool.kind)} D${fmt(tp.tool.diameterMM)}mm`,
+          config.commentStyle,
+        ));
+      }
+      push(config.toolChange.manualPauseCode ?? 'M0');
+      push(`S${Math.round(tp.params.spindleRpm)} ${config.spindle.cwCode}`);
+      emitCoolantTransition(opCoolant);
+      lastToolNum = tNum;
+    } else {
+      push(`S${Math.round(tp.params.spindleRpm)} ${config.spindle.cwCode}`);
+      emitCoolantTransition(opCoolant);
+      lastToolNum = tNum;
     }
-    push(`S${Math.round(tp.params.spindleRpm)} ${config.spindle.cwCode}`);
-    emitCoolantTransition(opCoolant);
 
     // Do not rely on controller-specific interpolation of an initial XYZ rapid.
     // Establish the configured clearance before issuing any lateral travel.
-    push(`G0 Z${fmt(clearanceZ * coordScale)}`);
+    push(`G0 Z${clearanceZStr}`);
     push(`G0 X${fmt(first.x * coordScale)} Y${fmt(first.y * coordScale)}`);
     let lastG = 'G0';
     let lastX = first.x;
@@ -1812,6 +1892,66 @@ export function validateCamToolpathClearance(
     collisions.push(...sim.rapidCollisions);
   }
 
+  // Internal hole zero-clearance / oversized milling tool gate (#5449).
+  const holesToCheck: CamClearanceHoleSpec[] = [];
+  if (toolpath.internalHoles) holesToCheck.push(...toolpath.internalHoles);
+  if (options.holes) {
+    for (const h of options.holes) {
+      const dup = holesToCheck.some(
+        e => e === h || (
+          e.id === h.id
+          && Math.abs(e.center[0] - h.center[0]) <= 1e-6
+          && Math.abs(e.center[1] - h.center[1]) <= 1e-6
+          && Math.abs(e.diameterMM - h.diameterMM) <= 1e-6
+        ),
+      );
+      if (!dup) holesToCheck.push(h);
+    }
+  }
+  const holeZ = Number.isFinite(toolpath.stats.minZMM) ? toolpath.stats.minZMM : 0;
+  for (let hi = 0; hi < holesToCheck.length; hi++) {
+    const hole = holesToCheck[hi];
+    const holeLabel = hole.id ?? `hole-${hi + 1}`;
+    const holeD = hole.diameterMM;
+    const toolD = toolpath.tool.diameterMM;
+    if (!Number.isFinite(holeD) || !(holeD > 0)) {
+      collisions.push({
+        moveIndex: -1,
+        target: 'zero-clearance-hole',
+        fixtureId: holeLabel,
+        position: [hole.center[0], hole.center[1], holeZ],
+        penetrationMM: 0,
+        message: `Internal hole '${holeLabel}' has invalid non-positive diameter (${String(holeD)} mm)`,
+      });
+      continue;
+    }
+    const radialClearanceMM = 0.5 * (holeD - toolD);
+    if (toolpath.tool.kind === 'drill') {
+      if (toolD > holeD + 1e-6) {
+        collisions.push({
+          moveIndex: -1,
+          target: 'zero-clearance-hole',
+          fixtureId: holeLabel,
+          position: [hole.center[0], hole.center[1], holeZ],
+          penetrationMM: toolD - holeD,
+          message: `Drill Ø${toolD.toFixed(2)} mm exceeds internal hole '${holeLabel}' Ø${holeD.toFixed(2)} mm (overcut ${(toolD - holeD).toFixed(2)} mm)`,
+        });
+      }
+    } else {
+      const minReq = Math.max(0, hole.minRadialClearanceMM ?? 0);
+      if (toolD >= holeD - 1e-6 || (minReq > 0 && radialClearanceMM < minReq - 1e-6)) {
+        collisions.push({
+          moveIndex: -1,
+          target: 'zero-clearance-hole',
+          fixtureId: holeLabel,
+          position: [hole.center[0], hole.center[1], holeZ],
+          penetrationMM: Math.max(0, toolD - holeD),
+          message: `Internal hole '${holeLabel}' (Ø${holeD.toFixed(2)} mm) has zero/insufficient radial clearance (${radialClearanceMM.toFixed(3)} mm) for ${toolpath.tool.kind} Ø${toolD.toFixed(2)} mm — helical/ramp entry impossible and full-width plunge overload risk`,
+        });
+      }
+    }
+  }
+
   const moves = toolpath.moves;
   for (let i = 0; i < moves.length; i++) {
     const curr = moves[i];
@@ -1858,6 +1998,146 @@ export function validateCamToolpathClearance(
     collisions,
     maxPenetrationMM,
     ...(machineRes ? { machineViolations: machineRes.violations } : {}),
+  };
+}
+
+/**
+ * Mechanically audits emitted G-code text for mandatory CNC safety modals (#5449):
+ * - Positioning mode (`G90`) before first motion
+ * - Units (`G21` or `G20`) before first motion
+ * - Work plane (`G17`) before first motion
+ * - Active work coordinate system (`G54`..`G59`) before first motion
+ * - Tool-length compensation (`G43 Hn`) after every `Tn M06`/`M6` before any non-home Z-axis move
+ *   (mandatory for `fanuc` and any post config declaring `toolChange.lengthOffsetFormat`).
+ */
+export function auditGCodeSafetyModals(
+  gcode: string,
+  config: CamPostConfig,
+): CamGCodeSafetyModalAuditResult {
+  const errors: string[] = [];
+  const requiresLengthComp = config.dialect === 'fanuc' || Boolean(config.toolChange.lengthOffsetFormat);
+  const wcsSet = new Set<string>(VALID_WCS_CODES);
+
+  let hasG90 = false;
+  let hasUnits = false;
+  let hasG17 = false;
+  let activeWcs: CamWorkCoordinateSystem | null = null;
+  let sawAnyMotion = false;
+  let checkedPreMotionModals = false;
+
+  let stagedToolNumber: number | null = null;
+  let activeToolNumber: number | null = null;
+  let pendingLengthComp = false;
+  let lengthCompActive = false;
+  let toolChangeCount = 0;
+  let lengthCompCount = 0;
+  let reportedMissingCompForCurrentTool = false;
+
+  const rawLines = gcode.split(/\r?\n/);
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    const cleaned = rawLines[lineIdx]
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/;.*$/, '')
+      .trim();
+    if (!cleaned || cleaned === '%' || /^O\d+$/i.test(cleaned)) continue;
+
+    const tokens = cleaned.toUpperCase().split(/\s+/).filter(t => !/^N\d+$/.test(t));
+    if (tokens.length === 0) continue;
+
+    let sawToolChange = false;
+    let sawG43 = false;
+    let sawG49 = false;
+    let hRegister: number | null = null;
+    let isMachineHomeBlock = false;
+    let hasMotionAxis = false;
+    let hasZWord = false;
+
+    for (const tok of tokens) {
+      if (tok === 'G90') hasG90 = true;
+      else if (tok === 'G20' || tok === 'G21') hasUnits = true;
+      else if (tok === 'G17') hasG17 = true;
+      else if (wcsSet.has(tok)) activeWcs = tok as CamWorkCoordinateSystem;
+      else if (tok === 'G28' || tok === 'G30' || tok === 'G53') isMachineHomeBlock = true;
+      else if (tok === 'G43') sawG43 = true;
+      else if (tok === 'G49') sawG49 = true;
+      else if (/^H\d+$/.test(tok)) hRegister = Number(tok.slice(1));
+      else if (/^T\d+$/.test(tok)) stagedToolNumber = Number(tok.slice(1));
+      else if (tok === 'M6' || tok === 'M06') sawToolChange = true;
+      else if (/^[XYZ][+-]?(?:\d|\.)/.test(tok)) {
+        hasMotionAxis = true;
+        if (tok[0] === 'Z') hasZWord = true;
+      }
+    }
+
+    if (sawG49) {
+      lengthCompActive = false;
+    }
+
+    if (sawToolChange) {
+      toolChangeCount++;
+      activeToolNumber = stagedToolNumber;
+      pendingLengthComp = true;
+      lengthCompActive = false;
+      reportedMissingCompForCurrentTool = false;
+    }
+
+    if (sawG43) {
+      if (hRegister === null) {
+        errors.push(`Line ${lineIdx + 1}: G43 tool-length compensation missing H-register word (expected G43 H${activeToolNumber ?? 'n'})`);
+      } else if (activeToolNumber !== null && hRegister !== activeToolNumber) {
+        errors.push(`Line ${lineIdx + 1}: G43 H${hRegister} does not match active tool T${activeToolNumber}`);
+      } else {
+        lengthCompCount++;
+        pendingLengthComp = false;
+        lengthCompActive = true;
+      }
+    }
+
+    if (hasMotionAxis && !isMachineHomeBlock) {
+      sawAnyMotion = true;
+      if (!checkedPreMotionModals) {
+        checkedPreMotionModals = true;
+        if (!hasG90) {
+          errors.push(`Line ${lineIdx + 1}: Missing required safety modal G90 (absolute positioning) before motion`);
+        }
+        if (!hasUnits) {
+          errors.push(`Line ${lineIdx + 1}: Missing required unit modal (G21 or G20) before motion`);
+        }
+        if (!hasG17) {
+          errors.push(`Line ${lineIdx + 1}: Missing required work-plane modal G17 before motion`);
+        }
+        if (!activeWcs) {
+          errors.push(`Line ${lineIdx + 1}: Missing required work coordinate system modal (G54-G59) before motion`);
+        }
+      }
+      if (hasZWord && requiresLengthComp && (pendingLengthComp || (toolChangeCount > 0 && !lengthCompActive))) {
+        if (!reportedMissingCompForCurrentTool) {
+          errors.push(
+            `Line ${lineIdx + 1}: Z-axis move issued after T${activeToolNumber ?? '?'} M06 without G43 H${activeToolNumber ?? 'n'} tool-length compensation`,
+          );
+          reportedMissingCompForCurrentTool = true;
+        }
+      }
+    }
+  }
+
+  if (sawAnyMotion && requiresLengthComp && toolChangeCount > 0 && lengthCompCount < toolChangeCount && !reportedMissingCompForCurrentTool) {
+    errors.push(
+      `Missing G43 Hn tool-length compensation after tool change (${lengthCompCount} G43 block(s) for ${toolChangeCount} tool change(s) on "${config.id}")`,
+    );
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    modals: {
+      hasG90,
+      hasUnits,
+      hasG17,
+      wcs: activeWcs,
+      toolChangeCount,
+      lengthCompCount,
+    },
   };
 }
 
@@ -1992,6 +2272,7 @@ export function validateGCodeRapidClearance(
 
     // Pass 1: Process modal words and tool staging/changes before evaluating coordinates.
     let sawToolChange = false;
+    let isMachineHomeBlock = false;
     for (const tok of tokens) {
       if (tok === 'G0' || tok === 'G00') motion = 'G0';
       else if (tok === 'G1' || tok === 'G01') motion = 'G1';
@@ -2000,6 +2281,7 @@ export function validateGCodeRapidClearance(
       else if (tok === 'G17') plane = 'XY';
       else if (tok === 'G18') plane = 'XZ';
       else if (tok === 'G19') plane = 'YZ';
+      else if (tok === 'G28' || tok === 'G30' || tok === 'G53') isMachineHomeBlock = true;
       else if (tok === 'G20') {
         sawUnitWord = true;
         unitScaleToMM = MM_PER_INCH;
@@ -2068,6 +2350,7 @@ export function validateGCodeRapidClearance(
       }
     }
 
+    if (isMachineHomeBlock) continue;
     if (!hasAxis && !(hasArcOffset && (motion === 'G2' || motion === 'G3'))) continue;
     const prev: CamVec3 = [pos[0], pos[1], pos[2]];
     const next: CamVec3 = [targetX, targetY, targetZ];
@@ -2128,6 +2411,13 @@ export function validateGCodeRapidClearance(
     modalErrors.push(`Missing explicit unit modal word (${expectedUnits === 'inch' ? 'G20' : 'G21'}) for post "${config.id}"`);
   }
 
+  if (options.requireSafetyModals) {
+    const safetyAudit = auditGCodeSafetyModals(gcode, config);
+    for (const err of safetyAudit.errors) {
+      modalErrors.push(err);
+    }
+  }
+
   const machineRes = options.machine
     ? validateGCodeAgainstMachine(gcode, options.machine)
     : undefined;
@@ -2145,6 +2435,7 @@ export function validateGCodeRapidClearance(
 export {
   CAM_POST_CONFIG_SCHEMA,
   MM_PER_INCH,
+  VALID_WCS_CODES,
   BUILTIN_POST_CONFIGS,
   getBuiltinPostConfig,
   resolvePostConfig,
@@ -2157,6 +2448,7 @@ export {
   deserializePostConfig,
   type CamPostDialect,
   type CamPostUnits,
+  type CamWorkCoordinateSystem,
   type CamCoolantMode,
   type CamCommentStyle,
   type CamPostToolChangeConfig,

@@ -10,8 +10,13 @@ export const MM_PER_INCH = 25.4 as const;
 
 export type CamPostDialect = 'fanuc' | 'grbl' | 'linuxcnc';
 export type CamPostUnits = 'mm' | 'inch';
+export type CamWorkCoordinateSystem = 'G54' | 'G55' | 'G56' | 'G57' | 'G58' | 'G59';
 export type CamCoolantMode = 'off' | 'flood' | 'mist' | 'both';
 export type CamCommentStyle = 'parentheses' | 'semicolon';
+
+export const VALID_WCS_CODES: readonly CamWorkCoordinateSystem[] = Object.freeze([
+  'G54', 'G55', 'G56', 'G57', 'G58', 'G59',
+]);
 
 export interface CamPostToolChangeConfig {
   /** Whether the controller supports automatic / programmed tool-change blocks (M6/M06). */
@@ -20,8 +25,14 @@ export interface CamPostToolChangeConfig {
   readonly requireSingleTool: boolean;
   /** Template for tool-change block, supporting `{toolNumber}` and `{toolName}`. */
   readonly format: string;
-  /** Optional tool length offset block emitted after tool change, e.g. `G43 H{toolNumber}`. */
+  /** Optional tool length offset block emitted after tool change, e.g. `G43 H{toolNumber} Z{clearanceZ}`. */
   readonly lengthOffsetFormat?: string;
+  /** Optional tool length offset cancel code emitted before tool change / program end (e.g. `G49`). */
+  readonly cancelLengthOffsetCode?: string;
+  /** Optional safe Z home retract block emitted before tool change / program end (e.g. `G91 G28 Z0`). */
+  readonly safeRetractBlock?: string;
+  /** Optional manual tool-change pause code when `supported: false` and `requireSingleTool: false` (default `M0`). */
+  readonly manualPauseCode?: string;
 }
 
 export interface CamPostCoolantConfig {
@@ -51,6 +62,8 @@ export interface CamPostConfig {
   readonly name: string;
   readonly dialect: CamPostDialect;
   readonly units: CamPostUnits;
+  /** Active work coordinate system modal (`G54`..`G59`, default `G54`). */
+  readonly wcs: CamWorkCoordinateSystem;
   readonly decimals: number;
   readonly commentStyle: CamCommentStyle;
   readonly programPercentDelimiters: boolean;
@@ -74,6 +87,7 @@ export interface CamPostConfigOverride {
   readonly name?: string;
   readonly dialect?: CamPostDialect;
   readonly units?: CamPostUnits;
+  readonly wcs?: CamWorkCoordinateSystem;
   readonly decimals?: number;
   readonly commentStyle?: CamCommentStyle;
   readonly programPercentDelimiters?: boolean;
@@ -94,6 +108,8 @@ export interface CamPostTemplateContext {
   readonly postId: string;
   readonly units: CamPostUnits;
   readonly unitCode: 'G21' | 'G20';
+  readonly wcsCode?: CamWorkCoordinateSystem;
+  readonly clearanceZ?: string;
   readonly policyState?: string;
   readonly jobHash?: string;
   readonly evidenceHash?: string;
@@ -110,23 +126,30 @@ const FANUC_POST_CONFIG: CamPostConfig = Object.freeze({
   name: 'Fanuc ISO 3-Axis Mill',
   dialect: 'fanuc',
   units: 'mm',
+  wcs: 'G54',
   decimals: 3,
   commentStyle: 'parentheses',
   programPercentDelimiters: true,
   programNumberPrefix: 'O',
   defaultProgramNumber: '1000',
-  safeStartBlock: Object.freeze(['G90 {unitCode} G17']),
+  safeStartBlock: Object.freeze(['G90 {unitCode} G17 G40 G49 G80 {wcsCode}']),
   headerTemplate: Object.freeze([
     '{programName} - {dialect}',
   ]),
   footerTemplate: Object.freeze([
     '{spindleStop}',
+    'G49',
+    'G91 G28 Z0',
+    'G90',
     'M30',
   ]),
   toolChange: Object.freeze({
     supported: true,
     requireSingleTool: false,
     format: 'T{toolNumber} M06',
+    lengthOffsetFormat: 'G43 H{toolNumber} Z{clearanceZ}',
+    cancelLengthOffsetCode: 'G49',
+    safeRetractBlock: 'G91 G28 Z0',
   }),
   coolant: Object.freeze({
     defaultMode: 'off',
@@ -149,12 +172,13 @@ const GRBL_POST_CONFIG: CamPostConfig = Object.freeze({
   name: 'GRBL 1.1 Hobby / Desktop CNC',
   dialect: 'grbl',
   units: 'mm',
+  wcs: 'G54',
   decimals: 3,
   commentStyle: 'parentheses',
   programPercentDelimiters: false,
   programNumberPrefix: null,
   defaultProgramNumber: '1000',
-  safeStartBlock: Object.freeze(['G90 {unitCode} G17 G94']),
+  safeStartBlock: Object.freeze(['G90 {unitCode} G17 G94 {wcsCode}']),
   headerTemplate: Object.freeze([
     '{programName} - {dialect}',
   ]),
@@ -166,6 +190,7 @@ const GRBL_POST_CONFIG: CamPostConfig = Object.freeze({
     supported: false,
     requireSingleTool: true,
     format: '',
+    manualPauseCode: 'M0',
   }),
   coolant: Object.freeze({
     defaultMode: 'off',
@@ -195,12 +220,13 @@ const LINUXCNC_POST_CONFIG: CamPostConfig = Object.freeze({
   name: 'LinuxCNC RS274NGC 3-Axis Mill',
   dialect: 'linuxcnc',
   units: 'mm',
+  wcs: 'G54',
   decimals: 3,
   commentStyle: 'parentheses',
   programPercentDelimiters: true,
   programNumberPrefix: null,
   defaultProgramNumber: '1000',
-  safeStartBlock: Object.freeze(['G90 {unitCode} G17 G40 G49 G54 G64 P0.05 G80 G94']),
+  safeStartBlock: Object.freeze(['G90 {unitCode} G17 G40 G49 {wcsCode} G64 P0.05 G80 G94']),
   headerTemplate: Object.freeze([
     '{programName} - {dialect}',
   ]),
@@ -213,6 +239,7 @@ const LINUXCNC_POST_CONFIG: CamPostConfig = Object.freeze({
     requireSingleTool: false,
     format: 'T{toolNumber} M6',
     lengthOffsetFormat: 'G43 H{toolNumber}',
+    cancelLengthOffsetCode: 'G49',
   }),
   coolant: Object.freeze({
     defaultMode: 'off',
@@ -263,6 +290,8 @@ export function renderPostTemplate(template: string, context: CamPostTemplateCon
     postId: context.postId,
     units: context.units,
     unitCode: context.unitCode,
+    wcsCode: context.wcsCode ?? 'G54',
+    clearanceZ: context.clearanceZ ?? '',
     policyState: context.policyState ?? '',
     jobHash: context.jobHash ?? '',
     evidenceHash: context.evidenceHash ?? '',
@@ -301,6 +330,11 @@ export function resolvePostConfig(
     throw new RangeError(`PostConfig units must be "mm" or "inch" (got ${String(units)})`);
   }
 
+  const wcs: CamWorkCoordinateSystem = input.wcs ?? base.wcs;
+  if (!VALID_WCS_CODES.includes(wcs)) {
+    throw new RangeError(`PostConfig wcs must be one of ${VALID_WCS_CODES.join(', ')} (got ${String(wcs)})`);
+  }
+
   const toolChange: CamPostToolChangeConfig = {
     supported: input.toolChange?.supported ?? base.toolChange.supported,
     requireSingleTool: input.toolChange?.requireSingleTool ?? base.toolChange.requireSingleTool,
@@ -309,6 +343,21 @@ export function resolvePostConfig(
       ? { lengthOffsetFormat: input.toolChange.lengthOffsetFormat }
       : base.toolChange.lengthOffsetFormat !== undefined
         ? { lengthOffsetFormat: base.toolChange.lengthOffsetFormat }
+        : {}),
+    ...(input.toolChange?.cancelLengthOffsetCode !== undefined
+      ? { cancelLengthOffsetCode: input.toolChange.cancelLengthOffsetCode }
+      : base.toolChange.cancelLengthOffsetCode !== undefined
+        ? { cancelLengthOffsetCode: base.toolChange.cancelLengthOffsetCode }
+        : {}),
+    ...(input.toolChange?.safeRetractBlock !== undefined
+      ? { safeRetractBlock: input.toolChange.safeRetractBlock }
+      : base.toolChange.safeRetractBlock !== undefined
+        ? { safeRetractBlock: base.toolChange.safeRetractBlock }
+        : {}),
+    ...(input.toolChange?.manualPauseCode !== undefined
+      ? { manualPauseCode: input.toolChange.manualPauseCode }
+      : base.toolChange.manualPauseCode !== undefined
+        ? { manualPauseCode: base.toolChange.manualPauseCode }
         : {}),
   };
 
@@ -351,6 +400,7 @@ export function resolvePostConfig(
     name: input.name ?? base.name,
     dialect: baseDialect,
     units,
+    wcs,
     decimals,
     commentStyle: input.commentStyle ?? base.commentStyle,
     programPercentDelimiters: input.programPercentDelimiters ?? base.programPercentDelimiters,

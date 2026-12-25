@@ -15,6 +15,7 @@ import {
   type CamPostDialect,
 } from './post-processor.js';
 import {
+  auditGCodeSafetyModals,
   emitGCode,
   simulateCutZMap,
   validateCamToolpathClearance,
@@ -219,11 +220,13 @@ export function emitGatedGCode(
           ...options.postConfig,
           ...(options.dialect ? { dialect: options.dialect } : {}),
           ...(options.units ? { units: options.units } : {}),
+          ...(options.wcs ? { wcs: options.wcs } : {}),
           ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
         }
       : {
           dialect: options.dialect ?? 'grbl',
           ...(options.units ? { units: options.units } : {}),
+          ...(options.wcs ? { wcs: options.wcs } : {}),
           ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
         },
   );
@@ -250,6 +253,7 @@ export function emitGatedGCode(
       postId: resolvedPost.id,
       dialect,
       units: resolvedPost.units,
+      wcs: resolvedPost.wcs,
       programName: options.programName ?? 'BAROCSS_CAM',
       toolpaths: toolpaths.map(tp => ({
         operation: tp.operation,
@@ -355,9 +359,19 @@ export function emitGatedGCode(
       if (!res.ok) clearancePassed = false;
     }
     if (!clearancePassed) {
-      blockingReasons.push(
-        `Toolpath clearance validation detected ${clearanceCollisions} collision(s) (max penetration ${clearanceMaxPen.toFixed(4)} mm)`,
-      );
+      const zeroClearanceMsgs = clearanceResults
+        .flatMap(r => r.collisions)
+        .filter(c => c.target === 'zero-clearance-hole')
+        .map(c => c.message);
+      if (zeroClearanceMsgs.length > 0) {
+        blockingReasons.push(
+          `Toolpath clearance validation detected ${zeroClearanceMsgs.length} zero-clearance/oversized internal hole violation(s): ${zeroClearanceMsgs.join('; ')}`,
+        );
+      } else {
+        blockingReasons.push(
+          `Toolpath clearance validation detected ${clearanceCollisions} collision(s) (max penetration ${clearanceMaxPen.toFixed(4)} mm)`,
+        );
+      }
     }
     checks.push({
       id: 'cam.clearance_validation',
@@ -419,9 +433,17 @@ export function emitGatedGCode(
       startPosition: verificationInput.replay?.startPosition ?? verificationInput.clearance?.startPosition,
       clearanceMarginMM: verificationInput.replay?.clearanceMarginMM ?? verificationInput.clearance?.clearanceMarginMM,
       toolTable,
+      requireSafetyModals: true,
     };
     replayResult = validateGCodeRapidClearance(rawGcode, activeToolpaths[0].tool, replayOpts);
   }
+
+  // Permanent CNC safety modal post-condition invariant (#5449):
+  // Even when a pre-computed replayResult is supplied, verify the emitted G-code itself
+  // declares required safety modals (G90, G21|G20, G17, G54..G59, and Fanuc/ATC G43 Hn).
+  const safetyModalAudit = activeToolpaths.length > 0
+    ? auditGCodeSafetyModals(rawGcode, resolvedPost)
+    : { ok: true, errors: [] as readonly string[] };
 
   let replayExecuted = false;
   let replayPassed = false;
@@ -433,15 +455,20 @@ export function emitGatedGCode(
 
   if (replayResult) {
     replayExecuted = true;
-    replayPassed = replayResult.ok;
+    const extraSafetyErrors = verificationInput?.replayResult ? safetyModalAudit.errors : [];
+    const combinedModalErrorCount = replayResult.modalErrors.length + extraSafetyErrors.length;
+    replayPassed = replayResult.ok && safetyModalAudit.ok;
     replayTotalBlocks = replayResult.totalBlocks;
     replayRapidMoves = replayResult.rapidMovesChecked;
     replayFeedMoves = replayResult.feedMovesChecked;
     replayCollisions = replayResult.collisions.length;
-    replayModalErrors = replayResult.modalErrors.length;
+    replayModalErrors = combinedModalErrorCount;
     if (!replayPassed) {
+      const modalDetail = safetyModalAudit.errors.length > 0
+        ? `: ${safetyModalAudit.errors.join('; ')}`
+        : '';
       blockingReasons.push(
-        `Emitted G-code replay validation failed (${replayCollisions} rapid collision(s), ${replayModalErrors} modal error(s))`,
+        `Emitted G-code replay validation failed (${replayCollisions} rapid collision(s), ${replayModalErrors} modal error(s))${modalDetail}`,
       );
     }
     checks.push({

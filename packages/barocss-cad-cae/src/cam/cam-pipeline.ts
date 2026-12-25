@@ -327,7 +327,7 @@ export function buildCamJobFromFeatures(input: CamPipelineInput): CamPipelineJob
             bottomZMM: feat.bottomZMM,
           });
           pushOperation(feat, tp);
-        } else if (!drill && Math.abs(holeD - input.millTool.diameterMM) <= 0.1) {
+        } else if (!drill && input.millTool.kind === 'drill' && Math.abs(holeD - input.millTool.diameterMM) <= 0.1) {
           const tp = generateDrillToolpath(input.millTool, input.params, {
             holes: [feat.center],
             topZMM: feat.topZMM,
@@ -335,10 +335,11 @@ export function buildCamJobFromFeatures(input: CamPipelineInput): CamPipelineJob
           });
           pushOperation(feat, tp);
         } else {
+          const radialClearanceMM = 0.5 * (holeD - input.millTool.diameterMM) - stockLeave;
           pushSkipped(
             feat,
             'TOOL_TOO_LARGE',
-            `Hole '${feat.id}' diameter (${holeD} mm) is smaller than milling tool D${input.millTool.diameterMM} mm and has no matching drill`,
+            `Hole '${feat.id}' diameter (${holeD} mm) has zero/insufficient radial clearance (${radialClearanceMM.toFixed(3)} mm) for ${input.millTool.kind} D${input.millTool.diameterMM} mm — helical entry impossible and full-width plunge overload risk; use a smaller endmill or matching drill`,
           );
         }
       }
