@@ -105,18 +105,21 @@ test('#5184 Digital Twin flags NaN/Infinity telemetry without poisoning GPU unif
     [
       { sensorId: 'S_NAN', faceTnpId: 'face.nan', positionMM: [1, 2, 3], unit: 'C', minNormal: 0, maxNormal: 80 },
       { sensorId: 'S_INF', faceTnpId: 'face.inf', positionMM: [4, 5, 6], unit: 'C', minNormal: 0, maxNormal: 80 },
+      { sensorId: 'S_BAD_MAX', faceTnpId: 'face.badmax', positionMM: [7, 8, 9], unit: 'C', minNormal: 0, maxNormal: Number.NaN },
     ],
     [
       { sensorId: 'S_NAN', value: Number.NaN, timestampMs: 1000 },
       { sensorId: 'S_INF', value: Number.POSITIVE_INFINITY, timestampMs: 1000 },
+      { sensorId: 'S_BAD_MAX', value: 42, timestampMs: 1000 },
     ],
   );
-  assert.deepEqual(overlay.alertSensorIds, ['S_NAN', 'S_INF']);
+  assert.deepEqual(overlay.alertSensorIds, ['S_NAN', 'S_INF', 'S_BAD_MAX']);
   for (let i = 0; i < overlay.gpuUniformData.length; i++) {
     assert.ok(Number.isFinite(overlay.gpuUniformData[i]), `gpuUniformData[${i}] must be finite`);
   }
   assert.equal(overlay.gpuUniformData[3], 1);
   assert.equal(overlay.gpuUniformData[7], 1);
+  assert.equal(overlay.gpuUniformData[11], 1);
 
   for (const badScale of [-2.0, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.throws(() => xrMetersToCadMM([0, 1.2, -0.5], badScale), RangeError);
@@ -141,6 +144,14 @@ test('#5181 Spectral optics enforces energy conservation, TIR guard, exact two-f
   assert.equal(tir.samples[0].transmittedIrradiance, 0);
   assert.equal(tir.samples[0].sensorHitXMM, 0);
   assert.equal(tir.chromaticSpreadMM, 0);
+
+  // Exact critical-angle ULP boundary: sin(30 deg) = 0.49999999999999994 with n = 0.5 must still trigger TIR guard
+  const crit = traceSpectralDispersion({ name: 'CriticalBoundary', cauchyA: 0.5, cauchyB: 0 }, 30, 10, [550]);
+  assert.equal(crit.samples[0].fresnelReflectance, 1);
+  assert.equal(crit.samples[0].transmittedIrradiance, 0);
+  assert.equal(crit.samples[0].sensorHitXMM, 0);
+  assert.equal(crit.chromaticSpreadMM, 0);
+  assert.equal(fresnelReflectanceUnpolarized(Math.cos(Math.PI / 6), 1.0, 0.5), 1);
 
   // Oblique two-face polarized transmittance on OPTICAL_SF11 at 60 deg:
   // T = 0.5 * ((1 - R_s)^2 + (1 - R_p)^2) differs from (1 - R)^2 by ~2.3%

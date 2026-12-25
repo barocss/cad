@@ -38,9 +38,9 @@ export function evaluateDigitalTwinOverlay(
     const sample = byId.get(b.sensorId);
     const val = sample !== undefined ? sample.value : b.minNormal;
     let norm: number;
-    if (!Number.isFinite(val)) {
-      // Flag non-finite telemetry as an alert and write a finite sentinel heat value (1.0)
-      // so NaN/Infinity never poisons WebGPU uniform buffers (#5184).
+    if (!Number.isFinite(val) || !Number.isFinite(b.minNormal) || !Number.isFinite(b.maxNormal)) {
+      // Flag non-finite telemetry or binding thresholds as an alert and write a finite sentinel
+      // heat value (1.0) so NaN/Infinity never poisons WebGPU uniform buffers (#5184).
       alertSensorIds.push(b.sensorId);
       norm = 1;
     } else {

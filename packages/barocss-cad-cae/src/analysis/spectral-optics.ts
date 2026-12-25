@@ -55,7 +55,7 @@ function fresnelReflectancesSP(
   assertPositive(n2, 'n2');
   const sin2I = Math.max(0, 1 - cosThetaI * cosThetaI);
   const sin2T = (n1 / n2) ** 2 * sin2I;
-  if (sin2T >= 1) {
+  if (sin2T >= 1 - 1e-12) {
     return { rs: 1, rp: 1, unpolarized: 1, tir: true };
   }
   const cosT = Math.sqrt(Math.max(0, 1 - sin2T));
@@ -93,8 +93,8 @@ export function traceSpectralDispersion(
   for (const wl of wavelengthsNm) {
     const n = refractiveIndexCauchy(material, wl);
     const sinTRaw = sinI / n;
-    if (sinTRaw >= 1) {
-      // Total internal reflection: zero transmitted irradiance, guard against tan(pi/2) blowup (#5181)
+    if (sinTRaw >= 1 - 1e-12) {
+      // Total internal reflection / critical-angle ULP guard: zero transmitted irradiance, no tan(pi/2) blowup (#5181)
       samples.push({
         wavelengthNm: wl,
         ior: Math.round(n * 1e5) / 1e5,
