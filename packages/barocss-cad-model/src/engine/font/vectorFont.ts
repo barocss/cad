@@ -8,6 +8,7 @@ import { booleanCurveRegions, CadNumericPolicy, isCurvedArrangementError, type C
 import { BUILTIN_FONT_IDS, type BuiltinFontId, type TextStyle } from '../../doc/fontSource';
 import type { FontProfileComponent, FontProfileGlyph, FontProfileLine, FontProfileRun } from './profiles';
 import { nextHangulLayoutScalar } from './layoutText';
+import { composeHangulStrokes } from './hangulJamo';
 
 export type VectorStroke2D = {
   readonly closed: boolean;
@@ -351,12 +352,29 @@ export function getBuiltinVectorGlyph(
   if (fontId !== BUILTIN_VECTOR_FONT_ID) {
     fail('FONT_PROFILE_INPUT', `Unknown built-in vector font "${String(fontId)}".`);
   }
-  const raw = Object.hasOwn(GLYPH_TABLE, codePoint) ? GLYPH_TABLE[codePoint] : FALLBACK_GLYPH;
+  if (Object.hasOwn(GLYPH_TABLE, codePoint)) {
+    const raw = GLYPH_TABLE[codePoint];
+    return {
+      codePoint,
+      glyphId: GLYPH_ID_MAP.get(codePoint) ?? 0,
+      advance: raw.advance,
+      strokes: raw.strokes,
+    };
+  }
+  const hangul = composeHangulStrokes(codePoint);
+  if (hangul) {
+    return {
+      codePoint,
+      glyphId: 0,
+      advance: hangul.advance,
+      strokes: hangul.strokes,
+    };
+  }
   return {
     codePoint,
-    glyphId: GLYPH_ID_MAP.get(codePoint) ?? 0,
-    advance: raw.advance,
-    strokes: raw.strokes,
+    glyphId: 0,
+    advance: FALLBACK_GLYPH.advance,
+    strokes: FALLBACK_GLYPH.strokes,
   };
 }
 

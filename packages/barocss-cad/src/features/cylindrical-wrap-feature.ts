@@ -4,7 +4,7 @@ import type { MassProperties } from '../brep/solid-mass.js';
 import type { CadPartErrorCode, Part } from '../part/part-model.js';
 import type { FormalPadBudgets, FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
 import { buildCylindricalWrapClosedReference } from './cylindrical-wrap-closed-reference.js';
-import { buildGeneralCylindricalWrap, isOriginFactorTwoCandidate } from './cylindrical-wrap-general.js';
+import { buildGeneralCylindricalWrap, isCanonicalPositiveYUprightTarget, isOriginFactorTwoCandidate } from './cylindrical-wrap-general.js';
 
 /** A bounded reference feature. The stored surfaces approximate this closed reference. */
 export interface CylindricalWrapReport {
@@ -37,7 +37,7 @@ function publicReferenceMass(properties: MassProperties): MassProperties {
 }
 /** Only this fresh evaluation owns a provider. A serialized report supplies no mass authority. */
 export function cylindricalWrapFeature(source: Part, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail): Part {
-  if (!isOriginFactorTwoCandidate(source, height)) {
+  if (!isOriginFactorTwoCandidate(source, height) || !isCanonicalPositiveYUprightTarget(source, face)) {
     return buildGeneralCylindricalWrap(source, face, rectangle, height, id, fail);
   }
   const components = [{ outer: [[rectangle.u[0], rectangle.v[0]], [rectangle.u[1], rectangle.v[0]], [rectangle.u[1], rectangle.v[1]], [rectangle.u[0], rectangle.v[1]]] as [number, number][], holes: [] }];

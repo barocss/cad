@@ -95,7 +95,7 @@ test('public text relief: exact face and options refusals are typed and leave ca
 test('public text relief: height tracking follows the current top, while a reversed stored face direction refuses', async () => {
   const source = await font(), base = seed(), before = base.doc;
   typed(() => base.textRelief(top, { ...source, blob: 'f'.repeat(64) }, 'A', options()), 'FONT_SOURCE_MISSING');
-  typed(() => base.textRelief(top, source, '가', options()), 'TTF_MISSING_GLYPH');
+  typed(() => base.textRelief(top, source, '中', options()), 'TTF_MISSING_GLYPH');
   typed(() => base.textRelief(top, source, 'À', options()), 'TTF_UNSUPPORTED');
   const made = part('bound target').parameter('SlabHeight', 10).box({ w: 40, d: 30, h: param('SlabHeight') }).textRelief(top, source, 'A', options());
   const original = made.doc, taller = made.withParameters({ SlabHeight: 11 });
@@ -107,4 +107,29 @@ test('public text relief: height tracking follows the current top, while a rever
   signature.d = [-signature.d[0], -signature.d[1], -signature.d[2]];
   typed(() => part('reversed stored face', changed).mass({ density: 1 }), 'REFERENCE_MOVED');
   assert.deepEqual(made.doc, original); assert.deepEqual(base.doc, before); close(made.mass({ density: 1 }).volume, SLAB + amount());
+});
+
+test('public text relief: Hangul syllables and mixed Latin+Hangul synthesize closed contours on Latin-only default font (#5467)', async () => {
+  const source = await font();
+  const slab40 = part('slab40').box({ w: 40, d: 40, h: 20 });
+  const baseVol = 40 * 40 * 20;
+  // Exact #5467 reproduction: '테스트' on 40x40x20 mm box top face with ABeeZee-Regular.ttf
+  const emboss = slab40.textRelief(top, source, '테스트', { size: 10, depth: 2, mode: 'emboss', at: [5, 15], tolerance: 0.01 });
+  const engrave = slab40.textRelief(top, source, '테스트', { size: 10, depth: 2, mode: 'engrave', at: [5, 15], tolerance: 0.01 });
+  validOneSolid(emboss);
+  validOneSolid(engrave);
+  const dEmb = emboss.mass({ density: 1 }).volume - baseVol;
+  const dEng = baseVol - engrave.mass({ density: 1 }).volume;
+  assert.ok(dEmb > 10 && dEmb < 500, `expected positive Hangul emboss volume delta, got ${dEmb}`);
+  close(dEmb, dEng, 1e-6);
+
+  // NFD-decomposed Hangul produces identical relief volume to NFC
+  const embossNfd = slab40.textRelief(top, source, '테스트'.normalize('NFD'), { size: 10, depth: 2, mode: 'emboss', at: [5, 15], tolerance: 0.01 });
+  validOneSolid(embossNfd);
+  close(embossNfd.mass({ density: 1 }).volume, emboss.mass({ density: 1 }).volume, 1e-6);
+
+  // Mixed Latin + Hangul and complex syllables (compound vowels & double/cluster jongseong + inner holes)
+  const mixed = part('wide').box({ w: 120, d: 40, h: 20 }).textRelief(top, source, 'BARO 한뷁', { size: 10, depth: 2, mode: 'emboss', at: [5, 15], tolerance: 0.01 });
+  validOneSolid(mixed);
+  assert.ok(mixed.mass({ density: 1 }).volume > 120 * 40 * 20 + 50);
 });

@@ -188,3 +188,25 @@ test('buildFontProfiles is invariant across Hangul NFC/NFD while preserving miss
     assert.ok(buildFontProfiles(font, '\u2126', { size: 14, tolerance: 0.02 }).glyphs[0].components.length >= 1);
   }
 });
+
+test('buildFontProfiles synthesizes closed Hangul jamo fallback contours when a Latin-only font lacks Hangul glyphs (#5467)', () => {
+  const root = resolve(import.meta.dirname, 'fixtures/fonts');
+  const abeezee = readTrueTypeFont(new Uint8Array(readFileSync(resolve(root, 'abeezee/ABeeZee-Regular.ttf'))));
+  for (const sample of ['테스트', '가나다', '한글', '과읠뷁쌍흙', 'BARO 테스트', 'ㅎㅏㄴ']) {
+    const run = buildFontProfiles(abeezee, sample, { size: 10, tolerance: 0.01 });
+    assert.ok(run.advance > 0, `${sample}: positive advance`);
+    assert.ok(filledArea(run) > 0, `${sample}: positive filled area`);
+    assertNativeLoopAdmission(run);
+  }
+  // Hole-bearing Hangul ('ㅇ', 'ㅁ', 'ㅎ') preserves inner holes
+  const ringRun = buildFontProfiles(abeezee, '한글', { size: 10, tolerance: 0.01 });
+  assert.ok(holeCount(ringRun) >= 1, '한글 must contain inner hole for ㅎ/ㅇ');
+  // NFD vs NFC invariance holds on the fallback path too
+  assert.deepEqual(
+    buildFontProfiles(abeezee, '테스트'.normalize('NFD'), { size: 10, tolerance: 0.01 }),
+    buildFontProfiles(abeezee, '테스트', { size: 10, tolerance: 0.01 }),
+  );
+  // Non-Hangul missing glyphs still throw TTF_MISSING_GLYPH
+  assert.throws(() => buildFontProfiles(abeezee, '中', { size: 10, tolerance: 0.01 }), { code: 'TTF_MISSING_GLYPH' });
+  assert.throws(() => buildFontProfiles(abeezee, '\u1112', { size: 10, tolerance: 0.01 }), { code: 'TTF_MISSING_GLYPH' });
+});

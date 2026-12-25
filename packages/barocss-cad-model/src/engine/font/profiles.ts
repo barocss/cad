@@ -1,7 +1,8 @@
 import { BarocssError } from '@barocss/cad/api';
 import { booleanCurveRegions, CadNumericPolicy, isCurvedArrangementError, locateInRegion, type CurveRegion2, type CurveSegment2 } from '@barocss/cad';
 import { nextHangulLayoutScalar } from './layoutText';
-import type { TrueTypeFont, TrueTypeGlyph, TrueTypePoint } from './trueType';
+import { buildHangulFallbackComponents, isHangulFallbackCodePoint } from './hangulJamo';
+import { isTrueTypeError, type TrueTypeFont, type TrueTypeGlyph, type TrueTypePoint } from './trueType';
 import type { XY } from '../../doc/drawingTypes';
 
 /** Internal, line-only approximation of one static TrueType scalar run. No document node is added. */
@@ -265,7 +266,31 @@ export function buildFontProfiles(font: TrueTypeFont, text: string, options: Fon
     );
     if (glyphs.length >= MAX_SCALARS) fail('FONT_PROFILE_BUDGET', 'The font run exceeds the fixed scalar budget.');
     if (glyphs.length) origin = coordinate(origin + tracking);
-    const glyph = font.glyph(codePoint), advance = glyph.advance * scale;
+    let glyph: TrueTypeGlyph;
+    try {
+      glyph = font.glyph(codePoint);
+    } catch (error) {
+      if (isTrueTypeError(error) && error.code === 'TTF_MISSING_GLYPH' && isHangulFallbackCodePoint(codePoint)) {
+        const synthesized = buildHangulFallbackComponents(codePoint, size, origin);
+        if (!synthesized || !synthesized.components.length) {
+          fail('FONT_PROFILE_TOPOLOGY', 'Hangul fallback glyph could not form valid closed regions.');
+        }
+        for (const comp of synthesized.components) {
+          if (comp.outer.length > MAX_LOOP) fail('FONT_PROFILE_BUDGET', 'A filled font boundary exceeds the native loop budget.');
+          if ((work.output += comp.outer.length) > MAX_RUN_SEGMENTS) fail('FONT_PROFILE_BUDGET', 'The font exceeds the fixed result-boundary budget.');
+          for (const hole of comp.holes) {
+            if (hole.length > MAX_LOOP) fail('FONT_PROFILE_BUDGET', 'A filled font boundary exceeds the native loop budget.');
+            if ((work.output += hole.length) > MAX_RUN_SEGMENTS) fail('FONT_PROFILE_BUDGET', 'The font exceeds the fixed result-boundary budget.');
+          }
+        }
+        glyphs.push({ codePoint, glyphId: 0, origin: [origin, 0], advance: synthesized.advance, components: synthesized.components });
+        origin = coordinate(origin + synthesized.advance);
+        offset = nextOffset;
+        continue;
+      }
+      throw error;
+    }
+    const advance = glyph.advance * scale;
     if (!Number.isSafeInteger(glyph.glyphId) || glyph.glyphId < 0 || !Number.isFinite(advance) || advance < 0) fail('FONT_PROFILE_INPUT', 'A glyph has invalid metrics.');
     const components = componentsOf(glyph, scale, origin, tolerance, work);
     glyphs.push({ codePoint, glyphId: glyph.glyphId, origin: [origin, 0], advance, components });

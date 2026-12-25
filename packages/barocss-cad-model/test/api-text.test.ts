@@ -115,7 +115,7 @@ test('public text: required and unknown options and invalid recipes give typed r
 test('public text: missing source, missing glyph and unsupported composite are typed with no fallback', async () => {
   const source = await font(), base = part('no fallback'), before = base.doc;
   typed(() => base.text({ ...source, blob: 'f'.repeat(64) }, 'A', { size: 20, h: 2 }), 'FONT_SOURCE_MISSING');
-  typed(() => base.text(source, '가', { size: 20, h: 2 }), 'TTF_MISSING_GLYPH');
+  typed(() => base.text(source, '中', { size: 20, h: 2 }), 'TTF_MISSING_GLYPH');
   typed(() => base.text(source, 'À', { size: 20, h: 2 }), 'TTF_UNSUPPORTED');
   const unsupported = new Uint8Array(readFileSync(fixture)); unsupported.set([0x77, 0x4f, 0x46, 0x46], 0);
   await assert.rejects(() => fontFromBytes(unsupported, { filename: 'unsupported.woff' }), error => error instanceof BarocssError && error.code === 'TTF_UNSUPPORTED');
