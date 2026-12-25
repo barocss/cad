@@ -429,7 +429,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const seq = (loop ?? open)!;
     for (let k = 0; k < (loop ? seq.length : seq.length - 1); k++) {
       const a = seq[k], b = seq[(k + 1) % seq.length], v = a.reversed ? a.e.vertices[0] : a.e.vertices[1], end = ends(a.e).find(x => x.v === v)!;
-      if (!cornerOf.has(`${a.e.id}|${b.e.id}`) && !continues(a.e, end).some(x => x.id === b.e.id)) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${a.e.name} and ${b.e.name} meet at a corner with another finished edge; blending three there arrives with R10.3b`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [a.e.name ?? a.e.id, b.e.name ?? b.e.id], 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.'));
+      if (!cornerOf.has(`${a.e.id}|${b.e.id}`) && !continues(a.e, end).some(x => x.id === b.e.id)) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${a.e.name} and ${b.e.name} meet at a corner with another finished edge; blending more than two edges at this corner is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [a.e.name ?? a.e.id, b.e.name ?? b.e.id], 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.'));
     }
     // Each end runs past: where the body ends there a convex tool's run is trimmed by the Boolean, a concave one's (it
     // would add material beyond the end) is clipped by the end face's plane; into a wall a concave tool's run adds
@@ -465,13 +465,20 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           if (meet.length) {
             const x = meet[0], shared = facesOf(x).filter(f => facesOf(o.e).includes(f)), ownDir = end === E[0] ? E[0].out : neg(E[1].out);
             const into = usesOf.get(o.e.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { f: u.face.id, n: nn, w: unitCross(nn, orientSense(ownDir, u.sense)) }; });
+            // At an equatorial tangent singularity (e.g. equal-radius Steinmetz cylinder intersection where n1 || n2),
+            // the rolling-ball fillet naturally pinches to zero width before reaching the vertex, so each chain can
+            // terminate independently without a multi-edge corner blend (#5441).
+            if (into.length === 2 && !facesOf(o.e).every(f => geom(f).kind === 'plane') && len(cross(into[0].n, into[1].n)) < 1e-2) {
+              computedPast[i] = null;
+              continue;
+            }
             const ex = ends(x), xe = ex.find(q => q.v === end.v)!, sw = into.find(q => q.f === shared[0]), xOwn = xe === ex[0] ? xe.out : neg(xe.out);
             const xs = usesOf.get(x.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { n: nn, w: unitCross(nn, orientSense(xOwn, u.sense)) }; });
             const across = facesOf(x).find(f => f !== shared[0]);
             // (Planes only for now: the end edge's faces and the other's own face — a rolling-ball tool mitred with a curved
             // face's tool, an oblique groove's rim meeting the plate's end, leaves the analytic Boolean a sliver.)
             const planar = facesOf(o.e).every(f => geom(f).kind === 'plane') && (!across || geom(across).kind === 'plane');
-            if (meet.length > 1 || shared.length !== 1 || !sw || !(dot(xe.out, sw.w) > 1e-6) || convexAt(xs) !== convex0 || !across || !planar) refuse('CAPABILITY', `edge ${o.e.name}: it meets another finished edge at its end; blending them there arrives with R10.3b`);
+            if (meet.length > 1 || shared.length !== 1 || !sw || !(dot(xe.out, sw.w) > 1e-6) || convexAt(xs) !== convex0 || !across || !planar) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edge ${o.e.name}: it meets another finished edge at its end; blending multiple curved or non-planar edges at a shared vertex is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [o.e.name ?? o.e.id], 'Finish meeting curved edges in separate fillet features, or leave one edge out of this corner.'));
             const ga = geom(across!);
             computedPast[i] = ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: normalOf(ga, end.x) ?? sheetNormal(faces.get(across!)!, end.x) };
             continue;

@@ -43,6 +43,52 @@ export interface LoftNurbsGuideSpan {
 const fail = (detail: string): never => { brepInput(`loft: guide ${detail}`); };
 
 /**
+ * Certify that a polynomial B-spline guide rises strictly along +Z across its full domain.
+ * Fast-paths when the control polygon's Z coordinates are strictly increasing; otherwise verifies
+ * strict monotonicity of the evaluated curve G_z(u) and non-negative derivative G_z'(u) across
+ * every knot span so valid 3D splines with duplicate join control points or handle overshoot pass (#5423).
+ */
+function isStrictlyRisingGuide(curve: Curve, tol: number): boolean {
+  const P = curve.controlPoints, n = P.length, p = curve.degree;
+  let polyStrict = true;
+  for (let i = 1; i < n; i++) {
+    if (!(P[i][2] > P[i - 1][2])) { polyStrict = false; break; }
+  }
+  if (polyStrict) return true;
+  if (!(P[n - 1][2] > P[0][2] + tol)) return false;
+  const U = curve.knots;
+  const breaks: number[] = [U[0]];
+  for (let i = 1; i < U.length; i++) if (U[i] > breaks[breaks.length - 1]) breaks.push(U[i]);
+  const totalZ = P[n - 1][2] - P[0][2];
+  const domainWidth = U[U.length - 1] - U[0];
+  const avgSlope = totalZ / Math.max(domainWidth, 1e-12);
+  const stepsPerSpan = Math.max(32, 8 * p);
+  let prevZ = P[0][2];
+  for (let s = 0; s < breaks.length - 1; s++) {
+    const u0 = breaks[s], u1 = breaks[s + 1], du = u1 - u0;
+    if (!(du > 0)) continue;
+    const eps = Math.min(1e-7 * du, 1e-12 * domainWidth);
+    const zEnd = evaluateCurve(curve, u1)[2];
+    if (!(zEnd > prevZ + 1e-12 * totalZ)) return false;
+    // Check one-sided derivatives at span boundaries and interior samples.
+    const d0 = evaluateCurveD1(curve, u0 + eps).derivative[2];
+    const d1 = evaluateCurveD1(curve, u1 - eps).derivative[2];
+    if (d0 < -1e-7 * avgSlope || d1 < -1e-7 * avgSlope) return false;
+    for (let j = 1; j <= stepsPerSpan; j++) {
+      const t = j === stepsPerSpan ? u1 : u0 + (du * j) / stepsPerSpan;
+      const zt = j === stepsPerSpan ? zEnd : evaluateCurve(curve, t)[2];
+      if (!(zt > prevZ + 1e-12 * totalZ / stepsPerSpan)) return false;
+      if (j < stepsPerSpan) {
+        const dz = evaluateCurveD1(curve, t).derivative[2];
+        if (dz < -1e-7 * avgSlope) return false;
+      }
+      prevZ = zt;
+    }
+  }
+  return true;
+}
+
+/**
  * The guide admitted against the sections' heights `z` (strictly increasing) and cut into one piece a span. Its ends
  * must lie at the bottom and top heights (within `tol`); the points where it crosses each section's plane are returned
  * for the loft to find the vertex there.
@@ -69,18 +115,24 @@ export function admitNurbsGuide(value: unknown, z: readonly number[], tol: numbe
   // Auto-reverse a strictly descending (top -> bottom) guide so designers can draw rails in either direction (#5319).
   let U = U0;
   if (P[0][2] > P[n - 1][2]) {
-    let strictlyDescending = true;
-    for (let i = 1; i < n; i++) if (!(P[i][2] < P[i - 1][2])) { strictlyDescending = false; break; }
-    if (strictlyDescending) {
+    const revP = [...P].reverse();
+    const uMin = U0[0], uMax = U0[U0.length - 1];
+    const revU = U0.map(x => uMin + uMax - x).reverse();
+    const revCurve: Curve = makeCurve('guide-rev', p, revU, revP, Array(n).fill(1));
+    if (isStrictlyRisingGuide(revCurve, tol)) {
       P.reverse();
-      const uMin = U0[0], uMax = U0[U0.length - 1];
-      U = U0.map(x => uMin + uMax - x).reverse();
+      U = revU;
     }
   }
-  // Its height rises strictly: each control point above the one before (so its derivative's control points are positive).
-  for (let i = 1; i < n; i++) if (!(P[i][2] > P[i - 1][2])) return fail(`must rise along the sections' normal: controlPoints[${i}] is not above controlPoints[${i - 1}]`);
   const curve: Curve = makeCurve('guide', p, U, P, Array(n).fill(1));
   try { validateCurve(curve); } catch (e) { return fail(`is not a valid curve (${(e as Error).message})`); }
+  // Its height rises strictly along the sections' normal: fast-path when the control polygon rises strictly,
+  // otherwise certify the evaluated B-spline height G_z(u) is strictly increasing across every knot span (#5423).
+  if (!isStrictlyRisingGuide(curve, tol)) {
+    let bad = 1;
+    for (let i = 1; i < n; i++) if (!(P[i][2] > P[i - 1][2])) { bad = i; break; }
+    return fail(`must rise along the sections' normal: controlPoints[${bad}] is not above controlPoints[${bad - 1}]`);
+  }
   const K = z.length - 1, a = U[0], b = U[U.length - 1];
   if (Math.abs(P[0][2] - z[0]) > tol) return fail(`must start on the bottom section (z ${z[0]}), not at z ${P[0][2]}`);
   if (Math.abs(P[n - 1][2] - z[K]) > tol) return fail(`must end on the top section (z ${z[K]}), not at z ${P[n - 1][2]}`);
