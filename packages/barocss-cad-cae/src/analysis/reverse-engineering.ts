@@ -420,9 +420,19 @@ export function fitCylinderRansac(
   // Include cardinal axes, global PCA axes, and median-distance-trimmed PCA axes (50% & 70% closest
   // to the coordinate-wise median) so up to ~30%+ gross outliers cannot bias tilted cylinder axes.
   const candidateAxes: ScanPoint3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
-  const pushAxisIfNew = (ax: ScanPoint3) => {
-    if (!candidateAxes.some(c => Math.abs(c[0] * ax[0] + c[1] * ax[1] + c[2] * ax[2]) > 0.9995)) {
-      candidateAxes.push(ax);
+  const pushAxisIfNew = (ax: ScanPoint3, dotThresh = 0.9995) => {
+    const l = Math.hypot(ax[0], ax[1], ax[2]);
+    if (l < 1e-12) return;
+    let ux = ax[0] / l, uy = ax[1] / l, uz = ax[2] / l;
+    if (
+      ux < -1e-9 ||
+      (Math.abs(ux) <= 1e-9 && uy < -1e-9) ||
+      (Math.abs(ux) <= 1e-9 && Math.abs(uy) <= 1e-9 && uz < 0)
+    ) {
+      ux = -ux; uy = -uy; uz = -uz;
+    }
+    if (!candidateAxes.some(c => Math.abs(c[0] * ux + c[1] * uy + c[2] * uz) > dotThresh)) {
+      candidateAxes.push([ux, uy, uz]);
     }
   };
   for (const ax of pca.axes) pushAxisIfNew(ax);
@@ -444,6 +454,63 @@ export function fitCylinderRansac(
       for (let i = 0; i < k; i++) trimmed.push(points[byDist[i].idx]);
       const trimPca = pcaCovariance3D(trimmed);
       for (const ax of trimPca.axes) pushAxisIfNew(ax);
+    }
+  }
+
+  // Outlier-proof local-normal cross-product axis hypotheses:
+  // every cylinder surface normal is orthogonal to the cylinder axis, so n_i x n_j = +/- axis
+  // regardless of outlier distribution, cylinder length, or ring aspect ratio.
+  const poolStride = Math.max(1, Math.floor(n / 1000));
+  const pool: ScanPoint3[] = [];
+  for (let i = 0; i < n; i += poolStride) pool.push(points[i]);
+  const poolLen = pool.length;
+  const kNN = Math.min(8, poolLen);
+  if (kNN >= 4) {
+    const numSamples = Math.min(16, poolLen);
+    const localNormals: ScanPoint3[] = [];
+    for (let s = 0; s < numSamples; s++) {
+      const idx = Math.floor(((s + 0.5) * poolLen) / numSamples);
+      const sp = pool[idx];
+      // Find kNN nearest neighbors in pool (simple top-k insertion)
+      const bestD2 = new Float64Array(kNN).fill(Infinity);
+      const bestIdx = new Int32Array(kNN).fill(-1);
+      for (let m = 0; m < poolLen; m++) {
+        const q = pool[m];
+        const d2 = (q[0] - sp[0]) ** 2 + (q[1] - sp[1]) ** 2 + (q[2] - sp[2]) ** 2;
+        if (d2 < bestD2[kNN - 1]) {
+          let pos = kNN - 1;
+          while (pos > 0 && d2 < bestD2[pos - 1]) {
+            bestD2[pos] = bestD2[pos - 1];
+            bestIdx[pos] = bestIdx[pos - 1];
+            pos--;
+          }
+          bestD2[pos] = d2;
+          bestIdx[pos] = m;
+        }
+      }
+      const patch: ScanPoint3[] = [];
+      for (let m = 0; m < kNN; m++) {
+        if (bestIdx[m] >= 0) patch.push(pool[bestIdx[m]]);
+      }
+      if (patch.length >= 4) {
+        const localNormal = pcaCovariance3D(patch).axes[0];
+        localNormals.push(localNormal);
+        // For ring-sampled cylinders where k-NN stays within one ring, localNormal IS the cylinder axis directly.
+        pushAxisIfNew(localNormal, 0.995);
+      }
+    }
+    const maxNormalAxes = candidateAxes.length + 24;
+    for (let a = 0; a < localNormals.length && candidateAxes.length < maxNormalAxes; a++) {
+      const na = localNormals[a];
+      for (let b = a + 1; b < localNormals.length && candidateAxes.length < maxNormalAxes; b++) {
+        const nb = localNormals[b];
+        const cx = na[1] * nb[2] - na[2] * nb[1];
+        const cy = na[2] * nb[0] - na[0] * nb[2];
+        const cz = na[0] * nb[1] - na[1] * nb[0];
+        if (Math.hypot(cx, cy, cz) > 0.25) {
+          pushAxisIfNew([cx, cy, cz], 0.995);
+        }
+      }
     }
   }
 

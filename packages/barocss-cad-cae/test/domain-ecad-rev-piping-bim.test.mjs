@@ -515,21 +515,23 @@ test('#5178 reconstructFlangeBrepFromScanCloud and fitCylinderRansac are invaria
   assert.ok(Math.abs(fitTilt.radiusMM - 18.0) < 0.05, `tilted radius=${fitTilt.radiusMM}`);
   assert.ok(fitTilt.rmsErrorMM < 0.05);
 
-  // 3b) Tilted [0.6, 0.8, 0] R=14.5 mm cylinder with 20% asymmetric gross outliers 200 mm away
+  // 3b) Tilted [0.6, 0.8, 0] R=14.5 mm cylinder: 200 inliers across 5 rings (h in [-25, +25]) + 50 asymmetric gross outliers
   // Orthonormal basis for axis a = [0.6, 0.8, 0]: u = [-0.8, 0.6, 0], v = [0, 0, 1]
   const noisyTiltPts = [];
-  for (let i = 0; i < 80; i++) {
-    const th = (i * 2 * Math.PI) / 80;
-    const s = (i % 8) * 10 - 35;
-    const ru = 14.5 * Math.cos(th), rv = 14.5 * Math.sin(th);
-    noisyTiltPts.push([
-      15 + 0.6 * s - 0.8 * ru,
-      -20 + 0.8 * s + 0.6 * ru,
-      8 + rv,
-    ]);
+  for (let ring = 0; ring < 5; ring++) {
+    const s = -25 + ring * 12.5;
+    for (let k = 0; k < 40; k++) {
+      const th = (k * 2 * Math.PI) / 40;
+      const ru = 14.5 * Math.cos(th), rv = 14.5 * Math.sin(th);
+      noisyTiltPts.push([
+        15 + 0.6 * s - 0.8 * ru,
+        -20 + 0.8 * s + 0.6 * ru,
+        8 + rv,
+      ]);
+    }
   }
-  for (let i = 0; i < 20; i++) {
-    noisyTiltPts.push([215 + i * 2, 180 - i, 208 + (i % 5) * 3]); // 20% asymmetric gross outliers ~200+ mm away
+  for (let i = 0; i < 50; i++) {
+    noisyTiltPts.push([200 + 2 * i, -150 + i, 180 - 1.5 * i]); // 20% asymmetric gross outliers
   }
   const fitNoisyTilt = fitCylinderRansac(noisyTiltPts, 0.1);
   const noisyAxisDot = Math.abs(fitNoisyTilt.axis[0] * 0.6 + fitNoisyTilt.axis[1] * 0.8);
