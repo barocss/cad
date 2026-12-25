@@ -1,4 +1,4 @@
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, subScaled } from '../core/vec3.js';
 import { bernsteinVectorLowerBound } from './bernstein-vector-bound.js';
 import { cubicMotion, type ClosedSweepCurvatureFrame, type CurvatureFrameLaw, type SweepRailSpan } from './closed-rmf-fit.js';
 
@@ -28,7 +28,7 @@ export function prepareClosedSweepCurvatureFrame(spans: readonly SweepRailSpan[]
       const { motion, jerk } = motions[span], { velocity, acceleration } = motion(u);
       const normal = cross(velocity, acceleration), normalRate = cross(velocity, jerk), length = len(normal);
       const binormal = scale(normal, 1 / length);
-      const rate = scale(sub(normalRate, scale(binormal, dot(binormal, normalRate))), 1 / length);
+      const rate = scale(subScaled(normalRate, binormal, dot(binormal, normalRate)), 1 / length);
       return law === 'binormal' ? { x: binormal, dx: rate }
         : { x: cross(binormal, tangent), dx: add(cross(rate, tangent), cross(binormal, tangentDerivative)) };
     },

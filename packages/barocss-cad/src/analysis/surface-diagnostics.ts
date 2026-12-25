@@ -6,7 +6,7 @@ import { measureBrepEdgeContinuity } from '../brep/edge-continuity.js';
 import { curveD1Evaluator, nudgeOffSingularInteriorKnot, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
 import { curveD1Into, curveDomain, curveEvaluator, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, unit, addScaled, clamp, dir3, neg } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 
@@ -284,12 +284,12 @@ export function analyzeSurfaceCurvature(
       const kHi = a <= b ? b : a;
       const mean = c.meanCurvaturePer * senseSign;
       const gauss = c.gaussianCurvaturePer;
-      const normal = senseSign === 1 ? c.unitNormal : scale(c.unitNormal, -1);
+      const normal = senseSign === 1 ? c.unitNormal : neg(c.unitNormal);
 
       // Zebra reflection vector R = 2(N·V)N - V and normalized stripe phase in [0, 1)
       const ndv = dot(normal, viewUnit);
-      const reflected = unit(sub(scale(normal, 2 * ndv), viewUnit));
-      const cosStripe = Math.max(-1, Math.min(1, dot(reflected, axisUnit)));
+      const reflected = dir3(scale(normal, 2 * ndv), viewUnit);
+      const cosStripe = clamp(dot(reflected, axisUnit), -1, 1);
       const rawCycles = (Math.acos(cosStripe) / Math.PI) * safeStripeCount;
       const stripePhase = ((rawCycles % 1) + 1) % 1;
       const isLightBand = Math.floor(rawCycles) % 2 === 0;
@@ -346,7 +346,7 @@ export function analyzeSurfaceCurvature(
             normal: measured.normal,
             curvaturePerMM: measured.kappa,
             radiusMM: absCurv > 1e-12 ? 1 / absCurv : null,
-            combTip: add(measured.point, scale(measured.normal, measured.kappa * combScaleMM)),
+            combTip: addScaled(measured.point, measured.normal, measured.kappa * combScaleMM),
           });
         }
       } catch {
@@ -481,8 +481,8 @@ function projectPointOnSurface(prep: PreparedSurfaceEval, target: Point, seed?: 
     let step = 1;
     let accepted = false;
     for (let ls = 0; ls < 6; ls++) {
-      const nu = Math.max(u0, Math.min(u1, u + step * du));
-      const nv = Math.max(v0, Math.min(v1, v + step * dv));
+      const nu = clamp(u + step * du, u0, u1);
+      const nv = clamp(v + step * dv, v0, v1);
       evalInto(nu, nv, PROJ_TMP_PT);
       const nrx = PROJ_TMP_PT[0] - tx, nry = PROJ_TMP_PT[1] - ty, nrz = PROJ_TMP_PT[2] - tz;
       if (nrx * nrx + nry * nry + nrz * nrz < curD2) {
@@ -697,7 +697,7 @@ function checkEdgeContinuityInternal(
 
     const nA = scale(nARaw, senseA / nALen);
     const nB = scale(nBRaw, senseB / nBLen);
-    const cosAng = Math.max(-1, Math.min(1, dot(nA, nB)));
+    const cosAng = clamp(dot(nA, nB), -1, 1);
     const angleRad = Math.acos(cosAng);
     const angleDeg = angleRad * RAD_TO_DEG;
 

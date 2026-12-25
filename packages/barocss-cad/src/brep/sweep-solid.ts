@@ -9,7 +9,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import { BrepError, type Brep } from './brep-core.js';
 import type { Curve, Point, XY } from '../types.js';
-import { cross, dot, sub } from '../core/vec3.js';
+import { cross, dot, sub, dist, clamp, len, len2, add } from '../core/vec3.js';
 
 export interface SweepSolidRequest {
   readonly id?: string;
@@ -23,7 +23,7 @@ export interface SweepSolidRequest {
   readonly samples?: number;
 }
 
-const unit = (a: readonly number[]): Point => { const l = Math.hypot(a[0], a[1], a[2]); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return [a[0] / l, a[1] / l, a[2] / l]; };
+const unit = (a: readonly number[]): Point => { const l = len(a); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return [a[0] / l, a[1] / l, a[2] / l]; };
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
 
 function isValidSweepAxisVec3(v: unknown): v is Point {
@@ -33,7 +33,7 @@ function isValidSweepAxisVec3(v: unknown): v is Point {
     && typeof v[0] === 'number' && Number.isFinite(v[0])
     && typeof v[1] === 'number' && Number.isFinite(v[1])
     && typeof v[2] === 'number' && Number.isFinite(v[2])
-    && Math.hypot(v[0], v[1], v[2]) > 1e-12
+    && len(v) > 1e-12
   );
 }
 
@@ -61,12 +61,12 @@ export function resolveSweepAxes(
   }
   if (req.xAxis !== undefined) {
     const proj = sub(req.xAxis, along([0, 0, 0], dot(req.xAxis, t0), t0));
-    const fx = Math.hypot(proj[0], proj[1], proj[2]) >= 1e-6 ? unit(proj) : defaultPerpAxis(t0);
+    const fx = len(proj) >= 1e-6 ? unit(proj) : defaultPerpAxis(t0);
     return { xAxis: fx, yAxis: unit(cross(t0, fx)) };
   }
   if (req.yAxis !== undefined) {
     const proj = sub(req.yAxis, along([0, 0, 0], dot(req.yAxis, t0), t0));
-    const fy = Math.hypot(proj[0], proj[1], proj[2]) >= 1e-6 ? unit(proj) : defaultPerpAxis(t0);
+    const fy = len(proj) >= 1e-6 ? unit(proj) : defaultPerpAxis(t0);
     return { xAxis: unit(cross(fy, t0)), yAxis: fy };
   }
   const fx = defaultPerpAxis(t0);
@@ -88,10 +88,10 @@ export function assertSweepNoFoldOver(
   const N = P.length - 1;
   for (let k = 0; k < N; k++) {
     const dp = sub(P[k + 1], P[k]);
-    const ds = Math.hypot(dp[0], dp[1], dp[2]);
+    const ds = len(dp);
     if (!(ds > 1e-12)) continue;
     const tSum: Point = [T[k][0] + T[k + 1][0], T[k][1] + T[k + 1][1], T[k][2] + T[k + 1][2]];
-    const tLen = Math.hypot(tSum[0], tSum[1], tSum[2]);
+    const tLen = len(tSum);
     const tMid: Point = tLen > 1e-12 ? [tSum[0] / tLen, tSum[1] / tLen, tSum[2] / tLen] : [dp[0] / ds, dp[1] / ds, dp[2] / ds];
     const y0 = cross(T[k], X[k]);
     const y1 = cross(T[k + 1], X[k + 1]);
@@ -123,9 +123,9 @@ function findCornerKnots(path: Curve, t0: number, t1: number): number[] {
     const pL = evaluateCurve(path, Math.max(t0, k - eps));
     const pR = evaluateCurve(path, Math.min(t1, k + eps));
     const dL = sub(p, pL), dR = sub(pR, p);
-    const lL = Math.hypot(dL[0], dL[1], dL[2]), lR = Math.hypot(dR[0], dR[1], dR[2]);
+    const lL = len(dL), lR = len(dR);
     if (lL > 1e-12 && lR > 1e-12) {
-      const cosA = (dL[0] * dR[0] + dL[1] * dR[1] + dL[2] * dR[2]) / (lL * lR);
+      const cosA = (dot(dL, dR)) / (lL * lR);
       if (cosA < 1 - 1e-4) corners.push(k);
     }
   }
@@ -135,8 +135,8 @@ function findCornerKnots(path: Curve, t0: number, t1: number): number[] {
 /** Minimal rotation of vector `v` that maps unit vector `tFrom` to unit vector `tTo`. */
 function rotateFrameVector(v: Point, tFrom: Point, tTo: Point): Point {
   const axis = cross(tFrom, tTo);
-  const sinA = Math.hypot(axis[0], axis[1], axis[2]);
-  const cosA = Math.max(-1, Math.min(1, dot(tFrom, tTo)));
+  const sinA = len(axis);
+  const cosA = clamp(dot(tFrom, tTo), -1, 1);
   if (sinA < 1e-12) return v;
   const k: Point = [axis[0] / sinA, axis[1] / sinA, axis[2] / sinA];
   const kxv = cross(k, v);
@@ -171,7 +171,7 @@ function sweepSolidWithCorners(
     let prev = evaluateCurve(req.path, a);
     for (let k = 1; k <= 16; k++) {
       const cur = evaluateCurve(req.path, a + (b - a) * k / 16);
-      sl += Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]);
+      sl += dist(cur, prev);
       prev = cur;
     }
     spanLengths.push(sl);
@@ -283,7 +283,7 @@ function sweepSolidWithCorners(
     if (cosA <= -0.95) {
       throw new RangeError('the path bends too tightly at a corner (near-180° reversal)');
     }
-    const nMiter = unit([tIn[0] + tOut[0], tIn[1] + tOut[1], tIn[2] + tOut[2]]);
+    const nMiter = unit(add(tIn, tOut));
     const denom = dot(tIn, nMiter);
     const yIn = cross(tIn, xIn);
     let maxTrim = 0;
@@ -407,14 +407,14 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   let cx = 0, cy = 0; for (const p of outer0) { cx += p[0]; cy += p[1]; } cx /= outer0.length; cy /= outer0.length;
   const shift = (r: readonly XY[]): XY[] => r.map(p => [p[0] - cx, p[1] - cy]);
   const loops = [shift(outer0), ...(req.holes ?? []).map(h => shift(area(h) < 0 ? h : [...h].reverse()))];
-  const size = Math.max(...loops[0].map(p => Math.hypot(p[0], p[1])));
+  const size = Math.max(...loops[0].map(p => len2(p)));
   // The path, sampled.
   const [t0, t1] = curveDomain(req.path), probe = Array.from({ length: 65 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / 64));
   let length = 0; for (let k = 1; k < probe.length; k++) length += Math.hypot(...sub(probe[k], probe[k - 1]));
   if (!(length > 1e-9)) throw new BrepError('INPUT', 'the path has no length');
   const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
   assertNoSelfIntersectingRailPoints(probe, 'sweep path', isClosed);
-  const N = req.samples ?? Math.max(32, Math.min(512, Math.ceil(length / Math.max(size / 3, length / 512))));
+  const N = req.samples ?? clamp(Math.ceil(length / Math.max(size / 3, length / 512)), 32, 512);
   const corners = findCornerKnots(req.path, t0, t1);
   if (corners.length > 0) {
     return sweepSolidWithCorners(req, loops, t0, t1, length, isClosed, corners, N);

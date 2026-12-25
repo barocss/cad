@@ -16,6 +16,7 @@
 // The format was read from the public DXF reference and from files a test oracle (ezdxf, MIT, run outside the
 // product) writes; no code is taken from either.
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { clamp, len2 } from '../core/vec3.js';
 
 export const DXF_WRITER_VERSION = 'barocss-dxf-writer-v1';
 
@@ -216,7 +217,7 @@ function checkEntity(e: DxfEntity, ctx: Context, inBlock: boolean): void {
     case 'arc': finite(e.center, 'arc centre'); positive(e.radius, 'arc radius'); num(e.start, 'arc start'); num(e.end, 'arc end'); return;
     case 'ellipse':
       finite(e.center, 'ellipse centre'); finite(e.major, 'ellipse axis'); num(e.start, 'ellipse start'); num(e.end, 'ellipse end');
-      if (!(Math.hypot(e.major[0], e.major[1]) > 0) || !(e.ratio > 0 && e.ratio <= 1)) throw dxfWriteError('BAD_ENTITY', `ellipse axis ${e.major} ratio ${e.ratio}`);
+      if (!(len2(e.major) > 0) || !(e.ratio > 0 && e.ratio <= 1)) throw dxfWriteError('BAD_ENTITY', `ellipse axis ${e.major} ratio ${e.ratio}`);
       if (e.start === e.end) throw dxfWriteError('BAD_ENTITY', 'an ellipse arc of no sweep (a whole ellipse runs from 0 to 2π)');
       return;
     case 'lwpolyline':
@@ -349,7 +350,7 @@ function splineAt(e: Extract<DxfEntity, { type: 'spline' }>, t: number, work: Fl
 
 function segmentDistance(q: DxfXY, a: DxfXY, b: DxfXY): number {
   const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
-  const t = l2 > 0 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+  const t = l2 > 0 ? clamp(((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2, 0, 1) : 0;
   return Math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy);
 }
 
@@ -493,7 +494,7 @@ function entityExtents(
       case 'circle': case 'arc':
         for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * e.radius, e.center[1] + sy * e.radius);
         break;
-      case 'ellipse': { const r = Math.hypot(e.major[0], e.major[1]); for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * r, e.center[1] + sy * r); break; }
+      case 'ellipse': { const r = len2(e.major); for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * r, e.center[1] + sy * r); break; }
       case 'lwpolyline': case 'solid': for (const p of e.points) put(box, t, p[0], p[1]); break;
       case 'spline': for (const p of e.control) put(box, t, p[0], p[1]); break;
       case 'text': case 'mtext': put(box, t, e.at[0], e.at[1]); break;
@@ -731,7 +732,7 @@ function r12Curve(w: Writer, e: DxfEntity, c: Curve): void {
   if (tol === undefined) throw dxfWriteError('R12_NEEDS_TOLERANCE', `an ${c.kind} in R12 is written as a polyline: give r12ChordTolerance`);
   const { points, deviation } = curvePolyline(c, tol);
   if (deviation > w.ctx.r12.maxChordDeviation) w.ctx.r12.maxChordDeviation = deviation;
-  const first = points[0], last = points[points.length - 1], closed = points.length > 2 && Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-12 * (1 + Math.hypot(first[0], first[1]));
+  const first = points[0], last = points[points.length - 1], closed = points.length > 2 && Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-12 * (1 + len2(first));
   writePolyline(w, { layer: e.layer, ...(e.linetype !== undefined ? { linetype: e.linetype } : {}), ...(e.color !== undefined ? { color: e.color } : {}), type: 'lwpolyline', points }, closed ? points.slice(0, -1) : points, undefined, closed);
 }
 

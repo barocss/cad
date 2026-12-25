@@ -1,4 +1,4 @@
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dir3, neg } from '../core/vec3.js';
 import type { Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point, Surface } from '../types.js';
 
@@ -28,7 +28,7 @@ function matchesHalfTurn(surface: Surface, roundoff: number, profile: 'sphere' |
     && row.every((p, v) => {
       const weight = surface.weights[u][v];
       return weight > 0 && Math.abs(weight / first - HALF_CIRCLE_WEIGHTS[u] * weights[v]) <= UNIT_ROUNDOFF
-        && len(sub(p as Point, point(u, v))) <= roundoff;
+        && dist(p as Point, point(u, v)) <= roundoff;
     }));
 }
 
@@ -37,18 +37,18 @@ export function sphericalHalfTurnFrame(surface: Surface): { centre: Point; radiu
   if (surface.degreeU !== 2 || surface.degreeV !== 2 || surface.controlPoints.length !== 5
     || surface.controlPoints.some(row => row.length !== 5)) return;
   const [bottom, , equator, , top] = surface.controlPoints[0];
-  const radius = len(sub(top, bottom)) / 2;
-  const centre = add(bottom, scale(sub(top, bottom), 0.5));
+  const radius = dist(top, bottom) / 2;
+  const centre = addScaled(bottom, sub(top, bottom), 0.5);
   let maxCoord = 1;
   for (const row of surface.controlPoints) for (const pt of row) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
   const roundoff = UNIT_ROUNDOFF * maxCoord;
   if (!(radius > 0) || !(roundoff < radius * 1e-9)) return;
-  const pole = unit(sub(top, bottom)), start = unit(sub(equator, centre)), inside = unit(sub(surface.controlPoints[2][2], centre));
+  const pole = dir3(top, bottom), start = dir3(equator, centre), inside = dir3(surface.controlPoints[2][2], centre);
   if (Math.abs(dot(pole, start)) > UNIT_ROUNDOFF || Math.abs(dot(pole, inside)) > UNIT_ROUNDOFF
     || Math.abs(dot(start, inside)) > UNIT_ROUNDOFF) return;
-  const directions = [start, add(start, inside), inside, sub(inside, start), scale(start, -1)];
+  const directions = [start, add(start, inside), inside, sub(inside, start), neg(start)];
   if (!matchesHalfTurn(surface, roundoff, 'sphere', (u, v) =>
-    add(centre, add(scale(pole, radius * SPHERE_HEIGHTS[v]), scale(directions[u], radius * SPHERE_RADII[v]))))) return;
+    add(centre, addScaled(scale(pole, radius * SPHERE_HEIGHTS[v]), directions[u], radius * SPHERE_RADII[v])))) return;
   const orientation = Math.sign(dot(cross(pole, start), inside));
   return { centre, radius, inside, orientation };
 }
@@ -60,8 +60,8 @@ function sideOf(hull: PatchHull, axis: number, plane: number, roundoff: number):
 }
 
 function halfTurnDirections(p: Point, centre: Point, meridian: Point, normal: Point): readonly Point[] {
-  const m = scale(meridian, dot(sub(p, centre), meridian) < 0 ? -1 : 1);
-  return [m, add(m, normal), normal, sub(normal, m), scale(m, -1)];
+  const m = scale(meridian, dotSub(p, centre, meridian) < 0 ? -1 : 1);
+  return [m, add(m, normal), normal, sub(normal, m), neg(m)];
 }
 
 /** Opposed native half-turn patches can intersect only at isolated meridian crossings. */
@@ -76,12 +76,12 @@ export function isolatedSphereConeSeams(sphere: PatchHull, cone: PatchHull, sr: 
     || Math.min(Math.abs(cp.p[0]), Math.abs(cp.q[0])) > roundoff
     || Math.abs(cp.p[0] - cp.q[0]) <= tol || Math.abs(cp.p[1] - cp.q[1]) <= tol
     || !cr.a.some(v => Math.abs(v) === 1) || cr.a.some(v => v !== 0 && Math.abs(v) !== 1) || len(cross(cr.a, sr.a)) !== 0) return false;
-  const centre = add(sr.c, scale(sr.a, sp.c[1]));
+  const centre = addScaled(sr.c, sr.a, sp.c[1]);
   const sphereRow = sphere.S.controlPoints[0], coneRow = cone.S.controlPoints[0];
   if (sphereRow?.length !== 5 || coneRow?.length !== 2) return false;
-  const poleSign = dot(sub(sphereRow[4] as Point, sphereRow[0] as Point), sr.a) < 0 ? -1 : 1;
+  const poleSign = dotSub(sphereRow[4] as Point, sphereRow[0] as Point, sr.a) < 0 ? -1 : 1;
   const base = Math.abs(cp.p[0]) > Math.abs(cp.q[0]) ? 0 : 1;
-  const coneBase = add(cr.c, scale(cr.a, (base ? cp.q : cp.p)[1]));
+  const coneBase = addScaled(cr.c, cr.a, (base ? cp.q : cp.p)[1]);
   for (let axis = 0; axis < 3; axis++) {
     const plane = cr.c[axis];
     if (cr.a[axis] !== 0 || Math.abs(centre[axis] - plane) > roundoff) continue;
@@ -90,13 +90,13 @@ export function isolatedSphereConeSeams(sphere: PatchHull, cone: PatchHull, sr: 
     const normal = AXES[axis];
     const meridian = cross(cr.a, normal), sphereDirections = halfTurnDirections(sphereRow[2] as Point, centre, meridian, scale(normal, side));
     const coneDirections = halfTurnDirections(coneRow[base] as Point, coneBase, meridian, scale(normal, -side));
-    if (!matchesHalfTurn(sphere.S, roundoff, 'sphere', (u, v) => add(centre, add(scale(sr.a, poleSign * sp.r * SPHERE_HEIGHTS[v]), scale(sphereDirections[u], sp.r * SPHERE_RADII[v]))))) continue;
+    if (!matchesHalfTurn(sphere.S, roundoff, 'sphere', (u, v) => add(centre, addScaled(scale(sr.a, poleSign * sp.r * SPHERE_HEIGHTS[v]), sphereDirections[u], sp.r * SPHERE_RADII[v])))) continue;
     if (!matchesHalfTurn(cone.S, roundoff, 'cone', (u, v) => {
       const p = v ? cp.q : cp.p;
-      return add(cr.c, add(scale(cr.a, p[1]), scale(coneDirections[u], p[0])));
+      return add(cr.c, addScaled(scale(cr.a, p[1]), coneDirections[u], p[0]));
     })) continue;
     // The two straight generators must meet the meridian circle transversely and away from poles and endpoints.
-    const poles = [sub(centre, scale(sr.a, sp.r)), add(centre, scale(sr.a, sp.r))];
+    const poles = [subScaled(centre, sr.a, sp.r), addScaled(centre, sr.a, sp.r)];
     let crossings = 0;
     for (const row of [cone.S.controlPoints[0], cone.S.controlPoints[4]]) {
       const from = row[0] as Point, to = row[1] as Point, direction = sub(to, from), delta = sub(from, centre);
@@ -108,8 +108,8 @@ export function isolatedSphereConeSeams(sphere: PatchHull, cone: PatchHull, sr: 
       const root = Math.sqrt(discriminant), pad = roundoff / Math.sqrt(a);
       for (const t of [(-b - root) / a, (-b + root) / a]) {
         if (t < -pad || t > 1 + pad) continue;
-        const x = add(from, scale(direction, t));
-        const near = (p: Point) => len(sub(x, p)) <= 100 * tol;
+        const x = addScaled(from, direction, t);
+        const near = (p: Point) => dist(x, p) <= 100 * tol;
         if (near(from) || near(to) || poles.some(near)) return false;
         crossings++;
       }

@@ -1,5 +1,5 @@
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { len, sub } from '../core/vec3.js';
+import { dist } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 
@@ -16,7 +16,7 @@ export function circularBoundaryDirection(edge: Curve, boundary: Curve, roundoff
   }) && edge.weights.every((weight, i) => {
     const j = reverse ? edge.weights.length - 1 - i : i, first = reverse ? boundary.weights.at(-1)! : boundary.weights[0];
     return Math.abs(weight / edge.weights[0] - boundary.weights[j] / first) <= 64 * Number.EPSILON
-      && len(sub(edge.controlPoints[i], boundary.controlPoints[j])) <= roundoff;
+      && dist(edge.controlPoints[i], boundary.controlPoints[j]) <= roundoff;
   });
   const forward = same(false), reversed = same(true);
   if (forward !== reversed) return forward ? 1 : -1;
@@ -64,8 +64,8 @@ export function rulingDirection(edge: Curve, poles: readonly Point[], roundoff: 
     || edge.weights[0] !== edge.weights[1] || edge.knots.length !== 4 || poles.length !== 2) return;
   const [start, end] = curveDomain(edge);
   if (!(start < end) || edge.knots[0] !== start || edge.knots[1] !== start || edge.knots[2] !== end || edge.knots[3] !== end) return;
-  const forward = edge.controlPoints.every((point, i) => len(sub(point, poles[i])) <= roundoff);
-  const reverse = edge.controlPoints.every((point, i) => len(sub(point, poles[1 - i])) <= roundoff);
+  const forward = edge.controlPoints.every((point, i) => dist(point, poles[i]) <= roundoff);
+  const reverse = edge.controlPoints.every((point, i) => dist(point, poles[1 - i]) <= roundoff);
   if (forward !== reverse) return forward ? 1 : -1;
 }
 
@@ -94,7 +94,7 @@ export function nativeRulingMatches(edge: Curve, surface: Surface, binding: Curv
   return expected !== undefined && binding.degree === 1 && binding.controlPoints.length === 2
     && binding.weights.length === 2 && binding.weights[0] === binding.weights[1]
     && binding.knots.length === expected.knots.length && binding.knots.every((k, i) => k === expected.knots[i])
-    && binding.controlPoints.every((point, i) => len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON);
+    && binding.controlPoints.every((point, i) => dist(point, expected.controlPoints[i]) <= 512 * Number.EPSILON);
 }
 
 /** A whole inherited line in an affine planar chart. Solve its coefficients, without fitting a curve. */

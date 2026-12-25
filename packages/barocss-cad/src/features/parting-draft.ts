@@ -14,13 +14,14 @@ import {
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import { evaluateCurve } from '../core/math.js';
-import { dot, unit } from '../core/vec3.js';
+import { dot, unit, dist } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftPlanarWallGroup } from './planar-group-draft.js';
 import { draftTangentCurvedWallGroup } from './tangent-curved-draft.js';
 import { draftCircularWallIfAdmitted } from './bored-cap-offset.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Fail = (
   code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
@@ -103,10 +104,10 @@ function isPartingCapFace(brep: Brep, face: Brep['faces'][number], axis: Point, 
   const g = faceGeometry(face);
   if (g.kind !== 'plane') return false;
   if (dot(g.n, axis) * expectedSign < 1 - 1e-5) return false;
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  const vertById = new Map(brep.vertices.map(v => [v.id, v]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
+  const vertById = indexById(brep.vertices);
   for (const lid of face.loops) {
     const lp = loopById.get(lid);
     if (!lp) continue;
@@ -124,7 +125,7 @@ function isPartingCapFace(brep: Brep, face: Brep['faces'][number], axis: Point, 
 }
 
 function dist3(a: Point, b: Point): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function edgeMidpoint(curve: Curve): Point {
@@ -164,10 +165,10 @@ function stitchPartingHalves(
   // 1) Collect all kept vertices from lower half
   const lowerUsedVerts = new Set<string>();
   const lowerUsedEdges = new Set<string>();
-  const lowerLoopMap = new Map(lowerBrep.loops.map(l => [l.id, l]));
-  const lowerCoedgeMap = new Map(lowerBrep.coedges.map(c => [c.id, c]));
-  const lowerEdgeById = new Map(lowerBrep.edges.map(e => [e.id, e]));
-  const lowerVertById = new Map(lowerBrep.vertices.map(v => [v.id, v]));
+  const lowerLoopMap = indexById(lowerBrep.loops);
+  const lowerCoedgeMap = indexById(lowerBrep.coedges);
+  const lowerEdgeById = indexById(lowerBrep.edges);
+  const lowerVertById = indexById(lowerBrep.vertices);
 
   for (const f of lowerBrep.faces) {
     if (lowerDrop.has(f.id)) continue;
@@ -200,10 +201,10 @@ function stitchPartingHalves(
   // 2) Collect all kept vertices from upper half, welding any vertex on the parting plane
   const upperUsedVerts = new Set<string>();
   const upperUsedEdges = new Set<string>();
-  const upperLoopMap = new Map(upperBrep.loops.map(l => [l.id, l]));
-  const upperCoedgeMap = new Map(upperBrep.coedges.map(c => [c.id, c]));
-  const upperEdgeById = new Map(upperBrep.edges.map(e => [e.id, e]));
-  const upperVertById = new Map(upperBrep.vertices.map(v => [v.id, v]));
+  const upperLoopMap = indexById(upperBrep.loops);
+  const upperCoedgeMap = indexById(upperBrep.coedges);
+  const upperEdgeById = indexById(upperBrep.edges);
+  const upperVertById = indexById(upperBrep.vertices);
 
   for (const f of upperBrep.faces) {
     if (upperDrop.has(f.id)) continue;

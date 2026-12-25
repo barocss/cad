@@ -6,13 +6,14 @@ import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFac
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
 import { buildProfileLoop, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { loopDistance2D as loopDist2D, pointInLoop2D } from './drafted-extrusion.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type Fail = (
   code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
@@ -21,21 +22,6 @@ type Fail = (
 ) => never;
 
 type Chart = NonNullable<ReturnType<typeof affineChart>>;
-
-function pullBasis(d: Point): readonly [Point, Point, Point] {
-  const n = unit(d);
-  // Exact bases for signed cardinal pulls avoid trigonometric roundoff.
-  if (Math.abs(n[2] - 1) <= 1e-15) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  if (Math.abs(n[2] + 1) <= 1e-15) return [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
-  if (Math.abs(n[0] - 1) <= 1e-15) return [[0, 1, 0], [0, 0, 1], [1, 0, 0]];
-  if (Math.abs(n[0] + 1) <= 1e-15) return [[0, 1, 0], [0, 0, -1], [-1, 0, 0]];
-  if (Math.abs(n[1] - 1) <= 1e-15) return [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
-  if (Math.abs(n[1] + 1) <= 1e-15) return [[0, 0, 1], [-1, 0, 0], [0, -1, 0]];
-  const ref: Point = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit(cross(ref, n));
-  const e2 = cross(n, e1);
-  return [e1, e2, n];
-}
 
 function segmentFromEdge2D(
   edge: BrepEdge,
@@ -93,11 +79,11 @@ export function draftPlanarWallGroup(
     return undefined;
   }
   const [e1, e2, d] = pullBasis(pullDir);
-  const vMap = new Map(brep.vertices.map(v => [v.id, v.point]));
-  const eMap = new Map(brep.edges.map(e => [e.id, e]));
-  const lMap = new Map(brep.loops.map(l => [l.id, l]));
-  const cMap = new Map(brep.coedges.map(c => [c.id, c]));
-  const fMap = new Map(brep.faces.map(f => [f.id, f]));
+  const vMap = indexFieldById(brep.vertices, 'point');
+  const eMap = indexById(brep.edges);
+  const lMap = indexById(brep.loops);
+  const cMap = indexById(brep.coedges);
+  const fMap = indexById(brep.faces);
 
   const resolved: BrepFace[] = [];
   const seenIds = new Set<string>();
@@ -126,7 +112,7 @@ export function draftPlanarWallGroup(
     const n = chart.normal;
     if (Math.abs(dot(n, d)) > 1e-9) return undefined;
     // Project out any floating-point normal component along d so n is strictly perpendicular to d.
-    const nPerp = unit(sub(n, scale(d, dot(n, d))));
+    const nPerp = unit(subScaled(n, d, dot(n, d)));
     const info = { face, chart, normal: nPerp, origin: chart.origin };
     wallInfo.set(face.id, info);
     return info;
@@ -188,7 +174,7 @@ export function draftPlanarWallGroup(
       if (sa !== sb) {
         // Vertical rail edge: must be parallel to d!
         const delta = sub(b, a);
-        const perp = sub(delta, scale(d, dot(delta, d)));
+        const perp = subScaled(delta, d, dot(delta, d));
         if (len(perp) > roundoff0) return undefined;
         railEdges.add(e.id);
         railsOnFace++;
@@ -253,7 +239,7 @@ export function draftPlanarWallGroup(
       if (Math.abs(det) <= 64 * Number.EPSILON) {
         // Collinear selected walls sharing the same normal can shift uniformly; otherwise refuse.
         if (selA && selB && dot(wA.normal, wB.normal) > 1 - 1e-9) {
-          nextPt = add(oldPt, scale(wA.normal, shiftA));
+          nextPt = addScaled(oldPt, wA.normal, shiftA);
         } else {
           return fail('GEOMETRY', 'Draft cannot intersect parallel adjacent wall supports.', {
             diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
@@ -261,11 +247,11 @@ export function draftPlanarWallGroup(
           });
         }
       } else {
-        const rhsA = shiftA - dot(sub(oldPt, wA.origin), wA.normal);
-        const rhsB = shiftB - dot(sub(oldPt, wB.origin), wB.normal);
+        const rhsA = shiftA - dotSub(oldPt, wA.origin, wA.normal);
+        const rhsB = shiftB - dotSub(oldPt, wB.origin, wB.normal);
         const alpha = (rhsA * b2 - rhsB * a2) / det;
         const beta = (a1 * rhsB - b1 * rhsA) / det;
-        nextPt = add(oldPt, add(scale(e1, alpha), scale(e2, beta)));
+        nextPt = add(oldPt, addScaled(scale(e1, alpha), e2, beta));
       }
       const existing = moved.get(vid);
       if (existing && dist(existing, nextPt) > roundoff0) {
@@ -456,8 +442,8 @@ export function draftPlanarWallGroup(
               if (selectedSet.has(face.id)) {
                 const w = wallInfo.get(face.id)!;
                 const lift = (p: Point): Point => {
-                  const distOff = dot(sub(p, w.origin), w.normal) - shiftAt(dot(p, d));
-                  return add(p, scale(w.normal, -distOff));
+                  const distOff = dotSub(p, w.origin, w.normal) - shiftAt(dot(p, d));
+                  return addScaled(p, w.normal, -distOff);
                 };
                 seed = affineChart({ ...origChart.surface, controlPoints: origChart.surface.controlPoints.map(row => row.map(lift)) }, face.sense);
               }
@@ -483,7 +469,7 @@ export function draftPlanarWallGroup(
             bodies: [{ id: brep.bodies[0].id, kind: 'solid', shells: [{ id: brep.shells[0].id, closed: true, faces: rebuiltFaces }] }],
           });
           const fNameMap = new Map(collapsed.faces.map(f => [f.id, f.name ?? f.id]));
-          const lFaceMap = new Map(collapsed.loops.map(l => [l.id, l.face]));
+          const lFaceMap = indexFieldById(collapsed.loops, 'face');
           const edgeFaceNames = new Map<string, string[]>();
           for (const co of collapsed.coedges) {
             const list = edgeFaceNames.get(co.edge) ?? [];
@@ -576,7 +562,7 @@ export function draftPlanarWallGroup(
     const poles = edge.vertices.map((vid, idx) => moved.get(vid) ?? edge.curve.controlPoints[idx]);
     return { ...edge, curve: { ...edge.curve, controlPoints: poles } };
   });
-  const newEdgeById = new Map(edges.map(e => [e.id, e]));
+  const newEdgeById = indexById(edges);
 
   // Rebuild planar surface charts for every affected wall and cap face.
   const changedFaces = new Map<string, BrepFace>();
@@ -600,8 +586,8 @@ export function draftPlanarWallGroup(
     if (isSelected) {
       const w = wallInfo.get(face.id)!;
       const lift = (p: Point): Point => {
-        const distOff = dot(sub(p, w.origin), w.normal) - shiftAt(dot(p, d));
-        return add(p, scale(w.normal, -distOff));
+        const distOff = dotSub(p, w.origin, w.normal) - shiftAt(dot(p, d));
+        return addScaled(p, w.normal, -distOff);
       };
       seed = affineChart({
         ...origChart.surface,
@@ -614,11 +600,11 @@ export function draftPlanarWallGroup(
 
     if (isSelected) {
       const w = wallInfo.get(face.id)!;
-      const expectedNormal = unit(add(w.normal, scale(d, slope)));
+      const expectedNormal = unit(addScaled(w.normal, d, slope));
       const poles = fitted.surface.controlPoints.flat();
       const supportRoundoff = 64 * Number.EPSILON * Math.max(extent, geometryScaleMM(poles));
-      if (len(sub(fitted.normal, expectedNormal)) > 128 * Number.EPSILON
-        || poles.some(pt => Math.abs(dot(sub(pt, w.origin), w.normal) - shiftAt(dot(pt, d))) > supportRoundoff)) {
+      if (dist(fitted.normal, expectedNormal) > 128 * Number.EPSILON
+        || poles.some(pt => Math.abs(dotSub(pt, w.origin, w.normal) - shiftAt(dot(pt, d))) > supportRoundoff)) {
         return fail('GEOMETRY', 'Draft cannot preserve a selected wall support normal.');
       }
     }

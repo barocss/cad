@@ -5,7 +5,7 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Curve, FacetPatch, Point, Surface, XY } from '../types.js';
-import { add, cross, dist, dot, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, sub, unit, dotSub, dist2, clamp, len, triCross, lerp } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
 import {
   beginStrictLensKey,
@@ -18,6 +18,7 @@ import {
   strictFaceKey,
 } from './brep-check-cache.js';
 import { checkClosedSolidPinchAndCurvedSelfTouch } from './brep-check-pinch.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 /** Every polyline edge vertex of a facet face is one of its patch's vertices (exactly). */
 function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (kind: string, detail: string) => void): void {
@@ -71,10 +72,10 @@ interface Mapper { uv(p: Point, hint: XY | null): XY; gap(p: Point, q: XY): numb
 export function planeMapper(face: BrepFace): Mapper | null {
   const S = face.surface as Surface;
   if (S.degreeU !== 1 || S.degreeV !== 1 || S.controlPoints.length !== 2 || S.controlPoints[0].length !== 2) return null;
-  const [[p00, p01], [p10]] = S.controlPoints, u = sub(p10, p00), v = sub(p01, p00), n = cross(u, v), l = Math.hypot(n[0], n[1], n[2]);
+  const [[p00, p01], [p10]] = S.controlPoints, u = sub(p10, p00), v = sub(p01, p00), n = cross(u, v), l = len(n);
   if (!(l > 0) || Math.hypot(...sub(S.controlPoints[1][1], add(p10, v))) > 1e-9 * Math.max(1, Math.hypot(...u), Math.hypot(...v))) return null;
   const nn: Point = [n[0] / l, n[1] / l, n[2] / l], e1 = unit(u), e2 = cross(nn, e1);
-  return { uv: p => { const d = sub(p, p00); return [dot(d, e1), dot(d, e2)]; }, gap: p => Math.abs(dot(sub(p, p00), nn)), closed: false, planar: true, ku: 1, kv: 1 };
+  return { uv: p => { const d = sub(p, p00); return [dot(d, e1), dot(d, e2)]; }, gap: p => Math.abs(dotSub(p, p00, nn)), closed: false, planar: true, ku: 1, kv: 1 };
 }
 
 const _lmQ = new Float64Array(3);
@@ -115,7 +116,7 @@ export function surfaceMapper(face: BrepFace): Mapper {
     uv: (p, hint) => nearestUV(atInto, U, V, activeSeeds, p, hint, stopTol),
     gap: (p, q) => {
       atInto(q[0], q[1], _gapQ);
-      return Math.hypot(_gapQ[0] - p[0], _gapQ[1] - p[1], _gapQ[2] - p[2]);
+      return dist(_gapQ, p);
     },
     closed,
     planar: false,
@@ -207,8 +208,8 @@ function descend(
     for (let tries = 0; tries < 12 && !moved; tries++) {
       const d11 = g11 + lambda * sc, d22 = g22 + lambda * sc, det = d11 * d22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) { lambda *= 10; continue; }
-      const na = Math.min(u1, Math.max(u0, a + (r1 * d22 - r2 * g12) / det));
-      const nb = Math.min(v1, Math.max(v0, b + (d11 * r2 - g12 * r1) / det));
+      const na = clamp(a + (r1 * d22 - r2 * g12) / det, u0, u1);
+      const nb = clamp(b + (d11 * r2 - g12 * r1) / det, v0, v1);
       atInto(na, nb, _lmNq);
       const nqx = _lmNq[0], nqy = _lmNq[1], nqz = _lmNq[2];
       const nf = (nqx - px) * (nqx - px) + (nqy - py) * (nqy - py) + (nqz - pz) * (nqz - pz);
@@ -234,7 +235,7 @@ function planarWidth(rings: readonly XY[][], perimeter: number): number {
 }
 /** Scale admission shares strict's planar-width test without curved Newton/lens checks. */
 export function planarScaleSliver(brep: Brep): string | undefined {
-  const loops = new Map(brep.loops.map(x => [x.id, x])), coedges = new Map(brep.coedges.map(x => [x.id, x])), edges = new Map(brep.edges.map(x => [x.id, x]));
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
   for (const face of brep.faces) {
     if (face.surface.kind === 'facets') continue;
     const mapper = planeMapper(face); if (!mapper) continue;
@@ -476,15 +477,15 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         const p00 = s.controlPoints[0][0];
         const p10 = s.controlPoints[s.controlPoints.length - 1][0];
         const p01 = s.controlPoints[0][s.controlPoints[0].length - 1];
-        const nVec = cross(sub(p10, p00), sub(p01, p00));
-        const nLen = Math.hypot(nVec[0], nVec[1], nVec[2]);
+        const nVec = triCross(p00, p10, p01);
+        const nLen = len(nVec);
         if (nLen > 1e-12) {
           const candN: Point = [nVec[0] / nLen, nVec[1] / nLen, nVec[2] / nLen];
           let flat = true;
           const flatTol = Math.max(1e-6, fTol);
           outerFlat: for (let r = 0; r < s.controlPoints.length; r++) {
             for (let c = 0; c < s.controlPoints[r].length; c++) {
-              if (Math.abs(dot(sub(s.controlPoints[r][c], p00), candN)) > flatTol) {
+              if (Math.abs(dotSub(s.controlPoints[r][c], p00, candN)) > flatTol) {
                 flat = false;
                 break outerFlat;
               }
@@ -609,7 +610,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         const ax = poly[j][0], ay = poly[j][1];
         const dx = poly[i][0] - ax, dy = poly[i][1] - ay;
         const l2 = dx * dx + dy * dy;
-        const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+        const t = l2 > 1e-24 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
         const ex = px - (ax + dx * t), ey = py - (ay + dy * t);
         const d2 = ex * ex + ey * ey;
         if (d2 < best) best = d2;
@@ -661,7 +662,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
             const dx = b[0] - a[0], dy = b[1] - a[1];
             const l2 = dx * dx + dy * dy;
             const chord = Math.sqrt(l2);
-            const tProj = l2 > 1e-24 ? Math.max(0, Math.min(1, ((pu - a[0]) * dx + (pv - a[1]) * dy) / l2)) : 0;
+            const tProj = l2 > 1e-24 ? clamp(((pu - a[0]) * dx + (pv - a[1]) * dy) / l2, 0, 1) : 0;
             const distToChord = Math.hypot(pu - (a[0] + dx * tProj), pv - (a[1] + dy * tProj));
             if (distToChord <= chord + bndTol * 4) {
               const subSteps = 64;
@@ -827,7 +828,7 @@ function evalClampedFast(c: Curve, frac: number): Point {
     const p0 = cp[0], p1 = cp[1];
     if (frac <= 0) return p0;
     if (frac >= 1) return p1;
-    return [p0[0] + (p1[0] - p0[0]) * frac, p0[1] + (p1[1] - p0[1]) * frac, p0[2] + (p1[2] - p0[2]) * frac];
+    return lerp(p0, p1, frac);
   }
   const p0 = cp[0], p1 = cp[1], p2 = cp[2];
   if (frac <= 0) return p0;
@@ -863,14 +864,7 @@ export function untouchedBooleanSelfTouchIssue(brep: Brep): string | null {
   const needEdgeOnFace = hasClosedShell && brep.faces.length >= 4;
   const needPinch = hasClosedSolid && brep.faces.length >= 2;
   if (!needEdgeOnFace && !needPinch) return null;
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edges = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
-  const vertices = new Map<string, Brep['vertices'][number]>();
-  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i]);
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges), vertices = indexById(brep.vertices);
   let issue: string | null = null;
   const capture = (_kind: string, detail: string) => { if (issue === null) issue = detail; };
   if (needEdgeOnFace) {
@@ -895,14 +889,7 @@ export function closedSolidPinchOrSelfTouchIssue(brep: Brep): string | null {
     if (brep.bodies[bi].kind === 'solid') { hasClosedSolid = true; break; }
   }
   if (!hasClosedSolid || brep.faces.length < 2) return null;
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edges = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
-  const vertices = new Map<string, Brep['vertices'][number]>();
-  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i]);
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges), vertices = indexById(brep.vertices);
   let issue: string | null = null;
   checkClosedSolidPinchAndCurvedSelfTouch(
     { normalAt, planeMapper, segmentDistance, surfaceMapper },
@@ -919,14 +906,7 @@ export function closedSolidPinchOrSelfTouchIssue(brep: Brep): string | null {
 /** Returns the first closed-shell non-incident edge lying on the interior of a planar face, or null if manifold. */
 export function edgeOnFaceShellSelfTouchIssue(brep: Brep): string | null {
   if (!brep.shells.some(s => s.closed) || brep.faces.length < 4) return null;
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edges = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
-  const vertices = new Map<string, Brep['vertices'][number]>();
-  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i]);
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges), vertices = indexById(brep.vertices);
   let issue: string | null = null;
   checkClosedShellEdgeOnFaceSelfTouch(
     brep,
@@ -965,12 +945,7 @@ export function coincidentShellVertexIssue(brep: Brep): string | null {
     }
     if (!hasCoincident) return null;
   }
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edges = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
   let issue: string | null = null;
   checkCoincidentShellVertices(brep, { loops, coedges, edges }, (_kind, detail) => {
     if (issue === null) issue = detail;
@@ -1015,22 +990,22 @@ function lensGap(
     // real G1 transition between two distinct surfaces, never a D102 seam between patches of one smooth surface (#4394).
     if (facePlanar !== (planeMapper(other) !== null)) return false;
     const [t0, t1] = curveDomain(e.curve), x = curveEvaluator(e.curve)((t0 + t1) / 2), n1 = normalAt(face, x), n2 = normalAt(other, x);
-    return !!n1 && !!n2 && Math.acos(Math.min(1, Math.abs(n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]))) < 1e-4;
+    return !!n1 && !!n2 && Math.acos(Math.min(1, Math.abs(dot(n1, n2)))) < 1e-4;
   });
   return seam ? { gap, chord } : null;
 }
 /** A face's unit normal (either way) at its point nearest x: a plane's, else by differences at its parameters there. */
 export function normalAt(face: Brep['faces'][number], x: Point): Point | null {
   const S = face.surface as Surface, plane = planeMapper(face);
-  if (plane) { const [[p00, p01], [p10]] = S.controlPoints, n = cross(sub(p10, p00), sub(p01, p00)), l = Math.hypot(n[0], n[1], n[2]); return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null; }
+  if (plane) { const [[p00, p01], [p10]] = S.controlPoints, n = triCross(p00, p10, p01), l = len(n); return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null; }
   const q = surfaceMapper(face).uv(x, null), at = surfaceEvaluator(S), { u: U, v: V } = surfaceDomain(S), hu = 1e-6 * (U[1] - U[0]), hv = 1e-6 * (V[1] - V[0]);
   const ua = Math.min(U[1], q[0] + hu), ub = Math.max(U[0], q[0] - hu), va = Math.min(V[1], q[1] + hv), vb = Math.max(V[0], q[1] - hv);
-  const du = sub(at(ua, q[1]), at(ub, q[1])), dv = sub(at(q[0], va), at(q[0], vb)), n = cross(du, dv), l = Math.hypot(n[0], n[1], n[2]);
+  const du = sub(at(ua, q[1]), at(ub, q[1])), dv = sub(at(q[0], va), at(q[0], vb)), n = cross(du, dv), l = len(n);
   return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null;
 }
 export function segmentDistance(x: Point, a: Point, b: Point): number {
-  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-  const t = l2 > 0 ? Math.max(0, Math.min(1, ((x[0] - a[0]) * d[0] + (x[1] - a[1]) * d[1] + (x[2] - a[2]) * d[2]) / l2)) : 0;
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l2 = dot(d, d);
+  const t = l2 > 0 ? clamp(((x[0] - a[0]) * d[0] + (x[1] - a[1]) * d[1] + (x[2] - a[2]) * d[2]) / l2, 0, 1) : 0;
   return Math.hypot(x[0] - a[0] - t * d[0], x[1] - a[1] - t * d[1], x[2] - a[2] - t * d[2]);
 }
 
@@ -1143,4 +1118,4 @@ function meet(a: XY, b: XY, c: XY, d: XY): boolean {
   return on(a, b, c, o1) || on(a, b, d, o2) || on(c, d, a, o3) || on(c, d, b, o4);
 }
 const polygonArea = (r: readonly XY[]) => { let s = 0; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
-const dist2d = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const dist2d = (a: XY, b: XY) => dist2(a, b);

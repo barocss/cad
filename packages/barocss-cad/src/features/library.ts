@@ -7,6 +7,8 @@
 import type { CadPartFeature } from '../part/part-model.js';
 import { KernelError } from '../core/barocss-error.js';
 import { unitNamedField } from '../document/unit-named.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { dot } from '../core/vec3.js';
 
 export type CadLibraryErrorCode = 'FORMAT' | 'PARAMETER' | 'EXPRESSION' | 'REFERENCE' | 'RECIPE' | 'VERSION';
 export class CadLibraryError extends KernelError {
@@ -550,7 +552,7 @@ export function instantiateLibraryPart(lib: CadLibrary, partId: string, options:
   }
   if (part.simplified) warnings.push(`${part.name}: simplified internals — not for structural calculation`);
   const kept = part.recipe.filter(f => !f.when || evaluateLibraryExpression(exprs.get(`when:${f.id}`)!, values, `${where}:${f.id}.when`) !== 0);
-  const keptIds = new Set(kept.map(f => f.id)), rename = (id: string) => `${prefix}_${id}`, byId = new Map(part.recipe.map(f => [f.id, f]));
+  const keptIds = new Set(kept.map(f => f.id)), rename = (id: string) => `${prefix}_${id}`, byId = indexById(part.recipe);
   // (A reference to a step left out by its `when` — an optional finish or cut — is to the body that step would have
   // changed: back along its `target` to a kept feature; a left-out step that makes a body has none, refused.)
   const resolve = (ref: string, at: string): string => {
@@ -572,7 +574,7 @@ export function instantiateLibraryPart(lib: CadLibrary, partId: string, options:
   const interfaces = (part.interfaces ?? []).filter(itf => !itf.when || evaluateLibraryExpression(exprs.get(`itfwhen:${itf.id}`)!, values, `${where}.${itf.id}.when`) !== 0).map(itf => {
     const out = { ...(substituteInterface(itf, values, exprs, where) as Record<string, unknown>), id: itf.id, role: itf.role } as unknown as CadLibraryInterface;
     const z = out.frame.z as number[], x = out.frame.x as number[], nz = Math.hypot(...z), nx = Math.hypot(...x);
-    if (!(nz > 0 && nx > 0) || Math.abs(z[0] * x[0] + z[1] * x[1] + z[2] * x[2]) > 1e-9 * nz * nx) throw new CadLibraryError('RECIPE', `${where}.${itf.id}`, 'frame z and x must be non-zero and perpendicular');
+    if (!(nz > 0 && nx > 0) || Math.abs(dot(z, x)) > 1e-9 * nz * nx) throw new CadLibraryError('RECIPE', `${where}.${itf.id}`, 'frame z and x must be non-zero and perpendicular');
     const faces = itf.faces ? Object.fromEntries(Object.entries(itf.faces).map(([k, name]) => { const [id, ...rest] = name.split('.'); return [k, keptIds.has(id) ? [rename(id), ...rest].join('.') : name]; })) : undefined;
     const kept = { ...out, ...(faces ? { faces } : {}) } as Record<string, unknown>; delete kept.when;
     return kept as unknown as CadLibraryInterface;

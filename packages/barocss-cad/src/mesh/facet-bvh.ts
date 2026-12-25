@@ -6,6 +6,7 @@
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import type { FacetPatch, Point } from '../types.js';
 import { triangleBvh, type TriangleBvh } from './triangle-bvh.js';
+import { len } from '../core/vec3.js';
 
 export type FacetPointClass = 'inside' | 'outside' | 'on';
 
@@ -38,7 +39,7 @@ function buildFacetBvh(brep: Brep): FacetBvh {
 }
 
 /** Ray directions tried in turn (unit, irrational components: not along any axis or common diagonal). */
-const DIRECTIONS = [[0.5773, 0.6007, 0.5531], [-0.4352, 0.7934, 0.4256], [0.6913, -0.3418, 0.6366], [-0.2672, -0.5389, 0.7988], [0.8123, 0.4977, -0.3042], [-0.7311, 0.1873, -0.6560], [0.1391, -0.9134, -0.3826], [0.3529, 0.2214, -0.9091]].map(d => { const l = Math.hypot(d[0], d[1], d[2]); return [d[0] / l, d[1] / l, d[2] / l]; });
+const DIRECTIONS = [[0.5773, 0.6007, 0.5531], [-0.4352, 0.7934, 0.4256], [0.6913, -0.3418, 0.6366], [-0.2672, -0.5389, 0.7988], [0.8123, 0.4977, -0.3042], [-0.7311, 0.1873, -0.6560], [0.1391, -0.9134, -0.3826], [0.3529, 0.2214, -0.9091]].map(d => { const l = len(d); return [d[0] / l, d[1] / l, d[2] / l]; });
 let stack = new Int32Array(256);
 /** The last ray's outcome: crossings, or −1 when it grazed (an edge, a vertex, a triangle edge-on), or −2 when the point is on a triangle. */
 function cast(b: FacetBvh, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, tol: number): number {

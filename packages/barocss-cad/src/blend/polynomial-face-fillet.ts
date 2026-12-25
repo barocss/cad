@@ -2,7 +2,7 @@ import { BrepError, checkBrep, type Brep, type BrepFace, type BrepLoop, type Bre
 import { booleanAnalyticTraced } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { dot, len, scale, sub, unit } from '../core/vec3.js';
+import { dot, len, scale, sub, unit, neg } from '../core/vec3.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { normalOn, ringFillet, sheetOf, type FilletReport } from './rolling-ball.js';
@@ -504,7 +504,7 @@ export function polynomialFaceFillet(body: Brep, names: readonly [string, string
   }
   requireStrip(before, bridge, supports);
   const surface = admission.curved.surface as Surface, domain = surfaceDomain(surface), sheet = sheetOf(surface, admission.curved.sense);
-  const wA = scale(normalOn(sheet, domain.u[admission.end], domain.v[0]), -1), wB = scale(unit(admission.translation), admission.end === 0 ? 1 : -1);
+  const wA = neg(normalOn(sheet, domain.u[admission.end], domain.v[0])), wB = scale(unit(admission.translation), admission.end === 0 ? 1 : -1);
   if (dot(admission.support.outward, wB) >= -1e-9 || Math.abs(dot(wA, wB)) > 1e-9) return unsupported('only a convex square polynomial corner is supported');
   let size = Math.max(1, radius);
   for (const vertex of body.vertices) size = Math.max(size, len(vertex.point));

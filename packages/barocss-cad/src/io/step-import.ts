@@ -38,6 +38,7 @@ import {
   type StepPatchSplitReport,
 } from './step-solids-internal.js';
 import { tessellatedMeshes } from './step-tessellated-internal.js';
+import { dist } from '../core/vec3.js';
 
 export {
   buildStepBrepCheckDiagnostic,
@@ -431,7 +432,7 @@ export interface ValidationCheck { readonly expected: number | Point; readonly a
  */
 export function compareValidationProperties(expected: StepValidationProperties, actual: { readonly volume: number; readonly area: number; readonly centroid: Point; readonly box: { readonly min: Point; readonly max: Point } }): { readonly volume?: ValidationCheck; readonly area?: ValidationCheck; readonly centroid?: ValidationCheck; readonly ok: boolean } {
   const rel = (e: number, a: number): ValidationCheck => ({ expected: e, actual: a, difference: Math.abs(a - e) / Math.max(Math.abs(e), 1e-300), limit: 0.01, ok: Math.abs(a - e) <= 0.01 * Math.abs(e) });
-  const box = expected.box ?? actual.box, diagonal = Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]);
+  const box = expected.box ?? actual.box, diagonal = dist(box.max, box.min);
   const volume = expected.volume === undefined ? undefined : rel(expected.volume, actual.volume);
   const area = expected.area === undefined ? undefined : rel(expected.area, actual.area);
   const centroid = expected.centroid === undefined ? undefined : (() => { const d = Math.hypot(...[0, 1, 2].map(k => actual.centroid[k] - expected.centroid![k])); return { expected: expected.centroid!, actual: actual.centroid, difference: d, limit: 1e-3 * diagonal, ok: d <= 1e-3 * diagonal }; })();

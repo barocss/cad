@@ -20,6 +20,7 @@ import {
   type ResolvedReviewPinWithLineage,
   type TnpRefResolutionResult,
 } from '../document/crdt-collab.js';
+import { dist, dot } from '../core/vec3.js';
 
 export interface BrepFaceDiffEntry {
   readonly faceId: string;
@@ -159,12 +160,12 @@ function matchFaceAcrossRevisions(
     if (!aSig) continue;
     if (bSig.surfaceKind && aSig.surfaceKind && bSig.surfaceKind !== aSig.surfaceKind) continue;
     if (bSig.normal && aSig.normal) {
-      const nd = bSig.normal[0] * aSig.normal[0] + bSig.normal[1] * aSig.normal[1] + bSig.normal[2] * aSig.normal[2];
+      const nd = dot(bSig.normal, aSig.normal);
       if (nd < 0.98) continue;
     }
     const rB = bSig.relativeCentroid ?? bSig.centroid;
     const rA = aSig.relativeCentroid ?? aSig.centroid;
-    const relDist = Math.hypot(rA[0] - rB[0], rA[1] - rB[1], rA[2] - rB[2]);
+    const relDist = dist(rA, rB);
     if (relDist > 0.25) continue;
     const score = 1 - relDist;
     if (score > bestScore) {

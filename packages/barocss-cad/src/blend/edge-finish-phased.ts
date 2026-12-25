@@ -1,5 +1,5 @@
 // Multi-wave mixed-convexity vertex DAG blending, local setback stars, and descending unequal-radius phases.
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, type Brep } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -19,7 +19,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, unit, dist, neg } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
@@ -66,7 +66,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
   if (kind === 'fillet' && !options.phased) {
     const convexOf = new Map<string, boolean>(), convex = (e: Brep['edges'][number]) => {
       let c = convexOf.get(e.id);
-      if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unit(cross(n, u.sense === 'forward' ? E0.out : scale(E0.out, -1))) }; })); convexOf.set(e.id, c); }
+      if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unit(cross(n, u.sense === 'forward' ? E0.out : neg(E0.out))) }; })); convexOf.set(e.id, c); }
       return c;
     };
     const isPlainCircular = !options.radii && !perEdgeRadii && (!options.shape || options.shape.kind === 'circular');
@@ -286,9 +286,9 @@ export function tryPhasedMixedOrSetbackFillet(params: {
       if (!(u1 > u0)) return false;
       const samples = [0.05, 0.275, 0.5, 0.725, 0.95].map(s => evaluateCurve(cand.curve, u0 + s * (u1 - u0)));
       const span = Math.max(
-        len(sub(samples[4], samples[0])),
-        len(sub(samples[2], samples[0])),
-        len(sub(samples[4], samples[2])),
+        dist(samples[4], samples[0]),
+        dist(samples[2], samples[0]),
+        dist(samples[4], samples[2]),
       );
       if (!(span > 1e-9 * scaleMM)) return false;
       return samples.every(pt => onCurve(orig.curve, pt, matchTol));

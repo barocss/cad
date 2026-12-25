@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, scale, solve3, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Maps } from './brep-check-geometry.js';
@@ -26,32 +26,32 @@ function orientedFaceNormalAt(face: BrepFace, pt: Point): Point | null {
     if (a.kind === 'plane') return unit(a.normal);
     if (a.kind === 'cylinder') {
       const rel = sub(pt, a.origin);
-      const perp = sub(rel, scale(a.axis, dot(rel, a.axis)));
-      const pl = Math.hypot(perp[0], perp[1], perp[2]);
+      const perp = subScaled(rel, a.axis, dot(rel, a.axis));
+      const pl = len(perp);
       return pl > 1e-12 ? scale(perp, a.outward / pl) : null;
     }
     if (a.kind === 'sphere') {
       const rel = sub(pt, a.center);
-      const rl = Math.hypot(rel[0], rel[1], rel[2]);
+      const rl = len(rel);
       return rl > 1e-12 ? scale(rel, a.outward / rl) : null;
     }
     if (a.kind === 'cone') {
       const rel = sub(pt, a.origin);
-      const perp = sub(rel, scale(a.axis, dot(rel, a.axis)));
-      const pl = Math.hypot(perp[0], perp[1], perp[2]);
+      const perp = subScaled(rel, a.axis, dot(rel, a.axis));
+      const pl = len(perp);
       if (!(pl > 1e-12)) return null;
       const er = scale(perp, 1 / pl);
-      const raw = sub(scale(er, Math.cos(a.halfAngle)), scale(a.axis, Math.sin(a.halfAngle)));
+      const raw = subScaled(scale(er, Math.cos(a.halfAngle)), a.axis, Math.sin(a.halfAngle));
       return scale(unit(raw), a.outward);
     }
     if (a.kind === 'torus') {
       const rel = sub(pt, a.center);
-      const perp = sub(rel, scale(a.axis, dot(rel, a.axis)));
-      const pl = Math.hypot(perp[0], perp[1], perp[2]);
+      const perp = subScaled(rel, a.axis, dot(rel, a.axis));
+      const pl = len(perp);
       if (!(pl > 1e-12)) return null;
-      const tc = add(a.center, scale(perp, a.majorRadius / pl));
+      const tc = addScaled(a.center, perp, a.majorRadius / pl);
       const raw = sub(pt, tc);
-      const rl = Math.hypot(raw[0], raw[1], raw[2]);
+      const rl = len(raw);
       return rl > 1e-12 ? scale(raw, a.outward / rl) : null;
     }
   }
@@ -89,38 +89,38 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
     const alongV = S.degreeV === 1;
     const r1 = alongV ? sub(ptAt(0.25, 0.8), ptAt(0.25, 0.2)) : sub(ptAt(0.8, 0.25), ptAt(0.2, 0.25));
     const r2 = alongV ? sub(ptAt(0.75, 0.8), ptAt(0.75, 0.2)) : sub(ptAt(0.8, 0.75), ptAt(0.2, 0.75));
-    const l1 = Math.hypot(r1[0], r1[1], r1[2]), l2 = Math.hypot(r2[0], r2[1], r2[2]);
+    const l1 = len(r1), l2 = len(r2);
     if (l1 > 1e-9 && l2 > 1e-9) {
       const ax: Point = [r1[0] / l1, r1[1] / l1, r1[2] / l1];
       const ax2: Point = [r2[0] / l2, r2[1] / l2, r2[2] / l2];
       const cx = cross(ax, ax2);
-      if (Math.hypot(cx[0], cx[1], cx[2]) <= 1e-5) {
+      if (len(cx) <= 1e-5) {
         const ref = Math.abs(ax[0]) < 0.9 ? BCG_X_AXIS : BCG_Y_AXIS;
         const e1 = unit(cross(ax, ref)), e2 = unit(cross(ax, e1));
         const q0 = alongV ? ptAt(0.15, 0.5) : ptAt(0.5, 0.15);
         const q1 = alongV ? ptAt(0.5, 0.5) : ptAt(0.5, 0.5);
         const q2 = alongV ? ptAt(0.85, 0.5) : ptAt(0.5, 0.85);
-        const x1 = dot(sub(q1, q0), e1), y1 = dot(sub(q1, q0), e2);
-        const x2 = dot(sub(q2, q0), e1), y2 = dot(sub(q2, q0), e2);
+        const x1 = dotSub(q1, q0, e1), y1 = dotSub(q1, q0, e2);
+        const x2 = dotSub(q2, q0, e1), y2 = dotSub(q2, q0, e2);
         const d2 = 2 * (x1 * y2 - y1 * x2);
         if (Math.abs(d2) > 1e-12) {
           const s1 = x1 * x1 + y1 * y1, s2 = x2 * x2 + y2 * y2;
           const ux = (s1 * y2 - y1 * s2) / d2, uy = (x1 * s2 - s1 * x2) / d2;
           const r = Math.hypot(ux, uy);
-          const origin = add(q0, add(scale(e1, ux), scale(e2, uy)));
+          const origin = add(q0, addScaled(scale(e1, ux), e2, uy));
           let ok = r > 1e-9;
           const fitTol = 1e-5 * Math.max(1, r);
           for (let gi = 0; gi < BCG_GRID_3.length && ok; gi++) {
             for (let gj = 0; gj < BCG_GRID_3.length; gj++) {
               const gp = ptAt(BCG_GRID_3[gi], BCG_GRID_3[gj]);
               const d = sub(gp, origin);
-              const perp = sub(d, scale(ax, dot(d, ax)));
-              if (Math.abs(Math.hypot(perp[0], perp[1], perp[2]) - r) > fitTol) { ok = false; break; }
+              const perp = subScaled(d, ax, dot(d, ax));
+              if (Math.abs(len(perp) - r) > fitTol) { ok = false; break; }
             }
           }
           if (ok) {
             const relMid = sub(pMid, origin);
-            const perpMid = sub(relMid, scale(ax, dot(relMid, ax)));
+            const perpMid = subScaled(relMid, ax, dot(relMid, ax));
             const outward: 1 | -1 = dot(nMid, perpMid) >= 0 ? 1 : -1;
             return { kind: 'cylinder', origin, axis: ax, radius: r, outward };
           }
@@ -204,7 +204,7 @@ function pointOnTrimmedSphereFace(
   const q = mapper.uv(pt, null);
   if (mapper.gap(pt, q) > Math.max(tol * 4, 1e-5)) return false;
 
-  const n3 = unit(sub(pt, carrier.center));
+  const n3 = dir3(pt, carrier.center);
   const ref = Math.abs(n3[0]) < 0.9 ? BCG_X_AXIS : BCG_Y_AXIS;
   const e1 = unit(cross(n3, ref));
   const e2 = unit(cross(n3, e1));
@@ -224,7 +224,7 @@ function pointOnTrimmedSphereFace(
       for (let k = 0; k < steps; k++) {
         const frac = ce!.sense === 'forward' ? k / steps : 1 - k / steps;
         const p = ev(t0 + (t1 - t0) * frac);
-        const dir = unit(sub(p, carrier.center));
+        const dir = dir3(p, carrier.center);
         const denom = Math.max(1e-9, 1 + dot(dir, n3));
         poly.push([dot(dir, e1) / denom, dot(dir, e2) / denom]);
       }
@@ -235,7 +235,7 @@ function pointOnTrimmedSphereFace(
     }
   }
   if (outer.length < 3) return false;
-  const anti = sub(carrier.center, scale(n3, carrier.radius));
+  const anti = subScaled(carrier.center, n3, carrier.radius);
   const antiOnPatch = mapper.gap(anti, mapper.uv(anti, null)) <= Math.max(tol * 16, 1e-4 * carrier.radius);
   if (!antiOnPatch) {
     if (!pointInPolyEvenOdd2D(0, 0, outer)) return false;
@@ -263,8 +263,8 @@ function pointOnTrimmedCylinderFace(
 ): boolean {
   const rel = sub(pt, carrier.origin);
   const zP = dot(rel, carrier.axis);
-  const rVec = sub(rel, scale(carrier.axis, zP));
-  const rl = Math.hypot(rVec[0], rVec[1], rVec[2]);
+  const rVec = subScaled(rel, carrier.axis, zP);
+  const rl = len(rVec);
   if (Math.abs(rl - carrier.radius) > tol * 4 || !(rl > 1e-12)) return false;
   if (minDistToFaceBoundaryEdges(face, pt, maps) <= bndTol) return true;
   const e1 = scale(rVec, 1 / rl);
@@ -313,8 +313,8 @@ function cylinderGeneratorIntervals(
   bndTol: number,
 ): [number, number][] {
   const rel0 = sub(p0, carrier.origin);
-  const rVec0 = sub(rel0, scale(carrier.axis, dot(rel0, carrier.axis)));
-  const rl0 = Math.hypot(rVec0[0], rVec0[1], rVec0[2]);
+  const rVec0 = subScaled(rel0, carrier.axis, dot(rel0, carrier.axis));
+  const rl0 = len(rVec0);
   if (!(rl0 > 1e-12)) return [];
   const e1 = scale(rVec0, 1 / rl0);
   const e2 = cross(axis, e1);
@@ -327,7 +327,7 @@ function cylinderGeneratorIntervals(
     for (let ri = 0; ri < cps.length; ri++) {
       const row = cps[ri];
       for (let ci = 0; ci < row.length; ci++) {
-        const t = dot(sub(row[ci], p0), axis);
+        const t = dotSub(row[ci], p0, axis);
         if (t < tMin) tMin = t;
         if (t > tMax) tMax = t;
       }
@@ -351,13 +351,13 @@ function cylinderGeneratorIntervals(
       let prev = ev(t0);
       let dPrev = sub(prev, carrier.origin);
       let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
-      let tPrev = dot(sub(prev, p0), axis);
+      let tPrev = dotSub(prev, p0, axis);
       if (Math.abs(thPrev) <= angTol) stations.push(tPrev);
       for (let k = 1; k <= steps; k++) {
         const cur = ev(t0 + ((t1 - t0) * k) / steps);
         const dCur = sub(cur, carrier.origin);
         const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
-        const tCur = dot(sub(cur, p0), axis);
+        const tCur = dotSub(cur, p0, axis);
         if (Math.abs(thCur) <= angTol) stations.push(tCur);
         if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
           stations.push(tPrev + ((tCur - tPrev) * -thPrev) / (thCur - thPrev));
@@ -375,7 +375,7 @@ function cylinderGeneratorIntervals(
   for (let i = 0; i + 1 < stations.length; i++) {
     const a = stations[i], b = stations[i + 1];
     if (b - a <= bndTol) continue;
-    const mid = add(p0, scale(axis, 0.5 * (a + b)));
+    const mid = addScaled(p0, axis, 0.5 * (a + b));
     if (!pointOnTrimmedCylinderFace(face, carrier, mid, maps, tol, bndTol)) continue;
     if (out.length > 0 && Math.abs(out[out.length - 1][1] - a) <= bndTol) {
       out[out.length - 1][1] = b;
@@ -590,7 +590,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
                       for (let evi = 0; evi < 2; evi++) {
                         const gv = vertices.get(ge.vertices[evi]);
                         if (!gv || gv.id === vid) continue;
-                        const h = dot(sub(gv.point, vPt), nf);
+                        const h = dotSub(gv.point, vPt, nf);
                         if (h > vTol) { if (ri === 0) run0Pos = true; else run1Pos = true; }
                         else if (h < -vTol) { if (ri === 0) run0Neg = true; else run1Neg = true; }
                       }
@@ -698,14 +698,14 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             const cA = A.carrier.center, cB = B.carrier.center;
             const rA = A.carrier.radius, rB = B.carrier.radius;
             const diff = sub(cB, cA);
-            const d = Math.hypot(diff[0], diff[1], diff[2]);
+            const d = len(diff);
             if (d <= pTol) continue;
             const extTan = Math.abs(d - (rA + rB)) <= pTol;
             const intTan = Math.abs(d - Math.abs(rA - rB)) <= pTol;
             if (!extTan && !intTan) continue;
             const dir: Point = [diff[0] / d, diff[1] / d, diff[2] / d];
             const sgn = extTan || rA >= rB ? 1 : -1;
-            const P = add(cA, scale(dir, sgn * rA));
+            const P = addScaled(cA, dir, sgn * rA);
             const nA = scale(dir, sgn * A.carrier.outward);
             const nB = scale(dir, (extTan ? -1 : sgn) * B.carrier.outward);
             if (dot(nA, nB) >= -0.95) continue;
@@ -727,16 +727,16 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
           } else if (A.carrier.kind === 'cylinder' && B.carrier.kind === 'cylinder') {
             const axA = A.carrier.axis, axB = B.carrier.axis;
             const axCross = cross(axA, axB);
-            if (Math.hypot(axCross[0], axCross[1], axCross[2]) > 1e-4) continue;
+            if (len(axCross) > 1e-4) continue;
             const diff = sub(B.carrier.origin, A.carrier.origin);
-            const dPerp = sub(diff, scale(axA, dot(diff, axA)));
-            const D = Math.hypot(dPerp[0], dPerp[1], dPerp[2]);
+            const dPerp = subScaled(diff, axA, dot(diff, axA));
+            const D = len(dPerp);
             if (D <= pTol) continue;
             const rA = A.carrier.radius, rB = B.carrier.radius;
             if (Math.abs(D - Math.abs(rA - rB)) > pTol) continue;
             const ux: Point = [dPerp[0] / D, dPerp[1] / D, dPerp[2] / D];
             const sgn = rA >= rB ? 1 : -1;
-            const p0 = add(A.carrier.origin, scale(ux, sgn * rA));
+            const p0 = addScaled(A.carrier.origin, ux, sgn * rA);
             const nA = scale(ux, sgn * A.carrier.outward);
             const nB = scale(ux, sgn * B.carrier.outward);
             if (dot(nA, nB) >= -0.95) continue;
@@ -749,7 +749,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
                 const lo = ia[ai][0] > ib[bi2][0] ? ia[ai][0] : ib[bi2][0];
                 const hi = ia[ai][1] < ib[bi2][1] ? ia[ai][1] : ib[bi2][1];
                 if (hi - lo <= bndTol) continue;
-                const P = add(p0, scale(axA, 0.5 * (lo + hi)));
+                const P = addScaled(p0, axA, 0.5 * (lo + hi));
                 let atSharedVertex = false;
                 for (const vid of A.vertIds) {
                   if (!B.vertIds.has(vid)) continue;

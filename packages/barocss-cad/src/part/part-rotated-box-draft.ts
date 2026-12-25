@@ -4,7 +4,10 @@ import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import { draftBoxHinge } from './part-box-draft.js';
 import { cardinalBoxOf } from './part-box-shell.js';
+import { prismOwners } from './part-rotated-polygon-draft.js';
 import type { Tools } from './part-model.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { add, sub, dot } from '../core/vec3.js';
 
 export interface RotatedBoxStock { readonly brep: Brep; readonly placements: readonly BrepAffine[] }
 
@@ -15,38 +18,8 @@ function pullFrame(axis: 0 | 1 | 2, side: 0 | 1): BrepAffine['matrix'] {
   return side === 0 ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : [1, 0, 0, 0, -1, 0, 0, 0, -1];
 }
 
-/** Box corners are owned by three original supports, even when materialization changes their IDs. */
-function boxOwners(brep: Brep, fail: Tools['fail']) {
-  const reject = (): never => fail('CAPABILITY', 'Pivot face needs the same six original stock faces and twelve original edges.');
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed
-    || brep.faces.length !== 6 || brep.loops.length !== 6 || brep.coedges.length !== 24 || brep.edges.length !== 12 || brep.vertices.length !== 8)
-    return reject();
-  const faces = new Map(brep.faces.map(face => [face.name, face]));
-  const edges = new Map(brep.edges.map(edge => [edge.name, edge]));
-  if (faces.size !== 6 || edges.size !== 12 || faces.has(undefined) || faces.has('') || edges.has(undefined) || edges.has('')) return reject();
-  const faceOfLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face.name!] as const)));
-  const edgeFaces = new Map<string, string[]>(), vertexFaces = new Map<string, Set<string>>();
-  for (const edge of brep.edges) {
-    const uses = brep.coedges.filter(use => use.edge === edge.id);
-    const incident = uses.map(use => faceOfLoop.get(use.loop));
-    if (uses.length !== 2 || uses[0].sense === uses[1].sense || incident.some(name => !name) || incident[0] === incident[1]) return reject();
-    edgeFaces.set(edge.name!, (incident as string[]).sort());
-    for (const vertex of edge.vertices) {
-      const names = vertexFaces.get(vertex) ?? new Set<string>();
-      for (const name of incident) names.add(name!);
-      vertexFaces.set(vertex, names);
-    }
-  }
-  const vertices = new Map<string, Brep['vertices'][number]>();
-  for (const vertex of brep.vertices) {
-    const names = vertexFaces.get(vertex.id);
-    if (names?.size !== 3) return reject();
-    const key = JSON.stringify([...names].sort());
-    if (vertices.has(key)) return reject();
-    vertices.set(key, vertex);
-  }
-  return { faces, edges, edgeFaces, vertices };
-}
+const boxOwners = (brep: Brep, fail: Tools['fail']) =>
+  prismOwners(brep, 4, fail, 'Pivot face needs the same six original stock faces and twelve original edges.');
 
 /** Pivot in the proven original stock; keep the current world's native topology and fixed records. */
 export function draftRotatedBoxHinge(world: Brep, stock: RotatedBoxStock, name: string, edgeName: string,
@@ -76,11 +49,11 @@ export function draftRotatedBoxHinge(world: Brep, stock: RotatedBoxStock, name: 
   const drafted = transformBrep(local, { matrix: fromZ });
   let placed = drafted;
   for (const placement of stock.placements) placed = transformBrep(placed, placement);
-  const madeFaces = new Map(placed.faces.map(face => [face.id, face]));
-  const madeVertices = new Map(drafted.vertices.map(vertex => [vertex.id, vertex]));
+  const madeFaces = indexById(placed.faces);
+  const madeVertices = indexById(drafted.vertices);
   const verticesById = new Map<string, Brep['vertices'][number]>();
   const vector = (p: Point, m: BrepAffine['matrix']): Point => [
-    m[0] * p[0] + m[1] * p[1] + m[2] * p[2],
+    dot(m, p),
     m[3] * p[0] + m[4] * p[1] + m[5] * p[2],
     m[6] * p[0] + m[7] * p[1] + m[8] * p[2],
   ];
@@ -88,10 +61,10 @@ export function draftRotatedBoxHinge(world: Brep, stock: RotatedBoxStock, name: 
     const currentVertex = current.vertices.get(key);
     if (!currentVertex) return fail('REFERENCE', 'An original Pivot corner has changed its face owners after Rotate.');
     const made = madeVertices.get(vertex.id)!;
-    let delta: Point = [made.point[0] - vertex.point[0], made.point[1] - vertex.point[1], made.point[2] - vertex.point[2]];
+    let delta: Point = sub(made.point, vertex.point);
     if (delta.every(value => value === 0)) { verticesById.set(currentVertex.id, currentVertex); continue; }
     for (const placement of stock.placements) delta = vector(delta, placement.matrix);
-    const point: Point = [currentVertex.point[0] + delta[0], currentVertex.point[1] + delta[1], currentVertex.point[2] + delta[2]];
+    const point: Point = add(currentVertex.point, delta);
     if (point.every((value, axis) => value === currentVertex.point[axis]))
       return fail('GEOMETRY', 'The angle is too small to move the selected Pivot face in world coordinates.');
     verticesById.set(currentVertex.id, { ...currentVertex, point });

@@ -27,7 +27,7 @@ import {
   buildSingleCrushRibBrep, CrushRibError,
   type CrushRibProfile,
 } from '../features/crush-rib.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, dotSub, neg } from '../core/vec3.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Point } from '../types.js';
@@ -44,6 +44,7 @@ import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
 import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { pivotPrismWall } from '../features/prism-wall-offset.js';
 import { draftAnnularBoreWallIfAdmitted, draftAnnularOuterWallIfAdmitted, draftAnnularWallsIfAdmitted, draftCircularWallIfAdmitted } from '../features/bored-cap-offset.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 // Private structural contract. Original functions retain their caches, profiling and closure state.
 interface FaceFinishHelpers {
@@ -64,6 +65,71 @@ interface FaceFinishHelpers {
     angle: number, frame: BrepAffine['matrix'], origin: Point, tag: string) => Solid;
 }
 const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
+
+function resolveCylinderFinishFace(
+  brep: Brep,
+  name: string,
+  expectedOut: 1 | -1,
+  codeTag: string,
+  kindLabel: string,
+  fail: Tools['fail'],
+) {
+  const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
+  if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
+  const g = faceGeometry(group[0]);
+  if (g.kind !== 'cylinder') return fail('CAPABILITY', `[${codeTag}] ${name} is not a cylindrical face`);
+  if (g.out !== expectedOut) {
+    return fail(
+      'CAPABILITY',
+      expectedOut === 1
+        ? `[${codeTag}] ${kindLabel} requires an external cylindrical face, not an internal bore`
+        : `[${codeTag}] ${kindLabel} require an internal cylindrical bore face, not an external shaft`,
+    );
+  }
+  for (const x of group.slice(1)) {
+    const h = faceGeometry(x);
+    if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) {
+      fail('CAPABILITY', `[${codeTag}] the faces named ${name} are not one cylinder`);
+    }
+  }
+  const loops = new Set(group.flatMap(x => x.loops));
+  const k0 = [0, 1, 2].reduce((m, k) => (Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m), 0);
+  const a = unit(g.a[k0] < 0 ? neg(g.a) : g.a);
+  const R = g.r;
+  const points = indexFieldById(brep.vertices, 'point');
+  const edges = indexById(brep.edges);
+  const own = brep.coedges.filter(c => loops.has(c.loop));
+  const tOf = (q: Point) => dotSub(q, g.c, a);
+  const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
+  const t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0;
+  const tol = 1e-7 * Math.max(1, R, L);
+  const e1 = Math.abs(a[2] - 1) <= 1e-15
+    ? [1, 0, 0] as Point
+    : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a));
+  const e2 = cross(a, e1);
+  const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]];
+  const o: Point = [g.c[0], g.c[1], g.c[2]];
+  return { g, a, R, t0, t1, L, tol, m, o };
+}
+
+function buildFacesByEdgeMap(
+  worldBrep: Brep,
+  worldLoops: ReadonlyMap<string, Brep['loops'][number]>,
+  worldCoedges: ReadonlyMap<string, Brep['coedges'][number]>,
+): Map<string, Brep['faces'][number][]> {
+  const facesByEdge = new Map<string, Brep['faces'][number][]>();
+  for (const face of worldBrep.faces) {
+    for (const lid of face.loops) {
+      for (const cid of worldLoops.get(lid)!.coedges) {
+        const eid = worldCoedges.get(cid)!.edge;
+        const arr = facesByEdge.get(eid) ?? [];
+        arr.push(face);
+        facesByEdge.set(eid, arr);
+      }
+    }
+  }
+  return facesByEdge;
+}
 
 function originalCircularDraftStock(reference: unknown, part: Part, t: Tools): boolean {
   const owner = t.ref(reference, 'Circular Draft stock'), author = owner.author;
@@ -202,7 +268,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       if (target.length !== 1) fail('REFERENCE', 'full round one part at a time (name it as id/k)');
       return () => {
         if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'full round on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
-        const brep = brepOf(target[0], at), edges = new Map(brep.edges.map(e => [e.id, e])), points = new Map(brep.vertices.map(v => [v.id, v.point])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
+        const brep = brepOf(target[0], at), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point'), coedges = indexById(brep.coedges);
         // Each face's rectangle, read from the body as it was (before any round): its span along and across, and its height.
         const rounds = (names as string[]).map(name => {
           const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
@@ -307,11 +373,11 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         }
         const inGroup = new Set(group.map(x => x.id)), loops = new Set(group.flatMap(x => x.loops));
         // The axis, its largest component positive; t: the distance along it from the face's axis point.
-        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0), a = unit(g.a[k0] < 0 ? scale(g.a, -1) : g.a), R = g.r;
-        const points = new Map(brep.vertices.map(v => [v.id, v.point])), edges = new Map(brep.edges.map(e => [e.id, e])), loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0), a = unit(g.a[k0] < 0 ? neg(g.a) : g.a), R = g.r;
+        const points = indexFieldById(brep.vertices, 'point'), edges = indexById(brep.edges), loopFace = indexFieldById(brep.loops, 'face');
         const own = brep.coedges.filter(c => loops.has(c.loop)), uses = new Map<string, number>();
         for (const c of own) uses.set(c.edge, (uses.get(c.edge) ?? 0) + 1);
-        const tOf = (q: Point) => dot(sub(q, g.c), a), radial = (q: Point) => len(sub(sub(q, g.c), scale(a, tOf(q))));
+        const tOf = (q: Point) => dotSub(q, g.c, a), radial = (q: Point) => dist(sub(q, g.c), scale(a, tOf(q)));
         const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!))), t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0, tol = 1e-7 * Math.max(1, R, L);
         // Whole round: every edge it does not share with itself (a seam) is a circle in one of its end planes.
         const boundary = [...uses].filter(([, n]) => n === 1).map(([id]) => edges.get(id)!);
@@ -562,29 +628,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('CAPABILITY', 'knurling on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
-        const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
-        if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
-        const g = faceGeometry(group[0]);
-        if (g.kind !== 'cylinder') return fail('CAPABILITY', `[FACE_KNURL_FACE] ${name} is not a cylindrical face`);
-        if (g.out !== 1) return fail('CAPABILITY', `[FACE_KNURL_FACE] knurling requires an external cylindrical face, not an internal bore`);
-        for (const x of group.slice(1)) {
-          const h = faceGeometry(x);
-          if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) {
-            fail('CAPABILITY', `[FACE_KNURL_FACE] the faces named ${name} are not one cylinder`);
-          }
-        }
-
-        const loops = new Set(group.flatMap(x => x.loops));
-        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0);
-        const a = unit(g.a[k0] < 0 ? scale(g.a, -1) : g.a);
-        const R = g.r;
-        const points = new Map(brep.vertices.map(v => [v.id, v.point]));
-        const edges = new Map(brep.edges.map(e => [e.id, e]));
-        const own = brep.coedges.filter(c => loops.has(c.loop));
-        const tOf = (q: Point) => dot(sub(q, g.c), a);
-        const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
-        const t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0;
-        const tol = 1e-7 * Math.max(1, R, L);
+        const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, 1, 'FACE_KNURL_FACE', 'knurling', fail);
         if (!(L > 1.2)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
 
         // Leave a clean small axial inset when user leaves full-length default so sleeve caps don't sit coplanar with cylinder ends.
@@ -604,12 +648,6 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         if (Math.abs(t1 - r1) < capEps) r1 = t1 - capEps;
         if (!(r1 - r0 >= 1.0)) fail('PARAMETER', 'knurled span must be at least 1.0 mm');
 
-        const e1 = Math.abs(a[2] - 1) <= 1e-15
-          ? [1, 0, 0] as Point
-          : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a));
-        const e2 = cross(a, e1);
-        const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]];
-        const o: Point = [g.c[0], g.c[1], g.c[2]];
         const local = (s: Solid) => affine(s, m, o);
         const ring = (outer: number, inner: number, lo: number, hi: number, tag: string) => local({
           kind: 'upright',
@@ -718,8 +756,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // Merge topologically adjacent coplanar sibling halves (e.g. 360° Revolve circular cap #1/#2 sharing radial seam edges)
         const domeFaces = [seed];
         if (siblings.length > 1) {
-          const loopMap = new Map(brep.loops.map(l => [l.id, l]));
-          const coMap = new Map(brep.coedges.map(c => [c.id, c]));
+          const loopMap = indexById(brep.loops);
+          const coMap = indexById(brep.coedges);
           const faceEdges = (fc: typeof seed) => {
             const set = new Set<string>();
             for (const lid of fc.loops) {
@@ -736,7 +774,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             const fg = faceGeometry(fc);
             if (fg.kind !== 'plane') return false;
             const fn = unit(fg.n);
-            return dot(fn, n) >= 1 - 1e-6 && Math.abs(dot(sub(fg.o, g.o), n)) <= 1e-4;
+            return dot(fn, n) >= 1 - 1e-6 && Math.abs(dotSub(fg.o, g.o, n)) <= 1e-4;
           });
           const edgeSets = new Map(coplanarSiblings.map(fc => [fc.id, faceEdges(fc)]));
           const visited = new Set<string>([seed.id]);
@@ -836,29 +874,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('CAPABILITY', 'crush ribs on faceted mesh faces are not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         }
         const brep = brepOf(target[0], at);
-        const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
-        if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
-        const g = faceGeometry(group[0]);
-        if (g.kind !== 'cylinder') return fail('CAPABILITY', `[CRUSH_RIB_FACE] ${name} is not a cylindrical face`);
-        if (g.out !== -1) return fail('CAPABILITY', `[CRUSH_RIB_FACE] crush ribs require an internal cylindrical bore face, not an external shaft`);
-        for (const x of group.slice(1)) {
-          const h = faceGeometry(x);
-          if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) {
-            fail('CAPABILITY', `[CRUSH_RIB_FACE] the faces named ${name} are not one cylindrical bore`);
-          }
-        }
-
-        const loops = new Set(group.flatMap(x => x.loops));
-        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0);
-        const a = unit(g.a[k0] < 0 ? scale(g.a, -1) : g.a);
-        const R = g.r;
-        const points = new Map(brep.vertices.map(v => [v.id, v.point]));
-        const edges = new Map(brep.edges.map(e => [e.id, e]));
-        const own = brep.coedges.filter(c => loops.has(c.loop));
-        const tOf = (q: Point) => dot(sub(q, g.c), a);
-        const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
-        const t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0;
-        const tol = 1e-7 * Math.max(1, R, L);
+        const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, -1, 'CRUSH_RIB_FACE', 'crush ribs', fail);
         if (!(L > 1.2)) fail('PARAMETER', 'bore is too short for crush ribs (minimum 1.2 mm)');
 
         const maxAvail = L - startOffset;
@@ -901,12 +917,6 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('PARAMETER', `crush rib width (${width} mm) × ${count} ribs overlaps around Ø${+(2 * R).toFixed(2)} mm bore`);
         }
 
-        const e1 = Math.abs(a[2] - 1) <= 1e-15
-          ? [1, 0, 0] as Point
-          : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a));
-        const e2 = cross(a, e1);
-        const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]];
-        const o: Point = [g.c[0], g.c[1], g.c[2]];
         const local = (s: Solid) => affine(s, m, o);
 
         const baseRad = (angle * Math.PI) / 180;
@@ -996,7 +1006,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       let vectorPull: Point | undefined;
       if (!isCardinalPull) {
         if (Array.isArray(rawPull) && rawPull.length === 3 && rawPull.every(v => typeof v === 'number' && Number.isFinite(v))) {
-          const mag = Math.hypot(rawPull[0], rawPull[1], rawPull[2]);
+          const mag = len(rawPull);
           if (mag > 1e-12) vectorPull = [rawPull[0] / mag, rawPull[1] / mag, rawPull[2] / mag];
         }
         if (!vectorPull) fail('INPUT', 'pull must be x, y or z (a positive coordinate axis), -x, -y or -z, or a nonzero [dx, dy, dz] vector');
@@ -1034,8 +1044,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         }
         if (vectorPull) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const origCoedges = new Map(original.coedges.map(c => [c.id, c]));
-          const origLoops = new Map(original.loops.map(l => [l.id, l]));
+          const origCoedges = indexById(original.coedges);
+          const origLoops = indexById(original.loops);
           const facesByEdge = new Map<string, typeof original.faces[number][]>();
           for (const fc of original.faces) {
             for (const lid of fc.loops) {
@@ -1142,8 +1152,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // plus tangent-chain and curved-face Draft solver (#803).
         if (new Set(names).size === names.length && zN >= box.min[2] - 1e-6 && zN <= box.max[2] + 1e-6) {
           const worldBrep = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const worldCoedges = new Map(worldBrep.coedges.map(c => [c.id, c]));
-          const worldLoops = new Map(worldBrep.loops.map(l => [l.id, l]));
+          const worldCoedges = indexById(worldBrep.coedges);
+          const worldLoops = indexById(worldBrep.loops);
           const resolvedFaces = names.map(name => worldBrep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name));
           const allResolved = resolvedFaces.every(face => face !== undefined);
           const allPlanar = allResolved && resolvedFaces.every(face => face !== undefined && faceGeometry(face).kind === 'plane');
@@ -1152,17 +1162,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
               : pull === '-z' ? [0, 0, -1] : [0, 0, 1];
           if (allPlanar && zN < box.max[2] - 1e-6) {
             const selectedIds = new Set(resolvedFaces.filter((x): x is NonNullable<typeof x> => x !== undefined).map(x => x.id));
-            const facesByEdge = new Map<string, typeof worldBrep.faces[number][]>();
-            for (const face of worldBrep.faces) {
-              for (const lid of face.loops) {
-                for (const cid of worldLoops.get(lid)!.coedges) {
-                  const eid = worldCoedges.get(cid)!.edge;
-                  const arr = facesByEdge.get(eid) ?? [];
-                  arr.push(face);
-                  facesByEdge.set(eid, arr);
-                }
-              }
-            }
+            const facesByEdge = buildFacesByEdgeMap(worldBrep, worldLoops, worldCoedges);
             const touchesCurvedWall = resolvedFaces.some(face => face?.loops.some(lid => worldLoops.get(lid)!.coedges.some(cid =>
               (facesByEdge.get(worldCoedges.get(cid)!.edge) ?? []).some(nbr => !selectedIds.has(nbr.id) && faceGeometry(nbr).kind !== 'plane'))));
             if (touchesCurvedWall) {
@@ -1212,17 +1212,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             }
           } else if (allResolved && !allPlanar) {
             // Preserve legacy cardinal-pull refusals on translated/rotated/post-Hole/placed full-circle cylinder halves.
-            const facesByEdge = new Map<string, typeof worldBrep.faces[number][]>();
-            for (const face of worldBrep.faces) {
-              for (const lid of face.loops) {
-                for (const cid of worldLoops.get(lid)!.coedges) {
-                  const eid = worldCoedges.get(cid)!.edge;
-                  const arr = facesByEdge.get(eid) ?? [];
-                  arr.push(face);
-                  facesByEdge.set(eid, arr);
-                }
-              }
-            }
+            const facesByEdge = buildFacesByEdgeMap(worldBrep, worldLoops, worldCoedges);
             const fullCylHalf = (face: typeof worldBrep.faces[number]): boolean => {
               const g = faceGeometry(face);
               if (g.kind !== 'cylinder') return false;
@@ -1245,10 +1235,10 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             }
           }
         }
-        const brep = brepOf(toZ ? { solid: localSolid } : target[0], at), R = len(sub(box.max, box.min)) + 2;
+        const brep = brepOf(toZ ? { solid: localSolid } : target[0], at), R = dist(box.max, box.min) + 2;
         // Extend tool coverage beyond the face; keep the turn on the authored neutral plane.
         const lift = 1e-6 * R;
-        const coedges = new Map(brep.coedges.map(c => [c.id, c])), edges = new Map(brep.edges.map(e => [e.id, e])), points = new Map(brep.vertices.map(v => [v.id, v.point]));
+        const coedges = indexById(brep.coedges), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point');
         const facesByEdge = new Map<string, typeof brep.faces[number][]>();
         for (const fc of brep.faces) {
           for (const lid of fc.loops) {
@@ -1289,8 +1279,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             for (const cid of loop.coedges) {
               const c = coedges.get(cid)!, ed = edges.get(c.edge)!;
               const p0 = points.get(ed.vertices[0])!, p1 = points.get(ed.vertices[1])!;
-              const uA = dot(sub(p0, o), x), uB = dot(sub(p1, o), x);
-              const vA = dot(sub(p0, o), y), vB = dot(sub(p1, o), y);
+              const uA = dotSub(p0, o, x), uB = dotSub(p1, o, x);
+              const vA = dotSub(p0, o, y), vB = dotSub(p1, o, y);
               const nbrs = (facesByEdge.get(c.edge) ?? []).filter(nbr => nbr.id !== face.id);
               for (const nbr of nbrs) {
                 const ng = faceGeometry(nbr);
@@ -1332,7 +1322,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
               const wg = faceGeometry(wf);
               if (wg.kind !== 'plane') continue;
               const match = adjPlanes.find(ap =>
-                dot(ap.n, wg.n) > 1 - 1e-5 && Math.abs(dot(sub(ap.o, wg.o), wg.n)) <= 1e-4,
+                dot(ap.n, wg.n) > 1 - 1e-5 && Math.abs(dotSub(ap.o, wg.o, wg.n)) <= 1e-4,
               );
               if (match) renameMap.set(wf.name, match.name);
             }

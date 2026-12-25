@@ -1,5 +1,6 @@
 import { readFaceGeometry } from './analytic-surface.js';
 import { checkBrep, type Brep } from './brep-core.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface BoxSide { readonly axis: 0 | 1 | 2; readonly side: 0 | 1 }
 export interface CardinalBox {
@@ -18,10 +19,10 @@ export function cardinalBoxOf(brep: Brep): CardinalBox | undefined {
   const ranges = axes.map(axis => Array.from(new Set(vertices.map(vertex => vertex.point[axis]))).sort((a, b) => a - b));
   if (ranges.some(range => range.length !== 2) || new Set(vertices.map(vertex => vertex.point.join(','))).size !== 8)
     return undefined;
-  const pointOf = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
-  const edgeOf = new Map(edges.map(edge => [edge.id, edge]));
-  const coedgeOf = new Map(coedges.map(coedge => [coedge.id, coedge]));
-  const loopOf = new Map(loops.map(loop => [loop.id, loop]));
+  const pointOf = indexFieldById(vertices, 'point');
+  const edgeOf = indexById(edges);
+  const coedgeOf = indexById(coedges);
+  const loopOf = indexById(loops);
 
   const directions = new Set<string>();
   const sides = new Map<string, BoxSide>();

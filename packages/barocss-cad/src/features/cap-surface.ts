@@ -6,7 +6,7 @@
 // upgrades fully closed shells into strict watertight solids with positive per-shell volume.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, addScaled, dotSub, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   analyticPlane,
@@ -22,6 +22,7 @@ import {
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type CapSurfaceMode = 'solid' | 'sheet';
 
@@ -146,7 +147,7 @@ function fitPlaneFromPoints(pts: readonly Point[], planeTol: number): FittedPlan
   const normal = vectors[0];
   let maxDist = 0;
   for (const p of pts) {
-    const d = Math.abs(dot(sub(p, origin), normal));
+    const d = Math.abs(dotSub(p, origin, normal));
     if (d > maxDist) maxDist = d;
   }
   if (maxDist > planeTol) return null;
@@ -185,7 +186,7 @@ function maxEdgePlaneDist(
 ): number {
   let maxD = 0;
   for (const p of edgeSamples) {
-    const d = Math.abs(dot(sub(p, origin), normal));
+    const d = Math.abs(dotSub(p, origin, normal));
     if (d > maxD) maxD = d;
   }
   return maxD;
@@ -332,8 +333,8 @@ function analyzePlanarLoop(
   const uAxis = anyPerp(plane.normal);
   const vAxis = unit3(cross(plane.normal, uAxis));
   let area2 = 0;
-  let prevU = dot(sub(samples[samples.length - 1], plane.origin), uAxis);
-  let prevV = dot(sub(samples[samples.length - 1], plane.origin), vAxis);
+  let prevU = dotSub(samples[samples.length - 1], plane.origin, uAxis);
+  let prevV = dotSub(samples[samples.length - 1], plane.origin, vAxis);
   for (let i = 0; i < samples.length; i++) {
     const rel = sub(samples[i], plane.origin);
     const u = dot(rel, uAxis);
@@ -344,7 +345,7 @@ function analyzePlanarLoop(
   }
   if (Math.abs(area2) < 1e-9) return null;
 
-  const orientedNormal = area2 < 0 ? scale(plane.normal, -1) : plane.normal;
+  const orientedNormal = area2 < 0 ? neg(plane.normal) : plane.normal;
   return {
     loop,
     samples,
@@ -359,10 +360,10 @@ function analyzePlanarLoop(
 function loopsAreCoplanar(a: PlanarLoopInfo, b: PlanarLoopInfo, planeTol: number): boolean {
   if (Math.abs(dot(a.normal, b.normal)) < 1 - 1e-4) return false;
   for (const p of b.samples) {
-    if (Math.abs(dot(sub(p, a.origin), a.normal)) > planeTol) return false;
+    if (Math.abs(dotSub(p, a.origin, a.normal)) > planeTol) return false;
   }
   for (const p of a.samples) {
-    if (Math.abs(dot(sub(p, b.origin), b.normal)) > planeTol) return false;
+    if (Math.abs(dotSub(p, b.origin, b.normal)) > planeTol) return false;
   }
   return true;
 }
@@ -445,7 +446,7 @@ function buildPlanarCapSurface(
   const u0 = uMin - pad, u1 = uMax + pad;
   const v0 = vMin - pad, v1 = vMax + pad;
 
-  const at = (u: number, v: number): Point => add(origin, add(scale(uAxis, u), scale(vAxis, v)));
+  const at = (u: number, v: number): Point => add(origin, addScaled(scale(uAxis, u), vAxis, v));
   const surface: Surface = {
     kind: 'surface',
     id: capId,
@@ -710,7 +711,7 @@ function isLoopCoplanarWithSourceComponent(
     if (!cps || !cps.length) return false;
     for (const row of cps) {
       for (const pt of row) {
-        if (Math.abs(dot(sub(pt, loop.origin), loop.normal)) > planeTol) return false;
+        if (Math.abs(dotSub(pt, loop.origin, loop.normal)) > planeTol) return false;
       }
     }
     for (const lid of face.loops) {
@@ -721,7 +722,7 @@ function isLoopCoplanarWithSourceComponent(
         const e = ce ? edgeById.get(ce.edge) : undefined;
         if (!e) continue;
         for (const pt of e.curve.controlPoints) {
-          if (Math.abs(dot(sub(pt, loop.origin), loop.normal)) > planeTol) return false;
+          if (Math.abs(dotSub(pt, loop.origin, loop.normal)) > planeTol) return false;
         }
       }
     }
@@ -747,9 +748,9 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
   const planeTol = Math.max(tol * 50, 1e-2);
 
-  const loopById = new Map(src.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(src.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(src.edges.map(e => [e.id, e]));
+  const loopById = indexById(src.loops);
+  const coedgeById = indexById(src.coedges);
+  const edgeById = indexById(src.edges);
   const { faceToComp: srcFaceToComp, edgeToComp: srcEdgeToComp } = computeSourceFaceComponents(src, loopById, coedgeById);
 
   // Locate naked edges (used by exactly 1 coedge)
@@ -945,9 +946,9 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
       const outerFlipped = flippedSrcComps.has(outerItem.srcCompId);
       const outerArea = outerFlipped ? -areas2D[i] : areas2D[i];
       const flipPlaneBasis = outerArea < 0;
-      const capNormal = flipPlaneBasis ? scale(refNormal, -1) : refNormal;
+      const capNormal = flipPlaneBasis ? neg(refNormal) : refNormal;
       const capU = refU;
-      const capV = flipPlaneBasis ? scale(refV, -1) : refV;
+      const capV = flipPlaneBasis ? neg(refV) : refV;
 
       const outerDirLoop = outerFlipped ? reverseDirectedLoop(outerItem.loop) : outerItem.loop;
       const faceLoops: BrepLoopInput[] = [{
@@ -1005,8 +1006,8 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
     vertices: [e.vertices[0], e.vertices[1]],
     tolerance: e.tolerance,
   }));
-  const vertexInputById = new Map(vertices.map(v => [v.id, v]));
-  const edgeInputById = new Map(edges.map(e => [e.id, e]));
+  const vertexInputById = indexById(vertices);
+  const edgeInputById = indexById(edges);
 
   const existingFaces = buildFacesFromExisting(src, loopById, coedgeById, flippedSrcComps, srcFaceToComp);
   const allFaces = [...existingFaces, ...capFaces];

@@ -5,6 +5,7 @@ import type { Curve, Point } from '../types.js';
 import { QuadraticCutWork } from './quadratic-cut-arithmetic.js';
 import { planQuarterCircleCut } from './quarter-circle-cut-plan.js';
 import { cutNormBounds, cutLengthNumbers, planQuadraticCut, type CurveCutPathPlan } from './quadratic-cut-plan.js';
+import { dist, clamp } from '../core/vec3.js';
 
 /** The same raw NURBS fields accepted by the part model's sweep-curve feature. */
 export type RawNurbsPath = {
@@ -52,7 +53,7 @@ function legacyCurveCutOffsets(path: unknown, spacing: number, count: number, le
   let total = 0;
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
-    const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const length = dist(b, a);
     if (!(length > 0)) return fail('INPUT', 'path cut pattern segments must have positive length');
     if (!(total + length > total)) return fail('INPUT', 'path segment length is below the accumulated length resolution');
     lengths.push(length); total += length; ends.push(total);
@@ -64,7 +65,7 @@ function legacyCurveCutOffsets(path: unknown, spacing: number, count: number, le
     const distance = k * spacing;
     while (distance > ends[segment]) segment++;
     const start = points[segment], end = points[segment + 1];
-    const fraction = distance === ends[segment] ? 1 : Math.max(0, Math.min(1, (distance - (segment ? ends[segment - 1] : 0)) / lengths[segment]));
+    const fraction = distance === ends[segment] ? 1 : clamp((distance - (segment ? ends[segment - 1] : 0)) / lengths[segment], 0, 1);
     const offset: Point = [0, 0, 0];
     for (let axis = 0; axis < 3; axis++) {
       const value = (fraction === 1 ? end[axis] : start[axis] + fraction * (end[axis] - start[axis])) - first[axis];
@@ -191,7 +192,7 @@ export function planCurveCutPath(raw: unknown, spacing: number, count: number, l
     const coordinates = [], a = linear.controlPoints[i - 1], b = linear.controlPoints[i];
     for (let axis = 0; axis < 3; axis++) coordinates.push(w.sub(w.from(b[axis]), w.from(a[axis])));
     const bounds = cutNormBounds(w, coordinates, -40); lower = w.add(lower, bounds[0]); upper = w.add(upper, bounds[1]);
-    estimate += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    estimate += dist(b, a);
   }
   return { offsets, length: cutLengthNumbers(w, lower, upper, estimate) };
 }

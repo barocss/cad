@@ -5,7 +5,7 @@ import { circleOf, polesOf } from './brep-tessellate.js';
 import type { CurveRegion2, CurveSegment2, XY } from './curved-arrangement.js';
 import { evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, clamp, dir3, neg, triCross } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export type P3 = Point;
@@ -157,7 +157,7 @@ function gridOf(at: (u: number, v: number) => P3, U: readonly number[], V: reado
   const grid: { p: XY; x: P3; pole?: boolean }[] = [];
   // (The last row at the domain's end itself: U0 + (U1 − U0)·24/24 can round past it.)
   for (let i = 0; i <= 24; i++) for (let j = 0; j <= 24; j++) { const a = i === 24 ? U[1] : U[0] + (U[1] - U[0]) * i / 24, b = j === 24 ? V[1] : V[0] + (V[1] - V[0]) * j / 24; grid.push({ p: [a, b], x: at(a, b) }); }
-  for (const g of grid) g.pole = poles.some(o => len(sub(o.point, g.x)) <= 1e-12 * (size + 1));
+  for (const g of grid) g.pole = poles.some(o => dist(o.point, g.x) <= 1e-12 * (size + 1));
   return grid;
 }
 const NURBS_PARAM_CACHE_BITS = 10;
@@ -253,7 +253,7 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         lastDist = Math.hypot(rx, ry, rz);
         break;
       }
-      const na = Math.min(u1, Math.max(u0, a + da)), nb = Math.min(v1, Math.max(v0, b + db));
+      const na = clamp(a + da, u0, u1), nb = clamp(b + db, v0, v1);
       const unchanged = na === a && nb === b;
       a = na; b = nb;
       if (unchanged || (Math.abs(da) < tolU && Math.abs(db) < tolV)) {
@@ -296,8 +296,8 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         const sx = bestU > (u0 + u1) * 0.5 ? -1 : 1;
         const sy = bestV > (v0 + v1) * 0.5 ? -1 : 1;
         for (let i = 0; i < CORNER_NUDGES.length && bestDist > acceptDist; i++) {
-          const nu = Math.min(u1, Math.max(u0, bestU + sx * CORNER_NUDGES[i][0] * du));
-          const nv = Math.min(v1, Math.max(v0, bestV + sy * CORNER_NUDGES[i][1] * dv));
+          const nu = clamp(bestU + sx * CORNER_NUDGES[i][0] * du, u0, u1);
+          const nv = clamp(bestV + sy * CORNER_NUDGES[i][1] * dv, v0, v1);
           const qn = newton(nu, nv);
           const dqn = lastDist < bestDist ? lastDist : near(qn);
           if (dqn < bestDist) { bestP = qn; bestDist = dqn; }
@@ -334,7 +334,7 @@ export const nurbsNormal = (s: Nurbs, p: XY): P3 => {
 };
 
 export function canonicalFrame(axis: P3): { a: P3; e1: P3; e2: P3 } {
-  const big = [0, 1, 2].reduce((m, i) => Math.abs(axis[i]) > Math.abs(axis[m]) ? i : m, 0), a = unit(axis[big] > 0 ? axis : scale(axis, -1));
+  const big = [0, 1, 2].reduce((m, i) => Math.abs(axis[i]) > Math.abs(axis[m]) ? i : m, 0), a = unit(axis[big] > 0 ? axis : neg(axis));
   let e1: P3 = [1 - a[0] * a[0], -a[0] * a[1], -a[0] * a[2]];
   if (len(e1) < 0.5) e1 = [-a[1] * a[0], 1 - a[1] * a[1], -a[1] * a[2]];
   e1 = unit(e1); return { a, e1, e2: cross(a, e1) };
@@ -376,7 +376,7 @@ export function to3(f: { surf: Surf }, p: XY): P3 {
     const p0 = p[0], p1 = p[1];
     return [s.o[0] + s.e1[0] * p0 + s.e2[0] * p1, s.o[1] + s.e1[1] * p0 + s.e2[1] * p1, s.o[2] + s.e1[2] * p0 + s.e2[2] * p1];
   }
-  if (s.kind === 'nurbs') return s.ev(Math.min(s.U[1], Math.max(s.U[0], p[0] / s.ku)), Math.min(s.V[1], Math.max(s.V[0], p[1] / s.kv)));
+  if (s.kind === 'nurbs') return s.ev(clamp(p[0] / s.ku, s.U[0], s.U[1]), clamp(p[1] / s.kv, s.V[0], s.V[1]));
   const th = p[0] / (s.s * s.r), p1 = p[1], rc = s.r * Math.cos(th), rs = s.r * Math.sin(th);
   return [s.c[0] + s.a[0] * p1 + s.e1[0] * rc + s.e2[0] * rs, s.c[1] + s.a[1] * p1 + s.e1[1] * rc + s.e2[1] * rs, s.c[2] + s.a[2] * p1 + s.e1[2] * rc + s.e2[2] * rs];
 }
@@ -387,7 +387,7 @@ export function to3(f: { surf: Surf }, p: XY): P3 {
 export function to3Extended(f: { surf: Surf }, p: XY): P3 {
   const s = f.surf;
   if (s.kind !== 'nurbs') return to3(f, p);
-  const u = p[0] / s.ku, v = p[1] / s.kv, cu = Math.min(s.U[1], Math.max(s.U[0], u)), cv = Math.min(s.V[1], Math.max(s.V[0], v));
+  const u = p[0] / s.ku, v = p[1] / s.kv, cu = clamp(u, s.U[0], s.U[1]), cv = clamp(v, s.V[0], s.V[1]);
   if (cu === u && cv === v) return s.ev(cu, cv);
   const h = 1e-7, du = u - cu, dv = v - cv;
   const evInto = s.evInto;
@@ -436,7 +436,7 @@ export function normalOut(f: GFace, x: P3): P3 {
   const s = f.surf;
   if (s.kind === 'plane') return scale(s.n, f.out);
   if (s.kind === 'nurbs') return scale(nurbsNormal(s, nurbsParam(s, x)), s.sense * f.out);
-  const d = sub(x, s.c), radial = unit(sub(d, scale(s.a, dot(d, s.a))));
+  const d = sub(x, s.c), radial = unit(subScaled(d, s.a, dot(d, s.a)));
   return scale(radial, s.s * f.out);
 }
 
@@ -450,10 +450,10 @@ function analyticConsistentWithFace(face: BrepFace, tol: number): boolean {
     const n = unit(d.normal);
     if (S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2) {
       const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][];
-      if (Math.abs(dot(sub(p00, d.origin), n)) > checkTol
-        || Math.abs(dot(sub(p01, d.origin), n)) > checkTol
-        || Math.abs(dot(sub(p10, d.origin), n)) > checkTol
-        || Math.abs(dot(sub(p11, d.origin), n)) > checkTol) return false;
+      if (Math.abs(dotSub(p00, d.origin, n)) > checkTol
+        || Math.abs(dotSub(p01, d.origin, n)) > checkTol
+        || Math.abs(dotSub(p10, d.origin, n)) > checkTol
+        || Math.abs(dotSub(p11, d.origin, n)) > checkTol) return false;
       const cr = cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)));
       const crLen = len(cr);
       if (crLen > 1e-12 && dot(scale(cr, sign / crLen), n) < 0.9) return false;
@@ -462,9 +462,9 @@ function analyticConsistentWithFace(face: BrepFace, tol: number): boolean {
     const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
     const um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
     const centre = evaluateSurface(S, um, vm);
-    if (Math.abs(dot(sub(centre, d.origin), n)) > checkTol) return false;
+    if (Math.abs(dotSub(centre, d.origin, n)) > checkTol) return false;
     const du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
-    const cr = cross(sub(evaluateSurface(S, um + du, vm), centre), sub(evaluateSurface(S, um, vm + dv), centre));
+    const cr = triCross(centre, evaluateSurface(S, um + du, vm), evaluateSurface(S, um, vm + dv));
     const crLen = len(cr);
     if (crLen > 1e-12 && dot(scale(cr, sign / crLen), n) < 0.9) return false;
     return true;
@@ -475,11 +475,11 @@ function analyticConsistentWithFace(face: BrepFace, tol: number): boolean {
     const um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
     const centre = evaluateSurface(S, um, vm);
     const off = sub(centre, d.origin);
-    const radVec = sub(off, scale(a, dot(off, a)));
+    const radVec = subScaled(off, a, dot(off, a));
     const radLen = len(radVec);
     if (Math.abs(radLen - d.radius) > Math.max(checkTol, 1e-4 * d.radius)) return false;
     const du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
-    const cr = cross(sub(evaluateSurface(S, um + du, vm), centre), sub(evaluateSurface(S, um, vm + dv), centre));
+    const cr = triCross(centre, evaluateSurface(S, um + du, vm), evaluateSurface(S, um, vm + dv));
     const crLen = len(cr);
     if (crLen > 1e-12 && radLen > 1e-12 && dot(scale(cr, sign / crLen), scale(radVec, 1 / radLen)) * d.outward < 0.9) return false;
     return true;
@@ -587,14 +587,14 @@ export function surfaceOf(face: BrepFace, tol: number, promotePlanarNurbs = fals
     const d = face.analytic;
     if (d.kind === 'plane') {
       if (S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2) {
-        const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = unit(sub(p10, p00));
+        const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = dir3(p10, p00);
         const rawN = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign);
         const n: P3 = [rawN[0] === 0 ? 0 : rawN[0], rawN[1] === 0 ? 0 : rawN[1], rawN[2] === 0 ? 0 : rawN[2]];
         // Check all 3 corner offsets against n (dot(p11 - p00, n) is identically 0 since u + v = 2(p11 - p00), #4343).
         const maxPlanarityErr = Math.max(
-          Math.abs(dot(sub(p10, p00), n)),
-          Math.abs(dot(sub(p01, p00), n)),
-          Math.abs(dot(sub(p11, p00), n)),
+          Math.abs(dotSub(p10, p00, n)),
+          Math.abs(dotSub(p01, p00, n)),
+          Math.abs(dotSub(p11, p00, n)),
         );
         if (maxPlanarityErr <= tol) return { kind: 'plane', o: p00, n, e1, e2: unit(cross(n, e1)) };
       }
@@ -618,16 +618,16 @@ export function surfaceOf(face: BrepFace, tol: number, promotePlanarNurbs = fals
   if (S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2) {
     // (The normal from the corners, ∂u × ∂v at the centre: a difference quotient over a sliver's width loses
     // digits, and a tilted plane no longer closes the shell.)
-    const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = unit(sub(p10, p00));
+    const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = dir3(p10, p00);
     const rawN = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign);
     const n: P3 = [rawN[0] === 0 ? 0 : rawN[0], rawN[1] === 0 ? 0 : rawN[1], rawN[2] === 0 ? 0 : rawN[2]];
     const e2 = cross(n, e1);
     // Twisted bilinear (hyperbolic paraboloid) patches have dot(p11 - p00, n) === 0 identically because
     // u + v = 2(p11 - p00), so check p10/p01 offsets and route non-planar twisted patches to general NURBS (#4343).
     const maxPlanarityErr = Math.max(
-      Math.abs(dot(sub(p10, p00), n)),
-      Math.abs(dot(sub(p01, p00), n)),
-      Math.abs(dot(sub(p11, p00), n)),
+      Math.abs(dotSub(p10, p00, n)),
+      Math.abs(dotSub(p01, p00, n)),
+      Math.abs(dotSub(p11, p00, n)),
     );
     if (maxPlanarityErr > tol || !(len(e2) > 1e-12)) return nurbsOf(S, sign as 1 | -1);
     return { kind: 'plane', o: p00, n, e1, e2: unit(e2) };
@@ -637,16 +637,16 @@ export function surfaceOf(face: BrepFace, tol: number, promotePlanarNurbs = fals
     const circle = circleOf(base);
     const axis = sub(S.controlPoints[0][1] as P3, S.controlPoints[0][0] as P3);
     // An extrusion only when every row moves by the same vector (a loft between circles is not one).
-    const translate = S.controlPoints.every((r, i) => len(sub(sub(r[1] as P3, r[0] as P3), axis)) <= tol && S.weights[i][0] === S.weights[i][1]);
+    const translate = S.controlPoints.every((r, i) => dist(sub(r[1] as P3, r[0] as P3), axis) <= tol && S.weights[i][0] === S.weights[i][1]);
     if (circle && len(axis) > 0 && translate) {
-      const { a, e1, e2 } = canonicalFrame(axis), cplane = unit(cross(sub(base.controlPoints[0] as P3, circle.c), sub(base.controlPoints[2] as P3, circle.c)));
+      const { a, e1, e2 } = canonicalFrame(axis), cplane = unit(triCross(circle.c, base.controlPoints[0] as P3, base.controlPoints[2] as P3));
       // A circle swept along its axis is a cylinder; any other sweep (a cone, an oblique extrusion) is general.
       if (Math.abs(Math.abs(dot(cplane, a)) - 1) > 1e-9) return nurbsOf(S, sign as 1 | -1);
       const [u0, u1] = surfaceDomain(S).u, [v0, v1] = surfaceDomain(S).v;
       const centre = evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2), du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
-      const nParam = unit(cross(sub(evaluateSurface(S, (u0 + u1) / 2 + du, (v0 + v1) / 2), centre), sub(evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2 + dv), centre)));
+      const nParam = unit(triCross(centre, evaluateSurface(S, (u0 + u1) / 2 + du, (v0 + v1) / 2), evaluateSurface(S, (u0 + u1) / 2, (v0 + v1) / 2 + dv)));
       const outward = scale(nParam, sign);
-      const d = sub(centre, circle.c), radial = unit(sub(d, scale(a, dot(d, a))));
+      const d = sub(centre, circle.c), radial = unit(subScaled(d, a, dot(d, a)));
       return { kind: 'cylinder', c: circle.c, a, e1, e2, r: circle.r, s: dot(outward, radial) > 0 ? 1 : -1, ref: Math.atan2(dot(d, e2), dot(d, e1)) };
     }
   }

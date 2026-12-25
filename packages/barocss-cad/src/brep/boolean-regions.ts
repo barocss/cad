@@ -3,17 +3,18 @@ import type { Brep } from './brep-core.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { locateInRegion, type CurveRegion2, segAt as segAtAny, type XY, regionBox, regionInteriorPoint, type CurveSegment2, regionRings, segDistance, segReverse, booleanCurveRegions, curveFaceRegions, regionArea } from './curved-arrangement.js';
 import type { BooleanTolerances } from '../numeric-policy.js';
-import { add, scale, sub, unit, cross, dot, len } from '../core/vec3.js';
+import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, clamp, neg } from '../core/vec3.js';
 import { Bvh3, Bvh2 } from '../core/bvh.js';
 import { type P3, to2, type GFace, to3, normalOut, type Nurbs, type Cylinder, TWO_PI } from './analytic-surface.js';
 import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 /**
  * Whether a result's boundary touches itself at x (normal n of a surface there): the points a step either side along n
  * both outside it, or both inside one body of it.
  */
 export function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): boolean {
-  const tol = tols.baseTol, faces = facesOf(result, 0, tol), body = new Map(result.shells.map(s => [s.id, s.body])), step = tols.broadPhasePadTol;
+  const tol = tols.baseTol, faces = facesOf(result, 0, tol), body = indexFieldById(result.shells, 'body'), step = tols.broadPhasePadTol;
   // An input touch point eliminated by the Boolean (strictly inside or strictly outside the result,
   // e.g. a hollow pipe inner bore engulfed by a solid sweep in union, or a tangent rim removed by
   // difference) is not on the result's boundary and cannot be a boundary self-touch (#3878).
@@ -44,7 +45,7 @@ export function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): 
         return true;
       }
     }).map(e => e.bd);
-    const a = sideIn(add(x, scale(n, step))), b = sideIn(sub(x, scale(n, step)));
+    const a = sideIn(addScaled(x, n, step)), b = sideIn(subScaled(x, n, step));
     if (boundaryProbe && !(a.length === 1 && b.length === 1 && a[0] !== b[0])) throw boundaryProbe;
     // (A shifted point with nothing either side may have left the boundary: it decides nothing.)
     if (shifted && !a.length && !b.length) return null;
@@ -58,8 +59,8 @@ export function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): 
     // judged a quarter step along it instead, by the first of four directions there whose probes are clear and find a
     // body on at least one side.)
     const e1 = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), e2 = cross(n, e1);
-    for (const d of [e1, scale(e1, -1), e2, scale(e2, -1)]) {
-      try { const got = touchAt(add(x, scale(d, step / 4)), true); if (got !== null) return got; }
+    for (const d of [e1, neg(e1), e2, neg(e2)]) {
+      try { const got = touchAt(addScaled(x, d, step / 4), true); if (got !== null) return got; }
       catch (retry) { if (!(retry instanceof DegenerateRays)) throw retry; }
     }
     throw error;
@@ -67,7 +68,7 @@ export function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): 
 }
 /** Mesh edges (by position) not used exactly twice within one body's triangles, at 8 segments a quarter: how many. */
 export function openByBody(brep: Brep): number {
-  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), P = mesh.positions, shellBody = new Map(brep.shells.map(s => [s.id, s.body])), faceBody = new Map(brep.faces.map(f => [f.id, shellBody.get(f.shell)])), uses = new Map<string, number>();
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), P = mesh.positions, shellBody = indexFieldById(brep.shells, 'body'), faceBody = new Map(brep.faces.map(f => [f.id, shellBody.get(f.shell)])), uses = new Map<string, number>();
   for (const f of mesh.faces) for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) for (let k = 0; k < 3; k++) {
     const i = mesh.indices[t + k], j = mesh.indices[t + (k + 1) % 3], a = `${P[3 * i]},${P[3 * i + 1]},${P[3 * i + 2]}`, b = `${P[3 * j]},${P[3 * j + 1]},${P[3 * j + 2]}`, key = `${faceBody.get(f.faceId)}|${a < b ? a + '|' + b : b + '|' + a}`;
     uses.set(key, (uses.get(key) ?? 0) + 1);
@@ -125,7 +126,7 @@ export function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols
       } else if (s.kind === 'nurbs') {
         const r = rayHits(s, g.region, x, dir, tols); if (r === null) { bad = true; break; } appendAll(hits, r);
       } else {
-        const w = sub(x, s.c), wp = sub(w, scale(s.a, dot(w, s.a))), dp = sub(dir, scale(s.a, dot(dir, s.a)));
+        const w = sub(x, s.c), wp = subScaled(w, s.a, dot(w, s.a)), dp = subScaled(dir, s.a, dot(dir, s.a));
         const A = dot(dp, dp), B = 2 * dot(wp, dp), C = dot(wp, wp) - s.r * s.r;
         if (A < 1e-12) { if (Math.abs(C) <= curveSnapTol * s.r) bad = true; continue; }
         const disc = B * B - 4 * A * C; if (disc < 0) continue;
@@ -135,7 +136,7 @@ export function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols
       for (const t of hits) {
         if (t < -curveSnapTol) continue;
         // (A hit outside the face's region box, by more than vertexMergeTol, is out of the region as locateInRegion reads it.)
-        const q = to2(g, add(x, scale(dir, t))), where = outsideRegionBox(g.region, q, vertexMergeTol) ? 'out' : locateInRegion(q, g.region, curveSnapTol);
+        const q = to2(g, addScaled(x, dir, t)), where = outsideRegionBox(g.region, q, vertexMergeTol) ? 'out' : locateInRegion(q, g.region, curveSnapTol);
         // A hit at the origin only matters inside the face (outside it, the ray just starts on its plane).
         if (t <= curveSnapTol) { if (where !== 'out') bad = true; continue; }
         if (where === 'boundary') bad = true; else if (where === 'in') count++;
@@ -253,8 +254,8 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
     let pu = a.p[0] + (b.p[0] - a.p[0]) * u + (c.p[0] - a.p[0]) * v;
     let pv = a.p[1] + (b.p[1] - a.p[1]) * u + (c.p[1] - a.p[1]) * v;
     let t = invA * (e2x * q1x + e2y * q1y + e2z * q1z);
-    pu = Math.min(uMax, Math.max(uMin, pu));
-    pv = Math.min(vMax, Math.max(vMin, pv));
+    pu = clamp(pu, uMin, uMax);
+    pv = clamp(pv, vMin, vMax);
     let ok = false;
     if (d1Into === null) d1Into = s.d1Into;
     for (let it = 0; it < 30; it++) {
@@ -304,8 +305,8 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
         if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv) || atSkippedPole(p0, p1, p2)) break;
         return false;
       }
-      pu = Math.min(uMax, Math.max(uMin, pu - du));
-      pv = Math.min(vMax, Math.max(vMin, pv - dv));
+      pu = clamp(pu - du, uMin, uMax);
+      pv = clamp(pv - dv, vMin, vMax);
       t -= dt;
       if (Math.hypot(f0, f1, f2) < solveTolerance) { ok = true; break; }
     }
@@ -367,7 +368,7 @@ function rayMissesBox(lo: P3, hi: P3, x: P3, dir: P3, pad: number): boolean {
 }
 /** A B-rep's faces by id (made once a B-rep). */
 const faceMaps = new WeakMap<Brep, Map<string, Brep['faces'][number]>>();
-export function faceById(b: Brep): Map<string, Brep['faces'][number]> { let m = faceMaps.get(b); if (!m) { m = new Map(b.faces.map(f => [f.id, f])); faceMaps.set(b, m); } return m; }
+export function faceById(b: Brep): Map<string, Brep['faces'][number]> { let m = faceMaps.get(b); if (!m) { m = indexById(b.faces); faceMaps.set(b, m); } return m; }
 /** The box of a set of faces. */
 export function facesBox(F: readonly GFace[]): { min: P3; max: P3 } {
   const min: P3 = [Infinity, Infinity, Infinity], max: P3 = [-Infinity, -Infinity, -Infinity];
@@ -468,7 +469,7 @@ function ringsBox(rings: readonly (readonly CurveSegment2[])[], pad: number): [n
       continue;
     }
     let prev: XY | null = null, chord = 0; const qs: XY[] = [];
-    for (let i = 0; i <= 8; i++) { const q = segAtAny(g, i / 8); qs.push(q); if (prev) chord = Math.max(chord, Math.hypot(q[0] - prev[0], q[1] - prev[1])); prev = q; }
+    for (let i = 0; i <= 8; i++) { const q = segAtAny(g, i / 8); qs.push(q); if (prev) chord = Math.max(chord, dist2(q, prev)); prev = q; }
     for (const q of qs) take(q, chord);
   }
   return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
@@ -477,7 +478,7 @@ function ringsBox(rings: readonly (readonly CurveSegment2[])[], pad: number): [n
 function regionCloses(region: CurveRegion2): boolean {
   for (const ring of [region.outer, ...region.holes]) for (let i = 0; i < ring.length; i++) {
     const a = segAtAny(ring[i], 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
-    if (!(Math.hypot(a[0] - b[0], a[1] - b[1]) <= 1e-12 * (1 + Math.abs(a[0]) + Math.abs(a[1])))) return false;
+    if (!(dist2(a, b) <= 1e-12 * (1 + Math.abs(a[0]) + Math.abs(a[1])))) return false;
   }
   return true;
 }
@@ -526,7 +527,7 @@ export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: Bo
     if (A.kind === 'nurbs' || B.kind === 'nurbs') return false;
     if (A.kind === 'cylinder' && B.kind === 'cylinder') {
       const d = sub(B.c, A.c);
-      return Math.abs(Math.abs(dot(A.a, B.a)) - 1) <= 1e-12 && Math.abs(A.r - B.r) <= tol && len(sub(d, scale(A.a, dot(d, A.a)))) <= tol && dot(facing(a), facing(b)) > 0;
+      return Math.abs(Math.abs(dot(A.a, B.a)) - 1) <= 1e-12 && Math.abs(A.r - B.r) <= tol && len(subScaled(d, A.a, dot(d, A.a))) <= tol && dot(facing(a), facing(b)) > 0;
     }
     return false;
   };
@@ -687,7 +688,7 @@ function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, tra
 function seamHalves(group: readonly Piece[], spans: readonly (readonly [number, number])[], tols: BooleanTolerances, trace?: BooleanFaceSourceTrace): Piece[][] | null {
   const tol = tols.baseTol;
   let w = 0; for (let i = 1; i < spans.length; i++) if (spans[i][1] - spans[i][0] > spans[w][1] - spans[w][0]) w = i;
-  const sw = group[w].face.surf as Cylinder, a0 = spans[w][0], dir = add(scale(sw.e1, Math.cos(a0)), scale(sw.e2, Math.sin(a0))), axis = sw.a;
+  const sw = group[w].face.surf as Cylinder, a0 = spans[w][0], dir = addScaled(scale(sw.e1, Math.cos(a0)), sw.e2, Math.sin(a0)), axis = sw.a;
   const halves: Piece[][] = [[], []];
   const sideOf = (p: Piece) => { const sf = p.face.surf as Cylinder, d = sub(p.key, sf.c); return dot(cross(dir, d), axis) >= 0 ? 0 : 1; };
   for (let i = 0; i < group.length; i++) {
@@ -702,7 +703,7 @@ function seamHalves(group: readonly Piece[], spans: readonly (readonly [number, 
       // Uncut piece lies wholly on one side of the seam plane; derive side from span midpoint without materializing p.key.
       let side: 0 | 1;
       if (b - a > 2 * margin && b - a < TWO_PI - 2 * margin) {
-        const mid = 0.5 * (a + b), rad = add(scale(sf.e1, Math.cos(mid)), scale(sf.e2, Math.sin(mid)));
+        const mid = 0.5 * (a + b), rad = addScaled(scale(sf.e1, Math.cos(mid)), sf.e2, Math.sin(mid));
         const s = dot(cross(dir, rad), axis);
         side = Math.abs(s) > 1e-3 ? (s >= 0 ? 0 : 1) : sideOf(p);
       } else {

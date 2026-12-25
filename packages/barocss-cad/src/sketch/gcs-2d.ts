@@ -17,6 +17,7 @@ import {
   type GcsOrientationBarrier2,
   type HomotopyDimensionEntry,
 } from './gcs-inversion-barrier.js';
+import { clamp } from '../core/vec3.js';
 
 export type { GcsInversionReport2, GcsOrientationBarrier2 } from './gcs-inversion-barrier.js';
 
@@ -1173,7 +1174,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       const targetGx = gxB !== undefined ? gxB : gxA;
       if (targetGx === undefined) return;
       const sign = gxB !== undefined ? 1 : -1;
-      const eps = Math.min(1e-3, Math.max(1e-5, targetDist * 1e-4));
+      const eps = clamp(targetDist * 1e-4, 1e-5, 1e-3);
       const ang = (seedIdx + 1) * 2.399963229728653;
       x[targetGx] += sign * eps * Math.cos(ang);
       x[targetGx + 1] += sign * eps * Math.sin(ang);
@@ -1484,7 +1485,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
         for (let i = 0; i < k; i++) bestLocal[i] = x[vars[i]];
         for (let attempt = 0; attempt < 2 && bestCur.maxR > tol; attempt++) {
           for (let i = 0; i < k; i++) x[vars[i]] = bestLocal[i];
-          const scale = Math.min(Math.max(bestCur.maxR * (attempt === 0 ? 0.5 : 0.1), 1e-2), 10);
+          const scale = clamp(bestCur.maxR * (attempt === 0 ? 0.5 : 0.1), 1e-2, 10);
           for (let pi = 0; pi < compPtGx.length; pi++) {
             const gx = compPtGx[pi];
             const ang = (pi + 1 + attempt * 13) * 2.399963229728653;

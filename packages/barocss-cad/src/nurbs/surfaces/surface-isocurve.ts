@@ -1,5 +1,5 @@
-import { basis, validateSurface, validateCurve, surfaceDomain, curveDomain, evaluateSurface, evaluateCurve } from '../../core/math.js';
-import { compileCurveSource, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
+import { basis, validateCurve, surfaceDomain, curveDomain, evaluateSurface, evaluateCurve } from '../../core/math.js';
+import { admitNurbsSurface, compileCurveSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
@@ -38,27 +38,8 @@ function check(condition: boolean, detail: string): asserts condition { requireC
 const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 4096, 8);
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
-function admit(input: unknown): Surface {
-  const data = record(input, ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
-  check(data.kind === 'surface', 'original Surface required'); id(data.id);
-  check(typeof data.degreeU === 'number' && Number.isInteger(data.degreeU) && data.degreeU >= 1 && data.degreeU <= 3 && typeof data.degreeV === 'number' && Number.isInteger(data.degreeV) && data.degreeV >= 1 && data.degreeV <= 3, 'original U/V degree1..3 required');
-  const surface = data as unknown as Surface; validateSurface(surface);
-  check(surface.controlPoints.every(row => row.every(p => p.every(n => Math.abs(n) <= 10000))), 'original XYZ coordinates within±10000mm required');
-  return surface;
-}
-
+const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
 function finite(n: number): number { check(Number.isFinite(n), 'homogeneous construction must be finite'); return n; }
-function samples(knots: number[], domain: [number, number]): number[] {
-  const breaks = [...new Set(knots)].filter(k => k >= domain[0] && k <= domain[1]), values = new Set(breaks);
-  for (let i = 0; i + 1 < breaks.length; i++) {
-    const a = breaks[i], b = breaks[i + 1], delta = b - a, mid = Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
-    if (mid > a && mid < b) values.add(mid);
-  }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
-function guarded(knots: number[], degree: number, domain: [number, number], parameter: number): boolean {
-  return parameter > domain[0] && parameter < domain[1] && knots.filter(k => k === parameter).length >= degree;
-}
 /** Native increasing-parameter Curve from an original rational Surface at fixed U or V. */
 export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveOptions): SurfaceIsoCurveResult {
   try {

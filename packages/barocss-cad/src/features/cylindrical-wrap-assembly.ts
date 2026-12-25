@@ -16,6 +16,7 @@ import { certifyCylindricalWrapChartComponent } from './cylindrical-wrap-chart-c
 import { isCylindricalWrapChartError } from './cylindrical-wrap-chart.js';
 import { certifyCylindricalWrapSideFamily, type CylindricalWrapSideFamilyResult } from './cylindrical-wrap-side-family.js';
 import { prepareNativePositionFace, requireNativePcurveRange, nativePositionInflation, checkedNativePositionBound, nativeEndpointPositionBound, nativeAffineCapResidual, isNativePositionError, type NativePositionFace } from './cylindrical-wrap-native-position.js';
+import { clamp } from '../core/vec3.js';
 
 type UV = [number, number];
 type R = SectionRational;
@@ -248,7 +249,7 @@ function metric(source: CylindricalWrapUVSource, ctx: Context): [R, R] {
   return [angular, axial];
 }
 function gap(a: number, b: number, c: number, d: number, q: SectionRationalContext): R {
-  return q.sub(q.from(Math.max(Math.min(a, b), Math.min(c, d))), q.from(Math.min(Math.max(a, b), Math.max(c, d))));
+  return q.sub(q.from(clamp(d, Math.min(a, b), c)), q.from(clamp(d, c, Math.max(a, b))));
 }
 function apart(a: UV, b: UV, c: UV, d: UV, scale: readonly R[], margin: R, ctx: Context): boolean {
   ctx.charge();

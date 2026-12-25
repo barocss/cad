@@ -1,6 +1,7 @@
 import { checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
 import type { CurveRegion2 } from '../brep/curved-arrangement.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
+import { same as sameData } from '../core/structural-equality.js';
 import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
@@ -73,15 +74,6 @@ function finite(value: unknown): number {
 function identifier(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(value)) fail('INPUT', 'a bounded native extraction id is required');
   return value;
-}
-/** Every own field is compared, including names, senses, topology, pcurves and entity tolerances. */
-function sameData(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a), kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (const key of ka) if (!Object.hasOwn(b, key) || !sameData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
-  return true;
 }
 function circleRegion(input: unknown): { region: CurveRegion2; radius: number } {
   const data = record(input, ['outer', 'holes']);

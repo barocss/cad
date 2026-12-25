@@ -3,7 +3,7 @@
 // any internal cylindrical bore (for dowel pins, shafts, bushings, or bearings), with
 // pointed (triangular) or flat (trapezoidal) crests and tapered entry lead-in ramps.
 import { KernelError } from '../core/barocss-error.js';
-import { add, scale } from '../core/vec3.js';
+import { add, scale, clamp } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep, type Brep, type BrepBuildInput,
@@ -124,7 +124,7 @@ export function buildSingleCrushRibBrep(opts: CrushRibBrepOptions): Brep {
         ptRTZ(rShoulder, -w / 2, z),
       ];
     }
-    const wTop = Math.min(w * 0.85, Math.max(0.15, w * 0.35));
+    const wTop = clamp(w * 0.35, 0.15, w * 0.85);
     return [
       ptRTZ(rBack, -w / 2, z),
       ptRTZ(rBack, w / 2, z),

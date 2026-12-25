@@ -1,3 +1,4 @@
+import { indexById } from '../core/kernel-ssot-utils.js';
 import { kernelRefusal } from '../core/barocss-error.js'
 import { validateCurve, validateSurface } from '../core/math.js'
 import type { Brep } from '../brep/brep-core.js'
@@ -237,9 +238,9 @@ function exportBrepIGES(
 
   for (let bi = 0; bi < breps.length; bi++) {
     const brep = breps[bi]
-    const loopById = new Map(brep.loops.map(l => [l.id, l]))
-    const coedgeById = new Map(brep.coedges.map(c => [c.id, c]))
-    const edgeById = new Map(brep.edges.map(e => [e.id, e]))
+    const loopById = indexById(brep.loops)
+    const coedgeById = indexById(brep.coedges)
+    const edgeById = indexById(brep.edges)
 
     for (const face of brep.faces) {
       if (face.surface.kind !== 'surface') {

@@ -1,11 +1,12 @@
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
 import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepShell } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Cylinder = Extract<FaceGeometry, { kind: 'cylinder' }>;
 type RimArc = { start: string; end: string; station: number; sweep: number };
@@ -13,7 +14,7 @@ type BoundaryUse = { use: BrepCoedge; twin: BrepCoedge; capLoop: BrepLoop; edge:
 type RimBinding = { vertices: ReadonlySet<string>; wallUses: ReadonlySet<string> };
 type RadialSupport = { offset: Point; radius: number };
 const ANGULAR_TOLERANCE = 1e-8;
-const byId = <T extends { readonly id: string }>(items: readonly T[]) => new Map(items.map(item => [item.id, item]));
+const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const readTopology = (brep: Brep) => ({
   faces: byId(brep.faces), shells: byId(brep.shells), bodies: byId(brep.bodies),
   loops: byId(brep.loops), coedges: byId(brep.coedges), edges: byId(brep.edges),
@@ -34,7 +35,7 @@ function inwardCylinder(face: BrepFace): Cylinder | undefined {
   if (!(u[0] < atU && atU < spanEnd)) return;
   const { point, du, dv } = evaluateSurfaceD1(face.surface, atU, v[0] + (v[1] - v[0]) / 2);
   const normal = cross(du, dv), delta = sub(point, cylinder.c);
-  const radial = sub(delta, scale(cylinder.a, dot(delta, cylinder.a)));
+  const radial = subScaled(delta, cylinder.a, dot(delta, cylinder.a));
   if (!(len(normal) > 0) || !(len(radial) > 0)) return;
   const cosine = dot(unit(normal), unit(radial)) * (face.sense === 'forward' ? 1 : -1);
   // The analytic classifier has only two signs. Require a regular native normal that points toward the axis.
@@ -65,10 +66,10 @@ function arcOnCylinder(curve: Brep['edges'][number]['curve'], cylinder: Cylinder
     if (!(span.k1 > span.k0) || (i && span.k0 !== circle.spans[i - 1].k1)) return;
     const radial = sub(points[2 * i], circle.c), tangent = cross(normal, radial);
     if (!(Math.abs(len(radial) - cylinder.r) <= tolerance) || !(Math.abs(dot(radial, normal)) <= tolerance)) return;
-    const middle = add(radial, scale(tangent, Math.tan(span.phi / 2)));
-    const end = add(scale(radial, Math.cos(span.phi)), scale(tangent, Math.sin(span.phi)));
-    if (!(len(sub(sub(points[2 * i + 1], circle.c), middle)) <= tolerance)
-      || !(len(sub(sub(points[2 * i + 2], circle.c), end)) <= tolerance)) return;
+    const middle = addScaled(radial, tangent, Math.tan(span.phi / 2));
+    const end = addScaled(scale(radial, Math.cos(span.phi)), tangent, Math.sin(span.phi));
+    if (!(dist(sub(points[2 * i + 1], circle.c), middle) <= tolerance)
+      || !(dist(sub(points[2 * i + 2], circle.c), end) <= tolerance)) return;
     sweep += span.phi;
   }
   return { station, sweep: sweep * Math.sign(alignment) };
@@ -106,11 +107,11 @@ function hasCircularRims(boundary: readonly BoundaryUse[], cylinder: Cylinder, t
 }
 
 function radialProject(vector: Point, axis: Point): Point {
-  return sub(vector, scale(axis, dot(vector, axis)));
+  return subScaled(vector, axis, dot(vector, axis));
 }
 
 function sameRadialSupport(a: RadialSupport, b: RadialSupport, tolerance: number): boolean {
-  return Math.abs(a.radius - b.radius) <= tolerance && len(sub(a.offset, b.offset)) <= tolerance;
+  return Math.abs(a.radius - b.radius) <= tolerance && dist(a.offset, b.offset) <= tolerance;
 }
 
 function readPlateOuterRing(outer: BrepLoop, topology: Topology, cylinder: Cylinder, side: number,
@@ -130,7 +131,7 @@ function readPlateOuterRing(outer: BrepLoop, topology: Topology, cylinder: Cylin
     if (!(len(direction) > tolerance)) return false;
     const inward = scale(unit(cross(cylinder.a, direction)), side);
     return -dot(corner, inward) > cylinder.r + tolerance
-      && ring.every((point, k) => k === i || k === j || dot(sub(point, corner), inward) > tolerance);
+      && ring.every((point, k) => k === i || k === j || dotSub(point, corner, inward) > tolerance);
   });
   return clearsBore ? ring : undefined;
 }
@@ -187,7 +188,7 @@ function readPlanarRim(loop: BrepLoop, group: readonly BoundaryUse[], topology: 
   if (!(Math.abs(alignment) > ANGULAR_TOLERANCE)) return;
   const station = dot(plane.n, sub(plane.o, cylinder.c)) / alignment;
   const slope = scale(radialProject(plane.n, cylinder.a), -1 / alignment);
-  const onCap = (point: Point) => Math.abs(dot(sub(point, plane.o), plane.n)) <= tolerance;
+  const onCap = (point: Point) => Math.abs(dotSub(point, plane.o, plane.n)) <= tolerance;
   if (!face.surface.controlPoints.every(row => row.every(onCap))) return;
   const outerRim = annular ? readAnnularOuterRim(outer, topology, shell, cylinder, side, onCap, tolerance) : undefined;
   const plateRing = annular ? undefined : readPlateOuterRing(outer, topology, cylinder, side, onCap, tolerance);
@@ -251,8 +252,8 @@ function readPlateWalls(rim: PlanarRim, topology: Topology, shell: BrepShell, ax
   for (const { wall, edge } of neighbors) {
     const plane = faceGeometry(wall);
     if (wall.surface.kind !== 'surface' || plane.kind !== 'plane' || Math.abs(dot(plane.n, axis)) > ANGULAR_TOLERANCE
-      || !edge.curve.controlPoints.every(point => Math.abs(dot(sub(point, plane.o), plane.n)) <= tolerance)) return;
-    if (!wall.surface.controlPoints.every(row => row.every(point => Math.abs(dot(sub(point, plane.o), plane.n)) <= tolerance))) return;
+      || !edge.curve.controlPoints.every(point => Math.abs(dotSub(point, plane.o, plane.n)) <= tolerance)) return;
+    if (!wall.surface.controlPoints.every(row => row.every(point => Math.abs(dotSub(point, plane.o, plane.n)) <= tolerance))) return;
     walls.add(wall);
   }
   return walls.size === 4 ? walls : undefined;
@@ -265,8 +266,8 @@ function keepsRectangularStock(lower: PlanarRim, upper: PlanarRim, topology: Top
   const centerGap = upper.station - lower.station, slope = sub(upper.slope, lower.slope);
   const matched = new Set<number>();
   if (!a.every((corner, i) => {
-    const incoming = unit(sub(corner, a[(i + 3) % 4])), outgoing = unit(sub(a[(i + 1) % 4], corner));
-    const opposite = b.findIndex(point => len(sub(point, corner)) <= tolerance);
+    const incoming = dir3(corner, a[(i + 3) % 4]), outgoing = dir3(a[(i + 1) % 4], corner);
+    const opposite = b.findIndex(point => dist(point, corner) <= tolerance);
     if (Math.abs(dot(incoming, outgoing)) > ANGULAR_TOLERANCE || !(centerGap + dot(slope, corner) > tolerance)
       || opposite < 0 || matched.has(opposite)) return false;
     matched.add(opposite);

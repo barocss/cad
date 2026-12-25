@@ -41,6 +41,10 @@ export interface OwnSnapshotSpec<C> {
   readonly isRefusal: (e: unknown) => boolean;
   /** The module's wording where modules differ (defaults: the first form of each). */
   readonly finite?: string; readonly dense?: string; readonly sparse?: string;
+  /** Optional custom budgets (defaults: 1048576 values, depth 64, string 262144, array 8192, fields 64). */
+  readonly maxValues?: number; readonly maxDepth?: number; readonly maxString?: number;
+  readonly maxArray?: number; readonly maxFields?: number;
+  readonly allowNull?: boolean; readonly allowBoolean?: boolean;
 }
 interface CopyState<C> { remaining: number; readonly ancestors: Set<object>; readonly owned: boolean; readonly code: C; readonly spec: OwnSnapshotSpec<C> }
 
@@ -50,42 +54,48 @@ interface CopyState<C> { remaining: number; readonly ancestors: Set<object>; rea
  * with dense arrays and finite numbers. `owned`: the data is the caller's own (every refusal then has the `owned` code).
  */
 export function ownSnapshot<C>(input: unknown, owned: boolean, spec: OwnSnapshotSpec<C>): unknown {
-  const code = owned ? spec.owned : spec.input, state: CopyState<C> = { remaining: 1048576, ancestors: new Set<object>(), owned, code, spec };
+  const code = owned ? spec.owned : spec.input, state: CopyState<C> = { remaining: spec.maxValues ?? 1048576, ancestors: new Set<object>(), owned, code, spec };
   try { return copyOwn(state, input, 0); } catch (cause) { if (spec.isRefusal(cause)) throw cause; spec.wrap(code, OWN_SNAPSHOT_FAILED, cause); }
 }
 function copyOwn<C>(st: CopyState<C>, value: unknown, depth: number): unknown {
   const { spec, code } = st;
-  if (!(--st.remaining >= 0 && depth <= 64)) {
+  const maxValues = spec.maxValues ?? 1048576;
+  const maxDepth = spec.maxDepth ?? 64;
+  const maxString = spec.maxString ?? 262144;
+  const maxArray = spec.maxArray ?? 8192;
+  const maxFields = spec.maxFields ?? 64;
+  if (!(--st.remaining >= 0 && depth <= maxDepth)) {
     spec.fail(st.owned ? spec.owned : spec.budget, OWN_VALUE_BUDGET_EXCEEDED, {
       diagnosticCode: 'OWN_DATA_BUDGET_EXCEEDED',
-      measured: st.remaining < 0 ? 1048577 : depth,
-      limit: st.remaining < 0 ? 1048576 : 64,
+      measured: st.remaining < 0 ? maxValues + 1 : depth,
+      limit: st.remaining < 0 ? maxValues : maxDepth,
       unit: 'count',
       recoveryHint: 'Keep plain own data within 1,048,576 values and nesting depth <= 64.',
     });
   }
-  if (value === null || typeof value === 'boolean') return value;
+  if (value === null && spec.allowNull !== false) return value;
+  if (typeof value === 'boolean' && spec.allowBoolean !== false) return value;
   if (typeof value === 'number') { if (!Number.isFinite(value)) spec.fail(code, spec.finite ?? FINITE_OWN_NUMBERS_REQUIRED); return value; }
   if (typeof value === 'string') {
-    if (!(value.length <= 262144)) {
+    if (!(value.length <= maxString)) {
       spec.fail(st.owned ? spec.owned : spec.budget, OWN_STRING_BUDGET_EXCEEDED, {
         diagnosticCode: 'OWN_DATA_BUDGET_EXCEEDED',
         measured: value.length,
-        limit: 262144,
+        limit: maxString,
         unit: 'count',
         recoveryHint: 'Keep plain own string values within 262,144 characters.',
       });
     }
     return value;
   }
-  if (!(typeof value === 'object' && !st.ancestors.has(value))) spec.fail(code, ACYCLIC_OWN_DATA_REQUIRED);
+  if (!(value !== null && typeof value === 'object' && !st.ancestors.has(value))) spec.fail(code, ACYCLIC_OWN_DATA_REQUIRED);
   const object = value as object, array = Array.isArray(object), prototype = Object.getPrototypeOf(object), keys = Reflect.ownKeys(object), descriptors = Object.getOwnPropertyDescriptors(object);
   if (!(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null)) spec.fail(code, PLAIN_OWN_DATA_PROTOTYPES_REQUIRED);
-  if (!(keys.length <= (array ? 8193 : 64) && keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable === true)))) spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
+  if (!(keys.length <= (array ? maxArray + 1 : maxFields) && keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable === true)))) spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
   st.ancestors.add(object); let result: unknown;
   if (array) {
     const length = descriptors.length.value as number;
-    if (!(Number.isInteger(length) && length >= 0 && length <= 8192 && keys.length === length + 1)) spec.fail(code, spec.dense ?? DENSE_BOUNDED_OWN_ARRAYS_REQUIRED);
+    if (!(Number.isInteger(length) && length >= 0 && length <= maxArray && keys.length === length + 1)) spec.fail(code, spec.dense ?? DENSE_BOUNDED_OWN_ARRAYS_REQUIRED);
     const out: unknown[] = new Array(length);
     for (let index = 0; index < length; index++) {
       if (!Object.hasOwn(descriptors, String(index))) spec.fail(code, spec.sparse ?? SPARSE_ARRAY_FIELDS_REFUSED);

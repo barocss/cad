@@ -9,6 +9,7 @@ import type { SectionRational } from '../../section-rational-internal.js';
 import type { Surface } from '../../types.js';
 import { reverseSurfaceAxis } from './surface-axis-reversal.js';
 import type { ReversedSurfaceAxisResult, SurfaceAxisReversalOptions } from './surface-axis-reversal.js';
+import { dist } from '../../core/vec3.js';
 
 export const TrimmedSurfaceAxisReversalDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', SUPPORT: 'SUPPORT', DOMAIN: 'DOMAIN', TOPOLOGY: 'TOPOLOGY',
@@ -152,7 +153,7 @@ function selectedWorldScale(surface: Surface, axis: 'u' | 'v', q: SectionRationa
 }
 function nativeDifference(result: ReversedSurfaceAxisResult, original: UV, reversed: UV): number {
   const a = evaluateSurface(result.original, original[0], original[1]), b = evaluateSurface(result.surface, reversed[0], reversed[1]);
-  const distance = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const distance = dist(a, b);
   requireValue(Number.isFinite(distance) && distance <= CadNumericPolicy.linearTolerance, CODE.BINDING, 'original/mapped native trim binding exceeds linear policy');
   return distance;
 }

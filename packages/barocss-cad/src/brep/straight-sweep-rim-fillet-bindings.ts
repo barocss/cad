@@ -1,6 +1,6 @@
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3 } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
@@ -11,9 +11,10 @@ import { chartBinding, circularBoundaryDirection, clampedBoundaries } from './na
 import { completeBindings, readCylinder, retainedChart, rulingSubsegment, sameBinding, sameSupport,
   type Cylinder, type Sources } from './straight-sweep-cylinder-charts.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const angular = 1024 * Number.EPSILON;
-const distance = (a: Point, b: Point) => len(sub(a, b));
+const distance = (a: Point, b: Point) => dist(a, b);
 function diameterOf(points: readonly Point[]): number {
   let diameter = 0;
   for (let i = 0; i < points.length; i++) for (let j = i + 1; j < points.length; j++)
@@ -94,7 +95,7 @@ function readBlend(face: BrepFace, walls: readonly Cylinder[], end: Point, norma
     || s.knotsU[3] !== s.knotsU[4] || (s.knotsU[3] - u[0]) / (u[1] - u[0]) !== 0.5
     || !s.knotsV.every((k, i) => k === v[i < 3 ? 0 : 1])) return;
   const matches = walls.flatMap(wall => ([false, true] as const).flatMap(reverseProfile => {
-    const wallColumn = reverseProfile ? 0 : 2, wallCenter = add(end, scale(normal, -radius));
+    const wallColumn = reverseProfile ? 0 : 2, wallCenter = addScaled(end, normal, -radius);
     const boundary: Curve = { kind: 'curve', id: 'blend-wall', degree: 2, knots: s.knotsU,
       controlPoints: s.controlPoints.map(row => add(row[wallColumn], sub(wall.center, wallCenter))), weights: s.weights.map(row => row[wallColumn]) };
     const direction = circularBoundaryDirection(boundary, wall.base, roundoff);
@@ -104,7 +105,7 @@ function readBlend(face: BrepFace, walls: readonly Cylinder[], end: Point, norma
     const profile = [{ rho: wall.radius - radius, h: 0, w: 1 }, { rho: wall.radius, h: 0, w: Math.SQRT1_2 },
       { rho: wall.radius, h: -radius, w: 1 }];
     if (reverseProfile) profile.reverse();
-    const expected = angularPoints.map(p => profile.map(q => add(add(end, scale(normal, q.h)), scale(sub(p, wall.center), q.rho / wall.radius))));
+    const expected = angularPoints.map(p => profile.map(q => addScaled(add(end, scale(normal, q.h)), sub(p, wall.center), q.rho / wall.radius)));
     let poleGap = 0, weightError = 0;
     expected.forEach((row, i) => row.forEach((p, j) => {
       poleGap = Math.max(poleGap, distance(p, s.controlPoints[i][j]));
@@ -114,10 +115,10 @@ function readBlend(face: BrepFace, walls: readonly Cylinder[], end: Point, norma
     const points = expected.flat(), diameter = diameterOf(points);
     if (!(weightError < 1) || poleGap + 2 * weightError * diameter / (1 - weightError) > roundoff) return [];
     const sample = evaluateSurfaceD1(s, (u[0] + s.knotsU[3]) / 2, (v[0] + v[1]) / 2);
-    const axial = dot(sub(sample.point, end), normal), er = unit(sub(sub(sample.point, end), scale(normal, axial)));
-    const centre = add(add(end, scale(normal, -radius)), scale(er, wall.radius - radius));
+    const axial = dotSub(sample.point, end, normal), er = unit(subScaled(sub(sample.point, end), normal, axial));
+    const centre = addScaled(add(end, scale(normal, -radius)), er, wall.radius - radius);
     const outward = scale(cross(sample.du, sample.dv), face.sense === 'forward' ? 1 : -1);
-    if (!(len(outward) > 0) || dot(unit(outward), unit(sub(sample.point, centre))) < 1 - angular) return [];
+    if (!(len(outward) > 0) || dot(unit(outward), dir3(sample.point, centre)) < 1 - angular) return [];
     return [{ face, surface: s, stock: wall }];
   }));
   if (matches.length === 1) return matches[0];
@@ -159,10 +160,10 @@ export function bindStraightSweepRimFilletBindings(stock: Brep, tool: Brep, resu
     || !completeBindings(stock, originalWalls, originalCaps, roundoff)) return;
   const endCap = selectedCap(stock, originalWalls, originalCaps, rimNames), original = originalWalls[0];
   if (!endCap || !(radius < original.radius - 8 * roundoff && radius < original.length - 8 * roundoff)) return;
-  const station = dot(sub(endCap.origin, original.center), original.axis), atEnd = Math.abs(station - original.length) <= roundoff;
+  const station = dotSub(endCap.origin, original.center, original.axis), atEnd = Math.abs(station - original.length) <= roundoff;
   if (!(atEnd || Math.abs(station) <= roundoff) || dot(endCap.normal, original.axis) * (atEnd ? 1 : -1) < 1 - angular) return;
-  const end = add(original.center, scale(original.axis, atEnd ? original.length : 0));
-  const stockById = new Map(stock.faces.map(face => [face.id, face])), toolById = new Map(tool.faces.map(face => [face.id, face]));
+  const end = addScaled(original.center, original.axis, atEnd ? original.length : 0);
+  const stockById = indexById(stock.faces), toolById = indexById(tool.faces);
   const walls: Cylinder[] = [], caps: Plane[] = [], blends: Blend[] = [], represented = new Set<string>();
   for (const face of result.faces) {
     const receipt = sources.faceSources.get(face.id);
@@ -180,8 +181,8 @@ export function bindStraightSweepRimFilletBindings(stock: Brep, tool: Brep, resu
       if (oldWall) {
         const wall = readCylinder(face, roundoff);
         if (!wall || !retainedChart(wall, oldWall, roundoff)) return;
-        const positions = [wall.center, add(wall.center, scale(wall.axis, wall.length))]
-          .map(p => dot(sub(p, original.center), original.axis)).sort((a, b) => a - b);
+        const positions = [wall.center, addScaled(wall.center, wall.axis, wall.length)]
+          .map(p => dotSub(p, original.center, original.axis)).sort((a, b) => a - b);
         if (Math.abs(positions[0] - (atEnd ? 0 : radius)) > roundoff
           || Math.abs(positions[1] - (atEnd ? original.length - radius : original.length)) > roundoff) return;
         walls.push(wall);
@@ -211,7 +212,7 @@ export function bindStraightSweepRimFilletBindings(stock: Brep, tool: Brep, resu
     if (capIndex >= 0) {
       const cap = byCap.get(faces[capIndex]!.id)!, other = faces[1 - capIndex]!, circle = circleOf(edge.curve);
       const isEnd = Math.abs(signedPlaneDistance(endCap, cap.origin)) <= roundoff, expectedRadius = original.radius - (isEnd ? radius : 0);
-      const centre = isEnd ? end : add(original.center, scale(original.axis, atEnd ? 0 : original.length));
+      const centre = isEnd ? end : addScaled(original.center, original.axis, atEnd ? 0 : original.length);
       if (!circle || distance(circle.c, centre) > roundoff || Math.abs(circle.r - expectedRadius) > roundoff
         || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > angular
         || !(isEnd ? byBlend.has(other.id) : byWall.has(other.id))) return;

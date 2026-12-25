@@ -1,10 +1,11 @@
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, addScaled, dotSub } from '../core/vec3.js';
 import { ExtrudedProfileLimits } from './profile-loop-core.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { BrepError, checkBrep, type Brep } from './brep-core.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export function trimExactSweepEnd(
   brep: Brep, faceName: string, rail: { end: 'inlet' | 'outlet'; axis: Point; length: number; wallPrefix: string },
@@ -20,7 +21,7 @@ export function trimExactSweepEnd(
 
   const cap = brep.faces.find(face => face.name === faceName)!;
   if (cap.surface.kind !== 'surface') return fail('the original cap has no planar chart.');
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
+  const loops = indexById(brep.loops);
   const capLoops = new Set(cap.loops);
   const rimIds = new Set(brep.coedges.filter(use => capLoops.has(use.loop)).map(use => use.edge));
   const terminalIds = new Set(brep.edges.filter(edge => rimIds.has(edge.id)).flatMap(edge => edge.vertices));
@@ -28,7 +29,7 @@ export function trimExactSweepEnd(
 
   const tolerance = linearToleranceMM(geometryScaleMM(brep.vertices.map(vertex => vertex.point)));
   const displacement = (point: Point) => dot(normal, sub(plane.origin, point)) / alignment;
-  const lift = (point: Point) => add(point, scale(rail.axis, displacement(point)));
+  const lift = (point: Point) => addScaled(point, rail.axis, displacement(point));
   const vertices = brep.vertices.map(vertex => {
     if (!terminalIds.has(vertex.id)) return vertex;
     const shift = displacement(vertex.point);
@@ -36,7 +37,7 @@ export function trimExactSweepEnd(
       return fail(`the new cap must stay strictly between the original ${rail.end} and the adjacent bend join.`);
     return Object.assign({}, vertex, { point: lift(vertex.point) });
   });
-  const points = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
+  const points = indexFieldById(vertices, 'point');
   const movedEdges = new Map<string, Brep['edges'][number]>();
   const edges = brep.edges.map(edge => {
     if (!edge.vertices.some(id => terminalIds.has(id))) return edge;
@@ -51,7 +52,7 @@ export function trimExactSweepEnd(
 
   const newCap = { ...cap, surface: { ...cap.surface, controlPoints: cap.surface.controlPoints.map(row => row.map(lift)) } };
   const faces = brep.faces.map(face => face === cap ? newCap : face);
-  const byFace = new Map(faces.map(face => [face.id, face]));
+  const byFace = indexById(faces);
   const coedges = brep.coedges.map(use => {
     const edge = movedEdges.get(use.edge);
     if (!edge || capLoops.has(use.loop)) return use;
@@ -66,7 +67,7 @@ export function trimExactSweepEnd(
   const result = { ...brep, vertices, edges, faces, coedges };
   const support = faceGeometry(newCap);
   if (support.kind !== 'plane' || dot(support.n, rail.axis) <= 0 || len(cross(support.n, normal)) > angular ||
-    Math.abs(dot(sub(support.o, plane.origin), normal)) > tolerance) return fail('the cap could not match the reference plane.');
+    Math.abs(dotSub(support.o, plane.origin, normal)) > tolerance) return fail('the cap could not match the reference plane.');
   const report = checkBrep(result, { strict: true });
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 2)
     return fail(`the replacement could not retain both passages${report.issues[0] ? `: ${report.issues[0]}` : '.'}`);

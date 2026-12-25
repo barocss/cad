@@ -1,4 +1,4 @@
-import { dist, dot, sub, unit } from '../core/vec3.js';
+import { dist, dotSub, dir3 } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { balancedQuadraticStations } from './balanced-quadratic-stations.js';
 
@@ -44,8 +44,8 @@ function compressedChordSpans(curve: ChordSource, beforeSpanAllocation?: (count:
     const poles = controlPoints.slice(first, first + degree + 1), spanWeights = weights.slice(first, first + degree + 1);
     const end = poles[degree], start = poles[0], length = dist(start, end);
     if (!(length > 0 && Number.isFinite(length) && Number.isFinite(b - a))) return;
-    const direction = unit(sub(end, start));
-    const fractions = poles.map((point, i) => i === 0 ? 0 : i === degree ? 1 : dot(sub(point, start), direction) / length);
+    const direction = dir3(end, start);
+    const fractions = poles.map((point, i) => i === 0 ? 0 : i === degree ? 1 : dotSub(point, start, direction) / length);
     if (fractions.some((fraction, i) => !Number.isFinite(fraction) || (i > 0 && fraction < fractions[i - 1]))) return;
 
     result.push({ a, b, weights: spanWeights, fractions });

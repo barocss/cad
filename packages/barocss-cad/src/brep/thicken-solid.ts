@@ -10,7 +10,7 @@ import { BrepError, type Brep } from './brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
 import type { Point, Surface } from '../types.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { cross, dot, solveDenseLinear, sub } from '../core/vec3.js';
+import { cross, dot, solveDenseLinear, sub, dist, clamp, len, scale } from '../core/vec3.js';
 
 export interface ThickenSolidRequest {
   readonly id?: string;
@@ -48,13 +48,13 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
   for (let j = 0; j <= n; j++) {
     const vj = v0 + (v1 - v0) * j / n;
     const p0 = evaluateSurface(s, u0, vj), p1 = evaluateSurface(s, u1, vj);
-    if (Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]) > baseSeamTol) { uPeriodic = false; break; }
+    if (dist(p0, p1) > baseSeamTol) { uPeriodic = false; break; }
   }
   let vPeriodic = true;
   for (let i = 0; i <= n; i++) {
     const ui = u0 + (u1 - u0) * i / n;
     const p0 = evaluateSurface(s, ui, v0), p1 = evaluateSurface(s, ui, v1);
-    if (Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]) > baseSeamTol) { vPeriodic = false; break; }
+    if (dist(p0, p1) > baseSeamTol) { vPeriodic = false; break; }
   }
   const wrapDom = (val: number, loD: number, hiD: number): number => {
     const sp = hiD - loD;
@@ -65,7 +65,7 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
     let d: Point;
     try { const r = evaluateSurfaceD1(s, u, v); d = cross(r.du, r.dv); } catch { d = [0, 0, 0]; }
     if (!(Math.hypot(...d) > 1e-12)) {
-      const h = 1e-4, uu = Math.min(u1, Math.max(u0, u)), vv = Math.min(v1, Math.max(v0, v));
+      const h = 1e-4, uu = clamp(u, u0, u1), vv = clamp(v, v0, v1);
       const duStep = h * (u1 - u0), dvStep = h * (v1 - v0);
       const uPlus = uPeriodic ? wrapDom(uu + duStep, u0, u1) : Math.min(u1, uu + duStep);
       const uMinus = uPeriodic ? wrapDom(uu - duStep, u0, u1) : Math.max(u0, uu - duStep);
@@ -218,13 +218,13 @@ function computeMiterOffsetVector(
       if (d < minDotAvg) minDotAvg = d;
     }
     const miterScale = Math.min(THICKEN_MITER_LIMIT, 1 / Math.max(minDotAvg, 1 / THICKEN_MITER_LIMIT));
-    return { vec: [avgUnit[0] * miterScale, avgUnit[1] * miterScale, avgUnit[2] * miterScale], isCrease: true };
+    return { vec: scale(avgUnit, miterScale), isCrease: true };
   }
 
-  const mag = Math.hypot(vec[0], vec[1], vec[2]);
+  const mag = len(vec);
   if (mag > THICKEN_MITER_LIMIT) {
     const s = THICKEN_MITER_LIMIT / mag;
-    return { vec: [vec[0] * s, vec[1] * s, vec[2] * s], isCrease: true };
+    return { vec: scale(vec, s), isCrease: true };
   }
   return { vec, isCrease: true };
 }
@@ -254,7 +254,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     if (d20 > 1e-14 && d20 < minEdgeLenSq) minEdgeLenSq = d20;
   }
   const weldTol = Number.isFinite(minEdgeLenSq)
-    ? Math.max(1e-7, Math.min(1e-4, Math.sqrt(minEdgeLenSq) * 0.1))
+    ? clamp(Math.sqrt(minEdgeLenSq) * 0.1, 1e-7, 1e-4)
     : 1e-4;
   const { points: verts, remap } = weldPositions27(rawPos, weldTol);
 
@@ -277,7 +277,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     const pa = verts[a], pb = verts[b], pc = verts[c];
     const ab = sub(pb, pa), ac = sub(pc, pa);
     const fn = cross(ab, ac);
-    const fnMag = Math.hypot(fn[0], fn[1], fn[2]);
+    const fnMag = len(fn);
     if (fnMag < 1e-14) continue;
     seenTri.add(tKey);
     tris.push([a, b, c]);
@@ -326,7 +326,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     for (let ti = 0; ti < tris.length; ti++) {
       const [a, b, c] = tris[ti];
       const origFn = triOrigCross[ti];
-      const origMagSq = origFn[0] * origFn[0] + origFn[1] * origFn[1] + origFn[2] * origFn[2];
+      const origMagSq = dot(origFn, origFn);
       const origArea = Math.sqrt(origMagSq);
       totalOrigArea += origArea;
       const ia = (vertOffset + a) * 3, ib = (vertOffset + b) * 3, ic = (vertOffset + c) * 3;

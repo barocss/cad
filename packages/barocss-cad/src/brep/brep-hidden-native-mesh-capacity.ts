@@ -2,6 +2,8 @@
 import type { Brep } from './brep-core.js';
 import type { BrepMesh, NativeMeshPreparationGuard, NativeMeshPreparationKind } from './brep-tessellate.js';
 import { NativeProbeInvariantError, NativeProbePreparationCapacity } from './brep-hidden-native-probe-budget.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { clamp } from '../core/vec3.js';
 
 const LIMIT = 16 * 1024 * 1024, RECORDS = 16384, REFERENCES = 32768, SEGMENTS = 65536, ID = 256;
 export class NativeMeshPreparationCapacity extends NativeProbePreparationCapacity {
@@ -50,7 +52,7 @@ export function createNativeMeshPreparationAccount(chargePreparation: (count: nu
       }
       const S = P - ordinary.edges.length;
       capacity(integer(S) && S <= SEGMENTS && typedBytes <= LIMIT, 'Optional native edge/typed mesh capacity.');
-      const faceById = new Map(body.faces.map(face => [face.id, face])), loopById = new Map(body.loops.map(loop => [loop.id, loop])), coById = new Map(body.coedges.map(co => [co.id, co]));
+      const faceById = indexById(body.faces), loopById = indexById(body.loops), coById = indexById(body.coedges);
       source(faceById.size === body.faces.length && loopById.size === body.loops.length && coById.size === body.coedges.length, 'Duplicate actual native owner ID.');
       let A = 0, D = 0, maxA = 0, maxB = 0, maxM = 0;
       for (const f of ordinary.faces) {
@@ -72,7 +74,7 @@ export function createNativeMeshPreparationAccount(chargePreparation: (count: nu
       const bytes = 8 * (numberSlots + referenceSlots + tableRecords) + 2 * keyCodeUnits;
       capacity(integer(bytes) && bytes <= LIMIT - retained, 'Optional guarded mesh logical allocation capacity.');
       capacity(Number.isFinite(quality), 'Optional native mesh quality unavailable.');
-      const q = Math.max(1, Math.min(64, Math.floor(quality))), U = Math.min(256, 16 * q + 1);
+      const q = clamp(Math.floor(quality), 1, 64), U = Math.min(256, 16 * q + 1);
       // The retained edge/parameter/source-owner tables remain booked across bodies.
       const retainedBytes = 8 * (16 * P + 8 * records + 4 * refs) + 2 * 389 * S;
       capacity(integer(retainedBytes) && retainedBytes <= bytes, 'Optional retained native metadata capacity.');

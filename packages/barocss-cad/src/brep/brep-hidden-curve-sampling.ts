@@ -4,6 +4,7 @@ import {
   extractPositiveBezierCoefficients, splitPositiveBezierPoles,
   type HomogeneousBezierPole, type PositiveBezierArithmetic,
 } from '../nurbs/curves/positive-rational-bezier.js';
+import { clamp } from '../core/vec3.js';
 
 type Net = { domain: [number, number]; poles: HomogeneousBezierPole[]; roundingOperations: number };
 const MAX_DEPTH = 16, MAX_POINTS = 16384;
@@ -62,7 +63,7 @@ export function sampleHiddenLineCurve(
     const delta = b.map((x, i) => x - a[i]), length = Math.hypot(...delta);
     if (length === 0) return Math.hypot(...p.map((x, i) => x - a[i]));
     const unit = delta.map(x => x / length), projection = p.reduce((sum, x, i) => sum + (x - a[i]) * unit[i], 0);
-    const along = Math.max(0, Math.min(length, projection));
+    const along = clamp(projection, 0, length);
     return Math.hypot(...p.map((x, i) => x - (a[i] + along * unit[i])));
   };
   const hull = (net: Net, a: Point, b: Point): { deviation: number; uncertainty: number } => {

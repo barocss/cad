@@ -9,6 +9,7 @@ import { curveDomain, surfaceDomain } from '../core/math.js';
 import type { Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export const CoplanarFaceBooleanExtrusionMeshDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET',
   NATIVE: 'NATIVE', REPRESENTABILITY: 'REPRESENTABILITY', BINDING: 'BINDING', INCIDENCE: 'INCIDENCE', COVERAGE: 'COVERAGE', OWNED: 'OWNED' } as const);
@@ -196,7 +197,7 @@ export function tessellateCoplanarFaceBooleanExtrusion(extrusionInput: CoplanarF
   const sample = (): void => { wrapperWork.nativeSampleCount++; check(wrapperWork.nativeSampleCount <= options.maximumNativeSamples,
     CODE.BUDGET, 'actual new wrapper native sample budget exceeded'); };
   const vertices: CoplanarFaceBooleanExtrusionMeshVertex[] = [], indices: number[] = [], faceRanges: CoplanarFaceBooleanExtrusionMeshFaceRange[] = [];
-  const vertexById = new Map(extrusion.vertices.map(vertex => [vertex.id, vertex]));
+  const vertexById = indexById(extrusion.vertices);
   const sourceObject = (pointer: SourcePointer, expected: unknown): void => {
     const asset = extrusion.sources.find(source => source.id === pointer.assetId), object = asset?.model.objects[pointer.objectIndex];
     check(object !== undefined && object.id === pointer.objectId && object.kind === pointer.kind && same(object, expected), CODE.BINDING,

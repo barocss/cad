@@ -4,7 +4,7 @@
 // Delaunay UV triangulation preserving FaceID and EdgeID tags, and verifies 0 open boundary
 // edges and 0 T-junctions.
 import { curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
-import { cross, dot, len, sub } from '../core/vec3.js';
+import { cross, dot, len, sub, dist, dist2, clamp, triCross, scale } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   BrepError,
@@ -147,7 +147,7 @@ function cotessIsLineCurve(curve: Curve): boolean {
 }
 
 function cotessPointDist(a: Point, b: Point): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function cotessPointToSegmentDist3(
@@ -165,7 +165,7 @@ function cotessPointToSegmentDist3(
   const apx = p[0] - a[0];
   const apy = p[1] - a[1];
   const apz = p[2] - a[2];
-  const t = Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / ab2));
+  const t = clamp((apx * abx + apy * aby + apz * abz) / ab2, 0, 1);
   const cx = a[0] + abx * t;
   const cy = a[1] + aby * t;
   const cz = a[2] + abz * t;
@@ -252,13 +252,13 @@ function cotessIncircle2D(a: XY, b: XY, c: XY, d: XY): number {
 }
 
 function cotessMinTriangleAngleRad(a: XY, b: XY, c: XY): number {
-  const ab = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const bc = Math.hypot(c[0] - b[0], c[1] - b[1]);
-  const ca = Math.hypot(a[0] - c[0], a[1] - c[1]);
+  const ab = dist2(b, a);
+  const bc = dist2(c, b);
+  const ca = dist2(a, c);
   if (ab <= 1e-14 || bc <= 1e-14 || ca <= 1e-14) return 0;
-  const cosA = Math.max(-1, Math.min(1, (ab * ab + ca * ca - bc * bc) / (2 * ab * ca)));
-  const cosB = Math.max(-1, Math.min(1, (ab * ab + bc * bc - ca * ca) / (2 * ab * bc)));
-  const cosC = Math.max(-1, Math.min(1, (bc * bc + ca * ca - ab * ab) / (2 * bc * ca)));
+  const cosA = clamp((ab * ab + ca * ca - bc * bc) / (2 * ab * ca), -1, 1);
+  const cosB = clamp((ab * ab + bc * bc - ca * ca) / (2 * ab * bc), -1, 1);
+  const cosC = clamp((bc * bc + ca * ca - ab * ab) / (2 * bc * ca), -1, 1);
   return Math.min(Math.acos(cosA), Math.acos(cosB), Math.acos(cosC));
 }
 
@@ -304,7 +304,7 @@ function cotessSubdivideCurveAdaptive(
   }
 
   // Start with uniform seed parameters at `minCurvedSegments` so closed/symmetric arcs never miss curvature.
-  const initSegs = Math.max(2, Math.min(maxSegments, minCurvedSegments));
+  const initSegs = clamp(minCurvedSegments, 2, maxSegments);
   let params: number[] = [];
   for (let i = 0; i <= initSegs; i++) {
     params.push(i === initSegs ? t1 : t0 + ((t1 - t0) * i) / initSegs);
@@ -334,7 +334,7 @@ function cotessSubdivideCurveAdaptive(
       const l2 = len(v2);
       let turnAngle = 0;
       if (l1 > 1e-12 && l2 > 1e-12) {
-        const c = Math.max(-1, Math.min(1, dot(v1, v2) / (l1 * l2)));
+        const c = clamp(dot(v1, v2) / (l1 * l2), -1, 1);
         turnAngle = Math.acos(c);
       }
 
@@ -1193,7 +1193,7 @@ function cotessTryPlanarFaceCDT(
   if (!plane) return null;
 
   const sign = face.sense === 'forward' ? 1 : -1;
-  const normal: Point = [plane.normal[0] * sign, plane.normal[1] * sign, plane.normal[2] * sign];
+  const normal: Point = scale(plane.normal, sign);
   const e1 = plane.e1;
   const e2 = cross(normal, e1);
 
@@ -1259,7 +1259,7 @@ function cotessTryPlanarFaceCDT(
       const pa = pts[a];
       const pb = pts[b];
       const pc = pts[c];
-      const triN = cross(sub(pb, pa), sub(pc, pa));
+      const triN = triCross(pa, pb, pc);
       return dot(triN, normal) >= 0 ? [a, b, c] : [a, c, b];
     });
 
@@ -1432,7 +1432,7 @@ export function coTessellateBrepWatertight(
     const segPerQuarter =
       typeof options.segmentsPerQuarter === 'number' && Number.isFinite(options.segmentsPerQuarter)
         ? options.segmentsPerQuarter
-        : Math.max(8, Math.min(32, Math.ceil((Math.PI / 2) / (options.maxAngleRad ?? Math.PI / 16))));
+        : clamp(Math.ceil((Math.PI / 2) / (options.maxAngleRad ?? Math.PI / 16)), 8, 32);
 
     const baseMesh: BrepMesh = tessellateBrep(brep, { segmentsPerQuarter: segPerQuarter });
 

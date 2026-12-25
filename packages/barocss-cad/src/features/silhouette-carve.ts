@@ -17,7 +17,7 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepSignedVolumeFast } from '../brep/solid-mass.js';
 import { filletEdgesResilient, healPostBooleanFilletChains } from '../blend/rollover-fillet.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp } from '../core/vec3.js';
 import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, XY } from '../types.js';
@@ -29,6 +29,7 @@ import {
 } from './extruded-profile-solid.js';
 import { interpolateCurvePlain, type PlainPoint } from './fit-plain.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type NamedViewPlane = 'xy' | 'xz' | 'yz' | 'front' | 'side' | 'right' | 'top';
 
@@ -201,7 +202,7 @@ function resolveViewPlane(plane: NamedViewPlane | SilhouetteViewPlane, label: st
     });
   }
   const normal = cleanUnit3(plane.normal);
-  const projX = sub(plane.xAxis, scale(normal, dot(plane.xAxis, normal)));
+  const projX = subScaled(plane.xAxis, normal, dot(plane.xAxis, normal));
   if (!(len(projX) > 1e-9)) {
     throw new BrepError('INPUT', `${label}: plane xAxis must not be collinear with plane normal`, undefined, undefined, {
       diagnosticCode: 'INVALID_VIEW_PLANE',
@@ -304,16 +305,13 @@ function buildAlignedViews(
   const v0 = prepared[0];
   const v1 = prepared[1];
   const n0 = v0.frame.normal;
-  const targetCenter = add(v0.worldCenter, scale(n0, dot(sub(v1.worldCenter, v0.worldCenter), n0)));
+  const targetCenter = addScaled(v0.worldCenter, n0, dotSub(v1.worldCenter, v0.worldCenter, n0));
   const aligned: PreparedView[] = [];
   const offsets: Point[] = [];
   for (let i = 0; i < prepared.length; i++) {
     const v = prepared[i];
     const delta = sub(targetCenter, v.worldCenter);
-    const inPlane: Point = add(
-      scale(v.frame.xAxis, dot(delta, v.frame.xAxis)),
-      scale(v.frame.yAxis, dot(delta, v.frame.yAxis)),
-    );
+    const inPlane: Point = addScaled(scale(v.frame.xAxis, dot(delta, v.frame.xAxis)), v.frame.yAxis, dot(delta, v.frame.yAxis));
     const shiftLen = len(inPlane);
     if (shiftLen <= 1e-12) {
       aligned.push(v);
@@ -459,8 +457,8 @@ function collectCarveRidgeEdges(brep: Brep, opId: string): {
   readonly crossViewEdges: readonly string[];
   readonly allNamedEdges: readonly string[];
 } {
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
   const edgeOwners = new Map<string, string[]>();
   for (let i = 0; i < brep.coedges.length; i++) {
     const ce = brep.coedges[i];
@@ -811,7 +809,7 @@ export function carveSolidFromViews(
     let nMin = Infinity;
     let nMax = -Infinity;
     for (let c = 0; c < 8; c++) {
-      const d = dot(sub(boxCorners[c], v.frame.origin), v.frame.normal);
+      const d = dotSub(boxCorners[c], v.frame.origin, v.frame.normal);
       if (d < nMin) nMin = d;
       if (d > nMax) nMax = d;
     }
@@ -914,7 +912,7 @@ function sampleSegmentListToPolyline(
     } else if (cur.kind === 'arc') {
       const a0 = Math.atan2(cur.start[1] - cur.center[1], cur.start[0] - cur.center[0]);
       const a1 = Math.atan2(next.start[1] - cur.center[1], next.start[0] - cur.center[0]);
-      const r = Math.hypot(cur.start[0] - cur.center[0], cur.start[1] - cur.center[1]);
+      const r = dist2(cur.start, cur.center);
       let sweep = a1 - a0;
       if (cur.direction === 'ccw') {
         while (sweep <= 1e-12) sweep += 2 * Math.PI;
@@ -1028,7 +1026,7 @@ function intersectExtrudedPoints(
 ): Point {
   const d = sub(pB, pA);
   const s = (dot(d, nA) - cDot * dot(d, nB)) / det;
-  return add(pA, scale(nA, s));
+  return addScaled(pA, nA, s);
 }
 
 function wrapUnit(t: number): number {
@@ -1062,8 +1060,8 @@ function polishContourUV(
   closedU = false,
   closedV = false,
 ): GridPoint2D {
-  let u = closedU ? wrapUnit(uInit) : Math.max(0, Math.min(1, uInit));
-  let v = closedV ? wrapUnit(vInit) : Math.max(0, Math.min(1, vInit));
+  let u = closedU ? wrapUnit(uInit) : clamp(uInit, 0, 1);
+  let v = closedV ? wrapUnit(vInit) : clamp(vInit, 0, 1);
   const h = 1e-6;
   for (let iter = 0; iter < 6; iter++) {
     const ka = dot(evalA(u), axis);
@@ -1081,8 +1079,8 @@ function polishContourUV(
     const grad2 = dfdu * dfdu + dfdv * dfdv;
     if (!(grad2 > 1e-20)) break;
     const step = f / grad2;
-    u = closedU ? wrapUnit(u - step * dfdu) : Math.max(0, Math.min(1, u - step * dfdu));
-    v = closedV ? wrapUnit(v - step * dfdv) : Math.max(0, Math.min(1, v - step * dfdv));
+    u = closedU ? wrapUnit(u - step * dfdu) : clamp(u - step * dfdu, 0, 1);
+    v = closedV ? wrapUnit(v - step * dfdv) : clamp(v - step * dfdv, 0, 1);
   }
   return { u, v };
 }
@@ -1092,7 +1090,7 @@ function interpEdgeUV(
   u1: number, v1: number, f1: number,
 ): GridPoint2D {
   const denom = f0 - f1;
-  const alpha = Math.abs(denom) > 1e-15 ? Math.max(0, Math.min(1, f0 / denom)) : 0.5;
+  const alpha = Math.abs(denom) > 1e-15 ? clamp(f0 / denom, 0, 1) : 0.5;
   return { u: u0 + (u1 - u0) * alpha, v: v0 + (v1 - v0) * alpha };
 }
 
@@ -1303,8 +1301,8 @@ export function projectedCurveFromViews(
     );
   }
   const sharedAxis = canonicalAxisSign(cleanUnit3(cr));
-  const N = Math.max(24, Math.min(256, Math.floor(options.gridSamples ?? 96)));
-  const maxCP = Math.max(4, Math.min(128, Math.floor(options.maxControlPoints ?? 48)));
+  const N = clamp(Math.floor(options.gridSamples ?? 96), 24, 256);
+  const maxCP = clamp(Math.floor(options.maxControlPoints ?? 48), 4, 128);
 
   const kA = new Float64Array(N + 1);
   const kB = new Float64Array(N + 1);
@@ -1377,8 +1375,8 @@ export function projectedCurveFromViews(
       const pA = cA.evalWorld(polished.u);
       const pB = cB.evalWorld(polished.v);
       const p3 = intersectExtrudedPoints(pA, nA, pB, nB, cDot, det);
-      const errA = len(sub(sub(p3, pA), scale(nA, dot(sub(p3, pA), nA))));
-      const errB = len(sub(sub(p3, pB), scale(nB, dot(sub(p3, pB), nB))));
+      const errA = dist(sub(p3, pA), scale(nA, dotSub(p3, pA, nA)));
+      const errB = dist(sub(p3, pB), scale(nB, dotSub(p3, pB, nB)));
       const err = Math.max(errA, errB);
       if (err > branchErr) branchErr = err;
       worldPts.push(p3);

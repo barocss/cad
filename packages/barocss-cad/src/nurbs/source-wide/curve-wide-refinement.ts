@@ -9,6 +9,7 @@ import { curveDecimal } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
+import { hasExactOwnFields, isOwnRecord, ownSnapshot } from '../../core/own-data.js';
 import { KernelError } from '../../core/barocss-error.js';
 
 export const WideCurveRefinementDiagnosticCode = Object.freeze({
@@ -81,47 +82,26 @@ function finite(value: number, code: WideCurveRefinementDiagnosticCode, detail: 
   return value;
 }
 function snapshot(input: unknown, result = false, code: WideCurveRefinementDiagnosticCode = CODE.INPUT): unknown {
-  let remaining = result ? 262144 : 32768;
-  const copy = (value: unknown, depth: number): unknown => {
-    requireValue(--remaining >= 0 && depth <= (result ? 32 : 8), code, 'own-value/depth budget exceeded');
-    if (value === null && result) return null;
-    if (typeof value === 'number') {
-      requireValue(Number.isFinite(value), code, 'finite own numbers required');
-      return value;
-    }
-    if (typeof value === 'string') {
-      requireValue(value.length <= (result ? 262144 : 128), code, 'own string budget exceeded');
-      return value;
-    }
-    if (typeof value === 'boolean' && result) return value;
-    requireValue(value !== null && typeof value === 'object', code, 'plain own data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      code, 'foreign own-data prototype refused');
-    const keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    requireValue(keys.length <= (array ? (result ? 4097 : 65) : (result ? 64 : 16)), code, 'own field budget exceeded');
-    requireValue(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key]
-      && (array && key === 'length' || descriptors[key].enumerable === true)), code,
-    'getters, symbols and hidden fields refused');
-    if (array) {
-      const length = descriptors.length.value as number;
-      requireValue(Number.isInteger(length) && length >= 0 && length <= (result ? 4096 : 64)
-        && keys.length === length + 1, code, 'dense bounded own array required');
-      return Array.from({ length }, (_, index) => {
-        requireValue(Object.hasOwn(descriptors, String(index)), code, 'sparse or foreign array field refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
+  return ownSnapshot(input, false, {
+    input: code,
+    owned: code,
+    budget: code,
+    maxValues: result ? 262144 : 32768,
+    maxDepth: result ? 32 : 8,
+    maxString: result ? 262144 : 128,
+    maxArray: result ? 4096 : 64,
+    maxFields: result ? 64 : 16,
+    allowNull: result,
+    allowBoolean: result,
+    fail: (c, detail) => { throw new WideCurveRefinementError(c, detail); },
+    wrap: (c, detail, cause) => { throw new WideCurveRefinementError(c, detail, cause); },
+    isRefusal: e => e instanceof WideCurveRefinementError,
+  });
 }
 function record(value: unknown, fields: string[]): Record<string, unknown> {
-  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'own record required');
-  const data = value as Record<string, unknown>;
-  requireValue(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    CODE.INPUT, 'exact fields required: ' + fields.join(','));
-  return data;
+  requireValue(isOwnRecord(value), CODE.INPUT, 'own record required');
+  requireValue(hasExactOwnFields(value, fields), CODE.INPUT, 'exact fields required: ' + fields.join(','));
+  return value;
 }
 function id(value: unknown): string {
   requireValue(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),

@@ -1,6 +1,6 @@
 import { curveD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dot, len, scale, sub, dist, addScaled, subScaled } from '../core/vec3.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { elevateBernstein as elevate, multiplyBernstein as product } from './bernstein-polynomial.js';
@@ -43,7 +43,7 @@ function composite(spans: readonly Span[]): Curve {
   for (let i = 0; i < spans.length; i++) {
     const { a, b } = spans[i], h = (b.t - a.t) / 3;
     if (i === 0) poles.push(a.uv);
-    poles.push(add(a.uv, scale(a.derivative, h)), sub(b.uv, scale(b.derivative, h)));
+    poles.push(addScaled(a.uv, a.derivative, h), subScaled(b.uv, b.derivative, h));
     if (i === spans.length - 1) poles.push(b.uv);
     else knots.push(b.t, b.t);
   }
@@ -114,9 +114,9 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
     const index = wall.findIndex(span => b >= span.lo && b <= span.hi), s = (a - u[0]) / (u[1] - u[0]);
     if (index === -1) return;
     const first = evaluators[index][0](b), second = evaluators[index][1](b);
-    return { point: add(scale(first.point, 1 - s), scale(second.point, s)),
+    return { point: addScaled(scale(first.point, 1 - s), second.point, s),
       du: scale(sub(second.point, first.point), 1 / (u[1] - u[0])),
-      dv: add(scale(first.derivative, 1 - s), scale(second.derivative, s)) };
+      dv: addScaled(scale(first.derivative, 1 - s), second.derivative, s) };
   };
   const edgeAt = curveD1Evaluator(edge), cache = new Map<number, Sample>();
   let work = 0, uTranslation = 0;
@@ -129,7 +129,7 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
     if (!hint) for (let i = 0; i <= 4; i++) for (let j = 0; j <= 32; j++) {
       const proposed: UV = [u[0] + (u[1] - u[0]) * i / 4, v[0] + (v[1] - v[0]) * j / 32];
       const native = at(...proposed); if (!native) return;
-      const distance = len(sub(target.point, native.point)); if (distance < best) { best = distance; q = proposed; }
+      const distance = dist(target.point, native.point); if (distance < best) { best = distance; q = proposed; }
     }
     for (let iteration = 0; iteration < 40; iteration++) {
       const native = at(...q); if (!native) return;
@@ -138,11 +138,11 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
       let moved = false;
       for (let damping = 1; damping >= 1 / 1024; damping /= 2) {
         const proposed = clamp([q[0] + damping * step[0], q[1] + damping * step[1]]), next = at(...proposed);
-        if (next && len(sub(target.point, next.point)) < distance) { q = proposed; moved = true; break; }
+        if (next && dist(target.point, next.point) < distance) { q = proposed; moved = true; break; }
       }
       if (!moved) break;
     }
-    let native = at(...q); if (!native || len(sub(target.point, native.point)) > tolerance / 4) return;
+    let native = at(...q); if (!native || dist(target.point, native.point) > tolerance / 4) return;
     if (translateU && t === lo) {
       // An endpoint just outside a finite U boundary can be position-qualified,
       // but independently clamping it spoils the Hermite derivative. Propose one
@@ -150,11 +150,11 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
       // all final poles and complete polynomial spans must pass the usual gates.
       const correction = gram(native.du, native.dv, sub(target.point, native.point));
       if (!correction || !((q[0] === u[0] && correction[0] < 0) || (q[0] === u[1] && correction[0] > 0))) return;
-      const displacement = add(scale(native.du, correction[0]), scale(native.dv, correction[1]));
+      const displacement = addScaled(scale(native.du, correction[0]), native.dv, correction[1]);
       if (!(len(displacement) <= tolerance / 16)) return;
       const proposed: UV = [q[0] + correction[0], q[1] + correction[1]], refined = at(...proposed);
       if (proposed[1] < v[0] || proposed[1] > v[1] || !refined
-        || len(sub(target.point, refined.point)) > len(sub(target.point, native.point))) return;
+        || dist(target.point, refined.point) > dist(target.point, native.point)) return;
       uTranslation = proposed[0] - q[0];
       if (uTranslation === 0) return;
       q = proposed; native = refined;
@@ -183,8 +183,8 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
         const t = k === 0 ? a.t : k === 16 ? b.t : a.t + (b.t - a.t) * k / 16;
         const uv = uvAt(t), target = edgeAt(t), native = at(uv.point[0], uv.point[1]), speed = len(target.derivative);
         if (!native || !(speed > 0)) { accepted = false; break; }
-        const chain = add(scale(native.du, uv.derivative[0]), scale(native.dv, uv.derivative[1]));
-        accepted = len(sub(chain, target.derivative)) / speed <= 5e-8;
+        const chain = addScaled(scale(native.du, uv.derivative[0]), native.dv, uv.derivative[1]);
+        accepted = dist(chain, target.derivative) / speed <= 5e-8;
       }
       if (!accepted) bad.push(i);
     }

@@ -4,7 +4,7 @@
 // carriers (`plane | cylinder | cone | sphere | torus`) directly at creation time so downstream
 // consumers (`analytic-surface.ts`, STEP/Boolean/fillet/shell queries) avoid repeated NURBS
 // control-net reverse-engineering while keeping legacy B-rep JSON without `analytic` fully valid.
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, subScaled, dotSub } from '../core/vec3.js';
 import type { FacetPatch, Point, Surface } from '../types.js';
 
 export type AnalyticSurfaceKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus';
@@ -145,12 +145,12 @@ export function transformAnalyticDescriptor(
     + m[2] * (m[3] * m[7] - m[4] * m[6]);
   if (!(Number.isFinite(det) && Math.abs(det) > 1e-30)) return undefined;
   const pt = (p: readonly number[]): Point => [
-    m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + t[0],
+    dot(m, p) + t[0],
     m[3] * p[0] + m[4] * p[1] + m[5] * p[2] + t[1],
     m[6] * p[0] + m[7] * p[1] + m[8] * p[2] + t[2],
   ];
   const vec = (v: readonly number[]): Point => [
-    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    dot(m, v),
     m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
     m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
   ];
@@ -274,8 +274,8 @@ export function planeDescriptorFromBilinear(surface: Surface, sense: 'forward' |
   if (!e1 || !n0) return undefined;
   const sign = sense === 'forward' ? 1 : -1;
   const normal = clonePoint(scale(n0, sign));
-  const span = Math.max(1, len(sub(p10, p00)), len(sub(p01, p00)));
-  if (Math.abs(dot(sub(p11, p00), normal)) > 1e-6 * span) return undefined;
+  const span = Math.max(1, dist(p10, p00), dist(p01, p00));
+  if (Math.abs(dotSub(p11, p00, normal)) > 1e-6 * span) return undefined;
   return { kind: 'plane', origin: clonePoint(p00), normal, xAxis: e1, yAxis: clonePoint(unit(cross(normal, e1))) };
 }
 
@@ -305,7 +305,7 @@ export function analyticDescriptorForPiece(
     let origin = clonePoint(surf.c);
     if (surface && surface.controlPoints.length > 0 && surface.controlPoints[0]?.length > 0) {
       const p00 = surface.controlPoints[0][0] as Point;
-      const along = dot(sub(p00, surf.c), surf.a);
+      const along = dotSub(p00, surf.c, surf.a);
       origin = clonePoint([surf.c[0] + surf.a[0] * along, surf.c[1] + surf.a[1] * along, surf.c[2] + surf.a[2] * along]);
     }
     return { kind: 'cylinder', origin, axis: clonePoint(surf.a), radius: surf.r, outward };
@@ -337,13 +337,13 @@ export function pointOnAnalyticSurfaceDist(desc: AnalyticSurfaceDescriptor, pt: 
     case 'plane': {
       const n = safeUnit(desc.normal);
       if (!n) return Infinity;
-      return Math.abs(dot(sub(pt, desc.origin), n));
+      return Math.abs(dotSub(pt, desc.origin, n));
     }
     case 'cylinder': {
       const a = safeUnit(desc.axis);
       if (!a || !(desc.radius > 0)) return Infinity;
       const rel = sub(pt, desc.origin);
-      const perp = sub(rel, scale(a, dot(rel, a)));
+      const perp = subScaled(rel, a, dot(rel, a));
       return Math.abs(len(perp) - desc.radius);
     }
     case 'cone': {
@@ -354,21 +354,21 @@ export function pointOnAnalyticSurfaceDist(desc: AnalyticSurfaceDescriptor, pt: 
       const sinA = Math.sin(desc.halfAngle);
       const rel = sub(pt, desc.origin);
       const axial = dot(rel, a);
-      const radial = len(sub(rel, scale(a, axial)));
+      const radial = dist(rel, scale(a, axial));
       const zFromApex = axial + desc.radius / tanA;
       const s = zFromApex * cosA + radial * sinA;
       return s <= 0 ? Math.hypot(zFromApex, radial) : Math.abs(radial * cosA - zFromApex * sinA);
     }
     case 'sphere': {
       if (!(desc.radius > 0)) return Infinity;
-      return Math.abs(len(sub(pt, desc.center)) - desc.radius);
+      return Math.abs(dist(pt, desc.center) - desc.radius);
     }
     case 'torus': {
       const a = safeUnit(desc.axis);
       if (!a || !(desc.majorRadius > 0) || !(desc.minorRadius > 0)) return Infinity;
       const rel = sub(pt, desc.center);
       const axial = dot(rel, a);
-      const radial = len(sub(rel, scale(a, axial)));
+      const radial = dist(rel, scale(a, axial));
       return Math.abs(Math.hypot(radial - desc.majorRadius, axial) - desc.minorRadius);
     }
   }
@@ -408,7 +408,7 @@ export function sameAnalyticCarrier(
       if (!nA || !nB) return false;
       const d = dot(nA, nB);
       if (checkOrientation ? d < 1 - angleTol : Math.abs(d) < 1 - angleTol) return false;
-      return Math.abs(dot(sub(pb.origin, a.origin), nA)) <= tol;
+      return Math.abs(dotSub(pb.origin, a.origin, nA)) <= tol;
     }
     case 'cylinder': {
       const cb = b as AnalyticCylinderDescriptor;
@@ -419,7 +419,7 @@ export function sameAnalyticCarrier(
       if (Math.abs(dot(axA, axB)) < 1 - angleTol) return false;
       if (Math.abs(a.radius - cb.radius) > tol) return false;
       const diff = sub(cb.origin, a.origin);
-      const perp = sub(diff, scale(axA, dot(diff, axA)));
+      const perp = subScaled(diff, axA, dot(diff, axA));
       return len(perp) <= tol;
     }
     case 'cone': {
@@ -432,9 +432,9 @@ export function sameAnalyticCarrier(
       if (dot(axA, axB) < 1 - angleTol) return false;
       if (Math.abs(a.halfAngle - kb.halfAngle) > halfAngleTol) return false;
       const originDiff = sub(kb.origin, a.origin);
-      const axisPerp = sub(originDiff, scale(axA, dot(originDiff, axA)));
+      const axisPerp = subScaled(originDiff, axA, dot(originDiff, axA));
       if (len(axisPerp) > tol) return false;
-      const hAtA = dot(sub(a.origin, kb.origin), axB);
+      const hAtA = dotSub(a.origin, kb.origin, axB);
       const candRadAtA = kb.radius + hAtA * Math.tan(kb.halfAngle);
       const normalShift = Math.abs(candRadAtA - a.radius) * Math.cos(a.halfAngle);
       return normalShift <= tol;
@@ -443,7 +443,7 @@ export function sameAnalyticCarrier(
       const sb = b as AnalyticSphereDescriptor;
       if (checkOrientation && a.outward !== sb.outward) return false;
       if (Math.abs(a.radius - sb.radius) > tol) return false;
-      return len(sub(a.center, sb.center)) <= tol;
+      return dist(a.center, sb.center) <= tol;
     }
     case 'torus': {
       const tb = b as AnalyticTorusDescriptor;
@@ -454,7 +454,7 @@ export function sameAnalyticCarrier(
       if (Math.abs(dot(axA, axB)) < 1 - angleTol) return false;
       if (Math.abs(a.majorRadius - tb.majorRadius) > tol) return false;
       if (Math.abs(a.minorRadius - tb.minorRadius) > tol) return false;
-      return len(sub(a.center, tb.center)) <= tol;
+      return dist(a.center, tb.center) <= tol;
     }
   }
 }

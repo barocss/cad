@@ -5,6 +5,7 @@ import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import type { loftSolid, LoftInput } from './loft.js';
 import type { LoftNurbsGuideInput } from './loft-nurbs-guide.js';
 import type { Point } from '../types.js';
+import { dot } from '../core/vec3.js';
 
 const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: quadratic guide ${detail}`); };
 
@@ -39,7 +40,7 @@ export function admitLoftGuide(value: unknown, start: Point, end: Point, normal:
   if (start.every((x, c) => x === controls[2][c]) && end.every((x, c) => x === controls[0][c])) controls.reverse();
   if (!start.every((x, c) => x === controls[0][c]) || !end.every((x, c) => x === controls[2][c])) return fail(endpointDetail);
   const d = controls[1].map((x, c) => x - (start[c] + end[c]) / 2) as Point;
-  if (normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2] !== 0) return fail('middle control must lie exactly on the cap midplane');
+  if (dot(normal, d) !== 0) return fail('middle control must lie exactly on the cap midplane');
   const middle = (lo: Point, hi: Point): Point => controls[1].map((x, c) => x + ((lo[c] - start[c]) + (hi[c] - end[c])) / 2) as Point;
   return {
     degree: 2, knots: [0, 0, 0, 1, 1, 1],

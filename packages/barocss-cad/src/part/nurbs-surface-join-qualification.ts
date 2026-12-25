@@ -18,6 +18,7 @@ import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildInterpolatingSurface } from '../nurbs/surfaces/surface-interpolation.js';
 import { buildTranslationalSweepSurface } from '../nurbs/surfaces/translational-sweep-surface.js';
+import { dist, clamp } from '../core/vec3.js';
 
 export type NurbsSeamSample = {
   readonly point: readonly [number, number, number];
@@ -90,7 +91,7 @@ function isFiniteVec3(v: unknown): v is readonly [number, number, number] {
 }
 
 function dist3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function normalizeVec3(v: readonly [number, number, number]): readonly [number, number, number] | null {
@@ -100,7 +101,7 @@ function normalizeVec3(v: readonly [number, number, number]): readonly [number, 
 }
 
 function angleDegUnit(a: readonly [number, number, number], b: readonly [number, number, number]): number {
-  const dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+  const dot = clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1);
   return (Math.acos(dot) * 180) / Math.PI;
 }
 

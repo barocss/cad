@@ -1,5 +1,6 @@
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from './brep-core.js';
 import type { Curve, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const kinds = ['vertices', 'edges', 'coedges', 'loops', 'faces', 'shells', 'bodies'] as const;
 type RecordKind = typeof kinds[number];
@@ -45,8 +46,8 @@ export function exactCoincidentGear(a: Brep, b: Brep, id: string): { brep: Brep;
   const vertices = new Map(a.vertices.map((vertex, index) => [vertex.id, `${id}_v${index}`]));
   const edges = new Map(a.edges.map((edge, index) => [edge.id, `${id}_e${index}`]));
   const faces = new Map(a.faces.map((face, index) => [face.id, { face, index }]));
-  const loops = new Map(a.loops.map(loop => [loop.id, loop]));
-  const uses = new Map(a.coedges.map(use => [use.id, use]));
+  const loops = indexById(a.loops);
+  const uses = indexById(a.coedges);
   const pairs: (readonly [string, string])[] = [];
   const resultFaces = a.shells[0].faces.map((faceId): BrepFaceInput => {
     const { face, index } = faces.get(faceId)!;

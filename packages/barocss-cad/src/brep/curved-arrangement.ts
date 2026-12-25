@@ -3,6 +3,7 @@ import type { XY } from '../types.js';
 import { type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, TWO_PI, segStart, segEnd, segAt, GL8, polyline, samples, denseSamples, ringBox, outsideBy, surelyOff, CURVE_SAMPLES, DENSE_US, segArea, ringArea, sampleRing, polyBox, pointOutsidePolyBox, pointInPolygon, paramOf, pointWithinSeg, segDistance } from './curved-arrangement-primitives.js';
 import { boxInto, boxS, halves } from './curved-arrangement-intersections.js';
 import { arrange, BVH2_STACK, buildCycleBvh2D } from './curved-arrangement-faces.js';
+import { clamp } from '../core/vec3.js';
 export { type CurveEval2, type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, isCurvedArrangementError, segStart, segEnd, segAt, segReverse, segIntegral, regionBox, outsideBy, segArea, ringArea, regionArea, sampleRing, pointInPolygon, paramOf, segDistance } from './curved-arrangement-primitives.js';
 export { intersectSegments, segmentsApart, boxInto, curveTolerance } from './curved-arrangement-intersections.js';
 export { curveArrangementVertices } from './curved-arrangement-faces.js';
@@ -780,7 +781,7 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
             const ay = g.a[1], by = g.b[1];
             if ((ay > y + lim && by > y + lim) || (ay < y - lim && by < y - lim)) continue;
             const dx = bx - ax, dy = by - ay;
-            const u = Math.min(1, Math.max(0, ((px - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+            const u = clamp(((px - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
             const ex = ax + dx * u - px, ey = ay + dy * u - y;
             if (Math.abs(ex) >= lim || Math.abs(ey) >= lim) continue;
             if (lim < 1e100 && ex * ex + ey * ey > lim * lim * 1.0000000001) continue;

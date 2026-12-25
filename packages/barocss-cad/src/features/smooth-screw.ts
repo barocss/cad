@@ -2,7 +2,7 @@ import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, len2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, XY } from '../types.js';
 import { buildProfileLoop, type ProfileSegmentInput } from './extruded-profile-solid.js';
@@ -105,7 +105,7 @@ function normalizeFrame(frame: SignedScrewAxisFrame = DEFAULT_FRAME): {
   const zLen = len(frame.axis);
   if (!Number.isFinite(zLen) || zLen <= 1e-12) throw new BrepError('INPUT', 'Smooth Screw axis must be nonzero.');
   const zAxis = unit(frame.axis);
-  const rawX = sub(frame.xAxis, scale(zAxis, dot(frame.xAxis, zAxis)));
+  const rawX = subScaled(frame.xAxis, zAxis, dot(frame.xAxis, zAxis));
   const xLen = len(rawX);
   if (!Number.isFinite(xLen) || xLen <= 1e-12) throw new BrepError('INPUT', 'Smooth Screw xAxis must not be collinear with axis.');
   const xAxis = unit(rawX);
@@ -187,8 +187,8 @@ export function sampleSignedScrewCenterline(
       startAngleDeg: input.startAngleDeg,
       advanceSign: input.advanceSign,
     });
-    const radial = add(scale(xAxis, input.radiusMM * Math.cos(ev.angleRad)), scale(yAxis, input.radiusMM * Math.sin(ev.angleRad)));
-    const pt = add(origin, add(radial, scale(zAxis, ev.signedAxialAdvanceMM)));
+    const radial = addScaled(scale(xAxis, input.radiusMM * Math.cos(ev.angleRad)), yAxis, input.radiusMM * Math.sin(ev.angleRad));
+    const pt = add(origin, addScaled(radial, zAxis, ev.signedAxialAdvanceMM));
     samples.push({
       t,
       angleRad: ev.angleRad,
@@ -250,8 +250,8 @@ export function buildSignedSmoothScrewSolid(spec: SignedSmoothScrewSpec): {
   // Build in local +Z frame (loftSolid requires strictly increasing z). If advanceSign === -1,
   // build along +Z with opposite handedness in the local frame and map z -> -z via rigid reflection-free
   // frame orientation (actually zAxis' = -zAxis, yAxis' = -yAxis keeps det = +1 while reversing axial advance!).
-  const effectiveZAxis = advanceSign === 1 ? zAxis : scale(zAxis, -1);
-  const effectiveYAxis = advanceSign === 1 ? yAxis : scale(yAxis, -1);
+  const effectiveZAxis = advanceSign === 1 ? zAxis : neg(zAxis);
+  const effectiveYAxis = advanceSign === 1 ? yAxis : neg(yAxis);
   // In local frame (xAxis, -yAxis, -zAxis), mirroring each rotated section's Y coordinate
   // maps (x', -y', +z) back to (x', +y', -z) in world space — preserving exact signed rotation!
   const sections = Array.from({ length: spans + 1 }, (_, i) => {
@@ -318,7 +318,7 @@ function worldPointOfLocal(
   xy: XY,
   z: number,
 ): Point {
-  const p = add(frame.origin, add(scale(frame.xAxis, xy[0]), add(scale(frame.yAxis, xy[1]), scale(frame.zAxis, z))));
+  const p = add(frame.origin, add(scale(frame.xAxis, xy[0]), addScaled(scale(frame.yAxis, xy[1]), frame.zAxis, z)));
   return [p[0], p[1], p[2]];
 }
 
@@ -401,8 +401,8 @@ export function qualifySignedSmoothScrewSolid(
       });
       const expectedXY = rotateXY([x0, y0], ev.angleRad);
       const expected = worldPointOfLocal(frame, expectedXY, ev.signedAxialAdvanceMM);
-      const posErr = len(sub(actual, expected));
-      const actualAxial = dot(sub(actual, frame.origin), frame.zAxis);
+      const posErr = dist(actual, expected);
+      const actualAxial = dotSub(actual, frame.origin, frame.zAxis);
       const axialErr = Math.abs(actualAxial - ev.signedAxialAdvanceMM);
       maxInteriorPositionErrorMM = Math.max(maxInteriorPositionErrorMM, posErr);
       maxInteriorAxialErrorMM = Math.max(maxInteriorAxialErrorMM, axialErr);
@@ -411,7 +411,7 @@ export function qualifySignedSmoothScrewSolid(
 
   // Note: cubic B-spline interpolation of circular cos/sin at 30° spans has radial accuracy ~1e-4 * R,
   // while axial accuracy is exact (< 1e-9 mm) via quadratic Marsden identity!
-  const radiusScale = Math.max(1, ...startLoop.segments.map(s => Math.hypot(s.start[0], s.start[1])));
+  const radiusScale = Math.max(1, ...startLoop.segments.map(s => len2(s.start)));
   const posTol = options.positionToleranceMM ?? Math.max(0.02, 5e-4 * radiusScale);
   const axialTol = Math.max(1e-6, linearToleranceMM(totalHeightMM));
   const volTol = options.volumeRelTol ?? 1e-3;

@@ -16,12 +16,13 @@ import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { facetIntegrals } from '../mesh/facet-patch.js';
 import type { FacetPatch } from '../types.js';
-import { cross, dot, sub } from '../core/vec3.js';
+import { cross, dot, sub, dist, dotSub, clamp, len, scale } from '../core/vec3.js';
 import { gauss } from '../core/quadrature.js';
 import { balancedQuadraticRule } from './balanced-quadratic-stations.js';
 import { compressedChordRules } from './compressed-edge-stations.js';
 import { accumulateLocalScalar, patchPoint, patchPointPoly, ruledChordRules, spanBases, spans, uSums, uSumsPoly } from './brep-mass-basis.js';
 import { wholePatch, wholePatchTest } from './brep-mass-boundary.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 export { wholePatchTest };
 
 type XY = readonly [number, number];
@@ -75,7 +76,7 @@ export function nearestGridPoints(grid: readonly { readonly p: Point }[], p: Poi
 }
 const dist4 = (grid: readonly { readonly p: Point }[], p: Point, i: number) => { const g = grid[i].p, dx = g[0] - p[0], dy = g[1] - p[1], dz = g[2] - p[2]; return dx * dx + dy * dy + dz * dz; };
 function sortedNearest(grid: readonly { readonly p: Point }[], p: Point, out: number[]): number {
-  const near = grid.map((g, i) => ({ i, d: dot(sub(g.p, p), sub(g.p, p)) })).sort((x, y) => x.d - y.d).slice(0, 4);
+  const near = grid.map((g, i) => ({ i, d: dotSub(g.p, p, sub(g.p, p)) })).sort((x, y) => x.d - y.d).slice(0, 4);
   near.forEach((x, k) => { out[k] = x.i; });
   return near.length;
 }
@@ -84,7 +85,7 @@ function sortedNearest(grid: readonly { readonly p: Point }[], p: Point, out: nu
 function inverter(S: Surface) {
   const at = surfaceEvaluator(S), { u: U, v: V } = surfaceDomain(S), N = 24, grid: { a: number; b: number; p: Point }[] = [];
   for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) { const a = U[0] + (U[1] - U[0]) * i / N, b = V[0] + (V[1] - V[0]) * j / N; grid.push({ a, b, p: at(a, b) }); }
-  const size = Math.max(1, ...grid.map(g => Math.hypot(...g.p))), clamp = (x: number, r: readonly number[]) => Math.min(r[1], Math.max(r[0], x));
+  const size = Math.max(1, ...grid.map(g => Math.hypot(...g.p))), clampR = (x: number, r: readonly number[]) => clamp(x, r[0], r[1]);
   const newton = (a: number, b: number, p: Point): [number, number, number] => {
     for (let it = 0; it < 30; it++) {
       const ha = 1e-7 * (U[1] - U[0]), hb = 1e-7 * (V[1] - V[0]), ia = a + ha <= U[1] ? ha : -ha, ib = b + hb <= V[1] ? hb : -hb;
@@ -92,11 +93,11 @@ function inverter(S: Surface) {
       const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), det = g11 * g22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) break;
       const da = (dot(r, Su) * g22 - dot(r, Sv) * g12) / det, db = (g11 * dot(r, Sv) - g12 * dot(r, Su)) / det;
-      a = clamp(a + da, U); b = clamp(b + db, V);
+      a = clampR(a + da, U); b = clampR(b + db, V);
       if (Math.abs(da) < 1e-14 * (U[1] - U[0]) && Math.abs(db) < 1e-14 * (V[1] - V[0])) break;
     }
     const e = sub(at(a, b), p);
-    return [a, b, Math.hypot(e[0], e[1], e[2])];
+    return [a, b, len(e)];
   };
   const near = [0, 0, 0, 0];
   return (p: Point, hint: XY | null): XY | null => {
@@ -120,7 +121,7 @@ const gaussOf = (n: number) => { let r = rules.get(n); if (!r) rules.set(n, r = 
 function planarIntegrals(brep: Brep, face: BrepFace, n: Point, o: Point, maps: Maps): number[] | null {
   const { loops, coedges, edges } = maps;
   const n0 = n[0], n1 = n[1], n2 = n[2];
-  const e1 = (() => { const a: Point = Math.abs(n0) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = dot(a, n), v: Point = [a[0] - n0 * d, a[1] - n1 * d, a[2] - n2 * d], l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l] as Point; })();
+  const e1 = (() => { const a: Point = Math.abs(n0) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = dot(a, n), v: Point = [a[0] - n0 * d, a[1] - n1 * d, a[2] - n2 * d], l = len(v); return [v[0] / l, v[1] / l, v[2] / l] as Point; })();
   const e2 = cross(n, e1), I = Array(11).fill(0) as number[];
   const ox = o[0], oy = o[1], oz = o[2], cx = centre[0], cy = centre[1], cz = centre[2];
   const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
@@ -170,7 +171,7 @@ export type Maps = {
  */
 export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, sphericalAreas?: ReadonlyMap<string, number>): { integrals: number[]; meshed: boolean; squared?: number[]; cubed?: number[]; dropped?: number } | null {
   assertBoundaryBindings(brep);
-  const maps: Maps = { loops: new Map(brep.loops.map(l => [l.id, l])), coedges: new Map(brep.coedges.map(c => [c.id, c])), edges: new Map(brep.edges.map(e => [e.id, e])) };
+  const maps: Maps = { loops: indexById(brep.loops), coedges: indexById(brep.coedges), edges: indexById(brep.edges) };
   const I = Array(11).fill(0) as number[], rest = new Set<string>();
   setCentre(brep);
   // (A body of facet faces alone: tetrahedra from the centre. Beside other faces (F2) the facet faces take the
@@ -182,7 +183,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     if (face.surface.kind === 'facets') { if (mixed) facetFieldIntegrals(face.surface, sign, I); else facetIntegrals(face.surface, sign, centre, I); continue; }
     const plane = planar(face.surface);
     if (plane) {
-      const exact = planarIntegrals(brep, face, [plane.normal[0] * sign, plane.normal[1] * sign, plane.normal[2] * sign], plane.origin, maps);
+      const exact = planarIntegrals(brep, face, scale(plane.normal, sign), plane.origin, maps);
       if (!exact) return null;
       exact.forEach((x, k) => { I[k] += x; });
       continue;
@@ -196,7 +197,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
   if (!rest.size) return { integrals: fromCentre(I), meshed: false };
   const { mesh, parameters, segments } = tessellateBrepWithParameters(brep, { segmentsPerQuarter }, rest), P = mesh.positions, ix = mesh.indices;
   let dropped = 0;
-  const moments = new Map<Curve, Point>(), surfaces = new Map(brep.faces.map(f => [f.id, f.surface as Surface])), faces = new Map(brep.faces.map(f => [f.id, f])), squared = Array(11).fill(0) as number[], cubed = Array(11).fill(0) as number[];
+  const moments = new Map<Curve, Point>(), surfaces = new Map(brep.faces.map(f => [f.id, f.surface as Surface])), faces = indexById(brep.faces), squared = Array(11).fill(0) as number[], cubed = Array(11).fill(0) as number[];
   const point = (i: number): Point => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]];
   // (A face whose area is a millionth of the body's size squared — a sliver a Boolean left at a fillet's end, R10.5 —
   // that the checks below would turn down is taken by its flat triangles: its sag is below the volume's rounding, D100.)
@@ -296,7 +297,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     // (Beside a pole: within a thousandth of the face's size of it, the same at every step, so that the parts
     // extrapolated keep one form of error.)
     let poleNear = 0;
-    if (pole) { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < face.vertexCount; i++) for (let k = 0; k < 3; k++) { const x = P[(face.vertexOffset + i) * 3 + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; } poleNear = 1e-3 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]); }
+    if (pole) { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < face.vertexCount; i++) for (let k = 0; k < 3; k++) { const x = P[(face.vertexOffset + i) * 3 + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; } poleNear = 1e-3 * dist(hi, lo); }
     for (let t = 0; t < domain.length; t++) {
       const tri = domain[t], i = tri[0], j = tri[1], k = tri[2], qa = uv[i - off], qb = uv[j - off], qc = uv[k - off];
       // (A triangle with two corners at one point bounds nothing; one of three distinct points in a line — three samples
@@ -348,7 +349,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     // inverted) is held to its vector area to 1e-9 instead: what the strip would have added shows there, and a face
     // that does not hold sends the B-rep to the tessellation's route, said by its method (FRk8b, D167: never dropped
     // silently. Over the conformance cases, 8 faces drop strips, all within 7e-11).
-    const exact = boundaryVectorArea(faces.get(face.faceId)!, maps, moments), vecOff = Math.hypot(curvedVec[0] - exact[0], curvedVec[1] - exact[1], curvedVec[2] - exact[2]);
+    const exact = boundaryVectorArea(faces.get(face.faceId)!, maps, moments), vecOff = dist(curvedVec, exact);
     if (!(vecOff <= (sink.dropped ? 1e-9 : 5e-2) * areaSum)) { if (areaSum <= tinyArea) { flatInto(cubed, flat, areaSum); continue; } return null; }
     if (bowed && !(Math.abs(bowed * sink.signed - areaSum) <= 5e-2 * areaSum)) return null;
     // (A face whose surface has a pole keeps an error falling with the square of the step beside it; the
@@ -380,7 +381,7 @@ function finerFlatArea(at: (u: number, v: number) => Point, uv: readonly XY[], d
 function besidePole(a: Point, b: Point, poles: readonly Point[], near: number): boolean {
   const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], l2 = dx * dx + dy * dy + dz * dz;
   for (const P of poles) {
-    const t = l2 > 0 ? Math.min(1, Math.max(0, ((P[0] - a[0]) * dx + (P[1] - a[1]) * dy + (P[2] - a[2]) * dz) / l2)) : 0;
+    const t = l2 > 0 ? clamp(((P[0] - a[0]) * dx + (P[1] - a[1]) * dy + (P[2] - a[2]) * dz) / l2, 0, 1) : 0;
     if (Math.hypot(a[0] + t * dx - P[0], a[1] + t * dy - P[1], a[2] + t * dz - P[2]) <= near) return true;
   }
   return false;
@@ -399,7 +400,7 @@ function facetFieldIntegrals(f: FacetPatch, sign: 1 | -1, I: number[]): void {
       fieldPoint[0] = wa * P[a] + wb * P[b] + wc * P[c]; fieldPoint[1] = wa * P[a + 1] + wb * P[b + 1] + wc * P[c + 1]; fieldPoint[2] = wa * P[a + 2] + wb * P[b + 2] + wc * P[c + 2];
       accumulate(I, fieldPoint, fieldNormal, w);
     }
-    I[10] += Math.hypot(fieldNormal[0], fieldNormal[1], fieldNormal[2]);
+    I[10] += len(fieldNormal);
   }
 }
 /** A face's vector area ∫ n dA (outward) from its boundary alone: ½∮ x × dx along each coedge's exact curve. */
@@ -657,7 +658,7 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnD
     if (!c) return fail();
     const off = ex * (c[1] - l1) - ey * (c[0] - l0);
     if (off * off > 1e-24 * chord2 * chord2) { straight = false; break; }
-    const P = s.at(c[0], c[1]), gap = Math.hypot(E[0] - P[0], E[1] - P[1], E[2] - P[2]);
+    const P = s.at(c[0], c[1]), gap = dist(E, P);
     if (gap > 1e-12 * (1 + Math.abs(E[0]) + Math.abs(E[1]) + Math.abs(E[2]))) { straight = false; break; }
   }
   if (straight) return true;
@@ -707,7 +708,7 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnD
       ribbonM[0] = P[0] + gx / 2; ribbonM[1] = P[1] + gy / 2; ribbonM[2] = P[2] + gz / 2;
       const w = -ST.w[i] * s.sigma;
       accumulate(stripI, ribbonM, ribbonN, w);
-      stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += Math.hypot(ribbonN[0], ribbonN[1], ribbonN[2]) * Math.abs(w);
+      stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += len(ribbonN) * Math.abs(w);
     }
   } catch { s.area = area; s.signed = signed; return fail(); }
   for (let k = 0; k < 10; k++) s.curved[k] += stripI[k];
@@ -740,7 +741,7 @@ function ribbonOnly(s: typeof sink, p: XY, q: XY, tp: number, tq: number): void 
       ribbonM[0] = P[0] + gx / 2; ribbonM[1] = P[1] + gy / 2; ribbonM[2] = P[2] + gz / 2;
       const w = -ST.w[i] * s.sigma;
       accumulate(stripI, ribbonM, ribbonN, w);
-      stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += Math.hypot(ribbonN[0], ribbonN[1], ribbonN[2]) * Math.abs(w);
+      stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += len(ribbonN) * Math.abs(w);
       any = true;
     }
   } catch { s.area = area; return; }
@@ -775,7 +776,7 @@ function gaussNewton(s: typeof sink, p: Point, seed: XY): XY | null {
   // domain. Inside, Gauss–Newton's nearest point stands as it always did: an intersection edge's fitted points lie a
   // little off either surface.)
   if (a > s.lu0 && a < s.lu1 && b > s.lv0 && b < s.lv1) return [a, b];
-  const q = at(a, b), d = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]), tol = 1e-6 * (1 + Math.abs(p[0]) + Math.abs(p[1]) + Math.abs(p[2]));
+  const q = at(a, b), d = dist(q, p), tol = 1e-6 * (1 + Math.abs(p[0]) + Math.abs(p[1]) + Math.abs(p[2]));
   if (d <= tol) return [a, b];
   // (Off the surface along its normal only — a chord of a facet mesh against an exact wall, its sag — p is the edge's,
   // not across a seam: its residual has no part along the surface (the unclamped step's tangent), D179.)

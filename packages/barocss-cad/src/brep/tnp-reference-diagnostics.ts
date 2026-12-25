@@ -1,9 +1,10 @@
-import { dist, dot, sub, unit } from '../core/vec3.js';
+import { dist, dot, sub, unit, clamp, midpoint3, len } from '../core/vec3.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
 import { readFaceGeometry } from './analytic-surface.js';
 import type { Brep, BrepEdge } from './brep-core.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type BrokenReferenceEntityKind = 'face' | 'edge';
 
@@ -55,7 +56,7 @@ const addPt = (b: { min: Point; max: Point }, p: Point) => {
 };
 const finBox = (b: { min: Point; max: Point }) => (Number.isFinite(b.min[0]) ? b : { min: [0, 0, 0] as Point, max: [0, 0, 0] as Point });
 const uVec = (v: readonly number[]): Point | null => {
-  const l = Math.hypot(v[0], v[1], v[2]);
+  const l = len(v);
   return Number.isFinite(l) && l > 1e-12 ? unit(v as Point) : null;
 };
 
@@ -96,13 +97,13 @@ export function buildBrokenReferenceDiagnostic(
           const d = dist(ends[i], ends[j]);
           if (d > best) { best = d; a = ends[i]; b = ends[j]; }
         }
-        centroid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+        centroid = midpoint3(a, b);
         normal = uVec(sub(b, a));
       }
       raw.push({ id, entityId: list[0].id, name: list[0].name, centroid, normal, bounds: finBox(box), geomKind: straight ? 'line' : 'curve' });
     }
   } else {
-    const loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c])), edges = new Map(brep.edges.map(e => [e.id, e]));
+    const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
     const seen = new Set<string>();
     for (const f of brep.faces) {
       const id = f.name ?? f.id;
@@ -167,10 +168,10 @@ export function buildBrokenReferenceDiagnostic(
     if (targetAt) {
       const posSim = Math.exp(-dist(r.centroid, targetAt) / Math.max(0.35 * diagMM, 1e-3));
       const u = exp?.dir ? uVec(exp.dir) : null;
-      const dirSim = u && r.normal ? (expectedKind === 'edge' ? Math.min(1, Math.abs(dot(u, r.normal))) : Math.max(0, Math.min(1, 0.5 * (dot(u, r.normal) + 1)))) : (!exp?.dir && !r.normal ? 1 : 0.6);
+      const dirSim = u && r.normal ? (expectedKind === 'edge' ? Math.min(1, Math.abs(dot(u, r.normal))) : clamp(0.5 * (dot(u, r.normal) + 1), 0, 1)) : (!exp?.dir && !r.normal ? 1 : 0.6);
       const kindSim = exp?.kind ? (exp.kind === r.geomKind ? 1 : 0.15) : 0.8;
       const radSim = exp?.radius !== undefined && r.radius !== undefined ? Math.min(exp.radius, r.radius) / Math.max(exp.radius, r.radius, 1e-9) : (exp?.radius !== undefined || r.radius !== undefined ? 0.3 : 1);
-      score = +Math.max(0, Math.min(1, 0.9 * (0.42 * posSim + 0.3 * dirSim + 0.18 * kindSim + 0.1 * radSim) + 0.1 * nameSim)).toFixed(6);
+      score = +clamp(0.9 * (0.42 * posSim + 0.3 * dirSim + 0.18 * kindSim + 0.1 * radSim) + 0.1 * nameSim, 0, 1).toFixed(6);
     }
     scored.push({
       cand: { id: r.id, entityId: r.entityId, ...(r.name !== undefined ? { name: r.name } : {}), score, centroid: r.centroid, normal: r.normal, bounds: r.bounds },

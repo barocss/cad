@@ -9,8 +9,7 @@ import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, addScaled, dotSub, neg } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import {
@@ -22,6 +21,7 @@ import {
 } from './direct-modeling.js';
 import type { XY } from './extruded-profile-solid.js';
 import { revolveProfile } from './revolve.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const SOURCE = 'step-direct-edit';
 
@@ -293,7 +293,7 @@ function stepProjectExtentAlong(
       for (const cid of loopById.get(lid)!.coedges) {
         const ed = edgeById.get(coedgeById.get(cid)!.edge)!;
         for (const cp of ed.curve.controlPoints) {
-          const z = dot(sub(cp, origin), axis);
+          const z = dotSub(cp, origin, axis);
           if (z < lo) lo = z;
           if (z > hi) hi = z;
         }
@@ -354,10 +354,10 @@ export function recognizeStepDirectFeatures(input: Brep): StepDirectRecognitionR
   const scaleMM = stepBodyScale(brep);
   const tol = linearToleranceMM(scaleMM);
 
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
 
   const geoById = new Map<string, FaceGeometry>();
   for (const f of brep.faces) {
@@ -402,7 +402,7 @@ export function recognizeStepDirectFeatures(input: Brep): StepDirectRecognitionR
         for (const cid of lp.coedges) {
           const ed = edgeById.get(coedgeById.get(cid)!.edge)!;
           for (const cp of ed.curve.controlPoints) {
-            const z = dot(sub(cp, g0.c), g0.a);
+            const z = dotSub(cp, g0.c, g0.a);
             if (z < minZ) minZ = z;
             if (z > maxZ) maxZ = z;
           }
@@ -449,8 +449,8 @@ export function recognizeStepDirectFeatures(input: Brep): StepDirectRecognitionR
 
     // Orient canonical bore axis pointing INTO the part (from entry face toward shoulder/pilot).
     // Shoulder face outward normal points toward the entry opening, so entry-to-depth axis is `-g.n`.
-    const depthAxis = scale(g.n, -1);
-    const zShoulder = dot(sub(g.o, outerCl.geo.c), depthAxis);
+    const depthAxis = neg(g.n);
+    const zShoulder = dotSub(g.o, outerCl.geo.c, depthAxis);
 
     const outerExt = stepProjectExtentAlong(outerCl.faceIds, outerCl.geo.c, depthAxis, faceById, loopById, coedgeById, edgeById);
     const innerExt = stepProjectExtentAlong(innerCl.faceIds, outerCl.geo.c, depthAxis, faceById, loopById, coedgeById, edgeById);
@@ -475,8 +475,8 @@ export function recognizeStepDirectFeatures(input: Brep): StepDirectRecognitionR
     ];
     for (const id of allFaceIds) claimedByCounterbore.add(id);
 
-    const entryPoint = add(outerCl.geo.c, scale(depthAxis, zEntry));
-    const midOrigin = add(outerCl.geo.c, scale(depthAxis, 0.5 * (zEntry + zBottom)));
+    const entryPoint = addScaled(outerCl.geo.c, depthAxis, zEntry);
+    const midOrigin = addScaled(outerCl.geo.c, depthAxis, 0.5 * (zEntry + zBottom));
 
     counterbores.push({
       id: `counterbore_${cbSeq++}`,
@@ -564,7 +564,7 @@ function matchStepSupportFace(
       if (g.kind !== 'plane') continue;
       const nd = dot(g.n, plane.n);
       if (nd < 0.995) continue;
-      const dist = Math.abs(dot(sub(g.o, plane.o), plane.n));
+      const dist = Math.abs(dotSub(g.o, plane.o, plane.n));
       const score = nd - dist * 1e-3;
       if (score > bestScore) {
         bestScore = score;
@@ -597,9 +597,9 @@ function findSharedSharpEdgeAfterUnblend(
   supportPlanes: readonly { readonly o: Point; readonly n: Point }[],
 ): string | null {
   const scaleMM = stepBodyScale(sharpBrep);
-  const loopById = new Map(sharpBrep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(sharpBrep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(sharpBrep.edges.map(e => [e.id, e]));
+  const loopById = indexById(sharpBrep.loops);
+  const coedgeById = indexById(sharpBrep.coedges);
+  const edgeById = indexById(sharpBrep.edges);
 
   const faceA = matchStepSupportFace(sharpBrep, scaleMM, supportFaceNames[0], supportPlanes[0]);
   if (!faceA) return null;

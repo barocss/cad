@@ -8,13 +8,14 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { computeChordWidthStations } from './blend-laws.js';
 import { finishBrepEdges } from './edge-finish.js';
 import { validateEdgeNames, validateRadiiSchedule } from './edge-finish-diagnostics.js';
 import type { FilletReport, RadiusAt } from './rolling-ball.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export const CONIC_RHO_MIN = 0.05;
 export const CONIC_RHO_MAX = 0.95;
@@ -196,7 +197,7 @@ function faceVertices(body: Brep, face: BrepFace): Point[] {
   for (const co of body.coedges) {
     if (loopIds.has(co.loop)) edgeIds.add(co.edge);
   }
-  const vertexById = new Map(body.vertices.map(v => [v.id, v.point]));
+  const vertexById = indexFieldById(body.vertices, 'point');
   const seen = new Set<string>();
   const pts: Point[] = [];
   for (const e of body.edges) {
@@ -215,7 +216,7 @@ function planeFaceReachAlong(body: Brep, face: BrepFace, origin: Point, intoDir:
   const pts = faceVertices(body, face);
   let maxProj = 0;
   for (const p of pts) {
-    const d = dot(sub(p, origin), intoDir);
+    const d = dotSub(p, origin, intoDir);
     if (d > maxProj) maxProj = d;
   }
   return maxProj;
@@ -231,7 +232,7 @@ function solve3Planes(
   const c0 = cross(n1, n2);
   const c1 = cross(n2, n0);
   const c2 = cross(n0, n1);
-  return scale(add(add(scale(c0, d0), scale(c1, d1)), scale(c2, d2)), 1 / det);
+  return scale(addScaled(add(scale(c0, d0), scale(c1, d1)), c2, d2), 1 / det);
 }
 
 function solve2DIncircle(
@@ -274,7 +275,7 @@ function measureEdgeContinuityDirect3D(
     const n0 = unitSurfaceNormal(face0.surface, face0.sense, p0.u, p0.v);
     const n1 = unitSurfaceNormal(face1.surface, face1.sense, p1.u, p1.v);
     if (!n0 || !n1) return null;
-    const c = Math.max(-1, Math.min(1, dot(n0, n1)));
+    const c = clamp(dot(n0, n1), -1, 1);
     const deg = (Math.acos(c) * 180) / Math.PI;
     if (deg < minDeg) minDeg = deg;
     if (deg > maxDeg) maxDeg = deg;
@@ -301,7 +302,7 @@ function measureBlendBoundaryContinuity(
   targetSupportNames?: ReadonlySet<string>,
 ): { readonly reports: BrepEdgeContinuityResult[]; readonly worstAngleDeg: number } {
   const loopToFace = new Map<string, BrepFace>();
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
+  const faceById = indexById(brep.faces);
   for (const loop of brep.loops) {
     const f = faceById.get(loop.face);
     if (f) loopToFace.set(loop.id, f);
@@ -458,12 +459,12 @@ function resolvePlanarFullRound(
   const pA1 = rawA1;
   const pB0 = flipB ? rawB1 : rawB0;
   const pB1 = flipB ? rawB0 : rawB1;
-  const dirBAligned = flipB ? scale(uDB, -1) : uDB;
+  const dirBAligned = flipB ? neg(uDB) : uDB;
 
   const vAxis = unit(geoC.n);
   const spineSum = add(uDA, dirBAligned);
   const spineRaw = len(spineSum) > 1e-9 ? unit(spineSum) : uDA;
-  const spineProj = sub(spineRaw, scale(vAxis, dot(spineRaw, vAxis)));
+  const spineProj = subScaled(spineRaw, vAxis, dot(spineRaw, vAxis));
   if (len(spineProj) <= 1e-9) {
     return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, 'Could not determine a valid spine direction along centerFace.', {
       edgeA: edgeA.name ?? edgeA.id,
@@ -475,15 +476,15 @@ function resolvePlanarFullRound(
 
   const midA = scale(add(pA0, pA1), 0.5);
   const midB = scale(add(pB0, pB1), 0.5);
-  if (dot(sub(midB, midA), uAxis) < 0) {
-    uAxis = scale(uAxis, -1);
+  if (dotSub(midB, midA, uAxis) < 0) {
+    uAxis = neg(uAxis);
   }
   const spineRightHanded = unit(cross(uAxis, vAxis));
 
   const nA2Raw: XY = [dot(geoA.n, uAxis), dot(geoA.n, vAxis)];
   const nB2Raw: XY = [dot(geoB.n, uAxis), dot(geoB.n, vAxis)];
-  const nA2Len = Math.hypot(nA2Raw[0], nA2Raw[1]);
-  const nB2Len = Math.hypot(nB2Raw[0], nB2Raw[1]);
+  const nA2Len = len2(nA2Raw);
+  const nB2Len = len2(nB2Raw);
   if (nA2Len <= 1e-6 || nB2Len <= 1e-6) {
     return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, 'Side faces are parallel to centerFace; cannot form a full-round fillet.', {
       edgeA: edgeA.name ?? edgeA.id,
@@ -532,8 +533,8 @@ function resolvePlanarFullRound(
     }
   }
 
-  const intoA = unit(sub(scale(vAxis, -1), scale(geoA.n, dot(scale(vAxis, -1), geoA.n))));
-  const intoB = unit(sub(scale(vAxis, -1), scale(geoB.n, dot(scale(vAxis, -1), geoB.n))));
+  const intoA = unit(subScaled(neg(vAxis), geoA.n, dot(neg(vAxis), geoA.n)));
+  const intoB = unit(subScaled(neg(vAxis), geoB.n, dot(neg(vAxis), geoB.n)));
   const reachA = planeFaceReachAlong(body, faceA, midA, intoA);
   const reachB = planeFaceReachAlong(body, faceB, midB, intoB);
 
@@ -542,15 +543,15 @@ function resolvePlanarFullRound(
   let maxRadiusMM = 0;
 
   // Tangent ray on centerFace for exact 3D cone stations: contact_C(h) = apex + h * rayC
-  const rayC = cone ? add(cone.axis, scale(geoC.n, cone.sinAlpha)) : null;
+  const rayC = cone ? addScaled(cone.axis, geoC.n, cone.sinAlpha) : null;
 
   for (let i = 0; i < samples; i++) {
     const s = samples === 1 ? 0.5 : i / (samples - 1);
-    const pA = add(scale(pA0, 1 - s), scale(pA1, s));
-    const pB = add(scale(pB0, 1 - s), scale(pB1, s));
+    const pA = addScaled(scale(pA0, 1 - s), pA1, s);
+    const pB = addScaled(scale(pB0, 1 - s), pB1, s);
     const originS = scale(add(pA, pB), 0.5);
-    const uA = dot(sub(pA, originS), uAxis);
-    const uB = dot(sub(pB, originS), uAxis);
+    const uA = dotSub(pA, originS, uAxis);
+    const uB = dotSub(pB, originS, uAxis);
     const widthMM = uB - uA;
     if (!(widthMM > 1e-6 * scaleMM)) {
       return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, `Center face collapses to zero width at station s=${s.toFixed(3)}.`, {
@@ -566,7 +567,7 @@ function resolvePlanarFullRound(
     let contactB: Point;
 
     if (cone && rayC) {
-      const h = dot(sub(originS, cone.apex), rayC) / (cone.cosAlpha * cone.cosAlpha);
+      const h = dotSub(originS, cone.apex, rayC) / (cone.cosAlpha * cone.cosAlpha);
       if (!(Number.isFinite(h) && h > 1e-6 * scaleMM)) {
         return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, `No valid 3D tangent cone station exists at s=${s.toFixed(3)}.`, {
           edgeA: edgeA.name ?? edgeA.id,
@@ -574,10 +575,10 @@ function resolvePlanarFullRound(
         });
       }
       r = h * cone.sinAlpha;
-      center = add(cone.apex, scale(cone.axis, h));
-      contactCenter = add(center, scale(geoC.n, r));
-      contactA = add(center, scale(geoA.n, r));
-      contactB = add(center, scale(geoB.n, r));
+      center = addScaled(cone.apex, cone.axis, h);
+      contactCenter = addScaled(center, geoC.n, r);
+      contactA = addScaled(center, geoA.n, r);
+      contactB = addScaled(center, geoB.n, r);
     } else {
       const solved = solve2DIncircle(uA, nA2[0], nA2[1], uB, nB2[0], nB2[1]);
       if (!solved) {
@@ -588,14 +589,14 @@ function resolvePlanarFullRound(
       }
       const { cu, cv, r: r2d } = solved;
       r = r2d;
-      center = add(originS, add(scale(uAxis, cu), scale(vAxis, cv)));
-      contactCenter = add(originS, scale(uAxis, cu));
-      contactA = add(center, add(scale(uAxis, r * nA2[0]), scale(vAxis, r * nA2[1])));
-      contactB = add(center, add(scale(uAxis, r * nB2[0]), scale(vAxis, r * nB2[1])));
+      center = add(originS, addScaled(scale(uAxis, cu), vAxis, cv));
+      contactCenter = addScaled(originS, uAxis, cu);
+      contactA = add(center, addScaled(scale(uAxis, r * nA2[0]), vAxis, r * nA2[1]));
+      contactB = add(center, addScaled(scale(uAxis, r * nB2[0]), vAxis, r * nB2[1]));
     }
 
-    const needA = dot(sub(contactA, pA), intoA);
-    const needB = dot(sub(contactB, pB), intoB);
+    const needA = dotSub(contactA, pA, intoA);
+    const needB = dotSub(contactB, pB, intoB);
     if (needA > reachA + 1e-5 * scaleMM || needB > reachB + 1e-5 * scaleMM) {
       return failFullRoundAnalysis(
         sideFaceA,
@@ -679,8 +680,8 @@ function buildConstantFullRoundCutter(resolved: ResolvedPlanarFullRound, id: str
 
   const nA2Raw: XY = [dot(planeA.n, uAxis), dot(planeA.n, vAxis)];
   const nB2Raw: XY = [dot(planeB.n, uAxis), dot(planeB.n, vAxis)];
-  const nA2Len = Math.hypot(nA2Raw[0], nA2Raw[1]);
-  const nB2Len = Math.hypot(nB2Raw[0], nB2Raw[1]);
+  const nA2Len = len2(nA2Raw);
+  const nB2Len = len2(nB2Raw);
   const nA2: XY = [nA2Raw[0] / nA2Len, nA2Raw[1] / nA2Len];
   const nB2: XY = [nB2Raw[0] / nB2Len, nB2Raw[1] / nB2Len];
 
@@ -709,7 +710,7 @@ function buildConstantFullRoundCutter(resolved: ResolvedPlanarFullRound, id: str
   let zMin = Infinity;
   let zMax = -Infinity;
   for (const p of pts) {
-    const z = dot(sub(p, origin), spineAxis);
+    const z = dotSub(p, origin, spineAxis);
     if (z < zMin) zMin = z;
     if (z > zMax) zMax = z;
   }
@@ -763,7 +764,7 @@ function buildConicalFullRoundCutter(resolved: ResolvedPlanarFullRound, id: stri
   let hMin = Infinity;
   let hMax = -Infinity;
   for (const p of extentPts) {
-    const h = dot(sub(p, apex), axis);
+    const h = dotSub(p, apex, axis);
     if (h < hMin) hMin = h;
     if (h > hMax) hMax = h;
   }
@@ -782,16 +783,16 @@ function buildConicalFullRoundCutter(resolved: ResolvedPlanarFullRound, id: stri
 
   // Unit radial vectors in the cone cross-section plane (perp to axis) toward the 3 tangent seams:
   // r_k = (n_k + sinAlpha * axis) / cosAlpha.
-  const rA = scale(add(planeA.n, scale(axis, sinAlpha)), 1 / cosAlpha);
-  const rC = scale(add(planeC.n, scale(axis, sinAlpha)), 1 / cosAlpha);
-  const rB = scale(add(planeB.n, scale(axis, sinAlpha)), 1 / cosAlpha);
+  const rA = scale(addScaled(planeA.n, axis, sinAlpha), 1 / cosAlpha);
+  const rC = scale(addScaled(planeC.n, axis, sinAlpha), 1 / cosAlpha);
+  const rB = scale(addScaled(planeB.n, axis, sinAlpha), 1 / cosAlpha);
 
   // Right-handed cone cross-section frame (uCap, vCap, axis) with vCap = rC pointing toward centerFace
   const vCap = unit(rC);
   const uCap = unit(cross(vCap, axis));
 
   // Place the revolveProfile seam at -vCap (opposite centerFace) so the fillet cone face is seam-free!
-  const e1 = scale(vCap, -1);
+  const e1 = neg(vCap);
   const e3 = cross(e1, axis);
 
   const rawCone = revolveProfile({

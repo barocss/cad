@@ -22,11 +22,12 @@ import { extrudeCurve } from '../core/extrusion.js';
 import { surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, subScaled, clamp, neg, triCross } from '../core/vec3.js';
 import { evaluateNurbs2, evaluateNurbs2D1, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 import type { ThinChainSegmentInput } from './thin-extrude.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type SplitOutputSide = 'both' | 'negative' | 'positive';
 
@@ -125,7 +126,7 @@ function buildPlaneFrame(plane: SplitSketchPlane, label: string): OrthonormalPla
   let u: Point;
   if (plane.u !== undefined) {
     if (!isFinitePoint3(plane.u)) throw new BrepError('INPUT', `${label}: plane.u must be a finite 3D vector`);
-    const proj = sub(plane.u, scale(n, dot(plane.u, n)));
+    const proj = subScaled(plane.u, n, dot(plane.u, n));
     const uLen = len(proj);
     if (!(uLen > 1e-12)) throw new BrepError('INPUT', `${label}: plane.u is collinear with plane.normal`);
     u = scale(proj, 1 / uLen);
@@ -137,11 +138,11 @@ function buildPlaneFrame(plane: SplitSketchPlane, label: string): OrthonormalPla
   let v: Point;
   if (plane.v !== undefined) {
     if (!isFinitePoint3(plane.v)) throw new BrepError('INPUT', `${label}: plane.v must be a finite 3D vector`);
-    const proj = sub(sub(plane.v, scale(n, dot(plane.v, n))), scale(u, dot(plane.v, u)));
+    const proj = subScaled(sub(plane.v, scale(n, dot(plane.v, n))), u, dot(plane.v, u));
     const vLen = len(proj);
     if (!(vLen > 1e-12)) throw new BrepError('INPUT', `${label}: plane.v is collinear with plane.u or plane.normal`);
     const vCand = scale(proj, 1 / vLen);
-    v = dot(cross(u, vCand), n) >= 0 ? vCand : scale(vCand, -1);
+    v = dot(cross(u, vCand), n) >= 0 ? vCand : neg(vCand);
   } else {
     v = unit(cross(n, u));
   }
@@ -409,7 +410,7 @@ function rayHitBox2D(
     if (s > 1e-12 && s < bestS) {
       const x = origin[0] + s * dir[0];
       if (x >= U0 - 1e-9 && x <= U1 + 1e-9) {
-        const xc = Math.min(U1, Math.max(U0, x));
+        const xc = clamp(x, U0, U1);
         bestS = s;
         bestPt = [xc, V0];
         bestParam = (xc - U0) / (U1 - U0);
@@ -420,7 +421,7 @@ function rayHitBox2D(
     if (sTop > 1e-12 && sTop < bestS) {
       const x = origin[0] + sTop * dir[0];
       if (x >= U0 - 1e-9 && x <= U1 + 1e-9) {
-        const xc = Math.min(U1, Math.max(U0, x));
+        const xc = clamp(x, U0, U1);
         bestS = sTop;
         bestPt = [xc, V1];
         bestParam = 2 + (U1 - xc) / (U1 - U0);
@@ -433,7 +434,7 @@ function rayHitBox2D(
     if (s > 1e-12 && s < bestS) {
       const y = origin[1] + s * dir[1];
       if (y >= V0 - 1e-9 && y <= V1 + 1e-9) {
-        const yc = Math.min(V1, Math.max(V0, y));
+        const yc = clamp(y, V0, V1);
         bestS = s;
         bestPt = [U1, yc];
         bestParam = 1 + (yc - V0) / (V1 - V0);
@@ -444,7 +445,7 @@ function rayHitBox2D(
     if (sLeft > 1e-12 && sLeft < bestS) {
       const y = origin[1] + sLeft * dir[1];
       if (y >= V0 - 1e-9 && y <= V1 + 1e-9) {
-        const yc = Math.min(V1, Math.max(V0, y));
+        const yc = clamp(y, V0, V1);
         bestS = sLeft;
         bestPt = [U0, yc];
         bestParam = 3 + (V1 - yc) / (V1 - V0);
@@ -879,10 +880,10 @@ function buildExactTranslatedSheetHalfSpace(
 ): Brep | null {
   if (sheetBrep.faces.some(f => f.surface.kind === 'facets')) return null;
 
-  const coedgeById = new Map(sheetBrep.coedges.map(c => [c.id, c]));
-  const loopById = new Map(sheetBrep.loops.map(l => [l.id, l]));
-  const edgeById = new Map(sheetBrep.edges.map(e => [e.id, e]));
-  const vertexById = new Map(sheetBrep.vertices.map(v => [v.id, v]));
+  const coedgeById = indexById(sheetBrep.coedges);
+  const loopById = indexById(sheetBrep.loops);
+  const edgeById = indexById(sheetBrep.edges);
+  const vertexById = indexById(sheetBrep.vertices);
 
   // Count edge uses to locate open boundary edges (coedgeCount === 1).
   const edgeUses = new Map<string, { readonly coedgeId: string; readonly sense: 'forward' | 'reversed' }[]>();
@@ -1070,7 +1071,7 @@ function buildFacetedTranslatedSheetHalfSpace(
     if (d20 > 1e-14 && d20 < minEdgeLenSq) minEdgeLenSq = d20;
   }
   const weldTol = Number.isFinite(minEdgeLenSq)
-    ? Math.max(1e-7, Math.min(1e-4, Math.sqrt(minEdgeLenSq) * 0.1))
+    ? clamp(Math.sqrt(minEdgeLenSq) * 0.1, 1e-7, 1e-4)
     : 1e-4;
   const { points: verts, remap } = weldPositions27(rawPos, weldTol);
 
@@ -1084,7 +1085,7 @@ function buildFacetedTranslatedSheetHalfSpace(
     if (a === b || b === c || c === a) continue;
     const tKey = a < b && a < c ? `${a}:${b}:${c}` : b < c ? `${b}:${c}:${a}` : `${c}:${a}:${b}`;
     if (seenTri.has(tKey)) continue;
-    const fn = cross(sub(verts[b], verts[a]), sub(verts[c], verts[a]));
+    const fn = triCross(verts[a], verts[b], verts[c]);
     if (len(fn) < 1e-14) continue;
     seenTri.add(tKey);
     tris.push([a, b, c]);

@@ -1,6 +1,6 @@
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { curveEvaluator } from '../core/math.js';
+import { add, len, scale, sub, dist, addScaled, clamp, dir3 } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { type Curve3, type P3, arcAt, paramAt } from './analytic-surface.js';
 import { INNER_QUARTERS, midOf, part } from './boolean-geometry.js';
@@ -22,7 +22,7 @@ export function nurbs(k: Curve3, id: string, p: P3, q: P3, tol = 0, strict = fal
   const spans = Math.max(1, Math.ceil(k.sweep / (Math.PI / 2) - 1e-12)), dt = k.sweep / spans, w = Math.cos(dt / 2);
   const cp: P3[] = [p], wt = [1], knots = [0, 0, 0];
   for (let s = 0; s < spans; s++) {
-    const mid = arcAt(k, dt * (s + 0.5)), ctr = add(k.c, scale(unit(sub(mid, k.c)), k.r / w));
+    const mid = arcAt(k, dt * (s + 0.5)), ctr = addScaled(k.c, dir3(mid, k.c), k.r / w);
     cp.push(ctr, s === spans - 1 ? q : arcAt(k, dt * (s + 1))); wt.push(w, 1);
     if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans);
   }
@@ -92,7 +92,7 @@ function fitWith(
     if (u <= 0) return p;
     if (u >= 1) return q;
     const base = paramAt(k, u);
-    return blendEnds ? add(base, add(scale(dp, 1 - u), scale(dq, u))) : base;
+    return blendEnds ? add(base, addScaled(scale(dp, 1 - u), dq, u)) : base;
   };
   const h = 1e-6;
   const d = (u: number) => {
@@ -108,7 +108,7 @@ function fitWith(
     if (mode === 'five-point') {
       // Fourth-order five-point tangents on the actual Bezier grid (D182).
       for (let i = 0; i <= n; i++) {
-        const p0 = samples[i], start = Math.max(0, Math.min(n - 4, i - 2));
+        const p0 = samples[i], start = clamp(i - 2, 0, n - 4);
         const coefficients = i === 0 ? FIVE_POINT_START : i === 1 ? FIVE_POINT_SECOND : i === n - 1 ? FIVE_POINT_PENULTIMATE : i === n ? FIVE_POINT_END : FIVE_POINT_CENTRAL;
         let hx = 0, hy = 0, hz = 0;
         for (let j = 0; j < 5; j++) { const sq = samples[start + j], w = coefficients[j] / 36; hx += (sq[0] - p0[0]) * w; hy += (sq[1] - p0[1]) * w; hz += (sq[2] - p0[2]) * w; }
@@ -150,10 +150,10 @@ function fitWith(
     let err = strict ? endShift : 0, interiorError = 0, worstSpan = Math.floor(n / 2), worstInterior = -1;
     for (let i = 0; i < n; i++) for (const f of INNER_QUARTERS) {
       const u = (i + f) / n, pt = ev(u);
-      const interior = len(sub(pt, at(u)));
+      const interior = dist(pt, at(u));
       if (interior > interiorError) interiorError = interior;
       if (interior > worstInterior) { worstInterior = interior; worstSpan = i; }
-      const dRaw = endShift > 0 && strict ? len(sub(pt, paramAt(k, u))) : interior;
+      const dRaw = endShift > 0 && strict ? dist(pt, paramAt(k, u)) : interior;
       if (dRaw > err) err = dRaw;
     }
     return { curve, error: err, interiorError, endShift, worstSpan };
@@ -187,7 +187,7 @@ export function fitPieces(k: Curve3, tol: number, depth = 0, strict = false): Cu
     if (!strict) return [k];
     throw new BrepError('GEOMETRY', `analytic Boolean: parametric edge fit did not meet the requested accuracy (t0=${k.t0}, t1=${k.t1}, depth=${depth}, achievedMM=${fit.error}, requestedMM=${tol})`);
   }
-  const splitFrac = depth >= 6 ? Math.min(0.75, Math.max(0.25, (fit.worstSpan + 0.5) / FIT_PIECES)) : 0.5;
+  const splitFrac = depth >= 6 ? clamp((fit.worstSpan + 0.5) / FIT_PIECES, 0.25, 0.75) : 0.5;
   const m = k.t0 + (k.t1 - k.t0) * splitFrac;
   return [...fitPieces({ ...k, t1: m }, tol, depth + 1, strict), ...fitPieces({ ...k, t0: m }, tol, depth + 1, strict)];
 }

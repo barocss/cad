@@ -13,6 +13,7 @@ import { checkBrep } from '../brep/brep-core.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { evaluateCadPart, massPropertiesOf } from './part-model.js';
 import type { CadPartDocument, CadPartFeature, CadPartOutput } from './part-types.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type BooleanRefusalRoute =
   | 'non-manifold-#9'
@@ -217,8 +218,8 @@ export function classifyBooleanRefusalDisposition(code: string, message: string)
 export function countOpenMeshEdges(output: CadPartOutput): number {
   const mesh = tessellateBrep(output.brep, { segmentsPerQuarter: 8 });
   const P = mesh.positions;
-  const shellOf = new Map(output.brep.faces.map(f => [f.id, f.shell]));
-  const bodyOf = new Map(output.brep.shells.map(s => [s.id, s.body]));
+  const shellOf = indexFieldById(output.brep.faces, 'shell');
+  const bodyOf = indexFieldById(output.brep.shells, 'body');
   const uses = new Map<string, number>();
   for (const f of mesh.faces) {
     const bodyId = bodyOf.get(shellOf.get(f.faceId) ?? '') ?? '';

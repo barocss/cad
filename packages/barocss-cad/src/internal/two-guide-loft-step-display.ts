@@ -3,6 +3,7 @@ import { checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { twoGuideLoftSolid } from '../features/loft-two-guides.js';
 import type { Point } from '../types.js';
 import { tessellateTwoGuideLoftDisplay } from './two-guide-loft-display.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 const sameGrid = (a: readonly (readonly number[])[], b: readonly (readonly number[])[]) =>
@@ -30,7 +31,7 @@ function taperTemplate(brep: Brep): Brep | undefined {
       degrees.filter(degree => degree === 3).length !== 4) return;
   const [lo, hi] = heights.map(z => rectangleAt(vertices, z));
   if (!lo || !hi) return;
-  const endpoints = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const endpoints = indexFieldById(brep.vertices, 'point');
   const guide = (index: number) => {
     const a = [...lo.profile[index].start, lo.z], b = [...hi.profile[index].start, hi.z];
     const edge = brep.edges.find(e => same(endpoints.get(e.vertices[0])!, a) && same(endpoints.get(e.vertices[1])!, b));

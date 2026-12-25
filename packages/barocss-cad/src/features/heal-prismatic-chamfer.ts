@@ -2,15 +2,16 @@ import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepE
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { evaluateSurface } from '../core/math.js';
-import { dist, dot, sub } from '../core/vec3.js';
+import { dist, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
 import { boxCapOffsetFrame } from './drafted-cap-offset.js';
 import { isSharpLAtConvexCorner } from './cardinal-l-section.js';
 import { affineChart, coverAffineTrim, trimFits, uvPoint } from './prism-wall-offset.js';
 import { brepFromPrismatic, type PrismaticSolid } from './prismatic-solid.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
-const byId = <T extends { readonly id: string }>(items: readonly T[]) => new Map(items.map(item => [item.id, item]));
+const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const samePoint = (a: Point, b: Point) => a.every((value, axis) => value === b[axis]);
 const startOf = (edge: BrepEdge, use: BrepCoedge) => edge.vertices[use.sense === 'forward' ? 0 : 1];
 const axes = [0, 1, 2] as const;
@@ -254,7 +255,7 @@ const sharpName = (brep: Brep, seams: readonly Neighbor[]) => seams.map(({ loop 
 
 function clearsBevel(brep: Brep, { bevel, linear }: Chamfer, seams: readonly Neighbor[]): boolean {
   const seamIds = new Set(seams.flatMap(({ edge }) => edge.vertices));
-  return seamIds.size === 4 && brep.vertices.every(({ id, point }) => seamIds.has(id) || dot(sub(point, bevel.origin), bevel.normal) < -linear);
+  return seamIds.size === 4 && brep.vertices.every(({ id, point }) => seamIds.has(id) || dotSub(point, bevel.origin, bevel.normal) < -linear);
 }
 
 function cardinalSupport(chart: ReturnType<typeof affineChart>): Support | undefined {

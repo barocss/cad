@@ -11,8 +11,11 @@ import type { Curve, Point, Surface } from '../types.js';
 import { composeCylindricalWrapCurve, isCylindricalWrapCurveError } from './cylindrical-wrap-curve.js';
 import type { CylindricalWrapReport } from './cylindrical-wrap-feature.js';
 import type { FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
+import { freezeDeep } from '../core/kernel-ssot-utils.js';
+import { same as sameData } from '../core/structural-equality.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
 import { isPointInsideBrep } from './termination-helpers.js';
+import { len, sub, dot, cross } from '../core/vec3.js';
 
 type GeneralWrapErrorCode = 'INPUT' | 'CAPABILITY' | 'GEOMETRY';
 type Fail = (code: GeneralWrapErrorCode, detail: string) => never;
@@ -37,23 +40,6 @@ interface GeneralCylinderSource {
   readonly center: readonly [number, number];
   readonly radius: number;
   readonly z: readonly [number, number];
-}
-
-function sameData(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a), kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (const key of ka) if (!Object.hasOwn(b, key) || !sameData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
-  return true;
-}
-
-function freezeDeep<T>(value: T): T {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const child of Object.values(value)) freezeDeep(child);
-  }
-  return value;
 }
 
 function finite(value: unknown, fail: Fail): number {
@@ -219,12 +205,12 @@ function isUprightSingleCylinderSource(source: GeneralWrapSourcePart): boolean {
     && regions[0].outer[0].kind === 'arc' && regions[0].outer[1].kind === 'arc';
 }
 
-function dot3(a: Point, b: Point): number { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function dot3(a: Point, b: Point): number { return dot(a, b); }
 function cross3(a: Point, b: Point): Point {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  return cross(a, b);
 }
 function unit3(v: Point): Point | null {
-  const l = Math.hypot(v[0], v[1], v[2]);
+  const l = len(v);
   return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : null;
 }
 
@@ -286,7 +272,7 @@ function buildArbitraryAxisCylindricalWrap(
 
   // Establish local orthonormal frame (eX, eY, axis) centered at origin, with eX pointing toward the rectangle's
   // native-parameter midpoint so both rectangle edges map into (-pi, pi) (the public U bound keeps the span < pi).
-  const relMid: Point = [midPoint[0] - origin[0], midPoint[1] - origin[1], midPoint[2] - origin[2]];
+  const relMid: Point = sub(midPoint, origin);
   const zMid = dot3(relMid, axis);
   const radialMid: Point = [
     relMid[0] - zMid * axis[0],
@@ -302,12 +288,12 @@ function buildArbitraryAxisCylindricalWrap(
   // to exact axial stations. The parametrization may run either way around the axis, so sort the images.
   const angleAt = (u: number): number => {
     const p = evaluateSurface(surface, nu(u), nv(vm));
-    const rel: Point = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+    const rel: Point = sub(p, origin);
     return Math.atan2(dot3(rel, eY), dot3(rel, eX));
   };
   const axialAt = (v: number): number => {
     const p = evaluateSurface(surface, nu(um), nv(v));
-    return dot3([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], axis);
+    return dot3(sub(p, origin), axis);
   };
   const a0 = angleAt(u0), a1 = angleAt(u1);
   const alpha = Math.min(a0, a1), beta = Math.max(a0, a1);

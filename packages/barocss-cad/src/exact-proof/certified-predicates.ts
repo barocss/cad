@@ -14,6 +14,7 @@
  */
 import { BooleanToleranceFactors, CadNumericPolicy } from '../numeric-policy.js';
 import { kernelRefusal } from '../core/barocss-error.js';
+import { clamp } from '../core/vec3.js';
 
 export type CertifiedSign = 'positive' | 'negative' | 'zero';
 export type CertifiedStageMethod = 'float-filter' | 'shewchuk-expansion';
@@ -1326,7 +1327,7 @@ function segmentDistanceToPoint(seg: CertifiedSegment2, px: number, py: number):
   if (seg.kind === 'line') {
     const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1];
     const l2 = dx * dx + dy * dy;
-    const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - seg.a[0]) * dx + (py - seg.a[1]) * dy) / l2)) : 0;
+    const t = l2 > 0 ? clamp(((px - seg.a[0]) * dx + (py - seg.a[1]) * dy) / l2, 0, 1) : 0;
     return Math.hypot(px - (seg.a[0] + dx * t), py - (seg.a[1] + dy * t));
   }
   const theta = Math.atan2(py - seg.c[1], px - seg.c[0]);

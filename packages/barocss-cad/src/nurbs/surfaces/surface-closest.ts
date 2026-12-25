@@ -9,6 +9,7 @@ import { evaluateSurface, surfaceDomain } from '../../core/math.js';
 import { surfaceD1Evaluator, type SurfaceD1Result } from '../../core/derivatives.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../../core/second-derivatives.js';
 import type { Point, Surface } from '../../types.js';
+import { clamp, len, dot } from '../../core/vec3.js';
 
 /** A surface's points on an (n + 1) × (n + 1) grid of its domain, for seeds: build once per surface, pass to every query. */
 export interface SurfaceSeedGrid {
@@ -116,9 +117,9 @@ const evaluatorsOf = (surface: Surface): SurfaceEvaluators => ({ d1: surfaceD1Ev
 export function surfaceSeedGrid(surface: Surface, n = 24): SurfaceSeedGrid {
   const D = surfaceDomain(surface), points = new Float64Array(3 * (n + 1) * (n + 1));
   for (let i = 0; i <= n; i++) {
-    const u = i === 0 ? D.u[0] : (i === n ? D.u[1] : Math.min(D.u[1], Math.max(D.u[0], D.u[0] + (D.u[1] - D.u[0]) * i / n)));
+    const u = i === 0 ? D.u[0] : (i === n ? D.u[1] : clamp(D.u[0] + (D.u[1] - D.u[0]) * i / n, D.u[0], D.u[1]));
     for (let j = 0; j <= n; j++) {
-      const v = j === 0 ? D.v[0] : (j === n ? D.v[1] : Math.min(D.v[1], Math.max(D.v[0], D.v[0] + (D.v[1] - D.v[0]) * j / n)));
+      const v = j === 0 ? D.v[0] : (j === n ? D.v[1] : clamp(D.v[0] + (D.v[1] - D.v[0]) * j / n, D.v[0], D.v[1]));
       const p = evaluateSurface(surface, u, v), k = 3 * (i * (n + 1) + j);
       points[k] = p[0]; points[k + 1] = p[1]; points[k + 2] = p[2];
     }
@@ -151,7 +152,7 @@ export function surfaceD1Near(surface: Surface, u: number, v: number, U: readonl
 function d1Near(d1: SurfaceEvaluators['d1'], u: number, v: number, U: readonly [number, number], V: readonly [number, number]): SurfaceD1Result {
   try { return d1(u, v); } catch { /* on a C0 knot */ }
   for (const [eu, ev] of NUDGE) {
-    const uu = Math.min(U[1], Math.max(U[0], u + eu * (U[1] - U[0]))), vv = Math.min(V[1], Math.max(V[0], v + ev * (V[1] - V[0])));
+    const uu = clamp(u + eu * (U[1] - U[0]), U[0], U[1]), vv = clamp(v + ev * (V[1] - V[0]), V[0], V[1]);
     try { return d1(uu, vv); } catch { /* the next */ }
   }
   throw new RangeError(`closestPointOnSurface: no first derivative near (${u}, ${v})`);
@@ -186,7 +187,7 @@ function refineGaussNewton(
   let u = u0, v = v0, it = 0, e = d1Near(d1, u, v, U, V), f2 = dist2(e.point, x, y, z), last = Infinity, lastRatio = 0, stalledSteps = 0;
   for (; it < steps; it++) {
     const rx = e.point[0] - x, ry = e.point[1] - y, rz = e.point[2] - z;
-    const a = e.du[0] * e.du[0] + e.du[1] * e.du[1] + e.du[2] * e.du[2], b = e.du[0] * e.dv[0] + e.du[1] * e.dv[1] + e.du[2] * e.dv[2], c = e.dv[0] * e.dv[0] + e.dv[1] * e.dv[1] + e.dv[2] * e.dv[2];
+    const a = dot(e.du, e.du), b = dot(e.du, e.dv), c = dot(e.dv, e.dv);
     const gu = rx * e.du[0] + ry * e.du[1] + rz * e.du[2], gv = rx * e.dv[0] + ry * e.dv[1] + rz * e.dv[2], det = a * c - b * b;
     if (!(Math.abs(det) > 1e-300)) break;
     let du = -(c * gu - b * gv) / det, dv = -(a * gv - b * gu) / det;
@@ -202,7 +203,7 @@ function refineGaussNewton(
     // overshoots by about 1 + distance × curvature and would swing round the surface without converging.
     let t = 1, nu = u, nv = v, next = e, n2 = f2;
     for (let half = 0; half < 40; half++, t /= 2) {
-      nu = Math.min(U[1], Math.max(U[0], u + t * du)); nv = Math.min(V[1], Math.max(V[0], v + t * dv));
+      nu = clamp(u + t * du, U[0], U[1]); nv = clamp(v + t * dv, V[0], V[1]);
       next = d1Near(d1, nu, nv, U, V); n2 = dist2(next.point, x, y, z);
       if (n2 <= f2 * (1 + 1e-12) + 1e-28 * scale) break;
     }
@@ -219,14 +220,14 @@ function refineGaussNewton(
       // (Along an edge, Newton's step in its one parameter.)
       if (h && edge === 0) {
         const A = a + rx * h.duu[0] + ry * h.duu[1] + rz * h.duu[2];
-        if (A > 0) { const wu = Math.min(U[1], Math.max(U[0], u - gu / A)), w = d1Near(d1, wu, v, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = wu - u; sv = 0; nu = wu; nv = v; next = w; n2 = w2; } }
+        if (A > 0) { const wu = clamp(u - gu / A, U[0], U[1]), w = d1Near(d1, wu, v, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = wu - u; sv = 0; nu = wu; nv = v; next = w; n2 = w2; } }
       } else if (h && edge === 1) {
         const C = c + rx * h.dvv[0] + ry * h.dvv[1] + rz * h.dvv[2];
-        if (C > 0) { const wv = Math.min(V[1], Math.max(V[0], v - gv / C)), w = d1Near(d1, u, wv, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = 0; sv = wv - v; nu = u; nv = wv; next = w; n2 = w2; } }
+        if (C > 0) { const wv = clamp(v - gv / C, V[0], V[1]), w = d1Near(d1, u, wv, U, V), w2 = dist2(w.point, x, y, z); if (w2 < n2) { su = 0; sv = wv - v; nu = u; nv = wv; next = w; n2 = w2; } }
       } else if (h) {
         const A = a + rx * h.duu[0] + ry * h.duu[1] + rz * h.duu[2], B = b + rx * h.duv[0] + ry * h.duv[1] + rz * h.duv[2], C = c + rx * h.dvv[0] + ry * h.dvv[1] + rz * h.dvv[2], D = A * C - B * B;
         if (A > 0 && D > 0) {
-          const wu = Math.min(U[1], Math.max(U[0], u - (C * gu - B * gv) / D)), wv = Math.min(V[1], Math.max(V[0], v - (A * gv - B * gu) / D)), w = d1Near(d1, wu, wv, U, V), w2 = dist2(w.point, x, y, z);
+          const wu = clamp(u - (C * gu - B * gv) / D, U[0], U[1]), wv = clamp(v - (A * gv - B * gu) / D, V[0], V[1]), w = d1Near(d1, wu, wv, U, V), w2 = dist2(w.point, x, y, z);
           if (w2 < n2) { su = wu - u; sv = wv - v; nu = wu; nv = wv; next = w; n2 = w2; }
         }
       }
@@ -262,8 +263,8 @@ function computeSurfaceNormal(
   V: readonly [number, number],
   e: SurfaceD1Result,
 ): Point {
-  const lenU = Math.hypot(e.du[0], e.du[1], e.du[2]);
-  const lenV = Math.hypot(e.dv[0], e.dv[1], e.dv[2]);
+  const lenU = len(e.du);
+  const lenV = len(e.dv);
   const uCollapsed = lenU <= POLE_COLLAPSE_REL * (lenV + 1);
   const vCollapsed = lenV <= POLE_COLLAPSE_REL * (lenU + 1);
   const nx = e.du[1] * e.dv[2] - e.du[2] * e.dv[1];
@@ -275,7 +276,7 @@ function computeSurfaceNormal(
   }
   const h = secondDerivatives(Ev, surface, u, v);
   if (h) {
-    const lenUV = Math.hypot(h.duv[0], h.duv[1], h.duv[2]);
+    const lenUV = len(h.duv);
     if (uCollapsed && !vCollapsed && lenUV > 0 && lenV > 0) {
       const s = v >= 0.5 * (V[0] + V[1]) ? -1 : 1;
       const lx = s * (h.duv[1] * e.dv[2] - h.duv[2] * e.dv[1]);
@@ -300,8 +301,8 @@ function computeSurfaceNormal(
       ? (v >= 0.5 * (V[0] + V[1]) ? V[1] - 1e-5 * (V[1] - V[0]) : V[0] + 1e-5 * (V[1] - V[0]))
       : v;
     const eIn = d1Near(Ev.d1, uIn, vIn, U, V);
-    const lu = Math.hypot(eIn.du[0], eIn.du[1], eIn.du[2]);
-    const lv = Math.hypot(eIn.dv[0], eIn.dv[1], eIn.dv[2]);
+    const lu = len(eIn.du);
+    const lv = len(eIn.dv);
     const lx = eIn.du[1] * eIn.dv[2] - eIn.du[2] * eIn.dv[1];
     const ly = eIn.du[2] * eIn.dv[0] - eIn.du[0] * eIn.dv[2];
     const lz = eIn.du[0] * eIn.dv[1] - eIn.du[1] * eIn.dv[0];
@@ -343,8 +344,8 @@ export function closestPointOnSurface(surface: Surface, p: ArrayLike<number>, op
   // (The derivatives validated once: the grid's, built for this surface, else this query's own. K8, D185.)
   const Ev = E ?? evaluatorsOf(surface);
   const seedD1 = d1Near(Ev.d1, u, v, U, V);
-  const seedLenU = Math.hypot(seedD1.du[0], seedD1.du[1], seedD1.du[2]);
-  const seedLenV = Math.hypot(seedD1.dv[0], seedD1.dv[1], seedD1.dv[2]);
+  const seedLenU = len(seedD1.du);
+  const seedLenV = len(seedD1.dv);
   const seedUCollapsed = seedLenU <= POLE_COLLAPSE_REL * (seedLenV + 1);
   const seedVCollapsed = seedLenV <= POLE_COLLAPSE_REL * (seedLenU + 1);
 

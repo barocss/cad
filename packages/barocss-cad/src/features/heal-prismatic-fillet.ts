@@ -3,7 +3,7 @@ import { BrepError, checkBrep, type Brep, type BrepFace } from '../brep/brep-cor
 import { circleOf } from '../brep/brep-tessellate.js';
 import { segEnd, segStart, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { dist } from '../core/vec3.js';
+import { dist, dist2 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import { boxCapOffsetFrame } from './drafted-cap-offset.js';
 import { isSharpL, isSharpLAtConvexCorner } from './cardinal-l-section.js';
@@ -14,7 +14,7 @@ import { brepFromPrismatic, type PrismaticSolid } from './prismatic-solid.js';
 type Line = Extract<CurveSegment2, { kind: 'line' }>;
 type Arc = Extract<CurveSegment2, { kind: 'arc' }>;
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
-const closePoint = (a: XY, b: XY, tolerance: number) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tolerance;
+const closePoint = (a: XY, b: XY, tolerance: number) => dist2(a, b) <= tolerance;
 const axis = ({ a, b }: Line) => a[1] === b[1] && a[0] !== b[0] ? 0 : a[0] === b[0] && a[1] !== b[1] ? 1 : undefined;
 
 function restoreSection(outer: readonly CurveSegment2[], arc: Arc, tolerance: number, exterior: boolean): Line[] | undefined {

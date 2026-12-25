@@ -1,5 +1,5 @@
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, dotSub } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -10,6 +10,7 @@ import { circleOf } from './brep-tessellate.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
 
 import { chartBinding, circularChartBinding as circularBinding, circularBoundaryDirection, clampedBoundaries, type ChartCurve } from './native-chart-boundary.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 export { circularBoundaryDirection } from './native-chart-boundary.js';
 
 function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
@@ -18,7 +19,7 @@ function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
       && weight / actual.weights[0] === expected.weights[i] / expected.weights[0])
     && actual.knots.length === expected.knots.length && actual.knots.every((knot, i) => knot === expected.knots[i])
     && actual.controlPoints.length === expected.controlPoints.length && actual.controlPoints.every((point, i) =>
-      len(sub(point, expected.controlPoints[i])) <= 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)));
+      dist(point, expected.controlPoints[i]) <= 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)));
 }
 
 function joinOwners(body: Brep, edge: string, scaleMM: number, allowConeBlend = false) {
@@ -36,7 +37,7 @@ function joinOwners(body: Brep, edge: string, scaleMM: number, allowConeBlend = 
     const plane = geometry.kind === 'plane' ? geometry : undefined;
     const kind = geometry.kind === 'cylinder' ? 'cylinder' : profile?.kind === 'arc' ? 'torus' : cone ? 'cone' : plane ? 'plane' : undefined;
     const torus = revolution?.profile.kind === 'arc' ? {
-      center: add(revolution.c, scale(revolution.a, revolution.profile.c[1])), axis: revolution.a,
+      center: addScaled(revolution.c, revolution.a, revolution.profile.c[1]), axis: revolution.a,
       major: revolution.profile.c[0], minor: revolution.profile.r,
     } : undefined;
     const cylinder = geometry.kind === 'cylinder' ? geometry : undefined;
@@ -91,8 +92,8 @@ function circularHalf(edge: BrepEdge, authority = edge.curve) {
 function oppositeHalves(a: ReturnType<typeof circularHalf>, b: ReturnType<typeof circularHalf>, roundoff: number): boolean {
   return !!a && !!b && a.edge.id !== b.edge.id && a.edge.vertices[0] !== a.edge.vertices[1]
     && a.edge.vertices.every(vertex => b.edge.vertices.includes(vertex))
-    && len(sub(a.circle.c, b.circle.c)) <= roundoff && Math.abs(a.circle.r - b.circle.r) <= roundoff
-    && len(sub(add(a.middle, b.middle), scale(a.circle.c, 2))) <= 2 * roundoff;
+    && dist(a.circle.c, b.circle.c) <= roundoff && Math.abs(a.circle.r - b.circle.r) <= roundoff
+    && dist(add(a.middle, b.middle), scale(a.circle.c, 2)) <= 2 * roundoff;
 }
 
 function sameNormalizedKnots(a: Curve, b: Curve, direction: 1 | -1): boolean {
@@ -116,18 +117,18 @@ function contactEdgeDirection(edge: BrepEdge, boundary: Curve, vertices: Readonl
     const endpoints = [start, end].every((vertex, side) => {
       const index = side === 0 ? 0 : last, tolerance = Math.min(vertex.tolerance, edge.tolerance);
       const native = points[index], rebuilt = raw.controlPoints[index];
-      return len(sub(native, vertex.point)) <= tolerance && len(sub(rebuilt, vertex.point)) <= tolerance
-        && len(sub(native, rebuilt)) <= tolerance;
+      return dist(native, vertex.point) <= tolerance && dist(rebuilt, vertex.point) <= tolerance
+        && dist(native, rebuilt) <= tolerance;
     });
     if (!endpoints) return false;
-    const gaps = points.map((point, i) => len(sub(point, raw.controlPoints[i])));
+    const gaps = points.map((point, i) => dist(point, raw.controlPoints[i]));
     if (gaps.slice(1, -1).some(gap => gap > roundoff)) return false;
     let weightError = -Infinity;
     for (let i = 0; i < weights.length; i++) weightError = Math.max(weightError, Math.abs((weights[i] / weights[0]) / (raw.weights[i] / raw.weights[0]) - 1));
     if (!(weightError <= 64 * Number.EPSILON)) return false;
     // Positive weights bound the positional residual by the pole gap and the change in normalized basis contributions.
     let diameter = -Infinity;
-    for (const a of points) for (const b of points) diameter = Math.max(diameter, len(sub(a, b)));
+    for (const a of points) for (const b of points) diameter = Math.max(diameter, dist(a, b));
     let maxGap = -Infinity;
     for (const gap of gaps) maxGap = Math.max(maxGap, gap);
     return maxGap + 2 * weightError * diameter / (1 - weightError) + 4 * roundoff <= edge.tolerance;
@@ -141,12 +142,12 @@ function coneInteriorChart(surface: Surface, axis: Point, boundary: Curve, round
     || surface.knotsV.some((knot, i) => knot !== v[i < 2 ? 0 : 1])
     || surface.controlPoints.some(row => row.length !== 2)
     || surface.weights.some(row => row[0] !== row[1] || !(row[0] > 0))) return;
-  const [[start, end]] = surface.controlPoints, delta = dot(sub(end, start), axis);
+  const [[start, end]] = surface.controlPoints, delta = dotSub(end, start, axis);
   if (Math.abs(delta) <= roundoff) return;
-  const t = dot(sub(boundary.controlPoints[0], start), axis) / delta;
+  const t = dotSub(boundary.controlPoints[0], start, axis) / delta;
   if (!(t > 0 && t < 1)) return;
   const curve: Curve = { kind: 'curve', id: 'cone-contact', degree: 2, knots: surface.knotsU,
-    controlPoints: surface.controlPoints.map(([a, b]) => add(a, scale(sub(b, a), t))), weights: surface.weights.map(row => row[0]) };
+    controlPoints: surface.controlPoints.map(([a, b]) => addScaled(a, sub(b, a), t)), weights: surface.weights.map(row => row[0]) };
   return { curve, fixed: v[0] + t * (v[1] - v[0]), domain: u, varying: 'u' };
 }
 
@@ -178,7 +179,7 @@ export function retainCircularFilletContacts(trace: ReturnType<typeof booleanAna
   const extent = Math.max(1, geometryScaleMM(brep.vertices.map(vertex => vertex.point)));
   const roundoff = 512 * Number.EPSILON * extent;
   if (!oppositeHalves(circularHalf(originalRim[0]), circularHalf(originalRim[1]), roundoff)) return brep;
-  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex]));
+  const vertices = indexById(brep.vertices);
   const original = (face: BrepFace, operand: 0 | 1, allowed: readonly BrepFace[]) => {
     const set = faceSources.get(face.id);
     if (!set?.complete || set.sources.length !== 1 || set.sources[0].operand !== operand) return;
@@ -270,7 +271,7 @@ function retainInheritedCircularBindings(source: Brep, result: Brep, faceSources
       }
       if (owner.kind === 'torus') {
         const a = old.torus, b = owner.torus;
-        if (!a || !b || len(sub(a.center, b.center)) > roundoff || Math.abs(a.major - b.major) > roundoff
+        if (!a || !b || dist(a.center, b.center) > roundoff || Math.abs(a.major - b.major) > roundoff
           || Math.abs(a.minor - b.minor) > roundoff || len(cross(a.axis, b.axis)) * Math.max(a.major, b.major) > roundoff) return;
       } else if (owner.kind === 'cylinder') {
         const a = old.cylinder, b = owner.cylinder;
@@ -279,7 +280,7 @@ function retainInheritedCircularBindings(source: Brep, result: Brep, faceSources
       } else if (owner.kind === 'plane') {
         const a = old.plane, b = owner.plane;
         if (!a || !b || dot(a.n, b.n) <= 0 || len(cross(a.n, b.n)) * scaleMM > roundoff
-          || Math.abs(dot(sub(a.o, b.o), a.n)) > roundoff) return;
+          || Math.abs(dotSub(a.o, b.o, a.n)) > roundoff) return;
       } else if (old.face.sense !== owner.face.sense || !sameSurfaceChart(old.surface, owner.surface)) {
         return;
       }

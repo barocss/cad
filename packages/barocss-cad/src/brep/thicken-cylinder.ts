@@ -1,7 +1,7 @@
 // Explicit cylinder-sector Thicken: algebraic admission, then native annular-sector boundaries.
 import { binary64Dyadic } from '../core/dyadic.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { len, sub } from '../core/vec3.js';
+import { sub, dist, clamp, len2 } from '../core/vec3.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput } from './profile-loop-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -78,7 +78,7 @@ function sectorFrame(surface: Surface, a: IntegerPoint, b: IntegerPoint, c: Inte
   const divisor = 1 - lambda;
   const center: Point = [p1[0] + ((p0[0] - p1[0]) / 2 + (p2[0] - p1[0]) / 2) / divisor,
     p1[1] + ((p0[1] - p1[1]) / 2 + (p2[1] - p1[1]) / 2) / divisor, 0];
-  const radial = sub(p0, [center[0], center[1], p0[2]]), radius = Math.hypot(radial[0], radial[1]);
+  const radial = sub(p0, [center[0], center[1], p0[2]]), radius = len2(radial);
   const turn = leg0[0] * (c[1] - a[1]) - leg0[1] * (c[0] - a[0]), direction = turn > 0n ? 1 : -1;
   const first: Point = [radial[0] / radius, radial[1] / radius, 0], last: Point = [-direction * first[1], direction * first[0], 0];
   const end = [2 * lambda - 1, 2 * Math.sqrt(lambda * (1 - lambda))] as const;
@@ -90,7 +90,7 @@ function sectorFrame(surface: Surface, a: IntegerPoint, b: IntegerPoint, c: Inte
   const envelope = 64 * Number.EPSILON * maxCoord;
   const local = [[radius, 0], [radius, radius * tangent], [radius * end[0], radius * end[1]]];
   if (![...center, ...first, ...last, radius, ...end].every(Number.isFinite)
-    || local.some(([x, y], index) => len(sub([x * first[0] + y * last[0] + center[0], x * first[1] + y * last[1] + center[1], p0[2]], surface.controlPoints[index][0])) > envelope))
+    || local.some(([x, y], index) => dist([x * first[0] + y * last[0] + center[0], x * first[1] + y * last[1] + center[1], p0[2]], surface.controlPoints[index][0]) > envelope))
     return fail('the sector frame does not reconstruct its stored controls within the binary64 arithmetic envelope.');
   const tolerance = linearToleranceMM(geometryScaleMM(surface.controlPoints.flat())), z0 = Math.min(p0[2], q0[2]), z1 = Math.max(p0[2], q0[2]);
   if (!(radius > tolerance && z1 - z0 > tolerance)) return fail('the radius and axial span must exceed the native linear tolerance.');
@@ -127,7 +127,7 @@ function semicircleFrame(surface: Surface): CylinderFrame {
   if (firstTurn === 0n || secondTurn === 0n || (firstTurn > 0n) !== (secondTurn > 0n))
     return fail('the semicircle spans must traverse the shared seam without folding.');
   const [[p0, q0], [p1], [p2]] = surface.controlPoints;
-  const first = sub(p1, p2), last = sub(p1, p0), radius = Math.hypot(first[0], first[1]);
+  const first = sub(p1, p2), last = sub(p1, p0), radius = len2(first);
   const center: Point = [p0[0] - first[0], p0[1] - first[1], 0];
   const tolerance = linearToleranceMM(geometryScaleMM(points)), z0 = Math.min(p0[2], q0[2]), z1 = Math.max(p0[2], q0[2]);
   if (!(Number.isFinite(radius) && radius > tolerance && z1 - z0 > tolerance))
@@ -139,7 +139,7 @@ function semicircleFrame(surface: Surface): CylinderFrame {
   for (const pt of points) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
   const envelope = 64 * Number.EPSILON * maxCoord;
   if (![...center, ...firstAxis, ...lastAxis].every(Number.isFinite)
-    || represented.some((radial, index) => len(sub([center[0] + radial[0], center[1] + radial[1], p0[2]], surface.controlPoints[index][0])) > envelope))
+    || represented.some((radial, index) => dist([center[0] + radial[0], center[1] + radial[1], p0[2]], surface.controlPoints[index][0]) > envelope))
     return fail('the semicircle frame does not reconstruct its stored controls within the binary64 arithmetic envelope.');
   // The two radial walls remain separate native faces; the seam within each cylinder skin is not a face boundary.
   return { center, first: firstAxis, last: lastAxis, radius, z0, z1, tolerance, end: [-1, 0],
@@ -166,7 +166,7 @@ function frameOf(surface: Surface): CylinderFrame {
     return sectorFrame(surface, a, b, c, translation);
   const turn = r0[0] * r2[1] - r0[1] * r2[0];
   const [[p0, q0], [p1], [p2]] = surface.controlPoints;
-  const first = sub(p1, p2), last = sub(p1, p0), radius = Math.hypot(first[0], first[1]);
+  const first = sub(p1, p2), last = sub(p1, p0), radius = len2(first);
   const center: Point = [p0[0] - first[0], p0[1] - first[1], 0];
   const tolerance = linearToleranceMM(geometryScaleMM(points)), z0 = Math.min(p0[2], q0[2]), z1 = Math.max(p0[2], q0[2]);
   if (!(Number.isFinite(radius) && radius > tolerance && z1 - z0 > tolerance))
@@ -174,7 +174,7 @@ function frameOf(surface: Surface): CylinderFrame {
   const firstAxis: Point = [first[0] / radius, first[1] / radius, 0], lastAxis: Point = [last[0] / radius, last[1] / radius, 0];
   const represented = [first, [first[0] + last[0], first[1] + last[1], 0], last];
   if (![...center, ...firstAxis, ...lastAxis].every(Number.isFinite)
-    || represented.some((radial, index) => len(sub([center[0] + radial[0], center[1] + radial[1], p0[2]], surface.controlPoints[index][0])) > tolerance))
+    || represented.some((radial, index) => dist([center[0] + radial[0], center[1] + radial[1], p0[2]], surface.controlPoints[index][0]) > tolerance))
     return fail('the native cylinder frame cannot retain the stored quarter-arc controls.');
   return { center, first: firstAxis, last: lastAxis, radius, z0, z1,
     outward: (turn > 0n) === (translation[2] > 0n), forwardV: translation[2] > 0n, tolerance };
@@ -203,7 +203,7 @@ function cylinderSolid(req: Pick<ThickenSolidRequest, 'id' | 'surface' | 'thickn
   if (!(innerRadius > frame.tolerance && outerRadius - innerRadius > frame.tolerance))
     return fail('the annular wall cannot be resolved within the native linear tolerance.');
   // Preserve ordinary millimetre profiles; scale only radii outside the native profile chart range.
-  const chartScale = Math.max(Math.min(1, frame.radius), outerRadius / ExtrudedProfileLimits.coordinateMM);
+  const chartScale = clamp(frame.radius, outerRadius / ExtrudedProfileLimits.coordinateMM, 1);
   const inner = innerRadius / chartScale, outer = outerRadius / chartScale;
   if (![inner, outer, chartScale].every(Number.isFinite) || inner < ExtrudedProfileLimits.minimumRadiusMM
     || outer - inner < ExtrudedProfileLimits.minimumLengthMM)

@@ -2,9 +2,9 @@
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { curveD1Into, curveDomain, curveEvaluator, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { curveD1Into, curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
 import { finiteRuledEndContact, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { polynomialRunSurface } from './polynomial-run.js';
 import type { QuarterSweepContactProof } from './rolling-contact-fit.js';
@@ -13,6 +13,7 @@ import {
   type Section, type SectionShape, type Sheet, type Station,
 } from './rolling-ball-sheet.js';
 import type { EndPlane, EndSurface } from './rolling-ball-loft.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 /** A closed chain of edge curves by length: its point and unit tangent at s in [0, length). */
 /** `starts`: the length along the chain where each of its curves starts. */
@@ -29,11 +30,11 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
       if (i <= 0) return c.reversed ? t1 : t0;
       if (i >= K) return c.reversed ? t0 : t1;
       const raw = c.reversed ? t1 - (t1 - t0) * i / K : t0 + (t1 - t0) * i / K;
-      return Math.min(t1, Math.max(t0, raw));
+      return clamp(raw, t0, t1);
     };
     const ev = evals[k];
     let prev = ev(par(0));
-    for (let i = 0; i < K; i++) { rows.push({ s, k, t: par(i) }); const p = ev(par(i + 1)); s += len(sub(p, prev)); prev = p; }
+    for (let i = 0; i < K; i++) { rows.push({ s, k, t: par(i) }); const p = ev(par(i + 1)); s += dist(p, prev); prev = p; }
   }
   const total = s, ends = curves.map((c, k) => { const [t0, t1] = domains[k]; return c.reversed ? t0 : t1; });
   const lastPoint = evals[curves.length - 1](ends[ends.length - 1]);
@@ -45,9 +46,9 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     let lo = 0, hi = rows.length;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rows[m].s <= y) lo = m; else hi = m; }
     const a = rows[lo], b = rows[lo + 1] && rows[lo + 1].k === a.k ? rows[lo + 1] : { s: lo + 1 < rows.length ? rows[lo + 1].s : total, k: a.k, t: ends[a.k] };
-    const f = b.s > a.s ? Math.min(1, Math.max(0, (y - a.s) / (b.s - a.s))) : 0;
+    const f = b.s > a.s ? clamp((y - a.s) / (b.s - a.s), 0, 1) : 0;
     const [tMin, tMax] = domains[a.k];
-    return { k: a.k, t: Math.min(tMax, Math.max(tMin, a.t + (b.t - a.t) * f)) };
+    return { k: a.k, t: clamp(a.t + (b.t - a.t) * f, tMin, tMax) };
   };
   const pointAt = (x: number): Point => {
     // (An open chain's end is its last curve's own end point, exactly: a cap there lies in the end face's plane.)
@@ -75,10 +76,10 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     const leftEnd = analyticCurveAt(k - 1, ends[k - 1]);
     const [r0, r1] = domains[k];
     const rightStart = analyticCurveAt(k, curves[k].reversed ? r1 : r0);
-    if (!leftEnd || !rightStart || len(sub(leftEnd.t, rightStart.t)) > 1e-4) continue;
-    const tFd = unit(sub(pointAt(sj + h), pointAt(sj - h)));
+    if (!leftEnd || !rightStart || dist(leftEnd.t, rightStart.t) > 1e-4) continue;
+    const tFd = dir3(pointAt(sj + h), pointAt(sj - h));
     const tMid = unit(add(leftEnd.t, rightStart.t));
-    if (len(sub(tFd, tMid)) > 1e-7) curvatureJumpStarts.push(sj);
+    if (dist(tFd, tMid) > 1e-7) curvatureJumpStarts.push(sj);
   }
   const nearJunction = (x: number): boolean => {
     if (!curvatureJumpStarts.length) return false;
@@ -97,20 +98,20 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     return {
       length: total,
       starts,
-      at: x => (nearJunction(x) ? analyticAt(x) : null) ?? { X: pointAt(x), t: unit(sub(pointAt(x + h), pointAt(x - h))) },
+      at: x => (nearJunction(x) ? analyticAt(x) : null) ?? { X: pointAt(x), t: dir3(pointAt(x + h), pointAt(x - h)) },
     };
   }
   // Open: one-sided at the ends, and on past them along the end tangents (where a tool runs past the body's end).
   const P0 = pointAt(0), P1 = lastPoint;
-  const t0 = endTangents?.[0] ?? unit(sub(pointAt(h), P0)), t1 = endTangents?.[1] ?? unit(sub(P1, pointAt(total - h)));
+  const t0 = endTangents?.[0] ?? dir3(pointAt(h), P0), t1 = endTangents?.[1] ?? dir3(P1, pointAt(total - h));
   return {
     length: total,
     starts,
     at: x => x <= 0
-      ? { X: x === 0 ? P0 : add(P0, scale(t0, x)), t: t0 }
+      ? { X: x === 0 ? P0 : addScaled(P0, t0, x), t: t0 }
       : x >= total
-        ? { X: x === total ? P1 : add(P1, scale(t1, x - total)), t: t1 }
-        : (nearJunction(x) ? analyticAt(x) : null) ?? { X: pointAt(x), t: unit(sub(pointAt(Math.min(total, x + h)), pointAt(Math.max(0, x - h)))) },
+        ? { X: x === total ? P1 : addScaled(P1, t1, x - total), t: t1 }
+        : (nearJunction(x) ? analyticAt(x) : null) ?? { X: pointAt(x), t: dir3(pointAt(Math.min(total, x + h)), pointAt(Math.max(0, x - h))) },
   };
 }
 
@@ -177,8 +178,8 @@ export interface Side {
 /** The surface carried on along each straight direction (degree 1, two rows: a plane, an extrusion, a cone's ruling) by k times its length either way — exactly the same surface, room for a tool running past the face. */
 export function extendedSurface(S: Surface, k = 2): Surface {
   let P = S.controlPoints.map(r => r.map(q => [...q] as Point));
-  if (S.degreeU === 1 && P.length === 2) P = [P[0].map((q, j) => sub(q, scale(sub(P[1][j], q), k))), P[1].map((q, j) => add(q, scale(sub(q, P[0][j]), k)))];
-  if (S.degreeV === 1 && P[0].length === 2) P = P.map(r => [sub(r[0], scale(sub(r[1], r[0]), k)), add(r[1], scale(sub(r[1], r[0]), k))]);
+  if (S.degreeU === 1 && P.length === 2) P = [P[0].map((q, j) => subScaled(q, sub(P[1][j], q), k)), P[1].map((q, j) => addScaled(q, sub(q, P[0][j]), k))];
+  if (S.degreeV === 1 && P[0].length === 2) P = P.map(r => [subScaled(r[0], sub(r[1], r[0]), k), addScaled(r[1], sub(r[1], r[0]), k)]);
   return { ...S, controlPoints: P, weights: S.weights.map(r => [...r]) };
 }
 /**
@@ -195,11 +196,11 @@ export function runSheet(body: Brep, face: Face, scaleMM: number): { sheet: Shee
     return { sheet, margin: 1e-7 * Math.max(own.u[1] - own.u[0], own.v[1] - own.v[0]) };
   }
   const own = sheetOf(face.surface as Surface, face.sense), mid = pointOn(own, (own.u0 + own.u1) / 2, (own.v0 + own.v1) / 2), a = unit(g.a);
-  const d = sub(mid, g.c), radial = sub(d, scale(a, dot(d, a))), e1 = scale(unit(radial), -1), e2 = cross(a, e1), H = 8 * scaleMM + 10, w = Math.SQRT1_2;
+  const d = sub(mid, g.c), radial = subScaled(d, a, dot(d, a)), e1 = neg(unit(radial)), e2 = cross(a, e1), H = 8 * scaleMM + 10, w = Math.SQRT1_2;
   const ring: Point[] = [], wts: number[] = [];
-  for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, rr = k % 2 ? g.r / w : g.r; ring.push(add(scale(e1, rr * Math.cos(th)), scale(e2, rr * Math.sin(th)))); wts.push(k % 2 ? w : 1); }
+  for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, rr = k % 2 ? g.r / w : g.r; ring.push(addScaled(scale(e1, rr * Math.cos(th)), e2, rr * Math.sin(th))); wts.push(k % 2 ? w : 1); }
   ring.push(ring[0]); wts.push(1);
-  const lo = sub(g.c, scale(a, H)), hi = add(g.c, scale(a, H));
+  const lo = subScaled(g.c, a, H), hi = addScaled(g.c, a, H);
   const S: Surface = { kind: 'surface', id: 'turn', degreeU: 2, degreeV: 1, knotsU: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: ring.map(q => [add(lo, q), add(hi, q)]), weights: wts.map(x => [x, x]) };
   const fwd = sheetOf(S, 'forward'), n = normalOn(fwd, ...invertOn(fwd, mid)), outward = normalOn(own, (own.u0 + own.u1) / 2, (own.v0 + own.v1) / 2);
   const sheet = sheetOf(S, dot(n, outward) > 0 ? 'forward' : 'reversed');
@@ -208,7 +209,7 @@ export function runSheet(body: Brep, face: Face, scaleMM: number): { sheet: Shee
 }
 export function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Side {
   const run = extend ? runSheet(body, face, scaleMM) : null;
-  const sheet = run?.sheet ?? sheetOf(face.surface as Surface, face.sense), loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const sheet = run?.sheet ?? sheetOf(face.surface as Surface, face.sense), loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
   const rings: XY[][] = [];
   const ringBoxes: (readonly [number, number, number, number])[] = [];
   for (const lid of face.loops) {
@@ -223,10 +224,10 @@ export function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Sid
       const tolInv = 1e-4 * Math.max(1, scaleMM);
       const stepInv = (p: Point, prev: XY): XY => {
         const uv = invertOn(sheet, p, prev);
-        const err = len(sub(pointOn(sheet, uv[0], uv[1]), p));
+        const err = dist(pointOn(sheet, uv[0], uv[1]), p);
         if (err <= tolInv) return uv;
         const fresh = invertOn(sheet, p);
-        return len(sub(pointOn(sheet, fresh[0], fresh[1]), p)) < err ? fresh : uv;
+        return dist(pointOn(sheet, fresh[0], fresh[1]), p) < err ? fresh : uv;
       };
       for (let i = 25; i < 48; i++) pts[i] = stepInv(ev(tAt(i)), pts[i - 1]);
       for (let i = 23; i >= 0; i--) pts[i] = stepInv(ev(tAt(i)), pts[i + 1]);
@@ -265,7 +266,7 @@ export function insideFace(side: Side, uv: XY): boolean {
       const ax = a[0], ay = a[1], bx = b[0], by = b[1];
       if (px < (ax < bx ? ax : bx) - margin || px > (ax > bx ? ax : bx) + margin || py < (ay < by ? ay : by) - margin || py > (ay > by ? ay : by) + margin) continue;
       const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
-      const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+      const t = l2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
       const ex = px - ax - t * dx, ey = py - ay - t * dy;
       if (ex * ex + ey * ey <= m2 && Math.hypot(ex, ey) <= margin) return true;
     }
@@ -277,17 +278,17 @@ export interface PastEnd { readonly o: Point; readonly n: Point; readonly tol: n
 /** Signed distance of `p` past an end plane or exact curved end carrier (positive beyond the body's end). */
 export function pastSignedDistance(e: { readonly o: Point; readonly n: Point; readonly surface?: EndSurface }, p: Point): number {
   const s = e.surface;
-  if (!s) return dot(sub(p, e.o), e.n);
+  if (!s) return dotSub(p, e.o, e.n);
   if (s.kind === 'cylinder') {
-    const d = sub(p, s.c), rho = len(sub(d, scale(s.a, dot(d, s.a))));
+    const d = sub(p, s.c), rho = dist(d, scale(s.a, dot(d, s.a)));
     return s.inside ? rho - s.r : s.r - rho;
   }
   if (s.kind === 'cone') {
-    const d = sub(p, s.c), h = dot(d, s.a), rho = len(sub(d, scale(s.a, h)));
+    const d = sub(p, s.c), h = dot(d, s.a), rho = dist(d, scale(s.a, h));
     const rc = s.r0 + s.slope * h;
     return (s.inside ? rho - rc : rc - rho) * s.cosHalf;
   }
-  const rho = len(sub(p, s.c));
+  const rho = dist(p, s.c);
   return s.inside ? rho - s.r : s.r - rho;
 }
 /**
@@ -299,7 +300,7 @@ export type Check = boolean | readonly PastEnd[];
 /** The open chain's ends run past, oriented away from its middle `mid`. */
 export function pastEnds(past: readonly (EndPlane | null)[] | undefined, mid: Point, scaleMM: number): PastEnd[] {
   const out: PastEnd[] = [];
-  for (const pl of past ?? []) if (pl) { const n = unit(pl.n), m = dot(sub(mid, pl.o), n); out.push({ o: pl.o, n: m > 0 ? scale(n, -1) : n, tol: 1e-7 * scaleMM, ...(pl.surface ? { surface: pl.surface } : {}) }); }
+  for (const pl of past ?? []) if (pl) { const n = unit(pl.n), m = dotSub(mid, pl.o, n); out.push({ o: pl.o, n: m > 0 ? neg(n) : n, tol: 1e-7 * scaleMM, ...(pl.surface ? { surface: pl.surface } : {}) }); }
   return out;
 }
 /**
@@ -386,10 +387,10 @@ export function radiusProfile(path: ChainPath, closed: boolean, radii: readonly 
   const L = path.length, N = 1024, pts: { x: number; y: number }[] = [];
   for (const { at, radius } of radii) {
     let x0 = 0, d0 = Infinity;
-    for (let i = 0; i <= N; i++) { const x = L * i / N, d = len(sub(path.at(x).X, at)); if (d < d0) { d0 = d; x0 = x; } }
+    for (let i = 0; i <= N; i++) { const x = L * i / N, d = dist(path.at(x).X, at); if (d < d0) { d0 = d; x0 = x; } }
     let lo = Math.max(0, x0 - L / N), hi = Math.min(L, x0 + L / N);
-    for (let k = 0; k < 80; k++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (len(sub(path.at(m1).X, at)) < len(sub(path.at(m2).X, at))) hi = m2; else lo = m1; }
-    const x = (lo + hi) / 2, d = len(sub(path.at(x).X, at));
+    for (let k = 0; k < 80; k++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (dist(path.at(m1).X, at) < dist(path.at(m2).X, at)) hi = m2; else lo = m1; }
+    const x = (lo + hi) / 2, d = dist(path.at(x).X, at);
     if (d > 1e-6 * scaleMM) throw new BrepError('INPUT', `SELECTION: edge ${name}: the radius point (${at.map(q => +q.toFixed(6)).join(', ')}) is ${+d.toFixed(6)} mm off the chain; a variable radius is given at points of the edges it rounds`);
     pts.push({ x: closed && x >= L - 1e-9 * L ? 0 : x, y: radius });
   }
@@ -453,8 +454,8 @@ export function hermiteStation(a: { X: Point; t: Point }, b: { X: Point; t: Poin
   const h00 = 2 * u ** 3 - 3 * u * u + 1, h10 = u ** 3 - 2 * u * u + u, h01 = -2 * u ** 3 + 3 * u * u, h11 = u ** 3 - u * u;
   const d00 = 6 * u * u - 6 * u, d10 = 3 * u * u - 4 * u + 1, d01 = -6 * u * u + 6 * u, d11 = 3 * u * u - 2 * u;
   const ta = scale(a.t, span), tb = scale(b.t, span);
-  const X = add(add(scale(a.X, h00), scale(ta, h10)), add(scale(b.X, h01), scale(tb, h11)));
-  const d = add(add(scale(a.X, d00), scale(ta, d10)), add(scale(b.X, d01), scale(tb, d11)));
+  const X = add(addScaled(scale(a.X, h00), ta, h10), addScaled(scale(b.X, h01), tb, h11));
+  const d = add(addScaled(scale(a.X, d00), ta, d10), addScaled(scale(b.X, d01), tb, d11));
   return { X, t: unit(len(d) > 0 ? scale(d, Math.sign(span) || 1) : a.t) };
 }
 /** Each end's junction marched past it (R10.2b): its points by length along the chain, beyond 0 and beyond L. */
@@ -470,7 +471,7 @@ export function pastAt(path: ChainPath, closed: boolean, ext: Ext, x: number): {
     if (db >= d) { const span = db - Math.abs(a.s - from.s), u = span > 0 ? (d - Math.abs(a.s - from.s)) / span : 0, sg = k ? 1 : -1; return hermiteStation(a, b, u, span * sg); }
     a = b;
   }
-  return { X: add(a.X, scale(a.t, x - a.s)), t: a.t };
+  return { X: addScaled(a.X, a.t, x - a.s), t: a.t };
 }
 export type FirstStation = { st: Station; a: number; b: number; s: number };
 /**
@@ -482,7 +483,7 @@ export type FirstStation = { st: Station; a: number; b: number; s: number };
 export function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: Ext; As: readonly Side[]; Bs: readonly Side[]; first: FirstStation[]; solveAt: (x: number, prev: FirstStation | undefined, check: Check) => { st: Station; a: number; b: number } | null; sigma: number; r: number; g: number; h: number; N0: number; scaleMM: number; name: string; leaves: (x: number) => Error; sectionOfSt?: (st: Station) => Section | null }): number {
   const { path, ext, As, Bs, first, sigma, r, g, h, scaleMM } = o, L = path.length;
   // (The end's side away from the chain: past it the section is clear of the body.)
-  const away = dot(plane.n, sub(path.at(L / 2).X, plane.o)) < 0 ? plane.n : scale(plane.n, -1);
+  const away = dot(plane.n, sub(path.at(L / 2).X, plane.o)) < 0 ? plane.n : neg(plane.n);
   const endObj = { o: plane.o, n: away, surface: plane.surface };
   const clear = (sec: Section) => [...sec.corners, sec.mid].every(p => pastSignedDistance(endObj, p) > 1e-9 * scaleMM);
   for (let step = 1; ; step++) {
@@ -490,10 +491,10 @@ export function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: 
     if ((step & 3) === 1) reportStageProgress('Fillet', step, Math.max(1, 4 * o.N0), o.name);
     if (step > 4 * o.N0) throw o.leaves(k ? L : 0);
     const x = k ? L + step * h : -step * h, prev = k ? first.at(-1)! : first[0], last = ext[k].at(-1) ?? { s: k ? L : 0, ...path.at(k ? L : 0) };
-    const sgn = k ? 1 : -1, guess = add(last.X, scale(last.t, sgn * h));
+    const sgn = k ? 1 : -1, guess = addScaled(last.X, last.t, sgn * h);
     let j0: Station | null = null;
     for (const A of As) { for (const B of Bs) { j0 = solveStation(A.sheet, 1, B.sheet, 1, 0, guess, last.t, invertOn(A.sheet, guess), invertOn(B.sheet, guess), scaleMM); if (j0) break; } if (j0) break; }
-    const tj = j0 && unit(cross(j0.nA, j0.nB)), t1 = tj && (dot(tj, last.t) < 0 ? scale(tj, -1) : tj);
+    const tj = j0 && unit(cross(j0.nA, j0.nB)), t1 = tj && (dot(tj, last.t) < 0 ? neg(tj) : tj);
     if (j0 && t1) ext[k].push({ s: x, X: j0.c, t: t1 });
     const got = j0 && o.solveAt(x, prev, false), sec = got && (o.sectionOfSt ? o.sectionOfSt(got.st) : sectionOf(got.st, sigma, sigma, r, g));
     if (!got || !sec) {
@@ -530,7 +531,7 @@ export function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: read
     for (let k = 0; k < spans; k++) for (const [u, sides] of supports.entries()) {
       const v = (k + 0.5) / spans, x = pointOn(sheet, u, v), near = sides.map(side => {
         const q = invertOn(side, x);
-        return { d: len(sub(pointOn(side, ...q), x)), n: normalOn(side, ...q) };
+        return { d: dist(pointOn(side, ...q), x), n: normalOn(side, ...q) };
       }).sort((a, b) => a.d - b.d)[0];
       contact = Math.max(contact, near.d);
       if (near.d > patchContacts[index]) patchContacts[index] = near.d;
@@ -541,18 +542,18 @@ export function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: read
   return { contact, turn, patchContacts };
 }
 /** How far x lies from a curve (its nearest point by a coarse search and Newton). */
-export function curveDistance(c: Curve, x: Point): number { const { ev } = cachedCurve(c), t = footOn(c, x); return len(sub(ev(t), x)); }
+export function curveDistance(c: Curve, x: Point): number { const { ev } = cachedCurve(c), t = footOn(c, x); return dist(ev(t), x); }
 /** The parameter of the curve's point nearest x: the best of 32 samples, then Newton on (C − x)·C′ (clamped). */
 export function footOn(c: Curve, x: Point, hint?: number): number {
   const { ev, t0, t1 } = cachedCurve(c);
   let t = hint ?? t0;
-  if (hint === undefined) { let best = Infinity; for (let i = 0; i <= 32; i++) { const s = t0 + (t1 - t0) * i / 32, d = len(sub(ev(s), x)); if (d < best) { best = d; t = s; } } }
+  if (hint === undefined) { let best = Infinity; for (let i = 0; i <= 32; i++) { const s = t0 + (t1 - t0) * i / 32, d = dist(ev(s), x); if (d < best) { best = d; t = s; } } }
   const h = 1e-6 * (t1 - t0);
   for (let k = 0; k < 30; k++) {
     const p = ev(t), a = Math.max(t0, t - h), b = Math.min(t1, t + h), d1 = scale(sub(ev(b), ev(a)), 1 / (b - a));
-    const f = dot(sub(p, x), d1), g = dot(d1, d1);
+    const f = dotSub(p, x, d1), g = dot(d1, d1);
     if (!(g > 0)) break;
-    const next = Math.min(t1, Math.max(t0, t - f / g));
+    const next = clamp(t - f / g, t0, t1);
     if (Math.abs(next - t) <= 1e-15 * (t1 - t0 + 1)) { t = next; break; }
     t = next;
   }
@@ -569,14 +570,14 @@ export function curveTangent(c: Curve, t: number): Point {
  * either side. Returns whether any was added.
  */
 export function growSides(body: Brep, As: Side[], Bs: Side[], last: { a: number; b: number }, extend: boolean, scaleMM: number): boolean {
-  const loops = new Map(body.loops.map(l => [l.id, l])), faceOfLoop = new Map(body.loops.map(l => [l.id, l.face])), byId = new Map(body.faces.map(f => [f.id, f]));
+  const loops = indexById(body.loops), faceOfLoop = indexFieldById(body.loops, 'face'), byId = indexById(body.faces);
   const facesOfEdge = new Map<string, string[]>();
   for (const c of body.coedges) {
     let list = facesOfEdge.get(c.edge);
     if (!list) { list = []; facesOfEdge.set(c.edge, list); }
     list.push(faceOfLoop.get(c.loop)!);
   }
-  const known = new Set([...As, ...Bs].map(sd => sd.face.id)), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const known = new Set([...As, ...Bs].map(sd => sd.face.id)), coedges = indexById(body.coedges), edges = indexById(body.edges);
   let added = false;
   // (From the last contacts' faces first; at the chain's start, or where that adds nothing, from every face of the side.)
   for (const [list, idx] of [[As, last.a], [Bs, last.b]] as const) for (const face of [list[idx].face, ...list.map(sd => sd.face)]) {
@@ -586,7 +587,7 @@ export function growSides(body: Brep, As: Side[], Bs: Side[], last: { a: number;
       if (!other || known.has(other)) continue;
       const { ev, t0, t1 } = cachedCurve(e.curve), x = ev((t0 + t1) / 2), g = byId.get(other)!;
       const s1 = sheetOf(face.surface as Surface, face.sense), s2 = sheetOf(g.surface as Surface, g.sense);
-      if (len(sub(normalOn(s1, ...invertOn(s1, x)), normalOn(s2, ...invertOn(s2, x)))) > 1e-6) continue;
+      if (dist(normalOn(s1, ...invertOn(s1, x)), normalOn(s2, ...invertOn(s2, x))) > 1e-6) continue;
       list.push(sideOf(body, g, extend, scaleMM)); known.add(other); added = true;
     }
   }

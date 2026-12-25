@@ -1,11 +1,12 @@
 import { surfaceDomain } from '../core/math.js';
-import { add, dot, len, sub, unit } from '../core/vec3.js';
+import { add, dot, len, unit, dist } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
 import type { Brep } from './brep-core.js';
 import {
   cylinderBoundaryBinding, planeBoundaryBinding, readRectangularAnnulusSection, rectangularAnnulusOriented,
 } from './exact-rectangular-duct-intersect.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const ANGULAR = 512 * Number.EPSILON;
 type Section = NonNullable<ReturnType<typeof readRectangularAnnulusSection>>;
@@ -26,8 +27,8 @@ function halfDirection(wall: Cylinder, low: number, high: number, roundoff: numb
   const [a, b, mid, d, e] = poles.map(row => horizontal(row[0]));
   // Certify both canonical rational quarter spans about the world Z axis.
   if ([a, mid, e].some(point => Math.abs(len(point) - wall.radius) > roundoff) || !opposite(unit(a), unit(e)) ||
-    Math.abs(dot(unit(a), unit(mid))) > ANGULAR || len(sub(b, add(a, mid))) > roundoff ||
-    len(sub(d, add(e, mid))) > roundoff) return;
+    Math.abs(dot(unit(a), unit(mid))) > ANGULAR || dist(b, add(a, mid)) > roundoff ||
+    dist(d, add(e, mid)) > roundoff) return;
   return unit(mid);
 }
 
@@ -64,14 +65,14 @@ function completeCap(wall: Plane, boundary: readonly Boundary[], direction: Read
       curve.controlPoints.some(point => point[2] !== wall.height)) return false;
     const [a, b] = curve.controlPoints.map(horizontal), radii = [len(a), len(b)].sort((x, y) => x - y);
     if (Math.abs(radii[0] - lowRadius) > roundoff || Math.abs(radii[1] - highRadius) > roundoff ||
-      len(sub(unit(a), unit(b))) > ANGULAR) return false;
+      dist(unit(a), unit(b)) > ANGULAR) return false;
     rays.push(unit(a));
   }
   if (rays.length !== 2 || !opposite(rays[0], rays[1]) || rims.length !== 2 || rims[0] === rims[1]) return false;
   const [inner, outer] = rims.sort((a, b) => a.radius - b.radius);
   const a = direction.get(inner), b = direction.get(outer);
   return !!a && !!b && Math.abs(inner.radius - lowRadius) <= roundoff && Math.abs(outer.radius - highRadius) <= roundoff &&
-    len(sub(a, b)) <= ANGULAR;
+    dist(a, b) <= ANGULAR;
 }
 
 /** On an independently checked inward shell, prove its complete annular material interval. */
@@ -96,8 +97,8 @@ export function readInwardAnnularBoundary(brep: Brep): AnnularRange | undefined 
     if (halves.length !== 2 || !opposite(halves[0][1], halves[1][1])) return;
   }
 
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop])), uses = new Map(brep.coedges.map(use => [use.id, use]));
-  const curves = new Map(brep.edges.map(edge => [edge.id, edge.curve]));
+  const loops = indexById(brep.loops), uses = indexById(brep.coedges);
+  const curves = indexFieldById(brep.edges, 'curve');
   const wallOf = new Map(brep.faces.map((face, i) => [face.loops[0], walls[i]]));
   for (const [id, wall] of wallOf) {
     const boundary: Boundary[] = [];

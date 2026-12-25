@@ -2,7 +2,7 @@
 // (or multi-component glyph sketches) onto curved analytic and freeform faces followed by outward emboss,
 // inward deboss, or clean face splitting into watertight `strict: true` B-rep solids.
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, signedArea2D, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, signedArea2D, sub, unit, addScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { evaluateNurbs2, nurbs2Domain, reverseNurbs2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import {
@@ -21,6 +21,7 @@ import type { Tools } from './part-model.js';
 import { frameNormal, mapPoint2To3, profileLoopToCurve } from './part-project-curve.js';
 import { brepOf } from './part-runtime.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint3, Frame, Result } from './part-types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const KEYS = new Set([
   'id', 'kind', 'target', 'faces', 'sketch', 'sketches', 'projection',
@@ -39,7 +40,7 @@ function sampleLoop2D(loop: readonly ProfileSegmentInput[]): [number, number][] 
     if (s.kind === 'line') {
       pts.push([s.start[0], s.start[1]]);
     } else if (s.kind === 'arc') {
-      const r = Math.hypot(s.start[0] - s.center[0], s.start[1] - s.center[1]);
+      const r = dist2(s.start, s.center);
       const a0 = Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]);
       let sweep = n === 1
         ? (s.direction === 'cw' ? -2 * Math.PI : 2 * Math.PI)
@@ -139,9 +140,9 @@ function decimatePolyline2D(loop: readonly ProfileSegmentInput[], maxPts: number
       const vv = abx * abx + aby * aby;
       let err: number;
       if (vv <= 1e-24) {
-        err = Math.hypot(p[0] - a[0], p[1] - a[1]);
+        err = dist2(p, a);
       } else {
-        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / vv));
+        const t = clamp(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / vv, 0, 1);
         err = Math.hypot(p[0] - (a[0] + t * abx), p[1] - (a[1] + t * aby));
       }
       if (err < bestErr) {
@@ -230,9 +231,9 @@ function makeRingFromLoop(
   };
   const [d0, d1] = curveDomain(curve);
   const charScale = Math.sqrt(Math.abs(area));
-  const step = Math.max(1e-3, Math.min(0.02, 1e-3 * charScale));
+  const step = clamp(1e-3 * charScale, 1e-3, 0.02);
   const inwardPointAt = (t: number): Point => {
-    const clamped = Math.min(d1, Math.max(d0, t));
+    const clamped = clamp(t, d0, d1);
     const h = Math.min(1e-4, 0.05 * (d1 - d0));
     const tA = Math.max(d0, clamped - h);
     const tB = Math.min(d1, clamped + h);
@@ -240,7 +241,7 @@ function makeRingFromLoop(
     const tang = sub(evaluateCurve(curve, tB), evaluateCurve(curve, tA));
     if (!(len(tang) > 1e-12)) return p;
     const inDir = unit(cross(nSketch, tang));
-    return add(p, scale(inDir, step));
+    return addScaled(p, inDir, step);
   };
 
   return {
@@ -249,7 +250,7 @@ function makeRingFromLoop(
     role,
     inwardPointAt,
     domain2D: [d0, d1],
-    evaluate2D: (t: number) => to2D(evaluateCurve(curve, Math.min(d1, Math.max(d0, t)))),
+    evaluate2D: (t: number) => to2D(evaluateCurve(curve, clamp(t, d0, d1))),
     inwardPointAt2D: (t: number) => to2D(inwardPointAt(t)),
   };
 }
@@ -376,10 +377,10 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
       // Compute target faces' vertex centroid to orient projection ray toward the chosen surface(s)
       const faceSet = new Set<string>(faces);
       const matched = brep.faces.filter(bf => faceSet.has(bf.id) || (bf.name && (faceSet.has(bf.name) || faceSet.has(baseName(bf.name)))));
-      const verts = new Map(brep.vertices.map(v => [v.id, v.point]));
-      const loops = new Map(brep.loops.map(l => [l.id, l]));
-      const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-      const edges = new Map(brep.edges.map(e => [e.id, e]));
+      const verts = indexFieldById(brep.vertices, 'point');
+      const loops = indexById(brep.loops);
+      const coedges = indexById(brep.coedges);
+      const edges = indexById(brep.edges);
       let sum: Point = [0, 0, 0], count = 0;
       for (const bf of matched) {
         for (const lid of bf.loops) {
@@ -398,8 +399,8 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
       }
       if (count > 0) {
         const centroid: Point = [sum[0] / count, sum[1] / count, sum[2] / count];
-        const signed = dot(sub(centroid, skOrigin), skNormal);
-        dir = signed < -1e-4 ? scale(skNormal, -1) : skNormal;
+        const signed = dotSub(centroid, skOrigin, skNormal);
+        dir = signed < -1e-4 ? neg(skNormal) : skNormal;
       } else {
         dir = skNormal;
       }

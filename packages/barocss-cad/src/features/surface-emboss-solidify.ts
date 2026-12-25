@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
 import { to2, type GFace } from '../brep/analytic-surface.js';
 import { curve2, curve3 } from '../brep/analytic-boolean.js';
 import type { Brep } from '../brep/brep-core.js';
@@ -7,7 +7,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { segAt as segAt2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { triangleBvh } from '../mesh/triangle-bvh.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
-import type { Point } from '../types.js';
+import type { Curve, Point } from '../types.js';
 import type { EmbossWrapProfileRing2D, EmbossWrapSketchPlaneHint } from '../brep/emboss-wrap.js';
 import { orthonormalBasis, projectPointOntoFaces, smoothSpansOf, type ProjectCurveMode, type SurfaceHit, type TargetFace } from './project-curve.js';
 import { SurfaceEmbossError, type SurfaceEmbossRing, TRACE_SAMPLES, BISECTION_STEPS, CREASE_NORMAL_DOT, type PairedCutPiece, checkPolylineSelfIntersection, fitPairedCubicPieces, safeSurfaceNormalOutward } from './surface-emboss-projection.js';
@@ -104,6 +104,100 @@ export function checkEmbossMeshSelfIntersection(
 }
 
 /** Extract clean boundary UV curves and fit exact base + offset edge curves for a face cut. */
+export function closeAndFilterEmbossSpans<T extends {
+  readonly tfIndex: number;
+  readonly tStart: number;
+  readonly tEnd: number;
+  readonly startPt: Point;
+  readonly endPt: Point;
+}>(
+  spanRecords: T[],
+  brep: Brep,
+  targets: readonly TargetFace[],
+  minSpanLen: number,
+  gapLimit: number,
+  closeLoop: boolean,
+): T[] {
+  if (closeLoop && spanRecords.length > 0) {
+    const avgClosed: Point = [
+      0.5 * (spanRecords[0].startPt[0] + spanRecords[spanRecords.length - 1].endPt[0]),
+      0.5 * (spanRecords[0].startPt[1] + spanRecords[spanRecords.length - 1].endPt[1]),
+      0.5 * (spanRecords[0].startPt[2] + spanRecords[spanRecords.length - 1].endPt[2]),
+    ];
+    const f0 = targets[spanRecords[0].tfIndex].face.id;
+    const fLast = targets[spanRecords[spanRecords.length - 1].tfIndex].face.id;
+    const closedPt = f0 !== fLast
+      ? (findSeamEdgePoint(brep, f0, fLast, avgClosed, gapLimit) ?? avgClosed)
+      : avgClosed;
+    spanRecords[0] = { ...spanRecords[0], startPt: closedPt };
+    spanRecords[spanRecords.length - 1] = { ...spanRecords[spanRecords.length - 1], endPt: closedPt };
+  }
+  const filteredSpans: T[] = [];
+  for (let k = 0; k < spanRecords.length; k++) {
+    const rec = spanRecords[k];
+    if (rec.tEnd - rec.tStart > minSpanLen) {
+      if (filteredSpans.length && dist(filteredSpans[filteredSpans.length - 1].endPt, rec.startPt) <= gapLimit) {
+        const junction: Point = [
+          0.5 * (filteredSpans[filteredSpans.length - 1].endPt[0] + rec.startPt[0]),
+          0.5 * (filteredSpans[filteredSpans.length - 1].endPt[1] + rec.startPt[1]),
+          0.5 * (filteredSpans[filteredSpans.length - 1].endPt[2] + rec.startPt[2]),
+        ];
+        filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: junction };
+        filteredSpans.push({ ...rec, startPt: junction });
+      } else {
+        filteredSpans.push(rec);
+      }
+    } else if (filteredSpans.length > 0) {
+      filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: rec.endPt };
+    } else if (k + 1 < spanRecords.length) {
+      spanRecords[k + 1] = { ...spanRecords[k + 1], startPt: rec.startPt };
+    }
+  }
+  return filteredSpans;
+}
+
+export function appendEmbossPerFaceCut(
+  perFaceCuts: Map<number, { seg: CurveSegment2; inward: boolean; piece: PairedCutPiece }[]>,
+  tfIndex: number,
+  tf: TargetFace,
+  gf: GFace,
+  baseCurve: Curve,
+  fitTol: number,
+  tag: string,
+): void {
+  const seg = curve2(gf, curve3(baseCurve, true), fitTol, tag);
+  const s0 = segAt2(seg, 0), s1 = segAt2(seg, 1);
+  const list = perFaceCuts.get(tfIndex) ?? [];
+  const baseAt = curveEvaluator(baseCurve);
+  const normalAt = (u: number) => {
+    const pt = baseAt(u);
+    if (gf.surf.kind === 'plane') return gf.surf.n;
+    if (gf.surf.kind === 'cylinder') {
+      const rel = sub(pt, gf.surf.c);
+      const rad = subScaled(rel, gf.surf.a, dot(rel, gf.surf.a));
+      return scale(unit(rad), gf.surf.s);
+    }
+    const uv2 = to2(gf, pt);
+    const nS = gf.surf;
+    return safeSurfaceNormalOutward(tf, uv2[0] / nS.ku, uv2[1] / nS.kv);
+  };
+  list.push({
+    seg,
+    inward: true,
+    piece: {
+      faceIndex: tfIndex,
+      baseCurve,
+      uvStart: s0,
+      uvEnd: s1,
+      uvFn: (u: number) => (seg.kind === 'curve' ? seg.f(seg.t0 + (seg.t1 - seg.t0) * u) : segAt2(seg, u)),
+      baseAt,
+      normalAt,
+      tag,
+    },
+  });
+  perFaceCuts.set(tfIndex, list);
+}
+
 export function projectAndFitRings(
   brep: Brep,
   rings: readonly SurfaceEmbossRing[],
@@ -283,46 +377,15 @@ export function projectAndFitRings(
     if (firstRingHit && ringPrevHit && dist(firstRingHit.point, ringPrevHit.point) > gapLimit) {
       throw new SurfaceEmbossError('GEOMETRY', 'SURFACE_EMBOSS_SELF_INTERSECT', 'projected closed profile does not close smoothly onto target surface.');
     }
-    if (firstRingHit && ringPrevHit && spanRecords.length > 0) {
-      const avgClosed: Point = [
-        0.5 * (spanRecords[0].startPt[0] + spanRecords[spanRecords.length - 1].endPt[0]),
-        0.5 * (spanRecords[0].startPt[1] + spanRecords[spanRecords.length - 1].endPt[1]),
-        0.5 * (spanRecords[0].startPt[2] + spanRecords[spanRecords.length - 1].endPt[2]),
-      ];
-      const f0 = targets[spanRecords[0].tfIndex].face.id;
-      const fLast = targets[spanRecords[spanRecords.length - 1].tfIndex].face.id;
-      const closedPt = f0 !== fLast
-        ? (findSeamEdgePoint(brep, f0, fLast, avgClosed, gapLimit) ?? avgClosed)
-        : avgClosed;
-      spanRecords[0] = { ...spanRecords[0], startPt: closedPt };
-      spanRecords[spanRecords.length - 1] = { ...spanRecords[spanRecords.length - 1], endPt: closedPt };
-    }
-
-    // Collapse micro-slivers shorter than 1e-5 in curve param while preserving shared junction points
     const [rDom0, rDom1] = curveDomain(ring.curve);
-    const minSpanLen = Math.max(1e-5, 1e-5 * (rDom1 - rDom0));
-    const filteredSpans: typeof spanRecords = [];
-    for (let k = 0; k < spanRecords.length; k++) {
-      const rec = spanRecords[k];
-      if (rec.tEnd - rec.tStart > minSpanLen) {
-        if (filteredSpans.length && dist(filteredSpans[filteredSpans.length - 1].endPt, rec.startPt) <= gapLimit) {
-          // Ensure shared seam vertex matches across filtered gaps
-          const junction: Point = [
-            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[0] + rec.startPt[0]),
-            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[1] + rec.startPt[1]),
-            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[2] + rec.startPt[2]),
-          ];
-          filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: junction };
-          filteredSpans.push({ ...rec, startPt: junction });
-        } else {
-          filteredSpans.push(rec);
-        }
-      } else if (filteredSpans.length > 0) {
-        filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: rec.endPt };
-      } else if (k + 1 < spanRecords.length) {
-        spanRecords[k + 1] = { ...spanRecords[k + 1], startPt: rec.startPt };
-      }
-    }
+    const filteredSpans = closeAndFilterEmbossSpans(
+      spanRecords,
+      brep,
+      targets,
+      Math.max(1e-5, 1e-5 * (rDom1 - rDom0)),
+      gapLimit,
+      Boolean(firstRingHit && ringPrevHit),
+    );
 
     // Now fit exact cubic pieces on each single-face span and orient inward left side
     for (let k = 0; k < filteredSpans.length; k++) {
@@ -342,14 +405,14 @@ export function projectAndFitRings(
       const deltaEnd: Point = hRawEnd ? sub(rec.endPt, hRawEnd.point) : [0, 0, 0];
 
       const evalAt = (t: number): { readonly p: Point; readonly pOff: Point | null; readonly uv?: XY; readonly nrm: Point } => {
-        const s = Math.min(1, Math.max(0, (t - rec.tStart) / tLen));
+        const s = clamp((t - rec.tStart) / tLen, 0, 1);
         if (s <= 1e-12 && hRawStart) {
           const p = rec.startPt;
-          return { p, pOff: wantsOffset ? add(p, scale(hRawStart.normal, signedDepth)) : null, uv: isNurbs ? [hRawStart.uv[0], hRawStart.uv[1]] : undefined, nrm: hRawStart.normal };
+          return { p, pOff: wantsOffset ? addScaled(p, hRawStart.normal, signedDepth) : null, uv: isNurbs ? [hRawStart.uv[0], hRawStart.uv[1]] : undefined, nrm: hRawStart.normal };
         }
         if (s >= 1 - 1e-12 && hRawEnd) {
           const p = rec.endPt;
-          return { p, pOff: wantsOffset ? add(p, scale(hRawEnd.normal, signedDepth)) : null, uv: isNurbs ? [hRawEnd.uv[0], hRawEnd.uv[1]] : undefined, nrm: hRawEnd.normal };
+          return { p, pOff: wantsOffset ? addScaled(p, hRawEnd.normal, signedDepth) : null, uv: isNurbs ? [hRawEnd.uv[0], hRawEnd.uv[1]] : undefined, nrm: hRawEnd.normal };
         }
         const h = projectPointOntoFaces(singleFace, ev(t), projection, dir, basisFrame, hRawStart);
         let p: Point;
@@ -375,7 +438,7 @@ export function projectAndFitRings(
         } else {
           throw new SurfaceEmbossError('GEOMETRY', 'SURFACE_EMBOSS_OFF_SURFACE', 'curve point leaves target face during high-precision fitting.');
         }
-        const pOff = wantsOffset ? add(p, scale(nrm, signedDepth)) : null;
+        const pOff = wantsOffset ? addScaled(p, nrm, signedDepth) : null;
         return { p, pOff, uv: isNurbs && uvVal ? [uvVal[0], uvVal[1]] : undefined, nrm };
       };
 
@@ -413,48 +476,14 @@ export function projectAndFitRings(
           const tang = sub(p1, p0);
           if (len(tang) > 1e-12) {
             const leftDir = cross(hMid.normal, unit(tang));
-            if (dot(sub(hIn.point, hMid.point), leftDir) < 0) flipOrientation = true;
+            if (dotSub(hIn.point, hMid.point, leftDir) < 0) flipOrientation = true;
           }
         }
         if (flipOrientation) {
           baseCurve = curveReversed(baseCurve);
         }
 
-        const tag = `embcut:${ri}:${k}:${pi}`;
-        const seg = curve2(gf, curve3(baseCurve, true), fitTol, tag);
-
-        // Strip srcCurve when split inside curveFaceRegions later — attach clean metadata here
-        const s0 = segAt2(seg, 0), s1 = segAt2(seg, 1);
-        const list = perFaceCuts.get(rec.tfIndex) ?? [];
-        const baseAt = curveEvaluator(baseCurve);
-        const normalAt = (u: number) => {
-          const pt = baseAt(u);
-          if (gf.surf.kind === 'plane') return gf.surf.n;
-          if (gf.surf.kind === 'cylinder') {
-            const rel = sub(pt, gf.surf.c);
-            const rad = sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)));
-            return scale(unit(rad), gf.surf.s);
-          }
-          const uv2 = to2(gf, pt);
-          const nS = gf.surf;
-          return safeSurfaceNormalOutward(tf, uv2[0] / nS.ku, uv2[1] / nS.kv);
-        };
-
-        list.push({
-          seg,
-          inward: true,
-          piece: {
-            faceIndex: rec.tfIndex,
-            baseCurve,
-            uvStart: s0,
-            uvEnd: s1,
-            uvFn: (u: number) => seg.kind === 'curve' ? seg.f(seg.t0 + (seg.t1 - seg.t0) * u) : segAt2(seg, u),
-            baseAt,
-            normalAt,
-            tag,
-          },
-        });
-        perFaceCuts.set(rec.tfIndex, list);
+        appendEmbossPerFaceCut(perFaceCuts, rec.tfIndex, tf, gf, baseCurve, fitTol, `embcut:${ri}:${k}:${pi}`);
       }
     }
     if (ringPoly.length >= 4) sampledPolylines.push(ringPoly);
@@ -488,7 +517,7 @@ export function buildRing2DAdapter(
   const nRaw = sketchPlane ? unit(sketchPlane.normal) : ([0, 0, 1] as Point);
   let xAx: Point;
   if (sketchPlane?.xAxis && len(sketchPlane.xAxis) > 1e-9) {
-    const proj = sub(sketchPlane.xAxis, scale(nRaw, dot(sketchPlane.xAxis, nRaw)));
+    const proj = subScaled(sketchPlane.xAxis, nRaw, dot(sketchPlane.xAxis, nRaw));
     xAx = len(proj) > 1e-9 ? unit(proj) : orthonormalBasis(nRaw).e1;
   } else {
     xAx = Math.abs(nRaw[2]) > 0.99 ? [1, 0, 0] : orthonormalBasis(nRaw).e1;

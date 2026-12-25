@@ -8,6 +8,7 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Point } from '../types.js';
 import type { AssemblyMate, CoincidentMateSpec, ConcentricMateSpec } from './types.js';
+import { len, sub, dot } from '../core/vec3.js';
 
 export interface CylindricalHoleCandidate {
   readonly occurrenceId: string;
@@ -52,11 +53,11 @@ export interface GeneratedSmartFastenerPlacement {
 }
 
 function dot3(a: Point, b: Point): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return dot(a, b);
 }
 
 function normalize3(v: Point): Point {
-  const l = Math.hypot(v[0], v[1], v[2]);
+  const l = len(v);
   if (!(l > 1e-12)) return [0, 0, 1];
   return [v[0] / l, v[1] / l, v[2] / l];
 }
@@ -102,7 +103,7 @@ export function extractCylindricalHolesFromBrep(
     let minT = Infinity;
     let maxT = -Infinity;
     for (const p of pts) {
-      const t = dot3([p[0] - cyl.origin[0], p[1] - cyl.origin[1], p[2] - cyl.origin[2]], axis);
+      const t = dot3(sub(p, cyl.origin), axis);
       if (t < minT) minT = t;
       if (t > maxT) maxT = t;
     }

@@ -15,6 +15,7 @@ import type { Point, Surface } from '../types.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { evaluateSurface } from '../core/math.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
+import { clamp, midpoint3, len, scale } from '../core/vec3.js';
 
 export class SubdError extends KernelError {
   constructor(
@@ -228,7 +229,7 @@ function edgePoint(m: PolyMesh, face: number, side: number, forward: boolean): P
   // (The same corner in the face across: its side there is the twin's start, or the one after it.)
   const gs = forward ? (m.heSide[t] + 1) % 4 : m.heSide[t];
   const p = facePoint(m, face, side), q = facePoint(m, g, gs);
-  return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2];
+  return midpoint3(p, q);
 }
 /** A quad's bicubic Bézier net in the frame from corner `r` (u along its first edge, v along the edge before it). */
 export function bezierNet(m: PolyMesh, face: number, r: number): P3[][] {
@@ -294,7 +295,7 @@ function formAdd(a: Form, b: Form, k: number): Form {
   for (let i = 0; i < b.idx.length; i++) { const at = out.idx.indexOf(b.idx[i]); if (at >= 0) out.w[at] += k * b.w[i]; else { out.idx.push(b.idx[i]); out.w.push(k * b.w[i]); } }
   return out;
 }
-const formScale = (a: Form, k: number): Form => ({ idx: [...a.idx], w: a.w.map(x => x * k), c: [a.c[0] * k, a.c[1] * k, a.c[2] * k] });
+const formScale = (a: Form, k: number): Form => ({ idx: [...a.idx], w: a.w.map(x => x * k), c: scale(a.c, k) });
 
 /** The caps round every irregular vertex of a quad cage (each quad at most one irregular corner). */
 export function buildCaps(m: PolyMesh, scale: number): Map<number, Cap> {
@@ -364,7 +365,7 @@ function edgeAlpha(m: PolyMesh, v: number, fan: Fan): (number | null)[] {
     let theta = Math.PI / k;
     if (fan.kind === 'corner') {
       const p = pt(m, v), x = pt(m, fan.ends[a]), y = pt(m, fan.ends[b % E]), dx = [x[0] - p[0], x[1] - p[1], x[2] - p[2]], dy = [y[0] - p[0], y[1] - p[1], y[2] - p[2]];
-      const phi = Math.acos(Math.max(-1, Math.min(1, (dx[0] * dy[0] + dx[1] * dy[1] + dx[2] * dy[2]) / (Math.hypot(dx[0], dx[1], dx[2]) * Math.hypot(dy[0], dy[1], dy[2])))));
+      const phi = Math.acos(clamp((dx[0] * dy[0] + dx[1] * dy[1] + dx[2] * dy[2]) / (len(dx) * len(dy)), -1, 1));
       theta = (phi > Math.PI - 1e-9 ? Math.PI : phi) / k;
     }
     for (let i = 1; i < k; i++) out[(a + i) % (fan.closed ? K : E)] = 2 * Math.cos(theta);
@@ -421,7 +422,7 @@ function gridShape(G: P3[][], tau: number, straight: boolean): CapShape {
       const nIdx = ni * SHAPE_SIDE + nj, no = nIdx * 3;
       if (!SHAPE_VALID[idx] || !SHAPE_VALID[nIdx]) { maxNormalTurnDeg = 180; continue; }
       const dot = SHAPE_NRM[o] * SHAPE_NRM[no] + SHAPE_NRM[o + 1] * SHAPE_NRM[no + 1] + SHAPE_NRM[o + 2] * SHAPE_NRM[no + 2];
-      const ang = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+      const ang = Math.acos(clamp(dot, -1, 1)) * 180 / Math.PI;
       if (ang > maxNormalTurnDeg) maxNormalTurnDeg = ang;
     }
   }
@@ -460,18 +461,18 @@ function anisotropicInfo(fan: Fan, lim4: readonly LimitSample[][]): AnisoInfo {
     normal[1] += a[2] * b[0] - a[0] * b[2];
     normal[2] += a[0] * b[1] - a[1] * b[0];
   }
-  const nl = Math.hypot(normal[0], normal[1], normal[2]);
+  const nl = len(normal);
   if (!(nl > 1e-12)) return { L: [], phi: [], valid: false, nonUniform: false };
   const N: P3 = [normal[0] / nl, normal[1] / nl, normal[2] / nl];
   const Tp: P3[] = T0.map(t => { const d = t[0] * N[0] + t[1] * N[1] + t[2] * N[2]; return [t[0] - d * N[0], t[1] - d * N[1], t[2] - d * N[2]]; });
-  const L = Tp.map(t => Math.hypot(t[0], t[1], t[2]));
+  const L = Tp.map(t => len(t));
   if (L.some(l => !(l > 1e-12))) return { L, phi: [], valid: false, nonUniform: false };
   const U: P3[] = Tp.map((t, i) => [t[0] / L[i], t[1] / L[i], t[2] / L[i]]);
   const phi: number[] = [];
   for (let k = 0; k < K; k++) {
     const a = U[k], b = U[(k + 1) % E];
     const c0 = a[1] * b[2] - a[2] * b[1], c1 = a[2] * b[0] - a[0] * b[2], c2 = a[0] * b[1] - a[1] * b[0];
-    phi.push(Math.atan2(c0 * N[0] + c1 * N[1] + c2 * N[2], Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))));
+    phi.push(Math.atan2(c0 * N[0] + c1 * N[1] + c2 * N[2], clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1)));
   }
   const valid = phi.every(p => p > 0.05 && p < Math.PI - 0.05);
   let minL = Infinity, maxL = 0, minP = Infinity, maxP = 0;
@@ -797,7 +798,7 @@ function orthonormalRows(rows: Form[], x0: P3[], n: number, scale: number, v: nu
     }
     const norm = Math.sqrt(a.reduce((s, x) => s + x * x, 0));
     if (norm <= 1e-10 * Math.max(norm0, 1)) {
-      const miss = Math.hypot(rhs[0], rhs[1], rhs[2]);
+      const miss = len(rhs);
       checksLog?.push(miss, Math.max(norm0, 1));
       if (miss > tol * Math.max(norm0, 1)) throw missedCondition(v, miss);
       continue;
@@ -891,7 +892,7 @@ function closestOnGrid(G: P3[][], tau: number, p: readonly number[], u: number, 
     const du = (ra * bb - rb * ab) / det, dv = (rb * aa - ra * ab) / det;
     let k = 1, moved = false;
     for (let h = 0; h < 20; h++, k /= 2) {
-      const nu = Math.min(1, Math.max(0, u + k * du)), nv = Math.min(1, Math.max(0, v + k * dv));
+      const nu = clamp(u + k * du, 0, 1), nv = clamp(v + k * dv, 0, 1);
       // (A step that no longer moves (u, v) — and every shorter one — finds nothing better: done.)
       if (Math.abs(nu - u) < 1e-13 && Math.abs(nv - v) < 1e-13) break;
       const dd = gridDistance(G, tau, p, nu, nv);
@@ -917,7 +918,7 @@ export function closestOnCap(S: Surface, p: readonly number[], u: number, v: num
     const du = (ra * bb - rb * ab) / det, dv = (rb * aa - ra * ab) / det;
     let k = 1, moved = false;
     for (let h = 0; h < 20; h++, k /= 2) {
-      const nu = Math.min(1, Math.max(0, u + k * du)), nv = Math.min(1, Math.max(0, v + k * dv)), dd = dist(nu, nv);
+      const nu = clamp(u + k * du, 0, 1), nv = clamp(v + k * dv, 0, 1), dd = dist(nu, nv);
       if (dd < best) { best = dd; u = nu; v = nv; moved = true; break; }
     }
     if (!moved) break;

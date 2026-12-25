@@ -1,5 +1,5 @@
 // Shared tolerances, types, 2D/3D curve & surface mapping utilities, face extraction, and source tracing for analytic booleans.
-import { resolveCollapseTolerance } from '../core/kernel-ssot-utils.js';
+import { resolveCollapseTolerance, indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 import { type BrepFace, type Brep, BrepError, nurbsOf as surfaceOfFace } from './brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
@@ -10,7 +10,7 @@ import { type CurveSegment2, type XY, type CurveEval2, segAt as segAtAny, type C
 import { baseName } from './polyhedral-boolean.js';
 import { curveDomain, evaluateCurve, curveEvaluator } from '../core/math.js';
 import { booleanTolerancesFromBase, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
-import { scale, cross, unit, sub, dot, len, add } from '../core/vec3.js';
+import { scale, cross, unit, sub, dot, len, add, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
 import { Bvh3, hashCell3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { minAt, maxAt } from '../core/extent.js';
@@ -47,7 +47,7 @@ export function curve3(c: Curve, forward: boolean): Curve3 {
   // The turning direction from the circle's own frame (robust for a full turn, where start = end).
   const total = k.spans.reduce((s, x) => s + x.phi, 0), n = scale(cross(k.e1, k.e2), k.sign);
   const from = forward ? p : q;
-  return { kind: 'arc', c: k.c, n: forward ? n : scale(n, -1), r: k.r, u: unit(sub(from, k.c)), sweep: total };
+  return { kind: 'arc', c: k.c, n: forward ? n : neg(n), r: k.r, u: dir3(from, k.c), sweep: total };
 }
 /** A 3D curve in a face's 2D domain. */
 export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string): CurveSegment2 {
@@ -129,17 +129,17 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
       if (dU > Math.max(tol, 1e-9 * s.r)) {
         // A retained short chord or stitched generator can be within the stitch's vertex-merge radius of the wall.
         // Its radial squared distance is a convex quadratic: endpoints give the maximum, its vertex the minimum.
-        const radial = (x: P3): P3 => { const d = sub(x, s.c); return sub(d, scale(s.a, dot(d, s.a))); };
+        const radial = (x: P3): P3 => { const d = sub(x, s.c); return subScaled(d, s.a, dot(d, s.a)); };
         const p = radial(k.p), q = radial(k.q), radialStep = sub(q, p);
         const radialStepSquared = dot(radialStep, radialStep);
-        const nearest = radialStepSquared ? Math.min(1, Math.max(0, -dot(p, radialStep) / radialStepSquared)) : 0;
-        const minRadius = len(add(p, scale(radialStep, nearest))), maxRadius = Math.max(len(p), len(q));
+        const nearest = radialStepSquared ? clamp(-dot(p, radialStep) / radialStepSquared, 0, 1) : 0;
+        const minRadius = len(addScaled(p, radialStep, nearest)), maxRadius = Math.max(len(p), len(q));
         const reach = booleanTolerancesFromBase(tol).vertexMergeTol;
         if (!(s.r > tol && dU < Math.PI * s.r
           && Math.max(Math.abs(minRadius - s.r), Math.abs(maxRadius - s.r)) <= reach))
           throw new BrepError('GEOMETRY', 'analytic Boolean: a straight edge on a cylinder runs across its axis direction');
         const chord = sub(k.q, k.p);
-        const at = (u: number): P3 => add(k.p, scale(chord, u));
+        const at = (u: number): P3 => addScaled(k.p, chord, u);
         s.mappedChord = true;
         return { kind: 'curve', f: cached(u => to2(f, at(u))), t0: 0, t1: 1, src: at, exact: true, ...t } as CurveSegment2 & { exact: true };
       }
@@ -168,7 +168,7 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
 }
 /** Whether an arc's points (17 along it) all lie within `reach` of a plane. */
 function arcNearPlane(k: Extract<Curve3, { kind: 'arc' }>, P: Plane, reach: number): boolean {
-  for (let i = 0; i <= 16; i++) if (Math.abs(dot(sub(arcAt(k, k.sweep * i / 16), P.o), P.n)) > reach) return false;
+  for (let i = 0; i <= 16; i++) if (Math.abs(dotSub(arcAt(k, k.sweep * i / 16), P.o, P.n)) > reach) return false;
   return true;
 }
 /**
@@ -209,7 +209,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
     const samplePoleTol = 1e-6 * (s.size + 1), samplePoleTol2 = samplePoleTol * samplePoleTol;
     const evInto = s.evInto;
     const eval3Err2 = (ux: number, vx: number, pm: P3): number => {
-      const uu = Math.min(s.U[1], Math.max(s.U[0], ux / s.ku)), vv = Math.min(s.V[1], Math.max(s.V[0], vx / s.kv));
+      const uu = clamp(ux / s.ku, s.U[0], s.U[1]), vv = clamp(vx / s.kv, s.V[0], s.V[1]);
       if (evInto) {
         evInto(uu, vv, _abP0);
         const dx = _abP0[0] - pm[0], dy = _abP0[1] - pm[1], dz = _abP0[2] - pm[2];
@@ -220,7 +220,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       return dx * dx + dy * dy + dz * dz;
     };
     const rateXYZ = (q: XY, dPx: number, dPy: number, dPz: number, towardX?: number, towardY?: number): XY | null => {
-      const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv));
+      const u = clamp(q[0] / s.ku, s.U[0], s.U[1]), v = clamp(q[1] / s.kv, s.V[0], s.V[1]);
       let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
       if (towardX === undefined && s.d1Into && s.d1Into(u, v, _rateD1)) {
         su0 = _rateD1[3]; su1 = _rateD1[4]; su2 = _rateD1[5];
@@ -279,8 +279,8 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
               const step = Math.min(absH, 0.49 * avail);
               if (!(step > 0)) return null;
               const delta = stepSign * step;
-              const xa = Math.max(lo, Math.min(hi, x + delta));
-              const xb = Math.max(lo, Math.min(hi, x + 2 * delta));
+              const xa = clamp(x + delta, lo, hi);
+              const xb = clamp(x + 2 * delta, lo, hi);
               if (xa === x || xb === xa) return null;
               a = at3(xa);
               b = at3(xb);
@@ -301,7 +301,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
           const d = rateXYZ(q, _to2P3[0], _to2P3[1], _to2P3[2]);
           l = d; r = d;
         } else {
-          const xa = Math.max(lo, Math.min(hi, x - h)), xb = Math.max(lo, Math.min(hi, x + h));
+          const xa = clamp(x - h, lo, hi), xb = clamp(x + h, lo, hi);
           const pa = at3(xa), pb = at3(xb), inv = 1 / (xb - xa);
           const d = rateXYZ(q, (pb[0] - pa[0]) * inv, (pb[1] - pa[1]) * inv, (pb[2] - pa[2]) * inv);
           l = d; r = d;
@@ -542,7 +542,7 @@ export function curve3Of(f: { surf: Surf }, g: CurveSegment2, tol = 1e-6): Curve
   if (s.kind === 'nurbs') { const seg = g; return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 }; }
   if (s.kind === 'plane') {
     if (g.kind === 'line') return { kind: 'line', p: to3(f, g.a), q: to3(f, g.b) };
-    return { kind: 'arc', c: to3(f, g.c), n: scale(s.n, Math.sign(g.sweep)), r: g.r, u: unit(add(scale(s.e1, Math.cos(g.t0)), scale(s.e2, Math.sin(g.t0)))), sweep: Math.abs(g.sweep) };
+    return { kind: 'arc', c: to3(f, g.c), n: scale(s.n, Math.sign(g.sweep)), r: g.r, u: unit(addScaled(scale(s.e1, Math.cos(g.t0)), s.e2, Math.sin(g.t0))), sweep: Math.abs(g.sweep) };
   }
   if (g.kind !== 'line') {
     const seg = g;
@@ -560,8 +560,8 @@ export function curve3Of(f: { surf: Surf }, g: CurveSegment2, tol = 1e-6): Curve
   // Cylinder boundaries are horizontal (cross-section arcs) or vertical (generators) in (U, V); vertices
   // merged within tolerance can tilt them slightly, so the dominant direction decides.
   if (du > dv) {
-    const th0 = g.a[0] / (s.s * s.r), th1 = g.b[0] / (s.s * s.r), c = add(s.c, scale(s.a, (g.a[1] + g.b[1]) / 2));
-    return { kind: 'arc', c, n: scale(s.a, Math.sign(th1 - th0)), r: s.r, u: unit(add(scale(s.e1, Math.cos(th0)), scale(s.e2, Math.sin(th0)))), sweep: Math.abs(th1 - th0) };
+    const th0 = g.a[0] / (s.s * s.r), th1 = g.b[0] / (s.s * s.r), c = addScaled(s.c, s.a, (g.a[1] + g.b[1]) / 2);
+    return { kind: 'arc', c, n: scale(s.a, Math.sign(th1 - th0)), r: s.r, u: unit(addScaled(scale(s.e1, Math.cos(th0)), s.e2, Math.sin(th0))), sweep: Math.abs(th1 - th0) };
   }
   const u = (g.a[0] + g.b[0]) / 2;
   return { kind: 'line', p: to3(f, [u, g.a[1]]), q: to3(f, [u, g.b[1]]) };
@@ -652,7 +652,7 @@ function makeLazyGFace(
 }
 
 export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false): GFace[] {
-  const edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c])), loops = new Map(brep.loops.map(l => [l.id, l]));
+  const edges = indexById(brep.edges), coedges = indexById(brep.coedges), loops = indexById(brep.loops);
   const nativeSource = brep.source.family === 'sweep-curve';
   const owners = nativeSource ? new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))) : undefined;
   const roundoff = nativeSource ? 512 * Number.EPSILON * Math.max(1, geometryScaleMM(brep.vertices.map(vertex => vertex.point))) : 0;
@@ -684,8 +684,8 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
         } else {
           const total = k.spans.reduce((s, x) => s + x.phi, 0), n = scale(cross(k.e1, k.e2), k.sign);
           pair = {
-            fwd: { kind: 'arc', c: k.c, n, r: k.r, u: unit(sub(p, k.c)), sweep: total },
-            rev: { kind: 'arc', c: k.c, n: scale(n, -1), r: k.r, u: unit(sub(q, k.c)), sweep: total },
+            fwd: { kind: 'arc', c: k.c, n, r: k.r, u: dir3(p, k.c), sweep: total },
+            rev: { kind: 'arc', c: k.c, n: neg(n), r: k.r, u: dir3(q, k.c), sweep: total },
           };
         }
       }
@@ -761,7 +761,7 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
       // A loop through a pole jumps along that side of the domain: the side joins the two ends.
       if (surf.kind === 'nurbs' && surf.poles.length) rings = rings.map(ring => ring.flatMap((seg, i) => {
         const a = segAtAny(seg, 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
-        return Math.hypot(a[0] - b[0], a[1] - b[1]) > tol ? [seg, { kind: 'line' as const, a, b }] : [seg];
+        return dist2(a, b) > tol ? [seg, { kind: 'line' as const, a, b }] : [seg];
       }));
       return { outer: rings[0], holes: rings.slice(1) };
     };
@@ -827,24 +827,24 @@ export function exactly(k: Curve3, tol: number): Curve3 {
   // The circle through its ends and middle (a closed curve through a quarter instead).
   // (Turning from the start through the middle to the end; a closed curve through its quarter to its middle — taken the
   // other way round, the turn of a whole circle came out reversed, D149.)
-  const closed = len(sub(b, a)) <= tol, u = closed ? sub(sampleAt(4), a) : sub(m, a), v = closed ? sub(m, a) : sub(b, a), n = cross(u, v), nn = dot(n, n);
+  const closed = dist(b, a) <= tol, u = closed ? sub(sampleAt(4), a) : sub(m, a), v = closed ? sub(m, a) : sub(b, a), n = cross(u, v), nn = dot(n, n);
   if (nn <= tol * tol * tol * tol) return k;
-  const c = add(a, scale(add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))), 1 / (2 * nn))), r = len(sub(a, c));
+  const c = addScaled(a, add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))), 1 / (2 * nn)), r = dist(a, c);
   const N = unit(n);
-  const onCircle = (p: P3): boolean => Math.abs(len(sub(p, c)) - r) <= tol && Math.abs(dot(sub(p, c), N)) <= tol;
+  const onCircle = (p: P3): boolean => Math.abs(dist(p, c) - r) <= tol && Math.abs(dotSub(p, c, N)) <= tol;
   if (!onCircle(a) || !onCircle(m) || !onCircle(b) || !onCircle(sampleAt(4))) return k;
   for (let i = 1; i < 16; i++) {
     if (i === 4 || i === 8) continue;
     if (!onCircle(sampleAt(i))) return k;
   }
   // CCW about the normal from the start through the curve.
-  const U = unit(sub(a, c)), V = cross(N, U), ang = (p: P3) => { const d = sub(p, c); return Math.atan2(dot(d, V), dot(d, U)); };
+  const U = dir3(a, c), V = cross(N, U), ang = (p: P3) => { const d = sub(p, c); return Math.atan2(dot(d, V), dot(d, U)); };
   let sweep = ((ang(b) % TWO_PI) + TWO_PI) % TWO_PI; const mid = ((ang(m) % TWO_PI) + TWO_PI) % TWO_PI;
-  if (sweep <= tol / r || mid > sweep) sweep = len(sub(b, a)) <= tol ? TWO_PI : sweep;
+  if (sweep <= tol / r || mid > sweep) sweep = dist(b, a) <= tol ? TWO_PI : sweep;
   if (mid > sweep) return k;
   const arc: Curve3 = { kind: 'arc', c, n: N, r, u: U, sweep };
   // Its ends where the curve's are (a curve closing on itself only through its whole turn).
-  if (len(sub(arcAt(arc, sweep), b)) > tol || len(sub(arcAt(arc, sweep / 2), paramAt(k, 0.5))) > tol) return k;
+  if (dist(arcAt(arc, sweep), b) > tol || dist(arcAt(arc, sweep / 2), paramAt(k, 0.5)) > tol) return k;
   return arc;
 }
 /**
@@ -858,9 +858,9 @@ export function offSurface(g: { surf: Surf }, x: P3, limit: number): number {
   if (s.kind === 'nurbs') {
     const dx = Math.max(s.hullMin[0] - x[0], 0, x[0] - s.hullMax[0]), dy = Math.max(s.hullMin[1] - x[1], 0, x[1] - s.hullMax[1]), dz = Math.max(s.hullMin[2] - x[2], 0, x[2] - s.hullMax[2]), out = Math.hypot(dx, dy, dz);
     if (out > limit) return out;
-    const p = nurbsParam(s, x); return len(sub(s.ev(p[0], p[1]), x));
+    const p = nurbsParam(s, x); return dist(s.ev(p[0], p[1]), x);
   }
-  const d = sub(x, s.c); return Math.abs(len(sub(d, scale(s.a, dot(d, s.a)))) - s.r);
+  const d = sub(x, s.c); return Math.abs(dist(d, scale(s.a, dot(d, s.a))) - s.r);
 }
 
 // ---- classification --------------------------------------------------------------------------------
@@ -958,7 +958,7 @@ export function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies
 }
 /** A post-stitch binding may change pcurves, but cannot transfer a carrier receipt to changed edge coefficients. */
 export function unchangedEdgeSources(stitched: Brep, result: Brep, sources: ReadonlyMap<string, BooleanEdgeSource>): ReadonlyMap<string, BooleanEdgeSource> {
-  const before = new Map(stitched.edges.map(edge => [edge.id, edge.curve])), kept = new Map<string, BooleanEdgeSource>();
+  const before = indexFieldById(stitched.edges, 'curve'), kept = new Map<string, BooleanEdgeSource>();
   for (const edge of result.edges) {
     const source = sources.get(edge.id), curve = before.get(edge.id), next = edge.curve;
     if (!source || !curve || curve.degree !== next.degree || curve.knots.length !== next.knots.length
@@ -1061,7 +1061,7 @@ export class PointSet3 {
     P.push(p); const g = this.grid.get(k); if (g) g.push(v); else this.grid.set(k, [v]); return v;
   }
 }
-export const pointOf = (k: Curve3, u: number): P3 => k.kind === 'line' ? add(k.p, scale(sub(k.q, k.p), u)) : k.kind === 'param' ? paramAt(k, u) : arcAt(k, k.sweep * u);
+export const pointOf = (k: Curve3, u: number): P3 => k.kind === 'line' ? addScaled(k.p, sub(k.q, k.p), u) : k.kind === 'param' ? paramAt(k, u) : arcAt(k, k.sweep * u);
 export const startOf = (k: Curve3): P3 => k.kind === 'line' ? k.p : k.kind === 'param' ? k.at(k.t0) : arcAt(k, 0);
 export const endOf = (k: Curve3): P3 => k.kind === 'line' ? k.q : k.kind === 'param' ? k.at(k.t1) : arcAt(k, k.sweep);
 export const midOf = (k: Curve3): P3 => k.kind === 'line' ? scale(add(k.p, k.q), 0.5) : k.kind === 'param' ? paramAt(k, 0.5) : arcAt(k, k.sweep / 2);
@@ -1080,7 +1080,7 @@ export function nearCurve(bvh: Bvh3, k: Curve3, eps: number, out: number[]): num
 const sampled = new WeakMap<Curve3, { ps: P3[]; min: P3; max: P3 }>();
 function sampledOf(k: Extract<Curve3, { kind: 'param' }>): { ps: P3[]; min: P3; max: P3 } {
   let pre = sampled.get(k);
-  if (!pre) { const ps = Array.from({ length: 65 }, (_, i) => paramAt(k, i / 64)), pad = len(sub(ps[1], ps[0])) + len(sub(ps[64], ps[63]));
+  if (!pre) { const ps = Array.from({ length: 65 }, (_, i) => paramAt(k, i / 64)), pad = dist(ps[1], ps[0]) + dist(ps[64], ps[63]);
     pre = { ps, min: [minAt(ps, 0) - pad, minAt(ps, 1) - pad, minAt(ps, 2) - pad], max: [maxAt(ps, 0) + pad, maxAt(ps, 1) + pad, maxAt(ps, 2) + pad] }; sampled.set(k, pre); }
   return pre;
 }
@@ -1094,10 +1094,10 @@ export function onCurve(k: Curve3, x: P3, eps: number): number | null {
     let lo = Math.max(0, (best - 1) / 64), hi = Math.min(1, (best + 1) / 64);
     for (let i = 0; i < 60; i++) { const m1 = hi - (hi - lo) * 0.6180339887, m2 = lo + (hi - lo) * 0.6180339887; if (d2(m1) < d2(m2)) hi = m2; else lo = m1; }
     const u = (lo + hi) / 2;
-    return Math.sqrt(d2(u)) <= eps && len(sub(paramAt(k, u), startOf(k))) > eps && len(sub(paramAt(k, u), endOf(k))) > eps ? u : null;
+    return Math.sqrt(d2(u)) <= eps && dist(paramAt(k, u), startOf(k)) > eps && dist(paramAt(k, u), endOf(k)) > eps ? u : null;
   }
-  if (k.kind === 'line') { const d = sub(k.q, k.p), t = dot(sub(x, k.p), d) / dot(d, d); return t > 0 && t < 1 && len(sub(add(k.p, scale(d, t)), x)) <= eps ? t : null; }
-  const d = sub(x, k.c), h = dot(d, k.n), inPlane = sub(d, scale(k.n, h));
+  if (k.kind === 'line') { const d = sub(k.q, k.p), t = dotSub(x, k.p, d) / dot(d, d); return t > 0 && t < 1 && dist(addScaled(k.p, d, t), x) <= eps ? t : null; }
+  const d = sub(x, k.c), h = dot(d, k.n), inPlane = subScaled(d, k.n, h);
   if (Math.abs(h) > eps || Math.abs(len(inPlane) - k.r) > eps) return null;
   let phi = Math.atan2(dot(inPlane, cross(k.n, k.u)), dot(inPlane, k.u)); if (phi < 0) phi += TWO_PI;
   const t = phi / k.sweep; return t > 0 && t < 1 && phi * k.r > eps && (k.sweep - phi) * k.r > eps ? t : null;
@@ -1106,7 +1106,7 @@ export function part(k: Curve3, t0: number, t1: number, p: P3, q: P3): Curve3 {
   if (k.kind === 'line') return { kind: 'line', p, q };
   if (k.kind === 'param') return { ...k, t0: k.t0 + (k.t1 - k.t0) * t0, t1: k.t0 + (k.t1 - k.t0) * t1 };
   const e2 = cross(k.n, k.u), phi = k.sweep * t0;
-  return { ...k, u: unit(add(scale(k.u, Math.cos(phi)), scale(e2, Math.sin(phi)))), sweep: k.sweep * (t1 - t0) };
+  return { ...k, u: unit(addScaled(scale(k.u, Math.cos(phi)), e2, Math.sin(phi))), sweep: k.sweep * (t1 - t0) };
 }
 /** A kept piece that is an input face as it was (`frozen`): its loops and edges are taken from its B-rep, not rebuilt. */
 export interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }

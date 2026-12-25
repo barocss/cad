@@ -7,6 +7,7 @@ import { evaluateSurfaceD1 } from './core/derivatives.js';
 import { copyCadData } from './data-copy.js';
 import type { Curve, Surface, Model, Point } from './types.js';
 import type { XYPoint } from './sketch/xy-profile.js';
+import { indexById, indexFieldById } from './core/kernel-ssot-utils.js';
 
 type Sense = 'forward' | 'reverse';
 export interface XYCirclePrismShellOptions { shellId: string; heightMM: number }
@@ -115,8 +116,8 @@ function near(a: Point, b: Point): boolean { return Math.hypot(...a.map((value, 
 function observe(bundle: XYCirclePrismShellBundle, baseFaceReport: XYCirclePlanarFaceReport): XYCirclePrismShellReport {
   validateModel(bundle.geometry);
   const [bottom, top, seam, bottomPlane, topPlane, wall] = bundle.geometry.objects as [Curve, Curve, Curve, Surface, Surface, Surface];
-  const topology = bundle.topology, vertexMap = new Map(topology.vertices.map(vertex => [vertex.id, vertex.point]));
-  const edgeMap = new Map(topology.edges.map(edge => [edge.id, edge]));
+  const topology = bundle.topology, vertexMap = indexFieldById(topology.vertices, 'point');
+  const edgeMap = indexById(topology.edges);
   const edgeIncidence: XYCirclePrismShellReport['edgeIncidence'] = topology.edges.map(edge => ({ edgeId: edge.id, uses: [] }));
   const loopObservations: XYCirclePrismShellReport['loopObservations'] = [], normalObservations: XYCirclePrismShellReport['normalObservations'] = [];
   for (const loop of topology.loops) {

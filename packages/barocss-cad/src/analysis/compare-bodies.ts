@@ -10,6 +10,7 @@ import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { kernelRefusal } from '../core/barocss-error.js';
 import { pointTriangleDistance2, triangleBvh, type TriangleBvh } from '../mesh/triangle-bvh.js';
 import type { Surface } from '../types.js';
+import { clamp, len, sub } from '../core/vec3.js';
 
 export const COMPARE_BODIES_DEFAULT_TOLERANCE_MM = 0.01;
 export const COMPARE_BODIES_DEFAULT_SPACING_MM = 0.5;
@@ -244,9 +245,9 @@ function chooseSegmentsPerQuarter(
   }
   const targetChord = toleranceMM * 0.25;
   const ratio = Math.min(1, targetChord / maxCurvedRadius);
-  const halfAngle = Math.acos(Math.max(-1, Math.min(1, 1 - ratio)));
+  const halfAngle = Math.acos(clamp(1 - ratio, -1, 1));
   const rawRequired = halfAngle > 1e-12 ? Math.ceil(Math.PI / (4 * halfAngle)) : MAX_SEGMENTS_PER_QUARTER + 1;
-  const clamped = Math.max(MIN_SEGMENTS_PER_QUARTER, Math.min(MAX_SEGMENTS_PER_QUARTER, rawRequired));
+  const clamped = clamp(rawRequired, MIN_SEGMENTS_PER_QUARTER, MAX_SEGMENTS_PER_QUARTER);
   const achievedChord = maxCurvedRadius * (1 - Math.cos(Math.PI / (4 * clamped)));
   if (rawRequired > MAX_SEGMENTS_PER_QUARTER) {
     warnings.push(
@@ -463,8 +464,8 @@ function resolveEffectiveSpacing(
     }
     const giantSpacing = Math.max(
       requestedSpacing,
-      Math.hypot(ctxA.bbox.size[0], ctxA.bbox.size[1], ctxA.bbox.size[2]),
-      Math.hypot(ctxB.bbox.size[0], ctxB.bbox.size[1], ctxB.bbox.size[2]),
+      len(ctxA.bbox.size),
+      len(ctxB.bbox.size),
     );
     warnings.push(
       `Mesh triangle vertices (${minTriCount}) exceeded maxPoints (${maxPoints}); applied triangle stride ${stride} to enforce memory/time cap.`,
@@ -1199,9 +1200,9 @@ export function compareBodies(
   const comA = propsA.centerOfMassMM;
   const comB = propsB.centerOfMassMM;
   const comDelta: readonly [number, number, number] | null = comA && comB
-    ? [comB[0] - comA[0], comB[1] - comA[1], comB[2] - comA[2]]
+    ? sub(comB, comA)
     : null;
-  const comShift = comDelta ? Math.hypot(comDelta[0], comDelta[1], comDelta[2]) : null;
+  const comShift = comDelta ? len(comDelta) : null;
 
   const difference: BodyComparisonDifference = {
     volumeMM3: propsA.volumeMM3 !== null && propsB.volumeMM3 !== null ? propsB.volumeMM3 - propsA.volumeMM3 : null,

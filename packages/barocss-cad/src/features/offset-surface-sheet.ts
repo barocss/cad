@@ -8,7 +8,7 @@ import { KernelError, isFrom } from '../core/barocss-error.js';
 import {
   basis, curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dot, len, scale, sub, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
@@ -22,6 +22,7 @@ import {
 } from '../brep/freeform-surface-utils.js';
 import { isOffsetSurfaceError, offsetSurface, type OffsetSurfaceKind } from '../blend/offset-surface.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface OffsetSurfaceSheetOptions {
   readonly id?: string;
@@ -63,47 +64,44 @@ function mapPointOnAnalytic(
 ): Point | null {
   if (!analytic) return null;
   if (analytic.kind === 'plane') {
-    return add(point, scale(analytic.normal, effDist));
+    return addScaled(point, analytic.normal, effDist);
   }
   if (analytic.kind === 'cylinder') {
     const newRadius = analytic.radius + analytic.outward * effDist;
     if (!(newRadius > 1e-9)) return null;
     const ratio = newRadius / analytic.radius;
-    const axial = scale(analytic.axis, dot(sub(point, analytic.origin), analytic.axis));
+    const axial = scale(analytic.axis, dotSub(point, analytic.origin, analytic.axis));
     const spine = add(analytic.origin, axial);
-    return add(spine, scale(sub(point, spine), ratio));
+    return addScaled(spine, sub(point, spine), ratio);
   }
   if (analytic.kind === 'sphere') {
     const newRadius = analytic.radius + analytic.outward * effDist;
     if (!(newRadius > 1e-9)) return null;
     const ratio = newRadius / analytic.radius;
-    return add(analytic.center, scale(sub(point, analytic.center), ratio));
+    return addScaled(analytic.center, sub(point, analytic.center), ratio);
   }
   if (analytic.kind === 'torus') {
     const newMinor = analytic.minorRadius + analytic.outward * effDist;
     if (!(newMinor > 1e-9)) return null;
     const v = sub(point, analytic.center);
-    const vPlane = sub(v, scale(analytic.axis, dot(v, analytic.axis)));
+    const vPlane = subScaled(v, analytic.axis, dot(v, analytic.axis));
     const rPlane = len(vPlane);
     if (!(rPlane > 1e-12)) return null;
-    const spine = add(analytic.center, scale(vPlane, analytic.majorRadius / rPlane));
+    const spine = addScaled(analytic.center, vPlane, analytic.majorRadius / rPlane);
     const tubeVec = sub(point, spine);
     const tubeLen = len(tubeVec);
     if (!(tubeLen > 1e-12)) return null;
-    return add(spine, scale(tubeVec, newMinor / tubeLen));
+    return addScaled(spine, tubeVec, newMinor / tubeLen);
   }
   if (analytic.kind === 'cone') {
     const v = sub(point, analytic.origin);
     const axial = dot(v, analytic.axis);
-    const radial = sub(v, scale(analytic.axis, axial));
+    const radial = subScaled(v, analytic.axis, axial);
     const rLen = len(radial);
     if (!(rLen > 1e-12)) return null;
     const rHat = scale(radial, 1 / rLen);
-    const nOut = add(
-      scale(rHat, Math.cos(analytic.halfAngle)),
-      scale(analytic.axis, -Math.sin(analytic.halfAngle)),
-    );
-    return add(point, scale(nOut, analytic.outward * effDist));
+    const nOut = addScaled(scale(rHat, Math.cos(analytic.halfAngle)), analytic.axis, -Math.sin(analytic.halfAngle));
+    return addScaled(point, nOut, analytic.outward * effDist);
   }
   return null;
 }
@@ -117,7 +115,7 @@ function offsetAnalyticDescriptor(
   if (analytic.kind === 'plane') {
     return {
       ...analytic,
-      origin: add(analytic.origin, scale(analytic.normal, effDist)),
+      origin: addScaled(analytic.origin, analytic.normal, effDist),
     };
   }
   if (analytic.kind === 'cylinder') {
@@ -132,7 +130,7 @@ function offsetAnalyticDescriptor(
     if (newRadius >= 0) return { ...analytic, radius: newRadius };
     // Shift origin along increasing-radius axis to where the offset cone radius reaches 0
     const shift = -newRadius * (cosA / sinA);
-    return { ...analytic, origin: add(analytic.origin, scale(analytic.axis, shift)), radius: 0 };
+    return { ...analytic, origin: addScaled(analytic.origin, analytic.axis, shift), radius: 0 };
   }
   if (analytic.kind === 'sphere') {
     const radius = analytic.radius + analytic.outward * effDist;
@@ -244,11 +242,11 @@ function mapCurveToOffsetSurface(
     }
     const [d0, d1] = curveDomain(iso);
     const pS = evaluateCurve(iso, d0), pE = evaluateCurve(iso, d1);
-    if (len(sub(pE, pinnedStart)) + len(sub(pS, pinnedEnd)) < len(sub(pS, pinnedStart)) + len(sub(pE, pinnedEnd))) {
+    if (dist(pE, pinnedStart) + dist(pS, pinnedEnd) < dist(pS, pinnedStart) + dist(pE, pinnedEnd)) {
       iso = { ...curveReversed(iso), id: newCurveId };
     }
     const [e0, e1] = curveDomain(iso);
-    if (Math.max(len(sub(evaluateCurve(iso, e0), pinnedStart)), len(sub(evaluateCurve(iso, e1), pinnedEnd))) > Math.max(tol * 20, 1e-3)) return null;
+    if (Math.max(dist(evaluateCurve(iso, e0), pinnedStart), dist(evaluateCurve(iso, e1), pinnedEnd)) > Math.max(tol * 20, 1e-3)) return null;
     const cps = iso.controlPoints.map(p => [p[0], p[1], p[2]] as Point);
     cps[0] = pinnedStart; cps[cps.length - 1] = pinnedEnd;
     const out = { ...iso, id: newCurveId, controlPoints: cps };
@@ -314,10 +312,10 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     }
   }
 
-  const vertexById = new Map(opts.brep.vertices.map(v => [v.id, v]));
-  const edgeById = new Map(opts.brep.edges.map(e => [e.id, e]));
-  const loopById = new Map(opts.brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(opts.brep.coedges.map(c => [c.id, c]));
+  const vertexById = indexById(opts.brep.vertices);
+  const edgeById = indexById(opts.brep.edges);
+  const loopById = indexById(opts.brep.loops);
+  const coedgeById = indexById(opts.brep.coedges);
 
   const vertices: BrepVertexInput[] = [];
   const edges: BrepEdgeInput[] = [];
@@ -341,7 +339,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
       const pa = evaluateCurve(a, a0 + (a1 - a0) * frac);
       const pb = evaluateCurve(b, b0 + (b1 - b0) * frac);
-      if (len(sub(pa, pb)) > mergeTol) return false;
+      if (dist(pa, pb) > mergeTol) return false;
     }
     return true;
   };
@@ -391,7 +389,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
       const bucket = sharedVerticesBySrc.get(srcVid);
       if (bucket) {
         for (const prev of bucket) {
-          if (zeroOffset || len(sub(prev.point, pt)) <= mergeTol) {
+          if (zeroOffset || dist(prev.point, pt) <= mergeTol) {
             localVertexMap.set(srcVid, prev);
             return prev;
           }
@@ -430,8 +428,8 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
       );
       // Verify endpoint and interior surface alignment tolerance so checkBrep({ strict: true }) never sees silent drift.
       const [t0, t1] = curveDomain(newCurve);
-      const g0 = len(sub(evaluateCurve(newCurve, t0), v0.point));
-      const g1 = len(sub(evaluateCurve(newCurve, t1), v1.point));
+      const g0 = dist(evaluateCurve(newCurve, t0), v0.point);
+      const g1 = dist(evaluateCurve(newCurve, t1), v1.point);
       const surfGap = zeroOffset || off.surfaceKind === 'plane' ? 0 : maxCurveSurfaceGap(newCurve, off.surface, 9);
       const edgeTol = Math.max(tol, g0 * 2, g1 * 2, surfGap * 2);
 

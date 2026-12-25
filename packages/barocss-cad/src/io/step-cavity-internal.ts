@@ -59,6 +59,7 @@ import { readInwardAnnularBoundary } from '../brep/annular-void-boundary.js';
 import { brepQuadratureIntegrals } from '../brep/brep-mass-quadrature.js';
 import { planarShellRelation, preparePlanarShell } from '../brep/polyhedral-boolean.js';
 import { polyhedralIntegrals } from '../brep/solid-mass.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type StepShell = { readonly ref: number; readonly voidShell: boolean; readonly planar: boolean };
 type PlanarStepShell = { ref: number; shell: NonNullable<ReturnType<typeof preparePlanarShell>> };
@@ -122,11 +123,11 @@ function verifyAnnularVoidSeparation(brep: Brep, annular: ReadonlyMap<string, An
 /** Check individual shell direction and spatial placement for the certified boundary families. */
 export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<string, StepShell>): void {
   if (!stepShells.size) return;
-  const faces = new Map(brep.faces.map(face => [face.id, face]));
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const coedges = new Map(brep.coedges.map(edge => [edge.id, edge]));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
-  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex]));
+  const faces = indexById(brep.faces);
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
+  const vertices = indexById(brep.vertices);
   const planar = new Map<string, PlanarStepShell>();
   const annular = new Map<string, AnnularStepVoid>();
 

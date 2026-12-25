@@ -4,9 +4,10 @@ import type { Point } from '../types.js';
 import { tessellateBrepWithParameters, segmentKey, type BrepMesh } from './brep-tessellate.js';
 import { createNativeMeshPreparationAccount, NativeMeshPreparationCapacity } from './brep-hidden-native-mesh-capacity.js';
 import { curveEvaluator } from '../core/math.js';
-import { dot } from '../core/vec3.js';
+import { dot, dist, clamp } from '../core/vec3.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoJoin, type NativeRectangle } from './brep-hidden-native-iso-binding.js';
 import { createNativeProbeBudget, maximumNativeProbeQueries, NativeProbeInvariantError, NativeProbePreparationCapacity, type NativeProbeQueryLease } from './brep-hidden-native-probe-budget.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const NATIVE_SEAM_LIMITS = Object.freeze({ bodies: 64, topologyRecords: 16384, meshBytes: 16 * 1024 * 1024, segments: 65536, candidateAttempts: 4096, descriptors: 64 });
 type Candidate = { name: string; s0: number; s1: number; samples: () => number[]; at?: (s: number) => Point; probe?: (s: number) => Point };
@@ -67,7 +68,7 @@ function metadata(s: GeometryContext, r: RequestMetadata, body: Brep, ordinary: 
       if (!sameMesh(s, ordinary, enriched.mesh)) result = { kind: 'declined', reason: 'fresh-parameterized-mesh-not-byte-identical-to-actual-ordinary-mesh' };
       else {
         s.exactMeshGuards++;
-        const byId = new Map(body.edges.map(edge => [edge.id, edge])), faces = new Map(body.faces.map(face => [face.id, face])), loops = new Map(body.loops.map(loop => [loop.id, loop]));
+        const byId = indexById(body.edges), faces = indexById(body.faces), loops = indexById(body.loops);
         source(byId.size === body.edges.length && faces.size === body.faces.length && loops.size === body.loops.length, 'Duplicate actual source IDs.');
         const curveOwners = new Map<object, number>(), owners = new Map<BrepEdge, BrepFace[]>();
         for (const edge of body.edges) curveOwners.set(edge.curve, (curveOwners.get(edge.curve) ?? 0) + 1);
@@ -124,7 +125,7 @@ function matchChain(s: GeometryContext, r: RequestMetadata, chain: readonly Poin
   for (let i = 0; i < chain.length; i++) {
     const native = point(table.points, reverse ? chain.length - 1 - i : i), p = chain[i];
     if (!pointSame([dot(p, r.frame.right), dot(p, r.frame.up), 0], [dot(native, r.frame.right), dot(native, r.frame.up), 0])
-      || Math.hypot(p[0] - native[0], p[1] - native[1], p[2] - native[2]) > eps) return false;
+      || dist(p, native) > eps) return false;
   }
   return true;
 }
@@ -214,7 +215,7 @@ export function createNativeSeamSupport(input: { breps: readonly Brep[]; meshes:
         const descriptor: NativeSeamDescriptor = Object.freeze({ kind: 'native-seam-source', indexDomain: Object.freeze([0, n]) as readonly [number, number] });
         const nativeAt = (parameter: number): Point => {
           source(Number.isFinite(parameter) && parameter >= 0 && parameter <= n, 'Native query outside its original index domain.');
-          const i = Math.min(n - 1, Math.max(0, Math.floor(parameter))), fraction = parameter - i;
+          const i = clamp(Math.floor(parameter), 0, n - 1), fraction = parameter - i;
           const t = fraction === 0 ? parameters[i] : fraction === 1 ? parameters[i + 1] : parameters[i] + (parameters[i + 1] - parameters[i]) * fraction;
           return evaluate(t);
         };

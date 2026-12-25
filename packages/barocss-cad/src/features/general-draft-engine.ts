@@ -31,7 +31,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg, len2 } from '../core/vec3.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -44,6 +44,7 @@ import {
 import { draftTwoSidedPartingPlane } from './parting-draft.js';
 import { draftPlanarWallGroup } from './planar-group-draft.js';
 import { draftTangentCurvedWallGroup } from './tangent-curved-draft.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 // ---- Public Types ----
 
@@ -232,20 +233,6 @@ function validateAngleDeg(angleDeg: number, label = 'angleDeg'): number {
   return (angleDeg * Math.PI) / 180;
 }
 
-function pullBasis(d: Point): readonly [Point, Point, Point] {
-  const n = unit(d);
-  if (Math.abs(n[2] - 1) <= 1e-12) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  if (Math.abs(n[2] + 1) <= 1e-12) return [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
-  if (Math.abs(n[0] - 1) <= 1e-12) return [[0, 1, 0], [0, 0, 1], [1, 0, 0]];
-  if (Math.abs(n[0] + 1) <= 1e-12) return [[0, 1, 0], [0, 0, -1], [-1, 0, 0]];
-  if (Math.abs(n[1] - 1) <= 1e-12) return [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
-  if (Math.abs(n[1] + 1) <= 1e-12) return [[0, 0, 1], [-1, 0, 0], [0, -1, 0]];
-  const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const e1 = unit(cross(ref, n));
-  const e2 = cross(n, e1);
-  return [e1, e2, n];
-}
-
 function draftFail(
   code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
   detail: string,
@@ -302,7 +289,7 @@ function faceNormalAtPoint(face: BrepFace, pt: Point, scaleMM: number): Point | 
     if (g.kind === 'plane') return g.n;
     if (g.kind === 'cylinder') {
       const d = sub(pt, g.c);
-      const rad = sub(d, scale(g.a, dot(d, g.a)));
+      const rad = subScaled(d, g.a, dot(d, g.a));
       const rl = len(rad);
       if (rl > 1e-12) return scale(rad, g.out / rl);
     }
@@ -323,8 +310,8 @@ function faceNormalAtPoint(face: BrepFace, pt: Point, scaleMM: number): Point | 
       const v = dom.v[0] + (dom.v[1] - dom.v[0]) * (iv / vSteps);
       const epsU = 1e-4 * (dom.u[1] - dom.u[0]);
       const epsV = 1e-4 * (dom.v[1] - dom.v[0]);
-      const uc = Math.min(dom.u[1] - epsU, Math.max(dom.u[0] + epsU, u));
-      const vc = Math.min(dom.v[1] - epsV, Math.max(dom.v[0] + epsV, v));
+      const uc = clamp(u, dom.u[0] + epsU, dom.u[1] - epsU);
+      const vc = clamp(v, dom.v[0] + epsV, dom.v[1] - epsV);
       try {
         const ev = evaluateSurfaceD1(surf, uc, vc);
         const d = dist(ev.point, pt);
@@ -344,7 +331,7 @@ function faceNormalAtPoint(face: BrepFace, pt: Point, scaleMM: number): Point | 
     const l = len(cr);
     if (l <= 1e-12) return null;
     const n = scale(cr, 1 / l);
-    return face.sense === 'reversed' ? scale(n, -1) : n;
+    return face.sense === 'reversed' ? neg(n) : n;
   } catch {
     return null;
   }
@@ -431,7 +418,7 @@ function measureRailNormalAngleDeg(
   const nA = faceNormalAtPoint(faceA, mid, scaleMM);
   const nB = faceNormalAtPoint(faceB, mid, scaleMM);
   if (!nA || !nB) return null;
-  const c = Math.max(-1, Math.min(1, dot(nA, nB)));
+  const c = clamp(dot(nA, nB), -1, 1);
   return (Math.acos(c) * 180) / Math.PI;
 }
 
@@ -441,7 +428,7 @@ function projectTo2D(p: Point, o3: Point, e1: Point, e2: Point): XY {
 }
 
 function liftTo3D(xy: XY, s: number, o3: Point, e1: Point, e2: Point, d: Point): Point {
-  return add(add(o3, add(scale(e1, xy[0]), scale(e2, xy[1]))), scale(d, s));
+  return addScaled(add(o3, add(scale(e1, xy[0]), scale(e2, xy[1]))), d, s);
 }
 
 function evalPartingSFromSamples(samples2D: readonly { readonly xy: XY; readonly s: number }[], xy: XY): number {
@@ -454,7 +441,7 @@ function evalPartingSFromSamples(samples2D: readonly { readonly xy: XY; readonly
     const dy = b.xy[1] - a.xy[1];
     const l2 = dx * dx + dy * dy;
     const t = l2 > 1e-18
-      ? Math.max(0, Math.min(1, ((xy[0] - a.xy[0]) * dx + (xy[1] - a.xy[1]) * dy) / l2))
+      ? clamp(((xy[0] - a.xy[0]) * dx + (xy[1] - a.xy[1]) * dy) / l2, 0, 1)
       : 0;
     const px = a.xy[0] + t * dx;
     const py = a.xy[1] + t * dy;
@@ -544,10 +531,10 @@ export function analyzeDraftTangentChain(
   const scaleMM = geometryScaleMM(brep.vertices.map(v => v.point));
   const seeds = resolveFaceMatches(brep, options.seedFaces);
 
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
 
   const edgeFaces = new Map<string, string[]>();
   for (const co of brep.coedges) {
@@ -850,7 +837,7 @@ function dot2(a: XY, b: XY): number {
 }
 
 function dist2XY(a: XY, b: XY): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+  return dist2(a, b);
 }
 
 function sampleLoop2D(
@@ -949,10 +936,10 @@ function reparameterizeOffsetRow2D(
   }
 
   const startTanRaw: XY = [rawOffset2D[1][0] - rawOffset2D[0][0], rawOffset2D[1][1] - rawOffset2D[0][1]];
-  const startTanLen = Math.hypot(startTanRaw[0], startTanRaw[1]);
+  const startTanLen = len2(startTanRaw);
   const tStart: XY = startTanLen > 1e-12 ? [startTanRaw[0] / startTanLen, startTanRaw[1] / startTanLen] : [1, 0];
   const endTanRaw: XY = [rawOffset2D[m - 1][0] - rawOffset2D[m - 2][0], rawOffset2D[m - 1][1] - rawOffset2D[m - 2][1]];
-  const endTanLen = Math.hypot(endTanRaw[0], endTanRaw[1]);
+  const endTanLen = len2(endTanRaw);
   const tEnd: XY = endTanLen > 1e-12 ? [endTanRaw[0] / endTanLen, endTanRaw[1] / endTanLen] : [1, 0];
 
   const projectArcLen = (pt: XY, preferEnd: boolean): number => {
@@ -969,7 +956,7 @@ function reparameterizeOffsetRow2D(
       const sy = b[1] - a[1];
       const segLen2 = sx * sx + sy * sy;
       if (!(segLen2 > 1e-24)) continue;
-      const t = Math.max(0, Math.min(1, ((pt[0] - a[0]) * sx + (pt[1] - a[1]) * sy) / segLen2));
+      const t = clamp(((pt[0] - a[0]) * sx + (pt[1] - a[1]) * sy) / segLen2, 0, 1);
       const px = a[0] + t * sx;
       const py = a[1] + t * sy;
       const d2 = (pt[0] - px) * (pt[0] - px) + (pt[1] - py) * (pt[1] - py);
@@ -995,7 +982,7 @@ function reparameterizeOffsetRow2D(
   const evalPolylineAt = (s: number): XY => {
     if (s <= 0) {
       const denom = Math.max(1e-12, -sStart);
-      const alpha = Math.max(0, Math.min(1, (s - sStart) / denom));
+      const alpha = clamp((s - sStart) / denom, 0, 1);
       return [
         cStart2D[0] + (rawOffset2D[0][0] - cStart2D[0]) * alpha,
         cStart2D[1] + (rawOffset2D[0][1] - cStart2D[1]) * alpha,
@@ -1003,7 +990,7 @@ function reparameterizeOffsetRow2D(
     }
     if (s >= totalLen) {
       const denom = Math.max(1e-12, sEnd - totalLen);
-      const alpha = Math.max(0, Math.min(1, (s - totalLen) / denom));
+      const alpha = clamp((s - totalLen) / denom, 0, 1);
       return [
         rawOffset2D[m - 1][0] + (cEnd2D[0] - rawOffset2D[m - 1][0]) * alpha,
         rawOffset2D[m - 1][1] + (cEnd2D[1] - rawOffset2D[m - 1][1]) * alpha,
@@ -1134,7 +1121,7 @@ function minDistPointToPolygon2D(pt: XY, ring: readonly XY[]): number {
     const sx = b[0] - a[0];
     const sy = b[1] - a[1];
     const l2 = sx * sx + sy * sy;
-    const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((pt[0] - a[0]) * sx + (pt[1] - a[1]) * sy) / l2)) : 0;
+    const t = l2 > 1e-24 ? clamp(((pt[0] - a[0]) * sx + (pt[1] - a[1]) * sy) / l2, 0, 1) : 0;
     const d = Math.hypot(pt[0] - (a[0] + t * sx), pt[1] - (a[1] + t * sy));
     if (d < best) best = d;
   }
@@ -1238,9 +1225,9 @@ function extractPrismaticOuterLoop(
   });
   if (!botCap || !topCap || botCap.id === topCap.id) return null;
 
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
   const facesByEdge = new Map<string, BrepFace[]>();
   for (const f of brep.faces) {
     for (const lid of f.loops) {
@@ -1474,7 +1461,7 @@ export function draftFromPartingLine(
   }
 
   const firstV = working.vertices[0]?.point ?? [0, 0, 0];
-  const o3: Point = sub(firstV, scale(d, dot(firstV, d)));
+  const o3: Point = subScaled(firstV, d, dot(firstV, d));
 
   const sampledPts = samplePartingPoints(working, options);
   let heightField: Sampled3DPartingCurve;
@@ -1545,7 +1532,7 @@ export function draftFromPartingLine(
     }
   }
 
-  const samplesPerSeg = Math.max(2, Math.min(32, Math.round(options.samplesPerSegment ?? 8)));
+  const samplesPerSeg = clamp(Math.round(options.samplesPerSegment ?? 8), 2, 32);
   const extracted = extractPrismaticOuterLoop(working, e1, e2, d, o3, sMin, sMax, selectedIds, samplesPerSeg);
   if (!extracted) {
     throw new BrepError('GEOMETRY', '3D parting-line draft requires a closed prismatic solid with planar end caps perpendicular to pullDirection.');
@@ -1901,7 +1888,7 @@ export function draftFromPartingLine(
     const kn = (k + 1) % nSeg;
     const it = items[k];
     const midN2 = it.normals2D[Math.floor(it.normals2D.length / 2)];
-    const outW3 = add(scale(e1, midN2[0]), scale(e2, midN2[1]));
+    const outW3 = addScaled(scale(e1, midN2[0]), e2, midN2[1]);
 
     const cBot = curveOf.get(`${opId}_be${k}`)!;
     const cPartLo = curveOf.get(`${opId}_ple${k}`)!;
@@ -1929,7 +1916,7 @@ export function draftFromPartingLine(
 
       const cPartHi = curveOf.get(`${opId}_phe${k}`)!;
       const surfStep = makeRuledSurface(`${opId}_fst_${k}`, cPartLo, cPartHi);
-      const stepOutward = stepOffset > 0 ? d : scale(d, -1);
+      const stepOutward = stepOffset > 0 ? d : neg(d);
       const stepName = `${it.faceName}.step`;
       stepFaceNames.push(stepName);
       faces.push({
@@ -2085,10 +2072,10 @@ export function draftFromPartingLine(
   const clonedHolePoints: Point[] = [];
 
   if (holes.length > 0) {
-    const origVertById = new Map(working.vertices.map(v => [v.id, v]));
-    const origEdgeById = new Map(working.edges.map(e => [e.id, e]));
-    const origLoopById = new Map(working.loops.map(l => [l.id, l]));
-    const origCoedgeById = new Map(working.coedges.map(c => [c.id, c]));
+    const origVertById = indexById(working.vertices);
+    const origEdgeById = indexById(working.edges);
+    const origLoopById = indexById(working.loops);
+    const origCoedgeById = indexById(working.coedges);
     const vertIdMap = new Map<string, string>();
     const edgeIdMap = new Map<string, string>();
     let vCounter = 0;
@@ -2198,7 +2185,7 @@ export function draftFromPartingLine(
   const botUses = orientLoopUses(
     Array.from({ length: nSeg }, (_, k) => ({ edge: `${opId}_be${k}`, sense: 'forward' as const })),
     curveOf,
-    scale(d, -1),
+    neg(d),
   );
   const topUses = orientLoopUses(
     Array.from({ length: nSeg }, (_, k) => ({ edge: `${opId}_te${k}`, sense: 'forward' as const })),
@@ -2207,7 +2194,7 @@ export function draftFromPartingLine(
   );
 
   for (const [capFace, sVal, outward, uses, innerLoops, tag] of [
-    [extracted.botCap, sMin, scale(d, -1), botUses, botInnerLoops, 'botCap'] as const,
+    [extracted.botCap, sMin, neg(d), botUses, botInnerLoops, 'botCap'] as const,
     [extracted.topCap, sMax, d, topUses, topInnerLoops, 'topCap'] as const,
   ]) {
     const capId = `${opId}_${tag}`;
@@ -2313,9 +2300,9 @@ function findSharedEdgeForReblend(
   supportNormals: readonly [Point, Point],
 ): string | null {
   const scaleMM = geometryScaleMM(brep.vertices.map(v => v.point));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
 
   const faceA = findFaceByNameOrNormal(brep, supportFaceNames[0], supportNormals[0], scaleMM);
   if (!faceA) return null;
@@ -2359,9 +2346,9 @@ export function draftPreFilletedWalls(
   const targetFaces = resolveFaceMatches(working, options.faces);
   const targetNameSet = new Set(targetFaces.map(stableFaceName));
 
-  const loopById = new Map(working.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(working.coedges.map(c => [c.id, c]));
-  const faceById = new Map(working.faces.map(f => [f.id, f]));
+  const loopById = indexById(working.loops);
+  const coedgeById = indexById(working.coedges);
+  const faceById = indexById(working.faces);
   const faceNeighbors = new Map<string, Set<string>>();
   for (const f of working.faces) {
     const nSet = new Set<string>();
@@ -2419,7 +2406,7 @@ export function draftPreFilletedWalls(
     });
   }
 
-  const edgeById = new Map(working.edges.map(e => [e.id, e]));
+  const edgeById = indexById(working.edges);
   const faceVertsById = new Map<string, Set<string>>();
   for (const f of working.faces) {
     const vSet = new Set<string>();

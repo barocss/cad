@@ -1,5 +1,5 @@
 // Ring/chain topology traversal, end clipping, and multi-tool boolean grouping for B-rep edge finishing.
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { type Brep } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -20,7 +20,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { add, cross, dot, len, scale, solve3 as solve3Core, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, solve3 as solve3Core, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, len2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
@@ -32,10 +32,11 @@ import {
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
 import { TAU, bodyScaleMM, refuse, radiusExceedsFaceDiagnostic, sheetNormal, named, type Edge, type Ends, type StraightCliffPlan } from './edge-finish-diagnostics.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
-  const faces = new Map(body.faces.map(f => [f.id, f])), loopFace = new Map(body.loops.map(l => [l.id, l.face]));
+  const faces = indexById(body.faces), loopFace = indexFieldById(body.loops, 'face');
   const usesOf = new Map<string, Use[]>(), geometry = new Map<string, Geo>();
   const geom = (fid: string) => { let g = geometry.get(fid); if (!g) { g = geoOf(faces.get(fid)!, scaleMM); geometry.set(fid, g); } return g; };
   for (const c of body.coedges) {
@@ -54,7 +55,7 @@ export function finishTopology(body: Brep) {
   const ends = (e: Brep['edges'][number]) => {
     const [t0, t1] = curveDomain(e.curve), h = 1e-6 * (t1 - t0);
     const p = evaluateCurve(e.curve, t0), q = evaluateCurve(e.curve, t1);
-    return [{ v: e.vertices[0], x: p, out: unit(sub(evaluateCurve(e.curve, t0 + h), p)) }, { v: e.vertices[1], x: q, out: unit(sub(evaluateCurve(e.curve, t1 - h), q)) }];
+    return [{ v: e.vertices[0], x: p, out: dir3(evaluateCurve(e.curve, t0 + h), p) }, { v: e.vertices[1], x: q, out: dir3(evaluateCurve(e.curve, t1 - h), q) }];
   };
   const facesOf = (e: Brep['edges'][number]) => (usesOf.get(e.id) ?? []).map(u => u.face.id);
 
@@ -65,10 +66,10 @@ export function finishTopology(body: Brep) {
   const sameSection = (e: Brep['edges'][number], o: Brep['edges'][number], x: Point) => {
     if (e.curve.degree === 1 || o.curve.degree === 1) return false;
     const a = normalsAt(e, x), b = normalsAt(o, x);
-    return a.length === 2 && b.length === 2 && [...a, ...b].every(n => n) && b.every(n => a.some(m => len(sub(m!, n!)) < 1e-9));
+    return a.length === 2 && b.length === 2 && [...a, ...b].every(n => n) && b.every(n => a.some(m => dist(m!, n!) < 1e-9));
   };
   // (Not onto a smooth edge — its faces tangent there, a seam or a split of one surface: there is no corner to go on.)
-  const smoothAt = (o: Brep['edges'][number], x: Point) => { const ns = (usesOf.get(o.id) ?? []).map(u => normalOf(u.geometry, x) ?? sheetNormal(u.face, x)); return ns.length === 2 && len(sub(ns[0], ns[1])) < 1e-9; };
+  const smoothAt = (o: Brep['edges'][number], x: Point) => { const ns = (usesOf.get(o.id) ?? []).map(u => normalOf(u.geometry, x) ?? sheetNormal(u.face, x)); return ns.length === 2 && dist(ns[0], ns[1]) < 1e-9; };
   const continues = (e: Brep['edges'][number], end: { v: string; x: Point; out: Point }) => (atVertex.get(end.v) ?? []).filter(o => {
     if (o.id === e.id || !(facesOf(o).some(f => facesOf(e).includes(f)) || sameSection(e, o, end.x)) || smoothAt(o, end.x)) return false;
     return ends(o).some(oe => oe.v === end.v && dot(oe.out, end.out) <= -1 + 1e-9);
@@ -89,7 +90,7 @@ export function supportsQuarterRimFillet(body: Brep, name: string, a: Point, b: 
   if (supports?.length !== 2 || supports[0].face.id === supports[1].face.id) return false;
   const [start, end] = ends(edge);
   const tol = 1e-12 * scaleMM;
-  if (len(sub(start.x, a)) > tol || len(sub(end.x, b)) > tol ||
+  if (dist(start.x, a) > tol || dist(end.x, b) > tol ||
       continues(edge, start).length || continues(edge, end).length) return false;
   const tangents = radialRimTangents(edge, supports, atVertex, facesOf, geom, [a, b], scaleMM);
   return !!tangents && convexAt(generalInto({ e: edge, reversed: false }, usesOf, ends));
@@ -157,7 +158,7 @@ export function straightEndRuns(
       for (const f of facesOf(o)) {
         if (eFaces.includes(f)) continue;
         const n = outwardNormal(geom(f), end.x);
-        if (!n || (!(own0 && len(sub(own0, n)) < 1e-9) && !(own1 && len(sub(own1, n)) < 1e-9))) others.add(f);
+        if (!n || (!(own0 && dist(own0, n) < 1e-9) && !(own1 && dist(own1, n) < 1e-9))) others.add(f);
       }
     }
     if (!others.size) {
@@ -223,7 +224,7 @@ export function validateStraightPlanarFillets(
     const sides = intoFaces(e, uses, E0.x, E0.out);
     if (dot(sides[0].w, sides[1].w) < -1 + 1e-9) continue;
     const convex = convexAt(sides);
-    const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+    const alpha = Math.acos(clamp(dot(sides[0].w, sides[1].w), -1, 1));
     const half = alpha / 2;
     const setbackFactor = 1 / Math.tan(half);
     const [leg0, leg1] = kind === 'chamfer'
@@ -243,7 +244,7 @@ export function validateStraightPlanarFillets(
         } else {
           if (allowCliff && kind === 'fillet') {
             const u = sides[0].w;
-            const perp = sub(sides[1].w, scale(u, dot(sides[1].w, u)));
+            const perp = subScaled(sides[1].w, u, dot(sides[1].w, u));
             if (len(perp) > 1e-12) {
               const v = unit(perp);
               const to2 = (p: Point): [number, number] => [dot(p, u), dot(p, v)];
@@ -252,7 +253,7 @@ export function validateStraightPlanarFillets(
               const projectDown = (info: ReturnType<typeof findDownstreamPlanarFace>) => {
                 if (!info) return null;
                 const n2 = to2(info.normal), w2 = to2(info.wDownstream);
-                const nLen = Math.hypot(n2[0], n2[1]), wLen = Math.hypot(w2[0], w2[1]);
+                const nLen = len2(n2), wLen = len2(w2);
                 if (!(nLen > 1e-6 && wLen > 1e-6)) return null;
                 return { n: [n2[0] / nLen, n2[1] / nLen] as XY, w: [w2[0] / wLen, w2[1] / wLen] as XY, reach: info.reachDownstream, concave: info.concave };
               };
@@ -338,18 +339,18 @@ export function radialEndTangents(edge: Edge, uses: readonly Use[], ends: readon
   if (c?.spans.length !== 1 || c.spans[0].phi > Math.PI / 2 + 1e-12 || !cap || !wall || wall.out !== 1) return;
   const axis = cross(c.e1, c.e2), tol = 1e-12 * scaleMM;
   if (len(cross(axis, cap.n)) > 1e-12 || len(cross(axis, wall.a)) > 1e-12 ||
-      Math.abs(dot(sub(c.c, cap.o), cap.n)) > tol ||
+      Math.abs(dotSub(c.c, cap.o, cap.n)) > tol ||
       len(cross(sub(c.c, wall.c), axis)) > tol || Math.abs(c.r - wall.r) > tol) return;
 
   const [p0, middle, p1] = edge.curve.controlPoints;
-  const covers = (p: Point) => stations.filter(s => len(sub(p, s)) <= tol).length === 1;
+  const covers = (p: Point) => stations.filter(s => dist(p, s) <= tol).length === 1;
   if (!covers(p0) || !covers(p1)) return;
   const [first, last] = ends;
   const isRadial = (end: Geo, point: Point, outward: Point): end is Extract<Geo, { kind: 'plane' }> =>
-    end.kind === 'plane' && len(sub(end.n, unit(outward))) <= 1e-12 &&
-    Math.abs(dot(sub(point, end.o), end.n)) <= tol && Math.abs(dot(sub(c.c, end.o), end.n)) <= tol;
+    end.kind === 'plane' && dist(end.n, unit(outward)) <= 1e-12 &&
+    Math.abs(dotSub(point, end.o, end.n)) <= tol && Math.abs(dotSub(c.c, end.o, end.n)) <= tol;
   if (!isRadial(first, p0, sub(p0, middle)) || !isRadial(last, p1, sub(p1, middle))) return;
-  return [scale(first.n, -1), last.n];
+  return [neg(first.n), last.n];
 }
 
 export function components(edges: readonly Edge[], joins: (e: Edge, o: Edge) => boolean): Edge[][] {
@@ -413,7 +414,7 @@ function clipNearEnd(
     const back = end.back + dBack;
     if (back <= 0) continue;
     try {
-      const beyond = halfSpace(add(end.x, scale(end.out, back)), scale(end.out, -1), size + dSize, `${id}_near`);
+      const beyond = halfSpace(addScaled(end.x, end.out, back), neg(end.out), size + dSize, `${id}_near`);
       const remove = booleanAnalytic(beyond, solid, op, { id: `${id}_rm` });
       return booleanAnalytic(tool, remove, 'difference', { id: opId });
     } catch (err) {
@@ -433,16 +434,16 @@ function clipNearEnd(
 
 export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, run: number, id: string, opId: string, end?: { x: Point; out: Point; back: number }): Brep {
   if (clip.kind === 'plane') {
-    const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : scale(clip.n, -1);
+    const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : neg(clip.n);
     return booleanAnalytic(tool, halfSpace(clip.o, away, size, `${id}_clip`), 'difference', { id: opId });
   }
   if (clip.kind === 'cone') {
-    const a = unit(clip.a), dk = sub(kept, clip.c), hk = dot(dk, a), rhok = len(sub(dk, scale(a, hk)));
+    const a = unit(clip.a), dk = sub(kept, clip.c), hk = dot(dk, a), rhok = dist(dk, scale(a, hk));
     const inside = hk > 0 && rhok < clip.r0 + clip.slope * hk;
     const hMax = Math.max(hk + size, 4 * size);
     const rMax = clip.r0 + clip.slope * hMax;
     const refDir = sub(end?.x ?? kept, clip.c);
-    const rad0 = sub(refDir, scale(a, dot(refDir, a)));
+    const rad0 = subScaled(refDir, a, dot(refDir, a));
     const e1 = len(rad0) > 1e-12 ? unit(rad0) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a));
     const e3 = cross(e1, a);
     const rawCone = revolveProfile({
@@ -462,7 +463,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
     return clipNearEnd(tool, cone, inside, size, id, opId, end);
   }
   if (clip.kind === 'sphere') {
-    const inside = len(sub(kept, clip.c)) < clip.r;
+    const inside = dist(kept, clip.c) < clip.r;
     if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a sphere of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
     const refDir = sub(end?.x ?? kept, clip.c);
     const e1 = len(refDir) > 1e-12 ? unit(refDir) : ([1, 0, 0] as Point);
@@ -484,11 +485,11 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
     });
     return clipNearEnd(tool, sph, inside, size, id, opId, end);
   }
-  const a = unit(clip.a), d = sub(kept, clip.c), inside = len(sub(d, scale(a, dot(d, a)))) < clip.r;
+  const a = unit(clip.a), d = sub(kept, clip.c), inside = dist(d, scale(a, dot(d, a))) < clip.r;
   if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
   // (Its faces split where the body's faces on that cylinder are — at their seams — so the pieces the tool lays on the
   // body's cylinder match the body's own, not straddle a seam of it.)
-  const e1 = clip.seams.length ? unit(sub(clip.seams[0], scale(a, dot(clip.seams[0], a)))) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1), dc = dot(sub(kept, clip.c), a);
+  const e1 = clip.seams.length ? unit(subScaled(clip.seams[0], a, dot(clip.seams[0], a))) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1), dc = dotSub(kept, clip.c, a);
   const angleTol = Math.max(1e-5, 1e-5 / Math.max(clip.r, 1e-6));
   const rawAngles = clip.seams.map(q => {
     let t = ((Math.atan2(dot(q, e2), dot(q, e1)) % TAU) + TAU) % TAU;
@@ -503,7 +504,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
   if (!angles.length) angles.push(0);
   const outer = angles.map(t => ({ kind: 'arc' as const, start: [clip.r * Math.cos(t), clip.r * Math.sin(t)] as XY, center: [0, 0] as XY, direction: 'ccw' as const }));
   const prism = brepFromPrismatic(prismaticFromProfile({ outer, height: size, from: 0, tag: `${id}_cyl` }), { id: `${id}_cyl` });
-  const cyl = transformBrep(prism, { matrix: [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], offset: add(clip.c, scale(a, dc - size / 2)) as Point });
+  const cyl = transformBrep(prism, { matrix: [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], offset: addScaled(clip.c, a, dc - size / 2) as Point });
   // (Only near this end: beyond a plane `back` in from it along the edge, the cylinder's far side — a whole-tool cut would
   // trim the tool's other end too, where it may lie across a seam of the body's faces.)
   return clipNearEnd(tool, cyl, inside, size, id, opId, end);
@@ -518,11 +519,11 @@ export function halfSpace(o: Point, n: Point, size: number, id: string): Brep {
  *  singularity of an equal-radius cylinder intersection / Steinmetz Saddle, #5302), evaluate
  *  interior parameters along the edge curve and return the sharpest dihedral sample. */
 export function generalInto(first: { e: Edge; reversed: boolean }, usesOf: Map<string, Use[]>, ends: Ends): { n: Point; w: Point }[] {
-  const [E0, E1] = ends(first.e), X0 = first.reversed ? E1.x : E0.x, own = first.reversed ? scale(E1.out, -1) : E0.out;
+  const [E0, E1] = ends(first.e), X0 = first.reversed ? E1.x : E0.x, own = first.reversed ? neg(E1.out) : E0.out;
   const uses = usesOf.get(first.e.id)!;
   const evalAt = (X: Point, tangent: Point) => uses.map(u => {
     const n = sheetNormal(u.face, X);
-    return { n, w: unit(cross(n, u.sense === 'forward' ? tangent : scale(tangent, -1))) };
+    return { n, w: unit(cross(n, u.sense === 'forward' ? tangent : neg(tangent))) };
   });
   let best = evalAt(X0, own);
   if (best.length === 2 && dot(best[0].w, best[1].w) <= -1 + 1e-5) {
@@ -563,12 +564,12 @@ export function cornerJoin(e: Edge, o: Edge, v: string, usesOf: Map<string, Use[
   const k = (atVertex.get(v) ?? []).filter(x => x.id !== e.id && x.id !== o.id && (usesOf.get(x.id) ?? []).length === 2 && (usesOf.get(x.id) ?? []).every(u => u.face.id === before || u.face.id === next));
   if (k.length !== 1 || chain.has(k[0].id)) return null;
   // (Into each face, square to an edge at one of its ends: the edge's own direction there, as `generalInto`.)
-  const into = (x: Edge, at: string) => { const [E0, E1] = ends(x), end = E0.v === at ? E0 : E1, own = end === E0 ? E0.out : scale(E1.out, -1);
-    return { x: end.x, out: end.out, sides: usesOf.get(x.id)!.map(u => { const n = sheetNormal(u.face, end.x); return { n, w: unit(cross(n, u.sense === 'forward' ? own : scale(own, -1))) }; }) }; };
+  const into = (x: Edge, at: string) => { const [E0, E1] = ends(x), end = E0.v === at ? E0 : E1, own = end === E0 ? E0.out : neg(E1.out);
+    return { x: end.x, out: end.out, sides: usesOf.get(x.id)!.map(u => { const n = sheetNormal(u.face, end.x); return { n, w: unit(cross(n, u.sense === 'forward' ? own : neg(own))) }; }) }; };
   const ie = into(e, v), io = into(o, v), ik = into(k[0], v), si = usesOf.get(e.id)!.findIndex(u => u.face.id === shared[0]);
   // (Not where o carries e on, nor across a smooth edge — a seam between halves of one surface — and only where o leaves
   // v clearly into the side away from the shared face.)
-  if (dot(io.out, ie.out) <= -1 + 1e-9 || len(sub(ik.sides[0].n, ik.sides[1].n)) < 1e-9 || !(dot(io.out, ie.sides[si].w) < -1e-6)) return null;
+  if (dot(io.out, ie.out) <= -1 + 1e-9 || dist(ik.sides[0].n, ik.sides[1].n) < 1e-9 || !(dot(io.out, ie.sides[si].w) < -1e-6)) return null;
   const convex = convexAt(ie.sides);
   if (convexAt(io.sides) !== convex || convexAt(ik.sides) === convex) return null;
   return { e: e.id, shared: shared[0], edge: k[0], before, next };
@@ -609,7 +610,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
     else if (A.has(G.id) || B.has(F.id)) { toA = G; toB = F; }
     else {
       const V = reversed ? ends(e)[1].x : ends(e)[0].x, nA = normalAt(sideA.at(-1)!, V);
-      [toA, toB] = len(sub(normalAt(F, V), nA)) <= len(sub(normalAt(G, V), nA)) ? [F, G] : [G, F];
+      [toA, toB] = dist(normalAt(F, V), nA) <= dist(normalAt(G, V), nA) ? [F, G] : [G, F];
     }
     if (!A.has(toA.id)) { A.add(toA.id); sideA.push(toA); }
     if (!B.has(toB.id)) { B.add(toB.id); sideB.push(toB); }
@@ -644,7 +645,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
   }
   let chamfer: RingChamfer | undefined;
   if (chamferProfile) {
-    const alpha = Math.acos(Math.max(-1, Math.min(1, dot(into[0].w, into[1].w))));
+    const alpha = Math.acos(clamp(dot(into[0].w, into[1].w), -1, 1));
     if (alpha > Math.PI - 1e-6) refuse('SELECTION', `[TANGENT_FACES] edge ${names[0]}: its faces meet tangentially; there is no corner to finish`);
     const [dA, dB] = chamferLegs(sideA[0].name, sideB[0].name, alpha, r, chamferProfile, names[0]);
     const baseA = (sideA[0].name ?? '').replace(/#\d+$/, ''), baseB = (sideB[0].name ?? '').replace(/#\d+$/, '');
@@ -652,7 +653,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
     chamfer = chamferProfile.angle !== undefined ? { dA, dB, angle: chamferProfile.angle, firstIsA } : { dA, dB };
   }
   // (The corners where the ball rolls round an edge: after which of the loop's edges, and on which side that edge stands.)
-  const faceOf = new Map(body.faces.map(f => [f.id, f])), corners: CornerInput[] = [];
+  const faceOf = indexById(body.faces), corners: CornerInput[] = [];
   for (let k = 0; k < (options.closed === false ? loop.length - 1 : loop.length); k++) {
     const c = cornerOf.get(`${loop[k].e.id}|${loop[(k + 1) % loop.length].e.id}`);
     if (!c) continue;
@@ -674,7 +675,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
  * were applied in.
  */
 export function renumbered(brep: Brep, id: string): Brep {
-  const loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c])), edges = new Map(brep.edges.map(e => [e.id, e]));
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
   const centre = (f: Brep['faces'][number]): Point => {
     const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
     for (const l of f.loops) for (const c of loops.get(l)!.coedges) for (const q of edges.get(coedges.get(c)!.edge)!.curve.controlPoints) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }

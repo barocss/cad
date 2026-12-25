@@ -2,6 +2,7 @@ import { BrepError } from './brep-core.js';
 import { turn, type Triangle } from './brep-planar-boundary.js';
 import type { NativeMeshPreparationGuard } from './tessellate-edges.js';
 import type { XY } from '../types.js';
+import { clamp } from '../core/vec3.js';
 
 
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
@@ -33,8 +34,8 @@ function gridOf(pts: readonly XY[], ring: readonly number[], x0: number, y0: num
   }
   return g;
 }
-const gridCol = (g: PointGrid, x: number) => Math.min(g.nx - 1, Math.max(0, Math.floor((x - g.x0) / g.cell)));
-const gridRow = (g: PointGrid, y: number) => Math.min(g.ny - 1, Math.max(0, Math.floor((y - g.y0) / g.cell)));
+const gridCol = (g: PointGrid, x: number) => clamp(Math.floor((x - g.x0) / g.cell), 0, g.nx - 1);
+const gridRow = (g: PointGrid, y: number) => clamp(Math.floor((y - g.y0) / g.cell), 0, g.ny - 1);
 const gridKey = (g: PointGrid, x: number, y: number) => gridRow(g, y) * g.nx + gridCol(g, x);
 /** One occurrence of point j taken off the grid (it left the ring). */
 function gridRemove(g: PointGrid, pts: readonly XY[], j: number): void {
@@ -193,12 +194,12 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
       orderDirty = false;
     };
 
-    const gRes = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(pts.length))));
+    const gRes = clamp(Math.ceil(Math.sqrt(pts.length)), 1, 256);
     const gCell = Math.max(x1 - x0, y1 - y0, 1e-300) / gRes;
     const gNx = Math.floor((x1 - x0) / gCell) + 1;
     const gNy = Math.floor((y1 - y0) / gCell) + 1;
-    const gCol = (x: number) => Math.min(gNx - 1, Math.max(0, Math.floor((x - x0) / gCell)));
-    const gRow = (y: number) => Math.min(gNy - 1, Math.max(0, Math.floor((y - y0) / gCell)));
+    const gCol = (x: number) => clamp(Math.floor((x - x0) / gCell), 0, gNx - 1);
+    const gRow = (y: number) => clamp(Math.floor((y - y0) / gCell), 0, gNy - 1);
 
     // Active ring node grid (stores linked-list node IDs so duplicate bridge occurrences stay distinct).
     const vCells = new Array<number[] | undefined>(gNx * gNy);

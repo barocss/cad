@@ -1,3 +1,5 @@
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { clamp } from '../core/vec3.js';
 // #1579: Open CAD Visual Node-Programming Engine, Bidirectional TypeScript Sync & Sandboxed Plugin SDK
 
 export type PluginCapability = 'read-geometry' | 'emit-features' | 'read-parameters' | 'export-mesh';
@@ -391,7 +393,7 @@ export class CadNodeGraphEngine {
         const raw = Number(cfg.value ?? cfg.defaultValue ?? 0);
         const min = cfg.min !== undefined ? Number(cfg.min) : -Infinity;
         const max = cfg.max !== undefined ? Number(cfg.max) : Infinity;
-        return Math.min(max, Math.max(min, raw));
+        return clamp(raw, min, max);
       },
     });
     this.registry.set('math.add', {
@@ -424,7 +426,7 @@ export class CadNodeGraphEngine {
         const v = Number(inputs.value ?? cfg.value ?? 0);
         const min = Number(inputs.min ?? cfg.min ?? 0);
         const max = Number(inputs.max ?? cfg.max ?? 100);
-        return Math.min(max, Math.max(min, v));
+        return clamp(v, min, max);
       },
     });
     this.registry.set('math.sin', {
@@ -656,7 +658,7 @@ export class CadNodeGraphEngine {
       throw new Error(`Node count ${graph.nodes.length} exceeds sandbox limit (${this.limits.maxNodes})`);
     }
 
-    const byId = new Map(graph.nodes.map(n => [n.id, n]));
+    const byId = indexById(graph.nodes);
     const inDegree = new Map<string, number>();
     const outgoing = new Map<string, CadGraphEdge[]>();
     const incoming = new Map<string, CadGraphEdge[]>();
@@ -759,7 +761,7 @@ export class CadNodeGraphEngine {
  * Deterministically compiles a visual CadNodeGraph into FeatureScript-style TypeScript source.
  */
 export function compileNodeGraphToTypeScript(graph: CadNodeGraph): string {
-  const byId = new Map(graph.nodes.map(n => [n.id, n]));
+  const byId = indexById(graph.nodes);
   const inDegree = new Map<string, number>();
   const outgoing = new Map<string, CadGraphEdge[]>();
   const incoming = new Map<string, CadGraphEdge[]>();

@@ -1,5 +1,5 @@
 import { maxOf } from '../core/extent.js';
-import { add, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dot, len, sub, addScaled } from '../core/vec3.js';
 import { buildProfileLoop, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
@@ -54,7 +54,7 @@ export function fittedOpeningTracks(tracks: Four<Curve>, uv: Four<XY>, id: strin
       u * t + s * v, (1 - u) * t + (1 - s) * v].map(w => w / 2);
     const zero: Point = [0, 0, 0];
     const controlPoints = tracks[0].controlPoints.map((_, k) =>
-      tracks.reduce((p, track, i) => add(p, scale(track.controlPoints[k], weights[i])), zero));
+      tracks.reduce((p, track, i) => addScaled(p, track.controlPoints[k], weights[i]), zero));
     return { ...tracks[0], id: name, controlPoints };
   };
   return {

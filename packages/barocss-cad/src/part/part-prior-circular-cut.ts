@@ -4,6 +4,7 @@ import type { Part } from './part-types.js';
 import type { Tools } from './part-model.js';
 import type { Point } from '../types.js';
 import { priorCutRectangle } from './part-prior-rectangular-cut.js';
+import { clamp } from '../core/vec3.js';
 
 export type PriorCircularCut = {
   stock: Part;
@@ -59,7 +60,7 @@ export function certifyPriorCircularPlacements(prior: PriorCircularCut, offsets:
   const insideRectangle = (rect: Rectangle) =>
     rect.min.every((v, i) => v - box.min[i] > margin && box.max[i] - rect.max[i] > margin);
   const separateCircleRect = (c: Circle, rect: Rectangle) =>
-    Math.hypot(...c.center.map((v, i) => v - Math.max(rect.min[i], Math.min(rect.max[i], v)))) > c.radius + margin;
+    Math.hypot(...c.center.map((v, i) => v - clamp(v, rect.min[i], rect.max[i]))) > c.radius + margin;
   const separateRectangles = (a: Rectangle, b: Rectangle) =>
     [0, 1].some(axis => b.min[axis] - a.max[axis] > margin || a.min[axis] - b.max[axis] > margin);
   const separateCircles = (a: Circle, b: Circle) =>

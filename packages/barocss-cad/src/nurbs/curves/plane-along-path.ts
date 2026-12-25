@@ -3,7 +3,7 @@
 import { KernelError } from '../../core/barocss-error.js';
 import { curveD1Evaluator } from '../../core/derivatives.js';
 import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, neg } from '../../core/vec3.js';
 import type { Curve, Point } from '../../types.js';
 
 export const PlaneAlongPathDiagnosticCode = Object.freeze({
@@ -121,24 +121,24 @@ function normalizeCurveDomain(curve: Curve): NormalizedCurveDomain {
   let toNorm: (u: number) => number;
   let fromNorm: (tau: number) => number;
   if (Number.isFinite(uSpan) && uSpan > 0) {
-    toNorm = u => (u <= uMin ? 0 : u >= uMax ? 1 : Math.min(1, Math.max(0, (u - uMin) / uSpan)));
+    toNorm = u => (u <= uMin ? 0 : u >= uMax ? 1 : clamp((u - uMin) / uSpan, 0, 1));
     fromNorm = tau => {
       if (tau <= 0) return uMin;
       if (tau >= 1) return uMax;
       const raw = tau <= 0.5 ? uMin + tau * uSpan : uMax - (1 - tau) * uSpan;
-      return Math.min(uMax, Math.max(uMin, raw));
+      return clamp(raw, uMin, uMax);
     };
   } else {
     const scaleFactor = Math.max(Math.abs(uMin), Math.abs(uMax));
     const u0s = uMin / scaleFactor;
     const u1s = uMax / scaleFactor;
     const spanS = u1s - u0s;
-    toNorm = u => (u <= uMin ? 0 : u >= uMax ? 1 : Math.min(1, Math.max(0, (u / scaleFactor - u0s) / spanS)));
+    toNorm = u => (u <= uMin ? 0 : u >= uMax ? 1 : clamp((u / scaleFactor - u0s) / spanS, 0, 1));
     fromNorm = tau => {
       if (tau <= 0) return uMin;
       if (tau >= 1) return uMax;
       const s = tau <= 0.5 ? u0s + tau * spanS : u1s - (1 - tau) * spanS;
-      return Math.min(uMax, Math.max(uMin, s * scaleFactor));
+      return clamp(s * scaleFactor, uMin, uMax);
     };
   }
 
@@ -203,7 +203,7 @@ function integrateG5(
   const half = 0.5 * width;
   const mid = a + half;
   if (!(mid > a && mid < b)) {
-    const chord = len(sub(evalPt(b), evalPt(a)));
+    const chord = dist(evalPt(b), evalPt(a));
     if (!Number.isFinite(chord)) fail('DEGENERATE', 'Curve segment length is not finite.');
     return chord;
   }
@@ -226,7 +226,7 @@ function integratePair(
   const half = 0.5 * width;
   const mid = a + half;
   if (!(mid > a && mid < b)) {
-    const chord = len(sub(evalPt(b), evalPt(a)));
+    const chord = dist(evalPt(b), evalPt(a));
     if (!Number.isFinite(chord)) fail('DEGENERATE', 'Curve segment length is not finite.');
     return { q3: chord, q5: chord, err: 0 };
   }
@@ -246,7 +246,7 @@ function integratePair(
   const pA = evalPt(a);
   const pMid = evalPt(mid);
   const pB = evalPt(b);
-  const twoChord = len(sub(pMid, pA)) + len(sub(pB, pMid));
+  const twoChord = dist(pMid, pA) + dist(pB, pMid);
   if (!Number.isFinite(twoChord)) fail('DEGENERATE', 'Curve segment chord length is not finite.');
   const chordShortfall = Math.max(0, twoChord - q5);
   return { q3, q5, err: Math.max(Math.abs(q5 - q3), chordShortfall) };
@@ -303,7 +303,7 @@ function measureNormalizedArcLength(normCurve: Curve, tol: number): CurveArcLeng
       const mid = 0.5 * (p.u0 + p.u1);
       if (!(mid > p.u0 && mid < p.u1)) {
         // Floating-point underflow of parameter interval: use geometric chord fallback
-        const chord = len(sub(evalPt(p.u1), evalPt(p.u0)));
+        const chord = dist(evalPt(p.u1), evalPt(p.u0));
         refined.push({ ...p, length: Math.max(p.length, chord), err: 0 });
         continue;
       }
@@ -346,7 +346,7 @@ export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveAr
   } catch (cause) {
     fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
   }
-  const tol = Math.min(1e-4, Math.max(1e-11, toleranceMm));
+  const tol = clamp(toleranceMm, 1e-11, 1e-4);
   const norm = normalizeCurveDomain(curve);
   const normTable = measureNormalizedArcLength(norm.normCurve, tol);
   if (norm.isIdentity) return normTable;
@@ -496,7 +496,7 @@ function evalSpanState(
   if (direct) return { point, tangent: direct };
 
   for (const frac of epsSteps) {
-    const shifted = Math.min(spanHi, Math.max(spanLo, u + dir * frac * width));
+    const shifted = clamp(u + dir * frac * width, spanLo, spanHi);
     if (shifted > spanLo && shifted < spanHi) {
       const t = tryTangent(shifted);
       if (t) return { point, tangent: t };
@@ -515,17 +515,17 @@ function evalSpanState(
 function transportAcrossCorner(r: Point, tFrom: Point, tTo: Point): Point {
   const axis = cross(tFrom, tTo);
   const sinA = len(axis);
-  const cosA = Math.max(-1, Math.min(1, dot(tFrom, tTo)));
+  const cosA = clamp(dot(tFrom, tTo), -1, 1);
   let next = r;
   if (sinA > 1e-12) {
     const k = scale(axis, 1 / sinA);
     // Rodrigues rotation formula: r*cosA + (k x r)*sinA + k*(k.r)*(1 - cosA)
-    next = add(add(scale(r, cosA), scale(cross(k, r), sinA)), scale(k, dot(k, r) * (1 - cosA)));
+    next = addScaled(add(scale(r, cosA), scale(cross(k, r), sinA)), k, dot(k, r) * (1 - cosA));
   } else if (cosA < 0) {
     // 180-degree reversal: reflect across r's orthogonal plane (keep r unchanged, since r is already perpendicular to tFrom = -tTo).
     next = r;
   }
-  const orth = sub(next, scale(tTo, dot(next, tTo)));
+  const orth = subScaled(next, tTo, dot(next, tTo));
   const ol = len(orth);
   return ol > 1e-12 ? [orth[0] / ol, orth[1] / ol, orth[2] / ol] : r;
 }
@@ -535,12 +535,12 @@ function doubleReflectionStep(p0: Point, t0: Point, r0: Point, p1: Point, t1: Po
   const v1 = sub(p1, p0);
   const c1 = dot(v1, v1);
   if (c1 <= 1e-24) return transportAcrossCorner(r0, t0, t1);
-  const rL = sub(r0, scale(v1, (2 / c1) * dot(v1, r0)));
-  const tL = sub(t0, scale(v1, (2 / c1) * dot(v1, t0)));
+  const rL = subScaled(r0, v1, (2 / c1) * dot(v1, r0));
+  const tL = subScaled(t0, v1, (2 / c1) * dot(v1, t0));
   const v2 = sub(t1, tL);
   const c2 = dot(v2, v2);
-  const rNext = c2 > 1e-24 ? sub(rL, scale(v2, (2 / c2) * dot(v2, rL))) : rL;
-  const orth = sub(rNext, scale(t1, dot(rNext, t1)));
+  const rNext = c2 > 1e-24 ? subScaled(rL, v2, (2 / c2) * dot(v2, rL)) : rL;
+  const orth = subScaled(rNext, t1, dot(rNext, t1));
   const ol = len(orth);
   if (ol <= 1e-12) return transportAcrossCorner(r0, t0, t1);
   return [orth[0] / ol, orth[1] / ol, orth[2] / ol];
@@ -558,7 +558,7 @@ function initialRmfX(t0: Point, referenceDirection?: Point): Point {
       fail('INPUT', 'referenceDirection must be a non-zero finite [x, y, z] vector.');
     }
     const refUnit = unit(referenceDirection);
-    const proj = sub(refUnit, scale(t0, dot(refUnit, t0)));
+    const proj = subScaled(refUnit, t0, dot(refUnit, t0));
     const pl = len(proj);
     if (pl > 1e-6) return [proj[0] / pl, proj[1] / pl, proj[2] / pl];
   }
@@ -607,7 +607,7 @@ function transportRmfToParameter(
         if (nextU <= curU) continue;
         const isSpanEnd = nextU === segEnd;
         const nextState = evalSpanState(evalPt, evalD1, nextU, a, b, isSpanEnd ? 'left' : 'right');
-        const cosAngle = Math.max(-1, Math.min(1, dot(curState.tangent, nextState.tangent)));
+        const cosAngle = clamp(dot(curState.tangent, nextState.tangent), -1, 1);
         const turnRad = Math.acos(cosAngle);
         if (turnRad > MAX_TURN_RAD && stepCount < MAX_RMF_STEPS && nextU - curU > 1e-10 * (b - a)) {
           const midU = 0.5 * (curU + nextU);
@@ -677,7 +677,7 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
     fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
   }
   const tolMm = options.toleranceMm !== undefined
-    ? Math.min(1e-4, Math.max(1e-11, options.toleranceMm))
+    ? clamp(options.toleranceMm, 1e-11, 1e-4)
     : 1e-8;
   const norm = normalizeCurveDomain(curve);
   const table = measureNormalizedArcLength(norm.normCurve, tolMm);
@@ -693,13 +693,13 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
     if (d > table.totalLength + 1e-6) {
       fail('RANGE', `distanceMm (${d} mm) exceeds path arc length (${table.totalLength.toFixed(6)} mm).`);
     }
-    const clampedD = Math.min(table.totalLength, Math.max(0, d));
+    const clampedD = clamp(d, 0, table.totalLength);
     sTarget = fromEnd ? table.totalLength - clampedD : clampedD;
   } else {
     const ratio = fromEnd ? 1 - options.t! : options.t!;
     sTarget = ratio * table.totalLength;
   }
-  sTarget = Math.min(table.totalLength, Math.max(0, sTarget));
+  sTarget = clamp(sTarget, 0, table.totalLength);
 
   const evalPt = curveEvaluator(norm.normCurve);
   const evalD1 = curveD1Evaluator(norm.normCurve);
@@ -733,7 +733,7 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
       breaks[spanCount],
       'left',
     );
-    const seamGap = len(sub(endState.point, startState.point));
+    const seamGap = dist(endState.point, startState.point);
     const seamCos = dot(startState.tangent, endState.tangent);
     if (seamGap <= Math.max(1e-6, 1e-6 * table.totalLength) && seamCos >= 1 - 1e-6) {
       const fullLoop =
@@ -750,7 +750,7 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
         } else {
           const thetaCorr = -ratio * holonomyRad;
           const curY = unit(cross(curState.tangent, curX));
-          curX = add(scale(curX, Math.cos(thetaCorr)), scale(curY, Math.sin(thetaCorr)));
+          curX = addScaled(scale(curX, Math.cos(thetaCorr)), curY, Math.sin(thetaCorr));
         }
       }
     }
@@ -774,8 +774,8 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
         cause,
       );
     }
-    const paramErrMm = len(sub(origin, origPoint));
-    const paramTolMm = Math.min(1e-3, Math.max(1e-6, 0.25 * Math.min(sTarget, table.totalLength - sTarget)));
+    const paramErrMm = dist(origin, origPoint);
+    const paramTolMm = clamp(0.25 * Math.min(sTarget, table.totalLength - sTarget), 1e-6, 1e-3);
     if (!Number.isFinite(paramErrMm) || paramErrMm > paramTolMm) {
       fail(
         'DEGENERATE',
@@ -784,11 +784,11 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
     }
   }
 
-  let normal: Point = flip ? scale(curState.tangent, -1) : curState.tangent;
-  let xAxis: Point = flip ? scale(curX, -1) : curX;
+  let normal: Point = flip ? neg(curState.tangent) : curState.tangent;
+  let xAxis: Point = flip ? neg(curX) : curX;
   // Final Gram-Schmidt orthogonalization & right-handed Y.
   normal = unit(normal);
-  xAxis = unit(sub(xAxis, scale(normal, dot(xAxis, normal))));
+  xAxis = unit(subScaled(xAxis, normal, dot(xAxis, normal)));
   let yAxis = unit(cross(normal, xAxis));
 
   const cleanedN = cleanVector(normal);

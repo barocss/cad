@@ -681,141 +681,76 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       };
     }
 
-    case 'keyhole-slot': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'keyhole-slot target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'keyhole-slot requires a planar face name');
-      const center = xy(f.center as CadPartPoint2, 'center');
-      const style = (f.style ?? 'through') as KeyholeSlotStyle;
-      if (style !== 'through' && style !== 'stepped') {
-        fail('PARAMETER', `keyhole-slot style must be through or stepped (got ${String(style)})`);
-      }
-      const headDiameter = dim(f.headDiameter as CadPartDim, 'headDiameter', true);
-      const neckWidth = dim(f.neckWidth as CadPartDim, 'neckWidth', true);
-      const slotLength = dim(f.slotLength as CadPartDim, 'slotLength', true);
-      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
-      const ledgeThickness = f.ledgeThickness === undefined ? 2 : dim(f.ledgeThickness as CadPartDim, 'ledgeThickness', style === 'stepped');
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'keyhole-slot angle must be a finite number');
-
-      const source = target[0];
-      return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'keyhole-slot target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
-        const built = buildKeyholeSlotTools(
-          brep,
-          frame,
-          { center, style, headDiameter, neckWidth, slotLength, depth, ledgeThickness, angleDeg },
-          at,
-          fail,
-        );
-        const final = runWithPinchRelief(
-          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, built.cutters, reliefMM, boolean, empty, `${at}_kh`),
-          brepOf,
-          empty,
-          exactVolume,
-          at,
-        );
-        return {
-          kind: 'solid',
-          parts: [{
-            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'keyhole-slot', fail),
-            patternSteps: final.patternSteps,
-          }],
-        };
-      };
-    }
-
-    case 'captive-nut-slot': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'captive-nut-slot target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'captive-nut-slot requires a planar face name');
-      const center = xy(f.center as CadPartPoint2, 'center');
-      const entry = (f.entry ?? 'top') as CaptiveNutEntry;
-      if (entry !== 'top' && entry !== 'side') {
-        fail('PARAMETER', `captive-nut-slot entry must be top or side (got ${String(entry)})`);
-      }
-      const acrossFlats = dim(f.acrossFlats as CadPartDim, 'acrossFlats', true);
-      const nutDepth = dim(f.nutDepth as CadPartDim, 'nutDepth', true);
-      const boltDiameter = f.boltDiameter === undefined ? 0 : dim(f.boltDiameter as CadPartDim, 'boltDiameter');
-      const seatDepth = f.seatDepth === undefined ? 2.0 : dim(f.seatDepth as CadPartDim, 'seatDepth', entry === 'side');
-      const slotLength = f.slotLength === undefined ? 18 : dim(f.slotLength as CadPartDim, 'slotLength', entry === 'side');
-      const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'captive-nut-slot angle must be a finite number');
-
-      const source = target[0];
-      return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'captive-nut-slot target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
-        const built = buildCaptiveNutSlotTools(
-          brep,
-          frame,
-          { center, entry, acrossFlats, nutDepth, boltDiameter, seatDepth, slotLength, depth, angleDeg },
-          at,
-          fail,
-        );
-        const final = runWithPinchRelief(
-          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, built.cutters, reliefMM, boolean, empty, `${at}_cn`),
-          brepOf,
-          empty,
-          exactVolume,
-          at,
-        );
-        return {
-          kind: 'solid',
-          parts: [{
-            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'captive-nut-slot', fail),
-            patternSteps: final.patternSteps,
-          }],
-        };
-      };
-    }
-
+    case 'keyhole-slot':
+    case 'captive-nut-slot':
     case 'panel-cutout': {
+      const kind = f.kind as 'keyhole-slot' | 'captive-nut-slot' | 'panel-cutout';
       const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'panel-cutout target must be one nonempty solid');
+      if (target.length !== 1) fail('REFERENCE', `${kind} target must be one nonempty solid`);
       const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'panel-cutout requires a planar face name');
+      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', `${kind} requires a planar face name`);
       const center = xy(f.center as CadPartPoint2, 'center');
-      const style = (f.style ?? 'double-d') as PanelCutoutStyle;
-      if (style !== 'double-d' && style !== 'd-flat' && style !== 'keyed') {
-        fail('PARAMETER', `panel-cutout style must be double-d, d-flat, or keyed (got ${String(style)})`);
-      }
-      const diameter = dim(f.diameter as CadPartDim, 'diameter', true);
-      const flatSpan = f.flatSpan === undefined ? diameter * 0.85 : dim(f.flatSpan as CadPartDim, 'flatSpan', style !== 'keyed');
-      const keyWidth = f.keyWidth === undefined ? 3.2 : dim(f.keyWidth as CadPartDim, 'keyWidth', style === 'keyed');
-      const keyDepth = f.keyDepth === undefined ? 1.8 : dim(f.keyDepth as CadPartDim, 'keyDepth', style === 'keyed');
-      const mountHoleDiameter = f.mountHoleDiameter === undefined ? 0 : dim(f.mountHoleDiameter as CadPartDim, 'mountHoleDiameter');
-      const mountHoleSpacing = f.mountHoleSpacing === undefined ? diameter + 10 : dim(f.mountHoleSpacing as CadPartDim, 'mountHoleSpacing', mountHoleDiameter > 0);
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
       const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'panel-cutout angle must be a finite number');
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', `${kind} angle must be a finite number`);
+
+      let buildCutters: (brep: Brep, frame: ReturnType<typeof resolveEnclosureFaceFrame>) => readonly Brep[];
+      let tagSuffix: string;
+
+      if (kind === 'keyhole-slot') {
+        const style = (f.style ?? 'through') as KeyholeSlotStyle;
+        if (style !== 'through' && style !== 'stepped') {
+          fail('PARAMETER', `keyhole-slot style must be through or stepped (got ${String(style)})`);
+        }
+        const headDiameter = dim(f.headDiameter as CadPartDim, 'headDiameter', true);
+        const neckWidth = dim(f.neckWidth as CadPartDim, 'neckWidth', true);
+        const slotLength = dim(f.slotLength as CadPartDim, 'slotLength', true);
+        const ledgeThickness = f.ledgeThickness === undefined ? 2 : dim(f.ledgeThickness as CadPartDim, 'ledgeThickness', style === 'stepped');
+        tagSuffix = `${at}_kh`;
+        buildCutters = (brep, frame) => buildKeyholeSlotTools(
+          brep, frame, { center, style, headDiameter, neckWidth, slotLength, depth, ledgeThickness, angleDeg }, at, fail,
+        ).cutters;
+      } else if (kind === 'captive-nut-slot') {
+        const entry = (f.entry ?? 'top') as CaptiveNutEntry;
+        if (entry !== 'top' && entry !== 'side') {
+          fail('PARAMETER', `captive-nut-slot entry must be top or side (got ${String(entry)})`);
+        }
+        const acrossFlats = dim(f.acrossFlats as CadPartDim, 'acrossFlats', true);
+        const nutDepth = dim(f.nutDepth as CadPartDim, 'nutDepth', true);
+        const boltDiameter = f.boltDiameter === undefined ? 0 : dim(f.boltDiameter as CadPartDim, 'boltDiameter');
+        const seatDepth = f.seatDepth === undefined ? 2.0 : dim(f.seatDepth as CadPartDim, 'seatDepth', entry === 'side');
+        const slotLength = f.slotLength === undefined ? 18 : dim(f.slotLength as CadPartDim, 'slotLength', entry === 'side');
+        tagSuffix = `${at}_cn`;
+        buildCutters = (brep, frame) => buildCaptiveNutSlotTools(
+          brep, frame, { center, entry, acrossFlats, nutDepth, boltDiameter, seatDepth, slotLength, depth, angleDeg }, at, fail,
+        ).cutters;
+      } else {
+        const style = (f.style ?? 'double-d') as PanelCutoutStyle;
+        if (style !== 'double-d' && style !== 'd-flat' && style !== 'keyed') {
+          fail('PARAMETER', `panel-cutout style must be double-d, d-flat, or keyed (got ${String(style)})`);
+        }
+        const diameter = dim(f.diameter as CadPartDim, 'diameter', true);
+        const flatSpan = f.flatSpan === undefined ? diameter * 0.85 : dim(f.flatSpan as CadPartDim, 'flatSpan', style !== 'keyed');
+        const keyWidth = f.keyWidth === undefined ? 3.2 : dim(f.keyWidth as CadPartDim, 'keyWidth', style === 'keyed');
+        const keyDepth = f.keyDepth === undefined ? 1.8 : dim(f.keyDepth as CadPartDim, 'keyDepth', style === 'keyed');
+        const mountHoleDiameter = f.mountHoleDiameter === undefined ? 0 : dim(f.mountHoleDiameter as CadPartDim, 'mountHoleDiameter');
+        const mountHoleSpacing = f.mountHoleSpacing === undefined ? diameter + 10 : dim(f.mountHoleSpacing as CadPartDim, 'mountHoleSpacing', mountHoleDiameter > 0);
+        tagSuffix = `${at}_pc`;
+        buildCutters = (brep, frame) => buildPanelCutoutTools(
+          brep, frame, { center, style, diameter, flatSpan, keyWidth, keyDepth, mountHoleDiameter, mountHoleSpacing, depth, angleDeg }, at, fail,
+        ).cutters;
+      }
 
       const source = target[0];
       return () => {
         const brep = brepOf({ solid: source.solid }, at);
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'panel-cutout target must be one closed solid');
+          fail('REFERENCE', `${kind} target must be one closed solid`);
         }
         const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
-        const built = buildPanelCutoutTools(
-          brep,
-          frame,
-          { center, style, diameter, flatSpan, keyWidth, keyDepth, mountHoleDiameter, mountHoleSpacing, depth, angleDeg },
-          at,
-          fail,
-        );
+        const cutters = buildCutters(brep, frame);
         const final = runWithPinchRelief(
-          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, built.cutters, reliefMM, boolean, empty, `${at}_pc`),
+          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, cutters, reliefMM, boolean, empty, tagSuffix),
           brepOf,
           empty,
           exactVolume,
@@ -824,7 +759,7 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
         return {
           kind: 'solid',
           parts: [{
-            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'panel-cutout', fail),
+            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, kind, fail),
             patternSteps: final.patternSteps,
           }],
         };

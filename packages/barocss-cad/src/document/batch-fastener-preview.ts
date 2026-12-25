@@ -1,3 +1,4 @@
+import { len, dot } from '../core/vec3.js';
 // #1311 / #1320: Batch Fastener Placement Proposal Preview, Dual-Endpoint Coaxiality Guard,
 // Exclusive 1-to-1 Hole Ownership, Revision-Guarded Commit & Atomic Selection.
 
@@ -174,7 +175,7 @@ function round6(v: number): number {
 }
 
 function normalize3(v: FastenerVec3): [number, number, number] {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  const l = len(v) || 1;
   return [v[0] / l, v[1] / l, v[2] / l];
 }
 
@@ -199,7 +200,7 @@ function measureDualEndpointAlignment(a: PlateThroughHole, b: PlateThroughHole):
 } {
   const ua = normalize3(a.axis);
   const ub = normalize3(b.axis);
-  const absDot = Math.min(1, Math.abs(ua[0] * ub[0] + ua[1] * ub[1] + ua[2] * ub[2]));
+  const absDot = Math.min(1, Math.abs(dot(ua, ub)));
   const angleErrorDeg = (Math.acos(absDot) * 180) / Math.PI;
 
   const entryOffsetMM = Math.max(

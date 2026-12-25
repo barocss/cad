@@ -1,5 +1,5 @@
 // Shared types, guards, and kernel diagnostics for B-rep edge fillets and chamfers.
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, type Brep } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -19,7 +19,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, neg } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
@@ -29,6 +29,7 @@ import {
   type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
 } from './edge-finish-reach.js';
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 
 export type FilletContinuity = 'tangent' | 'g1' | 'curvature' | 'g2';
@@ -63,7 +64,7 @@ export function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
     for (const u of uses) {
       const n = normalOf(u.geometry, x) ?? sheetNormal(u.face, x);
       if (!Number.isFinite(n[0]) || !Number.isFinite(n[1]) || !Number.isFinite(n[2]) || len(n) <= 1e-12) return;
-      const dir = u.sense === 'forward' ? tangent : scale(tangent, -1);
+      const dir = u.sense === 'forward' ? tangent : neg(tangent);
       const c = cross(n, dir);
       if (len(c) <= 1e-12) return;
       sides.push({ n: unit(n), w: unit(c) });
@@ -88,7 +89,7 @@ export function guardTangentEdges(body: Brep, names: readonly string[]): void {
     selectedIds.add(e.id);
   }
   const scaleMM = bodyScaleMM(body);
-  const faces = new Map(body.faces.map(f => [f.id, f])), loopFace = new Map(body.loops.map(l => [l.id, l.face]));
+  const faces = indexById(body.faces), loopFace = indexFieldById(body.loops, 'face');
   const geomCache = new Map<string, Geo>();
   const geom = (fid: string) => { let g = geomCache.get(fid); if (!g) { g = geoOf(faces.get(fid)!, scaleMM); geomCache.set(fid, g); } return g; };
   const usesOf = new Map<string, Use[]>();
@@ -220,7 +221,7 @@ export function named(tool: Brep, id: string, marker: Point | null): Brep {
     const g = faceGeometry(f);
     if (!marker) return g.kind === 'other' ? 0 : Infinity;
     if (g.kind === 'plane') return Math.abs(dot(g.n, sub(marker, g.o)));
-    if (g.kind === 'cylinder') { const d = sub(marker, g.c); return Math.abs(len(sub(d, scale(g.a, dot(d, g.a)))) - g.r); }
+    if (g.kind === 'cylinder') { const d = sub(marker, g.c); return Math.abs(dist(d, scale(g.a, dot(d, g.a))) - g.r); }
     return Infinity;
   };
   const d = tool.faces.map(off), least = Math.min(...d), size = Math.max(1, ...tool.vertices.flatMap(v => v.point.map(Math.abs)));

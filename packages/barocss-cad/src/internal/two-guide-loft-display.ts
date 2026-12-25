@@ -1,7 +1,8 @@
 import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import type { BrepMesh, BrepMeshFace } from '../brep/brep-tessellate.js';
-import { add, cross, dist, dot, len, lerp, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, triCross } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const nativeTwoGuideLofts = new WeakSet<Brep>();
 const targetErrorMM = 0.01;
@@ -68,7 +69,7 @@ function faceChart(face: BrepFace, uses: readonly BrepCoedge[], edges: ReadonlyM
   }
   const rows = s.controlPoints.map(row => row.map(p => sub(p, origin)));
   if (cap) {
-    const [[a, b], [c, d]] = rows, normal = cross(sub(c, a), sub(b, a));
+    const [[a, b], [c, d]] = rows, normal = triCross(a, c, b);
     const span = len(normal), roundoff = 256 * Number.EPSILON * Math.max(1, len(origin), len(a), len(b), len(c), len(d));
     if (!(span > 0 && Math.abs(dot(normal, sub(d, a))) <= roundoff * span)) return;
   }
@@ -76,8 +77,8 @@ function faceChart(face: BrepFace, uses: readonly BrepCoedge[], edges: ReadonlyM
 }
 
 function chartsOf(brep: Brep, edges: ReadonlyMap<string, BrepEdge>, origin: Point): FaceChart[] | undefined {
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const coedges = new Map(brep.coedges.map(use => [use.id, use]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
   const shell = brep.shells[0], body = brep.bodies[0];
   if (!shell.closed || body.kind !== 'solid' || shell.body !== body.id || body.shells.length !== 1 || body.shells[0] !== shell.id
     || shell.faces.length !== 6 || edges.size !== 12 || loops.size !== 6 || coedges.size !== 24) return;
@@ -215,7 +216,7 @@ function emitWall(mesh: MeshBuilder, chart: FaceChart, grid: DisplayGrid, sample
 }
 
 function emitCap(mesh: MeshBuilder, chart: FaceChart, samples: Samples, origin: Point, base: number, sign: number): boolean {
-  const [[a, b], [c, d]] = chart.rows, n = cross(sub(c, a), sub(b, a)), length = len(n);
+  const [[a, b], [c, d]] = chart.rows, n = triCross(a, c, b), length = len(n);
   if (!(length > 0 && Number.isFinite(length))) return false;
   const normal = scale(n, sign / length);
   addVertex(mesh, add(origin, lerp(a, d, 0.5)), normal);
@@ -233,8 +234,8 @@ export function tessellateTwoGuideLoftDisplay(brep: Brep): { mesh: BrepMesh; err
   if (!nativeTwoGuideLofts.has(brep) || brep.source.family !== 'loft' || brep.bodies.length !== 1 || brep.shells.length !== 1
     || brep.faces.length !== 6 || brep.loops.length !== 6 || brep.coedges.length !== 24 || brep.edges.length !== 12
     || brep.vertices.length !== 8) return;
-  const origin = brep.vertices[0].point, vertexPoints = new Map(brep.vertices.map(v => [v.id, v.point]));
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  const origin = brep.vertices[0].point, vertexPoints = indexFieldById(brep.vertices, 'point');
+  const edges = indexById(brep.edges);
   if (vertexPoints.size !== 8 || [...vertexPoints.values()].some(p => p.length !== 3 || !p.every(Number.isFinite))) return;
   const charts = chartsOf(brep, edges, origin);
   if (!charts) return;

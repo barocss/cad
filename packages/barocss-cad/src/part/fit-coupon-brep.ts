@@ -5,6 +5,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateCadPart } from './part-model.js';
 import type { CadPartDocument } from './part-types.js';
 import type { MeasuredSleeveCoupon, SleeveFitCouponVariant } from '../document/fit-coupon.js';
+import { dot } from '../core/vec3.js';
 
 function round6(v: number): number {
   return Math.round(v * 1e6) / 1e6;
@@ -92,7 +93,7 @@ export function measureSleeveCouponBrep(brep: Brep, insertionAxis: readonly [num
 
   for (const v of brep.vertices) {
     const p = v.point;
-    const z = p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2];
+    const z = dot(p, axis);
     const px = p[0] - z * axis[0];
     const py = p[1] - z * axis[1];
     const pz = p[2] - z * axis[2];

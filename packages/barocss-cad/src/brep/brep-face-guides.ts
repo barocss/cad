@@ -3,7 +3,7 @@
 import type { Brep } from './brep-core.js';
 import type { Point, Surface } from '../types.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, lerp } from '../core/vec3.js';
 
 interface Plane { origin: Point; normal: Point; tolerance: number }
 
@@ -58,7 +58,7 @@ export function nativeSubdFaceDirections(brep: Brep): Point[] {
 }
 
 interface NormalPoint { point: Point; normal: Point }
-const interpolate = (a: Point, b: Point, t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const interpolate = (a: Point, b: Point, t: number): Point => lerp(a, b, t);
 function edgeCrossing(a: NormalPoint, b: NormalPoint, d: Point): NormalPoint | null {
   // Canonical arithmetic shared by triangles and native patch endpoints.
   if (a.point[0] > b.point[0] || a.point[0] === b.point[0] && (a.point[1] > b.point[1] || a.point[1] === b.point[1] && a.point[2] > b.point[2])) return edgeCrossing(b, a, d);
@@ -74,7 +74,7 @@ export function normalRegionSegment(vertices: readonly NormalPoint[], directions
   const d = sub(directions[first], directions[second]), crossings: NormalPoint[] = [];
   for (let edge = 0; edge < 3; edge++) {
     const point = edgeCrossing(vertices[edge], vertices[(edge + 1) % 3], d);
-    if (point && !crossings.some(existing => len(sub(existing.point, point.point)) < 1e-12)) crossings.push(point);
+    if (point && !crossings.some(existing => dist(existing.point, point.point) < 1e-12)) crossings.push(point);
   }
   if (crossings.length !== 2) return null;
   const [a, b] = crossings;

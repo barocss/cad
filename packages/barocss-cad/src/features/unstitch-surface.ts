@@ -15,6 +15,7 @@ import {
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface UnstitchSurfaceSheetOptions {
   readonly id?: string;
@@ -200,11 +201,11 @@ export function unstitchSurfaceSheet(options: UnstitchSurfaceSheetOptions): Unst
   }
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
 
-  const faceById = new Map(src.faces.map(f => [f.id, f]));
-  const loopById = new Map(src.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(src.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(src.edges.map(e => [e.id, e]));
-  const vertexById = new Map(src.vertices.map(v => [v.id, v]));
+  const faceById = indexById(src.faces);
+  const loopById = indexById(src.loops);
+  const coedgeById = indexById(src.coedges);
+  const edgeById = indexById(src.edges);
+  const vertexById = indexById(src.vertices);
 
   const requested = options.faces?.filter(name => typeof name === 'string' && name.length > 0) ?? [];
   let detachedIds: string[];

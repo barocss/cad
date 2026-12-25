@@ -5,6 +5,8 @@
 // - WorkerComputePool: priority-scheduled, cooperatively cancellable parallel compute pool with
 //   pluggable WorkerTransport (Browser Web Worker, Node worker_threads, or in-process fallback)
 import { KernelError } from './barocss-error.js';
+import { indexById } from './kernel-ssot-utils.js';
+import { clamp } from './vec3.js';
 
 export const SHARED_ARENA_MAGIC = 0x42434144; // 'BCAD'
 export const SHARED_ARENA_HEADER_I32_COUNT = 8;
@@ -224,7 +226,7 @@ export class SharedGeometryArena {
   }
 
   setProgress(fraction: number): void {
-    const clamped = Math.max(0, Math.min(1, fraction));
+    const clamped = clamp(fraction, 0, 1);
     this.storeHeader(HDR_PROGRESS_PERMILLE, Math.round(clamped * 1000));
   }
 
@@ -605,7 +607,7 @@ export class WorkerComputePool {
     if (options.transports && options.transports.length > 0) {
       this.workers = [...options.transports];
     } else {
-      const count = Math.max(1, Math.min(32, Math.floor(options.workerCount ?? 4)));
+      const count = clamp(Math.floor(options.workerCount ?? 4), 1, 32);
       this.workers = Array.from({ length: count }, (_, idx) => this.createInProcessTransport(idx));
     }
     this.idleWorkers = [...this.workers];
@@ -783,7 +785,7 @@ export class WorkerComputePool {
         isCancelled: () => job.status === 'cancelled' || this.isShutdown,
         reportProgress: fraction => {
           if (job.status === 'running' && !this.isShutdown && Number.isFinite(fraction)) {
-            job.onProgress?.(Math.max(0, Math.min(1, fraction)));
+            job.onProgress?.(clamp(fraction, 0, 1));
           }
         },
       };
@@ -960,7 +962,7 @@ export class FeatureDagScheduler {
     telemetry?: FrameTimeTelemetry,
   ): Promise<FeatureDagResult<TResult>> {
     const t0 = performance.now();
-    const byId = new Map(nodes.map(n => [n.id, n]));
+    const byId = indexById(nodes);
     const inDegree = new Map<string, number>();
     const dependents = new Map<string, string[]>();
     for (const n of nodes) {

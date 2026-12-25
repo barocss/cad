@@ -2,7 +2,7 @@
 // seeding, damped SE(3) Levenberg-Marquardt closure, kinematic drives & limits, and exact residual reporting.
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
 import {
   definePartAnchor,
   deriveBboxAnchor,
@@ -54,6 +54,7 @@ import {
   kmc_resolveScrewLeadMm,
   propagateKinematicCouplers,
 } from './mechanical-couplers.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const DEG2RAD = Math.PI / 180;
 const FALLBACK_X: Point = Object.freeze([1, 0, 0]) as Point;
@@ -96,17 +97,17 @@ function evaluateWaypointStation(
   for (let i = 0; i < waypoints.length - 1; i++) {
     const p0 = waypoints[i] as Point;
     const p1 = waypoints[i + 1] as Point;
-    const d = len(sub(p1, p0));
+    const d = dist(p1, p0);
     segLens.push(d);
     total += d;
   }
   if (!(total > 1e-12)) {
     const p0 = waypoints[0] as Point;
     const n = unit(upAxis);
-    const tFallback: Point = Math.abs(n[0]) < 0.9 ? unit(sub([1, 0, 0], scale(n, n[0]))) : unit(sub([0, 1, 0], scale(n, n[1])));
+    const tFallback: Point = Math.abs(n[0]) < 0.9 ? unit(subScaled([1, 0, 0], n, n[0])) : unit(subScaled([0, 1, 0], n, n[1]));
     return { point: [p0[0], p0[1], p0[2]], tangent: tFallback, normal: n };
   }
-  const clamped = Math.max(0, Math.min(total, uMm));
+  const clamped = clamp(uMm, 0, total);
   let acc = 0;
   let segIdx = segLens.length - 1;
   let localT = 1;
@@ -114,7 +115,7 @@ function evaluateWaypointStation(
     const sl = segLens[i];
     if (clamped <= acc + sl || i === segLens.length - 1) {
       segIdx = i;
-      localT = sl > 1e-12 ? Math.max(0, Math.min(1, (clamped - acc) / sl)) : 0;
+      localT = sl > 1e-12 ? clamp((clamped - acc) / sl, 0, 1) : 0;
       break;
     }
     acc += sl;
@@ -128,10 +129,10 @@ function evaluateWaypointStation(
   ];
   const rawTan = sub(b, a);
   const tangent: Point = len(rawTan) > 1e-12 ? unit(rawTan) : [1, 0, 0];
-  let nProj = sub(upAxis, scale(tangent, dot(upAxis, tangent)));
+  let nProj = subScaled(upAxis, tangent, dot(upAxis, tangent));
   if (!(len(nProj) > 1e-9)) {
     const fb: Point = Math.abs(tangent[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
-    nProj = sub(fb, scale(tangent, dot(fb, tangent)));
+    nProj = subScaled(fb, tangent, dot(fb, tangent));
   }
   return { point, tangent, normal: unit(nProj) };
 }
@@ -183,7 +184,7 @@ function resolveTargetAnchor(
     const flip = target.flipNormal ? -1 : 1;
     const zAxis: Point = [base.zAxis[0] * flip, base.zAxis[1] * flip, base.zAxis[2] * flip];
     const off = target.offsetMm ?? 0;
-    const origin: Point = off !== 0 ? add(base.origin, scale(zAxis, off)) : base.origin;
+    const origin: Point = off !== 0 ? addScaled(base.origin, zAxis, off) : base.origin;
     return definePartAnchor({ name: fallbackName, origin, zAxis, xAxis: base.xAxis, kind: 'bbox-face' });
   }
   return definePartAnchor({
@@ -212,7 +213,7 @@ function kmc_buildMidplaneAnchor(
   const spanLen = len(span);
   const zAxis: Point = spanLen > 1e-12 ? scale(span, 1 / spanLen) : unit(a0.zAxis);
   const shift = mode === 'percent' ? (percent - 0.5) * spanLen + offsetMm : offsetMm;
-  const origin = shift !== 0 ? add(mid, scale(zAxis, shift)) : mid;
+  const origin = shift !== 0 ? addScaled(mid, zAxis, shift) : mid;
   return definePartAnchor({ name, origin, zAxis, kind: 'explicit' });
 }
 
@@ -228,11 +229,11 @@ function relativePoseFromFrames(
   const rad = spinDeg * DEG2RAD;
   const c = Math.cos(rad), s = Math.sin(rad);
   // Target frame on A after spin around A.z
-  const aXSpin: Point = add(scale(a.xAxis, c), scale(a.yAxis, s));
-  const aYSpin: Point = add(scale(a.xAxis, -s), scale(a.yAxis, c));
-  const targetZ: Point = orientation === 'aligned' ? a.zAxis : scale(a.zAxis, -1);
+  const aXSpin: Point = addScaled(scale(a.xAxis, c), a.yAxis, s);
+  const aYSpin: Point = addScaled(scale(a.xAxis, -s), a.yAxis, c);
+  const targetZ: Point = orientation === 'aligned' ? a.zAxis : neg(a.zAxis);
   const targetX: Point = aXSpin;
-  const targetY: Point = orientation === 'aligned' ? aYSpin : scale(aYSpin, -1);
+  const targetY: Point = orientation === 'aligned' ? aYSpin : neg(aYSpin);
 
   // R = [targetX targetY targetZ] * [b.x b.y b.z]^T
   const r00 = targetX[0] * b.xAxis[0] + targetY[0] * b.yAxis[0] + targetZ[0] * b.zAxis[0];
@@ -247,8 +248,8 @@ function relativePoseFromFrames(
   const rotation: Quat4 = mat3ToQuat(r00, r01, r02, r10, r11, r12, r20, r21, r22);
 
   const desiredOriginB = add(
-    add(a.origin, scale(a.zAxis, offsetMm)),
-    add(scale(a.xAxis, lateralOffsetMm[0]), scale(a.yAxis, lateralOffsetMm[1])),
+    addScaled(a.origin, a.zAxis, offsetMm),
+    addScaled(scale(a.xAxis, lateralOffsetMm[0]), a.yAxis, lateralOffsetMm[1]),
   );
   const rotatedBOrigin = rotateVecByQuat(rotation, b.origin);
   return {
@@ -324,7 +325,7 @@ function compileMate(
       if (!Number.isFinite(rawDeg)) {
         throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `angle mate "${mate.id}" angleDeg must be finite`);
       }
-      const alpha = Math.max(0, Math.min(Math.PI, Math.abs(rawDeg) * DEG2RAD));
+      const alpha = clamp(Math.abs(rawDeg) * DEG2RAD, 0, Math.PI);
       const solverMates: AssemblyMate3D[] = alpha <= 1e-7
         ? [{ id: mate.id, kind: 'parallel', bodyA, axisA: anchorA.zAxis, bodyB, axisB: anchorB.zAxis, orientation: 'aligned' }]
         : Math.PI - alpha <= 1e-7
@@ -584,8 +585,8 @@ function compileMate(
       const offsetMm = mate.offsetMm ?? 0;
       const lateralMm: readonly [number, number] = mate.lateralOffsetMm ?? [0, 0];
       const pointA = add(
-        add(anchorA.origin, scale(anchorA.zAxis, offsetMm)),
-        add(scale(anchorA.xAxis, lateralMm[0]), scale(anchorA.yAxis, lateralMm[1])),
+        addScaled(anchorA.origin, anchorA.zAxis, offsetMm),
+        addScaled(scale(anchorA.xAxis, lateralMm[0]), anchorA.yAxis, lateralMm[1]),
       );
       return {
         spec: mate,
@@ -614,11 +615,11 @@ function compileMate(
         const [minDeg, maxDeg] = mate.limitsDeg;
         if (angleDeg < minDeg - 1e-9 || angleDeg > maxDeg + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'universal', value: angleDeg, min: minDeg, max: maxDeg, unit: 'deg' });
-          if (clampLimits) angleDeg = Math.max(minDeg, Math.min(maxDeg, angleDeg));
+          if (clampLimits) angleDeg = clamp(angleDeg, minDeg, maxDeg);
         }
       }
       const rad = (angleDeg ?? 0) * DEG2RAD;
-      const pinAxisA: Point = add(scale(anchorA.xAxis, Math.cos(rad)), scale(anchorA.yAxis, Math.sin(rad)));
+      const pinAxisA: Point = addScaled(scale(anchorA.xAxis, Math.cos(rad)), anchorA.yAxis, Math.sin(rad));
       return {
         spec: mate,
         bodyA,
@@ -667,14 +668,14 @@ function compileMate(
         const [minMm, maxMm] = mate.limitsMm;
         if (axialOff < minMm - 1e-9 || axialOff > maxMm + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'cylindrical', value: axialOff, min: minMm, max: maxMm, unit: 'mm' });
-          if (clampLimits) axialOff = Math.max(minMm, Math.min(maxMm, axialOff));
+          if (clampLimits) axialOff = clamp(axialOff, minMm, maxMm);
         }
       }
       if (angleDeg !== undefined && mate.limitsDeg) {
         const [minDeg, maxDeg] = mate.limitsDeg;
         if (angleDeg < minDeg - 1e-9 || angleDeg > maxDeg + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'cylindrical', value: angleDeg, min: minDeg, max: maxDeg, unit: 'deg' });
-          if (clampLimits) angleDeg = Math.max(minDeg, Math.min(maxDeg, angleDeg));
+          if (clampLimits) angleDeg = clamp(angleDeg, minDeg, maxDeg);
         }
       }
       if (axialOff !== undefined && angleDeg !== undefined) {
@@ -710,7 +711,7 @@ function compileMate(
             id: mate.id,
             kind: 'revolute',
             bodyA,
-            originA: add(anchorA.origin, scale(anchorA.zAxis, axialOff)),
+            originA: addScaled(anchorA.origin, anchorA.zAxis, axialOff),
             axisA: anchorA.zAxis,
             bodyB,
             originB: anchorB.origin,
@@ -725,7 +726,7 @@ function compileMate(
       }
       if (angleDeg !== undefined) {
         const rad = angleDeg * DEG2RAD;
-        const refA: Point = add(scale(anchorA.xAxis, Math.cos(rad)), scale(anchorA.yAxis, Math.sin(rad)));
+        const refA: Point = addScaled(scale(anchorA.xAxis, Math.cos(rad)), anchorA.yAxis, Math.sin(rad));
         return {
           spec: mate,
           bodyA,
@@ -816,7 +817,7 @@ function compileMate(
             id: mate.id,
             kind: 'revolute',
             bodyA,
-            originA: add(anchorA.origin, scale(anchorA.zAxis, axialOff)),
+            originA: addScaled(anchorA.origin, anchorA.zAxis, axialOff),
             axisA: anchorA.zAxis,
             bodyB,
             originB: anchorB.origin,
@@ -907,7 +908,7 @@ function compileMate(
         const [minDeg, maxDeg] = mate.limitsDeg;
         if (angleDeg < minDeg - 1e-9 || angleDeg > maxDeg + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'revolute', value: angleDeg, min: minDeg, max: maxDeg, unit: 'deg' });
-          if (clampLimits) angleDeg = Math.max(minDeg, Math.min(maxDeg, angleDeg));
+          if (clampLimits) angleDeg = clamp(angleDeg, minDeg, maxDeg);
         }
       }
       if (angleDeg !== undefined) {
@@ -942,7 +943,7 @@ function compileMate(
           id: mate.id,
           kind: 'revolute',
           bodyA,
-          originA: add(anchorA.origin, scale(anchorA.zAxis, axialOff)),
+          originA: addScaled(anchorA.origin, anchorA.zAxis, axialOff),
           axisA: anchorA.zAxis,
           bodyB,
           originB: anchorB.origin,
@@ -964,7 +965,7 @@ function compileMate(
         const [minMm, maxMm] = mate.limitsMm;
         if (travelMm < minMm - 1e-9 || travelMm > maxMm + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'slider', value: travelMm, min: minMm, max: maxMm, unit: 'mm' });
-          if (clampLimits) travelMm = Math.max(minMm, Math.min(maxMm, travelMm));
+          if (clampLimits) travelMm = clamp(travelMm, minMm, maxMm);
         }
       }
       if (travelMm !== undefined) {
@@ -990,7 +991,7 @@ function compileMate(
         };
       }
       const rad = spinDeg * DEG2RAD;
-      const refA: Point = add(scale(anchorA.xAxis, Math.cos(rad)), scale(anchorA.yAxis, Math.sin(rad)));
+      const refA: Point = addScaled(scale(anchorA.xAxis, Math.cos(rad)), anchorA.yAxis, Math.sin(rad));
       return {
         spec: mate,
         bodyA,
@@ -1058,7 +1059,7 @@ function compileMate(
       if (posMm !== undefined) {
         if (posMm < limMin - 1e-9 || posMm > limMax + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'slot', value: posMm, min: limMin, max: limMax, unit: 'mm' });
-          if (clampLimits) posMm = Math.max(limMin, Math.min(limMax, posMm));
+          if (clampLimits) posMm = clamp(posMm, limMin, limMax);
         }
       }
       if (posMm !== undefined || (mate.slotRadiusMm !== undefined && mate.slotRadiusMm > 0)) {
@@ -1093,8 +1094,8 @@ function compileMate(
           seedLateralMm: lateralMm,
         };
       }
-      const originA = axialOff !== 0 ? add(anchorA.origin, scale(anchorA.zAxis, axialOff)) : anchorA.origin;
-      const refA = orientation === 'aligned' ? anchorA.zAxis : scale(anchorA.zAxis, -1);
+      const originA = axialOff !== 0 ? addScaled(anchorA.origin, anchorA.zAxis, axialOff) : anchorA.origin;
+      const refA = orientation === 'aligned' ? anchorA.zAxis : neg(anchorA.zAxis);
       return {
         spec: mate,
         bodyA,
@@ -1130,7 +1131,7 @@ function compileMate(
         const [minDeg, maxDeg] = mate.limitsDeg;
         if (angleDeg < minDeg - 1e-9 || angleDeg > maxDeg + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'screw', value: angleDeg, min: minDeg, max: maxDeg, unit: 'deg' });
-          if (clampLimits) angleDeg = Math.max(minDeg, Math.min(maxDeg, angleDeg));
+          if (clampLimits) angleDeg = clamp(angleDeg, minDeg, maxDeg);
         }
       }
       if (angleDeg !== undefined) {
@@ -1140,7 +1141,7 @@ function compileMate(
           if (axialTravel < minMm - 1e-9 || axialTravel > maxMm + 1e-9) {
             limitViolations.push({ mateId: mate.id, kind: 'screw', value: axialTravel, min: minMm, max: maxMm, unit: 'mm' });
             if (clampLimits) {
-              axialTravel = Math.max(minMm, Math.min(maxMm, axialTravel));
+              axialTravel = clamp(axialTravel, minMm, maxMm);
               angleDeg = (axialTravel / lead) * 360;
             }
           }
@@ -1177,7 +1178,7 @@ function compileMate(
           id: mate.id,
           kind: 'revolute',
           bodyA,
-          originA: add(anchorA.origin, scale(anchorA.zAxis, baseOff)),
+          originA: addScaled(anchorA.origin, anchorA.zAxis, baseOff),
           axisA: anchorA.zAxis,
           bodyB,
           originB: anchorB.origin,
@@ -1200,7 +1201,7 @@ function compileMate(
       if (wps) {
         totalLen = 0;
         for (let i = 0; i < wps.length - 1; i++) {
-          totalLen += len(sub(wps[i + 1] as Point, wps[i] as Point));
+          totalLen += dist(wps[i + 1] as Point, wps[i] as Point);
         }
       }
       if (!(Number.isFinite(totalLen) && totalLen > 0)) {
@@ -1215,7 +1216,7 @@ function compileMate(
       if (posMm !== undefined && mate.limitsMm) {
         if (posMm < limMin - 1e-9 || posMm > limMax + 1e-9) {
           limitViolations.push({ mateId: mate.id, kind: 'path', value: posMm, min: limMin, max: limMax, unit: 'mm' });
-          if (clampLimits) posMm = Math.max(limMin, Math.min(limMax, posMm));
+          if (clampLimits) posMm = clamp(posMm, limMin, limMax);
         }
       }
       if (wps && posMm !== undefined) {
@@ -1291,8 +1292,8 @@ function compileMate(
           kind: 'explicit',
         });
       }
-      const originA = axialOff !== 0 ? add(guideAnchor.origin, scale(guideAnchor.zAxis, axialOff)) : guideAnchor.origin;
-      const refA = orientation === 'aligned' ? guideAnchor.zAxis : scale(guideAnchor.zAxis, -1);
+      const originA = axialOff !== 0 ? addScaled(guideAnchor.origin, guideAnchor.zAxis, axialOff) : guideAnchor.origin;
+      const refA = orientation === 'aligned' ? guideAnchor.zAxis : neg(guideAnchor.zAxis);
       return {
         spec: mate,
         bodyA,
@@ -1485,7 +1486,7 @@ function seedInitialPoses(
     if (lb) lb.push(cm); else adj.set(cm.bodyB, [cm]);
   }
 
-  const leafById = new Map(leaves.map(l => [l.id, l]));
+  const leafById = indexById(leaves);
   let head = 0;
   while (head < queue.length) {
     const curId = queue[head++];
@@ -1536,7 +1537,7 @@ function seedInitialPoses(
         if (perpSm && perpSm.kind === 'perpendicular') {
           const fixedAxis = transformDirByPose(curPose, forward ? perpSm.axisA : perpSm.axisB);
           const movAxis = transformDirByPose(seededPose, forward ? perpSm.axisB : perpSm.axisA);
-          const d = Math.max(-1, Math.min(1, dot(unit(fixedAxis), unit(movAxis))));
+          const d = clamp(dot(unit(fixedAxis), unit(movAxis)), -1, 1);
           if (Math.abs(d) > 1e-6) {
             const theta0 = Math.acos(d);
             let k = cross(fixedAxis, movAxis);
@@ -1579,7 +1580,7 @@ function seedInitialPoses(
         }
         const u = unit(fixedDir);
         const v = unit(movDir);
-        const theta0 = Math.acos(Math.max(-1, Math.min(1, dot(u, v))));
+        const theta0 = Math.acos(clamp(dot(u, v), -1, 1));
         let seededPose = nextLeaf.initialPose;
         if (Math.abs(targetAngleRad - theta0) > 1e-9) {
           let k = cross(u, v);
@@ -1603,7 +1604,7 @@ function seedInitialPoses(
         if (parSm && parSm.kind === 'parallel') {
           const u = unit(transformDirByPose(curPose, parSm.bodyA === curId ? parSm.axisA : parSm.axisB));
           const v = unit(transformDirByPose(seededPose, parSm.bodyA === curId ? parSm.axisB : parSm.axisA));
-          const d0 = Math.max(-1, Math.min(1, dot(u, v)));
+          const d0 = clamp(dot(u, v), -1, 1);
           const want = parSm.orientation === 'anti-aligned' ? Math.PI : parSm.orientation === 'aligned' ? 0 : (d0 >= 0 ? 0 : Math.PI);
           const theta0 = Math.acos(d0);
           if (Math.abs(want - theta0) > 1e-9) {
@@ -1616,7 +1617,7 @@ function seedInitialPoses(
         if (perpSm && perpSm.kind === 'perpendicular') {
           const u = unit(transformDirByPose(curPose, perpSm.bodyA === curId ? perpSm.axisA : perpSm.axisB));
           const v = unit(transformDirByPose(seededPose, perpSm.bodyA === curId ? perpSm.axisB : perpSm.axisA));
-          const theta0 = Math.acos(Math.max(-1, Math.min(1, dot(u, v))));
+          const theta0 = Math.acos(clamp(dot(u, v), -1, 1));
           if (Math.abs(0.5 * Math.PI - theta0) > 1e-9) {
             let k = cross(u, v);
             if (!(len(k) > 1e-6)) k = Math.abs(u[0]) < 0.9 ? cross(u, [1, 0, 0]) : cross(u, [0, 1, 0]);
@@ -1629,14 +1630,14 @@ function seedInitialPoses(
             const pPlane = transformPointByPose(curPose, popSm.pointA);
             const nPlane = unit(transformDirByPose(curPose, popSm.normalA));
             const pPt = transformPointByPose(seededPose, popSm.pointB);
-            const curSigned = dot(sub(pPt, pPlane), nPlane);
+            const curSigned = dotSub(pPt, pPlane, nPlane);
             const shift = scale(nPlane, (popSm.offset ?? 0) - curSigned);
             seededPose = { position: add(seededPose.position, shift), rotation: seededPose.rotation };
           } else {
             const pPt = transformPointByPose(curPose, popSm.pointB);
             const pPlane = transformPointByPose(seededPose, popSm.pointA);
             const nPlane = unit(transformDirByPose(seededPose, popSm.normalA));
-            const curSigned = dot(sub(pPt, pPlane), nPlane);
+            const curSigned = dotSub(pPt, pPlane, nPlane);
             const shift = scale(nPlane, curSigned - (popSm.offset ?? 0));
             seededPose = { position: add(seededPose.position, shift), rotation: seededPose.rotation };
           }
@@ -1648,13 +1649,13 @@ function seedInitialPoses(
           const aLine = unit(transformDirByPose(lineOnCur ? curPose : seededPose, ldSm.axisA));
           const pPt = transformPointByPose(lineOnCur ? seededPose : curPose, ldSm.pointB);
           const diff = sub(pPt, oLine);
-          const radial = sub(diff, scale(aLine, dot(diff, aLine)));
+          const radial = subScaled(diff, aLine, dot(diff, aLine));
           const rLen = len(radial);
           const dir = rLen > 1e-9
             ? scale(radial, 1 / rLen)
-            : (Math.abs(aLine[0]) < 0.9 ? unit(sub([1, 0, 0], scale(aLine, aLine[0]))) : unit(sub([0, 1, 0], scale(aLine, aLine[1]))));
+            : (Math.abs(aLine[0]) < 0.9 ? unit(subScaled([1, 0, 0], aLine, aLine[0])) : unit(subScaled([0, 1, 0], aLine, aLine[1])));
           const deltaMag = (ldSm.value - rLen) * (lineOnCur ? 1 : -1);
-          seededPose = { position: add(seededPose.position, scale(dir, deltaMag)), rotation: seededPose.rotation };
+          seededPose = { position: addScaled(seededPose.position, dir, deltaMag), rotation: seededPose.rotation };
         }
         poses.set(nextId, seededPose);
         seeded.add(nextId);
@@ -1697,13 +1698,13 @@ function seedInitialPoses(
         const targetWorld = transformPartAnchor(curAnchor, curPose);
         const movingWorld = transformPartAnchor(nextAnchor, nextLeaf.initialPose);
         if (isFreeRevolute || isFreeCylindrical) {
-          const xProj = sub(movingWorld.xAxis, scale(targetWorld.zAxis, dot(movingWorld.xAxis, targetWorld.zAxis)));
+          const xProj = subScaled(movingWorld.xAxis, targetWorld.zAxis, dot(movingWorld.xAxis, targetWorld.zAxis));
           if (len(xProj) > 1e-6) {
             seedSpin = Math.atan2(dot(xProj, targetWorld.yAxis), dot(xProj, targetWorld.xAxis)) * (180 / Math.PI);
           }
         }
         if (isFreeSlider || isFreeCylindrical) {
-          seedOffset = dot(sub(movingWorld.origin, targetWorld.origin), targetWorld.zAxis);
+          seedOffset = dotSub(movingWorld.origin, targetWorld.origin, targetWorld.zAxis);
         }
       }
       try {
@@ -1734,9 +1735,9 @@ function measureGeometricResiduals(
 
   const angleBetween = (u: Point, v: Point, orient: 'aligned' | 'opposed' | 'any'): number => {
     const d = dot(unit(u), unit(v));
-    if (orient === 'aligned') return Math.acos(Math.max(-1, Math.min(1, d)));
-    if (orient === 'opposed') return Math.acos(Math.max(-1, Math.min(1, -d)));
-    return Math.acos(Math.max(-1, Math.min(1, Math.abs(d))));
+    if (orient === 'aligned') return Math.acos(clamp(d, -1, 1));
+    if (orient === 'opposed') return Math.acos(clamp(-d, -1, 1));
+    return Math.acos(clamp(Math.abs(d), -1, 1));
   };
 
   for (const cm of compiledMates) {
@@ -1751,37 +1752,35 @@ function measureGeometricResiduals(
           position: sm.relativePosition,
           rotation: sm.relativeRotation ?? IDENTITY_QUAT4,
         });
-        maxMm = Math.max(maxMm, len(sub(mPB.position, expected.position)));
+        maxMm = Math.max(maxMm, dist(mPB.position, expected.position));
         const qDot = Math.abs(
-          mPB.rotation[0] * expected.rotation[0] +
-          mPB.rotation[1] * expected.rotation[1] +
-          mPB.rotation[2] * expected.rotation[2] +
+          dot(mPB.rotation, expected.rotation) +
           mPB.rotation[3] * expected.rotation[3],
         );
-        maxRad = Math.max(maxRad, 2 * Math.acos(Math.max(-1, Math.min(1, qDot))));
+        maxRad = Math.max(maxRad, 2 * Math.acos(clamp(qDot, -1, 1)));
       } else if (sm.kind === 'coincident-point') {
         const ptA = transformPointByPose(mPA, sm.pointA);
         const ptB = transformPointByPose(mPB, sm.pointB);
-        maxMm = Math.max(maxMm, len(sub(ptB, ptA)));
+        maxMm = Math.max(maxMm, dist(ptB, ptA));
       } else if (sm.kind === 'coincident-plane') {
         const ptA = transformPointByPose(mPA, sm.pointA);
         const nA = transformDirByPose(mPA, sm.normalA);
         const ptB = transformPointByPose(mPB, sm.pointB);
         const nB = transformDirByPose(mPB, sm.normalB);
-        const planeGap = Math.abs(dot(sub(ptB, ptA), nA) - (sm.offset ?? 0));
+        const planeGap = Math.abs(dotSub(ptB, ptA, nA) - (sm.offset ?? 0));
         maxMm = Math.max(maxMm, planeGap);
         maxRad = Math.max(maxRad, angleBetween(nA, nB, sm.orientation === 'aligned' ? 'aligned' : 'opposed'));
       } else if (sm.kind === 'point-on-plane') {
         const ptA = transformPointByPose(mPA, sm.pointA);
         const nA = transformDirByPose(mPA, sm.normalA);
         const ptB = transformPointByPose(mPB, sm.pointB);
-        maxMm = Math.max(maxMm, Math.abs(dot(sub(ptB, ptA), nA) - (sm.offset ?? 0)));
+        maxMm = Math.max(maxMm, Math.abs(dotSub(ptB, ptA, nA) - (sm.offset ?? 0)));
       } else if (sm.kind === 'line-distance') {
         const oA = transformPointByPose(mPA, sm.originA);
         const aA = transformDirByPose(mPA, sm.axisA);
         const ptB = transformPointByPose(mPB, sm.pointB);
         const diff = sub(ptB, oA);
-        const radial = sub(diff, scale(aA, dot(diff, aA)));
+        const radial = subScaled(diff, aA, dot(diff, aA));
         maxMm = Math.max(maxMm, Math.abs(len(radial) - sm.value));
       } else if (sm.kind === 'concentric') {
         const oA = transformPointByPose(mPA, sm.originA);
@@ -1789,13 +1788,13 @@ function measureGeometricResiduals(
         const oB = transformPointByPose(mPB, sm.originB);
         const aB = transformDirByPose(mPB, sm.axisB);
         const diff = sub(oB, oA);
-        const radial = sub(diff, scale(aA, dot(diff, aA)));
+        const radial = subScaled(diff, aA, dot(diff, aA));
         maxMm = Math.max(maxMm, len(radial));
         maxRad = Math.max(maxRad, angleBetween(aA, aB, sm.orientation === 'aligned' ? 'aligned' : sm.orientation === 'anti-aligned' ? 'opposed' : 'any'));
       } else if (sm.kind === 'distance') {
         const ptA = transformPointByPose(mPA, sm.pointA);
         const ptB = transformPointByPose(mPB, sm.pointB);
-        maxMm = Math.max(maxMm, Math.abs(len(sub(ptB, ptA)) - sm.value));
+        maxMm = Math.max(maxMm, Math.abs(dist(ptB, ptA) - sm.value));
       } else if (sm.kind === 'parallel') {
         const aA = transformDirByPose(mPA, sm.axisA);
         const aB = transformDirByPose(mPB, sm.axisB);
@@ -1803,19 +1802,19 @@ function measureGeometricResiduals(
       } else if (sm.kind === 'perpendicular') {
         const aA = transformDirByPose(mPA, sm.axisA);
         const aB = transformDirByPose(mPB, sm.axisB);
-        const ang = Math.acos(Math.max(-1, Math.min(1, dot(unit(aA), unit(aB)))));
+        const ang = Math.acos(clamp(dot(unit(aA), unit(aB)), -1, 1));
         maxRad = Math.max(maxRad, Math.abs(0.5 * Math.PI - ang));
       } else if (sm.kind === 'angle') {
         const aA = transformDirByPose(mPA, sm.axisA);
         const aB = transformDirByPose(mPB, sm.axisB);
-        const ang = Math.acos(Math.max(-1, Math.min(1, dot(unit(aA), unit(aB)))));
+        const ang = Math.acos(clamp(dot(unit(aA), unit(aB)), -1, 1));
         maxRad = Math.max(maxRad, Math.abs(ang - sm.value));
       } else if (sm.kind === 'revolute') {
         const oA = transformPointByPose(mPA, sm.originA);
         const aA = transformDirByPose(mPA, sm.axisA);
         const oB = transformPointByPose(mPB, sm.originB);
         const aB = transformDirByPose(mPB, sm.axisB);
-        maxMm = Math.max(maxMm, len(sub(oB, oA)));
+        maxMm = Math.max(maxMm, dist(oB, oA));
         maxRad = Math.max(maxRad, angleBetween(aA, aB, sm.orientation === 'aligned' ? 'aligned' : 'opposed'));
       } else if (sm.kind === 'prismatic') {
         const oA = transformPointByPose(mPA, sm.originA);
@@ -1823,7 +1822,7 @@ function measureGeometricResiduals(
         const oB = transformPointByPose(mPB, sm.originB);
         const aB = transformDirByPose(mPB, sm.axisB);
         const diff = sub(oB, oA);
-        const radial = sub(diff, scale(aA, dot(diff, aA)));
+        const radial = subScaled(diff, aA, dot(diff, aA));
         maxMm = Math.max(maxMm, len(radial));
         maxRad = Math.max(maxRad, angleBetween(aA, aB, sm.orientation === 'aligned' ? 'aligned' : 'opposed'));
         const rA = transformDirByPose(mPA, sm.refA);
@@ -1846,7 +1845,7 @@ export function solveAssembly(
   options: AssemblySolveOptions = {},
 ): AssemblySolveResult {
   const flattened = flattenAssembly(assembly);
-  const leafById = new Map(flattened.leaves.map(l => [l.id, l]));
+  const leafById = indexById(flattened.leaves);
   const drives = options.drives ?? {};
   const clampLimits = options.clampLimits === true;
   const limitViolations: AssemblyLimitViolation[] = [];
@@ -2049,7 +2048,7 @@ export function solveAssembly(
     activeDetail.status === 'fully-constrained' && unmatedFreeIds.length > 0
       ? 'under-constrained'
       : activeDetail.status;
-  const activeSolvedById = new Map(activeDetail.bodies.map(b => [b.id, b]));
+  const activeSolvedById = indexById(activeDetail.bodies);
   const combinedBodies: SolvedAssemblyBody3D[] = flattened.leaves.map(
     leaf => activeSolvedById.get(leaf.id) ?? unmatedBodyById.get(leaf.id)!,
   );
@@ -2069,7 +2068,7 @@ export function solveAssembly(
   const resolvedBodies: ResolvedAssemblyBody[] = [];
   const solvedAnchoredInstances: SolvedAnchoredInstance[] = [];
 
-  const solvedBodyById = new Map(solverDetail.bodies.map(b => [b.id, b]));
+  const solvedBodyById = indexById(solverDetail.bodies);
   for (const leaf of flattened.leaves) {
     const sb = solvedBodyById.get(leaf.id)!;
     const pose: RigidPose3D = { position: sb.position, rotation: sb.rotation };

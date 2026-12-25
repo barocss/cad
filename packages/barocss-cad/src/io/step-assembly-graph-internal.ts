@@ -1,5 +1,6 @@
 // Internal Part 21 assembly graph resolver shared by step-import.ts and step-assembly.ts.
 import type { Point } from '../types.js';
+import { dot } from '../core/vec3.js';
 
 export type StepSchema = 'AP214' | 'AP242';
 
@@ -69,7 +70,7 @@ export function composeStepPlacement(parent: StepPlacement, child: StepPlacement
   ];
   const c = child.offset, p = parent.offset;
   const offset: [number, number, number] = [
-    cleanZero(a[0] * c[0] + a[1] * c[1] + a[2] * c[2] + p[0]),
+    cleanZero(dot(a, c) + p[0]),
     cleanZero(a[3] * c[0] + a[4] * c[1] + a[5] * c[2] + p[1]),
     cleanZero(a[6] * c[0] + a[7] * c[1] + a[8] * c[2] + p[2]),
   ];
@@ -91,7 +92,7 @@ export function transformFromFrames(from: StepFrameLike, to: StepFrameLike): Ste
   ];
   const o1 = from.o, o2 = to.o;
   const offset: [number, number, number] = [
-    cleanZero(o2[0] - (m[0] * o1[0] + m[1] * o1[1] + m[2] * o1[2])),
+    cleanZero(o2[0] - (dot(m, o1))),
     cleanZero(o2[1] - (m[3] * o1[0] + m[4] * o1[1] + m[5] * o1[2])),
     cleanZero(o2[2] - (m[6] * o1[0] + m[7] * o1[1] + m[8] * o1[2])),
   ];

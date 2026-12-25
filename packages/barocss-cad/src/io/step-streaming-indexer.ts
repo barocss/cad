@@ -1,6 +1,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import type { CadAbortSignal } from '../core/cancel.js';
 import { importStep } from './step.js';
+import { clamp } from '../core/vec3.js';
 
 /** Structural `ReadableStream<Uint8Array>` reader interface (avoids requiring DOM lib in headless TS consumers). */
 export interface StepByteStreamReaderLike {
@@ -531,7 +532,7 @@ export function partitionStepSolidSubgraphs(
   if (!index || !index.summary) {
     failInvalid('partitionStepSolidSubgraphs requires a valid StepPart21ByteIndex');
   }
-  const workers = Math.max(1, Math.min(64, Math.round(workerCount)));
+  const workers = clamp(Math.round(workerCount), 1, 64);
   const rawPartitions: {
     rootEntityId: number;
     rootType: string;
@@ -711,7 +712,7 @@ export async function importStepStreamParallel(
   if (!input) {
     failInvalid('importStepStreamParallel requires a Uint8Array, ReadableStream, or AsyncIterable');
   }
-  const concurrency = Math.max(1, Math.min(32, Math.round(options.concurrency ?? 4)));
+  const concurrency = clamp(Math.round(options.concurrency ?? 4), 1, 32);
   const totalStart = nowMs();
 
   let bytes: Uint8Array;
@@ -761,7 +762,7 @@ export async function importStepStreamParallel(
     peakSliceBytes: 0,
   };
 
-  const workersToSpawn = Math.min(concurrency, Math.max(1, partitions.length));
+  const workersToSpawn = clamp(partitions.length, 1, concurrency);
   await Promise.all(Array.from({ length: workersToSpawn }, () => runParallelImportWorkerSlot(ctx)));
 
   ctx.solids.sort((a, b) => a.partitionIndex - b.partitionIndex);

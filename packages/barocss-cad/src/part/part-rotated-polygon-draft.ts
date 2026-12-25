@@ -1,16 +1,22 @@
 import { checkBrep, type Brep } from '../brep/brep-core.js';
-import { add, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, dot, scale, sub, unit, addScaled, dotSub, neg } from '../core/vec3.js';
 import { affineChart, coverAffineTrim, pivotPrismWallFromCap, rebindPrismTrim, type PrismTrimFace } from '../features/prism-wall-offset.js';
 import { CadNumericPolicy, geometryScaleMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import type { RotatedBoxStock } from './part-rotated-box-draft.js';
 import type { Tools } from './part-model.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface RotatedPivotStock extends RotatedBoxStock { readonly kind: 'box' | 'polygon' }
 
 /** Original support owners identify a placed prism without inverse-coordinate matching. */
-function prismOwners(brep: Brep, count: number, fail: Tools['fail']) {
-  const reject = (): never => fail('CAPABILITY', 'Pivot face needs the same original polygon faces, edges and corners after Rotate.');
+export function prismOwners(
+  brep: Brep,
+  count: number,
+  fail: Tools['fail'],
+  rejectMsg = 'Pivot face needs the same original polygon faces, edges and corners after Rotate.',
+) {
+  const reject = (): never => fail('CAPABILITY', rejectMsg);
   if (count < 3 || count > 1024 || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid'
     || brep.shells.length !== 1 || !brep.shells[0].closed || brep.faces.length !== count + 2
     || brep.loops.length !== count + 2 || brep.coedges.length !== 6 * count
@@ -59,7 +65,7 @@ export function draftRotatedPolygonHinge(world: Brep, stock: RotatedBoxStock, na
     if (JSON.stringify(current.edgeFaces.get(edgeName)) !== JSON.stringify(incident))
       return fail('REFERENCE', 'An original Pivot edge has changed its face owners after Rotate.');
   }
-  const made = new Map(local.brep.vertices.map(vertex => [vertex.id, vertex]));
+  const made = indexById(local.brep.vertices);
   const moved = new Map<string, Point>();
   for (const [key, vertex] of source.vertices) {
     const currentVertex = current.vertices.get(key);
@@ -67,7 +73,7 @@ export function draftRotatedPolygonHinge(world: Brep, stock: RotatedBoxStock, na
     let delta = sub(made.get(vertex.id)!.point, vertex.point);
     if (delta.every(value => value === 0)) continue;
     for (const { matrix: m } of stock.placements) delta = [
-      m[0] * delta[0] + m[1] * delta[1] + m[2] * delta[2],
+      dot(m, delta),
       m[3] * delta[0] + m[4] * delta[1] + m[5] * delta[2],
       m[6] * delta[0] + m[7] * delta[1] + m[8] * delta[2],
     ];
@@ -80,20 +86,20 @@ export function draftRotatedPolygonHinge(world: Brep, stock: RotatedBoxStock, na
   const selected = current.faces.get(name)!, fixedCap = current.faces.get(local.capName)!, hinge = current.edges.get(edgeName)!;
   const selectedChart = affineChart(selected.surface, selected.sense), capChart = affineChart(fixedCap.surface, fixedCap.sense);
   if (!selectedChart || !capChart) return fail('CAPABILITY', 'Pivot face needs the original affine wall and cap charts after Rotate.');
-  const n = selectedChart.normal, pull = scale(capChart.normal, -1);
+  const n = selectedChart.normal, pull = neg(capChart.normal);
   if (Math.abs(dot(n, pull)) > 1e-9) return fail('GEOMETRY', 'The placed wall and its original cap are not perpendicular.');
-  const normal = unit(add(scale(n, Math.cos(angle)), scale(pull, Math.sin(angle))));
+  const normal = unit(addScaled(scale(n, Math.cos(angle)), pull, Math.sin(angle)));
   const origin = hinge.curve.controlPoints[0], projected = dot(normal, n);
   if (!(projected > 0)) return fail('GEOMETRY', 'The placed Pivot support lost its original outward direction.');
-  const supportAt = (point: Point) => dot(sub(point, origin), normal);
-  const lift = (point: Point) => add(point, scale(n, -supportAt(point) / projected));
+  const supportAt = (point: Point) => dotSub(point, origin, normal);
+  const lift = (point: Point) => addScaled(point, n, -supportAt(point) / projected);
   const points = world.vertices.map(vertex => moved.get(vertex.id) ?? vertex.point), extent = geometryScaleMM(points);
   if (!(extent <= CadNumericPolicy.coordinateAbs)) return fail('PARAMETER', 'The pivoted polygon exceeds the modeling coordinate range.');
   const roundoff = 64 * Number.EPSILON * Math.max(1, extent);
-  const edges = new Map(world.edges.map(edge => [edge.id, edge]));
-  const coedges = new Map(world.coedges.map(use => [use.id, use]));
-  const loops = new Map(world.loops.map(loop => [loop.id, loop]));
-  const vertices = new Map(world.vertices.map(vertex => [vertex.id, vertex]));
+  const edges = indexById(world.edges);
+  const coedges = indexById(world.coedges);
+  const loops = indexById(world.loops);
+  const vertices = indexById(world.vertices);
   const charts = new Map<PrismTrimFace, NonNullable<ReturnType<typeof affineChart>>>();
   for (const face of world.faces) {
     const loop = face.loops.length === 1 ? loops.get(face.loops[0]) : undefined, chart = affineChart(face.surface, face.sense);

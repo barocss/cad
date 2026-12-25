@@ -1,8 +1,9 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Geo } from './edge-finish-reach.js';
-import { cross, dot, len, scale, signedArea2D as signedArea, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, signedArea2D as signedArea, sub, unit, dist, dotSub, dist2, clamp, dir3, neg, midpoint3, len2 } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { Point, XY } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type { XY };
 
@@ -40,7 +41,7 @@ const add2 = (a: XY, b: XY): XY => [a[0] + b[0], a[1] + b[1]];
 const scale2 = (v: XY, k: number): XY => [v[0] * k, v[1] * k];
 const cross2 = (a: XY, b: XY): number => a[0] * b[1] - a[1] * b[0];
 const unit2 = (v: XY): XY => {
-  const l = Math.hypot(v[0], v[1]);
+  const l = len2(v);
   return [v[0] / l, v[1] / l];
 };
 
@@ -62,7 +63,7 @@ export function findDownstreamPlanarFace(
   const edgePts = edge.curve.controlPoints;
   const e0 = edgePts[0];
   const e1 = edgePts[edgePts.length - 1];
-  const eDir = len(sub(e1, e0)) > 1e-9 ? unit(sub(e1, e0)) : ([1, 0, 0] as Point);
+  const eDir = dist(e1, e0) > 1e-9 ? dir3(e1, e0) : ([1, 0, 0] as Point);
 
   const loopFace = new Map<string, string>();
   for (const lp of body.loops) loopFace.set(lp.id, lp.face);
@@ -91,7 +92,7 @@ export function findDownstreamPlanarFace(
     const v0 = verts.get(other.vertices[0]);
     const v1 = verts.get(other.vertices[1]);
     if (!v0 || !v1) continue;
-    const mid: Point = [(v0[0] + v1[0]) / 2, (v0[1] + v1[1]) / 2, (v0[2] + v1[2]) / 2];
+    const mid: Point = midpoint3(v0, v1);
     const d = sub(mid, e0);
     const alongPerp = dot(d, sNarrowW);
     if (Math.abs(alongPerp - wNarrow) > tol) continue;
@@ -105,7 +106,7 @@ export function findDownstreamPlanarFace(
     const beyondFace = faceById.get(beyondUse.faceId);
     if (!beyondFace) continue;
 
-    const tCo = beyondUse.sense === 'forward' ? oDir : scale(oDir, -1);
+    const tCo = beyondUse.sense === 'forward' ? oDir : neg(oDir);
     const rawW = cross(gBeyond.n, tCo);
     if (!(len(rawW) > 1e-9)) continue;
     const wDownstream = unit(rawW);
@@ -114,9 +115,9 @@ export function findDownstreamPlanarFace(
     let maxReach = 0;
     let minHoleReach = Infinity;
     const otherVerts = new Set(other.vertices);
-    const loopById = new Map(body.loops.map(l => [l.id, l]));
-    const coById = new Map(body.coedges.map(c => [c.id, c]));
-    const edgeById = new Map(body.edges.map(x => [x.id, x]));
+    const loopById = indexById(body.loops);
+    const coById = indexById(body.coedges);
+    const edgeById = indexById(body.edges);
     for (const lid of beyondFace.loops) {
       const lp = loopById.get(lid);
       if (!lp) continue;
@@ -126,7 +127,7 @@ export function findDownstreamPlanarFace(
         const ed = edgeById.get(co.edge);
         if (!ed || ed.id === other.id) continue;
         for (const cp of ed.curve.controlPoints) {
-          const proj = dot(sub(cp, mid), wDownstream);
+          const proj = dotSub(cp, mid, wDownstream);
           if (lp.kind === 'inner') {
             if (proj > tol && proj < minHoleReach) minHoleReach = proj;
           } else if (!otherVerts.has(ed.vertices[0]) || !otherVerts.has(ed.vertices[1])) {
@@ -147,7 +148,7 @@ export function findDownstreamPlanarFace(
         if (!ed || ed.id === other.id) continue;
         if (ed.vertices.some(vid => otherVerts.has(vid))) continue;
         for (const cp of ed.curve.controlPoints) {
-          const proj = dot(sub(cp, mid), wDownstream);
+          const proj = dotSub(cp, mid, wDownstream);
           if (proj > tol && proj < minOuterReach) minOuterReach = proj;
         }
       }
@@ -206,7 +207,7 @@ export function solveCliffSection(
 ): CliffSectionResult | null {
   if (!allowSingleSideExceed) return null;
 
-  const alpha = Math.acos(Math.max(-1, Math.min(1, dot2(s0W, s1W))));
+  const alpha = Math.acos(clamp(dot2(s0W, s1W), -1, 1));
   const back = radius / Math.tan(alpha / 2);
 
   const over0 = back > w0 + tol;
@@ -420,7 +421,7 @@ export function solveChamferOverflowSection(
   const aWide = add2(origin2, scale2(wideW, dWide));
   const aNarrowVirt = add2(origin2, scale2(narrowW, dNarrow));
   const chVec = sub2(aNarrowVirt, aWide);
-  if (!(Math.hypot(chVec[0], chVec[1]) > tol)) return null;
+  if (!(len2(chVec) > tol)) return null;
   const chDir = unit2(chVec);
   const pCliff = add2(origin2, scale2(narrowW, wNarrow));
 
@@ -519,7 +520,7 @@ export function solveSmoothFilletOverflowSection(
   tol: number,
 ): CliffSectionResult | null {
   if (!convex) return null;
-  const alpha = Math.acos(Math.max(-1, Math.min(1, dot2(s0W, s1W))));
+  const alpha = Math.acos(clamp(dot2(s0W, s1W), -1, 1));
   const back = radius / Math.tan(alpha / 2);
   const over0 = back > w0 + tol;
   const over1 = back > w1 + tol;
@@ -561,8 +562,8 @@ export function solveSmoothFilletOverflowSection(
   if (!(tNext > tol && tNext < down.reach - tol)) return null;
 
   // Verify the entire narrow face strip (origin2 and pCliff) lies strictly outside the rolling ball (fully consumed).
-  const dOrig = Math.hypot(origin2[0] - centre[0], origin2[1] - centre[1]);
-  const dCliff = Math.hypot(pCliff[0] - centre[0], pCliff[1] - centre[1]);
+  const dOrig = dist2(origin2, centre);
+  const dCliff = dist2(pCliff, centre);
   if (!(dOrig > radius + tol && dCliff > radius + tol)) return null;
 
   const uC = unit2(sub2(tWidePt, centre));

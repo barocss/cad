@@ -4,6 +4,7 @@ import { ToleranceLedger, type TolerancePolicyMode } from '../exact-proof/certif
 import { evaluateNurbs2D1 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { XY } from '../types.js';
 import { type CurveSegment2, TWO_PI, type ParamCurve, segStart, segEnd, segAt, segAtInto, _isP, _isPu, _isQ, _isQv, segPart, nurbsHullOf, hullsSeparated, segmentConvexHull, polyline, samples, surelyOff, CURVE_SAMPLES, liesAlong, paramOf, hypotWithin, pointWithinSegXY, pointWithinSeg, segDistance, _lvPrev, _lvCur } from './curved-arrangement-primitives.js';
+import { clamp } from '../core/vec3.js';
 let _bMinX = new Float64Array(128), _bMaxX = new Float64Array(128);
 let _bMinY = new Float64Array(128), _bMaxY = new Float64Array(128);
 function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: number, from: number, eps: number, t0: XY, t1: XY): boolean {
@@ -216,7 +217,7 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
           const maxLen2 = lenA2 > lenB2 ? lenA2 : lenB2;
           if (aOut * aOut * lenA2 > 0.0625 * maxLen2 || bOut * bOut * lenB2 > 0.0625 * maxLen2) continue;
         }
-        let u = (i + Math.min(1, Math.max(0, a))) / ns, v = (j + Math.min(1, Math.max(0, b))) / nt;
+        let u = (i + clamp(a, 0, 1)) / ns, v = (j + clamp(b, 0, 1)) / nt;
         const fromEnd = u === 1 || v === 1;
         for (let it = 0; it < 30; it++) {
           let px0: number, py0: number, qx0: number, qy0: number, j00: number, j10: number, j01: number, j11: number;
@@ -247,7 +248,7 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
           if (Math.abs(det) < 1e-300) break;
           const du = (fx * j11 - fy * j01) / det, dv = (j00 * fy - j10 * fx) / det;
           // (Held where it is by the clamp — the step points past an end — it would only repeat itself: done.)
-          const nu = Math.min(1, Math.max(0, u - du)), nv = Math.min(1, Math.max(0, v - dv)), held = nu === u && nv === v;
+          const nu = clamp(u - du, 0, 1), nv = clamp(v - dv, 0, 1), held = nu === u && nv === v;
           u = nu; v = nv;
           if (held || (Math.abs(du) < 1e-15 && Math.abs(dv) < 1e-15)) break;
         }

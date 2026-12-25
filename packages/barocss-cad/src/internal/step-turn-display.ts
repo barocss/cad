@@ -2,13 +2,14 @@ import { checkBrep, type Brep, type BrepEdge, type BrepFace } from '../brep/brep
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, dotSub, dir3, triCross } from '../core/vec3.js';
 import { fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from '../features/loft-rectangular-turn.js';
 import type { Curve, Point, XY } from '../types.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { triangleScrewAxisTolerance } from './triangular-screw-axis.js';
 import { convexPolygonScrewAxisTolerance } from './convex-polygon-screw-axis.js';
 import { buildProfileLoop, ExtrudedProfileLimits } from '../features/extruded-profile-solid.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const straightKnots = [0, 0, 1, 1];
 const quadraticKnots = [0, 0, 0, 1, 1, 1];
@@ -62,7 +63,7 @@ function externalScrewPivot(poles: readonly Point[][], tolerance: number, polygo
   if (first.length === 3) {
     // This frame starts at the cap centroid; only shape, not origin clearance, is known yet.
     if (triangleScrewAxisTolerance(first.map(([x, y]): XY => [x, y])) === undefined) return;
-    const v = sub(c, a), span = Math.max(width, len(v), len(sub(c, b)));
+    const v = sub(c, a), span = Math.max(width, len(v), dist(c, b));
     if (width <= tolerance || Math.abs(u[0] * v[1] - u[1] * v[0]) <= tolerance * span) return;
   } else if (first.length === 4 && !polygon) {
     const v = sub(d, a), depth = len(v), span = Math.max(width, depth);
@@ -133,10 +134,10 @@ function curvedStepFamily(brep: Brep): 'curved-screw' | 'curved-turn' | false {
     && curve.weights.length === 3 && curve.weights[0] === 1 && curve.weights[2] === 1
     && curve.weights[1] > 0 && curve.weights[1] < 1);
   if (lines.length !== 2 || arcs.length !== 4 || !checkBrep(brep, { strict: true }).valid) return false;
-  const byEdge = new Map(brep.edges.map(edge => [edge.id, edge]));
-  const byLoop = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const byUse = new Map(brep.coedges.map(use => [use.id, use]));
-  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex.point]));
+  const byEdge = indexById(brep.edges);
+  const byLoop = indexById(brep.loops);
+  const byUse = indexById(brep.coedges);
+  const vertices = indexFieldById(brep.vertices, 'point');
   if (!brep.edges.every(({ curve, vertices: [a, b] }) => same(vertices.get(a)!, curve.controlPoints[0])
     && same(vertices.get(b)!, curve.controlPoints.at(-1)!))) return false;
   const coordinateScale = Math.max(1, ...brep.edges.flatMap(({ curve }) => curve.controlPoints.flat().map(Math.abs)));
@@ -160,7 +161,7 @@ function curvedStepFamily(brep: Brep): 'curved-screw' | 'curved-turn' | false {
         || s.controlPoints.length !== 2 || s.controlPoints.some(row => row.length !== 2)
         || s.weights.length !== 2 || s.weights.some(row => !same(row, [1, 1]))) return false;
       const ring = edges.map((edge, i) => edge.vertices[uses[i].sense === 'forward' ? 0 : 1]);
-      const onPlane = (point: Point) => Math.abs(dot(sub(point, support.o), support.n)) <= tolerance;
+      const onPlane = (point: Point) => Math.abs(dotSub(point, support.o, support.n)) <= tolerance;
       if (new Set(ring).size !== 3 || !ring.every(id => onPlane(vertices.get(id)!))
         || s.controlPoints.some(row => row.some(point => !onPlane(point)))) return false;
       caps.push({ vertices: ring, edges, normal: support.n });
@@ -176,10 +177,10 @@ function curvedStepFamily(brep: Brep): 'curved-screw' | 'curved-turn' | false {
   const chord = start.edges.find(edge => lines.includes(edge))!;
   const seam = start.vertices.find(id => !chord.vertices.includes(id))!;
   const endpoints = chord.vertices.slice();
-  if (dot(cross(sub(vertices.get(endpoints[1])!, vertices.get(endpoints[0])!), sub(vertices.get(seam)!, vertices.get(endpoints[0])!)), axis) < 0) endpoints.reverse();
+  if (dot(triCross(vertices.get(endpoints[0])!, vertices.get(endpoints[1])!, vertices.get(seam)!), axis) < 0) endpoints.reverse();
   const orderedVertices = [...endpoints, seam];
   const first = orderedVertices.map(id => vertices.get(id)!);
-  const [a, b] = longestChord(first), x = unit(sub(first[b], first[a])), y = cross(axis, x);
+  const [a, b] = longestChord(first), x = dir3(first[b], first[a]), y = cross(axis, x);
   const local = (p: Point): Point => { const d = sub(p, origin); return [dot(d, x), dot(d, y), dot(d, axis)]; };
   const orderedRails = orderedVertices.map(id => rails.find(edge => edge.vertices.includes(id)));
   if (orderedRails.some(edge => !edge) || new Set(orderedRails).size !== 3
@@ -226,7 +227,7 @@ function curvedStepFamily(brep: Brep): 'curved-screw' | 'curved-turn' | false {
       const [a, middle, b] = controlPoints, w = piece.w[1];
       // circleOf supplies a support candidate. Prove its rational tangent intersection separately:
       // endpoint-radius agreement alone also admits the opposite middle-control branch.
-      const expected = add(circle.c, scale(sub(scale(add(a, b), .5), circle.c), 1 / (w * w)));
+      const expected = addScaled(circle.c, sub(scale(add(a, b), .5), circle.c), 1 / (w * w));
       const start = sub(a, circle.c), end = sub(b, circle.c);
       if (dist(middle, expected) > tolerance || !(start[0] * end[1] - start[1] * end[0] > 0)) return null;
       return circle;
@@ -275,10 +276,10 @@ export function compactStepTurnKind(brep: Brep): 'turn' | 'screw' | 'curved-scre
     || !rails.every(({ curve }) => unitCurve(curve, 3, count) && same(curve.knots, knots))) return;
   if (!brep.edges.every(({ curve }) => curve.degree === 3 || (unitCurve(curve, 1, 2) && same(curve.knots, straightKnots)))) return;
 
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const coedges = new Map(brep.coedges.map(use => [use.id, use]));
-  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex.point]));
+  const edges = indexById(brep.edges);
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const vertices = indexFieldById(brep.vertices, 'point');
   if (!brep.edges.every(({ curve, vertices: [a, b] }) => {
     const start = vertices.get(a), end = vertices.get(b);
     return start && end && same(start, curve.controlPoints[0]) && same(end, curve.controlPoints.at(-1)!);
@@ -301,7 +302,7 @@ export function compactStepTurnKind(brep: Brep): 'turn' | 'screw' | 'curved-scre
         || chart.controlPoints.length !== 2 || !chart.controlPoints.every(row => row.length === 2)
         || chart.weights.length !== 2 || !chart.weights.every(row => same(row, [1, 1]))) return;
       const verticesInRing = ring.map((edge, i) => edge.vertices[uses[i].sense === 'forward' ? 0 : 1]);
-      const onPlane = (point: Point) => Math.abs(dot(sub(point, support.o), support.n)) <= tolerance;
+      const onPlane = (point: Point) => Math.abs(dotSub(point, support.o, support.n)) <= tolerance;
       if (new Set(verticesInRing).size !== sides || !verticesInRing.every(id => onPlane(vertices.get(id)!))
         || !chart.controlPoints.every(row => row.every(onPlane))) return;
       caps.push({ ring: verticesInRing, normal: support.n });
@@ -318,7 +319,7 @@ export function compactStepTurnKind(brep: Brep): 'turn' | 'screw' | 'curved-scre
   const endPoints = end.ring.map(id => vertices.get(id)!);
   const origin = centre(startPoints), delta = sub(centre(endPoints), origin);
   const [left, right] = sides > 4 ? longestChord(startPoints) : [0, 1];
-  const x = unit(sub(startPoints[right], startPoints[left]));
+  const x = dir3(startPoints[right], startPoints[left]);
   const curves = ordered.map((edge, i) => edge!.vertices[0] === start.ring[i] ? edge!.curve : reverseCurve(edge!.curve));
   const stations = Array.from({ length: count }, (_, i) => i / (count - 1));
   const samplePoints = stations.map(t => curves.map(curve => evaluateCurve(curve, t)));
@@ -382,7 +383,7 @@ export function compactStepTurnKind(brep: Brep): 'turn' | 'screw' | 'curved-scre
         && screw.matches(fitRectangularScrew(relative, screw.heights, stations), pivot)) return 'screw';
     }
     const [left, right] = longestChord(startPoints);
-    const quad = frame(screwAxis, screwHeight, unit(sub(startPoints[right], startPoints[left])));
+    const quad = frame(screwAxis, screwHeight, dir3(startPoints[right], startPoints[left]));
     return quad && polygonScrew(quad);
   }
   if (!pivot) return;

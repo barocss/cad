@@ -7,7 +7,7 @@ import { BrepError } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { unitSurfaceNormal } from '../brep/setback-audit.js';
 import {
@@ -17,6 +17,7 @@ import {
   type SynchronizedIntersectionCurve,
 } from '../intersect/surface-intersection.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const NEAR_RADIUS_MM = 0.01;
 const MAX_OFFSET_POLES = 16;
@@ -93,8 +94,8 @@ function fastPolynomialPrincipalCurvatures(S: Surface, uIn: number, vIn: number)
   const v0 = S.knotsV[q], v1 = S.knotsV[nV];
   const epsU = 1e-12 * Math.max(1, u1 - u0);
   const epsV = 1e-12 * Math.max(1, v1 - v0);
-  const u = Math.min(u1 - epsU, Math.max(u0, uIn));
-  const v = Math.min(v1 - epsV, Math.max(v0, vIn));
+  const u = clamp(uIn, u0, u1 - epsU);
+  const v = clamp(vIn, v0, v1 - epsV);
 
   const bu = bsplineBasisDers(S.knotsU, p, nU, u, 2);
   const bv = bsplineBasisDers(S.knotsV, q, nV, v, 2);
@@ -200,8 +201,8 @@ function maxDirectionalSurfaceCurvature(S: Surface, dirSign: number): number {
   const loV = v0 + padV, hiV = v1 - padV;
 
   const evalDirK = (u: number, v: number): number => {
-    const uc = Math.min(hiU, Math.max(loU, u));
-    const vc = Math.min(hiV, Math.max(loV, v));
+    const uc = clamp(u, loU, hiU);
+    const vc = clamp(v, loV, hiV);
     if (isPoly) {
       const ks = fastPolynomialPrincipalCurvatures(S, uc, vc);
       if (!ks) return 0;
@@ -246,8 +247,8 @@ function maxDirectionalSurfaceCurvature(S: Surface, dirSign: number): number {
     for (let it = 0; it < refineSteps; it++) {
       let improved = false;
       for (let d = 0; d < dirs.length; d++) {
-        const nu = Math.min(hiU, Math.max(loU, u + dirs[d][0] * stepU));
-        const nv = Math.min(hiV, Math.max(loV, v + dirs[d][1] * stepV));
+        const nu = clamp(u + dirs[d][0] * stepU, loU, hiU);
+        const nv = clamp(v + dirs[d][1] * stepV, loV, hiV);
         const nk = evalDirK(nu, nv);
         if (nk > k) {
           u = nu;
@@ -330,7 +331,7 @@ export function analyzeShellFeasibility(
     const folds = Number.isFinite(minRadiusMM) && t >= minRadiusMM;
     const nearFold = !folds && Number.isFinite(minRadiusMM) && minRadiusMM - t < NEAR_RADIUS_MM;
     if (Number.isFinite(minRadiusMM)) {
-      maxUniformThicknessMM = Math.min(maxUniformThicknessMM, Math.max(0, minRadiusMM - NEAR_RADIUS_MM));
+      maxUniformThicknessMM = clamp(minRadiusMM - NEAR_RADIUS_MM, 0, maxUniformThicknessMM);
     }
     if (folds) {
       issues.push({
@@ -361,8 +362,8 @@ export function analyzeShellFeasibility(
   }
 
   // Detect reentrant (concave) edges between kept faces.
-  const faceById = new Map(body.faces.map(f => [f.id, f]));
-  const faceByLoop = new Map(body.loops.map(l => [l.id, l.face]));
+  const faceById = indexById(body.faces);
+  const faceByLoop = indexFieldById(body.loops, 'face');
   const usesByEdge = new Map<string, { readonly face: BrepFace; readonly sense: 'forward' | 'reversed' }[]>();
   for (const c of body.coedges) {
     const f = faceById.get(faceByLoop.get(c.loop)!);
@@ -382,8 +383,8 @@ export function analyzeShellFeasibility(
     const [t0, t1] = curveDomain(edge.curve);
     const tm = 0.5 * (t0 + t1), h = 1e-6 * Math.max(1e-9, t1 - t0);
     const pm = evaluateCurve(edge.curve, tm);
-    const tan0 = unit(sub(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h)));
-    const tanA = uses[0].sense === 'forward' ? tan0 : scale(tan0, -1);
+    const tan0 = dir3(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h));
+    const tanA = uses[0].sense === 'forward' ? tan0 : neg(tan0);
 
     const nA = faceNormalQuick(fA, pm);
     const nB = faceNormalQuick(fB, pm);
@@ -392,7 +393,7 @@ export function analyzeShellFeasibility(
     if (len(cross(nA, nB)) < 1e-5 && dot(nA, nB) > 0) continue;
     // Concave (reentrant) edge: dot(cross(nA, tanA), nB) > 0
     if (dot(cross(nA, tanA), nB) > 1e-5) {
-      const cosPhi = Math.max(-1, Math.min(1, dot(nA, nB)));
+      const cosPhi = clamp(dot(nA, nB), -1, 1);
       const dihedralAngleDeg = 180 + Math.acos(cosPhi) * (180 / Math.PI);
       const ename = edge.name ?? edge.id;
       reentrantEdges.push({
@@ -427,7 +428,7 @@ function faceNormalQuick(face: BrepFace, pt: Point): Point | null {
     if (g.kind === 'plane') return g.n;
     if (g.kind === 'cylinder') {
       const d = sub(pt, g.c);
-      return scale(unit(sub(d, scale(g.a, dot(d, g.a)))), g.out);
+      return scale(unit(subScaled(d, g.a, dot(d, g.a))), g.out);
     }
   } catch { /* fall back to analytic / surface D1 */ }
   if (face.analytic?.kind === 'sphere') {
@@ -459,7 +460,7 @@ function safeUnitSurfaceNormal(
   const L = len(cr);
   if (!(L > 1e-12)) return null;
   const n = scale(cr, 1 / L);
-  return sense === 'reversed' ? scale(n, -1) : n;
+  return sense === 'reversed' ? neg(n) : n;
 }
 
 export function approximateOffsetSurface(
@@ -470,7 +471,7 @@ export function approximateOffsetSurface(
   if (!Number.isFinite(offsetMM)) {
     throw new BrepError('INPUT', `PARAMETER: offsetMM must be finite (got ${offsetMM})`);
   }
-  const nPoles1D = Math.max(4, Math.min(MAX_OFFSET_POLES, Math.floor(options.poleCount ?? 10)));
+  const nPoles1D = clamp(Math.floor(options.poleCount ?? 10), 4, MAX_OFFSET_POLES);
   const deg = 3;
   const sense = options.sense ?? 'forward';
   const senseSign = sense === 'reversed' ? -1 : 1;
@@ -502,7 +503,7 @@ export function approximateOffsetSurface(
       const p = evaluateSurface(surface, u, v);
       const n = safeUnitSurfaceNormal(surface, sense, u, v);
       if (!n) throw new BrepError('GEOMETRY', `approximateOffsetSurface: degenerate normal at (${u}, ${v})`);
-      const target = add(p, scale(n, offsetMM));
+      const target = addScaled(p, n, offsetMM);
 
       const w = (i === 0 || i === M - 1 || j === 0 || j === M - 1) ? 4 : 1;
       const entries: { idx: number; val: number }[] = [];
@@ -566,13 +567,13 @@ export function approximateOffsetSurface(
       const p = evaluateSurface(surface, u, v);
       const nOrig = safeUnitSurfaceNormal(surface, sense, u, v);
       if (!nOrig) continue;
-      const exact = add(p, scale(nOrig, offsetMM));
+      const exact = addScaled(p, nOrig, offsetMM);
       const approx = evaluateSurface(outSurface, sU, sV);
-      const err = len(sub(approx, exact));
+      const err = dist(approx, exact);
       if (err > maxErrorMM) maxErrorMM = err;
       const nApprox = safeUnitSurfaceNormal(outSurface, sense, sU, sV);
       if (nApprox) {
-        const ang = Math.acos(Math.max(-1, Math.min(1, dot(nOrig, nApprox)))) * (180 / Math.PI);
+        const ang = Math.acos(clamp(dot(nOrig, nApprox), -1, 1)) * (180 / Math.PI);
         if (ang > maxNormalDevDeg) maxNormalDevDeg = ang;
       }
     }
@@ -655,8 +656,8 @@ function surfaceD1(surface: Surface, u: number, v: number): { p: Point; su: Poin
 
 function projectPointOnSurface(surface: Surface, target: Point, hint?: readonly [number, number]): [number, number] {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  let u = hint ? Math.max(u0, Math.min(u1, hint[0])) : 0.5 * (u0 + u1);
-  let v = hint ? Math.max(v0, Math.min(v1, hint[1])) : 0.5 * (v0 + v1);
+  let u = hint ? clamp(hint[0], u0, u1) : 0.5 * (u0 + u1);
+  let v = hint ? clamp(hint[1], v0, v1) : 0.5 * (v0 + v1);
   if (!hint) {
     let bestD2 = Infinity;
     const G = 9;
@@ -679,8 +680,8 @@ function projectPointOnSurface(surface: Surface, target: Point, hint?: readonly 
     if (!(Math.abs(det) > 1e-24)) break;
     const du = -(a11 * g0 - a01 * g1) / det;
     const dv = -(-a01 * g0 + a00 * g1) / det;
-    const nu = Math.max(u0, Math.min(u1, u + du));
-    const nv = Math.max(v0, Math.min(v1, v + dv));
+    const nu = clamp(u + du, u0, u1);
+    const nv = clamp(v + dv, v0, v1);
     if (Math.hypot(nu - u, nv - v) <= 1e-12 * Math.max(1, u1 - u0, v1 - v0)) { u = nu; v = nv; break; }
     u = nu; v = nv;
   }
@@ -696,7 +697,7 @@ function solveContactOnSurface(
   seedUV?: readonly [number, number],
 ): { readonly uv: [number, number]; readonly point: Point } {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  const guess3d = add(spinePt, scale(dirHint, distMM));
+  const guess3d = addScaled(spinePt, dirHint, distMM);
   let [u, v] = projectPointOnSurface(surface, guess3d, seedUV);
   const d2Target = distMM * distMM;
   for (let iter = 0; iter < 28; iter++) {
@@ -717,8 +718,8 @@ function solveContactOnSurface(
     const maxDu = 0.25 * (u1 - u0), maxDv = 0.25 * (v1 - v0);
     const scaleStep = Math.min(1, maxDu / Math.max(1e-15, Math.abs(du)), maxDv / Math.max(1e-15, Math.abs(dv)));
     du *= scaleStep; dv *= scaleStep;
-    const nu = Math.max(u0, Math.min(u1, u + du));
-    const nv = Math.max(v0, Math.min(v1, v + dv));
+    const nu = clamp(u + du, u0, u1);
+    const nv = clamp(v + dv, v0, v1);
     if (Math.hypot(nu - u, nv - v) <= 1e-13 * Math.max(1, u1 - u0, v1 - v0)) { u = nu; v = nv; break; }
     u = nu; v = nv;
   }
@@ -774,7 +775,7 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
   }
   const senseA = options.senseA ?? 'forward';
   const senseB = options.senseB ?? 'forward';
-  const nPoles = Math.max(4, Math.min(MAX_OFFSET_POLES, Math.floor(options.poleCount ?? 10)));
+  const nPoles = clamp(Math.floor(options.poleCount ?? 10), 4, MAX_OFFSET_POLES);
   const M = Math.max(nPoles + 6, Math.floor(options.samples ?? 25));
   const [t0, t1] = curveDomain(spine);
   const h = 1e-6 * Math.max(1e-9, t1 - t0);
@@ -797,7 +798,7 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
     const t = t0 + (t1 - t0) * (i / (M - 1));
     const ta = Math.max(t0, t - h), tb = Math.min(t1, t + h);
     const spinePt = evaluateCurve(spine, t);
-    const spineTan = unit(sub(evaluateCurve(spine, tb), evaluateCurve(spine, ta)));
+    const spineTan = dir3(evaluateCurve(spine, tb), evaluateCurve(spine, ta));
 
     const uvSpineA = projectPointOnSurface(surfaceA, spinePt);
     const uvSpineB = projectPointOnSurface(surfaceB, spinePt);
@@ -806,9 +807,9 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
     if (!nA || !nB) throw new BrepError('GEOMETRY', `buildCurvedSurfaceChamfer: degenerate surface normal along spine at t=${t}`);
 
     let dirA = unit(cross(nA, spineTan));
-    if (dot(dirA, sub(midA, spinePt)) < 0) dirA = scale(dirA, -1);
+    if (dot(dirA, sub(midA, spinePt)) < 0) dirA = neg(dirA);
     let dirB = unit(cross(nB, spineTan));
-    if (dot(dirB, sub(midB, spinePt)) < 0) dirB = scale(dirB, -1);
+    if (dot(dirB, sub(midB, spinePt)) < 0) dirB = neg(dirB);
 
     const cA = solveContactOnSurface(surfaceA, spinePt, spineTan, dirA, distanceA, prevUVA);
     const cB = solveContactOnSurface(surfaceB, spinePt, spineTan, dirB, distanceB, prevUVB);
@@ -817,8 +818,8 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
     contactPointsA.push(cA.point);
     contactPointsB.push(cB.point);
 
-    maxDistanceErrorAMM = Math.max(maxDistanceErrorAMM, Math.abs(len(sub(cA.point, spinePt)) - distanceA));
-    maxDistanceErrorBMM = Math.max(maxDistanceErrorBMM, Math.abs(len(sub(cB.point, spinePt)) - distanceB));
+    maxDistanceErrorAMM = Math.max(maxDistanceErrorAMM, Math.abs(dist(cA.point, spinePt) - distanceA));
+    maxDistanceErrorBMM = Math.max(maxDistanceErrorBMM, Math.abs(dist(cB.point, spinePt) - distanceB));
   }
 
   // Refuse out-of-domain chamfer setbacks when contact curves cannot achieve the requested distances (#4334).
@@ -853,8 +854,8 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
     const pB = evaluateSurface(chamferSurface, 1, s);
     const uvA = projectPointOnSurface(surfaceA, pA);
     const uvB = projectPointOnSurface(surfaceB, pB);
-    maxContactErrorAMM = Math.max(maxContactErrorAMM, len(sub(evaluateSurface(surfaceA, uvA[0], uvA[1]), pA)));
-    maxContactErrorBMM = Math.max(maxContactErrorBMM, len(sub(evaluateSurface(surfaceB, uvB[0], uvB[1]), pB)));
+    maxContactErrorAMM = Math.max(maxContactErrorAMM, dist(evaluateSurface(surfaceA, uvA[0], uvA[1]), pA));
+    maxContactErrorBMM = Math.max(maxContactErrorBMM, dist(evaluateSurface(surfaceB, uvB[0], uvB[1]), pB));
   }
 
   return {
@@ -893,9 +894,9 @@ export function approximateTrimmedOffsetSurface(
   const duSpan = Math.max(1e-12, u1 - u0);
   const dvSpan = Math.max(1e-12, v1 - v0);
 
-  const loopById = new Map(body.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(body.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(body.edges.map(e => [e.id, e]));
+  const loopById = indexById(body.loops);
+  const coedgeById = indexById(body.coedges);
+  const edgeById = indexById(body.edges);
 
   const trimLoops: TrimmedOffsetLoopSample[] = [];
   let maxTrimBoundaryErrorMM = 0;
@@ -917,13 +918,13 @@ export function approximateTrimmedOffsetSurface(
         const t = co.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
         const pt = evaluateCurve(edge.curve, t);
         const uv = projectPointOnSurface(baseSurface, pt);
-        const sU = Math.max(0, Math.min(1, (uv[0] - u0) / duSpan));
-        const sV = Math.max(0, Math.min(1, (uv[1] - v0) / dvSpan));
+        const sU = clamp((uv[0] - u0) / duSpan, 0, 1);
+        const sV = clamp((uv[1] - v0) / dvSpan, 0, 1);
         const n = safeUnitSurfaceNormal(baseSurface, sense, uv[0], uv[1]);
         const approxPt = evaluateSurface(base.surface, sU, sV);
         if (n) {
-          const exactPt = add(evaluateSurface(baseSurface, uv[0], uv[1]), scale(n, offsetMM));
-          const err = len(sub(approxPt, exactPt));
+          const exactPt = addScaled(evaluateSurface(baseSurface, uv[0], uv[1]), n, offsetMM);
+          const err = dist(approxPt, exactPt);
           if (err > maxLoopErr) maxLoopErr = err;
         }
         uvPoints.push([sU, sV]);
@@ -986,7 +987,7 @@ export function intersectOffsetFacePair(
   const pA11 = patchA.at([patchA.box[1][0], patchA.box[1][1]]);
   const pB00 = patchB.at([patchB.box[0][0], patchB.box[0][1]]);
   const pB11 = patchB.at([patchB.box[1][0], patchB.box[1][1]]);
-  const diag = Math.max(1, len(sub(pA11, pA00)), len(sub(pB11, pB00)));
+  const diag = Math.max(1, dist(pA11, pA00), dist(pB11, pB00));
   const step = Math.max(tol * 20, diag / 40);
   const rawChains = intersectPatches(patchA, patchB, {
     step,

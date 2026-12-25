@@ -1,6 +1,7 @@
 import { isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { meshBrepError, readObj, readStl } from './mesh-brep.js';
+import { clamp } from '../core/vec3.js';
 
 export interface ExtractMeshTrianglesOptions {
   readonly tessellateAnalytic?: boolean;
@@ -23,7 +24,7 @@ function analyticTessellationSegments(brep: Brep, arcToleranceMM?: number): numb
     ? arcToleranceMM
     : Math.max(5e-3, 1e-3 * diag);
   const needed = Math.ceil(Math.PI * Math.sqrt((0.5 * diag) / (8 * tol)));
-  return Math.max(16, Math.min(64, Number.isFinite(needed) ? needed : 64));
+  return clamp(Number.isFinite(needed) ? needed : 64, 16, 64);
 }
 
 function isArrayLikeNumbers(value: unknown): value is ArrayLike<number> {

@@ -1,5 +1,5 @@
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
@@ -40,8 +40,8 @@ function admitsBoxPlanes(planes: readonly PlaneChart[]): boolean {
     for (const other of planes) {
       if (other === plane) continue;
       const alignment = dot(plane.normal, other.normal);
-      if (dist(plane.normal, scale(other.normal, -1)) <= ROUNDING) {
-        if (!(dot(sub(plane.origin, other.origin), plane.normal) > 0)) return false;
+      if (dist(plane.normal, neg(other.normal)) <= ROUNDING) {
+        if (!(dotSub(plane.origin, other.origin, plane.normal) > 0)) return false;
         oppositeCount++;
       } else if (Math.abs(alignment) > ROUNDING) return false;
     }
@@ -87,7 +87,7 @@ function interpolate([start, end]: Range, fraction: number): number {
 }
 
 function clampFraction(fraction: number): number {
-  return Math.min(1, Math.max(0, fraction));
+  return clamp(fraction, 0, 1);
 }
 
 function planeParameter(chart: PlaneChart, point: Point, tolerance: number): Point | undefined {
@@ -95,14 +95,14 @@ function planeParameter(chart: PlaneChart, point: Point, tolerance: number): Poi
   const uAcross = cross(v, normal), vAcross = cross(normal, u);
   const fu = clampFraction(dot(offset, uAcross) / dot(u, uAcross));
   const fv = clampFraction(dot(offset, vAcross) / dot(v, vAcross));
-  const lifted = add(chart.origin, add(scale(u, fu), scale(v, fv)));
+  const lifted = add(chart.origin, addScaled(scale(u, fu), v, fv));
   if (!(dist(lifted, point) <= tolerance)) return undefined;
   return [interpolate(chart.domain.u, fu), interpolate(chart.domain.v, fv), 0];
 }
 
 function generatorParameter(origin: Point, span: Point, point: Point, tolerance: number): number | undefined {
-  const fraction = clampFraction(dot(sub(point, origin), unit(span)) / len(span));
-  return dist(add(origin, scale(span, fraction)), point) <= tolerance ? fraction : undefined;
+  const fraction = clampFraction(dotSub(point, origin, unit(span)) / len(span));
+  return dist(addScaled(origin, span, fraction), point) <= tolerance ? fraction : undefined;
 }
 
 /** Recover local parameter curves for the straight interfaces of a single fillet on a box. */
@@ -198,7 +198,7 @@ function quarticPatch(face: BrepFace): QuarticPatch | undefined {
 }
 
 function planeDistance(plane: PlaneChart, point: Point): number {
-  return dot(sub(point, plane.origin), plane.normal);
+  return dotSub(point, plane.origin, plane.normal);
 }
 
 function greville(knots: readonly number[], i: number): number {
@@ -206,7 +206,7 @@ function greville(knots: readonly number[], i: number): number {
 }
 
 function increasesAlong(points: readonly Point[], direction: Point): boolean {
-  return points.every((point, i) => i === 0 || dot(sub(point, points[i - 1]), direction) > 0);
+  return points.every((point, i) => i === 0 || dotSub(point, points[i - 1], direction) > 0);
 }
 
 function quarticBoxSection(patches: readonly QuarticPatch[], planes: readonly PlaneChart[], tolerance: number) {
@@ -221,20 +221,19 @@ function quarticBoxSection(patches: readonly QuarticPatch[], planes: readonly Pl
   if (!plane0 || !plane1 || Math.abs(dot(plane0.normal, plane1.normal)) > ROUNDING) return undefined;
 
   const radius = -planeDistance(plane1, first[0]);
-  const tangentLength = dot(sub(nearFirst[0], first[0]), plane1.normal);
+  const tangentLength = dotSub(nearFirst[0], first[0], plane1.normal);
   if (!(tangentLength > tolerance && radius - tangentLength > tolerance)) return undefined;
   const across = radius - tangentLength;
   const offsets: readonly Point[] = [scale(plane1.normal, -radius), scale(plane1.normal, -across),
     [0, 0, 0], scale(plane0.normal, -across), scale(plane0.normal, -radius)];
-  const corner = sub(sub(middle[0], scale(plane0.normal, planeDistance(plane0, middle[0]))),
-    scale(plane1.normal, planeDistance(plane1, middle[0])));
+  const corner = subScaled(sub(middle[0], scale(plane0.normal, planeDistance(plane0, middle[0]))), plane1.normal, planeDistance(plane1, middle[0]));
   const direction = scale(unit(cross(plane0.normal, plane1.normal)), sense);
   const ends: Range[] = [];
   for (const patch of patches) {
     const controls = patch.surface.controlPoints;
     const [v0, v1] = patch.domain.v;
-    const start = dot(sub(controls[2][0], corner), direction);
-    const finish = dot(sub(controls[2][controls[2].length - 1], corner), direction);
+    const start = dotSub(controls[2][0], corner, direction);
+    const finish = dotSub(controls[2][controls[2].length - 1], corner, direction);
     if (patch.face.sense !== reference.face.sense || !(finish - start > tolerance)
       || !controls.every(row => increasesAlong(row, direction))) return undefined;
     ends.push([start, finish]);
@@ -243,7 +242,7 @@ function quarticBoxSection(patches: readonly QuarticPatch[], planes: readonly Pl
     // lie in the respective planes, with the common middle pole on their intersection.
     for (let j = 0; j < controls[2].length; j++) {
       const fraction = (greville(patch.surface.knotsV, j) - v0) / (v1 - v0);
-      const along = add(corner, scale(direction, interpolate([start, finish], fraction)));
+      const along = addScaled(corner, direction, interpolate([start, finish], fraction));
       for (let i = 0; i < offsets.length; i++) {
         if (!(dist(controls[i][j], add(along, offsets[i])) <= tolerance)) return undefined;
       }
@@ -251,11 +250,11 @@ function quarticBoxSection(patches: readonly QuarticPatch[], planes: readonly Pl
   }
 
   ends.sort(([a], [b]) => a - b);
-  const startCap = planes.find(plane => dist(plane.normal, scale(direction, -1)) <= ROUNDING);
+  const startCap = planes.find(plane => dist(plane.normal, neg(direction)) <= ROUNDING);
   const endCap = planes.find(plane => dist(plane.normal, direction) <= ROUNDING);
   if (!startCap || !endCap
-    || Math.abs(planeDistance(startCap, add(corner, scale(direction, ends[0][0])))) > tolerance
-    || Math.abs(planeDistance(endCap, add(corner, scale(direction, ends[ends.length - 1][1])))) > tolerance) return undefined;
+    || Math.abs(planeDistance(startCap, addScaled(corner, direction, ends[0][0]))) > tolerance
+    || Math.abs(planeDistance(endCap, addScaled(corner, direction, ends[ends.length - 1][1]))) > tolerance) return undefined;
   for (let i = 1; i < ends.length; i++) {
     if (Math.abs(ends[i - 1][1] - ends[i][0]) > tolerance) return undefined;
   }
@@ -311,7 +310,7 @@ function recoverQuarticBindings(brep: Brep, edge: BrepEdge, first: BrepFace, sec
   if (!section || (plane !== section.plane0 && plane !== section.plane1)) return undefined;
 
   const points = edge.curve.controlPoints;
-  const along = dot(sub(points[points.length - 1], points[0]), section.direction);
+  const along = dotSub(points[points.length - 1], points[0], section.direction);
   if (!(Math.abs(along) > tolerance) || !increasesAlong(points, scale(section.direction, Math.sign(along)))) return undefined;
   const startVertex = brep.vertices.find(vertex => vertex.id === edge.vertices[0]);
   const endVertex = brep.vertices.find(vertex => vertex.id === edge.vertices[1]);

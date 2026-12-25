@@ -7,12 +7,12 @@
 import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
-import { bindSymmetricMate } from '../core/kernel-ssot-utils.js';
+import { bindSymmetricMate, indexById } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { dist } from '../core/vec3.js';
+import { dist, clamp } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 
 /** This module's refusal (R7.3a batch 2: the SewError class folded, D279): a BarocssError, `details.source` 'sew'. */
@@ -56,7 +56,7 @@ interface Side { face: number; curve: Curve; at: (t: number) => Point; reversed:
 /** The side's point a share f (0 … 1) of the way as it runs. */
 function sideAt(b: Side, f: number): Point {
   const raw = b.reversed ? b.t1 - (b.t1 - b.t0) * f : b.t0 + (b.t1 - b.t0) * f;
-  return b.at(Math.min(b.t1, Math.max(b.t0, raw)));
+  return b.at(clamp(raw, b.t0, b.t1));
 }
 /** Only unit-weight bilinear natural patches have the supported represented straight-line corners. */
 function naturalLinearCorners(surface: Surface): boolean {
@@ -347,7 +347,7 @@ export function sewSolid(req: SewSolidRequest): Brep {
   const vertices: { id: string; point: Point }[] = [];
   for (let c = 0; c < corners.points.length; c++) if (used.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   // Record actual observed seam gap tolerance instead of blindly stamping the search tolerance onto 0-gap edges (#4381).
-  const brepTol = Math.min(tol, Math.max(1e-5, maxObservedGap * 2));
+  const brepTol = clamp(maxObservedGap * 2, 1e-5, tol);
   const brep = buildBrep({
     source: { family: 'sew', id },
     tolerance: brepTol,
@@ -392,7 +392,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   }
   const bboxTol = Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
   const defaultTol = Number.isFinite(minEdgeSpan)
-    ? Math.max(1e-6, Math.min(bboxTol, minEdgeSpan * 0.25))
+    ? clamp(minEdgeSpan * 0.25, 1e-6, bboxTol)
     : bboxTol;
   const tol = req.tolerance ?? defaultTol;
   if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
@@ -417,9 +417,9 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const seenEdgeNames = new Map<string, number>();
   for (let bi = 0; bi < breps.length; bi++) {
     const b = breps[bi];
-    const loopById = new Map(b.loops.map(l => [l.id, l]));
-    const coedgeById = new Map(b.coedges.map(c => [c.id, c]));
-    const vertexById = new Map(b.vertices.map(v => [v.id, v]));
+    const loopById = indexById(b.loops);
+    const coedgeById = indexById(b.coedges);
+    const vertexById = indexById(b.vertices);
     const edgeUses = new Map<string, { faceIdx: number; sense: 'forward' | 'reversed'; pcurve: Curve | null; key: string }[]>();
 
     for (const f of b.faces) {
@@ -633,11 +633,11 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   for (let c = 0; c < corners.points.length; c++) {
     if (usedVerts.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   }
-  const edgeById = new Map(edges.map(e => [e.id, e]));
-  const vertexByIdAll = new Map(vertices.map(v => [v.id, v]));
+  const edgeById = indexById(edges);
+  const vertexByIdAll = indexById(vertices);
 
   // Record actual observed seam gap tolerance instead of stamping the search radius onto 0-gap edges (#4381, #5128).
-  const brepTol = Math.min(tol, Math.max(maxInputTol, maxObservedGap * 1.15));
+  const brepTol = clamp(maxObservedGap * 1.15, maxInputTol, tol);
 
   const buildFaceInput = (fi: number, fl: Int8Array, seenNames: Map<string, number>): BrepFaceInput => {
     const { brepIdx, face, loopById } = faceEntries[fi];

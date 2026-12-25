@@ -5,11 +5,11 @@
 import { KernelError } from '../core/barocss-error.js';
 import { averagedKnots, curveDomain, evalBsplineBasisRow as evalBasisRow, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
 import { splitCurveAtParameterExact } from '../io/step-nurbs-split.js';
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, clamp, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import {
-  normalizeBrepEdgeNames,
+  fitSplinePoles3D, isoCurveFromGrid, normalizeBrepEdgeNames, solveLinear3D as solveLinear3DShared,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import {
@@ -76,7 +76,7 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
     if (ci > 0) {
       const prevEnd = pts[pts.length - 1];
       const nextStart = evaluateCurve(c, t0);
-      if (len(sub(prevEnd, nextStart)) > Math.max(tol * 20, 1e-3)) {
+      if (dist(prevEnd, nextStart) > Math.max(tol * 20, 1e-3)) {
         throw new SurfaceLoftError('GEOMETRY', `section curves are disconnected between segment ${ci - 1} and ${ci}`);
       }
     }
@@ -98,7 +98,7 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
     for (let k = startIdx; k < dedupParams.length; k++) {
       const p = evaluateCurve(c, dedupParams[k]);
       if (pts.length > 0) {
-        total += len(sub(p, pts[pts.length - 1]));
+        total += dist(p, pts[pts.length - 1]);
         cumLen.push(total);
       }
       pts.push(p);
@@ -107,12 +107,12 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
   if (!(total > tol * 10)) {
     throw new SurfaceLoftError('GEOMETRY', 'section has zero arc length');
   }
-  const closed = len(sub(pts[0], pts[pts.length - 1])) <= Math.max(tol * 20, 1e-3);
+  const closed = dist(pts[0], pts[pts.length - 1]) <= Math.max(tol * 20, 1e-3);
 
   const evalAt = (sNorm: number): Point => {
     const clamped = closed
       ? ((sNorm % 1) + 1) % 1
-      : Math.max(0, Math.min(1, sNorm));
+      : clamp(sNorm, 0, 1);
     const target = clamped * total;
     let lo = 0, hi = cumLen.length - 1;
     while (lo + 1 < hi) {
@@ -122,7 +122,7 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
     }
     const segLen = cumLen[hi] - cumLen[lo];
     const f = segLen > 1e-12 ? (target - cumLen[lo]) / segLen : 0;
-    return add(scale(pts[lo], 1 - f), scale(pts[hi], f));
+    return addScaled(scale(pts[lo], 1 - f), pts[hi], f);
   };
 
   return { closed, totalLength: total, evalAt };
@@ -130,46 +130,12 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
 
 // ---- Piegl & Tiller global clamped B-spline interpolation -----------------------------------------------
 
-function solveLinear3D(A: number[][], rhs: readonly Point[]): Point[] {
-  const solved = solveDenseLinearMulti(A, rhs, 1e-14);
-  if (!solved) {
-    throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across loft sections (duplicate or collinear sections)');
-  }
-  return solved.map(row => [row[0], row[1], row[2]] as Point);
-}
-
+const failLoftSingular = (): never => {
+  throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across loft sections (duplicate or collinear sections)');
+};
+const solveLinear3D = (A: number[][], rhs: readonly Point[]): Point[] => solveLinear3DShared(A, rhs, failLoftSingular);
 function fitSplinePoles(pts: readonly Point[], params: readonly number[], degree: number): { degree: number; knots: number[]; poles: Point[] } {
-  const n = pts.length;
-  const p = Math.min(degree, n - 1);
-  if (p <= 1) {
-    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => [q[0], q[1], q[2]] as Point) };
-  }
-  const knots = averagedKnots(params, p);
-  const A = params.map(u => evalBasisRow(u, p, knots, n));
-  const poles = solveLinear3D(A, pts);
-  // Preserve bit-exact endpoints
-  poles[0] = [pts[0][0], pts[0][1], pts[0][2]];
-  poles[n - 1] = [pts[n - 1][0], pts[n - 1][1], pts[n - 1][2]];
-  return { degree: p, knots, poles };
-}
-
-function isoCurveFromGrid(
-  id: string,
-  degree: number,
-  knots: readonly number[],
-  poles: readonly Point[],
-  weights?: readonly number[],
-): Curve {
-  const c: Curve = {
-    kind: 'curve',
-    id,
-    degree,
-    knots: [...knots],
-    controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point),
-    weights: weights ? [...weights] : poles.map(() => 1),
-  };
-  validateCurve(c);
-  return c;
+  return fitSplinePoles3D(pts, params, degree, failLoftSingular);
 }
 
 type Homogeneous4D = [number, number, number, number];
@@ -222,7 +188,7 @@ function normalizeCurveKnots01(c: Curve, newId = c.id): Curve {
   const knots = c.knots.map((k, idx) => {
     if (idx <= p) return 0;
     if (idx >= n) return 1;
-    return Math.max(0, Math.min(1, (k - u0) / span));
+    return clamp((k - u0) / span, 0, 1);
   });
   return {
     kind: 'curve',
@@ -240,7 +206,7 @@ function reverseNormalizedCurve(c: Curve, newId = c.id): Curve {
   const knots = c.knots.map(k => 1 - k).reverse().map((k, idx) => {
     if (idx <= p) return 0;
     if (idx >= n) return 1;
-    return Math.max(0, Math.min(1, k));
+    return clamp(k, 0, 1);
   });
   return {
     kind: 'curve',
@@ -511,7 +477,7 @@ function fitHomogeneousLoftColumn(
     if (j === n - 1) return weightsBySec[n - 1];
     let gSum = 0;
     for (let m = 1; m <= p; m++) gSum += knots[j + m];
-    return Math.min(1e6, Math.max(1e-6, Math.exp(pchipLogW(gSum / p))));
+    return clamp(Math.exp(pchipLogW(gSum / p)), 1e-6, 1e6);
   });
   const scaledRhs: Point[] = ptsBySec.map((pt, k) => {
     let wEff = 0;
@@ -620,7 +586,7 @@ function tryBuildCompatibleRationalLoftPatches(
       const s2 = dot(axis, axis);
       if (s2 <= 1e-24) return v;
       const k = scale(axis, 1 / Math.sqrt(s2));
-      return add(add(scale(v, c), scale(cross(k, v), Math.sqrt(s2))), scale(k, dot(k, v) * (1 - c)));
+      return addScaled(add(scale(v, c), scale(cross(k, v), Math.sqrt(s2))), k, dot(k, v) * (1 - c));
     };
 
     for (let k = 1; k < rawStripsBySec.length; k++) {
@@ -670,7 +636,7 @@ function tryBuildCompatibleRationalLoftPatches(
         let bestStrips: Curve[] | null = null;
         let bestCost = Infinity;
         for (const rev of allowedRevs) {
-          const nCand = hasNormals ? (rev ? scale(candFrameFwd.normal!, -1) : candFrameFwd.normal!) : null;
+          const nCand = hasNormals ? (rev ? neg(candFrameFwd.normal!) : candFrameFwd.normal!) : null;
           const useTransport = hasNormals && nCand !== null && dot(prevFrame.normal!, nCand) > -0.9999;
           const prevRel = useTransport
             ? prevSampled.map(p => transport(sub(p, prevFrame.centroid), prevFrame.normal!, nCand!))
@@ -766,7 +732,7 @@ function tryBuildCompatibleRationalLoftPatches(
       for (let k = 1; k < nV; k++) {
         let avgDist = 0;
         for (let u = 0; u < sampledBySec[k].length; u++) {
-          avgDist += len(sub(sampledBySec[k][u], sampledBySec[k - 1][u]));
+          avgDist += dist(sampledBySec[k][u], sampledBySec[k - 1][u]);
         }
         avgDist /= sampledBySec[k].length;
         if (!(avgDist > tol * 5)) {
@@ -903,7 +869,7 @@ function alignSectionSamples(
     const sinT = Math.sqrt(s2);
     const kCrossV = cross(k, v);
     const kDotV = dot(k, v);
-    return add(add(scale(v, c), scale(kCrossV, sinT)), scale(k, kDotV * (1 - c)));
+    return addScaled(add(scale(v, c), scale(kCrossV, sinT)), k, kDotV * (1 - c));
   };
 
   result.push(sampleOne(samplers[0], 0, false));
@@ -955,7 +921,7 @@ function alignSectionSamples(
     let bestRev = false;
     const shifts = closed ? 64 : 1;
     for (const rev of allowedRevs) {
-      const nCand = hasNormals ? (rev ? scale(candFrameFwd.normal!, -1) : candFrameFwd.normal!) : null;
+      const nCand = hasNormals ? (rev ? neg(candFrameFwd.normal!) : candFrameFwd.normal!) : null;
       const useTransport = hasNormals && nCand !== null && dot(prevFrame.normal!, nCand) > -0.9999;
       const prevRelTransported = useTransport
         ? prev.map(p => transportVec(sub(p, prevFrame.centroid), prevFrame.normal!, nCand!))
@@ -967,12 +933,12 @@ function alignSectionSamples(
         if (prevRelTransported) {
           for (let i = 0; i < sampleCount; i++) {
             const d = sub(sub(cand[i], candFrameFwd.centroid), prevRelTransported[i]);
-            cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            cost += dot(d, d);
           }
         } else {
           for (let i = 0; i < sampleCount; i++) {
             const d = sub(cand[i], prev[i]);
-            cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            cost += dot(d, d);
           }
         }
         if (cost < bestCost) {
@@ -1013,7 +979,7 @@ function closestOnCurvesExact(curves: readonly Curve[], target: Point): number {
     let localBest = Infinity;
     for (let k = 0; k <= coarseN; k++) {
       const t = t0 + ((t1 - t0) * k) / coarseN;
-      const d = len(sub(evaluateCurve(c, t), target));
+      const d = dist(evaluateCurve(c, t), target);
       if (d < localBest) { localBest = d; bestT = t; }
     }
     const step = (t1 - t0) / coarseN;
@@ -1022,13 +988,13 @@ function closestOnCurvesExact(curves: readonly Curve[], target: Point): number {
     for (let it = 0; it < 20; it++) {
       const m1 = hi - GOLDEN_RATIO_CONJ * (hi - lo);
       const m2 = lo + GOLDEN_RATIO_CONJ * (hi - lo);
-      if (len(sub(evaluateCurve(c, m1), target)) < len(sub(evaluateCurve(c, m2), target))) {
+      if (dist(evaluateCurve(c, m1), target) < dist(evaluateCurve(c, m2), target)) {
         hi = m2;
       } else {
         lo = m1;
       }
     }
-    const refined = len(sub(evaluateCurve(c, 0.5 * (lo + hi)), target));
+    const refined = dist(evaluateCurve(c, 0.5 * (lo + hi)), target);
     if (refined < bestD) bestD = refined;
   }
   return bestD;
@@ -1046,7 +1012,7 @@ function closestOnAlignedSection(
   let bestD = Infinity;
   for (let k = 0; k < limit; k++) {
     const u = k / coarseN;
-    const d = len(sub(evalSec(u), target));
+    const d = dist(evalSec(u), target);
     if (d < bestD) { bestD = d; bestU = u; }
   }
   const step = 1 / coarseN;
@@ -1055,14 +1021,14 @@ function closestOnAlignedSection(
   for (let it = 0; it < 20; it++) {
     const m1 = hi - GOLDEN_RATIO_CONJ * (hi - lo);
     const m2 = lo + GOLDEN_RATIO_CONJ * (hi - lo);
-    const d1 = len(sub(evalSec(closed ? wrapUnit01(m1) : m1), target));
-    const d2 = len(sub(evalSec(closed ? wrapUnit01(m2) : m2), target));
+    const d1 = dist(evalSec(closed ? wrapUnit01(m1) : m1), target);
+    const d2 = dist(evalSec(closed ? wrapUnit01(m2) : m2), target);
     if (d1 < d2) hi = m2;
     else lo = m1;
   }
-  const uFinal = closed ? wrapUnit01(0.5 * (lo + hi)) : Math.max(0, Math.min(1, 0.5 * (lo + hi)));
+  const uFinal = closed ? wrapUnit01(0.5 * (lo + hi)) : clamp(0.5 * (lo + hi), 0, 1);
   const pt = evalSec(uFinal);
-  const dSampler = len(sub(pt, target));
+  const dSampler = dist(pt, target);
   const dExact = dSampler > 1e-4 ? Math.min(dSampler, closestOnCurvesExact(secCurves, target)) : dSampler;
   return { u: uFinal, point: pt, dist: dExact };
 }
@@ -1113,7 +1079,7 @@ function closestGuideToSection(
     for (let it = 0; it < 16; it++) {
       const m1 = shi - GOLDEN_RATIO_CONJ * (shi - slo);
       const m2 = slo + GOLDEN_RATIO_CONJ * (shi - slo);
-      if (len(sub(evalGuide(m1), secPt)) < len(sub(evalGuide(m2), secPt))) shi = m2;
+      if (dist(evalGuide(m1), secPt) < dist(evalGuide(m2), secPt)) shi = m2;
       else slo = m1;
     }
     sCur = 0.5 * (slo + shi);
@@ -1124,17 +1090,17 @@ function closestGuideToSection(
     for (let it = 0; it < 16; it++) {
       const m1 = uhi - GOLDEN_RATIO_CONJ * (uhi - ulo);
       const m2 = ulo + GOLDEN_RATIO_CONJ * (uhi - ulo);
-      const d1 = len(sub(evalSec(closed ? wrapUnit01(m1) : m1), gPt));
-      const d2 = len(sub(evalSec(closed ? wrapUnit01(m2) : m2), gPt));
+      const d1 = dist(evalSec(closed ? wrapUnit01(m1) : m1), gPt);
+      const d2 = dist(evalSec(closed ? wrapUnit01(m2) : m2), gPt);
       if (d1 < d2) uhi = m2;
       else ulo = m1;
     }
-    uCur = closed ? wrapUnit01(0.5 * (ulo + uhi)) : Math.max(0, Math.min(1, 0.5 * (ulo + uhi)));
+    uCur = closed ? wrapUnit01(0.5 * (ulo + uhi)) : clamp(0.5 * (ulo + uhi), 0, 1);
     sRadius *= 0.25;
     uRadius *= 0.25;
   }
   const gp = evalGuide(sCur);
-  const dSampler = len(sub(gp, evalSec(uCur)));
+  const dSampler = dist(gp, evalSec(uCur));
   const dExact = dSampler > 1e-4 ? Math.min(dSampler, closestOnCurvesExact(secCurves, gp)) : dSampler;
   return { s: sCur, u: uCur, dist: dExact };
 }
@@ -1504,7 +1470,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     let totV = 0;
     for (let k = 1; k < nOrig; k++) {
       let avg = 0;
-      for (let i = 0; i < totalUSamples; i++) avg += len(sub(phaseAlignedSections[k][i], phaseAlignedSections[k - 1][i]));
+      for (let i = 0; i < totalUSamples; i++) avg += dist(phaseAlignedSections[k][i], phaseAlignedSections[k - 1][i]);
       totV += avg / totalUSamples;
       baseV.push(totV);
     }
@@ -1528,7 +1494,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     for (let m = 0; m < nOrig - 1; m++) {
       const v0 = baseNormV[m];
       const v1 = baseNormV[m + 1];
-      const subSteps = Math.max(4, Math.min(16, Math.ceil((v1 - v0) * targetSamples)));
+      const subSteps = clamp(Math.ceil((v1 - v0) * targetSamples), 4, 16);
       const startK = m === 0 ? 0 : 1;
       for (let k = startK; k <= subSteps; k++) {
         vGrid.push(k === subSteps ? v1 : v0 + ((v1 - v0) * k) / subSteps);
@@ -1622,7 +1588,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       for (let k = 1; k < nV; k++) {
         let avgDist = 0;
         for (let u = 0; u < totalUSamples; u++) {
-          avgDist += len(sub(secList[k][u], secList[k - 1][u]));
+          avgDist += dist(secList[k][u], secList[k - 1][u]);
         }
         avgDist /= totalUSamples;
         if (!(avgDist > tol * 5)) {

@@ -17,6 +17,7 @@ import {
 import { checkExpected, expectOf } from './part-expect.js';
 import type { CadPartFeature, Part, Result, Tools } from './part-model.js';
 import { affine, brepOf, movedMass } from './part-runtime.js';
+import { dot } from '../core/vec3.js';
 
 type ShellWallsFeature = Extract<CadPartFeature, { kind: 'shell-walls' }>;
 
@@ -49,7 +50,7 @@ function unwrapMovedAffine(part: Part): AffineChain | null {
       m[6] * sm[2] + m[7] * sm[5] + m[8] * sm[8],
     ];
     const nextO: Point = [
-      m[0] * so[0] + m[1] * so[1] + m[2] * so[2] + o[0],
+      dot(m, so) + o[0],
       m[3] * so[0] + m[4] * so[1] + m[5] * so[2] + o[1],
       m[6] * so[0] + m[7] * so[1] + m[8] * so[2] + o[2],
     ];

@@ -20,7 +20,7 @@ import { sewSolid } from '../brep/sew-solid.js';
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, clamp, neg, lerp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export type NSidedFillContinuity = 'G0' | 'G1' | 'G2';
@@ -116,11 +116,11 @@ function nfillUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
 }
 
 function nfillLerp3(a: Point, b: Point, t: number): Point {
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  return lerp(a, b, t);
 }
 
 function nfillCubicBasis6(idx: number, tRaw: number): number {
-  const t = Math.max(0, Math.min(1, tRaw));
+  const t = clamp(tRaw, 0, 1);
   if (t <= 0) return idx === 0 ? 1 : 0;
   if (t >= 1) return idx === 5 ? 1 : 0;
   const U = NFILL_CUBIC_KNOTS_6;
@@ -252,8 +252,8 @@ function nfillProjectPointOnSurface(surface: Surface, target: Point): readonly [
     let step = 1;
     let accepted = false;
     for (let ls = 0; ls < 6; ls++) {
-      const nu = Math.max(u0, Math.min(u1, u + step * du));
-      const nv = Math.max(v0, Math.min(v1, v + step * dv));
+      const nu = clamp(u + step * du, u0, u1);
+      const nv = clamp(v + step * dv, v0, v1);
       const nr = sub(evaluateSurface(surface, nu, nv), target);
       if (dot(nr, nr) < curD2) {
         u = nu;
@@ -421,7 +421,7 @@ function nfillSampleEdgeFrame(
     : edge.t0 + (edge.t1 - edge.t0) * frac;
   const ev = d1(param);
   const pt = ev.point;
-  const rawTan = edge.reversed ? scale(ev.derivative, -1) : ev.derivative;
+  const rawTan = edge.reversed ? neg(ev.derivative) : ev.derivative;
   const edgeTangent = nfillUnitSafe(rawTan, nfillUnitSafe(sub(edge.endPoint, edge.startPoint)));
 
   let normal = loopNormal;
@@ -441,16 +441,16 @@ function nfillSampleEdgeFrame(
         const alignDot = dot(nUnit, loopNormal);
         if (Math.abs(alignDot) > 0.1) {
           // Non-vertical support surface: align outward normal consistently with the loop Newell normal.
-          if (alignDot < 0) nUnit = scale(nUnit, -1);
+          if (alignDot < 0) nUnit = neg(nUnit);
         } else {
           // Vertical / orthogonal support wall (e.g. cylindrical opening where dot(nUnit, loopNormal) ~ 0):
           // orient outward consistently away from loop centroid so adjacent samples never flip sign (#3683).
           const outwardRad = sub(pt, center);
           const radDot = dot(nUnit, outwardRad);
           if (Math.abs(radDot) > 1e-6) {
-            if (radDot < 0) nUnit = scale(nUnit, -1);
+            if (radDot < 0) nUnit = neg(nUnit);
           } else if (dot(nUnit, cross(edgeTangent, loopNormal)) < 0) {
-            nUnit = scale(nUnit, -1);
+            nUnit = neg(nUnit);
           }
         }
       }
@@ -458,7 +458,7 @@ function nfillSampleEdgeFrame(
       hasSupport = true;
 
       const toCenter = sub(center, pt);
-      const projIn = sub(toCenter, scale(normal, dot(toCenter, normal)));
+      const projIn = subScaled(toCenter, normal, dot(toCenter, normal));
       const inwardDir =
         len(projIn) > 1e-6 * Math.max(1, len(toCenter))
           ? scale(projIn, 1 / len(projIn))
@@ -469,7 +469,7 @@ function nfillSampleEdgeFrame(
   }
 
   const toCenter = sub(center, pt);
-  const projIn = sub(toCenter, scale(normal, dot(toCenter, normal)));
+  const projIn = subScaled(toCenter, normal, dot(toCenter, normal));
   const inwardTangent =
     len(projIn) > 1e-6 * Math.max(1, len(toCenter))
       ? scale(projIn, 1 / len(projIn))
@@ -555,7 +555,7 @@ function nfillComputeAdjustedCenter(
       liftSum += 0.5 * rDist * slope;
     }
     const lift = liftSum / edges.length;
-    center = add(baseCenter, scale(normal, lift));
+    center = addScaled(baseCenter, normal, lift);
     return { center, normal };
   }
 
@@ -579,8 +579,8 @@ function nfillComputeAdjustedCenter(
       // Shift center along normal to pass directly through the target height, plus gentle lateral pull.
       const delta = sub(targetAvg, baseCenter);
       const hShift = dot(delta, normal);
-      const lat = sub(delta, scale(normal, hShift));
-      center = add(add(baseCenter, scale(normal, hShift)), scale(lat, 0.35));
+      const lat = subScaled(delta, normal, hShift);
+      center = addScaled(add(baseCenter, scale(normal, hShift)), lat, 0.35);
     }
   }
 
@@ -623,11 +623,11 @@ function nfillBuildRadialStarPatches(
     const tScale = 0.5 * (prevEdge.tangentScale + currEdge.tangentScale);
 
     // Spoke start tangent S'_k(0) lies strictly in the corner G1 tangent plane.
-    const projStart = sub(toCenter, scale(cornerN, dot(toCenter, cornerN)));
+    const projStart = subScaled(toCenter, cornerN, dot(toCenter, cornerN));
     const startDir = nfillUnitSafe(projStart, nfillUnitSafe(toCenter));
     const L0 = chordLen * tScale;
     const s0: Point = [V[0], V[1], V[2]];
-    const s1: Point = add(s0, scale(startDir, L0 / 9));
+    const s1: Point = addScaled(s0, startDir, L0 / 9);
 
     // Spoke curvature row j=2 matches average G2 transverse curvature at V_k.
     const useG2 = prevEdge.continuity === 'G2' || currEdge.continuity === 'G2';
@@ -636,17 +636,17 @@ function nfillBuildRadialStarPatches(
     let s2: Point = baseS2;
     if (useG2 && (framePrev.hasSupport || frameCurr.hasSupport)) {
       const tangDelta = sub(baseS2, s0);
-      const tangProj = sub(tangDelta, scale(cornerN, dot(tangDelta, cornerN)));
+      const tangProj = subScaled(tangDelta, cornerN, dot(tangDelta, cornerN));
       const normalLift = (avgKappa * L0 * L0) / 27;
-      s2 = add(add(s0, tangProj), scale(cornerN, normalLift));
+      s2 = addScaled(add(s0, tangProj), cornerN, normalLift);
     }
 
     // Spoke end tangent at apex O lies strictly in the central tangent plane (O, centerNormal)!
     const fromCenter = sub(V, center);
-    const projEnd = sub(fromCenter, scale(centerNormal, dot(fromCenter, centerNormal)));
+    const projEnd = subScaled(fromCenter, centerNormal, dot(fromCenter, centerNormal));
     const endDir = nfillUnitSafe(projEnd, nfillUnitSafe(fromCenter));
     const s5: Point = [center[0], center[1], center[2]];
-    const s4: Point = add(s5, scale(endDir, chordLen / 9));
+    const s4: Point = addScaled(s5, endDir, chordLen / 9);
     const s3: Point = nfillLerp3(s2, s4, 0.5);
 
     spokes.push([s0, s1, s2, s3, s4, s5]);
@@ -696,16 +696,16 @@ function nfillBuildRadialStarPatches(
       if (edge.continuity === 'G0' || !frame.hasSupport) {
         Q[i][1] = nfillLerp3(bPt, center, 1 / 9);
       } else {
-        Q[i][1] = add(bPt, scale(frame.inwardTangent, L / 9));
+        Q[i][1] = addScaled(bPt, frame.inwardTangent, L / 9);
       }
 
       // Row j = 2 (G2 cross-boundary curvature ribbon):
       const baseQ2 = nfillLerp3(bPt, center, 1 / 3);
       if (edge.continuity === 'G2' && frame.hasSupport) {
         const tangDelta = sub(baseQ2, bPt);
-        const tangProj = sub(tangDelta, scale(frame.normal, dot(tangDelta, frame.normal)));
+        const tangProj = subScaled(tangDelta, frame.normal, dot(tangDelta, frame.normal));
         const normalLift = (frame.transverseCurvature * L * L) / 27;
-        Q[i][2] = add(add(bPt, tangProj), scale(frame.normal, normalLift));
+        Q[i][2] = addScaled(add(bPt, tangProj), frame.normal, normalLift);
       } else if (edge.continuity === 'G1' && frame.hasSupport) {
         // Smooth cubic-like continuation from j=1 toward apex
         const lin = nfillLerp3(Q[i][1], center, 0.25);
@@ -717,7 +717,7 @@ function nfillBuildRadialStarPatches(
       // Row j = 4 (strictly in central tangent plane (center, centerNormal)):
       const blendSpoke4 = nfillLerp3(spokeL[4], spokeR[4], frac);
       const rel4 = sub(blendSpoke4, center);
-      Q[i][4] = add(center, sub(rel4, scale(centerNormal, dot(rel4, centerNormal))));
+      Q[i][4] = add(center, subScaled(rel4, centerNormal, dot(rel4, centerNormal)));
 
       // Row j = 3 (interior free blending row, orthogonal to boundary G0/G1/G2):
       Q[i][3] = nfillLerp3(Q[i][2], Q[i][4], 0.5);
@@ -787,7 +787,7 @@ const NFILL_UNIT_WEIGHTS_7X7: readonly (readonly number[])[] = Object.freeze(
 );
 
 function nfillCubicBasis7(idx: number, tRaw: number): number {
-  const t = Math.max(0, Math.min(1, tRaw));
+  const t = clamp(tRaw, 0, 1);
   if (t <= 0) return idx === 0 ? 1 : 0;
   if (t >= 1) return idx === 6 ? 1 : 0;
   const U = NFILL_CUBIC_KNOTS_7;
@@ -877,7 +877,7 @@ function nfillProjectOntoPlanes(base: Point, planes: readonly NFillPlaneConstrai
   if (planes.length === 1) {
     const p0 = planes[0];
     const err = p0.offset - dot(base, p0.normal);
-    return add(base, scale(p0.normal, err));
+    return addScaled(base, p0.normal, err);
   }
   const n1 = planes[0].normal;
   const c1 = planes[0].offset;
@@ -890,12 +890,12 @@ function nfillProjectOntoPlanes(base: Point, planes: readonly NFillPlaneConstrai
     const det = 1 - g * g;
     const lam1 = (r1 - g * r2) / det;
     const lam2 = (r2 - g * r1) / det;
-    return add(add(base, scale(n1, lam1)), scale(n2, lam2));
+    return addScaled(add(base, scale(n1, lam1)), n2, lam2);
   }
   // Nearly parallel/anti-parallel constraint normals: project onto the compatible average plane.
   const c2Aligned = g >= 0 ? c2 : -c2;
   const cAvg = 0.5 * (c1 + c2Aligned);
-  return add(base, scale(n1, cAvg - dot(base, n1)));
+  return addScaled(base, n1, cAvg - dot(base, n1));
 }
 
 function nfillBuildSingleQuadPatch(
@@ -974,13 +974,13 @@ function nfillBuildSingleQuadPatch(
     const fBot = botFrames[i];
     if (botG1 && fBot.hasSupport) {
       const L = Math.max(dist(Q[i][0], Q[i][6]), 1e-6) * edges[0].tangentScale;
-      Q[i][1] = add(Q[i][0], scale(fBot.inwardTangent, L / 12));
+      Q[i][1] = addScaled(Q[i][0], fBot.inwardTangent, L / 12);
       addG1Plane(i, 1, fBot.normal, Q[i][0]);
     }
     const fTop = topFrames[i];
     if (topG1 && fTop.hasSupport) {
       const L = Math.max(dist(Q[i][6], Q[i][0]), 1e-6) * edges[2].tangentScale;
-      Q[i][5] = add(Q[i][6], scale(fTop.inwardTangent, L / 12));
+      Q[i][5] = addScaled(Q[i][6], fTop.inwardTangent, L / 12);
       addG1Plane(i, 5, fTop.normal, Q[i][6]);
     }
   }
@@ -988,13 +988,13 @@ function nfillBuildSingleQuadPatch(
     const fLeft = leftFrames[j];
     if (leftG1 && fLeft.hasSupport) {
       const L = Math.max(dist(Q[0][j], Q[6][j]), 1e-6) * edges[3].tangentScale;
-      Q[1][j] = add(Q[0][j], scale(fLeft.inwardTangent, L / 12));
+      Q[1][j] = addScaled(Q[0][j], fLeft.inwardTangent, L / 12);
       addG1Plane(1, j, fLeft.normal, Q[0][j]);
     }
     const fRight = rightFrames[j];
     if (rightG1 && fRight.hasSupport) {
       const L = Math.max(dist(Q[6][j], Q[0][j]), 1e-6) * edges[1].tangentScale;
-      Q[5][j] = add(Q[6][j], scale(fRight.inwardTangent, L / 12));
+      Q[5][j] = addScaled(Q[6][j], fRight.inwardTangent, L / 12);
       addG1Plane(5, j, fRight.normal, Q[6][j]);
     }
   }
@@ -1023,18 +1023,18 @@ function nfillBuildSingleQuadPatch(
     if (vOk && uOk) {
       const Lv = Math.max(dist(vBoundary, vOpp), 1e-6) * vScale;
       const Lu = Math.max(dist(uBoundary, uOpp), 1e-6) * uScale;
-      const pV = add(vBoundary, scale(vFrame.inwardTangent, Lv / 12));
-      const pU = add(uBoundary, scale(uFrame.inwardTangent, Lu / 12));
+      const pV = addScaled(vBoundary, vFrame.inwardTangent, Lv / 12);
+      const pU = addScaled(uBoundary, uFrame.inwardTangent, Lu / 12);
       basePt = nfillLerp3(pV, pU, 0.5);
       planes.push({ normal: vFrame.normal, offset: dot(vBoundary, vFrame.normal) });
       planes.push({ normal: uFrame.normal, offset: dot(uBoundary, uFrame.normal) });
     } else if (vOk) {
       const Lv = Math.max(dist(vBoundary, vOpp), 1e-6) * vScale;
-      basePt = add(vBoundary, scale(vFrame.inwardTangent, Lv / 12));
+      basePt = addScaled(vBoundary, vFrame.inwardTangent, Lv / 12);
       planes.push({ normal: vFrame.normal, offset: dot(vBoundary, vFrame.normal) });
     } else {
       const Lu = Math.max(dist(uBoundary, uOpp), 1e-6) * uScale;
-      basePt = add(uBoundary, scale(uFrame.inwardTangent, Lu / 12));
+      basePt = addScaled(uBoundary, uFrame.inwardTangent, Lu / 12);
       planes.push({ normal: uFrame.normal, offset: dot(uBoundary, uFrame.normal) });
     }
     Q[ci][cj] = nfillProjectOntoPlanes(basePt, planes);
@@ -1188,7 +1188,7 @@ function nfillBuildSingleQuadPatch(
         const disp = sub(cand, baseFree[a]);
         const dLen = len(disp);
         if (dLen > maxPoleDisp && dLen > 1e-12) {
-          Q[fi][fj] = add(baseFree[a], scale(disp, maxPoleDisp / dLen));
+          Q[fi][fj] = addScaled(baseFree[a], disp, maxPoleDisp / dLen);
         } else {
           Q[fi][fj] = cand;
         }

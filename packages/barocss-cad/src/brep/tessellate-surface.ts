@@ -1,7 +1,7 @@
 import { BrepError, type Brep } from './brep-core.js';
-import { surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
+import { surfaceDomain, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
-import { cross, dot, sub, unit } from '../core/vec3.js';
+import { cross, sub, unit, dist, dist2, clamp } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { matchesMultiRingPolygonBoundary, matchesPolygonBoundary, turn } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
@@ -127,7 +127,7 @@ function newtonUV(x: Inversion, startA: number, startB: number, px: number, py: 
     const r1 = rx * sux + ry * suy + rz * suz;
     const r2 = rx * svx + ry * svy + rz * svz;
     const stepA = (r1 * g22 - r2 * g12) / det, stepB = (g11 * r2 - g12 * r1) / det;
-    a = Math.min(u1, Math.max(u0, a + stepA)); b = Math.min(v1, Math.max(v0, b + stepB));
+    a = clamp(a + stepA, u0, u1); b = clamp(b + stepB, v0, v1);
     if (Math.abs(stepA) < tolU && Math.abs(stepB) < tolV) break;
   }
   outUV[0] = a; outUV[1] = b;
@@ -223,7 +223,7 @@ function snapIsoRuns(ring: XY[], U: readonly number[], V: readonly number[]): XY
       const a = (start + i) % n; let j = i + 1;
       while (j < n && Math.abs(out[(start + j) % n][k] - out[a][k]) <= eps) j++;
       // (The mean kept within the run's own values: (x + x + x) / 3 can round past x, at the domain's end outside it.)
-      if (j - i >= 3) { let m = 0, lo = Infinity, hi = -Infinity; for (let q = i; q < j; q++) { const x = out[(start + q) % n][k]; m += x; lo = Math.min(lo, x); hi = Math.max(hi, x); } m = Math.min(hi, Math.max(lo, m / (j - i))); for (let q = i; q < j; q++) out[(start + q) % n][k] = m; }
+      if (j - i >= 3) { let m = 0, lo = Infinity, hi = -Infinity; for (let q = i; q < j; q++) { const x = out[(start + q) % n][k]; m += x; lo = Math.min(lo, x); hi = Math.max(hi, x); } m = clamp(m / (j - i), lo, hi); for (let q = i; q < j; q++) out[(start + q) % n][k] = m; }
       i = j;
     }
   }
@@ -259,22 +259,22 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   for (let i = 0; i < 8; i++) {
     const a = U[0] + (U[1] - U[0]) * (i + 0.5) / 8, b = V[0] + (V[1] - V[0]) * (i + 0.5) / 8;
     atInto(U[1], b, _pa); atInto(U[0], b, _p0);
-    Lu += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
+    Lu += dist(_pa, _p0) / 8;
     atInto(a, V[1], _pa); atInto(a, V[0], _p0);
-    Lv += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) / 8;
+    Lv += dist(_pa, _p0) / 8;
   }
   const seamCloseTol = Math.max(1e-6 * (Lu + Lv + 1), near);
   let closedU = true;
   for (let i = 0; i <= 4; i++) {
     const b = V[0] + (V[1] - V[0]) * i / 4;
     atInto(U[0], b, _p0); atInto(U[1], b, _pa);
-    if (Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) > seamCloseTol) { closedU = false; break; }
+    if (dist(_pa, _p0) > seamCloseTol) { closedU = false; break; }
   }
   let closedV = true;
   for (let i = 0; i <= 4; i++) {
     const a = U[0] + (U[1] - U[0]) * i / 4;
     atInto(a, V[0], _p0); atInto(a, V[1], _pa);
-    if (Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]) > seamCloseTol) { closedV = false; break; }
+    if (dist(_pa, _p0) > seamCloseTol) { closedV = false; break; }
   }
   if (closedU) {
     Lu = 0;
@@ -284,7 +284,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       atInto(U[0], b, _p0);
       for (let s = 1; s <= 4; s++) {
         atInto(U[0] + (U[1] - U[0]) * s / 4, b, _pa);
-        segU += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
+        segU += dist(_pa, _p0);
         _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
       }
       Lu += segU / 8;
@@ -298,7 +298,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       atInto(a, V[0], _p0);
       for (let s = 1; s <= 4; s++) {
         atInto(a, V[0] + (V[1] - V[0]) * s / 4, _pa);
-        segV += Math.hypot(_pa[0] - _p0[0], _pa[1] - _p0[1], _pa[2] - _p0[2]);
+        segV += dist(_pa, _p0);
         _p0[0] = _pa[0]; _p0[1] = _pa[1]; _p0[2] = _pa[2];
       }
       Lv += segV / 8;
@@ -350,7 +350,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
         if (along === 0) normalInto(spaced(U, i, 8), fixed, _n1);
         else normalInto(fixed, spaced(V, i, 8), _n1);
         const cx = _n1[0], cy = _n1[1], cz = _n1[2];
-        acc += Math.acos(Math.min(1, Math.max(-1, px * cx + py * cy + pz * cz)));
+        acc += Math.acos(clamp(px * cx + py * cy + pz * cz, -1, 1));
         px = cx; py = cy; pz = cz;
       }
       if (acc > worst) worst = acc;
@@ -358,7 +358,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     return worst;
   };
   const turnU = turning(0), turnV = turning(1);
-  const maxTurnAxis = Math.min(256, Math.max(64, Math.round(Math.PI / 2 / step) * 8));
+  const maxTurnAxis = clamp(Math.round(Math.PI / 2 / step) * 8, 64, 256);
   const nu = Math.min(maxTurnAxis, Math.ceil(turnU / step)), nv = Math.min(maxTurnAxis, Math.ceil(turnV / step));
   // Induced surface + Gauss-map metric (#4208): balance physical arc length with normal-turning scale
   // R_ref * d(theta) so high-aspect narrow blends/fillets (R >> r) maintain ~1:1 angular step cells
@@ -416,7 +416,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   // A boundary point at a pole stands for a whole side of the domain: it becomes that side's two ends
   // (at its neighbours' free coordinate), so the domain polygon stays a polygon; the triangles on that
   // side collapse in space and are dropped at the end.
-  const atPole = (p: Point) => poles.find(q => Math.hypot(p[0] - q.point[0], p[1] - q.point[1], p[2] - q.point[2]) <= 1e-9 * (Lu + Lv + 1));
+  const atPole = (p: Point) => poles.find(q => dist(p, q.point) <= 1e-9 * (Lu + Lv + 1));
   const pts: Point[] = [], uv: XY[] = [], ringSizes: number[] = [], inverted: (XY | null)[] = [], polar3 = new Set<Point>();
   const ox = localOrigin ? localOrigin[0] : 0, oy = localOrigin ? localOrigin[1] : 0, oz = localOrigin ? localOrigin[2] : 0;
   for (const r of rings) {
@@ -452,13 +452,13 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     atInto(uv[i][0], uv[i][1], _p0);
-    if (Math.hypot(_p0[0] - p[0], _p0[1] - p[1], _p0[2] - p[2]) > off3) throw new BrepError('GEOMETRY', `tessellation: an edge of face ${face.id} does not lie on its surface`);
+    if (dist(_p0, p) > off3) throw new BrepError('GEOMETRY', `tessellation: an edge of face ${face.id} does not lie on its surface`);
   }
   let area = 0; const outerN = rings[0].length;
   for (let i = 0; i < outerN; i++) { const a = flat(uv[i]), b = flat(uv[(i + 1) % outerN]); area += a[0] * b[1] - b[0] * a[1]; }
   const flip = area < 0, mirror = (q: XY): XY => flip ? [-q[0], q[1]] : q;
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(q => mirror(flat(q))); off += r.length; return out; });
-  const size = (a: XY, b: XY, c: XY) => Math.max(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(b[0] - c[0], b[1] - c[1]), Math.hypot(c[0] - a[0], c[1] - a[1]));
+  const size = (a: XY, b: XY, c: XY) => Math.max(dist2(a, b), dist2(b, c), dist2(c, a));
   const outer = ringsUV[0], holes = ringsUV.slice(1);
   const tryTriangulate = (
     o: readonly XY[],
@@ -508,13 +508,13 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
         const cur = src[i];
         if (keepIdx.length > 0) {
           const prev = src[keepIdx[keepIdx.length - 1]];
-          if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) <= uvTol) { compacted = true; continue; }
+          if (dist2(cur, prev) <= uvTol) { compacted = true; continue; }
         }
         keepIdx.push(i);
       }
       while (keepIdx.length > 2) {
         const first = src[keepIdx[0]], last = src[keepIdx[keepIdx.length - 1]];
-        if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= uvTol) { keepIdx.pop(); compacted = true; } else break;
+        if (dist2(first, last) <= uvTol) { keepIdx.pop(); compacted = true; } else break;
       }
       // Remove back-and-forth hairpin spikes (prev == next within uvTol).
       let trimmed = true;
@@ -523,7 +523,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
         for (let i = 0; i < keepIdx.length && keepIdx.length > 3; i++) {
           const prev = src[keepIdx[(i - 1 + keepIdx.length) % keepIdx.length]];
           const next = src[keepIdx[(i + 1) % keepIdx.length]];
-          if (Math.hypot(next[0] - prev[0], next[1] - prev[1]) <= uvTol) {
+          if (dist2(next, prev) <= uvTol) {
             keepIdx.splice(i, 1);
             compacted = true;
             trimmed = true;
@@ -762,7 +762,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     }
   };
   const refine = () => {
-    const maxBisects = Math.min(2e5, Math.max(8192, nTris * 64));
+    const maxBisects = clamp(nTris * 64, 8192, 2e5);
     for (let t = 0, bisects = 0; t < nTris && bisects < maxBisects;) {
       if (!bent(t)) { t++; continue; }
       let cur = t;
@@ -866,7 +866,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
         if (px < minX - halfCell || px > maxX + halfCell) continue;
         const minY = ay < by ? ay : by, maxY = ay > by ? ay : by;
         if (py < minY - halfCell || py > maxY + halfCell) continue;
-        const f = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / bSeg[o + 6]));
+        const f = clamp(((px - ax) * dx + (py - ay) * dy) / bSeg[o + 6], 0, 1);
         const ex = ax + dx * f - px, ey = ay + dy * f - py;
         if (ex * ex + ey * ey < minCell2) { tooClose = true; break; }
       }

@@ -6,7 +6,7 @@
 // JSON-serializable declarative evaluator (`evaluateTopologyQuery`) so features, scripts, and AI
 // agents select faces/edges/vertices by geometric, topological, and lineage semantics instead of
 // brittle positional indices.
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, dotSub, clamp, dir3, triCross } from '../core/vec3.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import type { Point } from '../types.js';
 import { analyticOfFace, type AnalyticSurfaceDescriptor, type AnalyticSurfaceKind } from './analytic-descriptor.js';
@@ -108,7 +108,7 @@ function entityName(entity: { readonly id: string; readonly name?: string }): st
 }
 
 function dist3(a: Point, b: Point): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function pointLineDistance(p: Point, origin: Point, dir: Point): number {
@@ -122,14 +122,14 @@ function pointSegmentDistance(p: Point, a: Point, b: Point): number {
   const ab = sub(b, a);
   const l2 = dot(ab, ab);
   if (l2 <= 1e-18) return dist3(p, a);
-  const t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / l2));
+  const t = clamp(dotSub(p, a, ab) / l2, 0, 1);
   return Math.hypot(p[0] - (a[0] + ab[0] * t), p[1] - (a[1] + ab[1] * t), p[2] - (a[2] + ab[2] * t));
 }
 
 function analyticDistance(a: AnalyticSurfaceDescriptor, p: Point): number {
   switch (a.kind) {
     case 'plane':
-      return Math.abs(dot(sub(p, a.origin), a.normal));
+      return Math.abs(dotSub(p, a.origin, a.normal));
     case 'cylinder':
       return Math.abs(pointLineDistance(p, a.origin, a.axis) - a.radius);
     case 'sphere':
@@ -320,7 +320,7 @@ function buildQueryIndex(brep: Brep): BrepQueryIndex {
         let nx = 0, ny = 0, nz = 0;
         const p0 = ring[0];
         for (let i = 1; i + 1 < ring.length; i++) {
-          const c = cross(sub(ring[i], p0), sub(ring[i + 1], p0));
+          const c = triCross(p0, ring[i], ring[i + 1]);
           nx += c[0]; ny += c[1]; nz += c[2];
         }
         areaEstimate = 0.5 * Math.hypot(nx, ny, nz);
@@ -397,8 +397,8 @@ function buildQueryIndex(brep: Brep): BrepQueryIndex {
     const dt = (t1 - t0) * 1e-4;
     const pStartNext = evaluateCurve(e.curve, t0 + dt);
     const pEndPrev = evaluateCurve(e.curve, t1 - dt);
-    const startTangent = len(sub(pStartNext, start)) > 1e-12 ? unit(sub(pStartNext, start)) : [1, 0, 0] as Point;
-    const endTangent = len(sub(end, pEndPrev)) > 1e-12 ? unit(sub(end, pEndPrev)) : startTangent;
+    const startTangent = dist(pStartNext, start) > 1e-12 ? dir3(pStartNext, start) : [1, 0, 0] as Point;
+    const endTangent = dist(end, pEndPrev) > 1e-12 ? dir3(end, pEndPrev) : startTangent;
 
     // Classify curve kind (line vs circle/arc vs general curve) & compute axis/radius when circular.
     const chord = sub(end, start);
@@ -438,7 +438,7 @@ function buildQueryIndex(brep: Brep): BrepQueryIndex {
         for (let k = 1; k <= 8; k++) {
           const pk = evaluateCurve(e.curve, t0 + ((t1 - t0) * k) / 8);
           const err = Math.abs(dist3(center, pk) - rEst);
-          const planeErr = Math.abs(dot(sub(pk, pA), nUnit));
+          const planeErr = Math.abs(dotSub(pk, pA, nUnit));
           maxRadErr = Math.max(maxRadErr, err, planeErr);
         }
         if (rEst > 1e-6 && maxRadErr <= Math.max(1e-4, 1e-3 * rEst)) {

@@ -2,7 +2,7 @@ import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFac
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import { isStraightCurve } from './edge-finish-reach.js';
 import { fitCornerHeightGraph } from './setback-graph.js';
@@ -10,6 +10,7 @@ import type { FilletCornerReport } from './rolling-ball.js';
 import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal, projectPointToSurface } from '../brep/setback-audit.js';
 import { type BoundarySegmentInfo, fitSetbackG1Patch } from './setback-fit.js';
 import { type SetbackTopologyContext, type SetbackFinishOptions, type EdgeStripData, type FreeEndCap, type CornerStar, setbackRefuse, gid, closestParamOnSegment, buildStripData, filletArcAt, buildFreeEndCap, buildCornerStar, finalizeCornerStarSectors, buildFilletCylinderSurface } from './setback-strip.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 /**
  * Resolve per-edge fillet radii from explicit `edgeRadii` map or interior `radii` station entries.
@@ -37,7 +38,7 @@ export function resolvePerEdgeRadii(
     }
   }
   if (options.radii && options.radii.length >= 2 && chain.size >= 3 && map.size === 0) {
-    const vertPos = new Map(body.vertices.map(v => [v.id, v.point]));
+    const vertPos = indexFieldById(body.vertices, 'point');
     const assigned = new Map<string, number>();
     let allInteriorUnique = true;
     for (const pt of options.radii) {
@@ -49,10 +50,10 @@ export function resolvePerEdgeRadii(
         if (!isStraightCurve(e.curve)) { allInteriorUnique = false; break; }
         const a = vertPos.get(e.vertices[0])!;
         const b = vertPos.get(e.vertices[1])!;
-        const L = len(sub(b, a));
-        const { dist, t } = closestParamOnSegment(a, b, pt.at);
-        if (dist < bestDist) {
-          bestDist = dist;
+        const L = dist(b, a);
+        const { dist: segDist, t } = closestParamOnSegment(a, b, pt.at);
+        if (segDist < bestDist) {
+          bestDist = segDist;
           bestEdge = e;
           bestT = t;
           bestLen = L;
@@ -106,7 +107,7 @@ export function tryBuildLocalSetbackSolid(
       const [e0] = ctx.ends(e);
       return ctx.convexAt(uses.map(u => {
         const n = u.geometry.kind === 'plane' ? u.geometry.n : [0, 0, 0] as Point;
-        return { n, w: unit(cross(n, u.sense === 'forward' ? e0.out : scale(e0.out, -1))) };
+        return { n, w: unit(cross(n, u.sense === 'forward' ? e0.out : neg(e0.out))) };
       }));
     });
     const nConvex = cs.filter(Boolean).length;
@@ -225,8 +226,8 @@ export function tryBuildLocalSetbackSolid(
 
   // Validate setback lengths fit along every filleted edge with strictly positive strip remaining.
   for (const strip of stripsByEdgeId.values()) {
-    const startS = strip.freeEnd0 ? Math.max(dot(sub(strip.freeEnd0.p0, strip.p0), strip.u), dot(sub(strip.freeEnd0.p1, strip.p0), strip.u)) : strip.setback0;
-    const endDistFromV1 = strip.freeEnd1 ? Math.max(dot(sub(strip.p1, strip.freeEnd1.p0), strip.u), dot(sub(strip.p1, strip.freeEnd1.p1), strip.u)) : strip.setback1;
+    const startS = strip.freeEnd0 ? Math.max(dotSub(strip.freeEnd0.p0, strip.p0, strip.u), dotSub(strip.freeEnd0.p1, strip.p0, strip.u)) : strip.setback0;
+    const endDistFromV1 = strip.freeEnd1 ? Math.max(dotSub(strip.p1, strip.freeEnd1.p0, strip.u), dotSub(strip.p1, strip.freeEnd1.p1, strip.u)) : strip.setback1;
     if (startS + endDistFromV1 >= strip.length - 1e-3) {
       setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: setbacks (${+(startS + endDistFromV1).toFixed(4)} mm) exceed edge length ${+strip.length.toFixed(4)} mm`, {
         diagnosticCode: 'RADIUS_EXCEEDS_FACE',
@@ -324,7 +325,7 @@ export function tryBuildLocalSetbackSolid(
     const s = isStart ? strip.setback0 : strip.length - strip.setback1;
     const t = fid === strip.f0Id ? strip.t0 : strip.t1;
     const w = fid === strip.f0Id ? strip.w0 : strip.w1;
-    return add(add(strip.p0, scale(strip.u, s)), scale(w, t));
+    return addScaled(add(strip.p0, scale(strip.u, s)), w, t);
   };
 
   // Pre-build star setback curves & fit G1 patches cleanly, auditing boundary fit against `angularBoundDeg`.
@@ -342,13 +343,13 @@ export function tryBuildLocalSetbackSolid(
       const sSet = arm.isStart ? arm.strip.setback0 : arm.strip.length - arm.strip.setback1;
       const arc = filletArcAt(arm.strip, sSet, arm.fPrevId === arm.strip.f0Id);
       const sgn = arm.strip.convex ? 1 : -1;
-      const pF0 = add(add(arm.strip.p0, scale(arm.strip.u, sSet)), scale(arm.strip.w0, arm.strip.t0));
-      const c0 = sub(pF0, scale(arm.strip.n0, sgn * arm.strip.radius));
+      const pF0 = addScaled(add(arm.strip.p0, scale(arm.strip.u, sSet)), arm.strip.w0, arm.strip.t0);
+      const c0 = subScaled(pF0, arm.strip.n0, sgn * arm.strip.radius);
 
       // Analytical outward normal of fillet cylinder along arc A_k.
       const cylinderNormal = (pt: Point): Point => {
         const d = sub(pt, c0);
-        const radial = sub(d, scale(arm.strip.u, dot(d, arm.strip.u)));
+        const radial = subScaled(d, arm.strip.u, dot(d, arm.strip.u));
         return scale(unit(radial), sgn);
       };
 
@@ -400,7 +401,7 @@ export function tryBuildLocalSetbackSolid(
       const [t0, t1] = curveDomain(seg.curve);
       // Include the junctions between each planar trim and its cylinder arc.
       for (let m = -1; m <= indepSamples; m++) {
-        const fraction = Math.max(0, Math.min(1, (m + 0.5) / indepSamples));
+        const fraction = clamp((m + 0.5) / indepSamples, 0, 1);
         const pt = evaluateCurve(seg.curve, t0 + (t1 - t0) * fraction);
         const proj = project(pt);
         segGap[sIdx] = Math.max(segGap[sIdx], proj.gap);
@@ -411,7 +412,7 @@ export function tryBuildLocalSetbackSolid(
             diagnosticCode: 'APPROX_TOLERANCE_NOT_MET', entityIds: [boundaryNames[sIdx]], location: pt,
           });
         }
-        const cosine = Math.max(-1, Math.min(1, dot(normal, seg.adjFaceNormal(pt))));
+        const cosine = clamp(dot(normal, seg.adjFaceNormal(pt)), -1, 1);
         const angle = Math.acos(cosine) * 180 / Math.PI;
         maxDeg = Math.max(maxDeg, angle);
         segDeg[sIdx] = Math.max(segDeg[sIdx], angle);
@@ -446,8 +447,8 @@ export function tryBuildLocalSetbackSolid(
       const trimCurve = boundaryCurves[2 * k + 1];
       const arcPts = arcCurve.controlPoints;
       const trimPts = trimCurve.controlPoints;
-      const arcTol = Math.max(1e-5, Math.min(1e-3 * scaleMM, segGap[2 * k] * 1.25));
-      const trimTol = Math.max(1e-5, Math.min(1e-3 * scaleMM, segGap[2 * k + 1] * 1.25));
+      const arcTol = clamp(segGap[2 * k] * 1.25, 1e-5, 1e-3 * scaleMM);
+      const trimTol = clamp(segGap[2 * k + 1] * 1.25, 1e-5, 1e-3 * scaleMM);
       const arcRes = ensureEdge(`starArc:${star.vertexId}:${k}`, arcCurve, arcPts[0], arcPts[arcPts.length - 1], boundaryNames[2 * k], arcTol);
       const trimRes = ensureEdge(`starTrim:${star.vertexId}:${k}`, trimCurve, trimPts[0], trimPts[trimPts.length - 1], boundaryNames[2 * k + 1], trimTol);
       cornerCoedges.push({ edge: arcRes.edge, sense: arcRes.forward ? 'forward' : 'reversed' });
@@ -496,7 +497,7 @@ export function tryBuildLocalSetbackSolid(
 
     // An oblique end plane can cut the cylinder beyond both rail endpoints.
     // Positive rational weights bound its axial coordinates by the projected control poles.
-    const station = (point: Point) => dot(sub(point, strip.p0), strip.u);
+    const station = (point: Point) => dotSub(point, strip.p0, strip.u);
     const startS = Math.min(...(strip.freeEnd0?.curve.controlPoints ?? [pF0_0, pF1_0]).map(station));
     const endS = Math.max(...(strip.freeEnd1?.curve.controlPoints ?? [pF0_1, pF1_1]).map(station));
     const faceIdx = ++fFilletSeq;
@@ -539,8 +540,8 @@ export function tryBuildLocalSetbackSolid(
 
     const orientTo = (edge: BrepEdgeInput, targetStart: Point, targetEnd: Point): 'forward' | 'reversed' => {
       const v0Pt = (vertexById.get(edge.vertices[0]) ?? vertices.find(v => v.id === edge.vertices[0])!).point;
-      const dStart = len(sub(v0Pt, targetStart));
-      const dEnd = len(sub(v0Pt, targetEnd));
+      const dStart = dist(v0Pt, targetStart);
+      const dEnd = dist(v0Pt, targetEnd);
       return dStart <= dEnd ? 'forward' : 'reversed';
     };
 
@@ -582,10 +583,10 @@ export function tryBuildLocalSetbackSolid(
   }
 
   // Build trimmed versions of all original faces (preserving outer and inner hole loops!).
-  const origCoedgeById = new Map(body.coedges.map(c => [c.id, c]));
-  const origLoopById = new Map(body.loops.map(l => [l.id, l]));
-  const origEdgeById = new Map(body.edges.map(e => [e.id, e]));
-  const origVertexById = new Map(body.vertices.map(v => [v.id, v]));
+  const origCoedgeById = indexById(body.coedges);
+  const origLoopById = indexById(body.loops);
+  const origEdgeById = indexById(body.edges);
+  const origVertexById = indexById(body.vertices);
 
   const shellPrefix = `${body.bodies[0].id}/${body.shells[0].id}/`;
   const origFaceOutId = (fid: string, idx: number) => fid.startsWith(shellPrefix) ? fid.slice(shellPrefix.length) : `${id}.of${idx}`;
@@ -692,7 +693,7 @@ export function tryBuildLocalSetbackSolid(
               const trimEnd = contactAtEnd(curStrip, faceId, vId === curStrip.v0);
               const trimStartNxt = contactAtEnd(nxtStrip, faceId, vId === nxtStrip.v0);
               const v0Pt = (vertexById.get(pair.trimEdge.vertices[0]) ?? vertices.find(v => v.id === pair.trimEdge.vertices[0])!).point;
-              const sense: 'forward' | 'reversed' = len(sub(v0Pt, trimEnd)) <= len(sub(v0Pt, trimStartNxt)) ? 'forward' : 'reversed';
+              const sense: 'forward' | 'reversed' = dist(v0Pt, trimEnd) <= dist(v0Pt, trimStartNxt) ? 'forward' : 'reversed';
               newCoedges.push({ edge: pair.trimEdge, sense });
             }
           }
@@ -709,7 +710,7 @@ export function tryBuildLocalSetbackSolid(
               if (startPt && endPt) {
                 const capEdgeRes = ensureEdge(`freeEnd:${st.edge.id}:${vId}`, cap.curve, cap.p0, cap.p1, `${id}.cap_${vId}`, 1e-5);
                 const v0Pt = (vertexById.get(capEdgeRes.edge.vertices[0]) ?? vertices.find(v => v.id === capEdgeRes.edge.vertices[0])!).point;
-                newCoedges.push({ edge: capEdgeRes.edge, sense: len(sub(v0Pt, startPt)) <= len(sub(v0Pt, endPt)) ? 'forward' : 'reversed' });
+                newCoedges.push({ edge: capEdgeRes.edge, sense: dist(v0Pt, startPt) <= dist(v0Pt, endPt) ? 'forward' : 'reversed' });
               }
             }
           }

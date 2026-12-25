@@ -1,5 +1,5 @@
 import { surfaceD1Into, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { readFaceGeometry, type FaceGeometry } from '../brep/analytic-surface.js';
 import { isFacetFace, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
@@ -77,7 +77,7 @@ function buildPlanarCellGrid(
         );
       }
       const pCenter = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
-      const tCenter = dot(sub(pCenter, throughExit.backOrigin), throughExit.backNormal) / den;
+      const tCenter = dotSub(pCenter, throughExit.backOrigin, throughExit.backNormal) / den;
       if (taperRad === 0) {
         capSegs = baseSegs;
       } else {
@@ -102,8 +102,8 @@ function buildPlanarCellGrid(
           const sc = segStart(capSegs[k]);
           basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
           const pcBase = frame3DToPoint(frame, sc[0], sc[1], 0);
-          const t = dot(sub(pcBase, throughExit.backOrigin), throughExit.backNormal) / den;
-          capPts3D.push(add(pcBase, scale(frame.n, -t)));
+          const t = dotSub(pcBase, throughExit.backOrigin, throughExit.backNormal) / den;
+          capPts3D.push(addScaled(pcBase, frame.n, -t));
         }
       }
     } else {
@@ -147,7 +147,7 @@ function buildPlanarCellGrid(
         surface = ruledWallSurface(ed, 'ws', cBaseCurves[k], cCapCurves[k], isRaised);
         const convex = bSeg.sweep >= 0;
         const wallOutward: 1 | -1 = (isRaised === convex) ? 1 : -1;
-        const coneAxis: Point = (isRaised === convex) ? scale(frame.n, -1) : frame.n;
+        const coneAxis: Point = (isRaised === convex) ? neg(frame.n) : frame.n;
         const arcOrigin3 = frame3DToPoint(frame, bSeg.c[0], bSeg.c[1], 0);
         analytic = taperRad === 0
           ? analyticCylinder(arcOrigin3, frame.n, bSeg.r, wallOutward)
@@ -300,7 +300,7 @@ function buildCylindricalEdgeCurve(
     return lineCurve(id, cylPoint(cf, r0, th0, z0), cylPoint(cf, r1, th1, z1));
   }
   if (sameR && sameZ) {
-    return buildArcCurve3D(id, add(cf.c, scale(cf.a, z0)), cf.e1, cf.e2, r0, th0, th1 - th0);
+    return buildArcCurve3D(id, addScaled(cf.c, cf.a, z0), cf.e1, cf.e2, r0, th0, th1 - th0);
   }
   // Smooth helix / tilted edge interpolated with exact shared parameter count so ruled wall pairs match!
   const pts: Point[] = [];
@@ -339,7 +339,7 @@ function sampleCylinderLoops(
         if (z < zMin) zMin = z;
         if (z > zMax) zMax = z;
       }
-      const rad = sub(d, scale(cf.a, z));
+      const rad = subScaled(d, cf.a, z);
       const thRaw = Math.atan2(dot(rad, cf.e2), dot(rad, cf.e1));
       const th = idx === 0 ? thRaw : prevTh + wrapDeltaAngle(thRaw - prevTh);
       prevTh = th;
@@ -417,7 +417,7 @@ function findCylinderThroughExit(
     if (g.out === cf.out) continue;
     if (Math.abs(Math.abs(dot(unit(g.a), cf.a)) - 1) > 1e-4) continue;
     const dAxis = sub(g.c, cf.c);
-    const perpAxis = sub(dAxis, scale(cf.a, dot(dAxis, cf.a)));
+    const perpAxis = subScaled(dAxis, cf.a, dot(dAxis, cf.a));
     if (len(perpAxis) > 1e-4) continue;
 
     // For outward hostFace (cf.out === 1), exit must be coaxial inner bore (r < cf.r);
@@ -617,7 +617,7 @@ function buildCylindricalCellGrid(
         capSegsTZ.push({ th0: thC0, z0: zC0, th1: thC1, z1: zC1 });
       } else {
         const sweepAbs = bSeg.kind === 'arc' ? Math.abs(bSeg.sweep) : Math.PI * 0.5;
-        const nSamples = Math.max(7, Math.min(13, 5 + Math.ceil(sweepAbs / (Math.PI / 6))));
+        const nSamples = clamp(5 + Math.ceil(sweepAbs / (Math.PI / 6)), 7, 13);
         const bPts: XY[] = [];
         const cPts: XY[] = [];
         for (let s = 0; s < nSamples; s++) {
@@ -667,7 +667,7 @@ function buildCylindricalCellGrid(
         cBaseCurves.push(interpolateClampedCubicCurve(ed.nextGeomId('hb'), bSeg.arcPoints.map(([th, z]) => cylPoint(cf, cf.r, th, z))));
         cCapCurves.push(interpolateClampedCubicCurve(ed.nextGeomId('hc'), cSeg.arcPoints.map(([th, z]) => cylPoint(cf, rCap, th, z))));
       } else {
-        const spanCount = Math.max(4, Math.min(12, 4 + Math.ceil(Math.abs(bSeg.th1 - bSeg.th0) / 0.08)));
+        const spanCount = clamp(4 + Math.ceil(Math.abs(bSeg.th1 - bSeg.th0) / 0.08), 4, 12);
         cBaseCurves.push(buildCylindricalEdgeCurve(ed.nextGeomId('eb'), cf, cf.r, bSeg.th0, bSeg.z0, cf.r, bSeg.th1, bSeg.z1, spanCount));
         cCapCurves.push(buildCylindricalEdgeCurve(ed.nextGeomId('ec'), cf, rCap, cSeg.th0, cSeg.z0, rCap, cSeg.th1, cSeg.z1, spanCount));
       }
@@ -820,12 +820,12 @@ function buildCurvedNurbsCellGrid(
   }
 
   const toMetric = (val: number, start: number, span: number, table: readonly number[]): number => {
-    const frac = Math.max(0, Math.min(1, (val - start) / span)) * gridN;
+    const frac = clamp((val - start) / span, 0, 1) * gridN;
     const idx = Math.min(gridN - 1, Math.floor(frac));
     return table[idx] + (frac - idx) * (table[idx + 1] - table[idx]);
   };
   const fromMetric = (sv: number, start: number, span: number, table: readonly number[], total: number): number => {
-    const clamped = Math.max(0, Math.min(total, sv));
+    const clamped = clamp(sv, 0, total);
     let lo = 0;
     while (lo < gridN - 1 && table[lo + 1] < clamped) lo++;
     const denom = table[lo + 1] - table[lo];
@@ -869,8 +869,8 @@ function buildCurvedNurbsCellGrid(
       const d11 = g11 + lambda * scl, d22 = g22 + lambda * scl;
       const det = d11 * d22 - g12 * g12;
       if (Math.abs(det) <= 1e-30) { lambda *= 10; continue; }
-      const nu = Math.max(u0, Math.min(u1, bestU + (r1 * d22 - r2 * g12) / det));
-      const nv = Math.max(v0, Math.min(v1, bestV + (d11 * r2 - g12 * r1) / det));
+      const nu = clamp(bestU + (r1 * d22 - r2 * g12) / det, u0, u1);
+      const nv = clamp(bestV + (d11 * r2 - g12 * r1) / det, v0, v1);
       const nq = ev(nu, nv);
       const nf = (nq[0] - p[0]) ** 2 + (nq[1] - p[1]) ** 2 + (nq[2] - p[2]) ** 2;
       if (nf < f) {
@@ -918,9 +918,9 @@ function buildCurvedNurbsCellGrid(
   for (let i = 0; i < gridN; i++) {
     for (let j = 0; j < gridN; j++) {
       if (len(nGrid[i][j]) < 0.5 || len(nGrid[i + 1][j]) < 0.5 || len(nGrid[i][j + 1]) < 0.5) continue;
-      const o00 = add(pGrid[i][j], scale(nGrid[i][j], signedDepth));
-      const o10 = add(pGrid[i + 1][j], scale(nGrid[i + 1][j], signedDepth));
-      const o01 = add(pGrid[i][j + 1], scale(nGrid[i][j + 1], signedDepth));
+      const o00 = addScaled(pGrid[i][j], nGrid[i][j], signedDepth);
+      const o10 = addScaled(pGrid[i + 1][j], nGrid[i + 1][j], signedDepth);
+      const o01 = addScaled(pGrid[i][j + 1], nGrid[i][j + 1], signedDepth);
       const duOrig = sub(pGrid[i + 1][j], pGrid[i][j]);
       const dvOrig = sub(pGrid[i][j + 1], pGrid[i][j]);
       const duOff = sub(o10, o00);
@@ -942,7 +942,7 @@ function buildCurvedNurbsCellGrid(
     const cr = cross(Su, Sv);
     const l = len(cr);
     if (!(l > 1e-12)) failCellGrid('CELL_GRID_GEOMETRY', `singular normal encountered on curved face "${targetFace.id}"`);
-    return add(p, scale(cr, signedDepth / l));
+    return addScaled(p, cr, signedDepth / l);
   };
 
   // Remember: loop winding on S must satisfy targetFace.sense * (dS/du x dS/dv):
@@ -972,7 +972,7 @@ function buildCurvedNurbsCellGrid(
       const bSeg = bLoop[k];
       const cSeg = cLoop[k];
       const nSamples = bSeg.kind === 'arc'
-        ? Math.max(7, Math.min(13, 5 + Math.ceil(Math.abs(bSeg.sweep) / (Math.PI / 6))))
+        ? clamp(5 + Math.ceil(Math.abs(bSeg.sweep) / (Math.PI / 6)), 7, 13)
         : 6;
       const bPts: XY[] = [];
       const cPts: XY[] = [];

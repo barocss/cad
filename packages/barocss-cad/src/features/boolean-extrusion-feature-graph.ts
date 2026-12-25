@@ -11,6 +11,7 @@ import { copyCadData } from '../data-copy.js';
 import type { Curve, Surface } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export const BooleanExtrusionFeatureGraphDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', PARAMETER: 'PARAMETER', DEPENDENCY: 'DEPENDENCY',
   REVISION: 'REVISION', BUDGET: 'BUDGET', NATIVE: 'NATIVE', REPRESENTABILITY: 'REPRESENTABILITY', JSON: 'JSON', OWNED: 'OWNED' } as const);
@@ -263,7 +264,7 @@ function dependencyIds(feature: BooleanExtrusionFeatureGraphV0['features'][numbe
   return feature.kind === 'face-input' ? [] : feature.kind === 'coplanar-boolean' ? [feature.operandAFeatureId, feature.operandBFeatureId] : [feature.regionFeatureId];
 }
 function featureOrder(document: BooleanExtrusionFeatureGraphV0): BooleanExtrusionFeatureGraphV0['features'] {
-  const byId = new Map(document.features.map(f => [f.id, f])), pending = new Set(document.features.map(f => f.id)), done = new Set<string>();
+  const byId = indexById(document.features), pending = new Set(document.features.map(f => f.id)), done = new Set<string>();
   for (const f of document.features) for (const ref of dependencyIds(f)) check(byId.has(ref) && ref !== f.id, CODE.DEPENDENCY,
     'every feature dependency must be an existing other node', { path: '$.features.dependencies', featureId: f.id });
   const order: BooleanExtrusionFeatureGraphV0['features'] = [];
@@ -286,13 +287,13 @@ function resolvedParameters(document: BooleanExtrusionFeatureGraphV0): BooleanEx
     const message = cause instanceof Error ? cause.message : '', match = /parameter #([A-Za-z_][A-Za-z0-9_-]*)/.exec(message) ?? /#([A-Za-z_][A-Za-z0-9_-]*)/.exec(message);
     throw new BooleanExtrusionFeatureGraphError(CODE.PARAMETER, 'actual original parameter dependency/length resolution refused', { path: '$.parameters', parameterId: match?.[1] ?? null, cause });
   }
-  const values = new Map(parameters.map(p => [p.id, p.valueMM]));
+  const values = indexFieldById(parameters, 'valueMM');
   for (const p of document.parameters) if (p.definition.kind === 'offset') check(p.definition.offsetMM === 0 || values.get(p.id) !== values.get(p.definition.parameterId),
     CODE.REPRESENTABILITY, 'nonzero authored parameter offset disappeared into unchanged dependency value', { path: '$.parameters.definition', parameterId: p.id });
   return parameters;
 }
 function distanceDefinition(feature: BooleanExtrusionExtrusionFeature, parameters: BooleanExtrusionFeatureGraphResolvedParameter[], path: string): BooleanExtrusionFeatureGraphReport['distances'][number] {
-  const context = { path, featureId: feature.id }, d = feature.distance, values = new Map(parameters.map(p => [p.id, p.valueMM]));
+  const context = { path, featureId: feature.id }, d = feature.distance, values = indexFieldById(parameters, 'valueMM');
   if (d.kind === 'offset') check(values.has(d.parameterId), CODE.PARAMETER, 'distance must refer to an actual declared resolved parameter', { ...context, parameterId: d.parameterId });
   const base = d.kind === 'literal' ? d.valueMM : values.get(d.parameterId)!, value = d.kind === 'literal' ? base : base + d.offsetMM;
   const valueMM = helper(() => length(value, LABEL, context.path), CODE.PARAMETER, 'actual original distance length admission', context);

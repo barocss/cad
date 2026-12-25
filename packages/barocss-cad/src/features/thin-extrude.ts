@@ -5,7 +5,7 @@
 // and draft taper, producing strict-valid B-rep solids (`checkBrep(..., { strict: true })`).
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
-import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, dot, len, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
 import {
   checkBrep, BrepError, type Brep,
 } from '../brep/brep-core.js';
@@ -24,6 +24,7 @@ import {
 } from './prismatic-solid.js';
 import { splitConnectedBrepComponents } from './termination-helpers.js';
 import type { Curve, Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type ThinExtrudeSolid =
   | { readonly kind: 'upright'; readonly solid: PrismaticSolid }
@@ -344,7 +345,7 @@ function pointToSegDist2(p: XY, s: Seg2): number {
     const ab = sub2(s.end, s.start);
     const l2 = dot2(ab, ab);
     if (l2 <= 1e-24) return dist2(p, s.start);
-    const t = Math.max(0, Math.min(1, dot2(sub2(p, s.start), ab) / l2));
+    const t = clamp(dot2(sub2(p, s.start), ab) / l2, 0, 1);
     return dist2(p, add2(s.start, scale2(ab, t)));
   }
   const a = Math.atan2(p[1] - s.center[1], p[0] - s.center[0]);
@@ -545,7 +546,7 @@ function frameFromCurves(curves: readonly Curve[]): ThinExtrudeFrame | undefined
   }
   if (!chordDir) return fail('GEOMETRY', 'curves collapse to a point');
   const dirUnit = chordDir;
-  const isCollinear = samples.every(p => len(sub(p, add(origin, scale(dirUnit, dot(sub(p, origin), dirUnit))))) <= 1e-5);
+  const isCollinear = samples.every(p => dist(p, addScaled(origin, dirUnit, dotSub(p, origin, dirUnit))) <= 1e-5);
   if (isCollinear) {
     const ref: Point = Math.abs(dirUnit[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
     const normal = unit([
@@ -1243,7 +1244,7 @@ function halfSpaceForPlane(
   tag: string,
 ): ThinExtrudeSolid {
   const n = unit(normal);
-  const keepNormal = keepNegativeSide ? scale(n, -1) : n;
+  const keepNormal = keepNegativeSide ? neg(n) : n;
   const cx = 0.5 * (boundsBox.min[0] + boundsBox.max[0]);
   const cy = 0.5 * (boundsBox.min[1] + boundsBox.max[1]);
   const cz = 0.5 * (boundsBox.min[2] + boundsBox.max[2]);
@@ -1263,8 +1264,8 @@ function halfSpaceForPlane(
     keepNormal[2] * uAxis[0] - keepNormal[0] * uAxis[2],
     keepNormal[0] * uAxis[1] - keepNormal[1] * uAxis[0],
   ];
-  const dPlane = dot(sub([cx, cy, cz], point), keepNormal);
-  const onPlane = sub([cx, cy, cz], scale(keepNormal, dPlane));
+  const dPlane = dotSub([cx, cy, cz], point, keepNormal);
+  const onPlane = subScaled([cx, cy, cz], keepNormal, dPlane);
   let minU = Infinity, maxU = -Infinity;
   let minV = Infinity, maxV = -Infinity;
   let maxW = 0;
@@ -1283,7 +1284,7 @@ function halfSpaceForPlane(
       }
     }
   }
-  const pad = Math.max(2, Math.min(50, diag * 0.1));
+  const pad = clamp(diag * 0.1, 2, 50);
   const u0 = Math.min(-pad, minU - pad), u1 = Math.max(pad, maxU + pad);
   const v0 = Math.min(-pad, minV - pad), v1 = Math.max(pad, maxV + pad);
   const h = Math.max(10, maxW + pad);
@@ -1688,10 +1689,10 @@ function boundDraftedObliquePlaneIntersection(
 
 /** Collect boundary edges and vertex coordinates for faces of a B-rep without re-indexing per face. */
 function brepFaceCollector(brep: Brep) {
-  const vtxById = new Map(brep.vertices.map(v => [v.id, v]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const vtxById = indexById(brep.vertices);
+  const loopById = indexById(brep.loops);
+  const ceById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
   return (face: Brep['faces'][number]) => {
     const edges: Brep['edges'][number][] = [];
     const pts: Point[] = [];
@@ -1794,7 +1795,7 @@ function verifyTrimmedPlaneTermination(
       fail('GEOMETRY', 'drafted thin extrude vertex reaches the raw top cap past the oblique to-object plane');
     }
     const onStartPlane = Math.abs(v.point[2] - from) <= tol;
-    const onTargetPlane = Math.abs(dot(sub(v.point, localPt), localNormal)) <= tol;
+    const onTargetPlane = Math.abs(dotSub(v.point, localPt, localNormal)) <= tol;
     if (!onStartPlane && !onTargetPlane) {
       fail('GEOMETRY', 'drafted thin extrude non-start vertex deviates from the oblique to-object plane');
     }
@@ -1804,7 +1805,7 @@ function verifyTrimmedPlaneTermination(
   let hasTargetPlaneFace = false;
   for (const face of resBrep.faces) {
     const { pts } = collect(face);
-    if (pts.length > 0 && pts.every(p => Math.abs(dot(sub(p, localPt), localNormal)) <= tol)) {
+    if (pts.length > 0 && pts.every(p => Math.abs(dotSub(p, localPt, localNormal)) <= tol)) {
       hasTargetPlaneFace = true;
       break;
     }
@@ -1901,7 +1902,7 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
     if (toObj.plane) {
       const targetPlane = toObj.plane;
       const frame = section.frame;
-      const localPt = frame ? [...projectPointToFrame(targetPlane.point, frame), dot(sub(targetPlane.point, frame.o), [frame.m[2], frame.m[5], frame.m[8]])] as Point : targetPlane.point;
+      const localPt = frame ? [...projectPointToFrame(targetPlane.point, frame), dotSub(targetPlane.point, frame.o, [frame.m[2], frame.m[5], frame.m[8]])] as Point : targetPlane.point;
       const localNormal = unit(frame ? [
         ...projectVecToFrame(targetPlane.normal, frame),
         dot(targetPlane.normal, [frame.m[2], frame.m[5], frame.m[8]]),
@@ -1997,7 +1998,7 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
         const m = section.frame.m, o = section.frame.o;
         const invM: BrepAffine['matrix'] = [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
         const invO: Point = [
-          -(invM[0] * o[0] + invM[1] * o[1] + invM[2] * o[2]),
+          -(dot(invM, o)),
           -(invM[3] * o[0] + invM[4] * o[1] + invM[5] * o[2]),
           -(invM[6] * o[0] + invM[7] * o[1] + invM[8] * o[2]),
         ];

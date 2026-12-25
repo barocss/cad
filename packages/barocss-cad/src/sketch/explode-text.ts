@@ -2,6 +2,7 @@ import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
+import { clamp } from '../core/vec3.js';
 
 export type XY2 = readonly [number, number];
 
@@ -249,7 +250,7 @@ function evalQuadratic(a: XY2, c: XY2, b: XY2, t: number): [number, number] {
 function pointToLineDist(p: XY2, a: XY2, b: XY2): number {
   const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
   if (l2 <= 1e-24) return distXY(p, a);
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2, 0, 1);
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
 }
 

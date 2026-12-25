@@ -11,7 +11,7 @@ import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { facetBrepsFromTriangles, weldVertices } from './facet-brep.js';
 import { isMeshBrepError } from './mesh-brep.js';
 import type { FacetPatch, Point, XY } from '../types.js';
-import { cross as crossOf, pointInPolygon2D, signedArea2D as signedArea, unit as unitOf } from '../core/vec3.js';
+import { cross as crossOf, pointInPolygon2D, signedArea2D as signedArea, unit as unitOf, len } from '../core/vec3.js';
 
 export interface FacetSplitOptions {
   /** The plane n·p = offset (n need not be unit); below is n·p < offset. */
@@ -33,7 +33,7 @@ interface Soup { P: Float64Array; I: Uint32Array; G: Int32Array; names: string[]
 
 export function splitFacetBrep(brep: Brep, options: FacetSplitOptions): FacetSplitResult {
   if (!brep.faces.length || !brep.faces.every(isFacetFace)) throw new BrepError('INPUT', 'facet split: the body must be all mesh faces');
-  const nn = Math.hypot(options.normal[0], options.normal[1], options.normal[2]);
+  const nn = len(options.normal);
   if (!(nn > 0) || !Number.isFinite(options.offset)) throw new BrepError('INPUT', 'facet split: the plane needs a normal and a finite offset');
   const s = soup(brep), cap = s.names.length;
   // The weld the side meshes are built with (the tie distance is twice it: see splitSoup).
@@ -60,7 +60,7 @@ export interface SoupSplit {
  * each crossed edge cut once, each side asked for closed by its exact planar cap (in group `capGroup`).
  */
 export function splitSoup(soup: TriangleSoup, normal: Point | readonly number[], offset: number, options: { readonly weld: number; readonly cap: 'both' | 'below' | 'above' | 'none'; readonly capGroup: number }): SoupSplit {
-  const nn = Math.hypot(normal[0], normal[1], normal[2]), n: Point = [normal[0] / nn, normal[1] / nn, normal[2] / nn], d = offset / nn;
+  const nn = len(normal), n: Point = [normal[0] / nn, normal[1] / nn, normal[2] / nn], d = offset / nn;
   // (The tie is twice the weld the sides are built with, so that a cut point is never within the weld of a vertex
   // off the plane: it lies on the plane; that vertex is farther than the tie from it.)
   const S = Float64Array.from(soup.P), tie = 2 * options.weld, nv0 = S.length / 3;

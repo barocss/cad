@@ -1,3 +1,4 @@
+import { clamp } from '../core/vec3.js';
 // K2 (D141): one bounding-volume hierarchy over a triangle mesh (positions, three indices a triangle), and its two
 // queries: the nearest hit along a ray, and the nearest point of the surface to a point. It replaces three trees that
 // grew apart — facet bodies' point classification (F0, R3.2), the mesh distance (R9) and the studio's print, mould and
@@ -85,8 +86,8 @@ export function rayHit(bvh: TriangleBvh, o: ArrayLike<number>, d: ArrayLike<numb
     // The slab test: a box entered before `best` and left after 0.
     let lo = -Infinity, hi = Infinity, t0: number, t1: number;
     if (fx) { if (ox < B[b] || ox > B[b + 3]) continue; } else { t0 = (B[b] - ox) * ix; t1 = (B[b + 3] - ox) * ix; lo = Math.min(t0, t1); hi = Math.max(t0, t1); }
-    if (fy) { if (oy < B[b + 1] || oy > B[b + 4]) continue; } else { t0 = (B[b + 1] - oy) * iy; t1 = (B[b + 4] - oy) * iy; lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
-    if (fz) { if (oz < B[b + 2] || oz > B[b + 5]) continue; } else { t0 = (B[b + 2] - oz) * iz; t1 = (B[b + 5] - oz) * iz; lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
+    if (fy) { if (oy < B[b + 1] || oy > B[b + 4]) continue; } else { t0 = (B[b + 1] - oy) * iy; t1 = (B[b + 4] - oy) * iy; lo = clamp(t1, lo, t0); hi = clamp(t1, t0, hi); }
+    if (fz) { if (oz < B[b + 2] || oz > B[b + 5]) continue; } else { t0 = (B[b + 2] - oz) * iz; t1 = (B[b + 5] - oz) * iz; lo = clamp(t1, lo, t0); hi = clamp(t1, t0, hi); }
     if (!(hi >= Math.max(lo, 0)) || lo > best) continue;
     const l = bvh.left[n];
     if (l >= 0) { if (top + 2 > stack.length) grow(); stack[top++] = l; stack[top++] = l + 1; continue; }

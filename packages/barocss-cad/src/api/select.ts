@@ -8,6 +8,8 @@ import { tessellateBrep, type BrepMesh, type BrepMeshFace } from '../brep/brep-t
 import { geometryScaleMM } from '../numeric-policy.js';
 import { refuse } from './refusal.js';
 import type { Point } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { dist, clamp, midpoint3, sub, scale } from '../core/vec3.js';
 
 /** A point or direction, mm, Z up: the facades' one shape (api-conventions §10.2), the same tuple gpu's core/geometry-types.ts declares. */
 export type Vec3 = Readonly<Point>;
@@ -170,7 +172,7 @@ const cross3 = (a: readonly number[], b: readonly number[]): [number, number, nu
   a[2] * b[0] - a[0] * b[2],
   a[0] * b[1] - a[1] * b[0],
 ];
-const dist3 = (a: readonly number[], b: readonly number[]): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const dist3 = (a: readonly number[], b: readonly number[]): number => dist(a, b);
 const unit = (v: readonly number[]): [number, number, number] => {
   const l = Math.hypot(v[0], v[1], v[2]);
   return l > 1e-15 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 0];
@@ -207,11 +209,11 @@ const edgeSnapshots = (edges: readonly EdgeInfo[]): readonly EdgeInfo[] => Objec
 const faceSnapshots = (faces: readonly FaceInfo[]): readonly FaceInfo[] => Object.freeze(faces.map(faceSnapshot));
 
 const edgeKey = (e: EdgeInfo): string => `${e.names.join('|')}#${e.a[0]},${e.a[1]},${e.a[2]}:${e.b[0]},${e.b[1]},${e.b[2]}`;
-const edgeMidpoint = (e: EdgeInfo): Vec3 => e.midpoint ?? [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2];
+const edgeMidpoint = (e: EdgeInfo): Vec3 => e.midpoint ?? midpoint3(e.a, e.b);
 const edgeLength = (e: EdgeInfo): number => e.length ?? dist3(e.a, e.b);
 const edgeDirection = (e: EdgeInfo): Vec3 => {
   if (e.direction) return e.direction;
-  if (e.straight) return unit([e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]]);
+  if (e.straight) return unit(sub(e.b, e.a));
   return [0, 0, 0];
 };
 const faceArea = (f: FaceInfo): number => f.area ?? 0;
@@ -948,15 +950,15 @@ function analyticNormalAt(face: BrepFace | undefined, pt: readonly [number, numb
   if (!a) return null;
   if (a.kind === 'plane') return unit(a.normal);
   if (a.kind === 'sphere') {
-    const v = unit([pt[0] - a.center[0], pt[1] - a.center[1], pt[2] - a.center[2]]);
-    return [v[0] * a.outward, v[1] * a.outward, v[2] * a.outward];
+    const v = unit(sub(pt, a.center));
+    return scale(v, a.outward);
   }
   if (a.kind === 'cylinder') {
     const ax = unit(a.axis);
-    const rel: [number, number, number] = [pt[0] - a.origin[0], pt[1] - a.origin[1], pt[2] - a.origin[2]];
+    const rel: [number, number, number] = sub(pt, a.origin);
     const proj = dot3(rel, ax);
     const rad = unit([rel[0] - ax[0] * proj, rel[1] - ax[1] * proj, rel[2] - ax[2] * proj]);
-    return [rad[0] * a.outward, rad[1] * a.outward, rad[2] * a.outward];
+    return scale(rad, a.outward);
   }
   return null;
 }
@@ -969,7 +971,7 @@ function tangent(mesh: BrepMesh, fa: BrepMeshFace | undefined, fb: BrepMeshFace 
 
 /** Each edge's faces through its coedges, by face id. */
 function usesOf(brep: Brep): Map<string, string[]> {
-  const loopFace = new Map(brep.loops.map(l => [l.id, l.face])), uses = new Map<string, string[]>();
+  const loopFace = indexFieldById(brep.loops, 'face'), uses = new Map<string, string[]>();
   for (const c of brep.coedges) { const f = loopFace.get(c.loop)!, l = uses.get(c.edge); if (l) l.push(f); else uses.set(c.edge, [f]); }
   return uses;
 }
@@ -1014,8 +1016,8 @@ function fitCircleFromPolyline(pts: Float64Array): { center: [number, number, nu
   const i1 = Math.floor(n / 3), i2 = Math.floor((2 * n) / 3);
   if (i1 <= 0 || i2 <= i1 || i2 >= n) return null;
   const a = p0, b = get(i1), c = get(i2);
-  const ab: [number, number, number] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-  const ac: [number, number, number] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const ab: [number, number, number] = sub(b, a);
+  const ac: [number, number, number] = sub(c, a);
   const cr = cross3(ab, ac);
   const crLen2 = dot3(cr, cr);
   if (!(crLen2 > 1e-12)) return null;
@@ -1033,7 +1035,7 @@ function fitCircleFromPolyline(pts: Float64Array): { center: [number, number, nu
   for (let i = 0; i < n; i++) {
     const p = get(i);
     if (Math.abs(dist3(p, center) - radius) > tol) return null;
-    if (Math.abs(dot3([p[0] - center[0], p[1] - center[1], p[2] - center[2]], planeN)) > tol) return null;
+    if (Math.abs(dot3(sub(p, center), planeN)) > tol) return null;
   }
   return { center, radius, closed };
 }
@@ -1051,10 +1053,10 @@ function polylineMetrics(
   bounds: Bounds3;
 } {
   if (!pts || pts.length < 6) {
-    const dir = unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+    const dir = unit(sub(b, a));
     return {
       length: dist3(a, b),
-      midpoint: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2],
+      midpoint: midpoint3(a, b),
       midTangent: dir,
       startTangent: dir,
       endTangent: dir,
@@ -1103,8 +1105,8 @@ function polylineMetrics(
   // Ensure polyline tangent orientation aligns with edge forward direction a -> b (for open edges)
   const abDist = dist3(a, b);
   if (abDist > 1e-6) {
-    const d0a = Math.hypot(pts[0] - a[0], pts[1] - a[1], pts[2] - a[2]);
-    const d0b = Math.hypot(pts[0] - b[0], pts[1] - b[1], pts[2] - b[2]);
+    const d0a = dist(pts, a);
+    const d0b = dist(pts, b);
     if (d0b + 1e-6 < d0a) {
       midTangent = [-midTangent[0], -midTangent[1], -midTangent[2]];
       const oldStart = startTangent;
@@ -1147,9 +1149,9 @@ function faceTriangleAreaAndBounds(mesh: BrepMesh, mf: BrepMeshFace): { area: nu
 
 export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
   const faceName = new Map(brep.faces.map(f => [f.id, f.name ?? f.id]));
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const vertex = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
+  const vertex = indexFieldById(brep.vertices, 'point');
   const faceUses = usesOf(brep);
 
   // Map edgeId -> coedges with face & loop kind for exact dihedral convexity & outer/inner loop classification
@@ -1195,7 +1197,7 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
     const a = vertex.get(e.vertices[0])!, b = vertex.get(e.vertices[1])!;
     const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2;
     const metrics = polylineMetrics(pts, a, b);
-    const dir = straight ? unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]) : metrics.midTangent;
+    const dir = straight ? unit(sub(b, a)) : metrics.midTangent;
     const axis = straight ? (['x', 'y', 'z'] as const).find((_, idx) => Math.abs(Math.abs(dir[idx]) - 1) < AXIS_TOL) ?? null : null;
 
     let curveKind: EdgeCurveKind = straight ? 'line' : 'curve';
@@ -1219,7 +1221,7 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
       const nb = (fb ? normalAt(mesh, fb, metrics.midpoint[0], metrics.midpoint[1], metrics.midpoint[2]) : null)
         ?? analyticNormalAt(faceById.get(uses[1]), metrics.midpoint);
       if (na && nb) {
-        const cosA = Math.max(-1, Math.min(1, dot3(na, nb)));
+        const cosA = clamp(dot3(na, nb), -1, 1);
         dihedralAngleDeg = (Math.acos(cosA) * 180) / Math.PI;
         if (cosA > TANGENT_COS || isSmoothHidden) {
           convexity = 'smooth';
@@ -1230,7 +1232,7 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
           let tForward = metrics.midTangent;
           if (!straight && dist3(a, b) <= 1e-6 && pts && pts.length >= 6 && e.curve.controlPoints.length >= 2) {
             const cp0 = e.curve.controlPoints[0], cp1 = e.curve.controlPoints[1];
-            const cDir = unit([cp1[0] - cp0[0], cp1[1] - cp0[1], cp1[2] - cp0[2]]);
+            const cDir = unit(sub(cp1, cp0));
             const pDir = unit([pts[3] - pts[0], pts[4] - pts[1], pts[5] - pts[2]]);
             if (dot3(cDir, pDir) < 0) tForward = [-tForward[0], -tForward[1], -tForward[2]];
           }

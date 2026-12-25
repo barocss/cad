@@ -1,7 +1,7 @@
 // Hermite height fit for a planar-face corner with normals in a common hemisphere.
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, scale, sub, unit, addScaled, subScaled } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 interface Boundary {
@@ -103,7 +103,7 @@ export function fitCornerHeightGraph(
   const degree = 3;
   const origin = edges[0].curve.controlPoints[0];
   const chord = sub(edges[0].curve.controlPoints.at(-1)!, origin);
-  const x = unit(sub(chord, scale(normal, dot(chord, normal))));
+  const x = unit(subScaled(chord, normal, dot(chord, normal)));
   const y = cross(normal, x);
   const samples = edges.flatMap(({ curve, adjFaceNormal, adjCylinder }) => {
     const [start, end] = curveDomain(curve);
@@ -118,11 +118,11 @@ export function fitCornerHeightGraph(
         // Exact analytical second derivatives of cylinder height graph z(x, y):
         // F(X) = |P_perp(X - c0)|^2 - R^2 = 0 -> z_ij = -(P_perp(t_i) · P_perp(t_j)) / (r_vec · normal).
         const { axis, radius, sgn } = adjCylinder;
-        const perp = (v: Point): Point => sub(v, scale(axis, dot(v, axis)));
+        const perp = (v: Point): Point => subScaled(v, axis, dot(v, axis));
         const rDotN = sgn * radius * nz;
         if (Math.abs(rDotN) > 1e-9) {
-          const tX = add(x, scale(normal, slopeX));
-          const tY = add(y, scale(normal, slopeY));
+          const tX = addScaled(x, normal, slopeX);
+          const tY = addScaled(y, normal, slopeY);
           const pX = perp(tX);
           const pY = perp(tY);
           hessXX = -dot(pX, pX) / rDotN;
@@ -179,7 +179,7 @@ export function fitCornerHeightGraph(
   const greville = (knots: readonly number[], i: number) => (knots[i + 1] + knots[i + 2] + knots[i + 3]) / degree;
   const controlPoints = Array.from({ length: count }, (_, i) => Array.from({ length: count }, (_, j) =>
     add(origin, add(scale(x, xMin + width * greville(knotsU, i)),
-      add(scale(y, yMin + height * greville(knotsV, j)), scale(normal, heights[i * count + j]))))));
+      addScaled(scale(y, yMin + height * greville(knotsV, j)), normal, heights[i * count + j])))));
   const surface: Surface = {
     id, kind: 'surface', degreeU: degree, degreeV: degree, knotsU, knotsV,
     controlPoints, weights: controlPoints.map(r => r.map(() => 1)),

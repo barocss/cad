@@ -1,5 +1,5 @@
 import { maxOf, minOf } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
 import type { SideTags } from '../document/side-names.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
@@ -27,6 +27,7 @@ import {
   tangentLineArc, tangentLineArcLine, tangentLineArcLineArc, tangentLineArcLineArcLine, tangentMatches,
   type Refuse,
 } from './exact-sweep-rails.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface ExactSweepInput {
   readonly id: string;
@@ -51,7 +52,7 @@ const sweepMatrix = ([x, y, z]: SweepAxes) => [x[0], y[0], z[0], x[1], y[1], z[1
 
 export const circleOf = (loop: readonly ProfileSegmentInput[]): Circle | undefined =>
   loop.length === 1 && loop[0].kind === 'arc' ? loop[0] : undefined;
-const circleRadius = ({ start, center }: Circle) => Math.hypot(start[0] - center[0], start[1] - center[1]);
+const circleRadius = ({ start, center }: Circle) => dist2(start, center);
 const originDisk = (radius: number): Circle => ({ kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' });
 const sectionRing = (segments: readonly ProfileSegment[]): CurveSegment2[] => segments.map((s): CurveSegment2 => {
   if (s.kind === 'line') return { kind: 'line', a: s.start, b: s.end };
@@ -108,7 +109,7 @@ function arcSectionAnchor(outer: ExactSweepInput['outer'], hole: Circle | undefi
   const ring = sectionRing(segments), tolerance = curveTolerance([ring]);
   // Only the authored join of adjacent segments may meet. The native intersection also checks arcs between chord samples.
   for (let i = 0; i < ring.length; i++) for (let j = i + 1; j < ring.length; j++) {
-    const atJoin = (p: XY, q: XY) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= tolerance;
+    const atJoin = (p: XY, q: XY) => dist2(p, q) <= tolerance;
     const meets = intersectSegments(ring[i], ring[j], tolerance);
     if (meets.some(p => !(j === i + 1 && atJoin(p, segments[j].start))
       && !(i === 0 && j === ring.length - 1 && atJoin(p, segments[0].start))))
@@ -130,7 +131,7 @@ function sectionDirection(edge: Curve, boundary: RationalBoundary, tolerance: nu
     && edge.weights.every((weight, index) => {
       const i = reverse ? edge.weights.length - 1 - index : index;
       return Math.abs(weight - boundary.weights[i]) <= 64 * Number.EPSILON
-        && len(sub(edge.controlPoints[index], boundary.controlPoints[i])) <= tolerance;
+        && dist(edge.controlPoints[index], boundary.controlPoints[i]) <= tolerance;
     });
   const forward = same(false), reversed = same(true);
   if (forward !== reversed) return forward ? 1 : -1;
@@ -144,13 +145,13 @@ function sectionBoundary(brep: Brep, name: string, centre: Point, normal: Point,
   const hasOpening = innerEdges > 0;
   const face = brep.faces.find(candidate => candidate.name === name);
   if (!face || face.loops.length !== (secondInnerEdges ? 3 : hasOpening ? 2 : 1) || face.surface.kind !== 'surface'
-    || face.surface.controlPoints.flat().some(point => Math.abs(dot(sub(point, centre), normal)) > tolerance)) return;
+    || face.surface.controlPoints.flat().some(point => Math.abs(dotSub(point, centre, normal)) > tolerance)) return;
   const plane = faceGeometry(face);
   // Reconstructing a normal subtracts world chart poles. A small cap at a large bend radius has a shorter lever arm.
   const grid = face.surface.controlPoints, first = grid[0][0];
-  const span = Math.min(len(sub(grid[grid.length - 1][0], first)), len(sub(grid[0][grid[0].length - 1], first)));
-  const angularRoundoff = Math.min(CadNumericPolicy.relativeComparison, Math.max(256 * Number.EPSILON, 2 * tolerance / span));
-  if (plane.kind !== 'plane' || !(span > 0) || len(sub(plane.n, normal)) > angularRoundoff) return;
+  const span = Math.min(dist(grid[grid.length - 1][0], first), dist(grid[0][grid[0].length - 1], first));
+  const angularRoundoff = clamp(2 * tolerance / span, 256 * Number.EPSILON, CadNumericPolicy.relativeComparison);
+  if (plane.kind !== 'plane' || !(span > 0) || dist(plane.n, normal) > angularRoundoff) return;
   const loops = face.loops.map(id => brep.loops.find(candidate => candidate.id === id));
   const outer = loops.find(loop => loop?.kind === 'outer'), inner = loops.filter(loop => loop?.kind === 'inner');
   if (outer?.coedges.length !== outerEdges || inner.length !== (secondInnerEdges ? 2 : hasOpening ? 1 : 0)
@@ -165,7 +166,7 @@ function sectionBoundary(brep: Brep, name: string, centre: Point, normal: Point,
 function glueSection(a: Brep, aName: string, b: Brep, bName: string, centre: Point, normal: Point, tolerance: number,
   section: SharedSection, id: string): Brep | undefined {
   const first = sectionBoundary(a, aName, centre, normal, tolerance, section);
-  const second = sectionBoundary(b, bName, centre, scale(normal, -1), tolerance, section);
+  const second = sectionBoundary(b, bName, centre, neg(normal), tolerance, section);
   const uniqueMatches = (from: readonly Curve[], to: readonly Curve[]) =>
     from.every(edge => to.filter(peer => sectionDirection(edge, peer, tolerance) !== undefined).length === 1);
   const innerMatches = (from: readonly Curve[][], to: readonly Curve[][]) => from.every(loop =>
@@ -206,7 +207,7 @@ function bindClosedRing(brep: Brep, tolerance: number, shellCount: 1 | 2): Brep 
     || brep.shells.some(shell => !shell.closed || shell.faces.length !== 4)
     || brep.faces.length !== 4 * shellCount || brep.coedges.length !== 16 * shellCount) return;
   const facesByLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const edges = indexById(brep.edges);
   const bound = new Set<string>(), coedges: BrepCoedge[] = [];
   for (const { id, edge, sense, loop, next, prev, twin } of brep.coedges) {
     const face = facesByLoop.get(loop), curve = edges.get(edge)?.curve;
@@ -224,7 +225,7 @@ export function closedRingPlaneBinding(edge: Curve, surface: Surface, tolerance:
   if (surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2
     || surface.controlPoints[0].length !== 2 || surface.weights.some(row => row.some(weight => weight !== surface.weights[0][0]))) return;
   const [[o, pv], [pu, puv]] = surface.controlPoints, a = sub(pu, o), b = sub(pv, o);
-  if (len(sub(sub(puv, pv), a)) > tolerance) return;
+  if (dist(sub(puv, pv), a) > tolerance) return;
   const aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), determinant = aa * bb - ab * ab;
   if (!(determinant > 256 * Number.EPSILON * aa * bb)) return;
   const { u, v } = surfaceDomain(surface), controlPoints: Point[] = [];
@@ -233,7 +234,7 @@ export function closedRingPlaneBinding(edge: Curve, surface: Surface, tolerance:
     const q = sub(point, o), aq = dot(a, q), bq = dot(b, q);
     const x = (bb * aq - ab * bq) / determinant, y = (aa * bq - ab * aq) / determinant;
     if (!(x >= -uvTolerance && x <= 1 + uvTolerance && y >= -uvTolerance && y <= 1 + uvTolerance)
-      || len(sub(q, add(scale(a, x), scale(b, y)))) > tolerance) return;
+      || dist(q, addScaled(scale(a, x), b, y)) > tolerance) return;
     controlPoints.push([u[0] + x * (u[1] - u[0]), v[0] + y * (v[1] - v[0]), 0]);
   }
   return { ...edge, id: 'pcurve', controlPoints };
@@ -246,7 +247,7 @@ function bindClosedStraightRing(brep: Brep, tolerance: number, sidesPerShell: re
     || brep.shells.some((shell, i) => !shell.closed || shell.faces.length !== 2 * sidesPerShell[i])
     || brep.faces.length !== faceCount || brep.coedges.length !== 4 * faceCount) return;
   const facesByLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge])), bound = new Set<string>(), coedges: BrepCoedge[] = [];
+  const edges = indexById(brep.edges), bound = new Set<string>(), coedges: BrepCoedge[] = [];
   for (const { id, edge, sense, loop, next, prev, twin } of brep.coedges) {
     const face = facesByLoop.get(loop), curve = edges.get(edge)?.curve;
     if (!face || face.surface.kind !== 'surface' || !curve) return;
@@ -263,8 +264,8 @@ function bindClosedStraightRing(brep: Brep, tolerance: number, sidesPerShell: re
 /** Bind the exact section isocurves to the final canonical edge directions after gluing. */
 function bindBendSections(glued: Brep, id: string, hasTail: boolean, edgeCount: number, tolerance: number, hasBore = false): Brep | undefined {
   const facesByLoop = new Map(glued.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
-  const edges = new Map(glued.edges.map(edge => [edge.id, edge]));
-  const uses = new Map(glued.coedges.map(use => [use.id, use]));
+  const edges = indexById(glued.edges);
+  const uses = indexById(glued.coedges);
   const bindings = new Map<string, Curve>();
   const starts = edgeCount === 12 ? [0, 0, 0] : [0, 0], ends = [...starts];
   for (const use of glued.coedges) {
@@ -319,11 +320,11 @@ function bindBendSections(glued: Brep, id: string, hasTail: boolean, edgeCount: 
 function bendEndFrame(dx: number, dy: number, radius: number, angle: number) {
   const centre: Point = [dx, dy, 0], radial = scale(centre, -1 / radius), forward: Point = [0, 0, 1];
   const axis = cross(radial, forward), c = Math.cos(angle), s = Math.sin(angle);
-  const exitRadial = add(scale(radial, c), scale(forward, s));
-  const exitTangent = add(scale(radial, -s), scale(forward, c));
-  const rotate = (v: Point) => add(add(scale(exitRadial, dot(v, radial)), scale(axis, dot(v, axis))), scale(exitTangent, v[2]));
+  const exitRadial = addScaled(scale(radial, c), forward, s);
+  const exitTangent = addScaled(scale(radial, -s), forward, c);
+  const rotate = (v: Point) => addScaled(add(scale(exitRadial, dot(v, radial)), scale(axis, dot(v, axis))), exitTangent, v[2]);
   const axes: SweepAxes = [rotate(identityAxes[0]), rotate(identityAxes[1]), exitTangent];
-  return { axes, offset: add(centre, scale(exitRadial, radius)) };
+  return { axes, offset: addScaled(centre, exitRadial, radius) };
 }
 
 type JoinedRail = NonNullable<ReturnType<typeof tangentLineArc>> & { tailLength?: number };
@@ -438,15 +439,15 @@ function pairedRectangularApertures(rectangle: NonNullable<ReturnType<typeof rec
 /** Preserve an authored roll that matches the bend radial and binormal axes. */
 function alignedBendFrame([x, y, tangent]: SweepAxes, { toCentre, radius, tolerance }: Pick<JoinedRail, 'toCentre' | 'radius' | 'tolerance'>,
   extent: number): { axes: SweepAxes; bendCentre: XY; radial: 0 | 1 } | undefined {
-  const inward = unit(sub(toCentre, scale(tangent, dot(toCentre, tangent))));
+  const inward = unit(subScaled(toCentre, tangent, dot(toCentre, tangent)));
   const signX = Math.sign(dot(inward, x)), signY = Math.sign(dot(inward, y));
   const radialX = scale(inward, signX), radialY = scale(inward, signY);
   const alignment = Math.min(CadNumericPolicy.relativeComparison, tolerance / extent);
-  if (len(sub(x, radialX)) <= alignment) return {
+  if (dist(x, radialX) <= alignment) return {
     axes: [radialX, unit(cross(tangent, radialX)), tangent],
     bendCentre: [signX * radius, 0], radial: 0,
   };
-  if (len(sub(y, radialY)) <= alignment) return {
+  if (dist(y, radialY) <= alignment) return {
     axes: [unit(cross(radialY, tangent)), radialY, tangent],
     bendCentre: [0, signY * radius], radial: 1,
   };
@@ -573,17 +574,17 @@ function rectangularArcLineSection(rectangle: NonNullable<ReturnType<typeof rect
   holes: NonNullable<ExactSweepInput['holes']>, rail: JoinedRail, frame: (tangent: Point) => SweepAxes,
   sideTags: SideTags | undefined, refuse: Refuse) {
   const { tangent, toCentre, radius, angle } = rail, c = Math.cos(angle), s = Math.sin(angle);
-  const inward = unit(sub(toCentre, scale(tangent, dot(toCentre, tangent))));
-  const firstTangent = scale(add(scale(tangent, c), scale(inward, s)), -1);
-  const firstInward = sub(scale(inward, c), scale(tangent, s));
+  const inward = unit(subScaled(toCentre, tangent, dot(toCentre, tangent)));
+  const firstTangent = neg(addScaled(scale(tangent, c), inward, s));
+  const firstInward = subScaled(scale(inward, c), tangent, s);
   const paired = holes.length > 1;
   const authored = rectangularElbowSection(rectangle, paired ? [] : holes, frame(firstTangent),
     { ...rail, toCentre: scale(firstInward, radius) }, refuse, 'rectangular arc-and-line');
   if (paired) authored.section = { ...authored.section, edgeCount: 12,
     apertures: pairedRectangularApertures(rectangle, holes, authored.section, rail.tolerance, refuse, 'arc-and-line rectangular') };
   const axis = unit(cross(firstTangent, firstInward));
-  const rotate = (v: Point) => add(add(scale(v, c), scale(cross(axis, v), s)), scale(axis, dot(axis, v) * (1 - c)));
-  const axes: SweepAxes = [rotate(authored.axes[0]), scale(rotate(authored.axes[1]), -1), tangent];
+  const rotate = (v: Point) => addScaled(add(scale(v, c), scale(cross(axis, v), s)), axis, dot(axis, v) * (1 - c));
+  const axes: SweepAxes = [rotate(authored.axes[0]), neg(rotate(authored.axes[1])), tangent];
   // A y reflection restores a right-handed frame. Reverse the edges too, keeping each loop's winding.
   const reflect = (loop: readonly ProfileSegmentInput[]): ProfileSegmentInput[] =>
     [loop[0], loop[3], loop[2], loop[1]].map(({ start: [x, y] }) => ({ kind: 'line', start: [x, -y] }));
@@ -692,7 +693,7 @@ function lineAndArcSweep(id: string, rail: JoinedRail, section: JoinedSection,
 /** Preserve the first exit's disk seam and certify every pole of both represented centreline spans. */
 function perpendicularSecondCentre(pair: NonNullable<ReturnType<typeof perpendicularQuarterPair>>, initial: SweepAxes,
   centre: XY, path: Curve, refuse: Refuse): XY {
-  const rotate = (axes: SweepAxes, p: Point) => add(add(scale(axes[0], p[0]), scale(axes[1], p[1])), scale(axes[2], p[2]));
+  const rotate = (axes: SweepAxes, p: Point) => addScaled(add(scale(axes[0], p[0]), scale(axes[1], p[1])), axes[2], p[2]);
   const [dx, dy] = centre, radius = Math.hypot(dx, dy);
   // Match the exact degree/radian round trip used by the existing Revolve producer.
   const a = pair.first.angle * 180 / Math.PI * Math.PI / 180, b = pair.second.angle * 180 / Math.PI * Math.PI / 180;
@@ -701,14 +702,14 @@ function perpendicularSecondCentre(pair: NonNullable<ReturnType<typeof perpendic
   const secondCentre: XY = [dot(pair.second.toCentre, axes[0]), dot(pair.second.toCentre, axes[1])];
   const secondRadius = Math.hypot(...secondCentre), end = bendEndFrame(...secondCentre, secondRadius, b);
   const controls: Point[][] = [
-    [pair.first.start, add(pair.first.start, scale(initial[2], radius * Math.tan(a / 2))), joinWorld],
-    [joinWorld, add(joinWorld, scale(axes[2], secondRadius * Math.tan(b / 2))), add(joinWorld, rotate(axes, end.offset))],
+    [pair.first.start, addScaled(pair.first.start, initial[2], radius * Math.tan(a / 2)), joinWorld],
+    [joinWorld, addScaled(joinWorld, axes[2], secondRadius * Math.tan(b / 2)), add(joinWorld, rotate(axes, end.offset))],
   ];
   for (const [index, poles] of controls.entries()) {
     const source = path.controlPoints.slice(index * 2, index * 2 + 3);
     const weight = path.weights[index * 2 + 1] / path.weights[0], nativeWeight = Math.cos((index ? b : a) / 2);
-    const poleError = maxOf(poles.map((p, i) => len(sub(p, source[i]))));
-    const diameter = Math.max(len(sub(poles[0], poles[1])), len(sub(poles[0], poles[2])), len(sub(poles[1], poles[2])));
+    const poleError = maxOf(poles.map((p, i) => dist(p, source[i])));
+    const diameter = Math.max(dist(poles[0], poles[1]), dist(poles[0], poles[2]), dist(poles[1], poles[2]));
     // Positive rational weights bound pole errors by their convex average. The middle
     // Bernstein term is at most one half; this is the existing circular-span weight bound.
     const weightError = 0.5 * Math.abs(weight - nativeWeight) * diameter / Math.min(1, weight, nativeWeight);
@@ -729,7 +730,7 @@ function concentricBore(disk: Circle, hole: Circle, refuse: Refuse, style = 'two
 /** Bind each shared section edge on both native bend charts, including planar rectangle walls. */
 function bindArcPairJoin(brep: Brep, id: string, tolerance: number, apertureCount: number, edgeCount: 2 | 4): Brep | undefined {
   const facesByLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge])), uses = new Map(brep.coedges.map(use => [use.id, use]));
+  const edges = indexById(brep.edges), uses = indexById(brep.coedges);
   const coedges: BrepCoedge[] = [];
   const lead = Array<number>(apertureCount + 1).fill(0), tail = [...lead];
   for (const use of brep.coedges) {
@@ -766,7 +767,7 @@ function bindArcPairJoin(brep: Brep, id: string, tolerance: number, apertureCoun
 /** Rebind both joins on the native bend and prism charts, including affine rectangle walls. */
 function bindArcLineArcJoins(brep: Brep, id: string, tolerance: number, apertureCount: number, edgeCount: 2 | 4, withLead = false, withTail = false): Brep | undefined {
   const facesByLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge])), uses = new Map(brep.coedges.map(use => [use.id, use]));
+  const edges = indexById(brep.edges), uses = indexById(brep.coedges);
   const coedges: BrepCoedge[] = [];
   const first = Array<number>(apertureCount + 1).fill(0), second = [...first], lead = [...first], tail = [...first];
   for (const use of brep.coedges) {
@@ -842,7 +843,7 @@ function arcPairSweep(id: string, arcs: Omit<NonNullable<ReturnType<typeof tange
   };
   const a = bend('first', first.angle, dx, dy, 'start'), b = bend('second', second.angle, sx, sy, 'end');
   const join = bendEndFrame(dx, dy, radius, a.input.angle * Math.PI / 180);
-  const secondFrame = { axes: join.axes, offset: hasLine ? add(join.offset, scale(join.axes[2], length)) : join.offset };
+  const secondFrame = { axes: join.axes, offset: hasLine ? addScaled(join.offset, join.axes[2], length) : join.offset };
   const placed = transformBrep(b.brep, { matrix: sweepMatrix(secondFrame.axes), offset: secondFrame.offset });
   const roundoff = 128 * Number.EPSILON * Math.max(1, radius, second.radius, extent, length ?? 0);
   if (wall !== undefined && !jointWallClear(a.brep, placed, wall, roundoff)) return wallError();
@@ -890,7 +891,7 @@ function arcPairSweep(id: string, arcs: Omit<NonNullable<ReturnType<typeof tange
 function bindPerpendicularStraightJoin(brep: Brep, id: string, tolerance: number, hasBore: boolean, inlet = false): Brep | undefined {
   const piece = inlet ? 'first' : 'second', straight = inlet ? 'lead' : 'tail';
   const faces = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge])), uses = new Map(brep.coedges.map(use => [use.id, use]));
+  const edges = indexById(brep.edges), uses = indexById(brep.coedges);
   const counts = Array.from({ length: hasBore ? 2 : 1 }, () => [0, 0]), coedges: BrepCoedge[] = [];
   for (const use of brep.coedges) {
     const face = faces.get(use.loop), twin = use.twin ? uses.get(use.twin) : undefined, peer = twin ? faces.get(twin.loop) : undefined;
@@ -920,7 +921,7 @@ function perpendicularOutletSweep(id: string, rail: NonNullable<ReturnType<typeo
   const { pair, line, tolerance } = rail, { first, second } = pair;
   const secondCentre = perpendicularSecondCentre(pair, initial, section.bendCentre, rail.prefix, refuse);
   const existing = arcPairSweep(id, pair, section, bore, tags, refuse, secondCentre);
-  const rotate = (axes: SweepAxes, p: Point) => add(add(scale(axes[0], p[0]), scale(axes[1], p[1])), scale(axes[2], p[2]));
+  const rotate = (axes: SweepAxes, p: Point) => addScaled(add(scale(axes[0], p[0]), scale(axes[1], p[1])), axes[2], p[2]);
   const [dx, dy] = section.bendCentre, radius = Math.hypot(dx, dy), secondRadius = Math.hypot(...secondCentre);
   // These are the identical angle conversions used by the two existing Revolve producers.
   const join = bendEndFrame(dx, dy, radius, first.angle * 180 / Math.PI * Math.PI / 180);
@@ -929,7 +930,7 @@ function perpendicularOutletSweep(id: string, rail: NonNullable<ReturnType<typeo
   const offset = add(join.offset, rotate(join.axes, end.offset));
   const worldStart = add(first.start, rotate(initial, offset)), worldAxis = rotate(initial, axes[2]);
   if (!tangentMatches(line, worldAxis, sub(path.controlPoints[4], path.controlPoints[3]), geometryScaleMM(path.controlPoints), tolerance)
-    || !(len(sub(worldStart, path.controlPoints[4])) + line.error + line.length * len(sub(worldAxis, line.tangent)) <= tolerance))
+    || !(dist(worldStart, path.controlPoints[4]) + line.error + line.length * dist(worldAxis, line.tangent) <= tolerance))
     return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep cannot retain the native outlet centreline.');
   const prism = prismaticFromProfile({ outer: section.profile, ...(bore ? { holes: [[bore]] } : {}), sideTags: tags,
     height: line.length, tag: `${id}.tail`, names: { bottom: `${id}.tail.start`, top: `${id}.end` } });
@@ -957,7 +958,7 @@ function perpendicularOutletSweep(id: string, rail: NonNullable<ReturnType<typeo
     return geometry.kind !== 'cylinder' || Math.abs(geometry.r - expected) > roundoff || geometry.out !== (inner ? -1 : 1)
       || len(cross(geometry.a, axes[2])) > roundoff / expected || len(cross(sub(geometry.c, offset), axes[2])) > roundoff;
   })) return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep could not retain the native outlet cylinders.');
-  const shared: SharedSection = [2, bore ? 2 : 0], terminal = add(offset, scale(axes[2], line.length));
+  const shared: SharedSection = [2, bore ? 2 : 0], terminal = addScaled(offset, axes[2], line.length);
   const glued = glueSection(existing.brep, `${id}.end`, tail, `${id}.tail.start`, offset, axes[2], roundoff, shared, id);
   const joined = glued && bindArcPairJoin(glued, id, roundoff, bore ? 1 : 0, 2);
   const brep = joined && bindPerpendicularStraightJoin(joined, id, roundoff, !!bore);
@@ -980,9 +981,9 @@ function perpendicularInletSweep(id: string, rail: NonNullable<ReturnType<typeof
   const secondCentre = perpendicularSecondCentre(pair, initial, section.bendCentre, rail.suffix, refuse);
   const existing = outlet ? perpendicularOutletSweep(id, outlet.rail, section, initial, bore, tags, outlet.path, refuse)
     : arcPairSweep(id, pair, section, bore, tags, refuse, secondCentre);
-  const offset: Point = [0, 0, -line.length], worldStart = add(first.start, scale(initial[2], -line.length));
+  const offset: Point = [0, 0, -line.length], worldStart = addScaled(first.start, initial[2], -line.length);
   if (!tangentMatches(line, initial[2], sub(path.controlPoints[3], path.controlPoints[2]), geometryScaleMM(path.controlPoints), tolerance)
-    || !(len(sub(worldStart, path.controlPoints[0])) + line.error + line.length * len(sub(initial[2], line.tangent)) <= tolerance))
+    || !(dist(worldStart, path.controlPoints[0]) + line.error + line.length * dist(initial[2], line.tangent) <= tolerance))
     return refuse('GEOMETRY', `Exact perpendicular ${style} sweep cannot retain the native inlet centreline.`);
   const prism = prismaticFromProfile({ outer: section.profile, ...(bore ? { holes: [[bore]] } : {}), sideTags: tags,
     height: line.length, tag: `${id}.lead`, names: { bottom: `${id}.start`, top: `${id}.lead.end` } });
@@ -1024,8 +1025,8 @@ function perpendicularInletSweep(id: string, rail: NonNullable<ReturnType<typeof
   const [dx, dy] = section.bendCentre, radius = Math.hypot(dx, dy);
   const join = bendEndFrame(dx, dy, radius, first.angle * 180 / Math.PI * Math.PI / 180);
   const end = bendEndFrame(...secondCentre, Math.hypot(...secondCentre), second.angle * 180 / Math.PI * Math.PI / 180);
-  const rotate = (p: Point) => add(add(scale(join.axes[0], p[0]), scale(join.axes[1], p[1])), scale(join.axes[2], p[2]));
-  const normal = rotate(end.axes[2]), terminal = add(add(join.offset, rotate(end.offset)), scale(normal, outlet?.rail.line.length ?? 0));
+  const rotate = (p: Point) => addScaled(add(scale(join.axes[0], p[0]), scale(join.axes[1], p[1])), join.axes[2], p[2]);
+  const normal = rotate(end.axes[2]), terminal = addScaled(add(join.offset, rotate(end.offset)), normal, outlet?.rail.line.length ?? 0);
   if (!brep || brep.faces.length !== (outlet ? bore ? 18 : 10 : bore ? 14 : 8)
     || outlet && (brep.loops.length !== (bore ? 20 : 10) || brep.coedges.length !== (bore ? 72 : 36)
       || brep.edges.length !== (bore ? 36 : 18) || brep.vertices.length !== (bore ? 20 : 10))
@@ -1093,9 +1094,9 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
   const radius = Math.hypot(dx, dy), join = bendEndFrame(dx, dy, radius, first.angle);
   const ratio = -second.radius / radius;
   const end = bendEndFrame(dx * ratio, dy * ratio, second.radius, second.angle);
-  const rotate = (v: Point) => add(add(scale(join.axes[0], v[0]), scale(join.axes[1], v[1])), scale(join.axes[2], v[2]));
+  const rotate = (v: Point) => addScaled(add(scale(join.axes[0], v[0]), scale(join.axes[1], v[1])), join.axes[2], v[2]);
   const axes: SweepAxes = [rotate(end.axes[0]), rotate(end.axes[1]), rotate(end.axes[2])];
-  const offset = add(add(join.offset, scale(join.axes[2], length)), rotate(end.offset));
+  const offset = add(addScaled(join.offset, join.axes[2], length), rotate(end.offset));
   const prism = prismaticFromProfile({ outer: section.profile, holes: apertures!.profiles, sideTags: tags,
     height: tailLength, tag: `${id}.tail`, names: { bottom: `${id}.tail.start`, top: `${id}.end` } });
   const tail = transformBrep(brepFromPrismatic(prism, { id: `${id}_tail` }), { matrix: sweepMatrix(axes), offset });
@@ -1130,7 +1131,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     return refuse('PARAMETER', `Exact sweep needs a profile radius of at least ${ExtrudedProfileLimits.minimumRadiusMM} mm.`);
   // The sketch axes set the profile's roll, independent of its location in the sketch plane.
   const frame = (tangent: Point): SweepAxes => {
-    const project = (axis: Point) => sub(axis, scale(tangent, dot(axis, tangent)));
+    const project = (axis: Point) => subScaled(axis, tangent, dot(axis, tangent));
     const projectedX = project(xAxis);
     const x = unit(len(projectedX) < 1e-6 ? project(yAxis) : projectedX);
     return [x, cross(tangent, x), tangent];
@@ -1154,7 +1155,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       return refuse('GEOMETRY', 'Exact straight sweep could not preserve the profile boundary and its hole.');
     const axes = frame(tangent), [x, y] = axes;
     // Carry the outer area centroid at the path start, without changing the hole's offset from it.
-    const offset = sub(start, add(scale(x, section.anchor[0]), scale(y, section.anchor[1])));
+    const offset = sub(start, addScaled(scale(x, section.anchor[0]), y, section.anchor[1]));
     return place({ brep: brepFromPrismatic(prism, { id }), mass: density => prismaticMassProperties(prism, density) }, axes, offset);
   }
 
@@ -1432,7 +1433,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
   if (closedPlanar) {
     const first = closedPlanar.spans[0];
     const t2 = first.kind === 'line' ? first.tangent : [-first.turn * first.left0[1], first.turn * first.left0[0]];
-    const tStartWorld = unit(add(scale(closedPlanar.e1, t2[0]), scale(closedPlanar.e2, t2[1])));
+    const tStartWorld = unit(addScaled(scale(closedPlanar.e1, t2[0]), closedPlanar.e2, t2[1]));
     const [fx, fy] = frame(tStartWorld);
     let exactClosed: Brep | null = null;
     try {
@@ -1477,6 +1478,6 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     minimum: tolerance,
     refuse: () => refuse('PARAMETER', 'The exact circular-arc sweep profile must stay clear of the bend axis.'),
   }) : revolveProfile(revolve);
-  const offset = profileRadius === undefined ? sub(start, add(scale(x, cx), scale(y, cy))) : start;
+  const offset = profileRadius === undefined ? sub(start, addScaled(scale(x, cx), y, cy)) : start;
   return place({ brep, mass: density => revolveMassProperties(revolve, density) }, axes, offset);
 }

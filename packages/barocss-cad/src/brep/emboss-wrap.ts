@@ -3,7 +3,7 @@
 //
 // Layer 2 (brep/) pure analytic geometry module — zero upward imports from features/ or part/.
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { AnalyticConeDescriptor } from './analytic-descriptor.js';
 import { facesOf, regionRings } from './analytic-boolean.js';
@@ -146,7 +146,7 @@ function wrapAngleNear(angle: number, reference: number): number {
 function buildOrthonormalPerp(axis: Point): { readonly e1: Point; readonly e2: Point } {
   const a = unit(axis);
   const seed: Point = Math.abs(a[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit(sub(seed, scale(a, dot(seed, a))));
+  const e1 = unit(subScaled(seed, a, dot(seed, a)));
   const e2 = unit(cross(a, e1));
   return { e1, e2 };
 }
@@ -243,7 +243,7 @@ function buildFaceAdjacency(brep: Brep, tol: number): FaceAdjacencyEdge[] {
         const q = ev(u0 + (u1 - u0) * f);
         const rel = sub(q, p0);
         const proj = scale(dir, dot(rel, dir));
-        if (len(sub(rel, proj)) > Math.max(tol * 10, 1e-4 * chordLen)) {
+        if (dist(rel, proj) > Math.max(tol * 10, 1e-4 * chordLen)) {
           isStraight = false;
           break;
         }
@@ -284,11 +284,11 @@ function outwardNormalAtFacePoint(face: Face, gf: GFace, pt: Point): Point {
   const coneAn = coneDescriptorOf(face);
   if (coneAn) {
     const rel = sub(pt, coneAn.origin);
-    const perp = sub(rel, scale(coneAn.axis, dot(rel, coneAn.axis)));
+    const perp = subScaled(rel, coneAn.axis, dot(rel, coneAn.axis));
     const rLen = len(perp);
     if (rLen > 1e-12) {
       const rHat = scale(perp, 1 / rLen);
-      return unit(scale(sub(scale(rHat, Math.cos(coneAn.halfAngle)), scale(coneAn.axis, Math.sin(coneAn.halfAngle))), coneAn.outward));
+      return unit(scale(subScaled(scale(rHat, Math.cos(coneAn.halfAngle)), coneAn.axis, Math.sin(coneAn.halfAngle)), coneAn.outward));
     }
   }
   return normalOut(gf, pt);
@@ -298,8 +298,8 @@ function sameCoaxialCone(a: AnalyticConeDescriptor, b: AnalyticConeDescriptor, t
   if (a.outward !== b.outward) return false;
   if (Math.abs(dot(a.axis, b.axis) - 1) > 1e-4) return false;
   if (Math.abs(a.halfAngle - b.halfAngle) > 1e-4) return false;
-  const apexA = sub(a.origin, scale(a.axis, a.radius / Math.tan(a.halfAngle)));
-  const apexB = sub(b.origin, scale(b.axis, b.radius / Math.tan(b.halfAngle)));
+  const apexA = subScaled(a.origin, a.axis, a.radius / Math.tan(a.halfAngle));
+  const apexB = subScaled(b.origin, b.axis, b.radius / Math.tan(b.halfAngle));
   return dist(apexA, apexB) <= Math.max(tol * 20, 1e-3);
 }
 
@@ -379,7 +379,7 @@ export function resolveEmbossWrapFaces(
       const align = dot(nOut, skN);
       const facing = relDist > 1e-6 ? dot(nOut, scale(rel, 1 / relDist)) : align;
       if (facing > 0.25 || (relDist <= 1e-4 && Math.abs(align) > 0.7)) {
-        const perp = sub(rel, scale(skN, dot(rel, skN)));
+        const perp = subScaled(rel, skN, dot(rel, skN));
         candidates.push({ idx: i, distScore: len(perp) + 0.05 * relDist });
       }
     }
@@ -582,7 +582,7 @@ export function buildEmbossWrapChart(
     const sinA = Math.sin(alpha);
     const cosA = Math.cos(alpha);
     const tanA = Math.tan(alpha);
-    const apex = sub(seedAn.origin, scale(axis, seedAn.radius / tanA));
+    const apex = subScaled(seedAn.origin, axis, seedAn.radius / tanA);
     const { e1, e2 } = buildOrthonormalPerp(axis);
 
     // Orient +v upward when axis is vertical (so narrow-at-top cones still have +v pointing +Y/+Z)
@@ -604,7 +604,7 @@ export function buildEmbossWrapChart(
     }
     const relAnchor = sub(anchorPt, apex);
     const zAnchor = dot(relAnchor, axis);
-    const rVecAnchor = sub(relAnchor, scale(axis, zAnchor));
+    const rVecAnchor = subScaled(relAnchor, axis, zAnchor);
     let theta0 = Math.atan2(dot(rVecAnchor, e2), dot(rVecAnchor, e1));
 
     // Compute exact unwrapped (rho, theta) range of seed face so anchor sits at exact center
@@ -613,7 +613,7 @@ export function buildEmbossWrapChart(
     for (const p of seedPts) {
       const rel = sub(p, apex);
       const z = dot(rel, axis);
-      const rv = sub(rel, scale(axis, z));
+      const rv = subScaled(rel, axis, z);
       const rho = Math.hypot(z, len(rv));
       const th = wrapAngleNear(Math.atan2(dot(rv, e2), dot(rv, e1)), theta0);
       if (rho < seedRhoMin) seedRhoMin = rho;
@@ -629,16 +629,16 @@ export function buildEmbossWrapChart(
       const rho = Math.hypot(s, dRho);
       const dPsi = Math.atan2(uSign * s, dRho);
       const theta = theta0 + dPsi / sinA;
-      const rHat = add(scale(e1, Math.cos(theta)), scale(e2, Math.sin(theta)));
-      const point = add(apex, add(scale(axis, rho * cosA), scale(rHat, rho * sinA)));
-      const normal = unit(scale(sub(scale(rHat, cosA), scale(axis, sinA)), seedAn.outward));
+      const rHat = addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta));
+      const point = add(apex, addScaled(scale(axis, rho * cosA), rHat, rho * sinA));
+      const normal = unit(scale(subScaled(scale(rHat, cosA), axis, sinA), seedAn.outward));
       return { point, normal };
     };
 
     const coneFrom3D = (p: Point, refTheta: number): XY | null => {
       const rel = sub(p, apex);
       const z = dot(rel, axis);
-      const rv = sub(rel, scale(axis, z));
+      const rv = subScaled(rel, axis, z);
       const rho = Math.hypot(z, len(rv));
       if (!(rho > 1e-6)) return null;
       const th = wrapAngleNear(Math.atan2(dot(rv, e2), dot(rv, e1)), refTheta);
@@ -658,7 +658,7 @@ export function buildEmbossWrapChart(
       const pin = regionInteriorPoint(gf.region);
       const pRef = pin ? to3(gf, pin) : pts[0];
       const relRef = sub(pRef, apex);
-      const rvRef = sub(relRef, scale(axis, dot(relRef, axis)));
+      const rvRef = subScaled(relRef, axis, dot(relRef, axis));
       const thRef = wrapAngleNear(Math.atan2(dot(rvRef, e2), dot(rvRef, e1)), theta0);
 
       let sMin = Infinity, sMax = -Infinity, vMin = Infinity, vMax = -Infinity;
@@ -667,7 +667,7 @@ export function buildEmbossWrapChart(
       for (const p of pts) {
         const rel = sub(p, apex);
         const z = dot(rel, axis);
-        const rv = sub(rel, scale(axis, z));
+        const rv = subScaled(rel, axis, z);
         const rho = Math.hypot(z, len(rv));
         if (rho < rhoMin) rhoMin = rho;
         if (rho > rhoMax) rhoMax = rho;
@@ -766,20 +766,20 @@ export function buildEmbossWrapChart(
     const seedGf = allBaseFaces[faceIndices[0]];
     const nOut = outwardNormalAtFacePoint(brep.faces[faceIndices[0]], seedGf, to3(seedGf, regionInteriorPoint(seedGf.region) ?? [0, 0]));
     if (options.sketchPlane?.xAxis) {
-      const sx = sub(options.sketchPlane.xAxis, scale(nOut, dot(options.sketchPlane.xAxis, nOut)));
+      const sx = subScaled(options.sketchPlane.xAxis, nOut, dot(options.sketchPlane.xAxis, nOut));
       if (len(sx) > 1e-6) {
         vAxis = unit(cross(nOut, unit(sx)));
       }
     }
     if (!vAxis) {
       vAxis = Math.abs(nOut[2]) < 0.9
-        ? unit(sub([0, 0, 1], scale(nOut, nOut[2])))
-        : unit(sub([0, 1, 0], scale(nOut, nOut[1])));
+        ? unit(subScaled([0, 0, 1], nOut, nOut[2]))
+        : unit(subScaled([0, 1, 0], nOut, nOut[1]));
     }
   } else {
     // Canonicalize ruling direction upward when vertical so +v matches world +Z / +Y naturally
-    if (Math.abs(vAxis[2]) > 0.5 && vAxis[2] < 0) vAxis = scale(vAxis, -1);
-    else if (Math.abs(vAxis[2]) <= 0.5 && Math.abs(vAxis[1]) > 0.5 && vAxis[1] < 0) vAxis = scale(vAxis, -1);
+    if (Math.abs(vAxis[2]) > 0.5 && vAxis[2] < 0) vAxis = neg(vAxis);
+    else if (Math.abs(vAxis[2]) <= 0.5 && Math.abs(vAxis[1]) > 0.5 && vAxis[1] < 0) vAxis = neg(vAxis);
   }
 
   // Validate all faces are compatible with vAxis
@@ -833,7 +833,7 @@ export function buildEmbossWrapChart(
     if (vp > seedVMax) seedVMax = vp;
   }
   const vOriginDot = 0.5 * (seedVMin + seedVMax);
-  const projectToV0 = (p: Point): Point => add(p, scale(vAxis!, vOriginDot - dot(p, vAxis!)));
+  const projectToV0 = (p: Point): Point => addScaled(p, vAxis!, vOriginDot - dot(p, vAxis!));
 
   interface RawStrip {
     readonly brepFaceIndex: number;
@@ -872,16 +872,16 @@ export function buildEmbossWrapChart(
         let uLo = Infinity, uHi = -Infinity;
         const p0 = projectToV0(pts[0]);
         for (const p of pts) {
-          const u = dot(sub(p, p0), uAxis);
+          const u = dotSub(p, p0, uAxis);
           if (u < uLo) uLo = u;
           if (u > uHi) uHi = u;
         }
-        originV0 = add(p0, scale(uAxis, 0.5 * (uLo + uHi)));
+        originV0 = addScaled(p0, uAxis, 0.5 * (uLo + uHi));
         s0 = 0;
       }
       let sMin = Infinity, sMax = -Infinity;
       for (const p of pts) {
-        const sVal = s0 + dot(sub(p, originV0), uAxis);
+        const sVal = s0 + dotSub(p, originV0, uAxis);
         if (sVal < sMin) sMin = sVal;
         if (sVal > sMax) sMax = sVal;
       }
@@ -893,10 +893,10 @@ export function buildEmbossWrapChart(
         vMin,
         vMax,
         to3D: (s: number, v: number) => ({
-          point: add(originV0, add(scale(uAxis, s - s0), scale(vAxis!, v))),
+          point: add(originV0, addScaled(scale(uAxis, s - s0), vAxis!, v)),
           normal: nOut,
         }),
-        from3D: (p: Point) => [s0 + dot(sub(p, originV0), uAxis), dot(p, vAxis!) - vOriginDot],
+        from3D: (p: Point) => [s0 + dotSub(p, originV0, uAxis), dot(p, vAxis!) - vOriginDot],
       };
     }
 
@@ -908,7 +908,7 @@ export function buildEmbossWrapChart(
     const { e1, e2 } = buildOrthonormalPerp(vAxis!);
     const angleOf = (p: Point): number => {
       const rel = sub(p, c0);
-      const perp = sub(rel, scale(vAxis!, dot(rel, vAxis!)));
+      const perp = subScaled(rel, vAxis!, dot(rel, vAxis!));
       return Math.atan2(dot(perp, e2), dot(perp, e1));
     };
 
@@ -948,9 +948,9 @@ export function buildEmbossWrapChart(
       vMax,
       to3D: (s: number, v: number) => {
         const th = th0 + (sigma * (s - s0)) / R;
-        const rHat = add(scale(e1, Math.cos(th)), scale(e2, Math.sin(th)));
+        const rHat = addScaled(scale(e1, Math.cos(th)), e2, Math.sin(th));
         return {
-          point: add(c0, add(scale(vAxis!, v), scale(rHat, R))),
+          point: add(c0, addScaled(scale(vAxis!, v), rHat, R)),
           normal: scale(rHat, sigma),
         };
       },
@@ -1159,8 +1159,8 @@ function pointNearAnyPolyline3D(p: Point, polylines: readonly (readonly Point[])
       const a = poly[i], b = poly[i + 1];
       const ab = sub(b, a);
       const vv = dot(ab, ab);
-      const t = vv > 1e-24 ? Math.max(0, Math.min(1, dot(sub(p, a), ab) / vv)) : 0;
-      const proj = add(a, scale(ab, t));
+      const t = vv > 1e-24 ? clamp(dotSub(p, a, ab) / vv, 0, 1) : 0;
+      const proj = addScaled(a, ab, t);
       const d = sub(p, proj);
       if (dot(d, d) <= tolSq) return true;
     }
@@ -1225,7 +1225,7 @@ export function validateWrappedProfilesInTrimmedFaces(
       const axis = unit(an.axis);
       const sinA = Math.sin(an.halfAngle);
       const tanA = Math.tan(an.halfAngle);
-      const apex = sub(an.origin, scale(axis, an.radius / tanA));
+      const apex = subScaled(an.origin, axis, an.radius / tanA);
       const { e1, e2 } = buildOrthonormalPerp(axis);
       const upRef: Point = Math.abs(axis[2]) > 0.5 ? [0, 0, 1] : Math.abs(axis[1]) > 0.5 ? [0, 1, 0] : [1, 0, 0];
       const vSign = dot(axis, upRef) >= 0 ? 1 : -1;
@@ -1233,7 +1233,7 @@ export function validateWrappedProfilesInTrimmedFaces(
       const p0 = chart.strips[0].to3D(0, 0).point;
       const rel0 = sub(p0, apex);
       const z0 = dot(rel0, axis);
-      const rv0 = sub(rel0, scale(axis, z0));
+      const rv0 = subScaled(rel0, axis, z0);
       const rho0 = Math.hypot(z0, len(rv0));
       const theta0 = Math.atan2(dot(rv0, e2), dot(rv0, e1));
       coneFrame = {
@@ -1248,7 +1248,7 @@ export function validateWrappedProfilesInTrimmedFaces(
     const cf = coneFrame;
     const midPt = pts3[Math.floor(pts3.length / 2)];
     const relMid = sub(midPt, cf.apex);
-    const rvMid = sub(relMid, scale(cf.axis, dot(relMid, cf.axis)));
+    const rvMid = subScaled(relMid, cf.axis, dot(relMid, cf.axis));
     const thMid = wrapAngleNear(Math.atan2(dot(rvMid, cf.e2), dot(rvMid, cf.e1)), cf.theta0);
 
     const rhoList: number[] = [];
@@ -1260,21 +1260,21 @@ export function validateWrappedProfilesInTrimmedFaces(
     thArr[midIdx] = thMid;
     for (let k = midIdx - 1; k >= 0; k--) {
       const rel = sub(pts3[k], cf.apex);
-      const rv = sub(rel, scale(cf.axis, dot(rel, cf.axis)));
+      const rv = subScaled(rel, cf.axis, dot(rel, cf.axis));
       thArr[k] = wrapAngleNear(Math.atan2(dot(rv, cf.e2), dot(rv, cf.e1)), prevTh);
       prevTh = thArr[k];
     }
     prevTh = thMid;
     for (let k = midIdx + 1; k < pts3.length; k++) {
       const rel = sub(pts3[k], cf.apex);
-      const rv = sub(rel, scale(cf.axis, dot(rel, cf.axis)));
+      const rv = subScaled(rel, cf.axis, dot(rel, cf.axis));
       thArr[k] = wrapAngleNear(Math.atan2(dot(rv, cf.e2), dot(rv, cf.e1)), prevTh);
       prevTh = thArr[k];
     }
     for (let k = 0; k < pts3.length; k++) {
       const rel = sub(pts3[k], cf.apex);
       const z = dot(rel, cf.axis);
-      const rv = sub(rel, scale(cf.axis, z));
+      const rv = subScaled(rel, cf.axis, z);
       const rho = Math.hypot(z, len(rv));
       if (!(rho > 1e-6)) continue;
       rhoList.push(rho);
@@ -1377,10 +1377,10 @@ export function validateWrappedProfilesInTrimmedFaces(
     let prevCoarse = transformWrapPoint2D(ring.evaluate2D(t0), effectivePlacement);
     for (let k = 1; k <= 32; k++) {
       const cur = transformWrapPoint2D(ring.evaluate2D(t0 + ((t1 - t0) * k) / 32), effectivePlacement);
-      approxLen += Math.hypot(cur[0] - prevCoarse[0], cur[1] - prevCoarse[1]);
+      approxLen += dist2(cur, prevCoarse);
       prevCoarse = cur;
     }
-    const samples = Math.min(512, Math.max(96, Math.ceil(approxLen / 0.4)));
+    const samples = clamp(Math.ceil(approxLen / 0.4), 96, 512);
     const pts: XY[] = [];
 
     for (let k = 0; k <= samples; k++) {

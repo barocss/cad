@@ -1,3 +1,4 @@
+import { clamp } from '../core/vec3.js';
 // 3D Geometric Constraint & Dimension Solver (GCS-3D) — #3895.
 //
 // Provides damped least-squares (Levenberg-Marquardt) 3D constraint solving over 3D points,
@@ -1193,7 +1194,7 @@ function compileSketch3D(sketch: GcsSketch3): {
             const bx = basisIndex === 0 ? e1x : e2x;
             const by = basisIndex === 0 ? e1y : e2y;
             const bz = basisIndex === 0 ? e1z : e2z;
-            const step = Math.max(1e-2, Math.min(target * 0.1, dLen > LEN_EPS ? dLen * 0.1 : target * 0.1));
+            const step = clamp(dLen > LEN_EPS ? dLen * 0.1 : target * 0.1, 1e-2, target * 0.1);
             coords[movePt * 3] += bx * step;
             coords[movePt * 3 + 1] += by * step;
             coords[movePt * 3 + 2] += bz * step;
@@ -1343,7 +1344,7 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
     const moveIdx = !sketch.points[i1].fixed ? i1 : (!sketch.points[i0].fixed ? i0 : -1);
     if (moveIdx < 0) continue;
     const sign = moveIdx === i1 ? 1 : -1;
-    const eps = Math.min(1e-3, Math.max(1e-5, targetDist * 1e-4));
+    const eps = clamp(targetDist * 1e-4, 1e-5, 1e-3);
     // 3D non-coplanar Fibonacci-sphere direction so Z derivatives (∂d/∂z) are non-zero (#4445).
     const k = ci + 1;
     const az = k * 2.399963229728653;
@@ -1572,7 +1573,7 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
         const bestCoords = Float64Array.from(coords);
         for (let attempt = 0; attempt < 2 && bestRes > tolerance; attempt++) {
           coords.set(bestCoords);
-          const scale = Math.min(Math.max(bestRes * (attempt === 0 ? 0.25 : 0.05), 1e-3), 5);
+          const scale = clamp(bestRes * (attempt === 0 ? 0.25 : 0.05), 1e-3, 5);
           for (let f = 0; f < comp.pointIndices.length; f++) {
             const pi = comp.pointIndices[f];
             const k = f + 1 + attempt * 17;
@@ -1667,7 +1668,7 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
       // Under-constrained points: a free point has >0 free DOF iff at least one of its 3 unit
       // coordinate axes has a non-zero component orthogonal to rowspace(J), i.e. 1 - ||Q e_c||^2 > tol^2.
       if (nVars > compRank) {
-        const freeAxisTol = Math.min(1e-4, Math.max(1e-6, maxColNorm * 1e-8));
+        const freeAxisTol = clamp(maxColNorm * 1e-8, 1e-6, 1e-4);
         const freeAxisTolSq = freeAxisTol * freeAxisTol;
         const colNormSq = rowBasis.colNormSq;
         for (let localIdx = 0; localIdx < nFree; localIdx++) {

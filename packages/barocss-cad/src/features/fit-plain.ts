@@ -7,7 +7,7 @@
 // UNCERTIFIED: these produce no report and no certificate — no basis matrix, pivots or through-point observations, no
 // bounds on size or count beyond what the arithmetic needs. Documents that need those take the certified path,
 // `buildInterpolatingCurve` / `buildInterpolatingSurface`, which these equal to rounding where both apply (D146).
-import { dist } from '../core/vec3.js';
+import { dist, len } from '../core/vec3.js';
 
 export type PlainPoint = [number, number, number];
 export interface PlainFitCurve { degree: number; knots: number[]; points: PlainPoint[]; weights: number[] }
@@ -140,7 +140,7 @@ export function removeCurveKnotPlain(c: PlainFitCurve, u: number, tol: number): 
     i++; ii++; j--; jj--;
   }
   // (The tolerance on homogeneous poles, scaled as the book does for weights and the curve's reach.)
-  let wmin = Infinity, pmax = -Infinity; for (const w of c.weights) wmin = Math.min(wmin, w); for (const q of c.points) pmax = Math.max(pmax, Math.hypot(q[0], q[1], q[2]));
+  let wmin = Infinity, pmax = -Infinity; for (const w of c.weights) wmin = Math.min(wmin, w); for (const q of c.points) pmax = Math.max(pmax, len(q));
   const TOL = tol * wmin / (1 + pmax);
   let ok: boolean;
   if (j - i < 0) ok = gap(temp[ii - 1], temp[jj + 1]) <= TOL;

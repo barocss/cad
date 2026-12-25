@@ -9,6 +9,7 @@ import {
   type Patch,
 } from '../intersect/surface-intersection.js';
 import { averagedKnots, interpolateCurvePlain } from './fit-plain.js';
+import { dist, clamp, midpoint3, add, sub, dot } from '../core/vec3.js';
 
 export type Sketch3DEndpoint = 'start' | 'end';
 
@@ -225,11 +226,11 @@ function failInvalid(detail: string): never {
 }
 
 function vSub(a: Point, b: Point): Point {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  return sub(a, b);
 }
 
 function vAdd(a: Point, b: Point): Point {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  return add(a, b);
 }
 
 function vScale(a: Point, s: number): Point {
@@ -237,7 +238,7 @@ function vScale(a: Point, s: number): Point {
 }
 
 function vDot(a: Point, b: Point): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return dot(a, b);
 }
 
 function vCross(a: Point, b: Point): Point {
@@ -259,7 +260,7 @@ function vNorm(a: Point): Point {
 }
 
 function vDist(a: Point, b: Point): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function checkPoint(p: unknown, label: string): Point {
@@ -1035,7 +1036,7 @@ export function buildCurveOnFace3D(spec: Sketch3DCurveOnFaceSpec): Sketch3DCurve
     failInvalid(`curve-on-face '${spec.id}' requires a valid NURBS surface`);
   }
   const { u0, u1, v0, v1 } = surfaceDomain(surface);
-  const samples = Math.max(8, Math.min(256, Math.round(spec.samples ?? 32)));
+  const samples = clamp(Math.round(spec.samples ?? 32), 8, 256);
   let uvTrack: Point[];
 
   if (spec.mode === 'uv') {
@@ -1555,7 +1556,7 @@ function applyConstraintStep(
       moveEntityEndpoint(a, c.endA, pb);
       rebuildEntityCurve(a);
     } else {
-      const mid: Point = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
+      const mid: Point = midpoint3(pa, pb);
       moveEntityEndpoint(a, c.endA, mid);
       moveEntityEndpoint(b, c.endB, mid);
       rebuildEntityCurve(a);
@@ -1762,7 +1763,7 @@ export function solveSketch3D(options: SolveSketch3DOptions): Sketch3DSolveResul
   if (!options || !Array.isArray(options.entities) || options.entities.length === 0) {
     failInvalid('solveSketch3D requires at least one 3D sketch entity');
   }
-  const maxIterations = Math.max(1, Math.min(200, Math.round(options.maxIterations ?? 24)));
+  const maxIterations = clamp(Math.round(options.maxIterations ?? 24), 1, 200);
   const linTol = options.linearToleranceMM ?? 1e-4;
   const angTolDeg = options.angleToleranceDeg ?? 0.05;
   const curvTol = options.curvatureTolerance ?? 1e-3;

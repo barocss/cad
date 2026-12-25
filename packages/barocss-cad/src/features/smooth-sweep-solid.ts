@@ -24,7 +24,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, solveDenseLinearMulti, sub } from '../core/vec3.js';
+import { cross, dot, solveDenseLinearMulti, sub, dist, len, len2, add } from '../core/vec3.js';
 
 export interface SmoothSweepSolidRequest {
   readonly id?: string;
@@ -73,7 +73,7 @@ const QUAD_KNOTS: readonly number[] = Object.freeze([0, 0, 0, 1, 1, 1]);
 const MAX_SURFACE_V_POLES = 16;
 
 const unit = (a: readonly number[]): Point => {
-  const l = Math.hypot(a[0], a[1], a[2]);
+  const l = len(a);
   if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)');
   return [a[0] / l, a[1] / l, a[2] / l];
 };
@@ -83,7 +83,7 @@ const along = (a: readonly number[], k: number, b: readonly number[]): Point => 
   a[2] + k * b[2],
 ];
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
-const dist3 = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const dist3 = (a: readonly number[], b: readonly number[]) => dist(a, b);
 const mapPoint = (p: Point, x: Point, y: Point, q: XY): Point => [
   p[0] + q[0] * x[0] + q[1] * y[0],
   p[1] + q[0] * x[1] + q[1] * y[1],
@@ -343,7 +343,7 @@ function evalSmoothD1(path: Curve, u: number, t0: number, t1: number): { point: 
     const right = u < t1 - eps ? unit(evaluateCurveD1(path, u + eps).derivative) : null;
     if (left && right) {
       if (dot(left, right) < 1 - 1e-5) throw new RangeError('C0 tangent discontinuity');
-      return { point, derivative: unit([left[0] + right[0], left[1] + right[1], left[2] + right[2]]) };
+      return { point, derivative: unit(add(left, right)) };
     }
     if (left) return { point, derivative: left };
     if (right) return { point, derivative: right };
@@ -425,10 +425,10 @@ function sampleRmfFrames(
   }
 
   let x0 = sub(xAxis, along([0, 0, 0], dot(xAxis, tans[0]), tans[0]));
-  if (Math.hypot(x0[0], x0[1], x0[2]) < 1e-6) {
+  if (len(x0) < 1e-6) {
     x0 = sub(yAxis, along([0, 0, 0], dot(yAxis, tans[0]), tans[0]));
   }
-  if (Math.hypot(x0[0], x0[1], x0[2]) < 1e-9) return null;
+  if (len(x0) < 1e-9) return null;
   let curX = unit(x0);
 
   const out: Frame[] = [{ p: pts[0], t: tans[0], x: curX, y: unit(cross(tans[0], curX)) }];
@@ -505,10 +505,10 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       // instead of cubic NURBS walls.
       const closedAxes = resolveSweepAxes(req, tStart);
       let px = sub(closedAxes.xAxis, along([0, 0, 0], dot(closedAxes.xAxis, tStart), tStart));
-      if (Math.hypot(px[0], px[1], px[2]) < 1e-6) {
+      if (len(px) < 1e-6) {
         px = sub(closedAxes.yAxis, along([0, 0, 0], dot(closedAxes.yAxis, tStart), tStart));
       }
-      if (Math.hypot(px[0], px[1], px[2]) > 1e-6) {
+      if (len(px) > 1e-6) {
         const fx = unit(px);
         const fy = unit(cross(tStart, fx));
         const exactOuterLoop = buildProfileLoop(req.outer, { maximumSegments: 256 });
@@ -555,7 +555,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       if (q[0] > maxX) maxX = q[0];
       if (q[1] < minY) minY = q[1];
       if (q[1] > maxY) maxY = q[1];
-      const r = Math.hypot(q[0], q[1]);
+      const r = len2(q);
       if (r > size) size = r;
     }
   }
@@ -590,7 +590,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     } catch {
       return null;
     }
-    const dl = Math.hypot(d.derivative[0], d.derivative[1], d.derivative[2]);
+    const dl = len(d.derivative);
     if (!(dl > 1e-12)) return null;
     const tan: Point = [d.derivative[0] / dl, d.derivative[1] / dl, d.derivative[2] / dl];
     if (prevTan) turning += Math.acos(clamp(dot(prevTan, tan), -1, 1));
@@ -681,8 +681,8 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       const vm = (vParams[k] + vParams[k + 1]) / 2;
       const xm = evaluateCurve(cX, vm);
       const ym = evaluateCurve(cY, vm);
-      const ex = Math.abs(Math.hypot(xm[0], xm[1], xm[2]) - 1);
-      const ey = Math.abs(Math.hypot(ym[0], ym[1], ym[2]) - 1);
+      const ex = Math.abs(len(xm) - 1);
+      const ey = Math.abs(len(ym) - 1);
       const eo = Math.abs(dot(xm, ym));
       const err = Math.max(ex, ey, eo);
       if (err > maxFrameErr) maxFrameErr = err;

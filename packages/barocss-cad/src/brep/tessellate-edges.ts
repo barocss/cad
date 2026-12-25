@@ -2,7 +2,7 @@ import { circleFromCommonWeightGauge } from './brep-circle-gauge.js';
 import type { BrepCoedge } from './brep-core.js';
 import { curveEvaluator, curveDomain } from '../core/math.js';
 import type { Curve, FacetPatch, Point, XY } from '../types.js';
-import { cross, dot, sub, unit } from '../core/vec3.js';
+import { cross, dot, sub, unit, clamp, dir3, midpoint3, triCross, scale } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
 
 export interface BrepMeshFace { readonly faceId: string; readonly kind: 'planar' | 'ruled' | 'trimmed' | 'facet'; readonly vertexOffset: number; readonly vertexCount: number; readonly indexOffset: number; readonly indexCount: number }
@@ -51,14 +51,14 @@ function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
     spans.push({ k0: curve.knots[2 + 2 * s], k1: curve.knots[3 + 2 * s], phi: 2 * Math.acos(w[2 * s + 1]) });
   }
   // Centre: P0 + (M − P0) scaled, where M is the chord midpoint and P1 the tangent intersection.
-  const P0 = p[0], P1 = p[1], P2 = p[2], M: Point = [(P0[0] + P2[0]) / 2, (P0[1] + P2[1]) / 2, (P0[2] + P2[2]) / 2];
+  const P0 = p[0], P1 = p[1], P2 = p[2], M: Point = midpoint3(P0, P2);
   const half = spans[0].phi / 2, h = Math.hypot(...sub(M, P1)); if (h === 0) return null;
-  const r = Math.hypot(...sub(P0, M)) / Math.sin(half), toward = unit(sub(M, P1)), d = r / Math.cos(half);
+  const r = Math.hypot(...sub(P0, M)) / Math.sin(half), toward = dir3(M, P1), d = r / Math.cos(half);
   const c: Point = [P1[0] + toward[0] * d, P1[1] + toward[1] * d, P1[2] + toward[2] * d];
   for (let s = 0; s <= n; s++) if (Math.abs(Math.hypot(...sub(p[2 * s], c)) - r) > 1e-9 * Math.max(1, r)) return null;
-  let nrm = unit(cross(sub(P0, c), sub(P2, c)));
+  let nrm = unit(triCross(c, P0, P2));
   const big = [0, 1, 2].reduce((m, i) => Math.abs(nrm[i]) > Math.abs(nrm[m]) ? i : m, 0), sign = nrm[big] > 0 ? 1 : -1;
-  nrm = [nrm[0] * sign, nrm[1] * sign, nrm[2] * sign];
+  nrm = scale(nrm, sign);
   let e1: Point = [1 - nrm[0] * nrm[0], -nrm[0] * nrm[1], -nrm[0] * nrm[2]];
   if (Math.hypot(...e1) < 0.5) e1 = [-nrm[1] * nrm[0], 1 - nrm[1] * nrm[1], -nrm[1] * nrm[2]];
   e1 = unit(e1); const e2 = cross(nrm, e1), q = sub(P0, c);
@@ -89,14 +89,14 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
       let acc = 0, s = 0; while (s < circle.spans.length - 1 && acc + circle.spans[s].phi < beta) acc += circle.spans[s++].phi;
       const sp = circle.spans[s], tau = (Math.tan((beta - acc - sp.phi / 2) / 2) / Math.tan(sp.phi / 4) + 1) / 2;
       capacity?.check('edge-stations', owner, out.length + 1);
-      out.push(sp.k0 + (sp.k1 - sp.k0) * Math.min(1, Math.max(0, tau)));
+      out.push(sp.k0 + (sp.k1 - sp.k0) * clamp(tau, 0, 1));
     }
     capacity?.check('edge-stations', owner, out.length + 1); out.push(t1); return out;
   }
   let turning = 0; const p = curve.controlPoints;
   for (let i = 1; i + 1 < p.length; i++) {
-    const a = unit(sub(p[i], p[i - 1])), b = unit(sub(p[i + 1], p[i]));
-    turning += Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
+    const a = dir3(p[i], p[i - 1]), b = dir3(p[i + 1], p[i]);
+    turning += Math.acos(clamp(dot(a, b), -1, 1));
   }
   // Fitted high-CP NURBS curves on tiny segments (e.g. near-tangent cylinder intersections) can exhibit
   // control-polygon Gibbs oscillation whose raw leg-to-leg turning exceeds the actual evaluated curve's
@@ -111,7 +111,7 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
   let shortGuard: { ev: (t: number) => Point; minTriArea: number; canCollapseToChord: boolean } | null = null;
   if (p.length > curve.degree + 4 && (turning > Math.PI || isShortMultiSpan)) {
     const ev = curveEvaluator(curve);
-    const sampleCount = Math.min(Math.max(16, p.length), 256);
+    const sampleCount = clamp(p.length, 16, 256);
     const pts: Point[] = new Array(sampleCount + 1);
     let chordScale = brepScale;
     for (let k = 0; k <= sampleCount; k++) {
@@ -129,7 +129,7 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
       const invLen2 = 1 / (chordLen * chordLen);
       for (let k = 1; k < sampleCount; k++) {
         const rel = sub(pts[k], pStart);
-        const proj = Math.max(0, Math.min(1, dot(rel, chordVec) * invLen2));
+        const proj = clamp(dot(rel, chordVec) * invLen2, 0, 1);
         const dx = rel[0] - chordVec[0] * proj;
         const dy = rel[1] - chordVec[1] * proj;
         const dz = rel[2] - chordVec[2] * proj;
@@ -172,14 +172,14 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
         const len = Math.hypot(d[0], d[1], d[2]);
         if (len <= minSeg) continue;
         const dir: Point = [d[0] / len, d[1] / len, d[2] / len];
-        if (prevDir) evalTurning += Math.acos(Math.max(-1, Math.min(1, dot(prevDir, dir))));
+        if (prevDir) evalTurning += Math.acos(clamp(dot(prevDir, dir), -1, 1));
         prevDir = dir;
         prevPt = pts[k];
       }
       turning = Math.min(turning, evalTurning);
     }
   }
-  let n = Math.min(areaCapN, Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter)));
+  let n = clamp(Math.ceil(turning / (Math.PI / 2) * perQuarter), 2, areaCapN);
   const buildStations = (segCount: number): number[] => {
     capacity?.check('edge-stations', owner, segCount + 1);
     return rationalEdgeStations(curve, segCount + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined)

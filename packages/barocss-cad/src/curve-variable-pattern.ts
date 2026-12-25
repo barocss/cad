@@ -1,3 +1,4 @@
+import { clamp } from './core/vec3.js';
 export type Vec3Tuple = readonly [number, number, number];
 
 export type PatternFrameMode = 'frenet' | 'surface-normal' | 'world-up';
@@ -114,7 +115,7 @@ function samplePolylineAtArc(
 ): { origin: Vec3Tuple; tangent: Vec3Tuple; segIndex: number; localU: number } {
   const lastIdx = cumLen.length - 1;
   const totalLen = cumLen[lastIdx];
-  const clamped = Math.max(0, Math.min(totalLen, targetLen));
+  const clamped = clamp(targetLen, 0, totalLen);
 
   let segIdx = 0;
   for (let i = 0; i < lastIdx; i++) {

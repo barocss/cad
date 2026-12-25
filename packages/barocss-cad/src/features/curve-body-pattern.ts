@@ -1,7 +1,7 @@
 // Curve-driven body pattern: exact arc-length parameterization, Wang et al. double-reflection RMF,
 // B-rep edge chain resolution, host face-normal alignment, and rigid placement planning.
 import { validateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, clamp, triCross } from '../core/vec3.js';
 import { nurbsNormal, nurbsParam, readFaceGeometry, surfaceOf } from '../brep/analytic-surface.js';
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
@@ -91,7 +91,7 @@ interface ArcSegment {
 
 function mulMatVec(m: BrepAffine['matrix'], v: readonly number[]): Point {
   return [
-    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    dot(m, v),
     m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
     m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
   ];
@@ -237,13 +237,13 @@ function gaussArcLength(piece: OrientedPiece, span: SmoothSpan, uStart: number, 
 
 function defaultInitialNormal(t0: Point): Point {
   const ref: Point = Math.abs(t0[2]) < 0.99 ? [0, 0, 1] : [0, 1, 0];
-  const proj = sub(ref, scale(t0, dot(ref, t0)));
+  const proj = subScaled(ref, t0, dot(ref, t0));
   return len(proj) > 1e-12 ? unit(proj) : [0, 0, 1];
 }
 
 function rotateAroundAxis(v: Point, axis: Point, rad: number): Point {
   const c = Math.cos(rad), s = Math.sin(rad);
-  return add(add(scale(v, c), scale(cross(axis, v), s)), scale(axis, dot(axis, v) * (1 - c)));
+  return addScaled(add(scale(v, c), scale(cross(axis, v), s)), axis, dot(axis, v) * (1 - c));
 }
 
 /**
@@ -254,29 +254,29 @@ function transportNormal(pPrev: Point, tPrev: Point, uPrev: Point, pNext: Point,
   const v1 = sub(pNext, pPrev);
   const c1 = dot(v1, v1);
   if (c1 > 1e-24) {
-    const rL = sub(uPrev, scale(v1, (2 * dot(v1, uPrev)) / c1));
-    const tL = sub(tPrev, scale(v1, (2 * dot(v1, tPrev)) / c1));
+    const rL = subScaled(uPrev, v1, (2 * dot(v1, uPrev)) / c1);
+    const tL = subScaled(tPrev, v1, (2 * dot(v1, tPrev)) / c1);
     const v2 = sub(tNext, tL);
     const c2 = dot(v2, v2);
-    const uRaw = c2 > 1e-24 ? sub(rL, scale(v2, (2 * dot(v2, rL)) / c2)) : rL;
-    const ortho = sub(uRaw, scale(tNext, dot(uRaw, tNext)));
+    const uRaw = c2 > 1e-24 ? subScaled(rL, v2, (2 * dot(v2, rL)) / c2) : rL;
+    const ortho = subScaled(uRaw, tNext, dot(uRaw, tNext));
     return len(ortho) > 1e-12 ? unit(ortho) : defaultInitialNormal(tNext);
   }
   // Coincident points (C0 corner): minimal-angle rotation from tPrev to tNext.
-  const cosA = Math.max(-1, Math.min(1, dot(tPrev, tNext)));
+  const cosA = clamp(dot(tPrev, tNext), -1, 1);
   if (cosA > 1 - 1e-12) {
-    const ortho = sub(uPrev, scale(tNext, dot(uPrev, tNext)));
+    const ortho = subScaled(uPrev, tNext, dot(uPrev, tNext));
     return len(ortho) > 1e-12 ? unit(ortho) : defaultInitialNormal(tNext);
   }
   const rotAxis = cross(tPrev, tNext);
   const axisLen = len(rotAxis);
   if (axisLen > 1e-12) {
     const rotated = rotateAroundAxis(uPrev, scale(rotAxis, 1 / axisLen), Math.acos(cosA));
-    const ortho = sub(rotated, scale(tNext, dot(rotated, tNext)));
+    const ortho = subScaled(rotated, tNext, dot(rotated, tNext));
     return len(ortho) > 1e-12 ? unit(ortho) : defaultInitialNormal(tNext);
   }
   // Anti-parallel 180° reversal: keep uPrev orthogonal to tNext.
-  const ortho = sub(uPrev, scale(tNext, dot(uPrev, tNext)));
+  const ortho = subScaled(uPrev, tNext, dot(uPrev, tNext));
   return len(ortho) > 1e-12 ? unit(ortho) : defaultInitialNormal(tNext);
 }
 
@@ -286,7 +286,7 @@ function brepFaceOutwardNormal(face: BrepFace, point: Point, scaleMM: number): P
   if (geom.kind === 'plane') return unit(geom.n);
   if (geom.kind === 'cylinder') {
     const off = sub(point, geom.c);
-    const radial = sub(off, scale(geom.a, dot(off, geom.a)));
+    const radial = subScaled(off, geom.a, dot(off, geom.a));
     if (len(radial) > 1e-12) return scale(unit(radial), geom.out);
     return null;
   }
@@ -304,7 +304,7 @@ function brepFaceOutwardNormal(face: BrepFace, point: Point, scaleMM: number): P
       const d = sub(point, mid);
       const d2 = dot(d, d);
       if (d2 < bestD2) {
-        const cr = cross(sub(pb, pa), sub(pc, pa));
+        const cr = triCross(pa, pb, pc);
         if (len(cr) > 1e-15) { bestD2 = d2; bestN = scale(unit(cr), sign); }
       }
     }
@@ -315,7 +315,7 @@ function brepFaceOutwardNormal(face: BrepFace, point: Point, scaleMM: number): P
     if (surf.kind === 'plane') return unit(surf.n);
     if (surf.kind === 'cylinder') {
       const off = sub(point, surf.c);
-      const radial = sub(off, scale(surf.a, dot(off, surf.a)));
+      const radial = subScaled(off, surf.a, dot(off, surf.a));
       return len(radial) > 1e-12 ? scale(unit(radial), surf.s) : null;
     }
     const uv = nurbsParam(surf, point);
@@ -477,7 +477,7 @@ function buildSampler(pieces: readonly OrientedPiece[], fail: Refuse) {
   if (!spans.length) return fail('GEOMETRY', 'curve-body-pattern: guide curve has no positive knot span');
 
   const curvedSpanCount = spans.reduce((acc, sp) => acc + (sp.linear ? 0 : 1), 0);
-  const subPerCurvedSpan = curvedSpanCount > 0 ? Math.max(8, Math.min(48, Math.ceil(384 / curvedSpanCount))) : 1;
+  const subPerCurvedSpan = curvedSpanCount > 0 ? clamp(Math.ceil(384 / curvedSpanCount), 8, 48) : 1;
 
   const segments: ArcSegment[] = [];
   let totalLength = 0;
@@ -533,18 +533,18 @@ function buildSampler(pieces: readonly OrientedPiece[], fail: Refuse) {
   if (closed && dot(segments[0].tStart, segments[segments.length - 1].tEnd) > 0.999) {
     const t0 = segments[0].tStart;
     const u0 = rmfStartNormals[0];
-    const uEndOrtho = sub(rmfEndNormal, scale(t0, dot(rmfEndNormal, t0)));
+    const uEndOrtho = subScaled(rmfEndNormal, t0, dot(rmfEndNormal, t0));
     if (len(uEndOrtho) > 1e-12) {
       const ue = unit(uEndOrtho);
       const sinA = dot(cross(ue, u0), t0);
-      const cosA = Math.max(-1, Math.min(1, dot(ue, u0)));
+      const cosA = clamp(dot(ue, u0), -1, 1);
       const phi = Math.atan2(sinA, cosA);
       if (Math.abs(phi) > 1e-9) closureTwistRad = phi;
     }
   }
 
   const sampleAt = (sInput: number) => {
-    const s = Math.max(0, Math.min(totalLength, sInput));
+    const s = clamp(sInput, 0, totalLength);
     // Binary search segments for sStart <= s <= sEnd.
     let lo = 0, hi = segments.length - 1;
     while (lo < hi) {
@@ -556,7 +556,7 @@ function buildSampler(pieces: readonly OrientedPiece[], fail: Refuse) {
     const seg = segments[segIdx];
     const piece = pieces[seg.span.pieceIdx];
     const segLen = seg.sEnd - seg.sStart;
-    const targetLocal = Math.max(0, Math.min(segLen, s - seg.sStart));
+    const targetLocal = clamp(s - seg.sStart, 0, segLen);
 
     let u: number;
     if (targetLocal <= 1e-13) {
@@ -590,7 +590,7 @@ function buildSampler(pieces: readonly OrientedPiece[], fail: Refuse) {
       : transportNormal(seg.pStart, seg.tStart, rmfStartNormals[segIdx], ev.point, ev.tangent);
     if (closureTwistRad !== 0) {
       rmfNormal = rotateAroundAxis(rmfNormal, ev.tangent, closureTwistRad * (s / totalLength));
-      const ortho = sub(rmfNormal, scale(ev.tangent, dot(rmfNormal, ev.tangent)));
+      const ortho = subScaled(rmfNormal, ev.tangent, dot(rmfNormal, ev.tangent));
       if (len(ortho) > 1e-12) rmfNormal = unit(ortho);
     }
     return { point: ev.point, tangent: ev.tangent, rmfNormal, piece };
@@ -746,7 +746,7 @@ export function planCurveBodyPattern(options: CurveBodyPatternPlanOptions, fail:
       if (!rawNormal) {
         return fail('REFERENCE', 'curve-body-pattern: surface-normal orientation requires a B-rep edge on a host face or a planar reference normal');
       }
-      const perp = sub(rawNormal, scale(tangent, dot(rawNormal, tangent)));
+      const perp = subScaled(rawNormal, tangent, dot(rawNormal, tangent));
       if (!(len(perp) > 1e-9)) {
         return fail('GEOMETRY', 'curve-body-pattern: host face normal is parallel to the curve tangent');
       }
@@ -761,8 +761,8 @@ export function planCurveBodyPattern(options: CurveBodyPatternPlanOptions, fail:
     if (orientation === 'keep-orientation' || bankRad === 0) {
       return { point: sample.point, tangent, binormal: binormal0, normal: normal0, unbankedBinormal: binormal0, unbankedNormal: normal0 };
     }
-    const binormal = unit(add(scale(binormal0, cosB), scale(normal0, sinB)));
-    const bankedNormal = unit(add(scale(binormal0, -sinB), scale(normal0, cosB)));
+    const binormal = unit(addScaled(scale(binormal0, cosB), normal0, sinB));
+    const bankedNormal = unit(addScaled(scale(binormal0, -sinB), normal0, cosB));
     return { point: sample.point, tangent, binormal, normal: bankedNormal, unbankedBinormal: binormal0, unbankedNormal: normal0 };
   };
 

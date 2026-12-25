@@ -3,6 +3,7 @@ import type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdg
 import type { Curve, Surface, Point } from '../types.js';
 import { validateCurve, validateSurface } from '../core/math.js';
 import { binary64Dyadic } from '../core/dyadic.js';
+import { dist } from '../core/vec3.js';
 
 export const RECTANGULAR_ISO_LIMITS = Object.freeze({ work: 2000000, topologyRecords: 16384, referenceEntries: 32768, integerBits: 8192, idCharacters: 256 });
 export class NativeIsoBudgetError extends Error { constructor(detail: string) { super(detail); this.name = 'NativeIsoBudgetError'; } }
@@ -246,7 +247,7 @@ export function createRectangularIsoBinder() {
     let magnitude = 1; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     charge(s.controlPoints.length * s.controlPoints[0].length * 8);
     for (const row of s.controlPoints) for (const p of row) for (let k = 0; k < 3; k++) { magnitude = Math.max(magnitude, Math.abs(p[k])); lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
-    const eps = exact ? 0 : 1024 * EPS * magnitude, span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    const eps = exact ? 0 : 1024 * EPS * magnitude, span = dist(hi, lo);
     if (!(span > 0 && eps <= span * 1e-6)) return;
     const boundaries = isos(s), usedSides = new Set<Side>(), usedEdges = new Set<BrepEdge>(), result: NativeIsoBoundary[] = [], steps: (readonly [number, number])[] = [];
     const starts: string[] = [], ends: string[] = [];

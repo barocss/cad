@@ -1,5 +1,5 @@
 import { maxAt, minAt } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { prismaticFromProfile } from './prismatic-solid.js';
 import { revolveMassProperties, type RevolveInput } from './revolve.js';
@@ -39,7 +39,7 @@ export function closedRacetrackRail(path: Curve, refuse: Refuse) {
   const tangent = unit(len(along) >= len(bendHandle) ? along : bendHandle), length = dot(along, tangent);
   if (length < ExtrudedProfileLimits.minimumLengthMM) return fail();
   const across = sub(ordered[2].poles[2], firstEnd);
-  const width = sub(across, scale(tangent, dot(tangent, across))), radius = len(width) / 2;
+  const width = subScaled(across, tangent, dot(tangent, across)), radius = len(width) / 2;
   if (radius <= tolerance) return fail();
   if (radius > CadNumericPolicy.coordinateAbs)
     return refuse('PARAMETER', 'Exact closed racetrack sweep path radius must be at most 10000 mm.');
@@ -47,20 +47,20 @@ export function closedRacetrackRail(path: Curve, refuse: Refuse) {
   const controls: XY[] = [[0, 0], [length / 2, 0], [length, 0], [length + radius, 0], [length + radius, radius],
     [length + radius, 2 * radius], [length, 2 * radius], [length / 2, 2 * radius], [0, 2 * radius],
     [-radius, 2 * radius], [-radius, radius], [-radius, 0], [0, 0]];
-  const worldOffset = ([x, y]: XY) => add(scale(tangent, x), scale(inward, y));
-  const tangents = [tangent, tangent, inward, scale(tangent, -1), scale(tangent, -1), scale(inward, -1), tangent];
+  const worldOffset = ([x, y]: XY) => addScaled(scale(tangent, x), inward, y);
+  const tangents = [tangent, tangent, inward, neg(tangent), neg(tangent), neg(inward), tangent];
   const angularTolerance = Math.min(CadNumericPolicy.relativeComparison, 4 * joinTolerance / Math.min(length, radius));
   for (const [i, { poles: [a, b, c], weight }] of ordered.entries()) {
     const straight = i === 0 || i === 3;
     const at = worldOffset(controls[2 * i]), end = worldOffset(controls[2 * i + 2]);
     const head = sub(b, a), tail = sub(c, b);
-    const middle = straight ? add(at, scale(tangents[i], dot(sub(sub(b, start), at), tangents[i]))) : worldOffset(controls[2 * i + 1]);
-    const poleError = Math.max(len(sub(sub(a, start), at)), len(sub(sub(b, start), middle)), len(sub(sub(c, start), end)));
+    const middle = straight ? addScaled(at, tangents[i], dotSub(sub(b, start), at, tangents[i])) : worldOffset(controls[2 * i + 1]);
+    const poleError = Math.max(dist(sub(a, start), at), dist(sub(b, start), middle), dist(sub(c, start), end));
     // Positive weights bound the pole error. The middle Bernstein term bounds the remaining quarter weight error.
     const weightError = straight ? 0 : radius * Math.abs(weight - quarterWeight) / ((1 + weight) * (1 + quarterWeight));
-    if (poleError + weightError > joinTolerance || len(sub(c, ordered[(i + 1) % 6].poles[0])) > joinTolerance
-      || !(len(head) > 0 && len(tail) > 0) || len(sub(unit(head), tangents[i])) > angularTolerance
-      || len(sub(unit(tail), tangents[i + 1])) > angularTolerance) return fail();
+    if (poleError + weightError > joinTolerance || dist(c, ordered[(i + 1) % 6].poles[0]) > joinTolerance
+      || !(len(head) > 0 && len(tail) > 0) || dist(unit(head), tangents[i]) > angularTolerance
+      || dist(unit(tail), tangents[i + 1]) > angularTolerance) return fail();
   }
   return { start, axes: [tangent, inward, binormal] as [Point, Point, Point], length, radius, tolerance };
 }

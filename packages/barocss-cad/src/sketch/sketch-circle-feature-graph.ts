@@ -7,6 +7,7 @@ import type { XYCirclePrismShellReport } from '../xy-circle-prism-shell.js';
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { copyCadData } from '../data-copy.js';
 import { same as sameData } from '../core/structural-equality.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type SketchCircleLengthDefinition = { kind: 'literal'; valueMM: number } | { kind: 'offset'; parameterId: string; offsetMM: number };
 export interface SketchCircleLengthParameter { id: string; type: 'length'; definition: SketchCircleLengthDefinition }
@@ -72,7 +73,7 @@ function admit(input: unknown, label: string): SketchCircleFeatureGraphV0 {
 
 function evaluate(document: SketchCircleFeatureGraphV0, label: string, nativeIdentities?: Map<string, string>): SketchCircleFeatureGraphResult {
   const sketchEvaluation = guard(label + ': $.sketch', () => evaluateXYArcSketchDocument(document.sketch)); document.sketch = sketchEvaluation.document;
-  const authored = authoredRoles(document, label), parameters = resolve(document.parameters, label), values = new Map(parameters.map(p => [p.id, p.valueMM]));
+  const authored = authoredRoles(document, label), parameters = resolve(document.parameters, label), values = indexFieldById(parameters, 'valueMM');
   const nativeRoles = nativeIdentities ?? new Map<string, string>();
   const features = document.features.map((f): SketchCircleEvaluatedFeature => guard(label + ' feature #' + f.id + ': $.features', () => {
     const p = document.sketch.profiles.find(p => p.id === f.profileId), original = sketchEvaluation.profiles.find(p => p.profileId === f.profileId);

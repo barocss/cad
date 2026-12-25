@@ -8,9 +8,10 @@
 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, neg, triCross } from '../core/vec3.js';
 import { BrepError, type Brep } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type RadialEdgeKind = 'wire' | 'boundary' | 'manifold' | 'non-manifold';
 export type RadialFaceSide = 'front' | 'back';
@@ -252,7 +253,7 @@ function reMakePlanarSurfaceFromPolygon(id: string, pts: readonly Point[]): Surf
     if (v > maxV) maxV = v;
   }
   const corner = (u: number, v: number): Point =>
-    add(add(p0, scale(uAxis, u)), scale(vAxis, v));
+    addScaled(add(p0, scale(uAxis, u)), vAxis, v);
 
   return {
     kind: 'surface',
@@ -349,7 +350,7 @@ function reComputeFaceMetrics(
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i];
     const b = poly[(i + 1) % poly.length];
-    areaVec = add(areaVec, cross(sub(a, centroid), sub(b, centroid)));
+    areaVec = add(areaVec, triCross(centroid, a, b));
   }
   const areaMM2 = 0.5 * len(areaVec);
   const normalAtCentroid = reUnitSafe(areaVec, [0, 0, 1]);
@@ -357,9 +358,9 @@ function reComputeFaceMetrics(
 }
 
 function reExtractRawFacesFromBrep(brep: Brep, bodyIndex: number): ReRawFaceSpec[] {
-  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
-  const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
   const bodyTag = brep.bodies[0]?.id ?? `body_${bodyIndex}`;
   const out: ReRawFaceSpec[] = [];
 
@@ -501,7 +502,7 @@ function rePointInsideCell(
     let nz = 0;
     const v0 = loopPts[0];
     for (let k = 1; k + 1 < loopPts.length; k++) {
-      const cr = cross(sub(loopPts[k], v0), sub(loopPts[k + 1], v0));
+      const cr = triCross(v0, loopPts[k], loopPts[k + 1]);
       nx += cr[0];
       ny += cr[1];
       nz += cr[2];
@@ -528,10 +529,10 @@ function reClassifyCellularRegions(
   readonly cells: readonly CellularRegion[];
   readonly updatedFaces: readonly RadialFace[];
 } {
-  const vertexById = new Map(vertices.map((v) => [v.id, v]));
-  const edgeById = new Map(edges.map((e) => [e.id, e]));
-  const edgeUseById = new Map(edgeUses.map((u) => [u.id, u]));
-  const faceById = new Map(faces.map((f) => [f.id, f]));
+  const vertexById = indexById(vertices);
+  const edgeById = indexById(edges);
+  const edgeUseById = indexById(edgeUses);
+  const faceById = indexById(faces);
 
   // Map (faceId, side) -> faceUseId
   const fuIdOf = (faceId: string, side: RadialFaceSide): string => `${faceId}::${side}`;
@@ -721,7 +722,7 @@ function reClassifyCellularRegions(
     return c;
   });
 
-  const cellById = new Map(finalizedCells.map((c) => [c.id, c]));
+  const cellById = indexById(finalizedCells);
   const faceUses: RadialFaceUse[] = [];
   const updatedFaces: RadialFace[] = [];
 
@@ -745,7 +746,7 @@ function reClassifyCellularRegions(
       id: bKey,
       faceId: f.id,
       side: 'back',
-      sampleNormal: scale(f.normalAtCentroid, -1),
+      sampleNormal: neg(f.normalAtCentroid),
       cellId: backCellId,
     });
 
@@ -1001,7 +1002,7 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
 
     const scored = uses.map((u, idx) => {
       const toFace = sub(u.faceCentroid, te.midpoint);
-      const perp = sub(toFace, scale(te.tangentAtMidpoint, dot(toFace, te.tangentAtMidpoint)));
+      const perp = subScaled(toFace, te.tangentAtMidpoint, dot(toFace, te.tangentAtMidpoint));
       const x = dot(perp, refU);
       const y = dot(perp, refV);
       let ang = Math.atan2(y, x);
@@ -1168,9 +1169,9 @@ export function assignCellMaterials(
   complex: RadialEdgeComplex,
   assignments: readonly CellMaterialAssignment[],
 ): RadialEdgeComplex {
-  const vertexById = new Map(complex.vertices.map((v) => [v.id, v]));
-  const edgeById = new Map(complex.edges.map((e) => [e.id, e]));
-  const faceById = new Map(complex.faces.map((f) => [f.id, f]));
+  const vertexById = indexById(complex.vertices);
+  const edgeById = indexById(complex.edges);
+  const faceById = indexById(complex.faces);
 
   const updatedCells = complex.cells.map((cell) => {
     let matched: CellMaterialAssignment | undefined;
@@ -1207,9 +1208,9 @@ export function assignCellMaterials(
 export function exportConformalCellularMesh(
   complex: RadialEdgeComplex,
 ): ConformalCellularMeshResult {
-  const edgeById = new Map(complex.edges.map((e) => [e.id, e]));
-  const fuById = new Map(complex.faceUses.map((fu) => [fu.id, fu]));
-  const cellById = new Map(complex.cells.map((c) => [c.id, c]));
+  const edgeById = indexById(complex.edges);
+  const fuById = indexById(complex.faceUses);
+  const cellById = indexById(complex.cells);
 
   // Shared global node table seeded directly from complex.vertices so every shared edge/interface
   // references identical node indices!
@@ -1252,7 +1253,7 @@ export function exportConformalCellularMesh(
     for (let k = 1; k + 1 < loopNodeIndices.length; k++) {
       const i1 = loopNodeIndices[k];
       const i2 = loopNodeIndices[k + 1];
-      const triArea = 0.5 * len(cross(sub(nodes[i1], nodes[i0]), sub(nodes[i2], nodes[i0])));
+      const triArea = 0.5 * len(triCross(nodes[i0], nodes[i1], nodes[i2]));
       triangles.push({
         vertices: [i0, i1, i2],
         faceId: face.id,
@@ -1311,8 +1312,8 @@ export function verifyRadialEdgeComplex(
 ): RadialEdgeVerificationReport {
   const issues: string[] = [];
   const vertSet = new Set(complex.vertices.map((v) => v.id));
-  const useById = new Map(complex.edgeUses.map((u) => [u.id, u]));
-  const fuById = new Map(complex.faceUses.map((fu) => [fu.id, fu]));
+  const useById = indexById(complex.edgeUses);
+  const fuById = indexById(complex.faceUses);
 
   for (let ei = 0; ei < complex.edges.length; ei++) {
     const e = complex.edges[ei];

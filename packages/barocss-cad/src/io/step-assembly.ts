@@ -25,6 +25,7 @@ import { importStepSolidsFromData, parseStepData, stepFrameOf, stepRefuse } from
 import { resolveStepLengthScaleToMM, scaleStepDataToMillimetres } from './step-length-unit-internal.js';
 import type { StepExportOptions } from './step.js';
 import { reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadAbortSignal, type CadOperationProgress } from '../core/cancel.js';
+import { dot } from '../core/vec3.js';
 
 export { composeStepPlacement, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepSchema };
 
@@ -94,7 +95,7 @@ function validatePlacement(p: StepPlacement, label: string): void {
     throw new BrepError('INPUT', `STEP: placement for "${label}" must have finite 3×3 matrix and 3D offset`);
   }
   const c0: Point = [m[0], m[3], m[6]], c1: Point = [m[1], m[4], m[7]], c2: Point = [m[2], m[5], m[8]];
-  const dot3 = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const dot3 = (a: Point, b: Point) => dot(a, b);
   const det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
   const orthoErr = Math.max(
     Math.abs(dot3(c0, c0) - 1), Math.abs(dot3(c1, c1) - 1), Math.abs(dot3(c2, c2) - 1),
@@ -385,7 +386,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
         if (child.volume > 0) {
           volume += child.volume;
           const cm = child.moment;
-          moment[0] += R[0] * cm[0] + R[1] * cm[1] + R[2] * cm[2] + child.volume * t[0];
+          moment[0] += dot(R, cm) + child.volume * t[0];
           moment[1] += R[3] * cm[0] + R[4] * cm[1] + R[5] * cm[2] + child.volume * t[1];
           moment[2] += R[6] * cm[0] + R[7] * cm[1] + R[8] * cm[2] + child.volume * t[2];
         }

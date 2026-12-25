@@ -10,6 +10,7 @@ import type { CadPartFeature, CadPartPoint3, Frame, Result } from './part-types.
 import type { Tools } from './part-model.js';
 import { brepOf, isRecord } from './part-runtime.js';
 import type { Curve, Point } from '../types.js';
+import { midpoint3 } from '../core/vec3.js';
 
 const KEYS = new Set([
   'id', 'kind', 'target', 'faces', 'sketch', 'curves', 'mode', 'direction', 'trimToFace', 'tolerance', 'expect', 'suppressed',
@@ -227,7 +228,7 @@ export function openChainToCurve(chain: readonly ThinChainSegmentInput[], frame:
     if (seg.kind === 'line') {
       const a = mapPoint2To3(seg.start, frame);
       const b = mapPoint2To3(segEnd, frame);
-      const mid: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      const mid: Point = midpoint3(a, b);
       spans.push({ p0: a, p1: mid, p2: b, w: 1 });
     } else {
       const r = Math.hypot(seg.start[0] - seg.center[0], seg.start[1] - seg.center[1]);
@@ -257,7 +258,7 @@ export function profileLoopToCurve(loop: readonly ProfileSegmentInput[], frame: 
     if (seg.kind === 'line') {
       const a = mapPoint2To3(seg.start, frame);
       const b = mapPoint2To3(next.start, frame);
-      const mid: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      const mid: Point = midpoint3(a, b);
       spans.push({ p0: a, p1: mid, p2: b, w: 1 });
     } else if (seg.kind === 'arc') {
       const r = Math.hypot(seg.start[0] - seg.center[0], seg.start[1] - seg.center[1]);

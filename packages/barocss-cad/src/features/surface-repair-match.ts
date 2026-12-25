@@ -7,7 +7,7 @@
 //   surface edge while optionally preserving opposite-end continuity.
 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import {
   BrepError, buildBrep, checkBrep,
@@ -23,6 +23,7 @@ import {
   type EdgeContinuityCheckResult, type SurfaceCurvatureAnalysisResult,
 } from '../analysis/surface-diagnostics.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type SurfaceRepairBoundaryEdge = 'uMin' | 'uMax' | 'vMin' | 'vMax';
 export type UntrimFaceMode = 'all' | 'outer-only' | 'holes-only' | 'selected-holes';
@@ -178,8 +179,8 @@ function srmEvalSurfaceDerivs(surface: Surface, uRaw: number, vRaw: number): Srm
   const uMax = dom.u[1];
   const vMin = dom.v[0];
   const vMax = dom.v[1];
-  const u = Math.max(uMin, Math.min(uMax, uRaw));
-  const v = Math.max(vMin, Math.min(vMax, vRaw));
+  const u = clamp(uRaw, uMin, uMax);
+  const v = clamp(vRaw, vMin, vMax);
   const hu = Math.max((uMax - uMin) * 1e-4, 1e-7);
   const hv = Math.max((vMax - vMin) * 1e-4, 1e-7);
   const point = evaluateSurface(surface, u, v);
@@ -206,7 +207,7 @@ function srmEvalSurfaceDerivs(surface: Surface, uRaw: number, vRaw: number): Srm
 }
 
 function srmCubicBasis(knots: readonly number[], count: number, idx: number, tRaw: number): number {
-  const t = Math.max(0, Math.min(1, tRaw));
+  const t = clamp(tRaw, 0, 1);
   if (t <= 0) return idx === 0 ? 1 : 0;
   if (t >= 1) return idx === count - 1 ? 1 : 0;
   const spans = knots.length - 1;
@@ -286,8 +287,8 @@ function srmEdgeToUV(
   const dom = surfaceDomain(surface);
   const du = dom.u[1] - dom.u[0];
   const dv = dom.v[1] - dom.v[0];
-  const sc = Math.max(0, Math.min(1, s));
-  const off = Math.max(0, Math.min(1, inwardOffset));
+  const sc = clamp(s, 0, 1);
+  const off = clamp(inwardOffset, 0, 1);
   if (edge === 'vMin') return [dom.u[0] + sc * du, dom.v[0] + off * dv];
   if (edge === 'vMax') return [dom.u[0] + sc * du, dom.v[1] - off * dv];
   if (edge === 'uMin') return [dom.u[0] + off * du, dom.v[0] + sc * dv];
@@ -309,21 +310,21 @@ function srmEvaluateBoundaryFrame(
   let outTanRaw: Point;
   if (edge === 'vMin') {
     edgeTanRaw = d0.du;
-    outTanRaw = scale(d0.dv, -1);
+    outTanRaw = neg(d0.dv);
   } else if (edge === 'vMax') {
     edgeTanRaw = d0.du;
     outTanRaw = d0.dv;
   } else if (edge === 'uMin') {
     edgeTanRaw = d0.dv;
-    outTanRaw = scale(d0.du, -1);
+    outTanRaw = neg(d0.du);
   } else {
     edgeTanRaw = d0.dv;
     outTanRaw = d0.du;
   }
-  if (reversedAlongEdge) edgeTanRaw = scale(edgeTanRaw, -1);
+  if (reversedAlongEdge) edgeTanRaw = neg(edgeTanRaw);
 
   const edgeTangent = srmUnitSafe(edgeTanRaw, [1, 0, 0]);
-  const outProj = sub(outTanRaw, scale(normal, dot(outTanRaw, normal)));
+  const outProj = subScaled(outTanRaw, normal, dot(outTanRaw, normal));
   const outwardTangent = srmUnitSafe(outProj, srmUnitSafe(cross(normal, edgeTangent), [0, 1, 0]));
 
   const h = 0.015;
@@ -344,8 +345,8 @@ function srmEvaluateBoundaryFrame(
     const s1 = d1;
     const s2 = d1 + d2;
     const s3 = d1 + d2 + d3;
-    const z1 = dot(sub(p1, p0), normal);
-    const z2 = dot(sub(p2, p0), normal);
+    const z1 = dotSub(p1, p0, normal);
+    const z2 = dotSub(p2, p0, normal);
     const denom = s1 * s1 * s2 * s2 * (s2 - s1);
     if (Math.abs(denom) > 1e-18) {
       const a = (z1 * s2 * s2 * s2 - z2 * s1 * s1 * s1) / denom;
@@ -353,7 +354,7 @@ function srmEvaluateBoundaryFrame(
       kappa0 = 2 * a;
       dKappaOut = -6 * b;
       if (d3 > 1e-7 && s3 > s2) {
-        const z3 = dot(sub(p3, p0), normal);
+        const z3 = dotSub(p3, p0, normal);
         const z3Pred = a * s3 * s3 + b * s3 * s3 * s3;
         if (Math.abs(z3 - z3Pred) > 0.05 * (Math.abs(z3) + 1e-4)) {
           const y1 = z1 / (s1 * s1);
@@ -389,7 +390,7 @@ function srmEvaluateBoundaryFrame(
 }
 
 function srmEvaluateAngleLawDeg(law: SurfaceExtendAngleLaw | undefined, sRaw: number): number {
-  const s = Math.max(0, Math.min(1, sRaw));
+  const s = clamp(sRaw, 0, 1);
   if (!law) return 0;
   if (law.kind === 'constant') return law.angleDeg;
   if (law.kind === 'linear') {
@@ -531,8 +532,8 @@ function srmSewOpenSheet(id: string, surfaces: readonly Surface[], tolerance: nu
 }
 
 function srmFindSharedSeamEdge(brep: Brep, faceIdA: string, faceIdB: string): string | null {
-  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
   const edgesForFace = (faceId: string): Set<string> => {
     const set = new Set<string>();
     const face = brep.faces.find((f) => f.id === faceId);
@@ -683,10 +684,10 @@ function srmBuildTrimmedFaceWithFilteredHoles(
   keepHoleSet: ReadonlySet<number>,
   tolerance: number,
 ): Brep {
-  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
-  const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
-  const vertexById = new Map(brep.vertices.map((v) => [v.id, v]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
+  const vertexById = indexById(brep.vertices);
 
   const usedVertexIds = new Set<string>();
   const usedEdgeIds = new Set<string>();
@@ -780,9 +781,9 @@ export function untrimFace(options: UntrimFaceOptions): UntrimFaceResult {
     throw srmInputError(`face "${face.id}" is faceted and has no underlying NURBS surface`);
   }
 
-  const loopById = new Map(options.brep.loops.map((l) => [l.id, l]));
-  const coedgeById = new Map(options.brep.coedges.map((c) => [c.id, c]));
-  const edgeById = new Map(options.brep.edges.map((e) => [e.id, e]));
+  const loopById = indexById(options.brep.loops);
+  const coedgeById = indexById(options.brep.coedges);
+  const edgeById = indexById(options.brep.edges);
   const innerLoopObjs = face.loops
     .map((lid) => loopById.get(lid))
     .filter((l): l is NonNullable<typeof l> => l !== undefined && l.kind === 'inner');
@@ -894,14 +895,14 @@ export function extendSurfaceG2OrLawAngle(
       const f = frames[i];
       const angleDeg = srmEvaluateAngleLawDeg(options.angleLaw, s);
       const rad = (angleDeg * Math.PI) / 180;
-      return add(scale(f.outwardTangent, Math.cos(rad)), scale(f.normal, Math.sin(rad)));
+      return addScaled(scale(f.outwardTangent, Math.cos(rad)), f.normal, Math.sin(rad));
     });
     const dirCtrl = srmFitPointsToCubic(dirSamples, stationsU, SRM_CUBIC_KNOTS_U_12);
     for (let i = 0; i < SRM_U_COUNT; i++) {
       const p0 = boundaryCtrl[i];
       Q[i][0] = [p0[0], p0[1], p0[2]];
       for (let j = 1; j < 6; j++) {
-        Q[i][j] = add(p0, scale(dirCtrl[i], SRM_GREVILLE_6[j] * L));
+        Q[i][j] = addScaled(p0, dirCtrl[i], SRM_GREVILLE_6[j] * L);
       }
     }
   } else {
@@ -912,11 +913,8 @@ export function extendSurfaceG2OrLawAngle(
       const p0 = f.point;
       rowSamples[0][i] = [p0[0], p0[1], p0[2]];
       const kappa = f.transverseCurvature;
-      rowSamples[1][i] = add(p0, scale(f.outwardTangent, L / 9));
-      rowSamples[2][i] = add(
-        add(p0, scale(f.outwardTangent, L / 3)),
-        scale(f.normal, (kappa * L * L) / 27),
-      );
+      rowSamples[1][i] = addScaled(p0, f.outwardTangent, L / 9);
+      rowSamples[2][i] = addScaled(add(p0, scale(f.outwardTangent, L / 3)), f.normal, (kappa * L * L) / 27);
       const absK = Math.abs(kappa);
       const useArc = absK > 1e-6 && absK * L < 1.2;
       for (let tIdx = 0; tIdx < 3; tIdx++) {
@@ -927,10 +925,10 @@ export function extendSurfaceG2OrLawAngle(
           const ang = sLen / R;
           const tComp = R * Math.sin(ang);
           const nComp = sign * R * (1 - Math.cos(ang));
-          rowSamples[3 + tIdx][i] = add(add(p0, scale(f.outwardTangent, tComp)), scale(f.normal, nComp));
+          rowSamples[3 + tIdx][i] = addScaled(add(p0, scale(f.outwardTangent, tComp)), f.normal, nComp);
         } else {
           const nComp = 0.5 * kappa * sLen * sLen;
-          rowSamples[3 + tIdx][i] = add(add(p0, scale(f.outwardTangent, sLen)), scale(f.normal, nComp));
+          rowSamples[3 + tIdx][i] = addScaled(add(p0, scale(f.outwardTangent, sLen)), f.normal, nComp);
         }
       }
     }
@@ -961,10 +959,7 @@ export function extendSurfaceG2OrLawAngle(
   if (options.mode === 'law-angle') {
     const midAngleRad = (srmEvaluateAngleLawDeg(options.angleLaw, 0.5) * Math.PI) / 180;
     expectedN = srmUnitSafe(
-      add(
-        scale(midFrame.normal, Math.cos(midAngleRad)),
-        scale(midFrame.outwardTangent, -Math.sin(midAngleRad)),
-      ),
+      addScaled(scale(midFrame.normal, Math.cos(midAngleRad)), midFrame.outwardTangent, -Math.sin(midAngleRad)),
       midFrame.normal,
     );
   }
@@ -1131,27 +1126,27 @@ export function matchSurfaceContinuity(
     const chordVec = sub([oppX, oppY, oppZ], p0);
     const L = Math.max(len(chordVec), 1e-6);
 
-    const dir = dot(tf.outwardTangent, chordVec) >= 0 ? tf.outwardTangent : scale(tf.outwardTangent, -1);
+    const dir = dot(tf.outwardTangent, chordVec) >= 0 ? tf.outwardTangent : neg(tf.outwardTangent);
     const signDir = dot(dir, tf.outwardTangent) >= 0 ? 1 : -1;
     const N = tf.normal;
 
-    row1Samples[k] = add(p0, scale(dir, L / 12));
+    row1Samples[k] = addScaled(p0, dir, L / 12);
 
     if (wantG2) {
       const kappa = tf.transverseCurvature;
-      const base2 = add(p0, scale(dir, L / 4));
+      const base2 = addScaled(p0, dir, L / 4);
       const tangDelta = sub(base2, p0);
-      const tangProj = sub(tangDelta, scale(N, dot(tangDelta, N)));
+      const tangProj = subScaled(tangDelta, N, dot(tangDelta, N));
       const normalLift2 = (kappa * L * L) / 48;
-      row2Samples[k] = add(add(p0, tangProj), scale(N, normalLift2));
+      row2Samples[k] = addScaled(add(p0, tangProj), N, normalLift2);
 
       if (wantG3) {
         const dKappa = signDir * tf.transverseCurvatureRate;
-        const base3 = add(p0, scale(dir, L * 0.5));
+        const base3 = addScaled(p0, dir, L * 0.5);
         const tangDelta3 = sub(base3, p0);
-        const tangProj3 = sub(tangDelta3, scale(N, dot(tangDelta3, N)));
+        const tangProj3 = subScaled(tangDelta3, N, dot(tangDelta3, N));
         const normalLift3 = 5.5 * normalLift2 + (dKappa * L * L * L) / 64;
-        row3Samples[k] = add(add(p0, tangProj3), scale(N, normalLift3));
+        row3Samples[k] = addScaled(add(p0, tangProj3), N, normalLift3);
       }
     }
   }

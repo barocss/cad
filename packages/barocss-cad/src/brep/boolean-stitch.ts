@@ -8,7 +8,7 @@ import { type XY, type CurveRegion2, regionRings, segAt as segAtAny, regionArea,
 import { nameEdges } from './prismatic-solid.js';
 import { curveEvaluator, curveDomain } from '../core/math.js';
 import { type BooleanTolerances, geometryScaleMM } from '../numeric-policy.js';
-import { add, scale, unit, sub, len, dot, cross } from '../core/vec3.js';
+import { scale, unit, len, dot, cross, dist, addScaled, clamp, dir3, midpoint3 } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { type P3, type Curve3, arcAt, paramAt, type Surf, wrap, nurbsParam, to3, type GFace, normalOut, TWO_PI } from './analytic-surface.js';
@@ -71,13 +71,13 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const set = new PointSet3(vertexMergeTol);
   // A closed curve (a full circle as one edge) starts and ends at one vertex: split it in halves.
   const open = (k: Curve3): Curve3[] => {
-    if (len(sub(startOf(k), endOf(k))) > tol) return [k];
-    if (k.kind === 'arc') return [{ ...k, sweep: k.sweep / 2 }, { ...k, u: unit(sub(arcAt(k, k.sweep / 2), k.c)), sweep: k.sweep / 2 }];
+    if (dist(startOf(k), endOf(k)) > tol) return [k];
+    if (k.kind === 'arc') return [{ ...k, sweep: k.sweep / 2 }, { ...k, u: dir3(arcAt(k, k.sweep / 2), k.c), sweep: k.sweep / 2 }];
     if (k.kind === 'param') { const m = (k.t0 + k.t1) / 2; return [{ ...k, t1: m }, { ...k, t0: m }]; }
     return [k];
   };
   // Curves of no length (a domain side at a pole) are not edges.
-  const point = (k: Curve3) => [0.25, 0.5, 0.75, 1].every(u => len(sub(pointOf(k, u), startOf(k))) <= tol);
+  const point = (k: Curve3) => [0.25, 0.5, 0.75, 1].every(u => dist(pointOf(k, u), startOf(k)) <= tol);
   // (A piece of an input edge's own curve stays that curve: no fit, D90.)
   const fitTol = edgeFitTolerance ?? edgeFitTol;
   const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g, solveTol); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x => x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined)); }));
@@ -151,7 +151,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       for (let i = 0; i < rLen; i++) {
         const nextI = i + 1 < rLen ? i + 1 : 0;
         const a = canon(ev[i * 2 + 1]), b = canon(ev[nextI * 2]);
-        if (a !== b && len(sub(P[a], P[b])) <= marchTol) alias[b] = a;
+        if (a !== b && dist(P[a], P[b]) <= marchTol) alias[b] = a;
       }
     }
   }
@@ -418,7 +418,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     } else if (cnt !== 2 || useSense0[e] === useSense1[e]) {
       const p0 = P[edges[e].v[0]], p1 = P[edges[e].v[1]];
-      const mid: [number, number, number] = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+      const mid: [number, number, number] = midpoint3(p0, p1);
       const p0Str = p0.map(x => +x.toFixed(4));
       const p1Str = p1.map(x => +x.toFixed(4));
       if (cnt === 1) {
@@ -545,7 +545,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       return { members: m, volume: v, unsure: Math.abs(v) <= tol * reach * m.reduce((acc, i) => acc + regionLength(pieces[i].region), 0) };
     }
     const { faces, bvh } = shellIndex(m), voters = m.filter((_, k) => k % Math.max(1, Math.floor(m.length / 7)) === 0).slice(0, 7);
-    const votes = voters.reduce((acc, i) => { const p = pieces[i], x = p.key, n = normalOut(Object.assign({}, p.face, { out: p.out }), x); return acc + (classify(add(x, scale(n, broadPhasePadTol)), null, faces, tols, bvh) === 'in' ? 1 : -1); }, 0);
+    const votes = voters.reduce((acc, i) => { const p = pieces[i], x = p.key, n = normalOut(Object.assign({}, p.face, { out: p.out }), x); return acc + (classify(addScaled(x, n, broadPhasePadTol), null, faces, tols, bvh) === 'in' ? 1 : -1); }, 0);
     let cachedVol: number | undefined;
     const rawVol = () => cachedVol ?? (cachedVol = m.reduce((acc, i) => acc + volume(i), 0));
     const inward = votes > 0 || (votes === 0 && rawVol() < 0);
@@ -627,7 +627,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
           if (g0 > maxGap) maxGap = g0;
           if (g1 > maxGap) maxGap = g1;
         }
-        if (maxGap > 10 * baseEdgeTol && maxGap <= lensTolCap) edgeTolerance = Math.max(baseEdgeTol, Math.min(lensTolCap, maxGap / 8));
+        if (maxGap > 10 * baseEdgeTol && maxGap <= lensTolCap) edgeTolerance = clamp(maxGap / 8, baseEdgeTol, lensTolCap);
       }
     } else if (useCount[i] === 1) {
       edgeName = faceNames[usePiece0[i]];
@@ -715,7 +715,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
           const cps = curve.controlPoints;
           const [t0, t1] = curveDomain(curve);
           const ev = curve.degree > 1 ? curveEvaluator(curve) : null;
-          const nSamp = ev ? Math.max(8, Math.min(32, cps.length)) : Math.max(1, cps.length - 1);
+          const nSamp = ev ? clamp(cps.length, 8, 32) : Math.max(1, cps.length - 1);
           let edgeLo = Infinity, edgeHi = -Infinity;
           for (let k = 0; k <= nSamp; k++) {
             const frac = use.sense === 'forward' ? k / nSamp : 1 - k / nSamp;
@@ -761,10 +761,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         }
       }
     }
-    const base: Curve3 = { kind: 'arc', c: add(s.c, scale(s.a, v0)), n: s.a, r: s.r, u: unit(add(scale(s.e1, Math.cos(lo)), scale(s.e2, Math.sin(lo)))), sweep: Math.max(hi - lo, 1e-9) };
+    const base: Curve3 = { kind: 'arc', c: addScaled(s.c, s.a, v0), n: s.a, r: s.r, u: unit(addScaled(scale(s.e1, Math.cos(lo)), s.e2, Math.sin(lo))), sweep: Math.max(hi - lo, 1e-9) };
     const curve = nurbs(base, `${id}_b${pi}`, arcAt(base, 0), arcAt(base, base.sweep));
     return { surface: { kind: 'surface', id: `${id}_s${pi}`, degreeU: curve.degree, degreeV: 1, knotsU: [...curve.knots], knotsV: [0, 0, 1, 1],
-      controlPoints: curve.controlPoints.map(q => [q, add(q, scale(s.a, v1 - v0))]), weights: curve.weights.map(w => [w, w]) }, sense: s.s * p.out > 0 ? 'forward' : 'reversed' };
+      controlPoints: curve.controlPoints.map(q => [q, addScaled(q, s.a, v1 - v0)]), weights: curve.weights.map(w => [w, w]) }, sense: s.s * p.out > 0 ? 'forward' : 'reversed' };
   };
   const faceInput = (pi: number) => {
     const chart = surface(pi), inherited = pieces[pi].face.nativeRulings, z = frozenAt[pi];

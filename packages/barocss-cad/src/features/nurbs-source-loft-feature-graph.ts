@@ -8,6 +8,7 @@ import { parseCadDocumentOwnJson, cadDocumentOwnUtf8Bytes } from '../cad-documen
 import type { Model, Curve } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 import { EXACT_OWN_FIELDS_REQUIRED, OWN_RECORD_REQUIRED, hasExactOwnFields, isOwnRecord } from '../core/own-data.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export const NurbsSourceLoftFeatureGraphDiagnosticCode = Object.freeze({INPUT:'INPUT',VERSION:'VERSION',IDENTITY:'IDENTITY',REVISION:'REVISION',BUDGET:'BUDGET',SOURCE:'SOURCE',REFERENCE:'REFERENCE',DEPENDENCY:'DEPENDENCY',BASIS:'BASIS',STATIONS:'STATIONS',NATIVE:'NATIVE',REPRESENTABILITY:'REPRESENTABILITY',CODEC:'CODEC',OWNED:'OWNED'} as const);
 export type NurbsSourceLoftFeatureGraphDiagnosticCode = typeof NurbsSourceLoftFeatureGraphDiagnosticCode[keyof typeof NurbsSourceLoftFeatureGraphDiagnosticCode];
@@ -167,7 +168,7 @@ function admit(documentInput:unknown,optionsInput:unknown):Admitted {
     const key=id((value as Record<string,unknown>).id);check(!logical.has(key),CODE.IDENTITY,'Logical node/source/graph roles must be distinct');logical.add(key);
   }
   check(editNodes.length===3&&loft!==undefined,CODE.BUDGET,'Exactly three edits and one Loft required');check(totalPoles<=192&&totalFields<=768,CODE.BUDGET,'Wrapper edit/scalar budgets192/768 exceeded');check(!logical.has(loft.outputSourceId),CODE.IDENTITY,'Loft output source must have its own logical role');logical.add(loft.outputSourceId);
-  check(sourceIds.size===new Set(editNodes.map(node=>node.input.sourceId)).size,CODE.REFERENCE,'Every original source must be used');const byId=new Map(nodes.map(node=>[node.id,node]));
+  check(sourceIds.size===new Set(editNodes.map(node=>node.input.sourceId)).size,CODE.REFERENCE,'Every original source must be used');const byId=indexById(nodes);
   for(const node of editNodes)if(node.input.previousNodeId!==null){const parent=byId.get(node.input.previousNodeId);check(parent!==undefined&&parent.id!==node.id&&parent.kind==='source-curve-edit',CODE.DEPENDENCY,'Predecessor must resolve to another Source edit node');check(parent.input.sourceId===node.input.sourceId,CODE.DEPENDENCY,'Predecessor must retain the SAME root source namespace');}
   check(new Set(loft.sections.map(ref=>ref.nodeId)).size===3,CODE.REFERENCE,'Loft must use all three distinct edit nodes once');for(const ref of loft.sections){const node=byId.get(ref.nodeId);check(node!==undefined&&node.kind==='source-curve-edit',CODE.REFERENCE,'Every Loft section must resolve an actual edit node');check(ref.sourceId===node.input.sourceId&&ref.curveId===node.curveId,CODE.REFERENCE,'Section source/node/selected Curve binding must match exactly');}
   check(new Set([...loft.sections.map(ref=>ref.curveId),loft.options.surfaceId]).size===4,CODE.IDENTITY,'Used original Curve IDs and new Surface ID must be distinct without relabeling');

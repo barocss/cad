@@ -1,4 +1,5 @@
 import type { NativeIncidenceEdgeV1, NativeIncidenceVertexV1, NativeCrossingIncidenceGraphV1 } from './native-crossing-incidence-graph-v1.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface NativeDirectedHalfEdgeV1 {
   readonly id: string;
@@ -34,7 +35,7 @@ export function constructNativeHalfEdgeTwinsV1(input: NativeCrossingIncidenceGra
       new Set(vertices.map(v => v.id)).size !== 5 ||
       new Set(edges.map(e => e.id)).size !== 4)
     return { status: 'refused', reason: 'invalid-incidence-records' };
-  const incidence = new Map(vertices.map(v => [v.id, v.incidentEdgeIds]));
+  const incidence = indexFieldById(vertices, 'incidentEdgeIds');
   const degree = new Map(vertices.map(v => [v.id, 0]));
   for (const edge of edges) {
     if (edge.startVertexId === edge.endVertexId ||

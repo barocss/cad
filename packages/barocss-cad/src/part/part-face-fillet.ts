@@ -11,11 +11,12 @@ import { type BrepAffine } from '../brep/brep-transform.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { Point } from '../types.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, cross2, dot, len, scale, sub, sub2, unit, unit2, dist, addScaled, subScaled, dotSub, dist2, clamp, neg, len2, triCross } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { finishEdges } from './part-finish.js';
 import type { CadPartDim, CadPartErrorCode, Solid, CadPartFeature, Result, Tools, Part } from './part-model.js';
 import { CadPartError, affine, boolean, brepOf, empty, exactVolume } from './part-runtime.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 /** A face-fillet feature's evaluation (part-model.ts's operation() for this kind). */
 export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { dim, solids, fail, at } = t;
@@ -30,7 +31,7 @@ export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>,
       const built = (): Result => {
         const source = target[0].solid;
         if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'a face fillet on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
-        const brep = brepOf(target[0], at), points = new Map(brep.vertices.map(v => [v.id, v.point])), edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
+        const brep = brepOf(target[0], at), points = indexFieldById(brep.vertices, 'point'), edges = indexById(brep.edges), coedges = indexById(brep.coedges);
         // A plane and a cylinder square to it: the round revolved about the cylinder's axis.
         const groups = (names as string[]).map(name => brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name));
         const kinds = groups.map(g => g.length ? faceGeometry(g[0]).kind : null);
@@ -54,31 +55,31 @@ export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>,
             if (e.curve.degree !== 1 || e.curve.controlPoints.length !== 2) fail('CAPABILITY', `[FACE_FILLET_FACE] ${name} has a curved edge`);
             return points.get(c.sense === 'forward' ? e.vertices[0] : e.vertices[1])!;
           })));
-          for (const x of group.slice(1)) { const h = faceGeometry(x); if (h.kind !== 'plane' || len(sub(h.n, g.n)) > 1e-9 || Math.abs(dot(sub(h.o, g.o), g.n)) > 1e-9 * Math.max(1, len(g.o))) fail('CAPABILITY', `[FACE_FILLET_FACE] the faces named ${name} are not one plane`); }
+          for (const x of group.slice(1)) { const h = faceGeometry(x); if (h.kind !== 'plane' || dist(h.n, g.n) > 1e-9 || Math.abs(dotSub(h.o, g.o, g.n)) > 1e-9 * Math.max(1, len(g.o))) fail('CAPABILITY', `[FACE_FILLET_FACE] the faces named ${name} are not one plane`); }
           return { name, n: unit(g.n), d: dot(unit(g.n), g.o), rings };
         });
         const [A, B] = planes, u = cross(A.n, B.n), uu = dot(u, u);
         if (!(Math.sqrt(uu) > 1e-9)) fail('CAPABILITY', `[FACE_FILLET_PARALLEL] ${A.name} and ${B.name} are parallel: their planes do not meet`);
         // The planes' meeting line: point C, direction t.
-        const t = unit(u), C = scale(add(scale(cross(B.n, u), A.d), scale(cross(u, A.n), B.d)), 1 / uu);
-        const all = [...A.rings.flat(), ...B.rings.flat()], size = Math.max(1, r, ...all.map(q => len(sub(q, C)))), tol = 1e-9 * size;
+        const t = unit(u), C = scale(addScaled(scale(cross(B.n, u), A.d), cross(u, A.n), B.d), 1 / uu);
+        const all = [...A.rings.flat(), ...B.rings.flat()], size = Math.max(1, r, ...all.map(q => dist(q, C))), tol = 1e-9 * size;
         // Each face's side of the line, in its plane and square to the line; the face must lie wholly on it.
         const toward = (S: typeof A) => {
-          const q = S.rings.flat(), mid = scale(q.reduce((m, x) => add(m, x), [0, 0, 0] as Point), 1 / q.length), w = sub(mid, C), dir = unit(sub(w, scale(t, dot(w, t))));
-          if (q.some(x => dot(sub(x, C), dir) < -tol)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${S.name} crosses the line where its plane meets the other's`);
+          const q = S.rings.flat(), mid = scale(q.reduce((m, x) => add(m, x), [0, 0, 0] as Point), 1 / q.length), w = sub(mid, C), dir = unit(subScaled(w, t, dot(w, t)));
+          if (q.some(x => dotSub(x, C, dir) < -tol)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${S.name} crosses the line where its plane meets the other's`);
           return dir;
         };
-        const dA = toward(A), dB = toward(B), cos = Math.max(-1, Math.min(1, dot(dA, dB))), theta = Math.acos(cos);
+        const dA = toward(A), dB = toward(B), cos = clamp(dot(dA, dB), -1, 1), theta = Math.acos(cos);
         if (!(theta > 1e-6 && theta < Math.PI - 1e-6)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A.name} and ${B.name} lie in one plane`);
         // Inside corner: each face's outward normal points to the other's side.
         const sA = dot(A.n, dB), sB = dot(B.n, dA);
         if (!(Math.abs(sA) > 1e-9 && Math.sign(sA) === Math.sign(sB))) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A.name} and ${B.name} face neither into nor away from their corner`);
         const inside = sA > 0, a = r / Math.tan(theta / 2);
         // Over the length both faces run beside the line (supporting multiple disconnected collinear seams, #24567).
-        const along = (S: typeof A) => S.rings.flat().map(x => dot(sub(x, C), t)), ta = along(A), tb = along(B), lo = Math.max(Math.min(...ta), Math.min(...tb)), hi = Math.min(Math.max(...ta), Math.max(...tb));
+        const along = (S: typeof A) => S.rings.flat().map(x => dotSub(x, C, t)), ta = along(A), tb = along(B), lo = Math.max(Math.min(...ta), Math.min(...tb)), hi = Math.min(Math.max(...ta), Math.max(...tb));
         if (!(hi - lo > tol)) fail('CAPABILITY', `[FACE_FILLET_FACES] ${A.name} and ${B.name} do not run side by side along their corner`);
-        const rings2A = A.rings.map(ring => ring.map((x): [number, number] => [dot(sub(x, C), t), dot(sub(x, C), dA)]));
-        const rings2B = B.rings.map(ring => ring.map((x): [number, number] => [dot(sub(x, C), t), dot(sub(x, C), dB)]));
+        const rings2A = A.rings.map(ring => ring.map((x): [number, number] => [dotSub(x, C, t), dotSub(x, C, dA)]));
+        const rings2B = B.rings.map(ring => ring.map((x): [number, number] => [dotSub(x, C, t), dotSub(x, C, dB)]));
         const seamIntervals = intersectIntervals(
           lineIntervalsInFace(rings2A, 0, lo, hi, tol),
           lineIntervalsInFace(rings2B, 0, lo, hi, tol),
@@ -91,7 +92,7 @@ export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>,
           if (!lineInFace(rings2B, a, s0, s1, tol)) fail('GEOMETRY', `[FACE_FILLET_RADIUS] a ${r} mm round would not meet ${B.name} tangentially: the face stops before ${+a.toPrecision(9)} mm from the corner`);
         }
         // The round's section Q (corner, tangent point on A, the near arc, tangent point on B), laid along each seam span.
-        const X = dA, Y = unit(sub(dB, scale(dA, cos))), Z = cross(X, Y), flip = dot(Z, t) < 0;
+        const X = dA, Y = unit(subScaled(dB, dA, cos)), Z = cross(X, Y), flip = dot(Z, t) < 0;
         const outer: ProfileSegmentInput[] = [{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [a, 0], center: [a, r], direction: 'cw' }, { kind: 'line', start: [a * cos, a * Math.sin(theta)] }];
         const m: BrepAffine['matrix'] = [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]];
         const area = a * r - r * r * (Math.PI - theta) / 2;
@@ -148,9 +149,9 @@ export function analyticOf(S: { name: string; faces: readonly BrepFace[] }, brep
   const g = faceGeometry(S.faces[0]), pts = boundaryOf(brep, S.faces).flat();
   if (g.kind === 'plane') {
     const n = unit(g.n), o = g.o, u = unit(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0])), v = cross(n, u);
-    const us = pts.map(q => dot(sub(q, o), u)), vs = pts.map(q => dot(sub(q, o), v));
+    const us = pts.map(q => dotSub(q, o, u)), vs = pts.map(q => dotSub(q, o, v));
     return {
-      dist: x => dot(sub(x, o), n),
+      dist: x => dotSub(x, o, n),
       shell: (d, side, margin, tag) => {
         const [u0, u1, v0, v1] = [Math.min(...us) - margin, Math.max(...us) + margin, Math.min(...vs) - margin, Math.max(...vs) + margin];
         const box: Solid = { kind: 'upright', solid: prismaticFromProfile({ outer: [{ kind: 'line', start: [u0, v0] }, { kind: 'line', start: [u1, v0] }, { kind: 'line', start: [u1, v1] }, { kind: 'line', start: [u0, v1] }], height: d, from: side > 0 ? 0 : -d, tag }) };
@@ -160,11 +161,11 @@ export function analyticOf(S: { name: string; faces: readonly BrepFace[] }, brep
   }
   const R = revolutionOf(nurbsOf(S.faces[0]), size);
   if (!R) return null;
-  const toRH = (x: Point): XY2 => { const w = sub(x, R.c), h = dot(w, R.a); return [len(sub(w, scale(R.a, h))), h]; };
+  const toRH = (x: Point): XY2 => { const w = sub(x, R.c), h = dot(w, R.a); return [dist(w, scale(R.a, h)), h]; };
   // The outward side in the half-plane: from the surface's normal at its middle (the face's sense kept).
   const F = nurbsOf(S.faces[0]), { u, v } = surfaceDomain(F), um = (u[0] + u[1]) / 2, vm = (v[0] + v[1]) / 2, du = 1e-6 * (u[1] - u[0]), dv = 1e-6 * (v[1] - v[0]);
-  const P = evaluateSurface(F, um, vm) as Point, N3 = scale(unit(cross(sub(evaluateSurface(F, um + du, vm) as Point, P), sub(evaluateSurface(F, um, vm + dv) as Point, P))), S.faces[0].sense === 'forward' ? 1 : -1);
-  const radial = unit(sub(sub(P, R.c), scale(R.a, dot(sub(P, R.c), R.a)))), n2: XY2 = [dot(N3, radial), dot(N3, R.a)], P2 = toRH(P), rh = pts.map(toRH);
+  const P = evaluateSurface(F, um, vm) as Point, N3 = scale(unit(triCross(P, evaluateSurface(F, um + du, vm) as Point, evaluateSurface(F, um, vm + dv) as Point)), S.faces[0].sense === 'forward' ? 1 : -1);
+  const radial = unit(subScaled(sub(P, R.c), R.a, dotSub(P, R.c, R.a))), n2: XY2 = [dot(N3, radial), dot(N3, R.a)], P2 = toRH(P), rh = pts.map(toRH);
   const Z = cross(R.e1, R.a), m: BrepAffine['matrix'] = [R.e1[0], R.a[0], Z[0], R.e1[1], R.a[1], Z[1], R.e1[2], R.a[2], Z[2]];
   const revolved = (outer: ProfileSegmentInput[], tag: string): Solid => affine({ kind: 'brep', brep: revolveProfile({ id: tag, profile: outer, axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }) }, m, R.c);
   const pr = R.profile;
@@ -212,7 +213,7 @@ export function restoreCorner(brep: Brep, source: Solid, sides: readonly { name:
   // (Points inside the faces, not their vertices: a round's lie on its contacts, on A or B.)
   const inner = (x: BrepFace): Point[] => { if (x.surface.kind === 'facets') return []; const F = nurbsOf(x), { u, v } = surfaceDomain(F); return [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7]].map(([p, q]) => evaluateSurface(F, u[0] + (u[1] - u[0]) * p, v[0] + (v[1] - v[0]) * q) as Point); };
   // (Faces between the two border one of them: an edge shared with A or B — not a far face that happens to lie near both.)
-  const loopsOf = new Map(brep.loops.map(l => [l.id, l.face])), sideEdges = new Set(brep.coedges.filter(c => inSides.has(loopsOf.get(c.loop)!)).map(c => c.edge));
+  const loopsOf = indexFieldById(brep.loops, 'face'), sideEdges = new Set(brep.coedges.filter(c => inSides.has(loopsOf.get(c.loop)!)).map(c => c.edge));
   const bordering = new Set(brep.coedges.filter(c => sideEdges.has(c.edge)).map(c => loopsOf.get(c.loop)!));
   const between = brep.faces.filter(x => !inSides.has(x.id) && bordering.has(x.id)).flatMap(inner).map(q => [A.dist(q), B.dist(q)]).filter(([a, b]) => Math.abs(a) < d && Math.abs(b) < d);
   const outside = between.some(([a, b]) => a > 1e-7 * size && b > 1e-7 * size), insideBoth = between.some(([a, b]) => a < -1e-7 * size && b < -1e-7 * size);
@@ -241,7 +242,7 @@ export function sharedEdges(brep: Brep, names: readonly string[]): string[] {
 
 /** A face's boundary: the edges of its pieces not shared between them, each sampled as a polyline (lines as their ends). */
 export function boundaryOf(brep: Brep, faces: readonly BrepFace[]): Point[][] {
-  const loops = new Set(faces.flatMap(x => x.loops)), uses = new Map<string, number>(), edges = new Map(brep.edges.map(e => [e.id, e]));
+  const loops = new Set(faces.flatMap(x => x.loops)), uses = new Map<string, number>(), edges = indexById(brep.edges);
   for (const c of brep.coedges) if (loops.has(c.loop)) uses.set(c.edge, (uses.get(c.edge) ?? 0) + 1);
   return [...uses].filter(([, k]) => k === 1).map(([id]) => { const e = edges.get(id)!, [t0, t1] = curveDomain(e.curve), N = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : 64; return Array.from({ length: N + 1 }, (_, i) => evaluateCurve(e.curve, t0 + (t1 - t0) * i / N) as Point); });
 }
@@ -250,8 +251,8 @@ export function circleOf(pts: readonly Point[]): { c: Point; n: Point; R: number
   if (pts.length < 3) return null;
   const A = pts[0], B = pts[Math.floor(pts.length / 3)], C = pts[Math.floor(2 * pts.length / 3)], ab = sub(B, A), ac = sub(C, A), n0 = cross(ab, ac), nn = dot(n0, n0);
   if (!(nn > 1e-24)) return null;
-  const c = add(A, scale(add(scale(cross(n0, ab), dot(ac, ac)), scale(cross(ac, n0), dot(ab, ab))), 1 / (2 * nn))), R = len(sub(A, c));
-  return pts.every(q => Math.abs(len(sub(q, c)) - R) <= 1e-7 * Math.max(1, R) && Math.abs(dot(sub(q, c), unit(n0))) <= 1e-7 * Math.max(1, R)) ? { c, n: unit(n0), R } : null;
+  const c = addScaled(A, add(scale(cross(n0, ab), dot(ac, ac)), scale(cross(ac, n0), dot(ab, ab))), 1 / (2 * nn)), R = dist(A, c);
+  return pts.every(q => Math.abs(dist(q, c) - R) <= 1e-7 * Math.max(1, R) && Math.abs(dotSub(q, c, unit(n0))) <= 1e-7 * Math.max(1, R)) ? { c, n: unit(n0), R } : null;
 }
 
 /**
@@ -277,9 +278,9 @@ export function revolvedFillet(brep: Brep, source: Solid, A0: { name: string; fa
     if (!R0) return unsupported(S0);
     O = R0.c; a = unit(R0.a);
   }
-  const k0 = [0, 1, 2].reduce((m, k) => Math.abs(a[k]) > Math.abs(a[m]) ? k : m, 0); if (a[k0] < 0) a = scale(a, -1);
-  const hOf = (q: Point) => dot(sub(q, O), a), radialOf = (q: Point) => sub(sub(q, O), scale(a, hOf(q))), rhoOf = (q: Point) => len(radialOf(q)), to2 = (q: Point): XY2 => [rhoOf(q), hOf(q)];
-  const size = Math.max(1, r, ...sides.flatMap(S => S.bound.flat().map(q => len(sub(q, O))))), tol = 1e-9 * size, fit = 1e-7 * size;
+  const k0 = [0, 1, 2].reduce((m, k) => Math.abs(a[k]) > Math.abs(a[m]) ? k : m, 0); if (a[k0] < 0) a = neg(a);
+  const hOf = (q: Point) => dotSub(q, O, a), radialOf = (q: Point) => subScaled(sub(q, O), a, hOf(q)), rhoOf = (q: Point) => len(radialOf(q)), to2 = (q: Point): XY2 => [rhoOf(q), hOf(q)];
+  const size = Math.max(1, r, ...sides.flatMap(S => S.bound.flat().map(q => dist(q, O)))), tol = 1e-9 * size, fit = 1e-7 * size;
   const wholeRound = (S: typeof sides[number]) => S.bound.every(e => circleOf(e) !== null);
   // Each face as a curve in the half-plane, with what it holds of it: a line's extent along it, a circle's arc.
   const curves = sides.map(S => {
@@ -299,10 +300,10 @@ export function revolvedFillet(brep: Brep, source: Solid, A0: { name: string; fa
     // (a sphere, a torus), seen in this half-plane; every sample of every piece on it.
     const Rv = revolutionOf(nurbsOf(S.faces[0]), size);
     if (!Rv || len(cross(unit(Rv.a), a)) > 1e-9 || len(cross(sub(Rv.c, O), a)) > fit) return unsupported(S);
-    const flip = dot(Rv.a, a) < 0 ? -1 : 1, off = dot(sub(Rv.c, O), a), toHalf = (q: XY2): XY2 => [q[0], off + flip * q[1]];
+    const flip = dot(Rv.a, a) < 0 ? -1 : 1, off = dotSub(Rv.c, O, a), toHalf = (q: XY2): XY2 => [q[0], off + flip * q[1]];
     const samples = S.faces.flatMap(x => { const F = nurbsOf(x), { u, v } = surfaceDomain(F); return Array.from({ length: 49 }, (_, i) => to2(evaluateSurface(F, u[0] + (u[1] - u[0]) * (i % 7) / 6, v[0] + (v[1] - v[0]) * Math.floor(i / 7) / 6) as Point)); });
     const F = nurbsOf(S.faces[0]), { u, v } = surfaceDomain(F), um = (u[0] + u[1]) / 2, vm = (v[0] + v[1]) / 2, du = 1e-6 * (u[1] - u[0]), dv = 1e-6 * (v[1] - v[0]);
-    const P = evaluateSurface(F, um, vm) as Point, N3 = scale(unit(cross(sub(evaluateSurface(F, um + du, vm) as Point, P), sub(evaluateSurface(F, um, vm + dv) as Point, P))), S.faces[0].sense === 'forward' ? 1 : -1);
+    const P = evaluateSurface(F, um, vm) as Point, N3 = scale(unit(triCross(P, evaluateSurface(F, um + du, vm) as Point, evaluateSurface(F, um, vm + dv) as Point)), S.faces[0].sense === 'forward' ? 1 : -1);
     const P2 = to2(P), n2: XY2 = [dot(N3, unit(radialOf(P))), dot(N3, a)], pr = Rv.profile;
     if (pr.kind === 'line') {
       const p0 = toHalf(pr.p), d = unit2(sub2(toHalf(pr.q), p0));
@@ -320,9 +321,9 @@ export function revolvedFillet(brep: Brep, source: Solid, A0: { name: string; fa
     const K = curves[k], c = K.sec;
     if (K.flat) {
       const rho = T[0], crossing = K.S.bound.some(e => e.some((q, i) => i > 0 && (rhoOf(e[i - 1]) - rho) * (rhoOf(q) - rho) < -1e-14 * size * size));
-      const e1 = unit(Math.abs(a[0]) < 0.9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0])), e2 = cross(a, e1), flat = (q: Point): XY2 => [dot(sub(q, O), e1), dot(sub(q, O), e2)];
+      const e1 = unit(Math.abs(a[0]) < 0.9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0])), e2 = cross(a, e1), flat = (q: Point): XY2 => [dotSub(q, O, e1), dotSub(q, O, e2)];
       const flats = K.S.bound.map(e => e.map(flat)), probe = (phi: number): XY2 => [rho * Math.cos(phi), rho * Math.sin(phi)];
-      const away = (pt: XY2) => Math.min(...flats.flat().map(q => Math.hypot(q[0] - pt[0], q[1] - pt[1])));
+      const away = (pt: XY2) => Math.min(...flats.flat().map(q => dist2(q, pt)));
       const best = Array.from({ length: 8 }, (_, i) => probe(i * Math.PI / 4)).reduce((m, pt) => away(pt) > away(m) ? pt : m);
       const inFace = flats.reduce((n, e) => n + e.filter((pt, i) => { if (i === 0) return false; const q = e[i - 1]; return (pt[1] > best[1]) !== (q[1] > best[1]) && best[0] < pt[0] + (best[1] - pt[1]) * (q[0] - pt[0]) / (q[1] - pt[1]); }).length, 0) % 2 === 1;
       return !crossing && inFace && rho > tol;
@@ -369,8 +370,7 @@ export function revolvedFillet(brep: Brep, source: Solid, A0: { name: string; fa
 export type XY2 = [number, number];
 /** A face seen in the section square to the fillet's direction: a line (a point, its outward normal) or a circle. */
 export type Section2 = { kind: 'line'; p: XY2; n: XY2 } | { kind: 'circle'; c: XY2; R: number; out: 1 | -1 };
-export const sub2 = (a: XY2, b: XY2): XY2 => [a[0] - b[0], a[1] - b[1]], cross2 = (a: XY2, b: XY2) => a[0] * b[1] - a[1] * b[0], len2 = (a: XY2) => Math.hypot(a[0], a[1]);
-export const unit2 = (a: XY2): XY2 => { const l = len2(a); return [a[0] / l, a[1] / l]; };
+export { sub2, cross2, len2, unit2 } from '../core/vec3.js';
 /** A section curve pushed off by `by` along its outward normal. */
 export function offset2(c: Section2, by: number): Section2 { return c.kind === 'line' ? { ...c, p: [c.p[0] + c.n[0] * by, c.p[1] + c.n[1] * by] } : { ...c, R: c.R + by * c.out }; }
 /** Where two section curves meet (none, one or two points). */
@@ -442,11 +442,11 @@ function intersectIntervals(a: readonly [number, number][], b: readonly [number,
 /** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside the region bounded by these polylines. */
 function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
   const segs: [XY2, XY2][] = lines.flatMap(l => l.slice(1).map((q, k) => [l[k], q] as [XY2, XY2]));
-  const onEdge = (x: number, y: number) => segs.some(([p, q]) => { const dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy, s = l2 > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / l2)) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; });
+  const onEdge = (x: number, y: number) => segs.some(([p, q]) => { const dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy, s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; });
   const inside = (x: number, y: number) => onEdge(x, y) || segs.filter(([p, q]) => (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])).length % 2 === 1;
   const xs = [x0, x1];
   for (const [p, q] of segs) { if (Math.abs(p[1] - h) <= tol) xs.push(p[0]); if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); }
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
   const spans: [number, number][] = [];
   for (let k = 1; k < cuts.length; k++) {
     const a = cuts[k - 1], b = cuts[k];
@@ -462,11 +462,11 @@ function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: 
 /** Whether the segment y = h, x in [x0, x1] lies inside the region bounded by these polylines (even-odd), its boundary included. */
 export function lineInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): boolean {
   const segs: [XY2, XY2][] = lines.flatMap(l => l.slice(1).map((q, k) => [l[k], q] as [XY2, XY2]));
-  const onEdge = (x: number, y: number) => segs.some(([p, q]) => { const dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy, s = l2 > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / l2)) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; });
+  const onEdge = (x: number, y: number) => segs.some(([p, q]) => { const dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy, s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; });
   const inside = (x: number, y: number) => onEdge(x, y) || segs.filter(([p, q]) => (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])).length % 2 === 1;
   const xs = [x0, x1];
   for (const [p, q] of segs) { if (Math.abs(p[1] - h) <= tol) xs.push(p[0]); if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); }
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
   return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
 }
 
@@ -484,14 +484,14 @@ export function parallelFillet(brep: Brep, source: Solid, A0: { name: string; fa
   const sides = [A0, B0].map(S => ({ ...S, g: faceGeometry(S.faces[0]) }));
   const cyl = sides.find(S => S.g.kind === 'cylinder')!.g as Extract<FaceGeometry, { kind: 'cylinder' }>, d = unit(cyl.a), O = cyl.c;
   for (const S of sides) {
-    for (const x of S.faces.slice(1)) { const h = faceGeometry(x); if (h.kind !== S.g.kind || (h.kind === 'plane' && S.g.kind === 'plane' && len(sub(unit(h.n), unit(S.g.n))) > 1e-9) || (h.kind === 'cylinder' && S.g.kind === 'cylinder' && (Math.abs(h.r - S.g.r) > 1e-9 * Math.max(1, S.g.r) || len(cross(sub(h.c, S.g.c), unit(S.g.a))) > 1e-9 * Math.max(1, S.g.r)))) fail('CAPABILITY', `[FACE_FILLET_FACE] the faces named ${S.name} are not one surface`); }
+    for (const x of S.faces.slice(1)) { const h = faceGeometry(x); if (h.kind !== S.g.kind || (h.kind === 'plane' && S.g.kind === 'plane' && dist(unit(h.n), unit(S.g.n)) > 1e-9) || (h.kind === 'cylinder' && S.g.kind === 'cylinder' && (Math.abs(h.r - S.g.r) > 1e-9 * Math.max(1, S.g.r) || len(cross(sub(h.c, S.g.c), unit(S.g.a))) > 1e-9 * Math.max(1, S.g.r)))) fail('CAPABILITY', `[FACE_FILLET_FACE] the faces named ${S.name} are not one surface`); }
     if (S.g.kind === 'plane' && Math.abs(dot(unit(S.g.n), d)) > 1e-9) fail('CAPABILITY', `[FACE_FILLET_FACE] ${S.name} is neither across nor along the cylinder's axis`);
     if (S.g.kind === 'cylinder' && len(cross(unit(S.g.a), d)) > 1e-9) fail('CAPABILITY', `[FACE_FILLET_FACE] ${A0.name} and ${B0.name} are cylinders whose axes are not parallel`);
   }
   const e1 = unit(Math.abs(d[0]) < 0.9 ? cross(d, [1, 0, 0]) : cross(d, [0, 1, 0])), e2 = cross(d, e1);
-  const to2 = (q: Point): XY2 => [dot(sub(q, O), e1), dot(sub(q, O), e2)], hOf = (q: Point) => dot(sub(q, O), d);
+  const to2 = (q: Point): XY2 => [dotSub(q, O, e1), dotSub(q, O, e2)], hOf = (q: Point) => dotSub(q, O, d);
   const curves: Section2[] = sides.map(S => S.g.kind === 'plane' ? { kind: 'line', p: to2(S.g.o), n: [dot(unit(S.g.n), e1), dot(unit(S.g.n), e2)] } : { kind: 'circle', c: to2((S.g as { c: Point }).c), R: (S.g as { r: number }).r, out: (S.g as { out: 1 | -1 }).out });
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  const edges = indexById(brep.edges);
   // Each face's boundary (edges not shared between its pieces), sampled.
   const bounds = sides.map(S => {
     const loops = new Set(S.faces.flatMap(x => x.loops)), uses = new Map<string, number>();
@@ -557,13 +557,13 @@ export function parallelFillet(brep: Brep, source: Solid, A0: { name: string; fa
 /** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside a planar face's rings. */
 function lineIntervalsInFace(rings: readonly (readonly [number, number][])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
   const onEdge = (x: number, y: number) => rings.some(ring => ring.some((p, k) => { const q = ring[(k + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy;
-    const s = l2 > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / l2)) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
+    const s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
   const inside = (x: number, y: number) => onEdge(x, y) || rings.reduce((n, ring) => n + ring.filter((p, k) => { const q = ring[(k + 1) % ring.length]; return (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]); }).length, 0) % 2 === 1;
   const xs = [x0, x1];
   for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
     if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
     if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
   const spans: [number, number][] = [];
   for (let k = 1; k < cuts.length; k++) {
     const a = cuts[k - 1], b = cuts[k];
@@ -582,14 +582,14 @@ function lineIntervalsInFace(rings: readonly (readonly [number, number][])[], h:
  */
 export function lineInFace(rings: readonly (readonly [number, number][])[], h: number, x0: number, x1: number, tol: number): boolean {
   const onEdge = (x: number, y: number) => rings.some(ring => ring.some((p, k) => { const q = ring[(k + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy;
-    const s = l2 > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / l2)) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
+    const s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
   const inside = (x: number, y: number) => onEdge(x, y) || rings.reduce((n, ring) => n + ring.filter((p, k) => { const q = ring[(k + 1) % ring.length]; return (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]); }).length, 0) % 2 === 1;
   // Where the boundary meets the line: between those, the line is wholly in or out.
   const xs = [x0, x1];
   for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
     if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
     if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
+  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => clamp(x, x0, x1)))].sort((p, q) => p - q);
   return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
 }
 

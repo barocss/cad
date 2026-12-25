@@ -11,6 +11,7 @@ import { finiteRuledContactChart } from './finite-ruled-contact.js';
 import { fitNearbyBlendPcurve } from './fitted-helix-blend-pcurve.js';
 import { fitFittedHelixWallPcurve } from './fitted-helix-wall-pcurve.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type Trace = ReturnType<typeof booleanAnalyticTraced>;
 interface FittedHelixFilletContact { readonly wall: BrepFace; readonly cap: BrepFace }
@@ -75,12 +76,12 @@ function sourceFace(trace: Trace, face: BrepFace, operand: 0 | 1): string | unde
 }
 
 function edgeUses(brep: Brep) {
-  const byEdge = new Map<string, BrepCoedge[]>(), owner = new Map(brep.loops.map(loop => [loop.id, loop.face]));
+  const byEdge = new Map<string, BrepCoedge[]>(), owner = indexFieldById(brep.loops, 'face');
   for (const use of brep.coedges) {
     const list = byEdge.get(use.edge);
     if (list) list.push(use); else byEdge.set(use.edge, [use]);
   }
-  return { byEdge, owner, faces: new Map(brep.faces.map(face => [face.id, face])) };
+  return { byEdge, owner, faces: indexById(brep.faces) };
 }
 
 function twins(uses: readonly BrepCoedge[] | undefined): uses is readonly [BrepCoedge, BrepCoedge] {
@@ -107,7 +108,7 @@ export function bindFittedHelixFilletContacts(trace: Trace, tool: Brep, plan: Fi
   if (!trace.complete || tool.source.family !== 'rolling-ball-tool' || brep.bodies.length !== 1 || !brep.shells[0]?.closed) return brep;
   const resultUses = edgeUses(brep), toolUses = edgeUses(tool);
   const staged = new Map<string, Curve>(), native = new Map<string, Curve>();
-  const vertices = new Map(brep.vertices.map(v => [v.id, v]));
+  const vertices = indexById(brep.vertices);
   for (const edge of brep.edges) {
     const source = trace.edgeSources.get(edge.id), owner = source?.owners[0];
     if (!source || source.owners.length !== 1 || owner?.operand !== 1) continue;

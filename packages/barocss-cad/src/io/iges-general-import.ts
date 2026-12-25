@@ -14,7 +14,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { polyhedralIntegrals } from '../brep/solid-mass.js';
 import { splitCurveAtParameterExact } from './step-nurbs-split.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, dist2, clamp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export const IGES_GENERAL_IMPORTER_VERSION = 'barocss-general-iges-importer-v1';
@@ -295,7 +295,7 @@ function mulMat3x4(a: Mat3x4, b: Mat3x4): Mat3x4 {
 
 function applyMat3x4(m: Mat3x4, p: Point): Point {
   return [
-    m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+    dot(m, p) + m[3],
     m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
     m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
   ];
@@ -303,7 +303,7 @@ function applyMat3x4(m: Mat3x4, p: Point): Point {
 
 function applyMat3x4Dir(m: Mat3x4, v: Point): Point {
   return [
-    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    dot(m, v),
     m[4] * v[0] + m[5] * v[1] + m[6] * v[2],
     m[8] * v[0] + m[9] * v[1] + m[10] * v[2],
   ];
@@ -347,12 +347,12 @@ function makeArcCurve(
   startAngle: number,
   sweep: number,
 ): Curve {
-  const nSpans = Math.max(1, Math.min(8, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9)));
+  const nSpans = clamp(Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9), 1, 8);
   const dTheta = sweep / nSpans;
   const wMid = Math.cos(dTheta / 2);
   const rMid = radius / wMid;
   const at = (ang: number, r: number): Point =>
-    add(center, add(scale(uAxis, r * Math.cos(ang)), scale(vAxis, r * Math.sin(ang))));
+    add(center, addScaled(scale(uAxis, r * Math.cos(ang)), vAxis, r * Math.sin(ang)));
 
   const controlPoints: Point[] = [at(startAngle, radius)];
   const weights: number[] = [1];
@@ -377,7 +377,7 @@ function makeArcCurve(
 }
 
 function makePlanarPatch(id: string, origin: Point, uVec: Point, vVec: Point, uMin: number, uMax: number, vMin: number, vMax: number): Surface {
-  const p = (u: number, v: number): Point => add(origin, add(scale(uVec, u), scale(vVec, v)));
+  const p = (u: number, v: number): Point => add(origin, addScaled(scale(uVec, u), vVec, v));
   const surface: Surface = {
     kind: 'surface',
     id,
@@ -414,7 +414,7 @@ function makeCylinderPatch(
   const wMid = Math.cos(dTheta / 2);
   const rMid = radius / wMid;
   const ringPoint = (ang: number, r: number, z: number): Point =>
-    add(add(origin, scale(axisUnit, z)), add(scale(uAxis, r * Math.cos(ang)), scale(vAxis, r * Math.sin(ang))));
+    add(addScaled(origin, axisUnit, z), addScaled(scale(uAxis, r * Math.cos(ang)), vAxis, r * Math.sin(ang)));
 
   const controlPoints: Point[][] = [];
   const weights: number[][] = [];
@@ -528,7 +528,7 @@ function makeRevolutionSurface(
 ): Surface {
   let sweep = endAngle - startAngle;
   if (Math.abs(sweep) < 1e-9) sweep = Math.PI * 2;
-  const nSpans = Math.max(1, Math.min(8, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9)));
+  const nSpans = clamp(Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9), 1, 8);
   const dTheta = sweep / nSpans;
   const wMid = Math.cos(dTheta / 2);
 
@@ -545,7 +545,7 @@ function makeRevolutionSurface(
     const baseW = generatrix.weights[i];
     const vFromAxis = sub(basePt, axisOrigin);
     const axial = dot(vFromAxis, axisUnit);
-    const axisFoot = add(axisOrigin, scale(axisUnit, axial));
+    const axisFoot = addScaled(axisOrigin, axisUnit, axial);
     const radialVec = sub(basePt, axisFoot);
     const radius = len(radialVec);
 
@@ -561,7 +561,7 @@ function makeRevolutionSurface(
       const am = (a0 + a1) / 2;
       if (radius > 1e-9) {
         const midRadial = rotatePointAboutAxis(radialVec, [0, 0, 0], axisUnit, am);
-        const midPt = add(axisFoot, scale(midRadial, 1 / wMid));
+        const midPt = addScaled(axisFoot, midRadial, 1 / wMid);
         rowPts.push(midPt);
       } else {
         rowPts.push(axisFoot);
@@ -604,8 +604,8 @@ function sampleCurvesToUvLoop(
   vBounds: readonly [number, number],
 ): [number, number][] {
   const pts: [number, number][] = [];
-  const clampU = (u: number) => Math.min(uBounds[1], Math.max(uBounds[0], u));
-  const clampV = (v: number) => Math.min(vBounds[1], Math.max(vBounds[0], v));
+  const clampU = (u: number) => clamp(u, uBounds[0], uBounds[1]);
+  const clampV = (v: number) => clamp(v, vBounds[0], vBounds[1]);
 
   for (const curve of curves) {
     const [t0, t1] = curveDomain(curve);
@@ -615,7 +615,7 @@ function sampleCurvesToUvLoop(
       const p = evaluateCurve(curve, t);
       const uv: [number, number] = [clampU(p[0]), clampV(p[1])];
       const prev = pts[pts.length - 1];
-      if (!prev || Math.hypot(uv[0] - prev[0], uv[1] - prev[1]) > 1e-7) {
+      if (!prev || dist2(uv, prev) > 1e-7) {
         pts.push(uv);
       }
     }
@@ -623,7 +623,7 @@ function sampleCurvesToUvLoop(
   if (pts.length > 2) {
     const first = pts[0];
     const last = pts[pts.length - 1];
-    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-7) {
+    if (dist2(first, last) <= 1e-7) {
       pts.pop();
     }
   }
@@ -983,7 +983,7 @@ export function importGeneralIGES(
         if (p.length < 7) return [];
         const a = pt(parseIgesReal(p[1]), parseIgesReal(p[2]), parseIgesReal(p[3]));
         const b = pt(parseIgesReal(p[4]), parseIgesReal(p[5]), parseIgesReal(p[6]));
-        if (len(sub(b, a)) <= 1e-12) return [];
+        if (dist(b, a) <= 1e-12) return [];
         return [makeLineCurve(makeId('line', dePtr), a, b)];
       }
 
@@ -1294,7 +1294,7 @@ export function importGeneralIGES(
         if (hintPoints && hintPoints.length >= 2) {
           zMin = Infinity; zMax = -Infinity;
           for (const sp of hintPoints) {
-            const zVal = dot(sub(sp, origin), axisUnit);
+            const zVal = dotSub(sp, origin, axisUnit);
             if (zVal < zMin) zMin = zVal;
             if (zVal > zMax) zMax = zVal;
           }
@@ -1725,17 +1725,17 @@ function buildTrimLoopCurvesFromUv(
   const pts: Point[] = [];
   for (let i = 0; i < uv.length; i++) {
     const p = evaluateSurface(surface, uv[i][0], uv[i][1]);
-    if (pts.length === 0 || len(sub(p, pts[pts.length - 1])) > tol) {
+    if (pts.length === 0 || dist(p, pts[pts.length - 1]) > tol) {
       pts.push(p);
     }
   }
-  while (pts.length > 1 && len(sub(pts[pts.length - 1], pts[0])) <= tol) pts.pop();
+  while (pts.length > 1 && dist(pts[pts.length - 1], pts[0]) <= tol) pts.pop();
   if (pts.length < 3) return [];
   const curves: Curve[] = [];
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % pts.length];
-    if (len(sub(b, a)) > tol) curves.push(lineCurve(`${prefix}_e${i}`, a, b));
+    if (dist(b, a) > tol) curves.push(lineCurve(`${prefix}_e${i}`, a, b));
   }
   return curves;
 }
@@ -1798,7 +1798,7 @@ function isDegenerateCurve(curve: Curve, tol: number): boolean {
   const [t0, t1] = curveDomain(curve);
   const p0 = evaluateCurve(curve, t0);
   for (const frac of [0.25, 0.5, 0.75, 1]) {
-    if (len(sub(evaluateCurve(curve, t0 + (t1 - t0) * frac), p0)) > tol) return false;
+    if (dist(evaluateCurve(curve, t0 + (t1 - t0) * frac), p0) > tol) return false;
   }
   return true;
 }
@@ -2178,7 +2178,7 @@ export function importGeneralIGESAsBrep(
 
   const weldVertex = (pt: Point): string => {
     for (let i = 0; i < vertices.length; i++) {
-      if (len(sub(vertices[i].point, pt)) <= tol) return vertices[i].id;
+      if (dist(vertices[i].point, pt) <= tol) return vertices[i].id;
     }
     const vid = `${idPrefix}_v${vertices.length}`;
     const vRec = { id: vid, point: [pt[0], pt[1], pt[2]] as Point };
@@ -2198,7 +2198,7 @@ export function importGeneralIGESAsBrep(
       if (!forwardMatch && !reverseMatch) continue;
       const [et0, et1] = curveDomain(existing.curve);
       const eMid = evaluateCurve(existing.curve, 0.5 * (et0 + et1));
-      if (len(sub(pMid, eMid)) <= 5 * tol) {
+      if (dist(pMid, eMid) <= 5 * tol) {
         edgeUseCount.set(existing.id, (edgeUseCount.get(existing.id) ?? 1) + 1);
         return { edge: existing.id, sense: forwardMatch ? 'forward' : 'reversed' };
       }
@@ -2218,9 +2218,9 @@ export function importGeneralIGESAsBrep(
       const [t0, t1] = curveDomain(c);
       const p0 = evaluateCurve(c, t0);
       const p1 = evaluateCurve(c, t1);
-      if (len(sub(p1, p0)) <= tol) {
+      if (dist(p1, p0) <= tol) {
         const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
-        if (len(sub(pMid, p0)) > tol) {
+        if (dist(pMid, p0) > tol) {
           const [cL, cR] = splitCurveAtParameterExact(c, 0.5 * (t0 + t1), `${c.id}_a`, `${c.id}_b`);
           expanded.push(cL, cR);
         }
@@ -2234,7 +2234,7 @@ export function importGeneralIGESAsBrep(
       const [t0, t1] = curveDomain(c);
       const p0 = evaluateCurve(c, t0);
       const p1 = evaluateCurve(c, t1);
-      if (len(sub(p1, p0)) <= tol) continue;
+      if (dist(p1, p0) <= tol) continue;
       const v0 = weldVertex(p0);
       const v1 = weldVertex(p1);
       if (v0 === v1) continue;

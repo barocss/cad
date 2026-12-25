@@ -13,7 +13,7 @@ import { prismaticMassProperties, brepMassProperties, brepSurfaceArea, type Mass
 import type { FlatPattern } from './part-sheet-types.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { add, dot, sub } from '../core/vec3.js';
+import { dot, sub, dist2, clamp } from '../core/vec3.js';
 import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
 import { getSheetFlatPatternProvider } from './part-registry.js';
 import { brepBodies } from './part-shell.js';
@@ -130,7 +130,7 @@ export function loopPoints(loop: readonly ProfileSegmentInput[]): [number, numbe
   loop.forEach((s, i) => {
     out.push([s.start[0], s.start[1]]);
     if (s.kind === 'arc') {
-      const end = loop[(i + 1) % loop.length].start, c = s.center, r = Math.hypot(s.start[0] - c[0], s.start[1] - c[1]);
+      const end = loop[(i + 1) % loop.length].start, c = s.center, r = dist2(s.start, c);
       const a0 = Math.atan2(s.start[1] - c[1], s.start[0] - c[0]), a1 = Math.atan2(end[1] - c[1], end[0] - c[0]);
       let sweep = s.direction === 'ccw' ? a1 - a0 : a0 - a1; if (sweep <= 1e-12) sweep += 2 * Math.PI;
       const n = Math.max(2, Math.ceil(sweep / (Math.PI / 16)));
@@ -361,7 +361,7 @@ function draftWedge(prism: PrismaticSolid, u0: number, u1: number, v0: number, v
   const lo = Math.max(v0, lowerCross), high = Math.min(depth, slope * (v1 - neutral));
   if (!(v1 > lo && high > bottom)) return none;
   // Copy a known clipping coordinate exactly; do not recover the neutral line from remote corners.
-  const low = lo === lowerCross ? bottom : Math.max(bottom, Math.min(depth, slope * (lo - neutral)));
+  const low = lo === lowerCross ? bottom : clamp(slope * (lo - neutral), bottom, depth);
   const upperCross = slope === 0 ? Infinity : neutral + depth / slope, capped = slope * (v1 - neutral) > depth;
   const a: XY = [lo, bottom], b: XY = [v1, bottom], c: XY = [v1, high], d: XY = [lo, low], outer: CurveSegment2[] = [];
   draftSectionEdge(outer, a, b, `${tag}.overlap`);

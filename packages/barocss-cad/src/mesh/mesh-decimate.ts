@@ -15,6 +15,7 @@
 import { meshDistance } from './mesh-distance.js';
 import { closedManifoldWeldGroups } from './mesh-repair.js';
 import { BarocssError } from '../core/barocss-error.js';
+import { clamp, len, dot } from '../core/vec3.js';
 
 export interface DecimateOptions {
   /** Stop at this many triangles or fewer. */
@@ -194,7 +195,7 @@ function addQuadric(Q: Float64Array, v: number, a: number, b: number, c: number,
 }
 /** Triangle t's plane added to its three corners. */
 function addPlane(s: State, t: number): void {
-  const n = normalOf(s.P, s.T[3 * t], s.T[3 * t + 1], s.T[3 * t + 2], n1), l = Math.hypot(n[0], n[1], n[2]);
+  const n = normalOf(s.P, s.T[3 * t], s.T[3 * t + 1], s.T[3 * t + 2], n1), l = len(n);
   if (!(l > 0)) return;
   const a = n[0] / l, b = n[1] / l, c = n[2] / l, p = 3 * s.T[3 * t], d = -(a * s.P[p] + b * s.P[p + 1] + c * s.P[p + 2]);
   for (let j = 0; j < 3; j++) addQuadric(s.Q, s.T[3 * t + j], a, b, c, d, 1);
@@ -234,7 +235,7 @@ function costAt(Q: Float64Array, u: number, v: number, x: number, y: number, z: 
 
 /** Triangle t's unit normal into s.N. */
 function unitNormal(s: State, t: number): void {
-  const n = normalOf(s.P, s.T[3 * t], s.T[3 * t + 1], s.T[3 * t + 2], n1), l = Math.hypot(n[0], n[1], n[2]);
+  const n = normalOf(s.P, s.T[3 * t], s.T[3 * t + 1], s.T[3 * t + 2], n1), l = len(n);
   s.N[3 * t] = l > 0 ? n[0] / l : 0; s.N[3 * t + 1] = l > 0 ? n[1] / l : 0; s.N[3 * t + 2] = l > 0 ? n[2] / l : 0;
 }
 /** Triangle a b c's normal (its length twice the area), into `out`. */
@@ -261,8 +262,8 @@ function featureEdge(s: State, a: number, b: number): boolean {
   if (n !== 2) return true;
   if (s.G && s.G[pair[0]] !== s.G[pair[1]]) return true;
   const T = s.T, p = normalOf(s.P, T[3 * pair[0]], T[3 * pair[0] + 1], T[3 * pair[0] + 2], n1), q = normalOf(s.P, T[3 * pair[1]], T[3 * pair[1] + 1], T[3 * pair[1] + 2], n2);
-  const lp = Math.hypot(p[0], p[1], p[2]), lq = Math.hypot(q[0], q[1], q[2]);
-  return !(lp > 0 && lq > 0) || (p[0] * q[0] + p[1] * q[1] + p[2] * q[2]) / (lp * lq) < s.cosFeature;
+  const lp = len(p), lq = len(q);
+  return !(lp > 0 && lq > 0) || (dot(p, q)) / (lp * lq) < s.cosFeature;
 }
 /** Vertex v's neighbours, into s.ring (s.ringN of them), each once. */
 function neighbours(s: State, v: number): void {
@@ -426,7 +427,7 @@ function onSegment(s: State, u: number, v: number): number {
   const f0 = costAt(s.Q, u, v, ux, uy, uz), fh = costAt(s.Q, u, v, ux + dx / 2, uy + dy / 2, uz + dz / 2), f1 = costAt(s.Q, u, v, ux + dx, uy + dy, uz + dz);
   const c2 = 2 * (f0 - 2 * fh + f1), c1 = f1 - f0 - c2;
   let t = c2 > 0 ? -c1 / (2 * c2) : f1 < f0 ? 1 : 0;
-  t = Math.max(0, Math.min(1, t));
+  t = clamp(t, 0, 1);
   place[0] = ux + t * dx; place[1] = uy + t * dy; place[2] = uz + t * dz;
   return costAt(s.Q, u, v, place[0], place[1], place[2]);
 }
@@ -489,7 +490,7 @@ function flipFree(s: State, v: number, u: number, x: number, y: number, z: numbe
     const j = a === v ? 0 : b === v ? 1 : 2, p = T[o + (j + 1) % 3], q = T[o + (j + 2) % 3];
     const ux = P[3 * p] - x, uy = P[3 * p + 1] - y, uz = P[3 * p + 2] - z, wx = P[3 * q] - x, wy = P[3 * q + 1] - y, wz = P[3 * q + 2] - z;
     const n1x = uy * wz - uz * wy, n1y = uz * wx - ux * wz, n1z = ux * wy - uy * wx;
-    const l0 = Math.hypot(n0[0], n0[1], n0[2]), l1 = Math.hypot(n1x, n1y, n1z);
+    const l0 = len(n0), l1 = Math.hypot(n1x, n1y, n1z);
     if (!(l1 * l1 > s.tiny2 * 4)) return false;
     if (l0 > 0 && (n0[0] * n1x + n0[1] * n1y + n0[2] * n1z) < FLIP_COS * l0 * l1) return false;
     // Reject needle-forming sliver collapses when a well-shaped triangle drops precipitously in quality.
@@ -669,9 +670,9 @@ function coplanarDelaunayFlip(P: Float64Array, T: Uint32Array, G: Int32Array | n
       // Check strict coplanarity of (a, b, c) and (b, a, d).
       normalOf(P, a, b, c, nA);
       normalOf(P, b, a, d, nB);
-      const lA = Math.hypot(nA[0], nA[1], nA[2]), lB = Math.hypot(nB[0], nB[1], nB[2]);
+      const lA = len(nA), lB = len(nB);
       if (!(lA * lA > minArea2Sq && lB * lB > minArea2Sq)) continue;
-      const dotAB = (nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2]) / (lA * lB);
+      const dotAB = (dot(nA, nB)) / (lA * lB);
       if (dotAB <= COPLANAR_COS) continue;
 
       // Reference unit normal of the coplanar quad.
@@ -683,7 +684,7 @@ function coplanarDelaunayFlip(P: Float64Array, T: Uint32Array, G: Int32Array | n
       // Candidate flipped triangles: t1' = (a, d, c), t2' = (d, b, c).
       normalOf(P, a, d, c, nA2);
       normalOf(P, d, b, c, nB2);
-      const lA2 = Math.hypot(nA2[0], nA2[1], nA2[2]), lB2 = Math.hypot(nB2[0], nB2[1], nB2[2]);
+      const lA2 = len(nA2), lB2 = len(nB2);
       if (!(lA2 * lA2 > minArea2Sq && lB2 * lB2 > minArea2Sq)) continue;
       if ((nA2[0] * rx + nA2[1] * ry + nA2[2] * rz) / lA2 <= COPLANAR_COS) continue;
       if ((nB2[0] * rx + nB2[1] * ry + nB2[2] * rz) / lB2 <= COPLANAR_COS) continue;

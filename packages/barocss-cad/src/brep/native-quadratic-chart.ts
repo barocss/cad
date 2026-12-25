@@ -1,5 +1,5 @@
 import { basis } from '../core/math.js';
-import { add, scale } from '../core/vec3.js';
+import { scale, addScaled } from '../core/vec3.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -18,7 +18,7 @@ export function isoCurve(surface: Surface, varying: ChartAxis, at: number, id = 
       const k = fixed.start + i, u = fixU ? k : j, v = fixU ? j : k;
       const factor = value * surface.weights[u][v];
       weight += factor;
-      point = add(point, scale(surface.controlPoints[u][v], factor));
+      point = addScaled(point, surface.controlPoints[u][v], factor);
     }
     weights.push(weight);
     controlPoints.push(scale(point, 1 / weight));

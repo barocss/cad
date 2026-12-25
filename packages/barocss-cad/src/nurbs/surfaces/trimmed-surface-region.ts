@@ -10,6 +10,7 @@ import { copyLoop } from './trimmed-surface-parameter-split.js';
 import { splitAffineFrame, splitChildBinding, splitRational, type SplitChildBindingProof } from './trimmed-surface-split-binding.js';
 import { canonicalRing, compareRings, compareRingRelations, coordinateCompare, pointInRing, pointKey, ringArea2, simpleRing, uvRing, type SplitTopologyWork, type SplitUV } from './trimmed-surface-split-topology.js';
 import { TrimmedSurfaceParameterSplitError } from './trimmed-surface-split-common.js';
+import { dist } from '../../core/vec3.js';
 
 export type TrimmedSurfaceRegionDiagnosticCode = 'INPUT'|'SUPPORT'|'DOMAIN'|'TOPOLOGY'|'REPRESENTABILITY'|'BUDGET'|'BINDING'|'NATIVE';
 export class TrimmedSurfaceRegionError extends KernelError {
@@ -101,7 +102,7 @@ function extractTrimmed(surface:Surface,trims:readonly SurfaceAxisTrimLoop[],opt
         const chart=q.upward(q.max(du,dv)),world=q.upward(q.add(binding.bound,q.add(q.mul(du,frame.scaleU),q.mul(dv,frame.scaleV))));
         check(chart<=CadNumericPolicy.uvBindingTolerance&&world<=CadNumericPolicy.linearTolerance,'BINDING','joint final-support and UV-rounding displacement exceeds original policy');
         maximumUVRoundingBound=Math.max(maximumUVRoundingBound,chart);maximumWorldBoundaryBound=Math.max(maximumWorldBoundaryBound,world);
-        const a=evaluateSurface(parent.original,mapped[0],mapped[1]),b=evaluateSurface(parent.surface,mapped[0],mapped[1]),difference=Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+        const a=evaluateSurface(parent.original,mapped[0],mapped[1]),b=evaluateSurface(parent.surface,mapped[0],mapped[1]),difference=dist(a, b);
         check(Number.isFinite(difference)&&difference<=CadNumericPolicy.linearTolerance,'BINDING','actual stored-parameter native region/original comparison exceeds linear policy');maximumNativePointDifference=Math.max(maximumNativePointDifference,difference);uv.push([mapped[0],mapped[1]]);
       }
       const rounded=uvRing(uv);simpleRing(rounded,work,484);check((ringArea2(ring,areaQ).n>0n)===(ringArea2(rounded,areaQ).n>0n),'TOPOLOGY','rounded material winding changes');

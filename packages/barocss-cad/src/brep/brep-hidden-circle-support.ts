@@ -4,7 +4,7 @@ import type { Brep, BrepEdge } from './brep-core.js';
 // Conservative, coefficient-checked circular silhouettes. Existing curve/surface recognizers
 // propose a carrier; this optional HLR path independently checks its complete rational net.
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, subScaled, dotSub } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { BrepFace } from './brep-core.js';
 import { faceGeometry } from './analytic-boolean.js';
@@ -50,7 +50,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
     if (geometry.kind === 'plane') {
       let valid = true;
       for (let i = 0; i < S.controlPoints.length; i++) for (let j = 0; j < S.controlPoints[i].length; j++)
-        if (!(S.weights[i][j] > 0) || Math.abs(dot(sub(S.controlPoints[i][j], geometry.o), geometry.n)) > eps) valid = false;
+        if (!(S.weights[i][j] > 0) || Math.abs(dotSub(S.controlPoints[i][j], geometry.o, geometry.n)) > eps) valid = false;
       if (valid) result = geometry;
     } else if (geometry.kind === 'cylinder') {
       if (S.degreeV === 1 && S.controlPoints[0].length === 2 && S.knotsV.length === 4
@@ -61,7 +61,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
         let valid = !!base && len(delta) > 0 && len(cross(unit(delta), geometry.a)) <= ANGULAR
           && len(cross(unit(cross(base.e1, base.e2)), geometry.a)) <= ANGULAR;
         for (let i = 0; i < S.controlPoints.length && valid; i++)
-          if (len(sub(sub(S.controlPoints[i][1], S.controlPoints[i][0]), delta)) > eps
+          if (dist(sub(S.controlPoints[i][1], S.controlPoints[i][0]), delta) > eps
             || Math.abs(S.weights[i][1] - S.weights[i][0]) > ANGULAR * Math.max(1, Math.abs(S.weights[i][0]))) valid = false;
         if (valid) result = geometry;
       }
@@ -129,7 +129,7 @@ function checkedCircle(curve: Curve): Circle | null {
     const w = curve.weights[i]; if (!(w > 0 && w < 1)) return null;
     const a = sub(curve.controlPoints[i - 1], c.c), b = sub(curve.controlPoints[i + 1], c.c);
     const expected: Point = [c.c[0] + (a[0] + b[0]) / (2 * w * w), c.c[1] + (a[1] + b[1]) / (2 * w * w), c.c[2] + (a[2] + b[2]) / (2 * w * w)];
-    if (len(sub(curve.controlPoints[i], expected)) > eps || dot(cross(a, b), n) * c.sign <= 0
+    if (dist(curve.controlPoints[i], expected) > eps || dot(cross(a, b), n) * c.sign <= 0
       || Math.abs(dot(a, b) / (c.r * c.r) - (2 * w * w - 1)) > 8 * eps / c.r) return null;
   }
   return c;
@@ -150,17 +150,17 @@ function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Toru
     const angular = circle({ kind: 'curve', id: 'angular', degree: 2, knots: axis ? S.knotsV : S.knotsU, controlPoints: angularPoints, weights: angularWeights });
     const profile = circle({ kind: 'curve', id: 'profile', degree: 2, knots: axis ? S.knotsU : S.knotsV, controlPoints: profilePoints, weights: profileWeights });
     if (!angular || !profile || len(cross(unit(cross(angular.e1, angular.e2)), R.a)) > ANGULAR || Math.abs(profile.r - minor) > eps) continue;
-    const d0 = sub(point(0, 0), center), h0 = dot(d0, R.a), radial0 = sub(d0, scale(R.a, h0)), rho0 = len(radial0), E = unit(radial0);
-    if (!(rho0 > 0) || len(sub(profile.c, [center[0] + major * E[0], center[1] + major * E[1], center[2] + major * E[2]])) > eps) continue;
+    const d0 = sub(point(0, 0), center), h0 = dot(d0, R.a), radial0 = subScaled(d0, R.a, h0), rho0 = len(radial0), E = unit(radial0);
+    if (!(rho0 > 0) || dist(profile.c, [center[0] + major * E[0], center[1] + major * E[1], center[2] + major * E[2]]) > eps) continue;
     let valid = true;
     for (let j = 0; j < profileCount && valid; j++) {
       const d = sub(point(0, j), center), h = dot(d, R.a), rho = dot(d, E);
-      if (!(rho > 0) || len(sub(d, [rho * E[0] + h * R.a[0], rho * E[1] + h * R.a[1], rho * E[2] + h * R.a[2]])) > eps) { valid = false; break; }
+      if (!(rho > 0) || dist(d, [rho * E[0] + h * R.a[0], rho * E[1] + h * R.a[1], rho * E[2] + h * R.a[2]]) > eps) { valid = false; break; }
       for (let i = 0; i < angularCount; i++) {
-        const radial = sub(sub(point(i, 0), center), scale(R.a, h0));
+        const radial = subScaled(sub(point(i, 0), center), R.a, h0);
         const expected: Point = [center[0] + h * R.a[0] + rho / rho0 * radial[0], center[1] + h * R.a[1] + rho / rho0 * radial[1], center[2] + h * R.a[2] + rho / rho0 * radial[2]];
         const w = weight(i, j) / firstWeight, expectedWeight = angularWeights[i] * profileWeights[j];
-        if (!(w > 0) || Math.abs(w - expectedWeight) > ANGULAR * Math.max(1, Math.abs(w), Math.abs(expectedWeight)) || len(sub(point(i, j), expected)) > eps) { valid = false; break; }
+        if (!(w > 0) || Math.abs(w - expectedWeight) > ANGULAR * Math.max(1, Math.abs(w), Math.abs(expectedWeight)) || dist(point(i, j), expected) > eps) { valid = false; break; }
       }
     }
     if (valid) {
@@ -173,10 +173,10 @@ function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Toru
 }
 function tangentCircle(c: Circle, g: Support, toward: Point): boolean {
   const n = unit(cross(c.e1, c.e2)), eps = roundoff([c.c], c.r);
-  if (g.kind === 'plane') return Math.abs(dot(sub(c.c, g.o), g.n)) <= eps && Math.abs(dot(c.e1, g.n)) <= ANGULAR && Math.abs(dot(c.e2, g.n)) <= ANGULAR && Math.abs(dot(g.n, toward)) <= ANGULAR;
+  if (g.kind === 'plane') return Math.abs(dotSub(c.c, g.o, g.n)) <= eps && Math.abs(dot(c.e1, g.n)) <= ANGULAR && Math.abs(dot(c.e2, g.n)) <= ANGULAR && Math.abs(dot(g.n, toward)) <= ANGULAR;
   if (g.kind === 'cylinder') return len(cross(n, g.a)) <= ANGULAR && len(cross(sub(c.c, g.c), g.a)) <= eps && Math.abs(c.r - g.r) <= eps && len(cross(toward, g.a)) <= ANGULAR;
   if (g.kind !== 'torus') return false;
-  const d = sub(c.c, g.center), h = dot(d, g.axis), radial = sub(d, scale(g.axis, h));
+  const d = sub(c.c, g.center), h = dot(d, g.axis), radial = subScaled(d, g.axis, h);
   if (len(cross(n, g.axis)) <= ANGULAR && len(radial) <= eps && Math.abs(Math.hypot(c.r - g.major, h) - g.minor) <= eps) {
     // Dimensionless normal coefficients: scene scale/translation never loosens view tangency.
     const a = (c.r - g.major) / g.minor, b = h / g.minor;
@@ -198,5 +198,5 @@ function outerEquator(c: Circle, g: Support, toward: Point): boolean {
   const n = unit(cross(c.e1, c.e2)), d = sub(c.c, g.center), height = dot(d, g.axis);
   const error = 8192 * Number.EPSILON * Math.max(g.major, g.minor, c.r);
   return len(cross(n, g.axis)) <= ANGULAR && len(cross(toward, g.axis)) <= ANGULAR
-    && Math.abs(height) <= error && len(sub(d, scale(g.axis, height))) <= error && Math.abs(c.r - g.major - g.minor) <= error;
+    && Math.abs(height) <= error && dist(d, scale(g.axis, height)) <= error && Math.abs(c.r - g.major - g.minor) <= error;
 }

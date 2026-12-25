@@ -26,7 +26,7 @@ import {
 } from '../brep/solid-shell-classify.js';
 import { brepSignedVolumeFast } from '../brep/solid-mass.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, clamp, dir3, neg, len2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, XY } from '../types.js';
 import {
@@ -280,7 +280,7 @@ function buildRolloverTopology(body: Brep): RolloverTopology {
 function measureEdgeArcLengthMM(edge: BrepEdge): number {
   if (isStraightCurve(edge.curve)) {
     const cps = edge.curve.controlPoints;
-    return len(sub(cps[cps.length - 1], cps[0]));
+    return dist(cps[cps.length - 1], cps[0]);
   }
   const [t0, t1] = curveDomain(edge.curve);
   const steps = 16;
@@ -289,7 +289,7 @@ function measureEdgeArcLengthMM(edge: BrepEdge): number {
   for (let i = 1; i <= steps; i++) {
     const t = t0 + ((t1 - t0) * i) / steps;
     const cur = evaluateCurve(edge.curve, t);
-    total += len(sub(cur, prev));
+    total += dist(cur, prev);
     prev = cur;
   }
   return total;
@@ -335,14 +335,14 @@ function evaluateEdgeDihedral(
   const n0 = normalOf(uses[0].geometry, mid);
   const n1 = normalOf(uses[1].geometry, mid);
   if (!n0 || !n1) return { convexity: 'unknown', dihedralDeg: 180 };
-  const dir0 = uses[0].sense === 'forward' ? tangent : scale(tangent, -1);
-  const dir1 = uses[1].sense === 'forward' ? tangent : scale(tangent, -1);
+  const dir0 = uses[0].sense === 'forward' ? tangent : neg(tangent);
+  const dir1 = uses[1].sense === 'forward' ? tangent : neg(tangent);
   const c0 = cross(n0, dir0);
   const c1 = cross(n1, dir1);
   if (len(c0) <= 1e-12 || len(c1) <= 1e-12) return { convexity: 'unknown', dihedralDeg: 180 };
   const w0 = unit(c0);
   const w1 = unit(c1);
-  const dotW = Math.max(-1, Math.min(1, dot(w0, w1)));
+  const dotW = clamp(dot(w0, w1), -1, 1);
   const alphaDeg = (Math.acos(dotW) * 180) / Math.PI;
   if (dot(n0, n1) > 1 - 1e-6 && dotW < -1 + 1e-6) {
     return { convexity: 'tangent', dihedralDeg: 180 };
@@ -370,8 +370,8 @@ function edgesShareFaceOrNormals(
   const nb0 = normalOf(ub[0].geometry, point);
   const nb1 = normalOf(ub[1].geometry, point);
   if (!na0 || !na1 || !nb0 || !nb1) return false;
-  const matchDirect = len(sub(na0, nb0)) < 1e-4 && len(sub(na1, nb1)) < 1e-4;
-  const matchSwap = len(sub(na0, nb1)) < 1e-4 && len(sub(na1, nb0)) < 1e-4;
+  const matchDirect = dist(na0, nb0) < 1e-4 && dist(na1, nb1) < 1e-4;
+  const matchSwap = dist(na0, nb1) < 1e-4 && dist(na1, nb0) < 1e-4;
   return matchDirect || matchSwap;
 }
 
@@ -410,21 +410,21 @@ function sameFaceSupport(
   const gB = topo.geomOf(fB.id);
   if (gA.kind !== gB.kind) return false;
   if (gA.kind === 'plane' && gB.kind === 'plane') {
-    return dot(gA.n, gB.n) >= 1 - 1e-4 && Math.abs(dot(sub(gB.o, gA.o), gA.n)) <= tol;
+    return dot(gA.n, gB.n) >= 1 - 1e-4 && Math.abs(dotSub(gB.o, gA.o, gA.n)) <= tol;
   }
   if (gA.kind === 'cylinder' && gB.kind === 'cylinder') {
     if (gA.out !== gB.out) return false;
     if (Math.abs(dot(gA.a, gB.a)) < 1 - 1e-4) return false;
     if (Math.abs(gA.r - gB.r) > tol) return false;
     const diff = sub(gB.c, gA.c);
-    const perp = sub(diff, scale(gA.a, dot(diff, gA.a)));
+    const perp = subScaled(diff, gA.a, dot(diff, gA.a));
     return len(perp) <= tol;
   }
   if (gA.kind === 'revolution' && gB.kind === 'revolution') {
     if (gA.sign !== gB.sign) return false;
     if (Math.abs(dot(gA.R.a, gB.R.a)) < 1 - 1e-4) return false;
     const diff = sub(gB.R.c, gA.R.c);
-    const perp = sub(diff, scale(gA.R.a, dot(diff, gA.R.a)));
+    const perp = subScaled(diff, gA.R.a, dot(diff, gA.R.a));
     return len(perp) <= tol;
   }
   return false;
@@ -778,8 +778,8 @@ function projectDownstreamForOverflow(
   if (!info) return null;
   const n2: XY = [dot(info.normal, u), dot(info.normal, v)];
   const w2: XY = [dot(info.wDownstream, u), dot(info.wDownstream, v)];
-  const nLen = Math.hypot(n2[0], n2[1]);
-  const wLen = Math.hypot(w2[0], w2[1]);
+  const nLen = len2(n2);
+  const wLen = len2(w2);
   if (!(nLen > 1e-6 && wLen > 1e-6)) return null;
   return {
     n: [n2[0] / nLen, n2[1] / nLen],
@@ -907,7 +907,7 @@ export function analyzeFilletOverflow(
 
     if (uses.length === 2 && isStraightCurve(edge.curve) && uses[0].geometry.kind === 'plane' && uses[1].geometry.kind === 'plane') {
       const [E0, E1] = computeEdgeEndpointFrames(edge);
-      const along = unit(sub(E1.point, E0.point));
+      const along = dir3(E1.point, E0.point);
       const sides = intoFaces(edge, [...uses], E0.point, along);
       const isConvex = convexAt(sides);
       const lim = { smooth: Infinity };
@@ -942,7 +942,7 @@ export function analyzeFilletOverflow(
       const narrowIdx = w0 <= w1 ? 0 : 1;
       const narrowFaceName = narrowIdx === 0 ? f0Name : f1Name;
       const u = sides[0].w;
-      const perp = sub(sides[1].w, scale(u, dot(sides[1].w, u)));
+      const perp = subScaled(sides[1].w, u, dot(sides[1].w, u));
       let recommended: FilletOverflowStrategy = 'unfeasible';
       let downstreamFaceName: string | null = null;
 
@@ -1318,7 +1318,7 @@ function estimateCurvedSeamFaceReachMM(
     let minHit = Infinity;
     for (let si = 0; si < edgeSamples.length; si++) {
       const { p, t } = edgeSamples[si];
-      const tCo = use.sense === 'forward' ? t : scale(t, -1);
+      const tCo = use.sense === 'forward' ? t : neg(t);
       const wRaw = cross(n, tCo);
       const wLen = len(wRaw);
       if (wLen <= 1e-12) continue;
@@ -1358,7 +1358,7 @@ function estimateCurvedSeamFaceReachMM(
     const axis = g.a;
     let hMin = Infinity, hMax = -Infinity;
     for (let i = 0; i < points.length; i++) {
-      const h = dot(sub(points[i], g.c), axis);
+      const h = dotSub(points[i], g.c, axis);
       if (h < hMin) hMin = h;
       if (h > hMax) hMax = h;
     }
@@ -1369,7 +1369,7 @@ function estimateCurvedSeamFaceReachMM(
       const { p, t } = edgeSamples[si];
       const n = normalOf(g, p);
       if (!n) continue;
-      const tCo = use.sense === 'forward' ? t : scale(t, -1);
+      const tCo = use.sense === 'forward' ? t : neg(t);
       const wRaw = cross(n, tCo);
       const wLen = len(wRaw);
       if (wLen <= 1e-12) continue;
@@ -1378,7 +1378,7 @@ function estimateCurvedSeamFaceReachMM(
       const wc = Math.sqrt(Math.max(0, 1 - wa * wa));
       let sampleBound = Infinity;
       if (Math.abs(wa) > 0.15 && Number.isFinite(hMin)) {
-        const hP = dot(sub(p, g.c), axis);
+        const hP = dotSub(p, g.c, axis);
         const dAx = (wa > 0 ? Math.max(0, hMax - hP) : Math.max(0, hP - hMin)) / Math.abs(wa);
         if (dAx > tol && dAx < sampleBound) sampleBound = dAx;
       }
@@ -1388,8 +1388,8 @@ function estimateCurvedSeamFaceReachMM(
       }
       if (Number.isFinite(sampleBound) && sampleBound < minReach) minReach = sampleBound;
     }
-    const fallback = Math.min(Math.max(axialSpan, g.r), Math.max(diagMM, g.r));
-    const reachMM = Number.isFinite(minReach) ? Math.min(minReach, Math.max(axialSpan, circBound)) : fallback;
+    const fallback = clamp(g.r, diagMM, Math.max(axialSpan, g.r));
+    const reachMM = Number.isFinite(minReach) ? clamp(circBound, axialSpan, minReach) : fallback;
     return { reachMM: Math.max(1e-6, reachMM), isClosedPlanarCap: false };
   }
 
@@ -1407,7 +1407,7 @@ function estimateCurvedSeamFaceReachMM(
         for (let i = 0; i < points.length; i++) {
           const d = sub(points[i], rev.c);
           const h = dot(d, rev.a);
-          const rho = len(sub(d, scale(rev.a, h)));
+          const rho = dist(d, scale(rev.a, h));
           const s = (rho - pr.p[0]) * ur + (h - pr.p[1]) * uh;
           if (s < sMin) sMin = s;
           if (s > sMax) sMax = s;
@@ -1418,14 +1418,14 @@ function estimateCurvedSeamFaceReachMM(
           const { p, t } = edgeSamples[si];
           const n = normalOf(g, p);
           if (!n) continue;
-          const tCo = use.sense === 'forward' ? t : scale(t, -1);
+          const tCo = use.sense === 'forward' ? t : neg(t);
           const wRaw = cross(n, tCo);
           const wLen = len(wRaw);
           if (wLen <= 1e-12) continue;
           const w = scale(wRaw, 1 / wLen);
           const d = sub(p, rev.c);
           const h = dot(d, rev.a);
-          const off = sub(d, scale(rev.a, h));
+          const off = subScaled(d, rev.a, h);
           const rho = len(off);
           const er = rho > 1e-12 ? scale(off, 1 / rho) : rev.e1;
           const m3 = [er[0] * ur + rev.a[0] * uh, er[1] * ur + rev.a[1] * uh, er[2] * ur + rev.a[2] * uh] as Point;
@@ -1446,14 +1446,14 @@ function estimateCurvedSeamFaceReachMM(
       for (let i = 0; i < points.length; i++) {
         const d = sub(points[i], rev.c);
         const h = dot(d, rev.a);
-        const rho = len(sub(d, scale(rev.a, h)));
+        const rho = dist(d, scale(rev.a, h));
         const dr = rho - pr.c[0];
         const dh = h - pr.c[1];
         if (Math.hypot(dr, dh) <= 1e-9) continue;
         angles.push(Math.atan2(dh, dr));
       }
       const rawSweep = computeCircularArcSpanRad(angles);
-      const sweep = angles.length >= 2 ? Math.min(Math.max(rawSweep, 1e-3), 2 * Math.PI) : Math.PI;
+      const sweep = angles.length >= 2 ? clamp(rawSweep, 1e-3, 2 * Math.PI) : Math.PI;
       const reachMM = Math.min(rArc * sweep, diagMM);
       return { reachMM: Math.max(1e-6, reachMM), isClosedPlanarCap: false };
     }

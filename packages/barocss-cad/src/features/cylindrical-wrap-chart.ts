@@ -1,3 +1,4 @@
+import { freezeDeep as freezeData } from '../core/kernel-ssot-utils.js';
 import { validateCurve } from '../core/math.js';
 import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
@@ -131,10 +132,6 @@ export function createChartLoopContext(options: ChartOptions = {}): ChartContext
   const ctx = Object.create(ChartContext.prototype) as ChartContext;
   initializeContext(ctx, options, LOOP_CHART_LIMITS);
   return ctx;
-}
-function freezeData(value: unknown): void {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
-  Object.freeze(value); for (const child of Object.values(value)) freezeData(child);
 }
 function sourceSnapshot(input: unknown): Curve {
   const data = ownSnapshot(input, false, OWN);

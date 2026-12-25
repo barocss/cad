@@ -16,7 +16,7 @@ import { certifyPriorCircularCut, certifyPriorCircularGrid, certifyPriorCircular
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
-import { add } from '../core/vec3.js';
+import { add, dot } from '../core/vec3.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { holeFaceGeometry } from './part-model-geometry-utils.js';
 import { isRecord, rotationAboutVector } from './part-runtime.js';
@@ -108,7 +108,7 @@ function axisAngleRotation(axisDir: Point, deg: number, pivot: Point): { m: Brep
     snap(t * ux * uz - s * uy), snap(t * uy * uz + s * ux), snap(t * uz * uz + c),
   ];
   const o: Point = [
-    pivot[0] - (m[0] * pivot[0] + m[1] * pivot[1] + m[2] * pivot[2]),
+    pivot[0] - (dot(m, pivot)),
     pivot[1] - (m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2]),
     pivot[2] - (m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2]),
   ];

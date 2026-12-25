@@ -2,6 +2,7 @@ import { cross, dot, len, sub } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { Brep, BrepCoedge } from './brep-core.js';
 import { segmentKey, type BrepMesh } from './brep-tessellate.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type Segment = [Point, Point];
 type Use = { from: number; to: number; front: boolean };
@@ -42,8 +43,8 @@ export function facetOutline(brep: Brep, mesh: BrepMesh, toward: Point): Readonl
   }
   if (boundary.size < 2) return segments;
 
-  const loopFace = new Map(brep.loops.map(loop => [loop.id, loop.face]));
-  const faces = new Map(brep.faces.map(face => [face.id, face]));
+  const loopFace = indexFieldById(brep.loops, 'face');
+  const faces = indexById(brep.faces);
   const edgeUses = new Map<string, BrepCoedge[]>();
   for (const use of brep.coedges) {
     const uses = edgeUses.get(use.edge);

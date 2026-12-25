@@ -19,7 +19,7 @@ import { BrepError, type Brep, type BrepCoedge, type BrepEdge } from './brep-cor
 import { curveEvaluator, curveDomain, surfaceEvaluator } from '../core/math.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import type { Point, Surface, XY } from '../types.js';
-import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
+import { add as add3, cross, dot, scale as scale3, sub, unit, dotSub, clamp, len, scale } from '../core/vec3.js';
 import { matchesMultiRingPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits } from './brep-planar-boundary.js';
 import { triangulatePolygon } from './polygon-triangulate.js';
 import {
@@ -60,6 +60,7 @@ import {
   polesOf,
   surfaceTriangles,
 } from './tessellate-surface.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export {
   circleOf,
@@ -242,7 +243,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   capacity?.check('source-records', '', brep.bodies.length + brep.shells.length + brep.faces.length + brep.loops.length + brep.coedges.length + brep.edges.length + brep.vertices.length);
   assertBoundaryBindings(brep);
   const perQuarter = clampPerQuarter(options);
-  const edges = new Map(brep.edges.map(e => [e.id, e])), loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  const edges = indexById(brep.edges), loops = indexById(brep.loops), coedges = indexById(brep.coedges);
   for (const l of brep.loops) for (const id of l.coedges) { const c = coedges.get(id); if (!c || !edges.has(c.edge)) throw new BrepError('TOPOLOGY', `loop ${l.id}: coedge ${id} or its edge is missing`); }
   const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
   const subsetOnly = only !== null && !retainedEdgeParameters && !capacity;
@@ -329,7 +330,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     // turn's step of that twist (at least two, at most a quarter turn's worth): its two straight
     // sides sampled at the rows, so its neighbours share those points.
     const sideIds = outer.filter((_, i) => i !== rails[0] && i !== rails[1]), twist = outer.length === 4 ? frame.twist() : 0;
-    const across = Math.max(2, Math.min(rows, Math.ceil(twist / (Math.PI / 2 / perQuarter))));
+    const across = clamp(Math.ceil(twist / (Math.PI / 2 / perQuarter)), 2, rows);
     if (twist > 0 && sideIds.every(id => isLine(edges.get(id)!.curve) && (!refined.has(id) || params.get(id)!.length === across + 1))) {
       for (const id of sideIds) { const [t0, t1] = curveDomain(edges.get(id)!.curve); capacity?.check('edge-stations', id, across + 1); params.set(id, Array.from({ length: across + 1 }, (_, j) => j === across ? t1 : t0 + (t1 - t0) * j / across)); refined.add(id); }
       gridded.set(face.id, across);
@@ -344,7 +345,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const oEv = curveEvOf(o);
         const there = params.get(o.id)!.map(t => oEv(t)), io = frame.isoOf(there), ie = frame.isoOf([a, add3(a, d)]);
         if (io >= 0 && ie >= 0 && (io >> 1) === (ie >> 1) && io !== ie) {
-          const ts = there.map(p => frame.project(io, p)[0]).map(u => frame.point(ie, u)).map(p => t0 + (t1 - t0) * dot(sub(p, a), d) / dd).sort((x, y) => x - y);
+          const ts = there.map(p => frame.project(io, p)[0]).map(u => frame.point(ie, u)).map(p => t0 + (t1 - t0) * dotSub(p, a, d) / dd).sort((x, y) => x - y);
           ts[0] = t0; ts[ts.length - 1] = t1; params.set(id, ts); return;
         }
       }
@@ -494,7 +495,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       const surface: Surface = face.surface, sign = face.sense === 'forward' ? 1 : -1, plane = planar(surface);
       const outerId = face.loops.find(l => loops.get(l)!.kind === 'outer')!, innerIds = face.loops.filter(l => l !== outerId);
       if (plane) {
-        const normal: Point = [plane.normal[0] * sign, plane.normal[1] * sign, plane.normal[2] * sign], e2 = cross(normal, plane.e1);
+        const normal: Point = scale(plane.normal, sign), e2 = cross(normal, plane.e1);
         const to2 = (p: Point): XY => { const d = sub(p, plane.origin); return [dot(d, plane.e1), dot(d, e2)]; };
         const outline = boundary(outerId), outer = outline.flatMap(c => along(c).slice(0, -1));
         const holeOutlines = innerIds.map(boundary);
@@ -597,7 +598,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         let D1: ReturnType<typeof surfaceD1Evaluator> | undefined;
         for (let i = exact.length, n = splitTakenDiagonals(face.id, pts, uv, tris, domain, boundary, surfaceEvaluator(face.surface), segIndex, diagonals, capacity); n && i < pts.length; i++) {
           const d = (D1 ??= surfaceD1Evaluator(face.surface))(uv[i][0], uv[i][1]), c = cross(d.du, d.dv);
-          exact.push(Math.hypot(c[0], c[1], c[2]) > 0 ? unit(c) : null);
+          exact.push(len(c) > 0 ? unit(c) : null);
         }
         emit(face.id, 'trimmed', pts, tris, null, exact, sign);
         parameters?.set(face.id, { uv, at: surfaceEvaluator(face.surface), domain, own: true });

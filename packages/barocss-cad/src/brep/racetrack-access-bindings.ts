@@ -1,12 +1,13 @@
 import { curveDomain } from '../core/math.js';
 import { maxOf, minOf } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, triCross } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneBinding, affinePlaneQuadraticBinding } from './affine-plane-binding.js';
 import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
 import { rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
 import { cylinderBoundaryBinding } from './exact-rectangular-duct-intersect.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 interface Sources {
   readonly complete: boolean;
@@ -22,7 +23,7 @@ interface Frame {
   sections: Section[]; local: (p: Point) => Point;
 }
 const ANGULAR = 512 * Number.EPSILON;
-const distance = (a: Point, b: Point) => len(sub(a, b));
+const distance = (a: Point, b: Point) => dist(a, b);
 const close = (a: number, b: number, tolerance: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
 const bounds = (values: number[]): Bounds => ({ low: minOf(values), high: maxOf(values) });
 const midpoint = (points: Point[]): Point => scale(points.reduce<Point>((sum, p) => add(sum, p), [0, 0, 0]), 1 / points.length);
@@ -87,7 +88,7 @@ function readNative(a: Brep, tolerance: number): Frame | undefined {
   if (!(radius > 100 * tolerance) || Math.abs(dot(tangent, unit(across))) > ANGULAR) return;
   const inward = unit(across), axial = unit(cross(tangent, inward)), axes: Frame['axes'] = [tangent, inward, axial];
   const roundoff = ANGULAR * Math.max(1, geometryScaleMM(a.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
-  const local = (p: Point): Point => axes.map(axis => dot(sub(p, origin), axis)) as Point;
+  const local = (p: Point): Point => axes.map(axis => dotSub(p, origin, axis)) as Point;
   const sections: Section[] = [];
   for (const shell of a.shells) {
     const faces = shell.faces.slice(0, 4).map(id => a.faces.find(face => face.id === id));
@@ -117,7 +118,7 @@ function readNative(a: Brep, tolerance: number): Frame | undefined {
       && s.axial.low - outside.axial.low > 10 * tolerance && outside.axial.high - s.axial.high > 10 * tolerance))
     || !(Math.max(first.axial.low, second.axial.low) - Math.min(first.axial.high, second.axial.high) > 10 * tolerance)) return;
   const expected = rectangularRacetrackSweep('binding-source', length, radius, outside, [first, second]).brep;
-  const world = ([x, y, z]: Point) => add(origin, add(scale(tangent, x), add(scale(inward, y), scale(axial, z))));
+  const world = ([x, y, z]: Point) => add(origin, add(scale(tangent, x), addScaled(scale(inward, y), axial, z)));
   if (!sameProducer(a, expected, world, roundoff) || !checkBrep(a, { strict: true }).valid) return;
   return { origin, axes, length, radius, roundoff, sections, local };
 }
@@ -147,7 +148,7 @@ function readBox(b: Brep, frame: Frame, tolerance: number): Access | undefined {
     if (loop?.kind !== 'outer' || loop.coedges.length !== 4) return;
     const [[o, v], [u, uv]] = s.controlPoints;
     if (distance(sub(uv, v), sub(u, o)) > reach || s.controlPoints.flat().some(p => cornerKey(frame.local(p)).includes(-1))) return;
-    const n = scale(unit(cross(sub(u, o), sub(v, o))), face.sense === 'forward' ? 1 : -1);
+    const n = scale(unit(triCross(o, u, v)), face.sense === 'forward' ? 1 : -1);
     const components = frame.axes.map(a => dot(n, a)), j = components.findIndex(x => Math.abs(Math.abs(x) - 1) <= ANGULAR);
     if (j < 0 || components.some((x, i) => i !== j && Math.abs(x) > ANGULAR)) return;
     const side = components[j] > 0 ? 1 : 0, at = side ? limits[j].high : limits[j].low, key = `${j}:${side}`;
@@ -187,7 +188,7 @@ function resultOwners(a: Brep, b: Brep, result: Brep, frame: Frame, access: Acce
   if (!sources.complete || sources.faceSources.size !== result.faces.length || result.bodies.length !== 1 || result.shells.length !== 2
     || result.shells.some(shell => !shell.closed)) return false;
   const own = new Map(a.faces.map(face => [face.id, a.shells.findIndex(shell => shell.id === face.shell)]));
-  const tool = new Map(b.faces.map(face => [face.id, face]));
+  const tool = indexById(b.faces);
   const represented = new Set<string>(), toolSides = new Set<string>(), sealed = new Set<string>(), connected = new Set<string>();
   let rings = 0;
   const ringAt = (z: number): Point[] => [[access.x.low, access.y.low, z], [access.x.high, access.y.low, z],
@@ -246,7 +247,7 @@ export function bindRacetrackAccessBindings(a: Brep, b: Brep, result: Brep, tole
   if (!frame) return;
   const access = readBox(b, frame, tolerance);
   if (!access || !resultOwners(a, b, result, frame, access, sources, tolerance)) return;
-  const owners = new Map(result.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))), edges = new Map(result.edges.map(edge => [edge.id, edge]));
+  const owners = new Map(result.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))), edges = indexById(result.edges);
   const roundoff = Math.max(frame.roundoff, ANGULAR * geometryScaleMM(result.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
   const coedges = [];
   for (const use of result.coedges) {

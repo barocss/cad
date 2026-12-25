@@ -8,7 +8,7 @@ import {
   curveDomain, evaluateCurve,
   surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
@@ -27,6 +27,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepSurfaceArea } from '../brep/solid-mass.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { normalOut, to2, to3 } from '../brep/analytic-surface.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type ExtendSurfaceMode = 'linear' | 'natural';
 export type ExtendBoundarySide = 'u-min' | 'u-max' | 'v-min' | 'v-max';
@@ -95,9 +96,9 @@ function resolveOpenBoundaryEdges(
   edges?: readonly string[],
   side?: ExtendBoundarySide,
 ): { edgeId: string; face: BrepFace; coedgeSense: 'forward' | 'reversed' }[] {
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopById = indexById(brep.loops);
+  const ceById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
 
   const usesByEdge = new Map<string, { face: BrepFace; sense: 'forward' | 'reversed' }[]>();
   for (const f of brep.faces) {
@@ -189,7 +190,7 @@ function buildCurveArcFractionTable(curve: Curve, samples = 64): Float64Array {
   let total = 0;
   for (let k = 1; k <= samples; k++) {
     const pt = evaluateCurve(curve, t0 + ((t1 - t0) * k) / samples);
-    total += Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]);
+    total += dist(pt, prev);
     table[k] = total;
     prev = pt;
   }
@@ -212,7 +213,7 @@ function evalArcFraction(table: Float64Array, uNorm: number): number {
 }
 
 function lerpVec3(a: Point, b: Point, t: number): Point {
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  return lerp(a, b, t);
 }
 
 /** Extend open sheet boundary edges linearly (tangent) or naturally (curvature-preserving G2 osculating). */
@@ -259,10 +260,10 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   // Copy existing vertices, edges, and faces cleanly.
   const vertices: BrepVertexInput[] = options.brep.vertices.map(v => ({ id: v.id, point: v.point, tolerance: v.tolerance }));
   const edges: BrepEdgeInput[] = options.brep.edges.map(e => ({ id: e.id, name: e.name, curve: e.curve, vertices: e.vertices, tolerance: e.tolerance }));
-  const loopById = new Map(options.brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(options.brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(options.brep.edges.map(e => [e.id, e]));
-  const vertById = new Map(options.brep.vertices.map(v => [v.id, v]));
+  const loopById = indexById(options.brep.loops);
+  const ceById = indexById(options.brep.coedges);
+  const edgeById = indexById(options.brep.edges);
+  const vertById = indexById(options.brep.vertices);
 
   const faces: BrepFaceInput[] = options.brep.faces.map(f => ({
     id: f.id,
@@ -312,7 +313,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       const fr = surfaceFrameAt(surf, u, v, t.face.sense);
       // Since T runs along coedge (material on left: N x T), T x N points OUTWARD away from face F!
       const rawOut = cross(T, fr.normal);
-      const outDir = len(rawOut) > 1e-12 ? unit(rawOut) : unit(sub(p0, fr.point));
+      const outDir = len(rawOut) > 1e-12 ? unit(rawOut) : dir3(p0, fr.point);
       let kappaN = 0;
       if (mode === 'natural') {
         const g11 = dot(fr.su, fr.su), g12 = dot(fr.su, fr.sv), g22 = dot(fr.sv, fr.sv);
@@ -321,10 +322,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
           const r1 = dot(outDir, fr.su), r2 = dot(outDir, fr.sv);
           const du = (r1 * g22 - r2 * g12) / det;
           const dv = (g11 * r2 - g12 * r1) / det;
-          const d2 = add(
-            add(scale(fr.suu, du * du), scale(fr.suv, 2 * du * dv)),
-            scale(fr.svv, dv * dv),
-          );
+          const d2 = addScaled(add(scale(fr.suu, du * du), scale(fr.suv, 2 * du * dv)), fr.svv, dv * dv);
           kappaN = dot(d2, fr.normal);
         }
       }
@@ -341,12 +339,12 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     const absK = Math.abs(kappaN);
     maxCurvatureKappa = Math.max(maxCurvatureKappa, absK);
     if (mode === 'linear' || absK * distance <= 1e-5) {
-      const q2 = add(p0, scale(outDir, distance));
+      const q2 = addScaled(p0, outDir, distance);
       return { q0: p0, q1: scale(add(p0, q2), 0.5), q2, phi: 0, normal };
     }
     const rawPhi = absK * distance;
     const R = 1 / absK;
-    const dirN = kappaN >= 0 ? normal : scale(normal, -1);
+    const dirN = kappaN >= 0 ? normal : neg(normal);
     if (rawPhi >= Math.PI * 1.95) {
       const maxSafe = +((Math.PI * 1.9) * R).toFixed(2);
       throw new TrimExtendError(
@@ -355,12 +353,12 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       );
     }
     // Check whether the osculating arc collides with the existing sheet (self-intersection past 360° closure).
-    const checkSamples = Math.min(24, Math.max(8, Math.ceil(rawPhi / 0.15)));
-    const hitTol = Math.max(tol * 25, Math.min(0.1, 0.015 * R));
+    const checkSamples = clamp(Math.ceil(rawPhi / 0.15), 8, 24);
+    const hitTol = clamp(0.015 * R, tol * 25, 0.1);
     for (let s = 2; s <= checkSamples; s++) {
       const th = (rawPhi * s) / checkSamples;
       if (th < 0.25) continue;
-      const pt = add(add(p0, scale(outDir, R * Math.sin(th))), scale(dirN, R * (1 - Math.cos(th))));
+      const pt = addScaled(add(p0, scale(outDir, R * Math.sin(th))), dirN, R * (1 - Math.cos(th)));
       for (const os of origSurfs) {
         if (closestSurfacePointUV(os, pt).dist <= hitTol) {
           const maxSafe = +(Math.max(0.1, ((rawPhi * (s - 1)) / checkSamples) * R)).toFixed(2);
@@ -379,11 +377,8 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       );
     }
     const phi = rawPhi;
-    const q1 = add(p0, scale(outDir, R * Math.tan(phi * 0.5)));
-    const q2 = add(
-      add(p0, scale(outDir, R * Math.sin(phi))),
-      scale(dirN, R * (1 - Math.cos(phi))),
-    );
+    const q1 = addScaled(p0, outDir, R * Math.tan(phi * 0.5));
+    const q2 = addScaled(add(p0, scale(outDir, R * Math.sin(phi))), dirN, R * (1 - Math.cos(phi)));
     return { q0: p0, q1, q2, phi, normal };
   };
 
@@ -416,7 +411,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     let midP: Point = mids[0];
     const phiAvg = phis.reduce((a, b) => a + b, 0) / phis.length;
     if (pts.length > 1) {
-      const d0 = unit(sub(pts[0], baseP)), d1 = unit(sub(pts[1], baseP));
+      const d0 = dir3(pts[0], baseP), d1 = dir3(pts[1], baseP);
       const dotD = dot(d0, d1);
       const rawLine = cross(norms[0], norms[1]);
       const lineLen = len(rawLine);
@@ -425,21 +420,21 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       let mitered3D = false;
       if (lineLen > 1e-4 && dotD > -0.7) {
         let v = scale(rawLine, 1 / lineLen);
-        if (dot(v, add(d0, d1)) < 0) v = scale(v, -1);
+        if (dot(v, add(d0, d1)) < 0) v = neg(v);
         const c0 = dot(v, d0), c1 = dot(v, d1);
         if (c0 > 0.2 && c1 > 0.2) {
-          const l0 = len(sub(pts[0], baseP)) / c0;
-          const l1 = len(sub(pts[1], baseP)) / c1;
-          tipP = add(baseP, scale(v, 0.5 * (l0 + l1)));
+          const l0 = dist(pts[0], baseP) / c0;
+          const l1 = dist(pts[1], baseP) / c1;
+          tipP = addScaled(baseP, v, 0.5 * (l0 + l1));
           if (phiAvg === 0) {
             midP = scale(add(baseP, tipP), 0.5);
           } else {
-            const md0 = unit(sub(mids[0], baseP)), md1 = unit(sub(mids[1], baseP));
+            const md0 = dir3(mids[0], baseP), md1 = dir3(mids[1], baseP);
             const mc0 = dot(v, md0), mc1 = dot(v, md1);
             if (mc0 > 0.2 && mc1 > 0.2) {
-              const ml0 = len(sub(mids[0], baseP)) / mc0;
-              const ml1 = len(sub(mids[1], baseP)) / mc1;
-              midP = add(baseP, scale(v, 0.5 * (ml0 + ml1)));
+              const ml0 = dist(mids[0], baseP) / mc0;
+              const ml1 = dist(mids[1], baseP) / mc1;
+              midP = addScaled(baseP, v, 0.5 * (ml0 + ml1));
             } else {
               midP = scale(add(mids[0], mids[1]), 0.5);
             }
@@ -448,20 +443,20 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
         }
       }
       if (!mitered3D) {
-        if (dotD > -0.7 && len(sub(d0, d1)) > 1e-4) {
+        if (dotD > -0.7 && dist(d0, d1) > 1e-4) {
           // Base miter length on actual arc chord displacement instead of raw arc length `distance` (#3758).
-          const avgChord = 0.5 * (len(sub(pts[0], baseP)) + len(sub(pts[1], baseP)));
+          const avgChord = 0.5 * (dist(pts[0], baseP) + dist(pts[1], baseP));
           const bis = unit(add(d0, d1));
           const miterL = avgChord / Math.max(0.35, dot(bis, d0));
-          tipP = add(baseP, scale(bis, miterL));
-          const md0 = unit(sub(mids[0], baseP));
-          const md1 = unit(sub(mids[1], baseP));
+          tipP = addScaled(baseP, bis, miterL);
+          const md0 = dir3(mids[0], baseP);
+          const md1 = dir3(mids[1], baseP);
           const mbRaw = add(md0, md1);
           if (len(mbRaw) > 1e-9) {
             const mb = unit(mbRaw);
-            const avgMidChord = 0.5 * (len(sub(mids[0], baseP)) + len(sub(mids[1], baseP)));
+            const avgMidChord = 0.5 * (dist(mids[0], baseP) + dist(mids[1], baseP));
             const mDist = avgMidChord / Math.max(0.35, dot(mb, md0));
-            midP = add(baseP, scale(mb, mDist));
+            midP = addScaled(baseP, mb, mDist);
           } else {
             midP = scale(add(mids[0], mids[1]), 0.5);
           }
@@ -702,9 +697,9 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     if (!(nLen > 1e-12)) throw new TrimExtendError('INPUT', 'trim plane normal cannot be zero');
     const n = scale(options.tool.normal, 1 / nLen);
     // Center plane patch near target bounds projection so plane fully crosses sheet.
-    const center = targetEntries.reduce((acc, e) => add(acc, scale(add(e.face.min, e.face.max), 0.5)), [0, 0, 0] as Point);
+    const center = targetEntries.reduce((acc, e) => addScaled(acc, add(e.face.min, e.face.max), 0.5), [0, 0, 0] as Point);
     const avgC = scale(center, 1 / targetEntries.length);
-    const projC = sub(avgC, scale(n, dot(sub(avgC, options.tool.origin), n)));
+    const projC = subScaled(avgC, n, dotSub(avgC, options.tool.origin, n));
     const pGF = boundedPlaneGFace(`${id}_plane`, projC, n, span, 1);
     toolGFaces = [pGF];
     for (const te of targetEntries) intersectGFaces(te.face, pGF, tol, span);
@@ -753,7 +748,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       for (const te of targetEntries) {
         const ip = regionInteriorPoint(te.face.region);
         const pt = ip ? to3(te.face, ip) : scale(add(te.face.min, te.face.max), 0.5);
-        const s = dot(sub(pt, o), n);
+        const s = dotSub(pt, o, n);
         if (s > tol) hasPos = true;
         else if (s < -tol) hasNeg = true;
       }
@@ -777,7 +772,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     const p0 = to3(face, segStart(seg));
     const p1 = to3(face, segEnd(seg));
     const pm = to3(face, segAtAny(seg, 0.5));
-    return Math.max(len(sub(p1, p0)), len(sub(pm, p0)), len(sub(p1, pm)));
+    return Math.max(dist(p1, p0), dist(pm, p0), dist(p1, pm));
   };
   const ringDiam3Of = (face: GFace, ring: readonly CurveSegment2[]): number => {
     if (!ring.length) return 0;
@@ -821,7 +816,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
           if (runIndices.length > 0) {
             const pEnd = to3(face, segEnd(out[cur]));
             const pNext = to3(face, segStart(out[nxt]));
-            if (len(sub(pNext, pEnd)) > microSpur3Tol) {
+            if (dist(pNext, pEnd) > microSpur3Tol) {
               for (const ri of runIndices) cleaned.push(out[ri]);
             }
           }
@@ -840,9 +835,9 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
         const a0 = segStart(a), a1 = segEnd(a), am = segAtAny(a, 0.5);
         const b0 = segStart(b), b1 = segEnd(b), bm = segAtAny(b, 0.5);
         if (
-          Math.hypot(a0[0] - b1[0], a0[1] - b1[1]) <= snap
-          && Math.hypot(a1[0] - b0[0], a1[1] - b0[1]) <= snap
-          && Math.hypot(am[0] - bm[0], am[1] - bm[1]) <= snap
+          dist2(a0, b1) <= snap
+          && dist2(a1, b0) <= snap
+          && dist2(am, bm) <= snap
           && segSpan3Of(face, a) <= microSpur3Tol
         ) {
           if (j > i) {
@@ -882,9 +877,9 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       const a0 = segStart(ring[i]), a1 = segEnd(ring[i]), am = segAtAny(ring[i], 0.5);
       for (let j = i + 1; j < ring.length; j++) {
         const b0 = segStart(ring[j]), b1 = segEnd(ring[j]);
-        if (Math.hypot(a0[0] - b1[0], a0[1] - b1[1]) <= snap && Math.hypot(a1[0] - b0[0], a1[1] - b0[1]) <= snap) {
+        if (dist2(a0, b1) <= snap && dist2(a1, b0) <= snap) {
           const bm = segAtAny(ring[j], 0.5);
-          if (Math.hypot(am[0] - bm[0], am[1] - bm[1]) <= snap) return true;
+          if (dist2(am, bm) <= snap) return true;
         }
       }
     }
@@ -919,17 +914,17 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     let bestPi = 0;
     let bestD = Infinity;
     for (let pi = 0; pi < pieces.length; pi++) {
-      const d = len(sub(pieces[pi].point3, keep.point));
+      const d = dist(pieces[pi].point3, keep.point);
       if (d < bestD) { bestD = d; bestPi = pi; }
     }
     const signHint = options.tool.kind === 'plane'
-      ? Math.sign(dot(sub(pieces[bestPi].point3, options.tool.origin), options.tool.normal))
+      ? Math.sign(dotSub(pieces[bestPi].point3, options.tool.origin, options.tool.normal))
       : toolIsSolid
         ? (isInsideToolSolid(pieces[bestPi].point3) ? -1 : 1)
         : 0;
     if (options.tool.kind === 'plane' && signHint !== 0) {
       const n = options.tool.normal, o = options.tool.origin;
-      keptPieces = pieces.filter(p => dot(sub(p.point3, o), n) * signHint > 0);
+      keptPieces = pieces.filter(p => dotSub(p.point3, o, n) * signHint > 0);
     } else if (toolIsSolid && signHint !== 0) {
       keptPieces = pieces.filter(p => (isInsideToolSolid(p.point3) ? -1 : 1) === signHint);
     } else {
@@ -945,7 +940,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
             const p0 = to3(p.face, segStart(seg));
             const pm = to3(p.face, segAtAny(seg, 0.5));
             const p1 = to3(p.face, segEnd(seg));
-            const span = Math.max(len(sub(p1, p0)), len(sub(pm, p0)), len(sub(p1, pm)));
+            const span = Math.max(dist(p1, p0), dist(pm, p0), dist(p1, pm));
             if (span > seamTol) out.push({ p0, pm, p1, span });
           }
         }
@@ -953,10 +948,10 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       });
       const edgesShareSeam = (a: Edge3Sample, b: Edge3Sample): boolean => {
         if (
-          len(sub(a.pm, b.pm)) <= seamTol
+          dist(a.pm, b.pm) <= seamTol
           && (
-            (len(sub(a.p0, b.p0)) <= seamTol && len(sub(a.p1, b.p1)) <= seamTol)
-            || (len(sub(a.p0, b.p1)) <= seamTol && len(sub(a.p1, b.p0)) <= seamTol)
+            (dist(a.p0, b.p0) <= seamTol && dist(a.p1, b.p1) <= seamTol)
+            || (dist(a.p0, b.p1) <= seamTol && dist(a.p1, b.p0) <= seamTol)
           )
         ) {
           return true;
@@ -970,12 +965,12 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
         const distToLineA = (pt: Point): number => {
           const v = sub(pt, a.p0);
           const proj = dot(v, ua);
-          return len(sub(v, scale(ua, proj)));
+          return dist(v, scale(ua, proj));
         };
         if (distToLineA(b.p0) > seamTol || distToLineA(b.p1) > seamTol || distToLineA(b.pm) > seamTol) return false;
-        const tB0 = dot(sub(b.p0, a.p0), ua);
-        const tB1 = dot(sub(b.p1, a.p0), ua);
-        const overlap = Math.min(la, Math.max(tB0, tB1)) - Math.max(0, Math.min(tB0, tB1));
+        const tB0 = dotSub(b.p0, a.p0, ua);
+        const tB1 = dotSub(b.p1, a.p0, ua);
+        const overlap = clamp(tB1, tB0, la) - clamp(tB1, 0, tB0);
         return overlap > seamTol;
       };
       const visited = new Set<number>([bestPi]);
@@ -1009,7 +1004,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     const n = unit(options.tool.normal), o = options.tool.origin;
     const wantPos = keep === 'positive' || keep === 'outside';
     keptPieces = pieces.filter(p => {
-      const s = dot(sub(p.point3, o), n);
+      const s = dotSub(p.point3, o, n);
       return wantPos ? s >= 0 : s < 0;
     });
   } else if (toolIsSolid) {
@@ -1039,7 +1034,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
           const nearest = closestPointAndTangentOnCurves(tool.curves, p.point3);
           const faceN = normalOut(p.face, p.point3);
           const sideVec = cross(faceN, nearest.tangent);
-          const side = len(sideVec) > 1e-12 ? dot(sub(p.point3, nearest.point), sideVec) : 1;
+          const side = len(sideVec) > 1e-12 ? dotSub(p.point3, nearest.point, sideVec) : 1;
           return wantPos ? side >= 0 : side < 0;
         });
       }
@@ -1080,7 +1075,7 @@ function closestPointOnRegionBoundary2D(
     if (s.kind === 'line') {
       const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1];
       const l2 = dx * dx + dy * dy;
-      const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((uv[0] - s.a[0]) * dx + (uv[1] - s.a[1]) * dy) / l2)) : 0;
+      const t = l2 > 1e-24 ? clamp(((uv[0] - s.a[0]) * dx + (uv[1] - s.a[1]) * dy) / l2, 0, 1) : 0;
       const qx = s.a[0] + dx * t, qy = s.a[1] + dy * t;
       const d2 = (uv[0] - qx) ** 2 + (uv[1] - qy) ** 2;
       if (d2 < bestD2) { bestD2 = d2; best = [qx, qy]; }
@@ -1115,7 +1110,7 @@ function closestPointAndNormalOnGFace(
     }
     const faceSense: 'forward' | 'reversed' = (f.surf.sense * f.out) >= 0 ? 'forward' : 'reversed';
     const n = surfaceFrameAt(f.surf.S, rawU, rawV, faceSense).normal;
-    return { point: q, normal: n, dist: len(sub(pt, q)) };
+    return { point: q, normal: n, dist: dist(pt, q) };
   }
   const uv = to2(f, pt);
   const clampedUV = f.region.outer.length > 0 && locateInRegion(uv, f.region, tol) === 'out'
@@ -1123,7 +1118,7 @@ function closestPointAndNormalOnGFace(
     : uv;
   const q = to3(f, clampedUV);
   const n = normalOut(f, q);
-  return { point: q, normal: n, dist: len(sub(pt, q)) };
+  return { point: q, normal: n, dist: dist(pt, q) };
 }
 
 /** Classify `pt` against the nearest finite face across all open-sheet `toolGFaces` using exact local UV normal. */
@@ -1133,7 +1128,7 @@ function nearestToolFaceSignedSide(toolGFaces: readonly GFace[], pt: Point, tol:
     const cand = closestPointAndNormalOnGFace(toolGFaces[i], pt, tol);
     if (cand.dist < best.dist) best = cand;
   }
-  return dot(sub(pt, best.point), best.normal);
+  return dotSub(pt, best.point, best.normal);
 }
 
 /** Detect whether a set of 3D trim curves forms a closed loop (no open degree-1 endpoints). */
@@ -1145,13 +1140,13 @@ function curvesFormClosedLoop(curves: readonly Curve[], linkTol: number): boolea
     ends.push(evaluateCurve(c, t0), evaluateCurve(c, t1));
   }
   if (curves.length === 1) {
-    return len(sub(ends[0], ends[1])) <= linkTol;
+    return dist(ends[0], ends[1]) <= linkTol;
   }
   // Every curve endpoint must match at least one other endpoint within linkTol (even degree >= 2).
   for (let i = 0; i < ends.length; i++) {
     let matches = 0;
     for (let j = 0; j < ends.length; j++) {
-      if (i !== j && len(sub(ends[i], ends[j])) <= linkTol) matches++;
+      if (i !== j && dist(ends[i], ends[j]) <= linkTol) matches++;
     }
     if (matches === 0) return false;
   }

@@ -4,6 +4,7 @@ import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { Brep } from './brep-core.js';
 import { sphericalHalfTurnFrame } from './sphere-cone-seams.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type Edge = Brep['edges'][number];
 type Sphere = NonNullable<ReturnType<typeof sphericalHalfTurnFrame>>;
@@ -52,10 +53,10 @@ export function sphericalTrimAreas(brep: Brep): ReadonlyMap<string, number> {
   const candidates = brep.faces.filter(({ surface, loops }) => surface.kind === 'surface'
     && surface.degreeU === 2 && surface.degreeV === 2 && surface.controlPoints.length === 5 && loops.length === 1);
   if (!candidates.length) return areas;
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const uses = new Map(brep.coedges.map(use => [use.id, use]));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
-  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex.point]));
+  const loops = indexById(brep.loops);
+  const uses = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
+  const vertices = indexFieldById(brep.vertices, 'point');
   for (const face of candidates) {
     if (face.surface.kind !== 'surface') continue;
     const circle = sphericalHalfTurnFrame(face.surface), loop = loops.get(face.loops[0]);

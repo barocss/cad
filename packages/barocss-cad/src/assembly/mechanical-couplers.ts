@@ -3,6 +3,7 @@
 import type { AnchorMateOrientation } from '../analysis/assembly-anchors.js';
 import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
 import type { AssemblyLimitViolation, AssemblyMate, AssemblyMateTarget } from './types.js';
+import { clamp } from '../core/vec3.js';
 
 const KMC_DEG2RAD = Math.PI / 180;
 const KMC_RAD2DEG = 180 / Math.PI;
@@ -343,8 +344,8 @@ function kmc_jointLimitOf(mate: AssemblyMate): JointLimitInfo | null {
     if (mate.limitsMm) {
       const a0 = (mate.limitsMm[0] / lead) * 360;
       const a1 = (mate.limitsMm[1] / lead) * 360;
-      min = Math.max(min, Math.min(a0, a1));
-      max = Math.min(max, Math.max(a0, a1));
+      min = clamp(a1, min, a0);
+      max = clamp(a1, a0, max);
     }
     if (Number.isFinite(min) || Number.isFinite(max)) {
       return { min, max, unit: 'deg', kind: 'screw' };
@@ -924,7 +925,7 @@ export function propagateKinematicCouplers(
         if (lim) {
           const v = values.get(startId)!;
           if (v < lim.min - 1e-9 || v > lim.max + 1e-9) {
-            values.set(startId, Math.max(lim.min, Math.min(lim.max, v)));
+            values.set(startId, clamp(v, lim.min, lim.max));
           }
         }
         continue;
@@ -989,14 +990,14 @@ export function propagateKinematicCouplers(
         if (!lim || !af || Math.abs(af.slope) <= 1e-15) continue;
         const t0 = (lim.min - af.intercept) / af.slope;
         const t1 = (lim.max - af.intercept) / af.slope;
-        loR = Math.max(loR, Math.min(t0, t1));
-        hiR = Math.min(hiR, Math.max(t0, t1));
+        loR = clamp(t1, loR, t0);
+        hiR = clamp(t1, t0, hiR);
       }
 
       if (affineConsistent && loR <= hiR + 1e-9) {
         const clampedRoot = loR > hiR
           ? 0.5 * (loR + hiR)
-          : Math.max(loR, Math.min(hiR, values.get(root)!));
+          : clamp(values.get(root)!, loR, hiR);
         for (const id of comp) {
           const af = affineMap.get(id);
           if (!af) continue;
@@ -1015,7 +1016,7 @@ export function propagateKinematicCouplers(
           const lim = limitById.get(id);
           if (!lim) continue;
           const v = values.get(id)!;
-          values.set(id, Math.max(lim.min, Math.min(lim.max, v)));
+          values.set(id, clamp(v, lim.min, lim.max));
         }
       }
     }
@@ -1029,7 +1030,7 @@ export function propagateKinematicCouplers(
         let targetVal = edge.evaluate(dVal);
         const lim = limitById.get(edge.to);
         if (lim && (targetVal < lim.min - 1e-9 || targetVal > lim.max + 1e-9)) {
-          targetVal = Math.max(lim.min, Math.min(lim.max, targetVal));
+          targetVal = clamp(targetVal, lim.min, lim.max);
         }
         values.set(edge.to, targetVal);
       }

@@ -39,10 +39,11 @@ import {
   type RecognizedDirectFeature,
 } from '../brep/direct-heal.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { readConeGeometry as readDirectConeGeometry, transformFaceBrep } from './transform-face.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export {
   deleteFacesAndHeal,
@@ -223,30 +224,30 @@ function scalePointRadially(pt: Point, origin: Point, axis: Point, ratio: number
   const d = sub(pt, origin);
   const axial = scale(axis, dot(d, axis));
   const radial = sub(d, axial);
-  return add(origin, add(axial, scale(radial, ratio)));
+  return add(origin, addScaled(axial, radial, ratio));
 }
 
 function projectAlongAxisOntoPlane(pt: Point, axis: Point, planeOrigin: Point, planeNormal: Point): Point {
   const denom = dot(axis, planeNormal);
-  const t = dot(sub(planeOrigin, pt), planeNormal) / denom;
-  return add(pt, scale(axis, t));
+  const t = dotSub(planeOrigin, pt, planeNormal) / denom;
+  return addScaled(pt, axis, t);
 }
 
 function extendCylinderSurfaceAxially(surf: Surface, origin: Point, axis: Point, targetZMin: number, targetZMax: number): Surface {
   const rows = surf.controlPoints.length;
   const cols = surf.controlPoints[0]?.length ?? 0;
   const extendPair = (p0: Point, p1: Point): [Point, Point] => {
-    const h0 = dot(sub(p0, origin), axis);
-    const h1 = dot(sub(p1, origin), axis);
+    const h0 = dotSub(p0, origin, axis);
+    const h1 = dotSub(p1, origin, axis);
     if (h0 <= h1) {
       return [
-        h0 > targetZMin ? add(p0, scale(axis, targetZMin - h0)) : p0,
-        h1 < targetZMax ? add(p1, scale(axis, targetZMax - h1)) : p1,
+        h0 > targetZMin ? addScaled(p0, axis, targetZMin - h0) : p0,
+        h1 < targetZMax ? addScaled(p1, axis, targetZMax - h1) : p1,
       ];
     }
     return [
-      h0 < targetZMax ? add(p0, scale(axis, targetZMax - h0)) : p0,
-      h1 > targetZMin ? add(p1, scale(axis, targetZMin - h1)) : p1,
+      h0 < targetZMax ? addScaled(p0, axis, targetZMax - h0) : p0,
+      h1 > targetZMin ? addScaled(p1, axis, targetZMin - h1) : p1,
     ];
   };
   if (surf.degreeV === 1 && cols === 2) {
@@ -318,7 +319,7 @@ function makeHostCarrierSolid(
     const a = unit(geo.a);
     let hz0 = Infinity, hz1 = -Infinity;
     for (const v of brep.vertices) {
-      const h = dot(sub(v.point, geo.c), a);
+      const h = dotSub(v.point, geo.c, a);
       if (h < hz0) hz0 = h;
       if (h > hz1) hz1 = h;
     }
@@ -333,7 +334,7 @@ function makeHostCarrierSolid(
   if (face.surface.kind === 'surface') {
     const rev = revolutionOf(face.surface, scaleMM);
     if (rev && rev.profile.kind === 'arc' && Math.abs(rev.profile.c[0]) < 1e-5 * scaleMM) {
-      const sc = add(rev.c, scale(rev.a, rev.profile.c[1]));
+      const sc = addScaled(rev.c, rev.a, rev.profile.c[1]);
       const sr = rev.profile.r;
       const sphere = transformBrep(
         revolveProfile({
@@ -374,7 +375,7 @@ function resizeCylindricalFeatureBoolean(
   for (const vid of cylVertexIds) {
     const v = idx.vertexById.get(vid);
     if (!v) continue;
-    const h = dot(sub(v.point, firstGeo.c), a);
+    const h = dotSub(v.point, firstGeo.c, a);
     if (h < zLo) zLo = h;
     if (h > zHi) zHi = h;
   }
@@ -395,7 +396,7 @@ function resizeCylindricalFeatureBoolean(
         const nbEdges = idx.faceEdges.get(nbId) ?? [];
         const isExclusiveCap = nbEdges.length > 0 && nbEdges.every(ed => cylEdgeIds.has(ed.id));
         if (isExclusiveCap) {
-          const zPlane = dot(sub(ng.o, firstGeo.c), a);
+          const zPlane = dotSub(ng.o, firstGeo.c, a);
           if (Math.abs(zPlane - zLo) <= Math.abs(zPlane - zHi)) capLo = zPlane;
           else capHi = zPlane;
           continue;
@@ -565,8 +566,8 @@ export function resizeCylindricalFeature(
     const newVertices = brep.vertices.map(v =>
       cylVertexIds.has(v.id) ? { ...v, point: scalePt(v.point) } : v,
     );
-    const oldVertexMap = new Map(brep.vertices.map(v => [v.id, v.point]));
-    const newVertexMap = new Map(newVertices.map(v => [v.id, v.point]));
+    const oldVertexMap = indexFieldById(brep.vertices, 'point');
+    const newVertexMap = indexFieldById(newVertices, 'point');
 
     const newEdgeMap = new Map<string, BrepEdge>();
     const updatedAdjEdgeIds = new Set<string>();
@@ -597,7 +598,7 @@ export function resizeCylindricalFeature(
         ? [p0, p1]
         : cps.map((cp, k) => {
             const t = k / (n - 1);
-            return add(cp, add(scale(dp0, 1 - t), scale(dp1, t)));
+            return add(cp, addScaled(scale(dp0, 1 - t), dp1, t));
           });
       const updated: BrepEdge = {
         ...e,
@@ -751,7 +752,7 @@ export function resizeCylindricalFeature(
     }
     const mapped = projectAlongAxisOntoPlane(scaled, axis, pls[0].o, pls[0].n);
     // Verify consistency if a vertex touches multiple adjacent planes (e.g. dihedral crease).
-    const consistent = pls.every(pl => Math.abs(dot(sub(mapped, pl.o), pl.n)) <= 1e-6 * idx.scaleMM);
+    const consistent = pls.every(pl => Math.abs(dotSub(mapped, pl.o, pl.n)) <= 1e-6 * idx.scaleMM);
     if (!consistent) {
       return resizeCylindricalFeatureBoolean(
         brep, idx, cylFaceIds, cylEdgeIds, cylVertexIds, firstGeo, newRadiusMM, id, volBefore,
@@ -762,7 +763,7 @@ export function resizeCylindricalFeature(
 
   let newZMin = Infinity, newZMax = -Infinity;
   const trackZ = (pt: Point) => {
-    const h = dot(sub(pt, firstGeo.c), axis);
+    const h = dotSub(pt, firstGeo.c, axis);
     if (h < newZMin) newZMin = h;
     if (h > newZMax) newZMax = h;
   };
@@ -771,8 +772,8 @@ export function resizeCylindricalFeature(
   const newVertices = brep.vertices.map(v =>
     newVertexPos.has(v.id) ? { ...v, point: newVertexPos.get(v.id)! } : v,
   );
-  const oldVertexMapOblique = new Map(brep.vertices.map(v => [v.id, v.point]));
-  const newVertexMapOblique = new Map(newVertices.map(v => [v.id, v.point]));
+  const oldVertexMapOblique = indexFieldById(brep.vertices, 'point');
+  const newVertexMapOblique = indexFieldById(newVertices, 'point');
 
   const newEdgeMap = new Map<string, BrepEdge>();
   const updatedAdjEdgeIdsOblique = new Set<string>();
@@ -794,7 +795,7 @@ export function resizeCylindricalFeature(
         ? [p0, p1]
         : cps.map((cp, k) => {
             const t = k / (n - 1);
-            return add(cp, add(scale(dp0, 1 - t), scale(dp1, t)));
+            return add(cp, addScaled(scale(dp0, 1 - t), dp1, t));
           });
       const updated: BrepEdge = {
         ...e,
@@ -815,7 +816,7 @@ export function resizeCylindricalFeature(
       const n = e.curve.controlPoints.length;
       newPts = n <= 2
         ? [p0, p1]
-        : Array.from({ length: n }, (_, k) => add(scale(p0, 1 - k / (n - 1)), scale(p1, k / (n - 1))));
+        : Array.from({ length: n }, (_, k) => addScaled(scale(p0, 1 - k / (n - 1)), p1, k / (n - 1)));
     }
     for (const pt of newPts) trackZ(pt);
     const updated: BrepEdge = {
@@ -899,9 +900,9 @@ export function resizeCylindricalFeature(
 function checkDirectPlanarTrim(brep: Brep): BrepCheckReport {
   const check = checkBrep(brep, { strict: true });
   if (!check.valid) throw new BrepError('GEOMETRY', `Direct edit failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
-  const loops = new Map(brep.loops.map(l => [l.id, l]));
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
   for (const face of brep.faces) {
     if (face.loops.length < 2) continue;
     const geo = faceGeometry(face);
@@ -1123,9 +1124,9 @@ export function directMoveFacesWithAutoReblend(
   }
 
   // Step 1: Unblend connected groups of affected blends atomically to recover a sharp closed manifold
-  const loopById0 = new Map(working.loops.map(l => [l.id, l]));
-  const coedgeById0 = new Map(working.coedges.map(c => [c.id, c]));
-  const edgeById0 = new Map(working.edges.map(e => [e.id, e]));
+  const loopById0 = indexById(working.loops);
+  const coedgeById0 = indexById(working.coedges);
+  const edgeById0 = indexById(working.edges);
   const faceVerts0 = new Map<string, Set<string>>();
   for (const f of working.faces) {
     const vSet = new Set<string>();
@@ -1312,7 +1313,7 @@ function sameConeCarrier(a: DirectConeGeometry, b: DirectConeGeometry, tol: numb
     && len(cross(a.a, b.a)) < 1e-5
     && dot(a.a, b.a) > 0
     && Math.abs(a.slope - b.slope) < 1e-5
-    && len(sub(a.apex, b.apex)) <= Math.max(1e-4, 10 * tol);
+    && dist(a.apex, b.apex) <= Math.max(1e-4, 10 * tol);
 }
 
 function faceOutwardNormalEx(face: BrepFace, g: FaceGeometry, cone: DirectConeGeometry | null, pt: Point): Point | null {
@@ -1320,11 +1321,11 @@ function faceOutwardNormalEx(face: BrepFace, g: FaceGeometry, cone: DirectConeGe
   if (analytic) return analytic;
   if (cone) {
     const d = sub(pt, cone.apex);
-    const rad = sub(d, scale(cone.a, dot(d, cone.a)));
+    const rad = subScaled(d, cone.a, dot(d, cone.a));
     const rl = len(rad);
     if (rl > 1e-12) {
       const er = scale(rad, 1 / rl);
-      const n = sub(scale(er, Math.cos(cone.halfAngle)), scale(cone.a, Math.sin(cone.halfAngle)));
+      const n = subScaled(scale(er, Math.cos(cone.halfAngle)), cone.a, Math.sin(cone.halfAngle));
       return scale(unit(n), cone.out);
     }
   }
@@ -1353,7 +1354,7 @@ function resolveEdgeByName(brep: Brep, edgeName: string): BrepEdge {
 
 function sampleEdgePointAndTangent(edge: BrepEdge, frac = 0.5): { readonly point: Point; readonly tangent: Point } {
   const [t0, t1] = curveDomain(edge.curve);
-  const clamped = Math.min(0.99, Math.max(0.01, frac));
+  const clamped = clamp(frac, 0.01, 0.99);
   const t = t0 + (t1 - t0) * clamped;
   const point = evaluateCurve(edge.curve, t);
   if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
@@ -1418,7 +1419,7 @@ function incidentFacesOnEdge(
     if (!normal) {
       throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_NORMAL] unable to evaluate outward normal on face "${stableFaceName(face)}"`);
     }
-    const tCo = co.sense === 'forward' ? tangent : scale(tangent, -1);
+    const tCo = co.sense === 'forward' ? tangent : neg(tangent);
     const rawW = cross(normal, tCo);
     const wLen = len(rawW);
     if (!(wLen > 1e-9)) {
@@ -1467,7 +1468,7 @@ function estimateEdgeFaceReach(
         if (ed.id === edge.id) continue;
         const [t0, t1] = curveDomain(ed.curve);
         for (const f of REACH_SAMPLE_FRACTIONS) {
-          const d = dot(sub(evaluateCurve(ed.curve, t0 + (t1 - t0) * f), midpoint), dir);
+          const d = dotSub(evaluateCurve(ed.curve, t0 + (t1 - t0) * f), midpoint, dir);
           if (d > maxAxial) maxAxial = d;
         }
       }
@@ -1479,7 +1480,7 @@ function estimateEdgeFaceReach(
   if (cone) {
     let minReach = Infinity;
     const axialDir = dot(dir, cone.a);
-    const curZ = dot(sub(midpoint, cone.apex), cone.a);
+    const curZ = dotSub(midpoint, cone.apex, cone.a);
     if (axialDir < -1e-6 && curZ > tol) {
       // Moving toward the cone apex along the ruling: distance until apex pinch.
       minReach = Math.min(minReach, curZ / (-axialDir));
@@ -1488,7 +1489,7 @@ function estimateEdgeFaceReach(
       if (ed.id === edge.id || ed.vertices.some(v => ownVerts.has(v))) continue;
       const [t0, t1] = curveDomain(ed.curve);
       for (const f of REACH_SAMPLE_FRACTIONS) {
-        const d = dot(sub(evaluateCurve(ed.curve, t0 + (t1 - t0) * f), midpoint), dir);
+        const d = dotSub(evaluateCurve(ed.curve, t0 + (t1 - t0) * f), midpoint, dir);
         if (d > tol) minReach = Math.min(minReach, d);
       }
     }
@@ -1497,8 +1498,8 @@ function estimateEdgeFaceReach(
 
   // Planar or general face: measure minimum positive distance along `dir` to opposing outer & inner loop edges.
   const straight = isStraightLineCurve(edge.curve, Math.max(1e-3, 10 * idx.tol));
-  const tMin = straight ? Math.min(dot(sub(straight.p0, midpoint), edgeTangent), dot(sub(straight.p1, midpoint), edgeTangent)) : -Infinity;
-  const tMax = straight ? Math.max(dot(sub(straight.p0, midpoint), edgeTangent), dot(sub(straight.p1, midpoint), edgeTangent)) : Infinity;
+  const tMin = straight ? Math.min(dotSub(straight.p0, midpoint, edgeTangent), dotSub(straight.p1, midpoint, edgeTangent)) : -Infinity;
+  const tMax = straight ? Math.max(dotSub(straight.p0, midpoint, edgeTangent), dotSub(straight.p1, midpoint, edgeTangent)) : Infinity;
 
   let minDist = Infinity;
   let maxDist = 0;
@@ -1552,7 +1553,7 @@ function coneApexPinchLimit(
     const cone = readDirectConeGeometry(face, idx.scaleMM);
     if (!cone) continue;
     const axialStep = dot(slideAxis, cone.a);
-    const curZ = dot(sub(midpoint, cone.apex), cone.a);
+    const curZ = dotSub(midpoint, cone.apex, cone.a);
     if (axialStep < -1e-6 && curZ > tol) {
       limit = Math.min(limit, curZ / (-axialStep));
     }
@@ -1588,7 +1589,7 @@ export function classifyEdgeDrag(
   const adjacentFaces: readonly [string, string] = [infoA.name, infoB.name];
 
   // Interior dihedral angle & convexity
-  const cosNormal = Math.max(-1, Math.min(1, dot(infoA.normal, infoB.normal)));
+  const cosNormal = clamp(dot(infoA.normal, infoB.normal), -1, 1);
   const normalAngleDeg = (Math.acos(cosNormal) * 180) / Math.PI;
   const convexityScore = 0.5 * (dot(infoA.inward, infoB.normal) + dot(infoB.inward, infoA.normal));
   let convexity: 'convex' | 'concave' | 'smooth';
@@ -1605,7 +1606,7 @@ export function classifyEdgeDrag(
   }
 
   // Project drag vector into the plane perpendicular to the edge tangent.
-  const dPerp = sub(dragVec, scale(edgeTangent, dot(dragVec, edgeTangent)));
+  const dPerp = subScaled(dragVec, edgeTangent, dot(dragVec, edgeTangent));
   const perpLen = len(dPerp);
   const reachA = estimateEdgeFaceReach(infoA.face, infoA.geo, infoA.cone, edge, midpoint, edgeTangent, infoA.inward, idx);
   const reachB = estimateEdgeFaceReach(infoB.face, infoB.geo, infoB.cone, edge, midpoint, edgeTangent, infoB.inward, idx);
@@ -1677,7 +1678,7 @@ export function classifyEdgeDrag(
   // Non-smooth edge: wA and wB span the 2D cross-section plane perpendicular to edgeTangent.
   const wA = infoA.inward;
   const wB = infoB.inward;
-  const wedgeAngleRad = Math.acos(Math.max(-1, Math.min(1, dot(wA, wB))));
+  const wedgeAngleRad = Math.acos(clamp(dot(wA, wB), -1, 1));
   const slideConeRad = Math.min(SLIDE_CONE_MAX_RAD, 0.35 * Math.min(wedgeAngleRad, Math.PI - wedgeAngleRad));
   const cosSlideCone = Math.cos(slideConeRad);
 
@@ -1695,7 +1696,7 @@ export function classifyEdgeDrag(
     // If target is a cylinder and we slide radially inward toward its axis, cap by its radius.
     if (target.geo.kind === 'cylinder' && Math.abs(dot(slideAxis, target.geo.a)) < 0.3) {
       const radialToAxis = sub(target.geo.c, midpoint);
-      const radialPerp = sub(radialToAxis, scale(target.geo.a, dot(radialToAxis, target.geo.a)));
+      const radialPerp = subScaled(radialToAxis, target.geo.a, dot(radialToAxis, target.geo.a));
       if (len(radialPerp) > 1e-9 && dot(slideAxis, unit(radialPerp)) > 0.5) {
         maxSafe = Math.min(maxSafe, target.geo.r * 0.95);
       }
@@ -1778,7 +1779,7 @@ export function classifyEdgeDrag(
       if (info.geo.kind === 'cylinder') {
         maxSafe = Math.min(maxSafe, info.geo.r * 0.95);
       } else if (info.cone) {
-        const rHere = info.cone.slope * Math.max(0, dot(sub(midpoint, info.cone.apex), info.cone.a));
+        const rHere = info.cone.slope * Math.max(0, dotSub(midpoint, info.cone.apex, info.cone.a));
         if (rHere > 1e-4) maxSafe = Math.min(maxSafe, rHere * 0.95);
       }
     }
@@ -1803,7 +1804,7 @@ export function classifyEdgeDrag(
       targetFace: null,
       hostFace: null,
       adjacentFaces,
-      slideAxis: scale(inwardBisector, -1),
+      slideAxis: neg(inwardBisector),
       maxSafeDistance: Math.max(1e-4, minLeg),
       dihedralDeg,
       convexity,
@@ -1881,7 +1882,7 @@ function expandEdgeSelection(
           if (!ed) continue;
           if (seedIds.has(ed.id)) matchCount++;
           const [t0, t1] = curveDomain(ed.curve);
-          perimeter += len(sub(evaluateCurve(ed.curve, t1), evaluateCurve(ed.curve, t0)));
+          perimeter += dist(evaluateCurve(ed.curve, t1), evaluateCurve(ed.curve, t0));
         }
         if (matchCount > 0) {
           candidates.push({ face: f, loop: lp, matchCount, normalAlign, perimeter });
@@ -1940,7 +1941,7 @@ function expandEdgeSelection(
       const tCurOut = edgeEndpointTangentOutward(cur, vid);
       if (!tCurOut) continue;
       // Incoming tangent into `vid` along `cur` is `-tCurOut`.
-      const tCurIn = scale(tCurOut, -1);
+      const tCurIn = neg(tCurOut);
       for (const nb of vertexEdges.get(vid) ?? []) {
         if (visited.has(nb.id)) continue;
         const nbFaces = edgeFaceSet.get(nb.id) ?? new Set<string>();
@@ -2025,7 +2026,7 @@ function rotatePointAroundAxis(p: Point, pivot: Point, axis: Point, angleDeg: nu
   const s = Math.sin(rad);
   const v = sub(p, pivot);
   const k = unit(axis);
-  return add(pivot, add(add(scale(v, c), scale(cross(k, v), s)), scale(k, dot(k, v) * (1 - c))));
+  return add(pivot, addScaled(add(scale(v, c), scale(cross(k, v), s)), k, dot(k, v) * (1 - c)));
 }
 
 function isCoplanarSplitEdge(
@@ -2063,7 +2064,7 @@ function deformCoplanarSplitEdge(
   }
   const newDir = unit(newDirRaw);
   const planeTol = Math.max(1e-5, 1e3 * idx.tol);
-  const vById = new Map(working.vertices.map(v => [v.id, v]));
+  const vById = indexById(working.vertices);
 
   // Map moved endpoints -> incident faces.
   const endpointFaces = new Map<string, BrepFace[]>([[v0, []], [v1, []]]);
@@ -2087,7 +2088,7 @@ function deformCoplanarSplitEdge(
       if (g?.kind !== 'plane') {
         throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches non-planar face "${stableFaceName(f)}"`);
       }
-      if (!sidePlanes.some(q => len(sub(q.n, g.n)) < 1e-6 && Math.abs(dot(q.n, sub(q.o, g.o))) <= planeTol)) {
+      if (!sidePlanes.some(q => dist(q.n, g.n) < 1e-6 && Math.abs(dot(q.n, sub(q.o, g.o))) <= planeTol)) {
         sidePlanes.push({ o: g.o, n: g.n });
       }
     }
@@ -2100,7 +2101,7 @@ function deformCoplanarSplitEdge(
         if (Math.abs(denom) < 1e-8) {
           throw new BrepError('GEOMETRY', 'PARAMETER: [DIRECT_EDGE_PARALLEL] split-edge move runs parallel to adjacent side wall');
         }
-        pt = add(rawP, scale(newDir, -d / denom));
+        pt = addScaled(rawP, newDir, -d / denom);
       }
     } else if (sidePlanes.length >= 2) {
       for (const s of sidePlanes) {
@@ -2115,7 +2116,7 @@ function deformCoplanarSplitEdge(
   const p0 = movedPos.get(v0)!;
   const p1 = movedPos.get(v1)!;
   const minEdgeLen = Math.max(1e-6, 10 * idx.tol, edge.tolerance);
-  if (!(len(sub(p1, p0)) > minEdgeLen)) {
+  if (!(dist(p1, p0) > minEdgeLen)) {
     throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
   }
 
@@ -2135,7 +2136,7 @@ function deformCoplanarSplitEdge(
     }
     const ep0 = m0 ?? vById.get(e.vertices[0])!.point;
     const ep1 = m1 ?? vById.get(e.vertices[1])!.point;
-    if (!(len(sub(ep1, ep0)) > Math.max(1e-6, 10 * idx.tol, e.tolerance))) {
+    if (!(dist(ep1, ep0) > Math.max(1e-6, 10 * idx.tol, e.tolerance))) {
       throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(e)}" collapsed to zero length`);
     }
     const updated: BrepEdge = { ...e, curve: lineCurve(e.curve.id, ep0, ep1) };
@@ -2184,7 +2185,7 @@ function deformCoplanarSplitEdge(
       if (!(bestLen > 1e-10)) {
         throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" collapsed after split-edge move`);
       }
-      nPlane = dot(bestCross, g.n) >= 0 ? unit(bestCross) : scale(unit(bestCross), -1);
+      nPlane = dot(bestCross, g.n) >= 0 ? unit(bestCross) : neg(unit(bestCross));
       oPlane = p0;
     }
 
@@ -2223,7 +2224,7 @@ function deformCoplanarSplitEdge(
         const a = pts[i];
         const b = pts[(i + 1) % pts.length];
         area2 += a[0] * b[1] - b[0] * a[1];
-        perim += Math.hypot(b[0] - a[0], b[1] - a[1]);
+        perim += dist2(b, a);
       }
       const orientedArea = lp.kind === 'outer' ? 0.5 * area2 : -0.5 * area2;
       if (!(perim > 0) || !(orientedArea > Math.max(1e-10, 0.5 * perim * Math.max(1e-6, 2 * idx.tol)))) {
@@ -2488,7 +2489,7 @@ export function directMoveEdges(
     // If sliding a cylindrical wall radially along its planar cap, route to exact radial resize.
     if (target.geo.kind === 'cylinder' && Math.abs(dot(slideAxis, target.geo.a)) < 0.3 && resolvedEdges.length === 1) {
       const radVec = sub(mid, target.geo.c);
-      const radPerp = sub(radVec, scale(target.geo.a, dot(radVec, target.geo.a)));
+      const radPerp = subScaled(radVec, target.geo.a, dot(radVec, target.geo.a));
       if (len(radPerp) > 1e-9) {
         const dr = dot(offset, unit(radPerp));
         const newR = target.geo.r + dr;
@@ -2578,7 +2579,7 @@ export function directMoveEdges(
         const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 2 : 8;
         for (let s = 0; s <= steps; s++) {
           const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
-          const proj = dot(sub(pt, mid), target.inward);
+          const proj = dotSub(pt, mid, target.inward);
           if (proj > bestProj) {
             bestProj = proj;
             bestPt = pt;
@@ -2587,7 +2588,7 @@ export function directMoveEdges(
       }
       // If `target` is a circular cap (closed rim edge), pivot across the cap center along axis.
       if (resolvedEdges.length === 1 && primary.vertices[0] === primary.vertices[1]) {
-        pivot = add(mid, scale(target.inward, 0.5 * Math.max(0, bestProj)));
+        pivot = addScaled(mid, target.inward, 0.5 * Math.max(0, bestProj));
       } else {
         pivot = bestPt;
       }
@@ -2595,9 +2596,9 @@ export function directMoveEdges(
 
     if (resolvedEdges.length === 1 && isCoplanarSplitEdge(primary, infoA, infoB, idx.tol)) {
       const [p0, p1] = primary.curve.controlPoints;
-      const eDir = unit(sub(p1, p0));
+      const eDir = dir3(p1, p0);
       const pv = sub(p0, pivot);
-      const perpDist = len(sub(pv, scale(eDir, dot(pv, eDir))));
+      const perpDist = dist(pv, scale(eDir, dot(pv, eDir)));
       if (perpDist > Math.max(1e-4, 10 * idx.tol)) {
         const r0 = rotatePointAroundAxis(p0, pivot, axis, spec.angleDeg);
         const r1 = rotatePointAroundAxis(p1, pivot, axis, spec.angleDeg);

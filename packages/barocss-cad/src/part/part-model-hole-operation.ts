@@ -7,7 +7,7 @@ import { locateInRegion, segDistance, type XY } from '../brep/curved-arrangement
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import type { Point } from '../types.js';
-import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, unit, addScaled, dotSub, neg } from '../core/vec3.js';
 import {
   analyzeHoleExitAcrossTargets,
   buildHoleSeatCutter,
@@ -253,12 +253,12 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
           if (!match) return fail('REFERENCE', `no face ${named} on the target`, buildBrokenReferenceDiagnostic(targetBreps[0], 'face', named, { expected: holeExpect?.get(named), featureKind: 'hole' }));
           const g = holeFaceGeometry(match);
           if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
-          faceAt = dot(sub(g.o, pf.o), n);
+          faceAt = dotSub(g.o, pf.o, n);
           faceSide = dot(g.n, n) > 0 ? 'max' : 'min';
           if (given !== undefined && given !== faceSide) return fail('INPUT', `side ${given} does not match ${named}`);
         }
         const side = faceSide ?? given ?? 'max';
-        drillDir = side === 'max' ? scale(n, -1) : n;
+        drillDir = side === 'max' ? neg(n) : n;
         uAxis = xA;
         axisOrigin = [
           pf.o[0] + xA[0] * c[0] + yA[0] * c[1],
@@ -272,7 +272,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
         const start = named === null ? null : resolveHoleFace(targetBreps[0], named, explicitAxis, fail, holeExpect?.get(named));
         if (start?.kind === 'oblique') {
           if (given !== undefined) fail('INPUT', `side ${given} cannot be used with oblique face ${named}, which drills inward along its normal`);
-          drillDir = scale(start.normal, -1);
+          drillDir = neg(start.normal);
           uAxis = start.uAxis;
           axisOrigin = [
             start.origin[0] + start.uAxis[0] * c[0] + start.vAxis[0] * c[1],
@@ -308,13 +308,13 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
         let lo = Infinity, hi = -Infinity;
         for (const b of targetBreps) {
           for (const v of b.vertices) {
-            const s = dot(sub(v.point, axisOrigin), dir);
+            const s = dotSub(v.point, axisOrigin, dir);
             if (s < lo) lo = s;
             if (s > hi) hi = s;
           }
           for (const e of b.edges) {
             for (const cp of e.curve.controlPoints) {
-              const s = dot(sub(cp, axisOrigin), dir);
+              const s = dotSub(cp, axisOrigin, dir);
               if (s < lo) lo = s;
               if (s > hi) hi = s;
             }
@@ -328,7 +328,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
         const sF = resolveHoleBoundaryAlongAxis(fromBoundary, axisOrigin, drillDir, 'start', fail).s;
         const sT = resolveHoleBoundaryAlongAxis(toBoundary, axisOrigin, drillDir, 'termination', fail).s;
         if (sT < sF - 1e-6) {
-          drillDir = scale(drillDir, -1);
+          drillDir = neg(drillDir);
         }
       }
 
@@ -381,14 +381,14 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       let flatFromBackPad = 0.5;
       if (fromBoundary && !tiltedStartPlane) {
         const probeS = sStart - 1e-3;
-        const probeCenter = add(axisOrigin, scale(drillDir, probeS));
+        const probeCenter = addScaled(axisOrigin, drillDir, probeS);
         const rProbe = r * 0.9;
         const behindProbes: Point[] = [
           probeCenter,
-          add(probeCenter, scale(uOrtho, rProbe)),
-          add(probeCenter, scale(uOrtho, -rProbe)),
-          add(probeCenter, scale(wAxis, rProbe)),
-          add(probeCenter, scale(wAxis, -rProbe)),
+          addScaled(probeCenter, uOrtho, rProbe),
+          addScaled(probeCenter, uOrtho, -rProbe),
+          addScaled(probeCenter, wAxis, rProbe),
+          addScaled(probeCenter, wAxis, -rProbe),
         ];
         if (targetBreps.some(tb => behindProbes.some(pt => isPointInsideBrep(pt, tb)))) {
           flatFromBackPad = 0;
@@ -421,12 +421,12 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       if (tiltedStartPlane || tiltedEndPlane) {
         const toolBox = bounds(toolSolid);
         if (tiltedStartPlane) {
-          const keepN = dot(tiltedStartPlane.normal, drillDir) >= 0 ? tiltedStartPlane.normal : scale(tiltedStartPlane.normal, -1);
+          const keepN = dot(tiltedStartPlane.normal, drillDir) >= 0 ? tiltedStartPlane.normal : neg(tiltedStartPlane.normal);
           const hs = buildPlaneHalfSpaceSolid(tiltedStartPlane.point, keepN, toolBox, `${at}_hs_start`);
           toolSolid = boolean(toolSolid, hs, 'intersection', `${at}_tool_cs`);
         }
         if (tiltedEndPlane) {
-          const keepN = dot(tiltedEndPlane.normal, drillDir) >= 0 ? scale(tiltedEndPlane.normal, -1) : tiltedEndPlane.normal;
+          const keepN = dot(tiltedEndPlane.normal, drillDir) >= 0 ? neg(tiltedEndPlane.normal) : tiltedEndPlane.normal;
           const hs = buildPlaneHalfSpaceSolid(tiltedEndPlane.point, keepN, toolBox, `${at}_hs_end`);
           toolSolid = boolean(toolSolid, hs, 'intersection', `${at}_tool_ce`);
         }
@@ -437,14 +437,14 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       const effectiveNearS = (fromBoundary === null && sFaceStart === null && exitInfo.firstEntry)
         ? exitInfo.firstEntry.entryS
         : sStart;
-      const nearOrigin: Point = add(axisOrigin, scale(drillDir, effectiveNearS));
+      const nearOrigin: Point = addScaled(axisOrigin, drillDir, effectiveNearS);
       const nearPartIndex = exitInfo.firstEntry ? exitInfo.firstEntry.partIndex : 0;
 
       const nearSeatSolid = nearSeat
         ? buildHoleSeatCutter(nearSeat, r, nearOrigin, drillDir, `${at}_near_seat`, `${at}.`)
         : null;
       const farSeatSolid = farSeat && exitInfo.finalExit
-        ? buildHoleSeatCutter(farSeat, r, exitInfo.finalExit.exitPoint, scale(drillDir, -1), `${at}_far_seat`, `${at}.far-`)
+        ? buildHoleSeatCutter(farSeat, r, exitInfo.finalExit.exitPoint, neg(drillDir), `${at}_far_seat`, `${at}.far-`)
         : null;
 
       const holeAxis: HoleAxisSpec = { origin: nearOrigin, dir: drillDir };
@@ -492,7 +492,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       const targetBrep = brepOf(p, at);
       let lo = Infinity, hi = -Infinity;
       const takePt = (pt: readonly number[]) => {
-        const proj = dot(sub(pt, o), n);
+        const proj = dotSub(pt, o, n);
         if (proj < lo) lo = proj;
         if (proj > hi) hi = proj;
       };
@@ -506,7 +506,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
         if (!match) return fail('REFERENCE', `no face ${named} on the target`, buildBrokenReferenceDiagnostic(targetBrep, 'face', named, { expected: holeExpect?.get(named), featureKind: 'hole' }));
         const g = holeFaceGeometry(match);
         if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
-        faceAt = dot(sub(g.o, o), n);
+        faceAt = dotSub(g.o, o, n);
         faceSide = dot(g.n, n) > 0 ? 'max' : 'min';
         if (given !== undefined && given !== faceSide) return fail('INPUT', `side ${given} does not match ${named}`);
       }
@@ -522,11 +522,11 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       const P = pf.m as unknown as number[];
       const localCenter: Point = [c[0], c[1], face];
       const worldOffset: Point = [
-        P[0] * localCenter[0] + P[1] * localCenter[1] + P[2] * localCenter[2] + o[0],
+        dot(P, localCenter) + o[0],
         P[3] * localCenter[0] + P[4] * localCenter[1] + P[5] * localCenter[2] + o[1],
         P[6] * localCenter[0] + P[7] * localCenter[1] + P[8] * localCenter[2] + o[2],
       ];
-      const holeAxis: HoleAxisSpec = { origin: worldOffset, dir: side === 'max' ? scale(n, -1) : n };
+      const holeAxis: HoleAxisSpec = { origin: worldOffset, dir: side === 'max' ? neg(n) : n };
       if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: toolSolid }], holeAxis, at, targetMeta);
       const R = csk / 2, e = Math.min(0.5, R), down = side === 'max' ? -1 : 1;
       return finishCountersinkHole(p, out, toolSolid, holeAxis, R, e, cskDepth, cskTanHalf, r, mulMat3(P, [1, 0, 0, 0, 0, -down, 0, down, 0]), worldOffset, at, targetMeta);
@@ -572,7 +572,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
         origin[1] + uAxis[1] * c[0] + vAxis[1] * c[1],
         origin[2] + uAxis[2] * c[0] + vAxis[2] * c[1],
       ];
-      const holeAxis: HoleAxisSpec = { origin: coneOffset, dir: scale(normal, -1) };
+      const holeAxis: HoleAxisSpec = { origin: coneOffset, dir: neg(normal) };
       if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
       const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2);
       const coneMatrix: BrepAffine['matrix'] = [

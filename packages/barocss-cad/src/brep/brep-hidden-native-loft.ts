@@ -2,7 +2,7 @@ import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import type { BrepMesh } from './brep-tessellate.js';
 import { curveEvaluator } from '../core/math.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { cross, dot, len, scale, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, unit, dist } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoBoundary, type NativeIsoJoin } from './brep-hidden-native-iso-binding.js';
 
@@ -28,7 +28,7 @@ function matchesChain(chain: readonly Point[], points: Float64Array, project: Pr
     const station: Point = [points[at], points[at + 1], points[at + 2]];
     const screen = project(station);
     return project(point).every((value, k) => Object.is(value, screen[k]))
-      && Math.hypot(station[0] - point[0], station[1] - point[1], station[2] - point[2]) <= epsilon;
+      && dist(station, point) <= epsilon;
   });
 }
 

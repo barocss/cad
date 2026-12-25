@@ -1,6 +1,6 @@
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, subScaled, clamp, neg, triCross } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SETBACK_MAX_POLE_GRID, unitSurfaceNormal } from '../brep/setback-audit.js';
 
@@ -53,7 +53,7 @@ export function fitSetbackG1Patch(
       pts.push(evaluateCurve(seg.curve, t0 + (t1 - t0) * (i / samplesPerSeg)));
     }
     const arc: number[] = [0];
-    for (let i = 1; i <= samplesPerSeg; i++) arc.push(arc[i - 1] + len(sub(pts[i], pts[i - 1])));
+    for (let i = 1; i <= samplesPerSeg; i++) arc.push(arc[i - 1] + dist(pts[i], pts[i - 1]));
     return { seg, pts, arc, total: arc[samplesPerSeg] };
   });
   const totalLen = rawSegs.reduce((acc, s) => acc + s.total, 0);
@@ -88,7 +88,7 @@ export function fitSetbackG1Patch(
   const centroid = bSamples.reduce((a, b) => add(a, b.pt), [0, 0, 0] as Point);
   const center = scale(centroid, 1 / bSamples.length);
   const s0Pt = bSamples[0].pt, sQuart = bSamples[Math.floor(bSamples.length / 4)].pt;
-  const loopCross = cross(sub(s0Pt, center), sub(sQuart, center));
+  const loopCross = triCross(center, s0Pt, sQuart);
   const flipV = dot(loopCross, avgNormal) < 0;
   if (flipV) {
     for (const s of bSamples) {
@@ -225,7 +225,7 @@ export function fitSetbackG1Patch(
     for (const s of bSamples) {
       const nPatch = unitSurfaceNormal(candidate, 'forward', s.u, s.v);
       if (nPatch) {
-        const ang = Math.acos(Math.max(-1, Math.min(1, dot(nPatch, s.adjN)))) * (180 / Math.PI);
+        const ang = Math.acos(clamp(dot(nPatch, s.adjN), -1, 1)) * (180 / Math.PI);
         if (ang > worstDeg) worstDeg = ang;
       }
       const { span: su, ders: du } = bsplineBasisDers(knotsU, deg, nU, s.u, 1);
@@ -246,12 +246,12 @@ export function fitSetbackG1Patch(
       const derivIn: Point = [s.inU * dxU + s.inV * dxV, s.inU * dyU + s.inV * dyV, s.inU * dzU + s.inV * dzV];
       const dLen = len(derivIn);
       if (dLen > 1e-6) {
-        const proj = sub(derivIn, scale(s.adjN, dot(derivIn, s.adjN)));
+        const proj = subScaled(derivIn, s.adjN, dot(derivIn, s.adjN));
         // Keep the cross-boundary derivative's length but lay it in the adjacent face's tangent plane, pointing inward.
         const pl = len(proj);
         const toward = sub(center, s.pt);
-        const dir = pl > 1e-9 ? scale(proj, dLen / pl) : sub(toward, scale(s.adjN, dot(toward, s.adjN)));
-        const target = dot(dir, sub(toward, scale(s.adjN, dot(toward, s.adjN)))) < 0 ? scale(dir, -1) : dir;
+        const dir = pl > 1e-9 ? scale(proj, dLen / pl) : subScaled(toward, s.adjN, dot(toward, s.adjN));
+        const target = dot(dir, subScaled(toward, s.adjN, dot(toward, s.adjN))) < 0 ? neg(dir) : dir;
         g1Targets.push({ u: s.u, v: s.v, inU: s.inU, inV: s.inV, targetDeriv: target, w: s.isCorner ? 40 : 150 });
       }
     }

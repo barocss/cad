@@ -5,7 +5,7 @@
 // on the 6-DOF tangent space se(3) per free body (zero gimbal lock), with connected-component
 // decomposition, interactive soft-drag + hard-projection polish, and Householder QR DOF diagnostics.
 import type { Point } from '../types.js';
-import { norm3, dot3, cross3, sub3 } from '../core/vec3.js';
+import { norm3, dot3, cross3, sub3, clamp, len, add, dot } from '../core/vec3.js';
 
 export type Quat4 = readonly [number, number, number, number]; // [qx, qy, qz, qw]
 
@@ -273,7 +273,7 @@ export function rotateVecByQuat(q: Quat4, v: Point): [number, number, number] {
 /** Transforms a local-space point into world space using `pose`. */
 export function transformPointByPose(pose: RigidPose3D, localPt: Point): [number, number, number] {
   const r = rotateVecByQuat(pose.rotation, localPt);
-  return [pose.position[0] + r[0], pose.position[1] + r[1], pose.position[2] + r[2]];
+  return add(pose.position, r);
 }
 
 /** Transforms a local-space direction vector into world space using `pose`. */
@@ -585,7 +585,7 @@ function evalSingleMateValues(
     case 'angle': {
       const aA = transformDirByPose(pA, m.axisA);
       const aB = transformDirByPose(pB, m.axisB);
-      const cosVal = Math.max(-1, Math.min(1, dot3(aA, aB)));
+      const cosVal = clamp(dot3(aA, aB), -1, 1);
       out[offset] = cosVal - Math.cos(m.value);
       return 1;
     }
@@ -745,7 +745,7 @@ function evalMates(
       case 'angle': {
         const aA = transformDirByPose(pA, m.axisA);
         const aB = transformDirByPose(pB, m.axisB);
-        const cosVal = Math.max(-1, Math.min(1, dot3(aA, aB)));
+        const cosVal = clamp(dot3(aA, aB), -1, 1);
         out.push({ mateId: m.id, component: 'angle', value: cosVal - Math.cos(m.value) });
         break;
       }
@@ -984,7 +984,7 @@ export function solveAssemblyMates3D(
     for (const [k, v] of Object.entries(rec)) {
       if (v === undefined) continue;
       if (typeof v === 'number' && !Number.isFinite(v)) bad = true;
-      else if (Array.isArray(v) && (!finVec(v) || (/^(normal|axis|xAxis)/.test(k) && Math.hypot(v[0], v[1], v[2]) <= 1e-12))) bad = true;
+      else if (Array.isArray(v) && (!finVec(v) || (/^(normal|axis|xAxis)/.test(k) && len(v) <= 1e-12))) bad = true;
     }
     if (bad) invalidMateIds.add(m.id);
   }
@@ -1098,7 +1098,7 @@ export function solveAssemblyMates3D(
           }
           if (d.targetRot) {
             const er = logQuat(mulQuat(p.rotation, conjQuat(d.targetRot)));
-            softObj += d.w * d.w * (er[0] * er[0] + er[1] * er[1] + er[2] * er[2]);
+            softObj += d.w * d.w * (dot(er, er));
           }
         }
       }

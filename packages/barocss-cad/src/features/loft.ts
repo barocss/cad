@@ -27,6 +27,7 @@ import { patchLoftGuideSides } from './loft-guide-patches.js';
 import { twoGuideLoftSolid } from './loft-two-guides.js';
 import { multiGuideLoftSolid, type LoftMultiGuideCurve } from './loft-multi-guides.js';
 import { fitCircularScrew, fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
+import { len2 } from '../core/vec3.js';
 
 type Piece =
   | { readonly kind: 'line'; readonly a: XY; readonly b: XY }
@@ -128,7 +129,7 @@ const lengthOf = (q: Piece): number => {
   let len = 0;
   for (let i = 0; i < G6.x.length; i++) {
     const [, d] = at(q, G6.x[i]);
-    len += G6.w[i] * Math.hypot(d[0], d[1]);
+    len += G6.w[i] * len2(d);
   }
   return len;
 };

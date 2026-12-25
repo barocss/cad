@@ -14,6 +14,7 @@ import {
 } from './curved-arrangement.js';
 import type { ProfileLoop, ProfileSegment } from './profile-loop-core.js';
 import { evaluateNurbs2, nurbs2Domain, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
+import { clamp } from '../core/vec3.js';
 
 const INTERIOR_SAMPLES = [0.2, 0.5, 0.8] as const;
 
@@ -174,7 +175,7 @@ function pointSegDistSq2D(p: XY, a: XY, b: XY): number {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const l2 = dx * dx + dy * dy;
   if (!(l2 > 0)) return (p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2;
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2, 0, 1);
   const qx = a[0] + t * dx - p[0], qy = a[1] + t * dy - p[1];
   return qx * qx + qy * qy;
 }

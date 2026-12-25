@@ -9,6 +9,7 @@ import { BrepError } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { XY } from '../types.js';
+import { len2 } from '../core/vec3.js';
 
 export type { XY };
 /** A face in the section: a line through p along d (unit), or a circle about c of radius r. */
@@ -56,7 +57,7 @@ const dot2 = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
 const cross2 = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
 const at2 = (p: XY, d: XY, k: number): XY => [p[0] + d[0] * k, p[1] + d[1] * k];
 const sub2 = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
-const unit2 = (v: XY): XY => { const l = Math.hypot(v[0], v[1]); return [v[0] / l, v[1] / l]; };
+const unit2 = (v: XY): XY => { const l = len2(v); return [v[0] / l, v[1] / l]; };
 const dist2 = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 /** +1 when the side's outward normal at X points away from its circle's centre, −1 towards it; 0 for a line. */

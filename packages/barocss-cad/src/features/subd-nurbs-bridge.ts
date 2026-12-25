@@ -5,7 +5,7 @@
 // - Bidirectional sampled nearest-surface deviation diagnostics for whole NURBS patches
 import { KernelError } from '../core/barocss-error.js';
 import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
-import { cross, dot, len, sub } from '../core/vec3.js';
+import { cross, dot, len, sub, dist, clamp, midpoint3, add } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Brep } from '../brep/brep-core.js';
 import { wholePatchTest } from '../brep/brep-mass-quadrature.js';
@@ -574,7 +574,7 @@ export function subdToNurbsBridge(
   cage: SemiSharpSubdCage,
   options: SubdToNurbsBridgeOptions = {},
 ): SubdToNurbsBridgeResult {
-  const maxSteps = Math.max(0, Math.min(4, Math.floor(options.maxSemiSharpSteps ?? 3)));
+  const maxSteps = clamp(Math.floor(options.maxSemiSharpSteps ?? 3), 0, 4);
   let current: SemiSharpSubdCage = cage;
   let faceAncestry: number[] = cage.faces.map((_, idx) => idx);
   let semiSharpSteps = 0;
@@ -675,8 +675,8 @@ export function nurbsSurfaceToSubdCage(
 ): NurbsToSubdResult {
   validateSurface(surface);
   const dom = surfaceDomain(surface);
-  const spansU = Math.max(2, Math.floor(options.spansU ?? Math.max(4, Math.min(16, surface.controlPoints.length - 1))));
-  const spansV = Math.max(2, Math.floor(options.spansV ?? Math.max(4, Math.min(16, surface.controlPoints[0].length - 1))));
+  const spansU = Math.max(2, Math.floor(options.spansU ?? clamp(surface.controlPoints.length - 1, 4, 16)));
+  const spansV = Math.max(2, Math.floor(options.spansV ?? clamp(surface.controlPoints[0].length - 1, 4, 16)));
   const fitLimit = options.fitLimitSurface ?? true;
   const detectClosed = options.detectClosed ?? true;
   const seamTol = options.seamToleranceMM ?? 1e-4;
@@ -695,7 +695,7 @@ export function nurbsSurfaceToSubdCage(
   if (detectClosed && spansU >= 3) {
     closedU = true;
     for (let j = 0; j <= spansV; j++) {
-      if (len(sub(target[0][j], target[spansU][j])) > seamTol) {
+      if (dist(target[0][j], target[spansU][j]) > seamTol) {
         closedU = false;
         break;
       }
@@ -704,7 +704,7 @@ export function nurbsSurfaceToSubdCage(
   if (detectClosed && spansV >= 3) {
     closedV = true;
     for (let i = 0; i <= spansU; i++) {
-      if (len(sub(target[i][0], target[i][spansV])) > seamTol) {
+      if (dist(target[i][0], target[i][spansV]) > seamTol) {
         closedV = false;
         break;
       }
@@ -738,7 +738,7 @@ export function nurbsSurfaceToSubdCage(
   let count = 0;
   for (let i = 0; i < nU; i++) {
     for (let j = 0; j < nV; j++) {
-      const err = len(sub(limitGrid[i][j], reducedTarget[i][j]));
+      const err = dist(limitGrid[i][j], reducedTarget[i][j]);
       if (err > maxFitErrorMM) maxFitErrorMM = err;
       sumSq += err * err;
       count++;
@@ -762,7 +762,7 @@ export function nurbsSurfaceToSubdCage(
     const inv = 1 / pts.length;
     const centroid: Point = [cx * inv, cy * inv, cz * inv];
     for (const p of pts) {
-      if (len(sub(p, centroid)) > seamTol) return null;
+      if (dist(p, centroid) > seamTol) return null;
     }
     return centroid;
   };
@@ -799,7 +799,7 @@ export function nurbsSurfaceToSubdCage(
           if (!bucket) continue;
           for (const idx of bucket) {
             const q = getPt(positions, idx);
-            if (len(sub(p, q)) <= weldTol) return idx;
+            if (dist(p, q) <= weldTol) return idx;
           }
         }
       }
@@ -973,7 +973,7 @@ function buildWatertightTrimmedSubdCage(
         const nB = tris[rev.tri].normal;
         const align = dot(normal, nB);
         if (align > 0.995) {
-          const sumN: Point = [normal[0] + nB[0], normal[1] + nB[1], normal[2] + nB[2]];
+          const sumN: Point = add(normal, nB);
           const sumLen = len(sumN);
           if (sumLen > 1e-12) {
             const nAvg: Point = [sumN[0] / sumLen, sumN[1] / sumLen, sumN[2] / sumLen];
@@ -1075,7 +1075,7 @@ export function brepToSubdCage(
           if (!bucket) continue;
           for (const idx of bucket) {
             const q = getPt(positions, idx);
-            if (len(sub(p, q)) <= weldTol) {
+            if (dist(p, q) <= weldTol) {
               weldedVertexCount++;
               return idx;
             }
@@ -1329,7 +1329,7 @@ function resolveSymmetryPlane(spec: SymmetryPlaneSpec): { origin: Point; normal:
   const seamSnap = spec.seamSnapMM ?? 0.25;
   const mirrorTol = spec.mirrorToleranceMM ?? 0.5;
   if (spec.origin && spec.normal) {
-    const nLen = Math.hypot(spec.normal[0], spec.normal[1], spec.normal[2]) || 1;
+    const nLen = len(spec.normal) || 1;
     return {
       origin: [spec.origin[0], spec.origin[1], spec.origin[2]],
       normal: [spec.normal[0] / nLen, spec.normal[1] / nLen, spec.normal[2] / nLen],
@@ -1466,7 +1466,7 @@ export function applySubdSculptBrush(
   brush: SubdSculptBrushSpec,
 ): SubdSculptResult {
   const radius = Math.max(1e-6, brush.radiusMM);
-  const strength = Math.max(0, Math.min(1, brush.strength ?? 0.5));
+  const strength = clamp(brush.strength ?? 0.5, 0, 1);
   const vCount = Math.floor(cage.positions.length / 3);
   const nextPos = new Float64Array(cage.positions);
   const affectedSet = new Set<number>();
@@ -1514,9 +1514,7 @@ export function applySubdSculptBrush(
     : undefined;
   const mDeltaVec: Point | undefined = hasMirrorStroke && symPlane && brush.delta
     ? (() => {
-        const dn = brush.delta[0] * symPlane.normal[0]
-          + brush.delta[1] * symPlane.normal[1]
-          + brush.delta[2] * symPlane.normal[2];
+        const dn = dot(brush.delta, symPlane.normal);
         return [
           brush.delta[0] - 2 * dn * symPlane.normal[0],
           brush.delta[1] - 2 * dn * symPlane.normal[1],
@@ -1527,12 +1525,12 @@ export function applySubdSculptBrush(
 
   const normalizeFlatDir = (vec: Point | undefined): Point => {
     if (!vec) return [0, 0, 1];
-    const l = Math.hypot(vec[0], vec[1], vec[2]) || 1;
+    const l = len(vec) || 1;
     return [vec[0] / l, vec[1] / l, vec[2] / l];
   };
 
   if (brush.mode === 'crease') {
-    const sharp = Math.max(0, Math.min(INFINITE_SHARPNESS, brush.creaseSharpness ?? 2));
+    const sharp = clamp(brush.creaseSharpness ?? 2, 0, INFINITE_SHARPNESS);
     const seen = new Set<string>();
     for (const face of cage.faces) {
       for (let k = 0; k < face.length; k++) {
@@ -1543,7 +1541,7 @@ export function applySubdSculptBrush(
         seen.add(key);
         const pa = getPt(cage.positions, a);
         const pb = getPt(cage.positions, b);
-        const mid: Point = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
+        const mid: Point = midpoint3(pa, pb);
 
         // Partition strictly by half-space when mirrored so seam/overlap edges never accumulate 2x sharpness.
         let useMirror = false;
@@ -1556,7 +1554,7 @@ export function applySubdSculptBrush(
           }
         }
         const strokeCenter = useMirror && mCenter ? mCenter : brush.center;
-        const d = Math.hypot(mid[0] - strokeCenter[0], mid[1] - strokeCenter[1], mid[2] - strokeCenter[2]);
+        const d = dist(mid, strokeCenter);
         if (d <= radius) {
           const w = (1 - (d / radius) ** 2) ** 2 * strength;
           if (w <= 1e-9) continue;
@@ -1592,7 +1590,7 @@ export function applySubdSculptBrush(
       const strokeDelta = useMirror ? mDeltaVec : brush.delta;
       const flatN = useMirror ? mirrorFlatN : primaryFlatN;
 
-      const d = Math.hypot(p[0] - strokeCenter[0], p[1] - strokeCenter[1], p[2] - strokeCenter[2]);
+      const d = dist(p, strokeCenter);
       if (d <= radius) {
         const t = d / radius;
         const w = (1 - t * t) ** 2 * strength;

@@ -22,6 +22,7 @@ import {
   type FiniteRuledRollingTool,
 } from './finite-ruled-contact.js';
 import { prepareFittedStockInteriorProof } from './fitted-stock-volume-proof.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type BooleanStrategyOperation = 'union' | 'intersection' | 'difference';
 
@@ -116,7 +117,7 @@ function refused(detail: string): BrepError {
 }
 
 function nativeEdgeOwners(brep: Brep): Map<string, string[]> {
-  const faces = new Map(brep.loops.map(loop => [loop.id, loop.face]));
+  const faces = indexFieldById(brep.loops, 'face');
   const uses = new Map<string, Brep['coedges'][number][]>();
   for (const use of brep.coedges) {
     const list = uses.get(use.edge);
@@ -152,7 +153,7 @@ function prepareFiniteContactCuts(
   if (!stock || stock.surf.kind !== 'nurbs' || !rounded.has(baseName(chart.face.name ?? '')) || !rounded.has(baseName(rim.cap.name ?? ''))) {
     throw refuse();
   }
-  const toolFaces = new Map(B.map(face => [face.id, face]));
+  const toolFaces = indexById(B);
   const toolOwners = nativeEdgeOwners(b);
   const blendName = `${b.source.id}.face`, wallName = `${b.source.id}.wall`;
   const blends = new Set(B.filter(face => face.name === blendName && contact.has(face.id)).map(face => face.id));

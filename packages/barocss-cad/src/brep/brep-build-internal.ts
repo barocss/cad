@@ -15,6 +15,7 @@ import {
   type BrepShell,
   type BrepVertex,
 } from './brep-types-internal.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 // ---- Builder ---------------------------------------------------------------------------------
 // Adapters describe faces as loops of directed edge uses; the builder assigns ids, links next/prev,
@@ -63,7 +64,7 @@ export function buildBrep(input: BrepBuildInput): Brep {
   }
   // Twins: the two uses of each edge (or per-shell opposite-sense pairs for 2k-use edges in general bodies).
   const loopToShell = new Map<string, string>();
-  const faceToShell = new Map(faces.map(f => [f.id, f.shell]));
+  const faceToShell = indexFieldById(faces, 'shell');
   for (const lp of loops) loopToShell.set(lp.id, faceToShell.get(lp.face) ?? '');
   const byEdge = new Map<string, typeof mutable>();
   for (const c of mutable) { const list = byEdge.get(c.edge); if (list) list.push(c); else byEdge.set(c.edge, [c]); }

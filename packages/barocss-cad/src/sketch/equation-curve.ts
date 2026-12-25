@@ -9,6 +9,7 @@ import {
   splitNurbs2ToMaxPoles,
   type XY2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
+import { clamp, len2 } from '../core/vec3.js';
 
 export type EquationCurveRangeUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'deg' | 'rad';
 export type EquationCurveCloseMode = 'none' | 'chord' | 'x-axis' | 'y-axis';
@@ -243,7 +244,7 @@ function computeAccuracyTolerance(b: Bounds2D): number {
   const minorExtent = Math.min(spanX, spanY);
   const linearBound = Math.max(1e-5, Math.min(0.05, 2e-3 * extent), 5e-4 * extent);
   return minorExtent > 1e-4
-    ? Math.min(linearBound, Math.max(1e-5, 0.05 * minorExtent))
+    ? clamp(0.05 * minorExtent, 1e-5, linearBound)
     : linearBound;
 }
 
@@ -259,7 +260,7 @@ function pointToSegDistSq(
   const dy = by - ay;
   const lenSq = dx * dx + dy * dy;
   if (lenSq <= 0) return (px - ax) ** 2 + (py - ay) ** 2;
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0, 1);
   const qx = ax + t * dx;
   const qy = ay + t * dy;
   return (px - qx) ** 2 + (py - qy) ** 2;
@@ -318,7 +319,7 @@ function sampleDenseGrid(
       if (l > 1e-12) {
         const dir: [number, number] = [dx / l, dy / l];
         if (prevDir) {
-          const c = Math.max(-1, Math.min(1, prevDir[0] * dir[0] + prevDir[1] * dir[1]));
+          const c = clamp(prevDir[0] * dir[0] + prevDir[1] * dir[1], -1, 1);
           totalTurn += Math.acos(c);
         }
         prevDir = dir;
@@ -471,15 +472,15 @@ function buildCandidateSpline(
     const exactD0 = formulaDerivativeAt(evalFn, u0, deduped[0], du, 1);
     const exactD1 = formulaDerivativeAt(evalFn, u1, deduped[last], du, -1);
     const derivLimit = 100 * scale;
-    d0 = exactD0 && Math.hypot(exactD0[0], exactD0[1]) <= derivLimit
+    d0 = exactD0 && len2(exactD0) <= derivLimit
       ? exactD0
       : secondOrderTangent(deduped[0], deduped[1], deduped[2], params[1] - params[0], params[2] - params[1]);
-    d1 = exactD1 && Math.hypot(exactD1[0], exactD1[1]) <= derivLimit
+    d1 = exactD1 && len2(exactD1) <= derivLimit
       ? exactD1
       : oneSidedRightTangent(deduped[last - 2], deduped[last - 1], deduped[last], params[last - 1] - params[last - 2], params[last] - params[last - 1]);
     if (allowPeriodicSeam && naturallyClosed) {
-      const m0 = Math.hypot(d0[0], d0[1]);
-      const m1 = Math.hypot(d1[0], d1[1]);
+      const m0 = len2(d0);
+      const m1 = len2(d1);
       if (m0 > 1e-9 && m1 > 1e-9 && (d0[0] * d1[0] + d0[1] * d1[1]) / (m0 * m1) > 0.998) {
         const avg: [number, number] = [0.5 * (d0[0] + d1[0]), 0.5 * (d0[1] + d1[1])];
         d0 = avg;
@@ -501,11 +502,11 @@ function buildCandidateSpline(
   }
 
   // Guard stationary zero tangent (keep non-zero unit chord direction times chordSum).
-  if (Math.hypot(d0[0], d0[1]) <= 1e-9) {
+  if (len2(d0) <= 1e-9) {
     const dt = Math.max(params[1], 1e-12);
     d0 = [(deduped[1][0] - deduped[0][0]) / dt, (deduped[1][1] - deduped[0][1]) / dt];
   }
-  if (Math.hypot(d1[0], d1[1]) <= 1e-9) {
+  if (len2(d1) <= 1e-9) {
     const dt = Math.max(1 - params[last - 1], 1e-12);
     d1 = [(deduped[last][0] - deduped[last - 1][0]) / dt, (deduped[last][1] - deduped[last - 1][1]) / dt];
   }
@@ -646,7 +647,7 @@ function buildAdaptiveUs(
   refTotalLen: number,
   tolMM: number,
 ): number[] | null {
-  const seedN = Math.min(budgetN, Math.max(MIN_SAMPLES + 1, Math.min(13, Math.ceil(budgetN / 3))));
+  const seedN = clamp(Math.min(13, Math.ceil(budgetN / 3)), MIN_SAMPLES + 1, budgetN);
   let us = uniformUs(u0, u1, seedN);
   while (us.length < budgetN) {
     const built = buildCandidateSpline(us, 'u', true, evalFn, u0, u1, refTotalLen);
@@ -680,13 +681,13 @@ function buildAdaptiveUs(
         }
       }
       const midU = 0.5 * (uA + uB);
-      const clampedU = Math.max(uA + 0.2 * (uB - uA), Math.min(uB - 0.2 * (uB - uA), worstU));
+      const clampedU = clamp(worstU, uA + 0.2 * (uB - uA), uB - 0.2 * (uB - uA));
       spanScore.push({ idx: i, err: worstErr, splitU: worstErr > 0 ? clampedU : midU });
     }
     spanScore.sort((a, b) => b.err - a.err);
     if (!spanScore.length || spanScore[0].err <= 0.25 * tolMM) break;
     const room = budgetN - us.length;
-    const addCount = Math.min(room, Math.max(1, Math.ceil(room / 3)));
+    const addCount = clamp(Math.ceil(room / 3), 1, room);
     const next = [...us];
     for (let k = 0; k < addCount && k < spanScore.length; k++) {
       if (spanScore[k].err <= 0.1 * tolMM && k > 0) break;
@@ -869,8 +870,8 @@ export function evaluateEquationCurve(
   };
 
   const initialN = input.samples !== undefined
-    ? Math.min(MAX_INTERP_POINTS, Math.max(MIN_SAMPLES, input.samples))
-    : Math.min(48, Math.max(12, Math.ceil(Math.max(probe.totalTurn, verify.totalTurn) / (Math.PI / 10)) + 10));
+    ? clamp(input.samples, MIN_SAMPLES, MAX_INTERP_POINTS)
+    : clamp(Math.ceil(Math.max(probe.totalTurn, verify.totalTurn) / (Math.PI / 10)) + 10, 12, 48);
 
   const pass1 = evaluateAtBudget(initialN);
   if (pass1.error) return { ok: false, error: pass1.error };
@@ -985,7 +986,7 @@ export function evaluateEquationCurve(
 
   // Sample spline uniformly for viewport/snap/bounds preview.
   const [dom0, dom1] = [curve2.knots[curve2.degree], curve2.knots[curve2.controlPoints.length]];
-  const sampleCount = Math.max(32, Math.min(96, curve2.controlPoints.length * 3));
+  const sampleCount = clamp(curve2.controlPoints.length * 3, 32, 96);
   const sampledPoints: [number, number][] = [];
   for (let k = 0; k <= sampleCount; k++) {
     const u = k === sampleCount ? dom1 : dom0 + ((dom1 - dom0) * k) / sampleCount;

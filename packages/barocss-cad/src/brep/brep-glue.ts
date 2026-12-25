@@ -7,8 +7,9 @@ import { BrepError, buildBrep, type Brep, type BrepFace, type BrepLoopInput } fr
 import { flipAnalyticDescriptor } from './analytic-descriptor.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { evaluateCurve } from '../core/math.js';
-import { dot, len, sub } from '../core/vec3.js';
+import { dot, dist, dotSub } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const domain = (c: Curve): [number, number] => [c.knots[c.degree], c.knots[c.knots.length - c.degree - 1]];
 const at = (c: Curve, s: number): Point => { const [a, b] = domain(c); return evaluateCurve(c, a + (b - a) * s); };
@@ -18,7 +19,7 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
   if (a.bodies.length !== 1 || b.bodies.length !== 1 || a.bodies[0].shells.length !== 1 || b.bodies[0].shells.length !== 1) return null;
   const tol = 10 * Math.max(...a.vertices.map(v => v.tolerance), ...b.vertices.map(v => v.tolerance));
   const plane = (f: BrepFace) => { try { const g = faceGeometry(f); return g.kind === 'plane' ? g : null; } catch { return null; } };
-  const ctx = (x: Brep) => ({ loops: new Map(x.loops.map(l => [l.id, l])), coedges: new Map(x.coedges.map(c => [c.id, c])), edges: new Map(x.edges.map(e => [e.id, e])), vertices: new Map(x.vertices.map(v => [v.id, v])) });
+  const ctx = (x: Brep) => ({ loops: indexById(x.loops), coedges: indexById(x.coedges), edges: indexById(x.edges), vertices: indexById(x.vertices) });
   const A = ctx(a), B = ctx(b);
   const edgesOf = (f: BrepFace, X: typeof A) => f.loops.flatMap(lid => X.loops.get(lid)!.coedges.map(cid => X.edges.get(X.coedges.get(cid)!.edge)!));
 
@@ -29,11 +30,11 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
     const eb = edgesOf(fb, B);
     for (const fa of a.faces) {
       const pa = plane(fa);
-      if (!pa || fa.loops.length !== fb.loops.length || dot(pa.n, pb.n) > -1 + 1e-9 || Math.abs(dot(sub(pb.o, pa.o), pa.n)) > tol) continue;
+      if (!pa || fa.loops.length !== fb.loops.length || dot(pa.n, pb.n) > -1 + 1e-9 || Math.abs(dotSub(pb.o, pa.o, pa.n)) > tol) continue;
       const ea = edgesOf(fa, A);
       if (ea.length !== eb.length) continue;
       const vertex = new Map<string, string>(), edge = new Map<string, { id: string; flip: boolean }>(), used = new Set<string>();
-      const near = (p: Point, q: Point) => len(sub(p, q)) <= tol;
+      const near = (p: Point, q: Point) => dist(p, q) <= tol;
       for (const e of eb) {
         const q = [0.25, 0.5, 0.75].map(s => at(e.curve, s));
         const hit = ea.find(f => !used.has(f.id) && (q.every((x, i) => near(x, at(f.curve, [0.25, 0.5, 0.75][i]))) || q.every((x, i) => near(x, at(f.curve, [0.75, 0.5, 0.25][i])))));
@@ -89,7 +90,7 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
 export function withCavities(outer: Brep, inner: Brep, source: Brep['source']): Brep {
   if (outer.bodies.length !== 1) throw new BrepError('INPUT', 'cavities: the outer B-rep must be one body');
   const inputs = (x: Brep, id: (s: string) => string, flip: boolean) => {
-    const loops = new Map(x.loops.map(l => [l.id, l])), coedges = new Map(x.coedges.map(c => [c.id, c]));
+    const loops = indexById(x.loops), coedges = indexById(x.coedges);
     return x.shells.map(sh => ({ id: id(sh.id), closed: true, faces: sh.faces.map(fid => {
       const f = x.faces.find(q => q.id === fid)!;
       const analytic = f.analytic ? (flip ? flipAnalyticDescriptor(f.analytic) : f.analytic) : undefined;

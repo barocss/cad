@@ -6,6 +6,7 @@ import { transformAnalyticDescriptor } from './analytic-descriptor.js';
 import { renameLineageTable } from './brep-lineage.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { transformFacetPatch } from '../mesh/facet-patch.js';
+import { dot } from '../core/vec3.js';
 
 /** x' = M·x + t with M row-major 3×3. */
 export interface BrepAffine { readonly matrix: readonly [number, number, number, number, number, number, number, number, number]; readonly offset?: readonly [number, number, number] }
@@ -15,7 +16,7 @@ export function transformBrep(brep: Brep, map: BrepAffine, rename?: ((name: stri
   const m = map.matrix, t = map.offset ?? [0, 0, 0];
   const det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
   if (!(Number.isFinite(det) && det !== 0 && t.length === 3 && t.every(Number.isFinite))) throw new BrepError('INPUT', 'an invertible finite affine map is required');
-  const at = (p: readonly number[]): Point => [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + t[0], m[3] * p[0] + m[4] * p[1] + m[5] * p[2] + t[1], m[6] * p[0] + m[7] * p[1] + m[8] * p[2] + t[2]];
+  const at = (p: readonly number[]): Point => [dot(m, p) + t[0], m[3] * p[0] + m[4] * p[1] + m[5] * p[2] + t[1], m[6] * p[0] + m[7] * p[1] + m[8] * p[2] + t[2]];
   const curve = (c: Curve): Curve => ({ ...c, controlPoints: c.controlPoints.map(at) });
   // (A facet patch: its positions mapped into new arrays, shared untouched by an identity map — a rename.)
   const identity = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 0 && m[4] === 1 && m[5] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1 && t[0] === 0 && t[1] === 0 && t[2] === 0;

@@ -10,6 +10,7 @@ import {
   type DirectFeatureKind,
   type RecognizedDirectFeature,
 } from './direct-modeling.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface DefeatureOptions {
   readonly id?: string;
@@ -227,9 +228,9 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
       eligibleFeats.push(feat);
     }
 
-    const loopById = new Map(current.loops.map(l => [l.id, l]));
-    const coedgeById = new Map(current.coedges.map(c => [c.id, c]));
-    const edgeById = new Map(current.edges.map(e => [e.id, e]));
+    const loopById = indexById(current.loops);
+    const coedgeById = indexById(current.coedges);
+    const edgeById = indexById(current.edges);
     const faceVerts = new Map<string, Set<string>>();
     const faceIdByName = new Map<string, string>();
     for (const f of current.faces) {

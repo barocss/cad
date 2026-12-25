@@ -25,8 +25,9 @@ import { attachOperationLineage } from './brep-lineage.js';
 import { brepMassProperties } from './solid-mass.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, orthonormalBasis3, scale, sub, unit } from '../core/vec3.js';
+import { add, dot, len, orthonormalBasis3, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface AnalyticPlane {
   readonly o: Point;
@@ -122,7 +123,7 @@ function signedPolygonArea(pts: readonly Point[], n: Point): number {
   if (pts.length < 3) return 0;
   let acc: Point = [0, 0, 0];
   for (let i = 1; i + 1 < pts.length; i++) {
-    acc = add(acc, cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])));
+    acc = add(acc, triCross(pts[0], pts[i], pts[i + 1]));
   }
   return 0.5 * dot(acc, n);
 }
@@ -130,11 +131,11 @@ function signedPolygonArea(pts: readonly Point[], n: Point): number {
 function deduplicateRingPoints(pts: readonly Point[], eps: number): Point[] {
   const out: Point[] = [];
   for (const p of pts) {
-    if (out.length === 0 || len(sub(p, out[out.length - 1])) > eps) {
+    if (out.length === 0 || dist(p, out[out.length - 1]) > eps) {
       out.push(p);
     }
   }
-  while (out.length > 1 && len(sub(out[0], out[out.length - 1])) <= eps) {
+  while (out.length > 1 && dist(out[0], out[out.length - 1]) <= eps) {
     out.pop();
   }
   return out;
@@ -239,7 +240,7 @@ export function buildConvexPolyhedronFromHalfSpaces(
     if (capCandidates.length >= 3) {
       const uniqueCap: Point[] = [];
       for (const p of capCandidates) {
-        if (!uniqueCap.some(q => len(sub(p, q)) <= clipEps * 20)) {
+        if (!uniqueCap.some(q => dist(p, q) <= clipEps * 20)) {
           uniqueCap.push(p);
         }
       }
@@ -283,7 +284,7 @@ export function buildConvexPolyhedronFromHalfSpaces(
   const vertices: { readonly id: string; readonly point: Point; readonly tolerance: number }[] = [];
   const getOrAddVertex = (p: Point): string => {
     for (const v of vertices) {
-      if (len(sub(v.point, p)) <= vertTol) return v.id;
+      if (dist(v.point, p) <= vertTol) return v.id;
     }
     const id = `${idPrefix}_v${vertices.length}`;
     vertices.push({ id, point: p, tolerance: vertTol });
@@ -292,7 +293,7 @@ export function buildConvexPolyhedronFromHalfSpaces(
 
   const edgeByPair = new Map<string, { readonly id: string; readonly v0: string; readonly v1: string }>();
   const edges: { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly tolerance: number }[] = [];
-  const vertPointById = (): Map<string, Point> => new Map(vertices.map(v => [v.id, v.point]));
+  const vertPointById = (): Map<string, Point> => indexFieldById(vertices, 'point');
 
   const faceVertexLoops: { readonly plane: AnalyticPlane; readonly vids: string[] }[] = [];
   for (const f of faces) {
@@ -329,7 +330,7 @@ export function buildConvexPolyhedronFromHalfSpaces(
     return { id, sense: 'forward' };
   };
 
-  const edgeCurveById = (): Map<string, Curve> => new Map(edges.map(e => [e.id, e.curve]));
+  const edgeCurveById = (): Map<string, Curve> => indexFieldById(edges, 'curve');
 
   const faceInputs: BrepFaceInput[] = [];
   for (let fi = 0; fi < faceVertexLoops.length; fi++) {
@@ -416,8 +417,8 @@ function sampleFaceRepresentativePoint(face: BrepFace, idx: AnalyticHealAdjacenc
   const avg: Point = [cx / pts.length, cy / pts.length, cz / pts.length];
   const geo = idx.faceGeo.get(face.id);
   if (geo?.kind === 'plane') {
-    const d = dot(sub(avg, geo.o), geo.n);
-    return sub(avg, scale(geo.n, d));
+    const d = dotSub(avg, geo.o, geo.n);
+    return subScaled(avg, geo.n, d);
   }
   if (face.surface.kind === 'surface') {
     try {
@@ -467,7 +468,7 @@ export function faceSampleMatchesOnCandidate(
     for (const cf of candidate.faces) {
       const cfg = faceGeometry(cf);
       if (cfg?.kind === 'plane' && dot(cfg.n, origGeo.n) > 1 - 1e-4) {
-        if (Math.abs(dot(sub(sample, cfg.o), cfg.n)) <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
+        if (Math.abs(dotSub(sample, cfg.o, cfg.n)) <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
           return true;
         }
       }
@@ -482,11 +483,11 @@ export function faceSampleMatchesOnCandidate(
       if (Math.abs(dot(cfg.a, origGeo.a)) < 1 - 1e-4) continue;
       if (Math.abs(cfg.r - origGeo.r) > surfTol) continue;
       const diff = sub(cfg.c, origGeo.c);
-      const perp = sub(diff, scale(origGeo.a, dot(diff, origGeo.a)));
+      const perp = subScaled(diff, origGeo.a, dot(diff, origGeo.a));
       if (len(perp) > surfTol) continue;
       // Check sample lies on the cylinder carrier and within face bounds.
       const sRel = sub(sample, cfg.c);
-      const sPerp = sub(sRel, scale(cfg.a, dot(sRel, cfg.a)));
+      const sPerp = subScaled(sRel, cfg.a, dot(sRel, cfg.a));
       if (Math.abs(len(sPerp) - cfg.r) <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
         return true;
       }
@@ -519,7 +520,7 @@ export function faceSampleMatchesOnCandidate(
           const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * iu) / 4;
           for (let iv = 0; iv <= 4; iv++) {
             const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * iv) / 4;
-            const d = len(sub(evaluateSurface(cf.surface, u, v), sample));
+            const d = dist(evaluateSurface(cf.surface, u, v), sample);
             if (d < minDist) minDist = d;
           }
         }
@@ -801,7 +802,7 @@ export function tryHealByAnalyticExtension(
   // ---- Strategy 3a: Exact Concave Planar Half-Space Fill (corner bevel, L-notch, U-slot, multi-chamfer corner) ----
   if (allDeletedPlanar && deletedPlanesRaw.length > 0 && cutHostPlanes.length === 0) {
     attemptedStrategies.push('analytic-planar-concave-fill');
-    const revDeleted: AnalyticPlane[] = deletedPlanesRaw.map(p => ({ o: p.o, n: scale(p.n, -1) }));
+    const revDeleted: AnalyticPlane[] = deletedPlanesRaw.map(p => ({ o: p.o, n: neg(p.n) }));
     const plug = buildConvexPolyhedronFromHalfSpaces(
       [...neighborPlanes, ...revDeleted],
       delCenter,
@@ -832,7 +833,7 @@ export function tryHealByAnalyticExtension(
   if (cutHostPlanes.length > 0) {
     attemptedStrategies.push('analytic-protrusion-trim');
     const pad = Math.max(0.5, 0.05 * bodySpan);
-    const revHosts: AnalyticPlane[] = cutHostPlanes.map(p => ({ o: p.o, n: scale(p.n, -1) }));
+    const revHosts: AnalyticPlane[] = cutHostPlanes.map(p => ({ o: p.o, n: neg(p.n) }));
     const paddedAabb: AnalyticPlane[] = [
       { o: [dMaxX + pad, delCenter[1], delCenter[2]], n: [1, 0, 0] },
       { o: [dMinX - pad, delCenter[1], delCenter[2]], n: [-1, 0, 0] },
@@ -842,7 +843,7 @@ export function tryHealByAnalyticExtension(
       { o: [delCenter[0], delCenter[1], dMinZ - pad], n: [0, 0, -1] },
     ];
     const paddedFlush: AnalyticPlane[] = flushNeighborPlanes.map(p => ({
-      o: add(p.o, scale(p.n, pad)),
+      o: addScaled(p.o, p.n, pad),
       n: p.n,
     }));
     const trimVol = buildConvexPolyhedronFromHalfSpaces(
@@ -877,7 +878,7 @@ export function tryHealByAnalyticExtension(
     // Pad interior AABB boundaries slightly into the host solid so curved grooves/fillets intersect
     // transversely rather than tangentially, while exact outward neighborPlanes clamp the exterior flush!
     const dSpan = Math.max(dMaxX - dMinX, dMaxY - dMinY, dMaxZ - dMinZ, 1);
-    const padCandidates = [0, Math.min(Math.max(0.5, 0.1 * dSpan), 0.15 * bodySpan)];
+    const padCandidates = [0, clamp(0.1 * dSpan, 0.5, 0.15 * bodySpan)];
     for (const inPad of padCandidates) {
       const aabbPlanes: AnalyticPlane[] = [
         { o: [dMaxX + inPad, delCenter[1], delCenter[2]], n: [1, 0, 0] },
@@ -934,7 +935,7 @@ export function tryHealByAnalyticExtension(
 
   // Check whether neighbor planes alone can bound the opening on the deleted side (vs unbounded outer wall removal).
   const checkBounded = buildConvexPolyhedronFromHalfSpaces(
-    [...neighborPlanes, ...deletedPlanesRaw.map(p => ({ o: p.o, n: scale(p.n, -1) }))],
+    [...neighborPlanes, ...deletedPlanesRaw.map(p => ({ o: p.o, n: neg(p.n) }))],
     bodyCenter,
     halfSpan,
     `${opId}_chk`,

@@ -9,16 +9,18 @@
 // original circle and stable chord frame can be proved. Qualified original minor and major circular
 // sectors have exact joins at their two radial walls. Self-intersections, hole collisions and drafts
 // steep enough to collapse a wall are refused.
+import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
 import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
-import { add, cross, dot, pointInPolygon2D, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, pointInPolygon2D, scale, sub, unit, addScaled, dist2, clamp, neg, triCross } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftHalfDisk, draftCardinalCircularSegment, draftObliqueCircularSegment } from './drafted-half-disk.js';
 import { draftRadialSector } from './drafted-quarter-disk.js';
 import { draftedNurbsExtrusion } from './nurbs-draft.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface DraftedExtrusionInput {
   readonly profile: readonly ProfileSegmentInput[];
@@ -265,7 +267,7 @@ function offsetLoop(loop: readonly DraftProfileSegment[], d: number, z0: number,
   const top = loop.map((s, i): DraftProfileSegment => {
     const start = corners[i], end = corners[(i + 1) % n];
     if (s.kind === 'line') {
-      const len = Math.hypot(end[0] - start[0], end[1] - start[1]);
+      const len = dist2(end, start);
       const along = (end[0] - start[0]) * (s.end[0] - s.start[0]) + (end[1] - start[1]) * (s.end[1] - s.start[1]);
       if (!(len > linTol && along > 0)) fail('the draft closes a straight wall before the top (steeper than the profile allows)');
       return { kind: 'line', start, end, length: len };
@@ -300,12 +302,12 @@ export function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { ki
 export function pointToSegmentDist2D(p: XY, s: DraftProfileSegment): number {
   if (s.kind === 'line') {
     const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1], l2 = dx * dx + dy * dy;
-    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s.start[0]) * dx + (p[1] - s.start[1]) * dy) / l2)) : 0;
+    const t = l2 > 0 ? clamp(((p[0] - s.start[0]) * dx + (p[1] - s.start[1]) * dy) / l2, 0, 1) : 0;
     return Math.hypot(p[0] - (s.start[0] + t * dx), p[1] - (s.start[1] + t * dy));
   }
   const dx = p[0] - s.center[0], dy = p[1] - s.center[1], d = Math.hypot(dx, dy);
   if (d > 1e-12 && pointOnArcAngle(Math.atan2(dy, dx), s)) return Math.abs(d - s.radius);
-  return Math.min(Math.hypot(p[0] - s.start[0], p[1] - s.start[1]), Math.hypot(p[0] - s.end[0], p[1] - s.end[1]));
+  return Math.min(dist2(p, s.start), dist2(p, s.end));
 }
 
 function sampleSegment2D(s: DraftProfileSegment, maxStep = Math.PI / 36): XY[] {
@@ -343,7 +345,7 @@ export function segmentToSegmentDist2D(a: DraftProfileSegment, b: DraftProfileSe
   if (a.kind === 'line' && b.kind === 'arc') return segmentToSegmentDist2D(b, a);
   if (a.kind === 'arc' && b.kind === 'line') {
     const ux = b.end[0] - b.start[0], uy = b.end[1] - b.start[1], l2 = ux * ux + uy * uy;
-    const tProj = l2 > 0 ? Math.max(0, Math.min(1, ((a.center[0] - b.start[0]) * ux + (a.center[1] - b.start[1]) * uy) / l2)) : 0;
+    const tProj = l2 > 0 ? clamp(((a.center[0] - b.start[0]) * ux + (a.center[1] - b.start[1]) * uy) / l2, 0, 1) : 0;
     const closest: XY = [b.start[0] + tProj * ux, b.start[1] + tProj * uy];
     best = Math.min(best, pointToSegmentDist2D(closest, a));
     // Exact circle-line intersections.
@@ -449,7 +451,7 @@ function nonDegeneratePlaneSurface(id: string, points: readonly Point[], outward
     if (v < vMin) vMin = v; if (v > vMax) vMax = v;
   }
   const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
-  const at = (u: number, v: number): Point => add(origin, add(scale(uAxis, u), scale(vAxis, v)));
+  const at = (u: number, v: number): Point => add(origin, addScaled(scale(uAxis, u), vAxis, v));
   return {
     kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
     controlPoints: [[at(uMin - pad, vMin - pad), at(uMin - pad, vMax + pad)], [at(uMax + pad, vMin - pad), at(uMax + pad, vMax + pad)]],
@@ -502,7 +504,7 @@ function tryCollapsedPolygonDraft(
   let collapsedCount = 0;
   for (let i = 0; i < n; i++) {
     const a = corners[i], b = corners[(i + 1) % n], s = lines[i];
-    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const segLen = dist2(b, a);
     if (segLen <= apexTol) {
       collapsedCount++;
     } else {
@@ -520,7 +522,7 @@ function tryCollapsedPolygonDraft(
     let found = -1;
     for (let c = 0; c < clusters.length; c++) {
       const rep = clusters[c][0];
-      if (Math.hypot(q[0] - rep[0], q[1] - rep[1]) <= apexTol) { found = c; break; }
+      if (dist2(q, rep) <= apexTol) { found = c; break; }
     }
     if (found >= 0) { clusterOf[i] = found; clusters[found].push(q); }
     else { clusterOf[i] = clusters.length; clusters.push([q]); }
@@ -563,7 +565,7 @@ function tryCollapsedPolygonDraft(
   for (let c = 0; c < topCenters.length; c++) vertices.push({ id: `${prefix}t${c}`, point: [topCenters[c][0], topCenters[c][1], z1] });
 
   const edges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
-  const vPoint = new Map(vertices.map(v => [v.id, v.point]));
+  const vPoint = indexFieldById(vertices, 'point');
   const mkLineEdge = (eid: string, v0: string, v1: string) => {
     const p0 = vPoint.get(v0)!, p1 = vPoint.get(v1)!;
     edges.push({ id: eid, curve: { kind: 'curve', id: eid, degree: 1, knots: [0, 0, 1, 1], controlPoints: [p0, p1], weights: [1, 1] }, vertices: [v0, v1] });
@@ -576,7 +578,7 @@ function tryCollapsedPolygonDraft(
     mkLineEdge(`${prefix}ridge`, `${prefix}t0`, `${prefix}t1`);
   }
 
-  const curveOf = new Map(edges.map(e => [e.id, e.curve]));
+  const curveOf = indexFieldById(edges, 'curve');
   type Use = { edge: string; sense: 'forward' | 'reversed' };
   const orient = (uses: Use[], outward: Point) => dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0
     ? uses
@@ -592,9 +594,9 @@ function tryCollapsedPolygonDraft(
     const p0 = vPoint.get(`${prefix}b${i}`)!, p1 = vPoint.get(`${prefix}b${(i + 1) % n}`)!;
     const t0 = vPoint.get(`${prefix}t${c0}`)!, t1 = vPoint.get(`${prefix}t${c1}`)!;
     // Outward normal of the tilted planar wall: cross(base edge, slope edge), oriented along right of CCW base.
-    const rawN = cross(sub(p1, p0), sub(t0, p0));
+    const rawN = triCross(p0, p1, t0);
     const horizOut: Point = [(s.end[1] - s.start[1]) / s.length, -(s.end[0] - s.start[0]) / s.length, 0];
-    const outward = unit(dot(rawN, horizOut) >= 0 ? rawN : scale(rawN, -1));
+    const outward = unit(dot(rawN, horizOut) >= 0 ? rawN : neg(rawN));
     const facePts = c0 === c1 ? [p0, p1, t0] : [p0, p1, t1, t0];
     const surface = nonDegeneratePlaneSurface(`${prefix}f${i}`, facePts, outward);
     const sense = senseFor(surface, outward);
@@ -632,11 +634,7 @@ function tryCollapsedPolygonDraft(
   }
 
   const brep = buildBrep({ source: { family: 'drafted-extrusion', id }, vertices, edges, bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
-  const faceName = new Map(brep.faces.map(f => [f.id, f.name!])), loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
-  const byEdge = new Map<string, string[]>(); for (const c of brep.coedges) byEdge.set(c.edge, [...(byEdge.get(c.edge) ?? []), faceName.get(loopFace.get(c.loop)!)!]);
-  const base = (e: Brep['edges'][number]) => [...new Set(byEdge.get(e.id))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
-  for (const e of brep.edges) count.set(base(e), (count.get(base(e)) ?? 0) + 1);
-  const named: Brep = { ...brep, edges: brep.edges.map(e => { const b = base(e), k = (seen.get(b) ?? 0) + 1; seen.set(b, k); return { ...e, name: count.get(b)! > 1 ? `${b}#${k}` : b }; }) };
+  const named = assignBrepEdgeNamesInOrder(brep);
   const report = checkBrep(named, { strict: true });
   if (!report.valid) fail(`the drafted extrusion is invalid: ${report.issues[0]}`);
   return named;
@@ -759,13 +757,13 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
   ));
 
   // Ends exactly on their vertices (the arc's end computed from its angles differs in the last bits).
-  const at = new Map(vertices.map(v => [v.id, v.point]));
+  const at = indexFieldById(vertices, 'point');
   for (const e of edges) {
     const cp = e.curve.controlPoints as Point[];
     cp[0] = at.get(e.vertices[0])!;
     cp[cp.length - 1] = at.get(e.vertices[1])!;
   }
-  const curveOf = new Map(edges.map(e => [e.id, e.curve]));
+  const curveOf = indexFieldById(edges, 'curve');
   const orient = (uses: Use[], outward: Point) => dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0 ? uses
     : [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as Use['sense'] }));
   const senseFor = (surface: Surface, outward: Point): 'forward' | 'reversed' => dot(surfaceNormalAtCentre(surface), outward) >= 0 ? 'forward' : 'reversed';
@@ -937,11 +935,7 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
 
   const brep = buildBrep({ source: { family: 'drafted-extrusion', id }, vertices, edges, bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
   // Edge names from their faces, as for any body.
-  const faceName = new Map(brep.faces.map(f => [f.id, f.name!])), loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
-  const byEdge = new Map<string, string[]>(); for (const c of brep.coedges) byEdge.set(c.edge, [...(byEdge.get(c.edge) ?? []), faceName.get(loopFace.get(c.loop)!)!]);
-  const base = (e: Brep['edges'][number]) => [...new Set(byEdge.get(e.id))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
-  for (const e of brep.edges) count.set(base(e), (count.get(base(e)) ?? 0) + 1);
-  const named: Brep = { ...brep, edges: brep.edges.map(e => { const b = base(e), k = (seen.get(b) ?? 0) + 1; seen.set(b, k); return { ...e, name: count.get(b)! > 1 ? `${b}#${k}` : b }; }) };
+  const named = assignBrepEdgeNamesInOrder(brep);
   if (outerOffset.hasNonTangent || emittedHoles.length > 0) {
     const report = checkBrep(named, { strict: true });
     if (!report.valid) fail(`the drafted extrusion is invalid: ${report.issues[0]}`);

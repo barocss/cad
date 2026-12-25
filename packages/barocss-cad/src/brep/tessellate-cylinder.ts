@@ -1,7 +1,7 @@
 import { BrepError, type Brep } from './brep-core.js';
-import { evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { evaluateCurve } from '../core/math.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
-import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
+import { add as add3, cross, dot, scale as scale3, sub, unit, dotSub, clamp, dir3, triCross, lerp } from '../core/vec3.js';
 import { matchesPolygonBoundary, requestMultiRingCrossingChordSplits, turn } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
 import { circleOf, createEdgeAdjacency, edgeKey, type FaceParameters, type NativeMeshPreparationGuard } from './tessellate-edges.js';
@@ -52,9 +52,9 @@ export function cylinderFrame(S: Surface): CylinderFrame | null {
   const e1 = circle.e1, e2: Point = dot(cross(circle.e1, circle.e2), a) > 0 ? circle.e2 : [-circle.e2[0], -circle.e2[1], -circle.e2[2]], c = circle.c, r = circle.r;
   const u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1];
   const mid = evaluateSurfaceLocal(S, (u0 + u1) / 2, 0.5), d = sub(mid, c), ref = Math.atan2(dot(d, e2), dot(d, e1));
-  const radial = unit(sub(d, [a[0] * dot(d, a), a[1] * dot(d, a), a[2] * dot(d, a)]));
+  const radial = dir3(d, [a[0] * dot(d, a), a[1] * dot(d, a), a[2] * dot(d, a)]);
   const du = evaluateSurfaceLocal(S, (u0 + u1) / 2 + 1e-6 * (u1 - u0), 0.5), dv = evaluateSurfaceLocal(S, (u0 + u1) / 2, 0.5 + 1e-6);
-  const nParam = cross(sub(du, mid), sub(dv, mid));
+  const nParam = triCross(mid, du, dv);
   const wrap = (x: number) => ((x + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
   return { c, a, e1, e2, r, ref, outwardRadial: dot(nParam, radial) > 0, sameU: 1e-11 * Math.max(1, r),
     uv: p => { const q = sub(p, c); return [r * (ref + wrap(Math.atan2(dot(q, e2), dot(q, e1)) - ref)), dot(q, a)]; },
@@ -64,7 +64,7 @@ function evaluateSurfaceLocal(S: Surface, u: number, v: number): Point {
   // Linear in v over [0, 1] knots: blend the two rows of the u-curve.
   const row = (k: 0 | 1): Curve => ({ kind: 'curve', id: 'row', degree: S.degreeU, knots: S.knotsU, controlPoints: S.controlPoints.map(r => r[k]), weights: S.weights.map(w => w[k]) });
   const p = evaluateCurve(row(0), u), q = evaluateCurve(row(1), u), [v0, v1] = [S.knotsV[0], S.knotsV[S.knotsV.length - 1]], t = (v - v0) / (v1 - v0);
-  return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+  return lerp(p, q, t);
 }
 /**
  * A trimmed cylinder face: its loops (the shared edge samples) triangulated in (r·θ, height), then
@@ -184,12 +184,12 @@ export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderF
           // Use the geometric angular midpoint of the outer loop's span rather than a vertex-density-biased
           // mean so holes near the far end of a >180° cylindrical face are not wrapped into the wrong ±2π period (#5037).
           outerCenterTheta = 0.5 * (minTh + maxTh);
-          unwrappedRings.push(ring.map((p, i) => [r * thetas[i], dot(sub(p, frame0.c), frame0.a)] as XY));
+          unwrappedRings.push(ring.map((p, i) => [r * thetas[i], dotSub(p, frame0.c, frame0.a)] as XY));
         } else {
           const ringMid = 0.5 * (minTh + maxTh);
           const baseShift = TAU_C * Math.round((outerCenterTheta - ringMid) / TAU_C);
           if (baseShift !== 0) for (let i = 0; i < thetas.length; i++) thetas[i] += baseShift;
-          let ringUV: XY[] = ring.map((p, i) => [r * thetas[i], dot(sub(p, frame0.c), frame0.a)] as XY);
+          let ringUV: XY[] = ring.map((p, i) => [r * thetas[i], dotSub(p, frame0.c, frame0.a)] as XY);
           const outerRing = unwrappedRings[0];
           if (outerRing && outerRing.length >= 3) {
             const countInside = (uShift: number): number => {
@@ -397,7 +397,7 @@ export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderF
         const v0 = vHits[k], v1 = vHits[k + 1], lenV = v1 - v0;
         if (lenV <= 2 * minClearance) continue;
         const vStep = Math.max(span * 8, lenV / 4);
-        const nRows = Math.max(1, Math.min(4, Math.round(lenV / vStep)));
+        const nRows = clamp(Math.round(lenV / vStep), 1, 4);
         for (let row = 0; row < nRows; row++) {
           const v = v0 + lenV * (row + 0.5) / nRows;
           const p: XY = [uCol, v];
@@ -472,7 +472,7 @@ export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderF
     restoreDelaunay(outerEdges, 256);
   };
   const initialTris = Math.max(1, tris.length);
-  const maxBisections = Math.min(100_000, Math.max(4_000, initialTris * 32));
+  const maxBisections = clamp(initialTris * 32, 4_000, 100_000);
   const minBisectWidth = 1e-6 * span;
   for (let t = 0, guard = 0; t < tris.length && guard < maxBisections; guard++) {
     const [a, b] = widest(t), [p0, p1, p2] = tris[t];
