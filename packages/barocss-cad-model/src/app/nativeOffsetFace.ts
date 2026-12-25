@@ -464,13 +464,39 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       baseCursor = ctx.doc.nodes[baseCursorIdx];
     }
     const baseFeatureBacked = baseCursor?.kind === 'base-feature';
+    const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'split-line'
+      || baseCursor?.kind === 'split-face' || baseCursor?.kind === 'shell';
     const plate = isBoredPlateHole(ctx.doc.nodes, ref.node), tube = isAnnularReplacementSource(ctx.doc.nodes, ref.node);
-    if (!baseFeatureBacked && !plate && !tube && !isCylinderReplacementSource(ctx.doc.nodes, ref.node))
+    if (!baseFeatureBacked && !derivedBacked && !plate && !tube && !isCylinderReplacementSource(ctx.doc.nodes, ref.node))
       return unsupported('select a complete cylindrical wall on an uncut cylinder or upright tube, or a straight through bore in an upright plate.');
     const current = currentOffsetBody(ctx.doc, body);
     const acceptedFace = current.mesh.faces[ctx.selection.faces[0].face];
     const members = acceptedFace.nativeFaces?.map(face => face.name).sort();
     const natives = partBreps(ctx.doc).filter(candidate => candidate.key === body.key);
+    if (derivedBacked && (!members || members.length <= 1) && natives.length === 1 && acceptedFace.exact?.kind === 'cylinder') {
+      const { selected } = nativeOffsetBody(ctx, body, acceptedFace);
+      const faceName = selected.name ?? display.name;
+      const { c, a, r, out } = acceptedFace.exact;
+      const p = acceptedFace.centroid;
+      const dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+      const t = dx * a[0] + dy * a[1] + dz * a[2];
+      const rx = dx - t * a[0], ry = dy - t * a[1], rz = dz - t * a[2];
+      const rLen = Math.hypot(rx, ry, rz);
+      if (!(rLen > 1e-9)) return unsupported('the selected partial cylindrical face radial direction is degenerate.');
+      const ux = rx / rLen, uy = ry / rLen, uz = rz / rLen;
+      const sign = out ?? (acceptedFace.nativeBoreDiameter !== undefined ? -1 : 1);
+      const anchor: XYZ = [c[0] + t * a[0] + r * ux, c[1] + t * a[1] + r * uy, c[2] + t * a[2] + r * uz];
+      const normal: XYZ = [sign * ux, sign * uy, sign * uz];
+      const area = Number.isFinite(acceptedFace.area) && acceptedFace.area > 0 ? acceptedFace.area : 1;
+      return {
+        parent: ref,
+        face: faceName,
+        anchor,
+        normal,
+        allowsPlane: false,
+        signature: { k: 'curved', p: [zero(p[0]), zero(p[1]), zero(p[2])] as XYZ, r, s: area },
+      };
+    }
     if (members?.length !== 2 || new Set(members).size !== 2 || natives.length !== 1)
       return missing('the cylindrical wall must resolve to both native wall faces.');
     const [face] = members;

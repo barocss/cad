@@ -1,5 +1,6 @@
-import { BrepError, checkBrep, type Brep, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, type Brep, type BrepFace, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
+import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import { faceGeometry, splitFaceAlongCurve, splitFaceAlongIsocline } from '../brep/analytic-boolean.js';
 import { retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
@@ -18,9 +19,8 @@ import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silhouette-carve.js';
 import { splitSolidWithCurve, splitSolidWithSheet, type SplitProfile2D, type SplitSketchPlane } from '../features/split-by-tool.js';
 import { offsetToolBodyForCut, validateCombineCutClearanceOptions, type CombineCutClearanceOptions, type CombineCutOffsetEdges, type CombineCutOffsetFaces } from '../features/combine-cut-offset.js';
-import { validateCurve, makeCurve } from '../core/math.js';
-import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
-import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
+import { validateCurve, makeCurve, curveDomain, evaluateCurve } from '../core/math.js';
+import { transformBrep } from '../brep/brep-transform.js';
 import type { Curve, Point } from '../types.js';
 import { cross, dot, len, scale, sub, unit, dotSub, unitCross } from '../core/vec3.js';
 import { finishOperation } from './part-finish.js';
@@ -44,14 +44,146 @@ import { replaceFaceWithSheet } from '../features/replace-face-sheet.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
 import { annularCapReplacementFrame, offsetBoredCapIfAdmitted, offsetBoredPlateWallIfAdmitted, offsetBoreWallIfAdmitted, offsetCircularWallIfAdmitted, replaceAnnularCapIfAdmitted, replaceBoredCapIfAdmitted, replaceCircularCapIfAdmitted } from '../features/bored-cap-offset.js';
-import { analyzeHoleExitAcrossTargets, buildHoleSeatCutter, buildPlaneHalfSpaceSolid, isPointInsideBrep, resolveHoleBoundaryAlongAxis, resolveOriginPlane, validateHoleSeatSpec, type HoleBoundarySpec, type HoleSeatSpec, type OriginPlaneName } from '../features/termination-helpers.js';
-import { CadPartLimits, isRecord, empty, profiling, brepOf, exactObliqueHalf, facetBody, splitFacets, volumeOfSolid } from './part-runtime.js';
-import type { CadPartDim, CadPartPoint2, CadPartPoint3, CadPartSketchPlane, CadPartFeature, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame } from './part-types.js';
-import { namedFaceTargetBrep, OBSTRUCTION_MM, clearanceAboveFrame, clearanceAbove, holeFaceGeometry, resolveHoleFace, bounds, type Tools, frameOf } from './part-model-geometry-utils.js';
-import { buildHolePart, mulMat3, finishCountersinkHole, carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
+import { CadPartLimits, isRecord, empty, profiling, brepOf, exactObliqueHalf, facetBody, splitFacets } from './part-runtime.js';
+import type { CadPartDim, CadPartPoint3, CadPartFeature, Solid, Part, Result } from './part-types.js';
+import { namedFaceTargetBrep, clearanceAboveFrame, clearanceAbove, bounds, type Tools } from './part-model-geometry-utils.js';
+import { carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
 
 import { holePartOperation } from './part-model-hole-operation.js';
 import { indexById, isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
+
+/** Offset one partial cylindrical sub-face (e.g. from silhouette or axial plane split-line) by an exact annular sector (#5455). */
+function offsetPartialCylinderFace(brep: Brep, targetFace: BrepFace, distance: number, at: string): Brep | undefined {
+  const geo = faceGeometry(targetFace);
+  if (geo.kind !== 'cylinder' || !Number.isFinite(distance) || distance === 0) return undefined;
+  if (targetFace.loops.length !== 1) return undefined;
+
+  const R = geo.r, out = geo.out, rNew = R + out * distance;
+  let scaleMM = Math.max(1, R);
+  for (const v of brep.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
+  const tol = Math.max(1e-5, 1e-6 * scaleMM);
+  if (!(rNew > tol)) {
+    throw new BrepError('GEOMETRY', 'Offset face: partial cylinder offset reaches or crosses the cylinder axis.');
+  }
+
+  const e1 = unit(Math.abs(geo.a[0]) < 0.9 ? cross([1, 0, 0], geo.a) : cross([0, 1, 0], geo.a));
+  const e2 = unitCross(geo.a, e1);
+  const { loops: lMap, coedges: cMap, edges: eMap } = brepEdgeMaps(brep);
+  const lp = lMap.get(targetFace.loops[0]);
+  if (!lp || lp.coedges.length < 4) return undefined;
+
+  const axialAngles: number[] = [];
+  const arcMidAngles: number[] = [];
+  const zVals: number[] = [];
+  const rTol = Math.max(1e-3, R * 1e-4);
+
+  for (const cid of lp.coedges) {
+    const co = cMap.get(cid);
+    const ed = co && eMap.get(co.edge);
+    if (!ed) return undefined;
+    const [u0, u1] = curveDomain(ed.curve);
+    const p0 = evaluateCurve(ed.curve, u0);
+    const pm = evaluateCurve(ed.curve, (u0 + u1) * 0.5);
+    const p1 = evaluateCurve(ed.curve, u1);
+    const x0 = dotSub(p0, geo.c, e1), y0 = dotSub(p0, geo.c, e2), z0 = dotSub(p0, geo.c, geo.a);
+    const xm = dotSub(pm, geo.c, e1), ym = dotSub(pm, geo.c, e2), zm = dotSub(pm, geo.c, geo.a);
+    const x1 = dotSub(p1, geo.c, e1), y1 = dotSub(p1, geo.c, e2), z1 = dotSub(p1, geo.c, geo.a);
+    if (Math.abs(Math.hypot(x0, y0) - R) > rTol || Math.abs(Math.hypot(xm, ym) - R) > rTol || Math.abs(Math.hypot(x1, y1) - R) > rTol) {
+      return undefined;
+    }
+    if (ed.curve.degree === 1 && Math.hypot(x1 - x0, y1 - y0) <= 1e-3 && Math.abs(z1 - z0) > tol) {
+      axialAngles.push(Math.atan2(y0, x0));
+      zVals.push(z0, z1);
+    } else if (Math.abs(z1 - z0) <= 1e-3 && Math.abs(zm - z0) <= 1e-3) {
+      arcMidAngles.push(Math.atan2(ym, xm));
+      zVals.push((z0 + z1) * 0.5);
+    } else {
+      return undefined;
+    }
+  }
+
+  if (zVals.length < 4 || arcMidAngles.length < 2) return undefined;
+  let zMin = Infinity, zMax = -Infinity;
+  for (const z of zVals) { if (z < zMin) zMin = z; if (z > zMax) zMax = z; }
+  if (!(zMax - zMin > tol)) return undefined;
+  if (!zVals.every(z => Math.abs(z - zMin) <= 1e-3 || Math.abs(z - zMax) <= 1e-3)) return undefined;
+
+  const twoPi = 2 * Math.PI;
+  const mod2Pi = (a: number) => ((a % twoPi) + twoPi) % twoPi;
+  const distinctAngles: number[] = [];
+  for (const raw of axialAngles) {
+    const a = mod2Pi(raw);
+    if (!distinctAngles.some(prev => {
+      const diff = Math.abs(a - prev);
+      return Math.min(diff, twoPi - diff) <= 1e-4;
+    })) {
+      distinctAngles.push(a);
+    }
+  }
+  if (distinctAngles.length !== 2) return undefined;
+  const [thetaA, thetaB] = distinctAngles;
+  const dAB = mod2Pi(thetaB - thetaA);
+  const dMid0 = mod2Pi(arcMidAngles[0] - thetaA);
+  let theta0: number, sweep: number;
+  if (dMid0 > 1e-4 && dMid0 < dAB - 1e-4) {
+    theta0 = thetaA;
+    sweep = dAB;
+  } else {
+    theta0 = thetaB;
+    sweep = twoPi - dAB;
+  }
+  if (!(sweep > 1e-4 && sweep < twoPi - 1e-4)) return undefined;
+  if (!arcMidAngles.every(m => {
+    const dm = mod2Pi(m - theta0);
+    return dm > 1e-4 && dm < sweep - 1e-4;
+  })) return undefined;
+
+  const rLo = Math.min(R, rNew);
+  const rHi = Math.max(R, rNew);
+  const pad = distance < 0 ? Math.min(0.5, Math.abs(distance) * 0.25) : 0;
+  const rLoTool = distance < 0 && out === -1 ? Math.max(tol, rLo - pad) : rLo;
+  const rHiTool = distance < 0 && out === 1 ? rHi + pad : rHi;
+  if (!(rHiTool - rLoTool > tol)) return undefined;
+
+  const pt = (r: number, a: number): XY => [r * Math.cos(a), r * Math.sin(a)];
+  const theta1 = theta0 + sweep;
+  const outer: ProfileSegmentInput[] = sweep > Math.PI * 0.9
+    ? [
+      { kind: 'line', start: pt(rLoTool, theta0) },
+      { kind: 'arc', start: pt(rHiTool, theta0), center: [0, 0], direction: 'ccw' },
+      { kind: 'arc', start: pt(rHiTool, theta0 + sweep * 0.5), center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: pt(rHiTool, theta1) },
+      { kind: 'arc', start: pt(rLoTool, theta1), center: [0, 0], direction: 'cw' },
+      { kind: 'arc', start: pt(rLoTool, theta0 + sweep * 0.5), center: [0, 0], direction: 'cw' },
+    ]
+    : [
+      { kind: 'line', start: pt(rLoTool, theta0) },
+      { kind: 'arc', start: pt(rHiTool, theta0), center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: pt(rHiTool, theta1) },
+      { kind: 'arc', start: pt(rLoTool, theta1), center: [0, 0], direction: 'cw' },
+    ];
+
+  const prism = prismaticFromProfile({
+    outer,
+    from: zMin,
+    height: zMax - zMin,
+    tag: `${at}_cyl_step`,
+  });
+  const sectorWorld = transformBrep(brepFromPrismatic(prism, { id: `${at}_cyl_step` }), {
+    matrix: [
+      e1[0], e2[0], geo.a[0],
+      e1[1], e2[1], geo.a[1],
+      e1[2], e2[2], geo.a[2],
+    ],
+    offset: geo.c,
+  });
+  const steppedSolid = boolean({ kind: 'brep', brep }, { kind: 'brep', brep: sectorWorld }, distance > 0 ? 'union' : 'difference', at);
+  const steppedBrep = brepOf({ solid: steppedSolid }, at);
+  if (steppedBrep.bodies.length > 0 && checkBrepStrict(steppedBrep).valid) {
+    return steppedBrep;
+  }
+  return undefined;
+}
 // ---- operations ---------------------------------------------------------------------------------------
 export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { dim, xy, xyz, axisOf, solids, ref, fail, at } = t;
@@ -440,6 +572,8 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                     throw cause;
                   }
                 }
+              } else if (matches.length === 1 && geo.kind === 'cylinder' && (derivedBacked || baseFeatureBacked)) {
+                offset = offsetPartialCylinderFace(brep, targetFace, distance, at);
               } else if (baseFeatureBacked) {
                 return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);
               }

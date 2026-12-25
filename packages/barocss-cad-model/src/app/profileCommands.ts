@@ -10,7 +10,7 @@ import { evaluateDoc, type BodyResult, type VolumeEvaluation } from '../engine/e
 import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource } from '../doc/validateFaceEdits';
 import { featureLabel, offsetFaceEndLabel } from '../doc/labels';
 import { prefixDoc, withNode } from '../doc/graph';
-import type { BodyRef, DocPlane, LoopSegment, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '../doc/types';
+import type { BodyRef, LoopSegment, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '../doc/types';
 import type { Vec3 } from '../engine/mesh';
 import { toLocal, toWorld } from '../sketch/plane';
 import { boundParameters, framedLoftSections, loftSections, pickedSketches, planeOf, profileMiddle, sampleLoop, twoGuideLoftSections } from './profiles';
@@ -29,7 +29,7 @@ import { refOf } from './bodyRef';
 import { lookKey, rootOf } from './lookKey';
 import { refusal } from '../engine/refusal';
 import { sketchEdgeSelectionMidpoint, type SketchEdgeSource } from '../engine/sketchEdgeExtract';
-import { captureExtrudeRegion, resolveExtrudeRegion } from '../engine/regionExtrude';
+import { captureExtrudeRegion } from '../engine/regionExtrude';
 import { extractSketchRegionNode } from '../engine/regionExtrude';
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
 import { currentPocketSketch, resolveFitMeshSectionSketch } from '../engine/part';
@@ -1079,6 +1079,18 @@ function isBaseFeatureOffsetChain(nodes: readonly { kind?: string; parent?: { no
   return cursor?.kind === 'base-feature';
 }
 
+function isDerivedOffsetChain(nodes: readonly { kind?: string; parent?: { node: number } }[], index: number): boolean {
+  let cursor = nodes[index];
+  const seen = new Set<number>();
+  let idx = index;
+  while (cursor?.kind === 'offset-face' && cursor.parent && !seen.has(idx)) {
+    seen.add(idx);
+    idx = cursor.parent.node;
+    cursor = nodes[idx];
+  }
+  return cursor?.kind === 'split-line' || cursor?.kind === 'split-face' || cursor?.kind === 'split' || cursor?.kind === 'shell';
+}
+
 /** Move an admitted native face along its signed normal. */
 export const offsetFaceCommand: Command = {
   id: 'offset-face', label: 'Offset face', icon: 'cad-extrude', group: 'modify', keywords: 'move face push pull offset direct edit press',
@@ -1108,9 +1120,10 @@ export const offsetFaceCommand: Command = {
       exactWall = expected === 'cylinder';
     }
     const baseFeatureBacked = ref?.side === 'solid' && isBaseFeatureOffsetChain(ctx.doc.nodes, ref.node);
+    const derivedBacked = ref?.side === 'solid' && isDerivedOffsetChain(ctx.doc.nodes, ref.node);
     const cylinder = face.exact?.kind === 'cylinder' && body.ref?.side === 'solid'
       && (exactWall || isCylinderReplacementSource(ctx.doc.nodes, body.ref.node) || isBoredPlateHole(ctx.doc.nodes, body.ref.node)
-        || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node) || baseFeatureBacked);
+        || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node) || baseFeatureBacked || derivedBacked);
     if (!cylinder && face.kind !== 'plane' && face.exact?.kind !== 'plane') return OFFSET_FACE_UNSUPPORTED_NO;
     let matches = 0;
     for (const candidate of ctx.bodies) if (candidate.key === body.key) matches++;

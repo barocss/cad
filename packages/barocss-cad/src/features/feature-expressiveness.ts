@@ -10,6 +10,7 @@ import {
   booleanAnalytic,
   faceGeometry,
   splitFaceAlongCurve,
+  splitFaceAlongCurvesPartial,
   splitFaceAlongIsocline,
   type FaceGeometry,
 } from '../brep/analytic-boolean.js';
@@ -534,14 +535,21 @@ function projectSegmentOntoFace(
   brepGeometry(`[SPLIT_LINE_SURFACE] projection split-line currently supports planar faces (face is ${geo.kind}); use mode: "intersection" or "silhouette" for curved faces`);
 }
 
-function planeFaceIntersectionCurve(
+function planeFaceIntersectionCurves(
   brep: Brep,
   face: BrepFace,
   geo: FaceGeometry,
   splitOrigin: Point,
   splitNormal: Point,
-): Curve {
-  const nSplit = unit3(splitNormal);
+): Curve[] {
+  if (!splitOrigin.every(Number.isFinite) || !splitNormal.every(Number.isFinite)) {
+    brepInput('[SPLIT_LINE_INVALID_PLANE] splitting plane origin and normal must be finite 3D vectors');
+  }
+  const nLen = len(splitNormal);
+  if (!(nLen > 1e-12) || !Number.isFinite(nLen)) {
+    brepInput('[SPLIT_LINE_INVALID_PLANE] splitting plane normal must be nonzero');
+  }
+  const nSplit = div3(splitNormal, nLen);
   // Compute body span to bound infinite intersection lines comfortably past the face
   let span = 100;
   for (const v of brep.vertices) {
@@ -564,7 +572,7 @@ function planeFaceIntersectionCurve(
     const c1 = (d1 - n12 * d2) / det;
     const c2 = (d2 - n12 * d1) / det;
     const p0 = addScaled(scale(geo.n, c1), nSplit, c2);
-    return makeLineCurve3(addScaled(p0, u, -L), addScaled(p0, u, L));
+    return [makeLineCurve3(addScaled(p0, u, -L), addScaled(p0, u, L))];
   }
 
   if (geo.kind === 'cylinder') {
@@ -574,9 +582,39 @@ function planeFaceIntersectionCurve(
       const t = dotSub(splitOrigin, geo.c, nSplit) / cosAng;
       const center = addScaled(geo.c, geo.a, t);
       const [xDir, yDir] = basisForNormal(geo.a);
-      return makeArcCurve3(center, xDir, yDir, geo.r, 0, 2 * Math.PI);
+      return [makeArcCurve3(center, xDir, yDir, geo.r, 0, 2 * Math.PI)];
     }
-    brepGeometry(`[SPLIT_LINE_OBLIQUE_CYLINDER] oblique plane-cylinder split line requires perpendicular plane (cos=${cosAng.toFixed(4)})`);
+    if (Math.abs(cosAng) <= 1e-6) {
+      // Axial plane parallel to cylinder axis -> two exact axial generator lines (#5455)
+      const nPerp = unit3(subScaled(nSplit, geo.a, cosAng));
+      const d = dotSub(splitOrigin, geo.c, nPerp);
+      const tol = Math.max(1e-6, 1e-7 * Math.max(1, geo.r, span));
+      if (Math.abs(d) >= geo.r - tol) {
+        brepGeometry(`[SPLIT_LINE_NO_INTERSECTION] axial splitting plane does not intersect cylinder wall (|d|=${Math.abs(d).toFixed(4)} >= R=${geo.r.toFixed(4)})`);
+      }
+      const s = Math.sqrt(Math.max(0, geo.r * geo.r - d * d));
+      const base = addScaled(geo.c, nPerp, d);
+      const tangent = unit3(cross(geo.a, nPerp));
+      const p1 = addScaled(base, tangent, s);
+      const p2 = addScaled(base, tangent, -s);
+      const pts = faceSignaturePoints(brep, face);
+      let tMin = Infinity, tMax = -Infinity;
+      for (const p of pts) {
+        const t = dotSub(p, geo.c, geo.a);
+        if (t < tMin) tMin = t;
+        if (t > tMax) tMax = t;
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) {
+        tMin = -L;
+        tMax = L;
+      }
+      const pad = Math.max(10, (tMax - tMin) * 0.25 + 10);
+      return [
+        makeLineCurve3(addScaled(p1, geo.a, tMin - pad), addScaled(p1, geo.a, tMax + pad)),
+        makeLineCurve3(addScaled(p2, geo.a, tMin - pad), addScaled(p2, geo.a, tMax + pad)),
+      ];
+    }
+    brepGeometry(`[SPLIT_LINE_OBLIQUE_CYLINDER] oblique plane-cylinder split line requires perpendicular or axial plane (cos=${cosAng.toFixed(4)})`);
   }
 
   brepGeometry(`[SPLIT_LINE_SURFACE] intersection split-line does not support ${geo.kind} faces yet`);
@@ -650,6 +688,8 @@ export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line
   let current = brep;
   const createdPieces: string[] = [];
   let splitCount = 0;
+  let lastSkippedErr: unknown;
+  const multiFace = initialTargets.length > 1;
 
   for (let fi = 0; fi < initialTargets.length; fi++) {
     const { faceName, origFace } = initialTargets[fi];
@@ -664,40 +704,53 @@ export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line
     const geo = faceGeometry(face);
     const opId = spec.faces.length === 1 ? id : `${id}_${fi}`;
 
-    if (spec.mode === 'silhouette') {
-      const res = splitFaceAlongIsocline(current, face.name ?? face.id, spec.pullDirection, { id: opId });
+    try {
+      if (spec.mode === 'silhouette') {
+        const res = splitFaceAlongIsocline(current, face.name ?? face.id, spec.pullDirection, { id: opId });
+        current = res.brep;
+        splitCount++;
+        for (const p of res.pieces) createdPieces.push(p.name);
+        continue;
+      }
+
+      let curves: Curve[];
+      let allowPartial = false;
+      if (spec.mode === 'intersection') {
+        curves = planeFaceIntersectionCurves(current, face, geo, spec.plane.origin, spec.plane.normal);
+        allowPartial = curves.length > 1;
+      } else {
+        const frame = spec.frame ?? WORLD_FRAME;
+        const projDir = spec.direction ? unit3(spec.direction) : frame.normal;
+        const segs = spec.segments;
+        if (!segs.length) brepInput('projection split-line requires at least one segment');
+        const isClosed = spec.closed !== false;
+        curves = [];
+        const count = isClosed ? segs.length : segs.length - 1;
+        if (count <= 0) brepInput('open projection split-line requires at least 2 points/segments');
+        for (let i = 0; i < count; i++) {
+          const nextStart = segs[(i + 1) % segs.length].start;
+          curves.push(projectSegmentOntoFace(segs[i], nextStart, frame, projDir, geo));
+        }
+      }
+
+      const res = allowPartial
+        ? splitFaceAlongCurvesPartial(current, face.name ?? face.id, curves, { id: opId })
+        : splitFaceAlongCurve(current, face.name ?? face.id, curves, { id: opId });
       current = res.brep;
       splitCount++;
       for (const p of res.pieces) createdPieces.push(p.name);
-      continue;
-    }
-
-    let curves: Curve[];
-    if (spec.mode === 'intersection') {
-      curves = [planeFaceIntersectionCurve(current, face, geo, spec.plane.origin, spec.plane.normal)];
-    } else {
-      const frame = spec.frame ?? WORLD_FRAME;
-      const projDir = spec.direction ? unit3(spec.direction) : frame.normal;
-      const segs = spec.segments;
-      if (!segs.length) brepInput('projection split-line requires at least one segment');
-      const isClosed = spec.closed !== false;
-      curves = [];
-      const count = isClosed ? segs.length : segs.length - 1;
-      if (count <= 0) brepInput('open projection split-line requires at least 2 points/segments');
-      for (let i = 0; i < count; i++) {
-        const nextStart = segs[(i + 1) % segs.length].start;
-        curves.push(projectSegmentOntoFace(segs[i], nextStart, frame, projDir, geo));
+    } catch (err) {
+      if (multiFace && err instanceof BrepError && /\[(OFF_FACE|ON_BOUNDARY|NO_SPLIT|NO_ISOCLINE)\]/.test(err.message)) {
+        lastSkippedErr = err;
+        continue;
       }
+      throw err;
     }
-
-    const res = splitFaceAlongCurve(current, face.name ?? face.id, curves, { id: opId });
-    current = res.brep;
-    splitCount++;
-    for (const p of res.pieces) createdPieces.push(p.name);
   }
+  if (splitCount === 0 && lastSkippedErr) throw lastSkippedErr;
 
   const volAfter = brepMassProperties(current, 1).volume;
-  const check = checkBrep(current);
+  const check = checkBrep(current, { strict: true });
   return {
     brep: current,
     splitFaceCount: splitCount,
