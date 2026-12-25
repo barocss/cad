@@ -418,3 +418,70 @@ test('#5323 solveGcs2D DOF accuracy for 2 radius-constrained circles and duplica
   assert.equal(fixedLine.status, 'over-constrained');
   assert.deepEqual(fixedLine.redundantConstraintIds, ['h0']);
 });
+
+test('#5477 solveGcs2D preserves concentric + tangent-line-circle + parallel + perpendicular + equal-length across Ø30 -> Ø5 -> Ø200 -> Ø20 mm sweep', () => {
+  const fixedIds = new Set(['l1_a', 'l2_a', 'l3_a']);
+  const makeSketch = (r1, prev) => ({
+    points: prev
+      ? prev.points.map(p => (fixedIds.has(p.id) ? { ...p, fixed: true } : { ...p }))
+      : [
+          { id: 'c1_c', x: 0, y: 0 },
+          { id: 'c2_c', x: 27.9, y: 17.3 },
+          { id: 'l1_a', x: -14.65, y: 25, fixed: true },
+          { id: 'l1_b', x: 14.65, y: 25 },
+          { id: 'l2_a', x: -10, y: -25, fixed: true },
+          { id: 'l2_b', x: 15, y: -35 },
+          { id: 'l3_a', x: 35, y: -10, fixed: true },
+          { id: 'l3_b', x: 45, y: 20 },
+        ],
+    lines: [
+      { id: 'l1', startPointId: 'l1_a', endPointId: 'l1_b' },
+      { id: 'l2', startPointId: 'l2_a', endPointId: 'l2_b' },
+      { id: 'l3', startPointId: 'l3_a', endPointId: 'l3_b' },
+    ],
+    circles: prev
+      ? prev.circles.map(c => ({ ...c }))
+      : [
+          { id: 'c1', centerPointId: 'c1_c', radius: 15 },
+          { id: 'c2', centerPointId: 'c2_c', radius: 8 },
+        ],
+    constraints: [
+      { id: 'h1', kind: 'horizontal', lineId: 'l1' },
+      { id: 'len1', kind: 'length', lineId: 'l1', value: 29.3 },
+      { id: 'conc', kind: 'concentric', circleA: 'c1', circleB: 'c2' },
+      { id: 'tan', kind: 'tangent-line-circle', lineId: 'l1', circleId: 'c1' },
+      { id: 'par', kind: 'parallel', lineA: 'l1', lineB: 'l2' },
+      { id: 'perp', kind: 'perpendicular', lineA: 'l1', lineB: 'l3' },
+      { id: 'eq', kind: 'equal-length', lineA: 'l1', lineB: 'l2' },
+      { id: 'r1', kind: 'radius', circleId: 'c1', value: r1 },
+      { id: 'r2', kind: 'radius', circleId: 'c2', value: 8 },
+    ],
+  });
+
+  let prev = null;
+  for (const r1 of [15, 2.5, 100, 10]) {
+    const res = solveGcs2D(makeSketch(r1, prev));
+    assert.equal(res.converged, true, `r1=${r1} failed: status=${res.status} maxRes=${res.maxResidual}`);
+    assert.ok(res.maxResidual < 1e-6, `r1=${r1} maxRes=${res.maxResidual}`);
+    const pt = id => res.points.find(p => p.id === id);
+    const c1c = pt('c1_c');
+    const c2c = pt('c2_c');
+    const l1a = pt('l1_a');
+    const l2a = pt('l2_a');
+    const l2b = pt('l2_b');
+    const l3a = pt('l3_a');
+    const l3b = pt('l3_b');
+    const c1 = res.circles.find(c => c.id === 'c1');
+    const c2 = res.circles.find(c => c.id === 'c2');
+
+    assert.ok(Math.hypot(c1c.x - c2c.x, c1c.y - c2c.y) < 1e-5, `r1=${r1}: concentricity broke`);
+    assert.ok(Math.abs(Math.abs(c1c.y - l1a.y) - r1) < 1e-5, `r1=${r1}: tangency broke`);
+    assert.ok(Math.abs(c1.radius - r1) < 1e-5, `r1=${r1}: c1 radius=${c1.radius}`);
+    assert.ok(Math.abs(c2.radius - 8) < 1e-5, `r1=${r1}: c2 radius=${c2.radius}`);
+    assert.ok(Math.abs(l2b.y - l2a.y) < 1e-5, `r1=${r1}: L1 || L2 broke (dy=${l2b.y - l2a.y})`);
+    assert.ok(Math.abs(Math.hypot(l2b.x - l2a.x, l2b.y - l2a.y) - 29.3) < 1e-5, `r1=${r1}: |L1| == |L2| broke`);
+    assert.ok(Math.abs(l3b.x - l3a.x) < 1e-5, `r1=${r1}: L1 ⊥ L3 broke (dx=${l3b.x - l3a.x})`);
+
+    prev = res;
+  }
+});

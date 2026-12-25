@@ -447,4 +447,54 @@ describe('Lossless Legacy Loop Sketch -> Sketch Graph Migration (#3556)', () => 
     assert.equal(c.segmentAId, res.migrated.entityIdMap.segments['right_arc']);
     assert.equal(c.segmentBId, res.migrated.entityIdMap.segments['left_arc']);
   });
+
+  it('15. (#5381) Migrates Polygon.equalRadii and Polygon.concentric to graph constraints and records invalid pairs in skippedConstraintKeys', () => {
+    // (a) Valid equalRadii + concentric on an annular sector (arcs 0 and 2 share center (0, 0), radii 10 & 20)
+    const concentricSector: SketchShape = {
+      kind: 'polygon',
+      closed: true,
+      points: [
+        [10, 0],
+        [0, 10],
+        [0, 20],
+        [20, 0],
+      ],
+      bulges: [Math.tan(Math.PI / 8), 0, -Math.tan(Math.PI / 8), 0],
+      concentric: [[0, 2]],
+      ids: ['inner_arc', 'top_rad', 'outer_arc', 'bot_rad'],
+    };
+    const resConc = migrateLegacySketchToGraph(concentricSector, { verifyExtrudeDepthMm: 10 });
+    assert.equal(resConc.ok, true, resConc.diagnostic?.message);
+    assert.ok(resConc.migrated);
+    const concCid = resConc.migrated.entityIdMap.constraints['0:conc:0'];
+    assert.ok(concCid, 'expected migrated constraint id for 0:conc:0');
+    const concConstraint = resConc.migrated.graph.constraints.find(c => c.id === concCid);
+    assert.ok(concConstraint && concConstraint.kind === 'concentric');
+    assert.equal(concConstraint.segmentAId, resConc.migrated.entityIdMap.segments['inner_arc']);
+    assert.equal(concConstraint.segmentBId, resConc.migrated.entityIdMap.segments['outer_arc']);
+
+    // (b) Valid equalRadii on two equal-radius arcs + invalid out-of-bounds/non-arc concentric entry
+    const equalArcPoly: SketchShape = {
+      kind: 'polygon',
+      closed: true,
+      points: [[0, 0], [30, 0], [30, 20], [0, 20]],
+      bulges: [0, 0.35, 0, 0.35],
+      equalRadii: [[1, 3]],
+      concentric: [[0, 2]], // indices 0 and 2 are straight lines, NOT arcs -> must be recorded in skippedConstraintKeys
+      ids: ['bot', 'right_arc', 'top', 'left_arc'],
+    };
+    const resEq = migrateLegacySketchToGraph(equalArcPoly, { verifyExtrudeDepthMm: 10 });
+    assert.equal(resEq.ok, true, resEq.diagnostic?.message);
+    assert.ok(resEq.migrated);
+    assert.ok(
+      resEq.migrated.graph.constraints.some(c => c.kind === 'equal_radius'),
+      'expected equalRadii to migrate to equal_radius constraint',
+    );
+    assert.ok(
+      resEq.report.skippedConstraintKeys.includes('0:conc:0:concentric'),
+      `expected invalid concentric pair to be recorded in skippedConstraintKeys, got ${JSON.stringify(resEq.report.skippedConstraintKeys)}`,
+    );
+    assert.ok(resEq.report.warnings.length > 0, 'expected warning when a legacy constraint is skipped');
+    assert.ok(resEq.report.remappedConstraintCount >= 1);
+  });
 });

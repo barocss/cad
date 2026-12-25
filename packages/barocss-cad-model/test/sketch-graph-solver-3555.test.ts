@@ -2,15 +2,19 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   applySketchGraphOps,
+  arcOf,
   convertConstraintToDriven,
   convertConstraintToDriving,
   createSketchGraph,
   evaluateSketchDimensionExpression,
   measureSketchGraphDimensions,
+  migrateLegacySketchToGraph,
   mirrorWithSymmetry,
   tryAddDimensionConstraint,
   type SketchGraphOp,
+  type SketchGraphState,
 } from '../src/sketch';
+import { solveSketchGraphWithGcs } from '../src/sketch/sketchGraphGcsSolver';
 
 function buildFullyConstrainedRect(w = 40, h = 20) {
   const ops: SketchGraphOp[] = [
@@ -419,5 +423,168 @@ describe('Sketch Graph Constraint Solver Enhancements (#3555)', () => {
       arcCross.warnings.some(w => w.code === 'REVOLVE_AXIS_CROSSING'),
       'Analytic arc extremum at x=-3 must trigger REVOLVE_AXIS_CROSSING even though vertices are at x=+2',
     );
+  });
+
+  it('9. (#5362) solveSketchGraphWithGcs returns solved:false on NaN/Infinity arc bulge, vertex coords, or Bezier CPs without throwing', () => {
+    // 1. NaN arc bulge + radius constraint must NOT return solved:true with dropped radius
+    const nanBulgeState: SketchGraphState = {
+      vertices: [
+        { id: 'v0', x: 0, y: 0, fixed: true },
+        { id: 'v1', x: 10, y: 0 },
+      ],
+      edges: [
+        { id: 'a0', kind: 'arc', startVertexId: 'v0', endVertexId: 'v1', bulge: Number.NaN },
+      ],
+      constraints: [
+        { id: 'c_r', kind: 'radius', segmentId: 'a0', value: 10 },
+      ],
+      regionBindings: [],
+    };
+    const rBulge = solveSketchGraphWithGcs(nanBulgeState);
+    assert.equal(rBulge.solved, false);
+    assert.equal(rBulge.status, 'conflicting');
+    assert.equal(rBulge.maxResidual, Infinity);
+
+    // Also when no driving constraints exist, NaN bulge must still fail cleanly
+    const nanBulgeUnconstrained: SketchGraphState = { ...nanBulgeState, constraints: [] };
+    assert.equal(solveSketchGraphWithGcs(nanBulgeUnconstrained).solved, false);
+
+    // 2. NaN / Infinity vertex coordinate must NOT throw uncaught
+    const nanVertexState: SketchGraphState = {
+      vertices: [
+        { id: 'v0', x: 0, y: Number.NaN, fixed: true },
+        { id: 'v1', x: 10, y: 0 },
+      ],
+      edges: [{ id: 'l0', kind: 'line', startVertexId: 'v0', endVertexId: 'v1' }],
+      constraints: [{ id: 'c_l', kind: 'length', segmentId: 'l0', value: 10 }],
+      regionBindings: [],
+    };
+    const rVertex = solveSketchGraphWithGcs(nanVertexState);
+    assert.equal(rVertex.solved, false);
+    assert.equal(rVertex.status, 'conflicting');
+    assert.equal(rVertex.maxResidual, Infinity);
+
+    // 3. NaN / -Infinity Bezier cp1/cp2 must NOT throw uncaught
+    const nanBezierState: SketchGraphState = {
+      vertices: [
+        { id: 'v0', x: 0, y: 0, fixed: true },
+        { id: 'v1', x: 20, y: 0 },
+      ],
+      edges: [
+        {
+          id: 'b0',
+          kind: 'bezier',
+          startVertexId: 'v0',
+          endVertexId: 'v1',
+          cp1: [Number.NaN, 5],
+          cp2: [15, 5],
+        },
+      ],
+      constraints: [{ id: 'c_d', kind: 'distance', aVertexId: 'v0', bVertexId: 'v1', value: 20 }],
+      regionBindings: [],
+    };
+    const rBez = solveSketchGraphWithGcs(nanBezierState);
+    assert.equal(rBez.solved, false);
+    assert.equal(rBez.status, 'conflicting');
+    assert.equal(rBez.maxResidual, Infinity);
+  });
+
+  it('10. (#5477) Concentric + tangent + parallel + perpendicular + equal constraint chain on full circles persists across Ø30 -> Ø5 -> Ø200 -> Ø20 mm sweep', () => {
+    const mig = migrateLegacySketchToGraph(
+      [
+        { kind: 'circle', c: [0, 0], r: 15 },
+        { kind: 'circle', c: [27.9, 17.3], r: 8 },
+        { kind: 'polygon', closed: false, points: [[-14.65, 25], [14.65, 25]] },
+        { kind: 'polygon', closed: false, points: [[-10, -25], [15, -35]] },
+        { kind: 'polygon', closed: false, points: [[35, -10], [45, 20]] },
+      ],
+      { anchorPrimitives: false, allowOpenOnly: true },
+    );
+    assert.equal(mig.ok, true, mig.diagnostic?.message);
+    assert.ok(mig.migrated);
+    const g0 = mig.migrated.graph;
+    const c1Top = g0.edges[0];
+    const c1Bot = g0.edges[1];
+    const c2Top = g0.edges[2];
+    const c2Bot = g0.edges[3];
+    const l1 = g0.edges[4];
+    const l2 = g0.edges[5];
+    const l3 = g0.edges[6];
+    const c1RadId = mig.migrated.entityIdMap.constraints['0:circle:radius'];
+    assert.ok(c1RadId);
+
+    const chained = applySketchGraphOps(g0, [
+      { type: 'add_constraint', constraint: { id: 'fix_l1a', kind: 'fixed', vertexId: l1.startVertexId } },
+      { type: 'add_constraint', constraint: { id: 'h_l1', kind: 'horizontal', segmentId: l1.id } },
+      { type: 'add_constraint', constraint: { id: 'len_l1', kind: 'length', segmentId: l1.id, value: 29.3 } },
+      { type: 'add_constraint', constraint: { id: 'fix_l2a', kind: 'fixed', vertexId: l2.startVertexId } },
+      { type: 'add_constraint', constraint: { id: 'fix_l3a', kind: 'fixed', vertexId: l3.startVertexId } },
+      { type: 'add_constraint', constraint: { id: 'h_c1', kind: 'horizontal', aVertexId: c1Top.startVertexId, bVertexId: c1Top.endVertexId } },
+      { type: 'add_constraint', constraint: { id: 'h_c2', kind: 'horizontal', aVertexId: c2Top.startVertexId, bVertexId: c2Top.endVertexId } },
+      // Apply concentric (using mate semicircle c1Bot to verify canonical coupling) + tangent + parallel + perpendicular + equal
+      { type: 'add_constraint', constraint: { id: 'conc_c1_c2', kind: 'concentric', segmentAId: c1Bot.id, segmentBId: c2Top.id } },
+      { type: 'add_constraint', constraint: { id: 'tan_c1_l1', kind: 'tangent', segmentAId: c1Top.id, segmentBId: l1.id } },
+      { type: 'add_constraint', constraint: { id: 'par_l1_l2', kind: 'parallel', segmentAId: l1.id, segmentBId: l2.id } },
+      { type: 'add_constraint', constraint: { id: 'perp_l1_l3', kind: 'perpendicular', segmentAId: l1.id, segmentBId: l3.id } },
+      { type: 'add_constraint', constraint: { id: 'eq_l1_l2', kind: 'equal_length', segmentAId: l1.id, segmentBId: l2.id } },
+    ]);
+    assert.equal(chained.solved, true, `initial chain failed: ${JSON.stringify(chained.conflicts)}`);
+
+    const verifyInvariants = (sk: SketchGraphState, expectedR1: number, label: string) => {
+      const vMap = new Map(sk.vertices.map(v => [v.id, v]));
+      const eMap = new Map(sk.edges.map(e => [e.id, e]));
+      const arcGeom = (id: string) => {
+        const e = eMap.get(id)!;
+        const a = vMap.get(e.startVertexId)!;
+        const b = vMap.get(e.endVertexId)!;
+        return { ...arcOf([a.x, a.y], [b.x, b.y], e.bulge!), bulge: e.bulge! };
+      };
+      const aC1Top = arcGeom(c1Top.id);
+      const aC1Bot = arcGeom(c1Bot.id);
+      const aC2Top = arcGeom(c2Top.id);
+      const aC2Bot = arcGeom(c2Bot.id);
+
+      // Both halves of C1 and C2 stay exact full circles (bulge === 1, identical center & radius)
+      assert.ok(Math.abs(aC1Top.bulge - 1) < 1e-4, `${label}: C1 top bulge=${aC1Top.bulge}`);
+      assert.ok(Math.abs(aC1Bot.bulge - 1) < 1e-4, `${label}: C1 bot bulge=${aC1Bot.bulge}`);
+      assert.ok(Math.abs(aC2Top.bulge - 1) < 1e-4, `${label}: C2 top bulge=${aC2Top.bulge}`);
+      assert.ok(Math.abs(aC2Bot.bulge - 1) < 1e-4, `${label}: C2 bot bulge=${aC2Bot.bulge}`);
+      assert.ok(Math.abs(aC1Top.radius - expectedR1) < 1e-4, `${label}: C1 r=${aC1Top.radius} expected=${expectedR1}`);
+      assert.ok(Math.abs(aC1Bot.radius - expectedR1) < 1e-4, `${label}: C1 bot r=${aC1Bot.radius} expected=${expectedR1}`);
+      assert.ok(Math.abs(aC2Top.radius - 8) < 1e-4, `${label}: C2 r=${aC2Top.radius} expected=8`);
+      assert.ok(Math.abs(aC2Bot.radius - 8) < 1e-4, `${label}: C2 bot r=${aC2Bot.radius} expected=8`);
+
+      // Concentricity preserved: C1 and C2 share exact center
+      const centerDist = Math.hypot(aC1Top.center[0] - aC2Top.center[0], aC1Top.center[1] - aC2Top.center[1]);
+      assert.ok(centerDist < 1e-4, `${label}: C1/C2 concentricity broke, dist=${centerDist}`);
+
+      // Tangency preserved: |dist(center(C1), L1) - R1| < 1e-4
+      const l1Start = vMap.get(l1.startVertexId)!;
+      const l1End = vMap.get(l1.endVertexId)!;
+      const l1Dist = Math.abs(aC1Top.center[1] - l1Start.y);
+      assert.ok(Math.abs(l1Dist - expectedR1) < 1e-4, `${label}: C1-L1 tangency broke, dist=${l1Dist} expected=${expectedR1}`);
+      assert.ok(Math.abs(l1End.y - l1Start.y) < 1e-4, `${label}: L1 horizontal broke`);
+
+      // L1 ∥ L2, L1 ⊥ L3, |L1| == |L2| == 29.3
+      const l2Start = vMap.get(l2.startVertexId)!, l2End = vMap.get(l2.endVertexId)!;
+      const l3Start = vMap.get(l3.startVertexId)!, l3End = vMap.get(l3.endVertexId)!;
+      assert.ok(Math.abs(l2End.y - l2Start.y) < 1e-4, `${label}: L2 parallel to L1 broke`);
+      assert.ok(Math.abs(Math.hypot(l2End.x - l2Start.x, l2End.y - l2Start.y) - 29.3) < 1e-4, `${label}: L2 equal length broke`);
+      assert.ok(Math.abs(l3End.x - l3Start.x) < 1e-4, `${label}: L3 perpendicular to L1 broke`);
+    };
+
+    verifyInvariants(chained.sketch, 15, 'Ø30 (initial)');
+
+    // Sweep C1 diameter Ø30 -> Ø5 -> Ø200 -> Ø20 mm (radii 2.5 -> 100 -> 10)
+    let cur = chained.sketch;
+    for (const r1 of [2.5, 100, 10]) {
+      const next = applySketchGraphOps(cur, [
+        { type: 'set_dimension', constraintId: c1RadId, value: r1 },
+      ]);
+      assert.equal(next.opResults[0]?.ok, true, `r1=${r1} op failed: ${next.opResults[0]?.message}`);
+      assert.equal(next.solved, true, `r1=${r1} failed to converge: ${JSON.stringify(next.conflicts)}`);
+      cur = next.sketch;
+      verifyInvariants(cur, r1, `Ø${r1 * 2}`);
+    }
   });
 });

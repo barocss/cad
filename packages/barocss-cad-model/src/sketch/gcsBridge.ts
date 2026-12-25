@@ -8,6 +8,7 @@ import {
   type Brep,
   type GcsArc2,
   type GcsArc3,
+  type GcsCircle2,
   type GcsConstraint2,
   type GcsConstraint3,
   type GcsDragTarget2,
@@ -68,6 +69,70 @@ export interface GcsSketchDiagnostics {
 
 const EMPTY_STRING_LIST: readonly string[] = [];
 
+function isFiniteCoord(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function isValidIndex(idx: unknown, n: number): idx is number {
+  return typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < n;
+}
+
+function hasNonFinitePolygonInput(
+  shape: Polygon,
+  drag?: { readonly pointIndex: number; readonly target: P2; readonly weight?: number },
+): boolean {
+  for (const pt of shape.points) {
+    if (!Array.isArray(pt) || pt.length < 2 || !isFiniteCoord(pt[0]) || !isFiniteCoord(pt[1])) return true;
+  }
+  if (shape.bulges) {
+    for (const b of shape.bulges) {
+      if (!isFiniteCoord(b)) return true;
+    }
+  }
+  if (shape.beziers) {
+    for (const bz of shape.beziers) {
+      if (!bz) continue;
+      if (
+        !Array.isArray(bz.cp1) || !isFiniteCoord(bz.cp1[0]) || !isFiniteCoord(bz.cp1[1])
+        || !Array.isArray(bz.cp2) || !isFiniteCoord(bz.cp2[0]) || !isFiniteCoord(bz.cp2[1])
+      ) return true;
+    }
+  }
+  if (shape.circles) {
+    for (const c of shape.circles) {
+      if (!Array.isArray(c.c) || !isFiniteCoord(c.c[0]) || !isFiniteCoord(c.c[1]) || !isFiniteCoord(c.r) || !(c.r > 0)) return true;
+    }
+  }
+  if (drag) {
+    if (
+      !isValidIndex(drag.pointIndex, shape.points.length)
+      || !Array.isArray(drag.target) || !isFiniteCoord(drag.target[0]) || !isFiniteCoord(drag.target[1])
+      || (drag.weight !== undefined && (!isFiniteCoord(drag.weight) || drag.weight < 0))
+    ) return true;
+  }
+  return false;
+}
+
+function makeNonConvergedGcsResult2(): GcsSolveResult2 {
+  return {
+    converged: false,
+    status: 'conflicting',
+    points: [],
+    circles: [],
+    arcs: [],
+    dof: 0,
+    rank: 0,
+    unknownCount: 0,
+    componentCount: 0,
+    iterations: 0,
+    maxResidual: Infinity,
+    residuals: [],
+    redundantConstraintIds: [],
+    conflictingConstraintIds: [],
+    underConstrainedPointIds: [],
+  };
+}
+
 function arcFromBulge(a: P2, b: P2, bulge: number): { center: P2; radius: number } | null {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const chord = Math.hypot(dx, dy);
@@ -103,7 +168,9 @@ function bulgeFromArc(a: P2, b: P2, center: P2, prevSign: number): number {
  */
 export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
   const n = shape.points.length;
-  const hasExplicitFix = (shape.rules ?? []).some(r => r.kind === 'fix');
+  const hasExplicitFix = (shape.rules ?? []).some(
+    r => r.kind === 'fix' && isValidIndex(r.point, n) && Array.isArray(r.at) && isFiniteCoord(r.at[0]) && isFiniteCoord(r.at[1]),
+  );
   const points: GcsPoint2[] = shape.points.map((pt, i) => ({
     id: `p${i}`,
     x: pt[0],
@@ -111,6 +178,7 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
     fixed: !hasExplicitFix && i === 0,
   }));
   const lines: GcsLine2[] = [];
+  const circles: GcsCircle2[] = [];
   const arcs: GcsArc2[] = [];
   const constraints: GcsConstraint2[] = [];
   const isArc = new Array<boolean>(n).fill(false);
@@ -142,9 +210,32 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
     lines.push({ id: `l${i}`, startPointId: `p${i}`, endPointId: `p${next}` });
   }
 
+  const circleCount = shape.circles?.length ?? 0;
+  const validCircle = new Array<boolean>(circleCount).fill(false);
+  for (let j = 0; j < circleCount; j++) {
+    const c = shape.circles![j];
+    if (Array.isArray(c.c) && isFiniteCoord(c.c[0]) && isFiniteCoord(c.c[1]) && isFiniteCoord(c.r) && c.r > 0) {
+      validCircle[j] = true;
+      points.push({ id: `kc${j}`, x: c.c[0], y: c.c[1] });
+      circles.push({ id: `c${j}`, centerPointId: `kc${j}`, radius: c.r });
+      constraints.push({ id: `crad_${j}`, kind: 'radius', circleId: `c${j}`, value: c.r });
+    }
+  }
+
+  const isLine = (idx: number): boolean => !isArc[idx] && !isBezier[idx];
+  const arcRadiusLines = new Map<number, string>();
+  const ensureArcRadiusLine = (idx: number): string => {
+    const existing = arcRadiusLines.get(idx);
+    if (existing) return existing;
+    const lid = `ar_${idx}`;
+    lines.push({ id: lid, startPointId: `ac${idx}`, endPointId: `p${idx}` });
+    arcRadiusLines.set(idx, lid);
+    return lid;
+  };
+
   const seenH = new Map<number, number>();
   for (const idx of shape.hv?.h ?? []) {
-    if (idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx]) {
+    if (isValidIndex(idx, n) && isLine(idx)) {
       const count = seenH.get(idx) ?? 0;
       seenH.set(idx, count + 1);
       constraints.push({ id: count === 0 ? `h_${idx}` : `h_${idx}_dup_${count}`, kind: 'horizontal', lineId: `l${idx}` });
@@ -152,7 +243,7 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
   }
   const seenV = new Map<number, number>();
   for (const idx of shape.hv?.v ?? []) {
-    if (idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx]) {
+    if (isValidIndex(idx, n) && isLine(idx)) {
       const count = seenV.get(idx) ?? 0;
       seenV.set(idx, count + 1);
       constraints.push({ id: count === 0 ? `v_${idx}` : `v_${idx}_dup_${count}`, kind: 'vertical', lineId: `l${idx}` });
@@ -160,18 +251,18 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
   }
   for (const [k, val] of Object.entries(shape.lengths ?? {})) {
     const idx = Number(k);
-    if (Number.isInteger(idx) && idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx] && Number.isFinite(val)) {
+    if (isValidIndex(idx, n) && isLine(idx) && isFiniteCoord(val) && val > 0) {
       constraints.push({ id: `len_${idx}`, kind: 'length', lineId: `l${idx}`, value: val });
     }
   }
   for (const [k, val] of Object.entries(shape.radii ?? {})) {
     const idx = Number(k);
-    if (Number.isInteger(idx) && idx >= 0 && idx < n && isArc[idx] && Number.isFinite(val)) {
+    if (isValidIndex(idx, n) && isArc[idx] && isFiniteCoord(val) && val > 0) {
       constraints.push({ id: `rad_${idx}`, kind: 'arc-radius', arcId: `a${idx}`, value: val });
     }
   }
   for (const v of shape.tangents ?? []) {
-    if (!Number.isInteger(v) || v < 0 || v >= n) continue;
+    if (!isValidIndex(v, n)) continue;
     const prev = (v - 1 + n) % n;
     if (isBezier[prev] || isBezier[v]) continue;
     if (isArc[prev] && !isArc[v]) {
@@ -182,35 +273,138 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
       constraints.push({ id: `tan_${v}`, kind: 'tangent-arc-arc', arcA: `a${prev}`, arcB: `a${v}` });
     }
   }
+  for (const [pairIdx, pair] of (shape.equalRadii ?? []).entries()) {
+    const a = pair?.[0], b = pair?.[1];
+    if (isValidIndex(a, n) && isValidIndex(b, n) && a !== b && isArc[a] && isArc[b]) {
+      constraints.push({
+        id: `eqr_${pairIdx}_${a}_${b}`,
+        kind: 'equal-length',
+        lineA: ensureArcRadiusLine(a),
+        lineB: ensureArcRadiusLine(b),
+      });
+    }
+  }
+  for (const [pairIdx, pair] of (shape.concentric ?? []).entries()) {
+    const a = pair?.[0], b = pair?.[1];
+    if (isValidIndex(a, n) && isValidIndex(b, n) && a !== b && isArc[a] && isArc[b]) {
+      constraints.push({
+        id: `conc_${pairIdx}_${a}_${b}`,
+        kind: 'coincident',
+        pointA: `ac${a}`,
+        pointB: `ac${b}`,
+      });
+    }
+  }
   for (const [rIdx, rule] of (shape.rules ?? []).entries()) {
     switch (rule.kind) {
       case 'fix':
-        constraints.push({ id: `rule_fix_${rIdx}`, kind: 'fixed', pointId: `p${rule.point}`, x: rule.at[0], y: rule.at[1] });
+        if (isValidIndex(rule.point, n) && Array.isArray(rule.at) && isFiniteCoord(rule.at[0]) && isFiniteCoord(rule.at[1])) {
+          constraints.push({ id: `rule_fix_${rIdx}`, kind: 'fixed', pointId: `p${rule.point}`, x: rule.at[0], y: rule.at[1] });
+        }
         break;
       case 'equal':
-        if (!isArc[rule.a] && !isArc[rule.b] && !isBezier[rule.a] && !isBezier[rule.b]) {
-          constraints.push({ id: `rule_eq_${rIdx}`, kind: 'equal-length', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
+        if (isValidIndex(rule.a, n) && isValidIndex(rule.b, n) && rule.a !== rule.b) {
+          if (isLine(rule.a) && isLine(rule.b)) {
+            constraints.push({ id: `rule_eq_${rIdx}`, kind: 'equal-length', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
+          } else if (isArc[rule.a] && isArc[rule.b]) {
+            constraints.push({
+              id: `rule_eqr_${rIdx}`,
+              kind: 'equal-length',
+              lineA: ensureArcRadiusLine(rule.a),
+              lineB: ensureArcRadiusLine(rule.b),
+            });
+          }
         }
         break;
       case 'parallel':
-        if (!isArc[rule.a] && !isArc[rule.b] && !isBezier[rule.a] && !isBezier[rule.b]) {
+        if (isValidIndex(rule.a, n) && isValidIndex(rule.b, n) && rule.a !== rule.b && isLine(rule.a) && isLine(rule.b)) {
           constraints.push({ id: `rule_par_${rIdx}`, kind: 'parallel', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
         }
         break;
       case 'perpendicular':
-        if (!isArc[rule.a] && !isArc[rule.b] && !isBezier[rule.a] && !isBezier[rule.b]) {
+        if (isValidIndex(rule.a, n) && isValidIndex(rule.b, n) && rule.a !== rule.b && isLine(rule.a) && isLine(rule.b)) {
           constraints.push({ id: `rule_perp_${rIdx}`, kind: 'perpendicular', lineA: `l${rule.a}`, lineB: `l${rule.b}` });
         }
         break;
       case 'distance':
-        constraints.push({ id: `rule_dist_${rIdx}`, kind: 'distance', pointA: `p${rule.a}`, pointB: `p${rule.b}`, value: rule.value });
+        if (isValidIndex(rule.a, n) && isValidIndex(rule.b, n) && rule.a !== rule.b && isFiniteCoord(rule.value) && rule.value > 0) {
+          constraints.push({ id: `rule_dist_${rIdx}`, kind: 'distance', pointA: `p${rule.a}`, pointB: `p${rule.b}`, value: rule.value });
+        }
+        break;
+      case 'angle':
+        if (
+          isValidIndex(rule.a, n) && isValidIndex(rule.b, n) && rule.a !== rule.b
+          && isLine(rule.a) && isLine(rule.b)
+          && isFiniteCoord(rule.value) && rule.value > 0 && rule.value < 180
+        ) {
+          constraints.push({
+            id: `rule_ang_${rIdx}`,
+            kind: 'angle',
+            lineA: `l${rule.a}`,
+            lineB: `l${rule.b}`,
+            value: (rule.value * Math.PI) / 180,
+          });
+        }
+        break;
+      case 'coincident':
+        if (isValidIndex(rule.point, n) && isValidIndex(rule.arc, n) && isArc[rule.arc]) {
+          constraints.push({ id: `rule_coinc_${rIdx}`, kind: 'coincident', pointA: `p${rule.point}`, pointB: `ac${rule.arc}` });
+        }
+        break;
+      case 'symmetric':
+        if (isValidIndex(rule.a, n) && isValidIndex(rule.b, n) && rule.a !== rule.b && isValidIndex(rule.line, n) && isLine(rule.line)) {
+          constraints.push({ id: `rule_sym_${rIdx}`, kind: 'symmetric', pointA: `p${rule.a}`, pointB: `p${rule.b}`, axisLineId: `l${rule.line}` });
+        }
+        break;
+      case 'cconc':
+        if (isValidIndex(rule.a, circleCount) && isValidIndex(rule.b, circleCount) && rule.a !== rule.b && validCircle[rule.a] && validCircle[rule.b]) {
+          constraints.push({ id: `rule_cconc_${rIdx}`, kind: 'concentric', circleA: `c${rule.a}`, circleB: `c${rule.b}` });
+        }
+        break;
+      case 'carcconc':
+        if (isValidIndex(rule.arc, n) && isArc[rule.arc] && isValidIndex(rule.circle, circleCount) && validCircle[rule.circle]) {
+          constraints.push({ id: `rule_carcconc_${rIdx}`, kind: 'coincident', pointA: `ac${rule.arc}`, pointB: `kc${rule.circle}` });
+        }
+        break;
+      case 'ctan':
+        if (isValidIndex(rule.edge, n) && isLine(rule.edge) && isValidIndex(rule.circle, circleCount) && validCircle[rule.circle]) {
+          constraints.push({ id: `rule_ctan_${rIdx}`, kind: 'tangent-line-circle', lineId: `l${rule.edge}`, circleId: `c${rule.circle}` });
+        }
+        break;
+      case 'cctan':
+        if (isValidIndex(rule.a, circleCount) && isValidIndex(rule.b, circleCount) && rule.a !== rule.b && validCircle[rule.a] && validCircle[rule.b]) {
+          constraints.push({ id: `rule_cctan_${rIdx}`, kind: 'tangent-circle-circle', circleA: `c${rule.a}`, circleB: `c${rule.b}` });
+        }
+        break;
+      case 'csym':
+        if (
+          isValidIndex(rule.a, circleCount) && isValidIndex(rule.b, circleCount) && rule.a !== rule.b
+          && validCircle[rule.a] && validCircle[rule.b]
+          && isValidIndex(rule.line, n) && isLine(rule.line)
+        ) {
+          constraints.push({ id: `rule_csym_${rIdx}`, kind: 'symmetric', pointA: `kc${rule.a}`, pointB: `kc${rule.b}`, axisLineId: `l${rule.line}` });
+        }
+        break;
+      case 'cdist':
+        if (isValidIndex(rule.a, n) && isValidIndex(rule.circle, circleCount) && validCircle[rule.circle] && isFiniteCoord(rule.value) && rule.value > 0) {
+          constraints.push({ id: `rule_cdist_${rIdx}`, kind: 'distance', pointA: `p${rule.a}`, pointB: `kc${rule.circle}`, value: rule.value });
+        }
+        break;
+      case 'ccdist':
+        if (
+          isValidIndex(rule.a, circleCount) && isValidIndex(rule.b, circleCount) && rule.a !== rule.b
+          && validCircle[rule.a] && validCircle[rule.b]
+          && isFiniteCoord(rule.value) && rule.value > 0
+        ) {
+          constraints.push({ id: `rule_ccdist_${rIdx}`, kind: 'distance', pointA: `kc${rule.a}`, pointB: `kc${rule.b}`, value: rule.value });
+        }
         break;
       default:
         break;
     }
   }
 
-  return { points, lines, arcs, constraints };
+  return { points, lines, ...(circles.length > 0 ? { circles } : {}), arcs, constraints };
 }
 
 /**
@@ -222,11 +416,27 @@ export function solvePolygonWithGcs(
   drag?: { readonly pointIndex: number; readonly target: P2; readonly weight?: number },
 ): GcsPolygonBridgeResult {
   const t0 = performance.now();
+  if (hasNonFinitePolygonInput(shape, drag)) {
+    return {
+      shape,
+      gcs: makeNonConvergedGcsResult2(),
+      elapsedMs: performance.now() - t0,
+    };
+  }
   const sketch = polygonToGcsSketch(shape);
   const dragTargets: GcsDragTarget2[] | undefined = drag
     ? [{ pointId: `p${drag.pointIndex}`, x: drag.target[0], y: drag.target[1], weight: drag.weight ?? 1e-2 }]
     : undefined;
-  const gcs = solveGcs2D(sketch, dragTargets ? { drag: dragTargets } : {});
+  let gcs: GcsSolveResult2;
+  try {
+    gcs = solveGcs2D(sketch, dragTargets ? { drag: dragTargets } : {});
+  } catch {
+    return {
+      shape,
+      gcs: makeNonConvergedGcsResult2(),
+      elapsedMs: performance.now() - t0,
+    };
+  }
   const ptById = new Map(gcs.points.map(p => [p.id, p]));
   const n = shape.points.length;
   const nextPoints: P2[] = shape.points.map((orig, i) => {
@@ -260,6 +470,19 @@ export function solvePolygonWithGcs(
       })
     : undefined;
 
+  const nextCircles = shape.circles
+    ? shape.circles.map((orig, j) => {
+        const solvedCenter = ptById.get(`kc${j}`);
+        const solvedCircle = gcs.circles.find(c => c.id === `c${j}`);
+        if (!solvedCenter && !solvedCircle) return orig;
+        return {
+          ...orig,
+          c: solvedCenter ? [solvedCenter.x, solvedCenter.y] as [number, number] : orig.c,
+          r: solvedCircle && isFiniteCoord(solvedCircle.radius) && solvedCircle.radius > 0 ? solvedCircle.radius : orig.r,
+        };
+      })
+    : undefined;
+
   const elapsedMs = performance.now() - t0;
   return {
     shape: {
@@ -267,6 +490,7 @@ export function solvePolygonWithGcs(
       points: nextPoints,
       ...(nextBulges ? { bulges: nextBulges } : {}),
       ...(nextBeziers ? { beziers: nextBeziers } : {}),
+      ...(nextCircles ? { circles: nextCircles } : {}),
     },
     gcs,
     elapsedMs,
@@ -279,6 +503,23 @@ export function solvePolygonWithGcs(
  */
 export function diagnoseSketchWithGcs(shape: SketchShape | null): GcsSketchDiagnostics | null {
   if (shape?.kind !== 'polygon' || !shape.closed || shape.pending) return null;
+  if (hasNonFinitePolygonInput(shape)) {
+    return {
+      status: 'conflicting',
+      dof: 0,
+      rank: 0,
+      unknownCount: 0,
+      componentCount: 0,
+      converged: false,
+      maxResidual: Infinity,
+      redundantConstraintIds: EMPTY_STRING_LIST,
+      conflictingConstraintIds: EMPTY_STRING_LIST,
+      underConstrainedPointIndices: [],
+      vertexFreedoms: [],
+      minimalConflictingIds: EMPTY_STRING_LIST,
+      singleRemovalFixes: EMPTY_STRING_LIST,
+    };
+  }
   const sketch = polygonToGcsSketch(shape);
   const nullspace = analyzeGcsDofNullspace(sketch);
   const gcs = nullspace.solved;

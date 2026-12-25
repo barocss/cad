@@ -724,6 +724,39 @@ export function migrateLegacySketchToGraph(
         }
       }
 
+      // Attached circles + derived pattern circles (nested bores/bosses inside closed polygon)
+      const circleEdgeIds: (string | null)[] = [];
+      if (s.closed) {
+        const directCircles = s.circles ?? [];
+        for (let ci = 0; ci < directCircles.length; ci++) {
+          const circ = directCircles[ci];
+          if (!(circ.r > GEOM_EPS)) {
+            circleEdgeIds.push(null);
+            continue;
+          }
+          const v0 = findOrCreateVertex(vertices, [circ.c[0] + circ.r, circ.c[1]], weldTol);
+          const v1 = findOrCreateVertex(vertices, [circ.c[0] - circ.r, circ.c[1]], weldTol);
+          vertexIdMap[`${si}:c${ci}:0`] = v0;
+          vertexIdMap[`${si}:c${ci}:1`] = v1;
+          const baseCid = s.circleIds?.[ci];
+          const ce0 = pushEdge(si, segCount + ci * 2, baseCid, { startVertexId: v0, endVertexId: v1, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
+          pushEdge(si, segCount + ci * 2 + 1, baseCid ? `${baseCid}#2` : undefined, { startVertexId: v1, endVertexId: v0, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
+          circleEdgeIds.push(ce0);
+        }
+        const patternCircles = derivedPatternCircles(s);
+        for (let pi = 0; pi < patternCircles.length; pi++) {
+          const circ = patternCircles[pi];
+          if (!(circ.r > GEOM_EPS)) continue;
+          const v0 = findOrCreateVertex(vertices, [circ.c[0] + circ.r, circ.c[1]], weldTol);
+          const v1 = findOrCreateVertex(vertices, [circ.c[0] - circ.r, circ.c[1]], weldTol);
+          const baseIdx = segCount + (directCircles.length + pi) * 2;
+          vertexIdMap[`${si}:pc${pi}:0`] = v0;
+          vertexIdMap[`${si}:pc${pi}:1`] = v1;
+          pushEdge(si, baseIdx, circ.sideId, { startVertexId: v0, endVertexId: v1, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
+          pushEdge(si, baseIdx + 1, circ.sideId ? `${circ.sideId}#2` : undefined, { startVertexId: v1, endVertexId: v0, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
+        }
+      }
+
       // Remap legacy polygon constraints & driving dimensions via stable migrated IDs.
       const hasExplicitFix = (s.rules ?? []).some(r => r.kind === 'fix');
       const hasAnyConstraints = Boolean(
@@ -731,7 +764,9 @@ export function migrateLegacySketchToGraph(
         || (s.radii && Object.keys(s.radii).length > 0)
         || (s.hv && (s.hv.h.length > 0 || s.hv.v.length > 0))
         || (s.rules && s.rules.length > 0)
-        || (s.tangents && s.tangents.length > 0),
+        || (s.tangents && s.tangents.length > 0)
+        || (s.equalRadii && s.equalRadii.length > 0)
+        || (s.concentric && s.concentric.length > 0),
       );
       if (!isConstruction && anchorPrimitives && hasAnyConstraints && !hasExplicitFix && polyVerts.length > 0) {
         pushConstraint(`${si}:poly:fix0`, { kind: 'fixed', vertexId: polyVerts[0], x: pts[0][0], y: pts[0][1] });
@@ -773,11 +808,41 @@ export function migrateLegacySketchToGraph(
           }
         }
       }
+      if (s.equalRadii) {
+        for (let eqi = 0; eqi < s.equalRadii.length; eqi++) {
+          const eqPair: readonly [number, number] | undefined = s.equalRadii[eqi];
+          const key = `${si}:eqr:${eqi}`;
+          const a = eqPair?.[0];
+          const b = eqPair?.[1];
+          const ea = typeof a === 'number' && Number.isInteger(a) ? polyEdges[a] : null;
+          const eb = typeof b === 'number' && Number.isInteger(b) ? polyEdges[b] : null;
+          if (ea && eb && a !== b && edgeKinds[a] === 'arc' && edgeKinds[b] === 'arc') {
+            pushConstraint(key, { kind: 'equal_radius', segmentAId: ea, segmentBId: eb });
+          } else {
+            skippedConstraintKeys.push(`${key}:equalRadii`);
+          }
+        }
+      }
+      if (s.concentric) {
+        for (let ci = 0; ci < s.concentric.length; ci++) {
+          const concPair: readonly [number, number] | undefined = s.concentric[ci];
+          const key = `${si}:conc:${ci}`;
+          const a = concPair?.[0];
+          const b = concPair?.[1];
+          const ea = typeof a === 'number' && Number.isInteger(a) ? polyEdges[a] : null;
+          const eb = typeof b === 'number' && Number.isInteger(b) ? polyEdges[b] : null;
+          if (ea && eb && a !== b && edgeKinds[a] === 'arc' && edgeKinds[b] === 'arc') {
+            pushConstraint(key, { kind: 'concentric', segmentAId: ea, segmentBId: eb });
+          } else {
+            skippedConstraintKeys.push(`${key}:concentric`);
+          }
+        }
+      }
       if (s.rules) {
         for (let ri = 0; ri < s.rules.length; ri++) {
           const r = s.rules[ri];
           const key = `${si}:rule:${ri}`;
-          if (r.kind === 'fix' && polyVerts[r.point]) {
+          if (r.kind === 'fix' && polyVerts[r.point] && Number.isFinite(r.at[0]) && Number.isFinite(r.at[1])) {
             pushConstraint(key, { kind: 'fixed', vertexId: polyVerts[r.point], x: r.at[0], y: r.at[1] });
           } else if (r.kind === 'parallel' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'line' && edgeKinds[r.b] === 'line') {
             pushConstraint(key, { kind: 'parallel', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]! });
@@ -787,43 +852,25 @@ export function migrateLegacySketchToGraph(
             pushConstraint(key, { kind: 'equal_length', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]! });
           } else if (r.kind === 'equal' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'arc' && edgeKinds[r.b] === 'arc') {
             pushConstraint(key, { kind: 'equal_radius', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]! });
-          } else if (r.kind === 'distance' && polyVerts[r.a] && polyVerts[r.b] && r.value > 0) {
+          } else if (r.kind === 'distance' && polyVerts[r.a] && polyVerts[r.b] && Number.isFinite(r.value) && r.value > 0) {
             pushConstraint(key, { kind: 'distance', aVertexId: polyVerts[r.a], bVertexId: polyVerts[r.b], value: r.value });
-          } else if (r.kind === 'angle' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'line' && edgeKinds[r.b] === 'line') {
+          } else if (r.kind === 'angle' && polyEdges[r.a] && polyEdges[r.b] && edgeKinds[r.a] === 'line' && edgeKinds[r.b] === 'line' && Number.isFinite(r.value)) {
             pushConstraint(key, { kind: 'angle', segmentAId: polyEdges[r.a]!, segmentBId: polyEdges[r.b]!, value: r.value });
           } else if (r.kind === 'symmetric' && polyVerts[r.a] && polyVerts[r.b] && polyEdges[r.line] && edgeKinds[r.line] === 'line') {
             pushConstraint(key, { kind: 'symmetric', aVertexId: polyVerts[r.a], bVertexId: polyVerts[r.b], axisSegmentId: polyEdges[r.line]! });
+          } else if (r.kind === 'cconc' && circleEdgeIds[r.a] && circleEdgeIds[r.b] && r.a !== r.b) {
+            pushConstraint(key, { kind: 'concentric', segmentAId: circleEdgeIds[r.a]!, segmentBId: circleEdgeIds[r.b]! });
+          } else if (r.kind === 'carcconc' && polyEdges[r.arc] && edgeKinds[r.arc] === 'arc' && circleEdgeIds[r.circle]) {
+            pushConstraint(key, { kind: 'concentric', segmentAId: polyEdges[r.arc]!, segmentBId: circleEdgeIds[r.circle]! });
+          } else if (r.kind === 'ctan' && polyEdges[r.edge] && edgeKinds[r.edge] === 'line' && circleEdgeIds[r.circle]) {
+            pushConstraint(key, { kind: 'tangent', segmentAId: polyEdges[r.edge]!, segmentBId: circleEdgeIds[r.circle]! });
+          } else if (r.kind === 'actan' && polyEdges[r.arc] && edgeKinds[r.arc] === 'arc' && circleEdgeIds[r.circle]) {
+            pushConstraint(key, { kind: 'tangent', segmentAId: polyEdges[r.arc]!, segmentBId: circleEdgeIds[r.circle]! });
+          } else if (r.kind === 'cctan' && circleEdgeIds[r.a] && circleEdgeIds[r.b] && r.a !== r.b) {
+            pushConstraint(key, { kind: 'tangent', segmentAId: circleEdgeIds[r.a]!, segmentBId: circleEdgeIds[r.b]! });
           } else {
             skippedConstraintKeys.push(`${key}:${r.kind}`);
           }
-        }
-      }
-
-      // Attached circles + derived pattern circles (nested bores/bosses inside closed polygon)
-      if (s.closed) {
-        const directCircles = s.circles ?? [];
-        for (let ci = 0; ci < directCircles.length; ci++) {
-          const circ = directCircles[ci];
-          if (!(circ.r > GEOM_EPS)) continue;
-          const v0 = findOrCreateVertex(vertices, [circ.c[0] + circ.r, circ.c[1]], weldTol);
-          const v1 = findOrCreateVertex(vertices, [circ.c[0] - circ.r, circ.c[1]], weldTol);
-          vertexIdMap[`${si}:c${ci}:0`] = v0;
-          vertexIdMap[`${si}:c${ci}:1`] = v1;
-          const baseCid = s.circleIds?.[ci];
-          pushEdge(si, segCount + ci * 2, baseCid, { startVertexId: v0, endVertexId: v1, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
-          pushEdge(si, segCount + ci * 2 + 1, baseCid ? `${baseCid}#2` : undefined, { startVertexId: v1, endVertexId: v0, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
-        }
-        const patternCircles = derivedPatternCircles(s);
-        for (let pi = 0; pi < patternCircles.length; pi++) {
-          const circ = patternCircles[pi];
-          if (!(circ.r > GEOM_EPS)) continue;
-          const v0 = findOrCreateVertex(vertices, [circ.c[0] + circ.r, circ.c[1]], weldTol);
-          const v1 = findOrCreateVertex(vertices, [circ.c[0] - circ.r, circ.c[1]], weldTol);
-          const baseIdx = segCount + (directCircles.length + pi) * 2;
-          vertexIdMap[`${si}:pc${pi}:0`] = v0;
-          vertexIdMap[`${si}:pc${pi}:1`] = v1;
-          pushEdge(si, baseIdx, circ.sideId, { startVertexId: v0, endVertexId: v1, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
-          pushEdge(si, baseIdx + 1, circ.sideId ? `${circ.sideId}#2` : undefined, { startVertexId: v1, endVertexId: v0, kind: 'arc', bulge: 1, ...(isConstruction ? { construction: true } : {}) });
         }
       }
     }
