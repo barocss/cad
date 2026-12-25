@@ -208,7 +208,7 @@ function rackCheck(gear: SpurGearSpec, rack: SpurRackSpec, options: SpurRackPair
   const A = Math.sqrt(g.ra ** 2 - g.rb ** 2) - g.r * sa, rackSide = (k.addendum - x * m - dd) / sa, lo = Math.sqrt(Math.max(0, g.rs ** 2 - g.rb ** 2));
   // (A filleted rack's straight flank ends at its fillet: the gear's tip meets it no deeper than that, R12b.1b.)
   const gearSide = k.rootFillet ? Math.min(A, (k.rootFillet.flankEndDepth + x * m + dd) / sa) : A;
-  const pb = k.pitch * Math.cos(alpha), ideal = (A + rackSide) / pb, usable = (Math.max(0, gearSide) + Math.max(0, Math.min(rackSide, g.r * sa - lo))) / pb;
+  const pb = k.pitch * Math.cos(alpha), ideal = (A + rackSide) / pb, usable = Math.max(0, gearSide + Math.min(rackSide, g.r * sa - lo)) / pb;
   const epsB = Math.min(gear.faceWidth, rack.faceWidth) * Math.abs(Math.sin(g.beta)) / (Math.PI * m);
   // The sweep: the gear about (0, D), a tooth pointing down at θ 0 and turned by θ; the rack's pitch line y 0, a gap
   // centred under the gear at θ 0 and the phase, travelling r θ.

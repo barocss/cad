@@ -71,6 +71,14 @@ test('a rack meshing with a gear in the part model (R6a.5b): under it at r + x m
   }
   // A phase offset causing tooth collision is refused by part-gears (#5313).
   assert.throws(() => evaluateCadPart(D([g(7), k({ phase: 1 })])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[SELF_INTERSECTION\]/.test(e.message));
+  // A disengaged rack with an air gap (m=2, z=20, cd=26 => idealContactRatio < 0, usableContactRatio === 0) is refused (#5313).
+  const separatedCheck = checkSpurGearRack({ module: 2, teeth: 20, faceWidth: 10 }, { module: 2, teeth: 16, faceWidth: 10, height: 10 }, { centerDistance: 26, mode: 'verdict' });
+  assert.equal(separatedCheck.usableContactRatio, 0, `disengaged rack usableContactRatio must be 0, got ${separatedCheck.usableContactRatio}`);
+  assert.ok(separatedCheck.idealContactRatio < 0, `disengaged rack idealContactRatio must be < 0, got ${separatedCheck.idealContactRatio}`);
+  assert.throws(() => evaluateCadPart(D([
+    { id: 'dg', kind: 'spur-gear', module: 2, teeth: 20, faceWidth: 10 },
+    { id: 'dk', kind: 'spur-rack', teeth: 16, faceWidth: 10, height: 10, mesh: { gear: 'dg', centerDistance: 26 } },
+  ])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[MATE_INCOMPATIBLE\]/.test(e.message));
   // Turned half round about the pitch line's normal: the teeth face away.
   const okRack = evaluateCadPart(D([g(7), k()]));
   const away = { ...outputOf(okRack, 'k').rackPlacement, angle: outputOf(okRack, 'k').rackPlacement.angle + Math.PI };

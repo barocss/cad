@@ -274,8 +274,8 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
         if (rackChk!.sweep.interference) {
           fail('GEOMETRY', `[SELF_INTERSECTION] rack teeth intersect ${String(mesh.gear)} at ${rackChk!.sweep.at.toFixed(2)}° (phase ${rackChk!.rackPhase.toFixed(3)} mm)`);
         }
-        if (!(rackChk!.usableContactRatio > 0)) {
-          fail('GEOMETRY', `[MATE_INCOMPATIBLE] rack does not engage ${String(mesh.gear)} (usable contact ratio ${rackChk!.usableContactRatio.toFixed(3)})`);
+        if (!(rackChk!.usableContactRatio > 0) || !(rackChk!.idealContactRatio > 0)) {
+          fail('GEOMETRY', `[MATE_INCOMPATIBLE] rack does not engage ${String(mesh.gear)} (usable contact ratio ${rackChk!.usableContactRatio.toFixed(3)}, ideal ${rackChk!.idealContactRatio.toFixed(3)})`);
         }
       } else {
         place = { spec, origin: f.origin === undefined ? [0, 0] : xy(f.origin as CadPartPoint2, 'origin'), angle: ((f.angle as number | undefined) ?? 0) * Math.PI / 180, from: f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from') };
