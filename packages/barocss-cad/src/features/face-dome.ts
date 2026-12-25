@@ -9,7 +9,10 @@ import { linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep, type Brep, type BrepBuildInput,
 } from '../brep/brep-core.js';
+import { revolveProfile } from '../brep/revolve.js';
+import { transformBrep } from '../brep/brep-transform.js';
 import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
+import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { Point } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
@@ -583,6 +586,63 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
     rRimSum += Math.hypot(rimPts[i][0] - c2[0], rimPts[i][1] - c2[1]);
   }
   const rRef = rRimSum / K;
+  const sgn = direction === 'convex' ? 1 : -1;
+
+  // Smooth circular rim: emit an exact rational NURBS surface of revolution (analytic sphere for
+  // spherical caps, exact rational quadratic NURBS ellipsoid for elliptical caps) with zero facets.
+  const isCircularRim = continuous && K >= 12 && rimPts.every(
+    p => Math.abs(Math.hypot(p[0] - c2[0], p[1] - c2[1]) - rRef) <= Math.max(1e-2, 5e-3 * rRef),
+  );
+  if (isCircularRim) {
+    const useExactSphere = shape === 'spherical' && h <= rRef * 0.995;
+    const meridianSeg: ProfileSegmentInput = useExactSphere
+      ? (() => {
+          const Rs = (rRef * rRef + h * h) / (2 * h);
+          return {
+            kind: 'arc',
+            start: [rRef, 0] as const,
+            center: [0, h - Rs] as const,
+            direction: 'ccw' as const,
+          };
+        })()
+      : {
+          kind: 'nurbs',
+          start: [rRef, 0] as const,
+          degree: 2,
+          knots: [0, 0, 0, 1, 1, 1],
+          controlPoints: [[rRef, 0], [rRef, h], [0, h]],
+          weights: [1, Math.SQRT1_2, 1],
+        };
+    const profile: ProfileSegmentInput[] = [
+      { kind: 'line', start: [0, -embed] },
+      { kind: 'line', start: [rRef, -embed] },
+      meridianSeg,
+      { kind: 'line', start: [0, h] },
+    ];
+    const revolved = revolveProfile({
+      id,
+      profile,
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+    // Map revolved coordinates (X_rev=radial, Y_rev=axial, Z_rev) into local face frame (u, v, w):
+    // Both matrices have det = +1, preserving outward surface orientation for convex (+Z) and concave (-Z).
+    const placed = transformBrep(revolved, {
+      matrix: sgn > 0
+        ? [1, 0, 0, 0, 0, -1, 0, 1, 0]
+        : [1, 0, 0, 0, 0, 1, 0, -1, 0],
+      offset: [c2[0], c2[1], 0],
+    });
+    const brep: Brep = { ...placed, source: { family: 'face-dome', id } };
+    const check = checkBrep(brep, { strict: true });
+    if (!check.valid) {
+      throw new FaceDomeError(
+        'GEOMETRY',
+        `circular NURBS dome produced invalid B-rep (${check.issues.slice(0, 3).join('; ')})`,
+      );
+    }
+    return { brep, faceArea };
+  }
 
   // Dome height law z(t) for radial fraction t in [0, 1] (t=1 at rim -> z=0, t=0 at apex -> z=h)
   const zOfT = (t: number): number => {
@@ -598,7 +658,6 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
     return zArc * (h / hEff);
   };
 
-  const sgn = direction === 'convex' ? 1 : -1;
   const tol = linearToleranceMM(Math.max(rRef * 2, h, 20));
   const M = continuous ? 6 : 2;
 

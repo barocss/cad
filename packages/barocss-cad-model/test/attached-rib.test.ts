@@ -182,3 +182,51 @@ test('attached Rib: a named stock thickness remains live without rewriting autho
     assert.deepEqual(changed.nodes[2], original.nodes[2]);
   }
 });
+
+test('#5372: Rib attached to open-top shell inner floor binds to floor Z=2.5 (not top Z=28) and tracks shell thickness edits', () => {
+  const XY_PLANE = { origin: [0, 0, 0] as const, normal: [0, 0, 1] as const, xAxis: [1, 0, 0] as const };
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60], plane: XY_PLANE });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 28 });
+  doc = withNode(doc, { kind: 'shell', parent: { node: 1, side: 'solid' }, open: ['n1.top'], thickness: 2.5 });
+
+  const shellEval = evaluateDoc(doc, 0);
+  assert.ok(shellEval.ok, shellEval.ok ? '' : shellEval.error.detail);
+  const shellVol = shellEval.bodies[0].volume!;
+  // Locate the inner floor face (normal +Z, centroid Z = 2.5)
+  const floorFaceIdx = shellEval.bodies[0].mesh.faces.findIndex(
+    f => f.kind === 'plane' && f.normal[2] > 0.99 && Math.abs(f.centroid[2] - 2.5) < 0.05,
+  );
+  assert.ok(floorFaceIdx >= 0, 'expected to find shell inner floor face at Z=2.5');
+
+  const ribCmd = commandById('rib')!;
+  const ctx = {
+    doc,
+    bodies: shellEval.bodies,
+    selection: { faces: [{ body: 0, face: floorFaceIdx }], edges: [], bodies: [] },
+  };
+  assert.equal(ribCmd.available(ctx).ok, true, 'Rib command must be available on shell inner floor face');
+  const stepText = ribCmd.steps!(ctx)[0]?.text ?? '';
+  assert.ok(!stepText.includes('n1.top'), `Rib must bind to shell floor, not n1.top (got "${stepText}")`);
+
+  const defaults = ribCmd.defaults!(ctx);
+  const withRib = ribCmd.build(ctx, { ...defaults, length: 20, width: 2, height: 5, x: 40, y: 30 });
+  const ribEval = evaluateDoc(withRib, 0);
+  assert.ok(ribEval.ok, ribEval.ok ? '' : ribEval.error.detail);
+  const maxZ = ribEval.bodies[0].mesh.bounds.max[2];
+  assert.ok(Math.abs(maxZ - 28) < 1e-6, `Rib on shell floor must stay inside housing (maxZ=28), got ${maxZ}`);
+  // Added volume must be exact 20 * 2 * 5 = 200 mm³
+  near(ribEval.bodies[0].volume!, shellVol + 200);
+  const res = outcome(withRib);
+  near(res.mass.volume, shellVol + 200);
+
+  // Parametric update: changing shell wall thickness from 2.5 -> 3.5 mm moves rib floor attachment to Z=3.5 -> [2.5, 8.5]
+  const thicker = structuredClone(withRib);
+  assert.ok(thicker.nodes[2].kind === 'shell');
+  thicker.nodes[2].thickness = 3.5;
+  const thickerEval = evaluateDoc(thicker, 0);
+  assert.ok(thickerEval.ok, thickerEval.ok ? '' : thickerEval.error.detail);
+  assert.ok(Math.abs(thickerEval.bodies[0].mesh.bounds.max[2] - 28) < 1e-6, 'maxZ must remain 28 after shell thickness edit');
+  const loweredRib = toPartDocument(thicker).features.at(-1);
+  assert.ok(loweredRib?.kind === 'rib');
+  assert.ok(Math.abs((loweredRib.min as number[])[2] - 2.5) < 1e-6 && Math.abs((loweredRib.max as number[])[2] - 8.5) < 1e-6);
+});

@@ -69,4 +69,96 @@ describe('Sheet -> Form -> Louver kernel feature (#2535)', () => {
       { id: 'bad', kind: 'sheet-louver', target: 'pl', face: 'pl.top', center: [60, 40], length: 24, width: 8, height: 1.2 },
     ])), /open mouth/i);
   });
+
+  it('#5372: refuses louver, bridge-lance, and bead encroaching into 90° bend tangent clearance zone and accepts clear placement', () => {
+    // 60x40x1.5 mm sheet (R1.5, K0.5) with two adjacent 90° flanges (20 mm)
+    const bentBase = [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'pl', kind: 'sheet-base', sketch: 'sk', thickness: 1.5, bendRadius: 1.5, kFactor: 0.5 },
+      { id: 'fl1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side0|pl.top', length: 20, angle: 90, radius: 1.5 },
+      { id: 'fl2', kind: 'sheet-flange', target: 'fl1', edge: 'pl.side3|pl.top', length: 20, angle: 90, radius: 1.5 },
+    ];
+    const bentRes = evaluateCadPart(partDoc(bentBase));
+    assert.equal(checkBrep(bentRes.outputs[0].brep, { strict: true }).valid, true);
+
+    // 3-row louver (24x8x4, spacing 12) centered at [30, 17] puts row 0 at y=[1, 9] — within 1 mm of the bottom bend tangent line (min clearance 3.0 mm)
+    assert.throws(
+      () => evaluateCadPart(partDoc([
+        ...bentBase,
+        {
+          id: 'lv_bad',
+          kind: 'sheet-louver',
+          target: 'fl2',
+          face: 'pl.top',
+          center: [30, 17],
+          length: 24,
+          width: 8,
+          height: 4,
+          count: 3,
+          spacing: 12,
+          angle: 0,
+          direction: 'up',
+        },
+      ])),
+      err => err?.code === 'SHEET_BEND_CLEARANCE' && /SHEET_BEND_CLEARANCE/.test(err.message),
+    );
+
+    // Bridge-lance placed within 1.5 mm of the bottom bend tangent line must also refuse with SHEET_BEND_CLEARANCE
+    assert.throws(
+      () => evaluateCadPart(partDoc([
+        ...bentBase,
+        {
+          id: 'bl_bad',
+          kind: 'sheet-bridge-lance',
+          target: 'fl2',
+          face: 'pl.top',
+          center: [30, 5.5],
+          length: 20,
+          width: 6,
+          height: 4,
+          count: 1,
+          direction: 'up',
+        },
+      ])),
+      err => err?.code === 'SHEET_BEND_CLEARANCE' && /SHEET_BEND_CLEARANCE/.test(err.message),
+    );
+
+    // Bead running 1.5 mm from the bottom bend tangent line must also refuse with SHEET_BEND_CLEARANCE
+    assert.throws(
+      () => evaluateCadPart(partDoc([
+        ...bentBase,
+        {
+          id: 'bd_bad',
+          kind: 'sheet-bead',
+          target: 'fl2',
+          face: 'pl.top',
+          path: [[15, 4.0], [45, 4.0]],
+          width: 4,
+          depth: 2,
+          direction: 'up',
+        },
+      ])),
+      err => err?.code === 'SHEET_BEND_CLEARANCE' && /SHEET_BEND_CLEARANCE/.test(err.message),
+    );
+
+    // Clear placement: 2-row louver centered at [32, 22] (y in [12, 32], x in [20, 44] — >= 12 mm from both bends) must succeed strict
+    const okRes = evaluateCadPart(partDoc([
+      ...bentBase,
+      {
+        id: 'lv_ok',
+        kind: 'sheet-louver',
+        target: 'fl2',
+        face: 'pl.top',
+        center: [32, 22],
+        length: 24,
+        width: 8,
+        height: 4,
+        count: 2,
+        spacing: 12,
+        angle: 0,
+        direction: 'up',
+      },
+    ]));
+    assert.equal(checkBrep(okRes.outputs[0].brep, { strict: true }).valid, true);
+  });
 });

@@ -493,25 +493,6 @@ function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
   ];
 }
 
-/** Build a closed CCW rotated rectangle profile in XY. */
-function rotatedRectProfile(
-  cx: number,
-  cy: number,
-  dir: XY,
-  alongMin: number,
-  alongMax: number,
-  halfThick: number,
-): ProfileSegmentInput[] {
-  const perp: XY = [-dir[1], dir[0]];
-  const pt = (a: number, b: number): XY => [cx + dir[0] * a + perp[0] * b, cy + dir[1] * a + perp[1] * b];
-  return [
-    { kind: 'line', start: pt(alongMin, -halfThick) },
-    { kind: 'line', start: pt(alongMax, -halfThick) },
-    { kind: 'line', start: pt(alongMax, halfThick) },
-    { kind: 'line', start: pt(alongMin, halfThick) },
-  ];
-}
-
 /** Build a CCW CurveSegment2[] ring from polygon vertices. */
 function polyRing(pts: readonly XY[], tag?: string): CurveSegment2[] {
   const out: CurveSegment2[] = [];
@@ -649,6 +630,60 @@ export function buildMountingBossTools(
     if (!(ribLength >= 0.1)) fail('PARAMETER', 'mounting boss ribLength must be at least 0.1 mm');
   }
 
+  // Extract host face 2D boundary so radial stiffening ribs are clipped cleanly to the host face
+  // (e.g. terminating at an enclosure's inner walls instead of protruding through outer walls).
+  const faceLoops = ribCount > 0 ? extractFaceLoops2D(brep, frame) : { outer: [], inner: [] };
+  const faceOuterCCW = faceLoops.outer.map(ensureCCW);
+  const faceInnerCCW = faceLoops.inner.map(ensureCCW);
+  const faceTol = faceOuterCCW.length ? curveTolerance([...faceOuterCCW, ...faceInnerCCW]) : 1e-4;
+  const faceRegions: CurveRegion2[] = faceOuterCCW.length
+    ? (faceInnerCCW.length
+        ? booleanCurveRegions(faceOuterCCW, faceInnerCCW, 'difference', faceTol)
+        : faceOuterCCW.map(o => ({ outer: o, holes: [] as CurveSegment2[][] })))
+    : [];
+  const faceRings = ringsOf(faceRegions);
+
+  const clipRibToHostFace = (
+    cx: number,
+    cy: number,
+    dir: XY,
+    alongMin: number,
+    alongMax: number,
+    halfThick: number,
+  ): CurveRegion2[] => {
+    const perp: XY = [-dir[1], dir[0]];
+    const pt = (a: number, b: number): XY => [cx + dir[0] * a + perp[0] * b, cy + dir[1] * a + perp[1] * b];
+    const ribRing = ensureCCW(polyRing([
+      pt(alongMin, -halfThick),
+      pt(alongMax, -halfThick),
+      pt(alongMax, halfThick),
+      pt(alongMin, halfThick),
+    ]));
+    if (!faceRings.length) return [{ outer: ribRing, holes: [] }];
+    const clipped = booleanCurveRegions([ribRing], faceRings, 'intersection', faceTol);
+    return clipped.filter(r => regionArea(r) > 1e-4);
+  };
+
+  const shiftRegions2D = (regions: readonly CurveRegion2[], dx: number, dy: number): CurveRegion2[] => {
+    const shiftSeg = (s: CurveSegment2): CurveSegment2 => {
+      if (s.kind === 'line') return { ...s, a: [s.a[0] + dx, s.a[1] + dy], b: [s.b[0] + dx, s.b[1] + dy] };
+      if (s.kind === 'arc') return { ...s, c: [s.c[0] + dx, s.c[1] + dy] };
+      const baseF = s.f;
+      return {
+        ...s,
+        f: (t: number): XY => {
+          const p = baseF(t);
+          return [p[0] + dx, p[1] + dy];
+        },
+        ...(s.nurbs ? { nurbs: { ...s.nurbs, controlPoints: s.nurbs.controlPoints.map(p => [p[0] + dx, p[1] + dy] as XY) } } : {}),
+      };
+    };
+    return regions.map(r => ({
+      outer: r.outer.map(shiftSeg),
+      holes: r.holes.map(h => h.map(shiftSeg)),
+    }));
+  };
+
   // Fast & exact upright prismatic path (0° draft on ±Z face of upright target).
   if (targetIsUpright && frame.cardinalAxis === 'z' && draftDeg === 0) {
     const z0 = frame.origin[2];
@@ -666,12 +701,14 @@ export function buildMountingBossTools(
       for (let k = 0; k < ribCount; k++) {
         const theta = baseAngle + (TAU * k) / ribCount;
         const dir: XY = [Math.cos(theta), Math.sin(theta)];
-        const ribPrism = prismaticFromProfile({
-          outer: rotatedRectProfile(center[0], center[1], dir, 0, outerRadius + ribLength, ribThickness / 2),
-          from: zRibLo,
-          height: ribHeight,
-          tag: `${at}.rib${k}`,
-        });
+        const clipped = clipRibToHostFace(center[0], center[1], dir, 0, outerRadius + ribLength, ribThickness / 2);
+        if (!clipped.length) continue;
+        const ribPrism = prismaticFromRegions(
+          retagRegions(clipped, `${at}.rib${k}`),
+          zRibLo,
+          zRibLo + ribHeight,
+          `${at}.rib${k}`,
+        );
         additive = booleanPrismatic(additive, ribPrism, 'union');
       }
     }
@@ -725,14 +762,17 @@ export function buildMountingBossTools(
     const rStart = clamp(holeRadius > 0 ? holeRadius * 0.5 : outerRadius * 0.25, 0.05, ribTopR * 0.35);
     const ribEmbed = Math.min(embed, ribHeight * 0.5);
     for (let k = 0; k < ribCount; k++) {
-      const theta = (baseAngle + (TAU * k) / ribCount) * frame.vSign;
-      const dir: XY = [Math.cos(theta), Math.sin(theta)];
-      const localRibPrism = prismaticFromProfile({
-        outer: rotatedRectProfile(0, 0, dir, rStart, outerRadius + ribLength, ribThickness / 2),
-        from: -ribEmbed,
-        height: ribHeight + ribEmbed,
-        tag: `${at}.rib${k}`,
-      });
+      const thetaUV = baseAngle + (TAU * k) / ribCount;
+      const dirUV: XY = [Math.cos(thetaUV), Math.sin(thetaUV)];
+      const clippedUV = clipRibToHostFace(center[0], center[1], dirUV, rStart, outerRadius + ribLength, ribThickness / 2);
+      if (!clippedUV.length) continue;
+      const localRegions = regionsToLocalFrame(shiftRegions2D(clippedUV, -center[0], -center[1]), frame.vSign);
+      const localRibPrism = prismaticFromRegions(
+        retagRegions(localRegions, `${at}.rib${k}`),
+        -ribEmbed,
+        ribHeight,
+        `${at}.rib${k}`,
+      );
       const localRib = brepFromPrismatic(localRibPrism, { id: `${at}_rib${k}` });
       ribs.push(transformBrep(localRib, placement));
     }
@@ -1808,7 +1848,7 @@ export function buildLivingHingeTools(
     }
   }
 
-  const { regions: faceRegions, tol, hasOuter } = faceRegions2D(brep, frame);
+  const { regions: faceRegions, hasOuter } = faceRegions2D(brep, frame);
   if (!hasOuter) fail('GEOMETRY', 'living-hinge host face has no outer boundary loop');
   if (!faceRegions.length) fail('GEOMETRY', 'living-hinge host face has zero area');
 

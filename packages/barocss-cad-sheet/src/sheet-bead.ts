@@ -11,6 +11,7 @@ import type { SheetFormFeature, SheetFormSegment, SheetReport } from './sheet-me
 import {
   applyBrepSurgery,
   arcCurve3D,
+  checkSheetFormingClearance,
   dir3D,
   dist2,
   lineCurve as coreLineCurve,
@@ -21,7 +22,6 @@ import {
   resolveSheetSkinPair,
   revolveSectionPatch,
   ruledArcCylinderSurface,
-  sampleFace2DContains,
   segAt2D,
   to3D,
   unitArcNurbs,
@@ -530,9 +530,18 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
       [sLast.end[0] + endExtend * sLast.t1[0], sLast.end[1] + endExtend * sLast.t1[1]],
     );
   }
-  if (!sampleFace2DContains(targetBrep, fTop, fTopFrame, sampleBoundary, 0.05) || !sampleFace2DContains(targetBrep, fBot, fTopFrame, sampleBoundary, 0.05)) {
-    fail('GEOMETRY', `[BEAD_OUT_OF_FACE] formed bead exceeds ${faceName} or its opposite sheet skin boundary`);
-  }
+  checkSheetFormingClearance({
+    brep: targetBrep,
+    face: fTop,
+    opposite: fBot,
+    frame: fTopFrame,
+    samples: sampleBoundary,
+    thickness: T,
+    edgeMargin: 0.05,
+    featureLabel: 'bead',
+    outOfFaceMessage: `[BEAD_OUT_OF_FACE] formed bead exceeds ${faceName} or its opposite sheet skin boundary`,
+    fail,
+  });
 
   // Build swept outer & inner geometry!
   // Base coordinate mapping: z=0 is F_top, z=-T is F_bot, +normal is OUTWARD from F_top.
