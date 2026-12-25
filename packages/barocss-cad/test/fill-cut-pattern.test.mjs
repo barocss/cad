@@ -152,3 +152,57 @@ test('fill cut: source admission still runs for one-cell and zero-additional-pla
     const split = seedDocument(); Object.assign(split.features.find(f => f.id === 'toolSketch'), { min: [28, -1], max: [32, 41] }); split.parameters.seedX = 0; split.features.push(pattern(extra)); coreRefused(split, 'REFERENCE', /one nonempty solid/);
   }
 });
+
+test('fill cut: border margin excludes boundary-adjacent cells on L-shape, U-shape, CW winding, and holed regions', () => {
+  const fail = (code, message) => { throw new Error(`${code}: ${message}`); };
+  // 1) L-shape CCW vs CW with margin = 5 mm: boundary is x=4, x=52, y=4, y=20 (x>=28), x=28 (y>=20), y=36
+  // Anchor [8.5, 8.5], spacing 12 x 10:
+  // (1,0)=[20.5,8.5] dist to y=4 is 4.5 < 5 -> excluded!
+  // (1,1)=[20.5,18.5] dist to x=28 is 7.5, to y=4 is 14.5, to corner (28,20) is hypot(7.5, 1.5)=7.65 >= 5 -> included!
+  // (2,1)=[32.5,18.5] dist to y=20 is 1.5 < 5 -> excluded!
+  // (1,2)=[20.5,28.5] dist to x=28 is 7.5, to y=36 is 7.5 -> included!
+  // (0,1)=[8.5,18.5] dist to x=4 is 4.5 < 5 -> excluded!
+  const lCcw = fillCutSnapshot(region(), [8.5, 8.5], fail).region;
+  const lCw = fillCutSnapshot({ points: [...region().points].reverse() }, [8.5, 8.5], fail).region;
+  const pCcw = fillCutPlacements(lCcw, [8.5, 8.5], 12, 4, 10, 3, 5).map(p => p.suffix);
+  const pCw = fillCutPlacements(lCw, [8.5, 8.5], 12, 4, 10, 3, 5).map(p => p.suffix);
+  assert.deepEqual(pCcw, ['@1,1', '@1,2']);
+  assert.deepEqual(pCw, pCcw);
+
+  // 2) Non-star U-shape with margin = 5 mm (excludes right-leg points at x=36 which are 4 mm from x=40)
+  const uShape = { points: [[0, 0], [40, 0], [40, 30], [28, 30], [28, 12], [12, 12], [12, 30], [0, 30]] };
+  const uSnap = fillCutSnapshot(uShape, [6, 6], fail).region;
+  const uNoMargin = fillCutPlacements(uSnap, [6, 6], 10, 4, 10, 3, 0).map(p => p.suffix);
+  const uMargin5 = fillCutPlacements(uSnap, [6, 6], 10, 4, 10, 3, 5).map(p => p.suffix);
+  assert.ok(uNoMargin.includes('@3,0') && uNoMargin.includes('@3,2'));
+  assert.ok(!uMargin5.includes('@3,0') && !uMargin5.includes('@3,2') && uMargin5.includes('@1,0') && !uMargin5.includes('@2,1'));
+
+  // 3) Holed region with margin = 4 mm excludes points within 4 mm of interior hole
+  const holed = fillCutSnapshot({
+    points: [[0, 0], [50, 0], [50, 50], [0, 50]],
+    holes: [[[20, 20], [30, 20], [30, 30], [20, 30]]],
+  }, [10, 10], fail).region;
+  // (1,1)=[20,20] on hole vertex -> excluded; (1,0)=[20,10] dist to hole y=20 is 10 >= 4 -> included;
+  // (0,1)=[10,20] dist to hole x=20 is 10 >= 4 -> included; (1,1) at spacing 8 => [18,18] dist to hole corner (20,20) is 2*sqrt(2)=2.83 < 4 -> excluded!
+  const holeNoMargin = fillCutPlacements(holed, [10, 10], 8, 3, 8, 3, 0).map(p => p.suffix);
+  const holeMargin4 = fillCutPlacements(holed, [10, 10], 8, 3, 8, 3, 4).map(p => p.suffix);
+  assert.ok(holeNoMargin.includes('@1,1') && !holeMargin4.includes('@1,1'));
+
+  // 4) Full solid evaluation & parameter binding for margin
+  const baseDoc = seedDocument();
+  baseDoc.parameters.borderMargin = 5;
+  const patterned = part('margin cut', baseDoc).fillFeaturePattern(options({ margin: param('borderMargin') }));
+  const evaluated = evaluateCadPart(patterned.doc);
+  const out = evaluated.outputs[0];
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  // Original (0,0) + @1,1 + @1,2 = 3 cuts of 3*5*10 = 150 mm³ each -> 24000 - 450 = 23550 mm³
+  close(massPropertiesOf(out).volume, 23550);
+  const tighter = reevaluate(evaluated, { parameters: { borderMargin: 0 } });
+  close(massPropertiesOf(tighter.outputs[0]).volume, 22500);
+
+  // 5) Invalid margin refusals
+  for (const badMargin of [-1, NaN, Infinity, 10001]) {
+    facadeRefused(() => part('bad margin', seedDocument()).fillFeaturePattern(options({ margin: badMargin })), 'VALUE');
+    coreRefused(document({ margin: badMargin }), 'PARAMETER');
+  }
+});

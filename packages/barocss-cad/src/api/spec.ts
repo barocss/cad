@@ -69,7 +69,7 @@ type BaseSpec =
   | { readonly command: 'linear-pattern'; readonly values: { readonly axis: AxisName | 'n'; readonly spacing: number; readonly count: number; readonly dx?: number; readonly dy?: number; readonly dz?: number } }
   | { readonly command: 'linear-feature-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number } }
   | { readonly command: 'rectangular-feature-pattern'; readonly values: { readonly axis: AxisName; readonly spacing: number; readonly count: number; readonly axis2: AxisName; readonly spacing2: number; readonly count2: number } }
-  | { readonly command: 'fill-feature-pattern'; readonly region: FillFeaturePatternRegion; readonly anchor: readonly [number, number]; readonly values: { readonly spacing: number; readonly count: number; readonly spacing2: number; readonly count2: number } }
+  | { readonly command: 'fill-feature-pattern'; readonly region: FillFeaturePatternRegion; readonly anchor: readonly [number, number]; readonly values: { readonly spacing: number; readonly count: number; readonly spacing2: number; readonly count2: number; readonly margin?: number } }
   | { readonly command: 'curve-feature-pattern'; readonly path: CurveFeaturePatternPath; readonly values: { readonly spacing: number; readonly count: number } }
   | { readonly command: 'circular-pattern'; readonly values: { readonly axis: AxisName | 'n'; readonly count: number; readonly span: number; readonly px: number; readonly py: number; readonly pz?: number; readonly ax?: number; readonly ay?: number; readonly az?: number } }
   | { readonly command: 'move'; readonly values: { readonly x: number; readonly y: number; readonly z: number } }
@@ -142,9 +142,9 @@ export interface LinearPatternOptions { axis?: AxisName; direction?: readonly [n
 /** Repeat a difference tool on two distinct global axes; each count includes the original cut. */
 export interface RectangularFeaturePatternOptions { axis: AxisName; spacing: Dim; count: Dim; axis2: AxisName; spacing2: Dim; count2: Dim }
 /** An inline XY region snapshot masks authored reference points; counts include the original cut. */
-export interface FillFeaturePatternOptions { region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: Dim; spacing2: Dim; count2: Dim }
-/** Raw authored geometry, or a cad-model direct curve's stable object id. */
-export type CurveFeaturePatternPath = RawNurbsPath | { readonly objectId: string };
+export interface FillFeaturePatternOptions { region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: Dim; spacing2: Dim; count2: Dim; margin?: Dim }
+/** Raw authored geometry, a cad-model direct curve's stable object id, or an open 2D sketch node index. */
+export type CurveFeaturePatternPath = RawNurbsPath | { readonly objectId: string } | { readonly sketch: number };
 /** Fixed-orientation cuts along an open polyline; count includes the original cut (1..64). */
 export interface CurveFeaturePatternOptions { path: CurveFeaturePatternPath; spacing: Dim; count: Dim }
 /**
@@ -364,8 +364,13 @@ export function fillFeaturePatternSpec(o: Resolved<FillFeaturePatternOptions>): 
   const spacing = positive('spacing', o.spacing), spacing2 = positive('spacing2', o.spacing2);
   if (spacing > 10000 || spacing2 > 10000) throw refuse('VALUE', 'fill cut pattern spacing must be at most 10000 mm');
   if (!Number.isSafeInteger(o.count) || o.count < 1 || o.count > 64 || !Number.isSafeInteger(o.count2) || o.count2 < 1 || o.count2 > 64 || o.count * o.count2 > 64) throw refuse('VALUE', 'fill cut pattern needs at most 64 candidate cells, with each count from 1 to 64');
+  let margin: number | undefined;
+  if (o.margin !== undefined) {
+    margin = finite('margin', o.margin);
+    if (margin < 0 || margin > 10000) throw refuse('VALUE', 'fill cut pattern margin must be between 0 and 10000 mm');
+  }
   const snapshot = fillCutSnapshot(o.region, o.anchor, (_code, message) => { throw refuse('VALUE', message); });
-  return { command: 'fill-feature-pattern', ...snapshot, values: { spacing, count: o.count, spacing2, count2: o.count2 } };
+  return { command: 'fill-feature-pattern', ...snapshot, values: { spacing, count: o.count, spacing2, count2: o.count2, ...(margin !== undefined ? { margin } : {}) } };
 }
 
 export function curveFeaturePatternSpec(o: Resolved<CurveFeaturePatternOptions>): FeatureSpec {

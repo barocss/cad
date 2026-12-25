@@ -120,19 +120,41 @@ function qualifyHoles(outer: readonly ExactPoint2[], holes: readonly (readonly (
   }
 }
 
+function distSqToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay, lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+  const cx = ax + t * dx - px, cy = ay + t * dy - py;
+  return cx * cx + cy * cy;
+}
+function clearsBoundary(ring: readonly (readonly [number, number])[], px: number, py: number, minDistSq: number): boolean {
+  for (let k = 0; k < ring.length; k++) {
+    const a = ring[k], b = ring[(k + 1) % ring.length];
+    if (distSqToSegment(px, py, a[0], a[1], b[0], b[1]) < minDistSq) return false;
+  }
+  return true;
+}
+
 /** Counts/product are checked by the caller before any mask work. Original (0,0) stays unconditional. */
-export function fillCutPlacements(region: FillFeaturePatternRegion, anchor: readonly [number, number], spacing: number, count: number, spacing2: number, count2: number): FillCutPlacement[] {
+export function fillCutPlacements(region: FillFeaturePatternRegion, anchor: readonly [number, number], spacing: number, count: number, spacing2: number, count2: number, margin = 0): FillCutPlacement[] {
   const points = exactLoop(region.points), holes: ExactPoint2[][] = [];
   for (const hole of region.holes ?? []) holes.push(exactLoop(hole));
   const origin = exactPoint2FromXY([anchor[0], anchor[1]]), placements: FillCutPlacement[] = [];
+  const minDistSq = margin > 0 ? margin * margin * (1 - 1e-12) : 0;
   for (let j = 0; j < count2; j++) for (let i = 0; i < count; i++) {
     if (i === 0 && j === 0) continue;
     const offset: Point = [i * spacing, j * spacing2, 0], delta = exactPoint2FromXY([offset[0], offset[1]]);
     // Sum the authored anchor and the represented binary64 offset as rational values, without Number rounding.
     const reference = exactPoint2(origin.x * delta.w + delta.x * origin.w, origin.w * delta.w, origin.y * delta.w + delta.y * origin.w, origin.w * delta.w);
-    if (pointClass(points, reference) < 0) continue;
+    const outerClass = pointClass(points, reference);
+    if (margin > 0 ? outerClass !== 1 : outerClass < 0) continue;
+    const px = anchor[0] + offset[0], py = anchor[1] + offset[1];
+    if (margin > 0 && !clearsBoundary(region.points, px, py, minDistSq)) continue;
     let excluded = false;
-    for (const hole of holes) if (pointClass(hole, reference) >= 0) { excluded = true; break; }
+    for (let h = 0; h < holes.length; h++) {
+      if (pointClass(holes[h], reference) >= 0 || (margin > 0 && !clearsBoundary(region.holes![h], px, py, minDistSq))) {
+        excluded = true; break;
+      }
+    }
     if (!excluded) placements.push({ offset, suffix: `@${i},${j}` });
   }
   return placements;

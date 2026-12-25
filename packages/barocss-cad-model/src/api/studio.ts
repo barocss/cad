@@ -133,7 +133,7 @@ const BINDS: Record<string, Record<string, BindTarget>> = {
   shell: { t: [0, 't'] },
   thicken: { t: [0, 't'] },
   'linear-pattern': { spacing: [0, 'spacing'], count: [0, 'count'] },
-  'fill-feature-pattern': { spacing: [0, 'spacing'], spacing2: [0, 'spacing2'] },
+  'fill-feature-pattern': { spacing: [0, 'spacing'], spacing2: [0, 'spacing2'], margin: [0, 'margin'] },
   'curve-feature-pattern': { spacing: [0, 'spacing'] },
   'linear-feature-pattern': { spacing: [0, 'spacing'] },
   'rectangular-feature-pattern': { spacing: [0, 'spacing'], spacing2: [0, 'spacing2'] },

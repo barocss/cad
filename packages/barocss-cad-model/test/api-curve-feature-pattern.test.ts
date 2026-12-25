@@ -171,3 +171,89 @@ test('linked two-span axis path uses the same locus after decimal Stretch', asyn
     assert.match(curvePatternDocumentProblem(invalid)!, /exact endpoint midpoint/);
   }
 });
+
+test('completed open 2D sketches (straight line & general 3-pt circular arc) appear in Path choices and execute without Make curves', () => {
+  // Reproduces barocss/cad#5403: 90x50x10 box + blind hole Ø6x6 on top face Z=10 + open straight sketch + open 3-pt arc sketch (R≈34.3 mm)
+  let doc = part('box-and-hole').box({ w: 90, d: 50, h: 10 }).hole(f => f.faces().top(), { x: 15, y: 20, d: 6, depth: 6 }).doc;
+  const topPlane = { origin: [0, 0, 10] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+  // Open straight line sketch (60 mm on Z=10)
+  doc = { ...doc, nodes: [...doc.nodes, { kind: 'sketch', plane: topPlane, profile: 'polygon', closed: false, points: [[15, 20], [75, 20]] }] };
+  const lineSketchIdx = doc.nodes.length - 1;
+  // Open 3-point circular arc sketch (R≈34.3 mm, sweep ≈ 119°, bulge = tan(119°/4) ≈ 0.5715)
+  doc = {
+    ...doc,
+    nodes: [...doc.nodes, {
+      kind: 'sketch', plane: topPlane, profile: 'polygon', closed: false,
+      points: [[15, 20], [74.1, 20]],
+      outline: { points: [[15, 20], [74.1, 20]], bulges: [Math.tan((119 * Math.PI / 180) / 4), 0] },
+    }],
+  };
+  const arcSketchIdx = doc.nodes.length - 1;
+  // Closed sketch should NOT appear in Path choices
+  doc = { ...doc, nodes: [...doc.nodes, { kind: 'sketch', plane: topPlane, profile: 'rectangle', min: [5, 5], max: [20, 20] }] };
+
+  const choices = eligibleCurvePatternPaths(doc);
+  assert.ok(choices.some(c => c.value === `sketch:${lineSketchIdx}`), `expected open line sketch in ${JSON.stringify(choices)}`);
+  assert.ok(choices.some(c => c.value === `sketch:${arcSketchIdx}`), `expected open 3-pt arc sketch in ${JSON.stringify(choices)}`);
+  assert.equal(choices.length, 2, 'only the two open sketches should be eligible');
+
+  const evaluated = evaluateDoc(doc, 1);
+  assert.ok(evaluated.ok, evaluated.ok ? '' : evaluated.error.detail);
+  const ctx: Ctx = { doc, bodies: evaluated.bodies, selection: { faces: [], edges: [], bodies: [0] } };
+  const cmd = commandById('curve-feature-pattern')!;
+  assert.equal(cmd.available(ctx).ok, true);
+
+  // Execute Path cut pattern along the open straight sketch
+  const lineDoc = cmd.build!(ctx, { path: `sketch:${lineSketchIdx}`, spacing: 15, count: 4 });
+  const linePart = part('line sketch pattern', lineDoc);
+  const expectedVol = 90 * 50 * 10 - 4 * Math.PI * 9 * 6;
+  assert.ok(Math.abs(linePart.mass({ density: 1 }).volume - expectedVol) <= 1e-4);
+  const [lineBrep] = partBreps(lineDoc);
+  assert.equal(checkBrep(lineBrep.brep, { strict: true }).valid, true);
+
+  // Execute Path cut pattern along the open 3-pt circular arc sketch (non-90°, multi-span rational arc)
+  const arcDoc = cmd.build!(ctx, { path: `sketch:${arcSketchIdx}`, spacing: 15, count: 4 });
+  const arcPart = part('arc sketch pattern', arcDoc);
+  assert.ok(Math.abs(arcPart.mass({ density: 1 }).volume - expectedVol) <= 1e-4);
+  const [arcBrep] = partBreps(arcDoc);
+  assert.equal(checkBrep(arcBrep.brep, { strict: true }).valid, true);
+
+  // editFields exposes sketch choice and allows switching between open sketches
+  const fields = editFields(arcDoc.nodes, arcDoc.nodes.length - 1, arcDoc.parameters, undefined, { doc: arcDoc });
+  const pathField = fields.find(f => f.key === 'path');
+  assert.ok(pathField?.kind === 'choice');
+  assert.equal(pathField.get(arcDoc.nodes), `sketch:${arcSketchIdx}`);
+  const switched = { ...arcDoc, nodes: pathField.set(arcDoc.nodes, `sketch:${lineSketchIdx}`) };
+  const switchedNode = switched.nodes.at(-1);
+  assert.ok(switchedNode?.kind === 'curve-feature-pattern' && 'sketch' in switchedNode.path && switchedNode.path.sketch === lineSketchIdx);
+
+  // affectedCurveFeaturePatterns detects edits to the referenced open sketch
+  const editedLineDoc = structuredClone(lineDoc);
+  const sk = editedLineDoc.nodes[lineSketchIdx];
+  assert.ok(sk.kind === 'sketch' && sk.profile === 'polygon');
+  sk.points[1][0] = 65;
+  assert.deepEqual(affectedCurveFeaturePatterns(lineDoc, editedLineDoc), [lineDoc.nodes.length - 1]);
+
+  // editFields excludes open sketches authored AFTER the pattern node
+  const patternIdx = arcDoc.nodes.length - 1;
+  const withLaterSketch = {
+    ...arcDoc,
+    nodes: [...arcDoc.nodes, { kind: 'sketch' as const, plane: topPlane, profile: 'polygon' as const, closed: false as const, points: [[10, 10], [50, 10]] as [number, number][] }],
+  };
+  const laterIdx = withLaterSketch.nodes.length - 1;
+  const fieldsWithLater = editFields(withLaterSketch.nodes, patternIdx, withLaterSketch.parameters, undefined, { doc: withLaterSketch });
+  const pathChoiceWithLater = fieldsWithLater.find(f => f.key === 'path');
+  assert.ok(pathChoiceWithLater?.kind === 'choice');
+  assert.ok(!pathChoiceWithLater.options.some(o => o.value === `sketch:${laterIdx}`), 'sketches authored after node i must not appear');
+
+  // flattenAssembly shifts node.path.sketch by +k when placed after another part
+  const basePart = part('spacer').box({ w: 10, d: 10, h: 10 }).doc;
+  const kOffset = basePart.nodes.length;
+  const assembly = addPart(basePart, { name: 'patterned', doc: lineDoc }).doc;
+  const flat = flattenAssembly(assembly);
+  const flatPattern = flat.nodes.find(n => n.kind === 'curve-feature-pattern');
+  assert.ok(flatPattern && flatPattern.kind === 'curve-feature-pattern' && 'sketch' in flatPattern.path);
+  assert.equal(flatPattern.path.sketch, lineSketchIdx + kOffset);
+  const flatEval = evaluateDoc(flat, 1);
+  assert.ok(flatEval.ok, flatEval.ok ? '' : flatEval.error.detail);
+});

@@ -158,8 +158,11 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     case 'linear-feature-pattern':
     case 'circular-feature-pattern':
     case 'fill-feature-pattern':
+      if (node.source) n.source = ref(node.source);
+      break;
     case 'curve-feature-pattern':
       if (node.source) n.source = ref(node.source);
+      if ('sketch' in node.path) n.path = { sketch: map(node.path.sketch) };
       break;
     case 'replace-face':
       if (node.target) n.target = { ...node.target, body: ref(node.target.body) };

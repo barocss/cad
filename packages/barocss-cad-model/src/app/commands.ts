@@ -3,7 +3,7 @@ import { appendMirrorRecipe, mirrorRecipeValues } from './mirrorRecipe';
 import { bodyPatternCommands } from './bodyPatternCommands';
 import { splitOutputSide } from '../engine/splitOutput';
 import { blindDrillPointHeight } from '@barocss/cad';
-import { curveFeaturePatternProblem, eligibleCurvePatternPaths } from '../engine/curveFeaturePattern';
+import { curveFeaturePatternProblem, eligibleCurvePatternPaths, parseCurvePatternPathChoice } from '../engine/curveFeaturePattern';
 import { profileCommands } from './profileCommands';
 import { deleteFaceCommand } from './deleteFaceCommand';
 import { defeatureCommand } from './defeatureCommand';
@@ -365,8 +365,9 @@ const allCommands: Command[] = [
     fields: ctx => [...(ctx.fillPatternRegion ? [] : [{ key: 'region', label: 'Region snapshot', kind: 'choice' as const, options: eligibleFillPatternRegions(ctx.doc), empty: 'Add a closed straight world XY sketch with at most 16 outer and hole vertices in total.' }]),
       { key: 'anchorX', label: 'Reference X', kind: 'number', min: -10000, max: 10000 }, { key: 'anchorY', label: 'Reference Y', kind: 'number', min: -10000, max: 10000 },
       { key: 'spacing', label: 'X spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count', label: 'Columns', kind: 'count', min: 1, max: 64 },
-      { key: 'spacing2', label: 'Y spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count2', label: 'Rows', kind: 'count', min: 1, max: 64 }],
-    defaults: ctx => ({ region: eligibleFillPatternRegions(ctx.doc)[0]?.value ?? '', anchorX: ctx.fillPatternAnchor?.[0] ?? 0, anchorY: ctx.fillPatternAnchor?.[1] ?? 0, spacing: 12, count: 4, spacing2: 10, count2: 3 }),
+      { key: 'spacing2', label: 'Y spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count2', label: 'Rows', kind: 'count', min: 1, max: 64 },
+      { key: 'margin', label: 'Border margin', kind: 'mm', min: 0, max: 10000 }],
+    defaults: ctx => ({ region: eligibleFillPatternRegions(ctx.doc)[0]?.value ?? '', anchorX: ctx.fillPatternAnchor?.[0] ?? 0, anchorY: ctx.fillPatternAnchor?.[1] ?? 0, spacing: 12, count: 4, spacing2: 10, count2: 3, margin: 0 }),
     handles: (ctx, v) => {
       const b = oneBody(ctx); if (!b) return [];
       const ax = Number(v.anchorX ?? 0), ay = Number(v.anchorY ?? 0);
@@ -382,9 +383,11 @@ const allCommands: Command[] = [
       const why = priorRectangularCutProblem(ctx, 'Fill cut pattern'); if (why) throw why;
       if (!ctx.fillPatternRegion && (typeof v.region !== 'string' || !/^(0|[1-9][0-9]*)$/.test(v.region))) throw refusal('VALUE', 'Select a region snapshot.');
       const parent = refOf(oneBody(ctx)!), source = rectangularCutSource(ctx, parent);
+      const margin = v.margin === undefined ? 0 : Number(v.margin);
+      if (!Number.isFinite(margin) || margin < 0 || margin > 10000) throw refusal('VALUE', 'Fill cut pattern: border margin must be between 0 and 10000 mm.');
       const node = { kind: 'fill-feature-pattern' as const, parent, ...(source ? { source } : {}),
         region: ctx.fillPatternRegion ?? fillRegionSnapshot(ctx.doc, Number(v.region)), anchor: ctx.fillPatternAnchor ?? [Number(v.anchorX), Number(v.anchorY)] as const,
-        spacing: Number(v.spacing), count: Number(v.count), spacing2: Number(v.spacing2), count2: Number(v.count2) };
+        spacing: Number(v.spacing), count: Number(v.count), spacing2: Number(v.spacing2), count2: Number(v.count2), ...(margin > 0 ? { margin } : {}) };
       const problem = fillFeaturePatternProblem(node, ctx.doc.nodes, ctx.doc.parameters);
       if (problem) throw coded(problem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', problem);
       return withNode(ctx.doc, structuredClone(node));
@@ -403,7 +406,7 @@ const allCommands: Command[] = [
       }
       const parent = refOf(oneBody(ctx)!), source = rectangularCutSource(ctx, parent);
       const node = { kind: 'curve-feature-pattern' as const, parent, ...(source ? { source } : {}),
-        path: ctx.curvePatternPath ?? { objectId: String(v.path) }, spacing: Number(v.spacing), count: Number(v.count) };
+        path: ctx.curvePatternPath ?? parseCurvePatternPathChoice(String(v.path)), spacing: Number(v.spacing), count: Number(v.count) };
       const problem = curveFeaturePatternProblem(node, ctx.doc.nodes, ctx.doc.parameters, ctx.doc);
       if (problem) throw coded(problem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', problem);
       return withNode(ctx.doc, structuredClone(node));
