@@ -168,11 +168,13 @@ export function faceNormalNear(f: BrepFace, p: Point, size: number): Point | nul
 }
 /** Interpolate target points on a curve's exact degree, knot vector, and rational weights via Greville abscissae. */
 export function interpolateRationalCurve(C: Curve, targetAt: (tau: number, i: number) => Point, q0: Point, q1: Point): Point[] {
-  const m = C.controlPoints.length, deg = C.degree;
+  const m = C.controlPoints.length, deg = C.degree, lo = C.knots[deg], hi = C.knots[m];
   const taus = Array.from({ length: m }, (_, i) => {
+    if (i === 0) return lo;
+    if (i === m - 1) return hi;
     let s = 0;
     for (let j = 1; j <= deg; j++) s += C.knots[i + j];
-    return s / deg;
+    return Math.min(hi, Math.max(lo, s / deg));
   });
   const targets = taus.map((tau, i) => i === 0 ? q0 : i === m - 1 ? q1 : targetAt(tau, i));
   const A = taus.map(tau => {
@@ -252,15 +254,15 @@ export function untrimNurbsRegion(body: Brep, region: ReadonlySet<string>, id: s
     return { edge: eid, sense: reversed ? 'reversed' : 'forward' };
   };
   const splitAtVerts = (c: Curve): Curve[] => {
-    const [t0, t1] = curveDomain(c), eps = 1e-6 * (t1 - t0), ts: number[] = [];
+    const [t0, t1] = curveDomain(c), eps = 1e-6 * (t1 - t0), kn = [...new Set(c.knots)], ts: number[] = [];
     for (const vp of allPts) {
       const t = curveParam(c, vp);
-      if (t > t0 + eps && t < t1 - eps && dist(evaluateCurve(c, t), vp) <= near) ts.push(t);
+      if (t > t0 + eps && t < t1 - eps && dist(evaluateCurve(c, t), vp) <= near) ts.push(kn.find(k => Math.abs(k - t) <= eps) ?? t);
     }
     if (!ts.length) return [c];
     ts.sort((x, y) => x - y);
     const cuts = [t0];
-    for (const t of ts) if (t - cuts[cuts.length - 1] > eps) cuts.push(t);
+    for (const t of ts) if (t - cuts[cuts.length - 1] > eps && t1 - t > eps) cuts.push(t);
     cuts.push(t1);
     return cuts.slice(0, -1).map((a, k) => curvePiece(c, a, cuts[k + 1], ident(`${c.id}_p${k}`)));
   };
@@ -1149,7 +1151,11 @@ function meetsOf(body: Brep, kept: ReadonlyMap<string, Patch | Exact>, ends = fa
     if (!A || !B) continue;
     const [c0, c1] = curveDomain(e.curve);
     let angle = 0;
-    for (const x of ends ? [0, 0.25, 0.5, 0.75, 1] : [0.25, 0.5, 0.75]) { const p = evaluateCurve(e.curve, c0 + (c1 - c0) * x), na = normalNear(A, p), nb = normalNear(B, p); angle = Math.max(angle, Math.atan2(len(cross(na, nb)), dot(na, nb))); }
+    for (const x of ends ? [0, 0.25, 0.5, 0.75, 1] : [0.25, 0.5, 0.75]) {
+      const t = x <= 0 ? c0 : x >= 1 ? c1 : Math.min(c1, Math.max(c0, c0 + (c1 - c0) * x));
+      const p = evaluateCurve(e.curve, t), na = normalNear(A, p), nb = normalNear(B, p);
+      angle = Math.max(angle, Math.atan2(len(cross(na, nb)), dot(na, nb)));
+    }
     out.push({ edge: e.id, angle });
   }
   return out;
@@ -1408,7 +1414,10 @@ function cellKnots(k: Knots, a: number, b: number, r: number): number[] {
   return out;
 }
 const poles = (K: readonly number[]) => K.length - 4;
-const greville = (K: readonly number[]) => Array.from({ length: K.length - 4 }, (_, i) => (K[i + 1] + K[i + 2] + K[i + 3]) / 3);
+const greville = (K: readonly number[]) => {
+  const n = K.length - 4, lo = K[3], hi = K[n];
+  return Array.from({ length: n }, (_, i) => i === 0 ? lo : i === n - 1 ? hi : Math.min(hi, Math.max(lo, (K[i + 1] + K[i + 2] + K[i + 3]) / 3)));
+};
 /** Interpolation at the Greville points of K: rows of points (each row its own columns) → control rows. */
 function interpolate(K: number[], rows: readonly (readonly Point[])[]): Point[][] {
   const g = greville(K), count = g.length, A = g.map(u => {

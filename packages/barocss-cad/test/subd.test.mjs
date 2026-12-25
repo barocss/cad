@@ -742,7 +742,35 @@ test('Issue #5305 (1): SubD -> NURBS solid after cylindrical cut supports closed
   const volOpen = brepMassProperties(opened, 1).volume;
   assert.ok(volOpen > 0 && volOpen < volClosed1, `opened shell volume ${volOpen} must be strictly less than closed ${volClosed1}`);
 
-  // 1d. Adversarial concave boss unioned onto SubD solid must be refused cleanly with SHELL_FACE_KIND
+  // 1d. Tilted & off-origin SubD solid (Pillar 2 affine frame invariance) + cylindrical cut -> Closed Shell 1.0 mm
+  const tiltOrigin = [40, -25, 17];
+  const tiltE1 = [0.8, 0, 0.6];
+  const tiltE2 = [0, 1, 0];
+  const tiltN = [-0.6, 0, 0.8];
+  const tiltedPositions = [];
+  for (let i = 0; i < cage1.positions.length; i += 3) {
+    const lx = cage1.positions[i], ly = cage1.positions[i + 1], lz = cage1.positions[i + 2];
+    tiltedPositions.push(
+      tiltOrigin[0] + lx * tiltE1[0] + ly * tiltE2[0] + lz * tiltN[0],
+      tiltOrigin[1] + lx * tiltE1[1] + ly * tiltE2[1] + lz * tiltN[1],
+      tiltOrigin[2] + lx * tiltE1[2] + ly * tiltE2[2] + lz * tiltN[2],
+    );
+  }
+  const tiltedCage = { positions: tiltedPositions, faces: cage1.faces };
+  const tiltedShell = evaluateCadPart(docOf([
+    { id: 'box', kind: 'subd', cage: tiltedCage },
+    { id: 'sk1', kind: 'sketch', plane: { origin: [tiltOrigin[0] - 5 * tiltN[0], tiltOrigin[1] - 5 * tiltN[1], tiltOrigin[2] - 5 * tiltN[2]], normal: tiltN, xAxis: tiltE1 }, profile: 'circle', center: [0, 0], radius: 3 },
+    { id: 'cyl', kind: 'extrude', sketch: 'sk1', height: 30 },
+    { id: 'cut1', kind: 'difference', target: 'box', tool: 'cyl' },
+    { id: 'shTilt', kind: 'shell', target: 'cut1', thickness: 1.0, open: [] },
+  ])).outputs[0].brep;
+  const chkTilt = checkBrep(tiltedShell, { strict: true });
+  assert.equal(chkTilt.valid, true, `tilted/off-origin 1mm shell invalid: ${chkTilt.issues.join('; ')}`);
+  assert.equal(tiltedShell.shells.length, 2, 'tilted closed shell must have outer + inner cavity shell');
+  const volTilt = brepMassProperties(tiltedShell, 1).volume;
+  assert.ok(Math.abs(volTilt - volClosed1) / volClosed1 < 1e-3, `tilted shell volume mismatch: ${volTilt} vs ${volClosed1}`);
+
+  // 1e. Adversarial concave boss unioned onto SubD solid must be refused cleanly with SHELL_FACE_KIND
   assert.throws(
     () => evaluateCadPart(docOf([
       { id: 'box', kind: 'subd', cage: cage1 },
