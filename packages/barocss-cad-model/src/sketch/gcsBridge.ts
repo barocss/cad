@@ -142,14 +142,20 @@ export function polygonToGcsSketch(shape: Polygon): GcsSketch2 {
     lines.push({ id: `l${i}`, startPointId: `p${i}`, endPointId: `p${next}` });
   }
 
+  const seenH = new Map<number, number>();
   for (const idx of shape.hv?.h ?? []) {
     if (idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx]) {
-      constraints.push({ id: `h_${idx}`, kind: 'horizontal', lineId: `l${idx}` });
+      const count = seenH.get(idx) ?? 0;
+      seenH.set(idx, count + 1);
+      constraints.push({ id: count === 0 ? `h_${idx}` : `h_${idx}_dup_${count}`, kind: 'horizontal', lineId: `l${idx}` });
     }
   }
+  const seenV = new Map<number, number>();
   for (const idx of shape.hv?.v ?? []) {
     if (idx >= 0 && idx < n && !isArc[idx] && !isBezier[idx]) {
-      constraints.push({ id: `v_${idx}`, kind: 'vertical', lineId: `l${idx}` });
+      const count = seenV.get(idx) ?? 0;
+      seenV.set(idx, count + 1);
+      constraints.push({ id: count === 0 ? `v_${idx}` : `v_${idx}_dup_${count}`, kind: 'vertical', lineId: `l${idx}` });
     }
   }
   for (const [k, val] of Object.entries(shape.lengths ?? {})) {

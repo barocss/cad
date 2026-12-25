@@ -1137,6 +1137,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   for (const d of opts.drag ?? []) dragMap.set(d.pointId, d);
 
   const preventInversion = opts.preventInversion ?? dragMap.size === 0;
+  const explicitBarrierIds = new Set<string>((opts.orientationBarriers ?? []).map(b => b.id));
   const barriers = preventInversion ? extractOrientationBarriers(sketch, opts.orientationBarriers) : [];
   const ptFallbackMap = new Map<string, GcsPoint2>();
   for (const p of sketch.points) ptFallbackMap.set(p.id, p);
@@ -1282,7 +1283,11 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       passBarrierWeight = barrierWeight,
       passScaleRatio = 1,
       includeSoftCorners = true,
+      skipAutoBarriers = false,
     ) => {
+      const passBarriers = skipAutoBarriers
+        ? compBarriers.filter(b => explicitBarrierIds.has(b.id))
+        : compBarriers;
       const evalComp = (vec: Float64Array) => {
         const rows = evalConstraints(activeConstraints, layout, vec);
         let hardObj = 0, maxR = 0;
@@ -1300,10 +1305,10 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
         let barrierObj = 0;
         const barrierRows: { readonly residual: number; readonly terms: readonly [number, number][] }[] = [];
         const barrierSigns: number[] = [];
-        if (compBarriers.length > 0) {
+        if (passBarriers.length > 0) {
           const getXY = makeGetXY(vec);
-          for (let bi = 0; bi < compBarriers.length; bi++) {
-            const b = compBarriers[bi];
+          for (let bi = 0; bi < passBarriers.length; bi++) {
+            const b = passBarriers[bi];
             const ev = evaluateOrientationBarrier(b, getXY);
             barrierSigns.push(ev.signedValue);
             const effWeight = !includeSoftCorners && isSoftCornerBarrier(b) ? 0 : passBarrierWeight;
@@ -1373,7 +1378,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
           const step = solveDense(Hd, g, k);
           if (!step) { lambda = Math.min(1e10, lambda * 10); continue; }
           let alpha = 1;
-          const maxHalvings = compBarriers.length > 0 ? 5 : 1;
+          const maxHalvings = passBarriers.length > 0 ? 5 : 1;
           for (let h = 0; h < maxHalvings; h++) {
             const cand = x.slice();
             stepNorm = 0;
@@ -1385,7 +1390,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
             // Keep circle and arc radii strictly positive.
             for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
             for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
-            if (compBarriers.length > 0 && hasOrientationFlip(compBarriers, cur.barrierSigns, makeGetXY(cand), includeSoftCorners)) {
+            if (passBarriers.length > 0 && hasOrientationFlip(passBarriers, cur.barrierSigns, makeGetXY(cand), includeSoftCorners)) {
               preventedFlips++;
               alpha *= 0.5;
               continue;
@@ -1438,6 +1443,25 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       // allow soft loop-corner signs to cross while keeping hard barriers (loop-area, axis-order, half-plane, dist-tri, explicit) locked.
       if (cur.maxR > tol && compBarriers.some(isSoftCornerBarrier)) {
         cur = solvePass(comp.constraints, maxIter, 0, finalScaleRatio, false);
+      }
+      // Drag-perturbation recovery (#5341): if a large initial perturbation produced mutually inconsistent
+      // auto-extracted orientation barriers (e.g. inverted axis-order on a rectangle), retry without
+      // auto-extracted barriers (preserving any caller-supplied explicit barriers) so valid sketches recover
+      // instead of stalling and misreporting status='conflicting'.
+      if (cur.maxR > tol && compBarriers.some(b => !explicitBarrierIds.has(b.id))) {
+        const savedCur = cur;
+        const savedLocal = new Float64Array(k);
+        for (let i = 0; i < k; i++) savedLocal[i] = x[vars[i]];
+        for (let i = 0; i < k; i++) x[vars[i]] = x0[vars[i]];
+        const recSteps = presolveConstructiveCluster(sketch, comp.constraints, layout, x, x0, false);
+        const recCur = solvePass(comp.constraints, maxIter, 0, finalScaleRatio, false, true);
+        if (recCur.maxR <= tol || recCur.maxR < savedCur.maxR - 1e-12) {
+          cur = recCur;
+          constructiveSteps += recSteps;
+        } else {
+          for (let i = 0; i < k; i++) x[vars[i]] = savedLocal[i];
+          cur = savedCur;
+        }
       }
     }
 
@@ -1500,15 +1524,22 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   const { rank, order } = qrRank(J, layout.varCount);
   const dof = Math.max(0, layout.varCount - rank);
 
-  // Detect redundant constraints via row-rank (QR on J^T) among satisfied rows.
+  // Detect redundant constraints via row-rank (QR on J^T) among satisfied rows (#5323).
   const redundantSet = new Set<string>();
-  if (J.length > rank && layout.varCount > 0) {
-    const JT: number[][] = Array.from({ length: layout.varCount }, (_, c) => J.map(row => row[c]));
-    const rowQr = qrRank(JT, J.length);
-    for (let i = rowQr.rank; i < J.length; i++) {
-      const rowIdx = rowQr.order[i];
-      const cid = finalRows[rowIdx].constraintId;
-      if (!conflictingSet.has(cid)) redundantSet.add(cid);
+  if (J.length > rank) {
+    if (layout.varCount === 0) {
+      for (let i = 0; i < finalRows.length; i++) {
+        const cid = finalRows[i].constraintId;
+        if (!conflictingSet.has(cid)) redundantSet.add(cid);
+      }
+    } else {
+      const JT: number[][] = Array.from({ length: layout.varCount }, (_, c) => J.map(row => row[c]));
+      const rowQr = qrRank(JT, J.length);
+      for (let i = rowQr.rank; i < J.length; i++) {
+        const rowIdx = rowQr.order[i];
+        const cid = finalRows[rowIdx].constraintId;
+        if (!conflictingSet.has(cid)) redundantSet.add(cid);
+      }
     }
   }
 

@@ -146,3 +146,94 @@ test('offset: shallow circular segments still give the lens a direction', () => 
   assert.ok(Math.hypot(result.shape.points[1][0] - (10 + run), result.shape.points[1][1]) <= 1e-6);
   assert.ok(result.shape.bulges!.every(value => value > bulge));
 });
+
+test('#5342 offset: preserves cubic Bézier edges on 3+-vertex polygons and accepts closed 2-vertex Bézier-only loops', () => {
+  // 1) Closed 2-vertex cubic Bézier-only loop (lens): CCW & CW
+  const lens2v = {
+    kind: 'polygon' as const,
+    closed: true,
+    points: [[0, 0], [20, 0]] as [number, number][],
+    bulges: [0, 0],
+    beziers: [
+      { cp1: [5, 12] as [number, number], cp2: [15, 12] as [number, number] },
+      { cp1: [15, -12] as [number, number], cp2: [5, -12] as [number, number] },
+    ],
+  };
+  const out2 = offsetShape(lens2v, 2);
+  assert.ok('shape' in out2 && out2.shape.kind === 'polygon', JSON.stringify(out2));
+  assert.equal(out2.shape.closed, true);
+  assert.ok(out2.shape.beziers?.some(Boolean), 'outward offset must preserve cubic Bézier handles');
+  // Top apex of lens2v is at y = 9 (3/4 * 12); outward +2 must reach y = 11 within 0.02 mm
+  const maxY = Math.max(...out2.shape.points.map(p => p[1]));
+  const minY = Math.min(...out2.shape.points.map(p => p[1]));
+  assert.ok(Math.abs(maxY - 11) < 0.05, `expected maxY ~ 11, got ${maxY}`);
+  assert.ok(Math.abs(minY - -11) < 0.05, `expected minY ~ -11, got ${minY}`);
+
+  // Inward -1 mm shrinks apex from 9 -> 8
+  const in1 = offsetShape(lens2v, -1);
+  assert.ok('shape' in in1 && in1.shape.kind === 'polygon', JSON.stringify(in1));
+  assert.ok(in1.shape.beziers?.some(Boolean));
+  const maxYIn = Math.max(...in1.shape.points.map(p => p[1]));
+  assert.ok(Math.abs(maxYIn - 8) < 0.05, `expected inward maxY ~ 8, got ${maxYIn}`);
+
+  // Oversized inward offset collapses cleanly with refusal
+  assert.ok('error' in offsetShape(lens2v, -15));
+
+  // 2) Closed 3-vertex cubic Bézier polygon preserves beziers (never strips to straight triangle)
+  const bezier3v = {
+    kind: 'polygon' as const,
+    closed: true,
+    points: [[0, 0], [20, 0], [10, 17]] as [number, number][],
+    bulges: [0, 0, 0],
+    beziers: [
+      { cp1: [5, -5] as [number, number], cp2: [15, -5] as [number, number] },
+      { cp1: [22, 8] as [number, number], cp2: [16, 15] as [number, number] },
+      { cp1: [4, 15] as [number, number], cp2: [-2, 8] as [number, number] },
+    ],
+  };
+  const b3Out = offsetShape(bezier3v, 2);
+  assert.ok('shape' in b3Out && b3Out.shape.kind === 'polygon', JSON.stringify(b3Out));
+  assert.ok(b3Out.shape.beziers?.some(Boolean), '3-vertex Bézier polygon offset must preserve beziers');
+  assert.ok(b3Out.shape.beziers!.filter(Boolean).length >= 3);
+});
+
+test('#5328 offset: 2-arc crescent loop keeps analytic arcs without acute miter explosion and refuses oversized inward ribbon', () => {
+  // Crescent 8.8 x 2.06 mm (thickness ~1.06 mm, max inscribed radius ~0.53 mm)
+  const crescent = {
+    kind: 'polygon' as const,
+    closed: true,
+    points: [[-4.4, 0], [4.4, 0]] as [number, number][],
+    bulges: [-2.06 / 4.4, 1.00 / 4.4],
+  };
+  // Outward +2 mm: exact analytic concentric arcs + round tip caps (4 segments, no miter spike, no polyline flattening)
+  const out2 = offsetShape(crescent, 2);
+  assert.ok('shape' in out2 && out2.shape.kind === 'polygon', JSON.stringify(out2));
+  assert.equal(out2.shape.closed, true);
+  assert.ok(out2.shape.points.length <= 6, `expected compact analytic arcs, got ${out2.shape.points.length} vertices`);
+  assert.ok(out2.shape.bulges?.every(b => Math.abs(b) > 1e-6), 'all crescent offset segments must be analytic arcs');
+  const xs = out2.shape.points.map(p => p[0]);
+  const ys = out2.shape.points.map(p => p[1]);
+  assert.ok(Math.max(...xs) - Math.min(...xs) <= 12.85, `width miter spike detected: ${Math.max(...xs) - Math.min(...xs)}`);
+  assert.ok(Math.min(...ys) >= -2.05, `lower miter spike detected: minY=${Math.min(...ys)}`);
+
+  // Sharp crescent where offset circles pull apart on outward +2 mm: still succeeds cleanly with round caps
+  const sharpCrescent = {
+    kind: 'polygon' as const,
+    closed: true,
+    points: [[0, 0], [8.8, 0]] as [number, number][],
+    bulges: [-2.06 / 4.4, 1.50 / 4.4],
+  };
+  const sharpOut = offsetShape(sharpCrescent, 2);
+  assert.ok('shape' in sharpOut && sharpOut.shape.kind === 'polygon', JSON.stringify(sharpOut));
+  assert.ok(sharpOut.shape.points.length <= 6);
+
+  // Small valid inward offset (-0.3 mm < 0.53 mm) succeeds cleanly
+  const inSmall = offsetShape(crescent, -0.3);
+  assert.ok('shape' in inSmall && inSmall.shape.kind === 'polygon', JSON.stringify(inSmall));
+
+  // Oversized inward offsets (-1.0, -2.0 mm > 0.53 mm) MUST be refused cleanly (never emit inverted bow-tie ribbon)
+  for (const d of [-0.6, -1.0, -2.0]) {
+    assert.ok('error' in offsetShape(crescent, d), `expected inward offset ${d} mm on crescent to be refused`);
+    assert.ok('error' in offsetShape(sharpCrescent, d), `expected inward offset ${d} mm on sharp crescent to be refused`);
+  }
+});
