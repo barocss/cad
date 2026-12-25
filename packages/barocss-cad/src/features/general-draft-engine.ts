@@ -29,7 +29,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg, len2, sub2 } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, dot2, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg, len2, pointInPolygon2D, sub2 } from '../core/vec3.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -830,10 +830,6 @@ interface PreservedThroughHole {
   readonly wallFaces: readonly BrepFace[];
 }
 
-function dot2(a: XY, b: XY): number {
-  return a[0] * b[0] + a[1] * b[1];
-}
-
 function dist2XY(a: XY, b: XY): number {
   return dist2(a, b);
 }
@@ -1093,22 +1089,6 @@ function validateClosedLoop2D(ring: readonly XY[], label: string, tol: number): 
       }
     }
   }
-}
-
-function pointInPolygon2D(pt: XY, ring: readonly XY[]): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0];
-    const yi = ring[i][1];
-    const xj = ring[j][0];
-    const yj = ring[j][1];
-    const crosses = (yi > pt[1]) !== (yj > pt[1]);
-    if (crosses) {
-      const xHit = ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi;
-      if (pt[0] < xHit) inside = !inside;
-    }
-  }
-  return inside;
 }
 
 function minDistPointToPolygon2D(pt: XY, ring: readonly XY[]): number {

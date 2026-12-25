@@ -1,6 +1,6 @@
 import { KernelError } from '../core/barocss-error.js';
 import { basis, curveEvaluator, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, lenSq, lineSeg2 } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, lenSq, lineSeg2, solveDenseLinearMulti } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { nurbsOf, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
@@ -209,34 +209,12 @@ function grevilleParams(knots: readonly number[], degree: number, nPoles: number
 
 /** Solve small dense n x n system AX = B (multiple right-hand-side columns in flat array rows * cols). */
 function solveLinearSystem(A: Float64Array, B: Float64Array, n: number, cols: number): Float64Array {
-  const M = new Float64Array(A);
-  const X = new Float64Array(B);
-  for (let k = 0; k < n; k++) {
-    let piv = k, maxVal = Math.abs(M[k * n + k]);
-    for (let i = k + 1; i < n; i++) {
-      const v = Math.abs(M[i * n + k]);
-      if (v > maxVal) { maxVal = v; piv = i; }
-    }
-    if (maxVal < 1e-18) throw new SurfaceEmbossError('GEOMETRY', 'SURFACE_EMBOSS_SELF_INTERSECT', 'singular NURBS interpolation matrix on surface.');
-    if (piv !== k) {
-      for (let j = k; j < n; j++) {
-        const tmp = M[k * n + j]; M[k * n + j] = M[piv * n + j]; M[piv * n + j] = tmp;
-      }
-      for (let c = 0; c < cols; c++) {
-        const tmp = X[k * cols + c]; X[k * cols + c] = X[piv * cols + c]; X[piv * cols + c] = tmp;
-      }
-    }
-    const diag = M[k * n + k];
-    for (let j = k; j < n; j++) M[k * n + j] /= diag;
-    for (let c = 0; c < cols; c++) X[k * cols + c] /= diag;
-    for (let i = 0; i < n; i++) {
-      if (i === k) continue;
-      const factor = M[i * n + k];
-      if (factor === 0) continue;
-      for (let j = k; j < n; j++) M[i * n + j] -= factor * M[k * n + j];
-      for (let c = 0; c < cols; c++) X[i * cols + c] -= factor * X[k * cols + c];
-    }
-  }
+  const rowsA = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => A[i * n + j]));
+  const rowsB = Array.from({ length: n }, (_, i) => Array.from({ length: cols }, (_, c) => B[i * cols + c]));
+  const sol = solveDenseLinearMulti(rowsA, rowsB, 1e-18);
+  if (!sol) throw new SurfaceEmbossError('GEOMETRY', 'SURFACE_EMBOSS_SELF_INTERSECT', 'singular NURBS interpolation matrix on surface.');
+  const X = new Float64Array(n * cols);
+  for (let i = 0; i < n; i++) for (let c = 0; c < cols; c++) X[i * cols + c] = sol[i][c];
   return X;
 }
 

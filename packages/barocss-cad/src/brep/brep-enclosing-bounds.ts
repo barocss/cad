@@ -11,14 +11,15 @@ import {
   validateCurve,
   validateSurface,
 } from '../core/math.js';
-import { cross, dot, len, unit, dist, clamp, dir3, midpoint3, unitCross, subScaled } from '../core/vec3.js';
+import { cross, dot, len, unit, dist, clamp, dir3, midpoint3, orthonormalBasis3, unitCross, subScaled } from '../core/vec3.js';
 import { readFaceGeometry } from './analytic-surface.js';
 import type { AnalyticSurfaceDescriptor, Brep, BrepFace } from './brep-core.js';
 import { wholePatchTest } from './brep-mass-quadrature.js';
 import { planar, tessellateBrepWithParameters, type BrepMesh, type FaceParameters } from './brep-tessellate.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 
-import { isNurbsFace, isForward } from './brep-core.js';
+import { brepMaps, isNurbsFace, isForward } from './brep-core.js';
+import { indexById, binomialCoeff as binom } from '../core/kernel-ssot-utils.js';
 
 type H4 = [number, number, number, number];
 export interface EnclosingBounds3 { min: Point; max: Point }
@@ -30,30 +31,6 @@ const SURFACE_POLISH_STEPS = 5;
 
 const _surfEvalTmp = new Float64Array(3);
 const _surfD1Tmp = new Float64Array(9);
-
-// Pascal triangle up to n = 10 (covers all NURBS curve degrees up to 5 -> rational numerator degree 2d-2 <= 8).
-const BINOMIAL_TABLE: readonly (readonly number[])[] = [
-  [1],
-  [1, 1],
-  [1, 2, 1],
-  [1, 3, 3, 1],
-  [1, 4, 6, 4, 1],
-  [1, 5, 10, 10, 5, 1],
-  [1, 6, 15, 20, 15, 6, 1],
-  [1, 7, 21, 35, 35, 21, 7, 1],
-  [1, 8, 28, 56, 70, 56, 28, 8, 1],
-  [1, 9, 36, 84, 126, 126, 84, 36, 9, 1],
-  [1, 10, 45, 120, 210, 252, 210, 120, 45, 10, 1],
-];
-
-function binom(n: number, k: number): number {
-  if (k < 0 || k > n) return 0;
-  if (n < BINOMIAL_TABLE.length) return BINOMIAL_TABLE[n][k];
-  const m = k > n - k ? n - k : k;
-  let r = 1;
-  for (let i = 1; i <= m; i++) r = (r * (n - m + i)) / i;
-  return r;
-}
 
 function growPoint(lo: Point, hi: Point, p: ArrayLike<number>): void {
   const x = p[0], y = p[1], z = p[2];
@@ -1233,9 +1210,8 @@ function faceBoundaryLoops3(
 }
 
 function orthoFrame(dir: Point): { e1: Point; e2: Point } {
-  const ref: Point = Math.abs(dir[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unitCross(ref, dir);
-  return { e1, e2: unitCross(dir, e1) };
+  const { u, v } = orthonormalBasis3(dir);
+  return { e1: u as Point, e2: v as Point };
 }
 
 function segmentIntersectionCount2D(ax: number, ay: number, bx: number, by: number, loops: readonly (readonly XY[])[]): number {
@@ -1511,21 +1487,15 @@ export function brepEnclosingBounds(brep: Brep): EnclosingBounds3 {
     const P = mesh.positions;
     for (let k = 0; k + 2 < P.length; k += 3) growPoint(lo, hi, [P[k], P[k + 1], P[k + 2]]);
 
-    const loopById = new Map<string, Brep['loops'][number]>();
-    for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
-    const coedgeById = new Map<string, Brep['coedges'][number]>();
-    for (let i = 0; i < brep.coedges.length; i++) coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
+    const { loops: loopById, coedges: coedgeById } = brepMaps(brep);
     const edgePointsById = new Map<string, Point[]>();
-    for (let i = 0; i < mesh.edges.length; i++) {
-      const me = mesh.edges[i];
+    for (const me of mesh.edges) {
       const pts: Point[] = [];
       for (let k = 0; k + 2 < me.points.length; k += 3) pts.push([me.points[k], me.points[k + 1], me.points[k + 2]]);
       edgePointsById.set(me.edgeId, pts);
     }
-    const meshFaceIdxById = new Map<string, number>();
-    for (let i = 0; i < mesh.faces.length; i++) meshFaceIdxById.set(mesh.faces[i].faceId, i);
-    const faceById = new Map<string, BrepFace>();
-    for (let i = 0; i < brep.faces.length; i++) faceById.set(brep.faces[i].id, brep.faces[i]);
+    const meshFaceIdxById = new Map(mesh.faces.map((mf, i) => [mf.faceId, i]));
+    const faceById = indexById(brep.faces);
 
     for (const faceId of trimSet) {
       const f = faceById.get(faceId);

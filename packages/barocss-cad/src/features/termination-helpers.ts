@@ -10,7 +10,7 @@ import { prismaticFromProfile, brepFromPrismatic, type PrismaticSolid } from './
 import { draftedExtrusion } from './drafted-extrusion.js';
 import { revolveProfile } from './revolve.js';
 import { extractPlanarSupport, resolveBrepFacesByNames } from './construction-planes.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2, lenSq, orthonormalBasis3, reject3, clone3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2, lenSq, orthonormalBasis3, pointInPolygon2D, reject3, clone3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -607,18 +607,6 @@ function loopToPolygon(loop: ProfileLoop): XY[] {
     for (const p of pts) poly.push(p);
   }
   return poly;
-}
-
-function pointInPolygon2D(pt: XY, poly: readonly XY[]): boolean {
-  let inside = false;
-  const x = pt[0], y = pt[1];
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i][0], yi = poly[i][1];
-    const xj = poly[j][0], yj = poly[j][1];
-    const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
 }
 
 function pointInRegion2D(pt: XY, outerPoly: readonly XY[], holePolys: readonly (readonly XY[])[]): boolean {

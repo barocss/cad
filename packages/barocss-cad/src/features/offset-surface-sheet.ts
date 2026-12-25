@@ -7,7 +7,7 @@
 import { KernelError, isFrom } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, div3, clone3, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, dotSub, div3, clone3, reject3, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { buildBrep, flipSense, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepGeometry, brepInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
@@ -61,44 +61,26 @@ function mapPointOnAnalytic(
   point: Point,
 ): Point | null {
   if (!analytic) return null;
-  if (analytic.kind === 'plane') {
-    return addScaled(point, analytic.normal, effDist);
-  }
-  if (analytic.kind === 'cylinder') {
-    const newRadius = analytic.radius + analytic.outward * effDist;
-    if (!(newRadius > 1e-9)) return null;
-    const ratio = newRadius / analytic.radius;
-    const axial = scale(analytic.axis, dotSub(point, analytic.origin, analytic.axis));
-    const spine = add(analytic.origin, axial);
-    return addScaled(spine, sub(point, spine), ratio);
-  }
-  if (analytic.kind === 'sphere') {
-    const newRadius = analytic.radius + analytic.outward * effDist;
-    if (!(newRadius > 1e-9)) return null;
-    const ratio = newRadius / analytic.radius;
-    return addScaled(analytic.center, sub(point, analytic.center), ratio);
+  if (analytic.kind === 'plane') return addScaled(point, analytic.normal, effDist);
+  if (analytic.kind === 'cylinder' || analytic.kind === 'sphere') {
+    const newR = analytic.radius + analytic.outward * effDist;
+    if (!(newR > 1e-9)) return null;
+    const base = analytic.kind === 'sphere' ? analytic.center : addScaled(analytic.origin, analytic.axis, dotSub(point, analytic.origin, analytic.axis));
+    return addScaled(base, sub(point, base), newR / analytic.radius);
   }
   if (analytic.kind === 'torus') {
     const newMinor = analytic.minorRadius + analytic.outward * effDist;
     if (!(newMinor > 1e-9)) return null;
-    const v = sub(point, analytic.center);
-    const vPlane = subScaled(v, analytic.axis, dot(v, analytic.axis));
-    const rPlane = len(vPlane);
+    const vPlane = reject3(sub(point, analytic.center), analytic.axis), rPlane = len(vPlane);
     if (!(rPlane > 1e-12)) return null;
     const spine = addScaled(analytic.center, vPlane, analytic.majorRadius / rPlane);
-    const tubeVec = sub(point, spine);
-    const tubeLen = len(tubeVec);
-    if (!(tubeLen > 1e-12)) return null;
-    return addScaled(spine, tubeVec, newMinor / tubeLen);
+    const tube = sub(point, spine), tLen = len(tube);
+    return tLen > 1e-12 ? addScaled(spine, tube, newMinor / tLen) : null;
   }
   if (analytic.kind === 'cone') {
-    const v = sub(point, analytic.origin);
-    const axial = dot(v, analytic.axis);
-    const radial = subScaled(v, analytic.axis, axial);
-    const rLen = len(radial);
+    const radial = reject3(sub(point, analytic.origin), analytic.axis), rLen = len(radial);
     if (!(rLen > 1e-12)) return null;
-    const rHat = div3(radial, rLen);
-    const nOut = addScaled(scale(rHat, Math.cos(analytic.halfAngle)), analytic.axis, -Math.sin(analytic.halfAngle));
+    const nOut = addScaled(scale(div3(radial, rLen), Math.cos(analytic.halfAngle)), analytic.axis, -Math.sin(analytic.halfAngle));
     return addScaled(point, nOut, analytic.outward * effDist);
   }
   return null;
@@ -108,35 +90,22 @@ function offsetAnalyticDescriptor(
   analytic: AnalyticSurfaceDescriptor | undefined,
   effDist: number,
 ): AnalyticSurfaceDescriptor | undefined {
-  if (!analytic) return undefined;
-  if (Math.abs(effDist) === 0) return analytic;
-  if (analytic.kind === 'plane') {
-    return {
-      ...analytic,
-      origin: addScaled(analytic.origin, analytic.normal, effDist),
-    };
-  }
-  if (analytic.kind === 'cylinder') {
-    const radius = analytic.radius + analytic.outward * effDist;
-    return radius > 1e-9 ? { ...analytic, radius } : undefined;
-  }
-  if (analytic.kind === 'cone') {
-    const cosA = Math.cos(analytic.halfAngle);
-    const sinA = Math.sin(analytic.halfAngle);
-    if (!(cosA > 1e-9) || !(sinA > 1e-9)) return undefined;
-    const newRadius = analytic.radius + (analytic.outward * effDist) / cosA;
-    if (newRadius >= 0) return { ...analytic, radius: newRadius };
-    // Shift origin along increasing-radius axis to where the offset cone radius reaches 0
-    const shift = -newRadius * (cosA / sinA);
-    return { ...analytic, origin: addScaled(analytic.origin, analytic.axis, shift), radius: 0 };
-  }
-  if (analytic.kind === 'sphere') {
+  if (!analytic || effDist === 0) return analytic;
+  if (analytic.kind === 'plane') return { ...analytic, origin: addScaled(analytic.origin, analytic.normal, effDist) };
+  if (analytic.kind === 'cylinder' || analytic.kind === 'sphere') {
     const radius = analytic.radius + analytic.outward * effDist;
     return radius > 1e-9 ? { ...analytic, radius } : undefined;
   }
   if (analytic.kind === 'torus') {
     const minorRadius = analytic.minorRadius + analytic.outward * effDist;
     return minorRadius > 1e-9 ? { ...analytic, minorRadius } : undefined;
+  }
+  if (analytic.kind === 'cone') {
+    const cosA = Math.cos(analytic.halfAngle), sinA = Math.sin(analytic.halfAngle);
+    if (!(cosA > 1e-9) || !(sinA > 1e-9)) return undefined;
+    const newRadius = analytic.radius + (analytic.outward * effDist) / cosA;
+    if (newRadius >= 0) return { ...analytic, radius: newRadius };
+    return { ...analytic, origin: addScaled(analytic.origin, analytic.axis, -newRadius * (cosA / sinA)), radius: 0 };
   }
   return undefined;
 }
@@ -449,7 +418,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     });
   }
 
-  const shells = partitionClosedShells(faces, id);
+  const shells = partitionSheetShells(faces, id, true);
   const allClosed = shells.length > 0 && shells.every(s => s.closed);
   const body: BrepBodyInput = {
     id: `${id}_sheet`,
@@ -481,14 +450,6 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
       surfaceKinds,
     },
   };
-}
-
-function partitionClosedShells(faces: readonly BrepFaceInput[], id: string) {
-  return partitionSheetShells(faces, id).map(sh => {
-    const uses = new Map<string, number>();
-    for (const f of sh.faces) for (const lp of f.loops) for (const u of lp.uses) incMapCount(uses, u.edge);
-    return { ...sh, closed: sh.faces.length >= 2 && uses.size > 0 && [...uses.values()].every(c => c === 2) };
-  });
 }
 
 function buildRuledSideSurface(cLo: Curve, cHi: Curve, surfId: string): Surface {
@@ -589,7 +550,7 @@ export function thickenSheetExact(req: {
         }
       }
     }
-    const shells = partitionClosedShells(faces, id);
+    const shells = partitionSheetShells(faces, id, true);
     if (!shells.length || !shells.every(s => s.closed)) return null;
     const solid = buildBrep({ source: { family: 'thicken', id }, vertices, edges, bodies: [{ id: `${id}_solid`, kind: 'solid', shells }], tolerance: tol });
     normalizeBrepEdgeNames(solid);

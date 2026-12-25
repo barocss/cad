@@ -1,7 +1,8 @@
 // R5.3 (D225): the part model's shell and thicken features, moved out of part-model.ts's operation() as they were
 // there. Since D361 the shell helpers (`shellOf` and the rest) live here too and reach part-model.ts's values through a
 // function-level import. The dispatcher calls `shellOperation` for those kinds.
-import { BrepError, buildBrep, checkBrep, isFacetFace, mergeBreps, nurbsOf, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, isLineCurve, brepEdgeMaps, flipSense, isSingleClosedSolid, senseSign, isForward, checkBrepStrict, brepInnerLoop, brepSolidBody } from '../brep/brep-core.js';
+import { BrepError, buildBrep, isFacetFace, mergeBreps, nurbsOf, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, isLineCurve, brepEdgeMaps, flipSense, isSingleClosedSolid, senseSign, isForward, checkBrepStrict, brepInnerLoop, brepSolidBody } from '../brep/brep-core.js';
+import { flipAnalyticDescriptor as flipAnalytic } from '../brep/analytic-descriptor.js';
 import { buildBrokenReferenceDiagnostic, type BrokenReferenceExpectedHint } from '../brep/tnp-reference-diagnostics.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
@@ -246,24 +247,25 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const { opening, secondOpening, thirdOpening, fourthOpening, walls } = f;
       if ((opening !== null && (typeof opening !== 'string' || !opening)) || !isRecord(walls))
         return fail('INPUT', 'Per-face Shell needs an opening name or an explicit closed mode and a map of wall thicknesses.');
-      if (secondOpening !== undefined && (opening === null || typeof secondOpening !== 'string' || !secondOpening || secondOpening === opening))
-        return fail('INPUT', 'Per-face Shell needs two distinct original opening names for two openings.');
-      if (thirdOpening !== undefined && (opening === null || secondOpening === undefined || typeof thirdOpening !== 'string'
-        || !thirdOpening || thirdOpening === opening || thirdOpening === secondOpening))
-        return fail('INPUT', 'Per-face Shell needs three distinct original opening names.');
-      if (fourthOpening !== undefined && (thirdOpening === undefined || typeof fourthOpening !== 'string'
-        || !fourthOpening || fourthOpening === opening || fourthOpening === secondOpening || fourthOpening === thirdOpening))
-        return fail('INPUT', 'Per-face Shell needs four distinct original opening names.');
+      const extras = [secondOpening, thirdOpening, fourthOpening];
+      const labels = ['two', 'three', 'four'];
+      const seenOpen = new Set<string>(opening ? [opening] : []);
+      for (let ei = 0; ei < extras.length; ei++) {
+        const cur = extras[ei];
+        if (cur === undefined) continue;
+        if (opening === null || (ei > 0 && extras[ei - 1] === undefined) || typeof cur !== 'string' || !cur || seenOpen.has(cur))
+          return fail('INPUT', `Per-face Shell needs ${labels[ei]} distinct original opening names${ei === 0 ? ' for two openings' : ''}.`);
+        seenOpen.add(cur);
+      }
       if (opening === null || secondOpening !== undefined) {
         const parent = t.ref(f.target, 'Per-face Shell stock').author;
         const sketch = parent?.kind === 'extrude' ? t.ref(parent.sketch, 'Per-face Shell sketch') : undefined;
         if (parent?.kind !== 'extrude' || (parent.draft !== undefined && parent.draft !== 0)
           || sketch?.author?.kind !== 'sketch' || sketch.author.profile !== 'rectangle'
-          || sketch.result.kind !== 'sketch' || sketch.result.holes?.length || sketch.result.regions?.length)
-          return fail('CAPABILITY', opening === null ? 'Closed per-face Shell needs one original zero-draft rectangular extrusion.'
-            : thirdOpening === undefined ? 'Two-opening per-face Shell needs one original zero-draft rectangular extrusion.'
-              : fourthOpening === undefined ? 'Three-opening per-face Shell needs one original zero-draft rectangular extrusion.'
-                : 'Four-opening per-face Shell needs one original zero-draft rectangular extrusion.');
+          || sketch.result.kind !== 'sketch' || sketch.result.holes?.length || sketch.result.regions?.length) {
+          const kindLabel = opening === null ? 'Closed' : thirdOpening === undefined ? 'Two-opening' : fourthOpening === undefined ? 'Three-opening' : 'Four-opening';
+          return fail('CAPABILITY', `${kindLabel} per-face Shell needs one original zero-draft rectangular extrusion.`);
+        }
       }
       const stock = part.solid.solid, expect = expectOf(f, fail);
       return () => {
@@ -667,11 +669,7 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
   }
 }
 
-function flipAnalyticDescriptor(a: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined {
-  if (!a) return undefined;
-  if (a.kind === 'plane') return { ...a, normal: neg(a.normal) };
-  return { ...a, outward: a.outward === 1 ? -1 : 1 };
-}
+const flipAnalyticDescriptor = (a: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined => a ? flipAnalytic(a) : undefined;
 
 function ringToProfileInputs(ring: readonly CurveSegment2[]): ProfileSegmentInput[] | null {
   const TAU2 = 2 * Math.PI;
