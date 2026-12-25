@@ -1,5 +1,5 @@
 import { readFaceGeometry } from './analytic-surface.js';
-import { checkBrep, type Brep } from './brep-core.js';
+import { checkBrep, type Brep, isNurbsFace } from './brep-core.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface BoxSide { readonly axis: 0 | 1 | 2; readonly side: 0 | 1 }
@@ -27,7 +27,7 @@ export function cardinalBoxOf(brep: Brep): CardinalBox | undefined {
   const directions = new Set<string>();
   const sides = new Map<string, BoxSide>();
   for (const face of faces) {
-    if (face.surface.kind !== 'surface') return undefined;
+    if (!isNurbsFace(face)) return undefined;
     let plane: ReturnType<typeof readFaceGeometry>;
     try { plane = readFaceGeometry(face); } catch { return undefined; }
     if (plane.kind !== 'plane') return undefined;

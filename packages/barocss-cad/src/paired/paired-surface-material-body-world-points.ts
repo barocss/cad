@@ -6,6 +6,8 @@ import type {PairedSurfaceMaterialBodyResult} from './paired-surface-material-bo
 import type {SectionFraction} from '../section-rational-internal.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 type F=SectionFraction;
 type Size={utf16:number;utf8:number};
 type Status='inside'|'outside'|'boundary';
@@ -217,7 +219,7 @@ export function classifyPairedSurfaceMaterialBodyWorldPoints(
     check(state, !queryIds.has(query.queryId), CODE.IDENTITY, 'Query identities must be distinct within the batch');
     queryIds.add(query.queryId);
     check(state, Array.isArray(query.pointMM) && query.pointMM.length === 3 && query.pointMM.every(coordinate =>
-      typeof coordinate === 'number' && Number.isFinite(coordinate) && Math.abs(coordinate) <= 10000),
+      isFiniteNum(coordinate) && Math.abs(coordinate) <= 10000),
     CODE.INPUT, 'A finite original World XYZ Point with coordinate absolute bound10000 is required');
     return { queryId: query.queryId, pointMM: query.pointMM.slice() as Point };
   });

@@ -34,7 +34,7 @@ import {
   ringCacheOf,
 } from './prismatic-pinch-internal.js';
 export { hasNonCrescentPinchRegion, inRegion };
-import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepGeometry, isForward, brepOuterLoop, brepSolidBody } from './brep-core.js';
 import { analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from './analytic-descriptor.js';
 import { buildProfileLoop, capSurface, extrudedSurface, segmentCurve, type ProfileSegment, type ProfileSegmentInput } from './profile-loop-core.js';
 import {
@@ -48,7 +48,13 @@ import {
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { sideName, type SideTags } from '../document/side-names.js';
-import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { isFrom, kernelRefusal, type KernelError, makeDiagnostic } from '../core/barocss-error.js';
+
+import { dist2, clone3 } from '../core/vec3.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve } from '../core/math.js';
 
 export interface PrismaticSlab { readonly z0: number; readonly z1: number; readonly regions: readonly CurveRegion2[] }
 /** An authored top or bottom: caps of the solid at height z inside these regions take its tag. */
@@ -438,7 +444,7 @@ export function prismaticContains(s: PrismaticSolid, p: Point): boolean {
 /** Prismatic sections are lines, arcs, and NURBS curves. */
 const noCurves = (): never => { throw prismaticSolidError('prismatic sections are made of lines and arcs'); };
 const profileSegment = (s: CurveSegment2, start: XY, end: XY): ProfileSegment => {
-  if (s.kind === 'line') return { kind: 'line', start, end, length: Math.hypot(end[0] - start[0], end[1] - start[1]) };
+  if (s.kind === 'line') return { kind: 'line', start, end, length: dist2(end, start) };
   if (s.kind === 'arc') return { kind: 'arc', start, end, center: s.c, radius: s.r, startAngle: s.t0, sweep: s.sweep, length: Math.abs(s.sweep) * s.r };
   if (!s.nurbs) return noCurves();
   const chunks = restrictNurbs2Interval(s.nurbs, s.t0, s.t1, 16);
@@ -460,7 +466,7 @@ interface FaceDraft { id: string; surface: Surface; sense: 'forward' | 'reversed
 /** The solid as a B-rep: walls on extruded lines and arcs, planar caps, pcurves on every coedge. */
 export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?: string } = {}): Brep {
   const id = options.id ?? 'prismatic', slabs = solid.slabs;
-  if (!slabs.length) throw new BrepError('INPUT', 'a prismatic solid without slabs has no B-rep');
+  if (!slabs.length) brepInput('a prismatic solid without slabs has no B-rep');
   const tol = curveTolerance(allRings(slabs));
   const levels = [...new Set(slabs.flatMap(s => [s.z0, s.z1]))].sort((x, y) => x - y);
   const ringsAt = (z: number, side: 'below' | 'above') => ringsOf(slabs.find(s => (side === 'below' ? s.z1 : s.z0) === z)?.regions ?? []);
@@ -517,7 +523,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     for (let si = 0; si < ring.length; si++) {
       const s = ring[si];
       const a = set.find(segStart(s)), b = set.find(segEnd(s));
-      if (a < 0 || b < 0) throw new BrepError('GEOMETRY', 'a ring vertex is missing from the arrangement');
+      if (a < 0 || b < 0) brepGeometry('a ring vertex is missing from the arrangement');
       let sMinX = -Infinity, sMinY = -Infinity, sMaxX = Infinity, sMaxY = Infinity;
       if (s.kind === 'line') {
         sMinX = (s.a[0] < s.b[0] ? s.a[0] : s.b[0]) - tol;
@@ -609,14 +615,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     }
     return c;
   };
-  const cloneCurve = (c: Curve, cid: string): Curve => ({
-    kind: 'curve',
-    id: cid,
-    degree: c.degree,
-    knots: c.knots.slice(),
-    controlPoints: c.controlPoints.map((q): Point => [q[0], q[1], q[2]]),
-    weights: c.weights.slice(),
-  });
+  const cloneCurve = (c: Curve, cid: string): Curve => (makeCurve(cid, c.degree, c.knots.slice(), c.controlPoints.map((q): Point => clone3(q)), c.weights.slice()));
   const curveOf = (k: number, z: number, cid: string) => { const pc = pieces[k]; return segmentCurve(profileSegment(pc.seg, P[pc.lo], P[pc.hi]), z, cid); };
 
   // 3. Faces.
@@ -664,7 +663,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
         : seg.kind === 'arc'
           ? analyticCylinder([seg.c[0], seg.c[1], za], [0, 0, 1], seg.r, (seg.sweep > 0) === forward ? 1 : -1)
           : undefined;
-      faces.push({ id: fid, surface: wallSurface, sense: wallSense, ...(wallAnalytic ? { analytic: wallAnalytic } : {}), loops: [{ kind: 'outer', uses: loop }], volume: 0, wall: { za, zb },
+      faces.push({ id: fid, surface: wallSurface, sense: wallSense, ...(wallAnalytic ? { analytic: wallAnalytic } : {}), loops: [brepOuterLoop(loop)], volume: 0, wall: { za, zb },
         base: run[0].tag ?? `${id}.wall`, key: [mid[0], mid[1], (za + zb) / 2] });
     }
   }
@@ -685,14 +684,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       const uv = (q: Point): Point => up ? [(q[0] - x0) / (x1 - x0), (q[1] - y0) / (y1 - y0), 0] : [(q[1] - y0) / (y1 - y0), (q[0] - x0) / (x1 - x0), 0];
       const loops = rings.map((ring, g) => ({ kind: (g === 0 ? 'outer' : 'inner') as 'outer' | 'inner', uses: ring.map(({ piece: k, forward }) => {
         const e = cachedCurveAt(k, level);
-        return hUse(k, forward, level, f, up ? 'upFace' : 'downFace', {
-          kind: 'curve',
-          id: 'pcurve',
-          degree: e.degree,
-          knots: e.knots.slice(),
-          controlPoints: e.controlPoints.map(uv),
-          weights: e.weights.slice(),
-        });
+        return hUse(k, forward, level, f, up ? 'upFace' : 'downFace', makeCurve('pcurve', e.degree, e.knots.slice(), e.controlPoints.map(uv), e.weights.slice()));
       }) }));
       // Naming uses the authored stored height, not geometric proximity to another cap.
       const q = interiorPoint(region), source = capsAtZ?.find(cp => cp.regions.some(r => inRegion(q, r)));
@@ -776,7 +768,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     return [...new Set(list.map(u => faces[u.face].name!))].sort().join('|');
   };
   for (const [key, list] of finalUses) {
-    const fwd = list.find(u => u.sense === 'forward')!, eid = `${id}_e${edges.length}`;
+    const fwd = list.find(u => isForward(u))!, eid = `${id}_e${edges.length}`;
     edgeIds.set(key, eid);
     let curve: Curve;
     if (key.startsWith('s')) { const s = struts.get(key)!; curve = lineCurve(eid, [P[s.p][0], P[s.p][1], levels[s.lo]], [P[s.p][0], P[s.p][1], levels[s.hi]]); }
@@ -803,7 +795,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       const p = Number(u.start.split('_')[0]), ids = at.get(p) ?? new Set<string>();
       ids.add(vertexOf(u.start, u.startRoot!));
       at.set(p, ids);
-      if (l.kind === 'inner') innerHits.set(p, (innerHits.get(p) ?? 0) + 1);
+      if (l.kind === 'inner') incMapCount(innerHits, p);
     }
     // Opposite right-angle sectors occupy half the probe circle (D482); two inner holes tangent at one point pinch
     // even when circular curvature leaves < 0.5 solid fraction in the probe circle, while D195 crescent has innerHits=0.
@@ -816,9 +808,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
           || !isTangentCrescentPinchAt(f.cap.region, P[p], tol)
         )
       ) {
-        throw new BrepError('GEOMETRY', `the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`, undefined, undefined, {
-          diagnosticCode: 'NON_MANIFOLD_TANGENT_CONTACT', measured: 0, limit: 1e-6, unit: 'mm', location: [P[p][0], P[p][1], f.cap.z], context: { contactKind: 'tangent-surface-self-touch', minClearanceMM: 1e-6 },
-        });
+        brepGeometry(`the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`, undefined, undefined, makeDiagnostic('NON_MANIFOLD_TANGENT_CONTACT', undefined, undefined, 0, 1e-6, 'mm', [P[p][0], P[p][1], f.cap.z], { contactKind: 'tangent-surface-self-touch', minClearanceMM: 1e-6 }));
       }
     }
   }
@@ -851,7 +841,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     loops: faces[i].loops.map((l): BrepLoopInput => ({ kind: l.kind, uses: l.uses.map(u => ({ edge: edgeIds.get(u.key)!, sense: u.sense, pcurve: u.pcurve! })) })) });
   const brep = buildBrep({
     source: { family: 'prismatic-solid', id }, vertices, edges,
-    bodies: bodies.map((b, k) => ({ id: `${id}_b${k}`, kind: 'solid' as const, shells: [b.outer, ...b.cavities].map((g, s) => ({ id: `${id}_b${k}_s${s}`, faces: g.faces.map(faceInput), closed: true })) })),
+    bodies: bodies.map((b, k) => (brepSolidBody(`${id}_b${k}`, [b.outer, ...b.cavities].map((g, s) => ({ id: `${id}_b${k}_s${s}`, faces: g.faces.map(faceInput), closed: true }))))),
     tolerance: Math.max(tol, 1e-9),
   });
   if (authoredEdges?.size) authoredBrepEdgeRadii.set(brep, authoredEdges);
@@ -893,6 +883,6 @@ export function nameEdges(edges: { curve: Curve; name?: string }[]): void {
 
 function interiorPoint(region: CurveRegion2): XY {
   const p = regionInteriorPoint(region);
-  if (!p) throw new BrepError('GEOMETRY', 'a region has no interior');
+  if (!p) brepGeometry('a region has no interior');
   return p;
 }

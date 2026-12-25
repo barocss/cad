@@ -5,6 +5,8 @@ import type { CadGeometryReferenceV0 } from './cad-document-reference.js';
 import type { Point } from '../types.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const CadAssemblyDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', REFERENCE: 'REFERENCE', STALE: 'STALE', HIERARCHY: 'HIERARCHY',
   REVISION: 'REVISION', PLACEMENT: 'PLACEMENT', REPRESENTABILITY: 'REPRESENTABILITY', BUDGET: 'BUDGET', JSON: 'JSON', OWNED: 'OWNED', QUERY: 'QUERY', NATIVE: 'NATIVE',
@@ -162,7 +164,7 @@ function revision(value: unknown): number {
     CODE.REVISION, 'unsigned revision0..2147483647 required; signed zero refused'); return value;
 }
 function vector(value: unknown, bound: number): Point {
-  check(Array.isArray(value) && value.length === 3 && value.every(component => typeof component === 'number' && Number.isFinite(component) && Math.abs(component) <= bound),
+  check(Array.isArray(value) && value.length === 3 && value.every(component => isFiniteNum(component) && Math.abs(component) <= bound),
     CODE.PLACEMENT, 'finite three-component placement vector within explicit bound required'); return [value[0], value[1], value[2]];
 }
 function placement(value: unknown): CadAssemblyPlacement {
@@ -170,7 +172,7 @@ function placement(value: unknown): CadAssemblyPlacement {
   return { translationMM: vector(p.translationMM, 10000), rotationDegreesXYZ: vector(p.rotationDegreesXYZ, 360) };
 }
 function checkedMatrix(matrix: unknown): CadAssemblyMatrix {
-  check(Array.isArray(matrix) && matrix.length === 16 && matrix.every(value => typeof value === 'number' && Number.isFinite(value)),
+  check(Array.isArray(matrix) && matrix.length === 16 && matrix.every(value => isFiniteNum(value)),
     CODE.PLACEMENT, 'finite row-major16 matrix required');
   for (let row = 0; row < 3; row++) for (let column = 0; column < 3; column++) check(Math.abs(matrix[row * 4 + column]) <= 1 + 1e-9,
     CODE.REPRESENTABILITY, 'derived rotation block exceeds bounded allowance');
@@ -204,7 +206,7 @@ function localMatrix(p: CadAssemblyPlacement): CadAssemblyMatrix {
 /** Internal derived point application; original native geometry and source are never transformed. */
 export function applyCadAssemblyMatrixPoint(matrixInput: CadAssemblyMatrix, pointInput: Point): Point {
   const matrix = checkedMatrix(snapshotCadAssemblyData(matrixInput)), copied = snapshotCadAssemblyData(pointInput);
-  check(Array.isArray(copied) && copied.length === 3 && copied.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.QUERY, 'finite native point tuple required');
+  check(Array.isArray(copied) && copied.length === 3 && copied.every(value => isFiniteNum(value)), CODE.QUERY, 'finite native point tuple required');
   const point = [0, 1, 2].map(row => {
     let value = 0;
     for (let column = 0; column < 3; column++) value = finite(value + product(matrix[row * 4 + column], copied[column]), 'derived point matrix sum overflow');

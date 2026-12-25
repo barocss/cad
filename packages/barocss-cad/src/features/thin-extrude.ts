@@ -2,13 +2,11 @@
 // Builds constant-thickness thin-wall solids from open chains (line, arc, polyline, spline/NURBS)
 // or closed sketch loops with configurable wall side ('one-side' | 'other-side' | 'symmetric'),
 // open end caps ('miter' | 'round' | 'square'), extents ('blind' | 'symmetric' | 'two-sided' | 'to-object'),
-// and draft taper, producing strict-valid B-rep solids (`checkBrep(..., { strict: true })`).
+// and draft taper, producing strict-valid B-rep solids (`checkBrepStrict(...)`).
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
-import { add, dot, len, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
-import {
-  checkBrep, BrepError, type Brep,
-} from '../brep/brep-core.js';
+import { curveDomain, evaluateCurve, validateCurve, makeCurve } from '../core/math.js';
+import { add, dot, len, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, dot2, cross2, sub2, add2, scale2, dist2, addScaled2, profileLine2 } from '../core/vec3.js';
+import { checkBrep, BrepError, type Brep, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -165,12 +163,6 @@ type Arc2 = {
 type Seg2 = Line2 | Arc2;
 
 const TAU = Math.PI * 2;
-const dist2 = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const cross2 = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
-const dot2 = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
-const sub2 = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
-const add2 = (a: XY, b: XY): XY => [a[0] + b[0], a[1] + b[1]];
-const scale2 = (v: XY, k: number): XY => [v[0] * k, v[1] * k];
 const unit2 = (v: XY): XY => {
   const l = Math.hypot(v[0], v[1]);
   return l > 1e-14 ? [v[0] / l, v[1] / l] : [1, 0];
@@ -197,7 +189,7 @@ function makeLine2(start: XY, end: XY): Line2 {
   if (!(l >= ExtrudedProfileLimits.minimumLengthMM)) {
     fail('GEOMETRY', `segment length ${l} mm is below minimum ${ExtrudedProfileLimits.minimumLengthMM} mm`);
   }
-  return { kind: 'line', start: [start[0], start[1]], end: [end[0], end[1]] };
+  return profileLine2([start[0], start[1]], [end[0], end[1]]);
 }
 
 function makeArc2(start: XY, end: XY, center: XY, direction: 'ccw' | 'cw', allowFull = false): Arc2 {
@@ -265,7 +257,7 @@ function loopSignedArea(segs: readonly Seg2[]): number {
 }
 
 function reverseSeg2(s: Seg2): Seg2 {
-  if (s.kind === 'line') return { kind: 'line', start: s.end, end: s.start };
+  if (s.kind === 'line') return profileLine2(s.end, s.start);
   const dir = s.direction === 'ccw' ? 'cw' : 'ccw';
   return makeArc2(s.end, s.start, s.center, dir, Math.abs(s.sweep - TAU) < 1e-9 || Math.abs(s.sweep + TAU) < 1e-9);
 }
@@ -329,7 +321,7 @@ function segFromBulge(a: XY, b: XY, bulge: number): Seg2 | null {
   const m: XY = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
   const n: XY = [-(b[1] - a[1]) / chord, (b[0] - a[0]) / chord];
   const d = (chord * 0.5) * (1 - bulge * bulge) / (2 * bulge);
-  const center: XY = [m[0] + n[0] * d, m[1] + n[1] * d];
+  const center: XY = addScaled2(m, n, d);
   const radius = dist2(a, center);
   if (!Number.isFinite(radius) || radius < ExtrudedProfileLimits.minimumRadiusMM || radius > 1e7) {
     return makeLine2(a, b);
@@ -371,7 +363,7 @@ function tryExactCircularCurve2D(
   const q2 = closed ? pts[11] : p1;
   const d = 2 * (p0[0] * (q1[1] - q2[1]) + q1[0] * (q2[1] - p0[1]) + q2[0] * (p0[1] - q1[1]));
   if (Math.abs(d) <= 1e-10) return null;
-  const s2 = (v: XY) => v[0] * v[0] + v[1] * v[1];
+  const s2 = (v: XY) => dot2(v, v);
   const cx = (s2(p0) * (q1[1] - q2[1]) + s2(q1) * (q2[1] - p0[1]) + s2(q2) * (p0[1] - q1[1])) / d;
   const cy = (s2(p0) * (q2[0] - q1[0]) + s2(q1) * (p0[0] - q2[0]) + s2(q2) * (q1[0] - p0[0])) / d;
   const c: XY = [cx, cy];
@@ -552,13 +544,13 @@ function frameFromCurves(curves: readonly Curve[]): ThinExtrudeFrame | undefined
     const normal = unit([
       dirUnit[1] * ref[2] - dirUnit[2] * ref[1],
       dirUnit[2] * ref[0] - dirUnit[0] * ref[2],
-      dirUnit[0] * ref[1] - dirUnit[1] * ref[0],
+      cross2(dirUnit, ref),
     ]);
     const xAxis = dirUnit;
     const yAxis: Point = [
       normal[1] * xAxis[2] - normal[2] * xAxis[1],
       normal[2] * xAxis[0] - normal[0] * xAxis[2],
-      normal[0] * xAxis[1] - normal[1] * xAxis[0],
+      cross2(normal, xAxis),
     ];
     return {
       m: [xAxis[0], yAxis[0], normal[0], xAxis[1], yAxis[1], normal[1], xAxis[2], yAxis[2], normal[2]],
@@ -574,7 +566,7 @@ function frameFromCurves(curves: readonly Curve[]): ThinExtrudeFrame | undefined
   const y: Point = [
     n[1] * x[2] - n[2] * x[1],
     n[2] * x[0] - n[0] * x[2],
-    n[0] * x[1] - n[1] * x[0],
+    cross2(n, x),
   ];
   return { m: [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]], o: plane.origin };
 }
@@ -643,7 +635,7 @@ function lineLineIntersect(
   const eps = 1e-9;
   if (!allowExtendA && (ta < -eps || ta > 1 + eps)) return [];
   if (!allowExtendB && (tb < -eps || tb > 1 + eps)) return [];
-  return [[a0[0] + ta * da[0], a0[1] + ta * da[1]]];
+  return [addScaled2(a0, da, ta)];
 }
 
 function lineArcIntersect(l: Line2, arc: Arc2, allowExtendLine: boolean, fullCircle = false): XY[] {
@@ -976,17 +968,10 @@ function segmentsToChain2D(
       continue;
     }
     if (raw.kind === 'nurbs') {
-      const curve: Curve = {
-        kind: 'curve',
-        id: `nurbs_${i}`,
-        degree: raw.degree,
-        knots: [...raw.knots],
-        controlPoints: raw.controlPoints.map((pt: XY, k: number): Point => {
+      const curve: Curve = makeCurve(`nurbs_${i}`, raw.degree, [...raw.knots], raw.controlPoints.map((pt: XY, k: number): Point => {
           const p = finiteXY(pt, `segments[${i}].controlPoints[${k}]`);
           return [p[0], p[1], 0];
-        }),
-        weights: raw.weights ? [...raw.weights] : raw.controlPoints.map((): number => 1),
-      };
+        }), raw.weights ? [...raw.weights] : raw.controlPoints.map((): number => 1));
       segs.push(...curveToSegs2D(curve, p => [p[0], p[1]], v => [v[0], v[1]]));
       continue;
     }
@@ -1257,12 +1242,12 @@ function halfSpaceForPlane(
   const uAxis = unit([
     keepNormal[1] * ref[2] - keepNormal[2] * ref[1],
     keepNormal[2] * ref[0] - keepNormal[0] * ref[2],
-    keepNormal[0] * ref[1] - keepNormal[1] * ref[0],
+    cross2(keepNormal, ref),
   ]);
   const vAxis: Point = [
     keepNormal[1] * uAxis[2] - keepNormal[2] * uAxis[1],
     keepNormal[2] * uAxis[0] - keepNormal[0] * uAxis[2],
-    keepNormal[0] * uAxis[1] - keepNormal[1] * uAxis[0],
+    cross2(keepNormal, uAxis),
   ];
   const dPlane = dotSub([cx, cy, cz], point, keepNormal);
   const onPlane = subScaled([cx, cy, cz], keepNormal, dPlane);
@@ -1595,8 +1580,8 @@ function boundDraftedObliquePlaneIntersection(
       const v = b.start;
       const da = profileTangent(a, 'end');
       const db = profileTangent(b, 'start');
-      const cross = da[0] * db[1] - da[1] * db[0];
-      const dotp = da[0] * db[0] + da[1] * db[1];
+      const cross = cross2(da, db);
+      const dotp = dot2(da, db);
       const sStart = sPlane(v[0], v[1]);
 
       if (Math.abs(cross) <= 1e-9 && dotp > 0) {
@@ -1689,10 +1674,7 @@ function boundDraftedObliquePlaneIntersection(
 
 /** Collect boundary edges and vertex coordinates for faces of a B-rep without re-indexing per face. */
 function brepFaceCollector(brep: Brep) {
-  const vtxById = indexById(brep.vertices);
-  const loopById = indexById(brep.loops);
-  const ceById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
+  const { vertices: vtxById, loops: loopById, coedges: ceById, edges: edgeById } = brepMaps(brep);
   return (face: Brep['faces'][number]) => {
     const edges: Brep['edges'][number][] = [];
     const pts: Point[] = [];
@@ -2061,7 +2043,7 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
     outSolid = { kind: 'brep', brep };
   }
 
-  const check = checkBrep(brep, { strict: true });
+  const check = checkBrepStrict(brep);
   if (!check.valid) {
     fail('GEOMETRY', `thin extrude B-rep validation failed: ${check.issues[0] ?? 'invalid topology'}`);
   }

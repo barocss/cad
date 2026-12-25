@@ -7,6 +7,8 @@ import type {PairedSurfaceBUVSplitFacesResult} from './paired-surface-b-uv-split
 import type {SectionFraction} from '../section-rational-internal.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 type F=SectionFraction;
 type Asset=0|1;
 type Region='below-cut'|'above-cut';
@@ -237,8 +239,8 @@ export function classifyPairedSurfaceUVFaces(
     check(state, query.assetIndex === 0 || query.assetIndex === 1, CODE.INPUT,
       'Original A or B assetIndex0/1 is required');
     state.assetIndex = query.assetIndex;
-    check(state, typeof query.u === 'number' && Number.isFinite(query.u) && Math.abs(query.u) <= 10000 &&
-      typeof query.v === 'number' && Number.isFinite(query.v) && Math.abs(query.v) <= 10000,
+    check(state, isFiniteNum(query.u) && Math.abs(query.u) <= 10000 &&
+      isFiniteNum(query.v) && Math.abs(query.v) <= 10000,
     CODE.INPUT, 'Finite original native UV coordinates with absolute bound10000 are required');
     return { queryId: query.queryId, assetIndex: query.assetIndex, u: query.u, v: query.v };
   });

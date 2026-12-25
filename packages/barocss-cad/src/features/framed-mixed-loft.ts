@@ -1,13 +1,15 @@
 // CG1.1d: admit a positive homothety of one simple line/arc loop, then reuse the legacy
 // exact ruled loft in a rigid common frame. There is no second loft or mass solver here.
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput } from '../brep/brep-core.js';
 import { buildProfileLoop, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftGuide, type LoftGuideFactory, type LoftLegacyBuilder } from './loft-guide.js';
 import { admitLoftCommonFrame, loftFrameOffset, loftFramePoint, loftFrameVector, placeLoftInFrame, type LoftFrameBasis } from './loft-common-frame.js';
 import type { LoftInput } from './loft.js';
 import type { Point, XY } from '../types.js';
 
-const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: framed mixed curves ${detail}`); };
+import { add2 } from '../core/vec3.js';
+
+const fail = (detail: string): never => { brepInput(`loft: framed mixed curves ${detail}`); };
 
 export function framedMixedLoftSolid(input: LoftInput, frames: readonly LoftFrameBasis[], legacy: LoftLegacyBuilder) {
   const [a, b] = frames, common = admitLoftCommonFrame(frames, fail), n = common.n;
@@ -42,13 +44,13 @@ export function framedMixedLoftSolid(input: LoftInput, frames: readonly LoftFram
   }
   if (input.sideTags && (input.sideTags.length !== lo.length || input.sideTags.some(t => typeof t !== 'string' || !t.length) || new Set(input.sideTags).size !== lo.length)) return fail('need one unique tag per authored contour segment');
 
-  const move = (p: XY): XY => [p[0] + shift[0], p[1] + shift[1]];
+  const move = (p: XY): XY => add2(p, shift);
   const upper = hi.map((s): ProfileSegmentInput => s.kind === 'line'
     ? { kind: 'line', start: move(s.start) }
     : s.kind === 'arc'
       ? { kind: 'arc', start: move(s.start), center: move(s.center), direction: s.direction }
       : { ...s, start: move(s.start), controlPoints: s.controlPoints.map(p => move(p)) });
-  const movedLoop = buildProfileLoop(upper), total: XY = [translation[0] + shift[0], translation[1] + shift[1]];
+  const movedLoop = buildProfileLoop(upper), total: XY = add2(translation, shift);
   const mapped = (x: XY, y: XY) => x.every((q, c) => scale * q + total[c] === y[c]);
   for (let i = 0; i < lo.length; i++) {
     const x = lo[i], y = upper[i], l = loops[0].segments[i], h = movedLoop.segments[i];

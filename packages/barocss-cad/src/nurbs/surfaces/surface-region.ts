@@ -11,6 +11,8 @@ import type { Surface, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SurfaceRegionDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', INTERVAL: 'INTERVAL', IDENTITY: 'IDENTITY', REPRESENTABILITY: 'REPRESENTABILITY',
   NATIVE_CAPACITY: 'NATIVE_CAPACITY', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -214,14 +216,12 @@ export function extractSurfaceRegion(surfaceInput: Surface, inputOptions: Surfac
   requireValue(Array.isArray(original.controlPoints) && original.controlPoints.length >= 2
     && original.controlPoints.length <= 16 && original.controlPoints.every(row => Array.isArray(row)
       && row.length >= 2 && row.length <= 16 && row.every(value => Array.isArray(value)
-        && value.length === 3 && value.every(component => typeof component === 'number'
-          && Number.isFinite(component) && Math.abs(component) <= 10000))), CODE.INPUT,
+        && value.length === 3 && value.every(component => isFiniteNum(component) && Math.abs(component) <= 10000))), CODE.INPUT,
   'original grid axes2..16 with authored XYZ±10000mm required');
   native(() => validateSurface(original), 'original positive open-clamped native Surface admission', CODE.INPUT);
   requireValue(grid(original).total <= 256, CODE.INPUT, 'original native grid exceeds256 poles');
   const interval = (value: unknown): [number, number] => {
-    requireValue(Array.isArray(value) && value.length === 2 && value.every(number => typeof number === 'number'
-      && Number.isFinite(number)), CODE.INTERVAL, 'finite increasing [start,end] interval required');
+    requireValue(Array.isArray(value) && value.length === 2 && value.every(number => isFiniteNum(number)), CODE.INTERVAL, 'finite increasing [start,end] interval required');
     return value as [number, number];
   };
   requireValue(typeof data.resultIdPrefix === 'string' && data.resultIdPrefix.length <= 20

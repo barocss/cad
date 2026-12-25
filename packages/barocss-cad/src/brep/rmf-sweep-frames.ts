@@ -1,4 +1,4 @@
-import { dot, len, sub, unit, subScaled, dir3 } from '../core/vec3.js';
+import { dot, len, sub, unit, subScaled, dir3, reject3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 
 /** Double-reflection transport on the original rail stations. */
@@ -10,7 +10,7 @@ export function transportedSweepAxes(stations: readonly { center: Point; tangent
       const prior = stations[i - 1], chord = dir3(center, prior.center);
       const transported = reflect(x, chord), delta = sub(tangent, reflect(prior.tangent, chord));
       const next = len(delta) > 1e-12 ? reflect(transported, unit(delta)) : transported;
-      x = unit(subScaled(next, tangent, dot(next, tangent)));
+      x = unit(reject3(next, tangent));
     }
     return x;
   });

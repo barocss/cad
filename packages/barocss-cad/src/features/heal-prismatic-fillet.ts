@@ -1,5 +1,5 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepFace, brepGeometry, checkBrepStrict } from '../brep/brep-core.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { segEnd, segStart, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -76,13 +76,13 @@ function healLPrismaticFillet(solid: PrismaticSolid, brep: Brep, faceName: strin
   if (!(scale <= CadNumericPolicy.coordinateAbs && slab.z1 - slab.z0 > tolerance
     && Number.isFinite(arc.r) && arc.r > 2 * tolerance
     && Math.abs(arc.sweep - out * Math.PI / 2) <= CadNumericPolicy.parameterWidth)) return undefined;
-  if (!checkBrep(brep, { strict: true }).valid || !isFullHeightCarrier(face, arc, slab.z0, slab.z1, tolerance, out)) return undefined;
+  if (!checkBrepStrict(brep).valid || !isFullHeightCarrier(face, arc, slab.z0, slab.z1, tolerance, out)) return undefined;
   const repaired = restoreSection(outer, arc, tolerance, out === 1);
   if (!repaired) return undefined;
 
   const result = brepFromPrismatic({ ...solid, slabs: [{ ...slab, regions: [{ ...region, outer: repaired }] }] }, { id: resultId });
-  const report = checkBrep(result, { strict: true });
-  if (!report.valid) throw new BrepError('GEOMETRY', `Delete face: the healed L-prism is invalid: ${report.issues[0]}`, report);
+  const report = checkBrepStrict(result);
+  if (!report.valid) brepGeometry(`Delete face: the healed L-prism is invalid: ${report.issues[0]}`, report);
   const retainedNames = new Set(result.faces.map(candidate => candidate.name));
   if (result.faces.length !== 8 || brep.faces.some(original => original !== face && !retainedNames.has(original.name)))
     throw new BrepError('TOPOLOGY', 'Delete face: the healed L-prism did not retain the original wall and cap names');

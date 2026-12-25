@@ -1,6 +1,6 @@
 // Complete native torus coefficients and rectangular iso topology are required for an axial rim.
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, len, sub, unit, dist, subScaled, clamp } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, subScaled, clamp, unitCross } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError } from './brep-hidden-native-iso-binding.js';
@@ -28,7 +28,7 @@ export function createAxialTorusRimProof(toward: Point) {
     const a = torus(first), b = torus(second);
     if (!a || !b || len(cross(toward, a.axis)) > ANGULAR || len(cross(a.axis, b.axis)) > ANGULAR) return;
     const c = checkedCircle(edge.curve);
-    if (!c || len(cross(unit(cross(c.e1, c.e2)), a.axis)) > ANGULAR) return;
+    if (!c || len(cross(unitCross(c.e1, c.e2), a.axis)) > ANGULAR) return;
     const error = roundoff([a.center, b.center, c.c], c.r);
     if (dist(c.c, a.center) > error || dist(c.c, b.center) > error
       || Math.abs(a.major - b.major) > error || Math.abs(a.minor - b.minor) > error) return;
@@ -91,7 +91,7 @@ function quadraticSpans(curve: Curve): boolean {
 function checkedCircle(curve: Curve): Circle | null {
   if (!quadraticSpans(curve)) return null;
   const c = circleOf(curve); if (!c || !(c.r > 0)) return null;
-  const eps = roundoff(curve.controlPoints, c.r), n = unit(cross(c.e1, c.e2));
+  const eps = roundoff(curve.controlPoints, c.r), n = unitCross(c.e1, c.e2);
   // At unresolved coordinate/radius ratios, preserve the existing generic route.
   if (eps > c.r * 1e-6) return null;
   for (let i = 0; i < curve.controlPoints.length; i += 2) {
@@ -122,7 +122,7 @@ function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Toru
     for (let j = 0; j < profileCount; j++) { profilePoints.push(point(0, j)); profileWeights.push(weight(0, j) / firstWeight); }
     const angular = circle({ kind: 'curve', id: 'angular', degree: 2, knots: axis ? S.knotsV : S.knotsU, controlPoints: angularPoints, weights: angularWeights });
     const profile = circle({ kind: 'curve', id: 'profile', degree: 2, knots: axis ? S.knotsU : S.knotsV, controlPoints: profilePoints, weights: profileWeights });
-    if (!angular || !profile || len(cross(unit(cross(angular.e1, angular.e2)), R.a)) > ANGULAR || Math.abs(profile.r - minor) > eps) continue;
+    if (!angular || !profile || len(cross(unitCross(angular.e1, angular.e2), R.a)) > ANGULAR || Math.abs(profile.r - minor) > eps) continue;
     const d0 = sub(point(0, 0), center), h0 = dot(d0, R.a), radial0 = subScaled(d0, R.a, h0), rho0 = len(radial0), E = unit(radial0);
     if (!(rho0 > 0) || dist(profile.c, [center[0] + major * E[0], center[1] + major * E[1], center[2] + major * E[2]]) > eps) continue;
     let valid = true;

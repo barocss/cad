@@ -1,4 +1,4 @@
-import { curveEvaluator } from '../core/math.js';
+import { curveEvaluator, makeCurve } from '../core/math.js';
 import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, subScaled } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import type { OpenRmfStation } from './open-rmf-rational-rail.js';
@@ -113,7 +113,7 @@ function fitCarrier(id: string, samples: readonly FitStation[], incoming?: Secti
   return four(k => {
     const [p0, p1, p4, p5] = controls[k], [a, b] = sums[k];
     const p2 = scale(subScaled(scale(a, bb), b, ab), 1 / det), p3 = scale(subScaled(scale(b, aa), a, ab), 1 / det);
-    return { kind: 'curve', id: id + '_track' + k, degree: 5, knots, controlPoints: [p0, p1, p2, p3, p4, p5], weights: [1, 1, 1, 1, 1, 1] };
+    return makeCurve(id + '_track' + k, 5, knots, [p0, p1, p2, p3, p4, p5], [1, 1, 1, 1, 1, 1]);
   });
 }
 

@@ -4,8 +4,10 @@
 // carriers (`plane | cylinder | cone | sphere | torus`) directly at creation time so downstream
 // consumers (`analytic-surface.ts`, STEP/Boolean/fillet/shell queries) avoid repeated NURBS
 // control-net reverse-engineering while keeping legacy B-rep JSON without `analytic` fully valid.
-import { add, cross, dot, len, scale, sub, unit, dist, subScaled, dotSub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, unitCross, isFinitePoint3, lenSq, reject3 } from '../core/vec3.js';
 import type { FacetPatch, Point, Surface } from '../types.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type AnalyticSurfaceKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus';
 
@@ -70,7 +72,7 @@ export type AnalyticSurfaceDescriptor =
   | AnalyticTorusDescriptor;
 
 const finitePoint = (p: readonly number[]): p is Point =>
-  Array.isArray(p) && p.length === 3 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
+  Array.isArray(p) && p.length === 3 && isFinitePoint3(p);
 
 const nz = (x: number): number => (x === 0 ? 0 : x);
 const clonePoint = (p: readonly number[]): Point => [nz(p[0]), nz(p[1]), nz(p[2])];
@@ -91,7 +93,7 @@ export function analyticPlane(origin: Point, normal: Point, xAxis?: Point, yAxis
     kind: 'plane',
     origin: clonePoint(origin),
     normal: clonePoint(n),
-    ...(ortho ? { xAxis: x, yAxis: y && Math.abs(dot(y, n)) < 1e-6 && Math.abs(dot(y, x)) < 1e-6 ? y : unit(cross(n, x)) } : {}),
+    ...(ortho ? { xAxis: x, yAxis: y && Math.abs(dot(y, n)) < 1e-6 && Math.abs(dot(y, x)) < 1e-6 ? y : unitCross(n, x) } : {}),
   };
 }
 
@@ -175,7 +177,7 @@ export function transformAnalyticDescriptor(
       kind: 'plane',
       origin: pt(d.origin),
       normal,
-      ...(ortho ? { xAxis: x, yAxis: y && Math.abs(dot(y, normal)) < 1e-6 && Math.abs(dot(y, x)) < 1e-6 ? y : unit(cross(normal, x)) } : {}),
+      ...(ortho ? { xAxis: x, yAxis: y && Math.abs(dot(y, normal)) < 1e-6 && Math.abs(dot(y, x)) < 1e-6 ? y : unitCross(normal, x) } : {}),
     };
   }
   // Axisymmetric radial scaling preserves circular cylinders (e.g. uniform XY scale with independent Z scale).
@@ -186,7 +188,7 @@ export function transformAnalyticDescriptor(
     const ref: Point = Math.abs(a0[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
     const e1 = safeUnit(cross(a0, ref));
     if (!e1) return undefined;
-    const e2 = unit(cross(a0, e1));
+    const e2 = unitCross(a0, e1);
     const me1 = vec(e1), me2 = vec(e2);
     const l1 = len(me1), l2 = len(me2);
     if (!(l1 > 0 && l2 > 0)) return undefined;
@@ -201,7 +203,7 @@ export function transformAnalyticDescriptor(
   }
   // Check that M is a similarity transform: M^T * M = k^2 * I.
   const c0: Point = [m[0], m[3], m[6]], c1: Point = [m[1], m[4], m[7]], c2: Point = [m[2], m[5], m[8]];
-  const s0 = dot(c0, c0), s1 = dot(c1, c1), s2 = dot(c2, c2);
+  const s0 = lenSq(c0), s1 = lenSq(c1), s2 = lenSq(c2);
   const k2 = (s0 + s1 + s2) / 3;
   if (!(k2 > 0)) return undefined;
   const tol = 1e-7 * k2;
@@ -233,29 +235,29 @@ export function validateAnalyticDescriptor(d: AnalyticSurfaceDescriptor): string
     case 'cylinder': {
       if (!finitePoint(d.origin)) return 'cylinder origin must be finite';
       if (!finitePoint(d.axis) || Math.abs(len(d.axis) - 1) > 1e-3) return 'cylinder axis must be a unit vector';
-      if (!(typeof d.radius === 'number' && Number.isFinite(d.radius) && d.radius > 0)) return 'cylinder radius must be positive';
+      if (!(isFiniteNum(d.radius) && d.radius > 0)) return 'cylinder radius must be positive';
       if (d.outward !== 1 && d.outward !== -1) return 'cylinder outward must be 1 or -1';
       return null;
     }
     case 'cone': {
       if (!finitePoint(d.origin)) return 'cone origin must be finite';
       if (!finitePoint(d.axis) || Math.abs(len(d.axis) - 1) > 1e-3) return 'cone axis must be a unit vector';
-      if (!(typeof d.radius === 'number' && Number.isFinite(d.radius) && d.radius >= 0)) return 'cone radius must be non-negative';
-      if (!(typeof d.halfAngle === 'number' && Number.isFinite(d.halfAngle) && d.halfAngle > 0 && d.halfAngle < Math.PI / 2)) return 'cone halfAngle must be in (0, pi/2)';
+      if (!(isFiniteNum(d.radius) && d.radius >= 0)) return 'cone radius must be non-negative';
+      if (!(isFiniteNum(d.halfAngle) && d.halfAngle > 0 && d.halfAngle < Math.PI / 2)) return 'cone halfAngle must be in (0, pi/2)';
       if (d.outward !== 1 && d.outward !== -1) return 'cone outward must be 1 or -1';
       return null;
     }
     case 'sphere': {
       if (!finitePoint(d.center)) return 'sphere center must be finite';
-      if (!(typeof d.radius === 'number' && Number.isFinite(d.radius) && d.radius > 0)) return 'sphere radius must be positive';
+      if (!(isFiniteNum(d.radius) && d.radius > 0)) return 'sphere radius must be positive';
       if (d.outward !== 1 && d.outward !== -1) return 'sphere outward must be 1 or -1';
       return null;
     }
     case 'torus': {
       if (!finitePoint(d.center)) return 'torus center must be finite';
       if (!finitePoint(d.axis) || Math.abs(len(d.axis) - 1) > 1e-3) return 'torus axis must be a unit vector';
-      if (!(typeof d.majorRadius === 'number' && Number.isFinite(d.majorRadius) && d.majorRadius > 0)) return 'torus majorRadius must be positive';
-      if (!(typeof d.minorRadius === 'number' && Number.isFinite(d.minorRadius) && d.minorRadius > 0)) return 'torus minorRadius must be positive';
+      if (!(isFiniteNum(d.majorRadius) && d.majorRadius > 0)) return 'torus majorRadius must be positive';
+      if (!(isFiniteNum(d.minorRadius) && d.minorRadius > 0)) return 'torus minorRadius must be positive';
       if (d.outward !== 1 && d.outward !== -1) return 'torus outward must be 1 or -1';
       return null;
     }
@@ -276,7 +278,7 @@ export function planeDescriptorFromBilinear(surface: Surface, sense: 'forward' |
   const normal = clonePoint(scale(n0, sign));
   const span = Math.max(1, dist(p10, p00), dist(p01, p00));
   if (Math.abs(dotSub(p11, p00, normal)) > 1e-6 * span) return undefined;
-  return { kind: 'plane', origin: clonePoint(p00), normal, xAxis: e1, yAxis: clonePoint(unit(cross(normal, e1))) };
+  return { kind: 'plane', origin: clonePoint(p00), normal, xAxis: e1, yAxis: clonePoint(unitCross(normal, e1)) };
 }
 
 /**
@@ -343,7 +345,7 @@ export function pointOnAnalyticSurfaceDist(desc: AnalyticSurfaceDescriptor, pt: 
       const a = safeUnit(desc.axis);
       if (!a || !(desc.radius > 0)) return Infinity;
       const rel = sub(pt, desc.origin);
-      const perp = subScaled(rel, a, dot(rel, a));
+      const perp = reject3(rel, a);
       return Math.abs(len(perp) - desc.radius);
     }
     case 'cone': {
@@ -419,7 +421,7 @@ export function sameAnalyticCarrier(
       if (Math.abs(dot(axA, axB)) < 1 - angleTol) return false;
       if (Math.abs(a.radius - cb.radius) > tol) return false;
       const diff = sub(cb.origin, a.origin);
-      const perp = subScaled(diff, axA, dot(diff, axA));
+      const perp = reject3(diff, axA);
       return len(perp) <= tol;
     }
     case 'cone': {
@@ -432,7 +434,7 @@ export function sameAnalyticCarrier(
       if (dot(axA, axB) < 1 - angleTol) return false;
       if (Math.abs(a.halfAngle - kb.halfAngle) > halfAngleTol) return false;
       const originDiff = sub(kb.origin, a.origin);
-      const axisPerp = subScaled(originDiff, axA, dot(originDiff, axA));
+      const axisPerp = reject3(originDiff, axA);
       if (len(axisPerp) > tol) return false;
       const hAtA = dotSub(a.origin, kb.origin, axB);
       const candRadAtA = kb.radius + hAtA * Math.tan(kb.halfAngle);

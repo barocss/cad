@@ -6,7 +6,9 @@
 // `nurbs`), closed outer/hole profiles, self-intersection diagnostics, and transparent unsupported
 // element reports — directly consumable by `evaluateCadPart` (`sketch` `profile: 'loop'`).
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
-import { len2 } from '../core/vec3.js';
+import { len2, dist2 } from '../core/vec3.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export const SVG_IMPORTER_VERSION = 'barocss-svg-importer-v1';
 
@@ -762,7 +764,7 @@ function makeArcSegment(start: SvgXY, end: SvgXY, center: SvgXY, direction: 'ccw
 }
 
 function pointsClose(a: SvgXY, b: SvgXY, tol = 1e-7): boolean {
-  return Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
+  return dist2(a, b) <= tol;
 }
 
 /**
@@ -977,7 +979,7 @@ function evalCubic(p0: SvgXY, p1: SvgXY, p2: SvgXY, p3: SvgXY, t: number): SvgXY
 }
 
 function arcSweep(start: SvgXY, end: SvgXY, center: SvgXY, direction: 'ccw' | 'cw'): { readonly r: number; readonly t0: number; readonly sweep: number } {
-  const r = Math.hypot(start[0] - center[0], start[1] - center[1]);
+  const r = dist2(start, center);
   const t0 = Math.atan2(start[1] - center[1], start[0] - center[0]);
   let t1 = Math.atan2(end[1] - center[1], end[0] - center[0]);
   if (direction === 'ccw') {
@@ -1565,7 +1567,7 @@ export function svgToSketchCurves(
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
   const maxUseDepth = options.maxUseDepth ?? DEFAULT_MAX_USE_DEPTH;
   const maxExpandedNodes =
-    typeof options.maxExpandedNodes === 'number' && Number.isFinite(options.maxExpandedNodes) && options.maxExpandedNodes > 0
+    isFiniteNum(options.maxExpandedNodes) && options.maxExpandedNodes > 0
       ? Math.floor(options.maxExpandedNodes)
       : DEFAULT_MAX_EXPANDED_NODES;
 

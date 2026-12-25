@@ -1,5 +1,5 @@
 import { linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
-import { curveDomain, evaluateCurve } from '../../core/math.js';
+import { curveDomain, evaluateCurve, makeCurve } from '../../core/math.js';
 import { insertCurveKnot } from './curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance, CurveKnotUnchangedPole, CurveKnotUnchangedKnot } from './curve-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
@@ -8,6 +8,8 @@ import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 import { guardKnots } from './knot-guard.js';
+
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
 export interface CurveParameterSplitOptions { parameter: number; lowerCurveId: string; upperCurveId: string }
 export interface CurveSplitPoleMapping { refinedPoleIndex: number; childPoleIndex: number }
@@ -62,7 +64,7 @@ export function splitCurveAtParameter(input: Curve, options: CurveParameterSplit
     const settings = record(optionData, ['parameter', 'lowerCurveId', 'upperCurveId']);
     const parameter = settings.parameter, lowerId = id(settings.lowerCurveId), upperId = id(settings.upperCurveId), originalDomain = curveDomain(original);
     check(new Set([original.id, lowerId, upperId]).size === 3, 'original and child Curve IDs must differ');
-    check(typeof parameter === 'number' && Number.isFinite(parameter) && parameter > originalDomain[0] && parameter < originalDomain[1], 'finite strictly interior original-domain split parameter required');
+    check(isFiniteNum(parameter) && parameter > originalDomain[0] && parameter < originalDomain[1], 'finite strictly interior original-domain split parameter required');
     const originalMultiplicity = original.knots.filter(k => k === parameter).length, requiredInsertions = original.degree - originalMultiplicity;
     check(requiredInsertions >= 0 && requiredInsertions <= 3, 'native numeric multiplicity must not exceed degree');
     const inserted = requiredInsertions === 0 ? null : insertCurveKnot(original, { knot: parameter, insertions: requiredInsertions });
@@ -80,7 +82,7 @@ export function splitCurveAtParameter(input: Curve, options: CurveParameterSplit
         ? [...refined.knots.slice(0, first + refined.degree).map((value, i): CurveSplitKnotMapping => ({ childKnotIndex: i, refinedKnotIndex: i, value, origin: 'refined-copy' })), { childKnotIndex: first + refined.degree, refinedKnotIndex: null, value: parameter, origin: 'requested-clamp' }]
         : [{ childKnotIndex: 0, refinedKnotIndex: null, value: parameter, origin: 'requested-clamp' }, ...refined.knots.slice(first).map((value, i): CurveSplitKnotMapping => ({ childKnotIndex: i + 1, refinedKnotIndex: first + i, value, origin: 'refined-copy' }))];
       const poleMappings = Array.from({ length: count }, (_, i) => ({ refinedPoleIndex: i + offset, childPoleIndex: i }));
-      const curve: Curve = { kind: 'curve', id: curveId, degree: refined.degree, knots: knots.map(k => k.value), controlPoints: poleMappings.map(m => copyCadData(refined.controlPoints[m.refinedPoleIndex])), weights: poleMappings.map(m => refined.weights[m.refinedPoleIndex]) };
+      const curve: Curve = makeCurve(curveId, refined.degree, knots.map(k => k.value), poleMappings.map(m => copyCadData(refined.controlPoints[m.refinedPoleIndex])), poleMappings.map(m => refined.weights[m.refinedPoleIndex]));
       admit(curve);
       return { curve, provenance: { side, curveId, poleMappings, knots } };
     };

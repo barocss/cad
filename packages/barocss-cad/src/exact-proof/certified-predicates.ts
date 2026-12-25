@@ -14,7 +14,7 @@
  */
 import { BooleanToleranceFactors, CadNumericPolicy } from '../numeric-policy.js';
 import { kernelRefusal } from '../core/barocss-error.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, dist2, clone3 } from '../core/vec3.js';
 
 export type CertifiedSign = 'positive' | 'negative' | 'zero';
 export type CertifiedStageMethod = 'float-filter' | 'shewchuk-expansion';
@@ -714,7 +714,7 @@ function readXYZ(p: Point3Like | readonly [number, number, number]): [number, nu
   if (!p || typeof p !== 'object') return null;
   if (Array.isArray(p)) {
     if (p.length < 3 || typeof p[0] !== 'number' || typeof p[1] !== 'number' || typeof p[2] !== 'number') return null;
-    return [p[0], p[1], p[2]];
+    return clone3(p);
   }
   const obj = p as Point3Like;
   if (typeof obj.x !== 'number' || typeof obj.y !== 'number' || typeof obj.z !== 'number') return null;
@@ -926,7 +926,7 @@ export function pointVsLineSideCertified(
   if (!pp || !pa || !pb) return { status: 'unsupported', reason: 'invalid-input' };
   const tol = options?.toleranceMM ?? 0;
   if (!Number.isFinite(tol) || tol < 0) return { status: 'unsupported', reason: 'invalid-input' };
-  const len = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
+  const len = dist2(pb, pa);
   if (!Number.isFinite(len) || len === 0) return { status: 'unsupported', reason: 'degenerate-geometry' };
   const detBand = tol > 0 ? tol * len * (1 + 8 * EPSILON) : 0;
   const o = orient2dCertified(pa, pb, pp, { uncertainty: detBand });
@@ -1020,10 +1020,11 @@ export function pointVsArcSideCertified(
 }
 
 /** Inclusive angular membership for exact boundary-on-arc check (endpoints count as 'in'). */
-function angleInArcSpanInclusive(
+function angleInArcSpanCore(
   theta: number,
   angleErr: number,
   arc: Pick<CertifiedArc2, 't0' | 'sweep'>,
+  onBoundary: 'in' | 'ambiguous',
 ): 'in' | 'out' | 'ambiguous' {
   const TWO_PI = Math.PI * 2;
   if (Math.abs(arc.sweep) >= TWO_PI - 1e-12) return 'in';
@@ -1034,8 +1035,16 @@ function angleInArcSpanInclusive(
   const margin = Math.max(angleErr, 32 * EPSILON);
   const distToStart = Math.min(rel, TWO_PI - rel);
   const distToEnd = Math.abs(rel - span);
-  if (distToStart <= margin || distToEnd <= margin) return 'in';
+  if (distToStart <= margin || distToEnd <= margin) return onBoundary;
   return rel < span ? 'in' : 'out';
+}
+
+function angleInArcSpanInclusive(
+  theta: number,
+  angleErr: number,
+  arc: Pick<CertifiedArc2, 't0' | 'sweep'>,
+): 'in' | 'out' | 'ambiguous' {
+  return angleInArcSpanCore(theta, angleErr, arc, 'in');
 }
 
 /** Check whether angle `theta` lies strictly inside, strictly outside, or ambiguously near an arc's angular span. */
@@ -1044,18 +1053,7 @@ function angleInArcSpan(
   angleErr: number,
   arc: Pick<CertifiedArc2, 't0' | 'sweep'>,
 ): 'in' | 'out' | 'ambiguous' {
-  const TWO_PI = Math.PI * 2;
-  if (Math.abs(arc.sweep) >= TWO_PI - 1e-12) return 'in';
-  const dir = arc.sweep >= 0 ? 1 : -1;
-  const span = Math.abs(arc.sweep);
-  const raw = dir * (theta - arc.t0);
-  const rel = ((raw % TWO_PI) + TWO_PI) % TWO_PI;
-  const margin = Math.max(angleErr, 32 * EPSILON);
-  // Distance to start (0 / 2pi) and end (span)
-  const distToStart = Math.min(rel, TWO_PI - rel);
-  const distToEnd = Math.abs(rel - span);
-  if (distToStart <= margin || distToEnd <= margin) return 'ambiguous';
-  return rel < span ? 'in' : 'out';
+  return angleInArcSpanCore(theta, angleErr, arc, 'ambiguous');
 }
 
 /**

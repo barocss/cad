@@ -19,6 +19,8 @@ import type {
 } from './dxf-writer.js';
 import { clamp, len2 } from '../core/vec3.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const DXF_IMPORTER_VERSION = 'barocss-dxf-importer-v1';
 
 export type DxfImportErrorCode =
@@ -1622,7 +1624,7 @@ export function parseDxf(input: string | Uint8Array, options: DxfImportOptions =
   if (!Number.isInteger(maxPairs) || maxPairs < 1) {
     throw dxfImportError('BUDGET', `maxPairs must be a positive integer, got ${maxPairs}`, {
       diagnosticCode: 'DXF_BUDGET_EXCEEDED',
-      ...(typeof maxPairs === 'number' && Number.isFinite(maxPairs) ? { measured: maxPairs } : {}),
+      ...(isFiniteNum(maxPairs) ? { measured: maxPairs } : {}),
       limit: 1,
       unit: 'count',
       recoveryHint: 'Pass a positive integer maxPairs budget option.',
@@ -1631,7 +1633,7 @@ export function parseDxf(input: string | Uint8Array, options: DxfImportOptions =
   if (!Number.isInteger(maxEntities) || maxEntities < 1) {
     throw dxfImportError('BUDGET', `maxEntities must be a positive integer, got ${maxEntities}`, {
       diagnosticCode: 'DXF_BUDGET_EXCEEDED',
-      ...(typeof maxEntities === 'number' && Number.isFinite(maxEntities) ? { measured: maxEntities } : {}),
+      ...(isFiniteNum(maxEntities) ? { measured: maxEntities } : {}),
       limit: 1,
       unit: 'count',
       recoveryHint: 'Pass a positive integer maxEntities budget option.',

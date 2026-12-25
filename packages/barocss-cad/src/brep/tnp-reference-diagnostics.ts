@@ -1,10 +1,12 @@
-import { dist, dot, sub, unit, clamp, midpoint3, len } from '../core/vec3.js';
+import { dist, dot, sub, unit, clamp, midpoint3, len, clone3 } from '../core/vec3.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
 import { readFaceGeometry } from './analytic-surface.js';
 import type { Brep, BrepEdge } from './brep-core.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { brepEdgeMaps, isForward } from './brep-core.js';
 
 export type BrokenReferenceEntityKind = 'face' | 'edge';
 
@@ -71,7 +73,7 @@ export function buildBrokenReferenceDiagnostic(
   const diagMM = Math.max(dist(finBox(bBox).min, finBox(bBox).max), 1);
   const safeTargetId = typeof missingTargetId === 'string' ? missingTargetId : String(missingTargetId ?? '');
   const exp = options.expected;
-  const hasValidAt = Array.isArray(exp?.at) && exp.at.length === 3 && exp.at.every(c => typeof c === 'number' && Number.isFinite(c));
+  const hasValidAt = Array.isArray(exp?.at) && exp.at.length === 3 && exp.at.every(c => isFiniteNum(c));
   const targetAt: Point | null = hasValidAt ? [exp!.at![0], exp!.at![1], exp!.at![2]] : null;
   let currentResolved: BrokenReferenceContext['currentResolved'];
   const mBase = safeTargetId.replace(/#\d+$/g, ''), mp = mBase.split('|');
@@ -103,7 +105,7 @@ export function buildBrokenReferenceDiagnostic(
       raw.push({ id, entityId: list[0].id, name: list[0].name, centroid, normal, bounds: finBox(box), geomKind: straight ? 'line' : 'curve' });
     }
   } else {
-    const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
+    const { loops, coedges, edges } = brepEdgeMaps(brep);
     const seen = new Set<string>();
     for (const f of brep.faces) {
       const id = f.name ?? f.id;
@@ -115,7 +117,7 @@ export function buildBrokenReferenceDiagnostic(
           const ce = coedges.get(cid), ed = ce ? edges.get(ce.edge) : undefined;
           if (!ce || !ed) continue;
           const [t0, t1] = curveDomain(ed.curve);
-          const p0 = evaluateCurve(ed.curve, ce.sense === 'forward' ? t0 : t1);
+          const p0 = evaluateCurve(ed.curve, isForward(ce) ? t0 : t1);
           addPt(box, p0); addPt(box, evaluateCurve(ed.curve, 0.5 * (t0 + t1)));
           if (li === 0) ringPts.push(p0);
         }
@@ -188,7 +190,7 @@ export function buildBrokenReferenceDiagnostic(
     measured: top ? top.score : 0,
     limit: 0.72,
     unit: 'ratio',
-    ...(loc ? { location: [loc[0], loc[1], loc[2]] } : {}),
+    ...(loc ? { location: clone3(loc) } : {}),
     recoveryHint: top ? `${expectedKind} '${safeTargetId}' -> '${top.id}'` : safeTargetId,
     context: {
       brokenReference: {

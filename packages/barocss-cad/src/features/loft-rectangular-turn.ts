@@ -7,6 +7,10 @@ import { interpolateCurvePlain, type PlainFitCurve } from './fit-plain.js';
 import { ExtrudedProfileLimits, type ProfileLoop } from './extruded-profile-solid.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
 
+import { sub2, dot2, cross2, addScaled2 } from '../core/vec3.js';
+
+import { makeCurve } from '../core/math.js';
+
 type XY = readonly [number, number];
 const maximumStep = Math.PI / 6;
 const MAX_TURN_SPANS = 15;
@@ -49,9 +53,9 @@ function fitQuadraticHeightLaw(
   }
   return Math.abs(b) <= tol ? { z0, a: dz, b: 0 } : { z0, a, b };
 }
-const dot = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
-const cross = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
-const sub = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
+const dot = (a: XY, b: XY) => dot2(a, b);
+const cross = (a: XY, b: XY) => cross2(a, b);
+const sub = (a: XY, b: XY): XY => sub2(a, b);
 const rotated = ([c, s]: XY, [x, y]: XY): XY => [c * x - s * y, s * x + c * y];
 type RationalPiece = { readonly p: readonly XY[]; readonly w: readonly number[] };
 type CapPiece = { p: [number, number][]; w: number[] };
@@ -89,14 +93,13 @@ function discClearsOrigin(centre: XY, radius: number, tolerance: number): boolea
 
 /** Prove the sign of the angular derivative on each cubic knot interval. */
 function followsTurn(fit: PlainFitCurve, sign: number): boolean {
-  const curve: Curve = { kind: 'curve', id: 'turn-factor', degree: 3, knots: fit.knots,
-    controlPoints: fit.points, weights: fit.weights };
+  const curve: Curve = makeCurve('turn-factor', 3, fit.knots, fit.points, fit.weights);
   const cubic = [1, 3, 3, 1], quadratic = [1, 2, 1];
   for (let k = 3; k < fit.points.length; k++) {
     const a = fit.knots[k], b = fit.knots[k + 1], third = (b - a) / 3;
     const { point: p, derivative: dp } = evaluateCurveD1(curve, a);
     const { point: q, derivative: dq } = evaluateCurveD1(curve, b);
-    const poles: XY[] = [[p[0], p[1]], [p[0] + third * dp[0], p[1] + third * dp[1]],
+    const poles: XY[] = [[p[0], p[1]], addScaled2(p, dp, third),
       [q[0] - third * dq[0], q[1] - third * dq[1]], [q[0], q[1]]];
     const derivative = poles.slice(1).map((pole, i) => sub(pole, poles[i]));
     // The omitted divisors are positive and do not affect the sign of a product coefficient.

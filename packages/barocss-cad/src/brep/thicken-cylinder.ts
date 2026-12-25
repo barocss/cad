@@ -6,7 +6,7 @@ import { ExtrudedProfileLimits, type ProfileSegmentInput } from './profile-loop-
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
-import { checkBrep, type Brep } from './brep-core.js';
+import { checkBrep, type Brep, checkBrepStrict } from './brep-core.js';
 import { transformBrep } from './brep-transform.js';
 import type { ThickenSolidRequest } from './thicken-solid.js';
 
@@ -225,7 +225,7 @@ function cylinderSolid(req: Pick<ThickenSolidRequest, 'id' | 'surface' | 'thickn
     ...result.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
   if (controls.some(point => point.some(value => !Number.isFinite(value) || Math.abs(value) > CadNumericPolicy.geometryCoordinateAbs)))
     return fail('the thickened cylinder leaves the native geometry coordinate range.');
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid || result.faces.length !== 6) return fail(`the native cylinder solid is not representable: ${report.issues[0] ?? 'six faces required'}`);
   return result;
 }

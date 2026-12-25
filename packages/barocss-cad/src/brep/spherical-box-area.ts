@@ -1,4 +1,4 @@
-import { checkBrep, type Brep } from './brep-core.js';
+import { checkBrep, type Brep, checkBrepStrict } from './brep-core.js';
 import { cardinalBoxOf } from './cardinal-box.js';
 
 const areas = new WeakMap<Brep, number>();
@@ -17,7 +17,7 @@ export function recordSphericalBoxArea(source: Brep, result: Brep, radius: numbe
   const smallest = Math.min(radius, x, y, z);
   // Allow for frame and inset roundoff relative to the narrowest retained band.
   if (!(smallest * 1e-10 >= 64 * Number.EPSILON * scale)) return;
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid || report.topology[0]?.genus !== 0 || report.maximumEdgeSurfaceGap > smallest * 1e-9) return;
   // Six rectangles, twelve quarter-cylinders and eight sphere octants. Preserve the cube calculation.
   const area = width === depth && width === height

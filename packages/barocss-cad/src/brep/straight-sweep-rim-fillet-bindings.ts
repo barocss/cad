@@ -1,10 +1,10 @@
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3 } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
-import { checkBrep, type Brep, type BrepEdge, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepEdge, type BrepFace, isSingleClosedSolid, senseSign, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
 import { readAffineBoxPlane, signedPlaneDistance, type Plane } from './finite-box-binding.js';
 import { chartBinding, circularBoundaryDirection, clampedBoundaries } from './native-chart-boundary.js';
@@ -96,8 +96,7 @@ function readBlend(face: BrepFace, walls: readonly Cylinder[], end: Point, norma
     || !s.knotsV.every((k, i) => k === v[i < 3 ? 0 : 1])) return;
   const matches = walls.flatMap(wall => ([false, true] as const).flatMap(reverseProfile => {
     const wallColumn = reverseProfile ? 0 : 2, wallCenter = addScaled(end, normal, -radius);
-    const boundary: Curve = { kind: 'curve', id: 'blend-wall', degree: 2, knots: s.knotsU,
-      controlPoints: s.controlPoints.map(row => add(row[wallColumn], sub(wall.center, wallCenter))), weights: s.weights.map(row => row[wallColumn]) };
+    const boundary: Curve = makeCurve('blend-wall', 2, s.knotsU, s.controlPoints.map(row => add(row[wallColumn], sub(wall.center, wallCenter))), s.weights.map(row => row[wallColumn]));
     const direction = circularBoundaryDirection(boundary, wall.base, roundoff);
     if (!direction) return [];
     const angularPoints = direction === 1 ? wall.base.controlPoints : wall.base.controlPoints.slice().reverse();
@@ -105,7 +104,7 @@ function readBlend(face: BrepFace, walls: readonly Cylinder[], end: Point, norma
     const profile = [{ rho: wall.radius - radius, h: 0, w: 1 }, { rho: wall.radius, h: 0, w: Math.SQRT1_2 },
       { rho: wall.radius, h: -radius, w: 1 }];
     if (reverseProfile) profile.reverse();
-    const expected = angularPoints.map(p => profile.map(q => addScaled(add(end, scale(normal, q.h)), sub(p, wall.center), q.rho / wall.radius)));
+    const expected = angularPoints.map(p => profile.map(q => addScaled(addScaled(end, normal, q.h), sub(p, wall.center), q.rho / wall.radius)));
     let poleGap = 0, weightError = 0;
     expected.forEach((row, i) => row.forEach((p, j) => {
       poleGap = Math.max(poleGap, distance(p, s.controlPoints[i][j]));
@@ -116,8 +115,8 @@ function readBlend(face: BrepFace, walls: readonly Cylinder[], end: Point, norma
     if (!(weightError < 1) || poleGap + 2 * weightError * diameter / (1 - weightError) > roundoff) return [];
     const sample = evaluateSurfaceD1(s, (u[0] + s.knotsU[3]) / 2, (v[0] + v[1]) / 2);
     const axial = dotSub(sample.point, end, normal), er = unit(subScaled(sub(sample.point, end), normal, axial));
-    const centre = addScaled(add(end, scale(normal, -radius)), er, wall.radius - radius);
-    const outward = scale(cross(sample.du, sample.dv), face.sense === 'forward' ? 1 : -1);
+    const centre = addScaled(addScaled(end, normal, -radius), er, wall.radius - radius);
+    const outward = scale(cross(sample.du, sample.dv), senseSign(face.sense));
     if (!(len(outward) > 0) || dot(unit(outward), dir3(sample.point, centre)) < 1 - angular) return [];
     return [{ face, surface: s, stock: wall }];
   }));
@@ -145,15 +144,15 @@ export function bindStraightSweepRimFilletBindings(stock: Brep, tool: Brep, resu
   sources: Sources | undefined, rimNames: readonly string[], radius: number): Brep | undefined {
   if (!sources?.complete || !straightSweepRimFilletCandidate(stock) || sources.faceSources.size !== 6
     || !(Number.isFinite(radius) && radius > 0 && Number.isFinite(tolerance) && tolerance > 0)
-    || result.bodies.length !== 1 || result.bodies[0].kind !== 'solid' || result.shells.length !== 1 || !result.shells[0].closed
+    || !isSingleClosedSolid(result)
     || result.faces.length !== 6 || result.loops.length !== 6 || result.coedges.length !== 20 || result.edges.length !== 10 || result.vertices.length !== 6) return;
-  const size = Math.max(1, geometryScaleMM(stock.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])),
+  const size = Math.max(1, geometryScaleMM(stock.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])),
     geometryScaleMM(tool.vertices.map(vertex => vertex.point)));
   const roundoff = angular * size, allowance = Math.min(1e-7, tolerance) / 8;
   // The temporary revolved tool deliberately repeats role labels; geometry/topology validation uses its unique face IDs.
   const toolGeometry = { ...tool, faces: tool.faces.map(face => Object.assign({}, face, { name: face.id })) };
-  if (!(allowance >= 8 * roundoff) || !stock.shells[0].closed || !checkBrep(stock, { strict: true }).valid
-    || !checkBrep(toolGeometry, { strict: true }).valid || !checkBrep(result, { strict: true }).valid) return;
+  if (!(allowance >= 8 * roundoff) || !stock.shells[0].closed || !checkBrepStrict(stock).valid
+    || !checkBrepStrict(toolGeometry).valid || !checkBrepStrict(result).valid) return;
   const originalWalls = stock.faces.flatMap(face => { const wall = readCylinder(face, roundoff); return wall ? [wall] : []; });
   const originalCaps = stock.faces.flatMap(face => { const cap = readAffineBoxPlane(face, roundoff); return cap ? [cap] : []; });
   if (originalWalls.length !== 2 || originalCaps.length !== 2 || !sameSupport(originalWalls[0], originalWalls[1], roundoff)
@@ -167,12 +166,12 @@ export function bindStraightSweepRimFilletBindings(stock: Brep, tool: Brep, resu
   const walls: Cylinder[] = [], caps: Plane[] = [], blends: Blend[] = [], represented = new Set<string>();
   for (const face of result.faces) {
     const receipt = sources.faceSources.get(face.id);
-    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || !isNurbsFace(face)) return;
     const source = receipt.sources[0], parent = (source.operand === 0 ? stockById : toolById).get(source.faceId), key = `${source.operand}:${source.faceId}`;
     if (!parent || represented.has(key)) return;
     represented.add(key);
     if (source.operand === 1) {
-      if (parent.surface.kind !== 'surface' || parent.sense === face.sense || !sameSurfaceChart(parent.surface, face.surface)) return;
+      if (!isNurbsFace(parent) || parent.sense === face.sense || !sameSurfaceChart(parent.surface, face.surface)) return;
       const blend = readBlend(face, originalWalls, end, endCap.normal, radius, roundoff);
       if (!blend) return;
       blends.push(blend);
@@ -248,12 +247,12 @@ export function bindStraightSweepRimFilletBindings(stock: Brep, tool: Brep, resu
       const use = result.coedges.find(use => use.id === id), binding = bindings.get(id);
       if (!use || !binding || use.loop !== loop.id || binding.degree !== 1 || binding.controlPoints.length !== 2) return;
       const [a, b] = binding.controlPoints.map(p => [(p[0] - u[0]) / (u[1] - u[0]), (p[1] - v[0]) / (v[1] - v[0])]);
-      area += (a[0] * b[1] - b[0] * a[1]) * (use.sense === 'forward' ? 1 : -1);
+      area += (a[0] * b[1] - b[0] * a[1]) * (senseSign(use.sense));
     }
-    if (area * (face.sense === 'forward' ? 1 : -1) < 2 - angular) return;
+    if (area * (senseSign(face.sense)) < 2 - angular) return;
   }
   if (caps.some(cap => result.loops.find(loop => loop.id === cap.face.loops[0])?.coedges.length !== 2)) return;
   const rebound: Brep = { ...result, coedges: result.coedges.map(use => use.pcurve ? use : Object.assign({}, use, { pcurve: bindings.get(use.id)! })) };
-  const report = checkBrep(rebound, { strict: true });
+  const report = checkBrepStrict(rebound);
   if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= allowance) return rebound;
 }

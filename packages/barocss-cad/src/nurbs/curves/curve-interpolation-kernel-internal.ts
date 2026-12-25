@@ -6,6 +6,8 @@ import { copyCadData } from '../../data-copy.js';
 import type { CurveInterpolationPoint, CurveInterpolationOptions, CurveInterpolationReport, CurveInterpolationResult } from './curve-interpolation.js';
 import type { Curve, Model, Point } from '../../types.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CurveInterpolationDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', CONDITIONING: 'CONDITIONING', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type CurveInterpolationDiagnosticCode = typeof CurveInterpolationDiagnosticCode[keyof typeof CurveInterpolationDiagnosticCode];
@@ -69,8 +71,8 @@ export function buildCurveInterpolationKernel(pointsInput: CurveInterpolationPoi
   check(Array.isArray(copied.points) && copied.points.length >= 2 && copied.points.length <= 16, CODE.INPUT, '2..16 explicit through-point records required');
   const points: CurveInterpolationPoint[] = copied.points.map(input => {
     const point = recordCurveInterpolationKernelData(input, ['parameter', 'pointMM']);
-    check(typeof point.parameter === 'number' && Number.isFinite(point.parameter) && Math.abs(point.parameter) <= 10000, CODE.INPUT, 'original finite parameter within10000 required');
-    check(Array.isArray(point.pointMM) && point.pointMM.length === 3 && point.pointMM.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000),
+    check(isFiniteNum(point.parameter) && Math.abs(point.parameter) <= 10000, CODE.INPUT, 'original finite parameter within10000 required');
+    check(Array.isArray(point.pointMM) && point.pointMM.length === 3 && point.pointMM.every(value => isFiniteNum(value) && Math.abs(value) <= 10000),
       CODE.INPUT, 'authored XYZ within10000mm required'); return { parameter: point.parameter, pointMM: point.pointMM as Point };
   });
   for (let i = 1; i < points.length; i++) check(points[i].parameter > points[i - 1].parameter && Number.isFinite(points[i].parameter - points[i - 1].parameter),
@@ -83,7 +85,7 @@ export function buildCurveInterpolationKernel(pointsInput: CurveInterpolationPoi
   const options: CurveInterpolationOptions = { curveId, degree: data.degree, maximumBasisEvaluations: data.maximumBasisEvaluations as number, maximumEliminationSteps: data.maximumEliminationSteps as number };
   const count = points.length, degree = options.degree, parameters = points.map(point => point.parameter), domain: [number, number] = [parameters[0], parameters[count - 1]];
   const weightData = weightsInput === undefined ? Array<number>(count).fill(1) : snapshotCurveInterpolationKernelData(weightsInput);
-  check(Array.isArray(weightData) && weightData.length === count && weightData.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 1e-6 && value <= 1e6),
+  check(Array.isArray(weightData) && weightData.length === count && weightData.every(value => isFiniteNum(value) && value >= 1e-6 && value <= 1e6),
     CODE.INPUT, 'fixed positive original weight vector must match point count and native1e-6..1e6 bounds');
   const providedWeights = weightData as number[];
   check(Number.isFinite(domain[1] - domain[0]) && domain[1] > domain[0], CODE.INPUT, 'finite positive original parameter span required');

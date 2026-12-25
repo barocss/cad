@@ -5,17 +5,7 @@ import { analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-
 import { transformBrep } from '../brep/brep-transform.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { revolveProfile } from './revolve.js';
-import {
-  BrepError,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepCheckReport,
-  type BrepCoedge,
-  type BrepEdge,
-  type BrepFace,
-  type BrepLoop,
-} from '../brep/brep-core.js';
+import { BrepError, checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepEdgeMaps, isSingleClosedSolid, brepInput, brepGeometry, orientSense, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { pointInPolygon, type XY } from '../brep/curved-arrangement.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import {
@@ -39,11 +29,11 @@ import {
   type RecognizedDirectFeature,
 } from '../brep/direct-heal.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { readConeGeometry as readDirectConeGeometry, transformFaceBrep } from './transform-face.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export {
   deleteFacesAndHeal,
@@ -275,7 +265,7 @@ function placeLocalYOnAxis(localBrep: Brep, origin: Point, axis: Point): Brep {
   const e2 = cross(e1, a);
   return transformBrep(localBrep, {
     matrix: [e1[0], a[0], e2[0], e1[1], a[1], e2[1], e1[2], a[2], e2[2]],
-    offset: [origin[0], origin[1], origin[2]],
+    offset: clone3(origin),
   });
 }
 
@@ -331,7 +321,7 @@ function makeHostCarrierSolid(
       hostRadius: geo.r,
     };
   }
-  if (face.surface.kind === 'surface') {
+  if (isNurbsFace(face)) {
     const rev = revolutionOf(face.surface, scaleMM);
     if (rev && rev.profile.kind === 'arc' && Math.abs(rev.profile.c[0]) < 1e-5 * scaleMM) {
       const sc = addScaled(rev.c, rev.a, rev.profile.c[1]);
@@ -346,7 +336,7 @@ function makeHostCarrierSolid(
           axis: { origin: [0, 0], direction: [0, 1] },
           angle: 360,
         }),
-        { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [sc[0], sc[1], sc[2]] },
+        { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: clone3(sc) },
       );
       return {
         solid: sphere,
@@ -380,7 +370,7 @@ function resizeCylindricalFeatureBoolean(
     if (h > zHi) zHi = h;
   }
   if (!(zHi > zLo + idx.tol)) {
-    throw new BrepError('GEOMETRY', 'GEOMETRY: cylindrical feature has degenerate axial extent');
+    brepGeometry('GEOMETRY: cylindrical feature has degenerate axial extent');
   }
 
   // Detect orthogonal planar end caps belonging exclusively to this cylinder (e.g. boss top or blind-hole floor).
@@ -423,7 +413,7 @@ function resizeCylindricalFeatureBoolean(
       rebuilt = booleanAnalytic(brep, tool, 'difference', { id: safeId });
     } else {
       if (hostSolids.size === 0) {
-        throw new BrepError('GEOMETRY', 'CAPABILITY: shrinking cylinder meeting unsupported curved face is not supported yet');
+        brepGeometry('CAPABILITY: shrinking cylinder meeting unsupported curved face is not supported yet');
       }
       let plug = makeAxialCylinderSolid(firstGeo.c, a, sleeveOuter, tLo, tHi, `${safeId}_sleeve`, newRadiusMM);
       let step = 0;
@@ -441,7 +431,7 @@ function resizeCylindricalFeatureBoolean(
       rebuilt = booleanAnalytic(brep, tool, 'union', { id: safeId });
     } else {
       if (hostSolids.size === 0) {
-        throw new BrepError('GEOMETRY', 'CAPABILITY: shrinking boss meeting unsupported curved face is not supported yet');
+        brepGeometry('CAPABILITY: shrinking boss meeting unsupported curved face is not supported yet');
       }
       const tLo = capLo !== null ? capLo - 1 : zLo - bossEmbed;
       const tHi = capHi !== null ? capHi + 1 : zHi + bossEmbed;
@@ -454,13 +444,13 @@ function resizeCylindricalFeatureBoolean(
     }
   }
 
-  const check = checkBrep(rebuilt, { strict: true });
+  const check = checkBrepStrict(rebuilt);
   if (!check.valid) {
-    throw new BrepError('GEOMETRY', `GEOMETRY: resized cylinder failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
+    brepGeometry(`GEOMETRY: resized cylinder failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
   }
   const volAfter = safeVolume(rebuilt);
   if (!(volAfter > 1e-12)) {
-    throw new BrepError('GEOMETRY', 'GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
+    brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
   }
   const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
   return {
@@ -488,26 +478,26 @@ export function resizeCylindricalFeature(
   id = 'direct_resize_cyl',
 ): DirectModelingResult {
   if (!(Number.isFinite(newRadiusMM) && newRadiusMM > 1e-4)) {
-    throw new BrepError('INPUT', `PARAMETER: newRadiusMM must be a positive finite number (got ${newRadiusMM})`);
+    brepInput(`PARAMETER: newRadiusMM must be a positive finite number (got ${newRadiusMM})`);
   }
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
-    throw new BrepError('GEOMETRY', 'CAPABILITY: resizeCylindricalFeature requires a single closed solid body');
+  if (!isSingleClosedSolid(brep)) {
+    brepGeometry('CAPABILITY: resizeCylindricalFeature requires a single closed solid body');
   }
 
   const idx = buildAdjacencyIndex(brep);
   const cylFaceIds = resolveFaceSelection(brep, faceNames, true, idx);
   if (cylFaceIds.size === 0) {
-    throw new BrepError('INPUT', 'SELECTION: no matching cylindrical face found');
+    brepInput('SELECTION: no matching cylindrical face found');
   }
 
   const firstGeo = idx.faceGeo.get([...cylFaceIds][0]);
   if (!firstGeo || firstGeo.kind !== 'cylinder') {
-    throw new BrepError('GEOMETRY', 'CAPABILITY: resizeCylindricalFeature requires a cylindrical face');
+    brepGeometry('CAPABILITY: resizeCylindricalFeature requires a cylindrical face');
   }
   for (const fid of cylFaceIds) {
     const g = idx.faceGeo.get(fid);
     if (!g || g.kind !== 'cylinder' || !sameCylinderCarrier(firstGeo, g, idx.tol)) {
-      throw new BrepError('GEOMETRY', 'CAPABILITY: all selected faces must share the same cylindrical carrier');
+      brepGeometry('CAPABILITY: all selected faces must share the same cylindrical carrier');
     }
   }
 
@@ -540,7 +530,7 @@ export function resizeCylindricalFeature(
   }
 
   if (Math.abs(newRadiusMM - firstGeo.r) <= idx.tol) {
-    const check = checkBrep(brep, { strict: true });
+    const check = checkBrepStrict(brep);
     return {
       brep,
       operation: 'resize-cylinder',
@@ -693,13 +683,13 @@ export function resizeCylindricalFeature(
       coedges: newCoedges,
     };
 
-    const check = checkBrep(rebuilt, { strict: true });
+    const check = checkBrepStrict(rebuilt);
     if (!check.valid) {
-      throw new BrepError('GEOMETRY', `GEOMETRY: resized cylinder failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
+      brepGeometry(`GEOMETRY: resized cylinder failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
     }
     const volAfter = safeVolume(rebuilt);
     if (!(volAfter > 1e-12)) {
-      throw new BrepError('GEOMETRY', 'GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
+      brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
     }
 
     const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
@@ -733,9 +723,7 @@ export function resizeCylindricalFeature(
       edgePlane.set(eid, ng);
       const ed = idx.edgeById.get(eid)!;
       for (const vid of ed.vertices) {
-        let list = vertexPlanes.get(vid);
-        if (!list) { list = []; vertexPlanes.set(vid, list); }
-        list.push(ng);
+        appendToMapArray(vertexPlanes, vid, ng);
       }
       break;
     }
@@ -876,7 +864,7 @@ export function resizeCylindricalFeature(
   const check = checkDirectPlanarTrim(rebuilt);
   const volAfter = safeVolume(rebuilt);
   if (!(volAfter > 1e-12)) {
-    throw new BrepError('GEOMETRY', 'GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
+    brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
   }
 
   const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
@@ -898,33 +886,31 @@ export function resizeCylindricalFeature(
  * face. A rim may touch the boundary at a qualified pinch; do not require every point inside.
  */
 function checkDirectPlanarTrim(brep: Brep): BrepCheckReport {
-  const check = checkBrep(brep, { strict: true });
-  if (!check.valid) throw new BrepError('GEOMETRY', `Direct edit failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
-  const loops = indexById(brep.loops);
-  const coedges = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const check = checkBrepStrict(brep);
+  if (!check.valid) brepGeometry(`Direct edit failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   for (const face of brep.faces) {
     if (face.loops.length < 2) continue;
     const geo = faceGeometry(face);
     if (geo?.kind !== 'plane') continue;
-    const u = unit(cross(geo.n, Math.abs(geo.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+    const u = unitCross(geo.n, Math.abs(geo.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
     const v = cross(geo.n, u);
     const rings = face.loops.map(id => loops.get(id)!);
     const outline = rings.find(r => r.kind === 'outer')!;
     const samples = (ring: BrepLoop): XY[] => ring.coedges.flatMap(cid => {
       const co = coedges.get(cid)!, { curve } = edges.get(co.edge)!;
       const [a, b] = curveDomain(curve);
-      const steps = curve.degree === 1 && curve.controlPoints.length === 2 ? 2 : 64;
+      const steps = isLineCurve(curve) ? 2 : 64;
       return Array.from({ length: steps }, (_, k): XY => {
         const f = k / steps;
-        const p = sub(evaluateCurve(curve, co.sense === 'forward' ? a + (b - a) * f : b - (b - a) * f), geo.o);
+        const p = sub(evaluateCurve(curve, isForward(co) ? a + (b - a) * f : b - (b - a) * f), geo.o);
         return [dot(p, u), dot(p, v)];
       });
     });
     const outer = samples(outline);
     for (const rim of rings.filter(r => r.kind === 'inner')) {
       if (!samples(rim).some(p => pointInPolygon(p, outer))) {
-        throw new BrepError('GEOMETRY', `Direct edit left inner loop ${rim.id} outside its supporting face ${face.name ?? face.id}`);
+        brepGeometry(`Direct edit left inner loop ${rim.id} outside its supporting face ${face.name ?? face.id}`);
       }
     }
   }
@@ -950,7 +936,7 @@ export function directMoveFaces(
   if (spec.mode === 'offset') {
     const selectedIds = resolveFaceSelection(brep, spec.faces, true, idx);
     if (selectedIds.size === 0) {
-      throw new BrepError('INPUT', 'SELECTION: select at least one face to offset');
+      brepInput('SELECTION: select at least one face to offset');
     }
     const geos = [...selectedIds].map(fid => idx.faceGeo.get(fid));
     if (geos.every(g => g?.kind === 'cylinder')) {
@@ -977,7 +963,7 @@ export function directMoveFaces(
         check: checkDirectPlanarTrim(moved),
       };
     }
-    throw new BrepError('GEOMETRY', 'CAPABILITY: offset requires uniformly planar or cylindrical faces');
+    brepGeometry('CAPABILITY: offset requires uniformly planar or cylindrical faces');
   }
 
   const expand = spec.expandCoaxial ?? true;
@@ -1076,7 +1062,7 @@ export function directMoveFacesWithAutoReblend(
   const opId = options.id ?? 'direct_auto_reblend';
   const g2Tension = options.g2Tension ?? 0.5;
   if (!(Number.isFinite(g2Tension) && g2Tension > 0 && g2Tension < 1)) {
-    throw new BrepError('INPUT', `PARAMETER: g2Tension must lie in (0, 1) (got ${g2Tension})`);
+    brepInput(`PARAMETER: g2Tension must lie in (0, 1) (got ${g2Tension})`);
   }
 
   const working = ensureNamedFacesAndEdges(brep);
@@ -1176,9 +1162,7 @@ export function directMoveFacesWithAutoReblend(
   const unblendGroups = new Map<number, ReblendBlendRecord[]>();
   for (let i = 0; i < affectedBlends.length; i++) {
     const r = findUnblendRoot(i);
-    let grp = unblendGroups.get(r);
-    if (!grp) { grp = []; unblendGroups.set(r, grp); }
-    grp.push(affectedBlends[i]);
+    appendToMapArray(unblendGroups, r, affectedBlends[i]);
   }
 
   let sharpBrep = working;
@@ -1191,9 +1175,9 @@ export function directMoveFacesWithAutoReblend(
     });
     sharpBrep = ensureNamedFacesAndEdges(unb.brep);
   }
-  const sharpIntermediateCheck = checkBrep(sharpBrep, { strict: true });
+  const sharpIntermediateCheck = checkBrepStrict(sharpBrep);
   if (!sharpIntermediateCheck.valid) {
-    throw new BrepError('GEOMETRY', `Direct auto-reblend sharp intermediate failed strict check: ${sharpIntermediateCheck.issues[0] ?? 'unknown'}`);
+    brepGeometry(`Direct auto-reblend sharp intermediate failed strict check: ${sharpIntermediateCheck.issues[0] ?? 'unknown'}`);
   }
 
   // Step 2: Move / offset / rotate the target face(s) on the sharp healed B-rep
@@ -1238,9 +1222,7 @@ export function directMoveFacesWithAutoReblend(
     for (const b of grp.items) {
       const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
       if (!edgeName) {
-        throw new BrepError(
-          'GEOMETRY',
-          `AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
+        brepGeometry(`AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
         );
       }
       if (!resolvedEdges.includes(edgeName)) resolvedEdges.push(edgeName);
@@ -1258,9 +1240,7 @@ export function directMoveFacesWithAutoReblend(
       for (const b of grp.items) {
         const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
         if (!edgeName) {
-          throw new BrepError(
-            'GEOMETRY',
-            `AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
+          brepGeometry(`AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
           );
         }
         currentBrep = ensureNamedFacesAndEdges(
@@ -1272,9 +1252,9 @@ export function directMoveFacesWithAutoReblend(
     }
   }
 
-  const finalCheck = checkBrep(currentBrep, { strict: true });
+  const finalCheck = checkBrepStrict(currentBrep);
   if (!finalCheck.valid) {
-    throw new BrepError('GEOMETRY', `Direct auto-reblend final solid failed strict check: ${finalCheck.issues[0] ?? 'unknown'}`);
+    brepGeometry(`Direct auto-reblend final solid failed strict check: ${finalCheck.issues[0] ?? 'unknown'}`);
   }
   const finalBrep = attachOperationLineage(currentBrep, [brep], opId, 'move-face-auto-reblend');
   const volAfter = safeVolume(finalBrep);
@@ -1324,7 +1304,7 @@ function faceOutwardNormalEx(face: BrepFace, g: FaceGeometry, cone: DirectConeGe
     const rad = subScaled(d, cone.a, dot(d, cone.a));
     const rl = len(rad);
     if (rl > 1e-12) {
-      const er = scale(rad, 1 / rl);
+      const er = div3(rad, rl);
       const n = subScaled(scale(er, Math.cos(cone.halfAngle)), cone.a, Math.sin(cone.halfAngle));
       return scale(unit(n), cone.out);
     }
@@ -1338,18 +1318,18 @@ function stableEdgeName(e: BrepEdge): string {
 
 function resolveEdgeByName(brep: Brep, edgeName: string): BrepEdge {
   if (typeof edgeName !== 'string' || !edgeName.trim()) {
-    throw new BrepError('INPUT', 'SELECTION: [DIRECT_EDGE_INPUT] edgeName must be a non-empty string');
+    brepInput('SELECTION: [DIRECT_EDGE_INPUT] edgeName must be a non-empty string');
   }
   const exact = brep.edges.filter(e => e.name === edgeName || e.id === edgeName);
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) {
-    throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_AMBIGUOUS] edge name "${edgeName}" matched ${exact.length} edges`);
+    brepInput(`SELECTION: [DIRECT_EDGE_AMBIGUOUS] edge name "${edgeName}" matched ${exact.length} edges`);
   }
   const bySuffix = brep.edges.filter(e => (e.id.split('/').pop() ?? e.id) === edgeName);
   if (bySuffix.length === 1) return bySuffix[0];
   const byBase = brep.edges.filter(e => (e.name ?? '').split('#')[0] === edgeName);
   if (byBase.length === 1) return byBase[0];
-  throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_NOT_FOUND] no unique edge named "${edgeName}"`);
+  brepInput(`SELECTION: [DIRECT_EDGE_NOT_FOUND] no unique edge named "${edgeName}"`);
 }
 
 function sampleEdgePointAndTangent(edge: BrepEdge, frac = 0.5): { readonly point: Point; readonly tangent: Point } {
@@ -1357,10 +1337,10 @@ function sampleEdgePointAndTangent(edge: BrepEdge, frac = 0.5): { readonly point
   const clamped = clamp(frac, 0.01, 0.99);
   const t = t0 + (t1 - t0) * clamped;
   const point = evaluateCurve(edge.curve, t);
-  if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
+  if (isLineCurve(edge.curve)) {
     const chord = sub(edge.curve.controlPoints[1], edge.curve.controlPoints[0]);
     const l = len(chord);
-    if (l > 1e-12) return { point, tangent: scale(chord, 1 / l) };
+    if (l > 1e-12) return { point, tangent: div3(chord, l) };
   }
   const h = Math.max(1e-6 * (t1 - t0), 1e-7);
   const ta = Math.max(t0, t - h);
@@ -1368,9 +1348,9 @@ function sampleEdgePointAndTangent(edge: BrepEdge, frac = 0.5): { readonly point
   const diff = sub(evaluateCurve(edge.curve, tb), evaluateCurve(edge.curve, ta));
   const dLen = len(diff);
   if (!(dLen > 1e-12)) {
-    throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(edge)}" has zero tangent length`);
+    brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(edge)}" has zero tangent length`);
   }
-  return { point, tangent: scale(diff, 1 / dLen) };
+  return { point, tangent: div3(diff, dLen) };
 }
 
 function edgeEndpointTangentOutward(edge: BrepEdge, vertexId: string): Point | null {
@@ -1417,13 +1397,13 @@ function incidentFacesOnEdge(
     const cone = geo.kind === 'other' ? readDirectConeGeometry(face, idx.scaleMM) : null;
     const normal = faceOutwardNormalEx(face, geo, cone, point);
     if (!normal) {
-      throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_NORMAL] unable to evaluate outward normal on face "${stableFaceName(face)}"`);
+      brepGeometry(`GEOMETRY: [DIRECT_EDGE_NORMAL] unable to evaluate outward normal on face "${stableFaceName(face)}"`);
     }
-    const tCo = co.sense === 'forward' ? tangent : neg(tangent);
+    const tCo = orientSense(tangent, co.sense);
     const rawW = cross(normal, tCo);
     const wLen = len(rawW);
     if (!(wLen > 1e-9)) {
-      throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] degenerate coedge frame on face "${stableFaceName(face)}"`);
+      brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] degenerate coedge frame on face "${stableFaceName(face)}"`);
     }
     infos.push({
       face,
@@ -1431,14 +1411,12 @@ function incidentFacesOnEdge(
       geo,
       cone,
       normal,
-      inward: scale(rawW, 1 / wLen),
+      inward: div3(rawW, wLen),
       coedge: co,
     });
   }
   if (infos.length !== 2) {
-    throw new BrepError(
-      'GEOMETRY',
-      `SELECTION: [DIRECT_EDGE_NONMANIFOLD] edge "${stableEdgeName(edge)}" has ${infos.length} distinct incident faces (expected 2)`,
+    brepGeometry(`SELECTION: [DIRECT_EDGE_NONMANIFOLD] edge "${stableEdgeName(edge)}" has ${infos.length} distinct incident faces (expected 2)`,
     );
   }
   return [infos[0], infos[1]];
@@ -1514,7 +1492,7 @@ function estimateEdgeFaceReach(
       if (!other || other.id === edge.id) continue;
       const sharesEndpoint = !isInner && other.vertices.some(v => ownVerts.has(v));
       const [t0, t1] = curveDomain(other.curve);
-      const steps = other.curve.degree === 1 && other.curve.controlPoints.length === 2 ? 4 : 16;
+      const steps = isLineCurve(other.curve) ? 4 : 16;
       for (let s = 0; s <= steps; s++) {
         const pt = evaluateCurve(other.curve, t0 + ((t1 - t0) * s) / steps);
         const rel = sub(pt, midpoint);
@@ -1575,11 +1553,11 @@ export function classifyEdgeDrag(
   options: ClassifyEdgeDragOptions = {},
 ): EdgeDragClassification {
   if (!Array.isArray(dragVec) || dragVec.length !== 3 || dragVec.some(v => !Number.isFinite(v))) {
-    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] dragVec must be a finite 3D vector [dx, dy, dz]');
+    brepInput('PARAMETER: [DIRECT_EDGE_INPUT] dragVec must be a finite 3D vector [dx, dy, dz]');
   }
   const dragLen = len(dragVec);
   if (!(dragLen > 1e-12)) {
-    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] dragVec must be nonzero');
+    brepInput('PARAMETER: [DIRECT_EDGE_INPUT] dragVec must be nonzero');
   }
 
   const idx = buildAdjacencyIndex(brep);
@@ -1606,7 +1584,7 @@ export function classifyEdgeDrag(
   }
 
   // Project drag vector into the plane perpendicular to the edge tangent.
-  const dPerp = subScaled(dragVec, edgeTangent, dot(dragVec, edgeTangent));
+  const dPerp = reject3(dragVec, edgeTangent);
   const perpLen = len(dPerp);
   const reachA = estimateEdgeFaceReach(infoA.face, infoA.geo, infoA.cone, edge, midpoint, edgeTangent, infoA.inward, idx);
   const reachB = estimateEdgeFaceReach(infoB.face, infoB.geo, infoB.cone, edge, midpoint, edgeTangent, infoB.inward, idx);
@@ -1630,7 +1608,7 @@ export function classifyEdgeDrag(
     };
   }
 
-  const uDrag = scale(dPerp, 1 / perpLen);
+  const uDrag = div3(dPerp, perpLen);
 
   // Smooth tangent edge: cannot fillet/chamfer; classify into slide-face vs tilt-face.
   if (convexity === 'smooth') {
@@ -2026,7 +2004,7 @@ function rotatePointAroundAxis(p: Point, pivot: Point, axis: Point, angleDeg: nu
   const s = Math.sin(rad);
   const v = sub(p, pivot);
   const k = unit(axis);
-  return add(pivot, addScaled(add(scale(v, c), scale(cross(k, v), s)), k, dot(k, v) * (1 - c)));
+  return add(pivot, addScaled(addScaled(scale(v, c), cross(k, v), s), k, dot(k, v) * (1 - c)));
 }
 
 function isCoplanarSplitEdge(
@@ -2035,8 +2013,7 @@ function isCoplanarSplitEdge(
   infoB: IncidentEdgeFaceInfo,
   tol: number,
 ): boolean {
-  return edge.curve.degree === 1
-    && edge.curve.controlPoints.length === 2
+  return isLineCurve(edge.curve)
     && edge.vertices[0] !== edge.vertices[1]
     && infoA.geo.kind === 'plane'
     && infoB.geo.kind === 'plane'
@@ -2060,7 +2037,7 @@ function deformCoplanarSplitEdge(
   const [v0, v1] = edge.vertices;
   const newDirRaw = sub(rawP1, rawP0);
   if (!(len(newDirRaw) > 1e-9)) {
-    throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
+    brepGeometry('GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
   }
   const newDir = unit(newDirRaw);
   const planeTol = Math.max(1e-5, 1e3 * idx.tol);
@@ -2086,7 +2063,7 @@ function deformCoplanarSplitEdge(
       if (f.id === infoA.face.id || f.id === infoB.face.id) continue;
       const g = idx.faceGeo.get(f.id);
       if (g?.kind !== 'plane') {
-        throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches non-planar face "${stableFaceName(f)}"`);
+        brepGeometry(`CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches non-planar face "${stableFaceName(f)}"`);
       }
       if (!sidePlanes.some(q => dist(q.n, g.n) < 1e-6 && Math.abs(dot(q.n, sub(q.o, g.o))) <= planeTol)) {
         sidePlanes.push({ o: g.o, n: g.n });
@@ -2099,14 +2076,14 @@ function deformCoplanarSplitEdge(
       if (Math.abs(d) > 1e-9) {
         const denom = dot(s.n, newDir);
         if (Math.abs(denom) < 1e-8) {
-          throw new BrepError('GEOMETRY', 'PARAMETER: [DIRECT_EDGE_PARALLEL] split-edge move runs parallel to adjacent side wall');
+          brepGeometry('PARAMETER: [DIRECT_EDGE_PARALLEL] split-edge move runs parallel to adjacent side wall');
         }
         pt = addScaled(rawP, newDir, -d / denom);
       }
     } else if (sidePlanes.length >= 2) {
       for (const s of sidePlanes) {
         if (Math.abs(dot(s.n, sub(rawP, s.o))) > planeTol) {
-          throw new BrepError('GEOMETRY', 'CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint is constrained by multiple side walls');
+          brepGeometry('CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint is constrained by multiple side walls');
         }
       }
     }
@@ -2117,7 +2094,7 @@ function deformCoplanarSplitEdge(
   const p1 = movedPos.get(v1)!;
   const minEdgeLen = Math.max(1e-6, 10 * idx.tol, edge.tolerance);
   if (!(dist(p1, p0) > minEdgeLen)) {
-    throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
+    brepGeometry('GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
   }
 
   const newEdges: BrepEdge[] = [];
@@ -2132,12 +2109,12 @@ function deformCoplanarSplitEdge(
       continue;
     }
     if (e.curve.degree !== 1 || e.curve.controlPoints.length !== 2) {
-      throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches curved edge "${stableEdgeName(e)}"`);
+      brepGeometry(`CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches curved edge "${stableEdgeName(e)}"`);
     }
     const ep0 = m0 ?? vById.get(e.vertices[0])!.point;
     const ep1 = m1 ?? vById.get(e.vertices[1])!.point;
     if (!(dist(ep1, ep0) > Math.max(1e-6, 10 * idx.tol, e.tolerance))) {
-      throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(e)}" collapsed to zero length`);
+      brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(e)}" collapsed to zero length`);
     }
     const updated: BrepEdge = { ...e, curve: lineCurve(e.curve.id, ep0, ep1) };
     changedEdgeIds.add(e.id);
@@ -2160,7 +2137,7 @@ function deformCoplanarSplitEdge(
     }
     const g = idx.faceGeo.get(f.id);
     if (g?.kind !== 'plane') {
-      throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] adjacent face "${stableFaceName(f)}" is not planar`);
+      brepGeometry(`CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] adjacent face "${stableFaceName(f)}" is not planar`);
     }
     const loopPts: Point[] = [];
     for (const lid of f.loops) {
@@ -2183,7 +2160,7 @@ function deformCoplanarSplitEdge(
         if (cl > bestLen) { bestLen = cl; bestCross = cr; }
       }
       if (!(bestLen > 1e-10)) {
-        throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" collapsed after split-edge move`);
+        brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" collapsed after split-edge move`);
       }
       nPlane = dot(bestCross, g.n) >= 0 ? unit(bestCross) : neg(unit(bestCross));
       oPlane = p0;
@@ -2191,13 +2168,13 @@ function deformCoplanarSplitEdge(
 
     for (const pt of loopPts) {
       if (Math.abs(dot(nPlane, sub(pt, oPlane))) > planeTol) {
-        throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] moving split edge would warp face "${stableFaceName(f)}" out of a plane`);
+        brepGeometry(`CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] moving split edge would warp face "${stableFaceName(f)}" out of a plane`);
       }
     }
 
     // Validate 2D loop orientation, non-degeneracy, non-self-intersection, and hole containment.
     const e1 = unit(Math.abs(nPlane[0]) < 0.9 ? cross([1, 0, 0], nPlane) : cross([0, 1, 0], nPlane));
-    const e2 = unit(cross(nPlane, e1));
+    const e2 = unitCross(nPlane, e1);
     const ref3D = loopPts[0];
     let outer2D: XY[] | null = null;
     const holes2D: XY[][] = [];
@@ -2208,15 +2185,15 @@ function deformCoplanarSplitEdge(
         const co = idx.coedgeById.get(cid)!;
         const ed = newEdgeMap.get(co.edge)!;
         const [t0, t1] = curveDomain(ed.curve);
-        const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 1 : 8;
+        const steps = isLineCurve(ed.curve) ? 1 : 8;
         for (let s = 0; s < steps; s++) {
-          const u = co.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
+          const u = isForward(co) ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
           const d = sub(evaluateCurve(ed.curve, u), ref3D);
           pts.push([dot(d, e1), dot(d, e2)]);
         }
       }
       if (pts.length < 3) {
-        throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" loop became degenerate`);
+        brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" loop became degenerate`);
       }
       let area2 = 0;
       let perim = 0;
@@ -2228,7 +2205,7 @@ function deformCoplanarSplitEdge(
       }
       const orientedArea = lp.kind === 'outer' ? 0.5 * area2 : -0.5 * area2;
       if (!(perim > 0) || !(orientedArea > Math.max(1e-10, 0.5 * perim * Math.max(1e-6, 2 * idx.tol)))) {
-        throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" became inverted or degenerate`);
+        brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" became inverted or degenerate`);
       }
       const segEps = Math.max(1e-7, idx.tol);
       for (let i = 0; i < pts.length; i++) {
@@ -2237,7 +2214,7 @@ function deformCoplanarSplitEdge(
         for (let j = i + 2; j < pts.length; j++) {
           if (i === 0 && j === pts.length - 1) continue;
           if (segTouch2D(a, b, pts[j], pts[(j + 1) % pts.length], segEps)) {
-            throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" became self-intersecting`);
+            brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" became self-intersecting`);
           }
         }
       }
@@ -2249,13 +2226,13 @@ function deformCoplanarSplitEdge(
       for (const h of holes2D) {
         for (let i = 0; i < h.length; i++) {
           if (!pointInPolygon(h[i], outer2D)) {
-            throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" inner hole crossed outer boundary`);
+            brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" inner hole crossed outer boundary`);
           }
           const a = h[i];
           const b = h[(i + 1) % h.length];
           for (let j = 0; j < outer2D.length; j++) {
             if (segTouch2D(a, b, outer2D[j], outer2D[(j + 1) % outer2D.length], segEps)) {
-              throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" inner hole touched outer boundary`);
+              brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" inner hole touched outer boundary`);
             }
           }
         }
@@ -2275,7 +2252,7 @@ function deformCoplanarSplitEdge(
     const surf = rebuiltSurf.get(faceId);
     if (!surf) return co;
     const ed = newEdgeMap.get(co.edge)!;
-    if (!co.pcurve && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
+    if (!co.pcurve && isLineCurve(ed.curve)) {
       return { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, `pc_${co.id.replace(/[^A-Za-z0-9_-]/g, '_')}`) };
     }
     return co.pcurve ? { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, co.pcurve.id) } : co;
@@ -2284,11 +2261,11 @@ function deformCoplanarSplitEdge(
   const rebuilt: Brep = { ...working, faces: newFaces, coedges: newCoedges, edges: newEdges, vertices: newVertices };
   const check = checkDirectPlanarTrim(rebuilt);
   if (!check.valid) {
-    throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] split-edge move produced invalid solid: ${check.issues[0] ?? 'unknown issue'}`);
+    brepGeometry(`GEOMETRY: [DIRECT_EDGE_DEGENERATE] split-edge move produced invalid solid: ${check.issues[0] ?? 'unknown issue'}`);
   }
   const volAfter = safeVolume(rebuilt);
   if (!(volAfter > 1e-12)) {
-    throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split-edge move resulted in non-positive volume');
+    brepGeometry('GEOMETRY: [DIRECT_EDGE_DEGENERATE] split-edge move resulted in non-positive volume');
   }
   return {
     brep: attachOperationLineage(rebuilt, [origBrep], id, 'move-edge'),
@@ -2352,7 +2329,7 @@ export function directMoveEdges(
   id = 'direct_move_edge',
 ): DirectMoveEdgeResult {
   if (!Array.isArray(spec.edges) || spec.edges.length === 0) {
-    throw new BrepError('INPUT', 'SELECTION: [DIRECT_EDGE_INPUT] directMoveEdges requires at least one edge name');
+    brepInput('SELECTION: [DIRECT_EDGE_INPUT] directMoveEdges requires at least one edge name');
   }
   const working = ensureNamedFacesAndEdges(brep);
   const idx = buildAdjacencyIndex(working);
@@ -2389,7 +2366,7 @@ export function directMoveEdges(
   if (spec.mode === 'fillet' || spec.mode === 'chamfer') {
     const size = spec.mode === 'fillet' ? spec.radiusMM : spec.distanceMM;
     if (!Number.isFinite(size) || !(size > 0)) {
-      throw new BrepError('INPUT', `PARAMETER: [DIRECT_EDGE_INPUT] ${spec.mode} size must be a finite positive number`);
+      brepInput(`PARAMETER: [DIRECT_EDGE_INPUT] ${spec.mode} size must be a finite positive number`);
     }
     const opts = spec.mode === 'fillet'
       ? (spec.shape ? { shape: { kind: 'g2' as const, tension: spec.shape.tension ?? 0.5 } } : {})
@@ -2424,7 +2401,7 @@ export function directMoveEdges(
   // Mode 'slide': resolve host face & opposing target face and translate target face (or radially resize cylinder).
   if (spec.mode === 'slide') {
     if (!Number.isFinite(spec.distanceMM) || spec.distanceMM === 0) {
-      throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] slide distanceMM must be a finite nonzero number');
+      brepInput('PARAMETER: [DIRECT_EDGE_INPUT] slide distanceMM must be a finite nonzero number');
     }
     const primary = resolvedEdges[0];
     const { point: mid, tangent: tang } = sampleEdgePointAndTangent(primary, 0.5);
@@ -2440,7 +2417,7 @@ export function directMoveEdges(
             ? infoA
             : null;
         if (!hostFace) {
-          throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not uniquely incident to edge "${resolvedEdgeNames[0]}"`);
+          brepInput(`SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not uniquely incident to edge "${resolvedEdgeNames[0]}"`);
         }
         const sign = spec.along && len(spec.along) > 1e-12 && dot(spec.along, hostFace.inward) < 0 ? -1 : 1;
         slideAxis = scale(hostFace.inward, sign);
@@ -2466,7 +2443,7 @@ export function directMoveEdges(
         target = infoB;
         host = infoA;
       } else {
-        throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not uniquely incident to edge "${resolvedEdgeNames[0]}"`);
+        brepInput(`SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not uniquely incident to edge "${resolvedEdgeNames[0]}"`);
       }
       const sign = spec.along && len(spec.along) > 1e-12 && dot(spec.along, host.inward) < 0 ? -1 : 1;
       slideAxis = scale(host.inward, sign);
@@ -2535,7 +2512,7 @@ export function directMoveEdges(
   // Mode 'tilt': rotate the target planar face about the hinge axis (defaulting to its far opposing boundary).
   if (spec.mode === 'tilt') {
     if (!Number.isFinite(spec.angleDeg) || spec.angleDeg === 0) {
-      throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] tilt angleDeg must be a finite nonzero number');
+      brepInput('PARAMETER: [DIRECT_EDGE_INPUT] tilt angleDeg must be a finite nonzero number');
     }
     const primary = resolvedEdges[0];
     const { point: mid, tangent: tang } = sampleEdgePointAndTangent(primary, 0.5);
@@ -2547,18 +2524,18 @@ export function directMoveEdges(
       if (targetIds.has(infoA.face.id)) target = infoA;
       else if (targetIds.has(infoB.face.id)) target = infoB;
       else {
-        throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not incident to edge "${resolvedEdgeNames[0]}"`);
+        brepInput(`SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not incident to edge "${resolvedEdgeNames[0]}"`);
       }
     } else if (infoA.geo.kind === 'plane') {
       target = infoA;
     } else if (infoB.geo.kind === 'plane') {
       target = infoB;
     } else {
-      throw new BrepError('GEOMETRY', 'CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] tilt requires an incident planar face');
+      brepGeometry('CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] tilt requires an incident planar face');
     }
 
     if (target.geo.kind !== 'plane') {
-      throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] tilt targetFace "${target.name}" must be planar`);
+      brepGeometry(`CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] tilt targetFace "${target.name}" must be planar`);
     }
 
     // Hinge axis: oriented so positive angleDeg raises the dragged edge along target.normal.
@@ -2576,7 +2553,7 @@ export function directMoveEdges(
       let bestProj = -Infinity;
       for (const ed of idx.faceEdges.get(target.face.id) ?? []) {
         const [t0, t1] = curveDomain(ed.curve);
-        const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 2 : 8;
+        const steps = isLineCurve(ed.curve) ? 2 : 8;
         for (let s = 0; s <= steps; s++) {
           const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
           const proj = dotSub(pt, mid, target.inward);
@@ -2637,11 +2614,11 @@ export function directMoveEdges(
   // Mode 'translate': infer all incident faces with nonzero motion along `offset` (or use explicit `targetFace`).
   const offset = spec.offset;
   if (!Array.isArray(offset) || offset.length !== 3 || offset.some(v => !Number.isFinite(v))) {
-    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be a finite 3D vector [dx, dy, dz]');
+    brepInput('PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be a finite 3D vector [dx, dy, dz]');
   }
   const offsetLen = len(offset);
   if (!(offsetLen > 1e-12)) {
-    throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be nonzero');
+    brepInput('PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be nonzero');
   }
 
   if (resolvedEdges.length === 1) {
@@ -2655,17 +2632,14 @@ export function directMoveEdges(
     if (
       !spec.targetFace
       && !spec.autoReblend
-      && primary.curve.degree === 1
-      && primary.curve.controlPoints.length === 2
+      && isLineCurve(primary.curve)
       && infoA.geo.kind === 'plane'
       && infoB.geo.kind === 'plane'
     ) {
       const movesA = Math.abs(dot(offset, infoA.geo.n)) > 1e-7 * offsetLen;
       const movesB = Math.abs(dot(offset, infoB.geo.n)) > 1e-7 * offsetLen;
       if (!movesA && !movesB) {
-        throw new BrepError(
-          'INPUT',
-          'PARAMETER: [DIRECT_EDGE_PARALLEL] translate offset is parallel to all faces incident to the selected edge(s)',
+        brepInput('PARAMETER: [DIRECT_EDGE_PARALLEL] translate offset is parallel to all faces incident to the selected edge(s)',
         );
       }
       const [p0, p1] = primary.curve.controlPoints;
@@ -2728,9 +2702,7 @@ export function directMoveEdges(
   }
 
   if (faceIdsToMove.size === 0) {
-    throw new BrepError(
-      'INPUT',
-      'PARAMETER: [DIRECT_EDGE_PARALLEL] translate offset is parallel to all faces incident to the selected edge(s)',
+    brepInput('PARAMETER: [DIRECT_EDGE_PARALLEL] translate offset is parallel to all faces incident to the selected edge(s)',
     );
   }
 

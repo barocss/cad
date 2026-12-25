@@ -11,7 +11,7 @@ import {
   type EquationCurveCloseMode,
   type EquationCurveRangeUnit,
 } from '../sketch/equation-curve.js';
-import { dot } from '../core/vec3.js';
+import { dot, addScaled } from '../core/vec3.js';
 
 export type Vec2 = readonly [number, number];
 
@@ -65,7 +65,7 @@ export class Plane {
   /** The same plane moved `distance` (mm) along its normal. */
   offset(distance: number): Plane {
     const k = finite('distance', distance), [o, n] = [this.origin, this.normal];
-    return new Plane([o[0] + n[0] * k, o[1] + n[1] * k, o[2] + n[2] * k], n, this.xAxis);
+    return new Plane(addScaled(o, n, k), n, this.xAxis);
   }
 
   /** Whether it is the XY plane through the origin, which a sketch node leaves out. */

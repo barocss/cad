@@ -7,6 +7,8 @@ import type { Curve, Surface, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const CircularGeometryPatternDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type CircularGeometryPatternDiagnosticCode = typeof CircularGeometryPatternDiagnosticCode[keyof typeof CircularGeometryPatternDiagnosticCode];
@@ -190,7 +192,7 @@ export function buildCircularGeometryPattern(originalInput: Curve | Surface, opt
   const patternId = id(optionData.patternId), idPrefix = id(optionData.idPrefix, 32);
   check(typeof optionData.count === 'number' && Number.isInteger(optionData.count) && optionData.count >= 1 && optionData.count <= 5, CODE.INPUT, 'total instance count integer1..5 required');
   const point = (input: unknown, maximum: number): Point => {
-    check(Array.isArray(input) && input.length === 3 && input.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= maximum),
+    check(Array.isArray(input) && input.length === 3 && input.every(value => isFiniteNum(value) && Math.abs(value) <= maximum),
       CODE.INPUT, 'bounded finite authored axis point3 required'); return input as Point;
   };
   const axisOriginMM = point(optionData.axisOriginMM, 10000), axisDirection = point(optionData.axisDirection, 1000), count = optionData.count;
@@ -200,7 +202,7 @@ export function buildCircularGeometryPattern(originalInput: Curve | Surface, opt
     CODE.REPRESENTABILITY, 'nonzero normalized axis components must be represented and at least1e-12');
   const normalizationResidual = Math.abs(Math.hypot(...normalizedAxis) - 1);
   check(Number.isFinite(normalizationResidual) && normalizationResidual <= ROTATION_TOLERANCE, CODE.REPRESENTABILITY, 'normalized axis unit-length residual refused');
-  check(typeof optionData.angleStepDegrees === 'number' && Number.isFinite(optionData.angleStepDegrees) && Math.abs(optionData.angleStepDegrees) < 360,
+  check(isFiniteNum(optionData.angleStepDegrees) && Math.abs(optionData.angleStepDegrees) < 360,
     CODE.INPUT, 'finite angle step magnitude below360degrees required');
   const angleStepDegrees = optionData.angleStepDegrees;
   check(count === 1 || Math.abs(angleStepDegrees) >= 1e-6 && Math.abs((count - 1) * angleStepDegrees) < 360,

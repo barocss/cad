@@ -9,6 +9,8 @@ import type { Curve, Surface, Model, Point } from './types.js';
 import type { XYPoint } from './sketch/xy-profile.js';
 import { indexById, indexFieldById } from './core/kernel-ssot-utils.js';
 
+import { dot2 } from './core/vec3.js';
+
 type Sense = 'forward' | 'reverse';
 export interface XYCirclePrismShellOptions { shellId: string; heightMM: number }
 export interface XYCirclePrismShellUse { id: string; edgeId: string; sense: Sense; pcurve: { coordinateSystem: 'uv'; domain: [number, number]; curve: Curve } }
@@ -151,7 +153,7 @@ function observe(bundle: XYCirclePrismShellBundle, baseFaceReport: XYCirclePlana
       const sign = face.orientation === 'forward' ? 1 : -1, normal = cross.map(value => sign * value / magnitude) as Point;
       if (face.role === 'wall') {
         const radial: Point = [d1.point[0] - bundle.construction.profile.center[0], d1.point[1] - bundle.construction.profile.center[1], 0];
-        check(normal[0] * radial[0] + normal[1] * radial[1] > 0, '$normals #' + face.id, 'actual half-span wall normal must face outward');
+        check(dot2(normal, radial) > 0, '$normals #' + face.id, 'actual half-span wall normal must face outward');
       } else check(normal[2] === sign, '$normals #' + face.id, 'actual oriented cap normal must be-Z/+Z');
       normalObservations.push({ faceId: face.id, surfaceId: surface.id, uv, pointMM: d1.point, normal });
     }

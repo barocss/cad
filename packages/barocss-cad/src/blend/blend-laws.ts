@@ -5,7 +5,7 @@
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import { BrepError } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, unit, dir3, neg } from '../core/vec3.js';
+import { cross, dot, unit, dir3, neg, unitCross } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { invertOn, normalOn, sheetOf, type RadiusAt } from './rolling-ball.js';
@@ -147,8 +147,8 @@ function sampleEdgeStation(
   }
   const dir0 = senses[0] === 'forward' ? tan : neg(tan);
   const dir1 = senses[1] === 'forward' ? tan : neg(tan);
-  const w0 = unit(cross(r0.n, dir0));
-  const w1 = unit(cross(r1.n, dir1));
+  const w0 = unitCross(r0.n, dir0);
+  const w1 = unitCross(r1.n, dir1);
   const dihedralRad = Math.acos(Math.max(-1, Math.min(1, dot(w0, w1))));
   const convex = dot(w1, r0.n) < 0;
   const sigma: -1 | 1 = convex ? -1 : 1;

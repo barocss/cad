@@ -1,5 +1,5 @@
 // Sketch-driven solid operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
-import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, checkBrepStrict } from '../brep/brep-core.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bindAuthoredPrismaticCircle } from '../brep/authored-circle-nominal.js';
@@ -27,7 +27,7 @@ import {
   type OriginPlaneName,
   type RevolveBoundarySpec,
 } from '../features/termination-helpers.js';
-import { validateCurve } from '../core/math.js';
+import { validateCurve, makeCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -39,6 +39,10 @@ import type {
 } from './part-types.js';
 import type { Tools } from './part-model.js';
 import { boolean as partBoolean, brepOf, volumeOfSolid } from './part-runtime.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { profileLine2 } from '../core/vec3.js';
 
 // Private structural dependency contract; the evaluator passes one module-level frozen bag.
 interface ProfileSolidHelpers {
@@ -168,14 +172,7 @@ function thinExtrudeOperation(
         if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
           fail('INPUT', `curves[${idx}] must be a NURBS curve { degree, knots, controlPoints, weights }`);
         }
-        const curve: Curve = {
-          kind: 'curve',
-          id: `${at}_c${idx}`,
-          degree: c.degree as number,
-          knots: [...(c.knots as number[])],
-          controlPoints: (c.controlPoints as unknown[]).map(p => xyz(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)),
-          weights: [...(c.weights as number[])],
-        };
+        const curve: Curve = makeCurve(`${at}_c${idx}`, c.degree as number, [...(c.knots as number[])], (c.controlPoints as unknown[]).map(p => xyz(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)), [...(c.weights as number[])]);
         try { validateCurve(curve); } catch (cause) {
           fail('INPUT', `curves[${idx}]: ${cause instanceof Error ? cause.message : String(cause)}`);
         }
@@ -187,7 +184,7 @@ function thinExtrudeOperation(
         return fail('INPUT', 'path must list 2 to 1024 [x, y] points');
       }
       const pts = (rawPath as unknown[]).map((p, idx) => xy(p as CadPartPoint2, `path[${idx}]`));
-      segments = pts.slice(0, -1).map((start, idx) => ({ kind: 'line' as const, start, end: pts[idx + 1] }));
+      segments = pts.slice(0, -1).map((start, idx) => (profileLine2(start, pts[idx + 1])));
       closed = false;
     }
   }
@@ -315,7 +312,7 @@ function thinExtrudeOperation(
         fail('SELECTION', `thin-extrude ${op} produced an empty solid`);
       }
       const cBrep = combined.kind === 'brep' ? combined.brep : brepOf({ solid: combined }, at);
-      const report = checkBrep(cBrep, { strict: true });
+      const report = checkBrepStrict(cBrep);
       if (!report.valid) {
         fail('GEOMETRY', `thin-extrude ${op} produced an invalid solid: ${report.issues[0]}`);
       }
@@ -331,11 +328,11 @@ function literalAnnularExtrudeSketch(reference: unknown, owner: ReturnType<Tools
   if (reference !== owner.id || owner.part !== null || source?.kind !== 'sketch' || source.profile !== 'circle' || source.plane !== undefined
     || source.regions?.length || source.holes?.length !== 1 || source.holes[0].length !== 1
     || typeof source.radius !== 'number' || !Number.isFinite(source.radius) || !(source.radius > 0)
-    || !source.center.every(value => typeof value === 'number' && Number.isFinite(value))
+    || !source.center.every(value => isFiniteNum(value))
     || owner.result.kind !== 'sketch' || !owner.result.authoredCircle || owner.result.frame || owner.result.regions?.length || owner.result.holes?.length !== 1) return false;
   const hole = source.holes[0][0];
-  return hole.kind === 'arc' && hole.center.every((value, axis) => typeof value === 'number' && Number.isFinite(value) && value === source.center[axis])
-    && hole.start.every(value => typeof value === 'number' && Number.isFinite(value));
+  return hole.kind === 'arc' && hole.center.every((value, axis) => isFiniteNum(value) && value === source.center[axis])
+    && hole.start.every(value => isFiniteNum(value));
 }
 
 function resolvePlaneOrPointBoundary(
@@ -487,7 +484,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         && !frame && !regions?.length && holes?.length === 1 && literalAnnularExtrudeSketch(f.sketch, sketchOwner)) {
         if (!(Math.abs(draft as number) < 45)) fail('INPUT', 'Annular Extrude Draft must be below 45 degrees in size.', {
           diagnosticCode: 'DRAFT_ANNULAR_ANGLE_RANGE',
-          ...(typeof draft === 'number' && Number.isFinite(draft) ? { measured: draft } : {}),
+          ...(isFiniteNum(draft) ? { measured: draft } : {}),
           limit: 45,
           unit: 'deg',
           recoveryHint: 'Use an angle greater than −45° and less than 45°. Use 0° to keep straight walls.',
@@ -536,7 +533,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       if (sk.regions?.length) fail('CAPABILITY', 'revolve takes one outer loop with optional holes (no regions)');
       const ax = f.axis as { origin?: CadPartPoint2; direction?: unknown } | undefined;
       // The axis lies in the sketch plane: along its X or Y, or any direction [dx, dy] there.
-      const free = Array.isArray(ax?.direction) && ax!.direction.length === 2 && ax!.direction.every(v => typeof v === 'number' && Number.isFinite(v)) && Math.hypot(...(ax!.direction as number[])) > 1e-12;
+      const free = Array.isArray(ax?.direction) && ax!.direction.length === 2 && ax!.direction.every(v => isFiniteNum(v)) && Math.hypot(...(ax!.direction as number[])) > 1e-12;
       if (!isRecord(ax) || (ax.direction !== 'x' && ax.direction !== 'y' && !free)) fail('INPUT', 'axis must be { origin: [x, y], direction: "x" | "y" | [dx, dy] }');
       const origin = xy(ax!.origin, 'axis origin');
       const axisDir = (free ? ax!.direction : ax!.direction === 'x' ? [1, 0] : [0, 1]) as XY;

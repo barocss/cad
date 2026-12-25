@@ -11,12 +11,14 @@ import {
   validateCurve,
   validateSurface,
 } from '../core/math.js';
-import { cross, dot, len, unit, dist, clamp, dir3, midpoint3 } from '../core/vec3.js';
+import { cross, dot, len, unit, dist, clamp, dir3, midpoint3, unitCross, subScaled } from '../core/vec3.js';
 import { readFaceGeometry } from './analytic-surface.js';
 import type { AnalyticSurfaceDescriptor, Brep, BrepFace } from './brep-core.js';
 import { wholePatchTest } from './brep-mass-quadrature.js';
 import { planar, tessellateBrepWithParameters, type BrepMesh, type FaceParameters } from './brep-tessellate.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
+
+import { isNurbsFace, isForward } from './brep-core.js';
 
 type H4 = [number, number, number, number];
 export interface EnclosingBounds3 { min: Point; max: Point }
@@ -1219,7 +1221,7 @@ function faceBoundaryLoops3(
       if (!ce) continue;
       const pts = edgePointsById.get(ce.edge);
       if (!pts || pts.length < 2) continue;
-      if (ce.sense === 'forward') {
+      if (isForward(ce)) {
         for (let pi = 0; pi + 1 < pts.length; pi++) ring.push(pts[pi]);
       } else {
         for (let pi = pts.length - 1; pi > 0; pi--) ring.push(pts[pi]);
@@ -1232,8 +1234,8 @@ function faceBoundaryLoops3(
 
 function orthoFrame(dir: Point): { e1: Point; e2: Point } {
   const ref: Point = Math.abs(dir[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit(cross(ref, dir));
-  return { e1, e2: unit(cross(dir, e1)) };
+  const e1 = unitCross(ref, dir);
+  return { e1, e2: unitCross(dir, e1) };
 }
 
 function segmentIntersectionCount2D(ax: number, ay: number, bx: number, by: number, loops: readonly (readonly XY[])[]): number {
@@ -1417,7 +1419,7 @@ function torusExtremaInto(
   for (let axis = 0 as 0 | 1 | 2; axis < 3; axis = (axis + 1) as 0 | 1 | 2) {
     const eAxis: Point = [axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0];
     const dotA = dot(eAxis, a);
-    const dPerp: Point = [eAxis[0] - dotA * a[0], eAxis[1] - dotA * a[1], eAxis[2] - dotA * a[2]];
+    const dPerp: Point = subScaled(eAxis, a, dotA);
     const dLen = len(dPerp);
     if (dLen <= 1e-12) {
       // Axis aligned with coordinate axis: crown extrema span all phi with theta = +-pi/2.
@@ -1432,7 +1434,7 @@ function torusExtremaInto(
           const px = P[k * 3], py = P[k * 3 + 1], pz = P[k * 3 + 2];
           const rel: Point = [px - c[0], py - c[1], pz - c[2]];
           const h = dot(rel, a);
-          const radial: Point = [rel[0] - h * a[0], rel[1] - h * a[1], rel[2] - h * a[2]];
+          const radial: Point = subScaled(rel, a, h);
           const rl = len(radial);
           if (rl > 1e-9 && sgn * dot(rel, eAxis) > 0.7 * r) {
             const uRad = unit(radial);
@@ -1452,7 +1454,7 @@ function torusExtremaInto(
           c[2] + s1 * R * w[2] + s2 * r * eAxis[2],
         ];
         if (cand[axis] <= hi[axis] && cand[axis] >= lo[axis]) continue;
-        if (uvFilter && face.surface.kind === 'surface') {
+        if (uvFilter && isNurbsFace(face)) {
           // Verify against nearest mesh seed on the torus surface.
           if (pointNearFaceMesh(cand, mesh, faceIdx, 0.35 * (r + 1e-3 * R))) growPoint(lo, hi, cand);
         } else if (pointNearFaceMesh(cand, mesh, faceIdx, 0.35 * (r + 1e-3 * R))) {
@@ -1499,7 +1501,7 @@ export function brepEnclosingBounds(brep: Brep): EnclosingBounds3 {
 
   for (let i = 0; i < wholeNurbsFaces.length; i++) {
     const f = wholeNurbsFaces[i];
-    if (f.surface.kind === 'surface' && !gridWithinBox(f.surface.controlPoints, lo, hi)) {
+    if (isNurbsFace(f) && !gridWithinBox(f.surface.controlPoints, lo, hi)) {
       surfaceBoundsInto(f.surface, lo, hi);
     }
   }
@@ -1527,7 +1529,7 @@ export function brepEnclosingBounds(brep: Brep): EnclosingBounds3 {
 
     for (const faceId of trimSet) {
       const f = faceById.get(faceId);
-      if (!f || f.surface.kind !== 'surface') continue;
+      if (!f || !isNurbsFace(f)) continue;
       if (gridWithinBox(f.surface.controlPoints, lo, hi)) continue;
       const faceIdx = meshFaceIdxById.get(faceId);
       if (faceIdx === undefined) continue;

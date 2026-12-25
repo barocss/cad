@@ -2,11 +2,11 @@
 // Revolves an open or closed chain of 3D curves around an axis into a strict zero-thickness
 // open (or closed-torus) sheet B-rep using exact tensor-product rational NURBS surfaces of revolution.
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, validateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
@@ -134,14 +134,7 @@ function buildParallelArcCurve(
     const rRot = addScaled(scale(radial, Math.cos(ang)), perp, Math.sin(ang));
     return addScaled(axialPt, rRot, sc);
   });
-  const curve: Curve = {
-    kind: 'curve',
-    id,
-    degree: 2,
-    knots: [...basis.knots],
-    controlPoints: cps,
-    weights: [...basis.weights],
-  };
+  const curve: Curve = makeCurve(id, 2, [...basis.knots], cps, [...basis.weights]);
   validateCurve(curve);
   return curve;
 }
@@ -179,16 +172,7 @@ function buildRevolvedSurfacePatch(
     weights.push(rowW);
   }
 
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: meridian.degree,
-    degreeV: 2,
-    knotsU: [...meridian.knots],
-    knotsV: [...basis.knots],
-    controlPoints,
-    weights,
-  };
+  const surface: Surface = makeSurface(id, meridian.degree, 2, [...meridian.knots], [...basis.knots], controlPoints, weights);
   validateSurface(surface);
   return surface;
 }
@@ -440,21 +424,21 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
       const fId = `${id}_f${s}_${i}`;
       const surf = buildRevolvedSurfacePatch(fId, activeCurves[i], origin, axis, basis);
       const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [
-        { edge: meridianEdgeId(s, i), sense: 'forward' },
+        brepUse(meridianEdgeId(s, i), 'forward'),
       ];
       if (!isPole[j]) {
-        uses.push({ edge: parallelEdgeId(s, j), sense: 'forward' });
+        uses.push(brepUse(parallelEdgeId(s, j), 'forward'));
       }
-      uses.push({ edge: meridianEdgeId(sNext, i), sense: 'reversed' });
+      uses.push(brepUse(meridianEdgeId(sNext, i), 'reversed'));
       if (!isPole[i]) {
-        uses.push({ edge: parallelEdgeId(s, i), sense: 'reversed' });
+        uses.push(brepUse(parallelEdgeId(s, i), 'reversed'));
       }
       faces.push({
         id: fId,
         name: `${id}.face${s}_${i}`,
         surface: surf,
         sense: 'forward',
-        loops: [{ kind: 'outer', uses }],
+        loops: [brepOuterLoop(uses)],
       });
     }
   }
@@ -475,7 +459,7 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
     tolerance: tol,
   });
   normalizeBrepEdgeNames(brep);
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     throw new SurfaceRevolveError('GEOMETRY', `revolved surface failed B-rep check: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }

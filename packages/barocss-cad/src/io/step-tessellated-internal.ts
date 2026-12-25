@@ -6,6 +6,8 @@ import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-b
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
 
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
 export interface StepMesh { readonly id: string; readonly name: string; readonly positions: Float64Array; readonly indices: Uint32Array; readonly faces: Int32Array; readonly faceNames: readonly string[]; readonly shell: boolean }
 export function tessellatedMeshes(data: Map<number, StepEntity>, id: string, only?: ReadonlySet<number>): StepMesh[] {
   const get = (v: StepValue): StepEntity => { const e = v && typeof v === 'object' && 'ref' in v ? data.get((v as { ref: number }).ref) : undefined; if (!e) stepRefuse('expected a reference to an instance in the file'); return e!; };
@@ -65,7 +67,7 @@ export function tessellatedBreps(data: Map<number, StepEntity>, id: string, only
 /** Names, those that occur more than once numbered in order of occurrence (`name#1`, `name#2`…); missing ones stay missing. */
 export function renumbered(names: readonly (string | undefined)[]): (string | undefined)[] {
   const count = new Map<string, number>(), seen = new Map<string, number>(), used = new Set<string>();
-  for (const n of names) if (n) count.set(n, (count.get(n) ?? 0) + 1);
+  for (const n of names) if (n) incMapCount(count, n);
   for (const n of names) if (n && count.get(n)! < 2) used.add(n);
   return names.map(n => {
     if (!n || count.get(n)! < 2) return n;

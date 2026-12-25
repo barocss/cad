@@ -11,6 +11,8 @@ import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SourceCurveIntervalExtractionDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', SOURCE: 'SOURCE',
   TARGET: 'TARGET', INTERVAL: 'INTERVAL', BUDGET: 'BUDGET',
@@ -585,7 +587,7 @@ export function extractSourceCurveInterval(input: SourceCurveIntervalExtractionR
   check(typeof data.curveId === 'string' && data.curveId.length <= 48 &&
     /^[A-Za-z_][A-Za-z0-9_-]*$/.test(data.curveId), CODE.IDENTITY, 'Selected ASCII Curve ID1..48 is required');
   check(Array.isArray(data.interval) && data.interval.length === 2 &&
-    data.interval.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.INTERVAL,
+    data.interval.every(value => isFiniteNum(value)), CODE.INTERVAL,
   'Two finite original-parameter interval endpoints are required');
   check(data.maximumObservations === 256, CODE.BUDGET, 'Fixed complete observation budget256 is required');
   const request = data as unknown as SourceCurveIntervalExtractionRequest;

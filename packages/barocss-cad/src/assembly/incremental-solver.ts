@@ -24,7 +24,7 @@ import type {
   AssemblySolveResult,
   ResolvedAssemblyBody,
 } from './types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export interface LazyBrepProxyDescriptor {
   readonly partKey: string;
@@ -185,9 +185,7 @@ export function partitionAssemblyComponents(
   const leavesByRoot = new Map<string, string[]>();
   for (const leaf of graph.leaves) {
     const r = find(leaf.id);
-    const list = leavesByRoot.get(r);
-    if (list) list.push(leaf.id);
-    else leavesByRoot.set(r, [leaf.id]);
+    appendToMapArray(leavesByRoot, r, leaf.id);
   }
 
   const matesByRoot = new Map<string, string[]>();
@@ -195,9 +193,7 @@ export function partitionAssemblyComponents(
     const refs = mateReferencedPartIds(mate, mateById).filter((id) => parent.has(id));
     if (refs.length === 0) continue;
     const r = find(refs[0]);
-    const list = matesByRoot.get(r);
-    if (list) list.push(mate.id);
-    else matesByRoot.set(r, [mate.id]);
+    appendToMapArray(matesByRoot, r, mate.id);
   }
 
   const components: AssemblyConnectedComponent[] = [];

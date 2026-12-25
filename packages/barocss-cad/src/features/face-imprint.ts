@@ -27,6 +27,8 @@ import { solveFacePairSSI } from '../brep/tolerant-ssi-boolean.js';
 import { projectCurvesOntoFaces } from './project-curve.js';
 import type { Curve, Point, Surface } from '../types.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export type ImprintProjectionMode = 'on-surface' | 'along-direction' | 'closest-point';
 
 export type ImprintRegionPurpose =
@@ -614,7 +616,7 @@ function imprintVerifyVolumeAndStrict(
   const volumeAfter = brepMassProperties(resultBrep, 1).volume;
   const volumeDelta = Math.abs(volumeAfter - volumeBefore);
   const tol =
-    typeof volumeTolerance === 'number' && Number.isFinite(volumeTolerance) && volumeTolerance > 0
+    isFiniteNum(volumeTolerance) && volumeTolerance > 0
       ? volumeTolerance
       : Math.max(1e-3, Math.abs(volumeBefore) * 1e-4);
   if (volumeDelta > tol) {
@@ -980,7 +982,7 @@ export function imprintContactFootprint(
   const purpose: ImprintRegionPurpose = options.purpose ?? 'contact-footprint';
   const imprintTag = imprintSafeTag(options.imprintTag ?? 'contact');
   const contactTol =
-    typeof options.contactTolerance === 'number' && Number.isFinite(options.contactTolerance) && options.contactTolerance > 0
+    isFiniteNum(options.contactTolerance) && options.contactTolerance > 0
       ? options.contactTolerance
       : Math.max(0.05, 10 * linearToleranceMM(100));
 

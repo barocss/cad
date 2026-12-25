@@ -1,6 +1,6 @@
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { curveDomain, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, div3, lenSq } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
@@ -8,6 +8,8 @@ import type { Brep, BrepFace } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
 import type { Plane } from './finite-box-binding.js';
 import { circularBoundaryDirection, circularChartBinding, cylinderRulingBinding } from './native-chart-boundary.js';
+
+import { isLineCurve, senseSign } from './brep-core.js';
 
 export interface Sources {
   readonly complete: boolean;
@@ -31,13 +33,12 @@ export function readCylinder(face: BrepFace, roundoff: number): Cylinder | undef
     || !s.knotsU.slice(0, 3).every(k => k === u[0]) || !s.knotsU.slice(-3).every(k => k === u[1])
     || !(s.knotsU[3] > u[0] && s.knotsU[3] < u[1]) || s.knotsU[3] !== s.knotsU[4]
     || !s.knotsV.every((k, i) => k === v[i < 2 ? 0 : 1])) return;
-  const base: Curve = { kind: 'curve', id: 'source-boundary', degree: 2, knots: s.knotsU,
-    controlPoints: s.controlPoints.map(row => row[0]), weights: s.weights.map(row => row[0]) };
+  const base: Curve = makeCurve('source-boundary', 2, s.knotsU, s.controlPoints.map(row => row[0]), s.weights.map(row => row[0]));
   const circle = circleOf(base), delta = sub(s.controlPoints[0][1], s.controlPoints[0][0]), length = len(delta);
   if (!circle || !(circle.r > roundoff && length > roundoff) || circle.spans.length !== 2
     || circle.spans.some(span => Math.abs(span.phi - Math.PI / 2) > angular)
     || s.controlPoints.some(row => distance(sub(row[1], row[0]), delta) > roundoff)) return;
-  const axis = scale(delta, 1 / length), normal = scale(cross(circle.e1, circle.e2), circle.sign);
+  const axis = div3(delta, length), normal = scale(cross(circle.e1, circle.e2), circle.sign);
   if (len(cross(axis, normal)) > angular) return;
   // Check every original rational coefficient, including the tangent poles that circleOf does not certify.
   for (let i = 0; i < 2; i++) {
@@ -48,7 +49,7 @@ export function readCylinder(face: BrepFace, roundoff: number): Cylinder | undef
   }
   const at = evaluateSurfaceD1(s, (u[0] + s.knotsU[3]) / 2, (v[0] + v[1]) / 2);
   const radial = subScaled(sub(at.point, circle.c), axis, dotSub(at.point, circle.c, axis));
-  const outward = scale(cross(at.du, at.dv), face.sense === 'forward' ? 1 : -1);
+  const outward = scale(cross(at.du, at.dv), senseSign(face.sense));
   if (!(len(outward) > 0 && len(radial) > 0) || dot(unit(outward), unit(radial)) < 1 - angular) return;
   return { face, surface: s, base, center: circle.c, axis, radius: circle.r, length };
 }
@@ -70,12 +71,12 @@ export function retainedChart(actual: Cylinder, original: Cylinder, roundoff: nu
 export function rulingSubsegment(edge: Curve, source: Curve, roundoff: number): boolean {
   const line = (curve: Curve) => {
     const [lo, hi] = curveDomain(curve);
-    return curve.degree === 1 && curve.controlPoints.length === 2 && curve.weights.length === 2
+    return isLineCurve(curve) && curve.weights.length === 2
       && curve.weights[0] > 0 && curve.weights[0] === curve.weights[1] && curve.knots.length === 4
       && lo < hi && curve.knots.every((k, i) => k === (i < 2 ? lo : hi));
   };
   if (!line(edge) || !line(source)) return false;
-  const a = source.controlPoints[0], d = sub(source.controlPoints[1], a), dd = dot(d, d);
+  const a = source.controlPoints[0], d = sub(source.controlPoints[1], a), dd = lenSq(d);
   if (!(dd > roundoff * roundoff)) return false;
   return edge.controlPoints.every(p => {
     const t = dotSub(p, a, d) / dd;
@@ -140,9 +141,9 @@ export function completeBindings(body: Brep, walls: Cylinder[], caps: Plane[], r
       const use = body.coedges.find(use => use.id === id), binding = bindings.get(id);
       if (!use || !binding || use.loop !== loop.id || binding.degree !== 1 || binding.controlPoints.length !== 2) return;
       const [a, b] = binding.controlPoints.map(p => [(p[0] - u[0]) / (u[1] - u[0]), (p[1] - v[0]) / (v[1] - v[0])]);
-      area += (a[0] * b[1] - b[0] * a[1]) * (use.sense === 'forward' ? 1 : -1);
+      area += (a[0] * b[1] - b[0] * a[1]) * (senseSign(use.sense));
     }
-    if (area * (wall.face.sense === 'forward' ? 1 : -1) < 2 - angular) return;
+    if (area * (senseSign(wall.face.sense)) < 2 - angular) return;
   }
   if (caps.some(cap => body.loops.find(loop => loop.id === cap.face.loops[0])?.coedges.length !== 2)) return;
   if (body.coedges.some(use => !bindings.has(use.id) || (use.pcurve && !sameBinding(use.pcurve, bindings.get(use.id)!)))) return;

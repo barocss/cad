@@ -1,10 +1,12 @@
 // Self-intersecting Sweep path & Loft guide-rail validator (#30698).
 // Samples 3D curves/polylines and uses exact 3D segment-segment minimum distance to catch
 // figure-8s, knotted loops, and crossing multi-rail loft guides with actionable KernelDiagnostics.
-import { BrepError } from './brep-core.js';
+import { BrepError, brepGeometry } from './brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import type { Curve, Point } from '../types.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, clone3 } from '../core/vec3.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 /** Minimum Euclidean distance between 3D segments [p0, p1] and [q0, q1], plus closest midpoint witness. */
 function segmentSegmentDist3D(
@@ -95,7 +97,7 @@ export function sampleGuideControlPoints(
   for (let k = 0; k <= samples; k++) {
     const t = k / samples;
     // De Casteljau evaluation for any polynomial Bezier degree >= 1
-    const work: [number, number, number][] = controlPoints.map(p => [p[0], p[1], p[2]]);
+    const work: [number, number, number][] = controlPoints.map(p => clone3(p));
     for (let r = 1; r < n; r++) {
       for (let i = 0; i < n - r; i++) {
         work[i][0] = (1 - t) * work[i][0] + t * work[i + 1][0];
@@ -176,19 +178,10 @@ export function assertNoSelfIntersectingRailPoints(
       if (isClosed && (totalLen - (cumArc[j + 1] - cumArc[i])) <= minArcSep) continue;
       const { dist, witness } = segmentSegmentDist3D(pts[i], pts[i + 1], pts[j], pts[j + 1]);
       if (dist <= hitTol) {
-        throw new BrepError(
-          'GEOMETRY',
-          `${label} self-intersects near (${witness[0].toFixed(3)}, ${witness[1].toFixed(3)}, ${witness[2].toFixed(3)}): split or reshape the rail so it does not cross itself`,
+        brepGeometry(`${label} self-intersects near (${witness[0].toFixed(3)}, ${witness[1].toFixed(3)}, ${witness[2].toFixed(3)}): split or reshape the rail so it does not cross itself`,
           undefined,
           undefined,
-          {
-            diagnosticCode: 'SELF_INTERSECTING_RAIL',
-            measured: Number(dist.toFixed(6)),
-            limit: Number(hitTol.toFixed(6)),
-            unit: 'mm',
-            location: witness,
-            recoveryHint: 'Reshape control points or split the sweep path / loft guide rail into non-crossing segments.',
-          },
+          makeDiagnostic('SELF_INTERSECTING_RAIL', undefined, 'Reshape control points or split the sweep path / loft guide rail into non-crossing segments.', Number(dist.toFixed(6)), Number(hitTol.toFixed(6)), 'mm', witness),
         );
       }
     }
@@ -229,19 +222,10 @@ export function assertNoCrossingGuideRails(
         for (let j = trimB; j < segB - trimB; j++) {
           const { dist, witness } = segmentSegmentDist3D(a[i], a[i + 1], b[j], b[j + 1]);
           if (dist <= hitTol) {
-            throw new BrepError(
-              'GEOMETRY',
-              `${label} #${rA + 1} and #${rB + 1} intersect near (${witness[0].toFixed(3)}, ${witness[1].toFixed(3)}, ${witness[2].toFixed(3)}): guide rails must stay disjoint`,
+            brepGeometry(`${label} #${rA + 1} and #${rB + 1} intersect near (${witness[0].toFixed(3)}, ${witness[1].toFixed(3)}, ${witness[2].toFixed(3)}): guide rails must stay disjoint`,
               undefined,
               undefined,
-              {
-                diagnosticCode: 'CROSSING_GUIDE_RAILS',
-                measured: Number(dist.toFixed(6)),
-                limit: Number(hitTol.toFixed(6)),
-                unit: 'mm',
-                location: witness,
-                recoveryHint: 'Keep loft guide rails separated along the entire span so the loft surface does not fold through itself.',
-              },
+              makeDiagnostic('CROSSING_GUIDE_RAILS', undefined, 'Keep loft guide rails separated along the entire span so the loft surface does not fold through itself.', Number(dist.toFixed(6)), Number(hitTol.toFixed(6)), 'mm', witness),
             );
           }
         }

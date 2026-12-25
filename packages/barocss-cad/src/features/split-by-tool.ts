@@ -2,32 +2,24 @@
 // and by 3D open sheet/surface B-reps (`splitSolidWithCurve`, `splitSolidWithSheet`).
 // Preserves exact lines, circular arcs, and NURBS curves/surfaces without destructive
 // polyline approximation, and validates strict B-rep topology on all returned pieces.
-import {
-  BrepError,
-  buildBrep,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepBuildInput,
-  type BrepFaceInput,
-  type BrepLoopInput,
-} from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, flipSense, bilinearSurface, brepMaps, brepInput, brepGeometry, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { weldSheetTriangles } from '../brep/thicken-solid.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { extrudeCurve } from '../core/extrusion.js';
-import { surfaceDomain } from '../core/math.js';
+import { surfaceDomain, makeCurve } from '../core/math.js';
 import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dist, dot, len, scale, sub, unit, subScaled, clamp, neg, triCross } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, subScaled, clamp, neg, triCross, unitCross, cross2, dist2, div3, clone3, profileLine2 } from '../core/vec3.js';
 import { evaluateNurbs2, evaluateNurbs2D1, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 import type { ThinChainSegmentInput } from './thin-extrude.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type SplitOutputSide = 'both' | 'negative' | 'positive';
 
@@ -93,16 +85,15 @@ const isFinitePoint3 = (p: unknown): p is Point =>
 const isFiniteXY = (p: unknown): p is XY =>
   Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
 
-const dist2 = (a: XY, b: XY): number => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
 function assertValidTargetBrep(brep: unknown, label: string): asserts brep is Brep {
   const b = brep as Partial<Brep> | null | undefined;
   if (!b || typeof b !== 'object' || !Array.isArray(b.faces) || !Array.isArray(b.vertices) || b.faces.length === 0) {
-    throw new BrepError('INPUT', `${label}: target B-rep must be a non-empty solid`);
+    brepInput(`${label}: target B-rep must be a non-empty solid`);
   }
   for (let i = 0; i < b.vertices.length; i++) {
     if (!isFinitePoint3(b.vertices[i]?.point)) {
-      throw new BrepError('INPUT', `${label}: target B-rep contains non-finite vertex coordinates`);
+      brepInput(`${label}: target B-rep contains non-finite vertex coordinates`);
     }
   }
 }
@@ -110,41 +101,41 @@ function assertValidTargetBrep(brep: unknown, label: string): asserts brep is Br
 function parseOutputSide(side: unknown, label: string): SplitOutputSide {
   if (side === undefined) return 'both';
   if (side === 'both' || side === 'negative' || side === 'positive') return side;
-  throw new BrepError('INPUT', `${label}: outputSide must be 'both', 'negative', or 'positive'`);
+  brepInput(`${label}: outputSide must be 'both', 'negative', or 'positive'`);
 }
 
 function buildPlaneFrame(plane: SplitSketchPlane, label: string): OrthonormalPlaneFrame {
   if (!plane || typeof plane !== 'object' || !isFinitePoint3(plane.origin) || !isFinitePoint3(plane.normal)) {
-    throw new BrepError('INPUT', `${label}: plane requires finite origin and normal`);
+    brepInput(`${label}: plane requires finite origin and normal`);
   }
   const nLen = len(plane.normal);
   if (!(nLen > 1e-12)) {
-    throw new BrepError('INPUT', `${label}: plane normal must be non-zero`);
+    brepInput(`${label}: plane normal must be non-zero`);
   }
   const n = scale(plane.normal, 1 / nLen);
 
   let u: Point;
   if (plane.u !== undefined) {
-    if (!isFinitePoint3(plane.u)) throw new BrepError('INPUT', `${label}: plane.u must be a finite 3D vector`);
+    if (!isFinitePoint3(plane.u)) brepInput(`${label}: plane.u must be a finite 3D vector`);
     const proj = subScaled(plane.u, n, dot(plane.u, n));
     const uLen = len(proj);
-    if (!(uLen > 1e-12)) throw new BrepError('INPUT', `${label}: plane.u is collinear with plane.normal`);
-    u = scale(proj, 1 / uLen);
+    if (!(uLen > 1e-12)) brepInput(`${label}: plane.u is collinear with plane.normal`);
+    u = div3(proj, uLen);
   } else {
     const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-    u = unit(cross(ref, n));
+    u = unitCross(ref, n);
   }
 
   let v: Point;
   if (plane.v !== undefined) {
-    if (!isFinitePoint3(plane.v)) throw new BrepError('INPUT', `${label}: plane.v must be a finite 3D vector`);
-    const proj = subScaled(sub(plane.v, scale(n, dot(plane.v, n))), u, dot(plane.v, u));
+    if (!isFinitePoint3(plane.v)) brepInput(`${label}: plane.v must be a finite 3D vector`);
+    const proj = subScaled(subScaled(plane.v, n, dot(plane.v, n)), u, dot(plane.v, u));
     const vLen = len(proj);
-    if (!(vLen > 1e-12)) throw new BrepError('INPUT', `${label}: plane.v is collinear with plane.u or plane.normal`);
-    const vCand = scale(proj, 1 / vLen);
+    if (!(vLen > 1e-12)) brepInput(`${label}: plane.v is collinear with plane.u or plane.normal`);
+    const vCand = div3(proj, vLen);
     v = dot(cross(u, vCand), n) >= 0 ? vCand : neg(vCand);
   } else {
-    v = unit(cross(n, u));
+    v = unitCross(n, u);
   }
 
   return { origin: [plane.origin[0], plane.origin[1], plane.origin[2]], u, v, normal: n };
@@ -198,16 +189,16 @@ function projectCurveTo2D(curve: Curve, frame: OrthonormalPlaneFrame): {
   readonly weights: readonly number[];
 } {
   if (!curve || !Array.isArray(curve.controlPoints) || curve.controlPoints.length < 2) {
-    throw new BrepError('INPUT', 'splitSolidWithCurve: spline segment requires at least 2 control points');
+    brepInput('splitSolidWithCurve: spline segment requires at least 2 control points');
   }
   const cps: XY[] = curve.controlPoints.map(p => {
-    if (!isFinitePoint3(p)) throw new BrepError('INPUT', 'splitSolidWithCurve: spline control point must be finite');
+    if (!isFinitePoint3(p)) brepInput('splitSolidWithCurve: spline control point must be finite');
     const d = sub(p, frame.origin);
     return [dot(d, frame.u), dot(d, frame.v)];
   });
   const weights = curve.weights.map(w => {
-    if (!(typeof w === 'number' && Number.isFinite(w) && w > 0)) {
-      throw new BrepError('INPUT', 'splitSolidWithCurve: spline weights must be positive finite numbers');
+    if (!(isFiniteNum(w) && w > 0)) {
+      brepInput('splitSolidWithCurve: spline weights must be positive finite numbers');
     }
     return w;
   });
@@ -223,15 +214,15 @@ function projectCurveTo2D(curve: Curve, frame: OrthonormalPlaneFrame): {
 
 function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput, frame: OrthonormalPlaneFrame): ProfileSegmentInput {
   if (seg.kind === 'line') {
-    if (!isFiniteXY(seg.start)) throw new BrepError('INPUT', 'splitSolidWithCurve: line start must be finite');
+    if (!isFiniteXY(seg.start)) brepInput('splitSolidWithCurve: line start must be finite');
     return { kind: 'line', start: [seg.start[0], seg.start[1]] };
   }
   if (seg.kind === 'arc') {
     if (!isFiniteXY(seg.start) || !isFiniteXY(seg.center)) {
-      throw new BrepError('INPUT', 'splitSolidWithCurve: arc start and center must be finite');
+      brepInput('splitSolidWithCurve: arc start and center must be finite');
     }
     if (seg.direction !== 'ccw' && seg.direction !== 'cw') {
-      throw new BrepError('INPUT', 'splitSolidWithCurve: arc direction must be ccw or cw');
+      brepInput('splitSolidWithCurve: arc direction must be ccw or cw');
     }
     return {
       kind: 'arc',
@@ -242,15 +233,15 @@ function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput,
   }
   if (seg.kind === 'nurbs') {
     if (!isFiniteXY(seg.start) || !Array.isArray(seg.controlPoints) || seg.controlPoints.length < 2) {
-      throw new BrepError('INPUT', 'splitSolidWithCurve: nurbs segment requires finite start and controlPoints');
+      brepInput('splitSolidWithCurve: nurbs segment requires finite start and controlPoints');
     }
     const controlPoints: XY[] = seg.controlPoints.map(p => {
-      if (!isFiniteXY(p)) throw new BrepError('INPUT', 'splitSolidWithCurve: nurbs control point must be finite');
+      if (!isFiniteXY(p)) brepInput('splitSolidWithCurve: nurbs control point must be finite');
       return [p[0], p[1]];
     });
     const weights = seg.weights?.map(w => {
-      if (!(typeof w === 'number' && Number.isFinite(w) && w > 0)) {
-        throw new BrepError('INPUT', 'splitSolidWithCurve: nurbs weights must be positive finite numbers');
+      if (!(isFiniteNum(w) && w > 0)) {
+        brepInput('splitSolidWithCurve: nurbs weights must be positive finite numbers');
       }
       return w;
     });
@@ -274,7 +265,7 @@ function toProfileSegmentInput(seg: ProfileSegmentInput | ThinChainSegmentInput,
       weights: projected.weights,
     };
   }
-  throw new BrepError('INPUT', 'splitSolidWithCurve: unsupported profile segment kind');
+  brepInput('splitSolidWithCurve: unsupported profile segment kind');
 }
 
 function normalizeOpenChain(
@@ -283,7 +274,7 @@ function normalizeOpenChain(
   frame: OrthonormalPlaneFrame,
 ): NormalizedChainSegment[] {
   if (explicitEnd !== undefined && !isFiniteXY(explicitEnd)) {
-    throw new BrepError('INPUT', 'splitSolidWithCurve: end point must be finite');
+    brepInput('splitSolidWithCurve: end point must be finite');
   }
   const out: NormalizedChainSegment[] = [];
   for (let i = 0; i < segments.length; i++) {
@@ -296,28 +287,28 @@ function normalizeOpenChain(
       : explicitEnd;
 
     if (seg.kind === 'line') {
-      if (!isFiniteXY(seg.start)) throw new BrepError('INPUT', `splitSolidWithCurve: line[${i}] start must be finite`);
+      if (!isFiniteXY(seg.start)) brepInput(`splitSolidWithCurve: line[${i}] start must be finite`);
       const endPt = ('end' in seg && seg.end !== undefined) ? seg.end : nextStart;
       if (!endPt || !isFiniteXY(endPt)) {
-        throw new BrepError('INPUT', `splitSolidWithCurve: open line segment ${i} is missing a finite end point`);
+        brepInput(`splitSolidWithCurve: open line segment ${i} is missing a finite end point`);
       }
       if (dist2(seg.start, endPt) <= 1e-12) continue;
-      out.push({ kind: 'line', start: [seg.start[0], seg.start[1]], end: [endPt[0], endPt[1]] });
+      out.push(profileLine2([seg.start[0], seg.start[1]], [endPt[0], endPt[1]]));
     } else if (seg.kind === 'arc') {
       if (!isFiniteXY(seg.start) || !isFiniteXY(seg.center)) {
-        throw new BrepError('INPUT', `splitSolidWithCurve: arc[${i}] start/center must be finite`);
+        brepInput(`splitSolidWithCurve: arc[${i}] start/center must be finite`);
       }
       const endPt = ('end' in seg && seg.end !== undefined) ? seg.end : nextStart;
       if (!endPt || !isFiniteXY(endPt)) {
-        throw new BrepError('INPUT', `splitSolidWithCurve: open arc segment ${i} is missing a finite end point`);
+        brepInput(`splitSolidWithCurve: open arc segment ${i} is missing a finite end point`);
       }
       if (seg.direction !== 'ccw' && seg.direction !== 'cw') {
-        throw new BrepError('INPUT', `splitSolidWithCurve: arc[${i}] direction must be ccw or cw`);
+        brepInput(`splitSolidWithCurve: arc[${i}] direction must be ccw or cw`);
       }
       const r0 = dist2(seg.center, seg.start);
       const r1 = dist2(seg.center, endPt);
       if (!(r0 > 1e-9) || Math.abs(r0 - r1) > Math.max(1e-4, 1e-3 * r0)) {
-        throw new BrepError('INPUT', `splitSolidWithCurve: arc[${i}] start and end radii do not match`);
+        brepInput(`splitSolidWithCurve: arc[${i}] start and end radii do not match`);
       }
       out.push({
         kind: 'arc',
@@ -352,11 +343,11 @@ function normalizeOpenChain(
         weights: proj.weights,
       });
     } else {
-      throw new BrepError('INPUT', `splitSolidWithCurve: unsupported segment kind at index ${i}`);
+      brepInput(`splitSolidWithCurve: unsupported segment kind at index ${i}`);
     }
   }
   if (out.length === 0) {
-    throw new BrepError('INPUT', 'splitSolidWithCurve: open curve has no non-degenerate segments');
+    brepInput('splitSolidWithCurve: open curve has no non-degenerate segments');
   }
   return out;
 }
@@ -370,7 +361,7 @@ function unit2(dx: number, dy: number): XY | null {
 function segmentTangent(seg: NormalizedChainSegment, atStart: boolean): XY {
   if (seg.kind === 'line') {
     const t = unit2(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
-    if (!t) throw new BrepError('INPUT', 'splitSolidWithCurve: degenerate zero-length line segment');
+    if (!t) brepInput('splitSolidWithCurve: degenerate zero-length line segment');
     return t;
   }
   if (seg.kind === 'arc') {
@@ -379,7 +370,7 @@ function segmentTangent(seg: NormalizedChainSegment, atStart: boolean): XY {
     const ry = p[1] - seg.center[1];
     const sign = seg.direction === 'ccw' ? 1 : -1;
     const t = unit2(-sign * ry, sign * rx);
-    if (!t) throw new BrepError('INPUT', 'splitSolidWithCurve: degenerate zero-radius arc segment');
+    if (!t) brepInput('splitSolidWithCurve: degenerate zero-radius arc segment');
     return t;
   }
   const [u0, u1] = nurbs2Domain(seg);
@@ -387,7 +378,7 @@ function segmentTangent(seg: NormalizedChainSegment, atStart: boolean): XY {
   const t = unit2(derivative[0], derivative[1]);
   if (t) return t;
   const fallback = unit2(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
-  if (!fallback) throw new BrepError('INPUT', 'splitSolidWithCurve: degenerate zero-tangent NURBS segment');
+  if (!fallback) brepInput('splitSolidWithCurve: degenerate zero-tangent NURBS segment');
   return fallback;
 }
 
@@ -454,7 +445,7 @@ function rayHitBox2D(
   }
 
   if (!Number.isFinite(bestS)) {
-    throw new BrepError('GEOMETRY', 'splitSolidWithCurve: failed to extend open curve to bounding box');
+    brepGeometry('splitSolidWithCurve: failed to extend open curve to bounding box');
   }
   return { point: bestPt, param: bestParam % 4, s: bestS };
 }
@@ -467,7 +458,7 @@ function raysIntersectBefore(
   d1: XY,
   s1Max: number,
 ): boolean {
-  const denom = d0[0] * d1[1] - d0[1] * d1[0];
+  const denom = cross2(d0, d1);
   if (Math.abs(denom) <= 1e-12) return false;
   const rx = p1[0] - p0[0];
   const ry = p1[1] - p0[1];
@@ -619,24 +610,18 @@ function executeHalfSpaceSplit(
 
   if (outputSide === 'both') {
     if (!isNonEmptyPiece(negBrep) || !isNonEmptyPiece(posBrep)) {
-      throw new BrepError(
-        'GEOMETRY',
-        'SELECTION: the split tool does not divide the target solid into two non-empty pieces',
+      brepGeometry('SELECTION: the split tool does not divide the target solid into two non-empty pieces',
       );
     }
   } else {
     const kept = outputSide === 'negative' ? negBrep : posBrep;
     if (!kept || kept.faces.length === 0) {
-      throw new BrepError(
-        'GEOMETRY',
-        'SELECTION: the split tool does not divide the target solid into two non-empty pieces',
+      brepGeometry('SELECTION: the split tool does not divide the target solid into two non-empty pieces',
       );
     }
     const keptVol = brepMassProperties(kept, 1).volume;
     if (!(keptVol > 1e-9) || Math.abs(keptVol - targetVol) <= 1e-6 * Math.max(1, targetVol)) {
-      throw new BrepError(
-        'GEOMETRY',
-        'SELECTION: the split tool does not divide the target solid into two non-empty pieces',
+      brepGeometry('SELECTION: the split tool does not divide the target solid into two non-empty pieces',
       );
     }
   }
@@ -646,9 +631,9 @@ function executeHalfSpaceSplit(
   if (posBrep && wantPos) pieces.push(posBrep);
 
   for (const piece of pieces) {
-    const report = checkBrep(piece, { strict: true });
+    const report = checkBrepStrict(piece);
     if (!report.valid) {
-      throw new BrepError('GEOMETRY', `split produced an invalid solid: ${report.issues[0]}`);
+      brepGeometry(`split produced an invalid solid: ${report.issues[0]}`);
     }
   }
 
@@ -677,14 +662,14 @@ export function splitSolidWithCurve(
   const frame = buildPlaneFrame(plane, 'splitSolidWithCurve');
 
   if (!profile2D || typeof profile2D !== 'object' || !Array.isArray(profile2D.segments) || profile2D.segments.length === 0) {
-    throw new BrepError('INPUT', 'splitSolidWithCurve: profile2D requires at least one segment');
+    brepInput('splitSolidWithCurve: profile2D requires at least one segment');
   }
 
   const targetBounds = brepEnclosingBounds(targetBrep);
   const proj = projectBoundsOntoFrame(targetBounds, frame);
   const diag = Math.hypot(proj.uMax - proj.uMin, proj.vMax - proj.vMin, proj.wMax - proj.wMin);
   if (!(diag > 1e-9) || !Number.isFinite(diag)) {
-    throw new BrepError('INPUT', 'splitSolidWithCurve: target solid has degenerate bounds');
+    brepInput('splitSolidWithCurve: target solid has degenerate bounds');
   }
   const margin = Math.max(20, 2 * diag);
   const wFrom = proj.wMin - margin;
@@ -843,14 +828,7 @@ function computeSheetMeanNormal(sheetBrep: Brep): Point | null {
 function reverseCurve3D(c: Curve, id: string): Curve {
   const a = c.knots[0];
   const b = c.knots[c.knots.length - 1];
-  return {
-    kind: 'curve',
-    id,
-    degree: c.degree,
-    knots: c.knots.map(k => a + b - k).reverse(),
-    controlPoints: [...c.controlPoints].reverse().map(p => [p[0], p[1], p[2]] as Point),
-    weights: [...c.weights].reverse(),
-  };
+  return makeCurve(id, c.degree, c.knots.map(k => a + b - k).reverse(), [...c.controlPoints].reverse().map(p => clone3(p) as Point), [...c.weights].reverse());
 }
 
 function translateCurve3D(c: Curve, delta: Point, id: string): Curve {
@@ -880,10 +858,7 @@ function buildExactTranslatedSheetHalfSpace(
 ): Brep | null {
   if (sheetBrep.faces.some(f => f.surface.kind === 'facets')) return null;
 
-  const coedgeById = indexById(sheetBrep.coedges);
-  const loopById = indexById(sheetBrep.loops);
-  const edgeById = indexById(sheetBrep.edges);
-  const vertexById = indexById(sheetBrep.vertices);
+  const { coedges: coedgeById, loops: loopById, edges: edgeById, vertices: vertexById } = brepMaps(sheetBrep);
 
   // Count edge uses to locate open boundary edges (coedgeCount === 1).
   const edgeUses = new Map<string, { readonly coedgeId: string; readonly sense: 'forward' | 'reversed' }[]>();
@@ -975,7 +950,7 @@ function buildExactTranslatedSheetHalfSpace(
         const ce = coedgeById.get(loop.coedges[i])!;
         botUses.push({
           edge: `${ce.edge}_bot`,
-          sense: ce.sense === 'forward' ? 'reversed' : 'forward',
+          sense: flipSense(ce.sense),
         });
       }
       topLoops.push({ kind: loop.kind, uses: topUses });
@@ -993,7 +968,7 @@ function buildExactTranslatedSheetHalfSpace(
       id: `f${fi}_bot`,
       name: `${id}.f${fi}_bot`,
       surface: { ...surf, id: `${id}_f${fi}_bot_s` },
-      sense: f.sense === 'forward' ? 'reversed' : 'forward',
+      sense: flipSense(f.sense),
       loops: botLoops,
     });
   }
@@ -1013,30 +988,23 @@ function buildExactTranslatedSheetHalfSpace(
       name: `${id}.side_${i}`,
       surface: sideSurface,
       sense: 'forward',
-      loops: [{
-        kind: 'outer',
-        uses: [
+      loops: [brepOuterLoop([
           { edge: `${edgeId}_bot`, sense },
-          { edge: `strut_${v}`, sense: 'forward' },
-          { edge: `${edgeId}_top`, sense: sense === 'forward' ? 'reversed' : 'forward' },
-          { edge: `strut_${u}`, sense: 'reversed' },
-        ],
-      }],
+          brepUse(`strut_${v}`, 'forward'),
+          { edge: `${edgeId}_top`, sense: flipSense(sense) },
+          brepUse(`strut_${u}`, 'reversed'),
+        ])],
     });
   }
 
   try {
     const built = buildBrep({
       source: { family: 'split-sheet-halfspace', id },
-      bodies: [{
-        id: `${id}_body`,
-        kind: 'solid',
-        shells: [{ id: `${id}_shell`, closed: true, faces }],
-      }],
+      bodies: [brepSolidBody(`${id}_body`, [{ id: `${id}_shell`, closed: true, faces }])],
       edges,
       vertices,
     });
-    if (!checkBrep(built, { strict: true }).valid) return null;
+    if (!checkBrepStrict(built).valid) return null;
     if (!(brepMassProperties(built, 1).volume > 1e-9)) return null;
     return built;
   } catch {
@@ -1053,49 +1021,12 @@ function buildFacetedTranslatedSheetHalfSpace(
   delta: Point,
   id: string,
 ): Brep {
-  const mesh = tessellateBrep(sheetBrep);
-  const rawPos = mesh.positions;
-  const rawIdx = mesh.indices;
-  if (rawIdx.length < 3) {
-    throw new BrepError('INPUT', 'splitSolidWithSheet: cutting sheet has no non-degenerate surface triangles');
-  }
-
-  let minEdgeLenSq = Infinity;
-  for (let i = 0; i < rawIdx.length; i += 3) {
-    const i0 = rawIdx[i] * 3, i1 = rawIdx[i + 1] * 3, i2 = rawIdx[i + 2] * 3;
-    const d01 = (rawPos[i1] - rawPos[i0]) ** 2 + (rawPos[i1 + 1] - rawPos[i0 + 1]) ** 2 + (rawPos[i1 + 2] - rawPos[i0 + 2]) ** 2;
-    const d12 = (rawPos[i2] - rawPos[i1]) ** 2 + (rawPos[i2 + 1] - rawPos[i1 + 1]) ** 2 + (rawPos[i2 + 2] - rawPos[i1 + 2]) ** 2;
-    const d20 = (rawPos[i0] - rawPos[i2]) ** 2 + (rawPos[i0 + 1] - rawPos[i2 + 1]) ** 2 + (rawPos[i0 + 2] - rawPos[i2 + 2]) ** 2;
-    if (d01 > 1e-14 && d01 < minEdgeLenSq) minEdgeLenSq = d01;
-    if (d12 > 1e-14 && d12 < minEdgeLenSq) minEdgeLenSq = d12;
-    if (d20 > 1e-14 && d20 < minEdgeLenSq) minEdgeLenSq = d20;
-  }
-  const weldTol = Number.isFinite(minEdgeLenSq)
-    ? clamp(Math.sqrt(minEdgeLenSq) * 0.1, 1e-7, 1e-4)
-    : 1e-4;
-  const { points: verts, remap } = weldPositions27(rawPos, weldTol);
-
-  const tris: [number, number, number][] = [];
-  const halfEdgeCounts = new Map<string, number>();
+  const { verts, tris, halfEdgeCounts } = weldSheetTriangles(
+    sheetBrep,
+    () => { brepInput('splitSolidWithSheet: cutting sheet has no non-degenerate surface triangles'); },
+    () => { brepInput('splitSolidWithSheet: cutting sheet has no valid triangles'); },
+  );
   const edgeKey = (u: number, v: number) => `${u}:${v}`;
-  const seenTri = new Set<string>();
-
-  for (let i = 0; i < rawIdx.length; i += 3) {
-    const a = remap[rawIdx[i]], b = remap[rawIdx[i + 1]], c = remap[rawIdx[i + 2]];
-    if (a === b || b === c || c === a) continue;
-    const tKey = a < b && a < c ? `${a}:${b}:${c}` : b < c ? `${b}:${c}:${a}` : `${c}:${a}:${b}`;
-    if (seenTri.has(tKey)) continue;
-    const fn = triCross(verts[a], verts[b], verts[c]);
-    if (len(fn) < 1e-14) continue;
-    seenTri.add(tKey);
-    tris.push([a, b, c]);
-    halfEdgeCounts.set(edgeKey(a, b), (halfEdgeCounts.get(edgeKey(a, b)) ?? 0) + 1);
-    halfEdgeCounts.set(edgeKey(b, c), (halfEdgeCounts.get(edgeKey(b, c)) ?? 0) + 1);
-    halfEdgeCounts.set(edgeKey(c, a), (halfEdgeCounts.get(edgeKey(c, a)) ?? 0) + 1);
-  }
-  if (tris.length === 0) {
-    throw new BrepError('INPUT', 'splitSolidWithSheet: cutting sheet has no valid triangles');
-  }
 
   const nV = verts.length;
   const allPts: Point[] = [
@@ -1127,10 +1058,10 @@ function buildFacetedTranslatedSheetHalfSpace(
   const getDirectedEdge = (u: number, v: number): { readonly edge: string; readonly sense: 'forward' | 'reversed' } => {
     const fwdKey = `${u}:${v}`;
     const existingFwd = edgeMap.get(fwdKey);
-    if (existingFwd) return { edge: existingFwd.id, sense: 'forward' };
+    if (existingFwd) return brepUse(existingFwd.id, 'forward');
     const revKey = `${v}:${u}`;
     const existingRev = edgeMap.get(revKey);
-    if (existingRev) return { edge: existingRev.id, sense: 'reversed' };
+    if (existingRev) return brepUse(existingRev.id, 'reversed');
     const eid = `e${edges.length}`;
     edgeMap.set(fwdKey, { id: eid, u, v });
     edges.push({
@@ -1139,49 +1070,33 @@ function buildFacetedTranslatedSheetHalfSpace(
       vertices: [`v${u}`, `v${v}`],
       tolerance: 1e-5,
     });
-    return { edge: eid, sense: 'forward' };
+    return brepUse(eid, 'forward');
   };
 
   const faces: BrepFaceInput[] = allTris.map(([a, b, c], ti) => {
     const p0 = allPts[a], p1 = allPts[b], p2 = allPts[c];
     const p3: Point = [p1[0] + p2[0] - p0[0], p1[1] + p2[1] - p0[1], p1[2] + p2[2] - p0[2]];
-    const surf: Surface = {
-      kind: 'surface',
-      id: `${id}_f${ti}`,
-      degreeU: 1,
-      degreeV: 1,
-      knotsU: [0, 0, 1, 1],
-      knotsV: [0, 0, 1, 1],
-      controlPoints: [[p0, p2], [p1, p3]],
-      weights: [[1, 1], [1, 1]],
-    };
+    const surf: Surface = bilinearSurface(`${id}_f${ti}`, p0, p2, p1, p3);
     return {
       id: `f${ti}`,
       surface: surf,
       sense: 'forward',
-      loops: [{
-        kind: 'outer',
-        uses: [
+      loops: [brepOuterLoop([
           getDirectedEdge(a, b),
           getDirectedEdge(b, c),
           getDirectedEdge(c, a),
-        ],
-      }],
+        ])],
     };
   });
 
   const built = buildBrep({
     source: { family: 'split-sheet-halfspace-faceted', id },
-    bodies: [{
-      id: `${id}_body`,
-      kind: 'solid',
-      shells: [{ id: `${id}_shell`, closed: true, faces }],
-    }],
+    bodies: [brepSolidBody(`${id}_body`, [{ id: `${id}_shell`, closed: true, faces }])],
     edges,
     vertices,
   });
-  if (!checkBrep(built, { strict: true }).valid) {
-    throw new BrepError('GEOMETRY', 'splitSolidWithSheet: could not construct a strict-valid half-space cutter from the sheet');
+  if (!checkBrepStrict(built).valid) {
+    brepGeometry('splitSolidWithSheet: could not construct a strict-valid half-space cutter from the sheet');
   }
   return built;
 }
@@ -1203,7 +1118,7 @@ export function splitSolidWithSheet(
   const targetBounds = brepEnclosingBounds(targetBrep);
   const targetDiag = dist(targetBounds.min, targetBounds.max);
   if (!(targetDiag > 1e-9) || !Number.isFinite(targetDiag)) {
-    throw new BrepError('INPUT', 'splitSolidWithSheet: target solid has degenerate bounds');
+    brepInput('splitSolidWithSheet: target solid has degenerate bounds');
   }
   const margin = Math.max(20, 2 * targetDiag);
 
@@ -1235,7 +1150,7 @@ export function splitSolidWithSheet(
   // Path 2 & 3: Curved / multi-face open sheet -> exact translated NURBS/analytic half-space, else faceted fallback.
   const meanNormal = computeSheetMeanNormal(sheetBrep);
   if (!meanNormal) {
-    throw new BrepError('INPUT', 'splitSolidWithSheet: cutting surface has zero mean normal (must be an open sheet)');
+    brepInput('splitSolidWithSheet: cutting surface has zero mean normal (must be an open sheet)');
   }
   const sheetBounds = brepEnclosingBounds(sheetBrep);
   const frame = buildPlaneFrame({ origin: sheetBounds.min, normal: meanNormal }, 'splitSolidWithSheet');

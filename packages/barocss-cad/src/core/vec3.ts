@@ -30,6 +30,7 @@ type V = ArrayLike<number>;
 export const add = (a: V, b: V): Point => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 export const sub = (a: V, b: V): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 export const scale = (a: V, k: number): Point => [a[0] * k, a[1] * k, a[2] * k];
+export const div3 = (a: V, k: number): Point => [a[0] / k, a[1] / k, a[2] / k];
 export const dot = (a: V, b: V): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 export const cross = (a: V, b: V): Point => [
   a[1] * b[2] - a[2] * b[1],
@@ -42,6 +43,8 @@ export const unit = (a: V): Point => {
   const l = len(a) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
+/** unit(a × b) without redundant call nesting. */
+export const unitCross = (a: V, b: V): Point => unit(cross(a, b));
 /** −a. */
 export const neg = (a: V): Point => [-a[0], -a[1], -a[2]];
 /** unit(a − b) without intermediate array allocation. */
@@ -349,6 +352,72 @@ export const midpoint3 = (a: V, b: V): Point => [
 ];
 
 export const samePoint3 = (a: V, b: V, tol: number): boolean => dist(a, b) <= tol;
+
+/** True when `v` is a 3-element array of finite numbers. */
+export const isFinitePoint3 = (v: unknown): v is Point =>
+  Array.isArray(v) && v.length === 3
+  && typeof v[0] === 'number' && Number.isFinite(v[0])
+  && typeof v[1] === 'number' && Number.isFinite(v[1])
+  && typeof v[2] === 'number' && Number.isFinite(v[2]);
+
+/** Scalar triple product `a · (b × c)` (3×3 determinant). */
+export const det3 = (a: V, b: V, c: V): number =>
+  a[0] * (b[1] * c[2] - b[2] * c[1])
+  - a[1] * (b[0] * c[2] - b[2] * c[0])
+  + a[2] * (b[0] * c[1] - b[1] * c[0]);
+
+/** Row-major 3×3 matrix-vector product `m · v`. */
+export const mulMat3Vec = (m: ArrayLike<number>, v: V): Point => [
+  m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+  m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+  m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+];
+
+/** Expand mutable 3D `[min, max]` bounds in place to include `p`. */
+export function expandAabb3(min: Point, max: Point, p: V): void {
+  if (p[0] < min[0]) min[0] = p[0];
+  if (p[0] > max[0]) max[0] = p[0];
+  if (p[1] < min[1]) min[1] = p[1];
+  if (p[1] > max[1]) max[1] = p[1];
+  if (p[2] < min[2]) min[2] = p[2];
+  if (p[2] > max[2]) max[2] = p[2];
+}
+
+/** Compute tight 3D `{ min, max }` AABB over an iterable of 3D points. */
+export function aabb3OfPoints(pts: Iterable<V>): { min: Point; max: Point } {
+  const min: Point = [Infinity, Infinity, Infinity];
+  const max: Point = [-Infinity, -Infinity, -Infinity];
+  for (const p of pts) expandAabb3(min, max, p);
+  return { min, max };
+}
+
+/** 2D vector scaling `[v[0] * k, v[1] * k]`. */
+export const scale2 = (v: readonly [number, number], k: number): [number, number] => [v[0] * k, v[1] * k];
+
+/** Squared Euclidean length of 3D vector `a` (`a · a`). */
+export const lenSq = (a: V): number => a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+
+/** Component of `v` orthogonal to unit vector `n` (`v - n * (v · n)`). */
+export const reject3 = (v: V, n: V): Point => subScaled(v, n, dot(v, n));
+
+/** Shallow copy of a 3D point/vector tuple `[p[0], p[1], p[2]]`. */
+export const clone3 = (p: V): Point => [p[0], p[1], p[2]];
+
+/** 2D fused add-scale `[a[0] + b[0] * s, a[1] + b[1] * s]`. */
+export const addScaled2 = (a: ArrayLike<number>, b: ArrayLike<number>, s: number): [number, number] =>
+  [a[0] + b[0] * s, a[1] + b[1] * s];
+
+/** 2D linear interpolation `a + (b - a) * t`. */
+export const lerp2 = (a: ArrayLike<number>, b: ArrayLike<number>, t: number): [number, number] =>
+  [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+/** Construct a 2D line segment `{ kind: 'line', a, b }`. */
+export const lineSeg2 = <T>(a: T, b: T): { readonly kind: 'line'; readonly a: T; readonly b: T } =>
+  ({ kind: 'line', a, b });
+
+/** Construct a 2D profile line segment `{ kind: 'line', start, end }`. */
+export const profileLine2 = <T>(start: T, end: T): { readonly kind: 'line'; readonly start: T; readonly end: T } =>
+  ({ kind: 'line', start, end });
 
 export const dot2 = (a: V, b: V): number => a[0] * b[0] + a[1] * b[1];
 export const cross2 = (a: V, b: V): number => a[0] * b[1] - a[1] * b[0];

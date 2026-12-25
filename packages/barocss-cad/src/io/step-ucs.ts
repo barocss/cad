@@ -3,11 +3,14 @@
 // Uses standard CONSTRUCTIVE_GEOMETRY_REPRESENTATION + CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP
 // + AXIS2_PLACEMENT_3D entities so semantic user coordinate systems stay strictly separate from
 // geometric surface placements and assembly occurrence transforms.
-import { BrepError } from '../brep/brep-core.js';
-import { cross, dot, len, scale } from '../core/vec3.js';
+import { BrepError, brepInput } from '../brep/brep-core.js';
+import { cross, dot, len, scale, clone3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { StepEntity, StepValue } from './step-import.js';
 import { formatReals, unicodeNameText } from './step-internal.js';
+import { enumOf, refIdOf } from './step-pmi.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export interface StepNamedCoordinateSystemSpec {
   readonly id: string;
@@ -50,7 +53,7 @@ export interface StepNamedCoordinateSystemReport {
 const BASIS_TOL = 1e-6;
 
 function isFiniteVec3(v: unknown): v is readonly [number, number, number] {
-  return Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
+  return Array.isArray(v) && v.length === 3 && v.every(x => isFiniteNum(x));
 }
 
 /**
@@ -68,30 +71,30 @@ export function validateNamedCoordinateSystemSpec(spec: StepNamedCoordinateSyste
 } {
   const id = typeof spec.id === 'string' ? spec.id.trim() : '';
   const name = typeof spec.name === 'string' ? spec.name.trim() : '';
-  if (!id) throw new BrepError('INPUT', 'STEP UCS: named coordinate system id must be non-empty.');
-  if (!name) throw new BrepError('INPUT', `STEP UCS "${id}": display name must be non-empty.`);
-  if (!isFiniteVec3(spec.origin)) throw new BrepError('INPUT', `STEP UCS "${id}": origin must be 3 finite numbers.`);
-  if (!isFiniteVec3(spec.zAxis)) throw new BrepError('INPUT', `STEP UCS "${id}": zAxis must be 3 finite numbers.`);
-  if (!isFiniteVec3(spec.xAxis)) throw new BrepError('INPUT', `STEP UCS "${id}": xAxis must be 3 finite numbers.`);
+  if (!id) brepInput('STEP UCS: named coordinate system id must be non-empty.');
+  if (!name) brepInput(`STEP UCS "${id}": display name must be non-empty.`);
+  if (!isFiniteVec3(spec.origin)) brepInput(`STEP UCS "${id}": origin must be 3 finite numbers.`);
+  if (!isFiniteVec3(spec.zAxis)) brepInput(`STEP UCS "${id}": zAxis must be 3 finite numbers.`);
+  if (!isFiniteVec3(spec.xAxis)) brepInput(`STEP UCS "${id}": xAxis must be 3 finite numbers.`);
 
   const zLen = len(spec.zAxis);
   const xLen = len(spec.xAxis);
   if (Math.abs(zLen - 1) > BASIS_TOL) {
-    throw new BrepError('INPUT', `STEP UCS "${id}": zAxis must be unit length (got |z|=${zLen.toFixed(6)}; scaled frames are refused).`);
+    brepInput(`STEP UCS "${id}": zAxis must be unit length (got |z|=${zLen.toFixed(6)}; scaled frames are refused).`);
   }
   if (Math.abs(xLen - 1) > BASIS_TOL) {
-    throw new BrepError('INPUT', `STEP UCS "${id}": xAxis must be unit length (got |x|=${xLen.toFixed(6)}; scaled frames are refused).`);
+    brepInput(`STEP UCS "${id}": xAxis must be unit length (got |x|=${xLen.toFixed(6)}; scaled frames are refused).`);
   }
   const xzDot = dot(spec.xAxis, spec.zAxis);
   if (Math.abs(xzDot) > BASIS_TOL) {
-    throw new BrepError('INPUT', `STEP UCS "${id}": xAxis and zAxis must be orthogonal (dot=${xzDot.toFixed(6)}; parallel/sheared frames are refused).`);
+    brepInput(`STEP UCS "${id}": xAxis and zAxis must be orthogonal (dot=${xzDot.toFixed(6)}; parallel/sheared frames are refused).`);
   }
   const y = cross(spec.zAxis, spec.xAxis);
   const yLen = len(y);
   // det([X, Y, Z]) = dot(X, Y x Z) = dot(Y, Z x X) = |Y|^2
   const det = dot(spec.xAxis, cross(y, spec.zAxis));
   if (Math.abs(yLen - 1) > BASIS_TOL || det < 1 - BASIS_TOL) {
-    throw new BrepError('INPUT', `STEP UCS "${id}": basis must be right-handed orthonormal (det=${det.toFixed(6)}).`);
+    brepInput(`STEP UCS "${id}": basis must be right-handed orthonormal (det=${det.toFixed(6)}).`);
   }
   return {
     id,
@@ -99,7 +102,7 @@ export function validateNamedCoordinateSystemSpec(spec: StepNamedCoordinateSyste
     owner: spec.owner?.trim() || 'root',
     origin: [spec.origin[0], spec.origin[1], spec.origin[2]],
     xAxis: [spec.xAxis[0], spec.xAxis[1], spec.xAxis[2]],
-    yAxis: [y[0], y[1], y[2]],
+    yAxis: clone3(y),
     zAxis: [spec.zAxis[0], spec.zAxis[1], spec.zAxis[2]],
   };
 }
@@ -120,7 +123,7 @@ export function writeNamedCoordinateSystems(
   const validated = specs.map(spec => {
     const v = validateNamedCoordinateSystemSpec(spec);
     if (seenIds.has(v.id)) {
-      throw new BrepError('INPUT', `STEP UCS: duplicate stable id "${v.id}" in selected named coordinate systems.`);
+      brepInput(`STEP UCS: duplicate stable id "${v.id}" in selected named coordinate systems.`);
     }
     seenIds.add(v.id);
     return v;
@@ -194,14 +197,6 @@ export function decodeStepPart21String(raw: string): string {
     i++;
   }
   return out;
-}
-
-function refIdOf(v: StepValue | undefined): number | null {
-  return v && typeof v === 'object' && 'ref' in v ? v.ref : null;
-}
-
-function enumOf(v: StepValue | undefined): string | null {
-  return v && typeof v === 'object' && 'enum' in v ? v.enum : null;
 }
 
 function resolveUnitFromContext(
@@ -372,9 +367,9 @@ export function readNamedCoordinateSystemsFromData(
         name: rawAxName,
         owner,
         originMM: scale(rawOrigin, unitInfo.toMM),
-        xAxis: [rawX[0], rawX[1], rawX[2]],
-        yAxis: [yAxis[0], yAxis[1], yAxis[2]],
-        zAxis: [rawZ[0], rawZ[1], rawZ[2]],
+        xAxis: clone3(rawX),
+        yAxis: clone3(yAxis),
+        zAxis: clone3(rawZ),
         declaredUnit: unitInfo.unit,
         unitScaleToMM: unitInfo.toMM,
       });

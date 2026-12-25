@@ -6,7 +6,7 @@ import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { ExtrudedProfileLimits, type XY } from './profile-loop-core.js';
 import { geometryScaleMM, linearToleranceMM, CadNumericPolicy } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
-import { checkBrep, type Brep } from './brep-core.js';
+import { checkBrep, type Brep, checkBrepStrict } from './brep-core.js';
 import { transformBrep } from './brep-transform.js';
 import type { ThickenSolidRequest } from './thicken-solid.js';
 
@@ -128,7 +128,7 @@ export function thickenPlanarSolid(req: Pick<ThickenSolidRequest, 'id' | 'surfac
   });
   if (result.vertices.some(vertex => vertex.point.some(value => !Number.isFinite(value) || Math.abs(value) > CadNumericPolicy.geometryCoordinateAbs)))
     return fail('the thickened sheet leaves the native ±1000000 mm geometry range.');
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) return fail(`the native planar solid is not representable: ${report.issues[0]}`);
   return result;
 }

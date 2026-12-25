@@ -3,6 +3,8 @@
 // so vertices straddling (k + 0.5) * tol by 1e-9 mm ALWAYS weld deterministically within exact Euclidean <= tol.
 import type { Point } from '../types.js';
 
+import { appendToMapArray } from './kernel-ssot-utils.js';
+
 /**
  * Deterministic 3D spatial-hash index with 27-neighbor (`dx, dy, dz in {-1, 0, 1}`) lookup
  * and exact Euclidean `dist <= tolerance` matching.
@@ -70,9 +72,7 @@ export class SpatialVertexIndex27 {
     const idx = this.points.length;
     this.points.push([x, y, z]);
     const homeKey = `${Math.floor(x * this.invCell)},${Math.floor(y * this.invCell)},${Math.floor(z * this.invCell)}`;
-    const bucket = this.buckets.get(homeKey);
-    if (bucket) bucket.push(idx);
-    else this.buckets.set(homeKey, [idx]);
+    appendToMapArray(this.buckets, homeKey, idx);
     return idx;
   }
 

@@ -23,8 +23,8 @@ export function varyClosedSweepSection(frame: SectionFrame, law: ClosedSweepSect
   const size = (1 - weight) + law.scale * weight, sizeRate = (law.scale - 1) * derivative;
   const x = addScaled(scale(frame.x, cosine), frame.y, sine);
   const y = subScaled(scale(frame.y, cosine), frame.x, sine);
-  const dx = addScaled(add(scale(frame.dx, cosine), scale(frame.dy, sine)), y, angularRate);
-  const dy = subScaled(sub(scale(frame.dy, cosine), scale(frame.dx, sine)), x, angularRate);
+  const dx = addScaled(addScaled(scale(frame.dx, cosine), frame.dy, sine), y, angularRate);
+  const dy = subScaled(subScaled(scale(frame.dy, cosine), frame.dx, sine), x, angularRate);
   return {
     x: scale(x, size), y: scale(y, size),
     dx: addScaled(scale(dx, size), x, sizeRate), dy: addScaled(scale(dy, size), y, sizeRate),

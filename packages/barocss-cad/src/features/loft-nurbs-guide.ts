@@ -4,13 +4,15 @@
 // Height is a linear combination of the guide's basis functions. Its control values therefore lift the ruled
 // chord into that same basis exactly, even when the guide's height is not linear in its parameter. Strictly
 // increasing control heights keep distinct translated ruled slices at distinct heights.
-import { BrepError } from '../brep/brep-core.js';
-import { evaluateCurve, validateCurve } from '../core/math.js';
+import { BrepError, brepInput } from '../brep/brep-core.js';
+import { evaluateCurve, validateCurve, makeCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import type { Curve, Point } from '../types.js';
+
+import { isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 /** A general seam guide: a polynomial B-spline in the sections' coordinates (z along their common normal). */
 export interface LoftNurbsGuideInput {
@@ -38,7 +40,7 @@ export interface LoftNurbsGuideSpan {
   readonly breaks: readonly number[];
 }
 
-const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: guide ${detail}`); };
+const fail = (detail: string): never => { brepInput(`loft: guide ${detail}`); };
 
 /**
  * The guide admitted against the sections' heights `z` (strictly increasing) and cut into one piece a span. Its ends
@@ -46,7 +48,7 @@ const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: gu
  * for the loft to find the vertex there.
  */
 export function admitNurbsGuide(value: unknown, z: readonly number[], tol: number): { spans: LoftNurbsGuideSpan[]; through: Point[] } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('must be one guide object');
+  if (!isPlainRecord(value)) return fail('must be one guide object');
   const g = value as Record<string, unknown>;
   const keys = Object.keys(g).sort().join(',');
   if (keys !== 'controlPoints,degree,kind,knots') return fail('needs exactly kind nurbs, degree, knots and controlPoints');
@@ -54,11 +56,11 @@ export function admitNurbsGuide(value: unknown, z: readonly number[], tol: numbe
   if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 5) return fail('degree must be a whole number from 1 to 5');
   if (!Array.isArray(g.controlPoints) || g.controlPoints.length < p + 1 || g.controlPoints.length > 64) return fail(`needs ${p + 1} to 64 control points`);
   const P = (g.controlPoints as unknown[]).map((q, i): Point => {
-    if (!Array.isArray(q) || q.length !== 3 || !q.every(x => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= ExtrudedProfileLimits.coordinateMM)) return fail(`controlPoints[${i}] must be three finite numbers within the coordinate range`);
+    if (!Array.isArray(q) || q.length !== 3 || !q.every(x => isFiniteNum(x) && Math.abs(x) <= ExtrudedProfileLimits.coordinateMM)) return fail(`controlPoints[${i}] must be three finite numbers within the coordinate range`);
     return [q[0], q[1], q[2]];
   });
   const n = P.length;
-  if (!Array.isArray(g.knots) || g.knots.length !== n + p + 1 || !(g.knots as unknown[]).every(x => typeof x === 'number' && Number.isFinite(x))) return fail(`needs ${n + p + 1} finite knots (control points + degree + 1)`);
+  if (!Array.isArray(g.knots) || g.knots.length !== n + p + 1 || !(g.knots as unknown[]).every(x => isFiniteNum(x))) return fail(`needs ${n + p + 1} finite knots (control points + degree + 1)`);
   const U0 = [...g.knots as number[]];
   for (let i = 1; i < U0.length; i++) if (!(U0[i] >= U0[i - 1])) return fail('knots must not decrease');
   for (let i = 1; i <= p; i++) if (U0[i] !== U0[0] || U0[U0.length - 1 - i] !== U0[U0.length - 1]) return fail(`must be clamped: ${p + 1} equal knots at each end`);
@@ -77,7 +79,7 @@ export function admitNurbsGuide(value: unknown, z: readonly number[], tol: numbe
   }
   // Its height rises strictly: each control point above the one before (so its derivative's control points are positive).
   for (let i = 1; i < n; i++) if (!(P[i][2] > P[i - 1][2])) return fail(`must rise along the sections' normal: controlPoints[${i}] is not above controlPoints[${i - 1}]`);
-  const curve: Curve = { kind: 'curve', id: 'guide', degree: p, knots: U, controlPoints: P, weights: Array(n).fill(1) };
+  const curve: Curve = makeCurve('guide', p, U, P, Array(n).fill(1));
   try { validateCurve(curve); } catch (e) { return fail(`is not a valid curve (${(e as Error).message})`); }
   const K = z.length - 1, a = U[0], b = U[U.length - 1];
   if (Math.abs(P[0][2] - z[0]) > tol) return fail(`must start on the bottom section (z ${z[0]}), not at z ${P[0][2]}`);
@@ -124,7 +126,7 @@ export function admitNurbsGuide(value: unknown, z: readonly number[], tol: numbe
 /** One piece on [t0, t1] as a span on λ in [0, 1]. */
 function spanOf(c: Curve, t0: number, t1: number): LoftNurbsGuideSpan {
   const p = c.degree, d = t1 - t0, knots = c.knots.map((x, i) => (i <= p ? 0 : i >= c.knots.length - 1 - p ? 1 : (x - t0) / d));
-  const Q = c.controlPoints as Point[], m = Q.length, unit: Curve = { kind: 'curve', id: 'guide-span', degree: p, knots, controlPoints: Q, weights: Array(m).fill(1) };
+  const Q = c.controlPoints as Point[], m = Q.length, unit: Curve = makeCurve('guide-span', p, knots, Q, Array(m).fill(1));
   const start = Q[0], end = Q[m - 1];
   return {
     degree: p, knots, start, end,

@@ -12,7 +12,7 @@
 // A body that already holds exact faces (an earlier F2) takes part the same way: those faces are tessellated into
 // the soup with their surfaces noted, and given back at the end.
 import { booleanAnalytic, type AnalyticBooleanOperation } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep, type BrepFace, brepInput, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { classifyPointInFacets } from './facet-bvh.js';
@@ -23,8 +23,8 @@ import { brepFromTriangles, isMeshBrepError } from './mesh-brep.js';
 import { selfIntersections } from './mesh-repair.js';
 import type { FacetPatch, Point, Surface } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
-import { dist, clamp, midpoint3, len, dot, cross } from '../core/vec3.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { dist, clamp, midpoint3, len, dot, cross, lenSq } from '../core/vec3.js';
 
 export interface FacetBooleanOptions {
   /** The result's id. */
@@ -47,7 +47,7 @@ const CAP = /^cap$/;
 
 /** `a` holds facet faces (and maybe exact ones from an earlier F2); `b` none. */
 export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, options: FacetBooleanOptions): Brep {
-  if (!a.faces.some(isFacetFace) || b.faces.some(isFacetFace)) throw new BrepError('INPUT', 'facet Boolean: the first body must hold mesh faces, the second none');
+  if (!a.faces.some(isFacetFace) || b.faces.some(isFacetFace)) brepInput('facet Boolean: the first body must hold mesh faces, the second none');
   if (a.bodies.some(x => x.kind === 'sheet')) throw facetBooleanError('GEOMETRY', 'Booleans need a closed solid: this mesh is open (a sheet)');
   const q = options.segmentsPerQuarter ?? 32, id = options.id, sources: Source[] = [];
   // The mesh as one welded soup, each triangle grouped by its source face (an exact face tessellated, its surface noted).
@@ -98,7 +98,7 @@ export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, opt
     && result.bodies.length === 1 && result.shells.length === 2) {
     const cell = boundsOf(inside.P);
     if (b.faces.every(face => {
-      if (face.surface.kind !== 'surface') return false;
+      if (!isNurbsFace(face)) return false;
       const hull = controlHull(face.surface);
       return hull && hull.min.every((x, k) => x > cell[k] + weld && hull.max[k] < cell[k + 3] - weld);
     })) {
@@ -199,8 +199,7 @@ function planarOf(inside: Soup, id: string): Brep {
   const edgeToTris = new Map<string, number[]>();
   const addEdge = (a: number, b: number, ti: number) => {
     const key = a < b ? `${a},${b}` : `${b},${a}`;
-    const list = edgeToTris.get(key);
-    if (list) list.push(ti); else edgeToTris.set(key, [ti]);
+    appendToMapArray(edgeToTris, key, ti);
   };
   for (let ti = 0; ti < nTris; ti++) {
     const a = inside.I[3 * ti], b = inside.I[3 * ti + 1], c = inside.I[3 * ti + 2];
@@ -302,7 +301,7 @@ function addTessellated(soup: Soup, brep: Brep, q: number, sources: Source[], to
     // The analytic Boolean can join or re-chart adjacent curved faces (e.g. two half-cylinders
     // merged across a seam, #4600). Always retain a re-charted surface as a candidate source
     // (keeping originalGroup so restore() can prefer the original chart only when strictly valid).
-    if (group >= toolStart && face.surface.kind === 'surface') {
+    if (group >= toolStart && isNurbsFace(face)) {
       const source = sources[group];
       if (source.surface && (face.surface !== source.surface || exceedsControlHull(source.surface, mesh.positions, mf.vertexOffset, mf.vertexCount))) {
         const existingIdx = sources.findIndex((s, idx) => idx >= toolStart && s.originalGroup === group && s.surface === face.surface);
@@ -472,7 +471,7 @@ function restore(brep: Brep, sources: Source[], segmentsPerQuarter = 32): Brep {
   }
   const edges = brep.edges.map(e => { const t = tol.get(e.id); return t !== undefined && 2 * t > e.tolerance ? { ...e, tolerance: 2 * t } : e; });
   const out: Brep = { ...brep, faces, edges };
-  const report = checkBrep(out, { strict: true });
+  const report = checkBrepStrict(out);
   const blocking = segmentsPerQuarter >= 32
     ? report.issues
     : report.issues.filter(issue => !issue.startsWith('tolerance:'));
@@ -533,7 +532,7 @@ function refine(at: (u: number, v: number) => Point, U: readonly number[], V: re
   for (let it = 0; it < 40; it++) {
     const q = at(u, v), r = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     du = diff(at, U, V, u, v, hu, 0); dv = diff(at, U, V, u, v, 0, hv);
-    const a = dot(du, du), b = dot(du, dv), c = dot(dv, dv);
+    const a = lenSq(du), b = dot(du, dv), c = lenSq(dv);
     // (Levenberg–Marquardt: damped, so a near-singular step beside a pole still moves the other way.)
     const ru = dot(r, du), rv = dot(r, dv), damp = 1e-9 * (a + c) + 1e-300;
     const A = a + damp, C = c + damp, det = A * C - b * b;

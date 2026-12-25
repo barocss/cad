@@ -22,7 +22,7 @@ import {
   interpolateCurvePlain,
   type PlainPoint,
 } from './fit-plain.js';
-import { dist, clamp, sub, dot } from '../core/vec3.js';
+import { dist, clamp, sub, dot, div3 } from '../core/vec3.js';
 
 // ─── Public Types: Variable-Pitch / Conical / Barrel / Multi-Start Helices ───
 
@@ -367,7 +367,7 @@ export function buildVariableHelixCurves(req: VariableHelixRequest): VariableHel
 function sweepNormalize(v: PlainPoint): PlainPoint {
   const len = Math.hypot(v[0], v[1], v[2]);
   if (len < 1e-15) return [0, 0, 1];
-  return [v[0] / len, v[1] / len, v[2] / len];
+  return div3(v, len);
 }
 
 function sweepCross(a: PlainPoint, b: PlainPoint): PlainPoint {

@@ -17,7 +17,7 @@ import type {
   Matrix4,
   RigidTransformInput,
 } from './types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 const IDENTITY_QUAT: Quat4 = Object.freeze([0, 0, 0, 1] as const);
 const ZERO_POINT: Point = Object.freeze([0, 0, 0]) as Point;
@@ -326,11 +326,11 @@ export interface FlattenAssemblyOptions {
 /** Flatten a hierarchical `AssemblyLike` tree into scoped leaf parts + scoped mates (preserving rigid subassembly clusters). */
 export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOptions = {}): FlattenedAssemblyGraph {
   const maxDepth =
-    typeof options.maxDepth === 'number' && Number.isFinite(options.maxDepth) && options.maxDepth > 0
+    isFiniteNum(options.maxDepth) && options.maxDepth > 0
       ? Math.floor(options.maxDepth)
       : DEFAULT_MAX_FLATTEN_DEPTH;
   const maxFlattenedLeaves =
-    typeof options.maxFlattenedLeaves === 'number' && Number.isFinite(options.maxFlattenedLeaves) && options.maxFlattenedLeaves > 0
+    isFiniteNum(options.maxFlattenedLeaves) && options.maxFlattenedLeaves > 0
       ? Math.floor(options.maxFlattenedLeaves)
       : DEFAULT_MAX_FLATTENED_LEAVES;
   const maxNodeVisits = Math.max(maxFlattenedLeaves * 4, 200_000);

@@ -1,5 +1,7 @@
 import { solidMassError, type MassProperties } from './solid-mass.js';
 
+import { div3 } from '../core/vec3.js';
+
 type Vector3 = readonly [number, number, number];
 
 /** A line in the same XYZ coordinates as the mass properties. The point is in mm. */
@@ -51,9 +53,9 @@ export function momentOfInertiaAboutAxis(props: MassProperties, axis: MassInerti
   const point = vector(line.point, 'axis.point'), direction = vector(line.direction, 'axis.direction');
   const maximum = Math.max(...direction.map(Math.abs));
   if (!(maximum > 0)) return fail('axis.direction must be nonzero');
-  const scaled: Vector3 = [direction[0] / maximum, direction[1] / maximum, direction[2] / maximum];
+  const scaled: Vector3 = div3(direction, maximum);
   const length = finite(Math.hypot(...scaled), 'axis.direction norm');
-  const u: Vector3 = [scaled[0] / length, scaled[1] / length, scaled[2] / length];
+  const u: Vector3 = div3(scaled, length);
   const product: Vector3 = [dot(inertia[0], u, 'central projection'), dot(inertia[1], u, 'central projection'), dot(inertia[2], u, 'central projection')];
   const central = dot(u, product, 'central projection');
   if (central < 0) return fail('central inertia projection must be nonnegative');

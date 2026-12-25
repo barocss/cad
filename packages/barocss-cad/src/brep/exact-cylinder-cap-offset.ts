@@ -1,5 +1,5 @@
 // Edits of the original native two-quarter Exact cylinder Thicken.
-import { BrepError, checkBrep, type Brep } from './brep-core.js';
+import { BrepError, checkBrep, type Brep, brepInput, brepGeometry, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { isThickenCylinderError, thickenCylinderWallOffsetSolid, thickenCylinderSolid } from './thicken-cylinder.js';
 import { validateSurface } from '../core/math.js';
@@ -15,6 +15,8 @@ const withoutLineage = (brep: Brep): Omit<Brep, 'lineage'> => {
 const sameBrep = (a: Brep, b: Brep): boolean => JSON.stringify(withoutLineage(a)) === JSON.stringify(withoutLineage(b));
 
 import { encloseAxialSideTrims, mapCapStation } from './bored-cap-offset.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 type Source = { id: string; surface: Surface; thickness: number; side?: 'normal' | 'reverse' | 'both' };
 type ReplacementPlane = PlaneOriginNormal;
@@ -126,44 +128,44 @@ export function exactSemicylinderOuterWallOffsetFrame(brep: Brep, faceName: stri
 function offsetWall(brep: Brep, source: Source, wall: NonNullable<ReturnType<typeof admittedWall>>, distance: number, oppositeDistance = 0): Brep {
   const label = `Exact semicylinder ${wall.skin} offset`, fixedSkin = wall.skin === 'outer' ? 'inner' : 'outer';
   if (!Number.isFinite(distance) || distance === 0 || Math.abs(distance) > CadNumericPolicy.coordinateAbs)
-    throw new BrepError('INPUT', `${label}: distance must be nonzero and within the modeling range`);
+    brepInput(`${label}: distance must be nonzero and within the modeling range`);
   const sign = wall.skin === 'outer' ? 1 : -1, radius = wall.support.r + sign * distance;
   const extent = Math.max(geometryScaleMM(brep.vertices.map(vertex => vertex.point)),
     Math.abs(wall.support.c[0]) + Math.abs(radius), Math.abs(wall.support.c[1]) + Math.abs(radius));
   const tolerance = linearToleranceMM(extent);
   if (wall.skin === 'inner' && !(radius > tolerance))
-    throw new BrepError('GEOMETRY', `${label}: the offset would reach or cross the cylinder axis`);
+    brepGeometry(`${label}: the offset would reach or cross the cylinder axis`);
   if (!((radius - wall.retained.r) * sign > tolerance))
-    throw new BrepError('GEOMETRY', `${label}: the offset would reach or cross the retained ${fixedSkin} wall`);
-  if (radius === wall.support.r) throw new BrepError('GEOMETRY', `${label}: distance is too small to move the wall`);
+    brepGeometry(`${label}: the offset would reach or cross the retained ${fixedSkin} wall`);
+  if (radius === wall.support.r) brepGeometry(`${label}: distance is too small to move the wall`);
   const [cx, cy] = wall.support.c, factor = radius / wall.support.r;
   const outsideRange = (wall.moving.surface as Surface).controlPoints.flat().some(([x, y]) =>
     Math.max(Math.abs(cx + (x - cx) * factor), Math.abs(cy + (y - cy) * factor)) > CadNumericPolicy.coordinateAbs);
-  if (outsideRange) throw new BrepError('GEOMETRY', `${label}: the wall leaves the modeling range`);
+  if (outsideRange) brepGeometry(`${label}: the wall leaves the modeling range`);
   let candidate: Brep;
   try { candidate = thickenCylinderWallOffsetSolid(source, wall.skin, distance, oppositeDistance); }
   catch (cause) {
-    if (isThickenCylinderError(cause)) throw new BrepError('GEOMETRY', `${label}: ${cause.message}`);
+    if (isThickenCylinderError(cause)) brepGeometry(`${label}: ${cause.message}`);
     throw cause;
   }
   // A profile-chart scale change can round even the retained support. Refuse that
   // representation change instead of moving an unselected native boundary.
   if (!retainedBoundary(brep, candidate, wall.fixed))
-    throw new BrepError('GEOMETRY', `${label}: the retained ${fixedSkin} boundary cannot preserve its native representation`);
+    brepGeometry(`${label}: the retained ${fixedSkin} boundary cannot preserve its native representation`);
   const poles = [...candidate.vertices.map(vertex => vertex.point), ...candidate.edges.flatMap(edge => edge.curve.controlPoints),
-    ...candidate.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+    ...candidate.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
   const nextExtent = geometryScaleMM(poles);
   if (!poles.every(point => point.every(Number.isFinite)) || nextExtent > CadNumericPolicy.coordinateAbs)
-    throw new BrepError('GEOMETRY', `${label}: the wall leaves the modeling range`);
+    brepGeometry(`${label}: the wall leaves the modeling range`);
   const support = faceGeometry(candidate.faces.find(face => face.id === wall.moving.id)!);
   const roundoff = 64 * Number.EPSILON * Math.max(1, nextExtent);
   if (support.kind !== 'cylinder' || support.out !== wall.support.out || Math.abs(support.r - radius) > roundoff
     || support.c.some((value, axis) => Math.abs(value - wall.support.c[axis]) > roundoff)
     || support.a.some((value, axis) => value !== wall.support.a[axis])
     || candidate.vertices.some(vertex => vertex.point[2] !== wall.cap.lo && vertex.point[2] !== wall.cap.hi))
-    throw new BrepError('GEOMETRY', `${label}: the ${wall.skin} support or axial stations could not be preserved`);
-  const report = checkBrep(candidate, { strict: true });
-  if (!report.valid) throw new BrepError('GEOMETRY', `${label}: the offset solid is invalid: ${report.issues[0]}`, report);
+    brepGeometry(`${label}: the ${wall.skin} support or axial stations could not be preserved`);
+  const report = checkBrepStrict(candidate);
+  if (!report.valid) brepGeometry(`${label}: the offset solid is invalid: ${report.issues[0]}`, report);
   return candidate;
 }
 
@@ -181,7 +183,7 @@ export function offsetExactSemicylinderOuterWallIfAdmitted(brep: Brep, faceName:
 
 function admittedSecondWall(brep: Brep, faceName: string, source: Source, prior: PriorWallOffset) {
   try {
-    if (!prior || typeof prior !== 'object' || Array.isArray(prior) || Object.keys(prior).sort().join(',') !== 'distance,face') return;
+    if (!isPlainRecord(prior) || Object.keys(prior).sort().join(',') !== 'distance,face') return;
     const original = thickenCylinderSolid(source);
     const first = admittedWall(original, prior.face, source), next = admittedWall(original, faceName, source);
     if (!first || !next || first.skin === next.skin) return;
@@ -215,26 +217,26 @@ export function offsetExactSemicylinderCapIfAdmitted(brep: Brep, faceName: strin
 
 function offsetCap(brep: Brep, cap: NonNullable<ReturnType<typeof admitted>>, distance: number): Brep {
   if (!Number.isFinite(distance) || distance === 0 || Math.abs(distance) > CadNumericPolicy.coordinateAbs)
-    throw new BrepError('INPUT', 'Exact semicylinder cap offset: distance must be nonzero and within the modeling range');
+    brepInput('Exact semicylinder cap offset: distance must be nonzero and within the modeling range');
   const next = cap.station + cap.sign * distance;
   const controls = [...brep.vertices.map(vertex => vertex.point), ...brep.edges.flatMap(edge => edge.curve.controlPoints),
-    ...brep.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+    ...brep.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
   const extent = Math.max(Math.abs(next), geometryScaleMM(controls));
-  if (!(extent <= CadNumericPolicy.coordinateAbs)) throw new BrepError('GEOMETRY', 'Exact semicylinder cap offset: the cap leaves the modeling range');
-  if (next === cap.station) throw new BrepError('GEOMETRY', 'Exact semicylinder cap offset: distance is too small to move the cap');
+  if (!(extent <= CadNumericPolicy.coordinateAbs)) brepGeometry('Exact semicylinder cap offset: the cap leaves the modeling range');
+  if (next === cap.station) brepGeometry('Exact semicylinder cap offset: distance is too small to move the cap');
   if (!((next - cap.opposite) * cap.sign > linearToleranceMM(extent)))
-    throw new BrepError('GEOMETRY', 'Exact semicylinder cap offset: the offset would reach or cross the opposite cap');
+    brepGeometry('Exact semicylinder cap offset: the offset would reach or cross the opposite cap');
   if (controls.some(point => point[2] !== cap.lo && point[2] !== cap.hi))
-    throw new BrepError('GEOMETRY', 'Exact semicylinder cap offset: the native poles do not retain the two original axial stations');
+    brepGeometry('Exact semicylinder cap offset: the native poles do not retain the two original axial stations');
   // The station assignment is the positive axial affine map, with the opposite station fixed exactly.
-  const candidate = mapCapStation(brep, cap.station, () => next), report = checkBrep(candidate, { strict: true });
-  if (!report.valid) throw new BrepError('GEOMETRY', `Exact semicylinder cap offset: the offset solid is invalid: ${report.issues[0]}`, report);
+  const candidate = mapCapStation(brep, cap.station, () => next), report = checkBrepStrict(candidate);
+  if (!report.valid) brepGeometry(`Exact semicylinder cap offset: the offset solid is invalid: ${report.issues[0]}`, report);
   return candidate;
 }
 
 function admittedMixed(brep: Brep, faceName: string, source: Source, prior: PriorWallOffset) {
   try {
-    if (!prior || typeof prior !== 'object' || Array.isArray(prior) || Object.keys(prior).sort().join(',') !== 'distance,face') return;
+    if (!isPlainRecord(prior) || Object.keys(prior).sort().join(',') !== 'distance,face') return;
     const original = thickenCylinderSolid(source), [a, b] = source.surface.controlPoints[0];
     const upper = `${source.id}.${a[2] < b[2] ? 'v-max' : 'v-min'}`;
     const radialFirst = faceName === upper && prior.face !== upper;
@@ -267,25 +269,25 @@ export function offsetExactSemicylinderMixedOffsetIfAdmitted(brep: Brep, faceNam
   const radial = offsetWall(mixed.original, source, mixed.wall, radialDistance);
   const candidate = offsetCap(radial, mixed.cap, axialDistance);
   const controls = [...candidate.edges.flatMap(edge => edge.curve.controlPoints),
-    ...candidate.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+    ...candidate.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
   const tolerance = linearToleranceMM(geometryScaleMM(controls));
   const supports = ['normal', 'reverse'].map(role => faceGeometry(candidate.faces.find(face => face.name === `${source.id}.${role}`)!));
   const outer = supports.find(support => support.kind === 'cylinder' && support.out === 1);
   const inner = supports.find(support => support.kind === 'cylinder' && support.out === -1);
   if (outer?.kind !== 'cylinder' || inner?.kind !== 'cylinder' || !(inner.r > tolerance && outer.r - inner.r > tolerance))
-    throw new BrepError('GEOMETRY', 'Exact semicylinder mixed offset: the radial wall or axis cannot be resolved within the final linear tolerance');
+    brepGeometry('Exact semicylinder mixed offset: the radial wall or axis cannot be resolved within the final linear tolerance');
   if (mixed.radialFirst) {
     // Both upper rims move in Z; the complete lower cap and its boundary stay exactly fixed.
-    const bottom = brep.faces.find(face => face.surface.kind === 'surface' && face.surface.controlPoints.flat().every(point => point[2] === mixed.cap.lo));
+    const bottom = brep.faces.find(face => isNurbsFace(face) && face.surface.controlPoints.flat().every(point => point[2] === mixed.cap.lo));
     if (!bottom || !retainedBoundary(brep, candidate, bottom))
-      throw new BrepError('GEOMETRY', 'Exact semicylinder mixed offset: the fixed lower boundary changed');
+      brepGeometry('Exact semicylinder mixed offset: the fixed lower boundary changed');
   } else {
     // The shared rim changes in XY, but its cap plane and the opposite radial boundary stay fixed.
     const fixed = brep.faces.find(face => face.id === mixed.wall.fixed.id)!;
     const top = candidate.faces.find(face => face.name === mixed.upper)!;
-    if (!retainedBoundary(brep, candidate, fixed) || top.surface.kind !== 'surface'
+    if (!retainedBoundary(brep, candidate, fixed) || !isNurbsFace(top)
       || top.surface.controlPoints.flat().some(point => point[2] !== mixed.cap.hi + prior.distance))
-      throw new BrepError('GEOMETRY', 'Exact semicylinder mixed offset: the retained radial boundary or upper plane changed');
+      brepGeometry('Exact semicylinder mixed offset: the retained radial boundary or upper plane changed');
   }
   return candidate;
 }
@@ -299,15 +301,15 @@ export function replaceExactSemicylinderCapIfAdmitted(brep: Brep, faceName: stri
 
 function replaceCap(brep: Brep, cap: NonNullable<ReturnType<typeof admitted>>, plane: ReplacementPlane): Brep {
   const finitePoint = (point: unknown): point is Point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
-  if (!plane || typeof plane !== 'object' || Array.isArray(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'
+  if (!isPlainRecord(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'
     || !finitePoint(plane.origin) || !finitePoint(plane.normal))
-    throw new BrepError('INPUT', 'Replace face: the reference needs a finite origin and normal.');
+    brepInput('Replace face: the reference needs a finite origin and normal.');
   const magnitude = len(plane.normal);
   if (!Number.isFinite(magnitude) || magnitude === 0)
-    throw new BrepError('INPUT', 'Replace face: the reference normal must have a finite nonzero length.');
+    brepInput('Replace face: the reference normal must have a finite nonzero length.');
   const [nx, ny, nz] = plane.normal.map(value => value / magnitude);
   if (Math.abs(nz) <= 64 * Number.EPSILON)
-    throw new BrepError('GEOMETRY', 'Replace face: the reference plane is too close to perpendicular to the selected cap.');
+    brepGeometry('Replace face: the reference plane is too close to perpendicular to the selected cap.');
   const [ox, oy, oz] = plane.origin;
   const lift = (x: number, y: number) => oz - ((x - ox) * nx + (y - oy) * ny) / nz;
   // The convex hull of an annular semicircle is its outer half disk. Linear height extrema
@@ -323,26 +325,26 @@ function replaceCap(brep: Brep, cap: NonNullable<ReturnType<typeof admitted>>, p
   const max = inward >= 0 ? centerHeight + variation : Math.max(...ends);
   const extent = Math.max(Math.abs(min), Math.abs(max), geometryScaleMM(brep.vertices.map(vertex => vertex.point)), geometryScaleMM([plane.origin]));
   if (!Number.isFinite(extent) || extent > CadNumericPolicy.coordinateAbs)
-    throw new BrepError('GEOMETRY', 'Replace face: the replacement exceeds the modeling coordinate range.');
+    brepGeometry('Replace face: the replacement exceeds the modeling coordinate range.');
   // A steep plane can amplify XY reconstruction and subtraction roundoff even when the
   // resulting height is small. Keep this arithmetic envelope separate from native tolerance.
   const arithmetic = 256 * Number.EPSILON * Math.max(1, extent, Math.abs(oz),
     Math.abs(gx) * (Math.abs(cx) + Math.abs(ox) + radius), Math.abs(gy) * (Math.abs(cy) + Math.abs(oy) + radius));
   const linear = linearToleranceMM(extent);
   if (!Number.isFinite(arithmetic) || max + arithmetic > CadNumericPolicy.coordinateAbs)
-    throw new BrepError('GEOMETRY', 'Replace face: the replacement exceeds the modeling coordinate range.');
+    brepGeometry('Replace face: the replacement exceeds the modeling coordinate range.');
   if (!(min - arithmetic - cap.lo > linear))
-    throw new BrepError('GEOMETRY', 'Replace face: the replacement would reach or cross the opposite cap on the outer semicircular rim.');
+    brepGeometry('Replace face: the replacement would reach or cross the opposite cap on the outer semicircular rim.');
   if (max - min <= linear)
-    throw new BrepError('GEOMETRY', 'Replace face: the reference plane tilt is too small for this cap.');
+    brepGeometry('Replace face: the reference plane tilt is too small for this cap.');
   const moved = mapCapStation(brep, cap.hi, lift);
   const poles = [...moved.edges.flatMap(edge => edge.curve.controlPoints),
-    ...moved.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])];
+    ...moved.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
   if (!poles.every(point => point.every(Number.isFinite)) || geometryScaleMM(poles) > CadNumericPolicy.coordinateAbs)
-    throw new BrepError('GEOMETRY', 'Replace face: the replacement exceeds the modeling coordinate range.');
+    brepGeometry('Replace face: the replacement exceeds the modeling coordinate range.');
   const sideIds = new Set(brep.faces.filter(face => !face.name?.endsWith('.v-min') && !face.name?.endsWith('.v-max')).map(face => face.id));
-  const candidate = encloseAxialSideTrims(moved, cap.lo, max + arithmetic, sideIds), report = checkBrep(candidate, { strict: true });
-  if (!report.valid) throw new BrepError('GEOMETRY', `Replace face: the replacement solid is invalid: ${report.issues[0]}`, report);
+  const candidate = encloseAxialSideTrims(moved, cap.lo, max + arithmetic, sideIds), report = checkBrepStrict(candidate);
+  if (!report.valid) brepGeometry(`Replace face: the replacement solid is invalid: ${report.issues[0]}`, report);
   return candidate;
 }
 
@@ -360,17 +362,17 @@ export function replaceExactSemicylinderCapAfterWallIfAdmitted(brep: Brep, faceN
   if (!mixed?.radialFirst) return;
   const candidate = replaceCap(brep, currentCap(brep, mixed.cap), plane);
   const extent = geometryScaleMM(candidate.edges.flatMap(edge => edge.curve.controlPoints));
-  const bottom = brep.faces.find(face => face.surface.kind === 'surface' && face.surface.controlPoints.flat().every(point => point[2] === mixed.cap.lo));
+  const bottom = brep.faces.find(face => isNurbsFace(face) && face.surface.controlPoints.flat().every(point => point[2] === mixed.cap.lo));
   const sides = brep.faces.filter(face => face.name !== faceName && face !== bottom);
   if (!bottom || !retainedBoundary(brep, candidate, bottom)
     || sides.some(face => !sameSupport(face, candidate.faces.find(value => value.id === face.id)!, extent)))
-    throw new BrepError('GEOMETRY', 'Exact semicylinder radial replacement: the fixed bottom or side supports changed');
+    brepGeometry('Exact semicylinder radial replacement: the fixed bottom or side supports changed');
   return candidate;
 }
 
 function admittedWallAfterReplacement(brep: Brep, faceName: string, source: Source, prior: PriorCapReplacement) {
   try {
-    if (!prior || typeof prior !== 'object' || Array.isArray(prior) || Object.keys(prior).sort().join(',') !== 'face,plane') return;
+    if (!isPlainRecord(prior) || Object.keys(prior).sort().join(',') !== 'face,plane') return;
     const original = thickenCylinderSolid(source), cap = admitted(original, prior.face, source), wall = admittedWall(original, faceName, source);
     if (!cap || cap.sign !== 1 || !wall) return;
     const replay = replaceCap(original, cap, prior.plane);
@@ -403,7 +405,7 @@ export function offsetExactSemicylinderWallAfterReplacementIfAdmitted(brep: Brep
   const newFixed = candidate.faces.find(face => face.id === fixed.id)!, newTop = candidate.faces.find(face => face.id === top.id)!;
   // Global chart bounds and UVs can change. Preserve the actual unselected 3D trims and supports.
   if (!retainedTrims(brep, candidate, fixed) || !sameSupport(fixed, newFixed, extent) || !sameSupport(top, newTop, extent))
-    throw new BrepError('GEOMETRY', 'Exact semicylinder replacement offset: the retained wall boundary or inclined plane changed');
+    brepGeometry('Exact semicylinder replacement offset: the retained wall boundary or inclined plane changed');
   return candidate;
 }
 

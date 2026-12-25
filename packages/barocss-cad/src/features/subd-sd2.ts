@@ -13,9 +13,9 @@
 // away from irregular vertices, G1 at and around them, G0 across creases; never G2.
 import type { Point, Surface } from '../types.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { evaluateSurface } from '../core/math.js';
+import { evaluateSurface, makeSurface } from '../core/math.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
-import { clamp, midpoint3, len, scale } from '../core/vec3.js';
+import { clamp, midpoint3, len, scale, div3, cross2, subScaled, clone3 } from '../core/vec3.js';
 
 export class SubdError extends KernelError {
   constructor(
@@ -214,7 +214,7 @@ export function limitPosition(m: PolyMesh, v: number): P3 {
     for (let a = 0; a < 3; a++) s[a] += 4 * e[a] + d[a];
   }
   const w = n * (n + 5);
-  return [s[0] / w, s[1] / w, s[2] / w];
+  return div3(s, w);
 }
 /** A quad's interior Bézier point at its corner `side`: (4·corner + 2·neighbours + opposite) / 9. */
 function facePoint(m: PolyMesh, face: number, side: number): P3 {
@@ -289,7 +289,7 @@ export const capKnots = (tau: number) => [0, 0, 0, 0, tau, tau, 1, 1, 1, 1];
 
 /** A point of a cap's 7 × 7 grid as a linear form: unknowns (index, weight) and a constant. */
 interface Form { idx: number[]; w: number[]; c: P3 }
-const formConst = (c: P3): Form => ({ idx: [], w: [], c: [c[0], c[1], c[2]] });
+const formConst = (c: P3): Form => ({ idx: [], w: [], c: clone3(c) });
 function formAdd(a: Form, b: Form, k: number): Form {
   const out: Form = { idx: [...a.idx], w: [...a.w], c: [a.c[0] + k * b.c[0], a.c[1] + k * b.c[1], a.c[2] + k * b.c[2]] };
   for (let i = 0; i < b.idx.length; i++) { const at = out.idx.indexOf(b.idx[i]); if (at >= 0) out.w[at] += k * b.w[i]; else { out.idx.push(b.idx[i]); out.w.push(k * b.w[i]); } }
@@ -399,7 +399,7 @@ function gridShape(G: P3[][], tau: number, straight: boolean): CapShape {
     const idx = i * SHAPE_SIDE + j;
     if (straight && i === 0 && j === 0) { SHAPE_LEN[idx] = NaN; SHAPE_VALID[idx] = 0; continue; }
     gridAt(G, tau, i / SHAPE_N, j / SHAPE_N, true);
-    const nx = GU[1] * GV[2] - GU[2] * GV[1], ny = GU[2] * GV[0] - GU[0] * GV[2], nz = GU[0] * GV[1] - GU[1] * GV[0];
+    const nx = GU[1] * GV[2] - GU[2] * GV[1], ny = GU[2] * GV[0] - GU[0] * GV[2], nz = cross2(GU, GV);
     const l = Math.hypot(nx, ny, nz);
     SHAPE_LEN[idx] = l;
     SHAPE_SORT[cnt++] = l;
@@ -459,19 +459,19 @@ function anisotropicInfo(fan: Fan, lim4: readonly LimitSample[][]): AnisoInfo {
     const a = T0[k], b = T0[(k + 1) % E];
     normal[0] += a[1] * b[2] - a[2] * b[1];
     normal[1] += a[2] * b[0] - a[0] * b[2];
-    normal[2] += a[0] * b[1] - a[1] * b[0];
+    normal[2] += cross2(a, b);
   }
   const nl = len(normal);
   if (!(nl > 1e-12)) return { L: [], phi: [], valid: false, nonUniform: false };
-  const N: P3 = [normal[0] / nl, normal[1] / nl, normal[2] / nl];
-  const Tp: P3[] = T0.map(t => { const d = t[0] * N[0] + t[1] * N[1] + t[2] * N[2]; return [t[0] - d * N[0], t[1] - d * N[1], t[2] - d * N[2]]; });
+  const N: P3 = div3(normal, nl);
+  const Tp: P3[] = T0.map(t => { const d = t[0] * N[0] + t[1] * N[1] + t[2] * N[2]; return subScaled(t, N, d); });
   const L = Tp.map(t => len(t));
   if (L.some(l => !(l > 1e-12))) return { L, phi: [], valid: false, nonUniform: false };
   const U: P3[] = Tp.map((t, i) => [t[0] / L[i], t[1] / L[i], t[2] / L[i]]);
   const phi: number[] = [];
   for (let k = 0; k < K; k++) {
     const a = U[k], b = U[(k + 1) % E];
-    const c0 = a[1] * b[2] - a[2] * b[1], c1 = a[2] * b[0] - a[0] * b[2], c2 = a[0] * b[1] - a[1] * b[0];
+    const c0 = a[1] * b[2] - a[2] * b[1], c1 = a[2] * b[0] - a[0] * b[2], c2 = cross2(a, b);
     phi.push(Math.atan2(c0 * N[0] + c1 * N[1] + c2 * N[2], clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1)));
   }
   const valid = phi.every(p => p > 0.05 && p < Math.PI - 0.05);
@@ -562,7 +562,7 @@ function buildCapSystem(
   try { basis = orthonormalRows(rows, x0, n, scale, v, checks); }
   catch (err) { if (err instanceof SubdError && err.code === 'CAPABILITY') return null; throw err; }
   const free = freeDirections(basis.Q, n);
-  const xp = x0.map(p => [p[0], p[1], p[2]] as P3);
+  const xp = x0.map(p => clone3(p) as P3);
   for (let q = 0; q < basis.Q.length; q++) {
     const qq = basis.Q[q];
     for (let i = 0; i < n; i++) if (qq[i]) for (let d = 0; d < 3; d++) xp[i][d] += qq[i] * basis.C[q][d];
@@ -608,7 +608,7 @@ function addNormalEquations(
 ): { H0: Float64Array; g0: P3[]; reg: P3[] } {
   const D = sys.free.length, S = fit.length, { xp, x0, n, free } = sys;
   const H0 = out ? out.H0.slice() : new Float64Array(D * D);
-  const g0: P3[] = out ? out.g0.map(v => [v[0], v[1], v[2]] as P3) : Array.from({ length: D }, () => [0, 0, 0] as P3);
+  const g0: P3[] = out ? out.g0.map(v => clone3(v) as P3) : Array.from({ length: D }, () => [0, 0, 0] as P3);
   const reg: P3[] = out ? out.reg : Array.from({ length: D }, () => [0, 0, 0] as P3);
   const row = new Float64Array(n), nz: number[] = [];
   const nzCols = new Int32Array(D), nzVals = new Float64Array(D);
@@ -649,12 +649,12 @@ function addNormalEquations(
 
 function solveNormalEquations(sys: CapSystem, eq: { H0: Float64Array; g0: P3[]; reg: P3[] }, mu: number): P3[] {
   const { xp, free, n } = sys, D = free.length;
-  if (!D || !Number.isFinite(mu)) return xp.map(p => [p[0], p[1], p[2]] as P3);
+  if (!D || !Number.isFinite(mu)) return xp.map(p => clone3(p) as P3);
   const H = eq.H0.slice(), g: P3[] = eq.g0.map((v, a) => [v[0] + mu * eq.reg[a][0], v[1] + mu * eq.reg[a][1], v[2] + mu * eq.reg[a][2]]);
   for (let a = 0; a < D; a++) H[a * D + a] += mu;
   const L = cholesky(H, D), z = g.map(() => [0, 0, 0] as P3);
   for (let d = 0; d < 3; d++) { const y = choleskySolve(L, D, g.map(x => x[d])); for (let a = 0; a < D; a++) z[a][d] = y[a]; }
-  const x = xp.map(p => [p[0], p[1], p[2]] as P3);
+  const x = xp.map(p => clone3(p) as P3);
   for (let a = 0; a < D; a++) { const col = free[a]; for (let i = 0; i < n; i++) if (col[i]) for (let d = 0; d < 3; d++) x[i][d] += col[i] * z[a][d]; }
   return x;
 }
@@ -804,7 +804,7 @@ function orthonormalRows(rows: Form[], x0: P3[], n: number, scale: number, v: nu
       continue;
     }
     for (let i = 0; i < n; i++) a[i] /= norm;
-    Q.push(a); C.push([rhs[0] / norm, rhs[1] / norm, rhs[2] / norm]);
+    Q.push(a); C.push(div3(rhs, norm));
   }
   return { Q, C };
 }
@@ -828,7 +828,7 @@ function freeDirections(Q: Float64Array[], n: number): Float64Array[] {
 }
 const ascending = (a: number, b: number) => a - b;
 function fitWithin(basis: RowBasis, N: Float64Array[], fit: { form: Form; target: P3 }[], x0: P3[], n: number): P3[] {
-  const { Q, C } = basis, xp = x0.map(p => [p[0], p[1], p[2]] as P3);
+  const { Q, C } = basis, xp = x0.map(p => clone3(p) as P3);
   for (let q = 0; q < Q.length; q++) { const qq = Q[q]; for (let i = 0; i < n; i++) if (qq[i]) for (let d = 0; d < 3; d++) xp[i][d] += qq[i] * C[q][d]; }
   const D = N.length;
   if (!D || !fit.length) return xp;
@@ -856,7 +856,7 @@ function fitWithin(basis: RowBasis, N: Float64Array[], fit: { form: Form; target
   }
   const L = cholesky(H, D), z = g.map(() => [0, 0, 0] as P3);
   for (let d = 0; d < 3; d++) { const y = choleskySolve(L, D, g.map(x => x[d])); for (let a = 0; a < D; a++) z[a][d] = y[a]; }
-  const x = xp.map(p => [p[0], p[1], p[2]] as P3);
+  const x = xp.map(p => clone3(p) as P3);
   for (let a = 0; a < D; a++) { const col = N[a]; for (let i = 0; i < n; i++) if (col[i]) for (let d = 0; d < 3; d++) x[i][d] += col[i] * z[a][d]; }
   return x;
 }
@@ -904,7 +904,7 @@ function closestOnGrid(G: P3[][], tau: number, p: readonly number[], u: number, 
 }
 /** A cap's poles as its surface (for the fit's closest points). */
 export function capSurface(poles: Point[][], tau: number): Surface {
-  return { kind: 'surface', id: 'cap', degreeU: 3, degreeV: 3, knotsU: capKnots(tau), knotsV: capKnots(tau), controlPoints: poles, weights: poles.map(r => r.map(() => 1)) };
+  return makeSurface('cap', 3, 3, capKnots(tau), capKnots(tau), poles, poles.map(r => r.map(() => 1)));
 }
 /** The closest point on a cap to p from (u, v): damped Gauss–Newton, kept within [0, 1]². */
 export function closestOnCap(S: Surface, p: readonly number[], u: number, v: number): [number, number] {

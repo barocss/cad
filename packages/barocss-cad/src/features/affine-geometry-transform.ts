@@ -9,6 +9,8 @@ import type { Curve, Surface, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const AffineGeometryTransformDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', MATRIX: 'MATRIX', BUDGET: 'BUDGET',
   NATIVE: 'NATIVE', REPRESENTABILITY: 'REPRESENTABILITY', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type AffineGeometryTransformDiagnosticCode = typeof AffineGeometryTransformDiagnosticCode[keyof typeof AffineGeometryTransformDiagnosticCode];
@@ -174,8 +176,7 @@ export function transformNativeGeometryAffine(originalInput: Curve | Surface, ma
   check(typeof optionData.maximumObservations === 'number' && Number.isInteger(optionData.maximumObservations) && optionData.maximumObservations >= 0 && optionData.maximumObservations <= 961,
     CODE.BUDGET, 'maximumObservations integer0..961 required');
   const options: AffineGeometryTransformOptions = { geometryId, maximumObservations: optionData.maximumObservations };
-  check(Array.isArray(data.matrix) && data.matrix.length === 12 && data.matrix.every((value, i) => typeof value === 'number'
-    && Number.isFinite(value) && Math.abs(value) <= (i % 4 === 3 ? 10000 : 1000)), CODE.MATRIX, 'finite row-major matrix12 with bounded linear/translation coefficients required');
+  check(Array.isArray(data.matrix) && data.matrix.length === 12 && data.matrix.every((value, i) => isFiniteNum(value) && Math.abs(value) <= (i % 4 === 3 ? 10000 : 1000)), CODE.MATRIX, 'finite row-major matrix12 with bounded linear/translation coefficients required');
   const matrix = data.matrix as CadAffineMatrix3x4;
   const triple = (a: number, b: number, c: number) => product(product(a, b, CODE.MATRIX), c, CODE.MATRIX);
   const signedTripleTerms: AffineGeometryTransformReport['signedTripleTerms'] = [triple(matrix[0], matrix[5], matrix[10]), triple(matrix[1], matrix[6], matrix[8]),

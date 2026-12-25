@@ -1,5 +1,5 @@
-import { dot, scale, sub, dist, addScaled, clamp } from '../core/vec3.js';
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { dot, scale, sub, dist, addScaled, clamp, lenSq } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export function affinePlaneInverse(surface: Surface, tolerance: number): ((point: Point) => Point | undefined) | undefined {
@@ -9,7 +9,7 @@ export function affinePlaneInverse(surface: Surface, tolerance: number): ((point
   const [[o, pv], [pu, puv]] = surface.controlPoints;
   const a = sub(pu, o), b = sub(pv, o);
   if (dist(sub(puv, pv), a) > tolerance) return;
-  const aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), determinant = aa * bb - ab * ab;
+  const aa = lenSq(a), ab = dot(a, b), bb = lenSq(b), determinant = aa * bb - ab * ab;
   if (!(determinant > 256 * Number.EPSILON * aa * bb)) return;
   const { u, v } = surfaceDomain(surface), uvTolerance = tolerance / Math.sqrt(Math.min(aa, bb));
   return (point: Point): Point | undefined => {
@@ -30,7 +30,7 @@ export function affinePlaneBinding(edge: Curve, surface: Surface, tolerance: num
   const first = solve(edge.controlPoints[0]), last = solve(edge.controlPoints[1]);
   if (!first || !last || dist(first, last) === 0) return;
   const [start, end] = curveDomain(edge);
-  return { kind: 'curve', id: 'pcurve', degree: 1, knots: [start, start, end, end], controlPoints: [first, last], weights: [1, 1] };
+  return makeCurve('pcurve', 1, [start, start, end, end], [first, last], [1, 1]);
 }
 
 /** A positive rational edge maps through an affine chart by mapping every pole with the original weights. */
@@ -46,6 +46,6 @@ export function affinePlaneQuadraticBinding(edge: Curve, surface: Surface, toler
   if (!solve) return;
   const controlPoints = edge.controlPoints.map(solve);
   if (controlPoints.every((point): point is Point => point !== undefined)) {
-    return { kind: 'curve', id: 'pcurve', degree: edge.degree, knots: [...edge.knots], controlPoints, weights: [...edge.weights] };
+    return makeCurve('pcurve', edge.degree, [...edge.knots], controlPoints, [...edge.weights]);
   }
 }

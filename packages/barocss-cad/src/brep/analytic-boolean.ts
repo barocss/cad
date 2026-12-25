@@ -20,8 +20,8 @@
 // operation's rule, split at shared vertices and stitched into shells; negative shells are cavities.
 // Works in binary64 with the numeric policy's tolerance at the inputs' scale.
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
-import { type Brep, mergeBreps, BrepError, isFacetFace, checkBrep, type BrepFace } from './brep-core.js';
-import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
+import { assertBrepShape, type Brep, mergeBreps, BrepError, isFacetFace, checkBrep, type BrepFace, brepEdgeMaps, brepInput, brepGeometry, isNurbsFace, checkBrepStrict } from './brep-core.js';
+import { MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from './brep-transform.js';
 import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
 import { throwIfCancelled, reportStageProgress } from '../core/cancel.js';
@@ -32,7 +32,7 @@ import { baseName } from './polyhedral-boolean.js';
 import { validateCurve, curveDomain, curveEvaluator } from '../core/math.js';
 import { surfaceIsoclines, chainNeighbours, catmullRom } from '../nurbs/surfaces/surface-isocline.js';
 import { booleanTolerancesFromBase, booleanTolerancesMM, type BooleanTolerances } from '../numeric-policy.js';
-import { scale, unit, len, sub, dot, cross, dist, addScaled, subScaled, dotSub, dist2, clamp } from '../core/vec3.js';
+import { scale, unit, len, sub, dot, cross, dist, addScaled, subScaled, dotSub, dist2, clamp, unitCross, div3 } from '../core/vec3.js';
 import { Bvh2 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
 import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3, TWO_PI } from './analytic-surface.js';
@@ -142,28 +142,11 @@ export const stitchFreezing = { on: true };
 /** Each Boolean's pieces and their classes (debugging and tests; unset in use). */
 let booleanTrace: ((pieces: { face: string; solid: number; where: string; at: P3; area: number; cuts: number; ends: P3[][]; ring: P3[][]; raw: unknown }[]) => void) | null = null;
 export function setBooleanTrace(f: typeof booleanTrace): void { booleanTrace = f; }
-function assertValidBrepForBoolean(brep: unknown, label: string): asserts brep is Brep {
-  const b = brep as Partial<Brep> | null | undefined;
-  if (
-    !b
-    || typeof b !== 'object'
-    || !Array.isArray(b.bodies)
-    || !Array.isArray(b.shells)
-    || !Array.isArray(b.faces)
-    || !Array.isArray(b.loops)
-    || !Array.isArray(b.coedges)
-    || !Array.isArray(b.edges)
-    || !Array.isArray(b.vertices)
-  ) {
-    throw new BrepError('INPUT', `booleanAnalytic: ${label} must be a valid B-rep object`);
-  }
-}
-
 export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode; /** Allow returning an empty B-rep when disjoint intersection or full subtraction removes all material (default `true`). When `false`, throws `BrepError` with `reason: 'EMPTY_RESULT'`. */ readonly allowEmpty?: boolean } = {}): Brep {
-  assertValidBrepForBoolean(a, 'first solid');
-  assertValidBrepForBoolean(b, 'second solid');
+  assertBrepShape(a, 'booleanAnalytic: first solid must be a valid B-rep object');
+  assertBrepShape(b, 'booleanAnalytic: second solid must be a valid B-rep object');
   if (operation !== 'union' && operation !== 'difference' && operation !== 'intersection') {
-    throw new BrepError('INPUT', `booleanAnalytic: unsupported operation "${String(operation)}"`);
+    brepInput(`booleanAnalytic: unsupported operation "${String(operation)}"`);
   }
   const safeOptions = options && typeof options === 'object' ? options : {};
   const trace = faceSourceTrace(a, b);
@@ -275,7 +258,7 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
   if (candidate.bodies.length !== 1 || candidate.shells.length !== 1 || !candidate.shells[0].closed || candidate.faces.length < 2 || candidate.faces.length > 4) return candidate;
   let sphC: P3 | null = null, sphR = 0, sphAxis: P3 | null = null;
   for (const f of candidate.faces) {
-    if (f.surface.kind !== 'surface') return candidate;
+    if (!isNurbsFace(f)) return candidate;
     const rev = revolutionOf(f.surface, scaleMM + 1);
     if (!rev || rev.profile.kind !== 'arc' || Math.abs(rev.profile.c[0]) > tol) return candidate;
     const c = addScaled(rev.c, rev.a, rev.profile.c[1]), r = rev.profile.r;
@@ -297,7 +280,7 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
       Math.abs(len(cross(sub(poles[1], g.c), ca)) - g.r),
     );
     if (!(minPoleDist > 1e-10 * sphR && minPoleDist <= nearBand)) continue;
-    const e1 = scale(off, 1 / d), targetAxis = unit(cross(ca, e1));
+    const e1 = div3(off, d), targetAxis = unitCross(ca, e1);
     if (Math.abs(dot(sphAxis, targetAxis)) > 0.99) continue;
     const u0 = unit(Math.abs(sphAxis[0]) < 0.9 ? cross(AB_X_AXIS, sphAxis) : cross(AB_Y_AXIS, sphAxis));
     const v0 = cross(sphAxis, u0);
@@ -453,16 +436,16 @@ function minParallelPlanarMicroGap(
 function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false, baseTolOverride?: number): Brep {
   throwIfCancelled();
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
-  if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') throw new BrepError('INPUT', `analytic Boolean: operation must be union, intersection or difference, not ${String(operation)}`);
+  if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') brepInput(`analytic Boolean: operation must be union, intersection or difference, not ${String(operation)}`);
   const id = options.id ?? `analytic-${operation}`;
-  for (const br of [a, b]) if (br.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'analytic Boolean: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
+  for (const br of [a, b]) if (br.faces.some(isFacetFace)) brepGeometry('analytic Boolean: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   let scale = 1; for (const br of [a, b]) for (const v of br.vertices) for (const x of v.point) scale = Math.max(scale, Math.abs(x));
   const tols = baseTolOverride !== undefined ? booleanTolerancesFromBase(baseTolOverride) : booleanTolerancesMM(scale), tol = tols.baseTol, span = 4 * scale + 1;
   const exactEdges = options.exactEdges !== false;
   // Qualified rebinds need the actual stitched face sources, including merged planar owners.
   // Reuse a caller's trace and carry it through the existing retry paths.
   if (needsStrategyFaceTrace({ a, b, operation, exactEdges })) trace ??= faceSourceTrace(a, b);
-  if (options.edgeFitTolerance !== undefined && !(Number.isFinite(options.edgeFitTolerance) && options.edgeFitTolerance > 0)) throw new BrepError('INPUT', 'analytic Boolean: edge fit tolerance must be positive and finite');
+  if (options.edgeFitTolerance !== undefined && !(Number.isFinite(options.edgeFitTolerance) && options.edgeFitTolerance > 0)) brepInput('analytic Boolean: edge fit tolerance must be positive and finite');
   const edgeFit = options.edgeFitTolerance === undefined ? undefined : Math.min(tols.edgeFitTol, options.edgeFitTolerance);
   const shortcut = runPreBooleanStrategies({ a, b, operation, id, exactEdges, exactDomainMap });
   if (shortcut) {
@@ -762,7 +745,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       if (!(tightenedBaseTol < tol)) continue;
       try {
         const retry = analyticBoolean(a, b, operation, options, rejudge, trace, exactDomainMap, tightenedBaseTol);
-        if (retry.bodies.length && checkBrep(retry, { strict: true }).valid && !openByBody(retry)) return retry;
+        if (retry.bodies.length && checkBrepStrict(retry).valid && !openByBody(retry)) return retry;
       } catch (retryFailure) {
         if (!(retryFailure instanceof BrepError)) throw retryFailure;
       }
@@ -782,7 +765,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     // surfaces and tolerance, evaluating the domain maps directly.
     try {
       const retry = analyticBoolean(a, b, operation, options, rejudge, trace, true);
-      if (retry.bodies.length && checkBrep(retry, { strict: true }).valid && !openByBody(retry)) return retry;
+      if (retry.bodies.length && checkBrepStrict(retry).valid && !openByBody(retry)) return retry;
     } catch (retryFailure) { if (!(retryFailure instanceof BrepError)) throw retryFailure; }
     throw failure;
   }
@@ -798,15 +781,10 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (microRetry) return microRetry;
   }
   if (options.allowEmpty === false && result.bodies.length === 0) {
-    throw new BrepError(
-      'GEOMETRY',
-      `analytic Boolean: ${operation} produced an empty solid`,
+    brepGeometry(`analytic Boolean: ${operation} produced an empty solid`,
       undefined,
       'EMPTY_RESULT',
-      {
-        diagnosticCode: 'EMPTY_RESULT',
-        recoveryHint: 'Pass { allowEmpty: true } or verify solid overlap before calling booleanAnalytic.',
-      },
+      makeDiagnostic('EMPTY_RESULT', undefined, 'Pass { allowEmpty: true } or verify solid overlap before calling booleanAnalytic.'),
     );
   }
   if (!touches.length) {
@@ -814,10 +792,10 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const curvedDifference = operation === 'difference' && A.some(f => f.sphereCylinderCut);
     const retainedChord = A.some(usedChord) || B.some(usedChord);
     if (nonManifold !== 'keep' && (curvedDifference || retainedChord || A.some(f => f.isolatedSeam))) {
-      const report = checkBrep(result, { strict: true });
+      const report = checkBrepStrict(result);
       const context = curvedDifference ? 'sphere/cylinder difference'
         : retainedChord ? 'result with a retained cylinder chord' : 'result after isolated sphere/cone seam checks';
-      if (!report.valid) throw new BrepError('GEOMETRY', `analytic Boolean: ${context} is not a valid manifold solid: ${report.issues[0]}`, report);
+      if (!report.valid) brepGeometry(`analytic Boolean: ${context} is not a valid manifold solid: ${report.issues[0]}`, report);
     }
     if (nonManifold === 'keep') return result;
     try {
@@ -849,7 +827,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       );
     }
   }
-  if (!checkBrep(result, { strict: true }).valid || openByBody(result)) {
+  if (!checkBrepStrict(result).valid || openByBody(result)) {
     const microRetry = tryTightenedMicroGapRetry(true);
     if (microRetry) return microRetry;
     return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
@@ -906,7 +884,7 @@ export function splitFaceAlongCurve(brep: Brep, face: string, curves: Curve | re
 export function splitFaceAlongIsocline(brep: Brep, face: string, pull: readonly number[], options: FaceSplitOptions = {}): FaceSplit {
   const l = Array.isArray(pull) && pull.length === 3 ? len(pull) : NaN;
   if (!(l > 0) || !Number.isFinite(l)) throw splitError('INPUT', 'PULL', 'the pull must be a finite, nonzero [x, y, z]');
-  const d: P3 = [pull[0] / l, pull[1] / l, pull[2] / l];
+  const d: P3 = div3(pull, l);
   return splitFace(brep, face, options, (f, tols, span) => isoclineCuts(f, d, tols, span), d);
 }
 
@@ -938,7 +916,7 @@ function isoclineCuts(f: GFace, d: P3, tols: BooleanTolerances, span: number): S
     // The generators where the radial direction is square to the pull: ±(a × d⊥).
     const perp = subScaled(d, s.a, dot(d, s.a));
     if (len(perp) <= 1e-12) throw splitError('GEOMETRY', 'WALL', 'the face is a cylinder along the pull (n·d = 0 throughout): no isocline divides it');
-    const rho = unit(cross(s.a, perp));
+    const rho = unitCross(s.a, perp);
     [1, -1].forEach((sg, source) => {
       const p = addScaled(s.c, rho, sg * s.r);
       for (const [lo, hi] of intervals(f, { kind: 'line', p, d: s.a, lo: -span, hi: span }, tol)) if (hi - lo > tol) out.push({ source, seg: curve2(f, { kind: 'line', p: addScaled(p, s.a, lo), q: addScaled(p, s.a, hi) }, tol) });
@@ -1049,7 +1027,7 @@ function nearestOn(k: Curve3, x: P3): { t: number; d: number } {
 const distanceOn = (k: Curve3, x: P3, u: number) => dist(pointOf(k, u), x);
 /** Domain pieces grouped by meeting across the face's seam (an edge its loops use twice): each group one piece of the face. */
 function seamGroups(brep: Brep, target: BrepFace, pieces: readonly Piece[], tols: BooleanTolerances): Piece[][] {
-  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   const used = target.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge));
   const seams = [...new Set(used.filter((e, i) => used.indexOf(e) !== i))].map(e => curve3(edges.get(e)!.curve, true));
   const root = pieces.map((_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
@@ -1116,7 +1094,7 @@ function sameAnalyticCarrier(a: Brep['faces'][number]['analytic'], b: Brep['face
 function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (f: GFace, tols: BooleanTolerances, span: number) => SourcedCut[], pull: P3 | null): FaceSplit {
   const what = pull ? 'isocline' : 'curve';
   if (typeof ref !== 'string' || !ref) throw splitError('INPUT', 'NO_FACE', 'name the face to split (its id or name)');
-  if (brep.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'face split: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
+  if (brep.faces.some(isFacetFace)) brepGeometry('face split: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   const isSheet = brep.bodies.length > 0 && brep.bodies.every(b => b.kind === 'sheet') && brep.shells.every(s => !s.closed);
   const isSolid = brep.bodies.length > 0 && brep.bodies.every(b => b.kind === 'solid') && brep.shells.every(s => s.closed);
   if (!isSolid && !isSheet) throw splitError('INPUT', 'NOT_SOLID', 'the body must be a closed solid or open sheet');

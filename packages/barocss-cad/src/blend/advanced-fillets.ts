@@ -8,7 +8,7 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2, unitCross, midpoint3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { computeChordWidthStations } from './blend-laws.js';
@@ -232,7 +232,7 @@ function solve3Planes(
   const c0 = cross(n1, n2);
   const c1 = cross(n2, n0);
   const c2 = cross(n0, n1);
-  return scale(addScaled(add(scale(c0, d0), scale(c1, d1)), c2, d2), 1 / det);
+  return scale(addScaled(addScaled(scale(c0, d0), c1, d1), c2, d2), 1 / det);
 }
 
 function solve2DIncircle(
@@ -472,14 +472,14 @@ function resolvePlanarFullRound(
     });
   }
   const spineAxis = unit(spineProj);
-  let uAxis = unit(cross(vAxis, spineAxis));
+  let uAxis = unitCross(vAxis, spineAxis);
 
-  const midA = scale(add(pA0, pA1), 0.5);
-  const midB = scale(add(pB0, pB1), 0.5);
+  const midA = midpoint3(pA0, pA1);
+  const midB = midpoint3(pB0, pB1);
   if (dotSub(midB, midA, uAxis) < 0) {
     uAxis = neg(uAxis);
   }
-  const spineRightHanded = unit(cross(uAxis, vAxis));
+  const spineRightHanded = unitCross(uAxis, vAxis);
 
   const nA2Raw: XY = [dot(geoA.n, uAxis), dot(geoA.n, vAxis)];
   const nB2Raw: XY = [dot(geoB.n, uAxis), dot(geoB.n, vAxis)];
@@ -549,7 +549,7 @@ function resolvePlanarFullRound(
     const s = samples === 1 ? 0.5 : i / (samples - 1);
     const pA = addScaled(scale(pA0, 1 - s), pA1, s);
     const pB = addScaled(scale(pB0, 1 - s), pB1, s);
-    const originS = scale(add(pA, pB), 0.5);
+    const originS = midpoint3(pA, pB);
     const uA = dotSub(pA, originS, uAxis);
     const uB = dotSub(pB, originS, uAxis);
     const widthMM = uB - uA;
@@ -688,8 +688,8 @@ function buildConstantFullRoundCutter(resolved: ResolvedPlanarFullRound, id: str
   const c2 = projectPointTo2D(midSection.center, origin, uAxis, vAxis);
   const tA = projectPointTo2D(midSection.contactA, origin, uAxis, vAxis);
   const tB = projectPointTo2D(midSection.contactB, origin, uAxis, vAxis);
-  const qA = projectPointTo2D(scale(add(pA0, pA1), 0.5), origin, uAxis, vAxis);
-  const qB = projectPointTo2D(scale(add(pB0, pB1), 0.5), origin, uAxis, vAxis);
+  const qA = projectPointTo2D(midpoint3(pA0, pA1), origin, uAxis, vAxis);
+  const qB = projectPointTo2D(midpoint3(pB0, pB1), origin, uAxis, vAxis);
 
   const outA: XY = [tA[0] + growth * nA2[0], tA[1] + growth * nA2[1]];
   const outB: XY = [tB[0] + growth * nB2[0], tB[1] + growth * nB2[1]];
@@ -789,7 +789,7 @@ function buildConicalFullRoundCutter(resolved: ResolvedPlanarFullRound, id: stri
 
   // Right-handed cone cross-section frame (uCap, vCap, axis) with vCap = rC pointing toward centerFace
   const vCap = unit(rC);
-  const uCap = unit(cross(vCap, axis));
+  const uCap = unitCross(vCap, axis);
 
   // Place the revolveProfile seam at -vCap (opposite centerFace) so the fillet cone face is seam-free!
   const e1 = neg(vCap);

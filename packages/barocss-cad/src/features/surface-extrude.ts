@@ -3,12 +3,9 @@
 // curves) along the sketch normal into a strict zero-thickness open sheet B-rep (no end caps),
 // supporting One-sided, Symmetric, and Two-sided depths plus optional draft taper.
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
-import { add, dist, len, scale, unit, dist2, neg, dot } from '../core/vec3.js';
-import {
-  buildBrep, checkBrep, lineCurve,
-  type Brep, type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { curveDomain, evaluateCurve, validateCurve, curveMidpoint, makeCurve } from '../core/math.js';
+import { add, dist, len, scale, unit, dist2, neg, dot, clone3 } from '../core/vec3.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, flipSense, checkBrepStrict } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
@@ -17,7 +14,7 @@ import { ruledSurface, RuledSurfaceError } from './ruled-surface.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 import type { ThinChainSegmentInput } from './thin-extrude.js';
 import type { Curve, Point, XY } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type SurfaceExtrudeDirection = 'one' | 'symmetric' | 'two';
 
@@ -69,7 +66,7 @@ export class SurfaceExtrudeError extends KernelError {
 }
 
 function makeWorldMapper(frame?: SurfaceExtrudeFrame): (p: Point) => Point {
-  if (!frame) return p => [p[0], p[1], p[2]];
+  if (!frame) return p => clone3(p);
   const { o, m } = frame;
   return p => [
     o[0] + dot(p, m),
@@ -118,7 +115,7 @@ function buildRationalArc(
       knots.push(1, 1, 1);
     }
   }
-  const curve: Curve = { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights };
+  const curve: Curve = makeCurve(id, 2, knots, cps, weights);
   validateCurve(curve);
   return curve;
 }
@@ -202,7 +199,7 @@ export function sketchToWorldCurves(
       } else if (seg.kind === 'nurbs') {
         const cps = seg.controlPoints.map(p => toWorld([p[0], p[1], 0]));
         const weights = seg.weights ? [...seg.weights] : cps.map(() => 1);
-        const curve: Curve = { kind: 'curve', id: `${id}_c${idx}`, degree: seg.degree, knots: [...seg.knots], controlPoints: cps, weights };
+        const curve: Curve = makeCurve(`${id}_c${idx}`, seg.degree, [...seg.knots], cps, weights);
         validateCurve(curve);
         curves.push(curve);
       } else if (seg.kind === 'spline') {
@@ -230,7 +227,7 @@ export function sketchToWorldCurves(
       } else if (seg.kind === 'nurbs') {
         const cps = seg.controlPoints.map(p => toWorld([p[0], p[1], 0]));
         const weights = seg.weights ? [...seg.weights] : cps.map(() => 1);
-        const curve: Curve = { kind: 'curve', id: `${id}_c${i}`, degree: seg.degree, knots: [...seg.knots], controlPoints: cps, weights };
+        const curve: Curve = makeCurve(`${id}_c${i}`, seg.degree, [...seg.knots], cps, weights);
         validateCurve(curve);
         curves.push(curve);
       }
@@ -297,8 +294,7 @@ function stitchBiDirectionalDraftSheet(
 
   // Index pos edges by unordered vertex pair + curve midpoint to weld shared sketch base edges cleanly.
   const edgeMidpoint = (c: Curve): Point => {
-    const [t0, t1] = curveDomain(c);
-    return evaluateCurve(c, (t0 + t1) * 0.5);
+    return curveMidpoint(c);
   };
   const posEdgeEntries = posBrep.edges.map(e => ({
     id: e.id,
@@ -367,7 +363,7 @@ function stitchBiDirectionalDraftSheet(
       id: `${id}_f${faceIdx}`,
       name: `${id}.face${faceIdx}`,
       surface: f.surface,
-      sense: f.sense === 'forward' ? 'reversed' : 'forward',
+      sense: flipSense(f.sense),
       loops: f.loops.map(lid => {
         const lp = negLoopById.get(lid)!;
         return {
@@ -375,9 +371,9 @@ function stitchBiDirectionalDraftSheet(
           uses: [...lp.coedges].reverse().map(cid => {
             const ce = negCeById.get(cid)!;
             const mapped = negEdgeMap.get(ce.edge)!;
-            const flipped: 'forward' | 'reversed' = ce.sense === 'forward' ? 'reversed' : 'forward';
+            const flipped: 'forward' | 'reversed' = flipSense(ce.sense);
             const finalSense: 'forward' | 'reversed' = mapped.flipSense
-              ? (flipped === 'forward' ? 'reversed' : 'forward')
+              ? (flipSense(flipped))
               : flipped;
             return { edge: mapped.edgeId, sense: finalSense };
           }),
@@ -391,9 +387,7 @@ function stitchBiDirectionalDraftSheet(
   faces.forEach((f, idx) => {
     for (const lp of f.loops) {
       for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(idx);
-        else edgeToFaces.set(u.edge, [idx]);
+        appendToMapArray(edgeToFaces, u.edge, idx);
       }
     }
   });
@@ -435,7 +429,7 @@ function stitchBiDirectionalDraftSheet(
   });
   normalizeBrepEdgeNames(brep);
 
-  const strict = checkBrep(brep, { strict: true });
+  const strict = checkBrepStrict(brep);
   if (!strict.valid) {
     throw new SurfaceExtrudeError('GEOMETRY', `bi-directional drafted surface extrude failed strict B-rep validation: ${strict.issues[0]}`);
   }

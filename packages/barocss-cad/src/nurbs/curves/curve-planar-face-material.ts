@@ -15,6 +15,8 @@ import type { Curve, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CurvePlanarFaceMaterialDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', BUDGET: 'BUDGET', UNSUPPORTED: 'UNSUPPORTED', NATIVE: 'NATIVE',
   UNCERTAINTY: 'UNCERTAINTY', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -132,7 +134,7 @@ function id(value: unknown, maximum = 48): string {
 }
 function boundedPoints(points: unknown): void {
   check(Array.isArray(points) && points.every(point => Array.isArray(point) && point.length === 3
-    && point.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)), CODE.INPUT, 'Original XYZ must be finite and within 10000 mm');
+    && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)), CODE.INPUT, 'Original XYZ must be finite and within 10000 mm');
 }
 function sign(values: number[], thresholds: number[], context: string): Sign {
   if (values.every(value => value === 0)) return 'zero';

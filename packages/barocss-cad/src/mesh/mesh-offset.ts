@@ -6,12 +6,14 @@
 // centres) to the mesh's surface. Refused by name: a triangle the offset turns over (`OFFSET_FOLDS`), an inner surface that
 // meets itself or the mesh (`WALL_TOO_THIN`, through mesh repair's grid), a wall more than 1 % thinner than asked
 // (`MESH_WALL_THIN`), a mesh that is not closed (`SHELL_MESH_NOT_CLOSED`).
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepGeometry } from '../brep/brep-core.js';
 import { selfIntersections } from './mesh-repair.js';
 import { meshDistanceRange } from './mesh-distance.js';
 import { symmetricEigen3InPlace } from '../core/section-properties.js';
 
-const refuse = (detail: string): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`); };
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
+const refuse = (detail: string): never => { brepGeometry(`CAPABILITY: shell: ${detail}`); };
 const at = (p: readonly number[]) => p.map(x => +x.toFixed(4)).join(', ');
 
 export interface MeshShellReport {
@@ -33,7 +35,7 @@ export function meshInnerOffset(P: Float64Array, I: Uint32Array, t: number): { p
   const nv = P.length / 3, nt = I.length / 3;
   // Closed and wound one way: every edge used twice, once each way.
   const uses = new Map<number, number>(), key = (a: number, b: number) => a * nv + b;
-  for (let k = 0; k < nt; k++) for (let j = 0; j < 3; j++) { const a = I[3 * k + j], b = I[3 * k + (j + 1) % 3], c = key(a, b); uses.set(c, (uses.get(c) ?? 0) + 1); }
+  for (let k = 0; k < nt; k++) for (let j = 0; j < 3; j++) { const a = I[3 * k + j], b = I[3 * k + (j + 1) % 3], c = key(a, b); incMapCount(uses, c); }
   for (const [c, n] of uses) { const a = Math.floor(c / nv), b = c % nv; if (n !== 1 || uses.get(key(b, a)) !== 1) refuse(`[SHELL_MESH_NOT_CLOSED] the mesh is not closed and wound one way at its edge (${at([P[3 * a], P[3 * a + 1], P[3 * a + 2]])}) to (${at([P[3 * b], P[3 * b + 1], P[3 * b + 2]])}): repair it first`); }
   // Each triangle's unit normal, and its angle at each corner.
   const N = new Float64Array(3 * nt), W = new Float64Array(3 * nt);

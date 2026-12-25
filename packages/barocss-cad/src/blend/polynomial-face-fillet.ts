@@ -1,13 +1,15 @@
-import { BrepError, checkBrep, type Brep, type BrepFace, type BrepLoop, type BrepCoedge, type BrepEdge, type BrepVertex } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepFace, type BrepLoop, type BrepCoedge, type BrepEdge, type BrepVertex, brepInput, brepGeometry, coedgeStartVertex, coedgeEndVertex, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { booleanAnalyticTraced } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { curveDomain, surfaceDomain } from '../core/math.js';
-import { dot, len, scale, sub, unit, neg } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
+import { dot, len, scale, sub, unit, neg, clone3 } from '../core/vec3.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { normalOn, ringFillet, sheetOf, type FilletReport } from './rolling-ball.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { BooleanStrategyFaceSource } from '../brep/boolean-strategies.js';
+
+import { appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 
 type RationalPoint = [SectionRational, SectionRational, SectionRational];
 interface ExactPlane { readonly origin: RationalPoint; readonly normal: RationalPoint; readonly point: Point; readonly outward: Point }
@@ -28,8 +30,8 @@ interface Boundary { readonly from: string; readonly to: string; readonly label:
 interface FaceLoops { readonly a: BrepLoop; readonly b: BrepLoop }
 interface IdBijection { readonly forward: Map<string, string>; readonly reverse: Map<string, string> }
 
-function unsupported(detail: string): never { throw new BrepError('GEOMETRY', `CAPABILITY: [FACE_FILLET_FACES] ${detail}`); }
-function unclear(detail: string): never { throw new BrepError('GEOMETRY', `CAPABILITY: [FACE_FILLET_NOT_CLEAR] ${detail}`); }
+function unsupported(detail: string): never { brepGeometry(`CAPABILITY: [FACE_FILLET_FACES] ${detail}`); }
+function unclear(detail: string): never { brepGeometry(`CAPABILITY: [FACE_FILLET_NOT_CLEAR] ${detail}`); }
 function exactFailure(kind: string, detail: string): never { return unsupported(`polynomial corner ${kind}: ${detail}`); }
 function rationalPoint(q: SectionRationalContext, p: Point): RationalPoint { return [q.from(p[0]), q.from(p[1]), q.from(p[2])]; }
 function rationalSub(q: SectionRationalContext, a: RationalPoint, b: RationalPoint): RationalPoint { return [q.sub(a[0], b[0]), q.sub(a[1], b[1]), q.sub(a[2], b[2])]; }
@@ -83,7 +85,7 @@ function outwardNormal(q: SectionRationalContext, normal: RationalPoint): Point 
   return unit([q.nearest(q.div(normal[0], reach)), q.nearest(q.div(normal[1], reach)), q.nearest(q.div(normal[2], reach))]);
 }
 function exactPlane(face: BrepFace, q: SectionRationalContext): ExactPlane | null {
-  if (face.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(face)) return null;
   const s = face.surface, origin = rationalPoint(q, s.controlPoints[0][0]);
   const u = rationalSub(q, rationalPoint(q, s.controlPoints[1][0]), origin), v = rationalSub(q, rationalPoint(q, s.controlPoints[0][1]), origin);
   let normal = rationalCross(q, u, v);
@@ -110,7 +112,7 @@ function recordsOf(body: Brep): Records {
   for (const loop of body.loops) loops.set(loop.id, loop);
   for (const coedge of body.coedges) {
     coedges.set(coedge.id, coedge);
-    let list = uses.get(coedge.edge); if (!list) { list = []; uses.set(coedge.edge, list); } list.push(coedge);
+    appendToMapArray(uses, coedge.edge, coedge);
   }
   for (const edge of body.edges) edges.set(edge.id, edge);
   for (const vertex of body.vertices) vertices.set(vertex.id, vertex);
@@ -137,7 +139,7 @@ function admit(body: Brep, names: readonly [string, string]): Admission | null {
   let plane = a[0], curved = b[0];
   if (!supportA) { plane = b[0]; curved = a[0]; }
   const support = supportA ?? supportB!;
-  if (curved.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(curved)) return null;
   const s = curved.surface, p = s.degreeV, count = s.controlPoints[0].length;
   if (s.degreeU !== 1 || s.controlPoints.length !== 2 || p < 2 || p > 5 || count !== p + 1) return null;
   for (let i = 0; i <= p; i++) if (s.knotsV[i] !== s.knotsV[p] || s.knotsV[count + i] !== s.knotsV[count]) return null;
@@ -157,7 +159,7 @@ function admit(body: Brep, names: readonly [string, string]): Admission | null {
   const end: 0 | 1 = on0 ? 0 : 1, points: Point[] = [];
   // With D parallel to the plane normal and projection coefficient exactly 0 or 1 at every pole,
   // Q_i=P_i+((d-n·P_i)/(n·D))D is the stored endpoint row itself. Copy it without another rounding.
-  for (const point of s.controlPoints[end]) points.push([point[0], point[1], point[2]]);
+  for (const point of s.controlPoints[end]) points.push(clone3(point));
   const first = points[0], last = points[count - 1];
   const axis = rationalSub(q, rationalPoint(q, last), rationalPoint(q, first));
   if (rationalZero(axis)) return null;
@@ -165,7 +167,7 @@ function admit(body: Brep, names: readonly [string, string]): Admission | null {
   const knots: number[] = [], weights: number[] = [];
   for (const value of s.knotsV) knots.push(value);
   for (let i = 0; i < count; i++) weights.push(1);
-  return { plane, curved, guide: { kind: 'curve', id: 'polynomial_corner_guide', degree: p, knots, controlPoints: points, weights }, end, translation, first, last,
+  return { plane, curved, guide: makeCurve('polynomial_corner_guide', p, knots, points, weights), end, translation, first, last,
     tangent0: rationalSub(q, rationalPoint(q, points[1]), rationalPoint(q, first)), tangent1: rationalSub(q, rationalPoint(q, last), rationalPoint(q, points[count - 2])), axis, support, exact: q };
 }
 function capsOf(body: Brep, a: Admission): [BrepFace, BrepFace] {
@@ -213,7 +215,7 @@ function requireStrip(records: Records, members: ReadonlySet<string>, labels: Re
     if (face.loops.length !== 1 || records.loops.get(face.loops[0])!.kind !== 'outer') unsupported('the polynomial corner bridge has a hole');
     for (const cid of records.loops.get(face.loops[0])!.coedges) {
       const coedge = records.coedges.get(cid)!, edge = records.edges.get(coedge.edge)!;
-      counts.set(edge.id, (counts.get(edge.id) ?? 0) + 1); vertices.add(edge.vertices[0]); vertices.add(edge.vertices[1]);
+      incMapCount(counts, edge.id); vertices.add(edge.vertices[0]); vertices.add(edge.vertices[1]);
     }
   }
   const boundary: Boundary[] = [];
@@ -225,7 +227,7 @@ function requireStrip(records: Records, members: ReadonlySet<string>, labels: Re
     if (count !== 1) unsupported('the polynomial corner bridge has a branching edge');
     const own = members.has(a) ? uses[0] : uses[1], other = members.has(a) ? b : a, label = labels.get(other);
     if (label === undefined) unsupported('the polynomial corner bridge meets a face outside its two sides and end caps');
-    boundary.push({ from: own.sense === 'forward' ? edge.vertices[0] : edge.vertices[1], to: own.sense === 'forward' ? edge.vertices[1] : edge.vertices[0], label });
+    boundary.push({ from: coedgeStartVertex(own, edge), to: coedgeEndVertex(own, edge), label });
   }
   if (vertices.size - counts.size + members.size !== 1) unsupported('the polynomial corner bridge is not a disk');
   const first = members.values().next().value as string, stack = [first], visited = new Set<string>();
@@ -284,14 +286,14 @@ function sameCurve(a: Curve, forwardA: boolean, b: Curve, forwardB: boolean, q: 
   return true;
 }
 function sameUseCurves(a: BrepCoedge, ia: Records, b: BrepCoedge, ib: Records, q: SectionRationalContext): boolean {
-  const ea = ia.edges.get(a.edge)!, eb = ib.edges.get(b.edge)!, fa = a.sense === 'forward', fb = b.sense === 'forward';
+  const ea = ia.edges.get(a.edge)!, eb = ib.edges.get(b.edge)!, fa = isForward(a), fb = isForward(b);
   if (!sameCurve(ea.curve, fa, eb.curve, fb, q)) return false;
   if (!a.pcurve || !b.pcurve) return a.pcurve === b.pcurve;
   return sameCurve(a.pcurve, fa, b.pcurve, fb, q);
 }
 function sameUse(a: BrepCoedge, ia: Records, b: BrepCoedge, ib: Records, q: SectionRationalContext): boolean {
   if (!sameUseCurves(a, ia, b, ib, q)) return false;
-  const ea = ia.edges.get(a.edge)!, eb = ib.edges.get(b.edge)!, fa = a.sense === 'forward', fb = b.sense === 'forward';
+  const ea = ia.edges.get(a.edge)!, eb = ib.edges.get(b.edge)!, fa = isForward(a), fb = isForward(b);
   return sameNumbers(ia.vertices.get(ea.vertices[fa ? 0 : 1])!.point, ib.vertices.get(eb.vertices[fb ? 0 : 1])!.point) && sameNumbers(ia.vertices.get(ea.vertices[fa ? 1 : 0])!.point, ib.vertices.get(eb.vertices[fb ? 1 : 0])!.point);
 }
 function hasUniqueLoopEdges(loop: BrepLoop, records: Records): boolean {
@@ -347,7 +349,7 @@ function matchingInnerLoops(aInners: readonly BrepLoop[], ia: Records, bInners: 
   return true;
 }
 function sameFace(a: BrepFace, ia: Records, b: BrepFace, ib: Records, q: SectionRationalContext): boolean {
-  if (a.surface.kind !== 'surface' || b.surface.kind !== 'surface' || a.sense !== b.sense || a.name !== b.name || !sameSurface(a.surface, b.surface)) return false;
+  if (!isNurbsFace(a) || !isNurbsFace(b) || a.sense !== b.sense || a.name !== b.name || !sameSurface(a.surface, b.surface)) return false;
   const sa = faceLoopsSplit(a, ia), sb = faceLoopsSplit(b, ib);
   if (!sa || !sb) return false;
   return sameLoop(sa.outer, ia, sb.outer, ib, q) && matchingInnerLoops(sa.inners, ia, sb.inners, ib, q);
@@ -373,7 +375,7 @@ function matchLoopCurvesOffset(la: BrepLoop, before: Records, lb: BrepLoop, afte
 function bindMatchedLoop(la: BrepLoop, lb: BrepLoop, offset: number, before: Records, after: Records, edges: IdBijection, vertices: IdBijection): void {
   for (let i = 0; i < la.coedges.length; i++) {
     const a = before.coedges.get(la.coedges[i])!, b = after.coedges.get(lb.coedges[(i + offset) % lb.coedges.length])!;
-    const ea = before.edges.get(a.edge)!, eb = after.edges.get(b.edge)!, forwardA = a.sense === 'forward', forwardB = b.sense === 'forward';
+    const ea = before.edges.get(a.edge)!, eb = after.edges.get(b.edge)!, forwardA = isForward(a), forwardB = isForward(b);
     bindIds(ea.id, eb.id, edges);
     bindIds(ea.vertices[forwardA ? 0 : 1], eb.vertices[forwardB ? 0 : 1], vertices);
     bindIds(ea.vertices[forwardA ? 1 : 0], eb.vertices[forwardB ? 1 : 0], vertices);
@@ -414,7 +416,7 @@ function preserveProtectedVertices(body: Brep, before: Records, result: Receipt,
     if (!set?.complete || !set.sources.length) return unclear('protected vertices require complete face source sets');
     const original = originalId(set);
     if (original === null) continue;
-    let list = kept.get(original); if (!list) { list = []; kept.set(original, list); } list.push(face);
+    appendToMapArray(kept, original, face);
   }
   const vertices: IdBijection = { forward: new Map(), reverse: new Map() }, edges: IdBijection = { forward: new Map(), reverse: new Map() };
   for (const face of body.faces) {
@@ -431,7 +433,7 @@ function preserveProtectedVertices(body: Brep, before: Records, result: Receipt,
     }
     if (!copies || copies.length !== 1) return unclear('an unrelated face has no unique singleton source');
     const copy = copies[0];
-    if (face.surface.kind !== 'surface' || copy.surface.kind !== 'surface' || face.sense !== copy.sense || face.name !== copy.name || !sameSurface(face.surface, copy.surface)) {
+    if (!isNurbsFace(face) || !isNurbsFace(copy) || face.sense !== copy.sense || face.name !== copy.name || !sameSurface(face.surface, copy.surface)) {
       return unclear('a protected surface, orientation, name or trim structure changed');
     }
     const sa = faceLoopsSplit(face, before), sb = faceLoopsSplit(copy, after);
@@ -454,7 +456,7 @@ function preserveProtectedVertices(body: Brep, before: Records, result: Receipt,
     if (original === undefined) { restored.push(vertex); continue; }
     const point = before.vertices.get(original)!.point;
     // Keep result ids/tolerances and copy only source representative coordinates. Neither operand nor raw result mutates.
-    restored.push({ id: vertex.id, point: [point[0], point[1], point[2]], tolerance: vertex.tolerance });
+    restored.push({ id: vertex.id, point: clone3(point), tolerance: vertex.tolerance });
   }
   return { ...result.brep, vertices: restored };
 }
@@ -467,7 +469,7 @@ function verifyReplacement(body: Brep, before: Records, result: Receipt, bridge:
     for (const source of set.sources) if (source.operand === 0 && bridge.has(source.faceId)) return unclear('the old polynomial corner bridge was not completely replaced');
     const original = originalId(set);
     if (original !== null) {
-      let list = kept.get(original); if (!list) { list = []; kept.set(original, list); } list.push(face);
+      appendToMapArray(kept, original, face);
       const label = supports.get(original);
       if (label !== undefined) {
         const origFace = before.faces.get(original)!;
@@ -495,8 +497,8 @@ export function polynomialFaceFillet(body: Brep, names: readonly [string, string
   if (!closedSolid(body)) return unsupported('the polynomial corner needs one closed solid body');
   const admission = admit(body, names);
   if (!admission) return null;
-  if (!Number.isFinite(radius) || !(radius > 0)) throw new BrepError('INPUT', 'PARAMETER: [FACE_FILLET_RADIUS] a polynomial corner radius must be finite and positive');
-  if (!checkBrep(body, { strict: true }).valid) return unsupported('the polynomial corner needs one valid body');
+  if (!Number.isFinite(radius) || !(radius > 0)) brepInput('PARAMETER: [FACE_FILLET_RADIUS] a polynomial corner radius must be finite and positive');
+  if (!checkBrepStrict(body).valid) return unsupported('the polynomial corner needs one valid body');
   const before = recordsOf(body), caps = capsOf(body, admission), supports = labelMap(admission, caps), bridge = bridgeFaces(body, before, admission, caps);
   if (!faceLoopsSplit(admission.plane, before) || !faceLoopsSplit(admission.curved, before)
     || !faceLoopsSplit(caps[0], before) || !faceLoopsSplit(caps[1], before)) {
@@ -517,10 +519,10 @@ export function polynomialFaceFillet(body: Brep, names: readonly [string, string
   for (const face of tool.brep.faces) if (face.name === `${id}.face`) roundSources.add(face.id);
   const result = booleanAnalyticTraced(body, tool.brep, 'difference', { id, contactFaces: tool.contactFaces, contactWith: tool.sides });
   if (!closedSolid(result.brep)) return unclear('the polynomial corner replacement is not one closed solid body');
-  if (!checkBrep(result.brep, { strict: true }).valid) return unclear('the raw polynomial corner Boolean is not strictly valid');
+  if (!checkBrepStrict(result.brep).valid) return unclear('the raw polynomial corner Boolean is not strictly valid');
   const restored = preserveProtectedVertices(body, before, result, bridge, supports, size, admission.exact);
   verifyReplacement(body, before, { brep: restored, faceSources: result.faceSources, complete: result.complete }, bridge, supports, roundSources, admission.exact);
-  const report = checkBrep(restored, { strict: true });
+  const report = checkBrepStrict(restored);
   if (!report.valid) return unclear('the polynomial corner replacement is not one valid body');
   const volume = brepMassProperties(body, 1).volume, removed = volume - brepMassProperties(restored, 1).volume;
   if (!(removed > 1e-9 * Math.max(1, Math.abs(volume)))) return unclear('the polynomial corner replacement did not remove positive volume');

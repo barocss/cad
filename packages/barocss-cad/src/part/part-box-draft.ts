@@ -1,9 +1,11 @@
-import { checkBrep, lineCurve, type Brep } from '../brep/brep-core.js';
+import { checkBrep, lineCurve, type Brep, checkBrepStrict } from '../brep/brep-core.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
 import { cardinalBoxOf } from './part-box-shell.js';
 import type { Tools } from './part-model.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeSurface } from '../core/math.js';
 
 type Ranges = readonly (readonly number[])[];
 type CardinalBox = NonNullable<ReturnType<typeof cardinalBoxOf>>;
@@ -24,8 +26,7 @@ function boxDraftPlane(id: string, axis: 0 | 1 | 2, side: 0 | 1, base: Ranges, t
       return axis === 0 ? [v, u, z] : [u, v, z];
     }));
   }
-  return { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
-    controlPoints, weights: [[1, 1], [1, 1]] };
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], controlPoints, [[1, 1], [1, 1]]);
 }
 
 /** Draft original box sides and retain one intersection at each cap. */
@@ -110,7 +111,7 @@ function rebuildDraftedBox(brep: Brep, box: CardinalBox, sides: readonly BoxSide
   // The trims retain their topology; UV curves from the old plane charts do not apply to the new ones.
   const coedges = brep.coedges.map(coedge => ({ ...coedge, pcurve: null }));
   const result: Brep = { ...brep, source: { family: 'draft', id }, vertices, edges, faces, coedges };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) fail('GEOMETRY', `the drafted box is invalid: ${report.issues[0]}`);
   return result;
 }

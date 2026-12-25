@@ -1,8 +1,12 @@
 // Keep the native Surface axis bound when a polynomial loft guide has more than sixteen controls.
 // Existing curvePiece inserts knots in homogeneous coordinates and retains the original parameter interval.
-import { BrepError, type BrepBuildInput, type BrepFaceInput } from '../brep/brep-core.js';
+import { BrepError, type BrepBuildInput, type BrepFaceInput, brepGeometry, isNurbsFace, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Surface } from '../types.js';
+
+import { appendToMapArray, indexById } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve } from '../core/math.js';
 
 type Vertex = BrepBuildInput['vertices'][number];
 type Edge = BrepBuildInput['edges'][number];
@@ -25,7 +29,7 @@ function pieces(source: Curve, cuts?: readonly number[]): Curve[] {
         const knot = rest.knots[i]; if (knot > a && knot < b) cut = knot;
       }
     }
-    if (cut === undefined || !(cut > a && cut < b)) throw new BrepError('GEOMETRY', 'loft: no native guide patch boundary');
+    if (cut === undefined || !(cut > a && cut < b)) brepGeometry('loft: no native guide patch boundary');
     out.push(curvePiece(rest, a, cut, `${source.id}_p${next}`));
     rest = curvePiece(rest, cut, b, `${source.id}_rest`); next++;
   }
@@ -61,8 +65,7 @@ function patchSide(state: PatchState, face: BrepFaceInput, source: Surface, patc
     const rw = source.weights[i], w0 = rw[0];
     const constant = rw.every(w => w === w0);
     rowConstant.push(constant);
-    rows.push(pieces({ kind: 'curve', id: `${source.id}_row${i}`, degree: source.degreeV,
-      knots: source.knotsV, controlPoints: source.controlPoints[i], weights: constant ? Array(source.controlPoints[i].length).fill(1) : [...rw] }, cuts));
+    rows.push(pieces(makeCurve(`${source.id}_row${i}`, source.degreeV, source.knotsV, source.controlPoints[i], constant ? Array(source.controlPoints[i].length).fill(1) : [...rw]), cuts));
   }
   rowConstant.push(true);
   rows.push(right.curves);
@@ -73,7 +76,7 @@ function patchSide(state: PatchState, face: BrepFaceInput, source: Surface, patc
       controlPoints.push(rows[r][i].controlPoints[0]);
       weights.push(rowConstant[r] ? source.weights[r][0] : rows[r][i].weights[0]);
     }
-    const curve: Curve = { kind: 'curve', id, degree: source.degreeU, knots: [...source.knotsU], controlPoints, weights };
+    const curve: Curve = makeCurve(id, source.degreeU, [...source.knotsU], controlPoints, weights);
     state.added.push({ id, curve, vertices: [left.vertices[i], right.vertices[i]] }); state.affected.add(id); rings.push(id);
   }
   rings.push(uses[2].edge); state.affected.add(uses[0].edge); state.affected.add(uses[2].edge);
@@ -85,10 +88,10 @@ function patchSide(state: PatchState, face: BrepFaceInput, source: Surface, patc
       weights.push(rowConstant[r] ? Array(column.length).fill(source.weights[r][0]) : [...rows[r][i].weights]);
     }
     const surface: Surface = { ...source, id, knotsU: [...source.knotsU], knotsV: [...left.curves[i].knots], controlPoints: columns, weights };
-    patched.push({ ...face, id, surface, ...(face.name === undefined ? {} : { name: `${face.name}#${i + 1}` }), loops: [{ kind: 'outer', uses: [
-      { edge: rings[i], sense: 'forward' }, { edge: right.edges[i].id, sense: 'forward' },
-      { edge: rings[i + 1], sense: 'reversed' }, { edge: left.edges[i].id, sense: 'reversed' },
-    ] }] });
+    patched.push({ ...face, id, surface, ...(face.name === undefined ? {} : { name: `${face.name}#${i + 1}` }), loops: [brepOuterLoop([
+      brepUse(rings[i], 'forward'), brepUse(right.edges[i].id, 'forward'),
+      brepUse(rings[i + 1], 'reversed'), brepUse(left.edges[i].id, 'reversed'),
+    ])] });
   }
 }
 
@@ -96,7 +99,7 @@ function affectedNames(faces: readonly BrepFaceInput[], affected: ReadonlySet<st
   const names = new Map<string, string[]>();
   for (const face of faces) for (const loop of face.loops) for (const use of loop.uses) {
     if (!affected.has(use.edge) || face.name === undefined) continue;
-    let list = names.get(use.edge); if (!list) { list = []; names.set(use.edge, list); } list.push(face.name);
+    appendToMapArray(names, use.edge, face.name);
   }
   return names;
 }
@@ -104,12 +107,12 @@ function affectedNames(faces: readonly BrepFaceInput[], affected: ReadonlySet<st
 /** Only oversized guided sides enter here. Caps and the original section rings remain intact. */
 export function patchLoftGuideSides(vertices: Vertex[], edges: Edge[], faces: BrepFaceInput[]): void {
   let needed = false;
-  for (const face of faces) if (face.surface.kind === 'surface' && face.surface.controlPoints[0].length > 16) { needed = true; break; }
+  for (const face of faces) if (isNurbsFace(face) && face.surface.controlPoints[0].length > 16) { needed = true; break; }
   if (!needed) return;
-  const originals = new Map<string, Edge>(); for (const edge of edges) originals.set(edge.id, edge);
+  const originals = indexById(edges);
   const state: PatchState = { vertices, originals, rulings: new Map(), replaced: new Set(), affected: new Set(), added: [] }, patched: BrepFaceInput[] = [];
   for (const face of faces) {
-    if (face.surface.kind !== 'surface' || face.surface.controlPoints[0].length <= 16) patched.push(face);
+    if (!isNurbsFace(face) || face.surface.controlPoints[0].length <= 16) patched.push(face);
     else patchSide(state, face, face.surface, patched);
   }
   const names = affectedNames(patched, state.affected), retained: Edge[] = [];

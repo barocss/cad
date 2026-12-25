@@ -2,6 +2,8 @@ import { requireCurveValue as requireValue, snapshotCurveRequest as snapshot, co
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Model, Point } from '../types.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export type XYPoint = [number, number];
 export type XYProfileRequest = { kind: 'line'; id: string; points: [XYPoint, XYPoint] }
   | { kind: 'polyline'; id: string; points: XYPoint[] }
@@ -14,7 +16,7 @@ export interface XYProfileReport {
 export interface XYProfileResult { source: string; sourceVersion: 0; model: Model; curve: Curve; report: XYProfileReport }
 function xy(value: unknown): XYPoint {
   requireValue(Array.isArray(value) && value.length === 2, 'XY coordinate rank must be two');
-  requireValue(value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 10000), 'XY coordinates must be finite and within 10000 mm');
+  requireValue(value.every(n => isFiniteNum(n) && Math.abs(n) <= 10000), 'XY coordinates must be finite and within 10000 mm');
   return [value[0] as number, value[1] as number];
 }
 /** Bounded XY curves through actual source0 compilation; no region/solid proof. */

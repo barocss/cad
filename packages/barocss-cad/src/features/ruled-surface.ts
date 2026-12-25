@@ -3,21 +3,18 @@
 // along reference surface normals, tangent planes, or a fixed pull direction, yielding a valid
 // strict sheet B-rep with clean corner mitering and exact base boundary reproduction.
 import { KernelError } from '../core/barocss-error.js';
-import {
-  curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, cross, dot, len, scale, unit, dist, addScaled, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, unit, dist, addScaled, neg, unitCross, div3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
-  type Brep, type BrepFace, type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   closestSurfacePointUV, collectFaceUsesByEdge, curveTangentAt, fitBestPlane, fitCompanionCurveInRationalBasis, normalizeBrepEdgeNames,
   surfaceFrameAt, type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type RuledDirectionMode = 'normal' | 'tangent' | 'direction';
 
@@ -202,10 +199,10 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
   const flip = options.flip === true;
   const cornerMode = options.cornerMode ?? 'miter';
 
-  if (!(typeof length === 'number' && Number.isFinite(length) && length > 0)) {
+  if (!(isFiniteNum(length) && length > 0)) {
     throw new RuledSurfaceError('PARAMETER', 'length must be a finite positive number');
   }
-  if (!(typeof draftAngle === 'number' && Number.isFinite(draftAngle) && Math.abs(draftAngle) <= 85)) {
+  if (!(isFiniteNum(draftAngle) && Math.abs(draftAngle) <= 85)) {
     throw new RuledSurfaceError('PARAMETER', 'draftAngle must be between -85 and 85 degrees');
   }
   if (directionMode === 'direction') {
@@ -236,16 +233,16 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       // If chain runs in coedge direction, Nref x T points INTO adjFace, so T x Nref points OUT of adjFace.
       const coedgeT = af.coedgeForward ? T : neg(T);
       const rawOut = cross(coedgeT, Nref);
-      Bout = len(rawOut) > 1e-12 ? unit(rawOut) : unit(cross(Nref, T));
+      Bout = len(rawOut) > 1e-12 ? unit(rawOut) : unitCross(Nref, T);
     } else {
       const rawOut = cross(T, Nref);
-      Bout = len(rawOut) > 1e-12 ? unit(rawOut) : unit(cross([0, 0, 1], T));
+      Bout = len(rawOut) > 1e-12 ? unit(rawOut) : unitCross([0, 0, 1], T);
     }
 
     if (directionMode === 'direction') {
       const P = unit(flip ? neg(options.direction!) : options.direction!);
       const lat = cross(T, P);
-      const Bperp = len(lat) > 1e-10 ? unit(lat) : unit(cross(Nref, P));
+      const Bperp = len(lat) > 1e-10 ? unit(lat) : unitCross(Nref, P);
       return { dir: unit(addScaled(scale(P, cosT), Bperp, sinT)), tangent: T, refNormal: P };
     }
     if (directionMode === 'tangent') {
@@ -311,13 +308,13 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
 
       let shared: Point | null = null;
       if (n0Len > 1e-10 && n1Len > 1e-10) {
-        const n0 = scale(n0Raw, 1 / n0Len);
-        const n1 = scale(n1Raw, 1 / n1Len);
+        const n0 = div3(n0Raw, n0Len);
+        const n1 = div3(n1Raw, n1Len);
         const mRaw = cross(n0, n1);
         const mLen = len(mRaw);
         if (mLen > 1e-6) {
           // Exact 3D 3-plane intersection of draft plane P_i, draft plane P_j, and top elevation plane.
-          let mDir = scale(mRaw, 1 / mLen);
+          let mDir = div3(mRaw, mLen);
           const avgDir = add(d0, d1);
           if (len(avgDir) > 1e-10 && dot(mDir, avgDir) < 0) {
             mDir = neg(mDir);
@@ -479,7 +476,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
           const raw = scale(dirAlong(i, uNorm), length);
           const blendStart = uNorm < 0.25 ? Math.pow(1 - uNorm / 0.25, 2) : 0;
           const blendEnd = uNorm > 0.75 ? Math.pow((uNorm - 0.75) / 0.25, 2) : 0;
-          const rVec = addScaled(add(scale(r0, blendStart), scale(r1, blendEnd)), raw, 1 - blendStart - blendEnd);
+          const rVec = addScaled(addScaled(scale(r0, blendStart), r1, blendEnd), raw, 1 - blendStart - blendEnd);
           return add(bp, rVec);
         },
         topA,
@@ -487,26 +484,10 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       );
     }
 
-    const topCurve: Curve = {
-      kind: 'curve',
-      id: `${id}_et${i}`,
-      degree: botCurve.degree,
-      knots: [...botCurve.knots],
-      controlPoints: topCps,
-      weights: [...botCurve.weights],
-    };
+    const topCurve: Curve = makeCurve(`${id}_et${i}`, botCurve.degree, [...botCurve.knots], topCps, [...botCurve.weights]);
     validateCurve(topCurve);
 
-    const surface: Surface = {
-      kind: 'surface',
-      id: `${id}_s${i}`,
-      degreeU: botCurve.degree,
-      degreeV: 1,
-      knotsU: [...botCurve.knots],
-      knotsV: [0, 0, 1, 1],
-      controlPoints: botCps.map((bp, k) => [bp, topCps[k]]),
-      weights: botCurve.weights.map(w => [w, w]),
-    };
+    const surface: Surface = makeSurface(`${id}_s${i}`, botCurve.degree, 1, [...botCurve.knots], [0, 0, 1, 1], botCps.map((bp, k) => [bp, topCps[k]]), botCurve.weights.map(w => [w, w]));
     validateSurface(surface);
 
     // Measure boundary gap along v=0 and v=1 boundaries.
@@ -529,15 +510,12 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       name: `${id}.face${i}`,
       surface,
       sense: 'forward',
-      loops: [{
-        kind: 'outer',
-        uses: [
-          { edge: botCurve.id, sense: 'forward' },
-          { edge: endSideEdge[i].id, sense: 'forward' },
-          { edge: topCurve.id, sense: 'reversed' },
-          { edge: startSideEdge[i].id, sense: 'reversed' },
-        ],
-      }],
+      loops: [brepOuterLoop([
+          brepUse(botCurve.id, 'forward'),
+          brepUse(endSideEdge[i].id, 'forward'),
+          brepUse(topCurve.id, 'reversed'),
+          brepUse(startSideEdge[i].id, 'reversed'),
+        ])],
     });
   }
 
@@ -546,9 +524,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
   faces.forEach((f, idx) => {
     for (const lp of f.loops) {
       for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(idx);
-        else edgeToFaces.set(u.edge, [idx]);
+        appendToMapArray(edgeToFaces, u.edge, idx);
       }
     }
   });
@@ -595,7 +571,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
   });
   normalizeBrepEdgeNames(brep);
 
-  const strict = checkBrep(brep, { strict: true });
+  const strict = checkBrepStrict(brep);
   if (!strict.valid) {
     throw new RuledSurfaceError('GEOMETRY', `ruled surface failed strict B-rep validation: ${strict.issues[0]}`);
   }

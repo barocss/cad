@@ -1,16 +1,16 @@
 // Internal shared STEP Part 21 writer helpers used by both single-part exportStep and assembly exportStepAssembly.
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 import { facetedCopy } from '../mesh/facet-boolean.js';
-import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, isLineCurve, brepInput, brepGeometry, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { stepValidationBounds } from '../brep/brep-bounds.js';
-import { dot, len, sub, unit, subScaled, dir3 } from '../core/vec3.js';
+import { dot, len, sub, unit, subScaled, dir3, div3 } from '../core/vec3.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { weldVertices } from '../mesh/facet-brep.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export const STEP_BASE_ACCURACY_MM = 1e-6;
 export const AP214 = 'AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }';
@@ -26,7 +26,7 @@ export function writeStepApplicationContext(add: (entity: string) => string, sch
 }
 
 export const real = (x: number): string => {
-  if (!Number.isFinite(x)) throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
+  if (!Number.isFinite(x)) brepInput('STEP: a coordinate is not finite');
   if (x === 0) return '0.';
   const ax = x < 0 ? -x : x;
   if (ax >= 1e-6 && ax < 1e21) {
@@ -108,7 +108,7 @@ export function createVec3EntityCache(prefix: string, add_: (e: string) => strin
     const x0 = p[0], y0 = p[1], z0 = p[2];
     const x = x0 === 0 ? 0 : x0, y = y0 === 0 ? 0 : y0, z = z0 === 0 ? 0 : z0;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-      throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
+      brepInput('STEP: a coordinate is not finite');
     }
     _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
     let h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
@@ -161,11 +161,11 @@ export const facetTriangles = (b: Brep) => b.faces.reduce((n, f) => n + (f.surfa
 /** A body whose faces are all facets, as the planar B-rep of its triangles (others as they are; mixed refused). */
 export function planarFacets(brep: Brep): Brep {
   if (!brep.faces.some(f => f.surface.kind === 'facets')) return brep;
-  if (!brep.faces.every(f => f.surface.kind === 'facets')) throw new BrepError('GEOMETRY', 'STEP: a body mixing mesh and other faces cannot be written yet');
+  if (!brep.faces.every(f => f.surface.kind === 'facets')) brepGeometry('STEP: a body mixing mesh and other faces cannot be written yet');
   const planar = (faces: readonly Brep['faces'][number][], id: string) => {
     const positions: number[] = [], indices: number[] = [];
     for (const f of faces) {
-      const F = f.surface as FacetPatch, base = positions.length / 3, X = F.indices, fw = f.sense === 'forward';
+      const F = f.surface as FacetPatch, base = positions.length / 3, X = F.indices, fw = isForward(f);
       for (let i = 0; i < F.positions.length; i++) positions.push(F.positions[i]);
       for (let t = 0; t < X.length; t += 3) indices.push(base + X[t], base + (fw ? X[t + 1] : X[t + 2]), base + (fw ? X[t + 2] : X[t + 1]));
     }
@@ -192,20 +192,20 @@ export function prepareStepBreps(
   for (const brep of originals) {
     assertBoundaryBindings(brep);
     if (brep.source.family !== 'sew') continue;
-    const measured = checkBrep(brep, { strict: true });
+    const measured = checkBrepStrict(brep);
     const gap = Math.max(measured.maximumVertexGap, measured.maximumEdgeSurfaceGap);
     if (gap > STEP_BASE_ACCURACY_MM)
-      throw new BrepError('GEOMETRY', `STEP: Sewn boundary gap is about ${+gap.toPrecision(6)} mm. STEP needs a gap of ${STEP_BASE_ACCURACY_MM} mm or less. Align the surface edges before exporting STEP.`);
+      brepGeometry(`STEP: Sewn boundary gap is about ${+gap.toPrecision(6)} mm. STEP needs a gap of ${STEP_BASE_ACCURACY_MM} mm or less. Align the surface edges before exporting STEP.`);
   }
   const mixed = new Set<Brep>();
   const given = originals.map(b => {
     if (!b.faces.some(f => f.surface.kind === 'facets') || facetOnly(b)) return b;
-    if (mode === 'planar') throw new BrepError('INPUT', 'STEP: a body with mesh and exact faces goes out tessellated (AP242) only');
+    if (mode === 'planar') brepInput('STEP: a body with mesh and exact faces goes out tessellated (AP242) only');
     const copy = facetedCopy(b, 64); mixed.add(copy); return copy;
   });
   const tessellate = (b: Brep) => facetOnly(b) && (mode === 'tessellated' || mixed.has(b) || b.bodies.some(x => x.kind === 'sheet') || (mode === 'auto' && facetTriangles(b) > planarTriangles));
   const meshes = given.filter(tessellate);
-  for (const b of given) if (!tessellate(b) && facetOnly(b) && facetTriangles(b) > planarLimit) throw new BrepError('INPUT', `STEP: a mesh body of ${facetTriangles(b)} triangles is too large for planar faces (at most ${planarLimit}); write it tessellated (AP242)`);
+  for (const b of given) if (!tessellate(b) && facetOnly(b) && facetTriangles(b) > planarLimit) brepInput(`STEP: a mesh body of ${facetTriangles(b)} triangles is too large for planar faces (at most ${planarLimit}); write it tessellated (AP242)`);
   const breps = given.filter(b => !tessellate(b)).map(planarFacets);
   return { given, breps, meshes };
 }
@@ -275,7 +275,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
   }
 
   function tessellatedOf(b: Brep): string[] {
-    const faceOf = new Map<string, Brep['faces'][number][]>(); for (const f of b.faces) { const l = faceOf.get(f.shell); if (l) l.push(f); else faceOf.set(f.shell, [f]); }
+    const faceOf = new Map<string, Brep['faces'][number][]>(); for (const f of b.faces) { appendToMapArray(faceOf, f.shell, f); }
     return b.bodies.map(body => {
       const fs = body.shells.flatMap(sh => faceOf.get(sh) ?? []), all: number[] = [];
       for (const f of fs) { const P = (f.surface as FacetPatch).positions; for (let i = 0; i < P.length; i++) all.push(P[i]); }
@@ -285,7 +285,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
       const list = add_(`COORDINATES_LIST('',${coords.length},(${coords.join(',')}))`);
       let base = 0;
       const faces = fs.map(f => {
-        const F = f.surface as FacetPatch, nv = F.positions.length / 3, fw = f.sense === 'forward', pn: number[] = [], tris: string[] = [];
+        const F = f.surface as FacetPatch, nv = F.positions.length / 3, fw = isForward(f), pn: number[] = [], tris: string[] = [];
         for (let v = 0; v < nv; v++) pn.push(w.remap[base + v] + 1);
         for (let t = 0; t < F.indices.length; t += 3) tris.push(`(${F.indices[t] + 1},${(fw ? F.indices[t + 1] : F.indices[t + 2]) + 1},${(fw ? F.indices[t + 2] : F.indices[t + 1]) + 1})`);
         base += nv;
@@ -302,7 +302,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
     for (const e of brep.edges) {
       const c = e.curve;
       let geometry: string;
-      if (c.degree === 1 && c.controlPoints.length === 2) {
+      if (isLineCurve(c)) {
         const [a, b] = c.controlPoints, d = sub(b as Point, a as Point), l = len(d);
         geometry = add_(`LINE('',${point(a)},${add_(`VECTOR('',${direction(unit(d))},${real(l)})`)})`);
       } else geometry = bsplineCurve(c);
@@ -318,9 +318,9 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
       if (g.kind === 'plane') {
         const e1 = dir3(S.controlPoints[1][0] as Point, S.controlPoints[0][0] as Point);
         surface = add_(`PLANE('',${placement(g.o, g.n, unit(subScaled(e1, g.n, dot(e1, g.n))))})`); sameSense = true;
-      } else { surface = bsplineSurface(S); sameSense = f.sense === 'forward'; }
+      } else { surface = bsplineSurface(S); sameSense = isForward(f); }
       const bounds = f.loops.map(lid => {
-        const l = loops.get(lid)!, edges = l.coedges.map(cid => { const c = coedges.get(cid)!; return add_(`ORIENTED_EDGE('',*,*,${edgeId.get(c.edge)},${c.sense === 'forward' ? '.T.' : '.F.'})`); });
+        const l = loops.get(lid)!, edges = l.coedges.map(cid => { const c = coedges.get(cid)!; return add_(`ORIENTED_EDGE('',*,*,${edgeId.get(c.edge)},${isForward(c) ? '.T.' : '.F.'})`); });
         const loop = add_(`EDGE_LOOP('',(${edges.join(',')}))`);
         return add_(`${l.kind === 'outer' ? 'FACE_OUTER_BOUND' : 'FACE_BOUND'}('',${loop},${voidShell ? '.F.' : '.T.'})`);
       });
@@ -419,6 +419,6 @@ export function writeValidationProperties(breps: readonly Brep[], add_: (e: stri
     } else qualifiedBox = false;
   }
   if (!(volume > 0) && !(area > 0)) return;
-  const centroid: Point | undefined = volume > 0 ? [moment[0] / volume, moment[1] / volume, moment[2] / volume] : undefined;
+  const centroid: Point | undefined = volume > 0 ? div3(moment, volume) : undefined;
   writeValidationPropertyValues({ ...(volume > 0 ? { volume, centroid } : {}), area, ...(qualifiedBox ? { box: { min: lo, max: hi } } : {}) }, add_, shape, context, mm, name);
 }

@@ -1,8 +1,10 @@
-import { validateCurve, validateSurface } from '../core/math.js';
+import { validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 type R = SectionRational;
 type Homogeneous = [R, R, R, R];
@@ -73,7 +75,7 @@ class Context {
   check(): void { if (this.q.counts().operations > this.maxOperations) fail('BUDGET', 'the caller exact-operation budget was exceeded'); }
 }
 function record(value: unknown, allowed: readonly string[], required: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('INPUT', 'plain own data records are required');
+  if (!isPlainRecord(value)) fail('INPUT', 'plain own data records are required');
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) fail('INPUT', 'foreign record prototypes are unsupported');
   const keys = Reflect.ownKeys(value);
@@ -142,8 +144,7 @@ function surfaceSnapshot(input: unknown): Surface {
     }
     controlPoints.push(points); weights.push(values);
   }
-  const original: Surface = { kind: 'surface', id: identifier(data.id), degreeU: 2, degreeV: 1,
-    knotsU: knots(data.knotsU, 6, 2), knotsV: knots(data.knotsV, 4, 1), controlPoints, weights };
+  const original: Surface = makeSurface(identifier(data.id), 2, 1, knots(data.knotsU, 6, 2), knots(data.knotsV, 4, 1), controlPoints, weights);
   validateSurface(original);
   return original;
 }
@@ -203,7 +204,7 @@ function storedCurve(ideal: readonly Homogeneous[], id: string, endpoints: reado
     controlPoints.push(pole); weights.push(weight); ctx.check();
   }
   if (controlPoints[0][0] === controlPoints[3][0] && controlPoints[0][1] === controlPoints[3][1] && controlPoints[0][2] === controlPoints[3][2]) fail('GEOMETRY', 'the requested edge collapses at its stored endpoints');
-  const curve: Curve = { kind: 'curve', id, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, weights };
+  const curve: Curve = makeCurve(id, 3, [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, weights);
   validateCurve(curve); return curve;
 }
 function readStored(curve: Curve, q: SectionRationalContext): Homogeneous[] {
@@ -274,7 +275,7 @@ export function composeCylindricalWrapCurve(surface: Surface, line: CylindricalW
     if (!Number.isSafeInteger(maxOperations) || maxOperations < 1) fail('INPUT', 'a tighter positive exact-operation budget is required');
     const provided = data.endpoints === undefined ? [null, null] : array(data.endpoints, 2), endpoints: [Point | null, Point | null] = [provided[0] === null ? null : point(provided[0]), provided[1] === null ? null : point(provided[1])];
     const ctx = new Context(maxOperations), ideal = compose(original, start, end, ctx), curve = storedCurve(ideal, curveId, endpoints, ctx);
-    const pcurve: Curve = { kind: 'curve', id: pcurveId, degree: 1, knots: [0, 0, 1, 1], controlPoints: [[start[0], start[1], 0], [end[0], end[1], 0]], weights: [1, 1] };
+    const pcurve: Curve = makeCurve(pcurveId, 1, [0, 0, 1, 1], [[start[0], start[1], 0], [end[0], end[1], 0]], [1, 1]);
     validateCurve(pcurve);
     return { original, curve, pcurve, proof: bound(original, ideal, curve, endpoints, errorBudget, ctx) };
   } catch (error) {

@@ -1,5 +1,7 @@
 import { stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 const SI_METRE_PREFIX_TO_MM: Readonly<Record<string, number>> = {
   PICO: 1e-9,
   NANO: 1e-6,
@@ -14,17 +16,7 @@ const SI_METRE_PREFIX_TO_MM: Readonly<Record<string, number>> = {
 
 const scaledStepDataMaps = new WeakSet<ReadonlyMap<number, StepEntity>>();
 
-function refIdOf(v: StepValue | undefined): number | null {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) && 'ref' in v && typeof v.ref === 'number'
-    ? v.ref
-    : null;
-}
-
-function enumOf(v: StepValue | undefined): string | null {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) && 'enum' in v && typeof v.enum === 'string'
-    ? v.enum
-    : null;
-}
+import { enumOf, refIdOf } from './step-pmi.js';
 
 function partsOf(e: StepEntity): readonly { readonly type: string; readonly args: StepValue[] }[] {
   return e.parts ?? [{ type: e.type, args: e.args }];
@@ -166,14 +158,14 @@ export function resolveStepLengthScaleToMM(data: ReadonlyMap<number, StepEntity>
 }
 
 function scaleNumber(v: StepValue | undefined, s: number): StepValue | undefined {
-  return typeof v === 'number' && Number.isFinite(v) ? v * s : v;
+  return isFiniteNum(v) ? v * s : v;
 }
 
 function scalePointArray(v: StepValue | undefined, s: number): StepValue | undefined {
   if (!Array.isArray(v)) return v;
   let changed = false;
   const out = v.map(item => {
-    if (typeof item === 'number' && Number.isFinite(item)) {
+    if (isFiniteNum(item)) {
       changed = true;
       return item * s;
     }

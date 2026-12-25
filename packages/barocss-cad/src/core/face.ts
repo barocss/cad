@@ -4,6 +4,8 @@ import type { SurfaceBoundary } from './boundary.js';
 import { evaluateSurface, surfaceDomain, validateModel, validateSurface } from './math.js';
 import type { Curve, Model, Point, Surface } from '../types.js';
 
+import { isFiniteNum } from './kernel-ssot-utils.js';
+
 export type Four<T> = [T, T, T, T];
 export type UV = [number, number];
 export interface FaceIds { faceId: string; loopId: string; vertexIds: Four<string>; edgeIds: Four<string>; curveIds: Four<string> }
@@ -72,7 +74,7 @@ function smooth(knots: number[], degree: number, count: number) {
     requireValue(degree - (end - i) >= 1, 'Parametric face subset requires C1 interior knots'); i = end;
   }
 }
-function point(value: unknown): Point { const values = tuple(value, 3); requireValue(values.every(x => typeof x === 'number' && Number.isFinite(x)), 'Expected a finite face point'); return values as Point; }
+function point(value: unknown): Point { const values = tuple(value, 3); requireValue(values.every(x => isFiniteNum(x)), 'Expected a finite face point'); return values as Point; }
 function same(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x,i) => same(x,b[i]));
   if (a && b && typeof a === 'object' && typeof b === 'object') {

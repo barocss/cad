@@ -1,4 +1,4 @@
-import { clamp } from './core/vec3.js';
+import { clamp, div3 } from './core/vec3.js';
 export type Vec3Tuple = readonly [number, number, number];
 
 export type PatternFrameMode = 'frenet' | 'surface-normal' | 'world-up';
@@ -78,7 +78,7 @@ function length(v: Vec3Tuple): number {
 function normalize(v: Vec3Tuple, fallback: Vec3Tuple): Vec3Tuple {
   const len = length(v);
   if (len <= EPS) return fallback;
-  return [v[0] / len, v[1] / len, v[2] / len];
+  return div3(v, len);
 }
 
 function projectPerpendicular(v: Vec3Tuple, axis: Vec3Tuple): Vec3Tuple {

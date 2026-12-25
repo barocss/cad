@@ -11,6 +11,8 @@ import { reverseSurfaceAxis } from './surface-axis-reversal.js';
 import type { ReversedSurfaceAxisResult, SurfaceAxisReversalOptions } from './surface-axis-reversal.js';
 import { dist } from '../../core/vec3.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const TrimmedSurfaceAxisReversalDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', SUPPORT: 'SUPPORT', DOMAIN: 'DOMAIN', TOPOLOGY: 'TOPOLOGY',
   REPRESENTABILITY: 'REPRESENTABILITY', BUDGET: 'BUDGET', BINDING: 'BINDING',
@@ -82,7 +84,7 @@ function copyLoop(input: unknown, domain: ReversedSurfaceAxisResult['provenance'
   const entries = ownData(points, length), uv: UV[] = [];
   for (let i = 0; i < length; i++) {
     const point = ownData(entries[String(i)].value, 2), u: unknown = point['0'].value, v: unknown = point['1'].value;
-    requireValue(typeof u === 'number' && Number.isFinite(u) && typeof v === 'number' && Number.isFinite(v), CODE.INPUT, 'finite trim UV coordinates required');
+    requireValue(isFiniteNum(u) && isFiniteNum(v), CODE.INPUT, 'finite trim UV coordinates required');
     requireValue(u >= domain.u[0] && u <= domain.u[1] && v >= domain.v[0] && v <= domain.v[1], CODE.DOMAIN, 'stored trim point lies outside original domain');
     uv.push([u, v]);
   }

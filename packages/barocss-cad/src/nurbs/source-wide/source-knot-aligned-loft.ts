@@ -10,6 +10,8 @@ import type { Curve, Model } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SourceKnotAlignedLoftDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', SOURCE: 'SOURCE', TARGET: 'TARGET',
   BASIS: 'BASIS', STATIONS: 'STATIONS', BUDGET: 'BUDGET', REPRESENTABILITY: 'REPRESENTABILITY',
@@ -394,7 +396,7 @@ export function buildSourceKnotAlignedLoft(input: SourceKnotAlignedLoftRequest):
     request.assets.every(asset => asset.sourceId !== options.constructionSourceId), CODE.IDENTITY,
   'Three original source IDs and the new construction source ID must be distinct');
   check(Array.isArray(request.parametersV) && request.parametersV.length === 3 &&
-    request.parametersV.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.STATIONS,
+    request.parametersV.every(value => isFiniteNum(value)), CODE.STATIONS,
   'Exactly three ordered finite V stations are required');
   const v = request.parametersV;
   check(v[1] > v[0] && v[2] > v[1] && Number.isFinite(v[1] - v[0]) &&

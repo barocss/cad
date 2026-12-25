@@ -1,11 +1,11 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import { maxOf, minAt, maxAt } from '../core/extent.js';
-import { evaluateCurve } from '../core/math.js';
-import { add, scale, sub, dist, addScaled, dist2 } from '../core/vec3.js';
+import { evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
+import { add, scale, sub, dist, addScaled, dist2, clone3, lineSeg2 } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, brepOuterLoop } from './brep-core.js';
 import { curveTolerance, intersectSegments, segDistance, type CurveSegment2 } from './curved-arrangement.js';
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
@@ -119,7 +119,7 @@ function isSimpleMixedLoop(segments: readonly ProfileSegment[]): boolean {
     if (!(r0 > 0) || Math.abs(r0 - r1) > 1e-11 * Math.max(1, r0)) return false;
   }
   const ring: CurveSegment2[] = segments.map((segment): CurveSegment2 => {
-    if (segment.kind === 'line') return { kind: 'line', a: segment.start, b: segment.end };
+    if (segment.kind === 'line') return lineSeg2(segment.start, segment.end);
     if (segment.kind === 'arc') return { kind: 'arc', c: segment.center, r: segment.radius, t0: segment.startAngle, sweep: segment.sweep };
     throw new Error('unreachable');
   });
@@ -172,7 +172,7 @@ function tryExactDyadicArc(segment: Extract<ProfileSegment, { kind: 'arc' }>, or
   }
   knots.push(1, 1, 1);
   return {
-    curve: { kind: 'curve', id, degree: 2, knots, controlPoints: points, weights },
+    curve: makeCurve(id, 2, knots, points, weights),
     startTangent: arcTangents[0], endTangent: arcTangents[spanCount], wraps,
   };
 }
@@ -191,7 +191,7 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
     if (segment.kind === 'line') {
       const along = differenceXY(end, start);
       tangents.push({ start: along, end: along });
-      return { kind: 'curve', id, degree: 1, knots: lineKnots, controlPoints: [start, end], weights: [1, 1] };
+      return makeCurve(id, 1, lineKnots, [start, end], [1, 1]);
     }
     if (segment.kind !== 'arc') return unsupported();
     const original = outer[loop.reversed ? outer.length - 1 - index : index];
@@ -276,7 +276,7 @@ function affineRows(section: OpenRmfMixedProfile, tracks: readonly Curve[], refu
       const [a, b, , d] = exact.map(track => track[pole][axis]);
       return stored(plus(a, plus(times(binary64Dyadic(u), minus(b, a)), times(binary64Dyadic(v), minus(d, a)))), refuse);
     });
-    return [result[0], result[1], result[2]];
+    return clone3(result);
   })));
 }
 
@@ -292,7 +292,7 @@ export function buildOpenRmfMixedBrep(id: string, section: OpenRmfMixedProfile, 
     const row = grids[side][0]; return row[cap === 'start' ? 0 : row.length - 1];
   };
   const makeLine = (id: string, a: Point, b: Point, lo = 0, hi = 1): Curve =>
-    ({ kind: 'curve', id, degree: 1, knots: [lo, lo, hi, hi], controlPoints: [a, b], weights: [1, 1] });
+    (makeCurve(id, 1, [lo, lo, hi, hi], [a, b], [1, 1]));
   const vertices = caps.flatMap(cap => section.curves.map((_, side) => ({ id: vertex(cap, side), point: at(cap, side) })));
   const rims = caps.flatMap(cap => section.curves.map((curve, side) => {
     const controlPoints = grids[side].map(row => row[cap === 'start' ? 0 : row.length - 1]);
@@ -306,25 +306,23 @@ export function buildOpenRmfMixedBrep(id: string, section: OpenRmfMixedProfile, 
     ({ edge, sense, pcurve: makeLine(id, a, b, lo, hi) });
   const faces: BrepFaceInput[] = section.curves.map((curve, side) => {
     const face = `${id}_side${side}`, next = (side + 1) % count;
-    const surface: Surface = { kind: 'surface', id: face + 's', degreeU: curve.degree, degreeV: 5, knotsU: curve.knots, knotsV: knots,
-      controlPoints: grids[side], weights: curve.weights.map(weight => tracks[0].weights.map(() => weight)) };
-    return { id: face, name: sideName(id, side, section.tags), sense: 'forward', surface, loops: [{ kind: 'outer', uses: [
+    const surface: Surface = makeSurface(face + 's', curve.degree, 5, curve.knots, knots, grids[side], curve.weights.map(weight => tracks[0].weights.map(() => weight)));
+    return { id: face, name: sideName(id, side, section.tags), sense: 'forward', surface, loops: [brepOuterLoop([
       use(face + '_pc0', rim('start', side), 'forward', [0, start, 0], [1, start, 0]),
       use(face + '_pc1', seam(next), 'forward', [1, start, 0], [1, end, 0], start, end),
       use(face + '_pc2', rim('end', side), 'reversed', [0, end, 0], [1, end, 0]),
       use(face + '_pc3', seam(side), 'reversed', [0, start, 0], [0, end, 0], start, end),
-    ] }] };
+    ])] };
   });
   for (const cap of caps) {
     const face = `${id}_${cap}`, sense = cap === 'start' ? 'reversed' : 'forward';
     const atCorner = (side: number) => {
       const points = tracks[side].controlPoints; return points[cap === 'start' ? 0 : points.length - 1];
     };
-    const surface: Surface = { kind: 'surface', id: face + 's', degreeU: 1, degreeV: 1, knotsU: lineKnots, knotsV: lineKnots,
-      controlPoints: [[atCorner(0), atCorner(3)], [atCorner(1), atCorner(2)]], weights: [[1, 1], [1, 1]] };
+    const surface: Surface = makeSurface(face + 's', 1, 1, lineKnots, lineKnots, [[atCorner(0), atCorner(3)], [atCorner(1), atCorner(2)]], [[1, 1], [1, 1]]);
     const uses = section.uvCurves.map((curve, side): BrepLoopInput['uses'][number] =>
       ({ edge: rim(cap, side), sense, pcurve: withPoles(curve, face + '_pc' + side, curve.controlPoints) }));
-    faces.push({ id: face, name: `${id}.${cap}`, sense, surface, loops: [{ kind: 'outer', uses: cap === 'start' ? uses.reverse() : uses }] });
+    faces.push({ id: face, name: `${id}.${cap}`, sense, surface, loops: [brepOuterLoop(cap === 'start' ? uses.reverse() : uses)] });
   }
   return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
     bodies: [{ id, kind: 'solid', shells: [{ id: id + '_shell', faces, closed: true }] }] });

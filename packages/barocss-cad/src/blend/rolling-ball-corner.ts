@@ -1,9 +1,9 @@
 // Rolling-ball corner & cliff fillet solver (R10.3a, D92 / R10.4b, D96).
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, isLineCurve, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { add, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, div3 } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   invertOn, normalOn, pointOn, sectionOf, shapeAt, sheetOf, solveStation,
@@ -20,6 +20,8 @@ import {
 } from './rolling-ball-corner-math.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
+import { makeDiagnostic } from '../core/barocss-error.js';
+
 /**
  * The fillet tool of a closed loop whose ball rolls round edges at some of its corners (R10.3a, D92): the loop in spans
  * — along an edge (stations square to the chain, on the faces) and round a corner (stations at a fraction of the turn
@@ -35,10 +37,10 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     ...(atPoint ? { location: [+atPoint[0].toFixed(3), +atPoint[1].toFixed(3), +atPoint[2].toFixed(3)] as const } : {}),
     recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
   }), closed = input.closed !== false;
-  if (!input.facesOf) throw new BrepError('INPUT', 'rolling ball: a chain with corners needs its edges\' faces');
+  if (!input.facesOf) brepInput('rolling ball: a chain with corners needs its edges\' faces');
   const As = input.sideA.map(f => sideOf(body, f, !closed, scaleMM)), Bs = input.sideB.map(f => sideOf(body, f, !closed, scaleMM));
   const alpha = Math.acos(clamp(dot(input.start.wA, input.start.wB), -1, 1));
-  if (alpha > Math.PI - 1e-6) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
+  if (alpha > Math.PI - 1e-6) brepGeometry(`SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
   const shaped = input.shape && input.shape.kind !== 'circular' ? input.shape : null;
   const path = chainPath(input.loop, closed, input.endTangents), L = path.length;
   const prof = input.radii ? radiusProfile(path, closed, input.radii, scaleMM, name) : null;
@@ -97,14 +99,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     spans.push({ kind: 'edge', x0, x1, lo: prev ? (j === 0 ? prev.sV - L : prev.sV) : -Infinity, hi: next ? next.sV : Infinity, rho: 0, length: x1 - x0 });
     if (next) spans.push({ kind: 'corner', k: j, rho: 0, length: next.length });
   }
-  const leaves = (X: Point) => new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${X.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, {
-    diagnosticCode: 'CONTACT_LEAVES_FACE',
-    entityIds: [name],
-    measured: r,
-    unit: 'mm',
-    location: [+X[0].toFixed(3), +X[1].toFixed(3), +X[2].toFixed(3)],
-    recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
-  });
+  const leaves = (X: Point) => new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${X.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, makeDiagnostic('CONTACT_LEAVES_FACE', [name], 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', r, undefined, 'mm', [+X[0].toFixed(3), +X[1].toFixed(3), +X[2].toFixed(3)]));
   // Each edge span's own faces (only those of its edges: a station's plane can meet another face of the side in a ball as
   // well — a lug's far end face, parallel to the near one), and its stations' solve on them.
   const facesIn = (sp: Extract<Span, { kind: 'edge' }>) => {
@@ -184,12 +179,12 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     return null;
   };
   const isStraightLoopCurve = (c: Curve): boolean => {
-    if (c.degree === 1 && c.controlPoints.length === 2) return true;
+    if (isLineCurve(c)) return true;
     const [t0, t1] = curveDomain(c);
     const p0 = evaluateCurve(c, t0), p1 = evaluateCurve(c, t1);
     const d = sub(p1, p0), cLen = len(d);
     if (cLen <= 1e-12 * scaleMM) return false;
-    const u = scale(d, 1 / cLen);
+    const u = div3(d, cLen);
     for (const f of [0.25, 0.5, 0.75]) {
       const q = sub(evaluateCurve(c, t0 + f * (t1 - t0)), p0);
       if (dist(q, scale(u, dot(q, u))) > 1e-9 * Math.max(scaleMM, cLen)) return false;
@@ -315,13 +310,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     const end = cl as { c: Cliff; first: CliffBall; last: CliffBall; x0: number; xLast: number } | null;
     if (end && closed && !R && end.x0 === sp.x0 && !parts.length) return [{ kind: 'cliff', x0: sp.x0, x1: sp.x1, lo: sp.lo, hi: sp.hi, rho: 0, length: sp.length, c: end.c, first: end.first, last: end.last }];
     if (end && closed && !R) { parts.push({ kind: 'cliff', x0: end.x0, x1: sp.x1, lo: sp.lo, hi: sp.hi, rho: 0, length: sp.x1 - end.x0, c: end.c, first: end.first, last: end.last }); return parts; }
-    if (end) throw new BrepError('GEOMETRY', `CAPABILITY: [CONTACT_LEAVES_FACE] edge ${name}: the fillet of ${r} mm rolls along a sharp edge to the end of its run there; that is not supported yet`, undefined, undefined, {
-      diagnosticCode: 'CONTACT_LEAVES_FACE',
-      entityIds: [name],
-      measured: r,
-      unit: 'mm',
-      recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
-    });
+    if (end) brepGeometry(`CAPABILITY: [CONTACT_LEAVES_FACE] edge ${name}: the fillet of ${r} mm rolls along a sharp edge to the end of its run there; that is not supported yet`, undefined, undefined, makeDiagnostic('CONTACT_LEAVES_FACE', [name], 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', r, undefined, 'mm'));
     if (!parts.length) return [sp];
     parts.push(cur);
     return parts;
@@ -441,7 +430,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       : N0);
   for (let N = initialN, tries = 0; ; tries++) {
     throwIfCancelled();
-    if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
+    if (N > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [], radiiOf: number[] = [], sheetsOf: [Sheet | null, Sheet | null][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const br = breaks[k], a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
@@ -511,7 +500,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     const feet = rolls.flatMap(x => [x.b0.foot, x.b1.foot]), snapTo = (q: Point) => feet.find(f => dist(f, q) <= 1e-9 * scaleMM) ?? q;
     for (let i = 0; i < sols.length; i++) { const st = sols[i]; sols[i] = { ...st, pA: snapTo(st.pA), pB: snapTo(st.pB) }; }
     const sections = sols.map((st, i) => sectionOf(st, sigma, sigma, radiiOf[i], g, grows[i][0], grows[i][1], shaped ? shapeAt(shaped, st, sheetsOf[i][0], sheetsOf[i][1], radiiOf[i]) : undefined));
-    if (sections.some(x => !x)) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the fillet's section degenerates (its faces nearly tangent)`);
+    if (sections.some(x => !x)) brepGeometry(`SELECTION: [TANGENT_FACES] edge ${name}: the fillet's section degenerates (its faces nearly tangent)`);
     cornerTrace?.({ sols, cuts, spans, breaks });
     const { brep, report, contactFaces } = loftTool(sections as Section[], id, cuts, closed);
     const { contact, turn } = contactsOf(brep, id, As, Bs, edgesRolled);

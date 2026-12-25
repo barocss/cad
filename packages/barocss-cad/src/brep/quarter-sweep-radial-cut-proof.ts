@@ -1,7 +1,7 @@
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, dotSub, dir3, neg } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, dotSub, dir3, neg, unitCross, midpoint3 } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
-import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isSingleClosedSolid, senseSign, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { readAffineBoxPlane, readRectangularBox, signedPlaneDistance, type Plane } from './finite-box-binding.js';
 
 const angular = 1024 * Number.EPSILON;
@@ -51,13 +51,13 @@ function quarterWall(face: BrepFace, roundoff: number): QuarterWall | undefined 
   const gauge = s.weights[0][0];
   if (!(gauge > 0 && Number.isFinite(gauge)) || s.weights.some((row, i) => row.some((w, j) =>
     !(w > 0 && Number.isFinite(w)) || Math.abs(w / gauge - quarterWeights[i] * halfWeights[j]) > angular))) return;
-  const centers = s.controlPoints.map(row => scale(add(row[0], row[4]), 0.5));
+  const centers = s.controlPoints.map(row => midpoint3(row[0], row[4]));
   const center = sub(add(centers[0], centers[2]), centers[1]);
   const first = sub(centers[0], center), last = sub(centers[2], center);
   const majorRadius = len(first), minorRadius = dist(s.controlPoints[0][0], s.controlPoints[0][4]) / 2;
   if (!(minorRadius > 32 * roundoff && majorRadius > minorRadius + 32 * roundoff)
     || Math.abs(len(last) - majorRadius) > roundoff) return;
-  const radialStart = unit(first), radialEnd = unit(last), axis = unit(cross(radialStart, radialEnd));
+  const radialStart = unit(first), radialEnd = unit(last), axis = unitCross(radialStart, radialEnd);
   const profileAxis = dir3(s.controlPoints[0][2], centers[0]);
   if (Math.abs(dot(radialStart, radialEnd)) > angular || len(cross(axis, profileAxis)) > angular) return;
   const profileStart: 1 | -1 = dotSub(s.controlPoints[0][0], centers[0], radialStart) > 0 ? 1 : -1;
@@ -71,7 +71,7 @@ function quarterWall(face: BrepFace, roundoff: number): QuarterWall | undefined 
   }
   // At (U,V)=(0,0) both derivatives are nonzero. The proved product family keeps this
   // orientation over the whole regular torus half; checking the signed sense is essential.
-  const outward = scale(unit(cross(radialEnd, profileAxis)), face.sense === 'forward' ? 1 : -1);
+  const outward = scale(unitCross(radialEnd, profileAxis), senseSign(face.sense));
   if (dot(outward, scale(radialStart, profileStart)) < 1 - angular) return;
   return { face, surface: s, center, axis, radialStart, radialEnd, profileAxis, profileStart, majorRadius, minorRadius };
 }
@@ -103,16 +103,15 @@ function sourceCaps(source: Brep, wall: QuarterWall, walls: readonly BrepFace[],
 export function proveQuarterSweepRadialCut(source: Brep, box: Brep, activeCutterFace: BrepFace,
   tolerance: number): QuarterSweepRadialCutProof | undefined {
   if (!(tolerance > 0 && Number.isFinite(tolerance)) || source.source.family !== 'sweep-curve'
-    || source.bodies.length !== 1 || source.bodies[0].kind !== 'solid' || source.shells.length !== 1 || !source.shells[0].closed
+    || !isSingleClosedSolid(source)
     || source.faces.length !== 4 || source.loops.length !== 4 || source.coedges.length !== 12 || source.edges.length !== 6 || source.vertices.length !== 4
-    || source.faces.some(face => face.loops.length !== 1) || box.bodies.length !== 1 || box.bodies[0].kind !== 'solid'
-    || box.shells.length !== 1 || !box.shells[0].closed || box.faces.length !== 6 || box.loops.length !== 6
+    || source.faces.some(face => face.loops.length !== 1) || !isSingleClosedSolid(box) || box.faces.length !== 6 || box.loops.length !== 6
     || box.coedges.length !== 24 || box.edges.length !== 12 || box.vertices.length !== 8
     || !box.faces.includes(activeCutterFace)) return;
-  const size = Math.max(1, geometryScaleMM(source.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])),
+  const size = Math.max(1, geometryScaleMM(source.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])),
     geometryScaleMM(box.vertices.map(vertex => vertex.point)));
   const roundoff = angular * size, allowance = Math.min(1e-7, tolerance) / 8;
-  if (!(32 * roundoff <= allowance) || !checkBrep(source, { strict: true }).valid) return;
+  if (!(32 * roundoff <= allowance) || !checkBrepStrict(source).valid) return;
   const walls = source.faces.flatMap(face => { const wall = quarterWall(face, roundoff); return wall ? [wall] : []; });
   if (walls.length !== 2 || !complementary(walls[0], walls[1], roundoff)) return;
   const native = walls[0], wallFaces = [walls[0].face, walls[1].face] as const;

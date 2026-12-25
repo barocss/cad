@@ -1,12 +1,12 @@
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain, makeCurve } from '../core/math.js';
 import { same } from '../core/structural-equality.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dir3, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dir3, neg, unitCross, lenSq, reject3 } from '../core/vec3.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, isSingleClosedSolid, brepEdgeMaps, senseSign, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { circleOf, planar } from './brep-tessellate.js';
 import { isoCurve, parameterizeQuadraticTrim } from './native-quadratic-chart.js';
 import { fitOffsetRingTrim, offsetRingTrim, type OffsetRingFrame } from './offset-ring-trim.js';
@@ -32,9 +32,9 @@ const ANGULAR_ROUNDOFF = 512 * Number.EPSILON;
 const dist = (a: Point, b: Point) => len(sub(a, b));
 
 function facePlane(face: BrepFace): Plane | undefined {
-  if (face.surface.kind !== 'surface' || face.surface.degreeU !== 1 || face.surface.degreeV !== 1) return;
+  if (!isNurbsFace(face) || face.surface.degreeU !== 1 || face.surface.degreeV !== 1) return;
   const plane = planar(face.surface);
-  if (plane) return { point: plane.origin, normal: scale(plane.normal, face.sense === 'forward' ? 1 : -1) };
+  if (plane) return { point: plane.origin, normal: scale(plane.normal, senseSign(face.sense)) };
 }
 const signedDistance = (plane: Plane, point: Point) => dotSub(point, plane.point, plane.normal);
 
@@ -58,7 +58,7 @@ function readRing(brep: Brep, tolerance: number): Ring | undefined {
   const { a: axis, c: axisPoint, profile: { c: [R, h], r } } = revolution;
   if (!(R > r + tolerance && r > tolerance)) return;
   const center = addScaled(axisPoint, axis, h), roundoff = 512 * Number.EPSILON * Math.max(1, size, len(center) + R + r);
-  const radialPart = (p: Point) => subScaled(p, axis, dot(p, axis));
+  const radialPart = (p: Point) => reject3(p, axis);
   const start = unit(radialPart(sub(first.controlPoints[0][0], center)));
   const orbitSide = unit(radialPart(sub(first.controlPoints[2][0], center)));
   const quadrants = new Set<string>(), supports = new Map<Surface, BrepFace>();
@@ -87,7 +87,7 @@ function readRing(brep: Brep, tolerance: number): Ring | undefined {
     quadrants.add(key);
     supports.set(surface, face);
   }
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 1) return;
   return { center, axis, R, r, roundoff, supports };
 }
@@ -109,7 +109,7 @@ function ringOrientation(ring: Ring, sign: 1 | -1): boolean {
     const sample = surfaceD1Evaluator(surface)(.25, .25), delta = sub(sample.point, ring.center);
     const radial = subScaled(delta, ring.axis, dot(delta, ring.axis));
     const outward = unit(subScaled(delta, unit(radial), ring.R));
-    const normal = scale(unit(cross(sample.du, sample.dv)), face.sense === 'forward' ? 1 : -1);
+    const normal = scale(unitCross(sample.du, sample.dv), senseSign(face.sense));
     if (dist(normal, scale(outward, sign)) > ANGULAR_ROUNDOFF) return false;
   }
   return true;
@@ -129,7 +129,7 @@ function readAnnularRing(brep: Brep, tolerance: number): Ring | undefined {
   if (!(outer.r - inner.r > 10 * tolerance) || dist(outer.center, inner.center) > roundoff
     || Math.abs(outer.R - inner.R) > roundoff || dist(outer.axis, inner.axis) > ANGULAR_ROUNDOFF
     || !ringOrientation(outer, 1) || !ringOrientation(inner, -1)) return;
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 2 || report.topology[0].genus !== 2) return;
   return { ...outer, boreRadius: inner.r, roundoff, supports: new Map([...outer.supports, ...inner.supports]) };
 }
@@ -161,7 +161,7 @@ function clippingPlane(box: Brep, ring: Ring, tolerance: number): { plane: Plane
     // The torus is the tube of radius r about a circle of radius R. This is its full support against the plane.
     if (!(atCenter + ring.R * len(subScaled(plane.normal, ring.axis, angle)) + ring.r < -tolerance)) return;
   }
-  if (active.length === 1 && checkBrep(box, { strict: true }).valid) return active[0];
+  if (active.length === 1 && checkBrepStrict(box).valid) return active[0];
 }
 
 /** Candidate corners of a retained support. A transverse plane cuts a non-seam half-turn once. */
@@ -204,7 +204,7 @@ function capBinding(surface: Surface, edge: Curve, roundoff: number): Curve | un
     || surface.weights.some(row => row.some(w => w !== surface.weights[0][0]))) return;
   const [[o, pv], [pu, puv]] = surface.controlPoints, a = sub(pu, o), b = sub(pv, o);
   if (dist(sub(puv, pv), a) > roundoff) return;
-  const aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), det = aa * bb - ab * ab;
+  const aa = lenSq(a), ab = dot(a, b), bb = lenSq(b), det = aa * bb - ab * ab;
   if (!(det > ANGULAR_ROUNDOFF * aa * bb)) return;
   const poles: Point[] = [];
   for (const point of edge.controlPoints) {
@@ -310,7 +310,7 @@ function repair(result: Brep, ring: Ring, plane: Plane, tolerance: number): Brep
   const vertices = result.vertices.map(({ id, tolerance }) => ({ id, tolerance, point: exactPoints.get(id)! }));
   const coedges = result.coedges.map(use => withPcurve(use, bindings.get(use.id)!));
   const brep = { ...result, vertices, coedges, edges };
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (report.valid && report.topology.length === 1 && report.topology[0].shells === 1
     && report.topology[0].genus === (annular ? 1 : 0) && report.maximumPcurveGap <= ring.roundoff) return brep;
 }
@@ -327,7 +327,7 @@ function offsetEdgeOwners(result: Brep, ring: Ring, plane: Plane, tolerance: num
   if (result.faces.length !== 6 || result.loops.length !== 6 || result.edges.length > 128 || result.coedges.length !== 2 * result.edges.length) return;
   const faces = loopOwners(result), caps = new Set<BrepFace>(), surfaces = new Set<Surface>();
   for (const face of result.faces) {
-    if (face.surface.kind !== 'surface' || face.loops.length !== 1) return;
+    if (!isNurbsFace(face) || face.loops.length !== 1) return;
     const original = ring.supports.get(face.surface);
     if (original) {
       if (original.sense !== face.sense || surfaces.has(face.surface)) return;
@@ -392,7 +392,7 @@ function repairOffset(result: Brep, ring: Ring, plane: Plane, offset: number, to
   };
   for (const { edge, wall, cap } of rims) {
     const face = faces.get(wall.loop)!, capFace = faces.get(cap.loop)!;
-    if (face.surface.kind !== 'surface' || capFace.surface.kind !== 'surface' || edge.curve.degree !== 3) return;
+    if (!isNurbsFace(face) || !isNurbsFace(capFace) || edge.curve.degree !== 3) return;
     const [start, end] = edge.vertices.map(id => points.get(id)!);
     const y = dotSub(start, ring.center, across), side = y > 0 ? 1 : -1;
     if (Math.abs(y) <= tolerance || side * dotSub(end, ring.center, across) <= tolerance) return;
@@ -430,7 +430,7 @@ function repairOffset(result: Brep, ring: Ring, plane: Plane, offset: number, to
     let exact: Curve | undefined;
     for (const use of uses) {
       const face = faces.get(use.loop)!, chart = walls.get(face);
-      if (face.surface.kind !== 'surface' || !chart) return;
+      if (!isNurbsFace(face) || !chart) return;
       const corners = offsetSeamCorners(face.surface, chart.trim);
       const [a, b] = edge.vertices.map(id => corners.filter(candidate => dist(candidate.point, points.get(id)!) <= tolerance));
       if (a.length !== 1 || b.length !== 1) return;
@@ -445,7 +445,7 @@ function repairOffset(result: Brep, ring: Ring, plane: Plane, offset: number, to
   const vertices = result.vertices.map(({ id, tolerance }) => ({ id, tolerance, point: exactPoints.get(id)! }));
   const coedges = result.coedges.map(use => withPcurve(use, bindings.get(use.id)!));
   const brep = { ...result, vertices, coedges, edges: result.edges.map(edge => edges.get(edge.id)!) };
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= tolerance / 20) return brep;
 }
 
@@ -467,7 +467,7 @@ export function bindHalfRingIntersection(a: Brep, b: Brep, result: Brep, toleran
 /** Evaluate an exact quarter-knot rim on both original Bézier quarters, only when their derivatives agree. */
 export function halfRingMeridianD1(brep: Brep, edge: BrepEdge, face: BrepFace, mate: BrepFace, uv: Curve) {
   if ((!halfRingInputTopology(brep) && !halfAnnularRingTopology(brep) && !halfRingFilletTopology(brep))
-    || face.surface.kind !== 'surface' || uv.degree !== 1 || uv.controlPoints.some(point => point[0] !== .5)) return;
+    || !isNurbsFace(face) || uv.degree !== 1 || uv.controlPoints.some(point => point[0] !== .5)) return;
   const uses = brep.coedges.filter(use => use.edge === edge.id);
   if (uses.length !== 2 || uses.some(use => !use.pcurve)) return;
   const surface = face.surface, plane = facePlane(mate);
@@ -486,7 +486,7 @@ export function halfRingMeridianD1(brep: Brep, edge: BrepEdge, face: BrepFace, m
     controlPoints: surface.controlPoints.slice(2), weights: surface.weights.slice(2) });
   return (u: number, v: number) => {
     const a = left(u, v), b = right(u, v);
-    const nA = unit(cross(a.du, a.dv)), nB = unit(cross(b.du, b.dv));
+    const nA = unitCross(a.du, a.dv), nB = unitCross(b.du, b.dv);
     if (u !== .5 || dist(a.point, b.point) > roundoff || dist(a.du, b.du) > 4 * roundoff
       || dist(a.dv, b.dv) > 4 * roundoff || dist(nA, nB) > ANGULAR_ROUNDOFF)
       throw new RangeError('The native quarter patches do not have the same tangent plane at their knot.');
@@ -552,7 +552,7 @@ function readHalfRingFilletStock(body: Brep) {
   const caps: HalfRingCap[] = [];
   const walls: { face: BrepFace; surface: Surface }[] = [];
   for (const face of body.faces) {
-    if (face.surface.kind !== 'surface') return;
+    if (!isNurbsFace(face)) return;
     if (halfTurnGrid(face.surface)) walls.push({ face, surface: face.surface });
     else {
       const cap = halfRingCap(body, face);
@@ -582,12 +582,12 @@ function readHalfRingFilletStock(body: Brep) {
       || dist(addScaled(carrier.c, carrier.a, carrier.profile.c[1]), center) > roundoff
       || Math.abs(carrier.profile.c[0] - R) > roundoff || Math.abs(carrier.profile.r - r) > roundoff) return;
     const sample = surfaceD1Evaluator(surface)(.25, .25);
-    const fromCenter = sub(sample.point, center), radial = subScaled(fromCenter, axis, dot(fromCenter, axis));
+    const fromCenter = sub(sample.point, center), radial = reject3(fromCenter, axis);
     const outward = unit(subScaled(fromCenter, unit(radial), R));
-    const normal = scale(unit(cross(sample.du, sample.dv)), face.sense === 'forward' ? 1 : -1);
+    const normal = scale(unitCross(sample.du, sample.dv), senseSign(face.sense));
     if (dist(normal, outward) > ANGULAR_ROUNDOFF) return;
   }
-  const report = checkBrep(body, { strict: true });
+  const report = checkBrepStrict(body);
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0) return;
   return { caps: [a, b] as const, radius: r, roundoff };
 }
@@ -606,7 +606,7 @@ export function planHalfRingFillet(body: Brep, names: readonly string[]): HalfRi
 /** Certify the full selected rim and the original planar and toroidal supports. */
 export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]): QuarterSweepContactProof | undefined {
   if (names.length !== 2 || new Set(names).size !== 2 || body.source.family !== 'sweep-curve'
-    || body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed
+    || !isSingleClosedSolid(body)
     || body.faces.length !== 4 || body.loops.length !== 4 || body.coedges.length !== 12
     || body.edges.length !== 6 || body.vertices.length !== 4
     || body.faces.some(face => face.loops.length !== 1)) return;
@@ -618,9 +618,9 @@ export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]):
   const selected = caps.filter(cap => cap.edges.every(edge => edge.name !== undefined && names.includes(edge.name)));
   if (selected.length !== 1 || selected[0].edges.some(edge => body.edges.filter(peer => peer.name === edge.name).length !== 1)) return;
   const walls = body.faces.filter(face => !caps.some(cap => cap.face === face));
-  if (walls.length !== 2 || walls.some(face => face.surface.kind !== 'surface')) return;
+  if (walls.length !== 2 || walls.some(face => !isNurbsFace(face))) return;
   const size = Math.max(1, geometryScaleMM(body.faces.flatMap(face =>
-    face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
+    isNurbsFace(face) ? face.surface.controlPoints.flat() : [])));
   const roundoff = ANGULAR_ROUNDOFF * size, [first, last] = caps;
   const radius = first.radius, R = dist(first.center, last.center) / Math.SQRT2;
   if (!(radius > roundoff && R > radius + roundoff) || Math.abs(last.radius - radius) > roundoff
@@ -628,14 +628,12 @@ export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]):
   // For a quarter bend each outward end normal is the negative radial direction of the other end.
   const center = addScaled(first.center, last.plane.normal, R);
   if (dist(center, addScaled(last.center, first.plane.normal, R)) > roundoff) return;
-  const radial = neg(last.plane.normal), tangent = neg(first.plane.normal), axis = unit(cross(radial, tangent));
+  const radial = neg(last.plane.normal), tangent = neg(first.plane.normal), axis = unitCross(radial, tangent);
   const knotU = [0, 0, 0, 1, 1, 1], halfProfiles: Point[] = [];
-  const loopOf = indexById(body.loops);
-  const useOf = indexById(body.coedges);
-  const edgeOf = indexById(body.edges);
+  const { loops: loopOf, coedges: useOf, edges: edgeOf } = brepEdgeMaps(body);
   const owners = indexFieldById(body.loops, 'face');
   const boundaryCurve = (knots: number[], controlPoints: Point[], weights: number[]): Curve =>
-    ({ kind: 'curve', id: 'quarter-rim-proof', degree: 2, knots, controlPoints, weights });
+    (makeCurve('quarter-rim-proof', 2, knots, controlPoints, weights));
   for (const face of walls) {
     const surface = face.surface as Surface, grid = surface.controlPoints, weights = surface.weights;
     if (surface.degreeU !== 2 || surface.degreeV !== 2 || grid.length !== 3 || grid.some(row => row.length !== 5)
@@ -687,16 +685,16 @@ export function planQuarterSweepRimFillet(body: Brep, names: readonly string[]):
     }
     // The coefficient proof establishes a regular connected torus patch; one nondegenerate normal fixes its side.
     const sample = surfaceD1Evaluator(surface)(.25, .25), offset = sub(sample.point, center);
-    const planar = subScaled(offset, axis, dot(offset, axis));
+    const planar = reject3(offset, axis);
     const outward = unit(subScaled(offset, unit(planar), R));
-    const normal = scale(unit(cross(sample.du, sample.dv)), face.sense === 'forward' ? 1 : -1);
+    const normal = scale(unitCross(sample.du, sample.dv), senseSign(face.sense));
     if (dist(normal, outward) > ANGULAR_ROUNDOFF) return;
     const middle = sub(grid[0][2], circle.c);
     halfProfiles.push(add(first.center, addScaled(scale(radial, dot(middle, start)), axis, dot(middle, axis))));
   }
   // The two meridians must be opposite halves, rather than duplicate covers of one half of the tube.
   if (dist(add(halfProfiles[0], halfProfiles[1]), scale(first.center, 2)) > 2 * roundoff) return;
-  const report = checkBrep(body, { strict: true });
+  const report = checkBrepStrict(body);
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0) return;
   const [cap] = selected;
   return { radius, roundoff, center, axis, majorRadius: R, capId: cap.face.id, wallIds: walls.map(face => face.id),
@@ -713,7 +711,7 @@ export function separateHalfRingFilletTools(plan: HalfRingFilletPlan, tools: rea
       && rim.edges.every(edge => edge.name !== undefined && candidate.report.edges.includes(edge.name)));
     if (!tool) return false;
     const sign = i === 0 ? -1 : 1;
-    return tool.brep.faces.every(face => face.surface.kind === 'surface'
+    return tool.brep.faces.every(face => isNurbsFace(face)
       && face.surface.weights.every(row => row.every(w => w > 0))
       && face.surface.controlPoints.every(row => row.every(point => sign * dotSub(point, midpoint, axis) > plan.roundoff)));
   });
@@ -742,7 +740,7 @@ function halfAnnularRingTopology(brep: Brep) {
     || brep.coedges.length !== 2 * brep.edges.length || brep.coedges.some(use => !use.pcurve)) return false;
   let caps = 0;
   for (const face of brep.faces) {
-    if (face.surface.kind !== 'surface') return false;
+    if (!isNurbsFace(face)) return false;
     if (halfTurnGrid(face.surface)) {
       if (face.loops.length !== 1) return false;
     } else {
@@ -801,6 +799,6 @@ export function retainHalfRingFilletCharts(result: Brep, plan: HalfRingFilletPla
     return pcurve ? withPcurve(use, pcurve) : use;
   });
   const repaired = { ...result, coedges };
-  const report = checkBrep(repaired, { strict: true });
+  const report = checkBrepStrict(repaired);
   return report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= roundoff ? repaired : result;
 }

@@ -1,7 +1,9 @@
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
 import { dist } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
+
+import { isLineCurve } from './brep-core.js';
 
 /** Compare the complete rational coefficients, allowing only reconstruction roundoff and edge reversal. */
 export function circularBoundaryDirection(edge: Curve, boundary: Curve, roundoff: number): 1 | -1 | undefined {
@@ -28,7 +30,7 @@ export function clampedBoundaries(surface: Surface): ChartCurve[] {
   const { u, v } = surfaceDomain(surface), boundaries: ChartCurve[] = [], grid = surface.controlPoints;
   const boundary = (degree: number, knots: number[], controlPoints: Point[], weights: number[], fixed: number,
     domain: readonly [number, number], varying: 'u' | 'v') => {
-    boundaries.push({ curve: { kind: 'curve', id: 'boundary', degree, knots, controlPoints, weights }, fixed, domain, varying });
+    boundaries.push({ curve: makeCurve('boundary', degree, knots, controlPoints, weights), fixed, domain, varying });
   };
   for (const end of [0, 1]) {
     const row = end ? grid.length - 1 : 0, col = end ? grid[0].length - 1 : 0;
@@ -45,8 +47,7 @@ export function clampedBoundaries(surface: Surface): ChartCurve[] {
 export function chartBinding(edge: Curve, { fixed, domain, varying }: ChartCurve, direction: 1 | -1): Curve {
   const [a, b] = curveDomain(edge), range = direction === 1 ? domain : [domain[1], domain[0]];
   const point = (at: number): Point => varying === 'u' ? [at, fixed, 0] : [fixed, at, 0];
-  return { kind: 'curve', id: 'pcurve', degree: 1, knots: [a, a, b, b],
-    controlPoints: [point(range[0]), point(range[1])], weights: [1, 1] };
+  return makeCurve('pcurve', 1, [a, a, b, b], [point(range[0]), point(range[1])], [1, 1]);
 }
 
 /** A whole circular boundary of a clamped chart. No inverse map, sampled fit or interior isocurve is admitted. */
@@ -82,8 +83,7 @@ export function cylinderRulingBinding(edge: Curve, surface: Surface, roundoff: n
     const direction = rulingDirection(edge, surface.controlPoints[row], roundoff);
     if (direction === undefined) continue;
     const range = direction === 1 ? v : [v[1], v[0]];
-    matches.push({ kind: 'curve', id: 'pcurve', degree: 1, knots: [start, start, end, end],
-      controlPoints: [[u[side], range[0], 0], [u[side], range[1], 0]], weights: [1, 1] });
+    matches.push(makeCurve('pcurve', 1, [start, start, end, end], [[u[side], range[0], 0], [u[side], range[1], 0]], [1, 1]));
   }
   if (matches.length === 1) return matches[0];
 }
@@ -91,7 +91,7 @@ export function cylinderRulingBinding(edge: Curve, surface: Surface, roundoff: n
 export function nativeRulingMatches(edge: Curve, surface: Surface, binding: Curve | null, roundoff: number): boolean {
   if (!binding) return false;
   const expected = cylinderRulingBinding(edge, surface, roundoff) ?? planarRulingBinding(edge, surface, roundoff);
-  return expected !== undefined && binding.degree === 1 && binding.controlPoints.length === 2
+  return expected !== undefined && isLineCurve(binding)
     && binding.weights.length === 2 && binding.weights[0] === binding.weights[1]
     && binding.knots.length === expected.knots.length && binding.knots.every((k, i) => k === expected.knots[i])
     && binding.controlPoints.every((point, i) => dist(point, expected.controlPoints[i]) <= 512 * Number.EPSILON);

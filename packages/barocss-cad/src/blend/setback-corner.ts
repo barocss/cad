@@ -1,9 +1,9 @@
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import { isStraightCurve } from './edge-finish-reach.js';
 import { fitCornerHeightGraph } from './setback-graph.js';
@@ -12,6 +12,8 @@ import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal,
 import { type BoundarySegmentInfo, fitSetbackG1Patch } from './setback-fit.js';
 import { type SetbackTopologyContext, type SetbackFinishOptions, type EdgeStripData, type FreeEndCap, type CornerStar, setbackRefuse, gid, closestParamOnSegment, buildStripData, filletArcAt, buildFreeEndCap, buildCornerStar, finalizeCornerStarSectors, buildFilletCylinderSurface } from './setback-strip.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 /**
  * Resolve per-edge fillet radii from explicit `edgeRadii` map or interior `radii` station entries.
@@ -28,12 +30,7 @@ export function resolvePerEdgeRadii(
     const named = (options.edgeRadii && e.name ? options.edgeRadii[e.name] : undefined) ?? options.edgeRadii?.[e.id];
     if (named !== undefined) {
       if (!(named > 0) || !Number.isFinite(named)) {
-        setbackRefuse('RADIUS_EXCEEDS_FACE', 'PARAMETER', `edge ${e.name ?? e.id}: radius must be positive`, {
-          diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-          entityIds: [e.name ?? e.id],
-          measured: named,
-          unit: 'mm',
-        });
+        setbackRefuse('RADIUS_EXCEEDS_FACE', 'PARAMETER', `edge ${e.name ?? e.id}: radius must be positive`, makeDiagnostic('RADIUS_EXCEEDS_FACE', [e.name ?? e.id], undefined, named, undefined, 'mm'));
       }
       map.set(e.id, named);
     }
@@ -90,7 +87,7 @@ export function tryBuildLocalSetbackSolid(
   ctx: SetbackTopologyContext,
   options: SetbackFinishOptions = {},
 ): Brep | null {
-  if (body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed) {
+  if (!isSingleClosedSolid(body)) {
     return null;
   }
   throwIfCancelled();
@@ -109,22 +106,14 @@ export function tryBuildLocalSetbackSolid(
       const [e0] = ctx.ends(e);
       return ctx.convexAt(uses.map(u => {
         const n = u.geometry.kind === 'plane' ? u.geometry.n : [0, 0, 0] as Point;
-        return { n, w: unit(cross(n, u.sense === 'forward' ? e0.out : neg(e0.out))) };
+        return { n, w: unitCross(n, isForward(u) ? e0.out : neg(e0.out)) };
       }));
     });
     const nConvex = cs.filter(Boolean).length;
     if (nConvex > 0 && nConvex < here.length) {
       if (here.length >= 4) {
         const pt = body.vertices.find(v => v.id === vId)!.point;
-        setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `${here.length} finished edges meet at (${pt.map(x => +x.toFixed(3)).join(', ')}), the two ways round; blending more than three there is not supported yet`, {
-          diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-          entityIds: here.map(e => e.name ?? e.id),
-          measured: here.length,
-          limit: 3,
-          unit: 'count',
-          location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-          recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
-        });
+        setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `${here.length} finished edges meet at (${pt.map(x => +x.toFixed(3)).join(', ')}), the two ways round; blending more than three there is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', here.map(e => e.name ?? e.id), 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.', here.length, 3, 'count', [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
       }
       continue;
     }
@@ -141,9 +130,7 @@ export function tryBuildLocalSetbackSolid(
 
   if (!anyQualifies) return null;
   if (options.radii && !perEdgeRadii) {
-    setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', 'A setback requires one constant radius per edge. This station schedule varies along the edge or does not cover the corner.', {
-      diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED', entityIds: [...chain.values()].map(e => e.name ?? e.id),
-    });
+    setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', 'A setback requires one constant radius per edge. This station schedule varies along the edge or does not cover the corner.', makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [...chain.values()].map(e => e.name ?? e.id)));
   }
 
   // Validate every chain edge is straight and connects planar faces, and every chain endpoint is either in vertexStarsInput or degree 1.
@@ -153,11 +140,7 @@ export function tryBuildLocalSetbackSolid(
     const r = radiusOf(e.id);
     const strip = buildStripData(body, e, r, ctx);
     if (!strip) {
-      setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `edge ${e.name ?? e.id}: setback corner fillets require straight edges meeting planar faces`, {
-        diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-        entityIds: [e.name ?? e.id],
-        recoveryHint: 'Setback corners support straight edges meeting flat planar faces.',
-      });
+      setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `edge ${e.name ?? e.id}: setback corner fillets require straight edges meeting planar faces`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [e.name ?? e.id], 'Setback corners support straight edges meeting flat planar faces.'));
     }
     stripsByEdgeId.set(e.id, strip);
   }
@@ -167,12 +150,7 @@ export function tryBuildLocalSetbackSolid(
     const here = [...new Set(incident.filter(e => chain.has(e.id)))];
     if (here.length === 2) {
       const pt = body.vertices.find(v => v.id === vId)!.point;
-      setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `unequal or four-edge setback fillets cannot currently mix with two-edge miter corners at (${pt.map(x => +x.toFixed(3)).join(', ')})`, {
-        diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-        entityIds: here.map(e => e.name ?? e.id),
-        location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-        recoveryHint: 'Select the corner edges meeting at the setback vertex (valence >= 3) or apply sequential fillets.',
-      });
+      setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `unequal or four-edge setback fillets cannot currently mix with two-edge miter corners at (${pt.map(x => +x.toFixed(3)).join(', ')})`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', here.map(e => e.name ?? e.id), 'Select the corner edges meeting at the setback vertex (valence >= 3) or apply sequential fillets.', undefined, undefined, undefined, [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
     }
   }
 
@@ -187,12 +165,7 @@ export function tryBuildLocalSetbackSolid(
     });
     if (!star) {
       const pt = body.vertices.find(v => v.id === si.vertexId)!.point;
-      setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `corner at (${pt.map(x => +x.toFixed(3)).join(', ')}) has unselected faces breaking the cyclic planar star`, {
-        diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-        entityIds: si.edges.map(e => e.name ?? e.id),
-        location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-        recoveryHint: 'Select all planar edges meeting around the corner vertex.',
-      });
+      setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `corner at (${pt.map(x => +x.toFixed(3)).join(', ')}) has unselected faces breaking the cyclic planar star`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', si.edges.map(e => e.name ?? e.id), 'Select all planar edges meeting around the corner vertex.', undefined, undefined, undefined, [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
     }
     rawStars.push(star);
   }
@@ -202,12 +175,7 @@ export function tryBuildLocalSetbackSolid(
       const cap0 = buildFreeEndCap(body, strip, true, chain, ctx);
       if (!cap0) {
         const pt = strip.p0;
-        setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `edge ${strip.edge.name ?? strip.edge.id}: free end at (${pt.map(x => +x.toFixed(3)).join(', ')}) must terminate on a single flat planar face`, {
-          diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-          entityIds: [strip.edge.name ?? strip.edge.id],
-          location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-          recoveryHint: 'Terminate setback fillet edges cleanly against flat end faces.',
-        });
+        setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `edge ${strip.edge.name ?? strip.edge.id}: free end at (${pt.map(x => +x.toFixed(3)).join(', ')}) must terminate on a single flat planar face`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [strip.edge.name ?? strip.edge.id], 'Terminate setback fillet edges cleanly against flat end faces.', undefined, undefined, undefined, [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
       }
       strip.freeEnd0 = cap0;
     }
@@ -215,12 +183,7 @@ export function tryBuildLocalSetbackSolid(
       const cap1 = buildFreeEndCap(body, strip, false, chain, ctx);
       if (!cap1) {
         const pt = strip.p1;
-        setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `edge ${strip.edge.name ?? strip.edge.id}: free end at (${pt.map(x => +x.toFixed(3)).join(', ')}) must terminate on a single flat planar face`, {
-          diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-          entityIds: [strip.edge.name ?? strip.edge.id],
-          location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-          recoveryHint: 'Terminate setback fillet edges cleanly against flat end faces.',
-        });
+        setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `edge ${strip.edge.name ?? strip.edge.id}: free end at (${pt.map(x => +x.toFixed(3)).join(', ')}) must terminate on a single flat planar face`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [strip.edge.name ?? strip.edge.id], 'Terminate setback fillet edges cleanly against flat end faces.', undefined, undefined, undefined, [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
       }
       strip.freeEnd1 = cap1;
     }
@@ -231,13 +194,7 @@ export function tryBuildLocalSetbackSolid(
     const startS = strip.freeEnd0 ? Math.max(dotSub(strip.freeEnd0.p0, strip.p0, strip.u), dotSub(strip.freeEnd0.p1, strip.p0, strip.u)) : strip.setback0;
     const endDistFromV1 = strip.freeEnd1 ? Math.max(dotSub(strip.p1, strip.freeEnd1.p0, strip.u), dotSub(strip.p1, strip.freeEnd1.p1, strip.u)) : strip.setback1;
     if (startS + endDistFromV1 >= strip.length - 1e-3) {
-      setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: setbacks (${+(startS + endDistFromV1).toFixed(4)} mm) exceed edge length ${+strip.length.toFixed(4)} mm`, {
-        diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-        entityIds: [strip.edge.name ?? strip.edge.id],
-        measured: +(startS + endDistFromV1).toFixed(6),
-        limit: +strip.length.toFixed(6),
-        unit: 'mm',
-      });
+      setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: setbacks (${+(startS + endDistFromV1).toFixed(4)} mm) exceed edge length ${+strip.length.toFixed(4)} mm`, makeDiagnostic('RADIUS_EXCEEDS_FACE', [strip.edge.name ?? strip.edge.id], undefined, +(startS + endDistFromV1).toFixed(6), +strip.length.toFixed(6), 'mm'));
     }
   }
 
@@ -327,7 +284,7 @@ export function tryBuildLocalSetbackSolid(
     const s = isStart ? strip.setback0 : strip.length - strip.setback1;
     const t = fid === strip.f0Id ? strip.t0 : strip.t1;
     const w = fid === strip.f0Id ? strip.w0 : strip.w1;
-    return addScaled(add(strip.p0, scale(strip.u, s)), w, t);
+    return addScaled(addScaled(strip.p0, strip.u, s), w, t);
   };
 
   // Pre-build star setback curves & fit G1 patches cleanly, auditing boundary fit against `angularBoundDeg`.
@@ -345,7 +302,7 @@ export function tryBuildLocalSetbackSolid(
       const sSet = arm.isStart ? arm.strip.setback0 : arm.strip.length - arm.strip.setback1;
       const arc = filletArcAt(arm.strip, sSet, arm.fPrevId === arm.strip.f0Id);
       const sgn = arm.strip.convex ? 1 : -1;
-      const pF0 = addScaled(add(arm.strip.p0, scale(arm.strip.u, sSet)), arm.strip.w0, arm.strip.t0);
+      const pF0 = addScaled(addScaled(arm.strip.p0, arm.strip.u, sSet), arm.strip.w0, arm.strip.t0);
       const c0 = subScaled(pF0, arm.strip.n0, sgn * arm.strip.radius);
 
       // Analytical outward normal of fillet cylinder along arc A_k.
@@ -410,9 +367,7 @@ export function tryBuildLocalSetbackSolid(
         maxGapMM = Math.max(maxGapMM, proj.gap);
         const normal = unitSurfaceNormal(patchSurface, 'forward', proj.u, proj.v);
         if (!normal) {
-          setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', 'Setback boundary has an undefined normal', {
-            diagnosticCode: 'APPROX_TOLERANCE_NOT_MET', entityIds: [boundaryNames[sIdx]], location: pt,
-          });
+          setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', 'Setback boundary has an undefined normal', makeDiagnostic('APPROX_TOLERANCE_NOT_MET', [boundaryNames[sIdx]], undefined, undefined, undefined, undefined, pt));
         }
         const cosine = clamp(dot(normal, seg.adjFaceNormal(pt)), -1, 1);
         const angle = Math.acos(cosine) * 180 / Math.PI;
@@ -424,21 +379,10 @@ export function tryBuildLocalSetbackSolid(
     const scaleMM = Math.max(1, ...star.arms.map(a => a.strip.length));
     const gapLimit = Math.min(5e-3, 1e-3 * scaleMM);
     if (!(maxGapMM <= gapLimit)) {
-      setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', 'Setback boundary exceeds the position tolerance', {
-        diagnosticCode: 'APPROX_TOLERANCE_NOT_MET', measured: maxGapMM, limit: gapLimit, unit: 'mm',
-        entityIds: star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), location: star.vertexPoint,
-      });
+      setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', 'Setback boundary exceeds the position tolerance', makeDiagnostic('APPROX_TOLERANCE_NOT_MET', star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), undefined, maxGapMM, gapLimit, 'mm', star.vertexPoint));
     }
     if (!(maxDeg <= angularBoundDeg + 1e-9)) {
-      setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `setback corner at (${star.vertexPoint.map(x => +x.toFixed(3)).join(', ')}) exceeds G1 bound (${+maxDeg.toFixed(3)}° vs ${angularBoundDeg}° limit, gap ${+maxGapMM.toExponential(2)} mm; per boundary arc/trim ${segDeg.map(d => +d.toFixed(2)).join('/')}°)`, {
-        diagnosticCode: 'APPROX_TOLERANCE_NOT_MET',
-        entityIds: star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id),
-        measured: +maxDeg.toFixed(6),
-        limit: angularBoundDeg,
-        unit: 'deg',
-        location: [...star.vertexPoint],
-        recoveryHint: 'Reduce radius imbalance or widen the declared angular bound.',
-      });
+      setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `setback corner at (${star.vertexPoint.map(x => +x.toFixed(3)).join(', ')}) exceeds G1 bound (${+maxDeg.toFixed(3)}° vs ${angularBoundDeg}° limit, gap ${+maxGapMM.toExponential(2)} mm; per boundary arc/trim ${segDeg.map(d => +d.toFixed(2)).join('/')}°)`, makeDiagnostic('APPROX_TOLERANCE_NOT_MET', star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), 'Reduce radius imbalance or widen the declared angular bound.', +maxDeg.toFixed(6), angularBoundDeg, 'deg', [...star.vertexPoint]));
     }
 
     // Materialize shared boundary edges & corner patch face.
@@ -585,10 +529,7 @@ export function tryBuildLocalSetbackSolid(
   }
 
   // Build trimmed versions of all original faces (preserving outer and inner hole loops!).
-  const origCoedgeById = indexById(body.coedges);
-  const origLoopById = indexById(body.loops);
-  const origEdgeById = indexById(body.edges);
-  const origVertexById = indexById(body.vertices);
+  const { coedges: origCoedgeById, loops: origLoopById, edges: origEdgeById, vertices: origVertexById } = brepMaps(body);
 
   const shellPrefix = `${body.bodies[0].id}/${body.shells[0].id}/`;
   const origFaceOutId = (fid: string, idx: number) => fid.startsWith(shellPrefix) ? fid.slice(shellPrefix.length) : `${id}.of${idx}`;
@@ -604,8 +545,8 @@ export function tryBuildLocalSetbackSolid(
       const origCoedges = origLoop.coedges.map(cid => {
         const c = origCoedgeById.get(cid)!;
         const e = origEdgeById.get(c.edge)!;
-        const startV = c.sense === 'forward' ? e.vertices[0] : e.vertices[1];
-        const endV = c.sense === 'forward' ? e.vertices[1] : e.vertices[0];
+        const startV = coedgeStartVertex(c, e);
+        const endV = coedgeEndVertex(c, e);
         return { c, e, startV, endV };
       });
 
@@ -667,15 +608,11 @@ export function tryBuildLocalSetbackSolid(
           let curve = cur.e.curve;
           if (!unchanged) {
             if (!isStraightCurve(cur.e.curve)) {
-              setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', 'A free setback end cannot shorten a curved adjacent edge', {
-                diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED', entityIds: [cur.e.name ?? cur.e.id], location: origA,
-              });
+              setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', 'A free setback end cannot shorten a curved adjacent edge', makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [cur.e.name ?? cur.e.id], undefined, undefined, undefined, undefined, origA));
             }
             const newVec = sub(pEnd, pStart);
             if (!(len(newVec) > 1e-4 && dot(newVec, sub(origB, origA)) > 0)) {
-              setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', 'The setback collapses an adjacent edge', {
-                diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: [origFace.name ?? faceId, cur.e.name ?? cur.e.id], location: origA,
-              });
+              setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', 'The setback collapses an adjacent edge', makeDiagnostic('RADIUS_EXCEEDS_FACE', [origFace.name ?? faceId, cur.e.name ?? cur.e.id], undefined, undefined, undefined, undefined, origA));
             }
             curve = lineCurve(gid(`${id}.ol_${++lineSeq}`), start, end);
           }
@@ -734,21 +671,14 @@ export function tryBuildLocalSetbackSolid(
 
   const outBrep = buildBrep({
     source: body.source,
-    bodies: [{
-      id: body.bodies[0].id,
-      kind: 'solid',
-      shells: [{ id: body.shells[0].id.split('/').pop() ?? body.shells[0].id, closed: true, faces: facesAll }],
-    }],
+    bodies: [brepSolidBody(body.bodies[0].id, [{ id: body.shells[0].id.split('/').pop() ?? body.shells[0].id, closed: true, faces: facesAll }])],
     edges,
     vertices,
   });
 
-  const chk = checkBrep(outBrep, { strict: true });
+  const chk = checkBrepStrict(outBrep);
   if (!chk.valid) {
-    setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `setback corner B-rep failed strict validation: ${chk.issues.slice(0, 3).join('; ')}`, {
-      diagnosticCode: 'APPROX_TOLERANCE_NOT_MET',
-      entityIds: [...chain.values()].map(e => e.name ?? e.id),
-    });
+    setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `setback corner B-rep failed strict validation: ${chk.issues.slice(0, 3).join('; ')}`, makeDiagnostic('APPROX_TOLERANCE_NOT_MET', [...chain.values()].map(e => e.name ?? e.id)));
   }
 
   if (options.reports) {

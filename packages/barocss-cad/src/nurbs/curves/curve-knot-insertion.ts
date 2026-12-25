@@ -1,11 +1,13 @@
 import { blendPositiveHomogeneous } from './positive-rational-bezier.js';
 import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
-import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
+import { validateCurve, curveDomain, evaluateCurve, makeCurve } from '../../core/math.js';
 import { admitNurbsCurve, compileCurveSource, knotSpanSamples, requireCurveValue, requireExactRecord, snapshotNurbsData } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 import { guardKnots } from './knot-guard.js';
+
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
 export interface CurveKnotInsertionOptions { knot: number; insertions: number }
 export interface CurveKnotUnchangedPole { originalPoleIndex: number; refinedPoleIndex: number }
@@ -78,9 +80,7 @@ export function insertCurveKnotCoefficientsTrusted(original: Curve, knot: number
     steps.push({ insertion: insertion + 1, spanIndex: span, priorMultiplicity: s, generatedPoles });
     homogeneousSteps.push({ insertion: insertion + 1, spanIndex: span, priorMultiplicity: s, generatedPoles: homogeneousPoles });
   }
-  const candidate: Curve = { kind: 'curve', id: original.id, degree: original.degree, knots: knots.map(k => k.value),
-    controlPoints: poles.map(entry => entry.originalIndex !== null ? copyCadData(original.controlPoints[entry.originalIndex]) : [entry.h[0] / entry.h[3], entry.h[1] / entry.h[3], entry.h[2] / entry.h[3]] as Point),
-    weights: poles.map(entry => entry.originalIndex !== null ? original.weights[entry.originalIndex] : entry.h[3]) };
+  const candidate: Curve = makeCurve(original.id, original.degree, knots.map(k => k.value), poles.map(entry => entry.originalIndex !== null ? copyCadData(original.controlPoints[entry.originalIndex]) : [entry.h[0] / entry.h[3], entry.h[1] / entry.h[3], entry.h[2] / entry.h[3]] as Point), poles.map(entry => entry.originalIndex !== null ? original.weights[entry.originalIndex] : entry.h[3]));
   check(candidate.controlPoints.every(p => p.every(n => Number.isFinite(n) && Math.abs(n) <= CadNumericPolicy.geometryCoordinateAbs)), 'generated Cartesian coefficients exceed native family range');
   validateCurve(candidate); check(sameData(curveDomain(candidate), domain), 'original parameter endpoint bits must remain');
   const unchangedPoles = poles.flatMap((entry, i) => entry.originalIndex === null ? [] : [{ originalPoleIndex: entry.originalIndex, refinedPoleIndex: i }]);
@@ -95,7 +95,7 @@ export function insertCurveKnot(input: Curve, options: CurveKnotInsertionOptions
     // CadNumericPolicy: observations use this curve's linear tolerance (1e-7 mm within the modeling range).
     const observationTolerance = linearToleranceMM(geometryScaleMM(original.controlPoints));
     const domain = curveDomain(original), knot = settings.knot, insertions = settings.insertions;
-    check(typeof knot === 'number' && Number.isFinite(knot) && knot > domain[0] && knot < domain[1], 'finite strictly interior knot in original units required');
+    check(isFiniteNum(knot) && knot > domain[0] && knot < domain[1], 'finite strictly interior knot in original units required');
     check(typeof insertions === 'number' && Number.isInteger(insertions) && insertions >= 1 && insertions <= 3, 'explicit integer insertion count1..3 required');
     const originalMultiplicity = original.knots.filter(k => k === knot).length;
     check(originalMultiplicity + insertions <= original.degree, 'final numeric knot multiplicity must not exceed degree');

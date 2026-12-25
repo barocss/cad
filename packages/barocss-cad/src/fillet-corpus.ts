@@ -1,3 +1,4 @@
+import { isFiniteNum } from './core/kernel-ssot-utils.js';
 /**
  * Parameterized fillet configuration corpus, coverage scoreboard, and CI ratchet.
  * Measures success rate and refusal-code distribution across geometric axes and
@@ -276,7 +277,7 @@ export async function evaluateFilletCorpus(
       ok,
       valid,
       maxTangentError:
-        typeof exec.maxTangentError === 'number' && Number.isFinite(exec.maxTangentError)
+        isFiniteNum(exec.maxTangentError)
           ? exec.maxTangentError
           : null,
       refusalCode,

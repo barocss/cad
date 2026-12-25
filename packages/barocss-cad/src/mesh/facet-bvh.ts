@@ -3,10 +3,10 @@
 // that grazes an edge or a vertex, or runs in a triangle's plane, says nothing: the next of a fixed set of directions is
 // tried, and three clean rays vote. A point within the tolerance of a triangle is on the body. No allocation per
 // triangle or per ray.
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepGeometry } from '../brep/brep-core.js';
 import type { FacetPatch, Point } from '../types.js';
 import { triangleBvh, type TriangleBvh } from './triangle-bvh.js';
-import { len } from '../core/vec3.js';
+import { len, div3 } from '../core/vec3.js';
 
 export type FacetPointClass = 'inside' | 'outside' | 'on';
 
@@ -24,7 +24,7 @@ export function facetBvh(brep: Brep): FacetBvh {
 function buildFacetBvh(brep: Brep): FacetBvh {
   let nv = 0, nt = 0;
   for (const f of brep.faces) {
-    if (f.surface.kind !== 'facets') throw new BrepError('GEOMETRY', `point classification: only bodies of facet faces yet (face ${f.id} is not one)`);
+    if (f.surface.kind !== 'facets') brepGeometry(`point classification: only bodies of facet faces yet (face ${f.id} is not one)`);
     nv += f.surface.positions.length / 3; nt += f.surface.indices.length / 3;
   }
   const positions = new Float64Array(3 * nv), indices = new Uint32Array(3 * nt);
@@ -39,7 +39,7 @@ function buildFacetBvh(brep: Brep): FacetBvh {
 }
 
 /** Ray directions tried in turn (unit, irrational components: not along any axis or common diagonal). */
-const DIRECTIONS = [[0.5773, 0.6007, 0.5531], [-0.4352, 0.7934, 0.4256], [0.6913, -0.3418, 0.6366], [-0.2672, -0.5389, 0.7988], [0.8123, 0.4977, -0.3042], [-0.7311, 0.1873, -0.6560], [0.1391, -0.9134, -0.3826], [0.3529, 0.2214, -0.9091]].map(d => { const l = len(d); return [d[0] / l, d[1] / l, d[2] / l]; });
+const DIRECTIONS = [[0.5773, 0.6007, 0.5531], [-0.4352, 0.7934, 0.4256], [0.6913, -0.3418, 0.6366], [-0.2672, -0.5389, 0.7988], [0.8123, 0.4977, -0.3042], [-0.7311, 0.1873, -0.6560], [0.1391, -0.9134, -0.3826], [0.3529, 0.2214, -0.9091]].map(d => { const l = len(d); return div3(d, l); });
 let stack = new Int32Array(256);
 /** The last ray's outcome: crossings, or −1 when it grazed (an edge, a vertex, a triangle edge-on), or −2 when the point is on a triangle. */
 function cast(b: FacetBvh, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, tol: number): number {
@@ -101,6 +101,6 @@ export function classifyPointInFacets(brep: Brep, point: Point | readonly number
     if (h % 2) inside++; else outside++;
     if (inside === 2 || outside === 2) break;
   }
-  if (inside + outside === 0) throw new BrepError('GEOMETRY', 'point classification: every ray grazed the mesh (the point lies on an edge too nearly)');
+  if (inside + outside === 0) brepGeometry('point classification: every ray grazed the mesh (the point lies on an edge too nearly)');
   return inside > outside ? 'inside' : 'outside';
 }

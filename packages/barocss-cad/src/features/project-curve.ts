@@ -1,24 +1,19 @@
 // Project 2D/3D sketch curves onto one or more B-rep faces (planar, cylindrical, conical, spherical,
 // lofted/NURBS) to produce associative 3D NURBS curves lying strictly on the target surfaces.
 import { KernelError } from '../core/barocss-error.js';
-import {
-  curveDomain,
-  curveEvaluator,
-  evaluateSurface,
-  surfaceDomain,
-  surfaceEvaluator,
-  validateCurve,
-} from '../core/math.js';
+import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain, surfaceEvaluator, validateCurve, makeCurve } from '../core/math.js';
 import { evaluateCurveD1, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
-import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit, addScaled, subScaled, dotSub, midpoint3 } from '../core/vec3.js';
+import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit, addScaled, subScaled, dotSub, midpoint3, div3, neg, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { closestPointOnSurface, surfaceD1Near, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
-import { isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { isFacetFace, type Brep, type BrepFace, isLineCurve, senseSign } from '../brep/brep-core.js';
 import { normalOut, to2, type GFace } from '../brep/analytic-surface.js';
 import { buildAnalyticFaces } from '../brep/analytic-boolean.js';
 import { locateInRegion } from '../brep/curved-arrangement.js';
 import { interpolateCurvePlain, type PlainPoint } from './fit-plain.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type ProjectCurveMode = 'along-direction' | 'closest-point';
 
@@ -160,7 +155,7 @@ const baseName = (name: string): string => name.replace(/#\d+$/, '');
 
 export function orthonormalBasis(d: Point): { readonly e1: Point; readonly e2: Point } {
   const { u, v } = orthonormalBasis3(d);
-  return { e1: [u[0], u[1], u[2]], e2: [v[0], v[1], v[2]] };
+  return { e1: clone3(u), e2: clone3(v) };
 }
 
 function closesAlongAxis(surface: Surface, U: readonly [number, number], V: readonly [number, number], along: 0 | 1, tol: number): boolean {
@@ -283,7 +278,7 @@ export function surfaceNormalOutward(tf: TargetFace, u: number, v: number): Poin
   const c = cross(r.du, r.dv);
   const l = len(c);
   if (!(l > 1e-18)) return [0, 0, 1];
-  const sign = tf.face.sense === 'forward' ? 1 : -1;
+  const sign = senseSign(tf.face.sense);
   return [c[0] * sign / l, c[1] * sign / l, c[2] * sign / l];
 }
 
@@ -333,10 +328,10 @@ function solveRayNurbs(
     if (err2 <= epsPos * epsPos) break;
     const su = cur.du, sv = cur.dv;
     // Jacobian columns: [su, sv, -D]. Solve J * [du, dv, ds]^T = -F via Cramer's rule.
-    const c1 = cross(sv, [-D[0], -D[1], -D[2]]);
+    const c1 = cross(sv, neg(D));
     const det = dot(su, c1);
     if (!(Math.abs(det) > 1e-24)) break;
-    const c2 = cross([-D[0], -D[1], -D[2]], su);
+    const c2 = cross(neg(D), su);
     const c3 = cross(su, sv);
     const rF: Point = [-fx, -fy, -fz];
     const du = dot(rF, c1) / det;
@@ -429,10 +424,10 @@ function rayHitsFace(
     const oc = sub(Q, s.c);
     const dPerp = subScaled(D, s.a, dot(D, s.a));
     const oPerp = subScaled(oc, s.a, dot(oc, s.a));
-    const A = dot(dPerp, dPerp);
+    const A = lenSq(dPerp);
     if (A <= 1e-14) return [];
     const B = dot(oPerp, dPerp);
-    const C = dot(oPerp, oPerp) - s.r * s.r;
+    const C = lenSq(oPerp) - s.r * s.r;
     const disc = B * B - A * C;
     if (disc < -1e-9 * s.r * s.r * A) return [];
     const sd = Math.sqrt(Math.max(0, disc));
@@ -444,7 +439,7 @@ function rayHitsFace(
       const h = dot(rel, s.a);
       const rad = subScaled(rel, s.a, h);
       const rl = len(rad);
-      const P: Point = rl > 1e-12 ? addScaled(add(s.c, scale(s.a, h)), rad, s.r / rl) : rawP;
+      const P: Point = rl > 1e-12 ? addScaled(addScaled(s.c, s.a, h), rad, s.r / rl) : rawP;
       if (!isInsideFace(tf, P)) continue;
       hits.push({ faceIndex: tf.index, point: P, uv: [0, 0], paramS: t, dist: Math.abs(t), normal: normalOut(tf.gface, P) });
     }
@@ -456,7 +451,7 @@ function rayHitsFace(
     const { center, radius } = tf.face.analytic;
     const oc = sub(Q, center);
     const B = dot(oc, D);
-    const C = dot(oc, oc) - radius * radius;
+    const C = lenSq(oc) - radius * radius;
     const disc = B * B - C;
     if (disc < -1e-9 * radius * radius) return [];
     const sd = Math.sqrt(Math.max(0, disc));
@@ -560,17 +555,17 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
     const rl = len(radial);
     let dir: Point;
     if (rl > 1e-10) {
-      dir = scale(radial, 1 / rl);
+      dir = div3(radial, rl);
     } else if (prevHit && prevHit.faceIndex === tf.index) {
       const prevRel = sub(prevHit.point, s.c);
       const prevRad = subScaled(prevRel, s.a, dot(prevRel, s.a));
       const pl = len(prevRad);
       if (!(pl > 1e-10)) return null;
-      dir = scale(prevRad, 1 / pl);
+      dir = div3(prevRad, pl);
     } else {
       return null;
     }
-    const P = addScaled(add(s.c, scale(s.a, h)), dir, s.r);
+    const P = addScaled(addScaled(s.c, s.a, h), dir, s.r);
     if (!isInsideFace(tf, P)) return null;
     return {
       faceIndex: tf.index,
@@ -588,7 +583,7 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
     const v = sub(Q, center);
     const vl = len(v);
     if (!(vl > 1e-10)) return null;
-    const dir = scale(v, 1 / vl);
+    const dir = div3(v, vl);
     const P = addScaled(center, dir, radius);
     const cp = closestPointOnSurface(tf.surface, P, { grid: getSeedGrid(tf) });
     if (cp.distance > Math.max(1e-4, 10 * tf.regionTol)) return null;
@@ -607,17 +602,17 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
   if (tf.face.analytic?.kind === 'torus') {
     const { center, axis, majorRadius, minorRadius, outward } = tf.face.analytic;
     const v = sub(Q, center);
-    const vPlanar = subScaled(v, axis, dot(v, axis));
+    const vPlanar = reject3(v, axis);
     const rp = len(vPlanar);
     let eR: Point;
     if (rp > 1e-10) {
-      eR = scale(vPlanar, 1 / rp);
+      eR = div3(vPlanar, rp);
     } else if (prevHit && prevHit.faceIndex === tf.index) {
       const pv = sub(prevHit.point, center);
-      const pvPlanar = subScaled(pv, axis, dot(pv, axis));
+      const pvPlanar = reject3(pv, axis);
       const pl = len(pvPlanar);
       if (!(pl > 1e-10)) return null;
-      eR = scale(pvPlanar, 1 / pl);
+      eR = div3(pvPlanar, pl);
     } else {
       return null;
     }
@@ -625,7 +620,7 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
     const tubeVec = sub(Q, ringPt);
     const tl = len(tubeVec);
     if (!(tl > 1e-10)) return null;
-    const tubeDir = scale(tubeVec, 1 / tl);
+    const tubeDir = div3(tubeVec, tl);
     const P = addScaled(ringPt, tubeDir, minorRadius);
     const cp = prevHit && prevHit.faceIndex === tf.index
       ? closestPointOnSurface(tf.surface, P, { seed: prevHit.uv })
@@ -1046,7 +1041,7 @@ function isCollinearPoints(points: readonly Point[], tol: number): boolean {
   const ab = sub(b, a);
   const abLen = len(ab);
   if (!(abLen > 1e-12)) return false;
-  const u = scale(ab, 1 / abLen);
+  const u = div3(ab, abLen);
   for (let i = 1; i < points.length - 1; i++) {
     const ap = sub(points[i], a);
     const proj = dot(ap, u);
@@ -1110,14 +1105,7 @@ function fitRunToNurbs(
     const p0 = samples[0].hit.point, p1 = samples[samples.length - 1].hit.point;
     const mid: Point = midpoint3(p0, p1);
     if (minDistanceToTargetFaces(mid, runFaces) <= targetTol * 0.1) {
-      return {
-        kind: 'curve',
-        id: curveId,
-        degree: 1,
-        knots: [0, 0, 1, 1],
-        controlPoints: [[...p0], [...p1]],
-        weights: [1, 1],
-      };
+      return makeCurve(curveId, 1, [0, 0, 1, 1], [[...p0], [...p1]], [1, 1]);
     }
   }
 
@@ -1129,14 +1117,7 @@ function fitRunToNurbs(
     const pts: PlainPoint[] = samples.map(s => [s.hit.point[0], s.hit.point[1], s.hit.point[2]]);
     const deg = Math.min(3, pts.length - 1);
     const plain = interpolateCurvePlain(pts, deg);
-    fitted = {
-      kind: 'curve',
-      id: curveId,
-      degree: plain.degree,
-      knots: plain.knots,
-      controlPoints: plain.points,
-      weights: plain.weights,
-    };
+    fitted = makeCurve(curveId, plain.degree, plain.knots, plain.points, plain.weights);
 
     if (samples.length >= MAX_ADAPTIVE_POINTS) break;
 
@@ -1175,23 +1156,23 @@ function fitRunToNurbs(
 /** Elevate a single-span polynomial Bezier curve of degree 1 or 2 to degree `targetDeg` (<= 3). */
 function elevatePolynomialCurve(curve: Curve, targetDeg: number): Curve {
   if (curve.degree === targetDeg) return curve;
-  if (curve.degree === 1 && curve.controlPoints.length === 2) {
+  if (isLineCurve(curve)) {
     const a = curve.controlPoints[0], b = curve.controlPoints[1];
     if (targetDeg === 2) {
       const m: Point = midpoint3(a, b);
-      return { kind: 'curve', id: curve.id, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[...a], m, [...b]], weights: [1, 1, 1] };
+      return makeCurve(curve.id, 2, [0, 0, 0, 1, 1, 1], [[...a], m, [...b]], [1, 1, 1]);
     }
     if (targetDeg === 3) {
       const p1: Point = [(2 * a[0] + b[0]) / 3, (2 * a[1] + b[1]) / 3, (2 * a[2] + b[2]) / 3];
       const p2: Point = [(a[0] + 2 * b[0]) / 3, (a[1] + 2 * b[1]) / 3, (a[2] + 2 * b[2]) / 3];
-      return { kind: 'curve', id: curve.id, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[...a], p1, p2, [...b]], weights: [1, 1, 1, 1] };
+      return makeCurve(curve.id, 3, [0, 0, 0, 0, 1, 1, 1, 1], [[...a], p1, p2, [...b]], [1, 1, 1, 1]);
     }
   }
   if (curve.degree === 2 && curve.controlPoints.length === 3 && targetDeg === 3) {
     const [p0, p1, p2] = curve.controlPoints;
     const q1: Point = [(p0[0] + 2 * p1[0]) / 3, (p0[1] + 2 * p1[1]) / 3, (p0[2] + 2 * p1[2]) / 3];
     const q2: Point = [(2 * p1[0] + p2[0]) / 3, (2 * p1[1] + p2[1]) / 3, (2 * p1[2] + p2[2]) / 3];
-    return { kind: 'curve', id: curve.id, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[...p0], q1, q2, [...p2]], weights: [1, 1, 1, 1] };
+    return makeCurve(curve.id, 3, [0, 0, 0, 0, 1, 1, 1, 1], [[...p0], q1, q2, [...p2]], [1, 1, 1, 1]);
   }
   // Multi-span degree 2 -> refit densely as degree 3
   const [t0, t1] = curveDomain(curve);
@@ -1199,10 +1180,10 @@ function elevatePolynomialCurve(curve: Curve, targetDeg: number): Curve {
   const n = Math.max(8, curve.controlPoints.length * 2);
   const pts: PlainPoint[] = Array.from({ length: n + 1 }, (_, i) => {
     const p = at(i === n ? t1 : t0 + (t1 - t0) * i / n);
-    return [p[0], p[1], p[2]];
+    return clone3(p);
   });
   const fit = interpolateCurvePlain(pts, targetDeg);
-  return { kind: 'curve', id: curve.id, degree: fit.degree, knots: fit.knots, controlPoints: fit.points, weights: fit.weights };
+  return makeCurve(curve.id, fit.degree, fit.knots, fit.points, fit.weights);
 }
 
 /** Join contiguous NURBS curves C0-clamped into one valid composite NURBS curve. */
@@ -1254,7 +1235,7 @@ function joinNurbsCurvesC0(curves: readonly Curve[], id: string): Curve {
   }
 
   for (let m = 0; m < targetDeg + 1; m++) knots.push(1);
-  return { kind: 'curve', id, degree: targetDeg, knots, controlPoints, weights };
+  return makeCurve(id, targetDeg, knots, controlPoints, weights);
 }
 
 /**
@@ -1278,14 +1259,14 @@ export function projectCurvesOntoFaces(input: ProjectCurveInput): ProjectCurveRe
   let basis: { readonly e1: Point; readonly e2: Point } | null = null;
   if (input.mode === 'along-direction') {
     const rawDir = input.direction;
-    if (!rawDir || rawDir.length !== 3 || !rawDir.every(v => typeof v === 'number' && Number.isFinite(v))) {
+    if (!rawDir || rawDir.length !== 3 || !rawDir.every(v => isFiniteNum(v))) {
       throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_DIRECTION', 'along-direction mode requires a finite direction vector [x, y, z].');
     }
     const dLen = len(rawDir);
     if (!(dLen > 1e-12)) {
       throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_DIRECTION', 'projection direction vector must be non-zero.');
     }
-    dir = [rawDir[0] / dLen, rawDir[1] / dLen, rawDir[2] / dLen];
+    dir = div3(rawDir, dLen);
     basis = orthonormalBasis(dir);
   }
 

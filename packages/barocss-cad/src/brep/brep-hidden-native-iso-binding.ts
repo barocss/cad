@@ -5,6 +5,8 @@ import { validateCurve, validateSurface } from '../core/math.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import { dist } from '../core/vec3.js';
 
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
 export const RECTANGULAR_ISO_LIMITS = Object.freeze({ work: 2000000, topologyRecords: 16384, referenceEntries: 32768, integerBits: 8192, idCharacters: 256 });
 export class NativeIsoBudgetError extends Error { constructor(detail: string) { super(detail); this.name = 'NativeIsoBudgetError'; } }
 export type Direction = 1 | -1;
@@ -138,7 +140,7 @@ export function createRectangularIsoBinder() {
     const uses = new Map<string, BrepCoedge[]>();
     for (const use of b.coedges) {
       if (!id(use.edge) || !id(use.loop) || !id(use.next) || !id(use.prev) || (use.twin !== null && !id(use.twin)) || !validSense(use.sense)) return;
-      const row = uses.get(use.edge); if (row) row.push(use); else uses.set(use.edge, [use]);
+      appendToMapArray(uses, use.edge, use);
     }
     // Reverse ownership indexes preserve duplicate references instead of hiding ambiguity.
     let references = 0;
@@ -157,7 +159,7 @@ export function createRectangularIsoBinder() {
       const result = new Map<string, T[]>();
       for (const value of values) for (const key of refs(value)) {
         if (!id(key)) return;
-        const row = result.get(key); if (row) row.push(value); else result.set(key, [value]);
+        appendToMapArray(result, key, value);
       }
       return result;
     };

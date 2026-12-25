@@ -7,8 +7,7 @@
  *  3. Fillet-Aware Pre-Filleted Wall Draft implementing automatic un-fillet -> draft -> re-fillet
  *     with G1/G2 continuity preservation and strict B-rep validation (`draftPreFilletedWalls`).
  */
-import {
-  BrepError,
+import { BrepError,
   buildBrep,
   checkBrep,
   lineCurve,
@@ -20,8 +19,7 @@ import {
   type BrepEdge,
   type BrepFace,
   type BrepFaceInput,
-  type BrepLoop,
-} from '../brep/brep-core.js';
+  type BrepLoop, isLineCurve, flipSense } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -31,7 +29,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg, len2 } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg, len2, sub2 } from '../core/vec3.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -428,7 +426,7 @@ function projectTo2D(p: Point, o3: Point, e1: Point, e2: Point): XY {
 }
 
 function liftTo3D(xy: XY, s: number, o3: Point, e1: Point, e2: Point, d: Point): Point {
-  return addScaled(add(o3, add(scale(e1, xy[0]), scale(e2, xy[1]))), d, s);
+  return addScaled(add(o3, addScaled(scale(e1, xy[0]), e2, xy[1])), d, s);
 }
 
 function evalPartingSFromSamples(samples2D: readonly { readonly xy: XY; readonly s: number }[], xy: XY): number {
@@ -461,7 +459,7 @@ function orientLoopUses(
 ): { edge: string; sense: 'forward' | 'reversed' }[] {
   return dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0
     ? uses
-    : uses.slice().reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
+    : uses.slice().reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' }));
 }
 
 function surfaceSenseForOutward(surf: Surface, outward: Point): 'forward' | 'reversed' {
@@ -759,7 +757,7 @@ function samplePartingPoints(brep: Brep, options: PartingLineDraftOptions): read
         throw new BrepError('INPUT', `[INVALID_INPUT] No parting edge named '${ref}' found on B-rep.`);
       }
       const [t0, t1] = curveDomain(ed.curve);
-      const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 4 : 24;
+      const steps = isLineCurve(ed.curve) ? 4 : 24;
       for (let i = 0; i <= steps; i++) {
         pts.push(evaluateCurve(ed.curve, t0 + ((t1 - t0) * i) / steps));
       }
@@ -855,7 +853,7 @@ function sampleLoop2D(
     const ed = edgeById.get(ce.edge);
     if (!ed) continue;
     const [t0, t1] = curveDomain(ed.curve);
-    const isStraight = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
+    const isStraight = isLineCurve(ed.curve);
     const steps = isStraight ? 4 : 16;
     for (let k = 0; k < steps; k++) {
       const frac = ce.sense === 'forward' ? k / steps : 1 - k / steps;
@@ -888,16 +886,16 @@ function reparameterizeOffsetRow2D(
     }
     const tDir: XY = [dx / L0, dy / L0];
     const nDir: XY = item.normals2D[0];
-    const uStart = dot2([cStart2D[0] - p0[0], cStart2D[1] - p0[1]], tDir);
-    const uEnd = dot2([cEnd2D[0] - p0[0], cEnd2D[1] - p0[1]], tDir);
+    const uStart = dot2(sub2(cStart2D, p0), tDir);
+    const uEnd = dot2(sub2(cEnd2D, p0), tDir);
     if (!(uEnd - uStart > tol * 10)) {
       throw new BrepError(
         'GEOMETRY',
         `Parting-line draft collapsed or inverted wall '${item.faceName}' at ${levelName} boundary (span=${(uEnd - uStart).toFixed(4)} mm).`,
       );
     }
-    const vStart = dot2([cStart2D[0] - p0[0], cStart2D[1] - p0[1]], nDir);
-    const vEnd = dot2([cEnd2D[0] - p0[0], cEnd2D[1] - p0[1]], nDir);
+    const vStart = dot2(sub2(cStart2D, p0), nDir);
+    const vEnd = dot2(sub2(cEnd2D, p0), nDir);
     const dvStart = vStart - (-shifts[0]);
     const dvEnd = vEnd - (-shifts[m - 1]);
     const out: XY[] = new Array(m);
@@ -1012,8 +1010,8 @@ function reparameterizeOffsetRow2D(
 
   const baseStart = evalPolylineAt(sStart);
   const baseEnd = evalPolylineAt(sEnd);
-  const errStart: XY = [cStart2D[0] - baseStart[0], cStart2D[1] - baseStart[1]];
-  const errEnd: XY = [cEnd2D[0] - baseEnd[0], cEnd2D[1] - baseEnd[1]];
+  const errStart: XY = sub2(cStart2D, baseStart);
+  const errEnd: XY = sub2(cEnd2D, baseEnd);
 
   const out: XY[] = new Array(m);
   out[0] = [cStart2D[0], cStart2D[1]];
@@ -1252,7 +1250,7 @@ function extractPrismaticOuterLoop(
     const ed = edgeById.get(ce.edge)!;
     const sideFaces = (facesByEdge.get(ed.id) ?? []).filter(f => f.id !== botCap.id);
     if (sideFaces.length !== 1) return null;
-    const isStraight = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
+    const isStraight = isLineCurve(ed.curve);
     const steps = isStraight ? Math.max(2, samplesPerSegment) : Math.max(4, samplesPerSegment);
     const [t0, t1] = curveDomain(ed.curve);
     const pts: XY[] = [];

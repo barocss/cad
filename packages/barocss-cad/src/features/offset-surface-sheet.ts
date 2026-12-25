@@ -5,16 +5,11 @@
 // surface offsetting to `offsetSurface()` (exact analytic plane/cylinder/sphere/torus and certified
 // NURBS with strict `OFFSET_FOLDS` refusal) while preserving outer and inner hole trim loops.
 import { KernelError, isFrom } from '../core/barocss-error.js';
-import {
-  basis, curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, dot, len, scale, sub, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
+import { basis, curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve } from '../core/math.js';
+import { add, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, div3, clone3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import {
-  buildBrep, checkBrep, nurbsOf as surfaceOfFace,
-  type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import {
   closestSurfacePointUV, fitClampedCurve, fitCompanionCurveInRationalBasis,
   normalizeBrepEdgeNames, partitionSheetShells,
@@ -22,7 +17,7 @@ import {
 } from '../brep/freeform-surface-utils.js';
 import { isOffsetSurfaceError, offsetSurface, type OffsetSurfaceKind } from '../blend/offset-surface.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface OffsetSurfaceSheetOptions {
   readonly id?: string;
@@ -99,7 +94,7 @@ function mapPointOnAnalytic(
     const radial = subScaled(v, analytic.axis, axial);
     const rLen = len(radial);
     if (!(rLen > 1e-12)) return null;
-    const rHat = scale(radial, 1 / rLen);
+    const rHat = div3(radial, rLen);
     const nOut = addScaled(scale(rHat, Math.cos(analytic.halfAngle)), analytic.axis, -Math.sin(analytic.halfAngle));
     return addScaled(point, nOut, analytic.outward * effDist);
   }
@@ -144,14 +139,7 @@ function offsetAnalyticDescriptor(
 }
 
 function cloneCurve(curve: Curve, id: string, controlPoints?: readonly Point[]): Curve {
-  const out: Curve = {
-    kind: 'curve',
-    id,
-    degree: curve.degree,
-    knots: [...curve.knots],
-    controlPoints: (controlPoints ?? curve.controlPoints).map(p => [p[0], p[1], p[2]] as Point),
-    weights: [...curve.weights],
-  };
+  const out: Curve = makeCurve(id, curve.degree, [...curve.knots], (controlPoints ?? curve.controlPoints).map(p => clone3(p) as Point), [...curve.weights]);
   validateCurve(out);
   return out;
 }
@@ -175,7 +163,7 @@ function surfaceIsoCurve(surface: Surface, axis: 'u' | 'v', param: number, id: s
     cps[j] = [hx / hw, hy / hw, hz / hw];
     ws[j] = hw;
   }
-  const out: Curve = { kind: 'curve', id, degree: fixedU ? surface.degreeV : surface.degreeU, knots: [...(fixedU ? surface.knotsV : surface.knotsU)], controlPoints: cps, weights: ws };
+  const out: Curve = makeCurve(id, fixedU ? surface.degreeV : surface.degreeU, [...(fixedU ? surface.knotsV : surface.knotsU)], cps, ws);
   validateCurve(out);
   return out;
 }
@@ -247,7 +235,7 @@ function mapCurveToOffsetSurface(
     }
     const [e0, e1] = curveDomain(iso);
     if (Math.max(dist(evaluateCurve(iso, e0), pinnedStart), dist(evaluateCurve(iso, e1), pinnedEnd)) > Math.max(tol * 20, 1e-3)) return null;
-    const cps = iso.controlPoints.map(p => [p[0], p[1], p[2]] as Point);
+    const cps = iso.controlPoints.map(p => clone3(p) as Point);
     cps[0] = pinnedStart; cps[cps.length - 1] = pinnedEnd;
     const out = { ...iso, id: newCurveId, controlPoints: cps };
     validateCurve(out);
@@ -312,10 +300,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     }
   }
 
-  const vertexById = indexById(opts.brep.vertices);
-  const edgeById = indexById(opts.brep.edges);
-  const loopById = indexById(opts.brep.loops);
-  const coedgeById = indexById(opts.brep.coedges);
+  const { vertices: vertexById, edges: edgeById, loops: loopById, coedges: coedgeById } = brepMaps(opts.brep);
 
   const vertices: BrepVertexInput[] = [];
   const edges: BrepEdgeInput[] = [];
@@ -367,7 +352,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     const localEdgeMap = new Map<string, string>();
 
     const mapPoint = (pt: Point): Point => {
-      if (zeroOffset) return [pt[0], pt[1], pt[2]];
+      if (zeroOffset) return clone3(pt);
       if (off.surfaceKind === 'plane') {
         const shift = sub(off.surface.controlPoints[0][0], srcSurf.controlPoints[0][0]);
         return add(pt, shift);
@@ -494,7 +479,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     for (const f of sh.faces) {
       for (const lp of f.loops) {
         for (const u of lp.uses) {
-          useCounts.set(u.edge, (useCounts.get(u.edge) ?? 0) + 1);
+          incMapCount(useCounts, u.edge);
         }
       }
     }
@@ -516,7 +501,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
   });
   normalizeBrepEdgeNames(brep);
 
-  const strict = checkBrep(brep, { strict: true });
+  const strict = checkBrepStrict(brep);
   if (!strict.valid) {
     throw new OffsetSurfaceSheetError('GEOMETRY', `offset surface failed strict B-rep validation: ${strict.issues[0]}`);
   }

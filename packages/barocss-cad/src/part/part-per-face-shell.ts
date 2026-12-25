@@ -19,6 +19,8 @@ import type { CadPartFeature, Part, Result, Tools } from './part-model.js';
 import { affine, brepOf, movedMass } from './part-runtime.js';
 import { dot } from '../core/vec3.js';
 
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
+
 type ShellWallsFeature = Extract<CadPartFeature, { kind: 'shell-walls' }>;
 
 interface AffineChain {
@@ -124,7 +126,7 @@ export function perFaceShellOperation(
     fail('INPUT', 'Shell join must be sharp or arc.');
   }
   const rawWalls = f.walls;
-  if (!rawWalls || typeof rawWalls !== 'object' || Array.isArray(rawWalls)) {
+  if (!isPlainRecord(rawWalls)) {
     fail('INPUT', 'Per-face Shell needs a wall thickness map keyed by face name.');
   }
   const minT = ExtrudedProfileLimits.minimumLengthMM;

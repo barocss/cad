@@ -6,6 +6,10 @@ import { copyCadData } from '../data-copy.js';
 import type { Curve, Model, Point, Surface } from '../types.js';
 import type { XYPoint } from '../sketch/xy-profile.js';
 
+import { dist2 } from '../core/vec3.js';
+
+import { bilinearSurface } from '../brep/brep-core.js';
+
 export type XYCircleFaceProfile = Extract<XYArcRequest, { kind: 'circle' }>;
 export interface XYCirclePlanarFaceOptions { faceId: string }
 export interface XYCirclePlanarFaceBundle {
@@ -66,8 +70,7 @@ function assemble(construction: XYCircleFaceProfile, faceId: string): { profile:
   const ids = [construction.id, faceId, surfaceId, loopId, seamId, edgeId, pcurveId];
   check(ids.every(id => id.length <= 80) && new Set(ids).size === ids.length, '$ids', 'source/face/Surface/loop/seam/edge/pcurve IDs must be distinct and<=80');
   const [cx, cy] = construction.center, r = construction.radius, x0 = cx - r, x1 = cx + r, y0 = cy - r, y1 = cy + r;
-  const surface: Surface = { kind: 'surface', id: surfaceId, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
-    controlPoints: [[[x0, y0, 0], [x0, y1, 0]], [[x1, y0, 0], [x1, y1, 0]]], weights: [[1, 1], [1, 1]] };
+  const surface: Surface = bilinearSurface(surfaceId, [x0, y0, 0], [x0, y1, 0], [x1, y0, 0], [x1, y1, 0]);
   const spanX = surface.controlPoints[1][0][0] - surface.controlPoints[0][0][0], spanY = surface.controlPoints[0][1][1] - surface.controlPoints[0][0][1];
   check(Number.isFinite(spanX) && spanX > 0 && Number.isFinite(spanY) && spanY > 0, '$surface', 'positive represented native plane spans required');
   // Use the represented Surface axes: ideal2*r can differ by an ULP and put
@@ -134,7 +137,7 @@ export function classifyXYCirclePlanarFacePoint(bundle: XYCirclePlanarFaceBundle
   const validated = validateOwned(snapshot(bundle, '$bundle')), point = snapshot(pointMM, '$point');
   check(Array.isArray(point) && point.length === 3 && point.every(value => typeof value === 'number' && Math.abs(value) <= 10000), '$point', 'finite XYZ tuple within±10000mm required');
   const q = point as Point, { center, radius } = validated.bundle.construction, surface = validated.bundle.geometry.objects[1] as Surface;
-  const distance = Math.hypot(q[0] - center[0], q[1] - center[1]), epsilon = 1e-7;
+  const distance = dist2(q, center), epsilon = 1e-7;
   const classification: XYCirclePlanarFacePointResult['classification'] = Math.abs(q[2]) > epsilon ? 'off-plane'
     : distance < radius - epsilon ? 'inside' : Math.abs(distance - radius) <= epsilon ? 'boundary' : 'outside';
   const origin = surface.controlPoints[0][0];

@@ -1,6 +1,6 @@
 import { equationCurveParameters, evaluateEquationCurve, type EquationCurveCloseMode, type EquationCurveRangeUnit } from '../sketch/equation-curve.js';
 import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
-import { checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepCheckReport, checkBrepStrict } from '../brep/brep-core.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { priorCutRectangle } from './part-prior-rectangular-cut.js';
@@ -13,7 +13,7 @@ import { prismaticMassProperties, brepMassProperties, brepSurfaceArea, type Mass
 import type { FlatPattern } from './part-sheet-types.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { dot, sub, dist2, clamp } from '../core/vec3.js';
+import { dot, sub, dist2, clamp, lenSq, clone3, lineSeg2 } from '../core/vec3.js';
 import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
 import { getSheetFlatPatternProvider } from './part-registry.js';
 import { brepBodies } from './part-shell.js';
@@ -23,6 +23,10 @@ import { CadPartError, CadPartLimits, stepSizeProblem, isRecord, meshArrayOk, sp
 import type { CadPartDim, CadPartPoint2, CadPartLoopSegment, CadPartFeature, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame } from './part-types.js';
 import type { RawNurbsSurface } from '../types.js';
 import { representation, faceMatchesCosmeticName, partOutputId, namedFaceTargetBrep, bounds, type Tools, frameOf, framed } from './part-model-geometry-utils.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 export function collectSnapshotOutputs(
   docFeatures: readonly CadPartFeature[],
@@ -52,7 +56,7 @@ function coaxialHoleAxes(a: HoleAxisSpec | undefined, b: HoleAxisSpec): boolean 
   if (Math.abs(Math.abs(d) - 1) > 1e-6) return false;
   const delta = sub(b.origin, a.origin);
   const proj = dot(delta, b.dir);
-  return dot(delta, delta) - proj * proj <= 1e-10;
+  return lenSq(delta) - proj * proj <= 1e-10;
 }
 
 export function buildHolePart(
@@ -117,9 +121,9 @@ export const carrySheet = (r: Result, from: readonly Part[]): Result =>
 /** A guide given in world coordinates, into a sketch frame's (z along its normal); left as given when it is not well formed (the loft refuses it). */
 function guideInFrame(g: Record<string, unknown>, frame: Frame | undefined): Record<string, unknown> {
   const P = g.controlPoints;
-  if (!frame || !Array.isArray(P) || !P.every(q => Array.isArray(q) && q.length === 3 && q.every(x => typeof x === 'number' && Number.isFinite(x)))) return g;
+  if (!frame || !Array.isArray(P) || !P.every(q => Array.isArray(q) && q.length === 3 && q.every(x => isFiniteNum(x)))) return g;
   const m = frame.m, o = frame.o;
-  return { ...g, controlPoints: (P as number[][]).map(q => { const d = [q[0] - o[0], q[1] - o[1], q[2] - o[2]]; return [0, 1, 2].map(k => m[k] * d[0] + m[3 + k] * d[1] + m[6 + k] * d[2]); }) };
+  return { ...g, controlPoints: (P as number[][]).map(q => { const d = sub(q, o); return [0, 1, 2].map(k => m[k] * d[0] + m[3 + k] * d[1] + m[6 + k] * d[2]); }) };
 }
 const placed = (frame: Frame | undefined, compute: () => Result): (() => Result) =>
   !frame ? compute : () => { const r = compute(); return r.kind === 'solid' ? moveAll(r.parts, frame.m, frame.o) : r; };
@@ -225,7 +229,7 @@ export function sketchOuter(f: Record<string, unknown>, xy: Tools['xy'], fail: T
         const controlPoints = s.controlPoints.map((p, k) => xy(p, `segment ${i} controlPoints[${k}]`));
         if (!Array.isArray(s.knots) || s.knots.some(k => typeof k !== 'number' || !Number.isFinite(k))) fail('INPUT', `segment ${i} knots must be finite numbers`);
         const weights = s.weights === undefined ? undefined : (
-          Array.isArray(s.weights) && s.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+          Array.isArray(s.weights) && s.weights.every(w => isFiniteNum(w) && w > 0)
             ? [...s.weights]
             : fail('INPUT', `segment ${i} weights must be positive finite numbers`)
         );
@@ -292,7 +296,7 @@ export function originalRectangularPrism(reference: unknown, part: Part, t: Tool
   // The evaluated native section, rather than a feature label, proves the primitive's four sides.
   const { segments } = buildProfileLoop(sketch.result.outer);
   if (segments.some(segment => segment.kind !== 'line')
-    || !priorCutRectangle(segments.map(segment => ({ kind: 'line' as const, a: segment.start, b: segment.end })))) return false;
+    || !priorCutRectangle(segments.map(segment => (lineSeg2(segment.start, segment.end))))) return false;
   if (part.solid.kind === 'upright') {
     const slabs = part.solid.solid.slabs;
     return slabs.length === 1 && Number.isFinite(slabs[0].z0) && Number.isFinite(slabs[0].z1) && slabs[0].z0 < slabs[0].z1
@@ -480,7 +484,7 @@ export function surfaceAreaOf(output: CadPartOutput): number { const st = stateO
  * An output's L0 validation (checkBrep with `strict`): topology, edges on their surfaces, loops that do not cross, no
  * slivers, tolerances under the cap. Worked out once; an imported STEP body is reported here rather than refused.
  */
-export function checkOutput(output: CadPartOutput): BrepCheckReport { const st = stateOf(output); return st.validated ??= checkBrep(output.brep, { strict: true }); }
+export function checkOutput(output: CadPartOutput): BrepCheckReport { const st = stateOf(output); return st.validated ??= checkBrepStrict(output.brep); }
 /** Binary or named-face ASCII STL of an output's display tessellation. */
 export function exportStl(
   output: CadPartOutput,
@@ -570,8 +574,8 @@ type RawNurbsCurve = { readonly degree: number; readonly knots: readonly number[
 export function cloneCurve(raw: RawNurbsCurve, id = 'path'): Curve {
   const srcPoints = raw.controlPoints, n = srcPoints.length;
   const controlPoints: Point[] = new Array(n);
-  for (let i = 0; i < n; i++) { const p = srcPoints[i]; controlPoints[i] = [p[0], p[1], p[2]]; }
-  return { kind: 'curve', id, degree: raw.degree, knots: raw.knots.slice(), controlPoints, weights: raw.weights.slice() };
+  for (let i = 0; i < n; i++) { const p = srcPoints[i]; controlPoints[i] = clone3(p); }
+  return makeCurve(id, raw.degree, raw.knots.slice(), controlPoints, raw.weights.slice());
 }
 
 /** Deep-copy a NURBS surface's numeric knot vectors, control point grid, and weight grid without structuredClone overhead. */
@@ -580,11 +584,11 @@ export function cloneSurface(raw: RawNurbsSurface, id = 'surface'): Surface {
   const controlPoints: Point[][] = new Array(nu);
   for (let i = 0; i < nu; i++) {
     const srcRow = srcGrid[i], nv = srcRow.length, row: Point[] = new Array(nv);
-    for (let j = 0; j < nv; j++) { const p = srcRow[j]; row[j] = [p[0], p[1], p[2]]; }
+    for (let j = 0; j < nv; j++) { const p = srcRow[j]; row[j] = clone3(p); }
     controlPoints[i] = row;
   }
   const srcWeights = raw.weights, nw = srcWeights.length;
   const weights: number[][] = new Array(nw);
   for (let i = 0; i < nw; i++) weights[i] = srcWeights[i].slice();
-  return { kind: 'surface', id, degreeU: raw.degreeU, degreeV: raw.degreeV, knotsU: raw.knotsU.slice(), knotsV: raw.knotsV.slice(), controlPoints, weights };
+  return makeSurface(id, raw.degreeU, raw.degreeV, raw.knotsU.slice(), raw.knotsV.slice(), controlPoints, weights);
 }

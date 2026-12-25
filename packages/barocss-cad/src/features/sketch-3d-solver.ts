@@ -9,7 +9,7 @@ import {
   type Patch,
 } from '../intersect/surface-intersection.js';
 import { averagedKnots, interpolateCurvePlain } from './fit-plain.js';
-import { dist, clamp, midpoint3, add, sub, dot } from '../core/vec3.js';
+import { dist, clamp, midpoint3, add, sub, dot, div3 } from '../core/vec3.js';
 
 export type Sketch3DEndpoint = 'start' | 'end';
 
@@ -256,7 +256,7 @@ function vLen(a: Point): number {
 function vNorm(a: Point): Point {
   const len = vLen(a);
   if (len <= 1e-15) return [0, 0, 0];
-  return [a[0] / len, a[1] / len, a[2] / len];
+  return div3(a, len);
 }
 
 function vDist(a: Point, b: Point): number {

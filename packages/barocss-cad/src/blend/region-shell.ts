@@ -15,7 +15,7 @@
 // on the face glued to it), the slabs are those of the extended body — the region's run out past the opening — and the
 // shell is the original body within them. Refused by name: a sharp edge between two regions, a plane that does not
 // bound the body beside a region, a face of another kind, an opened face beside a region that is not a plane.
-import { BrepError, buildBrep, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, buildBrep, nurbsOf, type Brep, type BrepFace, isLineCurve, brepEdgeMaps, flipSense, brepInput, brepGeometry, orientSense, isForward, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
@@ -26,17 +26,19 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { grownRegion, joined } from './general-shell.js';
 import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE, type OffsetCavityReport } from './offset-cavity.js';
 import { tryStackedLoftShell } from './stacked-loft-shell.js';
-import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
+import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, solveDenseLinearMulti, lenSq, clone3, lineSeg2 } from '../core/vec3.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 const TAU = 2 * Math.PI;
 const wrapAngle = (a: number) => ((a % TAU) + TAU) % TAU;
 const ringsOfRegions = (rs: readonly CurveRegion2[]) => rs.flatMap(r => [r.outer, ...r.holes]);
 
-const refuse = (detail: string, diagnostic?: KernelDiagnostic): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`, undefined, undefined, diagnostic); };
+const refuse = (detail: string, diagnostic?: KernelDiagnostic): never => { brepGeometry(`CAPABILITY: shell: ${detail}`, undefined, undefined, diagnostic); };
 /** How far a slab reaches out of the body, in walls (the slab route's). */
 const OUT = 1.37;
 
@@ -45,12 +47,7 @@ export function regionShellWithReport(body: Brep, t: number, open: ReadonlySet<s
   try { return shellBy(body, t, open, id); }
   catch (cause) {
     if (cause instanceof BrepError && (cause.code === 'INPUT' || /CAPABILITY: shell:/.test(cause.message))) throw cause;
-    return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`, {
-      diagnosticCode: 'SHELL_NOT_CLOSED',
-      measured: t,
-      unit: 'mm',
-      recoveryHint: 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.',
-    });
+    return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`, makeDiagnostic('SHELL_NOT_CLOSED', undefined, 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.', t, undefined, 'mm'));
   }
 }
 
@@ -108,12 +105,7 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
   // When finite planar slabs exist (e.g. pockets/steps), `wall` may also enclose an external air pocket outside `body`,
   // so intersect `body` with `wall` to keep only true interior cavities.
   const noHollow = (): never => {
-    throw new BrepError('INPUT', `PARAMETER: [WALL_TOO_THIN] shell: a wall of ${t} mm leaves no hollow inside this body`, undefined, undefined, {
-      diagnosticCode: 'WALL_TOO_THIN',
-      measured: t,
-      unit: 'mm',
-      recoveryHint: 'Use a smaller Wall thickness so an interior cavity remains.',
-    });
+    brepInput(`PARAMETER: [WALL_TOO_THIN] shell: a wall of ${t} mm leaves no hollow inside this body`, undefined, undefined, makeDiagnostic('WALL_TOO_THIN', undefined, 'Use a smaller Wall thickness so an interior cavity remains.', t, undefined, 'mm'));
   };
   if (!open.size && !parts.planarSlabs.length) {
     const voids = wall.bodies.flatMap(b => b.shells.slice(1));
@@ -138,8 +130,8 @@ function voidSolid(b: Brep, shellId: string, id: string): Brep {
     source: { family: 'shell', id },
     vertices: b.vertices.filter(v => usedVerts.has(v.id)).map(v => ({ id: v.id, point: v.point, tolerance: v.tolerance })),
     edges: edges.map(e => ({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] as [string, string], tolerance: e.tolerance, ...(e.name === undefined ? {} : { name: e.name }) })),
-    bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: faces.map(f => ({ id: f.id, surface: f.surface as Surface, sense: (f.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed', ...(f.name === undefined ? {} : { name: f.name }),
-      loops: f.loops.map(lid => { const l = loops.get(lid)!; return { kind: l.kind, uses: [...l.coedges].reverse().map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: (c.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }; }) }; }) })) }] }],
+    bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: faces.map(f => ({ id: f.id, surface: f.surface as Surface, sense: (flipSense(f.sense)) as 'forward' | 'reversed', ...(f.name === undefined ? {} : { name: f.name }),
+      loops: f.loops.map(lid => { const l = loops.get(lid)!; return { kind: l.kind, uses: [...l.coedges].reverse().map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: (flipSense(c.sense)) as 'forward' | 'reversed' }; }) }; }) })) }] }],
   });
 }
 
@@ -176,8 +168,8 @@ function planarFaceRegion2D(
       const c = coedges.get(cid)!, edge = edges.get(c.edge)!, curve = edge.curve;
       const [t0, t1] = curveDomain(curve);
       const p0 = evaluateCurve(curve, t0), pm = evaluateCurve(curve, (t0 + t1) / 2), p1 = evaluateCurve(curve, t1);
-      const s = c.sense === 'forward' ? p0 : p1, e = c.sense === 'forward' ? p1 : p0;
-      if (curve.degree === 1 && curve.controlPoints.length === 2) {
+      const s = isForward(c) ? p0 : p1, e = isForward(c) ? p1 : p0;
+      if (isLineCurve(curve)) {
         segs.push({ kind: 'line', a: to2(s), b: to2(e), tag: c.edge });
         continue;
       }
@@ -268,7 +260,7 @@ function planarSlabOf(P: PlanarSlabSpec, t: number, size: number, id: string): B
   );
   const prism = brepFromPrismatic(prismaticExtrude(ringsOfRegions(grown), -t, OUT * t), { id });
   const { e1, e2, n, o } = P;
-  return transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [o[0], o[1], o[2]] });
+  return transformBrep(prism, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: clone3(o) });
 }
 
 /**
@@ -279,7 +271,7 @@ function planarSlabOf(P: PlanarSlabSpec, t: number, size: number, id: string): B
 function partsOf(body: Brep, open: ReadonlySet<string>) {
   let size = 1;
   for (const v of body.vertices) for (const x of v.point) size = Math.max(size, Math.abs(x));
-  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(body);
   const kept = body.faces.filter(f => !(f.name && open.has(f.name))), keptIds = new Set(kept.map(f => f.id));
   const facesOf = new Map<string, BrepFace[]>();
   const coedgeFaceUse = new Map<string, { face: BrepFace; forward: boolean }[]>();
@@ -287,7 +279,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     const c = coedges.get(cid)!, e = c.edge;
     facesOf.set(e, [...(facesOf.get(e) ?? []), f]);
     const list = coedgeFaceUse.get(e) ?? [];
-    list.push({ face: f, forward: c.sense === 'forward' });
+    list.push({ face: f, forward: isForward(c) });
     coedgeFaceUse.set(e, list);
   }
   const angles = edgeAngles(body, keptIds), planes = new Map(kept.map(f => [f.id, planeOf(f)])), offsetable = new Map(kept.map(f => [f.id, offsetFace(body, f)]));
@@ -386,11 +378,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     }
     for (const f of fs) if (!offsetable.get(f.id)) {
       const faceId = f.name ?? f.id;
-      refuse(`[SHELL_FACE_KIND] face ${faceId} is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet`, {
-        diagnosticCode: 'SHELL_FACE_KIND',
-        entityIds: [faceId],
-        recoveryHint: `Shell cannot offset face ${faceId} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
-      });
+      refuse(`[SHELL_FACE_KIND] face ${faceId} is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet`, makeDiagnostic('SHELL_FACE_KIND', [faceId], `Shell cannot offset face ${faceId} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`));
     }
     for (const f of fs) regionOf.set(f.id, regions.length);
     regions.push(new Set(fs.map(f => f.id)));
@@ -448,19 +436,10 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     const loc: [number, number, number] = [+p[0].toFixed(4), +p[1].toFixed(4), +p[2].toFixed(4)];
     if (flatOne) {
       const flatId = flatOne.name ?? flatOne.id;
-      refuse(`[SHELL_PLANE_NOT_BOUNDING] face ${flatId} is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet`, {
-        diagnosticCode: 'SHELL_PLANE_NOT_BOUNDING',
-        entityIds: [flatId],
-        location: loc,
-      });
+      refuse(`[SHELL_PLANE_NOT_BOUNDING] face ${flatId} is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet`, makeDiagnostic('SHELL_PLANE_NOT_BOUNDING', [flatId], undefined, undefined, undefined, undefined, loc));
     }
     const faceA = a.name ?? a.id, faceB = b.name ?? b.id;
-    refuse(`[SHELL_REGIONS_SHARP] faces ${faceA} and ${faceB} of two smooth regions meet at a sharp edge (at ${p.map(x => +x.toFixed(4)).join(', ')}): shelling there is not supported yet`, {
-      diagnosticCode: 'SHELL_REGIONS_SHARP',
-      entityIds: [faceA, faceB],
-      location: loc,
-      recoveryHint: `Two smooth regions meet at a sharp edge near ${loc.join(', ')} mm. Shell does not support this junction.`,
-    });
+    refuse(`[SHELL_REGIONS_SHARP] faces ${faceA} and ${faceB} of two smooth regions meet at a sharp edge (at ${p.map(x => +x.toFixed(4)).join(', ')}): shelling there is not supported yet`, makeDiagnostic('SHELL_REGIONS_SHARP', [faceA, faceB], `Two smooth regions meet at a sharp edge near ${loc.join(', ')} mm. Shell does not support this junction.`, undefined, undefined, undefined, loc));
   }
   const neighbours = (f: BrepFace) => f.loops.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => (facesOf.get(coedges.get(cid)!.edge) ?? []).filter(g => g !== f)));
   return { size, bands, planarSlabs, regions, regionOf, neighbours, concaveRegionEdges };
@@ -469,9 +448,9 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
 /** A plane's band: from t inside it to 1.37 t out, a square of half-side L round the origin's foot. */
 function bandOf(n: Point, o: Point, t: number, L: number, id: string): Brep {
   const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), e2 = cross(n, e1), foot = scale(n, dot(o, n));
-  const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]], ring: CurveSegment2[] = sq.map((a, i) => ({ kind: 'line' as const, a, b: sq[(i + 1) % 4] }));
+  const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]], ring: CurveSegment2[] = sq.map((a, i) => (lineSeg2(a, sq[(i + 1) % 4])));
   const box = brepFromPrismatic(prismaticExtrude([ring], -t, OUT * t), { id });
-  return transformBrep(box, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [foot[0], foot[1], foot[2]] });
+  return transformBrep(box, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: clone3(foot) });
 }
 
 /**
@@ -479,7 +458,7 @@ function bandOf(n: Point, o: Point, t: number, L: number, id: string): Brep {
  * `prismOn` builds valid ruled side surfaces (within validateSurface's 2..16 U control point cap) that glue 1-to-1.
  */
 function splitDenseFaceEdges(body: Brep, f: BrepFace): Brep {
-  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(body);
   const splitMap = new Map<string, { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string }[]>();
   const extraVerts: { id: string; point: Point; tolerance: number }[] = [];
   const usedIds = new Set(f.loops.flatMap(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge)));
@@ -544,7 +523,7 @@ function splitDenseFaceEdges(body: Brep, f: BrepFace): Brep {
               for (const cid of l.coedges) {
                 const c = coedges.get(cid)!, pieces = splitMap.get(c.edge);
                 if (!pieces) { uses.push({ edge: c.edge, sense: c.sense, pcurve: c.pcurve }); continue; }
-                if (c.sense === 'forward') {
+                if (isForward(c)) {
                   for (let i = 0; i < pieces.length; i++) uses.push({ edge: pieces[i].id, sense: c.sense });
                 } else {
                   for (let i = pieces.length - 1; i >= 0; i--) uses.push({ edge: pieces[i].id, sense: c.sense });
@@ -600,8 +579,8 @@ function faceNormalAtPoint(face: BrepFace, p: Point): Point | null {
   for (let iter = 0; iter < 12; iter++) {
     const { P, Su, Sv } = deriv(u, v);
     const r = sub(P, p);
-    if (dot(r, r) < 1e-20) break;
-    const a11 = dot(Su, Su), a12 = dot(Su, Sv), a22 = dot(Sv, Sv);
+    if (lenSq(r) < 1e-20) break;
+    const a11 = lenSq(Su), a12 = dot(Su, Sv), a22 = lenSq(Sv);
     const b1 = -dot(Su, r), b2 = -dot(Sv, r);
     const det = a11 * a22 - a12 * a12;
     if (!(Math.abs(det) > 1e-24)) break;
@@ -615,28 +594,14 @@ function faceNormalAtPoint(face: BrepFace, p: Point): Point | null {
   const raw = cross(Su, Sv);
   if (!(len(raw) > 1e-12)) return null;
   const n = unit(raw);
-  return face.sense === 'forward' ? n : neg(n);
+  return orientSense(n, face.sense);
 }
 
 /** Solve small n×n linear system A * X = B (each row of B is a 3D point) via Gaussian elimination with partial pivoting. */
 function solvePointSystem(A: number[][], B: Point[]): Point[] {
-  const n = A.length;
-  const M = A.map((row, i) => [...row, B[i][0], B[i][1], B[i][2]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    for (let r = col + 1; r < n; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
-    if (Math.abs(M[piv][col]) < 1e-14) throw new Error('singular rational curve interpolation');
-    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
-    const diag = M[col][col];
-    for (let c = col; c < n + 3; c++) M[col][c] /= diag;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const factor = M[r][col];
-      if (factor === 0) continue;
-      for (let c = col; c < n + 3; c++) M[r][c] -= factor * M[col][c];
-    }
-  }
-  return M.map(row => [row[n], row[n + 1], row[n + 2]] as Point);
+  const res = solveDenseLinearMulti(A, B, 1e-14);
+  if (!res) throw new Error('singular rational curve interpolation');
+  return res as Point[];
 }
 
 /** Tangent extension vector along an adjacent face with outward normal `N` onto the parallel plane `d` beyond opening normal `n`. */
@@ -779,43 +744,25 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
   uMin -= pad; uMax += pad; vMin -= pad; vMax += pad;
   const ptOnTop = (u: number, v: number): Point => add(topPlaneOrigin, addScaled(scale(e1, u), e2, v));
   const S = nurbsOf(f);
-  const top: Surface = {
-    kind: 'surface',
-    id: `${id}_top`,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [
+  const top: Surface = makeSurface(`${id}_top`, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [
       [ptOnTop(uMin, vMin), ptOnTop(uMin, vMax)],
       [ptOnTop(uMax, vMin), ptOnTop(uMax, vMax)],
-    ],
-    weights: [[1, 1], [1, 1]],
-  };
+    ], [[1, 1], [1, 1]]);
 
   const sides: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; loops: { kind: 'outer'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
   let k = 0;
   for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
     const c = coedges.get(cid)!, e = edges.get(c.edge)!, C = e.curve, Q = topCurveOf.get(e.id)!;
     // u along the edge, v out along the tangent extension: du × dv faces out of the extension where the face's loop runs with the edge.
-    const surface: Surface = {
-      kind: 'surface',
-      id: `${id}_s${k}`,
-      degreeU: C.degree,
-      degreeV: 1,
-      knotsU: C.knots.slice(),
-      knotsV: [0, 0, 1, 1],
-      controlPoints: C.controlPoints.map((p, idx) => [p, Q.controlPoints[idx]]),
-      weights: C.weights.map(w => [w, w]),
-    };
-    const loop = [{ edge: `b_${e.id}`, sense: 'forward' as const }, { edge: `l_${e.vertices[1]}`, sense: 'forward' as const }, { edge: `t_${e.id}`, sense: 'reversed' as const }, { edge: `l_${e.vertices[0]}`, sense: 'reversed' as const }];
-    const flipped = loop.slice().reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
-    sides.push({ id: `${id}_f${k}`, name: `${f.name}.ext.side${k}`, surface, sense: c.sense, loops: [{ kind: 'outer', uses: c.sense === 'forward' ? loop : flipped }] });
+    const surface: Surface = makeSurface(`${id}_s${k}`, C.degree, 1, C.knots.slice(), [0, 0, 1, 1], C.controlPoints.map((p, idx) => [p, Q.controlPoints[idx]]), C.weights.map(w => [w, w]));
+    const loop = [brepUse(`b_${e.id}`, 'forward'), brepUse(`l_${e.vertices[1]}`, 'forward'), brepUse(`t_${e.id}`, 'reversed'), brepUse(`l_${e.vertices[0]}`, 'reversed')];
+    const flipped = loop.slice().reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' }));
+    sides.push({ id: `${id}_f${k}`, name: `${f.name}.ext.side${k}`, surface, sense: c.sense, loops: [brepOuterLoop(isForward(c) ? loop : flipped)] });
     k++;
   }
   const faceLoops = (pre: string, reverse: boolean) => f.loops.map(lid => {
     const l = loops.get(lid)!, uses = l.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: `${pre}${c.edge}`, sense: c.sense }; });
-    return { kind: l.kind, uses: reverse ? uses.reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' })) : uses };
+    return { kind: l.kind, uses: reverse ? uses.reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' })) : uses };
   });
   return buildBrep({
     source: { family: 'shell', id },
@@ -823,10 +770,10 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
     edges: [
       ...usedEdges.map(e => ({ id: `b_${e}`, curve: { ...edges.get(e)!.curve, id: `${id}_b_${e}`.replace(/[^A-Za-z0-9_-]/g, '_') }, vertices: [`b_${edges.get(e)!.vertices[0]}`, `b_${edges.get(e)!.vertices[1]}`] as [string, string] })),
       ...usedEdges.map(e => ({ id: `t_${e}`, curve: topCurveOf.get(e)!, vertices: [`t_${edges.get(e)!.vertices[0]}`, `t_${edges.get(e)!.vertices[1]}`] as [string, string] })),
-      ...usedVerts.map(v => ({ id: `l_${v}`, curve: { kind: 'curve' as const, id: `${id}_l_${v}`.replace(/[^A-Za-z0-9_-]/g, '_'), degree: 1, knots: [0, 0, 1, 1], controlPoints: [vertices.get(v)!.point, topVert.get(v)!], weights: [1, 1] }, vertices: [`b_${v}`, `t_${v}`] as [string, string] })),
+      ...usedVerts.map(v => ({ id: `l_${v}`, curve: makeCurve(`${id}_l_${v}`.replace(/[^A-Za-z0-9_-]/g, '_'), 1, [0, 0, 1, 1], [vertices.get(v)!.point, topVert.get(v)!], [1, 1]), vertices: [`b_${v}`, `t_${v}`] as [string, string] })),
     ],
     bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: [
-      { id: `${id}_base`, surface: S, sense: (f.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed', loops: faceLoops('b_', true) },
+      { id: `${id}_base`, surface: S, sense: (flipSense(f.sense)) as 'forward' | 'reversed', loops: faceLoops('b_', true) },
       { id: `${id}_top`, name: `${f.name}.ext`, surface: top, sense: 'forward', loops: faceLoops('t_', false) },
       ...sides,
     ] }] }],

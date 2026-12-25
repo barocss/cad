@@ -1,4 +1,4 @@
-import { add, clamp as clampNumber, cross, dist, dot, len, scale, solveDenseLinear, sub, unit, addScaled, subScaled, dotSub, neg, triCross } from '../core/vec3.js';
+import { add, clamp as clampNumber, cross, dist, dot, len, scale, solveDenseLinear, sub, unit, addScaled, subScaled, dotSub, neg, triCross, unitCross, div3, lenSq, clone3 } from '../core/vec3.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
 import { symmetricEigen3 } from '../core/section-properties.js';
 import type { Point, Surface } from '../types.js';
@@ -30,8 +30,8 @@ export function safeUnitVec(v: Point): Point | null {
 
 export function orthonormalBasisFromAxis(axis: Point): { readonly u: Point; readonly v: Point } {
   const ref: Point = Math.abs(axis[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-  const u = unit(cross(axis, ref));
-  const v = unit(cross(axis, u));
+  const u = unitCross(axis, ref);
+  const v = unitCross(axis, u);
   return { u, v };
 }
 
@@ -50,7 +50,7 @@ export function jacobiSymmetric3x3(mat: readonly [readonly [number, number, numb
     mat[2][0], mat[2][1], mat[2][2],
   ]);
   return {
-    values: [values[0], values[1], values[2]],
+    values: clone3(values),
     vectors: [
       [vectors[0], vectors[3], vectors[6]],
       [vectors[1], vectors[4], vectors[7]],
@@ -219,7 +219,7 @@ export function tryFitSphere(samples: readonly SampledSurfacePoint[], toleranceM
   for (let i = 0; i < samples.length; i++) {
     const d = sub(samples[i].point, centroid);
     const row = [2 * d[0], 2 * d[1], 2 * d[2], 1];
-    const rhs = dot(d, d);
+    const rhs = lenSq(d);
     for (let r = 0; r < 4; r++) {
       atb[r] += row[r] * rhs;
       for (let c = 0; c < 4; c++) ata[r][c] += row[r] * row[c];
@@ -227,7 +227,7 @@ export function tryFitSphere(samples: readonly SampledSurfacePoint[], toleranceM
   }
   const sol = solveLinearSystem(ata, atb);
   if (!sol) return null;
-  const center: Point = [centroid[0] + sol[0], centroid[1] + sol[1], centroid[2] + sol[2]];
+  const center: Point = add(centroid, sol);
   let sumR = 0;
   for (let i = 0; i < samples.length; i++) {
     sumR += dist(samples[i].point, center);
@@ -243,7 +243,7 @@ export function tryFitSphere(samples: readonly SampledSurfacePoint[], toleranceM
     const err = Math.abs(r - radius);
     if (err > maxErrorMM) maxErrorMM = err;
     sumSq += err * err;
-    if (r > 1e-12) outwardVote += dot(samples[i].normal, scale(radial, 1 / r));
+    if (r > 1e-12) outwardVote += dot(samples[i].normal, div3(radial, r));
   }
   if (maxErrorMM > toleranceMM) return null;
   const outward: 1 | -1 = outwardVote >= 0 ? 1 : -1;
@@ -276,7 +276,7 @@ export function fitCylinderWithAxis(
     const axial = scale(axis, dot(rel, axis));
     const radial = sub(rel, axial);
     const rLen = len(radial);
-    if (rLen > 1e-12) outwardVote += dot(samples[i].normal, scale(radial, 1 / rLen));
+    if (rLen > 1e-12) outwardVote += dot(samples[i].normal, div3(radial, rLen));
     const na = Math.abs(dot(samples[i].normal, axis));
     if (na > maxNormalAxisDot) maxNormalAxisDot = na;
   }
@@ -338,7 +338,7 @@ export function tryFitCone(samples: readonly SampledSurfacePoint[], toleranceMM:
   }
   const apexSol = solveLinearSystem(ata, atb);
   if (!apexSol) return null;
-  const apex: Point = [apexSol[0], apexSol[1], apexSol[2]];
+  const apex: Point = clone3(apexSol);
 
   // Cone axis is orthogonal to (n_i - meanNormal).
   let meanNx = 0;
@@ -397,7 +397,7 @@ export function tryFitCone(samples: readonly SampledSurfacePoint[], toleranceMM:
     if (err > maxErrorMM) maxErrorMM = err;
     sumSq += err * err;
     if (radial > 1e-12) {
-      const radialUnit = scale(radialVec, 1 / radial);
+      const radialUnit = div3(radialVec, radial);
       const expectedOutward = addScaled(scale(radialUnit, cosA), axis, -sinA);
       outwardVote += dot(samples[i].normal, expectedOutward);
     }

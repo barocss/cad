@@ -6,6 +6,8 @@ import { lowerCadIR } from './language/lower-model.js';
 import type { Model } from './types.js';
 import type { ExtrusionConstruction } from './document/construction-types.js';
 
+import { isPlainRecord } from './core/kernel-ssot-utils.js';
+
 export type { CadModelAst, CadSourceRange, CadModelIR };
 export type { CadExpression } from './language/source-ast.js';
 export type { CadModelIR1, CadModelIR2, CadResolvedParameter, CadFieldBinding, CadQuantityKind, CadParameterDependency } from './language/semantic-model.js';
@@ -85,7 +87,7 @@ function settleSource3Success(success: Extract<CadCompileResult, { ok: true }>):
 /** Explicit source dialect, original semantic IR and independent native outputs. */
 export function compileCadModel(source: string, options: CadCompileOptions): CadCompileResult {
   if (typeof source !== 'string') return programmingFailure('TYPE', 'Source must be a string');
-  if (!options || typeof options !== 'object' || Array.isArray(options)) return programmingFailure('OPTIONS', 'An explicit sourceVersion option is required');
+  if (!isPlainRecord(options)) return programmingFailure('OPTIONS', 'An explicit sourceVersion option is required');
   const prototype = Object.getPrototypeOf(options), descriptors = Object.getOwnPropertyDescriptors(options), keys = Reflect.ownKeys(options);
   if ((prototype !== Object.prototype && prototype !== null) || keys.length !== 1 || keys[0] !== 'sourceVersion' || !descriptors.sourceVersion || !('value' in descriptors.sourceVersion) || !descriptors.sourceVersion.enumerable || (descriptors.sourceVersion.value !== 0 && descriptors.sourceVersion.value !== 1 && descriptors.sourceVersion.value !== 2 && descriptors.sourceVersion.value !== 3)) return programmingFailure('OPTIONS', 'Only own sourceVersion: 0, 1, 2 or 3 data is supported');
   const result = compileCadStages(source, descriptors.sourceVersion.value as 0 | 1 | 2 | 3);

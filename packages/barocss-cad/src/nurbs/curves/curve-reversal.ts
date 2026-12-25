@@ -9,6 +9,8 @@ import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CurveReversalDiagnosticCode=Object.freeze({INPUT:'INPUT',IDENTITY:'IDENTITY',DOMAIN:'DOMAIN',REPRESENTABILITY:'REPRESENTABILITY',NATIVE:'NATIVE',BINDING:'BINDING',OWNED:'OWNED'} as const);
 export type CurveReversalDiagnosticCode=typeof CurveReversalDiagnosticCode[keyof typeof CurveReversalDiagnosticCode];
 export class CurveReversalError extends KernelError {
@@ -101,7 +103,7 @@ export function reverseCurveGeometryTrusted(original:Curve,options:CurveReversal
 /** Reverse native coefficients by bit-preserving copies; reflect parameters without fitting or snapping. */
 export function reverseCurve(curveInput:Curve,inputOptions:CurveReversalOptions):ReversedCurveResult {
   const curveData=snapshot(curveInput),optionData=snapshot(inputOptions),original=record(curveData,['kind','id','degree','knots','controlPoints','weights'],CurveReversalDiagnosticCode.INPUT) as unknown as Curve,o=record(optionData,['curveId'],CurveReversalDiagnosticCode.INPUT);id(original.id);const curveId=id(o.curveId);requireValue(curveId!==original.id,CurveReversalDiagnosticCode.IDENTITY,'new reversed Curve ID must differ from original');const options:CurveReversalOptions={curveId};
-  requireValue(original.kind==='curve'&&Number.isInteger(original.degree)&&original.degree>=1&&original.degree<=3,CurveReversalDiagnosticCode.INPUT,'native degree1..3 Curve required');requireValue(Array.isArray(original.controlPoints)&&original.controlPoints.length>=2&&original.controlPoints.length<=31&&original.controlPoints.every(point=>Array.isArray(point)&&point.length===3&&point.every(value=>typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=10000)),CurveReversalDiagnosticCode.INPUT,'2..31 original poles with authored XYZ±10000mm required');requireValue(Array.isArray(original.knots)&&original.knots.length===original.controlPoints.length+original.degree+1&&original.knots.every(Number.isFinite),CurveReversalDiagnosticCode.INPUT,'finite native knot array of correct length required');
+  requireValue(original.kind==='curve'&&Number.isInteger(original.degree)&&original.degree>=1&&original.degree<=3,CurveReversalDiagnosticCode.INPUT,'native degree1..3 Curve required');requireValue(Array.isArray(original.controlPoints)&&original.controlPoints.length>=2&&original.controlPoints.length<=31&&original.controlPoints.every(point=>Array.isArray(point)&&point.length===3&&point.every(value=>isFiniteNum(value)&&Math.abs(value)<=10000)),CurveReversalDiagnosticCode.INPUT,'2..31 original poles with authored XYZ±10000mm required');requireValue(Array.isArray(original.knots)&&original.knots.length===original.controlPoints.length+original.degree+1&&original.knots.every(Number.isFinite),CurveReversalDiagnosticCode.INPUT,'finite native knot array of correct length required');
   requireValue(original.degree<original.controlPoints.length,CurveReversalDiagnosticCode.INPUT,'native degree must be below the original pole count');
   const geometry=reverseCurveGeometryTrusted(original,options,128),{curve,observations,guards,provenance}=geometry;
   const [a,b]=geometry.domain,originalFile={curve:geometry.original,source:geometry.originalSource,model:geometry.originalModel},file={curve:geometry.curve,source:geometry.source,model:geometry.model};

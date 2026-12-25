@@ -11,6 +11,8 @@ import { copyCadData } from './data-copy.js';
 import type { Curve, Surface, Model, Point } from './types.js';
 import { EXACT_FIELDS_REQUIRED, OWN_RECORD, hasExactOwnFields, isOwnRecord } from './core/own-data.js';
 
+import { isFiniteNum } from './core/kernel-ssot-utils.js';
+
 export interface ConvexPlanarFaceLoop {id:string;edges:Curve[]}
 export interface ConvexPlanarFaceOptions {faceId:string;evaluationId:string;resultIdPrefix:string;orientation:'forward'|'reverse'}
 export interface ConvexPlanarFaceVertex {id:string;point:Point}
@@ -108,7 +110,7 @@ function rebuild(input:ConvexPlanarFaceResult):ConvexPlanarFaceResult {
 export function validateConvexPlanarFace(input:ConvexPlanarFaceResult):ConvexPlanarFaceReport {return copyCadData(rebuild(input).report);}
 /** Exact represented native UV halfspaces. Near-zero nonzero determinants refuse, never snap. */
 export function classifyConvexPlanarFaceUV(input:ConvexPlanarFaceResult,uvInput:[number,number]):ConvexPlanarFaceUVClassification {
-  const query=snapshot(uvInput),face=rebuild(input);check(Array.isArray(query)&&query.length===2&&query.every(value=>typeof value==='number'&&Number.isFinite(value)),'finite native UV pair required');const uv=query as [number,number],axes=buildAffinePlaneAxes(face.plane,LABEL),insideDomain=uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];
+  const query=snapshot(uvInput),face=rebuild(input);check(Array.isArray(query)&&query.length===2&&query.every(value=>isFiniteNum(value)),'finite native UV pair required');const uv=query as [number,number],axes=buildAffinePlaneAxes(face.plane,LABEL),insideDomain=uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];
   if(!insideDomain)return{classification:'outside-domain',uv,pointMM:null,faceNormal:null,halfspaces:[],boundaries:[]};
   const vertices=face.pcurves.map(pcurve=>pcurve.curve.controlPoints[0]),sign=face.report.authoredOrientation==='ccw'?1:-1,halfspaces:number[]=[],boundaryIndices:number[]=[];
   for(let i=0;i<vertices.length;i++){

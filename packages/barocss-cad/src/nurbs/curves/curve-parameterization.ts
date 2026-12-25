@@ -5,6 +5,8 @@ import type { Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CurveParameterizationDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', CONDITIONING: 'CONDITIONING', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type CurveParameterizationDiagnosticCode = typeof CurveParameterizationDiagnosticCode[keyof typeof CurveParameterizationDiagnosticCode];
@@ -84,12 +86,12 @@ function quotient(a: number, b: number): number { const value = finite(a / b); c
 export function buildParameterizedInterpolatingCurve(pointsInput: Point[], optionsInput: CurveParameterizationOptions): CurveParameterizationResult {
   const copied = record(snapshot({ points: pointsInput, options: optionsInput }), ['points', 'options']);
   check(Array.isArray(copied.points) && copied.points.length >= 2 && copied.points.length <= 16 && copied.points.every(point => Array.isArray(point) && point.length === 3
-    && point.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)), CODE.INPUT, '2..16 authored XYZ points within10000mm required');
+    && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)), CODE.INPUT, '2..16 authored XYZ points within10000mm required');
   const points = copied.points as Point[], data = record(copied.options, ['curveId', 'degree', 'method', 'domain', 'maximumMetricEvaluations', 'maximumBasisEvaluations', 'maximumEliminationSteps']);
   const curveId = id(data.curveId);
   check(typeof data.degree === 'number' && Number.isInteger(data.degree) && data.degree >= 1 && data.degree <= 3 && points.length >= data.degree + 1, CODE.INPUT, 'degree1..3 and pointCount>=degree+1 required');
   check(data.method === 'uniform' || data.method === 'chord-length' || data.method === 'centripetal', CODE.INPUT, 'explicit uniform/chord-length/centripetal method required');
-  check(Array.isArray(data.domain) && data.domain.length === 2 && data.domain.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)
+  check(Array.isArray(data.domain) && data.domain.length === 2 && data.domain.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)
     && data.domain[1] > data.domain[0] && Number.isFinite(data.domain[1] - data.domain[0]), CODE.INPUT, 'explicit increasing finite original requested domain within10000 required');
   for (const [field, maximum] of [['maximumMetricEvaluations', 15], ['maximumBasisEvaluations', 256], ['maximumEliminationSteps', 120]] as const)
     check(typeof data[field] === 'number' && Number.isInteger(data[field]) && (data[field] as number) >= 0 && (data[field] as number) <= maximum, CODE.BUDGET, 'integer ' + field + ' within complete native work capacity required');

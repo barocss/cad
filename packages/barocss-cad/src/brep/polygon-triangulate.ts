@@ -1,9 +1,11 @@
-import { BrepError } from './brep-core.js';
+import { BrepError, brepGeometry } from './brep-core.js';
 import { turn, type Triangle } from './brep-planar-boundary.js';
 import type { NativeMeshPreparationGuard } from './tessellate-edges.js';
 import type { XY } from '../types.js';
 import { clamp } from '../core/vec3.js';
 
+
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
 /** Whether y lies on the segment o–x (collinear, within its box). */
@@ -419,7 +421,7 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
 
       if (chosenNode < 0) {
         if (rightwardBridge) return null;
-        throw new BrepError('GEOMETRY', 'A hole is not inside its face boundary');
+        brepGeometry('A hole is not inside its face boundary');
       }
       const chosenPt = bPt[chosenNode];
       eGridInsert(chosenPt, mi);
@@ -615,8 +617,8 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
       const ia = ptIdx[p], ib = ptIdx[u], ic = ptIdx[q];
       const blocker = earBlocker(grid, pts, head, next, ptIdx, ia, ib, ic, eps);
       if (blocker >= 0) {
-        const list = waitingOn.get(blocker);
-        if (list) list.push(u, entryVer); else waitingOn.set(blocker, [u, entryVer]);
+        const w = waitingOn.get(blocker);
+        if (w) w.push(u, entryVer); else waitingOn.set(blocker, [u, entryVer]);
         continue;
       }
       tris.push([ia, ib, ic]);

@@ -1,4 +1,4 @@
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, brepGeometry, isNurbsFace, brepOuterLoop } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { combineMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
@@ -10,8 +10,10 @@ import { loftFramePoint, type LoftCommonFrame } from './loft-common-frame.js';
 import { splitQuadraticGuideExact, staysInSlab } from './loft-three-section-two-guides.js';
 import { twoGuideRectangle } from './loft-two-guide-rectangle.js';
 import type { LoftInput, LoftSectionInput } from './loft.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
-import { midpoint3, add, sub } from '../core/vec3.js';
+import { indexById, indexFieldById, isFiniteNum, incMapCount } from '../core/kernel-ssot-utils.js';
+import { midpoint3, add, sub, lineSeg2 } from '../core/vec3.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 export type TwoGuideProfileFamily = 'rectangle' | 'conic' | 'polygon' | 'mixed';
 type BuiltLoft = { brep: Brep; mass: (density: number) => MassProperties };
@@ -32,7 +34,7 @@ const minRadius = ExtrudedProfileLimits.minimumRadiusMM;
 const SHAPE_EPS = 1e-12;
 
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
-const pointInRange = (p: readonly number[]): boolean => p.length === 3 && p.every(x => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= limit);
+const pointInRange = (p: readonly number[]): boolean => p.length === 3 && p.every(x => isFiniteNum(x) && Math.abs(x) <= limit);
 const turn = (a: XY, b: XY, c: XY) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
 function minimumOnSpan(f: (t: number) => number): number {
@@ -65,7 +67,7 @@ function capPcurve(face: string, edgeId: string, curve: Curve, bounds: { min: XY
     const u = (p[0] - x0) / dx, v = (p[1] - y0) / dy;
     return up ? [u, v, 0] : [v, u, 0];
   });
-  return { kind: 'curve', id: `uv_${face}_${edgeId}`, degree: curve.degree, knots: [...curve.knots], controlPoints, weights: [...curve.weights] };
+  return makeCurve(`uv_${face}_${edgeId}`, curve.degree, [...curve.knots], controlPoints, [...curve.weights]);
 }
 
 function readHeight(section: LoftSectionInput, fail: Fail): number {
@@ -137,7 +139,7 @@ function parseConic(section: LoftSectionInput, index: number, fail: Fail): Parse
   if (!value || typeof value !== 'object' || value.kind !== 'ellipse')
     return fail(`need a full-circle arc or inline ellipse on section ${index + 1}`);
   const pair = (p: unknown, label: string): XY => {
-    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => typeof x === 'number' && Number.isFinite(x)))
+    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => isFiniteNum(x)))
       return fail(`need a finite two-component ellipse ${label} on section ${index + 1}`);
     return [p[0], p[1]];
   };
@@ -224,7 +226,7 @@ function parseMixed(section: LoftSectionInput, index: number, fail: Fail): Parse
   const raw: Piece2D[] = [], src: number[] = [];
   loop.segments.forEach((g, gi) => {
     const from = loop.reversed ? m - 1 - gi : gi;
-    if (g.kind === 'line') { src.push(from); raw.push({ kind: 'line', a: g.start, b: g.end }); return; }
+    if (g.kind === 'line') { src.push(from); raw.push(lineSeg2(g.start, g.end)); return; }
     if (g.kind !== 'arc') return fail(`need a mixed line-and-arc profile on section ${index + 1}`);
     const count = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
     for (let k = 0; k < count; k++) {
@@ -318,21 +320,14 @@ export function buildTwoGuideConicLoft(input: LoftInput, guides: NonNullable<Lof
   for (const k of [0, 1] as const) {
     const endIdx = k === 0 ? 0 : degV;
     for (let i = 0; i < 4; i++) {
-      const curve: Curve = {
-        kind: 'curve', id: ring(k, i), degree: 2, knots: [...quadraticKnots],
-        controlPoints: [patches[i][0][endIdx], patches[i][1][endIdx], patches[i][2][endIdx]],
-        weights: [1, QUARTER_WEIGHT, 1],
-      };
+      const curve: Curve = makeCurve(ring(k, i), 2, [...quadraticKnots], [patches[i][0][endIdx], patches[i][1][endIdx], patches[i][2][endIdx]], [1, QUARTER_WEIGHT, 1]);
       ringCurves[k].push(curve);
       edges.push(edge(ring(k, i), curve, vertex(k, i), vertex(k, i + 1), side(i), `${name}.${k ? 'top' : 'bottom'}`));
     }
   }
   for (let i = 0; i < 4; i++) {
     const controlPoints = railRows[i], degree = controlPoints.length - 1;
-    edges.push(edge(rail(i), {
-      kind: 'curve', id: rail(i), degree, knots: [...(degree === 2 ? quadraticKnots : cubicKnots)],
-      controlPoints, weights: controlPoints.map(() => 1),
-    }, vertex(0, i), vertex(1, i), side(i + 3), side(i)));
+    edges.push(edge(rail(i), makeCurve(rail(i), degree, [...(degree === 2 ? quadraticKnots : cubicKnots)], controlPoints, controlPoints.map(() => 1)), vertex(0, i), vertex(1, i), side(i + 3), side(i)));
   }
 
   const ones = Array(degV + 1).fill(1), midWeights = Array(degV + 1).fill(QUARTER_WEIGHT);
@@ -340,11 +335,7 @@ export function buildTwoGuideConicLoft(input: LoftInput, guides: NonNullable<Lof
     const face = `f0_${i}`;
     return {
       id: face, name: side(i), sense: 'forward',
-      surface: {
-        kind: 'surface', id: face, degreeU: 2, degreeV: degV,
-        knotsU: [...quadraticKnots], knotsV: [...(cubic ? cubicKnots : quadraticKnots)],
-        controlPoints: patches[i], weights: [[...ones], [...midWeights], [...ones]],
-      },
+      surface: makeSurface(face, 2, degV, [...quadraticKnots], [...(cubic ? cubicKnots : quadraticKnots)], patches[i], [[...ones], [...midWeights], [...ones]]),
       loops: sideQuadLoop(face, ring, rail, i),
     };
   });
@@ -371,10 +362,10 @@ function finishTwoGuideLoft(
     faces.push({
       id: face, name: `${name}.${face}`, sense: 'forward',
       surface: capSurface(section.bounds, section.z, face, k === 1),
-      loops: [{ kind: 'outer', uses: Array.from({ length: count }, (_, j) => (k ? j : count - 1 - j)).map(i => ({
+      loops: [brepOuterLoop(Array.from({ length: count }, (_, j) => (k ? j : count - 1 - j)).map(i => ({
         edge: ring(k, i), sense: k ? 'forward' as const : 'reversed' as const,
         pcurve: capPcurve(face, ring(k, i), ringCurves[k][i], section.bounds, k === 1),
-      })) }],
+      })))],
     });
   }
   const brep = buildBrep({ source: { family: 'loft', id }, vertices: [...vertices], edges: [...edges], bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
@@ -393,12 +384,12 @@ function sideQuadLoop(
   rail: (i: number) => string,
   i: number,
 ): BrepFaceInput['loops'] {
-  return [{ kind: 'outer', uses: [
+  return [brepOuterLoop([
     sideUse(face, ring(0, i), 'forward', [0, 0], [1, 0]),
     sideUse(face, rail(i + 1), 'forward', [1, 0], [1, 1]),
     sideUse(face, ring(1, i), 'reversed', [0, 1], [1, 1]),
     sideUse(face, rail(i), 'reversed', [0, 0], [0, 1]),
-  ] }];
+  ])];
 }
 
 function bernsteinWeights(cubic: boolean, t: number): number[] {
@@ -455,7 +446,7 @@ export function buildTwoGuidePolygonLoft(input: LoftInput, guides: NonNullable<L
       if (j === i || j === (i + 1) % n) continue;
       const minTurn = minimumOnSpan(t => turn(qAt(i, t), qAt((i + 1) % n, t), qAt(j, t)));
       if (!Number.isFinite(minTurn) || !(minTurn > 1e-9))
-        throw new BrepError('GEOMETRY', 'loft: two guides polygon sections lose strict convexity between caps');
+        brepGeometry('loft: two guides polygon sections lose strict convexity between caps');
     }
   }
   const cubic = !uniform;
@@ -499,21 +490,14 @@ export function buildTwoGuidePolygonLoft(input: LoftInput, guides: NonNullable<L
   }));
   for (let i = 0; i < n; i++) {
     const controlPoints = railRows[i], degree = controlPoints.length - 1;
-    edges.push(edge(rail(i), {
-      kind: 'curve', id: rail(i), degree, knots: [...(degree === 2 ? quadraticKnots : cubicKnots)],
-      controlPoints, weights: controlPoints.map(() => 1),
-    }, vertex(0, i), vertex(1, i), side(i + n - 1), side(i)));
+    edges.push(edge(rail(i), makeCurve(rail(i), degree, [...(degree === 2 ? quadraticKnots : cubicKnots)], controlPoints, controlPoints.map(() => 1)), vertex(0, i), vertex(1, i), side(i + n - 1), side(i)));
   }
 
   const faces: BrepFaceInput[] = Array.from({ length: n }, (_, i): BrepFaceInput => {
     const face = `f0_${i}`, weights = rows[i].map(() => 1);
     return {
       id: face, name: side(i), sense: 'forward',
-      surface: {
-        kind: 'surface', id: face, degreeU: 1, degreeV: cubic ? 3 : 2,
-        knotsU: [...linearKnots], knotsV: [...(cubic ? cubicKnots : quadraticKnots)],
-        controlPoints: [rows[i], rows[(i + 1) % n]], weights: [weights, [...weights]],
-      },
+      surface: makeSurface(face, 1, cubic ? 3 : 2, [...linearKnots], [...(cubic ? cubicKnots : quadraticKnots)], [rows[i], rows[(i + 1) % n]], [weights, [...weights]]),
       loops: sideQuadLoop(face, ring, rail, i),
     };
   });
@@ -569,7 +553,7 @@ function normalizedLoopMoments(pieces: readonly Bezier2D[], norm: readonly XY[][
 function taggedSides(src: readonly number[], tags: readonly string[] | undefined): string[] | null {
   if (!tags) return null;
   const count = new Map<number, number>(), seen = new Map<number, number>();
-  for (const g of src) count.set(g, (count.get(g) ?? 0) + 1);
+  for (const g of src) incMapCount(count, g);
   return src.map(g => { const k = (seen.get(g) ?? 0) + 1; seen.set(g, k); return count.get(g)! > 1 ? `side[${tags[g]}]#${k}` : `side[${tags[g]}]`; });
 }
 
@@ -629,32 +613,20 @@ export function buildTwoGuideMixedLoft(input: LoftInput, guides: NonNullable<Lof
   const edges: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [];
   [lo, hi].forEach((sec, k) => sec.pieces.forEach((piece, i) => {
     const degU = piece.p.length - 1;
-    const curve: Curve = {
-      kind: 'curve', id: ring(k, i), degree: degU,
-      knots: [...(degU === 1 ? linearKnots : quadraticKnots)],
-      controlPoints: piece.p.map(([x, y]): Point => [x, y, sec.z]),
-      weights: [...piece.w],
-    };
+    const curve: Curve = makeCurve(ring(k, i), degU, [...(degU === 1 ? linearKnots : quadraticKnots)], piece.p.map(([x, y]): Point => [x, y, sec.z]), [...piece.w]);
     ringCurves[k].push(curve);
     edges.push(edge(ring(k, i), curve, vertex(k, i), vertex(k, i + 1), side(i), `${name}.${k ? 'top' : 'bottom'}`));
   }));
   for (let i = 0; i < m; i++) {
     const controlPoints = grids[i][0];
-    edges.push(edge(rail(i), {
-      kind: 'curve', id: rail(i), degree: 2, knots: [...quadraticKnots],
-      controlPoints, weights: [1, 1, 1],
-    }, vertex(0, i), vertex(1, i), side(i + m - 1), side(i)));
+    edges.push(edge(rail(i), makeCurve(rail(i), 2, [...quadraticKnots], controlPoints, [1, 1, 1]), vertex(0, i), vertex(1, i), side(i + m - 1), side(i)));
   }
 
   const faces: BrepFaceInput[] = lo.pieces.map((piece, i): BrepFaceInput => {
     const face = `f0_${i}`, degU = piece.p.length - 1;
     return {
       id: face, name: side(i), sense: 'forward',
-      surface: {
-        kind: 'surface', id: face, degreeU: degU, degreeV: 2,
-        knotsU: [...(degU === 1 ? linearKnots : quadraticKnots)], knotsV: [...quadraticKnots],
-        controlPoints: grids[i], weights: piece.w.map(w => [w, w, w]),
-      },
+      surface: makeSurface(face, degU, 2, [...(degU === 1 ? linearKnots : quadraticKnots)], [...quadraticKnots], grids[i], piece.w.map(w => [w, w, w])),
       loops: sideQuadLoop(face, ring, rail, i),
     };
   });
@@ -687,7 +659,7 @@ function similaritySliceIntegrals(
 
 function exactGeneralMiddleCap(brep: Brep, name: string, z: number, expectedCount: number, normal: 1 | -1): BrepFace | undefined {
   const matches = brep.faces.filter(face => face.name === name), face = matches[0];
-  if (matches.length !== 1 || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+  if (matches.length !== 1 || face.loops.length !== 1 || !isNurbsFace(face)) return;
   const surface = face.surface, plane = faceGeometry(face);
   if (plane.kind !== 'plane' || !same(plane.n, [0, 0, normal]) || plane.o[2] !== z
     || surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2

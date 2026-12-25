@@ -25,6 +25,8 @@ import { writeDxf, type DxfDocument, type DxfWriteOptions, type DxfWriteResult }
 import { evaluateCadPartAsync, snapshotCacheOf, type Cache } from '../part/part-model.js';
 import type { CadPartDocument, CadPartEvaluationOptions, CadPartOutput, CadPartSnapshot } from '../part/part-types.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export type CadWorkerCheckBrepOptions = Parameters<typeof checkBrep>[1];
 
 export const CAD_WORKER_PROTOCOL_ID = 'barocss-cad-worker-rpc';
@@ -810,7 +812,7 @@ export function createCadWorkerClient(
       const detachAbort = attachAbortListener(options.signal, onAbort);
       const timeoutMs = options.timeoutMs ?? clientOptions.defaultTimeoutMs;
       const timerId =
-        typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+        isFiniteNum(timeoutMs) && timeoutMs > 0
           ? setTimeout(() => {
               const job = cleanupJob(jobId);
               if (!job) return;

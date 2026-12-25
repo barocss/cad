@@ -1,11 +1,11 @@
 import type { Point, Surface } from '../types.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
-import { dist } from '../core/vec3.js';
+import { dist, clone3 } from '../core/vec3.js';
 
 /** The left/right Bezier controls at t, including polynomial extrapolation outside [0, 1]. */
 function split(controls: readonly Point[], t: number): { left: Point[]; right: Point[] } {
   const work: Point[] = [];
-  for (const p of controls) work.push([p[0], p[1], p[2]]);
+  for (const p of controls) work.push(clone3(p));
   const left = [work[0]], right = [work[work.length - 1]];
   for (let level = 1; level < work.length; level++) {
     for (let i = 0; i < work.length - level; i++) {
@@ -68,7 +68,7 @@ export function polynomialRunSurface(surface: Surface): Surface {
   const points: Point[][] = [];
   for (const row of surface.controlPoints) {
     const copy: Point[] = [];
-    for (const point of row) copy.push([point[0], point[1], point[2]]);
+    for (const point of row) copy.push(clone3(point));
     points.push(copy);
   }
   if (knotsU) for (let j = 0; j < columns; j++) {

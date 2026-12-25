@@ -11,6 +11,8 @@ import type { Curve, Surface, Model, Point, SurfaceDomain } from '../../types.js
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SurfaceAxisReversalDiagnosticCode = Object.freeze({
   INPUT:'INPUT', AXIS:'AXIS', IDENTITY:'IDENTITY', DOMAIN:'DOMAIN',
   REPRESENTABILITY:'REPRESENTABILITY', NATIVE:'NATIVE', BINDING:'BINDING', OWNED:'OWNED',
@@ -199,7 +201,7 @@ export function reverseSurfaceAxis(surfaceInput:Surface,inputOptions:SurfaceAxis
     &&original.degreeU>=1&&original.degreeU<=3&&original.degreeV>=1&&original.degreeV<=3,CODE.INPUT,'native U/V degrees1..3 Surface required');
   requireValue(Array.isArray(original.controlPoints)&&original.controlPoints.length>=2&&original.controlPoints.length<=16
     &&original.controlPoints.every(row=>Array.isArray(row)&&row.length>=2&&row.length<=16&&row.every(pole=>Array.isArray(pole)
-      &&pole.length===3&&pole.every(value=>typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=10000))),CODE.INPUT,
+      &&pole.length===3&&pole.every(value=>isFiniteNum(value)&&Math.abs(value)<=10000))),CODE.INPUT,
   'axes2..16 and authored XYZ within10000mm required');
   native(()=>validateSurface(original),'original positive open-clamped Surface admission',CODE.INPUT);
   const dimensions=grid(original),domain=surfaceDomain(original);

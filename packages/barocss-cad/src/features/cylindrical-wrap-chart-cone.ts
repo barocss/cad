@@ -1,5 +1,7 @@
 import { chartFailure, isCylindricalWrapChartError, type ChartContext, type ChartCurve, type ChartHomogeneousCubic } from './cylindrical-wrap-chart.js';
 
+import { sub2, clone3 } from '../core/vec3.js';
+
 type Endpoint = 0 | 1;
 type Pair = readonly [bigint, bigint];
 type Triple = readonly [bigint, bigint, bigint];
@@ -107,7 +109,7 @@ function approximateDirection(value: Pair, ctx: ChartContext): [number, number] 
 }
 function candidate(first: readonly Pair[], second: readonly Pair[], endpoints: readonly [Endpoint, Endpoint], ctx: ChartContext): [number, number] {
   const a = approximateDirection(first[endpoints[0] === 0 ? 0 : 5], ctx), b = approximateDirection(second[endpoints[1] === 0 ? 0 : 5], ctx);
-  const out: [number, number] = [a[0] - b[0], a[1] - b[1]];
+  const out: [number, number] = sub2(a, b);
   if (!Number.isFinite(out[0]) || !Number.isFinite(out[1]) || out[0] === 0 && out[1] === 0) chartFailure('UNRESOLVED', 'The outgoing tangent candidate does not separate the edges');
   return out;
 }
@@ -152,7 +154,7 @@ export function certifyChartCone(first: ChartCurve, second: ChartCurve, firstEnd
     const firstSigns = signs(factoredFirst, normal.pair, ctx), secondSigns = signs(factoredSecond, normal.pair, ctx);
     if (firstSigns.sign === secondSigns.sign) chartFailure('UNRESOLVED', 'The two whole-edge cones are not in opposite open half-planes');
     const result: ChartConeCertificate = Object.freeze({ method: 'opposite-strict-bernstein-endpoint-cones', relation: 'projected-images-share-only-prescribed-endpoint', curves: Object.freeze([first.source.id, second.source.id] as const), endpoints,
-      worldEndpoint: Object.freeze([a[0], a[1], a[2]] as const), projectedVertex: tripleText(vertex, ctx),
+      worldEndpoint: Object.freeze(clone3(a)), projectedVertex: tripleText(vertex, ctx),
       normal: Object.freeze({ integers: pairText(normal.pair, ctx), denominator: text(normal.denominator, ctx), candidate: Object.freeze([normalCandidate[0], normalCandidate[1]] as const), origin: normalHint === undefined ? 'outgoing-tangents' : 'hint' }),
       projectionDegree: 6, factoredDegree: 5, wholeOriginalIntervals: true,
       first: side(first, firstProjection, factoredFirst, firstSigns.coefficients, firstSigns.sign, firstEndpoint, ctx), second: side(second, secondProjection, factoredSecond, secondSigns.coefficients, secondSigns.sign, secondEndpoint, ctx),

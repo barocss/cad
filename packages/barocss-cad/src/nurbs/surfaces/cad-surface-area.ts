@@ -7,6 +7,8 @@ import type { Surface, Point, SurfaceDomain } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CadSurfaceAreaDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', REFERENCE: 'REFERENCE', STALE: 'STALE', REGION: 'REGION', REPRESENTABILITY: 'REPRESENTABILITY',
   BUDGET: 'BUDGET', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -147,7 +149,7 @@ function options(input: CadSurfaceAreaOptions, domains: Region): CadSurfaceAreaO
   if (o.region !== null) {
     const r = record(o.region, ['u', 'v'], CODE.REGION);
     for (const axis of ['u', 'v'] as const) check(Array.isArray(r[axis]) && r[axis].length === 2
-      && r[axis].every(value => typeof value === 'number' && Number.isFinite(value))
+      && r[axis].every(value => isFiniteNum(value))
       && r[axis][0] < r[axis][1] && r[axis][0] >= domains[axis][0] && r[axis][1] <= domains[axis][1],
     CODE.REGION, 'finite increasing U/V region inside original domains required');
     const u = r.u as [number, number], v = r.v as [number, number];

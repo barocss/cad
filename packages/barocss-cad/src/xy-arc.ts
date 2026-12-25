@@ -3,6 +3,8 @@ import { copyCadData } from './data-copy.js';
 import type { Curve, Model, Point } from './types.js';
 import type { XYPoint } from './sketch/xy-profile.js';
 
+import { isFiniteNum } from './core/kernel-ssot-utils.js';
+
 export type XYArcRequest = { kind: 'quarter-arc'; id: string; center: XYPoint; radius: number; quadrant: 0 | 1 | 2 | 3 }
   | { kind: 'circle'; id: string; center: XYPoint; radius: number };
 export interface XYArcReport {
@@ -13,7 +15,7 @@ export interface XYArcReport {
 export interface XYArcResult { source: string; sourceVersion: 0; model: Model; curve: Curve; report: XYArcReport }
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, 'XY arc'); }
 function point(value: unknown): XYPoint {
-  check(Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 10000), 'center and poles require two finite XY coordinates within 10000 mm');
+  check(Array.isArray(value) && value.length === 2 && value.every(n => isFiniteNum(n) && Math.abs(n) <= 10000), 'center and poles require two finite XY coordinates within 10000 mm');
   return [value[0] as number, value[1] as number];
 }
 

@@ -1,4 +1,4 @@
-import { checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isLineCurve, isSingleClosedSolid, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
 import { revolveProfile } from '../features/revolve.js';
@@ -9,8 +9,8 @@ import type { Point } from '../types.js';
 import { holeFaceGeometry } from './part-model-geometry-utils.js';
 import type { Tools } from './part-model.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, Part, Result, Solid } from './part-types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
-import { dist, dist2, clamp, len, len2, scale, dot } from '../core/vec3.js';
+import { indexById, addToMapSet } from '../core/kernel-ssot-utils.js';
+import { dist, dist2, clamp, len, len2, scale, dot, div3, cross2, neg } from '../core/vec3.js';
 
 const OBSTRUCTION_MM = 1e-3;
 const PHI_INV = (Math.sqrt(5) - 1) / 2;
@@ -45,7 +45,7 @@ function cross3(a: Point, b: Point): Point {
   return [
     a[1] * b[2] - a[2] * b[1],
     a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
+    cross2(a, b),
   ];
 }
 
@@ -53,7 +53,7 @@ function resolveDrillFaceFrame(planeOrigin: Point, rawNormal: Point): DrillFaceF
   if (!planeOrigin.every(Number.isFinite) || !rawNormal.every(Number.isFinite)) return null;
   const nLen = len(rawNormal);
   if (!(nLen > 1e-12)) return null;
-  const n: Point = [rawNormal[0] / nLen, rawNormal[1] / nLen, rawNormal[2] / nLen];
+  const n: Point = div3(rawNormal, nLen);
   const cardinal = [0, 1, 2].find(i => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
   if (cardinal === 2) {
     const sign = n[2] >= 0 ? 1 : -1;
@@ -97,7 +97,7 @@ function resolveDrillFaceFrame(planeOrigin: Point, rawNormal: Point): DrillFaceF
   const vRaw = cross3(n, uAxis);
   const vLen = len(vRaw);
   if (!(vLen > 1e-12)) return null;
-  const vAxis: Point = [vRaw[0] / vLen, vRaw[1] / vLen, vRaw[2] / vLen];
+  const vAxis: Point = div3(vRaw, vLen);
   const planeDist = dot(planeOrigin, n);
   const frameOrigin: Point = scale(n, planeDist);
   return {
@@ -105,7 +105,7 @@ function resolveDrillFaceFrame(planeOrigin: Point, rawNormal: Point): DrillFaceF
     uAxis,
     vAxis,
     outwardNormal: n,
-    drillDir: [-n[0], -n[1], -n[2]],
+    drillDir: neg(n),
     isPlusZ: false,
   };
 }
@@ -164,9 +164,7 @@ function circleStrictlyInsidePlanarFace(
   margin: number,
 ): boolean {
   if (!face.loops.length) return false;
-  const loopsById = indexById(brep.loops);
-  const coedgesById = indexById(brep.coedges);
-  const edgesById = indexById(brep.edges);
+  const { loops: loopsById, coedges: coedgesById, edges: edgesById } = brepEdgeMaps(brep);
   const minClearanceSq = (radius + margin) ** 2;
   let hasOuter = false;
   const to2D = (p: Point): XY => frame.isPlusZ ? [p[0], p[1]] : projectToFace2D(p, frame.frameOrigin, frame.uAxis, frame.vAxis);
@@ -181,9 +179,9 @@ function circleStrictlyInsidePlanarFace(
       const coedge = coedgesById.get(coedgeId), edge = coedge && edgesById.get(coedge.edge);
       if (!edge) return false;
       const curve = edge.curve;
-      if (curve.degree === 1 && curve.controlPoints.length === 2) {
-        const p0 = coedge.sense === 'forward' ? curve.controlPoints[0] : curve.controlPoints[1];
-        const p1 = coedge.sense === 'forward' ? curve.controlPoints[1] : curve.controlPoints[0];
+      if (isLineCurve(curve)) {
+        const p0 = isForward(coedge) ? curve.controlPoints[0] : curve.controlPoints[1];
+        const p1 = isForward(coedge) ? curve.controlPoints[1] : curve.controlPoints[0];
         const a = to2D(p0), b = to2D(p1);
         poly.push(a);
         if (distSqPointToSegment2(center, a, b) <= minClearanceSq) return false;
@@ -215,7 +213,7 @@ function circleStrictlyInsidePlanarFace(
             if (refineCurveMinDistSq2(eval2D, center, lo, hi) <= minClearanceSq) return false;
           }
         }
-        if (coedge.sense === 'forward') {
+        if (isForward(coedge)) {
           for (let i = 0; i < n; i++) poly.push(pts[i]);
         } else {
           for (let i = n; i > 0; i--) poly.push(pts[i]);
@@ -245,7 +243,7 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
   // Read native geometry without filling a cache on the captured Part.
   const targetId = typeof f.target === 'string' ? f.target.split('/')[0] : at;
   const parent = k.brepOf({ solid: stock.solid }, targetId);
-  if (parent.bodies.length !== 1 || parent.bodies[0].kind !== 'solid' || parent.shells.length !== 1 || !parent.shells[0].closed)
+  if (!isSingleClosedSolid(parent))
     return unsupported();
   const faces = parent.faces.filter(face => face.name === f.face);
   const plane = faces.length === 1 ? holeFaceGeometry(faces[0]) : undefined;
@@ -321,11 +319,11 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
     const placed = transformBrep(tool, { matrix: placementMatrix, offset: entryCenter3D },
       name => name.replaceAll(`${toolId}.side[entry]`, `${at}.entry`).replaceAll(`${toolId}.side[wall]`, `${at}.wall`)
         .replaceAll(`${toolId}.side[point]`, `${at}.point`).replaceAll(`${toolId}.side[axis]`, `${at}.axis`));
-    const toolCheck = checkBrep(placed, { strict: true });
+    const toolCheck = checkBrepStrict(placed);
     if (!toolCheck.valid || toolCheck.topology.length !== 1 || toolCheck.topology[0].shells !== 1 || toolCheck.topology[0].genus !== 0)
       return fail('GEOMETRY', 'Blind drill hole could not form one strict native cutter with a complete conical point.');
     const result = k.boolean(stock.solid, { kind: 'brep', brep: placed }, 'difference', at);
-    const brep = k.brepOf({ solid: result }, at), check = checkBrep(brep, { strict: true });
+    const brep = k.brepOf({ solid: result }, at), check = checkBrepStrict(brep);
     if (!check.valid || check.topology.length !== 1 || check.topology[0].shells !== 1
       || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid')
       return fail('GEOMETRY', 'Blind drill hole did not retain one strict closed solid with a blind conical point.');
@@ -344,9 +342,7 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
     for (const coedge of brep.coedges) {
       const owner = faceByLoop.get(coedge.loop);
       if (!owner) continue;
-      let owners = edgeFaces.get(coedge.edge);
-      if (!owners) { owners = new Set(); edgeFaces.set(coedge.edge, owners); }
-      owners.add(owner.id);
+      addToMapSet(edgeFaces, coedge.edge, owner.id);
     }
     for (const owners of edgeFaces.values()) {
       let touchesPoint = false, touchesWall = false;

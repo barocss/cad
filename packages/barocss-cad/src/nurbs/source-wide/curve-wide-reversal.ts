@@ -5,6 +5,8 @@ import type { Curve, Model } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const WideCurveReversalDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', IDENTITY: 'IDENTITY', DOMAIN: 'DOMAIN', REPRESENTABILITY: 'REPRESENTABILITY',
   BUDGET: 'BUDGET', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -115,7 +117,7 @@ export function reverseCurveWide(curveInput: Curve, inputOptions: CurveReversalO
     CODE.INPUT, 'native degree1..3 Curve required');
   check(Array.isArray(original.controlPoints) && original.controlPoints.length >= 2 && original.controlPoints.length <= 64
     && original.controlPoints.every(point => Array.isArray(point) && point.length === 3
-      && point.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)),
+      && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)),
     CODE.INPUT, '2..64 original poles with authored XYZ±10000mm required');
   check(Array.isArray(original.knots) && original.knots.length <= 70
     && original.knots.length === original.controlPoints.length + original.degree + 1 && original.knots.every(Number.isFinite),

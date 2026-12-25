@@ -1,3 +1,4 @@
+import { isFiniteNum } from './kernel-ssot-utils.js';
 // Safe recursive-descent mathematical & parameter expression parser/evaluator.
 // Evaluates arithmetic, exponentiation, trigonometric, and hyperbolic expressions without eval/Function.
 
@@ -298,7 +299,7 @@ export function evalSafeExpressionAst(
       case 'id': {
         if (Object.hasOwn(scope, node.name)) {
           const v = scope[node.name];
-          return typeof v === 'number' && Number.isFinite(v)
+          return isFiniteNum(v)
             ? { ok: true, value: v }
             : { ok: false, error: `Parameter "${node.name}" has no finite numeric value` };
         }

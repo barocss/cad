@@ -1,5 +1,7 @@
-import { basis, curveDomain, surfaceDomain } from '../core/math.js';
+import { basis, curveDomain, surfaceDomain, makeCurve, makeSurface } from '../core/math.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { div3, clone3 } from '../core/vec3.js';
 
 export interface NurbsSplitCandidate {
   readonly parameter: number;
@@ -72,7 +74,7 @@ export function chooseSplitParameter(knots: readonly number[], degree: number, c
 }
 
 function clonePoint(p: Point): Point {
-  return [p[0], p[1], p[2]];
+  return clone3(p);
 }
 
 function splitHomogeneousSequence(
@@ -141,11 +143,11 @@ function projectStrip(strip: readonly Homogeneous[], rational: boolean): { reado
   for (let i = 0; i < strip.length; i++) {
     const h = strip[i];
     if (!rational) {
-      controlPoints[i] = [h[0], h[1], h[2]];
+      controlPoints[i] = clone3(h);
       weights[i] = 1;
     } else {
       const w = h[3];
-      controlPoints[i] = [h[0] / w, h[1] / w, h[2] / w];
+      controlPoints[i] = div3(h, w);
       weights[i] = w;
     }
   }
@@ -178,22 +180,15 @@ export function splitCurveAtParameterExact(
   const leftProj = projectStrip(leftStrips[0], rational);
   const rightProj = projectStrip(rightStrips[0], rational);
   return [
-    { kind: 'curve', id: leftId, degree: curve.degree, knots: leftKnots, controlPoints: leftProj.controlPoints, weights: leftProj.weights },
-    { kind: 'curve', id: rightId, degree: curve.degree, knots: rightKnots, controlPoints: rightProj.controlPoints, weights: rightProj.weights },
+    makeCurve(leftId, curve.degree, leftKnots, leftProj.controlPoints, leftProj.weights),
+    makeCurve(rightId, curve.degree, rightKnots, rightProj.controlPoints, rightProj.weights),
   ];
 }
 
 /** Exact sub-curve trimmed to closed subinterval `[t0, t1]` within `curve`'s domain via knot insertion. */
 export function trimCurveDomainExact(curve: Curve, t0: number, t1: number, id = curve.id): Curve {
   const [left, right] = curveDomain(curve);
-  let cur: Curve = {
-    kind: 'curve',
-    id,
-    degree: curve.degree,
-    knots: [...curve.knots],
-    controlPoints: curve.controlPoints.map(clonePoint),
-    weights: [...curve.weights],
-  };
+  let cur: Curve = makeCurve(id, curve.degree, [...curve.knots], curve.controlPoints.map(clonePoint), [...curve.weights]);
   const eps = 1e-13 * (right - left);
   if (t0 > left + eps) cur = splitCurveAtParameterExact(cur, Math.min(t0, right - eps), id, id)[1];
   const [, curRight] = curveDomain(cur);
@@ -249,16 +244,7 @@ export function splitSurfaceAtParameterExact(
           weights[i][j] = proj.weights[i];
         }
       }
-      return {
-        kind: 'surface',
-        id,
-        degreeU: surface.degreeU,
-        degreeV: surface.degreeV,
-        knotsU,
-        knotsV: [...surface.knotsV],
-        controlPoints,
-        weights,
-      };
+      return makeSurface(id, surface.degreeU, surface.degreeV, knotsU, [...surface.knotsV], controlPoints, weights);
     };
     return [build(leftStrips, leftKnots, leftId), build(rightStrips, rightKnots, rightId)];
   }
@@ -287,16 +273,7 @@ export function splitSurfaceAtParameterExact(
       controlPoints[i] = proj.controlPoints;
       weights[i] = proj.weights;
     }
-    return {
-      kind: 'surface',
-      id,
-      degreeU: surface.degreeU,
-      degreeV: surface.degreeV,
-      knotsU: [...surface.knotsU],
-      knotsV,
-      controlPoints,
-      weights,
-    };
+    return makeSurface(id, surface.degreeU, surface.degreeV, [...surface.knotsU], knotsV, controlPoints, weights);
   };
   return [build(leftStrips, leftKnots, leftId), build(rightStrips, rightKnots, rightId)];
 }
@@ -351,7 +328,7 @@ export function splitClosedBipolarSurface(surface: Surface, tolerance: number, i
   const um = 0.5 * (u0 + u1);
   const halves = splitSurfaceAtParameterExact(s, 'u', um, `${idPrefix}_a`, `${idPrefix}_b`);
   const snap = (c: Curve): Curve => {
-    const controlPoints = c.controlPoints.map(p => [p[0], p[1], p[2]] as Point);
+    const controlPoints = c.controlPoints.map(p => clone3(p) as Point);
     controlPoints[0] = [poles![0][0], poles![0][1], poles![0][2]];
     controlPoints[controlPoints.length - 1] = [poles![1][0], poles![1][1], poles![1][2]];
     return { ...c, controlPoints };
@@ -391,7 +368,7 @@ export function surfaceIsoCurveExact(surface: Surface, axis: 'u' | 'v', paramete
         weights[j] = hw;
       }
     }
-    return { kind: 'curve', id, degree: surface.degreeV, knots: [...surface.knotsV], controlPoints, weights };
+    return makeCurve(id, surface.degreeV, [...surface.knotsV], controlPoints, weights);
   }
   const { start, values } = basis(surface.knotsV, surface.degreeV, nv, parameter);
   const controlPoints: Point[] = new Array(nu);
@@ -417,5 +394,5 @@ export function surfaceIsoCurveExact(surface: Surface, axis: 'u' | 'v', paramete
       weights[i] = hw;
     }
   }
-  return { kind: 'curve', id, degree: surface.degreeU, knots: [...surface.knotsU], controlPoints, weights };
+  return makeCurve(id, surface.degreeU, [...surface.knotsU], controlPoints, weights);
 }

@@ -1,5 +1,5 @@
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { surfaceDomain } from '../core/math.js';
+import { surfaceDomain, makeCurve } from '../core/math.js';
 import { dot, sub, dotSub } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM } from '../numeric-policy.js';
@@ -11,8 +11,7 @@ const product = (a: readonly number[], b: readonly number[]) => multiplyBernstei
 const rowIndices = [0, 1, 2];
 
 function homogeneousRow(surface: Surface, row: number, from: number, to: number, origin: Point): Homogeneous[] | undefined {
-  const boundary: Curve = { kind: 'curve', id: 'blend-row', degree: 3, knots: surface.knotsV,
-    weights: surface.weights[row], controlPoints: surface.controlPoints[row] };
+  const boundary: Curve = makeCurve('blend-row', 3, surface.knotsV, surface.controlPoints[row], surface.weights[row]);
   const piece = curvePiece(boundary, Math.min(from, to), Math.max(from, to), boundary.id);
   const ordered = from < to ? piece : curveReversed(piece);
   if (ordered.controlPoints.length !== 4 || ordered.weights.some(w => !(w > 0 && Number.isFinite(w)))) return;

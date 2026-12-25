@@ -1,4 +1,4 @@
-import { ownSnapshot, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import {
   ChartContext, chartBox, chartCompareRatios, chartFailure, isCylindricalWrapChartError, splitChartNode,
@@ -61,7 +61,7 @@ interface State {
 interface RootRelation { above: boolean; method: ChartWindingEdgeReceipt['method']; interval: ChartWindingInterval; root?: ChartWindingEdgeReceipt['root']; height: NonNullable<ChartWindingEdgeReceipt['height']> }
 const STATES = new WeakMap<ChartContext, State>(), MAX_USES = 32;
 function wrap(code: ChartCode, detail: string): never { return chartFailure(code, detail); }
-const OWN: OwnSnapshotSpec<ChartCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail: chartFailure, wrap, isRefusal: isCylindricalWrapChartError };
+const OWN: OwnSnapshotSpec<ChartCode> = standardOwnSpec(chartFailure, isCylindricalWrapChartError);
 function stateFor(ctx: ChartContext): State {
   let state = STATES.get(ctx);
   if (!state) {

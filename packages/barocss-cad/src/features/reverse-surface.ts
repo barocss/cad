@@ -4,10 +4,7 @@
 // B-rep validity so downstream Thicken (Normal), Offset Surface, and Trim act on the opposite side.
 import { KernelError } from '../core/barocss-error.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep,
-  type Brep, type BrepFaceInput, type BrepLoopInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
@@ -89,7 +86,7 @@ export function reverseSurfaceSheet(options: ReverseSurfaceSheetOptions): Revers
               const ce = coedgeById.get(cid)!;
               return {
                 edge: ce.edge,
-                sense: ce.sense === 'forward' ? 'reversed' : 'forward',
+                sense: flipSense(ce.sense),
                 ...(ce.pcurve ? { pcurve: ce.pcurve } : {}),
               };
             }),
@@ -99,7 +96,7 @@ export function reverseSurfaceSheet(options: ReverseSurfaceSheetOptions): Revers
           id: f.id,
           ...(f.name ? { name: f.name } : {}),
           surface: f.surface,
-          sense: f.sense === 'forward' ? 'reversed' : 'forward',
+          sense: flipSense(f.sense),
           loops,
         };
       });
@@ -120,7 +117,7 @@ export function reverseSurfaceSheet(options: ReverseSurfaceSheetOptions): Revers
   });
   normalizeBrepEdgeNames(brep);
 
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     throw new ReverseSurfaceError('GEOMETRY', `reversed surface failed strict B-rep check: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }

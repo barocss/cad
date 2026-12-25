@@ -1,6 +1,6 @@
 import { KernelError } from '../core/barocss-error.js';
-import { basis, curveEvaluator, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
+import { basis, curveEvaluator, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, lenSq, lineSeg2 } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { nurbsOf, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
@@ -11,6 +11,8 @@ import { surfaceD1Near } from '../nurbs/surfaces/surface-closest.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { EmbossWrapSketchPlaneHint } from '../brep/emboss-wrap.js';
 import { surfaceNormalOutward, type ProjectCurveMode, type TargetFace } from './project-curve.js';
+
+import { senseSign } from '../brep/brep-core.js';
 
 export type SurfaceEmbossMode = 'emboss' | 'deboss' | 'split-face';
 export type SurfaceEmbossProjection = ProjectCurveMode | 'wrap';
@@ -124,7 +126,7 @@ export function point3DistSq(a: Point, b: Point): number {
 
 export function segmentDistanceSq3(p0: Point, p1: Point, q0: Point, q1: Point): number {
   const u = sub(p1, p0), v = sub(q1, q0), w = sub(p0, q0);
-  const a = dot(u, u), b = dot(u, v), c = dot(v, v), d = dot(u, w), e = dot(v, w);
+  const a = lenSq(u), b = dot(u, v), c = lenSq(v), d = dot(u, w), e = dot(v, w);
   const denom = a * c - b * b;
   let sN: number, sD = denom;
   let tN: number, tD = denom;
@@ -150,7 +152,7 @@ export function segmentDistanceSq3(p0: Point, p1: Point, q0: Point, q1: Point): 
   const sc = Math.abs(sN) < 1e-18 ? 0 : sN / sD;
   const tc = Math.abs(tN) < 1e-18 ? 0 : tN / tD;
   const diff = subScaled(addScaled(w, u, sc), v, tc);
-  return dot(diff, diff);
+  return lenSq(diff);
 }
 
 /** Check sampled closed 3D loops against self-intersection and degenerate collapse. */
@@ -278,14 +280,7 @@ function fitCubicSpline1D(
     coords.push(row);
   }
   const controlPoints: Point[] = coords.map(r => [r[0], r[1], dim >= 3 ? r[2] : 0] as Point);
-  const curve: Curve = {
-    kind: 'curve',
-    id,
-    degree,
-    knots,
-    controlPoints,
-    weights: new Array<number>(nPoles).fill(1),
-  };
+  const curve: Curve = makeCurve(id, degree, knots, controlPoints, new Array<number>(nPoles).fill(1));
   return { curve, coords };
 }
 
@@ -322,14 +317,8 @@ export function fitPairedCubicPieces(
     tryLine = false;
   }
   if (tryLine) {
-    const baseCurve: Curve = {
-      kind: 'curve', id: `${idPrefix}_s0`, degree: 1, knots: [0, 0, 1, 1],
-      controlPoints: [a.p, b.p], weights: [1, 1],
-    };
-    const offCurve: Curve | null = a.pOff && b.pOff ? {
-      kind: 'curve', id: `${idPrefix}_s0_off`, degree: 1, knots: [0, 0, 1, 1],
-      controlPoints: [a.pOff, b.pOff], weights: [1, 1],
-    } : null;
+    const baseCurve: Curve = makeCurve(`${idPrefix}_s0`, 1, [0, 0, 1, 1], [a.p, b.p], [1, 1]);
+    const offCurve: Curve | null = a.pOff && b.pOff ? makeCurve(`${idPrefix}_s0_off`, 1, [0, 0, 1, 1], [a.pOff, b.pOff], [1, 1]) : null;
     return [{ baseCurve, offCurve, uvAt: null, tStart: t0, tEnd: t1 }];
   }
 
@@ -346,22 +335,8 @@ export function fitPairedCubicPieces(
 
     const knots = cBase.knots;
     const degree = cBase.degree;
-    const cOff: Curve | null = wantOff ? {
-      kind: 'curve',
-      id: `${idPrefix}_d${depth}_off`,
-      degree,
-      knots: [...knots],
-      controlPoints: coords.map(r => [r[3], r[4], r[5]] as Point),
-      weights: new Array<number>(nPoles).fill(1),
-    } : null;
-    const uvCurve: Curve | null = fitUv ? {
-      kind: 'curve',
-      id: `${idPrefix}_d${depth}_uv`,
-      degree,
-      knots: [...knots],
-      controlPoints: coords.map(r => [r[wantOff ? 6 : 3], r[wantOff ? 7 : 4], 0] as Point),
-      weights: new Array<number>(nPoles).fill(1),
-    } : null;
+    const cOff: Curve | null = wantOff ? makeCurve(`${idPrefix}_d${depth}_off`, degree, [...knots], coords.map(r => [r[3], r[4], r[5]] as Point), new Array<number>(nPoles).fill(1)) : null;
+    const uvCurve: Curve | null = fitUv ? makeCurve(`${idPrefix}_d${depth}_uv`, degree, [...knots], coords.map(r => [r[wantOff ? 6 : 3], r[wantOff ? 7 : 4], 0] as Point), new Array<number>(nPoles).fill(1)) : null;
 
     // Validate accuracy against dense samples
     const checks = 48;
@@ -418,7 +393,7 @@ export function safeSurfaceNormalOutward(tf: TargetFace, u: number, v: number): 
   const c = cross(r.du, r.dv);
   const l = len(c);
   if (l > 1e-12) {
-    const s = tf.face.sense === 'forward' ? 1 : -1;
+    const s = senseSign(tf.face.sense);
     return [c[0] * s / l, c[1] * s / l, c[2] * s / l];
   }
   // Probe slightly interior from any pole boundary
@@ -500,16 +475,7 @@ function buildOffsetCubicNurbsCell(
     weights.push(rowW);
   }
 
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: deg,
-    degreeV: deg,
-    knotsU,
-    knotsV,
-    controlPoints,
-    weights,
-  };
+  const surface: Surface = makeSurface(id, deg, deg, knotsU, knotsV, controlPoints, weights);
   validateSurface(surface);
 
   const checkEv = surfaceEvaluator(surface);
@@ -803,8 +769,8 @@ export function subdivideInteriorCell<T extends { readonly tfIdx: number; readon
   const splitU = (uHi - uLo) * origNurbs.ku >= (vHi - vLo) * origNurbs.kv;
   const pad2d = Math.max(1e-2, 0.1 * Math.max((uHi - uLo) * origNurbs.ku, (vHi - vLo) * origNurbs.kv));
   const cutSeg: CurveSegment2 = splitU
-    ? { kind: 'line', a: [0.5 * (uLo + uHi) * origNurbs.ku, vLo * origNurbs.kv - pad2d], b: [0.5 * (uLo + uHi) * origNurbs.ku, vHi * origNurbs.kv + pad2d] }
-    : { kind: 'line', a: [uLo * origNurbs.ku - pad2d, 0.5 * (vLo + vHi) * origNurbs.kv], b: [uHi * origNurbs.ku + pad2d, 0.5 * (vLo + vHi) * origNurbs.kv] };
+    ? lineSeg2([0.5 * (uLo + uHi) * origNurbs.ku, vLo * origNurbs.kv - pad2d], [0.5 * (uLo + uHi) * origNurbs.ku, vHi * origNurbs.kv + pad2d])
+    : lineSeg2([uLo * origNurbs.ku - pad2d, 0.5 * (vLo + vHi) * origNurbs.kv], [uHi * origNurbs.ku + pad2d, 0.5 * (vLo + vHi) * origNurbs.kv]);
 
   const pieces = curveFaceRegions(regionRings(sub.region), [cutSeg], baseTol)
     .filter(r => regionInteriorPoint(r) !== null && Math.abs(regionArea(r)) > baseTol * baseTol);

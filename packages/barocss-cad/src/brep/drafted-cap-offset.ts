@@ -1,11 +1,13 @@
 import { faceGeometry } from './analytic-boolean.js';
-import { BrepError, checkBrep, type Brep, type BrepFace, type BrepVertex } from './brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepFace, type BrepVertex, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { dot, len, sub, dist, dotSub, neg } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
 import { capSurface } from './profile-loop-core.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
+
+import { makeSurface } from '../core/math.js';
 
 type Axis = 0 | 1;
 type End = 0 | 1;
@@ -123,7 +125,7 @@ function admittedTaper(brep: Brep, profile: 'taper' | 'box' = 'taper'): Taper | 
     }
     const role = roleOf(corners, base, top);
     const plane = planeOf(face);
-    if (!role || !plane || face.surface.kind !== 'surface') return undefined;
+    if (!role || !plane || !isNurbsFace(face)) return undefined;
     const { axis, end } = role;
     if (!(plane.n[axis] * (end === 0 ? -1 : 1) > 0)) return undefined;
     const key = `${role.axis}:${role.end}`;
@@ -140,7 +142,7 @@ function admittedTaper(brep: Brep, profile: 'taper' | 'box' = 'taper'): Taper | 
     if (![...poles, ...corners].every(p => Math.abs(p[axis] - wallAt(wall, p[2])) <= roundoff)) return undefined;
     walls.set(face.id, wall);
   }
-  if (!caps[0] || !caps[1] || !checkBrep(brep, { strict: true }).valid) return undefined;
+  if (!caps[0] || !caps[1] || !checkBrepStrict(brep).valid) return undefined;
   return { sections: [base, top], caps: [caps[0], caps[1]], walls };
 }
 
@@ -173,7 +175,7 @@ export function draftedCapOffsetFrame(brep: Brep, faceName: string): { anchor: P
 
 function inclinedWall(taper: Taper, face: BrepFace): Wall | undefined {
   const wall = taper.walls.get(face.id);
-  if (!wall || face.surface.kind !== 'surface') return undefined;
+  if (!wall || !isNurbsFace(face)) return undefined;
   const poles = face.surface.controlPoints.flat();
   const coordinates = poles.map(p => p[wall.axis]);
   if (wall.plane.n[2] === 0 || Math.max(...coordinates) - Math.min(...coordinates) <= roundoffAt(poles)) return undefined;
@@ -207,7 +209,7 @@ function sideSurface(id: string, axis: Axis, end: End, base: Section, top: Secti
     const v = ranges[axis][end];
     return axis === 0 ? [v, u, z] : [u, v, z];
   }));
-  return { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: LINEAR_KNOTS, knotsV: LINEAR_KNOTS, controlPoints, weights: [[1, 1], [1, 1]] };
+  return makeSurface(id, 1, 1, LINEAR_KNOTS, LINEAR_KNOTS, controlPoints, [[1, 1], [1, 1]]);
 }
 
 function polesFit(surface: Surface): boolean {
@@ -258,7 +260,7 @@ function offsetCap(brep: Brep, cap: DraftedCap, distance: number): Brep {
   for (const wall of walls.values()) far.ranges[wall.axis][wall.end] = wallAt(wall, z);
   const extent = Math.max(Math.abs(fixed.z), Math.abs(z), ...fixed.ranges.flat().map(Math.abs), ...far.ranges.flat().map(Math.abs));
   // The retained cap's chart can be padded beyond its four trim corners.
-  const fixedFits = opposite.surface.kind === 'surface' && polesFit(opposite.surface);
+  const fixedFits = isNurbsFace(opposite) && polesFit(opposite.surface);
   if (!Number.isFinite(extent) || extent > CadNumericPolicy.coordinateAbs || !fixedFits)
     fail('GEOMETRY', 'the offset exceeds the modeling coordinate range');
   const linear = linearToleranceMM(extent);
@@ -285,7 +287,7 @@ function offsetCap(brep: Brep, cap: DraftedCap, distance: number): Brep {
     }
     const wall = walls.get(face.id);
     if (!wall) return face; // The opposite cap and its own trim are unchanged.
-    if (face.surface.kind === 'surface' && polesFit(face.surface) && chartCovers(face.surface, wall, base, top)) return face;
+    if (isNurbsFace(face) && polesFit(face.surface) && chartCovers(face.surface, wall, base, top)) return face;
     const { axis, end: wallEnd } = wall;
     const sense = wallChartSense(wall);
     const adjusted = { ...face, sense, surface: sideSurface(face.surface.id, axis, wallEnd, base, top) };
@@ -297,7 +299,7 @@ function offsetCap(brep: Brep, cap: DraftedCap, distance: number): Brep {
   const unchanged = opposite.loops[0];
   const coedges = brep.coedges.map(coedge => coedge.loop === unchanged ? coedge : { ...coedge, pcurve: null });
   const result: Brep = { ...brep, vertices, edges, faces, coedges };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) fail('GEOMETRY', `the offset solid is invalid: ${report.issues[0]}`);
   return result;
 }
@@ -410,7 +412,7 @@ function offsetWall(brep: Brep, taper: Taper, face: BrepFace, wall: Wall, distan
   const coedges = brep.coedges.map(coedge => coedge.pcurve && (changedEdges.has(coedge.edge) || changedCharts.has(coedge.loop))
     ? { ...coedge, pcurve: null } : coedge);
   const result: Brep = { ...brep, vertices, edges, faces, coedges };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) fail('GEOMETRY', `the offset solid is invalid: ${report.issues[0]}`);
   return result;
 }
@@ -482,7 +484,7 @@ function certifiedBoxWallOffset(brep: Brep, faceName: string): CertifiedBoxFace 
     const wall = admitted.box.walls.get(face.id), axis = wall?.axis ?? 2;
     const end = wall?.end ?? (face === admitted.box.caps[0] ? 0 : 1), plane = planeOf(face);
     if (!plane || !plane.n.every((value, k) => value === (k === axis ? end === 0 ? -1 : 1 : 0))
-      || face.surface.kind !== 'surface' || !face.surface.controlPoints.every(row => row.every(point => point[axis] === bounds[axis][end])))
+      || !isNurbsFace(face) || !face.surface.controlPoints.every(row => row.every(point => point[axis] === bounds[axis][end])))
       return undefined;
   }
   return admitted;
@@ -603,10 +605,10 @@ function replacementFailure(code: BrepError['code'], detail: string): never {
   throw new BrepError(code, `Replace face: ${detail}`);
 }
 
-const finitePoint = (value: unknown): value is Point => Array.isArray(value) && value.length === 3 && value.every(component => typeof component === 'number' && Number.isFinite(component));
+const finitePoint = (value: unknown): value is Point => Array.isArray(value) && value.length === 3 && value.every(component => isFiniteNum(component));
 
 function replacementPlane({ axis, end }: FaceRole, plane: ReplacementPlane): Plane {
-  if (!plane || typeof plane !== 'object' || Array.isArray(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'
+  if (!isPlainRecord(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'
     || !finitePoint(plane.origin) || !finitePoint(plane.normal)) return replacementFailure('INPUT', 'the reference needs a finite origin and normal.');
   const magnitude = len(plane.normal);
   if (!Number.isFinite(magnitude) || magnitude === 0) return replacementFailure('INPUT', 'the reference normal must have a finite nonzero length.');
@@ -763,7 +765,7 @@ function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis
     if (current !== face && loop.coedges.every(id => !changed.has(uses.get(id)!.edge))) return current;
     const corners = loop.coedges.map(id => {
       const use = uses.get(id)!, edge = edgeById.get(use.edge)!;
-      return point.get(edge.vertices[use.sense === 'forward' ? 0 : 1])!;
+      return point.get(edge.vertices[isForward(use) ? 0 : 1])!;
     });
     const continued = current === face ? wanted : profile.walls.get(current.id)?.plane ?? planeOf(current);
     if (!continued) return refuse('GEOMETRY', 'the original planar support is unavailable.');
@@ -779,7 +781,7 @@ function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis
       if (points.some(p => Math.abs(dotSub(p, support.o, support.n)) > roundoff)) return undefined;
       return { chart: fitted, sense };
     }
-    let fitted = current.surface.kind === 'surface' ? fit(current.surface, current.sense) : undefined;
+    let fitted = isNurbsFace(current) ? fit(current.surface, current.sense) : undefined;
     if (!fitted) {
       const { surface, sense } = replacementFaceSurface(current, profile);
       fitted = fit(surface, sense);
@@ -797,7 +799,7 @@ function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis
     return { ...use, pcurve: { ...curve, id: use.pcurve.id, controlPoints: curve.controlPoints.map(p => uvPoint(chart, p)) } };
   });
   const result: Brep = { ...brep, vertices, edges, faces, coedges };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) return refuse('GEOMETRY', `the replacement solid is invalid: ${report.issues[0]}`);
   return result;
 }

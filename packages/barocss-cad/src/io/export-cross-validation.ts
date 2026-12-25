@@ -26,7 +26,7 @@ import {
 import { solidMassSubset } from './step-internal.js';
 import { exportStep, type StepExportOptions } from './step.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
-import { dist } from '../core/vec3.js';
+import { dist, div3 } from '../core/vec3.js';
 
 export type ExportCrossValidationFormat = 'step' | 'stl' | 'glb';
 
@@ -407,9 +407,9 @@ export function measureBrepsExportMetrics(breps: readonly Brep[]): ExportGeometr
 
   let centroid: [number, number, number];
   if (totalVolume > 1e-12) {
-    centroid = [volMoment[0] / totalVolume, volMoment[1] / totalVolume, volMoment[2] / totalVolume];
+    centroid = div3(volMoment, totalVolume);
   } else if (totalArea > 1e-12) {
-    centroid = [areaMoment[0] / totalArea, areaMoment[1] / totalArea, areaMoment[2] / totalArea];
+    centroid = div3(areaMoment, totalArea);
   } else if (hasBounds) {
     centroid = [
       0.5 * (min[0] + max[0]),

@@ -8,7 +8,9 @@
 import { surfaceDomain, surfaceEvaluator, validateSurface } from '../../core/math.js';
 import { surfaceD1Near } from './surface-closest.js';
 import type { Point, Surface } from '../../types.js';
-import { cross, dot, len, dist, dist2 } from '../../core/vec3.js';
+import { cross, dot, len, dist, dist2, div3, lerp2 } from '../../core/vec3.js';
+
+import { appendToMapArray } from '../../core/kernel-ssot-utils.js';
 
 /** One isocline in the surface's domain: points on n·d = 0 in order, `closed` when it returns to its start. */
 export interface SurfaceIsocline { readonly closed: boolean; readonly uv: readonly (readonly [number, number])[] }
@@ -49,7 +51,7 @@ function bisect(F: Field, a: UV, b: UV, sa: boolean): UV {
   let lo = 0, hi = 1;
   for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (sideOf(fieldAt(F, a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m)) === sa) lo = m; else hi = m; }
   const m = (lo + hi) / 2;
-  return [a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m];
+  return lerp2(a, b, m);
 }
 /** q moved onto n·d = 0 by Newton steps along the field's gradient in the domain (clamped to it). */
 function onIsocline(F: Field, q: UV): UV {
@@ -79,7 +81,7 @@ export function catmullRom(p0: readonly number[], p1: readonly number[], p2: rea
   const t = t1 + s * d12;
   const lerp = (a: readonly number[], b: readonly number[], ta: number, tb: number): UV => {
     const w = (t - ta) / (tb - ta);
-    return [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w];
+    return lerp2(a, b, w);
   };
   const A1 = lerp(p0, p1, t0, t1);
   const A2 = lerp(p1, p2, t1, t2);
@@ -101,7 +103,7 @@ export function surfaceIsoclines(surface: Surface, pull: readonly number[], opti
   validateSurface(surface);
   const l = len(pull);
   if (!(l > 0) || !Number.isFinite(l)) throw new RangeError('surfaceIsoclines: the pull must be a finite, nonzero vector');
-  return traceFieldZero(surface, [pull[0] / l, pull[1] / l, pull[2] / l], undefined, options);
+  return traceFieldZero(surface, div3(pull, l), undefined, options);
 }
 
 /** Trace zero contours `evalFn(u, v) = 0` on `surface`'s domain with exact bisection and adaptive refinement. */
@@ -148,7 +150,7 @@ function traceFieldZero(
     if (ii !== i) q = [us[i], q[1]]; else if (jj !== j) q = [q[0], vs[j]];
     crossing.set(id, q); return q;
   };
-  const links = new Map<number, number[]>(), link = (a: number, b: number) => { for (const [x, y] of [[a, b], [b, a]]) { const l2 = links.get(x); if (l2) l2.push(y); else links.set(x, [y]); } };
+  const links = new Map<number, number[]>(), link = (a: number, b: number) => { for (const [x, y] of [[a, b], [b, a]]) { appendToMapArray(links, x, y); } };
   for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
     // The cell's edges counter-clockwise: bottom, right, top, left; each with a crossing where its corners' sides differ.
     const c = [s(i, j), s(i + 1, j), s(i + 1, j + 1), s(i, j + 1)];

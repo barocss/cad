@@ -1,7 +1,7 @@
 import { add, cross, dot, len, dist, addScaled, dotSub } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
-import { checkBrep, type Brep } from './brep-core.js';
+import { checkBrep, type Brep, isSingleClosedSolid, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { readAffineBoxPlane, readRectangularBox, signedPlaneDistance, type Plane } from './finite-box-binding.js';
 import { completeBindings, readCylinder, retainedChart, sameSupport, type Cylinder, type Sources } from './straight-sweep-cylinder-charts.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -13,7 +13,7 @@ export function straightSweepEndCutCandidate(a: Brep, b: Brep): boolean {
   return a.source.family === 'sweep-curve' && a.bodies.length === 1 && a.bodies[0].kind === 'solid'
     && a.shells.length === 1 && a.faces.length === 4 && a.loops.length === 4 && a.coedges.length === 12
     && a.edges.length === 6 && a.vertices.length === 4 && a.coedges.every(use => use.pcurve)
-    && a.faces.filter(face => face.surface.kind === 'surface' && face.surface.degreeU === 2 && face.surface.degreeV === 1).length === 2
+    && a.faces.filter(face => isNurbsFace(face) && face.surface.degreeU === 2 && face.surface.degreeV === 1).length === 2
     && b.bodies.length === 1 && b.bodies[0].kind === 'solid' && b.shells.length === 1
     && b.faces.length === 6 && b.loops.length === 6 && b.coedges.length === 24 && b.edges.length === 12 && b.vertices.length === 8;
 }
@@ -51,12 +51,12 @@ interface BindingProof {
 /** Common whole-stock, finite-tool and final-topology proof. Selection alone never grants bindings. */
 function prepareBindings(a: Brep, b: Brep, result: Brep, tolerance: number, sources: Sources | undefined): BindingProof | undefined {
   if (!sources?.complete || !straightSweepEndCutCandidate(a, b) || sources.faceSources.size !== 4
-    || result.bodies.length !== 1 || result.bodies[0].kind !== 'solid' || result.shells.length !== 1 || !result.shells[0].closed
+    || !isSingleClosedSolid(result)
     || result.faces.length !== 4 || result.loops.length !== 4 || result.coedges.length !== 12 || result.edges.length !== 6 || result.vertices.length !== 4) return;
-  const size = Math.max(1, geometryScaleMM(a.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])),
+  const size = Math.max(1, geometryScaleMM(a.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])),
     geometryScaleMM(b.vertices.map(vertex => vertex.point)));
   const roundoff = angular * size, allowance = Math.min(1e-7, tolerance) / 8;
-  if (!(allowance >= roundoff) || !a.shells[0].closed || !checkBrep(a, { strict: true }).valid || !checkBrep(result, { strict: true }).valid) return;
+  if (!(allowance >= roundoff) || !a.shells[0].closed || !checkBrepStrict(a).valid || !checkBrepStrict(result).valid) return;
   const box = readRectangularBox(b, roundoff), originalWalls = a.faces.flatMap(face => {
     const wall = readCylinder(face, roundoff); return wall ? [wall] : [];
   }), originalCaps = a.faces.flatMap(face => { const plane = readAffineBoxPlane(face, roundoff); return plane ? [plane] : []; });
@@ -76,7 +76,7 @@ function finishBindings(a: Brep, result: Brep, walls: Cylinder[], caps: Plane[],
   if (!bindings) return;
   const coedges = result.coedges.map(use => use.pcurve ? use : Object.assign({}, use, { pcurve: bindings.get(use.id)! }));
   const rebound = { ...result, coedges };
-  const report = checkBrep(rebound, { strict: true });
+  const report = checkBrepStrict(rebound);
   if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= allowance) return rebound;
 }
 
@@ -91,7 +91,7 @@ export function bindStraightSweepEndCutBindings(a: Brep, b: Brep, result: Brep, 
   let oldCap: Plane | undefined, newCap: Plane | undefined, active: Plane | undefined;
   for (const face of result.faces) {
     const receipt = proof.sources.faceSources.get(face.id);
-    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || !isNurbsFace(face)) return;
     const source = receipt.sources[0], parent = (source.operand === 0 ? native : tool).get(source.faceId);
     const key = `${source.operand}:${source.faceId}`;
     if (!parent || represented.has(key)) return;
@@ -147,7 +147,7 @@ export function bindStraightSweepDisjointBoxBindings(a: Brep, b: Brep, result: B
   const walls: Cylinder[] = [], caps: Plane[] = [], represented = new Set<string>();
   for (const face of result.faces) {
     const receipt = proof.sources.faceSources.get(face.id);
-    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || !isNurbsFace(face)) return;
     const source = receipt.sources[0];
     if (source.operand !== 0 || represented.has(source.faceId)) return;
     represented.add(source.faceId);

@@ -15,11 +15,11 @@ import { assertBoundaryBindings } from './brep-boundary-binding-internal.js';
 //                      step apart inserted Delaunay-wise, then interior edges across which the normal
 //                      turns by more than 1.5 steps bisected conformingly
 //   other faces        refused (BrepError GEOMETRY): poles, seams inside one face, edges off the surface
-import { BrepError, type Brep, type BrepCoedge, type BrepEdge } from './brep-core.js';
+import { BrepError, type Brep, type BrepCoedge, type BrepEdge, brepEdgeMaps, brepInput, brepGeometry, senseSign, isForward } from './brep-core.js';
 import { curveEvaluator, curveDomain, surfaceEvaluator } from '../core/math.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import type { Point, Surface, XY } from '../types.js';
-import { add as add3, cross, dot, scale as scale3, sub, unit, dotSub, clamp, len, scale } from '../core/vec3.js';
+import { add as add3, cross, dot, scale as scale3, sub, unit, dotSub, clamp, len, scale, lenSq, clone3 } from '../core/vec3.js';
 import { matchesMultiRingPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits } from './brep-planar-boundary.js';
 import { triangulatePolygon } from './polygon-triangulate.js';
 import {
@@ -60,7 +60,7 @@ import {
   polesOf,
   surfaceTriangles,
 } from './tessellate-surface.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export {
   circleOf,
@@ -109,7 +109,7 @@ function assertValidBrepForTessellation(brep: Brep): void {
     || !Array.isArray(brep.coedges)
     || !Array.isArray(brep.vertices)
   ) {
-    throw new BrepError('INPUT', 'tessellateBrep: expected a valid B-rep object');
+    brepInput('tessellateBrep: expected a valid B-rep object');
   }
 }
 
@@ -117,7 +117,7 @@ function clampPerQuarter(options: BrepTessellationOptions = {}): number {
   const raw = options.segmentsPerQuarter;
   if (raw === undefined) return 8;
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 256) {
-    throw new BrepError('INPUT', `tessellateBrep: segmentsPerQuarter must be an integer between 1 and 256 (received ${String(raw)})`);
+    brepInput(`tessellateBrep: segmentsPerQuarter must be an integer between 1 and 256 (received ${String(raw)})`);
   }
   return Math.min(64, raw);
 }
@@ -243,7 +243,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   capacity?.check('source-records', '', brep.bodies.length + brep.shells.length + brep.faces.length + brep.loops.length + brep.coedges.length + brep.edges.length + brep.vertices.length);
   assertBoundaryBindings(brep);
   const perQuarter = clampPerQuarter(options);
-  const edges = indexById(brep.edges), loops = indexById(brep.loops), coedges = indexById(brep.coedges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   for (const l of brep.loops) for (const id of l.coedges) { const c = coedges.get(id); if (!c || !edges.has(c.edge)) throw new BrepError('TOPOLOGY', `loop ${l.id}: coedge ${id} or its edge is missing`); }
   const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
   const subsetOnly = only !== null && !retainedEdgeParameters && !capacity;
@@ -287,7 +287,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     if (e.vertices.length >= 2 && e.vertices[0] !== e.vertices[1]) {
       const va = e.vertices[0], vb = e.vertices[1];
       const pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
-      vertPairEdgeCounts.set(pk, (vertPairEdgeCounts.get(pk) ?? 0) + 1);
+      incMapCount(vertPairEdgeCounts, pk);
     }
   }
   // Multi-edge lune guard (#4376): when 2+ distinct B-rep edges share the same endpoint pair
@@ -337,7 +337,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     }
     ids.forEach((id, k) => {
       const e = edges.get(id)!, o = edges.get(ids[1 - k])!; if (!isLine(e.curve) || refined.has(id)) return;
-      const [t0, t1] = curveDomain(e.curve), a = e.curve.controlPoints[0] as Point, d = sub(e.curve.controlPoints[1] as Point, a), dd = dot(d, d);
+      const [t0, t1] = curveDomain(e.curve), a = e.curve.controlPoints[0] as Point, d = sub(e.curve.controlPoints[1] as Point, a), dd = lenSq(d);
       refined.add(id);
       if (!isLine(o.curve)) {
         // At the other rail's samples' parameters across, so that both rails pair point for point.
@@ -369,8 +369,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     const s = new Array<Point>(ts.length);
     for (let i = 0; i < ts.length; i++) s[i] = ev(ts[i]);
     const a = vertexPoint.get(e.vertices[0]), b = vertexPoint.get(e.vertices[1]);
-    if (a && s.length) s[0] = [a[0], a[1], a[2]];
-    if (b && s.length > 1) s[s.length - 1] = [b[0], b[1], b[2]];
+    if (a && s.length) s[0] = clone3(a);
+    if (b && s.length > 1) s[s.length - 1] = clone3(b);
     return s;
   };
   const samples = new Map<string, Point[]>(), segIndex = new Map<string, [string, number]>(), edgeKeys = new Map<string, string[]>();
@@ -411,7 +411,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   for (;;) {
     const splits = new Map<string, Set<number>>();
     let curvedSplit = false, planarSplit = false;
-    const along = (c: BrepCoedge) => { const s = samples.get(c.edge)!; return c.sense === 'forward' ? s : [...s].reverse(); };
+    const along = (c: BrepCoedge) => { const s = samples.get(c.edge)!; return isForward(c) ? s : [...s].reverse(); };
     const boundary = (loopId: string) => { const loop = loops.get(loopId)!; if (capacity) { let count = 0; for (const id of loop.coedges) count += samples.get(coedges.get(id)!.edge)!.length - 1; capacity.check('boundary', loop.face, count); } return withoutSpurs(loop.coedges, coedges).map(id => coedges.get(id)!); };
     /** A loop as one ring of points (each coedge without its last point). */
     const ring = (loopId: string) => boundary(loopId).flatMap(c => along(c).slice(0, -1));
@@ -491,8 +491,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       meshes.set(face.id, mine); ({ positions, normals, indices, faces } = mine);
       // A facet face: its own triangles (the mesh's exact points, which its polyline edges pass through), smooth
       // within the face, turned over when its sense is reversed.
-      if (face.surface.kind === 'facets') { emitFacets(face.id, face.surface, face.sense === 'forward', positions, normals, indices, faces, capacity); continue; }
-      const surface: Surface = face.surface, sign = face.sense === 'forward' ? 1 : -1, plane = planar(surface);
+      if (face.surface.kind === 'facets') { emitFacets(face.id, face.surface, isForward(face), positions, normals, indices, faces, capacity); continue; }
+      const surface: Surface = face.surface, sign = senseSign(face.sense), plane = planar(surface);
       const outerId = face.loops.find(l => loops.get(l)!.kind === 'outer')!, innerIds = face.loops.filter(l => l !== outerId);
       if (plane) {
         const normal: Point = scale(plane.normal, sign), e2 = cross(normal, plane.e1);
@@ -531,10 +531,10 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
           }
           if (holeError) throw holeError;
           if (retry !== 'clear' || !tris || !matchesMultiRingPolygonBoundary(flatOuter, flatHoles, tris)) {
-            throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+            brepGeometry('Planar face could not be triangulated');
           }
         }
-        if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+        if (!tris) brepGeometry('Planar face could not be triangulated');
         const flatAll = [...flatOuter, ...flatHoles.flat()];
         eliminatePlanarCollinearSlivers(flatAll, tris);
         emit(face.id, 'planar', [...outer, ...holes.flat()], tris, normal);
@@ -557,7 +557,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
             curvedSplit = true;
             continue;
           }
-          throw new BrepError('GEOMETRY', 'Cylindrical face could not be triangulated');
+          brepGeometry('Cylindrical face could not be triangulated');
         }
         const { pts, tris, uv } = cylRes;
         splitTakenDiagonals(face.id, pts, uv, tris, null, parts.reduce((n, r) => n + r.reduce((m, c) => m + c.points.length, 0), 0), frame.at, segIndex, diagonals, capacity);
@@ -568,7 +568,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       const rails = railsOf(face, loops, coedges, edges);
       if (rails === undefined) {
         // Any other parametric surface without a seam: triangulated in its (u, v) domain.
-        if (ring(outerId).length < 3 || !isSmoothPatch(face.surface)) throw new BrepError('GEOMETRY', `face ${face.id}: a singular surface or a degenerate loop cannot be tessellated`);
+        if (ring(outerId).length < 3 || !isSmoothPatch(face.surface)) brepGeometry(`face ${face.id}: a singular surface or a degenerate loop cannot be tessellated`);
         // (Its edges' own tolerance: a fitted offset's edges lie within theirs of its cells, D112.)
         const near = Math.max(0, ...[outerId, ...innerIds].flatMap(l => loops.get(l)!.coedges.map(c => edges.get(coedges.get(c)!.edge)!.tolerance)));
         const rings = [ring(outerId), ...innerIds.map(ring)];
@@ -586,9 +586,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
             curvedSplit = true;
             continue;
           }
-          throw new BrepError(
-            'GEOMETRY',
-            `Curved surface face ${face.id} could not be triangulated in UV domain (holes=${innerIds.length}, ringVertices=[${surfRes.crossingRings.map(r => r.length).join(',')}])`,
+          brepGeometry(`Curved surface face ${face.id} could not be triangulated in UV domain (holes=${innerIds.length}, ringVertices=[${surfRes.crossingRings.map(r => r.length).join(',')}])`,
           );
         }
         const { pts, tris, uv, domain, normals: exact } = surfRes;

@@ -7,27 +7,16 @@ import {
   sameAnalyticCarrier,
 } from './analytic-descriptor.js';
 import { countFullyDeletedShells } from './solid-shell-classify.js';
-import {
-  BrepError,
-  buildBrep,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepCoedge,
-  type BrepEdge,
-  type BrepFace,
-  type BrepFaceInput,
-  type BrepLoop,
-  type BrepLoopInput,
-  type BrepVertex,
-} from './brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isNurbsFace, checkBrepStrict, brepOuterLoop, brepSolidBody } from './brep-core.js';
 import { attachOperationLineage } from './brep-lineage.js';
 import { brepMassProperties } from './solid-mass.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { add, dot, len, orthonormalBasis3, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross } from '../core/vec3.js';
+import { add, dot, len, orthonormalBasis3, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export interface AnalyticPlane {
   readonly o: Point;
@@ -116,7 +105,7 @@ function deduplicatePlanes(planes: readonly AnalyticPlane[], distTol: number): A
 
 function planeBasis(n: Point): { readonly u: Point; readonly v: Point } {
   const { u, v } = orthonormalBasis3(n);
-  return { u: [u[0], u[1], u[2]], v: [v[0], v[1], v[2]] };
+  return { u: clone3(u), v: clone3(v) };
 }
 
 function signedPolygonArea(pts: readonly Point[], n: Point): number {
@@ -346,14 +335,11 @@ export function buildConvexPolyhedronFromHalfSpaces(
       uses.push({ edge: ref.id, sense: ref.sense });
     }
     const curveMap = edgeCurveById();
-    const loopInput: BrepLoopInput = {
-      kind: 'outer',
-      uses: uses.map((u, ui) => ({
+    const loopInput: BrepLoopInput = brepOuterLoop(uses.map((u, ui) => ({
         edge: u.edge,
         sense: u.sense,
         pcurve: helpers.affinePcurveOnBilinearPlane(curveMap.get(u.edge)!, surf, `${idPrefix}_f${fi}_pc${ui}`),
-      })),
-    };
+      })));
     faceInputs.push({
       id: `${idPrefix}_f${fi}`,
       surface: surf,
@@ -369,13 +355,9 @@ export function buildConvexPolyhedronFromHalfSpaces(
       source: { family: 'direct-modeling', id: idPrefix },
       vertices,
       edges,
-      bodies: [{
-        id: idPrefix,
-        kind: 'solid',
-        shells: [{ id: 's0', closed: true, faces: faceInputs }],
-      }],
+      bodies: [brepSolidBody(idPrefix, [{ id: 's0', closed: true, faces: faceInputs }])],
     });
-    const chk = checkBrep(poly, { strict: true });
+    const chk = checkBrepStrict(poly);
     if (!chk.valid) return null;
     if (!(safeVol(poly) > 1e-8)) return null;
     return poly;
@@ -420,7 +402,7 @@ function sampleFaceRepresentativePoint(face: BrepFace, idx: AnalyticHealAdjacenc
     const d = dotSub(avg, geo.o, geo.n);
     return subScaled(avg, geo.n, d);
   }
-  if (face.surface.kind === 'surface') {
+  if (isNurbsFace(face)) {
     try {
       const dom = surfaceDomain(face.surface);
       return evaluateSurface(face.surface, 0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]));
@@ -432,7 +414,7 @@ function sampleFaceRepresentativePoint(face: BrepFace, idx: AnalyticHealAdjacenc
 }
 
 function pointWithinFaceControlBounds(pt: Point, face: BrepFace, pad: number): boolean {
-  if (face.surface.kind !== 'surface') return true;
+  if (!isNurbsFace(face)) return true;
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (const row of face.surface.controlPoints) {
@@ -512,7 +494,7 @@ export function faceSampleMatchesOnCandidate(
       continue;
     }
     // Freeform NURBS: sample a 3x3 surface grid to check proximity to `sample`.
-    if (cf.surface.kind === 'surface' && pointWithinFaceControlBounds(sample, cf, pad)) {
+    if (isNurbsFace(cf) && pointWithinFaceControlBounds(sample, cf, pad)) {
       try {
         const dom = surfaceDomain(cf.surface);
         let minDist = Infinity;
@@ -542,7 +524,7 @@ export function validateHealedCandidate(
   volBefore: number,
   expectedDirection: 'grow' | 'shrink',
 ): { readonly ok: boolean; readonly reason?: string } {
-  const chk = checkBrep(candidate, { strict: true });
+  const chk = checkBrepStrict(candidate);
   if (!chk.valid) {
     return { ok: false, reason: `healed candidate failed strict B-rep check: ${chk.issues[0] ?? 'invalid'}` };
   }
@@ -970,22 +952,14 @@ export function tryHealByAnalyticExtension(
 
 /** Build a structured `BrepError` carrying a `KernelDiagnostic` receipt for unhealable face deletions (#3597). */
 export function buildHealRefusalError(receipt: HealRefusalReceipt): BrepError {
-  const diagnostic: KernelDiagnostic = {
-    diagnosticCode: receipt.diagnosticCode,
-    entityIds: receipt.removedFaceNames,
-    measured: receipt.survivingFaceCount,
-    limit: 4,
-    unit: 'count',
-    recoveryHint: receipt.recoveryHint,
-    context: {
+  const diagnostic: KernelDiagnostic = makeDiagnostic(receipt.diagnosticCode, receipt.removedFaceNames, receipt.recoveryHint, receipt.survivingFaceCount, 4, 'count', undefined, {
       operation: 'delete-face-heal',
       reasonCategory: receipt.reasonCategory,
       removedFaceNames: receipt.removedFaceNames,
       neighborFaceNames: receipt.neighborFaceNames,
       attemptedStrategies: receipt.attemptedStrategies,
       detail: receipt.reason,
-    },
-  };
+    });
   return new BrepError(
     'GEOMETRY',
     `CAPABILITY: cannot heal deletion of [${receipt.removedFaceNames.join(', ')}]: ${receipt.reason}`,

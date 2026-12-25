@@ -5,7 +5,7 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Curve, FacetPatch, Point, Surface, XY } from '../types.js';
-import { add, cross, dist, dot, sub, unit, dotSub, dist2, clamp, len, triCross, lerp } from '../core/vec3.js';
+import { add, cross, dist, dot, sub, unit, dotSub, dist2, clamp, len, triCross, lerp, unitCross, div3, lenSq, clone3 } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
 import {
   beginStrictLensKey,
@@ -18,7 +18,9 @@ import {
   strictFaceKey,
 } from './brep-check-cache.js';
 import { checkClosedSolidPinchAndCurvedSelfTouch } from './brep-check-pinch.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { isLineCurve, brepEdgeMaps, coedgeStartVertex, isNurbsFace, isForward } from './brep-core.js';
 
 /** Every polyline edge vertex of a facet face is one of its patch's vertices (exactly). */
 function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (kind: string, detail: string) => void): void {
@@ -40,9 +42,7 @@ interface StrictCacheContext {
 }
 
 function appendCoedgeByEdge(map: Map<string, BrepCoedge[]>, edgeId: string, coedge: BrepCoedge): void {
-  const existing = map.get(edgeId);
-  if (existing) existing.push(coedge);
-  else map.set(edgeId, [coedge]);
+  appendToMapArray(map, edgeId, coedge);
 }
 
 function otherAdjacentFace(
@@ -74,7 +74,7 @@ export function planeMapper(face: BrepFace): Mapper | null {
   if (S.degreeU !== 1 || S.degreeV !== 1 || S.controlPoints.length !== 2 || S.controlPoints[0].length !== 2) return null;
   const [[p00, p01], [p10]] = S.controlPoints, u = sub(p10, p00), v = sub(p01, p00), n = cross(u, v), l = len(n);
   if (!(l > 0) || Math.hypot(...sub(S.controlPoints[1][1], add(p10, v))) > 1e-9 * Math.max(1, Math.hypot(...u), Math.hypot(...v))) return null;
-  const nn: Point = [n[0] / l, n[1] / l, n[2] / l], e1 = unit(u), e2 = cross(nn, e1);
+  const nn: Point = div3(n, l), e1 = unit(u), e2 = cross(nn, e1);
   return { uv: p => { const d = sub(p, p00); return [dot(d, e1), dot(d, e2)]; }, gap: p => Math.abs(dotSub(p, p00, nn)), closed: false, planar: true, ku: 1, kv: 1 };
 }
 
@@ -94,7 +94,7 @@ export function surfaceMapper(face: BrepFace): Mapper {
     for (let j = 0; j <= N; j++) {
       const b = V[0] + (V[1] - V[0]) * j / N;
       atInto(a, b, _gapQ);
-      grid[gi++] = { a, b, p: [_gapQ[0], _gapQ[1], _gapQ[2]] };
+      grid[gi++] = { a, b, p: clone3(_gapQ) };
     }
   }
   let size = 1; for (const g of grid) size = Math.max(size, Math.abs(g.p[0]), Math.abs(g.p[1]), Math.abs(g.p[2]));
@@ -235,7 +235,7 @@ function planarWidth(rings: readonly XY[][], perimeter: number): number {
 }
 /** Scale admission shares strict's planar-width test without curved Newton/lens checks. */
 export function planarScaleSliver(brep: Brep): string | undefined {
-  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   for (const face of brep.faces) {
     if (face.surface.kind === 'facets') continue;
     const mapper = planeMapper(face); if (!mapper) continue;
@@ -246,13 +246,13 @@ export function planarScaleSliver(brep: Brep): string | undefined {
         const c = coedges.get(cid), edge = c && edges.get(c.edge); if (!c || !edge) continue;
         tolerance = Math.max(tolerance, edge.tolerance);
         const at = curveEvaluator(edge.curve), [a, b] = curveDomain(edge.curve);
-        const count = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2 ? SAMPLES_LINE : SAMPLES_CURVE;
+        const count = isLineCurve(edge.curve) ? SAMPLES_LINE : SAMPLES_CURVE;
         const stations = rationalEdgeStations(edge.curve, count);
         const samples = stations?.length ?? count;
         let last: Point | undefined;
         for (let k = 0; k < samples; k++) {
           const f = k / (count - 1);
-          const t = c.sense === 'forward' ? stations?.[k] ?? a + (b - a) * f : stations?.[samples - 1 - k] ?? b - (b - a) * f;
+          const t = isForward(c) ? stations?.[k] ?? a + (b - a) * f : stations?.[samples - 1 - k] ?? b - (b - a) * f;
           const p = at(t);
           if (last) perimeter += dist(last, p);
           if (k < samples - 1) ring.push(mapper.uv(p, null));
@@ -354,8 +354,8 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
       for (const cid of loop.coedges) {
         const c = maps.coedges.get(cid), e = c && maps.edges.get(c.edge); if (!c || !e) continue;
         faceTol = Math.max(faceTol, e.tolerance);
-        const start = c.sense === 'forward' ? e.vertices[0] : e.vertices[1];
-        const at = curveEvaluator(e.curve), [t0, t1] = curveDomain(e.curve), line = e.curve.degree === 1 && e.curve.controlPoints.length === 2, n = line ? SAMPLES_LINE : SAMPLES_CURVE;
+        const start = coedgeStartVertex(c, e);
+        const at = curveEvaluator(e.curve), [t0, t1] = curveDomain(e.curve), line = isLineCurve(e.curve), n = line ? SAMPLES_LINE : SAMPLES_CURVE;
         const stations = mapper.planar ? rationalEdgeStations(e.curve, n) : undefined;
         const samples = stations?.length ?? n;
         // Edges stay within their own tolerance of the surface, or 1e-6 of the model where that is larger
@@ -364,7 +364,7 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
         let last: Point | null = null, hint: XY | null = null;
         for (let k = 0; k < samples; k++) {
           const f = k / (n - 1);
-          const t = c.sense === 'forward'
+          const t = isForward(c)
             ? stations?.[k] ?? (k === n - 1 ? t1 : t0 + (t1 - t0) * f)
             : stations?.[samples - 1 - k] ?? (k === n - 1 ? t0 : t1 - (t1 - t0) * f);
           const p = at(t), q = mapper.uv(p, hint), gap = mapper.gap(p, q);
@@ -458,13 +458,13 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           const e = ce ? maps.edges.get(ce.edge) : undefined;
           if (!e) continue;
           edgeIds.add(e.id);
-          if (typeof e.tolerance === 'number' && Number.isFinite(e.tolerance) && e.tolerance > maxFaceEdgeTol) {
+          if (isFiniteNum(e.tolerance) && e.tolerance > maxFaceEdgeTol) {
             maxFaceEdgeTol = e.tolerance;
           }
           if (!shellEdges.has(e.id)) shellEdges.set(e.id, e);
         }
       }
-      if (f.surface.kind !== 'surface') continue;
+      if (!isNurbsFace(f)) continue;
       const s = f.surface;
       // Detect planar face (either explicit analytic plane or flat degree-1x1 NURBS patch).
       let origin: Point | null = null;
@@ -480,7 +480,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         const nVec = triCross(p00, p10, p01);
         const nLen = len(nVec);
         if (nLen > 1e-12) {
-          const candN: Point = [nVec[0] / nLen, nVec[1] / nLen, nVec[2] / nLen];
+          const candN: Point = div3(nVec, nLen);
           let flat = true;
           const flatTol = Math.max(1e-6, fTol);
           outerFlat: for (let r = 0; r < s.controlPoints.length; r++) {
@@ -497,8 +497,8 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       if (!origin || !normal) continue;
 
       const ref: Point = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-      const uAxis = unit(cross(normal, ref));
-      const vAxis = unit(cross(normal, uAxis));
+      const uAxis = unitCross(normal, ref);
+      const vAxis = unitCross(normal, uAxis);
 
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -685,7 +685,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       for (let fi = 0; fi < planarFaces.length; fi++) {
         const pf = planarFaces[fi];
         if (pf.edgeIds.has(e.id)) continue;
-        const eTolRaw = typeof e.tolerance === 'number' && Number.isFinite(e.tolerance) ? e.tolerance : 1e-6;
+        const eTolRaw = isFiniteNum(e.tolerance) ? e.tolerance : 1e-6;
         const eTol = Math.max(pf.tol, eTolRaw, 1e-10);
         if (
           mid[0] < pf.minX - eTol || mid[0] > pf.maxX + eTol ||
@@ -813,7 +813,7 @@ function checkCoincidentShellVertices(
 
 function canEvalClampedFast(c: Curve): boolean {
   if (c.kind !== 'curve') return false;
-  if (c.degree === 1 && c.controlPoints.length === 2 && c.weights.length === 2 && c.knots.length === 4
+  if (isLineCurve(c) && c.weights.length === 2 && c.knots.length === 4
     && c.weights[0] === 1 && c.weights[1] === 1 && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && c.knots[1] < c.knots[2]) {
     return true;
   }
@@ -945,7 +945,7 @@ export function coincidentShellVertexIssue(brep: Brep): string | null {
     }
     if (!hasCoincident) return null;
   }
-  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   let issue: string | null = null;
   checkCoincidentShellVertices(brep, { loops, coedges, edges }, (_kind, detail) => {
     if (issue === null) issue = detail;
@@ -997,14 +997,14 @@ function lensGap(
 /** A face's unit normal (either way) at its point nearest x: a plane's, else by differences at its parameters there. */
 export function normalAt(face: Brep['faces'][number], x: Point): Point | null {
   const S = face.surface as Surface, plane = planeMapper(face);
-  if (plane) { const [[p00, p01], [p10]] = S.controlPoints, n = triCross(p00, p10, p01), l = len(n); return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null; }
+  if (plane) { const [[p00, p01], [p10]] = S.controlPoints, n = triCross(p00, p10, p01), l = len(n); return l > 0 ? div3(n, l) : null; }
   const q = surfaceMapper(face).uv(x, null), at = surfaceEvaluator(S), { u: U, v: V } = surfaceDomain(S), hu = 1e-6 * (U[1] - U[0]), hv = 1e-6 * (V[1] - V[0]);
   const ua = Math.min(U[1], q[0] + hu), ub = Math.max(U[0], q[0] - hu), va = Math.min(V[1], q[1] + hv), vb = Math.max(V[0], q[1] - hv);
   const du = sub(at(ua, q[1]), at(ub, q[1])), dv = sub(at(q[0], va), at(q[0], vb)), n = cross(du, dv), l = len(n);
-  return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null;
+  return l > 0 ? div3(n, l) : null;
 }
 export function segmentDistance(x: Point, a: Point, b: Point): number {
-  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l2 = dot(d, d);
+  const d = sub(b, a), l2 = lenSq(d);
   const t = l2 > 0 ? clamp(((x[0] - a[0]) * d[0] + (x[1] - a[1]) * d[1] + (x[2] - a[2]) * d[2]) / l2, 0, 1) : 0;
   return Math.hypot(x[0] - a[0] - t * d[0], x[1] - a[1] - t * d[1], x[2] - a[2] - t * d[2]);
 }
@@ -1017,15 +1017,15 @@ function sampledRings(face: BrepFace, maps: Maps, mapper: Mapper, curveSamples: 
     const ring: XY[] = [], mark: (string | null)[] = [];
     for (const cid of loop.coedges) {
       const c = maps.coedges.get(cid), e = c && maps.edges.get(c.edge); if (!c || !e) continue;
-      const at = curveEvaluator(e.curve), [t0, t1] = curveDomain(e.curve), n = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? SAMPLES_LINE : curveSamples;
+      const at = curveEvaluator(e.curve), [t0, t1] = curveDomain(e.curve), n = isLineCurve(e.curve) ? SAMPLES_LINE : curveSamples;
       const stations = mapper.planar ? rationalEdgeStations(e.curve, n) : undefined;
       const samples = stations?.length ?? n;
       let hint: XY | null = null;
       for (let k = 0; k < samples - 1; k++) {
         const f = k / (n - 1);
-        const t = c.sense === 'forward' ? stations?.[k] ?? t0 + (t1 - t0) * f : stations?.[samples - 1 - k] ?? t1 - (t1 - t0) * f;
+        const t = isForward(c) ? stations?.[k] ?? t0 + (t1 - t0) * f : stations?.[samples - 1 - k] ?? t1 - (t1 - t0) * f;
         const q = mapper.uv(at(t), hint);
-        hint = q; ring.push([q[0] * mapper.ku, q[1] * mapper.kv]); mark.push(k === 0 ? (c.sense === 'forward' ? e.vertices[0] : e.vertices[1]) : null);
+        hint = q; ring.push([q[0] * mapper.ku, q[1] * mapper.kv]); mark.push(k === 0 ? (coedgeStartVertex(c, e)) : null);
       }
     }
     rings.push(ring); marks.push(mark);

@@ -1,8 +1,8 @@
 // Part-model feature handler for `surface-emboss`: conformal projection of closed 2D sketch profiles
 // (or multi-component glyph sketches) onto curved analytic and freeform faces followed by outward emboss,
 // inward deboss, or clean face splitting into watertight `strict: true` B-rep solids.
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, len, signedArea2D, sub, unit, addScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, makeCurve } from '../core/math.js';
+import { cross, dot, len, signedArea2D, sub, unit, addScaled, dotSub, dist2, clamp, neg, unitCross, div3, add } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { evaluateNurbs2, nurbs2Domain, reverseNurbs2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import {
@@ -22,6 +22,8 @@ import { frameNormal, mapPoint2To3, profileLoopToCurve } from './part-project-cu
 import { brepOf } from './part-runtime.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint3, Frame, Result } from './part-types.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { brepEdgeMaps } from '../brep/brep-core.js';
 
 const KEYS = new Set([
   'id', 'kind', 'target', 'faces', 'sketch', 'sketches', 'projection',
@@ -163,14 +165,7 @@ function lineLoopToLinearCurve(loop: readonly ProfileSegmentInput[], frame: Fram
   const knots: number[] = [0];
   for (let i = 0; i < m; i++) knots.push(i);
   knots.push(m - 1);
-  return {
-    kind: 'curve',
-    id,
-    degree: 1,
-    knots,
-    controlPoints,
-    weights: new Array<number>(m).fill(1),
-  };
+  return makeCurve(id, 1, knots, controlPoints, new Array<number>(m).fill(1));
 }
 
 function transformProfileLoop2D(
@@ -240,7 +235,7 @@ function makeRingFromLoop(
     const p = evaluateCurve(curve, clamped);
     const tang = sub(evaluateCurve(curve, tB), evaluateCurve(curve, tA));
     if (!(len(tang) > 1e-12)) return p;
-    const inDir = unit(cross(nSketch, tang));
+    const inDir = unitCross(nSketch, tang);
     return addScaled(p, inDir, step);
   };
 
@@ -378,9 +373,7 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
       const faceSet = new Set<string>(faces);
       const matched = brep.faces.filter(bf => faceSet.has(bf.id) || (bf.name && (faceSet.has(bf.name) || faceSet.has(baseName(bf.name)))));
       const verts = indexFieldById(brep.vertices, 'point');
-      const loops = indexById(brep.loops);
-      const coedges = indexById(brep.coedges);
-      const edges = indexById(brep.edges);
+      const { loops, coedges, edges } = brepEdgeMaps(brep);
       let sum: Point = [0, 0, 0], count = 0;
       for (const bf of matched) {
         for (const lid of bf.loops) {
@@ -391,14 +384,14 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
             const e = c ? edges.get(c.edge) : undefined;
             const vp = e ? verts.get(e.vertices[0]) : undefined;
             if (vp) {
-              sum = [sum[0] + vp[0], sum[1] + vp[1], sum[2] + vp[2]];
+              sum = add(sum, vp);
               count++;
             }
           }
         }
       }
       if (count > 0) {
-        const centroid: Point = [sum[0] / count, sum[1] / count, sum[2] / count];
+        const centroid: Point = div3(sum, count);
         const signed = dotSub(centroid, skOrigin, skNormal);
         dir = signed < -1e-4 ? neg(skNormal) : skNormal;
       } else {

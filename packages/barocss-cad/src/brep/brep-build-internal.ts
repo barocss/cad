@@ -4,18 +4,22 @@ import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { mergeLineageTables, type BrepLineageTable } from './brep-lineage.js';
 import type { ToleranceGrowthRecord, ToleranceLedger } from '../exact-proof/certified-predicates.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { neg } from '../core/vec3.js';
 import {
   BrepError,
   type Brep,
   type BrepBody,
+  type BrepCheckReport,
   type BrepCoedge,
   type BrepEdge,
+  type BrepErrorReason,
   type BrepFace,
   type BrepLoop,
   type BrepShell,
   type BrepVertex,
 } from './brep-types-internal.js';
-import { indexFieldById } from '../core/kernel-ssot-utils.js';
+import { appendToMapArray, indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 // ---- Builder ---------------------------------------------------------------------------------
 // Adapters describe faces as loops of directed edge uses; the builder assigns ids, links next/prev,
@@ -67,7 +71,7 @@ export function buildBrep(input: BrepBuildInput): Brep {
   const faceToShell = indexFieldById(faces, 'shell');
   for (const lp of loops) loopToShell.set(lp.id, faceToShell.get(lp.face) ?? '');
   const byEdge = new Map<string, typeof mutable>();
-  for (const c of mutable) { const list = byEdge.get(c.edge); if (list) list.push(c); else byEdge.set(c.edge, [c]); }
+  for (const c of mutable) { appendToMapArray(byEdge, c.edge, c); }
   for (const uses of byEdge.values()) {
     if (uses.length === 2 && uses[0].sense !== uses[1].sense) {
       uses[0].twin = uses[1].id; uses[1].twin = uses[0].id;
@@ -75,8 +79,7 @@ export function buildBrep(input: BrepBuildInput): Brep {
       const byShell = new Map<string, typeof mutable>();
       for (const u of uses) {
         const sh = loopToShell.get(u.loop) ?? '';
-        const list = byShell.get(sh);
-        if (list) list.push(u); else byShell.set(sh, [u]);
+        appendToMapArray(byShell, sh, u);
       }
       for (const shUses of byShell.values()) {
         if (shUses.length === 2 && shUses[0].sense !== shUses[1].sense) {
@@ -96,6 +99,40 @@ export function buildBrep(input: BrepBuildInput): Brep {
   };
 }
 
+function growEntityTolerance<T extends { readonly id: string; readonly tolerance: number; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }>(
+  entity: T,
+  entityKind: 'vertex' | 'edge',
+  fnName: string,
+  newTolMM: number,
+  info: { readonly measuredGapMM: number; readonly reason: string; readonly dRecord?: string; readonly fuzzCase?: string; readonly predicate?: string },
+  ledger?: ToleranceLedger,
+): T {
+  if (!Number.isFinite(newTolMM) || newTolMM < entity.tolerance) {
+    throw new BrepError('INPUT', `${fnName}(${entity.id}): newTolMM (${newTolMM}) must be >= current tolerance (${entity.tolerance})`);
+  }
+  if (!info.reason || info.reason.trim().length === 0) {
+    throw new BrepError('INPUT', `${fnName}(${entity.id}): tolerance growth requires a non-empty recorded reason`);
+  }
+  const rec: ToleranceGrowthRecord = Object.freeze({
+    entityKind,
+    entityId: entity.id,
+    previousTolMM: entity.tolerance,
+    newTolMM,
+    measuredGapMM: info.measuredGapMM,
+    multiplier: entity.tolerance > 0 ? newTolMM / entity.tolerance : 1,
+    reason: info.reason,
+    dRecord: info.dRecord,
+    fuzzCase: info.fuzzCase,
+    predicate: info.predicate,
+  });
+  if (ledger) ledger.record(rec);
+  return {
+    ...entity,
+    tolerance: newTolMM,
+    toleranceGrowth: [...(entity.toleranceGrowth ?? []), rec],
+  };
+}
+
 /**
  * Grow a B-rep vertex's tolerance ONLY with a recorded reason (#8).
  * Throws BrepError('INPUT', ...) if the reason is empty or the growth is non-monotonic.
@@ -106,30 +143,7 @@ export function growVertexTolerance(
   info: { readonly measuredGapMM: number; readonly reason: string; readonly dRecord?: string; readonly fuzzCase?: string; readonly predicate?: string },
   ledger?: ToleranceLedger,
 ): BrepVertex {
-  if (!Number.isFinite(newTolMM) || newTolMM < vertex.tolerance) {
-    throw new BrepError('INPUT', `growVertexTolerance(${vertex.id}): newTolMM (${newTolMM}) must be >= current tolerance (${vertex.tolerance})`);
-  }
-  if (!info.reason || info.reason.trim().length === 0) {
-    throw new BrepError('INPUT', `growVertexTolerance(${vertex.id}): tolerance growth requires a non-empty recorded reason`);
-  }
-  const rec: ToleranceGrowthRecord = Object.freeze({
-    entityKind: 'vertex',
-    entityId: vertex.id,
-    previousTolMM: vertex.tolerance,
-    newTolMM,
-    measuredGapMM: info.measuredGapMM,
-    multiplier: vertex.tolerance > 0 ? newTolMM / vertex.tolerance : 1,
-    reason: info.reason,
-    dRecord: info.dRecord,
-    fuzzCase: info.fuzzCase,
-    predicate: info.predicate,
-  });
-  if (ledger) ledger.record(rec);
-  return {
-    ...vertex,
-    tolerance: newTolMM,
-    toleranceGrowth: [...(vertex.toleranceGrowth ?? []), rec],
-  };
+  return growEntityTolerance(vertex, 'vertex', 'growVertexTolerance', newTolMM, info, ledger);
 }
 
 /**
@@ -142,30 +156,7 @@ export function growEdgeTolerance(
   info: { readonly measuredGapMM: number; readonly reason: string; readonly dRecord?: string; readonly fuzzCase?: string; readonly predicate?: string },
   ledger?: ToleranceLedger,
 ): BrepEdge {
-  if (!Number.isFinite(newTolMM) || newTolMM < edge.tolerance) {
-    throw new BrepError('INPUT', `growEdgeTolerance(${edge.id}): newTolMM (${newTolMM}) must be >= current tolerance (${edge.tolerance})`);
-  }
-  if (!info.reason || info.reason.trim().length === 0) {
-    throw new BrepError('INPUT', `growEdgeTolerance(${edge.id}): tolerance growth requires a non-empty recorded reason`);
-  }
-  const rec: ToleranceGrowthRecord = Object.freeze({
-    entityKind: 'edge',
-    entityId: edge.id,
-    previousTolMM: edge.tolerance,
-    newTolMM,
-    measuredGapMM: info.measuredGapMM,
-    multiplier: edge.tolerance > 0 ? newTolMM / edge.tolerance : 1,
-    reason: info.reason,
-    dRecord: info.dRecord,
-    fuzzCase: info.fuzzCase,
-    predicate: info.predicate,
-  });
-  if (ledger) ledger.record(rec);
-  return {
-    ...edge,
-    tolerance: newTolMM,
-    toleranceGrowth: [...(edge.toleranceGrowth ?? []), rec],
-  };
+  return growEntityTolerance(edge, 'edge', 'growEdgeTolerance', newTolMM, info, ledger);
 }
 
 /** A straight edge curve between two points, domain [0, 1]. */
@@ -270,3 +261,158 @@ export function mergeBreps(breps: readonly Brep[], source: Brep['source']): Brep
     coedges: normalized.flatMap(b => b.coedges), edges: normalized.flatMap(b => b.edges), vertices: normalized.flatMap(b => b.vertices),
     ...(lineage ? { lineage } : {}) };
 }
+
+/** Assert that `brep` has the required B-rep container shape, throwing `BrepError('INPUT', errMsg)` otherwise. */
+export function assertBrepShape(brep: unknown, errMsg: string): asserts brep is Brep {
+  const b = brep as Partial<Brep> | null | undefined;
+  if (
+    !b
+    || typeof b !== 'object'
+    || !Array.isArray(b.bodies)
+    || !Array.isArray(b.shells)
+    || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops)
+    || !Array.isArray(b.coedges)
+    || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices)
+  ) {
+    throw new BrepError('INPUT', errMsg);
+  }
+}
+
+/** Flip topological sense `'forward' <-> 'reversed'`. */
+export const flipSense = (s: 'forward' | 'reversed'): 'forward' | 'reversed' =>
+  s === 'forward' ? 'reversed' : 'forward';
+
+/** True when `c` is a degree-1 2-pole straight line segment curve. */
+export const isLineCurve = (c: Curve): boolean => c.degree === 1 && c.controlPoints.length === 2;
+
+/** Construct a degree-(1,1) clamped bilinear NURBS surface from 4 corner points. */
+export const bilinearSurface = (id: string, p00: Point, p01: Point, p10: Point, p11: Point): Surface => ({
+  kind: 'surface',
+  id,
+  degreeU: 1,
+  degreeV: 1,
+  knotsU: [0, 0, 1, 1],
+  knotsV: [0, 0, 1, 1],
+  controlPoints: [[p00, p01], [p10, p11]],
+  weights: [[1, 1], [1, 1]],
+});
+
+/** Build `{ loops, coedges, edges }` id lookup maps for a B-rep. */
+export const brepEdgeMaps = (brep: Brep) => ({
+  loops: indexById(brep.loops),
+  coedges: indexById(brep.coedges),
+  edges: indexById(brep.edges),
+});
+
+/** Visit every coedge on `face` using pre-indexed `loops` and `coedges` maps. */
+export function forEachFaceCoedge(
+  face: BrepFace,
+  loops: ReadonlyMap<string, BrepLoop>,
+  coedges: ReadonlyMap<string, BrepCoedge>,
+  fn: (coedge: BrepCoedge, loop: BrepLoop) => void,
+): void {
+  for (const lid of face.loops) {
+    const lp = loops.get(lid);
+    if (!lp) continue;
+    for (const cid of lp.coedges) {
+      const ce = coedges.get(cid);
+      if (ce) fn(ce, lp);
+    }
+  }
+}
+
+/** True when `brep` is a single closed solid body with one closed shell. */
+export const isSingleClosedSolid = (brep: Brep): boolean =>
+  brep.bodies.length === 1 && brep.bodies[0].kind === 'solid' && brep.shells.length === 1 && brep.shells[0].closed;
+
+/** Build `{ faces, loops, coedges, edges, vertices }` id lookup maps for a B-rep. */
+export const brepMaps = (brep: Brep) => ({
+  faces: indexById(brep.faces),
+  loops: indexById(brep.loops),
+  coedges: indexById(brep.coedges),
+  edges: indexById(brep.edges),
+  vertices: indexById(brep.vertices),
+});
+
+/** Signed orientation multiplier (`1` for `'forward'`, `-1` for `'reversed'`). */
+export const senseSign = (s: 'forward' | 'reversed'): 1 | -1 => (s === 'forward' ? 1 : -1);
+
+/** Orient vector `v` according to topological sense (`v` when `'forward'`, `-v` when `'reversed'`). */
+export const orientSense = (v: Point, s: 'forward' | 'reversed'): Point => (s === 'forward' ? v : neg(v));
+
+/** Start vertex id of a directed coedge on `edge`. */
+export const coedgeStartVertex = (ce: { readonly sense: 'forward' | 'reversed' }, edge: { readonly vertices: readonly [string, string] }): string =>
+  ce.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
+
+/** End vertex id of a directed coedge on `edge`. */
+export const coedgeEndVertex = (ce: { readonly sense: 'forward' | 'reversed' }, edge: { readonly vertices: readonly [string, string] }): string =>
+  ce.sense === 'forward' ? edge.vertices[1] : edge.vertices[0];
+
+/** Throw a typed `BrepError('INPUT', ...)` refusal. */
+export function brepInput(detail: string, report?: BrepCheckReport, reason?: BrepErrorReason, diagnostic?: KernelDiagnostic): never {
+  throw new BrepError('INPUT', detail, report, reason, diagnostic);
+}
+
+/** Throw a typed `BrepError('GEOMETRY', ...)` refusal. */
+export function brepGeometry(detail: string, report?: BrepCheckReport, reason?: BrepErrorReason, diagnostic?: KernelDiagnostic): never {
+  throw new BrepError('GEOMETRY', detail, report, reason, diagnostic);
+}
+
+/** Type guard: true when `face` carries a parametric NURBS `Surface` (not a `FacetPatch`). */
+export const isNurbsFace = <T extends { readonly surface: Surface | FacetPatch }>(face: T): face is T & { readonly surface: Surface } =>
+  face.surface.kind === 'surface';
+
+/** True when a topological entity has `'forward'` sense. */
+export const isForward = (entity: { readonly sense: string }): boolean =>
+  entity.sense === 'forward';
+
+/** Map every loop id in `brep` to its owning `BrepFace`. */
+export function brepLoopToFace(brep: Brep): Map<string, BrepFace> {
+  const map = new Map<string, BrepFace>();
+  for (const f of brep.faces) for (const lid of f.loops) map.set(lid, f);
+  return map;
+}
+
+/** Group all coedges in `brep` by their `edge` id. */
+export function brepEdgeCoedges(brep: Brep): Map<string, BrepCoedge[]> {
+  const map = new Map<string, BrepCoedge[]>();
+  for (const ce of brep.coedges) appendToMapArray(map, ce.edge, ce);
+  return map;
+}
+
+/** Axis-aligned bounding box of all vertices in `brep`. */
+export function brepVertexBounds(brep: Brep): { min: Point; max: Point } {
+  const min: Point = [Infinity, Infinity, Infinity];
+  const max: Point = [-Infinity, -Infinity, -Infinity];
+  for (const v of brep.vertices) {
+    const p = v.point;
+    if (p[0] < min[0]) min[0] = p[0];
+    if (p[1] < min[1]) min[1] = p[1];
+    if (p[2] < min[2]) min[2] = p[2];
+    if (p[0] > max[0]) max[0] = p[0];
+    if (p[1] > max[1]) max[1] = p[1];
+    if (p[2] > max[2]) max[2] = p[2];
+  }
+  return { min, max };
+}
+
+/** Construct a `BrepLoopInput` outer loop preserving the exact `uses` array type. */
+export const brepOuterLoop = <U>(uses: U): { kind: 'outer'; uses: U } => ({ kind: 'outer', uses });
+
+/** Construct a `BrepLoopInput` inner loop preserving the exact `uses` array type. */
+export const brepInnerLoop = <U>(uses: U): { kind: 'inner'; uses: U } => ({ kind: 'inner', uses });
+
+/** Construct a `BrepLoopInput` coedge use entry preserving exact `edge`/`sense`/`pcurve` types. */
+export function brepUse<E, S extends 'forward' | 'reversed'>(edge: E, sense: S): { edge: E; sense: S };
+export function brepUse<E, S extends 'forward' | 'reversed', P>(edge: E, sense: S, pcurve: P): { edge: E; sense: S; pcurve: P };
+export function brepUse<E, S extends 'forward' | 'reversed', P>(edge: E, sense: S, pcurve?: P) {
+  return pcurve === undefined ? { edge, sense } : { edge, sense, pcurve };
+}
+
+/** Construct a solid `BrepBuildInput` body entry. */
+export const brepSolidBody = <S>(id: string, shells: S): { id: string; kind: 'solid'; shells: S } =>
+  ({ id, kind: 'solid', shells });
+
+export { appendToMapArray };

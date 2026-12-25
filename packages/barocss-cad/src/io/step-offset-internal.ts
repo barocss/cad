@@ -1,5 +1,5 @@
 // Private D419 admission: direct analytic offsets only. No general offset construction or repair.
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { StepFrameLike } from './step-assembly-graph-internal.js';
@@ -13,7 +13,7 @@ export type TorusOffsetSupport = { kind: 'torus'; f: OffsetFrame; R: number; r: 
 export type OffsetSupport = ReducedOffsetSupport | SphereOffsetSupport | ConeOffsetSupport | TorusOffsetSupport;
 type Q = SectionRational;
 type QV = [Q, Q, Q];
-function unavailable(_kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { throw new BrepError('INPUT', `STEP: OFFSET_SURFACE boundary proof is not supported yet (${detail})`); }
+function unavailable(_kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { brepInput(`STEP: OFFSET_SURFACE boundary proof is not supported yet (${detail})`); }
 function minus(q: SectionRationalContext, a: readonly number[], b: readonly number[]): QV { return [q.sub(q.from(a[0]), q.from(b[0])), q.sub(q.from(a[1]), q.from(b[1])), q.sub(q.from(a[2]), q.from(b[2]))]; }
 function vector(q: SectionRationalContext, a: readonly number[]): QV { return [q.from(a[0]), q.from(a[1]), q.from(a[2])]; }
 function dot(q: SectionRationalContext, a: QV, b: QV): Q { return q.add(q.add(q.mul(a[0], b[0]), q.mul(a[1], b[1])), q.mul(a[2], b[2])); }
@@ -32,8 +32,8 @@ const CHOOSE = [
   [1, 7, 21, 35, 35, 21, 7, 1],
   [1, 8, 28, 56, 70, 56, 28, 8, 1],
 ];
-function mismatch(face: string, edge: string): never { throw new BrepError('GEOMETRY', `STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`); }
-function uncertain(face: string, edge: string): never { throw new BrepError('INPUT', `STEP: OFFSET_SURFACE boundary ${edge} is not supported yet (analytic containment not certified for ${face})`); }
+function mismatch(face: string, edge: string): never { brepGeometry(`STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`); }
+function uncertain(face: string, edge: string): never { brepInput(`STEP: OFFSET_SURFACE boundary ${edge} is not supported yet (analytic containment not certified for ${face})`); }
 /** Bounds normalized axis reduction residue against literal STEP DIRECTION ratios. */
 function rawAxisError(q: SectionRationalContext, rawAxis: readonly number[], n: QV, nn: Q): { axisError: Q; normalError: Q } {
   const a = vector(q, rawAxis), aa = dot(q, a, a), one = q.rat(1n);

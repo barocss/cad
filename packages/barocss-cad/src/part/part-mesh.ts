@@ -1,6 +1,6 @@
 // R5.3 (D224): the mesh and import features of the part model — STEP import, SubD, sew, mesh, decimate and separate —
 // moved out of part-model.ts's operation() as they were there. The dispatcher calls `meshOperation` for those kinds.
-import { type Brep, BrepError, checkBrep, isFacetFace } from '../brep/brep-core.js';
+import { type Brep, BrepError, checkBrep, isFacetFace, checkBrepStrict } from '../brep/brep-core.js';
 import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
@@ -11,10 +11,12 @@ import { decimateMesh } from '../mesh/mesh-decimate.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
 import { importStep } from '../io/step.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { validateSurface } from '../core/math.js';
+import { validateSurface, makeSurface } from '../core/math.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { convertMeshToCad } from '../mesh/mesh-to-cad.js';
 import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers } from './part-model.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 /** An import or mesh feature's evaluation (part-model.ts's operation() for these kinds). */
 export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PartHelpers): () => Result {
@@ -53,7 +55,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       return () => {
         const brep = structuredClone(raw) as unknown as Brep;
         if (brep.faces.some(isFacetFace)) fail('CAPABILITY', 'base-feature requires exact NURBS/analytic B-rep faces, not faceted mesh faces', MESH_FACE_CONVERT_DIAGNOSTIC);
-        const report = checkBrep(brep, { strict: true });
+        const report = checkBrepStrict(brep);
         if (!report.valid) fail('GEOMETRY', `base-feature B-rep failed strict validity: ${report.issues.join('; ')}`);
         const hasMissingNames = brep.faces.some(face => face.name === undefined);
         const preserved: Brep = hasMissingNames
@@ -71,7 +73,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       if (creases !== undefined && !(Array.isArray(creases) && creases.every(c => Array.isArray(c) && c.length === 2 && c.every(v => Number.isInteger(v))))) fail('INPUT', 'cage creases must be pairs of vertex numbers');
       if (weightedCreases !== undefined && !(Array.isArray(weightedCreases) && weightedCreases.every(wc =>
         isRecord(wc) && Array.isArray(wc.edge) && wc.edge.length === 2 && wc.edge.every(v => Number.isInteger(v))
-        && typeof wc.sharpness === 'number' && Number.isFinite(wc.sharpness) && wc.sharpness >= 0))) {
+        && isFiniteNum(wc.sharpness) && wc.sharpness >= 0))) {
         fail('INPUT', 'cage weightedCreases must list { edge: [a, b], sharpness >= 0 }');
       }
       const steps = f.steps;
@@ -99,7 +101,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
     }
     case 'sew': {
       const tol = f.tolerance as unknown;
-      if (tol !== undefined && !(typeof tol === 'number' && Number.isFinite(tol) && tol > 0 && tol <= 1)) fail('INPUT', 'tolerance must be a number of mm above 0, at most 1');
+      if (tol !== undefined && !(isFiniteNum(tol) && tol > 0 && tol <= 1)) fail('INPUT', 'tolerance must be a number of mm above 0, at most 1');
       if (f.allowOpenShell !== undefined && typeof f.allowOpenShell !== 'boolean') fail('INPUT', 'allowOpenShell must be true or false');
       const allowOpenShell = f.allowOpenShell === true;
       if (Array.isArray(f.targets)) {
@@ -119,7 +121,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.edges) fail('INPUT', 'surfaces must list 2 to 64 NURBS surfaces');
       const surfaces = (list as unknown[]).map((g, k) => {
         if (!isRecord(g)) fail('INPUT', `surfaces[${k}] must be a NURBS surface { degreeU, degreeV, knotsU, knotsV, controlPoints, weights }`);
-        const r = g as Record<string, unknown>, s = { kind: 'surface' as const, id: `surface${k}`, degreeU: r.degreeU as number, degreeV: r.degreeV as number, knotsU: r.knotsU as number[], knotsV: r.knotsV as number[], controlPoints: r.controlPoints as Point[][], weights: r.weights as number[][] };
+        const r = g as Record<string, unknown>, s = makeSurface(`surface${k}`, r.degreeU as number, r.degreeV as number, r.knotsU as number[], r.knotsV as number[], r.controlPoints as Point[][], r.weights as number[][]);
         try { validateSurface(s); } catch (cause) { fail('INPUT', `surfaces[${k}]: ${cause instanceof Error ? cause.message : String(cause)}`); }
         return s;
       });

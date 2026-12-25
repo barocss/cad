@@ -1,6 +1,6 @@
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, triCross, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { StepFrameLike } from './step-assembly-graph-internal.js';
 
@@ -60,7 +60,7 @@ const angleDist = (a: number, b: number): number => {
 };
 
 function refuse(detail: string): never {
-  throw new BrepError('INPUT', `STEP: ${detail}`);
+  brepInput(`STEP: ${detail}`);
 }
 
 export function isPeriodicCarrier(sd: PeriodicSurfDef): boolean {
@@ -274,7 +274,7 @@ export function validateVertexLoopOnSurface(
   if (sd.kind === 'sphere') {
     const radErr = Math.abs(dist(polePoint, sd.f.o) - sd.r);
     if (radErr > scaleRef) {
-      throw new BrepError('GEOMETRY', `STEP: VERTEX_LOOP vertex is separated from SPHERICAL_SURFACE (${faceLabel})`);
+      brepGeometry(`STEP: VERTEX_LOOP vertex is separated from SPHERICAL_SURFACE (${faceLabel})`);
     }
     return { keepPole: !alreadyInEdges };
   }
@@ -319,7 +319,7 @@ function loopAngularWinding(
 export function alignedSphereFrame(center: Point, poleAxis: Point): PeriodicFrame {
   const z = unit(poleAxis);
   const seed: Point = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const x = unit(subScaled(seed, z, dot(seed, z)));
+  const x = unit(reject3(seed, z));
   return { o: center, x, y: cross(z, x), z };
 }
 

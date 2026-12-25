@@ -1,5 +1,5 @@
 import { cadPartDimParameters, isCadPartDimExpr, isCadPartDimLinear, resolveCadPartDim } from './part-dim.js';
-import { checkBrep, isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, type Brep, type BrepFace, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import { LINEAGE_PART_FEATURE_KINDS, PATTERN_PART_FEATURE_KINDS, resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { sampleRing, type XY } from '../brep/curved-arrangement.js';
@@ -9,11 +9,11 @@ import type { PriorCircularCut, PriorCircularPattern } from './part-prior-circul
 import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import type { Point } from '../types.js';
-import { cross, dot, len, scale, unit, subScaled, dotSub, neg, len2 } from '../core/vec3.js';
+import { cross, dot, len, scale, unit, subScaled, dotSub, neg, len2, div3, reject3, clone3 } from '../core/vec3.js';
 import type { EndpointBeadFeature } from './part-registry.js';
 import { checkCosmeticThreadDiameter, parseThreadDesignation, type ParsedThreadDesignation } from '../features/thread-standards.js';
 import { checkExpected, expectOf } from './part-expect.js';
-import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { ActiveSolidCandidate } from '../features/termination-helpers.js';
 import { CadPartError, CadPartLimits, isRecord, isMeshArray, empty, planarBrep, FACET_EXPLODE_TRIANGLES, facetLimit, setFacetLimit, profiling, setProfiling, rawBrepOf, brepOf, faceVertices } from './part-runtime.js';
 import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartSnapshot, Solid, Part, PatternStep, Result, Frame, CadPartEvaluationOptions } from './part-types.js';
@@ -39,7 +39,7 @@ function resolveDimNum(v: unknown, parameters: Readonly<Record<string, number>>)
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (!isRecord(v)) return null;
   const n = resolveCadPartDim(v as CadPartDim, parameters);
-  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+  return isFiniteNum(n) ? n : null;
 }
 
 function transformAxisDirectionForFeature(
@@ -47,13 +47,13 @@ function transformAxisDirectionForFeature(
   f: CadPartFeature & Record<string, unknown>,
   parameters: Readonly<Record<string, number>>,
 ): Point {
-  const v: Point = [dir[0], dir[1], dir[2]];
+  const v: Point = clone3(dir);
   if (f.kind === 'rotate') {
     const deg = resolveDimNum(f.angle, parameters);
     if (deg !== null) {
       const raw: unknown = f.axis;
       const ax: Point = raw === 'x' ? [1, 0, 0] : raw === 'y' ? [0, 1, 0] : raw === 'z' ? [0, 0, 1]
-        : Array.isArray(raw) && raw.length === 3 && raw.every((x: unknown) => typeof x === 'number' && Number.isFinite(x))
+        : Array.isArray(raw) && raw.length === 3 && raw.every((x: unknown) => isFiniteNum(x))
           ? unit(raw as Point) : [0, 0, 1];
       const rad = (deg * Math.PI) / 180, c = Math.cos(rad), s = Math.sin(rad);
       const kv = cross(ax, v), dv = dot(ax, v) * (1 - c);
@@ -67,7 +67,7 @@ function transformAxisDirectionForFeature(
       const vals = pl.normal.map(x => resolveDimNum(x, parameters));
       if (vals.every((x): x is number => x !== null)) {
         const l = len(vals);
-        if (l > 1e-12) n = [vals[0] / l, vals[1] / l, vals[2] / l];
+        if (l > 1e-12) n = div3(vals, l);
       }
     }
     if (n) {
@@ -293,8 +293,10 @@ type HoleStart =
   | { readonly kind: 'cardinal'; readonly axis: CadPartAxis; readonly k: number; readonly at: number; readonly side: 'min' | 'max' }
   | { readonly kind: 'oblique'; readonly origin: Point; readonly uAxis: Point; readonly vAxis: Point; readonly normal: Point; readonly planeDist: number };
 import { buildBrokenReferenceDiagnostic, type BrokenReferenceExpectedHint } from '../brep/tnp-reference-diagnostics.js';
+import { isFiniteNum, incMapCount, isPlainRecord } from '../core/kernel-ssot-utils.js';
+
 export function holeFaceGeometry(face: BrepFace) {
-  const scaleMM = face.surface.kind === 'surface' ? Math.max(1, geometryScaleMM(...face.surface.controlPoints)) : 1;
+  const scaleMM = isNurbsFace(face) ? Math.max(1, geometryScaleMM(...face.surface.controlPoints)) : 1;
   return faceGeometry(face, scaleMM);
 }
 /**
@@ -338,7 +340,7 @@ export function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartA
   const uAxis = snapUnit([-n[1] / h, n[0] / h, 0]);
   const vAxis = snapUnit(cross(n, uAxis));
   const planeDist = dot(o, n);
-  const origin: Point = [n[0] * planeDist, n[1] * planeDist, n[2] * planeDist];
+  const origin: Point = scale(n, planeDist);
   return { kind: 'oblique', origin, uAxis, vAxis, normal: n, planeDist };
 }
 export function bounds(s: Solid): { min: Point; max: Point } {
@@ -351,7 +353,7 @@ export function bounds(s: Solid): { min: Point; max: Point } {
     // past its boundary curves' control points, so include its interior control hull — skip planar bilinear
     // support planes whose padded corners can extend past their trim loops.)
     for (const f of s.brep.faces) {
-      if (f.surface.kind === 'facets') { const b = f.surface.bounds; take([b[0], b[1], b[2]]); take([b[3], b[4], b[5]]); }
+      if (f.surface.kind === 'facets') { const b = f.surface.bounds; take(clone3(b)); take([b[3], b[4], b[5]]); }
       else if (!planar(f.surface)) for (const row of f.surface.controlPoints) for (const p of row) take(p);
     }
   }
@@ -426,7 +428,7 @@ export function planBooleanBatchChains(features: readonly CadPartFeature[]): Map
     if (typeof val === 'string') {
       const base = val.includes('/') ? val.slice(0, val.indexOf('/')) : val;
       if (idSet.has(base)) {
-        refCount.set(base, (refCount.get(base) ?? 0) + 1);
+        incMapCount(refCount, base);
         if (isPatternFeature) patternReferenced.add(base);
       }
       return;
@@ -502,10 +504,10 @@ export interface ExactBrepCheckResult {
 
 /** Verify that a B-Rep holds exact analytic/NURBS geometry (zero FacetPatch approximations, strict-valid). */
 export function isExactAdoptableBrep(brep: unknown): ExactBrepCheckResult {
-  if (!brep || typeof brep !== 'object' || Array.isArray(brep)) {
+  if (!isPlainRecord(brep)) {
     return { exact: false, reason: 'not-a-brep-object' };
   }
-  const b = brep as Brep;
+  const b = brep as unknown as Brep;
   if (b.format !== 'barocss-brep' || b.version !== 0 || b.lengthUnit !== 'mm') {
     return { exact: false, reason: 'unsupported-brep-header' };
   }
@@ -528,7 +530,7 @@ export function isExactAdoptableBrep(brep: unknown): ExactBrepCheckResult {
     }
   }
   try {
-    const report = checkBrep(b, { strict: true });
+    const report = checkBrepStrict(b);
     if (!report.valid) {
       return { exact: false, reason: `invalid-brep:${report.issues[0] ?? 'check-failed'}` };
     }
@@ -766,7 +768,7 @@ export type Tools = {
 export function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail']): Frame {
   if (!isRecord(plane)) fail('INPUT', 'plane must be { origin, normal, xAxis }');
   const direction = (v: unknown, what: string): Point => {
-    if (!Array.isArray(v) || v.length !== 3 || !v.every(c => typeof c === 'number' && Number.isFinite(c))) fail('INPUT', `plane ${what} must be [x, y, z]`);
+    if (!Array.isArray(v) || v.length !== 3 || !v.every(c => isFiniteNum(c))) fail('INPUT', `plane ${what} must be [x, y, z]`);
     const l = Math.hypot(...(v as number[]));
     if (!(l > 1e-12)) fail('INPUT', `plane ${what} must not be zero`);
     return (v as number[]).map(c => c / l) as unknown as Point;
@@ -779,7 +781,7 @@ export function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tool
   };
   const n = snap(direction(plane.normal, 'normal')), x0 = direction(plane.xAxis, 'xAxis');
   if (Math.abs(dot(x0, n)) > 1e-9) fail('INPUT', 'plane xAxis must be perpendicular to its normal');
-  const x = snap(unit(subScaled(x0, n, dot(x0, n)))), y = snap(cross(n, x));
+  const x = snap(unit(reject3(x0, n))), y = snap(cross(n, x));
   return { m: [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]], o: xyz(plane.origin, 'plane origin') };
 }
 /** A point of a sketch's own XYZ in the part. */
@@ -787,3 +789,24 @@ export const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p 
 export const ADMITTED_PATTERN_TARGET_KINDS: ReadonlySet<CadPartFeature['kind']> = new Set([
   'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'profile-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'cable-grommet', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
 ]);
+
+/** Refuse faceted (mesh) B-rep solids with the standard MESH_FACE_CONVERT_DIAGNOSTIC capability error. */
+export function rejectFacetedSolid(solid: Solid, detail: string, fail: Tools['fail']): void {
+  if (solid.kind === 'brep' && solid.brep.faces.some(isFacetFace)) {
+    fail('CAPABILITY', detail, MESH_FACE_CONVERT_DIAGNOSTIC);
+  }
+}
+
+/** Map a caught `BrepError` to a typed `CadPartError` via `fail(...)`, rethrowing non-Brep errors unchanged. */
+export function rethrowBrepAsPartFail(cause: unknown, fail: Tools['fail']): never {
+  if (cause instanceof BrepError) {
+    const msg = cause.message.replace(/^B-rep:\s*/, '');
+    const code: CadPartErrorCode = cause.code === 'INPUT' ? 'INPUT'
+      : msg.startsWith('SELECTION:') ? 'SELECTION'
+      : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+      : msg.startsWith('PARAMETER:') ? 'PARAMETER'
+      : 'GEOMETRY';
+    return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+  }
+  throw cause;
+}

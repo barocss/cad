@@ -20,8 +20,10 @@ import { sewSolid } from '../brep/sew-solid.js';
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, clamp, neg, lerp } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, clamp, neg, lerp, div3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type NSidedFillContinuity = 'G0' | 'G1' | 'G2';
 
@@ -112,7 +114,7 @@ function nfillInputError(detail: string): BrepError {
 function nfillUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
   const m = len(v);
   if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return [v[0] / m, v[1] / m, v[2] / m];
+  return div3(v, m);
 }
 
 function nfillLerp3(a: Point, b: Point, t: number): Point {
@@ -364,7 +366,7 @@ function nfillOrientLoopEdges(edges: readonly NSidedBoundaryEdgeInput[], tol: nu
       endPoint: bezier5[5],
       bezier5,
       tangentScale:
-        typeof e.tangentScale === 'number' && Number.isFinite(e.tangentScale) && e.tangentScale > 0
+        isFiniteNum(e.tangentScale) && e.tangentScale > 0
           ? e.tangentScale
           : 1.0,
     });
@@ -580,7 +582,7 @@ function nfillComputeAdjustedCenter(
       const delta = sub(targetAvg, baseCenter);
       const hShift = dot(delta, normal);
       const lat = subScaled(delta, normal, hShift);
-      center = addScaled(add(baseCenter, scale(normal, hShift)), lat, 0.35);
+      center = addScaled(addScaled(baseCenter, normal, hShift), lat, 0.35);
     }
   }
 
@@ -890,7 +892,7 @@ function nfillProjectOntoPlanes(base: Point, planes: readonly NFillPlaneConstrai
     const det = 1 - g * g;
     const lam1 = (r1 - g * r2) / det;
     const lam2 = (r2 - g * r1) / det;
-    return addScaled(add(base, scale(n1, lam1)), n2, lam2);
+    return addScaled(addScaled(base, n1, lam1), n2, lam2);
   }
   // Nearly parallel/anti-parallel constraint normals: project onto the compatible average plane.
   const c2Aligned = g >= 0 ? c2 : -c2;
@@ -1233,7 +1235,7 @@ export function createNSidedFillPatch(request: NSidedFillPatchRequest): NSidedFi
   }
   const id = (request.id ?? 'nsided_fill').replace(/[^A-Za-z0-9_-]/g, '_');
   const tol =
-    typeof request.tolerance === 'number' && Number.isFinite(request.tolerance) && request.tolerance > 0
+    isFiniteNum(request.tolerance) && request.tolerance > 0
       ? request.tolerance
       : 1e-2;
 

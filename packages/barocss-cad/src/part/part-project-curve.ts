@@ -1,6 +1,6 @@
 // Part-model feature handler for `project-curve`: projects a 2D sketch or explicit NURBS curves onto
 // one or more faces of a target body (read-only, never consumed) to produce first-class 3D NURBS curves.
-import { validateCurve } from '../core/math.js';
+import { validateCurve, makeCurve } from '../core/math.js';
 import { projectCurvesOntoFaces, ProjectCurveError, type ProjectCurveMode } from '../features/project-curve.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { ThinChainSegmentInput } from '../features/thin-extrude.js';
@@ -10,7 +10,7 @@ import type { CadPartFeature, CadPartPoint3, Frame, Result } from './part-types.
 import type { Tools } from './part-model.js';
 import { brepOf, isRecord } from './part-runtime.js';
 import type { Curve, Point } from '../types.js';
-import { midpoint3 } from '../core/vec3.js';
+import { midpoint3, dot2 } from '../core/vec3.js';
 
 const KEYS = new Set([
   'id', 'kind', 'target', 'faces', 'sketch', 'curves', 'mode', 'direction', 'trimToFace', 'tolerance', 'expect', 'suppressed',
@@ -22,7 +22,7 @@ export function mapPoint2To3(p: readonly [number, number], frame?: Frame): Point
   if (!frame) return [p[0], p[1], 0];
   const m = frame.m, o = frame.o;
   return [
-    m[0] * p[0] + m[1] * p[1] + o[0],
+    dot2(m, p) + o[0],
     m[3] * p[0] + m[4] * p[1] + o[1],
     m[6] * p[0] + m[7] * p[1] + o[2],
   ];
@@ -73,7 +73,7 @@ function fromQuadraticSpans(spans: readonly { p0: Point; p1: Point; p2: Point; w
     if (k === spans.length - 1) knots.push(k + 1, k + 1, k + 1);
     else knots.push(k + 1, k + 1);
   }
-  return { kind: 'curve', id, degree: 2, knots, controlPoints, weights };
+  return makeCurve(id, 2, knots, controlPoints, weights);
 }
 
 function raiseQuadraticSpanToCubic(
@@ -188,7 +188,7 @@ function mixedLoopToCubicNurbsCurve(loop: readonly ProfileSegmentInput[], frame:
     }
   }
   if (controlPoints.length <= 64) {
-    return { kind: 'curve', id, degree: 3, knots, controlPoints, weights };
+    return makeCurve(id, 3, knots, controlPoints, weights);
   }
   // Exceeded 64-pole curve cap: resample uniformly to a closed cubic spline with <= 48 poles.
   const sampled: Point[] = [];
@@ -207,14 +207,7 @@ function mixedLoopToCubicNurbsCurve(loop: readonly ProfileSegmentInput[], frame:
   const linKnots = [0];
   for (let i = 0; i < m; i++) linKnots.push(i);
   linKnots.push(m - 1);
-  return {
-    kind: 'curve',
-    id,
-    degree: 1,
-    knots: linKnots.map(k => k / (m - 1)),
-    controlPoints: sampled,
-    weights: new Array<number>(m).fill(1),
-  };
+  return makeCurve(id, 1, linKnots.map(k => k / (m - 1)), sampled, new Array<number>(m).fill(1));
 }
 
 export function openChainToCurve(chain: readonly ThinChainSegmentInput[], frame: Frame | undefined, id: string): Curve {
@@ -332,14 +325,7 @@ export function projectCurveOperation(f: CadPartFeature & Record<string, unknown
       if (sk.openCurves?.length) {
         for (let i = 0; i < sk.openCurves.length; i++) {
           const c = sk.openCurves[i];
-          inputCurves.push({
-            kind: 'curve',
-            id: `${at}_sk_open${i}`,
-            degree: c.degree,
-            knots: [...c.knots],
-            controlPoints: c.controlPoints.map(p => [...p] as Point),
-            weights: [...c.weights],
-          });
+          inputCurves.push(makeCurve(`${at}_sk_open${i}`, c.degree, [...c.knots], c.controlPoints.map(p => [...p] as Point), [...c.weights]));
         }
       } else if (sk.openChain?.length) {
         inputCurves.push(openChainToCurve(sk.openChain, sk.frame, `${at}_sk_open`));
@@ -370,14 +356,7 @@ export function projectCurveOperation(f: CadPartFeature & Record<string, unknown
       if (!isRecord(c)) {
         return fail('INPUT', `[PROJECT_CURVE_CURVE] curves[${i}] must be a NURBS curve { degree, knots, controlPoints, weights }`);
       }
-      const curve: Curve = {
-        kind: 'curve',
-        id: `${at}_in${i}`,
-        degree: c.degree as number,
-        knots: c.knots as number[],
-        controlPoints: c.controlPoints as Point[],
-        weights: c.weights as number[],
-      };
+      const curve: Curve = makeCurve(`${at}_in${i}`, c.degree as number, c.knots as number[], c.controlPoints as Point[], c.weights as number[]);
       try {
         validateCurve(curve);
       } catch (cause) {

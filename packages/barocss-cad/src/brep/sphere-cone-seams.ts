@@ -1,4 +1,4 @@
-import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dir3, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dir3, neg, lenSq } from '../core/vec3.js';
 import type { Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point, Surface } from '../types.js';
 
@@ -100,7 +100,7 @@ export function isolatedSphereConeSeams(sphere: PatchHull, cone: PatchHull, sr: 
     let crossings = 0;
     for (const row of [cone.S.controlPoints[0], cone.S.controlPoints[4]]) {
       const from = row[0] as Point, to = row[1] as Point, direction = sub(to, from), delta = sub(from, centre);
-      const a = dot(direction, direction), b = dot(delta, direction), c = dot(delta, delta) - sp.r ** 2;
+      const a = lenSq(direction), b = dot(delta, direction), c = lenSq(delta) - sp.r ** 2;
       const discriminant = b * b - a * c;
       if (!Number.isFinite(discriminant) || !(a > 0)) return false;
       if (discriminant < 0) continue;

@@ -4,17 +4,14 @@
 // inward away from the parting plane by `angle2Rad`, and stitches both halves cleanly along
 // their identical parting-plane cross-section into one strict watertight solid B-rep with zero
 // internal faces and zero mold undercuts.
-import {
-  buildBrep, checkBrep,
-  type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, isNurbsFace, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import {
   normalizeBrepEdgeNames,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import { evaluateCurve } from '../core/math.js';
-import { dot, unit, dist } from '../core/vec3.js';
+import { dot, unit, dist, addScaled, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -34,7 +31,7 @@ function remapPointAlongAxis(p: Point, axis: Point, sMin: number, span: number, 
   const t = (s - sMin) / span;
   const sNew = newMin + t * newSpan;
   const ds = sNew - s;
-  return [p[0] + ds * axis[0], p[1] + ds * axis[1], p[2] + ds * axis[2]];
+  return addScaled(p, axis, ds);
 }
 
 function remapAnalytic(
@@ -86,7 +83,7 @@ function remapPrismSpan(
     } as Curve,
   }));
   const faces = brep.faces.map(f => {
-    if (f.surface.kind !== 'surface') return f;
+    if (!isNurbsFace(f)) return f;
     const surf: Surface = {
       ...f.surface,
       controlPoints: f.surface.controlPoints.map(row => row.map(mapPt)),
@@ -104,10 +101,7 @@ function isPartingCapFace(brep: Brep, face: Brep['faces'][number], axis: Point, 
   const g = faceGeometry(face);
   if (g.kind !== 'plane') return false;
   if (dot(g.n, axis) * expectedSign < 1 - 1e-5) return false;
-  const loopById = indexById(brep.loops);
-  const coedgeById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
-  const vertById = indexById(brep.vertices);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertById } = brepMaps(brep);
   for (const lid of face.loops) {
     const lp = loopById.get(lid);
     if (!lp) continue;
@@ -165,10 +159,7 @@ function stitchPartingHalves(
   // 1) Collect all kept vertices from lower half
   const lowerUsedVerts = new Set<string>();
   const lowerUsedEdges = new Set<string>();
-  const lowerLoopMap = indexById(lowerBrep.loops);
-  const lowerCoedgeMap = indexById(lowerBrep.coedges);
-  const lowerEdgeById = indexById(lowerBrep.edges);
-  const lowerVertById = indexById(lowerBrep.vertices);
+  const { loops: lowerLoopMap, coedges: lowerCoedgeMap, edges: lowerEdgeById, vertices: lowerVertById } = brepMaps(lowerBrep);
 
   for (const f of lowerBrep.faces) {
     if (lowerDrop.has(f.id)) continue;
@@ -201,10 +192,7 @@ function stitchPartingHalves(
   // 2) Collect all kept vertices from upper half, welding any vertex on the parting plane
   const upperUsedVerts = new Set<string>();
   const upperUsedEdges = new Set<string>();
-  const upperLoopMap = indexById(upperBrep.loops);
-  const upperCoedgeMap = indexById(upperBrep.coedges);
-  const upperEdgeById = indexById(upperBrep.edges);
-  const upperVertById = indexById(upperBrep.vertices);
+  const { loops: upperLoopMap, coedges: upperCoedgeMap, edges: upperEdgeById, vertices: upperVertById } = brepMaps(upperBrep);
 
   for (const f of upperBrep.faces) {
     if (upperDrop.has(f.id)) continue;
@@ -319,7 +307,7 @@ function stitchPartingHalves(
             const ce = coedgeMap.get(cid)!;
             const mapped = edgeMap.get(ce.edge)!;
             const sense: 'forward' | 'reversed' = mapped.flipped
-              ? (ce.sense === 'forward' ? 'reversed' : 'forward')
+              ? (flipSense(ce.sense))
               : ce.sense;
             return {
               edge: mapped.id,
@@ -347,19 +335,15 @@ function stitchPartingHalves(
     source: { family: 'draft', id },
     vertices,
     edges,
-    bodies: [{
-      id: `${id}_solid`,
-      kind: 'solid',
-      shells: [{
+    bodies: [brepSolidBody(`${id}_solid`, [{
         id: `${id}_shell`,
         closed: true,
         faces,
-      }],
-    }],
+      }])],
     tolerance: linearToleranceMM(geometryScaleMM(allPts)),
   });
   normalizeBrepEdgeNames(stitched);
-  const chk = checkBrep(stitched, { strict: true });
+  const chk = checkBrepStrict(stitched);
   if (!chk.valid) return undefined;
   return stitched;
 }
@@ -380,7 +364,7 @@ export function draftTwoSidedPartingPlane(
   fail: Fail,
 ): Brep | undefined {
   const axis = unit(pullVec);
-  const negAxis: Point = [-axis[0], -axis[1], -axis[2]];
+  const negAxis: Point = neg(axis);
   let sMin = Infinity, sMax = -Infinity;
   for (const v of brep.vertices) {
     const s = dot(v.point, axis);

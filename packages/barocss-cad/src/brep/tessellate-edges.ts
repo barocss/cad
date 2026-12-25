@@ -2,8 +2,12 @@ import { circleFromCommonWeightGauge } from './brep-circle-gauge.js';
 import type { BrepCoedge } from './brep-core.js';
 import { curveEvaluator, curveDomain } from '../core/math.js';
 import type { Curve, FacetPatch, Point, XY } from '../types.js';
-import { cross, dot, sub, unit, clamp, dir3, midpoint3, triCross, scale } from '../core/vec3.js';
+import { cross, dot, sub, unit, clamp, dir3, midpoint3, triCross, scale, div3, addScaled } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
+
+import { isLineCurve } from './brep-core.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface BrepMeshFace { readonly faceId: string; readonly kind: 'planar' | 'ruled' | 'trimmed' | 'facet'; readonly vertexOffset: number; readonly vertexCount: number; readonly indexOffset: number; readonly indexCount: number }
 export interface BrepMeshEdge { readonly edgeId: string; readonly points: Float64Array }
@@ -30,7 +34,7 @@ export interface FaceParameters {
 /** An edge's stretch between two of its samples: its curve, and the parameters at `from` (a sample point) and at the other end. */
 export interface EdgeSegment { readonly curve: Curve; readonly from: Point; readonly tFrom: number; readonly tTo: number }
 
-export const isLine = (c: Curve) => c.degree === 1 && c.controlPoints.length === 2;
+export const isLine = (c: Curve) => isLineCurve(c);
 
 /**
  * A rational quadratic circular arc (spans of control points P2s, P2s+1, P2s+2 with one common positive endpoint weight):
@@ -54,7 +58,7 @@ function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
   const P0 = p[0], P1 = p[1], P2 = p[2], M: Point = midpoint3(P0, P2);
   const half = spans[0].phi / 2, h = Math.hypot(...sub(M, P1)); if (h === 0) return null;
   const r = Math.hypot(...sub(P0, M)) / Math.sin(half), toward = dir3(M, P1), d = r / Math.cos(half);
-  const c: Point = [P1[0] + toward[0] * d, P1[1] + toward[1] * d, P1[2] + toward[2] * d];
+  const c: Point = addScaled(P1, toward, d);
   for (let s = 0; s <= n; s++) if (Math.abs(Math.hypot(...sub(p[2 * s], c)) - r) > 1e-9 * Math.max(1, r)) return null;
   let nrm = unit(triCross(c, P0, P2));
   const big = [0, 1, 2].reduce((m, i) => Math.abs(nrm[i]) > Math.abs(nrm[m]) ? i : m, 0), sign = nrm[big] > 0 ? 1 : -1;
@@ -171,7 +175,7 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
         const d = sub(pts[k], prevPt);
         const len = Math.hypot(d[0], d[1], d[2]);
         if (len <= minSeg) continue;
-        const dir: Point = [d[0] / len, d[1] / len, d[2] / len];
+        const dir: Point = div3(d, len);
         if (prevDir) evalTurning += Math.acos(clamp(dot(prevDir, dir), -1, 1));
         prevDir = dir;
         prevPt = pts[k];
@@ -244,7 +248,7 @@ export function splitTakenDiagonals(faceId: string, pts: Point[], uv: XY[], tris
   const uses = new Map<number, number>();
   for (const t of tris) for (let e = 0; e < 3; e++) {
     const a = t[e], b = t[(e + 1) % 3]; if (a >= boundary || b >= boundary) continue;
-    const k = a < b ? a * 1e7 + b : b * 1e7 + a; capacity?.check('adjacency', faceId, uses.size + (uses.has(k) ? 0 : 1)); uses.set(k, (uses.get(k) ?? 0) + 1);
+    const k = a < b ? a * 1e7 + b : b * 1e7 + a; capacity?.check('adjacency', faceId, uses.size + (uses.has(k) ? 0 : 1)); incMapCount(uses, k);
   }
   const mine: string[] = [];
   let split = 0;

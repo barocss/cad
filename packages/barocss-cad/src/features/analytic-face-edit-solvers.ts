@@ -6,8 +6,12 @@ import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from '../brep/bre
 import { pointInPolygon as pointInPolygon2D, type XY } from '../brep/curved-arrangement.js';
 import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface } from '../brep/direct-heal.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, neg, unitCross, lenSq } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { isLineCurve, isForward } from '../brep/brep-core.js';
+
+import { addToMapSet } from '../core/kernel-ssot-utils.js';
 
 export interface AnalyticPlaneEq {
   readonly o: Point;
@@ -177,7 +181,7 @@ export function solveAnalyticPlaneCylinderVertex(
     if (bestCross < 1e-8) {
       fail('parallel', `adjacent planes are parallel at cylinder vertex ${vertexId}`);
     }
-    const lineDir = unit(cross(pA.n, pB.n));
+    const lineDir = unitCross(pA.n, pB.n);
     const dx0 = solve3(
       [pA.n, pB.n, lineDir],
       [dot(pA.n, sub(pA.o, radRef)), dot(pB.n, sub(pB.o, radRef)), 0],
@@ -188,12 +192,12 @@ export function solveAnalyticPlaneCylinderVertex(
     const perp = (v: Point): Point => subScaled(v, cyl.a, dot(v, cyl.a));
     const q0 = perp(add(sub(radRef, cyl.c), dx0));
     const qd = perp(lineDir);
-    const aCoef = dot(qd, qd);
+    const aCoef = lenSq(qd);
     if (aCoef < 1e-12) {
       fail('topology', `plane intersection runs parallel to cylinder axis at vertex ${vertexId}`);
     }
     const bCoef = 2 * dot(q0, qd);
-    const cCoef = dot(q0, q0) - cyl.r * cyl.r;
+    const cCoef = lenSq(q0) - cyl.r * cyl.r;
     const disc = bCoef * bCoef - 4 * aCoef * cCoef;
     const discSlack = Math.max(1e-6 * cyl.r * cyl.r, 4 * cyl.r * tol) * aCoef;
     if (disc < -discSlack) {
@@ -258,7 +262,7 @@ export function solveAnalyticPlaneConeVertex(
     if (bestCross < 1e-8) {
       fail('parallel', `adjacent planes are parallel at cone vertex ${vertexId}`);
     }
-    const lineDir = unit(cross(pA.n, pB.n));
+    const lineDir = unitCross(pA.n, pB.n);
     const dx0 = solve3(
       [pA.n, pB.n, lineDir],
       [dot(pA.n, sub(pA.o, refPt)), dot(pB.n, sub(pB.o, refPt)), 0],
@@ -273,9 +277,9 @@ export function solveAnalyticPlaneConeVertex(
     const p0 = subScaled(q0, cone.a, z0);
     const pd = subScaled(lineDir, cone.a, zd);
     const s2 = cone.slope * cone.slope;
-    const aCoef = dot(pd, pd) - s2 * zd * zd;
+    const aCoef = lenSq(pd) - s2 * zd * zd;
     const bCoef = 2 * (dot(p0, pd) - s2 * z0 * zd);
-    const cCoef = dot(p0, p0) - s2 * z0 * z0;
+    const cCoef = lenSq(p0) - s2 * z0 * z0;
     const candidates: Point[] = [];
     if (Math.abs(aCoef) < 1e-12) {
       if (Math.abs(bCoef) > 1e-12) candidates.push(addScaled(x0, lineDir, -cCoef / bCoef));
@@ -463,12 +467,8 @@ export function buildFaceVertexAdjacency(
         if (!ef) { ef = []; edgeFaces.set(e.id, ef); }
         if (!ef.includes(f)) ef.push(f);
         for (const vid of e.vertices) {
-          let vf = vertexFaces.get(vid);
-          if (!vf) { vf = new Set(); vertexFaces.set(vid, vf); }
-          vf.add(f);
-          let ve = vertexEdges.get(vid);
-          if (!ve) { ve = new Set(); vertexEdges.set(vid, ve); }
-          ve.add(e.id);
+          addToMapSet(vertexFaces, vid, f);
+          addToMapSet(vertexEdges, vid, e.id);
         }
       }
     }
@@ -514,7 +514,7 @@ export function checkAnalyticPlanarLoops(
 ): void {
   const n = plane.n;
   const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
-  const e2 = unit(cross(n, e1));
+  const e2 = unitCross(n, e1);
 
   let netArea = 0;
   let totalPerimeter = 0;
@@ -532,9 +532,9 @@ export function checkAnalyticPlanarLoops(
       if (e.tolerance > loopEdgeTol) loopEdgeTol = e.tolerance;
       if (e.tolerance > maxFaceEdgeTol) maxFaceEdgeTol = e.tolerance;
       const [t0, t1] = curveDomain(e.curve);
-      const steps = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : opts.curvedSteps;
+      const steps = isLineCurve(e.curve) ? 1 : opts.curvedSteps;
       for (let s = 0; s < steps; s++) {
-        const u = c.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
+        const u = isForward(c) ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
         rawPts.push(evaluateCurve(e.curve, u));
       }
     }
@@ -767,7 +767,7 @@ export function rebuildAnalyticEditedFacesAndCoedges(params: {
           const co = coedgeById.get(cid)!;
           const ed = newEdgeMap.get(co.edge)!;
           const [t0, t1] = curveDomain(ed.curve);
-          const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 1 : 8;
+          const steps = isLineCurve(ed.curve) ? 1 : 8;
           for (let s = 0; s <= steps; s++) {
             const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
             const z = dotSub(pt, cn.apex, cn.a);
@@ -796,7 +796,7 @@ export function rebuildAnalyticEditedFacesAndCoedges(params: {
     if (facesWithRebuiltSurface.has(faceId)) {
       const surf = faceNewSurface.get(faceId)!;
       const ed = newEdgeMap.get(co.edge)!;
-      if (!co.pcurve && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
+      if (!co.pcurve && isLineCurve(ed.curve)) {
         const pcurveId = `pc_${co.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
         return { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, pcurveId) };
       }

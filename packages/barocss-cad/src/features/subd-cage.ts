@@ -4,7 +4,7 @@
 // deleting faces, bridging two boundary loops, filling a hole, welding, creases, and one mirror plane.
 import { symmetricEigen3 } from '../core/section-properties.js';
 import { limitPosition, polyMesh, refine, SubdError } from './subd-sd2.js';
-import { clamp, len, dot, lerp } from '../core/vec3.js';
+import { clamp, len, dot, lerp, div3 } from '../core/vec3.js';
 
 export interface Cage { readonly positions: readonly number[]; readonly faces: readonly (readonly number[])[]; readonly creases?: readonly (readonly [number, number])[] }
 type V3 = [number, number, number];
@@ -164,7 +164,7 @@ function regionNormals(c: Cage, faces: readonly number[]): Map<number, V3> {
     const l = len(n) || 1;
     for (const v of f) { const m = out.get(v) ?? [0, 0, 0]; out.set(v, [m[0] + n[0] / l, m[1] + n[1] / l, m[2] + n[2] / l]); }
   }
-  for (const [v, m] of out) { const l = len(m) || 1; out.set(v, [m[0] / l, m[1] / l, m[2] / l]); }
+  for (const [v, m] of out) { const l = len(m) || 1; out.set(v, div3(m, l)); }
   return out;
 }
 /**
@@ -824,7 +824,7 @@ export function thickenCage(
       n[2] += (p[0] - q[0]) * (p[1] + q[1]);
     }
     const l = len(n);
-    return l > 1e-12 ? [n[0] / l, n[1] / l, n[2] / l] : [0, 0, 1];
+    return l > 1e-12 ? div3(n, l) : [0, 0, 1];
   });
 
   const pinAxis = options.pinAxis;

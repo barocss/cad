@@ -13,6 +13,8 @@ import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const WideAdaptiveCurveSamplingDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', IDENTITY: 'IDENTITY', SPAN: 'SPAN', REPRESENTABILITY: 'REPRESENTABILITY',
   BUDGET: 'BUDGET', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -252,11 +254,11 @@ export function sampleCurveWideAdaptive(curveInput: Curve, inputOptions: WideAda
     CODE.INPUT, 'native degree1..3 Curve required');
   check(Array.isArray(original.controlPoints) && original.controlPoints.length >= 2 && original.controlPoints.length <= 64
     && original.controlPoints.every(control => Array.isArray(control) && control.length === 3
-      && control.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)),
+      && control.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)),
     CODE.INPUT, '2..64 original poles with authored XYZ±10000mm required');
   check(Array.isArray(original.knots) && original.knots.length <= 70, CODE.INPUT, 'at most70 original knots required');
   native(() => validateCurve(original), 'original positive open-clamped native admission', CODE.INPUT);
-  check(typeof o.chordToleranceMM === 'number' && Number.isFinite(o.chordToleranceMM)
+  check(isFiniteNum(o.chordToleranceMM)
     && o.chordToleranceMM >= 1e-7 && o.chordToleranceMM <= 1000, CODE.INPUT, 'chordToleranceMM1e-7..1000 required');
   check(typeof o.maxSegments === 'number' && Number.isInteger(o.maxSegments) && o.maxSegments >= 1 && o.maxSegments <= 4096,
     CODE.BUDGET, 'maxSegments1..4096 required');

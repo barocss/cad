@@ -1,9 +1,9 @@
-import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from '../brep/brep-core.js';
+import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isSingleClosedSolid, isNurbsFace, isForward, checkBrepStrict, brepUse } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { brepMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
-import { evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
+import { evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { splitSurfaceAtParameter } from '../nurbs/surfaces/surface-parameter-split.js';
@@ -11,11 +11,11 @@ import type { Curve, Point, Surface } from '../types.js';
 import { composeCylindricalWrapCurve, isCylindricalWrapCurveError } from './cylindrical-wrap-curve.js';
 import type { CylindricalWrapReport } from './cylindrical-wrap-feature.js';
 import type { FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
-import { freezeDeep } from '../core/kernel-ssot-utils.js';
+import { freezeDeep, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { same as sameData } from '../core/structural-equality.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
 import { isPointInsideBrep } from './termination-helpers.js';
-import { len, sub, dot, cross } from '../core/vec3.js';
+import { len, sub, dot, cross, div3 } from '../core/vec3.js';
 
 type GeneralWrapErrorCode = 'INPUT' | 'CAPABILITY' | 'GEOMETRY';
 type Fail = (code: GeneralWrapErrorCode, detail: string) => never;
@@ -114,8 +114,8 @@ function extractGeneralSource(source: GeneralWrapSourcePart, id: string, fail: F
   try { comparison = brepFromPrismatic(solid, { id: brep.source.id }); }
   catch { fail('GEOMETRY', 'cylindrical wrap: the native source cannot reconstruct its original complete boundary'); }
   if (!sameData(brep, comparison)) fail('GEOMETRY', 'cylindrical wrap: the original B-rep differs from its full native source boundary');
-  const checked = checkBrep(brep, { strict: true });
-  if (!checked.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed || brep.faces.length !== 4) {
+  const checked = checkBrepStrict(brep);
+  if (!checked.valid || !isSingleClosedSolid(brep) || brep.faces.length !== 4) {
     fail('GEOMETRY', 'cylindrical wrap: one strict-valid closed original cylinder is required');
   }
 
@@ -128,14 +128,14 @@ function extractGeneralSource(source: GeneralWrapSourcePart, id: string, fail: F
     const p = surface.controlPoints;
     if (Math.abs(p[0][0][0] - (cx + radius)) > xTol || Math.abs(p[0][0][1] - cy) > yTol || !(p[1][0][1] > cy)) continue;
     if (carrier) fail('GEOMETRY', 'cylindrical wrap: the original positive-Y carrier is ambiguous');
-    if (f.sense !== 'forward') fail('CAPABILITY', 'cylindrical wrap: the selected original carrier must face radially outward');
+    if (!isForward(f)) fail('CAPABILITY', 'cylindrical wrap: the selected original carrier must face radially outward');
     for (let i = 0; i < p.length; i++) {
       if (p[i][0][0] !== p[i][1][0] || p[i][0][1] !== p[i][1][1] || p[i][0][2] !== z0 || p[i][1][2] !== z1
         || surface.weights[i][0] !== surface.weights[i][1]) fail('GEOMETRY', 'cylindrical wrap: the original wall must remain an upright extrusion');
     }
     carrier = f;
   }
-  if (!carrier || carrier.surface.kind !== 'surface') fail('GEOMETRY', 'cylindrical wrap: the original positive-Y native cylinder carrier is missing');
+  if (!carrier || !isNurbsFace(carrier)) fail('GEOMETRY', 'cylindrical wrap: the original positive-Y native cylinder carrier is missing');
   const split = splitSurfaceAtParameter(carrier.surface, { axis: 'u', parameter: 0.5, lowerSurfaceId: `${id}_quarter`, upperSurfaceId: `${id}_unused` });
   if (split.provenance.refinement.kind !== 'direct-copy' || split.provenance.refinement.insertions !== 0 || !sameData(split.lower.knotsU, [0, 0, 0, 0.5, 0.5, 0.5])) {
     fail('GEOMETRY', 'cylindrical wrap: quarter extraction must directly copy original rows in [0, 0.5]');
@@ -211,7 +211,7 @@ function cross3(a: Point, b: Point): Point {
 }
 function unit3(v: Point): Point | null {
   const l = len(v);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : null;
+  return l > 1e-12 ? div3(v, l) : null;
 }
 
 /**
@@ -259,7 +259,7 @@ function buildArbitraryAxisCylindricalWrap(
   // The rectangle is expressed in the target face's native NURBS (u, v) parameters, exactly like the upright
   // quarter path (`quarterAngle`): u/v in [0, 1] map affinely onto the surface knot domain and are evaluated
   // through the rational surface, never through a linear-in-angle proxy.
-  if (targetFace.surface.kind !== 'surface') {
+  if (!isNurbsFace(targetFace)) {
     fail('CAPABILITY', 'cylindrical wrap requires a native NURBS cylindrical face carrier');
   }
   const surface = targetFace.surface;
@@ -356,7 +356,7 @@ function buildArbitraryAxisCylindricalWrap(
   });
 
   const unioned = booleanAnalytic(srcBrep, worldPad, 'union', { id });
-  const checked = checkBrep(unioned, { strict: true });
+  const checked = checkBrepStrict(unioned);
   if (!checked.valid || unioned.bodies.length !== 1 || unioned.bodies[0].kind !== 'solid') {
     fail('GEOMETRY', `cylindrical wrap: arbitrary-axis B-rep union failed strict validation: ${checked.issues.join('; ')}`);
   }
@@ -532,8 +532,7 @@ export function buildGeneralCylindricalWrap(
         twin: null, pcurve: use.pcurve,
       };
       coedges.push(coedge);
-      const list = byEdge.get(use.edge);
-      if (list) list.push(coedge); else byEdge.set(use.edge, [coedge]);
+      appendToMapArray(byEdge, use.edge, coedge);
     }
     loops.push({ id: loopId, face: faceId, kind, coedges: cids });
     return loopId;
@@ -553,7 +552,7 @@ export function buildGeneralCylindricalWrap(
       controlPoints.push([p[0], p[1], z]);
       weights.push(horizontalTemplate.weights[at]);
     }
-    const curve: Curve = { kind: 'curve', id: key('curve'), degree: 3, knots: [...horizontalTemplate.knots], controlPoints, weights };
+    const curve: Curve = makeCurve(key('curve'), 3, [...horizontalTemplate.knots], controlPoints, weights);
     validateCurve(curve);
     return curve;
   };
@@ -562,7 +561,7 @@ export function buildGeneralCylindricalWrap(
     const controlPoints: Point[] = [0, 1, 2, 3].map(i => [
       xy[0], xy[1], i === 0 ? zStart : i === 3 ? zEnd : zStart + (zEnd - zStart) * i / 3,
     ]);
-    const curve: Curve = { kind: 'curve', id: key('curve'), degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, weights: [1, 1, 1, 1] };
+    const curve: Curve = makeCurve(key('curve'), 3, [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, [1, 1, 1, 1]);
     validateCurve(curve);
     return curve;
   };
@@ -622,29 +621,22 @@ export function buildGeneralCylindricalWrap(
       controlPoints.push([piece.baseCurve.controlPoints[k], piece.outerCurve.controlPoints[k]]);
       weights.push([piece.baseCurve.weights[k], piece.baseCurve.weights[k]]);
     }
-    const sideSurface: Surface = {
-      kind: 'surface', id: key('surface'), degreeU: 3, degreeV: 1,
-      knotsU: [...piece.baseCurve.knots], knotsV: [0, 0, 1, 1], controlPoints, weights,
-    };
+    const sideSurface: Surface = makeSurface(key('surface'), 3, 1, [...piece.baseCurve.knots], [0, 0, 1, 1], controlPoints, weights);
     validateSurface(sideSurface);
     const loopId = addLoop(piece.sideId, 'outer', [
-      { edge: piece.baseId, sense: 'forward', pcurve: pcurveLine([0, 0, 0], [1, 0, 0]) },
-      { edge: end.radialId, sense: 'forward', pcurve: pcurveLine([1, 0, 0], [1, 1, 0]) },
-      { edge: piece.outerId, sense: 'reversed', pcurve: pcurveLine([0, 1, 0], [1, 1, 0]) },
-      { edge: start.radialId, sense: 'reversed', pcurve: pcurveLine([0, 0, 0], [0, 1, 0]) },
+      brepUse(piece.baseId, 'forward', pcurveLine([0, 0, 0], [1, 0, 0])),
+      brepUse(end.radialId, 'forward', pcurveLine([1, 0, 0], [1, 1, 0])),
+      brepUse(piece.outerId, 'reversed', pcurveLine([0, 1, 0], [1, 1, 0])),
+      brepUse(start.radialId, 'reversed', pcurveLine([0, 0, 0], [0, 1, 0])),
     ]);
     faces.push({ id: piece.sideId, shell: src.face.shell, surface: sideSurface, sense: 'forward', loops: [loopId], name: name(`side.c0.r0.e${i}`) });
   }
 
   // Append inner hole loop on the retained +Y carrier face.
-  const baseHoleLoop = addLoop(src.face.id, 'inner', [3, 2, 1, 0].map(i => ({
-    edge: pieceRecords[i].baseId, sense: 'reversed' as const, pcurve: pieceRecords[i].basePcurve,
-  })));
+  const baseHoleLoop = addLoop(src.face.id, 'inner', [3, 2, 1, 0].map(i => (brepUse(pieceRecords[i].baseId, 'reversed', pieceRecords[i].basePcurve))));
   // Add outer raised patch face.
   const outerFaceId = key('face');
-  const outerLoop = addLoop(outerFaceId, 'outer', [0, 1, 2, 3].map(i => ({
-    edge: pieceRecords[i].outerId, sense: 'forward' as const, pcurve: pieceRecords[i].outerPcurve,
-  })));
+  const outerLoop = addLoop(outerFaceId, 'outer', [0, 1, 2, 3].map(i => (brepUse(pieceRecords[i].outerId, 'forward', pieceRecords[i].outerPcurve))));
   faces.push({ id: outerFaceId, shell: src.face.shell, surface: outerSurface, sense: 'forward', loops: [outerLoop], name: name('outer.c0') });
 
   for (const uses of byEdge.values()) {
@@ -662,7 +654,7 @@ export function buildGeneralCylindricalWrap(
     coedges: [...b.coedges, ...coedges], edges, vertices,
   });
 
-  const checked = checkBrep(brep, { strict: true });
+  const checked = checkBrepStrict(brep);
   if (!checked.valid || checked.topology.length !== 1 || checked.topology[0].genus !== 0
     || brep.bodies.length !== 1 || brep.shells.length !== 1 || !brep.shells[0].closed) {
     fail('GEOMETRY', `cylindrical wrap: strict B-rep validation failed: ${checked.issues.join('; ')}`);

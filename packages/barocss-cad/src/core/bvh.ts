@@ -1,3 +1,4 @@
+import { appendToMapArray } from './kernel-ssot-utils.js';
 // Lightweight, flat typed-array AABB BVH (3D & 2D) and 3D spatial hash for kernel broad-phase queries.
 // Zero per-node JS object allocation; iterative stack traversal; NaN-safe (unbounded items always tested).
 
@@ -63,21 +64,20 @@ function rayHitsBox3(
   return true;
 }
 
-/** Flat 3D AABB BVH supporting box, point, ray, dual-tree pair, and self-pair queries. */
-export class Bvh3 {
+class FlatBvhBase {
   readonly count: number;
   readonly itemBounds: Float64Array;
-  private readonly nodeBounds: Float64Array;
-  private readonly nodeLeft: Int32Array;
-  private readonly nodeRight: Int32Array;
-  private readonly order: Int32Array;
-  private readonly unbounded: Int32Array;
-  private readonly hasRoot: boolean;
-  private stack: Int32Array;
-  private pairStackA: Int32Array;
-  private pairStackB: Int32Array;
+  protected readonly nodeBounds: Float64Array;
+  protected readonly nodeLeft: Int32Array;
+  protected readonly nodeRight: Int32Array;
+  protected readonly order: Int32Array;
+  protected readonly unbounded: Int32Array;
+  protected readonly hasRoot: boolean;
+  protected stack: Int32Array;
+  protected pairStackA: Int32Array;
+  protected pairStackB: Int32Array;
 
-  private constructor(
+  protected constructor(
     count: number,
     itemBounds: Float64Array,
     nodeBounds: Float64Array,
@@ -100,73 +100,75 @@ export class Bvh3 {
     this.pairStackB = new Int32Array(128);
   }
 
-  /** Build a 3D BVH from a flat Float64Array of [minX, minY, minZ, maxX, maxY, maxZ] boxes. */
-  static fromBoxes(itemBounds: Float64Array, count: number, leafSize = DEFAULT_LEAF_SIZE): Bvh3 {
+  protected static buildArrays(itemBounds: Float64Array, count: number, dim: 2 | 3, leafSize: number) {
+    const stride = dim * 2;
     const leaf = Math.max(1, leafSize | 0);
     const boundedList = new Int32Array(count);
     const unboundedTmp: number[] = [];
     let boundedCount = 0;
     for (let i = 0; i < count; i++) {
-      const o = i * 6;
-      const x0 = itemBounds[o], y0 = itemBounds[o + 1], z0 = itemBounds[o + 2];
-      const x1 = itemBounds[o + 3], y1 = itemBounds[o + 4], z1 = itemBounds[o + 5];
-      if (x0 <= x1 && y0 <= y1 && z0 <= z1
-        && Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(z0)
-        && Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(z1)) {
-        boundedList[boundedCount++] = i;
-      } else {
-        unboundedTmp.push(i);
+      const o = i * stride;
+      let ok = true;
+      for (let d = 0; d < dim; d++) {
+        const lo = itemBounds[o + d], hi = itemBounds[o + d + dim];
+        if (!(lo <= hi && Number.isFinite(lo) && Number.isFinite(hi))) { ok = false; break; }
       }
+      if (ok) boundedList[boundedCount++] = i;
+      else unboundedTmp.push(i);
     }
     const order = boundedList.subarray(0, boundedCount);
     const unbounded = Int32Array.from(unboundedTmp);
     if (boundedCount === 0) {
-      return new Bvh3(count, itemBounds, new Float64Array(0), new Int32Array(0), new Int32Array(0), order, unbounded, false);
+      return { nodeBounds: new Float64Array(0), nodeLeft: new Int32Array(0), nodeRight: new Int32Array(0), order, unbounded, hasRoot: false };
     }
     const maxNodes = Math.max(1, 2 * boundedCount);
-    const nodeBounds = new Float64Array(maxNodes * 6);
+    const nodeBounds = new Float64Array(maxNodes * stride);
     const nodeLeft = new Int32Array(maxNodes);
     const nodeRight = new Int32Array(maxNodes);
     let nextNode = 0;
+    const cMin = new Float64Array(dim);
+    const cMax = new Float64Array(dim);
 
     const buildNode = (start: number, end: number, depth: number): number => {
       const node = nextNode++;
-      const no = node * 6;
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      let cMinX = Infinity, cMinY = Infinity, cMinZ = Infinity;
-      let cMaxX = -Infinity, cMaxY = -Infinity, cMaxZ = -Infinity;
-      for (let k = start; k < end; k++) {
-        const io = order[k] * 6;
-        const x0 = itemBounds[io], y0 = itemBounds[io + 1], z0 = itemBounds[io + 2];
-        const x1 = itemBounds[io + 3], y1 = itemBounds[io + 4], z1 = itemBounds[io + 5];
-        if (x0 < minX) minX = x0; if (y0 < minY) minY = y0; if (z0 < minZ) minZ = z0;
-        if (x1 > maxX) maxX = x1; if (y1 > maxY) maxY = y1; if (z1 > maxZ) maxZ = z1;
-        const cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1), cz = 0.5 * (z0 + z1);
-        if (cx < cMinX) cMinX = cx; if (cy < cMinY) cMinY = cy; if (cz < cMinZ) cMinZ = cz;
-        if (cx > cMaxX) cMaxX = cx; if (cy > cMaxY) cMaxY = cy; if (cz > cMaxZ) cMaxZ = cz;
+      const no = node * stride;
+      for (let d = 0; d < dim; d++) {
+        nodeBounds[no + d] = Infinity;
+        nodeBounds[no + d + dim] = -Infinity;
+        cMin[d] = Infinity;
+        cMax[d] = -Infinity;
       }
-      nodeBounds[no] = minX; nodeBounds[no + 1] = minY; nodeBounds[no + 2] = minZ;
-      nodeBounds[no + 3] = maxX; nodeBounds[no + 4] = maxY; nodeBounds[no + 5] = maxZ;
-
+      for (let k = start; k < end; k++) {
+        const io = order[k] * stride;
+        for (let d = 0; d < dim; d++) {
+          const lo = itemBounds[io + d], hi = itemBounds[io + d + dim];
+          if (lo < nodeBounds[no + d]) nodeBounds[no + d] = lo;
+          if (hi > nodeBounds[no + d + dim]) nodeBounds[no + d + dim] = hi;
+          const c = 0.5 * (lo + hi);
+          if (c < cMin[d]) cMin[d] = c;
+          if (c > cMax[d]) cMax[d] = c;
+        }
+      }
       const span = end - start;
       if (span <= leaf) {
         nodeLeft[node] = ~start;
         nodeRight[node] = span;
         return node;
       }
-
       let mid: number;
       if (depth >= MAX_CENTROID_SPLIT_DEPTH) {
         mid = (start + end) >> 1;
       } else {
-        const ex = cMaxX - cMinX, ey = cMaxY - cMinY, ez = cMaxZ - cMinZ;
-        const axis = ex >= ey && ex >= ez ? 0 : ey >= ez ? 1 : 2;
-        const split = axis === 0 ? 0.5 * (cMinX + cMaxX) : axis === 1 ? 0.5 * (cMinY + cMaxY) : 0.5 * (cMinZ + cMaxZ);
+        let axis = 0, bestExt = cMax[0] - cMin[0];
+        for (let d = 1; d < dim; d++) {
+          const ext = cMax[d] - cMin[d];
+          if (ext > bestExt) { bestExt = ext; axis = d; }
+        }
+        const split = 0.5 * (cMin[axis] + cMax[axis]);
         let lo = start, hi = end - 1;
         while (lo <= hi) {
-          const io = order[lo] * 6 + axis;
-          if (0.5 * (itemBounds[io] + itemBounds[io + 3]) < split) {
+          const io = order[lo] * stride + axis;
+          if (0.5 * (itemBounds[io] + itemBounds[io + dim]) < split) {
             lo++;
           } else {
             const tmp = order[lo];
@@ -177,25 +179,54 @@ export class Bvh3 {
         }
         mid = lo === start || lo === end ? (start + end) >> 1 : lo;
       }
-
-      const left = buildNode(start, mid, depth + 1);
-      const right = buildNode(mid, end, depth + 1);
-      nodeLeft[node] = left;
-      nodeRight[node] = right;
+      nodeLeft[node] = buildNode(start, mid, depth + 1);
+      nodeRight[node] = buildNode(mid, end, depth + 1);
       return node;
     };
 
     buildNode(0, boundedCount, 0);
-    return new Bvh3(
-      count,
-      itemBounds,
-      nodeBounds.subarray(0, nextNode * 6),
-      nodeLeft.subarray(0, nextNode),
-      nodeRight.subarray(0, nextNode),
+    return {
+      nodeBounds: nodeBounds.subarray(0, nextNode * stride),
+      nodeLeft: nodeLeft.subarray(0, nextNode),
+      nodeRight: nodeRight.subarray(0, nextNode),
       order,
       unbounded,
-      true,
-    );
+      hasRoot: true,
+    };
+  }
+
+  protected pushStack(sp: number, value: number): number {
+    if (sp >= this.stack.length) {
+      const grown = new Int32Array(this.stack.length * 2);
+      grown.set(this.stack);
+      this.stack = grown;
+    }
+    this.stack[sp] = value;
+    return sp + 1;
+  }
+
+  protected pushPair(sp: number, a: number, b: number): number {
+    if (sp >= this.pairStackA.length) {
+      const nextLen = this.pairStackA.length * 2;
+      const grownA = new Int32Array(nextLen);
+      const grownB = new Int32Array(nextLen);
+      grownA.set(this.pairStackA);
+      grownB.set(this.pairStackB);
+      this.pairStackA = grownA;
+      this.pairStackB = grownB;
+    }
+    this.pairStackA[sp] = a;
+    this.pairStackB[sp] = b;
+    return sp + 1;
+  }
+}
+
+/** Flat 3D AABB BVH supporting box, point, ray, dual-tree pair, and self-pair queries. */
+export class Bvh3 extends FlatBvhBase {
+  /** Build a 3D BVH from a flat Float64Array of [minX, minY, minZ, maxX, maxY, maxZ] boxes. */
+  static fromBoxes(itemBounds: Float64Array, count: number, leafSize = DEFAULT_LEAF_SIZE): Bvh3 {
+    const a = FlatBvhBase.buildArrays(itemBounds, count, 3, leafSize);
+    return new Bvh3(count, itemBounds, a.nodeBounds, a.nodeLeft, a.nodeRight, a.order, a.unbounded, a.hasRoot);
   }
 
   /** Build a 3D BVH from items exposing `{ min, max }`. */
@@ -215,40 +246,14 @@ export class Bvh3 {
     return Bvh3.fromBoxes(boxes, n, leafSize);
   }
 
-  private pushStack(sp: number, value: number): number {
-    if (sp >= this.stack.length) {
-      const grown = new Int32Array(this.stack.length * 2);
-      grown.set(this.stack);
-      this.stack = grown;
-    }
-    this.stack[sp] = value;
-    return sp + 1;
-  }
-
-  private pushPair(sp: number, a: number, b: number): number {
-    if (sp >= this.pairStackA.length) {
-      const nextLen = this.pairStackA.length * 2;
-      const grownA = new Int32Array(nextLen);
-      const grownB = new Int32Array(nextLen);
-      grownA.set(this.pairStackA);
-      grownB.set(this.pairStackB);
-      this.pairStackA = grownA;
-      this.pairStackB = grownB;
-    }
-    this.pairStackA[sp] = a;
-    this.pairStackB[sp] = b;
-    return sp + 1;
-  }
-
-  /** Collect all item indices whose AABB overlaps [min - pad, max + pad]. */
-  queryBox(
+  private visitBox(
     minX: number, minY: number, minZ: number,
     maxX: number, maxY: number, maxZ: number,
     pad: number,
-    out: number[],
-  ): number[] {
-    for (let i = 0; i < this.unbounded.length; i++) out.push(this.unbounded[i]);
-    if (!this.hasRoot) return out;
+    visit: (idx: number) => boolean,
+  ): boolean {
+    for (let i = 0; i < this.unbounded.length; i++) if (visit(this.unbounded[i])) return true;
+    if (!this.hasRoot) return false;
     const qMinX = minX - pad, qMinY = minY - pad, qMinZ = minZ - pad;
     const qMaxX = maxX + pad, qMaxY = maxY + pad, qMaxZ = maxZ + pad;
     const nb = this.nodeBounds, nl = this.nodeLeft, nr = this.nodeRight;
@@ -265,7 +270,7 @@ export class Bvh3 {
         for (let k = start; k < end; k++) {
           const idx = ord[k], io = idx * 6;
           if (ib[io + 3] >= qMinX && ib[io] <= qMaxX && ib[io + 4] >= qMinY && ib[io + 1] <= qMaxY && ib[io + 5] >= qMinZ && ib[io + 2] <= qMaxZ) {
-            out.push(idx);
+            if (visit(idx)) return true;
           }
         }
       } else {
@@ -273,6 +278,17 @@ export class Bvh3 {
         sp = this.pushStack(sp, left);
       }
     }
+    return false;
+  }
+
+  /** Collect all item indices whose AABB overlaps [min - pad, max + pad]. */
+  queryBox(
+    minX: number, minY: number, minZ: number,
+    maxX: number, maxY: number, maxZ: number,
+    pad: number,
+    out: number[],
+  ): number[] {
+    this.visitBox(minX, minY, minZ, maxX, maxY, maxZ, pad, idx => { out.push(idx); return false; });
     return out;
   }
 
@@ -283,33 +299,7 @@ export class Bvh3 {
 
   /** Return true immediately if any item whose AABB padded by `pad` contains `(x, y, z)` satisfies `predicate`. */
   queryPointAny(x: number, y: number, z: number, pad: number, predicate: (index: number) => boolean): boolean {
-    for (let i = 0; i < this.unbounded.length; i++) if (predicate(this.unbounded[i])) return true;
-    if (!this.hasRoot) return false;
-    const nb = this.nodeBounds, nl = this.nodeLeft, nr = this.nodeRight;
-    const ib = this.itemBounds, ord = this.order;
-    const qMinX = x - pad, qMaxX = x + pad, qMinY = y - pad, qMaxY = y + pad, qMinZ = z - pad, qMaxZ = z + pad;
-    if (nb[3] < qMinX || nb[0] > qMaxX || nb[4] < qMinY || nb[1] > qMaxY || nb[5] < qMinZ || nb[2] > qMaxZ) return false;
-    let sp = 0;
-    sp = this.pushStack(sp, 0);
-    while (sp > 0) {
-      const node = this.stack[--sp];
-      const no = node * 6;
-      if (nb[no + 3] < qMinX || nb[no] > qMaxX || nb[no + 4] < qMinY || nb[no + 1] > qMaxY || nb[no + 5] < qMinZ || nb[no + 2] > qMaxZ) continue;
-      const left = nl[node];
-      if (left < 0) {
-        const start = ~left, end = start + nr[node];
-        for (let k = start; k < end; k++) {
-          const idx = ord[k], io = idx * 6;
-          if (ib[io + 3] >= qMinX && ib[io] <= qMaxX && ib[io + 4] >= qMinY && ib[io + 1] <= qMaxY && ib[io + 5] >= qMinZ && ib[io + 2] <= qMaxZ) {
-            if (predicate(idx)) return true;
-          }
-        }
-      } else {
-        sp = this.pushStack(sp, nr[node]);
-        sp = this.pushStack(sp, left);
-      }
-    }
-    return false;
+    return this.visitBox(x, y, z, x, y, z, pad, predicate);
   }
 
   /** Collect all item indices whose AABB padded by `pad` is intersected by the half-line o + t·d (t ≥ -pad). */
@@ -348,7 +338,6 @@ export class Bvh3 {
 
   /** Dual-tree traversal invoking `onPair(indexA, indexB)` for every overlapping pair within `pad`. */
   queryPairs(other: Bvh3, pad: number, onPair: (indexA: number, indexB: number) => void): void {
-    // Any unbounded item conservatively pairs with every item in the other tree.
     for (let i = 0; i < this.unbounded.length; i++) {
       const ua = this.unbounded[i];
       for (let j = 0; j < other.count; j++) onPair(ua, j);
@@ -411,131 +400,11 @@ function box2HalfPerimeter(b: Float64Array, o: number): number {
 }
 
 /** Flat 2D AABB BVH for planar box clustering (`clustersOf`) and polyline self-intersection broad-phase (`checkCuts`). */
-export class Bvh2 {
-  readonly count: number;
-  readonly itemBounds: Float64Array;
-  private readonly nodeBounds: Float64Array;
-  private readonly nodeLeft: Int32Array;
-  private readonly nodeRight: Int32Array;
-  private readonly order: Int32Array;
-  private readonly unbounded: Int32Array;
-  private readonly hasRoot: boolean;
-  private stack: Int32Array;
-  private pairStackA: Int32Array;
-  private pairStackB: Int32Array;
-
-  private constructor(
-    count: number,
-    itemBounds: Float64Array,
-    nodeBounds: Float64Array,
-    nodeLeft: Int32Array,
-    nodeRight: Int32Array,
-    order: Int32Array,
-    unbounded: Int32Array,
-    hasRoot: boolean,
-  ) {
-    this.count = count;
-    this.itemBounds = itemBounds;
-    this.nodeBounds = nodeBounds;
-    this.nodeLeft = nodeLeft;
-    this.nodeRight = nodeRight;
-    this.order = order;
-    this.unbounded = unbounded;
-    this.hasRoot = hasRoot;
-    this.stack = new Int32Array(128);
-    this.pairStackA = new Int32Array(128);
-    this.pairStackB = new Int32Array(128);
-  }
-
+export class Bvh2 extends FlatBvhBase {
   /** Build a 2D BVH from a flat Float64Array of [minX, minY, maxX, maxY] boxes. */
   static fromBoxes(itemBounds: Float64Array, count: number, leafSize = DEFAULT_LEAF_SIZE): Bvh2 {
-    const leaf = Math.max(1, leafSize | 0);
-    const boundedList = new Int32Array(count);
-    const unboundedTmp: number[] = [];
-    let boundedCount = 0;
-    for (let i = 0; i < count; i++) {
-      const o = i * 4;
-      const x0 = itemBounds[o], y0 = itemBounds[o + 1], x1 = itemBounds[o + 2], y1 = itemBounds[o + 3];
-      if (x0 <= x1 && y0 <= y1
-        && Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1)) {
-        boundedList[boundedCount++] = i;
-      } else {
-        unboundedTmp.push(i);
-      }
-    }
-    const order = boundedList.subarray(0, boundedCount);
-    const unbounded = Int32Array.from(unboundedTmp);
-    if (boundedCount === 0) {
-      return new Bvh2(count, itemBounds, new Float64Array(0), new Int32Array(0), new Int32Array(0), order, unbounded, false);
-    }
-    const maxNodes = Math.max(1, 2 * boundedCount);
-    const nodeBounds = new Float64Array(maxNodes * 4);
-    const nodeLeft = new Int32Array(maxNodes);
-    const nodeRight = new Int32Array(maxNodes);
-    let nextNode = 0;
-
-    const buildNode = (start: number, end: number, depth: number): number => {
-      const node = nextNode++;
-      const no = node * 4;
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-      for (let k = start; k < end; k++) {
-        const io = order[k] * 4;
-        const x0 = itemBounds[io], y0 = itemBounds[io + 1], x1 = itemBounds[io + 2], y1 = itemBounds[io + 3];
-        if (x0 < minX) minX = x0; if (y0 < minY) minY = y0;
-        if (x1 > maxX) maxX = x1; if (y1 > maxY) maxY = y1;
-        const cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
-        if (cx < cMinX) cMinX = cx; if (cy < cMinY) cMinY = cy;
-        if (cx > cMaxX) cMaxX = cx; if (cy > cMaxY) cMaxY = cy;
-      }
-      nodeBounds[no] = minX; nodeBounds[no + 1] = minY; nodeBounds[no + 2] = maxX; nodeBounds[no + 3] = maxY;
-
-      const span = end - start;
-      if (span <= leaf) {
-        nodeLeft[node] = ~start;
-        nodeRight[node] = span;
-        return node;
-      }
-
-      let mid: number;
-      if (depth >= MAX_CENTROID_SPLIT_DEPTH) {
-        mid = (start + end) >> 1;
-      } else {
-        const axis = (cMaxX - cMinX) >= (cMaxY - cMinY) ? 0 : 1;
-        const split = axis === 0 ? 0.5 * (cMinX + cMaxX) : 0.5 * (cMinY + cMaxY);
-        let lo = start, hi = end - 1;
-        while (lo <= hi) {
-          const io = order[lo] * 4 + axis;
-          if (0.5 * (itemBounds[io] + itemBounds[io + 2]) < split) {
-            lo++;
-          } else {
-            const tmp = order[lo];
-            order[lo] = order[hi];
-            order[hi] = tmp;
-            hi--;
-          }
-        }
-        mid = lo === start || lo === end ? (start + end) >> 1 : lo;
-      }
-
-      const left = buildNode(start, mid, depth + 1);
-      const right = buildNode(mid, end, depth + 1);
-      nodeLeft[node] = left;
-      nodeRight[node] = right;
-      return node;
-    };
-
-    buildNode(0, boundedCount, 0);
-    return new Bvh2(
-      count,
-      itemBounds,
-      nodeBounds.subarray(0, nextNode * 4),
-      nodeLeft.subarray(0, nextNode),
-      nodeRight.subarray(0, nextNode),
-      order,
-      unbounded,
-      true,
-    );
+    const a = FlatBvhBase.buildArrays(itemBounds, count, 2, leafSize);
+    return new Bvh2(count, itemBounds, a.nodeBounds, a.nodeLeft, a.nodeRight, a.order, a.unbounded, a.hasRoot);
   }
 
   /** Build a 2D BVH from `[minX, minY, maxX, maxY]` tuples. */
@@ -547,31 +416,6 @@ export class Bvh2 {
       flat[o] = b[0]; flat[o + 1] = b[1]; flat[o + 2] = b[2]; flat[o + 3] = b[3];
     }
     return Bvh2.fromBoxes(flat, n, leafSize);
-  }
-
-  private pushStack(sp: number, value: number): number {
-    if (sp >= this.stack.length) {
-      const grown = new Int32Array(this.stack.length * 2);
-      grown.set(this.stack);
-      this.stack = grown;
-    }
-    this.stack[sp] = value;
-    return sp + 1;
-  }
-
-  private pushPair(sp: number, a: number, b: number): number {
-    if (sp >= this.pairStackA.length) {
-      const nextLen = this.pairStackA.length * 2;
-      const grownA = new Int32Array(nextLen);
-      const grownB = new Int32Array(nextLen);
-      grownA.set(this.pairStackA);
-      grownB.set(this.pairStackB);
-      this.pairStackA = grownA;
-      this.pairStackB = grownB;
-    }
-    this.pairStackA[sp] = a;
-    this.pairStackB[sp] = b;
-    return sp + 1;
   }
 
   /** Invoke `onPair(i, j)` (with `i < j`) once for every overlapping unordered pair within `pad`. */
@@ -665,9 +509,7 @@ export class SpatialHash3 {
 
   insert(x: number, y: number, z: number, index: number): void {
     const k = hashCell3(Math.floor(x * this.invCell), Math.floor(y * this.invCell), Math.floor(z * this.invCell));
-    const list = this.buckets.get(k);
-    if (list) list.push(index);
-    else this.buckets.set(k, [index]);
+    appendToMapArray(this.buckets, k, index);
   }
 
   /** Return true if any stored index in cells overlapping [x-r, x+r]³ satisfies `predicate`. */

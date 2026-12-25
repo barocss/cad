@@ -5,6 +5,8 @@ import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
 import type { Curve, Model, Point, Surface } from '../../types.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 /** Bottom/top run in increasing U; left/right run in increasing V. All coordinates are mm. */
 export interface BezierCoonsBoundaries { bottom: Curve; top: Curve; left: Curve; right: Curve }
 export interface BezierCoonsSurfaceOptions { surfaceId: string }
@@ -47,7 +49,7 @@ function id(input: unknown): string {
   return input;
 }
 function coordinate(input: unknown): number {
-  check(typeof input === 'number' && Number.isFinite(input) && Math.abs(input) <= BOUND, 'coordinates must be finite and within10000mm');
+  check(isFiniteNum(input) && Math.abs(input) <= BOUND, 'coordinates must be finite and within10000mm');
   return input;
 }
 function point(input: unknown): Point {

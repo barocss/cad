@@ -2,6 +2,8 @@ import { orient2dExactBinary64V1 } from '../exact-proof/exact-binary64-orientati
 import { linearToleranceMM } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 
+import { dist2 } from '../core/vec3.js';
+
 type XY = readonly [number, number];
 
 /** Requires a nondegenerate, ordered convex loop; compares represented segment distances exactly. */
@@ -44,7 +46,7 @@ export function convexPolygonScrewAxisTolerance(local: readonly XY[]): number | 
   let span = 0;
   for (let i = 0; i < local.length; i++) {
     const a = local[i], b = local[(i + 1) % local.length];
-    span = Math.max(span, Math.hypot(b[0] - a[0], b[1] - a[1]));
+    span = Math.max(span, dist2(b, a));
   }
   if (!Number.isFinite(span)) return;
   const tolerance = linearToleranceMM(span), points = local.map(([x, y]) => ({ x, y }));

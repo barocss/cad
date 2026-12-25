@@ -1,8 +1,8 @@
-import { checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isSingleClosedSolid, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import type { CurveRegion2 } from '../brep/curved-arrangement.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
 import { same as sameData } from '../core/structural-equality.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { splitSurfaceAtParameter } from '../nurbs/surfaces/surface-parameter-split.js';
@@ -10,6 +10,8 @@ import type { Part } from '../part/part-model.js';
 import type { Curve, Surface } from '../types.js';
 import { buildCylindricalWrapMap, certifyCylindricalWrapCarrier, type CylindricalWrapMap, type CylindricalWrapCarrierCertificate } from './cylindrical-wrap-map.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 export type CylindricalWrapSourceCode = 'INPUT' | 'SUPPORT' | 'BUDGET' | 'SOURCE';
 export type CylindricalWrapSourceError = KernelError & { readonly code: CylindricalWrapSourceCode };
@@ -53,11 +55,9 @@ export function isCylindricalWrapSourceError(error: unknown): error is Cylindric
   try { return isFrom<CylindricalWrapSourceCode>(error, SOURCE); } catch { return false; }
 }
 function wrap(code: CylindricalWrapSourceCode, detail: string): never { return fail(code, detail); }
-const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapSourceCode> = {
-  input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isCylindricalWrapSourceError,
-};
+const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapSourceCode> = standardOwnSpec(fail, isCylindricalWrapSourceError);
 function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('INPUT', 'plain own source records are required');
+  if (!isPlainRecord(value)) fail('INPUT', 'plain own source records are required');
   const data = value as Record<string, unknown>, keys = Object.keys(data);
   for (const key of required) if (!Object.hasOwn(data, key)) fail('INPUT', 'a source field is missing');
   for (const key of keys) if (!required.includes(key) && !optional.includes(key)) fail('SUPPORT', 'source fields outside the native cylinder family are unsupported');
@@ -138,7 +138,7 @@ function positiveCarrier(brep: Brep, radius: number, z: readonly [number, number
     const p = surface.controlPoints;
     if (p[0][0][0] !== radius || p[0][0][1] !== 0 || !(p[1][0][1] > 0)) continue;
     if (found) fail('SOURCE', 'the original positive-Y carrier is ambiguous');
-    if (face.sense !== 'forward') fail('SUPPORT', 'the selected original carrier must face radially outward');
+    if (!isForward(face)) fail('SUPPORT', 'the selected original carrier must face radially outward');
     for (let i = 0; i < p.length; i++) {
       if (p[i][0][0] !== p[i][1][0] || p[i][0][1] !== p[i][1][1] || p[i][0][2] !== z[0] || p[i][1][2] !== z[1]
         || surface.weights[i][0] !== surface.weights[i][1]) fail('SOURCE', 'the original wall must remain an upright extrusion');
@@ -160,10 +160,10 @@ function sourceCore(input: Part, id: string): CylindricalWrapSourceData {
   try { comparison = brepFromPrismatic(solid, { id: brep.source.id }); }
   catch { fail('SOURCE', 'the native source cannot reconstruct its original complete boundary'); }
   if (!sameData(brep, comparison)) fail('SOURCE', 'the original B-rep differs from its full native source boundary');
-  const checked = checkBrep(brep, { strict: true });
-  if (!checked.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed || brep.faces.length !== 4) fail('SOURCE', 'one strict-valid closed original cylinder is required');
+  const checked = checkBrepStrict(brep);
+  if (!checked.valid || !isSingleClosedSolid(brep) || brep.faces.length !== 4) fail('SOURCE', 'one strict-valid closed original cylinder is required');
   const face = positiveCarrier(brep, radius, z);
-  if (face.surface.kind !== 'surface') fail('SOURCE', 'an original NURBS carrier is required');
+  if (!isNurbsFace(face)) fail('SOURCE', 'an original NURBS carrier is required');
   const split = splitSurfaceAtParameter(face.surface, { axis: 'u', parameter: 0.5, lowerSurfaceId: `${id}_quarter`, upperSurfaceId: `${id}_unused` });
   if (split.provenance.refinement.kind !== 'direct-copy' || split.provenance.refinement.insertions !== 0) fail('SOURCE', 'quarter extraction must directly copy original rows');
   const quarter = split.lower;

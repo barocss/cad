@@ -176,3 +176,66 @@ export function freezeDeep<T>(value: T): T {
   }
   return value;
 }
+
+/** Return a reversed shallow copy of `arr` without mutating the input. */
+export function reverseCopy<T>(arr: readonly T[]): T[] {
+  const n = arr.length;
+  const out = new Array<T>(n);
+  for (let i = 0; i < n; i++) out[i] = arr[n - 1 - i];
+  return out;
+}
+
+/** Append `value` to `map.get(key)`, initializing a new array if absent. */
+export function appendToMapArray<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+/** Add `value` to `map.get(key)`, initializing a new `Set` if absent. */
+export function addToMapSet<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
+  let set = map.get(key);
+  if (!set) { set = new Set(); map.set(key, set); }
+  set.add(value);
+}
+
+/** Increment an integer counter stored in `map` at `key` (defaulting to `0`). */
+export function incMapCount<K>(map: Map<K, number>, key: K, delta = 1): number {
+  const next = (map.get(key) ?? 0) + delta;
+  map.set(key, next);
+  return next;
+}
+
+/** Type guard for finite JavaScript numbers. */
+export const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Type guard for non-null, non-array object records. */
+export const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Exact binomial coefficient C(n, k) for small non-negative integers. */
+export function binomialCoeff(n: number, k: number): number {
+  let value = 1;
+  for (let i = 1; i <= k; i++) value = (value * (n - i + 1)) / i;
+  return value;
+}
+
+/** Checked finite/product/quotient arithmetic bound to a caller-supplied refusal callback. */
+export function makeCheckedArithmetic(fail: (detail: string) => never) {
+  const finite = (value: number): number => {
+    if (!Number.isFinite(value)) fail('Finite arithmetic range exceeded');
+    return value;
+  };
+  const product = (a: number, b: number): number => {
+    const result = finite(a * b);
+    if (a !== 0 && b !== 0 && result === 0) fail('Nonzero product is not representable');
+    return result;
+  };
+  const quotient = (a: number, b: number): number => {
+    if (!Number.isFinite(b) || b === 0) fail('A finite nonzero denominator is required');
+    const result = finite(a / b);
+    if (a !== 0 && result === 0) fail('Nonzero quotient is not representable');
+    return result;
+  };
+  return { finite, product, quotient };
+}

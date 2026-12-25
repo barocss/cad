@@ -1,11 +1,11 @@
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
 import { dist } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneInverse } from './affine-plane-binding.js';
 import type { booleanAnalyticTraced } from './analytic-boolean.js';
-import { checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepVertex } from './brep-core.js';
+import { checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepVertex, brepMaps, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { measureBrepEdgeContinuity } from './edge-continuity.js';
 import { fitQuarterSweepTorusPcurve } from './quarter-sweep-contact-uv.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
@@ -81,8 +81,7 @@ function blendBinding(
     || !surface.knotsV.slice(0, 4).every(k => k === v[0]) || !surface.knotsV.slice(-4).every(k => k === v[1])) return;
   const matches: { curve: Curve; pcurve: Curve }[] = [];
   for (const row of [0, 2]) {
-    const boundary: Curve = { kind: 'curve', id: 'quarter_fillet_boundary', degree: 3, knots: surface.knotsV,
-      controlPoints: surface.controlPoints[row], weights: surface.weights[row] };
+    const boundary: Curve = makeCurve('quarter_fillet_boundary', 3, surface.knotsV, surface.controlPoints[row], surface.weights[row]);
     for (const reversed of [false, true]) {
       const oriented = reversed ? curveReversed(boundary) : boundary;
       const trimmed = matchedBoundaryPiece(edge.curve, oriented, roundoff, stitchTolerance);
@@ -93,8 +92,7 @@ function blendBinding(
       const [lo, hi] = curveDomain(piece);
       const knots = piece.knots.map(k => k === lo ? a : k === hi ? b : a + (b - a) * ((k - lo) / (hi - lo)));
       const curve = Object.assign({}, piece, { knots });
-      const pcurve: Curve = { kind: 'curve', id: 'pcurve', degree: 1, knots: [a, a, b, b],
-        controlPoints: [[u[row === 0 ? 0 : 1], original(lo), 0], [u[row === 0 ? 0 : 1], original(hi), 0]], weights: [1, 1] };
+      const pcurve: Curve = makeCurve('pcurve', 1, [a, a, b, b], [[u[row === 0 ? 0 : 1], original(lo), 0], [u[row === 0 ? 0 : 1], original(hi), 0]], [1, 1]);
       matches.push({ curve, pcurve });
     }
   }
@@ -108,15 +106,15 @@ function planarBinding(edge: Curve, surface: Surface, tolerance: number): Curve 
   if (!inverse) return;
   const points = edge.controlPoints.map(inverse);
   if (!points.every((p): p is Point => p !== undefined)) return;
-  return { kind: 'curve', id: 'pcurve', degree: edge.degree, knots: [...edge.knots], controlPoints: points, weights: [...edge.weights] };
+  return makeCurve('pcurve', edge.degree, [...edge.knots], points, [...edge.weights]);
 }
 
 /** Persist both contacts of every proved rolling patch. Incomplete provenance or a failed binding leaves the result unchanged. */
 export function bindQuarterSweepFilletContacts(stock: Brep, tool: Brep, capId: string, trace: Trace): Brep {
   const result = trace.brep, cap = stock.faces.find(f => f.id === capId);
   const blends = tool.faces.filter(f => f.name === `${tool.source.id}.face`);
-  if (!trace.complete || trace.faceSources.size !== result.faces.length || !cap || cap.surface.kind !== 'surface'
-    || blends.length === 0 || blends.some(f => f.surface.kind !== 'surface')) return result;
+  if (!trace.complete || trace.faceSources.size !== result.faces.length || !cap || !isNurbsFace(cap)
+    || blends.length === 0 || blends.some(f => !isNurbsFace(f))) return result;
   const extent = Math.max(1, geometryScaleMM(result.vertices.map(v => v.point))), roundoff = ROUNDING * extent;
   const original = (face: BrepFace, operand: 0 | 1, allowed: readonly BrepFace[]) => {
     const sources = trace.faceSources.get(face.id);
@@ -130,13 +128,11 @@ export function bindQuarterSweepFilletContacts(stock: Brep, tool: Brep, capId: s
   if (currentBlends.length !== blends.length || new Set(currentBlends.map(b => b.source.id)).size !== blends.length) return result;
   const loops = indexById(result.loops);
   const owners = new Map(result.faces.flatMap(face => face.loops.map(id => [id, face] as const)));
-  const uses = indexById(result.coedges);
-  const edges = indexById(result.edges);
-  const vertices = indexById(result.vertices);
+  const { coedges: uses, edges, vertices } = brepMaps(result);
   const staged = new Map<string, Curve>();
   const changedEdges = new Map<string, Curve>();
   for (const { face, source } of currentBlends) {
-    if (face.surface.kind !== 'surface' || source.surface.kind !== 'surface' || face.sense === source.sense
+    if (!isNurbsFace(face) || !isNurbsFace(source) || face.sense === source.sense
       || !sameSurfaceChart(face.surface, source.surface) || face.loops.length !== 1) return result;
     const loop = loops.get(face.loops[0]);
     if (!loop || loop.face !== face.id || loop.kind !== 'outer') return result;
@@ -148,7 +144,7 @@ export function bindQuarterSweepFilletContacts(stock: Brep, tool: Brep, capId: s
         || supportUse.twin !== id || supportUse.edge !== edge.id || blendUse.sense === supportUse.sense) return result;
       const oldSupport = original(support, 0, stock.faces);
       if (!oldSupport) continue; // Adjacent blend patches keep their existing section seam.
-      if (support.surface.kind !== 'surface' || oldSupport.surface.kind !== 'surface' || support.sense !== oldSupport.sense
+      if (!isNurbsFace(support) || !isNurbsFace(oldSupport) || support.sense !== oldSupport.sense
         || blendUse.pcurve || supportUse.pcurve || contacts.has(oldSupport.id)
         || !(Number.isFinite(edge.tolerance) && edge.tolerance > 0)) return result;
       const tolerance = Math.min(edge.tolerance, linearToleranceMM(extent));
@@ -176,7 +172,7 @@ export function bindQuarterSweepFilletContacts(stock: Brep, tool: Brep, capId: s
     const curve = changedEdges.get(edge.id);
     return curve ? Object.assign({}, edge, { curve }) : edge;
   }) };
-  if (!checkBrep(rebound, { strict: true }).valid) return result;
+  if (!checkBrepStrict(rebound).valid) return result;
   // The stored pair must also pass the canonical continuity reader after Boolean endpoint stitching.
   for (const id of changedEdges.keys()) if (measureBrepEdgeContinuity(rebound, id).status !== 'measured') return result;
   return rebound;

@@ -1,4 +1,4 @@
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, checkBrepStrict } from '../brep/brep-core.js';
 import { unit, dist, addScaled, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
@@ -75,7 +75,7 @@ export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], 
   for (const cap of caps) fit(cap);
   for (const wall of walls) fit(wall.face, wall);
   const result: Brep = { ...rebindPrismTrim(brep, moved, charts), source: { family: 'draft', id } };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) return refuse('GEOMETRY', `The drafted hexagon is invalid: ${report.issues[0]}`);
   return result;
 }

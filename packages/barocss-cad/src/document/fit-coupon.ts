@@ -1,4 +1,4 @@
-import { clamp, dot } from '../core/vec3.js';
+import { clamp, dot, div3 } from '../core/vec3.js';
 // #1610: Physical Fit-Test Coupon Generator, Print-Context Staleness Tracking
 // & Confirmation-Gated Source Feature Apply Proposal (pure document/math layer).
 
@@ -212,7 +212,7 @@ function normalizeAxis(axis: readonly [number, number, number]): [number, number
   if (!axis.every(Number.isFinite)) return null;
   const len = Math.hypot(axis[0], axis[1], axis[2]);
   if (len <= 1e-9) return null;
-  return [axis[0] / len, axis[1] / len, axis[2] / len];
+  return div3(axis, len);
 }
 
 function round6(v: number): number {

@@ -10,8 +10,7 @@ import {
   type AnalyticSurfaceDescriptor,
   type AnalyticSurfaceKind,
 } from './analytic-descriptor.js';
-import {
-  BrepError,
+import { BrepError,
   checkBrep,
   growEdgeTolerance,
   growVertexTolerance,
@@ -23,8 +22,7 @@ import {
   type BrepFace,
   type BrepLoop,
   type BrepShell,
-  type BrepVertex,
-} from './brep-core.js';
+  type BrepVertex, flipSense } from './brep-core.js';
 import {
   sampleNurbsSurface,
   tryFitPlane,
@@ -35,6 +33,8 @@ import {
 } from './brep-heal-fit.js';
 import { tessellateBrepWithParameters } from './brep-tessellate.js';
 import type { HealBrepOptions, MergedVertexRecord, StitchedEdgePair } from './brep-heal.js';
+
+import { appendToMapArray, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
 
 function computeShellSignedVolume(brep: Brep, faceIds: readonly string[]): number {
   if (faceIds.length === 0) return 0;
@@ -143,12 +143,7 @@ export function stitchOpenBoundaryGapsPass(
   const edgeCoedges = new Map<string, BrepCoedge[]>();
   for (let i = 0; i < brep.coedges.length; i++) {
     const coedge = brep.coedges[i];
-    let list = edgeCoedges.get(coedge.edge);
-    if (!list) {
-      list = [];
-      edgeCoedges.set(coedge.edge, list);
-    }
-    list.push(coedge);
+    appendToMapArray(edgeCoedges, coedge.edge, coedge);
   }
 
   const openEdges: BrepEdge[] = [];
@@ -173,7 +168,7 @@ export function stitchOpenBoundaryGapsPass(
   for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
 
   const flipSenseVal = (s: 'forward' | 'reversed'): 'forward' | 'reversed' =>
-    (s === 'forward' ? 'reversed' : 'forward');
+    (flipSense(s));
 
   const invertAnalytic = (desc: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined => {
     if (!desc) return undefined;
@@ -192,12 +187,8 @@ export function stitchOpenBoundaryGapsPass(
   const faceAdj = new Map<string, Set<string>>();
   const addFaceLink = (fa: string, fb: string) => {
     if (fa === fb) return;
-    let sa = faceAdj.get(fa);
-    if (!sa) { sa = new Set(); faceAdj.set(fa, sa); }
-    sa.add(fb);
-    let sb = faceAdj.get(fb);
-    if (!sb) { sb = new Set(); faceAdj.set(fb, sb); }
-    sb.add(fa);
+    addToMapSet(faceAdj, fa, fb);
+    addToMapSet(faceAdj, fb, fa);
   };
   for (const list of edgeCoedges.values()) {
     if (list.length >= 2) {
@@ -230,9 +221,7 @@ export function stitchOpenBoundaryGapsPass(
   const endpointBuckets = new Map<string, number[]>();
   const addToBucket = (pt: Point, edgeIdx: number) => {
     const k = cellKey(Math.floor(pt[0] / cellSize), Math.floor(pt[1] / cellSize), Math.floor(pt[2] / cellSize));
-    let bucket = endpointBuckets.get(k);
-    if (!bucket) { bucket = []; endpointBuckets.set(k, bucket); }
-    bucket.push(edgeIdx);
+    appendToMapArray(endpointBuckets, k, edgeIdx);
   };
   for (let i = 0; i < openEdges.length; i++) {
     const v0 = vertexById.get(openEdges[i].vertices[0]);
@@ -463,7 +452,7 @@ export function stitchOpenBoundaryGapsPass(
   // recompute shell closure & body kind, and normalize newly closed shells to outward (+V) orientation (#5125).
   const finalEdgeUse = new Map<string, number>();
   for (let i = 0; i < nextCoedges.length; i++) {
-    finalEdgeUse.set(nextCoedges[i].edge, (finalEdgeUse.get(nextCoedges[i].edge) ?? 0) + 1);
+    incMapCount(finalEdgeUse, nextCoedges[i].edge);
   }
   const faceById = new Map<string, BrepFace>();
   for (let i = 0; i < nextFaces.length; i++) faceById.set(nextFaces[i].id, nextFaces[i]);
@@ -617,9 +606,7 @@ export function stitchOpenBoundaryGapsPass(
   const shellsByBody = new Map<string, BrepShell[]>();
   for (let i = 0; i < nextShells.length; i++) {
     const sh = nextShells[i];
-    let list = shellsByBody.get(sh.body);
-    if (!list) { list = []; shellsByBody.set(sh.body, list); }
-    list.push(sh);
+    appendToMapArray(shellsByBody, sh.body, sh);
   }
 
   const nextBodies: BrepBody[] = [];

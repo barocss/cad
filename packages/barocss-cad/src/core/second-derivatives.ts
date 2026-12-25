@@ -5,6 +5,8 @@ import type { Curve, Surface, Point } from '../types.js';
 import { hasExactOwnFields, isOwnRecord, ownSnapshot } from './own-data.js';
 import { KernelError } from './barocss-error.js';
 
+import { isFiniteNum, makeCheckedArithmetic } from './kernel-ssot-utils.js';
+
 export const NativeSecondDerivativeDiagnosticCode = Object.freeze({ INPUT: 'INPUT', CONTINUITY: 'CONTINUITY', ARITHMETIC: 'ARITHMETIC', NATIVE: 'NATIVE' } as const);
 export type NativeSecondDerivativeDiagnosticCode = typeof NativeSecondDerivativeDiagnosticCode[keyof typeof NativeSecondDerivativeDiagnosticCode];
 export class NativeSecondDerivativeError extends KernelError {
@@ -30,21 +32,7 @@ function native<T>(action: () => T, detail: string, code: NativeSecondDerivative
     throw new NativeSecondDerivativeError(code, detail, cause);
   }
 }
-function finite(value: number): number {
-  check(Number.isFinite(value), CODE.ARITHMETIC, 'Finite arithmetic range exceeded');
-  return value;
-}
-function product(a: number, b: number): number {
-  const result = finite(a * b);
-  check(a === 0 || b === 0 || result !== 0, CODE.ARITHMETIC, 'Nonzero product is not representable');
-  return result;
-}
-function quotient(a: number, b: number): number {
-  check(Number.isFinite(b) && b !== 0, CODE.ARITHMETIC, 'A finite nonzero denominator is required');
-  const result = finite(a / b);
-  check(a === 0 || result !== 0, CODE.ARITHMETIC, 'Nonzero quotient is not representable');
-  return result;
-}
+const { finite, product, quotient } = makeCheckedArithmetic(detail => { throw new NativeSecondDerivativeError(CODE.ARITHMETIC, detail); });
 
 const MAX_SNAPSHOT_ARRAY = Math.max(128, CadNurbsLimits.maxAxisPoles + CadNurbsLimits.maxDegree + 64);
 const MAX_SNAPSHOT_VALUES = Math.max(32768, CadNurbsLimits.maxSurfacePoles * 6 + 4096);
@@ -115,7 +103,7 @@ function admittedSurface(input: Surface): Surface {
 }
 function admitParameter(knots: number[], degree: number, count: number, parameter: number): void {
   const left = knots[degree], right = knots[count];
-  check(typeof parameter === 'number' && Number.isFinite(parameter) && Math.abs(parameter) <= 10000
+  check(isFiniteNum(parameter) && Math.abs(parameter) <= 10000
     && parameter >= left && parameter <= right, CODE.INPUT, 'Parameter must be inside the closed original knot domain and within 10000');
   if (parameter > left && parameter < right) {
     const multiplicity = knots.reduce((count, knot) => count + (knot === parameter ? 1 : 0), 0);

@@ -1,10 +1,12 @@
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, checkBrepStrict, brepOuterLoop, brepSolidBody } from '../brep/brep-core.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { retainDraftBaseEndpoints } from './draft-base-endpoints.js';
 import { capSurface, segmentCurve, type ProfileSegment } from './extruded-profile-solid.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 const LINE = [0, 0, 1, 1], QUADRATIC = [0, 0, 0, 1, 1, 1];
 type Use = BrepLoopInput['uses'][number];
@@ -115,8 +117,7 @@ function buildDraftedSegment(source: SegmentSource, names: readonly string[], z0
   // In each half use x linear in t and z quadratic. The middle pole follows the derivative at t=0.
   const middleX = (q0 + q) / 2, middleZ = h * q0 / (q0 + q);
   for (const [key, sign, from, to, cone] of [['s0', 1, 'b0', 't0', right], ['s2', -1, 'b2', 't2', left]] as const) {
-    edge(key, from, to, wall, cone, { kind: 'curve', id: key, degree: 2, knots: QUADRATIC,
-      controlPoints: [points[from], [sign * middleX, offCentre ? c + slope * middleZ : slope * middleZ, middleZ], points[to]], weights: [1, 1, 1] });
+    edge(key, from, to, wall, cone, makeCurve(key, 2, QUADRATIC, [points[from], [sign * middleX, offCentre ? c + slope * middleZ : slope * middleZ, middleZ], points[to]], [1, 1, 1]));
   }
   edge('s1', 'b1', 't1', right, left);
 
@@ -128,22 +129,15 @@ function buildDraftedSegment(source: SegmentSource, names: readonly string[], z0
       ? [[halfWidth / outerRadius, chord / outerRadius], [halfWidth / (r + c), 1], [0, 1]]
       : [[0, 1], [-halfWidth / (r + c), 1], [-halfWidth / outerRadius, chord / outerRadius]] : sector;
     const weight = offCentre || d < 0 ? Math.sqrt((r + c) / (2 * outerRadius)) : Math.SQRT1_2;
-    return {
-      kind: 'surface', id: key, degreeU: 2, degreeV: 1, knotsU: QUADRATIC, knotsV: LINE,
-      controlPoints: angular.map(([x, y]) => [[x * r, y * r, 0], [x * rt, y * rt, h]]),
-      weights: [[1, 1], [weight, weight], [1, 1]],
-    };
+    return makeSurface(key, 2, 1, QUADRATIC, LINE, angular.map(([x, y]) => [[x * r, y * r, 0], [x * rt, y * rt, h]]), [[1, 1], [weight, weight], [1, 1]]);
   };
   // q(z) is concave for outward draft; a trapezoid joining r to q(top) would miss the seams.
   const bottomRadius = c < 0 ? r : q0, wallRadius = offCentre ? Math.max(q0, q) : d < 0 ? q : r, capRadius = (offCentre ? c + d < 0 : d < 0) ? rt : q;
-  const flat: Surface = {
-    kind: 'surface', id: 'wall', degreeU: 1, degreeV: 1, knotsU: LINE, knotsV: LINE,
-    controlPoints: [[[-wallRadius, c, 0], [-wallRadius, c + d, h]], [[wallRadius, c, 0], [wallRadius, c + d, h]]], weights: [[1, 1], [1, 1]],
-  };
+  const flat: Surface = makeSurface('wall', 1, 1, LINE, LINE, [[[-wallRadius, c, 0], [-wallRadius, c + d, h]], [[wallRadius, c, 0], [wallRadius, c + d, h]]], [[1, 1], [1, 1]]);
   const rise = (edge: string): Use => ({ edge, sense: 'forward' });
   const fall = (edge: string): Use => ({ edge, sense: 'reversed' });
   const face = (name: string, surface: Surface, uses: Use[]): BrepFaceInput => ({
-    id: surface.id, name, surface, sense: 'forward', loops: [{ kind: 'outer', uses }],
+    id: surface.id, name, surface, sense: 'forward', loops: [brepOuterLoop(uses)],
   });
   const faces = [
     face(bottom, capSurface({ min: [-bottomRadius, c], max: [bottomRadius, r] }, 0, 'bottom', false), [fall('b20'), fall('b12'), fall('b01')]),
@@ -153,7 +147,7 @@ function buildDraftedSegment(source: SegmentSource, names: readonly string[], z0
     face(left, cone('left', [[0, 1], [-1, 1], [-1, 0]]), [rise('b12'), rise('s2'), fall('t12'), fall('s1')]),
   ];
   const local = buildBrep({ source: { family: 'drafted-extrusion', id }, vertices: Object.entries(points).map(([key, point]) => ({ id: key, point })),
-    edges, bodies: [{ id: id + '_body', kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
+    edges, bodies: [brepSolidBody(id + '_body', [{ id: 's', closed: true, faces }])] });
   const placed = transformBrep(local, { matrix: [x, -y, 0, y, x, 0, 0, 0, 1], offset: [cx, cy, z0] });
   const endpoints = source.baseEndpoints;
   const brep = endpoints ? retainDraftBaseEndpoints(placed, new Map([
@@ -163,7 +157,7 @@ function buildDraftedSegment(source: SegmentSource, names: readonly string[], z0
     || !brep.edges.every(({ curve }) => curve.controlPoints.every(withinModelingRange))
     || !brep.faces.every(({ surface }) => surface.kind === 'surface' && surface.controlPoints.every(row => row.every(withinModelingRange))))
     fail(`the drafted ${shape} exceeds the ±10000 mm modeling coordinate range`);
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (!report.valid) fail(`the drafted ${shape} is invalid: ${report.issues[0]}`);
   return brep;
 }

@@ -5,24 +5,21 @@
 // edges in opposite manifold coedge sense, partitions output faces into edge-connected shells, and
 // upgrades fully closed shells into strict watertight solids with positive per-shell volume.
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, addScaled, dotSub, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, validateSurface, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, addScaled, dotSub, neg, div3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   analyticPlane,
   flipAnalyticDescriptor,
 } from '../brep/analytic-descriptor.js';
-import {
-  buildBrep, checkBrep,
-  type Brep, type BrepFaceInput, type BrepLoopInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, brepEdgeMaps, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepSolidBody } from '../brep/brep-core.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Point, Surface } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export type CapSurfaceMode = 'solid' | 'sheet';
 
@@ -57,7 +54,7 @@ export class CapSurfaceError extends KernelError {
 function unit3(v: Point): Point {
   const l = len(v);
   if (!(l > 1e-12)) throw new CapSurfaceError('GEOMETRY', 'degenerate zero-length vector while capping loop');
-  return scale(v, 1 / l);
+  return div3(v, l);
 }
 
 function anyPerp(v: Point): Point {
@@ -447,19 +444,10 @@ function buildPlanarCapSurface(
   const v0 = vMin - pad, v1 = vMax + pad;
 
   const at = (u: number, v: number): Point => add(origin, addScaled(scale(uAxis, u), vAxis, v));
-  const surface: Surface = {
-    kind: 'surface',
-    id: capId,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [
+  const surface: Surface = makeSurface(capId, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [
       [at(u0, v0), at(u0, v1)],
       [at(u1, v0), at(u1, v1)],
-    ],
-    weights: [[1, 1], [1, 1]],
-  };
+    ], [[1, 1], [1, 1]]);
   validateSurface(surface);
   return { surface, analytic: analyticPlane(origin, normal, uAxis, vAxis) };
 }
@@ -467,13 +455,13 @@ function buildPlanarCapSurface(
 function flipFaceOrientation(f: BrepFaceInput): BrepFaceInput {
   return {
     ...f,
-    sense: f.sense === 'forward' ? 'reversed' : 'forward',
+    sense: flipSense(f.sense),
     ...(f.analytic ? { analytic: flipAnalyticDescriptor(f.analytic) } : {}),
     loops: f.loops.map(lp => ({
       ...lp,
       uses: [...lp.uses].reverse().map(u => ({
         ...u,
-        sense: u.sense === 'forward' ? 'reversed' : 'forward',
+        sense: flipSense(u.sense),
       })),
     })),
   };
@@ -488,9 +476,7 @@ function partitionFacesIntoEdgeConnectedComponents(faces: readonly BrepFaceInput
   faces.forEach((f, idx) => {
     for (const lp of f.loops) {
       for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(idx);
-        else edgeToFaces.set(u.edge, [idx]);
+        appendToMapArray(edgeToFaces, u.edge, idx);
       }
     }
   });
@@ -532,9 +518,7 @@ function computeSourceFaceComponents(
       const lp = loopById.get(lid)!;
       for (const cid of lp.coedges) {
         const ce = coedgeById.get(cid)!;
-        const list = edgeToFaceIdxs.get(ce.edge);
-        if (list) list.push(idx);
-        else edgeToFaceIdxs.set(ce.edge, [idx]);
+        appendToMapArray(edgeToFaceIdxs, ce.edge, idx);
       }
     }
   });
@@ -613,7 +597,7 @@ function isComponentClosedManifold(comp: readonly BrepFaceInput[]): boolean {
   for (const f of comp) {
     for (const lp of f.loops) {
       for (const u of lp.uses) {
-        counts.set(u.edge, (counts.get(u.edge) ?? 0) + 1);
+        incMapCount(counts, u.edge);
       }
     }
   }
@@ -656,11 +640,7 @@ function componentSignedVolume(
       source: { family: 'cap-surface-orient', id },
       vertices: compVerts,
       edges: compEdges,
-      bodies: [{
-        id: `${id}_orient`,
-        kind: 'solid',
-        shells: [{ id: `${id}_orient_shell`, closed: true, faces: comp }],
-      }],
+      bodies: [brepSolidBody(`${id}_orient`, [{ id: `${id}_orient_shell`, closed: true, faces: comp }])],
       tolerance: tol,
     });
     return brepMassProperties(tmp, 1).volume;
@@ -675,7 +655,7 @@ function reverseDirectedLoop(loop: readonly NakedDirectedEdge[]): NakedDirectedE
     const item = loop[i];
     out.push({
       edgeId: item.edgeId,
-      capSense: item.capSense === 'forward' ? 'reversed' : 'forward',
+      capSense: flipSense(item.capSense),
       from: item.to,
       to: item.from,
     });
@@ -748,17 +728,13 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
   const planeTol = Math.max(tol * 50, 1e-2);
 
-  const loopById = indexById(src.loops);
-  const coedgeById = indexById(src.coedges);
-  const edgeById = indexById(src.edges);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById } = brepEdgeMaps(src);
   const { faceToComp: srcFaceToComp, edgeToComp: srcEdgeToComp } = computeSourceFaceComponents(src, loopById, coedgeById);
 
   // Locate naked edges (used by exactly 1 coedge)
   const coedgesByEdge = new Map<string, Brep['coedges'][number][]>();
   for (const ce of src.coedges) {
-    const arr = coedgesByEdge.get(ce.edge);
-    if (arr) arr.push(ce);
-    else coedgesByEdge.set(ce.edge, [ce]);
+    appendToMapArray(coedgesByEdge, ce.edge, ce);
   }
 
   const naked: NakedDirectedEdge[] = [];
@@ -768,7 +744,7 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
     const ce = uses[0];
     const [v0, v1] = e.vertices;
     // Existing face runs v0->v1 if forward, v1->v0 if reversed; cap must run opposite.
-    const capSense: 'forward' | 'reversed' = ce.sense === 'forward' ? 'reversed' : 'forward';
+    const capSense: 'forward' | 'reversed' = flipSense(ce.sense);
     const from = capSense === 'forward' ? v0 : v1;
     const to = capSense === 'forward' ? v1 : v0;
     naked.push({ edgeId: e.id, capSense, from, to });
@@ -781,9 +757,7 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
   // Chain naked directed edges into closed loops with coplanar/shortest-loop branching at shared vertices.
   const outgoing = new Map<string, number[]>();
   naked.forEach((n, idx) => {
-    const arr = outgoing.get(n.from);
-    if (arr) arr.push(idx);
-    else outgoing.set(n.from, [idx]);
+    appendToMapArray(outgoing, n.from, idx);
   });
   const edgeSamplesByIdx: Point[][] = naked.map(n => sampleDirectedEdge(n, edgeById, 4, true));
 
@@ -830,9 +804,7 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
   for (const face of src.faces) {
     const compId = srcFaceToComp.get(face.id);
     if (compId === undefined) continue;
-    const arr = srcFacesByComp.get(compId);
-    if (arr) arr.push(face);
-    else srcFacesByComp.set(compId, [face]);
+    appendToMapArray(srcFacesByComp, compId, face);
   }
 
   // Analyze each closed loop for planarity
@@ -951,10 +923,7 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
       const capV = flipPlaneBasis ? neg(refV) : refV;
 
       const outerDirLoop = outerFlipped ? reverseDirectedLoop(outerItem.loop) : outerItem.loop;
-      const faceLoops: BrepLoopInput[] = [{
-        kind: 'outer',
-        uses: outerDirLoop.map(item => ({ edge: item.edgeId, sense: item.capSense })),
-      }];
+      const faceLoops: BrepLoopInput[] = [brepOuterLoop(outerDirLoop.map(item => ({ edge: item.edgeId, sense: item.capSense })))];
 
       const capPts: Point[] = [...outerItem.samples, ...outerItem.controlPts];
       let innerCount = 0;
@@ -971,10 +940,7 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
           holeFlipped = true;
         }
         const holeDirLoop = holeFlipped ? reverseDirectedLoop(holeItem.loop) : holeItem.loop;
-        faceLoops.push({
-          kind: 'inner',
-          uses: holeDirLoop.map(item => ({ edge: item.edgeId, sense: item.capSense })),
-        });
+        faceLoops.push(brepInnerLoop(holeDirLoop.map(item => ({ edge: item.edgeId, sense: item.capSense }))));
         for (const p of holeItem.samples) capPts.push(p);
         for (const p of holeItem.controlPts) capPts.push(p);
         innerCount++;
@@ -1054,7 +1020,7 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
   });
   normalizeBrepEdgeNames(brep);
 
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     throw new CapSurfaceError('GEOMETRY', `capped body failed strict B-rep check: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }

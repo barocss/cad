@@ -3,7 +3,7 @@
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
 import { equationCurveParameters } from '../sketch/equation-curve.js';
-import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep, isLineCurve, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, hasNonCrescentPinchRegion, isFastDisjointDifferenceSolid, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -24,7 +24,7 @@ import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded
 import { classifyNestedProfileLoops } from '../features/holed-profile.js';
 import type { BeadSharedComponent } from './part-frame-types.js';
 import type { FacetPatch, Point } from '../types.js';
-import { add, cross, dot, scale, sub, unit, addScaled, subScaled, midpoint3 } from '../core/vec3.js';
+import { add, cross, dot, scale, sub, unit, addScaled, subScaled, midpoint3, unitCross, sub2, clone3 } from '../core/vec3.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 import { refusalCodeOf, type CadRefusalCode } from '../core/error-codes.js';
 import type { CadPartAxis, CadPartErrorCode, CadPartProfileCalls, Part, Result, Solid, SweepStep } from './part-types.js';
@@ -175,7 +175,7 @@ export function splitBodies(b: Brep): Brep[] {
 }
 export const empty = (s: Solid) => s.kind === 'upright' ? !s.solid.slabs.length : !s.brep.bodies.length;
 export const lineOnly = (s: PrismaticSolid) => s.slabs.every(x => x.regions.every(r => [r.outer, ...r.holes].every(ring => ring.every(g => g.kind === 'line'))));
-export const planarBrep = (b: Brep) => b.faces.every(f => f.surface.kind === 'surface' && f.surface.degreeU === 1 && f.surface.degreeV === 1 && f.surface.controlPoints.length === 2 && f.surface.controlPoints[0].length === 2) && b.edges.every(e => e.curve.degree === 1 && e.curve.controlPoints.length === 2);
+export const planarBrep = (b: Brep) => b.faces.every(f => isNurbsFace(f) && f.surface.degreeU === 1 && f.surface.degreeV === 1 && f.surface.controlPoints.length === 2 && f.surface.controlPoints[0].length === 2) && b.edges.every(e => isLineCurve(e.curve));
 
 /**
  * F0 fallback (owner, 2026-10-18; D3, D42): a facet body (a mesh imported as facet faces) meets a Boolean,
@@ -203,7 +203,7 @@ export function explodeFacets(b: Brep, at: string, what: string): Brep {
   // Every face's triangles, wound outward, into one planar mesh solid.
   const positions: number[] = [], indices: number[] = [];
   for (const f of b.faces) {
-    const F = f.surface as FacetPatch, base = positions.length / 3, X = F.indices, fw = f.sense === 'forward';
+    const F = f.surface as FacetPatch, base = positions.length / 3, X = F.indices, fw = isForward(f);
     for (let i = 0; i < F.positions.length; i++) positions.push(F.positions[i]);
     for (let t = 0; t < X.length; t += 3) indices.push(base + X[t], base + (fw ? X[t + 1] : X[t + 2]), base + (fw ? X[t + 2] : X[t + 1]));
   }
@@ -296,7 +296,7 @@ export function exactObliqueHalf(normal: Point, level: number, box: { readonly m
     const n = unit(normal), d = level / nLen;
     const oFallback = subScaled(c, n, dot(n, c) - d);
     const R = Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) + 2;
-    const x = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x);
+    const x = unitCross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]), y = cross(n, x);
     return obliqueHalf(oFallback, n, x, y, R, below, at, capName);
   }
   const indices = below ? [0, 1, 2, 1, 0, 3, 2, 1, 3, 0, 2, 3] : [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
@@ -325,7 +325,7 @@ export function facetTriangles(brep: Brep): { positions: Float64Array; indices: 
   const P = new Float64Array(3 * nv), I = new Uint32Array(3 * nt), G = new Int32Array(nt), names: string[] = [];
   let ov = 0, ot = 0;
   brep.faces.forEach((f, g) => {
-    const p = f.surface as FacetPatch, fw = f.sense === 'forward', X = p.indices;
+    const p = f.surface as FacetPatch, fw = isForward(f), X = p.indices;
     P.set(p.positions, 3 * ov);
     // (Wound outward: a reversed face's triangles turned.)
     for (let k = 0; k < X.length; k += 3) { I[3 * ot + k] = X[k] + ov; I[3 * ot + k + 1] = (fw ? X[k + 1] : X[k + 2]) + ov; I[3 * ot + k + 2] = (fw ? X[k + 2] : X[k + 1]) + ov; }
@@ -366,7 +366,7 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
       let strictValid = false;
       try {
         const probe = brepFromPrismatic(solid, { id: at });
-        strictValid = probe.bodies.length > 1 || checkBrep(probe, { strict: true }).valid;
+        strictValid = probe.bodies.length > 1 || checkBrepStrict(probe).valid;
       } catch (probeErr) {
         if (probeErr instanceof BrepError && /touches itself along the vertical line/.test(probeErr.message)) {
           return { kind: 'upright', solid };
@@ -430,14 +430,14 @@ export function planarBoolean(a: Brep, b: Brep, op: 'union' | 'difference' | 'in
   let polyCause: unknown = null;
   try {
     const poly = booleanPolyhedra(a, b, op, { id: at });
-    if (poly.faces.length === 0 || checkBrep(poly, { strict: true }).valid) return poly;
+    if (poly.faces.length === 0 || checkBrepStrict(poly).valid) return poly;
   } catch (cause) {
     if (!(cause instanceof BrepError && (cause.reason === 'NOT_PLANAR_WITHIN_FLOAT' || cause.code === 'TOPOLOGY' || /is not planar/.test(cause.message)))) throw cause;
     polyCause = cause;
   }
   try {
     const analytic = booleanAnalytic(a, b, op, { id: at });
-    if (analytic.faces.length === 0 || checkBrep(analytic, { strict: true }).valid) return analytic;
+    if (analytic.faces.length === 0 || checkBrepStrict(analytic).valid) return analytic;
   } catch (analyticCause) {
     if (polyCause) throw polyCause;
     throw analyticCause;
@@ -478,7 +478,7 @@ export function affine(s: Solid, m: BrepAffine['matrix'], o: readonly number[], 
   if (s.kind === 'upright' && m[2] === 0 && m[5] === 0 && m[6] === 0 && m[7] === 0 && xySim)
     return { kind: 'upright', solid: transformPrismatic(s.solid, { matrix: [m[0], m[1], m[3], m[4]], offset: [o[0], o[1]], zScale: m[8], zOffset: o[2], ...(rename ? { retag: rename } : {}) }) };
   const brep = s.kind === 'upright' ? brepFromPrismatic(s.solid) : s.brep;
-  return { kind: 'brep', brep: transformBrep(brep, { matrix: m, offset: [o[0], o[1], o[2]] }, rename) };
+  return { kind: 'brep', brep: transformBrep(brep, { matrix: m, offset: clone3(o) }, rename) };
 }
 
 /**
@@ -519,7 +519,7 @@ export function rotation(axis: CadPartAxis, deg: number, pivot: Point): { m: Bre
     m = axis === 'z' ? [c, -sn, 0, sn, c, 0, 0, 0, 1] : axis === 'x' ? [1, 0, 0, 0, c, -sn, 0, sn, c] : [c, 0, sn, 0, 1, 0, -sn, 0, c];
   }
   const mp = [dot(m, pivot), m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2], m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2]];
-  return { m, o: [pivot[0] - mp[0], pivot[1] - mp[1], pivot[2] - mp[2]] };
+  return { m, o: sub(pivot, mp) };
 }
 
 export function rotationAboutVector(rawAxis: Point, deg: number, pivot: Point): { m: BrepAffine['matrix']; o: Point } {
@@ -543,7 +543,7 @@ export function rotationAboutVector(rawAxis: Point, deg: number, pivot: Point): 
     m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2],
     m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2],
   ];
-  return { m, o: [pivot[0] - mp[0], pivot[1] - mp[1], pivot[2] - mp[2]] };
+  return { m, o: sub(pivot, mp) };
 }
 
 export function rotate(s: Solid, axis: CadPartAxis, deg: number, pivot: Point, rename?: (n: string) => string): Solid {
@@ -602,15 +602,15 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
     return {
       ...g,
       start: [g.start[0] - centre[0], g.start[1] - centre[1]],
-      controlPoints: g.controlPoints.map(p => [p[0] - centre[0], p[1] - centre[1]] as XY),
+      controlPoints: g.controlPoints.map(p => sub2(p, centre) as XY),
     };
   });
   const outer = shiftSegments(profile);
   const shiftedHoles = holeList?.map(shiftSegments);
   let o: Point = [centre[0], centre[1], 0], x: Point = [1, 0, 0], y: Point = [0, 1, 0], z: Point = [0, 0, 1];
   // (Ids are identifiers; the pieces' faces are named `${at}.s${k}.…`, normalizing untagged bend bores `_hole` -> `.hole`.)
-  const place = (b: Brep, k: number): Brep => transformBrep(b, { matrix: [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]], offset: [o[0], o[1], o[2]] }, n => n.split(`${at}_s${k}_hole`).join(`${at}.s${k}.hole`).split(`${at}_s${k}`).join(`${at}.s${k}`));
-  const rot = (v: Point, d: Point, t: number): Point => addScaled(add(scale(v, Math.cos(t)), scale(cross(d, v), Math.sin(t))), d, dot(d, v) * (1 - Math.cos(t)));
+  const place = (b: Brep, k: number): Brep => transformBrep(b, { matrix: [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]], offset: clone3(o) }, n => n.split(`${at}_s${k}_hole`).join(`${at}.s${k}.hole`).split(`${at}_s${k}`).join(`${at}.s${k}`));
+  const rot = (v: Point, d: Point, t: number): Point => addScaled(addScaled(scale(v, Math.cos(t)), cross(d, v), Math.sin(t)), d, dot(d, v) * (1 - Math.cos(t)));
   // Each piece's mass in its own frame; these add only when the pieces are glued without overlap.
   const pieces: Brep[] = [], masses: { local: (density: number) => MassProperties; axes: [Point, Point, Point]; offset: Point }[] = [];
   steps.forEach((st, k) => {
@@ -638,7 +638,7 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
     pieces.push(place(turned!, k));
     masses.push({ local: d => revolveMassProperties(revInput, d), axes: [x, y, z], offset: o });
     // The frame turns about the axis by the bend's angle (z towards the side).
-    const sideDir = sx ? scale(x, sx) : scale(y, sy), d = unit(cross(z, sideDir)), A = addScaled(o, sideDir, st.radius), t = st.angle * Math.PI / 180;
+    const sideDir = sx ? scale(x, sx) : scale(y, sy), d = unitCross(z, sideDir), A = addScaled(o, sideDir, st.radius), t = st.angle * Math.PI / 180;
     o = add(A, rot(sub(o, A), d, t)); x = rot(x, d, t); y = rot(y, d, t); z = rot(z, d, t);
   });
   // Consecutive pieces meet in a cross-section, each on its side of its plane: they are glued there,

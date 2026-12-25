@@ -1,4 +1,4 @@
-import { BrepError, type Brep, checkBrep } from './brep-core.js';
+import { BrepError, type Brep, checkBrep, checkBrepStrict } from './brep-core.js';
 import { untouchedBooleanSelfTouchIssue } from './brep-check-geometry.js';
 import { Bvh3 } from '../core/bvh.js';
 import type { P3 } from './analytic-surface.js';
@@ -20,7 +20,7 @@ export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
     }
     return result;
   }
-  const strict = checkBrep(result, { strict: true });
+  const strict = checkBrepStrict(result);
   if (!strict.valid) {
     throw new Refused(
       `the inputs touch at (${touchedAt[0].map(v => +v.toFixed(4)).join(', ')}), where their curve crosses itself, and the result there is not a manifold solid: ${strict.issues[0]}`,

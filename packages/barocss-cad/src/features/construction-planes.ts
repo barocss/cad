@@ -5,12 +5,12 @@ import {
   evaluateSurface,
   surfaceDomain,
 } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
-import { type Brep, type BrepEdge, type BrepFace, type BrepVertex } from '../brep/brep-core.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
+import { type Brep, type BrepEdge, type BrepFace, type BrepVertex, brepMaps } from '../brep/brep-core.js';
 import { canonicalFrame, readFaceGeometry } from '../brep/analytic-surface.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point, Surface } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export const ConstructionPlaneDiagnosticCode = Object.freeze({
   TANGENT_PLANE_SURFACE: 'TANGENT_PLANE_SURFACE',
@@ -142,10 +142,10 @@ export interface MidplaneResult {
 const DEFAULT_TOL = 1e-6;
 
 function assertFinitePoint(p: unknown, label: string): Point {
-  if (!Array.isArray(p) || p.length !== 3 || !p.every(v => typeof v === 'number' && Number.isFinite(v))) {
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(v => isFiniteNum(v))) {
     throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${label} must be a finite [x, y, z] point.`);
   }
-  return [p[0], p[1], p[2]];
+  return clone3(p);
 }
 
 function assertFiniteUnit(v: unknown, label: string, code: ConstructionPlaneDiagnosticCode): Point {
@@ -154,7 +154,7 @@ function assertFiniteUnit(v: unknown, label: string, code: ConstructionPlaneDiag
   if (l <= 1e-12) {
     throw new ConstructionPlaneError(code, `[${code}] ${label} must be non-zero.`);
   }
-  return scale(p, 1 / l);
+  return div3(p, l);
 }
 
 /** Build a right-handed plane frame with unit normal and orthogonal unit xAxis. */
@@ -163,26 +163,26 @@ export function buildOrthonormalPlaneFrame(origin: Point, normal: Point, preferr
   if (!Number.isFinite(nLen) || nLen <= 1e-12) {
     throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Plane normal must be non-zero.');
   }
-  const n = scale(normal, 1 / nLen);
+  const n = div3(normal, nLen);
 
   let xAxis: Point | null = null;
   if (preferredX) {
-    const xProj = subScaled(preferredX, n, dot(preferredX, n));
+    const xProj = reject3(preferredX, n);
     const xLen = len(xProj);
-    if (xLen > 1e-9) xAxis = scale(xProj, 1 / xLen);
+    if (xLen > 1e-9) xAxis = div3(xProj, xLen);
   }
   if (!xAxis) {
     const cand: Point = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-    const xProj = subScaled(cand, n, dot(cand, n));
+    const xProj = reject3(cand, n);
     const xLen = len(xProj);
     if (xLen > 1e-9) {
-      xAxis = scale(xProj, 1 / xLen);
+      xAxis = div3(xProj, xLen);
     } else {
       xAxis = unit(canonicalFrame(n).e1);
     }
   }
   return {
-    origin: [origin[0], origin[1], origin[2]],
+    origin: clone3(origin),
     normal: n,
     xAxis,
   };
@@ -244,10 +244,7 @@ export function resolveBrepVertexById(brep: Brep, vertexId: string, role: string
 }
 
 function collectFaceSamplePoints(brep: Brep, face: BrepFace): Point[] {
-  const edgeById = indexById(brep.edges);
-  const vertexById = indexById(brep.vertices);
-  const coedgeById = indexById(brep.coedges);
-  const loopById = indexById(brep.loops);
+  const { edges: edgeById, vertices: vertexById, coedges: coedgeById, loops: loopById } = brepMaps(brep);
 
   const pts: Point[] = [];
   const seenVert = new Set<string>();
@@ -312,7 +309,7 @@ function sameLine(o1: Point, a1: Point, o2: Point, a2: Point, tol: number): bool
   const dotA = dot(a1, a2);
   if (Math.abs(Math.abs(dotA) - 1) > 1e-5) return false;
   const diff = sub(o2, o1);
-  const perp = subScaled(diff, a1, dot(diff, a1));
+  const perp = reject3(diff, a1);
   return len(perp) <= Math.max(tol * 100, 1e-4);
 }
 
@@ -590,7 +587,7 @@ export function extractAxisLineFromEdge(edge: BrepEdge, toleranceMm = DEFAULT_TO
       `[PLANE_AT_ANGLE_AXIS] Edge '${edge.name ?? edge.id}' is closed or degenerate and cannot define a rotation axis.`,
     );
   }
-  const direction = scale(chord, 1 / chordLen);
+  const direction = div3(chord, chordLen);
   const devTol = Math.max(toleranceMm * 10, chordLen * 1e-6);
   const sampleCount = 8;
   for (let i = 1; i < sampleCount; i++) {
@@ -642,10 +639,10 @@ export function evaluateTangentPlane(
           '[TANGENT_PLANE_NOT_PARALLEL] Parallel reference plane normal must be perpendicular to the cylinder axis.',
         );
       }
-      const nProj = unit(subScaled(nRef, a, dot(nRef, a)));
+      const nProj = unit(reject3(nRef, a));
       const targetN = flip ? neg(nProj) : nProj;
       u = scale(targetN, sgn);
-      contact = addScaled(add(c, scale(a, sMid)), u, r);
+      contact = addScaled(addScaled(c, a, sMid), u, r);
       normal = targetN;
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
     } else if (hasRefPoint) {
@@ -664,13 +661,13 @@ export function evaluateTangentPlane(
       const ePerp = cross(a, eQ);
       if (d <= r + tol) {
         u = eQ;
-        contact = addScaled(add(c, scale(a, sMid)), u, r);
+        contact = addScaled(addScaled(c, a, sMid), u, r);
         normal = flip ? scale(u, -sgn) : scale(u, sgn);
       } else {
         const cosPhi = clamp(r / d, -1, 1);
         const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
         u = unit(flip ? subScaled(scale(eQ, cosPhi), ePerp, sinPhi) : addScaled(scale(eQ, cosPhi), ePerp, sinPhi));
-        contact = addScaled(add(c, scale(a, sMid)), u, r);
+        contact = addScaled(addScaled(c, a, sMid), u, r);
         normal = scale(u, sgn);
       }
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
@@ -680,7 +677,7 @@ export function evaluateTangentPlane(
         throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
       }
       u = unit(addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta)));
-      contact = addScaled(add(c, scale(a, sMid)), u, r);
+      contact = addScaled(addScaled(c, a, sMid), u, r);
       normal = flip ? scale(u, -sgn) : scale(u, sgn);
       resolvedAngle = theta;
     }
@@ -716,7 +713,7 @@ export function evaluateTangentPlane(
       const signedN = dot(nRef, a) * sgn <= 0 ? nRef : neg(nRef);
       const uProj = subScaled(scale(signedN, sgn), a, dot(scale(signedN, sgn), a));
       u = unit(uProj);
-      contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+      contact = addScaled(addScaled(c, a, sMid), u, rMid);
       normal = flip ? neg(coneNormal(u)) : coneNormal(u);
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
     } else if (hasRefPoint) {
@@ -743,13 +740,13 @@ export function evaluateTangentPlane(
       const ePerp = cross(a, eQ);
       if (Math.abs(d - Math.abs(rCone)) <= tol) {
         u = rCone >= 0 ? eQ : neg(eQ);
-        contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+        contact = addScaled(addScaled(c, a, sMid), u, rMid);
         normal = flip ? neg(coneNormal(u)) : coneNormal(u);
       } else {
         const cosPhi = clamp(rCone / d, -1, 1);
         const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
         u = unit(flip ? subScaled(scale(eQ, cosPhi), ePerp, sinPhi) : addScaled(scale(eQ, cosPhi), ePerp, sinPhi));
-        contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+        contact = addScaled(addScaled(c, a, sMid), u, rMid);
         normal = coneNormal(u);
       }
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
@@ -759,7 +756,7 @@ export function evaluateTangentPlane(
         throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
       }
       u = unit(addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta)));
-      contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+      contact = addScaled(addScaled(c, a, sMid), u, rMid);
       normal = flip ? neg(coneNormal(u)) : coneNormal(u);
       resolvedAngle = theta;
     }
@@ -800,7 +797,7 @@ export function evaluateTangentPlane(
       normal = flip ? scale(u, -sgn) : scale(u, sgn);
     } else {
       const aux: Point = Math.abs(eQ[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-      const ePerp = unit(subScaled(aux, eQ, dot(aux, eQ)));
+      const ePerp = unit(reject3(aux, eQ));
       const cosPhi = clamp(r / d, -1, 1);
       const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
       u = unit(flip ? subScaled(scale(eQ, cosPhi), ePerp, sinPhi) : addScaled(scale(eQ, cosPhi), ePerp, sinPhi));
@@ -838,7 +835,7 @@ export function evaluatePlaneAtAngle(options: PlaneAtAngleOptions): PlaneAtAngle
   let baseNormal: Point;
   if (options.referencePlane !== undefined) {
     const nRef = assertFiniteUnit(options.referencePlane.normal, 'referencePlane.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
-    const nProj = subScaled(nRef, k, dot(nRef, k));
+    const nProj = reject3(nRef, k);
     const projLen = len(nProj);
     if (projLen <= 1e-5) {
       throw new ConstructionPlaneError(
@@ -846,11 +843,11 @@ export function evaluatePlaneAtAngle(options: PlaneAtAngleOptions): PlaneAtAngle
         '[PLANE_AT_ANGLE_PERPENDICULAR] Reference plane cannot be perpendicular to the rotation axis.',
       );
     }
-    baseNormal = scale(nProj, 1 / projLen);
+    baseNormal = div3(nProj, projLen);
   } else {
     // Deterministic 0-deg reference normal orthogonal to rotation axis k: Z if not parallel, else Y.
     const worldPref: Point = Math.abs(dot(k, [0, 0, 1])) < 1 - tol ? [0, 0, 1] : [0, 1, 0];
-    baseNormal = unit(subScaled(worldPref, k, dot(worldPref, k)));
+    baseNormal = unit(reject3(worldPref, k));
   }
 
   const theta = options.flip ? -options.angle : options.angle;
@@ -892,7 +889,7 @@ export function evaluateThreePointPlane(options: ThreePointPlaneOptions): ThreeP
     );
   }
 
-  let normal = scale(nRaw, 1 / area2);
+  let normal = div3(nRaw, area2);
   if (options.flip) normal = neg(normal);
   const origin: Point = [
     (p0[0] + p1[0] + p2[0]) / 3,
@@ -949,11 +946,11 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
   // Non-parallel intersecting planes:
   // uPlus  = unit(n1 + n2) has ||n1 + n2|| >= sqrt(2) (no cancellation).
   // uMinus = unit(n1 - n2) === uPlus × lDir (avoids 1 - cos(theta) cancellation at shallow angles).
-  const lDir = scale(cVec, 1 / sinAngle);
+  const lDir = div3(cVec, sinAngle);
   const sPlus = add(n1, n2);
   const lenPlus = len(sPlus);
-  const uPlus = scale(sPlus, 1 / lenPlus);
-  const uMinus = unit(cross(uPlus, lDir));
+  const uPlus = div3(sPlus, lenPlus);
+  const uMinus = unitCross(uPlus, lDir);
 
   // Signed offsets of pB from Plane A (s1) and pA from Plane B (s2) select the wedge sector
   // without computing the intersection point q via 1 - (n1 · n2)^2.

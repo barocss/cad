@@ -1,9 +1,9 @@
 // Rolling-ball lofting, ring tool construction, and end-plane/contact helpers.
-import { BrepError, buildBrep, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { BrepError, buildBrep, type AnalyticSurfaceDescriptor, type Brep, bilinearSurface, brepInput, isForward, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCylinder, analyticTorus } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
-import { basis, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, dist, addScaled, subScaled, clamp, neg } from '../core/vec3.js';
+import { basis, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, dist, addScaled, subScaled, clamp, neg, div3, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   invertOn, pointOn, sectionAt, sheetOf,
@@ -83,7 +83,7 @@ export interface LoftReport { readonly stations: number; readonly patches: numbe
  */
 export function loftTool(sections: readonly Section[], id: string, breaks: readonly number[] = [0], closed = true): { brep: Brep; report: LoftReport; contactFaces: string[]; contactStations: number[]; patchDeviations: number[] } {
   const N = sections.length;
-  if (closed ? N % 2 || N < 8 : N % 2 === 0 || N < 5) throw new BrepError('INPUT', `rolling ball: ${closed ? 'an even' : 'an odd'} count of at least ${closed ? 8 : 5} stations`);
+  if (closed ? N % 2 || N < 8 : N % 2 === 0 || N < 5) brepInput(`rolling ball: ${closed ? 'an even' : 'an odd'} count of at least ${closed ? 8 : 5} stations`);
   const used = sections.filter((_, i) => i % 2 === 0), between = sections.filter((_, i) => i % 2 === 1), n = used.length;
   // Per corner k (5) and the arc's middle (homogeneous), the values along the chain.
   const rows: number[][][] = [0, 1, 2, 3, 4].map(k => used.map(s => s.corners[k] as number[]));
@@ -119,8 +119,8 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // Section edges at each bound: lines between corners k and k+1 (k < 4), the arc from corner 4 (T2) to 0 (T1).
   for (let b = 0; b < nb; b++) {
     const sc = used[bounds[b] % n];
-    for (let k = 0; k < 4; k++) edges.push({ id: `s${k}_${b}`, curve: { kind: 'curve', id: `s${k}_${b}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [sc.corners[k], sc.corners[k + 1]], weights: [1, 1] }, vertices: [vid(k, b), vid(k + 1, b)] });
-    edges.push({ id: `s4_${b}`, curve: sc.linear ? { kind: 'curve', id: `s4_${b}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [sc.corners[4], sc.corners[0]], weights: [1, 1] } : sc.poles ? { kind: 'curve', id: `s4_${b}`, degree: sc.poles.length + 1, knots: bezierKnots(sc.poles.length + 1), controlPoints: [sc.corners[4], ...sc.poles, sc.corners[0]], weights: [1, ...sc.poles.map(() => 1), 1] } : { kind: 'curve', id: `s4_${b}`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [sc.corners[4], sc.mid, sc.corners[0]], weights: [1, sc.w, 1] }, vertices: [vid(4, b), vid(0, b)] });
+    for (let k = 0; k < 4; k++) edges.push({ id: `s${k}_${b}`, curve: makeCurve(`s${k}_${b}`, 1, [0, 0, 1, 1], [sc.corners[k], sc.corners[k + 1]], [1, 1]), vertices: [vid(k, b), vid(k + 1, b)] });
+    edges.push({ id: `s4_${b}`, curve: sc.linear ? makeCurve(`s4_${b}`, 1, [0, 0, 1, 1], [sc.corners[4], sc.corners[0]], [1, 1]) : sc.poles ? makeCurve(`s4_${b}`, sc.poles.length + 1, bezierKnots(sc.poles.length + 1), [sc.corners[4], ...sc.poles, sc.corners[0]], [1, ...sc.poles.map(() => 1), 1]) : makeCurve(`s4_${b}`, 2, [0, 0, 0, 1, 1, 1], [sc.corners[4], sc.mid, sc.corners[0]], [1, sc.w, 1]), vertices: [vid(4, b), vid(0, b)] });
   }
   // All 5 * patches side faces share the same cyclic (u, v) orientation around the lofted tube; compute one consistent
   // outward orientation from the fillet faces (k = 4, tested against ball centre near.c without a polygon-centroid
@@ -140,7 +140,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       const axisVec = sub(sEnd.c, sStart.c), axisLen = len(axisVec);
       const r0 = dist(sStart.corners[0], sStart.c), w0 = sStart.w;
       if (axisLen > 1e-9 && r0 > 1e-9 && w0 > 1e-9 && w0 < 1 - 1e-9) {
-        const ax = scale(axisVec, 1 / axisLen);
+        const ax = div3(axisVec, axisLen);
         const tolCyl = 1e-9 * Math.max(1, axisLen, r0);
         const checkStation = (sc: Section, t: number): boolean => {
           const cExp = addScaled(sStart.c, axisVec, t);
@@ -174,8 +174,8 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       const r0 = len(u0), r1 = len(u1), wU = sStart.w;
       const cr = cross(u0, u1), crLen = len(cr);
       if (r0 > 1e-9 && Math.abs(r1 - r0) <= 1e-9 * Math.max(1, r0) && wU > 1e-9 && wU < 1 - 1e-9 && crLen > 1e-9 * r0 * r0) {
-        const ax = scale(cr, 1 / crLen);
-        const e0 = scale(u0, 1 / r0), e1 = scale(u1, 1 / r1);
+        const ax = div3(cr, crLen);
+        const e0 = div3(u0, r0), e1 = div3(u1, r1);
         const cosTheta = clamp(dot(e0, e1), -1, 1);
         if (cosTheta > -0.95) {
           const theta = Math.acos(cosTheta), wV = Math.cos(theta / 2);
@@ -188,7 +188,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
             if (Math.abs(sc.w - wU) > 1e-7) return false;
             const u = sub(sc.c, A), ru = len(u);
             if (Math.abs(dot(u, ax)) > tolT || Math.abs(ru - r0) > tolT) return false;
-            const er = scale(u, 1 / ru);
+            const er = div3(u, ru);
             if (dot(cross(e0, er), ax) < -1e-6 || dot(cross(er, e1), ax) < -1e-6) return false;
             const expArc = add(A, addScaled(scale(ax, h0), er, rad0));
             const expM = add(A, addScaled(scale(ax, hM), er, radM));
@@ -213,11 +213,11 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
     }
     for (let k = 0; k < 5; k++) if ((k !== 4 || !pole[p]) && (k !== 0 || !pole0[p])) {
       if (exactCyl && (k === 0 || k === 4)) {
-        edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [exactCyl.sStart.corners[k], exactCyl.sEnd.corners[k]], weights: [1, 1] }, vertices: [vid(k, p), vid(k, p + 1)] });
+        edges.push({ id: `a${k}_${p}`, curve: makeCurve(`a${k}_${p}`, 1, [0, 0, 1, 1], [exactCyl.sStart.corners[k], exactCyl.sEnd.corners[k]], [1, 1]), vertices: [vid(k, p), vid(k, p + 1)] });
       } else if (exactTorus && k === exactTorus.arcCorner) {
-        edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [exactTorus.sStart.corners[k], exactTorus.midArc, exactTorus.sEnd.corners[k]], weights: [1, exactTorus.wV, 1] }, vertices: [vid(k, p), vid(k, p + 1)] });
+        edges.push({ id: `a${k}_${p}`, curve: makeCurve(`a${k}_${p}`, 2, [0, 0, 0, 1, 1, 1], [exactTorus.sStart.corners[k], exactTorus.midArc, exactTorus.sEnd.corners[k]], [1, exactTorus.wV, 1]), vertices: [vid(k, p), vid(k, p + 1)] });
       } else {
-        edges.push({ id: `a${k}_${p}`, curve: { kind: 'curve', id: `a${k}_${p}`, degree: 3, knots, controlPoints: along[k], weights: along[k].map(() => 1) }, vertices: [vid(k, p), vid(k, p + 1)] });
+        edges.push({ id: `a${k}_${p}`, curve: makeCurve(`a${k}_${p}`, 3, knots, along[k], along[k].map(() => 1)), vertices: [vid(k, p), vid(k, p + 1)] });
       }
     }
     const hm = splinePoles(mid, ends(mid), i0, i1), midPoles = hm.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]] as Point), midW = hm.map(h => h[3]);
@@ -229,55 +229,37 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       let analytic: AnalyticSurfaceDescriptor | undefined;
       if (fillet && exactCyl) {
         const w0 = exactCyl.sStart.w;
-        surface = {
-          kind: 'surface',
-          id: `f${k}_${p}`,
-          degreeU: 2,
-          degreeV: 1,
-          knotsU: [0, 0, 0, 1, 1, 1],
-          knotsV: [0, 0, 1, 1],
-          controlPoints: [
+        surface = makeSurface(`f${k}_${p}`, 2, 1, [0, 0, 0, 1, 1, 1], [0, 0, 1, 1], [
             [exactCyl.sStart.corners[4], exactCyl.sEnd.corners[4]],
             [exactCyl.sStart.mid, exactCyl.sEnd.mid],
             [exactCyl.sStart.corners[0], exactCyl.sEnd.corners[0]],
-          ],
-          weights: [[1, 1], [w0, w0], [1, 1]],
-        };
+          ], [[1, 1], [w0, w0], [1, 1]]);
         analytic = analyticCylinder(exactCyl.origin, exactCyl.axis, exactCyl.radius, -1);
       } else if (fillet && exactTorus) {
         const { poleCorner, A, wU, wV, midM, midArc, sStart, sEnd } = exactTorus;
         const row4: Point[] = poleCorner === 4 ? [A, A, A] : [sStart.corners[4], midArc, sEnd.corners[4]];
         const row0: Point[] = poleCorner === 0 ? [A, A, A] : [sStart.corners[0], midArc, sEnd.corners[0]];
-        surface = {
-          kind: 'surface',
-          id: `f${k}_${p}`,
-          degreeU: 2,
-          degreeV: 2,
-          knotsU: [0, 0, 0, 1, 1, 1],
-          knotsV: [0, 0, 0, 1, 1, 1],
-          controlPoints: [
+        surface = makeSurface(`f${k}_${p}`, 2, 2, [0, 0, 0, 1, 1, 1], [0, 0, 0, 1, 1, 1], [
             row4,
             [sStart.mid, midM, sEnd.mid],
             row0,
-          ],
-          weights: [
+          ], [
             [1, wV, 1],
             [wU, wU * wV, wU],
             [1, wV, 1],
-          ],
-        };
+          ]);
         analytic = analyticTorus(exactTorus.center, exactTorus.axis, exactTorus.radius, exactTorus.radius, -1);
       } else {
         const innerRows = fillet && !linear && inner ? inner.map(rowsJ => splinePoles(rowsJ, ends(rowsJ), i0, i1) as Point[]) : null;
         const cps = fillet ? (linear ? [along[4], along[0]] : innerRows ? [along[4], ...innerRows, along[0]] : [along[4], midPoles, along[0]]) : [along[k], along[next]];
         const wts = fillet ? (linear ? [along[4].map(() => 1), along[0].map(() => 1)] : innerRows ? cps.map(r => r.map(() => 1)) : [along[4].map(() => 1), midW, along[0].map(() => 1)]) : [along[k].map(() => 1), along[next].map(() => 1)];
         const du = fillet ? cps.length - 1 : 1;
-        surface = { kind: 'surface', id: `f${k}_${p}`, degreeU: du, degreeV: 3, knotsU: bezierKnots(du), knotsV: knots, controlPoints: cps, weights: wts };
+        surface = makeSurface(`f${k}_${p}`, du, 3, bezierKnots(du), knots, cps, wts);
       }
       // Its loop: along corner k, the section edge at the patch's end, back along corner k+1, the section edge at its
       // start — clockwise in (u, v), so about −(Su × Sv). Facing out along +(Su × Sv) (away from the section's middle),
       // the loop is turned and the face kept forward; otherwise the face is reversed.
-      const uses = [{ edge: `a${k}_${p}`, sense: 'forward' as const }, { edge: `s${k}_${closed ? (p + 1) % patches : p + 1}`, sense: 'forward' as const }, { edge: `a${next}_${p}`, sense: 'reversed' as const }, { edge: `s${k}_${p}`, sense: 'reversed' as const }].filter(u => !(pole[p] && u.edge === `a4_${p}`) && !(pole0[p] && u.edge === `a0_${p}`));
+      const uses = [brepUse(`a${k}_${p}`, 'forward'), brepUse(`s${k}_${closed ? (p + 1) % patches : p + 1}`, 'forward'), brepUse(`a${next}_${p}`, 'reversed'), brepUse(`s${k}_${p}`, 'reversed')].filter(u => !(pole[p] && u.edge === `a4_${p}`) && !(pole0[p] && u.edge === `a0_${p}`));
       if (fillet) filletOutVotes += facesOut(surface, near, true) ? 1 : -1;
       pendingSideFaces.push({ id: `f${k}_${p}`, name: fillet ? `${id}.face` : k === 0 || k === 3 ? `${id}.wall` : `${id}.tool`, surface, analytic, uses, fillet, near });
     }
@@ -285,18 +267,18 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   const tubeOut = filletOutVotes >= 0;
   for (const pf of pendingSideFaces) {
     // (The walls at the contacts are `${id}.wall`: a contact face, found by name after any clip.)
-    faces.push({ id: pf.id, name: pf.name, surface: pf.surface, ...(pf.analytic ? { analytic: pf.analytic } : {}), sense: tubeOut ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: tubeOut ? turned(pf.uses) : pf.uses }] });
+    faces.push({ id: pf.id, name: pf.name, surface: pf.surface, ...(pf.analytic ? { analytic: pf.analytic } : {}), sense: tubeOut ? 'forward' : 'reversed', loops: [brepOuterLoop(tubeOut ? turned(pf.uses) : pf.uses)] });
   }
   // An open loft's caps: the end sections, in their planes, facing back at the start and on at the end.
   if (!closed) for (const [b, sign] of [[0, -1], [patches, 1]] as const) {
     const sc = used[bounds[b] % n], other = used[bounds[b] % n + (sign < 0 ? 1 : -1)], out = scale(sub(centroid(sc), centroid(other)), 1);
     let nrm = newell(sc.corners); if (dot(nrm, out) < 0) nrm = neg(nrm);
-    const uses = [0, 1, 2, 3, 4].map(k => ({ edge: `s${k}_${b}`, sense: 'forward' as const }));
+    const uses = [0, 1, 2, 3, 4].map(k => (brepUse(`s${k}_${b}`, 'forward')));
     // (The loop T1 → … → T2 → arc → T1 runs about `newell(corners)`; turned when that points in.)
     const along = dot(newell(sc.corners), nrm) > 0;
-    faces.push({ id: `c${b === 0 ? 0 : 1}`, name: `${id}.tool`, surface: planePatch(sc, nrm), sense: 'forward', loops: [{ kind: 'outer', uses: along ? uses : turned(uses) }] });
+    faces.push({ id: `c${b === 0 ? 0 : 1}`, name: `${id}.tool`, surface: planePatch(sc, nrm), sense: 'forward', loops: [brepOuterLoop(along ? uses : turned(uses))] });
   }
-  const brep = buildBrep({ source: { family: 'rolling-ball-tool', id }, vertices, edges, bodies: [{ id: `${id}_t`, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces }] }] });
+  const brep = buildBrep({ source: { family: 'rolling-ball-tool', id }, vertices, edges, bodies: [brepSolidBody(`${id}_t`, [{ id: `${id}_s`, closed: true, faces }])] });
   // The deviation: each true section at the in-between stations against the lofted fillet — the distance of its
   // contacts and arc middle to the nearest point of it. (The grown points and corner lie on the tool's inner faces,
   // which the Boolean drops: where they turn into a corner's wedge, R10.3a, they bend more, and say nothing of the
@@ -334,7 +316,7 @@ export function contactFacesOf(tool: Brep, id: string): string[] {
   }).map(f => f.id);
 }
 /** A loop's uses the other way round. */
-const turned = (uses: readonly { edge: string; sense: 'forward' | 'reversed' }[]) => uses.slice().reverse().map(x => ({ edge: x.edge, sense: x.sense === 'forward' ? 'reversed' as const : 'forward' as const }));
+const turned = (uses: readonly { edge: string; sense: 'forward' | 'reversed' }[]) => uses.slice().reverse().map(x => ({ edge: x.edge, sense: isForward(x) ? 'reversed' as const : 'forward' as const }));
 const centroid = (s: Section): Point => scale(s.corners.reduce((x, y) => add(x, y), [0, 0, 0] as Point), 1 / s.corners.length);
 /** A polygon's area normal (Newell). */
 function newell(ps: readonly Point[]): Point {
@@ -346,9 +328,9 @@ function newell(ps: readonly Point[]): Point {
 function bezierKnots(p: number): number[] { return [...Array(p + 1).fill(0), ...Array(p + 1).fill(1)]; }
 /** A plane patch through a section, Su × Sv along n, covering it (and its arc) with room. */
 export function planePatch(s: Section, nrm: Point): Surface {
-  const n = unit(nrm), o = s.c, d = sub(s.corners[0], o), e1 = unit(subScaled(d, n, dot(d, n))), e2 = cross(n, e1), pts = [...s.corners, s.mid, ...(s.poles ?? [])];
+  const n = unit(nrm), o = s.c, d = sub(s.corners[0], o), e1 = unit(reject3(d, n)), e2 = cross(n, e1), pts = [...s.corners, s.mid, ...(s.poles ?? [])];
   const reach = 2 * Math.max(...pts.map(p => dist(p, o))) + 1, at = (u: number, v: number): Point => add(o, addScaled(scale(e1, u), e2, v));
-  return { kind: 'surface', id: 'cap', degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(-reach, -reach), at(-reach, reach)], [at(reach, -reach), at(reach, reach)]], weights: [[1, 1], [1, 1]] };
+  return bilinearSurface('cap', at(-reach, -reach), at(-reach, reach), at(reach, -reach), at(reach, reach));
 }
 /** The closed tool of a ring (loftTool, closed). */
 export function ringTool(sections: readonly Section[], id: string, breaks: readonly number[] = [0]): { brep: Brep; report: LoftReport; contactFaces: string[] } { return loftTool(sections, id, breaks, true); }

@@ -11,7 +11,7 @@
 import { checkBrep } from '../brep/brep-core.js';
 import { evaluateCadPart, massPropertiesOf } from './part-model.js';
 import type { CadPartDocument, CadPartFeature, CadPartOutput } from './part-types.js';
-import { dot } from '../core/vec3.js';
+import { dot, div3 } from '../core/vec3.js';
 
 export type DirectManipulationOperationKind =
   | 'face-normal-offset'
@@ -95,7 +95,7 @@ export interface DirectManipulationQualificationReport {
 
 function norm3(v: readonly [number, number, number]): readonly [number, number, number] {
   const len = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / len, v[1] / len, v[2] / len];
+  return div3(v, len);
 }
 
 /**

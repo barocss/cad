@@ -1,10 +1,10 @@
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { curveEvaluator } from '../core/math.js';
-import { add, len, scale, sub, dist, addScaled, clamp, dir3 } from '../core/vec3.js';
+import { curveEvaluator, makeCurve } from '../core/math.js';
+import { add, len, scale, sub, dist, addScaled, clamp, dir3, div3 } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { type Curve3, type P3, arcAt, paramAt } from './analytic-surface.js';
 import { INNER_QUARTERS, midOf, part } from './boolean-geometry.js';
-import { BrepError, lineCurve } from './brep-core.js';
+import { BrepError, lineCurve, brepGeometry } from './brep-core.js';
 
 /** An input edge's curve between two of its parameters (either order), exactly, its ends at the stitched vertices p, q. */
 function pieceOf(src: Curve, t0: number, t1: number, id: string, p: P3, q: P3): Curve {
@@ -27,7 +27,7 @@ export function nurbs(k: Curve3, id: string, p: P3, q: P3, tol = 0, strict = fal
     if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans);
   }
   knots.push(1, 1, 1);
-  return { kind: 'curve', id, degree: 2, knots, controlPoints: cp, weights: wt };
+  return makeCurve(id, 2, knots, cp, wt);
 }
 
 const FIT_PIECES = 16; // 49 control points: within the legacy 64-point curve profile
@@ -52,7 +52,7 @@ function fitCubic(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P
     return best.curve;
   }
   if (best.endShift > Math.max(tol, endTol)) {
-    throw new BrepError('GEOMETRY', `analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.endShift}, requestedMM=${Math.max(tol, endTol)})`);
+    brepGeometry(`analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.endShift}, requestedMM=${Math.max(tol, endTol)})`);
   }
   if (best.interiorError <= tol) return best.curve;
   const alt = fitWith(k, id, p, q, FIT_PIECES, true, 'catmull');
@@ -67,7 +67,7 @@ function fitCubic(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P
     if (secondary.interiorError < best.interiorError) best = secondary;
     if (best.interiorError <= tol) return best.curve;
   }
-  throw new BrepError('GEOMETRY', `analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.interiorError}, requestedMM=${tol})`);
+  brepGeometry(`analytic Boolean: stitched parametric edge fit exceeds requested accuracy (t0=${k.t0}, t1=${k.t1}, achievedMM=${best.interiorError}, requestedMM=${tol})`);
 }
 /** Five-point first-derivative stencils (×12h) at a grid's two ends, next to them, and inside: the strict edge fit's tangents (D175, D182). */
 const FIVE_POINT_START: readonly number[] = Object.freeze([-25, 48, -36, 16, -3]);
@@ -138,14 +138,14 @@ function fitWith(
       let h1 = handles ? handles[i + 1] : scale(d(u1), du);
       if (!handles) {
         const chordVec = sub(P1, P0), chord = len(chordVec);
-        if (len(h0) > 2 * chord) h0 = scale(chordVec, 1 / 3);
-        if (len(h1) > 2 * chord) h1 = scale(chordVec, 1 / 3);
+        if (len(h0) > 2 * chord) h0 = div3(chordVec, 3);
+        if (len(h1) > 2 * chord) h1 = div3(chordVec, 3);
       }
       cp.push(add(P0, h0), sub(P1, h1), P1);
       if (i < n - 1) knots.push(u1, u1, u1);
     }
     knots.push(1, 1, 1, 1);
-    const curve: Curve = { kind: 'curve', id, degree: 3, knots, controlPoints: cp, weights: cp.map(() => 1) };
+    const curve: Curve = makeCurve(id, 3, knots, cp);
     const ev = curveEvaluator(curve);
     let err = strict ? endShift : 0, interiorError = 0, worstSpan = Math.floor(n / 2), worstInterior = -1;
     for (let i = 0; i < n; i++) for (const f of INNER_QUARTERS) {
@@ -185,7 +185,7 @@ export function fitPieces(k: Curve3, tol: number, depth = 0, strict = false): Cu
       if (fit.error <= tol) return [k];
     }
     if (!strict) return [k];
-    throw new BrepError('GEOMETRY', `analytic Boolean: parametric edge fit did not meet the requested accuracy (t0=${k.t0}, t1=${k.t1}, depth=${depth}, achievedMM=${fit.error}, requestedMM=${tol})`);
+    brepGeometry(`analytic Boolean: parametric edge fit did not meet the requested accuracy (t0=${k.t0}, t1=${k.t1}, depth=${depth}, achievedMM=${fit.error}, requestedMM=${tol})`);
   }
   const splitFrac = depth >= 6 ? clamp((fit.worstSpan + 0.5) / FIT_PIECES, 0.25, 0.75) : 0.5;
   const m = k.t0 + (k.t1 - k.t0) * splitFrac;

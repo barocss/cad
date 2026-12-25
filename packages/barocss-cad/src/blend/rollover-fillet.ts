@@ -5,18 +5,11 @@
 // Pillar 2: Automatic overflow / roll-over analysis and multi-strategy execution (direct,
 //           smooth face-consumption overflow, cliff roll-over, narrow-face defeature-and-refillet,
 //           and deterministic multi-wave boolean-intersection execution) with strict manifold proof.
-import {
-  BrepError,
-  checkBrep,
-  type Brep,
-  type BrepCheckReport,
-  type BrepEdge,
-  type BrepFace,
-} from '../brep/brep-core.js';
-import { BarocssError, kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
+import { BrepError, checkBrep, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace, forEachFaceCoedge, brepInput, brepGeometry, orientSense, checkBrepStrict } from '../brep/brep-core.js';
+import { BarocssError, kernelDiagnosticOf, type KernelDiagnostic, makeDiagnostic } from '../core/barocss-error.js';
 import { isAbortError, withOperationDeadline, type OperationDeadline } from '../core/cancel.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { computeUnwrappedArcSpan } from '../core/kernel-ssot-utils.js';
+import { computeUnwrappedArcSpan, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { sameAnalyticCarrier } from '../brep/analytic-descriptor.js';
 import {
@@ -25,8 +18,8 @@ import {
   isClosedShell,
 } from '../brep/solid-shell-classify.js';
 import { brepSignedVolumeFast } from '../brep/solid-mass.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, clamp, dir3, neg, len2 } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, curveMidpoint } from '../core/math.js';
+import { cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, clamp, dir3, neg, len2, div3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, XY } from '../types.js';
 import {
@@ -259,19 +252,9 @@ function buildRolloverTopology(body: Brep): RolloverTopology {
     const edge = body.edges[i];
     const v0 = edge.vertices[0];
     const v1 = edge.vertices[1];
-    let list0 = atVertex.get(v0);
-    if (!list0) {
-      list0 = [];
-      atVertex.set(v0, list0);
-    }
-    list0.push(edge);
+    appendToMapArray(atVertex, v0, edge);
     if (v1 !== v0) {
-      let list1 = atVertex.get(v1);
-      if (!list1) {
-        list1 = [];
-        atVertex.set(v1, list1);
-      }
-      list1.push(edge);
+      appendToMapArray(atVertex, v1, edge);
     }
   }
   return { scaleMM, tol, faceById, edgeById, usesOf, atVertex, geomOf };
@@ -472,19 +455,9 @@ function resolveCandidateEdges(
     if (e.name) {
       byExact.set(e.name, e);
       const base = stripNumericPieceSuffix(e.name);
-      let bList = byBase.get(base);
-      if (!bList) {
-        bList = [];
-        byBase.set(base, bList);
-      }
-      bList.push(e);
+      appendToMapArray(byBase, base, e);
       const pk = canonicalFacePairKey(e.name);
-      let pList = byPairKey.get(pk);
-      if (!pList) {
-        pList = [];
-        byPairKey.set(pk, pList);
-      }
-      pList.push(e);
+      appendToMapArray(byPairKey, pk, e);
     }
     byExact.set(e.id, e);
   }
@@ -568,8 +541,8 @@ function isChainClosedLoop(edges: readonly BrepEdge[]): boolean {
   for (let i = 0; i < edges.length; i++) {
     const v0 = edges[i].vertices[0];
     const v1 = edges[i].vertices[1];
-    degree.set(v0, (degree.get(v0) ?? 0) + 1);
-    degree.set(v1, (degree.get(v1) ?? 0) + 1);
+    incMapCount(degree, v0);
+    incMapCount(degree, v1);
   }
   for (const deg of degree.values()) {
     if (deg !== 2) return false;
@@ -672,12 +645,7 @@ export function healPostBooleanFilletChains(
   const groupBuckets = new Map<number, BrepEdge[]>();
   for (let i = 0; i < n; i++) {
     const r = findRoot(parent, i);
-    let bucket = groupBuckets.get(r);
-    if (!bucket) {
-      bucket = [];
-      groupBuckets.set(r, bucket);
-    }
-    bucket.push(keptEdges[i]);
+    appendToMapArray(groupBuckets, r, keptEdges[i]);
   }
 
   const chains: PostBooleanFilletChain[] = [];
@@ -856,11 +824,7 @@ export function analyzeFilletOverflow(
   let nonTangentCount = 0;
 
   if (heal.unresolvedInputs.length > 0) {
-    diagnostics.push({
-      diagnosticCode: 'SELECTION_NOT_FOUND',
-      entityIds: heal.unresolvedInputs,
-      recoveryHint: 'Verify that every edge name exists on the target solid.',
-    });
+    diagnostics.push(makeDiagnostic('SELECTION_NOT_FOUND', heal.unresolvedInputs, 'Verify that every edge name exists on the target solid.'));
     hasUnfeasible = true;
   }
 
@@ -1005,14 +969,7 @@ export function analyzeFilletOverflow(
 
       if (recommended === 'unfeasible') {
         hasUnfeasible = true;
-        const diag: KernelDiagnostic = {
-          diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-          entityIds: [edgeName, narrowFaceName],
-          measured: radiusMM,
-          limit: Number.isFinite(maxDirectR) ? +maxDirectR.toFixed(6) : 0,
-          unit: 'mm',
-          recoveryHint: `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds face ${narrowFaceName} reach (${+minReachMM.toFixed(4)} mm) and cannot roll over cleanly. Use a radius <= ${+maxDirectR.toFixed(4)} mm.`,
-        };
+        const diag: KernelDiagnostic = makeDiagnostic('RADIUS_EXCEEDS_FACE', [edgeName, narrowFaceName], `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds face ${narrowFaceName} reach (${+minReachMM.toFixed(4)} mm) and cannot roll over cleanly. Use a radius <= ${+maxDirectR.toFixed(4)} mm.`, radiusMM, Number.isFinite(maxDirectR) ? +maxDirectR.toFixed(6) : 0, 'mm');
         diagnostics.push(diag);
         entries.push({
           edgeName,
@@ -1100,14 +1057,7 @@ export function analyzeFilletOverflow(
 
     if (exceedsBoth || exceedsClosedCap) {
       hasUnfeasible = true;
-      const diag: KernelDiagnostic = {
-        diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-        entityIds: [edgeName, narrowFaceName],
-        measured: radiusMM,
-        limit: Number.isFinite(maxDirectR) ? +maxDirectR.toFixed(6) : 0,
-        unit: 'mm',
-        recoveryHint: `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds curved seam face ${narrowFaceName} reach (${+minReachMM.toFixed(4)} mm). Use a radius <= ${+maxDirectR.toFixed(4)} mm.`,
-      };
+      const diag: KernelDiagnostic = makeDiagnostic('RADIUS_EXCEEDS_FACE', [edgeName, narrowFaceName], `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds curved seam face ${narrowFaceName} reach (${+minReachMM.toFixed(4)} mm). Use a radius <= ${+maxDirectR.toFixed(4)} mm.`, radiusMM, Number.isFinite(maxDirectR) ? +maxDirectR.toFixed(6) : 0, 'mm');
       diagnostics.push(diag);
       entries.push({
         edgeName,
@@ -1156,11 +1106,7 @@ export function analyzeFilletOverflow(
   }
 
   if (nonTangentCount === 0 && resolvedEdges.length > 0) {
-    diagnostics.push({
-      diagnosticCode: 'TANGENT_FACES',
-      entityIds: resolvedEdges.map(e => e.name ?? e.id),
-      recoveryHint: 'All selected edges join tangent faces (180° dihedral); select a sharp corner edge.',
-    });
+    diagnostics.push(makeDiagnostic('TANGENT_FACES', resolvedEdges.map(e => e.name ?? e.id), 'All selected edges join tangent faces (180° dihedral); select a sharp corner edge.'));
     hasUnfeasible = true;
   }
 
@@ -1200,7 +1146,7 @@ function sampleEdgeMidPoints(edge: BrepEdge, count: number): { readonly p: Point
     const tangent = sub(evaluateCurve(edge.curve, ub), evaluateCurve(edge.curve, ua));
     const tLen = len(tangent);
     if (tLen > 1e-12) {
-      out.push({ p, t: scale(tangent, 1 / tLen) });
+      out.push({ p, t: div3(tangent, tLen) });
     }
   }
   return out;
@@ -1318,11 +1264,11 @@ function estimateCurvedSeamFaceReachMM(
     let minHit = Infinity;
     for (let si = 0; si < edgeSamples.length; si++) {
       const { p, t } = edgeSamples[si];
-      const tCo = use.sense === 'forward' ? t : neg(t);
+      const tCo = orientSense(t, use.sense);
       const wRaw = cross(n, tCo);
       const wLen = len(wRaw);
       if (wLen <= 1e-12) continue;
-      const w = scale(wRaw, 1 / wLen);
+      const w = div3(wRaw, wLen);
       const vAxis = cross(n, w);
       let sampleHit = Infinity;
       for (let k = 0; k < segments.length; k++) {
@@ -1369,11 +1315,11 @@ function estimateCurvedSeamFaceReachMM(
       const { p, t } = edgeSamples[si];
       const n = normalOf(g, p);
       if (!n) continue;
-      const tCo = use.sense === 'forward' ? t : neg(t);
+      const tCo = orientSense(t, use.sense);
       const wRaw = cross(n, tCo);
       const wLen = len(wRaw);
       if (wLen <= 1e-12) continue;
-      const w = scale(wRaw, 1 / wLen);
+      const w = div3(wRaw, wLen);
       const wa = dot(w, axis);
       const wc = Math.sqrt(Math.max(0, 1 - wa * wa));
       let sampleBound = Infinity;
@@ -1418,16 +1364,16 @@ function estimateCurvedSeamFaceReachMM(
           const { p, t } = edgeSamples[si];
           const n = normalOf(g, p);
           if (!n) continue;
-          const tCo = use.sense === 'forward' ? t : neg(t);
+          const tCo = orientSense(t, use.sense);
           const wRaw = cross(n, tCo);
           const wLen = len(wRaw);
           if (wLen <= 1e-12) continue;
-          const w = scale(wRaw, 1 / wLen);
+          const w = div3(wRaw, wLen);
           const d = sub(p, rev.c);
           const h = dot(d, rev.a);
           const off = subScaled(d, rev.a, h);
           const rho = len(off);
-          const er = rho > 1e-12 ? scale(off, 1 / rho) : rev.e1;
+          const er = rho > 1e-12 ? div3(off, rho) : rev.e1;
           const m3 = [er[0] * ur + rev.a[0] * uh, er[1] * ur + rev.a[1] * uh, er[2] * ur + rev.a[2] * uh] as Point;
           const wm = dot(w, m3);
           if (Math.abs(wm) > 0.15 && Number.isFinite(sMin)) {
@@ -1474,7 +1420,7 @@ export function hasValidClosedSolidShells(body: Brep): boolean {
 }
 
 function validateFilletSolid(candidate: Brep, expectedBodies: number): { readonly ok: boolean; readonly check: BrepCheckReport; readonly volume: number } {
-  const check = checkBrep(candidate, { strict: true });
+  const check = checkBrepStrict(candidate);
   if (!check.valid || candidate.bodies.length !== expectedBodies || candidate.shells.length < 1 || !candidate.shells.every(s => s.closed)) {
     return { ok: false, check, volume: 0 };
   }
@@ -1513,8 +1459,7 @@ function baseFaceNameOf(name: string): string {
 }
 
 function edgeMidpointOf(e: BrepEdge): Point {
-  const [t0, t1] = curveDomain(e.curve);
-  return evaluateCurve(e.curve, 0.5 * (t0 + t1));
+  return curveMidpoint(e.curve);
 }
 
 function tryConsumeNarrowFacesAndRefillet(
@@ -1564,13 +1509,7 @@ function tryConsumeNarrowFacesAndRefillet(
   for (const f of body.faces) {
     const fname = f.name ?? f.id;
     if (!consumedSet.has(fname) && !consumedBaseSet.has(baseFaceNameOf(fname))) continue;
-    for (const lid of f.loops) {
-      const lp = loopById.get(lid);
-      if (!lp) continue;
-      for (const cid of lp.coedges) {
-        const co = coById.get(cid);
-        if (!co) continue;
-        const ed = edgeById.get(co.edge);
+    forEachFaceCoedge(f, loopById, coById, co => { const ed = edgeById.get(co.edge);
         if (ed) {
           const [t0, t1] = curveDomain(ed.curve);
           includePt(evaluateCurve(ed.curve, t0));
@@ -1583,9 +1522,7 @@ function tryConsumeNarrowFacesAndRefillet(
           if (!consumedSet.has(aname) && !consumedBaseSet.has(baseFaceNameOf(aname))) {
             supportFaceBases.add(baseFaceNameOf(aname));
           }
-        }
-      }
-    }
+        } });
   }
   const selectedSet = new Set(selectedEdgeNames);
   const selectedSupportBases = new Set<string>();
@@ -1695,7 +1632,7 @@ export function filletEdgesResilient(
 ): ResilientFilletResult {
   const budgetMs = options.budgetMs ?? RESILIENT_FILLET_BUDGET_MS;
   if (!(typeof budgetMs === 'number' && budgetMs > 0)) {
-    throw new BrepError('INPUT', `PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
+    brepInput(`PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
   }
   return withOperationDeadline(budgetMs, deadline => {
     try {
@@ -1703,19 +1640,10 @@ export function filletEdgesResilient(
     } catch (err) {
       // A real caller cancel stays an abort; our own budget running out becomes a typed refusal (#5303).
       if (!isAbortError(err) || deadline.outerAborted()) throw err;
-      throw new BrepError(
-        'GEOMETRY',
-        `CAPABILITY: [FILLET_BUDGET_EXCEEDED] resilient fillet of ${+radiusMM.toFixed(6)} mm on [${edgeNames.join(', ')}] exceeded its ${deadline.budgetMs} ms budget`,
+      brepGeometry(`CAPABILITY: [FILLET_BUDGET_EXCEEDED] resilient fillet of ${+radiusMM.toFixed(6)} mm on [${edgeNames.join(', ')}] exceeded its ${deadline.budgetMs} ms budget`,
         undefined,
         undefined,
-        {
-          diagnosticCode: 'FILLET_BUDGET_EXCEEDED',
-          entityIds: [...edgeNames],
-          measured: radiusMM,
-          unit: 'mm',
-          recoveryHint: 'Reduce the fillet radius, select fewer edges, or fillet the interacting edge chains in separate features.',
-          context: { budgetMs: deadline.budgetMs },
-        },
+        makeDiagnostic('FILLET_BUDGET_EXCEEDED', [...edgeNames], 'Reduce the fillet radius, select fewer edges, or fillet the interacting edge chains in separate features.', radiusMM, undefined, 'mm', undefined, { budgetMs: deadline.budgetMs }),
       );
     }
   });
@@ -1732,12 +1660,10 @@ function withinStrategyBudget<T>(deadline: OperationDeadline, label: string, fn:
     return withOperationDeadline(subBudget, () => fn());
   } catch (err) {
     if (!isAbortError(err) || deadline.outerAborted() || deadline.expired()) throw err;
-    throw new BrepError(
-      'GEOMETRY',
-      `CAPABILITY: [FILLET_BUDGET_EXCEEDED] ${label} fillet attempt exceeded its ${+subBudget.toFixed(0)} ms strategy budget`,
+    brepGeometry(`CAPABILITY: [FILLET_BUDGET_EXCEEDED] ${label} fillet attempt exceeded its ${+subBudget.toFixed(0)} ms strategy budget`,
       undefined,
       undefined,
-      { diagnosticCode: 'FILLET_BUDGET_EXCEEDED', context: { budgetMs: +subBudget.toFixed(0), strategy: label } },
+      makeDiagnostic('FILLET_BUDGET_EXCEEDED', undefined, undefined, undefined, undefined, undefined, undefined, { budgetMs: +subBudget.toFixed(0), strategy: label }),
     );
   }
 }
@@ -1750,12 +1676,10 @@ function filletEdgesResilientWithin(
   deadline: OperationDeadline,
 ): ResilientFilletResult {
   if (!hasValidClosedSolidShells(body)) {
-    throw new BrepError('GEOMETRY', 'CAPABILITY: filletEdgesResilient requires a single closed solid body');
+    brepGeometry('CAPABILITY: filletEdgesResilient requires a single closed solid body');
   }
   if (!(Number.isFinite(radiusMM) && radiusMM > 0)) {
-    throw new BrepError(
-      'INPUT',
-      `PARAMETER: fillet radius must be a finite positive number (got ${radiusMM})`,
+    brepInput(`PARAMETER: fillet radius must be a finite positive number (got ${radiusMM})`,
       undefined,
       undefined,
       {
@@ -1768,7 +1692,7 @@ function filletEdgesResilientWithin(
     );
   }
   if (edgeNames.length === 0) {
-    throw new BrepError('INPUT', 'SELECTION: select at least one edge to fillet');
+    brepInput('SELECTION: select at least one edge to fillet');
   }
 
   // Scale-invariant normalization for extreme micro (< 1 mm) or macro (> 1000 mm / coords > 5000 mm)
@@ -1835,7 +1759,7 @@ function filletEdgesResilientWithin(
         volumeBeforeMM3: inner.volumeBeforeMM3 * volFactor,
         volumeAfterMM3: inner.volumeAfterMM3 * volFactor,
         volumeDeltaMM3: inner.volumeDeltaMM3 * volFactor,
-        check: checkBrep(unscaledBrep, { strict: true }),
+        check: checkBrepStrict(unscaledBrep),
       };
     }
   }
@@ -1849,63 +1773,58 @@ function filletEdgesResilientWithin(
 
   const heal = healPostBooleanFilletChains(body, edgeNames, options.healOptions);
   if (heal.unresolvedInputs.length > 0) {
-    throw new BrepError(
-      'INPUT',
-      `SELECTION: no edge named ${heal.unresolvedInputs.join(', ')}`,
+    brepInput(`SELECTION: no edge named ${heal.unresolvedInputs.join(', ')}`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'SELECTION_NOT_FOUND',
-        entityIds: heal.unresolvedInputs,
-        recoveryHint: 'Check the available edge names on the solid before filleting.',
-      },
+      makeDiagnostic('SELECTION_NOT_FOUND', heal.unresolvedInputs, 'Check the available edge names on the solid before filleting.'),
     );
   }
   if (heal.resolvedEdgeNames.length === 0) {
     if (heal.droppedTangentEdges.length > 0) {
-      throw new BrepError(
-        'GEOMETRY',
-        `TANGENT_FACES: all selected edges (${heal.droppedTangentEdges.join(', ')}) meet tangentially`,
+      brepGeometry(`TANGENT_FACES: all selected edges (${heal.droppedTangentEdges.join(', ')}) meet tangentially`,
         undefined,
         undefined,
-        {
-          diagnosticCode: 'TANGENT_FACES',
-          entityIds: heal.droppedTangentEdges,
-          recoveryHint: 'Select sharp non-tangent edges to fillet.',
-        },
+        makeDiagnostic('TANGENT_FACES', heal.droppedTangentEdges, 'Select sharp non-tangent edges to fillet.'),
       );
     }
-    throw new BrepError('INPUT', 'SELECTION: no filletable edges remain after post-boolean chain healing');
+    brepInput('SELECTION: no filletable edges remain after post-boolean chain healing');
   }
 
   const analysis = analyzeFilletOverflow(body, heal.resolvedEdgeNames, radiusMM, options.healOptions);
   const targetNames = heal.resolvedEdgeNames;
   let lastError: unknown = null;
 
+  const makeResult = (
+    outBrep: Brep,
+    strategy: Exclude<FilletOverflowStrategy, 'tangent-skip' | 'unfeasible'>,
+    appliedEdgeNames: readonly string[],
+    volumeAfterMM3: number,
+    check: BrepCheckReport,
+    consumedFaceNames: readonly string[] = analysis.consumedFaceNames,
+    bridgedSliverEdges: readonly string[] = heal.bridgedSliverEdges,
+  ): ResilientFilletResult => ({
+    brep: attachOperationLineage(outBrep, [body], opId, 'fillet', { generatedSourceEdges: appliedEdgeNames }),
+    strategy,
+    radiusMM,
+    appliedEdgeNames,
+    healedChains: heal.chains,
+    consumedFaceNames,
+    bridgedSliverEdges,
+    droppedTangentEdges: heal.droppedTangentEdges,
+    analysis,
+    volumeBeforeMM3: volBefore,
+    volumeAfterMM3,
+    volumeDeltaMM3: volumeAfterMM3 - volBefore,
+    check,
+    warnings,
+  });
+
   // Strategy 1: Direct exact fillet (when no overflow is detected)
   if (analysis.recommendedStrategy === 'direct' || !allowOverflow) {
     try {
       const directBrep = withinStrategyBudget(deadline, 'direct', () => finishBrepEdges(body, targetNames, radiusMM, 'fillet', opId));
       const val = validateFilletSolid(directBrep, body.bodies.length);
-      if (val.ok) {
-        const finalBrep = attachOperationLineage(directBrep, [body], opId, 'fillet', { generatedSourceEdges: targetNames });
-        return {
-          brep: finalBrep,
-          strategy: 'direct',
-          radiusMM,
-          appliedEdgeNames: targetNames,
-          healedChains: heal.chains,
-          consumedFaceNames: [],
-          bridgedSliverEdges: heal.bridgedSliverEdges,
-          droppedTangentEdges: heal.droppedTangentEdges,
-          analysis,
-          volumeBeforeMM3: volBefore,
-          volumeAfterMM3: val.volume,
-          volumeDeltaMM3: val.volume - volBefore,
-          check: val.check,
-          warnings,
-        };
-      }
+      if (val.ok) return makeResult(directBrep, 'direct', targetNames, val.volume, val.check, []);
     } catch (err) {
       if (isAbortError(err)) throw err;
       lastError = err;
@@ -1930,23 +1849,7 @@ function filletEdgesResilientWithin(
               : analysis.consumedFaceNames.length > 0
                 ? 'smooth-overflow'
                 : 'direct';
-        const finalBrep = attachOperationLineage(overflowBrep, [body], opId, 'fillet', { generatedSourceEdges: targetNames });
-        return {
-          brep: finalBrep,
-          strategy: strat,
-          radiusMM,
-          appliedEdgeNames: targetNames,
-          healedChains: heal.chains,
-          consumedFaceNames: analysis.consumedFaceNames,
-          bridgedSliverEdges: heal.bridgedSliverEdges,
-          droppedTangentEdges: heal.droppedTangentEdges,
-          analysis,
-          volumeBeforeMM3: volBefore,
-          volumeAfterMM3: val.volume,
-          volumeDeltaMM3: val.volume - volBefore,
-          check: val.check,
-          warnings,
-        };
+        return makeResult(overflowBrep, strat, targetNames, val.volume, val.check);
       }
     } catch (err) {
       if (isAbortError(err)) throw err;
@@ -1966,23 +1869,7 @@ function filletEdgesResilientWithin(
     );
     if (consumed) {
       warnings.push(`Consumed narrow overtaken face(s): ${analysis.consumedFaceNames.join(', ')}`);
-      const finalBrep = attachOperationLineage(consumed.brep, [body], opId, 'fillet', { generatedSourceEdges: consumed.appliedEdges });
-      return {
-        brep: finalBrep,
-        strategy: 'consume-narrow-face',
-        radiusMM,
-        appliedEdgeNames: consumed.appliedEdges,
-        healedChains: heal.chains,
-        consumedFaceNames: analysis.consumedFaceNames,
-        bridgedSliverEdges: heal.bridgedSliverEdges,
-        droppedTangentEdges: heal.droppedTangentEdges,
-        analysis,
-        volumeBeforeMM3: volBefore,
-        volumeAfterMM3: consumed.volume,
-        volumeDeltaMM3: consumed.volume - volBefore,
-        check: consumed.check,
-        warnings,
-      };
+      return makeResult(consumed.brep, 'consume-narrow-face', consumed.appliedEdges, consumed.volume, consumed.check);
     }
   }
 
@@ -2000,14 +1887,7 @@ function filletEdgesResilientWithin(
           `CHAIN_WAVE_UNRESOLVED: chained fillet wave ${wi + 1}/${heal.chains.length} lost all target edges (${chain.edgeNames.join(', ')}) after earlier waves`,
           undefined,
           undefined,
-          {
-            diagnosticCode: 'CHAIN_WAVE_UNRESOLVED',
-            entityIds: [...chain.edgeNames],
-            measured: wi + 1,
-            limit: heal.chains.length,
-            unit: 'count',
-            recoveryHint: 'Reduce fillet radius or apply the interacting edge chains in separate sequential fillet features.',
-          },
+          makeDiagnostic('CHAIN_WAVE_UNRESOLVED', [...chain.edgeNames], 'Reduce fillet radius or apply the interacting edge chains in separate sequential fillet features.', wi + 1, heal.chains.length, 'count'),
         );
         wavesOk = false;
         break;
@@ -2028,25 +1908,7 @@ function filletEdgesResilientWithin(
     }
     if (wavesOk && appliedWaveEdges.length > 0) {
       const val = validateFilletSolid(cur, body.bodies.length);
-      if (val.ok) {
-        const finalBrep = attachOperationLineage(cur, [body], opId, 'fillet', { generatedSourceEdges: appliedWaveEdges });
-        return {
-          brep: finalBrep,
-          strategy: 'chained-wave',
-          radiusMM,
-          appliedEdgeNames: appliedWaveEdges,
-          healedChains: heal.chains,
-          consumedFaceNames: analysis.consumedFaceNames,
-          bridgedSliverEdges: heal.bridgedSliverEdges,
-          droppedTangentEdges: heal.droppedTangentEdges,
-          analysis,
-          volumeBeforeMM3: volBefore,
-          volumeAfterMM3: val.volume,
-          volumeDeltaMM3: val.volume - volBefore,
-          check: val.check,
-          warnings,
-        };
-      }
+      if (val.ok) return makeResult(cur, 'chained-wave', appliedWaveEdges, val.volume, val.check);
     }
   }
 
@@ -2065,23 +1927,7 @@ function filletEdgesResilientWithin(
       if (val.ok) {
         const applied = [...edgeNames];
         warnings.push('Applied fillet directly on requested edges after post-boolean chain healing failed.');
-        const finalBrep = attachOperationLineage(rawBrep, [body], opId, 'fillet', { generatedSourceEdges: applied });
-        return {
-          brep: finalBrep,
-          strategy: 'direct',
-          radiusMM,
-          appliedEdgeNames: applied,
-          healedChains: heal.chains,
-          consumedFaceNames: [],
-          bridgedSliverEdges: [],
-          droppedTangentEdges: heal.droppedTangentEdges,
-          analysis,
-          volumeBeforeMM3: volBefore,
-          volumeAfterMM3: val.volume,
-          volumeDeltaMM3: val.volume - volBefore,
-          check: val.check,
-          warnings,
-        };
+        return makeResult(rawBrep, 'direct', applied, val.volume, val.check, [], []);
       }
     } catch {
       // Keep lastError from Strategies 1–4.
@@ -2095,9 +1941,7 @@ function filletEdgesResilientWithin(
       // GEOMETRY / CAPABILITY diagnostic instead of crashing with uncaught TOPOLOGY.
       const origDiag = kernelDiagnosticOf(lastError);
       const underlyingDiagCode = origDiag?.diagnosticCode;
-      throw new BrepError(
-        'GEOMETRY',
-        `CAPABILITY: [FILLET_TOPOLOGY_REFUSED] resilient fillet of ${+radiusMM.toFixed(6)} mm cannot stitch a manifold solid on [${targetNames.join(', ')}] (${lastError.message})`,
+      brepGeometry(`CAPABILITY: [FILLET_TOPOLOGY_REFUSED] resilient fillet of ${+radiusMM.toFixed(6)} mm cannot stitch a manifold solid on [${targetNames.join(', ')}] (${lastError.message})`,
         undefined,
         undefined,
         {
@@ -2121,9 +1965,7 @@ function filletEdgesResilientWithin(
     throw lastError;
   }
   const firstDiag = analysis.diagnostics[0];
-  throw new BrepError(
-    'GEOMETRY',
-    `RADIUS_EXCEEDS_FACE: resilient fillet of ${+radiusMM.toFixed(6)} mm failed on [${targetNames.join(', ')}]`,
+  brepGeometry(`RADIUS_EXCEEDS_FACE: resilient fillet of ${+radiusMM.toFixed(6)} mm failed on [${targetNames.join(', ')}]`,
     undefined,
     undefined,
     firstDiag ?? {

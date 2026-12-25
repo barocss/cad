@@ -1,12 +1,14 @@
 // Sharp inner offsets for a capped cylinder drilled through by a perpendicular, oblique, or skew cylinder (#800).
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepInput } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, dotSub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, dotSub, div3 } from '../core/vec3.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { LogicalFaceGroup } from './per-face-shell.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 type Cylinder = Extract<FaceGeometry, { kind: 'cylinder' }>;
 type Plane = Extract<FaceGeometry, { kind: 'plane' }>;
@@ -83,7 +85,7 @@ export function crossBoreShell(stock: Brep, groups: readonly LogicalFaceGroup[],
   if (!(s > 1e-6)) return null; // Parallel axes belong to eccentric-bore route, not cross-bore.
   const c = dot(axis, b);
   const absC = Math.abs(c);
-  const x = scale(normal, 1 / s);
+  const x = div3(normal, s);
 
   // Closest-approach points between the two (possibly skew, oblique) axes.
   const w = sub(bore.g.c, barrel.g.c);
@@ -133,6 +135,6 @@ export function crossBoreShell(stock: Brep, groups: readonly LogicalFaceGroup[],
 
 function requireCrossBoreClearance(a: string, bName: string, clearance: number, tol: number): void {
   if (clearance > tol) return;
-  throw new BrepError('INPUT', `[WALL_TOO_THIN] Offsets of "${a}" and "${bName}" meet or cross at the cross-bore trim.`,
-    undefined, undefined, { diagnosticCode: 'WALL_TOO_THIN', entityIds: [a, bName], measured: clearance, limit: 0, unit: 'mm' });
+  brepInput(`[WALL_TOO_THIN] Offsets of "${a}" and "${bName}" meet or cross at the cross-bore trim.`,
+    undefined, undefined, makeDiagnostic('WALL_TOO_THIN', [a, bName], undefined, clearance, 0, 'mm'));
 }

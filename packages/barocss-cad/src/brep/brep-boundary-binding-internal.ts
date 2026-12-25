@@ -7,6 +7,8 @@ import { SectionRationalContext, type SectionRational } from '../section-rationa
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import type { Surface } from '../types.js';
 
+import { isNurbsFace } from './brep-core.js';
+
 interface Graph { x: number[]; z: number[]; xAxis: number; zAxis: number }
 interface ExactGraph { q: SectionRationalContext; x: SectionRational[]; z: SectionRational[]; factor: SectionRational }
 const SOURCE = 'brep-boundary-binding';
@@ -84,7 +86,7 @@ function separated(edge: BrepEdge, graph: Graph, g: ExactGraph): boolean {
 }
 /** Null means no contradiction proved; it NEVER certifies a binding or an unsupported family. */
 export function faceBoundaryContradiction(brep: Brep, face: BrepFace): string | null {
-  if (face.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(face)) return null;
   const graph = graphOf(face.surface); if (!graph) return null;
   const exact = exactGraph(graph); let work = 0;
   for (const lid of face.loops) {

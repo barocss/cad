@@ -1,5 +1,5 @@
 import type { SketchCircleLengthDefinition, SketchCircleLengthParameter, SketchCircleGraphFeature, SketchCircleResolvedParameter, SketchCircleFeatureGraphV0 } from './sketch-circle-feature-graph.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 // Shared original circle admission and resolution. This module is internal.
 export function check(condition: boolean, label: string, path: string, detail: string): asserts condition { if (!condition) throw new Error((label + ': ' + path.slice(0, 256) + ': ' + detail).slice(0, 1024)); }
@@ -41,7 +41,7 @@ export function record(value: unknown, fields: string[], label: string, path: st
 export function identifier(value: unknown, label: string, path: string): string { check(typeof value === 'string' && value.length <= 64 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), label, path, 'ASCII ID1..64 required'); return value; }
 
 export function length(value: unknown, label: string, path: string): number {
-  check(typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000, label, path, 'finite fractional length within±10000mm required'); return value;
+  check(isFiniteNum(value) && Math.abs(value) <= 10000, label, path, 'finite fractional length within±10000mm required'); return value;
 }
 
 export function definition(input: unknown, label: string, path: string): SketchCircleLengthDefinition {

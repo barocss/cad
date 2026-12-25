@@ -3,16 +3,7 @@
 // across revolved, convex polyhedral, arbitrary-pose extruded prism, and general analytic B-rep families.
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { analyticPlane } from '../brep/analytic-descriptor.js';
-import {
-  BrepError,
-  buildBrep,
-  checkBrep,
-  isFacetFace,
-  lineCurve,
-  type Brep,
-  type BrepEdge,
-  type BrepFace,
-} from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, type Brep, type BrepEdge, type BrepFace, brepEdgeMaps, flipSense, isSingleClosedSolid, isForward, brepLoopToFace, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import {
@@ -28,8 +19,8 @@ import {
 } from '../brep/curved-arrangement.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, dir3, neg, triCross } from '../core/vec3.js';
-import { evaluateCurve, curveDomain } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, dir3, neg, triCross, unitCross, dot2, cross2, lenSq, lineSeg2 } from '../core/vec3.js';
+import { evaluateCurve, curveDomain, makeSurface } from '../core/math.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { affineChart, uvPoint } from '../brep/prism-wall-offset.js';
 import {
@@ -45,7 +36,9 @@ import type { Curve, Point, Surface } from '../types.js';
 import { crossBoreShell } from './cross-bore-shell.js';
 import type { ShellJoin } from './general-shell.js';
 import { shiftShellStations, solvePlaneTriple, type ShellPlane } from './shell-plane-stations.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export interface PerFaceShellOptions {
   readonly id?: string;
@@ -75,10 +68,7 @@ type PerFaceCategory = 'INPUT' | 'PARAMETER' | 'SELECTION' | 'REFERENCE' | 'CAPA
 function failShell(category: PerFaceCategory, message: string): never {
   const brepCode: BrepError['code'] = category === 'INPUT' || category === 'PARAMETER' || category === 'SELECTION' ? 'INPUT' : 'GEOMETRY';
   const bracket = /^\[([A-Z0-9_]+)\]/.exec(message)?.[1];
-  throw new BrepError(brepCode, message, undefined, undefined, {
-    diagnosticCode: bracket ?? category,
-    context: { category },
-  });
+  throw new BrepError(brepCode, message, undefined, undefined, makeDiagnostic(bracket ?? category, undefined, undefined, undefined, undefined, undefined, undefined, { category }));
 }
 
 const stripSeamSuffix = (name: string): string => name.replace(/#\d+$/, '');
@@ -254,11 +244,11 @@ function resolveAndValidateInput(
   openInput: ReadonlySet<string> | readonly string[],
   minT: number,
 ): ResolvedInput {
-  const inputReport = checkBrep(brep, { strict: true });
+  const inputReport = checkBrepStrict(brep);
   if (!inputReport.valid) {
     failShell('GEOMETRY', `[SHELL_NOT_CLOSED] per-face Shell needs one strictly valid source solid (${inputReport.issues[0] ?? 'invalid B-rep'}).`);
   }
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
+  if (!isSingleClosedSolid(brep)) {
     failShell('CAPABILITY', 'Per-face Shell requires a single closed solid body.');
   }
   if (brep.faces.some(isFacetFace)) {
@@ -338,8 +328,7 @@ function resolveAndValidateInput(
 
   // Alternating open/kept boundary check around every vertex (more than 2 rim edges at a vertex pinches non-manifoldly).
   if (openSet.size > 0) {
-    const loopFace = new Map<string, BrepFace>();
-    for (const face of brep.faces) for (const lid of face.loops) loopFace.set(lid, face);
+    const loopFace = brepLoopToFace(brep);
     const edgeFaces = new Map<string, BrepFace[]>();
     const coedges = indexById(brep.coedges);
     for (const loop of brep.loops) {
@@ -360,7 +349,7 @@ function resolveAndValidateInput(
       const openA = openSet.has(faceToGroup.get(inc[0].id)!.name);
       const openB = openSet.has(faceToGroup.get(inc[1].id)!.name);
       if (openA !== openB) {
-        for (const vid of edge.vertices) rimAt.set(vid, (rimAt.get(vid) ?? 0) + 1);
+        for (const vid of edge.vertices) incMapCount(rimAt, vid);
       }
     }
     for (const [vid, count] of rimAt) {
@@ -552,8 +541,8 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
 
   // Pick right-handed orthogonal frame (S, D, Z) so det([S, D, Z]) = +1 (matches revolveProfile orientation).
   const refVec: Point = Math.abs(D[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-  const S = unit(cross(D, refVec));
-  const Z = unit(cross(S, D));
+  const S = unitCross(D, refVec);
+  const Z = unitCross(S, D);
   const toHR = (p: Point): XY => {
     const q = sub(p, A0);
     const h = dot(q, D);
@@ -562,9 +551,7 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
     return [h, Math.hypot(rx, ry)];
   };
 
-  const loops = indexById(brep.loops);
-  const coedges = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   const vertices = indexById(brep.vertices);
 
   // Verify this is a closed 360° revolve (each group either has seam-split meridian edge or axisymmetric edges only).
@@ -721,7 +708,7 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
       const tx = -dir * Math.sin(am), ty = dir * Math.cos(am);
       return ty * expect[0] - tx * expect[1] > 0;
     }
-    return n[0] * expect[0] + n[1] * expect[1] > 0;
+    return dot2(n, expect) > 0;
   };
 
   // Chain segments around meridian contour (joining across pole axis segments where r = 0 if needed).
@@ -804,36 +791,41 @@ function intersectCircleCircle2D(c0: XY, r0: number, c1: XY, r1: number, near: X
   return dist2(q1, near) <= dist2(q2, near) ? q1 : q2;
 }
 
-function intersectMeridianSupports(a: MeridianSeg, b: MeridianSeg, near: XY): XY | null {
-  if (a.kind === 'line' && b.kind === 'line') return intersectLines2D(a.a, a.b, b.a, b.b);
-  if (a.kind === 'line' && b.kind === 'arc') return intersectLineCircle2D(a.a, a.b, b.c, b.r, near);
-  if (a.kind === 'arc' && b.kind === 'line') return intersectLineCircle2D(b.a, b.b, a.c, a.r, near);
-  if (a.kind === 'arc' && b.kind === 'arc') return intersectCircleCircle2D(a.c, a.r, b.c, b.r, near);
+function wrapArcSweep(raw: number, sign: 1 | -1): number {
+  let sw = raw;
+  while (sign > 0 && sw < 0) sw += 2 * Math.PI;
+  while (sign > 0 && sw > 2 * Math.PI) sw -= 2 * Math.PI;
+  while (sign < 0 && sw > 0) sw -= 2 * Math.PI;
+  while (sign < 0 && sw < -2 * Math.PI) sw += 2 * Math.PI;
+  return sw;
+}
+
+function intersectSeg2Supports(
+  a: { readonly kind: string; readonly a?: XY; readonly b?: XY; readonly c?: XY; readonly r?: number },
+  b: { readonly kind: string; readonly a?: XY; readonly b?: XY; readonly c?: XY; readonly r?: number },
+  near: XY,
+): XY | null {
+  if (a.kind === 'line' && b.kind === 'line') return intersectLines2D(a.a!, a.b!, b.a!, b.b!);
+  if (a.kind === 'line' && b.kind === 'arc') return intersectLineCircle2D(a.a!, a.b!, b.c!, b.r!, near);
+  if (a.kind === 'arc' && b.kind === 'line') return intersectLineCircle2D(b.a!, b.b!, a.c!, a.r!, near);
+  if (a.kind === 'arc' && b.kind === 'arc') return intersectCircleCircle2D(a.c!, a.r!, b.c!, b.r!, near);
   return null;
+}
+
+function intersectMeridianSupports(a: MeridianSeg, b: MeridianSeg, near: XY): XY | null {
+  return intersectSeg2Supports(a, b, near);
 }
 
 function retrimMeridianPair(a: MeridianSeg, b: MeridianSeg, pt: XY): [MeridianSeg, MeridianSeg] {
   const trimEnd = (s: MeridianSeg, p: XY): MeridianSeg => {
     if (s.kind === 'line') return { ...s, b: p };
-    const endAng = Math.atan2(p[1] - s.c[1], p[0] - s.c[0]);
-    let sw = endAng - s.t0;
-    const sign = s.sweep >= 0 ? 1 : -1;
-    while (sign > 0 && sw < 0) sw += 2 * Math.PI;
-    while (sign > 0 && sw > 2 * Math.PI) sw -= 2 * Math.PI;
-    while (sign < 0 && sw > 0) sw -= 2 * Math.PI;
-    while (sign < 0 && sw < -2 * Math.PI) sw += 2 * Math.PI;
+    const sw = wrapArcSweep(Math.atan2(p[1] - s.c[1], p[0] - s.c[0]) - s.t0, s.sweep >= 0 ? 1 : -1);
     return { ...s, sweep: sw, b: p };
   };
   const trimStart = (s: MeridianSeg, p: XY): MeridianSeg => {
     if (s.kind === 'line') return { ...s, a: p };
-    const endAng = s.t0 + s.sweep;
     const startAng = Math.atan2(p[1] - s.c[1], p[0] - s.c[0]);
-    let sw = endAng - startAng;
-    const sign = s.sweep >= 0 ? 1 : -1;
-    while (sign > 0 && sw < 0) sw += 2 * Math.PI;
-    while (sign > 0 && sw > 2 * Math.PI) sw -= 2 * Math.PI;
-    while (sign < 0 && sw > 0) sw -= 2 * Math.PI;
-    while (sign < 0 && sw < -2 * Math.PI) sw += 2 * Math.PI;
+    const sw = wrapArcSweep(s.t0 + s.sweep - startAng, s.sweep >= 0 ? 1 : -1);
     return { ...s, t0: startAng, sweep: sw, a: p };
   };
   return [trimEnd(a, pt), trimStart(b, pt)];
@@ -932,7 +924,7 @@ function tryPerFaceRevolvedShell(
     const origA = keptOrig[i], origB = keptOrig[i + 1];
     let nextSeg = offsetSegs[i + 1];
     const tA = tangentAtXY(origA, 1), tB = tangentAtXY(origB, 0);
-    const tangentDot = tA[0] * tB[0] + tA[1] * tB[1];
+    const tangentDot = dot2(tA, tB);
     if (tangentDot > EPS_DIR) {
       // G1 tangent junction (e.g. capsule equator): direct match or explicit step line across normal discontinuity.
       const gap = dist2(current.b, nextSeg.a);
@@ -1071,7 +1063,7 @@ function tryPerFaceRevolvedShell(
         const M = mOut - mCav;
         const centroid = scale(subScaled(scale(outerMass.centroid, mOut), cavCentroid, mCav), 1 / M);
         const steiner = (m: number, dc: Point) => {
-          const d2 = dot(dc, dc);
+          const d2 = lenSq(dc);
           return (i: number, j: number) => m * ((i === j ? d2 : 0) - dc[i] * dc[j]);
         };
         const dOut = sub(outerMass.centroid, centroid), dCav = sub(cavCentroid, centroid);
@@ -1132,7 +1124,7 @@ function tryPerFaceRevolvedShell(
   if (!sameXY(endOuterPt, endInnerPt, snapTol)) {
     const endOpenName = chain[lastKept + 1]?.group ?? (chain[0]?.open ? chain[0].group : 'open');
     const isAxisEnd = endOuterPt[1] <= snapTol && endInnerPt[1] <= snapTol;
-    pushCurve({ kind: 'line', a: endOuterPt, b: endInnerPt }, isAxisEnd ? '__axis' : `${at}.rim.${endOpenName}`);
+    pushCurve(lineSeg2(endOuterPt, endInnerPt), isAxisEnd ? '__axis' : `${at}.rim.${endOpenName}`);
   }
   for (let i = innerSegs.length - 1; i >= 0; i--) {
     const s = innerSegs[i];
@@ -1144,7 +1136,7 @@ function tryPerFaceRevolvedShell(
   if (!sameXY(startInnerPt, startOuterPt, snapTol)) {
     const startOpenName = chain[firstKept - 1]?.group ?? (chain[chain.length - 1]?.open ? chain[chain.length - 1].group : 'open');
     const isAxisStart = startOuterPt[1] <= snapTol && startInnerPt[1] <= snapTol;
-    pushCurve({ kind: 'line', a: startInnerPt, b: startOuterPt }, isAxisStart ? '__axis' : `${at}.rim.${startOpenName}`);
+    pushCurve(lineSeg2(startInnerPt, startOuterPt), isAxisStart ? '__axis' : `${at}.rim.${startOpenName}`);
   }
 
   // Verify the assembled wall meridian loop is positive area, simple, and free of self-intersections!
@@ -1207,13 +1199,13 @@ function makePlanarFaceSurface(id: string, face: BrepFace, pts: readonly Point[]
   let uDir: Point, vDir: Point, origin: Point;
   if (c0) {
     uDir = unit(c0.u);
-    vDir = unit(cross(normal, uDir));
+    vDir = unitCross(normal, uDir);
     if (dot(cross(uDir, vDir), normal) < 0) vDir = neg(vDir);
     origin = pts[0];
   } else {
     const ref: Point = Math.abs(normal[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-    uDir = unit(cross(normal, ref));
-    vDir = unit(cross(normal, uDir));
+    uDir = unitCross(normal, ref);
+    vDir = unitCross(normal, uDir);
     origin = pts[0];
   }
   const us = pts.map(p => dotSub(p, origin, uDir));
@@ -1222,16 +1214,7 @@ function makePlanarFaceSurface(id: string, face: BrepFace, pts: readonly Point[]
   const u0 = Math.min(...us) - pad, u1 = Math.max(...us) + pad;
   const v0 = Math.min(...vs) - pad, v1 = Math.max(...vs) + pad;
   const pAt = (u: number, v: number): Point => add(origin, addScaled(scale(uDir, u), vDir, v));
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [[pAt(u0, v0), pAt(u0, v1)], [pAt(u1, v0), pAt(u1, v1)]],
-    weights: [[1, 1], [1, 1]],
-  };
+  const surface: Surface = makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[pAt(u0, v0), pAt(u0, v1)], [pAt(u1, v0), pAt(u1, v1)]], [[1, 1], [1, 1]]);
   const chart = affineChart(surface, 'forward')!;
   return { surface, chart };
 }
@@ -1264,8 +1247,7 @@ function tryPerFacePolyhedralShell(
   const loops = indexById(brep.loops);
   const coedges = indexById(brep.coedges);
   const vertices = indexById(brep.vertices);
-  const loopToFace = new Map<string, BrepFace>();
-  for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
+  const loopToFace = brepLoopToFace(brep);
 
   // Convexity check: every vertex lies on negative/zero side of every face plane.
   const tol = resolved.tol;
@@ -1369,7 +1351,7 @@ function tryPerFacePolyhedralShell(
       const origLoop = loops.get(f.loops[0])!;
       const corners = origLoop.coedges.map(cid => {
         const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-        return shiftedVertex.get(c.sense === 'forward' ? vs[0] : vs[1])!;
+        return shiftedVertex.get(isForward(c) ? vs[0] : vs[1])!;
       });
       const { surface, chart } = makePlanarFaceSurface(`${sat}_is_${fk}`, f, corners, p.n);
       const uses = origLoop.coedges.map(cid => {
@@ -1391,7 +1373,7 @@ function tryPerFacePolyhedralShell(
       source: { family: 'shell', id: `${sat}_in` },
       vertices: vertsInput,
       edges: edgesInput,
-      bodies: [{ id: `${sat}_in_body`, kind: 'solid', shells: [{ id: `${sat}_in_s`, closed: true, faces: facesInput }] }],
+      bodies: [brepSolidBody(`${sat}_in_body`, [{ id: `${sat}_in_s`, closed: true, faces: facesInput }])],
     });
     // Populate outer pcurves safely through withCavities; ensure inner cavity flipped cleanly with pcurves!
     const flipped = withCavities(brep, innerCavity, { family: 'shell', id: sat });
@@ -1425,11 +1407,11 @@ function tryPerFacePolyhedralShell(
       // Opened face: keeps original outer loop + adds reversed inner rim hole loop on the SAME planar surface!
       const outerCorners = origLoop.coedges.map(cid => {
         const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-        return vertices.get(c.sense === 'forward' ? vs[0] : vs[1])!.point;
+        return vertices.get(isForward(c) ? vs[0] : vs[1])!.point;
       });
       const innerCorners = origLoop.coedges.map(cid => {
         const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-        return shiftedVertex.get(c.sense === 'forward' ? vs[0] : vs[1])!;
+        return shiftedVertex.get(isForward(c) ? vs[0] : vs[1])!;
       });
       const { surface, chart } = makePlanarFaceSurface(`${sat}_os_${fk}`, f, [...outerCorners, ...innerCorners], p.n);
       const outerUses = origLoop.coedges.map(cid => {
@@ -1443,7 +1425,7 @@ function tryPerFacePolyhedralShell(
         const pa = shiftedVertex.get(vs[0])!, pb = shiftedVertex.get(vs[1])!;
         return {
           edge: `${sat}_ie_${eKey.get(c.edge)}`,
-          sense: (c.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+          sense: (flipSense(c.sense)) as 'forward' | 'reversed',
           pcurve: lineCurve(`${sat}_ip_${cKey.get(cid)}`, uvPoint(chart, pa), uvPoint(chart, pb)),
         };
       });
@@ -1480,7 +1462,7 @@ function tryPerFacePolyhedralShell(
     const invN = neg(p.n);
     const corners = origLoop.coedges.map(cid => {
       const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-      return shiftedVertex.get(c.sense === 'forward' ? vs[0] : vs[1])!;
+      return shiftedVertex.get(isForward(c) ? vs[0] : vs[1])!;
     });
     const { surface, chart } = makePlanarFaceSurface(`${sat}_is_${fk}`, f, corners, invN);
     const uses = [...origLoop.coedges].reverse().map(cid => {
@@ -1488,7 +1470,7 @@ function tryPerFacePolyhedralShell(
       const pa = shiftedVertex.get(vs[0])!, pb = shiftedVertex.get(vs[1])!;
       return {
         edge: `${sat}_ie_${eKey.get(c.edge)}`,
-        sense: (c.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+        sense: (flipSense(c.sense)) as 'forward' | 'reversed',
         pcurve: lineCurve(`${sat}_ipk_${cKey.get(cid)}`, uvPoint(chart, pa), uvPoint(chart, pb)),
       };
     });
@@ -1506,7 +1488,7 @@ function tryPerFacePolyhedralShell(
     source: { family: 'shell', id: sat },
     vertices: vertsInput,
     edges: edgesInput,
-    bodies: [{ id: sat, kind: 'solid', shells: [{ id: `${sat}_s`, closed: true, faces: facesInput }] }],
+    bodies: [brepSolidBody(sat, [{ id: `${sat}_s`, closed: true, faces: facesInput }])],
   });
   return { brep: result };
 }
@@ -1538,12 +1520,9 @@ function detectExtrudedPrismFrame(brep: Brep, resolved: ResolvedInput): Extruded
     } catch { return null; }
   }
   // Find a pair of parallel planar caps `bottom` (-u) and `top` (+u) such that EVERY non-cap face is parallel to `u`.
-  const loops = indexById(brep.loops);
-  const coedges = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   const vertices = indexById(brep.vertices);
-  const loopToFace = new Map<string, BrepFace>();
-  for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
+  const loopToFace = brepLoopToFace(brep);
 
   for (let i = 0; i < planarFaces.length; i++) {
     for (let j = i + 1; j < planarFaces.length; j++) {
@@ -1581,7 +1560,7 @@ function detectExtrudedPrismFrame(brep: Brep, resolved: ResolvedInput): Extruded
 
       // Build right-handed orthonormal basis (e1, e2, u) rooted at origin `bot.o` projected onto z=0 along u.
       const ref: Point = Math.abs(u[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-      const e1 = unit(cross(ref, u)), e2 = unit(cross(u, e1));
+      const e1 = unitCross(ref, u), e2 = unitCross(u, e1);
       const origin: Point = [0, 0, 0];
       const toXY = (p: Point): XY => [dotSub(p, origin, e1), dotSub(p, origin, e2)];
 
@@ -1603,8 +1582,8 @@ function detectExtrudedPrismFrame(brep: Brep, resolved: ResolvedInput): Extruded
           const wallName = edgeToWallGroup.get(e.id);
           if (!wallName) return null;
           const vs = e.vertices;
-          const pa = toXY(vertices.get(c.sense === 'forward' ? vs[0] : vs[1])!.point);
-          const pb = toXY(vertices.get(c.sense === 'forward' ? vs[1] : vs[0])!.point);
+          const pa = toXY(vertices.get(isForward(c) ? vs[0] : vs[1])!.point);
+          const pb = toXY(vertices.get(isForward(c) ? vs[1] : vs[0])!.point);
           if (e.curve.degree === 1) {
             segs.push({ kind: 'line', a: pa, b: pb, tag: wallName });
           } else if (e.curve.degree === 2) {
@@ -1691,38 +1670,20 @@ function segTangent2(s: CurveSegment2, end: 0 | 1): XY {
 }
 
 function intersectCurve2D(a: CurveSegment2, b: CurveSegment2, near: XY): XY | null {
-  if (a.kind === 'line' && b.kind === 'line') return intersectLines2D(a.a, a.b, b.a, b.b);
-  if (a.kind === 'line' && b.kind === 'arc') return intersectLineCircle2D(a.a, a.b, b.c, b.r, near);
-  if (a.kind === 'arc' && b.kind === 'line') return intersectLineCircle2D(b.a, b.b, a.c, a.r, near);
-  if (a.kind === 'arc' && b.kind === 'arc') return intersectCircleCircle2D(a.c, a.r, b.c, b.r, near);
-  return null;
+  return intersectSeg2Supports(a, b, near);
 }
 
 function retrimCurvePair2D(a: CurveSegment2, b: CurveSegment2, pt: XY): [CurveSegment2, CurveSegment2] {
   const endTrim = (s: CurveSegment2): CurveSegment2 => {
     if (s.kind === 'line') return { ...s, b: pt };
     if (s.kind !== 'arc') return s;
-    const endA = Math.atan2(pt[1] - s.c[1], pt[0] - s.c[0]);
-    let sw = endA - s.t0;
-    const sign = s.sweep >= 0 ? 1 : -1;
-    while (sign > 0 && sw < 0) sw += 2 * Math.PI;
-    while (sign > 0 && sw > 2 * Math.PI) sw -= 2 * Math.PI;
-    while (sign < 0 && sw > 0) sw -= 2 * Math.PI;
-    while (sign < 0 && sw < -2 * Math.PI) sw += 2 * Math.PI;
-    return { ...s, sweep: sw };
+    return { ...s, sweep: wrapArcSweep(Math.atan2(pt[1] - s.c[1], pt[0] - s.c[0]) - s.t0, s.sweep >= 0 ? 1 : -1) };
   };
   const startTrim = (s: CurveSegment2): CurveSegment2 => {
     if (s.kind === 'line') return { ...s, a: pt };
     if (s.kind !== 'arc') return s;
-    const endA = s.t0 + s.sweep;
     const stA = Math.atan2(pt[1] - s.c[1], pt[0] - s.c[0]);
-    let sw = endA - stA;
-    const sign = s.sweep >= 0 ? 1 : -1;
-    while (sign > 0 && sw < 0) sw += 2 * Math.PI;
-    while (sign > 0 && sw > 2 * Math.PI) sw -= 2 * Math.PI;
-    while (sign < 0 && sw > 0) sw -= 2 * Math.PI;
-    while (sign < 0 && sw < -2 * Math.PI) sw += 2 * Math.PI;
-    return { ...s, t0: stA, sweep: sw };
+    return { ...s, t0: stA, sweep: wrapArcSweep(s.t0 + s.sweep - stA, s.sweep >= 0 ? 1 : -1) };
   };
   return [endTrim(a), startTrim(b)];
 }
@@ -1749,8 +1710,8 @@ function buildErodedRingClean(
     const next = (i + 1) % n;
     const origA = ring[i], origB = ring[next];
     const tA = segTangent2(origA, 1), tB = segTangent2(origB, 0);
-    const tangentDot = tA[0] * tB[0] + tA[1] * tB[1];
-    const crossTurn = tA[0] * tB[1] - tA[1] * tB[0];
+    const tangentDot = dot2(tA, tB);
+    const crossTurn = cross2(tA, tB);
     const isConcave = isHole ? crossTurn > 1e-6 : crossTurn < -1e-6;
 
     if (tangentDot > EPS_DIR) {
@@ -1935,12 +1896,10 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
   if (geom.kind !== 'plane' || face.loops.length !== 1) return null;
   const n = geom.n, orig = geom.o;
   const ref: Point = Math.abs(n[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit(cross(ref, n)), e2 = unit(cross(n, e1));
+  const e1 = unitCross(ref, n), e2 = unitCross(n, e1);
   const to2 = (p: Point): XY => [dotSub(p, orig, e1), dotSub(p, orig, e2)];
 
-  const loops = indexById(brep.loops);
-  const coedges = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   const vertices = indexById(brep.vertices);
   const l = loops.get(face.loops[0])!;
 
@@ -1952,8 +1911,8 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
   for (const cid of l.coedges) {
     const c = coedges.get(cid)!, e = edges.get(c.edge)!;
     const vs = e.vertices;
-    const pa = to2(vertices.get(c.sense === 'forward' ? vs[0] : vs[1])!.point);
-    const pb = to2(vertices.get(c.sense === 'forward' ? vs[1] : vs[0])!.point);
+    const pa = to2(vertices.get(isForward(c) ? vs[0] : vs[1])!.point);
+    const pb = to2(vertices.get(isForward(c) ? vs[1] : vs[0])!.point);
     const open = isOpenEdge(e.id);
     if (open) openLines.push({ a: pa, b: pb });
     samplePts2.push(pa, pb);
@@ -1965,7 +1924,7 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
       }
       continue;
     }
-    segs.push({ seg: { kind: 'line', a: pa, b: pb }, grow: open ? 0 : growOut });
+    segs.push({ seg: lineSeg2(pa, pb), grow: open ? 0 : growOut });
   }
 
   let poly: ProfileSegmentInput[];
@@ -1975,7 +1934,7 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
     const shifted: Line2[] = segs.map(({ seg, grow }) => {
       const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1], len2 = Math.hypot(dx, dy) || 1;
       const rightX = dy / len2, rightY = -dx / len2;
-      return { kind: 'line', a: [seg.a[0] + grow * rightX, seg.a[1] + grow * rightY] as XY, b: [seg.b[0] + grow * rightX, seg.b[1] + grow * rightY] as XY };
+      return lineSeg2([seg.a[0] + grow * rightX, seg.a[1] + grow * rightY] as XY, [seg.b[0] + grow * rightX, seg.b[1] + grow * rightY] as XY);
     });
     for (let i = 0; i < shifted.length; i++) {
       const next = (i + 1) % shifted.length;
@@ -2044,8 +2003,7 @@ function perFaceGeneralShell(
   const loops = indexById(brep.loops);
   const coedges = indexById(brep.coedges);
   const vertices = indexById(brep.vertices);
-  const loopToFace = new Map<string, BrepFace>();
-  for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
+  const loopToFace = brepLoopToFace(brep);
 
   const edgeIncident = new Map<string, { f: BrepFace; sense: 'forward' | 'reversed' }[]>();
   for (const c of brep.coedges) {
@@ -2115,7 +2073,7 @@ function perFaceGeneralShell(
             const innerR = fg.out === 1 ? fg.r - t : Math.max(NEAR_RADIUS_MM, fg.r - openMargin);
             const outerR = fg.out === 1 ? fg.r + openMargin : fg.r + t;
             const ref: Point = Math.abs(fg.a[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-            const e1 = unit(cross(ref, fg.a)), e2 = unit(cross(fg.a, e1));
+            const e1 = unitCross(ref, fg.a), e2 = unitCross(fg.a, e1);
 
             // Compute minimal angular arc [thetaLo, thetaHi] covered by this cylindrical face so
             // partial fillet cylinders build an annular sector rather than a 360-degree full tube
@@ -2310,7 +2268,7 @@ function verifyPerFaceShellResult(
   resolved: ResolvedInput,
 ): void {
   const { brep } = result;
-  const check = checkBrep(brep, { strict: true });
+  const check = checkBrepStrict(brep);
   if (!check.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
     failShell('GEOMETRY', `[SHELL_NOT_CLOSED] per-face Shell produced invalid B-rep: ${check.issues[0] ?? 'non-manifold geometry'}.`);
   }

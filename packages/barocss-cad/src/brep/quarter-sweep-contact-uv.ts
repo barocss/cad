@@ -1,8 +1,8 @@
 // Private numerical binding for the already qualified quarter-Sweep torus support.
 // This fits a pcurve; it does not change the canonical edge, carrier or D1 policy.
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
-import { curveDomain, surfaceDomain, validateCurve } from '../core/math.js';
-import { add, dot, len, scale, sub, dist, addScaled, subScaled } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, validateCurve, makeCurve } from '../core/math.js';
+import { add, dot, len, scale, sub, dist, addScaled, subScaled, div3, addScaled2 } from '../core/vec3.js';
 import { invertOn, sheetOf } from '../blend/rolling-ball.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
@@ -48,7 +48,7 @@ function torusD1(surface: Surface) {
 function chartDerivative(du: Point, dv: Point, tangent: Point): XY {
   const lu = len(du), lv = len(dv);
   if (!(lu > 0 && lv > 0 && Number.isFinite(lu) && Number.isFinite(lv))) refuse();
-  const a = scale(du, 1 / lu), b = scale(dv, 1 / lv), c = dot(a, b), determinant = 1 - c * c;
+  const a = div3(du, lu), b = div3(dv, lv), c = dot(a, b), determinant = 1 - c * c;
   if (!(determinant > 256 * Number.EPSILON)) refuse();
   const r = dot(a, tangent), s = dot(b, tangent);
   const result: XY = [(r - c * s) / (determinant * lu), (s - c * r) / (determinant * lv)];
@@ -70,8 +70,7 @@ function composite(spans: Span[]): Curve {
     else knots.push(b.t, b.t);
   }
   knots.push(last, last, last, last);
-  return { kind: 'curve', id: 'quarter-sweep-contact-uv', degree: 3, knots,
-    controlPoints: poles, weights: poles.map(() => 1) };
+  return makeCurve('quarter-sweep-contact-uv', 3, knots, poles);
 }
 
 /** Fit the SAME canonical t on the original, fixed native torus.
@@ -95,7 +94,7 @@ export function fitQuarterSweepTorusPcurve(edge: Curve, surface: Surface, tolera
         const step = chartDerivative(native.du, native.dv, error);
         let next = q, moved = false;
         for (let damping = 1; damping >= 1 / 1024; damping /= 2) {
-          const proposed = clamp([q[0] + damping * step[0], q[1] + damping * step[1]]);
+          const proposed = clamp(addScaled2(q, step, damping));
           if (distance(carrier.at(...proposed).point, target.point) < gap) { next = proposed; moved = true; break; }
         }
         if (!moved) break;

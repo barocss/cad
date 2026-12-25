@@ -1,8 +1,8 @@
-import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from './brep-core.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
+import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isForward, checkBrepStrict } from './brep-core.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, dotSub, clamp, neg, len2, div3 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 const HEXAGON_SIDE_COUNT = 6;
 // Match the authored Part polygon limit. The quadratic support proof is bounded by this count.
@@ -52,7 +52,7 @@ export function affineChart(surface: BrepFace['surface'], sense: BrepFace['sense
   const [[origin, p01], [p10, p11]] = surface.controlPoints;
   const u = sub(p10, origin), v = sub(p01, origin), area = cross(u, v), magnitude = len(area);
   if (!(magnitude > 0) || !(dist(sub(p11, p10), v) <= allowance(geometryScaleMM(surface.controlPoints.flat())))) return undefined;
-  const normal = scale(area, 1 / magnitude);
+  const normal = div3(area, magnitude);
   return { surface, origin, u, v, normal: scale(normal, sense === 'forward' ? 1 : -1),
     dualU: scale(cross(v, normal), 1 / magnitude), dualV: scale(cross(normal, u), 1 / magnitude) };
 }
@@ -123,7 +123,7 @@ export function admittedPrism(brep: Brep, includeRectangles = false): Prism | un
     for (const coedge of loop.coedges) {
       const use = coedgeById.get(coedge), edge = use && edgeById.get(use.edge);
       if (!use || !edge) return undefined;
-      const vertex = vertexById.get(edge.vertices[use.sense === 'forward' ? 0 : 1]);
+      const vertex = vertexById.get(edge.vertices[isForward(use) ? 0 : 1]);
       if (!vertex || !trimFits(chart, vertex.point, roundoff)) return undefined;
       corners.push(vertex);
       boundary.push(edge);
@@ -174,7 +174,7 @@ export function admittedPrism(brep: Brep, includeRectangles = false): Prism | un
   // Replacement retains its separate rectangular path. Pivot alone also admits rectangular polygon stock.
   if (!includeRectangles && count === 4 && walls.every(({ normal }, i) => Math.abs(dot(normal, walls[next(i, count)].normal)) <= allowance(1))) return undefined;
   if (!keepsPrismSection(upper.map(vertex => vertex.point), walls, extent)
-    || !checkBrep(brep, { strict: true }).valid) return undefined;
+    || !checkBrepStrict(brep).valid) return undefined;
   return { caps: [caps[0], caps[1]], walls, lower, upper, extent };
 }
 
@@ -311,7 +311,7 @@ function offsetWall(brep: Brep, prism: WallPrism, distance: number): Brep {
     charts.set(face, rebuiltChart(face, points, face === wall.face ? shift : unchanged, allowance(extent)));
   }
   const result = rebindPrismTrim(brep, moved, charts);
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) fail('GEOMETRY', `the offset solid is invalid: ${report.issues[0]}`);
   return result;
 }
@@ -376,14 +376,14 @@ export function prismCapReplacementFrame(brep: Brep, faceName: string): { anchor
   return { anchor, normal: [0, 0, end === 0 ? -1 : 1] };
 }
 
-const finitePoint = (value: unknown): value is Point => Array.isArray(value) && value.length === 3 && value.every(component => typeof component === 'number' && Number.isFinite(component));
+const finitePoint = (value: unknown): value is Point => Array.isArray(value) && value.length === 3 && value.every(component => isFiniteNum(component));
 
 function replacementFailure(code: BrepError['code'], detail: string): never {
   throw new BrepError(code, `Replace face: ${detail}`);
 }
 
 function replacementPlaneInput(plane: ReplacementPlane): ReplacementPlane {
-  if (!plane || typeof plane !== 'object' || Array.isArray(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'
+  if (!isPlainRecord(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'
     || !finitePoint(plane.origin) || !finitePoint(plane.normal)) return replacementFailure('INPUT', 'the reference needs a finite origin and normal.');
   const magnitude = len(plane.normal);
   if (!Number.isFinite(magnitude) || magnitude === 0) return replacementFailure('INPUT', 'the reference normal must have a finite nonzero length.');
@@ -432,7 +432,7 @@ export function replacePrismCapIfAdmitted(brep: Brep, faceName: string, plane: R
     if (!kept) return replacementFailure('GEOMETRY', 'the replacement cannot preserve the side supports and their trims.');
     charts.set(face, kept);
   }
-  const result = rebindPrismTrim(brep, moved, charts), report = checkBrep(result, { strict: true });
+  const result = rebindPrismTrim(brep, moved, charts), report = checkBrepStrict(result);
   if (!report.valid) return replacementFailure('GEOMETRY', `the replacement solid is invalid: ${report.issues[0]}`);
   return result;
 }
@@ -550,7 +550,7 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
     }
     charts.set(face, fitted);
   }
-  const result = rebindPrismTrim(brep, moved, charts), report = checkBrep(result, { strict: true });
+  const result = rebindPrismTrim(brep, moved, charts), report = checkBrepStrict(result);
   if (!report.valid) return refuse('GEOMETRY', `the replacement solid is invalid: ${report.issues[0]}`);
   return result;
 }

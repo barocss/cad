@@ -8,6 +8,8 @@ import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core
 import type { circleOf } from './brep-tessellate.js';
 import { circularBoundaryDirection } from './sweep-circular-join-bindings.js';
 
+import { isLineCurve, flipSense } from './brep-core.js';
+
 type Circle = NonNullable<ReturnType<typeof circleOf>>;
 type Plane = Extract<FaceGeometry, { kind: 'plane' }>;
 type Primitive = Exclude<FaceGeometry, { kind: 'other' }>;
@@ -299,7 +301,7 @@ function separatedInteriorRimLoops(face: BrepFace, table: Topology, origin: Poin
       if (!edge || !twin || !other || !peer || peer === face || peer.shell !== face.shell) return false;
       charge(peer.loops.length + other.coedges.length);
       if (!table.faceLoops.get(peer)?.has(other.id) || !other.coedges.includes(twin.id)
-        || twin.twin !== use.id || twin.edge !== edge.id || twin.sense !== (use.sense === 'forward' ? 'reversed' : 'forward') || !nextEdge
+        || twin.twin !== use.id || twin.edge !== edge.id || twin.sense !== (flipSense(use.sense)) || !nextEdge
         || table.uses.get(edge.id)?.length !== 2
         || edge.vertices[use.sense === 'forward' ? 1 : 0] !== nextEdge.vertices[next.sense === 'forward' ? 0 : 1]) return false;
       const pc = use.pcurve, c = edge.curve;
@@ -395,7 +397,7 @@ function completeCylinderChart(face: BrepFace, table: Topology, context: ConvexR
         if (forward !== undefined) matches.push({ side, direction: 1, distance: forward });
         if (backward !== undefined) matches.push({ side, direction: -1, distance: backward });
       } else if (boundary.degree === 2) direction = circularBoundaryDirection(c, boundary, 0);
-      else if (c.degree === 1 && c.controlPoints.length === 2 && c.weights.length === 2 && unit(c.knots)
+      else if (isLineCurve(c) && c.weights.length === 2 && unit(c.knots)
         && c.weights[0] > 0 && c.weights[0] === c.weights[1]) {
         const same = (reverse: boolean) => c.controlPoints.every((p, n) => p.every((x, d) => x === boundary.controlPoints[reverse ? 1 - n : n][d]));
         if (same(false) !== same(true)) direction = same(false) ? 1 : -1;

@@ -1,4 +1,6 @@
 import { dist, clamp, len, lerp } from '../core/vec3.js';
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 // #1534 / #1663: Hinge Cable Length, Unused Length, Independent Rounded Guide Bend Radius,
 // Tube Clearance/Contact Witness & Fail-Closed Qualification Across Intermediate Poses.
 
@@ -146,7 +148,7 @@ function assertFiniteVec3(v: CableVec3, label: string): void {
 }
 
 function isFiniteVec3(v: unknown): v is CableVec3 {
-  return Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
+  return Array.isArray(v) && v.length === 3 && v.every(n => isFiniteNum(n));
 }
 
 function rotatePointAroundAxis(p: CableVec3, origin: CableVec3, axis: CableVec3, angleRad: number): CableVec3 {

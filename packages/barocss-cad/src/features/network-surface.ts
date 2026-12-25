@@ -3,12 +3,10 @@
 // and V-curves (>= 2) via Gordon's Boolean sum S(u,v) = S_u(u,v) + S_v(u,v) - S_uv(u,v),
 // or from parametric freeform dome/saddle/twist curve-network controls.
 import { KernelError } from '../core/barocss-error.js';
-import {
-  curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, unitCross, midpoint3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   bsplineBasisDers, normalizeBrepEdgeNames,
@@ -278,7 +276,7 @@ function refineClosestApproachSeed(
   let s1 = clamp(startS1, 0, 1);
   let s2 = clamp(startS2, 0, 1);
   const r0 = sub(evalNorm(c1, s1), evalNorm(c2, s2));
-  let bestD2 = dot(r0, r0);
+  let bestD2 = lenSq(r0);
   if (bestD2 < 1e-24) return { s1, s2, d2: bestD2 };
 
   // Stage 1: Damped 2x2 Gauss-Newton (Levenberg-Marquardt) with box-constrained backtracking line search.
@@ -288,14 +286,14 @@ function refineClosestApproachSeed(
     const e1 = evalNormWithDeriv(c1, s1);
     const e2 = evalNormWithDeriv(c2, s2);
     const r = sub(e1.point, e2.point);
-    const curD2 = dot(r, r);
+    const curD2 = lenSq(r);
     if (curD2 < bestD2) bestD2 = curD2;
     if (bestD2 < 1e-24) break;
 
     const t1 = e1.deriv;
     const t2 = e2.deriv;
-    const h11 = dot(t1, t1);
-    const h22 = dot(t2, t2);
+    const h11 = lenSq(t1);
+    const h22 = lenSq(t2);
     const h12 = -dot(t1, t2);
     const g1 = dot(r, t1);
     const g2 = -dot(r, t2);
@@ -351,7 +349,7 @@ function refineClosestApproachSeed(
       const ns2 = clamp(s2 + alpha * ds2, 0, 1);
       if (ns1 === s1 && ns2 === s2) break;
       const nr = sub(evalNorm(c1, ns1), evalNorm(c2, ns2));
-      const nd2 = dot(nr, nr);
+      const nd2 = lenSq(nr);
       if (nd2 < bestD2) {
         const moved = Math.hypot(ns1 - s1, ns2 - s2);
         s1 = ns1;
@@ -385,7 +383,7 @@ function refineClosestApproachSeed(
         const ns1 = clamp(s1 + d1 * step, 0, 1);
         const ns2 = clamp(s2 + d2Dir * step, 0, 1);
         const d = sub(evalNorm(c1, ns1), evalNorm(c2, ns2));
-        const d2 = dot(d, d);
+        const d2 = lenSq(d);
         if (d2 < bestD2) {
           bestD2 = d2;
           s1 = ns1;
@@ -421,7 +419,7 @@ function closestApproach(c1: Curve, c2: Curve): { s1: number; s2: number; point:
   for (let i = 0; i <= N; i++) {
     for (let j = 0; j <= N; j++) {
       const d = sub(pts1[i], pts2[j]);
-      const d2 = dot(d, d);
+      const d2 = lenSq(d);
       dist2Grid[i][j] = d2;
       if (d2 < globalD2) {
         globalD2 = d2;
@@ -478,7 +476,7 @@ function closestApproach(c1: Curve, c2: Curve): { s1: number; s2: number; point:
   return {
     s1: best.s1,
     s2: best.s2,
-    point: scale(add(p1, p2), 0.5),
+    point: midpoint3(p1, p2),
     dist: Math.sqrt(best.d2),
   };
 }
@@ -513,17 +511,10 @@ function interpolateCurveThroughPoints(id: string, pts: readonly Point[], maxDeg
 
   const knots = averagingKnots(params, degree);
   const A = collocationMatrix(params, knots, degree);
-  const rhs = pts.map(p => [p[0], p[1], p[2]]);
+  const rhs = pts.map(p => clone3(p));
   const sol = solveDenseMultiRhs(A, rhs);
-  const controlPoints: Point[] = sol.map(r => [r[0], r[1], r[2]]);
-  return {
-    kind: 'curve',
-    id,
-    degree,
-    knots,
-    controlPoints,
-    weights: new Array<number>(n).fill(1),
-  };
+  const controlPoints: Point[] = sol.map(r => clone3(r));
+  return makeCurve(id, degree, knots, controlPoints, new Array<number>(n).fill(1));
 }
 
 /** Build an orthonormal frame from user-specified origin, xAxis, normal. */
@@ -534,11 +525,11 @@ function resolveFrame(opts: NetworkSurfaceOptions): { origin: Point; ex: Point; 
     throw new NetworkSurfaceError('PARAMETER', 'normal vector cannot be zero');
   }
   const rawX = opts.xAxis ?? DEFAULT_X;
-  const projX = subScaled(rawX, ez, dot(rawX, ez));
+  const projX = reject3(rawX, ez);
   const ex = len(projX) > 1e-9
     ? unit(projX)
-    : unit(cross(Math.abs(ez[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], ez));
-  const ey = unit(cross(ez, ex));
+    : unitCross(Math.abs(ez[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], ez);
+  const ey = unitCross(ez, ex);
   return { origin, ex, ey, ez };
 }
 
@@ -722,16 +713,7 @@ function interpolateTensorSurface(
   );
   const weights: number[][] = Array.from({ length: nu }, () => new Array<number>(nv).fill(1));
 
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: degU,
-    degreeV: degV,
-    knotsU,
-    knotsV,
-    controlPoints,
-    weights,
-  };
+  const surface: Surface = makeSurface(id, degU, degV, knotsU, knotsV, controlPoints, weights);
   validateSurface(surface);
   return surface;
 }
@@ -743,14 +725,7 @@ function boundaryCurveFromSurface(
   knots: readonly number[],
   poles: readonly Point[],
 ): Curve {
-  const c: Curve = {
-    kind: 'curve',
-    id,
-    degree,
-    knots: [...knots],
-    controlPoints: poles.map(p => [p[0], p[1], p[2]]),
-    weights: new Array<number>(poles.length).fill(1),
-  };
+  const c: Curve = makeCurve(id, degree, [...knots], poles.map(p => clone3(p)), new Array<number>(poles.length).fill(1));
   validateCurve(c);
   return c;
 }
@@ -961,10 +936,10 @@ export function networkSurfaceSheet(opts: NetworkSurfaceOptions): NetworkSurface
   const p01 = surface.controlPoints[0][nv - 1];
 
   const vertices: BrepVertexInput[] = [
-    { id: `${id}_v00`, point: [p00[0], p00[1], p00[2]], tolerance: tol },
-    { id: `${id}_v10`, point: [p10[0], p10[1], p10[2]], tolerance: tol },
-    { id: `${id}_v11`, point: [p11[0], p11[1], p11[2]], tolerance: tol },
-    { id: `${id}_v01`, point: [p01[0], p01[1], p01[2]], tolerance: tol },
+    { id: `${id}_v00`, point: clone3(p00), tolerance: tol },
+    { id: `${id}_v10`, point: clone3(p10), tolerance: tol },
+    { id: `${id}_v11`, point: clone3(p11), tolerance: tol },
+    { id: `${id}_v01`, point: clone3(p01), tolerance: tol },
   ];
 
   const edges: BrepEdgeInput[] = [
@@ -980,22 +955,19 @@ export function networkSurfaceSheet(opts: NetworkSurfaceOptions): NetworkSurface
     name: `${id}.network`,
     surface,
     sense: flipped ? 'reversed' : 'forward',
-    loops: [{
-      kind: 'outer',
-      uses: flipped
+    loops: [brepOuterLoop(flipped
         ? [
-          { edge: `${id}_eu0`, sense: 'forward' },
-          { edge: `${id}_ev1`, sense: 'forward' },
-          { edge: `${id}_eu1`, sense: 'reversed' },
-          { edge: `${id}_ev0`, sense: 'reversed' },
+          brepUse(`${id}_eu0`, 'forward'),
+          brepUse(`${id}_ev1`, 'forward'),
+          brepUse(`${id}_eu1`, 'reversed'),
+          brepUse(`${id}_ev0`, 'reversed'),
         ]
         : [
-          { edge: `${id}_ev0`, sense: 'forward' },
-          { edge: `${id}_eu1`, sense: 'forward' },
-          { edge: `${id}_ev1`, sense: 'reversed' },
-          { edge: `${id}_eu0`, sense: 'reversed' },
-        ],
-    }],
+          brepUse(`${id}_ev0`, 'forward'),
+          brepUse(`${id}_eu1`, 'forward'),
+          brepUse(`${id}_ev1`, 'reversed'),
+          brepUse(`${id}_eu0`, 'reversed'),
+        ])],
   };
 
   const body: BrepBodyInput = {
@@ -1012,7 +984,7 @@ export function networkSurfaceSheet(opts: NetworkSurfaceOptions): NetworkSurface
     tolerance: tol,
   });
   normalizeBrepEdgeNames(brep);
-  const check = checkBrep(brep, { strict: true });
+  const check = checkBrepStrict(brep);
   if (!check.valid) {
     throw new NetworkSurfaceError(
       'GEOMETRY',

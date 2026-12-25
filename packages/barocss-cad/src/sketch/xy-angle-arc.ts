@@ -8,6 +8,8 @@ import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 import { dot } from '../core/vec3.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const XYAngleArcDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', UNIT: 'UNIT', RANGE: 'RANGE', ARITHMETIC: 'ARITHMETIC', NATIVE: 'NATIVE', SOURCE: 'SOURCE', BUDGET: 'BUDGET', OWNED: 'OWNED' } as const);
 export type XYAngleArcDiagnosticCode = typeof XYAngleArcDiagnosticCode[keyof typeof XYAngleArcDiagnosticCode];
 export class XYAngleArcError extends KernelError { readonly code: XYAngleArcDiagnosticCode; constructor(code: XYAngleArcDiagnosticCode, detail: string, cause?: unknown) { super(('XY angle arc: ' + detail).slice(0, 1024), cause === undefined ? undefined : { cause }); this.name = 'XYAngleArcError'; this.code = code; } }
@@ -48,7 +50,7 @@ function bytes(text: string): number { let count = 0; for (let i = 0; i < text.l
 /** Construct a bounded rational quadratic arc from original signed angular intent. */
 export function buildXYAngleArc(input: XYAngleArcRequest): XYAngleArcResult {
   const data = record(snapshot(input), ['id', 'lengthUnit', 'angleUnit', 'centerMM', 'radiusMM', 'startAngleRad', 'sweepAngleRad']); check(typeof data.id === 'string' && data.id.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(data.id), CODE.IDENTITY, 'ASCII ID1..48 required'); check(data.lengthUnit === 'mm' && data.angleUnit === 'rad', CODE.UNIT, 'Explicit mm and rad units required');
-  check(Array.isArray(data.centerMM) && data.centerMM.length === 2 && data.centerMM.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000), CODE.RANGE, 'Finite center within10000mm required'); check(typeof data.radiusMM === 'number' && data.radiusMM >= .001 && data.radiusMM <= 10000 && typeof data.startAngleRad === 'number' && Math.abs(data.startAngleRad) <= TURN && typeof data.sweepAngleRad === 'number' && Math.abs(data.sweepAngleRad) >= 1e-6 && Math.abs(data.sweepAngleRad) <= TURN, CODE.RANGE, 'Radius/start/signed sweep must remain within fixed native bounds');
+  check(Array.isArray(data.centerMM) && data.centerMM.length === 2 && data.centerMM.every(value => isFiniteNum(value) && Math.abs(value) <= 10000), CODE.RANGE, 'Finite center within10000mm required'); check(typeof data.radiusMM === 'number' && data.radiusMM >= .001 && data.radiusMM <= 10000 && typeof data.startAngleRad === 'number' && Math.abs(data.startAngleRad) <= TURN && typeof data.sweepAngleRad === 'number' && Math.abs(data.sweepAngleRad) >= 1e-6 && Math.abs(data.sweepAngleRad) <= TURN, CODE.RANGE, 'Radius/start/signed sweep must remain within fixed native bounds');
   const request = data as unknown as XYAngleArcRequest, spanCount = Math.ceil(Math.abs(request.sweepAngleRad) / QUARTER), sign = Math.sign(request.sweepAngleRad), endpointClosed = Math.abs(request.sweepAngleRad) === TURN;
   check(spanCount >= 1 && spanCount <= 4, CODE.BUDGET, 'At most4 angular spans required'); const angleBreaksRad = Array.from({ length: spanCount + 1 }, (_, i) => i === 0 ? request.startAngleRad : i === spanCount ? finite(request.startAngleRad + request.sweepAngleRad) : finite(request.startAngleRad + request.sweepAngleRad * (i / spanCount)));
   const spans: Span[] = [], poles: Point[] = [point(request.centerMM, request.radiusMM, angleBreaksRad[0])], weights: number[] = [1];

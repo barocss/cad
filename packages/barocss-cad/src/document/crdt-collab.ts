@@ -1,4 +1,4 @@
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 // #1563: Real-Time Multiplayer CAD Collaboration
 // - Feature-graph Hybrid Logical Clock (HLC) LWW-Element-Set CRDT with deterministic merge
 // - 3D geometry diff (added/removed/modified face/body regions + volume delta)
@@ -494,7 +494,7 @@ function extractFeaturePrefix(tnpRef: string): string | null {
 }
 
 function positiveFinite(value: number | string | boolean | undefined): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+  return isFiniteNum(value) && value > 0 ? value : null;
 }
 
 const DEFAULT_FEATURE_REF_KEYS = new Set<string>([
@@ -814,7 +814,7 @@ export function reconcileMergedFeatureGraph<TBrep = unknown>(
     }
 
     // Same-feature radial bounds check
-    const innerR = typeof nextParams.innerRadius === 'number' && Number.isFinite(nextParams.innerRadius)
+    const innerR = isFiniteNum(nextParams.innerRadius)
       ? nextParams.innerRadius
       : null;
     const outerRKey = typeof nextParams.outerRadius === 'number'

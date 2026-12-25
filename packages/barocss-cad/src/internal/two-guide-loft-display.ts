@@ -2,7 +2,9 @@ import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '../brep/brep-core.js'
 import type { BrepMesh, BrepMeshFace } from '../brep/brep-tessellate.js';
 import { add, cross, dist, dot, len, lerp, scale, sub, triCross } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { senseSign, isForward } from '../brep/brep-core.js';
 
 const nativeTwoGuideLofts = new WeakSet<Brep>();
 const targetErrorMM = 0.01;
@@ -56,11 +58,11 @@ function faceChart(face: BrepFace, uses: readonly BrepCoedge[], edges: ReadonlyM
     || !bezierKnots(s.knotsU, 1) || !bezierKnots(s.knotsV, s.degreeV) || s.controlPoints.length !== 2 || s.weights.length !== 2
     || !s.controlPoints.every(row => row.length === s.degreeV + 1 && row.every(p => p.length === 3 && p.every(Number.isFinite)))
     || !s.weights.every(row => row.length === s.degreeV + 1 && row.every(w => w === 1))
-    || (face.sense !== 'forward' && face.sense !== 'reversed')) return;
+    || (!isForward(face) && face.sense !== 'reversed')) return;
   const cap = s.degreeV === 1, sides: Boundary[] = [], ring: Boundary[] = [];
   for (const use of uses) {
     const iso = isoSide(use), edge = edges.get(use.edge);
-    if (!iso || !edge || sides[iso.side] || (use.sense !== 'forward' && use.sense !== 'reversed')) return;
+    if (!iso || !edge || sides[iso.side] || (!isForward(use) && use.sense !== 'reversed')) return;
     const degree = cap || iso.side >= 2 ? 1 : edge.curve.degree;
     if ((!cap && iso.side < 2 && (degree < 2 || degree > s.degreeV)) || !polynomialCurve(edge.curve, degree)) return;
     const boundary = { edge, use, increasing: iso.increasing };
@@ -98,11 +100,11 @@ function chartsOf(brep: Brep, edges: ReadonlyMap<string, BrepEdge>, origin: Poin
     if (!chart) return;
     for (const [i, { edge, use }] of chart.ring.entries()) {
       const following = chart.ring[(i + 1) % 4];
-      const end = edge.vertices[use.sense === 'forward' ? 1 : 0];
+      const end = edge.vertices[isForward(use) ? 1 : 0];
       const start = following.edge.vertices[following.use.sense === 'forward' ? 0 : 1];
       if (end !== start) return;
     }
-    if (!chart.cap) for (const { edge } of chart.sides.slice(0, 2)) railUses.set(edge.id, (railUses.get(edge.id) ?? 0) + 1);
+    if (!chart.cap) for (const { edge } of chart.sides.slice(0, 2)) incMapCount(railUses, edge.id);
     charts.push(chart);
   }
   if (new Set(charts.map(c => c.face.id)).size !== 6 || charts.filter(c => c.cap).length !== 2
@@ -222,7 +224,7 @@ function emitCap(mesh: MeshBuilder, chart: FaceChart, samples: Samples, origin: 
   addVertex(mesh, add(origin, lerp(a, d, 0.5)), normal);
   for (const { edge, use } of chart.ring) {
     const points = samples.get(edge.id)!, count = points.length - 1;
-    for (let i = 0; i < count; i++) addVertex(mesh, points[use.sense === 'forward' ? i : count - i], normal);
+    for (let i = 0; i < count; i++) addVertex(mesh, points[isForward(use) ? i : count - i], normal);
   }
   const last = mesh.positions.length / 3 - 1;
   for (let i = base + 1; i <= last; i++) if (!addTriangle(mesh, base, i, i === last ? base + 1 : i + 1)) return false;
@@ -275,7 +277,7 @@ export function tessellateTwoGuideLoftDisplay(brep: Brep): { mesh: BrepMesh; err
   }
   const mesh: MeshBuilder = { positions: [], normals: [], indices: [], faces: [] };
   for (const chart of charts) {
-    const vertexOffset = mesh.positions.length / 3, indexOffset = mesh.indices.length, sign = chart.face.sense === 'forward' ? 1 : -1;
+    const vertexOffset = mesh.positions.length / 3, indexOffset = mesh.indices.length, sign = senseSign(chart.face.sense);
     const ok = chart.cap ? emitCap(mesh, chart, samples, origin, vertexOffset, sign) : emitWall(mesh, chart, grid, samples, origin, vertexOffset, sign);
     if (!ok) return;
     mesh.faces.push({ faceId: chart.face.id, kind: chart.cap ? 'planar' : 'ruled', vertexOffset, indexOffset,

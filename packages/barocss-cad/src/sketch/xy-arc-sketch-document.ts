@@ -6,6 +6,8 @@ import { copyCadData } from '../data-copy.js';
 import type { XYPoint } from './xy-profile.js';
 import type { Point } from '../types.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export interface XYArcSketchRadius { id: string; valueMM: number }
 export type XYArcSketchProfileIntent = { id: string; kind: 'circle'; centerId: string; centerMM: XYPoint; radius: XYArcSketchRadius; seamId: string }
   | { id: string; kind: 'quarter-arc'; centerId: string; centerMM: XYPoint; radius: XYArcSketchRadius; quadrant: 0 | 1 | 2 | 3; endpointIds: [string, string] };
@@ -65,7 +67,7 @@ function record(value: unknown, fields: string[], label: string, path: string): 
 }
 function identifier(value: unknown, label: string, path: string): string { check(typeof value === 'string' && value.length <= 64 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), label, path, 'ASCII ID1..64 required'); return value; }
 function xy(value: unknown, label: string, path: string): XYPoint {
-  check(Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 10000), label, path, 'finite XY tuple within±10000mm required');
+  check(Array.isArray(value) && value.length === 2 && value.every(n => isFiniteNum(n) && Math.abs(n) <= 10000), label, path, 'finite XY tuple within±10000mm required');
   return [value[0], value[1]];
 }
 function profile(input: unknown, label: string, path: string): XYArcSketchProfileIntent {

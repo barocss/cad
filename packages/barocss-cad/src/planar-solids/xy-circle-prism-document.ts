@@ -8,6 +8,8 @@ import type { XYPoint } from '../sketch/xy-profile.js';
 import type { Point } from '../types.js';
 import { same as sameData } from '../core/structural-equality.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export interface XYCirclePrismDocumentV0 {
   format: 'barocss-xy-circle-prism-feature'; version: 0; id: string; lengthUnit: 'mm'; sketch: XYArcSketchDocumentV0;
   feature: { id: string; kind: 'xy-circle-extrude'; profileId: string; shellId: string; height: { id: string; valueMM: number } };
@@ -61,7 +63,7 @@ function record(value: unknown, fields: string[], label: string, path: string): 
 }
 function identifier(value: unknown, label: string, path: string): string { check(typeof value === 'string' && value.length <= 64 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), label, path, 'ASCII ID1..64 required'); return value; }
 function xy(value: unknown, label: string, path: string): XYPoint {
-  check(Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 10000), label, path, 'finite XY tuple within±10000mm required');
+  check(Array.isArray(value) && value.length === 2 && value.every(n => isFiniteNum(n) && Math.abs(n) <= 10000), label, path, 'finite XY tuple within±10000mm required');
   return [value[0], value[1]];
 }
 function admit(input: unknown, label: string): XYCirclePrismDocumentV0 {

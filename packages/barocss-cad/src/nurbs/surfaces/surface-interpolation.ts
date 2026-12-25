@@ -8,6 +8,8 @@ import type { Surface, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SurfaceInterpolationDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', CONDITIONING: 'CONDITIONING', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type SurfaceInterpolationDiagnosticCode = typeof SurfaceInterpolationDiagnosticCode[keyof typeof SurfaceInterpolationDiagnosticCode];
@@ -93,7 +95,7 @@ function record(input: unknown, fields: string[], code: SurfaceInterpolationDiag
 }
 function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
 function admitAxis(input: unknown, axis: 'u' | 'v'): number[] {
-  check(Array.isArray(input) && input.length >= 2 && input.length <= 16 && input.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000),
+  check(Array.isArray(input) && input.length >= 2 && input.length <= 16 && input.every(value => isFiniteNum(value) && Math.abs(value) <= 10000),
     CODE.INPUT, '2..16 explicit finite original parameters within10000 required', { axis });
   const values = input as number[];
   for (let i = 1; i < values.length; i++) check(values[i] > values[i - 1] && Number.isFinite(values[i] - values[i - 1]), CODE.INPUT, 'strictly increasing original parameters required', { axis, index: i });
@@ -107,7 +109,7 @@ export function buildInterpolatingSurface(parametersUInput: number[], parameters
   const data = record(snapshot({ parametersU: parametersUInput, parametersV: parametersVInput, points: pointsInput, options: optionsInput }), ['parametersU', 'parametersV', 'points', 'options']);
   const parametersU = admitAxis(data.parametersU, 'u'), parametersV = admitAxis(data.parametersV, 'v'), n = parametersU.length, m = parametersV.length;
   check(Array.isArray(data.points) && data.points.length === n && data.points.every(row => Array.isArray(row) && row.length === m && row.every(point => Array.isArray(point)
-    && point.length === 3 && point.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000))), CODE.INPUT, 'rectangular authored points[U][V] matching axes with XYZ10000mm required');
+    && point.length === 3 && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000))), CODE.INPUT, 'rectangular authored points[U][V] matching axes with XYZ10000mm required');
   const points = data.points as Point[][], settings = record(data.options, ['surfaceId', 'degreeU', 'degreeV', 'maximumBasisEvaluations', 'maximumEliminationSteps', 'maximumSurfaceEvaluations']);
   const surfaceId = id(settings.surfaceId);
   check(typeof settings.degreeU === 'number' && Number.isInteger(settings.degreeU) && settings.degreeU >= 1 && settings.degreeU <= 3 && n >= settings.degreeU + 1,

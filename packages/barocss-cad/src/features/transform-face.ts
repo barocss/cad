@@ -1,10 +1,10 @@
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, senseSign, coedgeStartVertex, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
@@ -18,7 +18,7 @@ import {
   solveAnalyticPlaneCylinderVertex,
   type FaceEditFailFn,
 } from './analytic-face-edit-solvers.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, addToMapSet } from '../core/kernel-ssot-utils.js';
 
 export type TransformFaceSpec =
   | { readonly faces: readonly string[]; readonly mode: 'normal-offset'; readonly distance: number }
@@ -60,7 +60,7 @@ export function readConeGeometry(face: BrepFace, scaleMM: number): Omit<ConeEq, 
       return { apex, a, slope, halfAngle: d.halfAngle, out: d.outward };
     }
   }
-  if (face.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(face)) return null;
   const rev = revolutionOf(face.surface, scaleMM);
   if (!rev || rev.profile.kind !== 'line') return null;
   const { p: pA, q: pB } = rev.profile;
@@ -78,16 +78,16 @@ export function readConeGeometry(face: BrepFace, scaleMM: number): Omit<ConeEq, 
   const d1 = surfaceD1Into(face.surface);
   let out: 1 | -1 = 1;
   if (d1(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _coneD1Buf)) {
-    const pt: Point = [_coneD1Buf[0], _coneD1Buf[1], _coneD1Buf[2]];
+    const pt: Point = clone3(_coneD1Buf);
     const su: Point = [_coneD1Buf[3], _coneD1Buf[4], _coneD1Buf[5]];
     const sv: Point = [_coneD1Buf[6], _coneD1Buf[7], _coneD1Buf[8]];
     const rawN = cross(su, sv);
     const nLen = len(rawN);
     if (nLen > 1e-12) {
-      const sgn = face.sense === 'forward' ? 1 : -1;
+      const sgn = senseSign(face.sense);
       const n = scale(rawN, sgn / nLen);
       const d = sub(pt, apex);
-      const rad = subScaled(d, a, dot(d, a));
+      const rad = reject3(d, a);
       if (len(rad) > 1e-12) {
         out = dot(n, rad) >= 0 ? 1 : -1;
       }
@@ -123,7 +123,7 @@ function rotationMatrix(axisInput: Point, angleDeg: number): Matrix3 {
   if (!(norm > DEFAULT_EPS) || !Number.isFinite(norm)) {
     refuse('INPUT', 'PARAMETER', 'TRANSFORM_FACE_INPUT', 'rotate requires a nonzero finite rotation axis');
   }
-  const u = scale(axisInput, 1 / norm);
+  const u = div3(axisInput, norm);
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
@@ -216,7 +216,7 @@ function adjacentPlaneDisplacement(brep: Brep, names: readonly string[], distanc
     refuse('INPUT', 'PARAMETER', 'TRANSFORM_FACE_INPUT', 'normal offset requires a finite nonzero distance');
   }
   const faces = brep.faces.filter(f => names.includes(f.name ?? ''));
-  if (names.length !== 2 || faces.length !== 2 || faces[0].name === faces[1].name || faces.some(f => f.surface.kind !== 'surface')) {
+  if (names.length !== 2 || faces.length !== 2 || faces[0].name === faces[1].name || faces.some(f => !isNurbsFace(f))) {
     refuse('GEOMETRY', 'SELECTION', 'TRANSFORM_FACE_INPUT', 'select two individually named native planar faces');
   }
   const loops = indexById(brep.loops);
@@ -234,12 +234,12 @@ function adjacentPlaneDisplacement(brep: Brep, names: readonly string[], distanc
   // This displacement has signed projection d on each unit normal. Moving the
   // two supports by it lets the existing solver re-intersect their neighbors.
   const sum = add(a.n, b.n);
-  return scale(sum, 2 * distance / dot(sum, sum));
+  return scale(sum, 2 * distance / lenSq(sum));
 }
 
 /** Transform one or more selected solid faces and cleanly re-intersect adjacent faces to yield a strict closed B-rep. */
 export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: string): Brep {
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
+  if (!isSingleClosedSolid(brep)) {
     refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', 'transform-face requires a single closed solid body');
   }
   if (!spec.faces.length) {
@@ -295,7 +295,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
           { matrix: M, offset: add(pivot, translateOffset) },
         )
       : transformBrep(brep, { matrix: M, offset: translateOffset });
-    const rep = checkBrep(rigid, { strict: true });
+    const rep = checkBrepStrict(rigid);
     if (!rep.valid) {
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', rep.issues[0] ?? 'transformed solid failed strict validation');
     }
@@ -310,10 +310,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   }
   const tol = linearToleranceMM(coordScaleMM);
 
-  const loopById = indexById(brep.loops);
-  const coedgeById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
-  const vertexById = indexById(brep.vertices);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertexById } = brepMaps(brep);
 
   const faceGeo = new Map<string, FaceGeometry>();
   const updatedPlane = new Map<string, PlaneEq>();
@@ -422,7 +419,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
 
     changedEdgeIds.add(e.id);
     const allPlanes = inc.length >= 2 && inc.every(f => faceGeo.get(f.id)?.kind === 'plane');
-    const straight = (e.curve.degree === 1 && e.curve.controlPoints.length === 2) || allPlanes;
+    const straight = (isLineCurve(e.curve)) || allPlanes;
     if (straight) {
       const length = dist(p1, p0);
       if (!(length > Math.max(1e-6, 10 * tol, e.tolerance))) {
@@ -523,7 +520,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     vertices: newVertices,
   };
 
-  const check = checkBrep(rebuilt, { strict: true });
+  const check = checkBrepStrict(rebuilt);
   if (!check.valid) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_INVALID', `transform-face produced an invalid solid: ${check.issues[0] ?? 'unknown issue'}`);
   }
@@ -579,10 +576,7 @@ function assertNoNonAdjacentSelfIntersection(
   selectedIds: ReadonlySet<string>,
   modifiedIds: ReadonlySet<string>,
 ): void {
-  const loopById = indexById(brep.loops);
-  const coById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
-  const vertById = indexById(brep.vertices);
+  const { loops: loopById, coedges: coById, edges: edgeById, vertices: vertById } = brepMaps(brep);
 
   interface FaceInfo {
     readonly face: BrepFace;
@@ -620,7 +614,7 @@ function assertNoNonAdjacentSelfIntersection(
         if (!ce || !ed) continue;
         verts.add(ed.vertices[0]);
         verts.add(ed.vertices[1]);
-        const vStart = vertById.get(ce.sense === 'forward' ? ed.vertices[0] : ed.vertices[1]);
+        const vStart = vertById.get(coedgeStartVertex(ce, ed));
         if (vStart) {
           ring.push(vStart.point);
           include(vStart.point);
@@ -629,7 +623,7 @@ function assertNoNonAdjacentSelfIntersection(
           const [t0, t1] = curveDomain(ed.curve);
           for (let k = 1; k < 8; k++) {
             const frac = k / 8;
-            const t = ce.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+            const t = isForward(ce) ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
             const pt = evaluateCurve(ed.curve, t);
             ring.push(pt);
             include(pt);
@@ -639,16 +633,14 @@ function assertNoNonAdjacentSelfIntersection(
       if (ring.length >= 3) rings.push(ring);
     }
     for (const vid of verts) {
-      let set = facesByVert.get(vid);
-      if (!set) { set = new Set(); facesByVert.set(vid, set); }
-      set.add(face.id);
+      addToMapSet(facesByVert, vid, face.id);
     }
     let plane: FaceInfo['plane'];
     try {
       const g = faceGeometry(face);
       if (g.kind === 'plane') {
         const seed: Point = Math.abs(g.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-        const u = unit(cross(g.n, seed));
+        const u = unitCross(g.n, seed);
         const v = cross(g.n, u);
         plane = { o: g.o, n: g.n, u, v };
       }
@@ -700,12 +692,12 @@ function assertNoNonAdjacentSelfIntersection(
         const planeGap = Math.abs(dotSub(A.plane.o, B.plane.o, B.plane.n));
         if (planeGap <= tol) {
           const aCentroid = A.rings[0].reduce<Point>(
-            (acc, p) => [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]],
+            (acc, p) => add(acc, p),
             [0, 0, 0],
           );
           const cA = scale(aCentroid, 1 / A.rings[0].length);
           const bCentroid = B.rings[0].reduce<Point>(
-            (acc, p) => [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]],
+            (acc, p) => add(acc, p),
             [0, 0, 0],
           );
           const cB = scale(bCentroid, 1 / B.rings[0].length);

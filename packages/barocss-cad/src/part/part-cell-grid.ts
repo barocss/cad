@@ -4,7 +4,7 @@
 import { readFaceGeometry } from '../brep/analytic-surface.js';
 import type { Brep } from '../brep/brep-core.js';
 import { baseName } from '../brep/polyhedral-boolean.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, makeCurve } from '../core/math.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import {
   cellGridOperation,
@@ -25,6 +25,8 @@ import { checkExpected, expectOf } from './part-expect.js';
 import type { Tools } from './part-model.js';
 import { brepOf } from './part-runtime.js';
 import type { CadPartDim, CadPartErrorCode, CadPartFeature, CadPartPoint2, Frame, Result } from './part-types.js';
+
+import { dist2, dot2, lineSeg2 } from '../core/vec3.js';
 
 const KEYS = new Set([
   'id', 'kind', 'target', 'face', 'mode', 'cellShape', 'cellSketch',
@@ -53,7 +55,7 @@ function mapSketchPointToWorld(frame: Frame | undefined, p: readonly [number, nu
   if (!frame) return [p[0], p[1], 0];
   const m = frame.m, o = frame.o;
   return [
-    m[0] * p[0] + m[1] * p[1] + o[0],
+    dot2(m, p) + o[0],
     m[3] * p[0] + m[4] * p[1] + o[1],
     m[6] * p[0] + m[7] * p[1] + o[2],
   ];
@@ -73,14 +75,7 @@ function sampleProfileLoopToWorld(loop: readonly ProfileSegmentInput[], frame: F
         pts.push(mapSketchPointToWorld(frame, [seg.center[0] + seg.radius * Math.cos(a), seg.center[1] + seg.radius * Math.sin(a)]));
       }
     } else {
-      const curve: Curve = {
-        kind: 'curve',
-        id: 'cg_sk_nurbs',
-        degree: seg.degree,
-        knots: seg.knots.slice(),
-        controlPoints: seg.controlPoints.map(p => [p[0], p[1], 0]),
-        weights: seg.weights.slice(),
-      };
+      const curve: Curve = makeCurve('cg_sk_nurbs', seg.degree, seg.knots.slice(), seg.controlPoints.map(p => [p[0], p[1], 0]), seg.weights.slice());
       const [t0, t1] = curveDomain(curve);
       const steps = 16;
       for (let k = 0; k < steps; k++) {
@@ -123,7 +118,7 @@ function projectProfileLoopToFaceCurveRing(
     if (seg.kind === 'line') {
       const a = toFace2(seg.start);
       const b = toFace2(seg.end);
-      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-7) segs.push({ kind: 'line', a, b });
+      if (dist2(b, a) > 1e-7) segs.push(lineSeg2(a, b));
     } else if (seg.kind === 'arc') {
       if (!(seg.radius > 1e-8)) continue;
       const c2 = toFace2(seg.center);

@@ -4,7 +4,7 @@ import { ToleranceLedger, type TolerancePolicyMode } from '../exact-proof/certif
 import { evaluateNurbs2D1 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { XY } from '../types.js';
 import { type CurveSegment2, TWO_PI, type ParamCurve, segStart, segEnd, segAt, segAtInto, _isP, _isPu, _isQ, _isQv, segPart, nurbsHullOf, hullsSeparated, segmentConvexHull, polyline, samples, surelyOff, CURVE_SAMPLES, liesAlong, paramOf, hypotWithin, pointWithinSegXY, pointWithinSeg, segDistance, _lvPrev, _lvCur } from './curved-arrangement-primitives.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, dist2, lerp2 } from '../core/vec3.js';
 let _bMinX = new Float64Array(128), _bMaxX = new Float64Array(128);
 let _bMinY = new Float64Array(128), _bMaxY = new Float64Array(128);
 function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: number, from: number, eps: number, t0: XY, t1: XY): boolean {
@@ -14,9 +14,9 @@ function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: numbe
     const x = from + (1 - from) * k / 64;
     segAtInto(s, ue + dir * x, _lvCur);
     if (!pointWithinSegXY(t, _lvCur[0], _lvCur[1], eps)) {
-      const step = Math.hypot(_lvCur[0] - _lvPrev[0], _lvCur[1] - _lvPrev[1]) + eps;
-      if (Math.hypot(t0[0] - e[0], t0[1] - e[1]) > eps && hypotWithin(t0[0] - _lvPrev[0], t0[1] - _lvPrev[1], step)) return false;
-      if (Math.hypot(t1[0] - e[0], t1[1] - e[1]) > eps && hypotWithin(t1[0] - _lvPrev[0], t1[1] - _lvPrev[1], step)) return false;
+      const step = dist2(_lvCur, _lvPrev) + eps;
+      if (dist2(t0, e) > eps && hypotWithin(t0[0] - _lvPrev[0], t0[1] - _lvPrev[1], step)) return false;
+      if (dist2(t1, e) > eps && hypotWithin(t1[0] - _lvPrev[0], t1[1] - _lvPrev[1], step)) return false;
       return true;
     }
     _lvPrev[0] = _lvCur[0]; _lvPrev[1] = _lvCur[1];
@@ -41,7 +41,7 @@ function overlapEnds(s: CurveSegment2, t: CurveSegment2, points: XY[], eps: numb
 function grazePolyline(seg: CurveSegment2, P: readonly XY[], n: number, line: Extract<CurveSegment2, { kind: 'line' }>): { points: XY[]; us: number[] } {
   const dx = line.b[0] - line.a[0], dy = line.b[1] - line.a[1], l = Math.hypot(dx, dy), points: XY[] = [P[0]], us: number[] = [0];
   for (let i = 0; i < n; i++) {
-    const a = P[i], b = P[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const a = P[i], b = P[i + 1], L = dist2(b, a);
     if (l > 0 && L > 0) {
       const sa = (dx * (a[1] - line.a[1]) - dy * (a[0] - line.a[0])) / l, sb = (dx * (b[1] - line.a[1]) - dy * (b[0] - line.a[0])) / l;
       // (Along the line's own length, not its extension: the chord's middle projects within it.)
@@ -354,7 +354,7 @@ export interface Half { from: number; to: number; edge: number; twin: number; ne
 export const halves = (s: CurveSegment2): CurveSegment2[] => {
   if (s.kind === 'arc' && Math.abs(s.sweep) > Math.PI + 1e-12) return [{ ...s, sweep: s.sweep / 2 }, { ...s, t0: s.t0 + s.sweep / 2, sweep: s.sweep / 2 }];
   // A closed parametric curve becomes two pieces.
-  if (s.kind === 'curve') { const a = segStart(s), b = segEnd(s); if (Math.hypot(a[0] - b[0], a[1] - b[1]) <= 1e-9 * (1 + Math.abs(a[0]) + Math.abs(a[1]))) { const m = (s.t0 + s.t1) / 2; return [{ ...s, t1: m }, { ...s, t0: m }]; } }
+  if (s.kind === 'curve') { const a = segStart(s), b = segEnd(s); if (dist2(a, b) <= 1e-9 * (1 + Math.abs(a[0]) + Math.abs(a[1]))) { const m = (s.t0 + s.t1) / 2; return [{ ...s, t1: m }, { ...s, t0: m }]; } }
   return [s];
 };
 /** The arrangement tolerance for a set of rings. */
@@ -502,10 +502,10 @@ export function tangentOrder(a: CurveSegment2, b: CurveSegment2, relA: number, r
   return Math.abs(k) > 1e-15 ? k : ka - kb;
 }
 /** A segment's length by 64 chords. */
-function segLength(g: CurveSegment2): number { let l = 0, p = segAt(g, 0); for (let i = 1; i <= 64; i++) { const q = segAt(g, i / 64); l += Math.hypot(q[0] - p[0], q[1] - p[1]); p = q; } return l; }
+function segLength(g: CurveSegment2): number { let l = 0, p = segAt(g, 0); for (let i = 1; i <= 64; i++) { const q = segAt(g, i / 64); l += dist2(q, p); p = q; } return l; }
 /** The point L along a segment from its start (by 64 chords, linearly between them). */
 function pointAlong(g: CurveSegment2, L: number): XY {
   let acc = 0, p = segAt(g, 0);
-  for (let i = 1; i <= 64; i++) { const q = segAt(g, i / 64), d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (acc + d >= L && d > 0) { const t = (L - acc) / d; return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]; } acc += d; p = q; }
+  for (let i = 1; i <= 64; i++) { const q = segAt(g, i / 64), d = dist2(q, p); if (acc + d >= L && d > 0) { const t = (L - acc) / d; return lerp2(p, q, t); } acc += d; p = q; }
   return p;
 }

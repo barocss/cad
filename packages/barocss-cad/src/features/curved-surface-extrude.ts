@@ -7,7 +7,7 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { revolveProfile } from './revolve.js';
 import { evaluateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross } from '../core/vec3.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 
@@ -197,7 +197,7 @@ function normalizeFrame(frame: SketchPlaneFrame | undefined, direction: Point | 
     throw new BrepError('INPUT', 'PARAMETER: sketch frame uAxis and vAxis must be linearly independent');
   }
   const vAxis = unit(vRaw);
-  const normal = f.normal ? unit(f.normal) : unit(cross(uAxis, vAxis));
+  const normal = f.normal ? unit(f.normal) : unitCross(uAxis, vAxis);
   const dir = direction ? unit(direction) : normal;
   return { origin: f.origin, uAxis, vAxis, normal, dir };
 }

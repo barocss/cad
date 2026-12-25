@@ -3,7 +3,7 @@
 //
 // Layer 2 (brep/) pure analytic geometry module — zero upward imports from features/ or part/.
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, neg, unitCross, div3, lenSq, reject3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { AnalyticConeDescriptor } from './analytic-descriptor.js';
 import { facesOf, regionRings } from './analytic-boolean.js';
@@ -17,6 +17,10 @@ import {
   locateInRegion, regionBox, regionInteriorPoint, segAt,
   type CurveRegion2, type CurveSegment2, type XY,
 } from './curved-arrangement.js';
+
+import { addToMapSet } from '../core/kernel-ssot-utils.js';
+
+import { isNurbsFace } from './brep-core.js';
 
 export type EmbossWrapRefusalCode =
   | 'EMBOSS_WRAP_INVALID_INPUT'
@@ -146,8 +150,8 @@ function wrapAngleNear(angle: number, reference: number): number {
 function buildOrthonormalPerp(axis: Point): { readonly e1: Point; readonly e2: Point } {
   const a = unit(axis);
   const seed: Point = Math.abs(a[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit(subScaled(seed, a, dot(seed, a)));
-  const e2 = unit(cross(a, e1));
+  const e1 = unit(reject3(seed, a));
+  const e2 = unitCross(a, e1);
   return { e1, e2 };
 }
 
@@ -217,9 +221,7 @@ function buildFaceAdjacency(brep: Brep, tol: number): FaceAdjacencyEdge[] {
   for (const ce of brep.coedges) {
     const fi = loopFace.get(ce.loop);
     if (fi === undefined) continue;
-    let s = edgeFaces.get(ce.edge);
-    if (!s) { s = new Set(); edgeFaces.set(ce.edge, s); }
-    s.add(fi);
+    addToMapSet(edgeFaces, ce.edge, fi);
   }
 
   const out: FaceAdjacencyEdge[] = [];
@@ -237,7 +239,7 @@ function buildFaceAdjacency(brep: Brep, tol: number): FaceAdjacencyEdge[] {
     let isStraight = false;
     let dir: Point = [0, 0, 1];
     if (chordLen > tol * 10) {
-      dir = scale(chord, 1 / chordLen);
+      dir = div3(chord, chordLen);
       isStraight = true;
       for (const f of [0.25, 0.5, 0.75]) {
         const q = ev(u0 + (u1 - u0) * f);
@@ -258,7 +260,7 @@ const inferredConeCache = new WeakMap<Face, AnalyticConeDescriptor | null>();
 
 function coneDescriptorOf(face: Face, tol = 1e-4): AnalyticConeDescriptor | null {
   if (face.analytic?.kind === 'cone') return face.analytic;
-  if (face.analytic || face.surface.kind !== 'surface') return null;
+  if (face.analytic || !isNurbsFace(face)) return null;
   if (inferredConeCache.has(face)) return inferredConeCache.get(face) ?? null;
   const samples = sampleNurbsSurface(face.surface, face.sense, 7);
   const fit = tryFitCone(samples, Math.max(tol, 1e-4));
@@ -287,7 +289,7 @@ function outwardNormalAtFacePoint(face: Face, gf: GFace, pt: Point): Point {
     const perp = subScaled(rel, coneAn.axis, dot(rel, coneAn.axis));
     const rLen = len(perp);
     if (rLen > 1e-12) {
-      const rHat = scale(perp, 1 / rLen);
+      const rHat = div3(perp, rLen);
       return unit(scale(subScaled(scale(rHat, Math.cos(coneAn.halfAngle)), coneAn.axis, Math.sin(coneAn.halfAngle)), coneAn.outward));
     }
   }
@@ -377,9 +379,9 @@ export function resolveEmbossWrapFaces(
       const rel = sub(sk.origin, p3);
       const relDist = len(rel);
       const align = dot(nOut, skN);
-      const facing = relDist > 1e-6 ? dot(nOut, scale(rel, 1 / relDist)) : align;
+      const facing = relDist > 1e-6 ? dot(nOut, div3(rel, relDist)) : align;
       if (facing > 0.25 || (relDist <= 1e-4 && Math.abs(align) > 0.7)) {
-        const perp = subScaled(rel, skN, dot(rel, skN));
+        const perp = reject3(rel, skN);
         candidates.push({ idx: i, distScore: len(perp) + 0.05 * relDist });
       }
     }
@@ -658,7 +660,7 @@ export function buildEmbossWrapChart(
       const pin = regionInteriorPoint(gf.region);
       const pRef = pin ? to3(gf, pin) : pts[0];
       const relRef = sub(pRef, apex);
-      const rvRef = subScaled(relRef, axis, dot(relRef, axis));
+      const rvRef = reject3(relRef, axis);
       const thRef = wrapAngleNear(Math.atan2(dot(rvRef, e2), dot(rvRef, e1)), theta0);
 
       let sMin = Infinity, sMax = -Infinity, vMin = Infinity, vMax = -Infinity;
@@ -768,7 +770,7 @@ export function buildEmbossWrapChart(
     if (options.sketchPlane?.xAxis) {
       const sx = subScaled(options.sketchPlane.xAxis, nOut, dot(options.sketchPlane.xAxis, nOut));
       if (len(sx) > 1e-6) {
-        vAxis = unit(cross(nOut, unit(sx)));
+        vAxis = unitCross(nOut, unit(sx));
       }
     }
     if (!vAxis) {
@@ -862,7 +864,7 @@ export function buildEmbossWrapChart(
 
     if (gf.surf.kind === 'plane') {
       const nOut = outwardNormalAtFacePoint(brep.faces[bi], gf, anchorPointOnFace ?? pts[0]);
-      const uAxis = unit(cross(vAxis!, nOut));
+      const uAxis = unitCross(vAxis!, nOut);
       let originV0: Point;
       let s0 = anchorS;
       if (anchorPointOnFace) {
@@ -1158,11 +1160,11 @@ function pointNearAnyPolyline3D(p: Point, polylines: readonly (readonly Point[])
     for (let i = 0; i < poly.length - 1; i++) {
       const a = poly[i], b = poly[i + 1];
       const ab = sub(b, a);
-      const vv = dot(ab, ab);
+      const vv = lenSq(ab);
       const t = vv > 1e-24 ? clamp(dotSub(p, a, ab) / vv, 0, 1) : 0;
       const proj = addScaled(a, ab, t);
       const d = sub(p, proj);
-      if (dot(d, d) <= tolSq) return true;
+      if (lenSq(d) <= tolSq) return true;
     }
   }
   return false;

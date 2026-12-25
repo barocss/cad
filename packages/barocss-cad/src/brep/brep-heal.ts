@@ -1,4 +1,4 @@
-import { add, cross, dist, dot, len, scale, sub, subScaled, dotSub, triCross } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, subScaled, dotSub, triCross, div3 } from '../core/vec3.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { Point, Surface } from '../types.js';
 import {
@@ -10,21 +10,7 @@ import {
   type AnalyticSurfaceDescriptor,
   type AnalyticSurfaceKind,
 } from './analytic-descriptor.js';
-import {
-  BrepError,
-  checkBrep,
-  growEdgeTolerance,
-  growVertexTolerance,
-  type Brep,
-  type BrepBody,
-  type BrepCheckReport,
-  type BrepCoedge,
-  type BrepEdge,
-  type BrepFace,
-  type BrepLoop,
-  type BrepShell,
-  type BrepVertex,
-} from './brep-core.js';
+import { assertBrepShape, BrepError, checkBrep, growEdgeTolerance, growVertexTolerance, type Brep, type BrepBody, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepShell, type BrepVertex, forEachFaceCoedge, brepInput, isForward } from './brep-core.js';
 import {
   sampleNurbsSurface,
   tryFitPlane,
@@ -34,7 +20,7 @@ import {
   tryFitTorus,
 } from './brep-heal-fit.js';
 import { findDisjointRoot, measureEdgePairGap, stitchOpenBoundaryGapsPass, unionDisjointVertices } from './brep-heal-stitch.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface AnalyticSimplificationOptions {
   readonly toleranceMM?: number;
@@ -174,12 +160,7 @@ function detectSplitCylinderPairs(
     const coedge = brep.coedges[i];
     const faceId = loopToFace.get(coedge.loop);
     if (!faceId) continue;
-    let set = edgeToFaces.get(coedge.edge);
-    if (!set) {
-      set = new Set<string>();
-      edgeToFaces.set(coedge.edge, set);
-    }
-    set.add(faceId);
+    addToMapSet(edgeToFaces, coedge.edge, faceId);
   }
 
   const pairEdges = new Map<string, string[]>();
@@ -191,12 +172,7 @@ function detectSplitCylinderPairs(
         const a = ids[i] < ids[j] ? ids[i] : ids[j];
         const b = ids[i] < ids[j] ? ids[j] : ids[i];
         const key = `${a}\0${b}`;
-        let list = pairEdges.get(key);
-        if (!list) {
-          list = [];
-          pairEdges.set(key, list);
-        }
-        list.push(edgeId);
+        appendToMapArray(pairEdges, key, edgeId);
       }
     }
   }
@@ -366,7 +342,7 @@ function estimateFaceSliverMetrics(
         const span = t1 - t0;
         for (let s = 0; s < samplesPerEdge; s++) {
           const frac = s / samplesPerEdge;
-          const t = coedge.sense === 'forward' ? t0 + span * frac : t1 - span * frac;
+          const t = isForward(coedge) ? t0 + span * frac : t1 - span * frac;
           polygon.push(evaluateCurve(edge.curve, t));
         }
       }
@@ -404,7 +380,7 @@ function inspectBrepHealthWithReport(
   const edgeUseCount = new Map<string, number>();
   for (let i = 0; i < brep.coedges.length; i++) {
     const edgeId = brep.coedges[i].edge;
-    edgeUseCount.set(edgeId, (edgeUseCount.get(edgeId) ?? 0) + 1);
+    incMapCount(edgeUseCount, edgeId);
   }
 
   let openBoundaryEdgeCount = 0;
@@ -686,8 +662,7 @@ function mergeCoincidentAndSnapVerticesPass(
         kept.push(v);
         remap.set(v.id, v.id);
         const k = cellKey(ix, iy, iz);
-        const bucket = grid.get(k);
-        if (bucket) bucket.push(ki); else grid.set(k, [ki]);
+        appendToMapArray(grid, k, ki);
       }
     }
   } else {
@@ -711,10 +686,8 @@ function mergeCoincidentAndSnapVerticesPass(
     const [t0, t1] = curveDomain(e.curve);
     const p0 = evaluateCurve(e.curve, t0);
     const p1 = evaluateCurve(e.curve, t1);
-    const l0 = endpointsByVertex.get(e.vertices[0]);
-    if (l0) l0.push(p0); else endpointsByVertex.set(e.vertices[0], [p0]);
-    const l1 = endpointsByVertex.get(e.vertices[1]);
-    if (l1) l1.push(p1); else endpointsByVertex.set(e.vertices[1], [p1]);
+    appendToMapArray(endpointsByVertex, e.vertices[0], p0);
+    appendToMapArray(endpointsByVertex, e.vertices[1], p1);
   }
 
   const snappedVertices = kept.map(v => {
@@ -771,7 +744,7 @@ function distanceToSurfaceApprox(surface: Surface, p: Point): number | null {
     const n = cross(u, v);
     const nl = len(n);
     if (nl > 1e-12 && dist(p11, add(p10, v)) <= 1e-9 * Math.max(1, len(u), len(v))) {
-      return Math.abs(dotSub(p, p00, scale(n, 1 / nl)));
+      return Math.abs(dotSub(p, p00, div3(n, nl)));
     }
   }
   // General NURBS surface: coarse 12x12 grid + damped coordinate descent
@@ -813,17 +786,9 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
   const coedgeById = indexById(brep.coedges);
   const loopById = indexById(brep.loops);
   for (const face of brep.faces) {
-    for (const lid of face.loops) {
-      const lp = loopById.get(lid);
-      if (!lp) continue;
-      for (const cid of lp.coedges) {
-        const ce = coedgeById.get(cid);
-        if (!ce) continue;
-        let list = facesByEdge.get(ce.edge);
+    forEachFaceCoedge(face, loopById, coedgeById, ce => { let list = facesByEdge.get(ce.edge);
         if (!list) { list = []; facesByEdge.set(ce.edge, list); }
-        if (!list.includes(face)) list.push(face);
-      }
-    }
+        if (!list.includes(face)) list.push(face); });
   }
 
   let changed = false;
@@ -868,10 +833,8 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
       const [t0, t1] = curveDomain(edge.curve);
       const p0 = evaluateCurve(edge.curve, t0);
       const p1 = evaluateCurve(edge.curve, t1);
-      const l0 = endpointsByV.get(edge.vertices[0]);
-      if (l0) l0.push(p0); else endpointsByV.set(edge.vertices[0], [p0]);
-      const l1 = endpointsByV.get(edge.vertices[1]);
-      if (l1) l1.push(p1); else endpointsByV.set(edge.vertices[1], [p1]);
+      appendToMapArray(endpointsByV, edge.vertices[0], p0);
+      appendToMapArray(endpointsByV, edge.vertices[1], p1);
     }
     nextVertices = brep.vertices.map(v => {
       if (v.tolerance <= TIGHTEN_TRIGGER || (v.toleranceGrowth && v.toleranceGrowth.length > 0)) return v;
@@ -897,27 +860,10 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
   return { ...brep, edges: nextEdges, vertices: nextVertices };
 }
 
-function assertValidBrepForHeal(brep: unknown, caller: string): asserts brep is Brep {
-  const b = brep as Partial<Brep> | null | undefined;
-  if (
-    !b
-    || typeof b !== 'object'
-    || !Array.isArray(b.bodies)
-    || !Array.isArray(b.shells)
-    || !Array.isArray(b.faces)
-    || !Array.isArray(b.loops)
-    || !Array.isArray(b.coedges)
-    || !Array.isArray(b.edges)
-    || !Array.isArray(b.vertices)
-  ) {
-    throw new BrepError('INPUT', `${caller}: expected a valid B-rep object`);
-  }
-}
-
 export function healBrep(brep: Brep, options: HealBrepOptions = {}): HealBrepResult {
-  assertValidBrepForHeal(brep, 'healBrep');
+  assertBrepShape(brep, 'healBrep: expected a valid B-rep object');
   if (!options || typeof options !== 'object') {
-    throw new BrepError('INPUT', 'healBrep: options must be an object');
+    brepInput('healBrep: options must be an object');
   }
   const stitchToleranceMM = options.stitchToleranceMM ?? 0.05;
   const sliverThresholdMM = options.sliverThresholdMM ?? 0.01;

@@ -11,8 +11,10 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point } from '../types.js';
 import type { CadPartErrorCode } from './part-model.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
-import { midpoint3, len, sub, dot, cross } from '../core/vec3.js';
+import { indexById, indexFieldById, isFiniteNum } from '../core/kernel-ssot-utils.js';
+import { midpoint3, len, sub, dot, cross, div3 } from '../core/vec3.js';
+
+import { isLineCurve, isNurbsFace } from '../brep/brep-core.js';
 
 /** What a stored name looked like (cad-model's rematch.ts `Signature`): an edge straight or not, a face planar or not. */
 export interface CadPartNameSignature {
@@ -31,7 +33,7 @@ type Sig = { kind: CadPartNameSignature['kind']; at: Point; dir: Point | null; r
 /** cad-model's tolerances (rematch.ts): directions within 1°, radii to 1e-6 relative, "clearly" at twice the distance. */
 const SAME_DIRECTION = Math.cos(Math.PI / 180), SAME_RADIUS = 1e-6, CLEARLY_NEARER = 2;
 const KINDS = new Set(['line', 'curve', 'plane', 'curved']);
-const isVec = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(c => typeof c === 'number' && Number.isFinite(c));
+const isVec = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(c => isFiniteNum(c));
 
 /** The names a feature stores, by kind: a fillet's or chamfer's edges, a shell's open faces, a draft's faces. */
 export function storedNames(f: { readonly kind: string } & Record<string, unknown>): { names: readonly string[]; edges: boolean } | null {
@@ -75,7 +77,7 @@ export function expectOf(f: { readonly kind: string } & Record<string, unknown>,
   for (const [name, s] of Object.entries(f.expect as Record<string, unknown>)) {
     if (!used.has(name)) fail('INPUT', `expect names ${name}, which this ${f.kind} does not use`);
     const e = s as Record<string, unknown> | null;
-    if (!e || typeof e !== 'object' || !KINDS.has(e.kind as string) || !isVec(e.at) || !(e.dir === undefined || e.dir === null || isVec(e.dir)) || typeof e.size !== 'number' || !Number.isFinite(e.size) || !(e.radius === undefined || (typeof e.radius === 'number' && Number.isFinite(e.radius))))
+    if (!e || typeof e !== 'object' || !KINDS.has(e.kind as string) || !isVec(e.at) || !(e.dir === undefined || e.dir === null || isVec(e.dir)) || typeof e.size !== 'number' || !Number.isFinite(e.size) || !(e.radius === undefined || (isFiniteNum(e.radius))))
       fail('INPUT', `expect.${name} must be { kind: line | curve | plane | curved, at: [x, y, z], dir?: [x, y, z] | null, size, radius? }`);
     if ((e.kind === 'line' || e.kind === 'curve') !== stored.edges) fail('INPUT', `expect.${name}: ${stored.edges ? 'an edge' : 'a face'}'s kind is ${stored.edges ? 'line or curve' : 'plane or curved'}`);
     out.set(name, { kind: e.kind as Sig['kind'], at: [...(e.at as number[])] as unknown as Point, dir: isVec(e.dir) ? [...e.dir] as unknown as Point : null, ...(e.radius !== undefined ? { radius: e.radius as number } : {}) });
@@ -99,7 +101,7 @@ export function edgeSignatures(brep: Brep): Map<string, Sig> {
   const point = indexFieldById(brep.vertices, 'point'), groups = new Map<string, { straight: boolean; ends: Point[] }>();
   for (const e of brep.edges) {
     if (!e.name) continue;
-    const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2, g = groups.get(e.name) ?? { straight, ends: [] };
+    const straight = isLineCurve(e.curve), g = groups.get(e.name) ?? { straight, ends: [] };
     g.straight &&= straight; g.ends.push(point.get(e.vertices[0])!, point.get(e.vertices[1])!); groups.set(e.name, g);
   }
   const out = new Map<string, Sig>();
@@ -108,7 +110,7 @@ export function edgeSignatures(brep: Brep): Map<string, Sig> {
     if (g.straight) { let best = -1; for (let i = 0; i < g.ends.length; i++) for (let j = i + 1; j < g.ends.length; j++) { const d = dist(g.ends[i], g.ends[j]); if (d > best) { best = d; a = g.ends[i]; b = g.ends[j]; } } }
     else if (g.ends.length > 2) { const size = Math.max(1, ...g.ends.map(p => Math.hypot(...p))), free = g.ends.filter(p => g.ends.filter(q => dist(p, q) <= 1e-6 * size).length === 1); if (free.length === 2) [a, b] = free; else b = a; }
     const d: Point = sub(b, a), l = Math.hypot(...d);
-    out.set(name, { kind: g.straight ? 'line' : 'curve', at: midpoint3(a, b), dir: g.straight && l > 0 ? [d[0] / l, d[1] / l, d[2] / l] : null });
+    out.set(name, { kind: g.straight ? 'line' : 'curve', at: midpoint3(a, b), dir: g.straight && l > 0 ? div3(d, l) : null });
   }
   return out;
 }
@@ -130,7 +132,7 @@ export function faceSignatures(brep: Brep, nativePlanar = false, logicalFaces?: 
     const planar = mf.kind === 'planar' || (mf.kind === 'facet' && planeOf(face)) || draftedPlane !== undefined;
     const nl = len(n) || 1;
     const radius = planar || mf.kind === 'facet' ? undefined : radiusOf(face);
-    const sig: Sig = { kind: planar ? 'plane' : 'curved', at: (area > 0 ? c.map(x => x / area) : [P[3 * mf.vertexOffset], P[3 * mf.vertexOffset + 1], P[3 * mf.vertexOffset + 2]]) as unknown as Point, dir: draftedPlane ?? (planar ? [n[0] / nl, n[1] / nl, n[2] / nl] : null), ...(radius !== undefined ? { radius } : {}) };
+    const sig: Sig = { kind: planar ? 'plane' : 'curved', at: (area > 0 ? c.map(x => x / area) : [P[3 * mf.vertexOffset], P[3 * mf.vertexOffset + 1], P[3 * mf.vertexOffset + 2]]) as unknown as Point, dir: draftedPlane ?? (planar ? div3(n, nl) : null), ...(radius !== undefined ? { radius } : {}) };
     if (logicalFaces) {
       // Studio stores the centroid of the selected logical face. Its adjacent native pieces share
       // one support and contribute area to that centroid. They are not alternative references.
@@ -174,7 +176,7 @@ function planeOf(face: BrepFace): boolean { try { return faceGeometry(face).kind
 /** A round face's radius, as cad-model's display reads it: a cylinder's, or a sphere's (a profile arc centred on its axis). */
 function radiusOf(face: BrepFace): number | undefined {
   try { const g = faceGeometry(face); if (g.kind === 'cylinder') return g.r; } catch { /* a general surface */ }
-  if (face.surface.kind !== 'surface') return undefined;
+  if (!isNurbsFace(face)) return undefined;
   const r = revolutionOf(face.surface, 100);
   return r?.profile.kind === 'arc' && Math.abs(r.profile.c[0]) < 1e-9 * (1 + r.profile.r) ? r.profile.r : undefined;
 }

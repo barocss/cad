@@ -2,7 +2,7 @@
 // 1. Curvature-exceeding offset collapse & sliver-fillet collapse (r - t < 0.01 mm) without false refusals.
 // 2. Pairwise offset-surface SSI local self-intersection diagnostics, inverted-loop pruning & inner-shell verification.
 // 3. 2D-curved extrusion (ellipse/spline/equation-curve) & multi-face-removed thick-wall shell routing.
-import { BrepError, checkBrep, isFacetFace, loopVectorArea, loopWindsInDomain, type Brep, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, loopVectorArea, loopWindsInDomain, type Brep, type BrepFace, type BrepLoop, isLineCurve, brepEdgeMaps } from '../brep/brep-core.js';
 import { isAbortError, withOperationDeadline } from '../core/cancel.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { withCavities } from '../brep/brep-glue.js';
@@ -11,7 +11,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
-import { classifyUvLoopOrientation, indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { classifyUvLoopOrientation, indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { cross, dot, len, sub, unit, dist, dist2, clamp, neg } from '../core/vec3.js';
 import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js';
@@ -375,7 +375,7 @@ export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopIn
           const edge = co ? edgeById.get(co.edge) : undefined;
           if (!co || !edge) continue;
           const curve = edge.curve;
-          if (curve.degree === 1 && curve.controlPoints.length === 2) {
+          if (isLineCurve(curve)) {
             const p = curve.controlPoints[co.sense === 'forward' ? 0 : 1];
             const d = sub(p, plane.origin);
             uvPts.push([dot(d, e1), dot(d, e2)]);
@@ -418,7 +418,7 @@ export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopIn
             continuousInUv = false;
             break;
           }
-          const segSamples = pc.degree === 1 && pc.controlPoints.length === 2 ? 1 : 8;
+          const segSamples = isLineCurve(pc) ? 1 : 8;
           for (let k = 0; k < segSamples; k++) {
             const frac = k / segSamples;
             const t = co!.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
@@ -768,7 +768,7 @@ function parseCapLoop2D(
     const p1 = evaluateCurve(curve, t1);
     const s = c.sense === 'forward' ? p0 : p1;
     const e = c.sense === 'forward' ? p1 : p0;
-    if (curve.degree === 1 && curve.controlPoints.length === 2) {
+    if (isLineCurve(curve)) {
       segs.push({ kind: 'line', a: to2(s), b: to2(e), tag });
       continue;
     }
@@ -886,16 +886,13 @@ function tryPrismaticSectionErodeShell(
   const e2 = cross(axis, e1);
   const to2 = (p: Point): XY => [dot(p, e1), dot(p, e2)];
 
-  const loops = indexById(body.loops);
-  const coedges = indexById(body.coedges);
-  const edges = indexById(body.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(body);
   const facesOfEdge = new Map<string, BrepFace[]>();
   for (const f of body.faces) {
     for (const lid of f.loops) {
       for (const cid of loops.get(lid)!.coedges) {
         const eid = coedges.get(cid)!.edge;
-        const list = facesOfEdge.get(eid);
-        if (list) list.push(f); else facesOfEdge.set(eid, [f]);
+        appendToMapArray(facesOfEdge, eid, f);
       }
     }
   }

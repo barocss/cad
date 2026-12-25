@@ -17,7 +17,7 @@ import {
   type GcsOrientationBarrier2,
   type HomotopyDimensionEntry,
 } from './gcs-inversion-barrier.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, dist2 } from '../core/vec3.js';
 
 export type { GcsInversionReport2, GcsOrientationBarrier2 } from './gcs-inversion-barrier.js';
 
@@ -1168,7 +1168,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       if (!(targetDist > 1e-9) || idA === idB) return;
       const pA = readPointXY(layout, ptFallbackMap, x, idA);
       const pB = readPointXY(layout, ptFallbackMap, x, idB);
-      if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) >= 1e-9) return;
+      if (dist2(pB, pA) >= 1e-9) return;
       const gxB = layout.ptX.get(idB);
       const gxA = layout.ptX.get(idA);
       const targetGx = gxB !== undefined ? gxB : gxA;

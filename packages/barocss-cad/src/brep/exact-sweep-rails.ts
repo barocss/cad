@@ -1,4 +1,4 @@
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, div3, reject3 } from '../core/vec3.js';
 import { ExtrudedProfileLimits } from './profile-loop-core.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
@@ -27,7 +27,7 @@ export function circularPath(path: Curve, refuse: Refuse) {
 export function circularSpan(start: Point, middle: Point, end: Point, weight: number, tolerance: number) {
   const halfChord = scale(sub(end, start), 0.5), a = len(halfChord);
   if (a <= tolerance) return;
-  const chordDirection = scale(halfChord, 1 / a);
+  const chordDirection = div3(halfChord, a);
   const fromMidpoint = sub(sub(middle, start), halfChord);
   const alongChord = dot(fromMidpoint, chordDirection);
   const perpendicular = subScaled(fromMidpoint, chordDirection, alongChord), h = len(perpendicular);
@@ -46,7 +46,7 @@ export function circularSpan(start: Point, middle: Point, end: Point, weight: nu
   const circularHeight = h > a && deviation(a) <= tolerance ? a : clamp(h, minHeight, maxHeight);
   if (deviation(circularHeight) > tolerance) return;
 
-  const heightDirection = scale(perpendicular, 1 / h);
+  const heightDirection = div3(perpendicular, h);
   const toCentre = subScaled(halfChord, heightDirection, a * (a / circularHeight));
   const tangent = unit(addScaled(halfChord, heightDirection, circularHeight));
   const angle = circularHeight === maxHeight ? 2 * Math.PI / 3 : 2 * Math.atan2(circularHeight, a);
@@ -72,8 +72,8 @@ export function closedCircularPath(path: Curve, refuse: Refuse) {
   // The first and third quadrant vertices are opposite on the diameter. Work relative to the first pole.
   const toCentre = scale(relative[4], 0.5), radial = neg(toCentre), radius = len(radial);
   if (!(radius > tolerance)) return unsupported();
-  const e0 = scale(radial, 1 / radius), side = sub(relative[2], toCentre);
-  const transverse = subScaled(side, e0, dot(side, e0));
+  const e0 = div3(radial, radius), side = sub(relative[2], toCentre);
+  const transverse = reject3(side, e0);
   if (!(len(transverse) > tolerance)) return unsupported();
   const tangent = unit(transverse), nextRadial = scale(tangent, radius);
   const quadrants = [radial, nextRadial, neg(radial), neg(nextRadial), radial];
@@ -89,7 +89,7 @@ export function closedCircularPath(path: Curve, refuse: Refuse) {
     if (poleError + weightError > tolerance) return unsupported();
     const departure = dir3(relative[i + 1], relative[i]), arrival = dir3(relative[i + 2], relative[i + 1]);
     // The canonical arrival is −a/R, also the next canonical departure, including at the closed seam.
-    if (dist(departure, scale(b, 1 / radius)) > angularTolerance
+    if (dist(departure, div3(b, radius)) > angularTolerance
       || len(addScaled(arrival, a, 1 / radius)) > angularTolerance) return open();
   }
   return { start, tangent, toCentre, radius, tolerance };
@@ -104,7 +104,7 @@ export function joinedCircularSpans(path: Curve, tolerance: number) {
   const origin: Point = [0, 0, 0];
   const halfChord = scale(end, 0.5), a = len(halfChord);
   if (a <= tolerance) return undefined;
-  const chordDirection = scale(halfChord, 1 / a);
+  const chordDirection = div3(halfChord, a);
   const midpoint = (a: Point, b: Point, c: Point, w: number) => scale(addScaled(add(a, c), b, 2 * w), 0.5 / (1 + w));
   // Use the largest sagitta of the join and two span midpoints to condition the circle recovery.
   let along = 0, height = 0, sagitta = origin;
@@ -114,14 +114,14 @@ export function joinedCircularSpans(path: Curve, tolerance: number) {
     if (y > height) { along = x; height = y; sagitta = perpendicular; }
   }
   if (height <= tolerance) return undefined;
-  const heightDirection = scale(sagitta, 1 / height), axis = unit(cross(heightDirection, chordDirection));
+  const heightDirection = div3(sagitta, height), axis = unitCross(heightDirection, chordDirection);
   const centreHeight = ((along - a) * (along + a) + height * height) / (2 * height);
   const rawAngle = 2 * Math.atan2(a, -centreHeight);
 
   const fit = (angle: number) => {
     const toCentre = subScaled(halfChord, heightDirection, a / Math.tan(angle / 2));
-    const radial0 = neg(toCentre), radius = len(radial0), tangent = unit(cross(axis, radial0));
-    const relativeJoin = sub(join, toCentre), x = dot(relativeJoin, scale(radial0, 1 / radius)), y = dot(relativeJoin, tangent);
+    const radial0 = neg(toCentre), radius = len(radial0), tangent = unitCross(axis, radial0);
+    const relativeJoin = sub(join, toCentre), x = dot(relativeJoin, div3(radial0, radius)), y = dot(relativeJoin, tangent);
     const joinAngle = Math.atan2(y, x);
     if (!(joinAngle > 0 && joinAngle < angle)) return undefined;
     const radialJoin = scale(addScaled(scale(radial0, x / radius), tangent, y), radius / Math.hypot(x, y));
@@ -166,7 +166,7 @@ export function straightSpan(path: Curve, refuse: Refuse) {
     const midpointError = subScaled(sub(controlPoints[1], start), chord, 0.5);
     if (len(midpointError) > 2 * tolerance) return unsupported();
   }
-  return { start, tangent: scale(chord, 1 / length), length };
+  return { start, tangent: div3(chord, length), length };
 }
 
 export function linearSpan(start: Point, middle: Point, end: Point) {
@@ -237,7 +237,7 @@ export function tangentLineArcLine(path: Curve, refuse: Refuse) {
   const arc = circularSpan(join, arcPole, arcEnd, weights[3] / weight, tolerance);
   if (!arc) return unsupported();
   const { tangent, toCentre, angle } = arc;
-  const inward = unit(subScaled(toCentre, tangent, dot(toCentre, tangent)));
+  const inward = unit(reject3(toCentre, tangent));
   const exit = unit(addScaled(scale(tangent, Math.cos(angle)), inward, Math.sin(angle)));
   const extent = geometryScaleMM(poles);
   if (!tangentMatches(lead, tangent, sub(arcPole, join), extent, tolerance)
@@ -293,7 +293,7 @@ export function perpendicularQuarterPair(path: Curve, refuse: Refuse) {
   const n1 = inward(first), n2 = inward(second);
   const forward = addScaled(scale(first.tangent, Math.cos(first.angle)), n1, Math.sin(first.angle));
   if ([unit(lead), unit(tail), second.tangent].some(tangent => dist(forward, tangent) > angular)
-    || Math.abs(dot(unit(cross(first.tangent, n1)), unit(cross(second.tangent, n2)))) > angular) return;
+    || Math.abs(dot(unitCross(first.tangent, n1), unitCross(second.tangent, n2))) > angular) return;
   return { first: { ...first, tolerance }, second: { ...second, tolerance } };
 }
 

@@ -5,7 +5,9 @@ import type { CylindricalWrapWallReferenceResult } from './cylindrical-wrap-sour
 import { certifyCylindricalCapCycle, type WallCycleSpan } from './cylindrical-wrap-wall-cycle.js';
 import { ReferenceProofContext, closedReferenceFailure as fail, referenceSameNumbers as same, referenceEntity as entity } from './cylindrical-wrap-reference-context.js';
 
-function opposite(sense: 'forward' | 'reversed'): 'forward' | 'reversed' { return sense === 'forward' ? 'reversed' : 'forward'; }
+import { flipSense, isNurbsFace, isForward } from '../brep/brep-core.js';
+
+function opposite(sense: 'forward' | 'reversed'): 'forward' | 'reversed' { return flipSense(sense); }
 function unitLine(curve: Curve | null, first: Point, last: Point, ctx: ReferenceProofContext): void {
   ctx.direct(3); if (!curve || curve.degree !== 1 || curve.controlPoints.length !== 2) fail('SUPPORT', 'a complete unit-domain boundary line is required');
   same(curve.knots, [0, 0, 1, 1], ctx); same(curve.weights, [1, 1], ctx); same(curve.controlPoints[0], first, ctx); same(curve.controlPoints[1], last, ctx);
@@ -13,7 +15,7 @@ function unitLine(curve: Curve | null, first: Point, last: Point, ctx: Reference
 /** Pure affine-net theorem. Source identity and fresh boundary residuals are proved by the caller. */
 export function certifyAffineReferenceCap(face: BrepFace, z: number, top: boolean, ctx: ReferenceProofContext) {
   const s = face.surface; ctx.direct(8);
-  if (!Number.isFinite(z) || s.kind !== 'surface' || s.degreeU !== 1 || s.degreeV !== 1 || s.controlPoints.length !== 2 || s.weights.length !== 2 || face.sense !== 'forward' || face.loops.length !== 1) fail('SUPPORT', 'the original outward affine cap is required');
+  if (!Number.isFinite(z) || s.kind !== 'surface' || s.degreeU !== 1 || s.degreeV !== 1 || s.controlPoints.length !== 2 || s.weights.length !== 2 || !isForward(face) || face.loops.length !== 1) fail('SUPPORT', 'the original outward affine cap is required');
   same(s.knotsU, [0, 0, 1, 1], ctx); same(s.knotsV, [0, 0, 1, 1], ctx);
   for (let i = 0; i < 2; i++) {
     ctx.direct(1); if (s.controlPoints[i].length !== 2) fail('SUPPORT', 'a full two-column cap is required'); same(s.weights[i], [1, 1], ctx);
@@ -163,8 +165,8 @@ export function certifyWrappedReferenceClosure(parent: CylindricalWrapWallRefere
   for (const piece of pieces) sideFaces.add(piece.sideFace);
   let outer: BrepFace | undefined;
   for (const face of b.faces) { ctx.structure(3); if (!sourceFaces.has(face.id) && !sideFaces.has(face.id)) { if (outer) fail('SUPPORT', 'one outer reference face is required'); outer = face; } }
-  if (!outer || outer.surface.kind !== 'surface') fail('SUPPORT', 'the actual outer quarter is missing');
-  outerSurface(outer.surface, source.quarter, ctx); ctx.direct(2); if (outer.sense !== 'forward' || outer.loops.length !== 1) fail('SUPPORT', 'the outer quarter must retain one positive boundary');
+  if (!outer || !isNurbsFace(outer)) fail('SUPPORT', 'the actual outer quarter is missing');
+  outerSurface(outer.surface, source.quarter, ctx); ctx.direct(2); if (!isForward(outer) || outer.loops.length !== 1) fail('SUPPORT', 'the outer quarter must retain one positive boundary');
   const target = entity(b.faces, source.face.id, ctx); ctx.direct(1); if (target.loops.length !== 2) fail('SUPPORT', 'the retained source face must have its original loop and one rectangular hole');
   const sides: { face: string; boundary: string; baseToReferenceL1: SectionFraction }[] = [], modelErrors = new Map<string, SectionRational>();
   for (const face of source.brep.faces) modelErrors.set(face.id, caps.caps.includes(face.id) ? ctx.read(caps.boundaryAndInteriorToSourceL1) : ctx.q.rat(0n));
@@ -180,10 +182,10 @@ export function certifyWrappedReferenceClosure(parent: CylindricalWrapWallRefere
     if (assigned.has(boundary)) fail('SUPPORT', 'each rectangle side must occur once'); assigned.add(boundary);
     const base = useOnFace(b, piece.baseEdge, source.face.id, ctx), outside = useOnFace(b, piece.outerEdge, outer.id, ctx), side = entity(b.faces, piece.sideFace, ctx);
     unitLine(base.pcurve, [a[0], a[1], 0], [c[0], c[1], 0], ctx); unitLine(outside.pcurve, [a[0], a[1], 0], [c[0], c[1], 0], ctx);
-    ctx.direct(4); if (base.sense !== 'reversed' || outside.sense !== 'forward' || side.sense !== 'forward' || side.loops.length !== 1) fail('SUPPORT', 'hole, outer and side uses must retain the proved reference orientation');
+    ctx.direct(4); if (base.sense !== 'reversed' || !isForward(outside) || !isForward(side) || side.loops.length !== 1) fail('SUPPORT', 'hole, outer and side uses must retain the proved reference orientation');
     const hole = entity(b.loops, base.loop, ctx); ctx.direct(1); if (hole.kind !== 'inner') fail('SUPPORT', 'the actual source rectangle must be the retained inner boundary');
     const baseOnSide = useOnFace(b, piece.baseEdge, side.id, ctx), outerOnSide = useOnFace(b, piece.outerEdge, side.id, ctx);
-    ctx.direct(4); if (baseOnSide.sense !== 'forward' || outerOnSide.sense !== 'reversed' || base.twin !== baseOnSide.id || outside.twin !== outerOnSide.id) fail('SUPPORT', 'the same reference base and outer edges must join the actual sides');
+    ctx.direct(4); if (!isForward(baseOnSide) || outerOnSide.sense !== 'reversed' || base.twin !== baseOnSide.id || outside.twin !== outerOnSide.id) fail('SUPPORT', 'the same reference base and outer edges must join the actual sides');
     const error = ctx.read(piece.binding.baseError), model = ctx.q.mul(error, ctx.q.integer(2)); ctx.check(); modelErrors.set(side.id, model);
     sides.push({ face: side.id, boundary, baseToReferenceL1: ctx.text(error) });
   }

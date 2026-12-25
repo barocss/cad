@@ -2,7 +2,7 @@
 // Iteratively recognizes and removes small holes, fillets, chamfers, pockets, and bosses
 // for FEA/CAE meshing, STEP lightweighting, and IP protection while honoring protected faces
 // and rolling back any step that would break B-rep manifold validity.
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, brepEdgeMaps } from '../brep/brep-core.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import {
   deleteFacesAndHeal,
@@ -10,7 +10,7 @@ import {
   type DirectFeatureKind,
   type RecognizedDirectFeature,
 } from './direct-modeling.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export interface DefeatureOptions {
   readonly id?: string;
@@ -228,9 +228,7 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
       eligibleFeats.push(feat);
     }
 
-    const loopById = indexById(current.loops);
-    const coedgeById = indexById(current.coedges);
-    const edgeById = indexById(current.edges);
+    const { loops: loopById, coedges: coedgeById, edges: edgeById } = brepEdgeMaps(current);
     const faceVerts = new Map<string, Set<string>>();
     const faceIdByName = new Map<string, string>();
     for (const f of current.faces) {
@@ -277,9 +275,7 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
     const groupedMap = new Map<number, RecognizedDirectFeature[]>();
     for (let i = 0; i < eligibleFeats.length; i++) {
       const r = ufFind(i);
-      let grp = groupedMap.get(r);
-      if (!grp) { grp = []; groupedMap.set(r, grp); }
-      grp.push(eligibleFeats[i]);
+      appendToMapArray(groupedMap, r, eligibleFeats[i]);
     }
     const units: DefeatureUnit[] = [];
     for (const grp of groupedMap.values()) {

@@ -1,11 +1,13 @@
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionRational, type SectionFraction } from '../section-rational-internal.js';
 import type { Part } from '../part/part-model.js';
 import type { Surface } from '../types.js';
 import { buildCylindricalWrapUVSource, type CylindricalWrapUVSource } from './cylindrical-wrap-source.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 type R = SectionRational;
 interface Interval { readonly lo: bigint; readonly hi: bigint }
@@ -51,7 +53,7 @@ function fail(code: FormalPadMassCode, detail: string): never { throw kernelRefu
 export function isFormalPadMassError(error: unknown): error is FormalPadMassError { try { return isFrom<FormalPadMassCode>(error, SOURCE); } catch { return false; } }
 function wrap(code: FormalPadMassCode, detail: string): never { return fail(code, detail); }
 function exactFailure(code: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return fail(code, detail); }
-const OWN: OwnSnapshotSpec<FormalPadMassCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isFormalPadMassError };
+const OWN: OwnSnapshotSpec<FormalPadMassCode> = standardOwnSpec(fail, isFormalPadMassError);
 
 class Context {
   readonly q = new SectionRationalContext(exactFailure);
@@ -101,7 +103,7 @@ class Context {
   round(value: R): Interval { const n = this.mulInteger(value.n, SCALE); return { lo: this.floor(n, value.d), hi: this.ceil(n, value.d) }; }
 }
 function exactRecord(value: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'exact plain own fields are required');
+  if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'exact plain own fields are required');
   return value as Record<string, unknown>;
 }
 function positive(value: unknown): number { if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) fail('INPUT', 'positive finite density and absolute budgets are required'); return value; }
@@ -116,7 +118,7 @@ function numbers(value: unknown, count: number, positiveOnly: boolean): number[]
 }
 function optionsSnapshot(value: FormalPadMassOptions): FormalPadMassOptions {
   const copy = ownSnapshot(value, false, OWN) as Record<string, unknown>;
-  if (!copy || typeof copy !== 'object' || Array.isArray(copy)) fail('INPUT', 'plain own mass options are required');
+  if (!isPlainRecord(copy)) fail('INPUT', 'plain own mass options are required');
   const fields = Object.hasOwn(copy, 'maxOperations') ? ['id', 'density', 'budgets', 'maxOperations'] : ['id', 'density', 'budgets'];
   exactRecord(copy, fields);
   if (typeof copy.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(copy.id)) fail('INPUT', 'a bounded native extraction id is required');

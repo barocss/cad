@@ -11,15 +11,19 @@
 //
 // Extraordinary vertices (valence ≠ 4), n-gons and darts (a crease ending inside the surface) are SD2's (R7,
 // subd-sd2.ts): a Catmull–Clark step, then G1 caps at those vertices; the quads away from them stay exact here.
-import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepFaceInput, brepOuterLoop } from '../brep/brep-core.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildCaps, capKnots, polyMesh, refine, SubdError, type Cap, type PolyMesh } from './subd-sd2.js';
-import { dot as dot3, dist } from '../core/vec3.js';
+import { dot as dot3, dist, clone3 } from '../core/vec3.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
 import { selfIntersections } from '../mesh/mesh-repair.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 export { SubdError } from './subd-sd2.js';
 
@@ -236,9 +240,9 @@ function checkVertices(t: Topo): void {
     const b = f[(s + 1) % 4], e = Math.min(a, b) * t.nv + Math.max(a, b);
     add(edges, a, e); add(edges, b, e);
     if (t.sharp[4 * k + s]) { add(sharpAt, a, e); add(sharpAt, b, e); }
-    if (t.across[4 * k + s] < 0) { boundary.set(a, (boundary.get(a) ?? 0) + 1); boundary.set(b, (boundary.get(b) ?? 0) + 1); }
-    facesAt.set(a, (facesAt.get(a) ?? 0) + 1);
-    if (t.sharp[4 * k + s] + t.sharp[4 * k + (s + 3) % 4] === 1) oneAt.set(a, (oneAt.get(a) ?? 0) + 1);
+    if (t.across[4 * k + s] < 0) { incMapCount(boundary, a); incMapCount(boundary, b); }
+    incMapCount(facesAt, a);
+    if (t.sharp[4 * k + s] + t.sharp[4 * k + (s + 3) % 4] === 1) incMapCount(oneAt, a);
   }));
   for (const [v, es] of edges) {
     const valence = es.size, sh = sharpAt.get(v)?.size ?? 0, open = (boundary.get(v) ?? 0) > 0, faces = facesAt.get(v) ?? 0;
@@ -402,16 +406,16 @@ function assemble(id: string, t: Topo, blocks: Block[], labels: readonly string[
   const vertexIds = new Map<number, string>(), vertices: { id: string; point: Point }[] = [];
   const edges: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [], edgeOf = new Map<number, { id: string; from: number }>();
   const faces: BrepFaceInput[] = [];
-  const vertexAt = (cv: number, p: P3) => { let v = vertexIds.get(cv); if (!v) { v = `${id}_v${cv}`; vertexIds.set(cv, v); vertices.push({ id: v, point: [p[0], p[1], p[2]] }); } return v; };
+  const vertexAt = (cv: number, p: P3) => { let v = vertexIds.get(cv); if (!v) { v = `${id}_v${cv}`; vertexIds.set(cv, v); vertices.push({ id: v, point: clone3(p) }); } return v; };
   blocks.forEach((b, k) => {
     const net = nets[k], K = b.grid[0].length, L = b.grid.length;
     let surface: Surface;
-    if (b.cap) surface = { kind: 'surface', id: `${id}_s${k}`, degreeU: 3, degreeV: 3, knotsU: capKnots(b.cap.tau), knotsV: capKnots(b.cap.tau), controlPoints: b.cap.poles.map(r => r.map(p => [p[0], p[1], p[2]] as Point)), weights: b.cap.poles.map(r => r.map(() => 1)) };
+    if (b.cap) surface = makeSurface(`${id}_s${k}`, 3, 3, capKnots(b.cap.tau), capKnots(b.cap.tau), b.cap.poles.map(r => r.map(p => clone3(p) as Point)), b.cap.poles.map(r => r.map(() => 1)));
     else {
       // The face: the net clamped along u (each v column), then along v (each u row).
       const cols: P3[][] = []; for (let c = 0; c < L + 3; c++) cols.push(clamp(net!.map(row => row[c])));
-      const control: Point[][] = []; for (let a = 0; a < K + 3; a++) control.push(clamp(cols.map(col => col[a])).map(p => [p[0], p[1], p[2]] as Point));
-      surface = { kind: 'surface', id: `${id}_s${k}`, degreeU: 3, degreeV: 3, knotsU: clampedKnots(K), knotsV: clampedKnots(L), controlPoints: control, weights: control.map(r => r.map(() => 1)) };
+      const control: Point[][] = []; for (let a = 0; a < K + 3; a++) control.push(clamp(cols.map(col => col[a])).map(p => clone3(p) as Point));
+      surface = makeSurface(`${id}_s${k}`, 3, 3, clampedKnots(K), clampedKnots(L), control, control.map(r => r.map(() => 1)));
     }
     // Its boundary, counter-clockwise in (u, v): each side in runs that end at a corner of this block or the one across.
     const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
@@ -441,7 +445,7 @@ function assemble(id: string, t: Topo, blocks: Block[], labels: readonly string[
         const list = edgeRuns.get(e.id) ?? []; list.push({ face: k, side, q0: run.cells[0], count: run.cells.length, K, L }); edgeRuns.set(e.id, list);
       }
     }
-    faces.push({ id: `${id}_f${k}`, name: `${id}.${b.cap ? 'cap' : 'patch'}${labels ? labels[b.seed] : b.seed}`, surface, sense: 'forward', loops: [{ kind: 'outer', uses }] });
+    faces.push({ id: `${id}_f${k}`, name: `${id}.${b.cap ? 'cap' : 'patch'}${labels ? labels[b.seed] : b.seed}`, surface, sense: 'forward', loops: [brepOuterLoop(uses)] });
   });
   const open = t.across.some(x => x < 0);
   // A closed body outward: the cage wound inward is turned (its faces reversed).
@@ -454,7 +458,7 @@ function capCurve(cap: Cap, side: number, id: string): Curve {
   for (let a = 0; a < 6; a++) line.push(side === 0 ? P[a][0] : side === 1 ? P[5][a] : side === 2 ? P[5 - a][5] : P[0][5 - a]);
   // (Running back along u or v, the knot sits at 1 − τ.)
   const knots = side < 2 ? capKnots(cap.tau) : capKnots(1 - cap.tau);
-  return { kind: 'curve', id, degree: 3, knots, controlPoints: line.map(p => [p[0], p[1], p[2]] as Point), weights: line.map(() => 1) };
+  return makeCurve(id, 3, knots, line.map(p => clone3(p) as Point), line.map(() => 1));
 }
 /** Whether a face's side ends at a corner of the block across (its neighbour along the side is in another block). */
 function isBlockCorner(t: Topo, blocks: Block[], blockOf: Int32Array, at: Int32Array, p: Placed, side: number): boolean {
@@ -493,5 +497,5 @@ function runCurve(net: P3[][], K: number, L: number, side: number, q0: number, c
   else if (side === 2) for (let a = K + 2; a >= 0; a--) line.push(avg(net[a][L + 2], net[a][L + 1], net[a][L]));
   else for (let c = L + 2; c >= 0; c--) line.push(avg(net[0][c], net[1][c], net[2][c]));
   const poles = clamp(line.slice(q0, q0 + count + 3));
-  return { kind: 'curve', id, degree: 3, knots: clampedKnots(count), controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point), weights: poles.map(() => 1) };
+  return makeCurve(id, 3, clampedKnots(count), poles.map(p => clone3(p) as Point), poles.map(() => 1));
 }

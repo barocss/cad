@@ -1,4 +1,4 @@
-import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepGeometry, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { evaluateSurface } from '../core/math.js';
@@ -13,7 +13,7 @@ import { indexById } from '../core/kernel-ssot-utils.js';
 
 const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const samePoint = (a: Point, b: Point) => a.every((value, axis) => value === b[axis]);
-const startOf = (edge: BrepEdge, use: BrepCoedge) => edge.vertices[use.sense === 'forward' ? 0 : 1];
+const startOf = (edge: BrepEdge, use: BrepCoedge) => edge.vertices[isForward(use) ? 0 : 1];
 const axes = [0, 1, 2] as const;
 type Axis = typeof axes[number];
 type Neighbor = { edge: BrepEdge; twin: BrepCoedge; loop: BrepLoop };
@@ -36,7 +36,7 @@ function restoredLChamfer(outer: readonly SectionLine[], bevel: SectionLine, sha
 }
 
 function nativeLine(curve: Curve): boolean {
-  return curve.degree === 1 && curve.controlPoints.length === 2 && curve.knots.length === 4
+  return isLineCurve(curve) && curve.knots.length === 4
     && curve.knots.every((value, i) => value === (i < 2 ? 0 : 1)) && curve.weights.length === 2 && curve.weights.every(weight => weight === 1);
 }
 
@@ -61,7 +61,7 @@ function exactBevelTrim(brep: Brep, face: BrepFace, corners: readonly Point[]): 
 
 function fullHeightLBevel(brep: Brep, face: BrepFace, bevel: SectionLine, lo: number, hi: number): boolean {
   const { surface } = face, knots = [0, 0, 1, 1];
-  if (face.sense !== 'forward' || face.loops.length !== 1 || surface.kind !== 'surface' || surface.degreeU !== 1 || surface.degreeV !== 1
+  if (!isForward(face) || face.loops.length !== 1 || surface.kind !== 'surface' || surface.degreeU !== 1 || surface.degreeV !== 1
     || surface.controlPoints.length !== 2 || surface.weights.length !== 2
     || !surface.knotsU.every((value, i) => value === knots[i]) || surface.knotsU.length !== 4
     || !surface.knotsV.every((value, i) => value === knots[i]) || surface.knotsV.length !== 4) return false;
@@ -85,12 +85,12 @@ export function healConvexLPrismaticChamferIfAdmitted(solid: PrismaticSolid, bre
   const extent = geometryScaleMM(brep.vertices.map(vertex => vertex.point), lines.flatMap(line => [line.a, line.b]));
   const tolerance = linearToleranceMM(extent), roundoff = 64 * Number.EPSILON * Math.max(1, extent);
   if (!(extent <= CadNumericPolicy.coordinateAbs && slab.z1 - slab.z0 > tolerance)
-    || !fullHeightLBevel(brep, faces[0], bevels[0], slab.z0, slab.z1) || !checkBrep(brep, { strict: true }).valid) return;
+    || !fullHeightLBevel(brep, faces[0], bevels[0], slab.z0, slab.z1) || !checkBrepStrict(brep).valid) return;
   const repaired = restoredLChamfer(lines, bevels[0], sharpEdgeName, tolerance, roundoff);
   if (!repaired) return;
   const healed = brepFromPrismatic({ ...solid, slabs: [{ ...slab, regions: [{ ...region, outer: repaired }] }] }, { id: resultId });
-  const report = checkBrep(healed, { strict: true });
-  if (!report.valid) throw new BrepError('GEOMETRY', `Delete face: the healed L-prism is invalid: ${report.issues[0]}`, report);
+  const report = checkBrepStrict(healed);
+  if (!report.valid) brepGeometry(`Delete face: the healed L-prism is invalid: ${report.issues[0]}`, report);
   const retainedNames = new Set(healed.faces.map(face => face.name));
   if (healed.faces.length !== 8 || brep.faces.some(face => face !== faces[0] && !retainedNames.has(face.name))
     || healed.edges.filter(edge => edge.name === sharpEdgeName).length !== 1)
@@ -159,7 +159,7 @@ function keepsPeerBevel(brep: Brep, { selected, loops, neighbors, uses, vertices
       if (loop !== sharedWall) return nextTwin.pcurve === twin.pcurve;
       // Only the wall chart spans more of its plane. Its affine UV line must lift to the same two world poles.
       const trim = nextTwin.pcurve;
-      return chart?.kind === 'surface' && !!trim && trim.id === twin.pcurve?.id && trim.degree === 1 && trim.controlPoints.length === 2
+      return chart?.kind === 'surface' && !!trim && trim.id === twin.pcurve?.id && isLineCurve(trim)
         && trim.weights.length === 2 && trim.weights.every(weight => weight === 1)
         && trim.controlPoints.every(([u, v], i) => dist(evaluateSurface(chart, u, v), edge.curve.controlPoints[i]) <= roundoff);
     });
@@ -224,7 +224,7 @@ export function readBoxCornerTrim(brep: Brep, faceName: string, sharpEdges: read
     || brep.coedges.length !== 24 + 6 * count || brep.edges.length !== 12 + 3 * count || brep.vertices.length !== 8 + 2 * count
     || brep.loops.some(loop => loop.kind !== 'outer') || brep.faces.some(face => !face.name || face.loops.length !== 1)
     || new Set(brep.faces.map(face => face.name)).size !== 6 + count
-    || brep.edges.some(edge => edge.name && sharpEdges.includes(edge.name)) || !checkBrep(brep, { strict: true }).valid) return undefined;
+    || brep.edges.some(edge => edge.name && sharpEdges.includes(edge.name)) || !checkBrepStrict(brep).valid) return undefined;
 
   const selected = brep.faces.find(face => face.name === faceName);
   if (!selected) return undefined;

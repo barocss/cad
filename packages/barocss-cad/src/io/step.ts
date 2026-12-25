@@ -25,7 +25,7 @@ import {
   writeNamedCoordinateSystems,
   type StepNamedCoordinateSystemSpec,
 } from './step-ucs.js';
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepInput } from '../brep/brep-core.js';
 import {
   AP214,
   AP242,
@@ -97,7 +97,7 @@ export function exportStep(
   options: StepExportOptions = {},
 ): string {
   if (!input || typeof input !== 'object') {
-    throw new BrepError('INPUT', 'STEP export: expected a B-rep, an array of B-reps, or a part output with { id, brep }');
+    brepInput('STEP export: expected a B-rep, an array of B-reps, or a part output with { id, brep }');
   }
   if (!Array.isArray(input) && 'brep' in input && 'id' in input) {
     const autoThreads = input.cosmeticThreads?.length && options.semanticPmi?.threads === undefined
@@ -112,7 +112,7 @@ export function exportStep(
   for (let i = 0; i < originals.length; i++) {
     const item = originals[i];
     if (!item || typeof item !== 'object' || !Array.isArray(item.bodies) || !Array.isArray(item.faces)) {
-      throw new BrepError('INPUT', `STEP export: expected a valid B-rep at index ${i}`);
+      brepInput(`STEP export: expected a valid B-rep at index ${i}`);
     }
   }
   const mode = options.meshes ?? 'auto';
@@ -188,7 +188,7 @@ export function exportStep(
     surfaces.push(...shapes.surfaces);
   }
   const tessellated = meshes.flatMap(m => b.tessellatedOf(m));
-  if (!solids.length && !surfaces.length && !tessellated.length) throw new BrepError('INPUT', 'STEP: the B-rep has no solid body');
+  if (!solids.length && !surfaces.length && !tessellated.length) brepInput('STEP: the B-rep has no solid body');
 
   const origin = placement([0, 0, 0], [0, 0, 1], [1, 0, 0]);
   // (B-rep solids in the advanced B-rep representation, sheet bodies in a manifold surface representation, and mesh
@@ -213,10 +213,10 @@ export function exportStep(
         && (f.faceName === targetFaceId || f.faceId === targetFaceId),
     );
     if (matched.length === 0) {
-      throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
+      brepInput(`STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
     }
     if (matched.length > 1) {
-      throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" matched ${matched.length} faces; specify brepIndex or a unique face name`);
+      brepInput(`STEP PMI: ${contextLabel} target face "${targetFaceId}" matched ${matched.length} faces; specify brepIndex or a unique face name`);
     }
     const target = matched[0];
     const repRef = target.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
@@ -236,7 +236,7 @@ export function exportStep(
             && (f.faceName ?? '').split('#')[0] === targetBase,
         );
     if (matched.length === 0) {
-      throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
+      brepInput(`STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
     }
     const repRef = matched[0].isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
     return { faceRefs: matched.map(m => m.stepRef), representationRef: repRef };

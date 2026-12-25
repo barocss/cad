@@ -3,7 +3,9 @@ import type { XY } from '../types.js';
 import { type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, TWO_PI, segStart, segEnd, segAt, GL8, polyline, samples, denseSamples, ringBox, outsideBy, surelyOff, CURVE_SAMPLES, DENSE_US, segArea, ringArea, sampleRing, polyBox, pointOutsidePolyBox, pointInPolygon, paramOf, pointWithinSeg, segDistance } from './curved-arrangement-primitives.js';
 import { boxInto, boxS, halves } from './curved-arrangement-intersections.js';
 import { arrange, BVH2_STACK, buildCycleBvh2D } from './curved-arrangement-faces.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, dot2, cross2 } from '../core/vec3.js';
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
 export { type CurveEval2, type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, isCurvedArrangementError, segStart, segEnd, segAt, segReverse, segIntegral, regionBox, outsideBy, segArea, ringArea, regionArea, sampleRing, pointInPolygon, paramOf, segDistance } from './curved-arrangement-primitives.js';
 export { intersectSegments, segmentsApart, boxInto, curveTolerance } from './curved-arrangement-intersections.js';
 export { curveArrangementVertices } from './curved-arrangement-faces.js';
@@ -179,9 +181,7 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
   for (let h = 0; h < half.length; h++) {
     const f = faceOfCycle[half[h].face];
     faceOfHalf[h] = f;
-    let list = halvesOf.get(f);
-    if (!list) { list = []; halvesOf.set(f, list); }
-    list.push(h);
+    appendToMapArray(halvesOf, f, h);
   }
   const winding = new Map<number, number[]>([[-1, Array(polygonCount).fill(0)]]);
   const queue = [-1];
@@ -217,7 +217,7 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
 function simplify(ring: CurveSegment2[], eps: number): CurveSegment2[] {
   const sameCarrier = (s: CurveSegment2, t: CurveSegment2) => {
     if (s.tag !== t.tag) return false;
-    if (s.kind === 'line' && t.kind === 'line') { const d1 = [s.b[0] - s.a[0], s.b[1] - s.a[1]], d2 = [t.b[0] - t.a[0], t.b[1] - t.a[1]]; return Math.abs(d1[0] * d2[1] - d1[1] * d2[0]) <= 1e-12 * Math.hypot(...d1) * Math.hypot(...d2) && d1[0] * d2[0] + d1[1] * d2[1] > 0; }
+    if (s.kind === 'line' && t.kind === 'line') { const d1 = [s.b[0] - s.a[0], s.b[1] - s.a[1]], d2 = [t.b[0] - t.a[0], t.b[1] - t.a[1]]; return Math.abs(cross2(d1, d2)) <= 1e-12 * Math.hypot(...d1) * Math.hypot(...d2) && dot2(d1, d2) > 0; }
     if (s.kind === 'arc' && t.kind === 'arc') return Math.hypot(s.c[0] - t.c[0], s.c[1] - t.c[1]) <= eps && Math.abs(s.r - t.r) <= eps && Math.sign(s.sweep) === Math.sign(t.sweep);
     if (s.kind === 'curve' && t.kind === 'curve') return s.f === t.f && s.t1 === t.t0 && Math.sign(s.t1 - s.t0) === Math.sign(t.t1 - t.t0);
     return false;

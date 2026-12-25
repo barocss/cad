@@ -8,6 +8,8 @@ import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 import { EXACT_OWN_FIELDS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, SPARSE_OWN_ARRAY_FIELDS_REFUSED, hasExactOwnFields, isOwnRecord, ownSnapshot } from '../../core/own-data.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const PiecewiseRationalLoftDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', BASIS: 'BASIS', STATIONS: 'STATIONS', NATIVE: 'NATIVE', REPRESENTABILITY: 'REPRESENTABILITY', SOURCE: 'SOURCE', OWNED: 'OWNED' } as const);
 export type PiecewiseRationalLoftDiagnosticCode = typeof PiecewiseRationalLoftDiagnosticCode[keyof typeof PiecewiseRationalLoftDiagnosticCode];
 export class PiecewiseRationalLoftError extends KernelError {
@@ -55,7 +57,7 @@ export function buildPiecewiseRationalLoftSurface(sectionsInput: Curve[], parame
   for (const section of sections) child(() => validateCurve(section), 'Actual original Curve validation refused');
   const first = sections[0], count = first.controlPoints.length; check(sections.every(section => Object.is(section.degree, first.degree) && section.controlPoints.length === count && same(section.knots, first.knots)), CODE.BASIS, 'All original sections must have exact common U degree/count/knot bits');
   const uDomain = child(() => curveDomain(first), 'Actual original common U domain query refused'); check(Number.isFinite(uDomain[1] - uDomain[0]) && uDomain[1] > uDomain[0], CODE.BASIS, 'The represented full original U span must be finite and positive');
-  check(Array.isArray(data.parametersV) && data.parametersV.length === sections.length && data.parametersV.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.STATIONS, 'Explicit finite V stations must match the ordered section count'); const parametersV = data.parametersV as number[];
+  check(Array.isArray(data.parametersV) && data.parametersV.length === sections.length && data.parametersV.every(value => isFiniteNum(value)), CODE.STATIONS, 'Explicit finite V stations must match the ordered section count'); const parametersV = data.parametersV as number[];
   check(parametersV.every((value, index) => index === 0 || value > parametersV[index - 1] && Number.isFinite(value - parametersV[index - 1])) && Number.isFinite(parametersV.at(-1)! - parametersV[0]) && parametersV.at(-1)! > parametersV[0], CODE.STATIONS, 'Every adjacent and full represented V span must be finite and strictly positive without sorting');
   const candidate: Surface = { kind: 'surface', id: options.surfaceId, degreeU: first.degree, degreeV: 1, knotsU: [...first.knots], knotsV: [parametersV[0], ...parametersV, parametersV.at(-1)!], controlPoints: Array.from({ length: count }, (_, row) => sections.map(section => [...section.controlPoints[row]] as Point)), weights: Array.from({ length: count }, (_, row) => sections.map(section => section.weights[row])) };
   child(() => validateSurface(candidate), 'Actual complete native loft Surface validation refused');

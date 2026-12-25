@@ -1,5 +1,5 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from '../brep/brep-core.js';
+import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isLineCurve, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -15,8 +15,8 @@ const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tol
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 const lineKnots = [0, 0, 1, 1];
 const quarterKnots = [0, 0, 0, 1, 1, 1];
-const isLine = ({ curve }: BrepEdge) => curve.degree === 1 && curve.controlPoints.length === 2 && same(curve.weights, [1, 1]) && same(curve.knots, lineKnots);
-const startOf = (edge: BrepEdge, use: BrepCoedge) => edge.vertices[use.sense === 'forward' ? 0 : 1];
+const isLine = ({ curve }: BrepEdge) => isLineCurve(curve) && same(curve.weights, [1, 1]) && same(curve.knots, lineKnots);
+const startOf = (edge: BrepEdge, use: BrepCoedge) => edge.vertices[isForward(use) ? 0 : 1];
 const segmentKey = (a: SectionPoint, b: SectionPoint) => [a.join(','), b.join(',')].sort().join('|');
 
 function cardinalPlane(face: BrepFace): Plane | undefined {
@@ -142,7 +142,7 @@ export function healAnalyticLFilletIfAdmitted(brep: Brep, faceName: string, shar
   if (brep.source.family !== 'analytic-boolean' || brep.bodies.length !== 1 || body.kind !== 'solid' || brep.shells.length !== 1 || !shell.closed
     || brep.faces.length !== 9 || brep.loops.length !== 9 || brep.coedges.length !== 46 || brep.edges.length !== 23 || brep.vertices.length !== 16
     || brep.loops.some(loop => loop.kind !== 'outer') || brep.faces.some(face => !face.name || face.loops.length !== 1)
-    || brep.coedges.some(use => use.pcurve !== null) || !checkBrep(brep, { strict: true }).valid) return undefined;
+    || brep.coedges.some(use => use.pcurve !== null) || !checkBrepStrict(brep).valid) return undefined;
   const selected = brep.faces.find(face => face.name === faceName);
   if (!selected || brep.edges.some(edge => edge.name === sharpEdgeName)) return undefined;
   const faces = byId(brep.faces), loops = byId(brep.loops), uses = byId(brep.coedges), edges = byId(brep.edges), vertices = byId(brep.vertices);
@@ -186,7 +186,7 @@ export function healAnalyticLFilletIfAdmitted(brep: Brep, faceName: string, shar
     const vertex = { id: `${prefix}_v${i}`, point, tolerance };
     for (const id of edge.vertices) relocated.set(id, vertex);
     ridgeEnds.push(vertex);
-    const rimVertices = twin.sense === 'forward' ? edge.vertices : [edge.vertices[1], edge.vertices[0]];
+    const rimVertices = isForward(twin) ? edge.vertices : [edge.vertices[1], edge.vertices[0]];
     for (const [j, useId] of [twin.prev, twin.next].entries()) {
       const use = uses.get(useId)!, oldEdge = edges.get(use.edge)!;
       const wall = walls.find(item => item.edge.vertices.includes(rimVertices[j]));
@@ -228,6 +228,6 @@ export function healAnalyticLFilletIfAdmitted(brep: Brep, faceName: string, shar
   });
   const candidate: Brep = { ...brep, shells: [{ ...shell, faces: shell.faces.filter(id => id !== selected.id) }], faces: newFaces,
     loops: newLoops, coedges: newUses, edges: [...newEdges, ridge], vertices: [...brep.vertices.filter(vertex => !relocated.has(vertex.id)), ...ridgeEnds] };
-  if (!checkBrep(candidate, { strict: true }).valid || !provesStraightL(candidate, start.point, tolerance)) return undefined;
+  if (!checkBrepStrict(candidate).valid || !provesStraightL(candidate, start.point, tolerance)) return undefined;
   return attachOperationLineage(candidate, [brep], prefix, 'delete-face');
 }

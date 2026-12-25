@@ -6,6 +6,8 @@ import { analyticOfFace, type AnalyticSurfaceDescriptor } from './analytic-descr
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core.js';
 import { tessellateBrepWithParameters } from './brep-tessellate.js';
 
+import { isLineCurve } from './brep-core.js';
+
 export type SemanticTnpEntityKind = 'face' | 'edge';
 
 export type SemanticTnpHealStatus =
@@ -266,7 +268,7 @@ function estimateFaceAreaAndCentroid(
       if (!edge) continue;
       boundaryEdgeSet.add(edge.id);
       const [t0, t1] = curveDomain(edge.curve);
-      const steps = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2 ? 2 : 8;
+      const steps = isLineCurve(edge.curve) ? 2 : 8;
       for (let s = 0; s < steps; s++) {
         const frac = coedge.sense === 'forward' ? s / steps : 1 - s / steps;
         const p = evaluateCurve(edge.curve, t0 + (t1 - t0) * frac);

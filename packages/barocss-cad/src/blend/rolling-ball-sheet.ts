@@ -1,5 +1,5 @@
 import { surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross, unitCross, midpoint3, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import type { Point, Surface, XY } from '../types.js';
 
 /** A face's surface, ready to evaluate: clamped to its domain, its outward side `sense`. */
@@ -29,7 +29,7 @@ export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
   };
   const atInto = (u: number, v: number, out: Float64Array | number[]) =>
     evInto(pu ? wrap(u, u0, u1) : clampDomain(u, u0, u1), pv ? wrap(v, v0, v1) : clampDomain(v, v0, v1), out);
-  const at = (u: number, v: number): Point => { atInto(u, v, tmp); return [tmp[0], tmp[1], tmp[2]]; };
+  const at = (u: number, v: number): Point => { atInto(u, v, tmp); return clone3(tmp); };
   let d1Fn: ((u: number, v: number, out: Float64Array | number[]) => boolean) | null = null;
   const getD1 = (): ((u: number, v: number, out: Float64Array | number[]) => boolean) => {
     if (!d1Fn) {
@@ -151,7 +151,7 @@ export function normalOn(s: Sheet, u: number, v: number): Point {
     if (own) return own;
   }
   sheetNormalComponentsInto(s, uu, vv, _rbD1, _rbNormOut);
-  return [_rbNormOut[0], _rbNormOut[1], _rbNormOut[2]];
+  return clone3(_rbNormOut);
 }
 const _invertGridCache = new WeakMap<Sheet, Float64Array>();
 function invertSeedGrid(s: Sheet): Float64Array {
@@ -238,7 +238,7 @@ function offsetPointInto(s: Sheet, sigma: number, r: number, u: number, v: numbe
 /** The ball's offset point from a face's (u, v): S + σ r n. */
 export function offsetPoint(s: Sheet, sigma: number, r: number, u: number, v: number): Point {
   offsetPointInto(s, sigma, r, u, v, _offA);
-  return [_offA[0], _offA[1], _offA[2]];
+  return clone3(_offA);
 }
 /** Solve 4×4 augmented matrix in flat `a` (4×5 row-major) into `x[0..3]`; returns false when singular. */
 function solve4Into(a: Float64Array, x: Float64Array): boolean {
@@ -390,7 +390,7 @@ export function solveChamferStation(A: Sheet, B: Sheet, dA: number, dB: number, 
   if (!cA) return null;
   const cB = solveChamferContact(B, dB, X, t, seedB, size);
   if (!cB) return null;
-  const mid = scale(add(cA.p, cB.p), 0.5);
+  const mid = midpoint3(cA.p, cB.p);
   return { X, t, c: mid, pA: cA.p, pB: cB.p, uvA: cA.uv, uvB: cB.uv, nA: cA.n, nB: cB.n };
 }
 
@@ -414,11 +414,11 @@ export function sectionOf(st: Station, sA: number, sB: number, r: number, g: num
   if (!(len(m) > 1e-12 * r * r)) return null;
   const mz = unit(m), T1o = growA ? addScaled(T1, growA, g) : subScaled(T1, st.nA, sA * g), T2o = growB ? addScaled(T2, growB, g) : subScaled(T2, st.nB, sB * g);
   // The faces' lines in the section, from the contacts towards the edge.
-  let d1 = unit(cross(mz, st.nA)), d2 = unit(cross(mz, st.nB));
+  let d1 = unitCross(mz, st.nA), d2 = unitCross(mz, st.nB);
   if (dot(d1, sub(T2, T1)) < 0) d1 = neg(d1);
   if (dot(d2, sub(T1, T2)) < 0) d2 = neg(d2);
   // Their corner: T1o + s d1 = T2o + s' d2 (least squares in the plane).
-  const w0 = sub(T1o, T2o), A11 = dot(d1, d1), A12 = -dot(d1, d2), A22 = dot(d2, d2), b1 = -dot(d1, w0), b2 = dot(d2, w0), det = A11 * A22 - A12 * A12;
+  const w0 = sub(T1o, T2o), A11 = lenSq(d1), A12 = -dot(d1, d2), A22 = lenSq(d2), b1 = -dot(d1, w0), b2 = dot(d2, w0), det = A11 * A22 - A12 * A12;
   if (!(Math.abs(det) > 1e-9)) return null;
   const s1 = (b1 * A22 - A12 * b2) / det, O = addScaled(T1o, d1, s1);
   if (!(s1 > 0)) return null;
@@ -430,7 +430,7 @@ export function sectionOf(st: Station, sA: number, sB: number, r: number, g: num
     // (P1, P3 on the tangents; P2 so that the quartic's curvature across each contact is the face's: (P2 − T)·n = 4/3 κ |P1 − T|².
     // P2 = T1 + x d1 + y nA in the section's plane, which holds both normals.)
     const P1 = addScaled(T1, sub(mid, T1), shape.tension), P3 = addScaled(T2, sub(mid, T2), shape.tension);
-    const nA = unit(a), nB = unit(b), e1 = sub(mid, T1), ex = unit(subScaled(e1, nA, dot(e1, nA)));
+    const nA = unit(a), nB = unit(b), e1 = sub(mid, T1), ex = unit(reject3(e1, nA));
     const y = 4 / 3 * shape.kA * dotSub(P1, T1, sub(P1, T1)), bB = 4 / 3 * shape.kB * dotSub(P3, T2, sub(P3, T2)), den = dot(nB, ex);
     if (!(Math.abs(den) > 1e-9)) return null;
     const x = (dot(nB, sub(T2, T1)) + bB - y * dot(nA, nB)) / den, P2 = add(T1, addScaled(scale(ex, x), nA, y));
@@ -449,19 +449,19 @@ export function chamferSectionOf(st: Station, sA: number, sB: number, g: number,
   const nAProj = subScaled(st.nA, mz, dot(st.nA, mz)), nBProj = subScaled(st.nB, mz, dot(st.nB, mz));
   if (!(len(nAProj) > 1e-6 && len(nBProj) > 1e-6)) return null;
   const nAp = unit(nAProj), nBp = unit(nBProj);
-  const gA = growA ? unit(subScaled(growA, mz, dot(growA, mz))) : scale(nAp, -sA);
-  const gB = growB ? unit(subScaled(growB, mz, dot(growB, mz))) : scale(nBp, -sB);
+  const gA = growA ? unit(reject3(growA, mz)) : scale(nAp, -sA);
+  const gB = growB ? unit(reject3(growB, mz)) : scale(nBp, -sB);
   const T1o = addScaled(T1, gA, g), T2o = addScaled(T2, gB, g);
-  let d1 = unit(cross(mz, nAp)), d2 = unit(cross(mz, nBp));
+  let d1 = unitCross(mz, nAp), d2 = unitCross(mz, nBp);
   if (dot(d1, sub(T2, T1)) < 0) d1 = neg(d1);
   if (dot(d2, sub(T1, T2)) < 0) d2 = neg(d2);
-  const w0 = sub(T1o, T2o), A11 = dot(d1, d1), A12 = -dot(d1, d2), A22 = dot(d2, d2), b1 = -dot(d1, w0), b2 = dot(d2, w0), det = A11 * A22 - A12 * A12;
+  const w0 = sub(T1o, T2o), A11 = lenSq(d1), A12 = -dot(d1, d2), A22 = lenSq(d2), b1 = -dot(d1, w0), b2 = dot(d2, w0), det = A11 * A22 - A12 * A12;
   if (!(Math.abs(det) > 1e-9)) return null;
   const s1 = (b1 * A22 - A12 * b2) / det, s2 = (A11 * b2 - b1 * A12) / det;
   if (!(s1 > 0 && s2 > 0)) return null;
   const O = addScaled(T1o, d1, s1);
-  const mid = scale(add(T1, T2), 0.5);
-  let nBevel = unit(cross(mz, unit(chord)));
+  const mid = midpoint3(T1, T2);
+  let nBevel = unitCross(mz, unit(chord));
   if (dot(nBevel, sub(O, mid)) > 0) nBevel = neg(nBevel);
   if (!(dotSub(O, mid, nBevel) < -1e-9 * g && dotSub(T1o, T1, nBevel) < -1e-9 * g && dotSub(T2o, T2, nBevel) < -1e-9 * g)) return null;
   const c = addScaled(mid, nBevel, g);
@@ -471,7 +471,7 @@ export function chamferSectionOf(st: Station, sA: number, sB: number, g: number,
 export function shapeAt(shape: Exclude<SectionShape, { kind: 'circular' }>, st: Station, A: Sheet | null, B: Sheet | null, r: number): ShapeAt {
   if (shape.kind === 'conic') return { kind: 'conic', w: shape.rho / (1 - shape.rho) };
   const a = sub(st.pA, st.c), b = sub(st.pB, st.c), w = Math.cos(Math.acos(clamp(dot(unit(a), unit(b)), -1, 1)) / 2), Q = addScaled(st.c, unit(add(a, b)), r / w);
-  const across = (T: Point, n: Point) => { const e = sub(Q, T); return unit(subScaled(e, n, dot(e, n))); };
+  const across = (T: Point, n: Point) => { const e = sub(Q, T); return unit(reject3(e, n)); };
   return {
     kind: 'g2',
     tension: shape.tension,
@@ -493,10 +493,10 @@ export function unfoldSectionApexes(sections: readonly Section[], sols: readonly
   for (let i = 0; i < limit; i++) {
     const j = (i + 1) % M;
     const s0 = sections[i], s1 = sections[j];
-    const m0 = scale(add(s0.corners[1], s0.corners[3]), 0.5);
-    const m1 = scale(add(s1.corners[1], s1.corners[3]), 0.5);
+    const m0 = midpoint3(s0.corners[1], s0.corners[3]);
+    const m1 = midpoint3(s1.corners[1], s1.corners[3]);
     const dm = sub(m1, m0);
-    if (dot(dm, dm) <= 1e-18) continue;
+    if (lenSq(dm) <= 1e-18) continue;
     const dO = sub(s1.corners[2], s0.corners[2]);
     if (dot(dO, dm) <= 0) { folded = true; break; }
   }
@@ -510,7 +510,7 @@ export function unfoldSectionApexes(sections: readonly Section[], sols: readonly
       const m = triCross(sec.c, sec.corners[0], sec.corners[4]);
       const mLen = len(m);
       if (mLen > 1e-12) {
-        const mz = scale(m, 1 / mLen);
+        const mz = div3(m, mLen);
         O = subScaled(O, mz, dotSub(O, sec.c, mz));
       }
     }
@@ -523,7 +523,7 @@ export function sectionAt(s: Section, t: number): Point {
   if (s.linear) return addScaled(scale(s.corners[4], 1 - t), s.corners[0], t);
   if (s.poles) { let pts: Point[] = [s.corners[4], ...s.poles, s.corners[0]]; while (pts.length > 1) { const prev = pts; pts = prev.slice(1).map((q, i) => addScaled(scale(prev[i], 1 - t), q, t)); } return pts[0]; }
   const b0 = (1 - t) * (1 - t), b1 = 2 * t * (1 - t) * s.w, b2 = t * t, d = b0 + b1 + b2;
-  return scale(addScaled(add(scale(s.corners[4], b0), scale(s.mid, b1)), s.corners[0], b2), 1 / d);
+  return scale(addScaled(addScaled(scale(s.corners[4], b0), s.mid, b1), s.corners[0], b2), 1 / d);
 }
 /**
  * The normal curvature of a sheet at (u, v) along the unit tangent d, against the unit normal n (positive where it
@@ -533,7 +533,7 @@ export function normalCurvature(S: Sheet, uv: XY, n: Point, d: Point): number {
   const hu = 1e-5 * (S.u1 - S.u0), hv = 1e-5 * (S.v1 - S.v0), p = pointOn(S, uv[0], uv[1]);
   const Su = scale(sub(pointOn(S, uv[0] + hu, uv[1]), pointOn(S, uv[0] - hu, uv[1])), 1 / (2 * hu)), Sv = scale(sub(pointOn(S, uv[0], uv[1] + hv), pointOn(S, uv[0], uv[1] - hv)), 1 / (2 * hv));
   // (d = α Su + β Sv, least squares; then the curve (u, v) + s (α, β) has unit speed at s = 0.)
-  const E = dot(Su, Su), F = dot(Su, Sv), G = dot(Sv, Sv), du = dot(d, Su), dv = dot(d, Sv), det = E * G - F * F;
+  const E = lenSq(Su), F = dot(Su, Sv), G = lenSq(Sv), du = dot(d, Su), dv = dot(d, Sv), det = E * G - F * F;
   if (!(Math.abs(det) > 1e-300)) return 0;
   // (Unit speed: s is arc length in mm; ±2e-3 mm, far above the rounding of the points' second difference.)
   const al = (G * du - F * dv) / det, be = (E * dv - F * du) / det, k = 2e-3, q = (s: number) => pointOn(S, uv[0] + al * s, uv[1] + be * s);

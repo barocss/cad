@@ -4,7 +4,7 @@ import { unitNamedField } from '../document/unit-named.js';
 import { isCurvedArrangementError } from '../brep/curved-arrangement.js';
 import { booleanAnalyticBatch } from '../brep/analytic-boolean.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
-import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, validateCurve, makeCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
 import type { MeshToCadInput } from '../mesh/mesh-to-cad.js';
@@ -13,7 +13,7 @@ import { isThinExtrudeError, type ThinChainSegmentInput } from '../features/thin
 import { isSolidMassError } from '../brep/solid-mass.js';
 import { isExtrudedProfileError, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { Curve, Point } from '../types.js';
-import { add } from '../core/vec3.js';
+import { add, profileLine2 } from '../core/vec3.js';
 import { getFrameEndpointBeadHooks } from './part-registry.js';
 import { expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
@@ -25,6 +25,8 @@ import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoop
 import { propagateCosmeticThreads, attachPartLineageSpec, expectedThen, ID, type Cache, featureStageLabel, type ActiveBooleanBatchChain, hasSpecialPartMetadata, planBooleanBatchChains, makeDimResolvers, snapshotState, deepFreeze, type Tools, frameOf, ADMITTED_PATTERN_TARGET_KINDS } from './part-model-geometry-utils.js';
 import { collectSnapshotOutputs, equationCurveOuter, sketchOuter, sideTagsOf } from './part-model-threads-holes.js';
 import { operation } from './part-model-boolean-batch.js';
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
 export function admit(input: unknown): CadPartDocument {
   const fail = (detail: string, feature: string | null = null): never => { throw new CadPartError('FORMAT', feature, detail); };
   if (!isRecord(input) || input.format !== 'barocss-cad-part' || input.version !== 1 || input.units !== 'mm') fail('a barocss-cad-part version 1 document in mm is required');
@@ -59,7 +61,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
   const remember = (key: string, deps: readonly Result[], result: Result) => {
     currentMemoKey = key;
-    const list = cache.get(key); if (list) list.push({ deps, result }); else cache.set(key, [{ deps, result }]);
+    appendToMapArray(cache, key, { deps, result });
   };
   const featureKinds = new Map<string, CadPartFeature['kind']>(doc.features.map(feature => [feature.id, feature.kind]));
   const featureKind: Tools['featureKind'] = id => featureKinds.get(id);
@@ -331,14 +333,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           if (matches.length !== 1) fail('REFERENCE', matches.length ? `edge ${edgeName} is ambiguous on ${targetId}` : `no edge ${edgeName} on ${targetId}`);
           curve = matches[0].curve;
         } else {
-          curve = {
-            kind: 'curve',
-            id: `${at}_path`,
-            degree: pathObj.degree as number,
-            knots: pathObj.knots as number[],
-            controlPoints: pathObj.controlPoints as Point[],
-            weights: pathObj.weights as number[],
-          };
+          curve = makeCurve(`${at}_path`, pathObj.degree as number, pathObj.knots as number[], pathObj.controlPoints as Point[], pathObj.weights as number[]);
           try { validateCurve(curve); } catch (cause) { fail('INPUT', `path: ${cause instanceof Error ? cause.message : String(cause)}`); }
         }
 
@@ -807,14 +802,7 @@ export function resolveSketchResult(
       if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
         fail('INPUT', `curves[${idx}] must be a NURBS curve`);
       }
-      const curve: Curve = {
-        kind: 'curve',
-        id: `${at}_c${idx}`,
-        degree: c.degree as number,
-        knots: [...(c.knots as number[])],
-        controlPoints: (c.controlPoints as unknown[]).map(p => xyzTrack(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)),
-        weights: [...(c.weights as number[])],
-      };
+      const curve: Curve = makeCurve(`${at}_c${idx}`, c.degree as number, [...(c.knots as number[])], (c.controlPoints as unknown[]).map(p => xyzTrack(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)), [...(c.weights as number[])]);
       try { validateCurve(curve); } catch (cause) { fail('INPUT', `curves[${idx}]: ${cause instanceof Error ? cause.message : String(cause)}`); }
       return curve;
     });
@@ -832,7 +820,7 @@ export function resolveSketchResult(
     if (f.profile === 'polygon') {
       if (!Array.isArray(f.points) || f.points.length < 2 || f.points.length > CadPartLimits.points) fail('INPUT', 'an open polygon needs 2 to 1024 points');
       const pts = (f.points as CadPartPoint2[]).map((p, i) => xyTrack(p, `point ${i}`));
-      openChain = pts.slice(0, -1).map((start, i) => ({ kind: 'line', start, end: pts[i + 1] }));
+      openChain = pts.slice(0, -1).map((start, i) => (profileLine2(start, pts[i + 1])));
     } else {
       if (!Array.isArray(f.segments) || !f.segments.length || f.segments.length > CadPartLimits.points) fail('INPUT', 'an open loop needs 1 to 1024 segments');
       const endPt = f.end === undefined ? undefined : xyTrack(f.end as CadPartPoint2, 'end');
@@ -844,7 +832,7 @@ export function resolveSketchResult(
         const segEnd = s.end !== undefined ? xyTrack(s.end, `segment ${i} end`)
           : i < rawSegs.length - 1 ? xyTrack(rawSegs[i + 1].start, `segment ${i + 1} start`)
           : endPt ?? fail('INPUT', `open loop segment ${i} requires an end point`);
-        if (s.kind === 'line') return { kind: 'line', start: xyTrack(s.start, `segment ${i} start`), end: segEnd };
+        if (s.kind === 'line') return profileLine2(xyTrack(s.start, `segment ${i} start`), segEnd);
         if (s.direction === 'ccw' || s.direction === 'cw') {
           return { kind: 'arc', start: xyTrack(s.start, `segment ${i} start`), end: segEnd, center: xyTrack(s.center, `segment ${i} center`), direction: s.direction };
         }

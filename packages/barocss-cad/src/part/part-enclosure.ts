@@ -1,6 +1,6 @@
 // Part evaluator operation dispatcher for injection-molded enclosure DFM features (#1195):
 // mounting-boss, lip-groove, snap-fit, and vent.
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, checkBrepStrict } from '../brep/brep-core.js';
 import type { CurveSegment2 } from '../brep/curved-arrangement.js';
 import {
   buildCableGrommetTools,
@@ -43,6 +43,8 @@ import type { Tools } from './part-model.js';
 import { CadPartError } from './part-runtime.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, Frame, Part, PatternStep, Result, Solid } from './part-types.js';
 
+import { dist2, dot2, lineSeg2 } from '../core/vec3.js';
+
 export interface EnclosureHelpers {
   readonly brepOf: (part: Part, id: string) => Brep;
   readonly boolean: (a: Solid, b: Solid, op: 'union' | 'difference' | 'intersection', at: string, edgeFitTolerance?: number) => Solid;
@@ -60,7 +62,7 @@ function isStrictSingleSolid(
   if (empty(solid)) return false;
   const brep = brepOf({ solid }, at);
   if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') return false;
-  if (!checkBrep(brep, { strict: true }).valid) return false;
+  if (!checkBrepStrict(brep).valid) return false;
   const vol = exactVolume(solid);
   return Number.isFinite(vol) && vol > 0;
 }
@@ -144,7 +146,7 @@ function verifyStrictSolid(
 ): Solid {
   if (empty(solid)) fail('GEOMETRY', `${label} produced an empty solid`);
   const brep = brepOf({ solid }, at);
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   const vol = exactVolume(solid);
   if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || !(Number.isFinite(vol) && vol > 0)) {
     fail('GEOMETRY', `${label} did not produce one strict manifold solid${report.issues.length ? `: ${report.issues[0]}` : ''}`);
@@ -163,7 +165,7 @@ function sketchOuterToFaceRing(
     if (!sketchFrame) return [p[0], p[1]];
     const m = sketchFrame.m, o = sketchFrame.o;
     const world: Point = [
-      m[0] * p[0] + m[1] * p[1] + o[0],
+      dot2(m, p) + o[0],
       m[3] * p[0] + m[4] * p[1] + o[1],
       m[6] * p[0] + m[7] * p[1] + o[2],
     ];
@@ -172,11 +174,11 @@ function sketchOuterToFaceRing(
   const segs: CurveSegment2[] = [];
   for (const s of built.segments) {
     if (s.kind === 'line') {
-      segs.push({ kind: 'line', a: map2D(s.start), b: map2D(s.end) });
+      segs.push(lineSeg2(map2D(s.start), map2D(s.end)));
     } else if (s.kind === 'arc') {
       const c = map2D(s.center);
       const p0 = map2D(s.start);
-      const r = Math.hypot(p0[0] - c[0], p0[1] - c[1]);
+      const r = dist2(p0, c);
       if (!(r > 1e-6)) fail('GEOMETRY', 'vent sketch arc degenerated on target face');
       const a0 = Math.atan2(p0[1] - c[1], p0[0] - c[0]);
       // Preserve arc orientation after projection onto face frame.
@@ -200,51 +202,71 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
   const { dim, xy, solids, ref, fail, at } = t;
   const { brepOf, boolean, empty, exactVolume } = k;
 
+  const requireSingleTargetAndFace = (kind: string, faceDesc = 'planar face name'): { source: Part; faceName: string } => {
+    const target = solids(f.target, 'target');
+    if (target.length !== 1) return fail('REFERENCE', `${kind} target must be one nonempty solid`);
+    const faceName = f.face;
+    if (typeof faceName !== 'string' || !faceName.trim()) return fail('INPUT', `${kind} requires a ${faceDesc}`);
+    return { source: target[0], faceName };
+  };
+
+  const resolveClosedBrepAndFrame = (source: Part, faceName: string, kind: string) => {
+    const brep = brepOf({ solid: source.solid }, at);
+    if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
+      fail('REFERENCE', `${kind} target must be one closed solid`);
+    }
+    return { brep, frame: resolveEnclosureFaceFrame(brep, faceName, fail) };
+  };
+
+  const wrapVerified = (solid: Solid, patternSteps: PatternStep[], kind: string): Result => ({
+    kind: 'solid',
+    parts: [{ solid: verifyStrictSolid(solid, brepOf, empty, exactVolume, at, kind, fail), patternSteps }],
+  });
+
+  const finiteOpt = (raw: unknown, def: number, kind: string, field: string): number => {
+    const v = raw === undefined ? def : Number(raw);
+    if (!Number.isFinite(v)) fail('PARAMETER', `${kind} ${field} must be a finite number`);
+    return v;
+  };
+
+  const applyBrepList = (
+    acc: Solid,
+    breps: readonly Brep[],
+    op: 'union' | 'difference',
+    prefix: string,
+    patternSteps: PatternStep[],
+  ): Solid => {
+    for (let i = 0; i < breps.length; i++) {
+      const s: Solid = { kind: 'brep', brep: breps[i] };
+      acc = boolean(acc, s, op, `${prefix}${i}`);
+      patternSteps.push({ op, solid: s });
+    }
+    return acc;
+  };
+
   switch (f.kind) {
     case 'mounting-boss': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'mounting-boss target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'mounting-boss requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('mounting-boss');
       const center = xy(f.center as CadPartPoint2, 'center');
       const outerDiameter = dim(f.outerDiameter as CadPartDim, 'outerDiameter', true);
       const height = dim(f.height as CadPartDim, 'height', true);
       const holeDiameter = f.holeDiameter === undefined ? 0 : dim(f.holeDiameter as CadPartDim, 'holeDiameter');
       const holeDepth = f.holeDepth === undefined ? (holeDiameter > 0 ? height : 0) : dim(f.holeDepth as CadPartDim, 'holeDepth', holeDiameter > 0);
-      const draftDeg = f.draft === undefined ? 0 : Number(f.draft);
-      if (!Number.isFinite(draftDeg)) fail('PARAMETER', 'mounting-boss draft must be a finite number');
+      const draftDeg = finiteOpt(f.draft, 0, 'mounting-boss', 'draft');
       const ribCount = f.ribCount === undefined ? 0 : Number(f.ribCount);
       if (!Number.isInteger(ribCount)) fail('PARAMETER', 'mounting-boss ribCount must be an integer');
       const ribThickness = f.ribThickness === undefined ? Math.max(0.8, outerDiameter * 0.18) : dim(f.ribThickness as CadPartDim, 'ribThickness', ribCount > 0);
       const ribHeight = f.ribHeight === undefined ? height * 0.75 : dim(f.ribHeight as CadPartDim, 'ribHeight', ribCount > 0);
       const ribLength = f.ribLength === undefined ? outerDiameter * 0.5 : dim(f.ribLength as CadPartDim, 'ribLength', ribCount > 0);
-      const ribAngleDeg = f.ribAngle === undefined ? 0 : Number(f.ribAngle);
-      if (!Number.isFinite(ribAngleDeg)) fail('PARAMETER', 'mounting-boss ribAngle must be a finite number');
+      const ribAngleDeg = finiteOpt(f.ribAngle, 0, 'mounting-boss', 'ribAngle');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'mounting-boss target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'mounting-boss');
         const tools = buildMountingBossTools(
           brep,
           source.solid.kind === 'upright',
           frame,
-          {
-            center,
-            outerDiameter,
-            height,
-            holeDiameter,
-            holeDepth,
-            draftDeg,
-            ribCount,
-            ribThickness,
-            ribHeight,
-            ribLength,
-            ribAngleDeg,
-          },
+          { center, outerDiameter, height, holeDiameter, holeDepth, draftDeg, ribCount, ribThickness, ribHeight, ribLength, ribAngleDeg },
           at,
           fail,
         );
@@ -260,8 +282,6 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           result = { kind: 'upright', solid: prism };
         } else {
           const gen = tools.general!;
-          // Assemble boss + radial ribs (+ pilot hole when contained inside boss height) before unioning onto target
-          // so complex enclosures pay only a single Boolean against the full target solid.
           let bossUnit: Solid = { kind: 'brep', brep: gen.boss };
           for (let i = 0; i < gen.ribs.length; i++) {
             bossUnit = boolean(bossUnit, { kind: 'brep', brep: gen.ribs[i] }, 'union', `${at}_rib${i}`);
@@ -279,15 +299,12 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           }
           result = acc;
         }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'mounting-boss', fail), patternSteps }] };
+        return wrapVerified(result, patternSteps, 'mounting-boss');
       };
     }
 
     case 'lip-groove': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'lip-groove target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'lip-groove requires a planar rim face name');
+      const { source, faceName } = requireSingleTargetAndFace('lip-groove', 'planar rim face name');
       const lipHeight = dim(f.lipHeight as CadPartDim, 'lipHeight', true);
       const lipThickness = dim(f.lipThickness as CadPartDim, 'lipThickness', true);
       const clearance = f.clearance === undefined ? 0 : dim(f.clearance as CadPartDim, 'clearance');
@@ -296,20 +313,12 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       const mode = (f.mode ?? 'lip') as LipGrooveMode;
       if (mode !== 'lip' && mode !== 'groove') fail('INPUT', 'lip-groove mode must be "lip" or "groove"');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'lip-groove target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'lip-groove');
         const tool = buildLipGrooveTool(
-          brep,
-          source.solid.kind === 'upright',
-          frame,
+          brep, source.solid.kind === 'upright', frame,
           { lipHeight, lipThickness, clearance, side, mode },
-          at,
-          fail,
+          at, fail,
         );
         let result: Solid;
         let toolSolid: Solid;
@@ -320,18 +329,14 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           toolSolid = { kind: 'brep', brep: tool.general! };
           result = boolean(source.solid, toolSolid, tool.operation, at);
         }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'lip-groove', fail), patternSteps: [{ op: tool.operation, solid: toolSolid }] }] };
+        return wrapVerified(result, [{ op: tool.operation, solid: toolSolid }], 'lip-groove');
       };
     }
 
     case 'snap-fit': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'snap-fit target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'snap-fit requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('snap-fit');
       const position = xy(f.position as CadPartPoint2, 'position');
-      const directionDeg = f.direction === undefined ? 0 : Number(f.direction);
-      if (!Number.isFinite(directionDeg)) fail('PARAMETER', 'snap-fit direction must be a finite number');
+      const directionDeg = finiteOpt(f.direction, 0, 'snap-fit', 'direction');
       const baseThickness = dim(f.baseThickness as CadPartDim, 'baseThickness', true);
       const tipThickness = dim(f.tipThickness as CadPartDim, 'tipThickness', true);
       const beamLength = dim(f.beamLength as CadPartDim, 'beamLength', true);
@@ -343,41 +348,20 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
         fail('PARAMETER', 'snap-fit entryAngle and retentionAngle must be finite numbers');
       }
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'snap-fit target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'snap-fit');
         const hookBrep = buildSnapFitTool(
-          brep,
-          frame,
-          {
-            position,
-            directionDeg,
-            baseThickness,
-            tipThickness,
-            beamLength,
-            width,
-            hookUndercut,
-            entryAngleDeg,
-            retentionAngleDeg,
-          },
-          at,
-          fail,
+          brep, frame,
+          { position, directionDeg, baseThickness, tipThickness, beamLength, width, hookUndercut, entryAngleDeg, retentionAngleDeg },
+          at, fail,
         );
         const hookSolid: Solid = { kind: 'brep', brep: hookBrep };
-        const result = boolean(source.solid, hookSolid, 'union', at);
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-fit', fail), patternSteps: [{ op: 'union', solid: hookSolid }] }] };
+        return wrapVerified(boolean(source.solid, hookSolid, 'union', at), [{ op: 'union', solid: hookSolid }], 'snap-fit');
       };
     }
 
     case 'vent': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'vent target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'vent requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('vent');
       const pattern = f.pattern as VentPattern;
       if (pattern !== 'linear' && pattern !== 'honeycomb' && pattern !== 'radial') {
         fail('INPUT', 'vent pattern must be "linear", "honeycomb", or "radial"');
@@ -386,8 +370,7 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       const sparWidth = dim(f.sparWidth as CadPartDim, 'sparWidth', true);
       const slotWidth = dim(f.slotWidth as CadPartDim, 'slotWidth', true);
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'vent angle must be a finite number');
+      const angleDeg = finiteOpt(f.angle, 0, 'vent', 'angle');
       const spokeCount = f.spokeCount === undefined ? 6 : Number(f.spokeCount);
       if (!Number.isInteger(spokeCount)) fail('PARAMETER', 'vent spokeCount must be an integer');
 
@@ -410,13 +393,8 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
         explicitBoundary = { kind: boundaryKind, center, width, height };
       }
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'vent target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'vent');
         const boundaryRing = sketchRef
           ? sketchOuterToFaceRing(sketchRef.outer, sketchRef.frame, frame, fail)
           : buildVentBoundaryRing(explicitBoundary!.kind, explicitBoundary!.center, explicitBoundary!.width, explicitBoundary!.height);
@@ -432,29 +410,17 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
               const cutter: Solid = { kind: 'upright', solid: tools.upright };
               return { result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') }, patternSteps: [{ op: 'difference', solid: cutter }] };
             }
-            let acc: Solid = source.solid;
             const patternSteps: PatternStep[] = [];
-            for (let i = 0; i < tools.general!.length; i++) {
-              const cutter: Solid = { kind: 'brep', brep: tools.general![i] };
-              acc = boolean(acc, cutter, 'difference', `${at}_c${i}`);
-              patternSteps.push({ op: 'difference', solid: cutter });
-            }
-            return { result: acc, patternSteps };
+            return { result: applyBrepList(source.solid, tools.general!, 'difference', `${at}_c`, patternSteps), patternSteps };
           },
-          brepOf,
-          empty,
-          exactVolume,
-          at,
+          brepOf, empty, exactVolume, at,
         );
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps: final.patternSteps }] };
+        return wrapVerified(final.result, final.patternSteps, 'vent');
       };
     }
 
     case 'web': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'web target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'web requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('web');
       const pattern = f.pattern as WebPattern;
       if (pattern !== 'grid' && pattern !== 'cross' && pattern !== 'diagonal' && pattern !== 'radial') {
         fail('INPUT', 'web pattern must be "grid", "cross", "diagonal", or "radial"');
@@ -467,53 +433,32 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       }
       const ribThickness = dim(f.ribThickness as CadPartDim, 'ribThickness', true);
       const height = dim(f.height as CadPartDim, 'height', true);
-      const draftDeg = f.draft === undefined ? 0 : Number(f.draft);
-      if (!Number.isFinite(draftDeg)) fail('PARAMETER', 'web draft must be a finite number');
+      const draftDeg = finiteOpt(f.draft, 0, 'web', 'draft');
       const margin = f.margin === undefined ? 0 : dim(f.margin as CadPartDim, 'margin');
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'web angle must be a finite number');
+      const angleDeg = finiteOpt(f.angle, 0, 'web', 'angle');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'web target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'web');
         const tools = buildEnclosureWebTools(
-          brep,
-          source.solid.kind === 'upright',
-          frame,
+          brep, source.solid.kind === 'upright', frame,
           { pattern, rows, columns, spokeCount, ribThickness, height, draftDeg, margin, angleDeg },
-          at,
-          fail,
+          at, fail,
         );
         let result: Solid;
-        let patternSteps: PatternStep[];
+        const patternSteps: PatternStep[] = [];
         if (tools.upright && source.solid.kind === 'upright') {
           const ribSolid: Solid = { kind: 'upright', solid: tools.upright };
           result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'union') };
-          patternSteps = [{ op: 'union', solid: ribSolid }];
+          patternSteps.push({ op: 'union', solid: ribSolid });
         } else {
-          let acc: Solid = source.solid;
-          const ribs = tools.general!;
-          patternSteps = [];
-          for (let i = 0; i < ribs.length; i++) {
-            const ribSolid: Solid = { kind: 'brep', brep: ribs[i] };
-            acc = boolean(acc, ribSolid, 'union', `${at}_w${i}`);
-            patternSteps.push({ op: 'union', solid: ribSolid });
-          }
-          result = acc;
+          result = applyBrepList(source.solid, tools.general!, 'union', `${at}_w`, patternSteps);
         }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'web', fail), patternSteps }] };
+        return wrapVerified(result, patternSteps, 'web');
       };
     }
 
     case 'plastic-rest': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'plastic-rest target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'plastic-rest requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('plastic-rest');
       const center = xy(f.center as CadPartPoint2, 'center');
       const shape = (f.shape ?? 'rectangle') as PlasticRestShape;
       if (shape !== 'rectangle' && shape !== 'stadium' && shape !== 'circle') {
@@ -527,26 +472,17 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       const length = f.length === undefined ? width : dim(f.length as CadPartDim, 'length', true);
       const height = dim(f.height as CadPartDim, 'height', true);
       const cornerRadius = f.cornerRadius === undefined ? 0 : dim(f.cornerRadius as CadPartDim, 'cornerRadius');
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'plastic-rest angle must be a finite number');
-      const draftDeg = f.draft === undefined ? 0 : Number(f.draft);
-      if (!Number.isFinite(draftDeg)) fail('PARAMETER', 'plastic-rest draft must be a finite number');
+      const angleDeg = finiteOpt(f.angle, 0, 'plastic-rest', 'angle');
+      const draftDeg = finiteOpt(f.draft, 0, 'plastic-rest', 'draft');
       const rimWidth = f.rimWidth === undefined ? 2 : dim(f.rimWidth as CadPartDim, 'rimWidth', mode === 'stepped');
       const recessDepth = f.recessDepth === undefined ? Math.min(height * 0.6, 2) : dim(f.recessDepth as CadPartDim, 'recessDepth', mode === 'stepped');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'plastic-rest target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'plastic-rest');
         const tools = buildPlasticRestTools(
-          brep,
-          frame,
+          brep, frame,
           { center, shape, mode, width, length, height, cornerRadius, angleDeg, draftDeg, rimWidth, recessDepth },
-          at,
-          fail,
+          at, fail,
         );
         let acc: Solid = source.solid;
         const patternSteps: PatternStep[] = [];
@@ -560,15 +496,12 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           acc = boolean(acc, cutSolid, 'difference', `${at}_rest_cut`);
           patternSteps.push({ op: 'difference', solid: cutSolid });
         }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'plastic-rest', fail), patternSteps }] };
+        return wrapVerified(acc, patternSteps, 'plastic-rest');
       };
     }
 
     case 'living-hinge': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'living-hinge target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'living-hinge requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('living-hinge');
       const center = xy(f.center as CadPartPoint2, 'center');
       const pattern = (f.pattern ?? 'staggered') as LivingHingePattern;
       if (pattern !== 'staggered' && pattern !== 'straight' && pattern !== 'lattice') {
@@ -580,23 +513,14 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       const slitPitch = dim(f.slitPitch as CadPartDim, 'slitPitch', true);
       const bridgeWidth = dim(f.bridgeWidth as CadPartDim, 'bridgeWidth', true);
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'living-hinge angle must be a finite number');
+      const angleDeg = finiteOpt(f.angle, 0, 'living-hinge', 'angle');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'living-hinge target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'living-hinge');
         const tools = buildLivingHingeTools(
-          brep,
-          source.solid.kind === 'upright',
-          frame,
+          brep, source.solid.kind === 'upright', frame,
           { center, pattern, hingeLength, hingeWidth, slitWidth, slitPitch, bridgeWidth, depth, angleDeg },
-          at,
-          fail,
+          at, fail,
         );
         const minSlitArea = Math.max(1e-3, 0.05 * slitWidth * slitWidth);
         const final = runWithPinchRelief(
@@ -612,20 +536,14 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
             }
             return subtractCuttersWithRelief(source.solid, brep, frame, tools.general!, reliefMM, boolean, empty, `${at}_h`);
           },
-          brepOf,
-          empty,
-          exactVolume,
-          at,
+          brepOf, empty, exactVolume, at,
         );
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'living-hinge', fail), patternSteps: final.patternSteps }] };
+        return wrapVerified(final.result, final.patternSteps, 'living-hinge');
       };
     }
 
     case 'snap-groove': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'snap-groove target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'snap-groove requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('snap-groove');
       const center = xy(f.center as CadPartPoint2, 'center');
       const style = (f.style ?? 'pocket') as SnapGrooveStyle;
       if (style !== 'pocket' && style !== 'window' && style !== 'loop') {
@@ -636,48 +554,24 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       const depth = f.depth === undefined ? 2.5 : dim(f.depth as CadPartDim, 'depth', true);
       const wallThickness = f.wallThickness === undefined ? 2 : dim(f.wallThickness as CadPartDim, 'wallThickness', style === 'loop');
       const leadIn = f.leadIn === undefined ? 1.5 : dim(f.leadIn as CadPartDim, 'leadIn');
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'snap-groove angle must be a finite number');
+      const angleDeg = finiteOpt(f.angle, 0, 'snap-groove', 'angle');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'snap-groove target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'snap-groove');
         const built = buildSnapGrooveTools(
-          brep,
-          frame,
+          brep, frame,
           { center, style, width, height, depth, wallThickness, leadIn, angleDeg },
-          at,
-          fail,
+          at, fail,
         );
         if (built.operation === 'difference') {
           const final = runWithPinchRelief(
             (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, [built.tool], reliefMM, boolean, empty, `${at}_sg`),
-            brepOf,
-            empty,
-            exactVolume,
-            at,
+            brepOf, empty, exactVolume, at,
           );
-          return {
-            kind: 'solid',
-            parts: [{
-              solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'snap-groove', fail),
-              patternSteps: final.patternSteps,
-            }],
-          };
+          return wrapVerified(final.result, final.patternSteps, 'snap-groove');
         }
         const toolSolid: Solid = { kind: 'brep', brep: built.tool };
-        const result = boolean(source.solid, toolSolid, built.operation, at);
-        return {
-          kind: 'solid',
-          parts: [{
-            solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'snap-groove', fail),
-            patternSteps: [{ op: built.operation, solid: toolSolid }],
-          }],
-        };
+        return wrapVerified(boolean(source.solid, toolSolid, built.operation, at), [{ op: built.operation, solid: toolSolid }], 'snap-groove');
       };
     }
 
@@ -685,14 +579,10 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
     case 'captive-nut-slot':
     case 'panel-cutout': {
       const kind = f.kind as 'keyhole-slot' | 'captive-nut-slot' | 'panel-cutout';
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', `${kind} target must be one nonempty solid`);
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', `${kind} requires a planar face name`);
+      const { source, faceName } = requireSingleTargetAndFace(kind);
       const center = xy(f.center as CadPartPoint2, 'center');
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', `${kind} angle must be a finite number`);
+      const angleDeg = finiteOpt(f.angle, 0, kind, 'angle');
 
       let buildCutters: (brep: Brep, frame: ReturnType<typeof resolveEnclosureFaceFrame>) => readonly Brep[];
       let tagSuffix: string;
@@ -741,36 +631,19 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
         ).cutters;
       }
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', `${kind} target must be one closed solid`);
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, kind);
         const cutters = buildCutters(brep, frame);
         const final = runWithPinchRelief(
           (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, cutters, reliefMM, boolean, empty, tagSuffix),
-          brepOf,
-          empty,
-          exactVolume,
-          at,
+          brepOf, empty, exactVolume, at,
         );
-        return {
-          kind: 'solid',
-          parts: [{
-            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, kind, fail),
-            patternSteps: final.patternSteps,
-          }],
-        };
+        return wrapVerified(final.result, final.patternSteps, kind);
       };
     }
 
     case 'cable-grommet': {
-      const target = solids(f.target, 'target');
-      if (target.length !== 1) fail('REFERENCE', 'cable-grommet target must be one nonempty solid');
-      const faceName = f.face;
-      if (typeof faceName !== 'string' || !faceName.trim()) fail('INPUT', 'cable-grommet requires a planar face name');
+      const { source, faceName } = requireSingleTargetAndFace('cable-grommet');
       const center = xy(f.center as CadPartPoint2, 'center');
       const style = (f.style ?? 'round') as CableGrommetStyle;
       if (style !== 'round' && style !== 'slot' && style !== 'twin') {
@@ -785,47 +658,20 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
       const collarHeight = f.collarHeight === undefined ? 6 : dim(f.collarHeight as CadPartDim, 'collarHeight');
       const collarWall = f.collarWall === undefined ? 2.2 : dim(f.collarWall as CadPartDim, 'collarWall', collarHeight > 0);
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
-      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
-      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'cable-grommet angle must be a finite number');
+      const angleDeg = finiteOpt(f.angle, 0, 'cable-grommet', 'angle');
 
-      const source = target[0];
       return () => {
-        const brep = brepOf({ solid: source.solid }, at);
-        if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-          fail('REFERENCE', 'cable-grommet target must be one closed solid');
-        }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const { brep, frame } = resolveClosedBrepAndFrame(source, faceName, 'cable-grommet');
         const built = buildCableGrommetTools(
-          brep,
-          frame,
+          brep, frame,
           { center, style, boreDiameter, span, flangeDiameter, flangeDepth, collarHeight, collarWall, depth, angleDeg },
-          at,
-          fail,
+          at, fail,
         );
-        let acc: Solid = source.solid;
         const patternSteps: PatternStep[] = [];
-        for (let i = 0; i < built.preCutters.length; i++) {
-          const cutterSolid: Solid = { kind: 'brep', brep: built.preCutters[i] };
-          acc = boolean(acc, cutterSolid, 'difference', `${at}_cg_pre${i}`);
-          patternSteps.push({ op: 'difference', solid: cutterSolid });
-        }
-        for (let i = 0; i < built.additions.length; i++) {
-          const addSolid: Solid = { kind: 'brep', brep: built.additions[i] };
-          acc = boolean(acc, addSolid, 'union', `${at}_cg_add${i}`);
-          patternSteps.push({ op: 'union', solid: addSolid });
-        }
-        for (let i = 0; i < built.postCutters.length; i++) {
-          const cutterSolid: Solid = { kind: 'brep', brep: built.postCutters[i] };
-          acc = boolean(acc, cutterSolid, 'difference', `${at}_cg_post${i}`);
-          patternSteps.push({ op: 'difference', solid: cutterSolid });
-        }
-        return {
-          kind: 'solid',
-          parts: [{
-            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'cable-grommet', fail),
-            patternSteps,
-          }],
-        };
+        let acc = applyBrepList(source.solid, built.preCutters, 'difference', `${at}_cg_pre`, patternSteps);
+        acc = applyBrepList(acc, built.additions, 'union', `${at}_cg_add`, patternSteps);
+        acc = applyBrepList(acc, built.postCutters, 'difference', `${at}_cg_post`, patternSteps);
+        return wrapVerified(acc, patternSteps, 'cable-grommet');
       };
     }
 

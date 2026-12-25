@@ -1,8 +1,10 @@
-import { curveDomain, surfaceDomain } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, unitCross } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
+
+import { isLineCurve, senseSign } from './brep-core.js';
 
 type Range = readonly [number, number];
 type ChartDomain = { readonly u: Range; readonly v: Range };
@@ -31,7 +33,7 @@ function affinePlane(face: BrepFace): PlaneChart | undefined {
   if (dist(sub(diagonal, uEnd), v) > roundoffAt([origin, vEnd, uEnd, diagonal])) return undefined;
   const n = cross(unit(u), unit(v));
   if (!(len(n) > ROUNDING)) return undefined;
-  return { origin, u, v, normal: scale(unit(n), face.sense === 'forward' ? 1 : -1), domain };
+  return { origin, u, v, normal: scale(unit(n), senseSign(face.sense)), domain };
 }
 
 function admitsBoxPlanes(planes: readonly PlaneChart[]): boolean {
@@ -72,12 +74,12 @@ function quarterCylinder(face: BrepFace) {
     || dist(sub(lastEnd, last), axis) > rounding) return undefined;
 
   // A right-angle tangent triangle and the middle weight cos(π/4) define a circular quadrant.
-  const outward = face.sense === 'forward' ? 1 : -1;
+  const outward = senseSign(face.sense);
   return {
     domain,
     generators: [
-      { u: domain.u[0], start: first, end: firstEnd, normal: scale(unit(cross(r1, axis)), -outward) },
-      { u: domain.u[1], start: last, end: lastEnd, normal: scale(unit(cross(r0, axis)), outward) },
+      { u: domain.u[0], start: first, end: firstEnd, normal: scale(unitCross(r1, axis), -outward) },
+      { u: domain.u[1], start: last, end: lastEnd, normal: scale(unitCross(r0, axis), outward) },
     ],
   };
 }
@@ -118,7 +120,7 @@ export function recoverBoxFilletBindings(brep: Brep, edge: BrepEdge, first: Brep
 
   try {
     if (faces.length === 7 && coedges.length === 30 && edges.length === 15 && vertices.length === 10
-      && line.degree === 1 && line.controlPoints.length === 2) {
+      && isLineCurve(line)) {
       return recoverCircularBindings(brep, edge, first, second, curveDomain(line));
     }
     if (faces.length === 9 && coedges.length === 42 && edges.length === 21 && vertices.length === 14 && line.degree === 3) {
@@ -160,9 +162,7 @@ function recoverCircularBindings(brep: Brep, edge: BrepEdge, first: BrepFace, se
 
   const planeStart = planeParameter(plane, start, tolerance), planeEnd = planeParameter(plane, end, tolerance);
   if (!planeStart || !planeEnd) return undefined;
-  const pcurve = (start: Point, end: Point): Curve => ({
-    kind: 'curve', id: edge.curve.id, degree: 1, knots: [t0, t0, t1, t1], controlPoints: [start, end], weights: [1, 1],
-  });
+  const pcurve = (start: Point, end: Point): Curve => (makeCurve(edge.curve.id, 1, [t0, t0, t1, t1], [start, end], [1, 1]));
   let cylinderBinding: Curve | undefined;
   for (const generator of cylinder.generators) {
     const axis = sub(generator.end, generator.start);
@@ -213,9 +213,9 @@ function quarticBoxSection(patches: readonly QuarticPatch[], planes: readonly Pl
   const reference = patches[0];
   const [first, nearFirst, middle, nearLast, last] = reference.surface.controlPoints;
   const axial = sub(middle[middle.length - 1], middle[0]);
-  const sense = reference.face.sense === 'forward' ? 1 : -1;
-  const normal0 = scale(unit(cross(sub(nearFirst[0], first[0]), axial)), sense);
-  const normal1 = scale(unit(cross(sub(last[0], nearLast[0]), axial)), sense);
+  const sense = senseSign(reference.face.sense);
+  const normal0 = scale(unitCross(sub(nearFirst[0], first[0]), axial), sense);
+  const normal1 = scale(unitCross(sub(last[0], nearLast[0]), axial), sense);
   const plane0 = planes.find(plane => dist(plane.normal, normal0) <= LOFT_ROUNDING * 32);
   const plane1 = planes.find(plane => dist(plane.normal, normal1) <= LOFT_ROUNDING * 32);
   if (!plane0 || !plane1 || Math.abs(dot(plane0.normal, plane1.normal)) > ROUNDING) return undefined;
@@ -226,8 +226,8 @@ function quarticBoxSection(patches: readonly QuarticPatch[], planes: readonly Pl
   const across = radius - tangentLength;
   const offsets: readonly Point[] = [scale(plane1.normal, -radius), scale(plane1.normal, -across),
     [0, 0, 0], scale(plane0.normal, -across), scale(plane0.normal, -radius)];
-  const corner = subScaled(sub(middle[0], scale(plane0.normal, planeDistance(plane0, middle[0]))), plane1.normal, planeDistance(plane1, middle[0]));
-  const direction = scale(unit(cross(plane0.normal, plane1.normal)), sense);
+  const corner = subScaled(subScaled(middle[0], plane0.normal, planeDistance(plane0, middle[0])), plane1.normal, planeDistance(plane1, middle[0]));
+  const direction = scale(unitCross(plane0.normal, plane1.normal), sense);
   const ends: Range[] = [];
   for (const patch of patches) {
     const controls = patch.surface.controlPoints;
@@ -278,8 +278,7 @@ function quarticBoundary(edge: BrepEdge, t: Range, patch: QuarticPatch, atStart:
   });
   const forward = matches(false), reversed = matches(true);
   if (forward === reversed) return undefined;
-  return { kind: 'curve', id: edge.curve.id, degree: 1, knots: [t0, t0, t1, t1],
-    controlPoints: [[u, forward ? v0 : v1, 0], [u, forward ? v1 : v0, 0]], weights: [1, 1] };
+  return makeCurve(edge.curve.id, 1, [t0, t0, t1, t1], [[u, forward ? v0 : v1, 0], [u, forward ? v1 : v0, 0]], [1, 1]);
 }
 
 function recoverQuarticBindings(brep: Brep, edge: BrepEdge, first: BrepFace, second: BrepFace, t: Range): [Curve, Curve] | undefined {

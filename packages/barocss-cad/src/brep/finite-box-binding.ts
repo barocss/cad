@@ -1,6 +1,6 @@
-import { cross, dot, len, scale, sub, unit, dist, dotSub } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, dotSub, unitCross } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
-import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepFace, senseSign, checkBrepStrict } from './brep-core.js';
 
 export interface Plane { origin: Point; normal: Point; face: BrepFace }
 const angular = 1024 * Number.EPSILON;
@@ -13,13 +13,13 @@ export function readAffineBoxPlane(face: BrepFace, roundoff: number): Plane | un
   const [[o, v], [u, uv]] = s.controlPoints, a = sub(u, o), b = sub(v, o);
   if (len(a) <= roundoff || len(b) <= roundoff || len(cross(a, b)) <= roundoff * Math.max(len(a), len(b))
     || distance(sub(uv, v), a) > roundoff) return;
-  return { face, origin: o, normal: scale(unit(cross(a, b)), face.sense === 'forward' ? 1 : -1) };
+  return { face, origin: o, normal: scale(unitCross(a, b), senseSign(face.sense)) };
 }
 export const signedPlaneDistance = (plane: Plane, p: Point) => dotSub(p, plane.origin, plane.normal);
 
 /** Six complete, outward, rectangular box supports; no infinite halfspace replacement. */
 export function readRectangularBox(b: Brep, roundoff: number): Plane[] | undefined {
-  if (!b.shells[0].closed || !checkBrep(b, { strict: true }).valid || b.faces.some(f => f.loops.length !== 1)) return;
+  if (!b.shells[0].closed || !checkBrepStrict(b).valid || b.faces.some(f => f.loops.length !== 1)) return;
   const planes = b.faces.map(face => readAffineBoxPlane(face, roundoff));
   if (planes.some(p => !p)) return;
   const out = planes as Plane[];

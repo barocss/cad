@@ -6,11 +6,7 @@
 //
 // All builders emit exact PrismaticSolid or strict manifold Brep geometry suitable for
 // checkBrep({ strict: true }), STEP/STL export, and downstream shell/fillet operations.
-import {
-  checkBrep,
-  type Brep,
-  type BrepFace,
-} from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isLineCurve, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import {
   booleanCurveRegions,
   curveTolerance,
@@ -27,7 +23,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit, addScaled, dotSub, dist2, clamp, len2 } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, addScaled, dotSub, dist2, clamp, len2, dot2, cross2, addScaled2, lineSeg2 } from '../core/vec3.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Point } from '../types.js';
@@ -193,7 +189,7 @@ export function resolveEnclosureFaceFrame(brep: Brep, faceName: string, fail: En
   const vAxis = snapUnit(cross(n, uAxis));
   const d = dot(o, n);
   return {
-    origin: [n[0] * d, n[1] * d, n[2] * d],
+    origin: scale(n, d),
     normal: n,
     uAxis,
     vAxis,
@@ -230,9 +226,9 @@ export function measureWallThickness(brep: Brep, point3D: Point, normal: Point, 
 function circleFrom3Points(a: XY, b: XY, c: XY): { center: XY; radius: number } | null {
   const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
   if (Math.abs(d) < 1e-12) return null;
-  const a2 = a[0] * a[0] + a[1] * a[1];
-  const b2 = b[0] * b[0] + b[1] * b[1];
-  const c2 = c[0] * c[0] + c[1] * c[1];
+  const a2 = dot2(a, a);
+  const b2 = dot2(b, b);
+  const c2 = dot2(c, c);
   const ux = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
   const uy = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
   const r = Math.hypot(a[0] - ux, a[1] - uy);
@@ -245,9 +241,7 @@ export function extractFaceLoops2D(
   brep: Brep,
   frame: EnclosureFaceFrame,
 ): { outer: CurveSegment2[][]; inner: CurveSegment2[][] } {
-  const loopsById = indexById(brep.loops);
-  const coedgesById = indexById(brep.coedges);
-  const edgesById = indexById(brep.edges);
+  const { loops: loopsById, coedges: coedgesById, edges: edgesById } = brepEdgeMaps(brep);
   const outer: CurveSegment2[][] = [];
   const inner: CurveSegment2[][] = [];
 
@@ -261,12 +255,12 @@ export function extractFaceLoops2D(
         const edge = co && edgesById.get(co.edge);
         if (!co || !edge) continue;
         const curve = edge.curve;
-        const forward = co.sense === 'forward';
-        if (curve.degree === 1 && curve.controlPoints.length === 2) {
+        const forward = isForward(co);
+        if (isLineCurve(curve)) {
           const p0 = worldToFrame2D(frame, forward ? curve.controlPoints[0] : curve.controlPoints[1]);
           const p1 = worldToFrame2D(frame, forward ? curve.controlPoints[1] : curve.controlPoints[0]);
           if (dist2(p1, p0) > 1e-9) {
-            segs.push({ kind: 'line', a: p0, b: p1 });
+            segs.push(lineSeg2(p0, p1));
           }
         } else {
           const [t0, t1] = curveDomain(curve);
@@ -319,7 +313,7 @@ export function extractFaceLoops2D(
             for (let i = 1; i <= steps; i++) {
               const cur = sample(i / steps);
               if (dist2(cur, prev) > 1e-9) {
-                segs.push({ kind: 'line', a: prev, b: cur });
+                segs.push(lineSeg2(prev, cur));
               }
               prev = cur;
             }
@@ -387,7 +381,7 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
         const cr = (d1x * d2y - d1y * d2x) / (l1 * l2);
         const dp = (d1x * d2x + d1y * d2y) / (l1 * l2);
         if (Math.abs(cr) < 1e-7 && dp > 0) {
-          simplified[simplified.length - 1] = { kind: 'line', a: prev.a, b: s.b };
+          simplified[simplified.length - 1] = lineSeg2(prev.a, s.b);
           continue;
         }
       }
@@ -400,7 +394,7 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
       const d1x = last.b[0] - last.a[0], d1y = last.b[1] - last.a[1], l1 = Math.hypot(d1x, d1y);
       const d2x = first.b[0] - first.a[0], d2y = first.b[1] - first.a[1], l2 = Math.hypot(d2x, d2y);
       if (l1 > 1e-9 && l2 > 1e-9 && Math.abs((d1x * d2y - d1y * d2x) / (l1 * l2)) < 1e-7 && (d1x * d2x + d1y * d2y) > 0) {
-        simplified[0] = { kind: 'line', a: last.a, b: first.b };
+        simplified[0] = lineSeg2(last.a, first.b);
         simplified.pop();
       }
     }
@@ -444,17 +438,17 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
     const ta = tangent(prev, 'end'), tb = tangent(curr, 'start');
     const na = outNormal(prev, 'end'), nb = outNormal(curr, 'start');
     if (!ta || !tb || !na || !nb) return null;
-    const cr = ta[0] * tb[1] - ta[1] * tb[0];
-    const dp = ta[0] * tb[0] + ta[1] * tb[1];
+    const cr = cross2(ta, tb);
+    const dp = dot2(ta, tb);
     if (Math.abs(cr) < 1e-6 && dp > 0) {
       // Tangent joint (e.g. rounded rectangle line-arc join).
-      corners.push([v[0] + nb[0] * distance, v[1] + nb[1] * distance]);
+      corners.push(addScaled2(v, nb, distance));
     } else if (prev.kind === 'line' && curr.kind === 'line') {
       if (Math.abs(cr) < 1e-7) return null;
-      const pa: XY = [v[0] + na[0] * distance, v[1] + na[1] * distance];
-      const pb: XY = [v[0] + nb[0] * distance, v[1] + nb[1] * distance];
+      const pa: XY = addScaled2(v, na, distance);
+      const pb: XY = addScaled2(v, nb, distance);
       const tParam = ((pb[0] - pa[0]) * tb[1] - (pb[1] - pa[1]) * tb[0]) / cr;
-      const corner: XY = [pa[0] + ta[0] * tParam, pa[1] + ta[1] * tParam];
+      const corner: XY = addScaled2(pa, ta, tParam);
       // Reject extreme spikes.
       if (dist2(corner, v) > 10 * Math.abs(distance) + 1) return null;
       corners.push(corner);
@@ -486,6 +480,62 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
 const ringsOf = (regions: readonly CurveRegion2[]) => regions.flatMap(r => [r.outer, ...r.holes]);
 
 /** Build a closed circle profile for prismaticFromProfile / draftedExtrusion. */
+function resolveCutDepth(
+  depth: number | null,
+  wallT: number,
+  over: number,
+  kind: string,
+  fail: EnclosureFail,
+): number {
+  if (depth !== null) return depth;
+  if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
+    fail('GEOMETRY', `${kind} could not determine local wall thickness; specify an explicit cut depth`);
+  }
+  return wallT + over;
+}
+
+function buildPlacedStrictPrism(
+  outer: readonly ProfileSegmentInput[],
+  from: number,
+  height: number,
+  tag: string,
+  id: string,
+  placement: BrepAffine,
+  errPrefix: string,
+  fail: EnclosureFail,
+): Brep {
+  const prism = prismaticFromProfile({ outer, from, height, tag });
+  const placed = transformBrep(brepFromPrismatic(prism, { id }), placement);
+  const check = checkBrepStrict(placed);
+  if (!check.valid) fail('GEOMETRY', `${errPrefix}: ${check.issues[0]}`);
+  return placed;
+}
+
+function emitUprightOrGeneralCutouts(
+  cutoutRegions: readonly CurveRegion2[],
+  targetIsUpright: boolean,
+  frame: EnclosureFaceFrame,
+  cutDepth: number,
+  over: number,
+  at: string,
+  suffix: string,
+): { readonly upright?: PrismaticSolid; readonly general?: readonly Brep[] } {
+  if (targetIsUpright && frame.cardinalAxis === 'z') {
+    const zFace = frame.origin[2];
+    const sign = frame.cardinalSign;
+    const z0 = sign > 0 ? zFace - cutDepth : zFace - over;
+    const z1 = sign > 0 ? zFace + over : zFace + cutDepth;
+    return { upright: prismaticFromRegions(cutoutRegions, z0, z1, `${at}.${suffix}`) };
+  }
+  const localRegions = regionsToLocalFrame(cutoutRegions, frame.vSign);
+  const placement = frameAffine(frame, 0, 0, 0);
+  const cutters: Brep[] = localRegions.map((region, idx) => {
+    const prism = prismaticFromRegions([region], -cutDepth, over, `${at}.${suffix}${idx}`);
+    return transformBrep(brepFromPrismatic(prism, { id: `${at}_${suffix}_${idx}` }), placement);
+  });
+  return { general: cutters };
+}
+
 function circleProfile(center: XY, radius: number): ProfileSegmentInput[] {
   return [
     { kind: 'arc', start: [center[0] + radius, center[1]], center, direction: 'ccw' },
@@ -499,7 +549,7 @@ function polyRing(pts: readonly XY[], tag?: string): CurveSegment2[] {
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length];
     if (dist2(b, a) > 1e-9) {
-      out.push(tag === undefined ? { kind: 'line', a, b } : { kind: 'line', a, b, tag });
+      out.push(tag === undefined ? lineSeg2(a, b) : { kind: 'line', a, b, tag });
     }
   }
   return out;
@@ -1007,7 +1057,7 @@ export function buildSnapFitTool(
   const angleRad = ((directionDeg * Math.PI) / 180) * frame.vSign;
   const placement = frameAffine(frame, position[0], position[1], angleRad);
   const placed = transformBrep(localHook, placement);
-  const check = checkBrep(placed, { strict: true });
+  const check = checkBrepStrict(placed);
   if (!check.valid) fail('GEOMETRY', `snap-fit hook geometry is invalid: ${check.issues[0]}`);
   return placed;
 }
@@ -1269,31 +1319,10 @@ export function buildVentCutoutTools(
       if (pt) probes.push(frameToWorld(frame, pt[0], pt[1], 0));
     }
     const wallT = measureWallThickness(brep, frameToWorld(frame, cx, cy, 0), frame.normal, probes);
-    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
-      fail('GEOMETRY', 'vent could not determine local wall thickness; specify an explicit cut depth');
-    }
-    cutDepth = wallT + 0.25;
+    cutDepth = resolveCutDepth(null, wallT, 0.25, 'vent', fail);
   }
 
-  const over = 0.25;
-
-  if (targetIsUpright && frame.cardinalAxis === 'z') {
-    const zFace = frame.origin[2];
-    const sign = frame.cardinalSign;
-    const z0 = sign > 0 ? zFace - cutDepth : zFace - over;
-    const z1 = sign > 0 ? zFace + over : zFace + cutDepth;
-    return { upright: prismaticFromRegions(cutoutRegions, z0, z1, `${at}.vent`) };
-  }
-
-  // General / non-Z B-rep path: emit one single-body Brep cutter per cutout opening.
-  const localRegions = regionsToLocalFrame(cutoutRegions, frame.vSign);
-  const placement = frameAffine(frame, 0, 0, 0);
-  const cutters: Brep[] = localRegions.map((region, idx) => {
-    const prism = prismaticFromRegions([region], -cutDepth, over, `${at}.vent${idx}`);
-    const localBrep = brepFromPrismatic(prism, { id: `${at}_vent_${idx}` });
-    return transformBrep(localBrep, placement);
-  });
-  return { general: cutters };
+  return emitUprightOrGeneralCutouts(cutoutRegions, targetIsUpright, frame, cutDepth, 0.25, at, 'vent');
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -1879,35 +1908,11 @@ export function buildLivingHingeTools(
     probes.push(frameToWorld(frame, center[0], center[1], 0));
   }
 
-  let cutDepth: number;
-  if (depth !== null) {
-    cutDepth = depth;
-  } else {
-    const wallT = measureWallThickness(brep, probes[0], frame.normal, probes);
-    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
-      fail('GEOMETRY', 'living-hinge could not determine local wall thickness; specify an explicit cut depth');
-    }
-    cutDepth = wallT + 0.25;
-  }
+  const cutDepth = depth !== null
+    ? depth
+    : resolveCutDepth(null, measureWallThickness(brep, probes[0], frame.normal, probes), 0.25, 'living-hinge', fail);
 
-  const over = 0.25;
-
-  if (targetIsUpright && frame.cardinalAxis === 'z') {
-    const zFace = frame.origin[2];
-    const sign = frame.cardinalSign;
-    const z0 = sign > 0 ? zFace - cutDepth : zFace - over;
-    const z1 = sign > 0 ? zFace + over : zFace + cutDepth;
-    return { upright: prismaticFromRegions(cutoutRegions, z0, z1, `${at}.hinge`) };
-  }
-
-  const localRegions = regionsToLocalFrame(cutoutRegions, frame.vSign);
-  const placement = frameAffine(frame, 0, 0, 0);
-  const cutters: Brep[] = localRegions.map((region, idx) => {
-    const prism = prismaticFromRegions([region], -cutDepth, over, `${at}.hinge${idx}`);
-    const localBrep = brepFromPrismatic(prism, { id: `${at}_hinge_${idx}` });
-    return transformBrep(localBrep, placement);
-  });
-  return { general: cutters };
+  return emitUprightOrGeneralCutouts(cutoutRegions, targetIsUpright, frame, cutDepth, 0.25, at, 'hinge');
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -1996,7 +2001,7 @@ export function buildSnapGrooveTools(
     const rawBrep = brepFromPrismatic(prism, { id: `${at}_snap_loop_raw` });
     const localBrep = transformBrep(rawBrep, { matrix: SNAP_GROOVE_LOOP_MATRIX, offset: ZERO_OFFSET });
     const placed = transformBrep(localBrep, placement);
-    const check = checkBrep(placed, { strict: true });
+    const check = checkBrepStrict(placed);
     if (!check.valid) fail('GEOMETRY', `snap-groove loop geometry is invalid: ${check.issues[0]}`);
     return { operation: 'union', tool: placed };
   }
@@ -2043,7 +2048,7 @@ export function buildSnapGrooveTools(
   const rawBrep = brepFromPrismatic(prism, { id: `${at}_snap_groove_raw` });
   const localBrep = transformBrep(rawBrep, { matrix: SNAP_GROOVE_CUTTER_MATRIX, offset: ZERO_OFFSET });
   const placed = transformBrep(localBrep, placement);
-  const check = checkBrep(placed, { strict: true });
+  const check = checkBrepStrict(placed);
   if (!check.valid) fail('GEOMETRY', `snap-groove cutter geometry is invalid: ${check.issues[0]}`);
   return { operation: 'difference', tool: placed };
 }
@@ -2109,15 +2114,7 @@ export function buildKeyholeSlotTools(
   const wallT = measureWallThickness(brep, center3D, frame.normal, [center3D, tip3D]);
 
   const over = 0.4;
-  let cutDepth: number;
-  if (depth !== null) {
-    cutDepth = depth;
-  } else {
-    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
-      fail('GEOMETRY', 'keyhole-slot could not determine local wall thickness; specify an explicit cut depth');
-    }
-    cutDepth = wallT + over;
-  }
+  const cutDepth = resolveCutDepth(depth, wallT, over, 'keyhole-slot', fail);
 
   if (style === 'stepped') {
     if (!(ledgeThickness >= 0.4)) {
@@ -2140,16 +2137,10 @@ export function buildKeyholeSlotTools(
     { kind: 'arc', start: [-rHead, 0], center: [0, 0], direction: 'ccw' },
   ];
 
-  const primaryPrism = prismaticFromProfile({
-    outer: keyholeProfile,
-    from: -cutDepth,
-    height: cutDepth + over,
-    tag: `${at}.keyhole`,
-  });
-  const primaryRaw = brepFromPrismatic(primaryPrism, { id: `${at}_keyhole_raw` });
-  const primaryPlaced = transformBrep(primaryRaw, placement);
-  const primaryCheck = checkBrep(primaryPlaced, { strict: true });
-  if (!primaryCheck.valid) fail('GEOMETRY', `keyhole-slot cutter geometry is invalid: ${primaryCheck.issues[0]}`);
+  const primaryPlaced = buildPlacedStrictPrism(
+    keyholeProfile, -cutDepth, cutDepth + over, `${at}.keyhole`, `${at}_keyhole_raw`,
+    placement, 'keyhole-slot cutter geometry is invalid', fail,
+  );
 
   if (style === 'through') {
     return { cutters: [primaryPlaced] };
@@ -2162,17 +2153,10 @@ export function buildKeyholeSlotTools(
     { kind: 'line', start: [slotLength, rHead] },
     { kind: 'arc', start: [0, rHead], center: [0, 0], direction: 'ccw' },
   ];
-  const undercutHeight = cutDepth - ledgeThickness;
-  const undercutPrism = prismaticFromProfile({
-    outer: undercutProfile,
-    from: -cutDepth,
-    height: undercutHeight,
-    tag: `${at}.keyhole_undercut`,
-  });
-  const undercutRaw = brepFromPrismatic(undercutPrism, { id: `${at}_keyhole_undercut_raw` });
-  const undercutPlaced = transformBrep(undercutRaw, placement);
-  const undercutCheck = checkBrep(undercutPlaced, { strict: true });
-  if (!undercutCheck.valid) fail('GEOMETRY', `keyhole-slot undercut cutter geometry is invalid: ${undercutCheck.issues[0]}`);
+  const undercutPlaced = buildPlacedStrictPrism(
+    undercutProfile, -cutDepth, cutDepth - ledgeThickness, `${at}.keyhole_undercut`, `${at}_keyhole_undercut_raw`,
+    placement, 'keyhole-slot undercut cutter geometry is invalid', fail,
+  );
 
   return { cutters: [primaryPlaced, undercutPlaced] };
 }
@@ -2230,15 +2214,7 @@ export function buildCaptiveNutSlotTools(
   const wallT = measureWallThickness(brep, center3D, frame.normal, [center3D, tip3D]);
 
   const over = 0.4;
-  let boltCutDepth: number;
-  if (depth !== null) {
-    boltCutDepth = depth;
-  } else {
-    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
-      fail('GEOMETRY', 'captive-nut-slot could not determine local wall thickness; specify an explicit cut depth');
-    }
-    boltCutDepth = wallT + over;
-  }
+  const boltCutDepth = resolveCutDepth(depth, wallT, over, 'captive-nut-slot', fail);
 
   const effectiveWall = depth !== null ? depth : wallT;
   if (entry === 'side') {
@@ -2261,16 +2237,10 @@ export function buildCaptiveNutSlotTools(
       const a = (k * Math.PI) / 3;
       hexProfile.push({ kind: 'line', start: [rHex * Math.cos(a), rHex * Math.sin(a)] });
     }
-    const hexPrism = prismaticFromProfile({
-      outer: hexProfile,
-      from: -nutDepth,
-      height: nutDepth + over,
-      tag: `${at}.nut_pocket`,
-    });
-    const hexPlaced = transformBrep(brepFromPrismatic(hexPrism, { id: `${at}_nut_pocket_raw` }), placement);
-    const hexCheck = checkBrep(hexPlaced, { strict: true });
-    if (!hexCheck.valid) fail('GEOMETRY', `captive-nut-slot hex pocket cutter is invalid: ${hexCheck.issues[0]}`);
-    cutters.push(hexPlaced);
+    cutters.push(buildPlacedStrictPrism(
+      hexProfile, -nutDepth, nutDepth + over, `${at}.nut_pocket`, `${at}_nut_pocket_raw`,
+      placement, 'captive-nut-slot hex pocket cutter is invalid', fail,
+    ));
   } else {
     // 5-vertex convex CCW side-entry slide channel with 120° V-backstop centered at (0, 0).
     const slideProfile: ProfileSegmentInput[] = [
@@ -2280,34 +2250,17 @@ export function buildCaptiveNutSlotTools(
       { kind: 'line', start: [slotLength + over, halfAF] },
       { kind: 'line', start: [-rHex / 2, halfAF] },
     ];
-    const slidePrism = prismaticFromProfile({
-      outer: slideProfile,
-      from: -(seatDepth + nutDepth),
-      height: nutDepth,
-      tag: `${at}.nut_slide`,
-    });
-    const slidePlaced = transformBrep(brepFromPrismatic(slidePrism, { id: `${at}_nut_slide_raw` }), placement);
-    const slideCheck = checkBrep(slidePlaced, { strict: true });
-    if (!slideCheck.valid) fail('GEOMETRY', `captive-nut-slot side slide cutter is invalid: ${slideCheck.issues[0]}`);
-    cutters.push(slidePlaced);
+    cutters.push(buildPlacedStrictPrism(
+      slideProfile, -(seatDepth + nutDepth), nutDepth, `${at}.nut_slide`, `${at}_nut_slide_raw`,
+      placement, 'captive-nut-slot side slide cutter is invalid', fail,
+    ));
   }
 
   if (boltDiameter > 0) {
-    const rBolt = boltDiameter / 2;
-    const boreProfile: ProfileSegmentInput[] = [
-      { kind: 'arc', start: [rBolt, 0], center: [0, 0], direction: 'ccw' },
-      { kind: 'arc', start: [-rBolt, 0], center: [0, 0], direction: 'ccw' },
-    ];
-    const borePrism = prismaticFromProfile({
-      outer: boreProfile,
-      from: -boltCutDepth,
-      height: boltCutDepth + over,
-      tag: `${at}.nut_bore`,
-    });
-    const borePlaced = transformBrep(brepFromPrismatic(borePrism, { id: `${at}_nut_bore_raw` }), placement);
-    const boreCheck = checkBrep(borePlaced, { strict: true });
-    if (!boreCheck.valid) fail('GEOMETRY', `captive-nut-slot bolt bore cutter is invalid: ${boreCheck.issues[0]}`);
-    cutters.push(borePlaced);
+    cutters.push(buildPlacedStrictPrism(
+      circleProfile([0, 0], boltDiameter / 2), -boltCutDepth, boltCutDepth + over, `${at}.nut_bore`, `${at}_nut_bore_raw`,
+      placement, 'captive-nut-slot bolt bore cutter is invalid', fail,
+    ));
   }
 
   return { cutters };
@@ -2444,49 +2397,24 @@ export function buildPanelCutoutTools(
   const wallT = measureWallThickness(brep, center3D, frame.normal, wallProbes);
 
   const over = 0.4;
-  let cutDepth: number;
-  if (depth !== null) {
-    cutDepth = depth;
-  } else {
-    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
-      fail('GEOMETRY', 'panel-cutout could not determine local wall thickness; specify an explicit cut depth');
-    }
-    cutDepth = wallT + over;
-  }
+  const cutDepth = resolveCutDepth(depth, wallT, over, 'panel-cutout', fail);
 
   const placement = frameAffine(frame, center[0], center[1], angleRad);
-  const cutters: Brep[] = [];
-
-  const mainPrism = prismaticFromProfile({
-    outer: mainProfile,
-    from: -cutDepth,
-    height: cutDepth + over,
-    tag: `${at}.cutout`,
-  });
-  const mainPlaced = transformBrep(brepFromPrismatic(mainPrism, { id: `${at}_cutout_raw` }), placement);
-  const mainCheck = checkBrep(mainPlaced, { strict: true });
-  if (!mainCheck.valid) fail('GEOMETRY', `panel-cutout main cutter geometry is invalid: ${mainCheck.issues[0]}`);
-  cutters.push(mainPlaced);
+  const cutters: Brep[] = [
+    buildPlacedStrictPrism(
+      mainProfile, -cutDepth, cutDepth + over, `${at}.cutout`, `${at}_cutout_raw`,
+      placement, 'panel-cutout main cutter geometry is invalid', fail,
+    ),
+  ];
 
   if (mountHoleDiameter > 0) {
     const rEar = mountHoleDiameter / 2;
     const halfSpan = mountHoleSpacing / 2;
     for (let i = 0; i < MOUNT_EAR_SIGNS.length; i++) {
-      const cx = MOUNT_EAR_SIGNS[i] * halfSpan;
-      const earProfile: ProfileSegmentInput[] = [
-        { kind: 'arc', start: [cx + rEar, 0], center: [cx, 0], direction: 'ccw' },
-        { kind: 'arc', start: [cx - rEar, 0], center: [cx, 0], direction: 'ccw' },
-      ];
-      const earPrism = prismaticFromProfile({
-        outer: earProfile,
-        from: -cutDepth,
-        height: cutDepth + over,
-        tag: `${at}.mount_${i}`,
-      });
-      const earPlaced = transformBrep(brepFromPrismatic(earPrism, { id: `${at}_mount_${i}_raw` }), placement);
-      const earCheck = checkBrep(earPlaced, { strict: true });
-      if (!earCheck.valid) fail('GEOMETRY', `panel-cutout mounting ear cutter is invalid: ${earCheck.issues[0]}`);
-      cutters.push(earPlaced);
+      cutters.push(buildPlacedStrictPrism(
+        circleProfile([MOUNT_EAR_SIGNS[i] * halfSpan, 0], rEar), -cutDepth, cutDepth + over,
+        `${at}.mount_${i}`, `${at}_mount_${i}_raw`, placement, 'panel-cutout mounting ear cutter is invalid', fail,
+      ));
     }
   }
 
@@ -2520,13 +2448,6 @@ export interface CableGrommetBuildResult {
   readonly preCutters: readonly Brep[];
   readonly additions: readonly Brep[];
   readonly postCutters: readonly Brep[];
-}
-
-function grommetCircleProfile(cx: number, r: number): ProfileSegmentInput[] {
-  return [
-    { kind: 'arc', start: [cx + r, 0], center: [cx, 0], direction: 'ccw' },
-    { kind: 'arc', start: [cx - r, 0], center: [cx, 0], direction: 'ccw' },
-  ];
 }
 
 function grommetStadiumProfile(halfSpan: number, r: number): ProfileSegmentInput[] {
@@ -2608,15 +2529,7 @@ export function buildCableGrommetTools(
   const wallT = measureWallThickness(brep, center3D, frame.normal, wallProbes);
 
   const over = 0.4;
-  let cutDepth: number;
-  if (depth !== null) {
-    cutDepth = depth;
-  } else {
-    if (!Number.isFinite(wallT) || !(wallT > CadNumericPolicy.linearTolerance)) {
-      fail('GEOMETRY', 'cable-grommet could not determine local wall thickness; specify an explicit cut depth');
-    }
-    cutDepth = wallT + over;
-  }
+  const cutDepth = resolveCutDepth(depth, wallT, over, 'cable-grommet', fail);
 
   const effectiveWall = Number.isFinite(wallT) && wallT > 0 ? wallT : cutDepth;
   if (hasFlange && flangeDepth >= effectiveWall - 0.3) {
@@ -2627,75 +2540,40 @@ export function buildCableGrommetTools(
   const preCutters: Brep[] = [];
   const additions: Brep[] = [];
   const postCutters: Brep[] = [];
+  const shapeProfile = (r: number) => style === 'round' ? circleProfile([0, 0], r) : grommetStadiumProfile(halfSpan, r);
 
   // 1. Optional recessed snap-in grommet flange counterbore.
   if (hasFlange) {
-    const rFlange = flangeDiameter / 2;
-    const flangeProfile = style === 'round'
-      ? grommetCircleProfile(0, rFlange)
-      : grommetStadiumProfile(halfSpan, rFlange);
-    const flPrism = prismaticFromProfile({
-      outer: flangeProfile,
-      from: -flangeDepth,
-      height: flangeDepth + over,
-      tag: `${at}.flange`,
-    });
-    const flPlaced = transformBrep(brepFromPrismatic(flPrism, { id: `${at}_flange_raw` }), placement);
-    const flCheck = checkBrep(flPlaced, { strict: true });
-    if (!flCheck.valid) fail('GEOMETRY', `cable-grommet flange cutter is invalid: ${flCheck.issues[0]}`);
-    preCutters.push(flPlaced);
+    preCutters.push(buildPlacedStrictPrism(
+      shapeProfile(flangeDiameter / 2), -flangeDepth, flangeDepth + over, `${at}.flange`, `${at}_flange_raw`,
+      placement, 'cable-grommet flange cutter is invalid', fail,
+    ));
   }
 
   // 2. Optional raised anti-chafe guide collar sleeve (anchored cleanly below wall/flange floor).
   if (hasCollar) {
-    const rCollar = rBore + collarWall;
-    const collarProfile = style === 'round'
-      ? grommetCircleProfile(0, rCollar)
-      : grommetStadiumProfile(halfSpan, rCollar);
     const embed = clamp((effectiveWall - flangeDepth) * 0.45, 0.25, 1.0);
     const zStart = -(flangeDepth + embed);
-    const colPrism = prismaticFromProfile({
-      outer: collarProfile,
-      from: zStart,
-      height: collarHeight - zStart,
-      tag: `${at}.collar`,
-    });
-    const colPlaced = transformBrep(brepFromPrismatic(colPrism, { id: `${at}_collar_raw` }), placement);
-    const colCheck = checkBrep(colPlaced, { strict: true });
-    if (!colCheck.valid) fail('GEOMETRY', `cable-grommet collar solid is invalid: ${colCheck.issues[0]}`);
-    additions.push(colPlaced);
+    additions.push(buildPlacedStrictPrism(
+      shapeProfile(rBore + collarWall), zStart, collarHeight - zStart, `${at}.collar`, `${at}_collar_raw`,
+      placement, 'cable-grommet collar solid is invalid', fail,
+    ));
   }
 
   // 3. Central cable pass-through bore(s) cutting cleanly through both collar and enclosure wall.
   const boreHeight = cutDepth + collarHeight + over;
   if (style === 'twin') {
     for (let i = 0; i < MOUNT_EAR_SIGNS.length; i++) {
-      const cx = MOUNT_EAR_SIGNS[i] * halfSpan;
-      const bPrism = prismaticFromProfile({
-        outer: grommetCircleProfile(cx, rBore),
-        from: -cutDepth,
-        height: boreHeight,
-        tag: `${at}.bore_${i}`,
-      });
-      const bPlaced = transformBrep(brepFromPrismatic(bPrism, { id: `${at}_bore_${i}_raw` }), placement);
-      const bCheck = checkBrep(bPlaced, { strict: true });
-      if (!bCheck.valid) fail('GEOMETRY', `cable-grommet twin bore cutter is invalid: ${bCheck.issues[0]}`);
-      postCutters.push(bPlaced);
+      postCutters.push(buildPlacedStrictPrism(
+        circleProfile([MOUNT_EAR_SIGNS[i] * halfSpan, 0], rBore), -cutDepth, boreHeight,
+        `${at}.bore_${i}`, `${at}_bore_${i}_raw`, placement, 'cable-grommet twin bore cutter is invalid', fail,
+      ));
     }
   } else {
-    const boreProfile = style === 'round'
-      ? grommetCircleProfile(0, rBore)
-      : grommetStadiumProfile(halfSpan, rBore);
-    const bPrism = prismaticFromProfile({
-      outer: boreProfile,
-      from: -cutDepth,
-      height: boreHeight,
-      tag: `${at}.bore`,
-    });
-    const bPlaced = transformBrep(brepFromPrismatic(bPrism, { id: `${at}_bore_raw` }), placement);
-    const bCheck = checkBrep(bPlaced, { strict: true });
-    if (!bCheck.valid) fail('GEOMETRY', `cable-grommet bore cutter is invalid: ${bCheck.issues[0]}`);
-    postCutters.push(bPlaced);
+    postCutters.push(buildPlacedStrictPrism(
+      shapeProfile(rBore), -cutDepth, boreHeight, `${at}.bore`, `${at}_bore_raw`,
+      placement, 'cable-grommet bore cutter is invalid', fail,
+    ));
   }
 
   return { preCutters, additions, postCutters };

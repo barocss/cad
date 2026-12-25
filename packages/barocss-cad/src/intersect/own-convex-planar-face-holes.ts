@@ -11,6 +11,8 @@ import type { Curve, Surface, Model, Point } from '../types.js';
 import type { SurfaceD1Result } from '../core/derivatives.js';
 import { EXACT_FIELDS_REQUIRED, OWN_RECORD, hasExactOwnFields, isOwnRecord } from '../core/own-data.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export type ConvexPlanarFaceWithHolesLoop=ConvexPlanarFaceLoop;
 export type ConvexPlanarFaceWithHolesOptions=ConvexPlanarFaceOptions;
 export type ConvexPlanarLoopRole='outer'|'inner';
@@ -120,7 +122,7 @@ function rebuild(input:ConvexPlanarFaceWithHolesResult):ConvexPlanarFaceWithHole
 export function validateConvexPlanarFaceWithHoles(input:ConvexPlanarFaceWithHolesResult):ConvexPlanarFaceWithHolesReport {return copyCadData(rebuild(input).report);}
 /** Material/hole classification in actual native UV, with no out-of-chart Surface evaluation. */
 export function classifyConvexPlanarFaceWithHolesUV(input:ConvexPlanarFaceWithHolesResult,uvInput:[number,number]):ConvexPlanarFaceWithHolesUVClassification {
-  const query=snapshot(uvInput),face=rebuild(input);check(Array.isArray(query)&&query.length===2&&query.every(value=>typeof value==='number'&&Number.isFinite(value)),'finite native UV pair required');const uv=query as [number,number],axes=buildAffinePlaneAxes(face.plane,LABEL),insideDomain=uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];
+  const query=snapshot(uvInput),face=rebuild(input);check(Array.isArray(query)&&query.length===2&&query.every(value=>isFiniteNum(value)),'finite native UV pair required');const uv=query as [number,number],axes=buildAffinePlaneAxes(face.plane,LABEL),insideDomain=uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];
   if(!insideDomain)return{classification:'outside-domain',material:false,holeId:null,uv,pointMM:null,faceNormal:null,loopHalfspaces:[],boundaries:[]};
   const loops=[face.outerLoop,...face.holeLoops],loopHalfspaces:ConvexPlanarFaceWithHolesUVClassification['loopHalfspaces']=[],memberships:{inside:boolean;boundaryIndices:number[]}[]=[];
   for(const [n,loop]of loops.entries()){

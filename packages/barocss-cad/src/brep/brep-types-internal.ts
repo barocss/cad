@@ -8,7 +8,7 @@
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
 import { curveDomain, surfaceDomain, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { dist, dist as distance, dot } from '../core/vec3.js';
+import { dist, dist as distance, dot, cross2 } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { KernelError, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
@@ -148,7 +148,7 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
         else {
           ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
           ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
-          az += (prev[0] * q[1] - prev[1] * q[0]) / 2;
+          az += (cross2(prev, q)) / 2;
           prev = q;
         }
       }
@@ -163,7 +163,7 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
       else {
         ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
         ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
-        az += (prev[0] * q[1] - prev[1] * q[0]) / 2;
+        az += (cross2(prev, q)) / 2;
         prev = q;
       }
     }
@@ -171,7 +171,7 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
   if (prev !== null && first !== null) {
     ax += (prev[1] * first[2] - prev[2] * first[1]) / 2;
     ay += (prev[2] * first[0] - prev[0] * first[2]) / 2;
-    az += (prev[0] * first[1] - prev[1] * first[0]) / 2;
+    az += (cross2(prev, first)) / 2;
   }
   return [ax, ay, az];
 }

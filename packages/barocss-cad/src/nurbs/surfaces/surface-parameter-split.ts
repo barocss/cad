@@ -1,4 +1,4 @@
-import { surfaceDomain, evaluateSurface } from '../../core/math.js';
+import { surfaceDomain, evaluateSurface, makeSurface } from '../../core/math.js';
 import { insertSurfaceKnot } from './surface-knot-insertion.js';
 import type { SurfaceKnotInsertionProvenance, SurfaceKnotUnchangedPole, SurfaceKnotGridCount } from './surface-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
@@ -6,6 +6,8 @@ import { admitNurbsSurface, isGuardedKnot as guarded, knotSpanSamples as samples
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
 export interface SurfaceParameterSplitOptions { axis: 'u' | 'v'; parameter: number; lowerSurfaceId: string; upperSurfaceId: string }
 export interface SurfaceSplitPoleMapping { refinedUIndex: number; refinedVIndex: number; childUIndex: number; childVIndex: number }
@@ -64,7 +66,7 @@ export function splitSurfaceAtParameter(input: Surface, options: SurfaceParamete
     const lowerId = id(settings.lowerSurfaceId), upperId = id(settings.upperSurfaceId);
     check(new Set([original.id, lowerId, upperId]).size === 3, 'original and two child Surface IDs must differ');
     const originalDomain = surfaceDomain(original), originalKnots = axis === 'u' ? original.knotsU : original.knotsV, degree = axis === 'u' ? original.degreeU : original.degreeV;
-    check(typeof parameter === 'number' && Number.isFinite(parameter) && parameter > originalDomain[axis][0] && parameter < originalDomain[axis][1], 'finite strictly interior original-axis split parameter required');
+    check(isFiniteNum(parameter) && parameter > originalDomain[axis][0] && parameter < originalDomain[axis][1], 'finite strictly interior original-axis split parameter required');
     const originalMultiplicity = originalKnots.filter(k => k === parameter).length, requiredInsertions = degree - originalMultiplicity;
     check(requiredInsertions >= 0 && requiredInsertions <= 3, 'native selected multiplicity must not exceed degree');
     const inserted = requiredInsertions === 0 ? null : insertSurfaceKnot(original, { axis, knot: parameter, insertions: requiredInsertions });
@@ -90,8 +92,7 @@ export function splitSurfaceAtParameter(input: Surface, options: SurfaceParamete
         return copyCadData(refined.controlPoints[refinedUIndex][refinedVIndex]);
       }));
       const weights = Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => refined.weights[axis === 'u' ? u + offset : u][axis === 'v' ? v + offset : v]));
-      const surface: Surface = { kind: 'surface', id: surfaceId, degreeU: refined.degreeU, degreeV: refined.degreeV,
-        knotsU: copyCadData(axis === 'u' ? selectedKnots.map(k => k.value) : nonselected), knotsV: copyCadData(axis === 'v' ? selectedKnots.map(k => k.value) : nonselected), controlPoints, weights };
+      const surface: Surface = makeSurface(surfaceId, refined.degreeU, refined.degreeV, copyCadData(axis === 'u' ? selectedKnots.map(k => k.value) : nonselected), copyCadData(axis === 'v' ? selectedKnots.map(k => k.value) : nonselected), controlPoints, weights);
       admit(surface);
       return { surface, provenance: { side, surfaceId, poleMappings, selectedKnots, nonselectedKnots: nonselected.map((value, i) => ({ childKnotIndex: i, refinedKnotIndex: i, value, origin: 'refined-copy' })) } };
     };

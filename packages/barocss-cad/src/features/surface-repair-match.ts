@@ -7,7 +7,7 @@
 //   surface edge while optionally preserving opposite-end continuity.
 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, dotSub, clamp, neg, midpoint3, div3 } from '../core/vec3.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import {
   BrepError, buildBrep, checkBrep,
@@ -170,7 +170,7 @@ function srmInputError(detail: string): BrepError {
 function srmUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
   const m = len(v);
   if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return [v[0] / m, v[1] / m, v[2] / m];
+  return div3(v, m);
 }
 
 function srmEvalSurfaceDerivs(surface: Surface, uRaw: number, vRaw: number): SrmSurfaceDerivs {
@@ -914,7 +914,7 @@ export function extendSurfaceG2OrLawAngle(
       rowSamples[0][i] = [p0[0], p0[1], p0[2]];
       const kappa = f.transverseCurvature;
       rowSamples[1][i] = addScaled(p0, f.outwardTangent, L / 9);
-      rowSamples[2][i] = addScaled(add(p0, scale(f.outwardTangent, L / 3)), f.normal, (kappa * L * L) / 27);
+      rowSamples[2][i] = addScaled(addScaled(p0, f.outwardTangent, L / 3), f.normal, (kappa * L * L) / 27);
       const absK = Math.abs(kappa);
       const useArc = absK > 1e-6 && absK * L < 1.2;
       for (let tIdx = 0; tIdx < 3; tIdx++) {
@@ -925,10 +925,10 @@ export function extendSurfaceG2OrLawAngle(
           const ang = sLen / R;
           const tComp = R * Math.sin(ang);
           const nComp = sign * R * (1 - Math.cos(ang));
-          rowSamples[3 + tIdx][i] = addScaled(add(p0, scale(f.outwardTangent, tComp)), f.normal, nComp);
+          rowSamples[3 + tIdx][i] = addScaled(addScaled(p0, f.outwardTangent, tComp), f.normal, nComp);
         } else {
           const nComp = 0.5 * kappa * sLen * sLen;
-          rowSamples[3 + tIdx][i] = addScaled(add(p0, scale(f.outwardTangent, sLen)), f.normal, nComp);
+          rowSamples[3 + tIdx][i] = addScaled(addScaled(p0, f.outwardTangent, sLen), f.normal, nComp);
         }
       }
     }
@@ -1161,7 +1161,7 @@ export function matchSurfaceContinuity(
       for (let i = 0; i < SRM_U_COUNT; i++) Q[i][3] = row3Ctrl[i];
     } else if (!preserveOpposite) {
       for (let i = 0; i < SRM_U_COUNT; i++) {
-        Q[i][3] = scale(add(Q[i][2], Q[i][4]), 0.5);
+        Q[i][3] = midpoint3(Q[i][2], Q[i][4]);
       }
     }
   }

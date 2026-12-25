@@ -1,6 +1,6 @@
 import { validateXYCirclePrismShellBundle } from '../xy-circle-prism-shell.js';
 import type { XYCirclePrismShellBundle } from '../xy-circle-prism-shell.js';
-import { validateCurve, validateSurface, evaluateCurve, evaluateSurface, curveDomain } from '../core/math.js';
+import { validateCurve, validateSurface, evaluateCurve, evaluateSurface, curveDomain, makeCurve, makeSurface } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { compileCadModel } from '../model-compiler.js';
@@ -75,7 +75,7 @@ function wallPcurve(circle: Curve, section: Curve, height: number, id: string): 
     }
     spans.push({ domain: [q,q+1], originalPoleIndices: [q*2,q*2+1,q*2+2], outputPoleIndices: [q*3,q*3+1,q*3+2,q*3+3], denominatorCoefficients: denominator, uNumeratorCoefficients: un, vNumeratorCoefficients: vn });
   }
-  const curve: Curve = { kind: 'curve', id, degree: 3, knots: [0,0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,4], controlPoints: points, weights }; validateCurve(curve); return { curve, spans };
+  const curve: Curve = makeCurve(id, 3, [0,0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,4], points, weights); validateCurve(curve); return { curve, spans };
 }
 const residual = (a: Point, b: Point) => finite(Math.hypot(...a.map((v,i) => v-b[i])));
 function attempt<T>(action: () => T): { status: 'evaluated'; value: T } | { status: 'native-refused'; reason: string } {
@@ -103,7 +103,7 @@ export function constructPlaneCylinderCandidate(input: XYCirclePrismShellBundle,
   check(sx > 0 && sy > 0, 'positive represented original support spans required');
   const lift = (p: Point): Point => [p[0],p[1],finite(finite(opt.slopeX*p[0])+finite(opt.slopeY*p[1])+opt.zInterceptMM)];
   const section: Curve = { ...copyCadData(sourceCircle), id: opt.curveId, controlPoints: sourceCircle.controlPoints.map(lift) }; validateCurve(section);
-  const plane: Surface = { kind: 'surface', id: opt.planeId, degreeU: 1, degreeV: 1, knotsU: [0,0,1,1], knotsV: [0,0,1,1], controlPoints: [[lift([a[0],a[1],0]),lift([a[0],b[1],0])],[lift([b[0],a[1],0]),lift([b[0],b[1],0])]], weights: [[1,1],[1,1]] }; validateSurface(plane);
+  const plane: Surface = makeSurface(opt.planeId, 1, 1, [0,0,1,1], [0,0,1,1], [[lift([a[0],a[1],0]),lift([a[0],b[1],0])],[lift([b[0],a[1],0]),lift([b[0],b[1],0])]], [[1,1],[1,1]]); validateSurface(plane);
   const min = Math.min(...section.controlPoints.map(p => p[2])), max = Math.max(...section.controlPoints.map(p => p[2]));
   return {shell,options:opt,sourceCircle,section,plane,wallSurface:wall,axialControlHullMM:[min,max],planeSupportMM:{minXY:[a[0],a[1]],maxXY:[b[0],b[1]],representedSpansMM:[sx,sy]}};
 }

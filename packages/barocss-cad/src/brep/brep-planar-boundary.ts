@@ -1,6 +1,8 @@
 import type { BrepCoedge, BrepEdge } from './brep-core.js';
 import type { XY } from '../types.js';
 
+import { isForward } from './brep-core.js';
+
 export type Triangle = [number, number, number];
 export const turn = (o: XY, a: XY, b: XY) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 
@@ -30,7 +32,7 @@ export function requestCrossingChordSplits(
     if (edges.get(id)!.curve.degree > 1 && !facetEdges.has(id)) {
       for (let i = 0; i < count; i++) {
         if (!crossed.has(offset + i)) continue;
-        const j = coedge.sense === 'forward' ? i : count - 1 - i;
+        const j = isForward(coedge) ? i : count - 1 - i;
         const midpoint = (ts[j] + ts[j + 1]) / 2;
         if (!(midpoint > ts[j] && midpoint < ts[j + 1])) continue;
         (splits.get(id) ?? splits.set(id, new Set()).get(id)!).add(j);
@@ -86,7 +88,7 @@ export function requestMultiRingCrossingChordSplits(
       if (edges.get(id)!.curve.degree > 1 && !facetEdges.has(id)) {
         for (let i = 0; i < count; i++) {
           if (!crossed.has(offset + i)) continue;
-          const j = coedge.sense === 'forward' ? i : count - 1 - i;
+          const j = isForward(coedge) ? i : count - 1 - i;
           const midpoint = (ts[j] + ts[j + 1]) / 2;
           if (!(midpoint > ts[j] && midpoint < ts[j + 1])) continue;
           (splits.get(id) ?? splits.set(id, new Set()).get(id)!).add(j);

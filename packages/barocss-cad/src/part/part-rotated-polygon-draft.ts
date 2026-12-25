@@ -1,4 +1,4 @@
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, isSingleClosedSolid, brepMaps, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { add, dot, scale, sub, unit, addScaled, dotSub, neg } from '../core/vec3.js';
 import { affineChart, coverAffineTrim, pivotPrismWallFromCap, rebindPrismTrim, type PrismTrimFace } from '../features/prism-wall-offset.js';
 import { CadNumericPolicy, geometryScaleMM } from '../numeric-policy.js';
@@ -17,8 +17,7 @@ export function prismOwners(
   rejectMsg = 'Pivot face needs the same original polygon faces, edges and corners after Rotate.',
 ) {
   const reject = (): never => fail('CAPABILITY', rejectMsg);
-  if (count < 3 || count > 1024 || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid'
-    || brep.shells.length !== 1 || !brep.shells[0].closed || brep.faces.length !== count + 2
+  if (count < 3 || count > 1024 || !isSingleClosedSolid(brep) || brep.faces.length !== count + 2
     || brep.loops.length !== count + 2 || brep.coedges.length !== 6 * count
     || brep.edges.length !== 3 * count || brep.vertices.length !== 2 * count) return reject();
   const faces = new Map(brep.faces.map(face => [face.name, face]));
@@ -58,7 +57,7 @@ export function draftRotatedPolygonHinge(world: Brep, stock: RotatedBoxStock, na
   angle: number, fail: Tools['fail']): Brep {
   const original = stock.brep, local = pivotPrismWallFromCap(original, name, edgeName, angle, fail);
   const count = original.faces.length - 2, source = prismOwners(original, count, fail), current = prismOwners(world, count, fail);
-  if (!checkBrep(world, { strict: true }).valid || world.coedges.some(use => !use.pcurve))
+  if (!checkBrepStrict(world).valid || world.coedges.some(use => !use.pcurve))
     return fail('CAPABILITY', 'Pivot face needs the complete original native polygon trims after Rotate.');
   for (const [faceName] of source.faces) if (!current.faces.has(faceName)) return fail('REFERENCE', 'An original Pivot face is missing after Rotate.');
   for (const [edgeName, incident] of source.edgeFaces) {
@@ -96,17 +95,14 @@ export function draftRotatedPolygonHinge(world: Brep, stock: RotatedBoxStock, na
   const points = world.vertices.map(vertex => moved.get(vertex.id) ?? vertex.point), extent = geometryScaleMM(points);
   if (!(extent <= CadNumericPolicy.coordinateAbs)) return fail('PARAMETER', 'The pivoted polygon exceeds the modeling coordinate range.');
   const roundoff = 64 * Number.EPSILON * Math.max(1, extent);
-  const edges = indexById(world.edges);
-  const coedges = indexById(world.coedges);
-  const loops = indexById(world.loops);
-  const vertices = indexById(world.vertices);
+  const { edges, coedges, loops, vertices } = brepMaps(world);
   const charts = new Map<PrismTrimFace, NonNullable<ReturnType<typeof affineChart>>>();
   for (const face of world.faces) {
     const loop = face.loops.length === 1 ? loops.get(face.loops[0]) : undefined, chart = affineChart(face.surface, face.sense);
     if (!loop || !chart) return fail('CAPABILITY', 'Pivot face needs one affine native loop per original face.');
     const cornerIds = loop.coedges.map(id => {
       const use = coedges.get(id)!, edge = edges.get(use.edge)!;
-      return edge.vertices[use.sense === 'forward' ? 0 : 1];
+      return edge.vertices[isForward(use) ? 0 : 1];
     });
     if (!cornerIds.some(id => moved.has(id))) continue;
     const corners = cornerIds.map(id => moved.get(id) ?? vertices.get(id)!.point);
@@ -120,9 +116,9 @@ export function draftRotatedPolygonHinge(world: Brep, stock: RotatedBoxStock, na
   const result = rebindPrismTrim(world, moved, charts);
   if (result.faces.find(face => face.id === fixedCap.id) !== fixedCap || result.edges.find(edge => edge.id === hinge.id) !== hinge)
     return fail('GEOMETRY', 'Pivot face did not retain the exact fixed world cap and edge.');
-  if (result.faces.some(face => face.surface.kind !== 'surface' || face.surface.controlPoints.flat().some(point => point.some(value => !Number.isFinite(value) || Math.abs(value) > CadNumericPolicy.coordinateAbs))))
+  if (result.faces.some(face => !isNurbsFace(face) || face.surface.controlPoints.flat().some(point => point.some(value => !Number.isFinite(value) || Math.abs(value) > CadNumericPolicy.coordinateAbs))))
     return fail('PARAMETER', 'The pivoted polygon charts exceed the modeling coordinate range.');
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) return fail('GEOMETRY', `The pivoted polygon is invalid: ${report.issues[0]}`);
   return result;
 }

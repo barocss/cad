@@ -7,7 +7,11 @@
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { clamp, midpoint3, dot } from '../core/vec3.js';
+import { clamp, midpoint3, dot, clone3 } from '../core/vec3.js';
+
+import { appendToMapArray, addToMapSet } from '../core/kernel-ssot-utils.js';
+
+import { isForward } from './brep-core.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';
@@ -380,7 +384,7 @@ function faceCentroid(fp: FaceFingerprint): Point {
           if (v0 !== undefined) poly.push(v0);
         } else {
           const samples = sampledCurvePoints8(edge.curve);
-          if (co.sense === 'forward') {
+          if (isForward(co)) {
             for (let s = 0; s < 8; s++) poly.push(samples[s]);
           } else {
             for (let s = 0; s < 8; s++) poly.push(samples[8 - s]);
@@ -714,18 +718,14 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
       const f = fp.faces[i];
       if (inFaceByKey.has(f.key)) continue;
       inFaceByKey.set(f.key, f);
-      let list = inFacesByBase.get(f.base);
-      if (!list) { list = []; inFacesByBase.set(f.base, list); }
-      list.push(f);
+      appendToMapArray(inFacesByBase, f.base, f);
     }
     for (let i = 0; i < fp.edges.length; i++) {
       const e = fp.edges[i];
       const isNew = !inEdgeByKey.has(e.key);
       if (isNew) {
         inEdgeByKey.set(e.key, e);
-        let blist = inEdgesByBase.get(e.base);
-        if (!blist) { blist = []; inEdgesByBase.set(e.base, blist); }
-        blist.push(e);
+        appendToMapArray(inEdgesByBase, e.base, e);
       }
       if (e.faces.length === 2) {
         const pairKey = `${e.faces[0]}\0${e.faces[1]}`;
@@ -811,9 +811,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
       outFaceSources.set(outF.key, srcs);
       for (let s = 0; s < srcs.length; s++) {
         const srcKey = srcs[s];
-        let list = faceTargetsBySrc.get(srcKey);
-        if (!list) { list = []; faceTargetsBySrc.set(srcKey, list); }
-        list.push(outF);
+        appendToMapArray(faceTargetsBySrc, srcKey, outF);
       }
     } else {
       generatedFaces.push(outF.key);
@@ -857,9 +855,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     const copiesBySrc = new Map<string, string[]>();
     for (let i = 0; i < patternFaceCopies.length; i++) {
       const { src, dst } = patternFaceCopies[i];
-      let list = copiesBySrc.get(src);
-      if (!list) { list = []; copiesBySrc.set(src, list); }
-      list.push(dst);
+      appendToMapArray(copiesBySrc, src, dst);
     }
     for (const [src, dsts] of copiesBySrc) {
       entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [src], relation: 'generated', targetEntityIds: dsts });
@@ -951,9 +947,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     }
 
     if (matchedSrc) {
-      let list = edgeTargetsBySrc.get(matchedSrc.key);
-      if (!list) { list = []; edgeTargetsBySrc.set(matchedSrc.key, list); }
-      list.push(outE);
+      appendToMapArray(edgeTargetsBySrc, matchedSrc.key, outE);
     } else {
       generatedEdges.push(outE.key);
     }
@@ -978,9 +972,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     const copiesBySrc = new Map<string, string[]>();
     for (let i = 0; i < patternEdgeCopies.length; i++) {
       const { src, dst } = patternEdgeCopies[i];
-      let list = copiesBySrc.get(src);
-      if (!list) { list = []; copiesBySrc.set(src, list); }
-      list.push(dst);
+      appendToMapArray(copiesBySrc, src, dst);
     }
     for (const [src, dsts] of copiesBySrc) {
       entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [src], relation: 'generated', targetEntityIds: dsts });
@@ -1589,8 +1581,7 @@ function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
     if (bodyId) faceIdToBodyId.set(rf.id, bodyId);
     const ffp = fpFaceById.get(rf.id);
     if (bodyId && ffp) {
-      const list = faceKeysByBodyId.get(bodyId);
-      if (list) list.push(ffp.key); else faceKeysByBodyId.set(bodyId, [ffp.key]);
+      appendToMapArray(faceKeysByBodyId, bodyId, ffp.key);
     }
   }
   // Map edge.id -> bodyIds via exact topological IDs (edge -> coedge/loop -> face.id -> shell -> body)
@@ -1606,12 +1597,7 @@ function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
     const c = brep.coedges[i];
     const bodyId = loopIdToBodyId.get(c.loop);
     if (!bodyId) continue;
-    let bodySet = edgeIdToBodyIds.get(c.edge);
-    if (!bodySet) {
-      bodySet = new Set<string>();
-      edgeIdToBodyIds.set(c.edge, bodySet);
-    }
-    bodySet.add(bodyId);
+    addToMapSet(edgeIdToBodyIds, c.edge, bodyId);
   }
   const fpEdgeByKey = new Map<string, EdgeFingerprint>();
   const fpEdgeById = new Map<string, EdgeFingerprint>();
@@ -1632,8 +1618,7 @@ function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
     const bodyIds = edgeIdToBodyIds.get(e.id);
     if (bodyIds) {
       for (const bodyId of bodyIds) {
-        const list = edgeKeysByBodyId.get(bodyId);
-        if (list) list.push(e.key); else edgeKeysByBodyId.set(bodyId, [e.key]);
+        appendToMapArray(edgeKeysByBodyId, bodyId, e.key);
       }
     }
   }
@@ -1650,8 +1635,7 @@ function getBrepLineageIndex(brep: Brep): CachedLineageLookupIndex {
     for (let vi = 0; vi < 2; vi++) {
       const vid = e.vertices[vi];
       if (vi === 1 && vid === e.vertices[0]) continue;
-      const el = vEdges.get(vid);
-      if (el) el.push(efp.key); else vEdges.set(vid, [efp.key]);
+      appendToMapArray(vEdges, vid, efp.key);
       let fs = vFaces.get(vid);
       if (!fs) { fs = new Set(); vFaces.set(vid, fs); }
       for (let j = 0; j < efp.faces.length; j++) fs.add(efp.faces[j]);
@@ -1686,7 +1670,7 @@ export function captureEntitySignature(
     const surfaceKind = rawFace?.analytic?.kind ?? (rawFace?.surface && 'kind' in rawFace.surface ? String(rawFace.surface.kind) : undefined);
     const normal = newellNormalOfFace(face);
     const fc = faceCentroid(face);
-    const centroid: Point = [fc[0], fc[1], fc[2]];
+    const centroid: Point = clone3(fc);
     return {
       kind: 'face',
       entityId: face.key,

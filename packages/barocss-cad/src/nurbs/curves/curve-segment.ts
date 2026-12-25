@@ -2,7 +2,7 @@
 // coordinates) to full multiplicity at both ends and the poles between kept — the same curve, no refit. A Boolean's
 // boundary that is a piece of an input edge (a fillet tool's contact) stays that edge's own curve, one edge, rather than
 // a chain of fitted Hermite pieces that cannot follow its interior knots.
-import { curveDomain } from '../../core/math.js';
+import { curveDomain, makeCurve } from '../../core/math.js';
 import type { Curve, Point } from '../../types.js';
 
 type H = [number, number, number, number];
@@ -32,7 +32,7 @@ export function curvePiece(c: Curve, a: number, b: number, id: string): Curve {
   // The poles of the span [a, b]: from the first knot a at full multiplicity to the last b.
   const first = a <= lo ? 0 : knots.indexOf(a) - 1, last = b >= hi ? P.length - 1 : knots.lastIndexOf(b) - p;
   const poles = P.slice(first, last + 1), kn = [a, ...knots.slice(first + 1, last + p + 1), b];
-  return { kind: 'curve', id, degree: p, knots: kn, controlPoints: poles.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]] as Point), weights: poles.map(h => h[3]) };
+  return makeCurve(id, p, kn, poles.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]] as Point), poles.map(h => h[3]));
 }
 /** The same curve the other way round (its parameter u ↦ lo + hi − u). */
 export function curveReversed(c: Curve): Curve {

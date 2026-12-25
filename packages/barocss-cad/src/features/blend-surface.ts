@@ -3,22 +3,17 @@
 // NURBS transition surface bridging two open edge chains or two closed edge loops on one or two
 // bodies, matching adjacent face outward tangents and normal curvatures with adjustable Bulge 1/2.
 import { KernelError } from '../core/barocss-error.js';
-import {
-  averagedKnots, curveDomain, evalBsplineBasisRow, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
+import { averagedKnots, curveDomain, evalBsplineBasisRow, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg, lenSq, clone3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep, nurbsOf as surfaceOfFace,
-  type Brep, type BrepFace, type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, nurbsOf as surfaceOfFace, type Brep, type BrepFace, type BrepFaceInput, forEachFaceCoedge, isForward, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   closestSurfacePointUV, curveTangentAt, fitSplinePoles3D, isoCurveFromGrid, normalizeBrepEdgeNames, solveLinear3D as solveLinear3DShared, surfaceFrameAt,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type BlendContinuity = 'g0' | 'g1' | 'g2';
 
@@ -312,18 +307,8 @@ function buildOrderedSideChain(side: BlendSideInput, label: string, tol: number)
   const faceUsesByEdge = new Map<string, FaceUseOption[]>();
   for (const face of brep.faces) {
     const surf = surfaceOfFace(face, 'blend surface');
-    for (const lid of face.loops) {
-      const loop = loopById.get(lid);
-      if (!loop) continue;
-      for (const cid of loop.coedges) {
-        const ce = ceById.get(cid);
-        if (!ce) continue;
-        const entry: FaceUseOption = { face, surface: surf, edgeForward: ce.sense === 'forward' };
-        const list = faceUsesByEdge.get(ce.edge);
-        if (list) list.push(entry);
-        else faceUsesByEdge.set(ce.edge, [entry]);
-      }
-    }
+    forEachFaceCoedge(face, loopById, ceById, ce => { const entry: FaceUseOption = { face, surface: surf, edgeForward: isForward(ce) };
+        appendToMapArray(faceUsesByEdge, ce.edge, entry); });
   }
 
   const seenIds = new Set<string>();
@@ -789,7 +774,7 @@ function extractClampedSubCurve(
   uB: number,
 ): { degree: number; knots: number[]; poles: Point[] } {
   let knots = [...knotsIn];
-  let poles = polesIn.map(p => [p[0], p[1], p[2]] as Point);
+  let poles = polesIn.map(p => clone3(p) as Point);
 
   const countMult = (ks: readonly number[], val: number): number => {
     let c = 0;
@@ -882,7 +867,7 @@ function fineClosedShiftAlignment(
       const f = i / probeCount;
       const pb = samplerB.evalPointAt(rev ? shift - f : shift + f);
       const d = sub(pb, ptsA[i]);
-      cost += dot(d, d);
+      cost += lenSq(d);
     }
     return cost;
   };
@@ -964,7 +949,7 @@ function buildStripSpans(
             const pa = samplerA.evalPointAt(stA[s] + (stA[s + 1] - stA[s]) * t);
             const pb = samplerB.evalPointAt(stB[s] + (stB[s + 1] - stB[s]) * t);
             const d = sub(pb, pa);
-            cost += dot(d, d);
+            cost += lenSq(d);
           }
         }
         return cost;
@@ -1008,7 +993,7 @@ function buildStripSpans(
           const pa = samplerA.evalPointAt(wrap01(a0 + da * t));
           const pb = samplerB.evalPointAt(wrap01(b0 + db * t));
           const d = sub(pb, pa);
-          cost += dot(d, d);
+          cost += lenSq(d);
         }
       }
       return cost;
@@ -1083,7 +1068,7 @@ function buildStripSpans(
           const pa = samplerA.evalPointAt(f);
           const pb = samplerB.evalPointAt(rev ? 1 - f : f);
           const d = sub(pb, pa);
-          cost += dot(d, d);
+          cost += lenSq(d);
         }
         return cost;
       };
@@ -1257,7 +1242,7 @@ function buildStripSpans(
         const pa = samplerA.evalPointAt(f);
         const pb = samplerB.evalPointAt(rev ? 1 - f : f);
         const d = sub(pb, pa);
-        cost += dot(d, d);
+        cost += lenSq(d);
       }
       return cost;
     };
@@ -1346,8 +1331,8 @@ function buildVControlColumn(
   return [
     a.point,
     addScaled(a.point, tA, m1 / 5),
-    addScaled(add(a.point, scale(tA, (2 * m1) / 5)), a.normal, liftA),
-    addScaled(add(b.point, scale(tB, (2 * m2) / 5)), b.normal, liftB),
+    addScaled(addScaled(a.point, tA, (2 * m1) / 5), a.normal, liftA),
+    addScaled(addScaled(b.point, tB, (2 * m2) / 5), b.normal, liftB),
     addScaled(b.point, tB, m2 / 5),
     b.point,
   ];
@@ -1681,16 +1666,7 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
       controlPoints.push(col);
     }
     const weights = controlPoints.map(row => row.map(() => 1));
-    const surface: Surface = {
-      kind: 'surface',
-      id: `${id}_f_${us}`,
-      degreeU: actualDegU,
-      degreeV: degV,
-      knotsU,
-      knotsV: [...knotsV],
-      controlPoints,
-      weights,
-    };
+    const surface: Surface = makeSurface(`${id}_f_${us}`, actualDegU, degV, knotsU, [...knotsV], controlPoints, weights);
     validateSurface(surface);
 
     // Measure signed multi-sample G1 boundary tangency agreement on BOTH Side A (v = 1e-4)
@@ -1749,8 +1725,8 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
   for (let uk = 0; uk < uStationCount; uk++) {
     const pA = stationCols[uk][0];
     const pB = stationCols[uk][vRowCount - 1];
-    vertices.push({ id: vertId(0, uk), point: [pA[0], pA[1], pA[2]], tolerance: tol });
-    vertices.push({ id: vertId(1, uk), point: [pB[0], pB[1], pB[2]], tolerance: tol });
+    vertices.push({ id: vertId(0, uk), point: clone3(pA), tolerance: tol });
+    vertices.push({ id: vertId(1, uk), point: clone3(pB), tolerance: tol });
   }
 
   const edges: BrepEdgeInput[] = [];
@@ -1793,15 +1769,12 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
       name: `${id}.blend${us}`,
       surface: patches[us].surface,
       sense: 'forward',
-      loops: [{
-        kind: 'outer',
-        uses: [
-          { edge: uEdgeId(0, us), sense: 'forward' },
-          { edge: vEdgeId(uNext), sense: 'forward' },
-          { edge: uEdgeId(1, us), sense: 'reversed' },
-          { edge: vEdgeId(us), sense: 'reversed' },
-        ],
-      }],
+      loops: [brepOuterLoop([
+          brepUse(uEdgeId(0, us), 'forward'),
+          brepUse(vEdgeId(uNext), 'forward'),
+          brepUse(uEdgeId(1, us), 'reversed'),
+          brepUse(vEdgeId(us), 'reversed'),
+        ])],
     });
   }
 
@@ -1819,7 +1792,7 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
     tolerance: tol,
   });
   normalizeBrepEdgeNames(brep);
-  const check = checkBrep(brep, { strict: true });
+  const check = checkBrepStrict(brep);
   if (!check.valid) {
     throw new BlendSurfaceError(
       'GEOMETRY',

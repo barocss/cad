@@ -1,5 +1,9 @@
 import type { Brep, BrepBody, BrepCoedge, BrepEdge, BrepFace, BrepLoop, BrepShell, BrepVertex } from './brep-core.js';
 
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { isForward } from './brep-core.js';
+
 interface TopologyIndex {
   readonly shells: ReadonlyMap<string, BrepShell>; readonly faces: ReadonlyMap<string, BrepFace>;
   readonly loops: ReadonlyMap<string, BrepLoop>; readonly coedges: ReadonlyMap<string, BrepCoedge>;
@@ -18,7 +22,7 @@ interface OpenGenusIndex extends TopologyIndex {
 export function indexOpenBodyGenus(brep: Brep, index: TopologyIndex): OpenGenusIndex {
   const count = <T>(items: readonly T[], owner: (item: T) => string): ReadonlyMap<string, number> => {
     const counts = new Map<string, number>();
-    for (const item of items) { const id = owner(item); counts.set(id, (counts.get(id) ?? 0) + 1); }
+    for (const item of items) { const id = owner(item); incMapCount(counts, id); }
     return counts;
   };
   return { ...index,
@@ -56,10 +60,10 @@ export function openBodyGenus(body: BrepBody, index: OpenGenusIndex): number | n
         for (let i = 0; i < loop.coedges.length; i++) {
           const useId = loop.coedges[i], use = coedges.get(useId), next = coedges.get(loop.coedges[(i + 1) % loop.coedges.length]);
           if (!use || !next || use.loop !== loopId || useIds.has(useId) || use.next !== next.id || next.prev !== useId
-            || (use.sense !== 'forward' && use.sense !== 'reversed')) return null;
+            || (!isForward(use) && use.sense !== 'reversed')) return null;
           const edge = edges.get(use.edge), nextEdge = edges.get(next.edge);
           if (!edge || !nextEdge || edge.vertices.some(id => !vertices.has(id))) return null;
-          const end = edge.vertices[use.sense === 'forward' ? 1 : 0], startNext = nextEdge.vertices[next.sense === 'forward' ? 0 : 1];
+          const end = edge.vertices[isForward(use) ? 1 : 0], startNext = nextEdge.vertices[isForward(next) ? 0 : 1];
           if (end !== startNext) return null;
           useIds.add(useId); localUses.set(useId, use); localEdges.add(use.edge);
           for (const vertex of edge.vertices) localVertices.add(vertex);
@@ -71,8 +75,8 @@ export function openBodyGenus(body: BrepBody, index: OpenGenusIndex): number | n
     for (const vertex of localVertices) { if (vertexShell.has(vertex)) return null; vertexShell.add(vertex); }
 
     const boundaryOut = new Map<string, BrepCoedge>(), boundaryIn = new Map<string, BrepCoedge>();
-    const endOf = (use: BrepCoedge) => edges.get(use.edge)!.vertices[use.sense === 'forward' ? 1 : 0];
-    const startOf = (use: BrepCoedge) => edges.get(use.edge)!.vertices[use.sense === 'forward' ? 0 : 1];
+    const endOf = (use: BrepCoedge) => edges.get(use.edge)!.vertices[isForward(use) ? 1 : 0];
+    const startOf = (use: BrepCoedge) => edges.get(use.edge)!.vertices[isForward(use) ? 0 : 1];
     for (const edge of localEdges) {
       const uses = usesOfEdge.get(edge) ?? [];
       if (uses.some(use => localUses.get(use.id) !== use)) return null;

@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, unitCross } from '../core/vec3.js';
 import { to2, type GFace } from '../brep/analytic-surface.js';
 import { curve2, curve3 } from '../brep/analytic-boolean.js';
 import type { Brep } from '../brep/brep-core.js';
@@ -522,7 +522,7 @@ export function buildRing2DAdapter(
   } else {
     xAx = Math.abs(nRaw[2]) > 0.99 ? [1, 0, 0] : orthonormalBasis(nRaw).e1;
   }
-  const yAx = unit(cross(nRaw, xAx));
+  const yAx = unitCross(nRaw, xAx);
   const proj2 = (p: Point): XY => {
     const rel = sub(p, origin);
     return [dot(rel, xAx), dot(rel, yAx)];

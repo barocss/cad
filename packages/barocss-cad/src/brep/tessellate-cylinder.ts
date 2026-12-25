@@ -1,7 +1,7 @@
-import { BrepError, type Brep } from './brep-core.js';
-import { evaluateCurve } from '../core/math.js';
+import { BrepError, type Brep, isForward } from './brep-core.js';
+import { evaluateCurve, makeCurve } from '../core/math.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
-import { add as add3, cross, dot, scale as scale3, sub, unit, dotSub, clamp, dir3, triCross, lerp } from '../core/vec3.js';
+import { add as add3, cross, dot, scale as scale3, sub, unit, dotSub, clamp, dir3, triCross, lerp, neg } from '../core/vec3.js';
 import { matchesPolygonBoundary, requestMultiRingCrossingChordSplits, turn } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
 import { circleOf, createEdgeAdjacency, edgeKey, type FaceParameters, type NativeMeshPreparationGuard } from './tessellate-edges.js';
@@ -39,12 +39,12 @@ export function cylinderDifferential(frame: CylinderFrame): NonNullable<FacePara
 /** A surface that extrudes a circular arc along its axis, with (U, V) = (r·θ unwrapped about the face centre, height). */
 export function cylinderFrame(S: Surface): CylinderFrame | null {
   if (S.degreeV !== 1 || S.controlPoints[0]?.length !== 2) return null;
-  const base: Curve = { kind: 'curve', id: 'base', degree: S.degreeU, knots: S.knotsU, controlPoints: S.controlPoints.map(r => r[0]), weights: S.weights.map(w => w[0]) };
+  const base: Curve = makeCurve('base', S.degreeU, S.knotsU, S.controlPoints.map(r => r[0]), S.weights.map(w => w[0]));
   const circle = circleOf(base); if (!circle) return null;
   const axis = sub(S.controlPoints[0][1], S.controlPoints[0][0]), size = Math.max(1, circle.r, Math.hypot(...axis));
   // An extrusion only when every row moves by the same vector (a loft between circles is not one).
   if (!S.controlPoints.every((r, i) => Math.hypot(...sub(sub(r[1], r[0]), axis)) <= 1e-9 * size && S.weights[i][0] === S.weights[i][1])) return null;
-  const big = [0, 1, 2].reduce((m, i) => Math.abs(axis[i]) > Math.abs(axis[m]) ? i : m, 0), a = unit(axis[big] > 0 ? axis : [-axis[0], -axis[1], -axis[2]]);
+  const big = [0, 1, 2].reduce((m, i) => Math.abs(axis[i]) > Math.abs(axis[m]) ? i : m, 0), a = unit(axis[big] > 0 ? axis : neg(axis));
   if (Math.abs(Math.abs(dot(cross(circle.e1, circle.e2), a)) - 1) > 1e-9) return null;
   // θ counter-clockwise about a (e1 × e2 = a): then (U, V) is right-handed about the radial, which the winding
   // relies on. (The arc may turn either way about a, and a's sign follows its largest component, which flips
@@ -62,7 +62,7 @@ export function cylinderFrame(S: Surface): CylinderFrame | null {
 }
 function evaluateSurfaceLocal(S: Surface, u: number, v: number): Point {
   // Linear in v over [0, 1] knots: blend the two rows of the u-curve.
-  const row = (k: 0 | 1): Curve => ({ kind: 'curve', id: 'row', degree: S.degreeU, knots: S.knotsU, controlPoints: S.controlPoints.map(r => r[k]), weights: S.weights.map(w => w[k]) });
+  const row = (k: 0 | 1): Curve => (makeCurve('row', S.degreeU, S.knotsU, S.controlPoints.map(r => r[k]), S.weights.map(w => w[k])));
   const p = evaluateCurve(row(0), u), q = evaluateCurve(row(1), u), [v0, v1] = [S.knotsV[0], S.knotsV[S.knotsV.length - 1]], t = (v - v0) / (v1 - v0);
   return lerp(p, q, t);
 }
@@ -124,7 +124,7 @@ function pointInRing2D(p: XY, ring: readonly XY[]): boolean {
 
 export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, parts: { points: Point[]; seam: boolean }[][], step: number, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[] } | { crossingRings: XY[][] } {
   if (capacity) { let count = 0; for (const r of parts) for (const c of r) count += c.points.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
-  const rings = parts.map(r => r.flatMap(c => c.points)), pts: Point[] = rings.flat(), outward = frame0.outwardRadial === (face.sense === 'forward');
+  const rings = parts.map(r => r.flatMap(c => c.points)), pts: Point[] = rings.flat(), outward = frame0.outwardRadial === (isForward(face));
   // A full-turn wall: its domain is centred opposite the seam; the seam going up lies on the right
   // when loops run counter-clockwise in (U, V) (outward radial), and points on the domain's edges take
   // the side of their neighbours along their coedge.

@@ -1,5 +1,5 @@
 import { planarScaleSliver } from '../brep/brep-check-geometry.js';
-import { checkBrep, BrepError } from '../brep/brep-core.js';
+import { checkBrep, BrepError, checkBrepStrict } from '../brep/brep-core.js';
 // Transform and pattern operation cases. Shared geometry/state stays with part-model.ts.
 import { fillCutSnapshot, fillCutPlacements } from '../features/fill-cut-pattern.js';
 import { curveCutOffsets, priorCurveCutPlan, type RawNurbsPath } from '../features/curve-cut-pattern.js';
@@ -16,7 +16,7 @@ import { certifyPriorCircularCut, certifyPriorCircularGrid, certifyPriorCircular
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
-import { add, dot } from '../core/vec3.js';
+import { add, dot, div3, clone3 } from '../core/vec3.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { holeFaceGeometry } from './part-model-geometry-utils.js';
 import { isRecord, rotationAboutVector } from './part-runtime.js';
@@ -214,7 +214,7 @@ function carryRigidSheet(result: Result, brepOf: TransformHelpers['brepOf'], at:
     delete carried.authoredFlange;
     return carried;
   });
-  const movePt = (p: readonly [number, number, number]): Point => add(orient([p[0], p[1], p[2]]), o);
+  const movePt = (p: readonly [number, number, number]): Point => add(orient(clone3(p)), o);
   const detSign = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]) < 0;
   const curvedBends = sheet.curvedBends?.map(cb => ({
     ...cb,
@@ -355,7 +355,7 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
           const mirrored = affine(p.solid, m, o, n => n + suffix);
           const merged = boolean(p.solid, mirrored, 'union', at);
           const mergedBrep = brepOf({ solid: merged }, at);
-          const rep = checkBrep(mergedBrep, { strict: true });
+          const rep = checkBrepStrict(mergedBrep);
           if (!rep.valid) {
             const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
             if (fatal) fail('GEOMETRY', `mirror produced a non-manifold solid: ${fatal}`);
@@ -430,7 +430,7 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
         const rawDir = xyz(f.direction as CadPartPoint3, 'direction');
         const dirLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
         if (!(dirLen > 1e-12)) fail('INPUT', 'direction must be a non-zero 3D vector');
-        unitDir = [rawDir[0] / dirLen, rawDir[1] / dirLen, rawDir[2] / dirLen];
+        unitDir = div3(rawDir, dirLen);
       } else {
         const axis = axisOf(f.axis);
         const dir: Point = [0, 0, 0];
@@ -621,7 +621,7 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
         const raw = xyz(f.axisVector as CadPartPoint3, 'axisVector');
         const len = Math.hypot(raw[0], raw[1], raw[2]);
         if (!(len > 1e-9)) fail('INPUT', 'circular feature pattern axisVector must have nonzero length');
-        axisDir = [raw[0] / len, raw[1] / len, raw[2] / len];
+        axisDir = div3(raw, len);
       } else {
         const axis = axisOf(f.axis);
         axisDir = axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];

@@ -1,6 +1,6 @@
-import { freezeDeep as freezeData } from '../core/kernel-ssot-utils.js';
+import { freezeDeep as freezeData, isPlainRecord } from '../core/kernel-ssot-utils.js';
 import { validateCurve } from '../core/math.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
@@ -42,7 +42,7 @@ export function isCylindricalWrapChartError(error: unknown): error is ChartError
 }
 function wrap(code: ChartCode, detail: string): never { return chartFailure(code, detail); }
 function rationalFailure(kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return chartFailure(kind === 'BUDGET' ? 'BUDGET' : 'UNRESOLVED', detail); }
-const OWN: OwnSnapshotSpec<ChartCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail: chartFailure, wrap, isRefusal: isCylindricalWrapChartError };
+const OWN: OwnSnapshotSpec<ChartCode> = standardOwnSpec(chartFailure, isCylindricalWrapChartError);
 interface State {
   readonly limits: ChartLimits;
   directOperations: number; work: number; maximumDirectBits: number;
@@ -63,7 +63,7 @@ function direct(ctx: ChartContext): State {
 function initializeContext(ctx: ChartContext, options: ChartOptions, limits: ChartLimits): void {
   const q = new SectionRationalContext(rationalFailure);
   const copied = ownSnapshot(options, false, OWN);
-  if (!copied || typeof copied !== 'object' || Array.isArray(copied)) chartFailure('INPUT', 'plain own chart options are required');
+  if (!isPlainRecord(copied)) chartFailure('INPUT', 'plain own chart options are required');
   for (const key of Object.keys(copied)) if (key !== 'maxOperations' && key !== 'maxDepth') chartFailure('INPUT', 'unknown chart option');
   const data = copied as Record<string, unknown>, maximum = data.maxOperations === undefined ? CHART_LIMITS.operations : data.maxOperations, depth = data.maxDepth === undefined ? CHART_LIMITS.depth : data.maxDepth;
   if (typeof maximum !== 'number' || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > CHART_LIMITS.operations) chartFailure('INPUT', 'the exact operation limit may only tighten200000');
@@ -135,8 +135,8 @@ export function createChartLoopContext(options: ChartOptions = {}): ChartContext
 }
 function sourceSnapshot(input: unknown): Curve {
   const data = ownSnapshot(input, false, OWN);
-  if (!data || typeof data !== 'object' || Array.isArray(data) || !hasExactOwnFields(data as Record<string, unknown>, CURVE_FIELDS)) chartFailure('INPUT', 'exact own cubic Curve fields are required');
-  const source = data as Curve;
+  if (!isPlainRecord(data) || !hasExactOwnFields(data as Record<string, unknown>, CURVE_FIELDS)) chartFailure('INPUT', 'exact own cubic Curve fields are required');
+  const source = data as unknown as Curve;
   if (source.kind !== 'curve' || source.degree !== 3 || !Array.isArray(source.controlPoints) || source.controlPoints.length !== 4) chartFailure('SUPPORT', 'one stored rational cubic with four poles is required');
   try { validateCurve(source); } catch { chartFailure('INPUT', 'invalid native cubic data'); }
   if (source.id.length > 64 || source.knots.length !== 8) chartFailure('INPUT', 'bounded native cubic fields are required');

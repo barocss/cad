@@ -1,8 +1,10 @@
-import { hasExactOwnFields, ownSnapshot, type OwnSnapshotSpec } from '../core/own-data.js';
+import { hasExactOwnFields, ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, Surface } from '../types.js';
 import { chartCompareRatios, chartFailure, isCylindricalWrapChartError, type ChartCode, type ChartContext, type ChartCounts } from './cylindrical-wrap-chart.js';
 import { chartComponentContext, type ChartComponentResult } from './cylindrical-wrap-chart-component.js';
+
+import { freezeDeep, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 export interface CylindricalWrapSideFamilyPiece { readonly base: Curve; readonly outer: Curve; readonly side: Surface }
 interface SideBinding {
@@ -46,10 +48,10 @@ const CURVE_FIELDS = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights
 const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'];
 function fail(code: ChartCode, detail: string): never { return chartFailure(code, `Side family: ${detail}`); }
 function wrap(code: ChartCode, detail: string): never { return fail(code, detail); }
-const OWN: OwnSnapshotSpec<ChartCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isCylindricalWrapChartError };
+const OWN: OwnSnapshotSpec<ChartCode> = standardOwnSpec(fail, isCylindricalWrapChartError);
 function record(input: unknown, fields: readonly string[], ctx: ChartContext): Record<string, unknown> {
   ctx.charge();
-  if (!input || typeof input !== 'object' || Array.isArray(input) || !hasExactOwnFields(input as Record<string, unknown>, fields)) fail('INPUT', 'exact own coefficient fields are required');
+  if (!isPlainRecord(input) || !hasExactOwnFields(input as Record<string, unknown>, fields)) fail('INPUT', 'exact own coefficient fields are required');
   return input as Record<string, unknown>;
 }
 function array(input: unknown, length: number, ctx: ChartContext): unknown[] {
@@ -111,10 +113,7 @@ function bind(piece: CylindricalWrapSideFamilyPiece, expected: Curve, ctx: Chart
   }
 }
 function copyCounts(counts: ChartCounts): ChartCounts { return { ...counts, rational: { ...counts.rational } }; }
-function freezeData(input: unknown): void {
-  if (!input || typeof input !== 'object' || Object.isFrozen(input)) return;
-  Object.freeze(input); for (const value of Object.values(input)) freezeData(value);
-}
+
 /** Exact stored side-family proof only. Actual source/carrier/UV/B-rep binding remains a separate obligation. */
 export function certifyCylindricalWrapSideFamily(component: ChartComponentResult, pieces: readonly CylindricalWrapSideFamilyPiece[]): CylindricalWrapSideFamilyResult {
   // WeakMap authority is checked before reading either a purported receipt or actual coefficient data.
@@ -144,5 +143,5 @@ export function certifyCylindricalWrapSideFamily(component: ChartComponentResult
   ctx.check();
   const result: CylindricalWrapSideFamilyResult = { original, bindings, componentCover: { ...component.cover }, componentCounts: copyCounts(component.counts), startedCounts,
     counts: copyCounts(ctx.counts()), limits: ctx.limits, budget: { maxOperations: ctx.maxOperations, maxDepth: ctx.maxDepth }, meaning: MEANING };
-  freezeData(result); return result;
+  freezeDeep(result); return result;
 }

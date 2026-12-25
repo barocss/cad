@@ -1,5 +1,5 @@
 // Exact independent cap routes for one admitted original upright cylinder.
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, isSingleClosedSolid, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { booleanPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
@@ -8,7 +8,9 @@ import { dot, sub } from '../core/vec3.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Part, Tools } from './part-model.js';
 import { brepOf } from './part-runtime.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 /** This admission binds the cavity to one literal, unplaced, unmodified authored circle extrusion. */
 export function originalCylinderCaps(reference: string, part: Part, t: Tools): { stock: PrismaticSolid; center: Readonly<XY>; radius: number } | undefined {
@@ -22,7 +24,7 @@ export function originalCylinderCaps(reference: string, part: Part, t: Tools): {
   if (author.sketch !== sketch.id || sketch.part !== null || source?.kind !== 'sketch' || source.profile !== 'circle'
     || source.plane !== undefined || source.holes?.length || source.regions?.length
     || typeof source.radius !== 'number' || !Number.isFinite(source.radius) || !(source.radius > 0)
-    || !source.center.every(value => typeof value === 'number' && Number.isFinite(value))
+    || !source.center.every(value => isFiniteNum(value))
     || sketch.result.kind !== 'sketch' || !sketch.result.authoredCircle || sketch.result.frame
     || sketch.result.holes?.length || sketch.result.regions?.length) return undefined;
   const { center, radius } = sketch.result.authoredCircle, stock = part.solid.solid, slab = stock.slabs[0], from = author.from ?? 0;
@@ -41,26 +43,13 @@ export function closedCylinderCaps(part: Part, cylinder: NonNullable<ReturnType<
   floor: number, ceiling: number, id: string, fail: Tools['fail']): Part {
   const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness;
   if (!(thickness >= ExtrudedProfileLimits.minimumLengthMM && r >= ExtrudedProfileLimits.minimumRadiusMM))
-    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', {
-      diagnosticCode: 'SHELL_CYLINDER_NO_CAVITY',
-      measured: thickness,
-      limit: Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM),
-      unit: 'mm',
-      recoveryHint: 'Reduce Wall to leave a supported cavity radius.',
-    });
+    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', makeDiagnostic('SHELL_CYLINDER_NO_CAVITY', undefined, 'Reduce Wall to leave a supported cavity radius.', thickness, Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM), 'mm'));
   const z0 = slab.z0 + floor, z1 = slab.z1 - ceiling;
   if (!(slab.z1 - slab.z0 - floor - ceiling >= ExtrudedProfileLimits.minimumLengthMM
     && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && z0 > slab.z0 && z1 < slab.z1))
-    fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.', {
-      diagnosticCode: 'SHELL_CAPS_NO_CAVITY',
-      measured: floor + ceiling,
-      limit: Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM),
-      unit: 'mm',
-      recoveryHint: 'Reduce Floor thickness or Ceiling thickness.',
-    });
-  const original = brepOf(part, id), input = checkBrep(original, { strict: true });
-  if (!input.valid || original.bodies.length !== 1 || original.bodies[0].kind !== 'solid'
-    || original.shells.length !== 1 || !original.shells[0].closed || original.faces.length !== 4
+    fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.', makeDiagnostic('SHELL_CAPS_NO_CAVITY', undefined, 'Reduce Floor thickness or Ceiling thickness.', floor + ceiling, Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM), 'mm'));
+  const original = brepOf(part, id), input = checkBrepStrict(original);
+  if (!input.valid || !isSingleClosedSolid(original) || original.faces.length !== 4
     || new Set(original.faces.map(face => face.name)).size !== 4)
     fail('REFERENCE', 'Independent cylindrical Shell caps need one strict original cylinder.');
   const ring = slab.regions[0].outer.map(segment => segment.kind === 'arc'
@@ -71,7 +60,7 @@ export function closedCylinderCaps(part: Part, cylinder: NonNullable<ReturnType<
     return fail('GEOMETRY', '[SHELL_NOT_CLOSED] independent cylindrical caps lost the circular cavity section.');
   const cutter = { ...hollow, caps: [{ z: z0, regions, tag: `${id}.floor` }, { z: z1, regions, tag: `${id}.ceiling` }] };
   const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, cutter, 'difference') } };
-  const brep = brepOf(result, id), report = checkBrep(brep, { strict: true });
+  const brep = brepOf(result, id), report = checkBrepStrict(brep);
   if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== 2
     || brep.shells.length !== 2 || !brep.shells.every(shell => shell.closed) || report.topology[0]?.genus !== 0
     || report.counts.faces !== 8 || report.counts.loops !== 8 || report.counts.coedges !== 24
@@ -98,30 +87,15 @@ function singleOpenCylinderCap(part: Part, cylinder: NonNullable<ReturnType<type
   depth: number, opening: string, id: string, fail: Tools['fail'], sign: 1 | -1): Part {
   const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness;
   if (!(thickness >= ExtrudedProfileLimits.minimumLengthMM && r >= ExtrudedProfileLimits.minimumRadiusMM))
-    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', {
-      diagnosticCode: 'SHELL_CYLINDER_NO_CAVITY',
-      entityIds: [opening],
-      measured: thickness,
-      limit: Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM),
-      unit: 'mm',
-      recoveryHint: 'Reduce Wall to leave a supported cavity radius.',
-    });
+    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', makeDiagnostic('SHELL_CYLINDER_NO_CAVITY', [opening], 'Reduce Wall to leave a supported cavity radius.', thickness, Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM), 'mm'));
   const label = sign === 1 ? 'floor' : 'ceiling', cap = sign === 1 ? 'top' : 'bottom';
   const z0 = sign === 1 ? slab.z0 + depth : slab.z0, z1 = sign === 1 ? slab.z1 : slab.z1 - depth;
   if (!(slab.z1 - slab.z0 - depth >= ExtrudedProfileLimits.minimumLengthMM
     && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && (sign === 1 ? z0 > slab.z0 : z1 < slab.z1) && z0 < z1))
-    fail('PARAMETER', `The Shell ${label} thickness leaves no cavity height.`, {
-      diagnosticCode: sign === 1 ? 'SHELL_FLOOR_NO_CAVITY' : 'SHELL_CEILING_NO_CAVITY',
-      entityIds: [opening],
-      measured: depth,
-      limit: Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM),
-      unit: 'mm',
-      recoveryHint: sign === 1 ? 'Reduce Floor thickness to leave room below the opening.' : 'Reduce Ceiling thickness to leave room above the opening.',
-    });
-  const original = brepOf(part, id), input = checkBrep(original, { strict: true });
+    fail('PARAMETER', `The Shell ${label} thickness leaves no cavity height.`, makeDiagnostic(sign === 1 ? 'SHELL_FLOOR_NO_CAVITY' : 'SHELL_CEILING_NO_CAVITY', [opening], sign === 1 ? 'Reduce Floor thickness to leave room below the opening.' : 'Reduce Ceiling thickness to leave room above the opening.', depth, Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM), 'mm'));
+  const original = brepOf(part, id), input = checkBrepStrict(original);
   const selected = original.faces.filter(face => face.name === opening), face = selected[0], g = face && faceGeometry(face);
-  if (!input.valid || original.bodies.length !== 1 || original.bodies[0].kind !== 'solid'
-    || original.shells.length !== 1 || !original.shells[0].closed || original.faces.length !== 4
+  if (!input.valid || !isSingleClosedSolid(original) || original.faces.length !== 4
     || new Set(original.faces.map(face => face.name)).size !== 4 || selected.length !== 1 || face.loops.length !== 1
     || g?.kind !== 'plane' || g.n[2] !== sign || g.o[2] !== (sign === 1 ? slab.z1 : slab.z0))
     fail('REFERENCE', `Independent cylindrical Shell ${label} needs one strict original cylinder and its exact ${cap} cap.`);
@@ -133,7 +107,7 @@ function singleOpenCylinderCap(part: Part, cylinder: NonNullable<ReturnType<type
     return fail('GEOMETRY', `[SHELL_NOT_CLOSED] independent cylindrical ${label} lost the circular cavity section.`);
   const cutter = { ...hollow, caps: [{ z: sign === 1 ? z0 : z1, regions, tag: `${id}.${label}` }] };
   const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, cutter, 'difference') } };
-  const brep = brepOf(result, id), report = checkBrep(brep, { strict: true });
+  const brep = brepOf(result, id), report = checkBrepStrict(brep);
   if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== 1
     || brep.shells.length !== 1 || !brep.shells[0].closed || report.topology[0]?.genus !== 0
     || report.counts.faces !== 7 || report.counts.loops !== 8 || report.counts.coedges !== 24
@@ -167,7 +141,7 @@ function cylinderCapSupports(brep: Brep, original: Brep, center: Readonly<XY>, r
     for (const face of cylinders) {
       const g = faceGeometry(face);
       if (g.kind !== 'cylinder' || !near(g.r, r) || !near(g.c[0], center[0]) || !near(g.c[1], center[1])
-        || !near(g.a[0], 0) || !near(g.a[1], 0) || !near(Math.abs(g.a[2]), 1) || g.out !== out || face.loops.length !== 1 || face.surface.kind !== 'surface') return false;
+        || !near(g.a[0], 0) || !near(g.a[1], 0) || !near(Math.abs(g.a[2]), 1) || g.out !== out || face.loops.length !== 1 || !isNurbsFace(face)) return false;
       const zs = face.surface.controlPoints.flat().map(point => point[2]);
       if (!near(Math.min(...zs), bottom) || !near(Math.max(...zs), top)) return false;
     }

@@ -1,6 +1,6 @@
 import type { Brep } from '../brep/brep-core.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, unitCross, reject3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import type { StepFrameLike } from './step-assembly-graph-internal.js';
@@ -9,6 +9,10 @@ import { trimCurveDomainExact } from './step-nurbs-split.js';
 import { periodicCoords, resolveCircularGap } from './step-periodic-internal.js';
 import { DERIVED, recipeEnum, recipeReference, stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
 import { renumbered } from './step-tessellated-internal.js';
+
+import { lineCurve } from '../brep/brep-core.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
 
 export const MAX_STEP_BSPLINE_KNOTS = 200_000;
 export const expand = (
@@ -94,8 +98,8 @@ export function geoPart(g: Geo, u0: number, u1: number, p: Point, q: Point): Geo
   const b = clamp(t0 + (t1 - t0) * u1, t0, t1);
   if (!(b - a > 1e-13 * (t1 - t0))) stepRefuse('cannot split a B-spline edge at a zero-length interval');
   const trimmed = trimCurveDomainExact(g.c, a, b, `${g.c.id}_p`);
-  trimmed.controlPoints[0] = [p[0], p[1], p[2]];
-  trimmed.controlPoints[trimmed.controlPoints.length - 1] = [q[0], q[1], q[2]];
+  trimmed.controlPoints[0] = clone3(p);
+  trimmed.controlPoints[trimmed.controlPoints.length - 1] = clone3(q);
   return { kind: 'curve', c: trimmed };
 }
 /** Rational quadratic arc points of a conic from t0 through sweep (spans of at most a quarter turn). */
@@ -104,16 +108,16 @@ export function conicCurve(g: Extract<Geo, { kind: 'conic' }>, id: string): Curv
   const at = (t: number, k: number): Point => add(g.f.o, addScaled(scale(g.f.x, g.a * k * Math.cos(t)), g.f.y, g.b * k * Math.sin(t)));
   for (let s = 0; s < spans; s++) { const ta = g.t0 + dt * s; if (!s) { cps.push(at(ta, 1)); ws.push(1); } cps.push(at(ta + dt / 2, 1 / w), at(ta + dt, 1)); ws.push(w, 1); if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans); }
   knots.push(1, 1, 1);
-  return { kind: 'curve', id, degree: 2, controlPoints: cps, knots, weights: ws };
+  return makeCurve(id, 2, knots, cps, ws);
 }
 export function toCurve(g: Geo, id: string): Curve {
-  if (g.kind === 'line') return { kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [g.p, g.q], weights: [1, 1] };
+  if (g.kind === 'line') return lineCurve(id, g.p, g.q);
   if (g.kind === 'conic') return conicCurve(g, id);
   return {
     ...g.c,
     id,
     knots: [...g.c.knots],
-    controlPoints: g.c.controlPoints.map(pt => [pt[0], pt[1], pt[2]] as Point),
+    controlPoints: g.c.controlPoints.map(pt => clone3(pt) as Point),
     weights: [...g.c.weights],
   };
 }
@@ -194,10 +198,10 @@ export function sweptPatch(
     const h = resolveCircularGap(coords.map(c => c[0]), rings, same, (start, span) => {
       const mid = start + span / 2;
       const dx = addScaled(scale(w.f.x, -w.a * Math.sin(mid)), w.f.y, w.b * Math.cos(mid));
-      if (sd.kind === 'extrusion') return unit(cross(dx, sd.d));
+      if (sd.kind === 'extrusion') return unitCross(dx, sd.d);
       const p = sweptAt(w, mid), q = sub(p, sd.f.o);
       const revU = cross(sd.f.z, subScaled(q, sd.f.z, dot(q, sd.f.z)));
-      return len(revU) > 1e-12 ? unit(cross(revU, dx)) : unit(dx);
+      return len(revU) > 1e-12 ? unitCross(revU, dx) : unit(dx);
     }, ringCoords?.map(r => r.map(c => c[0])));
     const m = Math.min(1e-3, (TAU - h.span) / 4);
     if (h.span > TAU - 1e-6) stepRefuse(`a face once round a swept circle is not supported yet (${name})`);
@@ -212,7 +216,7 @@ export function sweptPatch(
       if (v > hi) hi = v;
     }
     const pad = Math.max(1e-6, 0.01 * (hi - lo)), v0 = lo - pad, v1 = hi + pad;
-    return { kind: 'surface', id, degreeU: K.degree, degreeV: 1, knotsU: [...K.knots], knotsV: [0, 0, 1, 1], controlPoints: cps.map(P => [addScaled(P, sd.d, v0), addScaled(P, sd.d, v1)]), weights: K.weights.map(x => [x, x]) };
+    return makeSurface(id, K.degree, 1, [...K.knots], [0, 0, 1, 1], cps.map(P => [addScaled(P, sd.d, v0), addScaled(P, sd.d, v1)]), K.weights.map(x => [x, x]));
   }
   const f = sd.f;
   const h = resolveCircularGap(coords.map(c => c[1]), rings, same, (start, span) => {
@@ -231,12 +235,12 @@ export function sweptPatch(
   const ring = conicCurve({ kind: 'conic', f: { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, a: 1, b: 1, t0: h.start - m, sweep: h.span + 2 * m }, 'r');
   // Each control point turns on its own circle: its radial part along the ring's (cos, sin)/w points.
   const at = (r: Point, P: Point): Point => { const q = sub(P, f.o), x = dot(q, f.x), z = dot(q, f.z); return add(f.o, add(scale(f.z, z), addScaled(scale(f.x, x * r[0]), f.y, x * r[1]))); };
-  return { kind: 'surface', id, degreeU: 2, degreeV: K.degree, knotsU: ring.knots, knotsV: [...K.knots], controlPoints: ring.controlPoints.map(r => cps.map(P => at(r as Point, P))), weights: ring.weights.map(wu => K.weights.map(wv => wu * wv)) };
+  return makeSurface(id, 2, K.degree, ring.knots, [...K.knots], ring.controlPoints.map(r => cps.map(P => at(r as Point, P))), ring.weights.map(wu => K.weights.map(wv => wu * wv)));
 }
 /** A geometry turned by `angle` about the axis through o along z. */
 export function turned(g: Geo, o: Point, z: Point, angle: number): Geo {
   const c = Math.cos(angle), sn = Math.sin(angle);
-  const vec = (v: Point): Point => addScaled(add(scale(v, c), scale(cross(z, v), sn)), z, dot(z, v) * (1 - c));
+  const vec = (v: Point): Point => addScaled(addScaled(scale(v, c), cross(z, v), sn), z, dot(z, v) * (1 - c));
   const pt = (p: Point): Point => add(o, vec(sub(p, o)));
   if (g.kind === 'line') return { kind: 'line', p: pt(g.p), q: pt(g.q) };
   if (g.kind === 'conic') return { ...g, f: { o: pt(g.f.o), x: vec(g.f.x), y: vec(g.f.y), z: vec(g.f.z) } };
@@ -255,8 +259,7 @@ function profileOf(sd: Analytic, v0: number, v1: number): { pts: [number, number
 export function revolutionPatch(sd: Analytic, u0: number, u1: number, v0: number, v1: number, id: string): Surface {
   const ring = conicCurve({ kind: 'conic', f: { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, a: 1, b: 1, t0: u0, sweep: u1 - u0 }, 'r'), prof = profileOf(sd, v0, v1), f = sd.f;
   const at = (ring2: Point, rho: number, h: number): Point => add(f.o, add(scale(f.x, rho * ring2[0]), addScaled(scale(f.y, rho * ring2[1]), f.z, h)));
-  return { kind: 'surface', id, degreeU: 2, degreeV: prof.degree, knotsU: ring.knots, knotsV: prof.knots,
-    controlPoints: ring.controlPoints.map(rp => prof.pts.map(([rho, h]) => at(rp, rho, h))), weights: ring.weights.map(wu => prof.w.map(wv => wu * wv)) };
+  return makeSurface(id, 2, prof.degree, ring.knots, prof.knots, ring.controlPoints.map(rp => prof.pts.map(([rho, h]) => at(rp, rho, h))), ring.weights.map(wu => prof.w.map(wv => wu * wv)));
 }
 /** The surface's own outward normal at a point (for the face's sense). */
 export function naturalNormal(sd: SurfDef, p: Point): Point {
@@ -404,7 +407,7 @@ export function coneFrustumLoop(loops: IFace['loops'], edges: ReadonlyMap<string
     const use = uses[i], next = uses[(i + 1) % uses.length], a = edges.get(use.edge)!, b = edges.get(next.edge)!;
     if (a.v[use.fwd ? 1 : 0] !== b.v[next.fwd ? 0 : 1]) coneIdentityUnsupported('the frustum loop must be cyclically connected');
   }
-  for (const use of uses) { if (!counts.has(use.edge)) ids.push(use.edge); counts.set(use.edge, (counts.get(use.edge) ?? 0) + 1); }
+  for (const use of uses) { if (!counts.has(use.edge)) ids.push(use.edge); incMapCount(counts, use.edge); }
   if (ids.length !== 3) coneIdentityUnsupported('two distinct circular rims and one seam are required');
   let seamId: string | undefined; for (const id of ids) if (counts.get(id) === 2) seamId = id;
   if (!seamId) coneIdentityUnsupported('the seam must be used twice');
@@ -471,7 +474,7 @@ export function stepFrameOf(data: ReadonlyMap<number, StepEntity>, v: unknown): 
   const a = e.args;
   const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]);
   let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]);
-  x = unit(subScaled(x, z, dot(x, z)));
+  x = unit(reject3(x, z));
   return { o: pointOf(a[1]), x, y: cross(z, x), z };
 }
 

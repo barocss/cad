@@ -1,12 +1,14 @@
 import { BrepError, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
 import { analyticCylinder } from '../brep/analytic-descriptor.js';
-import { validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, unitCross, midpoint3, div3, lenSq } from '../core/vec3.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { isStraightCurve, type Geo } from './edge-finish-reach.js';
 import type { FilletReport, RadiusAt } from './rolling-ball.js';
 import { unitSurfaceNormal } from '../brep/setback-audit.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export interface SetbackTopologyContext {
   readonly usesOf: ReadonlyMap<string, readonly { readonly face: BrepFace; readonly geometry: Geo; readonly sense: 'forward' | 'reversed' }[]>;
@@ -122,7 +124,7 @@ export function gid(name: string): string {
 
 export function closestParamOnSegment(a: Point, b: Point, q: Point): { readonly dist: number; readonly t: number } {
   const ab = sub(b, a);
-  const L2 = dot(ab, ab);
+  const L2 = lenSq(ab);
   if (!(L2 > 1e-18)) return { dist: dist(q, a), t: 0 };
   const t = clamp(dotSub(q, a, ab) / L2, 0, 1);
   const proj = addScaled(a, ab, t);
@@ -147,19 +149,19 @@ export function buildStripData(
   const d = sub(p1, p0);
   const length = len(d);
   if (!(length > 1e-6)) return null;
-  const u = scale(d, 1 / length);
+  const u = div3(d, length);
 
   const dir0 = uses[0].sense === 'forward' ? u : neg(u);
   const dir1 = uses[1].sense === 'forward' ? u : neg(u);
   const n0 = g0.n, n1 = g1.n;
-  const w0 = unit(cross(n0, dir0));
-  const w1 = unit(cross(n1, dir1));
+  const w0 = unitCross(n0, dir0);
+  const w1 = unitCross(n1, dir1);
   const convex = ctx.convexAt([{ n: n0, w: w0 }, { n: n1, w: w1 }]);
   const sgn = convex ? 1 : -1;
 
   // Solve t0*w0 - t1*w1 = sgn * radius * (n0 - n1) in plane perpendicular to u.
   const rhs = scale(sub(n0, n1), sgn * radius);
-  const a00 = dot(w0, w0), a01 = -dot(w0, w1), a11 = dot(w1, w1);
+  const a00 = lenSq(w0), a01 = -dot(w0, w1), a11 = lenSq(w1);
   const b0 = dot(w0, rhs), b1 = -dot(w1, rhs);
   const det = a00 * a11 - a01 * a01;
   if (!(Math.abs(det) > 1e-12)) return null;
@@ -209,14 +211,7 @@ export function filletArcAt(
   const mid = addScaled(C, dMid, strip.radius / weight);
   const pStart = fromFace0To1 ? pF0 : pF1;
   const pEnd = fromFace0To1 ? pF1 : pF0;
-  const curve: Curve = {
-    kind: 'curve',
-    id: gid(`arc_${strip.edge.id}_${Math.round(sFromV0 * 1e4)}`),
-    degree: 2,
-    knots: [0, 0, 0, 1, 1, 1],
-    controlPoints: [pStart, mid, pEnd],
-    weights: [1, weight, 1],
-  };
+  const curve: Curve = makeCurve(gid(`arc_${strip.edge.id}_${Math.round(sFromV0 * 1e4)}`), 2, [0, 0, 0, 1, 1, 1], [pStart, mid, pEnd], [1, weight, 1]);
   const midNormal = scale(dMid, sgn);
   return { pStart, pEnd, mid, weight, curve, midNormal };
 }
@@ -279,13 +274,7 @@ export function buildFreeEndCap(
   const d0 = dotSub(p0, V, uDirOut);
   const d1 = dotSub(p1, V, uDirOut);
   if (d0 >= strip.length - 1e-4 || d1 >= strip.length - 1e-4) {
-    setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: fillet radius ${strip.radius} mm reaches past free end face`, {
-      diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-      entityIds: [strip.edge.name ?? strip.edge.id],
-      measured: strip.radius,
-      unit: 'mm',
-      location: V,
-    });
+    setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: fillet radius ${strip.radius} mm reaches past free end face`, makeDiagnostic('RADIUS_EXCEEDS_FACE', [strip.edge.name ?? strip.edge.id], undefined, strip.radius, undefined, 'mm', V));
   }
   // Ensure the contact lines at V still hit the boundary edges of the free end face inside positive edge span.
   for (const adjE of incidentEdges) {
@@ -302,25 +291,11 @@ export function buildFreeEndCap(
     const distAlong = dotSub(targetPt, V, adjDir);
     if (!(distAlong > 1e-4 && distAlong < adjLen - 1e-4)) {
       const fName = body.faces.find(f => f.id === (matchesF0 ? strip.f0Id : strip.f1Id))?.name;
-      setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: fillet radius ${strip.radius} mm reaches past adjacent edge on ${fName ?? 'face'}`, {
-        diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-        entityIds: [strip.edge.name ?? strip.edge.id, ...(fName ? [fName] : [])],
-        measured: strip.radius,
-        limit: +adjLen.toFixed(6),
-        unit: 'mm',
-        location: V,
-      });
+      setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', `edge ${strip.edge.name ?? strip.edge.id}: fillet radius ${strip.radius} mm reaches past adjacent edge on ${fName ?? 'face'}`, makeDiagnostic('RADIUS_EXCEEDS_FACE', [strip.edge.name ?? strip.edge.id, ...(fName ? [fName] : [])], undefined, strip.radius, +adjLen.toFixed(6), 'mm', V));
     }
   }
 
-  const curve: Curve = {
-    kind: 'curve',
-    id: gid(`end_${strip.edge.id}_${vertexId}`),
-    degree: 2,
-    knots: [0, 0, 0, 1, 1, 1],
-    controlPoints: [p0, mid, p1],
-    weights: [1, baseArc.weight, 1],
-  };
+  const curve: Curve = makeCurve(gid(`end_${strip.edge.id}_${vertexId}`), 2, [0, 0, 0, 1, 1, 1], [p0, mid, p1], [1, baseArc.weight, 1]);
   validateCurve(curve);
   return {
     endVertexId: vertexId,
@@ -348,7 +323,7 @@ function buildSectorTrimCurve(
   const dU0 = subScaled(uPrevOut, plane.n, dot(uPrevOut, plane.n));
   const dU1 = subScaled(uCurrOut, plane.n, dot(uCurrOut, plane.n));
   const r = sub(pCurrR, pPrevL);
-  const a00 = -dot(dU0, dU0), a01 = dot(dU0, dU1), a11 = -dot(dU1, dU1);
+  const a00 = -lenSq(dU0), a01 = dot(dU0, dU1), a11 = -lenSq(dU1);
   // The symmetric system projects -alpha*dU0 + beta*dU1 = r onto dU0 and -dU1.
   const b0 = dot(r, dU0), b1 = -dot(r, dU1);
   const det = a00 * a11 - a01 * a01;
@@ -358,23 +333,16 @@ function buildSectorTrimCurve(
     const beta = (-a01 * b0 + a00 * b1) / det;
     const qA = addScaled(pPrevL, dU0, -alpha);
     const qB = addScaled(pCurrR, dU1, -beta);
-    Q = scale(add(qA, qB), 0.5);
+    Q = midpoint3(qA, qB);
   } else {
-    Q = scale(add(pPrevL, pCurrR), 0.5);
+    Q = midpoint3(pPrevL, pCurrR);
   }
   const h = 0.55;
   const c0: Point = [...pPrevL];
   const c1: Point = addScaled(pPrevL, sub(Q, pPrevL), h);
   const c2: Point = addScaled(pCurrR, sub(Q, pCurrR), h);
   const c3: Point = [...pCurrR];
-  const curve: Curve = {
-    kind: 'curve',
-    id: gid(id),
-    degree: 3,
-    knots: [0, 0, 0, 0, 1, 1, 1, 1],
-    controlPoints: [c0, c1, c2, c3],
-    weights: [1, 1, 1, 1],
-  };
+  const curve: Curve = makeCurve(gid(id), 3, [0, 0, 0, 0, 1, 1, 1, 1], [c0, c1, c2, c3], [1, 1, 1, 1]);
   validateCurve(curve);
   return curve;
 }
@@ -408,13 +376,13 @@ export function buildCornerStar(
   }
   const sumLen = len(sumN);
   if (!(sumLen > 1e-6)) return null;
-  const avgNormal = scale(sumN, 1 / sumLen);
+  const avgNormal = div3(sumN, sumLen);
 
   // Order cyclically around avgNormal using signed planar angles in avgNormal^perp.
   const ref0 = subScaled(armDrafts[0].uOut, avgNormal, dot(armDrafts[0].uOut, avgNormal));
   if (!(len(ref0) > 1e-8)) return null;
   const e1 = unit(ref0);
-  const e2 = unit(cross(avgNormal, e1));
+  const e2 = unitCross(avgNormal, e1);
 
   const sortedDrafts = [...armDrafts].sort((a, b) => {
     const aa = Math.atan2(dot(a.uOut, e2), dot(a.uOut, e1));
@@ -517,8 +485,8 @@ export function finalizeCornerStarSectors(star: CornerStar, id: string, cornerId
     const aNext = star.arms[(k + 1) % N];
     const sK = aK.isStart ? aK.strip.setback0 : aK.strip.length - aK.strip.setback1;
     const sNext = aNext.isStart ? aNext.strip.setback0 : aNext.strip.length - aNext.strip.setback1;
-    const pPrevL = addScaled(add(aK.strip.p0, scale(aK.strip.u, sK)), aK.wCurr, aK.tCurr);
-    const pCurrR = addScaled(add(aNext.strip.p0, scale(aNext.strip.u, sNext)), aNext.wPrev, aNext.tPrev);
+    const pPrevL = addScaled(addScaled(aK.strip.p0, aK.strip.u, sK), aK.wCurr, aK.tCurr);
+    const pCurrR = addScaled(addScaled(aNext.strip.p0, aNext.strip.u, sNext), aNext.wPrev, aNext.tPrev);
     const curve = buildSectorTrimCurve(`${id}.trim_${cornerIdx}_${k}`, pPrevL, aK.uOut, pCurrR, aNext.uOut, star.sectors[k].plane);
     sectors.push({
       faceId: star.sectors[k].faceId,
@@ -549,16 +517,7 @@ export function buildFilletCylinderSurface(
   let weights: number[][] = [[1, arc0.weight, 1], [1, arc0.weight, 1]];
   const axisC = subScaled(addScaled(strip.p0, strip.w0, strip.t0), strip.n0, sgn * strip.radius);
 
-  let surf: Surface = {
-    kind: 'surface',
-    id: gid(id),
-    degreeU: 1,
-    degreeV: 2,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 0, 1, 1, 1],
-    controlPoints,
-    weights,
-  };
+  let surf: Surface = makeSurface(gid(id), 1, 2, [0, 0, 1, 1], [0, 0, 0, 1, 1, 1], controlPoints, weights);
   const nTest = unitSurfaceNormal(surf, 'forward', 0.5, 0.5);
   if (nTest && dot(nTest, arc0.midNormal) < 0) {
     // Swap arc direction V to reverse normal cleanly so every face remains 'forward'.

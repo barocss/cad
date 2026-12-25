@@ -1,7 +1,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { readSurfaceColours } from './step-colours.js';
 import {
@@ -141,7 +141,7 @@ export function parseStepSolidEntities(
     if (!(len(q) > 0)) stepRefuse('DIRECTION vector must be nonzero');
     return unit(q);
   };
-  const frameOf = (v: StepValue): Frame => { const a = get(v).args; const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]); let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]); x = unit(subScaled(x, z, dot(x, z))); return { o: pointOf(a[1]), x, y: cross(z, x), z }; };
+  const frameOf = (v: StepValue): Frame => { const a = get(v).args; const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]); let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]); x = unit(reject3(x, z)); return { o: pointOf(a[1]), x, y: cross(z, x), z }; };
   const offsetPoint = (v: StepValue, direction = false): Point => {
     const e = get(v), p = e.args[1];
     if (e.type !== (direction ? 'DIRECTION' : 'CARTESIAN_POINT') || !Array.isArray(p) || p.length !== 3) stepRefuse('OFFSET_SURFACE requires finite three-dimensional frame values');
@@ -156,7 +156,7 @@ export function parseStepSolidEntities(
     if (e.type !== 'AXIS2_PLACEMENT_3D' || a.length !== 4) stepRefuse('OFFSET_SURFACE requires AXIS2_PLACEMENT_3D');
     const o = offsetPoint(a[1]), rawAxis = a[2] === null ? [0, 0, 1] as Point : offsetPoint(a[2], true), z = unit(rawAxis);
     const rawX = a[3] === null ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : offsetPoint(a[3], true);
-    const perpendicular = subScaled(rawX, z, dot(rawX, z));
+    const perpendicular = reject3(rawX, z);
     if (!(len(perpendicular) > 0) || !Number.isFinite(len(perpendicular))) stepRefuse('OFFSET_SURFACE frame directions must not be parallel');
     const x = unit(perpendicular), y = cross(z, x);
     if (!(len(y) > 0) || !Number.isFinite(len(y))) stepRefuse('OFFSET_SURFACE frame is degenerate');
@@ -250,12 +250,12 @@ export function parseStepSolidEntities(
     let c: Curve | null = null;
     if (e.type === 'B_SPLINE_CURVE_WITH_KNOTS') {
       const g = e.args, degree = num(g[1]), controlPoints = list(g[2]).map(pointOf);
-      c = { kind: 'curve', id: 'c', degree, controlPoints, knots: expand(list(g[7]).map(num), list(g[6]).map(num), degree, controlPoints.length), weights: controlPoints.map(() => 1) };
+      c = makeCurve('c', degree, expand(list(g[7]).map(num), list(g[6]).map(num), degree, controlPoints.length), controlPoints, controlPoints.map(() => 1));
     } else {
       const parts = splineParts(e, 'CURVE');
       if (parts) {
         const { base: bc, knots: kn, weights: w } = parts, degree = num(bc[0]), controlPoints = list(bc[1]).map(pointOf);
-        c = { kind: 'curve', id: 'c', degree, controlPoints, knots: expand(list(kn[1]).map(num), list(kn[0]).map(num), degree, controlPoints.length), weights: w ? list(w.args[0]).map(num) : controlPoints.map(() => 1) };
+        c = makeCurve('c', degree, expand(list(kn[1]).map(num), list(kn[0]).map(num), degree, controlPoints.length), controlPoints, w ? list(w.args[0]).map(num) : controlPoints.map(() => 1));
       }
     }
     if (c) {
@@ -332,13 +332,13 @@ export function parseStepSolidEntities(
     if (e.type === 'B_SPLINE_SURFACE_WITH_KNOTS') {
       const g = e.args, degreeU = num(g[1]), degreeV = num(g[2]), rows = list(g[3]).map(r => list(r).map(pointOf));
       const cpU = rows.length, cpV = rows[0]?.length ?? 0;
-      s = { kind: 'surface', id: 's', degreeU, degreeV, controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num), degreeU, cpU), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num), degreeV, cpV), weights: rows.map(r => r.map(() => 1)) };
+      s = makeSurface('s', degreeU, degreeV, expand(list(g[10]).map(num), list(g[8]).map(num), degreeU, cpU), expand(list(g[11]).map(num), list(g[9]).map(num), degreeV, cpV), rows, rows.map(r => r.map(() => 1)));
     } else {
       const spline = splineParts(e, 'SURFACE');
       if (spline) {
         const { base: bs, knots: kn, weights: w } = spline, degreeU = num(bs[0]), degreeV = num(bs[1]), rows = list(bs[2]).map(r => list(r).map(pointOf));
         const cpU = rows.length, cpV = rows[0]?.length ?? 0;
-        s = { kind: 'surface', id: 's', degreeU, degreeV, controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num), degreeU, cpU), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num), degreeV, cpV), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) };
+        s = makeSurface('s', degreeU, degreeV, expand(list(kn[2]).map(num), list(kn[0]).map(num), degreeU, cpU), expand(list(kn[3]).map(num), list(kn[1]).map(num), degreeV, cpV), rows, w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)));
       }
     }
     if (s) {
@@ -455,14 +455,14 @@ export function parseStepSolidEntities(
     if (e.type === 'SURFACE_OF_LINEAR_EXTRUSION') {
       const vec = get(e.args[2]), d = scale(dirOf(vec.args[1]), 1), w = sweptOf(e.args[1]);
       // σ = C(u) + v·V with V the vector (its magnitude scales v only: the patch spans the face).
-      if ('line' in w) { const x = unit(w.dir), z = unit(cross(x, d)); if (!(len(cross(x, d)) > 1e-9)) stepRefuse('an extrusion of a line along itself'); return { kind: 'plane', f: { o: w.line, x, y: cross(z, x), z } }; }
+      if ('line' in w) { const x = unit(w.dir), z = unitCross(x, d); if (!(len(cross(x, d)) > 1e-9)) stepRefuse('an extrusion of a line along itself'); return { kind: 'plane', f: { o: w.line, x, y: cross(z, x), z } }; }
       return { kind: 'extrusion', swept: w, d };
     }
     if (e.type === 'SURFACE_OF_REVOLUTION') {
       const ax = get(e.args[2]), o = pointOf(ax.args[1]), z = ax.args[2] === null ? [0, 0, 1] as Point : dirOf(ax.args[2]), w = sweptOf(e.args[1]);
       // The meridian the curve lies in: from its points off the axis.
       const probe: Point[] = 'line' in w ? [w.line, add(w.line, w.dir)] : w.kind === 'curve' ? w.c.controlPoints as Point[] : [0, 1, 2, 3].map(k => sweptAt(w, k * Math.PI / 2));
-      const radial = (p: Point) => { const q = sub(p, o); return subScaled(q, z, dot(q, z)); };
+      const radial = (p: Point) => { const q = sub(p, o); return reject3(q, z); };
       const far = probe.map(radial).reduce((m, r) => len(r) > len(m) ? r : m, [0, 0, 0] as Point);
       if (!(len(far) > 1e-9)) stepRefuse('a surface of revolution of a curve on its axis');
       const x = unit(far), y = cross(z, x), size = Math.max(1, ...probe.map(p => dist(p, o)));
