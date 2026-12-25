@@ -188,4 +188,24 @@ test('3D Space Frame DSM (#5197): rejects unbraced truss mechanisms & preserves 
     Math.abs(oppEnds.members[0].bendingStressMPa - 93.75) < 1e-6,
     `expected 93.75 MPa (no opposite-end double-count), got ${oppEnds.members[0].bendingStressMPa}`,
   );
+
+  // 5. Tilted off-axis 2-bar 3D truss mechanism lying in x + y + z = 0:
+  // All global diagonal entries K[tx,tx], K[ty,ty], K[tz,tz] are positive (~1e5 N/mm), so only
+  // scaled partial pivoting with a relative pivot threshold catches the out-of-plane mechanism!
+  const tiltedTube = beamSectionHollowTube(50, 4);
+  assert.throws(
+    () =>
+      solveSpaceFrame3D({
+        nodes: [
+          { id: 'n1', position: [0, 0, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'n2', position: [1000, -1000, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'n3', position: [300, 200, -500], forceN: [100, 100, 100] },
+        ],
+        members: [
+          { id: 't1', startNode: 'n1', endNode: 'n3', section: tiltedTube, material: STEEL, elementType: 'truss' },
+          { id: 't2', startNode: 'n2', endNode: 'n3', section: tiltedTube, material: STEEL, elementType: 'truss' },
+        ],
+      }),
+    /singular|mechanism/i,
+  );
 });

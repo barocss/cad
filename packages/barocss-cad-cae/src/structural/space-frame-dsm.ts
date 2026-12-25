@@ -319,18 +319,33 @@ function transformStiffnessToGlobal(kLocal: Float64Array, T: Float64Array): Floa
 function solveLinearSystem(A: Float64Array, b: Float64Array, n: number): Float64Array {
   const M = new Float64Array(A);
   const rhs = new Float64Array(b);
+  const rowScale = new Float64Array(n);
+  for (let r = 0; r < n; r++) {
+    let maxRow = 0;
+    for (let c = 0; c < n; c++) {
+      const v = Math.abs(M[r * n + c]);
+      if (v > maxRow) maxRow = v;
+    }
+    if (!Number.isFinite(maxRow) || maxRow < 1e-14) {
+      throw new Error(`space frame stiffness matrix is singular (zero stiffness row at DOF ${r})`);
+    }
+    rowScale[r] = maxRow;
+  }
 
   for (let col = 0; col < n; col++) {
     let pivotRow = col;
     let pivotAbs = Math.abs(M[col * n + col]);
+    let bestScaled = pivotAbs / rowScale[col];
     for (let r = col + 1; r < n; r++) {
       const v = Math.abs(M[r * n + col]);
-      if (v > pivotAbs) {
+      const scaled = v / rowScale[r];
+      if (scaled > bestScaled) {
+        bestScaled = scaled;
         pivotAbs = v;
         pivotRow = r;
       }
     }
-    if (pivotAbs < 1e-12) {
+    if (!Number.isFinite(pivotAbs) || pivotAbs < Math.max(1e-12, rowScale[pivotRow] * 1e-11)) {
       throw new Error(`space frame stiffness matrix is singular (mechanism or insufficient boundary supports at DOF ${col})`);
     }
     if (pivotRow !== col) {
@@ -342,6 +357,9 @@ function solveLinearSystem(A: Float64Array, b: Float64Array, n: number): Float64
       const tr = rhs[col];
       rhs[col] = rhs[pivotRow];
       rhs[pivotRow] = tr;
+      const ts = rowScale[col];
+      rowScale[col] = rowScale[pivotRow];
+      rowScale[pivotRow] = ts;
     }
     const diag = M[col * n + col];
     for (let r = col + 1; r < n; r++) {
