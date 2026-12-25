@@ -13,3 +13,4 @@
 | **TC-ENG-04-07** | 평면 위 텍스트 양각/음각(`text-relief`) | `64×32×8` 상단 평면(`+Z`) → 기본 `text-relief` | `CAPABILITY` 오류 없이 성공, `INV-1/2` | `studio#673` |
 | **TC-ENG-04-08** | 원통 나사산(`face-thread`) & 돔(`face-dome`) | `Cylinder Ø16×24` → 측면 `M16×1` 나사산 / 상단 `Dome` | `INV-1/2`, `wallMs < 3000ms` | 원통 디테일 |
 | **TC-ENG-04-09** | 원통 다이아몬드 널링(`Knurl diamond 24T` / `cell-grid`) 성능·수밀성 | `Cylinder Ø16×24` → 측면 다이아몬드 널링(`24T`) | `INV-1/2`, **`wallMs <= 5000ms`**, 삼각형 수 예산(`<= 120,000 tris`) 준수 | `studio#582` |
+| **TC-ENG-04-10** | 판금 절곡 공식 음수/`NaN`/`180°+` 도메인 가드 | `bendAllowance` / `bendDeduction` / `outsideSetback` 음수·`NaN`·범위 외 K·`θ >= π` | 비유효 입력 구조화 오류 거절, `θ >= π` `NaN` 특이점 방어, 90° 해석식 오차 `< 1e-12` | `#4251` |

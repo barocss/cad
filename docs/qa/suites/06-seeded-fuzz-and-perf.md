@@ -10,3 +10,5 @@
 | **TC-ENG-06-04** | 8-Seed 원통/프리미티브 `offset-face` & `shell` 퍼징 | 시드 `1..8`: 랜덤 두께/오프셋 | 전 시드 `INV-1/2` 또는 깨끗한 구조화 거절(크래시 `0`) | 직접 편집 강건성 |
 | **TC-ENG-06-05** | 50-피처 파라메트릭 문서 증분 재평가 성능 예산 | 50개 노드(스케치+돌출+홀+모따기 체인) 마지막 피처 파라미터 변경 후 `evaluateDoc` | `wallMs <= 1500ms`, 전 출력 수밀 | 성능 게이트 |
 | **TC-ENG-06-06** | 멀티바디(20 솔리드) 어셈블리 솔브 + 간섭 검사 성능 예산 | 20개 파트 격자 배치 → `solveAssembly` + `checkAssemblyInterference` | `wallMs <= 1000ms`, 충돌 `0`, 자기 간섭 `0` | 어셈블리 성능 |
+| **TC-ENG-06-07** | `KernelPart` (`@barocss/cad/api`) ↔ `StudioPart` (`@barocss/cad-model/api`) 파사드 패리티 | 동일 피처 체인(`parameter → box → hole → fillet → shell → withParameters → suppressed`) 양 백엔드 대조 | 단계별 체적 오차 `< 1e-9`, 피처 시퀀스 일치, `suppressed` 동등성(또는 구조화 `UNAVAILABLE` 거절) | `#5452`, `#5454` |
+| **TC-ENG-06-08** | 144셀(`12×12`) 고종수 타공판 성능 & STEP AP242 294면 왕복 게이트 | `140×140×6` 평판 + `12×12` `Ø5` 관통홀 패턴 → `checkBrep(strict)` + `exportStep` → `importStep` | `wallMs <= 5000ms`, 체적 상대오차 `< 1e-9`, B-Rep & STEP 왕복 면 수 `294` 보존 | `#5452`, `#5454` |

@@ -21,21 +21,21 @@
 | **INV-3 바운딩 이탈(스파이크/플랩)** | 결과 정점의 기대 외곽 엔벨로프 초과 여부 | 기대 `[min - tol, max + tol]` 이탈 정점 `0개` | `#4198` 둥근 사각형 상단 모따기 시 하단 핀/플랩 돌출 |
 | **INV-4 미분·곡면 연속성** | NURBS/곡면/전개도 평가 시 미분 가능성 및 루프 자기교차 | `C0` 매듭 미분 오류 `0`, 자기교차 루프 `0`, 열린 곡면 면적 `> 0` | `#4197` `C0 interior knot` 전개도 차단, `#4196` Vent 루프 교차 |
 | **INV-5 교환·저장 무손실** | STEP AP214/AP242 · DXF · `.bcad` 캐시 저장→재오픈 라운드트립 | 솔리드 수 일치, 부피 오차 `<= 1%`, `.bcad` 캐시 히트 `100%` | `#560` `.bcad` `CONTAINER_DAMAGED` 캐시 불일치 |
-| **INV-6 성능·삼각형 예산** | 단일 연산 벽시계 시간(`wallMs`) 및 메시 폭증 한계 | 케이스별 `wallMs <= budgetMs` 및 `triangles <= maxTris` | `#582` 다이아몬드 널링 CPU 블로킹/폭증 |
+| **INV-6 성능·삼각형·면 예산** | 단일 연산 벽시계 시간(`wallMs`), 메시 폭증(`maxTris`), B-Rep 면 폭증(`maxFaces` + `checkBrep`) | 케이스별 `wallMs <= budgetMs`, `triangles <= maxTris`, `brep.faces.length <= maxFaces` | `#582` 다이아몬드 널링 CPU 블로킹/폭증, `#5452` `thickenSolid` 해석 원통면 패싯 폭증 |
 
 ---
 
-## 2. 6대 엔진 심화 QA 스위트 요약 (`44`개 정형 TC + 40-Seed 퍼저)
+## 2. 6대 엔진 심화 QA 스위트 요약 (`50`개 정형 TC + 40-Seed 퍼저)
 
 | Suite | 문서 | 검증 도메인 | 핵심 연계 이슈 | TC 수 |
 | --- | --- | --- | --- | --- |
-| **Suite 01** | [`suites/01-solid-boolean-chaining.md`](./suites/01-solid-boolean-chaining.md) | **복합 솔리드 & 불리언 체이닝**: 둥근 사각형/호/슬롯 돌출, 포켓 바닥 재돌출, 쉘+불리언, 미러/패턴, 분리 바디 교집합/합집합 가드 | `#649`, `#4163`, `#4169`, `#4192` | **8** |
+| **Suite 01** | [`suites/01-solid-boolean-chaining.md`](./suites/01-solid-boolean-chaining.md) | **복합 솔리드 & 불리언 체이닝**: 둥근 사각형/호/슬롯 돌출, 포켓 바닥 재돌출, 쉘+불리언, 미러/패턴, 분리/접선 불리언 가드, Steinmetz 2·3원기둥 정밀 오라클 | `#649`, `#4163`, `#4169`, `#4192`, `#4200`, `#5454` | **10** |
 | **Suite 02** | [`suites/02-fillet-chamfer-direct-edit.md`](./suites/02-fillet-chamfer-direct-edit.md) | **필렛·모따기·직접 편집 극한**: 둥근 사각형 상단 모따기 스파이크 검증, 다중 엣지 탄젠트 필렛, 홀 내면 `offset-face` 정/역방향, 롤백·재편집 안정성, 메시 할로우 | `#4198`, `#550`, `#666`, `#4185` | **8** |
-| **Suite 03** | [`suites/03-surface-nurbs-sew.md`](./suites/03-surface-nurbs-sew.md) | **곡면 · NURBS · 봉합(Sew)**: 오프셋 서피스→두께 주기, 구멍 솔리드 Unstitch→Sew 복원, 비평면 패치, 오픈 서피스 트림/연장, 다중 단면 로프트·스윕 | `#4158`, `#4159`, `#4176` | **7** |
-| **Suite 04** | [`suites/04-sheet-plastic-manufacturing.md`](./suites/04-sheet-plastic-manufacturing.md) | **판금 · 플라스틱 · 제조 피처**: `sheet-plate` + 플랜지 + 루버 + 전개도 + DXF, `offset→thicken→sheet-convert→flange→flat`, 구멍 있는 면 Vent, 보스/리브/스냅핏/텍스트 릴리프, 널링 성능 | `#4197`, `#4196`, `#696`, `#673`, `#582`, `#513` | **9** |
-| **Suite 05** | [`suites/05-assembly-container-interop.md`](./suites/05-assembly-container-interop.md) | **어셈블리 · `.bcad` 컨테이너 · STEP/DXF 교환**: 다중 메이트 DOF 수렴, 의도적 압입 vs 충돌 간섭, 커스텀 `outputs` 문서 `.bcad` 캐시 라운드트립, STEP/DXF 왕복 | `#560`, `#579`, `#4189` | **6** |
-| **Suite 06** | [`suites/06-seeded-fuzz-and-perf.md`](./suites/06-seeded-fuzz-and-perf.md) | **결정적 시드 퍼징 & 성능 게이트**: 40-seed 랜덤 치수 솔리드/불리언/필렛/모따기/판금/곡면 퍼징 + 연산 시간·삼각형 수 예산 검증 | `#582`, Top-14 Stress | **6** |
-| **합계** | **6 Suites + `scripts/qa-engine.mjs`** | **전 커널 연산 파이프라인 결정적 자동 검증** | **Tier 1 전수 방어** | **44 TCs** |
+| **Suite 03** | [`suites/03-surface-nurbs-sew.md`](./suites/03-surface-nurbs-sew.md) | **곡면 · NURBS · 봉합(Sew)**: 오프셋 서피스→두께 주기(`maxFaces` 예산 포함), 구멍 솔리드 Unstitch→Sew 복원, 비평면 패치, 오픈 서피스 트림/연장, 다중 단면 로프트·스윕 | `#4158`, `#4159`, `#4176`, `#5454` | **7** |
+| **Suite 04** | [`suites/04-sheet-plastic-manufacturing.md`](./suites/04-sheet-plastic-manufacturing.md) | **판금 · 플라스틱 · 제조 피처**: `sheet-plate` + 플랜지 + 루버 + 전개도 + DXF, `offset→thicken→sheet-convert→flange→flat`, 구멍 있는 면 Vent, 보스/리브/스냅핏/텍스트 릴리프, 널링 성능, 절곡 가드 | `#4197`, `#4196`, `#4251`, `#696`, `#673`, `#582`, `#513` | **10** |
+| **Suite 05** | [`suites/05-assembly-container-interop.md`](./suites/05-assembly-container-interop.md) | **어셈블리 · `.bcad` 컨테이너 · STEP/DXF 교환**: 다중 메이트 DOF 수렴, 의도적 압입 vs 충돌 간섭(공면 반높이 `2,000 mm³` 포함), 커스텀 `outputs` 문서 `.bcad` 캐시 라운드트립, STEP/DXF 왕복 | `#560`, `#579`, `#4189`, `#4212` | **7** |
+| **Suite 06** | [`suites/06-seeded-fuzz-and-perf.md`](./suites/06-seeded-fuzz-and-perf.md) | **결정적 시드 퍼징, 파사드 패리티 & 성능 게이트**: 40-seed 퍼징, `KernelPart↔StudioPart` 파사드 동등성, 144셀 고종수 패턴 성능 & STEP AP242 294면 왕복 게이트 | `#582`, `#5452`, `#5454` | **8** |
+| **합계** | **6 Suites + `scripts/qa-engine.mjs`** | **전 커널 연산 파이프라인 결정적 자동 검증** | **Tier 1 전수 방어** | **50 TCs** |
 
 ---
 
