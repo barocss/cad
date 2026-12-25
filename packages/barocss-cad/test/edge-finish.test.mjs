@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { sphericalTrimAreas } from '../dist/brep/spherical-trim-area.js';
-import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
+import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf, booleanAnalytic } from '../dist/index.js';
+import { part } from '../dist/api/index.js';
+import { finishTopology, closedLoop, components } from '../dist/blend/edge-finish-rings.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 import { openEdgesByBody } from '../scripts/rb/stages.mjs';
 
 const pi = Math.PI, corner = r => r * r * (1 - pi / 4), k = (10 - 3 * pi) / (12 - 3 * pi);
@@ -332,4 +335,141 @@ test('cone top chamfer: the existing plane-cylinder and box chamfer paths retain
   assert.equal(checkBrep(flat, { strict: true }).valid, true); assert.ok(watertight(flat));
   assert.ok(near(volume(flat), 1000 - 20 / 2, 1e-9));
   assert.deepEqual(box, boxBefore);
+});
+
+// Helper: Mug model (Cylinder Ø60×70 -> top-open Shell 3 mm + XZ arc Pipe Ø10 via sweep-curve + Union)
+function buildMugCylinderPipeUnion() {
+  const cylDoc = part('mug').cylinder({ r: 30, h: 70 }).doc;
+  const shellBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...cylDoc.features,
+      { id: 'sh', kind: 'shell', target: 'extrude1', thickness: 3, open: ['extrude1.top'] },
+    ],
+  }).outputs[0].brep;
+  const dx = Math.sqrt(20.3 * 20.3 - 20.25 * 20.25);
+  const cx = 28.0 + dx, cz = 33.65, R = 20.3;
+  const halfAngle = Math.atan2(20.25, -dx);
+  const nSpans = 2, dTheta = (2 * halfAngle) / nSpans, wMid = Math.cos(dTheta / 2), rMid = R / wMid;
+  const pts = [], wts = [], knots = [0, 0, 0];
+  for (let i = 0; i < nSpans; i++) {
+    const th0 = halfAngle - i * dTheta, th1 = halfAngle - (i + 1) * dTheta, thM = 0.5 * (th0 + th1);
+    if (i === 0) { pts.push([cx + R * Math.cos(th0), 0, cz + R * Math.sin(th0)]); wts.push(1); }
+    pts.push([cx + rMid * Math.cos(thM), 0, cz + rMid * Math.sin(thM)]); wts.push(wMid);
+    pts.push([cx + R * Math.cos(th1), 0, cz + R * Math.sin(th1)]); wts.push(1);
+    const k = (i + 1) / nSpans;
+    if (i < nSpans - 1) knots.push(k, k); else knots.push(1, 1, 1);
+  }
+  const pipeBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 },
+      { id: 'p', kind: 'sweep-curve', sketch: 's', path: { degree: 2, knots, controlPoints: pts, weights: wts } },
+    ],
+  }).outputs[0].brep;
+  const mug = booleanAnalytic(shellBrep, pipeBrep, 'union');
+  assert.equal(checkBrep(mug, { strict: true }).valid, true);
+  const topo = finishTopology(mug);
+  const isSaddle = e => {
+    const fs = topo.facesOf(e).map(fid => mug.faces.find(f => f.id === fid).name);
+    return fs.some(n => n.includes('extrude1.side')) && fs.some(n => n.includes('p.side'));
+  };
+  const topSaddle = mug.edges.filter(e => isSaddle(e) && topo.ends(e)[0].x[2] > 40);
+  const botSaddle = mug.edges.filter(e => isSaddle(e) && topo.ends(e)[0].x[2] < 30);
+  return { mug, topSaddle, botSaddle };
+}
+
+test('saddle fillet & chamfer on shelled cylinder unioned with curved sweep-curve pipe (#5486)', () => {
+  const { mug, topSaddle, botSaddle } = buildMugCylinderPipeUnion();
+  assert.ok(topSaddle.length >= 8 && botSaddle.length >= 8);
+  const baseVol = brepMassProperties(mug, 1).volume;
+  const before = structuredClone(mug);
+
+  // 1. Single-seed R2 fillet on top closed saddle loop
+  const fTop = finishBrepEdges(mug, [topSaddle[0].name], 2, 'fillet', 'fTop');
+  const chkTop = checkBrep(fTop, { strict: true });
+  assert.equal(chkTop.valid, true, JSON.stringify(chkTop.issues));
+  assert.equal(fTop.bodies.length, 1);
+  assert.equal(fTop.shells.length, 1);
+  assert.equal(fTop.shells[0].closed, true);
+  assert.ok(chkTop.maximumEdgeSurfaceGap <= 1e-5, `gap ${chkTop.maximumEdgeSurfaceGap}`);
+  assert.ok(watertight(fTop));
+  const deltaTop = brepMassProperties(fTop, 1).volume - baseVol;
+  // Concave R2 fillet around Ø10 pipe adds ~2*pi*5*(1-pi/4)*4 ≈ 27 mm³ (slightly less on curved cylinder wall)
+  assert.ok(deltaTop > 20 && deltaTop < 30, `expected concave R2 delta in (20, 30) mm³, got ${deltaTop}`);
+  assert.deepEqual(mug, before, 'source B-rep must not be mutated');
+
+  // 2. Both top + bottom saddle loops together in one feature (symmetry: deltaBoth ≈ 2 * deltaTop)
+  const fBoth = finishBrepEdges(mug, [topSaddle[0].name, botSaddle[0].name], 2, 'fillet', 'fBoth');
+  const chkBoth = checkBrep(fBoth, { strict: true });
+  assert.equal(chkBoth.valid, true, JSON.stringify(chkBoth.issues));
+  assert.ok(chkBoth.maximumEdgeSurfaceGap <= 1e-5);
+  const deltaBoth = brepMassProperties(fBoth, 1).volume - baseVol;
+  assert.ok(Math.abs(deltaBoth - 2 * deltaTop) < 0.2, `expected deltaBoth ${deltaBoth} ≈ 2 * ${deltaTop}`);
+
+  // 3. Chamfer 1.5 mm on the closed saddle loop (exercises nearest-branch seam crossing in chamfer solveAt)
+  const cTop = finishBrepEdges(mug, [topSaddle[0].name], 1.5, 'chamfer', 'cTop');
+  const chkC = checkBrep(cTop, { strict: true });
+  assert.equal(chkC.valid, true, JSON.stringify(chkC.issues));
+  assert.ok(chkC.maximumEdgeSurfaceGap <= 1e-5);
+  const deltaChamfer = brepMassProperties(cTop, 1).volume - baseVol;
+  assert.ok(deltaChamfer > 30 && deltaChamfer < 48, `expected concave chamfer delta in (30, 48) mm³, got ${deltaChamfer}`);
+
+  // 4. Tilted / off-origin frame invariance (Pillar 2)
+  const ca = Math.cos(0.4), sa = Math.sin(0.4), cb = Math.cos(0.6), sb = Math.sin(0.6);
+  const tilted = transformBrep(mug, {
+    matrix: [ca, sa * sb, sa * cb, 0, cb, -sb, -sa, ca * sb, ca * cb],
+    offset: [17, -11, 23],
+  });
+  const fTilted = finishBrepEdges(tilted, [topSaddle[0].name], 2, 'fillet', 'fTilted');
+  const chkTilted = checkBrep(fTilted, { strict: true });
+  assert.equal(chkTilted.valid, true, JSON.stringify(chkTilted.issues));
+  const deltaTilted = brepMassProperties(fTilted, 1).volume - brepMassProperties(tilted, 1).volume;
+  assert.ok(Math.abs(deltaTilted - deltaTop) < 0.05, `tilted delta ${deltaTilted} vs axis-aligned ${deltaTop}`);
+
+  // 5. Non-finite / non-positive radius refusal (Pillar 3)
+  for (const bad of [...makeNonFiniteValues(), 0, -2]) {
+    assert.throws(() => finishBrepEdges(mug, [topSaddle[0].name], bad, 'fillet', 'badR'), err => err instanceof BrepError);
+  }
+  assert.deepEqual(mug, before);
+});
+
+test('continues keeps G1 subdivided curved SSI saddle loops intact under spline-fit tangent noise while rejecting real kinks (#5486)', () => {
+  const { mug, topSaddle } = buildMugCylinderPipeUnion();
+  // Perturb interior control points of every other topSaddle segment so finite-difference endpoint tangents
+  // deviate by ~0.1 deg (1 + dot ≈ 1.5e-6 >> 1e-9), simulating coarse SSI spline-fit noise at seam/split vertices.
+  const perturbed = structuredClone(mug);
+  const topIds = new Set(topSaddle.map(e => e.id));
+  for (let i = 0; i < perturbed.edges.length; i++) {
+    const e = perturbed.edges[i];
+    if (!topIds.has(e.id) || e.curve.controlPoints.length < 4) continue;
+    const cps = e.curve.controlPoints;
+    const p0 = cps[0], p1 = cps[1];
+    const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+    // Offset cp[1] slightly perpendicular (~0.002 rad ≈ 0.11 deg tangent shift) without moving endpoints
+    cps[1] = [p1[0] + 0.002 * segLen, p1[1], p1[2]];
+  }
+  const topo = finishTopology(perturbed);
+  const pTop = perturbed.edges.filter(e => topIds.has(e.id));
+  const comps = components(pTop, (e, o) => topo.ends(e).some(end => topo.continues(e, end).some(x => x.id === o.id)));
+  assert.equal(comps.length, 1, `expected single connected closed saddle loop, got ${comps.length} open/split components`);
+  assert.ok(closedLoop(comps[0]), 'subdivided saddle loop with 0.1 deg SSI tangent noise must remain a closed loop');
+
+  // Negative check: straight edges with a 0.5 deg kink must NOT be merged by continues
+  const ang = 0.5 * Math.PI / 180;
+  const kinkPoly = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [10, 0] },
+    { kind: 'line', start: [20, 10 * Math.tan(ang)] },
+    { kind: 'line', start: [20, 10] },
+    { kind: 'line', start: [0, 10] },
+  ];
+  const kinkBox = prism(kinkPoly, 5, 'k');
+  const kTopo = finishTopology(kinkBox);
+  const e0 = kinkBox.edges.find(e => e.name === 'k.side0|k.top');
+  const e1 = kinkBox.edges.find(e => e.name === 'k.side1|k.top');
+  assert.ok(e0 && e1);
+  const sharedV = e0.vertices.find(v => e1.vertices.includes(v));
+  const end0 = kTopo.ends(e0).find(x => x.v === sharedV);
+  assert.equal(kTopo.continues(e0, end0).some(x => x.id === e1.id), false, '0.5 deg straight-edge kink must not continue');
 });

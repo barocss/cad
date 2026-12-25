@@ -66,7 +66,13 @@ export function finishTopology(body: Brep) {
   const sameSection = (e: Brep['edges'][number], o: Brep['edges'][number], x: Point) => {
     if (e.curve.degree === 1 || o.curve.degree === 1) return false;
     const a = normalsAt(e, x), b = normalsAt(o, x);
-    return a.length === 2 && b.length === 2 && [...a, ...b].every(n => n) && b.every(n => a.some(m => dist(m!, n!) < 1e-5));
+    if (a.length !== 2 || b.length !== 2 || !a[0] || !a[1] || !b[0] || !b[1]) return false;
+    // Exclude equatorial tangent singularities (e.g. equal-radius Steinmetz cylinders where n1 || n2)
+    // so distinct crossing branches are never merged into one tangent chain.
+    if (len(cross(a[0], a[1])) < 1e-2) return false;
+    const nTol = 1e-3;
+    return (dist(a[0], b[0]) < nTol && dist(a[1], b[1]) < nTol)
+      || (dist(a[0], b[1]) < nTol && dist(a[1], b[0]) < nTol);
   };
   // (Not onto a smooth edge — its faces tangent there, a seam or a split of one surface: there is no corner to go on.)
   const smoothAt = (o: Brep['edges'][number], x: Point) => {
@@ -76,8 +82,15 @@ export function finishTopology(body: Brep) {
     return ns.length === 2 && dist(ns[0], ns[1]) < 1e-5;
   };
   const continues = (e: Brep['edges'][number], end: { v: string; x: Point; out: Point }) => (atVertex.get(end.v) ?? []).filter(o => {
-    if (o.id === e.id || !(facesOf(o).some(f => facesOf(e).includes(f)) || sameSection(e, o, end.x)) || smoothAt(o, end.x)) return false;
-    return ends(o).some(oe => oe.v === end.v && dot(oe.out, end.out) <= -1 + 1e-9);
+    if (o.id === e.id || smoothAt(o, end.x)) return false;
+    const sharesFace = facesOf(o).some(f => facesOf(e).includes(f));
+    const sameSurfPair = sameSection(e, o, end.x);
+    if (!sharesFace && !sameSurfPair) return false;
+    // Subdivided curved SSI chains on the same transverse surface pair (including across G1 seams)
+    // have a mathematically unique smooth tangent; tolerate spline-fit/finite-difference endpoint noise
+    // while keeping straight-edge junctions strictly collinear.
+    const tangentTol = sameSurfPair ? 4e-3 : (e.curve.degree > 1 || o.curve.degree > 1 ? 1e-4 : 1e-9);
+    return ends(o).some(oe => oe.v === end.v && dot(oe.out, end.out) <= -1 + tangentTol);
   });
   return { scaleMM, geom, usesOf, atVertex, ends, faces, facesOf, continues };
 }

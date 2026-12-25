@@ -362,12 +362,19 @@ export function contactOk(side: Side, uv: XY, p: Point, check: Check): boolean {
 }
 /** Solves a station on any pair of the sides' faces (the last pair first), its contacts inside the faces they lie on. */
 export function stationOn(As: Side[], Bs: Side[], last: [number, number], sigma: number, r: number, X: Point, t: Point, gA: Point, gB: Point, hintA: XY | undefined, hintB: XY | undefined, size: number, check: Check = true): { st: Station; a: number; b: number } | null {
+  let best: { st: Station; a: number; b: number; cost: number } | null = null;
   for (let i = 0; i < As.length; i++) for (let j = 0; j < Bs.length; j++) {
     const a = (last[0] + i) % As.length, b = (last[1] + j) % Bs.length, A = As[a], B = Bs[b];
     const st = solveStation(A.sheet, sigma, B.sheet, sigma, r, X, t, invertOn(A.sheet, gA, i === 0 ? hintA : undefined), invertOn(B.sheet, gB, j === 0 ? hintB : undefined), size);
-    if (st && contactOk(A, st.uvA, st.pA, check) && contactOk(B, st.uvB, st.pB, check)) return { st, a, b };
+    if (!st || !contactOk(A, st.uvA, st.pA, check) || !contactOk(B, st.uvB, st.pB, check)) continue;
+    const cost = dist(st.pA, gA) + dist(st.pB, gB);
+    // Fast-path when staying continuously on the previous face pair; when crossing a seam (or if
+    // the previous face pair jumped to a distant branch on a closed tube/pipe), pick the closest
+    // continuous branch to (gA, gB) so closed tubes/pipes never jump to the far wall.
+    if (i === 0 && j === 0 && cost <= 2 * r) return { st, a, b };
+    if (!best || cost < best.cost) best = { st, a, b, cost };
   }
-  return null;
+  return best ? { st: best.st, a: best.a, b: best.b } : null;
 }
 /**
  * The fillet tool of a chain between the faces on its two sides: stations from about one per r/4 of its length, refined
