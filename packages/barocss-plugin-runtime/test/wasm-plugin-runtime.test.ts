@@ -11,6 +11,7 @@ import {
   buildCommandRunnerWasmModule,
   executeWasmPlugin,
   inspectWasmPluginArchive,
+  instrumentWasmModule,
   isRelativePathWithinAllowedDirs,
   packWasmPluginArchive,
   runWasmPluginTransaction,
@@ -996,5 +997,35 @@ test('#5179: function-level br/br_if/br_table & multi-value returns invoke meter
       runCommand: () => ({ ok: true }),
     }),
     (err: unknown) => err instanceof WasmPluginError && err.code === 'memory_exceeded',
+  );
+
+  // 4. Security guard: out-of-range br (blockDepth + 1) must be rejected with invalid_wasm
+  //    so the synthetic outer wrapper block can never promote an invalid branch past call $meterExit.
+  const forgedBrWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [0x01, 0x60, 0x00, 0x01, 0x7f]),
+    ...sec(3, [0x01, 0x00]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00]),
+    // body: i32.const 0; br 1 (invalid at blockDepth=0, would jump past synthetic wrapper's meterExit); end
+    ...sec(10, [0x01, ...body([0x00, 0x41, 0x00, 0x0c, 0x01, 0x0b])]),
+  ]);
+  assert.throws(
+    () => instrumentWasmModule(forgedBrWasm, { maxMemoryPages: 16 }),
+    (err: unknown) => err instanceof WasmPluginError && err.code === 'invalid_wasm',
+  );
+
+  const forgedBrTableWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [0x01, 0x60, 0x00, 0x01, 0x7f]),
+    ...sec(3, [0x01, 0x00]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00]),
+    // body: i32.const 0; i32.const 0; br_table 1 [0] default=1 (invalid at blockDepth=0); end
+    ...sec(10, [0x01, ...body([0x00, 0x41, 0x00, 0x41, 0x00, 0x0e, 0x01, 0x00, 0x01, 0x0b])]),
+  ]);
+  assert.throws(
+    () => instrumentWasmModule(forgedBrTableWasm, { maxMemoryPages: 16 }),
+    (err: unknown) => err instanceof WasmPluginError && err.code === 'invalid_wasm',
   );
 });

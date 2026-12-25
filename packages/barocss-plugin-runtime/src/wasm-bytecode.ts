@@ -790,12 +790,32 @@ function decodeFunctionBodyInstructions(
       instrs.push({ op, bytes: r.bytes.subarray(start, r.pos), isEnd: true });
       if (isFuncEnd) break;
     } else if (op === 0x0c || op === 0x0d) {
-      r.readU32();
+      const label = r.readU32();
+      if (label > blockDepth) {
+        throw new WasmPluginError(
+          'invalid_wasm',
+          `WASM branch label ${label} exceeds current block depth ${blockDepth}`,
+        );
+      }
       instrs.push({ op, bytes: r.bytes.subarray(start, r.pos) });
     } else if (op === 0x0e) {
       const n = r.readU32();
-      for (let i = 0; i < n; i++) r.readU32();
-      r.readU32();
+      for (let i = 0; i < n; i++) {
+        const label = r.readU32();
+        if (label > blockDepth) {
+          throw new WasmPluginError(
+            'invalid_wasm',
+            `WASM br_table label ${label} exceeds current block depth ${blockDepth}`,
+          );
+        }
+      }
+      const defaultLabel = r.readU32();
+      if (defaultLabel > blockDepth) {
+        throw new WasmPluginError(
+          'invalid_wasm',
+          `WASM br_table default label ${defaultLabel} exceeds current block depth ${blockDepth}`,
+        );
+      }
       instrs.push({ op, bytes: r.bytes.subarray(start, r.pos) });
     } else if (op === 0x0f) {
       instrs.push({ op, bytes: r.bytes.subarray(start, r.pos), isReturn: true });

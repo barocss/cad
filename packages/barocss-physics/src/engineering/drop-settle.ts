@@ -473,7 +473,7 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
 
         // 2. Detect active contact vertices at current pose (or predicted penetration) against datum plane
         const invIWorld = worldInvInertia(quat, invInertiaLocal);
-        const contacts: { rW: MutVec3; dist: number; preVn: number; jnAcc: number }[] = [];
+        const contacts: { rW: MutVec3; dist: number; preVn: number; jnAcc: number; jfAcc: MutVec3 }[] = [];
         for (let i = 0; i < localVerticesM.length; i++) {
           const rW = rotate(quat, localVerticesM[i]);
           const wPos = add(posM, rW);
@@ -482,14 +482,14 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
           const vn = dot(vc, planeNormal);
           // Include vertices already touching or about to cross the datum plane within this substep.
           if (dist <= contactTolM || dist + vn * dtSub <= 0) {
-            contacts.push({ rW, dist, preVn: vn, jnAcc: 0 });
+            contacts.push({ rW, dist, preVn: vn, jnAcc: 0, jfAcc: [0, 0, 0] });
           }
         }
 
         const inContactSub = contacts.length > 0;
         if (inContactSub) {
           stepContact = true;
-          // 3. Split-impulse sequential impulse (PGS) normal + Coulomb friction (zero resting Baumgarte jitter)
+          // 3. Split-impulse sequential impulse (PGS) normal + accumulated Coulomb friction disk
           for (let iter = 0; iter < 8; iter++) {
             for (let c = 0; c < contacts.length; c++) {
               const ct = contacts[c];
@@ -513,21 +513,31 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
                 omegaRadps = add(omegaRadps, mulMat3Vec3(invIWorld, cross(ct.rW, jVec)));
               }
 
-              // Tangential Coulomb friction
+              // Accumulated tangential Coulomb friction projected onto ||jfAcc|| <= mu * jnAcc
               const vcAfter = add(velMps, cross(omegaRadps, ct.rW));
               const vt = sub(vcAfter, scale(planeNormal, dot(vcAfter, planeNormal)));
               const vtMag = Math.hypot(vt[0], vt[1], vt[2]);
-              if (vtMag > 1e-12 && ct.jnAcc > 0) {
+              let nextJf: MutVec3 = [ct.jfAcc[0], ct.jfAcc[1], ct.jfAcc[2]];
+              if (vtMag > 1e-12) {
                 const tHat: MutVec3 = [vt[0] / vtMag, vt[1] / vtMag, vt[2] / vtMag];
                 const rt = cross(ct.rW, tHat);
                 const kt = invMass + dot(rt, mulMat3Vec3(invIWorld, rt));
                 if (kt > 1e-18) {
-                  const mu = vtMag < 0.05 ? staticFriction : dynamicFriction;
-                  const jt = Math.min(vtMag / kt, mu * ct.jnAcc);
-                  const jfVec = scale(tHat, -jt);
-                  velMps = add(velMps, scale(jfVec, invMass));
-                  omegaRadps = add(omegaRadps, mulMat3Vec3(invIWorld, cross(ct.rW, jfVec)));
+                  const deltaJt = -vtMag / kt;
+                  nextJf = add(nextJf, scale(tHat, deltaJt));
                 }
+              }
+              const mu = vtMag < 0.05 ? staticFriction : dynamicFriction;
+              const maxFriction = mu * ct.jnAcc;
+              const nextJfMag = Math.hypot(nextJf[0], nextJf[1], nextJf[2]);
+              if (nextJfMag > maxFriction) {
+                nextJf = maxFriction > 0 ? scale(nextJf, maxFriction / nextJfMag) : [0, 0, 0];
+              }
+              const dJf = sub(nextJf, ct.jfAcc);
+              ct.jfAcc = nextJf;
+              if (dJf[0] !== 0 || dJf[1] !== 0 || dJf[2] !== 0) {
+                velMps = add(velMps, scale(dJf, invMass));
+                omegaRadps = add(omegaRadps, mulMat3Vec3(invIWorld, cross(ct.rW, dJf)));
               }
             }
           }
