@@ -4,7 +4,7 @@ import { part, param, BarocssError, type BodyQuery } from '../src/api';
 import { evaluateDoc, type BodyResult } from '../src/engine/evaluate';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { commands, type Ctx } from '../src/app/commands';
-import type { StudioDoc } from '../src/engine/doc';
+import { withNode, type StudioDoc } from '../src/engine/doc';
 
 // Full round (a face fillet) on a rib's top. Expectations from the inputs: a 40×30×10 box with a rib
 // [10,14,9]–[30,16,top] holds 12000 + 20·2·(top − 9) − 40 mm³; rounding the 20 × 2 top takes 20·2²(4 − π)/8.
@@ -35,12 +35,14 @@ test('public full round: follows an edit of the rib\'s height; along across the 
   const before = structuredClone(base.doc);
   assert.throws(() => base.fullRound(highestTop, { along: 'y' }), e => e instanceof BarocssError && /FULL_ROUND_NOT_CLEAR/.test(e.message));
   assert.deepEqual(base.doc, before);
-  assert.throws(() => base.fullRound(b => b.faces().facing('-y').first()), e => e instanceof BarocssError && e.code === 'FULL_ROUND_PICK' && /facing up/.test(e.message));
   assert.throws(() => base.fullRound(highestTop, { along: 'z' } as never), e => e instanceof BarocssError && e.code === 'VALUE');
   assert.throws(() => base.fullRound(b => b.faces().facing('+z').where(() => false)), e => e instanceof BarocssError && e.code === 'SELECTION_EMPTY');
+  // Non-planar cylindrical face is refused by FULL_ROUND_PICK
+  const cyl = part('cyl').cylinder({ r: 10, h: 20 });
+  assert.throws(() => cyl.fullRound(b => b.faces().curved().first()), e => e instanceof BarocssError && e.code === 'FULL_ROUND_PICK' && /flat planar faces/.test(e.message));
 });
 
-test('Studio full round: offered on a picked top, built with the longer side by default, refused on a side face', () => {
+test('Studio full round: offered on planar faces of any orientation (-Z, +X, -Y, tilted), refused on curved faces', () => {
   const fullRound = commands.find(c => c.id === 'full-round')!, doc = seed().doc, bodies = bodiesOf(doc);
   const pick = (test: (n: [number, number, number], z: number) => boolean): Ctx => {
     const faces = bodies[0].mesh.faces.map((f, face) => ({ f, face })).filter(({ f }) => f.kind === 'plane' && test(f.normal, f.centroid[2]));
@@ -53,7 +55,33 @@ test('Studio full round: offered on a picked top, built with the longer side by 
   assert.ok(node.kind === 'full-round' && !Object.hasOwn(node, 'along'));
   close(volumeOf(built), ribbed(15) - taken(20, 2));
   const alongX = fullRound.build!(top, { along: 'x' }).nodes.at(-1)!; assert.ok(alongX.kind === 'full-round' && alongX.along === 'x');
+  // Planar side face (-Y) is now accepted by command availability
   const side = pick(n => n[1] < -0.5);
-  assert.equal(fullRound.available(side).ok, false);
-  assert.throws(() => fullRound.build!(side, v), /flat top faces, facing up/);
+  assert.equal(fullRound.available(side).ok, true);
+  // Curved face is refused
+  const cylDoc = part('cyl').cylinder({ r: 10, h: 20 }).doc, cylBodies = bodiesOf(cylDoc);
+  const curvedIdx = cylBodies[0].mesh.faces.findIndex(f => f.kind !== 'plane');
+  assert.ok(curvedIdx >= 0);
+  const curvedCtx: Ctx = { doc: cylDoc, bodies: cylBodies, selection: { faces: [{ body: 0, face: curvedIdx }], edges: [], bodies: [] } };
+  assert.equal(fullRound.available(curvedCtx).ok, false);
+  assert.throws(() => fullRound.build!(curvedCtx, v), /flat planar faces/);
+
+  // Public API fullRound on -Z, +X, -Y, and tilted off-origin faces
+  const lug = part('lug').box({ w: 24, d: 24, h: 6 });
+  close(volumeOf(lug.fullRound(b => b.faces().facing('+x').first()).doc), 24 * 24 * 6 - taken(24, 6));
+  close(volumeOf(lug.fullRound(b => b.faces().facing('-y').first()).doc), 24 * 24 * 6 - taken(24, 6));
+  const down = part('down').box({ w: 30, d: 6, h: 20 });
+  close(volumeOf(down.fullRound(b => b.faces().facing('-z').first()).doc), 30 * 6 * 20 - taken(30, 6));
+  const angleDeg = -Math.atan2(0.8, 0.6) * (180 / Math.PI);
+  const baseTilt = part('tilted').box({ w: 30, d: 6, h: 16 }).doc;
+  const tiltedDoc = withNode(
+    withNode(baseTilt, { kind: 'rotate', parent: { node: baseTilt.nodes.length - 1, side: 'solid' }, axis: 'y', angle: angleDeg, pivot: [0, 0, 0] }),
+    { kind: 'translate', parent: { node: baseTilt.nodes.length, side: 'solid' }, offset: [15, -20, 7] },
+  );
+  const tiltedBodies = bodiesOf(tiltedDoc);
+  const tiltedFaceIdx = tiltedBodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[0] < -0.7 && f.normal[2] > 0.5);
+  assert.ok(tiltedFaceIdx >= 0, 'tilted planar face found');
+  const tiltedCtx: Ctx = { doc: tiltedDoc, bodies: tiltedBodies, selection: { faces: [{ body: 0, face: tiltedFaceIdx }], edges: [], bodies: [] } };
+  assert.equal(fullRound.available(tiltedCtx).ok, true);
+  close(volumeOf(fullRound.build!(tiltedCtx, v)), 30 * 6 * 16 - taken(30, 6));
 });
