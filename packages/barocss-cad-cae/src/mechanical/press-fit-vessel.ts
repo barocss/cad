@@ -290,14 +290,24 @@ export function analyzePressureVessel(spec: PressureVesselSpec): PressureVesselR
     throw new Error('Pressure vessel requires positive insideDiameterMM and wallThicknessMM > corrosionAllowanceMM.');
   }
 
-  const Pi = Math.max(0, spec.internalPressureMPa);
-  const Po = Math.max(0, spec.externalPressureMPa ?? 0);
+  if (
+    !Number.isFinite(spec.internalPressureMPa)
+    || (spec.externalPressureMPa !== undefined && (!Number.isFinite(spec.externalPressureMPa) || spec.externalPressureMPa < 0))
+    || !Number.isFinite(spec.allowableStressMPa)
+    || (spec.yieldStrengthMPa !== undefined && !Number.isFinite(spec.yieldStrengthMPa))
+  ) {
+    throw new RangeError('Pressure vessel pressures and strengths must be finite (externalPressureMPa >= 0).');
+  }
+
+  // Negative gauge internalPressureMPa represents internal vacuum (net external differential pressure);
+  // route its magnitude into external pressure Po rather than silently zeroing to 0 MPa!
+  const Pi = spec.internalPressureMPa > 0 ? spec.internalPressureMPa : 0;
+  const Po = (spec.externalPressureMPa ?? 0) + (spec.internalPressureMPa < 0 ? -spec.internalPressureMPa : 0);
   const S = spec.allowableStressMPa;
   const Sy = spec.yieldStrengthMPa ?? S * 1.5;
   const E = Math.min(1.0, Math.max(0.1, spec.weldJointEfficiency ?? 1.0));
   if (!(S > 0)) throw new Error('allowableStressMPa must be positive.');
 
-  const ro = Ri + tEff;
   const radiusToThicknessRatio = Ri / tEff;
   const isThinWalled = radiusToThicknessRatio > 10;
 

@@ -90,3 +90,39 @@ test('Planetary Tooth Count Synthesizer: finds exact 5:1 4-planet valid gearsets
   assert.equal((best.sunTeeth + best.ringTeeth) % 4, 0);
   assert.ok(best.planetTipClearanceMM > 0);
 });
+
+test('Planetary Gear Train (#5196): zeroes transmitted torque/efficiency for non-concentric non-meshing gears & returns negative ratio for carrier-fixed-sun-in', () => {
+  // Non-concentric: Zs=20, Zp=10, Zr=80 (Zs + 2*Zp = 40 != 80 -> 40 mm air gap!)
+  const disconnected = analyzePlanetaryGearStage({
+    moduleMM: 2,
+    sunTeeth: 20,
+    planetTeeth: 10,
+    ringTeeth: 80,
+    planetCount: 3,
+    mode: 'ring-fixed-sun-in',
+    inputRpm: 1000,
+    inputTorqueNm: 100,
+  });
+  assert.equal(disconnected.geometryChecks.concentricitySatisfied, false);
+  assert.equal(disconnected.geometryChecks.allValid, false);
+  assert.equal(disconnected.epicyclicEfficiency, 0);
+  assert.equal(disconnected.actualOutputTorqueNm, 0);
+  assert.equal(disconnected.outputPowerW, 0);
+  assert.equal(disconnected.tangentialForcePerPlanetN, 0);
+
+  // Reversing star mode ('carrier-fixed-sun-in') must report negative actualRatio (-4.0, matching analyzePlanetaryGearStage)
+  const starSolutions = enumeratePlanetaryToothSolutions({
+    targetRatio: 4.0,
+    mode: 'carrier-fixed-sun-in',
+    planetCount: 3,
+    minSunTeeth: 15,
+    maxSunTeeth: 30,
+    moduleMM: 2.0,
+    maxResults: 5,
+  });
+  assert.ok(starSolutions.length >= 1);
+  assert.ok(
+    Math.abs(starSolutions[0].actualRatio - -4.0) < 1e-9,
+    `expected signed reversing ratio -4.0, got ${starSolutions[0].actualRatio}`,
+  );
+});

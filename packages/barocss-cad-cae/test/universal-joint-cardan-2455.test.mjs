@@ -85,4 +85,41 @@ describe('Wave 33 Item 4 (#2455) — Hooke/Cardan Universal Joint & Double-Carda
       /shaftOuterDiameterMM/,
     );
   });
+
+  it('matches exact single-joint and compound misphased double-Cardan angular acceleration (#5196)', () => {
+    // 1. Single active joint (35 deg + 0 deg at 3000 RPM) must match evaluateCardanJoint identically
+    const single = evaluateCardanJoint({
+      jointAngleDeg: 35,
+      inputSpeedRpm: 3000,
+      inputTorqueNm: 100,
+    });
+    const dblSingle = evaluateDoubleCardanDriveline({
+      joint1AngleDeg: 35,
+      joint2AngleDeg: 0,
+      yokePhaseErrorDeg: 0,
+      shaftOuterDiameterMM: 76,
+      shaftInnerDiameterMM: 71,
+      shaftLengthMM: 1200,
+      operatingRpm: 3000,
+    });
+    assert.ok(
+      Math.abs(dblSingle.residualPeakAccelRadPerS2 - single.peakAngularAccelRadPerS2) < 1e-6,
+      `double=${dblSingle.residualPeakAccelRadPerS2} vs single=${single.peakAngularAccelRadPerS2}`,
+    );
+
+    // 2. 90-deg misphased 30 deg + 30 deg at 3000 RPM: exact compound acceleration ~ 62,132.5 rad/s^2
+    const misphased = evaluateDoubleCardanDriveline({
+      joint1AngleDeg: 30,
+      joint2AngleDeg: 30,
+      yokePhaseErrorDeg: 90,
+      shaftOuterDiameterMM: 76,
+      shaftInnerDiameterMM: 71,
+      shaftLengthMM: 1200,
+      operatingRpm: 3000,
+    });
+    assert.ok(
+      Math.abs(misphased.residualPeakAccelRadPerS2 - 62132.514) < 1.0,
+      `expected ~62132.5 rad/s^2, got ${misphased.residualPeakAccelRadPerS2}`,
+    );
+  });
 });

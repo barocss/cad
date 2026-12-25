@@ -615,15 +615,26 @@ export function analyzeSteppedShaft(spec: SteppedShaftAnalysisSpec): SteppedShaf
 
   for (let i = 0; i < nNodes; i++) {
     const x = xs[i];
-    // Internal shear & bending moment from left cut [0..x]
-    let Vy = 0, Vz = 0, Mz = 0, My = 0, Tx = 0;
+    // Internal shear, bending moment, and torque on left section limit x_i^- (j < i)
+    let VyLeft = 0, VzLeft = 0, Mz = 0, My = 0, TxLeft = 0;
     for (let j = 0; j < i; j++) {
-      Vy += totalForcesY[j];
-      Vz += totalForcesZ[j];
+      VyLeft += totalForcesY[j];
+      VzLeft += totalForcesZ[j];
       Mz += totalForcesY[j] * (x - xs[j]);
       My += totalForcesZ[j] * (x - xs[j]);
-      Tx += nodalTorqueNm[j];
+      TxLeft += nodalTorqueNm[j];
     }
+    // Right section limit x_i^+ (j <= i) across any concentrated force/torque discontinuity at x_i
+    const VyRight = VyLeft + totalForcesY[i];
+    const VzRight = VzLeft + totalForcesZ[i];
+    const TxRight = TxLeft + nodalTorqueNm[i];
+
+    // Take governing (worst-case magnitude) internal shear and torque across [x_i^-, x_i^+]
+    const useRightShear = Math.hypot(VyRight, VzRight) > Math.hypot(VyLeft, VzLeft);
+    const Vy = useRightShear ? VyRight : VyLeft;
+    const Vz = useRightShear ? VzRight : VzLeft;
+    const Tx = Math.abs(TxRight) > Math.abs(TxLeft) ? TxRight : TxLeft;
+
     const Mres = Math.hypot(My, Mz);
     if (Mres > maxBendingMomentNmm) maxBendingMomentNmm = Mres;
 

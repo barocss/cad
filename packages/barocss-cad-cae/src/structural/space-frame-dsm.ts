@@ -20,6 +20,8 @@ export interface BeamSectionProperties {
   readonly szMM3?: number;
   /** Effective outer radius for torsional shear stress (mm, defaults to sqrt(A / pi)). */
   readonly torsionRadiusMM?: number;
+  /** Optional cross-section geometry family for biaxial bending fiber stress combination. */
+  readonly sectionShape?: 'circular' | 'rectangular';
 }
 
 export interface FrameMaterialSpec {
@@ -145,6 +147,7 @@ export function beamSectionRectangle(widthZ: number, heightY: number): BeamSecti
     syMM3: iyMM4 / (widthZ * 0.5),
     szMM3: izMM4 / (heightY * 0.5),
     torsionRadiusMM: b * 0.5,
+    sectionShape: 'rectangular',
   };
 }
 
@@ -164,6 +167,7 @@ export function beamSectionHollowTube(outerDiameterMM: number, wallThicknessMM: 
     syMM3: i / ro,
     szMM3: i / ro,
     torsionRadiusMM: ro,
+    sectionShape: 'circular',
   };
 }
 
@@ -189,6 +193,7 @@ export function beamSectionHollowBox(widthZ: number, heightY: number, wallThickn
     syMM3: iyMM4 / (widthZ * 0.5),
     szMM3: izMM4 / (heightY * 0.5),
     torsionRadiusMM: Math.min(widthZ, heightY) * 0.5,
+    sectionShape: 'rectangular',
   };
 }
 
@@ -487,21 +492,39 @@ export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
     assembled.push({ spec: m, i1, i2, L, massKg, kLocal, T });
   }
 
-  // Determine free DOFs (restrain supported DOFs AND inactive rotational DOFs on pure-truss nodes!)
+  // Determine free DOFs: restrain user-supported DOFs, and auto-eliminate ONLY unloaded rotational
+  // DOFs (rx, ry, rz) on pure-truss joints where diagonal stiffness is zero. Never auto-lock
+  // unsupported translational DOFs (tx, ty, tz) or loaded rotational DOFs — those are singular mechanisms!
+  const isSupported = new Uint8Array(totalDof);
   const isFixed = new Uint8Array(totalDof);
+  const dofNames = ['tx', 'ty', 'tz', 'rx', 'ry', 'rz'] as const;
   for (let i = 0; i < nNodes; i++) {
-    const sup = input.nodes[i].support;
+    const node = input.nodes[i];
+    const sup = node.support;
     const base = i * 6;
-    if (sup?.tx) isFixed[base] = 1;
-    if (sup?.ty) isFixed[base + 1] = 1;
-    if (sup?.tz) isFixed[base + 2] = 1;
-    if (sup?.rx) isFixed[base + 3] = 1;
-    if (sup?.ry) isFixed[base + 4] = 1;
-    if (sup?.rz) isFixed[base + 5] = 1;
-    // Automatically lock completely decoupled DOFs (diagonal == 0, e.g. rotations on pure-truss nodes)
+    if (sup?.tx) { isSupported[base] = 1; isFixed[base] = 1; }
+    if (sup?.ty) { isSupported[base + 1] = 1; isFixed[base + 1] = 1; }
+    if (sup?.tz) { isSupported[base + 2] = 1; isFixed[base + 2] = 1; }
+    if (sup?.rx) { isSupported[base + 3] = 1; isFixed[base + 3] = 1; }
+    if (sup?.ry) { isSupported[base + 4] = 1; isFixed[base + 4] = 1; }
+    if (sup?.rz) { isSupported[base + 5] = 1; isFixed[base + 5] = 1; }
+
     for (let d = 0; d < 6; d++) {
-      if (Math.abs(K[(base + d) * totalDof + (base + d)]) < 1e-14) {
-        isFixed[base + d] = 1;
+      const idx = base + d;
+      if (isFixed[idx]) continue;
+      if (Math.abs(K[idx * totalDof + idx]) < 1e-14) {
+        if (d < 3) {
+          throw new Error(
+            `Singular stiffness matrix (unbraced translational mechanism): unsupported DOF ${dofNames[d]} at node "${node.id}" has zero stiffness.`,
+          );
+        }
+        if (Math.abs(F[idx]) > 1e-12) {
+          throw new Error(
+            `Singular stiffness matrix (rotational mechanism): unsupported DOF ${dofNames[d]} at pure-truss node "${node.id}" carries applied moment ${F[idx]} N*mm with zero rotational stiffness.`,
+          );
+        }
+        // Unloaded rotational DOF on a pure-truss pin joint: safely eliminate from K_ff
+        isFixed[idx] = 1;
       }
     }
   }
@@ -551,14 +574,14 @@ export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
     const dMag = len(disp);
     if (dMag > maxDisplacementMM) maxDisplacementMM = dMag;
     const reactF: Point = [
-      isFixed[base] ? RGlobal[base] : 0,
-      isFixed[base + 1] ? RGlobal[base + 1] : 0,
-      isFixed[base + 2] ? RGlobal[base + 2] : 0,
+      isSupported[base] ? RGlobal[base] : 0,
+      isSupported[base + 1] ? RGlobal[base + 1] : 0,
+      isSupported[base + 2] ? RGlobal[base + 2] : 0,
     ];
     const reactM: Point = [
-      isFixed[base + 3] ? RGlobal[base + 3] : 0,
-      isFixed[base + 4] ? RGlobal[base + 4] : 0,
-      isFixed[base + 5] ? RGlobal[base + 5] : 0,
+      isSupported[base + 3] ? RGlobal[base + 3] : 0,
+      isSupported[base + 4] ? RGlobal[base + 4] : 0,
+      isSupported[base + 5] ? RGlobal[base + 5] : 0,
     ];
     sumFx += F[base] + reactF[0];
     sumFy += F[base + 1] + reactF[1];
@@ -618,7 +641,22 @@ export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
     const rTorsion = sec.torsionRadiusMM ?? Math.sqrt(sec.areaMM2 / Math.PI);
 
     const axialStressMPa = axialForceN / sec.areaMM2;
-    const bendingStressMPa = (sz > 1e-12 ? maxMomentZ_Nmm / sz : 0) + (sy > 1e-12 ? maxMomentY_Nmm / sy : 0);
+    const isCircularSection =
+      sec.sectionShape === 'circular' ||
+      (sec.sectionShape === undefined &&
+        Math.abs(sec.iyMM4 - sec.izMM4) <= 1e-6 * Math.max(1, sec.iyMM4) &&
+        Math.abs(sec.torsionJMM4 - 2 * sec.iyMM4) <= 1e-4 * Math.max(1, sec.torsionJMM4));
+    // Evaluate biaxial bending fiber stress station-by-station at both member ends (x = 0 and x = L)
+    // to avoid double-counting opposite-end moments and preserve rotational invariance on circular tubes.
+    const evalStationBending = (myNmm: number, mzNmm: number): number => {
+      const sigY = sy > 1e-12 ? Math.abs(myNmm) / sy : 0;
+      const sigZ = sz > 1e-12 ? Math.abs(mzNmm) / sz : 0;
+      return isCircularSection ? Math.hypot(sigY, sigZ) : sigY + sigZ;
+    };
+    const bendingStressMPa = Math.max(
+      evalStationBending(fLocal[4], fLocal[5]),
+      evalStationBending(fLocal[10], fLocal[11]),
+    );
     const torsionalShearMPa = sec.torsionJMM4 > 1e-12 ? (torqueNmm * rTorsion) / sec.torsionJMM4 : 0;
     const normalPeak = Math.abs(axialStressMPa) + bendingStressMPa;
     const maxVonMisesMPaMember = Math.sqrt(normalPeak * normalPeak + 3 * torsionalShearMPa * torsionalShearMPa);
