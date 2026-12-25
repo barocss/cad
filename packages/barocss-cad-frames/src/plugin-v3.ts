@@ -130,7 +130,7 @@ export const cadFramesPluginV3: Readonly<CadPluginV3> = defineCadPluginV3({
   apiVersion: 3,
   id: 'com.barocss.cad-frames',
   name: 'BaroCSS Structural Frames & Weldments',
-  version: '0.5.101',
+  version: '0.5.102',
   channel: 'stable',
   description: 'Structural frames, EN/AISC steel sections, mitre/cope joints, gussets, weld beads, brackets, and cut lists.',
   permissions: ['brep:read', 'brep:write', 'catalog:read'],
