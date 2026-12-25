@@ -135,33 +135,91 @@ export function evaluateCompositeLaminateClt(plies: readonly CompositePlySpec[])
   };
 }
 
+function invertSymmetric6x6Diag3(M: readonly (readonly number[])[]): readonly [number, number, number] {
+  const n = 6;
+  const aug: number[][] = Array.from({ length: n }, (_, i) => [
+    ...M[i],
+    ...(Array.from({ length: n }, (__, j) => (i === j ? 1 : 0))),
+  ]);
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    let pivotVal = Math.abs(aug[col][col]);
+    for (let r = col + 1; r < n; r++) {
+      const v = Math.abs(aug[r][col]);
+      if (v > pivotVal) {
+        pivotVal = v;
+        pivotRow = r;
+      }
+    }
+    if (!(pivotVal > 1e-18)) {
+      throw new RangeError('Composite laminate [ABD] stiffness matrix is singular');
+    }
+    if (pivotRow !== col) {
+      const tmp = aug[col];
+      aug[col] = aug[pivotRow];
+      aug[pivotRow] = tmp;
+    }
+    const diag = aug[col][col];
+    for (let j = col; j < 2 * n; j++) aug[col][j] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = aug[r][col];
+      if (factor === 0) continue;
+      for (let j = col; j < 2 * n; j++) aug[r][j] -= factor * aug[col][j];
+    }
+  }
+  return [aug[0][n], aug[1][n + 1], aug[2][n + 2]];
+}
+
+function angleDiffMod180Deg(aDeg: number, bDeg: number): number {
+  const d = Math.abs((((aDeg - bDeg) % 180) + 180) % 180);
+  return Math.min(d, 180 - d);
+}
+
 /**
- * Full Classical Laminate Theory [A], [B], [D] stiffness evaluation including bending stiffness,
- * symmetry, balance (+theta/-theta pairing), and areal density.
+ * Full Classical Laminate Theory [A], [B], [D] stiffness evaluation including shear-extension
+ * coupling (Qbar16, Qbar26), full 6x6 [ABD] compliance inversion, symmetry, balance, and areal density.
  */
 export function evaluateCompositeLaminateAbd(plies: readonly CompositePlySpec[]): LaminateAbdSummary {
   if (!Array.isArray(plies) || !plies.length) throw new RangeError('Composite laminate requires at least one ply');
-  const totalT = plies.reduce((acc, p) => acc + p.thicknessMM, 0);
-  if (totalT <= 0) throw new Error('Composite laminate total thickness must be > 0');
+  let totalT = 0;
+  for (const p of plies) {
+    if (!Number.isFinite(p.thicknessMM) || p.thicknessMM <= 0) {
+      throw new RangeError(`Ply "${p.plyId}" thickness must be finite and > 0`);
+    }
+    if (!Number.isFinite(p.angleDeg)) {
+      throw new RangeError(`Ply "${p.plyId}" angleDeg must be finite`);
+    }
+    totalT += p.thicknessMM;
+  }
 
-  let A11 = 0, A12 = 0, A22 = 0, A66 = 0;
-  let B11 = 0, B12 = 0, B22 = 0, B66 = 0;
-  let D11 = 0, D22 = 0, D66 = 0;
+  let A11 = 0, A12 = 0, A22 = 0, A66 = 0, A16 = 0, A26 = 0;
+  let B11 = 0, B12 = 0, B22 = 0, B66 = 0, B16 = 0, B26 = 0;
+  let D11 = 0, D12 = 0, D22 = 0, D66 = 0, D16 = 0, D26 = 0;
   let arealMassGPerM2 = 0;
 
   let zCur = -totalT / 2;
-  let plus45 = 0;
-  let minus45 = 0;
+  const resolvedProps: { E1: number; E2: number; G12: number; nu12: number }[] = [];
 
   for (const ply of plies) {
-    if (ply.thicknessMM <= 0) throw new Error(`Ply "${ply.plyId}" thickness must be > 0`);
     const E1 = ply.e1MPa ?? 135_000;
     const E2 = ply.e2MPa ?? 10_000;
     const G12 = ply.g12MPa ?? 5_000;
     const nu12 = ply.nu12 ?? 0.3;
     const rho = ply.densityGPerCm3 ?? 1.58;
+    if (!(Number.isFinite(E1) && E1 > 0 && Number.isFinite(E2) && E2 > 0 && Number.isFinite(G12) && G12 > 0)) {
+      throw new RangeError(`Ply "${ply.plyId}" elastic moduli must be finite and positive`);
+    }
+    if (!(Number.isFinite(nu12) && Number.isFinite(rho) && rho > 0)) {
+      throw new RangeError(`Ply "${ply.plyId}" nu12 and densityGPerCm3 must be finite`);
+    }
     const nu21 = (nu12 * E2) / E1;
     const denom = 1 - nu12 * nu21;
+    if (!(denom > 1e-9)) {
+      throw new RangeError(`Ply "${ply.plyId}" violates thermodynamic stability (1 - nu12*nu21 <= 0)`);
+    }
+    resolvedProps.push({ E1, E2, G12, nu12 });
+
     const Q11 = E1 / denom;
     const Q22 = E2 / denom;
     const Q12 = (nu12 * E2) / denom;
@@ -175,6 +233,8 @@ export function evaluateCompositeLaminateAbd(plies: readonly CompositePlySpec[])
     const Qbar22 = Q11 * s4 + 2 * (Q12 + 2 * Q66) * s2 * c2 + Q22 * c4;
     const Qbar12 = (Q11 + Q22 - 4 * Q66) * s2 * c2 + Q12 * (c4 + s4);
     const Qbar66 = (Q11 + Q22 - 2 * Q12 - 2 * Q66) * s2 * c2 + Q66 * (c4 + s4);
+    const Qbar16 = (Q11 - Q12 - 2 * Q66) * s * c * c2 + (Q12 - Q22 + 2 * Q66) * s * s2 * c;
+    const Qbar26 = (Q11 - Q12 - 2 * Q66) * s * s2 * c + (Q12 - Q22 + 2 * Q66) * s * c * c2;
 
     const z0 = zCur;
     const z1 = zCur + ply.thicknessMM;
@@ -186,40 +246,72 @@ export function evaluateCompositeLaminateAbd(plies: readonly CompositePlySpec[])
     A22 += Qbar22 * dz;
     A12 += Qbar12 * dz;
     A66 += Qbar66 * dz;
+    A16 += Qbar16 * dz;
+    A26 += Qbar26 * dz;
 
     B11 += Qbar11 * dz2;
     B22 += Qbar22 * dz2;
     B12 += Qbar12 * dz2;
     B66 += Qbar66 * dz2;
+    B16 += Qbar16 * dz2;
+    B26 += Qbar26 * dz2;
 
     D11 += Qbar11 * dz3;
     D22 += Qbar22 * dz3;
+    D12 += Qbar12 * dz3;
     D66 += Qbar66 * dz3;
+    D16 += Qbar16 * dz3;
+    D26 += Qbar26 * dz3;
 
     // 1 mm thickness * 1 g/cm^3 = 1000 g/m^2
     arealMassGPerM2 += ply.thicknessMM * rho * 1000;
 
-    const normAngle = ((ply.angleDeg % 180) + 180) % 180;
-    if (Math.abs(normAngle - 45) < 1e-3) plus45 += 1;
-    if (Math.abs(normAngle - 135) < 1e-3) minus45 += 1;
-
     zCur = z1;
   }
 
-  let symmetric = true;
-  for (let i = 0; i < Math.floor(plies.length / 2); i++) {
-    const a = plies[i], b = plies[plies.length - 1 - i];
-    if (Math.abs(a.angleDeg - b.angleDeg) > 1e-6 || Math.abs(a.thicknessMM - b.thicknessMM) > 1e-6) {
-      symmetric = false;
-      break;
+  const aScale = Math.max(1e-9, Math.abs(A11), Math.abs(A22));
+  const BMaxAbs = Math.max(
+    Math.abs(B11),
+    Math.abs(B22),
+    Math.abs(B12),
+    Math.abs(B66),
+    Math.abs(B16),
+    Math.abs(B26),
+  );
+  const balanced = Math.max(Math.abs(A16), Math.abs(A26)) <= 1e-4 * aScale;
+
+  let mirrorSymmetric = BMaxAbs <= 1e-4 * aScale * totalT;
+  if (mirrorSymmetric) {
+    for (let i = 0; i < Math.floor(plies.length / 2); i++) {
+      const j = plies.length - 1 - i;
+      const a = plies[i], b = plies[j];
+      const pa = resolvedProps[i], pb = resolvedProps[j];
+      if (
+        angleDiffMod180Deg(a.angleDeg, b.angleDeg) > 1e-4
+        || Math.abs(a.thicknessMM - b.thicknessMM) > 1e-6
+        || Math.abs(pa.E1 - pb.E1) > 1e-6 * Math.max(1, pa.E1)
+        || Math.abs(pa.E2 - pb.E2) > 1e-6 * Math.max(1, pa.E2)
+        || Math.abs(pa.G12 - pb.G12) > 1e-6 * Math.max(1, pa.G12)
+        || Math.abs(pa.nu12 - pb.nu12) > 1e-6
+      ) {
+        mirrorSymmetric = false;
+        break;
+      }
     }
   }
 
-  const det = Math.max(1e-9, A11 * A22 - A12 * A12);
-  const effectiveExMPa = Math.round((det / (A22 * totalT)) * 10) / 10;
-  const effectiveEyMPa = Math.round((det / (A11 * totalT)) * 10) / 10;
-  const effectiveGxyMPa = Math.round((A66 / totalT) * 10) / 10;
-  const BMaxAbs = Math.max(Math.abs(B11), Math.abs(B22), Math.abs(B12), Math.abs(B66));
+  const abdMatrix: readonly (readonly number[])[] = [
+    [A11, A12, A16, B11, B12, B16],
+    [A12, A22, A26, B12, B22, B26],
+    [A16, A26, A66, B16, B26, B66],
+    [B11, B12, B16, D11, D12, D16],
+    [B12, B22, B26, D12, D22, D26],
+    [B16, B26, B66, D16, D26, D66],
+  ];
+  const [a11, a22, a66] = invertSymmetric6x6Diag3(abdMatrix);
+  const effectiveExMPa = Math.round((1 / (totalT * a11)) * 10) / 10;
+  const effectiveEyMPa = Math.round((1 / (totalT * a22)) * 10) / 10;
+  const effectiveGxyMPa = Math.round((1 / (totalT * a66)) * 10) / 10;
 
   return {
     plyCount: plies.length,
@@ -227,8 +319,8 @@ export function evaluateCompositeLaminateAbd(plies: readonly CompositePlySpec[])
     effectiveExMPa,
     effectiveEyMPa,
     effectiveGxyMPa,
-    symmetric,
-    balanced: plus45 === minus45,
+    symmetric: mirrorSymmetric,
+    balanced,
     A: [Math.round(A11), Math.round(A22), Math.round(A66)],
     BMaxAbs: Math.round(BMaxAbs * 1000) / 1000,
     D: [Math.round(D11), Math.round(D22), Math.round(D66)],

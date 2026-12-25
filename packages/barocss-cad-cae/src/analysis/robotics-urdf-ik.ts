@@ -1252,39 +1252,127 @@ export function analyzeRobotSelfCollisionAndTorque(
   const g = options?.gravity ?? [0, 0, -9.81];
   const payloadKg = options?.payloadKg ?? 0;
 
-  // Build capsule segments for each link (from link frame origin to child joint origin or +0.06m tip)
+  // Build capsule segments for each link from <collision> geometry when present, or kinematic child spans
   const childrenByParent = new Map<string, UrdfJointSpec[]>();
+  const parentByChild = new Map<string, UrdfJointSpec>();
   const adjacent = new Set<string>();
-  const linkIndex = new Map<string, number>();
-  robot.links.forEach((l, i) => linkIndex.set(l.name, i));
 
   for (const j of robot.joints) {
     if (!childrenByParent.has(j.parent)) childrenByParent.set(j.parent, []);
     childrenByParent.get(j.parent)!.push(j);
+    parentByChild.set(j.child, j);
     adjacent.add(`${j.parent}|${j.child}`);
     adjacent.add(`${j.child}|${j.parent}`);
   }
-  // Also skip 2-hop wrist micro-links sharing a joint cluster (< 2 * linkRadiusM apart by design)
-  const segments: { name: string; p0: RobotVec3; p1: RobotVec3 }[] = [];
+  // Exclude 2-hop pairs sharing an identical world origin through a zero-length wrist/gimbal link
+  for (const link of robot.links) {
+    const pose = fk.linkPoses[link.name];
+    const parentJoint = parentByChild.get(link.name);
+    const kids = childrenByParent.get(link.name) ?? [];
+    if (!pose || !parentJoint || kids.length === 0) continue;
+    const parentPose = fk.linkPoses[parentJoint.parent];
+    if (!parentPose) continue;
+    const dParent = Math.hypot(
+      pose.position[0] - parentPose.position[0],
+      pose.position[1] - parentPose.position[1],
+      pose.position[2] - parentPose.position[2],
+    );
+    for (const kid of kids) {
+      const childPose = fk.linkPoses[kid.child];
+      if (!childPose) continue;
+      const dChild = Math.hypot(
+        childPose.position[0] - pose.position[0],
+        childPose.position[1] - pose.position[1],
+        childPose.position[2] - pose.position[2],
+      );
+      if (dParent < 1e-6 || dChild < 1e-6) {
+        adjacent.add(`${parentJoint.parent}|${kid.child}`);
+        adjacent.add(`${kid.child}|${parentJoint.parent}`);
+      }
+    }
+  }
+
+  const segments: { name: string; p0: RobotVec3; p1: RobotVec3; radius: number }[] = [];
   for (const link of robot.links) {
     const pose = fk.linkPoses[link.name];
     if (!pose) continue;
+    const col = link.collision;
+    if (col && col.geometry.kind !== 'mesh') {
+      const colT = col.origin ? mulMat4(pose.transform, originToMat4(col.origin)) : pose.transform;
+      if (col.geometry.kind === 'box') {
+        const [sx, sy, sz] = col.geometry.size;
+        let majorIdx = 0;
+        let majorLen = sx;
+        let t1 = sy;
+        let t2 = sz;
+        if (sy >= sx && sy >= sz) {
+          majorIdx = 1;
+          majorLen = sy;
+          t1 = sx;
+          t2 = sz;
+        } else if (sz >= sx && sz >= sy) {
+          majorIdx = 2;
+          majorLen = sz;
+          t1 = sx;
+          t2 = sy;
+        }
+        const radius = 0.5 * Math.hypot(t1, t2);
+        const halfSpan = Math.max(0, 0.5 * majorLen - radius);
+        const aLocal: [number, number, number] = [0, 0, 0];
+        const bLocal: [number, number, number] = [0, 0, 0];
+        aLocal[majorIdx] = -halfSpan;
+        bLocal[majorIdx] = halfSpan;
+        segments.push({
+          name: link.name,
+          p0: transformPoint(colT, aLocal),
+          p1: transformPoint(colT, bLocal),
+          radius,
+        });
+        continue;
+      }
+      if (col.geometry.kind === 'cylinder') {
+        const radius = col.geometry.radius;
+        const halfSpan = Math.max(0, 0.5 * col.geometry.length - radius);
+        segments.push({
+          name: link.name,
+          p0: transformPoint(colT, [0, 0, -halfSpan]),
+          p1: transformPoint(colT, [0, 0, halfSpan]),
+          radius,
+        });
+        continue;
+      }
+      if (col.geometry.kind === 'sphere') {
+        const center = transformPoint(colT, [0, 0, 0]);
+        segments.push({
+          name: link.name,
+          p0: center,
+          p1: center,
+          radius: col.geometry.radius,
+        });
+        continue;
+      }
+    }
+
     const kids = childrenByParent.get(link.name) ?? [];
     const p0 = pose.position;
-    const p1 = kids.length > 0
-      ? fk.linkPoses[kids[0].child]?.position ?? p0
-      : transformPoint(pose.transform, [0.06, 0, 0]);
-    segments.push({ name: link.name, p0, p1 });
+    if (kids.length > 0) {
+      for (const kid of kids) {
+        const p1 = fk.linkPoses[kid.child]?.position ?? p0;
+        segments.push({ name: link.name, p0, p1, radius: linkRadiusM });
+      }
+    } else {
+      const p1 = transformPoint(pose.transform, [0.06, 0, 0]);
+      segments.push({ name: link.name, p0, p1, radius: linkRadiusM });
+    }
   }
 
   let minClearanceM = Infinity;
   let closestPair: readonly [string, string] | null = null;
   for (let i = 0; i < segments.length; i++) {
-    for (let j = i + 2; j < segments.length; j++) {
+    for (let j = i + 1; j < segments.length; j++) {
       const a = segments[i], b = segments[j];
-      if (adjacent.has(`${a.name}|${b.name}`)) continue;
-      // Only consider segments of meaningful length so zero-length virtual frames don't spuriously collide
-      const d = segmentToSegmentDist(a.p0, a.p1, b.p0, b.p1) - 2 * linkRadiusM;
+      if (a.name === b.name || adjacent.has(`${a.name}|${b.name}`)) continue;
+      const d = segmentToSegmentDist(a.p0, a.p1, b.p0, b.p1) - (a.radius + b.radius);
       if (d < minClearanceM) {
         minClearanceM = d;
         closestPair = [a.name, b.name];

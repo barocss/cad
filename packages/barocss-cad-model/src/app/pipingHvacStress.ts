@@ -39,8 +39,8 @@ function buildSkidBranches(preset: PipingSkidPreset): readonly SkidBranchInput[]
   for (let i = 0; i < 20; i++) {
     const col = i % 5;
     const tier = Math.floor(i / 5);
-    const y = 35 + col * 88;
-    const z = 235 + tier * 75 + zShift;
+    const y = 35 + col * 240;
+    const z = 235 + tier * 200 + zShift;
     const spec =
       tier === 0 ? STANDARD_PIPE_SPECS['DN50-SCH40']
         : tier === 1 ? STANDARD_PIPE_SPECS['DN40-SCH40']
@@ -50,7 +50,7 @@ function buildSkidBranches(preset: PipingSkidPreset): readonly SkidBranchInput[]
       spoolTag: `SP-${String(i + 1).padStart(2, '0')}`,
       spec,
       start: [0, y, z],
-      end: [640, y + (col % 2 === 0 ? 28 : -20), z + (tier % 2 === 0 ? 18 : 0)],
+      end: [640, y + 160, z + (tier % 2 === 0 ? 100 : 0)],
       startFitting: col === 0 ? 'flange-wn' : 'tee',
       endFitting: col === 4 ? 'valve' : 'flange-wn',
       flowVelocityMPerS: tier === 0 ? 2.1 : 1.5,
@@ -61,8 +61,8 @@ function buildSkidBranches(preset: PipingSkidPreset): readonly SkidBranchInput[]
       branchId: 'HVAC-MAIN',
       spoolTag: 'DU-01',
       spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'],
-      start: [0, 440, 560 + zShift],
-      end: [640, 440, 560 + zShift],
+      start: [0, 1160, 1150 + zShift],
+      end: [640, 1160, 1150 + zShift],
       startFitting: 'flange-wn',
       endFitting: 'flange-wn',
       flowVelocityMPerS: 4.0,
@@ -71,8 +71,8 @@ function buildSkidBranches(preset: PipingSkidPreset): readonly SkidBranchInput[]
       branchId: 'HVAC-TAP',
       spoolTag: 'DU-02',
       spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'],
-      start: [320, 440, 560 + zShift],
-      end: [320, 40, 560 + zShift],
+      start: [320, 1160, 1150 + zShift],
+      end: [320, 40, 1150 + zShift],
       startFitting: 'tee',
       endFitting: 'flange-wn',
       flowVelocityMPerS: 3.5,

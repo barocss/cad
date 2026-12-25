@@ -182,9 +182,10 @@ export function solveFiveAxisKinematics(
   const primaryRad = Math.acos(clamp(u[2], -1, 1));
   const primaryDeg = (primaryRad * 180) / Math.PI;
 
-  // Pole singularity guard: when primary tilt < 1.5 deg, retain previous C angle to avoid 180 deg flip
+  // Pole singularity guard: when primary tilt is near 0 deg or 180 deg (sin(primary) ≈ 0),
+  // retain previous C angle to avoid 180 deg gimbal-lock whip at either pole.
   let rawCDeg: number;
-  if (primaryDeg < 1.5 && prevAngles) {
+  if ((primaryDeg < 1.5 || primaryDeg > 178.5) && prevAngles) {
     rawCDeg = prevAngles.cDeg;
   } else {
     const cRad = kinematics === 'trunnion-ac' ? Math.atan2(u[0], -u[1]) : Math.atan2(u[1], u[0]);
@@ -221,9 +222,13 @@ export function computeLeadLagTiltAxis(
   assertAllFiniteFields(feedTangentRaw, 'computeLeadLagTiltAxis.feedTangentRaw');
   assertFinite(leadDeg, 'leadDeg');
   assertFinite(tiltDeg, 'tiltDeg');
+  if (!(len3(surfaceNormalRaw) > 1e-12)) {
+    throw new RangeError('computeLeadLagTiltAxis: surfaceNormalRaw must be a non-zero 3D vector');
+  }
   const n = norm3(surfaceNormalRaw);
   const tProj = sub3(feedTangentRaw, scale3(n, dot3(feedTangentRaw, n)));
-  const t = len3(tProj) > 1e-8 ? norm3(tProj) : norm3(cross3([0, 0, 1], n));
+  const refAxis: Cam5Vec3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const t = len3(tProj) > 1e-8 ? norm3(tProj) : norm3(cross3(refAxis, n));
   const b = norm3(cross3(n, t));
 
   const lRad = (leadDeg * Math.PI) / 180;
