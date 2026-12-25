@@ -1,6 +1,6 @@
 {
   "name": "@barocss/cad-interop",
-  "version": "0.5.107",
+  "version": "0.5.108",
   "private": false,
   "publishConfig": {
     "access": "public",
