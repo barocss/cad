@@ -127,13 +127,17 @@ describe('LDraw (.ldr / .mpd) import and export', () => {
     const dagBomb = lines.join('\n');
 
     // Default placeholder policy hits maxInstances (100_000) immediately without OOM
+    const t0 = performance.now();
     assert.throws(() => importLDrawAssembly(dagBomb), LDrawFormatError);
+    assert.ok(performance.now() - t0 < 100, 'default placeholder DAG rejection must complete in < 100 ms');
     // Custom tight maxInstances budget also triggers cleanly
     assert.throws(() => importLDrawAssembly(dagBomb, { maxInstances: 64 }), /maxInstances/i);
-    // Even under missingPartPolicy: 'skip' (0 emitted instances), reference budget aborts immediately
+    // Even under missingPartPolicy: 'skip' with default maxInstances, O(V+E) pre-pass aborts promptly (< 100 ms)
+    const tSkip = performance.now();
     assert.throws(
-      () => importLDrawAssembly(dagBomb, { missingPartPolicy: 'skip', maxInstances: 64 }),
+      () => importLDrawAssembly(dagBomb, { missingPartPolicy: 'skip' }),
       LDrawFormatError,
     );
+    assert.ok(performance.now() - tSkip < 100, 'skip-policy default-budget DAG rejection must complete in < 100 ms');
   });
 });
