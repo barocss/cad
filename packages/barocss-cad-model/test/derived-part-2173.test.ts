@@ -246,4 +246,206 @@ describe('Derived Part & Top-Down Master Modeling (#2173 Part 6)', () => {
     assert.equal(brokenFree.derivedLinks, undefined);
     assert.equal(evaluateDoc(brokenFree, 1).ok, true);
   });
+
+  it('same-document selfMaster derivation (#5474): auto-namespaces params/outputs, detects host edits via master subgraph, and never pollutes host parameters on config sync', () => {
+    const makeHostBlockDoc = (w = 60, d = 50, h = 25, holeD = 12.5): StudioDoc => ({
+      format: 'barocss-cad-model',
+      schema: 3,
+      units: 'mm',
+      parameters: { width_mm: w, depth_mm: d, height_mm: h, hole_d: holeD },
+      nodes: [
+        {
+          id: 'n0',
+          kind: 'sketch',
+          name: 'BlockProfile',
+          profile: 'rectangle',
+          min: [0, 0],
+          max: [{ parameter: 'width_mm' }, { parameter: 'depth_mm' }],
+        },
+        {
+          id: 'n1',
+          kind: 'extrude',
+          name: 'SolidBox',
+          sketch: 0,
+          height: { parameter: 'height_mm' },
+        },
+        {
+          id: 'n2',
+          kind: 'sketch',
+          name: 'CenterHole',
+          profile: 'circle',
+          center: [{ parameter: 'width_mm', scale: 0.5 }, { parameter: 'depth_mm', scale: 0.5 }],
+          radius: { parameter: 'hole_d', scale: 0.5 },
+        },
+        {
+          id: 'n3',
+          kind: 'extrude',
+          name: 'HolePlug',
+          sketch: 2,
+          height: { parameter: 'height_mm' },
+        },
+        {
+          id: 'n4',
+          kind: 'difference',
+          name: 'Box',
+          parent: { node: 1, side: 'solid' },
+          tool: { node: 3, side: 'solid' },
+        },
+        {
+          id: 'n5',
+          kind: 'extrude',
+          name: 'SolidBoxBlank',
+          sketch: 0,
+          height: { parameter: 'height_mm' },
+        },
+      ],
+      outputs: {
+        solidBox: { node: 5, side: 'solid' },
+        box: { node: 4, side: 'solid' },
+      },
+      nextId: 6,
+    });
+
+    const hostV1 = makeHostBlockDoc(60, 50, 25, 12.5);
+
+    // 1. Insert same-document derived part (targetDoc === masterDoc) without parameterPrefix or localOutputKey
+    const ins1 = derivePartFromMaster({
+      masterId: 'self-host',
+      masterDoc: hostV1,
+      targetDoc: hostV1,
+      bodies: ['box'],
+      parameters: 'all',
+      transform: { translate: [120, 0, 0] },
+    });
+    assert.equal(ins1.link.selfMaster, true);
+    assert.deepEqual(ins1.report.missingRefs, []);
+    // Auto-namespaced parameters and output key so host 'width_mm' and 'box' are untouched
+    assert.equal(ins1.doc.parameters.width_mm, 60);
+    assert.equal(ins1.doc.parameters.derive_1_width_mm, 60);
+    assert.equal(ins1.link.bodies[0].localOutputKey, 'derive_1_box');
+    assert.equal(ins1.doc.outputs.box.node, 4);
+
+    // Up-to-date immediately after insert (both explicit master map and selfMaster fallback)
+    assert.equal(inspectDerivedLinks(ins1.doc, { 'self-host': ins1.doc })[0].status, 'up-to-date');
+    assert.equal(inspectDerivedLinks(ins1.doc, {})[0].status, 'up-to-date');
+
+    // 2. Edit host parameter width_mm: 60 -> 75 -> inspectDerivedLinks MUST report out-of-date
+    const hostV2: StudioDoc = {
+      ...ins1.doc,
+      parameters: { ...ins1.doc.parameters, width_mm: 75 },
+    };
+    const dirtyStatus = inspectDerivedLinks(hostV2, { 'self-host': hostV2 });
+    assert.equal(dirtyStatus[0].status, 'out-of-date');
+
+    // Sync selfMaster link -> derived body updates to 75x50x25 minus Ø12.5 hole (~90,682.038 mm³)
+    const expectedHostBoxVol = 75 * 50 * 25 - Math.PI * 6.25 * 6.25 * 25; // 90,682.038 mm³
+    const syncedHost = syncDerivedPart(hostV2, hostV2, { linkId: ins1.link.id });
+    assert.equal(syncedHost.reports[0].changed, true);
+    assert.equal(syncedHost.doc.parameters.width_mm, 75);
+    assert.equal(syncedHost.doc.parameters.derive_1_width_mm, 75);
+    assert.equal(inspectDerivedLinks(syncedHost.doc, { 'self-host': syncedHost.doc })[0].status, 'up-to-date');
+
+    const snapAfterHostSync = snapshotOf(syncedHost.doc);
+    const derivedBoxBrep1 = snapAfterHostSync.outputs.find(o => o.id === ins1.link.bodies[0].localNodeId)?.brep;
+    assert.ok(derivedBoxBrep1);
+    assert.equal(checkBrep(derivedBoxBrep1, { strict: true }).valid, true);
+    assert.ok(Math.abs(brepMassProperties(derivedBoxBrep1, 1).volume - expectedHostBoxVol) < 1e-1);
+
+    // 3. Insert a second same-document derived part pinned to Compact, then switch to SolidHeavy (width_mm=90 -> 546,750 mm³)
+    const ins2 = derivePartFromMaster({
+      masterId: 'self-host',
+      masterDoc: syncedHost.doc,
+      targetDoc: syncedHost.doc,
+      bodies: [{ masterOutputKey: 'solidBox', localOutputKey: 'derived_heavy', name: 'Derived SolidHeavy' }],
+      parameters: ['width_mm', 'depth_mm', 'height_mm'],
+      masterParameterOverrides: { width_mm: 60, depth_mm: 50, height_mm: 25 },
+      transform: { translate: [260, 0, 0] },
+    });
+    assert.equal(ins2.link.selfMaster, true);
+    assert.equal(ins2.doc.parameters.width_mm, 75, 'host width_mm must stay 75 when Compact override is 60');
+    assert.equal(ins2.doc.parameters.derive_2_width_mm, 60);
+
+    // Switch link derive_2 overrides from Compact to SolidHeavy (90 x 75 x 81 = 546,750 mm³)
+    const switchedToHeavy: StudioDoc = {
+      ...ins2.doc,
+      derivedLinks: (ins2.doc.derivedLinks ?? []).map(l =>
+        l.id === ins2.link.id
+          ? { ...l, masterParameterOverrides: { width_mm: 90, depth_mm: 75, height_mm: 81 } }
+          : l,
+      ),
+    };
+    const heavyStatus = inspectDerivedLinks(switchedToHeavy, { 'self-host': switchedToHeavy });
+    assert.equal(heavyStatus.find(s => s.linkId === ins2.link.id)?.status, 'out-of-date');
+
+    const syncedHeavy = syncDerivedPart(switchedToHeavy, switchedToHeavy, { linkId: ins2.link.id });
+    assert.equal(syncedHeavy.reports[0].changed, true);
+    // CRITICAL #5474 invariant: host width_mm remains 75 while derived SolidHeavy updates to 546,750 mm³
+    assert.equal(syncedHeavy.doc.parameters.width_mm, 75);
+    assert.equal(syncedHeavy.doc.parameters.derive_2_width_mm, 90);
+
+    const evalFinal = evaluateDoc(syncedHeavy.doc, 3);
+    assert.equal(evalFinal.ok, true, evalFinal.ok ? '' : evalFinal.error.detail);
+    const snapFinal = snapshotOf(syncedHeavy.doc);
+    const hostBoxBrep = snapFinal.outputs.find(o => o.id === 'n4')?.brep;
+    const heavyBrep = snapFinal.outputs.find(o => o.id === ins2.link.bodies[0].localNodeId)?.brep;
+    assert.ok(hostBoxBrep && heavyBrep);
+    assert.equal(checkBrep(hostBoxBrep, { strict: true }).valid, true);
+    assert.equal(checkBrep(heavyBrep, { strict: true }).valid, true);
+    assert.ok(
+      Math.abs(brepMassProperties(hostBoxBrep, 1).volume - expectedHostBoxVol) < 1e-1,
+      `host Box volume ${brepMassProperties(hostBoxBrep, 1).volume} should remain ~90,682 mm³`,
+    );
+    assert.ok(
+      Math.abs(brepMassProperties(heavyBrep, 1).volume - 546_750) < 1e-1,
+      `derived SolidHeavy volume ${brepMassProperties(heavyBrep, 1).volume} should equal 546,750 mm³`,
+    );
+
+    // 4. Legacy selfMaster link with un-prefixed localName === masterName must still NEVER overwrite host parameters
+    const legacyCollidingDoc: StudioDoc = {
+      ...syncedHeavy.doc,
+      derivedLinks: (syncedHeavy.doc.derivedLinks ?? []).map(l =>
+        l.id === ins2.link.id
+          ? {
+            ...l,
+            masterFingerprint: 'stale',
+            parameters: [{ masterName: 'width_mm', localName: 'width_mm' }],
+          }
+          : l,
+      ),
+    };
+    const legacySynced = syncDerivedPart(legacyCollidingDoc, legacyCollidingDoc, { linkId: ins2.link.id });
+    assert.equal(legacySynced.doc.parameters.width_mm, 75, 'syncDerivedPart must never overwrite host master parameter');
+
+    // 5. Colliding parameter keys in a separate targetDoc (targetDoc !== masterDoc) without parameterPrefix auto-namespace
+    const separateTarget: StudioDoc = {
+      ...emptyDocLike(hostV1),
+      parameters: { width_mm: 42 },
+    };
+    const crossDerived = derivePartFromMaster({
+      masterId: 'external-master',
+      masterDoc: hostV1,
+      targetDoc: separateTarget,
+      bodies: ['solidBox'],
+      parameters: ['width_mm'],
+    });
+    assert.equal(crossDerived.link.selfMaster, undefined);
+    assert.equal(crossDerived.doc.parameters.width_mm, 42, 'existing targetDoc parameter must not be clobbered');
+    assert.equal(crossDerived.doc.parameters.derive_1_width_mm, 60);
+
+    // 6. syncMasterWorkspace accepts selfMaster docs without false [DERIVED_CYCLE]
+    const ws = syncMasterWorkspace({ 'self-host': syncedHeavy.doc });
+    assert.deepEqual(ws.order, ['self-host']);
+  });
 });
+
+function emptyDocLike(template: StudioDoc): StudioDoc {
+  return {
+    format: template.format,
+    schema: template.schema,
+    units: template.units,
+    parameters: {},
+    nodes: [],
+    outputs: {},
+    nextId: 0,
+  };
+}

@@ -69,12 +69,24 @@ export function nextPatternId(s: Pick<PatternOutlineLike, 'patterns' | 'patternS
 
 /** Displacement vector from the seed centre to derived copy `ordinal` (1..count-1). */
 export function patternOffset(pattern: SketchLinearPattern, ordinal: number): [number, number] {
+  if (!Number.isFinite(pattern.spacing)) {
+    throw new RangeError(`patternOffset: pattern.spacing must be a finite number (got ${String(pattern.spacing)}).`);
+  }
+  if (!Number.isFinite(pattern.sign)) {
+    throw new RangeError(`patternOffset: pattern.sign must be a finite number (got ${String(pattern.sign)}).`);
+  }
+  if (!Number.isFinite(ordinal)) {
+    throw new RangeError(`patternOffset: ordinal must be a finite number (got ${String(ordinal)}).`);
+  }
   const delta = pattern.sign * ordinal * pattern.spacing;
   return pattern.axis === 'x' ? [delta, 0] : [0, delta];
 }
 
 /** Exact centre of derived copy `ordinal` computed strictly from seed centre + pattern parameters. */
 export function patternCopyCenter(seed: readonly [number, number], pattern: SketchLinearPattern, ordinal: number): [number, number] {
+  if (!Array.isArray(seed) || seed.length < 2 || !Number.isFinite(seed[0]) || !Number.isFinite(seed[1])) {
+    throw new RangeError(`patternCopyCenter: seed must be a finite 2D point [x, y] (got ${String(seed)}).`);
+  }
   const [dx, dy] = patternOffset(pattern, ordinal);
   return [seed[0] + dx, seed[1] + dy];
 }

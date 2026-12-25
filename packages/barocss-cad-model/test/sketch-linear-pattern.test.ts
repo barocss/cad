@@ -5,6 +5,7 @@ import {
   drivingDimensionValue, findDerivedPatternCircle, linearPatternsProblem, patternCopyDimensionKeys, patternCopySideId,
   removeLinearPattern, solveShape, updateLinearPattern, type Polygon,
 } from '../src/sketch/rules';
+import { patternCopyCenter, patternOffset } from '../src/sketch/linearPattern';
 import { outlineOf, profileOf } from '../src/sketch/loops';
 import { outlinePolygon, sketchShapes } from '../src/sketch/reopen';
 import { outlineFields } from '../src/sketch/outlineFields';
@@ -215,4 +216,20 @@ test('sketch linear pattern rejects negative inputs, supports viewport pick/clic
   badOutline.patterns = [{ id: 'sp1', seedCircle: 0, axis: 'x', sign: 1, spacing: -5, count: 3 }];
   assert.ok(linearPatternsProblem(outlinePolygon(badOutline)));
   assert.throws(() => sketchShapes({ kind: 'sketch', profile: 'polygon', points: base.points, outline: badOutline }));
+});
+
+test('#5478 linear pattern helpers patternOffset and patternCopyCenter reject non-finite inputs', () => {
+  const validPat = { id: 'sp1', seedCircle: 0, axis: 'x' as const, sign: 1 as const, spacing: 10, count: 3 };
+  assert.deepEqual(patternOffset(validPat, 2), [20, 0]);
+  assert.deepEqual(patternCopyCenter([5, 10], validPat, 2), [25, 10]);
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => patternOffset({ ...validPat, spacing: bad }, 1), RangeError);
+    assert.throws(() => patternOffset({ ...validPat, sign: bad as 1 }, 1), RangeError);
+    assert.throws(() => patternOffset(validPat, bad), RangeError);
+    assert.throws(() => patternCopyCenter([bad, 10], validPat, 1), RangeError);
+    assert.throws(() => patternCopyCenter([5, bad], validPat, 1), RangeError);
+    assert.throws(() => patternCopyCenter([5, 10], { ...validPat, spacing: bad }, 1), RangeError);
+    assert.throws(() => patternCopyCenter([5, 10], validPat, bad), RangeError);
+  }
 });

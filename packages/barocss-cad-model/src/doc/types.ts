@@ -93,6 +93,8 @@ export interface DerivedPartLink {
   id: string;
   masterId: string;
   masterLabel?: string;
+  /** True when the derived part was inserted into its own master document (`targetDoc === masterDoc`). */
+  selfMaster?: boolean;
   masterFingerprint: string;
   transform?: DerivedTransform;
   bodies: DerivedBodyBinding[];

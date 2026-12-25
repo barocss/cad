@@ -357,15 +357,73 @@ function buildDerivedPlaneNode(
   };
 }
 
+function allocateUniqueKey(
+  existing: Readonly<Record<string, unknown>>,
+  preferred: string,
+  linkId: string,
+  baseKey: string,
+): string {
+  if (!Object.hasOwn(existing, preferred)) return preferred;
+  const prefixed = `${linkId}_${baseKey}`;
+  if (!Object.hasOwn(existing, prefixed)) return prefixed;
+  let k = 2;
+  while (Object.hasOwn(existing, `${linkId}_${k}_${baseKey}`)) k++;
+  return `${linkId}_${k}_${baseKey}`;
+}
+
+/**
+ * For same-document (`selfMaster`) derived links, return a master-subgraph view of `masterDoc`
+ * that suppresses derived `base-feature` body nodes (preserving all array indices) and omits
+ * their output keys so fingerprint/re-evaluation always reads the live host master geometry.
+ */
+function extractMasterSubgraph(
+  masterDoc: StudioDoc,
+  link: Pick<DerivedPartLink, 'bodies' | 'selfMaster'>,
+): StudioDoc {
+  const excludedIds = new Set<string>();
+  if (link.selfMaster) {
+    for (const bb of link.bodies) excludedIds.add(bb.localNodeId);
+  }
+  for (const existing of masterDoc.derivedLinks ?? []) {
+    if (existing.selfMaster) {
+      for (const bb of existing.bodies) excludedIds.add(bb.localNodeId);
+    }
+  }
+  if (excludedIds.size === 0) return masterDoc;
+
+  const excludedIndices = new Set<number>();
+  const nodes = masterDoc.nodes.map((node, idx) => {
+    const id = featureId(masterDoc.nodes, idx);
+    if (excludedIds.has(id) && node.kind === 'base-feature') {
+      excludedIndices.add(idx);
+      return { ...node, suppressed: true as const };
+    }
+    return node;
+  });
+  if (excludedIndices.size === 0) return masterDoc;
+
+  const outputs: StudioDoc['outputs'] = {};
+  for (const [k, ref] of Object.entries(masterDoc.outputs)) {
+    if (!excludedIndices.has(ref.node)) outputs[k] = ref;
+  }
+  return {
+    ...masterDoc,
+    nodes,
+    outputs,
+    derivedLinks: undefined,
+  };
+}
+
 /**
  * Compute a deterministic fingerprint of the selected master slice (parameters, sketches, planes,
  * evaluated body B-reps, and overrides) so `inspectDerivedLinks` and `syncDerivedPart` detect exact changes.
  */
 export function computeDerivedMasterFingerprint(
   masterDoc: StudioDoc,
-  link: Pick<DerivedPartLink, 'bodies' | 'sketches' | 'planes' | 'parameters' | 'transform' | 'masterParameterOverrides'>,
+  link: Pick<DerivedPartLink, 'bodies' | 'sketches' | 'planes' | 'parameters' | 'transform' | 'masterParameterOverrides' | 'selfMaster'>,
 ): { readonly fingerprint: string; readonly missingRefs: readonly string[] } {
-  const evalMaster = applyMasterOverrides(masterDoc, link.masterParameterOverrides);
+  const masterSubgraph = extractMasterSubgraph(masterDoc, link);
+  const evalMaster = applyMasterOverrides(masterSubgraph, link.masterParameterOverrides);
   const missingRefs: string[] = [];
   const payload: Record<string, unknown> = {
     transform: link.transform ?? null,
@@ -433,7 +491,9 @@ export function computeDerivedMasterFingerprint(
 export function derivePartFromMaster(options: DerivePartOptions): DerivePartResult {
   const { masterId, masterDoc, masterLabel, transform, masterParameterOverrides } = options;
   if (!masterId.trim()) throw refusal('VALUE', 'masterId must be a non-empty string.');
-  const evalMaster = applyMasterOverrides(masterDoc, masterParameterOverrides);
+  const isSelfMaster = options.targetDoc !== undefined && options.targetDoc === masterDoc;
+  const masterSubgraph = extractMasterSubgraph(masterDoc, { bodies: [], selfMaster: isSelfMaster });
+  const evalMaster = applyMasterOverrides(masterSubgraph, masterParameterOverrides);
   const affine = buildDerivedAffine(transform);
   const applyTransform = !isIdentityTransform(transform);
 
@@ -457,6 +517,7 @@ export function derivePartFromMaster(options: DerivePartOptions): DerivePartResu
     throw refusal('VALUE', `Derived link id "${linkId}" already exists in target document.`);
   }
 
+  const hasExplicitPrefix = options.parameterPrefix !== undefined;
   const prefix = options.parameterPrefix ?? '';
   const paramBindings: DerivedParameterBinding[] = [];
   const paramMap = new Map<string, string>();
@@ -472,7 +533,15 @@ export function derivePartFromMaster(options: DerivePartOptions): DerivePartResu
       missingRefs.push(`parameter:${ps.masterName}`);
       continue;
     }
-    const localName = ps.localName ?? `${prefix}${ps.masterName}`;
+    const requestedName = ps.localName ?? `${prefix}${ps.masterName}`;
+    const collidesWithHost = Object.hasOwn(doc.parameters, requestedName)
+      || (isSelfMaster && Object.hasOwn(masterDoc.parameters, requestedName));
+    const shouldAutoNamespace = isSelfMaster
+      ? ((!ps.localName && !hasExplicitPrefix) || collidesWithHost)
+      : (!ps.localName && !hasExplicitPrefix && collidesWithHost);
+    const localName = shouldAutoNamespace
+      ? allocateUniqueKey(doc.parameters, `${linkId}_${ps.masterName}`, linkId, ps.masterName)
+      : requestedName;
     doc.parameters[localName] = evalMaster.parameters[ps.masterName];
     paramBindings.push({ masterName: ps.masterName, localName });
     paramMap.set(ps.masterName, localName);
@@ -533,7 +602,10 @@ export function derivePartFromMaster(options: DerivePartOptions): DerivePartResu
       const brep = applyTransform ? transformBrep(rawBrep, affine) : rawBrep;
       const alloc = nextNodeId(doc);
       const localIdx = doc.nodes.length;
-      const localOutputKey = bs.localOutputKey ?? bs.masterOutputKey;
+      const requestedOutputKey = bs.localOutputKey ?? bs.masterOutputKey;
+      const localOutputKey = (isSelfMaster || !bs.localOutputKey) && Object.hasOwn(doc.outputs, requestedOutputKey)
+        ? allocateUniqueKey(doc.outputs, `${linkId}_${bs.masterOutputKey}`, linkId, bs.masterOutputKey)
+        : requestedOutputKey;
       const name = bs.name ?? `Derived ${bs.masterOutputKey}`;
       const baseNode: ModelNode = {
         kind: 'base-feature',
@@ -568,6 +640,7 @@ export function derivePartFromMaster(options: DerivePartOptions): DerivePartResu
     sketches: sketchBindings,
     planes: planeBindings,
     parameters: paramBindings,
+    ...(isSelfMaster ? { selfMaster: true as const } : {}),
     ...(transform ? { transform } : {}),
     ...(masterParameterOverrides ? { masterParameterOverrides: { ...masterParameterOverrides } } : {}),
   };
@@ -626,7 +699,9 @@ export function syncDerivedPart(
   const reports: DerivedSyncReport[] = [];
 
   for (const link of matching) {
-    const fp = computeDerivedMasterFingerprint(masterDoc, link);
+    const isSelfMasterLink = link.selfMaster === true || childDoc === masterDoc;
+    const effectiveLink = isSelfMasterLink && !link.selfMaster ? { ...link, selfMaster: true as const } : link;
+    const fp = computeDerivedMasterFingerprint(masterDoc, effectiveLink);
     if (fp.fingerprint === link.masterFingerprint && fp.missingRefs.length === 0) {
       reports.push({
         linkId: link.id,
@@ -643,7 +718,8 @@ export function syncDerivedPart(
       continue;
     }
 
-    const evalMaster = applyMasterOverrides(masterDoc, link.masterParameterOverrides);
+    const masterSubgraph = extractMasterSubgraph(masterDoc, effectiveLink);
+    const evalMaster = applyMasterOverrides(masterSubgraph, link.masterParameterOverrides);
     const affine = buildDerivedAffine(link.transform);
     const applyTransform = !isIdentityTransform(link.transform);
     const paramMap = new Map<string, string>(link.parameters.map(p => [p.masterName, p.localName]));
@@ -656,6 +732,10 @@ export function syncDerivedPart(
     for (const pb of link.parameters) {
       if (!Object.hasOwn(evalMaster.parameters, pb.masterName)) {
         missingRefs.push(`parameter:${pb.masterName}`);
+        continue;
+      }
+      // On a selfMaster link, NEVER overwrite an existing host master parameter!
+      if (isSelfMasterLink && pb.localName === pb.masterName && Object.hasOwn(childDoc.parameters, pb.localName)) {
         continue;
       }
       if (nextDoc.parameters[pb.localName] !== evalMaster.parameters[pb.masterName]) {
@@ -753,7 +833,7 @@ export function inspectDerivedLinks(
   mastersById: Readonly<Record<string, StudioDoc>>,
 ): readonly DerivedLinkStatus[] {
   return (childDoc.derivedLinks ?? []).map(link => {
-    const masterDoc = mastersById[link.masterId];
+    const masterDoc = mastersById[link.masterId] ?? (link.selfMaster ? childDoc : undefined);
     if (!masterDoc) {
       return {
         linkId: link.id,
@@ -763,7 +843,10 @@ export function inspectDerivedLinks(
         missingRefs: [],
       };
     }
-    const fp = computeDerivedMasterFingerprint(masterDoc, link);
+    const effectiveLink = !link.selfMaster && masterDoc === childDoc
+      ? { ...link, selfMaster: true as const }
+      : link;
+    const fp = computeDerivedMasterFingerprint(masterDoc, effectiveLink);
     if (fp.missingRefs.length > 0) {
       return {
         linkId: link.id,
@@ -818,6 +901,7 @@ export function syncMasterWorkspace(docsById: Readonly<Record<string, StudioDoc>
     const doc = docsById[id];
     if (doc?.derivedLinks) {
       for (const link of doc.derivedLinks) {
+        if (link.selfMaster && link.masterId === id) continue;
         if (Object.hasOwn(docsById, link.masterId)) {
           visit(link.masterId, [...stack, id]);
         }
