@@ -437,3 +437,66 @@ test('#5446 adversarial (Pillars 1-5): non-convex L-shape sewn solid, multi-shel
   const named = assignBrepEdgeNames(synthetic);
   assert.equal(new Set(named.edges.map(e => e.name)).size, named.edges.length, 'assignBrepEdgeNames must never produce duplicate names');
 });
+
+test('#5446 critic CE3a & CE3c: strict e.name precedence over colliding e.id, and mixed upright vertical + legacy e.id general fillet remapping', () => {
+  // CE3a: On a 20x10x5 box (vol = 1000 mm^3), when an earlier 20 mm edge has `name === laterEdge.id` (5 mm vertical edge),
+  // finishBrepEdges must strictly prefer `e.name` over `e.id` so the 20 mm edge is filleted (vol = 1000 - 20*(1 - pi/4) = 995.7080 mm^3,
+  // NOT 998.9270 mm^3 on the 5 mm edge).
+  const box20 = evaluateCadPart(D([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 10] },
+    { id: 'ex', kind: 'extrude', sketch: 'sk', height: 5 },
+  ])).outputs[0].brep;
+  const edgeLen = (b, e) => {
+    const p0 = b.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = b.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+  };
+  const longIdx = box20.edges.findIndex(e => Math.abs(edgeLen(box20, e) - 20) < 1e-6);
+  const shortIdx = box20.edges.findIndex((e, i) => i > longIdx && Math.abs(edgeLen(box20, e) - 5) < 1e-6);
+  assert.ok(longIdx >= 0 && shortIdx > longIdx, 'need a 20 mm edge before a 5 mm edge');
+  const collidingToken = box20.edges[shortIdx].id;
+  const collidingBrep = {
+    ...box20,
+    edges: box20.edges.map((e, i) => (i === longIdx ? { ...e, name: collidingToken } : e)),
+  };
+  const filletedLong = finishBrepEdges(collidingBrep, [collidingToken], 1, 'fillet', 'ce3a');
+  assert.equal(checkBrep(filletedLong, { strict: true }).valid, true);
+  const expectedLongVol = 1000 - 20 * (1 - Math.PI / 4); // 995.70796...
+  const actualLongVol = brepMassProperties(filletedLong, 1).volume;
+  assert.ok(
+    Math.abs(actualLongVol - expectedLongVol) < 1e-3,
+    `CE3a: expected 20 mm edge filleted (${expectedLongVol.toFixed(4)} mm^3), got ${actualLongVol.toFixed(4)} mm^3`,
+  );
+
+  // CE3c: Mixed upright `vertical` + legacy `e.id` `general` fillet on a 20x10x10 extruded box (vol = 2000 mm^3).
+  // After the upright vertical pass rebuilds the prismatic solid, the non-adjacent top edge referenced by its legacy `e.id`
+  // must remap via `orig.name` instead of failing with `no edge named <id>`.
+  const box10Doc = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 10] },
+    { id: 'ex', kind: 'extrude', sketch: 'sk', height: 10 },
+  ];
+  const box10 = evaluateCadPart(D(box10Doc)).outputs[0].brep;
+  const vEdge = box10.edges.find(e => {
+    const p0 = box10.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = box10.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[0]) < 1e-6 && Math.abs(p0[1]) < 1e-6 && Math.abs(p1[0]) < 1e-6 && Math.abs(p1[1]) < 1e-6;
+  });
+  const farTopEdge = box10.edges.find(e => {
+    const p0 = box10.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = box10.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[2] - 10) < 1e-6 && Math.abs(p1[2] - 10) < 1e-6 && Math.abs(p0[0] - 20) < 1e-6 && Math.abs(p1[0] - 20) < 1e-6;
+  });
+  assert.ok(vEdge && farTopEdge, 'expected vertical edge at (0,0) and far top edge at x=20, z=10');
+  const mixedRes = evaluateCadPart(D([
+    ...box10Doc,
+    { id: 'f_mix', kind: 'fillet', target: 'ex', edges: [vEdge.name, farTopEdge.id], radius: 1 },
+  ])).outputs.find(o => o.id === 'f_mix').brep;
+  assert.equal(checkBrep(mixedRes, { strict: true }).valid, true);
+  // Both edges are length 10 mm and disjoint -> volume = 2000 - 2 * 10 * (1 - pi/4) = 1995.70796...
+  const expectedMixedVol = 2000 - 20 * (1 - Math.PI / 4);
+  const actualMixedVol = brepMassProperties(mixedRes, 1).volume;
+  assert.ok(
+    Math.abs(actualMixedVol - expectedMixedVol) < 1e-2,
+    `CE3c: expected mixed vertical + legacy-id top fillet vol ${expectedMixedVol.toFixed(4)}, got ${actualMixedVol.toFixed(4)}`,
+  );
+});
