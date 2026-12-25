@@ -4,7 +4,7 @@
 --   Area #3: Drawing HLR Bounded LRU Cache & Required View Set (#5044)
 
 from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from barocss-cad-invariants.Prelude use cond, leb, refl, ◌≡◌
+from barocss-cad-invariants.Prelude use Bool, cond, false, leb, refl, true, ◌≡◌
 from barocss-cad-invariants.BrepEuler use EulerBalanced, TopoCounts
 
 -- ============================================================================
@@ -142,3 +142,41 @@ hlr_cache_hit_preserves_size size = refl
 -- plus any optional oblique views (dimetric / trimetric).
 pub hlr_required_views_at_least_four : (extra : ℕ) → 4 ≤ 4 + extra
 hlr_required_views_at_least_four extra = omega
+
+-- ============================================================================
+-- Area #4: Wave 1C Open Sheet Sew Admission & SubD Self-Intersection Gate (#5309)
+-- ============================================================================
+
+-- `sewSolid(allowOpenShell = true)` admits an open sheet iff the stitched faces form a single
+-- connected component (`comps = 1`) with at least one matched interior edge (`matched ≥ 1`).
+pub admit_open_sew : ℕ → ℕ → Bool
+admit_open_sew (suc zero) (suc _) = true
+admit_open_sew _ _ = false
+
+pub sew_open_shell_connected_admission :
+    (comps matched : ℕ) → comps ≡ 1 → 1 ≤ matched → admit_open_sew comps matched ≡ true
+unfolding admit_open_sew
+sew_open_shell_connected_admission (suc zero) (suc _) _ _ = refl
+sew_open_shell_connected_admission zero _ hc _ = grind
+sew_open_shell_connected_admission (suc (suc _)) _ hc _ = grind
+sew_open_shell_connected_admission (suc zero) zero _ hm = grind
+
+pub sew_open_shell_disconnected_refused :
+    (comps matched : ℕ) → 2 ≤ comps → admit_open_sew comps matched ≡ false
+unfolding admit_open_sew
+sew_open_shell_disconnected_refused zero _ h = grind
+sew_open_shell_disconnected_refused (suc zero) _ h = grind
+sew_open_shell_disconnected_refused (suc (suc _)) _ _ = refl
+
+-- SubD self-intersection witness soundness (`subd.ts` / `subd-nurbs-bridge.ts` #5285):
+-- any positive intersection witness count (`1 ≤ hits`) deterministically triggers the
+-- `SELF_INTERSECTING_SUBD_SHELL` diagnostic flag (and strict-mode refusal).
+pub subd_self_int_flagged : ℕ → Bool
+subd_self_int_flagged zero = false
+subd_self_int_flagged (suc _) = true
+
+pub subd_self_intersection_witness_sound :
+    (hits : ℕ) → 1 ≤ hits → subd_self_int_flagged hits ≡ true
+unfolding subd_self_int_flagged
+subd_self_intersection_witness_sound zero h = grind
+subd_self_intersection_witness_sound (suc _) _ = refl
