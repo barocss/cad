@@ -280,6 +280,7 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
         return;
       case 'extrude':
       case 'thin-extrude':
+      case 'revolve':
         if (node.op && node.op !== 'new' && node.target) addConsumed(node.target);
         return;
       case 'library':

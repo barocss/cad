@@ -1,5 +1,5 @@
 // Sketch-driven solid operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
-import { BrepError, checkBrep, type Brep, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, type Brep, checkBrepStrict } from '../brep/brep-core.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bindAuthoredPrismaticCircle } from '../brep/authored-circle-nominal.js';
@@ -399,6 +399,11 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       const from = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
       const draft = f.draft === undefined ? 0 : f.draft as unknown;
       if (typeof draft !== 'number' || !Number.isFinite(draft) || !(Math.abs(draft) < 89)) fail('INPUT', 'draft must be a number of degrees below 89 in size');
+      const rawDir = f.direction;
+      if (rawDir !== undefined && rawDir !== 1 && rawDir !== -1) {
+        fail('INPUT', 'extrude.direction must be 1 or -1');
+      }
+      const direction = rawDir as (1 | -1 | undefined);
 
       const hasTermination = f.to !== undefined || f.fromObject !== undefined || (f.op !== undefined && f.op !== 'new') || f.target !== undefined;
       if (hasTermination) {
@@ -407,11 +412,6 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           fail('INPUT', 'extrude.op must be new, join, cut, or intersect');
         }
         const op = rawOp as 'new' | 'join' | 'cut' | 'intersect';
-        const rawDir = f.direction;
-        if (rawDir !== undefined && rawDir !== 1 && rawDir !== -1) {
-          fail('INPUT', 'extrude.direction must be 1 or -1');
-        }
-        const direction = rawDir as (1 | -1 | undefined);
         const hOpt = f.height === undefined ? undefined : dim(f.height as CadPartDim, 'height');
         if (f.to === undefined && (hOpt === undefined || Math.abs(hOpt) < 1e-6)) {
           fail('PARAMETER', 'height must be at least 1e-6 mm in magnitude when to is not specified');
@@ -472,8 +472,9 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         };
       }
 
-      const h = dim(f.height as CadPartDim, 'height');
-      if (Math.abs(h) < 1e-6) fail('PARAMETER', 'height must be at least 1e-6 mm in magnitude');
+      const rawH = dim(f.height as CadPartDim, 'height');
+      if (Math.abs(rawH) < 1e-6) fail('PARAMETER', 'height must be at least 1e-6 mm in magnitude');
+      const h = direction !== undefined ? direction * Math.abs(rawH) : rawH;
       if (draft === 0) return placed(frame, () => {
         const solid = prismaticFromProfile({ outer, ...(regions ? { regions } : {}), ...(holes ? { holes } : {}),
           ...(tags ? { sideTags: tags } : {}), height: Math.abs(h), from: h > 0 ? from : from + h, tag: at });
