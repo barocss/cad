@@ -215,11 +215,15 @@ test('ellipses, quartics, seams and merged faces (brep-core step 8)', () => {
   assert.ok(Math.abs(vol(SI) - steinmetz) < 2e-4 * steinmetz, String(vol(SI)));
   assert.ok(Math.abs(vol(SU) - (1000 * pi - steinmetz)) < 2e-4 * 1000 * pi && Math.abs(vol(SD) - (500 * pi - steinmetz)) < 2e-4 * 500 * pi);
   assert.equal(SD.bodies.length, 2);
-  // Crossing cylinders that stay apart; boxes in contact along a line are two bodies, as lumps apart are (D204: refused
-  // before), each its own edge along the line — 500 + 500 mm³.
+  // Crossing cylinders that stay apart; boxes in contact along a line refuse by default (nonManifold: 'refuse', #4274)
+  // and split into two valid bodies under { nonManifold: 'split' }, each its own edge along the line — 500 + 500 mm³.
   const apart = booleanAnalytic(cylinder('z', [0, 0], 2, 0, 10), cylinder('x', [8, 5], 2, -10, 10), 'union');
   assert.equal(checkBrep(apart).valid, true); assert.equal(apart.bodies.length, 2);
-  const edgeTouch = booleanAnalytic(box([0, 0, 0], [10, 10, 5]), box([10, 0, 5], [20, 10, 10]), 'union');
+  assert.throws(
+    () => booleanAnalytic(box([0, 0, 0], [10, 10, 5]), box([10, 0, 5], [20, 10, 10]), 'union'),
+    err => err?.code === 'TOPOLOGY' && /has 4 uses/.test(err.message),
+  );
+  const edgeTouch = booleanAnalytic(box([0, 0, 0], [10, 10, 5]), box([10, 0, 5], [20, 10, 10]), 'union', { nonManifold: 'split' });
   assert.equal(checkBrep(edgeTouch, { strict: true }).valid, true); assert.equal(edgeTouch.bodies.length, 2);
   assert.ok(Math.abs(vol(edgeTouch) - 1000) < 1e-9 * 1000, String(vol(edgeTouch)));
   // Coplanar neighbours are one face: two overlapping slabs of one height give 1 top, 1 bottom, 8 sides.

@@ -107,3 +107,22 @@ test('detectChangedFilesFromGitEnv cleanly skips workflow_dispatch and zero-SHA 
     { files: [], skippedReason: 'no-base-sha' },
   );
 });
+
+test('planChangedTestRuns includes downstream barocss-cad-cli CAE tests when barocss-cad-cae changes (#5333)', () => {
+  const existing = [
+    'packages/barocss-cad-cli/scripts/test.mjs',
+    'packages/barocss-cad-cli/test/fea-mesh-convergence.test.ts',
+    'packages/barocss-cad-cli/test/mcp-cae-tools.test.ts',
+  ];
+  const plans = planChangedTestRuns(
+    ['packages/barocss-cad-cae/src/fea/hex8-solver.ts'],
+    { repoRoot: FAKE_ROOT, exists: makeExists(existing), nodeBin: 'node' },
+  );
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0].pkgDir, 'barocss-cad-cli');
+  assert.deepEqual(plans[0].args, [
+    'scripts/test.mjs',
+    'fea-mesh-convergence.test.ts',
+    'mcp-cae-tools.test.ts',
+  ]);
+});
