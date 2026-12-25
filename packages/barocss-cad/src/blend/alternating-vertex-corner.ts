@@ -17,7 +17,7 @@ import {
 import { analyticSphere } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
-import { makeCurve, makeSurface, validateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, makeCurve, makeSurface, validateCurve, validateSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import {
   add,
@@ -414,6 +414,131 @@ function buildCanalSurface(
     a0: arc60Pts[0],
     a1: arc60Pts[2],
   };
+}
+
+type Pt2 = readonly [number, number];
+
+function pointToSegDistSq2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  const ex = px - (ax + t * dx);
+  const ey = py - (ay + t * dy);
+  return ex * ex + ey * ey;
+}
+
+function pointInPoly2D(px: number, py: number, poly: readonly Pt2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function segmentsIntersect2D(a: Pt2, b: Pt2, c: Pt2, d: Pt2): boolean {
+  const orient = (p: Pt2, q: Pt2, r: Pt2) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const onSeg = (p: Pt2, q: Pt2, r: Pt2) =>
+    q[0] <= Math.max(p[0], r[0]) + 1e-9 && q[0] >= Math.min(p[0], r[0]) - 1e-9
+    && q[1] <= Math.max(p[1], r[1]) + 1e-9 && q[1] >= Math.min(p[1], r[1]) - 1e-9;
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  if ((o1 > 1e-12 && o2 < -1e-12 || o1 < -1e-12 && o2 > 1e-12)
+    && (o3 > 1e-12 && o4 < -1e-12 || o3 < -1e-12 && o4 > 1e-12)) {
+    return true;
+  }
+  if (Math.abs(o1) <= 1e-12 && onSeg(a, c, b)) return true;
+  if (Math.abs(o2) <= 1e-12 && onSeg(a, d, b)) return true;
+  if (Math.abs(o3) <= 1e-12 && onSeg(c, a, d)) return true;
+  if (Math.abs(o4) <= 1e-12 && onSeg(c, b, d)) return true;
+  return false;
+}
+
+/** Verify every inner loop on a trimmed planar face stays strictly inside the trimmed outer loop with > 1e-4 mm clearance. */
+function validatePlanarInnerLoopsContained(
+  planeOrigin: Point,
+  planeNormal: Point,
+  outerEdges: readonly { readonly edge: BrepEdgeInput; readonly sense: 'forward' | 'reversed' }[],
+  innerEdgeLoops: readonly (readonly { readonly edge: BrepEdgeInput; readonly sense: 'forward' | 'reversed' }[])[],
+  faceName: string,
+  radius: number,
+): void {
+  const ref: Point = Math.abs(planeNormal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const uAxis = unitCross(planeNormal, ref);
+  const vAxis = unitCross(planeNormal, uAxis);
+  const proj = (p: Point): Pt2 => [dotSub(p, planeOrigin, uAxis), dotSub(p, planeOrigin, vAxis)];
+
+  const sampleLoop2D = (
+    loopEdges: readonly { readonly edge: BrepEdgeInput; readonly sense: 'forward' | 'reversed' }[],
+  ): Pt2[] => {
+    const pts: Pt2[] = [];
+    for (const { edge, sense } of loopEdges) {
+      const [t0, t1] = curveDomain(edge.curve);
+      const segs = edge.curve.degree === 1 ? 1 : 8;
+      for (let s = 0; s < segs; s++) {
+        const frac = sense === 'forward' ? s / segs : 1 - s / segs;
+        pts.push(proj(evaluateCurve(edge.curve, t0 + frac * (t1 - t0))));
+      }
+    }
+    return pts;
+  };
+
+  const outerPoly = sampleLoop2D(outerEdges);
+  const nOut = outerPoly.length;
+  if (nOut < 3) return;
+  const clearSq = 1e-4 * 1e-4;
+
+  for (const innerEdges of innerEdgeLoops) {
+    const innerPoly = sampleLoop2D(innerEdges);
+    const nIn = innerPoly.length;
+    if (nIn < 2) continue;
+
+    // 1. Every vertex and segment midpoint of the inner loop must be strictly inside outerPoly with > 1e-4 mm clearance.
+    for (let i = 0; i < nIn; i++) {
+      const a = innerPoly[i];
+      const b = innerPoly[(i + 1) % nIn];
+      const mid: Pt2 = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+      for (const q of [a, mid]) {
+        if (!pointInPoly2D(q[0], q[1], outerPoly)) {
+          setbackRefuse(
+            'RADIUS_EXCEEDS_FACE',
+            'GEOMETRY',
+            `face ${faceName}: fillet radius ${+radius.toFixed(4)} mm encroaches on an inner loop (hole)`,
+            makeDiagnostic('RADIUS_EXCEEDS_FACE', [faceName], 'Use a smaller fillet radius so the fillet does not swallow or intersect holes on adjacent faces.', +radius.toFixed(6), undefined, 'mm'),
+          );
+        }
+        for (let j = 0; j < nOut; j++) {
+          const oa = outerPoly[j];
+          const ob = outerPoly[(j + 1) % nOut];
+          if (pointToSegDistSq2D(q[0], q[1], oa[0], oa[1], ob[0], ob[1]) <= clearSq) {
+            setbackRefuse(
+              'RADIUS_EXCEEDS_FACE',
+              'GEOMETRY',
+              `face ${faceName}: fillet radius ${+radius.toFixed(4)} mm reaches within 1e-4 mm of an inner loop (hole)`,
+              makeDiagnostic('RADIUS_EXCEEDS_FACE', [faceName], 'Use a smaller fillet radius so the fillet preserves clearance to holes on adjacent faces.', +radius.toFixed(6), undefined, 'mm'),
+            );
+          }
+        }
+      }
+      // 2. No inner loop segment may intersect any outer loop segment.
+      for (let j = 0; j < nOut; j++) {
+        if (segmentsIntersect2D(a, b, outerPoly[j], outerPoly[(j + 1) % nOut])) {
+          setbackRefuse(
+            'RADIUS_EXCEEDS_FACE',
+            'GEOMETRY',
+            `face ${faceName}: fillet radius ${+radius.toFixed(4)} mm intersects an inner loop (hole)`,
+            makeDiagnostic('RADIUS_EXCEEDS_FACE', [faceName], 'Use a smaller fillet radius so the fillet does not cross holes on adjacent faces.', +radius.toFixed(6), undefined, 'mm'),
+          );
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -923,6 +1048,8 @@ export function tryBuildAlternatingCornerSolid(
     const origFace = body.faces[fIdx];
     const faceId = origFace.id;
     const faceLoops: BrepLoopInput[] = [];
+    let outerCoedgesForCheck: { readonly edge: BrepEdgeInput; readonly sense: 'forward' | 'reversed' }[] | null = null;
+    const innerCoedgesForCheck: { readonly edge: BrepEdgeInput; readonly sense: 'forward' | 'reversed' }[][] = [];
 
     for (const origLid of origFace.loops) {
       const origLoop = origLoopById.get(origLid)!;
@@ -1023,7 +1150,23 @@ export function tryBuildAlternatingCornerSolid(
         }
       }
 
+      if (origLoop.kind === 'outer') outerCoedgesForCheck = newCoedges;
+      else innerCoedgesForCheck.push(newCoedges);
       faceLoops.push(makeLoopInput(origLoop.kind, newCoedges));
+    }
+
+    if (outerCoedgesForCheck && innerCoedgesForCheck.length > 0) {
+      const fg = ctx.geom(faceId);
+      if (fg.kind === 'plane') {
+        validatePlanarInnerLoopsContained(
+          fg.o,
+          fg.n,
+          outerCoedgesForCheck,
+          innerCoedgesForCheck,
+          origFace.name ?? faceId,
+          radius,
+        );
+      }
     }
 
     facesAll.push({

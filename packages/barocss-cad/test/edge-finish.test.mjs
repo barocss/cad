@@ -528,3 +528,45 @@ test('Teddy Bear 6-valent alternating corner fillet: adversarial rotated/off-ori
     assert.ok(Math.abs(volume(out) - refVol) < 1e-2, `half-cell ${sol}: vol ${volume(out)} vs ${refVol}`);
   }
 });
+
+test('Teddy Bear 6-valent alternating corner fillet: Pillar 1 inner-loop (through-hole) containment guard', () => {
+  const teddy = makeTeddyBearSolid(10, 10, 10, 10);
+  const makeHoleTool = (x0, y0, x1, y1, tag) => {
+    const b = brepFromPrismatic(prismaticFromProfile({ outer: rect(x0, y0, x1, y1), height: 14, tag }), { id: tag });
+    return transformBrep(b, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, -12] });
+  };
+
+  // (a) Separated through-hole [4..7, -7..-4] on b1.top (well inside trimmed outer loop y in [-10, -1]):
+  //     must succeed for both 'hollow' and 'raised', preserving inner loops and strict validity.
+  const separated = booleanAnalytic(teddy, makeHoleTool(4, -7, 7, -4, 'h_sep'), 'difference');
+  const sepEdges = sixEdgesAtCorner(separated);
+  const origInnerLoops = separated.loops.filter(l => l.kind === 'inner').length;
+  assert.ok(origInnerLoops >= 2, `expected >= 2 inner loops on through-hole Teddy Bear, got ${origInnerLoops}`);
+  for (const sol of ['hollow', 'raised']) {
+    const out = finishBrepEdges(separated, sepEdges, 1, 'fillet', `sep_${sol}`, { cornerSolution: sol });
+    const chk = checkBrep(out, { strict: true });
+    assert.equal(chk.valid, true, `separated hole ${sol}: ${chk.issues.join('; ')}`);
+    assert.equal(out.loops.filter(l => l.kind === 'inner').length, origInnerLoops, `separated hole ${sol}: preserves inner loops`);
+    assert.ok(watertight(out), `separated hole ${sol}: watertight`);
+  }
+
+  // (b) Swallowed through-hole [3..6, -0.8..-0.2] completely inside the R=1 fillet strip (y in [-1, 0]):
+  //     must refuse cleanly with RADIUS_EXCEEDS_FACE (never emit orphan inner loop outside trimmed outer loop).
+  const swallowed = booleanAnalytic(teddy, makeHoleTool(3, -0.8, 6, -0.2, 'h_swal'), 'difference');
+  const swalEdges = sixEdgesAtCorner(swallowed);
+  assert.throws(
+    () => finishBrepEdges(swallowed, swalEdges, 1, 'fillet', 'swal_refuse', { cornerSolution: 'hollow' }),
+    err => err instanceof BrepError && err.code === 'GEOMETRY' && err.message.includes('[RADIUS_EXCEEDS_FACE]'),
+    'swallowed through-hole must refuse with RADIUS_EXCEEDS_FACE',
+  );
+
+  // (c) Straddling through-hole [3..6, -1.5..-0.5] crossing the R=1 fillet contact line (y = -1):
+  //     must refuse cleanly with RADIUS_EXCEEDS_FACE.
+  const straddling = booleanAnalytic(teddy, makeHoleTool(3, -1.5, 6, -0.5, 'h_strad'), 'difference');
+  const stradEdges = sixEdgesAtCorner(straddling);
+  assert.throws(
+    () => finishBrepEdges(straddling, stradEdges, 1, 'fillet', 'strad_refuse', { cornerSolution: 'raised' }),
+    err => err instanceof BrepError && err.code === 'GEOMETRY' && err.message.includes('[RADIUS_EXCEEDS_FACE]'),
+    'straddling through-hole must refuse with RADIUS_EXCEEDS_FACE',
+  );
+});
