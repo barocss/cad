@@ -80,6 +80,39 @@ export const SketchProjectedRefSchema = z.object({
   broken: z.boolean().optional(),
 }).strict();
 
+export const SketchLinearPatternGroupSchema = z.object({
+  kind: z.literal('linear'),
+  id: z.string().min(1).max(40),
+  sourceShapeIds: z.array(z.string().min(1)).min(1),
+  count1: z.number().int().min(1).max(64),
+  spacing1: FiniteNumberSchema,
+  angle1Deg: FiniteNumberSchema,
+  count2: z.number().int().min(1).max(64),
+  spacing2: FiniteNumberSchema,
+  angle2Deg: FiniteNumberSchema,
+  skipIndices: z.array(z.number().int().min(1)).optional(),
+  generatedShapeIds: z.array(z.string().min(1)),
+}).strict();
+
+export const SketchCircularPatternGroupSchema = z.object({
+  kind: z.literal('circular'),
+  id: z.string().min(1).max(40),
+  sourceShapeIds: z.array(z.string().min(1)).min(1),
+  center: Vec2Schema,
+  count: z.number().int().min(2).max(64),
+  totalAngleDeg: FiniteNumberSchema,
+  equalSpacing: z.boolean(),
+  stepAngleDeg: FiniteNumberSchema.optional(),
+  rotateInstances: z.boolean(),
+  skipIndices: z.array(z.number().int().min(1)).optional(),
+  generatedShapeIds: z.array(z.string().min(1)),
+}).strict();
+
+export const SketchPatternGroupSchema = z.discriminatedUnion('kind', [
+  SketchLinearPatternGroupSchema,
+  SketchCircularPatternGroupSchema,
+]);
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
@@ -89,6 +122,7 @@ const OnPlaneFields = {
   texts: z.array(SketchTextItemSchema).optional(),
   offsets: z.array(SketchOffsetSpecSchema).max(64).optional(),
   offsetSeq: NonNegativeIntSchema.optional(),
+  patterns: z.array(SketchPatternGroupSchema).max(64).optional(),
   projectedRefs: z.array(SketchProjectedRefSchema).max(256).optional(),
   sideTags: z.object({
     outer: z.array(z.string()),

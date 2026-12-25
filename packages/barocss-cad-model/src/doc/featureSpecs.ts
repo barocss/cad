@@ -257,4 +257,4 @@ export const PROFILE: Record<string, Spec> = {
   },
   text: { texts: 'any' },
 };
-export const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'texts?': 'any', 'sideTags?': 'any' };
+export const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'texts?': 'any', 'sideTags?': 'any', 'patterns?': 'any' };

@@ -69,6 +69,7 @@ export {
 } from './engine/part';
 export * from './sketch/clipboard';
 export * from './sketch/circularPattern';
+export * from './sketch/associativePattern';
 export * from './sketch/parametricConstraints';
 export * from './sketch/masterSketch';
 export {
@@ -101,4 +102,5 @@ export * from './sketch/sketchGraphMigration';
 export * from './sketch/regionRefRematch';
 export * from './sketch/planarLoops3d';
 export * from './sketch/parametricProfiles';
+export type { Pt2 } from './sketch/associativePattern';
 export * from './frames/sketch3dCurves';

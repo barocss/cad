@@ -42,6 +42,7 @@ export type {
   P3,
   ParametricSketchProfileKind,
   ParametricSketchProfileSpec,
+  Pt2,
   Sketch3DArcEntity,
   Sketch3DAxis,
   Sketch3DConstraint,
@@ -53,7 +54,10 @@ export type {
   Sketch3DPointEntity,
   Sketch3DSnapRef,
   Sketch3DSplineEntity,
+  SketchCircularPatternGroup,
+  SketchLinearPatternGroup,
   SketchParametricProfileMeta,
+  SketchPatternGroup,
 } from './sketchTypes';
 
 export interface DerivedTransform {
