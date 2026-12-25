@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BarocssError,
+  BrepError,
   CadOperationAbortError,
   emptyCadPart,
   evaluateCadPart,
@@ -11,6 +12,7 @@ import {
   importStepAssembly,
   isAbortError,
   outputOf,
+  shellSolidResilient,
   STEP_IDENTITY_PLACEMENT,
 } from '../dist/index.js';
 
@@ -177,4 +179,77 @@ test('#5303/#5295 withOperationDeadline: budget aborts cooperative checkpoints, 
   // Non-finite budget means unbounded (never expires).
   assert.equal(withOperationDeadline(Number.POSITIVE_INFINITY, d => (spin(2), d.expired())), false);
   assert.equal(withOperationDeadline(Number.NaN, d => d.expired()), false);
+});
+
+test('#5334 shellSolidResilient surfaces mid-operation AbortSignal (including Route 7 equation-curve) as AbortError, never BrepError', async () => {
+  const { withOperationCancel } = await import('../dist/core/cancel.js');
+  const eqDoc = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      {
+        id: 's',
+        kind: 'sketch',
+        profile: 'equation-curve',
+        mode: 'parametric',
+        xExpr: '20 * cos(t)',
+        yExpr: '14 * sin(t)',
+        tMin: 0,
+        tMax: Math.PI,
+        rangeUnit: 'rad',
+        samples: 24,
+        close: 'chord',
+      },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 18 },
+    ],
+  });
+  const body = outputOf(eqDoc, 'e').brep;
+  const openFaces = ['e.top', 'e.side0'];
+
+  // Baseline: confirm this equation-curve extrusion resolves via Route 7 (prismatic-section-erode)
+  // and measure total cooperative cancel-checkpoint reads across the run.
+  let totalChecks = 0;
+  const countingSignal = {
+    get aborted() {
+      totalChecks += 1;
+      return false;
+    },
+    reason: undefined,
+  };
+  const baseline = withOperationCancel({ signal: countingSignal }, () =>
+    shellSolidResilient(body, { thicknessMM: 2, openFaces }),
+  );
+  assert.equal(baseline.routeUsed, 'prismatic-section-erode');
+  assert.ok(totalChecks >= 4, `expected multiple cooperative cancel checkpoints, saw ${totalChecks}`);
+
+  // Abort mid-operation inside Route 7 (near the tail of the run where Route 7 executes)
+  // and also earlier in the ladder; all must surface as AbortError, never wrapped in BrepError.
+  for (const frac of [0.25, 0.75, 0.95]) {
+    const triggerAt = Math.max(2, Math.floor(totalChecks * frac));
+    const ac = new AbortController();
+    let reads = 0;
+    const midSignal = {
+      get aborted() {
+        reads += 1;
+        if (reads === triggerAt && !ac.signal.aborted) {
+          ac.abort(`mid-shell abort at check ${triggerAt}`);
+        }
+        return ac.signal.aborted;
+      },
+      get reason() {
+        return ac.signal.reason;
+      },
+    };
+    assert.throws(
+      () => withOperationCancel({ signal: midSignal }, () =>
+        shellSolidResilient(body, { thicknessMM: 2, openFaces }),
+      ),
+      err =>
+        isAbortError(err)
+        && err instanceof CadOperationAbortError
+        && !(err instanceof BrepError)
+        && err.name === 'AbortError'
+        && err.code === 'ABORT_ERR'
+        && err.message.includes(`mid-shell abort at check ${triggerAt}`),
+    );
+  }
 });

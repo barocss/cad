@@ -1907,6 +1907,7 @@ function filletEdgesResilientWithin(
         };
       }
     } catch (err) {
+      if (isAbortError(err)) throw err;
       lastError = err;
     }
   }
@@ -1948,6 +1949,7 @@ function filletEdgesResilientWithin(
         };
       }
     } catch (err) {
+      if (isAbortError(err)) throw err;
       lastError = err;
     }
   }
@@ -2018,6 +2020,7 @@ function filletEdgesResilientWithin(
         });
         for (let k = 0; k < waveTargets.length; k++) appliedWaveEdges.push(waveTargets[k]);
       } catch (err) {
+        if (isAbortError(err)) throw err;
         lastError = err;
         wavesOk = false;
         break;

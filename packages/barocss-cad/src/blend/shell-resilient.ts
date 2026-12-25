@@ -1291,6 +1291,7 @@ function shellSolidResilientWithin(
   }
 
   if (!brep) {
+    if (isAbortError(lastError)) throw lastError;
     if (lastError instanceof BrepError) throw lastError;
     throw new BrepError(
       'GEOMETRY',
@@ -1340,7 +1341,10 @@ function shellSolidResilientWithin(
             }
           }
         }
-      } catch { /* fall through to explicit structured refusal */ }
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        /* fall through to explicit structured refusal */
+      }
 
       if (recovered) {
         brep = recovered;
