@@ -724,16 +724,25 @@ function validateAndBuildPatternGroup(
   return { ok: true, group };
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isGeneratedInstanceIdOfPattern(shapeId: string, patternId: string): boolean {
+  const re = new RegExp(`^pat_${escapeRegExp(patternId)}_\\d+_\\d+(?:_[sc]\\d+)?$`);
+  return re.test(shapeId);
+}
+
 function ownerPatternIdOfShape(
   shapeId: string,
   generatedByPattern: ReadonlyMap<string, string>,
-  knownPatternIds: ReadonlySet<string>,
+  unpopulatedPatternIds: ReadonlySet<string>,
 ): string | undefined {
   const direct = generatedByPattern.get(shapeId);
   if (direct) return direct;
   if (!shapeId.startsWith('pat_')) return undefined;
-  for (const pid of knownPatternIds) {
-    if (shapeId.startsWith(`pat_${pid}_`)) return pid;
+  for (const pid of unpopulatedPatternIds) {
+    if (isGeneratedInstanceIdOfPattern(shapeId, pid)) return pid;
   }
   return undefined;
 }
@@ -747,14 +756,17 @@ interface TopologicalPlan {
 
 function planTopologicalOrder(patterns: readonly SketchPatternGroup[]): TopologicalPlan {
   const byId = new Map<string, SketchPatternGroup>();
-  const knownIds = new Set<string>();
+  const unpopulatedPatternIds = new Set<string>();
   const generatedByPattern = new Map<string, string>();
 
   for (const p of patterns) {
     byId.set(p.id, p);
-    knownIds.add(p.id);
-    for (const gid of p.generatedShapeIds) {
-      generatedByPattern.set(gid, p.id);
+    if (p.generatedShapeIds.length === 0) {
+      unpopulatedPatternIds.add(p.id);
+    } else {
+      for (const gid of p.generatedShapeIds) {
+        generatedByPattern.set(gid, p.id);
+      }
     }
   }
 
@@ -771,7 +783,7 @@ function planTopologicalOrder(patterns: readonly SketchPatternGroup[]): Topologi
   let hasSelfCycle = false;
   for (const p of patterns) {
     for (const srcId of p.sourceShapeIds) {
-      const owner = ownerPatternIdOfShape(srcId, generatedByPattern, knownIds);
+      const owner = ownerPatternIdOfShape(srcId, generatedByPattern, unpopulatedPatternIds);
       if (!owner) continue;
       if (owner === p.id) {
         hasSelfCycle = true;
@@ -1055,9 +1067,8 @@ export function createAssociativeSketchPattern(
   if (!resolved.ok) return resolved;
 
   // Reject patterning a generated instance of the same pattern ID.
-  const selfPrefix = `pat_${patternId}_`;
   for (const srcId of resolved.sourceShapeIds) {
-    if (srcId.startsWith(selfPrefix)) {
+    if (isGeneratedInstanceIdOfPattern(srcId, patternId)) {
       return {
         ok: false,
         code: 'CYCLE_DETECTED',
@@ -1123,9 +1134,8 @@ export function updateAssociativeSketchPattern(
   if (!resolved.ok) return resolved;
 
   const ownGenerated = new Set(current.generatedShapeIds);
-  const selfPrefix = `pat_${patternId}_`;
   for (const srcId of resolved.sourceShapeIds) {
-    if (ownGenerated.has(srcId) || srcId.startsWith(selfPrefix)) {
+    if (ownGenerated.has(srcId) || isGeneratedInstanceIdOfPattern(srcId, patternId)) {
       return {
         ok: false,
         code: 'CYCLE_DETECTED',

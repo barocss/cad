@@ -12,8 +12,10 @@ import {
   massPropertiesOf,
   outputOf,
 } from '@barocss/cad';
+import { checkNode } from '../src/chat/features';
 import { emptyDoc, withNode, type SketchNode } from '../src/doc';
 import { evaluateDoc, toPartDocument } from '../src/engine';
+import { safeParseCoreModelNode } from '../src/schema';
 import {
   associativePatternInstanceId,
   createAssociativeSketchPattern,
@@ -735,4 +737,117 @@ test('end-to-end 3D extrude after syncAssociativeSketchPatterns reflects exact v
 
   // Exact volume delta = 4 * pi * (5^2 - 3^2) * 10 = 640 * pi mm^3
   expectClose(volR3 - volR5, 4 * Math.PI * (25 - 9) * extrudeH, 1e-3, 'exact 3 -> 5 mm hole volume delta');
+});
+
+// ---------------------------------------------------------------------------
+// 6. Critic Regression Guards: CoreModelNodeSchema/checkNode Parity & Prefix Collision
+// ---------------------------------------------------------------------------
+
+test('SketchNode.patterns is preserved by CoreModelNodeSchema and accepted by checkNode', () => {
+  const shapes = withIds([
+    { kind: 'rectangle', a: [0, 0], b: [100, 100] },
+    { kind: 'circle', c: [75, 50], r: 3 },
+  ]);
+  const holeId = shapes[1].ids![0];
+
+  const circ = createAssociativeSketchPattern(shapes, [], {
+    id: 'bolts4',
+    kind: 'circular',
+    sourceShapeIds: [holeId],
+    center: [50, 50],
+    count: 4,
+    totalAngleDeg: 360,
+  });
+  assert.equal(circ.ok, true);
+  if (!circ.ok) return;
+
+  const lin = createAssociativeSketchPattern(circ.shapes, circ.patterns, {
+    id: 'row2',
+    kind: 'linear',
+    sourceShapeIds: [holeId],
+    count1: 2,
+    spacing1: 12,
+    angle1Deg: 90,
+  });
+  assert.equal(lin.ok, true);
+  if (!lin.ok) return;
+
+  const sketchNode: SketchNode = {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [0, 0],
+    max: [100, 100],
+    patterns: lin.patterns,
+  };
+
+  const parsed = safeParseCoreModelNode(sketchNode);
+  assert.equal(parsed.success, true, `safeParseCoreModelNode failed: ${!parsed.success ? parsed.error.message : ''}`);
+  if (!parsed.success) return;
+  const parsedSketch = parsed.data as SketchNode;
+  assert.equal(parsedSketch.patterns?.length, 2, 'CoreModelNodeSchema must preserve SketchNode.patterns');
+  assert.deepEqual(parsedSketch.patterns, lin.patterns);
+
+  assert.equal(checkNode(sketchNode, [], {}), null, 'checkNode must accept SketchNode with patterns');
+});
+
+test('pattern ID underscore prefix collision: p1 does not misattribute exploded p1_2 instance (pat_p1_2_1_0)', () => {
+  const base = withIds([
+    { kind: 'circle', c: [0, 0], r: 4 },
+  ]);
+  const seedId = base[0].ids![0];
+
+  // Create p1_2 -> generates pat_p1_2_1_0 at [20, 0], then explode p1_2 so pat_p1_2_1_0 is independent.
+  const created = createAssociativeSketchPattern(base, [], {
+    id: 'p1_2',
+    kind: 'linear',
+    sourceShapeIds: [seedId],
+    count1: 2,
+    spacing1: 20,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+
+  const explodedId = associativePatternInstanceId('p1_2', 1, 0);
+  assert.equal(explodedId, 'pat_p1_2_1_0');
+
+  const exploded = explodeAssociativeSketchPattern(created.shapes, created.patterns, 'p1_2');
+  assert.equal(exploded.exploded, true);
+  assert.equal(exploded.patterns.length, 0);
+
+  // Creating pattern "p1" sourcing exploded "pat_p1_2_1_0" MUST NOT falsely trigger CYCLE_DETECTED!
+  const p1 = createAssociativeSketchPattern(exploded.shapes, exploded.patterns, {
+    id: 'p1',
+    kind: 'linear',
+    sourceShapeIds: [explodedId],
+    count1: 3,
+    spacing1: 15,
+    angle1Deg: 90,
+  });
+  assert.equal(p1.ok, true, !p1.ok ? `unexpected refusal: ${p1.code} ${p1.reason}` : '');
+  if (!p1.ok) return;
+  assert.equal(p1.patterns.length, 1);
+  assert.deepEqual(p1.patterns[0].sourceShapeIds, [explodedId]);
+  assert.deepEqual(p1.patterns[0].generatedShapeIds, ['pat_p1_1_0', 'pat_p1_2_0']);
+
+  // Sync keeps p1 alive and accurately positioned
+  const synced = syncAssociativeSketchPatterns(p1.shapes, p1.patterns);
+  assert.deepEqual(synced.prunedPatternIds, []);
+  assert.equal(synced.patterns.length, 1);
+  const inst2 = synced.shapes.find((s) => s.ids?.[0] === 'pat_p1_2_0');
+  assert.ok(inst2 && inst2.kind === 'circle');
+  expectClose(inst2.c[0], 20, 1e-9);
+  expectClose(inst2.c[1], 30, 1e-9);
+
+  // Updating p1 to keep referencing pat_p1_2_1_0 succeeds, while referencing its own pat_p1_1_0 is still rejected!
+  const okUpdate = updateAssociativeSketchPattern(synced.shapes, synced.patterns, 'p1', {
+    sourceShapeIds: [explodedId],
+    count1: 2,
+  });
+  assert.equal(okUpdate.ok, true);
+
+  const selfCycle = updateAssociativeSketchPattern(synced.shapes, synced.patterns, 'p1', {
+    sourceShapeIds: ['pat_p1_1_0'],
+  });
+  assert.equal(selfCycle.ok, false);
+  if (!selfCycle.ok) assert.equal(selfCycle.code, 'CYCLE_DETECTED');
 });
