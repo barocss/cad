@@ -60,6 +60,74 @@ function segmentHitsBox(a: PipeVec3, b: PipeVec3, box: PipeObstacleBox, pad: num
   return true;
 }
 
+function segmentToSegmentDist3(a0: PipeVec3, a1: PipeVec3, b0: PipeVec3, b1: PipeVec3): number {
+  const u: PipeVec3 = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]];
+  const v: PipeVec3 = [b1[0] - b0[0], b1[1] - b0[1], b1[2] - b0[2]];
+  const w: PipeVec3 = [a0[0] - b0[0], a0[1] - b0[1], a0[2] - b0[2]];
+  const a = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+  const b = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const c = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  const d = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+  const e = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+  const D = a * c - b * b;
+  let sN: number, sD = D;
+  let tN: number, tD = D;
+  const EPS = 1e-10;
+  if (D < EPS) {
+    sN = 0; sD = 1; tN = e; tD = c;
+  } else {
+    sN = b * e - c * d;
+    tN = a * e - b * d;
+    if (sN < 0) { sN = 0; tN = e; tD = c; }
+    else if (sN > sD) { sN = sD; tN = e + b; tD = c; }
+  }
+  if (tN < 0) {
+    tN = 0;
+    if (-d < 0) sN = 0;
+    else if (-d > a) sN = sD;
+    else { sN = -d; sD = a; }
+  } else if (tN > tD) {
+    tN = tD;
+    if (-d + b < 0) sN = 0;
+    else if (-d + b > a) sN = sD;
+    else { sN = -d + b; sD = a; }
+  }
+  const sc = Math.abs(sN) < EPS ? 0 : sN / sD;
+  const tc = Math.abs(tN) < EPS ? 0 : tN / tD;
+  return Math.hypot(
+    w[0] + sc * u[0] - tc * v[0],
+    w[1] + sc * u[1] - tc * v[1],
+    w[2] + sc * u[2] - tc * v[2],
+  );
+}
+
+function pointToSegmentDist3(p: PipeVec3, a: PipeVec3, b: PipeVec3): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  if (lenSq <= 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1], p[2] - a[2]);
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy + (p[2] - a[2]) * dz) / lenSq));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy), p[2] - (a[2] + t * dz));
+}
+
+function polylineLengthMM(pts: readonly PipeVec3[]): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    sum += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]);
+  }
+  return sum;
+}
+
+function computeDarcyFrictionFactor(Re: number, relRoughness: number): number {
+  if (Re < 2300) {
+    return 64 / Math.max(Re, 1e-6);
+  }
+  // Haaland explicit approximation to Colebrook-White (accurate within ~1.4% across turbulent Re & eps/D)
+  const epsOverD = Math.max(0, Math.min(0.5, relRoughness));
+  const inner = Math.pow(epsOverD / 3.7, 1.11) + 6.9 / Re;
+  const invSqrtF = -1.8 * Math.log10(Math.min(0.95, Math.max(1e-15, inner)));
+  return 1 / (invSqrtF * invSqrtF);
+}
+
 function polylineCollisionFree(pts: readonly PipeVec3[], obstacles: readonly PipeObstacleBox[], pad: number): boolean {
   for (let i = 0; i < pts.length - 1; i++) {
     for (const obs of obstacles) {
@@ -81,6 +149,7 @@ export function routePipe3D(
     readonly obstacles?: readonly PipeObstacleBox[];
     readonly flowVelocityMPerS?: number;
     readonly fluidDensityKgPerM3?: number;
+    readonly dynamicViscosityPaS?: number;
   } = {},
 ): PipeRouteResult {
   assertAllFiniteFields(start, 'routePipe3D.start');
@@ -98,23 +167,82 @@ export function routePipe3D(
   }
   const v = options.flowVelocityMPerS ?? 1.5;
   const rho = options.fluidDensityKgPerM3 ?? 998;
+  const mu = options.dynamicViscosityPaS ?? 1.002e-3;
   assertPositive(v, 'options.flowVelocityMPerS');
   assertPositive(rho, 'options.fluidDensityKgPerM3');
+  assertPositive(mu, 'options.dynamicViscosityPaS');
 
   const obstacles = options.obstacles ?? [];
   const pad = spec.nominalDiameterMM * 0.5 + 2.0;
 
-  // Candidate orthogonal L/Z paths and an elevated Z-detour over obstacles
-  const maxObsZ = obstacles.reduce((m, o) => Math.max(m, o.maxMM[2]), Math.max(start[2], end[2])) + pad + 20;
-  const candidates: PipeVec3[][] = [
+  // Direct orthogonal L-paths (tried first in priority order)
+  const directCandidates: PipeVec3[][] = [
     [start, [end[0], start[1], start[2]], [end[0], end[1], start[2]], end],
     [start, [start[0], end[1], start[2]], [end[0], end[1], start[2]], end],
     [start, [start[0], start[1], end[2]], [end[0], start[1], end[2]], end],
-    [start, [start[0], start[1], maxObsZ], [end[0], start[1], maxObsZ], [end[0], end[1], maxObsZ], end],
   ];
 
-  // Deduplicate zero-length consecutive points for every candidate (including fallback) (#4517)
-  const cleanCandidates = candidates.map((cand) => {
+  // Obstacle-avoiding detours: global & per-obstacle ±Y, ±X, ±Z planes
+  const detourCandidates: PipeVec3[][] = [];
+  if (obstacles.length > 0) {
+    const zHighPlanes = new Set<number>([
+      obstacles.reduce((m, o) => Math.max(m, o.maxMM[2]), Math.max(start[2], end[2])) + pad + 20,
+    ]);
+    const zLowPlanes = new Set<number>([
+      obstacles.reduce((m, o) => Math.min(m, o.minMM[2]), Math.min(start[2], end[2])) - pad - 20,
+    ]);
+    const yHighPlanes = new Set<number>([
+      obstacles.reduce((m, o) => Math.max(m, o.maxMM[1]), Math.max(start[1], end[1])) + pad + 20,
+    ]);
+    const yLowPlanes = new Set<number>([
+      obstacles.reduce((m, o) => Math.min(m, o.minMM[1]), Math.min(start[1], end[1])) - pad - 20,
+    ]);
+    const xHighPlanes = new Set<number>([
+      obstacles.reduce((m, o) => Math.max(m, o.maxMM[0]), Math.max(start[0], end[0])) + pad + 20,
+    ]);
+    const xLowPlanes = new Set<number>([
+      obstacles.reduce((m, o) => Math.min(m, o.minMM[0]), Math.min(start[0], end[0])) - pad - 20,
+    ]);
+
+    for (const o of obstacles) {
+      zHighPlanes.add(o.maxMM[2] + pad + 20);
+      zLowPlanes.add(o.minMM[2] - pad - 20);
+      yHighPlanes.add(o.maxMM[1] + pad + 20);
+      yLowPlanes.add(o.minMM[1] - pad - 20);
+      xHighPlanes.add(o.maxMM[0] + pad + 20);
+      xLowPlanes.add(o.minMM[0] - pad - 20);
+    }
+
+    for (const yPlane of [...yHighPlanes, ...yLowPlanes]) {
+      detourCandidates.push([
+        start,
+        [start[0], yPlane, start[2]],
+        [end[0], yPlane, start[2]],
+        [end[0], yPlane, end[2]],
+        end,
+      ]);
+    }
+    for (const xPlane of [...xHighPlanes, ...xLowPlanes]) {
+      detourCandidates.push([
+        start,
+        [xPlane, start[1], start[2]],
+        [xPlane, end[1], start[2]],
+        [xPlane, end[1], end[2]],
+        end,
+      ]);
+    }
+    for (const zPlane of [...zHighPlanes, ...zLowPlanes]) {
+      detourCandidates.push([
+        start,
+        [start[0], start[1], zPlane],
+        [end[0], start[1], zPlane],
+        [end[0], end[1], zPlane],
+        end,
+      ]);
+    }
+  }
+
+  const dedupeCandidate = (cand: PipeVec3[]): PipeVec3[] => {
     const clean: PipeVec3[] = [cand[0]];
     for (let i = 1; i < cand.length; i++) {
       const prev = clean[clean.length - 1];
@@ -123,15 +251,31 @@ export function routePipe3D(
       }
     }
     return clean;
-  });
+  };
 
-  let chosen = cleanCandidates[0];
+  // Deduplicate zero-length consecutive points for every candidate (including fallback) (#4517)
+  const cleanDirect = directCandidates.map(dedupeCandidate);
+  let chosen = cleanDirect[0];
   let collisionFree = false;
-  for (const clean of cleanCandidates) {
+  for (const clean of cleanDirect) {
     if (polylineCollisionFree(clean, obstacles, pad)) {
       chosen = clean;
       collisionFree = true;
       break;
+    }
+  }
+  if (!collisionFree && detourCandidates.length > 0) {
+    let bestLen = Infinity;
+    for (const raw of detourCandidates) {
+      const clean = dedupeCandidate(raw);
+      if (polylineCollisionFree(clean, obstacles, pad)) {
+        const len = polylineLengthMM(clean);
+        if (len < bestLen) {
+          bestLen = len;
+          chosen = clean;
+          collisionFree = true;
+        }
+      }
     }
   }
 
@@ -152,9 +296,12 @@ export function routePipe3D(
     }
   }
 
-  // Darcy-Weisbach pressure drop + minor elbow loss (K = 0.3 per 90° elbow)
-  const innerDiaM = Math.max(1e-3, (spec.nominalDiameterMM - 2 * spec.wallThicknessMM) * 1e-3);
-  const f = 0.02;
+  // Darcy-Weisbach pressure drop using Haaland friction factor from roughnessMM & Re, plus minor elbow loss (K = 0.3)
+  const innerDiaMM = Math.max(1.0, spec.nominalDiameterMM - 2 * spec.wallThicknessMM);
+  const innerDiaM = innerDiaMM * 1e-3;
+  const Re = (rho * v * innerDiaM) / mu;
+  const relRoughness = (spec.roughnessMM ?? 0.045) / innerDiaMM;
+  const f = computeDarcyFrictionFactor(Re, relRoughness);
   const dp = (f * (totalLengthMM * 1e-3 / innerDiaM) + elbowCount * 0.3) * 0.5 * rho * v * v;
 
   return {
@@ -270,17 +417,21 @@ export function routeSkidPipingNetwork(
     if (!route.collisionFree) collisionCount++;
     if (route.pressureDropPa > maxDp) maxDp = route.pressureDropPa;
 
-    // Exact spool cut-length reconciliation: each straight span minus adjacent elbow center-to-end setbacks
+    // Exact spool cut-length reconciliation: require full minBendRadiusMM setback per elbow
     const straightSegs = route.segments.filter(s => s.kind === 'straight');
     const straightCutLengthsMM: number[] = [];
     let fittingTakeOffMM = 0;
     let rawCenterlineSum = 0;
+    let elbowFitOk = true;
     for (let i = 0; i < straightSegs.length; i++) {
       const seg = straightSegs[i];
       rawCenterlineSum += seg.lengthMM;
-      const startSetback = i > 0 ? Math.min(seg.lengthMM * 0.35, br.spec.minBendRadiusMM) : 0;
-      const endSetback = i < straightSegs.length - 1 ? Math.min(seg.lengthMM * 0.35, br.spec.minBendRadiusMM) : 0;
+      const startSetback = i > 0 ? br.spec.minBendRadiusMM : 0;
+      const endSetback = i < straightSegs.length - 1 ? br.spec.minBendRadiusMM : 0;
       const cut = seg.lengthMM - startSetback - endSetback;
+      if (cut < -1e-6) {
+        elbowFitOk = false;
+      }
       straightCutLengthsMM.push(+cut.toFixed(3));
       fittingTakeOffMM += startSetback + endSetback;
     }
@@ -288,8 +439,8 @@ export function routeSkidPipingNetwork(
     const cutLengthErrorMM = +Math.abs(rawCenterlineSum - reconciledLengthMM).toFixed(4);
     if (cutLengthErrorMM > maxCutErr) maxCutErr = cutLengthErrorMM;
 
-    // Verify orthogonal 90° alignment at every elbow & nozzle port
-    let fittingsAligned = route.centerlineMM.length >= 2;
+    // Verify orthogonal 90° alignment at every elbow & nozzle port and valid elbow setback fit
+    let fittingsAligned = route.centerlineMM.length >= 2 && elbowFitOk;
     for (let i = 1; i < route.centerlineMM.length - 1; i++) {
       const a = route.centerlineMM[i - 1], b = route.centerlineMM[i], c = route.centerlineMM[i + 1];
       const v1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -309,10 +460,24 @@ export function routeSkidPipingNetwork(
 
     totalLen += route.totalLengthMM;
     totalMass += massKg;
-    const mid = route.centerlineMM[Math.floor(route.centerlineMM.length / 2)];
-    cogX += mid[0] * massKg;
-    cogY += mid[1] * massKg;
-    cogZ += mid[2] * massKg;
+    // Exact segment-length-weighted midpoint centroid for branch CoG
+    let branchLenSum = 0;
+    let bx = 0, by = 0, bz = 0;
+    for (let k = 0; k < route.centerlineMM.length - 1; k++) {
+      const p0 = route.centerlineMM[k];
+      const p1 = route.centerlineMM[k + 1];
+      const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+      branchLenSum += segLen;
+      bx += segLen * 0.5 * (p0[0] + p1[0]);
+      by += segLen * 0.5 * (p0[1] + p1[1]);
+      bz += segLen * 0.5 * (p0[2] + p1[2]);
+    }
+    const barP: PipeVec3 = branchLenSum > 1e-9
+      ? [bx / branchLenSum, by / branchLenSum, bz / branchLenSum]
+      : route.centerlineMM[0];
+    cogX += barP[0] * massKg;
+    cogY += barP[1] * massKg;
+    cogZ += barP[2] * massKg;
 
     if (br.startFitting !== 'nozzle') addFitting(br.startFitting, br.spec.specId, 1, fittingsAligned);
     addFitting(br.endFitting, br.spec.specId, 1, fittingsAligned);
@@ -330,6 +495,45 @@ export function routeSkidPipingNetwork(
       massKg,
       fittingsAligned,
     });
+  }
+
+  // Inter-branch 3D pipe-to-pipe clash check (exempting intentional tee junctions on the tapped header)
+  const isTeeOnBranch = (teePt: PipeVec3, otherPts: readonly PipeVec3[]): boolean => {
+    for (let k = 0; k < otherPts.length - 1; k++) {
+      if (pointToSegmentDist3(teePt, otherPts[k], otherPts[k + 1]) <= 1e-3) return true;
+    }
+    return false;
+  };
+  for (let i = 0; i < routedBranches.length; i++) {
+    const brA = routedBranches[i];
+    const inA = branches[i];
+    const ptsA = brA.route.centerlineMM;
+    for (let j = i + 1; j < routedBranches.length; j++) {
+      const brB = routedBranches[j];
+      const inB = branches[j];
+      const ptsB = brB.route.centerlineMM;
+      const minCenterDist = 0.5 * (brA.spec.nominalDiameterMM + brB.spec.nominalDiameterMM) + 2.0;
+      const aStartTeeOnB = inA.startFitting === 'tee' && isTeeOnBranch(ptsA[0], ptsB);
+      const aEndTeeOnB = inA.endFitting === 'tee' && isTeeOnBranch(ptsA[ptsA.length - 1], ptsB);
+      const bStartTeeOnA = inB.startFitting === 'tee' && isTeeOnBranch(ptsB[0], ptsA);
+      const bEndTeeOnA = inB.endFitting === 'tee' && isTeeOnBranch(ptsB[ptsB.length - 1], ptsA);
+      let branchClash = false;
+      for (let sa = 0; sa < ptsA.length - 1 && !branchClash; sa++) {
+        for (let sb = 0; sb < ptsB.length - 1; sb++) {
+          // Skip the segment directly incident to an intentional tee tap onto the other branch
+          if (aStartTeeOnB && sa === 0 && pointToSegmentDist3(ptsA[0], ptsB[sb], ptsB[sb + 1]) <= 1e-3) continue;
+          if (aEndTeeOnB && sa === ptsA.length - 2 && pointToSegmentDist3(ptsA[ptsA.length - 1], ptsB[sb], ptsB[sb + 1]) <= 1e-3) continue;
+          if (bStartTeeOnA && sb === 0 && pointToSegmentDist3(ptsB[0], ptsA[sa], ptsA[sa + 1]) <= 1e-3) continue;
+          if (bEndTeeOnA && sb === ptsB.length - 2 && pointToSegmentDist3(ptsB[ptsB.length - 1], ptsA[sa], ptsA[sa + 1]) <= 1e-3) continue;
+          const dist = segmentToSegmentDist3(ptsA[sa], ptsA[sa + 1], ptsB[sb], ptsB[sb + 1]);
+          if (dist < minCenterDist - 1e-6) {
+            branchClash = true;
+            break;
+          }
+        }
+      }
+      if (branchClash) collisionCount++;
+    }
   }
 
   const invM = totalMass > 1e-9 ? 1 / totalMass : 0;

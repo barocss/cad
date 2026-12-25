@@ -175,3 +175,64 @@ test('#5170: composite laminate, pin-jointed draping, and 5-axis swarf entrypoin
   assert.throws(() => simulatePinJointedDraping(null), RangeError);
   assert.throws(() => generateFiveAxisSwarfToolpath(null, null), RangeError);
 });
+
+test('#5167 evaluateCompositeLaminateAbd includes Qbar16/Qbar26 coupling, full 6x6 compliance inversion, and exact balanced/symmetric invariants', () => {
+  const cfrp = { e1MPa: 135000, e2MPa: 10000, g12MPa: 5000, nu12: 0.3 };
+
+  // 1) Unidirectional [30]_4: exact off-axis Ex(30 deg) = 21238.9 MPa, unbalanced
+  const uni30 = evaluateCompositeLaminateAbd([
+    { plyId: 'p1', angleDeg: 30, thicknessMM: 1.0, ...cfrp },
+    { plyId: 'p2', angleDeg: 30, thicknessMM: 1.0, ...cfrp },
+    { plyId: 'p3', angleDeg: 30, thicknessMM: 1.0, ...cfrp },
+    { plyId: 'p4', angleDeg: 30, thicknessMM: 1.0, ...cfrp },
+  ]);
+  assert.equal(uni30.balanced, false);
+  assert.equal(uni30.symmetric, true);
+  assert.ok(Math.abs(uni30.effectiveExMPa - 21238.9) < 0.2, `expected Ex=21238.9 MPa, got ${uni30.effectiveExMPa}`);
+
+  // 2) Antisymmetric [+45 / -45] (1 mm each): |B16|=|B26|=31459.7 N, balanced=true, symmetric=false
+  const anti45 = evaluateCompositeLaminateAbd([
+    { plyId: 'p1', angleDeg: 45, thicknessMM: 1.0, ...cfrp },
+    { plyId: 'p2', angleDeg: -45, thicknessMM: 1.0, ...cfrp },
+  ]);
+  assert.equal(anti45.balanced, true);
+  assert.equal(anti45.symmetric, false);
+  assert.ok(Math.abs(anti45.BMaxAbs - 31459.732) < 0.2, `expected BMaxAbs=31459.732 N, got ${anti45.BMaxAbs}`);
+
+  // 3) Unequal-thickness [+45 (1.0 mm), -45 (0.1 mm)] is NOT balanced
+  const unequal45 = evaluateCompositeLaminateAbd([
+    { plyId: 'p1', angleDeg: 45, thicknessMM: 1.0, ...cfrp },
+    { plyId: 'p2', angleDeg: -45, thicknessMM: 0.1, ...cfrp },
+  ]);
+  assert.equal(unequal45.balanced, false);
+  assert.equal(unequal45.symmetric, false);
+
+  // 4) Bi-material hybrid [0_CFRP, 0_GFRP] has non-zero [B] -> symmetric: false
+  const biMat = evaluateCompositeLaminateAbd([
+    { plyId: 'c', angleDeg: 0, thicknessMM: 1.0, e1MPa: 135000, e2MPa: 10000 },
+    { plyId: 'g', angleDeg: 0, thicknessMM: 1.0, e1MPa: 40000, e2MPa: 10000 },
+  ]);
+  assert.equal(biMat.symmetric, false);
+  assert.ok(biMat.BMaxAbs > 47000, `expected BMaxAbs > 47000, got ${biMat.BMaxAbs}`);
+
+  // 5) Physically symmetric [+90, 0, 0, -90] (180-deg fiber periodicity) -> symmetric: true, BMaxAbs = 0
+  const sym90 = evaluateCompositeLaminateAbd([
+    { plyId: 'p1', angleDeg: 90, thicknessMM: 0.5, ...cfrp },
+    { plyId: 'p2', angleDeg: 0, thicknessMM: 0.5, ...cfrp },
+    { plyId: 'p3', angleDeg: 0, thicknessMM: 0.5, ...cfrp },
+    { plyId: 'p4', angleDeg: -90, thicknessMM: 0.5, ...cfrp },
+  ]);
+  assert.equal(sym90.symmetric, true);
+  assert.equal(sym90.balanced, true);
+  assert.equal(sym90.BMaxAbs, 0);
+
+  // 6) Non-finite angleDeg / thermodynamically invalid Poisson ratio refused cleanly
+  assert.throws(
+    () => evaluateCompositeLaminateAbd([{ plyId: 'bad', angleDeg: Number.NaN, thicknessMM: 1.0 }]),
+    RangeError,
+  );
+  assert.throws(
+    () => evaluateCompositeLaminateAbd([{ plyId: 'bad_nu', angleDeg: 0, thicknessMM: 1.0, e1MPa: 10000, e2MPa: 10000, nu12: 1.5 }]),
+    RangeError,
+  );
+});

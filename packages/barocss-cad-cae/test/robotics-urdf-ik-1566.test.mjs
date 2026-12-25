@@ -300,3 +300,87 @@ test('#4038 [P2]: parseUrdfXml round-trips mesh scale & guards non-finite cylind
     'computeUrdfInertialFromBrep must reject zero-mass/empty B-Rep in mass-only physicalOverride',
   );
 });
+
+test('#5171 analyzeRobotSelfCollisionAndTorque detects adjacent-index sibling collisions and uses leaf <collision> geometry', () => {
+  // 1) Bimanual sibling links at adjacent indices (i=1, j=2) crossing at (0.1, 0, 0.5)
+  const bimanual = {
+    name: 'dual_arm',
+    links: [
+      { name: 'torso' },
+      { name: 'left_arm' },
+      { name: 'right_arm' },
+      { name: 'left_tip' },
+      { name: 'right_tip' },
+    ],
+    joints: [
+      { name: 'jL', type: 'revolute', parent: 'torso', child: 'left_arm', origin: { xyz: [0, 0.1, 0.5], rpy: [0, 0, 0] }, axis: [0, 0, 1] },
+      { name: 'jR', type: 'revolute', parent: 'torso', child: 'right_arm', origin: { xyz: [0, -0.1, 0.5], rpy: [0, 0, 0] }, axis: [0, 0, 1] },
+      { name: 'jLt', type: 'fixed', parent: 'left_arm', child: 'left_tip', origin: { xyz: [0.2, -0.2, 0], rpy: [0, 0, 0] } },
+      { name: 'jRt', type: 'fixed', parent: 'right_arm', child: 'right_tip', origin: { xyz: [0.2, 0.2, 0], rpy: [0, 0, 0] } },
+    ],
+  };
+  const biAudit = analyzeRobotSelfCollisionAndTorque(bimanual, {});
+  assert.equal(biAudit.selfCollisionClear, false);
+  assert.ok(Math.abs(biAudit.minClearanceM - (-0.07)) < 1e-4, `expected -0.07 m overlap, got ${biAudit.minClearanceM}`);
+  assert.deepEqual(biAudit.closestPair, ['left_arm', 'right_arm']);
+
+  // 2) 0.80 m leaf forearm <collision> box folded 135 deg directly through base link at [0, 0, 0]
+  const longForearm = {
+    name: 'long_forearm',
+    links: [
+      { name: 'base', collision: { geometry: { kind: 'box', size: [0.3, 0.3, 0.3] } } },
+      { name: 'upper' },
+      { name: 'forearm', collision: { origin: { xyz: [0.4, 0, 0], rpy: [0, 0, 0] }, geometry: { kind: 'box', size: [0.8, 0.08, 0.08] } } },
+    ],
+    joints: [
+      { name: 'j1', type: 'revolute', parent: 'base', child: 'upper', origin: { xyz: [0, 0, 0.4], rpy: [0, 0, 0] }, axis: [0, 1, 0] },
+      { name: 'j2', type: 'revolute', parent: 'upper', child: 'forearm', origin: { xyz: [0.4, 0, 0], rpy: [0, 0, 0] }, axis: [0, 1, 0] },
+    ],
+  };
+  const foldedAudit = analyzeRobotSelfCollisionAndTorque(longForearm, { j1: 0, j2: 2.35619 });
+  assert.equal(foldedAudit.selfCollisionClear, false);
+  assert.ok(foldedAudit.minClearanceM < -0.2, `expected deep collision overlap, got ${foldedAudit.minClearanceM}`);
+  assert.deepEqual(foldedAudit.closestPair, ['base', 'forearm']);
+
+  // 3) Cylinder and sphere <collision> leaf geometry check + clear pose
+  const cylSphereBot = {
+    name: 'cyl_sphere',
+    links: [
+      { name: 'base', collision: { geometry: { kind: 'sphere', radius: 0.15 } } },
+      { name: 'mid' },
+      { name: 'probe', collision: { origin: { xyz: [0, 0, 0.35], rpy: [0, 0, 0] }, geometry: { kind: 'cylinder', radius: 0.04, length: 0.7 } } },
+    ],
+    joints: [
+      { name: 'j1', type: 'revolute', parent: 'base', child: 'mid', origin: { xyz: [0, 0, 0.4], rpy: [0, 0, 0] }, axis: [0, 1, 0] },
+      { name: 'j2', type: 'revolute', parent: 'mid', child: 'probe', origin: { xyz: [0, 0, 0.3], rpy: [0, 0, 0] }, axis: [0, 1, 0] },
+    ],
+  };
+  const upright = analyzeRobotSelfCollisionAndTorque(cylSphereBot, { j1: 0, j2: 0 });
+  assert.equal(upright.selfCollisionClear, true);
+  const inverted = analyzeRobotSelfCollisionAndTorque(cylSphereBot, { j1: 0, j2: Math.PI });
+  assert.equal(inverted.selfCollisionClear, false);
+
+  // 4) Zero-length 2-DOF and 3-DOF industrial spherical wrist clusters do not report false self-collisions
+  const sphericalWrist2 = {
+    name: 'wrist_cluster_2dof',
+    links: [{ name: 'arm' }, { name: 'wrist_mid' }, { name: 'flange' }],
+    joints: [
+      { name: 'w1', type: 'revolute', parent: 'arm', child: 'wrist_mid', origin: { xyz: [0.3, 0, 0] }, axis: [1, 0, 0] },
+      { name: 'w2', type: 'revolute', parent: 'wrist_mid', child: 'flange', origin: { xyz: [0, 0, 0] }, axis: [0, 1, 0] },
+    ],
+  };
+  const wristAudit2 = analyzeRobotSelfCollisionAndTorque(sphericalWrist2, { w1: 0.5, w2: 0.5 });
+  assert.equal(wristAudit2.selfCollisionClear, true);
+
+  const sphericalWrist3 = {
+    name: 'wrist_cluster_3dof',
+    links: [{ name: 'arm' }, { name: 'w1' }, { name: 'w2' }, { name: 'flange' }],
+    joints: [
+      { name: 'j4', type: 'revolute', parent: 'arm', child: 'w1', origin: { xyz: [0.3, 0, 0] }, axis: [1, 0, 0] },
+      { name: 'j5', type: 'revolute', parent: 'w1', child: 'w2', origin: { xyz: [0, 0, 0] }, axis: [0, 1, 0] },
+      { name: 'j6', type: 'revolute', parent: 'w2', child: 'flange', origin: { xyz: [0, 0, 0] }, axis: [1, 0, 0] },
+    ],
+  };
+  const wristAudit3 = analyzeRobotSelfCollisionAndTorque(sphericalWrist3, { j4: 0.4, j5: -0.6, j6: 0.8 });
+  assert.equal(wristAudit3.selfCollisionClear, true);
+});

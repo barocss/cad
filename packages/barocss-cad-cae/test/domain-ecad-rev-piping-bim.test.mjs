@@ -179,21 +179,21 @@ test('#1573 Piping & HVAC auto-routes around obstacles with pressure drop and IS
   const obs = [{ id: 'PUMP-01', minMM: [220, 120, 0], maxMM: [340, 260, 180] }];
   const branches = [];
   for (let i = 0; i < 20; i++) {
-    const y = 30 + (i % 5) * 85;
-    const z = 260 + Math.floor(i / 5) * 90;
+    const y = 30 + (i % 5) * 240;
+    const z = 260 + Math.floor(i / 5) * 200;
     branches.push({
       branchId: `BR-${i + 1}`,
       spoolTag: `SP-${String(i + 1).padStart(2, '0')}`,
       spec: i % 3 === 0 ? STANDARD_PIPE_SPECS['DN50-SCH40'] : i % 3 === 1 ? STANDARD_PIPE_SPECS['DN40-SCH40'] : STANDARD_PIPE_SPECS['DN25-SCH40'],
       start: [0, y, z],
-      end: [620, y + 35, z + 20],
+      end: [620, y + 160, z + 100],
       startFitting: i % 2 === 0 ? 'flange-wn' : 'tee',
       endFitting: 'flange-wn',
     });
   }
   branches.push(
-    { branchId: 'HVAC-01', spoolTag: 'DU-01', spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'], start: [0, 460, 620], end: [620, 460, 620], startFitting: 'flange-wn', endFitting: 'flange-wn' },
-    { branchId: 'HVAC-02', spoolTag: 'DU-02', spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'], start: [300, 460, 620], end: [300, 40, 620], startFitting: 'tee', endFitting: 'flange-wn' },
+    { branchId: 'HVAC-01', spoolTag: 'DU-01', spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'], start: [0, 1200, 1260], end: [620, 1200, 1260], startFitting: 'flange-wn', endFitting: 'flange-wn' },
+    { branchId: 'HVAC-02', spoolTag: 'DU-02', spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'], start: [300, 1200, 1260], end: [300, 40, 1260], startFitting: 'tee', endFitting: 'flange-wn' },
   );
   const net = routeSkidPipingNetwork('SKID-01', branches, obs);
   assert.equal(net.branchCount, 22);
@@ -358,4 +358,94 @@ test('#5183 BIM clash detection includes intra-discipline hard clashes by defaul
     assert.equal(attrs.length, 9, `expected 9 IFC4X3 attributes on ${line}, got ${attrs.length}`);
     assert.equal(attrs[8], '.NOTDEFINED.');
   }
+});
+
+test('#5172 routeSkidPipingNetwork & routePipe3D compute exact CoG, enforce minBendRadiusMM setback, find lateral detours, detect pipe-to-pipe clashes, and apply roughnessMM', () => {
+  // 1) Exact segment-length-weighted midpoint CoG on 1000 mm straight pipe -> [500, 0, 0]
+  const skid1 = routeSkidPipingNetwork('S1', [
+    {
+      branchId: 'B1',
+      spoolTag: 'SP1',
+      spec: STANDARD_PIPE_SPECS['DN50-SCH40'],
+      start: [0, 0, 0],
+      end: [1000, 0, 0],
+      startFitting: 'flange-wn',
+      endFitting: 'flange-wn',
+    },
+  ]);
+  assert.deepEqual(skid1.centerOfGravityMM, [500, 0, 0]);
+
+  // L-shaped pipe [0,0,0]->[1000,0,0]->[1000,1000,0]: weighted centroid = [750, 250, 0]
+  const skidL = routeSkidPipingNetwork('SL', [
+    {
+      branchId: 'BL',
+      spoolTag: 'SPL',
+      spec: STANDARD_PIPE_SPECS['DN50-SCH40'],
+      start: [0, 0, 0],
+      end: [1000, 1000, 0],
+      startFitting: 'flange-wn',
+      endFitting: 'flange-wn',
+    },
+  ]);
+  assert.deepEqual(skidL.centerOfGravityMM, [750, 250, 0]);
+
+  // 2) Short jog [0,0,0]->[30,30,0] with DN50-SCH40 (R=76.2mm) cannot fit elbow -> negative cut & fittingsAligned: false
+  const shortJog = routeSkidPipingNetwork('S-SHORT', [
+    {
+      branchId: 'BS',
+      spoolTag: 'SPS',
+      spec: STANDARD_PIPE_SPECS['DN50-SCH40'],
+      start: [0, 0, 0],
+      end: [30, 30, 0],
+      startFitting: 'flange-wn',
+      endFitting: 'flange-wn',
+    },
+  ]);
+  assert.equal(shortJog.branches[0].fittingsAligned, false);
+  assert.equal(shortJog.fittingAlignmentPct, 0);
+  assert.ok(shortJog.branches[0].straightCutLengthsMM.every((c) => c < 0), `expected negative cuts, got ${shortJog.branches[0].straightCutLengthsMM}`);
+  assert.ok(Math.abs(shortJog.branches[0].straightCutLengthsMM[0] - (30 - 76.2)) < 1e-3);
+
+  // 3) Horizontal lateral ±Y detour around floor-to-ceiling column under overhead tray
+  const lateralRoute = routePipe3D(
+    [0, 0, 0],
+    [200, 0, 0],
+    STANDARD_PIPE_SPECS['DN25-SCH40'],
+    {
+      obstacles: [
+        { id: 'COLUMN', minMM: [80, -20, -500], maxMM: [120, 20, 500] },
+        { id: 'TRAY', minMM: [-50, -300, 50], maxMM: [250, 300, 120] },
+      ],
+    },
+  );
+  assert.equal(lateralRoute.collisionFree, true, 'must find collision-free lateral ±Y detour around column');
+  assert.ok(lateralRoute.centerlineMM.every((p) => Math.abs(p[2]) < 1e-6), 'lateral detour should stay at z=0');
+
+  // 4) Inter-branch pipe-to-pipe clash detection: two DN50 pipes crossing at (100, 0, 0)
+  const skidCross = routeSkidPipingNetwork('S2', [
+    {
+      branchId: 'BX',
+      spoolTag: 'SPX',
+      spec: STANDARD_PIPE_SPECS['DN50-SCH40'],
+      start: [0, 0, 0],
+      end: [200, 0, 0],
+      startFitting: 'flange-wn',
+      endFitting: 'flange-wn',
+    },
+    {
+      branchId: 'BY',
+      spoolTag: 'SPY',
+      spec: STANDARD_PIPE_SPECS['DN50-SCH40'],
+      start: [100, -100, 0],
+      end: [100, 100, 0],
+      startFitting: 'flange-wn',
+      endFitting: 'flange-wn',
+    },
+  ]);
+  assert.ok(skidCross.collisionCount >= 1, `expected inter-branch clash >= 1, got ${skidCross.collisionCount}`);
+
+  // 5) Darcy-Weisbach pressure drop responds quantitatively to roughnessMM via Haaland friction factor
+  const dp0 = routePipe3D([0, 0, 0], [10000, 0, 0], { ...STANDARD_PIPE_SPECS['DN25-SCH40'], roughnessMM: 0 }).pressureDropPa;
+  const dp5 = routePipe3D([0, 0, 0], [10000, 0, 0], { ...STANDARD_PIPE_SPECS['DN25-SCH40'], roughnessMM: 5 }).pressureDropPa;
+  assert.ok(dp5 > dp0 * 4, `expected rough pipe dp5 (${dp5} Pa) >> smooth pipe dp0 (${dp0} Pa)`);
 });

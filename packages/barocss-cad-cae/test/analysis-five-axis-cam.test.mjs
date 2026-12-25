@@ -65,3 +65,34 @@ test('#1582 12-Blade Ti-6Al-4V Impeller benchmark achieves 0 holder/blade collis
   const swarf = generateFiveAxisSwarfToolpath([[0, 0, 10], [20, 0, 10]], [[0, 4, 30], [20, 6, 30]]);
   assert.equal(swarf.collisionFree, true);
 });
+
+test('#5168 solveFiveAxisKinematics guards southern pole (A≈180 deg) and computeLeadLagTiltAxis preserves lead/tilt on vertical plunge', () => {
+  // 1) Southern pole 0.2-deg step across [0, 0, -1] must hold previous C without 180-deg whip
+  const ax1 = [Math.sin((-0.1 * Math.PI) / 180), 1e-6, -Math.cos((-0.1 * Math.PI) / 180)];
+  const ax2 = [Math.sin((0.1 * Math.PI) / 180), 1e-6, -Math.cos((0.1 * Math.PI) / 180)];
+  for (const kin of ['trunnion-ac', 'head-head-bc']) {
+    const s1 = solveFiveAxisKinematics(ax1, kin);
+    const s2 = solveFiveAxisKinematics(ax2, kin, s1);
+    assert.ok(s1.primaryDeg > 178.5 && s2.primaryDeg > 178.5);
+    assert.equal(s2.cDeg, s1.cDeg, `${kin}: southern pole C-axis must hold without whip (${s1.cDeg} -> ${s2.cDeg})`);
+  }
+
+  // 2) Vertical plunge (collinear normal=[0,0,1], feed=[0,0,-1]) preserves exact composite tilt acos(cos 15 * cos 10) = 17.964 deg
+  const tilted = computeLeadLagTiltAxis([0, 0, 1], [0, 0, -1], 15, 10);
+  const tiltedLen = Math.hypot(tilted[0], tilted[1], tilted[2]);
+  assert.ok(Math.abs(tiltedLen - 1) < 1e-9, `expected unit vector, got len=${tiltedLen}`);
+  const expectedTiltDeg = (Math.acos(Math.cos((15 * Math.PI) / 180) * Math.cos((10 * Math.PI) / 180)) * 180) / Math.PI;
+  const actualTiltDeg = (Math.acos(Math.max(-1, Math.min(1, tilted[2]))) * 180) / Math.PI;
+  assert.ok(
+    Math.abs(actualTiltDeg - expectedTiltDeg) < 1e-6,
+    `expected ${expectedTiltDeg.toFixed(4)} deg tilt, got ${actualTiltDeg.toFixed(4)} deg`,
+  );
+
+  // 3) Extreme lead=90 deg on collinear normal/feed stays unit-length and orthogonal to normal (never collapses to [0,0,0])
+  const lead90 = computeLeadLagTiltAxis([0, 0, 1], [0, 0, -1], 90, 0);
+  assert.ok(Math.abs(Math.hypot(lead90[0], lead90[1], lead90[2]) - 1) < 1e-9);
+  assert.ok(Math.abs(lead90[2]) < 1e-9);
+
+  // 4) Zero-length surface normal rejected cleanly
+  assert.throws(() => computeLeadLagTiltAxis([0, 0, 0], [1, 0, 0], 10, 5), RangeError);
+});
