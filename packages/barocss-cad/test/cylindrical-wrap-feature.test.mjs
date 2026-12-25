@@ -64,7 +64,7 @@ test('cylindrical wrap: document save/load and reevaluation restore owned provid
 });
 
 test('cylindrical wrap: native face and strict UV bounds refuse atomically without remapping', () => {
-  refused({ faces: ['post.side0#1'] }, 'CAPABILITY'); refused({ faces: ['post.top'] }, 'CAPABILITY'); refused({ faces: ['absent'] }, 'REFERENCE');
+  refused({ faces: ['post.top'] }, 'CAPABILITY'); refused({ faces: ['absent'] }, 'REFERENCE');
   for (const faces of [[], ['post.side0#2', 'post.side0#1'], ['post.side0+post.side1']]) refused({ faces }, 'INPUT');
   for (const rectangle of [{ u: [0, 0.4], v: [0.2, 0.7] }, { u: [0.1, 0.5], v: [0.2, 0.7] }, { u: [0.4, 0.1], v: [0.2, 0.7] }, { u: [0.1, 0.4], v: [0, 0.7] }]) refused({ rectangle }, 'PARAMETER');
   refused({ height: 0 }, 'PARAMETER'); refused({ height: -3 }, 'PARAMETER');
@@ -78,8 +78,10 @@ test('cylindrical wrap: shared public facade writes the same bounded recipe and 
   const wrap = original.cylindricalWrap(b => b.faces().curved().where(f => f.centroid[1] > 0), { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 10 });
   assert.equal(wrap.doc.features.at(-1).kind, 'cylindrical-wrap'); close(wrap.mass({ density: 7.85 }).volume, oracle(7.85).V); assert.deepEqual(original.doc, before);
   assert.equal(part('loaded', wrap.doc).mass({ density: 7.85 }).mass, wrap.mass({ density: 7.85 }).mass);
+  const wrapNegY = original.cylindricalWrap(b => b.faces().curved().where(f => f.centroid[1] < 0), { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 10 });
+  close(wrapNegY.mass({ density: 7.85 }).volume, oracle(7.85).V, 1e-6);
   assert.throws(() => original.cylindricalWrap(b => b.faces().curved(), { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 10 }), e => e instanceof BarocssError && e.code === 'SELECTION_ONE');
-  assert.throws(() => original.cylindricalWrap(b => b.faces().curved().where(f => f.centroid[1] < 0), { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 10 }), e => e instanceof BarocssError && e.code === 'CAPABILITY');
+  assert.throws(() => original.cylindricalWrap(b => b.faces().facing('+z'), { u0: 0.1, u1: 0.4, v0: 0.2, v1: 0.7, height: 10 }), e => e instanceof BarocssError && e.code === 'CAPABILITY');
 });
 
 test('cylindrical wrap: actual display triangles retain the strict outer trim, source hole and outward side orientation', () => {
@@ -336,23 +338,25 @@ const tubeFeatures = (plane, bore) => [
   ] : []),
 ];
 
-test('cylindrical wrap: Z (upright), X, Y and tilted axes agree on the native-UV closed-form sector volume (#5291)', () => {
+test('cylindrical wrap: Z (upright), X, Y and tilted axes accept both halves and agree on native-UV closed-form sector volume (#5291, #5336)', () => {
   const expected = sectorVolume(10, 3, bounds, 30);
   close(expected, 504.2373064594817, 1e-9);
   for (const [name, plane] of Object.entries(AXES)) {
-    // The upright Z path keeps its exact first-quarter carrier contract (side0#2 only); other axes accept either wall.
-    for (const face of name === 'z' ? ['t.side0#2'] : ['t.side0#2', 't.side0#1']) {
+    for (const face of ['t.side0#2', 't.side0#1']) {
       const { dV, wrapped } = wrapDelta(tubeFeatures(plane), 't', face);
       close(dV, expected, 1e-6);
-      assert.equal(wrapped.cylindricalWrap.coordinates, name === 'z' ? 'original-native-uv-first-positive-y-quarter' : 'target-face-native-uv');
+      const isCanonicalZPosY = name === 'z' && face === 't.side0#2';
+      assert.equal(wrapped.cylindricalWrap.coordinates, isCanonicalZPosY ? 'original-native-uv-first-positive-y-quarter' : 'target-face-native-uv');
     }
   }
-  // Tilted, off-origin R8 x 24 with h = 2.5 keeps its own closed form.
+  // Tilted, off-origin R8 x 24 with h = 2.5 keeps its own closed form on both halves.
   const tilted = [
     { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: AXES.tilted },
     { id: 't', kind: 'extrude', sketch: 'c', height: 24 },
   ];
-  close(wrapDelta(tilted, 't', 't.side0#2', bounds, 2.5).dV, sectorVolume(8, 2.5, bounds, 24), 1e-6);
+  for (const face of ['t.side0#2', 't.side0#1']) {
+    close(wrapDelta(tilted, 't', face, bounds, 2.5).dV, sectorVolume(8, 2.5, bounds, 24), 1e-6);
+  }
 });
 
 test('cylindrical wrap: thin tube (R10, bore R9.7) never fills the bore under the pad on any axis (#5291)', () => {
@@ -406,4 +410,85 @@ test('cylindrical wrap: mounting boss on shelled housing adds the exact sector; 
     { id: 'ps', kind: 'sketch', profile: 'rectangle', min: [-20, 11], max: [20, 13], plane: X }, { id: 'pl', kind: 'extrude', sketch: 'ps', height: 30 },
     { id: 'u2', kind: 'union', target: 'u1', tool: 'pl' }];
   refusedWrap(plate, 'u2', 't.side0', { u: [0.01, 0.1], v: [0.2, 0.7] }, 3, /exact pad sector/);
+});
+
+test('cylindrical wrap: upright Z cylinders with non-canonical half-turns (CW, shifted seam, Z-rotated) and side0#1 succeed with exact closed-form dV (#5467, #5336)', () => {
+  const expected15 = sectorVolume(15, 15, bounds, 40);
+  close(expected15, 6577.008344651946, 1e-6);
+  const cases = [
+    {
+      label: 'origin R15x40 side0#1 (height === radius)',
+      features: [
+        { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15 },
+        { id: 'p', kind: 'extrude', sketch: 'c', height: 40 },
+      ],
+      target: 'p', face: 'p.side0#1',
+    },
+    {
+      label: 'offset [0,16] R15x40 side0#1',
+      features: [
+        { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 16], radius: 15 },
+        { id: 'p', kind: 'extrude', sketch: 'c', height: 40 },
+      ],
+      target: 'p', face: 'p.side0#1',
+    },
+    {
+      label: 'CW circle R15x40 side0#2',
+      features: [
+        { id: 'c', kind: 'sketch', profile: 'loop', segments: [{ kind: 'arc', start: [15, 16], center: [0, 16], direction: 'cw' }] },
+        { id: 'p', kind: 'extrude', sketch: 'c', height: 40 },
+      ],
+      target: 'p', face: 'p.side0#2',
+    },
+    {
+      label: 'shifted seam start [10,31] R15x40 side0#2',
+      features: [
+        { id: 'c', kind: 'sketch', profile: 'loop', segments: [{ kind: 'arc', start: [10, 31], center: [10, 16], direction: 'ccw' }] },
+        { id: 'p', kind: 'extrude', sketch: 'c', height: 40 },
+      ],
+      target: 'p', face: 'p.side0#2',
+    },
+    {
+      label: 'Z-rotated 45deg R15x40 side0#2',
+      features: [
+        { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 16], radius: 15 },
+        { id: 'p', kind: 'extrude', sketch: 'c', height: 40 },
+        { id: 'rot', kind: 'rotate', target: 'p', axis: 'z', angle: 45 },
+      ],
+      target: 'rot', face: 'p.side0#2',
+    },
+  ];
+  for (const tc of cases) {
+    const { dV, wrapped } = wrapDelta(tc.features, tc.target, tc.face, bounds, 15);
+    close(dV, expected15, 1e-6);
+    assert.equal(checkOutput(wrapped).valid, true, tc.label);
+  }
+});
+
+test('cylindrical wrap: thin-walled large-radius shells (R1000 wall 3 mm & 1.5 mm, R500 wall 3 mm, R10 wall 0.06 mm) succeed with exact closed-form dV (#5335)', () => {
+  const thinTube = (plane, R, wall, L) => [
+    { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: R, ...(plane ? { plane } : {}) },
+    { id: 't', kind: 'extrude', sketch: 'c', height: L },
+    { id: 'b', kind: 'sketch', profile: 'circle', center: [0, 0], radius: R - wall, ...(plane ? { plane } : {}) },
+    { id: 'bc', kind: 'extrude', sketch: 'b', height: L },
+    { id: 'tube', kind: 'difference', target: 't', tool: 'bc' },
+  ];
+  // R1000, wall 3 mm on both Z and X axes, both halves
+  const expR1000 = sectorVolume(1000, 3, bounds, 30);
+  for (const plane of [AXES.z, AXES.x]) {
+    for (const face of ['t.side0#2', 't.side0#1']) {
+      const { dV, wrapped } = wrapDelta(thinTube(plane, 1000, 3, 30), 'tube', face, bounds, 3);
+      close(dV, expR1000, 1e-4);
+      for (const f of wrapped.brep.faces) {
+        if (f.analytic?.kind !== 'cylinder') continue;
+        assert.ok([997, 1000, 1003].some(r => Math.abs(f.analytic.radius - r) < 1e-6), `unexpected cylinder radius ${f.analytic.radius}`);
+      }
+    }
+  }
+  // R1000, wall 1.5 mm exercises coaxial-bore probe clamping (1.2045 mm chordSag < 1.5 mm wall < 1.807 mm baseProbe)
+  const { dV: dVThin } = wrapDelta(thinTube(AXES.x, 1000, 1.5, 30), 'tube', 't.side0#2', bounds, 3);
+  close(dVThin, expR1000, 1e-4);
+  // R500, wall 3 mm and R10, wall 0.06 mm
+  close(wrapDelta(thinTube(AXES.x, 500, 3, 30), 'tube', 't.side0#2', bounds, 3).dV, sectorVolume(500, 3, bounds, 30), 1e-5);
+  close(wrapDelta(thinTube(AXES.x, 10, 0.06, 30), 'tube', 't.side0#2', bounds, 3).dV, sectorVolume(10, 3, bounds, 30), 1e-6);
 });

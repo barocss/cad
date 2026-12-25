@@ -1,4 +1,4 @@
-import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isSingleClosedSolid, isNurbsFace, isForward, checkBrepStrict, brepUse } from '../brep/brep-core.js';
+import { lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isSingleClosedSolid, isNurbsFace, isForward, checkBrepStrict, brepUse } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { unsupportedSIInertia } from '../brep/mass-si.js';
@@ -47,6 +47,46 @@ function finite(value: unknown, fail: Fail): number {
     fail('INPUT', 'cylindrical wrap: source coordinates must stay within the native CAD range');
   }
   return value;
+}
+
+/**
+ * Check whether `source` is a canonical upright native cylinder whose two half-arcs match the
+ * original `[0, pi]` / `[pi, 2pi]` producer parameters AND whose selected `face` is the `+Y`
+ * outward half-cylinder carrier. Non-canonical upright cylinders (e.g. CW/rotated/shifted seam)
+ * and the `-Y` half (`side0#1`) route cleanly through `buildArbitraryAxisCylindricalWrap`.
+ */
+export function isCanonicalPositiveYUprightTarget(source: GeneralWrapSourcePart, face: string): boolean {
+  if (!isUprightSingleCylinderSource(source)) return false;
+  const solid = (source.solid as { readonly kind: 'upright'; readonly solid: PrismaticSolid }).solid;
+  const outer = solid.slabs[0].regions[0].outer;
+  const [a, b] = outer;
+  if (a.kind !== 'arc' || b.kind !== 'arc') return false;
+  const cx = a.c[0], cy = a.c[1], r = a.r;
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || !(r >= 0.01)
+    || b.c[0] !== cx || b.c[1] !== cy || b.r !== r) return false;
+  const expected = prismaticFromProfile({ outer: [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }], height: 1 }).slabs[0].regions[0].outer;
+  const matched = [false, false];
+  for (const item of outer) {
+    if (item.kind !== 'arc') return false;
+    let found = -1;
+    for (let i = 0; i < expected.length; i++) {
+      const orig = expected[i];
+      if (!matched[i] && orig.kind === 'arc' && item.t0 === orig.t0 && item.sweep === orig.sweep) { found = i; break; }
+    }
+    if (found < 0) return false;
+    matched[found] = true;
+  }
+  if (!matched[0] || !matched[1]) return false;
+  const brep = source.brep;
+  if (!brep) return false;
+  const xTol = 1e-12 * Math.max(1, Math.abs(cx) + r);
+  const yTol = 1e-12 * Math.max(1, Math.abs(cy) + r);
+  const target = brep.faces.find(f => f.name === face);
+  if (!target || !isNurbsFace(target) || !isForward(target)) return false;
+  const s = target.surface;
+  if (s.degreeU !== 2 || s.degreeV !== 1 || s.controlPoints.length !== 5) return false;
+  const p = s.controlPoints;
+  return Math.abs(p[0][0][0] - (cx + r)) <= xTol && Math.abs(p[0][0][1] - cy) <= yTol && p[1][0][1] > cy;
 }
 
 /** Check whether a Part is an origin-centered cylinder with height === radius (uses the exact factor-2 proof path). */
@@ -306,9 +346,27 @@ function buildArbitraryAxisCylindricalWrap(
   // Footprint audit: across a grid on the pad footprint, material must lie just inside radius R and nothing just
   // outside it. This refuses inner bore walls (material outside R), ink hanging past a trimmed/cut end of the wall
   // (no material inside R), and pads that would collide with neighbouring features.
-  // The ray classifier tessellates at 16 segments per quarter (chord sag R(1 - cos(pi/64)) ~ 0.0012 R), so probe
-  // at 0.005 R: comfortably beyond the facet sag yet thin enough to resolve neighbouring walls and bores.
-  const probe = 0.005 * radius;
+  // The ray classifier tessellates at 16 segments per quarter (chord sag R(1 - cos(pi/64)) ~ 0.0012045 R), so the
+  // probe depth must clear the facet sag while staying bounded so thin-walled large-radius shells (e.g. R1000,
+  // wall 3 mm) are not probed past their inner bore (#5335).
+  const chordSag = radius * (1 - Math.cos(Math.PI / 64));
+  let probeIn = Math.min(0.005 * radius, Math.max(1.5 * chordSag, 5e-3));
+  const probeOut = probeIn;
+  for (const f of srcBrep.faces) {
+    if (f.id === targetFace.id || f.analytic?.kind !== 'cylinder') continue;
+    const fa = f.analytic;
+    if (!(fa.radius < radius)) continue;
+    const fAxis = unit3([fa.axis[0], fa.axis[1], fa.axis[2]]);
+    if (!fAxis || Math.abs(dot3(fAxis, axis)) < 1 - 1e-6) continue;
+    const dOrig = sub([fa.origin[0], fa.origin[1], fa.origin[2]], origin);
+    const axial = dot3(dOrig, axis);
+    const radialDist = len([dOrig[0] - axial * axis[0], dOrig[1] - axial * axis[1], dOrig[2] - axial * axis[2]]);
+    if (radialDist > 1e-4 * Math.max(1, radius)) continue;
+    const wall = radius - fa.radius;
+    if (wall > chordSag && probeIn >= wall) {
+      probeIn = 0.5 * (chordSag + wall);
+    }
+  }
   const at = (r: number, theta: number, z: number): Point => {
     const c = r * Math.cos(theta), s = r * Math.sin(theta);
     return [
@@ -317,10 +375,21 @@ function buildArbitraryAxisCylindricalWrap(
       origin[2] + c * eX[2] + s * eY[2] + z * axis[2],
     ];
   };
+  for (const theta of [alpha, 0.5 * (alpha + beta), beta]) {
+    for (const z of [zL, zU]) {
+      const p = at(outerRadius, theta, z);
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])
+        || Math.abs(p[0]) > CadNumericPolicy.coordinateAbs
+        || Math.abs(p[1]) > CadNumericPolicy.coordinateAbs
+        || Math.abs(p[2]) > CadNumericPolicy.coordinateAbs) {
+        fail('CAPABILITY', 'cylindrical wrap: outer pad leaves the native CAD coordinate range');
+      }
+    }
+  }
   const fractions = [1e-3, 0.25, 0.5, 0.75, 1 - 1e-3];
   for (const fa of fractions) for (const fz of fractions) {
     const theta = alpha + (beta - alpha) * fa, z = zL + (zU - zL) * fz;
-    if (!isPointInsideBrep(at(radius - probe, theta, z), srcBrep) || isPointInsideBrep(at(radius + probe, theta, z), srcBrep)) {
+    if (!isPointInsideBrep(at(radius - probeIn, theta, z), srcBrep) || isPointInsideBrep(at(radius + probeOut, theta, z), srcBrep)) {
       fail('CAPABILITY', 'cylindrical wrap: the pad footprint must lie on an outward-facing portion of the target wall with no material just outside it');
     }
   }
@@ -409,7 +478,7 @@ export function buildGeneralCylindricalWrap(
   if (typeof height !== 'number' || !Number.isFinite(height) || !(height > 0) || height > CadNumericPolicy.coordinateAbs) {
     fail('INPUT', 'cylindrical wrap: positive height within the native CAD range is required');
   }
-  if (!isUprightSingleCylinderSource(source)) {
+  if (!isCanonicalPositiveYUprightTarget(source, face)) {
     return buildArbitraryAxisCylindricalWrap(source, face, rectangle, height, id, fail);
   }
   const src = extractGeneralSource(source, id, fail);
