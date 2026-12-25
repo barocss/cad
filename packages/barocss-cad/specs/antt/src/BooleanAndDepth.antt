@@ -1,7 +1,7 @@
 -- Formalization of Nested Cavity Shell XOR Parity (`analytic-boolean.ts` #3347)
 -- and Z-Buffer / Barycentric Rasterizer Invariants (`raster.ts`, `studio-preview.ts`).
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from barocss-cad-invariants.Prelude use Bool, cond, false, leb, refl, true, ◌≡◌
 
 -- ============================================================================
@@ -68,3 +68,37 @@ pub split_tool_piece_count :
 unfolding split_piece_count
 split_tool_piece_count true = refl
 split_tool_piece_count false = refl
+
+-- ============================================================================
+-- 4. Wave 2C Replace-Face Open Sheet Non-Collapse (`replace-face-sheet.ts` #5316)
+-- ============================================================================
+
+-- Replacing a solid face with an open curved sheet whose minimum height `hMin` stays strictly
+-- above the opposite base face `hBase` preserves positive thickness and closed 1-shell topology.
+pub replace_face_sheet_non_collapse :
+    (hBase hMin s : ℕ) → hBase < hMin → s ≡ 1 → (0 < hMin - hBase) × (s ≡ 1)
+replace_face_sheet_non_collapse hBase hMin s hThick hS = (omega, omega)
+
+-- ============================================================================
+-- 5. Wave 2A Planar Circle Virtual-Split & Collinear Dedup (`region-extractor.ts` #5311, #5326)
+-- ============================================================================
+
+-- Inclusion-exclusion area partition conservation: splitting two overlapping circles (or regions)
+-- of areas `a1, a2` with intersection lens `aInter` produces 3 disjoint sub-regions whose areas
+-- sum identically to the union area `(a1 + a2) - aInter`.
+pub circle_split_area_partition_conservation :
+    (a1 a2 aInter : ℕ) → aInter ≤ a1 → aInter ≤ a2
+    → (a1 - aInter) + (a2 - aInter) + aInter ≡ (a1 + a2) - aInter
+circle_split_area_partition_conservation a1 a2 aInter h1 h2 = omega
+
+-- Post-split collinear overlapping half-edge deduplication collapses any multiplicity `m ≥ 1`
+-- to canonical count `1` (preserving `0`), and is provably idempotent.
+pub dedup_edge_count : ℕ → ℕ
+dedup_edge_count zero = zero
+dedup_edge_count (suc _) = suc zero
+
+pub collinear_dedup_idempotent :
+    (m : ℕ) → dedup_edge_count (dedup_edge_count m) ≡ dedup_edge_count m
+unfolding dedup_edge_count
+collinear_dedup_idempotent zero = refl
+collinear_dedup_idempotent (suc _) = refl

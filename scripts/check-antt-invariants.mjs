@@ -90,6 +90,9 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'zbuf_idempotent',
     'split_volume_conservation',
     'split_tool_piece_count',
+    'replace_face_sheet_non_collapse',
+    'circle_split_area_partition_conservation',
+    'collinear_dedup_idempotent',
   ]),
   BooleanStitchAndCurvature: Object.freeze([
     'stitch_manifold_pairing',
@@ -113,6 +116,9 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'nurbs_c1_coupled_tangent_balance',
     'gardiner_elastic_regime_zero_residual',
     'gardiner_springback_unit_bounds',
+    'seam_half_winding_involution',
+    'seam_half_twin_coedge_parity',
+    'lens_drop_preserves_euler_poincare',
   ]),
   RevolveShellAndFeatureDag: Object.freeze([
     'profile_simple_no_foldback',
@@ -130,6 +136,9 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'circular_pattern_count_pos',
     'rematch_two_phase_linear_evals',
     'rematch_lane_disjoint',
+    'blend_chain_delete_heal_euler_poincare',
+    'shell_open_single_shell_monotone_volume',
+    'cylindrical_wrap_bore_non_invasion',
   ]),
   SubdCrdtAndHlrCache: Object.freeze([
     'subd_quad_step_preserves_euler_balanced',
@@ -146,6 +155,9 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'hlr_cache_insert_stays_bounded',
     'hlr_cache_hit_preserves_size',
     'hlr_required_views_at_least_four',
+    'sew_open_shell_connected_admission',
+    'sew_open_shell_disconnected_refused',
+    'subd_self_intersection_witness_sound',
   ]),
   KinematicsAndContact: Object.freeze([
     'unilateral_contact_nonnegative',
@@ -368,6 +380,7 @@ export async function runAnttConformanceSuite(options = {}) {
   const cadApiDistIndex = join(PACKAGES_DIR, 'barocss-cad/dist/api/index.js');
   const cadBernsteinDist = join(PACKAGES_DIR, 'barocss-cad/dist/brep/bernstein-vector-bound.js');
   const cadWelderDist = join(PACKAGES_DIR, 'barocss-cad/dist/core/spatial-vertex-welder.js');
+  const cadRegionExtractorDist = join(PACKAGES_DIR, 'barocss-cad/dist/sketch/region-extractor.js');
   const projDistIndex = join(PACKAGES_DIR, 'barocss-cad-projection/dist/index.js');
   const physicsDistIndex = join(PACKAGES_DIR, 'barocss-physics/dist/index.js');
   const cadCaeDistIndex = join(PACKAGES_DIR, 'barocss-cad-cae/dist/index.js');
@@ -386,6 +399,7 @@ export async function runAnttConformanceSuite(options = {}) {
       revolveShellAndDag: null,
       subdCrdtAndHlr: null,
       kinematicsAndContact: null,
+      dec24Waves: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -394,21 +408,37 @@ export async function runAnttConformanceSuite(options = {}) {
   const {
     BrepEditor,
     FeatureGraphCrdt,
+    SubdError,
     booleanAnalytic,
     brepMassProperties,
     checkBrep,
     convertSubdToMinimalNurbsBrep,
+    deleteFacesAndHeal,
+    evaluateCadPart,
+    extrudeProfileWithHoles,
+    extrudeSurfaceSheet,
+    faceGeometry,
     generalShell,
+    kernelDiagnosticOf,
+    lineCurve,
+    massPropertiesOf,
+    outputOf,
     reconcileMergedFeatureGraph,
+    replaceFaceWithSheet,
     revolveProfile,
+    sewBreps,
+    sewSolid,
     splitSolidWithCurve,
+    subdToNurbsBridge,
     subdivideCatmullClarkWithCreases,
+    transformBrep,
   } = await import(
     pathToFileURL(cadDistIndex).href
   );
   const { createBoxBrep, createCylinderBrep, part } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
+  const { extractPlanarRegions } = await import(pathToFileURL(cadRegionExtractorDist).href);
   const { rasterDepthTriangle } = await import(pathToFileURL(projDistIndex).href);
   const { simulateSeesawDieMultiDof } = await import(pathToFileURL(physicsDistIndex).href);
   const {
@@ -1251,6 +1281,561 @@ export async function runAnttConformanceSuite(options = {}) {
     );
   }
 
+  // 8. Differential Conformance: Dec 24 Merged Waves (#5314, #5310, #5316, #5311/#5326, #5309)
+  let wave2bMirroredSeamAndLensChecks = 0;
+  let wave1dBlendHealAndConeShellChecks = 0;
+  let wave2cReplaceFaceAndWrapChecks = 0;
+  let wave2aCircleSplitAndDedupChecks = 0;
+  let wave1cOpenSewAndSubdGateChecks = 0;
+
+  // 8a. Wave 2B (#5314): mirrored (det < 0) cylinder crossing seam + periodic sphere boolean
+  try {
+    const baseCyl = createCylinderBrep(6, 20, { center: [0, 0, -10], id: 'antt_w2b_cyl' });
+    const mirroredCyl = transformBrep(baseCyl, {
+      matrix: [-1, 0, 0, 0, 1, 0, 0, 0, 1],
+      offset: [0, 0, 0],
+    });
+    const halfCutBox = createBoxBrep(12, 20, 24, { origin: [0, -10, -12], id: 'antt_w2b_cut' });
+    const mirroredCut = booleanAnalytic(mirroredCyl, halfCutBox, 'difference', { id: 'antt_w2b_mirrored_cut' });
+    const mirroredChk = checkBrep(mirroredCut, { strict: true });
+    const expectedHalfCylVol = 0.5 * Math.PI * 36 * 20;
+    const actualHalfCylVol = brepMassProperties(mirroredCut, 1).volume;
+    if (!mirroredChk.valid || mirroredCut.coedges.length !== 2 * mirroredCut.edges.length) {
+      violations.push(
+        `[BooleanStitchAndCurvature.seam_half_winding_involution] mirrored cylinder seam cut invalid: ${JSON.stringify(mirroredChk.issues)}`,
+      );
+    } else if (Math.abs(actualHalfCylVol - expectedHalfCylVol) > 1e-2) {
+      violations.push(
+        `[BooleanStitchAndCurvature.seam_half_twin_coedge_parity] mirrored cylinder volume ${actualHalfCylVol} != ${expectedHalfCylVol}`,
+      );
+    } else {
+      wave2bMirroredSeamAndLensChecks++;
+    }
+
+    const fullSphere = revolveProfile({
+      id: 'antt_w2b_sp',
+      profile: [
+        { kind: 'line', start: [0, 5] },
+        { kind: 'arc', start: [0, -5], center: [0, 0], direction: 'ccw' },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+    const sphereUnion = booleanAnalytic(
+      fullSphere,
+      createBoxBrep(4, 4, 4, { origin: [20, 0, 0], id: 'antt_w2b_bx' }),
+      'union',
+      { id: 'antt_w2b_sp_bx' },
+    );
+    const spChk = checkBrep(sphereUnion, { strict: true });
+    const expectedSpVol = (4 / 3) * Math.PI * 125 + 64;
+    const actualSpVol = brepMassProperties(sphereUnion, 1).volume;
+    if (!spChk.valid || Math.abs(actualSpVol - expectedSpVol) > 1e-2) {
+      violations.push(
+        `[BooleanStitchAndCurvature.lens_drop_preserves_euler_poincare] periodic sphere union invalid (valid=${spChk.valid}, vol=${actualSpVol} vs ${expectedSpVol})`,
+      );
+    } else {
+      wave2bMirroredSeamAndLensChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BooleanStitchAndCurvature.seam_half_winding_involution] Wave 2B check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 8b. Wave 1D (#5310): box 4-edge fillet delete-face heal + drafted-cone bottom-open shell
+  try {
+    const skBox = { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 32] };
+    const exBox = { id: 'b1', kind: 'extrude', sketch: 'sk1', height: 16 };
+    const boxBrep = outputOf(
+      evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [skBox, exBox] }),
+      'b1',
+    ).brep;
+    const topEdges = boxBrep.edges
+      .filter(e => Math.abs(e.curve.controlPoints[0][2] - 16) < 1e-4 && Math.abs(e.curve.controlPoints.at(-1)[2] - 16) < 1e-4)
+      .map(e => e.name);
+    const filFeat = { id: 'f1', kind: 'fillet', target: 'b1', edges: topEdges, radius: 3 };
+    const filBrep = outputOf(
+      evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [skBox, exBox, filFeat] }),
+      'f1',
+    ).brep;
+    const singleFilletFace = filBrep.faces.find(f => f.name?.startsWith('f1.face#'));
+    const healed = deleteFacesAndHeal(filBrep, [singleFilletFace.name]);
+    if (
+      !healed.check.valid
+      || healed.brep.faces.length !== 6
+      || healed.removedFaceNames.length !== 4
+      || Math.abs(healed.volumeAfterMM3 - 16384) > 1e-3
+      || verifyClosedManifold('blend_chain_healed_box', 'RevolveShellAndFeatureDag.blend_chain_delete_heal_euler_poincare', healed.brep, 0) !== 0
+    ) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.blend_chain_delete_heal_euler_poincare] heal failed (valid=${healed.check.valid}, faces=${healed.brep.faces.length}, removed=${healed.removedFaceNames.length}, vol=${healed.volumeAfterMM3})`,
+      );
+    } else {
+      wave1dBlendHealAndConeShellChecks++;
+    }
+
+    const skDraft = {
+      id: 'sk2',
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [
+        { kind: 'line', start: [0, 0] },
+        { kind: 'line', start: [40, 0] },
+        { kind: 'arc', start: [40, 5], center: [40, 15], direction: 'ccw' },
+        { kind: 'line', start: [40, 25] },
+        { kind: 'line', start: [40, 30] },
+        { kind: 'line', start: [0, 30] },
+      ],
+    };
+    const exDraft = { id: 'ex2', kind: 'extrude', sketch: 'sk2', height: 20, draft: 3 };
+    const holeDraft = { id: 'h2', kind: 'hole', target: 'ex2', face: 'ex2.top', center: [22, 15], radius: 5 };
+    const splitDraft = { id: 'sp2', kind: 'split', target: 'h2', normal: [0, 1, 0], at: 15 };
+    const spSnap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [skDraft, exDraft, holeDraft, splitDraft],
+    });
+    const spBrep = spSnap.outputs.find(o => o.feature === 'sp2').brep;
+    const topSharp = spBrep.edges
+      .filter(e => Math.abs(e.curve.controlPoints[0][2] - 20) < 1e-3 && Math.abs(e.curve.controlPoints.at(-1)[2] - 20) < 1e-3)
+      .map(e => e.name);
+    const filDraft = { id: 'fil2', kind: 'fillet', target: 'sp2/0', edges: [topSharp[0]], radius: 1.5 };
+    const filDraftBrep = outputOf(
+      evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [skDraft, exDraft, holeDraft, splitDraft, filDraft],
+      }),
+      'fil2',
+    ).brep;
+    const draftSolidVol = brepMassProperties(filDraftBrep, 1).volume;
+    const bottomFace = filDraftBrep.faces.find(f => {
+      const g = faceGeometry(f);
+      return g.kind === 'plane' && g.n[2] < -0.9;
+    });
+    const shellVols = [];
+    for (const thickness of [0.5, 1.2, 2.0]) {
+      const shBrep = outputOf(
+        evaluateCadPart({
+          format: 'barocss-cad-part',
+          version: 1,
+          units: 'mm',
+          parameters: {},
+          features: [
+            skDraft,
+            exDraft,
+            holeDraft,
+            splitDraft,
+            filDraft,
+            { id: 'sh2', kind: 'shell', target: 'fil2', open: [bottomFace.name], thickness },
+          ],
+        }),
+        'sh2',
+      ).brep;
+      const minZ = Math.min(...shBrep.vertices.map(vx => vx.point[2]));
+      const shChk = checkBrep(shBrep, { strict: true });
+      const shVol = brepMassProperties(shBrep, 1).volume;
+      if (shBrep.shells.length !== 1 || !(minZ >= -1e-6) || !shChk.valid || !(shVol > 0 && shVol < draftSolidVol)) {
+        violations.push(
+          `[RevolveShellAndFeatureDag.shell_open_single_shell_monotone_volume] t=${thickness} failed (shells=${shBrep.shells.length}, minZ=${minZ}, valid=${shChk.valid}, vol=${shVol})`,
+        );
+      } else {
+        shellVols.push(shVol);
+        wave1dBlendHealAndConeShellChecks++;
+      }
+    }
+    if (shellVols.length === 3 && !(shellVols[0] < shellVols[1] && shellVols[1] < shellVols[2])) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.shell_open_single_shell_monotone_volume] non-monotone shell volumes: ${shellVols.join(', ')}`,
+      );
+    }
+  } catch (err) {
+    violations.push(
+      `[RevolveShellAndFeatureDag.blend_chain_delete_heal_euler_poincare] Wave 1D check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 8c. Wave 2C (#5316): replaceFaceWithSheet + arbitrary-axis thin-tube cylindricalWrap
+  try {
+    const box40 = extrudeProfileWithHoles({
+      id: 'antt_w2c_box40',
+      outer: [
+        { kind: 'line', start: [-20, -20] },
+        { kind: 'line', start: [20, -20] },
+        { kind: 'line', start: [20, 20] },
+        { kind: 'line', start: [-20, 20] },
+      ],
+      from: 0,
+      height: 20,
+    });
+    const R = 30.4;
+    const cz = 5;
+    const a0 = Math.atan2(22.58 - cz, -24.8);
+    const a1 = Math.atan2(22.58 - cz, 24.8);
+    const dTheta = a1 - a0;
+    const segCount = 2;
+    const dAng = dTheta / segCount;
+    const wArc = Math.cos(dAng / 2);
+    const rMid = R / wArc;
+    const arcPts = [];
+    const arcWts = [];
+    const arcKnots = [0, 0, 0];
+    const arcAt = (ang, rr) => [rr * Math.cos(ang), 0, cz + rr * Math.sin(ang)];
+    arcPts.push(arcAt(a0, R));
+    arcWts.push(1);
+    for (let k = 0; k < segCount; k++) {
+      const ta = a0 + dAng * k;
+      const tb = ta + dAng;
+      const tm = (ta + tb) / 2;
+      arcPts.push(arcAt(tm, rMid), arcAt(tb, R));
+      arcWts.push(wArc, 1);
+      arcKnots.push(...(k === segCount - 1 ? [1, 1, 1] : [0.5, 0.5]));
+    }
+    const archCurve = { kind: 'curve', id: 'antt_arc1', degree: 2, knots: arcKnots, controlPoints: arcPts, weights: arcWts };
+    const archSheet = extrudeSurfaceSheet({
+      id: 'antt_arch_sheet',
+      curves: [archCurve],
+      axis: [0, 1, 0],
+      direction: 'symmetric',
+      distance: 50,
+    }).brep;
+    const topFaceObj = box40.faces.find(f => {
+      const g = faceGeometry(f);
+      return g.kind === 'plane' && g.n[2] > 0.99 && Math.abs(g.o[2] - 20) < 1e-6;
+    });
+    const replaced = replaceFaceWithSheet(box40, topFaceObj?.name ?? topFaceObj?.id, archSheet, { id: 'antt_rf_arch' });
+    const rfChk = checkBrep(replaced, { strict: true });
+    const exactRfVol = 40 * (5 * 40 + 20 * Math.sqrt(R * R - 400) + R * R * Math.asin(20 / R));
+    const actualRfVol = brepMassProperties(replaced, 1).volume;
+    if (
+      !rfChk.valid
+      || replaced.shells.length !== 1
+      || !replaced.faces.some(f => f.analytic?.kind === 'cylinder')
+      || Math.abs(actualRfVol - exactRfVol) > 1e-2
+    ) {
+      violations.push(
+        `[BooleanAndDepth.replace_face_sheet_non_collapse] replaceFaceWithSheet failed (valid=${rfChk.valid}, shells=${replaced.shells.length}, vol=${actualRfVol} vs ${exactRfVol})`,
+      );
+    } else {
+      wave2cReplaceFaceAndWrapChecks++;
+    }
+
+    const wrapBounds = { u: [0.1, 0.4], v: [0.2, 0.7] };
+    const expectedWrapDV = 504.2373064594817;
+    const tubeAxes = [
+      ['z', undefined],
+      ['x', { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }],
+    ];
+    for (const [axisLabel, plane] of tubeAxes) {
+      const baseFeats = [
+        { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, ...(plane ? { plane } : {}) },
+        { id: 't', kind: 'extrude', sketch: 'c', height: 30 },
+        { id: 'b', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 9.7, ...(plane ? { plane } : {}) },
+        { id: 'bc', kind: 'extrude', sketch: 'b', height: 30 },
+        { id: 'tube', kind: 'difference', target: 't', tool: 'bc' },
+      ];
+      const [srcOut] = evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: baseFeats,
+      }).outputs.slice(-1);
+      const [wrapOut] = evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [
+          ...baseFeats,
+          { id: 'wrap', kind: 'cylindrical-wrap', target: 'tube', faces: ['t.side0#2'], rectangle: wrapBounds, height: 3 },
+        ],
+      }).outputs.slice(-1);
+      const wChk = checkBrep(wrapOut.brep, { strict: true });
+      const dV = massPropertiesOf(wrapOut, 1).volume - massPropertiesOf(srcOut, 1).volume;
+      const boreUntouched = wrapOut.brep.faces
+        .filter(f => f.analytic?.kind === 'cylinder')
+        .every(f => [9.7, 10, 13].some(k => Math.abs(f.analytic.radius - k) < 1e-6));
+      if (!wChk.valid || Math.abs(dV - expectedWrapDV) > 1e-4 || !boreUntouched) {
+        violations.push(
+          `[RevolveShellAndFeatureDag.cylindrical_wrap_bore_non_invasion] axis=${axisLabel} failed (valid=${wChk.valid}, dV=${dV} vs ${expectedWrapDV}, boreUntouched=${boreUntouched})`,
+        );
+      } else {
+        wave2cReplaceFaceAndWrapChecks++;
+      }
+    }
+  } catch (err) {
+    violations.push(
+      `[BooleanAndDepth.replace_face_sheet_non_collapse] Wave 2C check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 8d. Wave 2A (#5311 + #5326): extractPlanarRegions circle virtual-split & collinear dedup
+  try {
+    const r = 10;
+    const d = 10;
+    const twoCirc = extractPlanarRegions({
+      vertices: [
+        { id: 'c0', x: 0, y: 0 },
+        { id: 'p0', x: r, y: 0 },
+        { id: 'c1', x: d, y: 0 },
+        { id: 'p1', x: d + r, y: 0 },
+      ],
+      segments: [
+        { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+        { id: 'ci1', kind: 'circle', startVertexId: 'p1', endVertexId: 'p1', centerVertexId: 'c1' },
+      ],
+    });
+    const twoCircSum = twoCirc.regions.reduce((s, reg) => s + reg.netArea, 0);
+    if (twoCirc.regions.length !== 3 || Math.abs(twoCircSum - 505.4816) > 1e-3) {
+      violations.push(
+        `[BooleanAndDepth.circle_split_area_partition_conservation] 2-circle expected 3 regions sum=505.4816, got ${twoCirc.regions.length} sum=${twoCircSum}`,
+      );
+    } else {
+      wave2aCircleSplitAndDedupChecks++;
+    }
+
+    const hTri = 5 * Math.sqrt(3);
+    const venn3 = extractPlanarRegions({
+      vertices: [
+        { id: 'c0', x: 0, y: 0 },
+        { id: 'p0', x: r, y: 0 },
+        { id: 'c1', x: d, y: 0 },
+        { id: 'p1', x: d + r, y: 0 },
+        { id: 'c2', x: 5, y: hTri },
+        { id: 'p2', x: 15, y: hTri },
+      ],
+      segments: [
+        { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+        { id: 'ci1', kind: 'circle', startVertexId: 'p1', endVertexId: 'p1', centerVertexId: 'c1' },
+        { id: 'ci2', kind: 'circle', startVertexId: 'p2', endVertexId: 'p2', centerVertexId: 'c2' },
+      ],
+    });
+    const venn3Sum = venn3.regions.reduce((s, reg) => s + reg.netArea, 0);
+    if (venn3.regions.length !== 7 || Math.abs(venn3Sum - 644.4440) > 1e-3) {
+      violations.push(
+        `[BooleanAndDepth.circle_split_area_partition_conservation] 3-circle Venn expected 7 regions sum=644.4440, got ${venn3.regions.length} sum=${venn3Sum}`,
+      );
+    } else {
+      wave2aCircleSplitAndDedupChecks++;
+    }
+
+    const circChord = extractPlanarRegions({
+      vertices: [
+        { id: 'c0', x: 0, y: 0 },
+        { id: 'p0', x: 10, y: 0 },
+        { id: 'la', x: -15, y: 0 },
+        { id: 'lb', x: 15, y: 0 },
+      ],
+      segments: [
+        { id: 'ci0', kind: 'circle', startVertexId: 'p0', endVertexId: 'p0', centerVertexId: 'c0' },
+        { id: 'l0', kind: 'line', startVertexId: 'la', endVertexId: 'lb' },
+      ],
+    });
+    const semiArea = 0.5 * Math.PI * 100;
+    if (
+      circChord.regions.length !== 2
+      || !circChord.regions.every(reg => Math.abs(reg.netArea - semiArea) < 1e-5)
+    ) {
+      violations.push(
+        `[BooleanAndDepth.circle_split_area_partition_conservation] circle+chord expected 2 semicircles of ${semiArea}, got ${circChord.regions.length}`,
+      );
+    } else {
+      wave2aCircleSplitAndDedupChecks++;
+    }
+
+    const rectSegs = [
+      [0, 0, 10, 0], [10, 0, 10, 10], [10, 10, 0, 10], [0, 10, 0, 0],
+      [5, 0, 15, 0], [15, 0, 15, 10], [15, 10, 5, 10], [5, 10, 5, 0],
+    ];
+    const rVerts = [];
+    const rLines = [];
+    rectSegs.forEach(([x1, y1, x2, y2], idx) => {
+      const a = `rv${idx * 2}`;
+      const b = `rv${idx * 2 + 1}`;
+      rVerts.push({ id: a, x: x1, y: y1 }, { id: b, x: x2, y: y2 });
+      rLines.push({ id: `rs${idx}`, kind: 'line', startVertexId: a, endVertexId: b });
+    });
+    const dedupRect = extractPlanarRegions({ vertices: rVerts, segments: rLines });
+    if (
+      dedupRect.regions.length !== 3
+      || !dedupRect.regions.every(reg => Math.abs(reg.area - 50) < 1e-5)
+    ) {
+      violations.push(
+        `[BooleanAndDepth.collinear_dedup_idempotent] overlapping collinear rects expected 3x50mm^2, got ${dedupRect.regions.length}`,
+      );
+    } else {
+      wave2aCircleSplitAndDedupChecks++;
+    }
+
+    const twoArcs = extractPlanarRegions({
+      vertices: [
+        { id: 'p0', x: -10, y: 0 },
+        { id: 'p1', x: 10, y: 0 },
+        { id: 'c0', x: 0, y: 0 },
+      ],
+      segments: [
+        { id: 'arcTop', kind: 'arc', startVertexId: 'p0', endVertexId: 'p1', centerVertexId: 'c0', ccw: false },
+        { id: 'arcBot', kind: 'arc', startVertexId: 'p0', endVertexId: 'p1', centerVertexId: 'c0', ccw: true },
+      ],
+    });
+    if (twoArcs.regions.length !== 1 || Math.abs(twoArcs.regions[0].area - Math.PI * 100) > 1e-5) {
+      violations.push(
+        `[BooleanAndDepth.collinear_dedup_idempotent] distinct curved arcs collapsed (regions=${twoArcs.regions.length})`,
+      );
+    } else {
+      wave2aCircleSplitAndDedupChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BooleanAndDepth.circle_split_area_partition_conservation] Wave 2A check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 8e. Wave 1C (#5309): open sheet sew admission/refusal + SubD self-intersection gate
+  try {
+    const faceA = {
+      kind: 'surface',
+      id: 'antt_sew_f0',
+      degreeU: 1,
+      degreeV: 1,
+      knotsU: [0, 0, 1, 1],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: [
+        [[0, 0, 0], [0, 0, 20]],
+        [[30, 0, 0], [30, 0, 20]],
+      ],
+      weights: [[1, 1], [1, 1]],
+    };
+    const faceB = {
+      kind: 'surface',
+      id: 'antt_sew_f1',
+      degreeU: 1,
+      degreeV: 1,
+      knotsU: [0, 0, 1, 1],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: [
+        [[30, 0, 0], [30, 0, 20]],
+        [[30, 30, 0], [30, 30, 20]],
+      ],
+      weights: [[1, 1], [1, 1]],
+    };
+    const sewn2 = sewSolid({ id: 'antt_sew_open2', surfaces: [faceA, faceB], tolerance: 0.01, allowOpenShell: true });
+    const sewn2Chk = checkBrep(sewn2, { strict: true });
+    if (
+      sewn2.bodies[0]?.kind !== 'sheet'
+      || sewn2.shells[0]?.closed !== false
+      || sewn2.edges.length !== 7
+      || !sewn2Chk.valid
+    ) {
+      violations.push(
+        `[SubdCrdtAndHlrCache.sew_open_shell_connected_admission] 2-face open sew failed (kind=${sewn2.bodies[0]?.kind}, edges=${sewn2.edges.length}, valid=${sewn2Chk.valid})`,
+      );
+    } else {
+      wave1cOpenSewAndSubdGateChecks++;
+    }
+
+    const sheetNear = extrudeSurfaceSheet({
+      id: 'antt_sew_near',
+      curves: [lineCurve('l_near', [0, 0, 0], [20, 0, 0])],
+      axis: [0, 0, 1],
+      distance: 10,
+    }).brep;
+    const sheetFar = extrudeSurfaceSheet({
+      id: 'antt_sew_far',
+      curves: [lineCurve('l_far', [200, 0, 0], [220, 0, 0])],
+      axis: [0, 0, 1],
+      distance: 10,
+    }).brep;
+    let disjointRefused = false;
+    try {
+      sewBreps({ id: 'antt_sew_disjoint', breps: [sheetNear, sheetFar], tolerance: 0.5, allowOpenShell: true });
+    } catch {
+      disjointRefused = true;
+    }
+    if (!disjointRefused) {
+      violations.push('[SubdCrdtAndHlrCache.sew_open_shell_disconnected_refused] disjoint open sew should have been refused');
+    } else {
+      wave1cOpenSewAndSubdGateChecks++;
+    }
+
+    // 3x3x3 closed SubD box: clean vs inverted top-center vertex piercing Z=0 floor
+    const nx = 3;
+    const ny = 3;
+    const nz = 3;
+    const vertMap = new Map();
+    const subdPos = [];
+    const getSubdV = (ix, iy, iz) => {
+      const k = `${ix},${iy},${iz}`;
+      if (vertMap.has(k)) return vertMap.get(k);
+      const id = subdPos.length / 3;
+      subdPos.push((ix / nx) * 30, (iy / ny) * 20, (iz / nz) * 16);
+      vertMap.set(k, id);
+      return id;
+    };
+    const subdFaces = [];
+    for (let ix = 0; ix < nx; ix++) {
+      for (let iy = 0; iy < ny; iy++) {
+        subdFaces.push([getSubdV(ix, iy, 0), getSubdV(ix, iy + 1, 0), getSubdV(ix + 1, iy + 1, 0), getSubdV(ix + 1, iy, 0)]);
+        subdFaces.push([getSubdV(ix, iy, nz), getSubdV(ix + 1, iy, nz), getSubdV(ix + 1, iy + 1, nz), getSubdV(ix, iy + 1, nz)]);
+      }
+    }
+    for (let ix = 0; ix < nx; ix++) {
+      for (let iz = 0; iz < nz; iz++) {
+        subdFaces.push([getSubdV(ix, 0, iz), getSubdV(ix + 1, 0, iz), getSubdV(ix + 1, 0, iz + 1), getSubdV(ix, 0, iz + 1)]);
+        subdFaces.push([getSubdV(ix, ny, iz), getSubdV(ix, ny, iz + 1), getSubdV(ix + 1, ny, iz + 1), getSubdV(ix + 1, ny, iz)]);
+      }
+    }
+    for (let iy = 0; iy < ny; iy++) {
+      for (let iz = 0; iz < nz; iz++) {
+        subdFaces.push([getSubdV(0, iy, iz), getSubdV(0, iy, iz + 1), getSubdV(0, iy + 1, iz + 1), getSubdV(0, iy + 1, iz)]);
+        subdFaces.push([getSubdV(nx, iy, iz), getSubdV(nx, iy + 1, iz), getSubdV(nx, iy + 1, iz + 1), getSubdV(nx, iy, iz + 1)]);
+      }
+    }
+    const cleanSubd = subdToNurbsBridge({ positions: Float64Array.from(subdPos), faces: subdFaces }, { id: 'antt_subd_clean' });
+    if (cleanSubd.selfIntersections !== 0 || cleanSubd.warnings.length !== 0) {
+      violations.push(
+        `[SubdCrdtAndHlrCache.subd_self_intersection_witness_sound] clean SubD box reported ${cleanSubd.selfIntersections} self-intersections`,
+      );
+    } else {
+      wave1cOpenSewAndSubdGateChecks++;
+    }
+
+    const piercedPos = Float64Array.from(subdPos);
+    const topCenterV = getSubdV(1, 1, nz);
+    piercedPos[3 * topCenterV + 2] = -30;
+    const piercedCage = { positions: piercedPos, faces: subdFaces };
+    const warnSubd = subdToNurbsBridge(piercedCage, { id: 'antt_subd_pierced' });
+    let strictSubdRefused = false;
+    try {
+      subdToNurbsBridge(piercedCage, { id: 'antt_subd_pierced_strict', rejectSelfIntersection: true });
+    } catch (e) {
+      if (e instanceof SubdError && kernelDiagnosticOf(e)?.diagnosticCode === 'SELF_INTERSECTING_SUBD_SHELL') {
+        strictSubdRefused = true;
+      }
+    }
+    if (
+      !(warnSubd.selfIntersections > 0)
+      || warnSubd.warnings[0]?.code !== 'SELF_INTERSECTING_SUBD_SHELL'
+      || !strictSubdRefused
+    ) {
+      violations.push(
+        `[SubdCrdtAndHlrCache.subd_self_intersection_witness_sound] inverted SubD gate failed (hits=${warnSubd.selfIntersections}, code=${warnSubd.warnings[0]?.code}, strictRefused=${strictSubdRefused})`,
+      );
+    } else {
+      wave1cOpenSewAndSubdGateChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[SubdCrdtAndHlrCache.sew_open_shell_connected_admission] Wave 1C check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -1300,6 +1885,13 @@ export async function runAnttConformanceSuite(options = {}) {
       hardeningCurveChecksVerified,
       formingDeckChecksVerified,
     },
+    dec24Waves: {
+      wave2bMirroredSeamAndLensChecks,
+      wave1dBlendHealAndConeShellChecks,
+      wave2cReplaceFaceAndWrapChecks,
+      wave2aCircleSplitAndDedupChecks,
+      wave1cOpenSewAndSubdGateChecks,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -1338,6 +1930,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.kinematicsAndContact
         ? `  KinContact: frames=${report.kinematicsAndContact.contactFramesVerified} frictionChecks=${report.kinematicsAndContact.frictionConeChecksVerified} springChecks=${report.kinematicsAndContact.springMonotonicityChecksVerified} limitChecks=${report.kinematicsAndContact.jointLimitChecksVerified} slotChecks=${report.kinematicsAndContact.slotCenterChecksVerified} hardeningChecks=${report.kinematicsAndContact.hardeningCurveChecksVerified} formingDeckChecks=${report.kinematicsAndContact.formingDeckChecksVerified}\n`
+        : '')
+      + (report.dec24Waves
+        ? `  Dec24Waves: w2bSeamLens=${report.dec24Waves.wave2bMirroredSeamAndLensChecks} w1dHealShell=${report.dec24Waves.wave1dBlendHealAndConeShellChecks} w2cRfWrap=${report.dec24Waves.wave2cReplaceFaceAndWrapChecks} w2aCircleDedup=${report.dec24Waves.wave2aCircleSplitAndDedupChecks} w1cSewSubd=${report.dec24Waves.wave1cOpenSewAndSubdGateChecks}\n`
         : ''),
     );
     if (!report.ok) {

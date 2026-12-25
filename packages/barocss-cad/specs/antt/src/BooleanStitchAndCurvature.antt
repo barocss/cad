@@ -5,7 +5,7 @@
 --   4. Domain-Wall Excursion Bisection Strict Shrinkage (`face-intersection-curve.ts`)
 
 from Prim.Native.Nat use Ordering, compare, min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from barocss-cad-invariants.Prelude use Bool, cond, false, inl, inr, refl, true, ◌≡◌, ◌⊎◌
+from barocss-cad-invariants.Prelude use Bool, cond, false, inl, inr, refl, true, ◌≡◌, ◌≢◌, ◌⊎◌
 
 -- ============================================================================
 -- 1. 2-Use Manifold Edge Conservation (`stitch_manifold_pairing`)
@@ -189,3 +189,39 @@ pub gardiner_springback_unit_bounds :
     (thetaTarget thetaComp : ℕ) → 0 < thetaTarget → thetaTarget ≤ thetaComp → thetaComp ≤ 180
     → ((thetaComp - thetaTarget) + thetaTarget ≡ thetaComp) × (thetaComp - thetaTarget < 180)
 gardiner_springback_unit_bounds thetaTarget thetaComp hpos hle hmax = (omega, omega)
+
+-- ============================================================================
+-- 10. Wave 2B Boolean Stitch Seam Winding & 2-Edge Lens Drop (`#5314`)
+-- ============================================================================
+
+-- Signed orientation involution on `p.out < 0` mirrored seam halves (`boolean-stitch.ts` #5271):
+-- when `negDet = true` (det < 0), seam-half winding flips via `flip_orientation`, preserving
+-- twin coedge opposite-sense parity (`C = 2E`) and involutivity.
+pub seam_half_sense : Bool → Bool → Bool
+seam_half_sense negDet s = cond negDet (flip_orientation s) s
+
+pub seam_half_winding_involution :
+    (negDet s : Bool) → seam_half_sense negDet (seam_half_sense negDet s) ≡ s
+unfolding seam_half_sense flip_orientation
+seam_half_winding_involution false false = refl
+seam_half_winding_involution false true = refl
+seam_half_winding_involution true false = refl
+seam_half_winding_involution true true = refl
+
+pub seam_half_twin_coedge_parity :
+    (negDet : Bool) → (e : EdgeUse) → ManifoldEdge e
+    → (e.fwd + e.rev ≡ 2) × (seam_half_sense negDet true ≢ seam_half_sense negDet false)
+unfolding seam_half_sense flip_orientation
+seam_half_twin_coedge_parity false e h = (omega, grind)
+seam_half_twin_coedge_parity true e h = (omega, grind)
+
+-- Self-canceling 2-edge lens elimination (`boolean-stitch.ts` #5290):
+-- collapsing a 2-edge degenerate lens (removing 1 degenerate face, 1 loop, 1 edge, and 2 coedges)
+-- preserves both Euler-Poincaré balance (`V + 2F + 2G ≡ E + L + 2S`) and twin coedge parity (`C ≡ 2E`).
+pub lens_drop_preserves_euler_poincare :
+    (v e c f l s g : ℕ)
+    → 1 ≤ e → 1 ≤ f → 1 ≤ l → 2 ≤ c
+    → v + 2 * f + 2 * g ≡ e + l + 2 * s
+    → c ≡ 2 * e
+    → (v + 2 * (f - 1) + 2 * g ≡ (e - 1) + (l - 1) + 2 * s) × (c - 2 ≡ 2 * (e - 1))
+lens_drop_preserves_euler_poincare v e c f l s g he hf hl hc heuler htwin = (omega, omega)

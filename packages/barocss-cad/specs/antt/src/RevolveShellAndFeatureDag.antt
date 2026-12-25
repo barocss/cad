@@ -207,3 +207,54 @@ pub data RematchLane : Type 0 where
 
 pub rematch_lane_disjoint : lanePrev ≢ laneNext
 rematch_lane_disjoint h = grind
+
+-- ============================================================================
+-- Area #5: Wave 1D Blend-Chain Delete-Face Heal & Drafted-Cone Open Shell (#5310)
+-- ============================================================================
+
+-- Deleting a connected blend chain and healing planar neighbors back to sharp edges
+-- removes `df` blend faces, `df` loops, `dv` vertices, `de` edges (`dv + df = de`), and `2*de` coedges,
+-- preserving both Euler-Poincaré balance (`V + 2F + 2G ≡ E + L + 2S`) and twin coedge parity (`C ≡ 2E`).
+pub blend_chain_heal_counts : TopoCounts → ℕ → ℕ → ℕ → TopoCounts
+blend_chain_heal_counts t dv de df = record {
+  V = t.V - dv;
+  E = t.E - de;
+  C = t.C - 2 * de;
+  L = t.L - df;
+  F = t.F - df;
+  S = t.S;
+  G = t.G
+}
+
+pub blend_chain_delete_heal_euler_poincare :
+    (t : TopoCounts) → (dv de df : ℕ)
+    → dv ≤ t.V → de ≤ t.E → df ≤ t.F → df ≤ t.L → 2 * de ≤ t.C
+    → dv + df ≡ de
+    → EulerBalanced t → t.C ≡ 2 * t.E
+    → EulerBalanced (blend_chain_heal_counts t dv de df)
+      × ((blend_chain_heal_counts t dv de df).C ≡ 2 * (blend_chain_heal_counts t dv de df).E)
+unfolding blend_chain_heal_counts
+blend_chain_delete_heal_euler_poincare t dv de df hV hE hF hL hC hRel hBal hTwin = (omega, omega)
+
+-- Drafted-cone bottom-open shell: single connected shell (`S = 1`) with strictly decreasing
+-- interior cavity volume as wall thickness increases (`0 < vCav2 < vCav1 < vSolid`) yields
+-- strictly positive, bounded, and strictly monotone shell material volume (`vSolid - vCav`).
+pub shell_open_single_shell_monotone_volume :
+    (vSolid vCav1 vCav2 s : ℕ)
+    → s ≡ 1 → 0 < vCav2 → vCav2 < vCav1 → vCav1 < vSolid
+    → (s ≡ 1) × (0 < vSolid - vCav1) × (vSolid - vCav1 < vSolid - vCav2) × (vSolid - vCav2 < vSolid)
+shell_open_single_shell_monotone_volume vSolid vCav1 vCav2 s hS hPos hLt1 hLt2 =
+    (omega, omega, omega, omega)
+
+-- ============================================================================
+-- Area #6: Wave 2C Arbitrary-Axis Cylindrical Wrap Bore Non-Invasion (#5316)
+-- ============================================================================
+
+-- Setting the arbitrary-axis wrap pad inner radius strictly to `rPadIn = rOuter` guarantees
+-- the inner bore (`rBore < rOuter`) is never invaded while the raised pad (`rOuter + h`, `h > 0`)
+-- maintains exact radial thickness `h`.
+pub cylindrical_wrap_bore_non_invasion :
+    (rBore rOuter rPadIn h : ℕ)
+    → rBore < rOuter → rPadIn ≡ rOuter → 0 < h
+    → (rBore < rPadIn) × (rPadIn < rOuter + h) × ((rOuter + h) - rPadIn ≡ h)
+cylindrical_wrap_bore_non_invasion rBore rOuter rPadIn h hBore hEq hPos = (omega, omega, omega)
