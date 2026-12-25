@@ -219,4 +219,33 @@ test('#5422: rounded RHS orthogonal butt succeeds at 0°/90° roll & T-joint, re
       near(volume(ibSnap.outputs[0]), A_IBEAM * 520, 1e-7, 'I-beam cope through volume');
     }
   }
+
+  // 5. Open chain of degree-2 corners between two degree-3 junctions must NOT be misclassified as a closed cycle
+  // regardless of segment insertion order (BFS must traverse the full connected component before deciding isCycle).
+  const bridgePts = [
+    [0, 0, 0], [400, 0, 0], [400, 300, 0], [0, 300, 0], // p0..p3
+    [0, 0, 300], [0, 300, 300], // p4, p5 vertical stubs creating degree-3 junctions at p0 and p3
+  ];
+  // Order A: degree-3 junction p0 visited first (via [0, 4]) before interior degree-2 corners p1, p2
+  const segsOrderA = [[0, 4], [0, 1], [1, 2], [2, 3], [3, 0], [3, 5]];
+  // Order B: interior degree-2 corners p1, p2 visited first before degree-3 junctions p0, p3
+  const segsOrderB = [[1, 2], [2, 3], [0, 1], [3, 0], [0, 4], [3, 5]];
+  for (const [label, segs] of [['deg3-first', segsOrderA], ['deg2-first', segsOrderB]]) {
+    const snap = run([{ id: 'br', kind: 'frame', points: bridgePts, segments: segs, section: SHARP, corners: { default: 'butt', multi: 'order' } }]);
+    // Find the two interior degree-2 corner members: segment [0,1] (len 400) and [1,2] (len 300) meeting at p1,
+    // and [1,2] (len 300) and [2,3] (len 400) meeting at p2.
+    const m01 = segs.findIndex(s => s[0] === 0 && s[1] === 1);
+    const m12 = segs.findIndex(s => s[0] === 1 && s[1] === 2);
+    const m23 = segs.findIndex(s => s[0] === 2 && s[1] === 3);
+    // Because p0 and p3 are degree-3 junctions in the same component, neither p1 nor p2 is in a pure degree-2 cycle:
+    // both orderings must use the open-chain area-then-index rule (lower member index wins at p1 and p2).
+    const p1End01 = snap.outputs[m01].member.ends.find(e => e.point === 1);
+    const p1End12 = snap.outputs[m12].member.ends.find(e => e.point === 1);
+    const p2End12 = snap.outputs[m12].member.ends.find(e => e.point === 2);
+    const p2End23 = snap.outputs[m23].member.ends.find(e => e.point === 2);
+    assert.equal(p1End01.kind, m01 < m12 ? 'through' : 'butt', `${label} p1 m01`);
+    assert.equal(p1End12.kind, m12 < m01 ? 'through' : 'butt', `${label} p1 m12`);
+    assert.equal(p2End12.kind, m12 < m23 ? 'through' : 'butt', `${label} p2 m12`);
+    assert.equal(p2End23.kind, m23 < m12 ? 'through' : 'butt', `${label} p2 m23`);
+  }
 });

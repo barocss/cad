@@ -839,7 +839,8 @@ function closedLoopCornerPoints(
       const u = queue.pop()!;
       comp.push(u);
       const inc = ends.get(u);
-      if (!inc || inc.length !== 2 || passes.has(u)) { isCycle = false; continue; }
+      if (!inc || inc.length !== 2 || passes.has(u)) isCycle = false;
+      if (!inc) continue;
       for (const e of inc) {
         const otherIdx = pairs[e.member][1 - e.end];
         const v = canonicalPoint(points, otherIdx);
