@@ -3,6 +3,8 @@
 // triangle. (No import of brep-core: it imports this.)
 import type { FacetPatch, Point } from '../types.js';
 
+import { div3, clone3 } from '../core/vec3.js';
+
 export function boundsOf(positions: Float64Array): Float64Array {
   const b = new Float64Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
   for (let i = 0; i < positions.length; i += 3) for (let k = 0; k < 3; k++) { const x = positions[i + k]; if (x < b[k]) b[k] = x; if (x > b[k + 3]) b[k + 3] = x; }
@@ -68,7 +70,7 @@ export function facetArea(f: FacetPatch): number {
 /** Whether every triangle of the patch lies in one plane (normals within 1e-12, every vertex within 1e-9 of its size): its plane, or null. */
 export function facetPlane(f: FacetPatch): { origin: Point; normal: Point } | null {
   const A = facetVectorArea(f), l = Math.hypot(...A); if (!(l > 0)) return null;
-  const n: Point = [A[0] / l, A[1] / l, A[2] / l], P = f.positions, o: Point = [P[0], P[1], P[2]];
+  const n: Point = div3(A, l), P = f.positions, o: Point = clone3(P);
   const size = Math.max(1, ...Array.from(f.bounds, Math.abs));
   for (let i = 0; i < P.length; i += 3) if (Math.abs((P[i] - o[0]) * n[0] + (P[i + 1] - o[1]) * n[1] + (P[i + 2] - o[2]) * n[2]) > 1e-9 * size) return null;
   return { origin: o, normal: n };

@@ -1,6 +1,6 @@
 // Analytic termination helpers for Extrude (To Next / Construction Plane & Point),
 // Revolve (Axis-Containing Plane / Off-Axis Point), and Hole (Plane/Point From/To & Far-Side Seat).
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFace } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFace, forEachFaceCoedge, brepMaps, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -10,7 +10,7 @@ import { prismaticFromProfile, brepFromPrismatic, type PrismaticSolid } from './
 import { draftedExtrusion } from './drafted-extrusion.js';
 import { revolveProfile } from './revolve.js';
 import { extractPlanarSupport, resolveBrepFacesByNames } from './construction-planes.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2, unitCross, lenSq, orthonormalBasis3, reject3, clone3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -111,20 +111,20 @@ function frameAxes(frame: Frame | undefined): { o: Point; x: Point; y: Point; z:
 }
 
 function worldToLocalPoint(p: Point, frame: Frame | undefined): Point {
-  if (!frame) return [p[0], p[1], p[2]];
+  if (!frame) return clone3(p);
   const { o, x, y, z } = frameAxes(frame);
   const d = sub(p, o);
   return [dot(d, x), dot(d, y), dot(d, z)];
 }
 
 function worldToLocalVector(v: Point, frame: Frame | undefined): Point {
-  if (!frame) return [v[0], v[1], v[2]];
+  if (!frame) return clone3(v);
   const { x, y, z } = frameAxes(frame);
   return [dot(v, x), dot(v, y), dot(v, z)];
 }
 
 function localToWorldPoint(p: Point, frame: Frame | undefined): Point {
-  if (!frame) return [p[0], p[1], p[2]];
+  if (!frame) return clone3(p);
   const { o, x, y, z } = frameAxes(frame);
   return [
     o[0] + p[0] * x[0] + p[1] * y[0] + p[2] * z[0],
@@ -135,10 +135,8 @@ function localToWorldPoint(p: Point, frame: Frame | undefined): Point {
 
 function orthoBasisFromNormal(normal: Point): { u: Point; v: Point; n: Point } {
   const n = unit(normal);
-  const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const u = unit(cross(ref, n));
-  const v = unit(cross(n, u));
-  return { u, v, n };
+  const { u, v } = orthonormalBasis3(n);
+  return { u: clone3(u), v: clone3(v), n };
 }
 
 function brepBounds(brep: Brep): { min: Point; max: Point } {
@@ -271,12 +269,12 @@ function refineHitAnalytically(
   if (geom.kind === 'cylinder') {
     const a = geom.a;
     const oc = sub(origin, geom.c);
-    const dPerp = subScaled(dir, a, dot(dir, a));
-    const ocPerp = subScaled(oc, a, dot(oc, a));
-    const A = dot(dPerp, dPerp);
+    const dPerp = reject3(dir, a);
+    const ocPerp = reject3(oc, a);
+    const A = lenSq(dPerp);
     if (A > 1e-12) {
       const B = 2 * dot(dPerp, ocPerp);
-      const C = dot(ocPerp, ocPerp) - geom.r * geom.r;
+      const C = lenSq(ocPerp) - geom.r * geom.r;
       const disc = B * B - 4 * A * C;
       if (disc >= -1e-9) {
         const s = Math.sqrt(Math.max(0, disc));
@@ -286,7 +284,7 @@ function refineHitAnalytically(
         if (Math.abs(bestT - triT) < Math.max(0.5, 0.25 * geom.r)) {
           const hitPt = addScaled(origin, dir, bestT);
           const rel = sub(hitPt, geom.c);
-          const radial = subScaled(rel, a, dot(rel, a));
+          const radial = reject3(rel, a);
           const rLen = len(radial);
           if (rLen > 1e-12) {
             return { t: bestT, normal: scale(radial, geom.out / rLen) };
@@ -299,7 +297,7 @@ function refineHitAnalytically(
     const { center, radius, outward } = face.analytic;
     const oc = sub(origin, center);
     const B = 2 * dot(dir, oc);
-    const C = dot(oc, oc) - radius * radius;
+    const C = lenSq(oc) - radius * radius;
     const disc = B * B - 4 * C;
     if (disc >= -1e-9) {
       const s = Math.sqrt(Math.max(0, disc));
@@ -423,25 +421,13 @@ export function isPointInsideBrep(point: Point, brep: Brep): boolean {
 // ---- Connected Component Split & Analytic Half-Space Clipping -----------------------------------
 
 export function splitConnectedBrepComponents(brep: Brep, prefix: string): Brep[] {
-  const faceById = indexById(brep.faces);
-  const loopById = indexById(brep.loops);
-  const ceById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
-  const vtxById = indexById(brep.vertices);
+  const { faces: faceById, loops: loopById, coedges: ceById, edges: edgeById, vertices: vtxById } = brepMaps(brep);
 
   const facesByEdge = new Map<string, string[]>();
   for (const face of brep.faces) {
-    for (const lid of face.loops) {
-      const loop = loopById.get(lid);
-      if (!loop) continue;
-      for (const cid of loop.coedges) {
-        const ce = ceById.get(cid);
-        if (!ce) continue;
-        const list = facesByEdge.get(ce.edge) ?? [];
+    forEachFaceCoedge(face, loopById, ceById, ce => { const list = facesByEdge.get(ce.edge) ?? [];
         list.push(face.id);
-        facesByEdge.set(ce.edge, list);
-      }
-    }
+        facesByEdge.set(ce.edge, list); });
   }
 
   const visitedFaces = new Set<string>();
@@ -458,20 +444,12 @@ export function splitConnectedBrepComponents(brep: Brep, prefix: string): Brep[]
       const fid = queue.shift()!;
       compFaceIds.push(fid);
       const f = faceById.get(fid)!;
-      for (const lid of f.loops) {
-        const loop = loopById.get(lid);
-        if (!loop) continue;
-        for (const cid of loop.coedges) {
-          const ce = ceById.get(cid);
-          if (!ce) continue;
-          for (const adj of facesByEdge.get(ce.edge) ?? []) {
+      forEachFaceCoedge(f, loopById, ceById, ce => { for (const adj of facesByEdge.get(ce.edge) ?? []) {
             if (!visitedFaces.has(adj)) {
               visitedFaces.add(adj);
               queue.push(adj);
             }
-          }
-        }
-      }
+          } });
     }
 
     const usedEdges = new Map<string, string>();
@@ -534,11 +512,7 @@ export function splitConnectedBrepComponents(brep: Brep, prefix: string): Brep[]
       source: brep.source,
       vertices,
       edges,
-      bodies: [{
-        id: `${prefix}_b${compIdx}`,
-        kind: 'solid',
-        shells: [{ id: `${prefix}_s${compIdx}`, closed: true, faces }],
-      }],
+      bodies: [brepSolidBody(`${prefix}_b${compIdx}`, [{ id: `${prefix}_s${compIdx}`, closed: true, faces }])],
     }));
     compIdx++;
   }
@@ -943,7 +917,7 @@ function buildLocalPlaneEval(
     fail('GEOMETRY', `[EXTRUDE_PLANE_PARALLEL] ${role} plane is parallel to the extrude direction`);
   }
   const sign = nLocalRaw[2] >= 0 ? 1 : -1;
-  const nLocal: Point = [nLocalRaw[0] * sign, nLocalRaw[1] * sign, nLocalRaw[2] * sign];
+  const nLocal: Point = scale(nLocalRaw, sign);
   const worldNormal: Point = scale(nWorldRaw, sign);
   const { z } = frameAxes(frame);
   const worldPoint: Point = addScaled(plane.point, z, zOffset);
@@ -1000,7 +974,7 @@ function sampleExtents(
 function validateBrepStrict(solid: Solid, ops: TerminationOps, id: string, label: string, fail: FailFn): Solid {
   if (ops.empty(solid)) fail('GEOMETRY', `${label} produced an empty solid`);
   const brep = solid.kind === 'brep' ? solid.brep : ops.brepOf({ solid }, id);
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (!report.valid) {
     fail('GEOMETRY', `${label} produced an invalid solid: ${report.issues[0] ?? 'checkBrep failed'}`);
   }

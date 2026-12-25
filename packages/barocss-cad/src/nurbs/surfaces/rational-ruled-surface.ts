@@ -1,4 +1,4 @@
-import { basis, validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../../core/math.js';
+import { basis, validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, makeSurface } from '../../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../../core/derivatives.js';
 import { compileCadModel } from '../../model-compiler.js';
@@ -100,8 +100,7 @@ export function buildRationalRuledSurface(firstInput: Curve, secondInput: Curve,
     check(first.degree === second.degree && first.controlPoints.length === second.controlPoints.length && sameData(first.knots, second.knots), 'equal degree/count and Object.is original knot basis required; automatic compatibility repair unsupported');
     const domain = curveDomain(first), span = domain[1] - domain[0];
     check(Number.isFinite(span) && span > 0 && sameData(curveDomain(second), domain), 'finite positive represented common domain with retained endpoint bits required');
-    const candidate: Surface = { kind: 'surface', id: surfaceId, degreeU: first.degree, degreeV: 1, knotsU: copyCadData(first.knots), knotsV: [0, 0, 1, 1],
-      controlPoints: first.controlPoints.map((point, i) => [copyCadData(point), copyCadData(second.controlPoints[i])]), weights: first.weights.map((w, i) => [w, second.weights[i]]) };
+    const candidate: Surface = makeSurface(surfaceId, first.degree, 1, copyCadData(first.knots), [0, 0, 1, 1], first.controlPoints.map((point, i) => [copyCadData(point), copyCadData(second.controlPoints[i])]), first.weights.map((w, i) => [w, second.weights[i]]));
     validateSurface(candidate);
     const decimal = (n: number) => curveDecimal(n, LABEL), list = (values: number[]) => '[' + values.map(decimal).join(',') + ']', poles = (points: Point[]) => '[' + points.map(list).join(',') + ']';
     const curveSource = (c: Curve) => '@curve #' + c.id + ' { type:nurbs; degree:' + decimal(c.degree) + '; knots:' + list(c.knots) + '; control-points:' + poles(c.controlPoints) + '; weights:' + list(c.weights) + '; } ';

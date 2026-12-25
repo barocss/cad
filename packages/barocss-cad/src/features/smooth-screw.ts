@@ -2,7 +2,7 @@ import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, len2 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, len2, unitCross } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, XY } from '../types.js';
 import { buildProfileLoop, type ProfileSegmentInput } from './extruded-profile-solid.js';
@@ -109,7 +109,7 @@ function normalizeFrame(frame: SignedScrewAxisFrame = DEFAULT_FRAME): {
   const xLen = len(rawX);
   if (!Number.isFinite(xLen) || xLen <= 1e-12) throw new BrepError('INPUT', 'Smooth Screw xAxis must not be collinear with axis.');
   const xAxis = unit(rawX);
-  const yAxis = unit(cross(zAxis, xAxis));
+  const yAxis = unitCross(zAxis, xAxis);
   return { origin, xAxis, yAxis, zAxis };
 }
 

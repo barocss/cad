@@ -6,13 +6,11 @@
 import { curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
 import { cross, dot, len, sub, dist, dist2, clamp, triCross, scale } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
-import {
-  BrepError,
+import { BrepError,
   isFacetFace,
   type Brep,
   type BrepEdge,
-  type BrepFace,
-} from './brep-core.js';
+  type BrepFace, isLineCurve } from './brep-core.js';
 import {
   planar,
   tessellateBrep,
@@ -22,6 +20,8 @@ import {
   type BrepMeshFace,
 } from './brep-tessellate.js';
 import { evaluateFaceSingularitySafe } from './periodic-seam-polar.js';
+
+import { appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export interface EdgeDiscretizationOptions {
   /** Maximum allowed chordal sagitta error in mm (default: 0.05 mm). */
@@ -143,7 +143,7 @@ function cotessInputError(detail: string): BrepError {
 }
 
 function cotessIsLineCurve(curve: Curve): boolean {
-  return curve.degree === 1 && curve.controlPoints.length === 2;
+  return isLineCurve(curve);
 }
 
 function cotessPointDist(a: Point, b: Point): number {
@@ -223,9 +223,7 @@ function cotessCreateSpatialWeldIndex(weldTolMM: number): CotessSpatialWeldIndex
     },
     insert(x: number, y: number, z: number, idx: number): void {
       const k = keyOf(Math.floor(x * invCell), Math.floor(y * invCell), Math.floor(z * invCell));
-      const list = buckets.get(k);
-      if (list) list.push(idx);
-      else buckets.set(k, [idx]);
+      appendToMapArray(buckets, k, idx);
     },
   };
 }
@@ -374,19 +372,19 @@ export function discretizeBrepEdgesFirst(
   }
 
   const maxChordErrorMM =
-    typeof options.maxChordErrorMM === 'number' && Number.isFinite(options.maxChordErrorMM) && options.maxChordErrorMM > 0
+    isFiniteNum(options.maxChordErrorMM) && options.maxChordErrorMM > 0
       ? options.maxChordErrorMM
       : 0.05;
   const maxAngleRad =
-    typeof options.maxAngleRad === 'number' && Number.isFinite(options.maxAngleRad) && options.maxAngleRad > 0
+    isFiniteNum(options.maxAngleRad) && options.maxAngleRad > 0
       ? options.maxAngleRad
       : Math.PI / 16;
   const minCurvedSegments =
-    typeof options.minCurvedSegments === 'number' && Number.isFinite(options.minCurvedSegments) && options.minCurvedSegments >= 2
+    isFiniteNum(options.minCurvedSegments) && options.minCurvedSegments >= 2
       ? Math.floor(options.minCurvedSegments)
       : 4;
   const maxSegmentsPerEdge =
-    typeof options.maxSegmentsPerEdge === 'number' && Number.isFinite(options.maxSegmentsPerEdge) && options.maxSegmentsPerEdge >= 2
+    isFiniteNum(options.maxSegmentsPerEdge) && options.maxSegmentsPerEdge >= 2
       ? Math.floor(options.maxSegmentsPerEdge)
       : 256;
 
@@ -471,9 +469,7 @@ function cotessBuildTriEdgeMap(tris: readonly [number, number, number][]): Map<s
       const a = tri[e];
       const b = tri[(e + 1) % 3];
       const key = cotessEdgeKeyPair(a, b);
-      const list = map.get(key);
-      if (list) list.push(t);
-      else map.set(key, [t]);
+      appendToMapArray(map, key, t);
     }
   }
   return map;
@@ -846,14 +842,13 @@ export function verifyWatertightCoTessellation(
 
   const meshEffectiveWeldTol = (mesh as WatertightCoTessellationMesh).effectiveWeldToleranceMM;
   const weldTol =
-    typeof options.weldToleranceMM === 'number' && Number.isFinite(options.weldToleranceMM) && options.weldToleranceMM > 0
+    isFiniteNum(options.weldToleranceMM) && options.weldToleranceMM > 0
       ? options.weldToleranceMM
-      : typeof meshEffectiveWeldTol === 'number' && Number.isFinite(meshEffectiveWeldTol) && meshEffectiveWeldTol > 0
+      : isFiniteNum(meshEffectiveWeldTol) && meshEffectiveWeldTol > 0
         ? meshEffectiveWeldTol
         : 1e-6;
   const tJuncTol =
-    typeof options.tJunctionToleranceMM === 'number' &&
-    Number.isFinite(options.tJunctionToleranceMM) &&
+    isFiniteNum(options.tJunctionToleranceMM) &&
     options.tJunctionToleranceMM > 0
       ? options.tJunctionToleranceMM
       : Math.max(1e-5, weldTol * 10);
@@ -1019,9 +1014,7 @@ export function verifyWatertightCoTessellation(
       const x = pos[vi * 3], y = pos[vi * 3 + 1], z = pos[vi * 3 + 2];
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
       const k = cellKey(Math.floor(x * invGrid), Math.floor(y * invGrid), Math.floor(z * invGrid));
-      const list = vBuckets.get(k);
-      if (list) list.push(vi);
-      else vBuckets.set(k, [vi]);
+      appendToMapArray(vBuckets, k, vi);
     }
 
     const visitedMark = new Int32Array(vCount);
@@ -1294,7 +1287,7 @@ export function coTessellateBrepWatertight(
   }
 
   const weldTol =
-    typeof options.weldToleranceMM === 'number' && Number.isFinite(options.weldToleranceMM) && options.weldToleranceMM > 0
+    isFiniteNum(options.weldToleranceMM) && options.weldToleranceMM > 0
       ? options.weldToleranceMM
       : 1e-6;
 
@@ -1430,7 +1423,7 @@ export function coTessellateBrepWatertight(
   // Stage 3: Curved/mixed analytic & NURBS B-Rep path (shared-edge conforming tessellation + welded watertight indexing).
   if (!mesh) {
     const segPerQuarter =
-      typeof options.segmentsPerQuarter === 'number' && Number.isFinite(options.segmentsPerQuarter)
+      isFiniteNum(options.segmentsPerQuarter)
         ? options.segmentsPerQuarter
         : clamp(Math.ceil((Math.PI / 2) / (options.maxAngleRad ?? Math.PI / 16)), 8, 32);
 

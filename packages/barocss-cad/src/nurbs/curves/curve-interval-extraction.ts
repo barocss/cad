@@ -11,6 +11,8 @@ import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CurveIntervalExtractionDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', INTERVAL: 'INTERVAL', IDENTITY: 'IDENTITY',
   REPRESENTABILITY: 'REPRESENTABILITY', NATIVE_CAPACITY: 'NATIVE_CAPACITY',
@@ -243,12 +245,11 @@ export function extractCurveInterval(
     && original.degree >= 1 && original.degree <= 3, CODE.INPUT, 'native degree1..3 Curve required');
   requireValue(Array.isArray(original.controlPoints) && original.controlPoints.length >= 2
     && original.controlPoints.length <= 16 && original.controlPoints.every(value => Array.isArray(value)
-      && value.length === 3 && value.every(component => typeof component === 'number'
-        && Number.isFinite(component) && Math.abs(component) <= 10000)), CODE.INPUT,
+      && value.length === 3 && value.every(component => isFiniteNum(component) && Math.abs(component) <= 10000)), CODE.INPUT,
   '2..16 original poles with authored XYZ±10000mm required');
   native(() => validateCurve(original), 'original positive open-clamped Curve admission', CODE.INPUT);
   requireValue(Array.isArray(data.interval) && data.interval.length === 2
-    && data.interval.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.INTERVAL,
+    && data.interval.every(value => isFiniteNum(value)), CODE.INTERVAL,
   'finite ordered [start,end] interval required');
   requireValue(typeof data.resultIdPrefix === 'string' && data.resultIdPrefix.length <= 20
     && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(data.resultIdPrefix), CODE.IDENTITY, 'ASCII result prefix1..20 required');

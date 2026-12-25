@@ -13,11 +13,11 @@ import {
   splitFaceAlongIsocline,
   type FaceGeometry,
 } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepFace, isLineCurve, brepMaps, brepInput, brepGeometry, coedgeStartVertex, coedgeEndVertex, isNurbsFace, isForward } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dist2, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, makeCurve } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dist2, neg, div3, reject3 } from '../core/vec3.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type DomeShape = 'spherical' | 'elliptical';
@@ -118,13 +118,13 @@ const WORLD_FRAME: SplitLineFrame = {
 
 function unit3(v: Point): Point {
   const l = len(v);
-  if (!(l > 1e-12)) throw new BrepError('INPUT', 'zero-length direction vector');
-  return scale(v, 1 / l);
+  if (!(l > 1e-12)) brepInput('zero-length direction vector');
+  return div3(v, l);
 }
 
 function basisForNormal(n: Point): readonly [Point, Point] {
   const seed: Point = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit3(subScaled(seed, n, dot(seed, n)));
+  const e1 = unit3(reject3(seed, n));
   const e2 = unit3(cross(n, e1));
   return [e1, e2];
 }
@@ -140,8 +140,8 @@ function findNamedFace(brep: Brep, name: string): BrepFace {
   const want = baseFaceName(name);
   const matches = brep.faces.filter(f => baseFaceName(f.name ?? f.id) === want);
   if (matches.length === 1) return matches[0];
-  if (matches.length > 1) throw new BrepError('INPUT', `ambiguous face name "${name}" (${matches.length} matches)`);
-  throw new BrepError('INPUT', `face "${name}" not found on B-rep`);
+  if (matches.length > 1) brepInput(`ambiguous face name "${name}" (${matches.length} matches)`);
+  brepInput(`face "${name}" not found on B-rep`);
 }
 
 function findNamedFaces(brep: Brep, name: string): BrepFace[] {
@@ -149,7 +149,7 @@ function findNamedFaces(brep: Brep, name: string): BrepFace[] {
   const want = baseFaceName(name);
   const siblings = brep.faces.filter(f => baseFaceName(f.name ?? f.id) === want);
   const seed = exact ?? siblings[0];
-  if (!seed) throw new BrepError('INPUT', `face "${name}" not found on B-rep`);
+  if (!seed) brepInput(`face "${name}" not found on B-rep`);
   const g0 = faceGeometry(seed);
   if (g0.kind !== 'plane' || siblings.length <= 1) return [seed];
   const loopMap = indexById(brep.loops);
@@ -203,7 +203,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
   for (const face of faces) {
     const outerLoopId = face.loops[0];
     const loop = brep.loops.find(l => l.id === outerLoopId);
-    if (!loop) throw new BrepError('GEOMETRY', `face ${face.name ?? face.id} has no outer loop`);
+    if (!loop) brepGeometry(`face ${face.name ?? face.id} has no outer loop`);
     for (const cid of loop.coedges) {
       const ce = coMap.get(cid);
       if (ce) allCoedges.push(ce);
@@ -213,7 +213,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
   const counts = new Map<string, { fwd: number; rev: number }>();
   for (const ce of allCoedges) {
     const rec = counts.get(ce.edge) ?? { fwd: 0, rev: 0 };
-    if (ce.sense === 'forward') rec.fwd++;
+    if (isForward(ce)) rec.fwd++;
     else rec.rev++;
     counts.set(ce.edge, rec);
   }
@@ -233,10 +233,10 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
       const [t0, t1] = curveDomain(e.curve);
       return {
         ce,
-        vStart: ce.sense === 'forward' ? e.vertices[0] : e.vertices[1],
-        vEnd: ce.sense === 'forward' ? e.vertices[1] : e.vertices[0],
-        pStart: evaluateCurve(e.curve, ce.sense === 'forward' ? t0 : t1),
-        pEnd: evaluateCurve(e.curve, ce.sense === 'forward' ? t1 : t0),
+        vStart: coedgeStartVertex(ce, e),
+        vEnd: coedgeEndVertex(ce, e),
+        pStart: evaluateCurve(e.curve, isForward(ce) ? t0 : t1),
+        pEnd: evaluateCurve(e.curve, isForward(ce) ? t1 : t0),
       };
     });
     if (eps.length > 0) {
@@ -269,13 +269,13 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
   for (const ce of ordered) {
     const e = edgeMap.get(ce.edge)!;
     const [t0, t1] = curveDomain(e.curve);
-    const nSamp = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : 16;
+    const nSamp = isLineCurve(e.curve) ? 1 : 16;
     const segPts: Point[] = [];
     for (let i = 0; i <= nSamp; i++) segPts.push(evaluateCurve(e.curve, t0 + ((t1 - t0) * i) / nSamp));
     if (ce.sense === 'reversed') segPts.reverse();
     for (let i = 0; i < segPts.length - 1; i++) pts.push(segPts[i]);
   }
-  if (pts.length < 3) throw new BrepError('GEOMETRY', 'face outer loop has fewer than 3 sampled points');
+  if (pts.length < 3) brepGeometry('face outer loop has fewer than 3 sampled points');
 
   // Test if all sampled outer-loop points lie on a single circle in the face plane
   const geo = faceGeometry(faces[0]);
@@ -299,7 +299,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
 let splitCurveSeq = 0;
 
 function makeLineCurve3(a: Point, b: Point): Curve {
-  return { kind: 'curve', id: `sl_line_${splitCurveSeq++}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [a, b], weights: [1, 1] };
+  return makeCurve(`sl_line_${splitCurveSeq++}`, 1, [0, 0, 1, 1], [a, b], [1, 1]);
 }
 
 function makeArcCurve3(center: Point, xAxis: Point, yAxis: Point, radius: number, a0: number, sweep: number): Curve {
@@ -318,7 +318,7 @@ function makeArcCurve3(center: Point, xAxis: Point, yAxis: Point, radius: number
     if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans);
   }
   knots.push(1, 1, 1);
-  return { kind: 'curve', id: `sl_arc_${splitCurveSeq++}`, degree: 2, knots, controlPoints, weights };
+  return makeCurve(`sl_arc_${splitCurveSeq++}`, 2, knots, controlPoints, weights);
 }
 
 // =====================================================================================================================
@@ -335,14 +335,14 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
   const shape: DomeShape = input.shape ?? 'spherical';
   const direction: DomeDirection = input.direction ?? 'convex';
   if (!(height > 1e-4) || !Number.isFinite(height)) {
-    throw new BrepError('INPUT', `[DOME_HEIGHT] dome height must be > 0 mm (got ${height})`);
+    brepInput(`[DOME_HEIGHT] dome height must be > 0 mm (got ${height})`);
   }
 
   const faces = findNamedFaces(brep, input.face);
   const face = faces[0];
   const geo = faceGeometry(face);
   if (geo.kind !== 'plane') {
-    throw new BrepError('GEOMETRY', `[DOME_NOT_PLANAR] face ${face.name ?? face.id} is ${geo.kind}; dome requires a planar face`);
+    brepGeometry(`[DOME_NOT_PLANAR] face ${face.name ?? face.id} is ${geo.kind}; dome requires a planar face`);
   }
 
   const loopInfo = faceOuterLoopPoints(brep, faces);
@@ -484,7 +484,7 @@ function framePt3(frame: SplitLineFrame, pt2: XY): Point {
 function projectPointOntoPlane(p: Point, dir: Point, planeO: Point, planeN: Point): Point {
   const denom = dot(dir, planeN);
   if (Math.abs(denom) <= 1e-9) {
-    throw new BrepError('GEOMETRY', '[SPLIT_LINE_PARALLEL] projection direction is parallel to target planar face');
+    brepGeometry('[SPLIT_LINE_PARALLEL] projection direction is parallel to target planar face');
   }
   const t = dotSub(planeO, p, planeN) / denom;
   return addScaled(p, dir, t);
@@ -529,9 +529,9 @@ function projectSegmentOntoFace(
       const b = projectPointOntoPlane(framePt3(frame, nextStart), projDir, geo.o, geo.n);
       return makeLineCurve3(a, b);
     }
-    throw new BrepError('GEOMETRY', `split-line projection supports line and arc segments (got ${seg.kind})`);
+    brepGeometry(`split-line projection supports line and arc segments (got ${seg.kind})`);
   }
-  throw new BrepError('GEOMETRY', `[SPLIT_LINE_SURFACE] projection split-line currently supports planar faces (face is ${geo.kind}); use mode: "intersection" or "silhouette" for curved faces`);
+  brepGeometry(`[SPLIT_LINE_SURFACE] projection split-line currently supports planar faces (face is ${geo.kind}); use mode: "intersection" or "silhouette" for curved faces`);
 }
 
 function planeFaceIntersectionCurve(
@@ -553,9 +553,9 @@ function planeFaceIntersectionCurve(
     const dir = cross(geo.n, nSplit);
     const dLen = len(dir);
     if (dLen <= 1e-9) {
-      throw new BrepError('GEOMETRY', `[SPLIT_LINE_PARALLEL] splitting plane is parallel to face ${face.name ?? face.id}`);
+      brepGeometry(`[SPLIT_LINE_PARALLEL] splitting plane is parallel to face ${face.name ?? face.id}`);
     }
-    const u = scale(dir, 1 / dLen);
+    const u = div3(dir, dLen);
     // Solve n1·x = d1, n2·x = d2 with x = c1*n1 + c2*n2
     const d1 = dot(geo.n, geo.o);
     const d2 = dot(nSplit, splitOrigin);
@@ -576,10 +576,10 @@ function planeFaceIntersectionCurve(
       const [xDir, yDir] = basisForNormal(geo.a);
       return makeArcCurve3(center, xDir, yDir, geo.r, 0, 2 * Math.PI);
     }
-    throw new BrepError('GEOMETRY', `[SPLIT_LINE_OBLIQUE_CYLINDER] oblique plane-cylinder split line requires perpendicular plane (cos=${cosAng.toFixed(4)})`);
+    brepGeometry(`[SPLIT_LINE_OBLIQUE_CYLINDER] oblique plane-cylinder split line requires perpendicular plane (cos=${cosAng.toFixed(4)})`);
   }
 
-  throw new BrepError('GEOMETRY', `[SPLIT_LINE_SURFACE] intersection split-line does not support ${geo.kind} faces yet`);
+  brepGeometry(`[SPLIT_LINE_SURFACE] intersection split-line does not support ${geo.kind} faces yet`);
 }
 
 /**
@@ -587,10 +587,7 @@ function planeFaceIntersectionCurve(
  * (SolidWorks / Onshape Split Line: projection, plane intersection, or silhouette isocline).
  */
 function faceSignaturePoints(brep: Brep, face: BrepFace): Point[] {
-  const loopById = indexById(brep.loops);
-  const coedgeById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
-  const vertById = indexById(brep.vertices);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertById } = brepMaps(brep);
   const pts: Point[] = [];
   for (const lid of face.loops) {
     const lp = loopById.get(lid);
@@ -611,7 +608,7 @@ function faceSignaturePoints(brep: Brep, face: BrepFace): Point[] {
 function sameFaceGeometrySnapshot(origBrep: Brep, origFace: BrepFace, curBrep: Brep, candFace: BrepFace): boolean {
   if (origFace.sense !== candFace.sense) return false;
   if (origFace.surface.kind !== candFace.surface.kind) return false;
-  if (origFace.surface.kind === 'surface' && candFace.surface.kind === 'surface') {
+  if (isNurbsFace(origFace) && isNurbsFace(candFace)) {
     const a = origFace.surface, b = candFace.surface;
     if (a.degreeU !== b.degreeU || a.degreeV !== b.degreeV) return false;
     if (a.controlPoints.length !== b.controlPoints.length || a.controlPoints[0]?.length !== b.controlPoints[0]?.length) return false;
@@ -642,7 +639,7 @@ function sameFaceGeometrySnapshot(origBrep: Brep, origFace: BrepFace, curBrep: B
 }
 
 export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line'): SplitLineResult {
-  if (!spec.faces.length) throw new BrepError('INPUT', 'split-line requires at least one target face');
+  if (!spec.faces.length) brepInput('split-line requires at least one target face');
   const volBefore = brepMassProperties(brep, 1).volume;
   // Resolve all requested faces on the initial B-rep upfront so subsequent split iterations can
   // relocate unmodified faces even when splitFaceAlongCurve/Isocline regenerates face IDs (#4353).
@@ -682,11 +679,11 @@ export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line
       const frame = spec.frame ?? WORLD_FRAME;
       const projDir = spec.direction ? unit3(spec.direction) : frame.normal;
       const segs = spec.segments;
-      if (!segs.length) throw new BrepError('INPUT', 'projection split-line requires at least one segment');
+      if (!segs.length) brepInput('projection split-line requires at least one segment');
       const isClosed = spec.closed !== false;
       curves = [];
       const count = isClosed ? segs.length : segs.length - 1;
-      if (count <= 0) throw new BrepError('INPUT', 'open projection split-line requires at least 2 points/segments');
+      if (count <= 0) brepInput('open projection split-line requires at least 2 points/segments');
       for (let i = 0; i < count; i++) {
         const nextStart = segs[(i + 1) % segs.length].start;
         curves.push(projectSegmentOntoFace(segs[i], nextStart, frame, projDir, geo));
@@ -723,7 +720,7 @@ function targetExtentAlongFrame(brep: Brep, frame: SplitLineFrame): { readonly m
     if (z > maxZ) maxZ = z;
   }
   if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) {
-    throw new BrepError('GEOMETRY', 'target body has no vertices');
+    brepGeometry('target body has no vertices');
   }
   return { minZ, maxZ };
 }
@@ -738,7 +735,7 @@ function buildFramedPrism(
 ): Brep {
   const lo = Math.min(z0, z1);
   const hi = Math.max(z0, z1);
-  if (!(hi - lo > 1e-6)) throw new BrepError('INPUT', '[EXTRUDE_ZERO_LENGTH] bounded extrude span is zero');
+  if (!(hi - lo > 1e-6)) brepInput('[EXTRUDE_ZERO_LENGTH] bounded extrude span is zero');
   const prism = prismaticFromProfile({
     outer,
     ...(holes?.length ? { holes } : {}),
@@ -829,10 +826,10 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
     const face = findNamedFace(start.target, start.face);
     const geo = faceGeometry(face);
     if (geo.kind !== 'plane') {
-      throw new BrepError('GEOMETRY', `[FROM_FACE_NOT_PLANAR] from-face start requires a planar face (got ${geo.kind})`);
+      brepGeometry(`[FROM_FACE_NOT_PLANAR] from-face start requires a planar face (got ${geo.kind})`);
     }
     if (Math.abs(Math.abs(dot(geo.n, frame.normal)) - 1) > 1e-6) {
-      throw new BrepError('GEOMETRY', '[FROM_FACE_NOT_PARALLEL] from-face start currently requires a face parallel to the sketch plane');
+      brepGeometry('[FROM_FACE_NOT_PARALLEL] from-face start currently requires a face parallel to the sketch plane');
     }
     startZ = dotSub(geo.o, frame.origin, frame.normal) + (start.offset ?? 0);
   }
@@ -897,7 +894,7 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
       const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
       const hit = booleanAnalytic(rawPrism, end.target, 'intersection', { id: `${id}_hit` });
       if (hit.bodies.length === 0) {
-        throw new BrepError('GEOMETRY', '[UP_TO_BODY_MISS] extruded profile does not intersect the target face/body');
+        brepGeometry('[UP_TO_BODY_MISS] extruded profile does not intersect the target face/body');
       }
       const trimmed = booleanAnalytic(rawPrism, end.target, 'difference', { id: `${id}_diff`, nonManifold: 'split' });
       tool = keepStartSideLump(trimmed, frame, startZ, `${id}_tool`);
@@ -910,7 +907,7 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
     const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
     const hit = booleanAnalytic(rawPrism, end.target, 'intersection', { id: `${id}_hit` });
     if (hit.bodies.length === 0) {
-      throw new BrepError('GEOMETRY', '[UP_TO_BODY_MISS] extruded profile does not intersect the target body');
+      brepGeometry('[UP_TO_BODY_MISS] extruded profile does not intersect the target body');
     }
     const trimmed = booleanAnalytic(rawPrism, end.target, 'difference', { id: `${id}_diff`, nonManifold: 'split' });
     tool = keepStartSideLump(trimmed, frame, startZ, `${id}_tool`);
@@ -930,7 +927,7 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
     const body = input.targetBody
       ?? (end.kind !== 'blind' ? end.target : undefined)
       ?? (start.kind === 'from-face' ? start.target : undefined);
-    if (!body) throw new BrepError('INPUT', `extrude-bounded operation "${op}" requires targetBody`);
+    if (!body) brepInput(`extrude-bounded operation "${op}" requires targetBody`);
     result = booleanAnalytic(body, tool, op === 'add' ? 'union' : 'difference', { id });
   }
 

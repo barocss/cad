@@ -3,7 +3,7 @@
 // refined onto both surfaces and traced both ways along n₁ × n₂ (predictor step, corrector: Newton on
 // the two surfaces and the plane normal to the curve through the predicted point) until it leaves a
 // box or closes on itself. The result is a list of point chains (with tangents) on both surfaces.
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, len2 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, len2, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -491,8 +491,8 @@ function tangentAtEndpoint(
   const nAvg = addScaled(nAE, nBE, dot(nAE, nBE) >= 0 ? 1 : -1);
   const nLen = len(nAvg);
   if (nLen > 1e-12) {
-    const nU = scale(nAvg, 1 / nLen);
-    const tProj = subScaled(fallbackDir, nU, dot(fallbackDir, nU));
+    const nU = div3(nAvg, nLen);
+    const tProj = reject3(fallbackDir, nU);
     if (len(tProj) > 1e-12) return unit(tProj);
   }
   return fallbackDir;
@@ -543,14 +543,14 @@ function finishTangentBoundary(
     const sLo = Math.max(sMin, s - ds), sHi = Math.min(sMax, s + ds);
     const dVec = sub(P.at(axis === 0 ? [edge, sHi] : [sHi, edge]), P.at(axis === 0 ? [edge, sLo] : [sLo, edge]));
     const dLen = len(dVec);
-    const phi = dLen > 1e-12 ? dotSub(scale(nQ, align), nP, scale(dVec, 1 / dLen)) : 0;
+    const phi = dLen > 1e-12 ? dotSub(scale(nQ, align), nP, div3(dVec, dLen)) : 0;
     const inQ = inside(Q, uvQ, 1e-9);
     return { uvP, uvQ, p3, q3, sd, phi, inQ };
   };
   const accept = (P: Patch, Q: Patch, uvP: XY, uvQ: XY, p3: Point, q3: Point, rank: number) => {
     if (!inside(P, uvP, 1e-9) || !inside(Q, uvQ, 1e-9)) return;
     if (len(sub(p3, q3)) > tol) return;
-    const mid = scale(add(p3, q3), 0.5);
+    const mid = midpoint3(p3, q3);
     const diff = sub(mid, x);
     const dist = len(diff);
     if (dist > maxFinishDist || dot(diff, t) <= -1e-9 * h) return;
@@ -746,7 +746,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       }
       const w = fc < fe ? c : e, pp = pt(w), x = P.at(pp), qq = project(Q, x, q0, scratch);
       const makeHit = (ppIn: XY, qqIn: XY, xIn: Point): Hit =>
-        s ? { pa: qqIn, pb: ppIn, x: scale(add(Q.at(qqIn), xIn), 0.5) } : { pa: ppIn, pb: qqIn, x: scale(add(xIn, Q.at(qqIn)), 0.5) };
+        s ? { pa: qqIn, pb: ppIn, x: midpoint3(Q.at(qqIn), xIn) } : { pa: ppIn, pb: qqIn, x: midpoint3(xIn, Q.at(qqIn)) };
       const r = makeHit(pp, qq, x);
       if (withinTolerance(r) && inside(Q, qq, 1e-9) && len(sub(r.x, last.x)) <= len(sub(outside.x, last.x))) {
         // Golden section can settle inside a 1e-14 flat G2 basin; walk forward to Q's boundary when crossed.
@@ -845,7 +845,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       refined = bisectGrazing(last, farOut, mMid, pass1.hi, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1).hit;
     }
     const paC = clampUV(A, refined.pa), pbC = clampUV(B, refined.pb);
-    const out: Hit = { pa: paC, pb: pbC, x: scale(add(A.at(paC), B.at(pbC)), 0.5) };
+    const out: Hit = { pa: paC, pb: pbC, x: midpoint3(A.at(paC), B.at(pbC)) };
     if (!withinTolerance(out) || len(sub(out.x, last.x)) <= minTravel) return null;
     return out;
   };
@@ -948,7 +948,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           const e1 = sub(hits2d[i], p0);
           for (let j = i + 1; j < hits2d.length; j++) {
             const areaVec = cross(e1, sub(hits2d[j], p0));
-            if (dot(areaVec, areaVec) > minArea2) {
+            if (lenSq(areaVec) > minArea2) {
               throw new SurfaceIntersectionError('surfaces overlap over a 2D region');
             }
           }
@@ -1224,7 +1224,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     if (!strictlyInside(seed)) {
       // Seeds alone admit the existing 1e-9 UV slack. Marching needs a strict inside start:
       // recover the actual boundary from a corrected inside point, rather than clamping UV or dropping the seed.
-      const tangent = unit(cross(normalOf(A, seed.pa, scratch), normalOf(B, seed.pb, scratch)));
+      const tangent = unitCross(normalOf(A, seed.pa, scratch), normalOf(B, seed.pb, scratch));
       let recovered: Hit | null = null, passesBy = true;
       const minSubStep = Math.max(4 * tol, h / 4096);
       for (const sign of [1, -1]) {
@@ -1486,7 +1486,7 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
           }
         }
         if (needRefine) {
-          const rt = scale(c, 1 / cl);
+          const rt = div3(c, cl);
           if (cl > 0.05 || Math.abs(dot(rt, dir)) > 0.5) {
             const tMid = dot(rt, dir) < 0 ? neg(rt) : rt;
             refine(x0, t0, a0, b0, r.x, tMid, r.pa, r.pb, depth + 1);
@@ -1556,7 +1556,7 @@ export function evaluateNurbs3(c: NurbsCurve3, u: number): Point {
 function solveLinear3D(A: number[][], B: Point[]): Point[] {
   const res = solveDenseLinearMulti(A, B, 1e-14);
   if (!res) throw new SurfaceIntersectionError('singular 3D spline interpolation matrix');
-  return res.map(row => [row[0], row[1], row[2]] as Point);
+  return res.map(row => clone3(row) as Point);
 }
 
 function interpolateCubicClamped3D(
@@ -1665,7 +1665,7 @@ export function fitSynchronizedIntersectionCurve(
   const maxRefinements = options.maxRefinements ?? 6;
   const scratch = acquireMarchScratch();
   try {
-    const pts: Point[] = chain.points.map(p => [p[0], p[1], p[2]]);
+    const pts: Point[] = chain.points.map(p => clone3(p));
     const tans: Point[] = chain.tangents.map(t => unit(t));
     const uvA: XY[] = chain.uvA.map(q => [q[0], q[1]]);
     const uvB: XY[] = chain.uvB.map(q => [q[0], q[1]]);

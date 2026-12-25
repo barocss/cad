@@ -8,10 +8,10 @@
 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, neg, triCross } from '../core/vec3.js';
-import { BrepError, type Brep } from './brep-core.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, neg, triCross, div3 } from '../core/vec3.js';
+import { BrepError, type Brep, isLineCurve, flipSense } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type RadialEdgeKind = 'wire' | 'boundary' | 'manifold' | 'non-manifold';
 export type RadialFaceSide = 'front' | 'back';
@@ -200,7 +200,7 @@ function reInputError(detail: string): BrepError {
 function reUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
   const m = len(v);
   if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return [v[0] / m, v[1] / m, v[2] / m];
+  return div3(v, m);
 }
 
 function reOrthoBasis(axis: Point): readonly [Point, Point] {
@@ -253,7 +253,7 @@ function reMakePlanarSurfaceFromPolygon(id: string, pts: readonly Point[]): Surf
     if (v > maxV) maxV = v;
   }
   const corner = (u: number, v: number): Point =>
-    addScaled(add(p0, scale(uAxis, u)), vAxis, v);
+    addScaled(addScaled(p0, uAxis, u), vAxis, v);
 
   return {
     kind: 'surface',
@@ -380,7 +380,7 @@ function reExtractRawFacesFromBrep(brep: Brep, bodyIndex: number): ReRawFaceSpec
       if (!e) continue;
       const effSense: 'forward' | 'reversed' =
         face.sense === 'reversed'
-          ? ce.sense === 'forward' ? 'reversed' : 'forward'
+          ? flipSense(ce.sense)
           : ce.sense;
       boundaryCurves.push({ curve: e.curve, sense: effSense });
     }
@@ -419,7 +419,7 @@ function reFaceLoopPoints(
     const use = face.outerEdgeUses[ei];
     const edge = edgeById.get(use.edgeId);
     if (!edge) continue;
-    const isLinear = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2;
+    const isLinear = isLineCurve(edge.curve);
     if (isLinear) {
       const startVid = use.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
       const v = vertexById.get(startVid);
@@ -893,9 +893,7 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
       normal: metrics.normalAtCentroid,
     };
     const homeCellKey = `${fcx},${fcy},${fcz}`;
-    const homeBucket = faceSignaturesByCell.get(homeCellKey);
-    if (homeBucket) homeBucket.push(newSig);
-    else faceSignaturesByCell.set(homeCellKey, [newSig]);
+    appendToMapArray(faceSignaturesByCell, homeCellKey, newSig);
 
     const outerEdgeUses: Array<{ readonly edgeId: string; readonly sense: 'forward' | 'reversed' }> = [];
 
@@ -954,9 +952,7 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
         };
         tempEdges.push(tempEdge);
         const edgeHomeKey = `${ecx},${ecy},${ecz}`;
-        const edgeHomeBucket = edgeBucketsByCell.get(edgeHomeKey);
-        if (edgeHomeBucket) edgeHomeBucket.push(tempEdge);
-        else edgeBucketsByCell.set(edgeHomeKey, [tempEdge]);
+        appendToMapArray(edgeBucketsByCell, edgeHomeKey, tempEdge);
         rawUsesPerEdge.set(edgeId, []);
         const svIdx = vertIndexById.get(sv);
         if (svIdx !== undefined) vertCoords[svIdx].edges.add(edgeId);

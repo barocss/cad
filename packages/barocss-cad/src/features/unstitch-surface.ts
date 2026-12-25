@@ -6,16 +6,13 @@
 // individual sheets and keeps the remaining connected face groups as open sheet bodies.
 import { KernelError } from '../core/barocss-error.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep,
-  type Brep, type BrepFaceInput, type BrepLoopInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, type BrepLoopInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export interface UnstitchSurfaceSheetOptions {
   readonly id?: string;
@@ -125,7 +122,7 @@ function buildSubsetSheet(
   });
   normalizeBrepEdgeNames(brep);
 
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     throw new UnstitchSurfaceError('GEOMETRY', `unstitched sheet "${sheetId}" failed strict B-rep check: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }
@@ -147,9 +144,7 @@ function connectedFaceGroups(
       const lp = loopById.get(lid)!;
       for (const cid of lp.coedges) {
         const ce = coedgeById.get(cid)!;
-        const list = edgeToFaces.get(ce.edge);
-        if (list) list.push(fid);
-        else edgeToFaces.set(ce.edge, [fid]);
+        appendToMapArray(edgeToFaces, ce.edge, fid);
       }
     }
   }
@@ -201,11 +196,7 @@ export function unstitchSurfaceSheet(options: UnstitchSurfaceSheetOptions): Unst
   }
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
 
-  const faceById = indexById(src.faces);
-  const loopById = indexById(src.loops);
-  const coedgeById = indexById(src.coedges);
-  const edgeById = indexById(src.edges);
-  const vertexById = indexById(src.vertices);
+  const { faces: faceById, loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertexById } = brepMaps(src);
 
   const requested = options.faces?.filter(name => typeof name === 'string' && name.length > 0) ?? [];
   let detachedIds: string[];

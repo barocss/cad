@@ -11,6 +11,8 @@ import type { Curve, Surface, Model, Point, SurfaceDomain } from '../../types.js
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SourceSurfaceKnotInsertionDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', SOURCE: 'SOURCE',
   TARGET: 'TARGET', REQUEST: 'REQUEST', BUDGET: 'BUDGET',
@@ -402,7 +404,7 @@ export function insertSourceSurfaceKnot(input: SourceSurfaceKnotInsertionRequest
     /^[A-Za-z_][A-Za-z0-9_-]*$/.test(data.surfaceId), CODE.IDENTITY,
   'Selected ASCII Surface ID1..48 is required');
   check(data.axis === 'u' || data.axis === 'v', CODE.REQUEST, 'Selected original axis must be u or v');
-  check(typeof data.knot === 'number' && Number.isFinite(data.knot), CODE.REQUEST,
+  check(isFiniteNum(data.knot), CODE.REQUEST,
     'A finite original-parameter knot is required');
   check(data.maximumObservations === 1024, CODE.BUDGET,
     'The complete fixed observation budget1024 is required');

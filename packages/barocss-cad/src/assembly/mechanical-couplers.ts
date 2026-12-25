@@ -5,6 +5,8 @@ import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-ass
 import type { AssemblyLimitViolation, AssemblyMate, AssemblyMateTarget } from './types.js';
 import { clamp } from '../core/vec3.js';
 
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
 const KMC_DEG2RAD = Math.PI / 180;
 const KMC_RAD2DEG = 180 / Math.PI;
 const KMC_CONSISTENCY_TOL = 1e-6;
@@ -533,9 +535,7 @@ export function kmc_isCouplerOnlyMate(mate: AssemblyMate): boolean {
 }
 
 function kmc_addEdge(adj: Map<string, KmcEdge[]>, edge: KmcEdge): void {
-  const list = adj.get(edge.from);
-  if (list) list.push(edge);
-  else adj.set(edge.from, [edge]);
+  appendToMapArray(adj, edge.from, edge);
 }
 
 function kmc_seedJointValues(

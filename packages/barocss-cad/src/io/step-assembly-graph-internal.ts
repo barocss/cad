@@ -2,6 +2,8 @@
 import type { Point } from '../types.js';
 import { dot } from '../core/vec3.js';
 
+import { appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
+
 export type StepSchema = 'AP214' | 'AP242';
 
 /** A rigid placement in 3D space: x' = matrix · x + offset (matrix is row-major 3×3 right-handed orthonormal). */
@@ -260,8 +262,8 @@ export function resolveStepAssemblyGraph(
     const pair = extractPlainRepRel(e);
     if (!pair) continue;
     const [a, b] = pair;
-    let la = plainAdj.get(a); if (!la) { la = []; plainAdj.set(a, la); } la.push(b);
-    let lb = plainAdj.get(b); if (!lb) { lb = []; plainAdj.set(b, lb); } lb.push(a);
+    appendToMapArray(plainAdj, a, b);
+    appendToMapArray(plainAdj, b, a);
   }
   // Map every rep directly owned by a PRODUCT_DEFINITION so plain links only attach unowned companion reps
   // (like own ADVANCED_BREP_SHAPE_REPRESENTATION or TESSELLATED_SHAPE_REPRESENTATION) and never cross between products.
@@ -342,7 +344,7 @@ export function resolveStepAssemblyGraph(
     }
 
     parent.occurrences.push({ id, name, childKey: childRef, placement, ...(refDes ? { referenceDesignator: refDes } : {}) });
-    childCount.set(childRef, (childCount.get(childRef) ?? 0) + 1);
+    incMapCount(childCount, childRef);
     nauoPairs.add(`${parentRef}->${childRef}`);
   }
 
@@ -390,7 +392,7 @@ export function resolveStepAssemblyGraph(
         const placement = transformFromFrames(fromFrame, toFrame);
         const label = strOf(mi.args[0]) || `mapped_${miRef}`;
         node.occurrences.push({ id: label, name: label, childKey, placement });
-        childCount.set(childKey, (childCount.get(childKey) ?? 0) + 1);
+        incMapCount(childCount, childKey);
       }
     }
   }

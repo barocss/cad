@@ -3,12 +3,12 @@
 // and sewing into a strict-valid closed manifold solid (#5296).
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { faceGeometry } from '../brep/boolean-geometry.js';
-import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepEdgeMaps, brepInput, brepGeometry, coedgeStartVertex, coedgeEndVertex, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { dot3, len3, orthonormalBasis3, signedArea2D, sub3, clamp } from '../core/vec3.js';
+import { dot3, len3, orthonormalBasis3, signedArea2D, sub3, clamp, dot2, clone3 } from '../core/vec3.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
@@ -23,9 +23,9 @@ export interface ReplaceFaceWithSheetOptions {
 type XY = readonly [number, number];
 
 function buildOrthonormalBasis(normal: Point): { readonly eX: Point; readonly eY: Point; readonly n: Point } {
-  if (len3(normal) <= 1e-12) throw new BrepError('GEOMETRY', 'Replace face: replaced planar face has degenerate normal.');
+  if (len3(normal) <= 1e-12) brepGeometry('Replace face: replaced planar face has degenerate normal.');
   const { u, v, n } = orthonormalBasis3(normal);
-  return { eX: [u[0], u[1], u[2]], eY: [v[0], v[1], v[2]], n: [n[0], n[1], n[2]] };
+  return { eX: clone3(u), eY: clone3(v), n: clone3(n) };
 }
 
 /** Extract exact 2D profile segments and witness points from a planar B-rep face loop. */
@@ -49,17 +49,17 @@ function extractLoop2D(
   for (const cid of loop.coedges) {
     const ce = coedges.get(cid);
     const ed = ce ? edges.get(ce.edge) : undefined;
-    if (!ce || !ed) throw new BrepError('GEOMETRY', 'Replace face: broken loop coedge topology on replaced face.');
-    const vStart = vertices.get(ce.sense === 'forward' ? ed.vertices[0] : ed.vertices[1]);
-    const vEnd = vertices.get(ce.sense === 'forward' ? ed.vertices[1] : ed.vertices[0]);
-    if (!vStart || !vEnd) throw new BrepError('GEOMETRY', 'Replace face: missing vertex on replaced face.');
+    if (!ce || !ed) brepGeometry('Replace face: broken loop coedge topology on replaced face.');
+    const vStart = vertices.get(coedgeStartVertex(ce, ed));
+    const vEnd = vertices.get(coedgeEndVertex(ce, ed));
+    if (!vStart || !vEnd) brepGeometry('Replace face: missing vertex on replaced face.');
     witnesses3D.push(vStart);
 
     const [t0, t1] = curveDomain(ed.curve);
     const pMid = evaluateCurve(ed.curve, 0.5 * (t0 + t1));
     witnesses3D.push(pMid);
 
-    if (ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
+    if (isLineCurve(ed.curve)) {
       const s2 = to2D(vStart);
       segments.push({ kind: 'line', start: s2 });
       poly2D.push(s2);
@@ -72,9 +72,9 @@ function extractLoop2D(
       const det = 2 * (a2[0] * (b2[1] - c2[1]) + b2[0] * (c2[1] - a2[1]) + c2[0] * (a2[1] - b2[1]));
       let emittedArc = false;
       if (Math.abs(det) > 1e-10) {
-        const sA = a2[0] * a2[0] + a2[1] * a2[1];
-        const sB = b2[0] * b2[0] + b2[1] * b2[1];
-        const sC = c2[0] * c2[0] + c2[1] * c2[1];
+        const sA = dot2(a2, a2);
+        const sB = dot2(b2, b2);
+        const sC = dot2(c2, c2);
         const cx = (sA * (b2[1] - c2[1]) + sB * (c2[1] - a2[1]) + sC * (a2[1] - b2[1])) / det;
         const cy = (sA * (c2[0] - b2[0]) + sB * (a2[0] - c2[0]) + sC * (b2[0] - a2[0])) / det;
         const r = Math.hypot(a2[0] - cx, a2[1] - cy);
@@ -91,7 +91,7 @@ function extractLoop2D(
             // Sample intermediate points for 2D polygon area/coverage checks
             const steps = 8;
             for (let k = 0; k < steps; k++) {
-              const frac = ce.sense === 'forward' ? k / steps : 1 - k / steps;
+              const frac = isForward(ce) ? k / steps : 1 - k / steps;
               const p = evaluateCurve(ed.curve, t0 + frac * (t1 - t0));
               poly2D.push(to2D(p));
               if (k > 0) witnesses3D.push(p);
@@ -103,7 +103,7 @@ function extractLoop2D(
       if (!emittedArc) {
         const steps = 16;
         for (let k = 0; k < steps; k++) {
-          const frac = ce.sense === 'forward' ? k / steps : 1 - k / steps;
+          const frac = isForward(ce) ? k / steps : 1 - k / steps;
           const p = evaluateCurve(ed.curve, t0 + frac * (t1 - t0));
           const p2 = to2D(p);
           segments.push({ kind: 'line', start: p2 });
@@ -152,7 +152,7 @@ interface SheetSurfaceGrid {
 function buildSheetGrids(sheetBrep: Brep): SheetSurfaceGrid[] {
   const grids: SheetSurfaceGrid[] = [];
   for (const f of sheetBrep.faces) {
-    if (f.surface.kind !== 'surface') continue;
+    if (!isNurbsFace(f)) continue;
     const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(f.surface);
     const nU = 16, nV = 16;
     const pts: Point[] = [];
@@ -276,22 +276,22 @@ export function replaceFaceWithSheet(
 ): Brep {
   const id = options.id ?? 'replace_face_sheet';
   if (!brep || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
-    throw new BrepError('INPUT', 'Replace face: target must be one closed solid B-rep.');
+    brepInput('Replace face: target must be one closed solid B-rep.');
   }
   if (!sheetBrep || sheetBrep.bodies.length !== 1 || sheetBrep.bodies[0].kind !== 'sheet' || sheetBrep.faces.length < 1) {
-    throw new BrepError('INPUT', 'Replace face: reference target must be one nonempty open surface sheet.');
+    brepInput('Replace face: reference target must be one nonempty open surface sheet.');
   }
   if (typeof faceName !== 'string' || !faceName.trim()) {
-    throw new BrepError('INPUT', 'Replace face: a non-empty face name is required.');
+    brepInput('Replace face: a non-empty face name is required.');
   }
   const matched = brep.faces.filter(f => f.name === faceName || f.id === faceName);
   if (matched.length !== 1) {
-    throw new BrepError('INPUT', `Replace face: face "${faceName}" is missing or ambiguous on the target solid.`);
+    brepInput(`Replace face: face "${faceName}" is missing or ambiguous on the target solid.`);
   }
   const targetFace: BrepFace = matched[0];
   const geom = faceGeometry(targetFace);
   if (geom.kind !== 'plane') {
-    throw new BrepError('GEOMETRY', `Replace face: replaced face "${faceName}" must be planar (got ${geom.kind}).`);
+    brepGeometry(`Replace face: replaced face "${faceName}" must be planar (got ${geom.kind}).`);
   }
 
   const outwardNormal: Point = [geom.n[0], geom.n[1], geom.n[2]];
@@ -299,9 +299,7 @@ export function replaceFaceWithSheet(
   const { eX, eY, n } = buildOrthonormalBasis(outwardNormal);
 
   // Extract outer + inner loops of the replaced planar face in its local (eX, eY) frame.
-  const loopMap = indexById(brep.loops);
-  const coedgeMap = indexById(brep.coedges);
-  const edgeMap = indexById(brep.edges);
+  const { loops: loopMap, coedges: coedgeMap, edges: edgeMap } = brepEdgeMaps(brep);
   const vertMap = indexFieldById(brep.vertices, 'point');
 
   let outerSegs: ProfileSegmentInput[] | null = null;
@@ -321,7 +319,7 @@ export function replaceFaceWithSheet(
     }
   }
   if (!outerSegs || outerSegs.length < 1 || witnesses3D.length < 3) {
-    throw new BrepError('GEOMETRY', 'Replace face: could not extract boundary loops of the replaced planar face.');
+    brepGeometry('Replace face: could not extract boundary loops of the replaced planar face.');
   }
 
   // Compute solid extent along outward normal n (origin is on replaced face => wFace = 0).
@@ -333,13 +331,13 @@ export function replaceFaceWithSheet(
     maxCoord = Math.max(maxCoord, Math.abs(v.point[0]), Math.abs(v.point[1]), Math.abs(v.point[2]));
   }
   if (!Number.isFinite(wSolidMin) || !(wSolidMin < -1e-6)) {
-    throw new BrepError('GEOMETRY', 'Replace face: solid has degenerate thickness opposite the replaced face.');
+    brepGeometry('Replace face: solid has degenerate thickness opposite the replaced face.');
   }
 
   // Build sheet surface grids & verify every footprint witness ray intersects the open surface sheet.
   const grids = buildSheetGrids(sheetBrep);
   if (grids.length === 0) {
-    throw new BrepError('INPUT', 'Replace face: target open surface sheet has no NURBS/analytic surface faces.');
+    brepInput('Replace face: target open surface sheet has no NURBS/analytic surface faces.');
   }
   const linearTol = Math.max(1e-3, linearToleranceMM(maxCoord) * 10);
   const hitTol = Math.max(1e-3, 1e-4 * maxCoord);
@@ -348,9 +346,7 @@ export function replaceFaceWithSheet(
   for (const wPt of witnesses3D) {
     const w = intersectLineWithSheet(wPt, eX, eY, n, grids, hitTol);
     if (w === null) {
-      throw new BrepError(
-        'GEOMETRY',
-        'Replace face: target open surface sheet does not completely cover the replaced face footprint.',
+      brepGeometry('Replace face: target open surface sheet does not completely cover the replaced face footprint.',
       );
     }
     if (w < minHitW) minHitW = w;
@@ -359,9 +355,7 @@ export function replaceFaceWithSheet(
 
   // Ensure the target sheet does not cross or collapse onto the opposite side of the solid.
   if (!(minHitW > wSolidMin + linearTol)) {
-    throw new BrepError(
-      'GEOMETRY',
-      'Replace face: target open surface sheet reaches or crosses the opposite side of the solid.',
+    brepGeometry('Replace face: target open surface sheet reaches or crosses the opposite side of the solid.',
     );
   }
 
@@ -374,7 +368,7 @@ export function replaceFaceWithSheet(
     }
   }
   if (Math.abs(wSheetMax) > CadNumericPolicy.coordinateAbs) {
-    throw new BrepError('GEOMETRY', 'Replace face: target open surface sheet exceeds modeling coordinate range.');
+    brepGeometry('Replace face: target open surface sheet exceeds modeling coordinate range.');
   }
 
   // Extend the solid past wSheetMax + margin when any part of the sheet rises above (or near) the replaced face.
@@ -400,18 +394,16 @@ export function replaceFaceWithSheet(
       offset: origin,
     });
     workingSolid = booleanAnalytic(brep, worldExt, 'union', { id: `${id}_union` });
-    const extCheck = checkBrep(workingSolid, { strict: true });
+    const extCheck = checkBrepStrict(workingSolid);
     if (!extCheck.valid || workingSolid.bodies.length !== 1 || workingSolid.bodies[0].kind !== 'solid') {
-      throw new BrepError('GEOMETRY', `Replace face: extending solid up to target sheet failed: ${extCheck.issues.join('; ')}`);
+      brepGeometry(`Replace face: extending solid up to target sheet failed: ${extCheck.issues.join('; ')}`);
     }
   }
 
   // Split the extended solid with the open surface sheet and select the piece retaining the opposite solid base.
   const split = splitSolidWithSheet(workingSolid, sheetBrep, { outputSide: 'both', id });
   if (split.pieces.length < 2) {
-    throw new BrepError(
-      'GEOMETRY',
-      'Replace face: target open surface sheet did not cleanly partition the extended solid.',
+    brepGeometry('Replace face: target open surface sheet did not cleanly partition the extended solid.',
     );
   }
 
@@ -432,16 +424,16 @@ export function replaceFaceWithSheet(
   }
 
   if (!kept) {
-    throw new BrepError('GEOMETRY', 'Replace face: could not identify the retained solid body after sheet trim.');
+    brepGeometry('Replace face: could not identify the retained solid body after sheet trim.');
   }
 
-  const finalCheck = checkBrep(kept, { strict: true });
+  const finalCheck = checkBrepStrict(kept);
   if (!finalCheck.valid || kept.bodies.length !== 1 || kept.bodies[0].kind !== 'solid') {
-    throw new BrepError('GEOMETRY', `Replace face: resulting solid failed strict B-rep check: ${finalCheck.issues.join('; ')}`);
+    brepGeometry(`Replace face: resulting solid failed strict B-rep check: ${finalCheck.issues.join('; ')}`);
   }
   const vol = brepMassProperties(kept, 1).volume;
   if (!Number.isFinite(vol) || !(vol > 0)) {
-    throw new BrepError('GEOMETRY', 'Replace face: resulting solid has non-positive volume.');
+    brepGeometry('Replace face: resulting solid has non-positive volume.');
   }
 
   return kept;

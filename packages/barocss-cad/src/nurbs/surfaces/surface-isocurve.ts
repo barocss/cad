@@ -1,8 +1,10 @@
-import { basis, validateCurve, surfaceDomain, curveDomain, evaluateSurface, evaluateCurve } from '../../core/math.js';
+import { basis, validateCurve, surfaceDomain, curveDomain, evaluateSurface, evaluateCurve, makeCurve } from '../../core/math.js';
 import { admitNurbsSurface, compileCurveSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
 export interface SurfaceIsoCurveOptions { fixedAxis: 'u' | 'v'; parameter: number; curveId: string }
 export interface SurfaceIsoCurveBasis { start: number; poleIndices: number[]; values: number[] }
@@ -49,7 +51,7 @@ export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveO
     const fixedAxis = settings.fixedAxis, varyingAxis = fixedAxis === 'u' ? 'v' : 'u', parameter = settings.parameter, curveId = id(settings.curveId);
     check(curveId !== original.id, 'Surface and Curve IDs must differ');
     const domain = surfaceDomain(original), fixedDomain = domain[fixedAxis], varyingDomain = domain[varyingAxis];
-    check(typeof parameter === 'number' && Number.isFinite(parameter) && parameter >= fixedDomain[0] && parameter <= fixedDomain[1], 'finite parameter inside inclusive original fixed domain required');
+    check(isFiniteNum(parameter) && parameter >= fixedDomain[0] && parameter <= fixedDomain[1], 'finite parameter inside inclusive original fixed domain required');
     const fixedKnots = fixedAxis === 'u' ? original.knotsU : original.knotsV, fixedDegree = fixedAxis === 'u' ? original.degreeU : original.degreeV;
     const varyingKnots = varyingAxis === 'u' ? original.knotsU : original.knotsV, varyingDegree = varyingAxis === 'u' ? original.degreeU : original.degreeV;
     const countU = original.controlPoints.length, countV = original.controlPoints[0].length, fixedCount = fixedAxis === 'u' ? countU : countV, varyingCount = varyingAxis === 'u' ? countU : countV;
@@ -77,7 +79,7 @@ export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveO
       const point = [finite(homogeneous[0] / weight), finite(homogeneous[1] / weight), finite(homogeneous[2] / weight)] as Point;
       return { curvePoleIndex, construction: 'homogeneous-contraction', endpointSourcePole: null, homogeneous, point: point, weight, contributions };
     });
-    const candidate: Curve = { kind: 'curve', id: curveId, degree: varyingDegree, knots: copyCadData(varyingKnots), controlPoints: poles.map(p => p.point), weights: poles.map(p => p.weight) };
+    const candidate: Curve = makeCurve(curveId, varyingDegree, copyCadData(varyingKnots), poles.map(p => p.point), poles.map(p => p.weight));
     validateCurve(candidate);
     check(candidate.controlPoints.every(p => p.every(n => Math.abs(n) <= 10000)), 'generated Cartesian coefficients exceed native family range');
     check(sameData(curveDomain(candidate), varyingDomain), 'original varying domain bits must remain');

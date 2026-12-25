@@ -17,18 +17,9 @@
 //   rail joins, crisp G0 creases at corners) with upfront self-intersection refusal.
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg } from '../core/vec3.js';
-import {
-  buildBrep,
-  checkBrep,
-  lineCurve,
-  loopVectorArea,
-  surfaceNormalAtCentre,
-  type AnalyticSurfaceDescriptor,
-  type Brep,
-  type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { curveDomain, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
+import { buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   bsplineBasisDers,
   buildPlaneSurface,
@@ -187,7 +178,7 @@ export function createEllipticalRailCurve(options: EllipticalRailCurveOptions): 
   if (!(majLen > 1e-12)) {
     refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail majorAxis cannot be parallel to normal');
   }
-  const E1 = scale(majProj, 1 / majLen);
+  const E1 = div3(majProj, majLen);
   const E2 = cross(N, E1);
 
   const startAngle = options.startAngle ?? 0;
@@ -223,14 +214,7 @@ export function createEllipticalRailCurve(options: EllipticalRailCurveOptions): 
   }
   knots.push(1, 1, 1);
 
-  const curve: Curve = {
-    kind: 'curve',
-    id: options.id ?? 'elliptical_rail',
-    degree: 2,
-    knots,
-    controlPoints,
-    weights,
-  };
+  const curve: Curve = makeCurve(options.id ?? 'elliptical_rail', 2, knots, controlPoints, weights);
   validateCurve(curve);
   return curve;
 }
@@ -282,7 +266,7 @@ function curveUnitTangentAt(c: Curve, u: number, fromRight: boolean): Point | nu
   try {
     const d1 = evaluateCurveD1(c, uEval).derivative;
     const l = len(d1);
-    if (Number.isFinite(l) && l > 1e-12) return scale(d1, 1 / l);
+    if (Number.isFinite(l) && l > 1e-12) return div3(d1, l);
   } catch {
     // Fallback to chord difference below
   }
@@ -290,7 +274,7 @@ function curveUnitTangentAt(c: Curve, u: number, fromRight: boolean): Point | nu
   const b = evaluateCurve(c, Math.min(u1, uEval + eps));
   const d = sub(b, a);
   const l = len(d);
-  return Number.isFinite(l) && l > 1e-12 ? scale(d, 1 / l) : null;
+  return Number.isFinite(l) && l > 1e-12 ? div3(d, l) : null;
 }
 
 /** Find interior knot values with multiplicity >= degree (C0 breaks, including all polyline vertices). */
@@ -434,7 +418,7 @@ function prepareCurveChain(
 
 function projectPointPerp(p: Point, origin: Point, axisDir: Point): Point {
   const rel = sub(p, origin);
-  return subScaled(rel, axisDir, dot(rel, axisDir));
+  return reject3(rel, axisDir);
 }
 
 function normalizeClosedOrOpenRail(
@@ -492,7 +476,7 @@ function normalizeClosedOrOpenRail(
         let dx = 0, dy = 0;
         try {
           const d3 = evaluateCurveD1(c, uD1).derivative;
-          const dPerp = subScaled(d3, axisDir, dot(d3, axisDir));
+          const dPerp = reject3(d3, axisDir);
           dx = dot(dPerp, U);
           dy = dot(dPerp, V);
         } catch {
@@ -630,8 +614,8 @@ function normalizeClosedOrOpenRail(
       creaseAtStart[i] = true;
       continue;
     }
-    const pPrev = subScaled(tPrev3, axisDir, dot(tPrev3, axisDir));
-    const pCurr = subScaled(tCurr3, axisDir, dot(tCurr3, axisDir));
+    const pPrev = reject3(tPrev3, axisDir);
+    const pCurr = reject3(tCurr3, axisDir);
     const lPrev = len(pPrev), lCurr = len(pCurr);
     if (lPrev <= 1e-12 || lCurr <= 1e-12) {
       creaseAtStart[i] = true;
@@ -663,7 +647,7 @@ function normalizeClosedOrOpenRail(
     }
     try {
       const sol = solveSpdSystem(M, rhs, 3);
-      const [A, B, C] = [sol[0], sol[1], sol[2]];
+      const [A, B, C] = clone3(sol);
       const det = A * C - B * B;
       if (Number.isFinite(det) && A > 0 && C > 0 && det > 0) {
         let maxRelErr = 0;
@@ -759,7 +743,7 @@ function fitRigidOffsetRailBasis(
     const u = u0 + (u1 - u0) * tNorm;
     const q = projectPointPerp(evaluateCurve(railSeg, u), axisOrigin, axisDir);
     const r = len(q);
-    const er = scale(q, 1 / r);
+    const er = div3(q, r);
     const a = subScaled(q, er, R0);
     return { a, er };
   };
@@ -825,7 +809,7 @@ function buildBoundingPlaneFaceSurface(
 ): { surface: Surface; analytic: AnalyticSurfaceDescriptor } {
   const N = unit(outwardNormal);
   const ref = Math.abs(N[2]) < 0.9 ? ([0, 0, 1] as Point) : ([1, 0, 0] as Point);
-  const e1 = unit(cross(ref, N));
+  const e1 = unitCross(ref, N);
   const e2 = cross(N, e1);
   let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
   for (const p of boundaryPoints) {
@@ -898,7 +882,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
       const p = evaluateCurve(c, u0 + ((u1 - u0) * k) / 16);
       const rel = sub(p, A0);
       profileSpanScale = Math.max(profileSpanScale, len(rel));
-      const rVec = subScaled(rel, D, dot(rel, D));
+      const rVec = reject3(rel, D);
       const r = len(rVec);
       if (r > maxProfR) {
         maxProfR = r;
@@ -910,7 +894,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   if (maxProfR <= axisTol) {
     refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'profileCurve lies entirely on the revolve axis');
   }
-  const U: Point = scale(maxRadialVec, 1 / maxProfR);
+  const U: Point = div3(maxRadialVec, maxProfR);
   const V: Point = cross(D, U);
 
   const toHR = (p: Point): [number, number] => {
@@ -1102,12 +1086,12 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   // Map a meridian (h, rho) at a given rail point Q (projected perp to D).
   const mapPointAtRailPoint = (h: number, rho: number, qPerp: Point): Point => {
     if (scaleMode === 'radial-proportional') {
-      return addScaled(add(A0, scale(D, h)), qPerp, rho / R0);
+      return addScaled(addScaled(A0, D, h), qPerp, rho / R0);
     }
     const rRail = len(qPerp);
-    const er = scale(qPerp, 1 / rRail);
+    const er = div3(qPerp, rRail);
     const rEff = Math.max(0, rho + rRail - R0);
-    return addScaled(add(A0, scale(D, h)), er, rEff);
+    return addScaled(addScaled(A0, D, h), er, rEff);
   };
 
   // Station count: closed rail has nRail unique stations (station nRail wraps to 0); open rail has nRail + 1.
@@ -1210,26 +1194,12 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
       const [h, r] = profVertHR[v];
       let edgeCurve: Curve;
       if (scaleMode === 'radial-proportional') {
-        const cps = rcPerpCps.map(q => addScaled(add(A0, scale(D, h)), q, r / R0));
-        edgeCurve = {
-          kind: 'curve',
-          id: railEdgeId(k, v),
-          degree: rc.degree,
-          knots: [...rc.knots],
-          controlPoints: cps,
-          weights: [...rc.weights],
-        };
+        const cps = rcPerpCps.map(q => addScaled(addScaled(A0, D, h), q, r / R0));
+        edgeCurve = makeCurve(railEdgeId(k, v), rc.degree, [...rc.knots], cps, [...rc.weights]);
       } else {
         const rb = rigidBases![k];
         const cps = rb.aPoles.map((aPole, i) => add(addScaled(A0, D, h), addScaled(aPole, rb.erPoles[i], r)));
-        edgeCurve = {
-          kind: 'curve',
-          id: railEdgeId(k, v),
-          degree: rb.degree,
-          knots: [...rb.knots],
-          controlPoints: cps,
-          weights: cps.map(() => 1),
-        };
+        edgeCurve = makeCurve(railEdgeId(k, v), rb.degree, [...rb.knots], cps, cps.map(() => 1));
       }
       addEdge(railEdgeId(k, v), edgeCurve, vid(k, v), vid(k + 1, v));
     }
@@ -1266,7 +1236,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
     const area = loopVectorArea(uses.map(u => ({ curve: edgeCurveById.get(u.edge)!, sense: u.sense })));
     return dot(area, outward) >= 0
       ? uses
-      : [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
+      : [...uses].reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' }));
   };
   const senseFor = (surface: Surface, outward: Point): 'forward' | 'reversed' =>
     dot(surfaceNormalAtCentre(surface), outward) >= 0 ? 'forward' : 'reversed';
@@ -1299,7 +1269,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
       const qMid = projectPointPerp(evaluateCurve(rc, 0.5 * (ru0 + ru1)), A0, D);
       const qAhead = projectPointPerp(evaluateCurve(rc, 0.5 * (ru0 + ru1) + (ru1 - ru0) * 1e-4), A0, D);
       const tRail = dir3(qAhead, qMid);
-      const nRailOut = unit(cross(tRail, D)); // outward normal to rail tangent in (U, V) plane
+      const nRailOut = unitCross(tRail, D); // outward normal to rail tangent in (U, V) plane
       const qUnit = unit(qMid);
 
       // Estimate outward surface normal at patch center.
@@ -1351,19 +1321,10 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
         // Exact tensor-product rational NURBS surface: P_{i,j} = A0 + h_j D + (rho_j / R0) q_i, W_{i,j} = w_i^r * w_j^p.
         const rcPerpCps = rc.controlPoints.map(pt => projectPointPerp(pt, A0, D));
         const controlPoints: Point[][] = rcPerpCps.map(q =>
-          pCtrlHR.map(([hj, rj]) => addScaled(add(A0, scale(D, hj)), q, rj / R0)),
+          pCtrlHR.map(([hj, rj]) => addScaled(addScaled(A0, D, hj), q, rj / R0)),
         );
         const weights: number[][] = rc.weights.map(wi => pc.weights.map(wj => wi * wj));
-        surface = {
-          kind: 'surface',
-          id: faceId,
-          degreeU: rc.degree,
-          degreeV: pc.degree,
-          knotsU: [...rc.knots],
-          knotsV: [...pc.knots],
-          controlPoints,
-          weights,
-        };
+        surface = makeSurface(faceId, rc.degree, pc.degree, [...rc.knots], [...pc.knots], controlPoints, weights);
       } else {
         // Rigid-offset smooth cubic-U x profile-V tensor-product NURBS surface.
         const rb = rigidBases![k];
@@ -1371,27 +1332,18 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
           pCtrlHR.map(([hj, rj]) => add(addScaled(A0, D, hj), addScaled(aPole, rb.erPoles[i], rj))),
         );
         const weights: number[][] = rb.aPoles.map(() => [...pc.weights]);
-        surface = {
-          kind: 'surface',
-          id: faceId,
-          degreeU: rb.degree,
-          degreeV: pc.degree,
-          knotsU: [...rb.knots],
-          knotsV: [...pc.knots],
-          controlPoints,
-          weights,
-        };
+        surface = makeSurface(faceId, rb.degree, pc.degree, [...rb.knots], [...pc.knots], controlPoints, weights);
       }
 
       validateSurface(surface);
 
       const vNext = closedProfile ? (p + 1) % nProf : p + 1;
       const rawUses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [
-        { edge: meridEdgeId(k, p), sense: 'forward' },
+        brepUse(meridEdgeId(k, p), 'forward'),
       ];
-      if (!effectivePole[vNext]) rawUses.push({ edge: railEdgeId(k, vNext), sense: 'forward' });
-      rawUses.push({ edge: meridEdgeId(k + 1, p), sense: 'reversed' });
-      if (!effectivePole[p]) rawUses.push({ edge: railEdgeId(k, p), sense: 'reversed' });
+      if (!effectivePole[vNext]) rawUses.push(brepUse(railEdgeId(k, vNext), 'forward'));
+      rawUses.push(brepUse(meridEdgeId(k + 1, p), 'reversed'));
+      if (!effectivePole[p]) rawUses.push(brepUse(railEdgeId(k, p), 'reversed'));
 
       const uses = orientLoop(rawUses, outward);
       faces.push({
@@ -1400,7 +1352,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
         surface,
         sense: senseFor(surface, outward),
         ...(analytic ? { analytic } : {}),
-        loops: [{ kind: 'outer', uses }],
+        loops: [brepOuterLoop(uses)],
       });
     }
   }
@@ -1422,14 +1374,14 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
       if (effectivePole[vIdx]) return;
       const capId = `${id}_${capName}`;
       const rawUses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [];
-      for (let k = 0; k < nRail; k++) rawUses.push({ edge: railEdgeId(k, vIdx), sense: 'forward' });
+      for (let k = 0; k < nRail; k++) rawUses.push(brepUse(railEdgeId(k, vIdx), 'forward'));
       if (!closedRail) {
         if (vIdx === 0) {
-          rawUses.push({ edge: pieEdgeEnd, sense: 'forward' });
-          rawUses.push({ edge: pieEdgeStart, sense: 'forward' });
+          rawUses.push(brepUse(pieEdgeEnd, 'forward'));
+          rawUses.push(brepUse(pieEdgeStart, 'forward'));
         } else {
-          rawUses.push({ edge: pieEdgeEnd, sense: 'reversed' });
-          rawUses.push({ edge: pieEdgeStart, sense: 'reversed' });
+          rawUses.push(brepUse(pieEdgeEnd, 'reversed'));
+          rawUses.push(brepUse(pieEdgeStart, 'reversed'));
         }
       }
       const bPts: Point[] = [addScaled(A0, D, hVal)];
@@ -1442,7 +1394,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
         surface,
         sense: senseFor(surface, outwardDir),
         analytic,
-        loops: [{ kind: 'outer', uses }],
+        loops: [brepOuterLoop(uses)],
       });
     };
 
@@ -1476,14 +1428,14 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
 
       const rawUses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [];
       for (let p = 0; p < nProf; p++) {
-        rawUses.push({ edge: meridEdgeId(k, p), sense: 'forward' });
+        rawUses.push(brepUse(meridEdgeId(k, p), 'forward'));
       }
       if (!closedProfile) {
         if (!effectivePole[nProfVerts - 1]) {
           rawUses.push({ edge: k === 0 ? pieEndEdge0 : pieEndEdge1, sense: k === 0 ? 'forward' : 'reversed' });
         }
         if (edgeCurveById.has(openAxisEdgeId)) {
-          rawUses.push({ edge: openAxisEdgeId, sense: 'forward' });
+          rawUses.push(brepUse(openAxisEdgeId, 'forward'));
         }
         if (!effectivePole[0]) {
           rawUses.push({ edge: k === 0 ? pieStartEdge0 : pieStartEdge1, sense: k === 0 ? 'forward' : 'reversed' });
@@ -1500,7 +1452,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
         surface,
         sense: senseFor(surface, outward),
         analytic,
-        loops: [{ kind: 'outer', uses }],
+        loops: [brepOuterLoop(uses)],
       });
     }
   }
@@ -1520,7 +1472,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   });
   normalizeBrepEdgeNames(brep);
 
-  const strictCheck = checkBrep(brep, { strict: true });
+  const strictCheck = checkBrepStrict(brep);
   if (!strictCheck.valid) {
     refuse(
       'GEOMETRY',

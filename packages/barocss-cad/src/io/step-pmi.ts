@@ -1,11 +1,13 @@
 // ISO 10303-242 (AP242) semantic Flatness PMI writer, Part 21 / EXPRESS reader, and independent face-binding verifier (#1672, #806).
 // Scope: FLATNESS_TOLERANCE bound to exact ADVANCED_FACE entities via SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE
 // + LENGTH_MEASURE_WITH_UNIT (or MEASURE_WITH_UNIT). Unsupported PMI types and malformed chains are reported explicitly.
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput } from '../brep/brep-core.js';
 import type { CadPartCosmeticThread, ThreadHand, ThreadStandardSeries } from '../features/thread-standards.js';
 import { readSurfaceColours } from './step-colours.js';
 import type { StepEntity, StepValue } from './step-import.js';
 import { real, unicodeNameText } from './step-internal.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export const STEP_SUPPORTED_PMI_TYPES = ['FLATNESS_TOLERANCE'] as const;
 
@@ -96,7 +98,7 @@ export function writeFlatnessPmi(
 ): void {
   for (const { spec, faceRef, representationRef } of targets) {
     if (!Number.isFinite(spec.toleranceMM) || spec.toleranceMM <= 0) {
-      throw new BrepError('INPUT', `STEP PMI: flatness tolerance "${spec.name}" must be a finite positive number (got ${spec.toleranceMM})`);
+      brepInput(`STEP PMI: flatness tolerance "${spec.name}" must be a finite positive number (got ${spec.toleranceMM})`);
     }
     const aspectLabel = unicodeNameText(spec.id ?? spec.name);
     const tolName = unicodeNameText(spec.name);
@@ -108,11 +110,11 @@ export function writeFlatnessPmi(
   }
 }
 
-function refIdOf(v: StepValue | undefined): number | null {
+export function refIdOf(v: StepValue | undefined): number | null {
   return v && typeof v === 'object' && 'ref' in v ? v.ref : null;
 }
 
-function enumOf(v: StepValue | undefined): string | null {
+export function enumOf(v: StepValue | undefined): string | null {
   return v && typeof v === 'object' && 'enum' in v ? v.enum : null;
 }
 
@@ -144,31 +146,8 @@ function extractLengthMeasure(
   data: ReadonlyMap<number, StepEntity>,
   magRef: number,
 ): { value: number; unit: 'mm' | 'cm' | 'm' | 'in'; toleranceMM: number } | null {
-  const e = data.get(magRef);
-  if (!e) return null;
-  const parts = e.parts ?? [{ type: e.type, args: e.args }];
-  const mwu = parts.find(p => p.type === 'LENGTH_MEASURE_WITH_UNIT' || p.type === 'MEASURE_WITH_UNIT');
-  if (!mwu || mwu.args.length < 2) return null;
-
-  const rawVal = mwu.args[0];
-  let value: number | null = null;
-  if (typeof rawVal === 'number') {
-    value = rawVal;
-  } else if (rawVal && typeof rawVal === 'object' && 'type' in rawVal && rawVal.type === 'LENGTH_MEASURE' && typeof rawVal.args[0] === 'number') {
-    value = rawVal.args[0];
-  }
-  if (value === null || !Number.isFinite(value) || value <= 0) return null;
-
-  const unitRef = refIdOf(mwu.args[1]);
-  if (unitRef === null) return null;
-  const unitInfo = resolveLengthUnitFactor(data, unitRef);
-  if (!unitInfo) return null;
-
-  return {
-    value,
-    unit: unitInfo.unit,
-    toleranceMM: value * unitInfo.toMM,
-  };
+  const res = extractSignedLengthMeasure(data, magRef);
+  return res && res.value > 0 ? { value: res.value, unit: res.unit, toleranceMM: res.valueMM } : null;
 }
 
 function collectFaceRefsForShapeAspect(
@@ -760,9 +739,9 @@ export function writeSemanticPmi(
   const datumRefByLabel = new Map<string, string>();
   for (const { spec, faceRef, representationRef } of targets.datums ?? []) {
     const label = spec.label.trim().toUpperCase();
-    if (!label) throw new BrepError('INPUT', 'STEP PMI: datum label must be non-empty');
+    if (!label) brepInput('STEP PMI: datum label must be non-empty');
     if (datumRefByLabel.has(label)) {
-      throw new BrepError('INPUT', `STEP PMI: duplicate datum label "${label}"`);
+      brepInput(`STEP PMI: duplicate datum label "${label}"`);
     }
     const labelText = unicodeNameText(label);
     const nameText = unicodeNameText(spec.name ?? `Datum ${label}`);
@@ -777,7 +756,7 @@ export function writeSemanticPmi(
   // 2. Geometric Tolerances
   for (const { spec, faceRef, representationRef } of targets.tolerances ?? []) {
     if (!Number.isFinite(spec.toleranceMM) || spec.toleranceMM <= 0) {
-      throw new BrepError('INPUT', `STEP PMI: ${spec.kind} tolerance "${spec.name}" must be a finite positive number (got ${spec.toleranceMM})`);
+      brepInput(`STEP PMI: ${spec.kind} tolerance "${spec.name}" must be a finite positive number (got ${spec.toleranceMM})`);
     }
     const entityType = STEP_SEMANTIC_GDT_ENTITY_BY_KIND[spec.kind];
     const aspectLabel = unicodeNameText(spec.id ?? spec.name);
@@ -794,7 +773,7 @@ export function writeSemanticPmi(
       const label = datumRefs[i];
       const datumEntity = datumRefByLabel.get(label);
       if (!datumEntity) {
-        throw new BrepError('INPUT', `STEP PMI: tolerance "${spec.name}" references undefined datum "${label}"`);
+        brepInput(`STEP PMI: tolerance "${spec.name}" references undefined datum "${label}"`);
       }
       datumRefEntities.push(add(`DATUM_REFERENCE(${i + 1},${datumEntity})`));
     }
@@ -831,7 +810,7 @@ export function writeSemanticPmi(
   // 3. Semantic Dimensions (DIMENSIONAL_SIZE + SHAPE_DIMENSION_REPRESENTATION + PLUS_MINUS_TOLERANCE)
   for (const { spec, faceRef, representationRef } of targets.dimensions ?? []) {
     if (!Number.isFinite(spec.nominalMM) || spec.nominalMM <= 0) {
-      throw new BrepError('INPUT', `STEP PMI: dimension "${spec.name}" nominalMM must be finite and > 0 (got ${spec.nominalMM})`);
+      brepInput(`STEP PMI: dimension "${spec.name}" nominalMM must be finite and > 0 (got ${spec.nominalMM})`);
     }
     const aspectLabel = unicodeNameText(spec.id ?? spec.name);
     const kindDesc = unicodeNameText(spec.kind);
@@ -853,7 +832,7 @@ export function writeSemanticPmi(
       const plus = Math.abs(spec.plusToleranceMM ?? 0);
       const minus = -Math.abs(spec.minusToleranceMM ?? plus);
       if (!Number.isFinite(plus) || !Number.isFinite(minus)) {
-        throw new BrepError('INPUT', `STEP PMI: dimension "${spec.name}" tolerances must be finite`);
+        brepInput(`STEP PMI: dimension "${spec.name}" tolerances must be finite`);
       }
       const lower = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(minus)}),${mmUnit})`);
       const upper = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(plus)}),${mmUnit})`);
@@ -866,7 +845,7 @@ export function writeSemanticPmi(
   if (targets.material) {
     const mat = targets.material;
     if (!mat.name.trim()) {
-      throw new BrepError('INPUT', 'STEP PMI: material name must be non-empty');
+      brepInput('STEP PMI: material name must be non-empty');
     }
     const matNameText = unicodeNameText(mat.name);
     const matSpecText = unicodeNameText(mat.specification ?? '');
@@ -894,15 +873,15 @@ export function writeSemanticPmi(
   // 5. Cosmetic Thread PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION)
   for (const { spec, faceRefs, representationRef } of targets.threads ?? []) {
     const desig = spec.designation.trim();
-    if (!desig) throw new BrepError('INPUT', 'STEP PMI: cosmetic thread designation must be non-empty');
+    if (!desig) brepInput('STEP PMI: cosmetic thread designation must be non-empty');
     if (!Number.isFinite(spec.majorDiameterMM) || spec.majorDiameterMM <= 0) {
-      throw new BrepError('INPUT', `STEP PMI: cosmetic thread "${desig}" majorDiameterMM must be positive finite`);
+      brepInput(`STEP PMI: cosmetic thread "${desig}" majorDiameterMM must be positive finite`);
     }
     if (!Number.isFinite(spec.pitchMM) || spec.pitchMM <= 0) {
-      throw new BrepError('INPUT', `STEP PMI: cosmetic thread "${desig}" pitchMM must be positive finite`);
+      brepInput(`STEP PMI: cosmetic thread "${desig}" pitchMM must be positive finite`);
     }
     if (!Number.isFinite(spec.effectiveDepthMM) || spec.effectiveDepthMM <= 0) {
-      throw new BrepError('INPUT', `STEP PMI: cosmetic thread "${desig}" effectiveDepthMM must be positive finite`);
+      brepInput(`STEP PMI: cosmetic thread "${desig}" effectiveDepthMM must be positive finite`);
     }
     const aspectLabel = unicodeNameText(spec.id ?? desig);
     const desigText = unicodeNameText(desig);
@@ -941,7 +920,7 @@ export function writeSemanticPmi(
   // 6. Manufacturing Process Callout PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION, #3901)
   for (const { spec, faceRefs, representationRef } of targets.manufacturingCallouts ?? []) {
     const label = spec.label.trim();
-    if (!label) throw new BrepError('INPUT', 'STEP PMI: manufacturing callout label must be non-empty');
+    if (!label) brepInput('STEP PMI: manufacturing callout label must be non-empty');
     const aspectLabel = unicodeNameText(spec.id ?? `${spec.kind}:${spec.targetFaceId}`);
     const labelText = unicodeNameText(label);
     const sa = add(`SHAPE_ASPECT(${aspectLabel},'manufacturing callout target face',${productDefShape},.T.)`);
@@ -1022,7 +1001,7 @@ function extractSignedLengthMeasure(
 }
 
 function extractRealMeasure(v: StepValue | undefined): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (isFiniteNum(v)) return v;
   if (v && typeof v === 'object' && 'args' in v && typeof v.args[0] === 'number' && Number.isFinite(v.args[0])) {
     return v.args[0];
   }

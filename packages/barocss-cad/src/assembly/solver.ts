@@ -2,7 +2,7 @@
 // seeding, damped SE(3) Levenberg-Marquardt closure, kinematic drives & limits, and exact residual reporting.
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, unitCross } from '../core/vec3.js';
 import {
   definePartAnchor,
   deriveBboxAnchor,
@@ -54,7 +54,7 @@ import {
   kmc_resolveScrewLeadMm,
   propagateKinematicCouplers,
 } from './mechanical-couplers.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 const DEG2RAD = Math.PI / 180;
 const FALLBACK_X: Point = Object.freeze([1, 0, 0]) as Point;
@@ -1480,10 +1480,8 @@ function seedInitialPoses(
 
   const adj = new Map<string, CompiledMate[]>();
   for (const cm of compiledMates) {
-    const la = adj.get(cm.bodyA);
-    if (la) la.push(cm); else adj.set(cm.bodyA, [cm]);
-    const lb = adj.get(cm.bodyB);
-    if (lb) lb.push(cm); else adj.set(cm.bodyB, [cm]);
+    appendToMapArray(adj, cm.bodyA, cm);
+    appendToMapArray(adj, cm.bodyB, cm);
   }
 
   const leafById = indexById(leaves);
@@ -1828,7 +1826,7 @@ function measureGeometricResiduals(
         const rA = transformDirByPose(mPA, sm.refA);
         const rB = transformDirByPose(mPB, sm.refB);
         const perp = cross(aA, rA);
-        const perpUnit = len(perp) > 1e-12 ? unit(perp) : Math.abs(dot(aA, FALLBACK_X)) < 0.9 ? unit(cross(aA, FALLBACK_X)) : unit(cross(aA, FALLBACK_Y));
+        const perpUnit = len(perp) > 1e-12 ? unit(perp) : Math.abs(dot(aA, FALLBACK_X)) < 0.9 ? unitCross(aA, FALLBACK_X) : unitCross(aA, FALLBACK_Y);
         maxRad = Math.max(maxRad, Math.asin(Math.min(1, Math.abs(dot(rB, perpUnit)))));
       }
     }

@@ -1,7 +1,7 @@
 // Pluggable pre-boolean, finite-contact, and post-boolean strategy table for analytic Booleans.
 // Isolates family-specific shape recognizers and exact pcurve rebinders from core analytic-boolean.ts.
 import type { Curve } from '../types.js';
-import { BrepError, checkBrep, type Brep } from './brep-core.js';
+import { BrepError, checkBrep, type Brep, checkBrepStrict } from './brep-core.js';
 import { segAt as segAtAny } from './curved-arrangement.js';
 import { to3, type Curve3, type FiniteContactRange, type GFace, type P3 } from './analytic-surface.js';
 import { baseName } from './polyhedral-boolean.js';
@@ -22,7 +22,7 @@ import {
   type FiniteRuledRollingTool,
 } from './finite-ruled-contact.js';
 import { prepareFittedStockInteriorProof } from './fitted-stock-volume-proof.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type BooleanStrategyOperation = 'union' | 'intersection' | 'difference';
 
@@ -120,8 +120,7 @@ function nativeEdgeOwners(brep: Brep): Map<string, string[]> {
   const faces = indexFieldById(brep.loops, 'face');
   const uses = new Map<string, Brep['coedges'][number][]>();
   for (const use of brep.coedges) {
-    const list = uses.get(use.edge);
-    if (list) list.push(use); else uses.set(use.edge, [use]);
+    appendToMapArray(uses, use.edge, use);
   }
   const result = new Map<string, string[]>();
   for (const [id, list] of uses) {
@@ -296,7 +295,7 @@ export const DEFAULT_BOOLEAN_STRATEGIES: readonly BooleanStrategy[] = [
           }
         },
         validateResult: (result, openByBody) => {
-          const report = checkBrep(result, { strict: true });
+          const report = checkBrepStrict(result);
           if (!report.valid || result.bodies.length !== 1 || report.topology[0]?.genus !== 0 || openByBody(result)) {
             throw refused(`the clipped rolling-tool contact does not leave one closed solid${report.issues[0] ? `: ${report.issues[0]}` : ''}`);
           }

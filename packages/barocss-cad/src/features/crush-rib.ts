@@ -5,9 +5,7 @@
 import { KernelError } from '../core/barocss-error.js';
 import { add, scale } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep, type Brep, type BrepBuildInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepBuildInput, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
 
@@ -182,16 +180,12 @@ export function buildSingleCrushRibBrep(opts: CrushRibBrepOptions): Brep {
     source: { family: 'crush-rib', id },
     vertices,
     edges,
-    bodies: [{
-      id: `${id}_body`,
-      kind: 'solid',
-      shells: [{ id: `${id}_shell`, closed: true, faces }],
-    }],
+    bodies: [brepSolidBody(`${id}_body`, [{ id: `${id}_shell`, closed: true, faces }])],
     tolerance: tol,
   };
   const brep = buildBrep(input);
   normalizeBrepEdgeNames(brep);
-  const check = checkBrep(brep, { strict: true });
+  const check = checkBrepStrict(brep);
   if (!check.valid) {
     throw new CrushRibError(
       'GEOMETRY',

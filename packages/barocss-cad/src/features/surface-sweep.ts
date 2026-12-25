@@ -6,12 +6,12 @@
 import { KernelError } from '../core/barocss-error.js';
 import { curveD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, clamp, div3, lenSq, reject3 } from '../core/vec3.js';
 
 function normalize(v: Point): Point {
   const l = len(v);
   if (!(l > 1e-12)) throw new SurfaceSweepError('GEOMETRY', 'degenerate zero-length vector in surface sweep');
-  return scale(v, 1 / l);
+  return div3(v, l);
 }
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Brep } from '../brep/brep-core.js';
@@ -348,9 +348,9 @@ function inferProfileFrame(profile: readonly Curve[], tol: number): {
 }
 
 function projectOrthonormal(hintU: Point, hintV: Point, tangent: Point): { x: Point; y: Point } {
-  let proj = subScaled(hintU, tangent, dot(hintU, tangent));
+  let proj = reject3(hintU, tangent);
   if (len(proj) < 1e-5) {
-    proj = subScaled(hintV, tangent, dot(hintV, tangent));
+    proj = reject3(hintV, tangent);
   }
   const x = len(proj) >= 1e-5 ? normalize(proj) : anyPerp(tangent);
   const y = normalize(cross(tangent, x));
@@ -465,7 +465,7 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
     // Wang et al. (2008) double-reflection Rotation-Minimizing Frame (RMF)
     for (let i = 0; i < stationCount - 1; i++) {
       const v1 = sub(positions[i + 1], positions[i]);
-      const c1 = dot(v1, v1);
+      const c1 = lenSq(v1);
       if (c1 < 1e-18) {
         frameX.push(frameX[i]);
         frameY.push(frameY[i]);
@@ -475,7 +475,7 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
       const rL = subScaled(frameX[i], v1, (2 / c1) * dot(v1, frameX[i]));
       const tL = subScaled(tangents[i], v1, (2 / c1) * dot(v1, tangents[i]));
       const v2 = sub(tangents[i + 1], tL);
-      const c2 = dot(v2, v2);
+      const c2 = lenSq(v2);
       const rNext = c2 > 1e-18
         ? subScaled(rL, v2, (2 / c2) * dot(v2, rL))
         : rL;
@@ -492,7 +492,7 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
     if (pathSampler.closed && stationCount >= 3) {
       const last = stationCount - 1;
       const v1 = sub(positions[0], positions[last]);
-      const c1 = dot(v1, v1);
+      const c1 = lenSq(v1);
       let xClosed: Point;
       if (c1 < 1e-18) {
         xClosed = frameX[last];
@@ -500,7 +500,7 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
         const rL = subScaled(frameX[last], v1, (2 / c1) * dot(v1, frameX[last]));
         const tL = subScaled(tangents[last], v1, (2 / c1) * dot(v1, tangents[last]));
         const v2 = sub(tangents[0], tL);
-        const c2 = dot(v2, v2);
+        const c2 = lenSq(v2);
         const rNext = c2 > 1e-18
           ? subScaled(rL, v2, (2 / c2) * dot(v2, rL))
           : rL;

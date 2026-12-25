@@ -1,6 +1,6 @@
 import { curveD1Evaluator } from '../core/derivatives.js';
-import { curveDomain, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, dot, len, scale, sub, dist, addScaled, subScaled } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, validateCurve, validateSurface, makeCurve } from '../core/math.js';
+import { add, dot, len, scale, sub, dist, addScaled, subScaled, add2, div3, addScaled2 } from '../core/vec3.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { elevateBernstein as elevate, multiplyBernstein as product } from './bernstein-polynomial.js';
@@ -16,7 +16,7 @@ const ROUNDING = 512 * Number.EPSILON;
 function gram(du: Point, dv: Point, vector: Point): UV | undefined {
   const lu = len(du), lv = len(dv);
   if (!(lu > 0 && lv > 0 && Number.isFinite(lu + lv))) return;
-  const a = scale(du, 1 / lu), b = scale(dv, 1 / lv), c = dot(a, b), det = 1 - c * c;
+  const a = div3(du, lu), b = div3(dv, lv), c = dot(a, b), det = 1 - c * c;
   if (!(det > 256 * Number.EPSILON)) return;
   const x = dot(a, vector), y = dot(b, vector);
   const q: UV = [(x - c * y) / (det * lu), (y - c * x) / (det * lv)];
@@ -48,7 +48,7 @@ function composite(spans: readonly Span[]): Curve {
     else knots.push(b.t, b.t);
   }
   knots.push(last, last, last, last);
-  return { kind: 'curve', id: 'fitted_helix_wall_pcurve', degree: 3, knots, controlPoints: poles, weights: poles.map(() => 1) };
+  return makeCurve('fitted_helix_wall_pcurve', 3, knots, poles);
 }
 
 /** Whole-range position enclosure for one actual final pcurve span, not inversion samples. */
@@ -102,8 +102,7 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
   // Adjacent transverse traces and exact C0 source joins need separate ownership
   // and one-sided D1 handling. They cannot acquire contact permission here.
   if (edge.knots.some(t => t > lo && t < hi && edge.knots.filter(k => k === t).length >= edge.degree)) return;
-  const rows = surface.controlPoints.map((poles, i): Curve => ({ kind: 'curve', id: 'fitted_helix_wall_row',
-    degree: surface.degreeV, knots: surface.knotsV, controlPoints: poles, weights: surface.weights[i] }));
+  const rows = surface.controlPoints.map((poles, i): Curve => (makeCurve('fitted_helix_wall_row', surface.degreeV, surface.knotsV, poles, surface.weights[i])));
   const boundaries = [...new Set(surface.knotsV.filter(t => t >= v[0] && t <= v[1]))];
   const wall: RowSpan[] = boundaries.slice(1).map((end, i) => ({ lo: boundaries[i], hi: end,
     rows: rows.map(row => curvePiece(row, boundaries[i], end, row.id)) as [Curve, Curve] }));
@@ -137,7 +136,7 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
       if (!step) return;
       let moved = false;
       for (let damping = 1; damping >= 1 / 1024; damping /= 2) {
-        const proposed = clamp([q[0] + damping * step[0], q[1] + damping * step[1]]), next = at(...proposed);
+        const proposed = clamp(addScaled2(q, step, damping)), next = at(...proposed);
         if (next && dist(target.point, next.point) < distance) { q = proposed; moved = true; break; }
       }
       if (!moved) break;
@@ -152,7 +151,7 @@ function fitWallPcurve(edge: Curve, surface: Surface, tolerance: number, transla
       if (!correction || !((q[0] === u[0] && correction[0] < 0) || (q[0] === u[1] && correction[0] > 0))) return;
       const displacement = addScaled(scale(native.du, correction[0]), native.dv, correction[1]);
       if (!(len(displacement) <= tolerance / 16)) return;
-      const proposed: UV = [q[0] + correction[0], q[1] + correction[1]], refined = at(...proposed);
+      const proposed: UV = add2(q, correction), refined = at(...proposed);
       if (proposed[1] < v[0] || proposed[1] > v[1] || !refined
         || dist(target.point, refined.point) > dist(target.point, native.point)) return;
       uTranslation = proposed[0] - q[0];

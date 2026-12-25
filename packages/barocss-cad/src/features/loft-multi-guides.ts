@@ -12,15 +12,17 @@
 //      and interpolate clamped cubic along v.
 //   5. Assemble a watertight 3-face solid B-Rep (bottom cap + ONE single continuous side wall + top cap)
 //      with exact linear UV pcurves, zero internal seam splits, and strict `checkBrep({ strict: true })`.
-import { BrepError, buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, brepInput, brepGeometry, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
-import { curveDomain, evalBsplineBasisRow, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { scale, solveDenseLinear as solveDenseLinearCore, solveDenseLinearMulti, dist, addScaled } from '../core/vec3.js';
+import { averagedKnots, curveDomain, evalBsplineBasisRow, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { scale, solveDenseLinear as solveDenseLinearCore, solveDenseLinearMulti, dist, addScaled, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftCommonFrame, loftFrameLocal, placeLoftInFrame } from './loft-common-frame.js';
 import type { LoftInput, LoftQuadraticGuide, LoftSectionInput } from './loft.js';
 import type { LoftNurbsGuideInput } from './loft-nurbs-guide.js';
+
+import { isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 export type LoftMultiGuideCurve =
   | LoftQuadraticGuide
@@ -36,17 +38,17 @@ const QUADRATIC_KNOTS = Object.freeze([0, 0, 0, 1, 1, 1] as const);
 const CUBIC_KNOTS = Object.freeze([0, 0, 0, 0, 1, 1, 1, 1] as const);
 
 const fail = (detail: string): never => {
-  throw new BrepError('INPUT', `loft: multi-guide ${detail}`);
+  brepInput(`loft: multi-guide ${detail}`);
 };
 
 const isPoint3 = (value: unknown): value is Point =>
   Array.isArray(value)
   && value.length === 3
-  && value.every(x => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= COORD_LIMIT);
+  && value.every(x => isFiniteNum(x) && Math.abs(x) <= COORD_LIMIT);
 
 /** Normalize a quadratic Bézier, cubic Bézier, or NURBS guide spec into a validated polynomial `Curve`. */
 function guideToCurve(value: unknown, index: number): Curve {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isPlainRecord(value)) {
     return fail(`guide ${index + 1} must be a quadratic-bezier, cubic-bezier, or nurbs curve`);
   }
   const g = value as Record<string, unknown>;
@@ -55,14 +57,7 @@ function guideToCurve(value: unknown, index: number): Curve {
     if (!Array.isArray(pts) || pts.length !== 3 || !pts.every(isPoint3)) {
       return fail(`guide ${index + 1} quadratic-bezier needs 3 finite control points within ±${COORD_LIMIT} mm`);
     }
-    const c: Curve = {
-      kind: 'curve',
-      id: `rail_${index}`,
-      degree: 2,
-      knots: [...QUADRATIC_KNOTS],
-      controlPoints: pts.map(p => [p[0], p[1], p[2]] as Point),
-      weights: [1, 1, 1],
-    };
+    const c: Curve = makeCurve(`rail_${index}`, 2, [...QUADRATIC_KNOTS], pts.map(p => clone3(p) as Point), [1, 1, 1]);
     validateCurve(c);
     return c;
   }
@@ -71,14 +66,7 @@ function guideToCurve(value: unknown, index: number): Curve {
     if (!Array.isArray(pts) || pts.length !== 4 || !pts.every(isPoint3)) {
       return fail(`guide ${index + 1} cubic-bezier needs 4 finite control points within ±${COORD_LIMIT} mm`);
     }
-    const c: Curve = {
-      kind: 'curve',
-      id: `rail_${index}`,
-      degree: 3,
-      knots: [...CUBIC_KNOTS],
-      controlPoints: pts.map(p => [p[0], p[1], p[2]] as Point),
-      weights: [1, 1, 1, 1],
-    };
+    const c: Curve = makeCurve(`rail_${index}`, 3, [...CUBIC_KNOTS], pts.map(p => clone3(p) as Point), [1, 1, 1, 1]);
     validateCurve(c);
     return c;
   }
@@ -92,7 +80,7 @@ function guideToCurve(value: unknown, index: number): Curve {
     if (!Array.isArray(pts) || pts.length < p + 1 || pts.length > 64 || !pts.every(isPoint3)) {
       return fail(`guide ${index + 1} needs ${p + 1}..64 finite control points`);
     }
-    if (!Array.isArray(knots) || knots.length !== pts.length + p + 1 || !knots.every(x => typeof x === 'number' && Number.isFinite(x))) {
+    if (!Array.isArray(knots) || knots.length !== pts.length + p + 1 || !knots.every(x => isFiniteNum(x))) {
       return fail(`guide ${index + 1} needs ${pts.length + p + 1} finite knots`);
     }
     let weights: number[];
@@ -101,7 +89,7 @@ function guideToCurve(value: unknown, index: number): Curve {
       if (
         !Array.isArray(rawW)
         || rawW.length !== pts.length
-        || !rawW.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+        || !rawW.every(w => isFiniteNum(w) && w > 0)
       ) {
         return fail(`guide ${index + 1} weights must be ${pts.length} finite positive numbers`);
       }
@@ -109,14 +97,7 @@ function guideToCurve(value: unknown, index: number): Curve {
     } else {
       weights = new Array<number>(pts.length).fill(1);
     }
-    const c: Curve = {
-      kind: 'curve',
-      id: `rail_${index}`,
-      degree: p,
-      knots: [...(knots as number[])],
-      controlPoints: pts.map(pt => [pt[0], pt[1], pt[2]] as Point),
-      weights,
-    };
+    const c: Curve = makeCurve(`rail_${index}`, p, [...(knots as number[])], pts.map(pt => clone3(pt) as Point), weights);
     try { validateCurve(c); } catch (e) { return fail(`guide ${index + 1} invalid curve: ${(e as Error).message}`); }
     return c;
   }
@@ -176,14 +157,7 @@ function buildSectionSampler(section: LoftSectionInput, z: number): ClosedSectio
           px = seg.center[0] + seg.radius * Math.cos(a);
           py = seg.center[1] + seg.radius * Math.sin(a);
         } else {
-          const c2: Curve = {
-            kind: 'curve',
-            id: `prof_nurbs_${si}`,
-            degree: seg.degree,
-            knots: [...seg.knots],
-            controlPoints: seg.controlPoints.map(p => [p[0], p[1], 0] as Point),
-            weights: [...seg.weights],
-          };
+          const c2: Curve = makeCurve(`prof_nurbs_${si}`, seg.degree, [...seg.knots], seg.controlPoints.map(p => [p[0], p[1], 0] as Point), [...seg.weights]);
           const [t0, t1] = curveDomain(c2);
           const ev = evaluateCurve(c2, t0 + (t1 - t0) * f);
           px = ev[0];
@@ -272,7 +246,7 @@ function solveDenseLinear(A: number[][], b: number[]): number[] {
 function solveDenseLinear3D(A: number[][], rhs: readonly Point[]): Point[] {
   const res = solveDenseLinearMulti(A, rhs, 1e-14);
   if (!res) return fail('singular interpolation system across loft sections');
-  return res.map(row => [row[0], row[1], row[2]] as Point);
+  return res.map(row => clone3(row) as Point);
 }
 
 function boehmInsertOnce(knots: readonly number[], poles: readonly Point[], u: number, p: number): { knots: number[]; poles: Point[] } {
@@ -315,7 +289,7 @@ function fitPeriodicClampedCubic(pts: readonly Point[]): { knots: number[]; pole
   const wrappedPoles: Point[] = [];
   for (let i = -1; i <= N + 1; i++) {
     const p = periodicPoles[((i % N) + N) % N];
-    wrappedPoles.push([p[0], p[1], p[2]]);
+    wrappedPoles.push(clone3(p));
   }
   const initKnots: number[] = [];
   for (let i = -3; i <= N + 3; i++) initKnots.push(i * h);
@@ -330,7 +304,7 @@ function fitPeriodicClampedCubic(pts: readonly Point[]): { knots: number[]; pole
   const startK = U.findIndex(x => Math.abs(x) < 1e-12);
   const endK = U.findIndex((x, idx) => idx > startK && Math.abs(x - 1) < 1e-12);
   const clampedKnots = U.slice(startK, endK + 4).map(x => (Math.abs(x) < 1e-12 ? 0 : Math.abs(x - 1) < 1e-12 ? 1 : x));
-  const clampedPoles = cur.poles.slice(startK, endK).map(p => [p[0], p[1], p[2]] as Point);
+  const clampedPoles = cur.poles.slice(startK, endK).map(p => clone3(p) as Point);
   // Enforce bit-exact seam closure at u = 0 and u = 1 (identical up to 1e-15 already).
   const seamPt: Point = [
     0.5 * (clampedPoles[0][0] + clampedPoles[clampedPoles.length - 1][0]),
@@ -338,7 +312,7 @@ function fitPeriodicClampedCubic(pts: readonly Point[]): { knots: number[]; pole
     0.5 * (clampedPoles[0][2] + clampedPoles[clampedPoles.length - 1][2]),
   ];
   clampedPoles[0] = seamPt;
-  clampedPoles[clampedPoles.length - 1] = [seamPt[0], seamPt[1], seamPt[2]];
+  clampedPoles[clampedPoles.length - 1] = clone3(seamPt);
   return { knots: clampedKnots, poles: clampedPoles };
 }
 
@@ -348,33 +322,18 @@ function fitClampedCubic(pts: readonly Point[], params: readonly number[]): { de
   const n = pts.length;
   const p = Math.min(3, n - 1);
   if (p <= 1) {
-    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => [q[0], q[1], q[2]] as Point) };
+    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => clone3(q) as Point) };
   }
-  const knots: number[] = [];
-  for (let i = 0; i <= p; i++) knots.push(0);
-  for (let j = 1; j <= n - p - 1; j++) {
-    let sum = 0;
-    for (let i = j; i < j + p; i++) sum += params[i];
-    knots.push(sum / p);
-  }
-  for (let i = 0; i <= p; i++) knots.push(1);
+  const knots = averagedKnots(params, p);
   const A = params.map(u => evalBasisRow(u, p, knots, n));
   const poles = solveDenseLinear3D(A, pts);
-  poles[0] = [pts[0][0], pts[0][1], pts[0][2]];
-  poles[n - 1] = [pts[n - 1][0], pts[n - 1][1], pts[n - 1][2]];
+  poles[0] = clone3(pts[0]);
+  poles[n - 1] = clone3(pts[n - 1]);
   return { degree: p, knots, poles };
 }
 
-function linearPcurve2D(id: string, a: readonly [number, number], b: readonly [number, number]): Curve {
-  return {
-    kind: 'curve',
-    id,
-    degree: 1,
-    knots: [0, 0, 1, 1],
-    controlPoints: [[a[0], a[1], 0], [b[0], b[1], 0]],
-    weights: [1, 1],
-  };
-}
+const linearPcurve2D = (id: string, a: readonly [number, number], b: readonly [number, number]): Curve =>
+  lineCurve(id, [a[0], a[1], 0], [b[0], b[1], 0]);
 
 /**
  * Build a strict watertight single-wall continuous solid loft through `M >= 2` parallel closed sections
@@ -629,14 +588,7 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       return (v: number): Point => addScaled(scale(p0, 1 - v), p1, v);
     }
     const fitted = fitClampedCubic(secPts, sectionVParams);
-    const crv: Curve = {
-      kind: 'curve',
-      id: 'base_v',
-      degree: fitted.degree,
-      knots: fitted.knots,
-      controlPoints: fitted.poles,
-      weights: new Array<number>(fitted.poles.length).fill(1),
-    };
+    const crv: Curve = makeCurve('base_v', fitted.degree, fitted.knots, fitted.poles, new Array<number>(fitted.poles.length).fill(1));
     return (v: number): Point => evaluateCurve(crv, v);
   };
 
@@ -723,16 +675,7 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
   const weights = controlPoints.map(row => row.map(() => 1));
 
   // Verify outward orientation of wall surface (cross(dS/du, dS/dv) points outward from centroid at mid-height).
-  const wallSurface: Surface = {
-    kind: 'surface',
-    id: `${input.id}_side0`,
-    degreeU: 3,
-    degreeV: degV,
-    knotsU,
-    knotsV,
-    controlPoints,
-    weights,
-  };
+  const wallSurface: Surface = makeSurface(`${input.id}_side0`, 3, degV, knotsU, knotsV, controlPoints, weights);
   validateSurface(wallSurface);
 
   // Extract exact boundary iso-curves from the fitted bicubic surface.
@@ -740,30 +683,9 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
   const topPoles = controlPoints.map(row => row[nV - 1]);
   const seamPoles = controlPoints[0];
 
-  const cBot: Curve = {
-    kind: 'curve',
-    id: `${input.id}_eb`,
-    degree: 3,
-    knots: [...knotsU],
-    controlPoints: botPoles,
-    weights: new Array<number>(nU).fill(1),
-  };
-  const cTop: Curve = {
-    kind: 'curve',
-    id: `${input.id}_et`,
-    degree: 3,
-    knots: [...knotsU],
-    controlPoints: topPoles,
-    weights: new Array<number>(nU).fill(1),
-  };
-  const cSeam: Curve = {
-    kind: 'curve',
-    id: `${input.id}_es`,
-    degree: degV,
-    knots: [...knotsV],
-    controlPoints: seamPoles,
-    weights: new Array<number>(nV).fill(1),
-  };
+  const cBot: Curve = makeCurve(`${input.id}_eb`, 3, [...knotsU], botPoles, new Array<number>(nU).fill(1));
+  const cTop: Curve = makeCurve(`${input.id}_et`, 3, [...knotsU], topPoles, new Array<number>(nU).fill(1));
+  const cSeam: Curve = makeCurve(`${input.id}_es`, degV, [...knotsV], seamPoles, new Array<number>(nV).fill(1));
 
   // Compute planar cap carriers covering the bottom and top loops with generous margin.
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -774,26 +696,17 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
   const span = Math.max(1, maxX - minX, maxY - minY);
   const pad = 0.25 * span + 1;
   const x0 = minX - pad, x1 = maxX + pad, y0 = minY - pad, y1 = maxY + pad;
-  const makeCapPlane = (id: string, z: number): Surface => ({
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [
+  const makeCapPlane = (id: string, z: number): Surface => (makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [
       [[x0, y0, z], [x0, y1, z]],
       [[x1, y0, z], [x1, y1, z]],
-    ],
-    weights: [[1, 1], [1, 1]],
-  });
+    ], [[1, 1], [1, 1]]));
   const capPcurve = (id: string, poles: readonly Point[], reverse: boolean): Curve => {
     const mapPt = (p: Point): Point => [(p[0] - x0) / (x1 - x0), (p[1] - y0) / (y1 - y0), 0];
     if (!reverse) {
-      return { kind: 'curve', id, degree: 3, knots: [...knotsU], controlPoints: poles.map(mapPt), weights: new Array<number>(poles.length).fill(1) };
+      return makeCurve(id, 3, [...knotsU], poles.map(mapPt), new Array<number>(poles.length).fill(1));
     }
     const revKnots = [...knotsU].reverse().map(k => 1 - k);
-    return { kind: 'curve', id, degree: 3, knots: revKnots, controlPoints: [...poles].reverse().map(mapPt), weights: new Array<number>(poles.length).fill(1) };
+    return makeCurve(id, 3, revKnots, [...poles].reverse().map(mapPt), new Array<number>(poles.length).fill(1));
   };
 
   // Check whether bottom ring is CCW in XY (p0-anchored shoelace over full closed ringPts, #3675).
@@ -817,22 +730,19 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       name: `${input.name}.side0`,
       surface: wallSurface,
       sense: ccw ? 'forward' : 'reversed',
-      loops: [{
-        kind: 'outer',
-        uses: ccw
+      loops: [brepOuterLoop(ccw
           ? [
-              { edge: 'eb', sense: 'forward', pcurve: linearPcurve2D('pc_wb', [0, 0], [1, 0]) },
-              { edge: 'es', sense: 'forward', pcurve: linearPcurve2D('pc_ws1', [1, 0], [1, 1]) },
-              { edge: 'et', sense: 'reversed', pcurve: linearPcurve2D('pc_wt', [0, 1], [1, 1]) },
-              { edge: 'es', sense: 'reversed', pcurve: linearPcurve2D('pc_ws0', [0, 0], [0, 1]) },
+              brepUse('eb', 'forward', linearPcurve2D('pc_wb', [0, 0], [1, 0])),
+              brepUse('es', 'forward', linearPcurve2D('pc_ws1', [1, 0], [1, 1])),
+              brepUse('et', 'reversed', linearPcurve2D('pc_wt', [0, 1], [1, 1])),
+              brepUse('es', 'reversed', linearPcurve2D('pc_ws0', [0, 0], [0, 1])),
             ]
           : [
-              { edge: 'es', sense: 'forward', pcurve: linearPcurve2D('pc_ws0', [0, 0], [0, 1]) },
-              { edge: 'et', sense: 'forward', pcurve: linearPcurve2D('pc_wt', [0, 1], [1, 1]) },
-              { edge: 'es', sense: 'reversed', pcurve: linearPcurve2D('pc_ws1', [1, 0], [1, 1]) },
-              { edge: 'eb', sense: 'reversed', pcurve: linearPcurve2D('pc_wb', [0, 0], [1, 0]) },
-            ],
-      }],
+              brepUse('es', 'forward', linearPcurve2D('pc_ws0', [0, 0], [0, 1])),
+              brepUse('et', 'forward', linearPcurve2D('pc_wt', [0, 1], [1, 1])),
+              brepUse('es', 'reversed', linearPcurve2D('pc_ws1', [1, 0], [1, 1])),
+              brepUse('eb', 'reversed', linearPcurve2D('pc_wb', [0, 0], [1, 0])),
+            ])],
     },
     {
       id: `${input.id}_bottom`,
@@ -840,14 +750,11 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       surface: makeCapPlane(`${input.id}_bot_plane`, zMin),
       sense: 'reversed',
       analytic: { kind: 'plane', origin: [x0, y0, zMin], normal: [0, 0, -1], xAxis: [1, 0, 0] },
-      loops: [{
-        kind: 'outer',
-        uses: [{
+      loops: [brepOuterLoop([{
           edge: 'eb',
           sense: ccw ? 'reversed' : 'forward',
           pcurve: capPcurve('pc_bot', botPoles, false),
-        }],
-      }],
+        }])],
     },
     {
       id: `${input.id}_top`,
@@ -855,14 +762,11 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       surface: makeCapPlane(`${input.id}_top_plane`, zMax),
       sense: 'forward',
       analytic: { kind: 'plane', origin: [x0, y0, zMax], normal: [0, 0, 1], xAxis: [1, 0, 0] },
-      loops: [{
-        kind: 'outer',
-        uses: [{
+      loops: [brepOuterLoop([{
           edge: 'et',
           sense: ccw ? 'forward' : 'reversed',
           pcurve: capPcurve('pc_top', topPoles, false),
-        }],
-      }],
+        }])],
     },
   ];
 
@@ -877,11 +781,7 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
       { id: 'et', curve: cTop, vertices: ['v1', 'v1'], tolerance: bTol },
       { id: 'es', curve: cSeam, vertices: ['v0', 'v1'], tolerance: bTol },
     ],
-    bodies: [{
-      id: `${input.id}_body`,
-      kind: 'solid',
-      shells: [{ id: `${input.id}_shell`, closed: true, faces }],
-    }],
+    bodies: [brepSolidBody(`${input.id}_body`, [{ id: `${input.id}_shell`, closed: true, faces }])],
     tolerance: bTol,
   });
 
@@ -890,9 +790,9 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
     ? placeLoftInFrame(localBuilt, commonFrame, fail)
     : localBuilt;
 
-  const report = checkBrep(built.brep, { strict: true });
+  const report = checkBrepStrict(built.brep);
   if (!report.valid) {
-    throw new BrepError('GEOMETRY', `loft: multi-guide loft failed strict B-Rep check: ${report.issues[0] ?? 'invalid B-Rep'}`);
+    brepGeometry(`loft: multi-guide loft failed strict B-Rep check: ${report.issues[0] ?? 'invalid B-Rep'}`);
   }
   return built;
 }

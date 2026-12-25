@@ -6,19 +6,16 @@
 //   `[u0, u1] × [v0, v1]` via exact NURBS iso-curve extraction (handling collapsed poles and periodic seams).
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { dist } from '../core/vec3.js';
+import { dist, clone3 } from '../core/vec3.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep,
-  type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, checkBrepStrict, brepOuterLoop } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type UntrimSurfaceMode = 'internal' | 'all';
 
@@ -114,10 +111,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
   }
 
   const isSolid = src.bodies.some(b => b.kind === 'solid');
-  const loopById = indexById(src.loops);
-  const coedgeById = indexById(src.coedges);
-  const edgeById = indexById(src.edges);
-  const vertexById = indexById(src.vertices);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertexById } = brepMaps(src);
 
   const requested = options.faces?.filter(Boolean) ?? [];
   if (isSolid && !requested.length) {
@@ -201,7 +195,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
     }
     if (best) return best;
     const vid = `${id}_v_${nextVert++}`;
-    const copy: Point = [pt[0], pt[1], pt[2]];
+    const copy: Point = clone3(pt);
     const entry = { id: vid, point: copy };
     pool.push(entry);
     vertices.push({ id: vid, point: copy, tolerance: tol });
@@ -250,7 +244,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
             matchedEdgeId = prev.id;
             const naturalSense = match === 'forward' ? 'forward' : 'reversed';
             matchedSense = side.reversed
-              ? (naturalSense === 'forward' ? 'reversed' : 'forward')
+              ? (flipSense(naturalSense))
               : naturalSense;
             break;
           }
@@ -279,7 +273,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
       }
 
       const finalUses = f.sense === 'reversed'
-        ? [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }))
+        ? [...uses].reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' }))
         : uses;
 
       faces.push({
@@ -289,7 +283,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
         ...(f.analytic ? { analytic: f.analytic } : {}),
         surface: s,
         sense: f.sense,
-        loops: [{ kind: 'outer', uses: finalUses }],
+        loops: [brepOuterLoop(finalUses)],
       });
       continue;
     }
@@ -344,9 +338,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
   faces.forEach((f, idx) => {
     for (const lp of f.loops) {
       for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(idx);
-        else edgeToFaces.set(u.edge, [idx]);
+        appendToMapArray(edgeToFaces, u.edge, idx);
       }
     }
   });
@@ -391,7 +383,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
   });
   normalizeBrepEdgeNames(brep);
 
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     throw new UntrimSurfaceError('GEOMETRY', `untrimmed surface "${id}" failed strict B-rep check: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }

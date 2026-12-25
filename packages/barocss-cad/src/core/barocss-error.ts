@@ -1,3 +1,4 @@
+import { isFiniteNum } from './kernel-ssot-utils.js';
 // R7.3a (api-conventions.md §6): the kernel's one refusal shape — a stable code, the person-readable `[CODE] …`
 // message, where it came from, and details. The facades (`@barocss/cad/api`, cad-model's) re-export this class;
 // every error class of the kernel is one of these (KernelError below), so `instanceof BarocssError` catches any
@@ -42,7 +43,7 @@ export function isKernelDiagnostic(value: unknown): value is KernelDiagnostic {
   if (d.measured !== undefined && (typeof d.measured !== 'number' || !Number.isFinite(d.measured))) return false;
   if (d.limit !== undefined && (typeof d.limit !== 'number' || !Number.isFinite(d.limit))) return false;
   if (d.unit !== undefined && d.unit !== 'mm' && d.unit !== 'deg' && d.unit !== 'count' && d.unit !== 'ratio') return false;
-  if (d.location !== undefined && (!Array.isArray(d.location) || d.location.length !== 3 || !d.location.every(x => typeof x === 'number' && Number.isFinite(x)))) return false;
+  if (d.location !== undefined && (!Array.isArray(d.location) || d.location.length !== 3 || !d.location.every(x => isFiniteNum(x)))) return false;
   if (d.recoveryHint !== undefined && typeof d.recoveryHint !== 'string') return false;
   if (d.context !== undefined && (typeof d.context !== 'object' || d.context === null || Array.isArray(d.context))) return false;
   return true;
@@ -104,3 +105,26 @@ export function kernelRefusal(source: string, code: string, message: string, cau
 }
 /** Whether something thrown is a refusal of the module named `source` (with its codes typed as `C`). */
 export const isFrom = <C extends string>(e: unknown, source: string): e is KernelError & { readonly code: C } => e instanceof KernelError && e.details?.source === source;
+
+/** Construct a structured `KernelDiagnostic` omitting undefined optional fields. */
+export function makeDiagnostic(
+  diagnosticCode: string,
+  entityIds?: readonly string[],
+  recoveryHint?: string,
+  measured?: number,
+  limit?: number,
+  unit?: KernelDiagnosticUnit,
+  location?: readonly [number, number, number],
+  context?: Readonly<Record<string, unknown>>,
+): KernelDiagnostic {
+  return {
+    diagnosticCode,
+    ...(entityIds !== undefined ? { entityIds } : {}),
+    ...(measured !== undefined ? { measured } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(unit !== undefined ? { unit } : {}),
+    ...(location !== undefined ? { location } : {}),
+    ...(recoveryHint !== undefined ? { recoveryHint } : {}),
+    ...(context !== undefined ? { context } : {}),
+  };
+}

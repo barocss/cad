@@ -1,4 +1,4 @@
-import { len, dot } from '../core/vec3.js';
+import { len, dot, div3 } from '../core/vec3.js';
 // #1311 / #1320: Batch Fastener Placement Proposal Preview, Dual-Endpoint Coaxiality Guard,
 // Exclusive 1-to-1 Hole Ownership, Revision-Guarded Commit & Atomic Selection.
 
@@ -176,7 +176,7 @@ function round6(v: number): number {
 
 function normalize3(v: FastenerVec3): [number, number, number] {
   const l = len(v) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
+  return div3(v, l);
 }
 
 function pointToLineDist(p: FastenerVec3, lineOrigin: FastenerVec3, unitDir: readonly [number, number, number]): number {

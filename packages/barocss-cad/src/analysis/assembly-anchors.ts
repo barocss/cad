@@ -9,7 +9,7 @@ import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { withOperationDeadline } from '../core/cancel.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, midpoint3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, midpoint3, unitCross } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import {
   solveAssemblyMates3D,
@@ -21,7 +21,8 @@ import {
   type RigidPose3D,
 } from '../document/assembly-mate-solver.js';
 import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
+import { closestPointOnTriangle } from '../mesh/triangle-bvh.js';
 
 export type PartAnchorKind =
   | 'explicit'
@@ -210,7 +211,7 @@ const nz = (v: number): number => (Math.abs(v) < 1e-15 ? 0 : v);
 const cleanPt = (p: readonly number[]): Point => [nz(p[0]), nz(p[1]), nz(p[2])];
 
 function assertFinitePoint(p: readonly number[], label: string): Point {
-  if (!Array.isArray(p) || p.length !== 3 || !p.every(v => typeof v === 'number' && Number.isFinite(v))) {
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(v => isFiniteNum(v))) {
     throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `${label} must be a finite 3D point`);
   }
   return [p[0], p[1], p[2]];
@@ -232,8 +233,8 @@ function buildOrthonormalBasis(zRaw: Point, xHint?: Point): { xAxis: Point; yAxi
     const proj = subScaled(fallback, zAxis, dot(fallback, zAxis));
     xCand = cleanPt(unit(proj));
   }
-  const yAxis = cleanPt(unit(cross(zAxis, xCand)));
-  const xAxis = cleanPt(unit(cross(yAxis, zAxis)));
+  const yAxis = cleanPt(unitCross(zAxis, xCand));
+  const xAxis = cleanPt(unitCross(yAxis, zAxis));
   return { xAxis, yAxis, zAxis };
 }
 
@@ -419,8 +420,7 @@ function getBrepFaceIndex(brep: Brep): BrepFaceLookupIndex {
   const loopsByFace = new Map<string, Brep['loops'][number][]>();
   for (let i = 0; i < brep.loops.length; i++) {
     const l = brep.loops[i];
-    const list = loopsByFace.get(l.face);
-    if (list) list.push(l); else loopsByFace.set(l.face, [l]);
+    appendToMapArray(loopsByFace, l.face, l);
   }
   const coedgeById = new Map<string, Brep['coedges'][number]>();
   for (let i = 0; i < brep.coedges.length; i++) coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
@@ -725,7 +725,7 @@ function relativePoseBetweenAnchors(
   const s = Math.sin(spinRad);
   const xDesired = cleanPt(addScaled(scale(anchorA.xAxis, c), anchorA.yAxis, s));
   const zDesired = orientation === 'opposed' ? cleanPt(neg(anchorA.zAxis)) : anchorA.zAxis;
-  const yDesired = cleanPt(unit(cross(zDesired, xDesired)));
+  const yDesired = cleanPt(unitCross(zDesired, xDesired));
   const rDesired = frameToMat3(xDesired, yDesired, zDesired);
   const rLocalB = frameToMat3(anchorB.xAxis, anchorB.yAxis, anchorB.zAxis);
   const rRel = mulMat3(rDesired, transposeMat3(rLocalB));
@@ -1193,47 +1193,7 @@ function distSqPt(a: Point, b: Point): number {
 }
 
 /** Exact closest point on triangle (a, b, c) to point p (Ericson, Real-Time Collision Detection §5.1.5). */
-function closestPointOnTriangle(p: Point, a: Point, b: Point, c: Point): Point {
-  const ab = sub(b, a);
-  const ac = sub(c, a);
-  const ap = sub(p, a);
-  const d1 = dot(ab, ap);
-  const d2 = dot(ac, ap);
-  if (d1 <= 0 && d2 <= 0) return a;
 
-  const bp = sub(p, b);
-  const d3 = dot(ab, bp);
-  const d4 = dot(ac, bp);
-  if (d3 >= 0 && d4 <= d3) return b;
-
-  const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    const v = d1 / (d1 - d3);
-    return addScaled(a, ab, v);
-  }
-
-  const cp = sub(p, c);
-  const d5 = dot(ab, cp);
-  const d6 = dot(ac, cp);
-  if (d6 >= 0 && d5 <= d6) return c;
-
-  const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    const w = d2 / (d2 - d6);
-    return addScaled(a, ac, w);
-  }
-
-  const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
-    return addScaled(b, sub(c, b), w);
-  }
-
-  const denom = 1 / (va + vb + vc);
-  const v = vb * denom;
-  const w = vc * denom;
-  return add(a, addScaled(scale(ab, v), ac, w));
-}
 
 /** Exact closest points between two 3D line segments (p1-q1) and (p2-q2) (Ericson §5.1.9). */
 function closestPointsOnSegments(p1: Point, q1: Point, p2: Point, q2: Point): readonly [Point, Point, number] {
@@ -1883,7 +1843,7 @@ function measurePreparedClearance(
               cz = (PB[i0 + 2] + PB[i1 + 2] + PB[i2 + 2]) / 3 - cA.origin[2];
             }
             const pr = subScaled([cx, cy, cz], axis, dot([cx, cy, cz], axis));
-            dir = len(pr) > 1e-9 ? unit(pr) : (Math.abs(axis[0]) < 0.9 ? unit(cross(axis, [1, 0, 0])) : unit(cross(axis, [0, 1, 0])));
+            dir = len(pr) > 1e-9 ? unit(pr) : (Math.abs(axis[0]) < 0.9 ? unitCross(axis, [1, 0, 0]) : unitCross(axis, [0, 1, 0]));
           }
           let pAOnCyl: Point | null = null;
           let pBOnCyl: Point | null = null;
@@ -1891,17 +1851,17 @@ function measurePreparedClearance(
           const zB = zLo <= zHi ? zA : (cA.zMax < bZMin ? bZMin : bZMax);
           if (!cA.isInner && !cB.isInner) {
             radialGap = Math.max(0, dAxis - cA.radius - cB.radius);
-            pAOnCyl = addScaled(add(cA.origin, scale(axis, zA)), dir, cA.radius);
-            pBOnCyl = addScaled(add(cA.origin, scale(axis, zB)), dir, dAxis - cB.radius);
+            pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
+            pBOnCyl = addScaled(addScaled(cA.origin, axis, zB), dir, dAxis - cB.radius);
           } else if (cA.isInner && !cB.isInner && cA.radius >= cB.radius) {
             radialGap = Math.max(0, cA.radius - cB.radius - dAxis);
-            pAOnCyl = addScaled(add(cA.origin, scale(axis, zA)), dir, cA.radius);
-            pBOnCyl = addScaled(add(cA.origin, scale(axis, zB)), dir, dAxis + cB.radius);
+            pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
+            pBOnCyl = addScaled(addScaled(cA.origin, axis, zB), dir, dAxis + cB.radius);
           } else if (!cA.isInner && cB.isInner && cB.radius >= cA.radius) {
             radialGap = Math.max(0, cB.radius - cA.radius - dAxis);
             dir = neg(dir);
-            pAOnCyl = addScaled(add(cA.origin, scale(axis, zA)), dir, cA.radius);
-            pBOnCyl = addScaled(add(cA.origin, scale(axis, zB)), dir, cB.radius - dAxis);
+            pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
+            pBOnCyl = addScaled(addScaled(cA.origin, axis, zB), dir, cB.radius - dAxis);
           }
           if (pAOnCyl && pBOnCyl) {
             const onFace = (pt: Point, prep: PreparedMesh, c: AnalyticCylinderFace): boolean => {
@@ -2291,7 +2251,7 @@ export function deriveEdgeAnchor(
   }
   const flip = options.flipNormal ? -1 : 1;
   const offset = options.offset ?? 0;
-  const zAxis = cleanPt(scale(unit(cross(circ.e1, circ.e2)), flip));
+  const zAxis = cleanPt(scale(unitCross(circ.e1, circ.e2), flip));
   const origin = cleanPt(addScaled(circ.c, zAxis, offset));
   const name = anchorName?.trim() || edge.name || edge.id;
   return definePartAnchor({

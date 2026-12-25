@@ -8,8 +8,12 @@ import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } 
 import type { Point, Surface } from '../types.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dot, sub, dotSub, triCross } from '../core/vec3.js';
-import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
+import { add, cross, dot, sub, dotSub, triCross, div3 } from '../core/vec3.js';
+import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError, makeDiagnostic } from '../core/barocss-error.js';
+
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
+import { makeSurface } from '../core/math.js';
 
 /** This module's refusal (R7.3a batch 2: the MeshBrepError class folded, D279): a BarocssError, `details.source` 'mesh-brep'. */
 export const meshBrepError = (message: string, diagnostic?: KernelDiagnostic) =>
@@ -61,7 +65,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
     if (a === b || b === c || a === c) continue;
     const nrm = triCross(points[a], points[b], points[c]), l = Math.hypot(...nrm);
     if (!(l > weld * weld)) continue;
-    tris.push([a, b, c]); normals.push([nrm[0] / l, nrm[1] / l, nrm[2] / l]); group.push(options.groups ? options.groups[t] ?? -1 : -1);
+    tris.push([a, b, c]); normals.push(div3(nrm, l)); group.push(options.groups ? options.groups[t] ?? -1 : -1);
   }
   if (tris.length < 4) throw meshBrepError('the mesh has fewer than four triangles with area: it encloses nothing');
   // Closed and consistently wound: each directed edge once, its reverse once.
@@ -104,7 +108,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
   };
   const faces: BrepFaceInput[] = groups.map((members, g) => {
     const out = new Map<number, number[]>();
-    for (const t of members) { const [a, b, c] = tris[t]; for (const [p, q] of [[a, b], [b, c], [c, a]]) if (face[directed.get(ek(q, p))!] !== g) { const list = out.get(p); if (list) list.push(q); else out.set(p, [q]); } }
+    for (const t of members) { const [a, b, c] = tris[t]; for (const [p, q] of [[a, b], [b, c], [c, a]]) if (face[directed.get(ek(q, p))!] !== g) { appendToMapArray(out, p, q); } }
     const loops: number[][] = [];
     for (const start of out.keys()) {
       while (out.get(start)?.length) {
@@ -132,9 +136,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
   for (let fi = 0; fi < faces.length; fi++) {
     for (const lp of faces[fi].loops) {
       for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(fi);
-        else edgeToFaces.set(u.edge, [fi]);
+        appendToMapArray(edgeToFaces, u.edge, fi);
       }
     }
   }
@@ -201,13 +203,13 @@ function coplanar(a: Point, b: Point, c: Point, d: Point): boolean {
 /** A planar patch round the points whose ∂S/∂u × ∂S/∂v points along the unit `normal`. */
 function planeSurface(id: string, normal: Point, pts: Point[]): Surface {
   const seed: Point = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], c = cross(normal, seed), l = Math.hypot(...c);
-  const e1: Point = [c[0] / l, c[1] / l, c[2] / l], e2 = cross(normal, e1), o = pts[0];
+  const e1: Point = div3(c, l), e2 = cross(normal, e1), o = pts[0];
   // (A face of a closed mesh is flat to the weld size: its corners are put on the plane through the first.)
   const uv = pts.map(p => { const d = sub(p, o); return [dot(d, e1), dot(d, e2)]; });
   let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
   for (const [u, v] of uv) { if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v; }
   const at = (u: number, v: number): Point => [o[0] + e1[0] * u + e2[0] * v, o[1] + e1[1] * u + e2[1] * v, o[2] + e1[2] * u + e2[2] * v];
-  return { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], [[1, 1], [1, 1]]);
 }
 
 export interface ReadStlOptions {
@@ -225,32 +227,13 @@ export function readStl(bytes: Uint8Array, options: ReadStlOptions = {}): Float6
   const maxBytes = options.maxBytes ?? DEFAULT_STL_MAX_BYTES;
   const maxTriangles = options.maxTriangles ?? DEFAULT_STL_MAX_TRIANGLES;
   if (!Number.isInteger(maxBytes) || maxBytes < 1) {
-    throw kernelRefusal('mesh-brep', 'BUDGET', `STL maxBytes must be a positive integer (got ${maxBytes}).`, undefined, {
-      diagnosticCode: 'STL_BUDGET_EXCEEDED',
-      limit: 1,
-      unit: 'count',
-      recoveryHint: 'Pass a positive integer maxBytes option to readStl.',
-      context: { howToRaise: 'Pass { maxBytes: <bytes> } in ReadStlOptions.' },
-    });
+    throw kernelRefusal('mesh-brep', 'BUDGET', `STL maxBytes must be a positive integer (got ${maxBytes}).`, undefined, makeDiagnostic('STL_BUDGET_EXCEEDED', undefined, 'Pass a positive integer maxBytes option to readStl.', undefined, 1, 'count', undefined, { howToRaise: 'Pass { maxBytes: <bytes> } in ReadStlOptions.' }));
   }
   if (!Number.isInteger(maxTriangles) || maxTriangles < 1) {
-    throw kernelRefusal('mesh-brep', 'BUDGET', `STL maxTriangles must be a positive integer (got ${maxTriangles}).`, undefined, {
-      diagnosticCode: 'STL_BUDGET_EXCEEDED',
-      limit: 1,
-      unit: 'count',
-      recoveryHint: 'Pass a positive integer maxTriangles option to readStl.',
-      context: { howToRaise: 'Pass { maxTriangles: <count> } in ReadStlOptions.' },
-    });
+    throw kernelRefusal('mesh-brep', 'BUDGET', `STL maxTriangles must be a positive integer (got ${maxTriangles}).`, undefined, makeDiagnostic('STL_BUDGET_EXCEEDED', undefined, 'Pass a positive integer maxTriangles option to readStl.', undefined, 1, 'count', undefined, { howToRaise: 'Pass { maxTriangles: <count> } in ReadStlOptions.' }));
   }
   if (bytes.byteLength > maxBytes) {
-    throw kernelRefusal('mesh-brep', 'BUDGET', `STL input size ${bytes.byteLength} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
-      diagnosticCode: 'STL_BUDGET_EXCEEDED',
-      measured: bytes.byteLength,
-      limit: maxBytes,
-      unit: 'count',
-      recoveryHint: `Decimate the STL mesh or raise maxBytes above ${bytes.byteLength}.`,
-      context: { howToRaise: `Pass { maxBytes: ${bytes.byteLength} } in ReadStlOptions.` },
-    });
+    throw kernelRefusal('mesh-brep', 'BUDGET', `STL input size ${bytes.byteLength} bytes exceeds limit ${maxBytes} bytes.`, undefined, makeDiagnostic('STL_BUDGET_EXCEEDED', undefined, `Decimate the STL mesh or raise maxBytes above ${bytes.byteLength}.`, bytes.byteLength, maxBytes, 'count', undefined, { howToRaise: `Pass { maxBytes: ${bytes.byteLength} } in ReadStlOptions.` }));
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // Binary: an 80-byte header, the count, 50 bytes a triangle — when the size says so (ASCII files can start with "solid" too).
@@ -259,14 +242,7 @@ export function readStl(bytes: Uint8Array, options: ReadStlOptions = {}): Float6
     if (84 + count * 50 === bytes.length) {
       if (count === 0) throw meshBrepError('the binary STL has no triangles');
       if (count > maxTriangles) {
-        throw kernelRefusal('mesh-brep', 'BUDGET', `Binary STL triangle count ${count} exceeds limit ${maxTriangles}.`, undefined, {
-          diagnosticCode: 'STL_BUDGET_EXCEEDED',
-          measured: count,
-          limit: maxTriangles,
-          unit: 'count',
-          recoveryHint: `Decimate the STL mesh or raise maxTriangles above ${count}.`,
-          context: { howToRaise: `Pass { maxTriangles: ${count} } in ReadStlOptions.` },
-        });
+        throw kernelRefusal('mesh-brep', 'BUDGET', `Binary STL triangle count ${count} exceeds limit ${maxTriangles}.`, undefined, makeDiagnostic('STL_BUDGET_EXCEEDED', undefined, `Decimate the STL mesh or raise maxTriangles above ${count}.`, count, maxTriangles, 'count', undefined, { howToRaise: `Pass { maxTriangles: ${count} } in ReadStlOptions.` }));
       }
       const out = new Float64Array(count * 9);
       for (let t = 0; t < count; t++) {
@@ -297,14 +273,7 @@ export function readStl(bytes: Uint8Array, options: ReadStlOptions = {}): Float6
   for (const m of text.matchAll(/\bfacet\s+normal\s+(\S+)\s+(\S+)\s+(\S+)/gi)) {
     facets++;
     if (facets > maxTriangles) {
-      throw kernelRefusal('mesh-brep', 'BUDGET', `ASCII STL triangle count exceeds limit ${maxTriangles}.`, undefined, {
-        diagnosticCode: 'STL_BUDGET_EXCEEDED',
-        measured: facets,
-        limit: maxTriangles,
-        unit: 'count',
-        recoveryHint: `Decimate the STL mesh or raise maxTriangles above ${maxTriangles}.`,
-        context: { howToRaise: `Pass { maxTriangles: ${facets} } in ReadStlOptions.` },
-      });
+      throw kernelRefusal('mesh-brep', 'BUDGET', `ASCII STL triangle count exceeds limit ${maxTriangles}.`, undefined, makeDiagnostic('STL_BUDGET_EXCEEDED', undefined, `Decimate the STL mesh or raise maxTriangles above ${maxTriangles}.`, facets, maxTriangles, 'count', undefined, { howToRaise: `Pass { maxTriangles: ${facets} } in ReadStlOptions.` }));
     }
     if (![Number(m[1]), Number(m[2]), Number(m[3])].every(Number.isFinite)) {
       throw meshBrepError('the ASCII STL has a facet with a normal that is not three finite numbers');

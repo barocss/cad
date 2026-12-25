@@ -1,10 +1,10 @@
 import { curveDomain } from '../core/math.js';
 import { maxOf, minOf } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, triCross, unitCross } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneBinding, affinePlaneQuadraticBinding } from './affine-plane-binding.js';
-import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepFace, senseSign, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { rectangularRacetrackSweep } from './exact-racetrack-sweep.js';
 import { cylinderBoundaryBinding } from './exact-rectangular-duct-intersect.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -77,7 +77,7 @@ function sameProducer(actual: Brep, expected: Brep, at: (p: Point) => Point, rou
 function readNative(a: Brep, tolerance: number): Frame | undefined {
   if (a.shells.some(shell => !shell.closed || shell.faces.length !== 16)) return;
   const outer = a.shells[0].faces.map(id => a.faces.find(face => face.id === id));
-  if (outer.some(face => !face || face.surface.kind !== 'surface')) return;
+  if (outer.some(face => !face || !isNurbsFace(face))) return;
   const surfaces = outer.map(face => face!.surface as Surface);
   if ([...surfaces.slice(0, 4), ...surfaces.slice(8, 12)].some(s => s.controlPoints.length !== 2 || s.controlPoints.some(row => row.length !== 2))) return;
   const origin = midpoint(surfaces.slice(0, 4).map(s => s.controlPoints[0][0]));
@@ -86,8 +86,8 @@ function readNative(a: Brep, tolerance: number): Frame | undefined {
   const tangent = unit(travel), across = sub(sub(midpoint(surfaces.slice(8, 12).map(s => s.controlPoints[0][0])), origin), travel);
   const radius = len(across) / 2;
   if (!(radius > 100 * tolerance) || Math.abs(dot(tangent, unit(across))) > ANGULAR) return;
-  const inward = unit(across), axial = unit(cross(tangent, inward)), axes: Frame['axes'] = [tangent, inward, axial];
-  const roundoff = ANGULAR * Math.max(1, geometryScaleMM(a.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
+  const inward = unit(across), axial = unitCross(tangent, inward), axes: Frame['axes'] = [tangent, inward, axial];
+  const roundoff = ANGULAR * Math.max(1, geometryScaleMM(a.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])));
   const local = (p: Point): Point => axes.map(axis => dotSub(p, origin, axis)) as Point;
   const sections: Section[] = [];
   for (const shell of a.shells) {
@@ -119,13 +119,13 @@ function readNative(a: Brep, tolerance: number): Frame | undefined {
     || !(Math.max(first.axial.low, second.axial.low) - Math.min(first.axial.high, second.axial.high) > 10 * tolerance)) return;
   const expected = rectangularRacetrackSweep('binding-source', length, radius, outside, [first, second]).brep;
   const world = ([x, y, z]: Point) => add(origin, add(scale(tangent, x), addScaled(scale(inward, y), axial, z)));
-  if (!sameProducer(a, expected, world, roundoff) || !checkBrep(a, { strict: true }).valid) return;
+  if (!sameProducer(a, expected, world, roundoff) || !checkBrepStrict(a).valid) return;
   return { origin, axes, length, radius, roundoff, sections, local };
 }
 
 interface Access { x: Bounds; y: Bounds; bottom: number; top: number; sign: 1 | -1; sides: ReadonlySet<string>; axis: ReadonlyMap<string, number> }
 function readBox(b: Brep, frame: Frame, tolerance: number): Access | undefined {
-  if (!b.shells[0].closed || !checkBrep(b, { strict: true }).valid) return;
+  if (!b.shells[0].closed || !checkBrepStrict(b).valid) return;
   const reach = Math.max(frame.roundoff, ANGULAR * geometryScaleMM(b.vertices.map(v => v.point)));
   const limits = [0, 1, 2].map(axis => bounds(b.vertices.map(v => frame.local(v.point)[axis])));
   if (limits.some(b => !(b.high - b.low > 10 * tolerance))) return;
@@ -148,7 +148,7 @@ function readBox(b: Brep, frame: Frame, tolerance: number): Access | undefined {
     if (loop?.kind !== 'outer' || loop.coedges.length !== 4) return;
     const [[o, v], [u, uv]] = s.controlPoints;
     if (distance(sub(uv, v), sub(u, o)) > reach || s.controlPoints.flat().some(p => cornerKey(frame.local(p)).includes(-1))) return;
-    const n = scale(unit(triCross(o, u, v)), face.sense === 'forward' ? 1 : -1);
+    const n = scale(unit(triCross(o, u, v)), senseSign(face.sense));
     const components = frame.axes.map(a => dot(n, a)), j = components.findIndex(x => Math.abs(Math.abs(x) - 1) <= ANGULAR);
     if (j < 0 || components.some((x, i) => i !== j && Math.abs(x) > ANGULAR)) return;
     const side = components[j] > 0 ? 1 : 0, at = side ? limits[j].high : limits[j].low, key = `${j}:${side}`;
@@ -179,7 +179,7 @@ function rectangleLoop(brep: Brep, face: BrepFace, loopId: string, frame: Frame,
     const points = edge.curve.controlPoints.map(p => frame.local(p));
     const indices = points.map(p => expected.findIndex(q => distance(p, q) <= tolerance));
     if (indices.some(i => i < 0) || ![1, 3].includes(Math.abs(indices[0] - indices[1]))) return false;
-    corners.add(indices[use.sense === 'forward' ? 0 : 1]);
+    corners.add(indices[isForward(use) ? 0 : 1]);
   }
   return corners.size === 4;
 }
@@ -195,7 +195,7 @@ function resultOwners(a: Brep, b: Brep, result: Brep, frame: Frame, access: Acce
     [access.x.high, access.y.high, z], [access.x.low, access.y.high, z]];
   for (const face of result.faces) {
     const receipt = sources.faceSources.get(face.id);
-    if (!receipt?.complete || !receipt.sources.length || face.surface.kind !== 'surface') return false;
+    if (!receipt?.complete || !receipt.sources.length || !isNurbsFace(face)) return false;
     const fromA = receipt.sources.filter(s => s.operand === 0), fromB = receipt.sources.filter(s => s.operand === 1);
     if (fromA.length && fromB.length) return false;
     for (const source of fromA) { if (!own.has(source.faceId)) return false; represented.add(source.faceId); }
@@ -232,7 +232,7 @@ function resultOwners(a: Brep, b: Brep, result: Brep, frame: Frame, access: Acce
   }
   if (represented.size !== a.faces.length || toolSides.size !== 4 || rings !== 2 || sealed.size !== 1 || connected.size !== 1
     || [...sealed].some(shell => connected.has(shell))) return false;
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   return report.valid && report.topology.length === 1 && report.topology[0].genus === 3
     && report.maximumVertexGap <= tolerance;
 }
@@ -248,18 +248,18 @@ export function bindRacetrackAccessBindings(a: Brep, b: Brep, result: Brep, tole
   const access = readBox(b, frame, tolerance);
   if (!access || !resultOwners(a, b, result, frame, access, sources, tolerance)) return;
   const owners = new Map(result.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))), edges = indexById(result.edges);
-  const roundoff = Math.max(frame.roundoff, ANGULAR * geometryScaleMM(result.faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])));
+  const roundoff = Math.max(frame.roundoff, ANGULAR * geometryScaleMM(result.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])));
   const coedges = [];
   for (const use of result.coedges) {
     if (use.pcurve) { coedges.push(use); continue; }
     const face = owners.get(use.loop), edge = edges.get(use.edge);
-    if (!face || face.surface.kind !== 'surface' || !edge) return;
+    if (!face || !isNurbsFace(face) || !edge) return;
     const s = face.surface, c = edge.curve;
     const pcurve = affinePlaneBinding(c, s, roundoff) ?? affinePlaneQuadraticBinding(c, s, roundoff) ?? cylinderBoundaryBinding(c, s, roundoff);
     if (!pcurve || !sameNumbers(curveDomain(c), curveDomain(pcurve))) return;
     coedges.push(Object.assign({}, use, { pcurve }));
   }
   const rebound = { ...result, coedges };
-  const report = checkBrep(rebound, { strict: true });
+  const report = checkBrepStrict(rebound);
   if (report.valid && report.maximumPcurveGap <= roundoff) return rebound;
 }

@@ -7,7 +7,7 @@ import { curveEvaluator } from '../core/math.js';
 import { dot, dist } from '../core/vec3.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoJoin, type NativeRectangle } from './brep-hidden-native-iso-binding.js';
 import { createNativeProbeBudget, maximumNativeProbeQueries, NativeProbeInvariantError, NativeProbePreparationCapacity, type NativeProbeQueryLease } from './brep-hidden-native-probe-budget.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 const NATIVE_SEAM_LIMITS = Object.freeze({ bodies: 64, topologyRecords: 16384, meshBytes: 16 * 1024 * 1024, segments: 65536, candidateAttempts: 4096, descriptors: 64 });
 type Candidate = { name: string; s0: number; s1: number; samples: () => number[]; at?: (s: number) => Point; probe?: (s: number) => Point };
@@ -75,7 +75,7 @@ function metadata(s: GeometryContext, r: RequestMetadata, body: Brep, ordinary: 
         for (const co of body.coedges) {
           const edge = byId.get(co.edge), loop = loops.get(co.loop), face = loop && faces.get(loop.face);
           source(edge && loop && face, 'Dangling actual edge/coedge/face metadata owner.');
-          const row = owners.get(edge); if (row) row.push(face); else owners.set(edge, [face]);
+          appendToMapArray(owners, edge, face);
         }
         // Inventory EVERY unordered spatial key before trusting any overwritten Map entry.
         const inventory = new Set<string>(); let inventoryCount = 0, hasCollision = false, ambiguousCurve = false, repeatedStation = false;

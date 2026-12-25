@@ -10,6 +10,8 @@ import type { CadCompileResult } from '../../model-compiler.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SourceLineWidthFaceDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', SOURCE: 'SOURCE', TARGET: 'TARGET',
   PROFILE: 'PROFILE', WIDTH: 'WIDTH', REPRESENTABILITY: 'REPRESENTABILITY', BUDGET: 'BUDGET',
@@ -324,7 +326,7 @@ export function buildSourceLineWidthFace(input: SourceLineWidthFaceRequest): Sou
   check(Object.is(data.sourceVersion, 0), CODE.VERSION, 'Only explicit positivezero literal Source0 is supported');
   check(typeof data.source === 'string', CODE.INPUT, 'The complete original source text is required');
   identifier(data.curveId);
-  check(typeof data.widthMM === 'number' && Number.isFinite(data.widthMM) &&
+  check(isFiniteNum(data.widthMM) &&
     data.widthMM >= 0.000001 && data.widthMM <= 10000, CODE.WIDTH,
   'Centered width must be finite and in1e-6..10000mm');
   const settings = options(data.options), request = data as unknown as SourceLineWidthFaceRequest;

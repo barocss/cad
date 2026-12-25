@@ -3,17 +3,12 @@
 // instead of cubic NURBS walls, unlocking downstream analytic Booleans, Shell, and Fillet on rounded rectangles,
 // L-loops, obrounds, and multi-arc closed rails.
 import { maxAt, minAt } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, unitCross, sub2, add2, scale2, dot2, cross2, isFinitePoint3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
-import {
-  buildBrep,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepFaceInput,
-  type BrepLoopInput,
-} from './brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
+
+import { makeSurface } from '../core/math.js';
 
 type XY2 = readonly [number, number];
 
@@ -79,25 +74,10 @@ function len2(v: XY2): number {
   return Math.hypot(v[0], v[1]);
 }
 
-function sub2(a: XY2, b: XY2): XY2 {
-  return [a[0] - b[0], a[1] - b[1]];
-}
 
-function add2(a: XY2, b: XY2): XY2 {
-  return [a[0] + b[0], a[1] + b[1]];
-}
 
-function scale2(v: XY2, s: number): XY2 {
-  return [v[0] * s, v[1] * s];
-}
 
-function dot2(a: XY2, b: XY2): number {
-  return a[0] * b[0] + a[1] * b[1];
-}
 
-function cross2(a: XY2, b: XY2): number {
-  return a[0] * b[1] - a[1] * b[0];
-}
 
 function unit2(v: XY2): XY2 {
   const l = len2(v);
@@ -242,7 +222,7 @@ export function parseClosedPlanarLineArcPath(path: Curve): ParsedClosedPlanarPat
 
   let maxCoord = 1;
   for (const p of controlPoints) {
-    if (!(Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]))) return null;
+    if (!(isFinitePoint3(p))) return null;
     maxCoord = Math.max(maxCoord, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
   }
   const tol = 1e-6 * maxCoord;
@@ -275,7 +255,7 @@ export function parseClosedPlanarLineArcPath(path: Curve): ParsedClosedPlanarPat
   }
   if (!bestCross || bestArea <= tol * 10) return null;
   const normal = unit(bestCross);
-  const e2 = unit(cross(normal, e1));
+  const e2 = unitCross(normal, e1);
 
   // Verify every control point lies in the plane.
   for (const p of controlPoints) {
@@ -458,19 +438,10 @@ function annularPlaneLocal(id: string, grid: readonly (readonly Point[])[], posi
   const y0 = low - padY, y1 = high + padY;
   const z = pts[0][2];
   const [bottom, top] = positive ? [y0, y1] : [y1, y0];
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [...LINE_KNOTS],
-    knotsV: [...LINE_KNOTS],
-    controlPoints: [
+  const surface: Surface = makeSurface(id, 1, 1, [...LINE_KNOTS], [...LINE_KNOTS], [
       [[x0, bottom, z], [x0, top, z]],
       [[x1, bottom, z], [x1, top, z]],
-    ],
-    weights: [[1, 1], [1, 1]],
-  };
+    ], [[1, 1], [1, 1]]);
   const uv = ([x, y]: Point): Point => [(x - x0) / (x1 - x0), (y - bottom) / (top - bottom), 0];
   return { surface, uv };
 }
@@ -482,7 +453,7 @@ function makeCurve(id: string, poles: readonly Point[], weights: readonly number
     id,
     degree: deg,
     knots: deg === 1 ? [...LINE_KNOTS] : [...QUAD_KNOTS],
-    controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point),
+    controlPoints: poles.map(p => clone3(p) as Point),
     weights: [...weights],
   };
 }
@@ -540,11 +511,11 @@ function evalSurfaceMidNormal(surface: Surface): Point {
   const eps = 1e-4;
   const du = sub(evalAt(0.5 + eps, 0.5), evalAt(0.5 - eps, 0.5));
   const dv = sub(evalAt(0.5, 0.5 + eps), evalAt(0.5, 0.5 - eps));
-  return unit(cross(du, dv));
+  return unitCross(du, dv);
 }
 
 function reverseSense(s: 'forward' | 'reversed'): 'forward' | 'reversed' {
-  return s === 'forward' ? 'reversed' : 'forward';
+  return flipSense(s);
 }
 
 export interface ExactClosedPlanarSweepRequest {
@@ -611,7 +582,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
   }
 
   const toWorld = (local: Point): Point => add(addScaled(origin, e1, local[0]), addScaled(scale(e2, local[1]), normal, local[2]));
-  const dirToWorld = (local: Point): Point => unit(addScaled(add(scale(e1, local[0]), scale(e2, local[1])), normal, local[2]));
+  const dirToWorld = (local: Point): Point => unit(addScaled(addScaled(scale(e1, local[0]), e2, local[1]), normal, local[2]));
 
   const allVertices: { id: string; point: Point }[] = [];
   const allEdges: { id: string; name: string; vertices: readonly [string, string]; curve: Curve }[] = [];
@@ -697,16 +668,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
 
         if (isHorizontalLine) {
           const ann = annularPlaneLocal(patchId, gridLocal, expectedOutLocal[2] >= 0);
-          surface = {
-            kind: 'surface',
-            id: ann.surface.id,
-            degreeU: ann.surface.degreeU,
-            degreeV: ann.surface.degreeV,
-            knotsU: ann.surface.knotsU,
-            knotsV: ann.surface.knotsV,
-            weights: ann.surface.weights,
-            controlPoints: ann.surface.controlPoints.map(row => row.map(toWorld)),
-          };
+          surface = makeSurface(ann.surface.id, ann.surface.degreeU, ann.surface.degreeV, ann.surface.knotsU, ann.surface.knotsV, ann.surface.controlPoints.map(row => row.map(toWorld)), ann.surface.weights);
           planarUv = ann.uv;
           const p0W = gridWorld[0][0];
           analytic = {
@@ -716,16 +678,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
             xAxis: e1,
           };
         } else if (curved) {
-          surface = {
-            kind: 'surface',
-            id: patchId,
-            degreeU: railDeg,
-            degreeV: secDeg,
-            knotsU: railKnots.slice(),
-            knotsV: secKnots.slice(),
-            controlPoints: gridWorld,
-            weights: railWeights.map(rw => secWeights.map(sw => rw * sw)),
-          };
+          surface = makeSurface(patchId, railDeg, secDeg, railKnots.slice(), secKnots.slice(), gridWorld, railWeights.map(rw => secWeights.map(sw => rw * sw)));
           const arcSpan = sp;
           const c3Local: Point = [arcSpan.center[0], arcSpan.center[1], 0];
           const c3World = toWorld(c3Local);
@@ -786,16 +739,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
           }
         } else {
           // Straight rail span: U along section, V along rail (matches kernel native extruded chart order).
-          surface = {
-            kind: 'surface',
-            id: patchId,
-            degreeU: secDeg,
-            degreeV: 1,
-            knotsU: secKnots.slice(),
-            knotsV: LINE_KNOTS.slice(),
-            controlPoints: side.poles.map((_, ci) => gridWorld.map(row => row[ci])),
-            weights: secWeights.map(sw => [sw, sw]),
-          };
+          surface = makeSurface(patchId, secDeg, 1, secKnots.slice(), LINE_KNOTS.slice(), side.poles.map((_, ci) => gridWorld.map(row => row[ci])), secWeights.map(sw => [sw, sw]));
           const lineSpan = sp;
           const axisWorld = dirToWorld([lineSpan.tangent[0], lineSpan.tangent[1], 0]);
           if (!secArc) {
@@ -857,10 +801,10 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
         // Base loop walks (u=0->1, v=0), (u=1, v=0->1), (u=1->0, v=1), (u=0, v=1->0) in rail×section coordinates.
         // Flip loop winding when face traversal needs to stay CCW around expectedOutWorld!
         const rawUses: BrepLoopInput['uses'][number][] = [
-          { edge: seam, sense: 'forward', pcurve: binding([0, 0], [1, 0], currentSeamL, railWeights) },
-          { edge: rimId(nextSp, sdIdx), sense: 'forward', pcurve: binding([1, 0], [1, 1], nextRimL, secWeights) },
-          { edge: seamId(spIdx, nextSd), sense: 'reversed', pcurve: binding([0, 1], [1, 1], peerSeamL, railWeights) },
-          { edge: rim, sense: 'reversed', pcurve: binding([0, 0], [0, 1], currentRimL, secWeights) },
+          brepUse(seam, 'forward', binding([0, 0], [1, 0], currentSeamL, railWeights)),
+          brepUse(rimId(nextSp, sdIdx), 'forward', binding([1, 0], [1, 1], nextRimL, secWeights)),
+          brepUse(seamId(spIdx, nextSd), 'reversed', binding([0, 1], [1, 1], peerSeamL, railWeights)),
+          brepUse(rim, 'reversed', binding([0, 0], [0, 1], currentRimL, secWeights)),
         ];
         // Check loop orientation in world space: (grid[last][0] - grid[0][0]) × (grid[0][last] - grid[0][0]) aligns with rawUses CCW normal.
         const eRail = sub(gridWorld[gridWorld.length - 1][0], gridWorld[0][0]);
@@ -876,7 +820,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
           name: fName(spIdx, sdIdx),
           surface,
           sense: faceSense,
-          loops: [{ kind: 'outer', uses }],
+          loops: [brepOuterLoop(uses)],
         };
         if (analytic) (faceInput as { analytic?: AnalyticSurfaceDescriptor }).analytic = analytic;
         faces.push(faceInput);
@@ -897,10 +841,10 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
       source: { family: 'sweep-curve', id: req.id },
       vertices: allVertices,
       edges: allEdges,
-      bodies: [{ id: req.id, kind: 'solid', shells }],
+      bodies: [brepSolidBody(req.id, shells)],
       tolerance: Math.max(1e-6, tolerance),
     });
-    const report = checkBrep(brep, { strict: true });
+    const report = checkBrepStrict(brep);
     if (!report.valid) return null;
     return brep;
   } catch {

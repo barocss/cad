@@ -5,7 +5,7 @@
 // - Bidirectional sampled nearest-surface deviation diagnostics for whole NURBS patches
 import { KernelError } from '../core/barocss-error.js';
 import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
-import { cross, dot, len, sub, dist, clamp, midpoint3, add } from '../core/vec3.js';
+import { cross, dot, len, sub, dist, clamp, midpoint3, add, div3, subScaled, clone3 } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Brep } from '../brep/brep-core.js';
 import { wholePatchTest } from '../brep/brep-mass-quadrature.js';
@@ -13,6 +13,10 @@ import { coTessellateBrepWatertight } from '../brep/watertight-cotessellation.js
 import type { Point, Surface } from '../types.js';
 import { validateCage, type Cage, type CageValidation } from './subd-cage.js';
 import { buildSubd, subdSummary, type SubdBuild, type SubdCage, type SubdOptions, type SubdSummary, type SubdWarning } from './subd.js';
+
+import { appendToMapArray, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { isNurbsFace } from '../brep/brep-core.js';
 
 export interface SemiSharpCrease {
   readonly edge: readonly [number, number];
@@ -163,7 +167,7 @@ function faceNewellNormal(positions: ArrayLike<number>, face: readonly number[])
  */
 function solveOpenLimitTridiagonal(rhs: readonly Point[]): Point[] {
   const n = rhs.length;
-  if (n <= 2) return rhs.map(p => [p[0], p[1], p[2]] as Point);
+  if (n <= 2) return rhs.map(p => clone3(p) as Point);
 
   const cPrime = new Float64Array(n);
   const d0 = new Float64Array(n);
@@ -205,7 +209,7 @@ function solveOpenLimitTridiagonal(rhs: readonly Point[]): Point[] {
  */
 function solvePeriodicLimitTridiagonal(rhs: readonly Point[]): Point[] {
   const n = rhs.length;
-  if (n <= 2) return rhs.map(p => [p[0], p[1], p[2]] as Point);
+  if (n <= 2) return rhs.map(p => clone3(p) as Point);
 
   const a = 1 / 6;
   const b = 4 / 6;
@@ -635,12 +639,7 @@ export function subdToNurbsBridge(
         if (Number.isFinite(rootToken)) resolvedIdx = rootToken;
       }
       const origIdx = faceAncestry[resolvedIdx] ?? resolvedIdx;
-      let set = provenanceSets.get(origIdx);
-      if (!set) {
-        set = new Set();
-        provenanceSets.set(origIdx, set);
-      }
-      set.add(faceId);
+      addToMapSet(provenanceSets, origIdx, faceId);
     }
   });
 
@@ -767,7 +766,7 @@ export function nurbsSurfaceToSubdCage(
     return centroid;
   };
 
-  const weldedGrid: Point[][] = controlGrid.map(row => row.map(p => [p[0], p[1], p[2]] as Point));
+  const weldedGrid: Point[][] = controlGrid.map(row => row.map(p => clone3(p) as Point));
   if (!closedV && nU >= 2) {
     for (const j of [0, nV - 1]) {
       const pole = snapCollapsedBoundary(weldedGrid.map(row => row[j]));
@@ -807,9 +806,7 @@ export function nurbsSurfaceToSubdCage(
     const idx = positions.length / 3;
     positions.push(p[0], p[1], p[2]);
     const key = `${gx},${gy},${gz}`;
-    const bucket = spatialMap.get(key);
-    if (bucket) bucket.push(idx);
-    else spatialMap.set(key, [idx]);
+    appendToMapArray(spatialMap, key, idx);
     return idx;
   };
 
@@ -881,8 +878,8 @@ function detectCreases(
       if (dot(n0, n1) < cosThresh) {
         creases.push([rec.a, rec.b]);
         creaseSet.add(k);
-        incidentCreases.set(rec.a, (incidentCreases.get(rec.a) ?? 0) + 1);
-        incidentCreases.set(rec.b, (incidentCreases.get(rec.b) ?? 0) + 1);
+        incMapCount(incidentCreases, rec.a);
+        incMapCount(incidentCreases, rec.b);
       }
     }
   }
@@ -976,7 +973,7 @@ function buildWatertightTrimmedSubdCage(
           const sumN: Point = add(normal, nB);
           const sumLen = len(sumN);
           if (sumLen > 1e-12) {
-            const nAvg: Point = [sumN[0] / sumLen, sumN[1] / sumLen, sumN[2] / sumLen];
+            const nAvg: Point = div3(sumN, sumLen);
             // tri t = (u, v, w), rev.tri = (v, u, rev.opp) -> merged CCW quad = [u, rev.opp, v, w]
             const quad: [number, number, number, number] = [u, rev.opp, v, w];
             if (new Set(quad).size === 4) {
@@ -1055,7 +1052,7 @@ export function brepToSubdCage(
   }
 
   const whole = wholePatchTest(brep);
-  const allWholeNurbs = allFaces.every(face => face.surface.kind === 'surface' && whole(face));
+  const allWholeNurbs = allFaces.every(face => isNurbsFace(face) && whole(face));
   if (!allWholeNurbs) {
     return buildWatertightTrimmedSubdCage(brep, spans, creaseAngleDeg);
   }
@@ -1086,9 +1083,7 @@ export function brepToSubdCage(
     const idx = positions.length / 3;
     positions.push(p[0], p[1], p[2]);
     const key = `${gx},${gy},${gz}`;
-    const bucket = spatialMap.get(key);
-    if (bucket) bucket.push(idx);
-    else spatialMap.set(key, [idx]);
+    appendToMapArray(spatialMap, key, idx);
     return idx;
   };
 
@@ -1096,7 +1091,7 @@ export function brepToSubdCage(
   const faceMap: Record<string, number[]> = {};
 
   for (const face of allFaces) {
-    if (face.surface.kind !== 'surface') continue;
+    if (!isNurbsFace(face)) continue;
     const surf: Surface = face.surface;
     const dom = surfaceDomain(surf);
 
@@ -1153,7 +1148,7 @@ export function brepToSubdCage(
   // weld cleanly (e.g. mismatched adjacent parameterizations), fall back to watertight co-tessellation.
   const coedgeCount = new Map<string, number>();
   for (const ce of brep.coedges) {
-    coedgeCount.set(ce.edge, (coedgeCount.get(ce.edge) ?? 0) + 1);
+    incMapCount(coedgeCount, ce.edge);
   }
   const inputClosed = brep.edges.length > 0 && brep.edges.every(e => (coedgeCount.get(e.id) ?? 0) >= 2);
   if (inputClosed && (!validation.valid || validation.boundaryEdges.length > 0 || validation.nonManifoldEdges.length > 0)) {
@@ -1176,7 +1171,7 @@ function bridgeWholePatches(brep: Brep, side: string): Surface[] {
   if (!brep.faces.length) throw new KernelError(`Deviation check requires at least one ${side} NURBS face`);
   const whole = wholePatchTest(brep);
   return brep.faces.map(face => {
-    if (face.surface.kind !== 'surface' || !whole(face)) {
+    if (!isNurbsFace(face) || !whole(face)) {
       throw new KernelError(`Deviation check requires a whole NURBS patch on ${side} face "${face.id}"; trimmed and faceted faces are unsupported`);
     }
     return face.surface;
@@ -1351,7 +1346,7 @@ function reflectPointAcrossPlane(p: Point, origin: Point, normal: Point): Point 
 
 function projectPointOntoPlane(p: Point, origin: Point, normal: Point): Point {
   const d = (p[0] - origin[0]) * normal[0] + (p[1] - origin[1]) * normal[1] + (p[2] - origin[2]) * normal[2];
-  return [p[0] - d * normal[0], p[1] - d * normal[1], p[2] - d * normal[2]];
+  return subScaled(p, normal, d);
 }
 
 /**
@@ -1396,9 +1391,7 @@ export function enforceSubdCageSymmetry(
     const gy = Math.floor(q[1] / cellSize);
     const gz = Math.floor(q[2] / cellSize);
     const key = `${gx},${gy},${gz}`;
-    const bucket = negBuckets.get(key);
-    if (bucket) bucket.push(j);
-    else negBuckets.set(key, [j]);
+    appendToMapArray(negBuckets, key, j);
   }
 
   interface MirrorCandidate {
@@ -1526,7 +1519,7 @@ export function applySubdSculptBrush(
   const normalizeFlatDir = (vec: Point | undefined): Point => {
     if (!vec) return [0, 0, 1];
     const l = len(vec) || 1;
-    return [vec[0] / l, vec[1] / l, vec[2] / l];
+    return div3(vec, l);
   };
 
   if (brush.mode === 'crease') {

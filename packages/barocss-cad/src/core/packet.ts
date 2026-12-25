@@ -1,5 +1,7 @@
 import type { Point } from '../types.js';
 
+import { isFiniteNum } from './kernel-ssot-utils.js';
+
 /** Approximate open-surface preview geometry. Coordinates stay in millimetres. */
 export interface PreviewPacket {
   version: 0;
@@ -52,7 +54,7 @@ function finiteArray(array: number[], name: string): void {
   requireValue(Reflect.ownKeys(array).length === length + 1, `${name} must be dense without extra fields`);
   for (let index = 0; index < length; index++) {
     const value = field(array, String(index));
-    requireValue(typeof value === 'number' && Number.isFinite(value), `${name} must contain finite numbers`);
+    requireValue(isFiniteNum(value), `${name} must contain finite numbers`);
   }
 }
 

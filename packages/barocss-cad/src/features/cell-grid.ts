@@ -1,8 +1,8 @@
-import { surfaceD1Into, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { surfaceD1Into, surfaceDomain, surfaceEvaluator, makeSurface } from '../core/math.js';
+import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, unitCross, div3, lenSq, orthonormalBasis3, clone3 } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { readFaceGeometry, type FaceGeometry } from '../brep/analytic-surface.js';
-import { isFacetFace, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { isFacetFace, lineCurve, type Brep, type BrepFace, isForward, brepOuterLoop } from '../brep/brep-core.js';
 import { segAt, segReverse, segStart, type CurveRegion2 } from '../brep/curved-arrangement.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -163,7 +163,7 @@ function buildPlanarCellGrid(
         sense: 'forward',
         name: ed.faceName('wall', ci, k),
         analytic,
-        loops: [{ kind: 'outer', uses: coedges }],
+        loops: [brepOuterLoop(coedges)],
       });
     }
 
@@ -181,7 +181,7 @@ function buildPlanarCellGrid(
         sense: 'forward',
         name: ed.faceName('cap', ci),
         analytic: analyticPlane(pCapMid, frame.n, frame.e1, frame.e2),
-        loops: [{ kind: 'outer', uses: capCoedges }],
+        loops: [brepOuterLoop(capCoedges)],
       });
     }
   }
@@ -204,10 +204,8 @@ interface CylinderFrame3D {
 
 function makeCylinderFrame(geom: Extract<FaceGeometry, { kind: 'cylinder' }>): CylinderFrame3D {
   const a = unit(geom.a);
-  const ref: Point = Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const e1 = unit(cross(ref, a));
-  const e2 = unit(cross(a, e1));
-  return { c: geom.c, a, e1, e2, r: geom.r, out: geom.out };
+  const { u: e1, v: e2 } = orthonormalBasis3(a);
+  return { c: geom.c, a, e1: clone3(e1), e2: clone3(e2), r: geom.r, out: geom.out };
 }
 
 function wrapDeltaAngle(d: number): number {
@@ -267,16 +265,7 @@ function buildCylinderPatchSurface(
   // Desired outward normal is outward * e_r.
   const sense: 'forward' | 'reversed' = outward === 1 ? 'forward' : 'reversed';
   return {
-    surface: {
-      kind: 'surface',
-      id,
-      degreeU: 2,
-      degreeV: 1,
-      knotsU,
-      knotsV: [0, 0, 1, 1],
-      controlPoints: cps,
-      weights: ws,
-    },
+    surface: makeSurface(id, 2, 1, knotsU, [0, 0, 1, 1], cps, ws),
     sense,
   };
 }
@@ -702,7 +691,7 @@ function buildCylindricalCellGrid(
         sense: 'forward',
         name: ed.faceName('wall', ci, k),
         ...(analyticWall ? { analytic: analyticWall } : {}),
-        loops: [{ kind: 'outer', uses: wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[next], isRaised) }],
+        loops: [brepOuterLoop(wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[next], isRaised))],
       });
     }
 
@@ -720,7 +709,7 @@ function buildCylindricalCellGrid(
         sense: capSense,
         name: ed.faceName('cap', ci),
         analytic: analyticCylinder(cf.c, cf.a, rCap, cf.out),
-        loops: [{ kind: 'outer', uses: capCoedges }],
+        loops: [brepOuterLoop(capCoedges)],
       });
     }
   }
@@ -750,7 +739,7 @@ function buildCurvedNurbsCellGrid(
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
   const dU = u1 - u0;
   const dV = v1 - v0;
-  const senseSign: 1 | -1 = targetFace.sense === 'forward' ? 1 : -1;
+  const senseSign: 1 | -1 = isForward(targetFace) ? 1 : -1;
   const dirSign = (cfg.mode === 'raised' ? 1 : -1) * senseSign;
   const signedDepth = dirSign * cfg.depth;
 
@@ -768,7 +757,7 @@ function buildCurvedNurbsCellGrid(
     for (let j = 0; j <= gridN; j++) {
       const v = v0 + (dV * j) / gridN;
       d1Into(u, v, d1Buf);
-      pGrid[i][j] = [d1Buf[0], d1Buf[1], d1Buf[2]];
+      pGrid[i][j] = clone3(d1Buf);
       const Su: Point = [d1Buf[3], d1Buf[4], d1Buf[5]];
       const Sv: Point = [d1Buf[6], d1Buf[7], d1Buf[8]];
       const cr = cross(Su, Sv);
@@ -777,7 +766,7 @@ function buildCurvedNurbsCellGrid(
         // Could be boundary pole or singularity. Check only inside interior trimmed UV domain later, or fail if whole surface singular.
         nGrid[i][j] = [0, 0, 0];
       } else {
-        nGrid[i][j] = scale(cr, 1 / crLen);
+        nGrid[i][j] = div3(cr, crLen);
       }
     }
   }
@@ -863,7 +852,7 @@ function buildCurvedNurbsCellGrid(
       const Su: Point = [d1Buf[3], d1Buf[4], d1Buf[5]];
       const Sv: Point = [d1Buf[6], d1Buf[7], d1Buf[8]];
       const r = sub(p, q);
-      const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv);
+      const g11 = lenSq(Su), g12 = dot(Su, Sv), g22 = lenSq(Sv);
       const r1 = dot(r, Su), r2 = dot(r, Sv);
       const scl = g11 + g22 || 1;
       const d11 = g11 + lambda * scl, d22 = g22 + lambda * scl;
@@ -936,7 +925,7 @@ function buildCurvedNurbsCellGrid(
 
   const evalOffsetPoint = (u: number, v: number): Point => {
     d1Into(u, v, d1Buf);
-    const p: Point = [d1Buf[0], d1Buf[1], d1Buf[2]];
+    const p: Point = clone3(d1Buf);
     const Su: Point = [d1Buf[3], d1Buf[4], d1Buf[5]];
     const Sv: Point = [d1Buf[6], d1Buf[7], d1Buf[8]];
     const cr = cross(Su, Sv);
@@ -1037,7 +1026,7 @@ function buildCurvedNurbsCellGrid(
         surface: ruledWallSurface(ed, 'nws', cBaseCurves[k], cCapCurves[k], isRaised),
         sense: 'forward',
         name: ed.faceName('wall', ci, k),
-        loops: [{ kind: 'outer', uses: wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[(k + 1) % m], isRaised) }],
+        loops: [brepOuterLoop(wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[(k + 1) % m], isRaised))],
       });
     }
 
@@ -1046,7 +1035,7 @@ function buildCurvedNurbsCellGrid(
       surface: offSurf,
       sense: targetFace.sense,
       name: ed.faceName('cap', ci),
-      loops: [{ kind: 'outer', uses: forwardLoopCoedges(eCap) }],
+      loops: [brepOuterLoop(forwardLoopCoedges(eCap))],
     });
   }
 
@@ -1109,16 +1098,7 @@ function buildBicubicOffsetPatch(
     }
   }
 
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 3,
-    degreeV: 3,
-    knotsU: [0, 0, 0, 0, 1, 1, 1, 1],
-    knotsV: [0, 0, 0, 0, 1, 1, 1, 1],
-    controlPoints: cps,
-    weights: Array.from({ length: 4 }, () => [1, 1, 1, 1]),
-  };
+  return makeSurface(id, 3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], cps, Array.from({ length: 4 }, () => [1, 1, 1, 1]));
 }
 
 // ----------------------------------------------------------------------------------------------------

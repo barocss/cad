@@ -1,5 +1,5 @@
 // Ring/chain topology traversal, end clipping, and multi-tool boolean grouping for B-rep edge finishing.
-import { type Brep } from '../brep/brep-core.js';
+import { type Brep, brepEdgeMaps, isSingleClosedSolid, orientSense, isNurbsFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -20,7 +20,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { cross, dot, len, scale, solve3 as solve3Core, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, len2 } from '../core/vec3.js';
+import { cross, dot, len, scale, solve3 as solve3Core, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, len2, unitCross, reject3, clone3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
@@ -32,7 +32,9 @@ import {
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
 import { TAU, bodyScaleMM, refuse, radiusExceedsFaceDiagnostic, sheetNormal, named, type Edge, type Ends, type StraightCliffPlan } from './edge-finish-diagnostics.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
@@ -47,9 +49,7 @@ export function finishTopology(body: Brep) {
   }
   const atVertex = new Map<string, Brep['edges'][number][]>();
   for (const e of body.edges) for (const v of new Set(e.vertices)) {
-    let list = atVertex.get(v);
-    if (!list) { list = []; atVertex.set(v, list); }
-    list.push(e);
+    appendToMapArray(atVertex, v, e);
   }
   // Ends and end tangents (pointing away from the vertex, along the edge).
   const ends = (e: Brep['edges'][number]) => {
@@ -79,7 +79,7 @@ export function finishTopology(body: Brep) {
 
 /** Recognize the native quarter rim qualified for two endpoint radii in the part facade. */
 export function supportsQuarterRimFillet(body: Brep, name: string, a: Point, b: Point): boolean {
-  if (body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.shells.length !== 1 || !body.shells[0].closed) return false;
+  if (!isSingleClosedSolid(body)) return false;
   const found = body.edges.filter(edge => edge.name === name);
   if (found.length !== 1) return false;
   const [edge] = found;
@@ -211,7 +211,7 @@ export function validateStraightPlanarFillets(
     if (uses.length !== 2) continue;
     for (let k = 0; k < 2; k++) {
       const fid = uses[k].face.id;
-      faceEdgeCount.set(fid, (faceEdgeCount.get(fid) ?? 0) + 1);
+      incMapCount(faceEdgeCount, fid);
     }
   }
 
@@ -443,7 +443,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
     const hMax = Math.max(hk + size, 4 * size);
     const rMax = clip.r0 + clip.slope * hMax;
     const refDir = sub(end?.x ?? kept, clip.c);
-    const rad0 = subScaled(refDir, a, dot(refDir, a));
+    const rad0 = reject3(refDir, a);
     const e1 = len(rad0) > 1e-12 ? unit(rad0) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a));
     const e3 = cross(e1, a);
     const rawCone = revolveProfile({
@@ -512,7 +512,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
 export function halfSpace(o: Point, n: Point, size: number, id: string): Brep {
   const m = unit(n), e1 = unit(Math.abs(m[0]) < 0.9 ? cross([1, 0, 0], m) : cross([0, 1, 0], m)), e2 = cross(m, e1), h = size / 2;
   const prism = brepFromPrismatic(prismaticFromProfile({ outer: [{ kind: 'line', start: [-h, -h] }, { kind: 'line', start: [h, -h] }, { kind: 'line', start: [h, h] }, { kind: 'line', start: [-h, h] }], height: size, from: 0, tag: id }), { id });
-  return transformBrep(prism, { matrix: [e1[0], e2[0], m[0], e1[1], e2[1], m[1], e1[2], e2[2], m[2]], offset: [o[0], o[1], o[2]] });
+  return transformBrep(prism, { matrix: [e1[0], e2[0], m[0], e1[1], e2[1], m[1], e1[2], e2[2], m[2]], offset: clone3(o) });
 }
 /** A face's outward normal at x from its surface (any face).
  *  If the two adjacent faces are instantaneously tangent at the start vertex (e.g. equatorial
@@ -523,7 +523,7 @@ export function generalInto(first: { e: Edge; reversed: boolean }, usesOf: Map<s
   const uses = usesOf.get(first.e.id)!;
   const evalAt = (X: Point, tangent: Point) => uses.map(u => {
     const n = sheetNormal(u.face, X);
-    return { n, w: unit(cross(n, u.sense === 'forward' ? tangent : neg(tangent))) };
+    return { n, w: unitCross(n, orientSense(tangent, u.sense)) };
   });
   let best = evalAt(X0, own);
   if (best.length === 2 && dot(best[0].w, best[1].w) <= -1 + 1e-5) {
@@ -565,7 +565,7 @@ export function cornerJoin(e: Edge, o: Edge, v: string, usesOf: Map<string, Use[
   if (k.length !== 1 || chain.has(k[0].id)) return null;
   // (Into each face, square to an edge at one of its ends: the edge's own direction there, as `generalInto`.)
   const into = (x: Edge, at: string) => { const [E0, E1] = ends(x), end = E0.v === at ? E0 : E1, own = end === E0 ? E0.out : neg(E1.out);
-    return { x: end.x, out: end.out, sides: usesOf.get(x.id)!.map(u => { const n = sheetNormal(u.face, end.x); return { n, w: unit(cross(n, u.sense === 'forward' ? own : neg(own))) }; }) }; };
+    return { x: end.x, out: end.out, sides: usesOf.get(x.id)!.map(u => { const n = sheetNormal(u.face, end.x); return { n, w: unitCross(n, orientSense(own, u.sense)) }; }) }; };
   const ie = into(e, v), io = into(o, v), ik = into(k[0], v), si = usesOf.get(e.id)!.findIndex(u => u.face.id === shared[0]);
   // (Not where o carries e on, nor across a smooth edge — a seam between halves of one surface — and only where o leaves
   // v clearly into the side away from the shared face.)
@@ -630,14 +630,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
           refuseFillet(
             'RADIUS_EXCEEDS_CURVATURE',
             `edge ${edgeLabel}: fillet radius ${+maxR.toFixed(6)} mm exceeds intersecting cylinder radius ${+minCylR.toFixed(6)} mm`,
-            {
-              diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
-              entityIds: [edgeLabel],
-              measured: +maxR.toFixed(6),
-              limit: +minCylR.toFixed(6),
-              unit: 'mm',
-              recoveryHint: `Use a fillet radius strictly smaller than ${+minCylR.toFixed(6)} mm.`,
-            },
+            makeDiagnostic('RADIUS_EXCEEDS_CURVATURE', [edgeLabel], `Use a fillet radius strictly smaller than ${+minCylR.toFixed(6)} mm.`, +maxR.toFixed(6), +minCylR.toFixed(6), 'mm'),
           );
         }
       }
@@ -675,7 +668,7 @@ export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], 
  * were applied in.
  */
 export function renumbered(brep: Brep, id: string): Brep {
-  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   const centre = (f: Brep['faces'][number]): Point => {
     const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
     for (const l of f.loops) for (const c of loops.get(l)!.coedges) for (const q of edges.get(coedges.get(c)!.edge)!.curve.controlPoints) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
@@ -702,7 +695,7 @@ export function renumbered(brep: Brep, id: string): Brep {
 export function touchingGroups(tools: Brep[]): Brep[][] {
   const tight = (b: Brep) => { const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
     for (const e of b.edges) for (const q of e.curve.controlPoints) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
-    for (const f of b.faces) if (f.surface.kind === 'surface' && !planar(f.surface)) for (const row of f.surface.controlPoints) for (const q of row) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
+    for (const f of b.faces) if (isNurbsFace(f) && !planar(f.surface)) for (const row of f.surface.controlPoints) for (const q of row) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
     return { lo, hi }; };
   const boxes = tools.map(tight), size = Math.max(1, ...boxes.flatMap(b => [...b.lo, ...b.hi].map(Math.abs))), eps = 1e-7 * size;
   const meet = (a: { lo: Point; hi: Point }, b: { lo: Point; hi: Point }) => { const over = [0, 1, 2].map(k => Math.min(a.hi[k], b.hi[k]) - Math.max(a.lo[k], b.lo[k])); return over.every(o => o >= -eps) && over.filter(o => o > eps).length >= 2; };

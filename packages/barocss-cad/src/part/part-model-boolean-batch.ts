@@ -1,4 +1,4 @@
-import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import { faceGeometry, splitFaceAlongCurve, splitFaceAlongIsocline } from '../brep/analytic-boolean.js';
@@ -18,11 +18,11 @@ import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silhouette-carve.js';
 import { splitSolidWithCurve, splitSolidWithSheet, type SplitProfile2D, type SplitSketchPlane } from '../features/split-by-tool.js';
 import { offsetToolBodyForCut, validateCombineCutClearanceOptions, type CombineCutClearanceOptions, type CombineCutOffsetEdges, type CombineCutOffsetFaces } from '../features/combine-cut-offset.js';
-import { validateCurve } from '../core/math.js';
+import { validateCurve, makeCurve } from '../core/math.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import type { Curve, Point } from '../types.js';
-import { cross, dot, len, scale, sub, unit, dotSub } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dotSub, unitCross } from '../core/vec3.js';
 import { finishOperation } from './part-finish.js';
 import { getKernelPartOperation, getPartOperation, type PartOperationContext } from './part-registry.js';
 import { meshOperation } from './part-mesh.js';
@@ -51,7 +51,7 @@ import { namedFaceTargetBrep, OBSTRUCTION_MM, clearanceAboveFrame, clearanceAbov
 import { buildHolePart, mulMat3, finishCountersinkHole, carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
 
 import { holePartOperation } from './part-model-hole-operation.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
 // ---- operations ---------------------------------------------------------------------------------------
 export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { dim, xy, xyz, axisOf, solids, ref, fail, at } = t;
@@ -159,9 +159,9 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       const target = solids(f.target, 'target'), selected = f.faces, rectangle = f.rectangle as { u?: unknown; v?: unknown } | undefined;
       if (target.length !== 1) fail('REFERENCE', 'cylindrical wrap target must be one nonempty solid');
       if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string' || !selected[0] || selected[0].includes('+')) fail('INPUT', 'cylindrical wrap faces must contain one exact native wall name');
-      if (!rectangle || typeof rectangle !== 'object' || Array.isArray(rectangle) || Object.keys(rectangle).some(k => k !== 'u' && k !== 'v')) fail('INPUT', 'cylindrical wrap rectangle must contain original native u and v intervals');
+      if (!isPlainRecord(rectangle) || Object.keys(rectangle).some(k => k !== 'u' && k !== 'v')) fail('INPUT', 'cylindrical wrap rectangle must contain original native u and v intervals');
       const u = rectangle!.u, v = rectangle!.v;
-      if (!Array.isArray(u) || !Array.isArray(v) || u.length !== 2 || v.length !== 2 || ![...u, ...v].every(x => typeof x === 'number' && Number.isFinite(x))) fail('INPUT', 'cylindrical wrap intervals must each contain two finite Numbers');
+      if (!Array.isArray(u) || !Array.isArray(v) || u.length !== 2 || v.length !== 2 || ![...u, ...v].every(x => isFiniteNum(x))) fail('INPUT', 'cylindrical wrap intervals must each contain two finite Numbers');
       const U = u as [number, number], V = v as [number, number];
       if (!(0 < U[0] && U[0] < U[1] && U[1] < 0.5 && 0 < V[0] && V[0] < V[1] && V[1] < 1)) fail('PARAMETER', 'cylindrical wrap needs 0 < u0 < u1 < 0.5 and 0 < v0 < v1 < 1');
       const height = dim(f.height as CadPartDim, 'height', true), source = target[0], brep = brepOf(source, at);
@@ -359,14 +359,12 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                   // Stepped local patch extrusion when offsetting a coplanar split-line / split-face patch (#5365).
                   if (derivedBacked && matches.length === 1 && cause instanceof BrepError && cause.message.includes('TRANSFORM_FACE_PARALLEL')) {
                     const xAxis = unit(Math.abs(geo.n[0]) < 0.9 ? cross([1, 0, 0], geo.n) : cross([0, 1, 0], geo.n));
-                    const yAxis = unit(cross(geo.n, xAxis));
+                    const yAxis = unitCross(geo.n, xAxis);
                     const to2D = (pt: Point): XY => {
                       const d = sub(pt, geo.o);
                       return [dot(d, xAxis), dot(d, yAxis)];
                     };
-                    const lMap = indexById(brep.loops);
-                    const cMap = indexById(brep.coedges);
-                    const eMap = indexById(brep.edges);
+                    const { loops: lMap, coedges: cMap, edges: eMap } = brepEdgeMaps(brep);
                     let outerSegs: { kind: 'line'; start: XY }[] | null = null;
                     const holeSegs: { kind: 'line'; start: XY }[][] = [];
                     let okLoop = true;
@@ -378,7 +376,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                         const co = cMap.get(cid);
                         const ed = co && eMap.get(co.edge);
                         if (!ed || ed.curve.degree !== 1 || ed.curve.controlPoints.length !== 2) { okLoop = false; break; }
-                        segs.push({ kind: 'line', start: to2D(co.sense === 'forward' ? ed.curve.controlPoints[0] : ed.curve.controlPoints[1]) });
+                        segs.push({ kind: 'line', start: to2D(isForward(co) ? ed.curve.controlPoints[0] : ed.curve.controlPoints[1]) });
                       }
                       if (!okLoop) break;
                       if (lp.kind === 'outer') outerSegs = segs;
@@ -404,7 +402,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                         });
                         const steppedSolid = boolean({ kind: 'brep', brep }, { kind: 'brep', brep: stepWorld }, distance > 0 ? 'union' : 'difference', at);
                         const steppedBrep = brepOf({ solid: steppedSolid }, at);
-                        if (steppedBrep.bodies.length > 0 && checkBrep(steppedBrep, { strict: true }).valid) {
+                        if (steppedBrep.bodies.length > 0 && checkBrepStrict(steppedBrep).valid) {
                           offset = steppedBrep;
                         }
                       } catch { /* fall through to existing fallback / refusal */ }
@@ -425,7 +423,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                       const half = exactObliqueHalf(geo.n, targetD, bounds(target[0].solid), true, at, face);
                       const cutSolid = boolean({ kind: 'brep', brep }, half, 'intersection', at);
                       const cutBrep = brepOf({ solid: cutSolid }, at);
-                      if (cutBrep.bodies.length > 0 && checkBrep(cutBrep, { strict: true }).valid) {
+                      if (cutBrep.bodies.length > 0 && checkBrepStrict(cutBrep).valid) {
                         offset = cutBrep;
                       }
                     }
@@ -646,7 +644,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         if (!Array.isArray(given) || !given.length || given.length > CadPartLimits.edges) fail('INPUT', 'curves must list 1 to 64 NURBS curves');
         curves = (given as Record<string, unknown>[]).map((c, i) => {
           if (!isRecord(c)) fail('INPUT', `curves[${i}] must be a NURBS curve { degree, knots, controlPoints, weights }`);
-          const curve = { kind: 'curve' as const, id: `split_curve${i}`, degree: c.degree as number, knots: c.knots as number[], controlPoints: c.controlPoints as Point[], weights: c.weights as number[] };
+          const curve = makeCurve(`split_curve${i}`, c.degree as number, c.knots as number[], c.controlPoints as Point[], c.weights as number[]);
           try { validateCurve(curve); } catch (cause) { fail('INPUT', `curves[${i}]: ${cause instanceof Error ? cause.message : String(cause)}`); }
           return curve;
         });
@@ -693,11 +691,11 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         }
         const curveRes = picked.result as Extract<Result, { kind: 'curve' }>;
         const chosen = picked.part === null ? curveRes.curves[0] : curveRes.curves[picked.part];
-        curve = { kind: 'curve', id: 'path', degree: chosen.degree, knots: [...chosen.knots], controlPoints: chosen.controlPoints.map(p => [...p] as Point), weights: [...chosen.weights] };
+        curve = makeCurve('path', chosen.degree, [...chosen.knots], chosen.controlPoints.map(p => [...p] as Point), [...chosen.weights]);
       } else {
         const path = f.path as Record<string, unknown>;
         if (!isRecord(path)) fail('INPUT', 'path must be a NURBS curve { degree, knots, controlPoints, weights }');
-        curve = { kind: 'curve' as const, id: 'path', degree: path.degree as number, knots: path.knots as number[], controlPoints: path.controlPoints as Point[], weights: path.weights as number[] };
+        curve = makeCurve('path', path.degree as number, path.knots as number[], path.controlPoints as Point[], path.weights as number[]);
       }
       try { validateCurve(curve); } catch (cause) { fail('INPUT', `path: ${cause instanceof Error ? cause.message : String(cause)}`); }
       const mode = f.mode;
@@ -707,8 +705,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         if (mode !== 'exact') fail('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
         const input = f.guide as Record<string, unknown>;
         if (!isRecord(input)) fail('INPUT', '[SWEEP_GUIDE] The guide must be a NURBS curve.');
-        guide = { kind: 'curve', id: 'guide', degree: input.degree as number, knots: input.knots as number[],
-          controlPoints: input.controlPoints as Point[], weights: input.weights as number[] };
+        guide = makeCurve('guide', input.degree as number, input.knots as number[], input.controlPoints as Point[], input.weights as number[]);
         try { validateCurve(guide); } catch (cause) { fail('INPUT', `[SWEEP_GUIDE] ${cause instanceof Error ? cause.message : String(cause)}`); }
       }
       const frameLaw = f.frameLaw;
@@ -952,7 +949,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         if (pieces.some(empty)) fail('SELECTION', 'the split plane does not cross the target');
         for (const piece of pieces) {
           const pieceBrep = piece.kind === 'brep' ? piece.brep : brepOf({ solid: piece }, at);
-          const report = checkBrep(pieceBrep, { strict: true });
+          const report = checkBrepStrict(pieceBrep);
           if (!report.valid) {
             if (report.issues.some(issue => /sliver|loops cross or touch/i.test(issue)))
               fail('SELECTION', 'the split plane grazes the target without producing two valid closed solids');

@@ -1,6 +1,6 @@
 // Prismatic detail operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
 import { profileReliefWithTool, type ReliefSketch } from '../features/profile-relief.js';
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, checkBrepStrict } from '../brep/brep-core.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import { surfaceEmbossPartOperation } from './part-surface-emboss.js';
@@ -39,7 +39,7 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         if (!(Number.isFinite(addedVolume) && addedVolume > 0)) fail('GEOMETRY', 'rib must add positive volume outside its target');
         const joined = boolean(source, rib, 'union', at), joinedBrep = brepOf({ solid: joined }, at);
         const volume = empty(joined) ? 0 : exactVolume(joined);
-        if (joinedBrep.bodies.length !== 1 || joinedBrep.bodies[0].kind !== 'solid' || !(Number.isFinite(volume) && volume > 0) || !checkBrep(joinedBrep, { strict: true }).valid)
+        if (joinedBrep.bodies.length !== 1 || joinedBrep.bodies[0].kind !== 'solid' || !(Number.isFinite(volume) && volume > 0) || !checkBrepStrict(joinedBrep).valid)
           fail('GEOMETRY', 'rib union must be one nonempty solid');
         return { kind: 'solid', parts: [{ solid: joined, patternSteps: [{ op: 'union', solid: rib }] }] };
       };

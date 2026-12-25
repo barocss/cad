@@ -7,6 +7,8 @@
 
 import type { KernelDiagnostic } from './barocss-error.js';
 
+import { makeDiagnostic } from './barocss-error.js';
+
 export const OWN_VALUE_BUDGET_EXCEEDED = 'Own value/depth budget exceeded';
 export const FINITE_OWN_NUMBERS_REQUIRED = 'Finite own numbers are required';
 export const FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED = 'Finite represented own numbers are required';
@@ -65,26 +67,14 @@ function copyOwn<C>(st: CopyState<C>, value: unknown, depth: number): unknown {
   const maxArray = spec.maxArray ?? 8192;
   const maxFields = spec.maxFields ?? 64;
   if (!(--st.remaining >= 0 && depth <= maxDepth)) {
-    spec.fail(st.owned ? spec.owned : spec.budget, OWN_VALUE_BUDGET_EXCEEDED, {
-      diagnosticCode: 'OWN_DATA_BUDGET_EXCEEDED',
-      measured: st.remaining < 0 ? maxValues + 1 : depth,
-      limit: st.remaining < 0 ? maxValues : maxDepth,
-      unit: 'count',
-      recoveryHint: 'Keep plain own data within 1,048,576 values and nesting depth <= 64.',
-    });
+    spec.fail(st.owned ? spec.owned : spec.budget, OWN_VALUE_BUDGET_EXCEEDED, makeDiagnostic('OWN_DATA_BUDGET_EXCEEDED', undefined, 'Keep plain own data within 1,048,576 values and nesting depth <= 64.', st.remaining < 0 ? maxValues + 1 : depth, st.remaining < 0 ? maxValues : maxDepth, 'count'));
   }
   if (value === null && spec.allowNull !== false) return value;
   if (typeof value === 'boolean' && spec.allowBoolean !== false) return value;
   if (typeof value === 'number') { if (!Number.isFinite(value)) spec.fail(code, spec.finite ?? FINITE_OWN_NUMBERS_REQUIRED); return value; }
   if (typeof value === 'string') {
     if (!(value.length <= maxString)) {
-      spec.fail(st.owned ? spec.owned : spec.budget, OWN_STRING_BUDGET_EXCEEDED, {
-        diagnosticCode: 'OWN_DATA_BUDGET_EXCEEDED',
-        measured: value.length,
-        limit: maxString,
-        unit: 'count',
-        recoveryHint: 'Keep plain own string values within 262,144 characters.',
-      });
+      spec.fail(st.owned ? spec.owned : spec.budget, OWN_STRING_BUDGET_EXCEEDED, makeDiagnostic('OWN_DATA_BUDGET_EXCEEDED', undefined, 'Keep plain own string values within 262,144 characters.', value.length, maxString, 'count'));
     }
     return value;
   }
@@ -109,4 +99,13 @@ function copyOwn<C>(st: CopyState<C>, value: unknown, depth: number): unknown {
     result = Object.fromEntries(entries);
   }
   st.ancestors.delete(object); return result;
+}
+
+/** Build a standard `'INPUT'/'BUDGET'` `OwnSnapshotSpec` bound to a module's `fail` and `isRefusal` functions. */
+export function standardOwnSpec<C extends string>(
+  fail: (code: C, detail: string, cause?: unknown) => never,
+  isRefusal: (error: unknown) => boolean,
+  extra?: Partial<OwnSnapshotSpec<C>>,
+): OwnSnapshotSpec<C> {
+  return { input: 'INPUT' as C, owned: 'INPUT' as C, budget: 'BUDGET' as C, fail, wrap: fail, isRefusal, ...extra };
 }

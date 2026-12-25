@@ -1,7 +1,7 @@
 import { CadAstError, type CadAstCode } from './source-ast.js';
 import type { CadModelAst, CadAstDeclaration, CadAstValue, CadSourceRange } from './source-ast.js';
 import type { Curve, Surface, Point } from '../types.js';
-import { validateCurve, validateSurface } from '../core/math.js';
+import { validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { preflightExtrusion } from '../features/extrusion-validation.js';
 import { copyCadData } from '../data-copy.js';
 import { resolveCadParameters } from '../document/parameter-semantics.js';
@@ -77,14 +77,7 @@ function analyzeGeometry(ast: CadModelAst, sourceVersion: 0 | 1 | 2 | 3): { name
     for (const key of keys) if (!props.has(key)) throw new CadAstError('FIELD', 'Missing field ' + key, declaration.range, declaration.id);
     if (raw(props.get('type')!.value) !== 'nurbs') throw new CadAstError('VALUE', 'Only nurbs is supported', props.get('type')!.value.range, declaration.id);
     const get = (name: string) => raw(props.get(name)!.value);
-    const geometry: Curve | Surface = declaration.kind === 'curve' ? {
-      kind: 'curve', id: declaration.id, degree: get('degree') as number, knots: get('knots') as number[],
-      controlPoints: get('control-points') as Point[], weights: get('weights') as number[],
-    } : {
-      kind: 'surface', id: declaration.id, degreeU: get('degree-u') as number, degreeV: get('degree-v') as number,
-      knotsU: get('knots-u') as number[], knotsV: get('knots-v') as number[],
-      controlPoints: get('control-points') as Point[][], weights: get('weights') as number[][],
-    };
+    const geometry: Curve | Surface = declaration.kind === 'curve' ? makeCurve(declaration.id, get('degree') as number, get('knots') as number[], get('control-points') as Point[], get('weights') as number[]) : makeSurface(declaration.id, get('degree-u') as number, get('degree-v') as number, get('knots-u') as number[], get('knots-v') as number[], get('control-points') as Point[][], get('weights') as number[][]);
     try { if (geometry.kind === 'curve') validateCurve(geometry); else validateSurface(geometry); }
     catch (error) { const message = (error as Error).message; throw new CadAstError(nativeCode(message), message, geometryRange(declaration, message), declaration.id); }
     const suffix = declaration.kind === 'surface' ? '[][]' : '[]';

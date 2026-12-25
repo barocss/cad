@@ -12,6 +12,8 @@ import type { Point } from '../types.js';
 import { analyticOfFace, type AnalyticSurfaceDescriptor, type AnalyticSurfaceKind } from './analytic-descriptor.js';
 import type { Brep, BrepEdge, BrepFace, BrepVertex } from './brep-core.js';
 
+import { isLineCurve } from './brep-core.js';
+
 export type AxisName = 'x' | 'y' | 'z';
 export type SignedAxisName = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
 export type AxisSpec = AxisName | SignedAxisName | Point;
@@ -280,7 +282,7 @@ function buildQueryIndex(brep: Brep): BrepQueryIndex {
         const e = edgeById.get(co.edge);
         if (!e) continue;
         const [t0, t1] = curveDomain(e.curve);
-        const samples = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? [t0] : [t0, t0 + (t1 - t0) * 0.25, t0 + (t1 - t0) * 0.5, t0 + (t1 - t0) * 0.75];
+        const samples = isLineCurve(e.curve) ? [t0] : [t0, t0 + (t1 - t0) * 0.25, t0 + (t1 - t0) * 0.5, t0 + (t1 - t0) * 0.75];
         for (const t of samples) {
           const p = evaluateCurve(e.curve, t);
           pts.push(p);
@@ -385,7 +387,7 @@ function buildQueryIndex(brep: Brep): BrepQueryIndex {
     const end = vertexById.get(e.vertices[1])?.point ?? evaluateCurve(e.curve, t1);
     const mid = evaluateCurve(e.curve, 0.5 * (t0 + t1));
 
-    const sampleN = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 2 : 16;
+    const sampleN = isLineCurve(e.curve) ? 2 : 16;
     let length = 0;
     let prev = evaluateCurve(e.curve, t0);
     for (let k = 1; k <= sampleN; k++) {
@@ -408,7 +410,7 @@ function buildQueryIndex(brep: Brep): BrepQueryIndex {
     let axis: Point | null = null;
     let radius: number | null = null;
 
-    if (e.curve.degree === 1 && e.curve.controlPoints.length === 2) {
+    if (isLineCurve(e.curve)) {
       curveKind = 'line';
       direction = chordLen > 1e-12 ? unit(chord) : startTangent;
       axis = direction;

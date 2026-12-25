@@ -3,7 +3,7 @@ import { add, cross, len, scale, dist } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
-import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isSingleClosedSolid, brepMaps, senseSign, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
 import { readAffineBoxPlane, signedPlaneDistance, type Plane } from './finite-box-binding.js';
 import { bindQuarterCutIsoBoundary, isoCurve } from './quarter-sweep-radial-curve.js';
@@ -24,12 +24,11 @@ const distance = (a: Point, b: Point) => dist(a, b);
 
 /** Selection only. Native coefficients, signed supports and finite removal are proved separately. */
 export function quarterSweepRadialCutCandidate(a: Brep, b: Brep): boolean {
-  return a.source.family === 'sweep-curve' && a.bodies.length === 1 && a.bodies[0].kind === 'solid'
-    && a.shells.length === 1 && a.shells[0].closed && a.faces.length === 4 && a.loops.length === 4
+  return a.source.family === 'sweep-curve' && isSingleClosedSolid(a) && a.faces.length === 4 && a.loops.length === 4
     && a.coedges.length === 12 && a.edges.length === 6 && a.vertices.length === 4
-    && a.faces.filter(face => face.surface.kind === 'surface' && face.surface.degreeU === 2 && face.surface.degreeV === 2
+    && a.faces.filter(face => isNurbsFace(face) && face.surface.degreeU === 2 && face.surface.degreeV === 2
       && face.surface.controlPoints.length === 3 && face.surface.controlPoints.every(row => row.length === 5)).length === 2
-    && b.bodies.length === 1 && b.bodies[0].kind === 'solid' && b.shells.length === 1 && b.shells[0].closed
+    && isSingleClosedSolid(b)
     && b.faces.length === 6 && b.loops.length === 6 && b.coedges.length === 24 && b.edges.length === 12 && b.vertices.length === 8;
 }
 
@@ -46,10 +45,7 @@ function sameBinding(actual: Curve, expected: Curve): boolean {
 /** Match all four native wall boundaries and both complete, signed disk loops. */
 function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Plane[], allowance: number): Map<string, Curve> | undefined {
   const owners = new Map(body.faces.flatMap(face => face.loops.map(id => [id, face] as const)));
-  const loops = indexById(body.loops);
-  const uses = indexById(body.coedges);
-  const edges = indexById(body.edges);
-  const vertices = indexById(body.vertices);
+  const { loops, coedges: uses, edges, vertices } = brepMaps(body);
   if (owners.size !== 4 || loops.size !== 4 || uses.size !== 12 || edges.size !== 6 || vertices.size !== 4
     || body.faces.some(face => face.loops.length !== 1) || walls.length !== 2 || caps.length !== 2
     || new Set([...walls.map(wall => wall.face.id), ...caps.map(cap => cap.face.id)]).size !== 4) return;
@@ -64,8 +60,8 @@ function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Pla
       const edge = use && edges.get(use.edge), nextEdge = next && edges.get(next.edge);
       if (!use || !next || !edge || !nextEdge || use.loop !== loop.id
         || use.next !== next.id || next.prev !== use.id) return;
-      const end = edge.vertices[use.sense === 'forward' ? 1 : 0];
-      if (end !== nextEdge.vertices[next.sense === 'forward' ? 0 : 1]) return;
+      const end = edge.vertices[isForward(use) ? 1 : 0];
+      if (end !== nextEdge.vertices[isForward(next) ? 0 : 1]) return;
     }
     return loop;
   };
@@ -95,7 +91,7 @@ function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Pla
       matched.add(index); bindings.set(id, binding);
       const normalize = (p: Point): Point => [(p[0] - lo) / (hi - lo), (p[1] - v[0]) / (v[1] - v[0]), 0];
       const first = normalize(binding.controlPoints[0]), last = normalize(binding.controlPoints.at(-1)!);
-      points.push(use.sense === 'forward' ? [first, last] : [last, first]);
+      points.push(isForward(use) ? [first, last] : [last, first]);
     }
     let area = 0;
     for (let i = 0; i < points.length; i++) {
@@ -103,7 +99,7 @@ function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Pla
       if (distance(b, points[(i + 1) % points.length][0]) > angular) return;
       area += a[0] * b[1] - b[0] * a[1];
     }
-    if (Math.abs(area * (wall.face.sense === 'forward' ? 1 : -1) - 2) > angular) return;
+    if (Math.abs(area * (senseSign(wall.face.sense)) - 2) > angular) return;
   }
   for (const cap of caps) {
     const loop = topology(cap.face, 2);
@@ -113,7 +109,7 @@ function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Pla
       const use = uses.get(id)!, edge = edges.get(use.edge)!, circle = circleOf(edge.curve);
       const binding = affinePlaneQuadraticBinding(edge.curve, cap.face.surface, allowance);
       if (!circle || !binding || !(circle.r > allowance)) return;
-      const normal = scale(cross(circle.e1, circle.e2), circle.sign * (use.sense === 'forward' ? 1 : -1));
+      const normal = scale(cross(circle.e1, circle.e2), circle.sign * (senseSign(use.sense)));
       if (distance(normal, cap.normal) > angular + allowance / circle.r) return;
       angle += circle.spans.reduce((sum, span) => sum + span.phi, 0);
       // The actual canonical rim retains the Boolean's bounded coefficient roundoff.
@@ -140,15 +136,15 @@ function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Pla
 /** Add only the twelve missing bindings after a complete radial terminal-cut proof. */
 export function bindQuarterSweepRadialCutBindings(a: Brep, b: Brep, result: Brep, tolerance: number, sources: Sources | undefined): Brep | undefined {
   if (!sources?.complete || !quarterSweepRadialCutCandidate(a, b) || sources.faceSources.size !== 4
-    || result.bodies.length !== 1 || result.bodies[0].kind !== 'solid' || result.shells.length !== 1 || !result.shells[0].closed
+    || !isSingleClosedSolid(result)
     || result.faces.length !== 4 || result.loops.length !== 4 || result.coedges.length !== 12 || result.edges.length !== 6 || result.vertices.length !== 4
-    || !checkBrep(a, { strict: true }).valid || !checkBrep(result, { strict: true }).valid) return;
+    || !checkBrepStrict(a).valid || !checkBrepStrict(result).valid) return;
   const native = indexById(a.faces), tool = indexById(b.faces);
   const represented = new Set<string>(), parents = new Map<string, BrepFace>();
   let newCap: BrepFace | undefined, active: BrepFace | undefined;
   for (const face of result.faces) {
     const receipt = sources.faceSources.get(face.id);
-    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+    if (!receipt?.complete || receipt.sources.length !== 1 || face.loops.length !== 1 || !isNurbsFace(face)) return;
     const source = receipt.sources[0], parent = (source.operand === 0 ? native : tool).get(source.faceId);
     const key = `${source.operand}:${source.faceId}`;
     if (!parent || represented.has(key)) return;
@@ -174,7 +170,7 @@ export function bindQuarterSweepRadialCutBindings(a: Brep, b: Brep, result: Brep
         || (face.surface as Surface).controlPoints.flat().some(p => Math.abs(signedPlaneDistance(cutter, p)) > allowance)) return;
       caps.push(cap);
     } else if (proof.walls.includes(parent)) {
-      if (parent.surface.kind !== 'surface' || face.surface.kind !== 'surface' || parent.sense !== face.sense
+      if (!isNurbsFace(parent) || !isNurbsFace(face) || parent.sense !== face.sense
         || !sameSurfaceChart(parent.surface, face.surface)) return;
       const { u } = surfaceDomain(face.surface);
       walls.push({ face, interval: proof.retainedU === 0 ? [u[0], proof.cutU] : [proof.cutU, u[1]] });
@@ -190,6 +186,6 @@ export function bindQuarterSweepRadialCutBindings(a: Brep, b: Brep, result: Brep
   const bindings = completeBindings(result, walls, caps, allowance);
   if (!bindings) return;
   const rebound = { ...result, coedges: result.coedges.map(use => use.pcurve ? use : Object.assign({}, use, { pcurve: bindings.get(use.id)! })) };
-  const report = checkBrep(rebound, { strict: true });
+  const report = checkBrepStrict(rebound);
   if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= allowance) return rebound;
 }

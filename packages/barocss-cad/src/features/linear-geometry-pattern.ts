@@ -7,6 +7,8 @@ import type { Curve, Surface, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const LinearGeometryPatternDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type LinearGeometryPatternDiagnosticCode = typeof LinearGeometryPatternDiagnosticCode[keyof typeof LinearGeometryPatternDiagnosticCode];
@@ -128,8 +130,7 @@ export function buildLinearGeometryPattern(originalInput: Curve | Surface, optio
   const original = admit(data.original), optionData = record(data.options, ['patternId', 'idPrefix', 'count', 'spacingMM', 'maximumCopyObservations']);
   const patternId = id(optionData.patternId), idPrefix = id(optionData.idPrefix, 32);
   check(typeof optionData.count === 'number' && Number.isInteger(optionData.count) && optionData.count >= 1 && optionData.count <= 5, CODE.INPUT, 'total instance count integer1..5 required');
-  check(Array.isArray(optionData.spacingMM) && optionData.spacingMM.length === 3 && optionData.spacingMM.every(value => typeof value === 'number'
-    && Number.isFinite(value) && Math.abs(value) <= 10000), CODE.INPUT, 'raw XYZ spacing3 within10000mm required');
+  check(Array.isArray(optionData.spacingMM) && optionData.spacingMM.length === 3 && optionData.spacingMM.every(value => isFiniteNum(value) && Math.abs(value) <= 10000), CODE.INPUT, 'raw XYZ spacing3 within10000mm required');
   const spacingMM = optionData.spacingMM as Point, count = optionData.count;
   check(count === 1 || Math.hypot(...spacingMM) > 0, CODE.INPUT, 'multiple instances require nonzero spacing');
   check(typeof optionData.maximumCopyObservations === 'number' && Number.isInteger(optionData.maximumCopyObservations)

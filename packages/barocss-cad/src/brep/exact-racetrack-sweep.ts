@@ -1,12 +1,14 @@
 import { maxAt, minAt } from '../core/extent.js';
-import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross } from '../core/vec3.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { prismaticFromProfile } from './prismatic-solid.js';
 import { revolveMassProperties, type RevolveInput } from './revolve.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { buildBrep, lineCurve, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { buildBrep, lineCurve, type BrepFaceInput, type BrepLoopInput, flipSense, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
 import { combineMassProperties, prismaticMassProperties, solidMassFromIntegrals } from './solid-mass.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 type Refuse = (code: 'CAPABILITY' | 'GEOMETRY' | 'PARAMETER', message: string) => never;
 const quarterWeight = Math.SQRT1_2;
@@ -43,7 +45,7 @@ export function closedRacetrackRail(path: Curve, refuse: Refuse) {
   if (radius <= tolerance) return fail();
   if (radius > CadNumericPolicy.coordinateAbs)
     return refuse('PARAMETER', 'Exact closed racetrack sweep path radius must be at most 10000 mm.');
-  const inward = unit(width), binormal = unit(cross(tangent, inward));
+  const inward = unit(width), binormal = unitCross(tangent, inward);
   const controls: XY[] = [[0, 0], [length / 2, 0], [length, 0], [length + radius, 0], [length + radius, radius],
     [length + radius, 2 * radius], [length, 2 * radius], [length / 2, 2 * radius], [0, 2 * radius],
     [-radius, 2 * radius], [-radius, radius], [-radius, 0], [0, 0]];
@@ -76,13 +78,11 @@ function annularPlane(id: string, grid: Point[][], positive: boolean, knots: num
   const left = minAt(points, 0), right = maxAt(points, 0);
   const low = minAt(points, 1), high = maxAt(points, 1), z = points[0][2];
   const [bottom, top] = positive ? [low, high] : [high, low];
-  const surface: Surface = { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: knots, knotsV: knots,
-    controlPoints: [[[left, bottom, z], [left, top, z]], [[right, bottom, z], [right, top, z]]],
-    weights: [[1, 1], [1, 1]] };
+  const surface: Surface = makeSurface(id, 1, 1, knots, knots, [[[left, bottom, z], [left, top, z]], [[right, bottom, z], [right, top, z]]], [[1, 1], [1, 1]]);
   const uv = ([x, y]: Point): Point => [(x - left) / (right - left), (y - bottom) / (top - bottom), 0];
   return { surface, uv };
 }
-const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => sense === 'forward' ? 'reversed' : 'forward';
+const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => flipSense(sense);
 
 /** Build the natural charts and their shared boundaries directly in the rail's local plane. */
 function racetrackShell(id: string, length: number, radius: number, section: SectionSide[], cavityIndex?: number) {
@@ -94,8 +94,7 @@ function racetrackShell(id: string, length: number, radius: number, section: Sec
   const halfWeights = [1, quarterWeight, 1, quarterWeight, 1];
   const localCurve = (id: string, poles: Point[]): Curve => {
     const curved = poles.length > 2;
-    return { kind: 'curve', id, degree: curved ? 2 : 1, knots: curved ? halfKnots : lineKnots,
-      weights: curved ? halfWeights : [1, 1], controlPoints: poles };
+    return makeCurve(id, curved ? 2 : 1, curved ? halfKnots : lineKnots, poles, curved ? halfWeights : [1, 1]);
   };
   const lowerLeft: RailPole = { point: [0, 0], inward: [0, 1] };
   const lowerRight: RailPole = { point: [length, 0], inward: [0, 1] };
@@ -126,10 +125,8 @@ function racetrackShell(id: string, length: number, radius: number, section: Sec
         ? annularPlane(patch, grid, poles[1][0] > poles[0][0], lineKnots) : undefined;
       // Use the kernel's native chart order for both revolved and extruded surfaces.
       const surface: Surface = planar?.surface ?? (curved
-        ? { kind: 'surface', id: patch, degreeU: 2, degreeV: sectionDegree, knotsU: halfKnots, knotsV: sectionKnots,
-          controlPoints: grid, weights: halfWeights.map(w => sectionWeights.map(v => w * v)) }
-        : { kind: 'surface', id: patch, degreeU: sectionDegree, degreeV: 1, knotsU: sectionKnots, knotsV: lineKnots,
-          controlPoints: poles.map((_, i) => grid.map(row => row[i])), weights: sectionWeights.map(w => [w, w]) });
+        ? makeSurface(patch, 2, sectionDegree, halfKnots, sectionKnots, grid, halfWeights.map(w => sectionWeights.map(v => w * v)))
+        : makeSurface(patch, sectionDegree, 1, sectionKnots, lineKnots, poles.map((_, i) => grid.map(row => row[i])), sectionWeights.map(w => [w, w])));
       const uv = ([u, v]: XY): Point => curved ? [u, v, 0] : [v, u, 0];
       const binding = (a: XY, b: XY, boundary: Point[]) =>
         planar ? localCurve('pcurve', boundary.map(planar.uv)) : lineCurve('pcurve', uv(a), uv(b));
@@ -145,15 +142,15 @@ function racetrackShell(id: string, length: number, radius: number, section: Sec
         vertices: [vertexId(span, side), vertexId(next, side)] as const,
         curve: localCurve(seam, currentSeam) });
       const uses: BrepLoopInput['uses'][number][] = [
-        { edge: seam, sense: 'forward', pcurve: binding([0, 0], [1, 0], currentSeam) },
-        { edge: sectionId(next, side), sense: 'forward', pcurve: binding([1, 0], [1, 1], nextRim) },
-        { edge: seamId(span, peer), sense: 'reversed', pcurve: binding([0, 1], [1, 1], peerSeam) },
-        { edge: rim, sense: 'reversed', pcurve: binding([0, 0], [0, 1], currentRim) },
+        brepUse(seam, 'forward', binding([0, 0], [1, 0], currentSeam)),
+        brepUse(sectionId(next, side), 'forward', binding([1, 0], [1, 1], nextRim)),
+        brepUse(seamId(span, peer), 'reversed', binding([0, 1], [1, 1], peerSeam)),
+        brepUse(rim, 'reversed', binding([0, 0], [0, 1], currentRim)),
       ];
       // Reverse traversal and face orientation together. Each pcurve still uses its edge's canonical domain.
       const oriented = inward ? uses.reverse().map(({ edge, sense, pcurve }) => ({ edge, sense: reverse(sense), pcurve })) : uses;
       faces.push({ id: patch, name: faceName(span, side), surface,
-        sense: curved !== inward ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: oriented }] });
+        sense: curved !== inward ? 'forward' : 'reversed', loops: [brepOuterLoop(oriented)] });
     }
   }
   return { vertices, edges, shell: { id: shell, faces, closed: true } };
@@ -255,7 +252,7 @@ function racetrackBrep(id: string, length: number, radius: number, sides: Sectio
   const walls = [outer, ...cavities.map((cavity, i) => racetrackShell(id, length, radius, cavity, i))];
   return buildBrep({ source: { family: 'sweep-curve', id },
     vertices: walls.flatMap(wall => wall.vertices), edges: walls.flatMap(wall => wall.edges),
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: walls.map(wall => wall.shell) }] });
+    bodies: [brepSolidBody(`${id}_body`, walls.map(wall => wall.shell))] });
 }
 
 function racetrackSolid(id: string, length: number, radius: number, sides: SectionSide[], profile: ProfileSegmentInput[],

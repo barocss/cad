@@ -19,7 +19,9 @@ import { weldVertices } from './facet-brep.js';
 import { triangleArea2 } from './facet-patch.js';
 import { meshBrepError } from './mesh-brep.js';
 import type { Point } from '../types.js';
-import { cross as crossP, unit as normalize, clamp } from '../core/vec3.js';
+import { cross as crossP, unit as normalize, clamp, div3 } from '../core/vec3.js';
+
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export interface MeshRepairSteps {
   readonly weld?: boolean; readonly degenerate?: boolean; readonly fins?: boolean; readonly orient?: boolean;
@@ -125,8 +127,7 @@ function weldVerticesByGroup(positions: ArrayLike<number>, n: number, weld: numb
   const byGroup = new Map<number, number[]>();
   for (let v = 0; v < n; v++) {
     const g = groups[v];
-    const list = byGroup.get(g);
-    if (list) list.push(v); else byGroup.set(g, [v]);
+    appendToMapArray(byGroup, g, v);
   }
   const outPos: number[] = [];
   const remap = new Uint32Array(n);
@@ -226,7 +227,7 @@ function volumesOf(P: number[], T: number[], of: Int32Array, count: number): num
 /** Hole loops (in fill order: the rim's edges run backwards), from the edges with one triangle. */
 function holeLoops(T: number[], sides: Sides): number[][] {
   const out = new Map<number, number[]>(), { half, start } = sides;
-  for (let g = 0; g < sides.count; g++) if (start[g + 1] - start[g] === 1) { const h = half[start[g]], a = to(T, h), b = from(T, h); const l = out.get(a); if (l) l.push(b); else out.set(a, [b]); }
+  for (let g = 0; g < sides.count; g++) if (start[g + 1] - start[g] === 1) { const h = half[start[g]], a = to(T, h), b = from(T, h); appendToMapArray(out, a, b); }
   const loops: number[][] = [];
   for (const start of [...out.keys()].sort((x, y) => x - y)) {
     while (out.get(start)?.length) {
@@ -437,7 +438,7 @@ function projected(P: number[], loop: number[]): number[] | null {
   const n: Point = [0, 0, 0];
   for (let i = 0; i < loop.length; i++) { const a = 3 * loop[i], b = 3 * loop[(i + 1) % loop.length]; n[0] += (P[a + 1] - P[b + 1]) * (P[a + 2] + P[b + 2]); n[1] += (P[a + 2] - P[b + 2]) * (P[a] + P[b]); n[2] += (P[a] - P[b]) * (P[a + 1] + P[b + 1]); }
   const l = Math.hypot(...n); if (!(l > 0)) return null;
-  const z: Point = [n[0] / l, n[1] / l, n[2] / l], seed: Point = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const z: Point = div3(n, l), seed: Point = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
   const x = normalize(crossP(seed, z)), y = crossP(z, x);
   const ring = loop.map(v => [P[3 * v] * x[0] + P[3 * v + 1] * x[1] + P[3 * v + 2] * x[2], P[3 * v] * y[0] + P[3 * v + 1] * y[1] + P[3 * v + 2] * y[2]] as [number, number]);
   try { const tris = triangulatePolygonWithHoles(ring, []); return tris.flatMap(([a, b, c]) => [loop[a], loop[b], loop[c]]); } catch { return null; }

@@ -1,9 +1,11 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Geo } from './edge-finish-reach.js';
-import { cross, dot, len, scale, signedArea2D as signedArea, sub, unit, dist, dotSub, dist2, clamp, dir3, neg, midpoint3, len2 } from '../core/vec3.js';
+import { cross, dot, len, scale, signedArea2D as signedArea, sub, unit, dist, dotSub, dist2, clamp, dir3, neg, midpoint3, len2, dot2, cross2, sub2, add2, scale2, div3 } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { Point, XY } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+
+import { brepEdgeMaps, orientSense } from '../brep/brep-core.js';
 
 export type { XY };
 
@@ -35,11 +37,6 @@ export interface CliffSectionResult {
   readonly growth: number;
 }
 
-const dot2 = (a: XY, b: XY): number => a[0] * b[0] + a[1] * b[1];
-const sub2 = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
-const add2 = (a: XY, b: XY): XY => [a[0] + b[0], a[1] + b[1]];
-const scale2 = (v: XY, k: number): XY => [v[0] * k, v[1] * k];
-const cross2 = (a: XY, b: XY): number => a[0] * b[1] - a[1] * b[0];
 const unit2 = (v: XY): XY => {
   const l = len2(v);
   return [v[0] / l, v[1] / l];
@@ -77,8 +74,7 @@ export function findDownstreamPlanarFace(
   }
   const verts = new Map<string, Point>();
   for (const v of body.vertices) verts.set(v.id, v.point);
-  const faceById = new Map<string, BrepFace>();
-  for (const f of body.faces) faceById.set(f.id, f);
+  const faceById = indexById(body.faces);
 
   for (const other of body.edges) {
     if (other.id === edge.id) continue;
@@ -99,14 +95,14 @@ export function findDownstreamPlanarFace(
     const oRaw = sub(v1, v0);
     const oLen = len(oRaw);
     if (!(oLen > 1e-9)) continue;
-    const oDir = scale(oRaw, 1 / oLen);
+    const oDir = div3(oRaw, oLen);
     if (Math.abs(dot(oDir, eDir)) < 0.99) continue;
     const gBeyond = geom(beyondUse.faceId);
     if (gBeyond.kind !== 'plane') continue;
     const beyondFace = faceById.get(beyondUse.faceId);
     if (!beyondFace) continue;
 
-    const tCo = beyondUse.sense === 'forward' ? oDir : neg(oDir);
+    const tCo = orientSense(oDir, beyondUse.sense);
     const rawW = cross(gBeyond.n, tCo);
     if (!(len(rawW) > 1e-9)) continue;
     const wDownstream = unit(rawW);
@@ -115,9 +111,7 @@ export function findDownstreamPlanarFace(
     let maxReach = 0;
     let minHoleReach = Infinity;
     const otherVerts = new Set(other.vertices);
-    const loopById = indexById(body.loops);
-    const coById = indexById(body.coedges);
-    const edgeById = indexById(body.edges);
+    const { loops: loopById, coedges: coById, edges: edgeById } = brepEdgeMaps(body);
     for (const lid of beyondFace.loops) {
       const lp = loopById.get(lid);
       if (!lp) continue;

@@ -4,14 +4,14 @@
 // graceful best-effort vs strict re-filleting, and non-destructive live preview for Studio Direct Gizmos.
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { checkBrep, type Brep, type BrepCheckReport, type BrepFace } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepCheckReport, type BrepFace, isLineCurve } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, clamp, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import {
   deleteFacesAndHeal,
@@ -151,7 +151,7 @@ function topoSolve3(rows: readonly [Point, Point, Point], b: readonly [number, n
   if (Math.abs(det) < 1e-12) return null;
   const c1 = cross(rows[2], rows[0]);
   const c2 = cross(rows[0], rows[1]);
-  return scale(addScaled(add(scale(c0, b[0]), scale(c1, b[1])), c2, b[2]), 1 / det);
+  return scale(addScaled(addScaled(scale(c0, b[0]), c1, b[1]), c2, b[2]), 1 / det);
 }
 
 function topoRotateVec(v: Point, axisUnit: Point, angleDeg: number): Point {
@@ -160,7 +160,7 @@ function topoRotateVec(v: Point, axisUnit: Point, angleDeg: number): Point {
   const s = Math.sin(rad);
   const kDotV = dot(axisUnit, v);
   const kCrossV = cross(axisUnit, v);
-  return addScaled(add(scale(v, c), scale(kCrossV, s)), axisUnit, kDotV * (1 - c));
+  return addScaled(addScaled(scale(v, c), kCrossV, s), axisUnit, kDotV * (1 - c));
 }
 
 function topoBuildNeighborMap(brep: Brep): Map<string, Set<string>> {
@@ -282,7 +282,7 @@ function topoExtractPlanarOuterLoop2D(
 
   const n = unit(plane.n);
   const uAxis = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
-  const vAxis = unit(cross(n, uAxis));
+  const vAxis = unitCross(n, uAxis);
   const origin = plane.o;
 
   const pts2D: XY[] = [];
@@ -292,7 +292,7 @@ function topoExtractPlanarOuterLoop2D(
     const ed = edgeById.get(co.edge);
     if (!ed) return null;
     const [t0, t1] = curveDomain(ed.curve);
-    const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 1 : 12;
+    const steps = isLineCurve(ed.curve) ? 1 : 12;
     for (let s = 0; s < steps; s++) {
       const u = co.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
       const p = evaluateCurve(ed.curve, u);

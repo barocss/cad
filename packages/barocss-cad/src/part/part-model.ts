@@ -4,6 +4,8 @@ import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoop
 import { type Cache, withPartRuntime, isExactAdoptableBrep, type PartTrustedCheckpointExport, type HydrateCadPartFromCheckpointsResult, canonicalJsonString, makeDimResolvers, snapshotState, reevaluateTarget, deepFreeze } from './part-model-geometry-utils.js';
 import { collectSnapshotOutputs } from './part-model-threads-holes.js';
 import { admit, evaluateWithSteps, resolveSketchResult, type PendingFeatureMemo, featureMemoKey, commitFrozenDocument } from './part-model-checkpoints.js';
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
 export { type ExactBrepCheckResult, isExactAdoptableBrep, type PartTrustedCheckpointPart, type PartTrustedCheckpoint, type PartTrustedCheckpointExport, type HydrateCadPartFromCheckpointsResult, exportPartTrustedCheckpoints, assertEvaluatedSnapshot, outputOf, saveCadPart, emptyCadPart, type Tools } from './part-model-geometry-utils.js';
 export { boolean, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, type PartHelpers, cloneCurve, cloneSurface } from './part-model-threads-holes.js';
 
@@ -159,9 +161,7 @@ export function hydrateCadPartFromCheckpoints(
     results.set(f.id, hydratedResult);
     features.push({ id: f.id, kind: f.kind, dependencies: [...cp.dependencies] });
     if (f.kind !== 'sketch') reusedIds.push(f.id);
-    const list = cache.get(cp.memoKey);
-    if (list) list.push({ deps: depResults, result: hydratedResult });
-    else cache.set(cp.memoKey, [{ deps: depResults, result: hydratedResult }]);
+    appendToMapArray(cache, cp.memoKey, { deps: depResults, result: hydratedResult });
     featureRecords.set(f.id, { memoKey: cp.memoKey, inputDeps: [...cp.inputDeps], result: hydratedResult });
   }
 

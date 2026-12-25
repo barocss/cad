@@ -1,12 +1,6 @@
 // Layer 2 SSOT for order-independent multi-shell closed solid classification (#3775).
 // Eliminates fragile `body.shells[0]` outer-shell assumptions across fillet, heal, shell, and boolean modules.
-import {
-  type Brep,
-  type BrepCoedge,
-  type BrepFace,
-  type BrepLoop,
-  type BrepShell,
-} from './brep-core.js';
+import { type Brep, type BrepCoedge, type BrepFace, type BrepLoop, type BrepShell, isForward } from './brep-core.js';
 import { brepQuadratureIntegrals } from './brep-mass-quadrature.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { polyhedralIntegrals } from './solid-mass.js';
@@ -81,7 +75,7 @@ export function isClosedShell(body: Brep, shell: BrepShell): boolean {
           counts = { fwd: 0, rev: 0 };
           edgeUses.set(co.edge, counts);
         }
-        if (co.sense === 'forward') counts.fwd += 1;
+        if (isForward(co)) counts.fwd += 1;
         else counts.rev += 1;
       }
     }

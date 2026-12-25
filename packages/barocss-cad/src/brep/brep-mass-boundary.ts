@@ -13,11 +13,13 @@ import { compressedChordRules, type SpanRule } from './compressed-edge-stations.
 import type { Maps } from './brep-mass-quadrature.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
+import { isLineCurve, isNurbsFace } from './brep-core.js';
+
 type XY = readonly [number, number];
 
 export function wholePatchTest(brep: Brep): (face: BrepFace) => boolean {
   const maps: Maps = { loops: indexById(brep.loops), coedges: indexById(brep.coedges), edges: indexById(brep.edges) };
-  return face => face.surface.kind === 'surface' && !faceBoundaryContradiction(brep, face) && wholePatch(face, maps);
+  return face => isNurbsFace(face) && !faceBoundaryContradiction(brep, face) && wholePatch(face, maps);
 }
 const _sideTmp = new Float64Array(3);
 const _sideTmp2 = new Float64Array(3);
@@ -70,7 +72,7 @@ export function edgeProbesOf(edge: Brep['edges'][number], maps: Maps): { readonl
   let entry = cache.get(edge.id);
   if (entry) return entry;
   const curve = edge.curve;
-  if (curve.degree === 1 && curve.controlPoints.length === 2 && curve.weights[0] === curve.weights[1]) {
+  if (isLineCurve(curve) && curve.weights[0] === curve.weights[1]) {
     const a = curve.controlPoints[0], b = curve.controlPoints[1];
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
     const probes: Point[] = [];

@@ -1,7 +1,7 @@
 // Layer-1 2D NURBS / B-spline utilities: evaluation, exact derivatives, Gauss-Legendre moments,
 // clamped cubic B-spline interpolation, and exact homogeneous Boehm knot insertion / splitting.
 
-import { findSpan as findSpanCore } from '../../core/math.js';
+import { bsplineBasisDersAtSpan, findSpan as findSpanCore } from '../../core/math.js';
 import { solveDenseLinearMulti } from '../../core/vec3.js';
 
 export type XY2 = readonly [number, number];
@@ -61,40 +61,8 @@ export function basisFuns(span: number, u: number, p: number, U: readonly number
 
 /** Basis functions N_{i,p}(u) and first derivatives dN_{i,p}/du (NURBS Book A2.3). */
 export function dersBasisFuns(span: number, u: number, p: number, U: readonly number[]): { N: number[]; dN: number[] } {
-  const ndu: number[][] = Array.from({ length: p + 1 }, () => new Array<number>(p + 1).fill(0));
-  const left = new Array<number>(p + 1).fill(0);
-  const right = new Array<number>(p + 1).fill(0);
-  ndu[0][0] = 1;
-  for (let j = 1; j <= p; j++) {
-    left[j] = u - U[span + 1 - j];
-    right[j] = U[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      ndu[j][r] = right[r + 1] + left[j - r];
-      const temp = ndu[j][r] === 0 ? 0 : ndu[r][j - 1] / ndu[j][r];
-      ndu[r][j] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    ndu[j][j] = saved;
-  }
-  const N = new Array<number>(p + 1);
-  for (let j = 0; j <= p; j++) N[j] = ndu[j][p];
-  const dN = new Array<number>(p + 1).fill(0);
-  if (p === 0) return { N, dN };
-  const pk = p - 1;
-  for (let r = 0; r <= p; r++) {
-    let val = 0;
-    if (r >= 1) {
-      const denomLeft = ndu[p][r - 1];
-      if (denomLeft !== 0) val += ndu[r - 1][pk] / denomLeft;
-    }
-    if (r <= pk) {
-      const denomRight = ndu[p][r];
-      if (denomRight !== 0) val -= ndu[r][pk] / denomRight;
-    }
-    dN[r] = p * val;
-  }
-  return { N, dN };
+  const ders = dersBasisFunsOrder(span, u, p, 1, U);
+  return { N: ders[0], dN: ders[1] };
 }
 
 /** Evaluate 2D rational or non-rational NURBS curve position at parameter `u`. */
@@ -163,59 +131,8 @@ export function dersBasisFunsOrder(
   order: number,
   U: readonly number[],
 ): number[][] {
-  const maxK = Math.min(order, p);
-  const ndu: number[][] = Array.from({ length: p + 1 }, () => new Array<number>(p + 1).fill(0));
-  const left = new Array<number>(p + 1).fill(0);
-  const right = new Array<number>(p + 1).fill(0);
-  ndu[0][0] = 1;
-  for (let j = 1; j <= p; j++) {
-    left[j] = u - U[span + 1 - j];
-    right[j] = U[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      ndu[j][r] = right[r + 1] + left[j - r];
-      const temp = ndu[j][r] === 0 ? 0 : ndu[r][j - 1] / ndu[j][r];
-      ndu[r][j] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    ndu[j][j] = saved;
-  }
-  const ders: number[][] = Array.from({ length: order + 1 }, () => new Array<number>(p + 1).fill(0));
-  for (let j = 0; j <= p; j++) ders[0][j] = ndu[j][p];
-  const a: [number[], number[]] = [new Array<number>(p + 1).fill(0), new Array<number>(p + 1).fill(0)];
-  for (let r = 0; r <= p; r++) {
-    let s1 = 0, s2 = 1;
-    a[0][0] = 1;
-    for (let k = 1; k <= maxK; k++) {
-      let d = 0;
-      const rk = r - k;
-      const pk = p - k;
-      if (r >= k) {
-        const denom = ndu[pk + 1][rk];
-        a[s2][0] = denom === 0 ? 0 : a[s1][0] / denom;
-        d = a[s2][0] * ndu[rk][pk];
-      }
-      const j1 = rk >= -1 ? 1 : -rk;
-      const j2 = r - 1 <= pk ? k - 1 : p - r;
-      for (let j = j1; j <= j2; j++) {
-        const denom = ndu[pk + 1][rk + j];
-        a[s2][j] = denom === 0 ? 0 : (a[s1][j] - a[s1][j - 1]) / denom;
-        d += a[s2][j] * ndu[rk + j][pk];
-      }
-      if (r <= pk) {
-        const denom = ndu[pk + 1][r];
-        a[s2][k] = denom === 0 ? 0 : -a[s1][k - 1] / denom;
-        d += a[s2][k] * ndu[r][pk];
-      }
-      ders[k][r] = d;
-      const tmp = s1; s1 = s2; s2 = tmp;
-    }
-  }
-  let rFac = p;
-  for (let k = 1; k <= maxK; k++) {
-    for (let j = 0; j <= p; j++) ders[k][j] *= rFac;
-    rFac *= (p - k);
-  }
+  const ders = bsplineBasisDersAtSpan(span, u, p, U, order);
+  while (ders.length <= order) ders.push(new Array<number>(p + 1).fill(0));
   return ders;
 }
 

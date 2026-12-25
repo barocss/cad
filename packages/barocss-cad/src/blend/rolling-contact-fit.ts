@@ -1,9 +1,11 @@
 import type { Brep } from '../brep/brep-core.js';
 import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { curveD1Evaluator } from '../core/derivatives.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, unitCross, div3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+
+import { isNurbsFace } from '../brep/brep-core.js';
 
 /** Private carrier proof supplied only by the complete convex quarter-Sweep rim reader. */
 export interface QuarterSweepContactProof {
@@ -27,7 +29,7 @@ export function quarterSweepRimPath(
   const first = loop[0], curve = first.curve, parameter = first.reversed ? curve.knots[curve.controlPoints.length] : curve.knots[curve.degree];
   const start = curveD1Evaluator(curve)(parameter), radial = sub(start.point, proof.capCenter);
   if (!(len(radial) > 0 && len(start.derivative) > 0)) return;
-  const u = unit(radial), across = unit(cross(proof.capNormal, u));
+  const u = unit(radial), across = unitCross(proof.capNormal, u);
   const v = scale(across, dot(across, start.derivative) * (first.reversed ? -1 : 1) > 0 ? 1 : -1);
   const length = 2 * Math.PI * proof.radius;
   return {
@@ -35,7 +37,7 @@ export function quarterSweepRimPath(
     at: s => {
       const remainder = s % length, angle = (remainder < 0 ? remainder + length : remainder) / proof.radius;
       const c = Math.cos(angle), sn = Math.sin(angle);
-      return { X: addScaled(proof.capCenter, add(scale(u, c), scale(v, sn)), proof.radius), t: addScaled(scale(u, -sn), v, c) };
+      return { X: addScaled(proof.capCenter, addScaled(scale(u, c), v, sn), proof.radius), t: addScaled(scale(u, -sn), v, c) };
     },
   };
 }
@@ -53,7 +55,7 @@ export function quarterSweepContactAt(
   if (!(Number.isFinite(radial) && radial > 0)) return;
   const tube = subScaled(offset, planar, proof.majorRadius / radial), distance = len(tube);
   if (!(Number.isFinite(distance) && distance > 0)) return;
-  return { normal: scale(tube, 1 / distance), gap: Math.abs(distance - proof.radius) };
+  return { normal: div3(tube, distance), gap: Math.abs(distance - proof.radius) };
 }
 
 /** Leave margin below the downstream 1e-7 support-tangent policy. */
@@ -65,11 +67,11 @@ export function quarterSweepContactFit(
   owners: readonly (readonly [string, string])[],
 ): { contact: number; tangent: number; samples: number } | undefined {
   const edges = indexById(brep.edges);
-  const faces = new Map(brep.faces.filter(face => face.surface.kind === 'surface').map(face => [(face.surface as Surface).id, face]));
+  const faces = new Map(brep.faces.filter(face => isNurbsFace(face)).map(face => [(face.surface as Surface).id, face]));
   let contact = 0, tangent = 0, samples = 0;
   for (let patch = 0; patch < owners.length; patch++) {
     const face = faces.get(`f4_${patch}`);
-    if (!face || face.name !== `${id}.face` || face.surface.kind !== 'surface') return;
+    if (!face || face.name !== `${id}.face` || !isNurbsFace(face)) return;
     const surface = face.surface as Surface;
     // The loft's A contact is u=1 (a0), and its B contact is u=0 (a4).
     for (const [corner, row, owner] of [[0, surface.controlPoints.length - 1, owners[patch][0]], [4, 0, owners[patch][1]]] as const) {

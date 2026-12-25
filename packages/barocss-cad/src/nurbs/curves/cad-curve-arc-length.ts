@@ -7,6 +7,8 @@ import type { Curve, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const CadCurveArcLengthDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', REFERENCE: 'REFERENCE', STALE: 'STALE', INTERVAL: 'INTERVAL', REPRESENTABILITY: 'REPRESENTABILITY',
   BUDGET: 'BUDGET', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -127,7 +129,7 @@ function record(value: unknown, fields: string[], code: CadCurveArcLengthDiagnos
 function options(input: CadCurveArcLengthOptions, domain: [number, number]): CadCurveArcLengthOptions {
   const o = record(snapshot(input, 'options'), ['interval', 'absoluteToleranceMM', 'relativeTolerance', 'maximumEvaluations', 'maximumSubdivisions', 'maximumDepth']);
   check(o.interval === null || Array.isArray(o.interval) && o.interval.length === 2
-    && o.interval.every(value => typeof value === 'number' && Number.isFinite(value))
+    && o.interval.every(value => isFiniteNum(value))
     && o.interval[0] < o.interval[1] && o.interval[0] >= domain[0] && o.interval[1] <= domain[1],
     CODE.INTERVAL, 'null or finite increasing interval inside original domain required');
   check(typeof o.absoluteToleranceMM === 'number' && o.absoluteToleranceMM >= 1e-9 && o.absoluteToleranceMM <= 1,

@@ -11,6 +11,8 @@ import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SourceCurveAdaptiveSamplingDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', SOURCE: 'SOURCE', REFERENCE: 'REFERENCE', IDENTITY: 'IDENTITY',
   SPAN: 'SPAN', REPRESENTABILITY: 'REPRESENTABILITY', BUDGET: 'BUDGET',
@@ -305,7 +307,7 @@ export function sampleSourceCurveAdaptive(input: SourceCurveAdaptiveSamplingRequ
   check(data.sourceVersion === 0, CODE.INPUT, 'Literal Source0 required');
   const curveId = identifier(data.curveId);
   const o = record(data.options, ['chordToleranceMM', 'maxSegments', 'maxDepth', 'resultIdPrefix']);
-  check(typeof o.chordToleranceMM === 'number' && Number.isFinite(o.chordToleranceMM) &&
+  check(isFiniteNum(o.chordToleranceMM) &&
     o.chordToleranceMM >= 1e-7 && o.chordToleranceMM <= 1000, CODE.INPUT,
   'Chord tolerance1e-7..1000 required');
   check(typeof o.maxSegments === 'number' && Number.isInteger(o.maxSegments) &&

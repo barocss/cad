@@ -9,6 +9,8 @@ import { splitAffineFrame, splitChildBinding, splitRational, type SplitChildBind
 import { canonicalRing, compareRings, compareRingRelations, coordinateCompare, pointInRing, pointKey, ringArea2, simpleRing, uvRing, type SplitTopologyWork, type SplitUV } from './trimmed-surface-split-topology.js';
 import { splitCheck, TrimmedSurfaceParameterSplitError } from './trimmed-surface-split-common.js';
 import { dist } from '../../core/vec3.js';
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export { TrimmedSurfaceParameterSplitError } from './trimmed-surface-split-common.js';
 export type { TrimmedSurfaceParameterSplitDiagnosticCode } from './trimmed-surface-split-common.js';
 
@@ -54,7 +56,7 @@ export function copyLoop(input: readonly SurfaceAxisTrimLoop[],domain: SurfacePa
   const values=own(points,length),uv: SplitUV[]=[];
   for(let i=0;i<length;i++){
     const p=own(values[String(i)].value,2),u=p['0'].value,v=p['1'].value;
-    splitCheck(typeof u==='number'&&Number.isFinite(u)&&typeof v==='number'&&Number.isFinite(v),'INPUT','finite stored UV coordinates required');
+    splitCheck(isFiniteNum(u)&&isFiniteNum(v),'INPUT','finite stored UV coordinates required');
     splitCheck(u>=domain.u[0]&&u<=domain.u[1]&&v>=domain.v[0]&&v<=domain.v[1],'DOMAIN','stored trim point lies outside original domain');uv.push([u,v]);
   }
   return {keep,uv};

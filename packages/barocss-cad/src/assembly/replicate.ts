@@ -8,7 +8,7 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Point } from '../types.js';
 import type { AssemblyMate, CoincidentMateSpec, ConcentricMateSpec } from './types.js';
-import { len, sub, dot } from '../core/vec3.js';
+import { len, sub, dot, div3 } from '../core/vec3.js';
 
 export interface CylindricalHoleCandidate {
   readonly occurrenceId: string;
@@ -59,7 +59,7 @@ function dot3(a: Point, b: Point): number {
 function normalize3(v: Point): Point {
   const l = len(v);
   if (!(l > 1e-12)) return [0, 0, 1];
-  return [v[0] / l, v[1] / l, v[2] / l];
+  return div3(v, l);
 }
 
 function collectFaceVertexPoints(brep: Brep, face: BrepFace): Point[] {

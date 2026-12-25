@@ -1,4 +1,4 @@
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { nameRevolvedEdges, revolveMassProperties, revolveProfile, type RevolveInput } from '../features/revolve.js';
 import { SIDE_TAG, sideName } from '../document/side-names.js';
@@ -109,9 +109,9 @@ export function openRevolvedCapsuleShell(input: RevolveInput, wall: number, open
   const brep = wallNames(revolveProfile(recipe), id, names);
   const inside = (point: readonly number[]) => point.every(value => Number.isFinite(value) && Math.abs(value) <= CadNumericPolicy.coordinateAbs);
   if (brep.vertices.some(vertex => !inside(vertex.point)) || brep.edges.some(edge => edge.curve.controlPoints.some(point => !inside(point)))
-    || brep.faces.some(face => face.surface.kind !== 'surface' || face.surface.controlPoints.some(row => row.some(point => !inside(point)))))
+    || brep.faces.some(face => !isNurbsFace(face) || face.surface.controlPoints.some(row => row.some(point => !inside(point)))))
     return fail('PARAMETER', 'Capsule Shell leaves the native modeling coordinate range.');
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   const counts = report.counts, through = lower && upper;
   const expected = through ? { genus: 1, faces: 8, edges: 16, vertices: 8 }
     : { genus: 0, faces: 10, edges: 18, vertices: 10 };

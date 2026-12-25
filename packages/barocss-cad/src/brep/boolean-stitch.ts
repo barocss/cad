@@ -1,12 +1,12 @@
 // Analytic boolean stitching, cubic/NURBS curve fitting, surface chart unwrapping, and self-touch checks.
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { BrepError, type Brep, checkBrep, lineCurve, buildBrep } from './brep-core.js';
+import { BrepError, type Brep, checkBrep, lineCurve, buildBrep, flipSense, bilinearSurface, brepGeometry, senseSign, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
 import { analyticDescriptorForPiece } from './analytic-descriptor.js';
 import { rulingDirection, cylinderRulingBinding, planarRulingBinding } from './native-chart-boundary.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { type XY, type CurveRegion2, regionRings, segAt as segAtAny, regionArea, type CurveSegment2, segIntegral } from './curved-arrangement.js';
 import { nameEdges } from './prismatic-solid.js';
-import { curveEvaluator, curveDomain } from '../core/math.js';
+import { curveEvaluator, curveDomain, makeSurface } from '../core/math.js';
 import { type BooleanTolerances, geometryScaleMM } from '../numeric-policy.js';
 import { scale, unit, len, dot, cross, dist, addScaled, clamp, dir3, midpoint3 } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
@@ -54,6 +54,10 @@ function inRing(p: XY, ring: readonly number[], pts: readonly XY[]): boolean {
 import { buildVertexBvh, touchChecked } from './boolean-stitch-self-touch.js';
 import { GL3_U, GL3_W, fitPieces, nurbs } from './boolean-stitch-curve-fit.js';
 import { clusterSortAxis, collapseThinLensEdges, frozenFaceKeepsLoops, regionLength, splitTouchingEdges, twicePassed, unspike } from './boolean-stitch-cleanup.js';
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
+
 export { touchChecked };
 
 
@@ -339,11 +343,11 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
                 subs.push(edgeOf(part(k, stops[si].t, stops[si + 1].t, P[stops[si].v], P[stops[si + 1].v]), stops[si].v, stops[si + 1].v));
               }
             }
-            if (co.sense === 'forward') {
+            if (isForward(co)) {
               for (let si = 0; si < subs.length; si++) nextRing.push(subs[si]);
             } else {
               for (let si = subs.length - 1; si >= 0; si--) {
-                nextRing.push({ edge: subs[si].edge, sense: subs[si].sense === 'forward' ? 'reversed' : 'forward', index: subs[si].index });
+                nextRing.push({ edge: subs[si].edge, sense: flipSense(subs[si].sense), index: subs[si].index });
               }
             }
           }
@@ -367,8 +371,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         for (let k = 0; k < rLen; k++) {
           const u = ring[k], n = ring[k + 1 < rLen ? k + 1 : 0];
           const uv = edges[u.index].v, nv = edges[n.index].v;
-          const pu = u.sense === 'forward' ? uv[1] : uv[0];
-          const pn = n.sense === 'forward' ? nv[0] : nv[1];
+          const pu = isForward(u) ? uv[1] : uv[0];
+          const pn = isForward(n) ? nv[0] : nv[1];
           const ra = vfind(slotOf(pu, u.index)), rb = vfind(slotOf(pn, n.index));
           if (ra !== rb) vparent[ra] = rb;
         }
@@ -394,7 +398,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     for (let li = 0; li < ls.length; li++) {
       const ring = ls[li];
       for (let k = 0; k < ring.length; k++) {
-        const u = ring[k], idx = u.index, cnt = useCount[idx], sgn = u.sense === 'forward' ? 1 : -1;
+        const u = ring[k], idx = u.index, cnt = useCount[idx], sgn = senseSign(u.sense);
         if (cnt === 0) { usePiece0[idx] = pi; useSense0[idx] = sgn; }
         else if (cnt === 1) { usePiece1[idx] = pi; useSense1[idx] = sgn; }
         useCount[idx] = cnt + 1;
@@ -424,27 +428,13 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       if (cnt === 1) {
         throw new StitchIncidenceError(
           `analytic Boolean: the result is not a manifold solid (open edge ${e} from ${p0Str} to ${p1Str} has 1 use)`,
-          {
-            diagnosticCode: 'STITCH_OPEN_EDGE',
-            measured: 1,
-            limit: 2,
-            unit: 'count',
-            location: mid,
-            context: { edgeIndex: e, useCount: 1 },
-          },
+          makeDiagnostic('STITCH_OPEN_EDGE', undefined, undefined, 1, 2, 'count', mid, { edgeIndex: e, useCount: 1 }),
         );
       }
       if (cnt === 2) {
         throw new StitchIncidenceError(
           `analytic Boolean: the result is not a manifold solid (same-sense edge ${e} from ${p0Str} to ${p1Str} has 2 uses with identical orientation)`,
-          {
-            diagnosticCode: 'STITCH_SAME_SENSE_EDGE',
-            measured: 2,
-            limit: 2,
-            unit: 'count',
-            location: mid,
-            context: { edgeIndex: e, useCount: 2, sense: useSense0[e] },
-          },
+          makeDiagnostic('STITCH_SAME_SENSE_EDGE', undefined, undefined, 2, 2, 'count', mid, { edgeIndex: e, useCount: 2, sense: useSense0[e] }),
         );
       }
       throw new StitchIncidenceError(
@@ -649,7 +639,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const at = twicePassed(ls, edgeList, vertexPoints, vertexMergeTol);
       if (at) {
         if (keepNonManifold) { hadPinchedFace = true; }
-        else throw new BrepError('GEOMETRY', `analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`);
+        else brepGeometry(`analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`);
       }
     }
   });
@@ -677,8 +667,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
       const at = (u: number, v: number) => to3(p.face, [u, v]), pad = tol;
       // ∂S/∂u × ∂S/∂v = e1 × e2 = n.
-      return { surface: { kind: 'surface', id: `${id}_s${pi}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
-        controlPoints: [[at(u0 - pad, v0 - pad), at(u0 - pad, v1 + pad)], [at(u1 + pad, v0 - pad), at(u1 + pad, v1 + pad)]], weights: [[1, 1], [1, 1]] }, sense: p.out > 0 ? 'forward' : 'reversed' };
+      return { surface: bilinearSurface(`${id}_s${pi}`, at(u0 - pad, v0 - pad), at(u0 - pad, v1 + pad), at(u1 + pad, v0 - pad), at(u1 + pad, v1 + pad)), sense: p.out > 0 ? 'forward' : 'reversed' };
     }
     const cx = s.c[0], cy = s.c[1], cz = s.c[2];
     const ax = s.a[0], ay = s.a[1], az = s.a[2];
@@ -718,7 +707,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
           const nSamp = ev ? clamp(cps.length, 8, 32) : Math.max(1, cps.length - 1);
           let edgeLo = Infinity, edgeHi = -Infinity;
           for (let k = 0; k <= nSamp; k++) {
-            const frac = use.sense === 'forward' ? k / nSamp : 1 - k / nSamp;
+            const frac = isForward(use) ? k / nSamp : 1 - k / nSamp;
             const pt = ev ? ev(t0 + (t1 - t0) * frac) : cps[Math.round(frac * (cps.length - 1))];
             const raw = angleOf(pt);
             if (curTh === null) {
@@ -763,8 +752,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
     const base: Curve3 = { kind: 'arc', c: addScaled(s.c, s.a, v0), n: s.a, r: s.r, u: unit(addScaled(scale(s.e1, Math.cos(lo)), s.e2, Math.sin(lo))), sweep: Math.max(hi - lo, 1e-9) };
     const curve = nurbs(base, `${id}_b${pi}`, arcAt(base, 0), arcAt(base, base.sweep));
-    return { surface: { kind: 'surface', id: `${id}_s${pi}`, degreeU: curve.degree, degreeV: 1, knotsU: [...curve.knots], knotsV: [0, 0, 1, 1],
-      controlPoints: curve.controlPoints.map(q => [q, addScaled(q, s.a, v1 - v0)]), weights: curve.weights.map(w => [w, w]) }, sense: s.s * p.out > 0 ? 'forward' : 'reversed' };
+    return { surface: makeSurface(`${id}_s${pi}`, curve.degree, 1, [...curve.knots], [0, 0, 1, 1], curve.controlPoints.map(q => [q, addScaled(q, s.a, v1 - v0)]), curve.weights.map(w => [w, w])), sense: s.s * p.out > 0 ? 'forward' : 'reversed' };
   };
   const faceInput = (pi: number) => {
     const chart = surface(pi), inherited = pieces[pi].face.nativeRulings, z = frozenAt[pi];
@@ -804,11 +792,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       shells: [...shells.values()].map((members, si) => ({ id: 's' + si, closed: false, faces: members.map(faceInput) })),
     }];
   } else if (!keepNonManifold) {
-    builtBodies = bodies.map((bd, k) => ({
-      id: `${id}_body${k}`,
-      kind: 'solid' as const,
-      shells: [bd.outer].concat(bd.cavities).map((g, si) => ({ id: 's' + si, closed: true, faces: g.members.map(faceInput) })),
-    }));
+    builtBodies = bodies.map((bd, k) => (brepSolidBody(`${id}_body${k}`, [bd.outer].concat(bd.cavities).map((g, si) => ({ id: 's' + si, closed: true, faces: g.members.map(faceInput) })))));
   } else {
     // Group touching lumps (sharing any non-manifold edge or shared vertex) into one `'general'` body (#9).
     const bParent = Array.from({ length: bodies.length }, (_, i) => i);
@@ -840,8 +824,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const grouped = new Map<number, number[]>();
     for (let bi = 0; bi < bodies.length; bi++) {
       const r = bFind(bi);
-      const list = grouped.get(r);
-      if (list) list.push(bi); else grouped.set(r, [bi]);
+      appendToMapArray(grouped, r, bi);
     }
     let outIdx = 0;
     builtBodies = [];
@@ -865,8 +848,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const report = checkBrep(result, keepNonManifold ? { allowNonManifold: true } : undefined);
   if (!report.valid) throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report, undefined, nonManifoldContactDiagnostic('non-manifold-edge-pinch'));
   if (collapsed && !keepNonManifold) {
-    const strict = checkBrep(result, { strict: true });
-    if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
+    const strict = checkBrepStrict(result);
+    if (!strict.valid) brepGeometry(`analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
   }
   if (!sheetMode) propagateFrozenFaceCache(result, frozenAt, bodies, tol);
   if (trace) {

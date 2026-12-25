@@ -1,7 +1,7 @@
 // Rolling-ball ring fillet & curved-face chamfer solver (R10.2 / R10.5 / R10.5b).
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { cross, dot, len, sub, unit, dist, addScaled, clamp } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, addScaled, clamp, unitCross } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath } from './rolling-contact-fit.js';
 import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
@@ -15,6 +15,8 @@ import {
   type Check, type Ext, type Face, type FilletReport, type FirstStation, type RingInput, type Side,
 } from './rolling-ball-chain.js';
 import { cornerFillet } from './rolling-ball-corner.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: FilletReport; contactFaces: string[]; sides: string[] } {
   const chamfer = input.chamfer;
@@ -37,9 +39,9 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   };
   const As = input.sideA.map(solveSide), Bs = input.sideB.map(solveSide);
   const alpha = Math.acos(clamp(dot(input.start.wA, input.start.wB), -1, 1));
-  if (alpha > Math.PI - 1e-6) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
+  if (alpha > Math.PI - 1e-6) brepGeometry(`SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
   const exactPath = quarterContact ? quarterSweepRimPath(quarterContact, input.loop) : undefined;
-  if (quarterContact && !exactPath) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the complete quarter-Sweep contact path is not admitted`);
+  if (quarterContact && !exactPath) brepGeometry(`CAPABILITY: edge ${name}: the complete quarter-Sweep contact path is not admitted`);
   const path = exactPath ?? chainPath(input.loop, closed, input.endTangents), L = path.length, prof = !chamfer && input.radii ? radiusProfile(path, closed, input.radii, scaleMM, name) : null;
   const chamferDistancesAt = (A: Sheet, B: Sheet, X: Point, seedA?: XY, seedB?: XY): [number, number] => {
     if (!chamfer || chamfer.angle === undefined) return [chamfer?.dA ?? r, chamfer?.dB ?? r];
@@ -47,19 +49,10 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const localAlpha = Math.acos(clamp(-dot(nAX, nBX), -1, 1));
     const theta = chamfer.angle * Math.PI / 180;
     if (!(localAlpha + theta < Math.PI - 1e-6)) {
-      throw new BrepError(
-        'INPUT',
-        `PARAMETER: [CHAMFER_ANGLE_EXCEEDS_CORNER] edge ${name}: chamfer angle ${+chamfer.angle.toFixed(6)}° cannot meet the adjacent face across a ${+(localAlpha * 180 / Math.PI).toFixed(6)}° corner`,
+      brepInput(`PARAMETER: [CHAMFER_ANGLE_EXCEEDS_CORNER] edge ${name}: chamfer angle ${+chamfer.angle.toFixed(6)}° cannot meet the adjacent face across a ${+(localAlpha * 180 / Math.PI).toFixed(6)}° corner`,
         undefined,
         undefined,
-        {
-          diagnosticCode: 'CHAMFER_ANGLE_EXCEEDS_CORNER',
-          entityIds: [name],
-          measured: chamfer.angle,
-          limit: +Math.max(0, 180 - localAlpha * 180 / Math.PI).toFixed(6),
-          unit: 'deg',
-          recoveryHint: 'Use a smaller chamfer angle so the bevel intersects the second face.',
-        },
+        makeDiagnostic('CHAMFER_ANGLE_EXCEEDS_CORNER', [name], 'Use a smaller chamfer angle so the bevel intersects the second face.', chamfer.angle, +Math.max(0, 180 - localAlpha * 180 / Math.PI).toFixed(6), 'deg'),
       );
     }
     const primary = chamfer.firstIsA ? chamfer.dA : chamfer.dB;
@@ -75,16 +68,9 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const ext: Ext = [[], []], at = (x: number) => pastAt(path, closed, ext, x);
   const leaves = (x: number) => {
     const loc = at(x).X;
-    return new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a ${kindLabel} of ${r} mm runs off its faces near (${loc.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, {
-      diagnosticCode: 'CONTACT_LEAVES_FACE',
-      entityIds: [name],
-      measured: r,
-      unit: 'mm',
-      location: [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)],
-      recoveryHint: chamfer
+    return new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a ${kindLabel} of ${r} mm runs off its faces near (${loc.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, makeDiagnostic('CONTACT_LEAVES_FACE', [name], chamfer
         ? 'At this distance the bevel runs past the adjacent face. Use a smaller chamfer distance.'
-        : 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
-    });
+        : 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', r, undefined, 'mm', [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)]));
   };
   // 1. Along the chain: on which faces the contacts fall, and where they cross from one face to the next — found by
   //    bisection to rounding, so the tool's patches break there with the contacts on the seam. An open chain run past
@@ -165,8 +151,8 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
           if (sinA < 0.05) continue;
           const localAlpha = Math.acos(clamp(-dot(nA, nB), -1, 1));
           const localBack = rx / Math.max(1e-3, Math.tan(localAlpha / 2));
-          const dirA0 = unit(cross(nA, t));
-          const dirB0 = unit(cross(nB, t));
+          const dirA0 = unitCross(nA, t);
+          const dirB0 = unitCross(nB, t);
           for (const sa of [1, -1]) for (const sb of [1, -1]) {
             const gA = addScaled(X, dirA0, sa * localBack);
             const gB = addScaled(X, dirB0, sb * localBack);
@@ -347,7 +333,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   for (let tries = 0; ; tries++) {
     throwIfCancelled();
     const totalStations = stretchCounts.reduce((acc, c) => acc + c, 0);
-    if (totalStations > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
+    if (totalStations > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = stretchCounts[k];
@@ -368,7 +354,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     }
     const rawSections = sols.map((st, j) => makeSection(st, sOf[j], sheetsOf[j][0], sheetsOf[j][1]));
     if (rawSections.some(x => !x)) {
-      throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the ${kindLabel}'s section degenerates (its faces nearly tangent)`);
+      brepGeometry(`SELECTION: [TANGENT_FACES] edge ${name}: the ${kindLabel}'s section degenerates (its faces nearly tangent)`);
     }
     const sections = chamfer ? (rawSections as Section[]) : unfoldSectionApexes(rawSections as Section[], sols, g, closed);
     const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections, id, cuts, closed);
@@ -376,7 +362,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const patchSheets = crossedSupport ? contactStations.map(index => sheetsOf[index]) : undefined;
     const { contact, turn, patchContacts } = contactsOf(brep, id, As, Bs, [], patchSheets);
     const fit = quarterContact ? quarterSweepContactFit(brep, id, quarterContact, contactStations.map(index => ownersOf[index])) : undefined;
-    if (quarterContact && !fit) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the quarter-Sweep contact fit is not admitted`);
+    if (quarterContact && !fit) brepGeometry(`CAPABILITY: edge ${name}: the quarter-Sweep contact fit is not admitted`);
     ringTrace?.({ stations: sols.length, patches: report.patches, contactMM: contact, sectionMM: report.maxDeviationMM, contactTangent: fit?.tangent });
     let ball = 0;
     if (chamfer) {

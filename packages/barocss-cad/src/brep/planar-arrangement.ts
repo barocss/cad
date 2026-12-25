@@ -18,6 +18,8 @@ import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.j
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import type { XY } from '../types.js';
 
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
 export type { XY };
 export interface PolygonWithHoles { readonly outer: readonly XY[]; readonly holes: readonly (readonly XY[])[] }
 export type PlanarBooleanOperation = 'union' | 'intersection' | 'difference' | 'xor';
@@ -364,9 +366,7 @@ export function arrangementRegionsExact(
     const c = cycles[i], f = faceOfHalf[c[0]];
     // A disconnected cut spur has no area and is not a material hole.
     if (f === i || f < 0 || q.compare(signedArea(c), zero) === 0) continue;
-    let list = holes.get(f);
-    if (!list) { list = []; holes.set(f, list); }
-    list.push(c);
+    appendToMapArray(holes, f, c);
   }
   const regions: ExactRegion[] = [];
   let boundaryOccurrences = 0;

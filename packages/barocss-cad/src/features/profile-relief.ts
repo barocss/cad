@@ -1,4 +1,4 @@
-import { checkBrep, type Brep, type BrepFace, type BrepVertex, type BrepEdge, type BrepCoedge, type BrepLoop } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepFace, type BrepVertex, type BrepEdge, type BrepCoedge, type BrepLoop, senseSign, checkBrepStrict } from '../brep/brep-core.js';
 import { booleanPolygons, exactOrient2, exactPoint2FromXY, isPlanarArrangementError, type ExactPoint2, type PolygonWithHoles } from '../brep/planar-arrangement.js';
 import { booleanCurveRegions, curveTolerance, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { prismaticMassProperties } from '../brep/solid-mass.js';
@@ -11,6 +11,10 @@ import type { Point } from '../types.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { CadPartErrorCode } from '../part/part-model.js';
 import { clamp } from '../core/vec3.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 /** Internal native geometry only. Font parsing and source text remain in cad-model. */
 export interface ReliefSketch {
@@ -272,14 +276,14 @@ function loopPoints(brep: Brep, id: string, ctx: Context): Point[] {
 function closed(brep: Brep, ctx: Context): void {
   if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || !brep.shells.length) ctx.fail('REFERENCE', 'profile relief requires one physical closed solid');
   for (const shell of brep.shells) if (!shell.closed) ctx.fail('REFERENCE', 'profile relief requires closed shells');
-  const checked = checkBrep(brep, { strict: true });
+  const checked = checkBrepStrict(brep);
   if (!checked.valid) ctx.fail('GEOMETRY', `profile relief strict boundary check failed: ${checked.issues.join('; ')}`);
 }
 function cap(brep: Brep, name: string, z: number, ctx: Context): PolygonWithHoles {
   const faces: BrepFace[] = []; for (const face of brep.faces) if (face.name === name) faces.push(face);
   if (faces.length !== 1) ctx.fail('REFERENCE', 'profile relief needs one exact, unambiguous selected cap name');
   const face = faces[0], plane = facePlane(face, ctx.q, ctx), normal = plane.normal;
-  if (normal[0].n !== 0n || normal[1].n !== 0n || (normal[2].n > 0n ? 1 : -1) * (face.sense === 'forward' ? 1 : -1) !== 1 || ctx.q.compare(plane.origin[2], ctx.q.from(z)) !== 0) ctx.fail('CAPABILITY', 'profile relief selects only a +Z cap at the current slab top');
+  if (normal[0].n !== 0n || normal[1].n !== 0n || (normal[2].n > 0n ? 1 : -1) * (senseSign(face.sense)) !== 1 || ctx.q.compare(plane.origin[2], ctx.q.from(z)) !== 0) ctx.fail('CAPABILITY', 'profile relief selects only a +Z cap at the current slab top');
   let outer: XY[] | undefined; const holes: XY[][] = [];
   for (const lid of face.loops) {
     const loop = indexOf(brep, ctx).loops.get(lid), points = loopPoints(brep, lid, ctx), ring: XY[] = [];
@@ -398,7 +402,7 @@ function sameLineMultiset(a: readonly BoundaryLine[], b: readonly BoundaryLine[]
     ctx.charge(1);
     if (line.a[0] === line.b[0] && line.a[1] === line.b[1]) return false;
     const key = `${line.a[0]},${line.a[1]};${line.b[0]},${line.b[1]}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    incMapCount(counts, key);
   }
   for (const line of b) {
     ctx.charge(1);
@@ -471,23 +475,9 @@ export function profileReliefWithTool(source: PrismaticSolid, sourceBrep: Brep, 
   for (const sketch of sketches) {
     const part = component(sketch, tolerance, ctx);
     for (const domain of [material, [selected]]) {
-      if (exactBoolean([part.polygon], domain, 'difference', ctx).length) fail('GEOMETRY', 'profile relief component leaves the selected cap or target material', {
-        diagnosticCode: 'PROFILE_RELIEF_OUTSIDE_CAP',
-        entityIds: [face],
-        recoveryHint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
-      });
-      for (const polygon of domain) if (!boundariesApart(part.polygon, polygon, clearance, ctx)) fail('GEOMETRY', 'profile relief component does not meet the requested cap/material clearance', {
-        diagnosticCode: 'PROFILE_RELIEF_CLEARANCE',
-        entityIds: [face],
-        limit: clearance,
-        unit: 'mm',
-        recoveryHint: `Keep every stroke at least ${clearance} mm inside the selected cap boundary.`,
-      });
-      if (!inside(part.polygon, domain, ctx)) fail('GEOMETRY', 'profile relief exact containment leaves the selected cap or target material', {
-        diagnosticCode: 'PROFILE_RELIEF_OUTSIDE_CAP',
-        entityIds: [face],
-        recoveryHint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
-      });
+      if (exactBoolean([part.polygon], domain, 'difference', ctx).length) fail('GEOMETRY', 'profile relief component leaves the selected cap or target material', makeDiagnostic('PROFILE_RELIEF_OUTSIDE_CAP', [face], "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material."));
+      for (const polygon of domain) if (!boundariesApart(part.polygon, polygon, clearance, ctx)) fail('GEOMETRY', 'profile relief component does not meet the requested cap/material clearance', makeDiagnostic('PROFILE_RELIEF_CLEARANCE', [face], `Keep every stroke at least ${clearance} mm inside the selected cap boundary.`, undefined, clearance, 'mm'));
+      if (!inside(part.polygon, domain, ctx)) fail('GEOMETRY', 'profile relief exact containment leaves the selected cap or target material', makeDiagnostic('PROFILE_RELIEF_OUTSIDE_CAP', [face], "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material."));
     }
     for (const prior of components) if (exactBoolean([part.polygon], [prior.polygon], 'intersection', ctx).length || !boundariesApart(part.polygon, prior.polygon, 2 * clearance, ctx) || inPolygon(part.polygon.outer[0], prior.polygon, ctx) || inPolygon(prior.polygon.outer[0], part.polygon, ctx)) fail('GEOMETRY', 'profile relief component overlap or contact is outside the initial scope');
     totalArea = q.add(totalArea, part.area); components.push(part);

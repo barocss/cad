@@ -26,11 +26,25 @@ import {
 import {
   add2,
   addScaled,
+  addScaled2,
+  aabb3OfPoints,
   cardinalOrthonormalBasis,
+  clone3,
+  det3,
   dir3,
+  div3,
   dotSub,
+  expandAabb3,
+  isFinitePoint3,
   len2,
+  lenSq,
+  lerp2,
+  lineSeg2,
+  mulMat3Vec,
   neg,
+  profileLine2,
+  reject3,
+  scale2,
   solve3,
   solveDenseLinear,
   solveDenseLinearMulti,
@@ -39,9 +53,24 @@ import {
   subScaled,
   triCross,
   unit2,
+  unitCross,
   wrapPi,
 } from '../dist/core/vec3.js';
-import { freezeDeep, indexById, indexFieldById } from '../dist/core/kernel-ssot-utils.js';
+import {
+  addToMapSet,
+  appendToMapArray,
+  binomialCoeff,
+  freezeDeep,
+  incMapCount,
+  indexById,
+  indexFieldById,
+  isFiniteNum,
+  isPlainRecord,
+  makeCheckedArithmetic,
+  reverseCopy,
+} from '../dist/core/kernel-ssot-utils.js';
+import { bsplineBasisDersAtSpan, curveEndpoints, curveMidpoint, makeCurve, makeSurface } from '../dist/core/math.js';
+import { makeDiagnostic } from '../dist/core/barocss-error.js';
 
 test('core/vec3 canonical 3D vector, basis, angle & rounding primitives', () => {
   assert.deepEqual(add3([1, 2, 3], [4, 5, 6]), [5, 7, 9]);
@@ -183,4 +212,73 @@ test('Layer-0 SSOT fused vec3 and kernel-ssot-utils helpers', () => {
   assert.equal(Object.isFrozen(tree), true);
   assert.equal(Object.isFrozen(tree.a), true);
   assert.equal(Object.isFrozen(tree.a[1]), true);
+});
+
+test('Layer-0 SSOT pass-2 vec3, collection, NURBS & diagnostic helpers', () => {
+  assert.deepEqual(unitCross([2, 0, 0], [0, 3, 0]), [0, 0, 1]);
+  assert.deepEqual(div3([6, -9, 12], 3), [2, -3, 4]);
+  assert.equal(isFinitePoint3([1, 2, 3]), true);
+  assert.equal(isFinitePoint3([1, Number.NaN, 3]), false);
+  assert.equal(det3([1, 0, 0], [0, 2, 0], [0, 0, 3]), 6);
+  assert.deepEqual(mulMat3Vec([2, 0, 0, 0, 3, 0, 0, 0, 4], [1, 2, 3]), [2, 6, 12]);
+  assert.deepEqual(scale2([3, -4], 2), [6, -8]);
+  assert.equal(lenSq([3, 4, 12]), 169);
+  assert.deepEqual(reject3([3, 4, 5], [0, 0, 1]), [3, 4, 0]);
+  const orig = [1, 2, 3];
+  const copy = clone3(orig);
+  assert.deepEqual(copy, [1, 2, 3]);
+  assert.notEqual(copy, orig);
+  assert.deepEqual(addScaled2([1, 2], [3, -1], 2), [7, 0]);
+  assert.deepEqual(lerp2([0, 10], [10, 20], 0.25), [2.5, 12.5]);
+  assert.deepEqual(lineSeg2([0, 0], [1, 1]), { kind: 'line', a: [0, 0], b: [1, 1] });
+  assert.deepEqual(profileLine2([0, 0], [1, 1]), { kind: 'line', start: [0, 0], end: [1, 1] });
+
+  const boxMin = [Infinity, Infinity, Infinity];
+  const boxMax = [-Infinity, -Infinity, -Infinity];
+  expandAabb3(boxMin, boxMax, [1, -2, 3]);
+  expandAabb3(boxMin, boxMax, [-4, 5, 0]);
+  assert.deepEqual(boxMin, [-4, -2, 0]);
+  assert.deepEqual(boxMax, [1, 5, 3]);
+  assert.deepEqual(aabb3OfPoints([[1, -2, 3], [-4, 5, 0]]), { min: [-4, -2, 0], max: [1, 5, 3] });
+
+  assert.deepEqual(reverseCopy([1, 2, 3]), [3, 2, 1]);
+  const arrMap = new Map();
+  appendToMapArray(arrMap, 'k', 1);
+  appendToMapArray(arrMap, 'k', 2);
+  assert.deepEqual(arrMap.get('k'), [1, 2]);
+  const setMap = new Map();
+  addToMapSet(setMap, 'k', 'a');
+  addToMapSet(setMap, 'k', 'b');
+  assert.deepEqual([...setMap.get('k')], ['a', 'b']);
+  const countMap = new Map();
+  assert.equal(incMapCount(countMap, 'x'), 1);
+  assert.equal(incMapCount(countMap, 'x', 2), 3);
+  assert.equal(isFiniteNum(42), true);
+  assert.equal(isFiniteNum(Number.POSITIVE_INFINITY), false);
+  assert.equal(isPlainRecord({ a: 1 }), true);
+  assert.equal(isPlainRecord([1]), false);
+  assert.equal(isPlainRecord(null), false);
+  assert.equal(binomialCoeff(5, 2), 10);
+  assert.equal(Object.is(binomialCoeff(5, 6), 0), true);
+  assert.equal(Object.is(binomialCoeff(5, -1), 0), true);
+
+  const arith = makeCheckedArithmetic(msg => { throw new Error(msg); });
+  assert.equal(arith.product(3, 4), 12);
+  assert.equal(arith.quotient(12, 4), 3);
+  assert.throws(() => arith.quotient(1, 0), /nonzero denominator/i);
+
+  const ders = bsplineBasisDersAtSpan(2, 0.5, 2, [0, 0, 0, 1, 1, 1], 1);
+  assert.ok(Math.abs(ders[0][0] + ders[0][1] + ders[0][2] - 1) < 1e-12);
+  assert.ok(Math.abs(ders[1][0] + ders[1][1] + ders[1][2]) < 1e-12);
+
+  const c = makeCurve('c1', 1, [0, 0, 1, 1], [[0, 0, 0], [10, 0, 0]]);
+  assert.deepEqual(c.weights, [1, 1]);
+  assert.deepEqual(curveMidpoint(c), [5, 0, 0]);
+  assert.deepEqual(curveEndpoints(c), [[0, 0, 0], [10, 0, 0]]);
+
+  const s = makeSurface('s1', 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0]]]);
+  assert.deepEqual(s.weights, [[1, 1], [1, 1]]);
+
+  const diag = makeDiagnostic('TEST_CODE', ['e1'], 'hint', 5, 10, 'mm');
+  assert.deepEqual(diag, { diagnosticCode: 'TEST_CODE', entityIds: ['e1'], measured: 5, limit: 10, unit: 'mm', recoveryHint: 'hint' });
 });

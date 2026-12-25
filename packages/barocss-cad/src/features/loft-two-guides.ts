@@ -1,4 +1,4 @@
-import { BrepError, buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepOuterLoop } from '../brep/brep-core.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
 import { gauss } from '../core/quadrature.js';
 import { registerTwoGuideLoftDisplay } from '../internal/two-guide-loft-display.js';
@@ -14,15 +14,19 @@ import {
   type TwoGuideProfileFamily,
 } from './loft-two-guide-profiles.js';
 
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
+
 const linearKnots = [0, 0, 1, 1], quadraticKnots = [0, 0, 0, 1, 1, 1], cubicKnots = [0, 0, 0, 0, 1, 1, 1, 1];
 const corners = [0, 1, 2, 3], G5 = gauss(5), G7 = gauss(7);
 const limit = ExtrudedProfileLimits.coordinateMM;
-const fail = (reason: string): never => { throw new BrepError('INPUT', `loft: two guides ${reason}`); };
+const fail = (reason: string): never => { brepInput(`loft: two guides ${reason}`); };
 const pointInRange = (value: unknown): value is Point => Array.isArray(value) && value.length === 3
   && [0, 1, 2].every(i => typeof value[i] === 'number' && Number.isFinite(value[i]) && Math.abs(value[i]) <= limit);
 
 function guideControls(value: unknown, index: number): [Point, Point, Point] {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return fail(`require a quadratic Bézier for guide ${index}`);
+  if (!isPlainRecord(value)) return fail(`require a quadratic Bézier for guide ${index}`);
   const guide = value as Record<string, unknown>, points = guide.controlPoints;
   if (Object.keys(guide).length !== 2 || !Object.hasOwn(guide, 'kind') || !Object.hasOwn(guide, 'controlPoints') || guide.kind !== 'quadratic-bezier'
     || !Array.isArray(points) || points.length !== 3 || !Array.from(points).every(pointInRange))
@@ -161,23 +165,19 @@ function buildTwoGuideLoft(input: LoftInput, guides: NonNullable<LoftInput['guid
     vertex(k, i), vertex(k, i + 1), side(i), `${name}.${k ? 'top' : 'bottom'}`)));
   for (const i of corners) {
     const controlPoints = railRows[i], degree = controlPoints.length - 1;
-    edges.push(edge(rail(i), { kind: 'curve', id: rail(i), degree, knots: [...(degree === 2 ? quadraticKnots : cubicKnots)],
-      controlPoints, weights: controlPoints.map(() => 1) }, vertex(0, i), vertex(1, i), side(i + 3), side(i)));
+    edges.push(edge(rail(i), makeCurve(rail(i), degree, [...(degree === 2 ? quadraticKnots : cubicKnots)], controlPoints, controlPoints.map(() => 1)), vertex(0, i), vertex(1, i), side(i + 3), side(i)));
   }
 
   const faces = corners.map((i): BrepFaceInput => {
     const face = `f0_${i}`, weights = rows[i].map(() => 1);
-    return { id: face, name: side(i), sense: 'forward', surface: { kind: 'surface', id: face, degreeU: 1, degreeV: cubic ? 3 : 2,
-      knotsU: [...linearKnots], knotsV: [...(cubic ? cubicKnots : quadraticKnots)],
-      controlPoints: [rows[i], rows[(i + 1) % 4]], weights: [weights, [...weights]] }, loops: [{ kind: 'outer', uses: [
+    return { id: face, name: side(i), sense: 'forward', surface: makeSurface(face, 1, cubic ? 3 : 2, [...linearKnots], [...(cubic ? cubicKnots : quadraticKnots)], [rows[i], rows[(i + 1) % 4]], [weights, [...weights]]), loops: [brepOuterLoop([
         use(face, ring(0, i), 'forward', [0, 0], [1, 0]), use(face, rail(i + 1), 'forward', [1, 0], [1, 1]),
         use(face, ring(1, i), 'reversed', [0, 1], [1, 1]), use(face, rail(i), 'reversed', [0, 0], [0, 1]),
-      ] }] };
+      ])] };
   });
   for (const [k, section] of [lo, hi].entries()) {
     const face = k ? 'top' : 'bottom', uv: XY[] = k ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [0, 1], [1, 1], [1, 0]];
-    faces.push({ id: face, name: `${name}.${face}`, sense: 'forward', surface: capSurface(section.bounds, section.z, face, k === 1), loops: [{ kind: 'outer', uses:
-      corners.map(j => k ? j : 3 - j).map(i => use(face, ring(k, i), k ? 'forward' : 'reversed', uv[i], uv[(i + 1) % 4])) }] });
+    faces.push({ id: face, name: `${name}.${face}`, sense: 'forward', surface: capSurface(section.bounds, section.z, face, k === 1), loops: [brepOuterLoop(corners.map(j => k ? j : 3 - j).map(i => use(face, ring(k, i), k ? 'forward' : 'reversed', uv[i], uv[(i + 1) % 4])))] });
   }
   const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
   registerTwoGuideLoftDisplay(brep);

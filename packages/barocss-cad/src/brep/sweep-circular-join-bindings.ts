@@ -1,4 +1,4 @@
-import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
+import { curveDomain, evaluateCurve, surfaceDomain, makeCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, dist, addScaled, dotSub } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { geometryScaleMM } from '../numeric-policy.js';
@@ -11,6 +11,8 @@ import { sameSurfaceChart } from './surface-chart-identity.js';
 
 import { chartBinding, circularChartBinding as circularBinding, circularBoundaryDirection, clampedBoundaries, type ChartCurve } from './native-chart-boundary.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+import { isNurbsFace } from './brep-core.js';
+
 export { circularBoundaryDirection } from './native-chart-boundary.js';
 
 function boundAs(actual: Curve | null, expected: Curve | undefined): boolean {
@@ -146,8 +148,7 @@ function coneInteriorChart(surface: Surface, axis: Point, boundary: Curve, round
   if (Math.abs(delta) <= roundoff) return;
   const t = dotSub(boundary.controlPoints[0], start, axis) / delta;
   if (!(t > 0 && t < 1)) return;
-  const curve: Curve = { kind: 'curve', id: 'cone-contact', degree: 2, knots: surface.knotsU,
-    controlPoints: surface.controlPoints.map(([a, b]) => addScaled(a, sub(b, a), t)), weights: surface.weights.map(row => row[0]) };
+  const curve: Curve = makeCurve('cone-contact', 2, surface.knotsU, surface.controlPoints.map(([a, b]) => addScaled(a, sub(b, a), t)), surface.weights.map(row => row[0]));
   return { curve, fixed: v[0] + t * (v[1] - v[0]), domain: u, varying: 'u' };
 }
 
@@ -192,10 +193,10 @@ export function retainCircularFilletContacts(trace: ReturnType<typeof booleanAna
     if (!support || !torus?.torus) return [];
     const kind = support.cone ? 'cone' : 'cylinder';
     const oldSupport = original(support.face, 0, kind === 'cone' ? stock.cones : stock.cylinders), toolBlend = original(torus.face, 1, blends);
-    if (!oldSupport || !toolBlend || toolBlend.surface.kind !== 'surface' || toolBlend.sense === torus.face.sense
+    if (!oldSupport || !toolBlend || !isNurbsFace(toolBlend) || toolBlend.sense === torus.face.sense
       || !sameSurfaceChart(toolBlend.surface, torus.surface)) return [];
     if (support.cone) {
-      if (oldSupport.surface.kind !== 'surface' || oldSupport.sense !== support.face.sense
+      if (!isNurbsFace(oldSupport) || oldSupport.sense !== support.face.sense
         || !sameSurfaceChart(oldSupport.surface, support.surface)) return [];
     } else {
       const old = faceGeometry(oldSupport, extent), current = support.cylinder;

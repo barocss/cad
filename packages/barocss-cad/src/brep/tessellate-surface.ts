@@ -1,7 +1,7 @@
-import { BrepError, type Brep } from './brep-core.js';
+import { BrepError, type Brep, brepGeometry, isForward } from './brep-core.js';
 import { surfaceDomain, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
-import { cross, sub, unit, dist, dist2, clamp } from '../core/vec3.js';
+import { cross, sub, unit, dist, dist2, clamp, clone3 } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { matchesMultiRingPolygonBoundary, matchesPolygonBoundary, turn } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
@@ -452,7 +452,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     atInto(uv[i][0], uv[i][1], _p0);
-    if (dist(_p0, p) > off3) throw new BrepError('GEOMETRY', `tessellation: an edge of face ${face.id} does not lie on its surface`);
+    if (dist(_p0, p) > off3) brepGeometry(`tessellation: an edge of face ${face.id} does not lie on its surface`);
   }
   let area = 0; const outerN = rings[0].length;
   for (let i = 0; i < outerN; i++) { const a = flat(uv[i]), b = flat(uv[(i + 1) % outerN]); area += a[0] * b[1] - b[0] * a[1]; }
@@ -674,7 +674,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     const m = pts.length, mu = (uu[a] + uu[b]) / 2, mv = (vv[a] + vv[b]) / 2, mid: XY = [mu, mv];
     capacity?.check('face-points', face.id, pts.length + 1);
     atInto(mu, mv, _p0);
-    pts.push([_p0[0], _p0[1], _p0[2]]); uv.push(mid); pushVert(m, _p0[0], _p0[1], _p0[2], mu, mv);
+    pts.push(clone3(_p0)); uv.push(mid); pushVert(m, _p0[0], _p0[1], _p0[2], mu, mv);
     adj.forEachIncident(a, b, t => {
       const o = t * 3, v0 = triV[o], v1 = triV[o + 1], v2 = triV[o + 2];
       const i = v0 === a ? 0 : v1 === a ? 1 : 2;
@@ -873,7 +873,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       if (!inside || tooClose) continue;
       if (!locate(px, py)) continue;
       const q: XY = [qu, qv];
-      capacity?.check('face-points', face.id, pts.length + 1); const m = pts.length; atInto(qu, qv, _p0); pts.push([_p0[0], _p0[1], _p0[2]]); uv.push(q); pushVert(m, _p0[0], _p0[1], _p0[2], qu, qv);
+      capacity?.check('face-points', face.id, pts.length + 1); const m = pts.length; atInto(qu, qv, _p0); pts.push(clone3(_p0)); uv.push(q); pushVert(m, _p0[0], _p0[1], _p0[2], qu, qv);
       const t = locT, ot = t * 3, a = triV[ot], b = triV[ot + 1], c = triV[ot + 2]; last = t;
       if (locEdge < 0) {
         capacity?.check('face-triangles', face.id, nTris + 2);
@@ -981,7 +981,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   // as inverted — their signed areas still sum to its area — so the quadrature's domain is the face's, not the snap's.)
   inverted.forEach((q, i) => { if (q) uv[i] = q; });
   // Counter-clockwise in (u, v) is along Su × Sv; wound for the outward normal.
-  const keep = (face.sense === 'forward') !== flip;
+  const keep = (isForward(face)) !== flip;
   const wound = new Array<[number, number, number]>(nTris);
   const outTris: [number, number, number][] = [];
   for (let t = 0; t < nTris; t++) {

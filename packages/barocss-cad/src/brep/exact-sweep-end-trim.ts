@@ -4,14 +4,14 @@ import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric
 import type { Point } from '../types.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
-import { BrepError, checkBrep, type Brep } from './brep-core.js';
+import { BrepError, checkBrep, type Brep, brepGeometry, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export function trimExactSweepEnd(
   brep: Brep, faceName: string, rail: { end: 'inlet' | 'outlet'; axis: Point; length: number; wallPrefix: string },
   plane: { readonly origin: Point; readonly normal: Point },
 ): Brep {
-  const fail = (detail: string): never => { throw new BrepError('GEOMETRY', `Exact paired sweep ${rail.end} replacement: ${detail}`); };
+  const fail = (detail: string): never => { brepGeometry(`Exact paired sweep ${rail.end} replacement: ${detail}`); };
   const size = len(plane.normal);
   if (![...plane.origin, ...plane.normal, size].every(Number.isFinite) || size <= 0 ||
     plane.origin.some(value => Math.abs(value) > CadNumericPolicy.coordinateAbs)) return fail('the reference plane is outside the native modeling range.');
@@ -20,7 +20,7 @@ export function trimExactSweepEnd(
     return fail(`the reference plane must be tilted across the original straight ${rail.end}.`);
 
   const cap = brep.faces.find(face => face.name === faceName)!;
-  if (cap.surface.kind !== 'surface') return fail('the original cap has no planar chart.');
+  if (!isNurbsFace(cap)) return fail('the original cap has no planar chart.');
   const loops = indexById(brep.loops);
   const capLoops = new Set(cap.loops);
   const rimIds = new Set(brep.coedges.filter(use => capLoops.has(use.loop)).map(use => use.edge));
@@ -58,7 +58,7 @@ export function trimExactSweepEnd(
     if (!edge || capLoops.has(use.loop)) return use;
     const wall = byFace.get(loops.get(use.loop)!.face);
     // The replacement is inward. Each shortened edge still lies in its original planar wall chart.
-    if (!use.pcurve || !wall?.name?.startsWith(rail.wallPrefix) || wall.surface.kind !== 'surface')
+    if (!use.pcurve || !wall?.name?.startsWith(rail.wallPrefix) || !isNurbsFace(wall))
       return fail('the moved edges must stay on the original straight walls.');
     const binding = affinePlaneBinding(edge.curve, wall.surface, tolerance);
     if (!binding) return fail('a shortened edge could not bind to its original wall chart.');
@@ -68,7 +68,7 @@ export function trimExactSweepEnd(
   const support = faceGeometry(newCap);
   if (support.kind !== 'plane' || dot(support.n, rail.axis) <= 0 || len(cross(support.n, normal)) > angular ||
     Math.abs(dotSub(support.o, plane.origin, normal)) > tolerance) return fail('the cap could not match the reference plane.');
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 2)
     return fail(`the replacement could not retain both passages${report.issues[0] ? `: ${report.issues[0]}` : '.'}`);
   return result;

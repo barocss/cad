@@ -16,13 +16,15 @@ import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { facetIntegrals } from '../mesh/facet-patch.js';
 import type { FacetPatch } from '../types.js';
-import { cross, dot, sub, dist, dotSub, clamp, len, scale } from '../core/vec3.js';
+import { cross, dot, sub, dist, dotSub, clamp, len, scale, div3, cross2, lenSq } from '../core/vec3.js';
 import { gauss } from '../core/quadrature.js';
 import { balancedQuadraticRule } from './balanced-quadratic-stations.js';
 import { compressedChordRules } from './compressed-edge-stations.js';
 import { accumulateLocalScalar, patchPoint, patchPointPoly, ruledChordRules, spanBases, spans, uSums, uSumsPoly } from './brep-mass-basis.js';
 import { wholePatch, wholePatchTest } from './brep-mass-boundary.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+import { senseSign } from './brep-core.js';
+
 export { wholePatchTest };
 
 type XY = readonly [number, number];
@@ -89,8 +91,8 @@ function inverter(S: Surface) {
   const newton = (a: number, b: number, p: Point): [number, number, number] => {
     for (let it = 0; it < 30; it++) {
       const ha = 1e-7 * (U[1] - U[0]), hb = 1e-7 * (V[1] - V[0]), ia = a + ha <= U[1] ? ha : -ha, ib = b + hb <= V[1] ? hb : -hb;
-      const q = at(a, b), eu = sub(at(a + ia, b), q), ev = sub(at(a, b + ib), q), Su: Point = [eu[0] / ia, eu[1] / ia, eu[2] / ia], Sv: Point = [ev[0] / ib, ev[1] / ib, ev[2] / ib], r = sub(p, q);
-      const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), det = g11 * g22 - g12 * g12;
+      const q = at(a, b), eu = sub(at(a + ia, b), q), ev = sub(at(a, b + ib), q), Su: Point = div3(eu, ia), Sv: Point = div3(ev, ib), r = sub(p, q);
+      const g11 = lenSq(Su), g12 = dot(Su, Sv), g22 = lenSq(Sv), det = g11 * g22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) break;
       const da = (dot(r, Su) * g22 - dot(r, Sv) * g12) / det, db = (g11 * dot(r, Sv) - g12 * dot(r, Su)) / det;
       a = clampR(a + da, U); b = clampR(b + db, V);
@@ -121,7 +123,7 @@ const gaussOf = (n: number) => { let r = rules.get(n); if (!r) rules.set(n, r = 
 function planarIntegrals(brep: Brep, face: BrepFace, n: Point, o: Point, maps: Maps): number[] | null {
   const { loops, coedges, edges } = maps;
   const n0 = n[0], n1 = n[1], n2 = n[2];
-  const e1 = (() => { const a: Point = Math.abs(n0) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = dot(a, n), v: Point = [a[0] - n0 * d, a[1] - n1 * d, a[2] - n2 * d], l = len(v); return [v[0] / l, v[1] / l, v[2] / l] as Point; })();
+  const e1 = (() => { const a: Point = Math.abs(n0) < 0.9 ? [1, 0, 0] : [0, 1, 0], d = dot(a, n), v: Point = [a[0] - n0 * d, a[1] - n1 * d, a[2] - n2 * d], l = len(v); return div3(v, l) as Point; })();
   const e2 = cross(n, e1), I = Array(11).fill(0) as number[];
   const ox = o[0], oy = o[1], oz = o[2], cx = centre[0], cy = centre[1], cz = centre[2];
   const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
@@ -129,7 +131,7 @@ function planarIntegrals(brep: Brep, face: BrepFace, n: Point, o: Point, maps: M
   for (const loopId of face.loops) for (const cid of loops.get(loopId)!.coedges) {
     const co = coedges.get(cid)!, curve = edges.get(co.edge)!.curve, [t0, t1] = curveDomain(curve), d1 = curveD1Evaluator(curve);
     const knots = [t0, ...curve.knots.filter(k => k > t0 && k < t1), t1].filter((k, i, all) => i === 0 || k > all[i - 1]);
-    const sense = co.sense === 'forward' ? 1 : -1, ordinary = balancedQuadraticRule(curve, G12);
+    const sense = senseSign(co.sense), ordinary = balancedQuadraticRule(curve, G12);
     const compressed = compressedChordRules(curve, G12);
     if (!ordinary || compressed === null) return null;
     for (let k = 0; k + 1 < knots.length; k++) {
@@ -178,7 +180,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
   // same field as they do, F·N per triangle: the two agree only summed over a closed surface.)
   const mixed = brep.faces.some(f => f.surface.kind === 'facets') && brep.faces.some(f => f.surface.kind !== 'facets');
   for (const face of brep.faces) {
-    const sign = face.sense === 'forward' ? 1 : -1;
+    const sign = senseSign(face.sense);
     // (A facet face: exact, no tessellation.)
     if (face.surface.kind === 'facets') { if (mixed) facetFieldIntegrals(face.surface, sign, I); else facetIntegrals(face.surface, sign, centre, I); continue; }
     const plane = planar(face.surface);
@@ -407,7 +409,7 @@ function facetFieldIntegrals(f: FacetPatch, sign: 1 | -1, I: number[]): void {
 function boundaryVectorArea(face: BrepFace, maps: Maps, moments: Map<Curve, Point>): Point {
   const out: Point = [0, 0, 0];
   for (const loopId of face.loops) for (const cid of maps.loops.get(loopId)!.coedges) {
-    const co = maps.coedges.get(cid)!, v = curveMoment(maps.edges.get(co.edge)!.curve, moments), sense = co.sense === 'forward' ? 1 : -1;
+    const co = maps.coedges.get(cid)!, v = curveMoment(maps.edges.get(co.edge)!.curve, moments), sense = senseSign(co.sense);
     out[0] += v[0] * sense; out[1] += v[1] * sense; out[2] += v[2] * sense;
   }
   return out;
@@ -425,7 +427,7 @@ function curveMoment(curve: Curve, moments: Map<Curve, Point>): Point {
     const a = knots[k], b = knots[k + 1];
     for (let g = 0; g < G.x.length; g++) {
       const { point: x, derivative: d } = d1(a + (b - a) * G.x[g]), w = (b - a) * G.w[g] / 2;
-      out[0] += (x[1] * d[2] - x[2] * d[1]) * w; out[1] += (x[2] * d[0] - x[0] * d[2]) * w; out[2] += (x[0] * d[1] - x[1] * d[0]) * w;
+      out[0] += (x[1] * d[2] - x[2] * d[1]) * w; out[1] += (x[2] * d[0] - x[0] * d[2]) * w; out[2] += (cross2(x, d)) * w;
     }
   }
   moments.set(curve, out);
@@ -602,7 +604,7 @@ function surfacePoint(s: typeof sink, u: number, v: number, k: number, I: number
   const hu = s.hu, hv = s.hv;
   if (s.analytic) {
     const [du, dv] = s.analytic.partials(u, v);
-    const n0 = du[1] * dv[2] - du[2] * dv[1], n1 = du[2] * dv[0] - du[0] * dv[2], n2 = du[0] * dv[1] - du[1] * dv[0];
+    const n0 = du[1] * dv[2] - du[2] * dv[1], n1 = du[2] * dv[0] - du[0] * dv[2], n2 = cross2(du, dv);
     const p = s.at(u, v);
     accumulateLocalScalar(I, p[0] - centre[0], p[1] - centre[1], p[2] - centre[2], n0, n1, n2, k);
     const a = Math.hypot(n0, n1, n2);
@@ -682,7 +684,7 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnD
     let Su: Point, Sv: Point;
     try { const cu = stencilU(s, c[0]), cv = stencilV(s, c[1]), pu = s.at(cu + s.hu, c[1]), mu = s.at(cu - s.hu, c[1]), pv = s.at(c[0], cv + s.hv), mv = s.at(c[0], cv - s.hv); Su = sub(pu, mu); Sv = sub(pv, mv); } catch { return fail(); }
     Su = [Su[0] / (2 * s.hu), Su[1] / (2 * s.hu), Su[2] / (2 * s.hu)]; Sv = [Sv[0] / (2 * s.hv), Sv[1] / (2 * s.hv), Sv[2] / (2 * s.hv)];
-    const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), det = g11 * g22 - g12 * g12, r1 = dot(Su, dE) * (tq - tp), r2 = dot(Sv, dE) * (tq - tp);
+    const g11 = lenSq(Su), g12 = dot(Su, Sv), g22 = lenSq(Sv), det = g11 * g22 - g12 * g12, r1 = dot(Su, dE) * (tq - tp), r2 = dot(Sv, dE) * (tq - tp);
     if (!(Math.abs(det) > 0)) return fail();
     const d0 = (r1 * g22 - r2 * g12) / det, d1 = (g11 * r2 - g12 * r1) / det;
     stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
@@ -765,7 +767,7 @@ function gaussNewton(s: typeof sink, p: Point, seed: XY): XY | null {
   for (let it = 0; it < 20; it++) {
     const h0 = 1e-7 * (1 + Math.abs(a)), k0 = 1e-7 * (1 + Math.abs(b)), h = a + h0 > s.lu1 ? -h0 : h0, k = b + k0 > s.lv1 ? -k0 : k0, q = at(a, b), qa = at(a + h, b), qb = at(a, b + k);
     const Su: Point = [(qa[0] - q[0]) / h, (qa[1] - q[1]) / h, (qa[2] - q[2]) / h], Sv: Point = [(qb[0] - q[0]) / k, (qb[1] - q[1]) / k, (qb[2] - q[2]) / k], r = sub(p, q);
-    const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), det = g11 * g22 - g12 * g12;
+    const g11 = lenSq(Su), g12 = dot(Su, Sv), g22 = lenSq(Sv), det = g11 * g22 - g12 * g12;
     if (!(Math.abs(det) > 1e-300)) return null;
     const da = (dot(r, Su) * g22 - dot(r, Sv) * g12) / det, db = (g11 * dot(r, Sv) - g12 * dot(r, Su)) / det, a1 = inU(a + da), b1 = inV(b + db);
     const still = Math.abs(a1 - a) < 1e-13 * (1 + Math.abs(a1)) && Math.abs(b1 - b) < 1e-13 * (1 + Math.abs(b1));
@@ -819,7 +821,7 @@ function fromCentre(I: number[]): number[] {
  */
 /** A test of whether a face of `brep` is its surface's whole patch, bounded by the four sides of its domain (D151: exact extremes). */
 function patchIntegrals(face: BrepFace, I: number[]): boolean {
-  const S = face.surface as Surface, sign = face.sense === 'forward' ? 1 : -1, { u: U, v: V } = surfaceDomain(S);
+  const S = face.surface as Surface, sign = senseSign(face.sense), { u: U, v: V } = surfaceDomain(S);
   const rational = S.weights.some(row => row.some(w => w !== 1));
   const gaussOrder = (degree: number) => Math.min(degree <= 5 ? 20 : 32, Math.ceil(5 * degree / 2) + (rational ? 8 : 0));
   const uRule = gaussOf(gaussOrder(S.degreeU));

@@ -3,6 +3,8 @@ import { qualifyNativePlanarLoopV1 } from '../exact-proof/native-planar-loop-qua
 import { exactPoint2, exactPoint2FromXY, exactOrient2, type ExactPoint2 } from '../brep/planar-arrangement.js';
 import type { Point } from '../types.js';
 
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
+
 export type FillFeaturePatternRegion = {
   readonly points: readonly (readonly [number, number])[];
   /** Nonempty straight holes; all boundary rings share the existing 16-vertex allowance. */
@@ -58,7 +60,7 @@ function exactLoop(points: readonly (readonly [number, number])[]): ExactPoint2[
 
 /** Own numeric data and qualify all rings before any placements or tool copies. */
 export function fillCutSnapshot(region: unknown, anchor: unknown, fail: Refuse): { region: FillFeaturePatternRegion; anchor: [number, number] } {
-  if (!region || typeof region !== 'object' || Array.isArray(region)) return fail('INPUT', 'region must be { points } with optional nonempty holes');
+  if (!isPlainRecord(region)) return fail('INPUT', 'region must be { points } with optional nonempty holes');
   const proto = Object.getPrototypeOf(region), descriptors = Object.getOwnPropertyDescriptors(region), keys = Reflect.ownKeys(descriptors);
   if ((proto !== Object.prototype && proto !== null) || !Object.hasOwn(descriptors, 'points') || !('value' in descriptors.points)) return fail('INPUT', 'region needs plain points data');
   for (const key of keys) if (key !== 'points' && key !== 'holes') return fail('INPUT', 'region contains an unknown field');

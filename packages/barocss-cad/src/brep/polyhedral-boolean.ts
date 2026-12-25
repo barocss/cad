@@ -15,7 +15,7 @@
 // Pieces are kept as separate faces (no coplanar merging yet); the result is a valid B-rep. Each piece
 // keeps its input face's persistent name (numbered `#k` when a name is split), and edges are named by
 // their two faces, as for prismatic solids.
-import { buildBrep, checkBrep, lineCurve, BrepError, type Brep } from './brep-core.js';
+import { buildBrep, checkBrep, lineCurve, BrepError, type Brep, brepInput, brepGeometry, coedgeStartVertex, brepSolidBody } from './brep-core.js';
 import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
 import { attachBooleanLineage } from './brep-lineage.js';
 import { arrangementRegions, exactOrient2, exactPoint2, exactToXY, type ExactPoint2 } from './planar-arrangement.js';
@@ -24,6 +24,14 @@ import { nameEdges } from './prismatic-solid.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Point, Surface } from '../types.js';
 import { maxAt, minAt } from '../core/extent.js';
+import { appendToMapArray, indexById } from '../core/kernel-ssot-utils.js';
+
+import { cross } from '../core/vec3.js';
+
+import { makeSurface } from '../core/math.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
+
 /** Twice the area of a triangle of exact points (in floating point), by index into `all`. */
 function triArea2(all: readonly ExactPoint2[], u: readonly [number, number, number]): number {
   const p0 = exactToXY(all[u[0]]), p1 = exactToXY(all[u[1]]), p2 = exactToXY(all[u[2]]);
@@ -38,7 +46,7 @@ const babs = (a: bigint) => a < 0n ? -a : a;
 const bgcd = (a: bigint, b: bigint): bigint => { a = babs(a); b = babs(b); while (b) { const r = a % b; a = b; b = r; } return a; };
 const q = (n: bigint, d = 1n): Q => { if (d < 0n) { n = -n; d = -d; } const g = bgcd(n, d) || 1n; return { n: n / g, d: d / g }; };
 function qf(v: number): Q {
-  if (!Number.isFinite(v)) throw new BrepError('INPUT', 'finite coordinates required');
+  if (!Number.isFinite(v)) brepInput('finite coordinates required');
   const { m, k } = binary64Dyadic(v); return q(m, 1n << BigInt(k));
 }
 const add = (a: Q, b: Q) => q(a.n * b.d + b.n * a.d, a.d * b.d), sub = (a: Q, b: Q) => q(a.n * b.d - b.n * a.d, a.d * b.d);
@@ -72,22 +80,22 @@ interface PFace {
 /** A persistent name without its `#k` piece number(s). */
 export const baseName = (name: string) => name.replace(/(?:#\d+)+$/, '');
 function facesOf(brep: Brep, solid: 0 | 1): PFace[] {
-  const edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c])), loops = new Map(brep.loops.map(l => [l.id, l]));
+  const edges = indexById(brep.edges), coedges = indexById(brep.coedges), loops = indexById(brep.loops);
   const vertices = new Map(brep.vertices.map(v => [v.id, v.point]));
   return brep.faces.map(f => {
     const outer = f.loops.find(l => loops.get(l)!.kind === 'outer')!, ordered = [outer, ...f.loops.filter(l => l !== outer)];
     const points: Point[] = [];
     const rings = ordered.map(lid => loops.get(lid)!.coedges.map(cid => {
       const c = coedges.get(cid)!, e = edges.get(c.edge)!;
-      if (!(e.curve.degree === 1 && e.curve.controlPoints.length === 2)) throw new BrepError('GEOMETRY', `polyhedral Boolean: edge ${e.id} is not straight`);
-      const p = vertices.get(c.sense === 'forward' ? e.vertices[0] : e.vertices[1])!;
+      if (!(e.curve.degree === 1 && e.curve.controlPoints.length === 2)) brepGeometry(`polyhedral Boolean: edge ${e.id} is not straight`);
+      const p = vertices.get(coedgeStartVertex(c, e))!;
       points.push(p);
       return p.map(qf) as V;
     }));
     // Exact Newell normal of the outer loop: points out of the solid (loops run counter-clockwise about it).
     const ring = rings[0], normal = newellNormal(rings);
-    if (!normal) throw new BrepError('GEOMETRY', `polyhedral Boolean: face ${f.id} has no area`);
-    if (normal === 'bent') throw new BrepError('GEOMETRY', `polyhedral Boolean: face ${f.id} is not planar`, undefined, 'NOT_PLANAR_WITHIN_FLOAT');
+    if (!normal) brepGeometry(`polyhedral Boolean: face ${f.id} has no area`);
+    if (normal === 'bent') brepGeometry(`polyhedral Boolean: face ${f.id} is not planar`, undefined, 'NOT_PLANAR_WITHIN_FLOAT');
     const mag = normal.map(x => Math.abs(num(x))), axis = (mag[0] >= mag[1] && mag[0] >= mag[2] ? 0 : mag[1] >= mag[2] ? 1 : 2) as 0 | 1 | 2;
     let i = ((axis + 1) % 3) as 0 | 1 | 2, j = ((axis + 2) % 3) as 0 | 1 | 2; if (sgn(normal[axis]) < 0) [i, j] = [j, i];
     const min: Point = [minAt(points, 0), minAt(points, 1), minAt(points, 2)], max: Point = [maxAt(points, 0), maxAt(points, 1), maxAt(points, 2)];
@@ -212,7 +220,7 @@ function classify(p: V, normal: V, others: PFace[], exactOnly = false): Where {
     }
     if (!degenerate) return crossings % 2 ? 'in' : 'out';
   }
-  throw new BrepError('GEOMETRY', 'polyhedral Boolean: every classification ray was degenerate');
+  brepGeometry('polyhedral Boolean: every classification ray was degenerate');
 }
 
 interface PlanarShell {
@@ -369,9 +377,7 @@ export function booleanPolyhedra(a: Brep, b: Brep, operation: PolyhedralBooleanO
   const opId = options.id ?? `boolean-${operation}`;
   const result = stitch(kept, opId), report = checkBrep(result);
   // Solids that touch only along an edge or at a vertex give a non-manifold result; refuse it plainly.
-  if (!report.valid) throw new BrepError('TOPOLOGY', `polyhedral Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report, undefined, {
-    diagnosticCode: 'NON_MANIFOLD_TANGENT_CONTACT', measured: 0, limit: 1e-6, unit: 'mm', context: { contactKind: 'non-manifold-edge-pinch', minClearanceMM: 1e-6 },
-  });
+  if (!report.valid) throw new BrepError('TOPOLOGY', `polyhedral Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report, undefined, makeDiagnostic('NON_MANIFOLD_TANGENT_CONTACT', undefined, undefined, 0, 1e-6, 'mm', undefined, { contactKind: 'non-manifold-edge-pinch', minClearanceMM: 1e-6 }));
   return attachBooleanLineage(result, a, b, opId, operation);
 }
 
@@ -441,8 +447,7 @@ function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string)
       found = canonicalPts.length;
       canonicalPts.push(pt);
       const ck = cellKey3(cx, cy, cz);
-      const arr = snapGrid.get(ck);
-      if (arr) arr.push(found); else snapGrid.set(ck, [found]);
+      appendToMapArray(snapGrid, ck, found);
     }
     vertexIds.set(k, 'v' + found);
   }
@@ -514,19 +519,19 @@ function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string)
     keyed.forEach(({ fi }, k) => { faceNames[fi] = `${b}#${k + 1}`; });
   }
   const facesOfEdge = new Map<string, number[]>();
-  faceUses.forEach((ls, fi) => ls.flat().forEach(u => { const list = facesOfEdge.get(u.edge); if (list) list.push(fi); else facesOfEdge.set(u.edge, [fi]); }));
+  faceUses.forEach((ls, fi) => ls.flat().forEach(u => { appendToMapArray(facesOfEdge, u.edge, fi); }));
   const edgeList = [...edgeIds.values()].map(e => ({ id: e.id, curve: lineCurve(e.id, points.get(e.v[0])!, points.get(e.v[1])!), vertices: e.v, name: [...new Set((facesOfEdge.get(e.id) ?? []).map(fi => faceNames[fi]))].sort().join('|') }));
   nameEdges(edgeList);
   return buildBrep({ source: { family: 'polyhedral-boolean', id },
     vertices: [...points.entries()].map(([vid2, p]) => ({ id: vid2, point: p })),
     edges: edgeList,
-    bodies: bodies.map(bd => ({ id: bd.id, kind: 'solid' as const, shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true,
+    bodies: bodies.map(bd => (brepSolidBody(bd.id, [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true,
       faces: g.members.map(fi => {
         const surf = planeSurface('p' + fi, activeFaces[fi].normal, loopsOf[fi].flat().map(vnum));
         const analytic = planeDescriptorFromBilinear(surf, 'forward');
         return { id: 'f' + fi, name: faceNames[fi], surface: surf, sense: 'forward' as const, analytic,
           loops: faceUses[fi].map((uses, li) => ({ kind: li === 0 ? 'outer' as const : 'inner' as const, uses })) };
-      }) })) })) });
+      }) }))))) });
 }
 /** The cuts faces fa and fb make in each other: along their planes' line, or along each other's edges when coplanar. */
 function cutPair(fa: PFace, fb: PFace): void {
@@ -569,10 +574,10 @@ function frame(normal: V): { axis: 0 | 1 | 2; i: 0 | 1 | 2; j: 0 | 1 | 2 } {
 function planeSurface(id: string, normal: V, points: Point[]): Surface {
   const n = vnum(normal), ln = Math.hypot(...n), nz: Point = [n[0] / ln, n[1] / ln, n[2] / ln];
   const seed: Point = Math.abs(nz[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const c1: Point = [nz[1] * seed[2] - nz[2] * seed[1], nz[2] * seed[0] - nz[0] * seed[2], nz[0] * seed[1] - nz[1] * seed[0]], l1 = Math.hypot(...c1);
-  const e1: Point = [c1[0] / l1, c1[1] / l1, c1[2] / l1], e2: Point = [nz[1] * e1[2] - nz[2] * e1[1], nz[2] * e1[0] - nz[0] * e1[2], nz[0] * e1[1] - nz[1] * e1[0]];
+  const c1: Point = cross(nz, seed), l1 = Math.hypot(...c1);
+  const e1: Point = [c1[0] / l1, c1[1] / l1, c1[2] / l1], e2: Point = cross(nz, e1);
   const o = points[0], uv = points.map(p => { const d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]]; return [d[0] * e1[0] + d[1] * e1[1] + d[2] * e1[2], d[0] * e2[0] + d[1] * e2[1] + d[2] * e2[2]]; });
   const u0 = minAt(uv, 0), u1 = maxAt(uv, 0), v0 = minAt(uv, 1), v1 = maxAt(uv, 1);
   const at = (u: number, v: number): Point => [o[0] + e1[0] * u + e2[0] * v, o[1] + e1[1] * u + e2[1] * v, o[2] + e1[2] * u + e2[2] * v];
-  return { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], [[1, 1], [1, 1]]);
 }

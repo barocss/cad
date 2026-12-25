@@ -1,8 +1,10 @@
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import type { Part } from '../part/part-model.js';
 import { buildCylindricalWrapNativeSourceAssembly, buildCylindricalWrapNativeBoundAssembly, type CylindricalWrapAssemblyComponent, type CylindricalWrapNativeBoundResult } from './cylindrical-wrap-assembly.js';
 import { continueCylindricalWrapFormalPadMass, certifyCylindricalWrapFormalPadMass, type FormalPadBudgets, type FormalPadRectangle, type CylindricalWrapFormalPadMass } from './cylindrical-wrap-formal-mass.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 export interface CylindricalWrapBoundReferenceOptions {
   readonly id: string; readonly height: number; readonly density: number;
@@ -44,7 +46,7 @@ const FINAL_RECORD_WORK = 128;
 function fail(code: CylindricalWrapBoundReferenceCode, detail: string): never { throw kernelRefusal(SOURCE, code, `Cylindrical wrap bound reference: ${detail}`) as CylindricalWrapBoundReferenceError; }
 export function isCylindricalWrapBoundReferenceError(error: unknown): error is CylindricalWrapBoundReferenceError { try { return isFrom<CylindricalWrapBoundReferenceCode>(error, SOURCE); } catch { return false; } }
 function wrap(code: CylindricalWrapBoundReferenceCode, detail: string): never { return fail(code, detail); }
-const OWN: OwnSnapshotSpec<CylindricalWrapBoundReferenceCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isCylindricalWrapBoundReferenceError };
+const OWN: OwnSnapshotSpec<CylindricalWrapBoundReferenceCode> = standardOwnSpec(fail, isCylindricalWrapBoundReferenceError);
 
 class Ledger {
   maximum = MAX_OPERATIONS;
@@ -96,7 +98,7 @@ function owned<T>(value: unknown, ledger: Ledger): T {
   const copy = ownSnapshot(value, false, OWN); freezeOwned(copy, ledger); return copy as T;
 }
 function optionsMaximum(options: CylindricalWrapBoundReferenceOptions, ledger: Ledger): number {
-  if (!options || typeof options !== 'object' || Array.isArray(options)) fail('INPUT', 'plain owned wrapper options are required');
+  if (!isPlainRecord(options)) fail('INPUT', 'plain owned wrapper options are required');
   const value = options as unknown as Record<string, unknown>;
   ledger.direct(1); const hasMaximum = Object.hasOwn(value, 'maxOperations');
   const fields = hasMaximum ? ['id', 'height', 'density', 'budgets', 'maxOperations'] : ['id', 'height', 'density', 'budgets'];

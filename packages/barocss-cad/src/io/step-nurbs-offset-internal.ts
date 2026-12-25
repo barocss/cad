@@ -1,6 +1,6 @@
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
-import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator, makeSurface } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
 import { cross, len, unit, dist, addScaled } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
@@ -94,7 +94,7 @@ function solveCollocation(knots: number[], rows: readonly (readonly Point[])[]):
     for (let r = c + 1; r < count; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
     [M[c], M[piv]] = [M[piv], M[c]];
     if (!(Math.abs(M[c][c]) > 1e-300)) {
-      throw new BrepError('INPUT', 'STEP: OFFSET_SURFACE NURBS fit is singular (not supported yet)');
+      brepInput('STEP: OFFSET_SURFACE NURBS fit is singular (not supported yet)');
     }
     for (let r = 0; r < count; r++) {
       if (r === c || M[r][c] === 0) continue;
@@ -129,7 +129,7 @@ function offsetPointAt(
     crossVec = cross(d.du, d.dv);
     scaleRef = Math.max(1e-30, len(d.du) * len(d.dv));
     if (!(len(crossVec) > 1e-12 * scaleRef)) {
-      throw new BrepError('INPUT', 'STEP: OFFSET_SURFACE NURBS basis has a singular normal (not supported yet)');
+      brepInput('STEP: OFFSET_SURFACE NURBS basis has a singular normal (not supported yet)');
     }
     const baseAtRequested = evaluateSurfaceD2(surface, u, v).point;
     return addScaled(baseAtRequested, unit(crossVec), distance);
@@ -145,7 +145,7 @@ function verifyNurbsOffsetRegularity(surface: Surface, distance: number, faceLab
     if (err instanceof BrepError) {
       const cleaned = err.message.replace(/^B-rep:\s*/, '').replace(/^CAPABILITY:\s*(?:shell:\s*)?/, '');
       const tagged = cleaned.includes('[OFFSET_FOLDS]') ? cleaned : `[OFFSET_FOLDS] ${cleaned}`;
-      throw new BrepError('INPUT', `STEP: ${tagged} (not supported yet)`);
+      brepInput(`STEP: ${tagged} (not supported yet)`);
     }
     throw err;
   }
@@ -157,15 +157,13 @@ function verifyNurbsOffsetRegularity(surface: Surface, distance: number, faceLab
       const d = evaluateSurfaceD2(surface, u, v);
       const crossLen = len(cross(d.du, d.dv));
       if (!(crossLen > 1e-12 * Math.max(1e-30, len(d.du) * len(d.dv)))) {
-        throw new BrepError('INPUT', `STEP: OFFSET_SURFACE NURBS basis has a singular interior normal (${faceLabel}, not supported yet)`);
+        brepInput(`STEP: OFFSET_SURFACE NURBS basis has a singular interior normal (${faceLabel}, not supported yet)`);
       }
       try {
         const curv = evaluateSurfaceCurvature(surface, u, v);
         for (const kappa of curv.principalCurvaturesPer) {
           if (distance * kappa >= 1 - 1e-6) {
-            throw new BrepError(
-              'INPUT',
-              `STEP: [OFFSET_FOLDS] OFFSET_SURFACE NURBS basis folds over center of curvature on ${faceLabel} (not supported yet)`,
+            brepInput(`STEP: [OFFSET_FOLDS] OFFSET_SURFACE NURBS basis folds over center of curvature on ${faceLabel} (not supported yet)`,
             );
           }
         }
@@ -211,16 +209,7 @@ export function buildNurbsOffsetSurface(
     const stepV = solveCollocation(kv, transposed);
     const controlPoints = stepU.map((_, i) => stepV.map(row => row[i]));
     const weights = controlPoints.map(row => row.map(() => 1));
-    const fitted: Surface = {
-      kind: 'surface',
-      id: `${basisSurface.id}_off`,
-      degreeU: 3,
-      degreeV: 3,
-      knotsU: ku,
-      knotsV: kv,
-      controlPoints,
-      weights,
-    };
+    const fitted: Surface = makeSurface(`${basisSurface.id}_off`, 3, 3, ku, kv, controlPoints, weights);
     const ev = surfaceEvaluator(fitted);
     const rawU = sampleQuarters(gu), rawV = sampleQuarters(gv);
     const pickStride = (arr: readonly number[], maxCount: number) => {
@@ -248,9 +237,7 @@ export function buildNurbsOffsetSurface(
   if (lastFit && targetTolerance !== undefined && lastFit.deviationMM <= targetTolerance * 0.5) {
     return lastFit;
   }
-  throw new BrepError(
-    'INPUT',
-    `STEP: [APPROX_TOLERANCE_NOT_MET] OFFSET_SURFACE NURBS fit on ${faceLabel} exceeded tolerance (deviation ${lastFit?.deviationMM ?? Infinity} mm > target ${target} mm, not supported yet)`,
+  brepInput(`STEP: [APPROX_TOLERANCE_NOT_MET] OFFSET_SURFACE NURBS fit on ${faceLabel} exceeded tolerance (deviation ${lastFit?.deviationMM ?? Infinity} mm > target ${target} mm, not supported yet)`,
   );
 }
 
@@ -270,13 +257,13 @@ export function checkNurbsOffsetBoundary(
   const distToSurface = (p: Point) => closestPointOnSurface(offsetSurface, p, { grid }).distance;
   for (const pt of vertices) {
     if (!(distToSurface(pt) <= limit)) {
-      throw new BrepError('GEOMETRY', `STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`);
+      brepGeometry(`STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`);
     }
   }
   if (unpinnedEnds) {
     for (const pt of unpinnedEnds) {
       if (!(distToSurface(pt) <= limit)) {
-        throw new BrepError('GEOMETRY', `STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`);
+        brepGeometry(`STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`);
       }
     }
   }
@@ -284,7 +271,7 @@ export function checkNurbsOffsetBoundary(
   for (let i = 1; i < 8; i++) {
     const pt = evaluateCurve(curve, t0 + (t1 - t0) * i / 8);
     if (!(distToSurface(pt) <= limit)) {
-      throw new BrepError('GEOMETRY', `STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`);
+      brepGeometry(`STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`);
     }
   }
 }

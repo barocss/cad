@@ -14,17 +14,19 @@ import { resolveSweepAxes } from '../brep/sweep-solid.js';
 //
 // If the path has C0 kinks, zero-tangent cusps, or the resulting B-rep fails strict validation,
 // returns `null` so callers can fall back to the faceted `sweepSolid` builder.
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, lineCurve, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { tryExactClosedPlanarSweep } from '../brep/exact-closed-planar-sweep.js';
 import { assertNoSelfIntersectingRailPoints } from '../brep/rail-validation-internal.js';
 import { assertSweepNoFoldOver } from '../brep/sweep-solid.js';
 import { buildProfileLoop, type ProfileLoop, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { chordParameters, plainBasis, plainFindSpan } from './fit-plain.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, solveDenseLinearMulti, sub, dist, len, len2, add } from '../core/vec3.js';
+import { cross, dot, solveDenseLinearMulti, sub, dist, len, len2, add, div3, dir3, lenSq, clone3 } from '../core/vec3.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface SmoothSweepSolidRequest {
   readonly id?: string;
@@ -75,7 +77,7 @@ const MAX_SURFACE_V_POLES = 16;
 const unit = (a: readonly number[]): Point => {
   const l = len(a);
   if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)');
-  return [a[0] / l, a[1] / l, a[2] / l];
+  return div3(a, l);
 };
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => [
   a[0] + k * b[0],
@@ -90,9 +92,7 @@ const mapPoint = (p: Point, x: Point, y: Point, q: XY): Point => [
   p[2] + q[0] * x[2] + q[1] * y[2],
 ];
 
-const lineCurve3 = (id: string, a: Point, b: Point): Curve => ({
-  kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [a, b], weights: [1, 1],
-});
+const lineCurve3 = (id: string, a: Point, b: Point): Curve => (lineCurve(id, a, b));
 
 /** Solves A x = B via Gaussian elimination with partial pivoting (throws on singular pivot). */
 function solveLinear(A: number[][], B: number[][]): number[][] {
@@ -221,7 +221,7 @@ function splitFrameTrajectory(
   const unpack = (U: readonly number[], P: readonly number[][]): FrameChunk => ({
     degree,
     knots: normalizeKnots(U),
-    cp: P.map(v => [v[0], v[1], v[2]] as Point),
+    cp: P.map(v => clone3(v) as Point),
     cx: P.map(v => [v[3], v[4], v[5]] as Point),
     cy: P.map(v => [v[6], v[7], v[8]] as Point),
   });
@@ -322,7 +322,7 @@ function wallNamesForLoop(prefix: string, pieces: readonly Piece2[], tags: reado
   if (!tags) return pieces.map((_, i) => `${prefix}.side${i}`);
   const counts = new Map<number, number>();
   const seen = new Map<number, number>();
-  for (const pc of pieces) counts.set(pc.srcIndex, (counts.get(pc.srcIndex) ?? 0) + 1);
+  for (const pc of pieces) incMapCount(counts, pc.srcIndex);
   return pieces.map(pc => {
     const k = (seen.get(pc.srcIndex) ?? 0) + 1;
     seen.set(pc.srcIndex, k);
@@ -359,7 +359,7 @@ function hasInteriorKink(path: Curve, t0: number, t1: number): boolean {
   const counts = new Map<number, number>();
   for (const u of path.knots) {
     if (u <= t0 + 1e-12 * span || u >= t1 - 1e-12 * span) continue;
-    counts.set(u, (counts.get(u) ?? 0) + 1);
+    incMapCount(counts, u);
   }
   for (const [u, mult] of counts) {
     if (mult < path.degree) continue;
@@ -434,12 +434,12 @@ function sampleRmfFrames(
   const out: Frame[] = [{ p: pts[0], t: tans[0], x: curX, y: unit(cross(tans[0], curX)) }];
   for (let k = 0; k < totalSteps; k++) {
     const v1 = sub(pts[k + 1], pts[k]);
-    const c1 = dot(v1, v1);
+    const c1 = lenSq(v1);
     if (c1 > 0) {
       const rL = along(curX, -2 / c1 * dot(v1, curX), v1);
       const tL = along(tans[k], -2 / c1 * dot(v1, tans[k]), v1);
       const v2 = sub(tans[k + 1], tL);
-      const c2 = dot(v2, v2);
+      const c2 = lenSq(v2);
       const nextX = c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL;
       // Re-orthogonalize against tans[k+1] to eliminate accumulated drift over long multi-turn spirals.
       curX = unit(sub(nextX, along([0, 0, 0], dot(nextX, tans[k + 1]), tans[k + 1])));
@@ -581,7 +581,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   let turning = 0;
   let prevTan: Point | null = null;
   let maxChordDev = 0;
-  const chordDir: Point | null = isClosed ? null : unit(sub(arcP[arcN], arcP[0]));
+  const chordDir: Point | null = isClosed ? null : dir3(arcP[arcN], arcP[0]);
   for (let k = 0; k <= probeN; k++) {
     const u = k === probeN ? t1 : t0 + (t1 - t0) * k / probeN;
     let d: { point: Point; derivative: Point };
@@ -674,8 +674,8 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     }
 
     // Check mid-span frame orthogonality & unit-length fidelity; refine once if needed.
-    const cX: Curve = { kind: 'curve', id: '_cx', degree: degV, knots: knotsV, controlPoints: CX, weights: CX.map(() => 1) };
-    const cY: Curve = { kind: 'curve', id: '_cy', degree: degV, knots: knotsV, controlPoints: CY, weights: CY.map(() => 1) };
+    const cX: Curve = makeCurve('_cx', degV, knotsV, CX);
+    const cY: Curve = makeCurve('_cy', degV, knotsV, CY);
     let maxFrameErr = 0;
     for (let k = 0; k < M; k++) {
       const vm = (vParams[k] + vParams[k + 1]) / 2;
@@ -768,7 +768,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
         edges.push({
           id: rId,
           name: [sideA, sideB].sort().join('|') + edgeSuffix,
-          curve: { kind: 'curve', id: `${rId}c`, degree: pc.degree, knots: knotsU, controlPoints: poles, weights: [...pc.w] },
+          curve: makeCurve(`${rId}c`, pc.degree, knotsU, poles, [...pc.w]),
           vertices: [vid(s, li, i), vid(s, li, next)],
         });
       }
@@ -794,7 +794,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
         edges.push({
           id: seamId,
           name: [prevWall, currWall].sort().join('|') + (n <= 2 ? `#${i}` : ''),
-          curve: { kind: 'curve', id: `${seamId}c`, degree: ch.degree, knots: [...ch.knots], controlPoints: rail, weights: [...onesV] },
+          curve: makeCurve(`${seamId}c`, ch.degree, [...ch.knots], rail, [...onesV]),
           vertices: [vid(s, li, i), vid(nextS, li, i)],
         });
       }
@@ -816,30 +816,18 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
         });
         const weights: number[][] = pc.w.map(w => Array<number>(nCols).fill(w));
         const faceId = `${id}_f${s}_${li}_${i}`;
-        const surface: Surface = {
-          kind: 'surface',
-          id: `${faceId}s`,
-          degreeU: pc.degree,
-          degreeV: ch.degree,
-          knotsU,
-          knotsV: [...ch.knots],
-          controlPoints: rows,
-          weights,
-        };
+        const surface: Surface = makeSurface(`${faceId}s`, pc.degree, ch.degree, knotsU, [...ch.knots], rows, weights);
         const faceInput: BrepFaceInput = {
           id: faceId,
           name: wallName(s, li, i),
           sense: 'forward',
           surface,
-          loops: [{
-            kind: 'outer',
-            uses: [
-              { edge: rid(s, li, i), sense: 'forward', pcurve: lineCurve3(`${faceId}_pc0`, [0, 0, 0], [1, 0, 0]) },
-              { edge: cid(s, li, next), sense: 'forward', pcurve: lineCurve3(`${faceId}_pc1`, [1, 0, 0], [1, 1, 0]) },
-              { edge: rid(nextS, li, i), sense: 'reversed', pcurve: lineCurve3(`${faceId}_pc2`, [0, 1, 0], [1, 1, 0]) },
-              { edge: cid(s, li, i), sense: 'reversed', pcurve: lineCurve3(`${faceId}_pc3`, [0, 0, 0], [0, 1, 0]) },
-            ],
-          }],
+          loops: [brepOuterLoop([
+              brepUse(rid(s, li, i), 'forward', lineCurve3(`${faceId}_pc0`, [0, 0, 0], [1, 0, 0])),
+              brepUse(cid(s, li, next), 'forward', lineCurve3(`${faceId}_pc1`, [1, 0, 0], [1, 1, 0])),
+              brepUse(rid(nextS, li, i), 'reversed', lineCurve3(`${faceId}_pc2`, [0, 1, 0], [1, 1, 0])),
+              brepUse(cid(s, li, i), 'reversed', lineCurve3(`${faceId}_pc3`, [0, 0, 0], [0, 1, 0])),
+            ])],
         };
         faces.push(faceInput);
         facesByLoop[li].push(faceInput);
@@ -856,33 +844,17 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     const negY0: Point = [-first.y[0], -first.y[1], -first.y[2]];
     const negT0: Point = [-first.t[0], -first.t[1], -first.t[2]];
     // S_start(u, v) = first.p + u * first.x + v * (-first.y)  =>  dS/du x dS/dv = first.x x (-first.y) = -first.t.
-    const startCapSurface: Surface = {
-      kind: 'surface',
-      id: `${id}_start_s`,
-      degreeU: 1,
-      degreeV: 1,
-      knotsU: [uLo, uLo, uHi, uHi],
-      knotsV: [-vHi, -vHi, -vLo, -vLo],
-      controlPoints: [
+    const startCapSurface: Surface = makeSurface(`${id}_start_s`, 1, 1, [uLo, uLo, uHi, uHi], [-vHi, -vHi, -vLo, -vLo], [
         [mapPoint(first.p, first.x, negY0, [uLo, -vHi]), mapPoint(first.p, first.x, negY0, [uLo, -vLo])],
         [mapPoint(first.p, first.x, negY0, [uHi, -vHi]), mapPoint(first.p, first.x, negY0, [uHi, -vLo])],
-      ],
-      weights: [[1, 1], [1, 1]],
-    };
+      ], [[1, 1], [1, 1]]);
     const startCapLoops: BrepLoopInput[] = loopsPieces.map((pcs, li) => {
       const n = pcs.length;
       const uses: BrepLoopInput['uses'][number][] = [];
       for (let k = n - 1; k >= 0; k--) {
         const pc = pcs[k];
-        const pcurve: Curve = {
-          kind: 'curve',
-          id: `${id}_start_pc_${li}_${k}`,
-          degree: pc.degree,
-          knots: [...pc.knots],
-          controlPoints: pc.p.map(q => [q[0], -q[1], 0] as Point),
-          weights: [...pc.w],
-        };
-        uses.push({ edge: rid(0, li, k), sense: 'reversed', pcurve });
+        const pcurve: Curve = makeCurve(`${id}_start_pc_${li}_${k}`, pc.degree, [...pc.knots], pc.p.map(q => [q[0], -q[1], 0] as Point), [...pc.w]);
+        uses.push(brepUse(rid(0, li, k), 'reversed', pcurve));
       }
       return { kind: li === 0 ? 'outer' : 'inner', uses };
     });
@@ -896,33 +868,17 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     });
 
     // S_end(u, v) = last.p + u * last.x + v * last.y  =>  dS/du x dS/dv = last.x x last.y = +last.t.
-    const endCapSurface: Surface = {
-      kind: 'surface',
-      id: `${id}_end_s`,
-      degreeU: 1,
-      degreeV: 1,
-      knotsU: [uLo, uLo, uHi, uHi],
-      knotsV: [vLo, vLo, vHi, vHi],
-      controlPoints: [
+    const endCapSurface: Surface = makeSurface(`${id}_end_s`, 1, 1, [uLo, uLo, uHi, uHi], [vLo, vLo, vHi, vHi], [
         [mapPoint(last.p, last.x, last.y, [uLo, vLo]), mapPoint(last.p, last.x, last.y, [uLo, vHi])],
         [mapPoint(last.p, last.x, last.y, [uHi, vLo]), mapPoint(last.p, last.x, last.y, [uHi, vHi])],
-      ],
-      weights: [[1, 1], [1, 1]],
-    };
+      ], [[1, 1], [1, 1]]);
     const endCapLoops: BrepLoopInput[] = loopsPieces.map((pcs, li) => {
       const n = pcs.length;
       const uses: BrepLoopInput['uses'][number][] = [];
       for (let k = 0; k < n; k++) {
         const pc = pcs[k];
-        const pcurve: Curve = {
-          kind: 'curve',
-          id: `${id}_end_pc_${li}_${k}`,
-          degree: pc.degree,
-          knots: [...pc.knots],
-          controlPoints: pc.p.map(q => [q[0], q[1], 0] as Point),
-          weights: [...pc.w],
-        };
-        uses.push({ edge: rid(K, li, k), sense: 'forward', pcurve });
+        const pcurve: Curve = makeCurve(`${id}_end_pc_${li}_${k}`, pc.degree, [...pc.knots], pc.p.map(q => [q[0], q[1], 0] as Point), [...pc.w]);
+        uses.push(brepUse(rid(K, li, k), 'forward', pcurve));
       }
       return { kind: li === 0 ? 'outer' : 'inner', uses };
     });
@@ -951,7 +907,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       edges,
       bodies: [{ id, kind: 'solid', shells }],
     });
-    const report = checkBrep(brep, { strict: true });
+    const report = checkBrepStrict(brep);
     if (!report.valid) return null;
     return brep;
   } catch {

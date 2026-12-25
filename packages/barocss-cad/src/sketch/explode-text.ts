@@ -2,7 +2,7 @@ import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, dist2 } from '../core/vec3.js';
 
 export type XY2 = readonly [number, number];
 
@@ -67,8 +67,8 @@ function fail(code: string, detail: string): never {
   throw new KernelError(`[${code}] Explode text: ${detail}`);
 }
 
-const sameXY = (a: XY2, b: XY2): boolean => Math.hypot(a[0] - b[0], a[1] - b[1]) <= 1e-12;
-const distXY = (a: XY2, b: XY2): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const sameXY = (a: XY2, b: XY2): boolean => dist2(a, b) <= 1e-12;
+const distXY = (a: XY2, b: XY2): number => dist2(a, b);
 const midXY = (a: XY2, b: XY2): [number, number] => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
 
 function placePoint(p: ExplodeTextPoint, scale: number, origin: XY2, cosA: number, sinA: number): [number, number] {

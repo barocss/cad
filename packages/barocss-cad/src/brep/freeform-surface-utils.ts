@@ -2,11 +2,8 @@
 // for freeform surface completion (Surface Patch, Ruled Surface, Trim/Extend, Boundary Fill).
 // Layer 2 (brep): imports only from core, numeric-policy, nurbs, intersect, and brep siblings.
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
-import {
-  averagedKnots, curveDomain, curveEvaluator, evalBsplineBasisRow, evaluateCurve, evaluateSurface,
-  surfaceD1Into, surfaceDomain, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, cross, dot, len, scale, solveDenseLinearMulti, solveFlatLinear, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
+import { averagedKnots, bsplineBasisDersAtSpan, curveDomain, curveEvaluator, evalBsplineBasisRow, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, solveFlatLinear, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, midpoint3, div3, lenSq, reject3, clone3, lineSeg2 } from '../core/vec3.js';
 import { booleanTolerancesFromBase, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { closestPointOnSurface } from '../nurbs/surfaces/surface-closest.js';
@@ -19,11 +16,7 @@ import {
   type Curve3, type Cylinder, type GFace, type Nurbs, type P3, type Plane, type Surf,
 } from './analytic-surface.js';
 import { analyticCylinder, analyticPlane } from './analytic-descriptor.js';
-import {
-  BrepError, buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
-  type AnalyticSurfaceDescriptor, type Brep, type BrepBuildInput,
-  type BrepFace, type BrepFaceInput,
-} from './brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, isLineCurve, forEachFaceCoedge, brepEdgeMaps, brepGeometry, isForward, checkBrepStrict, brepOuterLoop, brepUse } from './brep-core.js';
 
 export type BrepBodyInput = BrepBuildInput['bodies'][number];
 export type BrepEdgeInput = BrepBuildInput['edges'][number];
@@ -37,7 +30,7 @@ function reverseCopy<T>(arr: readonly T[]): T[] {
 }
 import { circleOf } from './brep-tessellate.js';
 import { curveFaceRegions, intersectSegments, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segAt as segAtAny, segDistance, segReverse, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type { P3, XY, GFace, Surf, Plane, Cylinder, Nurbs, Curve3 };
 
@@ -75,8 +68,7 @@ export function partitionSheetShells(faces: readonly BrepFaceInput[], id: string
   const edgeToFaces = new Map<string, number[]>();
   faces.forEach((f, idx) => {
     for (const lp of f.loops) for (const u of lp.uses) {
-      const arr = edgeToFaces.get(u.edge);
-      if (arr) arr.push(idx); else edgeToFaces.set(u.edge, [idx]);
+      appendToMapArray(edgeToFaces, u.edge, idx);
     }
   });
   const visited = new Uint8Array(faces.length);
@@ -160,62 +152,7 @@ export function bsplineBasisDers(
   maxOrder = 0,
 ): { span: number; ders: number[][] } {
   const span = findKnotSpan(count, degree, u, knots);
-  const ndu: number[][] = Array.from({ length: degree + 1 }, () => new Array<number>(degree + 1).fill(0));
-  const left = new Array<number>(degree + 1).fill(0);
-  const right = new Array<number>(degree + 1).fill(0);
-  ndu[0][0] = 1;
-  for (let j = 1; j <= degree; j++) {
-    left[j] = u - knots[span + 1 - j];
-    right[j] = knots[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      ndu[j][r] = right[r + 1] + left[j - r];
-      const temp = ndu[j][r] !== 0 ? ndu[r][j - 1] / ndu[j][r] : 0;
-      ndu[r][j] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    ndu[j][j] = saved;
-  }
-  const n = Math.min(maxOrder, degree);
-  const ders: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(degree + 1).fill(0));
-  for (let j = 0; j <= degree; j++) ders[0][j] = ndu[j][degree];
-  if (n > 0) {
-    const a: number[][] = [new Array<number>(degree + 1).fill(0), new Array<number>(degree + 1).fill(0)];
-    for (let r = 0; r <= degree; r++) {
-      let s1 = 0;
-      let s2 = 1;
-      a[0][0] = 1;
-      for (let k = 1; k <= n; k++) {
-        let d = 0;
-        const rk = r - k;
-        const pk = degree - k;
-        if (r >= k) {
-          a[s2][0] = a[s1][0] / ndu[pk + 1][rk];
-          d = a[s2][0] * ndu[rk][pk];
-        }
-        const j1 = rk >= -1 ? 1 : -rk;
-        const j2 = r - 1 <= pk ? k - 1 : degree - r;
-        for (let j = j1; j <= j2; j++) {
-          a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][rk + j];
-          d += a[s2][j] * ndu[rk + j][pk];
-        }
-        if (r <= pk) {
-          a[s2][k] = -a[s1][k - 1] / ndu[pk + 1][r];
-          d += a[s2][k] * ndu[r][pk];
-        }
-        ders[k][r] = d;
-        const tmp = s1;
-        s1 = s2;
-        s2 = tmp;
-      }
-    }
-    let factor = degree;
-    for (let k = 1; k <= n; k++) {
-      for (let j = 0; j <= degree; j++) ders[k][j] *= factor;
-      factor *= degree - k;
-    }
-  }
-  return { span, ders };
+  return { span, ders: bsplineBasisDersAtSpan(span, u, degree, knots, maxOrder) };
 }
 
 /** Solve linear system `A * x = b` via partial-pivoted Gaussian elimination. */
@@ -237,7 +174,7 @@ export function surfaceFrameAt(
   const dvSpan = Math.max(1e-6, dom.v[1] - dom.v[0]);
   const d1 = surfaceD1Into(surface);
   const evalD1 = (uu: number, vv: number): { point: Point; su: Point; sv: Point } => {
-    if (d1(uu, vv, _d1)) return { point: [_d1[0], _d1[1], _d1[2]], su: [_d1[3], _d1[4], _d1[5]], sv: [_d1[6], _d1[7], _d1[8]] };
+    if (d1(uu, vv, _d1)) return { point: clone3(_d1), su: [_d1[3], _d1[4], _d1[5]], sv: [_d1[6], _d1[7], _d1[8]] };
     const epsU = 1e-5 * duSpan, epsV = 1e-5 * dvSpan;
     const p = evaluateSurface(surface, uu, vv);
     const u2 = uu + epsU <= dom.u[1] ? uu + epsU : uu - epsU;
@@ -375,7 +312,7 @@ export function fitClampedCurve(
     for (let i = 0; i < count; i++) cps.push([px[i], py[i], pz[i]]);
     cps[0] = points[0];
     cps[count - 1] = points[points.length - 1];
-    const out: Curve = { kind: 'curve', id, degree, knots: interpKnots, controlPoints: cps, weights: new Array(count).fill(1) };
+    const out: Curve = makeCurve(id, degree, interpKnots, cps, new Array(count).fill(1));
     validateCurve(out);
     return out;
   }
@@ -408,7 +345,7 @@ export function fitClampedCurve(
   }
   for (let i = count; i < lsKnots.length; i++) lsKnots[i] = 1;
   const cps = solvePinnedBasisLS(count, degree, lsKnots, null, us.slice(1, -1), points.slice(1, -1), points[0], points[points.length - 1], 1e-9);
-  const out: Curve = { kind: 'curve', id, degree, knots: lsKnots, controlPoints: cps, weights: new Array(count).fill(1) };
+  const out: Curve = makeCurve(id, degree, lsKnots, cps, new Array(count).fill(1));
   validateCurve(out);
   return out;
 }
@@ -438,18 +375,9 @@ export function fitCompanionCurveInRationalBasis(
 
 /** Create an exact 3D plane CurveSegment / Surface bilinear descriptor covering [u0,u1] x [v0,v1]. */
 export function buildPlaneSurface(id: string, o: Point, e1: Point, e2: Point, u0: number, u1: number, v0: number, v1: number): { surface: Surface; analytic: AnalyticSurfaceDescriptor } {
-  const n = unit(cross(e1, e2));
+  const n = unitCross(e1, e2);
   const at = (u: number, v: number): Point => add(o, addScaled(scale(e1, u), e2, v));
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]],
-    weights: [[1, 1], [1, 1]],
-  };
+  const surface: Surface = makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], [[1, 1], [1, 1]]);
   validateSurface(surface);
   return {
     surface,
@@ -519,9 +447,9 @@ export function fitBestPlane(points: readonly Point[]): { origin: Point; normal:
     if (dot(nn, normal) < 0) normal = neg(normal);
   }
   let e1 = eigs[2].vec;
-  e1 = unit(subScaled(e1, normal, dot(e1, normal)));
+  e1 = unit(reject3(e1, normal));
   if (len(e1) <= 1e-12) e1 = canonicalFrame(normal).e1;
-  const e2 = unit(cross(normal, e1));
+  const e2 = unitCross(normal, e1);
   let maxDeviation = 0;
   for (const p of points) maxDeviation = Math.max(maxDeviation, Math.abs(dotSub(p, origin, normal)));
   return { origin, normal, e1, e2, maxDeviation };
@@ -535,7 +463,7 @@ export function curve3FromBrepCurve(c: Curve, forward: boolean): Curve3 {
   const [t0, t1] = curveDomain(c);
   const p = evaluateCurve(c, t0);
   const q = evaluateCurve(c, t1);
-  if (c.degree === 1 && c.controlPoints.length === 2) return forward ? { kind: 'line', p, q } : { kind: 'line', p: q, q: p };
+  if (isLineCurve(c)) return forward ? { kind: 'line', p, q } : { kind: 'line', p: q, q: p };
   const k = circleOf(c);
   if (!k) return { kind: 'param', at: curveEvaluator(c), t0: forward ? t0 : t1, t1: forward ? t1 : t0, src: c };
   const total = k.spans.reduce((s, x) => s + x.phi, 0);
@@ -590,7 +518,7 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
   }
   // Cylinder
   if (k.kind === 'line') {
-    const m = to2(face, scale(add(k.p, k.q), 0.5));
+    const m = to2(face, midpoint3(k.p, k.q));
     return { kind: 'line', a: to2(face, k.p, { p: m }), b: to2(face, k.q, { p: m }), ...tOpt };
   }
   if (k.kind === 'arc') {
@@ -716,9 +644,7 @@ export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3
 
 /** Convert all faces of a `Brep` into `GFace`s (`solid` flag stores tool index 0|1 or tag). */
 export function brepToGFaces(brep: Brep, toolTag: number, tol: number): { face: GFace; brepFace: BrepFace; tool: number }[] {
-  const edgesById = indexById(brep.edges);
-  const loopsById = indexById(brep.loops);
-  const coedgesById = indexById(brep.coedges);
+  const { edges: edgesById, loops: loopsById, coedges: coedgesById } = brepEdgeMaps(brep);
   const out: { face: GFace; brepFace: BrepFace; tool: number }[] = [];
 
   for (const bf of brep.faces) {
@@ -733,7 +659,7 @@ export function brepToGFaces(brep: Brep, toolTag: number, tol: number): { face: 
         if (!ce) continue;
         const edge = edgesById.get(ce.edge);
         if (!edge) continue;
-        const k = curve3FromBrepCurve(edge.curve, ce.sense === 'forward');
+        const k = curve3FromBrepCurve(edge.curve, isForward(ce));
         ring.push(curve3ToSegment2({ surf }, k, tol, edge.name || edge.id));
       }
       if (ring.length) rings.push(ring);
@@ -794,15 +720,15 @@ export function boundedPlaneGFace(
 ): GFace {
   const n = unit(normal);
   const { e1 } = canonicalFrame(n);
-  const e2 = unit(cross(n, e1));
+  const e2 = unitCross(n, e1);
   const surf: Plane = { kind: 'plane', o: origin, n, e1, e2 };
   const s = Math.max(10, halfExtent);
   const p0: XY = [-s, -s], p1: XY = [s, -s], p2: XY = [s, s], p3: XY = [-s, s];
   const outer: CurveSegment2[] = [
-    { kind: 'line', a: p0, b: p1 },
-    { kind: 'line', a: p1, b: p2 },
-    { kind: 'line', a: p2, b: p3 },
-    { kind: 'line', a: p3, b: p0 },
+    lineSeg2(p0, p1),
+    lineSeg2(p1, p2),
+    lineSeg2(p2, p3),
+    lineSeg2(p3, p0),
   ];
   const corners = [p0, p1, p2, p3].map(xy => to3({ surf }, xy));
   const min: P3 = [Infinity, Infinity, Infinity];
@@ -886,7 +812,7 @@ function intervalsOnGFace(f: GFace, k: ParamCarrier, tol: number): [number, numb
       : k.at;
   let seg2: CurveSegment2;
   if (s.kind === 'plane' && k.kind === 'line') {
-    seg2 = { kind: 'line', a: to2(f, at3(lo)), b: to2(f, at3(hi)) };
+    seg2 = lineSeg2(to2(f, at3(lo)), to2(f, at3(hi)));
   } else if (s.kind === 'plane' && k.kind === 'circle') {
     const c = to2(f, k.c);
     const a = to2(f, addScaled(k.c, k.e1, k.r));
@@ -964,7 +890,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
   const ovMid: P3 = [(ovMinX + ovMaxX) * 0.5, (ovMinY + ovMaxY) * 0.5, (ovMinZ + ovMaxZ) * 0.5];
   const ovDiag = Math.hypot(ovMaxX - ovMinX, ovMaxY - ovMinY, ovMaxZ - ovMinZ);
   const lineCuts = (p: P3, d: P3) => {
-    const d2 = dot(d, d);
+    const d2 = lenSq(d);
     const pRef = d2 > 0 ? addScaled(p, d, dotSub(ovMid, p, d) / d2) : p;
     const halfSpan = Math.max(span, d2 > 0 ? ovDiag / Math.sqrt(d2) : span);
     const ia = intervalsOnGFace(fa, { kind: 'line', p: pRef, d, lo: -halfSpan, hi: halfSpan }, tol);
@@ -1022,7 +948,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const C = (A.kind === 'cylinder' ? A : B) as Cylinder;
     const na = dot(P.n, C.a);
     if (Math.abs(na) <= 1e-8) {
-      const m = unit(cross(C.a, P.n));
+      const m = unitCross(C.a, P.n);
       const h = dotSub(P.o, C.c, P.n);
       if (Math.abs(h) > C.r + tol) return;
       const base = addScaled(C.c, P.n, h);
@@ -1142,7 +1068,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const adjPt = atStart ? pts[1] : pts[pts.length - 2];
     const segVec = sub(endPt, adjPt);
     const segLen = len(segVec);
-    const outDir = segLen > 1e-12 ? scale(segVec, 1 / segLen) : null;
+    const outDir = segLen > 1e-12 ? div3(segVec, segLen) : null;
     const reach = Math.max(marchStep * 2.5, 0.5);
     let best: P3 | null = null;
     let bestDist = Infinity;
@@ -1302,7 +1228,7 @@ function rationalArcCurve(id: string, c: P3, uDir: P3, vDir: P3, r: number, swee
     if (i < numArcs - 1) knots.push((i + 1) / numArcs, (i + 1) / numArcs);
   }
   knots.push(1, 1, 1);
-  const out: Curve = { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights: ws };
+  const out: Curve = makeCurve(id, 2, knots, cps, ws);
   validateCurve(out);
   return out;
 }
@@ -1325,7 +1251,7 @@ export function buildCanonicalTopology(
     const found = vHash.findFirstInRadius(p[0], p[1], p[2], mergeTol, k => dist(vertices[k].point, p) <= mergeTol);
     if (found >= 0) return found;
     const idx = vertices.length;
-    vertices.push({ id: `${id}_v${idx}`, point: [p[0], p[1], p[2]], tolerance: mergeTol });
+    vertices.push({ id: `${id}_v${idx}`, point: clone3(p), tolerance: mergeTol });
     vHash.insert(p[0], p[1], p[2], idx);
     return idx;
   };
@@ -1367,7 +1293,7 @@ export function buildCanonicalTopology(
       let bestD = Infinity;
       if (k.kind === 'line') {
         const dVec = sub(k.q, k.p);
-        const l2 = dot(dVec, dVec);
+        const l2 = lenSq(dVec);
         if (l2 > 0) {
           const u = dotSub(vp, k.p, dVec) / l2;
           if (u > 1e-4 && u < 1 - 1e-4) {
@@ -1590,16 +1516,7 @@ export function fitSurfaceForPiece(
     const dv = scale(surf.a, Math.max(1e-4, v1 - v0));
     const uStart = unit(addScaled(scale(surf.e1, Math.cos(th0)), surf.e2, Math.sin(th0)));
     const baseArc = rationalArcCurve(`${id}_arc`, vStart, uStart, cross(surf.a, uStart), surf.r, dTh);
-    const surface: Surface = {
-      kind: 'surface',
-      id,
-      degreeU: 2,
-      degreeV: 1,
-      knotsU: baseArc.knots,
-      knotsV: [0, 0, 1, 1],
-      controlPoints: baseArc.controlPoints.map(p => [p, add(p, dv)]),
-      weights: baseArc.weights.map(w => [w, w]),
-    };
+    const surface: Surface = makeSurface(id, 2, 1, baseArc.knots, [0, 0, 1, 1], baseArc.controlPoints.map(p => [p, add(p, dv)]), baseArc.weights.map(w => [w, w]));
     validateSurface(surface);
     const outward = surf.s * senseOut > 0 ? 1 : -1;
     return {
@@ -1619,7 +1536,7 @@ export function buildSheetBrepFromPieces(
   pieces: readonly SubdividedPiece[],
   tol: number,
 ): Brep {
-  if (!pieces.length) throw new BrepError('GEOMETRY', `${family}: produced no valid sheet faces`);
+  if (!pieces.length) brepGeometry(`${family}: produced no valid sheet faces`);
   const topo = buildCanonicalTopology(id, pieces, tol);
   const usedEdges = new Set<number>();
   const usedVerts = new Set<number>();
@@ -1722,9 +1639,9 @@ export function buildSheetBrepFromPieces(
     tolerance: tol,
   });
   // Raise edge/vertex tolerance slightly if exact trimmed curves show minor numerical surface gap (< strict cap).
-  const strict = checkBrep(brep, { strict: true });
+  const strict = checkBrepStrict(brep);
   if (!strict.valid) {
-    throw new BrepError('GEOMETRY', `${family}: resulting sheet failed strict B-rep check: ${strict.issues[0]}`, strict);
+    brepGeometry(`${family}: resulting sheet failed strict B-rep check: ${strict.issues[0]}`, strict);
   }
   return brep;
 }
@@ -1736,18 +1653,10 @@ export function normalizeBrepEdgeNames(brep: Brep): void {
   const ceById = indexById(brep.coedges);
   for (const f of brep.faces) {
     faceName.set(f.id, f.name ?? f.id);
-    for (const lid of f.loops) {
-      const l = loopById.get(lid);
-      if (!l) continue;
-      for (const cid of l.coedges) {
-        const ce = ceById.get(cid);
-        if (!ce) continue;
-        const arr = edgeToFaces.get(ce.edge);
+    forEachFaceCoedge(f, loopById, ceById, ce => { const arr = edgeToFaces.get(ce.edge);
         const fn = f.name ?? f.id;
         if (arr) arr.push(fn);
-        else edgeToFaces.set(ce.edge, [fn]);
-      }
-    }
+        else edgeToFaces.set(ce.edge, [fn]); });
   }
   const seen = new Map<string, number>();
   for (const f of brep.faces) {
@@ -1802,10 +1711,10 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
     const vb = vertices[b].id;
     const kFwd = `${va}>${vb}`;
     const foundFwd = edgeMap.get(kFwd);
-    if (foundFwd) return { edge: foundFwd.id, sense: 'forward' };
+    if (foundFwd) return brepUse(foundFwd.id, 'forward');
     const kRev = `${vb}>${va}`;
     const foundRev = edgeMap.get(kRev);
-    if (foundRev) return { edge: foundRev.id, sense: 'reversed' };
+    if (foundRev) return brepUse(foundRev.id, 'reversed');
     const eid = `${id}_e${edges.length}`;
     edges.push({
       id: eid,
@@ -1814,7 +1723,7 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
       tolerance: tol,
     });
     edgeMap.set(kFwd, { id: eid, v0: va, v1: vb });
-    return { edge: eid, sense: 'forward' };
+    return brepUse(eid, 'forward');
   };
 
   const addPolyFace = (name: string, idxs: readonly number[]) => {
@@ -1834,9 +1743,9 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
 
     let xAxis = dir3(pts[1], p0);
     if (len(xAxis) < 1e-12) {
-      xAxis = unit(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n));
+      xAxis = unitCross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n);
     }
-    const yAxis = unit(cross(n, xAxis));
+    const yAxis = unitCross(n, xAxis);
 
     let minU = Infinity; let maxU = -Infinity;
     let minV = Infinity; let maxV = -Infinity;
@@ -1868,7 +1777,7 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
       surface,
       analytic,
       sense: 'forward',
-      loops: [{ kind: 'outer', uses }],
+      loops: [brepOuterLoop(uses)],
     });
   };
 
@@ -1879,7 +1788,7 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
 export function solveLinear3D(A: number[][], rhs: readonly Point[], onSingular: () => never): Point[] {
   const solved = solveDenseLinearMulti(A, rhs, 1e-14);
   if (!solved) onSingular();
-  return solved.map(row => [row[0], row[1], row[2]] as Point);
+  return solved.map(row => clone3(row) as Point);
 }
 
 /** Piegl & Tiller global clamped B-spline interpolation of 3D points at given parameters. */
@@ -1892,7 +1801,7 @@ export function fitSplinePoles3D(
   const n = pts.length;
   const p = Math.min(degree, n - 1);
   if (p <= 1) {
-    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => [q[0], q[1], q[2]] as Point) };
+    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => clone3(q) as Point) };
   }
   const knots = averagedKnots(params, p);
   const A = params.map(u => evalBsplineBasisRow(u, p, knots, n));
@@ -1910,14 +1819,7 @@ export function isoCurveFromGrid(
   poles: readonly Point[],
   weights?: readonly number[],
 ): Curve {
-  const c: Curve = {
-    kind: 'curve',
-    id,
-    degree,
-    knots: [...knots],
-    controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point),
-    weights: weights ? [...weights] : poles.map(() => 1),
-  };
+  const c: Curve = makeCurve(id, degree, [...knots], poles.map(p => clone3(p) as Point), weights ? [...weights] : poles.map(() => 1));
   validateCurve(c);
   return c;
 }
@@ -1932,18 +1834,8 @@ export function collectFaceUsesByEdge(
   const map = new Map<string, { face: BrepFace; surface: Surface; edgeForward: boolean }[]>();
   for (const face of brep.faces) {
     const surf = surfaceOfFace(face, label);
-    for (const lid of face.loops) {
-      const loop = loopById.get(lid);
-      if (!loop) continue;
-      for (const cid of loop.coedges) {
-        const ce = ceById.get(cid);
-        if (!ce) continue;
-        const entry = { face, surface: surf, edgeForward: ce.sense === 'forward' };
-        const list = map.get(ce.edge);
-        if (list) list.push(entry);
-        else map.set(ce.edge, [entry]);
-      }
-    }
+    forEachFaceCoedge(face, loopById, ceById, ce => { const entry = { face, surface: surf, edgeForward: isForward(ce) };
+        appendToMapArray(map, ce.edge, entry); });
   }
   return map;
 }

@@ -1,9 +1,11 @@
 import { validateCurve, validateSurface } from '../core/math.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { isFrom, kernelRefusal, KernelError } from '../core/barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { SectionRationalContext, SectionRational } from '../section-rational-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 type R = SectionRational;
 export type NativePositionCode = 'INPUT' | 'SUPPORT' | 'BUDGET';
@@ -26,8 +28,7 @@ const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 
 const FACES = new WeakMap<NativePositionFace, NativePositionContext>();
 function fail(code: NativePositionCode, detail: string, cause?: unknown): never { throw kernelRefusal('native-position-binding', code, `Native position binding: ${detail}`, cause) as NativePositionError; }
 export function isNativePositionError(error: unknown): error is NativePositionError { try { return isFrom<NativePositionCode>(error, 'native-position-binding'); } catch { return false; } }
-function wrap(code: NativePositionCode, detail: string, cause: unknown): never { return fail(code, detail, cause); }
-const OWN: OwnSnapshotSpec<NativePositionCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isNativePositionError };
+const OWN: OwnSnapshotSpec<NativePositionCode> = standardOwnSpec(fail, isNativePositionError);
 function rethrow(error: unknown): never {
   if (isNativePositionError(error)) throw error;
   if (error instanceof KernelError && error.code === 'BUDGET') fail('BUDGET', error.message, error);
@@ -39,7 +40,7 @@ function structure(value: unknown, ctx: NativePositionContext): void {
 }
 function record(input: unknown, fields: readonly string[], ctx: NativePositionContext): Record<string, unknown> {
   const value = ownSnapshot(input, false, OWN);
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'the complete current source fields are required');
+  if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'the complete current source fields are required');
   structure(value, ctx); ctx.check(); return value as Record<string, unknown>;
 }
 function freeze<T>(value: T): T {
@@ -80,7 +81,7 @@ function sourceSurface(input: Surface, ctx: NativePositionContext): Surface {
   ctx.check(); return source;
 }
 function scalar(input: R, ctx: NativePositionContext): R {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('INPUT', 'an exact nonnegative rational bound is required');
+  if (!isPlainRecord(input)) fail('INPUT', 'an exact nonnegative rational bound is required');
   const prototype = Object.getPrototypeOf(input), keys = Reflect.ownKeys(input);
   if ((prototype !== Object.prototype && prototype !== null) || keys.length !== 2 || !keys.includes('n') || !keys.includes('d')) fail('INPUT', 'a rational bound must contain exactly n and d');
   const n = Object.getOwnPropertyDescriptor(input, 'n'), d = Object.getOwnPropertyDescriptor(input, 'd');

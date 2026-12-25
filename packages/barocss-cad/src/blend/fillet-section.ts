@@ -5,11 +5,13 @@
 // lines and circles offset to lines and circles). The tool is the region between the faces and the fillet arc,
 // grown by g outside the corner along the faces' own outward offsets (exact lines and concentric arcs), so no
 // tool face lies on a face of the body and the growth stays on the faces' far side however they curve.
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput, brepGeometry } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { XY } from '../types.js';
-import { len2 } from '../core/vec3.js';
+import { len2, dot2, cross2, sub2, dist2, addScaled2, lerp2 } from '../core/vec3.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type { XY };
 /** A face in the section: a line through p along d (unit), or a circle about c of radius r. */
@@ -53,12 +55,8 @@ export const refuseFillet = (code: FilletRefusal, detail: string, diagnostic?: K
   throw new BrepError(KIND[code] === 'PARAMETER' ? 'INPUT' : 'GEOMETRY', `${KIND[code]}: [${code}] ${detail}`, undefined, undefined, diagnostic);
 };
 
-const dot2 = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
-const cross2 = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
-const at2 = (p: XY, d: XY, k: number): XY => [p[0] + d[0] * k, p[1] + d[1] * k];
-const sub2 = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
+const at2 = (p: XY, d: XY, k: number): XY => addScaled2(p, d, k);
 const unit2 = (v: XY): XY => { const l = len2(v); return [v[0] / l, v[1] / l]; };
-const dist2 = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 /** +1 when the side's outward normal at X points away from its circle's centre, −1 towards it; 0 for a line. */
 function outwardOf(s: SectionSide, X: XY): number {
@@ -124,14 +122,7 @@ function pointAtDistance(X: XY, s: SectionSide, d: number, name: string, faceInd
   const { c, r } = s.curve;
   const maxArc = 0.5 * Math.PI * r;
   if (!(d < maxArc - 1e-9 * r)) {
-    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: chamfer distance ${+d.toFixed(6)} mm exceeds quarter-arc curvature limit ${+maxArc.toFixed(6)} mm on face ${faceIndex}`, {
-      diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
-      entityIds: [name],
-      measured: d,
-      limit: maxArc,
-      unit: 'mm',
-      recoveryHint: 'Use a smaller chamfer distance along the curved face.',
-    });
+    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: chamfer distance ${+d.toFixed(6)} mm exceeds quarter-arc curvature limit ${+maxArc.toFixed(6)} mm on face ${faceIndex}`, makeDiagnostic('RADIUS_EXCEEDS_CURVATURE', [name], 'Use a smaller chamfer distance along the curved face.', d, maxArc, 'mm'));
   }
   const ux = X[0] - c[0], uy = X[1] - c[1];
   const dir = Math.sign(cross2([ux, uy], s.w)) || 1;
@@ -153,13 +144,7 @@ export function chamferSection(X: XY, s1: SectionSide, s2: SectionSide, d1: numb
   const n1 = normalAt(s1, tau1, T1), n2 = normalAt(s2, tau2, T2);
   const tol = 1e-9 * Math.max(1, scale);
   if (dist2(T1, T2) <= tol || dot2(sub2(T2, T1), n1) * sigma <= tol || dot2(sub2(T1, T2), n2) * sigma <= tol) {
-    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: chamfer (${+d1.toFixed(6)}, ${+d2.toFixed(6)}) mm cannot form a valid bevel across the curved corner`, {
-      diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
-      entityIds: [name],
-      measured: Math.max(d1, d2),
-      unit: 'mm',
-      recoveryHint: 'Use a smaller chamfer distance so the bevel enters both faces cleanly.',
-    });
+    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: chamfer (${+d1.toFixed(6)}, ${+d2.toFixed(6)}) mm cannot form a valid bevel across the curved corner`, makeDiagnostic('RADIUS_EXCEEDS_CURVATURE', [name], 'Use a smaller chamfer distance so the bevel enters both faces cleanly.', Math.max(d1, d2), undefined, 'mm'));
   }
   for (let k = 0; k < 2; k++) { const curve = sides[k].curve; if (curve.kind === 'circle' && taus[k] * -sigma < 0) g = Math.min(g, curve.r / 2); }
   let O: XY | null = null, g1: SectionCurve | null = null, g2: SectionCurve | null = null;
@@ -168,7 +153,7 @@ export function chamferSection(X: XY, s1: SectionSide, s2: SectionSide, d1: numb
     O = g1 && g2 ? nearest(meet(g1, g2), X) : null;
     if (!O) g /= 2;
   }
-  if (!O) throw new BrepError('GEOMETRY', `edge ${name}: the chamfer tool's grown corner was not found`);
+  if (!O) brepGeometry(`edge ${name}: the chamfer tool's grown corner was not found`);
   const T1o = at2(T1, n1, -sigma * g), T2o = at2(T2, n2, -sigma * g);
   const profile: ProfileSegmentInput[] = [
     { kind: 'line', start: T1 }, along(g1!, T1o, O), along(g2!, O, T2o), { kind: 'line', start: T2o },
@@ -188,25 +173,12 @@ export function filletSection(X: XY, s1: SectionSide, s2: SectionSide, r: number
   const o1 = offsetCurve(s1, tau1, sigma * r), o2 = offsetCurve(s2, tau2, sigma * r);
   for (const [k, o] of [o1, o2].entries()) if (!o) {
     const c = sides[k].curve as Extract<SectionCurve, { kind: 'circle' }>;
-    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: a fillet of ${r} mm does not fit inside the ${+c.r.toFixed(6)} mm radius of face ${k + 1}`, {
-      diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
-      entityIds: [name],
-      measured: r,
-      limit: c.r,
-      unit: 'mm',
-      recoveryHint: 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.',
-    });
+    refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: a fillet of ${r} mm does not fit inside the ${+c.r.toFixed(6)} mm radius of face ${k + 1}`, makeDiagnostic('RADIUS_EXCEEDS_CURVATURE', [name], 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.', r, c.r, 'mm'));
   }
   // Of the centres, those whose contacts lie ahead of X on both faces; the nearest.
   const tol = 1e-9 * scale, ahead = (C: XY) => sides.every(s => dot2(sub2(footOn(s.curve, C), X), s.w) > -tol);
   const C = nearest(meet(o1!, o2!).filter(ahead), X);
-  if (!C) refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: no ball of ${r} mm touches both faces at this edge`, {
-    diagnosticCode: 'RADIUS_EXCEEDS_CURVATURE',
-    entityIds: [name],
-    measured: r,
-    unit: 'mm',
-    recoveryHint: 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.',
-  });
+  if (!C) refuseFillet('RADIUS_EXCEEDS_CURVATURE', `edge ${name}: no ball of ${r} mm touches both faces at this edge`, makeDiagnostic('RADIUS_EXCEEDS_CURVATURE', [name], 'A fillet inside a curved face must be smaller than that face’s radius. Use a smaller radius.', r, undefined, 'mm'));
   const T1 = footOn(s1.curve, C!), T2 = footOn(s2.curve, C!);
   // The growth, outside the corner: no circle shrunk past half its radius.
   for (const [k, s] of sides.entries()) if (s.curve.kind === 'circle' && taus[k] * -sigma < 0) g = Math.min(g, s.curve.r / 2);
@@ -216,7 +188,7 @@ export function filletSection(X: XY, s1: SectionSide, s2: SectionSide, r: number
     O = g1 && g2 ? nearest(meet(g1, g2), X) : null;
     if (!O) g /= 2;
   }
-  if (!O) throw new BrepError('GEOMETRY', `edge ${name}: the fillet tool's grown corner was not found`);
+  if (!O) brepGeometry(`edge ${name}: the fillet tool's grown corner was not found`);
   const T1o = at2(T1, normalAt(s1, tau1, T1), -sigma * g), T2o = at2(T2, normalAt(s2, tau2, T2), -sigma * g);
   // The fillet arc from T2 back to T1, the way past X's side.
   const ang = (p: XY) => Math.atan2(p[1] - C![1], p[0] - C![0]), TAU = 2 * Math.PI;
@@ -249,20 +221,16 @@ export function g2PlanarFilletSection(
     refuseFillet(
       'G2_FILLET_UNSUPPORTED_TOPOLOGY',
       `edge ${name}: G2 curvature-continuous fillet section requires planar-planar straight edges`,
-      {
-        diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
-        entityIds: [name],
-        recoveryHint: 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.',
-      },
+      makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', [name], 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.'),
     );
   }
   if (!Number.isFinite(tension) || !(tension > 0 && tension < 1)) {
-    throw new BrepError('INPUT', `PARAMETER: a G2 section's tension must lie between 0 and 1 (not ${tension})`);
+    brepInput(`PARAMETER: a G2 section's tension must lie between 0 and 1 (not ${tension})`);
   }
   const base = filletSection(X, s1, s2, r, g, name, scale);
   const [T1, T2] = base.contacts;
-  const P1: XY = [T1[0] + (X[0] - T1[0]) * tension, T1[1] + (X[1] - T1[1]) * tension];
-  const P3: XY = [T2[0] + (X[0] - T2[0]) * tension, T2[1] + (X[1] - T2[1]) * tension];
+  const P1: XY = lerp2(T1, X, tension);
+  const P3: XY = lerp2(T2, X, tension);
   const profile: ProfileSegmentInput[] = [
     ...base.profile.slice(0, 4),
     {

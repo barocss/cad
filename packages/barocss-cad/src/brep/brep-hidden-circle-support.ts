@@ -4,7 +4,7 @@ import type { Brep, BrepEdge } from './brep-core.js';
 // Conservative, coefficient-checked circular silhouettes. Existing curve/surface recognizers
 // propose a carrier; this optional HLR path independently checks its complete rational net.
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, len, scale, sub, unit, dist, subScaled, dotSub } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, subScaled, dotSub, unitCross } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { BrepFace } from './brep-core.js';
 import { faceGeometry } from './analytic-boolean.js';
@@ -59,7 +59,7 @@ export function circleSilhouetteSupport(toward: Point): CircleSilhouetteSupport 
           controlPoints: S.controlPoints.map(row => row[0]), weights: S.weights.map(row => row[0]) });
         const delta = sub(S.controlPoints[0][1], S.controlPoints[0][0]);
         let valid = !!base && len(delta) > 0 && len(cross(unit(delta), geometry.a)) <= ANGULAR
-          && len(cross(unit(cross(base.e1, base.e2)), geometry.a)) <= ANGULAR;
+          && len(cross(unitCross(base.e1, base.e2), geometry.a)) <= ANGULAR;
         for (let i = 0; i < S.controlPoints.length && valid; i++)
           if (dist(sub(S.controlPoints[i][1], S.controlPoints[i][0]), delta) > eps
             || Math.abs(S.weights[i][1] - S.weights[i][0]) > ANGULAR * Math.max(1, Math.abs(S.weights[i][0]))) valid = false;
@@ -118,7 +118,7 @@ function quadraticSpans(curve: Curve): boolean {
 function checkedCircle(curve: Curve): Circle | null {
   if (!quadraticSpans(curve)) return null;
   const c = circleOf(curve); if (!c || !(c.r > 0)) return null;
-  const eps = roundoff(curve.controlPoints, c.r), n = unit(cross(c.e1, c.e2));
+  const eps = roundoff(curve.controlPoints, c.r), n = unitCross(c.e1, c.e2);
   // At unresolved coordinate/radius ratios, preserve the existing generic route.
   if (eps > c.r * 1e-6) return null;
   for (let i = 0; i < curve.controlPoints.length; i += 2) {
@@ -149,7 +149,7 @@ function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Toru
     for (let j = 0; j < profileCount; j++) { profilePoints.push(point(0, j)); profileWeights.push(weight(0, j) / firstWeight); }
     const angular = circle({ kind: 'curve', id: 'angular', degree: 2, knots: axis ? S.knotsV : S.knotsU, controlPoints: angularPoints, weights: angularWeights });
     const profile = circle({ kind: 'curve', id: 'profile', degree: 2, knots: axis ? S.knotsU : S.knotsV, controlPoints: profilePoints, weights: profileWeights });
-    if (!angular || !profile || len(cross(unit(cross(angular.e1, angular.e2)), R.a)) > ANGULAR || Math.abs(profile.r - minor) > eps) continue;
+    if (!angular || !profile || len(cross(unitCross(angular.e1, angular.e2), R.a)) > ANGULAR || Math.abs(profile.r - minor) > eps) continue;
     const d0 = sub(point(0, 0), center), h0 = dot(d0, R.a), radial0 = subScaled(d0, R.a, h0), rho0 = len(radial0), E = unit(radial0);
     if (!(rho0 > 0) || dist(profile.c, [center[0] + major * E[0], center[1] + major * E[1], center[2] + major * E[2]]) > eps) continue;
     let valid = true;
@@ -172,7 +172,7 @@ function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Toru
   return null;
 }
 function tangentCircle(c: Circle, g: Support, toward: Point): boolean {
-  const n = unit(cross(c.e1, c.e2)), eps = roundoff([c.c], c.r);
+  const n = unitCross(c.e1, c.e2), eps = roundoff([c.c], c.r);
   if (g.kind === 'plane') return Math.abs(dotSub(c.c, g.o, g.n)) <= eps && Math.abs(dot(c.e1, g.n)) <= ANGULAR && Math.abs(dot(c.e2, g.n)) <= ANGULAR && Math.abs(dot(g.n, toward)) <= ANGULAR;
   if (g.kind === 'cylinder') return len(cross(n, g.a)) <= ANGULAR && len(cross(sub(c.c, g.c), g.a)) <= eps && Math.abs(c.r - g.r) <= eps && len(cross(toward, g.a)) <= ANGULAR;
   if (g.kind !== 'torus') return false;
@@ -195,7 +195,7 @@ function tangentCircle(c: Circle, g: Support, toward: Point): boolean {
  */
 function outerEquator(c: Circle, g: Support, toward: Point): boolean {
   if (g.kind !== 'torus') return false;
-  const n = unit(cross(c.e1, c.e2)), d = sub(c.c, g.center), height = dot(d, g.axis);
+  const n = unitCross(c.e1, c.e2), d = sub(c.c, g.center), height = dot(d, g.axis);
   const error = 8192 * Number.EPSILON * Math.max(g.major, g.minor, c.r);
   return len(cross(n, g.axis)) <= ANGULAR && len(cross(toward, g.axis)) <= ANGULAR
     && Math.abs(height) <= error && dist(d, scale(g.axis, height)) <= error && Math.abs(c.r - g.major - g.minor) <= error;

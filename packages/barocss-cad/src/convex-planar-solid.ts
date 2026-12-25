@@ -4,6 +4,8 @@ import type { Point } from './types.js';
 import type { SectionFraction } from './section-rational-internal.js';
 import { check, id, record, same, SolidSnapshotLedger, SolidProof, ConvexPlanarSolidError } from './convex-planar-solid-proof-internal.js';
 import type { ExactPointData } from './convex-planar-solid-proof-internal.js';
+import { isFiniteNum } from './core/kernel-ssot-utils.js';
+
 export { ConvexPlanarSolidError, ConvexPlanarSolidDiagnosticCode } from './convex-planar-solid-proof-internal.js';
 
 export interface ConvexPlanarSolidAsset { sourceId: string; face: ConvexPlanarFaceResult }
@@ -160,7 +162,7 @@ export function classifyConvexPlanarSolidPoints(input: ConvexPlanarSolidResult, 
   return guarded(() => {
     const ledger = new SolidSnapshotLedger(), proof = new SolidProof(), owned = ledger.copy({ input, points, options }, true), settings = record(owned.options, ['maximumHalfspacePredicates']);
     check(Number.isInteger(settings.maximumHalfspacePredicates) && (settings.maximumHalfspacePredicates as number) >= 1 && (settings.maximumHalfspacePredicates as number) <= 768, 'BUDGET', 'Query predicate ceiling1..768 required');
-    const query = array(owned.points, 0, 64).map(p => { check(Array.isArray(p) && p.length === 3 && p.every(v => typeof v === 'number' && Number.isFinite(v)), 'INPUT', 'Finite XYZ query tuple required'); return p as Point; });
+    const query = array(owned.points, 0, 64).map(p => { check(Array.isArray(p) && p.length === 3 && p.every(v => isFiniteNum(v)), 'INPUT', 'Finite XYZ query tuple required'); return p as Point; });
     const request = record(record(owned.input, FIELDS).request, ['assets', 'edgePairs', 'options']);
     check(query.length * array(request.assets, 4, 12).length <= (settings.maximumHalfspacePredicates as number), 'BUDGET', 'Batch support work exceeds requested ceiling before reconstruction');
     const result = reconstruct(owned.input, ledger, proof), r = proof.rational;

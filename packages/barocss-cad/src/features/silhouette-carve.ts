@@ -5,19 +5,14 @@
 // #3559 Cubic Bézier / NURBS edges) is extruded symmetrically through the shared 3D bounding volume and
 // intersected via exact analytic/NURBS B-Rep Booleans, with optional center auto-alignment, explainable
 // non-overlap `KernelDiagnostic` refusals, and resilient "Soft Carve" ridge-edge filleting.
-import {
-  BrepError,
-  checkBrep,
-  type Brep,
-  type BrepCheckReport,
-} from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepCheckReport, brepInput, brepGeometry, checkBrepStrict } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { brepSignedVolumeFast } from '../brep/solid-mass.js';
 import { filletEdgesResilient, healPostBooleanFilletChains } from '../blend/rollover-fillet.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, makeCurve } from '../core/math.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dot2, clone3 } from '../core/vec3.js';
 import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, XY } from '../types.js';
@@ -30,6 +25,8 @@ import {
 import { interpolateCurvePlain, type PlainPoint } from './fit-plain.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type NamedViewPlane = 'xy' | 'xz' | 'yz' | 'front' | 'side' | 'right' | 'top';
 
@@ -179,35 +176,21 @@ function resolveViewPlane(plane: NamedViewPlane | SilhouetteViewPlane, label: st
   if (typeof plane === 'string') {
     const std = STANDARD_VIEW_FRAMES[plane];
     if (!std) {
-      throw new BrepError('INPUT', `${label}: unknown view plane "${plane}"`, undefined, undefined, {
-        diagnosticCode: 'INVALID_VIEW_PLANE',
-        entityIds: [label],
-        recoveryHint: 'Use "front", "side", "top", "xz", "yz", "xy", or an explicit { origin, normal, xAxis } plane.',
-      });
+      brepInput(`${label}: unknown view plane "${plane}"`, undefined, undefined, makeDiagnostic('INVALID_VIEW_PLANE', [label], 'Use "front", "side", "top", "xz", "yz", "xy", or an explicit { origin, normal, xAxis } plane.'));
     }
     return std;
   }
   if (!plane || typeof plane !== 'object' || !isFinitePoint3(plane.origin) || !isFinitePoint3(plane.normal) || !isFinitePoint3(plane.xAxis)) {
-    throw new BrepError('INPUT', `${label}: plane requires finite 3D origin, normal, and xAxis`, undefined, undefined, {
-      diagnosticCode: 'INVALID_VIEW_PLANE',
-      entityIds: [label],
-      recoveryHint: 'Provide finite [x, y, z] vectors for plane.origin, plane.normal, and plane.xAxis.',
-    });
+    brepInput(`${label}: plane requires finite 3D origin, normal, and xAxis`, undefined, undefined, makeDiagnostic('INVALID_VIEW_PLANE', [label], 'Provide finite [x, y, z] vectors for plane.origin, plane.normal, and plane.xAxis.'));
   }
   const nLen = len(plane.normal);
   if (!(nLen > 1e-12)) {
-    throw new BrepError('INPUT', `${label}: plane normal cannot be zero`, undefined, undefined, {
-      diagnosticCode: 'INVALID_VIEW_PLANE',
-      entityIds: [label],
-    });
+    brepInput(`${label}: plane normal cannot be zero`, undefined, undefined, makeDiagnostic('INVALID_VIEW_PLANE', [label]));
   }
   const normal = cleanUnit3(plane.normal);
   const projX = subScaled(plane.xAxis, normal, dot(plane.xAxis, normal));
   if (!(len(projX) > 1e-9)) {
-    throw new BrepError('INPUT', `${label}: plane xAxis must not be collinear with plane normal`, undefined, undefined, {
-      diagnosticCode: 'INVALID_VIEW_PLANE',
-      entityIds: [label],
-    });
+    brepInput(`${label}: plane xAxis must not be collinear with plane normal`, undefined, undefined, makeDiagnostic('INVALID_VIEW_PLANE', [label]));
   }
   const xAxis = cleanUnit3(projX);
   const yAxis = cleanUnit3(cross(normal, xAxis));
@@ -379,7 +362,7 @@ function scaleBrepAboutCenter(brep: Brep, center: Point, factor: number): Brep {
 }
 
 function isValidSolidBrep(brep: Brep): boolean {
-  return brep.bodies.length > 0 && brep.faces.length > 0 && checkBrep(brep, { strict: true }).valid;
+  return brep.bodies.length > 0 && brep.faces.length > 0 && checkBrepStrict(brep).valid;
 }
 
 /**
@@ -391,7 +374,7 @@ function intersectCarvePair(a: Brep, b: Brep, bCenter: Point, id: string): Brep 
   let firstError: unknown = null;
   try {
     const exact = booleanAnalytic(a, b, 'intersection', { id });
-    if (exact.bodies.length === 0 || exact.faces.length === 0 || checkBrep(exact, { strict: true }).valid) {
+    if (exact.bodies.length === 0 || exact.faces.length === 0 || checkBrepStrict(exact).valid) {
       return exact;
     }
     firstError = new BrepError('GEOMETRY', 'carveSolidFromViews: intersection failed strict manifold check');
@@ -435,7 +418,7 @@ function intersectCarveSolids(
       const first = booleanAnalytic(viewSolids[i0], viewSolids[i1], 'intersection', { id: `${opId}_01` });
       if (first.bodies.length === 0 || first.faces.length === 0) return first;
       const second = booleanAnalytic(first, viewSolids[i2], 'intersection', { id: opId });
-      if (second.bodies.length === 0 || second.faces.length === 0 || checkBrep(second, { strict: true }).valid) {
+      if (second.bodies.length === 0 || second.faces.length === 0 || checkBrepStrict(second).valid) {
         return second;
       }
     } catch (err) {
@@ -679,26 +662,18 @@ export function carveSolidFromViews(
   options: CarveViewsOptions = {},
 ): CarveViewsResult {
   if (!Array.isArray(views) || views.length < 2 || views.length > 3) {
-    throw new BrepError(
-      'INPUT',
-      `carveSolidFromViews requires 2 or 3 directional silhouette views (got ${Array.isArray(views) ? views.length : 0})`,
+    brepInput(`carveSolidFromViews requires 2 or 3 directional silhouette views (got ${Array.isArray(views) ? views.length : 0})`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'INVALID_VIEW_COUNT',
-        recoveryHint: 'Provide 2 (e.g. Front + Side) or 3 (Front + Side + Top) closed directional sketch profiles.',
-      },
+      makeDiagnostic('INVALID_VIEW_COUNT', undefined, 'Provide 2 (e.g. Front + Side) or 3 (Front + Side + Top) closed directional sketch profiles.'),
     );
   }
   const opId = options.id ?? 'carve';
   if (options.softFilletRadius !== undefined && !(Number.isFinite(options.softFilletRadius) && options.softFilletRadius >= 0)) {
-    throw new BrepError('INPUT', `carveSolidFromViews: softFilletRadius must be a finite number >= 0 (got ${options.softFilletRadius})`, undefined, undefined, {
-      diagnosticCode: 'INVALID_RADIUS',
-      unit: 'mm',
-    });
+    brepInput(`carveSolidFromViews: softFilletRadius must be a finite number >= 0 (got ${options.softFilletRadius})`, undefined, undefined, makeDiagnostic('INVALID_RADIUS', undefined, undefined, undefined, undefined, 'mm'));
   }
   if (options.extrusionMarginMM !== undefined && !(Number.isFinite(options.extrusionMarginMM) && options.extrusionMarginMM > 0)) {
-    throw new BrepError('INPUT', `carveSolidFromViews: extrusionMarginMM must be a positive finite number (got ${options.extrusionMarginMM})`);
+    brepInput(`carveSolidFromViews: extrusionMarginMM must be a positive finite number (got ${options.extrusionMarginMM})`);
   }
 
   // 1. Validate frames, build exact 2D profile loops (Lines, Arcs, Circles, #3559 Cubic Bézier / NURBS).
@@ -730,16 +705,10 @@ export function carveSolidFromViews(
     for (let j = i + 1; j < prepared.length; j++) {
       const cr = cross(prepared[i].frame.normal, prepared[j].frame.normal);
       if (len(cr) <= COLLINEAR_CROSS_EPS) {
-        throw new BrepError(
-          'INPUT',
-          `carveSolidFromViews: views "${prepared[i].id}" and "${prepared[j].id}" have parallel normals and cannot carve each other`,
+        brepInput(`carveSolidFromViews: views "${prepared[i].id}" and "${prepared[j].id}" have parallel normals and cannot carve each other`,
           undefined,
           undefined,
-          {
-            diagnosticCode: 'COLLINEAR_VIEW_PLANES',
-            entityIds: [prepared[i].id, prepared[j].id],
-            recoveryHint: 'Use distinct non-parallel view planes such as Front (XZ), Side (YZ), and Top (XY).',
-          },
+          makeDiagnostic('COLLINEAR_VIEW_PLANES', [prepared[i].id, prepared[j].id], 'Use distinct non-parallel view planes such as Front (XZ), Side (YZ), and Top (XY).'),
         );
       }
     }
@@ -760,18 +729,10 @@ export function carveSolidFromViews(
       if (overlapHi <= overlapLo + OVERLAP_EPS_MM) {
         const gap = Math.max(0, overlapLo - overlapHi);
         const axisName = axisDisplayName(sharedAxis);
-        throw new BrepError(
-          'GEOMETRY',
-          `carveSolidFromViews: views "${alignedViews[i].id}" and "${alignedViews[j].id}" have zero overlap along shared ${axisName} axis ([${intA.min.toFixed(2)}, ${intA.max.toFixed(2)}] mm vs [${intB.min.toFixed(2)}, ${intB.max.toFixed(2)}] mm, gap ${gap.toFixed(2)} mm)`,
+        brepGeometry(`carveSolidFromViews: views "${alignedViews[i].id}" and "${alignedViews[j].id}" have zero overlap along shared ${axisName} axis ([${intA.min.toFixed(2)}, ${intA.max.toFixed(2)}] mm vs [${intB.min.toFixed(2)}, ${intB.max.toFixed(2)}] mm, gap ${gap.toFixed(2)} mm)`,
           undefined,
           undefined,
-          {
-            diagnosticCode: 'SILHOUETTE_NO_OVERLAP',
-            entityIds: [alignedViews[i].id, alignedViews[j].id],
-            measured: gap,
-            unit: 'mm',
-            recoveryHint: `Enable autoAlignCenters: true or move "${alignedViews[i].id}" / "${alignedViews[j].id}" so their ${axisName}-axis ranges overlap.`,
-          },
+          makeDiagnostic('SILHOUETTE_NO_OVERLAP', [alignedViews[i].id, alignedViews[j].id], `Enable autoAlignCenters: true or move "${alignedViews[i].id}" / "${alignedViews[j].id}" so their ${axisName}-axis ranges overlap.`, gap, undefined, 'mm'),
         );
       }
     }
@@ -793,14 +754,14 @@ export function carveSolidFromViews(
   const maxSpan = Math.max(gMax[0] - gMin[0], gMax[1] - gMin[1], gMax[2] - gMin[2], 10);
   const margin = options.extrusionMarginMM ?? Math.max(10, 0.25 * maxSpan);
   const boxCorners: readonly Point[] = [
-    [gMin[0], gMin[1], gMin[2]],
+    clone3(gMin),
     [gMax[0], gMin[1], gMin[2]],
     [gMin[0], gMax[1], gMin[2]],
     [gMax[0], gMax[1], gMin[2]],
     [gMin[0], gMin[1], gMax[2]],
     [gMax[0], gMin[1], gMax[2]],
     [gMin[0], gMax[1], gMax[2]],
-    [gMax[0], gMax[1], gMax[2]],
+    clone3(gMax),
   ];
 
   const viewSolids: Brep[] = [];
@@ -825,16 +786,10 @@ export function carveSolidFromViews(
     opId,
   );
   if (carved.bodies.length === 0 || carved.faces.length === 0) {
-    throw new BrepError(
-      'GEOMETRY',
-      'carveSolidFromViews: the directional silhouettes produce an empty 3D intersection volume',
+    brepGeometry('carveSolidFromViews: the directional silhouettes produce an empty 3D intersection volume',
       undefined,
       undefined,
-      {
-        diagnosticCode: 'SILHOUETTE_EMPTY_INTERSECTION',
-        entityIds: alignedViews.map(v => v.id),
-        recoveryHint: 'Ensure the 2D silhouettes overlap in 3D space (try autoAlignCenters: true or check hole cutouts).',
-      },
+      makeDiagnostic('SILHOUETTE_EMPTY_INTERSECTION', alignedViews.map(v => v.id), 'Ensure the 2D silhouettes overlap in 3D space (try autoAlignCenters: true or check hole cutouts).'),
     );
   }
 
@@ -846,25 +801,17 @@ export function carveSolidFromViews(
     softFillet = filleted.report;
   }
 
-  const check = checkBrep(carved, { strict: true });
+  const check = checkBrepStrict(carved);
   if (!check.valid) {
-    throw new BrepError(
-      'GEOMETRY',
-      `carveSolidFromViews: carved B-Rep failed strict manifold check (${check.issues.join('; ')})`,
+    brepGeometry(`carveSolidFromViews: carved B-Rep failed strict manifold check (${check.issues.join('; ')})`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'CARVE_INVALID_BREP',
-        entityIds: alignedViews.map(v => v.id),
-      },
+      makeDiagnostic('CARVE_INVALID_BREP', alignedViews.map(v => v.id)),
     );
   }
   const vol = brepSignedVolumeFast(carved);
   if (!(Number.isFinite(vol) && vol > 0)) {
-    throw new BrepError('GEOMETRY', 'carveSolidFromViews: carved solid has non-positive volume', undefined, undefined, {
-      diagnosticCode: 'SILHOUETTE_EMPTY_INTERSECTION',
-      entityIds: alignedViews.map(v => v.id),
-    });
+    brepGeometry('carveSolidFromViews: carved solid has non-positive volume', undefined, undefined, makeDiagnostic('SILHOUETTE_EMPTY_INTERSECTION', alignedViews.map(v => v.id)));
   }
   const bounds = brepEnclosingBounds(carved);
 
@@ -1001,7 +948,7 @@ function buildViewCurveEvaluator(input: ProjectedCurveViewInput, label: string):
     };
   }
   if (!Array.isArray(input.curve) || input.curve.length === 0) {
-    throw new BrepError('INPUT', `${label}: curve must be a Curve, XY[], or ProfileSegmentInput[]`);
+    brepInput(`${label}: curve must be a Curve, XY[], or ProfileSegmentInput[]`);
   }
   let localPts: XY[];
   if (isXYPointArray(input.curve)) {
@@ -1010,7 +957,7 @@ function buildViewCurveEvaluator(input: ProjectedCurveViewInput, label: string):
     localPts = sampleSegmentListToPolyline(input.curve as readonly ProfileSegmentInput[], closed);
   }
   if (localPts.length < 2) {
-    throw new BrepError('INPUT', `${label}: curve needs at least 2 distinct points`);
+    brepInput(`${label}: curve needs at least 2 distinct points`);
   }
   const worldPts = localPts.map(p => mapLocalToWorld(frame, p));
   return { frame, closed, evalWorld: buildPolylineEvaluator(worldPts, closed) };
@@ -1166,7 +1113,7 @@ function chainContourSegments(
       const d = uvDist(anchor, near);
       if (d >= tol) return;
       const candDir = unitDir(near, far);
-      const align = prevDir && candDir ? prevDir[0] * candDir[0] + prevDir[1] * candDir[1] : 0;
+      const align = prevDir && candDir ? dot2(prevDir, candDir) : 0;
       if (bestIdx < 0) {
         bestIdx = idx;
         bestDist = d;
@@ -1254,7 +1201,7 @@ function downsamplePoints3D(pts: readonly Point[], maxCount: number): PlainPoint
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     if (dedup.length === 0 || dist(dedup[dedup.length - 1], p) > 1e-6) {
-      dedup.push([p[0], p[1], p[2]]);
+      dedup.push(clone3(p));
     }
   }
   if (dedup.length <= maxCount) return dedup;
@@ -1288,16 +1235,10 @@ export function projectedCurveFromViews(
 
   const cr = cross(cA.frame.normal, cB.frame.normal);
   if (len(cr) <= COLLINEAR_CROSS_EPS) {
-    throw new BrepError(
-      'INPUT',
-      `projectedCurveFromViews: views "${idA}" and "${idB}" have parallel normals`,
+    brepInput(`projectedCurveFromViews: views "${idA}" and "${idB}" have parallel normals`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'COLLINEAR_VIEW_PLANES',
-        entityIds: [idA, idB],
-        recoveryHint: 'Provide two non-parallel views (e.g. Front XZ and Side YZ or Top XY).',
-      },
+      makeDiagnostic('COLLINEAR_VIEW_PLANES', [idA, idB], 'Provide two non-parallel views (e.g. Front XZ and Side YZ or Top XY).'),
     );
   }
   const sharedAxis = canonicalAxisSign(cleanUnit3(cr));
@@ -1323,17 +1264,10 @@ export function projectedCurveFromViews(
   if (overlapHi < overlapLo - OVERLAP_EPS_MM) {
     const gap = overlapLo - overlapHi;
     const axisName = axisDisplayName(sharedAxis);
-    throw new BrepError(
-      'GEOMETRY',
-      `projectedCurveFromViews: curves "${idA}" and "${idB}" do not overlap along shared ${axisName} axis ([${minA.toFixed(2)}, ${maxA.toFixed(2)}] mm vs [${minB.toFixed(2)}, ${maxB.toFixed(2)}] mm)`,
+    brepGeometry(`projectedCurveFromViews: curves "${idA}" and "${idB}" do not overlap along shared ${axisName} axis ([${minA.toFixed(2)}, ${maxA.toFixed(2)}] mm vs [${minB.toFixed(2)}, ${maxB.toFixed(2)}] mm)`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'SILHOUETTE_NO_OVERLAP',
-        entityIds: [idA, idB],
-        measured: gap,
-        unit: 'mm',
-      },
+      makeDiagnostic('SILHOUETTE_NO_OVERLAP', [idA, idB], undefined, gap, undefined, 'mm'),
     );
   }
 
@@ -1400,14 +1334,7 @@ export function projectedCurveFromViews(
 
     const degree = Math.min(3, fitPts.length - 1);
     const fitted = interpolateCurvePlain(fitPts, degree);
-    const curve: Curve = {
-      kind: 'curve',
-      id: `${opId}_b${branches.length}`,
-      degree: fitted.degree,
-      knots: fitted.knots,
-      controlPoints: fitted.points,
-      weights: fitted.weights,
-    };
+    const curve: Curve = makeCurve(`${opId}_b${branches.length}`, fitted.degree, fitted.knots, fitted.points, fitted.weights);
     if (branchErr > maxOverallErr) maxOverallErr = branchErr;
     curves.push(curve);
     branches.push({
@@ -1420,15 +1347,10 @@ export function projectedCurveFromViews(
   }
 
   if (curves.length === 0) {
-    throw new BrepError(
-      'GEOMETRY',
-      `projectedCurveFromViews: no 3D intersection curve found between "${idA}" and "${idB}"`,
+    brepGeometry(`projectedCurveFromViews: no 3D intersection curve found between "${idA}" and "${idB}"`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'SILHOUETTE_EMPTY_INTERSECTION',
-        entityIds: [idA, idB],
-      },
+      makeDiagnostic('SILHOUETTE_EMPTY_INTERSECTION', [idA, idB]),
     );
   }
 

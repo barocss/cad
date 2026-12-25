@@ -1,5 +1,5 @@
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
-import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, validateSurface, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, dist, subScaled, clamp, neg, triCross } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SETBACK_MAX_POLE_GRID, unitSurfaceNormal } from '../brep/setback-audit.js';
@@ -203,16 +203,7 @@ export function fitSetbackG1Patch(
       }),
     );
     const weights: number[][] = Array.from({ length: nU }, () => new Array<number>(nV).fill(1));
-    const surf: Surface = {
-      kind: 'surface',
-      id,
-      degreeU: deg,
-      degreeV: deg,
-      knotsU,
-      knotsV,
-      controlPoints,
-      weights,
-    };
+    const surf: Surface = makeSurface(id, deg, deg, knotsU, knotsV, controlPoints, weights);
     return surf;
   };
 

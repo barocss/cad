@@ -5,7 +5,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateCadPart } from './part-model.js';
 import type { CadPartDocument } from './part-types.js';
 import type { MeasuredSleeveCoupon, SleeveFitCouponVariant } from '../document/fit-coupon.js';
-import { dot } from '../core/vec3.js';
+import { dot, div3 } from '../core/vec3.js';
 
 function round6(v: number): number {
   return Math.round(v * 1e6) / 1e6;
@@ -13,7 +13,7 @@ function round6(v: number): number {
 
 function normalizeAxis(axis: readonly [number, number, number]): [number, number, number] {
   const len = Math.hypot(axis[0], axis[1], axis[2]);
-  return len > 1e-9 ? [axis[0] / len, axis[1] / len, axis[2] / len] : [0, 0, 1];
+  return len > 1e-9 ? div3(axis, len) : [0, 0, 1];
 }
 
 /**

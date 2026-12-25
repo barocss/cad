@@ -1,12 +1,12 @@
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { surfaceDomain } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3 } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, unitCross, reject3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
-import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepShell } from './brep-core.js';
+import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepShell, senseSign, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { circleOf } from './brep-tessellate.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 type Cylinder = Extract<FaceGeometry, { kind: 'cylinder' }>;
 type RimArc = { start: string; end: string; station: number; sweep: number };
@@ -22,7 +22,7 @@ const readTopology = (brep: Brep) => ({
 type Topology = ReturnType<typeof readTopology>;
 
 function inwardCylinder(face: BrepFace): Cylinder | undefined {
-  if (face.surface.kind !== 'surface') return;
+  if (!isNurbsFace(face)) return;
   const cylinder = faceGeometry(face);
   if (cylinder.kind !== 'cylinder' || cylinder.out !== -1 || !Number.isFinite(cylinder.r) || cylinder.r <= 0
     || !cylinder.c.every(Number.isFinite) || !(Math.abs(len(cylinder.a) - 1) <= ANGULAR_TOLERANCE)) return;
@@ -37,7 +37,7 @@ function inwardCylinder(face: BrepFace): Cylinder | undefined {
   const normal = cross(du, dv), delta = sub(point, cylinder.c);
   const radial = subScaled(delta, cylinder.a, dot(delta, cylinder.a));
   if (!(len(normal) > 0) || !(len(radial) > 0)) return;
-  const cosine = dot(unit(normal), unit(radial)) * (face.sense === 'forward' ? 1 : -1);
+  const cosine = dot(unit(normal), unit(radial)) * (senseSign(face.sense));
   // The analytic classifier has only two signs. Require a regular native normal that points toward the axis.
   return Number.isFinite(cosine) && cosine < -1 + ANGULAR_TOLERANCE ? cylinder : undefined;
 }
@@ -97,17 +97,17 @@ function hasCircularRims(boundary: readonly BoundaryUse[], cylinder: Cylinder, t
   for (const { use, edge } of boundary) {
     const arc = arcOnCylinder(edge.curve, cylinder, tolerance);
     if (!arc) return false;
-    const [start, end] = use.sense === 'forward' ? edge.vertices : [edge.vertices[1], edge.vertices[0]];
+    const [start, end] = isForward(use) ? edge.vertices : [edge.vertices[1], edge.vertices[0]];
     const rim = !rims[0].length || Math.abs(arc.station - rims[0][0].station) <= tolerance ? rims[0] : rims[1];
     if (rim.length && Math.abs(arc.station - rim[0].station) > tolerance) return false;
-    rim.push({ start, end, station: arc.station, sweep: use.sense === 'forward' ? arc.sweep : -arc.sweep });
+    rim.push({ start, end, station: arc.station, sweep: isForward(use) ? arc.sweep : -arc.sweep });
   }
   const firstWinding = rimWinding(rims[0]);
   return firstWinding !== undefined && rimWinding(rims[1]) === -firstWinding;
 }
 
 function radialProject(vector: Point, axis: Point): Point {
-  return subScaled(vector, axis, dot(vector, axis));
+  return reject3(vector, axis);
 }
 
 function sameRadialSupport(a: RadialSupport, b: RadialSupport, tolerance: number): boolean {
@@ -122,14 +122,14 @@ function readPlateOuterRing(outer: BrepLoop, topology: Topology, cylinder: Cylin
     const use = topology.coedges.get(id), edge = use && topology.edges.get(use.edge);
     if (!use || use.loop !== outer.id || !edge || edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2
       || !edge.curve.controlPoints.every(onCap)) return;
-    const start = edge.curve.controlPoints[use.sense === 'forward' ? 0 : 1];
+    const start = edge.curve.controlPoints[isForward(use) ? 0 : 1];
     ring.push(radialProject(sub(start, cylinder.c), cylinder.a));
   }
   // A full disk fits only when it clears every support of the projected convex outer rim.
   const clearsBore = ring.every((corner, i) => {
     const j = (i + 1) % ring.length, direction = sub(ring[j], corner);
     if (!(len(direction) > tolerance)) return false;
-    const inward = scale(unit(cross(cylinder.a, direction)), side);
+    const inward = scale(unitCross(cylinder.a, direction), side);
     return -dot(corner, inward) > cylinder.r + tolerance
       && ring.every((point, k) => k === i || k === j || dotSub(point, corner, inward) > tolerance);
   });
@@ -143,8 +143,8 @@ function projectedArc(use: BrepCoedge, edge: BrepEdge, cylinder: Cylinder, stati
   const projected = { ...curve, controlPoints: curve.controlPoints.map(point => radialProject(sub(point, cylinder.c), cylinder.a)) };
   const arc = arcOnCylinder(projected, { ...cylinder, c: [0, 0, 0] }, tolerance);
   if (!arc) return;
-  const [start, end] = use.sense === 'forward' ? edge.vertices : [edge.vertices[1], edge.vertices[0]];
-  return { start, end, station, sweep: use.sense === 'forward' ? arc.sweep : -arc.sweep };
+  const [start, end] = isForward(use) ? edge.vertices : [edge.vertices[1], edge.vertices[0]];
+  return { start, end, station, sweep: isForward(use) ? arc.sweep : -arc.sweep };
 }
 
 function readAnnularOuterRim(outer: BrepLoop, topology: Topology, shell: BrepShell, bore: Cylinder, side: number,
@@ -158,7 +158,7 @@ function readAnnularOuterRim(outer: BrepLoop, topology: Topology, shell: BrepShe
     const edge = use && topology.edges.get(use.edge);
     if (!use || use.loop !== outer.id || !edge || !twin || twin.twin !== id || twin.edge !== use.edge || twin.sense === use.sense
       || loop?.kind !== 'outer' || !loop.coedges.includes(twin.id)
-      || !wall || wall.shell !== shell.id || wall.surface.kind !== 'surface' || walls.has(wall)) return;
+      || !wall || wall.shell !== shell.id || !isNurbsFace(wall) || walls.has(wall)) return;
     const cylinder = faceGeometry(wall);
     if (cylinder.kind !== 'cylinder' || cylinder.out !== 1 || len(cross(cylinder.a, bore.a)) > 64 * Number.EPSILON) return;
     const offset = radialProject(sub(cylinder.c, bore.c), bore.a), support = { offset, radius: cylinder.r };
@@ -178,7 +178,7 @@ function readPlanarRim(loop: BrepLoop, group: readonly BoundaryUse[], topology: 
   cylinder: Cylinder, tolerance: number, annular: boolean, capLoops: number) {
   const face = topology.faces.get(loop.face);
   if (!face || face.shell !== shell.id || !shell.faces.includes(face.id) || face.loops.length !== capLoops
-    || !face.loops.includes(loop.id) || face.surface.kind !== 'surface' || loop.kind !== 'inner'
+    || !face.loops.includes(loop.id) || !isNurbsFace(face) || loop.kind !== 'inner'
     || group.length !== 2 || loop.coedges.length !== group.length
     || !loop.coedges.every(id => group.some(({ twin }) => twin.id === id))) return;
   const [outer, ...otherOuters] = face.loops.map(id => topology.loops.get(id)).filter(loop => loop?.kind === 'outer');
@@ -251,7 +251,7 @@ function readPlateWalls(rim: PlanarRim, topology: Topology, shell: BrepShell, ax
   const walls = new Set<BrepFace>();
   for (const { wall, edge } of neighbors) {
     const plane = faceGeometry(wall);
-    if (wall.surface.kind !== 'surface' || plane.kind !== 'plane' || Math.abs(dot(plane.n, axis)) > ANGULAR_TOLERANCE
+    if (!isNurbsFace(wall) || plane.kind !== 'plane' || Math.abs(dot(plane.n, axis)) > ANGULAR_TOLERANCE
       || !edge.curve.controlPoints.every(point => Math.abs(dotSub(point, plane.o, plane.n)) <= tolerance)) return;
     if (!wall.surface.controlPoints.every(row => row.every(point => Math.abs(dotSub(point, plane.o, plane.n)) <= tolerance))) return;
     walls.add(wall);
@@ -327,9 +327,7 @@ function hasTiltedRim(brep: Brep, topology: Topology, shell: BrepShell, members:
   const tolerance = linearToleranceMM(Math.max(extent, cylinder.r));
   const groups = new Map<BrepLoop, BoundaryUse[]>();
   for (const use of boundary) {
-    const group = groups.get(use.capLoop);
-    if (group) group.push(use);
-    else groups.set(use.capLoop, [use]);
+    appendToMapArray(groups, use.capLoop, use);
   }
   if (groups.size !== 2) return false;
   const rims = [...groups].map(([loop, group]) => readPlanarRim(loop, group, topology, shell, cylinder, tolerance, annular, twoBore ? 3 : 2));
@@ -356,7 +354,7 @@ function hasTiltedRim(brep: Brep, topology: Topology, shell: BrepShell, members:
     && hasAxialSeams(topology, shell, members, lower, upper, cylinder.a, tolerance)
     && (!twoBore || (keepsRectangularStock(lower, upper, topology, shell, cylinder.a, tolerance)
       && readSeparatePeerBore(lower, upper, topology, shell, members, cylinder, tolerance) !== undefined))
-    && checkBrep(brep, { strict: true }).valid;
+    && checkBrepStrict(brep).valid;
 }
 
 /** Read all bore supports on a continued rectangular plate and retain the named pair for healing. */
@@ -407,7 +405,7 @@ export function readTiltedRectangularPlateBore(brep: Brep, faceName?: string): {
     if (lowerFlat === upperFlat || !hasAxialSeams(topology, shell, a.members, lower, upper, cylinder.a, tolerance)
       || !keepsRectangularStock(lower, upper, topology, shell, cylinder.a, tolerance)) return;
     const peer = twoBore ? readSeparatePeerBore(lower, upper, topology, shell, a.members, cylinder, tolerance) : undefined;
-    if ((twoBore && !peer) || !checkBrep(brep, { strict: true }).valid) return;
+    if ((twoBore && !peer) || !checkBrepStrict(brep).valid) return;
     const boreDisks = (peer ? [cylinder, peer] : [cylinder]).map(({ c, r }) => ({ center: c, radius: r }));
     return { bottom: lower.face, top: upper.face, selected: a.members, boreDisks };
   } catch { /* Unrecognized native geometry cannot establish a bore. */ }

@@ -12,9 +12,9 @@
  *   without silent fallback.
  */
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, midpoint3 } from '../core/vec3.js';
+import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
+import { evaluateSurface, surfaceDomain, validateSurface, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, midpoint3, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { approximateOffsetSurface } from './shell-offset-analysis.js';
@@ -51,56 +51,19 @@ function unitNormalAt(surface: Surface, u: number, v: number): Point | null {
     const n = cross(d1.du, d1.dv);
     const l = len(n);
     if (!Number.isFinite(l) || l <= 1e-12) return null;
-    return [n[0] / l, n[1] / l, n[2] / l];
+    return div3(n, l);
   } catch {
     return null;
   }
-}
-
-/**
- * Nudge `t` off any exact interior knot of multiplicity >= `minMult` so D1/D2
- * evaluators sample a smooth one-sided interior point rather than throwing (#4572).
- */
-function nudgeOffInteriorKnot(
-  knots: readonly number[],
-  degree: number,
-  t: number,
-  minMult: number,
-): number {
-  if (degree < 1 || minMult < 1 || knots.length <= 2 * (degree + 1)) return t;
-  const lo = knots[degree];
-  const hi = knots[knots.length - 1 - degree];
-  const span = hi - lo;
-  if (!(span > 0)) return t;
-  const tol = Math.max(1e-11, span * 1e-9);
-  const start = degree + 1;
-  const end = knots.length - 1 - degree;
-  let i = start;
-  while (i < end) {
-    const val = knots[i];
-    let j = i + 1;
-    while (j < end && Math.abs(knots[j] - val) <= tol) j++;
-    const mult = j - i;
-    if (mult >= minMult && val > lo + tol && val < hi - tol && Math.abs(t - val) <= tol) {
-      const leftW = val - knots[i - 1];
-      const rightW = knots[j] - val;
-      const epsLeft = Math.min(span * 1e-5, leftW * 0.25);
-      const epsRight = Math.min(span * 1e-5, rightW * 0.25);
-      if (epsLeft > tol) return val - epsLeft;
-      if (epsRight > tol) return val + epsRight;
-    }
-    i = j;
-  }
-  return t;
 }
 
 function sampleInteriorUV(surface: Surface, count = 9): { u: number; v: number; p: Point; n: Point }[] {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
   const out: { u: number; v: number; p: Point; n: Point }[] = [];
   for (let i = 0; i < count; i++) {
-    const u = nudgeOffInteriorKnot(surface.knotsU, surface.degreeU, u0 + ((u1 - u0) * (i + 0.5)) / count, surface.degreeU);
+    const u = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u0 + ((u1 - u0) * (i + 0.5)) / count, surface.degreeU);
     for (let j = 0; j < count; j++) {
-      const v = nudgeOffInteriorKnot(surface.knotsV, surface.degreeV, v0 + ((v1 - v0) * (j + 0.5)) / count, surface.degreeV);
+      const v = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v0 + ((v1 - v0) * (j + 0.5)) / count, surface.degreeV);
       const p = evaluateSurface(surface, u, v);
       const n = unitNormalAt(surface, u, v);
       if (n) out.push({ u, v, p, n });
@@ -198,7 +161,7 @@ function detectCylinder(
   }
 
   // Project two samples with separated normals onto plane perpendicular to axis and intersect normal rays
-  const proj = (p: Point): Point => subScaled(p, axis, dot(p, axis));
+  const proj = (p: Point): Point => reject3(p, axis);
   const p0 = proj(s0.p);
   let s1 = samples[1];
   let sep = 0;
@@ -243,9 +206,9 @@ function detectTorus(
   const minMultU = Math.max(1, surface.degreeU - 1);
   const minMultV = Math.max(1, surface.degreeV - 1);
   for (let i = 1; i <= 3; i++) {
-    const u = nudgeOffInteriorKnot(surface.knotsU, surface.degreeU, u0 + ((u1 - u0) * i) / 4, minMultU);
+    const u = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u0 + ((u1 - u0) * i) / 4, minMultU);
     for (let j = 1; j <= 3; j++) {
-      const v = nudgeOffInteriorKnot(surface.knotsV, surface.degreeV, v0 + ((v1 - v0) * j) / 4, minMultV);
+      const v = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v0 + ((v1 - v0) * j) / 4, minMultV);
       try {
         const cur = evaluateSurfaceCurvature(surface, u, v);
         const [k1, k2] = cur.principalCurvaturesPer;
@@ -315,7 +278,7 @@ function detectTorus(
       }
     }
     const e1 = unit(vAB);
-    const e2 = unit(cross(axis, e1));
+    const e2 = unitCross(axis, e1);
     const to2 = (p: Point): [number, number] => {
       const d = sub(p, pA);
       return [dot(d, e1), dot(d, e2)];
@@ -483,7 +446,7 @@ export function offsetSurface(
       surface: {
         ...surface,
         id,
-        controlPoints: surface.controlPoints.map(row => row.map(p => [p[0], p[1], p[2]] as Point)),
+        controlPoints: surface.controlPoints.map(row => row.map(p => clone3(p) as Point)),
         weights: surface.weights.map(row => [...row]),
         knotsU: [...surface.knotsU],
         knotsV: [...surface.knotsV],
@@ -738,16 +701,7 @@ export function makeExactSphereCapSurface(
     controlPoints.push(row);
     weights.push(wRow);
   }
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 2,
-    degreeV: 2,
-    knotsU: [0, 0, 0, 1, 1, 1],
-    knotsV: [0, 0, 0, 1, 1, 1],
-    controlPoints,
-    weights,
-  };
+  return makeSurface(id, 2, 2, [0, 0, 0, 1, 1, 1], [0, 0, 0, 1, 1, 1], controlPoints, weights);
 }
 
 /** Constructs an exact rational quadratic NURBS torus patch (major radius R, minor radius r). */
@@ -791,14 +745,5 @@ export function makeExactTorusPatchSurface(
     controlPoints.push(row);
     weights.push(wRow);
   }
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 2,
-    degreeV: 2,
-    knotsU: [0, 0, 0, 1, 1, 1],
-    knotsV: [0, 0, 0, 1, 1, 1],
-    controlPoints,
-    weights,
-  };
+  return makeSurface(id, 2, 2, [0, 0, 0, 1, 1, 1], [0, 0, 0, 1, 1, 1], controlPoints, weights);
 }

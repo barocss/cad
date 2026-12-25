@@ -3,16 +3,10 @@
 // Supports exact trimmed planar loops, 4-sided G1 Hermite-Coons cubic NURBS patches, N-sided
 // trimmed thin-plate biharmonic NURBS patches, and a star-center Coons fallback for folded loops.
 import { KernelError } from '../core/barocss-error.js';
-import {
-  curveDomain, evaluateCurve,
-  surfaceDomain, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg, unitCross, midpoint3, div3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep, loopVectorArea, nurbsOf as surfaceOfFace,
-  type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, loopVectorArea, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   bsplineBasisDers, buildPlaneSurface, clampedUniformKnots, closestSurfacePointUV, collectFaceUsesByEdge, curveTangentAt,
@@ -20,7 +14,7 @@ import {
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexFieldById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type PatchContinuity = 'C0' | 'G1';
 
@@ -287,7 +281,7 @@ function assembleSingleFaceSheet(
   for (let i = 0; i < n; i++) {
     const prevEnd = segs[(i - 1 + n) % n].pEnd;
     const curStart = segs[i].pStart;
-    vertices.push({ id: `${id}_v${i}`, point: scale(add(prevEnd, curStart), 0.5), tolerance: Math.max(tol, dist(prevEnd, curStart)) });
+    vertices.push({ id: `${id}_v${i}`, point: midpoint3(prevEnd, curStart), tolerance: Math.max(tol, dist(prevEnd, curStart)) });
   }
 
   const evalEdgeSurfaceGap = (c: Curve): number => {
@@ -319,7 +313,7 @@ function assembleSingleFaceSheet(
       vertices: [va.id, vb.id],
       tolerance: Math.max(tol, gap * 1.25),
     });
-    uses.push({ edge: curve.id, sense: 'forward' });
+    uses.push(brepUse(curve.id, 'forward'));
   }
 
   // Orient face sense directly from outer loop Newell area vs surface center normal so `sense` always agrees with its outer loop.
@@ -338,7 +332,7 @@ function assembleSingleFaceSheet(
     surface,
     sense: resolvedSense,
     ...(analytic ? { analytic } : {}),
-    loops: [{ kind: 'outer', uses }],
+    loops: [brepOuterLoop(uses)],
   };
 
   const brep = buildBrep({
@@ -528,16 +522,7 @@ function solveThinPlateG1Bspline(
     }),
   );
   const weights = Array.from({ length: nu }, () => new Array<number>(nv).fill(1));
-  const surface: Surface = {
-    kind: 'surface',
-    id: `${id}_s0`,
-    degreeU: deg,
-    degreeV: deg,
-    knotsU,
-    knotsV,
-    controlPoints: cps,
-    weights,
-  };
+  const surface: Surface = makeSurface(`${id}_s0`, deg, deg, knotsU, knotsV, cps, weights);
   validateSurface(surface);
   return surface;
 }
@@ -562,7 +547,7 @@ function buildStarQuadFallback(
   const plane = fitBestPlane(allMidPts);
   let center: Point = [0, 0, 0];
   for (const p of halfPts) center = add(center, p);
-  center = scale(center, 1 / n);
+  center = div3(center, n);
   if (Math.abs(bulgeFactor) > 1e-6) {
     const radius = allMidPts.reduce((acc, p) => Math.max(acc, dist(p, center)), 1);
     center = addScaled(center, plane.normal, bulgeFactor * 0.25 * radius);
@@ -599,8 +584,8 @@ function buildStarQuadFallback(
     firstHalfIds.push(c1.id);
     secondHalfIds.push(c2.id);
 
-    const rMid = addScaled(scale(add(halfPts[i], center), 0.5), plane.normal, bulgeFactor * 0.08 * dist(center, halfPts[i]));
-    const spoke = fitClampedCurve([halfPts[i], scale(add(halfPts[i], rMid), 0.5), rMid, scale(add(rMid, center), 0.5), center], `${id}_er${i}`, 5);
+    const rMid = addScaled(midpoint3(halfPts[i], center), plane.normal, bulgeFactor * 0.08 * dist(center, halfPts[i]));
+    const spoke = fitClampedCurve([halfPts[i], midpoint3(halfPts[i], rMid), rMid, midpoint3(rMid, center), center], `${id}_er${i}`, 5);
     edges.push({ id: spoke.id, curve: spoke, vertices: [vMidIds[i], vCenterId], tolerance: tol });
     radialIds.push(spoke.id);
   }
@@ -653,10 +638,10 @@ function buildStarQuadFallback(
     const surf = solveThinPlateG1Bspline(`${id}_q${i}`, nu, nv, constraints, plane.normal, center);
 
     const quadUses: { edge: string; sense: 'forward' | 'reversed' }[] = [
-      { edge: secondHalfIds[prev], sense: 'forward' },
-      { edge: firstHalfIds[i], sense: 'forward' },
-      { edge: radialIds[i], sense: 'forward' },
-      { edge: radialIds[prev], sense: 'reversed' },
+      brepUse(secondHalfIds[prev], 'forward'),
+      brepUse(firstHalfIds[i], 'forward'),
+      brepUse(radialIds[i], 'forward'),
+      brepUse(radialIds[prev], 'reversed'),
     ];
     for (const u of quadUses) {
       const g = evalEdgeGap(surf, edgeMap.get(u.edge)!);
@@ -674,7 +659,7 @@ function buildStarQuadFallback(
       name: `${id}.face${i}`,
       surface: surf,
       sense,
-      loops: [{ kind: 'outer', uses: quadUses }],
+      loops: [brepOuterLoop(quadUses)],
     });
   }
 
@@ -691,7 +676,7 @@ function buildStarQuadFallback(
     tolerance: Math.max(tol, maxBoundaryGap),
   });
   normalizeBrepEdgeNames(brep);
-  const strict = checkBrep(brep, { strict: true });
+  const strict = checkBrepStrict(brep);
   if (!strict.valid) {
     throw new SurfacePatchError('GEOMETRY', `star-center patch fallback failed strict check: ${strict.issues[0]}`);
   }
@@ -742,7 +727,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
   const id = options.id ?? 'surface_patch';
   const continuity: PatchContinuity = options.continuity ?? 'C0';
   const bulge = options.bulge ?? 0;
-  if (!(typeof bulge === 'number' && Number.isFinite(bulge) && Math.abs(bulge) <= 2)) {
+  if (!(isFiniteNum(bulge) && Math.abs(bulge) <= 2)) {
     throw new SurfacePatchError('PARAMETER', 'bulge must be between -2 and 2');
   }
   const baseTol = options.tolerance ?? linearToleranceMM(10);
@@ -782,7 +767,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     const pad = Math.max(1, 0.1 * Math.max(u1 - u0, v1 - v0));
     const { surface, analytic } = buildPlaneSurface(`${id}_s0`, center, plane.e1, plane.e2, u0 - pad, u1 + pad, v0 - pad, v1 + pad);
     const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surface, 'forward', analytic, segs, tol);
-    const strict = checkBrep(brep, { strict: true });
+    const strict = checkBrepStrict(brep);
     if (!strict.valid) return undefined;
     const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, resolvedSense, segs, center, tol) : 0;
     return {
@@ -824,7 +809,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     }
   }
   const e1 = unit(subScaled(plane.e1, plane.normal, dot(plane.e1, plane.normal)));
-  const e2 = unit(cross(plane.normal, e1));
+  const e2 = unitCross(plane.normal, e1);
 
   // Case 2: 4-sided loop -> direct [0, 1] x [0, 1] thin-plate + G1 Hermite-Coons cubic NURBS surface!
   if (segs.length === 4) {
@@ -886,7 +871,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
       const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
       const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
       const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
-      const strict = checkBrep(brep, { strict: true });
+      const strict = checkBrepStrict(brep);
       if (strict.valid && maxGap <= maxAllowedGap) {
         const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
         const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';
@@ -972,7 +957,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
     const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
     const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
-    const strict = checkBrep(brep, { strict: true });
+    const strict = checkBrepStrict(brep);
     if (strict.valid && maxGap <= Math.max(tol * 50, 5e-4 * scaleSize)) {
       const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
       const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';

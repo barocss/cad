@@ -3,11 +3,11 @@
 // Provides pre-flight curvature-fold & reentrant-edge diagnostics across both analytic and freeform
 // NURBS B-rep faces, plus bounded-pole G1 NURBS offset surface fitting within CadNurbsLimits.
 import type { Brep, BrepFace } from '../brep/brep-core.js';
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepEdgeMaps, brepInput, brepGeometry, isNurbsFace, isForward } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
-import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto, validateSurface } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto, validateSurface, makeSurface } from '../core/math.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg, unitCross, div3, lenSq, clone3 } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { unitSurfaceNormal } from '../brep/setback-audit.js';
 import {
@@ -379,7 +379,7 @@ export function analyzeShellFeasibility(
     if (!uses || uses.length !== 2) continue;
     const fA = uses[0].face, fB = uses[1].face;
     if (wallOf(fA) === null || wallOf(fB) === null) continue;
-    if (fA.surface.kind !== 'surface' || fB.surface.kind !== 'surface') continue;
+    if (!isNurbsFace(fA) || !isNurbsFace(fB)) continue;
     const [t0, t1] = curveDomain(edge.curve);
     const tm = 0.5 * (t0 + t1), h = 1e-6 * Math.max(1e-9, t1 - t0);
     const pm = evaluateCurve(edge.curve, tm);
@@ -435,7 +435,7 @@ function faceNormalQuick(face: BrepFace, pt: Point): Point | null {
     const d = sub(pt, face.analytic.center);
     if (len(d) > 1e-12) return scale(unit(d), face.analytic.outward);
   }
-  if (face.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(face)) return null;
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(face.surface as Surface);
   return safeUnitSurfaceNormal(face.surface as Surface, face.sense, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
 }
@@ -459,7 +459,7 @@ function safeUnitSurfaceNormal(
   const cr = cross(su, sv);
   const L = len(cr);
   if (!(L > 1e-12)) return null;
-  const n = scale(cr, 1 / L);
+  const n = div3(cr, L);
   return sense === 'reversed' ? neg(n) : n;
 }
 
@@ -469,7 +469,7 @@ export function approximateOffsetSurface(
   options: ApproximateOffsetOptions = {},
 ): ApproximateOffsetResult {
   if (!Number.isFinite(offsetMM)) {
-    throw new BrepError('INPUT', `PARAMETER: offsetMM must be finite (got ${offsetMM})`);
+    brepInput(`PARAMETER: offsetMM must be finite (got ${offsetMM})`);
   }
   const nPoles1D = clamp(Math.floor(options.poleCount ?? 10), 4, MAX_OFFSET_POLES);
   const deg = 3;
@@ -502,7 +502,7 @@ export function approximateOffsetSurface(
 
       const p = evaluateSurface(surface, u, v);
       const n = safeUnitSurfaceNormal(surface, sense, u, v);
-      if (!n) throw new BrepError('GEOMETRY', `approximateOffsetSurface: degenerate normal at (${u}, ${v})`);
+      if (!n) brepGeometry(`approximateOffsetSurface: degenerate normal at (${u}, ${v})`);
       const target = addScaled(p, n, offsetMM);
 
       const w = (i === 0 || i === M - 1 || j === 0 || j === M - 1) ? 4 : 1;
@@ -542,16 +542,7 @@ export function approximateOffsetSurface(
     }),
   );
   const weights: number[][] = Array.from({ length: nPoles1D }, () => new Array<number>(nPoles1D).fill(1));
-  const outSurface: Surface = {
-    kind: 'surface',
-    id: options.id ?? `${surface.id}_offset`,
-    degreeU: deg,
-    degreeV: deg,
-    knotsU,
-    knotsV,
-    controlPoints,
-    weights,
-  };
+  const outSurface: Surface = makeSurface(options.id ?? `${surface.id}_offset`, deg, deg, knotsU, knotsV, controlPoints, weights);
   validateSurface(outSurface);
 
   // Measure independent midpoint position error and G1 normal deviation.
@@ -666,7 +657,7 @@ function projectPointOnSurface(surface: Surface, target: Point, hint?: readonly 
       for (let j = 0; j < G; j++) {
         const vj = v0 + (v1 - v0) * (j / (G - 1));
         const d = sub(evaluateSurface(surface, ui, vj), target);
-        const d2 = dot(d, d);
+        const d2 = lenSq(d);
         if (d2 < bestD2) { bestD2 = d2; u = ui; v = vj; }
       }
     }
@@ -675,7 +666,7 @@ function projectPointOnSurface(surface: Surface, target: Point, hint?: readonly 
     const { p, su, sv } = surfaceD1(surface, u, v);
     const r = sub(p, target);
     const g0 = dot(r, su), g1 = dot(r, sv);
-    const a00 = dot(su, su) + 1e-12, a01 = dot(su, sv), a11 = dot(sv, sv) + 1e-12;
+    const a00 = lenSq(su) + 1e-12, a01 = dot(su, sv), a11 = lenSq(sv) + 1e-12;
     const det = a00 * a11 - a01 * a01;
     if (!(Math.abs(det) > 1e-24)) break;
     const du = -(a11 * g0 - a01 * g1) / det;
@@ -704,7 +695,7 @@ function solveContactOnSurface(
     const { p, su, sv } = surfaceD1(surface, u, v);
     const diff = sub(p, spinePt);
     const f1 = dot(diff, spineTan);
-    const f2 = dot(diff, diff) - d2Target;
+    const f2 = lenSq(diff) - d2Target;
     if (Math.abs(f1) <= 1e-9 && Math.abs(f2) <= 1e-9 * Math.max(1, d2Target)) {
       return { uv: [u, v], point: p };
     }
@@ -771,7 +762,7 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
   const { surfaceA, surfaceB, spine, distanceA } = options;
   const distanceB = options.distanceB ?? distanceA;
   if (!(distanceA > 0) || !(distanceB > 0) || !Number.isFinite(distanceA) || !Number.isFinite(distanceB)) {
-    throw new BrepError('INPUT', `PARAMETER: chamfer distances must be positive finite numbers (got ${distanceA}, ${distanceB})`);
+    brepInput(`PARAMETER: chamfer distances must be positive finite numbers (got ${distanceA}, ${distanceB})`);
   }
   const senseA = options.senseA ?? 'forward';
   const senseB = options.senseB ?? 'forward';
@@ -804,11 +795,11 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
     const uvSpineB = projectPointOnSurface(surfaceB, spinePt);
     const nA = safeUnitSurfaceNormal(surfaceA, senseA, uvSpineA[0], uvSpineA[1]);
     const nB = safeUnitSurfaceNormal(surfaceB, senseB, uvSpineB[0], uvSpineB[1]);
-    if (!nA || !nB) throw new BrepError('GEOMETRY', `buildCurvedSurfaceChamfer: degenerate surface normal along spine at t=${t}`);
+    if (!nA || !nB) brepGeometry(`buildCurvedSurfaceChamfer: degenerate surface normal along spine at t=${t}`);
 
-    let dirA = unit(cross(nA, spineTan));
+    let dirA = unitCross(nA, spineTan);
     if (dot(dirA, sub(midA, spinePt)) < 0) dirA = neg(dirA);
-    let dirB = unit(cross(nB, spineTan));
+    let dirB = unitCross(nB, spineTan);
     if (dot(dirB, sub(midB, spinePt)) < 0) dirB = neg(dirB);
 
     const cA = solveContactOnSurface(surfaceA, spinePt, spineTan, dirA, distanceA, prevUVA);
@@ -826,24 +817,13 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
   const distTolA = Math.max(0.05, distanceA * 0.02);
   const distTolB = Math.max(0.05, distanceB * 0.02);
   if (maxDistanceErrorAMM > distTolA || maxDistanceErrorBMM > distTolB) {
-    throw new BrepError(
-      'GEOMETRY',
-      `buildCurvedSurfaceChamfer: chamfer setback (${distanceA}, ${distanceB} mm) exceeds surface domain limits (distance error ${maxDistanceErrorAMM.toFixed(4)}, ${maxDistanceErrorBMM.toFixed(4)} mm)`,
+    brepGeometry(`buildCurvedSurfaceChamfer: chamfer setback (${distanceA}, ${distanceB} mm) exceeds surface domain limits (distance error ${maxDistanceErrorAMM.toFixed(4)}, ${maxDistanceErrorBMM.toFixed(4)} mm)`,
     );
   }
 
   const fitA = fitCubicCurvePoles(contactPointsA, nPoles);
   const fitB = fitCubicCurvePoles(contactPointsB, nPoles);
-  const chamferSurface: Surface = {
-    kind: 'surface',
-    id: options.id ?? `${surfaceA.id}_${surfaceB.id}_chamfer`,
-    degreeU: 1,
-    degreeV: 3,
-    knotsU: [0, 0, 1, 1],
-    knotsV: fitA.knots,
-    controlPoints: [fitA.poles, fitB.poles],
-    weights: [new Array<number>(nPoles).fill(1), new Array<number>(nPoles).fill(1)],
-  };
+  const chamferSurface: Surface = makeSurface(options.id ?? `${surfaceA.id}_${surfaceB.id}_chamfer`, 1, 3, [0, 0, 1, 1], fitA.knots, [fitA.poles, fitB.poles], [new Array<number>(nPoles).fill(1), new Array<number>(nPoles).fill(1)]);
   validateSurface(chamferSurface);
 
   // Measure independent midpoint contact deviation against both parent surfaces.
@@ -879,8 +859,8 @@ export function approximateTrimmedOffsetSurface(
   offsetMM: number,
   options: ApproximateOffsetOptions = {},
 ): TrimmedOffsetSurfaceResult {
-  if (face.surface.kind !== 'surface') {
-    throw new BrepError('INPUT', `approximateTrimmedOffsetSurface: face '${face.name ?? face.id}' must carry a NURBS surface`);
+  if (!isNurbsFace(face)) {
+    brepInput(`approximateTrimmedOffsetSurface: face '${face.name ?? face.id}' must carry a NURBS surface`);
   }
   const baseSurface = face.surface as Surface;
   const safeId = options.id ?? `${(face.name ?? face.id).replace(/[^a-zA-Z0-9_-]/g, '_')}_offset`;
@@ -894,9 +874,7 @@ export function approximateTrimmedOffsetSurface(
   const duSpan = Math.max(1e-12, u1 - u0);
   const dvSpan = Math.max(1e-12, v1 - v0);
 
-  const loopById = indexById(body.loops);
-  const coedgeById = indexById(body.coedges);
-  const edgeById = indexById(body.edges);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById } = brepEdgeMaps(body);
 
   const trimLoops: TrimmedOffsetLoopSample[] = [];
   let maxTrimBoundaryErrorMM = 0;
@@ -915,7 +893,7 @@ export function approximateTrimmedOffsetSurface(
       const segSamples = 8;
       for (let k = 0; k < segSamples; k++) {
         const frac = k / segSamples;
-        const t = co.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+        const t = isForward(co) ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
         const pt = evaluateCurve(edge.curve, t);
         const uv = projectPointOnSurface(baseSurface, pt);
         const sU = clamp((uv[0] - u0) / duSpan, 0, 1);
@@ -958,7 +936,7 @@ function surfaceToPatch(surface: Surface): Patch {
       const cu = u < u0 ? u0 : u > u1 ? u1 : u;
       const cv = v < v0 ? v0 : v > v1 ? v1 : v;
       evalInto(cu, cv, ptBuf);
-      return [ptBuf[0], ptBuf[1], ptBuf[2]];
+      return clone3(ptBuf);
     },
     d1: ([u, v], out) => {
       const cu = u < u0 ? u0 : u > u1 ? u1 : u;

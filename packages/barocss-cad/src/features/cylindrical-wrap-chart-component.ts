@@ -1,9 +1,11 @@
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import type { Curve } from '../types.js';
 import { createChartLoopContext, chartFailure, isCylindricalWrapChartError, prepareChartCurve, type ChartContext, type ChartOptions } from './cylindrical-wrap-chart.js';
 import { certifyChartCone, type ChartConeCertificate } from './cylindrical-wrap-chart-cone.js';
 import { certifyCylindricalWrapChartSeparation, type ChartSeparationCertificate } from './cylindrical-wrap-chart-separation.js';
 import { prepareChartWindingUse, chartWindingPointFromWorld, chartWindingPointFromVertex, certifyChartWinding, type ChartWindingUse, type ChartWindingCertificate } from './cylindrical-wrap-chart-winding.js';
+
+import { freezeDeep, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 export interface ChartComponentUse { readonly curve: string; readonly sense: 'forward' | 'reversed' }
 export interface ChartComponentRing { readonly uses: readonly ChartComponentUse[]; readonly interiorHint: readonly [number, number, number] }
@@ -46,7 +48,7 @@ export interface ChartComponentResult {
 type Code = 'INPUT' | 'SUPPORT' | 'BUDGET' | 'UNRESOLVED';
 function fail(code: Code, detail: string): never { return chartFailure(code, `Component: ${detail}`); }
 function wrap(code: Code, detail: string): never { return fail(code, detail); }
-const OWN: OwnSnapshotSpec<Code> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isCylindricalWrapChartError };
+const OWN: OwnSnapshotSpec<Code> = standardOwnSpec(fail, isCylindricalWrapChartError);
 const COMPONENT_CONTEXTS = new WeakMap<ChartComponentResult, ChartContext>();
 /** Private continuation capability. Frozen copied receipts are not authority to extend a proof request. */
 export function chartComponentContext(result: ChartComponentResult): ChartContext {
@@ -55,7 +57,7 @@ export function chartComponentContext(result: ChartComponentResult): ChartContex
   return context;
 }
 function record(input: unknown, fields: readonly string[], label: string): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || !hasExactOwnFields(input as Record<string, unknown>, [...fields])) fail('INPUT', `exact ${label} fields are required`);
+  if (!isPlainRecord(input) || !hasExactOwnFields(input as Record<string, unknown>, [...fields])) fail('INPUT', `exact ${label} fields are required`);
   return input as Record<string, unknown>;
 }
 function ringInput(input: unknown): ChartComponentRing {
@@ -76,11 +78,7 @@ function componentInput(input: unknown): ChartComponentInput {
   for (const hole of data.holes) ringInput(hole);
   return data as unknown as ChartComponentInput;
 }
-function freezeData(input: unknown): void {
-  if (!input || typeof input !== 'object' || Object.isFrozen(input)) return;
-  Object.freeze(input);
-  for (const value of Object.values(input)) freezeData(value);
-}
+
 function start(use: ChartWindingUse): 0 | 1 { return use.sense === 'forward' ? 0 : 1; }
 function end(use: ChartWindingUse): 0 | 1 { return use.sense === 'forward' ? 1 : 0; }
 function closure(ring: PreparedRing, ctx: ChartContext): void {
@@ -152,7 +150,7 @@ export function certifyCylindricalWrapChartComponent(input: ChartComponentInput,
     winding.push(ringWinding(rings[i], chartWindingPointFromVertex(b, start(b), ctx), 0, 'hole-outside-hole', j, ctx));
     winding.push(ringWinding(rings[j], chartWindingPointFromVertex(a, start(a), ctx), 0, 'hole-outside-hole', i, ctx));
   }
-  ctx.check(); freezeData(original);
+  ctx.check(); freezeDeep(original);
   const counts = ctx.counts(); Object.freeze(counts.rational); Object.freeze(counts);
   const result = Object.freeze({ original, pairs: Object.freeze(pairs), winding: Object.freeze(winding),
     cover: Object.freeze({ curves: n, rings: rings.length, adjacent, disjoint, totalPairs, complete: true }),

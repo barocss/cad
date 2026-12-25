@@ -7,7 +7,9 @@ import { binary64Dyadic } from '../core/dyadic.js';
 import type { NativeRectangle } from './brep-hidden-native-iso-binding.js';
 import { nativeRimFront, reconstructedBoundary, type ConvexRimContext } from './brep-hidden-rim-support.js';
 import { splitPositiveBezierPoles, type HomogeneousBezierPole } from '../nurbs/curves/positive-rational-bezier.js';
-import { add, cross, len, scale, sub, unit as normalize } from '../core/vec3.js';
+import { add, cross, len, scale, sub, unit as normalize, dist, addScaled } from '../core/vec3.js';
+
+import { flipSense } from './brep-core.js';
 
 type Front = (point: Point) => boolean;
 const unit = (k: readonly number[], degree: number) => k.length === 2 * degree + 2 && k.every((x, i) => x === (i <= degree ? 0 : 1));
@@ -62,7 +64,7 @@ function liftedLine(surface: Extract<BrepFace['surface'], { kind: 'surface' }>, 
   const low = normalized(Math.min(start[0], end[0])), high = normalized(Math.max(start[0], end[0]));
   if (!(low >= 0 && high <= 1 && Number.isFinite(low) && Number.isFinite(high))) return;
   const atV = (v: number): HomogeneousBezierPole[] => grid.map((row, i) => {
-    const p = add(row[0], scale(sub(row[1], row[0]), v)), w = weights[i][0];
+    const p = addScaled(row[0], sub(row[1], row[0]), v), w = weights[i][0];
     return [p[0] * w, p[1] * w, p[2] * w, w];
   });
   let poles: HomogeneousBezierPole[];
@@ -121,7 +123,7 @@ export function cubicCylinderRimFront(toward: Point, context: ConvexRimContext,
   }
   const error = 1024 * Number.EPSILON * magnitude;
   if (!(len(delta) > error) || len(cross(gp.n, gc.a)) > 512 * Number.EPSILON
-    || !S.controlPoints.every((row, i) => S.weights[i][0] === S.weights[i][1] && len(sub(sub(row[1], row[0]), delta)) <= error)) return null;
+    || !S.controlPoints.every((row, i) => S.weights[i][0] === S.weights[i][1] && dist(sub(row[1], row[0]), delta) <= error)) return null;
   const base = context.circle({ kind: 'curve', id: 'comparison-base', degree: 2, knots: S.knotsU,
     controlPoints: S.controlPoints.map(row => row[0]), weights: S.weights.map(row => row[0]) });
   if (!base || len(cross(gc.a, delta)) > error || len(cross(sub(base.c, gc.c), gc.a)) > error) return null;
@@ -135,7 +137,7 @@ export function cubicCylinderRimFront(toward: Point, context: ConvexRimContext,
     const e = edges.get(use.edge), nextEdge = edges.get(next.edge), twin = use.twin && uses.get(use.twin), peerLoop = twin && loops.get(twin.loop), peer = peerLoop && faces.get(peerLoop.face);
     if (!e || !nextEdge || !twin || !peerLoop || !peer || peer === cylinder || peer.shell !== cylinder.shell
       || body.shells.reduce((n, shell) => n + shell.faces.filter(id => id === peer.id).length, 0) !== 1 || !body.shells.find(shell => shell.id === cylinder.shell)?.faces.includes(peer.id)
-      || !peer.loops.includes(peerLoop.id) || !peerLoop.coedges.includes(twin.id) || twin.twin !== use.id || twin.edge !== e.id || twin.sense !== (use.sense === 'forward' ? 'reversed' : 'forward')
+      || !peer.loops.includes(peerLoop.id) || !peerLoop.coedges.includes(twin.id) || twin.twin !== use.id || twin.edge !== e.id || twin.sense !== (flipSense(use.sense))
       || body.coedges.filter(c => c.edge === e.id).length !== 2 || body.loops.reduce((n, l) => n + l.coedges.filter(id => id === use.id).length, 0) !== 1
       || body.loops.reduce((n, l) => n + l.coedges.filter(id => id === twin.id).length, 0) !== 1 || body.faces.reduce((n, f) => n + f.loops.filter(id => id === peerLoop.id).length, 0) !== 1
       || e.vertices[use.sense === 'forward' ? 1 : 0] !== nextEdge.vertices[next.sense === 'forward' ? 0 : 1]) return null;
@@ -150,7 +152,7 @@ export function cubicCylinderRimFront(toward: Point, context: ConvexRimContext,
       || !(Number.isFinite(e.tolerance) && e.tolerance > 0)) return null;
     for (const end of [0, 1]) {
       const vertex = vertices.get(e.vertices[end]), p = e.curve.controlPoints[end ? 3 : 0];
-      if (!vertex || !Number.isFinite(vertex.tolerance) || vertex.tolerance < 0 || vertex.point.length !== 3 || !vertex.point.every(Number.isFinite) || len(sub(vertex.point, p)) > Math.min(error, e.tolerance)) return null;
+      if (!vertex || !Number.isFinite(vertex.tolerance) || vertex.tolerance < 0 || vertex.point.length !== 3 || !vertex.point.every(Number.isFinite) || dist(vertex.point, p) > Math.min(error, e.tolerance)) return null;
     }
     if (e === edge) {
       if (pc.controlPoints[0][1] !== pc.controlPoints[1][1]) return null;
@@ -163,6 +165,6 @@ export function cubicCylinderRimFront(toward: Point, context: ConvexRimContext,
   if (us.size !== 2 || vs.size !== 2 || new Set(ordered.map(p => `${p[0][0]},${p[0][1]}`)).size !== 4) return null;
   const a = ordered[0], b = ordered[1], turn = (a[1][0] - a[0][0]) * (b[1][1] - b[0][1]) - (a[1][1] - a[0][1]) * (b[1][0] - b[0][0]);
   if (!(turn * (cylinder.sense === 'forward' ? 1 : -1) > 0)) return null;
-  const center = add(base.c, scale(delta, ownerHeight));
+  const center = addScaled(base.c, delta, ownerHeight);
   return point => nativeRimFront(point, center, toward);
 }

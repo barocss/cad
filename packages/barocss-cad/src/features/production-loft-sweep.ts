@@ -26,7 +26,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain, validateCurve } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, unitCross } from '../core/vec3.js';
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { geometryScaleMM } from '../numeric-policy.js';
@@ -532,7 +532,7 @@ function checkRingLoopSelfIntersection(ring: readonly Point[], stationV: number)
   }
   const nVec: Point = [nx / nl, ny / nl, nz / nl];
   const ref: Point = Math.abs(nVec[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const e1 = unit(cross(ref, nVec));
+  const e1 = unitCross(ref, nVec);
   const e2 = cross(nVec, e1);
   const pts2: XY[] = ring.map(p => {
     const r = sub(p, center);
@@ -621,7 +621,7 @@ function computeRmfFramesAlongCurve(curve: Curve, sampleCount: number, initialX?
       point: P[k],
       tangent: T[k],
       xAxis: X[k],
-      yAxis: unit(cross(T[k], X[k])),
+      yAxis: unitCross(T[k], X[k]),
     });
   }
   return frames;
@@ -888,7 +888,7 @@ function buildWatertightLoftBrepFromRings(
       sense: 'forward' as const,
     }))));
     const ref: Point = Math.abs(nVec[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-    const e1 = unit(cross(ref, nVec));
+    const e1 = unitCross(ref, nVec);
     const e2 = cross(nVec, e1);
     const poly2: XY[] = firstPts.map(p => [dotSub(p, c, e1), dotSub(p, c, e2)]);
     const tris = triangulatePolygonWithHoles(poly2, []);
@@ -914,7 +914,7 @@ function buildWatertightLoftBrepFromRings(
       sense: 'forward' as const,
     }))));
     const ref: Point = Math.abs(nVec[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-    const e1 = unit(cross(ref, nVec));
+    const e1 = unitCross(ref, nVec);
     const e2 = cross(nVec, e1);
     const poly2: XY[] = lastPts.map(p => [dotSub(p, c, e1), dotSub(p, c, e2)]);
     const tris = triangulatePolygonWithHoles(poly2, []);
@@ -1471,7 +1471,7 @@ export function productionSweepSolid(options: ProductionSweepOptions): Productio
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
       xk = unit(addScaled(scale(frames[k].xAxis, ca), frames[k].yAxis, sa));
-      yk = unit(cross(frames[k].tangent, xk));
+      yk = unitCross(frames[k].tangent, xk);
     }
     if (k > 0) {
       const stepDeg = (Math.acos(clamp(dot(adjustedX[k - 1], xk), -1, 1)) * 180) / Math.PI;

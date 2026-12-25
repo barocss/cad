@@ -4,7 +4,7 @@
 // second-fundamental-form limits) across analytic and NURBS B-Rep surfaces.
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { cross, dot, len, scale, sub, dist, addScaled, subScaled, neg } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, dist, addScaled, subScaled, neg, div3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   BrepError,
@@ -20,6 +20,8 @@ import {
 } from './brep-core.js';
 import { analyticOfFace, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
+
+import { appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type PeriodicSeamAxis = 'u' | 'v';
 
@@ -118,7 +120,7 @@ function seamNormInputError(detail: string): BrepError {
 function seamNormUnit3(v: Point): Point | null {
   const m = len(v);
   if (!Number.isFinite(m) || m <= 1e-14) return null;
-  return [v[0] / m, v[1] / m, v[2] / m];
+  return div3(v, m);
 }
 
 function seamNormClamp(value: number, lo: number, hi: number): number {
@@ -237,7 +239,7 @@ export function inspectSurfacePeriodicity(
     throw seamNormInputError(`invalid surface: ${cause instanceof Error ? cause.message : String(cause)}`);
   }
   const tol =
-    typeof tolerance === 'number' && Number.isFinite(tolerance) && tolerance > 0
+    isFiniteNum(tolerance) && tolerance > 0
       ? tolerance
       : Math.max(1e-3, 10 * linearToleranceMM(100));
 
@@ -463,9 +465,7 @@ export function splitAndNormalizePeriodicPcurve(
   const bySegment = new Map<number, SeamCrossingEvent[]>();
   for (let i = 0; i < crossings.length; i++) {
     const ev = crossings[i];
-    const list = bySegment.get(ev.segmentIndex);
-    if (list) list.push(ev);
-    else bySegment.set(ev.segmentIndex, [ev]);
+    appendToMapArray(bySegment, ev.segmentIndex, ev);
   }
 
   const branches: XY[][] = [];

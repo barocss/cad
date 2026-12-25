@@ -7,12 +7,14 @@
 //                  A's loops are now the top loops
 //   4. through     kfmrh(plug, B) → each plug's loop becomes a ring of B; genus = number of holes
 import { BrepEditor } from './brep-euler.js';
-import { mergeBreps, type Brep } from './brep-core.js';
+import { mergeBreps, type Brep, isForward } from './brep-core.js';
 import { booleanPolygons, type PlanarBooleanOperation, type PolygonWithHoles } from './planar-arrangement.js';
 import { buildProfileLoop, segmentCurve, extrudedSurface, capSurface, extrudedProfileError } from './profile-loop-core.js';
 import type { ProfileSegment, ProfileSegmentInput, XY } from './profile-loop-core.js';
 import { evaluateNurbs2, nurbs2Domain, nurbs2LengthAndMoments, splitNurbs2ToMaxPoles } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { Curve, Point } from '../types.js';
+
+import { makeCurve } from '../core/math.js';
 
 export interface ProfileWithHolesInput {
   readonly id?: string;
@@ -50,7 +52,7 @@ function atLeastTwo(segments: readonly ProfileSegment[]): ProfileSegment[] {
 }
 function reverseCurve(c: Curve, id = c.id): Curve {
   const a = c.knots[0], b = c.knots[c.knots.length - 1];
-  return { kind: 'curve', id, degree: c.degree, knots: c.knots.map(k => a + b - k).reverse(), controlPoints: [...c.controlPoints].reverse().map(p => [...p] as Point), weights: [...c.weights].reverse() };
+  return makeCurve(id, c.degree, c.knots.map(k => a + b - k).reverse(), [...c.controlPoints].reverse().map(p => [...p] as Point), [...c.weights].reverse());
 }
 const lift = (c: Curve, z: number, id: string): Curve => ({ ...c, id, controlPoints: c.controlPoints.map(p => [p[0], p[1], z] as Point) });
 function samples(loop: readonly ProfileSegment[]): XY[] {
@@ -181,7 +183,7 @@ export function extrudeProfileWithHoles(input: ProfileWithHolesInput): Brep {
     const cs = ed.loopCoedges(loop), n = cs.length, struts = cs.map(c => { const v = ed.start(c), p = ed.vertices.get(v)!.point; return ed.mev(loop, v, [p[0], p[1], z1], null, c); });
     let firstKept = '';
     cs.forEach((c, i) => {
-      const coedge = ed.coedges.get(c)!, base = ed.edges.get(coedge.edge)!.curve!, along = coedge.sense === 'forward' ? base : reverseCurve(base);
+      const coedge = ed.coedges.get(c)!, base = ed.edges.get(coedge.edge)!.curve!, along = isForward(coedge) ? base : reverseCurve(base);
       const b = i < n - 1 ? struts[i + 1].down : firstKept;
       const side = ed.mef(struts[i].down, b, lift(along, z1, `${base.id}_top`));
       if (i === 0) firstKept = side.kept;

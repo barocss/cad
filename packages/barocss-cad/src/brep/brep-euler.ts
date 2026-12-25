@@ -10,7 +10,7 @@
 //
 // Geometry (vertex points, edge curves, face surfaces) is carried along; `toBrep()` emits the
 // immutable B-rep for checkBrep and the tessellator.
-import { buildBrep, lineCurve, type Brep } from './brep-core.js';
+import { buildBrep, lineCurve, type Brep, isForward, brepSolidBody } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
@@ -34,8 +34,8 @@ export class BrepEditor {
   private id(kind: string) { return `${this.prefix}${kind}${this.counter++}`; }
 
   // ---- queries --------------------------------------------------------------------------------
-  start(c: string): string { const x = this.coedges.get(c)!, e = this.edges.get(x.edge)!; return x.sense === 'forward' ? e.v[0] : e.v[1]; }
-  end(c: string): string { const x = this.coedges.get(c)!, e = this.edges.get(x.edge)!; return x.sense === 'forward' ? e.v[1] : e.v[0]; }
+  start(c: string): string { const x = this.coedges.get(c)!, e = this.edges.get(x.edge)!; return isForward(x) ? e.v[0] : e.v[1]; }
+  end(c: string): string { const x = this.coedges.get(c)!, e = this.edges.get(x.edge)!; return isForward(x) ? e.v[1] : e.v[0]; }
   /** Coedges of a loop in order (empty for a loop that is only an anchor vertex). */
   loopCoedges(loop: string): string[] {
     const l = this.loops.get(loop) ?? fail(`unknown loop ${loop}`), out: string[] = [];
@@ -139,7 +139,7 @@ export class BrepEditor {
     return buildBrep({
       source, vertices: vertices.map(v => ({ id: v.id, point: v.point })),
       edges: [...this.edges.values()].map(e => ({ id: e.id, curve: e.curve ?? lineCurve(e.id, point(e.v[0]), point(e.v[1])), vertices: e.v })),
-      bodies: [...this.bodies.values()].map(b => ({ id: b.id, kind: 'solid' as const, shells: b.shells.map(sid => {
+      bodies: [...this.bodies.values()].map(b => (brepSolidBody(b.id, b.shells.map(sid => {
         const s = this.shells.get(sid)!;
         return { id: sid, closed: true, faces: s.faces.map(fid => {
           const f = this.faces.get(fid)!;
@@ -147,7 +147,7 @@ export class BrepEditor {
           const loop = (lid: string, kind: 'outer' | 'inner') => ({ kind, uses: this.loopCoedges(lid).map(c => { const x = this.coedges.get(c)!; return { edge: x.edge, sense: x.sense }; }) });
           return { id: fid, surface: f.surface!, sense: f.sense, loops: [loop(f.outer, 'outer'), ...f.inner.map(l => loop(l, 'inner'))] };
         }) };
-      }) })),
+      })))),
     });
   }
 }

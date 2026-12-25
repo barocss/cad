@@ -1,14 +1,16 @@
 // Direct topological offset shelling for stacked multi-section lofts (2+ sections, homogeneous or heterogeneous
 // profiles, convex or concave inter-span rings, open top/bottom/both or closed cavity) without 3D NURBS slab unions.
-import { BrepError, buildBrep, checkBrep, nurbsOf, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, nurbsOf, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepInput, senseSign, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { basis, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
-import { add, addScaled, clamp, cross, dist, dot, len, scale, sub, subScaled, unit } from '../core/vec3.js';
+import { basis, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { add, addScaled, clamp, cross, dist, dot, len, scale, sub, subScaled, unit, midpoint3, solveDenseLinearMulti, lenSq } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { edgeAngles, offsetFace, SMOOTH_EDGE, thickenFoldCheck, type OffsetCavityReport } from './offset-cavity.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 interface PatchEval {
   readonly face: BrepFace;
@@ -17,23 +19,7 @@ interface PatchEval {
 }
 
 function solveLinearPoints(A: readonly (readonly number[])[], B: readonly Point[]): Point[] | null {
-  const n = A.length;
-  const M = A.map((row, i) => [...row, B[i][0], B[i][1], B[i][2]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    for (let r = col + 1; r < n; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
-    if (Math.abs(M[piv][col]) < 1e-14) return null;
-    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
-    const diag = M[col][col];
-    for (let c = col; c < n + 3; c++) M[col][c] /= diag;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = M[r][col];
-      if (f === 0) continue;
-      for (let c = col; c < n + 3; c++) M[r][c] -= f * M[col][c];
-    }
-  }
-  return M.map(row => [row[n], row[n + 1], row[n + 2]] as Point);
+  return solveDenseLinearMulti(A, B, 1e-14) as Point[] | null;
 }
 
 function solve3x3(n0: Point, d0: number, n1: Point, d1: number, n2: Point, d2: number): Point | null {
@@ -42,7 +28,7 @@ function solve3x3(n0: Point, d0: number, n1: Point, d1: number, n2: Point, d2: n
   if (Math.abs(det) < 1e-14) return null;
   const c20 = cross(n2, n0);
   const c01 = cross(n0, n1);
-  return scale(add(add(scale(c12, d0), scale(c20, d1)), scale(c01, d2)), 1 / det);
+  return scale(addScaled(add(scale(c12, d0), scale(c20, d1)), c01, d2), 1 / det);
 }
 
 function uniformClampedKnots(nCtrl: number, deg: number): number[] {
@@ -100,39 +86,16 @@ function fitTensorBspline(
     if (!solved) return null;
     for (let i = 0; i < nu; i++) ctrl[i][j] = solved[i];
   }
-  return {
-    kind: 'surface',
-    id,
-    degreeU: degU,
-    degreeV: degV,
-    knotsU: [...knotsU],
-    knotsV: [...knotsV],
-    controlPoints: ctrl,
-    weights: Array.from({ length: nu }, () => Array<number>(nv).fill(1)),
-  };
+  return makeSurface(id, degU, degV, [...knotsU], [...knotsV], ctrl, Array.from({ length: nu }, () => Array<number>(nv).fill(1)));
 }
 
 function isoCurve(S: Surface, dir: 'u' | 'v', end: 0 | 1, id: string): Curve {
   if (dir === 'u') {
     const j = end === 0 ? 0 : S.controlPoints[0].length - 1;
-    return {
-      kind: 'curve',
-      id,
-      degree: S.degreeU,
-      knots: [...S.knotsU],
-      controlPoints: S.controlPoints.map(r => r[j]),
-      weights: S.weights.map(r => r[j]),
-    };
+    return makeCurve(id, S.degreeU, [...S.knotsU], S.controlPoints.map(r => r[j]), S.weights.map(r => r[j]));
   }
   const i = end === 0 ? 0 : S.controlPoints.length - 1;
-  return {
-    kind: 'curve',
-    id,
-    degree: S.degreeV,
-    knots: [...S.knotsV],
-    controlPoints: [...S.controlPoints[i]],
-    weights: [...S.weights[i]],
-  };
+  return makeCurve(id, S.degreeV, [...S.knotsV], [...S.controlPoints[i]], [...S.weights[i]]);
 }
 
 /**
@@ -159,7 +122,7 @@ function makeOrientedPatchEval(face: BrepFace, pBL: Point, pBR: Point, pTL: Poin
   if (!uAlongSu && (cBL.su !== cBR.su || cBL.sv !== cTL.sv)) return null;
   const du = u1 - u0, dv = v1 - v0;
   const hu = 1e-6 * du, hv = 1e-6 * dv;
-  const sense = face.sense === 'forward' ? 1 : -1;
+  const sense = senseSign(face.sense);
 
   const mapToRaw = (un: number, vn: number): [number, number] => {
     if (uAlongSu) {
@@ -202,8 +165,8 @@ function projectToPatchOffset(pe: PatchEval, target: Point, uInit: number, vInit
   for (let it = 0; it < 12; it++) {
     const { Q, Su, Sv } = pe.evalOffset(u, v, t);
     const r = sub(Q, target);
-    if (dot(r, r) < 1e-24) break;
-    const a11 = dot(Su, Su), a12 = dot(Su, Sv), a22 = dot(Sv, Sv);
+    if (lenSq(r) < 1e-24) break;
+    const a11 = lenSq(Su), a12 = dot(Su, Sv), a22 = lenSq(Sv);
     const b1 = -dot(Su, r), b2 = -dot(Sv, r);
     const det = a11 * a22 - a12 * a12;
     if (Math.abs(det) < 1e-24) break;
@@ -278,7 +241,7 @@ function solveRingMiter(peLo: PatchEval, peHi: PatchEval, u: number, t: number):
     const a = peLo.evalOffset(uLo, vLo, t);
     const b = peHi.evalOffset(uHi, vHi, t);
     if (len(cross(a.N, b.N)) < 1e-5) {
-      return { q: scale(add(a.Q, b.Q), 0.5), uLo, vLo, uHi, vHi };
+      return { q: midpoint3(a.Q, b.Q), uLo, vLo, uHi, vHi };
     }
     const q = solve3x3(tRing, dRing, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
     if (!q) return null;
@@ -365,9 +328,7 @@ function detectStackedLoftGrid(
     for (const lid of f.loops) {
       for (const cid of loops.get(lid)!.coedges) {
         const eid = coedges.get(cid)!.edge;
-        let list = facesOfEdge.get(eid);
-        if (!list) { list = []; facesOfEdge.set(eid, list); }
-        list.push(f);
+        appendToMapArray(facesOfEdge, eid, f);
       }
     }
   }
@@ -410,7 +371,7 @@ function detectStackedLoftGrid(
     const botCoedges = [...botLoop.coedges].reverse().map(cid => {
       const c = coedges.get(cid)!;
       const e = edges.get(c.edge)!;
-      const flipped = c.sense === 'forward';
+      const flipped = isForward(c);
       return { edgeId: e.id, vStart: flipped ? e.vertices[1] : e.vertices[0], vEnd: flipped ? e.vertices[0] : e.vertices[1] };
     });
     const M = botCoedges.length;
@@ -436,8 +397,8 @@ function detectStackedLoftGrid(
           const c = coedges.get(cid)!, e = edges.get(c.edge)!;
           return {
             edgeId: e.id,
-            vStart: c.sense === 'forward' ? e.vertices[0] : e.vertices[1],
-            vEnd: c.sense === 'forward' ? e.vertices[1] : e.vertices[0],
+            vStart: coedgeStartVertex(c, e),
+            vEnd: coedgeEndVertex(c, e),
           };
         });
         const botIdx = ring.findIndex(r => r.edgeId === cur.edgeId);
@@ -503,12 +464,7 @@ export function tryStackedLoftShell(
   const zTopIn = openTop ? zK : zK - t;
 
   const noHollow = (): never => {
-    throw new BrepError('INPUT', `PARAMETER: [WALL_TOO_THIN] shell: a wall of ${t} mm leaves no hollow inside this body`, undefined, undefined, {
-      diagnosticCode: 'WALL_TOO_THIN',
-      measured: t,
-      unit: 'mm',
-      recoveryHint: 'Use a smaller Wall thickness so an interior cavity remains.',
-    });
+    brepInput(`PARAMETER: [WALL_TOO_THIN] shell: a wall of ${t} mm leaves no hollow inside this body`, undefined, undefined, makeDiagnostic('WALL_TOO_THIN', undefined, 'Use a smaller Wall thickness so an interior cavity remains.', t, undefined, 'mm'));
   };
   if (!(zTopIn - zBotIn > 1e-4 * size)) noHollow();
 
@@ -516,8 +472,8 @@ export function tryStackedLoftShell(
   for (const row of grid) {
     for (const pe of row) {
       const f = pe.face;
-      const lo = f.sense === 'forward' ? -t : 0;
-      const hi = f.sense === 'forward' ? 0 : t;
+      const lo = isForward(f) ? -t : 0;
+      const hi = isForward(f) ? 0 : t;
       thickenFoldCheck(nurbsOf(f), f.name ?? f.id, lo, hi);
     }
   }
@@ -629,7 +585,7 @@ export function tryStackedLoftShell(
       const vRef = k < K ? 0 : 1;
       const outerChord = sub(pe.evalRaw(1, vRef).P, pe.evalRaw(0, vRef).P);
       const innerChord = sub(R[k][i][nu - 1], R[k][i][0]);
-      if (!(dot(innerChord, outerChord) > 1e-6 * dot(outerChord, outerChord))) noHollow();
+      if (!(dot(innerChord, outerChord) > 1e-6 * lenSq(outerChord))) noHollow();
       for (let a = 0; a < nu - 1; a++) ringPts.push(R[k][i][a]);
     }
     if (!(ringArea2D(ringPts) > 1e-6 * size * size)) noHollow();
@@ -752,15 +708,12 @@ export function tryStackedLoftShell(
         name: `${id}.in.s${k}.side${i}`,
         surface: innerSurfs[k][i],
         sense: 'forward',
-        loops: [{
-          kind: 'outer',
-          uses: [
-            { edge: `${id}_ir_${k}_${i}`, sense: 'forward' },
-            { edge: `${id}_il_${k}_${iNext}`, sense: 'forward' },
-            { edge: `${id}_ir_${k + 1}_${i}`, sense: 'reversed' },
-            { edge: `${id}_il_${k}_${i}`, sense: 'reversed' },
-          ],
-        }],
+        loops: [brepOuterLoop([
+            brepUse(`${id}_ir_${k}_${i}`, 'forward'),
+            brepUse(`${id}_il_${k}_${iNext}`, 'forward'),
+            brepUse(`${id}_ir_${k + 1}_${i}`, 'reversed'),
+            brepUse(`${id}_il_${k}_${i}`, 'reversed'),
+          ])],
       });
     }
     cavFaces.push({
@@ -768,23 +721,23 @@ export function tryStackedLoftShell(
       name: `${id}.in.bottom`,
       surface: shiftedCapSurface(botFace, t, `${id}_cbot_s`),
       sense: botFace.sense,
-      loops: [{ kind: 'outer', uses: Array.from({ length: M }, (_, i) => ({ edge: `${id}_ir_0_${M - 1 - i}`, sense: 'reversed' as const })) }],
+      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_0_${M - 1 - i}`, 'reversed'))))],
     });
     cavFaces.push({
       id: `${id}_ctop`,
       name: `${id}.in.top`,
       surface: shiftedCapSurface(topFace, -t, `${id}_ctop_s`),
       sense: topFace.sense,
-      loops: [{ kind: 'outer', uses: Array.from({ length: M }, (_, i) => ({ edge: `${id}_ir_${K}_${i}`, sense: 'forward' as const })) }],
+      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_${K}_${i}`, 'forward'))))],
     });
     const cavity = buildBrep({
       source: { family: 'shell', id: `${id}_cav` },
       vertices: innerVerts,
       edges: innerEdges,
-      bodies: [{ id: `${id}_cav`, kind: 'solid', shells: [{ id: `${id}_cav_s`, closed: true, faces: cavFaces }] }],
+      bodies: [brepSolidBody(`${id}_cav`, [{ id: `${id}_cav_s`, closed: true, faces: cavFaces }])],
     });
     const out = withCavities(body, cavity, { family: 'shell', id });
-    if (!checkBrep(out, { strict: true }).valid) return null;
+    if (!checkBrepStrict(out).valid) return null;
     return { brep: out, report };
   }
 
@@ -818,15 +771,12 @@ export function tryStackedLoftShell(
       name: `${id}.in.s${k}.side${i}`,
       surface: innerSurfs[k][i],
       sense: 'reversed',
-      loops: [{
-        kind: 'outer',
-        uses: [
-          { edge: `${id}_il_${k}_${i}`, sense: 'forward' },
-          { edge: `${id}_ir_${k + 1}_${i}`, sense: 'forward' },
-          { edge: `${id}_il_${k}_${iNext}`, sense: 'reversed' },
-          { edge: `${id}_ir_${k}_${i}`, sense: 'reversed' },
-        ],
-      }],
+      loops: [brepOuterLoop([
+          brepUse(`${id}_il_${k}_${i}`, 'forward'),
+          brepUse(`${id}_ir_${k + 1}_${i}`, 'forward'),
+          brepUse(`${id}_il_${k}_${iNext}`, 'reversed'),
+          brepUse(`${id}_ir_${k}_${i}`, 'reversed'),
+        ])],
     });
   }
 
@@ -835,8 +785,8 @@ export function tryStackedLoftShell(
       id: `${id}_floor`,
       name: `${id}.in.bottom`,
       surface: shiftedCapSurface(botFace, t, `${id}_floor_s`),
-      sense: botFace.sense === 'forward' ? 'reversed' : 'forward',
-      loops: [{ kind: 'outer', uses: Array.from({ length: M }, (_, i) => ({ edge: `${id}_ir_0_${i}`, sense: 'forward' as const })) }],
+      sense: flipSense(botFace.sense),
+      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_0_${i}`, 'forward'))))],
     });
   } else {
     const origOuter = loops.get(botFace.loops[0])!;
@@ -846,8 +796,8 @@ export function tryStackedLoftShell(
       surface: botFace.surface as Surface,
       sense: botFace.sense,
       loops: [
-        { kind: 'outer', uses: origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; }) },
-        { kind: 'inner', uses: Array.from({ length: M }, (_, i) => ({ edge: `${id}_ir_0_${i}`, sense: 'forward' as const })) },
+        brepOuterLoop(origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; })),
+        brepInnerLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_0_${i}`, 'forward')))),
       ],
     });
   }
@@ -857,8 +807,8 @@ export function tryStackedLoftShell(
       id: `${id}_ceil`,
       name: `${id}.in.top`,
       surface: shiftedCapSurface(topFace, -t, `${id}_ceil_s`),
-      sense: topFace.sense === 'forward' ? 'reversed' : 'forward',
-      loops: [{ kind: 'outer', uses: Array.from({ length: M }, (_, i) => ({ edge: `${id}_ir_${K}_${M - 1 - i}`, sense: 'reversed' as const })) }],
+      sense: flipSense(topFace.sense),
+      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_${K}_${M - 1 - i}`, 'reversed'))))],
     });
   } else {
     const origOuter = loops.get(topFace.loops[0])!;
@@ -868,8 +818,8 @@ export function tryStackedLoftShell(
       surface: topFace.surface as Surface,
       sense: topFace.sense,
       loops: [
-        { kind: 'outer', uses: origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; }) },
-        { kind: 'inner', uses: Array.from({ length: M }, (_, i) => ({ edge: `${id}_ir_${K}_${M - 1 - i}`, sense: 'reversed' as const })) },
+        brepOuterLoop(origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; })),
+        brepInnerLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_${K}_${M - 1 - i}`, 'reversed')))),
       ],
     });
   }
@@ -880,7 +830,7 @@ export function tryStackedLoftShell(
     edges,
     bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces }] }],
   });
-  if (!checkBrep(out, { strict: true }).valid) return null;
+  if (!checkBrepStrict(out).valid) return null;
   const origVol = brepMassProperties(body, 1).volume;
   const outVol = brepMassProperties(out, 1).volume;
   if (!(outVol > 0) || !(origVol - outVol > 1e-6 * origVol)) noHollow();

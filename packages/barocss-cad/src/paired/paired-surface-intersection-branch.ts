@@ -7,6 +7,8 @@ import type { SurfaceD1Result } from '../core/derivatives.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 type Two<T> = [T,T];
 type Three<T> = [T,T,T];
 type Size = {utf16:number;utf8:number};
@@ -299,7 +301,7 @@ function identifier(state: ErrorContext, value: unknown): asserts value is strin
     CODE.IDENTITY, 'A supported ASCII identity of at most48 characters is required');
 }
 function tuple(state: ErrorContext, value: unknown, length: number): asserts value is number[] {
-  check(state, Array.isArray(value) && value.length === length && value.every(item => typeof item === 'number' && Number.isFinite(item)),
+  check(state, Array.isArray(value) && value.length === length && value.every(item => isFiniteNum(item)),
     CODE.INPUT, 'A fixed finite numeric tuple is required');
 }
 function sourceSize(state: ErrorContext, source: string): Size {
@@ -500,7 +502,7 @@ export function tracePairedSurfaceIntersectionBranch(input: PairedSurfaceInterse
   const seed = record(state, request.seed, ['uvA', 'uvB']);
   tuple(state, seed.uvA, 2); tuple(state, seed.uvB, 2);
   check(state, Array.isArray(request.uAStations) && request.uAStations.length >= 2 && request.uAStations.length <= 17 &&
-    request.uAStations.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.INPUT,
+    request.uAStations.every(value => isFiniteNum(value)), CODE.INPUT,
   'Exactly2..17 finite original-UA stations are required');
   check(state, request.uAStations.every((value, index) => index === 0 || value > request.uAStations[index - 1]),
     CODE.INPUT, 'The original-UA schedule must be strictly increasing');

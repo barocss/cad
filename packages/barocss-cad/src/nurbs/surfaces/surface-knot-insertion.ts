@@ -1,4 +1,4 @@
-import { surfaceDomain, evaluateSurface } from '../../core/math.js';
+import { surfaceDomain, evaluateSurface, makeCurve, makeSurface } from '../../core/math.js';
 import { insertCurveKnot } from '../curves/curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance } from '../curves/curve-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
@@ -6,6 +6,8 @@ import { admitNurbsSurface, knotSpanSamples as samples, requireCurveValue, requi
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
 export interface SurfaceKnotInsertionOptions { axis: 'u' | 'v'; knot: number; insertions: number }
 export interface SurfaceKnotUnchangedPole {
@@ -59,7 +61,7 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
     const axis = settings.axis, other = axis === 'u' ? 'v' : 'u', domain = surfaceDomain(original), originalGrid = grid(original);
     const knot = settings.knot, insertions = settings.insertions;
     const selectedKnots = axis === 'u' ? original.knotsU : original.knotsV, degree = axis === 'u' ? original.degreeU : original.degreeV;
-    check(typeof knot === 'number' && Number.isFinite(knot) && knot > domain[axis][0] && knot < domain[axis][1], 'finite strictly interior original-axis knot required');
+    check(isFiniteNum(knot) && knot > domain[axis][0] && knot < domain[axis][1], 'finite strictly interior original-axis knot required');
     check(typeof insertions === 'number' && Number.isInteger(insertions) && insertions >= 1 && insertions <= 3, 'explicit insertion count 1..3 required');
     const originalMultiplicity = selectedKnots.filter(k => k === knot).length;
     check(originalMultiplicity + insertions <= degree, 'final numeric multiplicity must not exceed selected degree');
@@ -67,7 +69,7 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
     const strips = Array.from({ length: originalGrid[other] }, (_, fixedPoleIndex) => {
       const controlPoints = axis === 'u' ? original.controlPoints.map(row => row[fixedPoleIndex]) : original.controlPoints[fixedPoleIndex];
       const weights = axis === 'u' ? original.weights.map(row => row[fixedPoleIndex]) : original.weights[fixedPoleIndex];
-      const curve: Curve = { kind: 'curve', id: 'surface_strip_' + fixedPoleIndex, degree, knots: selectedKnots, controlPoints, weights };
+      const curve: Curve = makeCurve('surface_strip_' + fixedPoleIndex, degree, selectedKnots, controlPoints, weights);
       return { fixedPoleIndex, result: insertCurveKnot(curve, { knot, insertions }) };
     });
     const first = strips[0].result;
@@ -76,13 +78,7 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
         && sameData(strip.result.provenance.unchangedPoles, first.provenance.unchangedPoles) && sameData(strip.result.provenance.steps, first.provenance.steps), 'strip knot bits/order and insertion maps must agree');
     }
     const countU = originalGrid.u + (axis === 'u' ? insertions : 0), countV = originalGrid.v + (axis === 'v' ? insertions : 0);
-    const candidate: Surface = {
-      kind: 'surface', id: original.id, degreeU: original.degreeU, degreeV: original.degreeV,
-      knotsU: copyCadData(axis === 'u' ? first.refined.knots : original.knotsU),
-      knotsV: copyCadData(axis === 'v' ? first.refined.knots : original.knotsV),
-      controlPoints: Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => copyCadData(axis === 'u' ? strips[v].result.refined.controlPoints[u] : strips[u].result.refined.controlPoints[v]))),
-      weights: Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => axis === 'u' ? strips[v].result.refined.weights[u] : strips[u].result.refined.weights[v])),
-    };
+    const candidate: Surface = makeSurface(original.id, original.degreeU, original.degreeV, copyCadData(axis === 'u' ? first.refined.knots : original.knotsU), copyCadData(axis === 'v' ? first.refined.knots : original.knotsV), Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => copyCadData(axis === 'u' ? strips[v].result.refined.controlPoints[u] : strips[u].result.refined.controlPoints[v]))), Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => axis === 'u' ? strips[v].result.refined.weights[u] : strips[u].result.refined.weights[v])));
     admit(candidate);
     check(sameData(surfaceDomain(candidate), domain), 'original U/V domain bits must remain');
     const source = '@model ' + candidate.id + ' { version:0; length-unit:mm; ' + surfaceSourceLiteral(candidate, LABEL) + ' }\n';

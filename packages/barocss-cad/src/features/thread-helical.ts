@@ -8,12 +8,12 @@
 // parameters) and in the end planes; the ends, the head's underside and the nut's faces are planes bounded
 // by those curves and the hex.
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput, bilinearSurface } from '../brep/brep-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
-import { curveEvaluator, evaluateCurve, curveDomain } from '../core/math.js';
+import { curveEvaluator, evaluateCurve, curveDomain, makeCurve, makeSurface } from '../core/math.js';
 import { isoThreadRadius, parseThreadToleranceClass, signedClearanceOf, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
 import type { Curve, Surface } from '../types.js';
-import { lerp as lerp3, dist, clamp } from '../core/vec3.js';
+import { lerp as lerp3, dist, clamp, clone3 } from '../core/vec3.js';
 
 type P3 = [number, number, number];
 /** A polygon corner in (θ, φ), and the kind of the side that leaves it. */
@@ -67,7 +67,7 @@ function joined(pieces: readonly P3[][], id: string): Curve {
   const n = pieces[0].length - 1, pts: P3[] = [...pieces[0]], knots = Array<number>(n + 1).fill(0);
   for (let k = 1; k < pieces.length; k++) { pts.push(...pieces[k].slice(1)); for (let i = 0; i < n; i++) knots.push(k / pieces.length); }
   knots.push(...Array<number>(n + 1).fill(1));
-  return { kind: 'curve', id, degree: n, knots, controlPoints: pts, weights: pts.map(() => 1) };
+  return makeCurve(id, n, knots, pts);
 }
 
 /** The convex polygon of a band [f0, f1] over the half turn [ta, ta + π], within z0 ≤ P(φ + θ/2π) ≤ z1. */
@@ -177,7 +177,7 @@ export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
     const f0 = m + BREAKS[b], f1 = m + BREAKS[b + 1], ta = h * HALF, poly = bandPolygon(ta, f0, f1, c0, c1);
     if (poly.length < 3) continue;
     const A = helixRow(cx, cy, radius(f0), f0, ta, P), B = helixRow(cx, cy, radius(f1), f1, ta, P), df = f1 - f0;
-    const surface: Surface = { kind: 'surface', id: `${id}_s${nextSurface++}`, degreeU: 3, degreeV: 1, knotsU: [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: A.map((p, i) => [p, B[i]]), weights: A.map(() => [1, 1]) };
+    const surface: Surface = makeSurface(`${id}_s${nextSurface++}`, 3, 1, [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1], [0, 0, 1, 1], A.map((p, i) => [p, B[i]]), A.map(() => [1, 1]));
     const uOf = (t: number) => (t - ta) / HALF, vOf = (f: number) => (f - f0) / df;
     const pieces: Piece[] = [];
     for (let i = 0; i < poly.length; i++) {
@@ -196,7 +196,7 @@ export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
       }
       const cp = curve.controlPoints;
       const pA = cp[0], pB = cp[cp.length - 1];
-      const piece: Piece = { curve, a: [pA[0], pA[1], pA[2]], b: [pB[0], pB[1], pB[2]], plane: p.side === 'bottom' || p.side === 'top' ? p.side : null };
+      const piece: Piece = { curve, a: clone3(pA), b: clone3(pB), plane: p.side === 'bottom' || p.side === 'top' ? p.side : null };
       pieces.push(piece);
       if (piece.plane === 'bottom') ends.push(piece); else if (piece.plane === 'top') tops.push(piece);
     }
@@ -209,7 +209,7 @@ export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
     const x0 = cx - extent, x1 = cx + extent, y0 = cy - extent, y1 = cy + extent;
     // ∂u × ∂v along +Z (u along X, v along Y) or −Z (u along Y, v along X).
     const cp: P3[][] = up ? [[[x0, y0, z], [x0, y1, z]], [[x1, y0, z], [x1, y1, z]]] : [[[x0, y0, z], [x1, y0, z]], [[x0, y1, z], [x1, y1, z]]];
-    return { kind: 'surface', id: `${id}_s${nextSurface++}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: cp, weights: [[1, 1], [1, 1]] };
+    return makeSurface(`${id}_s${nextSurface++}`, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], cp, [[1, 1], [1, 1]]);
   };
   const extent = Math.max(R, d) + 1;
   // A flat face: an outer loop counter-clockwise about its normal (±Z), its holes the other way.
@@ -224,7 +224,7 @@ export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
     else { flat(`${id}.end`, z0, false, bottomOutline, []); flat(`${id}.seat`, zl, false, hexLoop(zl), [topOutline]); flat(`${id}.head`, zh, true, hexLoop(zh), []); }
     for (let k = 0; k < 6; k++) {
       const a = corner(k, zl), b = corner(k + 1, zl), c = corner(k + 1, zh), e = corner(k, zh);
-      const surface: Surface = { kind: 'surface', id: `${id}_s${nextSurface++}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[a, e], [b, c]], weights: [[1, 1], [1, 1]] };
+      const surface: Surface = bilinearSurface(`${id}_s${nextSurface++}`, a, e, b, c);
       const side = (p: P3, q: P3): Piece => ({ curve: lineCurve(curveId(), p, q), a: p, b: q, plane: null });
       faces.push({ surface, sense: 'forward', name: `${id}.hex${k}`, loops: [{ kind: 'outer', pieces: [side(a, b), side(b, c), side(c, e), side(e, a)] }] });
     }

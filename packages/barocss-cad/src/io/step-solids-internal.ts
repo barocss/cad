@@ -1,10 +1,10 @@
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
-import { buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep, bilinearSurface, brepMaps, isNurbsFace } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { curveDomain, evaluateCurve, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, neg, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, neg, triCross, clone3 } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
@@ -53,7 +53,7 @@ import { stepRefuse, type StepEntity } from './step-parse-internal.js';
 import { periodicCoords, periodicGapsOf, resolveCircularGap, trySplitPeriodicFace } from './step-periodic-internal.js';
 import { parseStepSolidEntities } from './step-solids-parse-internal.js';
 import { renumbered } from './step-tessellated-internal.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface StepPatchSplitProfile {
   readonly maxDegree?: number;
@@ -142,9 +142,7 @@ export function importStepSolidsFromData(
   const edgeToLoops = new Map<string, Set<ILoop>>();
   const indexLoop = (l: ILoop) => {
     for (const us of l.uses) {
-      let set = edgeToLoops.get(us.edge);
-      if (!set) { set = new Set(); edgeToLoops.set(us.edge, set); }
-      set.add(l);
+      addToMapSet(edgeToLoops, us.edge, l);
     }
   };
   const unindexLoop = (l: ILoop) => {
@@ -475,8 +473,8 @@ export function importStepSolidsFromData(
       let isoSegment = trimCurveDomainExact(isoCurve, Math.min(w1, w2), Math.max(w1, w2), cutEdgeId);
       if (w1 > w2) isoSegment = reverseCurve(isoSegment);
       const p1Coord = points.get(P1)!, p2Coord = points.get(P2)!;
-      isoSegment.controlPoints[0] = [p1Coord[0], p1Coord[1], p1Coord[2]];
-      isoSegment.controlPoints[isoSegment.controlPoints.length - 1] = [p2Coord[0], p2Coord[1], p2Coord[2]];
+      isoSegment.controlPoints[0] = clone3(p1Coord);
+      isoSegment.controlPoints[isoSegment.controlPoints.length - 1] = clone3(p2Coord);
       edges.set(cutEdgeId, { id: cutEdgeId, geo: { kind: 'curve', c: isoSegment }, v: [P1, P2] });
       if (trackOffsets) generatedEdges.add(cutEdgeId);
       const [leftS, rightS] = splitSurfaceAtParameterExact(S, axis, cut, `${cur.id}_a_s`, `${cur.id}_b_s`);
@@ -594,7 +592,7 @@ export function importStepSolidsFromData(
       }
       const pad = 1 + 0.01 * maxAbs, u0 = uMin - pad, u1 = uMax + pad, v0 = vMin - pad, v1 = vMax + pad;
       const at = (u: number, v: number): Point => add(p.o, addScaled(scale(p.x, u), p.y, v));
-      surface = { kind: 'surface', id: sid, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
+      surface = bilinearSurface(sid, at(u0, v0), at(u0, v1), at(u1, v0), at(u1, v1));
     } else {
       // Angles: the smallest arc holding every boundary point (by the widest gap between them).
       const effective = f.effectiveFrame ?? sd.f;
@@ -743,9 +741,9 @@ export function importStepSolidsFromData(
   if (offsetDefinitions.size) {
   const offsetEdges = indexById(brep.edges), byLoop = indexById(brep.loops), byCoedge = indexById(brep.coedges);
   for (const face of brep.faces) {
-    const support = face.surface.kind === 'surface' ? offsetPatches.get(face.surface) : undefined;
-    const nurbsMeta = face.surface.kind === 'surface' ? nurbsOffsetPatches.get(face.surface) : undefined;
-    const coneIdentity = face.surface.kind === 'surface' && coneIdentityPatches.has(face.surface);
+    const support = isNurbsFace(face) ? offsetPatches.get(face.surface) : undefined;
+    const nurbsMeta = isNurbsFace(face) ? nurbsOffsetPatches.get(face.surface) : undefined;
+    const coneIdentity = isNurbsFace(face) && coneIdentityPatches.has(face.surface);
     if (!support && !nurbsMeta && !coneIdentity) continue;
     if (support?.kind === 'sphere') checkSphereOffsetPatch(support, face.surface as Surface, face.id);
     if (nurbsMeta) {
@@ -806,9 +804,7 @@ export function importStepSolidsFromData(
       || (sd.kind === 'bspline' && Math.min(sd.s.degreeU, sd.s.degreeV) === 1 && Math.max(sd.s.degreeU, sd.s.degreeV) === 2)))
       .map(shell => ({ id: `${body.id}/${shell.id}`, ref: shell.ref })) : []);
   if (checkedClosedShells.length) {
-    const facesById = indexById(brep.faces);
-    const loopsById = indexById(brep.loops);
-    const usesById = indexById(brep.coedges);
+    const { faces: facesById, loops: loopsById, coedges: usesById } = brepMaps(brep);
     const shellsById = indexById(brep.shells);
     for (const { id: shellId, ref } of checkedClosedShells) {
       const useCounts = new Map<string, number>();
@@ -816,7 +812,7 @@ export function importStepSolidsFromData(
       for (const faceId of shellsById.get(shellId)!.faces) for (const loopId of facesById.get(faceId)!.loops) {
         for (const useId of loopsById.get(loopId)?.coedges ?? []) {
           const edge = usesById.get(useId)!.edge;
-          useCounts.set(edge, (useCounts.get(edge) ?? 0) + 1);
+          incMapCount(useCounts, edge);
         }
       }
       const unpaired = [...useCounts.values()].filter(count => count === 1).length;
@@ -834,7 +830,7 @@ export function importStepSolidsFromData(
   const faceName = new Map(brep.faces.map(f => [f.id, f.name ?? f.id])), loopFace = indexFieldById(brep.loops, 'face');
   const byEdge = new Map<string, string[]>(); for (const c of brep.coedges) byEdge.set(c.edge, [...(byEdge.get(c.edge) ?? []), faceName.get(loopFace.get(c.loop)!)!]);
   const base = (eid: string) => [...new Set(byEdge.get(eid))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
-  for (const e of brep.edges) if (!e.name) count.set(base(e.id), (count.get(base(e.id)) ?? 0) + 1);
+  for (const e of brep.edges) if (!e.name) incMapCount(count, base(e.id));
   const analytic: Brep = { ...brep, edges: brep.edges.map(e => { if (e.name) return e; const b = base(e.id), k = (seen.get(b) ?? 0) + 1; seen.set(b, k); return { ...e, name: count.get(b)! > 1 ? `${b}#${k}` : b }; }) };
   const finalBrep = meshes.length ? renumberDuplicateNames(mergeBreps([analytic, ...meshes], { family: 'step', id })) : analytic;
   if (faceIdByStepEntity) {

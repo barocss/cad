@@ -1,13 +1,13 @@
 import { maxOf, minOf } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, neg } from '../core/vec3.js';
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, neg, unitCross, lenSq, reject3, lineSeg2 } from '../core/vec3.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
 import type { SideTags } from '../document/side-names.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { revolveMassProperties, revolveProfile, revolveSweepProfile, type RevolveInput } from './revolve.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { checkBrep, type Brep, type BrepCoedge } from './brep-core.js';
+import { checkBrep, type Brep, type BrepCoedge, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
@@ -55,7 +55,7 @@ export const circleOf = (loop: readonly ProfileSegmentInput[]): Circle | undefin
 const circleRadius = ({ start, center }: Circle) => dist2(start, center);
 const originDisk = (radius: number): Circle => ({ kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' });
 const sectionRing = (segments: readonly ProfileSegment[]): CurveSegment2[] => segments.map((s): CurveSegment2 => {
-  if (s.kind === 'line') return { kind: 'line', a: s.start, b: s.end };
+  if (s.kind === 'line') return lineSeg2(s.start, s.end);
   if (s.kind === 'arc') return { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep };
   const [t0, t1] = nurbs2Domain(s);
   return { kind: 'curve', f: (u: number) => evaluateNurbs2(s, u), t0, t1, nurbs: s };
@@ -144,7 +144,7 @@ function sectionBoundary(brep: Brep, name: string, centre: Point, normal: Point,
   [outerEdges, innerEdges, secondInnerEdges]: SharedSection) {
   const hasOpening = innerEdges > 0;
   const face = brep.faces.find(candidate => candidate.name === name);
-  if (!face || face.loops.length !== (secondInnerEdges ? 3 : hasOpening ? 2 : 1) || face.surface.kind !== 'surface'
+  if (!face || face.loops.length !== (secondInnerEdges ? 3 : hasOpening ? 2 : 1) || !isNurbsFace(face)
     || face.surface.controlPoints.flat().some(point => Math.abs(dotSub(point, centre, normal)) > tolerance)) return;
   const plane = faceGeometry(face);
   // Reconstructing a normal subtracts world chart poles. A small cap at a large bend radius has a shorter lever arm.
@@ -182,8 +182,7 @@ function sectionBinding(edge: Curve, boundary: RationalBoundary, fixed: number, 
   if (direction === undefined) return;
   const [start, end] = curveDomain(edge), [first, last] = direction === 1 ? domain : [domain[1], domain[0]];
   const point = (at: number): Point => varying === 'u' ? [at, fixed, 0] : [fixed, at, 0];
-  return { kind: 'curve', id: 'pcurve', degree: 1, knots: [start, start, end, end],
-    controlPoints: [point(first), point(last)], weights: [1, 1] };
+  return makeCurve('pcurve', 1, [start, start, end, end], [point(first), point(last)], [1, 1]);
 }
 
 export function ringChartEdge(edge: Curve, surface: Surface, tolerance: number) {
@@ -211,7 +210,7 @@ function bindClosedRing(brep: Brep, tolerance: number, shellCount: 1 | 2): Brep 
   const bound = new Set<string>(), coedges: BrepCoedge[] = [];
   for (const { id, edge, sense, loop, next, prev, twin } of brep.coedges) {
     const face = facesByLoop.get(loop), curve = edges.get(edge)?.curve;
-    if (!face || face.surface.kind !== 'surface' || !curve) return;
+    if (!face || !isNurbsFace(face) || !curve) return;
     const match = ringChartEdge(curve, face.surface, tolerance);
     if (!match || bound.has(`${face.id}/${match.side}`)) return;
     bound.add(`${face.id}/${match.side}`);
@@ -226,7 +225,7 @@ export function closedRingPlaneBinding(edge: Curve, surface: Surface, tolerance:
     || surface.controlPoints[0].length !== 2 || surface.weights.some(row => row.some(weight => weight !== surface.weights[0][0]))) return;
   const [[o, pv], [pu, puv]] = surface.controlPoints, a = sub(pu, o), b = sub(pv, o);
   if (dist(sub(puv, pv), a) > tolerance) return;
-  const aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), determinant = aa * bb - ab * ab;
+  const aa = lenSq(a), ab = dot(a, b), bb = lenSq(b), determinant = aa * bb - ab * ab;
   if (!(determinant > 256 * Number.EPSILON * aa * bb)) return;
   const { u, v } = surfaceDomain(surface), controlPoints: Point[] = [];
   const uvTolerance = tolerance / Math.sqrt(Math.min(aa, bb));
@@ -250,7 +249,7 @@ function bindClosedStraightRing(brep: Brep, tolerance: number, sidesPerShell: re
   const edges = indexById(brep.edges), bound = new Set<string>(), coedges: BrepCoedge[] = [];
   for (const { id, edge, sense, loop, next, prev, twin } of brep.coedges) {
     const face = facesByLoop.get(loop), curve = edges.get(edge)?.curve;
-    if (!face || face.surface.kind !== 'surface' || !curve) return;
+    if (!face || !isNurbsFace(face) || !curve) return;
     const planar = faceGeometry(face).kind === 'plane';
     const match = planar ? undefined : ringChartEdge(curve, face.surface, tolerance);
     const pcurve = planar ? closedRingPlaneBinding(curve, face.surface, tolerance) : match?.pcurve;
@@ -322,7 +321,7 @@ function bendEndFrame(dx: number, dy: number, radius: number, angle: number) {
   const axis = cross(radial, forward), c = Math.cos(angle), s = Math.sin(angle);
   const exitRadial = addScaled(scale(radial, c), forward, s);
   const exitTangent = addScaled(scale(radial, -s), forward, c);
-  const rotate = (v: Point) => addScaled(add(scale(exitRadial, dot(v, radial)), scale(axis, dot(v, axis))), exitTangent, v[2]);
+  const rotate = (v: Point) => addScaled(addScaled(scale(exitRadial, dot(v, radial)), axis, dot(v, axis)), exitTangent, v[2]);
   const axes: SweepAxes = [rotate(identityAxes[0]), rotate(identityAxes[1]), exitTangent];
   return { axes, offset: addScaled(centre, exitRadial, radius) };
 }
@@ -439,16 +438,16 @@ function pairedRectangularApertures(rectangle: NonNullable<ReturnType<typeof rec
 /** Preserve an authored roll that matches the bend radial and binormal axes. */
 function alignedBendFrame([x, y, tangent]: SweepAxes, { toCentre, radius, tolerance }: Pick<JoinedRail, 'toCentre' | 'radius' | 'tolerance'>,
   extent: number): { axes: SweepAxes; bendCentre: XY; radial: 0 | 1 } | undefined {
-  const inward = unit(subScaled(toCentre, tangent, dot(toCentre, tangent)));
+  const inward = unit(reject3(toCentre, tangent));
   const signX = Math.sign(dot(inward, x)), signY = Math.sign(dot(inward, y));
   const radialX = scale(inward, signX), radialY = scale(inward, signY);
   const alignment = Math.min(CadNumericPolicy.relativeComparison, tolerance / extent);
   if (dist(x, radialX) <= alignment) return {
-    axes: [radialX, unit(cross(tangent, radialX)), tangent],
+    axes: [radialX, unitCross(tangent, radialX), tangent],
     bendCentre: [signX * radius, 0], radial: 0,
   };
   if (dist(y, radialY) <= alignment) return {
-    axes: [unit(cross(radialY, tangent)), radialY, tangent],
+    axes: [unitCross(radialY, tangent), radialY, tangent],
     bendCentre: [0, signY * radius], radial: 1,
   };
 }
@@ -574,7 +573,7 @@ function rectangularArcLineSection(rectangle: NonNullable<ReturnType<typeof rect
   holes: NonNullable<ExactSweepInput['holes']>, rail: JoinedRail, frame: (tangent: Point) => SweepAxes,
   sideTags: SideTags | undefined, refuse: Refuse) {
   const { tangent, toCentre, radius, angle } = rail, c = Math.cos(angle), s = Math.sin(angle);
-  const inward = unit(subScaled(toCentre, tangent, dot(toCentre, tangent)));
+  const inward = unit(reject3(toCentre, tangent));
   const firstTangent = neg(addScaled(scale(tangent, c), inward, s));
   const firstInward = subScaled(scale(inward, c), tangent, s);
   const paired = holes.length > 1;
@@ -582,8 +581,8 @@ function rectangularArcLineSection(rectangle: NonNullable<ReturnType<typeof rect
     { ...rail, toCentre: scale(firstInward, radius) }, refuse, 'rectangular arc-and-line');
   if (paired) authored.section = { ...authored.section, edgeCount: 12,
     apertures: pairedRectangularApertures(rectangle, holes, authored.section, rail.tolerance, refuse, 'arc-and-line rectangular') };
-  const axis = unit(cross(firstTangent, firstInward));
-  const rotate = (v: Point) => addScaled(add(scale(v, c), scale(cross(axis, v), s)), axis, dot(axis, v) * (1 - c));
+  const axis = unitCross(firstTangent, firstInward);
+  const rotate = (v: Point) => addScaled(addScaled(scale(v, c), cross(axis, v), s), axis, dot(axis, v) * (1 - c));
   const axes: SweepAxes = [rotate(authored.axes[0]), neg(rotate(authored.axes[1])), tangent];
   // A y reflection restores a right-handed frame. Reverse the edges too, keeping each loop's winding.
   const reflect = (loop: readonly ProfileSegmentInput[]): ProfileSegmentInput[] =>
@@ -693,7 +692,7 @@ function lineAndArcSweep(id: string, rail: JoinedRail, section: JoinedSection,
 /** Preserve the first exit's disk seam and certify every pole of both represented centreline spans. */
 function perpendicularSecondCentre(pair: NonNullable<ReturnType<typeof perpendicularQuarterPair>>, initial: SweepAxes,
   centre: XY, path: Curve, refuse: Refuse): XY {
-  const rotate = (axes: SweepAxes, p: Point) => addScaled(add(scale(axes[0], p[0]), scale(axes[1], p[1])), axes[2], p[2]);
+  const rotate = (axes: SweepAxes, p: Point) => addScaled(addScaled(scale(axes[0], p[0]), axes[1], p[1]), axes[2], p[2]);
   const [dx, dy] = centre, radius = Math.hypot(dx, dy);
   // Match the exact degree/radian round trip used by the existing Revolve producer.
   const a = pair.first.angle * 180 / Math.PI * Math.PI / 180, b = pair.second.angle * 180 / Math.PI * Math.PI / 180;
@@ -915,13 +914,42 @@ function bindPerpendicularStraightJoin(brep: Brep, id: string, tolerance: number
   if (counts.every(([bend, tail]) => bend === 2 && tail === 2)) return { ...brep, coedges };
 }
 
+function positiveWeightSupport(faces: Brep['faces'], axis: Point, errMsg: string, refuse: Refuse): number[] {
+  return faces.flatMap(face => {
+    if (!isNurbsFace(face) || face.surface.weights.some(row => row.some(weight => !(weight > 0))))
+      return refuse('GEOMETRY', errMsg);
+    return face.surface.controlPoints.flat().map(point => dot(point, axis));
+  });
+}
+
+function hasNativeTubeWalls(
+  tube: Brep,
+  namePrefix: string,
+  excludeName: string,
+  innerSurfacePrefix: string,
+  bore: Circle | undefined,
+  outerRadius: number,
+  axis: Point,
+  offset: Point,
+  roundoff: number,
+): boolean {
+  const walls = tube.faces.filter(face => face.name?.startsWith(namePrefix) && face.name !== excludeName);
+  return walls.length === (bore ? 4 : 2) && !walls.some(face => {
+    if (!isNurbsFace(face)) return true;
+    const geometry = faceGeometry(face), inner = face.surface.id.startsWith(innerSurfacePrefix);
+    const expected = inner && bore ? circleRadius(bore) : outerRadius;
+    return geometry.kind !== 'cylinder' || Math.abs(geometry.r - expected) > roundoff || geometry.out !== (inner ? -1 : 1)
+      || len(cross(geometry.a, axis)) > roundoff / expected || len(cross(sub(geometry.c, offset), axis)) > roundoff;
+  });
+}
+
 /** Append a same-section native cylinder in the two quarters' exact second-exit frame. */
 function perpendicularOutletSweep(id: string, rail: NonNullable<ReturnType<typeof perpendicularQuarterOutlet>>,
   section: JoinedSection, initial: SweepAxes, bore: Circle | undefined, tags: SideTags | undefined, path: Curve, refuse: Refuse): SweepSolid {
   const { pair, line, tolerance } = rail, { first, second } = pair;
   const secondCentre = perpendicularSecondCentre(pair, initial, section.bendCentre, rail.prefix, refuse);
   const existing = arcPairSweep(id, pair, section, bore, tags, refuse, secondCentre);
-  const rotate = (axes: SweepAxes, p: Point) => addScaled(add(scale(axes[0], p[0]), scale(axes[1], p[1])), axes[2], p[2]);
+  const rotate = (axes: SweepAxes, p: Point) => addScaled(addScaled(scale(axes[0], p[0]), axes[1], p[1]), axes[2], p[2]);
   const [dx, dy] = section.bendCentre, radius = Math.hypot(dx, dy), secondRadius = Math.hypot(...secondCentre);
   // These are the identical angle conversions used by the two existing Revolve producers.
   const join = bendEndFrame(dx, dy, radius, first.angle * 180 / Math.PI * Math.PI / 180);
@@ -939,25 +967,13 @@ function perpendicularOutletSweep(id: string, rail: NonNullable<ReturnType<typeo
   const wall = bore ? section.radialReach - circleRadius(bore) : undefined;
   if (wall !== undefined && !jointWallClear(existing.brep, tail, wall, roundoff))
     return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep needs strictly positive wall clearance around the bore.');
-  // Positive native surface weights put every first-bend wall point in its control hull.
-  // Its circular end fills have the same support bound. Bound the whole outlet by its native charts.
-  const support = (faces: Brep['faces']) => faces.flatMap(face => {
-    if (face.surface.kind !== 'surface' || face.surface.weights.some(row => row.some(weight => !(weight > 0))))
-      return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep needs positive native surface weights.');
-    return face.surface.controlPoints.flat().map(point => dot(point, axes[2]));
-  });
-  const firstSupport = support(existing.brep.faces.filter(face => face.name?.startsWith(`${id}.first.`)));
-  const tailSupport = support(tail.faces);
+  const wtErr = 'Exact perpendicular arc-arc-line sweep needs positive native surface weights.';
+  const firstSupport = positiveWeightSupport(existing.brep.faces.filter(face => face.name?.startsWith(`${id}.first.`)), axes[2], wtErr, refuse);
+  const tailSupport = positiveWeightSupport(tail.faces, axes[2], wtErr, refuse);
   if (!firstSupport.length || !tailSupport.length || !(minOf(tailSupport) - maxOf(firstSupport) > 10 * tolerance + 2 * roundoff))
     return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep cannot certify separation of the outlet and first bend.');
-  const tailWalls = tail.faces.filter(face => face.name?.startsWith(`${id}.tail.`) && face.name !== `${id}.tail.start`);
-  if (tailWalls.length !== (bore ? 4 : 2) || tailWalls.some(face => {
-    if (face.surface.kind !== 'surface') return true;
-    const geometry = faceGeometry(face), inner = face.surface.id.startsWith(`${id}_tail_w0_0_1_`);
-    const expected = inner && bore ? circleRadius(bore) : section.radialReach;
-    return geometry.kind !== 'cylinder' || Math.abs(geometry.r - expected) > roundoff || geometry.out !== (inner ? -1 : 1)
-      || len(cross(geometry.a, axes[2])) > roundoff / expected || len(cross(sub(geometry.c, offset), axes[2])) > roundoff;
-  })) return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep could not retain the native outlet cylinders.');
+  if (!hasNativeTubeWalls(tail, `${id}.tail.`, `${id}.tail.start`, `${id}_tail_w0_0_1_`, bore, section.radialReach, axes[2], offset, roundoff))
+    return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep could not retain the native outlet cylinders.');
   const shared: SharedSection = [2, bore ? 2 : 0], terminal = addScaled(offset, axes[2], line.length);
   const glued = glueSection(existing.brep, `${id}.end`, tail, `${id}.tail.start`, offset, axes[2], roundoff, shared, id);
   const joined = glued && bindArcPairJoin(glued, id, roundoff, bore ? 1 : 0, 2);
@@ -992,31 +1008,18 @@ function perpendicularInletSweep(id: string, rail: NonNullable<ReturnType<typeof
   const wall = bore ? section.radialReach - circleRadius(bore) : undefined;
   if (wall !== undefined && !jointWallClear(lead, existing.brep, wall, roundoff))
     return refuse('GEOMETRY', `Exact perpendicular ${style} sweep needs strictly positive wall clearance around the bore.`);
-  // Positive native chart weights bound each piece by its control hull. Circular end fills
-  // have the same support extrema as their rim, so the second bend stays strictly ahead of the inlet.
-  const support = (faces: Brep['faces']) => faces.flatMap(face => {
-    if (face.surface.kind !== 'surface' || face.surface.weights.some(row => row.some(weight => !(weight > 0))))
-      return refuse('GEOMETRY', `Exact perpendicular ${style} sweep needs positive native surface weights.`);
-    return face.surface.controlPoints.flat().map(point => point[2]);
-  });
-  const secondSupport = support(existing.brep.faces.filter(face => face.name?.startsWith(`${id}.second.`))), leadSupport = support(lead.faces);
+  const wtErr = `Exact perpendicular ${style} sweep needs positive native surface weights.`;
+  const secondSupport = positiveWeightSupport(existing.brep.faces.filter(face => face.name?.startsWith(`${id}.second.`)), identityAxes[2], wtErr, refuse);
+  const leadSupport = positiveWeightSupport(lead.faces, identityAxes[2], wtErr, refuse);
   if (!secondSupport.length || !leadSupport.length || !(minOf(secondSupport) - maxOf(leadSupport) > 10 * tolerance + 2 * roundoff))
     return refuse('GEOMETRY', `Exact perpendicular ${style} sweep cannot certify separation of the inlet and second bend.`);
   if (outlet) {
-    // The outlet's positive-weight native charts, including its end fill, must remain
-    // strictly ahead of the inlet in the first bend's unchanged tangent coordinate.
-    const tailSupport = support(existing.brep.faces.filter(face => face.name?.startsWith(`${id}.tail.`) || face.name === `${id}.end`));
+    const tailSupport = positiveWeightSupport(existing.brep.faces.filter(face => face.name?.startsWith(`${id}.tail.`) || face.name === `${id}.end`), identityAxes[2], wtErr, refuse);
     if (!tailSupport.length || !(minOf(tailSupport) - maxOf(leadSupport) > 10 * tolerance + 2 * roundoff))
       return refuse('GEOMETRY', 'Exact perpendicular line-arc-arc-line sweep cannot certify separation of its inlet and outlet.');
   }
-  const leadWalls = lead.faces.filter(face => face.name?.startsWith(`${id}.lead.`) && face.name !== `${id}.lead.end`);
-  if (leadWalls.length !== (bore ? 4 : 2) || leadWalls.some(face => {
-    if (face.surface.kind !== 'surface') return true;
-    const geometry = faceGeometry(face), inner = face.surface.id.startsWith(`${id}_lead_w0_0_1_`);
-    const expected = inner && bore ? circleRadius(bore) : section.radialReach;
-    return geometry.kind !== 'cylinder' || Math.abs(geometry.r - expected) > roundoff || geometry.out !== (inner ? -1 : 1)
-      || len(cross(geometry.a, identityAxes[2])) > roundoff / expected || len(cross(sub(geometry.c, offset), identityAxes[2])) > roundoff;
-  })) return refuse('GEOMETRY', `Exact perpendicular ${style} sweep could not retain the native inlet cylinders.`);
+  if (!hasNativeTubeWalls(lead, `${id}.lead.`, `${id}.lead.end`, `${id}_lead_w0_0_1_`, bore, section.radialReach, identityAxes[2], offset, roundoff))
+    return refuse('GEOMETRY', `Exact perpendicular ${style} sweep could not retain the native inlet cylinders.`);
   const shared: SharedSection = [2, bore ? 2 : 0];
   const glued = glueSection(lead, `${id}.lead.end`, existing.brep, `${id}.start`, origin, identityAxes[2], roundoff, shared, id);
   const joined = glued && bindArcPairJoin(glued, id, roundoff, bore ? 1 : 0, 2);
@@ -1025,7 +1028,7 @@ function perpendicularInletSweep(id: string, rail: NonNullable<ReturnType<typeof
   const [dx, dy] = section.bendCentre, radius = Math.hypot(dx, dy);
   const join = bendEndFrame(dx, dy, radius, first.angle * 180 / Math.PI * Math.PI / 180);
   const end = bendEndFrame(...secondCentre, Math.hypot(...secondCentre), second.angle * 180 / Math.PI * Math.PI / 180);
-  const rotate = (p: Point) => addScaled(add(scale(join.axes[0], p[0]), scale(join.axes[1], p[1])), join.axes[2], p[2]);
+  const rotate = (p: Point) => addScaled(addScaled(scale(join.axes[0], p[0]), join.axes[1], p[1]), join.axes[2], p[2]);
   const normal = rotate(end.axes[2]), terminal = addScaled(add(join.offset, rotate(end.offset)), normal, outlet?.rail.line.length ?? 0);
   if (!brep || brep.faces.length !== (outlet ? bore ? 18 : 10 : bore ? 14 : 8)
     || outlet && (brep.loops.length !== (bore ? 20 : 10) || brep.coedges.length !== (bore ? 72 : 36)
@@ -1094,7 +1097,7 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
   const radius = Math.hypot(dx, dy), join = bendEndFrame(dx, dy, radius, first.angle);
   const ratio = -second.radius / radius;
   const end = bendEndFrame(dx * ratio, dy * ratio, second.radius, second.angle);
-  const rotate = (v: Point) => addScaled(add(scale(join.axes[0], v[0]), scale(join.axes[1], v[1])), join.axes[2], v[2]);
+  const rotate = (v: Point) => addScaled(addScaled(scale(join.axes[0], v[0]), join.axes[1], v[1]), join.axes[2], v[2]);
   const axes: SweepAxes = [rotate(end.axes[0]), rotate(end.axes[1]), rotate(end.axes[2])];
   const offset = add(addScaled(join.offset, join.axes[2], length), rotate(end.offset));
   const prism = prismaticFromProfile({ outer: section.profile, holes: apertures!.profiles, sideTags: tags,
@@ -1131,7 +1134,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     return refuse('PARAMETER', `Exact sweep needs a profile radius of at least ${ExtrudedProfileLimits.minimumRadiusMM} mm.`);
   // The sketch axes set the profile's roll, independent of its location in the sketch plane.
   const frame = (tangent: Point): SweepAxes => {
-    const project = (axis: Point) => subScaled(axis, tangent, dot(axis, tangent));
+    const project = (axis: Point) => reject3(axis, tangent);
     const projectedX = project(xAxis);
     const x = unit(len(projectedX) < 1e-6 ? project(yAxis) : projectedX);
     return [x, cross(tangent, x), tangent];
@@ -1171,7 +1174,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       bendCentre: [dot(perpendicularEnds.inlet.pair.first.toCentre, x), dot(perpendicularEnds.inlet.pair.first.toCentre, y)],
       radialReach: profileRadius, extent: profileRadius, edgeCount: 2 };
     const local = perpendicularInletSweep(id, perpendicularEnds.inlet, section, initial, bore, sideTags, perpendicularEnds.inletPath, refuse, perpendicularEnds.outlet);
-    const result = place(local, initial, perpendicularEnds.inlet.pair.first.start), report = checkBrep(result.brep, { strict: true });
+    const result = place(local, initial, perpendicularEnds.inlet.pair.first.start), report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== (bore ? 1 : 0))
       return refuse('GEOMETRY', 'Exact perpendicular line-arc-arc-line sweep did not produce one valid closed solid.');
     return result;
@@ -1187,7 +1190,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       bendCentre: [dot(perpendicularInlet.pair.first.toCentre, x), dot(perpendicularInlet.pair.first.toCentre, y)],
       radialReach: profileRadius, extent: profileRadius, edgeCount: 2 };
     const local = perpendicularInletSweep(id, perpendicularInlet, section, initial, bore, sideTags, path, refuse);
-    const result = place(local, initial, perpendicularInlet.pair.first.start), report = checkBrep(result.brep, { strict: true });
+    const result = place(local, initial, perpendicularInlet.pair.first.start), report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== (bore ? 1 : 0))
       return refuse('GEOMETRY', 'Exact perpendicular line-arc-arc sweep did not produce one valid closed solid.');
     return result;
@@ -1203,7 +1206,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       bendCentre: [dot(perpendicularOutlet.pair.first.toCentre, x), dot(perpendicularOutlet.pair.first.toCentre, y)],
       radialReach: profileRadius, extent: profileRadius, edgeCount: 2 };
     const local = perpendicularOutletSweep(id, perpendicularOutlet, section, initial, bore, sideTags, path, refuse);
-    const result = place(local, initial, perpendicularOutlet.pair.first.start), report = checkBrep(result.brep, { strict: true });
+    const result = place(local, initial, perpendicularOutlet.pair.first.start), report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== (bore ? 1 : 0))
       return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep did not produce one valid closed solid.');
     return result;
@@ -1221,7 +1224,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       apertures: pairedRectangularApertures(rectangle, holes, joined.section, leading.first.tolerance, refuse, `${style} rectangular`) };
     const result = place(ended ? endedSpacedArcSweep(id, ended, section, sideTags, refuse)
       : leadingSpacedArcSweep(id, leading, section, sideTags, refuse), joined.axes, leading.first.start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== 2)
       return refuse('GEOMETRY', `The exact ${style} sweep did not produce one valid solid with both through passages.`);
     return result;
@@ -1237,7 +1240,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       const { section, axes } = rectangularElbowSection(rectangle, paired ? [] : holes, frame(closed.tangent), closed, refuse, 'closed-circle rectangular');
       const cavities = paired ? pairedRectangularApertures(rectangle, holes, section, closed.tolerance, refuse).profiles : undefined;
       const result = place(closedRectangularRing(id, section, closed.tolerance, sideTags, refuse, cavities), axes, closed.start);
-      const report = checkBrep(result.brep, { strict: true }), shellCount = cavities ? 3 : section.opening ? 2 : 1;
+      const report = checkBrepStrict(result.brep), shellCount = cavities ? 3 : section.opening ? 2 : 1;
       if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shellCount || report.topology[0].genus !== shellCount)
         return refuse('GEOMETRY', 'The exact closed-circle rectangular sweep did not produce one valid closed ring.');
       return result;
@@ -1245,7 +1248,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     if ((outer.length === 3 || outer.length === 4 || outer.length === 8) && outer.every(side => side.kind === 'line')) {
       const straight = closedStraightProfileRing(id, outer, holes, frame(closed.tangent), closed, sideTags, refuse);
       if (straight) {
-        const result = place(straight.local, straight.axes, closed.start), report = checkBrep(result.brep, { strict: true });
+        const result = place(straight.local, straight.axes, closed.start), report = checkBrepStrict(result.brep);
         const { shellCount } = straight;
         if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shellCount || report.topology[0].genus !== shellCount)
           return refuse('GEOMETRY', `The exact closed-circle ${straight.style} sweep did not produce one valid closed ring.`);
@@ -1273,7 +1276,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     const brep = bindClosedRing(ring, 128 * Number.EPSILON * Math.max(1, localRadius + profileRadius), shellCount);
     if (!brep) return refuse('GEOMETRY', 'The exact closed-circle sweep could not bind the native ring seams.');
     const result = place({ brep, mass: density => revolveMassProperties(revolve, density) }, axes, start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shellCount || report.topology[0].genus !== shellCount)
       return refuse('GEOMETRY', 'The exact closed-circle sweep did not produce one valid closed ring.');
     return result;
@@ -1302,7 +1305,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     };
     const brep = { ...local.brep, faces: local.brep.faces.map(restoreNames), edges: local.brep.edges.map(restoreNames) };
     const result = place({ ...local, brep }, axes, arcLine.start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1
       || report.topology[0].genus !== (section.apertures ? 2 : bore || section.opening ? 1 : 0))
       return refuse('GEOMETRY', 'The exact arc-and-line sweep did not produce a valid closed solid.');
@@ -1325,7 +1328,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     if (paired) joined.section = { ...joined.section, edgeCount: 12,
       apertures: pairedRectangularApertures(rectangle, holes, joined.section, lineArc.tolerance, refuse, `${sweepStyle(lineArc)} rectangular`) };
     const result = place(lineAndArcSweep(id, lineArc, joined.section, bore, sideTags, refuse), joined.axes, lineArc.start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     if (!report.valid) return refuse('GEOMETRY',
       `The exact ${joinedStyle(lineArc, joined.section.edgeCount)} sweep is not a valid closed solid: ${report.issues[0]}`);
     const apertureCount = paired ? 2 : joined.section.opening || bore ? 1 : 0;
@@ -1352,7 +1355,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
     if (paired) joined.section = { ...joined.section, edgeCount: 12,
       apertures: pairedRectangularApertures(rectangle, holes, joined.section, spaced.first.tolerance, refuse, 'arc-line-arc rectangular') };
     const result = place(arcPairSweep(id, spaced, joined.section, bore, sideTags, refuse), joined.axes, spaced.first.start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1
       || report.topology[0].genus !== (paired ? 2 : bore || joined.section.opening ? 1 : 0))
       return refuse('GEOMETRY', 'The exact arc-line-arc sweep did not produce a valid closed solid.');
@@ -1378,7 +1381,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
       apertures: pairedRectangularApertures(rectangle, holes, joined.section, pair.first.tolerance, refuse, 'two-arc rectangular') };
     const secondCentre = perpendicular ? perpendicularSecondCentre(perpendicular, joined.axes, joined.section.bendCentre, path, refuse) : undefined;
     const result = place(arcPairSweep(id, pair, joined.section, bore, sideTags, refuse, secondCentre), joined.axes, pair.first.start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1
       || report.topology[0].genus !== (paired ? 2 : bore || joined.section.opening ? 1 : 0))
       return refuse('GEOMETRY', 'The exact two-arc sweep did not produce a valid closed solid.');
@@ -1421,7 +1424,7 @@ export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
         boreRadius === undefined ? undefined : { radius: boreRadius, tag: sideTags?.holes?.[0]?.[0] });
     };
     const result = place(section(), axes, start);
-    const report = checkBrep(result.brep, { strict: true });
+    const report = checkBrepStrict(result.brep);
     const shells = 1 + holes.length;
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shells || report.topology[0].genus !== shells)
       return refuse('GEOMETRY', 'Exact closed racetrack sweep did not produce one valid closed ring.');

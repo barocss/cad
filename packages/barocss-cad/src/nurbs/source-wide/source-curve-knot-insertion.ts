@@ -11,6 +11,8 @@ import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const SourceCurveKnotInsertionDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', IDENTITY: 'IDENTITY', SOURCE: 'SOURCE',
   TARGET: 'TARGET', REQUEST: 'REQUEST', BUDGET: 'BUDGET',
@@ -358,7 +360,7 @@ export function insertSourceCurveKnot(input: SourceCurveKnotInsertionRequest): S
   check(typeof data.source === 'string', CODE.INPUT, 'The complete original source string is required');
   check(typeof data.curveId === 'string' && data.curveId.length <= 48 &&
     /^[A-Za-z_][A-Za-z0-9_-]*$/.test(data.curveId), CODE.IDENTITY, 'Selected ASCII Curve ID1..48 is required');
-  check(typeof data.knot === 'number' && Number.isFinite(data.knot), CODE.REQUEST,
+  check(isFiniteNum(data.knot), CODE.REQUEST,
     'A finite original-parameter knot is required');
   check(data.maximumObservations === 128, CODE.BUDGET, 'The complete fixed observation budget128 is required');
   const request = data as unknown as SourceCurveKnotInsertionRequest;

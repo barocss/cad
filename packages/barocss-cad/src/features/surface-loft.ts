@@ -3,11 +3,11 @@
 // rectangle-to-circle duct transitions) into a strict zero-thickness open (or closed-loop) sheet B-rep
 // via Piegl & Tiller global NURBS surface skinning (ruled linear or smooth cubic across sections).
 import { KernelError } from '../core/barocss-error.js';
-import { averagedKnots, curveDomain, evalBsplineBasisRow as evalBasisRow, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
+import { averagedKnots, curveDomain, evalBsplineBasisRow as evalBasisRow, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { splitCurveAtParameterExact } from '../io/step-nurbs-split.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, clamp, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, clamp, neg, div3, lenSq, clone3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   fitSplinePoles3D, isoCurveFromGrid, normalizeBrepEdgeNames, solveLinear3D as solveLinear3DShared,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
@@ -190,14 +190,7 @@ function normalizeCurveKnots01(c: Curve, newId = c.id): Curve {
     if (idx >= n) return 1;
     return clamp((k - u0) / span, 0, 1);
   });
-  return {
-    kind: 'curve',
-    id: newId,
-    degree: p,
-    knots,
-    controlPoints: c.controlPoints.map(pt => [pt[0], pt[1], pt[2]] as Point),
-    weights: [...c.weights],
-  };
+  return makeCurve(newId, p, knots, c.controlPoints.map(pt => clone3(pt) as Point), [...c.weights]);
 }
 
 function reverseNormalizedCurve(c: Curve, newId = c.id): Curve {
@@ -208,14 +201,7 @@ function reverseNormalizedCurve(c: Curve, newId = c.id): Curve {
     if (idx >= n) return 1;
     return clamp(k, 0, 1);
   });
-  return {
-    kind: 'curve',
-    id: newId,
-    degree: p,
-    knots,
-    controlPoints: c.controlPoints.slice().reverse().map(pt => [pt[0], pt[1], pt[2]] as Point),
-    weights: c.weights.slice().reverse(),
-  };
+  return makeCurve(newId, p, knots, c.controlPoints.slice().reverse().map(pt => clone3(pt) as Point), c.weights.slice().reverse());
 }
 
 function distinctInteriorKnotsWithMultiplicity(knots: readonly number[], degree: number, count: number): { u: number; mult: number }[] {
@@ -342,7 +328,7 @@ function elevateNormalizedCurveDegree(c: Curve, targetDegree: number): Curve {
   for (let i = 0; i <= targetDegree; i++) knots.push(1);
   const controlPoints: Point[] = elevatedHom.map(h => [h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
   const weights: number[] = elevatedHom.map(h => h[3]);
-  const out: Curve = { kind: 'curve', id: c.id, degree: targetDegree, knots, controlPoints, weights };
+  const out: Curve = makeCurve(c.id, targetDegree, knots, controlPoints, weights);
   validateCurve(out);
   return out;
 }
@@ -415,10 +401,10 @@ function unifyStripGroupAndSplitC0(stripCurvesBySec: readonly Curve[]): Curve[][
     for (const h of curHom) {
       const w = h[3];
       if (!Number.isFinite(w) || w < 1e-6 || w > 1e6) return null;
-      controlPoints.push([h[0] / w, h[1] / w, h[2] / w]);
+      controlPoints.push(div3(h, w));
       weights.push(w);
     }
-    const cand: Curve = { kind: 'curve', id: c.id, degree: targetDeg, knots: curKnots, controlPoints, weights };
+    const cand: Curve = makeCurve(c.id, targetDeg, curKnots, controlPoints, weights);
     validateCurve(cand);
     unified.push(cand);
   }
@@ -443,7 +429,7 @@ function fitHomogeneousLoftColumn(
     return {
       degree: 1,
       knots: [0, ...normV, 1],
-      poles: ptsBySec.map(pt => [pt[0], pt[1], pt[2]] as Point),
+      poles: ptsBySec.map(pt => clone3(pt) as Point),
       weights: [...weightsBySec],
     };
   }
@@ -482,7 +468,7 @@ function fitHomogeneousLoftColumn(
   const scaledRhs: Point[] = ptsBySec.map((pt, k) => {
     let wEff = 0;
     for (let j = 0; j < n; j++) wEff += A[k][j] * poleWeights[j];
-    return [pt[0] * wEff, pt[1] * wEff, pt[2] * wEff];
+    return scale(pt, wEff);
   });
   const numPoles = solveLinear3D(A, scaledRhs);
   const poles: Point[] = numPoles.map((np, j) => [np[0] / poleWeights[j], np[1] / poleWeights[j], np[2] / poleWeights[j]]);
@@ -571,7 +557,7 @@ function tryBuildCompatibleRationalLoftPatches(
       for (let i = 0; i < count; i++) {
         const a = sub(pts[i], centroid);
         const b = sub(pts[(i + 1) % count], centroid);
-        r2Max = Math.max(r2Max, dot(a, a));
+        r2Max = Math.max(r2Max, lenSq(a));
         const c = cross(a, b);
         ax += c[0]; ay += c[1]; az += c[2];
       }
@@ -583,10 +569,10 @@ function tryBuildCompatibleRationalLoftPatches(
       const c = dot(nFrom, nTo);
       if (c >= 1 - 1e-12 || c <= -1 + 1e-12) return v;
       const axis = cross(nFrom, nTo);
-      const s2 = dot(axis, axis);
+      const s2 = lenSq(axis);
       if (s2 <= 1e-24) return v;
       const k = scale(axis, 1 / Math.sqrt(s2));
-      return addScaled(add(scale(v, c), scale(cross(k, v), Math.sqrt(s2))), k, dot(k, v) * (1 - c));
+      return addScaled(addScaled(scale(v, c), cross(k, v), Math.sqrt(s2)), k, dot(k, v) * (1 - c));
     };
 
     for (let k = 1; k < rawStripsBySec.length; k++) {
@@ -604,8 +590,8 @@ function tryBuildCompatibleRationalLoftPatches(
         for (let i = 0; i < prevSampled.length; i++) {
           const df = sub(fwdSampled[i], prevSampled[i]);
           const dr = sub(revSampled[i], prevSampled[i]);
-          costFwd += dot(df, df);
-          costRev += dot(dr, dr);
+          costFwd += lenSq(df);
+          costRev += lenSq(dr);
         }
         alignedStrips.push(costRev + 1e-9 < costFwd ? revStrips : cur);
       } else {
@@ -614,7 +600,7 @@ function tryBuildCompatibleRationalLoftPatches(
         const candFrameFwd = sectionFrame(fwdBase);
         const chord = sub(candFrameFwd.centroid, prevFrame.centroid);
         const chordLen = len(chord);
-        const chordDir = chordLen > 1e-9 ? scale(chord, 1 / chordLen) : null;
+        const chordDir = chordLen > 1e-9 ? div3(chord, chordLen) : null;
         let allowedRevs: readonly boolean[] = [false, true];
         const hasNormals = prevFrame.normal !== null && candFrameFwd.normal !== null;
         if (hasNormals) {
@@ -652,12 +638,12 @@ function tryBuildCompatibleRationalLoftPatches(
             if (prevRel) {
               for (let i = 0; i < prevSampled.length; i++) {
                 const d = sub(sub(candSampled[i], candFrameFwd.centroid), prevRel[i]);
-                cost += dot(d, d);
+                cost += lenSq(d);
               }
             } else {
               for (let i = 0; i < prevSampled.length; i++) {
                 const d = sub(candSampled[i], prevSampled[i]);
-                cost += dot(d, d);
+                cost += lenSq(d);
               }
             }
             if (cost < bestCost) {
@@ -680,7 +666,7 @@ function tryBuildCompatibleRationalLoftPatches(
             const d = useContTr
               ? sub(sub(contCur[i], cfCur.centroid), transport(sub(contPrev[i], cfPrev.centroid), cfPrev.normal!, cfCur.normal!))
               : sub(contCur[i], contPrev[i]);
-            contCost += dot(d, d);
+            contCost += lenSq(d);
           }
           if (bestCost > contCost * 1.08 + tol * tol * contPrev.length) {
             return null;
@@ -766,16 +752,7 @@ function tryBuildCompatibleRationalLoftPatches(
         }
 
         const fId = `${id}_f${vs}_${us}`;
-        const surface: Surface = {
-          kind: 'surface',
-          id: fId,
-          degreeU: actualDegU,
-          degreeV: actualDegV,
-          knotsU,
-          knotsV,
-          controlPoints,
-          weights,
-        };
+        const surface: Surface = makeSurface(fId, actualDegU, actualDegV, knotsU, knotsV, controlPoints, weights);
         validateSurface(surface);
 
         const nColsV = controlPoints[0].length;
@@ -848,7 +825,7 @@ function alignSectionSamples(
     for (let i = 0; i < count; i++) {
       const a = sub(pts[i], centroid);
       const b = sub(pts[(i + 1) % count], centroid);
-      r2Max = Math.max(r2Max, dot(a, a));
+      r2Max = Math.max(r2Max, lenSq(a));
       const c = cross(a, b);
       ax += c[0]; ay += c[1]; az += c[2];
     }
@@ -863,13 +840,13 @@ function alignSectionSamples(
     if (c >= 1 - 1e-12) return v;
     if (c <= -1 + 1e-12) return v;
     const axis = cross(nFrom, nTo);
-    const s2 = dot(axis, axis);
+    const s2 = lenSq(axis);
     if (s2 <= 1e-24) return v;
     const k = scale(axis, 1 / Math.sqrt(s2));
     const sinT = Math.sqrt(s2);
     const kCrossV = cross(k, v);
     const kDotV = dot(k, v);
-    return addScaled(add(scale(v, c), scale(kCrossV, sinT)), k, kDotV * (1 - c));
+    return addScaled(addScaled(scale(v, c), kCrossV, sinT), k, kDotV * (1 - c));
   };
 
   result.push(sampleOne(samplers[0], 0, false));
@@ -888,7 +865,7 @@ function alignSectionSamples(
     const candFrameFwd = sectionFrameOf(baseCand);
     const chord = sub(candFrameFwd.centroid, prevFrame.centroid);
     const chordLen = len(chord);
-    const chordDir = chordLen > 1e-9 ? scale(chord, 1 / chordLen) : null;
+    const chordDir = chordLen > 1e-9 ? div3(chord, chordLen) : null;
 
     // For closed sections along a curved path (e.g. 90-degree torus/elbow), raw 3D Euclidean distance
     // is invariant to 180-degree section reflection; filter reversals using Newell-normal consistency
@@ -933,12 +910,12 @@ function alignSectionSamples(
         if (prevRelTransported) {
           for (let i = 0; i < sampleCount; i++) {
             const d = sub(sub(cand[i], candFrameFwd.centroid), prevRelTransported[i]);
-            cost += dot(d, d);
+            cost += lenSq(d);
           }
         } else {
           for (let i = 0; i < sampleCount; i++) {
             const d = sub(cand[i], prev[i]);
-            cost += dot(d, d);
+            cost += lenSq(d);
           }
         }
         if (cost < bestCost) {
@@ -1478,12 +1455,12 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     const baseCols: Curve[] = Array.from({ length: totalUSamples }, (_, i) => {
       const colPts = phaseAlignedSections.map(row => row[i]);
       const fitted = fitSplinePoles(colPts, baseNormV, smooth ? 3 : 1);
-      return { kind: 'curve', id: `bc_${i}`, degree: fitted.degree, knots: fitted.knots, controlPoints: fitted.poles, weights: fitted.poles.map(() => 1) };
+      return makeCurve(`bc_${i}`, fitted.degree, fitted.knots, fitted.poles, fitted.poles.map(() => 1));
     });
     const baseRailCurves: Curve[] = Array.from({ length: K }, (_, r) => {
       const railPts = Array.from({ length: nOrig }, (_, m) => alignment.evalAligned(m, guideSectionU[r][m]));
       const fitted = fitSplinePoles(railPts, baseNormV, smooth ? 3 : 1);
-      return { kind: 'curve', id: `br_${r}`, degree: fitted.degree, knots: fitted.knots, controlPoints: fitted.poles, weights: fitted.poles.map(() => 1) };
+      return makeCurve(`br_${r}`, fitted.degree, fitted.knots, fitted.poles, fitted.poles.map(() => 1));
     });
 
     // Piecewise-monotone mapping baseNormV[m] -> s_r[m] per guide AND interval-aware vGrid
@@ -1636,16 +1613,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
         }
         const weights = controlPoints.map(row => row.map(() => 1));
         const fId = `${id}_f${vs}_${us}`;
-        const surface: Surface = {
-          kind: 'surface',
-          id: fId,
-          degreeU: actualDegU,
-          degreeV: actualDegV,
-          knotsU,
-          knotsV,
-          controlPoints,
-          weights,
-        };
+        const surface: Surface = makeSurface(fId, actualDegU, actualDegV, knotsU, knotsV, controlPoints, weights);
         validateSurface(surface);
 
         const nV = controlPoints[0].length;
@@ -1681,7 +1649,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       const uIdx = uk < actualUStripCount ? 0 : cp.length - 1;
       const vIdx = vk < vSectorCount ? 0 : cp[0].length - 1;
       const pt = cp[uIdx][vIdx];
-      vertices.push({ id: vertId(vk, uk), point: [pt[0], pt[1], pt[2]], tolerance: tol });
+      vertices.push({ id: vertId(vk, uk), point: clone3(pt), tolerance: tol });
     }
   }
 
@@ -1733,7 +1701,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
           const row: Point[] = [];
           for (let iv = 0; iv <= nSub; iv++) {
             const p = evaluateSurface(surf, u, iv / nSub);
-            row.push([p[0] - ref[0], p[1] - ref[1], p[2] - ref[2]]);
+            row.push(sub(p, ref));
           }
           grid.push(row);
         }
@@ -1762,22 +1730,19 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
         name: `${id}.face${vs}_${us}`,
         surface: patches[vs][us].surface,
         sense: flipClosedOrientation ? 'reversed' : 'forward',
-        loops: [{
-          kind: 'outer',
-          uses: flipClosedOrientation
+        loops: [brepOuterLoop(flipClosedOrientation
             ? [
-                { edge: vEdgeId(vs, us), sense: 'forward' },
-                { edge: uEdgeId(vNext, us), sense: 'forward' },
-                { edge: vEdgeId(vs, uNext), sense: 'reversed' },
-                { edge: uEdgeId(vs, us), sense: 'reversed' },
+                brepUse(vEdgeId(vs, us), 'forward'),
+                brepUse(uEdgeId(vNext, us), 'forward'),
+                brepUse(vEdgeId(vs, uNext), 'reversed'),
+                brepUse(uEdgeId(vs, us), 'reversed'),
               ]
             : [
-                { edge: uEdgeId(vs, us), sense: 'forward' },
-                { edge: vEdgeId(vs, uNext), sense: 'forward' },
-                { edge: uEdgeId(vNext, us), sense: 'reversed' },
-                { edge: vEdgeId(vs, us), sense: 'reversed' },
-              ],
-        }],
+                brepUse(uEdgeId(vs, us), 'forward'),
+                brepUse(vEdgeId(vs, uNext), 'forward'),
+                brepUse(uEdgeId(vNext, us), 'reversed'),
+                brepUse(vEdgeId(vs, us), 'reversed'),
+              ])],
       });
     }
   }
@@ -1797,7 +1762,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   });
   normalizeBrepEdgeNames(brep);
 
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     throw new SurfaceLoftError('GEOMETRY', `lofted surface failed strict B-rep check: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }

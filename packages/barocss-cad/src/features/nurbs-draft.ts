@@ -6,17 +6,19 @@
  * and strict B-rep validation (checkBrep({ strict: true })).
  */
 import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
-import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, bilinearSurface, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { validateCurve, validateSurface } from '../core/math.js';
-import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit, dist2, clamp, len2 } from '../core/vec3.js';
+import { bsplineBasisDersAtSpan, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit, dist2, clamp, len2, sub2, dot2, cross2, addScaled2 } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, splitNurbs2At, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type XY } from './extruded-profile-solid.js';
 import type { DraftedExtrusionInput } from './drafted-extrusion.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
 
 const MAX_SURFACE_U_POLES = 16;
 const MAX_FIT_DEPTH = 5;
@@ -114,59 +116,6 @@ function nurbs2ToProfileSeg(c: NurbsCurve2): Extract<ProfileSegment, { kind: 'nu
   };
 }
 
-/** Cox-de Boor basis functions and derivatives up to order `nDers <= 2`. */
-function dersBasisUpTo2(span: number, u: number, p: number, U: readonly number[], nDers: number): number[][] {
-  const ndu: number[][] = Array.from({ length: p + 1 }, () => new Array(p + 1).fill(0));
-  const left = new Array<number>(p + 1).fill(0);
-  const right = new Array<number>(p + 1).fill(0);
-  ndu[0][0] = 1;
-  for (let j = 1; j <= p; j++) {
-    left[j] = u - U[span + 1 - j];
-    right[j] = U[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      ndu[j][r] = right[r + 1] + left[j - r];
-      const temp = ndu[j][r] !== 0 ? ndu[r][j - 1] / ndu[j][r] : 0;
-      ndu[r][j] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    ndu[j][j] = saved;
-  }
-  const ders: number[][] = Array.from({ length: nDers + 1 }, () => new Array(p + 1).fill(0));
-  for (let j = 0; j <= p; j++) ders[0][j] = ndu[j][p];
-  const a: [number[], number[]] = [new Array(p + 1).fill(0), new Array(p + 1).fill(0)];
-  for (let r = 0; r <= p; r++) {
-    let s1 = 0, s2 = 1;
-    a[0][0] = 1;
-    for (let k = 1; k <= nDers; k++) {
-      let d = 0;
-      const rk = r - k, pk = p - k;
-      if (r >= k) {
-        a[s2][0] = ndu[pk + 1][rk] !== 0 ? a[s1][0] / ndu[pk + 1][rk] : 0;
-        d = a[s2][0] * ndu[rk][pk];
-      }
-      const j1 = rk >= -1 ? 1 : -rk;
-      const j2 = r - 1 <= pk ? k - 1 : p - r;
-      for (let j = j1; j <= j2; j++) {
-        a[s2][j] = ndu[pk + 1][rk + j] !== 0 ? (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][rk + j] : 0;
-        d += a[s2][j] * ndu[rk + j][pk];
-      }
-      if (r <= pk) {
-        a[s2][k] = ndu[pk + 1][r] !== 0 ? -a[s1][k - 1] / ndu[pk + 1][r] : 0;
-        d += a[s2][k] * ndu[r][pk];
-      }
-      ders[k][r] = d;
-      const tmp = s1; s1 = s2; s2 = tmp;
-    }
-  }
-  let rFac = p;
-  for (let k = 1; k <= nDers; k++) {
-    for (let j = 0; j <= p; j++) ders[k][j] *= rFac;
-    rFac *= p - k;
-  }
-  return ders;
-}
-
 /** Exact rational point, d1, d2, unit tangent, left normal, and left curvature at `u` (optionally from left side of knot). */
 export function evaluateNurbs2D2(
   c: NurbsCurve2,
@@ -182,7 +131,7 @@ export function evaluateNurbs2D2(
     while (span > p && U[span] >= u) span--;
   }
   const nDers = Math.min(2, p);
-  const ders = dersBasisUpTo2(span, u, p, U, nDers);
+  const ders = bsplineBasisDersAtSpan(span, u, p, U, nDers);
   let ax0 = 0, ay0 = 0, w0 = 0;
   let ax1 = 0, ay1 = 0, w1 = 0;
   let ax2 = 0, ay2 = 0, w2 = 0;
@@ -462,19 +411,10 @@ function buildRuledNurbsSurface3D(
   z1: number,
 ): Surface {
   const wBot = nurbs2Weights(bot);
-  const surface: Surface = {
-    kind: 'surface',
-    id: safeBrepId(id),
-    degreeU: bot.degree,
-    degreeV: 1,
-    knotsU: [...bot.knots],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: bot.controlPoints.map((p, i) => [
+  const surface: Surface = makeSurface(safeBrepId(id), bot.degree, 1, [...bot.knots], [0, 0, 1, 1], bot.controlPoints.map((p, i) => [
       [p[0], p[1], z0],
       [top.controlPoints[i][0], top.controlPoints[i][1], z1],
-    ]),
-    weights: wBot.map(w => [w, w]),
-  };
+    ]), wBot.map(w => [w, w]));
   validateSurface(surface);
   return surface;
 }
@@ -512,7 +452,7 @@ export function fitDraftedNurbsSegment(
     const [t0, t1] = nurbs2Domain(curve);
     const counts = new Map<number, number>();
     for (const k of curve.knots) {
-      if (k > t0 + 1e-12 && k < t1 - 1e-12) counts.set(k, (counts.get(k) ?? 0) + 1);
+      if (k > t0 + 1e-12 && k < t1 - 1e-12) incMapCount(counts, k);
     }
     const c1Breaks = [...counts.entries()]
       .filter(([, mult]) => curve.degree - mult < 2)
@@ -946,7 +886,7 @@ export function validateAndOffsetCurveLoop(
     const next = (i + 1) % n;
     const prevS = segs[i], nextS = segs[next];
     const tOut = diffs[i].endTangent, tIn = diffs[next].startTangent;
-    const cosJoint = tOut[0] * tIn[0] + tOut[1] * tIn[1];
+    const cosJoint = dot2(tOut, tIn);
     const jointPt = diffs[i].end;
     if (prevS.kind === 'nurbs' || nextS.kind === 'nurbs' || (prevS.kind === 'arc' && nextS.kind === 'arc')) {
       if (cosJoint < TANGENT_COS_TOL) {
@@ -962,7 +902,7 @@ export function validateAndOffsetCurveLoop(
         );
       }
     } else if (prevS.kind === 'line' && nextS.kind === 'line') {
-      const cr = tOut[0] * tIn[1] - tOut[1] * tIn[0];
+      const cr = cross2(tOut, tIn);
       if (Math.abs(cr) <= 1e-12 && cosJoint < 0) {
         failDraft('GEOMETRY', `line reversal spike at (${+jointPt[0].toFixed(6)}, ${+jointPt[1].toFixed(6)}) is an invalid chain transition.`, 'DRAFT_INVALID_CHAIN_TRANSITION', {
           location: [jointPt[0], jointPt[1], z0],
@@ -989,13 +929,13 @@ export function validateAndOffsetCurveLoop(
       const nB = diffs[iCurr].outNormal(0, outSign);
       const tA = diffs[iPrev].endTangent;
       const tB = diffs[iCurr].startTangent;
-      const det = tA[0] * tB[1] - tA[1] * tB[0];
+      const det = cross2(tA, tB);
       const pA: XY = [a.end[0] - d * nA[0], a.end[1] - d * nA[1]];
       const pB: XY = [b.start[0] - d * nB[0], b.start[1] - d * nB[1]];
       if (Math.abs(det) <= 1e-12) return [0.5 * (pA[0] + pB[0]), 0.5 * (pA[1] + pB[1])];
       const rx = pB[0] - pA[0], ry = pB[1] - pA[1];
       const s = (rx * tB[1] - ry * tB[0]) / det;
-      return [pA[0] + s * tA[0], pA[1] + s * tA[1]];
+      return addScaled2(pA, tA, s);
     }
     const nOut = diffs[iCurr].outNormal(0, outSign);
     const p = b.start;
@@ -1019,10 +959,10 @@ export function validateAndOffsetCurveLoop(
       const bStart = botCorners[i], bEnd = botCorners[next];
       const tStart = topCorners[i], tEnd = topCorners[next];
       const origDir = diffs[i].startTangent;
-      const bVec = [bEnd[0] - bStart[0], bEnd[1] - bStart[1]];
-      const tVec = [tEnd[0] - tStart[0], tEnd[1] - tStart[1]];
-      const bDot = bVec[0] * origDir[0] + bVec[1] * origDir[1];
-      const tDot = tVec[0] * origDir[0] + tVec[1] * origDir[1];
+      const bVec = sub2(bEnd, bStart);
+      const tVec = sub2(tEnd, tStart);
+      const bDot = dot2(bVec, origDir);
+      const tDot = dot2(tVec, origDir);
       const minLen = linearToleranceMM(sizeScale);
       if (!(bDot > minLen && tDot > minLen)) {
         failDraft(
@@ -1299,7 +1239,7 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
   const orient = (uses: { edge: string; sense: 'forward' | 'reversed' }[], outward: Point) =>
     dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0
       ? uses
-      : uses.slice().reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
+      : uses.slice().reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' }));
   const senseFor = (surface: Surface, outward: Point): 'forward' | 'reversed' =>
     dot(surfaceNormalAtCentre(surface), outward) >= 0 ? 'forward' : 'reversed';
 
@@ -1314,14 +1254,7 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
     const next = (i: number) => (i + 1) % n;
     const toCurve = (s: ProfileSegment, nPair: NurbsCurve2 | null, z: number, cid: string): Curve => {
       if (nPair) {
-        return {
-          kind: 'curve',
-          id: cid,
-          degree: nPair.degree,
-          knots: [...nPair.knots],
-          controlPoints: nPair.controlPoints.map(p => [p[0], p[1], z]),
-          weights: nurbs2Weights(nPair),
-        };
+        return makeCurve(cid, nPair.degree, [...nPair.knots], nPair.controlPoints.map(p => [p[0], p[1], z]), nurbs2Weights(nPair));
       }
       return segmentCurve(s, z, cid);
     };
@@ -1336,11 +1269,7 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
       tc.push(cTop);
       addEdge(`${prefix}be${i}`, [`${prefix}bv${i}`, `${prefix}bv${next(i)}`], cBot);
       addEdge(`${prefix}te${i}`, [`${prefix}tv${i}`, `${prefix}tv${next(i)}`], cTop);
-      addEdge(`${prefix}se${i}`, [`${prefix}bv${i}`, `${prefix}tv${i}`], {
-        kind: 'curve', id: `${prefix}sc${i}`, degree: 1, knots: [0, 0, 1, 1],
-        controlPoints: [[bot[i].start[0], bot[i].start[1], z0], [top[i].start[0], top[i].start[1], z1]],
-        weights: [1, 1],
-      });
+      addEdge(`${prefix}se${i}`, [`${prefix}bv${i}`, `${prefix}tv${i}`], makeCurve(`${prefix}sc${i}`, 1, [0, 0, 1, 1], [[bot[i].start[0], bot[i].start[1], z0], [top[i].start[0], top[i].start[1], z1]], [1, 1]));
     }
 
     for (let i = 0; i < n; i++) {
@@ -1353,30 +1282,21 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
         surface = buildRuledNurbsSurface3D(`${prefix}f${i}`, pair[0], pair[1], z0, z1);
       } else {
         const cB = bc[i], cT = tc[i];
-        surface = {
-          kind: 'surface',
-          id: `${prefix}f${i}`,
-          degreeU: cB.degree,
-          degreeV: 1,
-          knotsU: [...cB.knots],
-          knotsV: [0, 0, 1, 1],
-          controlPoints: cB.controlPoints.map((p, k) => [p, cT.controlPoints[k]]),
-          weights: cB.weights.map((w, k) => [w, cT.weights[k]]),
-        };
+        surface = makeSurface(`${prefix}f${i}`, cB.degree, 1, [...cB.knots], [0, 0, 1, 1], cB.controlPoints.map((p, k) => [p, cT.controlPoints[k]]), cB.weights.map((w, k) => [w, cT.weights[k]]));
         validateSurface(surface);
       }
       const uses: { edge: string; sense: 'forward' | 'reversed' }[] = !isHole
         ? [
-            { edge: `${prefix}be${i}`, sense: 'forward' },
-            { edge: `${prefix}se${next(i)}`, sense: 'forward' },
-            { edge: `${prefix}te${i}`, sense: 'reversed' },
-            { edge: `${prefix}se${i}`, sense: 'reversed' },
+            brepUse(`${prefix}be${i}`, 'forward'),
+            brepUse(`${prefix}se${next(i)}`, 'forward'),
+            brepUse(`${prefix}te${i}`, 'reversed'),
+            brepUse(`${prefix}se${i}`, 'reversed'),
           ]
         : [
-            { edge: `${prefix}se${i}`, sense: 'forward' },
-            { edge: `${prefix}te${i}`, sense: 'forward' },
-            { edge: `${prefix}se${next(i)}`, sense: 'reversed' },
-            { edge: `${prefix}be${i}`, sense: 'reversed' },
+            brepUse(`${prefix}se${i}`, 'forward'),
+            brepUse(`${prefix}te${i}`, 'forward'),
+            brepUse(`${prefix}se${next(i)}`, 'reversed'),
+            brepUse(`${prefix}be${i}`, 'reversed'),
           ];
       const sense = senseFor(surface, outward);
       if (s.kind === 'line') {
@@ -1403,7 +1323,7 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
         surface,
         sense,
         ...(analytic ? { analytic } : {}),
-        loops: [{ kind: 'outer', uses }],
+        loops: [brepOuterLoop(uses)],
       });
     }
     return { prefix, bc, tc };
@@ -1426,18 +1346,15 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
     }
     const pad = 1;
     const [x0, x1, y0, y1] = [xMin - pad, xMax + pad, yMin - pad, yMax + pad];
-    const surface: Surface = {
-      kind: 'surface', id: `${id}_${which}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
-      controlPoints: [[[x0, y0, z], [x0, y1, z]], [[x1, y0, z], [x1, y1, z]]], weights: [[1, 1], [1, 1]],
-    };
+    const surface: Surface = bilinearSurface(`${id}_${which}`, [x0, y0, z], [x0, y1, z], [x1, y0, z], [x1, y1, z]);
     const outward: Point = [0, 0, which === 'top' ? 1 : -1];
     const inward: Point = [0, 0, which === 'top' ? -1 : 1];
-    const outerUses = orient(outerCurves.map((_, i) => ({ edge: `${emOuter.prefix}${edgeKind}${i}`, sense: 'forward' as const })), outward);
+    const outerUses = orient(outerCurves.map((_, i) => (brepUse(`${emOuter.prefix}${edgeKind}${i}`, 'forward'))), outward);
     const innerLoops = emHoles.map(h => {
       const hCurves = edgeKind === 'be' ? h.bc : h.tc;
       return {
         kind: 'inner' as const,
-        uses: orient(hCurves.map((_, i) => ({ edge: `${h.prefix}${edgeKind}${i}`, sense: 'forward' as const })), inward),
+        uses: orient(hCurves.map((_, i) => (brepUse(`${h.prefix}${edgeKind}${i}`, 'forward'))), inward),
       };
     });
     faces.push({
@@ -1446,7 +1363,7 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
       surface,
       sense: senseFor(surface, outward),
       analytic: analyticPlane([x0, y0, z], outward),
-      loops: [{ kind: 'outer', uses: outerUses }, ...innerLoops],
+      loops: [brepOuterLoop(outerUses), ...innerLoops],
     });
   }
 
@@ -1467,10 +1384,10 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
     source: { family: 'drafted-extrusion', id },
     vertices,
     edges,
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }],
+    bodies: [brepSolidBody(`${id}_body`, [{ id: 's', closed: true, faces }])],
   });
   const named = assignBrepEdgeNamesInOrder(brep);
-  const report = checkBrep(named, { strict: true });
+  const report = checkBrepStrict(named);
   if (!report.valid) {
     failDraft('GEOMETRY', `the drafted extrusion is invalid: ${report.issues[0]}`, 'DRAFT_TOPOLOGY_CHANGE');
   }
@@ -1501,7 +1418,7 @@ export function measureDraftNativeErrorBounds(
   let minJac = Infinity;
 
   for (const f of brep.faces) {
-    if (f.surface.kind !== 'surface') continue;
+    if (!isNurbsFace(f)) continue;
     const base = (f.name ?? '').split('#')[0];
     const isSide = targetNames ? targetNames.has(f.name ?? '') || targetNames.has(base) : !(base.endsWith('.top') || base.endsWith('.bottom'));
     if (!isSide) continue;
@@ -1514,7 +1431,7 @@ export function measureDraftNativeErrorBounds(
     {
       const counts = new Map<number, number>();
       for (const k of f.surface.knotsU) {
-        if (k > u0 + 1e-12 && k < u1 - 1e-12) counts.set(k, (counts.get(k) ?? 0) + 1);
+        if (k > u0 + 1e-12 && k < u1 - 1e-12) incMapCount(counts, k);
       }
       for (const [k, mult] of counts) if (mult >= f.surface.degreeU) c0KnotsU.add(k);
     }
@@ -1543,7 +1460,7 @@ export function measureDraftNativeErrorBounds(
       }
     }
   }
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   return {
     maxDraftAngleErrorDeg: maxAngleErr,
     maxPoleCountU: maxPolesU,

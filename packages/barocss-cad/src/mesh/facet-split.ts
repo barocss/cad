@@ -6,12 +6,14 @@
 // plane chained into loops and triangulated from those very points, holes by containment. Faces keep their names;
 // a face cut in two is a face on each side; the cap is `<at>.cut.top` below and `<at>.cut.bottom` above (as the
 // analytic split names it).
-import { BrepError, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core.js';
+import { BrepError, isFacetFace, mergeBreps, type Brep, brepInput, brepGeometry, isForward } from '../brep/brep-core.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { facetBrepsFromTriangles, weldVertices } from './facet-brep.js';
 import { isMeshBrepError } from './mesh-brep.js';
 import type { FacetPatch, Point, XY } from '../types.js';
-import { cross as crossOf, pointInPolygon2D, signedArea2D as signedArea, unit as unitOf, len } from '../core/vec3.js';
+import { cross as crossOf, pointInPolygon2D, signedArea2D as signedArea, unit as unitOf, len, div3, neg } from '../core/vec3.js';
+
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export interface FacetSplitOptions {
   /** The plane n·p = offset (n need not be unit); below is n·p < offset. */
@@ -32,9 +34,9 @@ export interface FacetSplitResult {
 interface Soup { P: Float64Array; I: Uint32Array; G: Int32Array; names: string[]; size: number; open: boolean }
 
 export function splitFacetBrep(brep: Brep, options: FacetSplitOptions): FacetSplitResult {
-  if (!brep.faces.length || !brep.faces.every(isFacetFace)) throw new BrepError('INPUT', 'facet split: the body must be all mesh faces');
+  if (!brep.faces.length || !brep.faces.every(isFacetFace)) brepInput('facet split: the body must be all mesh faces');
   const nn = len(options.normal);
-  if (!(nn > 0) || !Number.isFinite(options.offset)) throw new BrepError('INPUT', 'facet split: the plane needs a normal and a finite offset');
+  if (!(nn > 0) || !Number.isFinite(options.offset)) brepInput('facet split: the plane needs a normal and a finite offset');
   const s = soup(brep), cap = s.names.length;
   // The weld the side meshes are built with (the tie distance is twice it: see splitSoup).
   const weld = Math.max(1e-9, s.size * 1e-6);
@@ -60,7 +62,7 @@ export interface SoupSplit {
  * each crossed edge cut once, each side asked for closed by its exact planar cap (in group `capGroup`).
  */
 export function splitSoup(soup: TriangleSoup, normal: Point | readonly number[], offset: number, options: { readonly weld: number; readonly cap: 'both' | 'below' | 'above' | 'none'; readonly capGroup: number }): SoupSplit {
-  const nn = len(normal), n: Point = [normal[0] / nn, normal[1] / nn, normal[2] / nn], d = offset / nn;
+  const nn = len(normal), n: Point = div3(normal, nn), d = offset / nn;
   // (The tie is twice the weld the sides are built with, so that a cut point is never within the weld of a vertex
   // off the plane: it lies on the plane; that vertex is farther than the tie from it.)
   const S = Float64Array.from(soup.P), tie = 2 * options.weld, nv0 = S.length / 3;
@@ -121,7 +123,7 @@ function soup(brep: Brep): Soup {
   const P = new Float64Array(3 * nv), I = new Uint32Array(3 * nt), G = new Int32Array(nt), names: string[] = [];
   let pv = 0, pt = 0;
   brep.faces.forEach((f, g) => {
-    const F = f.surface as FacetPatch, fw = f.sense === 'forward';
+    const F = f.surface as FacetPatch, fw = isForward(f);
     P.set(F.positions, 3 * pv);
     for (let t = 0; t < F.indices.length; t += 3, pt++) {
       I[3 * pt] = pv + F.indices[t]; I[3 * pt + 1] = pv + F.indices[fw ? t + 1 : t + 2]; I[3 * pt + 2] = pv + F.indices[fw ? t + 2 : t + 1]; G[pt] = g;
@@ -167,24 +169,24 @@ function capOf(P: Float64Array, T: number[], plane: Uint8Array, n: Point, below:
   }
   if (!count.size) return { triangles: [], loops: [] };
   // The cap's frame: x, y with x × y the cap's normal.
-  const cn: Point = below ? n : [-n[0], -n[1], -n[2]], h: Point = Math.abs(cn[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const cn: Point = below ? n : neg(n), h: Point = Math.abs(cn[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
   const x = unitOf(crossOf(cn, h)), y = crossOf(cn, x);
   const to2 = (v: number): XY => [P[3 * v] * x[0] + P[3 * v + 1] * x[1] + P[3 * v + 2] * x[2], P[3 * v] * y[0] + P[3 * v + 1] * y[1] + P[3 * v + 2] * y[2]];
   // Cap edges: each open edge reversed (the cap runs against the side at their shared edge).
   const next = new Map<number, number[]>();
   for (const [key, c] of count) {
     const [a, b] = key.split(',').map(Number);
-    for (let i = 0; i < c; i++) { const list = next.get(b); if (list) list.push(a); else next.set(b, [a]); }
+    for (let i = 0; i < c; i++) { appendToMapArray(next, b, a); }
   }
   const loops: number[][] = [];
   for (const [start, list] of next) {
     while (list.length) {
       const loop = [start]; let prev = start, at = list.pop()!;
       for (let guard = 0; at !== start; guard++) {
-        if (guard > count.size + 1) throw new BrepError('GEOMETRY', 'facet split: the cut does not close (the mesh is open or crosses itself at the plane)');
+        if (guard > count.size + 1) brepGeometry('facet split: the cut does not close (the mesh is open or crosses itself at the plane)');
         loop.push(at);
         const outs = next.get(at);
-        if (!outs || !outs.length) throw new BrepError('GEOMETRY', 'facet split: the cut does not close (the mesh is open or crosses itself at the plane)');
+        if (!outs || !outs.length) brepGeometry('facet split: the cut does not close (the mesh is open or crosses itself at the plane)');
         const k = outs.length === 1 ? 0 : leftmost(to2(prev), to2(at), outs.map(to2));
         prev = at; at = outs.splice(k, 1)[0];
       }
@@ -206,7 +208,7 @@ function capOf(P: Float64Array, T: number[], plane: Uint8Array, n: Point, below:
   const depth = parent.map((_, i) => { let k = 0; for (let p = parent[i]; p >= 0; p = parent[p]) k++; return k; });
   const triangles: number[][] = [];
   for (let i = 0; i < loops.length; i++) {
-    if ((depth[i] % 2 === 0) !== (area[i] > 0)) throw new BrepError('GEOMETRY', 'facet split: the cut crosses itself (a mesh that crosses itself, or touches the plane along a fold)');
+    if ((depth[i] % 2 === 0) !== (area[i] > 0)) brepGeometry('facet split: the cut crosses itself (a mesh that crosses itself, or touches the plane along a fold)');
     if (depth[i] % 2) continue;
     const holes = loops.map((_, j) => j).filter(j => parent[j] === i);
     const ids = [...loops[i], ...holes.flatMap(j => loops[j])];
@@ -242,7 +244,7 @@ function sideBrep(P: Float64Array, T: number[], G: number[], s: Soup, id: string
     const pieces = facetBrepsFromTriangles(Q, I, { id, groups: G, groupName, maximumTriangles: Infinity, weldDistance: weld, open: s.open });
     return pieces.length === 1 ? pieces[0] : mergeBreps(pieces, { family: 'mesh', id });
   } catch (cause) {
-    if (isMeshBrepError(cause)) throw new BrepError('GEOMETRY', `facet split: a side does not close (${cause.message})`);
+    if (isMeshBrepError(cause)) brepGeometry(`facet split: a side does not close (${cause.message})`);
     throw cause;
   }
 }

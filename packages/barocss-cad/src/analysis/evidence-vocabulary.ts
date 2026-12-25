@@ -6,6 +6,8 @@
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 import { computeExportSha256 } from '../io/export-determinism.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const EVIDENCE_CONTRACT_VERSION = 'barocss-evidence-v1' as const;
 
 export const EVIDENCE_STATUSES = Object.freeze(['PASS', 'FAIL', 'SKIP', 'ERROR', 'NOT_RUN'] as const);
@@ -376,7 +378,7 @@ function isValidObservation(obs: EvidenceObservation | undefined): obs is Eviden
   if (typeof v === 'number') return Number.isFinite(v);
   if (typeof v === 'string') return v.length > 0;
   if (typeof v === 'boolean') return true;
-  if (Array.isArray(v)) return v.length > 0 && v.every(n => typeof n === 'number' && Number.isFinite(n));
+  if (Array.isArray(v)) return v.length > 0 && v.every(n => isFiniteNum(n));
   return false;
 }
 

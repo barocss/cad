@@ -4,11 +4,9 @@
 // polygonal face loop, ready for clean non-tangent Boolean union or difference.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { dot, sub, dist, dist2, clamp } from '../core/vec3.js';
+import { dot, sub, dist, dist2, clamp, dot2, lerp2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import {
-  buildBrep, checkBrep, type Brep, type BrepBuildInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepBuildInput, isLineCurve, brepEdgeMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
@@ -63,9 +61,7 @@ export function extractPlanarFacesLoop2D(
   e2: Point,
 ): [number, number][] {
   if (faceIds.length === 0) throw new FaceDomeError('REFERENCE', 'no face specified');
-  const loopsById = indexById(brep.loops);
-  const coedgesById = indexById(brep.coedges);
-  const edgesById = indexById(brep.edges);
+  const { loops: loopsById, coedges: coedgesById, edges: edgesById } = brepEdgeMaps(brep);
 
   const outerCoedges: { readonly id: string; readonly edge: string; readonly sense: 'forward' | 'reversed' }[] = [];
   for (const faceId of faceIds) {
@@ -95,7 +91,7 @@ export function extractPlanarFacesLoop2D(
   const edgeCounts = new Map<string, { fwd: number; rev: number }>();
   for (const ce of outerCoedges) {
     const rec = edgeCounts.get(ce.edge) ?? { fwd: 0, rev: 0 };
-    if (ce.sense === 'forward') rec.fwd++;
+    if (isForward(ce)) rec.fwd++;
     else rec.rev++;
     edgeCounts.set(ce.edge, rec);
   }
@@ -122,10 +118,10 @@ export function extractPlanarFacesLoop2D(
   const orientedEndpoints = (ce: { readonly edge: string; readonly sense: 'forward' | 'reversed' }) => {
     const edge = edgesById.get(ce.edge)!;
     const [t0, t1] = curveDomain(edge.curve);
-    const pStart = evaluateCurve(edge.curve, ce.sense === 'forward' ? t0 : t1);
-    const pEnd = evaluateCurve(edge.curve, ce.sense === 'forward' ? t1 : t0);
-    const vStart = ce.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
-    const vEnd = ce.sense === 'forward' ? edge.vertices[1] : edge.vertices[0];
+    const pStart = evaluateCurve(edge.curve, isForward(ce) ? t0 : t1);
+    const pEnd = evaluateCurve(edge.curve, isForward(ce) ? t1 : t0);
+    const vStart = coedgeStartVertex(ce, edge);
+    const vEnd = coedgeEndVertex(ce, edge);
     return { pStart, pEnd, vStart, vEnd };
   };
 
@@ -179,11 +175,11 @@ export function extractPlanarFacesLoop2D(
     const edge = edgesById.get(ce.edge);
     if (!edge) continue;
     const [t0, t1] = curveDomain(edge.curve);
-    const isLine = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2;
+    const isLine = isLineCurve(edge.curve);
     const segs = isLine ? 4 : 12;
     for (let k = 0; k < segs; k++) {
       const f = k / segs;
-      const t = ce.sense === 'forward' ? t0 + f * (t1 - t0) : t1 - f * (t1 - t0);
+      const t = isForward(ce) ? t0 + f * (t1 - t0) : t1 - f * (t1 - t0);
       const p2 = project2(evaluateCurve(edge.curve, t));
       const prev = pts[pts.length - 1];
       if (!prev || dist2(p2, prev) > 1e-4) {
@@ -432,7 +428,7 @@ function offsetPolygonInward2D(corners: readonly Vec2[], distance: number): Vec2
   for (let i = 0; i < n; i++) {
     const nPrev = normals[(i - 1 + n) % n];
     const nNext = normals[i];
-    const denom = 1 + nPrev[0] * nNext[0] + nPrev[1] * nNext[1];
+    const denom = 1 + dot2(nPrev, nNext);
     if (!(denom > 1e-4)) return null;
     const scale = distance / denom;
     const q: Vec2 = [
@@ -576,7 +572,7 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
     const segs = subdivCounts[i];
     for (let s = 0; s < segs; s++) {
       const f = s / segs;
-      rimPts.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+      rimPts.push(lerp2(a, b, f));
     }
   }
   const K = rimPts.length;
@@ -591,7 +587,7 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
   // Smooth circular rim: emit an exact rational NURBS surface of revolution (analytic sphere for
   // spherical caps, exact rational quadratic NURBS ellipsoid for elliptical caps) with zero facets.
   const isCircularRim = continuous && K >= 12 && rimPts.every(
-    p => Math.abs(Math.hypot(p[0] - c2[0], p[1] - c2[1]) - rRef) <= Math.max(1e-2, 5e-3 * rRef),
+    p => Math.abs(dist2(p, c2) - rRef) <= Math.max(1e-2, 5e-3 * rRef),
   );
   if (isCircularRim) {
     const useExactSphere = shape === 'spherical' && h <= rRef * 0.995;
@@ -634,7 +630,7 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
       offset: [c2[0], c2[1], 0],
     });
     const brep: Brep = { ...placed, source: { family: 'face-dome', id } };
-    const check = checkBrep(brep, { strict: true });
+    const check = checkBrepStrict(brep);
     if (!check.valid) {
       throw new FaceDomeError(
         'GEOMETRY',
@@ -717,16 +713,12 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
     source: { family: 'face-dome', id },
     vertices,
     edges,
-    bodies: [{
-      id: `${id}_body`,
-      kind: 'solid',
-      shells: [{ id: `${id}_shell`, closed: true, faces }],
-    }],
+    bodies: [brepSolidBody(`${id}_body`, [{ id: `${id}_shell`, closed: true, faces }])],
     tolerance: tol,
   };
   const brep = buildBrep(input);
   normalizeBrepEdgeNames(brep);
-  const check = checkBrep(brep, { strict: true });
+  const check = checkBrepStrict(brep);
   if (!check.valid) {
     throw new FaceDomeError(
       'GEOMETRY',

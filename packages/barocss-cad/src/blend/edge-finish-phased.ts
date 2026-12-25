@@ -1,5 +1,5 @@
 // Multi-wave mixed-convexity vertex DAG blending, local setback stars, and descending unequal-radius phases.
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepGeometry, isForward } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -19,7 +19,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { cross, unit, dist, neg } from '../core/vec3.js';
+import { cross, unit, dist, neg, unitCross } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
@@ -31,6 +31,10 @@ import {
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
 import { refuse, validateEdgeNames, validateRadiiSchedule, contactLeavesFaceDiagnostic, vertexBlendDiagnostic, sheetNormal, type Edge, type Ends, type FinishOptions } from './edge-finish-diagnostics.js';
+
+import { isFiniteNum, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type FinishBrepEdgesRunner = (
   body: Brep,
@@ -66,7 +70,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
   if (kind === 'fillet' && !options.phased) {
     const convexOf = new Map<string, boolean>(), convex = (e: Brep['edges'][number]) => {
       let c = convexOf.get(e.id);
-      if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unit(cross(n, u.sense === 'forward' ? E0.out : neg(E0.out))) }; })); convexOf.set(e.id, c); }
+      if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unitCross(n, isForward(u) ? E0.out : neg(E0.out)) }; })); convexOf.set(e.id, c); }
       return c;
     };
     const isPlainCircular = !options.radii && !perEdgeRadii && (!options.shape || options.shape.kind === 'circular');
@@ -94,15 +98,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
           refuse('CAPABILITY', 'Custom setbacks are not supported at mixed convex/concave corners.', vertexBlendDiagnostic(here[0].name));
         }
         if (here.length > 3 && !isPlainCircular) {
-          refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${here.length} finished edges meet at (${where}), the two ways round; blending more than three there is not supported yet`, {
-            diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-            entityIds: here.map(e => e.name ?? e.id),
-            measured: here.length,
-            limit: 3,
-            unit: 'count',
-            location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
-            recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
-          });
+          refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${here.length} finished edges meet at (${where}), the two ways round; blending more than three there is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', here.map(e => e.name ?? e.id), 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.', here.length, 3, 'count', [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
         }
         if (here.length === 3 && perEdgeRadii && (options.edgeRadii || options.radii)) {
           refuse('CAPABILITY', 'Unequal radii on a mixed convex/concave corner are unsupported.', vertexBlendDiagnostic(here[0].name));
@@ -127,7 +123,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
       const peelWaves = (edgesMap: Map<string, Set<string>>): string[][] | null => {
         const indeg = new Map<string, number>();
         for (const eid of inDag) indeg.set(eid, 0);
-        for (const [, outs] of edgesMap) for (const b of outs) indeg.set(b, (indeg.get(b) ?? 0) + 1);
+        for (const [, outs] of edgesMap) for (const b of outs) incMapCount(indeg, b);
         const waves: string[][] = [];
         let remaining = inDag.size;
         while (remaining > 0) {
@@ -212,15 +208,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
           if (revWaves) {
             try { return runWaves(revWaves); } catch (secondErr) {
               if (balancedMultiInfo !== null && secondErr instanceof BrepError) {
-                return refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${balancedMultiInfo.count} finished edges meet at (${balancedMultiInfo.where}), the two ways round; blending more than three there is not supported yet`, {
-                  diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-                  entityIds: balancedMultiInfo.entityIds,
-                  measured: balancedMultiInfo.count,
-                  limit: 3,
-                  unit: 'count',
-                  location: [+balancedMultiInfo.pt[0].toFixed(3), +balancedMultiInfo.pt[1].toFixed(3), +balancedMultiInfo.pt[2].toFixed(3)],
-                  recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
-                });
+                return refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${balancedMultiInfo.count} finished edges meet at (${balancedMultiInfo.where}), the two ways round; blending more than three there is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', balancedMultiInfo.entityIds, 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.', balancedMultiInfo.count, 3, 'count', [+balancedMultiInfo.pt[0].toFixed(3), +balancedMultiInfo.pt[1].toFixed(3), +balancedMultiInfo.pt[2].toFixed(3)]));
               }
               throw secondErr;
             }
@@ -274,9 +262,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
     const byRadius = new Map<number, Brep['edges'][number][]>();
     for (const e of chain.values()) {
       const r = perEdgeRadii.get(e.id) ?? size;
-      let grp = byRadius.get(r);
-      if (!grp) { grp = []; byRadius.set(r, grp); }
-      grp.push(e);
+      appendToMapArray(byRadius, r, e);
     }
     const canonicalFacePair = (nm: string): string =>
       nm.split('|').map(part => part.split('#')[0]).sort().join('|');
@@ -320,13 +306,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
           refuseFillet(
             'RADIUS_EXCEEDS_FACE',
             `edge ${origName} (R=${rGroup} mm) was consumed or could not be matched geometrically after earlier larger-radius fillet step(s).`,
-            {
-              diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-              entityIds: [origName],
-              measured: rGroup,
-              unit: 'mm',
-              recoveryHint: 'Reduce the larger adjacent fillet radius or split the fillets into separate features.',
-            },
+            makeDiagnostic('RADIUS_EXCEEDS_FACE', [origName], 'Reduce the larger adjacent fillet radius or split the fillets into separate features.', rGroup, undefined, 'mm'),
           );
         }
         for (const mName of matchedForOrig) {
@@ -396,12 +376,7 @@ export function runFinishBrepEdgesWithFallback(
       });
     }
     if (arr.length !== names.length) {
-      refuseFillet('EDGE_RADII_LENGTH_MISMATCH', `edgeRadii length (${arr.length}) must match edges length (${names.length}).`, {
-        diagnosticCode: 'EDGE_RADII_LENGTH_MISMATCH',
-        measured: arr.length,
-        limit: names.length,
-        unit: 'count',
-      });
+      refuseFillet('EDGE_RADII_LENGTH_MISMATCH', `edgeRadii length (${arr.length}) must match edges length (${names.length}).`, makeDiagnostic('EDGE_RADII_LENGTH_MISMATCH', undefined, undefined, arr.length, names.length, 'count'));
     }
     const mapped: Record<string, number> = {};
     let maxR = 0;
@@ -411,14 +386,11 @@ export function runFinishBrepEdgesWithFallback(
         refuseFillet('EDGE_RADII_INVALID', `edgeRadii[${i}] for edge ${names[i]} must be a finite positive number.`, {
           diagnosticCode: 'EDGE_RADII_INVALID',
           entityIds: [names[i]],
-          ...(typeof r === 'number' && Number.isFinite(r) ? { measured: r, unit: 'mm' as const } : {}),
+          ...(isFiniteNum(r) ? { measured: r, unit: 'mm' as const } : {}),
         });
       }
       if (Object.prototype.hasOwnProperty.call(mapped, names[i]) && Math.abs(mapped[names[i]] - r) > 1e-12) {
-        refuseFillet('EDGE_RADII_INVALID', `duplicate edge ${names[i]} has conflicting radii in edgeRadii.`, {
-          diagnosticCode: 'EDGE_RADII_INVALID',
-          entityIds: [names[i]],
-        });
+        refuseFillet('EDGE_RADII_INVALID', `duplicate edge ${names[i]} has conflicting radii in edgeRadii.`, makeDiagnostic('EDGE_RADII_INVALID', [names[i]]));
       }
       mapped[names[i]] = r;
       if (r > maxR) maxR = r;
@@ -436,10 +408,7 @@ export function runFinishBrepEdgesWithFallback(
     || !!Object.keys(options.edgeSetbacks ?? {}).length;
   if (hasCustomSetback && (kind !== 'fillet' || (options.shape && options.shape.kind !== 'circular'))) {
     if (options.strictG2Planar) {
-      refuseFillet('G2_FILLET_UNSUPPORTED_TOPOLOGY', 'G2 cross-section strips cannot be combined directly with setback corners; use corner: "g2" on circular strips or apply G2 continuity to non-intersecting planar edges.', {
-        diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
-        entityIds: [...names],
-      });
+      refuseFillet('G2_FILLET_UNSUPPORTED_TOPOLOGY', 'G2 cross-section strips cannot be combined directly with setback corners; use corner: "g2" on circular strips or apply G2 continuity to non-intersecting planar edges.', makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', [...names]));
     }
     refuse('PARAMETER', 'Custom setbacks require a circular fillet.');
   }
@@ -484,12 +453,12 @@ export function runFinishBrepEdgesWithFallback(
       // end face, on most radii tried: refused, not left to fail untyped, until the Boolean step R10.B, D97.)
       if (tries > 0 && !(cause instanceof Overflow) && cause instanceof BrepError && /analytic Boolean/.test(cause.message)) {
         const edgeName = body.edges.find(x => x.id === opts.generalEdges!.at(-1))?.name;
-        throw new BrepError('GEOMETRY', `CAPABILITY: [CONTACT_LEAVES_FACE] edge ${edgeName}: a fillet of ${size} mm runs over a smooth edge onto another face; the rolling ball's tool there leaves the analytic Boolean a result it cannot close (${cause.message.replace(/^.*?analytic Boolean: /, '')}); that is not supported yet`, undefined, undefined, contactLeavesFaceDiagnostic(edgeName, size));
+        brepGeometry(`CAPABILITY: [CONTACT_LEAVES_FACE] edge ${edgeName}: a fillet of ${size} mm runs over a smooth edge onto another face; the rolling ball's tool there leaves the analytic Boolean a result it cannot close (${cause.message.replace(/^.*?analytic Boolean: /, '')}); that is not supported yet`, undefined, undefined, contactLeavesFaceDiagnostic(edgeName, size));
       }
       if (!(cause instanceof Overflow) || tries > 8 || opts.generalEdges?.includes(cause.edge)) {
         if (cause instanceof Overflow) {
           const edgeName = body.edges.find(x => x.id === cause.edge)?.name;
-          throw new BrepError('GEOMETRY', `CAPABILITY: [CONTACT_LEAVES_FACE] edge ${edgeName}: a fillet of ${size} mm runs over a smooth edge onto another face where the rolling ball cannot follow; that is not supported yet`, undefined, undefined, contactLeavesFaceDiagnostic(edgeName, size));
+          brepGeometry(`CAPABILITY: [CONTACT_LEAVES_FACE] edge ${edgeName}: a fillet of ${size} mm runs over a smooth edge onto another face where the rolling ball cannot follow; that is not supported yet`, undefined, undefined, contactLeavesFaceDiagnostic(edgeName, size));
         }
         throw cause;
       }

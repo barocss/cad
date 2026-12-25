@@ -38,7 +38,7 @@ import {
 import { transformBrep } from './brep-transform.js';
 import { brepMassProperties } from './solid-mass.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
-import { dist, scale, dot } from '../core/vec3.js';
+import { dist, scale, dot, div3 } from '../core/vec3.js';
 
 export interface EntityToleranceViolation {
   readonly id: string;
@@ -209,7 +209,7 @@ function unitNormalAt(surface: Surface, uv: XY): [number, number, number] {
   const n = cross3(d1.du, d1.dv);
   const len = norm3(n);
   if (len <= 1e-14) return [0, 0, 1];
-  return [n[0] / len, n[1] / len, n[2] / len];
+  return div3(n, len);
 }
 
 function curveDomain(curve: Curve): [number, number] {

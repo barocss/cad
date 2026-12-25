@@ -1,4 +1,4 @@
-import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from './brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, isNurbsFace, checkBrepStrict, brepSolidBody } from './brep-core.js';
 import type { Curve, Surface } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
@@ -39,9 +39,9 @@ function withId(record: Curve | Surface, id: string): Curve | Surface {
 export function exactCoincidentGear(a: Brep, b: Brep, id: string): { brep: Brep; facePairs: ReadonlyMap<string, readonly [string, string]> } | null {
   if ([a, b].some(gear => gear.source.family !== 'gear' || gear.bodies.length !== 1 || gear.shells.length !== 1
     || gear.bodies[0].kind !== 'solid' || gear.bodies[0].shells.length !== 1 || !gear.shells[0].closed
-    || gear.faces.some(face => face.surface.kind !== 'surface'))) return null;
+    || gear.faces.some(face => !isNurbsFace(face)))) return null;
   if (kinds.some(kind => a[kind].length !== b[kind].length) || signature(a) !== signature(b)) return null;
-  if (![a, b].every(gear => checkBrep(gear, { strict: true }).valid)) return null;
+  if (![a, b].every(gear => checkBrepStrict(gear).valid)) return null;
 
   const vertices = new Map(a.vertices.map((vertex, index) => [vertex.id, `${id}_v${index}`]));
   const edges = new Map(a.edges.map((edge, index) => [edge.id, `${id}_e${index}`]));
@@ -71,8 +71,8 @@ export function exactCoincidentGear(a: Brep, b: Brep, id: string): { brep: Brep;
       vertices: [vertices.get(edge.vertices[0])!, vertices.get(edge.vertices[1])!],
       tolerance: edge.tolerance, name: edge.name,
     })),
-    bodies: [{ id: `${id}_body0`, kind: 'solid', shells: [{ id: 's0', closed: true, faces: resultFaces }] }],
+    bodies: [brepSolidBody(`${id}_body0`, [{ id: 's0', closed: true, faces: resultFaces }])],
   });
-  if (!checkBrep(brep, { strict: true }).valid) return null;
+  if (!checkBrepStrict(brep).valid) return null;
   return { brep, facePairs: new Map(brep.faces.map((face, i) => [face.id, pairs[i]])) };
 }

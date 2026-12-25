@@ -2,8 +2,10 @@
 // axis (or poles), and the boundary across them is a line or an arc in a plane through the axis — the
 // patches revolve, STEP import and drafted or rounded features make (cones, spheres, tori).
 import { circleOf } from '../../brep/brep-tessellate.js';
-import { cross, dot, len, sub, unit, subScaled, clamp, len2 } from '../../core/vec3.js';
+import { cross, dot, len, sub, unit, subScaled, clamp, len2, unitCross } from '../../core/vec3.js';
 import type { Point, Surface, XY } from '../../types.js';
+
+import { makeCurve } from '../../core/math.js';
 
 /** About the axis through c along a (frame e1, e2): the meridian profile in (ρ, h), h along a from c. */
 export interface Revolution {
@@ -73,12 +75,12 @@ export function revolutionOf(S: Surface, size: number): Revolution | null {
     if (deg !== 2) continue;
     // (A row through an interior profile point has its weights scaled by that point's: the same circle.)
     const circles = rows.map((cps, j) => cps.every(q => len(sub(q as Point, cps[0] as Point)) < 1e-9 * size) ? 'pole' as const
-      : circleOf({ kind: 'curve', id: 'r', degree: 2, knots: [...knots], controlPoints: cps, weights: wts[j].map(w => w / wts[j][0]) }));
+      : circleOf(makeCurve('r', 2, [...knots], cps, wts[j].map(w => w / wts[j][0]))));
     if (circles.some(c => c === null)) continue;
     const real = circles.filter((c): c is NonNullable<ReturnType<typeof circleOf>> => !!c && c !== 'pole');
     if (!real.length) continue;
-    const a = unit(cross(real[0].e1, real[0].e2)), c = real[0].c;
-    if (!real.every(q => len(cross(unit(cross(q.e1, q.e2)), a)) < 1e-9 && len(cross(sub(q.c, c), a)) < 1e-7 * size)) continue;
+    const a = unitCross(real[0].e1, real[0].e2), c = real[0].c;
+    if (!real.every(q => len(cross(unitCross(q.e1, q.e2), a)) < 1e-9 && len(cross(sub(q.c, c), a)) < 1e-7 * size)) continue;
     const prof: Point[] = rows.map(r => r[0] as Point), pw = wts.map(w => w[0]), pk = along === 0 ? S.knotsV : S.knotsU, pd = along === 0 ? S.degreeV : S.degreeU;
     const e1 = unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1);
     const mer = (p: Point): XY => { const d = sub(p, c), h = dot(d, a); return [len(subScaled(d, a, h)), h]; };
@@ -87,8 +89,8 @@ export function revolutionOf(S: Surface, size: number): Revolution | null {
     const th0 = ang(cps[0] as Point), thE = wrap(ang(cps[cps.length - 1] as Point) - th0) || TAU, thM = wrap(ang(cps[Math.floor(cps.length / 2)] as Point) - th0);
     const span = thM <= thE ? thE : TAU - thE, start = thM <= thE ? th0 : th0 - span;
     if (pd === 1 && prof.length === 2) return { c, a, e1, e2, profile: { kind: 'line', p: mer(prof[0]), q: mer(prof[1]) }, patch: { th0: start, span, s0: 0, s1: 1 } };
-    const k = circleOf({ kind: 'curve', id: 'p', degree: pd, knots: [...pk], controlPoints: prof, weights: pw.map(w => w / pw[0]) });
-    if (k && Math.abs(dot(unit(cross(k.e1, k.e2)), a)) < 1e-9) {
+    const k = circleOf(makeCurve('p', pd, [...pk], prof, pw.map(w => w / pw[0])));
+    if (k && Math.abs(dot(unitCross(k.e1, k.e2), a)) < 1e-9) {
       const C = mer(k.c), phi = (p: Point) => { const m = mer(p); return Math.atan2(m[1] - C[1], m[0] - C[0]); };
       const f0 = phi(prof[0]), fE = wrap(phi(prof[prof.length - 1]) - f0) || TAU, fM = wrap(phi(prof[Math.floor(prof.length / 2)]) - f0);
       const fs = fM <= fE ? fE : TAU - fE, fstart = fM <= fE ? f0 : f0 - fs;

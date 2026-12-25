@@ -7,7 +7,7 @@ import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type LiveRuleKind =
   | 'coplanar'
@@ -259,9 +259,7 @@ export function recognizeLiveRules(
   const edgeFaces = new Map<string, string[]>();
   for (const co of brep.coedges) {
     const fid = loopFace.get(co.loop)!;
-    const list = edgeFaces.get(co.edge);
-    if (list) list.push(fid);
-    else edgeFaces.set(co.edge, [fid]);
+    appendToMapArray(edgeFaces, co.edge, fid);
   }
   const faceById = indexById(brep.faces);
   const smoothAdj = new Map<string, Set<string>>();

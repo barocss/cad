@@ -3,6 +3,8 @@ import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dot
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 
+import { makeCurve } from '../core/math.js';
+
 const QUARTER = Math.PI / 2, HALF_WEIGHT = Math.SQRT1_2;
 const QUARTER_PARAMETER = Math.tan(Math.PI / 8);
 const FIT_POSITION_LIMIT = CadNumericPolicy.linearTolerance / 20;
@@ -102,7 +104,7 @@ function hermite(id: string, parameters: readonly number[], samples: readonly { 
   }
   controlPoints.push(samples[samples.length - 1].point);
   knots.push(1, 1, 1, 1);
-  return { kind: 'curve', id, degree: 3, knots, controlPoints, weights: controlPoints.map(() => 1) };
+  return makeCurve(id, 3, knots, controlPoints);
 }
 
 function validateFit(edge: Curve, uv: Curve, surface: Surface, sample: (t: number) => Sample, parameters: readonly number[]) {

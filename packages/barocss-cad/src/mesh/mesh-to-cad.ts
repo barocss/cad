@@ -1,14 +1,14 @@
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, midpoint3 } from '../core/vec3.js';
-import { evaluateCurve, curveDomain } from '../core/math.js';
-import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, midpoint3, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
+import { evaluateCurve, curveDomain, makeCurve } from '../core/math.js';
+import { kernelDiagnosticOf, type KernelDiagnostic, makeDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
-import { BrepError, buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput, brepGeometry, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepSignedVolumeFast, brepSurfaceArea } from '../brep/solid-mass.js';
 import { facetVectorArea, boundsOf } from './facet-patch.js';
 import { type MeshToCadInput, type ConvertMeshToCadOptions, type RecognizedFaceReport, type UnrecognizedMeshCluster, type MeshToCadResult, type MeshConvertReport, type PlaneModel, type CylinderModel, type ConeModel, type SphereModel, type RegionModel, type TriMesh, type RegionInfo, TAU, normalizeAngle, extractInputSoup, preprocessMesh, symmetricEigen3, solveLinear, type TriGeom, type FitOutcome, fitCircle2D, surfaceDistanceAndNormal, projectCornerToAnalytic, unitArc, circularArcCurve3, polylineCurve3, interpBsplineCurve3, buildPlaneSurface, buildCylinderSurface, buildConeSurface, buildSphereSurface, type GraphVertex, type GraphEdge, type GraphLoopRef, type GraphFace, descriptorOf, invertDescriptor, combineBreps } from './mesh-to-cad-segmentation.js';
-import { indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 export type { MeshToCadInput, ConvertMeshToCadOptions, RecognizedPrimitiveKind, RecognizedFaceReport, UnrecognizedMeshCluster, MeshToCadReport, MeshToCadResult, MeshConvertReport } from './mesh-to-cad-segmentation.js';
 
 function buildTriGeom(mesh: TriMesh): TriGeom {
@@ -164,7 +164,7 @@ function fitSphere(
     for (let i = 0; i < 4; i++) for (let j = 0; j < i; j++) H[i][j] = H[j][i];
     const delta = solveLinear(H, g);
     if (!delta) break;
-    center = [center[0] + delta[0], center[1] + delta[1], center[2] + delta[2]];
+    center = add(center, delta);
     radius += delta[3];
     if (!(radius > 1e-5)) return null;
     if (Math.hypot(delta[0], delta[1], delta[2], delta[3]) < 1e-13) break;
@@ -225,7 +225,7 @@ function fitCylinderWithAxis(
     let ss = 0;
     for (const v of verts) {
       const p = sub(v, o);
-      const q = subScaled(p, a, dot(p, a));
+      const q = reject3(p, a);
       const e = len(q) - r;
       ss += e * e;
     }
@@ -281,7 +281,7 @@ function fitCylinderWithAxis(
   let maxErr = 0;
   for (const v of verts) {
     const p = sub(v, origin);
-    const q = subScaled(p, axis, dot(p, axis));
+    const q = reject3(p, axis);
     const err = Math.abs(len(q) - radius);
     if (err > maxErr) maxErr = err;
   }
@@ -294,10 +294,10 @@ function fitCylinderWithAxis(
     const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
     const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
     const p = sub(c, origin);
-    const q = subScaled(p, axis, dot(p, axis));
+    const q = reject3(p, axis);
     const ql = len(q);
     if (ql < 1e-12) continue;
-    const rad = scale(q, 1 / ql);
+    const rad = div3(q, ql);
     const d = dot(n, rad);
     vote += a * d;
     align += a * Math.abs(d);
@@ -402,10 +402,10 @@ function fitCone(
   }
   const apexSol = solveLinear(TA, Tb);
   if (!apexSol) return null;
-  let apex: Point = [apexSol[0], apexSol[1], apexSol[2]];
+  let apex: Point = clone3(apexSol);
 
   let mv = [0, 0, 0] as Point;
-  for (const v of verts) mv = [mv[0] + v[0], mv[1] + v[1], mv[2] + v[2]];
+  for (const v of verts) mv = add(mv, v);
   mv = scale(mv, 1 / verts.length);
   if (dotSub(mv, apex, axis) < 0) axis = neg(axis);
 
@@ -441,7 +441,7 @@ function fitCone(
     const g = [0, 0, 0, 0, 0, 0];
     for (const v of verts) {
       const p = sub(v, apex), h = dot(p, axis), q = subScaled(p, axis, h), r = len(q);
-      const ur = r > 1e-12 ? scale(q, 1 / r) : U;
+      const ur = r > 1e-12 ? div3(q, r) : U;
       const err = r * ca - h * sa;
       const nPerp = subScaled(scale(ur, ca), axis, sa);
       const dA = addScaled(scale(ur, h * ca), p, sa);
@@ -454,7 +454,7 @@ function fitCone(
     for (let i = 0; i < 6; i++) for (let j = 0; j < i; j++) H[i][j] = H[j][i];
     const step = solveLinear(H, g);
     if (!step) { lambda *= 10; continue; }
-    const candApex: Point = [apex[0] + step[0], apex[1] + step[1], apex[2] + step[2]];
+    const candApex: Point = add(apex, step);
     const candAxis = unit(add(axis, addScaled(scale(U, step[3]), V, step[4])));
     const candAlpha = halfAngle + step[5];
     if (candAlpha < 0.3 * Math.PI / 180 || candAlpha > 88.5 * Math.PI / 180 || !Number.isFinite(candAlpha)) {
@@ -636,7 +636,7 @@ function segmentAndFitMesh(
                   hasNarrowSmoothBoundary = true;
                   break;
                 }
-                const eDir = scale(eVec, 1 / eLen);
+                const eDir = div3(eVec, eLen);
                 const nbWidth = (2 * geom.areas[nb]) / eLen;
                 let patchWidth = 0;
                 for (const ptTri of patch) {
@@ -910,8 +910,7 @@ function buildComponentBrep(
       const h: BoundaryHalf = { u, v, regA, regB, visited: false };
       halfEdges.push(h);
       const map = regOut[regA];
-      const arr = map.get(u);
-      if (arr) arr.push(h); else map.set(u, [h]);
+      appendToMapArray(map, u, h);
     }
   }
 
@@ -1136,7 +1135,7 @@ function buildComponentBrep(
       if (mA.kind === 'sphere' && mB.kind === 'sphere') {
         const dVec = sub(mB.center, mA.center), dLen = len(dVec);
         if (dLen > 1e-6) {
-          const ax = scale(dVec, 1 / dLen);
+          const ax = div3(dVec, dLen);
           const x = (dLen * dLen + mA.radius * mA.radius - mB.radius * mB.radius) / (2 * dLen);
           const r2 = mA.radius * mA.radius - x * x;
           if (r2 > 1e-10) return { center: addScaled(mA.center, ax, x), normal: ax, radius: Math.sqrt(r2) };
@@ -1230,7 +1229,7 @@ function buildComponentBrep(
         if (bestTheta > 1e-6 && bestClearance > 0.05) {
           const c = Math.cos(bestTheta), s = Math.sin(bestTheta);
           const e1 = unit(addScaled(scale(base.e1, c), base.e2, s));
-          const e2 = unit(cross(axis, e1));
+          const e2 = unitCross(axis, e1);
           revFrameOf.set(reg.id, { a: axis, e1, e2 });
         } else {
           revFrameOf.set(reg.id, base);
@@ -1276,14 +1275,14 @@ function buildComponentBrep(
         const curve = polylineCurve3(eId, ptsRaw);
         const tol = computeEdgeTolerance(curve, mA, mB);
         const ge = addEdge(vStart.id, vEnd.id, curve, tol);
-        builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge, sense: 'forward' }] });
+        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
         continue;
       }
 
       if (mA.kind === 'plane' && mB.kind === 'plane') {
         const curve = lineCurve(eId, vStart.point, vEnd.point);
         const ge = addEdge(vStart.id, vEnd.id, curve, computeEdgeTolerance(curve, mA, mB));
-        builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge, sense: 'forward' }] });
+        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
         continue;
       }
 
@@ -1308,11 +1307,11 @@ function buildComponentBrep(
           const ge1 = addEdge(vStart.id, vMid.id, c1, computeEdgeTolerance(c1, mA, mB));
           const c2 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, circ.center, U, V, circ.radius, midPhi, sweep * 0.5), vMid.point, vEnd.point);
           const ge2 = addEdge(vMid.id, vEnd.id, c2, computeEdgeTolerance(c2, mA, mB));
-          builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }] });
+          builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')] });
         } else {
           const c = snapEndpointsToVertices(circularArcCurve3(eId, circ.center, U, V, circ.radius, a0, sweep), vStart.point, vEnd.point);
           const ge = addEdge(vStart.id, vEnd.id, c, computeEdgeTolerance(c, mA, mB));
-          builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge, sense: 'forward' }] });
+          builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
         }
         continue;
       }
@@ -1330,7 +1329,7 @@ function buildComponentBrep(
         const curve = lineCurve(eId, vStart.point, vEnd.point);
         const tol = computeEdgeTolerance(curve, mA, mB);
         const ge = addEdge(vStart.id, vEnd.id, curve, tol);
-        builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge, sense: 'forward' }] });
+        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
         continue;
       }
 
@@ -1341,7 +1340,7 @@ function buildComponentBrep(
       const curve = interpBsplineCurve3(eId, projPts);
       const tol = computeEdgeTolerance(curve, mA, mB);
       const ge = addEdge(vStart.id, vEnd.id, curve, tol);
-      builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge, sense: 'forward' }] });
+      builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
     } else {
       // Closed 360-degree loop with NO corners -> split cleanly into two 180-degree edges (v0 <-> v1)
       if (touchesFacet) {
@@ -1356,7 +1355,7 @@ function buildComponentBrep(
         const ge1 = addEdge(gv0.id, gv1.id, c1, computeEdgeTolerance(c1, mA, mB));
         const c2 = polylineCurve3(`${idPrefix}_e${edges.length}`, p2);
         const ge2 = addEdge(gv1.id, gv0.id, c2, computeEdgeTolerance(c2, mA, mB));
-        builtChainEdges.set(canonKey, { forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }] });
+        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')] });
         continue;
       }
 
@@ -1367,7 +1366,7 @@ function buildComponentBrep(
         const frame = revReg >= 0 ? revFrameOf.get(revReg)! : canonicalFrame(circ.normal);
         // Ensure frame's normal matches circ.normal direction consistently
         const U = frame.e1;
-        const V = unit(cross(circ.normal, U));
+        const V = unitCross(circ.normal, U);
         const p0 = addScaled(circ.center, U, circ.radius);
         const p1 = subScaled(circ.center, U, circ.radius);
         const v0 = newFreeVertex(p0), v1 = newFreeVertex(p1);
@@ -1376,7 +1375,7 @@ function buildComponentBrep(
         const c2 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, circ.center, U, V, circ.radius, Math.PI, Math.PI), v1.point, v0.point);
         const ge2 = addEdge(v1.id, v0.id, c2, computeEdgeTolerance(c2, mA, mB));
         builtChainEdges.set(canonKey, {
-          forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
+          forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')],
           axisFrame: { a: circ.normal, e1: U, e2: V },
           splitVerts: [v0, v1],
         });
@@ -1397,14 +1396,14 @@ function buildComponentBrep(
             const X = x * c0 - y * s0, Y = x * s0 + y * c0;
             return obliquePointOnCyl(oblique.pl, oblique.cy, U, V, X, Y);
           });
-          return { kind: 'curve', id, degree: 2, knots: halfArc.knots, controlPoints: cps, weights: halfArc.w };
+          return makeCurve(id, 2, halfArc.knots, cps, halfArc.w);
         };
         const c1 = snapEndpointsToVertices(mapHalf(1, 0, `${idPrefix}_e${edges.length}`), v0.point, v1.point);
         const ge1 = addEdge(v0.id, v1.id, c1, computeEdgeTolerance(c1, mA, mB));
         const c2 = snapEndpointsToVertices(mapHalf(-1, 0, `${idPrefix}_e${edges.length}`), v1.point, v0.point);
         const ge2 = addEdge(v1.id, v0.id, c2, computeEdgeTolerance(c2, mA, mB));
         builtChainEdges.set(canonKey, {
-          forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
+          forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')],
           axisFrame: frame,
           splitVerts: [v0, v1],
         });
@@ -1457,7 +1456,7 @@ function buildComponentBrep(
         const c2 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, [...rot.slice(splitAt), rot[0]]);
         const ge2 = addEdge(v1.id, v0.id, snapEndpointsToVertices(c2, v1.point, v0.point), computeEdgeTolerance(c2, mA, mB));
         builtChainEdges.set(canonKey, {
-          forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
+          forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')],
           axisFrame: fr,
           splitVerts: [v0, v1],
         });
@@ -1469,7 +1468,7 @@ function buildComponentBrep(
         const c2 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, [...ring.slice(halfIdx), ring[0]]);
         const ge2 = addEdge(v1.id, v0.id, snapEndpointsToVertices(c2, v1.point, v0.point), computeEdgeTolerance(c2, mA, mB));
         builtChainEdges.set(canonKey, {
-          forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
+          forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')],
         });
       }
     }
@@ -1492,7 +1491,7 @@ function buildComponentBrep(
     }
     const ordered = sameDir ? list : [...list].reverse().map(u => ({
       edge: u.edge,
-      sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+      sense: (isForward(u) ? 'reversed' : 'forward') as 'forward' | 'reversed',
     }));
     return ordered.map(u => ({ edge: u.edge.id, sense: u.sense }));
   };
@@ -1506,11 +1505,11 @@ function buildComponentBrep(
     const remaining = new Set(usesPerChain.map((_, i) => i));
     const endV = (u: { edge: string; sense: 'forward' | 'reversed' }) => {
       const e = edgeById.get(u.edge)!;
-      return u.sense === 'forward' ? e.v1 : e.v0;
+      return isForward(u) ? e.v1 : e.v0;
     };
     const startV = (u: { edge: string; sense: 'forward' | 'reversed' }) => {
       const e = edgeById.get(u.edge)!;
-      return u.sense === 'forward' ? e.v0 : e.v1;
+      return isForward(u) ? e.v0 : e.v1;
     };
     const rings: { uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
     while (remaining.size) {
@@ -1541,7 +1540,7 @@ function buildComponentBrep(
     const area = curveAreaVec(uses);
     return dot(area, dir) >= 0 ? [...uses] : [...uses].reverse().map(u => ({
       edge: u.edge,
-      sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+      sense: (isForward(u) ? 'reversed' : 'forward') as 'forward' | 'reversed',
     }));
   };
 
@@ -1611,10 +1610,10 @@ function buildComponentBrep(
           const pm = (phi0 + phi1) / 2;
           const outMid = scale(addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm)), m.outward);
           const rawUses: { edge: string; sense: 'forward' | 'reversed' }[] = k === 0
-            ? [{ edge: eM0.id, sense: 'forward' }, { edge: eM1.id, sense: 'reversed' }]
-            : [{ edge: eM1.id, sense: 'forward' }, { edge: eM0.id, sense: 'reversed' }];
+            ? [brepUse(eM0.id, 'forward'), brepUse(eM1.id, 'reversed')]
+            : [brepUse(eM1.id, 'forward'), brepUse(eM0.id, 'reversed')];
           const uses = orientUses(rawUses, outMid);
-          faces.push({ id: fid, name: `${faceNamePrefix}sphere${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
+          faces.push({ id: fid, name: `${faceNamePrefix}sphere${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outMid), analytic: desc, loops: [brepOuterLoop(uses)] });
           faceReports.push({ faceId: fid, name: `${faceNamePrefix}sphere${reg.id}#${k + 1}`, kind: 'sphere', triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
         }
         continue;
@@ -1687,21 +1686,21 @@ function buildComponentBrep(
             const bUse = halfIdx === 0 ? bot.uFirstHalf : bot.uSecondHalf;
             const tUse = halfIdx === 0 ? top.uFirstHalf : top.uSecondHalf;
             const bE = edgeById.get(bUse.edge)!, tE = edgeById.get(tUse.edge)!;
-            const bStart = bUse.sense === 'forward' ? bE.v0 : bE.v1;
-            const tStart = tUse.sense === 'forward' ? tE.v0 : tE.v1;
+            const bStart = isForward(bUse) ? bE.v0 : bE.v1;
+            const tStart = isForward(tUse) ? tE.v0 : tE.v1;
             const startIdx = bStart === bot.splitVerts![0].id ? 0 : 1;
             const endIdx = 1 - startIdx;
             const flipSense = (u: { edge: string; sense: 'forward' | 'reversed' }) =>
-              ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' });
+              ({ edge: u.edge, sense: (isForward(u) ? 'reversed' : 'forward') as 'forward' | 'reversed' });
             const endSeam = endIdx === 0 ? seam0 : seam1;
             const startSeam = startIdx === 0 ? seam0 : seam1;
             const wantTopStart = top.splitVerts![endIdx].id;
             const tRev = tStart === wantTopStart ? tUse : flipSense(tUse);
             return [
               bUse,
-              { edge: endSeam.id, sense: 'forward' as const },
+              brepUse(endSeam.id, 'forward'),
               tRev,
-              { edge: startSeam.id, sense: 'reversed' as const },
+              brepUse(startSeam.id, 'reversed'),
             ];
           };
 
@@ -1726,13 +1725,10 @@ function buildComponentBrep(
               const hPhi = normalizeAngle(Math.atan2(dot(q0, V), dot(q0, U)));
               const halfOfHole = hPhi < Math.PI ? 0 : 1;
               if (halfOfHole === k) {
-                innerHoleLoops.push({
-                  kind: 'inner',
-                  uses: orientUses(chainUsesForRegion(hCh), neg(outwardMid)),
-                });
+                innerHoleLoops.push(brepInnerLoop(orientUses(chainUsesForRegion(hCh), neg(outwardMid))));
               }
             }
-            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }, ...innerHoleLoops] });
+            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [brepOuterLoop(uses), ...innerHoleLoops] });
             faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
           }
           continue;
@@ -1774,16 +1770,16 @@ function buildComponentBrep(
               : scale(rad, m.outward);
             const arcU = k === 0 ? rim.uFirstHalf : rim.uSecondHalf;
             const eA = edgeById.get(arcU.edge)!;
-            const aStart = arcU.sense === 'forward' ? eA.v0 : eA.v1;
+            const aStart = isForward(arcU) ? eA.v0 : eA.v1;
             const firstSeam = aStart === rimSplit[0].id ? seam0 : seam1;
             const secondSeam = aStart === rimSplit[0].id ? seam1 : seam0;
             const rawUses: { edge: string; sense: 'forward' | 'reversed' }[] = [
               arcU,
-              { edge: secondSeam.id, sense: 'forward' },
-              { edge: firstSeam.id, sense: 'reversed' },
+              brepUse(secondSeam.id, 'forward'),
+              brepUse(firstSeam.id, 'reversed'),
             ];
             const uses = orientUses(rawUses, outwardMid);
-            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
+            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [brepOuterLoop(uses)] });
             faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
           }
           continue;
@@ -1878,8 +1874,7 @@ function buildComponentBrep(
   for (const f of faces) {
     for (const l of f.loops) {
       for (const u of l.uses) {
-        const list = owners.get(u.edge);
-        if (list) list.push(f.name); else owners.set(u.edge, [f.name]);
+        appendToMapArray(owners, u.edge, f.name);
       }
     }
   }
@@ -1887,7 +1882,7 @@ function buildComponentBrep(
   const counts = new Map<string, number>(), seen = new Map<string, number>();
   for (const e of edges) {
     const base = edgeBaseName(e.id);
-    counts.set(base, (counts.get(base) ?? 0) + 1);
+    incMapCount(counts, base);
   }
   const namedEdges = edges.map(e => {
     const base = edgeBaseName(e.id), idx = (seen.get(base) ?? 0) + 1;
@@ -1921,13 +1916,13 @@ function buildComponentBrep(
       id: f.id,
       name: f.name,
       surface: f.surface,
-      sense: f.sense === 'forward' ? 'reversed' : 'forward',
+      sense: isForward(f) ? 'reversed' : 'forward',
       ...(invAnalytic ? { analytic: invAnalytic } : {}),
       loops: f.loops.map(l => ({
         kind: l.kind,
         uses: [...l.uses].reverse().map(u => ({
           edge: u.edge,
-          sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+          sense: (isForward(u) ? 'reversed' : 'forward') as 'forward' | 'reversed',
         })),
       })),
     };
@@ -1941,15 +1936,11 @@ function buildComponentBrep(
     source: { family: 'convert-mesh-to-cad', id: idPrefix },
     vertices: vertices.map(v => ({ id: v.id, point: v.point })),
     edges: namedEdges,
-    bodies: [{
-      id: `${idPrefix}_body`,
-      kind: 'solid',
-      shells: [{
+    bodies: [brepSolidBody(`${idPrefix}_body`, [{
         id: `${idPrefix}_shell`,
         closed: true,
         faces: finalFaces,
-      }],
-    }],
+      }])],
   });
 
   return { brep, faceReports: finalFaceReports };
@@ -2032,7 +2023,7 @@ export function convertMeshToCad(
     let built: { brep: Brep; faceReports: RecognizedFaceReport[] };
     try {
       built = buildComponentBrep(compId, mesh, geom, regions, residualTol, !keepUnrecognizedFacets, faceNamePrefix);
-      let chk = checkBrep(built.brep, { strict: true });
+      let chk = checkBrepStrict(built.brep);
       if (!chk.valid && keepUnrecognizedFacets) {
         // Targeted sliver-to-facet demotion (#30276): demote any offending or thin curved/conic regions
         // to FacetPatch while keeping all healthy analytic faces intact.
@@ -2060,7 +2051,7 @@ export function convertMeshToCad(
           ));
           try {
             const retried = buildComponentBrep(compId, mesh, geom, demoted, residualTol, false, faceNamePrefix);
-            const rChk = checkBrep(retried.brep, { strict: true });
+            const rChk = checkBrepStrict(retried.brep);
             if (rChk.valid) {
               built = retried;
               activeRegions = demoted;
@@ -2078,7 +2069,7 @@ export function convertMeshToCad(
         ));
         try {
           const fallback = buildComponentBrep(compId, mesh, geom, explodedRegions, residualTol, true, faceNamePrefix);
-          if (checkBrep(fallback.brep, { strict: true }).valid) {
+          if (checkBrepStrict(fallback.brep).valid) {
             built = fallback;
             activeRegions = explodedRegions;
             usedExplodedFallback = true;
@@ -2096,7 +2087,7 @@ export function convertMeshToCad(
       const allFacets: RegionInfo[] = regions.map(r => ({ ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 }));
       try {
         built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true, faceNamePrefix);
-        if (!checkBrep(built.brep, { strict: true }).valid) {
+        if (!checkBrepStrict(built.brep).valid) {
           built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true, faceNamePrefix);
           activeRegions = allFacets;
         }
@@ -2136,18 +2127,12 @@ export function convertMeshToCad(
 
   const combinedBrep = combineBreps(id, builtBreps, components);
   const brep = attachOperationLineage(combinedBrep, [], id, 'convert-mesh-to-cad');
-  const reportCheck = checkBrep(brep, { strict: true });
+  const reportCheck = checkBrepStrict(brep);
   if (!reportCheck.valid) {
-    throw new BrepError(
-      'GEOMETRY',
-      `convertMeshToCad: reconstructed B-rep failed strict validation: ${reportCheck.issues[0]}`,
+    brepGeometry(`convertMeshToCad: reconstructed B-rep failed strict validation: ${reportCheck.issues[0]}`,
       undefined,
       undefined,
-      {
-        diagnosticCode: 'RECONSTRUCTION_INVALID',
-        recoveryHint: 'Inspect input mesh quality or relax residualToleranceMM before re-running mesh conversion.',
-        context: { issues: reportCheck.issues.slice(0, 8) },
-      },
+      makeDiagnostic('RECONSTRUCTION_INVALID', undefined, 'Inspect input mesh quality or relax residualToleranceMM before re-running mesh conversion.', undefined, undefined, undefined, undefined, { issues: reportCheck.issues.slice(0, 8) }),
     );
   }
 
@@ -2246,10 +2231,7 @@ export function meshConvert(
       diagnostic: null,
     };
   } catch (err) {
-    const diag: KernelDiagnostic = kernelDiagnosticOf(err) ?? {
-      diagnosticCode: 'MESH_CONVERT_FAILED',
-      recoveryHint: err instanceof Error ? err.message : String(err),
-    };
+    const diag: KernelDiagnostic = kernelDiagnosticOf(err) ?? makeDiagnostic('MESH_CONVERT_FAILED', undefined, err instanceof Error ? err.message : String(err));
     return {
       ok: false,
       body: null,

@@ -1,19 +1,21 @@
 // Bounded seam guides add only transverse Bezier displacement on strictly ordered cap planes.
 // Quadratic poles use the cap midplane; cubic poles use the one-third and two-third planes.
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput } from '../brep/brep-core.js';
 import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import type { loftSolid, LoftInput } from './loft.js';
 import type { LoftNurbsGuideInput } from './loft-nurbs-guide.js';
 import type { Point } from '../types.js';
 import { dot } from '../core/vec3.js';
 
-const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: quadratic guide ${detail}`); };
+import { isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
+
+const fail = (detail: string): never => { brepInput(`loft: quadratic guide ${detail}`); };
 
 export function admitLoftGuide(value: unknown, start: Point, end: Point, normal: Point, endpointDetail = 'endpoints must exactly match the two cap +X seams') {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('must be one explicit guide object');
+  if (!isPlainRecord(value)) return fail('must be one explicit guide object');
   const g = value as Record<string, unknown>;
   if (g.kind === 'cubic-bezier') {
-    const cubicFail = (detail: string): never => { throw new BrepError('INPUT', `loft: cubic guide ${detail}`); };
+    const cubicFail = (detail: string): never => { brepInput(`loft: cubic guide ${detail}`); };
     if (Object.keys(g).length !== 2 || !Object.hasOwn(g, 'kind') || !Object.hasOwn(g, 'controlPoints')) return cubicFail('needs exactly kind cubic-bezier and controlPoints');
     if (!Array.isArray(g.controlPoints) || g.controlPoints.length !== 4) return cubicFail('needs exactly four world control points');
     const controls = Array.from(g.controlPoints, (p: unknown): Point => {
@@ -34,7 +36,7 @@ export function admitLoftGuide(value: unknown, start: Point, end: Point, normal:
   if (Object.keys(g).length !== 2 || !Object.hasOwn(g, 'kind') || !Object.hasOwn(g, 'controlPoints') || g.kind !== 'quadratic-bezier') return fail('needs exactly kind quadratic-bezier and controlPoints');
   if (!Array.isArray(g.controlPoints) || g.controlPoints.length !== 3) return fail('needs exactly three world control points');
   const controls = g.controlPoints.map((p: unknown): Point => {
-    if (!Array.isArray(p) || p.length !== 3 || !p.every(x => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= ExtrudedProfileLimits.coordinateMM)) return fail('needs finite three-component points within the existing coordinate range');
+    if (!Array.isArray(p) || p.length !== 3 || !p.every(x => isFiniteNum(x) && Math.abs(x) <= ExtrudedProfileLimits.coordinateMM)) return fail('needs finite three-component points within the existing coordinate range');
     return [...p] as Point;
   });
   if (start.every((x, c) => x === controls[2][c]) && end.every((x, c) => x === controls[0][c])) controls.reverse();

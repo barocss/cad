@@ -1,5 +1,5 @@
 // Shared types, guards, and kernel diagnostics for B-rep edge fillets and chamfers.
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, orientSense } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -29,8 +29,10 @@ import {
   type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
 } from './edge-finish-reach.js';
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type FilletContinuity = 'tangent' | 'g1' | 'curvature' | 'g2';
 /** 3+ edge corner treatment (#3865): `'ball'` (rolling-ball spherical corner) or `'g2'` (setback G2 smooth patch). */
@@ -64,14 +66,14 @@ export function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
     for (const u of uses) {
       const n = normalOf(u.geometry, x) ?? sheetNormal(u.face, x);
       if (!Number.isFinite(n[0]) || !Number.isFinite(n[1]) || !Number.isFinite(n[2]) || len(n) <= 1e-12) return;
-      const dir = u.sense === 'forward' ? tangent : neg(tangent);
+      const dir = orientSense(tangent, u.sense);
       const c = cross(n, dir);
       if (len(c) <= 1e-12) return;
       sides.push({ n: unit(n), w: unit(c) });
     }
     if (!(dot(sides[0].w, sides[1].w) < -1 + 1e-9 && dot(sides[0].n, sides[1].n) > 1 - 1e-6)) return;
   }
-  refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`, { diagnosticCode: 'TANGENT_FACES', entityIds: [e.name ?? e.id] });
+  refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`, makeDiagnostic('TANGENT_FACES', [e.name ?? e.id]));
 }
 
 /**
@@ -109,10 +111,7 @@ export const refuse = (code: 'SELECTION' | 'CAPABILITY' | 'PARAMETER', detail: s
 /** Validate `edgeNames` entries up front so non-string or empty entries throw structured `INPUT` / `INVALID_INPUT` errors instead of downstream `TypeError`s (#5102). */
 export function validateEdgeNames(names: readonly string[]): void {
   if (!Array.isArray(names)) {
-    refuse('PARAMETER', '[INVALID_INPUT] edgeNames must be an array of non-empty strings', {
-      diagnosticCode: 'INVALID_INPUT',
-      recoveryHint: 'Pass an array of valid non-empty edge names or edge IDs.',
-    });
+    refuse('PARAMETER', '[INVALID_INPUT] edgeNames must be an array of non-empty strings', makeDiagnostic('INVALID_INPUT', undefined, 'Pass an array of valid non-empty edge names or edge IDs.'));
   }
   for (let i = 0; i < names.length; i++) {
     const name = names[i];
@@ -120,10 +119,7 @@ export function validateEdgeNames(names: readonly string[]): void {
       refuse(
         'PARAMETER',
         `[INVALID_INPUT] edgeNames[${i}] must be a non-empty string (got ${typeof name === 'string' ? JSON.stringify(name) : String(name)})`,
-        {
-          diagnosticCode: 'INVALID_INPUT',
-          recoveryHint: 'Pass valid non-empty edge name or edge ID strings.',
-        },
+        makeDiagnostic('INVALID_INPUT', undefined, 'Pass valid non-empty edge name or edge ID strings.'),
       );
     }
   }
@@ -132,18 +128,12 @@ export function validateEdgeNames(names: readonly string[]): void {
 /** Validate `options.radii` station entries up front (`at: [x, y, z]` finite 3-tuple and finite `radius > 0`) (#5102). */
 export function validateRadiiSchedule(radii: readonly RadiusAt[]): void {
   if (!Array.isArray(radii) || radii.length === 0) {
-    refuse('PARAMETER', '[INVALID_INPUT] radii must be a non-empty array of { at: [x, y, z], radius } stations', {
-      diagnosticCode: 'INVALID_INPUT',
-      recoveryHint: 'Provide a non-empty radii array where each entry has a finite 3D point at: [x, y, z] and finite radius > 0.',
-    });
+    refuse('PARAMETER', '[INVALID_INPUT] radii must be a non-empty array of { at: [x, y, z], radius } stations', makeDiagnostic('INVALID_INPUT', undefined, 'Provide a non-empty radii array where each entry has a finite 3D point at: [x, y, z] and finite radius > 0.'));
   }
   for (let i = 0; i < radii.length; i++) {
     const entry = radii[i] as unknown;
     if (entry === null || typeof entry !== 'object') {
-      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}] must be an object with { at: [x, y, z], radius }`, {
-        diagnosticCode: 'INVALID_INPUT',
-        recoveryHint: 'Provide each variable-radius station as { at: [x, y, z], radius } with finite coordinates and radius > 0.',
-      });
+      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}] must be an object with { at: [x, y, z], radius }`, makeDiagnostic('INVALID_INPUT', undefined, 'Provide each variable-radius station as { at: [x, y, z], radius } with finite coordinates and radius > 0.'));
     }
     const { at, radius } = entry as { at?: unknown; radius?: unknown };
     if (
@@ -153,15 +143,12 @@ export function validateRadiiSchedule(radii: readonly RadiusAt[]): void {
       || typeof at[1] !== 'number' || !Number.isFinite(at[1])
       || typeof at[2] !== 'number' || !Number.isFinite(at[2])
     ) {
-      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}].at must be a finite 3D point [x, y, z]`, {
-        diagnosticCode: 'INVALID_INPUT',
-        recoveryHint: 'Provide each variable-radius station with a finite 3D tuple at: [x, y, z] lying on a selected edge.',
-      });
+      refuse('PARAMETER', `[INVALID_INPUT] radii[${i}].at must be a finite 3D point [x, y, z]`, makeDiagnostic('INVALID_INPUT', undefined, 'Provide each variable-radius station with a finite 3D tuple at: [x, y, z] lying on a selected edge.'));
     }
     if (typeof radius !== 'number' || !Number.isFinite(radius) || !(radius > 0)) {
       refuse('PARAMETER', `[INVALID_INPUT] radii[${i}].radius must be a finite positive number (got ${String(radius)})`, {
         diagnosticCode: 'INVALID_INPUT',
-        ...(typeof radius === 'number' && Number.isFinite(radius) ? { measured: radius, unit: 'mm' as const } : {}),
+        ...(isFiniteNum(radius) ? { measured: radius, unit: 'mm' as const } : {}),
         recoveryHint: 'Provide a finite positive radius (> 0 mm) for every variable-radius station.',
       });
     }
@@ -169,23 +156,15 @@ export function validateRadiiSchedule(radii: readonly RadiusAt[]): void {
 }
 export function contactLeavesFaceDiagnostic(edgeName: string | undefined, size: number): KernelDiagnostic {
   return edgeName
-    ? { diagnosticCode: 'CONTACT_LEAVES_FACE', entityIds: [edgeName], measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' }
-    : { diagnosticCode: 'CONTACT_LEAVES_FACE', measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' };
+    ? makeDiagnostic('CONTACT_LEAVES_FACE', [edgeName], 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', size, undefined, 'mm')
+    : makeDiagnostic('CONTACT_LEAVES_FACE', undefined, 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', size, undefined, 'mm');
 }
 export function radiusExceedsFaceDiagnostic(entityIds: string | readonly string[], measured: number, limit: number, recoveryHint?: string, extraContext?: Readonly<Record<string, unknown>>): KernelDiagnostic {
   const ids = typeof entityIds === 'string' ? [entityIds] : entityIds;
   const hint = recoveryHint ?? 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.';
   if (Number.isFinite(limit) && limit > 0) {
     const safeMax = +limit.toFixed(6);
-    return {
-      diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-      entityIds: ids,
-      measured,
-      limit: safeMax,
-      unit: 'mm',
-      recoveryHint: hint,
-      context: { safeMax, ...(extraContext ?? {}) },
-    };
+    return makeDiagnostic('RADIUS_EXCEEDS_FACE', ids, hint, measured, safeMax, 'mm', undefined, { safeMax, ...(extraContext ?? {}) });
   }
   return {
     diagnosticCode: 'RADIUS_EXCEEDS_FACE',
@@ -198,8 +177,8 @@ export function radiusExceedsFaceDiagnostic(entityIds: string | readonly string[
 }
 export function vertexBlendDiagnostic(edgeName: string | undefined): KernelDiagnostic {
   return edgeName
-    ? { diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED', entityIds: [edgeName], recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.' }
-    : { diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED', recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.' };
+    ? makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [edgeName], 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.')
+    : makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', undefined, 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.');
 }
 /**
  * Fillets (radius) or chamfers (distance) the named edges of `body` and the edges continuing them

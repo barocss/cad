@@ -6,6 +6,8 @@ import type { Curve, Surface, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const CadReferenceDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', REFERENCE: 'REFERENCE', STALE: 'STALE', QUERY: 'QUERY', FRAME: 'FRAME',
   REPRESENTABILITY: 'REPRESENTABILITY', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -223,13 +225,13 @@ function query(input: CadDocumentPointQuery, geometry: Curve | Surface): CadDocu
   check(kind === geometry.kind, CODE.QUERY, 'query kind must match selected actual native geometry');
   if (kind === 'curve') {
     const q = record(copied, ['kind', 'parameter'], CODE.QUERY), domain = native(() => curveDomain(geometry as Curve), 'original Curve domain');
-    check(typeof q.parameter === 'number' && Number.isFinite(q.parameter) && q.parameter >= domain[0] && q.parameter <= domain[1],
+    check(isFiniteNum(q.parameter) && q.parameter >= domain[0] && q.parameter <= domain[1],
       CODE.QUERY, 'Curve query must use its original closed knot domain');
     return { kind: 'curve', parameter: q.parameter };
   }
   const q = record(copied, ['kind', 'u', 'v'], CODE.QUERY), domain = native(() => surfaceDomain(geometry as Surface), 'original Surface domain');
-  check(typeof q.u === 'number' && Number.isFinite(q.u) && q.u >= domain.u[0] && q.u <= domain.u[1]
-    && typeof q.v === 'number' && Number.isFinite(q.v) && q.v >= domain.v[0] && q.v <= domain.v[1],
+  check(isFiniteNum(q.u) && q.u >= domain.u[0] && q.u <= domain.u[1]
+    && isFiniteNum(q.v) && q.v >= domain.v[0] && q.v <= domain.v[1],
   CODE.QUERY, 'Surface query must use its original closed U/V knot domains');
   return { kind: 'surface', u: q.u, v: q.v };
 }

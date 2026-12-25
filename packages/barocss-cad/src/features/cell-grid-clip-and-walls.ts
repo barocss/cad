@@ -1,9 +1,11 @@
-import { add, dist, scale, addScaled, clamp } from '../core/vec3.js';
+import { add, dist, scale, addScaled, clamp, clone3, lineSeg2 } from '../core/vec3.js';
 import { lineCurve } from '../brep/brep-core.js';
 import { regionBox, ringArea, type CurveRegion2 } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { clipCellLoopToDomain, isCellStrictlyInsideClipDomain, loopBounds2D, makeBuiltinCellSegments, normalizeSketchCellProfile, offsetMixedLoopInward1to1, sampleMixedLoop2D, transformCellSegments, validateLatticeMinWeb, type LineOrArcSeg2, type NormalizedCellProfile2D } from './cell-grid-custom.js';
 import { type CellGridShape, type CellGridClipMode, type CellGridInput, CELL_GRID_DEFAULT_MAX_CELLS, MIN_CELL_SIZE_MM, MIN_WALL_WIDTH_MM, MIN_DEPTH_MM, MIN_CORE_RADIUS_MM, BASE_SAFETY_INSET_MM, type XY, type ResolvedCellGridConfig, failCellGrid, finiteNumber, type BoundaryChecker2D, makeShapePolygon2D, type PlacedCell2D, usesExtendedCellGridPath, resolveLatticeSpec } from './cell-grid-profiles.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 export function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
   if (!input || typeof input !== 'object') {
@@ -511,16 +513,7 @@ export function buildRectPlaneSurface(
   const p10 = add(origin, addScaled(scale(uAxis, uMax), vAxis, vMin));
   const p01 = add(origin, addScaled(scale(uAxis, uMin), vAxis, vMax));
   const p11 = add(origin, addScaled(scale(uAxis, uMax), vAxis, vMax));
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [[p00, p01], [p10, p11]],
-    weights: [[1, 1], [1, 1]],
-  };
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[p00, p01], [p10, p11]], [[1, 1], [1, 1]]);
 }
 
 export function placedCellLoops(
@@ -549,7 +542,7 @@ export function placedCellLoops(
     for (let k = 0; k < poly.length; k++) {
       const a = poly[k];
       const b = poly[(k + 1) % poly.length];
-      out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]] });
+      out.push(lineSeg2([a[0], a[1]], [b[0], b[1]]));
     }
     return out;
   };
@@ -595,7 +588,7 @@ export function buildArcCurve3D(
   }
   if (snapStart && dist(cps[0], snapStart) <= 1e-3) cps[0] = snapStart;
   if (snapEnd && dist(cps[cps.length - 1], snapEnd) <= 1e-3) cps[cps.length - 1] = snapEnd;
-  return { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights: ws };
+  return makeCurve(id, 2, knots, cps, ws);
 }
 
 /** Smooth C2 clamped cubic B-spline through ordered points P[0..n-1] using shared parameter grid t[0..n-1]. */
@@ -613,14 +606,7 @@ export function interpolateClampedCubicCurve(id: string, points: readonly Point[
       2 * points[1][1] - 0.5 * (points[0][1] + points[2][1]),
       2 * points[1][2] - 0.5 * (points[0][2] + points[2][2]),
     ];
-    return {
-      kind: 'curve',
-      id,
-      degree: 2,
-      knots: [0, 0, 0, 1, 1, 1],
-      controlPoints: [points[0], pMid, points[2]],
-      weights: [1, 1, 1],
-    };
+    return makeCurve(id, 2, [0, 0, 0, 1, 1, 1], [points[0], pMid, points[2]], [1, 1, 1]);
   }
 
   const deg = 3;
@@ -636,7 +622,7 @@ export function interpolateClampedCubicCurve(id: string, points: readonly Point[
 
   // Solve N * ctrl = points (dense n x n with n <= 20 — direct scaled partial pivot Gaussian elimination).
   const N = Array.from({ length: n }, () => new Float64Array(n));
-  const rhs = points.map(p => [p[0], p[1], p[2]]);
+  const rhs = points.map(p => clone3(p));
 
   for (let row = 0; row < n; row++) {
     const u = t[row];
@@ -710,14 +696,7 @@ export function interpolateClampedCubicCurve(id: string, points: readonly Point[
   cps[0] = points[0];
   cps[n - 1] = points[n - 1];
 
-  return {
-    kind: 'curve',
-    id,
-    degree: deg,
-    knots,
-    controlPoints: cps,
-    weights: new Array(n).fill(1),
-  };
+  return makeCurve(id, deg, knots, cps, new Array(n).fill(1));
 }
 
 export function buildRuledWallSurface(
@@ -732,14 +711,5 @@ export function buildRuledWallSurface(
     controlPoints[i] = [curve0.controlPoints[i], curve1.controlPoints[i]];
     weights[i] = [curve0.weights[i], curve1.weights[i]];
   }
-  return {
-    kind: 'surface',
-    id,
-    degreeU: curve0.degree,
-    degreeV: 1,
-    knotsU: [...curve0.knots],
-    knotsV: [0, 0, 1, 1],
-    controlPoints,
-    weights,
-  };
+  return makeSurface(id, curve0.degree, 1, [...curve0.knots], [0, 0, 1, 1], controlPoints, weights);
 }

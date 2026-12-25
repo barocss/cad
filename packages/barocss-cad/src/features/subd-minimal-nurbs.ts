@@ -19,7 +19,7 @@ import {
   type BrepCheckReport,
 } from '../brep/brep-core.js';
 import { sewSolid } from '../brep/sew-solid.js';
-import { add, cross, dist, dot, len, sub, addScaled, subScaled, clamp, neg, lerp } from '../core/vec3.js';
+import { add, cross, dist, dot, len, sub, addScaled, subScaled, clamp, neg, lerp, div3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface SubdEdgeCrease {
@@ -132,7 +132,7 @@ function subdLerp3(a: Point, b: Point, t: number): Point {
 function subdUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
   const m = len(v);
   if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return [v[0] / m, v[1] / m, v[2] / m];
+  return div3(v, m);
 }
 
 function subdClampSharpness(s: number): number {

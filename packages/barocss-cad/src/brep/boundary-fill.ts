@@ -5,13 +5,10 @@
 // and materializes user-selected cell(s) into a watertight `strict: true` B-rep solid.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dot, len, sub, unit, dist, dotSub, clamp, triCross, scale } from '../core/vec3.js';
+import { add, cross, dot, len, sub, unit, dist, dotSub, clamp, triCross, scale, unitCross, expandAabb3, clone3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
-import {
-  buildBrep, checkBrep,
-  type Brep, type BrepFaceInput, type BrepShellInput,
-} from './brep-core.js';
+import { buildBrep, checkBrep, type Brep, type BrepFaceInput, type BrepShellInput, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { brepMassProperties, brepSurfaceArea } from './solid-mass.js';
 import {
@@ -21,13 +18,11 @@ import {
   type CanonicalTopology, type GFace, type P3, type SubdividedPiece,
 } from './freeform-surface-utils.js';
 
-function reverseArr<T>(arr: readonly T[]): T[] {
-  const out = new Array<T>(arr.length);
-  for (let i = 0; i < arr.length; i++) out[i] = arr[arr.length - 1 - i];
-  return out;
-}
+import { reverseCopy, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
 import { locateInRegion, segAt as segAtAny, type CurveSegment2 } from './curved-arrangement.js';
 import { normalOut, to2, to3 } from './analytic-surface.js';
+
+import { appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 const ALT_AXIS_X: P3 = [1, 0, 0];
 const ALT_AXIS_Y: P3 = [0, 1, 0];
@@ -136,8 +131,8 @@ function pieceTriangles3D(
   }
   const flip = area2 < 0;
   if (flip) {
-    outer = reverseArr(outer);
-    holes = holes.map(h => reverseArr(h));
+    outer = reverseCopy(outer);
+    holes = holes.map(h => reverseCopy(h));
   }
   const verts2: [number, number][] = outer.concat(holes.flat());
   let tris: [number, number, number][] = verts2.length >= 3 ? triangulatePolygonWithHoles(outer, holes) : [];
@@ -203,9 +198,7 @@ function buildPieceTriMesh(piece: SubdividedPiece, curveSamples: number, curvedS
   const min: P3 = [Infinity, Infinity, Infinity];
   const max: P3 = [-Infinity, -Infinity, -Infinity];
   for (const p of verts3) {
-    if (p[0] < min[0]) min[0] = p[0]; if (p[0] > max[0]) max[0] = p[0];
-    if (p[1] < min[1]) min[1] = p[1]; if (p[1] > max[1]) max[1] = p[1];
-    if (p[2] < min[2]) min[2] = p[2]; if (p[2] > max[2]) max[2] = p[2];
+    expandAabb3(min, max, p);
   }
   let area = 0;
   let largestCrLen = -1;
@@ -621,8 +614,8 @@ function sortEdgeIncidents(
   const [et0, et1] = curveDomain(eRec.curve);
   const Te = curveTangentAt(eRec.curve, (et0 + et1) * 0.5);
   const alt = Math.abs(Te[0]) < 0.8 ? ALT_AXIS_X : ALT_AXIS_Y;
-  const U = unit(cross(alt, Te));
-  const V = unit(cross(Te, U));
+  const U = unitCross(alt, Te);
+  const V = unitCross(Te, U);
   const incidents: DihedralIncident[] = [];
   for (const u of uses) {
     const wProj = sub(u.inward3, scaleVec(Te, dot(u.inward3, Te)));
@@ -644,9 +637,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   const bMin: P3 = [Infinity, Infinity, Infinity];
   const bMax: P3 = [-Infinity, -Infinity, -Infinity];
   const growPoint = (p: Point) => {
-    if (p[0] < bMin[0]) bMin[0] = p[0]; if (p[0] > bMax[0]) bMax[0] = p[0];
-    if (p[1] < bMin[1]) bMin[1] = p[1]; if (p[1] > bMax[1]) bMax[1] = p[1];
-    if (p[2] < bMin[2]) bMin[2] = p[2]; if (p[2] > bMax[2]) bMax[2] = p[2];
+    expandAabb3(bMin, bMax, p);
   };
   const growBrep = (brep: Brep) => {
     for (const v of brep.vertices) growPoint(v.point);
@@ -869,9 +860,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   for (let hf = 0; hf < numHF; hf++) {
     if (!hfActive[hf]) continue;
     const r = find(hf);
-    const arr = comps.get(r);
-    if (arr) arr.push(hf);
-    else comps.set(r, [hf]);
+    appendToMapArray(comps, r, hf);
   }
 
   const pieceMoments = pieces.map((p, pi) => (activePiece[pi] ? pieceMeshMoments(p) : null));
@@ -909,7 +898,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
     for (const hf of members) {
       const pi = hf >> 1;
       for (const r of topo.pieceLoops[pi]) for (const u of r) {
-        cellEdgeDeg.set(u.edgeIdx, (cellEdgeDeg.get(u.edgeIdx) ?? 0) + 1);
+        incMapCount(cellEdgeDeg, u.edgeIdx);
       }
     }
     let closedCell = true;
@@ -1068,10 +1057,10 @@ function resolveCellSelection(arr: Arrangement, select: BoundaryFillSelect): num
   // Seed points: classify point against each cell's half-faces!
   const chosen = new Set<number>();
   for (const pt of select.seedPoints) {
-    if (!Array.isArray(pt) || pt.length !== 3 || !pt.every(n => typeof n === 'number' && Number.isFinite(n))) {
+    if (!Array.isArray(pt) || pt.length !== 3 || !pt.every(n => isFiniteNum(n))) {
       throw new BoundaryFillError('INPUT', 'each seedPoint must be a finite [x, y, z] point');
     }
-    const seedPt: Point = [pt[0], pt[1], pt[2]];
+    const seedPt: Point = clone3(pt);
     let matched = false;
     for (let ci = 0; ci < cells.length; ci++) {
       const c = cells[ci];
@@ -1164,12 +1153,10 @@ export function boundaryFillSolid(
     const oriented = baseRings.map(ring =>
       side > 0
         ? ring.map(u => ({ edgeIdx: u.edgeIdx, sense: u.sense, inward3: u.inward3, normal3: u.normal3 }))
-        : reverseArr(ring).map(u => ({ edgeIdx: u.edgeIdx, sense: u.sense === 'forward' ? ('reversed' as const) : ('forward' as const), inward3: u.inward3, normal3: u.normal3 })),
+        : reverseCopy(ring).map(u => ({ edgeIdx: u.edgeIdx, sense: isForward(u) ? ('reversed' as const) : ('forward' as const), inward3: u.inward3, normal3: u.normal3 })),
     );
     for (const ring of oriented) for (const u of ring) {
-      const list = edgeToKept.get(u.edgeIdx);
-      if (list) list.push(ki);
-      else edgeToKept.set(u.edgeIdx, [ki]);
+      appendToMapArray(edgeToKept, u.edgeIdx, ki);
     }
     return oriented;
   });
@@ -1208,9 +1195,7 @@ export function boundaryFillSolid(
   const shellsByRoot = new Map<number, number[]>();
   for (let ki = 0; ki < keptHalfFaces.length; ki++) {
     const r = findShell(ki);
-    const arrK = shellsByRoot.get(r);
-    if (arrK) arrK.push(ki);
-    else shellsByRoot.set(r, [ki]);
+    appendToMapArray(shellsByRoot, r, ki);
   }
   const shellIndexOfKept = new Int32Array(keptHalfFaces.length);
   const shellGroups = [...shellsByRoot.values()];
@@ -1224,14 +1209,10 @@ export function boundaryFillSolid(
   for (let ki = 0; ki < keptHalfFaces.length; ki++) {
     const si = shellIndexOfKept[ki];
     for (const ring of keptLoops[ki]) for (const u of ring) {
-      let es = edgeShellSets.get(u.edgeIdx);
-      if (!es) { es = new Set(); edgeShellSets.set(u.edgeIdx, es); }
-      es.add(si);
+      addToMapSet(edgeShellSets, u.edgeIdx, si);
       const eRec = arr.topo.edges[u.edgeIdx];
       for (const vi of [eRec.v0, eRec.v1]) {
-        let vs = vertShellSets.get(vi);
-        if (!vs) { vs = new Set(); vertShellSets.set(vi, vs); }
-        vs.add(si);
+        addToMapSet(vertShellSets, vi, si);
       }
     }
   }
@@ -1351,11 +1332,7 @@ export function boundaryFillSolid(
         }
       });
     }
-    return {
-      id: `${arr.id}_body${bi}`,
-      kind: 'solid',
-      shells: [outerShell].concat(bodyCavities),
-    };
+    return brepSolidBody(`${arr.id}_body${bi}`, [outerShell].concat(bodyCavities));
   });
 
   const vertices: BrepVertexInput[] = [...vertexOutByKey.values()];
@@ -1370,7 +1347,7 @@ export function boundaryFillSolid(
   });
   normalizeBrepEdgeNames(brep);
 
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (!report.valid) {
     throw new BoundaryFillError('GEOMETRY', `resulting solid failed strict B-rep validation: ${report.issues[0]}`);
   }

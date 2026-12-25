@@ -1,4 +1,4 @@
-import { cross, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, len, scale, sub, unit, div3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import { bernsteinVectorLowerBound } from './bernstein-vector-bound.js';
 import type { ClosedSweepFixed, SweepRailSpan } from './closed-rmf-fit.js';
@@ -12,7 +12,7 @@ export function prepareClosedSweepFixed(spans: readonly SweepRailSpan[], directi
   const magnitude = hasDirection ? Math.max(Math.abs(direction[0]), Math.abs(direction[1]), Math.abs(direction[2])) : 0;
   if (!(magnitude > 0))
     return refuse('GEOMETRY', '[SWEEP_FIXED_FRAME] The fixed direction needs three finite components and nonzero length.');
-  const axis = unit([direction[0] / magnitude, direction[1] / magnitude, direction[2] / magnitude]);
+  const axis = unit(div3(direction, magnitude));
   let minimumFixedTransverse = Infinity;
   for (const span of spans) {
     const velocity = span.poles.slice(1).map((point, i) => scale(sub(point, span.poles[i]), 3));

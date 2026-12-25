@@ -20,7 +20,7 @@ import { cubicExtrusionSilhouette } from './brep-hidden-extrusion-support.js';
 import { createNativeSeamSupport, type NativePolylineSampling, type NativeSeamDescriptor } from './brep-hidden-native-seam-support.js';
 import { runNativeProbeCleanup } from './brep-hidden-native-probe-budget.js';
 import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
-import { BrepError, type Brep } from './brep-core.js';
+import { BrepError, type Brep, isLineCurve } from './brep-core.js';
 import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { facetOutline } from './brep-hidden-facet-outline.js';
@@ -37,7 +37,7 @@ import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guide
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { cross, dot, len, lerp as lerp3, sub, unit, dist, dotSub, clamp } from '../core/vec3.js';
+import { cross, dot, len, lerp as lerp3, sub, unit, dist, dotSub, clamp, unitCross, sub2 } from '../core/vec3.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type ProjectedXY = readonly [number, number];
@@ -305,7 +305,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   if (len(view.toward) <= 0 || len(view.up) <= 0) {
     throw new BrepError('INPUT', 'projectBrepHiddenLines: view toward and up vectors must be non-zero.');
   }
-  const toward = unit(view.toward), right = unit(cross(view.up, toward));
+  const toward = unit(view.toward), right = unitCross(view.up, toward);
   if (len(right) < 0.5) throw new BrepError('INPUT', 'The view up direction is parallel to the view direction.');
   const up = cross(toward, right);
   const circularSupports: ReturnType<typeof circleSilhouetteSupport>[] = [];
@@ -661,7 +661,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       const name = (options.prefixes?.[bi] ?? '') + (edge.name ?? edge.id) + (kind === 'silhouette' ? '~sil' : ''), c = edge.curve, into = kind === 'silhouette' ? silhouettes : kind === 'boundary' ? faceGuideCandidates : candidates;
       const tangent = kind === 'tangent' ? { tangent: true as const } : kind === 'boundary' ? { faceGuide: true as const, guideSource: { kind: 'native-tangent-join' as const, bodyIndex: bi } } : {};
       const a = vertex.get(edge.vertices[0])!, b = vertex.get(edge.vertices[1])!;
-      if (c.degree === 1 && c.controlPoints.length === 2) {
+      if (isLineCurve(c)) {
         const A = c.controlPoints[0] as Point, B = c.controlPoints[1] as Point;
         const L = dist2(P(A), P(B));
         if (L <= 1e-9 * size) continue; // seen end-on
@@ -1069,7 +1069,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const cover = 1e-5 * size;
   const onInk = (c: Candidate, s: number) => {
     const ds = (c.s1 - c.s0) * 1e-4, a = P(c.at(Math.max(c.s0, s - ds))), b = P(c.at(Math.min(c.s1, s + ds)));
-    return edgeInk.near(P(c.at(s)), cover, [b[0] - a[0], b[1] - a[1]]);
+    return edgeInk.near(P(c.at(s)), cover, sub2(b, a));
   };
   const subSamples = (all: readonly number[], s0: number, s1: number): number[] => {
     const out: number[] = [s0];
@@ -1165,7 +1165,7 @@ function freeCurveCandidate(trace: HiddenLineCurve, P: (p: Point) => XY, h: numb
   const t0 = Math.min(requested[0], requested[1]), t1 = Math.max(requested[0], requested[1]);
   if (t0 < domain[0] || t1 > domain[1] || !(t1 > t0)) throw new Error(`Curve ${trace.name}: interval is outside its native domain or has no length.`);
   const eps = 1e-5 * size, A = evaluate(t0), B = evaluate(t1);
-  if (c.degree === 1 && c.controlPoints.length === 2) {
+  if (isLineCurve(c)) {
     const L = dist2(P(A), P(B));
     return { name: trace.name, kind: 'line', ends: [A, B], circle: null, s0: 0, s1: 1, eps,
       at: s => lerp3(A, B, s), out: (a, b) => ({ kind: 'line', a: P(lerp3(A, B, a)), b: P(lerp3(A, B, b)) }),
@@ -1259,12 +1259,12 @@ function independentVisibilitySamples(c: Candidate, P: (p: Point) => XY, D: (p: 
   } else {
     const out = c.out(c.s0, c.s1), points = out.kind === 'polyline' ? out.points : out.kind === 'line' ? [out.a, out.b] : [];
     for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1] as XY, b = points[i] as XY, r: XY = [b[0] - a[0], b[1] - a[1]], l2 = r[0] ** 2 + r[1] ** 2;
+      const a = points[i - 1] as XY, b = points[i] as XY, r: XY = sub2(b, a), l2 = r[0] ** 2 + r[1] ** 2;
       const start = points.length === 2 ? c.s0 : i - 1, span = points.length === 2 ? c.s1 - c.s0 : 1;
       for (const k of inBox(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]))) {
         checkWork(); const { o, depth } = plane(k);
         for (let edge = 0; edge < 3; edge++) {
-          const j = o + edge * 3, next = o + (edge + 1) % 3 * 3, q: XY = [triangles[j], triangles[j + 1]], v: XY = [triangles[next] - q[0], triangles[next + 1] - q[1]], relative: XY = [q[0] - a[0], q[1] - a[1]], det = cross2(r, v);
+          const j = o + edge * 3, next = o + (edge + 1) % 3 * 3, q: XY = [triangles[j], triangles[j + 1]], v: XY = [triangles[next] - q[0], triangles[next + 1] - q[1]], relative: XY = sub2(q, a), det = cross2(r, v);
           if (det !== 0) {
             const t = cross2(relative, v) / det, u = cross2(relative, r) / det;
             if (t >= 0 && t <= 1 && u >= 0 && u <= 1) add(start + span * t);

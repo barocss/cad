@@ -8,7 +8,7 @@
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
 import { curveDomain, surfaceDomain, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { dist, dist as distance, dot } from '../core/vec3.js';
+import { dist, dist as distance, dot, cross2, neg } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { KernelError, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
@@ -148,7 +148,7 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
         else {
           ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
           ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
-          az += (prev[0] * q[1] - prev[1] * q[0]) / 2;
+          az += (cross2(prev, q)) / 2;
           prev = q;
         }
       }
@@ -163,7 +163,7 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
       else {
         ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
         ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
-        az += (prev[0] * q[1] - prev[1] * q[0]) / 2;
+        az += (cross2(prev, q)) / 2;
         prev = q;
       }
     }
@@ -171,7 +171,7 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
   if (prev !== null && first !== null) {
     ax += (prev[1] * first[2] - prev[2] * first[1]) / 2;
     ay += (prev[2] * first[0] - prev[0] * first[2]) / 2;
-    az += (prev[0] * first[1] - prev[1] * first[0]) / 2;
+    az += (cross2(prev, first)) / 2;
   }
   return [ax, ay, az];
 }
@@ -268,3 +268,32 @@ export const index = <T extends { id: string }>(items: readonly T[], kind: strin
 export function coedgeVertices(brep: Brep, coedge: BrepCoedge, edges = indexById(brep.edges)): [string, string] {
   const edge = edges.get(coedge.edge)!; return coedge.sense === 'forward' ? [edge.vertices[0], edge.vertices[1]] : [edge.vertices[1], edge.vertices[0]];
 }
+
+/** True when `c` is a degree-1 2-pole straight line segment curve. */
+export const isLineCurve = (c: Curve): boolean => c.degree === 1 && c.controlPoints.length === 2;
+
+/** Build `{ loops, coedges, edges }` id lookup maps for a B-rep. */
+export const brepEdgeMaps = (brep: Brep) => ({
+  loops: indexById(brep.loops),
+  coedges: indexById(brep.coedges),
+  edges: indexById(brep.edges),
+});
+
+/** Orient vector `v` according to topological sense (`v` when `'forward'`, `-v` when `'reversed'`). */
+export const orientSense = (v: Point, s: 'forward' | 'reversed'): Point => (s === 'forward' ? v : neg(v));
+
+/** Start vertex id of a directed coedge on `edge`. */
+export const coedgeStartVertex = (ce: { readonly sense: 'forward' | 'reversed' }, edge: { readonly vertices: readonly [string, string] }): string =>
+  ce.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
+
+/** End vertex id of a directed coedge on `edge`. */
+export const coedgeEndVertex = (ce: { readonly sense: 'forward' | 'reversed' }, edge: { readonly vertices: readonly [string, string] }): string =>
+  ce.sense === 'forward' ? edge.vertices[1] : edge.vertices[0];
+
+/** Type guard: true when `face` carries a parametric NURBS `Surface` (not a `FacetPatch`). */
+export const isNurbsFace = <T extends { readonly surface: Surface | FacetPatch }>(face: T): face is T & { readonly surface: Surface } =>
+  face.surface.kind === 'surface';
+
+/** True when a topological entity has `'forward'` sense. */
+export const isForward = (entity: { readonly sense: string }): boolean =>
+  entity.sense === 'forward';

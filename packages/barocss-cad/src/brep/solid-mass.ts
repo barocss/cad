@@ -19,8 +19,10 @@ import type { Brep } from './brep-core.js';
 import type { PrismaticSolid } from './prismatic-solid.js';
 import type { Point } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
-import { len, add, dot } from '../core/vec3.js';
+import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
+import { len, add, dot, neg, lenSq } from '../core/vec3.js';
+
+import { isLineCurve, brepEdgeMaps, senseSign, isNurbsFace, isForward } from './brep-core.js';
 
 /**
  * A body's mass properties in MMGS (R7.3b, api-conventions §2): `volume` mm³, `mass` g, `centroid` mm, `inertia` g·mm²
@@ -46,7 +48,7 @@ export const isSolidMassError = (e: unknown): e is KernelError & { readonly code
 
 /** From volume integrals [V, ∫x, ∫y, ∫z, ∫x², ∫y², ∫z², ∫xy, ∫xz, ∫yz] in mm-powers. */
 export function solidMassFromIntegrals(I: readonly number[], density: number, method: MassProperties['method']): MassProperties {
-  if (!(typeof density === 'number' && Number.isFinite(density) && density > 0)) throw solidMassError('a positive finite density is required');
+  if (!(isFiniteNum(density) && density > 0)) throw solidMassError('a positive finite density is required');
   const [V, X, Y, Z, XX, YY, ZZ, XY, XZ, YZ] = I;
   if (!(V > 0)) throw solidMassError('the solid has no positive volume');
   const c: Point = [X / V, Y / V, Z / V], k = density * 1e-3;
@@ -115,7 +117,7 @@ function quadrature(brep: Brep, q: number, sphericalAreas?: ReadonlyMap<string, 
 function quadratureOf(brep: Brep, q: number, sphericalAreas?: ReadonlyMap<string, number>): LocalQuadrature | null {
   try {
     // Miss only: the original identity owns the cache. UV pcurves, knots, weights and tolerances are unchanged.
-    const origin = quadratureOrigin(brep), local = origin ? transformBrep(brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-origin[0], -origin[1], -origin[2]] }) : brep;
+    const origin = quadratureOrigin(brep), local = origin ? transformBrep(brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: neg(origin) }) : brep;
     // (Integrated without the tessellation, the result does not depend on q: no second pass.)
     const coarse = brepQuadratureIntegrals(local, q, sphericalAreas);
     const fine = coarse?.meshed ? brepQuadratureIntegrals(local, 2 * q, sphericalAreas) : coarse;
@@ -161,7 +163,7 @@ export function brepSurfaceArea(brep: Brep, options: { readonly segmentsPerQuart
   const sphericalAreas = defaults ? sphericalTrimAreas(brep) : undefined;
   const Q = sphericalAreas?.size ? quadrature(brep, q, sphericalAreas) : q > 0 ? quadrature(brep, q) : null;
   if (Q && Q.integrals[10] > 0) return Q.integrals[10];
-  const curved = brep.faces.some(f => f.surface.kind === 'surface' && !planar(f.surface));
+  const curved = brep.faces.some(f => isNurbsFace(f) && !planar(f.surface));
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: curved ? options.segmentsPerQuarter ?? 64 : 1 }), p = mesh.positions, ix = mesh.indices;
   let area = 0;
   for (let t = 0; t < ix.length; t += 3) {
@@ -182,7 +184,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
   assertValidBrepForMass(brep, 'brepMassProperties');
   assertBoundaryBindings(brep);
   if (options.allowEmpty && brep.faces.length === 0) {
-    if (!(typeof density === 'number' && Number.isFinite(density) && density > 0)) throw solidMassError('a positive finite density is required');
+    if (!(isFiniteNum(density) && density > 0)) throw solidMassError('a positive finite density is required');
     return {
       volume: 0,
       mass: 0,
@@ -200,7 +202,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
     // The tensor is already centroidal. Restore only the centroid, without rebuilding large world raw moments.
     return { ...props, centroid: add(props.centroid, local.origin) };
   }
-  const curved = brep.faces.some(f => f.surface.kind === 'surface' && !planar(f.surface));
+  const curved = brep.faces.some(f => isNurbsFace(f) && !planar(f.surface));
   const q = options.quadratureSegments ?? 8;
   if (curved && q > 0) {
     // The spherical correction leaves volume and inertia unchanged. Mass can reuse either mode.
@@ -264,7 +266,7 @@ export function combineMassProperties(parts: readonly { readonly props: MassProp
   const M = world.reduce((a, w) => a + w.m, 0), V = world.reduce((a, w) => a + w.v, 0);
   const C = [0, 1, 2].map(k => world.reduce((a, w) => a + w.m * w.centroid[k], 0) / M) as Point;
   const I = [0, 1, 2].map(i => [0, 1, 2].map(j => world.reduce((a, w) => {
-    const d = [0, 1, 2].map(k => w.centroid[k] - C[k]), dd = dot(d, d);
+    const d = [0, 1, 2].map(k => w.centroid[k] - C[k]), dd = lenSq(d);
     return a + w.I[i][j] + w.m * ((i === j ? dd : 0) - d[i] * d[j]);
   }, 0))) as [[number, number, number], [number, number, number], [number, number, number]];
   return { volume: V, mass: M, centroid: C, inertia: I, method: 'closed-form', siInertia: unsupportedSIInertia('combined') };
@@ -291,14 +293,14 @@ export function polyhedralIntegrals(brep: Brep): readonly number[] | null {
 }
 function polyhedralOf(brep: Brep): readonly number[] | null {
   if (!brep.faces.length) return null;
-  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   // The centre: the middle of the vertices' and facet patches' box, for well-conditioned products.
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const v of brep.vertices) for (let k = 0; k < 3; k++) { if (v.point[k] < lo[k]) lo[k] = v.point[k]; if (v.point[k] > hi[k]) hi[k] = v.point[k]; }
   for (const f of brep.faces) if (f.surface.kind === 'facets') { const b = f.surface.bounds; for (let k = 0; k < 3; k++) { if (b[k] < lo[k]) lo[k] = b[k]; if (b[k + 3] > hi[k]) hi[k] = b[k + 3]; } }
   const o: Point = [0, 1, 2].map(k => lo[k] <= hi[k] ? (lo[k] + hi[k]) / 2 : 0) as Point, I = Array(11).fill(0) as number[], J = faceScratch;
   for (const f of brep.faces) {
-    const sign = f.sense === 'forward' ? 1 : -1;
+    const sign = senseSign(f.sense);
     if (f.surface.kind === 'facets') { facetIntegrals(f.surface, sign, o, I); continue; }
     const plane = planar(f.surface); if (!plane) return null;
     const nx = plane.normal[0] * sign, ny = plane.normal[1] * sign, nz = plane.normal[2] * sign;
@@ -310,8 +312,8 @@ function polyhedralOf(brep: Brep): readonly number[] | null {
       let ax = 0, ay = 0, az = 0, px = 0, py = 0, pz = 0;
       for (let i = 0; i < list.length; i++) {
         const co = coedges.get(list[i])!, c = edges.get(co.edge)!.curve;
-        if (!(c.degree === 1 && c.controlPoints.length === 2)) return null;
-        const s = c.controlPoints[co.sense === 'forward' ? 0 : 1], x = s[0] - o[0], y = s[1] - o[1], z = s[2] - o[2];
+        if (!(isLineCurve(c))) return null;
+        const s = c.controlPoints[isForward(co) ? 0 : 1], x = s[0] - o[0], y = s[1] - o[1], z = s[2] - o[2];
         if (i === 0) { ax = x; ay = y; az = z; }
         else if (i >= 2) area2 += fanTriangle(J, ax, ay, az, px, py, pz, x, y, z, nx, ny, nz);
         px = x; py = y; pz = z;
@@ -429,7 +431,7 @@ function computeFastSignedVolume(brep: Brep): number | null {
   let totalV = 0;
   for (let fi = 0; fi < brep.faces.length; fi++) {
     const face = brep.faces[fi];
-    const sign = face.sense === 'forward' ? 1 : -1;
+    const sign = senseSign(face.sense);
 
     if (face.surface.kind === 'facets') {
       const P = face.surface.positions, X = face.surface.indices;
@@ -469,8 +471,8 @@ function computeFastSignedVolume(brep: Brep): number | null {
           const edge = edges.get(co.edge);
           if (!edge) return null;
           const curve = edge.curve;
-          const cs = co.sense === 'forward' ? 1 : -1;
-          if (curve.degree === 1 && curve.controlPoints.length === 2) {
+          const cs = senseSign(co.sense);
+          if (isLineCurve(curve)) {
             const p0 = curve.controlPoints[cs === 1 ? 0 : 1];
             const p1 = curve.controlPoints[cs === 1 ? 1 : 0];
             const d0x = p0[0] - ox, d0y = p0[1] - oy, d0z = p0[2] - oz;
@@ -531,9 +533,9 @@ function computeFastSignedVolume(brep: Brep): number | null {
           const edge = edges.get(co.edge);
           if (!edge) return null;
           const curve = edge.curve;
-          const cs = co.sense === 'forward' ? 1 : -1;
+          const cs = senseSign(co.sense);
           // Straight rulings parallel to axis have θ' = 0 identically (zero contribution).
-          if (curve.degree === 1 && curve.controlPoints.length === 2) {
+          if (isLineCurve(curve)) {
             const p0 = curve.controlPoints[0], p1 = curve.controlPoints[1];
             const ex = p1[0] - p0[0], ey = p1[1] - p0[1], ez = p1[2] - p0[2];
             const crx = ey * az - ez * ay, cry = ez * ax - ex * az, crz = ex * ay - ey * ax;
@@ -597,7 +599,7 @@ function computeFastSignedVolume(brep: Brep): number | null {
           const edge = edges.get(co.edge);
           if (!edge) return null;
           const curve = edge.curve;
-          const cs = co.sense === 'forward' ? 1 : -1;
+          const cs = senseSign(co.sense);
           const [t0, t1] = curveDomain(curve);
           const knots = distinctCurveKnots(curve.knots, t0, t1);
           const d1 = getD1(edge.id, curve);
@@ -660,7 +662,7 @@ function computeFastSignedVolume(brep: Brep): number | null {
           const edge = edges.get(co.edge);
           if (!edge) return null;
           const curve = edge.curve;
-          const cs = co.sense === 'forward' ? 1 : -1;
+          const cs = senseSign(co.sense);
           const [t0, t1] = curveDomain(curve);
           const knots = distinctCurveKnots(curve.knots, t0, t1);
           const d1 = getD1(edge.id, curve);

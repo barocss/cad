@@ -6,7 +6,7 @@
 // Open segments (the wall removed there) are not swept; the section is instead grown past them, so
 // the eroded section runs through them.
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
-import { clamp, len2 } from '../core/vec3.js';
+import { clamp, len2, dist2, sub2, dot2, cross2 } from '../core/vec3.js';
 
 const TAU = 2 * Math.PI;
 const at = (c: XY, r: number, a: number): XY => [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
@@ -76,14 +76,14 @@ function pointToSegDist(p: XY, g: LineOrArc): number {
   const rel = (((a - start) % TAU) + TAU) % TAU;
   if (rel <= sweepAbs + 1e-9) return Math.abs(Math.hypot(p[0] - g.c[0], p[1] - g.c[1]) - g.r);
   const p0 = at(g.c, g.r, g.t0), p1 = at(g.c, g.r, g.t0 + g.sweep);
-  return Math.min(Math.hypot(p[0] - p0[0], p[1] - p0[1]), Math.hypot(p[0] - p1[0], p[1] - p1[1]));
+  return Math.min(dist2(p, p0), dist2(p, p1));
 }
 
 function ringSignedArea(ring: readonly LineOrArc[]): number {
   let twice = 0;
   for (const g of ring) {
     const p0 = segPointAt(g, 0), p1 = segPointAt(g, 1);
-    twice += p0[0] * p1[1] - p0[1] * p1[0];
+    twice += cross2(p0, p1);
     if (g.kind === 'arc') twice += g.r * g.r * (g.sweep - Math.sin(g.sweep));
   }
   return 0.5 * twice;
@@ -218,9 +218,9 @@ function tryDirectSmoothErode(
       for (let i = 0; i < off.length; i++) {
         const prev = off[i], next = off[(i + 1) % off.length];
         const pEnd = segPointAt(prev, 1), pStart = segPointAt(next, 0);
-        if (Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1]) > joinTol) return null;
+        if (dist2(pEnd, pStart) > joinTol) return null;
         const tPrev = segTangent(prev, true), tNext = segTangent(next, false);
-        if (tPrev[0] * tNext[0] + tPrev[1] * tNext[1] < 1 - 1e-4) return null;
+        if (dot2(tPrev, tNext) < 1 - 1e-4) return null;
       }
       const area = ringSignedArea(off);
       if (ri === 0 ? !(area > tol * tol) : !(area < -tol * tol)) return null;
@@ -316,14 +316,14 @@ function unionRegionsBalanced(shapes: readonly (readonly (readonly CurveSegment2
 function smoothJoint(prev: CurveSegment2, next: CurveSegment2): boolean {
   if ((prev.kind !== 'line' && prev.kind !== 'arc') || (next.kind !== 'line' && next.kind !== 'arc')) return false;
   const pEnd = endOf(prev), pStart = startOf(next);
-  if (Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1]) > 1e-6) return false;
+  if (dist2(pEnd, pStart) > 1e-6) return false;
   const t0 = segTangent(prev, true), t1 = segTangent(next, false);
-  return Math.abs(t0[0] * t1[1] - t0[1] * t1[0]) <= 1e-6 && t0[0] * t1[0] + t0[1] * t1[1] > 0.999999;
+  return Math.abs(cross2(t0, t1)) <= 1e-6 && dot2(t0, t1) > 0.999999;
 }
 
 /** A line swept by a disc: two offset lines and two half circles, counter-clockwise. */
 function capsule(a: XY, b: XY, t: number, tag: string): CurveSegment2[] {
-  const d: XY = [b[0] - a[0], b[1] - a[1]], l = len2(d), n: XY = [-d[1] / l, d[0] / l], ang = Math.atan2(n[1], n[0]);
+  const d: XY = sub2(b, a), l = len2(d), n: XY = [-d[1] / l, d[0] / l], ang = Math.atan2(n[1], n[0]);
   const p = (q: XY, s: number): XY => [q[0] + n[0] * t * s, q[1] + n[1] * t * s];
   return [
     { kind: 'line', a: p(a, -1), b: p(b, -1), tag }, { kind: 'arc', c: b, r: t, t0: ang + Math.PI, sweep: Math.PI, tag },
@@ -358,7 +358,7 @@ function subdivideCurveSpan(
     const dx = pb[0] - pa[0], dy = pb[1] - pa[1], l = Math.hypot(dx, dy);
     const dev = l > 1e-12
       ? Math.abs((pm[0] - pa[0]) * dy - (pm[1] - pa[1]) * dx) / l
-      : Math.hypot(pm[0] - pa[0], pm[1] - pa[1]);
+      : dist2(pm, pa);
     if (dev > chordTol) {
       subdivideCurveSpan(f, a, pa, mid, pm, depth + 1, maxDepth, chordTol, pts);
       subdivideCurveSpan(f, mid, pm, b, pb, depth + 1, maxDepth, chordTol, pts);
@@ -387,7 +387,7 @@ function approximateCurveSegment(
   const out: LineOrArc[] = [];
   for (let i = 0; i + 1 < pts.length; i++) {
     const a = pts[i], b = pts[i + 1];
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) {
+    if (dist2(b, a) > 1e-9) {
       out.push({ kind: 'line', a, b, tag: g.tag });
     }
   }

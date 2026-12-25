@@ -1,8 +1,10 @@
 import type { Brep, BrepFace } from './brep-core.js';
-import { curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
-import { add, dot, len, scale, sub, dist, addScaled, dotSub, clamp, triCross } from '../core/vec3.js';
+import { curveDomain, curveEvaluator, surfaceDomain, makeCurve } from '../core/math.js';
+import { add, dot, len, scale, sub, dist, addScaled, dotSub, clamp, triCross, lenSq } from '../core/vec3.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Point } from '../types.js';
+
+import { isLineCurve, isSingleClosedSolid, isNurbsFace, isForward } from './brep-core.js';
 
 type UV = [number, number];
 type Edge = Brep['edges'][number];
@@ -35,17 +37,17 @@ function sameCurve(a: Curve, b: Curve): boolean {
     && a.controlPoints.length === b.controlPoints.length && a.controlPoints.every((p, i) => samePoint(p, b.controlPoints[i]));
 }
 function straight(c: Curve, a: Point, b: Point): boolean {
-  return c.degree === 1 && c.controlPoints.length === 2 && c.weights.every(w => w === 1)
+  return isLineCurve(c) && c.weights.every(w => w === 1)
     && ((samePoint(c.controlPoints[0], a) && samePoint(c.controlPoints[1], b))
       || (samePoint(c.controlPoints[1], a) && samePoint(c.controlPoints[0], b)));
 }
 function nativePcurve(c: Curve | null, a: UV, b: UV, domain: readonly [number, number]): boolean {
-  return !!c && c.degree === 1 && c.controlPoints.length === 2 && c.weights.length === 2 && c.weights.every(w => w === 1)
+  return !!c && isLineCurve(c) && c.weights.length === 2 && c.weights.every(w => w === 1)
     && sameNumbers(c.knots, [domain[0], domain[0], domain[1], domain[1]])
     && samePoint(c.controlPoints[0], [a[0], a[1], 0]) && samePoint(c.controlPoints[1], [b[0], b[1], 0]);
 }
 function planarCap(face: BrepFace, tolerance: number): boolean {
-  if (face.surface.kind !== 'surface') return false;
+  if (!isNurbsFace(face)) return false;
   const s = face.surface;
   if (s.degreeU !== 1 || s.degreeV !== 1 || s.controlPoints.length !== 2 || s.controlPoints.some(r => r.length !== 2)
     || s.weights.some(r => r.some(w => w !== 1))) return false;
@@ -54,8 +56,7 @@ function planarCap(face: BrepFace, tolerance: number): boolean {
 }
 /** Narrow polynomial ruled-wall admission. No sampled trim or inferred unowned carrier is accepted. */
 export function finiteRuledContactChart(body: Brep, face: BrepFace): FiniteRuledContactChart | undefined {
-  if (body.source.family !== 'sweep-curve' || body.bodies.length !== 1 || body.bodies[0].kind !== 'solid'
-    || body.shells.length !== 1 || !body.shells[0].closed || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+  if (body.source.family !== 'sweep-curve' || !isSingleClosedSolid(body) || face.loops.length !== 1 || !isNurbsFace(face)) return;
   const s = face.surface;
   if (s.degreeU !== 1 || s.degreeV < 2 || s.degreeV > 5 || s.controlPoints.length !== 2
     || s.controlPoints[0].length !== s.controlPoints[1].length || s.controlPoints[0].length > 64
@@ -65,8 +66,7 @@ export function finiteRuledContactChart(body: Brep, face: BrepFace): FiniteRuled
   const loop = body.loops.find(l => l.id === face.loops[0]);
   if (!loop || loop.face !== face.id || loop.kind !== 'outer' || loop.coedges.length !== 4 || new Set(loop.coedges).size !== 4
     || face.shell !== body.shells[0].id || !body.shells[0].faces.includes(face.id)) return;
-  const rows = s.controlPoints.map((controlPoints, i): Curve => ({ kind: 'curve', id: s.id, degree: s.degreeV,
-    knots: s.knotsV, controlPoints, weights: s.weights[i] })) as [Curve, Curve];
+  const rows = s.controlPoints.map((controlPoints, i): Curve => (makeCurve(s.id, s.degreeV, s.knotsV, controlPoints, s.weights[i]))) as [Curve, Curve];
   const tracks: (Edge | undefined)[] = [], rims: (Rim | undefined)[] = [];
   let magnitude = 1; for (const row of s.controlPoints) for (const point of row) for (const x of point) magnitude = Math.max(magnitude, Math.abs(x));
   const roundoff = 512 * Number.EPSILON * magnitude;
@@ -99,7 +99,7 @@ export function finiteRuledContactChart(body: Brep, face: BrepFace): FiniteRuled
   for (const id of loop.coedges) {
     const use = body.coedges.find(c => c.id === id)!, next = body.coedges.find(c => c.id === use.next)!;
     const edge = body.edges.find(e => e.id === use.edge)!, nextEdge = body.edges.find(e => e.id === next.edge)!;
-    if (edge.vertices[use.sense === 'forward' ? 1 : 0] !== nextEdge.vertices[next.sense === 'forward' ? 0 : 1]) return;
+    if (edge.vertices[isForward(use) ? 1 : 0] !== nextEdge.vertices[isForward(next) ? 0 : 1]) return;
   }
   return { face, rows, tracks: tracks as [Edge, Edge], rims: rims as [Rim, Rim], u, v, roundoff };
 }
@@ -126,7 +126,7 @@ function inverse(chart: FiniteRuledContactChart, at: (u: number, v: number) => P
   for (let i = 0; i < 40; i++) {
     const h = 1e-6 * (chart.v[1] - chart.v[0]), next = v + h <= chart.v[1] ? v + h : v - h;
     const x = at(u, v), du = sub(at(1, v), at(0, v)), dv = scale(sub(at(u, next), x), 1 / (next - v)), error = sub(p, x);
-    const aa = dot(du, du), ab = dot(du, dv), bb = dot(dv, dv), det = aa * bb - ab * ab;
+    const aa = lenSq(du), ab = dot(du, dv), bb = lenSq(dv), det = aa * bb - ab * ab;
     if (!(det > 0 && Number.isFinite(det))) return;
     const da = (bb * dot(error, du) - ab * dot(error, dv)) / det, db = (aa * dot(error, dv) - ab * dot(error, du)) / det;
     u = clamp(u + da, -2, 3); v = clamp(v + db, chart.v[0], chart.v[1]);
@@ -157,8 +157,8 @@ function bound(chart: FiniteRuledContactChart, c: Curve, lo: number, hi: number,
   const composed: Point[] = [];
   for (let i = 0; i <= p + 1; i++) {
     let q = zero;
-    if (i <= p) q = addScaled(q, add(scale(first[i], 1 - a[0]), scale(second[i], a[0])), (p + 1 - i) / (p + 1));
-    if (i > 0) q = addScaled(q, add(scale(first[i - 1], 1 - b[0]), scale(second[i - 1], b[0])), i / (p + 1));
+    if (i <= p) q = addScaled(q, addScaled(scale(first[i], 1 - a[0]), second[i], a[0]), (p + 1 - i) / (p + 1));
+    if (i > 0) q = addScaled(q, addScaled(scale(first[i - 1], 1 - b[0]), second[i - 1], b[0]), i / (p + 1));
     composed.push(q);
   }
   const target = Math.max(p + 1, c.degree), x = elevate(source.controlPoints, target), y = elevate(composed, target);

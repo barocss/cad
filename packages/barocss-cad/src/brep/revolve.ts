@@ -5,13 +5,13 @@
 // seams); a partial turn gets two planar end caps. The profile may reach the axis at vertices (poles:
 // spheres, cone tips, discs) and run along it (axis segments bound no wall; the caps of a partial turn
 // share them), but not touch or cross it anywhere else.
-import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, bilinearSurface, brepInput, brepGeometry, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, flipAnalyticDescriptor } from './analytic-descriptor.js';
 import { exactPoint2, exactPoint2FromXY, exactOrient2, type ExactPoint2 } from './planar-arrangement.js';
 import { sideName, SIDE_TAG } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { classifyNestedProfileLoops, type NestedProfileRegion } from './holed-profile.js';
-import { evaluateCurve, curveDomain } from '../core/math.js';
+import { evaluateCurve, curveDomain, makeCurve, makeSurface } from '../core/math.js';
 import {
   evaluateNurbs2,
   evaluateNurbs2D1,
@@ -23,7 +23,7 @@ import {
 import { unsupportedSIInertia, type NativeSIInertiaResult } from './mass-si.js';
 import { add, dot, scale, sub, unit, addScaled, clamp, dir3, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, isFiniteNum, incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface RevolveInput {
   readonly id?: string;
@@ -54,12 +54,12 @@ function profileLoops(input: RevolveInput): {
     return { loops, regions: [], depths: [0] };
   }
   const seenTags = new Set<string>();
-  if (input.holeTags && input.holeTags.length !== loops.length - 1) throw new BrepError('INPUT', 'revolve: holeTags must have one list per bore');
+  if (input.holeTags && input.holeTags.length !== loops.length - 1) brepInput('revolve: holeTags must have one list per bore');
   for (const [i, tags] of [input.sideTags, ...Array.from(input.holeTags ?? [])].entries()) if (tags) {
     const authored = i === 0 ? input.profile : input.holes![i - 1];
-    if (tags.length !== authored.length) throw new BrepError('INPUT', 'revolve: side tags must match their authored loop');
+    if (tags.length !== authored.length) brepInput('revolve: side tags must match their authored loop');
     for (const tag of Array.from(tags)) {
-      if (typeof tag !== 'string' || !SIDE_TAG.test(tag) || seenTags.has(tag)) throw new BrepError('INPUT', 'revolve: side tags must be valid and unique across all loops');
+      if (typeof tag !== 'string' || !SIDE_TAG.test(tag) || seenTags.has(tag)) brepInput('revolve: side tags must be valid and unique across all loops');
       seenTags.add(tag);
     }
   }
@@ -79,7 +79,7 @@ function revolveSingleHollow(input: RevolveInput, clearance?: SweepClearance, pr
   const bores = input.holes!.map((profile, i) => revolveOuterProfile({
     ...input, id: `${id}_hole${i}`, profile, sideTags: input.holeTags?.[i], holes: undefined, holeTags: undefined,
   }, clearance));
-  const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => sense === 'forward' ? 'reversed' : 'forward';
+  const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => flipSense(sense);
   const faceInputs = (b: Brep, inward: boolean): BrepFaceInput[] => {
     const loops = indexById(b.loops), coedges = indexById(b.coedges);
     return b.faces.map(f => ({ id: f.id, name: f.name, surface: f.surface, sense: inward ? reverse(f.sense) : f.sense,
@@ -108,9 +108,9 @@ function revolveSingleHollow(input: RevolveInput, clearance?: SweepClearance, pr
   const shellId = prefixShellIds ? `${id}_s` : 's';
   const holeShellId = (i: number) => (prefixShellIds ? `${id}_hole${i}` : `hole${i}`);
   const brep = buildBrep({ source: { family: 'revolve', id }, vertices: all.flatMap(b => b.vertices), edges: all.flatMap(b => b.edges),
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: full
+    bodies: [brepSolidBody(`${id}_body`, full
       ? [{ id: shellId, closed: true, faces }, ...boreFaces.map((f, i) => ({ id: holeShellId(i), closed: true, faces: f }))]
-      : [{ id: shellId, closed: true, faces: [...faces, ...boreFaces.flat()] }] }] });
+      : [{ id: shellId, closed: true, faces: [...faces, ...boreFaces.flat()] }])] });
   return nameRevolvedEdges(brep);
 }
 
@@ -158,7 +158,7 @@ function unitArc(sweep: number): { pts: XY[]; w: number[]; knots: number[] } {
 
 function validateRevolveInput(input: RevolveInput): void {
   if (!input || typeof input !== 'object' || !Array.isArray(input.profile)) {
-    throw new BrepError('INPUT', 'revolve: input must be an object with a profile array');
+    brepInput('revolve: input must be an object with a profile array');
   }
   if (
     !input.axis ||
@@ -172,7 +172,7 @@ function validateRevolveInput(input: RevolveInput): void {
     !Number.isFinite(input.axis.direction[0]) ||
     !Number.isFinite(input.axis.direction[1])
   ) {
-    throw new BrepError('INPUT', 'revolve: input.axis must have finite 2D origin and direction arrays');
+    brepInput('revolve: input.axis must have finite 2D origin and direction arrays');
   }
 }
 
@@ -195,14 +195,14 @@ export function revolveSweepProfile(input: RevolveInput, clearance: SweepClearan
 
 function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, prefixShellIds = false): Brep {
   const id = input.id ?? 'revolve', deg = input.angle;
-  if (!(typeof deg === 'number' && deg > 0 && deg <= 360)) throw new BrepError('INPUT', 'revolve: the angle must be in (0, 360] degrees');
+  if (!(typeof deg === 'number' && deg > 0 && deg <= 360)) brepInput('revolve: the angle must be in (0, 360] degrees');
   const startDeg = input.startAngle ?? 0;
-  if (!(typeof startDeg === 'number' && Number.isFinite(startDeg) && Math.abs(startDeg) < 360)) {
-    throw new BrepError('INPUT', 'revolve: startAngle must be in (-360, 360) degrees');
+  if (!(isFiniteNum(startDeg) && Math.abs(startDeg) < 360)) {
+    brepInput('revolve: startAngle must be in (-360, 360) degrees');
   }
   const alpha = deg * Math.PI / 180, startPhi = startDeg * Math.PI / 180, full = deg === 360;
   const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
-  if (!(dl > 0)) throw new BrepError('INPUT', 'revolve: the axis needs a direction');
+  if (!(dl > 0)) brepInput('revolve: the axis needs a direction');
   const d: Point = [dx / dl, dy / dl, 0], s: Point = [-d[1], d[0], 0], z: Point = [0, 0, 1], A0: Point = [input.axis.origin[0], input.axis.origin[1], 0];
   const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 }), built = loop0.segments;
   // (Tagged sides by the authored segment, a clockwise loop having been reversed; a circle's two halves its one tag.)
@@ -222,7 +222,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
         length: nurbs2LengthAndMoments(c).length,
       }));
     }
-    if (first.kind !== 'arc') throw new BrepError('GEOMETRY', 'revolve: a profile needs at least two segments');
+    if (first.kind !== 'arc') brepGeometry('revolve: a profile needs at least two segments');
     const arc = first, half = arc.sweep / 2, mid = arc.startAngle + half, m: XY = [arc.center[0] + arc.radius * Math.cos(mid), arc.center[1] + arc.radius * Math.sin(mid)];
     return [{ ...arc, end: m, sweep: half, length: arc.length / 2 }, { ...arc, start: m, startAngle: mid, sweep: half, length: arc.length / 2 }];
   })(), n = loop.length;
@@ -257,12 +257,12 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
       const sameRay = (a: ExactPoint2, b: ExactPoint2) => half(a) === half(b) && exactOrient2(zero, a, b) === 0;
       const first = ray(seg.start), last = ray(seg.end), [start, end] = seg.sweep > 0 ? [first, last] : [last, first];
       if ((start.x === 0n && start.y === 0n) || (end.x === 0n && end.y === 0n) || sameRay(start, end)) {
-        throw new BrepError('GEOMETRY', 'revolve: the arc direction cannot be determined from its endpoint rays');
+        brepGeometry('revolve: the arc direction cannot be determined from its endpoint rays');
       }
       for (const sign of [-1, 1]) {
         const critical = exactPoint2FromXY([sign * s[0], sign * s[1]]);
         if (critical.x === 0n && critical.y === 0n) {
-          throw new BrepError('GEOMETRY', 'revolve: the arc direction cannot be determined from its endpoint rays');
+          brepGeometry('revolve: the arc direction cannot be determined from its endpoint rays');
         }
         if (sameRay(start, critical) || sameRay(end, critical)) continue;
         // Circular order handles both minor and major arcs, including the wrap across +X.
@@ -284,15 +284,15 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
     for (const { p, interior } of candidates) {
       const rho = hr(p)[1];
       if (clearance && rho <= Math.max(clearance.minimum, axisToleranceAt(p))) clearance.refuse();
-      if (onAxisAt(p)) { if (!interior) continue; throw new BrepError('GEOMETRY', 'revolve: the profile touches the axis between its vertices'); }
-      if (side && Math.sign(rho) !== side) throw new BrepError('GEOMETRY', 'revolve: the profile crosses the axis');
+      if (onAxisAt(p)) { if (!interior) continue; brepGeometry('revolve: the profile touches the axis between its vertices'); }
+      if (side && Math.sign(rho) !== side) brepGeometry('revolve: the profile crosses the axis');
       side = Math.sign(rho);
     }
   });
-  if (!side) throw new BrepError('GEOMETRY', 'revolve: the profile lies on the axis');
+  if (!side) brepGeometry('revolve: the profile lies on the axis');
   const pole = loop.map(seg => onAxisAt(seg.start));
   // Two walls meeting on the axis at one vertex pinch a full turn to a point (not a manifold solid).
-  if (full) loop.forEach((_, v) => { if (pole[v] && !axial[v] && !axial[(v + n - 1) % n]) throw new BrepError('GEOMETRY', 'revolve: the profile meets the axis at a single vertex between two walls (the solid would pinch to a point there)'); });
+  if (full) loop.forEach((_, v) => { if (pole[v] && !axial[v] && !axial[(v + n - 1) % n]) brepGeometry('revolve: the profile meets the axis at a single vertex between two walls (the solid would pinch to a point there)'); });
   // Keep ρ positive: flip s (and so the turning direction stays towards +Z by flipping d as well).
   const S: Point = side > 0 ? s : neg(s), D: Point = side > 0 ? d : neg(d);
   const toHR = (p: readonly number[]): XY => { const q = sub(p3(p), A0); return [dot(q, D), dot(q, S)]; };
@@ -321,7 +321,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
     if (pole[v]) continue;
     const [h, r] = toHR([loop[v].start[0], loop[v].start[1], 0]), arc = unitArc(stations[k + 1] - stations[k]), c0 = Math.cos(stations[k]), s0 = Math.sin(stations[k]);
     const cps = arc.pts.map(([x, y]): Point => { const X = x * c0 - y * s0, Y = x * s0 + y * c0; return add(addScaled(A0, D, h), addScaled(scale(S, r * X), z, r * Y)); });
-    edges.push({ id: aid(k, v), curve: { kind: 'curve', id: aid(k, v), degree: 2, knots: arc.knots, controlPoints: cps, weights: arc.w }, vertices: [vid(k, v), vid(k + 1, v)] });
+    edges.push({ id: aid(k, v), curve: makeCurve(aid(k, v), 2, arc.knots, cps, arc.w), vertices: [vid(k, v), vid(k + 1, v)] });
   }
   // Every edge starts and ends exactly on its vertices (rotations computed two ways differ in the last bits).
   const pointOf = indexFieldById(vertices, 'point');
@@ -372,18 +372,17 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
         // Across the axis: a planar annulus sector, as a bilinear patch over its bounds in its plane.
         const rmax = Math.max(r0, r1) / Math.cos(Math.min(Math.PI / 2, phi1 - phi0) / 2) * 1.01, centre = addScaled(A0, D, hAnnulus);
         const e1 = S, e2 = z, p = (a: number, b: number): Point => add(centre, addScaled(scale(e1, a), e2, b));
-        surface = { kind: 'surface', id: `${id}_f${i}_${k}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(-rmax, -rmax), p(-rmax, rmax)], [p(rmax, -rmax), p(rmax, rmax)]], weights: [[1, 1], [1, 1]] };
+        surface = bilinearSurface(`${id}_f${i}_${k}`, p(-rmax, -rmax), p(-rmax, rmax), p(rmax, -rmax), p(rmax, rmax));
       } else {
         // U around the axis (the arc), V along the profile segment; weights multiply.
         const prof = c.controlPoints.map(toHR), pw = c.weights;
-        surface = { kind: 'surface', id: `${id}_f${i}_${k}`, degreeU: 2, degreeV: c.degree, knotsU: arc.knots, knotsV: c.knots,
-          controlPoints: arc.pts.map((_, a) => prof.map(([h, r]) => ring(h, r)[a])), weights: arc.w.map(wa => pw.map(wp => wa * wp)) };
+        surface = makeSurface(`${id}_f${i}_${k}`, 2, c.degree, arc.knots, c.knots, arc.pts.map((_, a) => prof.map(([h, r]) => ring(h, r)[a])), arc.w.map(wa => pw.map(wp => wa * wp)));
       }
       // A pole end has no arc edge: the loop passes through the pole vertex.
-      const uses = ([{ edge: pid(k, i), sense: 'forward' }, pole[(i + 1) % n] ? null : { edge: aid(k, (i + 1) % n), sense: 'forward' }, { edge: pid(k + 1, i), sense: 'reversed' }, pole[i] ? null : { edge: aid(k, i), sense: 'reversed' }] as const)
+      const uses = ([brepUse(pid(k, i), 'forward'), pole[(i + 1) % n] ? null : brepUse(aid(k, (i + 1) % n), 'forward'), brepUse(pid(k + 1, i), 'reversed'), pole[i] ? null : brepUse(aid(k, i), 'reversed')] as const)
         .filter(u => u !== null).map(u => ({ edge: u!.edge, sense: u!.sense as 'forward' | 'reversed' }));
       const sense: 'forward' | 'reversed' = isPlanarAnnulus ? (nh >= 0 ? 'forward' : 'reversed') : 'reversed';
-      faces.push({ id: `${id}_f${i}_${k}`, name: tags && built.length === 1 ? `${sideOf(i)}#${i * parts + k + 1}` : parts > 1 ? `${sideOf(i)}#${k + 1}` : sideOf(i), surface, sense, ...(wallAnalytic ? { analytic: wallAnalytic } : {}), loops: [{ kind: 'outer', uses }] });
+      faces.push({ id: `${id}_f${i}_${k}`, name: tags && built.length === 1 ? `${sideOf(i)}#${i * parts + k + 1}` : parts > 1 ? `${sideOf(i)}#${k + 1}` : sideOf(i), surface, sense, ...(wallAnalytic ? { analytic: wallAnalytic } : {}), loops: [brepOuterLoop(uses)] });
     }
   });
   if (!full) for (const [k, name] of [[0, 'start'], [parts, 'end']] as const) {
@@ -391,17 +390,17 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
     const capPts: readonly XY[] = loop.flatMap(sg => sg.kind === 'nurbs' ? sg.controlPoints : [sg.start]);
     const hs = capPts.map(pt => toHR(pt)[0]), rs = capPts.map(pt => toHR(pt)[1]), pad = 1 + Math.max(...rs);
     const [ha, hb] = [Math.min(...hs) - pad, Math.max(...hs) + pad], [ra, rb] = [0, Math.max(...rs) + pad];
-    const p = (h: number, r: number): Point => addScaled(add(A0, scale(D, h)), radial, r);
-    const surface: Surface = { kind: 'surface', id: `${id}_${name}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(ha, ra), p(ha, rb)], [p(hb, ra), p(hb, rb)]], weights: [[1, 1], [1, 1]] };
+    const p = (h: number, r: number): Point => addScaled(addScaled(A0, D, h), radial, r);
+    const surface: Surface = bilinearSurface(`${id}_${name}`, p(ha, ra), p(ha, rb), p(hb, ra), p(hb, rb));
     // End-cap surface has ∂P/∂u × ∂P/∂v = D × radial = +T_phi(φ).
     const uses = k === 0
-      ? loop.map((_, idx) => ({ edge: pid(0, n - 1 - idx), sense: 'reversed' as const }))
-      : loop.map((_, i) => ({ edge: pid(parts, i), sense: 'forward' as const }));
+      ? loop.map((_, idx) => (brepUse(pid(0, n - 1 - idx), 'reversed')))
+      : loop.map((_, i) => (brepUse(pid(parts, i), 'forward')));
     const sense: 'forward' | 'reversed' = k === 0 ? 'reversed' : 'forward';
-    faces.push({ id: `${id}_${name}`, name: `${id}.${name}`, surface, sense, analytic: analyticPlane(A0, unit(outward)), loops: [{ kind: 'outer', uses }] });
+    faces.push({ id: `${id}_${name}`, name: `${id}.${name}`, surface, sense, analytic: analyticPlane(A0, unit(outward)), loops: [brepOuterLoop(uses)] });
   }
   const brep = buildBrep({ source: { family: 'revolve', id }, vertices, edges: edges.map(e => ({ ...e, name: e.id })),
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: prefixShellIds ? `${id}_s` : 's', closed: true, faces }] }] });
+    bodies: [brepSolidBody(`${id}_body`, [{ id: prefixShellIds ? `${id}_s` : 's', closed: true, faces }])] });
   return nameRevolvedEdges(brep);
 }
 
@@ -419,7 +418,7 @@ export function nameRevolvedEdges(brep: Brep): Brep {
   const counts = new Map<string, number>(), seen = new Map<string, number>();
   for (const edge of brep.edges) {
     const name = base(edge);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+    incMapCount(counts, name);
   }
   const edges = brep.edges.map(edge => {
     const name = base(edge), index = (seen.get(name) ?? 0) + 1;
@@ -436,7 +435,7 @@ export function nameRevolvedEdges(brep: Brep): Brep {
  */
 /** The revolved solid's mass properties in closed form (MMGS: density g/cm³; R7.3b). */
 export function revolveMassProperties(input: RevolveInput, density: number): { volume: number; mass: number; centroid: Point; inertia: [[number, number, number], [number, number, number], [number, number, number]]; method: 'closed-form'; siInertia: NativeSIInertiaResult } {
-  if (!(density > 0 && Number.isFinite(density))) throw new BrepError('INPUT', 'a positive finite density is required');
+  if (!(density > 0 && Number.isFinite(density))) brepInput('a positive finite density is required');
   const alpha = input.angle * Math.PI / 180, [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
   let D: Point = [dx / dl, dy / dl, 0], S: Point = [-D[1], D[0], 0]; const Z: Point = [0, 0, 1], A0: Point = [input.axis.origin[0], input.axis.origin[1], 0];
   const { loops, depths } = profileLoops(input), loop = loops[0];

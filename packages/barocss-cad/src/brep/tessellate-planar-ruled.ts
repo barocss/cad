@@ -1,7 +1,7 @@
-import { BrepError, type Brep, type BrepCoedge } from './brep-core.js';
+import { BrepError, type Brep, type BrepCoedge, brepGeometry } from './brep-core.js';
 import { surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
-import { cross, sub, unit, dist, dotSub, clamp, len, triCross, add } from '../core/vec3.js';
+import { cross, sub, unit, dist, dotSub, clamp, len, triCross, add, clone3 } from '../core/vec3.js';
 import { type Triangle } from './brep-planar-boundary.js';
 import { triangulatePolygon, type EarCost } from './polygon-triangulate.js';
 import { isLine, type NativeMeshPreparationGuard } from './tessellate-edges.js';
@@ -15,7 +15,7 @@ import { isLine, type NativeMeshPreparationGuard } from './tessellate-edges.js';
  */
 export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonly (readonly XY[])[], earCost?: EarCost, capacity?: NativeMeshPreparationGuard, owner = ''): Triangle[] {
   const triangles = triangulatePolygon(outer, holes, earCost, false, capacity, owner);
-  if (!triangles) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+  if (!triangles) brepGeometry('Planar face could not be triangulated');
   return triangles;
 }
 
@@ -69,7 +69,7 @@ function makeRuledFrame(S: Surface) {
   const isos = [{ along: d.u, fix: d.v[0] }, { along: d.u, fix: d.v[1] }, { along: d.v, fix: d.u[0] }, { along: d.v, fix: d.u[1] }];
   const point = (i: number, t: number): Point => {
     if (i < 2) atInto(t, isos[i].fix, _rfTmp); else atInto(isos[i].fix, t, _rfTmp);
-    return [_rfTmp[0], _rfTmp[1], _rfTmp[2]];
+    return clone3(_rfTmp);
   };
   const dist2 = (i: number, t: number, px: number, py: number, pz: number): number => {
     if (i < 2) atInto(t, isos[i].fix, _rfTmp); else atInto(isos[i].fix, t, _rfTmp);
@@ -208,7 +208,7 @@ function makeRuledFrame(S: Surface) {
   const between = (x: NonNullable<ReturnType<typeof across>>, k: number, f: number): Point => {
     const fix = isos[x.ia].fix + (isos[x.ib].fix - isos[x.ia].fix) * f;
     if (x.ia < 2) atInto(x.ta[k], fix, _rfTmp); else atInto(fix, x.ta[k], _rfTmp);
-    return [_rfTmp[0], _rfTmp[1], _rfTmp[2]];
+    return clone3(_rfTmp);
   };
   /** The normal turns along the rulings (the v-lines): not a plane, cylinder or cone (not developable). */
   /** How far (radians) the normal turns along a ruling, the most over nine of them (0: not twisted). */

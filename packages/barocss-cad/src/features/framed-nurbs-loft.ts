@@ -1,20 +1,22 @@
 // A polynomial guide on explicit parallel frames reuses the existing height-section loft once.
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftCommonFrame, loftFrameOffset, loftFramePoint, loftFrameLocal, placeLoftInFrame, type LoftFrameBasis, type LoftCommonFrame } from './loft-common-frame.js';
 import type { LoftInput } from './loft.js';
 import type { LoftLegacyBuilder } from './loft-guide.js';
 import type { LoftNurbsGuideInput } from './loft-nurbs-guide.js';
 import type { Point, XY } from '../types.js';
-import { dist } from '../core/vec3.js';
+import { dist, add2 } from '../core/vec3.js';
 
-const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: framed polynomial guide ${detail}`); };
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+const fail = (detail: string): never => { brepInput(`loft: framed polynomial guide ${detail}`); };
 const separation = 'loft: framed polynomial guides need positive plane separation';
 const QUARTER_KNOTS = Object.freeze([0, 0, 0, 1, 1, 1] as const);
 const QUARTER_WEIGHTS = Object.freeze([1, Math.SQRT1_2, 1] as const);
 
 function shiftedPoint(p: readonly [number, number], shift: XY): XY {
-  return shift[0] === 0 && shift[1] === 0 ? [p[0], p[1]] : [p[0] + shift[0], p[1] + shift[1]];
+  return shift[0] === 0 && shift[1] === 0 ? [p[0], p[1]] : add2(p, shift);
 }
 
 /** Convert an inline ellipse profile into 4 exact rational quadratic NURBS quarter-ellipses in CCW order from +X. */
@@ -28,7 +30,7 @@ export function inlineEllipseToNurbsSegments(
   }
   const value = profile as Exclude<LoftInput['sections'][number]['profile'], readonly ProfileSegmentInput[]>;
   const pair = (p: unknown, label: string): XY => {
-    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => typeof x === 'number' && Number.isFinite(x))) {
+    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => isFiniteNum(x))) {
       return onFail(`needs a finite two-component ellipse ${label}`);
     }
     return [p[0], p[1]];
@@ -109,7 +111,7 @@ export function framedNurbsLoftSolid(input: LoftInput, frames: readonly LoftFram
     for (let c = 0; c < 3; c++) if (restored[c] !== frames[i].origin[c]) return fail('needs an exact world/local frame reconstruction');
     if (i > 0) {
       const a = frames[i - 1].origin, b = frames[i].origin, delta = dist(b, a);
-      if (!(offset.height - sections[i - 1].z > 1e-9 * Math.max(1, delta))) throw new BrepError('GEOMETRY', separation);
+      if (!(offset.height - sections[i - 1].z > 1e-9 * Math.max(1, delta))) brepGeometry(separation);
     }
     sections.push({ profile: localProfile(input.sections[i].profile, offset.shift), z: offset.height });
   }

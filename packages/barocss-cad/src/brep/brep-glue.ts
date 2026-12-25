@@ -3,7 +3,7 @@
 // the solids otherwise lie apart (each on its side of the face's plane, as consecutive pieces of a
 // sweep do); the caller makes sure of that. Returns null when the faces do not match exactly, for the
 // caller to fall back to a Boolean union.
-import { BrepError, buildBrep, type Brep, type BrepFace, type BrepLoopInput } from './brep-core.js';
+import { BrepError, buildBrep, type Brep, type BrepFace, type BrepLoopInput, flipSense, brepInput, isForward, brepSolidBody } from './brep-core.js';
 import { flipAnalyticDescriptor } from './analytic-descriptor.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { evaluateCurve } from '../core/math.js';
@@ -61,7 +61,7 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
         const c = X.coedges.get(cid)!, m = remap?.get(c.edge);
         if (!m) return { edge: id(c.edge), sense: c.sense, pcurve: c.pcurve };
         // A merged edge: the use keeps its way round, on the first solid's edge (its pcurve is dropped when reversed).
-        return { edge: ia(m.id), sense: m.flip === (c.sense === 'forward') ? 'reversed' : 'forward', pcurve: m.flip ? null : c.pcurve };
+        return { edge: ia(m.id), sense: m.flip === (isForward(c)) ? 'reversed' : 'forward', pcurve: m.flip ? null : c.pcurve };
       }) };
     }),
   }));
@@ -79,7 +79,7 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
     source,
     vertices: [...a.vertices.map(v => ({ id: ia(v.id), point: v.point })), ...b.vertices.filter(v => !vertex.has(v.id)).map(v => ({ id: ib(v.id), point: v.point }))],
     edges: [...keep(a, ia, () => false), ...keep(b, ib, e => edge.has(e))],
-    bodies: [{ id: a.bodies[0].id, kind: 'solid', shells: [{ id: ia(a.shells[0].id), faces, closed: true }] }],
+    bodies: [brepSolidBody(a.bodies[0].id, [{ id: ia(a.shells[0].id), faces, closed: true }])],
   });
 }
 
@@ -88,15 +88,15 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
  * apart from its boundary and each other) as voids, faces turned inside out.
  */
 export function withCavities(outer: Brep, inner: Brep, source: Brep['source']): Brep {
-  if (outer.bodies.length !== 1) throw new BrepError('INPUT', 'cavities: the outer B-rep must be one body');
+  if (outer.bodies.length !== 1) brepInput('cavities: the outer B-rep must be one body');
   const inputs = (x: Brep, id: (s: string) => string, flip: boolean) => {
     const loops = indexById(x.loops), coedges = indexById(x.coedges);
     return x.shells.map(sh => ({ id: id(sh.id), closed: true, faces: sh.faces.map(fid => {
       const f = x.faces.find(q => q.id === fid)!;
       const analytic = f.analytic ? (flip ? flipAnalyticDescriptor(f.analytic) : f.analytic) : undefined;
-      return { id: id(f.id), surface: f.surface, sense: (flip ? (f.sense === 'forward' ? 'reversed' : 'forward') : f.sense) as 'forward' | 'reversed', ...(f.name === undefined ? {} : { name: f.name }), ...(analytic ? { analytic } : {}),
+      return { id: id(f.id), surface: f.surface, sense: (flip ? (flipSense(f.sense)) : f.sense) as 'forward' | 'reversed', ...(f.name === undefined ? {} : { name: f.name }), ...(analytic ? { analytic } : {}),
         loops: f.loops.map((lid): BrepLoopInput => { const l = loops.get(lid)!, uses = l.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: id(c.edge), sense: c.sense, pcurve: c.pcurve }; });
-          return { kind: l.kind, uses: flip ? [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed', pcurve: null })) : uses }; }) };
+          return { kind: l.kind, uses: flip ? [...uses].reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed', pcurve: null })) : uses }; }) };
     }) }));
   };
   const ia = (s: string) => `a.${s}`, ib = (s: string) => `b.${s}`;
@@ -104,5 +104,5 @@ export function withCavities(outer: Brep, inner: Brep, source: Brep['source']): 
   const verts = (x: Brep, id: (s: string) => string) => x.vertices.map(v => ({ id: id(v.id), point: v.point, tolerance: v.tolerance }));
   const edgs = (x: Brep, id: (s: string) => string) => x.edges.map(e => ({ id: id(e.id), curve: e.curve, vertices: [id(e.vertices[0]), id(e.vertices[1])] as [string, string], tolerance: e.tolerance, ...(e.name === undefined ? {} : { name: e.name }) }));
   return buildBrep({ source, vertices: [...verts(outer, ia), ...verts(inner, ib)], edges: [...edgs(outer, ia), ...edgs(inner, ib)],
-    bodies: [{ id: outer.bodies[0].id, kind: 'solid', shells: [...inputs(outer, ia, false), ...inputs(inner, ib, true)] }] });
+    bodies: [brepSolidBody(outer.bodies[0].id, [...inputs(outer, ia, false), ...inputs(inner, ib, true)])] });
 }

@@ -4,14 +4,14 @@
 // every pair becomes one exact ruled NURBS patch (the aligned rational ruled surface of section-knot-alignment.ts), and
 // the patches are one sheet body (band-sheet.ts). Nothing is approximated: splits are exact knot insertions, a common
 // degree is exact elevation, the parameter of each piece is an affine map to [0, 1]. `boundaryDeviation` measures it.
-import { curveEvaluator, surfaceEvaluator } from '../core/math.js';
+import { curveEvaluator, surfaceEvaluator, makeCurve } from '../core/math.js';
 import { KernelError } from '../core/barocss-error.js';
 import { isFacetFace, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { bandSheetBrep } from '../brep/band-sheet.js';
 import { buildAlignedRationalRuledSurface, SectionKnotAlignmentError } from './section-knot-alignment.js';
 import { cross, dist, dot, len, sub, dotSub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 
 /** A band's report (the output's `band`): what was joined, how exactly, and the measured distance of the patches' boundary from the source edges. */
 export interface CadBandReport {
@@ -68,7 +68,7 @@ function pieceOf(curve: Curve): Piece {
 /** The piece as a curve on [0, 1] (an affine map of its parameter; the end knots are exactly 0 and 1). */
 function curveOf(c: Piece, id: string): Curve {
   const a = lo(c), b = hi(c);
-  return { kind: 'curve', id, degree: c.degree, knots: c.knots.map(k => k === a ? 0 : k === b ? 1 : (k - a) / (b - a)), controlPoints: c.h.map(q => [q[0] / q[3], q[1] / q[3], q[2] / q[3]] as Point), weights: c.h.map(q => q[3]) };
+  return makeCurve(id, c.degree, c.knots.map(k => k === a ? 0 : k === b ? 1 : (k - a) / (b - a)), c.h.map(q => [q[0] / q[3], q[1] / q[3], q[2] / q[3]] as Point), c.h.map(q => q[3]));
 }
 /** The same curve run the other way (exact: poles and knots mirrored). */
 function reversePiece(c: Piece): Piece {
@@ -246,7 +246,7 @@ function piecesOf(side: BandSideInput, label: string): BrepEdge[] {
 function chainOf(edges: readonly BrepEdge[], side: BandSideInput, label: string): Chain {
   const point = indexFieldById(side.brep.vertices, 'point'), where = (v: string) => fmt(point.get(v) ?? []);
   const incidence = new Map<string, { i: number; end: 0 | 1 }[]>();
-  edges.forEach((e, i) => { for (const end of [0, 1] as const) { const list = incidence.get(e.vertices[end]); if (list) list.push({ i, end }); else incidence.set(e.vertices[end], [{ i, end }]); } });
+  edges.forEach((e, i) => { for (const end of [0, 1] as const) { appendToMapArray(incidence, e.vertices[end], { i, end }); } });
   for (const [v, list] of incidence) if (list.length > 2) refuse('SELECTION', 'BAND_CHAIN', `band side ${label}: the edges branch at ${where(v)}`);
   const ends = [...incidence].filter(([, list]) => list.length === 1).map(([v]) => v), closed = ends.length === 0;
   if (!closed && ends.length !== 2) refuse('SELECTION', 'BAND_CHAIN', `band side ${label}: the edges are not one chain (a gap at ${where(ends[0])})`);
@@ -346,7 +346,7 @@ function patchOf(a: Piece, b: Piece, id: string, k: number): Patch {
   const where = `pair ${k}`, q = Math.max(a.degree, b.degree);
   if (q > 3) refuse('CAPABILITY', 'BAND_PROFILE', `${where}: degree ${q} is above the exact profile (3)`);
   const ea = elevatePiece(a, q), eb = elevatePiece(b, q);
-  const inner = (c: Curve) => { const m = new Map<number, number>(); for (const x of c.knots) if (x > 0 && x < 1) m.set(x, (m.get(x) ?? 0) + 1); return m; };
+  const inner = (c: Curve) => { const m = new Map<number, number>(); for (const x of c.knots) if (x > 0 && x < 1) incMapCount(m, x); return m; };
   let ca = curveOf(ea, 'ca'), cb = curveOf(eb, 'cb');
   if (ca.controlPoints.length > MAX_POLES || cb.controlPoints.length > MAX_POLES) refuse('CAPABILITY', 'BAND_PROFILE', `${where}: more than ${MAX_POLES} poles on a side (exact bands take at most ${MAX_POLES})`);
   // Which side the knot union refines (its aligned id must then differ from the original one).

@@ -6,11 +6,13 @@ import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { BrepError, type Brep } from './brep-core.js';
+import { BrepError, type Brep, brepInput, brepGeometry } from './brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
 import type { Point, Surface } from '../types.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { cross, dot, solveDenseLinear, sub, dist, clamp, len, scale } from '../core/vec3.js';
+import { cross, dot, solveDenseLinear, sub, dist, clamp, len, scale, div3, isFinitePoint3, lenSq, clone3 } from '../core/vec3.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface ThickenSolidRequest {
   readonly id?: string;
@@ -25,11 +27,11 @@ export interface ThickenSolidRequest {
 
 
 export function thickenSolid(req: ThickenSolidRequest): Brep {
-  if (!req || typeof req !== 'object') throw new BrepError('INPUT', 'thickenSolid: expected a request object');
+  if (!req || typeof req !== 'object') brepInput('thickenSolid: expected a request object');
   const t = req.thickness, n = req.grid ?? 40;
-  if (!(t > 0) || !Number.isFinite(t)) throw new BrepError('INPUT', 'a thickness must be positive');
+  if (!(t > 0) || !Number.isFinite(t)) brepInput('a thickness must be positive');
   if (!Number.isInteger(n) || n < 1 || n > 300) {
-    throw new BrepError('INPUT', 'thickenSolid: grid must be a finite integer between 1 and 300');
+    brepInput('thickenSolid: grid must be a finite integer between 1 and 300');
   }
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(req.surface), s = req.surface;
   const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
@@ -76,7 +78,7 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
       d = cross(du, dv);
     }
     const l = Math.hypot(...d); if (!(l > 1e-12)) throw new RangeError('the surface has no normal at a point (it is degenerate there)');
-    return [d[0] / l, d[1] / l, d[2] / l];
+    return div3(d, l);
   };
   const pos: number[] = [], idx: number[] = [];
   // Two sheets: the inner one (lo) and the outer one (hi) along the normal.
@@ -137,13 +139,13 @@ const THICKEN_CLUSTER_COS = Math.cos((10 * Math.PI) / 180);
 
 function solveSymmetric3x3(A: readonly number[], b: readonly number[]): Point | null {
   const res = solveDenseLinear(
-    [[A[0], A[1], A[2]], [A[3], A[4], A[5]], [A[6], A[7], A[8]]],
-    [b[0], b[1], b[2]],
+    [clone3(A), [A[3], A[4], A[5]], [A[6], A[7], A[8]]],
+    clone3(b),
     1e-12,
   );
   if (!res) return null;
-  const out: Point = [res[0], res[1], res[2]];
-  return Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]) ? out : null;
+  const out: Point = clone3(res);
+  return isFinitePoint3(out) ? out : null;
 }
 
 function computeMiterOffsetVector(
@@ -233,16 +235,20 @@ function computeMiterOffsetVector(
  * Thicken an open parametric sheet B-rep (e.g., Ruled, Patch, Band, Extend, Trim) into a closed watertight solid
  * by offsetting its welded tessellation along crease-aware vertex normals and stitching all open boundary edges.
  */
-export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
-  const t = req.thickness;
-  if (!(t > 0) || !Number.isFinite(t)) throw new BrepError('INPUT', 'a thickness must be positive');
-  const mesh = tessellateBrep(req.brep);
+export interface WeldedSheetTriangles {
+  readonly verts: Point[];
+  readonly tris: [number, number, number][];
+  readonly triCrosses: Point[];
+  readonly halfEdgeCounts: Map<string, number>;
+}
+
+/** Tessellate an open sheet B-rep, 27-neighbor-weld shared vertices, and deduplicate non-degenerate triangles. */
+export function weldSheetTriangles(sheetBrep: Brep, onEmpty: () => never, onNoTris: () => never): WeldedSheetTriangles {
+  const mesh = tessellateBrep(sheetBrep);
   const rawPos = mesh.positions;
   const rawIdx = mesh.indices;
-  if (rawIdx.length < 3) throw new RangeError('the sheet body has no surface triangles to thicken');
+  if (rawIdx.length < 3) onEmpty();
 
-  // Weld coincident vertices shared across adjacent sheet faces using a 27-neighbor spatial hash
-  // with exact Euclidean distance <= weldTol so vertices straddling quantization half-integers always weld (#3685).
   let minEdgeLenSq = Infinity;
   for (let i = 0; i < rawIdx.length; i += 3) {
     const i0 = rawIdx[i] * 3, i1 = rawIdx[i + 1] * 3, i2 = rawIdx[i + 2] * 3;
@@ -259,29 +265,47 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   const { points: verts, remap } = weldPositions27(rawPos, weldTol);
 
   const tris: [number, number, number][] = [];
-  const triOrigCross: Point[] = [];
+  const triCrosses: Point[] = [];
   const seenTri = new Set<string>();
-  const nx = new Float64Array(verts.length);
-  const ny = new Float64Array(verts.length);
-  const nz = new Float64Array(verts.length);
-  const incidentNormals: { readonly x: number; readonly y: number; readonly z: number; readonly area: number }[][] =
-    Array.from({ length: verts.length }, () => []);
   const halfEdgeCounts = new Map<string, number>();
-  const edgeKey = (u: number, v: number) => `${u}:${v}`;
 
   for (let i = 0; i < rawIdx.length; i += 3) {
     const a = remap[rawIdx[i]], b = remap[rawIdx[i + 1]], c = remap[rawIdx[i + 2]];
     if (a === b || b === c || c === a) continue;
     const tKey = a < b && a < c ? `${a}:${b}:${c}` : b < c ? `${b}:${c}:${a}` : `${c}:${a}:${b}`;
     if (seenTri.has(tKey)) continue;
-    const pa = verts[a], pb = verts[b], pc = verts[c];
-    const ab = sub(pb, pa), ac = sub(pc, pa);
-    const fn = cross(ab, ac);
-    const fnMag = len(fn);
-    if (fnMag < 1e-14) continue;
+    const fn = cross(sub(verts[b], verts[a]), sub(verts[c], verts[a]));
+    if (len(fn) < 1e-14) continue;
     seenTri.add(tKey);
     tris.push([a, b, c]);
-    triOrigCross.push(fn);
+    triCrosses.push(fn);
+    const k1 = `${a}:${b}`, k2 = `${b}:${c}`, k3 = `${c}:${a}`;
+    incMapCount(halfEdgeCounts, k1);
+    incMapCount(halfEdgeCounts, k2);
+    incMapCount(halfEdgeCounts, k3);
+  }
+  if (!tris.length) onNoTris();
+  return { verts, tris, triCrosses, halfEdgeCounts };
+}
+
+export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
+  const t = req.thickness;
+  if (!(t > 0) || !Number.isFinite(t)) brepInput('a thickness must be positive');
+  const { verts, tris, triCrosses: triOrigCross, halfEdgeCounts } = weldSheetTriangles(
+    req.brep,
+    () => { throw new RangeError('the sheet body has no surface triangles to thicken'); },
+    () => { throw new RangeError('the sheet body has no non-degenerate surface triangles to thicken'); },
+  );
+  const nx = new Float64Array(verts.length);
+  const ny = new Float64Array(verts.length);
+  const nz = new Float64Array(verts.length);
+  const incidentNormals: { readonly x: number; readonly y: number; readonly z: number; readonly area: number }[][] =
+    Array.from({ length: verts.length }, () => []);
+  const edgeKey = (u: number, v: number) => `${u}:${v}`;
+  for (let i = 0; i < tris.length; i++) {
+    const [a, b, c] = tris[i];
+    const fn = triOrigCross[i];
+    const fnMag = len(fn);
     nx[a] += fn[0]; ny[a] += fn[1]; nz[a] += fn[2];
     nx[b] += fn[0]; ny[b] += fn[1]; nz[b] += fn[2];
     nx[c] += fn[0]; ny[c] += fn[1]; nz[c] += fn[2];
@@ -289,12 +313,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     incidentNormals[a].push(unitFn);
     incidentNormals[b].push(unitFn);
     incidentNormals[c].push(unitFn);
-    const k1 = edgeKey(a, b), k2 = edgeKey(b, c), k3 = edgeKey(c, a);
-    halfEdgeCounts.set(k1, (halfEdgeCounts.get(k1) ?? 0) + 1);
-    halfEdgeCounts.set(k2, (halfEdgeCounts.get(k2) ?? 0) + 1);
-    halfEdgeCounts.set(k3, (halfEdgeCounts.get(k3) ?? 0) + 1);
   }
-  if (!tris.length) throw new RangeError('the sheet body has no non-degenerate surface triangles to thicken');
 
   const nV = verts.length;
   const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
@@ -326,7 +345,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     for (let ti = 0; ti < tris.length; ti++) {
       const [a, b, c] = tris[ti];
       const origFn = triOrigCross[ti];
-      const origMagSq = dot(origFn, origFn);
+      const origMagSq = lenSq(origFn);
       const origArea = Math.sqrt(origMagSq);
       totalOrigArea += origArea;
       const ia = (vertOffset + a) * 3, ib = (vertOffset + b) * 3, ic = (vertOffset + c) * 3;
@@ -340,18 +359,14 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
       if (!(alignment > 1e-12 * origMagSq)) {
         const touchesCrease = isCreaseVert[a] === 1 || isCreaseVert[b] === 1 || isCreaseVert[c] === 1;
         if (!touchesCrease) {
-          throw new BrepError(
-            'GEOMETRY',
-            `CAPABILITY: thicken: [OFFSET_FOLDS] ${label} offset by ${t} mm folds or collapses surface triangle #${ti} (thickness exceeds local radius of curvature)`,
+          brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] ${label} offset by ${t} mm folds or collapses surface triangle #${ti} (thickness exceeds local radius of curvature)`,
           );
         }
         invertedOrigArea += origArea;
       }
     }
     if (netAlignment <= 0 || (totalOrigArea > 1e-12 && invertedOrigArea > 0.25 * totalOrigArea)) {
-      throw new BrepError(
-        'GEOMETRY',
-        `CAPABILITY: thicken: [OFFSET_FOLDS] ${label} offset by ${t} mm folds or inverts ${(100 * invertedOrigArea / Math.max(totalOrigArea, 1e-12)).toFixed(1)}% of sheet area`,
+      brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] ${label} offset by ${t} mm folds or inverts ${(100 * invertedOrigArea / Math.max(totalOrigArea, 1e-12)).toFixed(1)}% of sheet area`,
       );
     }
   };
@@ -385,9 +400,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     signedVol6 += x0 * (y1 * z2 - z1 * y2) + y0 * (z1 * x2 - x1 * z2) + z0 * (x1 * y2 - y1 * x2);
   }
   if (!(signedVol6 > 1e-9)) {
-    throw new BrepError(
-      'GEOMETRY',
-      `CAPABILITY: thicken: [OFFSET_FOLDS] thickened solid has non-positive volume (${(signedVol6 / 6).toPrecision(4)} mm^3) — offset inverted`,
+    brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] thickened solid has non-positive volume (${(signedVol6 / 6).toPrecision(4)} mm^3) — offset inverted`,
     );
   }
 

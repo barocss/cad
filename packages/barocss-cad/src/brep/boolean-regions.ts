@@ -3,11 +3,11 @@ import type { Brep } from './brep-core.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { locateInRegion, type CurveRegion2, segAt as segAtAny, type XY, regionBox, regionInteriorPoint, type CurveSegment2, regionRings, segDistance, segReverse, booleanCurveRegions, curveFaceRegions, regionArea } from './curved-arrangement.js';
 import type { BooleanTolerances } from '../numeric-policy.js';
-import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, neg } from '../core/vec3.js';
+import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, neg, unitCross, lenSq, lineSeg2 } from '../core/vec3.js';
 import { Bvh3, Bvh2 } from '../core/bvh.js';
 import { type P3, to2, type GFace, to3, normalOut, type Nurbs, type Cylinder, TWO_PI } from './analytic-surface.js';
 import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
 
 /**
  * Whether a result's boundary touches itself at x (normal n of a surface there): the points a step either side along n
@@ -58,7 +58,7 @@ export function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): 
     // that face's wall, on its boundary, where every ray is degenerate. The touch runs on along the surface: it is
     // judged a quarter step along it instead, by the first of four directions there whose probes are clear and find a
     // body on at least one side.)
-    const e1 = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), e2 = cross(n, e1);
+    const e1 = unitCross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]), e2 = cross(n, e1);
     for (const d of [e1, neg(e1), e2, neg(e2)]) {
       try { const got = touchAt(addScaled(x, d, step / 4), true); if (got !== null) return got; }
       catch (retry) { if (!(retry instanceof DegenerateRays)) throw retry; }
@@ -71,7 +71,7 @@ export function openByBody(brep: Brep): number {
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), P = mesh.positions, shellBody = indexFieldById(brep.shells, 'body'), faceBody = new Map(brep.faces.map(f => [f.id, shellBody.get(f.shell)])), uses = new Map<string, number>();
   for (const f of mesh.faces) for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) for (let k = 0; k < 3; k++) {
     const i = mesh.indices[t + k], j = mesh.indices[t + (k + 1) % 3], a = `${P[3 * i]},${P[3 * i + 1]},${P[3 * i + 2]}`, b = `${P[3 * j]},${P[3 * j + 1]},${P[3 * j + 2]}`, key = `${faceBody.get(f.faceId)}|${a < b ? a + '|' + b : b + '|' + a}`;
-    uses.set(key, (uses.get(key) ?? 0) + 1);
+    incMapCount(uses, key);
   }
   let open = 0; for (const u of uses.values()) if (u !== 2) open++;
   return open;
@@ -127,7 +127,7 @@ export function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols
         const r = rayHits(s, g.region, x, dir, tols); if (r === null) { bad = true; break; } appendAll(hits, r);
       } else {
         const w = sub(x, s.c), wp = subScaled(w, s.a, dot(w, s.a)), dp = subScaled(dir, s.a, dot(dir, s.a));
-        const A = dot(dp, dp), B = 2 * dot(wp, dp), C = dot(wp, wp) - s.r * s.r;
+        const A = lenSq(dp), B = 2 * dot(wp, dp), C = lenSq(wp) - s.r * s.r;
         if (A < 1e-12) { if (Math.abs(C) <= curveSnapTol * s.r) bad = true; continue; }
         const disc = B * B - 4 * A * C; if (disc < 0) continue;
         if (disc < 1e-12 * B * B + 1e-18) { bad = true; continue; }
@@ -715,7 +715,7 @@ function seamHalves(group: readonly Piece[], spans: readonly (readonly [number, 
     let v0 = Infinity, v1 = -Infinity;
     for (const ring of regionRings(p.region)) for (const g of ring) for (let k = 0; k <= 8; k++) { const q = segAtAny(g, k / 8); v0 = Math.min(v0, q[1]); v1 = Math.max(v1, q[1]); }
     const cuts: CurveSegment2[] = [];
-    for (let si = 0; si < seamAngles.length; si++) { const U = sf.s * sf.r * seamAngles[si]; cuts.push({ kind: 'line', a: [U, v0 - 1], b: [U, v1 + 1] }); }
+    for (let si = 0; si < seamAngles.length; si++) { const U = sf.s * sf.r * seamAngles[si]; cuts.push(lineSeg2([U, v0 - 1], [U, v1 + 1])); }
     const reverseRing = (ring: readonly CurveSegment2[]) => [...ring].reverse().map(segReverse);
     const inputRings = p.out < 0 ? regionRings(p.region).map(reverseRing) : regionRings(p.region);
     const regions = curveFaceRegions(inputRings, cuts, tol).filter(r => regionInteriorPoint(r) !== null && Math.abs(regionArea(r)) > tol * tol);

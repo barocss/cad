@@ -9,6 +9,8 @@ import type { Curve, Surface, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const TranslationalSweepDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type TranslationalSweepDiagnosticCode = typeof TranslationalSweepDiagnosticCode[keyof typeof TranslationalSweepDiagnosticCode];
@@ -109,7 +111,7 @@ function admitCurve(input: unknown, label: string): Curve {
   const curve = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']) as unknown as Curve; id(curve.id);
   check(curve.kind === 'curve' && Number.isInteger(curve.degree) && curve.degree >= 1 && curve.degree <= 3, CODE.INPUT, label + ' degree1..3 native Curve required');
   check(Array.isArray(curve.controlPoints) && curve.controlPoints.length >= 2 && curve.controlPoints.length <= 16 && curve.controlPoints.every(point => Array.isArray(point)
-    && point.length === 3 && point.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)), CODE.INPUT, label + ' poles2..16/XYZ10000mm required');
+    && point.length === 3 && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)), CODE.INPUT, label + ' poles2..16/XYZ10000mm required');
   native(() => validateCurve(curve), 'actual positive clamped ' + label + ' Curve validation', CODE.INPUT); return curve;
 }
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'finite tensor/translation/observation arithmetic required'); return value; }

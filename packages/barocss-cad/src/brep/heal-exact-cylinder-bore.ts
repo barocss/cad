@@ -1,5 +1,5 @@
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
-import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isSingleClosedSolid, brepMaps, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { cross, dot, len, sub, unit, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
@@ -10,8 +10,8 @@ type Plane = Extract<FaceGeometry, { kind: 'plane' }>;
 const angularTolerance = CadNumericPolicy.relativeComparison;
 
 function closedSolid(brep: Brep, genus: number): boolean {
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) return false;
-  const report = checkBrep(brep, { strict: true });
+  if (!isSingleClosedSolid(brep)) return false;
+  const report = checkBrepStrict(brep);
   return report.valid && report.topology.length === 1 && report.topology[0].genus === genus;
 }
 
@@ -28,10 +28,7 @@ function sameSupport(a: FaceGeometry, b: FaceGeometry, tolerance: number, angleT
 
 /** Index the directed boundary and its neighbors after strict native validation. */
 function boundary(brep: Brep) {
-  const faces = indexById(brep.faces);
-  const loops = indexById(brep.loops);
-  const uses = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const { faces, loops, coedges: uses, edges } = brepMaps(brep);
   return (face: BrepFace) => face.loops.map(id => {
     const loop = loops.get(id)!;
     const boundary = loop.coedges.map(id => {
@@ -60,7 +57,7 @@ function sameBoundaryCurves(original: Boundary, current: Boundary): boolean {
 
 function centralThroughTool(outer: BrepFace, wall: Cylinder, inner: Cylinder, caps: readonly Plane[],
   tool: Cylinder, toolCaps: readonly Plane[], tolerance: number) {
-  if (outer.surface.kind !== 'surface' || outer.surface.controlPoints.length !== 5) return;
+  if (!isNurbsFace(outer) || outer.surface.controlPoints.length !== 5) return;
   const radial = sub(outer.surface.controlPoints[2][0], wall.c);
   const crown = unit(subScaled(radial, wall.a, dot(radial, wall.a)));
   const tangent = cross(wall.a, crown);

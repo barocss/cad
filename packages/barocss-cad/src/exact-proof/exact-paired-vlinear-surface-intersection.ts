@@ -11,6 +11,8 @@ import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 type Asset = { sourceId: string; source: string; surface: Surface };
 export interface ExactPairedVLinearSurfaceIntersectionOptions {
   evaluationId: string; worldCurveId: string; pcurveAId: string; pcurveBId: string;
@@ -306,7 +308,7 @@ export function buildExactPairedVLinearSurfaceIntersection(input: ExactPairedVLi
   }) as [Asset, Asset];
   check(state, assets[0].sourceId !== assets[1].sourceId, CODE.IDENTITY, 'Original source namespaces must differ');
   check(state, Array.isArray(data.uAInterval) && data.uAInterval.length === 2 &&
-    data.uAInterval.every(value => typeof value === 'number' && Number.isFinite(value)),
+    data.uAInterval.every(value => isFiniteNum(value)),
   CODE.INPUT, 'Exact two-value original-UA interval required');
   const interval = data.uAInterval as [number, number];
   const o = record(state, data.options, ['evaluationId', 'worldCurveId', 'pcurveAId', 'pcurveBId', 'maximumObservations']);

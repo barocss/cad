@@ -2,6 +2,8 @@ import type { Curve, CurveSample, Model, Point, Surface, SurfaceSample } from '.
 import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
 import { KernelError } from './barocss-error.js';
 
+import { div3, clone3 } from './vec3.js';
+
 export const MAX_SAMPLES = CadNurbsLimits.maxSamples;
 
 function requireValue(condition: boolean, message: string): asserts condition {
@@ -446,7 +448,7 @@ function basisD1Into(
 
 function project(sum: Point, weight: number): Point {
   requireValue(Number.isFinite(weight) && weight > 0, 'Rational denominator must be positive and finite');
-  const point: Point = [sum[0] / weight, sum[1] / weight, sum[2] / weight];
+  const point: Point = div3(sum, weight);
   requireValue(Number.isFinite(point[0]) && Number.isFinite(point[1]) && Number.isFinite(point[2]), 'Evaluated coordinates must be finite');
   return point;
 }
@@ -496,6 +498,55 @@ export function evaluateCurve(curve: Curve, parameter: number): Point {
   validateCurve(curve);
   return curvePoint(curve, parameter);
 }
+
+/** Evaluate a curve at the midpoint of its knot domain. */
+export function curveMidpoint(curve: Curve): Point {
+  const [t0, t1] = curveDomain(curve);
+  return evaluateCurve(curve, 0.5 * (t0 + t1));
+}
+
+/** Evaluate a curve at both endpoints of its knot domain `[p0, p1]`. */
+export function curveEndpoints(curve: Curve): [Point, Point] {
+  const [t0, t1] = curveDomain(curve);
+  const ev = curveEvaluator(curve);
+  return [ev(t0), ev(t1)];
+}
+
+/** Construct a NURBS `Curve` record (defaults `weights` to all `1`s when omitted). */
+export function makeCurve(
+  id: string,
+  degree: number,
+  knots: number[],
+  controlPoints: Point[],
+  weights: number[] = controlPoints.map(() => 1),
+): Curve {
+  return { kind: 'curve', id, degree, knots, controlPoints, weights };
+}
+
+/** Construct a NURBS `Surface` record (defaults `weights` to all `1`s when omitted). */
+export function makeSurface(
+  id: string,
+  degreeU: number,
+  degreeV: number,
+  knotsU: number[],
+  knotsV: number[],
+  controlPoints: Point[][],
+  weights: number[][] = controlPoints.map(row => row.map(() => 1)),
+): Surface {
+  return { kind: 'surface', id, degreeU, degreeV, knotsU, knotsV, controlPoints, weights };
+}
+
+/** Construct a degree-(1,1) clamped bilinear NURBS surface from 4 corner points. */
+export const bilinearSurface = (id: string, p00: Point, p01: Point, p10: Point, p11: Point): Surface => ({
+  kind: 'surface',
+  id,
+  degreeU: 1,
+  degreeV: 1,
+  knotsU: [0, 0, 1, 1],
+  knotsV: [0, 0, 1, 1],
+  controlPoints: [[p00, p01], [p10, p11]],
+  weights: [[1, 1], [1, 1]],
+});
 
 export function evaluateSurface(surface: Surface, u: number, v: number): Point {
   validateSurface(surface);
@@ -973,7 +1024,7 @@ export function surfaceEvaluator(surface: Surface): (u: number, v: number) => Po
   const tmp = new Float64Array(3);
   return (u, v) => {
     evalInto(u, v, tmp);
-    return [tmp[0], tmp[1], tmp[2]];
+    return clone3(tmp);
   };
 }
 
@@ -1051,6 +1102,75 @@ export function evalBsplineBasisRow(
   return N;
 }
 
+/**
+ * Piegl & Tiller A2.3 non-zero B-spline basis values and derivatives up to `maxOrder` at a pre-located `span`.
+ * Returns `ders[k][0..degree]` for `0 <= k <= Math.min(maxOrder, degree)`.
+ */
+export function bsplineBasisDersAtSpan(
+  span: number,
+  u: number,
+  degree: number,
+  knots: readonly number[],
+  maxOrder: number,
+): number[][] {
+  const ndu: number[][] = Array.from({ length: degree + 1 }, () => new Array<number>(degree + 1).fill(0));
+  const left = new Array<number>(degree + 1).fill(0);
+  const right = new Array<number>(degree + 1).fill(0);
+  ndu[0][0] = 1;
+  for (let j = 1; j <= degree; j++) {
+    left[j] = u - knots[span + 1 - j];
+    right[j] = knots[span + j] - u;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      ndu[j][r] = right[r + 1] + left[j - r];
+      const temp = ndu[j][r] !== 0 ? ndu[r][j - 1] / ndu[j][r] : 0;
+      ndu[r][j] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    ndu[j][j] = saved;
+  }
+  const n = Math.min(maxOrder, degree);
+  const ders: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(degree + 1).fill(0));
+  for (let j = 0; j <= degree; j++) ders[0][j] = ndu[j][degree];
+  if (n > 0) {
+    const a: number[][] = [new Array<number>(degree + 1).fill(0), new Array<number>(degree + 1).fill(0)];
+    for (let r = 0; r <= degree; r++) {
+      let s1 = 0;
+      let s2 = 1;
+      a[0][0] = 1;
+      for (let k = 1; k <= n; k++) {
+        let d = 0;
+        const rk = r - k;
+        const pk = degree - k;
+        if (r >= k) {
+          a[s2][0] = ndu[pk + 1][rk] !== 0 ? a[s1][0] / ndu[pk + 1][rk] : 0;
+          d = a[s2][0] * ndu[rk][pk];
+        }
+        const j1 = rk >= -1 ? 1 : -rk;
+        const j2 = r - 1 <= pk ? k - 1 : degree - r;
+        for (let j = j1; j <= j2; j++) {
+          a[s2][j] = ndu[pk + 1][rk + j] !== 0 ? (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][rk + j] : 0;
+          d += a[s2][j] * ndu[rk + j][pk];
+        }
+        if (r <= pk) {
+          a[s2][k] = ndu[pk + 1][r] !== 0 ? -a[s1][k - 1] / ndu[pk + 1][r] : 0;
+          d += a[s2][k] * ndu[r][pk];
+        }
+        ders[k][r] = d;
+        const tmp = s1;
+        s1 = s2;
+        s2 = tmp;
+      }
+    }
+    let factor = degree;
+    for (let k = 1; k <= n; k++) {
+      for (let j = 0; j <= degree; j++) ders[k][j] *= factor;
+      factor *= degree - k;
+    }
+  }
+  return ders;
+}
+
 /** Rows follow U and columns follow V. The product of counts is at most 4096. */
 export function sampleSurface(surface: Surface, countU: number, countV: number): SurfaceSample[][] {
   sampleCount(countU);
@@ -1066,7 +1186,7 @@ export function sampleSurface(surface: Surface, countU: number, countV: number):
     return Array.from({ length: countV }, (_, j) => {
       const v = parameterAt(v0, v1, j, countV);
       evInto(u, v, tmp);
-      return { u, v, point: [tmp[0], tmp[1], tmp[2]] };
+      return { u, v, point: clone3(tmp) };
     });
   });
 }

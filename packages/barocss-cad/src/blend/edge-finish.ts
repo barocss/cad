@@ -21,7 +21,7 @@
 // other edges are refused with a typed reason (TANGENT_FACES, RADIUS_EXCEEDS_FACE, RADIUS_EXCEEDS_CURVATURE,
 // NOT_ANALYTIC_PAIR). Every finish must fit on its faces: its contact at most each face's true reach across
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
-import { BrepError, checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepFace, brepInput, brepGeometry, orientSense, checkBrepStrict } from '../brep/brep-core.js';
 import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { isAbortError, reportStageProgress, throwIfCancelled, withOperationDeadline } from '../core/cancel.js';
@@ -41,7 +41,7 @@ import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, len2 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, len2, unitCross, reject3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
@@ -71,6 +71,10 @@ import {
 import { tryPhasedMixedOrSetbackFillet, runFinishBrepEdgesWithFallback } from './edge-finish-phased.js';
 import { filletOpenSheetEdges } from './open-sheet-fillet.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
+
 export { guardTangentEdges, supportsQuarterRimFillet, type FilletContinuity, type FilletCornerMode, type FinishOptions };
 
 /** Default wall-clock budget (ms) for {@link finishBrepEdges} so pathological multi-patch chains refuse cleanly instead of hanging (#5384). */
@@ -79,7 +83,7 @@ export const DEFAULT_FINISH_BUDGET_MS = 12_000;
 export function finishBrepEdges(body: Brep, names: readonly string[], size: number, kind: EdgeFinishKind, id: string, options: FinishOptions = {}): Brep {
   const budgetMs = options.budgetMs ?? DEFAULT_FINISH_BUDGET_MS;
   if (!(typeof budgetMs === 'number' && budgetMs > 0)) {
-    throw new BrepError('INPUT', `PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
+    brepInput(`PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
   }
   const run = (): Brep => {
     if (body.bodies.length > 0 && body.bodies.every(b => b.kind === 'sheet')) {
@@ -93,19 +97,10 @@ export function finishBrepEdges(body: Brep, names: readonly string[], size: numb
       return run();
     } catch (err) {
       if (!isAbortError(err) || deadline.outerAborted()) throw err;
-      throw new BrepError(
-        'GEOMETRY',
-        `CAPABILITY: [FILLET_BUDGET_EXCEEDED] ${kind} of ${+size.toFixed(6)} mm on [${names.join(', ')}] exceeded its ${deadline.budgetMs} ms budget`,
+      brepGeometry(`CAPABILITY: [FILLET_BUDGET_EXCEEDED] ${kind} of ${+size.toFixed(6)} mm on [${names.join(', ')}] exceeded its ${deadline.budgetMs} ms budget`,
         undefined,
         undefined,
-        {
-          diagnosticCode: 'FILLET_BUDGET_EXCEEDED',
-          entityIds: [...names],
-          measured: size,
-          unit: 'mm',
-          recoveryHint: 'Reduce the radius, select fewer edges, or finish interacting edge chains in separate features.',
-          context: { budgetMs: deadline.budgetMs },
-        },
+        makeDiagnostic('FILLET_BUDGET_EXCEEDED', [...names], 'Reduce the radius, select fewer edges, or finish interacting edge chains in separate features.', size, undefined, 'mm', undefined, { budgetMs: deadline.budgetMs }),
       );
     }
   });
@@ -129,7 +124,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       const fs = facesOf(e); if (fs.length !== 2 || !fs.every(on)) continue;
       const p = e.curve.controlPoints, d = sub(p[p.length - 1], p[0]);
       if (e.curve.degree !== 1 || len(cross(unit(d), a)) > 1e-9) continue;
-      const q = sub(p[0], g.c); out.push(subScaled(q, a, dot(q, a)));
+      const q = sub(p[0], g.c); out.push(reject3(q, a));
     }
     return out;
   };
@@ -147,16 +142,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       const namedR = (e!.name !== undefined && Object.prototype.hasOwnProperty.call(rawEdgeRadiiMap, e!.name))
         ? rawEdgeRadiiMap[e!.name]
         : (Object.prototype.hasOwnProperty.call(rawEdgeRadiiMap, e!.id) ? rawEdgeRadiiMap[e!.id] : undefined);
-      if (typeof namedR === 'number' && Number.isFinite(namedR) && namedR > 0) {
+      if (isFiniteNum(namedR) && namedR > 0) {
         const prevR = propagatedSeedRadius.get(e!.id);
         if (prevR !== undefined && Math.abs(prevR - namedR) > 1e-12) {
-          refuseFillet('EDGE_RADII_INVALID', `conflicting per-edge radii (${prevR} mm vs ${namedR} mm) on edge ${e!.name ?? e!.id}.`, {
-            diagnosticCode: 'EDGE_RADII_INVALID',
-            entityIds: [e!.name ?? e!.id],
-            measured: namedR,
-            limit: prevR,
-            unit: 'mm',
-          });
+          refuseFillet('EDGE_RADII_INVALID', `conflicting per-edge radii (${prevR} mm vs ${namedR} mm) on edge ${e!.name ?? e!.id}.`, makeDiagnostic('EDGE_RADII_INVALID', [e!.name ?? e!.id], undefined, namedR, prevR, 'mm'));
         }
         propagatedSeedRadius.set(e!.id, namedR);
       }
@@ -179,13 +168,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
               refuseFillet(
                 'EDGE_RADII_INVALID',
                 `conflicting per-edge radii (${rE} mm vs ${rO} mm) on tangent-continuous edges ${e.name ?? e.id} and ${o.name ?? o.id}.`,
-                {
-                  diagnosticCode: 'EDGE_RADII_INVALID',
-                  entityIds: [e.name ?? e.id, o.name ?? o.id],
-                  measured: rE,
-                  limit: rO,
-                  unit: 'mm',
-                },
+                makeDiagnostic('EDGE_RADII_INVALID', [e.name ?? e.id, o.name ?? o.id], undefined, rE, rO, 'mm'),
               );
             }
           } else {
@@ -211,11 +194,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         refuseFillet(
           'G2_FILLET_UNSUPPORTED_TOPOLOGY',
           `edge ${e.name ?? e.id}: G2 curvature continuity requires a straight edge between two planar faces (never falls back to G1).`,
-          {
-            diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
-            entityIds: [e.name ?? e.id],
-            recoveryHint: 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.',
-          },
+          makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', [e.name ?? e.id], 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.'),
         );
       }
       const edgeFaceIds = new Set(uses.map(u => u.face.id));
@@ -226,14 +205,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           refuseFillet(
             'G2_FILLET_UNSUPPORTED_TOPOLOGY',
             `vertex ${vId} has ${chainHere.length} G2 fillet edges meeting; use corner: "g2" for 3+ edge smooth corner patches.`,
-            {
-              diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
-              entityIds: chainHere.map(x => x.name ?? x.id),
-              measured: chainHere.length,
-              limit: 2,
-              unit: 'count',
-              recoveryHint: 'Use corner: "g2" on 3+ edge corners, or apply G2 continuity to non-intersecting planar edges.',
-            },
+            makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', chainHere.map(x => x.name ?? x.id), 'Use corner: "g2" on 3+ edge corners, or apply G2 continuity to non-intersecting planar edges.', chainHere.length, 2, 'count'),
           );
         }
         const otherFaces = new Set<string>();
@@ -246,14 +218,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           refuseFillet(
             'G2_FILLET_UNSUPPORTED_TOPOLOGY',
             `edge ${e.name ?? e.id}: multi-face termination (${otherFaces.size} end faces at vertex ${vId}) is not supported for G2 continuity.`,
-            {
-              diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
-              entityIds: [e.name ?? e.id],
-              measured: otherFaces.size,
-              limit: 1,
-              unit: 'count',
-              recoveryHint: 'Use tangent/G1 continuity for multi-face edge terminations.',
-            },
+            makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', [e.name ?? e.id], 'Use tangent/G1 continuity for multi-face edge terminations.', otherFaces.size, 1, 'count'),
           );
         }
       }
@@ -293,27 +258,13 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     ? planHalfRingFillet(body, [...chain.values()].map(edge => edge.name ?? edge.id)) : undefined;
   // At the tube radius all inward normals meet the centerline. Beyond it the ball crosses the opposite tube wall.
   if (halfRing && !(size < halfRing.radius - halfRing.roundoff))
-    refuseFillet('CONTACT_LEAVES_FACE', `A complete half-ring rim fillet needs a radius smaller than the ${+halfRing.radius.toPrecision(9)} mm tube radius.`, {
-      diagnosticCode: 'CONTACT_LEAVES_FACE',
-      entityIds: [...chain.values()].map(edge => edge.name ?? edge.id),
-      measured: size,
-      limit: halfRing.radius,
-      unit: 'mm',
-      recoveryHint: `Use a fillet radius smaller than ${+halfRing.radius.toPrecision(9)} mm.`,
-    });
+    refuseFillet('CONTACT_LEAVES_FACE', `A complete half-ring rim fillet needs a radius smaller than the ${+halfRing.radius.toPrecision(9)} mm tube radius.`, makeDiagnostic('CONTACT_LEAVES_FACE', [...chain.values()].map(edge => edge.name ?? edge.id), `Use a fillet radius smaller than ${+halfRing.radius.toPrecision(9)} mm.`, size, halfRing.radius, 'mm'));
   const quarterRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 2
     ? planQuarterSweepRimFillet(body, [...chain.values()].map(edge => edge.name ?? edge.id)) : undefined;
   const fittedHelixRim = kind === 'fillet' && !options.radii && (!options.shape || options.shape.kind === 'circular') && chain.size === 1
     ? planFittedHelixFilletContact(body, chain.values().next().value!) : undefined;
   if (quarterRim && !(size < quarterRim.radius - quarterRim.roundoff))
-    refuseFillet('CONTACT_LEAVES_FACE', `A complete circular Sweep rim fillet needs a radius smaller than the ${+quarterRim.radius.toPrecision(9)} mm tube radius.`, {
-      diagnosticCode: 'CONTACT_LEAVES_FACE',
-      entityIds: [...chain.values()].map(edge => edge.name ?? edge.id),
-      measured: size,
-      limit: quarterRim.radius,
-      unit: 'mm',
-      recoveryHint: `Use a fillet radius smaller than ${+quarterRim.radius.toPrecision(9)} mm.`,
-    });
+    refuseFillet('CONTACT_LEAVES_FACE', `A complete circular Sweep rim fillet needs a radius smaller than the ${+quarterRim.radius.toPrecision(9)} mm tube radius.`, makeDiagnostic('CONTACT_LEAVES_FACE', [...chain.values()].map(edge => edge.name ?? edge.id), `Use a fillet radius smaller than ${+quarterRim.radius.toPrecision(9)} mm.`, size, quarterRim.radius, 'mm'));
   // Capture the original body's scope. Phased passes can use newly generated names.
   if (options.tangentTargets) {
     options.tangentTargets.clear();
@@ -339,7 +290,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // (R10.1, coaxial: the pieces of one circle between the halves of two surfaces of revolution — the same
     // section at every point of it, into each face and out of it, about the circle's axis.)
     if (us.length !== 2 || us.some(u => u.geometry.kind === 'other')) return null;
-    const [E0] = ends(e), axis0 = unit(cross(k.e1, k.e2)), a = axis0.find(x => Math.abs(x) > 1e-9)! > 0 ? axis0 : neg(axis0);
+    const [E0] = ends(e), axis0 = unitCross(k.e1, k.e2), a = axis0.find(x => Math.abs(x) > 1e-9)! > 0 ? axis0 : neg(axis0);
     const radial = dir3(E0.x, k.c), q = (x: number) => Math.round(x * 1e9);
     const sides = intoFaces(e, us, E0.x, E0.out).map(x => [dot(x.w, radial), dot(x.w, a), dot(x.n, radial), dot(x.n, a)].map(q).join(':')).sort();
     return ['coaxial', ...k.c.map(r), r(k.r), ...a.map(q), ...sides].join(',');
@@ -478,11 +429,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const seq = (loop ?? open)!;
     for (let k = 0; k < (loop ? seq.length : seq.length - 1); k++) {
       const a = seq[k], b = seq[(k + 1) % seq.length], v = a.reversed ? a.e.vertices[0] : a.e.vertices[1], end = ends(a.e).find(x => x.v === v)!;
-      if (!cornerOf.has(`${a.e.id}|${b.e.id}`) && !continues(a.e, end).some(x => x.id === b.e.id)) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${a.e.name} and ${b.e.name} meet at a corner with another finished edge; blending three there arrives with R10.3b`, {
-        diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
-        entityIds: [a.e.name ?? a.e.id, b.e.name ?? b.e.id],
-        recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
-      });
+      if (!cornerOf.has(`${a.e.id}|${b.e.id}`) && !continues(a.e, end).some(x => x.id === b.e.id)) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${a.e.name} and ${b.e.name} meet at a corner with another finished edge; blending three there arrives with R10.3b`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [a.e.name ?? a.e.id, b.e.name ?? b.e.id], 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.'));
     }
     // Each end runs past: where the body ends there a convex tool's run is trimmed by the Boolean, a concave one's (it
     // would add material beyond the end) is clipped by the end face's plane; into a wall a concave tool's run adds
@@ -517,9 +464,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           const meet = (atVertex.get(end.v) ?? []).filter(x => !comp.includes(x) && chain.has(x.id));
           if (meet.length) {
             const x = meet[0], shared = facesOf(x).filter(f => facesOf(o.e).includes(f)), ownDir = end === E[0] ? E[0].out : neg(E[1].out);
-            const into = usesOf.get(o.e.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { f: u.face.id, n: nn, w: unit(cross(nn, u.sense === 'forward' ? ownDir : neg(ownDir))) }; });
+            const into = usesOf.get(o.e.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { f: u.face.id, n: nn, w: unitCross(nn, orientSense(ownDir, u.sense)) }; });
             const ex = ends(x), xe = ex.find(q => q.v === end.v)!, sw = into.find(q => q.f === shared[0]), xOwn = xe === ex[0] ? xe.out : neg(xe.out);
-            const xs = usesOf.get(x.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { n: nn, w: unit(cross(nn, u.sense === 'forward' ? xOwn : neg(xOwn))) }; });
+            const xs = usesOf.get(x.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { n: nn, w: unitCross(nn, orientSense(xOwn, u.sense)) }; });
             const across = facesOf(x).find(f => f !== shared[0]);
             // (Planes only for now: the end edge's faces and the other's own face — a rolling-ball tool mitred with a curved
             // face's tool, an oblique groove's rim meeting the plate's end, leaves the analytic Boolean a sliver.)
@@ -552,7 +499,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
                 return len(cross(unit(b.a), ax)) < 1e-9 && Math.abs(b.r - c0.r) < 1e3 * tol && len(cross(sub(b.c, c0.c), ax)) < 1e3 * tol;
               });
               if (!sameCyl) return null;
-              const dEnd = sub(end.x, c0.c), radEnd = subScaled(dEnd, ax, dot(dEnd, ax));
+              const dEnd = sub(end.x, c0.c), radEnd = reject3(dEnd, ax);
               const radUnit = unit(radEnd);
               const kept = addScaled(end.x, end.out, Math.min(epsBase, 0.05 * c0.r));
               const dk = sub(kept, c0.c), inside = dist(dk, scale(ax, dot(dk, ax))) < c0.r;
@@ -822,7 +769,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         const w = -dot(outwardNormal(c0, end.x)!, end.out), run = 1 / Math.max(Math.abs(w), 0.25), seams = seamsOf(c0), a = unit(c0.a);
         // (The tool's end on the cylinder spans, about its axis, from the edge to its section's reach into each face:
         // its setback there and its growth, with a margin.)
-        const angleOf = (q: Point) => { const d = sub(q, c0.c), r0 = subScaled(d, a, dot(d, a)); return r0; }, tangent = sub(E1.x, E0.x), sd = intoFaces(e, uses, end.x, len(tangent) > 0 ? unit(tangent) : end.out);
+        const angleOf = (q: Point) => { const d = sub(q, c0.c), r0 = reject3(d, a); return r0; }, tangent = sub(E1.x, E0.x), sd = intoFaces(e, uses, end.x, len(tangent) > 0 ? unit(tangent) : end.out);
         const halfAngle = Math.acos(clamp(dot(sd[0].w, sd[1].w), -1, 1)) / 2, reachLat = size / Math.max(Math.tan(halfAngle), 1e-3) + size;
         const ref = unit(angleOf(end.x)), side = cross(a, ref), ang = (q: Point) => { const v = angleOf(q); return Math.atan2(dot(v, side), dot(v, ref)); };
         const span = [0, ...sd.flatMap(x => [x.w, x.n, neg(x.n)].map(d => ang(addScaled(end.x, d, reachLat))))], lo = Math.min(...span) - 0.1 * size / c0.r, hi = Math.max(...span) + 0.1 * size / c0.r;
@@ -910,13 +857,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       } else out = booleanAnalytic(out, ring.brep, operation, contact);
     }
     catch (cause) { throw square ? squareRefusal(cause, square) : cause; }
-    if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`, {
-      diagnosticCode: 'CONTACT_LEAVES_FACE',
-      entityIds: ring.report.edges.slice(),
-      measured: size,
-      unit: 'mm',
-      recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
-    });
+    if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`, makeDiagnostic('CONTACT_LEAVES_FACE', ring.report.edges.slice(), 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', size, undefined, 'mm'));
   }
   const singleConvexTool = convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length
     ? convexTools[0] : undefined;
@@ -937,7 +878,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   apply(concaveTools, 'union');
   apply(concaveCorners, 'union');
   if (allowOverflow && cliffPlans.size > 0) {
-    const report = checkBrep(out, { strict: true });
+    const report = checkBrepStrict(out);
     if (!report.valid || out.bodies.length !== body.bodies.length) {
       refuseFillet(
         'RADIUS_EXCEEDS_FACE',
@@ -947,7 +888,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     }
   }
   if (halfRing?.rims.length === 2) {
-    const report = checkBrep(out, { strict: true });
+    const report = checkBrepStrict(out);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0)
       refuseFillet('CONTACT_LEAVES_FACE', 'The two half-ring rim fillets must leave one closed solid.');
   }

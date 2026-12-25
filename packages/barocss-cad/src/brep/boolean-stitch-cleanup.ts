@@ -6,6 +6,10 @@ import { INNER_QUARTERS, curve3, midOf, onCurve, pointOf } from './boolean-geome
 import { SpatialHash3 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
 
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
+
+import { isLineCurve, isForward } from './brep-core.js';
+
 /** A region's boundary length (exact for lines and arcs; 16 chords for general curves). */
 export function regionLength(region: CurveRegion2): number {
   let total = 0;
@@ -47,7 +51,7 @@ export function frozenFaceKeepsLoops(
       // On a cylinder, only axis-aligned generators (degree 1) and cross-section arcs (degree 2, constant axial height)
       // map to exact 1:1 segments; short chords or tilted curves can split during rebuild.
       if (surf.kind === 'cylinder') {
-        if (e.curve.degree === 1 && e.curve.controlPoints.length === 2) {
+        if (isLineCurve(e.curve)) {
           const d = sub(p1, p0), axial = dot(d, surf.a);
           if (dist(d, scale(surf.a, axial)) > Math.max(tol, 1e-9 * surf.r)) return false;
         } else if (e.curve.degree === 2) {
@@ -71,7 +75,7 @@ export function frozenFaceKeepsLoops(
  */
 export function splitTouchingEdges(loops: { edge: string; sense: string; index: number }[][][], edges: { id: string }[], id: string, count: number): void {
   const uses = new Map<number, { piece: number; use: { edge: string; sense: string; index: number } }[]>();
-  loops.forEach((ls, pi) => { for (const ring of ls) for (const u of ring) { const l = uses.get(u.index); if (l) l.push({ piece: pi, use: u }); else uses.set(u.index, [{ piece: pi, use: u }]); } });
+  loops.forEach((ls, pi) => { for (const ring of ls) for (const u of ring) { appendToMapArray(uses, u.index, { piece: pi, use: u }); } });
   const root = Array.from({ length: count }, (_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
   for (const l of uses.values()) if (l.length === 2 && l[0].use.sense !== l[1].use.sense) root[find(l[0].piece)] = find(l[1].piece);
   for (const [edge, incidences] of uses) {
@@ -121,7 +125,7 @@ export function twicePassed(rings: readonly (readonly { index: number; sense: st
   for (let r = 0; r < rings.length; r++) {
     const ring = rings[r];
     for (let i = 0; i < ring.length; i++) {
-      const u = ring[i], v = edgeList[u.index].vertices, vid = u.sense === 'forward' ? v[0] : v[1];
+      const u = ring[i], v = edgeList[u.index].vertices, vid = isForward(u) ? v[0] : v[1];
       if (seen.has(vid)) continue;
       seen.add(vid);
       const pt = vertexPoints.get(vid);

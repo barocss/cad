@@ -1,5 +1,5 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { cardinalBoxOf, type BoxSide, type CardinalBox } from '../brep/cardinal-box.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -9,6 +9,8 @@ import { ExtrudedProfileLimits } from '../features/extruded-profile-solid.js';
 import { booleanPrismatic, brepFromPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Tools } from './part-model.js';
 import type { Point } from '../types.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export { cardinalBoxOf } from '../brep/cardinal-box.js';
 
@@ -50,14 +52,7 @@ export function boxShellWithWalls(stock: PrismaticSolid, brep: Brep, opening: st
     wallNames[axis][side] = name;
   }
   if (ranges.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
-      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
-      entityIds: names.filter((n): n is string => typeof n === 'string' && n !== opening),
-      measured: Math.min(...ranges.map(([low, high]) => high - low)),
-      limit: minimum,
-      unit: 'mm',
-      recoveryHint: 'Reduce the thickness of one or more walls.',
-    });
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names.filter((n): n is string => typeof n === 'string' && n !== opening), 'Reduce the thickness of one or more walls.', Math.min(...ranges.map(([low, high]) => high - low)), minimum, 'mm'));
   if (openedSide.axis !== 2 || openedSide.side !== 1) return reorientedBoxShellWithWalls(stock, brep, box, ranges, opening, walls, openedSide, id, fail);
   const [[x0, x1], [y0, y1], [floor, ceiling]] = ranges;
   const corners: XY[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -72,7 +67,7 @@ export function boxShellWithWalls(stock: PrismaticSolid, brep: Brep, opening: st
     { z: floor, regions, tag: `${id}.in.${wallNames[2][0]}` }, { z: ceiling, regions, tag: `${id}.ceiling` },
   ] }, 'difference');
   const result = brepFromPrismatic(solid, { id });
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid || report.counts.faces !== 11 || report.counts.loops !== 12 || report.topology[0]?.genus !== 0)
     return fail('GEOMETRY', 'Per-face Shell could not retain five exact walls and one top opening.');
   return { solid, brep: result };
@@ -112,7 +107,7 @@ function checkNamedBoxStock(stock: PrismaticSolid, box: CardinalBox, names: read
 export function closedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, walls: Readonly<Record<string, unknown>>,
   id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
   const box = cardinalBoxOf(source);
-  if (!box || !checkBrep(source, { strict: true }).valid)
+  if (!box || !checkBrepStrict(source).valid)
     return fail('CAPABILITY', 'Closed per-face Shell needs one strict exact cardinal box.');
   const names = source.faces.map(face => face.name);
   if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
@@ -132,20 +127,13 @@ export function closedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, wal
     cavity[axis][side] += side === 0 ? thickness : -thickness;
   }
   if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
-      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
-      entityIds: names,
-      measured: Math.min(...cavity.map(([low, high]) => high - low)),
-      limit: minimum,
-      unit: 'mm',
-      recoveryHint: 'Reduce the thickness of one or more walls.',
-    });
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names, 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
   checkNamedBoxStock(stock, box, supports, fail);
 
   const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
   const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
   const brep = brepFromPrismatic(solid, { id });
-  const report = checkBrep(brep, { strict: true }), counts = report.counts;
+  const report = checkBrepStrict(brep), counts = report.counts;
   if (!report.valid || counts.bodies !== 1 || counts.shells !== 2 || counts.faces !== 12 || counts.loops !== 12
     || counts.coedges !== 48 || counts.edges !== 24 || counts.vertices !== 16
     || report.topology.length !== 1 || report.topology[0].genus !== 0 || !brep.coedges.every(use => use.pcurve))
@@ -171,7 +159,7 @@ function matchesBoxSupport(face: Brep['faces'][number], axis: number, boundary: 
   const geometry = faceGeometry(face);
   return geometry.kind === 'plane' && geometry.o[axis] === boundary
     && geometry.n.every((value, i) => value === (i === axis ? normal : 0))
-    && face.surface.kind === 'surface'
+    && isNurbsFace(face)
     && face.surface.controlPoints.every(row => row.every(point => point[axis] === boundary));
 }
 
@@ -181,7 +169,7 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
   walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
   const four = openings.length === 4, label = four ? 'Four-opening' : 'Three-opening';
   const box = cardinalBoxOf(source);
-  if (!box || !checkBrep(source, { strict: true }).valid)
+  if (!box || !checkBrepStrict(source).valid)
     return fail('CAPABILITY', `${label} per-face Shell needs one strict exact cardinal box.`);
   const names = source.faces.map(face => face.name);
   if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
@@ -196,11 +184,7 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
     return fail('REFERENCE', `${label} per-face Shell needs one thickness for each of the ${four ? 'two' : 'three'} kept faces.`);
   const keptAxes = kept.map(face => box.sides.get(face.id)!.axis);
   if (four && keptAxes[0] === keptAxes[1])
-    return fail('CAPABILITY', '[SHELL_DISCONNECTED] Four-opening per-face Shell would leave two opposite retained walls disconnected.', {
-      diagnosticCode: 'SHELL_DISCONNECTED',
-      entityIds: [...openings],
-      recoveryHint: 'Choose the openings so the two retained walls meet.',
-    });
+    return fail('CAPABILITY', '[SHELL_DISCONNECTED] Four-opening per-face Shell would leave two opposite retained walls disconnected.', makeDiagnostic('SHELL_DISCONNECTED', [...openings], 'Choose the openings so the two retained walls meet.'));
   const throughAxis = four ? ([0, 1, 2] as const).find(axis => !keptAxes.includes(axis)) : undefined;
 
   const supports = box.ranges.map(() => ['', '']), cavity = box.ranges.map(pair => [...pair]);
@@ -215,20 +199,13 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
     cavity[axis][side] += side === 0 ? thickness : -thickness;
   }
   if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
-      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
-      entityIds: names,
-      measured: Math.min(...cavity.map(([low, high]) => high - low)),
-      limit: minimum,
-      unit: 'mm',
-      recoveryHint: 'Reduce the thickness of one or more walls.',
-    });
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names, 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
   checkNamedBoxStock(stock, box, supports, fail);
 
   const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
   const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
   const brep = brepFromPrismatic(solid, { id });
-  const report = checkBrep(brep, { strict: true }), counts = report.counts;
+  const report = checkBrepStrict(brep), counts = report.counts;
   // World-Z slabs split a channel across more coplanar patches when its through axis is horizontal.
   const [faces, edges, vertices] = four ? (throughAxis === 2 ? [8, 18, 12] : [10, 22, 14])
     : oppositeAxis === undefined ? [11, 25, 16] : oppositeAxis === 2 ? [10, 24, 16] : [14, 32, 20];
@@ -257,7 +234,7 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
 export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep, openings: readonly [string, string],
   walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
   const box = cardinalBoxOf(source);
-  if (!box || !checkBrep(source, { strict: true }).valid)
+  if (!box || !checkBrepStrict(source).valid)
     return fail('CAPABILITY', 'Two-opening per-face Shell needs one strict exact cardinal box.');
   const names = source.faces.map(face => face.name);
   if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
@@ -284,14 +261,7 @@ export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep,
     cavity[side.axis][side.side] += side.side === 0 ? thickness : -thickness;
   }
   if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', {
-      diagnosticCode: 'SHELL_BOX_NO_CAVITY',
-      entityIds: names.filter((n): n is string => typeof n === 'string' && !openings.includes(n)),
-      measured: Math.min(...cavity.map(([low, high]) => high - low)),
-      limit: minimum,
-      unit: 'mm',
-      recoveryHint: 'Reduce the thickness of one or more walls.',
-    });
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names.filter((n): n is string => typeof n === 'string' && !openings.includes(n)), 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
   checkNamedBoxStock(stock, box, supports, fail);
   // Keep every previously admitted top pair on its original producer, including its native bytes.
   if (top < 0)
@@ -308,7 +278,7 @@ export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep,
 function checkTwoOpeningBoxShell(brep: Brep, source: Brep, box: CardinalBox, cavity: readonly (readonly number[])[],
   openings: readonly [string, string], rim: { readonly primary: string; readonly secondary?: string; readonly tube: boolean },
   id: string, fail: Tools['fail']): void {
-  const { tube } = rim, report = checkBrep(brep, { strict: true });
+  const { tube } = rim, report = checkBrepStrict(brep);
   const counts = report.counts;
   if (!report.valid || counts.bodies !== 1 || counts.shells !== 1 || counts.faces !== (tube ? 10 : 12) || counts.loops !== 12
     || counts.coedges !== (tube ? 48 : 56) || counts.edges !== (tube ? 24 : 28) || counts.vertices !== (tube ? 16 : 18)
@@ -422,7 +392,7 @@ function reorientedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, box: C
   // Its cavity has precisely these same five inset supports and the original open support.
   const innerNames = names.map(pair => pair.map(name => name === opening ? name : `${id}.in.${name}`));
   const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   const counts = report.counts, byName = new Map(result.faces.map(face => [face.name, face]));
   const openingFace = byName.get(opening);
   const loopKinds = openingFace?.loops.map(loop => result.loops.find(candidate => candidate.id === loop)?.kind);
@@ -436,7 +406,7 @@ function reorientedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, box: C
     const geometry = faceGeometry(face);
     if (geometry.kind !== 'plane' || geometry.n[axis] !== normal || geometry.o[axis] !== boundary
       || !geometry.n.every((value, i) => i === axis || value === 0)
-      || face.surface.kind !== 'surface' || !face.surface.controlPoints.every(row => row.every(point => point[axis] === boundary)))
+      || !isNurbsFace(face) || !face.surface.controlPoints.every(row => row.every(point => point[axis] === boundary)))
       return fail('GEOMETRY', 'Per-face Shell moved an original wall or its exact interior support.');
   };
   for (const original of source.faces) {

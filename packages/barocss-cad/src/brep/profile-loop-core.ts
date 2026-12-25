@@ -1,6 +1,6 @@
 import type { Curve, Point, Surface, XY } from '../types.js';
-import { evaluateCurve, evaluateSurface } from '../core/math.js';
-import { dist as d3, dist2, clamp } from '../core/vec3.js';
+import { evaluateCurve, evaluateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { dist as d3, dist2, clamp, clone3 } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import {
   evaluateNurbs2D1,
@@ -550,16 +550,9 @@ function checkSimple(loop: readonly ProfileSegment[], tol: number) {
 
 /** Exact rational quadratic NURBS for an arc, spans ≤ 90°; degree-1 for a line; exact XY NURBS lifted to Z. */
 export function segmentCurve(s: ProfileSegment, z: number, id: string): Curve {
-  if (s.kind === 'line') return { kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [[s.start[0], s.start[1], z], [s.end[0], s.end[1], z]], weights: [1, 1] };
+  if (s.kind === 'line') return makeCurve(id, 1, [0, 0, 1, 1], [[s.start[0], s.start[1], z], [s.end[0], s.end[1], z]], [1, 1]);
   if (s.kind === 'nurbs') {
-    return {
-      kind: 'curve',
-      id,
-      degree: s.degree,
-      knots: [...s.knots],
-      controlPoints: s.controlPoints.map(p => [p[0], p[1], z] as Point),
-      weights: [...s.weights],
-    };
+    return makeCurve(id, s.degree, [...s.knots], s.controlPoints.map(p => [p[0], p[1], z] as Point), [...s.weights]);
   }
   const spans = Math.max(1, Math.ceil(Math.abs(s.sweep) / (Math.PI / 2) - 1e-12));
   const dt = s.sweep / spans, w = Math.cos(Math.abs(dt) / 2);
@@ -575,19 +568,18 @@ export function segmentCurve(s: ProfileSegment, z: number, id: string): Curve {
     if (k < spans - 1) knots.push((k + 1) / spans, (k + 1) / spans);
   }
   knots.push(1, 1, 1);
-  return { kind: 'curve', id, degree: 2, knots, controlPoints: cp, weights: wt };
+  return makeCurve(id, 2, knots, cp, wt);
 }
 
 export function extrudedSurface(curve: Curve, z0: number, z1: number, id: string): Surface {
-  return { kind: 'surface', id, degreeU: curve.degree, degreeV: 1, knotsU: [...curve.knots], knotsV: [0, 0, 1, 1],
-    controlPoints: curve.controlPoints.map(p => [[p[0], p[1], z0], [p[0], p[1], z1]]), weights: curve.weights.map(w => [w, w]) };
+  return makeSurface(id, curve.degree, 1, [...curve.knots], [0, 0, 1, 1], curve.controlPoints.map(p => [[p[0], p[1], z0], [p[0], p[1], z1]]), curve.weights.map(w => [w, w]));
 }
 
 export function capSurface(bounds: { min: XY; max: XY }, z: number, id: string, up: boolean): Surface {
   const [x0, y0] = bounds.min, [x1, y1] = bounds.max;
   // U along X, V along Y; swap for the bottom so the parametric normal points outward (−Z).
   const grid: Point[][] = up ? [[[x0, y0, z], [x0, y1, z]], [[x1, y0, z], [x1, y1, z]]] : [[[x0, y0, z], [x1, y0, z]], [[x0, y1, z], [x1, y1, z]]];
-  return { kind: 'surface', id, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: grid, weights: [[1, 1], [1, 1]] };
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], grid, [[1, 1], [1, 1]]);
 }
 
 export interface ExtrudedProfileSolidOptions { readonly id: string; readonly height: number; readonly from?: number }
@@ -606,7 +598,7 @@ export function buildExtrudedProfileSolid(profile: ProfileLoop, options: Extrude
     edges.push({ id: `${id}_e${i}b`, vertexIds: [`${id}_v${i}b`, `${id}_v${next(i)}b`], curve: segmentCurve(s, z0, `${id}_c${i}b`), role: 'bottom', segment: i });
     edges.push({ id: `${id}_e${i}t`, vertexIds: [`${id}_v${i}t`, `${id}_v${next(i)}t`], curve: segmentCurve(s, z1, `${id}_c${i}t`), role: 'top', segment: i });
     edges.push({ id: `${id}_e${i}v`, vertexIds: [`${id}_v${i}b`, `${id}_v${i}t`], role: 'vertical', segment: i,
-      curve: { kind: 'curve', id: `${id}_c${i}v`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [[s.start[0], s.start[1], z0], [s.start[0], s.start[1], z1]], weights: [1, 1] } });
+      curve: makeCurve(`${id}_c${i}v`, 1, [0, 0, 1, 1], [[s.start[0], s.start[1], z0], [s.start[0], s.start[1], z1]], [1, 1]) });
   });
   faces.push({ id: `${id}_f_bottom`, role: 'bottom', segment: null, kind: 'plane', surface: capSurface(profile.bounds, z0, `${id}_s_bottom`, false), outwardNormal: [0, 0, -1],
     loop: segs.map((_, i) => ({ edgeId: `${id}_e${n - 1 - i}b`, sense: 'reversed' as const })) });
@@ -738,7 +730,7 @@ function earClip(ring: readonly XY[]): [number, number, number][] {
       v.splice(best, 1);
     }
   }
-  if (v.length === 3 && area2(ring[v[0]], ring[v[1]], ring[v[2]]) > 1e-12) out.push([v[0], v[1], v[2]]);
+  if (v.length === 3 && area2(ring[v[0]], ring[v[1]], ring[v[2]]) > 1e-12) out.push(clone3(v));
   return out;
 }
 

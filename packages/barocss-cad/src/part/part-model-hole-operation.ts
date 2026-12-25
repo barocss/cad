@@ -1,4 +1,4 @@
-import { checkBrep } from '../brep/brep-core.js';
+import { checkBrep, checkBrepStrict } from '../brep/brep-core.js';
 import { nonManifoldContactDiagnostic } from '../brep/boolean-geometry.js';
 import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
 import { expectOf } from './part-expect.js';
@@ -7,7 +7,7 @@ import { locateInRegion, segDistance, type XY } from '../brep/curved-arrangement
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import type { Point } from '../types.js';
-import { add, cross, dot, unit, addScaled, dotSub, neg } from '../core/vec3.js';
+import { add, cross, dot, unit, addScaled, dotSub, neg, unitCross, dot2 } from '../core/vec3.js';
 import {
   analyzeHoleExitAcrossTargets,
   buildHoleSeatCutter,
@@ -107,7 +107,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
     if (ob.bodies.length > brepOf(src, at).bodies.length) {
       fail('PARAMETER', `[HOLE_SIZE] the hole splits the solid into ${ob.bodies.length} disconnected pieces`);
     }
-    const rep = checkBrep(ob, { strict: true });
+    const rep = checkBrepStrict(ob);
     if (!rep.valid) {
       const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
       if (fatal) fail('GEOMETRY', `hole produced an invalid solid: ${fatal}`, nonManifoldContactDiagnostic('tangent-surface-self-touch'));
@@ -290,7 +290,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
           const local: XY = axis === 'y' ? [c[1], c[0]] : c;
           const P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
           axisOrigin = [
-            P[0] * local[0] + P[1] * local[1],
+            dot2(P, local),
             P[3] * local[0] + P[4] * local[1],
             P[6] * local[0] + P[7] * local[1],
           ];
@@ -374,8 +374,8 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       const drillSpan = Math.max(10, sMaxAll - sMinAll);
       const pad = Math.max(2, 0.1 * drillSpan);
       // Ensure right-handed orthonormal frame (uAxis, wAxis, drillDir)
-      const wAxis = unit(cross(drillDir, uAxis));
-      const uOrtho = unit(cross(wAxis, drillDir));
+      const wAxis = unitCross(drillDir, uAxis);
+      const uOrtho = unitCross(wAxis, drillDir);
       // For flat fromObject, only add a 0.5 mm coplanar-clearing lead-in when behind sStart is outside all target solids;
       // if fromObject sits inside solid material, start strictly at sStart to avoid a 0.5 mm overcut (#3984).
       let flatFromBackPad = 0.5;
@@ -475,7 +475,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
           steps.push({ op: 'difference', solid: farSeatSolid });
         }
         const curBrep = cur.kind === 'brep' ? cur.brep : brepOf({ solid: cur }, `${at}_chk_${pi}`);
-        const rep = checkBrep(curBrep, { strict: true });
+        const rep = checkBrepStrict(curBrep);
         if (!rep.valid) fail('GEOMETRY', `hole produced an invalid solid: ${rep.issues[0] ?? 'checkBrep failed'}`);
         checkHoleBody(p, cur);
         return buildHolePart(p, cur, steps, holeAxis, at, targetMeta);

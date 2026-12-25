@@ -1,10 +1,12 @@
 import { curveD1Evaluator } from '../core/derivatives.js';
 import { gauss } from '../core/quadrature.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, unitCross } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { Brep } from './brep-core.js';
 import { sphericalHalfTurnFrame } from './sphere-cone-seams.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { brepEdgeMaps, senseSign, isNurbsFace } from './brep-core.js';
 
 type Edge = Brep['edges'][number];
 type Sphere = NonNullable<ReturnType<typeof sphericalHalfTurnFrame>>;
@@ -53,12 +55,10 @@ export function sphericalTrimAreas(brep: Brep): ReadonlyMap<string, number> {
   const candidates = brep.faces.filter(({ surface, loops }) => surface.kind === 'surface'
     && surface.degreeU === 2 && surface.degreeV === 2 && surface.controlPoints.length === 5 && loops.length === 1);
   if (!candidates.length) return areas;
-  const loops = indexById(brep.loops);
-  const uses = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const { loops, coedges: uses, edges } = brepEdgeMaps(brep);
   const vertices = indexFieldById(brep.vertices, 'point');
   for (const face of candidates) {
-    if (face.surface.kind !== 'surface') continue;
+    if (!isNurbsFace(face)) continue;
     const circle = sphericalHalfTurnFrame(face.surface), loop = loops.get(face.loops[0]);
     if (!circle || loop?.kind !== 'outer' || loop.face !== face.id || loop.coedges.length < 3 || loop.coedges.length > 4) continue;
     const arcs: LoopArc[] = [];
@@ -77,8 +77,8 @@ export function sphericalTrimAreas(brep: Brep): ReadonlyMap<string, number> {
     if (arcs.length !== loop.coedges.length || arcs.at(-1)!.to !== arcs[0].from || new Set(arcs.map(a => a.from)).size !== arcs.length) continue;
     const rim = arcs.map(({ arc, reversed }) => reversed ? arc.end : arc.start);
     const pole = unit(rim.reduce((sum, point) => add(sum, point), ZERO_POINT));
-    const planes = rim.map((point, i) => unit(cross(point, rim[(i + 1) % rim.length])));
-    const side = circle.orientation * (face.sense === 'forward' ? 1 : -1);
+    const planes = rim.map((point, i) => unitCross(point, rim[(i + 1) % rim.length]));
+    const side = circle.orientation * (senseSign(face.sense));
     if (arcs.some(({ arc }) => arc.poles.some(point =>
       dot(circle.inside, point) < -1e-9 * circle.radius || dot(pole, point) < circle.radius / 2))
       || planes.some(plane => side * dot(plane, pole) <= 1e-9

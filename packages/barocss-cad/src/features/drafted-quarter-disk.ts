@@ -1,10 +1,12 @@
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, isNurbsFace, checkBrepStrict, brepOuterLoop, brepSolidBody } from '../brep/brep-core.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { retainDraftBaseEndpoints } from './draft-base-endpoints.js';
 import { capSurface, segmentCurve, type ProfileSegment, type XY } from './extruded-profile-solid.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 const LINE = [0, 0, 1, 1], QUADRATIC = [0, 0, 0, 1, 1, 1];
 type Use = BrepLoopInput['uses'][number];
@@ -113,10 +115,7 @@ export function draftRadialSector(profile: readonly ProfileSegment[], names: rea
 
   // The cone meets each radial wall in the same parabola measured along that wall's local ray.
   const xMid = (radius + q) / 2, zMid = h * radius / (radius + q), offset = slope * zMid;
-  const parabola = (key: string, j: number, middle: Point): Curve => ({
-    kind: 'curve', id: key, degree: 2, knots: QUADRATIC, weights: [1, 1, 1],
-    controlPoints: [points['b' + j], middle, points['t' + j]],
-  });
+  const parabola = (key: string, j: number, middle: Point): Curve => (makeCurve(key, 2, QUADRATIC, [points['b' + j], middle, points['t' + j]], [1, 1, 1]));
   edge('se0', 'b0', 't0', lastWall, firstWall);
   edge('se1', 'b1', 't1', firstWall, firstCone, parabola('se1', 1, [xMid, offset, zMid]));
   edge('se2', 'b2', 't2', firstCone, secondCone);
@@ -124,26 +123,19 @@ export function draftRadialSector(profile: readonly ProfileSegment[], names: rea
 
   // The wider angular end contains the two exact parabolas throughout the extrusion.
   const supportRadius = d < 0 ? r : radius, supportArcs = d < 0 ? topArcs : bottomArcs;
-  const cone = (key: string, curve: Curve): Surface => ({
-    kind: 'surface', id: key, degreeU: curve.degree, degreeV: 1, knotsU: curve.knots, knotsV: LINE,
-    controlPoints: curve.controlPoints.map(([x, y]) => [
+  const cone = (key: string, curve: Curve): Surface => (makeSurface(key, curve.degree, 1, curve.knots, LINE, curve.controlPoints.map(([x, y]) => [
       [x * (radius / supportRadius), y * (radius / supportRadius), 0],
       [x * (r / supportRadius), y * (r / supportRadius), h],
-    ]),
-    weights: curve.weights.map(weight => [weight, weight]),
-  });
+    ]), curve.weights.map(weight => [weight, weight])));
   const lo = Math.min(0, corner), hi = Math.max(radius, q);
-  const wall = (key: string, controlPoints: Point[][]): Surface => ({
-    kind: 'surface', id: key, degreeU: 1, degreeV: 1, knotsU: LINE, knotsV: LINE,
-    controlPoints, weights: [[1, 1], [1, 1]],
-  });
+  const wall = (key: string, controlPoints: Point[][]): Surface => (makeSurface(key, 1, 1, LINE, LINE, controlPoints, [[1, 1], [1, 1]]));
   const surfaces = [
     wall('first-wall', [[[lo, 0, 0], [lo, d, h]], [[hi, 0, 0], [hi, d, h]]]),
     cone('first-cone', supportArcs[0]), cone('second-cone', supportArcs[1]),
     wall('last-wall', [[lastWallPoint(hi, 0, 0), lastWallPoint(hi, d, h)], [lastWallPoint(lo, 0, 0), lastWallPoint(lo, d, h)]]),
   ];
   const face = (name: string, surface: Surface, uses: Use[]): BrepFaceInput => ({
-    id: surface.id, name, surface, sense: 'forward', loops: [{ kind: 'outer', uses }],
+    id: surface.id, name, surface, sense: 'forward', loops: [brepOuterLoop(uses)],
   });
   const faces = sides.map((name, j) => face(name, surfaces[j], [
     use('be' + j), use('se' + (j + 1) % 4), reverse('te' + j), reverse('se' + j),
@@ -160,7 +152,7 @@ export function draftRadialSector(profile: readonly ProfileSegment[], names: rea
     [use('te0'), use('te1'), use('te2'), use('te3')]));
   const local = buildBrep({ source: { family: 'drafted-extrusion', id },
     vertices: Object.entries(points).map(([key, point]) => ({ id: key, point })), edges,
-    bodies: [{ id: id + '_body', kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
+    bodies: [brepSolidBody(id + '_body', [{ id: 's', closed: true, faces }])] });
   const placed = transformBrep(local, { matrix: [x, -y, 0, y, x, 0, 0, 0, 1], offset: [cx, cy, z0] });
   const brep = cardinal && quadrant ? placed : retainDraftBaseEndpoints(placed, new Map([
     ['b0', [cx, cy, z0]], ['b1', [ax, ay, z0]], ['b3', [bx, by, z0]],
@@ -168,9 +160,9 @@ export function draftRadialSector(profile: readonly ProfileSegment[], names: rea
   const inRange = (point: Point) => point.every(value => Math.abs(value) <= CadNumericPolicy.coordinateAbs);
   if (!brep.vertices.every(vertex => inRange(vertex.point))
     || !brep.edges.every(edge => edge.curve.controlPoints.every(inRange))
-    || !brep.faces.every(face => face.surface.kind === 'surface' && face.surface.controlPoints.every(row => row.every(inRange))))
+    || !brep.faces.every(face => isNurbsFace(face) && face.surface.controlPoints.every(row => row.every(inRange))))
     fail(`the drafted ${profileName} exceeds the ±10000 mm modeling coordinate range`);
-  const report = checkBrep(brep, { strict: true });
+  const report = checkBrepStrict(brep);
   if (!report.valid) fail(`the drafted ${profileName} is invalid: ${report.issues[0]}`);
   return brep;
 }

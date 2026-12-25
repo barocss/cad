@@ -10,14 +10,14 @@
  *    curvature folds (`OFFSET_FOLDS`), vertex/neighbor conflicts (`DRAFT_TOPOLOGY_CHANGE`), and bad neutral/pull bounds.
  */
 import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
-import { buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepEdge, type BrepFace, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepEdge, type BrepFace, type BrepFaceInput, isLineCurve, lineCurve, flipSense, isSingleClosedSolid, brepEdgeMaps, isNurbsFace, isForward, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { add, cardinalOrthonormalBasis as pullBasis, cross, dot, len, scale, sub, unit, wrapPi, dist, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dot, len, scale, sub, unit, wrapPi, dist, addScaled, subScaled, dotSub, dist2, clamp, neg, cross2, lenSq, reject3, addScaled2 } from '../core/vec3.js';
 import { chainCurve, intersectPatches, type IntersectionChain, type Patch } from '../intersect/surface-intersection.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, evaluateNurbs2D1, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, restrictNurbs2Interval, reverseNurbs2, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
@@ -25,6 +25,8 @@ import { segmentCurve, type ProfileSegment, type XY } from './extruded-profile-s
 import { checkNurbsOffsetFolds, evaluateNurbs2D2, fitCompanionOffsetOnSameBasis, fitDraftedNurbsSegment, validateAndOffsetCurveLoop, validateNurbsCurveSmooth2D, validateSectionRegionWithNurbs } from './nurbs-draft.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 type Fail = (
   code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
@@ -121,7 +123,7 @@ function curve3DToSegment2D(
   const [t0, t1] = curveDomain(curve);
   const pA = to2(evaluateCurve(curve, forward ? t0 : t1));
   const pB = to2(evaluateCurve(curve, forward ? t1 : t0));
-  if (curve.degree === 1 && curve.controlPoints.length === 2) {
+  if (isLineCurve(curve)) {
     return { kind: 'line', start: pA, end: pB, length: dist2(pB, pA) };
   }
   const circ = circleOf(curve);
@@ -197,21 +199,14 @@ function fit3DIntersectionCurve(
   // If chord deviation is already linear within `tolMM`, emit a crisp 2-pole linear edge.
   let maxLineDev = 0;
   const chord = sub(pEnd3, pStart3);
-  const chordL2 = dot(chord, chord);
+  const chordL2 = lenSq(chord);
   for (let i = 1; i + 1 < rawPts.length; i++) {
     const frac = chordL2 > 1e-18 ? dotSub(rawPts[i], pStart3, chord) / chordL2 : 0;
     const proj = addScaled(pStart3, chord, clamp(frac, 0, 1));
     maxLineDev = Math.max(maxLineDev, dist(rawPts[i], proj));
   }
   if (maxLineDev <= tolMM * 0.25) {
-    return {
-      kind: 'curve',
-      id,
-      degree: 1,
-      knots: [0, 0, 1, 1],
-      controlPoints: [pStart3, pEnd3],
-      weights: [1, 1],
-    };
+    return lineCurve(id, pStart3, pEnd3);
   }
   // Global cubic B-spline interpolation through chords `[pStart3 .. pEnd3]`.
   const m = rawPts.length - 1;
@@ -288,14 +283,7 @@ function fit3DIntersectionCurve(
     else if (i === n - 1) cps.push(pEnd3);
     else cps.push([cx[i], cy[i], cz[i]]);
   }
-  return {
-    kind: 'curve',
-    id,
-    degree: p,
-    knots,
-    controlPoints: cps,
-    weights: new Array(n).fill(1),
-  };
+  return makeCurve(id, p, knots, cps, new Array(n).fill(1));
 }
 
 function safeId(raw: string): string {
@@ -308,16 +296,7 @@ function makeRuledSurfaceFrom2DCurves(
   cBot: Curve,
   cTop: Curve,
 ): Surface {
-  const surface: Surface = {
-    kind: 'surface',
-    id: safeId(id),
-    degreeU: cBot.degree,
-    degreeV: 1,
-    knotsU: [...cBot.knots],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: cBot.controlPoints.map((p, i) => [p, cTop.controlPoints[i]]),
-    weights: cBot.weights.map((w, i) => [w, cTop.weights[i]]),
-  };
+  const surface: Surface = makeSurface(safeId(id), cBot.degree, 1, [...cBot.knots], [0, 0, 1, 1], cBot.controlPoints.map((p, i) => [p, cTop.controlPoints[i]]), cBot.weights.map((w, i) => [w, cTop.weights[i]]));
   validateSurface(surface);
   return surface;
 }
@@ -427,7 +406,7 @@ function makeConeExtendedPatch(
     const pt = ptAt(a, v);
     const du2X = -r * sa * spanA, du2Y = r * ca * spanA;
     const du = addScaled(scale(e1, du2X), e2, du2Y);
-    const dv = addScaled(add(scale(e1, dr * ca), scale(e2, dr * sa)), d, ds);
+    const dv = addScaled(addScaled(scale(e1, dr * ca), e2, dr * sa), d, ds);
     out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
     out[3] = du[0]; out[4] = du[1]; out[5] = du[2];
     out[6] = dv[0]; out[7] = dv[1]; out[8] = dv[2];
@@ -465,16 +444,8 @@ function widenRuledSurfaceForOpenTrim(
   };
   const [u0, u1] = nurbs2Domain(baseBot2);
   if (uMinKeep >= u0 - 1e-12 && uMaxKeep <= u1 + 1e-12) {
-    const cB: Curve = {
-      kind: 'curve', id: `${id}_ub`, degree: baseBot2.degree, knots: [...baseBot2.knots],
-      controlPoints: baseBot2.controlPoints.map(p => to3(p[0], p[1], sBot)),
-      weights: nurbs2Weights(baseBot2),
-    };
-    const cT: Curve = {
-      kind: 'curve', id: `${id}_ut`, degree: baseTop2.degree, knots: [...baseTop2.knots],
-      controlPoints: baseTop2.controlPoints.map(p => to3(p[0], p[1], sTop)),
-      weights: nurbs2Weights(baseTop2),
-    };
+    const cB: Curve = makeCurve(`${id}_ub`, baseBot2.degree, [...baseBot2.knots], baseBot2.controlPoints.map(p => to3(p[0], p[1], sBot)), nurbs2Weights(baseBot2));
+    const cT: Curve = makeCurve(`${id}_ut`, baseTop2.degree, [...baseTop2.knots], baseTop2.controlPoints.map(p => to3(p[0], p[1], sTop)), nurbs2Weights(baseTop2));
     return makeRuledSurfaceFrom2DCurves(id, cB, cT);
   }
   const b0 = evaluateNurbs2D1(baseBot2, u0), b1 = evaluateNurbs2D1(baseBot2, u1);
@@ -526,16 +497,8 @@ function widenRuledSurfaceForOpenTrim(
     const allB = [...leftB, ...baseBot2.controlPoints, ...rightB];
     const allT = [...leftT, ...baseTop2.controlPoints, ...rightT];
     const allW = [...leftW, ...wArr, ...rightW];
-    const cBExact: Curve = {
-      kind: 'curve', id: `${id}_eb`, degree: deg, knots: normKnots,
-      controlPoints: allB.map(p => to3(p[0], p[1], sBot)),
-      weights: allW,
-    };
-    const cTExact: Curve = {
-      kind: 'curve', id: `${id}_et`, degree: deg, knots: normKnots,
-      controlPoints: allT.map(p => to3(p[0], p[1], sTop)),
-      weights: allW,
-    };
+    const cBExact: Curve = makeCurve(`${id}_eb`, deg, normKnots, allB.map(p => to3(p[0], p[1], sBot)), allW);
+    const cTExact: Curve = makeCurve(`${id}_et`, deg, normKnots, allT.map(p => to3(p[0], p[1], sTop)), allW);
     return makeRuledSurfaceFrom2DCurves(id, cBExact, cTExact);
   }
   const evalBot = (s: number): XY => s < u0
@@ -611,16 +574,7 @@ function widenRuledSurfaceForOpenTrim(
   const sampleTops = greville.map(g => evalTop(sLo + g * (sHi - sLo)));
   const cpB = solveGrid(sampleBots), cpT = solveGrid(sampleTops);
   const wOnes = new Array(actualN).fill(1);
-  const surface: Surface = {
-    kind: 'surface',
-    id,
-    degreeU: deg,
-    degreeV: 1,
-    knotsU: knots,
-    knotsV: [0, 0, 1, 1],
-    controlPoints: cpB.map((p, i) => [to3(p[0], p[1], sBot), to3(cpT[i][0], cpT[i][1], sTop)]),
-    weights: wOnes.map(() => [1, 1]),
-  };
+  const surface: Surface = makeSurface(id, deg, 1, knots, [0, 0, 1, 1], cpB.map((p, i) => [to3(p[0], p[1], sBot), to3(cpT[i][0], cpT[i][1], sTop)]), wOnes.map(() => [1, 1]));
   validateSurface(surface);
   return surface;
 }
@@ -647,7 +601,7 @@ export function draftTangentCurvedWallGroup(
   fail: Fail,
 ): Brep | undefined {
   const id = safeId(rawId);
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
+  if (!isSingleClosedSolid(brep)) {
     return undefined;
   }
   const [e1, e2, d] = pullBasis(pullDir);
@@ -666,7 +620,7 @@ export function draftTangentCurvedWallGroup(
   const resolvedByInput: BrepFace[] = [];
   for (const req of names) {
     const matches = brep.faces.filter(f => f.name === req || (f.name ?? '').split('#')[0] === req);
-    if (!matches.length) fail('REFERENCE', `no face named ${req} on the target body`, { diagnosticCode: 'DRAFT_FACE_MISSING', entityIds: [req] });
+    if (!matches.length) fail('REFERENCE', `no face named ${req} on the target body`, makeDiagnostic('DRAFT_FACE_MISSING', [req]));
     for (const m of matches) {
       selectedIds.add(m.id);
       resolvedByInput.push(m);
@@ -692,7 +646,7 @@ export function draftTangentCurvedWallGroup(
 
   // Verify every selected face is strictly perpendicular to `d` over its entire interior domain (sampling within smooth spans away from C0 knots).
   for (const f of resolvedByInput) {
-    if (f.surface.kind !== 'surface') return undefined;
+    if (!isNurbsFace(f)) return undefined;
     const uniqueU = [...new Set(f.surface.knotsU)].sort((a, b) => a - b);
     const uniqueV = [...new Set(f.surface.knotsV)].sort((a, b) => a - b);
     const uSamples: number[] = [];
@@ -711,13 +665,7 @@ export function draftTangentCurvedWallGroup(
         const cr = cross(d1.du, d1.dv);
         const l = len(cr);
         if (l > 1e-12 && Math.abs(dot(cr, d) / l) > 1e-5) {
-          fail('CAPABILITY', `Face ${f.name ?? f.id} is not square to the pull direction.`, {
-            diagnosticCode: 'DRAFT_NON_SQUARE_PULL',
-            entityIds: [f.name ?? f.id],
-            measured: Math.acos(Math.min(1, Math.abs(dot(cr, d) / l))) * 180 / Math.PI,
-            limit: 90,
-            unit: 'deg',
-          });
+          fail('CAPABILITY', `Face ${f.name ?? f.id} is not square to the pull direction.`, makeDiagnostic('DRAFT_NON_SQUARE_PULL', [f.name ?? f.id], undefined, Math.acos(Math.min(1, Math.abs(dot(cr, d) / l))) * 180 / Math.PI, 90, 'deg'));
         }
       }
     }
@@ -725,20 +673,14 @@ export function draftTangentCurvedWallGroup(
 
   const resolvedNeutral = neutralS ?? sMin;
   if (!Number.isFinite(resolvedNeutral) || resolvedNeutral < sMin - 1e-6 * H || resolvedNeutral > sMax + 1e-6 * H) {
-    fail('SELECTION', `The Draft neutral plane (${+resolvedNeutral.toPrecision(6)} mm) must lie within the original caps [${+sMin.toPrecision(6)}, ${+sMax.toPrecision(6)}] mm.`, {
-      diagnosticCode: 'DRAFT_NEUTRAL_RANGE',
-      measured: resolvedNeutral,
-      unit: 'mm',
-    });
+    fail('SELECTION', `The Draft neutral plane (${+resolvedNeutral.toPrecision(6)} mm) must lie within the original caps [${+sMin.toPrecision(6)}, ${+sMax.toPrecision(6)}] mm.`, makeDiagnostic('DRAFT_NEUTRAL_RANGE', undefined, undefined, resolvedNeutral, undefined, 'mm'));
   }
 
   const slope = Math.tan(angleRad);
   const dBot = (sMin - resolvedNeutral) * slope;
   const dTop = (sMax - resolvedNeutral) * slope;
 
-  const coedgeById = indexById(brep.coedges);
-  const loopById = indexById(brep.loops);
-  const edgeById = indexById(brep.edges);
+  const { coedges: coedgeById, loops: loopById, edges: edgeById } = brepEdgeMaps(brep);
   const facesByEdge = new Map<string, BrepFace[]>();
   for (const f of brep.faces) {
     for (const lid of f.loops) {
@@ -763,8 +705,8 @@ export function draftTangentCurvedWallGroup(
 
   // Anchor 2D coordinate system on s=0 projection of first cap vertex for optimal numerical conditioning.
   const firstV = brep.vertices[0]?.point ?? [0, 0, 0];
-  const o3: Point = subScaled(firstV, d, dot(firstV, d));
-  const to3 = (x: number, y: number, s: number): Point => addScaled(add(o3, add(scale(e1, x), scale(e2, y))), d, s);
+  const o3: Point = reject3(firstV, d);
+  const to3 = (x: number, y: number, s: number): Point => addScaled(add(o3, addScaled(scale(e1, x), e2, y)), d, s);
 
   // Extract outer & inner loops from `botCap` normalized to CCW (+d view).
   const extractedLoops: { isHole: boolean; outSign: 1 | -1; items: ExtractedLoopSeg[] }[] = [];
@@ -778,7 +720,7 @@ export function draftTangentCurvedWallGroup(
       const incident = (facesByEdge.get(edge.id) ?? []).filter(f => f.id !== botCap.id);
       if (incident.length !== 1) return undefined;
       const sideFace = incident[0];
-      const seg = curve3DToSegment2D(edge.curve, ce.sense === 'forward', e1, e2, o3, sizeScale);
+      const seg = curve3DToSegment2D(edge.curve, isForward(ce), e1, e2, o3, sizeScale);
       areaSum += segEndpointsAndTangents(seg).signedAreaContrib;
       rawItems.push({
         seg,
@@ -820,24 +762,14 @@ export function draftTangentCurvedWallGroup(
         fail(
           'GEOMETRY',
           `Selected wall ${curr.selected ? curr.faceName : next.faceName} meets ${curr.selected ? next.faceName : curr.faceName} tangentially along (${+jointPt3[0].toFixed(4)}, ${+jointPt3[1].toFixed(4)}, ${+jointPt3[2].toFixed(4)}); invalid partial tangent-chain selection.`,
-          {
-            diagnosticCode: 'DRAFT_INVALID_CHAIN_TRANSITION',
-            entityIds: [curr.faceName, next.faceName],
-            location: jointPt3,
-            recoveryHint: 'Select the complete G1 tangent chain of connected faces before applying Draft.',
-          },
+          makeDiagnostic('DRAFT_INVALID_CHAIN_TRANSITION', [curr.faceName, next.faceName], 'Select the complete G1 tangent chain of connected faces before applying Draft.', undefined, undefined, undefined, jointPt3),
         );
       }
       if (curr.selected && next.selected && !isTangent && (curr.seg.kind === 'nurbs' || next.seg.kind === 'nurbs' || (curr.seg.kind === 'arc' && next.seg.kind === 'arc'))) {
         fail(
           'GEOMETRY',
           `The transition between ${curr.faceName} and ${next.faceName} at (${+jointPt3[0].toFixed(4)}, ${+jointPt3[1].toFixed(4)}, ${+jointPt3[2].toFixed(4)}) is not tangent.`,
-          {
-            diagnosticCode: 'DRAFT_INVALID_CHAIN_TRANSITION',
-            entityIds: [curr.faceName, next.faceName],
-            location: jointPt3,
-            recoveryHint: 'Ensure G1 tangent continuity between curved walls in the chain.',
-          },
+          makeDiagnostic('DRAFT_INVALID_CHAIN_TRANSITION', [curr.faceName, next.faceName], 'Ensure G1 tangent continuity between curved walls in the chain.', undefined, undefined, undefined, jointPt3),
         );
       }
     }
@@ -863,45 +795,17 @@ export function draftTangentCurvedWallGroup(
 
   const toCurve3 = (seg: ProfileSegment, n2: NurbsCurve2 | null, sVal: number, cid: string): Curve => {
     if (n2) {
-      return {
-        kind: 'curve',
-        id: cid,
-        degree: n2.degree,
-        knots: [...n2.knots],
-        controlPoints: n2.controlPoints.map(p => to3(p[0], p[1], sVal)),
-        weights: nurbs2Weights(n2),
-      };
+      return makeCurve(cid, n2.degree, [...n2.knots], n2.controlPoints.map(p => to3(p[0], p[1], sVal)), nurbs2Weights(n2));
     }
     if (seg.kind === 'line') {
-      return {
-        kind: 'curve',
-        id: cid,
-        degree: 1,
-        knots: [0, 0, 1, 1],
-        controlPoints: [to3(seg.start[0], seg.start[1], sVal), to3(seg.end[0], seg.end[1], sVal)],
-        weights: [1, 1],
-      };
+      return makeCurve(cid, 1, [0, 0, 1, 1], [to3(seg.start[0], seg.start[1], sVal), to3(seg.end[0], seg.end[1], sVal)], [1, 1]);
     }
     if (seg.kind === 'arc') {
       const localC = segmentCurve(seg, 0, cid);
-      return {
-        kind: 'curve',
-        id: cid,
-        degree: localC.degree,
-        knots: [...localC.knots],
-        controlPoints: localC.controlPoints.map(p => to3(p[0], p[1], sVal)),
-        weights: [...localC.weights],
-      };
+      return makeCurve(cid, localC.degree, [...localC.knots], localC.controlPoints.map(p => to3(p[0], p[1], sVal)), [...localC.weights]);
     }
     const c2: NurbsCurve2 = { degree: seg.degree, knots: seg.knots, controlPoints: seg.controlPoints, weights: seg.weights };
-    return {
-      kind: 'curve',
-      id: cid,
-      degree: c2.degree,
-      knots: [...c2.knots],
-      controlPoints: c2.controlPoints.map(p => to3(p[0], p[1], sVal)),
-      weights: nurbs2Weights(c2),
-    };
+    return makeCurve(cid, c2.degree, [...c2.knots], c2.controlPoints.map(p => to3(p[0], p[1], sVal)), nurbs2Weights(c2));
   };
 
   for (let li = 0; li < extractedLoops.length; li++) {
@@ -929,14 +833,7 @@ export function draftTangentCurvedWallGroup(
         const cTop3 = toCurve3(tSeg, pair ? pair[1] : null, sMax, `${id}_l${li}_tc${i}`);
         const pStartBot = to3(bSeg.start[0], bSeg.start[1], sMin);
         const pStartTop = to3(tSeg.start[0], tSeg.start[1], sMax);
-        const seamCurve: Curve = {
-          kind: 'curve',
-          id: `${id}_l${li}_sc${i}`,
-          degree: 1,
-          knots: [0, 0, 1, 1],
-          controlPoints: [pStartBot, pStartTop],
-          weights: [1, 1],
-        };
+        const seamCurve: Curve = makeCurve(`${id}_l${li}_sc${i}`, 1, [0, 0, 1, 1], [pStartBot, pStartTop], [1, 1]);
         const outN2 = offsetRes.startOutNormals[i];
         const outW3 = addScaled(scale(e1, outN2[0]), e2, outN2[1]);
         const surface = makeRuledSurfaceFrom2DCurves(`${id}_l${li}_s${i}`, cBot3, cTop3);
@@ -1019,9 +916,9 @@ export function draftTangentCurvedWallGroup(
         const segT: ProfileSegment = { kind: 'line', start: pT0, end: pT1, length: s.length };
         const uPad = marginDist / Math.max(1e-6, s.length);
         const exB0: XY = [pB0[0] - marginDist * dir[0], pB0[1] - marginDist * dir[1]];
-        const exB1: XY = [pB1[0] + marginDist * dir[0], pB1[1] + marginDist * dir[1]];
+        const exB1: XY = addScaled2(pB1, dir, marginDist);
         const exT0: XY = [pT0[0] - marginDist * dir[0], pT0[1] - marginDist * dir[1]];
-        const exT1: XY = [pT1[0] + marginDist * dir[0], pT1[1] + marginDist * dir[1]];
+        const exT1: XY = addScaled2(pT1, dir, marginDist);
         const extSurf = makeRuledSurfaceFrom2DCurves(
           `${id}_ext_w${itemIdx}`,
           toCurve3({ kind: 'line', start: exB0, end: exB1, length: s.length + 2 * marginDist }, null, sMin, `${id}_elb_w${itemIdx}`),
@@ -1054,13 +951,7 @@ export function draftTangentCurvedWallGroup(
         for (const delta of [dB, dT]) {
           const r = s.radius - loop.outSign * delta * arcSign;
           if (!(r > 1e-4 * s.radius && r > tol)) {
-            fail('GEOMETRY', `[OFFSET_FOLDS] curved wall ${item.faceName} collapses at draft offset.`, {
-              diagnosticCode: 'OFFSET_FOLDS',
-              entityIds: [item.faceName],
-              measured: r,
-              limit: Math.max(1e-4 * s.radius, tol),
-              unit: 'mm',
-            });
+            fail('GEOMETRY', `[OFFSET_FOLDS] curved wall ${item.faceName} collapses at draft offset.`, makeDiagnostic('OFFSET_FOLDS', [item.faceName], undefined, r, Math.max(1e-4 * s.radius, tol), 'mm'));
           }
         }
         const rB = s.radius - loop.outSign * dB * arcSign;
@@ -1157,10 +1048,7 @@ export function draftTangentCurvedWallGroup(
       } else {
         // Multi-span high curvature open NURBS wall: refuse split ambiguity unless full-loop; wait — combine into degree 3 16-pole approximation if within tolerance, else split pieces!
         // Note: most CAD NURBS wall edges fit in <= 16 poles on 1 piece; if > 1 piece, fail with actionable tolerance note.
-        fail('CAPABILITY', `Curved spline wall ${item.faceName} requires internal patch splitting along an open sharp boundary; split the spline first or select the closed chain.`, {
-          diagnosticCode: 'APPROX_TOLERANCE_NOT_MET',
-          entityIds: [item.faceName],
-        });
+        fail('CAPABILITY', `Curved spline wall ${item.faceName} requires internal patch splitting along an open sharp boundary; split the spline first or select the closed chain.`, makeDiagnostic('APPROX_TOLERANCE_NOT_MET', [item.faceName]));
       }
       const cBot3 = toCurve3(s, botN2, sMin, `${id}_ob_w${itemIdx}`);
       const cTop3 = toCurve3(s, topN2, sMax, `${id}_ot_w${itemIdx}`);
@@ -1201,7 +1089,7 @@ export function draftTangentCurvedWallGroup(
 
       if (!mA.baseItem.selected && !mB.baseItem.selected) {
         const b3 = to3(jointXYOrig[0], jointXYOrig[1], sMin), t3 = to3(jointXYOrig[0], jointXYOrig[1], sMax);
-        const sCurve: Curve = { kind: 'curve', id: `${id}_l${li}_j${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [b3, t3], weights: [1, 1] };
+        const sCurve: Curve = makeCurve(`${id}_l${li}_j${i}`, 1, [0, 0, 1, 1], [b3, t3], [1, 1]);
         trims.push({ endBotParamA: 1, endTopParamA: 1, startBotParamB: 0, startTopParamB: 0, botPt3: b3, topPt3: t3, botPt2: jointXYOrig, topPt2: jointXYOrig, seamCurve3: sCurve });
         continue;
       }
@@ -1210,7 +1098,7 @@ export function draftTangentCurvedWallGroup(
         const intersect2D = (a: Extract<ProfileSegment, { kind: 'line' }>, b: Extract<ProfileSegment, { kind: 'line' }>): XY => {
           const da = unit2(a.end[0] - a.start[0], a.end[1] - a.start[1]);
           const db = unit2(b.end[0] - b.start[0], b.end[1] - b.start[1]);
-          const det = da[0] * db[1] - da[1] * db[0];
+          const det = cross2(da, db);
           if (Math.abs(det) <= 1e-12) return onParallel(a, b);
           const rx = b.start[0] - a.end[0], ry = b.start[1] - a.end[1];
           const s = (rx * db[1] - ry * db[0]) / det;
@@ -1223,7 +1111,7 @@ export function draftTangentCurvedWallGroup(
         const uATop = 1 + dot2(t2, (mA.topFull as Extract<ProfileSegment, { kind: 'line' }>).end, mA.extLineDir!) / mA.extLineLen!;
         const uBBot = dot2(b2, (mB.botFull as Extract<ProfileSegment, { kind: 'line' }>).start, mB.extLineDir!) / mB.extLineLen!;
         const uBTop = dot2(t2, (mB.topFull as Extract<ProfileSegment, { kind: 'line' }>).start, mB.extLineDir!) / mB.extLineLen!;
-        const sCurve: Curve = { kind: 'curve', id: `${id}_l${li}_j${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [b3, t3], weights: [1, 1] };
+        const sCurve: Curve = makeCurve(`${id}_l${li}_j${i}`, 1, [0, 0, 1, 1], [b3, t3], [1, 1]);
         trims.push({ endBotParamA: uABot, endTopParamA: uATop, startBotParamB: uBBot, startTopParamB: uBTop, botPt3: b3, topPt3: t3, botPt2: b2, topPt2: t2, seamCurve3: sCurve });
       };
 
@@ -1237,7 +1125,7 @@ export function draftTangentCurvedWallGroup(
         const b2: XY = [jointXYOrig[0] - dBot * nOut[0], jointXYOrig[1] - dBot * nOut[1]];
         const t2: XY = [jointXYOrig[0] - dTop * nOut[0], jointXYOrig[1] - dTop * nOut[1]];
         const b3 = to3(b2[0], b2[1], sMin), t3 = to3(t2[0], t2[1], sMax);
-        const sCurve: Curve = { kind: 'curve', id: `${id}_l${li}_j${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [b3, t3], weights: [1, 1] };
+        const sCurve: Curve = makeCurve(`${id}_l${li}_j${i}`, 1, [0, 0, 1, 1], [b3, t3], [1, 1]);
         trims.push({ endBotParamA: 1, endTopParamA: 1, startBotParamB: 0, startTopParamB: 0, botPt3: b3, topPt3: t3, botPt2: b2, topPt2: t2, seamCurve3: sCurve });
         continue;
       }
@@ -1266,12 +1154,7 @@ export function draftTangentCurvedWallGroup(
         .sort((a, b) => a.dist - b.dist)[0];
 
       if (!nearChain || nearChain.dist > Math.max(5e-3 * sizeScale, 5e-3)) {
-        fail('GEOMETRY', `Selected wall ${mA.baseItem.faceName} fails to maintain a valid intersection seam with ${mB.baseItem.faceName}.`, {
-          diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-          entityIds: [mA.baseItem.faceName, mB.baseItem.faceName],
-          location: neutralPt3D,
-          recoveryHint: 'Reduce the draft angle or adjust neutral plane so adjacent walls intersect cleanly across the full height.',
-        });
+        fail('GEOMETRY', `Selected wall ${mA.baseItem.faceName} fails to maintain a valid intersection seam with ${mB.baseItem.faceName}.`, makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [mA.baseItem.faceName, mB.baseItem.faceName], 'Reduce the draft angle or adjust neutral plane so adjacent walls intersect cleanly across the full height.', undefined, undefined, undefined, neutralPt3D));
       }
 
       // Orient chain strictly from v = 0 (bottom sMin) -> v = 1 (top sMax).
@@ -1286,11 +1169,7 @@ export function draftTangentCurvedWallGroup(
       } : ch;
 
       if (orderedChain.uvA[0][1] > 1e-3 || orderedChain.uvA[orderedChain.uvA.length - 1][1] < 1 - 1e-3) {
-        fail('GEOMETRY', `Draft intersection seam between ${mA.baseItem.faceName} and ${mB.baseItem.faceName} terminates prematurely before reaching the caps (vertex conflict).`, {
-          diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-          entityIds: [mA.baseItem.faceName, mB.baseItem.faceName],
-          location: orderedChain.points[0],
-        });
+        fail('GEOMETRY', `Draft intersection seam between ${mA.baseItem.faceName} and ${mB.baseItem.faceName} terminates prematurely before reaching the caps (vertex conflict).`, makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [mA.baseItem.faceName, mB.baseItem.faceName], undefined, undefined, undefined, undefined, orderedChain.points[0]));
       }
 
       // Refine 1D exact u-parameters at `v = 0` and `v = 1` on both patches via 2D damped Gauss-Newton.
@@ -1322,13 +1201,7 @@ export function draftTangentCurvedWallGroup(
         const p3 = mA.patch.at([uA, v]);
         const err = dist(p3, mB.patch.at([uB, v]));
         if (err > Math.max(1e-4 * sizeScale, 1e-4)) {
-          fail('GEOMETRY', `Drafted wall ${mA.baseItem.faceName} fails to intersect ${mB.baseItem.faceName} at the cap.`, {
-            diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-            entityIds: [mA.baseItem.faceName, mB.baseItem.faceName],
-            measured: err,
-            limit: Math.max(1e-4 * sizeScale, 1e-4),
-            unit: 'mm',
-          });
+          fail('GEOMETRY', `Drafted wall ${mA.baseItem.faceName} fails to intersect ${mB.baseItem.faceName} at the cap.`, makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [mA.baseItem.faceName, mB.baseItem.faceName], undefined, err, Math.max(1e-4 * sizeScale, 1e-4), 'mm'));
         }
         return { uA, uB, p3 };
       };
@@ -1379,14 +1252,7 @@ export function draftTangentCurvedWallGroup(
       const uStartTop = trimPrev.startTopParamB, uEndTop = trimNext.endTopParamA;
       const uMinSpan = Math.min(uEndBot - uStartBot, uEndTop - uStartTop);
       if (!(uMinSpan > 1e-5)) {
-        fail('GEOMETRY', `vertex conflict: adjacent wall ${m.baseItem.faceName} collapses or flips across the drafted intersection.`, {
-          diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-          entityIds: [m.baseItem.faceName],
-          measured: uMinSpan,
-          limit: 1e-5,
-          unit: 'ratio',
-          location: trimPrev.topPt3,
-        });
+        fail('GEOMETRY', `vertex conflict: adjacent wall ${m.baseItem.faceName} collapses or flips across the drafted intersection.`, makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [m.baseItem.faceName], undefined, uMinSpan, 1e-5, 'ratio', trimPrev.topPt3));
       }
 
       const uLoAll = Math.min(0, uStartBot, uStartTop);
@@ -1417,14 +1283,10 @@ export function draftTangentCurvedWallGroup(
           start: [Math.cos(aLo), Math.sin(aLo)], end: [Math.cos(aHi), Math.sin(aHi)],
           startAngle: aLo, sweep: envSw, length: Math.abs(envSw),
         }, 0, `${id}_uarc_${i}`);
-        surf = {
-          kind: 'surface', id: `${id}_l${li}_sf${i}`, degreeU: unitArc.degree, degreeV: 1, knotsU: unitArc.knots, knotsV: [0, 0, 1, 1],
-          controlPoints: unitArc.controlPoints.map(([ux, uy]) => [
+        surf = makeSurface(`${id}_l${li}_sf${i}`, unitArc.degree, 1, unitArc.knots, [0, 0, 1, 1], unitArc.controlPoints.map(([ux, uy]) => [
             to3(arcB.center[0] + ux * arcB.radius, arcB.center[1] + uy * arcB.radius, sMin),
             to3(arcT.center[0] + ux * arcT.radius, arcT.center[1] + uy * arcT.radius, sMax),
-          ]),
-          weights: unitArc.weights.map(w => [w, w]),
-        };
+          ]), unitArc.weights.map(w => [w, w]));
         validateSurface(surf);
       } else {
         surf = widenRuledSurfaceForOpenTrim(
@@ -1574,7 +1436,7 @@ export function draftTangentCurvedWallGroup(
   const orient = (uses: { edge: string; sense: 'forward' | 'reversed' }[], outward: Point) =>
     dot(loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense }))), outward) >= 0
       ? uses
-      : uses.slice().reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
+      : uses.slice().reverse().map(u => ({ edge: u.edge, sense: (flipSense(u.sense)) as 'forward' | 'reversed' }));
   const senseFor = (surf: Surface, outward: Point): 'forward' | 'reversed' =>
     dot(surfaceNormalAtCentre(surf), outward) >= 0 ? 'forward' : 'reversed';
 
@@ -1605,16 +1467,16 @@ export function draftTangentCurvedWallGroup(
       const w = sl.walls[k];
       const uses: { edge: string; sense: 'forward' | 'reversed' }[] = !sl.isHole
         ? [
-            { edge: `${prefix}be${k}`, sense: 'forward' },
-            { edge: `${prefix}se${next(k)}`, sense: 'forward' },
-            { edge: `${prefix}te${k}`, sense: 'reversed' },
-            { edge: `${prefix}se${k}`, sense: 'reversed' },
+            brepUse(`${prefix}be${k}`, 'forward'),
+            brepUse(`${prefix}se${next(k)}`, 'forward'),
+            brepUse(`${prefix}te${k}`, 'reversed'),
+            brepUse(`${prefix}se${k}`, 'reversed'),
           ]
         : [
-            { edge: `${prefix}se${k}`, sense: 'forward' },
-            { edge: `${prefix}te${k}`, sense: 'forward' },
-            { edge: `${prefix}se${next(k)}`, sense: 'reversed' },
-            { edge: `${prefix}be${k}`, sense: 'reversed' },
+            brepUse(`${prefix}se${k}`, 'forward'),
+            brepUse(`${prefix}te${k}`, 'forward'),
+            brepUse(`${prefix}se${next(k)}`, 'reversed'),
+            brepUse(`${prefix}be${k}`, 'reversed'),
           ];
       faces.push({
         id: `${prefix}f${k}`,
@@ -1622,17 +1484,17 @@ export function draftTangentCurvedWallGroup(
         surface: w.surface,
         sense: w.sense,
         ...(w.analytic ? { analytic: w.analytic } : {}),
-        loops: [{ kind: 'outer', uses }],
+        loops: [brepOuterLoop(uses)],
       });
     }
     const bOut = neg(d), bIn = d;
     botLoopUses.push({
       isHole: sl.isHole,
-      uses: orient(sl.walls.map((_, k) => ({ edge: `${prefix}be${k}`, sense: 'forward' as const })), sl.isHole ? bIn : bOut),
+      uses: orient(sl.walls.map((_, k) => (brepUse(`${prefix}be${k}`, 'forward'))), sl.isHole ? bIn : bOut),
     });
     topLoopUses.push({
       isHole: sl.isHole,
-      uses: orient(sl.walls.map((_, k) => ({ edge: `${prefix}te${k}`, sense: 'forward' as const })), sl.isHole ? bOut : bIn),
+      uses: orient(sl.walls.map((_, k) => (brepUse(`${prefix}te${k}`, 'forward'))), sl.isHole ? bOut : bIn),
     });
   }
 
@@ -1643,19 +1505,10 @@ export function draftTangentCurvedWallGroup(
     [topCap, sMax, d, topLoopUses] as const,
   ]) {
     const capId = `${id}_${sVal === sMin ? 'botCap' : 'topCap'}`;
-    const surface: Surface = {
-      kind: 'surface',
-      id: capId,
-      degreeU: 1,
-      degreeV: 1,
-      knotsU: [0, 0, 1, 1],
-      knotsV: [0, 0, 1, 1],
-      controlPoints: [
+    const surface: Surface = makeSurface(capId, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [
         [to3(x0, y0, sVal), to3(x0, y1, sVal)],
         [to3(x1, y0, sVal), to3(x1, y1, sVal)],
-      ],
-      weights: [[1, 1], [1, 1]],
-    };
+      ], [[1, 1], [1, 1]]);
     faces.push({
       id: capId,
       name: capFace.name,
@@ -1676,12 +1529,12 @@ export function draftTangentCurvedWallGroup(
     source: { family: 'draft', id },
     vertices,
     edges,
-    bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }],
+    bodies: [brepSolidBody(`${id}_body`, [{ id: 's', closed: true, faces }])],
   });
 
   const named = assignBrepEdgeNamesInOrder(rawBrep);
 
-  const report = checkBrep(named, { strict: true });
+  const report = checkBrepStrict(named);
   if (!report.valid) {
     fail('GEOMETRY', `The drafted solid is invalid: ${report.issues[0]}`, { diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE' });
   }

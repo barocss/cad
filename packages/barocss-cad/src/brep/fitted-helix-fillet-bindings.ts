@@ -1,17 +1,17 @@
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { curveDomain, surfaceDomain, makeCurve } from '../core/math.js';
 import { add, dist, len, sub } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { booleanAnalyticTraced } from './analytic-boolean.js';
-import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
+import { checkBrep, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { affinePlaneInverse } from './affine-plane-binding.js';
 import { measureBrepEdgeContinuity } from './edge-continuity.js';
 import { finiteRuledContactChart } from './finite-ruled-contact.js';
 import { fitNearbyBlendPcurve } from './fitted-helix-blend-pcurve.js';
 import { fitFittedHelixWallPcurve } from './fitted-helix-wall-pcurve.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 type Trace = ReturnType<typeof booleanAnalyticTraced>;
 interface FittedHelixFilletContact { readonly wall: BrepFace; readonly cap: BrepFace }
@@ -25,7 +25,7 @@ export function planFittedHelixFilletContact(stock: Brep, edge: BrepEdge): Fitte
     if (use.edge !== edge.id) continue;
     const loop = stock.loops.find(candidate => candidate.id === use.loop);
     const wall = loop && stock.faces.find(face => face.id === loop.face);
-    if (!wall || wall.surface.kind !== 'surface' || wall.surface.degreeV !== 5) continue;
+    if (!wall || !isNurbsFace(wall) || wall.surface.degreeV !== 5) continue;
     const rim = finiteRuledContactChart(stock, wall)?.rims.find(candidate => candidate.edge === edge);
     if (rim) return { wall, cap: rim.cap };
   }
@@ -51,7 +51,7 @@ function blendBoundary(edge: Curve, source: Curve, t0: number, t1: number, surfa
   if (!equal(edge.knots, knots) || edge.controlPoints.length !== piece.controlPoints.length) return;
   if (!edge.controlPoints.slice(1, -1).every((p, i) => equal(p, piece.controlPoints[i + 1]))) return;
   const u = domain.u[matchingRows[0] === 0 ? 0 : 1];
-  const pcurve: Curve = { kind: 'curve', id: 'pcurve', degree: 1, knots: [a, a, b, b], controlPoints: [[u, t0, 0], [u, t1, 0]], weights: [1, 1] };
+  const pcurve: Curve = makeCurve('pcurve', 1, [a, a, b, b], [[u, t0, 0], [u, t1, 0]], [1, 1]);
   const last = edge.controlPoints.length - 1;
   const motion = [dist(edge.controlPoints[0], piece.controlPoints[0]), dist(edge.controlPoints[last], piece.controlPoints[last])];
   return { pcurve, u, native: { ...piece, id: edge.id, knots }, motion };
@@ -78,8 +78,7 @@ function sourceFace(trace: Trace, face: BrepFace, operand: 0 | 1): string | unde
 function edgeUses(brep: Brep) {
   const byEdge = new Map<string, BrepCoedge[]>(), owner = indexFieldById(brep.loops, 'face');
   for (const use of brep.coedges) {
-    const list = byEdge.get(use.edge);
-    if (list) list.push(use); else byEdge.set(use.edge, [use]);
+    appendToMapArray(byEdge, use.edge, use);
   }
   return { byEdge, owner, faces: indexById(brep.faces) };
 }
@@ -122,7 +121,7 @@ export function bindFittedHelixFilletContacts(trace: Trace, tool: Brep, plan: Fi
     const blendIndex = faces.findIndex(face => face && sourceFace(trace, face, 1) === oldBlend.id);
     if (blendIndex < 0) continue;
     const blend = faces[blendIndex], stock = faces[1 - blendIndex];
-    if (blend?.surface.kind !== 'surface' || oldBlend.surface.kind !== 'surface' || blend.sense === oldBlend.sense
+    if (blend?.surface.kind !== 'surface' || !isNurbsFace(oldBlend) || blend.sense === oldBlend.sense
       || !sameSurfaceChart(blend.surface, oldBlend.surface) || stock?.surface.kind !== 'surface') continue;
     const support = sourceFace(trace, stock, 0);
     if (support !== plan.wall.id && support !== plan.cap.id) continue;
@@ -166,5 +165,5 @@ export function bindFittedHelixFilletContacts(trace: Trace, tool: Brep, plan: Fi
   }
   if (!staged.size) return brep;
   const result = applyBindings(brep, staged, native);
-  return checkBrep(result, { strict: true }).valid ? result : brep;
+  return checkBrepStrict(result).valid ? result : brep;
 }

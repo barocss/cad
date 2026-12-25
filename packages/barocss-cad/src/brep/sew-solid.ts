@@ -4,16 +4,16 @@
 // faces are turned to agree along their edges and outward. The faces keep their exact surfaces; an
 // edge's curve is the first of its two faces' boundary curves (the other lies on it within the
 // tolerance). Surfaces trimmed inside their domain, and gaps wider than the tolerance, do not sew.
-import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, isNurbsFace, isForward, brepOuterLoop, brepSolidBody } from './brep-core.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
-import { bindSymmetricMate, indexById } from '../core/kernel-ssot-utils.js';
+import { bindSymmetricMate, indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { dist, clamp } from '../core/vec3.js';
-import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
+import { dist, clamp, cross2 } from '../core/vec3.js';
+import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError, makeDiagnostic } from '../core/barocss-error.js';
 
 /** This module's refusal (R7.3a batch 2: the SewError class folded, D279): a BarocssError, `details.source` 'sew'. */
 export const sewError = (message: string, diagnostic?: KernelDiagnostic) => kernelRefusal('sew', 'SEW', message, undefined, diagnostic) as KernelError & { readonly code: 'SEW' };
@@ -94,15 +94,7 @@ function weld(corners: Corners, p: Point): number {
     }
   }
   if (uncertain !== undefined) {
-    throw sewError('the natural-line corner gap is numerically indeterminate at the sew tolerance', {
-      diagnosticCode: 'SEW_INDETERMINATE_CORNER',
-      measured: uncertain.gap,
-      limit: tol,
-      unit: 'mm',
-      location: p,
-      recoveryHint: 'Check the authored gap. Use coincident corners for an exact join, or choose a tolerance that explicitly resolves the gap.',
-      context: { classification: 'indeterminate', boundary: 'natural-linear-corner', gapLowerMM: uncertain.lower, gapUpperMM: uncertain.upper },
-    });
+    throw sewError('the natural-line corner gap is numerically indeterminate at the sew tolerance', makeDiagnostic('SEW_INDETERMINATE_CORNER', undefined, 'Check the authored gap. Use coincident corners for an exact join, or choose a tolerance that explicitly resolves the gap.', uncertain.gap, tol, 'mm', p, { classification: 'indeterminate', boundary: 'natural-linear-corner', gapLowerMM: uncertain.lower, gapUpperMM: uncertain.upper }));
   }
   if (found >= 0) return found;
   const key = `${cx},${cy},${cz}`, list = cells.get(key);
@@ -133,7 +125,7 @@ function sampledVolume(s: Surface): number {
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) v += tetra(P[i][j], P[i + 1][j], P[i + 1][j + 1]) + tetra(P[i][j], P[i + 1][j + 1], P[i][j + 1]);
   return v;
 }
-const tetra = (a: Point, b: Point, c: Point) => (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+const tetra = (a: Point, b: Point, c: Point) => (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (cross2(b, c))) / 6;
 /**
  * Whether side i runs as its edge's curve does: the pair's first side unless it is reversed; its mate
  * when they run the same way and the first is not reversed, or the other way and it is.
@@ -167,8 +159,7 @@ function pairSides(
   const byCorners = new Map<string, number[]>();
   for (let i = 0; i < sides.length; i++) {
     const key = `${Math.min(sides[i].from, sides[i].to)}-${Math.max(sides[i].from, sides[i].to)}`;
-    const list = byCorners.get(key);
-    if (list) list.push(i); else byCorners.set(key, [i]);
+    appendToMapArray(byCorners, key, i);
   }
   for (let i = 0; i < sides.length; i++) {
     if (mate[i] >= 0) continue;
@@ -200,15 +191,7 @@ function pairSides(
   }
   if ((!allowOpenShell && open > 0) || (allowOpenShell && matchedPairs === 0 && open > 0)) {
     const surfaceIndices = [...openFaces].sort((x, y) => x - y);
-    throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${surfaceIndices.join(', ')})`, {
-      diagnosticCode: 'SEW_UNMATCHED_EDGES',
-      entityIds: surfaceIndices.map(index => `surface:${index}`),
-      measured: open,
-      limit: 0,
-      unit: 'count',
-      recoveryHint: 'Check the gap between the unmatched surfaces and adjust the sew tolerance.',
-      context: { unmatchedEdgeCount: open, matchedPairs, surfaceIndices, toleranceMM: tol, allowOpenShell },
-    });
+    throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${surfaceIndices.join(', ')})`, makeDiagnostic('SEW_UNMATCHED_EDGES', surfaceIndices.map(index => `surface:${index}`), 'Check the gap between the unmatched surfaces and adjust the sew tolerance.', open, 0, 'count', undefined, { unmatchedEdgeCount: open, matchedPairs, surfaceIndices, toleranceMM: tol, allowOpenShell }));
   }
   return { mate, same, maxGap, openCount: open, matchedPairs };
 }
@@ -341,7 +324,7 @@ export function sewSolid(req: SewSolidRequest): Brep {
   for (let k = 0; k < surfaces.length; k++) {
     const loop = flip[k] ? [...loops[k]].reverse() : loops[k], uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
     for (const i of loop) uses.push({ edge: `${id}_e${edgeOf[i]}`, sense: runsForward(sides, mate, same, i) !== !!flip[k] ? 'forward' : 'reversed' });
-    faces.push({ id: `${id}_f${k}`, name: `${id}.surface${k}`, surface: { ...surfaces[k], id: `${id}_s${k}` }, sense: flip[k] ? 'reversed' : 'forward', loops: [{ kind: 'outer', uses }] });
+    faces.push({ id: `${id}_f${k}`, name: `${id}.surface${k}`, surface: { ...surfaces[k], id: `${id}_s${k}` }, sense: flip[k] ? 'reversed' : 'forward', loops: [brepOuterLoop(uses)] });
   }
   const used = new Set<string>(); for (const e of edges) { used.add(e.vertices[0]); used.add(e.vertices[1]); }
   const vertices: { id: string; point: Point }[] = [];
@@ -417,9 +400,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const seenEdgeNames = new Map<string, number>();
   for (let bi = 0; bi < breps.length; bi++) {
     const b = breps[bi];
-    const loopById = indexById(b.loops);
-    const coedgeById = indexById(b.coedges);
-    const vertexById = indexById(b.vertices);
+    const { loops: loopById, coedges: coedgeById, vertices: vertexById } = brepMaps(b);
     const edgeUses = new Map<string, { faceIdx: number; sense: 'forward' | 'reversed'; pcurve: Curve | null; key: string }[]>();
 
     for (const f of b.faces) {
@@ -464,7 +445,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
           vertices: [`${id}_v${c0}`, `${id}_v${c1}`],
           ...(e.tolerance !== undefined ? { tolerance: e.tolerance } : {}),
         });
-        for (const u of uses) coedgeMap.set(u.key, [{ edgeId: eid, baseForward: u.sense === 'forward', pcurve: u.pcurve }]);
+        for (const u of uses) coedgeMap.set(u.key, [{ edgeId: eid, baseForward: isForward(u), pcurve: u.pcurve }]);
         if (uses[0].faceIdx !== uses[1].faceIdx) {
           adj.push([uses[0].faceIdx, (uses[1].faceIdx << 1) | (uses[0].sense === uses[1].sense ? 1 : 0)]);
         }
@@ -667,14 +648,14 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     }
     seenNames.set(rawName, nCount);
     seenNames.set(name, 1);
-    const surf = face.surface.kind === 'surface' ? { ...face.surface, id: `${id}_s${fi}` } : face.surface;
+    const surf = isNurbsFace(face) ? { ...face.surface, id: `${id}_s${fi}` } : face.surface;
     return {
       id: `${id}_f${fi}`,
       name,
       ...(face.color ? { color: face.color } : {}),
       ...(!fFlip && face.analytic ? { analytic: face.analytic } : {}),
       surface: surf,
-      sense: fFlip ? (face.sense === 'forward' ? 'reversed' : 'forward') : face.sense,
+      sense: fFlip ? (flipSense(face.sense)) : face.sense,
       loops,
     };
   };
@@ -699,7 +680,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       tolerance: brepTol,
       vertices: [...compVertIds].map(vid => vertexByIdAll.get(vid)!),
       edges: [...compEdgeIds].map(eid => edgeById.get(eid)!),
-      bodies: [{ id: `${id}_${suffix}`, kind: 'solid', shells: [{ id: `${id}_${suffix}_shell`, faces: compFaces, closed: true }] }],
+      bodies: [brepSolidBody(`${id}_${suffix}`, [{ id: `${id}_${suffix}_shell`, faces: compFaces, closed: true }])],
     });
   };
 

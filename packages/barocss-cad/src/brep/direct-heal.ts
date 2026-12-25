@@ -1,29 +1,15 @@
 // Layer 0 B-Rep Feature Recognition & Face Deletion / Unblend Healing (#1558, #3599).
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
 import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
-import {
-  BrepError,
-  buildBrep,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepCheckReport,
-  type BrepCoedge,
-  type BrepEdge,
-  type BrepFace,
-  type BrepFaceInput,
-  type BrepLoop,
-  type BrepLoopInput,
-  type BrepVertex,
-} from './brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isLineCurve, forEachFaceCoedge, brepMaps, brepInput, isNurbsFace, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
 import { attachOperationLineage } from './brep-lineage.js';
 import { buildHealRefusalError, tryHealByAnalyticExtension } from './direct-heal-analytic.js';
 import { brepMassProperties } from './solid-mass.js';
-import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, makeSurface, makeCurve } from '../core/math.js';
+import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, midpoint3, div3, lenSq, reject3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type DirectFeatureKind =
   | 'through-hole'
@@ -122,12 +108,12 @@ export function rebuildBilinearPlaneSurface(
   const n = unit(normal);
   let uAxis: Point;
   if (xHint) {
-    const proj = subScaled(xHint, n, dot(xHint, n));
+    const proj = reject3(xHint, n);
     uAxis = len(proj) > 1e-9 ? unit(proj) : unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
   } else {
     uAxis = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
   }
-  const vAxis = unit(cross(n, uAxis));
+  const vAxis = unitCross(n, uAxis);
 
   const localOrigin = points.length > 0
     ? subScaled(points[0], n, dotSub(points[0], origin, n))
@@ -146,39 +132,23 @@ export function rebuildBilinearPlaneSurface(
   if (!Number.isFinite(uMin)) { uMin = -1; uMax = 1; vMin = -1; vMax = 1; }
   const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
   const at = (u: number, v: number): Point => add(localOrigin, addScaled(scale(uAxis, u), vAxis, v));
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [
       [at(uMin - pad, vMin - pad), at(uMin - pad, vMax + pad)],
       [at(uMax + pad, vMin - pad), at(uMax + pad, vMax + pad)],
-    ],
-    weights: [[1, 1], [1, 1]],
-  };
+    ], [[1, 1], [1, 1]]);
 }
 
 export function affinePcurveOnBilinearPlane(edgeCurve: Curve, surface: Surface, id: string): Curve {
   const S00 = surface.controlPoints[0][0];
   const dU = sub(surface.controlPoints[1][0], S00);
   const dV = sub(surface.controlPoints[0][1], S00);
-  const uLen2 = dot(dU, dU);
-  const vLen2 = dot(dV, dV);
+  const uLen2 = lenSq(dU);
+  const vLen2 = lenSq(dV);
   const controlPoints = edgeCurve.controlPoints.map(pt => {
     const d = sub(pt, S00);
     return [dot(d, dU) / uLen2, dot(d, dV) / vLen2, 0] as Point;
   });
-  return {
-    kind: 'curve',
-    id,
-    degree: edgeCurve.degree,
-    knots: [...edgeCurve.knots],
-    controlPoints,
-    weights: [...edgeCurve.weights],
-  };
+  return makeCurve(id, edgeCurve.degree, [...edgeCurve.knots], controlPoints, [...edgeCurve.weights]);
 }
 
 export interface BrepAdjacencyIndex {
@@ -198,11 +168,7 @@ export interface BrepAdjacencyIndex {
 export function buildAdjacencyIndex(brep: Brep): BrepAdjacencyIndex {
   const scaleMM = bodyScaleMM(brep);
   const tol = linearToleranceMM(scaleMM);
-  const faceById = indexById(brep.faces);
-  const loopById = indexById(brep.loops);
-  const coedgeById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
-  const vertexById = indexById(brep.vertices);
+  const { faces: faceById, loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertexById } = brepMaps(brep);
 
   const faceGeo = new Map<string, FaceGeometry>();
   for (const f of brep.faces) {
@@ -215,9 +181,7 @@ export function buildAdjacencyIndex(brep: Brep): BrepAdjacencyIndex {
 
   const edgeCoedges = new Map<string, BrepCoedge[]>();
   for (const c of brep.coedges) {
-    let list = edgeCoedges.get(c.edge);
-    if (!list) { list = []; edgeCoedges.set(c.edge, list); }
-    list.push(c);
+    appendToMapArray(edgeCoedges, c.edge, c);
   }
 
   const faceNeighbors = new Map<string, Set<string>>();
@@ -226,13 +190,7 @@ export function buildAdjacencyIndex(brep: Brep): BrepAdjacencyIndex {
     const nSet = new Set<string>();
     const eList: BrepEdge[] = [];
     const seenE = new Set<string>();
-    for (const lid of f.loops) {
-      const lp = loopById.get(lid);
-      if (!lp) continue;
-      for (const cid of lp.coedges) {
-        const co = coedgeById.get(cid);
-        if (!co) continue;
-        const ed = edgeById.get(co.edge);
+    forEachFaceCoedge(f, loopById, coedgeById, co => { const ed = edgeById.get(co.edge);
         if (ed && !seenE.has(ed.id)) {
           seenE.add(ed.id);
           eList.push(ed);
@@ -243,9 +201,7 @@ export function buildAdjacencyIndex(brep: Brep): BrepAdjacencyIndex {
             const otherLoop = loopById.get(tw.loop);
             if (otherLoop && otherLoop.face !== f.id) nSet.add(otherLoop.face);
           }
-        }
-      }
-    }
+        } });
     faceNeighbors.set(f.id, nSet);
     faceEdges.set(f.id, eList);
   }
@@ -285,14 +241,14 @@ function cylinderAxialExtent(faceIds: readonly string[], idx: BrepAdjacencyIndex
 
 function cylinderAngularSweepRad(faceIds: readonly string[], idx: BrepAdjacencyIndex, c: Point, a: Point): number {
   const ref: Point = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit(cross(a, ref));
-  const e2 = unit(cross(a, e1));
+  const e1 = unitCross(a, ref);
+  const e2 = unitCross(a, e1);
   const angles: number[] = [];
 
   for (const fid of faceIds) {
     for (const ed of idx.faceEdges.get(fid) ?? []) {
       const [t0, t1] = curveDomain(ed.curve);
-      const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 2 : 12;
+      const steps = isLineCurve(ed.curve) ? 2 : 12;
       for (let s = 0; s <= steps; s++) {
         const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
         const d = sub(pt, c);
@@ -334,7 +290,7 @@ export function isStraightLineCurve(curve: Curve, tol = 1e-3): { readonly p0: Po
   const chord = sub(p1, p0);
   const length = len(chord);
   if (length < 1e-6) return null;
-  const dir = scale(chord, 1 / length);
+  const dir = div3(chord, length);
   for (let i = 1; i < cps.length - 1; i++) {
     const v = sub(cps[i], p0);
     const perp = len(cross(v, dir));
@@ -344,7 +300,7 @@ export function isStraightLineCurve(curve: Curve, tol = 1e-3): { readonly p0: Po
 }
 
 export function surfaceNormalNearPoint(face: BrepFace, target: Point): Point | null {
-  if (face.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(face)) return null;
   const surf = face.surface;
   const dom = surfaceDomain(surf);
   const uMid = 0.5 * (dom.u[0] + dom.u[1]);
@@ -376,7 +332,7 @@ export function surfaceNormalNearPoint(face: BrepFace, target: Point): Point | n
   const nRaw = cross(du, dv);
   const nLen = len(nRaw);
   if (nLen < 1e-12) return null;
-  const n = scale(nRaw, 1 / nLen);
+  const n = div3(nRaw, nLen);
   return face.sense === 'reversed' ? neg(n) : n;
 }
 
@@ -405,7 +361,7 @@ export function resolveFaceSelection(
     }
     const base = brep.faces.filter(f => (f.name ?? '').split('#')[0] === name);
     if (base.length === 0) {
-      throw new BrepError('INPUT', `SELECTION: no face named '${name}'`);
+      brepInput(`SELECTION: no face named '${name}'`);
     }
     for (const f of base) selected.add(f.id);
   }
@@ -642,8 +598,8 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       if (!st0 || !st1) continue;
       if (Math.abs(dot(st0.dir, lineDir)) < 0.98 || Math.abs(dot(st1.dir, lineDir)) < 0.98) continue;
 
-      const mid0 = scale(add(st0.p0, st0.p1), 0.5);
-      const mid1 = scale(add(st1.p0, st1.p1), 0.5);
+      const mid0 = midpoint3(st0.p0, st0.p1);
+      const mid1 = midpoint3(st1.p0, st1.p1);
       const nBlend0 = surfaceNormalNearPoint(f, mid0);
       const nBlend1 = surfaceNormalNearPoint(f, mid1);
       if (!nBlend0 || !nBlend1) continue;
@@ -654,7 +610,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       // Determine convexity: compare blend center vs sharp intersection line along (nA + nB)
       const sharpPt = intersectThreePlanes(a0.nbGeo, a1.nbGeo, { o: mid0, n: lineDir });
       if (!sharpPt) continue;
-      const midChord = scale(add(mid0, mid1), 0.5);
+      const midChord = midpoint3(mid0, mid1);
       const toMid = sub(midChord, sharpPt);
       const avgN = add(a0.nbGeo.n, a1.nbGeo.n);
       const convexity: 'convex' | 'concave' = dot(toMid, avgN) < 0 ? 'convex' : 'concave';
@@ -768,7 +724,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       const axisRaw = cross(nA, nB);
       const axisLen = len(axisRaw);
       if (axisLen < 1e-6) continue;
-      const creaseDir = scale(axisRaw, 1 / axisLen);
+      const creaseDir = div3(axisRaw, axisLen);
       // Chamfer plane normal must be perpendicular to the crease between support faces A and B
       if (Math.abs(dot(g.n, creaseDir)) > 0.08) continue;
       const angA = Math.acos(clamp(Math.abs(dot(g.n, nA)), -1, 1)) * (180 / Math.PI);
@@ -867,7 +823,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         const [t0, t1] = curveDomain(ed.curve);
         const p0 = evaluateCurve(ed.curve, t0);
         const p1 = evaluateCurve(ed.curve, t1);
-        const tan = unit(co.sense === 'forward' ? sub(p1, p0) : sub(p0, p1));
+        const tan = unit(isForward(co) ? sub(p1, p0) : sub(p0, p1));
         if (dot(cross(g.n, tan), wg.n) <= 0.1) { allWallsConcavePerp = false; break; }
       }
 
@@ -1006,14 +962,10 @@ function tryHealByInnerLoopRemoval(
     source: { family: 'direct-modeling', id: opId },
     vertices: brep.vertices.filter(v => usedVertexIds.has(v.id)),
     edges: brep.edges.filter(e => usedEdgeIds.has(e.id)),
-    bodies: [{
-      id: opId,
-      kind: 'solid',
-      shells: [{ id: 's0', closed: true, faces: faceInputs }],
-    }],
+    bodies: [brepSolidBody(opId, [{ id: 's0', closed: true, faces: faceInputs }])],
   });
 
-  const check = checkBrep(rebuilt, { strict: true });
+  const check = checkBrepStrict(rebuilt);
   if (!check.valid) return null;
   return attachOperationLineage(rebuilt, [brep], opId, 'delete-face-heal');
 }
@@ -1068,9 +1020,7 @@ function tryUnblendBlendStrip(
   // Group external boundary coedges by neighbor face; a valid edge blend strip touches exactly 4 planar faces.
   const byNeighbor = new Map<string, ExtBoundaryCo[]>();
   for (const b of extBoundary) {
-    let list = byNeighbor.get(b.nbFace.id);
-    if (!list) { list = []; byNeighbor.set(b.nbFace.id, list); }
-    list.push(b);
+    appendToMapArray(byNeighbor, b.nbFace.id, b);
   }
   const nbEntries = [...byNeighbor.entries()];
   if (nbEntries.length !== 4) return null;
@@ -1165,7 +1115,7 @@ function tryUnblendBlendStrip(
 
   const coStartEnd = (co: BrepCoedge): [string, string] => {
     const ed = idx.edgeById.get(co.edge)!;
-    return co.sense === 'forward' ? [ed.vertices[0], ed.vertices[1]] : [ed.vertices[1], ed.vertices[0]];
+    return isForward(co) ? [ed.vertices[0], ed.vertices[1]] : [ed.vertices[1], ed.vertices[0]];
   };
 
   const resolveSupportChainSense = (items: readonly ExtBoundaryCo[]): 'forward' | 'reversed' | null => {
@@ -1307,14 +1257,10 @@ function tryUnblendBlendStrip(
     source: { family: 'direct-modeling', id: opId },
     vertices: [...vertexMap.values()],
     edges: [...edgeMap.values()],
-    bodies: [{
-      id: opId,
-      kind: 'solid',
-      shells: [{ id: 's0', closed: true, faces: faceInputs }],
-    }],
+    bodies: [brepSolidBody(opId, [{ id: 's0', closed: true, faces: faceInputs }])],
   });
 
-  const check = checkBrep(rebuilt, { strict: true });
+  const check = checkBrepStrict(rebuilt);
   if (!check.valid) return null;
   return attachOperationLineage(rebuilt, [brep], opId, 'unblend');
 }
@@ -1349,7 +1295,7 @@ export function deleteFacesAndHeal(
     });
   }
   if (faceNames.length === 0) {
-    throw new BrepError('INPUT', 'SELECTION: select at least one face to delete');
+    brepInput('SELECTION: select at least one face to delete');
   }
 
   const idx = buildAdjacencyIndex(brep);
@@ -1373,7 +1319,7 @@ export function deleteFacesAndHeal(
       volumeBeforeMM3: volBefore,
       volumeAfterMM3: volAfter,
       volumeDeltaMM3: volAfter - volBefore,
-      check: checkBrep(healedInner, { strict: true }),
+      check: checkBrepStrict(healedInner),
     };
   }
 
@@ -1390,7 +1336,7 @@ export function deleteFacesAndHeal(
       volumeBeforeMM3: volBefore,
       volumeAfterMM3: volAfter,
       volumeDeltaMM3: volAfter - volBefore,
-      check: checkBrep(unblendedSingleStrip, { strict: true }),
+      check: checkBrepStrict(unblendedSingleStrip),
     };
   }
 
@@ -1446,7 +1392,7 @@ export function deleteFacesAndHeal(
           volumeBeforeMM3: volBefore,
           volumeAfterMM3: volAfter,
           volumeDeltaMM3: volAfter - volBefore,
-          check: checkBrep(current, { strict: true }),
+          check: checkBrepStrict(current),
         };
       }
     }
@@ -1471,7 +1417,7 @@ export function deleteFacesAndHeal(
       volumeBeforeMM3: volBefore,
       volumeAfterMM3: volAfter,
       volumeDeltaMM3: volAfter - volBefore,
-      check: checkBrep(analyticAttempt.brep, { strict: true }),
+      check: checkBrepStrict(analyticAttempt.brep),
     };
   }
 
@@ -1554,7 +1500,7 @@ export function deleteFacesAndHeal(
             volumeBeforeMM3: volBefore,
             volumeAfterMM3: volAfter,
             volumeDeltaMM3: volAfter - volBefore,
-            check: checkBrep(chainUnblend, { strict: true }),
+            check: checkBrepStrict(chainUnblend),
           };
         }
         const chainAnalytic = tryHealByAnalyticExtension(brep, expandedIds, idx, opId, volBefore, {
@@ -1572,7 +1518,7 @@ export function deleteFacesAndHeal(
             volumeBeforeMM3: volBefore,
             volumeAfterMM3: volAfter,
             volumeDeltaMM3: volAfter - volBefore,
-            check: checkBrep(chainAnalytic.brep, { strict: true }),
+            check: checkBrepStrict(chainAnalytic.brep),
           };
         }
       }

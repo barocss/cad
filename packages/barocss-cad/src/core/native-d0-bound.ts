@@ -1,9 +1,11 @@
 import { validateCurve, validateSurface } from './math.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from './own-data.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from './own-data.js';
 import { isFrom, kernelRefusal, type KernelError } from './barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { isPlainRecord } from './kernel-ssot-utils.js';
 
 type R = SectionRational;
 export type NativeD0Code = 'INPUT' | 'SUPPORT' | 'BUDGET';
@@ -76,17 +78,16 @@ const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 
 const OPTION_FIELDS = ['maxOperations', 'errorBudgetL1'];
 function fail(code: NativeD0Code, detail: string): never { throw kernelRefusal('native-d0-bound', code, `Native D0 bound: ${detail}`) as NativeD0Error; }
 export function isNativeD0Error(error: unknown): error is NativeD0Error { try { return isFrom<NativeD0Code>(error, 'native-d0-bound'); } catch { return false; } }
-function wrap(code: NativeD0Code, detail: string, _cause: unknown): never { return fail(code, detail); }
 function exactFailure(code: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return fail(code === 'BUDGET' ? 'BUDGET' : 'SUPPORT', detail); }
-const OWN: OwnSnapshotSpec<NativeD0Code> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isNativeD0Error };
+const OWN: OwnSnapshotSpec<NativeD0Code> = standardOwnSpec(fail, isNativeD0Error);
 function record(input: unknown, fields: readonly string[]): Record<string, unknown> {
   const data = ownSnapshot(input, false, OWN);
-  if (!data || typeof data !== 'object' || Array.isArray(data) || !hasExactOwnFields(data as Record<string, unknown>, fields)) fail('INPUT', 'the current record fields are required exactly');
+  if (!isPlainRecord(data) || !hasExactOwnFields(data as Record<string, unknown>, fields)) fail('INPUT', 'the current record fields are required exactly');
   return data as Record<string, unknown>;
 }
 function options(input: NativeD0Options): Required<NativeD0Options> {
   const data = ownSnapshot(input, false, OWN);
-  if (!data || typeof data !== 'object' || Array.isArray(data)) fail('INPUT', 'options must be a plain own record');
+  if (!isPlainRecord(data)) fail('INPUT', 'options must be a plain own record');
   for (const key of Object.keys(data)) if (!OPTION_FIELDS.includes(key)) fail('INPUT', 'an option field is unsupported');
   const value = data as Record<string, unknown>, maximum = Object.hasOwn(value, 'maxOperations') ? value.maxOperations : MAX_OPERATIONS,
     budget = Object.hasOwn(value, 'errorBudgetL1') ? value.errorBudgetL1 : CadNumericPolicy.linearTolerance;
@@ -255,7 +256,7 @@ export function certifyNativeSurfaceD0(input: Surface, given: NativeD0Options = 
 // The standalone entrypoints above retain their original templates, output and ledger order.
 // Family admission/structural charges below are used only by the family entrypoint.
 function familyRecord(input: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || !hasExactOwnFields(input as Record<string, unknown>, fields)) fail('INPUT', 'family sources must have exactly the current fields');
+  if (!isPlainRecord(input) || !hasExactOwnFields(input as Record<string, unknown>, fields)) fail('INPUT', 'family sources must have exactly the current fields');
   return input as Record<string, unknown>;
 }
 /** Charge the bounded own snapshot, structural walk and native validation conservatively. */

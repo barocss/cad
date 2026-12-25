@@ -3,7 +3,7 @@
 // intermediate section an ellipse with positive linear radii. Its centre is linear without
 // a guide, or gains the admitted two-section guide's transverse Bezier displacement. Strictly ordered
 // section planes and positive radii certify a simple closed solid.
-import { buildBrep, BrepError, lineCurve, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, BrepError, lineCurve, type BrepFaceInput, brepInput, brepGeometry, isNurbsFace, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { solidMassFromIntegrals } from '../brep/solid-mass.js';
 import { gauss } from '../core/quadrature.js';
 import { buildXYArc } from '../xy-arc.js';
@@ -13,9 +13,13 @@ import type { LoftInput, LoftSectionInput } from './loft.js';
 import type { Curve, Point, XY } from '../types.js';
 import { dot, cross } from '../core/vec3.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
+
 type Frame = { readonly origin: Point; readonly u: Point; readonly v: Point };
 type Ellipse = { readonly center: XY; readonly radii: XY };
-const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: curved sections ${detail}`); };
+const fail = (detail: string): never => { brepInput(`loft: curved sections ${detail}`); };
 const map = (f: Frame, p: XY): Point => [0, 1, 2].map(c => f.origin[c] + f.u[c] * p[0] + f.v[c] * p[1]) as Point;
 const mix = (a: Point, b: Point, t: number): Point => [0, 1, 2].map(c => a[c] + t * (b[c] - a[c])) as Point;
 
@@ -32,7 +36,7 @@ function admit(profile: LoftSectionInput['profile']): Ellipse {
   const value = profile as Exclude<LoftSectionInput['profile'], readonly ProfileSegmentInput[]>;
   if (!value || typeof value !== 'object' || value.kind !== 'ellipse') return fail('need an inline ellipse profile');
   const pair = (p: unknown, label: string): XY => {
-    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => typeof x === 'number' && Number.isFinite(x))) return fail(`need a finite two-component ${label}`);
+    if (!Array.isArray(p) || p.length !== 2 || !p.every(x => isFiniteNum(x))) return fail(`need a finite two-component ${label}`);
     return [p[0], p[1]];
   };
   const center = pair(value.center, 'center'), radii = pair(value.radii, 'radii');
@@ -53,7 +57,7 @@ export function curvedLoftSolid(input: LoftInput, frames: readonly Frame[]) {
   const planeSteps = frames.slice(1).map((f, k) => {
     const delta = f.origin.map((x, c) => x - frames[k].origin[c]) as Point;
     const planeStep = dot(cross(frames[0].u, frames[0].v), delta);
-    if (!(planeStep > 1e-9 * Math.max(1, Math.hypot(...delta)))) throw new BrepError('GEOMETRY', 'loft: curved sections need certified positive plane separation');
+    if (!(planeStep > 1e-9 * Math.max(1, Math.hypot(...delta)))) brepGeometry('loft: curved sections need certified positive plane separation');
     return planeStep;
   });
   const sections = input.sections.map(s => admit(s.profile));
@@ -72,21 +76,18 @@ export function curvedLoftSolid(input: LoftInput, frames: readonly Frame[]) {
   const edges = curves.flatMap((row, k) => row.map((q, i) => ({ id: ring(k, i), curve: q, vertices: [vertex(k, i), vertex(k, i + 1)] as [string, string], name: [k === K ? `${input.name}.top` : side(k, i), k === 0 ? `${input.name}.bottom` : side(k - 1, i)].sort().join('|') })));
   for (let k = 0; k < K; k++) for (let i = 0; i < 4; i++) {
     const lo = positions[k][i], hi = positions[k + 1][i];
-    const curve: Curve = guide ? { kind: 'curve', id: ruling(k, i), degree: guide.degree, knots: [...guide.knots], controlPoints: guide.controls(lo, hi), weights: Array(guide.degree + 1).fill(1) } : lineCurve(ruling(k, i), lo, hi);
+    const curve: Curve = guide ? makeCurve(ruling(k, i), guide.degree, [...guide.knots], guide.controls(lo, hi), Array(guide.degree + 1).fill(1)) : lineCurve(ruling(k, i), lo, hi);
     edges.push({ id: ruling(k, i), curve, vertices: [vertex(k, i), vertex(k + 1, i)], name: [side(k, (i + 3) % 4), side(k, i)].sort().join('|') });
   }
   const faces: BrepFaceInput[] = [];
-  for (let k = 0; k < K; k++) faces.push(...unit.map((q, i): BrepFaceInput => ({ id: `f${k}_${i}`, name: side(k, i), sense: 'forward', surface: {
-    kind: 'surface', id: `f${k}_${i}`, degreeU: 2, degreeV: guide ? guide.degree : 1, knotsU: [...q.knots], knotsV: guide ? [...guide.knots] : [0, 0, 1, 1],
-    controlPoints: q.controlPoints.map((_, j) => { const lo = curves[k][i].controlPoints[j], hi = curves[k + 1][i].controlPoints[j]; return guide ? guide.controls(lo, hi) : [lo, hi]; }), weights: q.weights.map(w => guide ? Array(guide.degree + 1).fill(w) : [w, w]),
-  }, loops: [{ kind: 'outer', uses: [{ edge: ring(k, i), sense: 'forward' }, { edge: ruling(k, i + 1), sense: 'forward' }, { edge: ring(k + 1, i), sense: 'reversed' }, { edge: ruling(k, i), sense: 'reversed' }] }] })));
+  for (let k = 0; k < K; k++) faces.push(...unit.map((q, i): BrepFaceInput => ({ id: `f${k}_${i}`, name: side(k, i), sense: 'forward', surface: makeSurface(`f${k}_${i}`, 2, guide ? guide.degree : 1, [...q.knots], guide ? [...guide.knots] : [0, 0, 1, 1], q.controlPoints.map((_, j) => { const lo = curves[k][i].controlPoints[j], hi = curves[k + 1][i].controlPoints[j]; return guide ? guide.controls(lo, hi) : [lo, hi]; }), q.weights.map(w => guide ? Array(guide.degree + 1).fill(w) : [w, w])), loops: [brepOuterLoop([brepUse(ring(k, i), 'forward'), brepUse(ruling(k, i + 1), 'forward'), brepUse(ring(k + 1, i), 'reversed'), brepUse(ruling(k, i), 'reversed')])] })));
   for (const k of [0, K]) {
     const s = sections[k], [x, y] = s.center, [rx, ry] = s.radii;
     const cap = capSurface({ min: [x - rx - 1, y - ry - 1], max: [x + rx + 1, y + ry + 1] }, 0, k ? 'top' : 'bottom', k === K);
     cap.controlPoints = cap.controlPoints.map(row => row.map(p => map(frames[k], [p[0], p[1]])));
-    faces.push({ id: k ? 'top' : 'bottom', surface: cap, sense: 'forward', name: `${input.name}.${k ? 'top' : 'bottom'}`, loops: [{ kind: 'outer', uses: unit.map((_, i) => ({ edge: ring(k, k ? i : 3 - i), sense: k ? 'forward' as const : 'reversed' as const })) }] });
+    faces.push({ id: k ? 'top' : 'bottom', surface: cap, sense: 'forward', name: `${input.name}.${k ? 'top' : 'bottom'}`, loops: [brepOuterLoop(unit.map((_, i) => ({ edge: ring(k, k ? i : 3 - i), sense: k ? 'forward' as const : 'reversed' as const })))] });
   }
-  if (guide && faces.some(f => f.surface.kind === 'surface' && f.surface.controlPoints.some(row => row.some(p => p.some(x => !Number.isFinite(x) || Math.abs(x) > ExtrudedProfileLimits.coordinateMM))))) return fail('guided surface leaves the existing modeling coordinate range');
+  if (guide && faces.some(f => isNurbsFace(f) && f.surface.controlPoints.some(row => row.some(p => p.some(x => !Number.isFinite(x) || Math.abs(x) > ExtrudedProfileLimits.coordinateMM))))) return fail('guided surface leaves the existing modeling coordinate range');
   const id = input.id, brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
 
   // Exact ellipse area moments in the common section basis. Radii are linear; a guide makes
@@ -104,6 +105,6 @@ export function curvedLoftSolid(input: LoftInput, frames: readonly Frame[]) {
     const moments = [1, ...c, second(0, 0), second(1, 1), second(2, 2), second(0, 1), second(0, 2), second(1, 2)];
     moments.forEach((m, i) => { I[i] += w * m; });
   });
-  if (!I.every(Number.isFinite) || !(I[0] > 0)) throw new BrepError('GEOMETRY', 'loft: curved sections have no finite positive volume');
+  if (!I.every(Number.isFinite) || !(I[0] > 0)) brepGeometry('loft: curved sections have no finite positive volume');
   return { brep, mass: (density: number) => solidMassFromIntegrals(I, density, 'quadrature') };
 }

@@ -3,7 +3,7 @@ import type { Brep } from '../brep/brep-core.js';
 import { segStart } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { makeBuiltinCellSegments, type LineOrArcSeg2, type NormalizedCellProfile2D } from './cell-grid-custom.js';
-import { clamp } from '../core/vec3.js';
+import { clamp, dist2 } from '../core/vec3.js';
 
 type CellGridRefusal =
   | 'CELL_GRID_BOUNDS'
@@ -212,7 +212,7 @@ function dedupeRing2D(raw: readonly XY[], eps = 1e-7): XY[] {
       out.push([p[0], p[1]]);
     } else {
       const prev = out[out.length - 1];
-      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > eps) {
+      if (dist2(p, prev) > eps) {
         out.push([p[0], p[1]]);
       }
     }
@@ -220,7 +220,7 @@ function dedupeRing2D(raw: readonly XY[], eps = 1e-7): XY[] {
   while (out.length > 1) {
     const first = out[0];
     const last = out[out.length - 1];
-    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= eps) {
+    if (dist2(first, last) <= eps) {
       out.pop();
     } else {
       break;

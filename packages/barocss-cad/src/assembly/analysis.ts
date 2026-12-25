@@ -48,7 +48,7 @@ import type {
   Matrix4,
   ResolvedAssemblyBody,
 } from './types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 const MM3_TO_M3 = 1e-9;
 const FALLBACK_DIR: readonly [number, number, number] = Object.freeze([1, 0, 0] as const);
@@ -552,8 +552,7 @@ export function generateAssemblyBom(
   if (mode === 'flat') {
     const groups = new Map<string, LeafOccurrence[]>();
     for (const l of allLeaves) {
-      const arr = groups.get(l.partNumber);
-      if (arr) arr.push(l); else groups.set(l.partNumber, [l]);
+      appendToMapArray(groups, l.partNumber, l);
     }
     let idx = 1;
     for (const [pn, list] of groups) {
@@ -591,11 +590,9 @@ export function generateAssemblyBom(
       const subGroups = new Map<string, SubOccurrence[]>();
       for (const e of entries) {
         if ('children' in e) {
-          const arr = subGroups.get(e.partNumber);
-          if (arr) arr.push(e); else subGroups.set(e.partNumber, [e]);
+          appendToMapArray(subGroups, e.partNumber, e);
         } else {
-          const arr = partGroups.get(e.partNumber);
-          if (arr) arr.push(e); else partGroups.set(e.partNumber, [e]);
+          appendToMapArray(partGroups, e.partNumber, e);
         }
       }
       let seq = 1;

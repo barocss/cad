@@ -1,9 +1,11 @@
 import type { Brep } from './brep-core.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { cross, dot, len, scale, sub, dist, dotSub, clamp, neg } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, dist, dotSub, clamp, neg, div3, lenSq } from '../core/vec3.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { Point, Surface } from '../types.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { brepMaps, isNurbsFace } from './brep-core.js';
 
 /** Default declared G1 angular bound (degrees) across setback corner patch boundaries. */
 export const SETBACK_G1_ANGULAR_BOUND_DEG = 2.0;
@@ -66,7 +68,7 @@ export function unitSurfaceNormal(surface: Surface, sense: 'forward' | 'reversed
   const n = cross(du, dv);
   const l = len(n);
   if (!(l > 16 * Number.EPSILON * len(du) * len(dv))) return null;
-  const uN = scale(n, 1 / l);
+  const uN = div3(n, l);
   return sense === 'reversed' ? neg(uN) : uN;
 }
 
@@ -84,7 +86,7 @@ export function projectPointToSurface(surface: Surface, target: Point, seed?: re
         const vv = v0 + (v1 - v0) * (j / N);
         const q = evaluateSurface(surface, uu, vv);
         const d = sub(q, target);
-        const d2 = dot(d, d);
+        const d2 = lenSq(d);
         if (d2 < bestD2) { bestD2 = d2; bestU = uu; bestV = vv; }
       }
     }
@@ -98,7 +100,7 @@ export function projectPointToSurface(surface: Surface, target: Point, seed?: re
     const va = Math.max(v0, bestV - epsV), vb = Math.min(v1, bestV + epsV);
     const su = scale(sub(evaluateSurface(surface, ub, bestV), evaluateSurface(surface, ua, bestV)), 1 / Math.max(1e-14, ub - ua));
     const sv = scale(sub(evaluateSurface(surface, bestU, vb), evaluateSurface(surface, bestU, va)), 1 / Math.max(1e-14, vb - va));
-    const a00 = dot(su, su) + 1e-12, a01 = dot(su, sv), a11 = dot(sv, sv) + 1e-12;
+    const a00 = lenSq(su) + 1e-12, a01 = dot(su, sv), a11 = lenSq(sv) + 1e-12;
     const b0 = dot(su, res), b1 = dot(sv, res);
     const det = a00 * a11 - a01 * a01;
     if (!(Math.abs(det) > 1e-18)) break;
@@ -107,7 +109,7 @@ export function projectPointToSurface(surface: Surface, target: Point, seed?: re
     const nextU = clamp(bestU + stepU, u0, u1);
     const nextV = clamp(bestV + stepV, v0, v1);
     const nextP = evaluateSurface(surface, nextU, nextV);
-    if (dotSub(target, nextP, sub(target, nextP)) < dot(res, res)) {
+    if (dotSub(target, nextP, sub(target, nextP)) < lenSq(res)) {
       bestU = nextU;
       bestV = nextV;
     } else {
@@ -130,10 +132,7 @@ export function auditSetbackCornerTopology(
   angularBoundDeg = SETBACK_G1_ANGULAR_BOUND_DEG,
 ): SetbackCornerAuditResult {
   const faceByLoop = indexFieldById(brep.loops, 'face');
-  const faceById = indexById(brep.faces);
-  const loopById = indexById(brep.loops);
-  const coedgeById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
+  const { faces: faceById, loops: loopById, coedges: coedgeById, edges: edgeById } = brepMaps(brep);
   const coedgesByEdge = new Map<string, typeof brep.coedges[number][]>();
   for (const c of brep.coedges) {
     const list = coedgesByEdge.get(c.edge) ?? [];
@@ -148,7 +147,7 @@ export function auditSetbackCornerTopology(
 
   for (const face of brep.faces) {
     if (!face.id.includes('.corner') && !(face.name?.includes('.corner'))) continue;
-    if (face.surface.kind !== 'surface') continue;
+    if (!isNurbsFace(face)) continue;
     const S = face.surface;
     const poleGrid: readonly [number, number] = [S.controlPoints.length, S.controlPoints[0]?.length ?? 0];
     const loop = loopById.get(face.loops[0]);
@@ -177,7 +176,7 @@ export function auditSetbackCornerTopology(
 
       const adjCoedge = twins.find(t => t.id !== c.id);
       const adjFace = adjCoedge ? faceById.get(faceByLoop.get(adjCoedge.loop)!) : undefined;
-      if (!adjFace || adjFace.surface.kind !== 'surface') {
+      if (!adjFace || !isNurbsFace(adjFace)) {
         samplesWithinBound = false;
         continue;
       }

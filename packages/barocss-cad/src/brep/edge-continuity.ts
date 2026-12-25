@@ -1,7 +1,7 @@
 import { curveD1Evaluator, surfaceD1Evaluator, type CurveD1Result, type SurfaceD1Result } from '../core/derivatives.js';
 import { curveD1Into, curveDomain, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, unit, addScaled, subScaled } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, unit, addScaled, subScaled, reject3, clone3 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace } from './brep-core.js';
@@ -102,7 +102,7 @@ function makeFastCurveD1(curve: Curve): (parameter: number) => CurveD1Result {
   return (parameter: number): CurveD1Result => {
     if (fast(parameter, CONT_CURVE_TMP)) {
       return {
-        point: [CONT_CURVE_TMP[0], CONT_CURVE_TMP[1], CONT_CURVE_TMP[2]],
+        point: clone3(CONT_CURVE_TMP),
         derivative: [CONT_CURVE_TMP[3], CONT_CURVE_TMP[4], CONT_CURVE_TMP[5]],
       };
     }
@@ -117,7 +117,7 @@ function makeFastSurfaceD1(surface: Surface): (u: number, v: number) => SurfaceD
   return (u: number, v: number): SurfaceD1Result => {
     if (fast(u, v, CONT_SURF_TMP)) {
       return {
-        point: [CONT_SURF_TMP[0], CONT_SURF_TMP[1], CONT_SURF_TMP[2]],
+        point: clone3(CONT_SURF_TMP),
         du: [CONT_SURF_TMP[3], CONT_SURF_TMP[4], CONT_SURF_TMP[5]],
         dv: [CONT_SURF_TMP[6], CONT_SURF_TMP[7], CONT_SURF_TMP[8]],
       };
@@ -177,7 +177,7 @@ function normalCurvature(surface: SurfaceD2Result, normal: Point, commonDirectio
   if (!(sine * sine > CURVATURE_METRIC_FLOOR)) throw new RangeError('Ill-conditioned surface chart');
 
   // Project the common world direction onto this support, then express it in the normalized UV basis.
-  const projected = subScaled(commonDirection, normal, dot(commonDirection, normal));
+  const projected = reject3(commonDirection, normal);
   if (!(len(projected) > CadNumericPolicy.relativeComparison)) throw new RangeError('Degenerate transverse direction');
   const direction = unit(projected);
   const chartNormal = unit(chartCross);

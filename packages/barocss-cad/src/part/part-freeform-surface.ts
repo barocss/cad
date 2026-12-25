@@ -65,15 +65,88 @@ import {
   networkSurfaceSheet, NetworkSurfaceError,
   type NetworkSurfaceMode, type NetworkSurfaceReport,
 } from '../features/network-surface.js';
+import { isFinitePoint3 as isPoint3, clone3 } from '../core/vec3.js';
 import type { Brep } from '../brep/brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import type { CadPartDim } from './part-dim.js';
-import type { CadPartFeature, Result, Tools } from './part-model.js';
+import type { CadPartErrorCode, CadPartFeature, Part, Result, Tools } from './part-model.js';
 import { brepOf, isRecord } from './part-runtime.js';
 
-const isPoint3 = (v: unknown): v is Point =>
-  Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+function assertAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  label: string,
+  fail: Tools['fail'],
+): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) fail('INPUT', `${label} has no field ${key}`);
+  }
+}
+
+function checkSubExpect(
+  brep: Brep,
+  expect: ReturnType<typeof expectOf>,
+  names: readonly string[],
+  isEdge: boolean,
+  label: string,
+  fail: Tools['fail'],
+): void {
+  if (!expect) return;
+  const subMap = new Map([...expect].filter(([n]) => names.includes(n)));
+  if (subMap.size) checkExpected(brep, subMap, isEdge, label, fail);
+}
+
+type RefusalErrorCtor = abstract new (...args: never[]) => Error & { readonly refusal: CadPartErrorCode };
+
+function runSurfaceOp<TReport>(
+  ErrCtor: RefusalErrorCtor,
+  reportKey: keyof Part,
+  fail: Tools['fail'],
+  run: () => { readonly brep: Brep; readonly report: TReport },
+  withDiagnostic = false,
+): Result {
+  try {
+    const out = run();
+    return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, [reportKey]: out.report } as Part] };
+  } catch (cause) {
+    if (cause instanceof ErrCtor) {
+      return withDiagnostic ? fail(cause.refusal, cause.message, kernelDiagnosticOf(cause)) : fail(cause.refusal, cause.message);
+    }
+    throw cause;
+  }
+}
+
+function requireSketchRef(t: Tools, id: string, role: string, errMsg: string): Extract<Result, { kind: 'sketch' }> {
+  const r = t.ref(id, role).result;
+  if (r.kind !== 'sketch') return t.fail('REFERENCE', errMsg);
+  return r;
+}
+
+function parseSketch2DAxis(
+  rawAxis: { origin?: unknown; direction?: unknown } | undefined,
+  label: string,
+  dirErrMsg: string,
+  t: Tools,
+): { origin2: [number, number]; dir2: [number, number] } {
+  let origin2: [number, number] = [0, 0];
+  let dir2: [number, number] = [0, 1];
+  if (rawAxis !== undefined) {
+    if (!isRecord(rawAxis)) t.fail('INPUT', `${label} axis must be { origin, direction }`);
+    if (rawAxis.origin !== undefined) origin2 = t.xy(rawAxis.origin as [CadPartDim, CadPartDim], 'axis.origin');
+    const rd = rawAxis.direction;
+    if (rd === 'x') dir2 = [1, 0];
+    else if (rd === 'y' || rd === undefined) dir2 = [0, 1];
+    else if (Array.isArray(rd) && rd.length === 2 && rd.every(n => isFiniteNum(n))) {
+      dir2 = [rd[0] as number, rd[1] as number];
+    } else {
+      t.fail('INPUT', dirErrMsg);
+    }
+  }
+  return { origin2, dir2 };
+}
 
 export type {
   BlendContinuity,
@@ -138,9 +211,7 @@ const PATCH_KEYS = new Set(['id', 'kind', 'sides', 'curves', 'continuity', 'bulg
 
 export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!PATCH_KEYS.has(key)) fail('INPUT', `surface-patch has no field ${key}`);
-  }
+  assertAllowedKeys(f, PATCH_KEYS, 'surface-patch', fail);
   const expect = expectOf(f, fail);
   const continuity = (f.continuity ?? 'C0') as PatchContinuity;
   if (continuity !== 'C0' && continuity !== 'G1') {
@@ -180,25 +251,16 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
   }
 
   return () => {
-    if (expect && resolvedSides) {
-      for (const s of resolvedSides) {
-        const subMap = new Map([...expect].filter(([n]) => s.names.includes(n)));
-        if (subMap.size) checkExpected(s.side.brep, subMap, true, 'surface-patch', fail);
-      }
+    if (resolvedSides) {
+      for (const s of resolvedSides) checkSubExpect(s.side.brep, expect, s.names, true, 'surface-patch', fail);
     }
-    try {
-      const out = surfacePatch({
-        id: at,
-        ...(resolvedSides ? { sides: resolvedSides.map(s => s.side) } : {}),
-        ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
-        continuity,
-        ...(f.bulge !== undefined ? { bulge: f.bulge as number } : {}),
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfacePatch: out.report }] };
-    } catch (cause) {
-      if (cause instanceof SurfacePatchError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
+    return runSurfaceOp(SurfacePatchError, 'surfacePatch', fail, () => surfacePatch({
+      id: at,
+      ...(resolvedSides ? { sides: resolvedSides.map(s => s.side) } : {}),
+      ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
+      continuity,
+      ...(f.bulge !== undefined ? { bulge: f.bulge as number } : {}),
+    }));
   };
 }
 
@@ -209,9 +271,7 @@ const RULED_KEYS = new Set([
 
 export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
-  for (const key of Object.keys(f)) {
-    if (!RULED_KEYS.has(key)) fail('INPUT', `ruled-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, RULED_KEYS, 'ruled-surface', fail);
   const expect = expectOf(f, fail);
   const length = dim(f.length as CadPartDim, 'length', true);
   const directionMode = (f.directionMode ?? 'normal') as RuledDirectionMode;
@@ -239,34 +299,26 @@ export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown
   }
 
   return () => {
-    if (expect && chainBrep) {
-      checkExpected(chainBrep, expect, true, 'ruled-surface', fail);
-    }
-    try {
-      const out = ruledSurface({
-        id: at,
-        ...(chainBrep ? {
-          chain: {
-            body: f.target as string,
-            brep: chainBrep,
-            edges: edgeNames,
-            ...(typeof f.referenceFace === 'string' ? { referenceFace: f.referenceFace } : {}),
-          },
-        } : {}),
-        ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
-        ...(isPoint3(f.referenceNormal) ? { referenceNormal: f.referenceNormal as Point } : {}),
-        directionMode,
-        length,
-        draftAngle,
-        ...(isPoint3(f.direction) ? { direction: f.direction as Point } : {}),
-        ...(f.flip !== undefined ? { flip: Boolean(f.flip) } : {}),
-        ...(f.cornerMode === 'split' || f.cornerMode === 'miter' ? { cornerMode: f.cornerMode } : {}),
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, ruledSurface: out.report }] };
-    } catch (cause) {
-      if (cause instanceof RuledSurfaceError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
+    if (expect && chainBrep) checkExpected(chainBrep, expect, true, 'ruled-surface', fail);
+    return runSurfaceOp(RuledSurfaceError, 'ruledSurface', fail, () => ruledSurface({
+      id: at,
+      ...(chainBrep ? {
+        chain: {
+          body: f.target as string,
+          brep: chainBrep,
+          edges: edgeNames,
+          ...(typeof f.referenceFace === 'string' ? { referenceFace: f.referenceFace } : {}),
+        },
+      } : {}),
+      ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
+      ...(isPoint3(f.referenceNormal) ? { referenceNormal: f.referenceNormal as Point } : {}),
+      directionMode,
+      length,
+      draftAngle,
+      ...(isPoint3(f.direction) ? { direction: f.direction as Point } : {}),
+      ...(f.flip !== undefined ? { flip: Boolean(f.flip) } : {}),
+      ...(f.cornerMode === 'split' || f.cornerMode === 'miter' ? { cornerMode: f.cornerMode } : {}),
+    }));
   };
 }
 
@@ -274,9 +326,7 @@ const TRIM_KEYS = new Set(['id', 'kind', 'target', 'tool', 'keep', 'suppressed']
 
 export function trimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!TRIM_KEYS.has(key)) fail('INPUT', `trim-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, TRIM_KEYS, 'trim-surface', fail);
   if (typeof f.target !== 'string') return fail('INPUT', 'trim-surface requires target sheet id');
   const targetBrep = singleBrepFromRef(t, f.target, 'trim-surface target', true);
 
@@ -300,31 +350,19 @@ export function trimSurfaceOperation(f: CadPartFeature & Record<string, unknown>
     return fail('INPUT', `trim-surface unsupported tool kind ${rawTool.kind}`);
   }
 
-  return () => {
-    try {
-      const out = trimSurfaceSheet({
-        id: at,
-        target: targetBrep,
-        tool: resolvedTool,
-        ...(f.keep !== undefined ? { keep: f.keep as TrimKeepSide } : {}),
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, trimSurface: out.report }] };
-    } catch (cause) {
-      if (cause instanceof TrimExtendError) {
-        return fail(cause.refusal === 'SELECTION' ? 'SELECTION' : cause.refusal, cause.message);
-      }
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(TrimExtendError, 'trimSurface', fail, () => trimSurfaceSheet({
+    id: at,
+    target: targetBrep,
+    tool: resolvedTool,
+    ...(f.keep !== undefined ? { keep: f.keep as TrimKeepSide } : {}),
+  }));
 }
 
 const EXTEND_KEYS = new Set(['id', 'kind', 'target', 'edges', 'side', 'distance', 'mode', 'expect', 'suppressed']);
 
 export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
-  for (const key of Object.keys(f)) {
-    if (!EXTEND_KEYS.has(key)) fail('INPUT', `extend-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, EXTEND_KEYS, 'extend-surface', fail);
   const expect = expectOf(f, fail);
   if (typeof f.target !== 'string') return fail('INPUT', 'extend-surface requires target sheet id');
   const distance = dim(f.distance as CadPartDim, 'distance', true);
@@ -335,25 +373,15 @@ export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknow
   const targetBrep = singleBrepFromRef(t, f.target, 'extend-surface target', true);
 
   return () => {
-    if (expect && Array.isArray(f.edges)) {
-      const edgeNames = f.edges as readonly string[];
-      const subMap = new Map([...expect].filter(([n]) => edgeNames.includes(n)));
-      if (subMap.size) checkExpected(targetBrep, subMap, true, 'extend-surface', fail);
-    }
-    try {
-      const out = extendSurfaceSheet({
-        id: at,
-        brep: targetBrep,
-        ...(Array.isArray(f.edges) ? { edges: f.edges as readonly string[] } : {}),
-        ...(typeof f.side === 'string' ? { side: f.side as ExtendBoundarySide } : {}),
-        distance,
-        mode,
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, extendSurface: out.report }] };
-    } catch (cause) {
-      if (cause instanceof TrimExtendError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
+    if (Array.isArray(f.edges)) checkSubExpect(targetBrep, expect, f.edges as readonly string[], true, 'extend-surface', fail);
+    return runSurfaceOp(TrimExtendError, 'extendSurface', fail, () => extendSurfaceSheet({
+      id: at,
+      brep: targetBrep,
+      ...(Array.isArray(f.edges) ? { edges: f.edges as readonly string[] } : {}),
+      ...(typeof f.side === 'string' ? { side: f.side as ExtendBoundarySide } : {}),
+      distance,
+      mode,
+    }));
   };
 }
 
@@ -361,9 +389,7 @@ const BOUNDARY_FILL_KEYS = new Set(['id', 'kind', 'tools', 'select', 'consume', 
 
 export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!BOUNDARY_FILL_KEYS.has(key)) fail('INPUT', `boundary-fill has no field ${key}`);
-  }
+  assertAllowedKeys(f, BOUNDARY_FILL_KEYS, 'boundary-fill', fail);
   if (!Array.isArray(f.tools) || f.tools.length < 2) {
     fail('INPUT', 'boundary-fill requires at least 2 tools (surfaces, planes, or solids)');
   }
@@ -388,37 +414,27 @@ export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown
 
   const select: BoundaryFillSelect = (f.select as BoundaryFillSelect | undefined) ?? 'largest';
 
-  return () => {
-    try {
-      const out = boundaryFillSolid(resolved, select, { id: at });
-      return {
-        kind: 'solid',
-        parts: [{
-          solid: { kind: 'brep', brep: out.brep },
-          boundaryFill: {
-            selectedCellIndices: out.selectedCellIndices,
-            cells: out.cells,
-            volume: out.volume,
-            surfaceArea: out.surfaceArea,
-            genus: out.genus,
-            strictValid: out.strictValid,
-          },
-        }],
-      };
-    } catch (cause) {
-      if (cause instanceof BoundaryFillError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(BoundaryFillError, 'boundaryFill', fail, () => {
+    const out = boundaryFillSolid(resolved, select, { id: at });
+    return {
+      brep: out.brep,
+      report: {
+        selectedCellIndices: out.selectedCellIndices,
+        cells: out.cells,
+        volume: out.volume,
+        surfaceArea: out.surfaceArea,
+        genus: out.genus,
+        strictValid: out.strictValid,
+      },
+    };
+  });
 }
 
 const OFFSET_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'distance', 'flip', 'expect', 'suppressed']);
 
 export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
-  for (const key of Object.keys(f)) {
-    if (!OFFSET_SURFACE_KEYS.has(key)) fail('INPUT', `offset-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, OFFSET_SURFACE_KEYS, 'offset-surface', fail);
   const expect = expectOf(f, fail);
   if (typeof f.target !== 'string' || !f.target.length) {
     fail('INPUT', 'offset-surface requires target body reference');
@@ -432,40 +448,26 @@ export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknow
   const faceNames = f.faces as string[];
 
   return () => {
-    if (expect) {
-      const subMap = new Map([...expect].filter(([n]) => faceNames.includes(n)));
-      if (subMap.size) checkExpected(sourceBrep, subMap, false, 'offset-surface', fail);
-    }
-    try {
-      const out = offsetSurfaceSheet({
-        id: at,
-        brep: sourceBrep,
-        faces: faceNames,
-        distance,
-        flip,
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, offsetSurface: out.report }] };
-    } catch (cause) {
-      if (cause instanceof OffsetSurfaceSheetError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
+    checkSubExpect(sourceBrep, expect, faceNames, false, 'offset-surface', fail);
+    return runSurfaceOp(OffsetSurfaceSheetError, 'offsetSurface', fail, () => offsetSurfaceSheet({
+      id: at,
+      brep: sourceBrep,
+      faces: faceNames,
+      distance,
+      flip,
+    }));
   };
 }
 
 const SURFACE_EXTRUDE_KEYS = new Set(['id', 'kind', 'sketch', 'distance', 'direction', 'distance2', 'draftAngle', 'flip', 'suppressed']);
 
 export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { fail, at, dim, ref } = t;
-  for (const key of Object.keys(f)) {
-    if (!SURFACE_EXTRUDE_KEYS.has(key)) fail('INPUT', `surface-extrude has no field ${key}`);
-  }
+  const { fail, at, dim } = t;
+  assertAllowedKeys(f, SURFACE_EXTRUDE_KEYS, 'surface-extrude', fail);
   if (typeof f.sketch !== 'string' || !f.sketch.length) {
     fail('INPUT', 'surface-extrude requires sketch reference');
   }
-  const sketchRes = ref(f.sketch, 'sketch').result;
-  if (sketchRes.kind !== 'sketch') {
-    return fail('REFERENCE', `${f.sketch} is not a sketch`);
-  }
+  const sketchRes = requireSketchRef(t, f.sketch as string, 'sketch', `${f.sketch} is not a sketch`);
   const distance = dim(f.distance as CadPartDim, 'distance', true);
   const direction = (f.direction ?? 'one') as SurfaceExtrudeDirection;
   if (direction !== 'one' && direction !== 'symmetric' && direction !== 'two') {
@@ -483,57 +485,33 @@ export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unkno
   }
   const flip = f.flip === true;
 
-  return () => {
-    try {
-      const curves = sketchToWorldCurves(at, sketchRes);
-      const axis = frameNormalOf(sketchRes.frame);
-      const out = extrudeSurfaceSheet({
-        id: at,
-        curves,
-        axis,
-        distance,
-        direction,
-        ...(distance2 !== undefined ? { distance2 } : {}),
-        draftAngle,
-        flip,
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceExtrude: out.report }] };
-    } catch (cause) {
-      if (cause instanceof SurfaceExtrudeError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(SurfaceExtrudeError, 'surfaceExtrude', fail, () => extrudeSurfaceSheet({
+    id: at,
+    curves: sketchToWorldCurves(at, sketchRes),
+    axis: frameNormalOf(sketchRes.frame),
+    distance,
+    direction,
+    ...(distance2 !== undefined ? { distance2 } : {}),
+    draftAngle,
+    flip,
+  }));
 }
 
 const SURFACE_REVOLVE_KEYS = new Set(['id', 'kind', 'sketch', 'axis', 'angle', 'direction', 'angle2', 'flip', 'suppressed']);
 
 export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { fail, at, xy, ref } = t;
-  for (const key of Object.keys(f)) {
-    if (!SURFACE_REVOLVE_KEYS.has(key)) fail('INPUT', `surface-revolve has no field ${key}`);
-  }
+  const { fail, at } = t;
+  assertAllowedKeys(f, SURFACE_REVOLVE_KEYS, 'surface-revolve', fail);
   if (typeof f.sketch !== 'string' || !f.sketch.length) {
     fail('INPUT', 'surface-revolve requires sketch reference');
   }
-  const sketchRes = ref(f.sketch, 'sketch').result;
-  if (sketchRes.kind !== 'sketch') {
-    return fail('REFERENCE', `${f.sketch} is not a sketch`);
-  }
-  const rawAxis = f.axis as { origin?: unknown; direction?: unknown } | undefined;
-  let origin2: [number, number] = [0, 0];
-  let dir2: [number, number] = [0, 1];
-  if (rawAxis !== undefined) {
-    if (!isRecord(rawAxis)) fail('INPUT', 'surface-revolve axis must be { origin, direction }');
-    if (rawAxis.origin !== undefined) origin2 = xy(rawAxis.origin as [CadPartDim, CadPartDim], 'axis.origin');
-    const rd = rawAxis.direction;
-    if (rd === 'x') dir2 = [1, 0];
-    else if (rd === 'y' || rd === undefined) dir2 = [0, 1];
-    else if (Array.isArray(rd) && rd.length === 2 && rd.every(n => typeof n === 'number' && Number.isFinite(n))) {
-      dir2 = [rd[0] as number, rd[1] as number];
-    } else {
-      fail('INPUT', 'surface-revolve axis.direction must be "x", "y", or [dx, dy]');
-    }
-  }
+  const sketchRes = requireSketchRef(t, f.sketch as string, 'sketch', `${f.sketch} is not a sketch`);
+  const { origin2, dir2 } = parseSketch2DAxis(
+    f.axis as { origin?: unknown; direction?: unknown } | undefined,
+    'surface-revolve',
+    'surface-revolve axis.direction must be "x", "y", or [dx, dy]',
+    t,
+  );
   const angle = f.angle === undefined ? 360 : Number(f.angle);
   if (!Number.isFinite(angle) || angle <= 1e-3 || angle > 360 + 1e-6) {
     fail('PARAMETER', `surface-revolve angle must be in (0°, 360°] (got ${angle}°)`);
@@ -551,26 +529,19 @@ export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unkno
   }
   const flip = f.flip === true;
 
-  return () => {
-    try {
-      const curves = sketchToWorldCurves(at, sketchRes);
-      const fr = sketchRes.frame;
-      const out = revolveSurfaceSheet({
-        id: at,
-        curves,
-        axisOrigin: mapSketch2DPoint(fr, origin2),
-        axisDirection: mapSketch2DDir(fr, dir2),
-        angle,
-        direction,
-        ...(angle2 !== undefined ? { angle2 } : {}),
-        flip,
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceRevolve: out.report }] };
-    } catch (cause) {
-      if (cause instanceof SurfaceRevolveError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(SurfaceRevolveError, 'surfaceRevolve', fail, () => {
+    const fr = sketchRes.frame;
+    return revolveSurfaceSheet({
+      id: at,
+      curves: sketchToWorldCurves(at, sketchRes),
+      axisOrigin: mapSketch2DPoint(fr, origin2),
+      axisDirection: mapSketch2DDir(fr, dir2),
+      angle,
+      direction,
+      ...(angle2 !== undefined ? { angle2 } : {}),
+      flip,
+    });
+  });
 }
 
 function mapSketch2DPoint(fr: { readonly o: Point; readonly m: readonly number[] } | undefined, p: readonly [number, number]): Point {
@@ -596,24 +567,16 @@ function mapSketch2DDir(fr: { readonly m: readonly number[] } | undefined, d: re
 const RAIL_REVOLVE_KEYS = new Set(['id', 'kind', 'profile', 'rail', 'axis', 'scaleMode', 'referenceRadius', 'capEnds', 'solid', 'suppressed']);
 
 export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { fail, at, dim, xy, xyz, ref } = t;
-  for (const key of Object.keys(f)) {
-    if (!RAIL_REVOLVE_KEYS.has(key)) fail('INPUT', `rail-revolve has no field ${key}`);
-  }
+  const { fail, at, dim, xyz } = t;
+  assertAllowedKeys(f, RAIL_REVOLVE_KEYS, 'rail-revolve', fail);
   if (typeof f.profile !== 'string' || !f.profile.length) {
     fail('INPUT', 'rail-revolve requires profile sketch reference');
   }
   if (typeof f.rail !== 'string' || !f.rail.length) {
     fail('INPUT', 'rail-revolve requires rail sketch reference');
   }
-  const profileRes = ref(f.profile, 'profile').result;
-  if (profileRes.kind !== 'sketch') {
-    return fail('REFERENCE', `${f.profile} is not a sketch`);
-  }
-  const railRes = ref(f.rail, 'rail').result;
-  if (railRes.kind !== 'sketch') {
-    return fail('REFERENCE', `${f.rail} is not a sketch`);
-  }
+  const profileRes = requireSketchRef(t, f.profile as string, 'profile', `${f.profile} is not a sketch`);
+  const railRes = requireSketchRef(t, f.rail as string, 'rail', `${f.rail} is not a sketch`);
 
   let axisWorldOrigin: Point | undefined;
   let axisWorldDir: Point | undefined;
@@ -628,17 +591,14 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
       if (!isPoint3(rawDir3)) {
         return fail('INPUT', 'rail-revolve 3D axis.direction must be [dx, dy, dz]');
       }
-      axisWorldDir = [rawDir3[0], rawDir3[1], rawDir3[2]];
+      axisWorldDir = clone3(rawDir3);
     } else {
-      if (rawAxis.origin !== undefined) origin2 = xy(rawAxis.origin as [CadPartDim, CadPartDim], 'axis.origin');
-      const rd = rawAxis.direction;
-      if (rd === 'x') dir2 = [1, 0];
-      else if (rd === 'y' || rd === undefined) dir2 = [0, 1];
-      else if (Array.isArray(rd) && rd.length === 2 && rd.every(n => typeof n === 'number' && Number.isFinite(n))) {
-        dir2 = [rd[0] as number, rd[1] as number];
-      } else {
-        fail('INPUT', 'rail-revolve axis.direction must be "x", "y", [dx, dy], or [dx, dy, dz]');
-      }
+      ({ origin2, dir2 } = parseSketch2DAxis(
+        rawAxis,
+        'rail-revolve',
+        'rail-revolve axis.direction must be "x", "y", [dx, dy], or [dx, dy, dz]',
+        t,
+      ));
     }
   }
 
@@ -658,39 +618,29 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
   const capEnds = f.capEnds !== false;
   const solid = f.solid !== false;
 
-  return () => {
-    try {
-      const profileCurves = sketchToWorldCurves(`${at}_prof`, profileRes);
-      const railCurves = sketchToWorldCurves(`${at}_rail`, railRes);
-      const fr = profileRes.frame;
-      const out = railRevolve({
-        id: at,
-        axis: {
-          origin: axisWorldOrigin ?? mapSketch2DPoint(fr, origin2),
-          direction: axisWorldDir ?? mapSketch2DDir(fr, dir2),
-        },
-        profileCurve: profileCurves,
-        railCurve: railCurves,
-        scaleMode,
-        ...(referenceRadius !== undefined ? { referenceRadius } : {}),
-        capEnds,
-        solid,
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, railRevolve: out.report }] };
-    } catch (cause) {
-      if (cause instanceof RailRevolveError) return fail(cause.refusal, cause.message, kernelDiagnosticOf(cause));
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(RailRevolveError, 'railRevolve', fail, () => {
+    const fr = profileRes.frame;
+    return railRevolve({
+      id: at,
+      axis: {
+        origin: axisWorldOrigin ?? mapSketch2DPoint(fr, origin2),
+        direction: axisWorldDir ?? mapSketch2DDir(fr, dir2),
+      },
+      profileCurve: sketchToWorldCurves(`${at}_prof`, profileRes),
+      railCurve: sketchToWorldCurves(`${at}_rail`, railRes),
+      scaleMode,
+      ...(referenceRadius !== undefined ? { referenceRadius } : {}),
+      capEnds,
+      solid,
+    });
+  }, true);
 }
 
 const SURFACE_LOFT_KEYS = new Set(['id', 'kind', 'sections', 'smooth', 'closed', 'suppressed']);
 
 export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { fail, at, ref } = t;
-  for (const key of Object.keys(f)) {
-    if (!SURFACE_LOFT_KEYS.has(key)) fail('INPUT', `surface-loft has no field ${key}`);
-  }
+  const { fail, at } = t;
+  assertAllowedKeys(f, SURFACE_LOFT_KEYS, 'surface-loft', fail);
   if (!Array.isArray(f.sections) || f.sections.length < 2 || !(f.sections as unknown[]).every(s => typeof s === 'string' && s.length > 0)) {
     fail('INPUT', 'surface-loft requires sections: array of at least 2 sketch ids');
   }
@@ -706,22 +656,16 @@ export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>
   if (closed && sectionIds.length < 3) {
     fail('PARAMETER', 'closed surface-loft requires at least 3 sections');
   }
-  const sketchResults = sectionIds.map((sid, idx) => {
-    const r = ref(sid, `sections[${idx}]`).result;
-    if (r.kind !== 'sketch') return fail('REFERENCE', `sections[${idx}] (${sid}) is not a sketch`);
-    return r;
-  });
+  const sketchResults = sectionIds.map((sid, idx) =>
+    requireSketchRef(t, sid, `sections[${idx}]`, `sections[${idx}] (${sid}) is not a sketch`),
+  );
 
-  return () => {
-    try {
-      const sectionCurves = sketchResults.map((sk, idx) => sketchToWorldCurves(`${at}_s${idx}`, sk));
-      const out = loftSurfaceSheet({ id: at, sections: sectionCurves, smooth, closed });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceLoft: out.report }] };
-    } catch (cause) {
-      if (cause instanceof SurfaceLoftError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(SurfaceLoftError, 'surfaceLoft', fail, () => loftSurfaceSheet({
+    id: at,
+    sections: sketchResults.map((sk, idx) => sketchToWorldCurves(`${at}_s${idx}`, sk)),
+    smooth,
+    closed,
+  }));
 }
 
 const SURFACE_SWEEP_KEYS = new Set([
@@ -729,10 +673,8 @@ const SURFACE_SWEEP_KEYS = new Set([
 ]);
 
 export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { fail, at, ref } = t;
-  for (const key of Object.keys(f)) {
-    if (!SURFACE_SWEEP_KEYS.has(key)) fail('INPUT', `surface-sweep has no field ${key}`);
-  }
+  const { fail, at } = t;
+  assertAllowedKeys(f, SURFACE_SWEEP_KEYS, 'surface-sweep', fail);
   if (typeof f.profile !== 'string' || !f.profile.length) {
     fail('INPUT', 'surface-sweep requires profile: sketch id');
   }
@@ -754,53 +696,41 @@ export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown
   if (!Number.isFinite(endScale) || endScale < 0.05 - 1e-9 || endScale > 20 + 1e-9) {
     fail('PARAMETER', `surface-sweep endScale must be in [0.05, 20] (got ${endScale})`);
   }
-  const profileRes = ref(f.profile, 'profile').result;
-  if (profileRes.kind !== 'sketch') return fail('REFERENCE', `profile (${f.profile}) is not a sketch`);
-  const pathRes = ref(f.path, 'path').result;
-  if (pathRes.kind !== 'sketch') return fail('REFERENCE', `path (${f.path}) is not a sketch`);
+  const profileRes = requireSketchRef(t, f.profile as string, 'profile', `profile (${f.profile}) is not a sketch`);
+  const pathRes = requireSketchRef(t, f.path as string, 'path', `path (${f.path}) is not a sketch`);
 
-  return () => {
-    try {
-      const profileCurves = sketchToWorldCurves(`${at}_prof`, profileRes);
-      const pathCurves = sketchToWorldCurves(`${at}_path`, pathRes);
-      const fr = profileRes.frame;
-      const profileFrame = fr
-        ? {
-            origin: [fr.o[0], fr.o[1], fr.o[2]] as Point,
-            uAxis: [fr.m[0], fr.m[3], fr.m[6]] as Point,
-            vAxis: [fr.m[1], fr.m[4], fr.m[7]] as Point,
-            normal: [fr.m[2], fr.m[5], fr.m[8]] as Point,
-          }
-        : {
-            origin: [0, 0, 0] as Point,
-            uAxis: [1, 0, 0] as Point,
-            vAxis: [0, 1, 0] as Point,
-            normal: [0, 0, 1] as Point,
-          };
-      const out = sweepSurfaceSheet({
-        id: at,
-        profile: profileCurves,
-        path: pathCurves,
-        profileFrame,
-        orientation,
-        twistAngle,
-        endScale,
-      });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceSweep: out.report }] };
-    } catch (cause) {
-      if (cause instanceof SurfaceSweepError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(SurfaceSweepError, 'surfaceSweep', fail, () => {
+    const fr = profileRes.frame;
+    const profileFrame = fr
+      ? {
+          origin: [fr.o[0], fr.o[1], fr.o[2]] as Point,
+          uAxis: [fr.m[0], fr.m[3], fr.m[6]] as Point,
+          vAxis: [fr.m[1], fr.m[4], fr.m[7]] as Point,
+          normal: [fr.m[2], fr.m[5], fr.m[8]] as Point,
+        }
+      : {
+          origin: [0, 0, 0] as Point,
+          uAxis: [1, 0, 0] as Point,
+          vAxis: [0, 1, 0] as Point,
+          normal: [0, 0, 1] as Point,
+        };
+    return sweepSurfaceSheet({
+      id: at,
+      profile: sketchToWorldCurves(`${at}_prof`, profileRes),
+      path: sketchToWorldCurves(`${at}_path`, pathRes),
+      profileFrame,
+      orientation,
+      twistAngle,
+      endScale,
+    });
+  });
 }
 
 const CAP_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'mode', 'suppressed']);
 
 export function capSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!CAP_SURFACE_KEYS.has(key)) fail('INPUT', `cap-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, CAP_SURFACE_KEYS, 'cap-surface', fail);
   if (typeof f.target !== 'string' || !f.target.length) {
     fail('INPUT', 'cap-surface requires target: open sheet body id');
   }
@@ -810,47 +740,27 @@ export function capSurfaceOperation(f: CadPartFeature & Record<string, unknown>,
   }
   const targetBrep = singleBrepFromRef(t, f.target as string, 'cap-surface target', true);
 
-  return () => {
-    try {
-      const out = capSurfaceSheet({ id: at, brep: targetBrep, mode });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, capSurface: out.report }] };
-    } catch (cause) {
-      if (cause instanceof CapSurfaceError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(CapSurfaceError, 'capSurface', fail, () => capSurfaceSheet({ id: at, brep: targetBrep, mode }));
 }
 
 const REVERSE_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'suppressed']);
 
 export function reverseSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!REVERSE_SURFACE_KEYS.has(key)) fail('INPUT', `reverse-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, REVERSE_SURFACE_KEYS, 'reverse-surface', fail);
   if (typeof f.target !== 'string' || !f.target.length) {
     fail('INPUT', 'reverse-surface requires target: open sheet body id');
   }
   const targetBrep = singleBrepFromRef(t, f.target as string, 'reverse-surface target', true);
 
-  return () => {
-    try {
-      const out = reverseSurfaceSheet({ id: at, brep: targetBrep });
-      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, reverseSurface: out.report }] };
-    } catch (cause) {
-      if (cause instanceof ReverseSurfaceError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(ReverseSurfaceError, 'reverseSurface', fail, () => reverseSurfaceSheet({ id: at, brep: targetBrep }));
 }
 
 const UNSTITCH_SURFACE_KEYS = new Set(['id', 'kind', 'target', 'faces', 'suppressed']);
 
 export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!UNSTITCH_SURFACE_KEYS.has(key)) fail('INPUT', `unstitch-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, UNSTITCH_SURFACE_KEYS, 'unstitch-surface', fail);
   if (typeof f.target !== 'string' || !f.target.length) {
     fail('INPUT', 'unstitch-surface requires target: body id');
   }
@@ -888,9 +798,7 @@ const BLEND_MAX_EDGES = 32;
 
 export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, ref, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!BLEND_SURFACE_KEYS.has(key)) fail('INPUT', `blend-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, BLEND_SURFACE_KEYS, 'blend-surface', fail);
   const continuity = (f.continuity ?? 'g1') as BlendContinuity;
   if (continuity !== 'g0' && continuity !== 'g1' && continuity !== 'g2') {
     fail('PARAMETER', 'blend-surface continuity must be "g0", "g1", or "g2"');
@@ -915,9 +823,7 @@ export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown
     if (!isRecord(raw) || typeof raw.target !== 'string' || !Array.isArray(raw.edges)) {
       return fail('INPUT', `blend-surface ${key} must be { target, edges }`);
     }
-    for (const sk of Object.keys(raw)) {
-      if (!BLEND_SIDE_KEYS.has(sk)) fail('INPUT', `blend-surface ${key} has no field ${sk}`);
-    }
+    assertAllowedKeys(raw, BLEND_SIDE_KEYS, `blend-surface ${key}`, fail);
     if (raw.face !== undefined && (typeof raw.face !== 'string' || !raw.face.length)) {
       return fail('INPUT', `blend-surface ${key}.face must be a non-empty face name`);
     }
@@ -948,34 +854,23 @@ export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown
         checkExpected(s.brep, new Map([...expect].filter(([n]) => s.edges.includes(n))), true, 'blend surface', fail);
       }
     }
-    try {
-      const out = blendSurfaceSheet({
-        id: at,
-        sideA: sides[0],
-        sideB: sides[1],
-        continuity,
-        bulge1,
-        bulge2,
-        ...(f.flipA === true ? { flipA: true } : {}),
-        ...(f.flipB === true ? { flipB: true } : {}),
-        ...(f.reverse === true ? { reverse: true } : {}),
-      });
-      return {
-        kind: 'solid',
-        parts: [{ solid: { kind: 'brep', brep: out.brep }, blendSurface: out.report }],
-      };
-    } catch (cause) {
-      if (cause instanceof BlendSurfaceError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
+    return runSurfaceOp(BlendSurfaceError, 'blendSurface', fail, () => blendSurfaceSheet({
+      id: at,
+      sideA: sides[0],
+      sideB: sides[1],
+      continuity,
+      bulge1,
+      bulge2,
+      ...(f.flipA === true ? { flipA: true } : {}),
+      ...(f.flipB === true ? { flipB: true } : {}),
+      ...(f.reverse === true ? { reverse: true } : {}),
+    }));
   };
 }
 
 export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!UNTRIM_SURFACE_KEYS.has(key)) fail('INPUT', `untrim-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, UNTRIM_SURFACE_KEYS, 'untrim-surface', fail);
   if (typeof f.target !== 'string' || !f.target.length) {
     fail('INPUT', 'untrim-surface requires target: body id');
   }
@@ -996,18 +891,12 @@ export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknow
   const keepParent = f.keepParent === true;
   const targetBrep = singleBrepFromRef(t, f.target as string, 'untrim-surface target', !keepParent);
 
-  return () => {
-    try {
-      const out = untrimSurfaceSheet({ id: at, brep: targetBrep, ...(faces?.length ? { faces } : {}), mode });
-      return {
-        kind: 'solid',
-        parts: [{ solid: { kind: 'brep', brep: out.brep }, untrimSurface: out.report }],
-      };
-    } catch (cause) {
-      if (cause instanceof UntrimSurfaceError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(UntrimSurfaceError, 'untrimSurface', fail, () => untrimSurfaceSheet({
+    id: at,
+    brep: targetBrep,
+    ...(faces?.length ? { faces } : {}),
+    mode,
+  }));
 }
 
 const NETWORK_SURFACE_KEYS = new Set([
@@ -1022,7 +911,7 @@ function resolveSideCurves(
   role: string,
   t: Tools,
 ): Curve[] {
-  const { fail, ref, at } = t;
+  const { fail } = t;
   if (!Array.isArray(rawSides) || !rawSides.length) {
     return fail('INPUT', `${role} must be a non-empty array of { target, edges }`);
   }
@@ -1031,19 +920,12 @@ function resolveSideCurves(
     if (!isRecord(item) || typeof item.target !== 'string' || !Array.isArray(item.edges)) {
       return fail('INPUT', `${role} entries must be { target, edges }`);
     }
-    for (const sk of Object.keys(item)) {
-      if (!NETWORK_SIDE_KEYS.has(sk)) fail('INPUT', `${role} has no field ${sk}`);
-    }
+    assertAllowedKeys(item, NETWORK_SIDE_KEYS, role, fail);
     const edgeNames = item.edges as unknown[];
     if (!edgeNames.length || !edgeNames.every(n => typeof n === 'string' && n.length > 0)) {
       return fail('INPUT', `${role}.edges must list non-empty edge names`);
     }
-    const { id, part, result } = ref(item.target, role);
-    if (result.kind !== 'solid') return fail('REFERENCE', `${role}: ${id} is a sketch, not a body`);
-    const parts = result.parts;
-    const picked = part === null ? parts : [parts[part]];
-    if (picked.length !== 1) return fail('REFERENCE', `${role}: expected a single body (name as id/k)`);
-    const brep = brepOf(picked[0], at);
+    const brep = singleBrepFromRef(t, item.target, role);
     for (const en of edgeNames as string[]) {
       const edge = brep.edges.find(e => e.name === en || e.id === en);
       if (!edge) return fail('REFERENCE', `${role}: edge ${en} not found on ${item.target}`);
@@ -1055,9 +937,7 @@ function resolveSideCurves(
 
 export function networkSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, dim, at } = t;
-  for (const key of Object.keys(f)) {
-    if (!NETWORK_SURFACE_KEYS.has(key)) fail('INPUT', `network-surface has no field ${key}`);
-  }
+  assertAllowedKeys(f, NETWORK_SURFACE_KEYS, 'network-surface', fail);
   const mode = (f.mode ?? 'smooth') as NetworkSurfaceMode;
   if (mode !== 'smooth' && mode !== 'ruled') {
     fail('PARAMETER', 'network-surface mode must be "smooth" or "ruled"');
@@ -1108,34 +988,23 @@ export function networkSurfaceOperation(f: CadPartFeature & Record<string, unkno
   const xAxis = f.xAxis === undefined ? undefined : (isPoint3(f.xAxis) ? f.xAxis : fail('INPUT', 'network-surface xAxis must be [x, y, z]'));
   const normal = f.normal === undefined ? undefined : (isPoint3(f.normal) ? f.normal : fail('INPUT', 'network-surface normal must be [x, y, z]'));
 
-  return () => {
-    try {
-      const out = networkSurfaceSheet({
-        id: at,
-        ...(uCurves ? { uCurves } : {}),
-        ...(vCurves ? { vCurves } : {}),
-        ...(intersectionTolerance !== undefined ? { intersectionTolerance } : {}),
-        ...(width !== undefined ? { width } : {}),
-        ...(depth !== undefined ? { depth } : {}),
-        ...(uCrown !== undefined ? { uCrown } : {}),
-        ...(vCrown !== undefined ? { vCrown } : {}),
-        ...(centerHeight !== undefined ? { centerHeight } : {}),
-        ...(twist !== undefined ? { twist } : {}),
-        ...(origin ? { origin } : {}),
-        ...(xAxis ? { xAxis } : {}),
-        ...(normal ? { normal } : {}),
-        mode,
-        ...(uSamples !== undefined ? { uSamples } : {}),
-        ...(vSamples !== undefined ? { vSamples } : {}),
-        ...(f.flip === true ? { flip: true } : {}),
-      });
-      return {
-        kind: 'solid',
-        parts: [{ solid: { kind: 'brep', brep: out.brep }, networkSurface: out.report }],
-      };
-    } catch (cause) {
-      if (cause instanceof NetworkSurfaceError) return fail(cause.refusal, cause.message);
-      throw cause;
-    }
-  };
+  return () => runSurfaceOp(NetworkSurfaceError, 'networkSurface', fail, () => networkSurfaceSheet({
+    id: at,
+    ...(uCurves ? { uCurves } : {}),
+    ...(vCurves ? { vCurves } : {}),
+    ...(intersectionTolerance !== undefined ? { intersectionTolerance } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(depth !== undefined ? { depth } : {}),
+    ...(uCrown !== undefined ? { uCrown } : {}),
+    ...(vCrown !== undefined ? { vCrown } : {}),
+    ...(centerHeight !== undefined ? { centerHeight } : {}),
+    ...(twist !== undefined ? { twist } : {}),
+    ...(origin ? { origin } : {}),
+    ...(xAxis ? { xAxis } : {}),
+    ...(normal ? { normal } : {}),
+    mode,
+    ...(uSamples !== undefined ? { uSamples } : {}),
+    ...(vSamples !== undefined ? { vSamples } : {}),
+    ...(f.flip === true ? { flip: true } : {}),
+  }));
 }

@@ -13,6 +13,8 @@ import { meshBrepError, type MeshBrepOptions } from './mesh-brep.js';
 import type { Curve, FacetPatch, Point } from '../types.js';
 import { boundsOf, triangleArea2 } from './facet-patch.js';
 
+import { makeCurve } from '../core/math.js';
+
 export interface FacetBrepOptions extends MeshBrepOptions {
   /** Neighbouring triangles whose normals turn by less than this (degrees) are one region; default 30. */
   readonly crease?: number;
@@ -417,7 +419,7 @@ function polyline(id: string, P: Float64Array, pts: readonly number[]): Curve {
   const m = pts.length - 1, knots = [0];
   for (let k = 0; k <= m; k++) knots.push(k);
   knots.push(m);
-  return { kind: 'curve', id, degree: 1, knots, controlPoints: pts.map(v => [P[3 * v], P[3 * v + 1], P[3 * v + 2]] as Point), weights: pts.map(() => 1) };
+  return makeCurve(id, 1, knots, pts.map(v => [P[3 * v], P[3 * v + 1], P[3 * v + 2]] as Point), pts.map(() => 1));
 }
 
 /** A face's triangles as a patch of its own: its vertices, re-indexed in order of first use. */

@@ -1,8 +1,10 @@
-import { ownSnapshot, type OwnSnapshotSpec } from '../core/own-data.js';
+import { ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import {
   ChartContext, chartBox, chartCompareRatios, chartFailure, isCylindricalWrapChartError, splitChartNode,
   type ChartCurve, type ChartNode, type ChartRatio,
 } from './cylindrical-wrap-chart.js';
+
+import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 export interface ChartSeparationOptions {
   /** A tighter limit than the caller context, whose hard depth is8. */
@@ -61,10 +63,10 @@ interface Cell { first: ChartNode; second: ChartNode }
 interface Separation { axis: 'slope' | 'height'; before: 'first' | 'second'; upper: ChartRatio; lower: ChartRatio }
 const MAX_DEPTH = 8, MAX_PAIRS = 512, MAX_WITNESSES = 256;
 function wrap(code: Code, detail: string): never { return chartFailure(code, detail); }
-const SNAPSHOT: OwnSnapshotSpec<Code> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail: chartFailure, wrap, isRefusal: isCylindricalWrapChartError };
+const SNAPSHOT: OwnSnapshotSpec<Code> = standardOwnSpec(chartFailure, isCylindricalWrapChartError);
 function settings(input: unknown, ctx: ChartContext): Settings {
   const data = ownSnapshot(input, false, SNAPSHOT);
-  if (!data || typeof data !== 'object' || Array.isArray(data)) chartFailure('INPUT', 'nonadjacent separation options must be a plain own record');
+  if (!isPlainRecord(data)) chartFailure('INPUT', 'nonadjacent separation options must be a plain own record');
   const fields = data as Record<string, unknown>;
   for (const key of Object.keys(fields)) if (key !== 'maxDepth' && key !== 'maxPairs' && key !== 'witnesses') chartFailure('INPUT', 'an unsupported nonadjacent separation option was supplied');
   const maxDepth = fields.maxDepth === undefined ? ctx.maxDepth : fields.maxDepth;

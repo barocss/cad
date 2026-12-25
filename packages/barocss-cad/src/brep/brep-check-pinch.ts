@@ -1,8 +1,12 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len } from '../core/vec3.js';
+import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len, unitCross, div3, neg, lenSq, reject3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Maps } from './brep-check-geometry.js';
+
+import { appendToMapArray, isFiniteNum, incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { orientSense, coedgeEndVertex, isNurbsFace } from './brep-types-internal.js';
 
 let _pinchDeps!: PinchCheckDeps;
 export interface PinchCheckDeps {
@@ -40,7 +44,7 @@ function orientedFaceNormalAt(face: BrepFace, pt: Point): Point | null {
       const perp = subScaled(rel, a.axis, dot(rel, a.axis));
       const pl = len(perp);
       if (!(pl > 1e-12)) return null;
-      const er = scale(perp, 1 / pl);
+      const er = div3(perp, pl);
       const raw = subScaled(scale(er, Math.cos(a.halfAngle)), a.axis, Math.sin(a.halfAngle));
       return scale(unit(raw), a.outward);
     }
@@ -55,10 +59,10 @@ function orientedFaceNormalAt(face: BrepFace, pt: Point): Point | null {
       return rl > 1e-12 ? scale(raw, a.outward / rl) : null;
     }
   }
-  if (face.surface.kind !== 'surface') return null;
+  if (!isNurbsFace(face)) return null;
   const n = _pinchDeps.normalAt(face, pt);
   if (!n) return null;
-  return face.sense === 'forward' ? n : [-n[0], -n[1], -n[2]];
+  return orientSense(n, face.sense);
 }
 
 function solve3x3(
@@ -76,7 +80,7 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
     if (a.kind === 'cylinder') return { kind: 'cylinder', origin: a.origin, axis: unit(a.axis), radius: a.radius, outward: a.outward };
     return null;
   }
-  if (face.surface.kind !== 'surface' || _pinchDeps.planeMapper(face) !== null) return null;
+  if (!isNurbsFace(face) || _pinchDeps.planeMapper(face) !== null) return null;
   const S = face.surface;
   const at = surfaceEvaluator(S);
   const { u: U, v: V } = surfaceDomain(S);
@@ -91,12 +95,12 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
     const r2 = alongV ? sub(ptAt(0.75, 0.8), ptAt(0.75, 0.2)) : sub(ptAt(0.8, 0.75), ptAt(0.2, 0.75));
     const l1 = len(r1), l2 = len(r2);
     if (l1 > 1e-9 && l2 > 1e-9) {
-      const ax: Point = [r1[0] / l1, r1[1] / l1, r1[2] / l1];
-      const ax2: Point = [r2[0] / l2, r2[1] / l2, r2[2] / l2];
+      const ax: Point = div3(r1, l1);
+      const ax2: Point = div3(r2, l2);
       const cx = cross(ax, ax2);
       if (len(cx) <= 1e-5) {
         const ref = Math.abs(ax[0]) < 0.9 ? BCG_X_AXIS : BCG_Y_AXIS;
-        const e1 = unit(cross(ax, ref)), e2 = unit(cross(ax, e1));
+        const e1 = unitCross(ax, ref), e2 = unitCross(ax, e1);
         const q0 = alongV ? ptAt(0.15, 0.5) : ptAt(0.5, 0.15);
         const q1 = alongV ? ptAt(0.5, 0.5) : ptAt(0.5, 0.5);
         const q2 = alongV ? ptAt(0.85, 0.5) : ptAt(0.5, 0.85);
@@ -114,13 +118,13 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
             for (let gj = 0; gj < BCG_GRID_3.length; gj++) {
               const gp = ptAt(BCG_GRID_3[gi], BCG_GRID_3[gj]);
               const d = sub(gp, origin);
-              const perp = subScaled(d, ax, dot(d, ax));
+              const perp = reject3(d, ax);
               if (Math.abs(len(perp) - r) > fitTol) { ok = false; break; }
             }
           }
           if (ok) {
             const relMid = sub(pMid, origin);
-            const perpMid = subScaled(relMid, ax, dot(relMid, ax));
+            const perpMid = reject3(relMid, ax);
             const outward: 1 | -1 = dot(nMid, perpMid) >= 0 ? 1 : -1;
             return { kind: 'cylinder', origin, axis: ax, radius: r, outward };
           }
@@ -130,12 +134,12 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
   }
 
   const p0 = ptAt(0.15, 0.2), p1 = ptAt(0.85, 0.2), p2 = ptAt(0.2, 0.85), p3 = ptAt(0.65, 0.6);
-  const n0 = dot(p0, p0);
+  const n0 = lenSq(p0);
   const d1 = sub(p1, p0), d2 = sub(p2, p0), d3 = sub(p3, p0);
   const center = solve3x3(
-    2 * d1[0], 2 * d1[1], 2 * d1[2], dot(p1, p1) - n0,
-    2 * d2[0], 2 * d2[1], 2 * d2[2], dot(p2, p2) - n0,
-    2 * d3[0], 2 * d3[1], 2 * d3[2], dot(p3, p3) - n0,
+    2 * d1[0], 2 * d1[1], 2 * d1[2], lenSq(p1) - n0,
+    2 * d2[0], 2 * d2[1], 2 * d2[2], lenSq(p2) - n0,
+    2 * d3[0], 2 * d3[1], 2 * d3[2], lenSq(p3) - n0,
   );
   if (center) {
     const r = dist(p0, center);
@@ -199,15 +203,15 @@ function pointOnTrimmedSphereFace(
   if (Math.abs(dist(pt, carrier.center) - carrier.radius) > tol * 4) return false;
   if (face.loops.length === 0) return true;
   if (minDistToFaceBoundaryEdges(face, pt, maps) <= bndTol) return true;
-  if (face.surface.kind !== 'surface') return false;
+  if (!isNurbsFace(face)) return false;
   const mapper = _pinchDeps.surfaceMapper(face);
   const q = mapper.uv(pt, null);
   if (mapper.gap(pt, q) > Math.max(tol * 4, 1e-5)) return false;
 
   const n3 = dir3(pt, carrier.center);
   const ref = Math.abs(n3[0]) < 0.9 ? BCG_X_AXIS : BCG_Y_AXIS;
-  const e1 = unit(cross(n3, ref));
-  const e2 = unit(cross(n3, e1));
+  const e1 = unitCross(n3, ref);
+  const e2 = unitCross(n3, e1);
   let outer: XY[] = [];
   const inners: XY[][] = [];
   for (let li = 0; li < face.loops.length; li++) {
@@ -267,7 +271,7 @@ function pointOnTrimmedCylinderFace(
   const rl = len(rVec);
   if (Math.abs(rl - carrier.radius) > tol * 4 || !(rl > 1e-12)) return false;
   if (minDistToFaceBoundaryEdges(face, pt, maps) <= bndTol) return true;
-  const e1 = scale(rVec, 1 / rl);
+  const e1 = div3(rVec, rl);
   const e2 = cross(carrier.axis, e1);
   let inside = false;
   for (let li = 0; li < face.loops.length; li++) {
@@ -316,12 +320,12 @@ function cylinderGeneratorIntervals(
   const rVec0 = subScaled(rel0, carrier.axis, dot(rel0, carrier.axis));
   const rl0 = len(rVec0);
   if (!(rl0 > 1e-12)) return [];
-  const e1 = scale(rVec0, 1 / rl0);
+  const e1 = div3(rVec0, rl0);
   const e2 = cross(axis, e1);
   const angTol = Math.max(bndTol / Math.max(carrier.radius, 1e-6), 1e-5);
   const stations: number[] = [];
 
-  if (face.surface.kind === 'surface') {
+  if (isNurbsFace(face)) {
     let tMin = Infinity, tMax = -Infinity;
     const cps = face.surface.controlPoints;
     for (let ri = 0; ri < cps.length; ri++) {
@@ -441,10 +445,8 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             const ce = maps.coedges.get(lp.coedges[ci]);
             const e = ce ? maps.edges.get(ce.edge) : undefined;
             if (!ce || !e) continue;
-            const endVid = ce.sense === 'forward' ? e.vertices[1] : e.vertices[0];
-            const list = endingAt.get(endVid);
-            if (list) list.push(ce);
-            else endingAt.set(endVid, [ce]);
+            const endVid = coedgeEndVertex(ce, e);
+            appendToMapArray(endingAt, endVid, ce);
           }
         }
       }
@@ -458,7 +460,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
           const edgeUses = new Map<string, number>();
           for (let ci = 0; ci < lp.coedges.length; ci++) {
             const ce = maps.coedges.get(lp.coedges[ci]);
-            if (ce) edgeUses.set(ce.edge, (edgeUses.get(ce.edge) ?? 0) + 1);
+            if (ce) incMapCount(edgeUses, ce.edge);
           }
           const nonSeamEndCount = new Map<string, number>();
           let hasRepeat = false;
@@ -467,7 +469,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             if (!ce || (edgeUses.get(ce.edge) ?? 0) >= 2) continue;
             const e = maps.edges.get(ce.edge);
             if (!e) continue;
-            const endVid = ce.sense === 'forward' ? e.vertices[1] : e.vertices[0];
+            const endVid = coedgeEndVertex(ce, e);
             const nextCount = (nonSeamEndCount.get(endVid) ?? 0) + 1;
             nonSeamEndCount.set(endVid, nextCount);
             if (nextCount >= 2) hasRepeat = true;
@@ -525,7 +527,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
 
             const vPt = vObj.point;
             const nf = orientedFaceNormalAt(f, vPt);
-            const fPlanar = f.analytic?.kind === 'plane' || (f.surface.kind === 'surface' && _pinchDeps.planeMapper(f) !== null);
+            const fPlanar = f.analytic?.kind === 'plane' || (isNurbsFace(f) && _pinchDeps.planeMapper(f) !== null);
             if (nf) {
               // Exclude multi-patch smooth carrier seams and co-oriented G1 tangent blends (e.g. a hole touching a sphere's
               // meridian seam #798, or a planar cap's G1-tangent convex fillet seam grazing a transverse hole rim).
@@ -627,7 +629,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
       const sh = bodyShells[si];
       for (let fi = 0; fi < sh.faces.length; fi++) {
         const f = faceById.get(sh.faces[fi]);
-        if (!f || f.surface.kind !== 'surface') continue;
+        if (!f || !isNurbsFace(f)) continue;
         const carrier = inferCurvedCarrier(f);
         if (!carrier) continue;
         const edgeIds = new Set<string>();
@@ -643,7 +645,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             edgeIds.add(e.id);
             vertIds.add(e.vertices[0]);
             vertIds.add(e.vertices[1]);
-            if (typeof e.tolerance === 'number' && Number.isFinite(e.tolerance) && e.tolerance > maxTol) {
+            if (isFiniteNum(e.tolerance) && e.tolerance > maxTol) {
               maxTol = e.tolerance;
             }
           }
@@ -703,7 +705,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             const extTan = Math.abs(d - (rA + rB)) <= pTol;
             const intTan = Math.abs(d - Math.abs(rA - rB)) <= pTol;
             if (!extTan && !intTan) continue;
-            const dir: Point = [diff[0] / d, diff[1] / d, diff[2] / d];
+            const dir: Point = div3(diff, d);
             const sgn = extTan || rA >= rB ? 1 : -1;
             const P = addScaled(cA, dir, sgn * rA);
             const nA = scale(dir, sgn * A.carrier.outward);
@@ -729,12 +731,12 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             const axCross = cross(axA, axB);
             if (len(axCross) > 1e-4) continue;
             const diff = sub(B.carrier.origin, A.carrier.origin);
-            const dPerp = subScaled(diff, axA, dot(diff, axA));
+            const dPerp = reject3(diff, axA);
             const D = len(dPerp);
             if (D <= pTol) continue;
             const rA = A.carrier.radius, rB = B.carrier.radius;
             if (Math.abs(D - Math.abs(rA - rB)) > pTol) continue;
-            const ux: Point = [dPerp[0] / D, dPerp[1] / D, dPerp[2] / D];
+            const ux: Point = div3(dPerp, D);
             const sgn = rA >= rB ? 1 : -1;
             const p0 = addScaled(A.carrier.origin, ux, sgn * rA);
             const nA = scale(ux, sgn * A.carrier.outward);

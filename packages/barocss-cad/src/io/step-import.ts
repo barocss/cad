@@ -18,7 +18,7 @@ import {
 } from './step-ucs.js';
 import { healBrep, type HealBrepOptions, type HealBrepResult } from '../brep/brep-heal.js';
 import { checkBrep, mergeBreps, type Brep } from '../brep/brep-core.js';
-import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
+import { kernelRefusal, makeDiagnostic, type KernelDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { reportStageProgress, throwIfCancelled, withOperationCancel, type CadAbortSignal, type CadOperationProgress } from '../core/cancel.js';
 import { CadNurbsLimits } from '../numeric-policy.js';
@@ -206,33 +206,14 @@ function importStepGeometryCore(
   const maxBytes = options.maxBytes ?? DEFAULT_STEP_MAX_BYTES;
   const maxEntities = options.maxEntities ?? DEFAULT_STEP_MAX_ENTITIES;
   if (!Number.isInteger(maxBytes) || maxBytes < 1) {
-    throw kernelRefusal('step-import', 'BUDGET', `STEP maxBytes must be a positive integer (got ${maxBytes}).`, undefined, {
-      diagnosticCode: 'STEP_BUDGET_EXCEEDED',
-      limit: 1,
-      unit: 'count',
-      recoveryHint: 'Pass a positive integer maxBytes option to importStep / importStepWithReport.',
-      context: { howToRaise: 'Pass { maxBytes: <bytes> } in StepImportOptions.' },
-    });
+    throw kernelRefusal('step-import', 'BUDGET', `STEP maxBytes must be a positive integer (got ${maxBytes}).`, undefined, makeDiagnostic('STEP_BUDGET_EXCEEDED', undefined, 'Pass a positive integer maxBytes option to importStep / importStepWithReport.', undefined, 1, 'count', undefined, { howToRaise: 'Pass { maxBytes: <bytes> } in StepImportOptions.' }));
   }
   if (!Number.isInteger(maxEntities) || maxEntities < 1) {
-    throw kernelRefusal('step-import', 'BUDGET', `STEP maxEntities must be a positive integer (got ${maxEntities}).`, undefined, {
-      diagnosticCode: 'STEP_BUDGET_EXCEEDED',
-      limit: 1,
-      unit: 'count',
-      recoveryHint: 'Pass a positive integer maxEntities option to importStep / importStepWithReport.',
-      context: { howToRaise: 'Pass { maxEntities: <count> } in StepImportOptions.' },
-    });
+    throw kernelRefusal('step-import', 'BUDGET', `STEP maxEntities must be a positive integer (got ${maxEntities}).`, undefined, makeDiagnostic('STEP_BUDGET_EXCEEDED', undefined, 'Pass a positive integer maxEntities option to importStep / importStepWithReport.', undefined, 1, 'count', undefined, { howToRaise: 'Pass { maxEntities: <count> } in StepImportOptions.' }));
   }
   const sourceBytes = typeof source === 'string' ? source.length : 0;
   if (sourceBytes > maxBytes) {
-    throw kernelRefusal('step-import', 'BUDGET', `STEP input size ${sourceBytes} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
-      diagnosticCode: 'STEP_BUDGET_EXCEEDED',
-      measured: sourceBytes,
-      limit: maxBytes,
-      unit: 'count',
-      recoveryHint: `Reduce STEP payload size or raise maxBytes above ${sourceBytes}.`,
-      context: { howToRaise: `Pass { maxBytes: ${sourceBytes} } in StepImportOptions.` },
-    });
+    throw kernelRefusal('step-import', 'BUDGET', `STEP input size ${sourceBytes} bytes exceeds limit ${maxBytes} bytes.`, undefined, makeDiagnostic('STEP_BUDGET_EXCEEDED', undefined, `Reduce STEP payload size or raise maxBytes above ${sourceBytes}.`, sourceBytes, maxBytes, 'count', undefined, { howToRaise: `Pass { maxBytes: ${sourceBytes} } in StepImportOptions.` }));
   }
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
@@ -244,14 +225,7 @@ function importStepGeometryCore(
   const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const rawData = parseStepData(source), id = options.id ?? 'step';
     if (rawData.size > maxEntities) {
-      throw kernelRefusal('step-import', 'BUDGET', `STEP entity count ${rawData.size} exceeds limit ${maxEntities}.`, undefined, {
-        diagnosticCode: 'STEP_BUDGET_EXCEEDED',
-        measured: rawData.size,
-        limit: maxEntities,
-        unit: 'count',
-        recoveryHint: `Reduce STEP entity count or raise maxEntities above ${rawData.size}.`,
-        context: { howToRaise: `Pass { maxEntities: ${rawData.size} } in StepImportOptions.` },
-      });
+      throw kernelRefusal('step-import', 'BUDGET', `STEP entity count ${rawData.size} exceeds limit ${maxEntities}.`, undefined, makeDiagnostic('STEP_BUDGET_EXCEEDED', undefined, `Reduce STEP entity count or raise maxEntities above ${rawData.size}.`, rawData.size, maxEntities, 'count', undefined, { howToRaise: `Pass { maxEntities: ${rawData.size} } in StepImportOptions.` }));
     }
     const data = scaleStepDataToMillimetres(rawData, resolveStepLengthScaleToMM(rawData));
     scaledData = data;

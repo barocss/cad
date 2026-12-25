@@ -1,7 +1,7 @@
 import { validateCurve } from '../core/math.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
-import { freezeDeep as freezeData } from '../core/kernel-ssot-utils.js';
+import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { freezeDeep as freezeData, binomialCoeff, isPlainRecord } from '../core/kernel-ssot-utils.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
 import type { Curve } from '../types.js';
@@ -123,9 +123,9 @@ function fail(code: CylindricalWrapMapCode, detail: string): never { throw kerne
 export function isCylindricalWrapMapError(error: unknown): error is CylindricalWrapMapError { return isFrom<CylindricalWrapMapCode>(error, 'cylindrical-wrap-map'); }
 function wrapInput(code: CylindricalWrapMapCode, detail: string, _cause: unknown): never { return fail(code, detail); }
 function exactFailure(kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return fail(kind, detail); }
-const OWN: OwnSnapshotSpec<CylindricalWrapMapCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap: wrapInput, isRefusal: isCylindricalWrapMapError };
+const OWN: OwnSnapshotSpec<CylindricalWrapMapCode> = standardOwnSpec(fail, isCylindricalWrapMapError);
 function record(value: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'Exact plain own fields are required');
+  if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'Exact plain own fields are required');
   return value as Record<string, unknown>;
 }
 class CoefficientContext {
@@ -187,13 +187,12 @@ function angle(x: R, y: R, ctx: Context): FixedInterval {
   const reversed = atanRatio(q.div(x, y), ctx);
   return { lo: checked(ctx.piHalf.lo - reversed.hi, ctx), hi: checked(ctx.piHalf.hi - reversed.lo, ctx) };
 }
-function choose(n: number, k: number): number { let value = 1; for (let i = 1; i <= k; i++) value = value * (n - i + 1) / i; return value; }
 function product(a: Polynomial, b: Polynomial, ctx: CoefficientContext): Polynomial {
   const q = ctx.q, m = a.length - 1, n = b.length - 1, result: R[] = [];
   if (m + n > 8) fail('BUDGET', 'Private polynomial degree exceeds8');
   for (let k = 0; k <= m + n; k++) {
     let sum = q.integer(0); ctx.charge();
-    for (let i = Math.max(0, k - n); i <= Math.min(m, k); i++) sum = q.add(sum, q.mul(q.rat(BigInt(choose(m, i) * choose(n, k - i)), BigInt(choose(m + n, k))), q.mul(a[i], b[k - i])));
+    for (let i = Math.max(0, k - n); i <= Math.min(m, k); i++) sum = q.add(sum, q.mul(q.rat(BigInt(binomialCoeff(m, i) * binomialCoeff(n, k - i)), BigInt(binomialCoeff(m + n, k))), q.mul(a[i], b[k - i])));
     result.push(sum);
   }
   return result;

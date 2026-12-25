@@ -2,9 +2,9 @@
 // they were there. Since D361 the finishing helpers (`finishEdges` and what it calls) live here too; they reach
 // part-model's values through a function-level import. The dispatcher calls `finishOperation` for those kinds.
 import { type FilletReport } from '../blend/rolling-ball.js';
-import { BrepError, buildBrep, isFacetFace, lineCurve, type Brep } from '../brep/brep-core.js';
+import { BrepError, buildBrep, isFacetFace, lineCurve, type Brep, bilinearSurface, orientSense, brepSolidBody } from '../brep/brep-core.js';
 import { buildBrokenReferenceDiagnostic, type BrokenReferenceExpectedHint } from '../brep/tnp-reference-diagnostics.js';
-import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
+import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
@@ -13,10 +13,10 @@ import { finishTopology, validateStraightPlanarFillets } from '../blend/edge-fin
 import { chamferLegs, geoOf, isStraightCurve } from '../blend/edge-finish-reach.js';
 import { expectOf } from './part-expect.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, lerp, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross } from '../core/vec3.js';
+import { add, cross, dot, len, lerp, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross, unitCross, midpoint3, div3, dot2, cross2, addScaled2 } from '../core/vec3.js';
 import { brepOf, profiling, planarBoolean, planarBrep } from './part-runtime.js';
 import type { CadPartDim, CadPartPoint3, CadPartFeature, Result, Tools, PartHelpers, Part, Solid, CadPartErrorCode } from './part-model.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
 
 const stationFractionTolerance = 1e-9;
 
@@ -35,12 +35,7 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
         ? (f.edgeRadii as readonly CadPartDim[]).map((r, k) => dim(r, `edgeRadii[${k}]`, true))
         : undefined;
       if (resolvedEdgeRadii && Array.isArray(f.edges) && resolvedEdgeRadii.length !== f.edges.length) {
-        fail('INPUT', `[EDGE_RADII_LENGTH_MISMATCH] edgeRadii length (${resolvedEdgeRadii.length}) must match edges length (${f.edges.length})`, {
-          diagnosticCode: 'EDGE_RADII_LENGTH_MISMATCH',
-          measured: resolvedEdgeRadii.length,
-          limit: f.edges.length,
-          unit: 'count',
-        });
+        fail('INPUT', `[EDGE_RADII_LENGTH_MISMATCH] edgeRadii length (${resolvedEdgeRadii.length}) must match edges length (${f.edges.length})`, makeDiagnostic('EDGE_RADII_LENGTH_MISMATCH', undefined, undefined, resolvedEdgeRadii.length, f.edges.length, 'count'));
       }
       const continuity = f.kind === 'fillet' ? (f.continuity as FilletContinuity | undefined) : undefined;
       if (continuity !== undefined && continuity !== 'tangent' && continuity !== 'g1' && continuity !== 'curvature' && continuity !== 'g2') {
@@ -90,13 +85,7 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
           };
         }
       }
-      if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`, {
-        diagnosticCode: 'FINISH_EDGES_LIMIT',
-        measured: f.edges.length,
-        limit: CadPartLimits.edges,
-        unit: 'count',
-        recoveryHint: 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).',
-      });
+      if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`, makeDiagnostic('FINISH_EDGES_LIMIT', undefined, 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).', f.edges.length, CadPartLimits.edges, 'count'));
       if (!Array.isArray(f.edges) || !f.edges.length || f.edges.length > CadPartLimits.edges || !f.edges.every(e => typeof e === 'string')) fail('INPUT', 'edges must list 1 to 64 edge names');
       if (target.length !== 1) fail('REFERENCE', 'finish one part at a time (name it as id/k)');
       const keepTopEdge = f.kind === 'fillet' ? f.keepTopEdge : undefined;
@@ -154,7 +143,7 @@ function atChainEnds(radii: readonly { at: Point; radius: number; atEnd: boolean
   for (const name of names) {
     const e = brep.edges.find(x => x.name === name);
     if (!e) fail('SELECTION', `no edge named ${name}`, buildBrokenReferenceDiagnostic(brep, 'edge', name, { expected: expect?.get(name), featureKind }));
-    for (const v of e!.vertices) uses.set(v, (uses.get(v) ?? 0) + 1);
+    for (const v of e!.vertices) incMapCount(uses, v);
   }
   const ends = [...uses].filter(([, n]) => n === 1).map(([v]) => brep.vertices.find(x => x.id === v)!.point as Point);
   if (ends.length !== 2) fail('SELECTION', 'a radius at the chain\'s end needs the edges to make one open chain');
@@ -358,7 +347,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
             const origVec = sub(ob, oa);
             const origLen = len(origVec);
             if (origLen > tolMatch) {
-              const dir = [origVec[0] / origLen, origVec[1] / origLen, origVec[2] / origLen] as Point;
+              const dir = div3(origVec, origLen) as Point;
               const proj = (pt: Point) => {
                 const v = sub(pt, oa);
                 const t = dot(v, dir);
@@ -458,7 +447,7 @@ function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0
         const l1 = s1 as Extract<CurveSegment2, { kind: 'line' }>, l2 = s2 as Extract<CurveSegment2, { kind: 'line' }>;
         const L1 = dist2(l1.b, l1.a), L2 = dist2(l2.b, l2.a);
         const u: XY = [(l1.b[0] - l1.a[0]) / L1, (l1.b[1] - l1.a[1]) / L1], v: XY = [(l2.b[0] - l2.a[0]) / L2, (l2.b[1] - l2.a[1]) / L2];
-        const cross = u[0] * v[1] - u[1] * v[0], dot = u[0] * v[0] + u[1] * v[1];
+        const cross = cross2(u, v), dot = dot2(u, v);
         if (Math.abs(cross) < 1e-9) fail('SELECTION', `edge ${c.name} joins two walls in line; there is no corner to finish`);
         const turn = Math.atan2(cross, dot), alpha = Math.PI - Math.abs(turn);
         const [back1, back2] = kind === 'chamfer'
@@ -485,11 +474,11 @@ function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0
             ...(Number.isFinite(safeMax) && safeMax > 0 ? { context: { safeMax: +safeMax.toFixed(6) } } : {}),
           });
         }
-        const p = l1.b, A: XY = [p[0] - u[0] * back1, p[1] - u[1] * back1], B: XY = [p[0] + v[0] * back2, p[1] + v[1] * back2];
+        const p = l1.b, A: XY = [p[0] - u[0] * back1, p[1] - u[1] * back1], B: XY = addScaled2(p, v, back2);
         let corner: CurveSegment2;
         if (kind === 'chamfer') corner = { kind: 'line', a: A, b: B, tag: `${at}.face` };
         else {
-          const n: XY = turn > 0 ? [-u[1], u[0]] : [u[1], -u[0]], centre: XY = [A[0] + n[0] * size, A[1] + n[1] * size];
+          const n: XY = turn > 0 ? [-u[1], u[0]] : [u[1], -u[0]], centre: XY = addScaled2(A, n, size);
           corner = { kind: 'arc', c: centre, r: size, t0: Math.atan2(A[1] - centre[1], A[0] - centre[0]), sweep: turn, tag: `${at}.face` };
         }
         const next1: CurveSegment2 = { ...l1, b: A }, next2: CurveSegment2 = { ...l2, a: B };
@@ -515,8 +504,8 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
     const f = faceOf(c.loop), g = geoOf(f, 1);
     if (g.kind !== 'plane') fail('CAPABILITY', `edge ${edge.name}: chamfers along horizontal edges need planar faces`);
     const n = unit(g.n);
-    const dir: Point = c.sense === 'forward' ? e : [-e[0], -e[1], -e[2]];
-    return { n, w: unit(cross(n, dir)), name: f.name }; // w: into the face, perpendicular to the edge
+    const dir: Point = orientSense(e, c.sense);
+    return { n, w: unitCross(n, dir), name: f.name }; // w: into the face, perpendicular to the edge
   });
   const [s1, s2] = sides, convex = dot(s2.w, s1.n) < 0;
   const alpha = Math.acos(clamp(dot(s1.w, s2.w), -1, 1));
@@ -542,7 +531,7 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
     });
   }
   const corner = (X: Point) => {
-    const A1 = addScaled(X, s1.w, d1), A2 = addScaled(X, s2.w, d2), M = scale(add(A1, A2), 0.5);
+    const A1 = addScaled(X, s1.w, d1), A2 = addScaled(X, s2.w, d2), M = midpoint3(A1, A2);
     // Grown about the chamfer line so no wedge face lies on a face of the body.
     return [sub(scale(A1, 2), A2), sub(scale(A2, 2), A1), sub(scale(X, 2), M)];
   };
@@ -591,7 +580,7 @@ function prismBrep(T0: Point[], T1: Point[], name: string): Brep {
   const plane = (ids: number[]) => { const p = ids.map(i => pts[i]), n = unit(triCross(p[0], p[1], p[2])), e1 = dir3(p[1], p[0]), e2 = cross(n, e1);
     const uv = p.map(q => [dotSub(q, p[0], e1), dotSub(q, p[0], e2)]), u0 = Math.min(...uv.map(x => x[0])) - 1, u1 = Math.max(...uv.map(x => x[0])) + 1, v0 = Math.min(...uv.map(x => x[1])) - 1, v1 = Math.max(...uv.map(x => x[1])) + 1;
     const pt = (u: number, v: number): Point => add(p[0], addScaled(scale(e1, u), e2, v));
-    return { kind: 'surface' as const, id: 'w', degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[pt(u0, v0), pt(u0, v1)], [pt(u1, v0), pt(u1, v1)]], weights: [[1, 1], [1, 1]] };
+    return bilinearSurface('w', pt(u0, v0), pt(u0, v1), pt(u1, v0), pt(u1, v1));
   };
   const edgeIds = new Map<string, { id: string; v: [number, number] }>();
   const use = (i: number, j: number) => { const k = i < j ? `${i}-${j}` : `${j}-${i}`; let e = edgeIds.get(k); if (!e) { e = { id: 'e' + edgeIds.size, v: i < j ? [i, j] : [j, i] }; edgeIds.set(k, e); } return { edge: e.id, sense: (e.v[0] === i ? 'forward' : 'reversed') as 'forward' | 'reversed' }; };
@@ -601,5 +590,5 @@ function prismBrep(T0: Point[], T1: Point[], name: string): Brep {
 function buildBrepLocal(pts: Point[], edges: { id: string; v: [number, number] }[], faces: Parameters<typeof buildBrep>[0]['bodies'][number]['shells'][number]['faces']): Brep {
   return buildBrep({ source: { family: 'wedge', id: 'wedge' }, vertices: pts.map((p, i) => ({ id: 'v' + i, point: p })),
     edges: edges.map(e => ({ id: e.id, curve: lineCurve(e.id, pts[e.v[0]], pts[e.v[1]]), vertices: ['v' + e.v[0], 'v' + e.v[1]] as [string, string] })),
-    bodies: [{ id: 'wedge', kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });
+    bodies: [brepSolidBody('wedge', [{ id: 's', closed: true, faces }])] });
 }

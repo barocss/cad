@@ -1,4 +1,4 @@
-import { add, dist, dot, len, scale, solveDenseLinear, sub, unit, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
+import { add, dist, dot, len, scale, solveDenseLinear, sub, unit, addScaled, subScaled, dotSub, neg, div3 } from '../core/vec3.js';
 import { symmetricEigen3InPlace } from '../core/section-properties.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
@@ -7,7 +7,11 @@ import { buildBrep, lineCurve, type Brep } from '../brep/brep-core.js';
 import { meshBrepError } from './mesh-brep.js';
 import { extractMeshTriangles } from './mesh-input-internal.js';
 import { selfIntersections } from './mesh-repair.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type MeshToCadInput =
   | Uint8Array
@@ -354,23 +358,11 @@ export function preprocessMesh(
 ): TriMesh[] {
   const nRawVerts = rawPos.length / 3;
   if (!Number.isInteger(nRawVerts) || nRawVerts < 3) {
-    throw meshBrepError('convertMeshToCad: mesh requires at least 3 vertices', {
-      diagnosticCode: 'DEGENERATE_MESH',
-      measured: Number.isInteger(nRawVerts) ? nRawVerts : 0,
-      limit: 3,
-      unit: 'count',
-      recoveryHint: 'Provide a closed triangle mesh with at least 4 non-degenerate triangles.',
-    });
+    throw meshBrepError('convertMeshToCad: mesh requires at least 3 vertices', makeDiagnostic('DEGENERATE_MESH', undefined, 'Provide a closed triangle mesh with at least 4 non-degenerate triangles.', Number.isInteger(nRawVerts) ? nRawVerts : 0, 3, 'count'));
   }
   const triSource = rawIdx ?? Uint32Array.from({ length: nRawVerts }, (_, i) => i);
   if (triSource.length % 3 !== 0 || triSource.length < 12) {
-    throw meshBrepError('convertMeshToCad: closed mesh requires at least 4 triangles', {
-      diagnosticCode: 'DEGENERATE_MESH',
-      measured: Math.floor(triSource.length / 3),
-      limit: 4,
-      unit: 'count',
-      recoveryHint: 'Provide a closed manifold triangle mesh with at least 4 triangles.',
-    });
+    throw meshBrepError('convertMeshToCad: closed mesh requires at least 4 triangles', makeDiagnostic('DEGENERATE_MESH', undefined, 'Provide a closed manifold triangle mesh with at least 4 triangles.', Math.floor(triSource.length / 3), 4, 'count'));
   }
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -378,10 +370,7 @@ export function preprocessMesh(
   for (let i = 0; i < rawPos.length; i += 3) {
     const x = rawPos[i], y = rawPos[i + 1], z = rawPos[i + 2];
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-      throw meshBrepError('convertMeshToCad: mesh contains non-finite coordinates', {
-        diagnosticCode: 'DEGENERATE_MESH',
-        recoveryHint: 'Remove NaN or Infinity vertex coordinates before converting the mesh.',
-      });
+      throw meshBrepError('convertMeshToCad: mesh contains non-finite coordinates', makeDiagnostic('DEGENERATE_MESH', undefined, 'Remove NaN or Infinity vertex coordinates before converting the mesh.'));
     }
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (y < minY) minY = y; if (y > maxY) maxY = y;
@@ -389,12 +378,7 @@ export function preprocessMesh(
   }
   const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
   if (!(diag > 1e-9)) {
-    throw meshBrepError('convertMeshToCad: degenerate zero-size mesh', {
-      diagnosticCode: 'DEGENERATE_MESH',
-      measured: diag,
-      unit: 'mm',
-      recoveryHint: 'Provide a non-degenerate mesh with positive bounding volume.',
-    });
+    throw meshBrepError('convertMeshToCad: degenerate zero-size mesh', makeDiagnostic('DEGENERATE_MESH', undefined, 'Provide a non-degenerate mesh with positive bounding volume.', diag, undefined, 'mm'));
   }
 
   // Spatial-hash welding using Float32-safe tolerance (auto ~ 1e-6 * diag)
@@ -430,8 +414,7 @@ export function preprocessMesh(
       found = uniqPos.length / 3;
       uniqPos.push(x, y, z);
       const k = keyCell(gx, gy, gz);
-      const arr = buckets.get(k);
-      if (arr) arr.push(found); else buckets.set(k, [found]);
+      appendToMapArray(buckets, k, found);
     }
     remap[i] = found;
   }
@@ -451,13 +434,7 @@ export function preprocessMesh(
   }
   const nTris = cleanTris.length / 3;
   if (nTris < 4) {
-    throw meshBrepError('convertMeshToCad: mesh has fewer than 4 non-degenerate triangles', {
-      diagnosticCode: 'DEGENERATE_MESH',
-      measured: nTris,
-      limit: 4,
-      unit: 'count',
-      recoveryHint: 'Provide a closed mesh with at least 4 non-degenerate triangles.',
-    });
+    throw meshBrepError('convertMeshToCad: mesh has fewer than 4 non-degenerate triangles', makeDiagnostic('DEGENERATE_MESH', undefined, 'Provide a closed mesh with at least 4 non-degenerate triangles.', nTris, 4, 'count'));
   }
 
   // Build undirected edge adjacency to split connected manifold shell components & enforce consistent winding
@@ -504,36 +481,20 @@ export function preprocessMesh(
   if (openEdgeCount > 0) {
     throw meshBrepError(
       `convertMeshToCad: open boundary edge found (${openEdgeCount} open boundary edge(s); closed watertight triangle mesh required)`,
-      {
-        diagnosticCode: 'OPEN_MESH_BOUNDARY',
-        measured: openEdgeCount,
-        limit: 0,
-        unit: 'count',
-        location: openEdgeLocations[0],
-        recoveryHint: 'Close or repair all open boundary holes with repairMesh() before converting to an analytic B-Rep solid.',
-        context: {
+      makeDiagnostic('OPEN_MESH_BOUNDARY', undefined, 'Close or repair all open boundary holes with repairMesh() before converting to an analytic B-Rep solid.', openEdgeCount, 0, 'count', openEdgeLocations[0], {
           openEdgeCount,
           nonManifoldEdgeCount,
           sampleLocations: openEdgeLocations,
-        },
-      },
+        }),
     );
   }
   if (nonManifoldEdgeCount > 0) {
     throw meshBrepError(
       `convertMeshToCad: non-manifold edge shared by more than two triangles (${nonManifoldEdgeCount} non-manifold edge(s))`,
-      {
-        diagnosticCode: 'NON_MANIFOLD_MESH',
-        measured: nonManifoldEdgeCount,
-        limit: 0,
-        unit: 'count',
-        location: nonManifoldLocations[0],
-        recoveryHint: 'Remove internal fins or non-manifold shared edges with repairMesh() before converting to an analytic B-Rep solid.',
-        context: {
+      makeDiagnostic('NON_MANIFOLD_MESH', undefined, 'Remove internal fins or non-manifold shared edges with repairMesh() before converting to an analytic B-Rep solid.', nonManifoldEdgeCount, 0, 'count', nonManifoldLocations[0], {
           nonManifoldEdgeCount,
           sampleLocations: nonManifoldLocations,
-        },
-      },
+        }),
     );
   }
 
@@ -560,11 +521,7 @@ export function preprocessMesh(
         const nb = pair[0] === t ? pair[1] : pair[0];
         if (compOf[nb] >= 0) {
           if (halfDir(nb, u, v) === halfDir(t, u, v)) {
-            throw meshBrepError('convertMeshToCad: non-orientable mesh winding (inverted adjacent half-edges)', {
-              diagnosticCode: 'NON_ORIENTABLE_MESH',
-              location: edgeMid(u, v),
-              recoveryHint: 'Fix non-orientable or inverted triangle winding with repairMesh() before conversion.',
-            });
+            throw meshBrepError('convertMeshToCad: non-orientable mesh winding (inverted adjacent half-edges)', makeDiagnostic('NON_ORIENTABLE_MESH', undefined, 'Fix non-orientable or inverted triangle winding with repairMesh() before conversion.', undefined, undefined, undefined, edgeMid(u, v)));
           }
           continue;
         }
@@ -626,12 +583,7 @@ export function preprocessMesh(
     const cDiag = Math.hypot(cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
     const absVol = Math.abs(vol6) / 6;
     if (!(absVol > 1e-12 * Math.max(1, cDiag * cDiag * cDiag))) {
-      throw meshBrepError('convertMeshToCad: closed shell encloses zero volume', {
-        diagnosticCode: 'DEGENERATE_MESH',
-        measured: absVol,
-        unit: 'mm',
-        recoveryHint: 'Provide a watertight shell with non-zero enclosed volume.',
-      });
+      throw meshBrepError('convertMeshToCad: closed shell encloses zero volume', makeDiagnostic('DEGENERATE_MESH', undefined, 'Provide a watertight shell with non-zero enclosed volume.', absVol, undefined, 'mm'));
     }
     // Orient local triangle winding outward for analytic surface fitting; nested void shells are
     // classified by enclosure parity below and inverted back to inward-pointing B-rep void shells.
@@ -915,12 +867,12 @@ export function surfaceDistanceAndNormal(m: RegionModel, p: Point): { d: number;
   if (m.kind === 'sphere') {
     const v = sub(p, m.center), l = len(v);
     if (l < 1e-12) return null;
-    return { d: l - m.radius, n: scale(v, 1 / l) };
+    return { d: l - m.radius, n: div3(v, l) };
   }
   if (m.kind === 'cylinder') {
     const q = sub(p, m.origin), h = dot(q, m.axis), rVec = subScaled(q, m.axis, h), l = len(rVec);
     if (l < 1e-12) return null;
-    return { d: l - m.radius, n: scale(rVec, 1 / l) };
+    return { d: l - m.radius, n: div3(rVec, l) };
   }
   if (m.kind === 'cone') {
     const q = sub(p, m.apex), h = dot(q, m.axis), rVec = subScaled(q, m.axis, h), l = len(rVec);
@@ -961,7 +913,7 @@ export function projectCornerToAnalytic(raw: Point, models: readonly RegionModel
     if (maxD < 1e-13) break;
     const step = solveLinear(JtJ, Jtd);
     if (!step) break;
-    p = [p[0] + step[0], p[1] + step[1], p[2] + step[2]];
+    p = add(p, step);
     if (len(step) < 1e-13) break;
   }
   const projWorst = maxSurfaceDist(p);
@@ -998,7 +950,7 @@ export function circularArcCurve3(
     const X = x * c0 - y * s0, Y = x * s0 + y * c0;
     return add(center, addScaled(scale(u, radius * X), v, radius * Y));
   });
-  return { kind: 'curve', id, degree: 2, knots: arc.knots, controlPoints: cps, weights: arc.w };
+  return makeCurve(id, 2, arc.knots, cps, arc.w);
 }
 
 export function polylineCurve3(id: string, pts: readonly Point[]): Curve {
@@ -1007,7 +959,7 @@ export function polylineCurve3(id: string, pts: readonly Point[]): Curve {
   const knots = [0, 0];
   for (let i = 1; i < n; i++) knots.push(i / n);
   knots.push(1, 1);
-  return { kind: 'curve', id, degree: 1, knots, controlPoints: pts.map(p => [...p] as Point), weights: pts.map(() => 1) };
+  return makeCurve(id, 1, knots, pts.map(p => [...p] as Point), pts.map(() => 1));
 }
 
 export function interpBsplineCurve3(id: string, pts: readonly Point[]): Curve {
@@ -1019,7 +971,7 @@ export function interpBsplineCurve3(id: string, pts: readonly Point[]): Curve {
       2 * pts[1][1] - 0.5 * (pts[0][1] + pts[2][1]),
       2 * pts[1][2] - 0.5 * (pts[0][2] + pts[2][2]),
     ];
-    return { kind: 'curve', id, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[...pts[0]], p1, [...pts[2]]], weights: [1, 1, 1] };
+    return makeCurve(id, 2, [0, 0, 0, 1, 1, 1], [[...pts[0]], p1, [...pts[2]]], [1, 1, 1]);
   }
   const n = pts.length - 1, deg = 3;
   const t = [0];
@@ -1062,7 +1014,7 @@ export function interpBsplineCurve3(id: string, pts: readonly Point[]): Curve {
   const cps: Point[] = rx.map((x, i) => [x, ry[i], rz[i]]);
   cps[0] = [...pts[0]];
   cps[cps.length - 1] = [...pts[pts.length - 1]];
-  return { kind: 'curve', id, degree: deg, knots, controlPoints: cps, weights: cps.map(() => 1) };
+  return makeCurve(id, deg, knots, cps);
 }
 
 export function buildPlaneSurface(id: string, m: PlaneModel, pts: readonly Point[]): Surface {
@@ -1075,16 +1027,7 @@ export function buildPlaneSurface(id: string, m: PlaneModel, pts: readonly Point
   const pad = Math.max(1, 0.1 * Math.max(uMax - uMin, vMax - vMin));
   uMin -= pad; uMax += pad; vMin -= pad; vMax += pad;
   const pt = (u: number, v: number): Point => add(m.origin, addScaled(scale(m.uAxis, u), m.vAxis, v));
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [[pt(uMin, vMin), pt(uMin, vMax)], [pt(uMax, vMin), pt(uMax, vMax)]],
-    weights: [[1, 1], [1, 1]],
-  };
+  return makeSurface(id, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [[pt(uMin, vMin), pt(uMin, vMax)], [pt(uMax, vMin), pt(uMax, vMax)]], [[1, 1], [1, 1]]);
 }
 
 export function buildCylinderSurface(
@@ -1105,16 +1048,7 @@ export function buildCylinderSurface(
     const rad = addScaled(scale(U, m.radius * X), V, m.radius * Y);
     return [add(addScaled(m.origin, m.axis, ha), rad), add(addScaled(m.origin, m.axis, hb), rad)];
   });
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 2,
-    degreeV: 1,
-    knotsU: arc.knots,
-    knotsV: [0, 0, 1, 1],
-    controlPoints,
-    weights: arc.w.map(wa => [wa, wa]),
-  };
+  return makeSurface(id, 2, 1, arc.knots, [0, 0, 1, 1], controlPoints, arc.w.map(wa => [wa, wa]));
 }
 
 export function buildConeSurface(
@@ -1135,18 +1069,9 @@ export function buildConeSurface(
   const controlPoints = arc.pts.map(([x, y]) => {
     const X = x * c0 - y * s0, Y = x * s0 + y * c0;
     const dir = addScaled(scale(U, X), V, Y);
-    return [addScaled(add(m.apex, scale(m.axis, ha)), dir, ra), addScaled(add(m.apex, scale(m.axis, hb)), dir, rb)];
+    return [addScaled(addScaled(m.apex, m.axis, ha), dir, ra), addScaled(addScaled(m.apex, m.axis, hb), dir, rb)];
   });
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 2,
-    degreeV: 1,
-    knotsU: arc.knots,
-    knotsV: [0, 0, 1, 1],
-    controlPoints,
-    weights: arc.w.map(wa => [wa, wa]),
-  };
+  return makeSurface(id, 2, 1, arc.knots, [0, 0, 1, 1], controlPoints, arc.w.map(wa => [wa, wa]));
 }
 
 export function buildSphereSurface(
@@ -1171,16 +1096,7 @@ export function buildSphereSurface(
       return add(m.center, addScaled(scale(axis, m.radius * sinT), dir, m.radius * cosT));
     });
   });
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 2,
-    degreeV: 2,
-    knotsU: az.knots,
-    knotsV: lat.knots,
-    controlPoints,
-    weights: az.w.map(wa => lat.w.map(wl => wa * wl)),
-  };
+  return makeSurface(id, 2, 2, az.knots, lat.knots, controlPoints, az.w.map(wa => lat.w.map(wl => wa * wl)));
 }
 
 // ---- Topology Extraction, Periodic Splitting, & Watertight B-rep Assembly -----------------------
@@ -1278,8 +1194,7 @@ export function combineBreps(id: string, comps: readonly Brep[], meta: readonly 
   for (let i = 0; i < meta.length; i++) {
     const parentIdx = meta[i].parentOuterIndex;
     if (meta[i].isVoid && parentIdx !== null && parentIdx >= 0 && parentIdx < comps.length && !meta[parentIdx].isVoid) {
-      const list = childVoidsByParent.get(parentIdx);
-      if (list) list.push(i); else childVoidsByParent.set(parentIdx, [i]);
+      appendToMapArray(childVoidsByParent, parentIdx, i);
     }
   }
 

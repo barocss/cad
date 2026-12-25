@@ -3,7 +3,7 @@
 import { KernelError } from '../../core/barocss-error.js';
 import { curveDomain, surfaceDomain, validateCurve, validateSurface } from '../../core/math.js';
 import { evaluateCurveD2, evaluateSurfaceD2 } from '../../core/second-derivatives.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg } from '../../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg, unitCross } from '../../core/vec3.js';
 import type { Curve, Point, Surface } from '../../types.js';
 import { evaluateCurveCurvature, evaluateSurfaceCurvature } from './local-curvature.js';
 
@@ -419,7 +419,7 @@ export function matchCurveContinuity(
         const k2 = dot(refInv.curvatureVec, refInv.curvatureVec);
         const dKappaPerp = addScaled(refInv.dKappaDs, refInv.tangent, k2);
         const beta3 = dot(origD.d3, refInv.tangent);
-        const qD3 = addScaled(add(scale(dKappaPerp, beta1 * beta1 * beta1), scale(refInv.curvatureVec, 3 * beta1 * beta2)), refInv.tangent, beta3);
+        const qD3 = addScaled(addScaled(scale(dKappaPerp, beta1 * beta1 * beta1), refInv.curvatureVec, 3 * beta1 * beta2), refInv.tangent, beta3);
         const p1_2 = addScaled(qD2, qD3, d1Span / (deg - 2));
         const p2_1 = addScaled(p1_1, p1_2, d2Span / (deg - 1));
         pts[3] = addScaled(pts[2], p2_1, d3Span / deg);
@@ -491,7 +491,7 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
   const [u, v] = boundaryUV(surface, edge, frac);
   const d2 = evaluateSurfaceD2(surface, u, v);
-  const n = unit(cross(d2.du, d2.dv));
+  const n = unitCross(d2.du, d2.dv);
 
   const alongU = edge === 'u0' || edge === 'u1';
   const dirSign = (edge === 'u0' || edge === 'v0') ? 1 : -1;
@@ -503,7 +503,7 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   // Evaluate true geometric normal curvature along the inward conormal direction w = alpha*r_u + beta*r_v
   // via the Second Fundamental Form, invariant to sheared/non-orthogonal NURBS parameterization (#4346).
   const evalConormalKn = (d: ReturnType<typeof evaluateSurfaceD2>): { kn: number; alpha: number; beta: number } => {
-    const nLocal = unit(cross(d.du, d.dv));
+    const nLocal = unitCross(d.du, d.dv);
     const du2 = dot(d.du, d.du);
     const dv2 = dot(d.dv, d.dv);
     const duv = dot(d.du, d.dv);
@@ -518,7 +518,7 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
     }
     const w = addScaled(scale(d.du, alpha), d.dv, beta);
     const w2 = Math.max(1e-24, dot(w, w));
-    const d2w = addScaled(add(scale(d.duu, alpha * alpha), scale(d.duv, 2 * alpha * beta)), d.dvv, beta * beta);
+    const d2w = addScaled(addScaled(scale(d.duu, alpha * alpha), d.duv, 2 * alpha * beta), d.dvv, beta * beta);
     return { kn: dot(nLocal, d2w) / w2, alpha, beta };
   };
 

@@ -1,8 +1,8 @@
-import { checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from '../brep/brep-core.js';
+import { checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isLineCurve, checkBrepStrict, brepUse } from '../brep/brep-core.js';
 import { exactOrient2, exactPoint2FromXY, type ExactPoint2 } from '../brep/planar-arrangement.js';
-import { validateCurve, validateSurface } from '../core/math.js';
+import { validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { hasExactOwnFields, ownSnapshot, type OwnSnapshotSpec } from '../core/own-data.js';
+import { hasExactOwnFields, ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Part } from '../part/part-model.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
@@ -16,6 +16,8 @@ import { certifyCylindricalWrapChartComponent } from './cylindrical-wrap-chart-c
 import { isCylindricalWrapChartError } from './cylindrical-wrap-chart.js';
 import { certifyCylindricalWrapSideFamily, type CylindricalWrapSideFamilyResult } from './cylindrical-wrap-side-family.js';
 import { prepareNativePositionFace, requireNativePcurveRange, nativePositionInflation, checkedNativePositionBound, nativeEndpointPositionBound, nativeAffineCapResidual, isNativePositionError, type NativePositionFace } from './cylindrical-wrap-native-position.js';
+
+import { appendToMapArray, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 type UV = [number, number];
 type R = SectionRational;
@@ -130,7 +132,7 @@ export function isCylindricalWrapAssemblyError(error: unknown): error is Cylindr
 }
 function wrap(code: CylindricalWrapAssemblyCode, detail: string): never { return fail(code, detail); }
 function exactFailure(kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { fail(kind === 'BUDGET' ? 'BUDGET' : 'BINDING', detail); }
-const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapAssemblyCode> = { input: 'INPUT', owned: 'INPUT', budget: 'BUDGET', fail, wrap, isRefusal: isCylindricalWrapAssemblyError };
+const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapAssemblyCode> = standardOwnSpec(fail, isCylindricalWrapAssemblyError);
 class Context {
   readonly q = new SectionRationalContext(exactFailure);
   readonly exactPoints = new Map<UV, ExactPoint2>();
@@ -181,7 +183,7 @@ class Context {
   }
 }
 function record(value: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'exact plain own fields are required');
+  if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'exact plain own fields are required');
   return value as Record<string, unknown>;
 }
 function finite(value: unknown): number {
@@ -466,8 +468,7 @@ class Assembly {
     for (let i = 0; i < uses.length; i++) ids.push(this.key('coedge'));
     for (let i = 0; i < uses.length; i++) {
       const use = uses[i], coedge: MutableCoedge = { id: ids[i], edge: use.edge, sense: use.sense, loop: id, next: ids[(i + 1) % ids.length], prev: ids[(i - 1 + ids.length) % ids.length], twin: null, pcurve: use.pcurve };
-      this.coedges.push(coedge); const list = this.byEdge.get(use.edge);
-      if (list) list.push(coedge); else this.byEdge.set(use.edge, [coedge]);
+      this.coedges.push(coedge); appendToMapArray(this.byEdge, use.edge, coedge);
     }
     this.loops.push({ id, face, kind, coedges: ids }); return id;
   }
@@ -480,12 +481,12 @@ function fillCorner(corner: Corner, point: Point): void {
 }
 function baseUses(ring: Ring): Use[] {
   const uses: Use[] = [];
-  for (let i = ring.pieces.length - 1; i >= 0; i--) uses.push({ edge: ring.pieces[i].base, sense: 'reversed', pcurve: ring.pieces[i].basePcurve });
+  for (let i = ring.pieces.length - 1; i >= 0; i--) uses.push(brepUse(ring.pieces[i].base, 'reversed', ring.pieces[i].basePcurve));
   return uses;
 }
 function outerUses(ring: Ring): Use[] {
   const uses: Use[] = [];
-  for (const piece of ring.pieces) uses.push({ edge: piece.outer, sense: 'forward', pcurve: piece.outerPcurve });
+  for (const piece of ring.pieces) uses.push(brepUse(piece.outer, 'forward', piece.outerPcurve));
   return uses;
 }
 function nearestCandidate(exact: R, candidate: number, q: SectionRationalContext): number {
@@ -544,7 +545,7 @@ function horizontalBase(start: Corner, end: Corner, curveId: string, pcurveId: s
   }
   const radialError = q.add(template.error[0], template.error[1]);
   cacheRadial(start.uv[0], controlPoints[0], radialError, a); cacheRadial(end.uv[0], controlPoints[3], radialError, a);
-  const curve: Curve = { kind: 'curve', id: curveId, degree: 3, knots: [...template.curve.knots], controlPoints, weights };
+  const curve: Curve = makeCurve(curveId, 3, [...template.curve.knots], controlPoints, weights);
   return { curve, pcurve: nativePcurve(start.uv, end.uv, pcurveId), error: q.add(radialError, axial.error), authority: 'horizontal-composition-with-exact-axial-replacement' };
 }
 function verticalBase(start: Corner, end: Corner, curveId: string, pcurveId: string, a: Assembly): AdmittedCurve {
@@ -558,7 +559,7 @@ function verticalBase(start: Corner, end: Corner, curveId: string, pcurveId: str
     const z = i === 0 ? low.value : i === 3 ? high.value : nearestCandidate(exact, low.value + (high.value - low.value) * i / 3, q);
     maximum = q.max(maximum, q.abs(q.sub(q.from(z), exact))); controlPoints.push([radial.point[0], radial.point[1], z]);
   }
-  return { curve: { kind: 'curve', id: curveId, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, weights: [1, 1, 1, 1] }, pcurve: nativePcurve(start.uv, end.uv, pcurveId), error: q.add(radial.error, maximum), authority: 'constant-xy-and-affine-z-bernstein-residual' };
+  return { curve: makeCurve(curveId, 3, [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, [1, 1, 1, 1]), pcurve: nativePcurve(start.uv, end.uv, pcurveId), error: q.add(radial.error, maximum), authority: 'constant-xy-and-affine-z-bernstein-residual' };
 }
 function admittedBase(start: Corner, end: Corner, budget: number, a: Assembly): AdmittedCurve {
   const curveId = a.key('curve'), pcurveId = a.key('pcurve');
@@ -614,7 +615,7 @@ function buildRing(ring: Ring, a: Assembly): void {
     const base = a.newCurves.get(piece.base)!, outer = a.newCurves.get(piece.outer)!;
     const controlPoints: Point[][] = [], weights: number[][] = [];
     for (let k = 0; k < 4; k++) { controlPoints.push([base.controlPoints[k], outer.controlPoints[k]]); weights.push([base.weights[k], base.weights[k]]); }
-    const surface: Surface = { kind: 'surface', id: a.key('surface'), degreeU: 3, degreeV: 1, knotsU: [...base.knots], knotsV: [0, 0, 1, 1], controlPoints, weights };
+    const surface: Surface = makeSurface(a.key('surface'), 3, 1, [...base.knots], [0, 0, 1, 1], controlPoints, weights);
     validateSurface(surface);
     if (a.nativeEvidence) {
       let evidence: NativePieceEvidence | undefined;
@@ -623,10 +624,10 @@ function buildRing(ring: Ring, a: Assembly): void {
       nativeStructure(surface, ctx); freezeNativeData(surface); evidence.side = surface;
     }
     const loop = a.loop(piece.side, 'outer', [
-      { edge: piece.base, sense: 'forward', pcurve: a.pcurve([0, 0, 0], [1, 0, 0]) },
-      { edge: end.radial, sense: 'forward', pcurve: a.pcurve([1, 0, 0], [1, 1, 0]) },
-      { edge: piece.outer, sense: 'reversed', pcurve: a.pcurve([0, 1, 0], [1, 1, 0]) },
-      { edge: start.radial, sense: 'reversed', pcurve: a.pcurve([0, 0, 0], [0, 1, 0]) },
+      brepUse(piece.base, 'forward', a.pcurve([0, 0, 0], [1, 0, 0])),
+      brepUse(end.radial, 'forward', a.pcurve([1, 0, 0], [1, 1, 0])),
+      brepUse(piece.outer, 'reversed', a.pcurve([0, 1, 0], [1, 1, 0])),
+      brepUse(start.radial, 'reversed', a.pcurve([0, 0, 0], [0, 1, 0])),
     ]);
     a.faces.push({ id: piece.side, shell: a.source.face.shell, surface, sense: 'forward', loops: [loop], name: a.name(`side.c${ring.component}.r${ring.index}.e${i}`) });
   }
@@ -711,7 +712,7 @@ function runAssembly(part: Part, input: readonly CylindricalWrapAssemblyComponen
   protect(protectedSource, brep, source.face, addedLoops, addedFaces);
   for (const edge of assembly.edges) validateCurve(edge.curve);
   ctx.charge(300 * brep.faces.length + 16 * brep.coedges.length); ctx.check();
-  const checked = checkBrep(brep, { strict: true });
+  const checked = checkBrepStrict(brep);
   if (!checked.valid || checked.topology.length !== 1 || checked.topology[0].genus !== 0 || brep.bodies.length !== 1 || brep.shells.length !== 1 || !brep.shells[0].closed) fail('TOPOLOGY', `the strict diagnostic B-rep failed: ${checked.issues.join('; ')}`);
   const copiedComponents: CylindricalWrapAssemblyComponent[] = [];
   for (const component of components) { const holes: UV[][] = []; for (const hole of component.holes) holes.push(hole.points); copiedComponents.push({ outer: component.outer.points, holes }); }
@@ -775,7 +776,7 @@ function nativeWallResidual(world: Curve, pc: Curve, surface: Surface, ctx: Cont
     for (let i = 0; i < 5; i++) { target.push(surface.controlPoints[i][v]); weights.push(surface.weights[i][v]); }
     requireNativeEqual(world.weights, weights, ctx); return nativePointResidual(world.controlPoints, target, ctx);
   }
-  if (world.degree === 1 && world.controlPoints.length === 2) {
+  if (isLineCurve(world)) {
     const u = pc.controlPoints[0][0]; if (!Object.is(u, 0) && !Object.is(u, 1)) fail('BINDING', 'a source strut requires an exact boundary U');
     requireNativeLine(pc, [u, 0, 0], [u, 1, 0], ctx); requireNativeEqual(world.knots, [0, 0, 1, 1], ctx); requireNativeEqual(world.weights, [1, 1], ctx);
     return nativePointResidual(world.controlPoints, surface.controlPoints[u === 0 ? 0 : 4], ctx);
@@ -844,7 +845,7 @@ function nativeModel(coedge: BrepCoedge, edge: BrepEdge, face: BrepFace, run: As
 }
 function nativeOptions(input: CylindricalWrapNativeBoundOptions): { options: CylindricalWrapAssemblyOptions; maximum: number } {
   const data = ownSnapshot(input, false, SNAPSHOT);
-  if (!data || typeof data !== 'object' || Array.isArray(data)) fail('INPUT', 'plain native assembly options are required');
+  if (!isPlainRecord(data)) fail('INPUT', 'plain native assembly options are required');
   const fields = data as Record<string, unknown>;
   for (const key of Object.keys(fields)) if (key !== 'id' && key !== 'height' && key !== 'maxOperations') fail('INPUT', 'unsupported native assembly option');
   const maximum = fields.maxOperations === undefined ? MAX_EXACT : fields.maxOperations;

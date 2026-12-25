@@ -1,12 +1,12 @@
 import { maxOf, minOf } from '../core/extent.js';
-import { basis, curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, dotSub, dir3 } from '../core/vec3.js';
+import { basis, curveDomain, curveEvaluator, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, dotSub, dir3, unitCross, reject3 } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
 import type { ProfileSegmentInput } from './profile-loop-core.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict, brepOuterLoop } from './brep-core.js';
 import { checkClosedSweepJoins, fitClosedSweep, type ClosedSweepFrameLaw, type SweepRailSpan } from './closed-rmf-fit.js';
 import { closedSweepSectionLawValid, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { prepareClosedSweepFixed } from './closed-rmf-fixed.js';
@@ -147,7 +147,7 @@ function derivativePoles(poles: readonly Point[]): Point[] {
 function checkInitialFold(velocity: Point, acceleration: Point, corners: readonly Point[], axes: Axes, tolerance: number, refuse: Refuse): void {
   const [x, y, tangent] = axes, speed = len(velocity);
   if (speed <= tolerance) return;
-  const curvature = scale(subScaled(acceleration, tangent, dot(acceleration, tangent)), 1 / (speed * speed));
+  const curvature = scale(reject3(acceleration, tangent), 1 / (speed * speed));
   const margin = tolerance * len(curvature) + 64 * Number.EPSILON;
   // The sweep Jacobian is positive at the center. It changes sign if an inward corner lies past
   // the first section's curvature center. Continuity carries this fold into the open rail interval.
@@ -230,7 +230,7 @@ function sampleRail(path: Curve, spans: RailSpan[], tolerance: number, refuse: R
       if (parameter <= (samples[samples.length - 1]?.parameter ?? -Infinity) || dist(center, bezierPoint) > tolerance / 32)
         return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Rail stations cannot preserve the authored parameter and coefficients.');
       const tangent = unit(poles.length === 4
-        ? addScaled(add(scale(d[0], r * r), scale(d[1], 2 * r * t)), d[2], t * t)
+        ? addScaled(addScaled(scale(d[0], r * r), d[1], 2 * r * t), d[2], t * t)
         : bezierAt(d, t));
       samples.push({ parameter, center, tangent });
     }
@@ -316,11 +316,7 @@ function fitTracks(id: string, knots: number[], poleCount: number, stations: rea
     for (let j = i + 1; j < free; j++) value -= rows[i][j] * controls[j][axis];
     controls[i][axis] = value / rows[i][i];
   }
-  return mapFour(k => ({
-    kind: 'curve', id: `${id}_track${k}`, degree, knots,
-    controlPoints: [first[k], ...controls.map(values => add(origin, values.slice(k * 3, k * 3 + 3))), last[k]],
-    weights: Array<number>(poleCount).fill(1),
-  }));
+  return mapFour(k => (makeCurve(`${id}_track${k}`, degree, knots, [first[k], ...controls.map(values => add(origin, values.slice(k * 3, k * 3 + 3))), last[k]], Array<number>(poleCount).fill(1))));
 }
 
 function snapAffineSection(corners: Section, extent: number, uvShift: number): Section {
@@ -531,7 +527,7 @@ function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: num
       const across = a.flatMap((p, k) => [sub(b[k], p), sub(c[k], d[k])]);
       const up = a.flatMap((p, k) => [sub(d[k], p), sub(c[k], b[k])]);
       const along = controls.flatMap(derivativePoles), hull = controls.flat();
-      const x = unit(mean(across)), z = unit(cross(x, mean(up))), y = cross(z, x);
+      const x = unit(mean(across)), z = unitCross(x, mean(up)), y = cross(z, x);
       return { hull, center: mean(hull), columns: [across, up, along], axes: [x, y, z] };
     });
     let certified = true;
@@ -558,7 +554,7 @@ function certifyFittedClearance(carriers: readonly Four<Curve>[], tolerance: num
 function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined, cavityMiddles?: Four<Curve>): ReturnType<typeof buildBrep> {
   const { tracks, knots } = fit, start = knots[0], end = knots[knots.length - 1];
   const makeLine = (id: string, a: Point, b: Point, lo = 0, hi = 1): Curve =>
-    ({ kind: 'curve', id, degree: 1, knots: [lo, lo, hi, hi], controlPoints: [a, b], weights: [1, 1] });
+    (makeCurve(id, 1, [lo, lo, hi, hi], [a, b], [1, 1]));
   const capIndices = ['start', 'end'] as const;
   const vertex = (end: typeof capIndices[number], i: number) => `${id}_${end}v${i}`;
   const rim = (end: typeof capIndices[number], i: number) => `${id}_${end}e${i}`;
@@ -570,8 +566,7 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined, c
   const rims = capIndices.flatMap(end => four.map(i => {
     const next = (i + 1) % 4, edge = rim(end, i);
     const middle = cavityMiddles?.[i].controlPoints;
-    const boundary: Curve = middle ? { kind: 'curve', id: edge + 'c', degree: 2, knots: quadraticKnots, weights: quadraticWeights,
-      controlPoints: [at(end, i), middle[end === 'start' ? 0 : middle.length - 1], at(end, next)] } : makeLine(edge + 'c', at(end, i), at(end, next));
+    const boundary: Curve = middle ? makeCurve(edge + 'c', 2, quadraticKnots, [at(end, i), middle[end === 'start' ? 0 : middle.length - 1], at(end, next)], quadraticWeights) : makeLine(edge + 'c', at(end, i), at(end, next));
     return { id: edge, name: edge, curve: boundary, vertices: [vertex(end, i), vertex(end, next)] as const };
   }));
   // Keep the same references that the mesh uses for picks and existing saved feature recipes.
@@ -590,21 +585,18 @@ function nativeBrep(id: string, fit: Fit, tags: readonly string[] | undefined, c
     ];
     if (cavityMiddles) uses.reverse();
     return { id: face, name: sideName(id, i, tags), sense: cavityMiddles ? 'reversed' : 'forward',
-      surface: { kind: 'surface', id: face + 's', degreeU: cavityMiddles ? 2 : 1, degreeV: degree,
-        knotsU: cavityMiddles ? quadraticKnots : lineKnots, knotsV: knots,
-        weights: rows.map(track => track.weights), controlPoints: rows.map(track => track.controlPoints) },
-      loops: [{ kind: 'outer', uses: cavityMiddles ? uses.map(({ edge, sense, pcurve }) =>
-        ({ edge, sense: sense === 'forward' ? 'reversed' : 'forward', pcurve })) : uses }] };
+      surface: makeSurface(face + 's', cavityMiddles ? 2 : 1, degree, cavityMiddles ? quadraticKnots : lineKnots, knots, rows.map(track => track.controlPoints), rows.map(track => track.weights)),
+      loops: [brepOuterLoop(cavityMiddles ? uses.map(({ edge, sense, pcurve }) =>
+        ({ edge, sense: flipSense(sense), pcurve })) : uses)] };
   });
   if (cavityMiddles) return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
     bodies: [{ id, kind: 'sheet', shells: [{ id: id + '_shell', faces, closed: false }] }] });
   for (const cap of capIndices) {
     const face = `${id}_${cap}`, sense = cap === 'start' ? 'reversed' : 'forward';
     const corners = capChart();
-    const surface: Surface = { kind: 'surface', id: face + 's', degreeU: 1, degreeV: 1, knotsU: lineKnots, knotsV: lineKnots,
-      weights: [[1, 1], [1, 1]], controlPoints: [[at(cap, 0), at(cap, 3)], [at(cap, 1), at(cap, 2)]] };
+    const surface: Surface = makeSurface(face + 's', 1, 1, lineKnots, lineKnots, [[at(cap, 0), at(cap, 3)], [at(cap, 1), at(cap, 2)]], [[1, 1], [1, 1]]);
     const uses = four.map(i => use(face + '_pc' + i, rim(cap, i), sense, corners[i], corners[(i + 1) % 4]));
-    faces.push({ id: face, name: `${id}.${cap}`, sense, surface, loops: [{ kind: 'outer', uses: cap === 'start' ? uses.reverse() : uses }] });
+    faces.push({ id: face, name: `${id}.${cap}`, sense, surface, loops: [brepOuterLoop(cap === 'start' ? uses.reverse() : uses)] });
   }
   return buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges,
     bodies: [{ id, kind: 'solid', shells: [{ id: id + '_shell', faces, closed: true }] }] });
@@ -691,7 +683,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
             return build(name, mapFour(i => ({ ...tracks[i], id: name + '_track' + i })));
           }), refuse)
         : build(id, mapFour(i => ({ ...carriers[0][i], id: `${id}_track${i}` })));
-      const report = checkBrep(brep, { strict: true });
+      const report = checkBrepStrict(brep);
       if (!report.valid || report.topology[0]?.genus !== 0)
         return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
       return { brep, mass: density => brepMassProperties(brep, density), sweepFit };
@@ -712,7 +704,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       : nativeBrep(name, fitted, section.tags);
     const splits = splitKnots.filter(knot => fit.knots.filter(value => value === knot).length === degree);
     const brep = splits.length ? joinFittedSweepSections(id, buildSweepSections(id, fit, splits, build), refuse) : build(id, fit);
-    const report = checkBrep(brep, { strict: true });
+    const report = checkBrepStrict(brep);
     if (!report.valid || report.topology[0]?.genus !== 0)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted open sweep did not produce a valid native solid: ' + report.issues.join(', '));
     return { brep, mass: density => brepMassProperties(brep, density), sweepFit: fit.report };
@@ -759,7 +751,7 @@ function closedRmfSweep(id: string, path: Curve, outer: readonly ProfileSegmentI
       return nativeBrep(name, { tracks: corners, knots: tracks[0].knots, report: fit.report }, opening.tags, middles);
     });
     const brep = joinFittedSweepSections(id, sections, refuse, true, cavities);
-    const report = checkBrep(brep, { strict: true }), shellCount = opening ? 2 : 1;
+    const report = checkBrepStrict(brep), shellCount = opening ? 2 : 1;
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== shellCount || report.topology[0].genus !== shellCount)
       return refuse('GEOMETRY', '[OPEN_SWEEP_BREP] Fitted closed sweep did not produce one valid ring: ' + report.issues.join(', '));
     return { brep, mass: (density: number) => brepMassProperties(brep, density), sweepFit: fit.report };

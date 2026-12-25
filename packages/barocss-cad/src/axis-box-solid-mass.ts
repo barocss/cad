@@ -7,6 +7,8 @@ import { same } from './core/structural-equality.js';
 import { KernelError } from './core/barocss-error.js';
 import { EXACT_OWN_FIELDS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, hasExactOwnFields, isOwnRecord, ownSnapshot } from './core/own-data.js';
 
+import { isFiniteNum } from './core/kernel-ssot-utils.js';
+
 export const AxisBoxSolidMassDiagnosticCode = Object.freeze({ INPUT: 'INPUT', BUDGET: 'BUDGET', BOOLEAN: 'BOOLEAN', BINDING: 'BINDING', REPRESENTABILITY: 'REPRESENTABILITY', OWNED: 'OWNED' } as const);
 export type AxisBoxSolidMassDiagnosticCode = typeof AxisBoxSolidMassDiagnosticCode[keyof typeof AxisBoxSolidMassDiagnosticCode];
 export class AxisBoxSolidMassError extends KernelError {
@@ -54,7 +56,7 @@ function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(i
 /** Exact uniform-density properties of the actual occupied integer-cell material, with final conversion certificates. */
 export function measureAxisBoxSolidBooleanMass(booleanInput: AxisBoxSolidBooleanResult, optionsInput: AxisBoxSolidMassOptions): AxisBoxSolidMassResult {
   const input = record(snapshot({ boolean: booleanInput, options: optionsInput }), ['boolean', 'options']), settings = record(input.options, ['densityKgPerM3', 'maximumCells']);
-  check(typeof settings.densityKgPerM3 === 'number' && Number.isFinite(settings.densityKgPerM3) && settings.densityKgPerM3 > 0 && settings.densityKgPerM3 <= 1e6, CODE.INPUT, 'Positive finite declared density at most1e6kg/m3 is required');
+  check(isFiniteNum(settings.densityKgPerM3) && settings.densityKgPerM3 > 0 && settings.densityKgPerM3 <= 1e6, CODE.INPUT, 'Positive finite declared density at most1e6kg/m3 is required');
   check(settings.maximumCells === 27, CODE.BUDGET, 'The complete fixed27-cell limit is required before parent calls');
   const options: AxisBoxSolidMassOptions = { densityKgPerM3: settings.densityKgPerM3, maximumCells: 27 }, boolean = input.boolean as AxisBoxSolidBooleanResult;
   try { validateAxisBoxSolidBoolean(boolean); } catch (cause) { throw new AxisBoxSolidMassError(CODE.BOOLEAN, 'Actual whole Boolean owned validation refused', cause); }

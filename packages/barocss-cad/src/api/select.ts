@@ -8,8 +8,10 @@ import { tessellateBrep, type BrepMesh, type BrepMeshFace } from '../brep/brep-t
 import { geometryScaleMM } from '../numeric-policy.js';
 import { refuse } from './refusal.js';
 import type { Point } from '../types.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
-import { dist, clamp, midpoint3, sub, scale } from '../core/vec3.js';
+import { indexById, indexFieldById, appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
+import { dist, clamp, midpoint3, sub, scale, div3, cross2, subScaled, neg, dir3, clone3 } from '../core/vec3.js';
+
+import { isLineCurve, isNurbsFace } from '../brep/brep-core.js';
 
 /** A point or direction, mm, Z up: the facades' one shape (api-conventions §10.2), the same tuple gpu's core/geometry-types.ts declares. */
 export type Vec3 = Readonly<Point>;
@@ -134,10 +136,10 @@ const checkedTol = (tol: number, label = 'tolerance'): number => {
   return tol;
 };
 const checkedVec3 = (v: Vec3, label: string): [number, number, number] => {
-  if (!Array.isArray(v) || v.length !== 3 || !v.every(n => typeof n === 'number' && Number.isFinite(n))) {
+  if (!Array.isArray(v) || v.length !== 3 || !v.every(n => isFiniteNum(n))) {
     throw refuse('VALUE', `${label} must be a finite 3D tuple [x, y, z]`);
   }
-  return [v[0], v[1], v[2]];
+  return clone3(v);
 };
 const checkedDirectionVec = (dir: Direction | Vec3): [number, number, number] => {
   if (typeof dir === 'string') {
@@ -145,18 +147,18 @@ const checkedDirectionVec = (dir: Direction | Vec3): [number, number, number] =>
       throw refuse('VALUE', `a face direction is +x, -x, +y, -y, +z or -z, not ${String(dir)}`);
     }
     const v = DIRECTION_VECTOR[dir as Direction];
-    return [v[0], v[1], v[2]];
+    return clone3(v);
   }
-  if (Array.isArray(dir) && dir.length === 3 && dir.every(n => typeof n === 'number' && Number.isFinite(n))) {
+  if (Array.isArray(dir) && dir.length === 3 && dir.every(n => isFiniteNum(n))) {
     const l = Math.hypot(dir[0], dir[1], dir[2]);
-    if (l > 1e-12) return [dir[0] / l, dir[1] / l, dir[2] / l];
+    if (l > 1e-12) return div3(dir, l);
   }
   throw refuse('VALUE', `a face direction is +x, -x, +y, -y, +z, -z or a nonzero [x, y, z] vector, not ${String(dir)}`);
 };
 const checkedAxisOrVec = (target: AxisName | Direction | Vec3): [number, number, number] => {
   if (target === 'x' || target === 'y' || target === 'z') {
     const v = AXIS_VECTOR[target];
-    return [v[0], v[1], v[2]];
+    return clone3(v);
   }
   return checkedDirectionVec(target as Direction | Vec3);
 };
@@ -170,16 +172,16 @@ const dot3 = (a: readonly number[], b: readonly number[]): number => a[0] * b[0]
 const cross3 = (a: readonly number[], b: readonly number[]): [number, number, number] => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
+  cross2(a, b),
 ];
 const dist3 = (a: readonly number[], b: readonly number[]): number => dist(a, b);
 const unit = (v: readonly number[]): [number, number, number] => {
   const l = Math.hypot(v[0], v[1], v[2]);
-  return l > 1e-15 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 0];
+  return l > 1e-15 ? div3(v, l) : [0, 0, 0];
 };
 
 // Snapshot caller data before freezing: no input record or tuple belongs to a query.
-const vector = (v: Vec3): Vec3 => Object.freeze([v[0], v[1], v[2]] as const);
+const vector = (v: Vec3): Vec3 => Object.freeze(clone3(v));
 const boundsSnapshot = (b: Bounds3): Bounds3 => Object.freeze({ min: vector(b.min), max: vector(b.max) });
 const edgeSnapshot = (e: EdgeInfo): EdgeInfo => Object.freeze({
   ...e,
@@ -213,7 +215,7 @@ const edgeMidpoint = (e: EdgeInfo): Vec3 => e.midpoint ?? midpoint3(e.a, e.b);
 const edgeLength = (e: EdgeInfo): number => e.length ?? dist3(e.a, e.b);
 const edgeDirection = (e: EdgeInfo): Vec3 => {
   if (e.direction) return e.direction;
-  if (e.straight) return unit(sub(e.b, e.a));
+  if (e.straight) return dir3(e.b, e.a);
   return [0, 0, 0];
 };
 const faceArea = (f: FaceInfo): number => f.area ?? 0;
@@ -274,12 +276,12 @@ function resolveRefDirection(target: AxisName | Direction | Vec3 | FaceQuery | F
     if (target.count !== 1) throw refuse('SELECTION_ONE', `expected 1 reference face, got ${target.count}`);
     const dir = faceOrientationDir(target.list()[0]);
     if (!dir) throw refuse('VALUE', `reference face ${target.list()[0].name} has no plane normal or axis`);
-    return [dir[0], dir[1], dir[2]];
+    return clone3(dir);
   }
   if (target && typeof target === 'object' && !Array.isArray(target) && 'name' in target) {
     const dir = faceOrientationDir(target);
     if (!dir) throw refuse('VALUE', `reference face ${target.name} has no plane normal or axis`);
-    return [dir[0], dir[1], dir[2]];
+    return clone3(dir);
   }
   return checkedAxisOrVec(target as AxisName | Direction | Vec3);
 }
@@ -950,14 +952,14 @@ function analyticNormalAt(face: BrepFace | undefined, pt: readonly [number, numb
   if (!a) return null;
   if (a.kind === 'plane') return unit(a.normal);
   if (a.kind === 'sphere') {
-    const v = unit(sub(pt, a.center));
+    const v = dir3(pt, a.center);
     return scale(v, a.outward);
   }
   if (a.kind === 'cylinder') {
     const ax = unit(a.axis);
     const rel: [number, number, number] = sub(pt, a.origin);
     const proj = dot3(rel, ax);
-    const rad = unit([rel[0] - ax[0] * proj, rel[1] - ax[1] * proj, rel[2] - ax[2] * proj]);
+    const rad = unit(subScaled(rel, ax, proj));
     return scale(rad, a.outward);
   }
   return null;
@@ -1053,7 +1055,7 @@ function polylineMetrics(
   bounds: Bounds3;
 } {
   if (!pts || pts.length < 6) {
-    const dir = unit(sub(b, a));
+    const dir = dir3(b, a);
     return {
       length: dist3(a, b),
       midpoint: midpoint3(a, b),
@@ -1108,10 +1110,10 @@ function polylineMetrics(
     const d0a = dist(pts, a);
     const d0b = dist(pts, b);
     if (d0b + 1e-6 < d0a) {
-      midTangent = [-midTangent[0], -midTangent[1], -midTangent[2]];
+      midTangent = neg(midTangent);
       const oldStart = startTangent;
-      startTangent = [-endTangent[0], -endTangent[1], -endTangent[2]];
-      endTangent = [-oldStart[0], -oldStart[1], -oldStart[2]];
+      startTangent = neg(endTangent);
+      endTangent = neg(oldStart);
     }
   }
   return {
@@ -1195,9 +1197,9 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
     }
 
     const a = vertex.get(e.vertices[0])!, b = vertex.get(e.vertices[1])!;
-    const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+    const straight = isLineCurve(e.curve);
     const metrics = polylineMetrics(pts, a, b);
-    const dir = straight ? unit(sub(b, a)) : metrics.midTangent;
+    const dir = straight ? dir3(b, a) : metrics.midTangent;
     const axis = straight ? (['x', 'y', 'z'] as const).find((_, idx) => Math.abs(Math.abs(dir[idx]) - 1) < AXIS_TOL) ?? null : null;
 
     let curveKind: EdgeCurveKind = straight ? 'line' : 'curve';
@@ -1232,9 +1234,9 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
           let tForward = metrics.midTangent;
           if (!straight && dist3(a, b) <= 1e-6 && pts && pts.length >= 6 && e.curve.controlPoints.length >= 2) {
             const cp0 = e.curve.controlPoints[0], cp1 = e.curve.controlPoints[1];
-            const cDir = unit(sub(cp1, cp0));
+            const cDir = dir3(cp1, cp0);
             const pDir = unit([pts[3] - pts[0], pts[4] - pts[1], pts[5] - pts[2]]);
-            if (dot3(cDir, pDir) < 0) tForward = [-tForward[0], -tForward[1], -tForward[2]];
+            if (dot3(cDir, pDir) < 0) tForward = neg(tForward);
           }
           const senseSign = ceA?.sense === 'reversed' ? -1 : 1;
           const tA: [number, number, number] = [
@@ -1256,8 +1258,8 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
       names: [name],
       straight,
       axis,
-      a: [a[0], a[1], a[2]],
-      b: [b[0], b[1], b[2]],
+      a: clone3(a),
+      b: clone3(b),
       faces: [face0, face1],
       curveKind,
       length: metrics.length,
@@ -1283,11 +1285,10 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
     edges.push(record);
     const ceList = coedgesByEdge.get(e.id) ?? [];
     for (const fId of uses) {
-      const l = edgesOfFace.get(fId); if (l) l.push(k); else edgesOfFace.set(fId, [k]);
+      appendToMapArray(edgesOfFace, fId, k);
       const ce = ceList.find(c => c.faceId === fId);
       const targetMap = ce?.loopKind === 'inner' ? innerEdgesOfFace : outerEdgesOfFace;
-      const list = targetMap.get(fId);
-      if (list) list.push(k); else targetMap.set(fId, [k]);
+      appendToMapArray(targetMap, fId, k);
     }
   }
 
@@ -1338,7 +1339,7 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
       }
     } else if (native && kind !== 'plane') {
       try {
-        const scaleMM = native.surface.kind === 'surface' ? Math.max(1, geometryScaleMM(...native.surface.controlPoints)) : 1;
+        const scaleMM = isNurbsFace(native) ? Math.max(1, geometryScaleMM(...native.surface.controlPoints)) : 1;
         const g = readFaceGeometry(native, scaleMM);
         if (g.kind === 'plane') { kind = 'plane'; surfaceKind = 'plane'; normal = unit(g.n); origin = [g.o[0], g.o[1], g.o[2]]; }
         else if (g.kind === 'cylinder') { surfaceKind = 'cylinder'; radius = g.r; axis = unit(g.a); origin = [g.c[0], g.c[1], g.c[2]]; concave = g.out < 0; }
@@ -1356,7 +1357,7 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
       name,
       kind,
       normal,
-      centroid: [centroid[0] / n, centroid[1] / n, centroid[2] / n],
+      centroid: div3(centroid, n),
       area,
       edges: edgesOfFace.get(f.faceId) ?? [],
       surfaceKind,

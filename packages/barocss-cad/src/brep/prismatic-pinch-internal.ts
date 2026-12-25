@@ -14,6 +14,8 @@ import {
 } from './curved-arrangement.js';
 import type { PrismaticSolid } from './prismatic-solid.js';
 
+import { dist2, cross2 } from '../core/vec3.js';
+
 export interface RingInCache {
   minX: number;
   minY: number;
@@ -111,17 +113,7 @@ const PS_GRID_BIAS = 33554432;
 export const PS_GRID_STRIDE = 67108864;
 const PS_SMI_BIAS = 16384;
 
-function hypotWithin2(dx: number, dy: number, eps: number): boolean {
-  if (dx === 0 && dy === 0) return eps >= 0;
-  const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-  if (ax > eps || ay > eps) return false;
-  if (eps > 1e-100 && eps < 1e100) {
-    const d2 = dx * dx + dy * dy, eps2 = eps * eps;
-    if (d2 < eps2 * 0.9999999999) return true;
-    if (d2 > eps2 * 1.0000000001) return false;
-  }
-  return Math.hypot(dx, dy) <= eps;
-}
+import { hypotWithin as hypotWithin2 } from './curved-arrangement-primitives.js';
 
 export class PointSet {
   readonly points: XY[] = [];
@@ -241,8 +233,8 @@ function unitTangentAtPoint(seg: CurveSegment2, pt: XY): XY | null {
     return m > 1e-12 ? [-ry / m, rx / m] : null;
   }
   const s0 = segStart(seg), s1 = segEnd(seg);
-  const d0 = Math.hypot(pt[0] - s0[0], pt[1] - s0[1]);
-  const d1 = Math.hypot(pt[0] - s1[0], pt[1] - s1[1]);
+  const d0 = dist2(pt, s0);
+  const d1 = dist2(pt, s1);
   const du = 1e-5;
   const pA = d0 <= d1 ? segAt(seg, 0) : segAt(seg, 1 - du);
   const pB = d0 <= d1 ? segAt(seg, du) : segAt(seg, 1);
@@ -269,8 +261,8 @@ export function isTangentCrescentPinchAt(region: CurveRegion2, pt: XY, tol: numb
       const seg = ring[si];
       const a = segStart(seg), b = segEnd(seg);
       const touchesEnd =
-        Math.hypot(pt[0] - a[0], pt[1] - a[1]) <= reach
-        || Math.hypot(pt[0] - b[0], pt[1] - b[1]) <= reach;
+        dist2(pt, a) <= reach
+        || dist2(pt, b) <= reach;
       const touches = touchesEnd || segDistance(seg, pt) <= reach;
       if (!touches) continue;
       hits++;
@@ -279,7 +271,7 @@ export function isTangentCrescentPinchAt(region: CurveRegion2, pt: XY, tol: numb
       if (!t) return false;
       if (!refT) {
         refT = t;
-      } else if (Math.abs(t[0] * refT[1] - t[1] * refT[0]) > 1e-3) {
+      } else if (Math.abs(cross2(t, refT)) > 1e-3) {
         return false;
       }
     }
@@ -319,7 +311,7 @@ function regionHasNonCrescentPinch(region: CurveRegion2, tol: number, rho: numbe
         for (let si = 0; si < ring.length; si++) {
           const seg = ring[si];
           const a = segStart(seg), b = segEnd(seg);
-          if (Math.hypot(p[0] - a[0], p[1] - a[1]) <= endSkip || Math.hypot(p[0] - b[0], p[1] - b[1]) <= endSkip) {
+          if (dist2(p, a) <= endSkip || dist2(p, b) <= endSkip) {
             continue;
           }
           if (segDistance(seg, p) <= reach) {

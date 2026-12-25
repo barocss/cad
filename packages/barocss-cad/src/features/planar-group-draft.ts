@@ -2,11 +2,11 @@
 // an arbitrary unit pull direction about a body-end or interior neutral plane, mitres adjacent
 // planar walls along exact shared edges, preserves holed caps and native entity identities, and
 // refuses collapse, self-intersection or hole collisions with DRAFT_TOPOLOGY_CHANGE.
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, reject3 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
@@ -14,6 +14,8 @@ import { buildProfileLoop, type ProfileSegment, type ProfileSegmentInput, type X
 import { loopDistance2D as loopDist2D, pointInLoop2D } from './drafted-extrusion.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 type Fail = (
   code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
@@ -35,7 +37,7 @@ function segmentFromEdge2D(
   const p1 = moved.get(edge.vertices[1]) ?? vMap.get(edge.vertices[1])!;
   const startPt = sense === 'forward' ? p0 : p1;
   const start: XY = [dot(startPt, e1), dot(startPt, e2)];
-  if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
+  if (isLineCurve(edge.curve)) {
     return { kind: 'line', start };
   }
   if (edge.curve.degree === 2) {
@@ -75,15 +77,12 @@ export function draftPlanarWallGroup(
   id: string,
   fail: Fail,
 ): Brep | undefined {
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
+  if (!isSingleClosedSolid(brep)) {
     return undefined;
   }
   const [e1, e2, d] = pullBasis(pullDir);
   const vMap = indexFieldById(brep.vertices, 'point');
-  const eMap = indexById(brep.edges);
-  const lMap = indexById(brep.loops);
-  const cMap = indexById(brep.coedges);
-  const fMap = indexById(brep.faces);
+  const { edges: eMap, loops: lMap, coedges: cMap, faces: fMap } = brepMaps(brep);
 
   const resolved: BrepFace[] = [];
   const seenIds = new Set<string>();
@@ -112,7 +111,7 @@ export function draftPlanarWallGroup(
     const n = chart.normal;
     if (Math.abs(dot(n, d)) > 1e-9) return undefined;
     // Project out any floating-point normal component along d so n is strictly perpendicular to d.
-    const nPerp = unit(subScaled(n, d, dot(n, d)));
+    const nPerp = unit(reject3(n, d));
     const info = { face, chart, normal: nPerp, origin: chart.origin };
     wallInfo.set(face.id, info);
     return info;
@@ -174,7 +173,7 @@ export function draftPlanarWallGroup(
       if (sa !== sb) {
         // Vertical rail edge: must be parallel to d!
         const delta = sub(b, a);
-        const perp = subScaled(delta, d, dot(delta, d));
+        const perp = reject3(delta, d);
         if (len(perp) > roundoff0) return undefined;
         railEdges.add(e.id);
         railsOnFace++;
@@ -241,10 +240,7 @@ export function draftPlanarWallGroup(
         if (selA && selB && dot(wA.normal, wB.normal) > 1 - 1e-9) {
           nextPt = addScaled(oldPt, wA.normal, shiftA);
         } else {
-          return fail('GEOMETRY', 'Draft cannot intersect parallel adjacent wall supports.', {
-            diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-            entityIds: [...names],
-          });
+          return fail('GEOMETRY', 'Draft cannot intersect parallel adjacent wall supports.', makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [...names]));
         }
       } else {
         const rhsA = shiftA - dotSub(oldPt, wA.origin, wA.normal);
@@ -255,10 +251,7 @@ export function draftPlanarWallGroup(
       }
       const existing = moved.get(vid);
       if (existing && dist(existing, nextPt) > roundoff0) {
-        return fail('GEOMETRY', 'Draft produces inconsistent corner intersections.', {
-          diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-          entityIds: [...names],
-        });
+        return fail('GEOMETRY', 'Draft produces inconsistent corner intersections.', makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [...names]));
       }
       moved.set(vid, nextPt);
     }
@@ -302,7 +295,7 @@ export function draftPlanarWallGroup(
     const capCoedges = capLoop.coedges.map(cid => cMap.get(cid)!);
     const allStraight = capCoedges.every(c => {
       const e = eMap.get(c.edge)!;
-      return e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+      return isLineCurve(e.curve);
     });
     if (allStraight) {
       let collapsedEdgeCount = 0;
@@ -340,8 +333,8 @@ export function draftPlanarWallGroup(
           let fwd = 0, rev = 0;
           for (const c of capCoedges) {
             const e = eMap.get(c.edge)!;
-            const s0 = vCluster.get(c.sense === 'forward' ? e.vertices[0] : e.vertices[1])!;
-            const s1 = vCluster.get(c.sense === 'forward' ? e.vertices[1] : e.vertices[0])!;
+            const s0 = vCluster.get(coedgeStartVertex(c, e))!;
+            const s1 = vCluster.get(coedgeEndVertex(c, e))!;
             if (s0 === 0 && s1 === 1) fwd++;
             else if (s0 === 1 && s1 === 0) rev++;
           }
@@ -395,7 +388,7 @@ export function draftPlanarWallGroup(
             const v0 = remapV(e.vertices[0]), v1 = remapV(e.vertices[1]);
             const p0 = posOf.get(v0)!, p1 = posOf.get(v1)!;
             const updatedCurve = (e.vertices[0] !== v0 || e.vertices[1] !== v1 || moved.has(e.vertices[0]) || moved.has(e.vertices[1]))
-              ? (e.curve.degree === 1 && e.curve.controlPoints.length === 2
+              ? (isLineCurve(e.curve)
                   ? lineCurve(e.curve.id, p0, p1)
                   : { ...e.curve, controlPoints: e.curve.controlPoints.map((pt, idx) => idx === 0 ? p0 : idx === e.curve.controlPoints.length - 1 ? p1 : pt) })
               : e.curve;
@@ -421,7 +414,7 @@ export function draftPlanarWallGroup(
                 const c = cMap.get(cid)!, origE = eMap.get(c.edge)!;
                 if (collapsedEdges.has(origE.id)) continue;
                 if (ridgeSourceEdges.has(origE.id) && ridgeEdgeId) {
-                  const startV = remapV(c.sense === 'forward' ? origE.vertices[0] : origE.vertices[1]);
+                  const startV = remapV(coedgeStartVertex(c, origE));
                   const sense: 'forward' | 'reversed' = startV === ridgeV0 ? 'forward' : 'reversed';
                   uses.push({ edge: ridgeEdgeId, sense });
                   allFacePoles.push(...keptEdgeById.get(ridgeEdgeId)!.curve.controlPoints);
@@ -466,7 +459,7 @@ export function draftPlanarWallGroup(
             source: { family: 'draft', id },
             vertices: keptVertices,
             edges: keptEdges,
-            bodies: [{ id: brep.bodies[0].id, kind: 'solid', shells: [{ id: brep.shells[0].id, closed: true, faces: rebuiltFaces }] }],
+            bodies: [brepSolidBody(brep.bodies[0].id, [{ id: brep.shells[0].id, closed: true, faces: rebuiltFaces }])],
           });
           const fNameMap = new Map(collapsed.faces.map(f => [f.id, f.name ?? f.id]));
           const lFaceMap = indexFieldById(collapsed.loops, 'face');
@@ -478,7 +471,7 @@ export function draftPlanarWallGroup(
           }
           const namedEdges = collapsed.edges.map(e => e.name ? e : { ...e, name: [...new Set(edgeFaceNames.get(e.id) ?? [])].sort().join('|') });
           const result: Brep = { ...collapsed, edges: namedEdges };
-          const report = checkBrep(result, { strict: true });
+          const report = checkBrepStrict(result);
           if (!report.valid) return fail('GEOMETRY', `The drafted solid is invalid: ${report.issues[0]}`);
           return result;
         }
@@ -496,16 +489,13 @@ export function draftPlanarWallGroup(
       const segInputs: ProfileSegmentInput[] = [];
       for (const cid of loop.coedges) {
         const c = cMap.get(cid)!, e = eMap.get(c.edge)!;
-        if (e.curve.degree === 1 && e.curve.controlPoints.length === 2) {
+        if (isLineCurve(e.curve)) {
           const oldA = vMap.get(e.vertices[0])!, oldB = vMap.get(e.vertices[1])!;
           const newA = moved.get(e.vertices[0]) ?? oldA, newB = moved.get(e.vertices[1]) ?? oldB;
           const oldVec = sub(oldB, oldA), newVec = sub(newB, newA);
           const newLen = len(newVec);
           if (!(newLen > linTol && dot(newVec, oldVec) > 0)) {
-            return fail('GEOMETRY', 'The draft would collapse or cross a wall of the section.', {
-              diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-              entityIds: [...names],
-            });
+            return fail('GEOMETRY', 'The draft would collapse or cross a wall of the section.', makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [...names]));
           }
         }
         const seg = segmentFromEdge2D(e, c.sense, moved, vMap, e1, e2);
@@ -516,10 +506,7 @@ export function draftPlanarWallGroup(
       try {
         builtLoop = buildProfileLoop(segInputs, { maximumSegments: 1024 });
       } catch {
-        return fail('GEOMETRY', 'The draft would collapse or self-intersect the section.', {
-          diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-          entityIds: [...names],
-        });
+        return fail('GEOMETRY', 'The draft would collapse or self-intersect the section.', makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [...names]));
       }
       if (builtLoop.segments.some(s => s.kind === 'nurbs')) return undefined;
       if (loop.kind === 'outer') outerBuilt = builtLoop.segments as readonly LineOrArcSegment[];
@@ -530,10 +517,7 @@ export function draftPlanarWallGroup(
     // Verify all inner holes remain strictly inside the outer loop and mutually disjoint.
     for (const hole of innerBuilts) {
       if (!(loopDist2D(outerBuilt, hole) > linTol) || !pointInLoop2D(hole[0].start, outerBuilt)) {
-        return fail('GEOMETRY', 'The draft would cause a drafted wall to reach or cross a hole.', {
-          diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-          entityIds: [...names],
-        });
+        return fail('GEOMETRY', 'The draft would cause a drafted wall to reach or cross a hole.', makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [...names]));
       }
     }
     for (let i = 0; i < innerBuilts.length; i++) {
@@ -541,10 +525,7 @@ export function draftPlanarWallGroup(
         if (!(loopDist2D(innerBuilts[i], innerBuilts[j]) > linTol)
           || pointInLoop2D(innerBuilts[i][0].start, innerBuilts[j])
           || pointInLoop2D(innerBuilts[j][0].start, innerBuilts[i])) {
-          return fail('GEOMETRY', 'The draft would cause two holes to reach or cross each other.', {
-            diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
-            entityIds: [...names],
-          });
+          return fail('GEOMETRY', 'The draft would cause two holes to reach or cross each other.', makeDiagnostic('DRAFT_TOPOLOGY_CHANGE', [...names]));
         }
       }
     }
@@ -641,7 +622,7 @@ export function draftPlanarWallGroup(
   });
 
   const result: Brep = { ...brep, source: { family: 'draft', id }, vertices, edges, faces, coedges };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) return fail('GEOMETRY', `The drafted solid is invalid: ${report.issues[0]}`);
   return result;
 }

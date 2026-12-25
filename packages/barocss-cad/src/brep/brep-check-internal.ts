@@ -620,6 +620,9 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   };
 }
 
+/** Run `checkBrep(brep, { strict: true })`. */
+export const checkBrepStrict = (brep: Brep): BrepCheckReport => checkBrep(brep, { strict: true });
+
 /** Throws a BrepError carrying the report when the B-rep is not valid. */
 export function assertValidBrep(brep: Brep): BrepCheckReport {
   const report = checkBrep(brep);

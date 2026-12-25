@@ -2,7 +2,7 @@
 // (a closed band shares its seam ruling): the faces' edges are `${id}.a|${id}.band<k>` and `${id}.b|${id}.band<k>` along the
 // two source chains, `${id}.band<k-1>|${id}.band<k>` on the rulings between patches, and `${id}.end0|${id}.band0` and
 // `${id}.band<n-1>|${id}.end1` on an open band's two end rulings.
-import { buildBrep, lineCurve, type Brep, type BrepFaceInput } from './brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepFaceInput, brepOuterLoop, brepUse } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 /** A patch: its surface (u along side A, v from A to B) and the two boundary curves it has along u (v = 0 and v = 1). */
@@ -28,8 +28,8 @@ export function bandSheetBrep(input: { readonly id: string; readonly patches: re
     edges.push({ id: `${id}_a${k}`, curve: patches[k].a, vertices: [a(k), a(k + 1)], name: `${id}.a|${id}.band${k}` });
     edges.push({ id: `${id}_b${k}`, curve: patches[k].b, vertices: [b(k), b(k + 1)], name: `${id}.b|${id}.band${k}` });
     // Counter-clockwise in (u, v): along A, up the far ruling, back along B, down the near ruling.
-    faces.push({ id: `${id}_f${k}`, name: `${id}.band${k}`, surface: patches[k].surface, sense: 'forward', loops: [{ kind: 'outer', uses: [
-      { edge: `${id}_a${k}`, sense: 'forward' }, { edge: `${id}_r${(k + 1) % rulings}`, sense: 'forward' }, { edge: `${id}_b${k}`, sense: 'reversed' }, { edge: `${id}_r${k}`, sense: 'reversed' }] }] });
+    faces.push({ id: `${id}_f${k}`, name: `${id}.band${k}`, surface: patches[k].surface, sense: 'forward', loops: [brepOuterLoop([
+      brepUse(`${id}_a${k}`, 'forward'), brepUse(`${id}_r${(k + 1) % rulings}`, 'forward'), brepUse(`${id}_b${k}`, 'reversed'), brepUse(`${id}_r${k}`, 'reversed')])] });
   }
   return buildBrep({ source: { family: 'band-surface', id }, vertices, edges, bodies: [{ id, kind: 'sheet', shells: [{ id: `${id}_shell`, faces, closed: false }] }] });
 }

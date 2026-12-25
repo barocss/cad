@@ -1,13 +1,15 @@
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, isLineCurve, brepEdgeMaps, brepInput, senseSign, orientSense, isForward } from '../brep/brep-core.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
-import { cross, dot, len, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross, lerp } from '../core/vec3.js';
+import { cross, dot, len, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross, lerp, unitCross, add2, dot2, div3, addScaled2, lerp2, lineSeg2 } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type EdgeFinishKind = 'fillet' | 'chamfer';
 /** Optional asymmetric solid chamfer profile: either two distances (`distance2`) or distance + bevel angle (`angle` in degrees), with optional `flip`. */
@@ -39,19 +41,10 @@ export function chamferLegs(
     const deg = profile.angle!;
     const theta = deg * Math.PI / 180;
     if (!(alpha + theta < Math.PI - 1e-6)) {
-      throw new BrepError(
-        'INPUT',
-        `PARAMETER: [CHAMFER_ANGLE_EXCEEDS_CORNER] edge ${edgeName}: chamfer angle ${+deg.toFixed(6)}° cannot meet the adjacent face across a ${+(alpha * 180 / Math.PI).toFixed(6)}° corner`,
+      brepInput(`PARAMETER: [CHAMFER_ANGLE_EXCEEDS_CORNER] edge ${edgeName}: chamfer angle ${+deg.toFixed(6)}° cannot meet the adjacent face across a ${+(alpha * 180 / Math.PI).toFixed(6)}° corner`,
         undefined,
         undefined,
-        {
-          diagnosticCode: 'CHAMFER_ANGLE_EXCEEDS_CORNER',
-          entityIds: [edgeName],
-          measured: deg,
-          limit: +Math.max(0, 180 - alpha * 180 / Math.PI).toFixed(6),
-          unit: 'deg',
-          recoveryHint: 'Use a smaller chamfer angle so the bevel intersects the second face.',
-        },
+        makeDiagnostic('CHAMFER_ANGLE_EXCEEDS_CORNER', [edgeName], 'Use a smaller chamfer angle so the bevel intersects the second face.', deg, +Math.max(0, 180 - alpha * 180 / Math.PI).toFixed(6), 'deg'),
       );
     }
     dB = distance * Math.sin(theta) / Math.sin(alpha + theta);
@@ -72,7 +65,7 @@ export function outwardNormal(g: Geo, x: Point): Point | null {
 /** The meridian normal of a surface of revolution at x (away from a profile arc's centre; a profile line's left turned right). */
 export function meridianNormal(R: Revolution, x: Point): Point {
   const d = sub(x, R.c), h = dot(d, R.a), off = subScaled(d, R.a, h), rho = len(off), pr = R.profile;
-  const er = rho > 0 ? scale(off, 1 / rho) : R.e1;
+  const er = rho > 0 ? div3(off, rho) : R.e1;
   let m: XY;
   if (pr.kind === 'line') { const t = [pr.q[0] - pr.p[0], pr.q[1] - pr.p[1]], l = Math.hypot(t[0], t[1]); m = [t[1] / l, -t[0] / l]; }
   else { const v = [rho - pr.c[0], h - pr.c[1]], l = Math.hypot(v[0], v[1]); m = [v[0] / l, v[1] / l]; }
@@ -111,7 +104,7 @@ export function geoOf(face: Brep['faces'][number], scaleMM: number): Geo {
   // Which side is out: the parametric normal at the patch's middle (∂u × ∂v, turned by the face's sense).
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S), um = (u0 + u1) / 2, vm = (v0 + v1) / 2, du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
   const c = evaluateSurface(S, um, vm), n = triCross(c, evaluateSurface(S, um + du, vm), evaluateSurface(S, um, vm + dv));
-  const sign = Math.sign(dot(n, meridianNormal(R, c))) * (face.sense === 'forward' ? 1 : -1);
+  const sign = Math.sign(dot(n, meridianNormal(R, c))) * (senseSign(face.sense));
   return sign ? { kind: 'revolution', R, sign } : g;
 }
 /** Outward normal at x of any face R10.1 finishes (planes, cylinders, surfaces of revolution). */
@@ -125,8 +118,8 @@ export function intoFaces(e: Brep['edges'][number], uses: Use[], x: Point, tange
   return uses.map(u => {
     const n = normalOf(u.geometry, x);
     if (!n) refuseFillet('NOT_ANALYTIC_PAIR', `edge ${e.name}: a face is neither a plane nor a surface of revolution; finishing it arrives with R10.2`);
-    const dir = u.sense === 'forward' ? tangent : neg(tangent);
-    return { n: n!, w: unit(cross(n!, dir)) };
+    const dir = orientSense(tangent, u.sense);
+    return { n: n!, w: unitCross(n!, dir) };
   });
 }
 
@@ -161,7 +154,7 @@ function acrossAt(curve: Curve, t: number, ch: Chart, side: SectionSide, X: XY):
 function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: number, tolAlong: number): number {
   // Exact O(1) closed form for a straight line segment measured linearly against a straight edge:
   // both `along` and `across` are affine in t, so the minimum over the clipped interval occurs at its endpoints.
-  if (ch.kind === 'straight' && side.curve.kind === 'line' && curve.degree === 1 && curve.controlPoints.length === 2) {
+  if (ch.kind === 'straight' && side.curve.kind === 'line' && isLineCurve(curve)) {
     const a = curve.controlPoints[0], b = curve.controlPoints[1];
     const a0 = alongOf(ch, a), a1 = alongOf(ch, b), da = a1 - a0;
     const loLim = -tolAlong, hiLim = ch.L + tolAlong;
@@ -416,13 +409,13 @@ export function concaveSupportTurnAwayIndex(
  * grown by g outside that corner. Returns the profile and whether the edge is convex (`material`).
  */
 export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFinishKind, g: number, name: string, size2?: number): ProfileSegmentInput[] {
-  const c = clamp(w1[0] * w2[0] + w1[1] * w2[1], -1, 1), alpha = Math.acos(c);
+  const c = clamp(dot2(w1, w2), -1, 1), alpha = Math.acos(c);
   if (alpha > Math.PI - 1e-6) refuseFillet('TANGENT_FACES', `edge ${name}: its faces meet tangentially; there is no corner to finish`);
   const t1 = kind === 'fillet' ? size / Math.tan(alpha / 2) : size;
   const t2 = kind === 'fillet' ? t1 : (size2 ?? size);
-  const at = (p: XY, d: XY, k: number): XY => [p[0] + d[0] * k, p[1] + d[1] * k];
+  const at = (p: XY, d: XY, k: number): XY => addScaled2(p, d, k);
   const T1 = at(X, w1, t1), T2 = at(X, w2, t2);
-  const perp = (a: XY, b: XY): XY => { const d = a[0] * b[0] + a[1] * b[1], v: XY = [b[0] - d * a[0], b[1] - d * a[1]], l = Math.hypot(v[0], v[1]); return [-v[0] / l, -v[1] / l]; };
+  const perp = (a: XY, b: XY): XY => { const d = dot2(a, b), v: XY = [b[0] - d * a[0], b[1] - d * a[1]], l = Math.hypot(v[0], v[1]); return [-v[0] / l, -v[1] / l]; };
   const n1 = perp(w1, w2), n2 = perp(w2, w1);
   // The corner of the two grown sides: X + n1 g + s w1 = X + n2 g + s' w2.
   const r: XY = [(n2[0] - n1[0]) * g, (n2[1] - n1[1]) * g], det = w1[0] * -w2[1] - -w2[0] * w1[1];
@@ -430,7 +423,7 @@ export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFin
   const segs: ProfileSegmentInput[] = [{ kind: 'line', start: T1 }, { kind: 'line', start: at(T1, n1, g) }, { kind: 'line', start: O }, { kind: 'line', start: at(T2, n2, g) }];
   if (kind === 'chamfer') return [...segs, { kind: 'line', start: T2 }];
   // The arc from T2 back to T1 about the centre, on the side of X.
-  const bis = ((): XY => { const v: XY = [w1[0] + w2[0], w1[1] + w2[1]], l = Math.hypot(v[0], v[1]); return [v[0] / l, v[1] / l]; })();
+  const bis = ((): XY => { const v: XY = add2(w1, w2), l = Math.hypot(v[0], v[1]); return [v[0] / l, v[1] / l]; })();
   const C = at(X, bis, size / Math.sin(alpha / 2)), ang = (p: XY) => Math.atan2(p[1] - C[1], p[0] - C[0]), TAU = 2 * Math.PI;
   const sweep = ((ang(T1) - ang(T2)) % TAU + TAU) % TAU, mid = ((ang(X) - ang(T2)) % TAU + TAU) % TAU;
   return [...segs, { kind: 'arc', start: T2, center: C, direction: mid < sweep ? 'ccw' : 'cw' }];
@@ -495,11 +488,11 @@ function clipPolygonHalfPlane(poly: readonly XY[], hp: HalfPlane2): XY[] {
     } else if (inA && !inB) {
       const denom = da - db;
       const t = denom === 0 ? 0 : da / denom;
-      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      out.push(lerp2(a, b, t));
     } else if (!inA && inB) {
       const denom = da - db;
       const t = denom === 0 ? 0 : da / denom;
-      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      out.push(lerp2(a, b, t));
       out.push(b);
     }
   }
@@ -546,9 +539,7 @@ function faceRings2D(
   eu: Point,
   ev: Point,
 ): { outers: XY[][]; holes: XY[][] } {
-  const loopById = indexById(body.loops);
-  const coedgeById = indexById(body.coedges);
-  const edgeById = indexById(body.edges);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById } = brepEdgeMaps(body);
   const to2 = (p: Point): XY => {
     const d = sub(p, origin);
     return [dot(d, eu), dot(d, ev)];
@@ -565,13 +556,13 @@ function faceRings2D(
       if (!c || !e) continue;
       if (isStraightCurve(e.curve)) {
         const pts3 = e.curve.controlPoints;
-        const pt = c.sense === 'forward' ? pts3[0] : pts3[pts3.length - 1];
+        const pt = isForward(c) ? pts3[0] : pts3[pts3.length - 1];
         pts.push(to2(pt));
       } else {
         const [t0, t1] = curveDomain(e.curve);
         const samples = 32;
         for (let i = 0; i < samples; i++) {
-          const t = c.sense === 'forward' ? t0 + (t1 - t0) * i / samples : t1 - (t1 - t0) * i / samples;
+          const t = isForward(c) ? t0 + (t1 - t0) * i / samples : t1 - (t1 - t0) * i / samples;
           pts.push(to2(evaluateCurve(e.curve, t)));
         }
       }
@@ -590,7 +581,7 @@ function ringToSegments(pts: readonly XY[], reverse = false): CurveSegment2[] {
   for (let i = 0; i < n; i++) {
     const a = reverse ? pts[(n - i) % n] : pts[i];
     const b = reverse ? pts[n - 1 - i] : pts[(i + 1) % n];
-    if (dist2(b, a) > 0) segs.push({ kind: 'line', a, b });
+    if (dist2(b, a) > 0) segs.push(lineSeg2(a, b));
   }
   return segs;
 }
@@ -720,8 +711,8 @@ export function findCompetingFilletOnPlane(
     const extent = (back + 2 * g) * 2;
     const sMin = -cand.run[0] * extent;
     const sMax = L + cand.run[1] * extent;
-    const wa = w[0] * a[0] + w[1] * a[1];
-    const ta = t[0] * a[0] + t[1] * a[1];
+    const wa = dot2(w, a);
+    const ta = dot2(t, a);
     const corridor: HalfPlane2[] = [
       { nx: w[0], ny: w[1], c: wa },
       { nx: t[0], ny: t[1], c: ta + sMin },

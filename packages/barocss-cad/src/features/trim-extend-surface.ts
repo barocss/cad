@@ -4,17 +4,11 @@
 // - `trimSurfaceSheet`: trims a sheet B-rep against an intersecting plane, sheet/solid B-rep, or 3D curves,
 //   keeping selected side(s) and returning a strictly valid trimmed sheet B-rep.
 import { KernelError } from '../core/barocss-error.js';
-import {
-  curveDomain, evaluateCurve,
-  surfaceDomain, validateCurve, validateSurface,
-} from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp, midpoint3, div3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
-import {
-  buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
-  type Brep, type BrepFace, type BrepFaceInput,
-} from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace, type BrepFaceInput, flipSense, forEachFaceCoedge, brepEdgeMaps, brepMaps, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   boundedPlaneGFace, brepToGFaces, buildSheetBrepFromPieces, closestPointOnCurve, closestSurfacePointUV,
   curve3FromBrepCurve, curve3ToSegment2, curveTangentAt, fitCompanionCurveInRationalBasis,
@@ -27,7 +21,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepSurfaceArea } from '../brep/solid-mass.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { normalOut, to2, to3 } from '../brep/analytic-surface.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export type ExtendSurfaceMode = 'linear' | 'natural';
 export type ExtendBoundarySide = 'u-min' | 'u-max' | 'v-min' | 'v-max';
@@ -96,23 +90,11 @@ function resolveOpenBoundaryEdges(
   edges?: readonly string[],
   side?: ExtendBoundarySide,
 ): { edgeId: string; face: BrepFace; coedgeSense: 'forward' | 'reversed' }[] {
-  const loopById = indexById(brep.loops);
-  const ceById = indexById(brep.coedges);
-  const edgeById = indexById(brep.edges);
+  const { loops: loopById, coedges: ceById, edges: edgeById } = brepEdgeMaps(brep);
 
   const usesByEdge = new Map<string, { face: BrepFace; sense: 'forward' | 'reversed' }[]>();
   for (const f of brep.faces) {
-    for (const lid of f.loops) {
-      const l = loopById.get(lid);
-      if (!l) continue;
-      for (const cid of l.coedges) {
-        const ce = ceById.get(cid);
-        if (!ce) continue;
-        const arr = usesByEdge.get(ce.edge);
-        if (arr) arr.push({ face: f, sense: ce.sense });
-        else usesByEdge.set(ce.edge, [{ face: f, sense: ce.sense }]);
-      }
-    }
+    forEachFaceCoedge(f, loopById, ceById, ce => { appendToMapArray(usesByEdge, ce.edge, { face: f, sense: ce.sense }); });
   }
 
   const out: { edgeId: string; face: BrepFace; coedgeSense: 'forward' | 'reversed' }[] = [];
@@ -247,7 +229,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   }
   const distance = options.distance;
   const mode: ExtendSurfaceMode = options.mode ?? 'natural';
-  if (!(typeof distance === 'number' && Number.isFinite(distance) && distance > 0)) {
+  if (!(isFiniteNum(distance) && distance > 0)) {
     throw new TrimExtendError('PARAMETER', 'extend distance must be a positive finite number');
   }
   if (!options.brep.bodies.some(b => b.kind === 'sheet')) {
@@ -260,10 +242,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   // Copy existing vertices, edges, and faces cleanly.
   const vertices: BrepVertexInput[] = options.brep.vertices.map(v => ({ id: v.id, point: v.point, tolerance: v.tolerance }));
   const edges: BrepEdgeInput[] = options.brep.edges.map(e => ({ id: e.id, name: e.name, curve: e.curve, vertices: e.vertices, tolerance: e.tolerance }));
-  const loopById = indexById(options.brep.loops);
-  const ceById = indexById(options.brep.coedges);
-  const edgeById = indexById(options.brep.edges);
-  const vertById = indexById(options.brep.vertices);
+  const { loops: loopById, coedges: ceById, edges: edgeById, vertices: vertById } = brepMaps(options.brep);
 
   const faces: BrepFaceInput[] = options.brep.faces.map(f => ({
     id: f.id,
@@ -322,7 +301,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
           const r1 = dot(outDir, fr.su), r2 = dot(outDir, fr.sv);
           const du = (r1 * g22 - r2 * g12) / det;
           const dv = (g11 * r2 - g12 * r1) / det;
-          const d2 = addScaled(add(scale(fr.suu, du * du), scale(fr.suv, 2 * du * dv)), fr.svv, dv * dv);
+          const d2 = addScaled(addScaled(scale(fr.suu, du * du), fr.suv, 2 * du * dv), fr.svv, dv * dv);
           kappaN = dot(d2, fr.normal);
         }
       }
@@ -340,7 +319,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     maxCurvatureKappa = Math.max(maxCurvatureKappa, absK);
     if (mode === 'linear' || absK * distance <= 1e-5) {
       const q2 = addScaled(p0, outDir, distance);
-      return { q0: p0, q1: scale(add(p0, q2), 0.5), q2, phi: 0, normal };
+      return { q0: p0, q1: midpoint3(p0, q2), q2, phi: 0, normal };
     }
     const rawPhi = absK * distance;
     const R = 1 / absK;
@@ -358,7 +337,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     for (let s = 2; s <= checkSamples; s++) {
       const th = (rawPhi * s) / checkSamples;
       if (th < 0.25) continue;
-      const pt = addScaled(add(p0, scale(outDir, R * Math.sin(th))), dirN, R * (1 - Math.cos(th)));
+      const pt = addScaled(addScaled(p0, outDir, R * Math.sin(th)), dirN, R * (1 - Math.cos(th)));
       for (const os of origSurfs) {
         if (closestSurfacePointUV(os, pt).dist <= hitTol) {
           const maxSafe = +(Math.max(0.1, ((rawPhi * (s - 1)) / checkSamples) * R)).toFixed(2);
@@ -378,7 +357,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     }
     const phi = rawPhi;
     const q1 = addScaled(p0, outDir, R * Math.tan(phi * 0.5));
-    const q2 = addScaled(add(p0, scale(outDir, R * Math.sin(phi))), dirN, R * (1 - Math.cos(phi)));
+    const q2 = addScaled(addScaled(p0, outDir, R * Math.sin(phi)), dirN, R * (1 - Math.cos(phi)));
     return { q0: p0, q1, q2, phi, normal };
   };
 
@@ -391,10 +370,10 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     const tr0 = trajectoryAt(prep, 0);
     const tr1 = trajectoryAt(prep, 1);
     const addCorner = (vid: string, tr: typeof tr0) => {
-      const a = endTipSum.get(vid); if (a) a.push(tr.q2); else endTipSum.set(vid, [tr.q2]);
-      const m = endTipMid.get(vid); if (m) m.push(tr.q1); else endTipMid.set(vid, [tr.q1]);
-      const p = endPhiSum.get(vid); if (p) p.push(tr.phi); else endPhiSum.set(vid, [tr.phi]);
-      const n = endNormSum.get(vid); if (n) n.push(tr.normal); else endNormSum.set(vid, [tr.normal]);
+      appendToMapArray(endTipSum, vid, tr.q2);
+      appendToMapArray(endTipMid, vid, tr.q1);
+      appendToMapArray(endPhiSum, vid, tr.phi);
+      appendToMapArray(endNormSum, vid, tr.normal);
     };
     addCorner(prep.vStartId, tr0);
     addCorner(prep.vEndId, tr1);
@@ -419,7 +398,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       // crease line v = unit(n0 × n1) so the mitered corner stays on BOTH tangent planes (#4590).
       let mitered3D = false;
       if (lineLen > 1e-4 && dotD > -0.7) {
-        let v = scale(rawLine, 1 / lineLen);
+        let v = div3(rawLine, lineLen);
         if (dot(v, add(d0, d1)) < 0) v = neg(v);
         const c0 = dot(v, d0), c1 = dot(v, d1);
         if (c0 > 0.2 && c1 > 0.2) {
@@ -427,7 +406,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
           const l1 = dist(pts[1], baseP) / c1;
           tipP = addScaled(baseP, v, 0.5 * (l0 + l1));
           if (phiAvg === 0) {
-            midP = scale(add(baseP, tipP), 0.5);
+            midP = midpoint3(baseP, tipP);
           } else {
             const md0 = dir3(mids[0], baseP), md1 = dir3(mids[1], baseP);
             const mc0 = dot(v, md0), mc1 = dot(v, md1);
@@ -436,7 +415,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
               const ml1 = dist(mids[1], baseP) / mc1;
               midP = addScaled(baseP, v, 0.5 * (ml0 + ml1));
             } else {
-              midP = scale(add(mids[0], mids[1]), 0.5);
+              midP = midpoint3(mids[0], mids[1]);
             }
           }
           mitered3D = true;
@@ -458,11 +437,11 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
             const mDist = avgMidChord / Math.max(0.35, dot(mb, md0));
             midP = addScaled(baseP, mb, mDist);
           } else {
-            midP = scale(add(mids[0], mids[1]), 0.5);
+            midP = midpoint3(mids[0], mids[1]);
           }
         } else {
-          tipP = scale(add(pts[0], pts[1]), 0.5);
-          midP = scale(add(mids[0], mids[1]), 0.5);
+          tipP = midpoint3(pts[0], pts[1]);
+          midP = midpoint3(mids[0], mids[1]);
         }
       }
     }
@@ -497,14 +476,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
         curve = lineCurve(eid, basePt, outer.point);
       } else {
         const w1 = sideWeightOf(outer.phi);
-        curve = {
-          kind: 'curve',
-          id: eid,
-          degree: 2,
-          knots: [0, 0, 0, 1, 1, 1],
-          controlPoints: [basePt, outer.mid, outer.point],
-          weights: [1, w1, 1],
-        };
+        curve = makeCurve(eid, 2, [0, 0, 0, 1, 1, 1], [basePt, outer.mid, outer.point], [1, w1, 1]);
         validateCurve(curve);
       }
       edges.push({ id: eid, curve, vertices: [baseVid, outer.id], tolerance: tol });
@@ -531,33 +503,17 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       cEnd.point,
     );
 
-    const outerCurve: Curve = {
-      kind: 'curve',
-      id: `${id}_eout_${pi}`,
-      degree: baseC.degree,
-      knots: [...baseC.knots],
-      controlPoints: q2Cps,
-      weights: [...baseC.weights],
-    };
+    const outerCurve: Curve = makeCurve(`${id}_eout_${pi}`, baseC.degree, [...baseC.knots], q2Cps, [...baseC.weights]);
     validateCurve(outerCurve);
     edges.push({ id: outerCurve.id, curve: outerCurve, vertices: [cStart.id, cEnd.id], tolerance: tol });
 
     let surface: Surface;
     if (!useCurvedQuad) {
-      surface = {
-        kind: 'surface',
-        id: `${id}_s_${pi}`,
-        degreeU: baseC.degree,
-        degreeV: 1,
-        knotsU: [...baseC.knots],
-        knotsV: [0, 0, 1, 1],
-        controlPoints: baseCps.map((p, k) => [p, q2Cps[k]]),
-        weights: baseC.weights.map(w => [w, w]),
-      };
+      surface = makeSurface(`${id}_s_${pi}`, baseC.degree, 1, [...baseC.knots], [0, 0, 1, 1], baseCps.map((p, k) => [p, q2Cps[k]]), baseC.weights.map(w => [w, w]));
     } else {
       // At u=0 and u=1, use exact midpoints when a corner side edge is linear so degree-2 V matches degree-1 side edge identically.
-      const startMidPt = cStart.phi <= 1e-5 ? scale(add(vStartBase, cStart.point), 0.5) : cStart.mid;
-      const endMidPt = cEnd.phi <= 1e-5 ? scale(add(vEndBase, cEnd.point), 0.5) : cEnd.mid;
+      const startMidPt = cStart.phi <= 1e-5 ? midpoint3(vStartBase, cStart.point) : cStart.mid;
+      const endMidPt = cEnd.phi <= 1e-5 ? midpoint3(vEndBase, cEnd.point) : cEnd.mid;
       const deltaQ1Start = sub(startMidPt, endInfo[pi].tr0.q1);
       const deltaQ1End = sub(endMidPt, endInfo[pi].tr1.q1);
       const q1Cps = fitCompanionCurveInRationalBasis(
@@ -575,21 +531,12 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
         const localPhi = trajectoryAt(prep, k / (m - 1)).phi;
         return localPhi <= 1e-5 ? 1 : Math.max(0.1, Math.cos(localPhi * 0.5));
       });
-      surface = {
-        kind: 'surface',
-        id: `${id}_s_${pi}`,
-        degreeU: baseC.degree,
-        degreeV: 2,
-        knotsU: [...baseC.knots],
-        knotsV: [0, 0, 0, 1, 1, 1],
-        controlPoints: baseCps.map((p, k) => [p, q1Cps[k], q2Cps[k]]),
-        weights: baseC.weights.map((w, k) => [w, w * vMidWeights[k], w]),
-      };
+      surface = makeSurface(`${id}_s_${pi}`, baseC.degree, 2, [...baseC.knots], [0, 0, 0, 1, 1, 1], baseCps.map((p, k) => [p, q1Cps[k], q2Cps[k]]), baseC.weights.map((w, k) => [w, w * vMidWeights[k], w]));
     }
     validateSurface(surface);
 
     // Original face uses `prep.edgeId` with `prep.coedgeSense`; the extension strip attaches on the opposite side,
-    // so its bottom coedge along `prep.edgeId` MUST have opposite sense (`coedgeSense === 'forward' ? 'reversed' : 'forward'`).
+    // so its bottom coedge along `prep.edgeId` MUST have opposite sense (`flipSense(coedgeSense)`).
     //Wait: check CCW winding in `(u, v)` of extension surface:
     // Our `surface` has U aligned with `prep.baseCurve` (vStart -> vEnd), and V moving outward (`v: 0->1`).
     // Look at orientation: U points along `T_coedge`, V points along `T_coedge x N`!
@@ -610,15 +557,12 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       name: `${id}.ext${pi}`,
       surface,
       sense: 'reversed',
-      loops: [{
-        kind: 'outer',
-        uses: [
-          { edge: prep.edgeId, sense: prep.coedgeSense === 'forward' ? 'reversed' : 'forward' },
-          { edge: sideStart.id, sense: 'forward' },
-          { edge: outerCurve.id, sense: 'forward' },
-          { edge: sideEnd.id, sense: 'reversed' },
-        ],
-      }],
+      loops: [brepOuterLoop([
+          { edge: prep.edgeId, sense: flipSense(prep.coedgeSense) },
+          brepUse(sideStart.id, 'forward'),
+          brepUse(outerCurve.id, 'forward'),
+          brepUse(sideEnd.id, 'reversed'),
+        ])],
     });
   }
 
@@ -631,7 +575,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   });
   normalizeBrepEdgeNames(brep);
 
-  const strict = checkBrep(brep, { strict: true });
+  const strict = checkBrepStrict(brep);
   if (!strict.valid) {
     throw new TrimExtendError('GEOMETRY', `extended sheet failed strict B-rep validation: ${strict.issues[0]}`);
   }
@@ -747,7 +691,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       let hasPos = false, hasNeg = false;
       for (const te of targetEntries) {
         const ip = regionInteriorPoint(te.face.region);
-        const pt = ip ? to3(te.face, ip) : scale(add(te.face.min, te.face.max), 0.5);
+        const pt = ip ? to3(te.face, ip) : midpoint3(te.face.min, te.face.max);
         const s = dotSub(pt, o, n);
         if (s > tol) hasPos = true;
         else if (s < -tol) hasNeg = true;
@@ -960,7 +904,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
         const da = sub(a.p1, a.p0), la = len(da);
         const db = sub(b.p1, b.p0), lb = len(db);
         if (la <= seamTol || lb <= seamTol) return false;
-        const ua = scale(da, 1 / la), ub = scale(db, 1 / lb);
+        const ua = div3(da, la), ub = div3(db, lb);
         if (Math.abs(dot(ua, ub)) < 0.995) return false;
         const distToLineA = (pt: Point): number => {
           const v = sub(pt, a.p0);

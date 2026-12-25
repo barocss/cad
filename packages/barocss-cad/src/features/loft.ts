@@ -6,7 +6,7 @@
 // arc takes the arc's weights). The section at a fraction λ of a span is (1 − λ)·C₀(s) + λ·C₁(s), so
 // its area moments are polynomials of degree ≤ 4 in λ: the mass integrals are exact by three-point
 // Gauss quadrature across, and to rounding along the (rational) edges by 24-point quadrature.
-import { buildBrep, checkBrep, lineCurve, mergeBreps, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, mergeBreps, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepGeometry, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   assertNoCrossingGuideRails,
   assertNoSelfIntersectingRailPoints,
@@ -27,7 +27,11 @@ import { patchLoftGuideSides } from './loft-guide-patches.js';
 import { twoGuideLoftSolid } from './loft-two-guides.js';
 import { multiGuideLoftSolid, type LoftMultiGuideCurve } from './loft-multi-guides.js';
 import { fitCircularScrew, fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
-import { len2 } from '../core/vec3.js';
+import { len2, dist2, cross2, lineSeg2 } from '../core/vec3.js';
+
+import { incMapCount } from '../core/kernel-ssot-utils.js';
+
+import { makeCurve, makeSurface } from '../core/math.js';
 
 type Piece =
   | { readonly kind: 'line'; readonly a: XY; readonly b: XY }
@@ -134,7 +138,7 @@ const lengthOf = (q: Piece): number => {
   return len;
 };
 const half = (q: Piece): [Piece, Piece] => {
-  if (q.kind === 'line') { const m: XY = [(q.a[0] + q.b[0]) / 2, (q.a[1] + q.b[1]) / 2]; return [{ kind: 'line', a: q.a, b: m }, { kind: 'line', a: m, b: q.b }]; }
+  if (q.kind === 'line') { const m: XY = [(q.a[0] + q.b[0]) / 2, (q.a[1] + q.b[1]) / 2]; return [lineSeg2(q.a, m), lineSeg2(m, q.b)]; }
   if (q.kind === 'arc') return [{ ...q, dt: q.dt / 2 }, { ...q, t0: q.t0 + q.dt / 2, dt: q.dt / 2 }];
   const [p0, p1, p2] = q.p, w = q.w[1], denom = 1 + w;
   const p01: XY = [(p0[0] + w * p1[0]) / denom, (p0[1] + w * p1[1]) / denom];
@@ -158,7 +162,7 @@ const pieceBezier = (row: readonly Piece[], i: number): Bezier => {
 };
 /** Degree 2 with the given middle weight (a line stays straight). */
 const quadratic = (b: Bezier, w: number): Bezier => b.p.length === 3 ? b : { p: [b.p[0], [(b.p[0][0] + b.p[1][0]) / 2, (b.p[0][1] + b.p[1][1]) / 2], b.p[1]], w: [1, w, 1] };
-const curve3 = (b: Bezier, z: number, id: string): Curve => ({ kind: 'curve', id, degree: b.p.length - 1, knots: b.p.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1], controlPoints: b.p.map(p => [p[0], p[1], z] as Point), weights: [...b.w] });
+const curve3 = (b: Bezier, z: number, id: string): Curve => (makeCurve(id, b.p.length - 1, b.p.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1], b.p.map(p => [p[0], p[1], z] as Point), [...b.w]));
 
 const G3 = gauss(3), G4 = gauss(4), G6 = gauss(6), G24 = gauss(24);
 const HOLED_SLICE_US = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9] as const;
@@ -200,14 +204,14 @@ function alignLoopSections(
     const m = loop.segments.length;
     return loop.segments.flatMap((g, gi): Piece[] => {
       const from = loop.reversed ? m - 1 - gi : gi;
-      if (g.kind === 'line') { if (si === 0) src0.push(from); return [{ kind: 'line', a: g.start, b: g.end }]; }
+      if (g.kind === 'line') { if (si === 0) src0.push(from); return [lineSeg2(g.start, g.end)]; }
       if (g.kind === 'nurbs') {
         if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
           const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
           if (si === 0) src0.push(from);
           return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
         }
-        throw new BrepError('INPUT', 'loft requires line, circular arc, or rational quadratic conic profile segments');
+        brepInput('loft requires line, circular arc, or rational quadratic conic profile segments');
       }
       const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
       if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
@@ -294,7 +298,7 @@ function sliceBezierSpline(net: readonly H[][], k: number, u: number): Bezier {
     const hx = b0 * h0[0] + b1 * h1[0] + b2 * h2[0] + b3 * h3[0];
     const hy = b0 * h0[1] + b1 * h1[1] + b2 * h2[1] + b3 * h3[1];
     const hw = b0 * h0[3] + b1 * h1[3] + b2 * h2[3] + b3 * h3[3];
-    if (!(hw > 0)) throw new BrepError('GEOMETRY', 'loft: the sections are too far apart for a smooth side (a weight turned negative)');
+    if (!(hw > 0)) brepGeometry('loft: the sections are too far apart for a smooth side (a weight turned negative)');
     w.push(hw);
     p.push([hx / hw, hy / hw]);
   }
@@ -356,7 +360,7 @@ function trySampleGuideRail(raw: unknown, curveId: string): Point[] | null {
       weights = cps.map(() => 1);
     }
     try {
-      return sampleNurbsCurve({ kind: 'curve', id: curveId, degree: g.degree, knots, controlPoints: cps, weights }, 48);
+      return sampleNurbsCurve(makeCurve(curveId, g.degree, knots, cps, weights), 48);
     } catch {
       return null;
     }
@@ -385,14 +389,14 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
   const hasHoles = input.sections.some(s => 'holes' in s && Boolean(s.holes?.length));
   if (hasHoles) {
     if (!zPath || input.guide !== undefined || Object.hasOwn(input, 'guides')) {
-      throw new BrepError('INPUT', 'loft: sections with holes do not support guides or tilted section frames yet');
+      brepInput('loft: sections with holes do not support guides or tilted section frames yet');
     }
     const holeCounts = input.sections.map(s => ('holes' in s && s.holes ? s.holes.length : 0));
     if (holeCounts.some(c => c !== holeCounts[0])) {
-      throw new BrepError('INPUT', `loft: all sections must have the same number of holes`);
+      brepInput(`loft: all sections must have the same number of holes`);
     }
     if (input.holeTags !== undefined && input.holeTags.length !== holeCounts[0]) {
-      throw new BrepError('INPUT', 'loft: holeTags must have one list per hole');
+      brepInput('loft: holeTags must have one list per hole');
     }
     const zSections = input.sections as readonly { readonly profile: readonly ProfileSegmentInput[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly z: number }[];
     const classified = zSections.map((sec, si) => classifyNestedProfileLoops(
@@ -409,7 +413,7 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
           && r.holeIndices.length === baseRegions[idx].holeIndices.length
           && r.holeIndices.every((h, hi) => h === baseRegions[idx].holeIndices[hi]));
         if (!same) {
-          throw new BrepError('GEOMETRY', `loft section ${si}: nested island hierarchy must match section 0`);
+          brepGeometry(`loft section ${si}: nested island hierarchy must match section 0`);
         }
       }
       const built = baseRegions.map((reg, rIdx) => {
@@ -442,7 +446,7 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
           id: `${pfx}${f.id}`,
           shell: `${pfx}${f.shell}`,
           loops: f.loops.map(l => `${pfx}${l}`),
-          surface: f.surface.kind === 'surface' ? { ...f.surface, id: `${pfx}${f.surface.id}` } : f.surface,
+          surface: isNurbsFace(f) ? { ...f.surface, id: `${pfx}${f.surface.id}` } : f.surface,
         })),
         loops: b.loops.map(l => ({ ...l, id: `${pfx}${l.id}`, face: `${pfx}${l.face}`, coedges: l.coedges.map(c => `${pfx}${c}`) })),
         coedges: b.coedges.map(c => ({
@@ -482,7 +486,7 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
         ? s
         : {
           profile: inlineEllipseToNurbsSegments(s.profile, [0, 0], detail => {
-            throw new BrepError('INPUT', `loft: inline ellipse ${detail}`);
+            brepInput(`loft: inline ellipse ${detail}`);
           }),
           z: s.z as number,
         }
@@ -518,14 +522,14 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     const m = loop.segments.length;
     return loop.segments.flatMap((g, gi): Piece[] => {
       const from = loop.reversed ? m - 1 - gi : gi;
-      if (g.kind === 'line') { if (si === 0) src0.push(from); return [{ kind: 'line', a: g.start, b: g.end }]; }
+      if (g.kind === 'line') { if (si === 0) src0.push(from); return [lineSeg2(g.start, g.end)]; }
       if (g.kind === 'nurbs') {
         if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
           const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
           if (si === 0) src0.push(from);
           return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
         }
-        throw new BrepError('INPUT', 'loft requires line, circular arc, or rational quadratic conic profile segments');
+        brepInput('loft requires line, circular arc, or rational quadratic conic profile segments');
       }
       const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
       if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
@@ -590,8 +594,8 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
             const t = ((pt[0] - q.a[0]) * dx + (pt[1] - q.a[1]) * dy) / l2;
             if (t > 1e-6 && t < 1 - 1e-6) {
               const proj: XY = [q.a[0] + t * dx, q.a[1] + t * dy];
-              if (Math.hypot(pt[0] - proj[0], pt[1] - proj[1]) <= hitTol) {
-                return { pieces: [...p.slice(0, i), { kind: 'line' as const, a: q.a, b: proj }, { kind: 'line' as const, a: proj, b: q.b }, ...p.slice(i + 1)], at: i + 1, srcIdx: i };
+              if (dist2(pt, proj) <= hitTol) {
+                return { pieces: [...p.slice(0, i), lineSeg2(q.a, proj), lineSeg2(proj, q.b), ...p.slice(i + 1)], at: i + 1, srcIdx: i };
               }
             }
           } else if (q.kind === 'arc') {
@@ -682,7 +686,7 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
         edges.push({
           id: lid(k, i),
           curve: guide
-            ? { kind: 'curve', id: lid(k, i), degree: guide.degree, knots: [...guide.knots], controlPoints: guide.controls(p0, p1), weights: Array(guide.knots.length - guide.degree - 1).fill(1) }
+            ? makeCurve(lid(k, i), guide.degree, [...guide.knots], guide.controls(p0, p1), Array(guide.knots.length - guide.degree - 1).fill(1))
             : lineCurve(lid(k, i), p0, p1),
           vertices: [vid(k, i), vid(k + 1, i)],
           name: [sName(k, (i + ln - 1) % ln), sName(k, i)].sort().join('|') + (ln <= 2 ? `#${lid(k, i)}` : ''),
@@ -699,7 +703,7 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
         else if (lo.p.length === 2) {
           const [a0, b0] = lo.p.map(p => [p[0], p[1], z[k]]), [a1, b1] = hi.p.map(p => [p[0], p[1], z[k + 1]]);
           const u = [b0[0] - a0[0], b0[1] - a0[1], 0], v = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]], d = [b1[0] - a0[0], b1[1] - a0[1], b1[2] - a0[2]];
-          const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0], nl = Math.hypot(nx, ny, nz);
+          const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = cross2(u, v), nl = Math.hypot(nx, ny, nz);
           if (Math.abs(nx * d[0] + ny * d[1] + nz * d[2]) / nl > tol) { lo = quadratic(lo, 1); hi = quadratic(hi, 1); }
         }
         const hasDifferW = lo.w.some((w, j) => Math.abs(w - hi.w[j]) > 1e-12);
@@ -740,29 +744,23 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
           });
           weights = lo.w.map((w, j) => guide ? Array(guide.knots.length - guide.degree - 1).fill(w) : [w, hi.w[j]]);
         }
-        const surface: Surface = {
-          kind: 'surface', id: fid, degreeU: lo.p.length - 1, degreeV: guide ? guide.degree : 1,
-          knotsU: lo.p.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1],
-          knotsV: guide ? [...guide.knots] : [0, 0, 1, 1],
-          controlPoints,
-          weights,
-        };
+        const surface: Surface = makeSurface(fid, lo.p.length - 1, guide ? guide.degree : 1, lo.p.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1], guide ? [...guide.knots] : [0, 0, 1, 1], controlPoints, weights);
         faces.push({
           id: fid, surface, sense: 'forward', name: sName(k, i),
-          loops: [{ kind: 'outer', uses: [
-            { edge: rid(k, i), sense: 'forward' },
-            { edge: lid(k, i + 1), sense: 'forward' },
-            { edge: rid(k + 1, i), sense: 'reversed' },
-            { edge: lid(k, i), sense: 'reversed' },
-          ] }],
+          loops: [brepOuterLoop([
+            brepUse(rid(k, i), 'forward'),
+            brepUse(lid(k, i + 1), 'forward'),
+            brepUse(rid(k + 1, i), 'reversed'),
+            brepUse(lid(k, i), 'reversed'),
+          ])],
         });
       }
       if (holeCount > 0) spanLoopPairs[k].push(spanEdgeLoHi);
     }
 
     const kind = holeIndex < 0 ? 'outer' as const : 'inner' as const;
-    bottomLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => ({ edge: rid(0, ln - 1 - j), sense: 'reversed' as const })) });
-    topLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => ({ edge: rid(K, j), sense: 'forward' as const })) });
+    bottomLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => (brepUse(rid(0, ln - 1 - j), 'reversed'))) });
+    topLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => (brepUse(rid(K, j), 'forward'))) });
   }
 
   if (holeCount > 0) {
@@ -784,7 +782,7 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   if (nurbsSpans) patchLoftGuideSides(vertices, edges, faces);
   const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
   if (holeCount > 0) {
-    const check = checkBrep(brep, { strict: true });
+    const check = checkBrepStrict(brep);
     if (!check.valid) fail(check.issues[0] ?? 'invalid holed loft B-rep', 'GEOMETRY');
   }
 
@@ -858,7 +856,7 @@ const gaussFor = (n: number) => { let r = gaussRules.get(n); if (!r) gaussRules.
 function taggedSides(src0: readonly number[], tags: readonly string[] | undefined): string[] | null {
   if (!tags) return null;
   const count = new Map<number, number>(), seen = new Map<number, number>();
-  for (const g of src0) count.set(g, (count.get(g) ?? 0) + 1);
+  for (const g of src0) incMapCount(count, g);
   return src0.map(g => { const k = (seen.get(g) ?? 0) + 1; seen.set(g, k); return count.get(g)! > 1 ? `side[${tags[g]}]#${k}` : `side[${tags[g]}]`; });
 }
 function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: string, nm: string,
@@ -901,7 +899,7 @@ function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: strin
       return Array.from({ length: deg + 1 }, (_, j) => pcs.map((b, k) => hom(b.p[j], z[k], b.w[j])));
     });
     const loopNets = columns.map(cols => cols.map(spline));
-    for (const net of loopNets) for (const col of net) for (const h of col) if (!(h[3] > 0)) throw new BrepError('GEOMETRY', 'loft: the sections are too far apart for a smooth side (a weight turned negative)');
+    for (const net of loopNets) for (const col of net) for (const h of col) if (!(h[3] > 0)) brepGeometry('loft: the sections are too far apart for a smooth side (a weight turned negative)');
     return loopNets;
   };
   const loopNets = loopBuilds.map(lb => buildNets(lb.rows));
@@ -918,8 +916,8 @@ function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: strin
   }
   const brep = smoothLoftBoundary(loopBuilds, z, id, nm, loopNets, knotsV);
   if (hasHoles) {
-    const check = checkBrep(brep, { strict: true });
-    if (!check.valid) throw new BrepError('GEOMETRY', `loft: ${check.issues[0] ?? 'invalid holed smooth loft B-rep'}`);
+    const check = checkBrepStrict(brep);
+    if (!check.valid) brepGeometry(`loft: ${check.issues[0] ?? 'invalid holed smooth loft B-rep'}`);
   }
 
   // ∫f dV = ∮ g n_z dA with ∂g/∂z = f, for f in [1, x, y, z, x², y², z², xy, xz, yz].
@@ -932,7 +930,7 @@ function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: strin
       const [Bu, dBu] = bern(du, a), [Bv, dBv] = bern(3, b), N = [0, 0, 0, 0], Nu = [0, 0, 0, 0], Nv = [0, 0, 0, 0];
       for (let j = 0; j <= du; j++) for (let m = 0; m < 4; m++) { const h = net[j][3 * k + m]; for (let c = 0; c < 4; c++) { N[c] += Bu[j] * Bv[m] * h[c]; Nu[c] += dBu[j] * Bv[m] * h[c]; Nv[c] += Bu[j] * dBv[m] * h[c] / dv; } }
       const P = [N[0] / N[3], N[1] / N[3], N[2] / N[3]], Su = [0, 1, 2].map(c => (Nu[c] - P[c] * Nu[3]) / N[3]), Sv = [0, 1, 2].map(c => (Nv[c] - P[c] * Nv[3]) / N[3]);
-      const nz = Su[0] * Sv[1] - Su[1] * Sv[0], wgt = G.w[ia] * G.w[ib] * dv, g = gOf(P[0], P[1], P[2]);
+      const nz = cross2(Su, Sv), wgt = G.w[ia] * G.w[ib] * dv, g = gOf(P[0], P[1], P[2]);
       for (let q = 0; q < 10; q++) I[q] += wgt * g[q] * nz;
     }));
   }
@@ -954,7 +952,7 @@ function smoothLoftBoundary(loopBuilds: readonly LoftLoopBuild[], z: number[], i
   const outerRows = loopBuilds[0].rows;
   const K = outerRows.length - 1;
   const point = (h: H): Point => [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
-  const curveOf = (col: H[], cid: string): Curve => ({ kind: 'curve', id: cid, degree: 3, knots: [...knotsV], controlPoints: col.map(point), weights: col.map(h => h[3]) });
+  const curveOf = (col: H[], cid: string): Curve => (makeCurve(cid, 3, [...knotsV], col.map(point), col.map(h => h[3])));
   const vertices: { id: string; point: Point }[] = [];
   const edges: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [];
   const faces: BrepFaceInput[] = [];
@@ -985,23 +983,14 @@ function smoothLoftBoundary(loopBuilds: readonly LoftLoopBuild[], z: number[], i
         id: `${pfx}f${i}`,
         sense: 'forward' as const,
         name: side(i),
-        surface: {
-          kind: 'surface' as const,
-          id: `${pfx}f${i}`,
-          degreeU: net.length - 1,
-          degreeV: 3,
-          knotsU: net.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1],
-          knotsV: [...knotsV],
-          controlPoints: net.map(col => col.map(point)),
-          weights: net.map(col => col.map(h => h[3])),
-        },
-        loops: [{ kind: 'outer' as const, uses: [{ edge: rid(0, i), sense: 'forward' as const }, { edge: cid((i + 1) % ln), sense: 'forward' as const }, { edge: rid(K, i), sense: 'reversed' as const }, { edge: cid(i), sense: 'reversed' as const }] }],
+        surface: makeSurface(`${pfx}f${i}`, net.length - 1, 3, net.length === 2 ? [0, 0, 1, 1] : [0, 0, 0, 1, 1, 1], [...knotsV], net.map(col => col.map(point)), net.map(col => col.map(h => h[3]))),
+        loops: [{ kind: 'outer' as const, uses: [brepUse(rid(0, i), 'forward'), brepUse(cid((i + 1) % ln), 'forward'), brepUse(rid(K, i), 'reversed'), brepUse(cid(i), 'reversed')] }],
       });
     });
 
     const kind = holeIndex < 0 ? 'outer' as const : 'inner' as const;
-    bottomLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => ({ edge: rid(0, ln - 1 - j), sense: 'reversed' as const })) });
-    topLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => ({ edge: rid(K, j), sense: 'forward' as const })) });
+    bottomLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => (brepUse(rid(0, ln - 1 - j), 'reversed'))) });
+    topLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => (brepUse(rid(K, j), 'forward'))) });
   });
 
   const bounds = (r: Bezier[]) => { const pts = r.flatMap(b => b.p); return { min: [Math.min(...pts.map(q => q[0])) - 1, Math.min(...pts.map(q => q[1])) - 1] as XY, max: [Math.max(...pts.map(q => q[0])) + 1, Math.max(...pts.map(q => q[1])) + 1] as XY }; };

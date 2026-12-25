@@ -12,6 +12,8 @@ import { same } from '../../core/structural-equality.js';
 import { hasExactOwnFields, isOwnRecord, ownSnapshot } from '../../core/own-data.js';
 import { KernelError } from '../../core/barocss-error.js';
 
+import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
+
 export const WideCurveRefinementDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', REQUEST: 'REQUEST', IDENTITY: 'IDENTITY', REPRESENTABILITY: 'REPRESENTABILITY',
   NATIVE_CAPACITY: 'NATIVE_CAPACITY', NATIVE: 'NATIVE', BINDING: 'BINDING', OWNED: 'OWNED',
@@ -176,8 +178,7 @@ export function refineCurveWide(curveInput: Curve, inputOptions: WideCurveRefine
     && original.degree <= 3, CODE.INPUT, 'native degree1..3 Curve required');
   requireValue(Array.isArray(original.controlPoints) && original.controlPoints.length >= 2
     && original.controlPoints.length <= 31 && original.controlPoints.every(point => Array.isArray(point)
-      && point.length === 3 && point.every(value => typeof value === 'number'
-        && Number.isFinite(value) && Math.abs(value) <= 10000)), CODE.INPUT,
+      && point.length === 3 && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)), CODE.INPUT,
   '2..31 original poles with authored XYZ±10000mm required');
   native(() => validateCurve(original), 'original positive open-clamped Curve admission', CODE.INPUT);
   const domain = curveDomain(original);
@@ -187,7 +188,7 @@ export function refineCurveWide(curveInput: Curve, inputOptions: WideCurveRefine
     CODE.REQUEST, '1..16 ordered distinct insertion requests required');
   const insertions = data.insertions.map(value => {
     const request = record(value, ['parameter', 'count']);
-    requireValue(typeof request.parameter === 'number' && Number.isFinite(request.parameter)
+    requireValue(isFiniteNum(request.parameter)
       && request.parameter > domain[0] && request.parameter < domain[1], CODE.REQUEST,
     'finite strictly original-domain interior parameter required');
     requireValue(typeof request.count === 'number' && Number.isInteger(request.count)

@@ -2,14 +2,11 @@
 // Fillets straight 2-use interior edges between planar faces on an open sheet B-Rep
 // (circular exact rational arc or degree-5 G2 curvature-continuous blend),
 // trims adjacent planar faces and orthogonal corner caps, and re-sews into a strict-valid open sheet.
-import {
-  BrepError, buildBrep, checkBrep, lineCurve, nurbsOf,
-  type Brep, type BrepFace,
-} from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, nurbsOf, type Brep, type BrepFace, brepMaps, brepGeometry, orientSense, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { sewBreps } from '../brep/sew-solid.js';
-import { curveDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
+import { curveDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg, unitCross, div3 } from '../core/vec3.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import { surfaceFrameAt } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -24,19 +21,16 @@ interface LoopSeg {
 }
 
 function faceLoopSegments(body: Brep, face: BrepFace): LoopSeg[] {
-  const loopById = indexById(body.loops);
-  const ceById = indexById(body.coedges);
-  const edgeById = indexById(body.edges);
-  const vertById = indexById(body.vertices);
+  const { loops: loopById, coedges: ceById, edges: edgeById, vertices: vertById } = brepMaps(body);
   const outer = loopById.get(face.loops[0]);
   if (!outer) return [];
   const out: LoopSeg[] = [];
   for (const cid of outer.coedges) {
     const ce = ceById.get(cid)!;
     const e = edgeById.get(ce.edge)!;
-    const p0 = vertById.get(ce.sense === 'forward' ? e.vertices[0] : e.vertices[1])!.point;
-    const p1 = vertById.get(ce.sense === 'forward' ? e.vertices[1] : e.vertices[0])!.point;
-    const curve = ce.sense === 'forward' ? e.curve : curveReversed(e.curve);
+    const p0 = vertById.get(coedgeStartVertex(ce, e))!.point;
+    const p1 = vertById.get(coedgeEndVertex(ce, e))!.point;
+    const curve = isForward(ce) ? e.curve : curveReversed(e.curve);
     out.push({ p0, p1, curve });
   }
   return out;
@@ -73,7 +67,7 @@ function buildSingleFaceSheet(
           name,
           surface: { ...surface, id: `${id}_s0` },
           sense,
-          loops: [{ kind: 'outer', uses: edges.map(e => ({ edge: e.id, sense: 'forward' as const })) }],
+          loops: [brepOuterLoop(edges.map(e => (brepUse(e.id, 'forward'))))],
         }],
       }],
     }],
@@ -93,29 +87,15 @@ function makeFilletSectionCurve(
   const P1 = addScaled(pCorner, u1, d);
   const P2 = addScaled(pCorner, u2, d);
   const curve: Curve = isG2
-    ? {
-      kind: 'curve',
-      id,
-      degree: 5,
-      knots: [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
-      controlPoints: [
+    ? makeCurve(id, 5, [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1], [
         P1,
         addScaled(P1, u1, -0.3 * d),
         addScaled(P1, u1, -0.65 * d),
         addScaled(P2, u2, -0.65 * d),
         addScaled(P2, u2, -0.3 * d),
         P2,
-      ],
-      weights: [1, 1, 1, 1, 1, 1],
-    }
-    : {
-      kind: 'curve',
-      id,
-      degree: 2,
-      knots: [0, 0, 0, 1, 1, 1],
-      controlPoints: [P1, pCorner, P2],
-      weights: [1, Math.sin(alpha), 1],
-    };
+      ], [1, 1, 1, 1, 1, 1])
+    : makeCurve(id, 2, [0, 0, 0, 1, 1, 1], [P1, pCorner, P2], [1, Math.sin(alpha), 1]);
   validateCurve(curve);
   return curve;
 }
@@ -211,9 +191,7 @@ function filletSingleOpenSheetEdge(
   tol: number,
 ): Brep {
   const edge = body.edges.find(e => e.id === edgeId)!;
-  const loopById = indexById(body.loops);
-  const faceById = indexById(body.faces);
-  const vertById = indexById(body.vertices);
+  const { loops: loopById, faces: faceById, vertices: vertById } = brepMaps(body);
   const uses = body.coedges
     .filter(c => c.edge === edge.id)
     .map(c => ({ ce: c, face: faceById.get(loopById.get(c.loop)!.face)! }));
@@ -242,24 +220,24 @@ function filletSingleOpenSheetEdge(
   const B = vertById.get(edge.vertices[1])!.point;
   const edgeVec = sub(B, A);
   const edgeLen = len(edgeVec);
-  if (edgeLen <= tol * 10) throw new BrepError('GEOMETRY', 'open-surface fillet edge is degenerate');
-  const t = scale(edgeVec, 1 / edgeLen);
+  if (edgeLen <= tol * 10) brepGeometry('open-surface fillet edge is degenerate');
+  const t = div3(edgeVec, edgeLen);
   const n1 = unit(g1.n);
   const n2 = unit(g2.n);
   if (Math.abs(dot(n1, n2)) >= 1 - 1e-6) {
-    throw new BrepError('GEOMETRY', 'open-surface fillet cannot round a smooth/coplanar seam');
+    brepGeometry('open-surface fillet cannot round a smooth/coplanar seam');
   }
 
   // Coedge traversal around each face has face interior on left: n × ceDir points strictly into the face.
-  const dir1 = uses[0].ce.sense === 'forward' ? t : neg(t);
-  const dir2 = uses[1].ce.sense === 'forward' ? t : neg(t);
-  const u1 = unit(cross(n1, dir1));
-  const u2 = unit(cross(n2, dir2));
+  const dir1 = orientSense(t, uses[0].ce.sense);
+  const dir2 = orientSense(t, uses[1].ce.sense);
+  const u1 = unitCross(n1, dir1);
+  const u2 = unitCross(n2, dir2);
 
   const cos2a = clamp(dot(u1, u2), -1, 1);
   const alpha = Math.acos(cos2a) * 0.5;
   if (!(alpha > 1e-4 && alpha < Math.PI * 0.5 - 1e-4)) {
-    throw new BrepError('GEOMETRY', 'open-surface fillet requires a non-degenerate corner angle');
+    brepGeometry('open-surface fillet requires a non-degenerate corner angle');
   }
   const d = radius / Math.tan(alpha);
 
@@ -284,16 +262,7 @@ function filletSingleOpenSheetEdge(
     controlPoints: cA.controlPoints.map(p => add(p, edgeVec)),
   };
   validateCurve(cB);
-  const filletSurf: Surface = {
-    kind: 'surface',
-    id: `${stepId}_fsurf`,
-    degreeU: cA.degree,
-    degreeV: 1,
-    knotsU: [...cA.knots],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: cA.controlPoints.map((p, i) => [p, cB.controlPoints[i]]),
-    weights: cA.weights.map(w => [w, w]),
-  };
+  const filletSurf: Surface = makeSurface(`${stepId}_fsurf`, cA.degree, 1, [...cA.knots], [0, 0, 1, 1], cA.controlPoints.map((p, i) => [p, cB.controlPoints[i]]), cA.weights.map(w => [w, w]));
   validateSurface(filletSurf);
 
   const [uMin] = curveDomain(cA);
@@ -341,9 +310,9 @@ function filletSingleOpenSheetEdge(
   faceBreps.push(buildSingleFaceSheet(`${stepId}_fillet`, `${stepId}.fillet`, filletSurf, filletSense, filletSegs, tol));
 
   const sewn = sewBreps({ id: stepId, breps: faceBreps, tolerance: Math.max(tol * 20, 1e-4), allowOpenShell: true });
-  const strict = checkBrep(sewn, { strict: true });
+  const strict = checkBrepStrict(sewn);
   if (!strict.valid) {
-    throw new BrepError('GEOMETRY', `open-surface fillet produced invalid B-rep: ${strict.issues[0]}`);
+    brepGeometry(`open-surface fillet produced invalid B-rep: ${strict.issues[0]}`);
   }
   return sewn;
 }

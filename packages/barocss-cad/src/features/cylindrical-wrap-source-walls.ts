@@ -6,6 +6,8 @@ import type { CylindricalWrapAssemblyComponent } from './cylindrical-wrap-assemb
 import { buildCylindricalWrapBoundReference, type CylindricalWrapBoundReferenceOptions, type CylindricalWrapAnyReferenceResult } from './cylindrical-wrap-bound-reference.js';
 import { certifyCylindricalWallCycle, wallCycleFailure, type WallCycleContext, type WallCycleSpan, type WallCycleProof } from './cylindrical-wrap-wall-cycle.js';
 
+import { flipSense, isNurbsFace } from '../brep/brep-core.js';
+
 interface WallBoundary {
   readonly coedge: string; readonly edge: string; readonly vertices: readonly [string, string];
   readonly sense: 'forward' | 'reversed';
@@ -109,7 +111,7 @@ function boundaries(brep: Brep, face: BrepFace, surface: Surface, ctx: Context):
     if (!p || p.controlPoints.length !== 2 || p.controlPoints[0][1] !== 0 && p.controlPoints[0][1] !== 1) wallCycleFailure('SUPPORT', 'horizontal boundary V must be exactly zero or one');
     const v = p.controlPoints[0][1] as 0 | 1;
     if (out[v]) wallCycleFailure('SUPPORT', 'each wall must have exactly one bottom and one top boundary');
-    const original = boundaryEdge(brep, coedge, surface, v, ctx), expected = v === 0 ? face.sense : face.sense === 'forward' ? 'reversed' : 'forward';
+    const original = boundaryEdge(brep, coedge, surface, v, ctx), expected = v === 0 ? face.sense : flipSense(face.sense);
     ctx.direct(1); if (coedge.sense !== expected) wallCycleFailure('SUPPORT', 'bottom and top uses must match the actual outward face sense');
     out[v] = { coedge: coedge.id, edge: original.id, vertices: [original.vertices[0], original.vertices[1]], sense: coedge.sense };
   }
@@ -127,7 +129,7 @@ function originalWalls(reference: CylindricalWrapAnyReferenceResult, ctx: Contex
   ctx.direct(3); if (brep.faces.length !== 4 || z.length !== 2 || !(z[1] > z[0])) wallCycleFailure('SUPPORT', 'the fresh source must retain four faces and positive exact axial height');
   for (let slot = 0; slot < brep.faces.length; slot++) {
     const face = brep.faces[slot]; ctx.direct(2); ctx.structure(4);
-    if (face.surface.kind !== 'surface' || face.surface.degreeU !== 2) continue;
+    if (!isNurbsFace(face) || face.surface.degreeU !== 2) continue;
     const s = wallSurface(face, z, ctx), [bottom, top] = boundaries(brep, face, s, ctx);
     walls.push({ face: face.id, faceSlot: slot, sense: face.sense, bottom, top });
     for (const span of [0, 1] as const) {

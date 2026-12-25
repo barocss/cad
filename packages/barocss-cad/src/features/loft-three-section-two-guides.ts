@@ -1,4 +1,4 @@
-import { checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepFace, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { combineMassProperties, type MassProperties } from '../brep/solid-mass.js';
@@ -37,7 +37,7 @@ export function splitQuadraticGuideExact(points: Controls, fail: Fail): [Control
 /** The middle edge uses the same full line and parameter direction on both native caps. */
 function exactMiddleCap(brep: Brep, name: string, points: readonly Point[], normal: 1 | -1): BrepFace | undefined {
   const matches = brep.faces.filter(face => face.name === name), face = matches[0];
-  if (matches.length !== 1 || face.loops.length !== 1 || face.surface.kind !== 'surface') return;
+  if (matches.length !== 1 || face.loops.length !== 1 || !isNurbsFace(face)) return;
   const surface = face.surface, plane = faceGeometry(face);
   if (plane.kind !== 'plane' || !same(plane.n, [0, 0, normal]) || plane.o[2] !== points[0][2]
     || surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2
@@ -67,7 +67,7 @@ export function staysInSlab(brep: Brep, lo: number, hi: number): boolean {
     && p[2] >= lo && p[2] <= hi;
   return brep.vertices.every(vertex => inside(vertex.point))
     && brep.edges.every(edge => edge.curve.controlPoints.every(inside) && edge.curve.weights.every(w => Number.isFinite(w) && w > 0))
-    && brep.faces.every(face => face.surface.kind === 'surface' && face.surface.controlPoints.every(row => row.every(inside))
+    && brep.faces.every(face => isNurbsFace(face) && face.surface.controlPoints.every(row => row.every(inside))
       && face.surface.weights.every(row => row.every(w => Number.isFinite(w) && w > 0)));
 }
 
@@ -113,7 +113,7 @@ export function threeSectionTwoGuideLoft(input: LoftInput, buildSpan: SpanBuilde
     .replaceAll(`${secondName}.top`, `${input.name}.top`);
   const brep: Brep = { ...glued, faces: glued.faces.map(face => ({ ...face, name: rename(face.name) })),
     edges: glued.edges.map(edge => ({ ...edge, name: rename(edge.name) })) };
-  const report = checkBrep(brep, { strict: true }), counts = report.counts;
+  const report = checkBrepStrict(brep), counts = report.counts;
   if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 0
     || counts.bodies !== 1 || counts.shells !== 1 || counts.faces !== 10 || counts.loops !== 10
     || counts.coedges !== 40 || counts.edges !== 20 || counts.vertices !== 12

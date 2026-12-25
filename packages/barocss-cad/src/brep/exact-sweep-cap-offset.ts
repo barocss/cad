@@ -1,9 +1,9 @@
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg, unitCross } from '../core/vec3.js';
 import { validateCurve } from '../core/math.js';
 import { ExtrudedProfileLimits } from './profile-loop-core.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
-import { BrepError, checkBrep, type Brep, type BrepCoedge } from './brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepCoedge, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { trimExactSweepEnd } from './exact-sweep-end-trim.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
@@ -67,7 +67,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
     const radii: number[] = [], required = new Set<string>();
     for (const [cap, center, axis] of [[start[0], path[0], normal], [end[0], path[8], terminal]] as const) {
       const geometry = faceGeometry(cap, extent);
-      if (geometry.kind !== 'plane' || cap.surface.kind !== 'surface' || cap.loops.length !== 2
+      if (geometry.kind !== 'plane' || !isNurbsFace(cap) || cap.loops.length !== 2
         || dist(geometry.n, axis) * Math.max(1, first.radius, second.radius) > roundoff
         || cap.surface.controlPoints.flat().some(point => Math.abs(dotSub(point, center, axis)) > roundoff)) return;
       const loops = cap.loops.map(id => brep.loops.find(loop => loop.id === id));
@@ -90,7 +90,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
     const [outside, bore] = radii;
     if (!(outside > bore && bore >= ExtrudedProfileLimits.minimumRadiusMM)) return;
     const carrier = (face: Brep['faces'][number], piece: 'lead' | 'first' | 'second' | 'tail') => {
-      if (face.surface.kind !== 'surface' || face.surface.weights.some(row => row.some(weight => !(weight > 0)))) return;
+      if (!isNurbsFace(face) || face.surface.weights.some(row => row.some(weight => !(weight > 0)))) return;
       const geometry = faceGeometry(face, extent);
       if (piece === 'lead' || piece === 'tail') {
         const axis = piece === 'lead' ? first.tangent : terminal, center = piece === 'lead' ? path[2] : path[6];
@@ -101,7 +101,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
       }
       const arc = piece === 'first' ? first : second, native = revolutionOf(face.surface, extent);
       if (!native || native.profile.kind !== 'arc') return;
-      const center = addScaled(native.c, native.a, native.profile.c[1]), axis = unit(cross(arc.tangent, arc.toCentre));
+      const center = addScaled(native.c, native.a, native.profile.c[1]), axis = unitCross(arc.tangent, arc.toCentre);
       if (dist(center, add(arc.start, arc.toCentre)) > roundoff || Math.abs(native.profile.c[0] - arc.radius) > roundoff
         || len(cross(native.a, axis)) * arc.radius > roundoff) return;
       return Math.abs(native.profile.r - outside) <= roundoff ? 0 : Math.abs(native.profile.r - bore) <= roundoff ? 1 : undefined;
@@ -142,7 +142,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
       if (pair.length !== 2 || pair[0].twin !== pair[1].id || pair[1].twin !== pair[0].id || pair[0].sense === pair[1].sense) return;
       for (const use of pair) {
         const face = owners.get(use.loop), actual = use.pcurve;
-        if (!face || face.surface.kind !== 'surface' || !actual) return;
+        if (!face || !isNurbsFace(face) || !actual) return;
         const expected = face === start[0] || face === end[0] ? closedRingPlaneBinding(edge.curve, face.surface, roundoff)
           : ringChartEdge(edge.curve, face.surface, roundoff)?.pcurve;
         if (!expected || actual.degree !== expected.degree || actual.knots.length !== expected.knots.length
@@ -152,7 +152,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
           || actual.controlPoints.some((point, i) => dist(point, expected.controlPoints[i]) > 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)))) return;
       }
     }
-    const report = checkBrep(brep, { strict: true });
+    const report = checkBrepStrict(brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].shells !== 1 || report.topology[0].genus !== 1) return;
     const capReceipt = (face: Brep['faces'][number], center: Point, normal: Point): ExactPerpendicularAnnularCapReceipt => {
       const ring = (kind: 'outer' | 'inner') => {
@@ -324,7 +324,7 @@ export function exactPairedElbowOutletOffsetFrame(brep: Brep, faceName: string,
       : rail.wallPiece === 'line' ? source.path.controlPoints[inlet ? 0 : source.path.controlPoints.length - 1] : undefined;
     if (endpoint && dist(anchor, endpoint) > CadNumericPolicy.linearTolerance) return;
     if ('endpoint' in rail && !pairedEndedCharts(brep, source.id)) return;
-    const report = checkBrep(brep, { strict: true });
+    const report = checkBrepStrict(brep);
     if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 2 || report.topology[0].shells !== 1) return;
     return { anchor, normal: support.n };
   } catch { return; }

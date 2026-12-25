@@ -5,7 +5,7 @@ import { type CurveSegment2, type CurveEval2, type XY, regionRings, segmentsApar
 import { type IntersectionChain, type Patch, intersectPatches, SurfaceIntersectionError, chainCurve } from '../intersect/surface-intersection.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { booleanTolerancesFromBase, type BooleanTolerances } from '../numeric-policy.js';
-import { add, scale, dot, sub, cross, unit, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp } from '../core/vec3.js';
+import { add, scale, dot, sub, cross, unit, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp, unitCross, dot2, div3, lenSq, lineSeg2 } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { minOf, maxOf } from '../core/extent.js';
 import { type P3, type GFace, to2XYZInto, to2, TWO_PI, type Curve3, to3, type Cylinder, type Nurbs, type Plane, nurbsParam, to3Extended, type Surf } from './analytic-surface.js';
@@ -204,7 +204,7 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
   if (k.kind === 'line') {
     at = t => addScaled(k.p, k.d, t); param = x => dotSub(x, k.p, k.d) / dot(k.d, k.d);
     const a = to2(f, at(k.lo)), b = to2(f, at(k.hi));
-    probe = [{ kind: 'line', a, b: f.surf.kind === 'cylinder' ? [a[0], b[1]] : b }];
+    probe = [lineSeg2(a, f.surf.kind === 'cylinder' ? [a[0], b[1]] : b)];
     params.push(k.lo, k.hi);
   } else {
     const e2 = cross(k.n, k.e1); at = t => add(k.c, addScaled(scale(k.e1, k.r * Math.cos(t)), e2, k.r * Math.sin(t)));
@@ -301,7 +301,7 @@ function toAlongBoundary(
     const dirRaw = sub(x, points[adj]);
     const dirLen = len(dirRaw);
     if (!(dirLen > 1e-12)) continue;
-    const outDir = scale(dirRaw, 1 / dirLen);
+    const outDir = div3(dirRaw, dirLen);
     let bestQ: P3 | null = null;
     let bestD = maxDist;
     for (const k of along) {
@@ -696,7 +696,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
             const e1 = sub(hits[i], p0);
             for (let j = i + 1; j < hits.length; j++) {
               const a2 = cross(e1, sub(hits[j], p0));
-              if (dot(a2, a2) > minArea2) { spread2d = true; break; }
+              if (lenSq(a2) > minArea2) { spread2d = true; break; }
             }
           }
         }
@@ -1017,7 +1017,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const dAxis = dotSub(R.c, P.o, P.n);
       if (Math.abs(along) <= 1e-9 && Math.abs(dAxis) <= tol) {
         // Through the axis: the profile on the two meridians in the plane.
-        const m0 = unit(cross(R.a, P.n)), pr = R.profile;
+        const m0 = unitCross(R.a, P.n), pr = R.profile;
         // A meridian along a patch's own edge (a seam in the cutting plane) is left to the general path.
         const edgeAngle = (S: Surf) => { if (S.kind !== 'nurbs' || !S.rev?.patch) return false; const pa = S.rev.patch, th = (m: P3) => Math.atan2(dot(m, S.rev!.e2), dot(m, S.rev!.e1)), near = (x: number, y: number) => Math.abs(((x - y) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) < 1e-9; return [m0, neg(m0)].some(m => near(th(m), pa.th0) || near(th(m), pa.th0 + pa.span)); };
         if (edgeAngle(A) || edgeAngle(B)) return false;
@@ -1026,7 +1026,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           if (pr.kind === 'line') { const at = (t: number) => pt(pr.p[0] + (pr.q[0] - pr.p[0]) * t, pr.p[1] + (pr.q[1] - pr.p[1]) * t); piece(at, -0.01, 1.01, (a, b) => ({ kind: 'line', p: at(a), q: at(b) })); }
           else {
             // The arc in the plane: about its centre, CCW about the normal m × a.
-            arcAround(pt(pr.c[0], pr.c[1]), unit(cross(m, R.a)), m, pr.r);
+            arcAround(pt(pr.c[0], pr.c[1]), unitCross(m, R.a), m, pr.r);
           }
         }
         return true;
@@ -1145,7 +1145,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       }
       if (d >= rA + rB - tol || d <= Math.abs(rA - rB) + tol) {
         if (surfaceTouches && d > tol && (Math.abs(d - (rA + rB)) <= tol || Math.abs(d - Math.abs(rA - rB)) <= tol)) {
-          const dir = scale(diff, 1 / d);
+          const dir = div3(diff, d);
           const sgn = d >= rA + rB - tol || rA >= rB ? 1 : -1;
           const touchPt = addScaled(cA, dir, sgn * rA);
           if (
@@ -1159,7 +1159,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         return true;
       }
-      const dir = scale(diff, 1 / d);
+      const dir = div3(diff, d);
       const x = (d * d + rA * rA - rB * rB) / (2 * d);
       const r2 = rA * rA - x * x;
       if (r2 > tol * tol) {
@@ -1202,7 +1202,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const y2Lo = y2At(hLo), y2Hi = y2At(hHi);
           const minY2 = (10 * tol) * (10 * tol);
           if (y2Lo > minY2 && y2Hi > minY2) {
-            const ux = scale(dPerp, 1 / D), uy = cross(aAxis, ux);
+            const ux = div3(dPerp, D), uy = cross(aAxis, ux);
             const padH = 1e-7 * Math.max(1, hHi - hLo);
             for (const sgn of [-1, 1] as const) {
               const at = (h: number): P3 => {
@@ -1255,7 +1255,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         const ca = cylSurf.a, cr = cylSurf.r;
         const proj = addScaled(cylSurf.c, ca, dotSub(sphC, cylSurf.c, ca));
         const off = sub(sphC, proj), d = len(off);
-        const e1 = scale(off, 1 / d), e2 = cross(ca, e1);
+        const e1 = div3(off, d), e2 = cross(ca, e1);
         const dMin = Math.abs(d - cr), dMax = d + cr;
         const epsTang = 1e-10 * sphR;
         if (dMin > sphR + tol) return true;
@@ -1303,7 +1303,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
                 const th = sgnY * (Math.PI - delta);
                 const sHalf = Math.sin(delta / 2);
                 const z = sgnZ * Math.sqrt(Math.max(0, eps + 4 * d * cr * sHalf * sHalf));
-                return add(proj, addScaled(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), ca, z));
+                return add(proj, addScaled(addScaled(scale(e1, cr * Math.cos(th)), e2, cr * Math.sin(th)), ca, z));
               };
               for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
             }
@@ -1317,7 +1317,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const vivAt = (phi: number): P3 => {
             const th = 2 * phi;
             const z = twoSqrtDR * Math.cos(phi);
-            return add(proj, addScaled(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), ca, z));
+            return add(proj, addScaled(addScaled(scale(e1, cr * Math.cos(th)), e2, cr * Math.sin(th)), ca, z));
           };
           emitCurve(vivAt, -Math.PI / 2, 0);
           emitCurve(vivAt, 0, Math.PI / 2);
@@ -1338,7 +1338,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const cosTh = 1 - 2 * sHalf * sHalf;
           const sinTh = 2 * sHalf * cHalf;
           const z = twoSqrtDR * k * cp;
-          return add(proj, addScaled(add(scale(e1, cr * cosTh), scale(e2, cr * sinTh)), ca, z));
+          return add(proj, addScaled(addScaled(scale(e1, cr * cosTh), e2, cr * sinTh), ca, z));
         };
         for (const [phiCenter, dir] of [[-halfPi, -1], [-halfPi, 1], [halfPi, -1], [halfPi, 1]] as const) {
           const at = (delta: number): P3 => ptPhi(phiCenter + dir * delta);
@@ -1355,7 +1355,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   if (A.kind === 'plane' && B.kind === 'plane') {
     const D = cross(A.n, B.n);
     if (len(D) < 1e-12) { if (Math.abs(dot(A.n, sub(B.o, A.o))) <= tol) { same(fb, fa); same(fa, fb); } return; }
-    const det = dot(D, D), da = dot(A.n, A.o), db = dot(B.n, B.o);
+    const det = lenSq(D), da = dot(A.n, A.o), db = dot(B.n, B.o);
     lineCuts(scale(addScaled(scale(cross(B.n, D), da), cross(D, A.n), db), 1 / det), unit(D));
     return;
   }
@@ -1402,8 +1402,8 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         return;
       }
-      const [S, L] = A.r <= B.r ? [A, B] : [B, A], dPerp = subScaled(S.a, L.a, dot(S.a, L.a)), qa = dot(dPerp, dPerp);
-      const coeff = (th: number) => { const q = add(sub(S.c, L.c), addScaled(scale(S.e1, S.r * Math.cos(th)), S.e2, S.r * Math.sin(th))), wp = subScaled(q, L.a, dot(q, L.a)); return { q, b: dot(wp, dPerp), c: dot(wp, wp) - L.r * L.r }; };
+      const [S, L] = A.r <= B.r ? [A, B] : [B, A], dPerp = subScaled(S.a, L.a, dot(S.a, L.a)), qa = lenSq(dPerp);
+      const coeff = (th: number) => { const q = add(sub(S.c, L.c), addScaled(scale(S.e1, S.r * Math.cos(th)), S.e2, S.r * Math.sin(th))), wp = subScaled(q, L.a, dot(q, L.a)); return { q, b: dot(wp, dPerp), c: lenSq(wp) - L.r * L.r }; };
       const disc = (th: number) => { const { b, c } = coeff(th); return b * b - qa * c; }, N = 720, margin = 1e-6 * L.r * L.r * qa;
       const ds = Array.from({ length: N }, (_, i) => disc(S.ref - Math.PI + TWO_PI * i / N));
       if (maxOf(ds) < -margin) return;
@@ -1516,7 +1516,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     const d = sub(B.c, A.c), dPerp = subScaled(d, A.a, dot(d, A.a)), D = len(dPerp);
     if (D <= tol && Math.abs(A.r - B.r) <= tol) { same(fb, fa); same(fa, fb); return; }
     if (D <= tol || D > A.r + B.r + tol || D < Math.abs(A.r - B.r) - tol) return;
-    const x = (D * D + A.r * A.r - B.r * B.r) / (2 * D), h = Math.sqrt(Math.max(0, A.r * A.r - x * x)), ux = scale(dPerp, 1 / D), uy = cross(A.a, ux);
+    const x = (D * D + A.r * A.r - B.r * B.r) / (2 * D), h = Math.sqrt(Math.max(0, A.r * A.r - x * x)), ux = div3(dPerp, D), uy = cross(A.a, ux);
     const internalTangent = D <= Math.abs(A.r - B.r) + tol;
     const tangent = h <= tol || D >= A.r + B.r - tol || internalTangent;
     if (internalTangent && surfaceTouches) {
@@ -1543,7 +1543,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   if (Math.abs(along) * extent <= tol) {
     const n = unit(subScaled(P.n, C.a, along)), delta = dot(n, sub(C.c, P.o));
     if (Math.abs(delta) > C.r + tol) return;
-    const foot = subScaled(C.c, n, delta), w = unit(cross(C.a, n)), h = Math.sqrt(Math.max(0, C.r * C.r - delta * delta));
+    const foot = subScaled(C.c, n, delta), w = unitCross(C.a, n), h = Math.sqrt(Math.max(0, C.r * C.r - delta * delta));
     if (h <= tol) return;
     for (const sgn of [-1, 1]) lineCuts(addScaled(foot, w, sgn * h), C.a);
     return;
@@ -1602,7 +1602,7 @@ function edgeCrossing(k: Curve3, g: GFace, x: P3, r: number, tol: number): P3 | 
 }
 const boxNear = (f: GFace, x: P3, r: number) => [0, 1, 2].every(i => x[i] >= f.min[i] - r && x[i] <= f.max[i] + r);
 function cutDistance(g: CurveSegment2, p: XY): number {
-  if (g.kind === 'line') { const d = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l2 = d[0] * d[0] + d[1] * d[1], t = l2 ? clamp(((p[0] - g.a[0]) * d[0] + (p[1] - g.a[1]) * d[1]) / l2, 0, 1) : 0; return Math.hypot(p[0] - g.a[0] - d[0] * t, p[1] - g.a[1] - d[1] * t); }
+  if (g.kind === 'line') { const d = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l2 = dot2(d, d), t = l2 ? clamp(((p[0] - g.a[0]) * d[0] + (p[1] - g.a[1]) * d[1]) / l2, 0, 1) : 0; return Math.hypot(p[0] - g.a[0] - d[0] * t, p[1] - g.a[1] - d[1] * t); }
   if (g.kind === 'arc') {
     const a = Math.atan2(p[1] - g.c[1], p[0] - g.c[0]), lo = Math.min(g.t0, g.t0 + g.sweep), rel = ((a - lo) % TWO_PI + TWO_PI) % TWO_PI;
     if (rel <= Math.abs(g.sweep)) return Math.abs(dist2(p, g.c) - g.r);

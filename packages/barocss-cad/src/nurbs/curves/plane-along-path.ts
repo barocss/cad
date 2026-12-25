@@ -3,8 +3,10 @@
 import { KernelError } from '../../core/barocss-error.js';
 import { curveD1Evaluator } from '../../core/derivatives.js';
 import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, neg } from '../../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, neg, unitCross, div3, lenSq, reject3 } from '../../core/vec3.js';
 import type { Curve, Point } from '../../types.js';
+
+import { isPlainRecord } from '../../core/kernel-ssot-utils.js';
 
 export const PlaneAlongPathDiagnosticCode = Object.freeze({
   INPUT: 'INPUT',
@@ -476,7 +478,7 @@ function evalSpanState(
     try {
       const d = evalD1(param).derivative;
       const l = len(d);
-      return Number.isFinite(l) && l > 1e-12 ? [d[0] / l, d[1] / l, d[2] / l] : null;
+      return Number.isFinite(l) && l > 1e-12 ? div3(d, l) : null;
     } catch {
       return null;
     }
@@ -507,7 +509,7 @@ function evalSpanState(
   const probe = side === 'right' ? Math.min(spanHi, u + 1e-4 * width) : Math.max(spanLo, u - 1e-4 * width);
   const chord = side === 'right' ? sub(evalPt(probe), point) : sub(point, evalPt(probe));
   const cl = len(chord);
-  if (cl > 1e-12) return { point, tangent: [chord[0] / cl, chord[1] / cl, chord[2] / cl] };
+  if (cl > 1e-12) return { point, tangent: div3(chord, cl) };
   fail('DEGENERATE', 'Curve has zero tangent vector at the requested location.');
 }
 
@@ -518,32 +520,32 @@ function transportAcrossCorner(r: Point, tFrom: Point, tTo: Point): Point {
   const cosA = clamp(dot(tFrom, tTo), -1, 1);
   let next = r;
   if (sinA > 1e-12) {
-    const k = scale(axis, 1 / sinA);
+    const k = div3(axis, sinA);
     // Rodrigues rotation formula: r*cosA + (k x r)*sinA + k*(k.r)*(1 - cosA)
-    next = addScaled(add(scale(r, cosA), scale(cross(k, r), sinA)), k, dot(k, r) * (1 - cosA));
+    next = addScaled(addScaled(scale(r, cosA), cross(k, r), sinA), k, dot(k, r) * (1 - cosA));
   } else if (cosA < 0) {
     // 180-degree reversal: reflect across r's orthogonal plane (keep r unchanged, since r is already perpendicular to tFrom = -tTo).
     next = r;
   }
-  const orth = subScaled(next, tTo, dot(next, tTo));
+  const orth = reject3(next, tTo);
   const ol = len(orth);
-  return ol > 1e-12 ? [orth[0] / ol, orth[1] / ol, orth[2] / ol] : r;
+  return ol > 1e-12 ? div3(orth, ol) : r;
 }
 
 /** One Wang et al. (2008) double-reflection RMF transport step from (p0, t0, r0) to (p1, t1). */
 function doubleReflectionStep(p0: Point, t0: Point, r0: Point, p1: Point, t1: Point): Point {
   const v1 = sub(p1, p0);
-  const c1 = dot(v1, v1);
+  const c1 = lenSq(v1);
   if (c1 <= 1e-24) return transportAcrossCorner(r0, t0, t1);
   const rL = subScaled(r0, v1, (2 / c1) * dot(v1, r0));
   const tL = subScaled(t0, v1, (2 / c1) * dot(v1, t0));
   const v2 = sub(t1, tL);
-  const c2 = dot(v2, v2);
+  const c2 = lenSq(v2);
   const rNext = c2 > 1e-24 ? subScaled(rL, v2, (2 / c2) * dot(v2, rL)) : rL;
-  const orth = subScaled(rNext, t1, dot(rNext, t1));
+  const orth = reject3(rNext, t1);
   const ol = len(orth);
   if (ol <= 1e-12) return transportAcrossCorner(r0, t0, t1);
-  return [orth[0] / ol, orth[1] / ol, orth[2] / ol];
+  return div3(orth, ol);
 }
 
 /** Canonical initial local X axis perpendicular to t0, matching XY/XZ/YZ standard plane conventions. */
@@ -558,12 +560,12 @@ function initialRmfX(t0: Point, referenceDirection?: Point): Point {
       fail('INPUT', 'referenceDirection must be a non-zero finite [x, y, z] vector.');
     }
     const refUnit = unit(referenceDirection);
-    const proj = subScaled(refUnit, t0, dot(refUnit, t0));
+    const proj = reject3(refUnit, t0);
     const pl = len(proj);
-    if (pl > 1e-6) return [proj[0] / pl, proj[1] / pl, proj[2] / pl];
+    if (pl > 1e-6) return div3(proj, pl);
   }
   const up: Point = Math.abs(t0[2]) < 1 - 1e-6 ? [0, 0, 1] : [0, 1, 0];
-  return unit(cross(up, t0));
+  return unitCross(up, t0);
 }
 
 /** Transport initial frame (startState, startX) along normalized domain breaks up to tauEnd. */
@@ -741,7 +743,7 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
           ? transported
           : transportRmfToParameter(evalPt, evalD1, breaks, startState, startX, breaks[spanCount]);
       const xEndAligned = transportAcrossCorner(fullLoop.x, fullLoop.state.tangent, startState.tangent);
-      const y0 = unit(cross(startState.tangent, startX));
+      const y0 = unitCross(startState.tangent, startX);
       const holonomyRad = Math.atan2(dot(xEndAligned, y0), dot(xEndAligned, startX));
       if (Math.abs(holonomyRad) > 1e-12) {
         if (sTarget >= table.totalLength) {
@@ -749,7 +751,7 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
           curX = startX;
         } else {
           const thetaCorr = -ratio * holonomyRad;
-          const curY = unit(cross(curState.tangent, curX));
+          const curY = unitCross(curState.tangent, curX);
           curX = addScaled(scale(curX, Math.cos(thetaCorr)), curY, Math.sin(thetaCorr));
         }
       }
@@ -788,8 +790,8 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
   let xAxis: Point = flip ? neg(curX) : curX;
   // Final Gram-Schmidt orthogonalization & right-handed Y.
   normal = unit(normal);
-  xAxis = unit(subScaled(xAxis, normal, dot(xAxis, normal)));
-  let yAxis = unit(cross(normal, xAxis));
+  xAxis = unit(reject3(xAxis, normal));
+  let yAxis = unitCross(normal, xAxis);
 
   const cleanedN = cleanVector(normal);
   const cleanedX = cleanVector(xAxis);

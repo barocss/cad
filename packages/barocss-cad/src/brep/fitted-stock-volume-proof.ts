@@ -2,6 +2,10 @@ import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace } from './brep-core.js';
 import { prepareFittedVolumeIntervals } from './fitted-stock-volume-interval.js';
 
+import { isForward, brepUse } from './brep-core.js';
+
+import { makeCurve } from '../core/math.js';
+
 const same = (a: readonly number[], b: readonly number[]) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
 const samePoints = (a: readonly Point[], b: readonly Point[]) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((p, i) => same(p, b[i]));
 const lineKnots = [0, 0, 1, 1];
@@ -9,11 +13,10 @@ function sameCurve(a: Curve, b: Curve): boolean {
   return a?.kind === 'curve' && b?.kind === 'curve' && a.degree === b.degree && same(a.knots, b.knots) && same(a.weights, b.weights) && samePoints(a.controlPoints, b.controlPoints);
 }
 function row(surface: Surface, i: number): Curve {
-  return { kind: 'curve', id: 'bound-source-track', degree: 5, knots: surface.knotsV,
-    controlPoints: surface.controlPoints[i], weights: surface.weights[i] };
+  return makeCurve('bound-source-track', 5, surface.knotsV, surface.controlPoints[i], surface.weights[i]);
 }
 function line(a: Point, b: Point, lo = 0, hi = 1): Curve {
-  return { kind: 'curve', id: 'bound-source-line', degree: 1, knots: [lo, lo, hi, hi], controlPoints: [a, b], weights: [1, 1] };
+  return makeCurve('bound-source-line', 1, [lo, lo, hi, hi], [a, b], [1, 1]);
 }
 function surfaceOf(face: BrepFace): Surface | undefined {
   if (face.surface?.kind === 'surface') return face.surface;
@@ -59,7 +62,7 @@ function bindGeometry(stock: Brep): Binding | undefined {
   if (tracks.some(c => !same(c.knots, knots))) return;
   for (const face of walls) {
     const s = surfaceOf(face)!;
-    if (face.sense !== 'forward' || !same(s.knotsU, lineKnots) || !same(s.knotsV, knots)
+    if (!isForward(face) || !same(s.knotsU, lineKnots) || !same(s.knotsV, knots)
       || s.controlPoints.length !== 2 || s.weights.length !== 2 || !validTrack(row(s, 0)) || !validTrack(row(s, 1))) return;
   }
   const caps: BrepFace[] = [];
@@ -104,10 +107,10 @@ function bindTopology(stock: Brep, bound: Binding): boolean {
   const expected = new Map<BrepFace, ExpectedUse[]>();
   walls.forEach((face, i) => {
     expected.set(face, [
-      { edge: rims[0][i], sense: 'forward', pcurve: line([0, lo, 0], [1, lo, 0]) },
-      { edge: trackEdges[(i + 1) % 4], sense: 'forward', pcurve: line([1, lo, 0], [1, hi, 0], lo, hi) },
-      { edge: rims[1][i], sense: 'reversed', pcurve: line([0, hi, 0], [1, hi, 0]) },
-      { edge: trackEdges[i], sense: 'reversed', pcurve: line([0, lo, 0], [0, hi, 0], lo, hi) },
+      brepUse(rims[0][i], 'forward', line([0, lo, 0], [1, lo, 0])),
+      brepUse(trackEdges[(i + 1) % 4], 'forward', line([1, lo, 0], [1, hi, 0], lo, hi)),
+      brepUse(rims[1][i], 'reversed', line([0, hi, 0], [1, hi, 0])),
+      brepUse(trackEdges[i], 'reversed', line([0, lo, 0], [0, hi, 0], lo, hi)),
     ]);
   });
   const corners: Point[] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];

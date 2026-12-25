@@ -1,6 +1,6 @@
 import type { Curve, Point } from '../types.js';
 import type { Brep, BrepEdge } from './brep-core.js';
-import { indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
 
 const byPosition = (a: Point, b: Point): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -118,7 +118,7 @@ export function assignBrepEdgeNamesInOrder(brep: Brep): Brep {
   const base = (e: BrepEdge) => [...new Set(byEdge.get(e.id))].sort().join('|');
   const count = new Map<string, number>();
   const seen = new Map<string, number>();
-  for (const e of brep.edges) count.set(base(e), (count.get(base(e)) ?? 0) + 1);
+  for (const e of brep.edges) incMapCount(count, base(e));
   return {
     ...brep,
     edges: brep.edges.map(e => {

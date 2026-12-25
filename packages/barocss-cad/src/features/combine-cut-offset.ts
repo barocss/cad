@@ -4,20 +4,13 @@
 // rounding sharp edges shared between offset faces with exact analytic fillets.
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry, type NonManifoldMode } from '../brep/analytic-boolean.js';
-import {
-  BrepError,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepEdge,
-  type BrepFace,
-} from '../brep/brep-core.js';
+import { BrepError, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, div3 } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
 import {
@@ -191,7 +184,7 @@ function faceOutwardNormalAt(
     const rad = subScaled(d, cone.a, dot(d, cone.a));
     const rLen = len(rad);
     if (rLen <= 1e-12) return null;
-    const radDir = scale(rad, 1 / rLen);
+    const radDir = div3(rad, rLen);
     return unit(scale(subScaled(scale(radDir, Math.cos(cone.halfAngle)), cone.a, Math.sin(cone.halfAngle)), cone.out));
   }
   return null;
@@ -257,7 +250,7 @@ export function offsetToolBodyForCut(
     return { brep: tool, modified: false, offsetFaceNames: [], roundedEdgeNames: [] };
   }
 
-  if (tool.bodies.length !== 1 || tool.bodies[0].kind !== 'solid' || tool.shells.length !== 1 || !tool.shells[0].closed) {
+  if (!isSingleClosedSolid(tool)) {
     refuse('GEOMETRY', 'CAPABILITY', 'COMBINE_OFFSET_UNSUPPORTED', 'Combine Cut clearance offset requires a closed single-shell solid tool body.');
   }
 
@@ -368,10 +361,7 @@ export function offsetToolBodyForCut(
     origVolume = 0;
   }
 
-  const loopById = indexById(tool.loops);
-  const coedgeById = indexById(tool.coedges);
-  const edgeById = indexById(tool.edges);
-  const vertexById = indexById(tool.vertices);
+  const { loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertexById } = brepMaps(tool);
   const { edgeFaces, vertexFaces } = buildFaceVertexAdjacency(tool, loopById, coedgeById, edgeById);
 
   const coordScaleMM = Math.max(inputScaleMM, inputScaleMM + Math.abs(offset));
@@ -446,7 +436,7 @@ export function offsetToolBodyForCut(
     }
 
     changedEdgeIds.add(e.id);
-    const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+    const straight = isLineCurve(e.curve);
     if (straight) {
       const oldDir = sub(oldP1, oldP0);
       const newDir = sub(p1, p0);
@@ -533,7 +523,7 @@ export function offsetToolBodyForCut(
   };
   let resultBrep = rebuiltRaw.edges.some(e => !e.name) ? assignBrepEdgeNames(rebuiltRaw) : rebuiltRaw;
 
-  const check = checkBrep(resultBrep, { strict: true });
+  const check = checkBrepStrict(resultBrep);
   if (!check.valid) {
     refuse(
       'GEOMETRY',
@@ -612,7 +602,7 @@ export function offsetToolBodyForCut(
           innerDiag ? { recoveryHint: innerDiag.recoveryHint } : undefined,
         );
       }
-      const roundCheck = checkBrep(resultBrep, { strict: true });
+      const roundCheck = checkBrepStrict(resultBrep);
       if (!roundCheck.valid) {
         refuse(
           'GEOMETRY',

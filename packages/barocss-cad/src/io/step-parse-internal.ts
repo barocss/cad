@@ -1,10 +1,10 @@
-import { BrepError } from '../brep/brep-core.js';
+import { BrepError, brepInput } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 
 export const DERIVED = Object.freeze({ derived: true } as const);
 export type StepValue = number | string | { ref: number } | { enum: string } | null | typeof DERIVED | StepValue[] | { type: string; args: StepValue[] };
 export interface StepEntity { type: string; args: StepValue[]; parts?: { type: string; args: StepValue[] }[]; zeroOffsetDistance?: true }
-export const stepRefuse = (detail: string): never => { throw new BrepError('INPUT', 'STEP: ' + detail); };
+export const stepRefuse = (detail: string): never => { brepInput('STEP: ' + detail); };
 
 /** Whether a character is white space as /\s/ has it. */
 function space(s: string, i: number): boolean {

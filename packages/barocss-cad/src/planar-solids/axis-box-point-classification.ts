@@ -5,6 +5,8 @@ import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 import { EXACT_OWN_FIELDS_REQUIRED, FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, SPARSE_OWN_ARRAY_FIELDS_REFUSED, hasExactOwnFields, isOwnRecord, ownSnapshot } from '../core/own-data.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const AxisBoxSolidBooleanPointDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', BOOLEAN: 'BOOLEAN', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type AxisBoxSolidBooleanPointDiagnosticCode = typeof AxisBoxSolidBooleanPointDiagnosticCode[keyof typeof AxisBoxSolidBooleanPointDiagnosticCode];
 export class AxisBoxSolidBooleanPointError extends KernelError {
@@ -58,7 +60,7 @@ export function classifyAxisBoxSolidBooleanPoints(booleanInput: AxisBoxSolidBool
   check(Array.isArray(input.queries) && input.queries.length >= 1, CODE.INPUT, 'At least one original World point query is required'); check(input.queries.length <= options.maximumQueries, CODE.BUDGET, 'All queries must fit the declared hard maximum before parent validation');
   const reserved = contexts(input.boolean); check(!reserved.has(options.evaluationId), CODE.IDENTITY, 'Evaluation ID collides with a parent/source/generated context'); reserved.add(options.evaluationId);
   const queries: AxisBoxSolidBooleanPointQuery[] = input.queries.map(value => { const data = record(value, ['queryId', 'pointMM']), queryId = id(data.queryId); check(!reserved.has(queryId), CODE.IDENTITY, 'Every query ID must be unique against all original/generated contexts and other queries'); reserved.add(queryId);
-    check(Array.isArray(data.pointMM) && data.pointMM.length === 3 && data.pointMM.every(value => typeof value === 'number' && Number.isFinite(value)), CODE.INPUT, 'A dense three-number finite original XYZ/mm point is required'); return { queryId, pointMM: data.pointMM as Point }; });
+    check(Array.isArray(data.pointMM) && data.pointMM.length === 3 && data.pointMM.every(value => isFiniteNum(value)), CODE.INPUT, 'A dense three-number finite original XYZ/mm point is required'); return { queryId, pointMM: data.pointMM as Point }; });
   const boolean = input.boolean as AxisBoxSolidBooleanResult;
   try { validateAxisBoxSolidBoolean(boolean); } catch (cause) { throw new AxisBoxSolidBooleanPointError(CODE.BOOLEAN, 'Actual whole1101 Boolean owned validation refused', cause); }
   const exterior = boolean.report.emptyRegions.filter(region => region.exterior); check(exterior.length === 1, CODE.BINDING, 'The actual parent must retain exactly one exterior empty-region identity'); const exteriorId = exterior[0].id;

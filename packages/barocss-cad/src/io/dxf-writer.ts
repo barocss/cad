@@ -16,7 +16,7 @@
 // The format was read from the public DXF reference and from files a test oracle (ezdxf, MIT, run outside the
 // product) writes; no code is taken from either.
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { clamp, len2 } from '../core/vec3.js';
+import { clamp, len2, dist2 } from '../core/vec3.js';
 
 export const DXF_WRITER_VERSION = 'barocss-dxf-writer-v1';
 
@@ -732,7 +732,7 @@ function r12Curve(w: Writer, e: DxfEntity, c: Curve): void {
   if (tol === undefined) throw dxfWriteError('R12_NEEDS_TOLERANCE', `an ${c.kind} in R12 is written as a polyline: give r12ChordTolerance`);
   const { points, deviation } = curvePolyline(c, tol);
   if (deviation > w.ctx.r12.maxChordDeviation) w.ctx.r12.maxChordDeviation = deviation;
-  const first = points[0], last = points[points.length - 1], closed = points.length > 2 && Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-12 * (1 + len2(first));
+  const first = points[0], last = points[points.length - 1], closed = points.length > 2 && dist2(first, last) <= 1e-12 * (1 + len2(first));
   writePolyline(w, { layer: e.layer, ...(e.linetype !== undefined ? { linetype: e.linetype } : {}), ...(e.color !== undefined ? { color: e.color } : {}), type: 'lwpolyline', points }, closed ? points.slice(0, -1) : points, undefined, closed);
 }
 

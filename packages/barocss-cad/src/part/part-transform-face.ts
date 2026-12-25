@@ -1,9 +1,9 @@
-import { BrepError, type Brep } from '../brep/brep-core.js';
-import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import { type Brep } from '../brep/brep-core.js';
 import { resizeCylindricalFeature } from '../features/direct-modeling.js';
 import { transformFaceBrep, type TransformFaceSpec } from '../features/transform-face.js';
 import type { Point } from '../types.js';
 import type { Tools } from './part-model.js';
+import { rethrowBrepAsPartFail } from './part-model-geometry-utils.js';
 import { CadPartLimits } from './part-runtime.js';
 import type { CadPartFeature, CadPartPoint3, Part, Result, Solid } from './part-types.js';
 
@@ -55,15 +55,7 @@ export function transformFaceOperation(
         const out = resizeCylindricalFeature(brep, faces, radius, at);
         return one({ kind: 'brep', brep: out.brep });
       } catch (cause) {
-        if (cause instanceof BrepError) {
-          const msg = cause.message.replace(/^B-rep: /, '');
-          const code = cause.code === 'INPUT' ? 'INPUT'
-            : msg.startsWith('SELECTION:') ? 'SELECTION'
-            : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
-            : 'GEOMETRY';
-          return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
-        }
-        throw cause;
+        return rethrowBrepAsPartFail(cause, fail);
       }
     };
   }
@@ -101,15 +93,7 @@ export function transformFaceOperation(
       const out = transformFaceBrep(brep, spec, at);
       return one({ kind: 'brep', brep: out });
     } catch (cause) {
-      if (cause instanceof BrepError) {
-        const msg = cause.message.replace(/^B-rep: /, '');
-        const code = cause.code === 'INPUT' ? 'INPUT'
-          : msg.startsWith('SELECTION:') ? 'SELECTION'
-          : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
-          : 'GEOMETRY';
-        return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
-      }
-      throw cause;
+      return rethrowBrepAsPartFail(cause, fail);
     }
   };
 }

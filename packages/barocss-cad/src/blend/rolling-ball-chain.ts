@@ -1,10 +1,10 @@
 // Rolling-ball chain path, side/sheet preparation, radius profiles, past-end marching, and contact measurement.
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepInput, isForward } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { curveD1Into, curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
+import { curveD1Into, curveDomain, curveEvaluator, surfaceDomain, makeSurface } from '../core/math.js';
 import { finiteRuledEndContact, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, lenSq, reject3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { polynomialRunSurface } from './polynomial-run.js';
 import type { QuarterSweepContactProof } from './rolling-contact-fit.js';
@@ -14,6 +14,8 @@ import {
 } from './rolling-ball-sheet.js';
 import type { EndPlane, EndSurface } from './rolling-ball-loft.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 /** A closed chain of edge curves by length: its point and unit tangent at s in [0, length). */
 /** `starts`: the length along the chain where each of its curves starts. */
@@ -64,7 +66,7 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     const dx = sgn * d1Out[3], dy = sgn * d1Out[4], dz = sgn * d1Out[5];
     const mag = Math.hypot(dx, dy, dz);
     if (!(mag > 1e-14)) return null;
-    return { X: [d1Out[0], d1Out[1], d1Out[2]], t: [dx / mag, dy / mag, dz / mag] };
+    return { X: clone3(d1Out), t: [dx / mag, dy / mag, dz / mag] };
   };
   // Identify interior G1 curve junctions with a C2 curvature jump (e.g. quarter-circle arc meeting a straight edge,
   // #4344) where central difference across ±h introduces an O(h) tangent bias independent of station count.
@@ -196,12 +198,12 @@ export function runSheet(body: Brep, face: Face, scaleMM: number): { sheet: Shee
     return { sheet, margin: 1e-7 * Math.max(own.u[1] - own.u[0], own.v[1] - own.v[0]) };
   }
   const own = sheetOf(face.surface as Surface, face.sense), mid = pointOn(own, (own.u0 + own.u1) / 2, (own.v0 + own.v1) / 2), a = unit(g.a);
-  const d = sub(mid, g.c), radial = subScaled(d, a, dot(d, a)), e1 = neg(unit(radial)), e2 = cross(a, e1), H = 8 * scaleMM + 10, w = Math.SQRT1_2;
+  const d = sub(mid, g.c), radial = reject3(d, a), e1 = neg(unit(radial)), e2 = cross(a, e1), H = 8 * scaleMM + 10, w = Math.SQRT1_2;
   const ring: Point[] = [], wts: number[] = [];
   for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, rr = k % 2 ? g.r / w : g.r; ring.push(addScaled(scale(e1, rr * Math.cos(th)), e2, rr * Math.sin(th))); wts.push(k % 2 ? w : 1); }
   ring.push(ring[0]); wts.push(1);
   const lo = subScaled(g.c, a, H), hi = addScaled(g.c, a, H);
-  const S: Surface = { kind: 'surface', id: 'turn', degreeU: 2, degreeV: 1, knotsU: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: ring.map(q => [add(lo, q), add(hi, q)]), weights: wts.map(x => [x, x]) };
+  const S: Surface = makeSurface('turn', 2, 1, [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1], [0, 0, 1, 1], ring.map(q => [add(lo, q), add(hi, q)]), wts.map(x => [x, x]));
   const fwd = sheetOf(S, 'forward'), n = normalOn(fwd, ...invertOn(fwd, mid)), outward = normalOn(own, (own.u0 + own.u1) / 2, (own.v0 + own.v1) / 2);
   const sheet = sheetOf(S, dot(n, outward) > 0 ? 'forward' : 'reversed');
   // Keep the whole-turn cylinder's existing allowance, independently of its authored knot domain.
@@ -216,7 +218,7 @@ export function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Sid
     const ring: XY[] = [];
     for (const cid of loops.get(lid)!.coedges) {
       const c = coedges.get(cid)!, e = edges.get(c.edge)!, { ev, t0, t1 } = cachedCurve(e.curve);
-      const tAt = (i: number) => c.sense === 'forward' ? t0 + (t1 - t0) * i / 48 : t1 - (t1 - t0) * i / 48;
+      const tAt = (i: number) => isForward(c) ? t0 + (t1 - t0) * i / 48 : t1 - (t1 - t0) * i / 48;
       // Invert from each coedge's interior midpoint outward so a singular pole vertex (sphere/cone apex) never traps
       // Gauss-Newton or leaks the previous coedge's degenerate longitude across the pole.
       const pts: XY[] = new Array(48);
@@ -391,11 +393,11 @@ export function radiusProfile(path: ChainPath, closed: boolean, radii: readonly 
     let lo = Math.max(0, x0 - L / N), hi = Math.min(L, x0 + L / N);
     for (let k = 0; k < 80; k++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (dist(path.at(m1).X, at) < dist(path.at(m2).X, at)) hi = m2; else lo = m1; }
     const x = (lo + hi) / 2, d = dist(path.at(x).X, at);
-    if (d > 1e-6 * scaleMM) throw new BrepError('INPUT', `SELECTION: edge ${name}: the radius point (${at.map(q => +q.toFixed(6)).join(', ')}) is ${+d.toFixed(6)} mm off the chain; a variable radius is given at points of the edges it rounds`);
+    if (d > 1e-6 * scaleMM) brepInput(`SELECTION: edge ${name}: the radius point (${at.map(q => +q.toFixed(6)).join(', ')}) is ${+d.toFixed(6)} mm off the chain; a variable radius is given at points of the edges it rounds`);
     pts.push({ x: closed && x >= L - 1e-9 * L ? 0 : x, y: radius });
   }
   pts.sort((p, q) => p.x - q.x);
-  for (let k = 1; k < pts.length; k++) if (pts[k].x - pts[k - 1].x <= 1e-9 * L) throw new BrepError('INPUT', `SELECTION: edge ${name}: two radius points lie at one place on the chain`);
+  for (let k = 1; k < pts.length; k++) if (pts[k].x - pts[k - 1].x <= 1e-9 * L) brepInput(`SELECTION: edge ${name}: two radius points lie at one place on the chain`);
   // (Closed: one period, the last point repeated a period before the first and the first a period after the last.)
   const x = closed ? [pts[pts.length - 1].x - L, ...pts.map(p => p.x), pts[0].x + L] : pts.map(p => p.x), y = closed ? [pts[pts.length - 1].y, ...pts.map(p => p.y), pts[0].y] : pts.map(p => p.y);
   const n = x.length, d = Array.from({ length: n - 1 }, (_, k) => (y[k + 1] - y[k]) / (x[k + 1] - x[k])), m = new Array<number>(n).fill(0);
@@ -416,7 +418,7 @@ export function radiusProfile(path: ChainPath, closed: boolean, radii: readonly 
   if (closed) for (const [i, j] of [[0, n - 2], [1, n - 1]]) { const v = Math.abs(m[i]) < Math.abs(m[j]) ? m[i] : m[j]; m[i] = v; m[j] = v; }
   const prof = { x, y, m, L, closed, min: Math.min(...y), max: Math.max(...y) };
   // (Carried on at its end slopes to the chain's ends, it must stay positive there, and within the radii given.)
-  if (!closed) for (const e of [0, L]) { const v = radiusOn(prof, e); if (!(v > 0.5 * prof.min + 1e-12)) throw new BrepError('INPUT', `PARAMETER: edge ${name}: the radius, carried on past its outer points at their slope, falls to ${+v.toFixed(6)} mm by the chain's end; give the radius at its ends`); }
+  if (!closed) for (const e of [0, L]) { const v = radiusOn(prof, e); if (!(v > 0.5 * prof.min + 1e-12)) brepInput(`PARAMETER: edge ${name}: the radius, carried on past its outer points at their slope, falls to ${+v.toFixed(6)} mm by the chain's end; give the radius at its ends`); }
   return { ...prof, min: Math.min(prof.min, ...(closed ? [] : [radiusOn(prof, 0), radiusOn(prof, L)])), max: Math.max(prof.max, ...(closed ? [] : [radiusOn(prof, 0), radiusOn(prof, L)])) };
 }
 /**
@@ -494,19 +496,12 @@ export function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: 
     const sgn = k ? 1 : -1, guess = addScaled(last.X, last.t, sgn * h);
     let j0: Station | null = null;
     for (const A of As) { for (const B of Bs) { j0 = solveStation(A.sheet, 1, B.sheet, 1, 0, guess, last.t, invertOn(A.sheet, guess), invertOn(B.sheet, guess), scaleMM); if (j0) break; } if (j0) break; }
-    const tj = j0 && unit(cross(j0.nA, j0.nB)), t1 = tj && (dot(tj, last.t) < 0 ? neg(tj) : tj);
+    const tj = j0 && unitCross(j0.nA, j0.nB), t1 = tj && (dot(tj, last.t) < 0 ? neg(tj) : tj);
     if (j0 && t1) ext[k].push({ s: x, X: j0.c, t: t1 });
     const got = j0 && o.solveAt(x, prev, false), sec = got && (o.sectionOfSt ? o.sectionOfSt(got.st) : sectionOf(got.st, sigma, sigma, r, g));
     if (!got || !sec) {
       const loc = pastAt(path, false, ext, x).X;
-      throw new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${o.name}: past its end the fillet's faces part before its section clears the body's end (near ${loc.map(q => +q.toFixed(3)).join(', ')}); ending it there arrives with R10.4`, undefined, undefined, {
-        diagnosticCode: 'CONTACT_LEAVES_FACE',
-        entityIds: [o.name],
-        measured: r,
-        unit: 'mm',
-        location: [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)],
-        recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
-      });
+      brepInput(`PARAMETER: [CONTACT_LEAVES_FACE] edge ${o.name}: past its end the fillet's faces part before its section clears the body's end (near ${loc.map(q => +q.toFixed(3)).join(', ')}); ending it there arrives with R10.4`, undefined, undefined, makeDiagnostic('CONTACT_LEAVES_FACE', [o.name], 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', r, undefined, 'mm', [+loc[0].toFixed(3), +loc[1].toFixed(3), +loc[2].toFixed(3)]));
     }
     if (k) first.push({ ...got, s: x }); else first.unshift({ ...got, s: x });
     if (clear(sec)) return x;
@@ -551,7 +546,7 @@ export function footOn(c: Curve, x: Point, hint?: number): number {
   const h = 1e-6 * (t1 - t0);
   for (let k = 0; k < 30; k++) {
     const p = ev(t), a = Math.max(t0, t - h), b = Math.min(t1, t + h), d1 = scale(sub(ev(b), ev(a)), 1 / (b - a));
-    const f = dotSub(p, x, d1), g = dot(d1, d1);
+    const f = dotSub(p, x, d1), g = lenSq(d1);
     if (!(g > 0)) break;
     const next = Math.min(t1, Math.max(t0, t - f / g));
     if (Math.abs(next - t) <= 1e-15 * (t1 - t0 + 1)) { t = next; break; }

@@ -11,6 +11,8 @@ import type { Curve, Surface, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 export const MultiSectionLoftDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BASIS: 'BASIS', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', CONDITIONING: 'CONDITIONING', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
 export type MultiSectionLoftDiagnosticCode = typeof MultiSectionLoftDiagnosticCode[keyof typeof MultiSectionLoftDiagnosticCode];
@@ -141,7 +143,7 @@ export function buildMultiSectionLoftSurface(sectionsInput: Curve[], parametersV
     const curve = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']) as unknown as Curve; id(curve.id);
     check(curve.kind === 'curve' && Number.isInteger(curve.degree) && curve.degree >= 1 && curve.degree <= 3 && Array.isArray(curve.controlPoints)
       && curve.controlPoints.length >= 2 && curve.controlPoints.length <= 16 && curve.controlPoints.every(point => Array.isArray(point) && point.length === 3
-        && point.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000)), CODE.INPUT, 'native degree1..3/poles2..16/XYZ10000mm section required');
+        && point.every(value => isFiniteNum(value) && Math.abs(value) <= 10000)), CODE.INPUT, 'native degree1..3/poles2..16/XYZ10000mm section required');
     native(() => validateCurve(curve), 'actual original positive clamped section validation', {}, CODE.INPUT);
     check(curve.knots.every(value => Math.abs(value) <= 10000) && Number.isFinite(curve.knots[curve.controlPoints.length] - curve.knots[curve.degree]),
       CODE.INPUT, 'common active U knots within10000 and finite positive span required'); return curve;
@@ -149,7 +151,7 @@ export function buildMultiSectionLoftSurface(sectionsInput: Curve[], parametersV
   const first = sections[0], m = first.controlPoints.length, n = sections.length;
   for (const section of sections) check(section.degree === first.degree && section.controlPoints.length === m && same(section.knots, first.knots) && same(section.weights, first.weights),
     CODE.BASIS, 'all original U degrees/pole counts/knot and weight bits must match without repair');
-  check(Array.isArray(data.parametersV) && data.parametersV.length === n && data.parametersV.every(value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000),
+  check(Array.isArray(data.parametersV) && data.parametersV.length === n && data.parametersV.every(value => isFiniteNum(value) && Math.abs(value) <= 10000),
     CODE.INPUT, 'one explicit finite original V parameter within10000 per section required');
   const parametersV = data.parametersV as number[];
   for (let j = 1; j < n; j++) check(parametersV[j] > parametersV[j - 1] && Number.isFinite(parametersV[j] - parametersV[j - 1]), CODE.INPUT, 'strictly increasing original V parameters required');

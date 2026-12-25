@@ -8,14 +8,16 @@
 //   186 (Manifold Solid B-Rep Object — MSBO)
 // Unsupported entities are explicitly counted and reported in `skippedEntities` and `warnings` (never silently lost).
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
-import { buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense } from '../brep/brep-core.js';
 import { brepQuadratureIntegrals } from '../brep/brep-mass-quadrature.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { polyhedralIntegrals } from '../brep/solid-mass.js';
 import { splitCurveAtParameterExact } from './step-nurbs-split.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, dist2, clamp } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, dist2, clamp, unitCross, div3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export const IGES_GENERAL_IMPORTER_VERSION = 'barocss-general-iges-importer-v1';
 
@@ -326,14 +328,7 @@ function rotatePointAboutAxis(p: Point, origin: Point, axisUnit: Point, angleRad
 // NURBS builders
 
 function makeLineCurve(id: string, a: Point, b: Point): Curve {
-  const curve: Curve = {
-    kind: 'curve',
-    id,
-    degree: 1,
-    knots: [0, 0, 1, 1],
-    controlPoints: [a, b],
-    weights: [1, 1],
-  };
+  const curve: Curve = lineCurve(id, a, b);
   validateCurve(curve);
   return curve;
 }
@@ -408,7 +403,7 @@ function makeCylinderPatch(
   zMax: number,
 ): Surface {
   const uAxis = refDirUnit;
-  const vAxis = unit(cross(axisUnit, uAxis));
+  const vAxis = unitCross(axisUnit, uAxis);
   const nSpans = 4;
   const dTheta = (Math.PI * 2) / nSpans;
   const wMid = Math.cos(dTheta / 2);
@@ -592,8 +587,8 @@ function makeRevolutionSurface(
 function orthogonalBasis(normal: Point): { u: Point; v: Point } {
   const n = unit(normal);
   const seed: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const u = unit(cross(seed, n));
-  const v = unit(cross(n, u));
+  const u = unitCross(seed, n);
+  const v = unitCross(n, u);
   return { u, v };
 }
 
@@ -758,7 +753,7 @@ function clampAndPruneBspline1D(
 
 function fromHomogeneous(q: HPoint4): { readonly point: Point; readonly weight: number } {
   const w = q[3] > 1e-15 ? q[3] : 1;
-  return { point: [q[0] / w, q[1] / w, q[2] / w], weight: w };
+  return { point: div3(q, w), weight: w };
 }
 
 // ---------------------------------------------------------------------------
@@ -834,9 +829,7 @@ export function importGeneralIGES(
     } else if (section === 'P') {
       const dePtr = parseIntField(line.slice(64, 72), 0);
       if (dePtr > 0) {
-        const list = paramRawByDe.get(dePtr);
-        if (list) list.push(line.slice(0, 64));
-        else paramRawByDe.set(dePtr, [line.slice(0, 64)]);
+        appendToMapArray(paramRawByDe, dePtr, line.slice(0, 64));
       }
     } else if (section === 'T') {
       hasTerminate = true;
@@ -1863,12 +1856,12 @@ function buildNaturalBoundaryCurves(surface: Surface, prefix: string, tol: numbe
 function flipFaceInputOrientation(f: BrepFaceInput): BrepFaceInput {
   return {
     ...f,
-    sense: f.sense === 'forward' ? 'reversed' : 'forward',
+    sense: flipSense(f.sense),
     loops: f.loops.map(lp => ({
       ...lp,
       uses: [...lp.uses].reverse().map(u => ({
         ...u,
-        sense: u.sense === 'forward' ? 'reversed' : 'forward',
+        sense: flipSense(u.sense),
       })),
     })),
   };
@@ -1899,9 +1892,7 @@ function orientComponentMobius(compFaces: readonly BrepFaceInput[]): BrepFaceInp
   for (let fi = 0; fi < compFaces.length; fi++) {
     for (const lp of compFaces[fi].loops) {
       for (const u of lp.uses) {
-        const list = edgeUses.get(u.edge);
-        if (list) list.push({ faceIdx: fi, sense: u.sense });
-        else edgeUses.set(u.edge, [{ faceIdx: fi, sense: u.sense }]);
+        appendToMapArray(edgeUses, u.edge, { faceIdx: fi, sense: u.sense });
       }
     }
   }
@@ -2324,9 +2315,7 @@ export function importGeneralIGESAsBrep(
   for (let fi = 0; fi < faces.length; fi++) {
     for (const lp of faces[fi].loops) {
       for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(fi);
-        else edgeToFaces.set(u.edge, [fi]);
+        appendToMapArray(edgeToFaces, u.edge, fi);
       }
     }
   }

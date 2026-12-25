@@ -1,11 +1,11 @@
-import { curveDomain, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { curveDomain, evaluateSurface, surfaceDomain, makeCurve } from '../core/math.js';
 import { maxOf, minOf } from '../core/extent.js';
-import { add, dot, len, scale, sub, dist, addScaled, dotSub, clamp } from '../core/vec3.js';
+import { add, dot, len, scale, sub, dist, addScaled, dotSub, clamp, div3, lenSq } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneInverse } from './affine-plane-binding.js';
-import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
+import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, isNurbsFace, checkBrepStrict } from './brep-core.js';
 import { readAffineBoxPlane as planeOf, readRectangularBox as readBox, signedPlaneDistance as signed, type Plane } from './finite-box-binding.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -27,17 +27,17 @@ const samePoints = (a: readonly Point[], b: readonly Point[]) => a.length === b.
 export function openRmfEndCutCandidate(a: Brep, b: Brep): boolean {
   return a.source.family === 'sweep-curve' && a.bodies.length === 1 && a.bodies[0].kind === 'solid' && a.shells.length === 1
     && a.faces.length === 6 && a.loops.length === 6 && a.coedges.length === 24 && a.edges.length === 12 && a.vertices.length === 8
-    && a.faces.filter(face => face.surface.kind === 'surface' && face.surface.degreeU === 1 && face.surface.degreeV === 5).length === 4
+    && a.faces.filter(face => isNurbsFace(face) && face.surface.degreeU === 1 && face.surface.degreeV === 5).length === 4
     && a.coedges.every(use => use.pcurve) && b.bodies.length === 1 && b.bodies[0].kind === 'solid' && b.shells.length === 1
     && b.faces.length === 6 && b.loops.length === 6 && b.coedges.length === 24 && b.edges.length === 12 && b.vertices.length === 8;
 }
 
 function chartCurve(s: Surface, row: number): Curve {
-  return { kind: 'curve', id: 'source-boundary', degree: 5, knots: s.knotsV, weights: s.weights[row], controlPoints: s.controlPoints[row] };
+  return makeCurve('source-boundary', 5, s.knotsV, s.controlPoints[row], s.weights[row]);
 }
 function uvLine(edge: Curve, a: Point, b: Point): Curve {
   const [lo, hi] = curveDomain(edge);
-  return { kind: 'curve', id: 'pcurve', degree: 1, knots: [lo, lo, hi, hi], controlPoints: [a, b], weights: [1, 1] };
+  return makeCurve('pcurve', 1, [lo, lo, hi, hi], [a, b], [1, 1]);
 }
 
 /** Recover the actual affine parameter map from every retained internal knot and compare every pole. */
@@ -74,7 +74,7 @@ function seamBinding(edge: Curve, surface: Surface, allowance: number): Seam | u
 /** Same native basis and positive weights: the maximum pole residual bounds the entire mapped edge. */
 function rulingBinding(edge: Curve, s: Surface, at: number, allowance: number): Curve | undefined {
   if (!edge.weights.every(w => w > 0) || edge.controlPoints.length > 64) return;
-  const { u } = surfaceDomain(s), a = evaluateSurface(s, u[0], at), b = evaluateSurface(s, u[1], at), d = sub(b, a), dd = dot(d, d);
+  const { u } = surfaceDomain(s), a = evaluateSurface(s, u[0], at), b = evaluateSurface(s, u[1], at), d = sub(b, a), dd = lenSq(d);
   if (!(dd > allowance * allowance)) return;
   const points: Point[] = [];
   for (const pole of edge.controlPoints) {
@@ -105,7 +105,7 @@ export function straightRimCurve(curve: Curve, a: Point, b: Point, allowance: nu
     || !sameNumbers(a, poles[0]) || !sameNumbers(b, poles[poles.length - 1])) return;
   const chord = sub(b, a), length = len(chord);
   if (!(length > allowance)) return;
-  const direction = scale(chord, 1 / length);
+  const direction = div3(chord, length);
   let previous = 0;
   for (const pole of poles.slice(1, -1)) {
     const offset = sub(pole, a), along = dot(offset, direction);
@@ -147,7 +147,7 @@ function straightenCutRim(rebound: Brep, original: Brep, cut: readonly BrepEdge[
     const pcurve = bindings.get(use.id);
     return pcurve ? Object.assign({}, use, { pcurve }) : use;
   });
-  const result = { ...rebound, edges, coedges }, report = checkBrep(result, { strict: true });
+  const result = { ...rebound, edges, coedges }, report = checkBrepStrict(result);
   if (report.valid && report.maximumPcurveGap <= allowance) return result;
 }
 
@@ -176,19 +176,19 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
   if (!sources?.complete || !openRmfEndCutCandidate(a, b) || sources.faceSources.size !== result.faces.length
     || result.bodies.length !== 1 || result.shells.length !== 1 || !result.shells[0].closed
     || result.faces.length !== 6 || result.loops.length !== 6 || result.coedges.length !== 24 || result.edges.length !== 12 || result.vertices.length !== 8) return;
-  const size = Math.max(1, geometryScaleMM(a.faces.flatMap(f => f.surface.kind === 'surface' ? f.surface.controlPoints.flat() : [])), geometryScaleMM(b.vertices.map(v => v.point)));
+  const size = Math.max(1, geometryScaleMM(a.faces.flatMap(f => isNurbsFace(f) ? f.surface.controlPoints.flat() : [])), geometryScaleMM(b.vertices.map(v => v.point)));
   const roundoff = 1024 * Number.EPSILON * size, allowance = Math.min(1e-7, tolerance) / 8;
   const box = readBox(b, roundoff);
-  if (!box || !a.shells[0].closed || !checkBrep(a, { strict: true }).valid || !checkBrep(result, { strict: true }).valid) return;
+  if (!box || !a.shells[0].closed || !checkBrepStrict(a).valid || !checkBrepStrict(result).valid) return;
   const native = indexById(a.faces), tool = indexById(b.faces);
   const walls: BrepFace[] = [];
   let oldCap: BrepFace | undefined, newCap: BrepFace | undefined, active: Plane | undefined;
   const represented = new Set<string>();
   for (const face of result.faces) {
     const receipt = sources.faceSources.get(face.id);
-    if (!receipt?.complete || receipt.sources.length !== 1 || face.surface.kind !== 'surface' || face.loops.length !== 1) return;
+    if (!receipt?.complete || receipt.sources.length !== 1 || !isNurbsFace(face) || face.loops.length !== 1) return;
     const source = receipt.sources[0], parent = (source.operand === 0 ? native : tool).get(source.faceId);
-    if (!parent || parent.surface.kind !== 'surface' || represented.has(parent.id)) return;
+    if (!parent || !isNurbsFace(parent) || represented.has(parent.id)) return;
     represented.add(parent.id);
     if (source.operand === 1) {
       if (newCap || face.sense === parent.sense) return;
@@ -206,7 +206,7 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
     }
   }
   if (walls.length !== 4 || !oldCap || !newCap || !active) return;
-  const allOriginalWalls = a.faces.filter(f => f.surface.kind === 'surface' && f.surface.degreeU === 1 && f.surface.degreeV === 5);
+  const allOriginalWalls = a.faces.filter(f => isNurbsFace(f) && f.surface.degreeU === 1 && f.surface.degreeV === 5);
   if (allOriginalWalls.length !== 4 || a.faces.filter(f => planeOf(f, roundoff)).length !== 2) return;
   const first = walls[0].surface as Surface, count = first.controlPoints[0].length;
   if (count < 8 || count > 16 || first.knotsU.length !== 4 || !sameNumbers(first.knotsU, [0, 0, 1, 1])
@@ -276,7 +276,7 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
   }
   // Existing user/operation bindings are never overwritten, even in an otherwise qualified result.
   const coedges = result.coedges.map(use => keepOrBind(use, bindings.get(use.id)!));
-  const rebound = { ...result, coedges }, report = checkBrep(rebound, { strict: true });
+  const rebound = { ...result, coedges }, report = checkBrepStrict(rebound);
   if (report.valid && report.topology.length === 1 && report.topology[0].genus === 0 && report.maximumPcurveGap <= allowance)
     return straightenCutRim(rebound, result, cutEdges, newCap, owner, { end, allowance, roundoff }) ?? rebound;
 }

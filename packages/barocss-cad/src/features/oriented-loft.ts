@@ -5,7 +5,7 @@
 // frames with identical axes: every intermediate polygon must remain strictly convex, certified
 // by all edge/vertex orientation quadratics. The strictly ordered parallel planes cannot meet.
 // Circle/ellipse pairs use the separate exact conic path; general curves stay out; two to eight identical-axis conic sections share the ruled path.
-import { BrepError, buildBrep, lineCurve, type BrepFaceInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, lineCurve, type BrepFaceInput, brepInput, brepGeometry, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { solidMassFromIntegrals } from '../brep/solid-mass.js';
 import { gauss } from '../core/quadrature.js';
 import { buildProfileLoop, capSurface, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
@@ -15,15 +15,19 @@ import type { LoftLegacyBuilder } from './loft-guide.js';
 import { framedMixedLoftSolid } from './framed-mixed-loft.js';
 import { framedNurbsLoftSolid } from './framed-nurbs-loft.js';
 import type { Point, XY } from '../types.js';
-import { dot, cross } from '../core/vec3.js';
+import { dot, cross, lenSq } from '../core/vec3.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
+import { makeSurface } from '../core/math.js';
 
 type Basis = { origin: Point; u: Point; v: Point };
 const sub = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const mix = (a: Point, b: Point, t: number): Point => [0, 1, 2].map(i => a[i] + t * (b[i] - a[i])) as Point;
 const point = (f: Basis, q: XY): Point => [0, 1, 2].map(i => f.origin[i] + q[0] * f.u[i] + q[1] * f.v[i]) as Point;
 const turn = (a: XY, b: XY, c: XY) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: oriented sections ${detail}`); };
-const folded = (): never => { throw new BrepError('GEOMETRY', 'loft: oriented sections intersect, fold, or have no certified positive separation'); };
+const fail = (detail: string): never => { brepInput(`loft: oriented sections ${detail}`); };
+const folded = (): never => { brepGeometry('loft: oriented sections intersect, fold, or have no certified positive separation'); };
 /** Exact location of a quadratic's minimum on [0,1], including an interior minimum. */
 function minimumOnSpan(f: (t: number) => number): number {
   const y0 = f(0), ym = f(0.5), y1 = f(1), A = 2 * (y1 + y0 - 2 * ym), B = y1 - y0 - A;
@@ -31,7 +35,7 @@ function minimumOnSpan(f: (t: number) => number): number {
   return Math.min(y0, y1, t > 0 && t < 1 ? f(t) : Infinity);
 }
 
-function finiteFrameNumber(value: unknown): boolean { return typeof value === 'number' && Number.isFinite(value); }
+function finiteFrameNumber(value: unknown): boolean { return isFiniteNum(value); }
 function frameVector(x: unknown): Point {
   if (!Array.isArray(x) || x.length !== 3 || !x.every(finiteFrameNumber)) return fail('need finite three-component frame vectors');
   return [...x] as Point;
@@ -40,7 +44,7 @@ function frame(input: LoftSectionFrame | undefined): Basis {
   if (!input || typeof input !== 'object') return fail('must each provide a frame');
   const origin = frameVector(input.origin), u = frameVector(input.xAxis), v = frameVector(input.yAxis);
   // An explicit rigid, right-handed frame: its normal is xAxis × yAxis. No silent projection.
-  if (Math.abs(dot(u, u) - 1) > 1e-9 || Math.abs(dot(v, v) - 1) > 1e-9 || Math.abs(dot(u, v)) > 1e-9) return fail('need perpendicular unit xAxis and yAxis');
+  if (Math.abs(lenSq(u) - 1) > 1e-9 || Math.abs(lenSq(v) - 1) > 1e-9 || Math.abs(dot(u, v)) > 1e-9) return fail('need perpendicular unit xAxis and yAxis');
   return { origin, u, v };
 }
 
@@ -145,10 +149,7 @@ export function orientedLoftSolid(input: LoftInput, legacy: LoftLegacyBuilder) {
   for (let i = 0; i < n; i++) edges.push({ id: ruling(i), curve: lineCurve(ruling(i), positions[0][i], positions[1][i]), vertices: [vertex(0, i), vertex(1, i)], name: [side((i + n - 1) % n), side(i)].sort().join('|') });
   const faces: BrepFaceInput[] = domain.map((_, i) => {
     const j = (i + 1) % n;
-    return { id: `f0_${i}`, name: side(i), sense: 'forward', surface: {
-      kind: 'surface', id: `f0_${i}`, degreeU: 2, degreeV: 1, knotsU: [0, 0, 0, 1, 1, 1], knotsV: [0, 0, 1, 1],
-      controlPoints: [[positions[0][i], positions[1][i]], [mix(positions[0][i], positions[0][j], 0.5), mix(positions[1][i], positions[1][j], 0.5)], [positions[0][j], positions[1][j]]], weights: [[1, 1], [1, 1], [1, 1]],
-    }, loops: [{ kind: 'outer', uses: [{ edge: ring(0, i), sense: 'forward' }, { edge: ruling(i + 1), sense: 'forward' }, { edge: ring(1, i), sense: 'reversed' }, { edge: ruling(i), sense: 'reversed' }] }] };
+    return { id: `f0_${i}`, name: side(i), sense: 'forward', surface: makeSurface(`f0_${i}`, 2, 1, [0, 0, 0, 1, 1, 1], [0, 0, 1, 1], [[positions[0][i], positions[1][i]], [mix(positions[0][i], positions[0][j], 0.5), mix(positions[1][i], positions[1][j], 0.5)], [positions[0][j], positions[1][j]]], [[1, 1], [1, 1], [1, 1]]), loops: [brepOuterLoop([brepUse(ring(0, i), 'forward'), brepUse(ruling(i + 1), 'forward'), brepUse(ring(1, i), 'reversed'), brepUse(ruling(i), 'reversed')])] };
   });
   const bounds = { min: [Math.min(...domain.map(q => q[0])) - 1, Math.min(...domain.map(q => q[1])) - 1] as XY, max: [Math.max(...domain.map(q => q[0])) + 1, Math.max(...domain.map(q => q[1])) + 1] as XY };
   for (const k of [0, 1]) {
@@ -156,7 +157,7 @@ export function orientedLoftSolid(input: LoftInput, legacy: LoftLegacyBuilder) {
     const capBounds = parallelPolygon ? { min: [Math.min(...p.map(q => q[0])) - 1, Math.min(...p.map(q => q[1])) - 1] as XY, max: [Math.max(...p.map(q => q[0])) + 1, Math.max(...p.map(q => q[1])) + 1] as XY } : bounds;
     const cap = capSurface(capBounds, 0, k ? 'top' : 'bottom', k === 1);
     cap.controlPoints = cap.controlPoints.map(row => row.map(p => point(parallelPolygon ? frames[k] : basis[k], [p[0], p[1]])));
-    faces.push({ id: k ? 'top' : 'bottom', surface: cap, name: `${nm}.${k ? 'top' : 'bottom'}`, sense: 'forward', loops: [{ kind: 'outer', uses: domain.map((_, i) => ({ edge: ring(k, k ? i : n - 1 - i), sense: k ? 'forward' as const : 'reversed' as const })) }] });
+    faces.push({ id: k ? 'top' : 'bottom', surface: cap, name: `${nm}.${k ? 'top' : 'bottom'}`, sense: 'forward', loops: [brepOuterLoop(domain.map((_, i) => ({ edge: ring(k, k ? i : n - 1 - i), sense: k ? 'forward' as const : 'reversed' as const })))] });
   }
   const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
 

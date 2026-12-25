@@ -1,6 +1,6 @@
 // Parametric (x(t), y(t)) and explicit (y = f(x)) Equation Curve evaluation and clamped cubic B-spline builder (#1325, #1371).
 import { evalSafeExpressionAst, parseSafeExpression, SAFE_EXPR_LIMITS, safeExpressionParameters, renameSafeExpressionIdentifier, type SafeExprAst } from '../core/safe-expression.js';
-import { curveDomain, validateCurve } from '../core/math.js';
+import { curveDomain, validateCurve, makeCurve } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, Point } from '../types.js';
 import {
@@ -9,7 +9,9 @@ import {
   splitNurbs2ToMaxPoles,
   type XY2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
-import { clamp, len2 } from '../core/vec3.js';
+import { clamp, len2, dist2, dot2 } from '../core/vec3.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type EquationCurveRangeUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'deg' | 'rad';
 export type EquationCurveCloseMode = 'none' | 'chord' | 'x-axis' | 'y-axis';
@@ -212,7 +214,7 @@ function secondOrderTangent(q0: XY2, q1: XY2, q2: XY2, dt01: number, dt12: numbe
   const dx = q1[0] - q0[0];
   const dy = q1[1] - q0[1];
   const d01 = Math.hypot(dx, dy);
-  const d02 = Math.hypot(q2[0] - q0[0], q2[1] - q0[1]);
+  const d02 = dist2(q2, q0);
   if (!(dt01 > 0 && dt12 > 0 && d01 > 1e-12 && d02 > 1e-12)) {
     const denom = Math.max(dt01, 1e-12);
     return [dx / denom, dy / denom];
@@ -319,7 +321,7 @@ function sampleDenseGrid(
       if (l > 1e-12) {
         const dir: [number, number] = [dx / l, dy / l];
         if (prevDir) {
-          const c = clamp(prevDir[0] * dir[0] + prevDir[1] * dir[1], -1, 1);
+          const c = clamp(dot2(prevDir, dir), -1, 1);
           totalTurn += Math.acos(c);
         }
         prevDir = dir;
@@ -481,7 +483,7 @@ function buildCandidateSpline(
     if (allowPeriodicSeam && naturallyClosed) {
       const m0 = len2(d0);
       const m1 = len2(d1);
-      if (m0 > 1e-9 && m1 > 1e-9 && (d0[0] * d1[0] + d0[1] * d1[1]) / (m0 * m1) > 0.998) {
+      if (m0 > 1e-9 && m1 > 1e-9 && (dot2(d0, d1)) / (m0 * m1) > 0.998) {
         const avg: [number, number] = [0.5 * (d0[0] + d1[0]), 0.5 * (d0[1] + d1[1])];
         d0 = avg;
         d1 = avg;
@@ -900,14 +902,7 @@ export function evaluateEquationCurve(
       ok: false,
       code: 'EQUATION_CURVE_ACCURACY',
       error: `[EQUATION_CURVE_ACCURACY] Equation curve aliased onto degenerate sample points at ${reportedSamples} samples. ${hint}`,
-      diagnostic: {
-        diagnosticCode: 'EQUATION_CURVE_ACCURACY',
-        measured,
-        limit: tolMM,
-        unit: 'mm',
-        recoveryHint: hint,
-        context: { mode: input.mode, samples: reportedSamples, maxSamples: MAX_SAMPLES },
-      },
+      diagnostic: makeDiagnostic('EQUATION_CURVE_ACCURACY', undefined, hint, measured, tolMM, 'mm', undefined, { mode: input.mode, samples: reportedSamples, maxSamples: MAX_SAMPLES }),
     };
   }
 
@@ -963,8 +958,8 @@ export function evaluateEquationCurve(
     const addCorner = (p: [number, number]) => {
       const prev = segments[segments.length - 1]?.start;
       // Push line only when distinct from closing start endpoint and from preceding point.
-      if (Math.hypot(p[0] - start[0], p[1] - start[1]) <= ptTol) return;
-      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > ptTol || segments[segments.length - 1].kind === 'nurbs') {
+      if (dist2(p, start) <= ptTol) return;
+      if (!prev || dist2(p, prev) > ptTol || segments[segments.length - 1].kind === 'nurbs') {
         segments.push({ kind: 'line', start: p });
       }
     };
@@ -1023,14 +1018,7 @@ export function equationCurveToNurbs3D(
   const evaluated = evaluateEquationCurve(input, parameters);
   if (!evaluated.ok) throw new Error(evaluated.error);
   const { curve2 } = evaluated.result;
-  const curve: Curve = {
-    kind: 'curve',
-    id,
-    degree: curve2.degree,
-    knots: [...curve2.knots],
-    controlPoints: curve2.controlPoints.map(p => mapPoint(p)),
-    weights: [...curve2.weights],
-  };
+  const curve: Curve = makeCurve(id, curve2.degree, [...curve2.knots], curve2.controlPoints.map(p => mapPoint(p)), [...curve2.weights]);
   validateCurve(curve);
   const [a, b] = curveDomain(curve);
   void a;

@@ -1,6 +1,6 @@
 // Shared tolerances, types, 2D/3D curve & surface mapping utilities, face extraction, and source tracing for analytic booleans.
-import { resolveCollapseTolerance, indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
-import { type BrepFace, type Brep, BrepError, nurbsOf as surfaceOfFace } from './brep-core.js';
+import { resolveCollapseTolerance, indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { type BrepFace, type Brep, BrepError, nurbsOf as surfaceOfFace, isLineCurve, brepGeometry, isNurbsFace, isForward } from './brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { nativeRulingMatches } from './native-chart-boundary.js';
@@ -10,7 +10,7 @@ import { type CurveSegment2, type XY, type CurveEval2, segAt as segAtAny, type C
 import { baseName } from './polyhedral-boolean.js';
 import { curveDomain, evaluateCurve, curveEvaluator } from '../core/math.js';
 import { booleanTolerancesFromBase, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
-import { scale, cross, unit, sub, dot, len, add, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
+import { scale, cross, unit, sub, dot, len, add, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, lenSq, clone3, lineSeg2 } from '../core/vec3.js';
 import { Bvh3, hashCell3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { minAt, maxAt } from '../core/extent.js';
@@ -41,7 +41,7 @@ export function maxInputTolerance(...breps: readonly Brep[]): number {
 /** A B-rep edge (oriented by a coedge) as a 3D line or arc. */
 export function curve3(c: Curve, forward: boolean): Curve3 {
   const [t0, t1] = curveDomain(c), p = evaluateCurve(c, t0), q = evaluateCurve(c, t1);
-  if (c.degree === 1 && c.controlPoints.length === 2) return forward ? { kind: 'line', p, q } : { kind: 'line', p: q, q: p };
+  if (isLineCurve(c)) return forward ? { kind: 'line', p, q } : { kind: 'line', p: q, q: p };
   const k = circleOf(c);
   if (!k) { const at = curveEvaluator(c); return { kind: 'param', at, t0: forward ? t0 : t1, t1: forward ? t1 : t0, src: c }; }
   // The turning direction from the circle's own frame (robust for a full turn, where start = end).
@@ -131,13 +131,13 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
         // Its radial squared distance is a convex quadratic: endpoints give the maximum, its vertex the minimum.
         const radial = (x: P3): P3 => { const d = sub(x, s.c); return subScaled(d, s.a, dot(d, s.a)); };
         const p = radial(k.p), q = radial(k.q), radialStep = sub(q, p);
-        const radialStepSquared = dot(radialStep, radialStep);
+        const radialStepSquared = lenSq(radialStep);
         const nearest = radialStepSquared ? clamp(-dot(p, radialStep) / radialStepSquared, 0, 1) : 0;
         const minRadius = len(addScaled(p, radialStep, nearest)), maxRadius = Math.max(len(p), len(q));
         const reach = booleanTolerancesFromBase(tol).vertexMergeTol;
         if (!(s.r > tol && dU < Math.PI * s.r
           && Math.max(Math.abs(minRadius - s.r), Math.abs(maxRadius - s.r)) <= reach))
-          throw new BrepError('GEOMETRY', 'analytic Boolean: a straight edge on a cylinder runs across its axis direction');
+          brepGeometry('analytic Boolean: a straight edge on a cylinder runs across its axis direction');
         const chord = sub(k.q, k.p);
         const at = (u: number): P3 => addScaled(k.p, chord, u);
         s.mappedChord = true;
@@ -153,7 +153,7 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
     // vertices the stitch moved — maps into the plane as a curve, as one on a cylinder's wall does (D202). One farther
     // off is refused. L4 fuzz 20261024 #112, D262.)
     if (Math.abs(Math.abs(turn) - 1) > 1e-9) {
-      if (!arcNearPlane(k, s, booleanTolerancesFromBase(tol).vertexMergeTol)) throw new BrepError('GEOMETRY', 'analytic Boolean: an arc does not lie in its plane');
+      if (!arcNearPlane(k, s, booleanTolerancesFromBase(tol).vertexMergeTol)) brepGeometry('analytic Boolean: an arc does not lie in its plane');
       const at = (x: number) => arcAt(k, x); return { kind: 'curve', f: cached(x => to2(f, at(x))), t0: 0, t1: k.sweep, src: at, ...t } as CurveSegment2;
     }
     return { kind: 'arc', c: c2, r: k.r, t0: Math.atan2(a[1] - c2[1], a[0] - c2[0]), sweep: k.sweep * Math.sign(turn), ...t };
@@ -669,12 +669,12 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
         && w[0] === 1 && w[last] === 1) {
         t0 = c.knots[deg]; t1 = c.knots[last + 1];
         const p0 = cp[0], p1 = cp[last];
-        p = [p0[0], p0[1], p0[2]];
-        q = [p1[0], p1[1], p1[2]];
+        p = clone3(p0);
+        q = clone3(p1);
       } else {
         [t0, t1] = curveDomain(c); p = evaluateCurve(c, t0); q = evaluateCurve(c, t1);
       }
-      if (c.degree === 1 && c.controlPoints.length === 2) {
+      if (isLineCurve(c)) {
         pair = { fwd: { kind: 'line', p, q }, rev: { kind: 'line', p: q, q: p } };
       } else {
         const k = circleOf(c);
@@ -749,7 +749,7 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
     }
     const rawLoops = ordered.map(lid => loops.get(lid)!.coedges.map(cid => {
       const c = coedges.get(cid)!;
-      return { k: edgeCurve3(c.edge, c.sense === 'forward'), edge: c.edge };
+      return { k: edgeCurve3(c.edge, isForward(c)), edge: c.edge };
     }));
     const rawEdges3: Curve3[] = [];
     for (let li = 0; li < rawLoops.length; li++) {
@@ -761,11 +761,11 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
       // A loop through a pole jumps along that side of the domain: the side joins the two ends.
       if (surf.kind === 'nurbs' && surf.poles.length) rings = rings.map(ring => ring.flatMap((seg, i) => {
         const a = segAtAny(seg, 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
-        return dist2(a, b) > tol ? [seg, { kind: 'line' as const, a, b }] : [seg];
+        return dist2(a, b) > tol ? [seg, lineSeg2(a, b)] : [seg];
       }));
       return { outer: rings[0], holes: rings.slice(1) };
     };
-    const nativeRulings = owners && (surf.kind === 'cylinder' || surf.kind === 'plane') && face.surface.kind === 'surface'
+    const nativeRulings = owners && (surf.kind === 'cylinder' || surf.kind === 'plane') && isNurbsFace(face)
       ? ordered.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => {
         const use = coedges.get(cid)!, edge = edges.get(use.edge)!, twin = use.twin ? coedges.get(use.twin) : undefined;
         const peer = twin ? owners.get(twin.loop) : undefined;
@@ -827,9 +827,9 @@ export function exactly(k: Curve3, tol: number): Curve3 {
   // The circle through its ends and middle (a closed curve through a quarter instead).
   // (Turning from the start through the middle to the end; a closed curve through its quarter to its middle — taken the
   // other way round, the turn of a whole circle came out reversed, D149.)
-  const closed = dist(b, a) <= tol, u = closed ? sub(sampleAt(4), a) : sub(m, a), v = closed ? sub(m, a) : sub(b, a), n = cross(u, v), nn = dot(n, n);
+  const closed = dist(b, a) <= tol, u = closed ? sub(sampleAt(4), a) : sub(m, a), v = closed ? sub(m, a) : sub(b, a), n = cross(u, v), nn = lenSq(n);
   if (nn <= tol * tol * tol * tol) return k;
-  const c = addScaled(a, add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))), 1 / (2 * nn)), r = dist(a, c);
+  const c = addScaled(a, addScaled(scale(cross(n, u), lenSq(v)), cross(v, n), lenSq(u)), 1 / (2 * nn)), r = dist(a, c);
   const N = unit(n);
   const onCircle = (p: P3): boolean => Math.abs(dist(p, c) - r) <= tol && Math.abs(dotSub(p, c, N)) <= tol;
   if (!onCircle(a) || !onCircle(m) || !onCircle(b) || !onCircle(sampleAt(4))) return k;
@@ -1058,13 +1058,13 @@ export class PointSet3 {
     }
     const f = this.find(p); if (f >= 0) return f;
     const v = P.length, k = hashCell3(gx, gy, gz);
-    P.push(p); const g = this.grid.get(k); if (g) g.push(v); else this.grid.set(k, [v]); return v;
+    P.push(p); appendToMapArray(this.grid, k, v); return v;
   }
 }
 export const pointOf = (k: Curve3, u: number): P3 => k.kind === 'line' ? addScaled(k.p, sub(k.q, k.p), u) : k.kind === 'param' ? paramAt(k, u) : arcAt(k, k.sweep * u);
 export const startOf = (k: Curve3): P3 => k.kind === 'line' ? k.p : k.kind === 'param' ? k.at(k.t0) : arcAt(k, 0);
 export const endOf = (k: Curve3): P3 => k.kind === 'line' ? k.q : k.kind === 'param' ? k.at(k.t1) : arcAt(k, k.sweep);
-export const midOf = (k: Curve3): P3 => k.kind === 'line' ? scale(add(k.p, k.q), 0.5) : k.kind === 'param' ? paramAt(k, 0.5) : arcAt(k, k.sweep / 2);
+export const midOf = (k: Curve3): P3 => k.kind === 'line' ? midpoint3(k.p, k.q) : k.kind === 'param' ? paramAt(k, 0.5) : arcAt(k, k.sweep / 2);
 /** The box lo–hi grown to take p padded by pad. */
 function widen(lo: P3, hi: P3, p: P3, pad: number): void { for (let i = 0; i < 3; i++) { if (p[i] - pad < lo[i]) lo[i] = p[i] - pad; if (p[i] + pad > hi[i]) hi[i] = p[i] + pad; } }
 /** The vertices whose positions fall in the curve's box widened by eps (every vertex onCurve could take). */
@@ -1096,7 +1096,7 @@ export function onCurve(k: Curve3, x: P3, eps: number): number | null {
     const u = (lo + hi) / 2;
     return Math.sqrt(d2(u)) <= eps && dist(paramAt(k, u), startOf(k)) > eps && dist(paramAt(k, u), endOf(k)) > eps ? u : null;
   }
-  if (k.kind === 'line') { const d = sub(k.q, k.p), t = dotSub(x, k.p, d) / dot(d, d); return t > 0 && t < 1 && dist(addScaled(k.p, d, t), x) <= eps ? t : null; }
+  if (k.kind === 'line') { const d = sub(k.q, k.p), t = dotSub(x, k.p, d) / lenSq(d); return t > 0 && t < 1 && dist(addScaled(k.p, d, t), x) <= eps ? t : null; }
   const d = sub(x, k.c), h = dot(d, k.n), inPlane = subScaled(d, k.n, h);
   if (Math.abs(h) > eps || Math.abs(len(inPlane) - k.r) > eps) return null;
   let phi = Math.atan2(dot(inPlane, cross(k.n, k.u)), dot(inPlane, k.u)); if (phi < 0) phi += TWO_PI;

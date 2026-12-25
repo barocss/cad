@@ -1,7 +1,7 @@
 // Additional circle recognition for one positive global homogeneous weight gauge.
 // Original poles, knots and native parameterization remain caller-owned and unchanged.
 import type { Curve, Point } from '../types.js';
-import { add, cross, dot, scale, sub, dist, addScaled } from '../core/vec3.js';
+import { add, cross, dot, scale, sub, dist, addScaled, lenSq } from '../core/vec3.js';
 
 interface CircleFrame {
   c: Point; r: number; e1: Point; e2: Point;
@@ -41,7 +41,7 @@ function normalizedCircleWeights(curve: Curve): number[] | null {
 function coefficientsMatchCircle(curve: Curve, circle: CircleFrame): boolean {
   if (!(Number.isFinite(circle.r) && circle.r > 0) || !finitePoint(circle.c) || !finitePoint(circle.e1) || !finitePoint(circle.e2)) return false;
   const normal = cross(circle.e1, circle.e2), p = curve.controlPoints;
-  if (!(dot(normal, normal) > 0)) return false;
+  if (!(lenSq(normal) > 0)) return false;
   // Same coefficient-distance criterion as the owning legacy circle radius check.
   const tolerance = 1e-9 * Math.max(1, circle.r);
   for (let s = 0; s < circle.spans.length; s++) {

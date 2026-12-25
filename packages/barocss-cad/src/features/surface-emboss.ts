@@ -1,9 +1,9 @@
-import { curveDomain, curveEvaluator, evaluateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, curveEvaluator, evaluateCurve, validateSurface, makeSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, lineSeg2 } from '../core/vec3.js';
 import { nurbsOf, to2, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
 import { curve2, curve3, facesOf, maxInputTolerance, regionRings, stitch, type FrozenFace, type Piece } from '../brep/analytic-boolean.js';
-import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
+import { checkBrep, isFacetFace, type Brep, brepEdgeMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { curveFaceRegions, locateInRegion, regionArea, regionInteriorPoint, segAt as segAt2, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
@@ -14,7 +14,7 @@ import { orthonormalBasis, ProjectCurveError, resolveTargetFaces, smoothSpansOf,
 import { SurfaceEmbossError, type SurfaceEmbossRing, type SurfaceEmbossInput, type SurfaceEmbossResult, TRACE_SAMPLES, BISECTION_STEPS, type PairedCutPiece, point3DistSq, checkPolylineSelfIntersection, fitPairedCubicPieces, safeSurfaceNormalOutward, buildAnalyticOrFittedOffsetSurf, subdivideInteriorCell } from './surface-emboss-projection.js';
 import { checkOffsetCurvatureAndClearance, findSeamEdgePoint, splitInteriorTJunctions, checkOffsetBoundarySelfIntersection } from './surface-emboss-trimming.js';
 import { appendEmbossPerFaceCut, buildRing2DAdapter, checkEmbossMeshSelfIntersection, closeAndFilterEmbossSpans, projectAndFitRings } from './surface-emboss-solidify.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, incMapCount } from '../core/kernel-ssot-utils.js';
 export { type SurfaceEmbossMode, type SurfaceEmbossProjection, type SurfaceEmbossRefusal, type SurfaceEmbossErrorCode, SurfaceEmbossError, type SurfaceEmbossRing, type SurfaceEmbossInput, type SurfaceEmbossReport, type SurfaceEmbossResult } from './surface-emboss-projection.js';
 
 /**
@@ -277,16 +277,7 @@ function buildRuledWallPiece(
   const knotsU = [...cBase.knots];
   const cpU = cBase.controlPoints;
   const cpOff = cOff.controlPoints;
-  const wallSurf: Surface = {
-    kind: 'surface',
-    id: `${wallSurfaceId}_s`,
-    degreeU: degU,
-    degreeV: 1,
-    knotsU,
-    knotsV: [0, 0, 1, 1],
-    controlPoints: cpU.map((p, idx) => [p, cpOff[idx]]),
-    weights: cpU.map((_, idx) => [cBase.weights[idx] ?? 1, cOff.weights[idx] ?? 1]),
-  };
+  const wallSurf: Surface = makeSurface(`${wallSurfaceId}_s`, degU, 1, knotsU, [0, 0, 1, 1], cpU.map((p, idx) => [p, cpOff[idx]]), cpU.map((_, idx) => [cBase.weights[idx] ?? 1, cOff.weights[idx] ?? 1]));
   validateSurface(wallSurf);
 
   const wNurbs = nurbsOf(wallSurf, 1);
@@ -305,7 +296,7 @@ function buildRuledWallPiece(
     src: (t: number) => evBase(b0 + (b1 - b0) * t),
     srcCurve: cBase,
   } as CurveSegment2;
-  const segRight: CurveSegment2 = { kind: 'line', a: w10, b: w11 };
+  const segRight: CurveSegment2 = lineSeg2(w10, w11);
   const segTop = {
     kind: 'curve' as const,
     f: (t: number): XY => [(1 - t) * ku, kv],
@@ -313,7 +304,7 @@ function buildRuledWallPiece(
     src: (t: number) => evOffRev(or0 + (or1 - or0) * t),
     srcCurve: cOffRev,
   } as CurveSegment2;
-  const segLeft: CurveSegment2 = { kind: 'line', a: w01, b: w00 };
+  const segLeft: CurveSegment2 = lineSeg2(w01, w00);
 
   const region: CurveRegion2 = { outer: [segBottom, segRight, segTop, segLeft], holes: [] };
   const pts = [evBase(b0), evBase(b1), evOffRev(or0), evOffRev(or1)];
@@ -535,9 +526,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   const targetFaceIdSet = new Set(targets.map(t => t.face.id));
   const targetVertexIdSet = new Set<string>();
   {
-    const loopMap = indexById(brep.loops);
-    const coedgeMap = indexById(brep.coedges);
-    const edgeMap = indexById(brep.edges);
+    const { loops: loopMap, coedges: coedgeMap, edges: edgeMap } = brepEdgeMaps(brep);
     for (const tf of targets) {
       for (const lid of tf.face.loops) {
         const lp = loopMap.get(lid);
@@ -781,7 +770,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
       stitch(resultPieces, opId, tols, true, maxInputTolerance(brep), resultNames, edgeFitTol, frozen),
       [brep], opId, 'surface-emboss',
     );
-    const chk = checkBrep(stitched, { strict: true });
+    const chk = checkBrepStrict(stitched);
     if (!chk.valid) {
       throw new SurfaceEmbossError('GEOMETRY', 'SURFACE_EMBOSS_SELF_INTERSECT', chk.issues[0] ?? 'split-face B-rep check failed.');
     }
@@ -832,7 +821,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
         if (seg.tag?.startsWith('embcut:')) continue;
         const mid = to3(gf, segAt2(seg, 0.5));
         const k = key3Of(mid);
-        interiorEdgeCounts.set(k, (interiorEdgeCounts.get(k) ?? 0) + 1);
+        incMapCount(interiorEdgeCounts, k);
       }
     }
   }
@@ -1026,7 +1015,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
     stitch(resultPieces, opId, tols, true, maxInputTolerance(brep), resultNames, edgeFitTol, frozen),
     [brep], opId, 'surface-emboss',
   );
-  const check = checkBrep(outBrep, { strict: true });
+  const check = checkBrepStrict(outBrep);
   if (!check.valid) {
     throw new SurfaceEmbossError(
       'GEOMETRY',

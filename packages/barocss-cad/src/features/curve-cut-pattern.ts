@@ -5,7 +5,7 @@ import type { Curve, Point } from '../types.js';
 import { QuadraticCutWork } from './quadratic-cut-arithmetic.js';
 import { planQuarterCircleCut } from './quarter-circle-cut-plan.js';
 import { cutNormBounds, cutLengthNumbers, planQuadraticCut, type CurveCutPathPlan } from './quadratic-cut-plan.js';
-import { dist, clamp } from '../core/vec3.js';
+import { dist, clamp, div3, dot, cross2, sub } from '../core/vec3.js';
 
 /** The same raw NURBS fields accepted by the part model's sweep-curve feature. */
 export type RawNurbsPath = {
@@ -165,18 +165,18 @@ function planCircularArcPath(path: RawNurbsPath, spacing: number, count: number,
       }
       span = { kind: 'line', p0, p2, len };
     } else if (w1 > 0 && w1 < 1) {
-      const u: Point = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-      const v: Point = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+      const u: Point = sub(p1, p0);
+      const v: Point = sub(p2, p1);
       const lu = Math.hypot(u[0], u[1], u[2]), lv = Math.hypot(v[0], v[1], v[2]);
       if (!(lu > 0) || !(lv > 0) || Math.abs(lu - lv) > 1e-6 * Math.max(1, lu, lv)) {
         return fail('CAPABILITY', 'circular arc span control legs must be equal and positive');
       }
-      const uh: Point = [u[0] / lu, u[1] / lu, u[2] / lu];
-      const vh: Point = [v[0] / lv, v[1] / lv, v[2] / lv];
-      const nx = uh[1] * vh[2] - uh[2] * vh[1], ny = uh[2] * vh[0] - uh[0] * vh[2], nz = uh[0] * vh[1] - uh[1] * vh[0];
+      const uh: Point = div3(u, lu);
+      const vh: Point = div3(v, lv);
+      const nx = uh[1] * vh[2] - uh[2] * vh[1], ny = uh[2] * vh[0] - uh[0] * vh[2], nz = cross2(uh, vh);
       const nLen = Math.hypot(nx, ny, nz);
       if (!(nLen > 1e-9)) return fail('CAPABILITY', 'circular arc span control triangle must be noncollinear');
-      const cosTheta = clamp(uh[0] * vh[0] + uh[1] * vh[1] + uh[2] * vh[2], -1, 1);
+      const cosTheta = clamp(dot(uh, vh), -1, 1);
       const expectedW = Math.sqrt(Math.max(0, 0.5 * (1 + cosTheta)));
       if (Math.abs(w1 - expectedW) > 1e-6) {
         return fail('CAPABILITY', 'path cut pattern weights must all be 1 or consistent circular arc weights cos(theta/2)');

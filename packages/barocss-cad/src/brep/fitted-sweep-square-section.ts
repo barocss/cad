@@ -1,5 +1,5 @@
 import { maxOf } from '../core/extent.js';
-import { add, dot, len, sub, addScaled } from '../core/vec3.js';
+import { add, dot, len, sub, addScaled, cross2 } from '../core/vec3.js';
 import { buildProfileLoop, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
@@ -34,7 +34,7 @@ export function closedSquareOpening(outer: ReturnType<typeof squareSection>, hol
     return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] The opening must share the outer square center.');
   const [origin, right, , top] = outer.corners;
   const x = sub(right, origin), y = sub(top, origin);
-  const det = (a: Point, b: Point) => a[0] * b[1] - a[1] * b[0], area = det(x, y);
+  const det = (a: Point, b: Point) => cross2(a, b), area = det(x, y);
   const uv = four<XY>(i => {
     const p = sub(add(inner.corners[i], delta), origin);
     return [det(p, y) / area, det(x, p) / area];

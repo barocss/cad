@@ -1,5 +1,5 @@
-import { basis } from '../core/math.js';
-import { scale, addScaled } from '../core/vec3.js';
+import { basis, makeCurve } from '../core/math.js';
+import { scale, addScaled, div3 } from '../core/vec3.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -21,10 +21,9 @@ export function isoCurve(surface: Surface, varying: ChartAxis, at: number, id = 
       point = addScaled(point, surface.controlPoints[u][v], factor);
     }
     weights.push(weight);
-    controlPoints.push(scale(point, 1 / weight));
+    controlPoints.push(div3(point, weight));
   }
-  return { kind: 'curve', id, degree: fixU ? surface.degreeV : surface.degreeU,
-    knots: fixU ? surface.knotsV : surface.knotsU, controlPoints, weights };
+  return makeCurve(id, fixU ? surface.degreeV : surface.degreeU, fixU ? surface.knotsV : surface.knotsU, controlPoints, weights);
 }
 
 /** Normalize the end weights of each quadratic Bezier span. The inverse parameter map is rational linear. */
@@ -45,6 +44,6 @@ export function parameterizeQuadraticTrim(
   }
   uvKnots.push(1);
   const edge = { ...original, knots: original.knots.map(normalize), weights: edgeWeights };
-  const uv: Curve = { kind: 'curve', id: 'pcurve', degree: 1, knots: uvKnots, controlPoints: uvPoles, weights: uvWeights };
+  const uv: Curve = makeCurve('pcurve', 1, uvKnots, uvPoles, uvWeights);
   return { edge, uv };
 }

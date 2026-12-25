@@ -5,7 +5,9 @@ import { evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Surface, Point } from '../types.js';
-import { cross, dot } from '../core/vec3.js';
+import { cross, dot, sub2 } from '../core/vec3.js';
+
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export interface OwnPlateHolePreviewContext {
   documentId: string; bodyId: string; documentRevision: string; kernelResultRevision: string; topologyRevision: string; taskToken: string;
@@ -104,9 +106,9 @@ function guarded(surface: Surface, axis:'u'|'v', parameter:number): boolean {
   return parameter>d[0]&&parameter<d[1]&&knots.filter(k=>k===parameter).length>=degree;
 }
 function cornerParameter(curve:Curve,centre:[number,number],corner:[number,number]): {parameter:number;iterations:number;observedRayResidualMM:number} {
-  const D:[number,number]=[corner[0]-centre[0],corner[1]-centre[1]],length=Math.hypot(...D); check(length>0&&Number.isFinite(length),'nonzero corner ray required');
+  const D:[number,number]=sub2(corner, centre),length=Math.hypot(...D); check(length>0&&Number.isFinite(length),'nonzero corner ray required');
   const q=D[0]>0?(D[1]>0?0:3):(D[1]>0?1:2);
-  const measure=(u:number)=>{const point=evaluateCurve(curve,u),radial:[number,number]=[point[0]-centre[0],point[1]-centre[1]],cross=radial[0]*D[1]-radial[1]*D[0];check(Number.isFinite(cross)&&radial[0]*D[0]+radial[1]*D[1]>0,'actual native circle corner ray failed');return{cross,residual:Math.abs(cross)/length};};
+  const measure=(u:number)=>{const point=evaluateCurve(curve,u),radial:[number,number]=sub2(point, centre),cross=radial[0]*D[1]-radial[1]*D[0];check(Number.isFinite(cross)&&radial[0]*D[0]+radial[1]*D[1]>0,'actual native circle corner ray failed');return{cross,residual:Math.abs(cross)/length};};
   let low=q,high=q+1,best=(low+high)/2,error=Infinity,iterations=0;
   for(;iterations<56;iterations++){const mid=low+(high-low)/2;if(!(mid>low&&mid<high))break;const value=measure(mid);if(value.residual<error){best=mid;error=value.residual;}if(value.cross===0){iterations++;break;}if(value.cross>0)low=mid;else high=mid;}
   check(Number.isFinite(error)&&error<=TOL,'corner-ray display binding is not representable');return{parameter:best,iterations,observedRayResidualMM:error};
@@ -120,8 +122,8 @@ function outerXY(point:Point,centre:[number,number],width:number,height:number):
 export function validateOwnNativeFaceMesh(input: unknown): asserts input is OwnNativeFaceMesh {
   const r=record(snapshot(input),['format','version','lengthUnit','nativeFrame','context','chunks']);check(r.format==='barocss-native-face-mesh'&&r.version===0&&r.lengthUnit==='mm'&&r.nativeFrame==='part-xyz','own native-face-mesh v0 required');admitContext(r.context);check(Array.isArray(r.chunks)&&r.chunks.length>=1&&r.chunks.length<=64,'1..64 face chunks required');let vertices=0,faces=0;const tokens=new Set<string>();
   for(const value of r.chunks){const c=record(value,['faceToken','nativeFaceId','faceOrientation','normalSource','positionsMM','normals','parametersUV','indices']) as unknown as OwnNativeFaceMeshChunk;opaque(c.faceToken,48);opaque(c.nativeFaceId,128);check(!tokens.has(c.faceToken),'duplicate face token');tokens.add(c.faceToken);check(c.faceOrientation==='forward'||c.faceOrientation==='reversed','actual face orientation required');check(['own-tessellation','native-surface-evaluation','mesh-computed'].includes(c.normalSource),'actual normal derivation required');
-    check(Array.isArray(c.positionsMM)&&Array.isArray(c.normals)&&Array.isArray(c.parametersUV)&&Array.isArray(c.indices)&&c.positionsMM.length%3===0,'flat native arrays required');const n=c.positionsMM.length/3;check(n>=3&&c.normals.length===n*3&&c.parametersUV.length===n*2&&c.indices.length>=3&&c.indices.length%3===0,'native face array ranks/counts');check(c.positionsMM.every(x=>typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<=1e6)&&c.parametersUV.every(x=>typeof x==='number'&&Number.isFinite(x)),'finite native XYZ/UV required');
-    for(let i=0;i<n;i++){const vector=c.normals.slice(i*3,i*3+3);check(vector.every(x=>typeof x==='number'&&Number.isFinite(x))&&Math.abs(Math.hypot(...vector)-1)<=1e-5,'unit native normals required');}
+    check(Array.isArray(c.positionsMM)&&Array.isArray(c.normals)&&Array.isArray(c.parametersUV)&&Array.isArray(c.indices)&&c.positionsMM.length%3===0,'flat native arrays required');const n=c.positionsMM.length/3;check(n>=3&&c.normals.length===n*3&&c.parametersUV.length===n*2&&c.indices.length>=3&&c.indices.length%3===0,'native face array ranks/counts');check(c.positionsMM.every(x=>isFiniteNum(x)&&Math.abs(x)<=1e6)&&c.parametersUV.every(x=>isFiniteNum(x)),'finite native XYZ/UV required');
+    for(let i=0;i<n;i++){const vector=c.normals.slice(i*3,i*3+3);check(vector.every(x=>isFiniteNum(x))&&Math.abs(Math.hypot(...vector)-1)<=1e-5,'unit native normals required');}
     check(c.indices.every(i=>Number.isInteger(i)&&i>=0&&i<n),'local triangle indices required');for(let i=0;i<c.indices.length;i+=3){const [a,b,d]=c.indices.slice(i,i+3);check(a!==b&&a!==d&&b!==d,'distinct triangle indices required');triangles(c,a,b,d);}vertices+=n;faces+=c.indices.length/3;
   }
   check(vertices>=4&&vertices<=4096&&faces>=2&&faces<=7938,'aggregate own face mesh display budget');

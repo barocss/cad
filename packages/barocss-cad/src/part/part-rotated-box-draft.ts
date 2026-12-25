@@ -1,4 +1,4 @@
-import { checkBrep, lineCurve, type Brep } from '../brep/brep-core.js';
+import { checkBrep, lineCurve, type Brep, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Point } from '../types.js';
@@ -79,12 +79,12 @@ export function draftRotatedBoxHinge(world: Brep, stock: RotatedBoxStock, name: 
     const made = madeFaces.get(source.faces.get(face.name)!.id)!;
     return { ...face, sense: made.sense, surface: { ...made.surface, id: face.surface.id } };
   });
-  if ([...vertices.map(vertex => vertex.point), ...faces.flatMap(face => face.surface.kind === 'surface' ? face.surface.controlPoints.flat() : [])]
+  if ([...vertices.map(vertex => vertex.point), ...faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])]
     .some(point => point.some(value => !Number.isFinite(value) || Math.abs(value) > CadNumericPolicy.coordinateAbs)))
     return fail('PARAMETER', 'The pivoted box exceeds the modeling coordinate range.');
   const result: Brep = { ...world, source: { family: 'draft', id }, vertices, edges, faces,
     coedges: world.coedges.map(coedge => ({ ...coedge, pcurve: null })) };
-  const report = checkBrep(result, { strict: true });
+  const report = checkBrepStrict(result);
   if (!report.valid) return fail('GEOMETRY', `The pivoted box is invalid: ${report.issues[0]}`);
   return result;
 }

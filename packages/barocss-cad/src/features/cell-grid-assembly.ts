@@ -1,28 +1,28 @@
-import { curveDomain, curveEvaluator } from '../core/math.js';
-import { cross, dot, scale, sub, unit, dist, subScaled, dotSub, dir3 } from '../core/vec3.js';
+import { curveDomain, curveEvaluator, makeCurve } from '../core/math.js';
+import { cross, dot, scale, sub, unit, dist, subScaled, dotSub, dir3, unitCross, reject3 } from '../core/vec3.js';
 import { analyticPlane, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { readFaceGeometry, type FaceGeometry } from '../brep/analytic-surface.js';
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, type BrepShellInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, type BrepShellInput, isLineCurve, brepMaps, brepEdgeMaps, isNurbsFace, isForward, checkBrepStrict, brepInnerLoop, brepUse } from '../brep/brep-core.js';
 import type { CurveRegion2 } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { loopBounds2D, offsetMixedLoopInward1to1, polygonConstraintToCurveRegion, sampleMixedLoop2D } from './cell-grid-custom.js';
 import { type CellGridBoundaryRegion, type CellGridReport, type CellGridResult, MIN_CORE_RADIUS_MM, BASE_SAFETY_INSET_MM, TWO_PI, type XY, type ResolvedCellGridConfig, failCellGrid, type BoundaryChecker2D, orientRing2D, type BoundaryLoopConstraint, buildBoundaryChecker2D, type PlacedCell2D } from './cell-grid-profiles.js';
 import { cellFitsChecker, buildRectPlaneSurface, buildRuledWallSurface } from './cell-grid-clip-and-walls.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export function wallCoedgesOf(eBaseK: string, eCapK: string, eVertK: string, eVertNext: string, isRaised: boolean): BrepCoedgeUse[] {
   return isRaised
     ? [
-        { edge: eBaseK, sense: 'forward' },
-        { edge: eVertNext, sense: 'forward' },
-        { edge: eCapK, sense: 'reversed' },
-        { edge: eVertK, sense: 'reversed' },
+        brepUse(eBaseK, 'forward'),
+        brepUse(eVertNext, 'forward'),
+        brepUse(eCapK, 'reversed'),
+        brepUse(eVertK, 'reversed'),
       ]
     : [
-        { edge: eCapK, sense: 'reversed' },
-        { edge: eVertK, sense: 'forward' },
-        { edge: eBaseK, sense: 'forward' },
-        { edge: eVertNext, sense: 'reversed' },
+        brepUse(eCapK, 'reversed'),
+        brepUse(eVertK, 'forward'),
+        brepUse(eBaseK, 'forward'),
+        brepUse(eVertNext, 'reversed'),
       ];
 }
 
@@ -39,8 +39,8 @@ export function buildPlanarQuadWall(
   const origin = isRaised ? pB0 : pC1;
   const uAxis = isRaised ? dir3(pB1, pB0) : dir3(pC0, pC1);
   const diag = isRaised ? sub(pC0, pB0) : sub(pB0, pC0);
-  const wallNormal = unit(cross(uAxis, diag));
-  const vAxis = unit(cross(wallNormal, uAxis));
+  const wallNormal = unitCross(uAxis, diag);
+  const vAxis = unitCross(wallNormal, uAxis);
   let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
   for (const q of [pB0, pB1, pC1, pC0]) {
     const d = sub(q, origin);
@@ -63,7 +63,7 @@ export function finalizeCellGrid(
   throughThicknessMM: number | null,
 ): CellGridResult {
   const { brep, addedFaceCount } = ed.build();
-  const chk = checkBrep(brep, { strict: true });
+  const chk = checkBrepStrict(brep);
   if (!chk.valid) {
     failCellGrid('CELL_GRID_GEOMETRY', `strict B-rep check failed after ${surfaceKind} cell grid: ${chk.issues[0] ?? 'invalid B-rep'}`);
   }
@@ -133,7 +133,7 @@ export function wireCellLoopEdges(
     );
   }
   const hostHole: BrepCoedgeUse[] = [];
-  for (let k = m - 1; k >= 0; k--) hostHole.push({ edge: eBase[k], sense: 'reversed' });
+  for (let k = m - 1; k >= 0; k--) hostHole.push(brepUse(eBase[k], 'reversed'));
   ed.appendInnerLoop(targetFaceId, hostHole);
   return { eBase, eCap, eVert };
 }
@@ -145,14 +145,7 @@ export function forwardLoopCoedges(edges: readonly string[]): BrepCoedgeUse[] {
 function reverseCurveDirection(id: string, c: Curve): Curve {
   const k0 = c.knots[0];
   const k1 = c.knots[c.knots.length - 1];
-  return {
-    kind: 'curve',
-    id,
-    degree: c.degree,
-    knots: c.knots.slice().reverse().map(k => k0 + k1 - k),
-    controlPoints: c.controlPoints.slice().reverse(),
-    weights: c.weights.slice().reverse(),
-  };
+  return makeCurve(id, c.degree, c.knots.slice().reverse().map(k => k0 + k1 - k), c.controlPoints.slice().reverse(), c.weights.slice().reverse());
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -240,22 +233,15 @@ export class DirectBrepEditor {
       arr = [];
       this.addedInnerLoopsByFaceId.set(faceId, arr);
     }
-    arr.push({ kind: 'inner', uses });
+    arr.push(brepInnerLoop(uses));
   }
 
   addFace(shellId: string, face: BrepFaceInput): void {
-    let arr = this.extraFacesByTargetFaceShell.get(shellId);
-    if (!arr) {
-      arr = [];
-      this.extraFacesByTargetFaceShell.set(shellId, arr);
-    }
-    arr.push(face);
+    appendToMapArray(this.extraFacesByTargetFaceShell, shellId, face);
   }
 
   build(): { brep: Brep; addedFaceCount: number } {
-    const loopsById = indexById(this.brep.loops);
-    const coedgesById = indexById(this.brep.coedges);
-    const facesById = indexById(this.brep.faces);
+    const { loops: loopsById, coedges: coedgesById, faces: facesById } = brepMaps(this.brep);
     const shellsById = indexById(this.brep.shells);
 
     let addedFaceCount = 0;
@@ -324,7 +310,7 @@ export function resolvePlanarFaceFrame(
   geom: Extract<FaceGeometry, { kind: 'plane' }>,
 ): PlanarFrame3D {
   let xHint: Point | undefined;
-  if (targetFace.surface.kind === 'surface') {
+  if (isNurbsFace(targetFace)) {
     const cps = targetFace.surface.controlPoints;
     if (cps.length >= 2 && cps[0].length >= 1) {
       xHint = sub(cps[1][0], cps[0][0]);
@@ -337,12 +323,12 @@ function makePlanarFrameFromPlane(origin: Point, normal: Point, xHint?: Point): 
   const n = unit(normal);
   let e1: Point;
   if (xHint && dist(xHint, scale(n, dot(xHint, n))) > 1e-6) {
-    e1 = unit(subScaled(xHint, n, dot(xHint, n)));
+    e1 = unit(reject3(xHint, n));
   } else {
     const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-    e1 = unit(cross(ref, n));
+    e1 = unitCross(ref, n);
   }
-  const e2 = unit(cross(n, e1));
+  const e2 = unitCross(n, e1);
   return { origin, e1, e2, n };
 }
 
@@ -365,9 +351,7 @@ export function sampleFaceLoopSamples3D(
   curveSteps: number,
   fixedSteps = false,
 ): { kind: 'outer' | 'inner'; items: { p3: Point; isSeam: boolean }[] }[] {
-  const loopsById = indexById(brep.loops);
-  const coedgesById = indexById(brep.coedges);
-  const edgesById = indexById(brep.edges);
+  const { loops: loopsById, coedges: coedgesById, edges: edgesById } = brepEdgeMaps(brep);
   const faceByLoop = new Map<string, string>();
   for (const f of brep.faces) for (const l of f.loops) faceByLoop.set(l, f.id);
   const out: { kind: 'outer' | 'inner'; items: { p3: Point; isSeam: boolean }[] }[] = [];
@@ -381,12 +365,12 @@ export function sampleFaceLoopSamples3D(
       if (!ce || !ed) continue;
       const twinCe = ce.twin ? coedgesById.get(ce.twin) : undefined;
       const isSeam = twinCe ? faceByLoop.get(twinCe.loop) === face.id : false;
-      const isLine = !fixedSteps && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
+      const isLine = !fixedSteps && isLineCurve(ed.curve);
       const count = isLine ? 1 : curveSteps;
       const [t0, t1] = curveDomain(ed.curve);
       const ev = curveEvaluator(ed.curve);
       for (let k = 0; k < count; k++) {
-        const s = ce.sense === 'forward' ? k / count : 1 - k / count;
+        const s = isForward(ce) ? k / count : 1 - k / count;
         items.push({ p3: ev(t0 + (t1 - t0) * s), isSeam });
       }
     }

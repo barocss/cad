@@ -7,9 +7,9 @@ import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
-import { BrepError, type Brep } from './brep-core.js';
+import { BrepError, type Brep, brepInput } from './brep-core.js';
 import type { Curve, Point, XY } from '../types.js';
-import { cross, dot, sub, dist, clamp, len, len2, add } from '../core/vec3.js';
+import { cross, dot, sub, dist, clamp, len, len2, add, div3, addScaled, dir3, lenSq } from '../core/vec3.js';
 
 export interface SweepSolidRequest {
   readonly id?: string;
@@ -23,8 +23,8 @@ export interface SweepSolidRequest {
   readonly samples?: number;
 }
 
-const unit = (a: readonly number[]): Point => { const l = len(a); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return [a[0] / l, a[1] / l, a[2] / l]; };
-const along = (a: readonly number[], k: number, b: readonly number[]): Point => [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
+const unit = (a: readonly number[]): Point => { const l = len(a); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return div3(a, l); };
+const along = (a: readonly number[], k: number, b: readonly number[]): Point => addScaled(a, b, k);
 
 function isValidSweepAxisVec3(v: unknown): v is Point {
   return (
@@ -48,12 +48,12 @@ export function resolveSweepAxes(
 ): { readonly xAxis: Point; readonly yAxis: Point } {
   if (req.xAxis !== undefined) {
     if (!isValidSweepAxisVec3(req.xAxis)) {
-      throw new BrepError('INPUT', 'sweepSolid: xAxis must be a finite non-zero 3D vector');
+      brepInput('sweepSolid: xAxis must be a finite non-zero 3D vector');
     }
   }
   if (req.yAxis !== undefined) {
     if (!isValidSweepAxisVec3(req.yAxis)) {
-      throw new BrepError('INPUT', 'sweepSolid: yAxis must be a finite non-zero 3D vector');
+      brepInput('sweepSolid: yAxis must be a finite non-zero 3D vector');
     }
   }
   if (req.xAxis !== undefined && req.yAxis !== undefined) {
@@ -92,7 +92,7 @@ export function assertSweepNoFoldOver(
     if (!(ds > 1e-12)) continue;
     const tSum: Point = [T[k][0] + T[k + 1][0], T[k][1] + T[k + 1][1], T[k][2] + T[k + 1][2]];
     const tLen = len(tSum);
-    const tMid: Point = tLen > 1e-12 ? [tSum[0] / tLen, tSum[1] / tLen, tSum[2] / tLen] : [dp[0] / ds, dp[1] / ds, dp[2] / ds];
+    const tMid: Point = tLen > 1e-12 ? div3(tSum, tLen) : div3(dp, ds);
     const y0 = cross(T[k], X[k]);
     const y1 = cross(T[k + 1], X[k + 1]);
     for (const [u, v] of outerLoop) {
@@ -138,7 +138,7 @@ function rotateFrameVector(v: Point, tFrom: Point, tTo: Point): Point {
   const sinA = len(axis);
   const cosA = clamp(dot(tFrom, tTo), -1, 1);
   if (sinA < 1e-12) return v;
-  const k: Point = [axis[0] / sinA, axis[1] / sinA, axis[2] / sinA];
+  const k: Point = div3(axis, sinA);
   const kxv = cross(k, v);
   const kdv = dot(k, v);
   return unit([
@@ -251,11 +251,11 @@ function sweepSolidWithCorners(
     }
     const X: Point[] = [xStart];
     for (let k = 0; k < ns; k++) {
-      const v1 = sub(P[k + 1], P[k]), c1 = dot(v1, v1);
+      const v1 = sub(P[k + 1], P[k]), c1 = lenSq(v1);
       if (!(c1 > 0)) { X.push(X[k]); continue; }
       const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1);
       const tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1);
-      const v2 = sub(T[k + 1], tL), c2 = dot(v2, v2);
+      const v2 = sub(T[k + 1], tL), c2 = lenSq(v2);
       X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
     }
     spans.push({ P, T, X, length: spanLengths[s] });
@@ -420,18 +420,18 @@ function sweepSolidWithCorners(
 
 export function sweepSolid(req: SweepSolidRequest): Brep {
   if (!req || typeof req !== 'object' || !Array.isArray(req.outer)) {
-    throw new BrepError('INPUT', 'sweepSolid: expected a request object with an outer profile array');
+    brepInput('sweepSolid: expected a request object with an outer profile array');
   }
   if (!req.path || typeof req.path !== 'object') {
-    throw new BrepError('INPUT', 'sweepSolid: expected a path curve');
+    brepInput('sweepSolid: expected a path curve');
   }
   if (req.xAxis !== undefined && (!isValidSweepAxisVec3(req.xAxis))) {
-    throw new BrepError('INPUT', 'sweepSolid: xAxis must be a finite non-zero 3D vector');
+    brepInput('sweepSolid: xAxis must be a finite non-zero 3D vector');
   }
   if (req.yAxis !== undefined && (!isValidSweepAxisVec3(req.yAxis))) {
-    throw new BrepError('INPUT', 'sweepSolid: yAxis must be a finite non-zero 3D vector');
+    brepInput('sweepSolid: yAxis must be a finite non-zero 3D vector');
   }
-  if (req.outer.length < 3) throw new BrepError('INPUT', 'the profile needs three or more points');
+  if (req.outer.length < 3) brepInput('the profile needs three or more points');
   // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
   const outer0 = area(req.outer) > 0 ? [...req.outer] : [...req.outer].reverse();
   let cx = 0, cy = 0; for (const p of outer0) { cx += p[0]; cy += p[1]; } cx /= outer0.length; cy /= outer0.length;
@@ -441,7 +441,7 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   // The path, sampled.
   const [t0, t1] = curveDomain(req.path), probe = Array.from({ length: 65 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / 64));
   let length = 0; for (let k = 1; k < probe.length; k++) length += Math.hypot(...sub(probe[k], probe[k - 1]));
-  if (!(length > 1e-9)) throw new BrepError('INPUT', 'the path has no length');
+  if (!(length > 1e-9)) brepInput('the path has no length');
   const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
   assertNoSelfIntersectingRailPoints(probe, 'sweep path', isClosed);
   const N = req.samples ?? clamp(Math.ceil(length / Math.max(size / 3, length / 512)), 32, 512);
@@ -456,7 +456,7 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
     catch {
       const prev = isClosed && k === 0 ? P[N - 1] : P[Math.max(0, k - 1)];
       const next = isClosed && k === N ? P[1] : P[Math.min(N, k + 1)];
-      return unit(sub(next, prev));
+      return dir3(next, prev);
     }
   });
   // The frames: X square to the start tangent (the profile's X, else its Y), then carried by double reflection.
@@ -465,9 +465,9 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   if (Math.hypot(...x0) < 1e-6) x0 = sub(axes.yAxis, along([0, 0, 0], dot(axes.yAxis, T[0]), T[0]));
   const X: Point[] = [Math.hypot(...x0) >= 1e-9 ? unit(x0) : defaultPerpAxis(T[0])];
   for (let k = 0; k < N; k++) {
-    const v1 = sub(P[k + 1], P[k]), c1 = dot(v1, v1);
+    const v1 = sub(P[k + 1], P[k]), c1 = lenSq(v1);
     if (!(c1 > 0)) { X.push(X[k]); continue; }
-    const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1), tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1), v2 = sub(T[k + 1], tL), c2 = dot(v2, v2);
+    const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1), tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1), v2 = sub(T[k + 1], tL), c2 = lenSq(v2);
     X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
   }
   if (isClosed) {

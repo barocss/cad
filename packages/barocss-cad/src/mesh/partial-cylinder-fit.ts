@@ -1,4 +1,4 @@
-import { len } from '../core/vec3.js';
+import { len, div3 } from '../core/vec3.js';
 export type Vec3Tuple = readonly [number, number, number];
 
 export interface TrianglePatch {
@@ -54,7 +54,7 @@ function length(v: Vec3Tuple): number {
 function normalize(v: Vec3Tuple): Vec3Tuple | null {
   const l = length(v);
   if (!(l > EPS)) return null;
-  return [v[0] / l, v[1] / l, v[2] / l];
+  return div3(v, l);
 }
 
 function orthoBasis(axis: Vec3Tuple): readonly [Vec3Tuple, Vec3Tuple] {
@@ -216,7 +216,7 @@ export function fitPartialCylinderPatch(
     const rawN = cross(sub(b, a), sub(c, a));
     const doubleArea = length(rawN);
     if (!(doubleArea > EPS)) continue;
-    normals.push([rawN[0] / doubleArea, rawN[1] / doubleArea, rawN[2] / doubleArea]);
+    normals.push(div3(rawN, doubleArea));
     weights.push(doubleArea * 0.5);
     usedVertIds.add(ia);
     usedVertIds.add(ib);

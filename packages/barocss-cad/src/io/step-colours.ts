@@ -1,6 +1,8 @@
 import type { StepEntity, StepValue } from './step-import.js';
 import { real } from './step-internal.js';
 
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+
 /** Both sides of an exact surface, with one opaque solid fill. */
 export function writeSurfaceColours(add: (entity: string) => string, context: string, targets: Map<string, string>) {
   const assignments = new Map<string, string>();
@@ -35,7 +37,7 @@ function stepValueAsList(value: StepValue | undefined): StepValue[] {
 
 function rgbHexOf(data: Map<number, StepEntity>, colour: StepValue | undefined): string | undefined {
   const rgb = stepEntityArgs(data, colour, 'COLOUR_RGB').slice(1);
-  if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1)) {
+  if (rgb.length === 3 && rgb.every((x): x is number => isFiniteNum(x) && x >= 0 && x <= 1)) {
     return '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
   }
   return undefined;

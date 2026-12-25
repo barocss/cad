@@ -1,13 +1,15 @@
 // Fit Curves to Mesh Section (fit-mesh-section): slices a triangle mesh or B-rep solid with a
 // plane, extracts oriented closed outer and hole intersection loops, and automatically fits straight
 // lines, circular arcs, and full circles into closed 2D sketch profiles ready for `extrude`/`revolve`.
-import { cross, dist, dist2 as dist2D, dot, len, pointInPolygon2D as pointInPoly2D, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, triCross } from '../core/vec3.js';
+import { cross, dist, dist2 as dist2D, dot, len, pointInPolygon2D as pointInPoly2D, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, triCross, unitCross, reject3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
 import { meshBrepError } from './mesh-brep.js';
 import { extractMeshTriangles } from './mesh-input-internal.js';
 import { fitCircle2D } from './mesh-to-cad-segmentation.js';
 import type { MeshToCadInput } from './mesh-to-cad.js';
+
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 type CadPartLoopSegment =
   | { readonly kind: 'line'; readonly start: XY }
@@ -107,14 +109,14 @@ function resolvePlaneFrame(
     normal = unit(nRaw);
     if (planeInput.xAxis) {
       const xr: Point = [planeInput.xAxis[0], planeInput.xAxis[1], planeInput.xAxis[2]];
-      const proj = subScaled(xr, normal, dot(xr, normal));
+      const proj = reject3(xr, normal);
       if (len(proj) > 1e-6) xHint = unit(proj);
     }
   }
 
   const shiftedOrigin = addScaled(origin, normal, offset);
   const xAxis = xHint ?? canonicalFrame(normal).e1;
-  const yAxis = unit(cross(normal, xAxis));
+  const yAxis = unitCross(normal, xAxis);
   return {
     origin: shiftedOrigin,
     xAxis,
@@ -247,8 +249,7 @@ function sliceWeldedMesh(
 
     const seg: Seg = { a: ka, b: kb, used: false };
     segs.push(seg);
-    const listA = adj.get(ka);
-    if (listA) listA.push(seg); else adj.set(ka, [seg]);
+    appendToMapArray(adj, ka, seg);
   }
 
   // Chain closed loops by intersection vertex key

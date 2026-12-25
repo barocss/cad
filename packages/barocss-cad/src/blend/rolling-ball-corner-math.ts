@@ -1,5 +1,5 @@
 // Rolling-ball corner & cliff numerical solvers and geometric helpers (R10.3a / R10.4b).
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, reject3 } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import {
   clampU, clampV, invertOn, norm, normalOn, offsetPoint, pointOn,
@@ -15,7 +15,7 @@ export function setCornerTrace(f: typeof cornerTrace): void { cornerTrace = f; }
 /** 0 at 0, 1 at 1, flat at both (C¹): 3x² − 2x³. */
 export function smooth(x: number): number { const y = clamp(x, 0, 1); return y * y * (3 - 2 * y); }
 /** The unit part of x square to the unit e. */
-export function across(x: Point, e: Point): Point { return unit(subScaled(x, e, dot(x, e))); }
+export function across(x: Point, e: Point): Point { return unit(reject3(x, e)); }
 /** From a to b (unit, square to the edge) by the fraction θ of the angle between them, the short way round. */
 export function slerpUnit(a: Point, b: Point, theta: number): Point {
   const om = Math.acos(clamp(dot(a, b), -1, 1));
@@ -133,7 +133,7 @@ export function cornerStation(b: NonNullable<ReturnType<typeof solveCorner>>, si
  */
 export function spanAt(P: (x: number) => Point, h: number, x: number, lo: number, hi: number): { X: Point; t: Point } {
   const X = P(x);
-  if (x - h < lo) return { X, t: unit(addScaled(add(scale(X, -3), scale(P(x + h), 4)), P(x + 2 * h), -1)) };
+  if (x - h < lo) return { X, t: unit(addScaled(addScaled(scale(X, -3), P(x + h), 4), P(x + 2 * h), -1)) };
   if (x + h > hi) return { X, t: unit(add(addScaled(scale(X, 3), P(x - h), -4), P(x - 2 * h))) };
   return { X, t: dir3(P(x + h), P(x - h)) };
 }

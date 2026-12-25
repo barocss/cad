@@ -1,7 +1,7 @@
 // Analytic 2D Line+Arc geometry helpers for custom sketch cells, row stagger, alternating mirror flip,
 // exact segment/arc minimum web validation, and boundary-trimmed (`clip: 'free'`) cell grids (#3861).
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { dot, sub, dist2, clamp, len2 } from '../core/vec3.js';
+import { dot, sub, dist2, clamp, len2, lineSeg2 } from '../core/vec3.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import {
   booleanCurveRegions,
@@ -23,6 +23,8 @@ import { buildProfileLoop, type ProfileSegmentInput } from '../brep/profile-loop
 import { erodeSection } from '../brep/section-offset.js';
 import type { Point, XY } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+
+import { isLineCurve, brepEdgeMaps, isForward } from '../brep/brep-core.js';
 
 export type LineOrArcSeg2 = Extract<CurveSegment2, { kind: 'line' } | { kind: 'arc' }>;
 
@@ -156,11 +158,7 @@ export function normalizeSketchCellProfile(
   const shifted: LineOrArcSeg2[] = [];
   for (const s of built.segments) {
     if (s.kind === 'line') {
-      shifted.push({
-        kind: 'line',
-        a: [s.start[0] - ox, s.start[1] - oy],
-        b: [s.end[0] - ox, s.end[1] - oy],
-      });
+      shifted.push(lineSeg2([s.start[0] - ox, s.start[1] - oy], [s.end[0] - ox, s.end[1] - oy]));
     } else if (s.kind === 'arc') {
       shifted.push({
         kind: 'arc',
@@ -219,7 +217,7 @@ export function makeBuiltinCellSegments(
   }
   const out: LineOrArcSeg2[] = [];
   for (let i = 0; i < pts.length; i++) {
-    out.push({ kind: 'line', a: pts[i], b: pts[(i + 1) % pts.length] });
+    out.push(lineSeg2(pts[i], pts[(i + 1) % pts.length]));
   }
   return out;
 }
@@ -603,9 +601,7 @@ function orientCurveRing(ring: readonly LineOrArcSeg2[], ccw: boolean): LineOrAr
 
 /** Extracts exact Line+Arc `CurveRegion2` (CCW outer, CW holes) for a planar B-rep face. */
 export function extractPlanarFaceRegion2D(brep: Brep, face: BrepFace, frame: PlanarFrameBasis): CurveRegion2 | null {
-  const loopsById = indexById(brep.loops);
-  const coedgesById = indexById(brep.coedges);
-  const edgesById = indexById(brep.edges);
+  const { loops: loopsById, coedges: coedgesById, edges: edgesById } = brepEdgeMaps(brep);
 
   let outer: LineOrArcSeg2[] = [];
   const holes: LineOrArcSeg2[][] = [];
@@ -618,15 +614,15 @@ export function extractPlanarFaceRegion2D(brep: Brep, face: BrepFace, frame: Pla
       const ce = coedgesById.get(cid);
       const ed = ce ? edgesById.get(ce.edge) : undefined;
       if (!ce || !ed) continue;
-      const forward = ce.sense === 'forward';
+      const forward = isForward(ce);
       const [t0, t1] = curveDomain(ed.curve);
       const ev = curveEvaluator(ed.curve);
-      const isLine = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
+      const isLine = isLineCurve(ed.curve);
       if (isLine) {
         const a = pointToPlanar2D(frame, ev(forward ? t0 : t1));
         const b = pointToPlanar2D(frame, ev(forward ? t1 : t0));
         if (dist2(b, a) > 1e-7) {
-          segs.push({ kind: 'line', a, b });
+          segs.push(lineSeg2(a, b));
         }
         continue;
       }
@@ -641,7 +637,7 @@ export function extractPlanarFaceRegion2D(brep: Brep, face: BrepFace, frame: Pla
         const s = forward ? k / count : 1 - k / count;
         const cur = pointToPlanar2D(frame, ev(t0 + (t1 - t0) * s));
         if (dist2(cur, prev) > 1e-7) {
-          segs.push({ kind: 'line', a: prev, b: cur });
+          segs.push(lineSeg2(prev, cur));
           prev = cur;
         }
       }
@@ -665,7 +661,7 @@ function polygonRingToLineSegs(ring: readonly (readonly [number, number])[], ccw
     const a: XY = [ring[i][0], ring[i][1]];
     const b: XY = [ring[(i + 1) % ring.length][0], ring[(i + 1) % ring.length][1]];
     if (dist2(b, a) > 1e-7) {
-      segs.push({ kind: 'line', a, b });
+      segs.push(lineSeg2(a, b));
     }
   }
   return orientCurveRing(segs, ccw);
@@ -731,7 +727,7 @@ function tryMergeCollinearLines(a: LineOrArcSeg2, b: LineOrArcSeg2): LineOrArcSe
   if (l1 <= 1e-9 || l2 <= 1e-9) return null;
   const inv = 1 / (l1 * l2);
   return Math.abs((dx1 * dy2 - dy1 * dx2) * inv) < 1e-6 && (dx1 * dx2 + dy1 * dy2) * inv > 0.999999
-    ? { kind: 'line', a: a.a, b: b.b }
+    ? lineSeg2(a.a, b.b)
     : null;
 }
 
@@ -946,11 +942,7 @@ export function offsetMixedLoopInward1to1(
     const s = segs[i];
     if (s.kind === 'line') {
       const ni = segUnitNormalInward(s, false);
-      raw.push({
-        kind: 'line',
-        a: [s.a[0] + ni[0] * inset, s.a[1] + ni[1] * inset],
-        b: [s.b[0] + ni[0] * inset, s.b[1] + ni[1] * inset],
-      });
+      raw.push(lineSeg2([s.a[0] + ni[0] * inset, s.a[1] + ni[1] * inset], [s.b[0] + ni[0] * inset, s.b[1] + ni[1] * inset]));
     } else {
       const newR = s.sweep >= 0 ? s.r - inset : s.r + inset;
       if (!(newR >= minRadiusMM)) return null;
@@ -990,7 +982,7 @@ export function offsetMixedLoopInward1to1(
       if (!(nLen > 1e-4)) return null;
       // Must preserve forward direction (never invert edge!)
       if (odx * ndx + ody * ndy <= 0) return null;
-      result.push({ kind: 'line', a: p0, b: p1 });
+      result.push(lineSeg2(p0, p1));
     } else if (s.kind === 'arc' && orig.kind === 'arc') {
       const chord = dist2(p1, p0);
       if (!(chord > 1e-6)) return null; // Collapsed zero-length arc must fail cleanly, never expand into a semicircle.

@@ -1,4 +1,4 @@
-import { BrepError, checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepCheckReport, brepEdgeMaps, brepInput, brepSolidBody } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 
 const MAX_REPORTED_EDGE_INDICES = 8;
@@ -40,26 +40,20 @@ export function buildStepBrepCheckDiagnostic(
 ): KernelDiagnostic | null {
   if (report.valid) return null;
   const edgeIndices = extractFailingEdgeIndices(brep, report, MAX_REPORTED_EDGE_INDICES);
-  return {
-    diagnosticCode: 'CHECK_BREP',
-    entityIds: edgeIndices.map(i => brep.edges[i].id),
-    measured: report.issues.length,
-    limit: 0,
-    unit: 'count',
-    recoveryHint: edgeIndices.length > 0
+  return makeDiagnostic('CHECK_BREP', edgeIndices.map(i => brep.edges[i].id), edgeIndices.length > 0
       ? `Inspect failing STEP edges [${edgeIndices.join(', ')}] for open gaps, degenerate curves, or trim mismatches.`
-      : 'Inspect STEP face orientations and boundary trims for open gaps or self-intersections.',
-    context: {
+      : 'Inspect STEP face orientations and boundary trims for open gaps or self-intersections.', report.issues.length, 0, 'count', undefined, {
       edgeIndices,
       issueCount: report.issues.length,
-    },
-  };
+    });
 }
 import { readInwardAnnularBoundary } from '../brep/annular-void-boundary.js';
 import { brepQuadratureIntegrals } from '../brep/brep-mass-quadrature.js';
 import { planarShellRelation, preparePlanarShell } from '../brep/polyhedral-boolean.js';
 import { polyhedralIntegrals } from '../brep/solid-mass.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
+
+import { makeDiagnostic } from '../core/barocss-error.js';
 
 type StepShell = { readonly ref: number; readonly voidShell: boolean; readonly planar: boolean };
 type PlanarStepShell = { ref: number; shell: NonNullable<ReturnType<typeof preparePlanarShell>> };
@@ -82,7 +76,7 @@ function relation(a: PlanarStepShell, b: PlanarStepShell): ReturnType<typeof pla
   try { return planarShellRelation(a.shell, b.shell); }
   catch (cause) {
     if (!(cause instanceof BrepError)) throw cause;
-    throw new BrepError('INPUT', `STEP: BREP_WITH_VOIDS could not classify the spatial relation of shells #${a.ref} and #${b.ref}`);
+    brepInput(`STEP: BREP_WITH_VOIDS could not classify the spatial relation of shells #${a.ref} and #${b.ref}`);
   }
 }
 
@@ -93,15 +87,15 @@ function verifyPlanarPlacement(brep: Brep, planar: ReadonlyMap<string, PlanarSte
       const cavity = planar.get(id);
       if (!cavity) continue;
       if (outer && relation(cavity, outer) !== 'a-inside-b') {
-        throw new BrepError('INPUT', `STEP: BREP_WITH_VOIDS void shell #${cavity.ref} is not strictly inside outer shell #${outer.ref}`);
+        brepInput(`STEP: BREP_WITH_VOIDS void shell #${cavity.ref} is not strictly inside outer shell #${outer.ref}`);
       }
       for (const other of voids) {
         const where = relation(cavity, other);
         if (where === 'contact') {
-          throw new BrepError('INPUT', `STEP: BREP_WITH_VOIDS void shells #${cavity.ref} and #${other.ref} touch or intersect`);
+          brepInput(`STEP: BREP_WITH_VOIDS void shells #${cavity.ref} and #${other.ref} touch or intersect`);
         }
         if (where !== 'separate') {
-          throw new BrepError('INPUT', `STEP: BREP_WITH_VOIDS void shells #${cavity.ref} and #${other.ref} are nested`);
+          brepInput(`STEP: BREP_WITH_VOIDS void shells #${cavity.ref} and #${other.ref} are nested`);
         }
       }
       voids.push(cavity);
@@ -115,7 +109,7 @@ function verifyAnnularVoidSeparation(brep: Brep, annular: ReadonlyMap<string, An
     for (const [i, a] of voids.entries()) for (let j = i + 1; j < voids.length && voids[j].low <= a.high; j++) {
       const b = voids[j], overlap = Math.min(a.highRadius, b.highRadius) - Math.max(a.lowRadius, b.lowRadius);
       if (overlap > a.radialError + b.radialError)
-        throw new BrepError('INPUT', `STEP: BREP_WITH_VOIDS void shells #${a.ref} and #${b.ref} touch or intersect`);
+        brepInput(`STEP: BREP_WITH_VOIDS void shells #${a.ref} and #${b.ref} touch or intersect`);
     }
   }
 }
@@ -124,9 +118,7 @@ function verifyAnnularVoidSeparation(brep: Brep, annular: ReadonlyMap<string, An
 export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<string, StepShell>): void {
   if (!stepShells.size) return;
   const faces = indexById(brep.faces);
-  const loops = indexById(brep.loops);
-  const coedges = indexById(brep.coedges);
-  const edges = indexById(brep.edges);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
   const vertices = indexById(brep.vertices);
   const planar = new Map<string, PlanarStepShell>();
   const annular = new Map<string, AnnularStepVoid>();
@@ -140,29 +132,27 @@ export function verifyStepCavityShells(brep: Brep, stepShells: ReadonlyMap<strin
     const useIds = new Set(shellLoops.flatMap(loop => loop.coedges));
     const shellCoedges = [...useIds].map(id => coedges.get(id)!);
     if (shellCoedges.some(edge => !edge.twin || !useIds.has(edge.twin))) {
-      throw new BrepError('INPUT', label + ' must have its own closed boundary');
+      brepInput(label + ' must have its own closed boundary');
     }
     const shellEdges = [...new Set(shellCoedges.map(edge => edge.edge))].map(id => edges.get(id)!);
     const shellVertices = [...new Set(shellEdges.flatMap(edge => edge.vertices))].map(id => vertices.get(id)!);
     const view: Brep = {
-      ...brep, bodies: [{ id: shell.body, kind: 'solid', shells: [shell.id] }], shells: [shell],
+      ...brep, bodies: [brepSolidBody(shell.body, [shell.id])], shells: [shell],
       faces: shellFaces, loops: shellLoops, coedges: shellCoedges, edges: shellEdges, vertices: shellVertices,
     };
     const report = checkBrep(view);
     if (!report.valid) {
       const diag = buildStepBrepCheckDiagnostic(view, report);
-      throw new BrepError(
-        'INPUT',
-        label + ' orientation or topology is invalid: ' + report.issues[0],
+      brepInput(label + ' orientation or topology is invalid: ' + report.issues[0],
         undefined,
         undefined,
         diag ?? undefined,
       );
     }
     const volume = signedVolume(view);
-    if (volume === null || volume === 0) throw new BrepError('INPUT', label + ' orientation could not be verified');
+    if (volume === null || volume === 0) brepInput(label + ' orientation could not be verified');
     if (source.voidShell ? volume > 0 : volume < 0) {
-      throw new BrepError('INPUT', label + ' orientation is inconsistent with its material boundary');
+      brepInput(label + ' orientation is inconsistent with its material boundary');
     }
     if (source.planar) {
       const prepared = preparePlanarShell(view);

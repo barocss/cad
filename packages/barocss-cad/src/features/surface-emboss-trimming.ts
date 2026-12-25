@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, surfaceEvaluator } from '../core/math.js';
-import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg } from '../core/vec3.js';
+import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg, unitCross, reject3 } from '../core/vec3.js';
 import { normalOut, to2, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
 import { regionRings } from '../brep/analytic-boolean.js';
 import type { Brep } from '../brep/brep-core.js';
@@ -7,7 +7,9 @@ import { locateInRegion, regionBox, regionInteriorPoint, segAt as segAt2, type C
 import type { Curve, Point } from '../types.js';
 import { orthonormalBasis, projectPointOntoFaces, rayIntersectionsInRange, type TargetFace } from './project-curve.js';
 import { type SurfaceEmbossProjection, SurfaceEmbossError, point3DistSq, segmentDistanceSq3, safeSurfaceNormalOutward } from './surface-emboss-projection.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { indexById, addToMapSet } from '../core/kernel-ssot-utils.js';
+
+import { forEachFaceCoedge, brepEdgeMaps } from '../brep/brep-core.js';
 
 function aabbOverlaps3(
   aMin: readonly [number, number, number],
@@ -113,7 +115,7 @@ export function checkOffsetCurvatureAndClearance(
 
     // Express in orthonormal tangent frame (E1, E2) and compute 2x2 operator A: T -> O_T
     const E1 = unit(Su);
-    const E2 = unit(cross(n0, E1));
+    const E2 = unitCross(n0, E1);
     const t11 = dot(Su, E1), t12 = dot(Sv, E1);
     const t21 = dot(Su, E2), t22 = dot(Sv, E2);
     const detT = t11 * t22 - t12 * t21;
@@ -261,7 +263,7 @@ export function signed2dClearance(region: CurveRegion2, pt: XY): number {
 export function rayMissDist(q: Point, pHit: Point, projection: SurfaceEmbossProjection, dir: Point | null): number {
   if (projection === 'along-direction' && dir) {
     const v = sub(pHit, q);
-    const perp = subScaled(v, dir, dot(v, dir));
+    const perp = reject3(v, dir);
     return len(perp);
   }
   return dist(q, pHit);
@@ -276,8 +278,7 @@ export function findSeamEdgePoint(
   maxDist: number,
 ): Point | null {
   const edgeIdsA = new Set<string>();
-  const edgeById = new Map<string, (typeof brep.edges)[number]>();
-  for (const e of brep.edges) edgeById.set(e.id, e);
+  const edgeById = indexById(brep.edges);
   const loopFace = new Map<string, string>();
   for (const l of brep.loops) loopFace.set(l.id, l.face);
   for (const ce of brep.coedges) {
@@ -455,34 +456,22 @@ export function checkOffsetBoundarySelfIntersection(curves: readonly Curve[], to
 
 export function buildFaceAdjacency(brep: Brep): Map<string, Set<string>> {
   const adj = new Map<string, Set<string>>();
-  const loopMap = indexById(brep.loops);
-  const coedgeMap = indexById(brep.coedges);
-  const edgeMap = indexById(brep.edges);
+  const { loops: loopMap, coedges: coedgeMap, edges: edgeMap } = brepEdgeMaps(brep);
   const facesByEdge = new Map<string, Set<string>>();
   const facesByVertex = new Map<string, Set<string>>();
 
   const addIncident = (map: Map<string, Set<string>>, key: string, faceId: string) => {
-    let set = map.get(key);
-    if (!set) { set = new Set(); map.set(key, set); }
-    set.add(faceId);
+    addToMapSet(map, key, faceId);
   };
 
   for (const f of brep.faces) {
     adj.set(f.id, new Set());
-    for (const lid of f.loops) {
-      const lp = loopMap.get(lid);
-      if (!lp) continue;
-      for (const cid of lp.coedges) {
-        const ce = coedgeMap.get(cid);
-        if (!ce) continue;
-        addIncident(facesByEdge, ce.edge, f.id);
+    forEachFaceCoedge(f, loopMap, coedgeMap, ce => { addIncident(facesByEdge, ce.edge, f.id);
         const ed = edgeMap.get(ce.edge);
         if (ed) {
           addIncident(facesByVertex, ed.vertices[0], f.id);
           addIncident(facesByVertex, ed.vertices[1], f.id);
-        }
-      }
-    }
+        } });
   }
 
   const linkGroup = (group: Set<string>) => {

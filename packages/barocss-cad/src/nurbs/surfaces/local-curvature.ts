@@ -2,6 +2,7 @@ import { evaluateCurveD2, evaluateSurfaceD2 } from '../../core/second-derivative
 import type { CurveD2Result, SurfaceD2Result } from '../../core/second-derivatives.js';
 import type { Curve, Surface, Point } from '../../types.js';
 import { KernelError } from '../../core/barocss-error.js';
+import { makeCheckedArithmetic } from '../../core/kernel-ssot-utils.js';
 
 export const NativeCurvatureDiagnosticCode = Object.freeze({
   DERIVATIVE: 'DERIVATIVE', REGULARITY: 'REGULARITY', ARITHMETIC: 'ARITHMETIC',
@@ -45,21 +46,7 @@ function derivative<T>(evaluate: () => T): T {
     throw new NativeCurvatureError(CODE.DERIVATIVE, 'Native D2 evaluation failed', cause);
   }
 }
-function finite(value: number): number {
-  check(Number.isFinite(value), CODE.ARITHMETIC, 'Finite arithmetic range exceeded');
-  return value;
-}
-function product(a: number, b: number): number {
-  const result = finite(a * b);
-  check(a === 0 || b === 0 || result !== 0, CODE.ARITHMETIC, 'Nonzero product is not representable');
-  return result;
-}
-function quotient(a: number, b: number): number {
-  check(Number.isFinite(b) && b !== 0, CODE.ARITHMETIC, 'A finite nonzero denominator is required');
-  const result = finite(a / b);
-  check(a === 0 || result !== 0, CODE.ARITHMETIC, 'Nonzero quotient is not representable');
-  return result;
-}
+const { finite, product, quotient } = makeCheckedArithmetic(detail => { throw new NativeCurvatureError(CODE.ARITHMETIC, detail); });
 function dot(a: Point, b: Point): number {
   return finite(finite(product(a[0], b[0]) + product(a[1], b[1])) + product(a[2], b[2]));
 }
