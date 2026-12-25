@@ -692,3 +692,111 @@ test('#5388: 3-section heterogeneous loft (40x40 -> Ø24 -> 16x16) shells cleanl
     assert.throws(() => regionShell(brep, badT, new Set(['loft1.top']), 'sh_bad'), err => err instanceof BrepError);
   }
 });
+
+test('#5488: both-ends-open shelled loft (60x40 rect <-> Ø30 circle) emits surviving-face TNP edge names and never throws false no-edge-named on rim fillets', () => {
+  const baseFeatures = [
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] },
+    { id: 'sk2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15 },
+    { id: 'loft1', kind: 'loft', sections: [{ sketch: 'sk1', z: 0 }, { sketch: 'sk2', z: 50 }] },
+    { id: 'shell1', kind: 'shell', target: 'loft1', thickness: 2, open: ['loft1.bottom', 'loft1.top'] },
+  ];
+
+  const sh = evalLast(baseFeatures);
+  assert.equal(checkBrep(sh, { strict: true }).valid, true);
+  const shVol = brepMassProperties(sh, 1).volume;
+  assert.ok(shVol > 14000 && shVol < 14500, `unexpected shelled loft volume ${shVol}`);
+
+  // Pillar 1: every edge must carry a unique surviving-face canonical TNP name (a|b) matching its exact 2 incident faces.
+  const faceById = new Map(sh.faces.map(f => [f.id, f]));
+  const loopById = new Map(sh.loops.map(l => [l.id, l]));
+  const edgeNames = sh.edges.map(e => e.name);
+  assert.equal(edgeNames.filter(n => typeof n === 'string' && n.length > 0).length, sh.edges.length, 'every shelled loft edge must be named');
+  assert.equal(new Set(edgeNames).size, sh.edges.length, 'all shelled loft edge names must be unique');
+  for (const e of sh.edges) {
+    assert.ok(!e.name.includes('loft1.bottom') && !e.name.includes('loft1.top'),
+      `edge ${e.name} must not reference removed open cap face`);
+    const incident = sh.coedges
+      .filter(c => c.edge === e.id)
+      .map(c => faceById.get(loopById.get(c.loop).face)?.name)
+      .filter(Boolean)
+      .sort();
+    assert.equal(incident.length, 2, `edge ${e.name} must have 2 incident faces`);
+    const baseName = e.name.replace(/#\d+$/, '');
+    assert.equal(baseName, incident.join('|'), `edge ${e.name} must match incident faces ${incident.join('|')}`);
+  }
+
+  // Exact 4 outer bottom rim edges + 4 inner bottom rim edges exist under surviving face names.
+  const expectedOuterBot = [0, 1, 2, 3].map(i => `loft1.side${i}|shell1.open.bottom`);
+  const expectedInnerBot = [0, 1, 2, 3].map(i => `shell1.in.s0.side${i}|shell1.open.bottom`);
+  for (const nm of [...expectedOuterBot, ...expectedInnerBot]) {
+    assert.ok(edgeNames.includes(nm), `missing expected surviving bottom rim edge ${nm}`);
+  }
+
+  // Pillar 4 & 5: filleting outer or inner bottom rim edges at R=0.5, 1, 2 must NEVER throw false SELECTION / "no edge named".
+  for (const radius of [0.5, 1, 2]) {
+    assert.throws(
+      () => evalLast([...baseFeatures, { id: 'fil1', kind: 'fillet', target: 'shell1', edges: [expectedOuterBot[0]], radius }]),
+      err => {
+        assert.doesNotMatch(err.message, /no edge named/i);
+        assert.match(err.message, /CONTACT_LEAVES_FACE/);
+        return true;
+      },
+    );
+    assert.throws(
+      () => evalLast([...baseFeatures, { id: 'fil1', kind: 'fillet', target: 'shell1', edges: [expectedInnerBot[0]], radius }]),
+      err => {
+        assert.doesNotMatch(err.message, /no edge named/i);
+        return true;
+      },
+    );
+  }
+
+  // Filleting outer longitudinal side edge succeeds cleanly with strict B-Rep validity and monotone volume reduction.
+  const fil05 = evalLast([...baseFeatures, { id: 'fil05', kind: 'fillet', target: 'shell1', edges: ['loft1.side0|loft1.side1'], radius: 0.5 }]);
+  const fil10 = evalLast([...baseFeatures, { id: 'fil10', kind: 'fillet', target: 'shell1', edges: ['loft1.side0|loft1.side1'], radius: 1.0 }]);
+  assert.equal(checkBrep(fil05, { strict: true }).valid, true);
+  assert.equal(checkBrep(fil10, { strict: true }).valid, true);
+  const v05 = brepMassProperties(fil05, 1).volume;
+  const v10 = brepMassProperties(fil10, 1).volume;
+  assert.ok(v10 < v05 && v05 < shVol, `expected monotone fillet volume reduction: ${v10} < ${v05} < ${shVol}`);
+
+  // Also verify closed shell on the same rect->circle loft (stacked-loft-shell closed branch) and
+  // 2-section circle->circle loft both yield 100% unique surviving-face edge names.
+  const closedRc = evalLast([
+    baseFeatures[0], baseFeatures[1], baseFeatures[2],
+    { id: 'shell_closed', kind: 'shell', target: 'loft1', thickness: 2, open: [] },
+  ]);
+  assert.equal(checkBrep(closedRc, { strict: true }).valid, true);
+  assert.equal(closedRc.shells.length, 2);
+  const closedFaceSet = new Set(closedRc.faces.map(f => f.name));
+  const closedEdgeNames = closedRc.edges.map(e => e.name);
+  assert.equal(closedEdgeNames.filter(n => typeof n === 'string' && n.length > 0).length, closedRc.edges.length);
+  assert.equal(new Set(closedEdgeNames).size, closedRc.edges.length);
+  for (const nm of closedEdgeNames) {
+    for (const part of nm.replace(/#\d+$/, '').split('|')) {
+      assert.ok(closedFaceSet.has(part), `closed shell edge ${nm} references missing face ${part}`);
+    }
+  }
+
+  const circle = r => [
+    { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' },
+  ];
+  const { brep: cone } = loftSolid({
+    id: 'c2', name: 'c2',
+    sections: [{ profile: circle(20), z: 0 }, { profile: circle(12), z: 40 }],
+  });
+  for (const openSet of [new Set(['c2.bottom', 'c2.top']), new Set()]) {
+    const csh = regionShell(cone, 2, openSet, 'csh');
+    assert.equal(checkBrep(csh, { strict: true }).valid, true);
+    const faceSet = new Set(csh.faces.map(f => f.name));
+    const names = csh.edges.map(e => e.name);
+    assert.equal(names.filter(n => typeof n === 'string' && n.length > 0).length, csh.edges.length);
+    assert.equal(new Set(names).size, csh.edges.length);
+    for (const nm of names) {
+      for (const part of nm.replace(/#\d+$/, '').split('|')) {
+        assert.ok(faceSet.has(part), `edge ${nm} references non-surviving face ${part}`);
+      }
+    }
+  }
+});

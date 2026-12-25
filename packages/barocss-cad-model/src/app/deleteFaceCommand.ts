@@ -31,9 +31,10 @@ function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
           !Number.isFinite(signature.size) || signature.size <= 0) return;
       return { parent, name, signature: toSig(signature) };
     }
-    // Compound solid chamfer face (e.g. Box + Chamfer + Hole): heal via generalized deleteFacesAndHeal (#5365).
+    // Compound solid chamfer face (e.g. Box + Chamfer + Hole, or Box + Fillet + Chamfer): heal via generalized deleteFacesAndHeal (#5365, #5471).
     const source = sourceNodeOfFace(ctx.doc.nodes, name);
-    if (source && source.index !== parent.node && source.node.kind === 'chamfer'
+    if (source && source.node.kind === 'chamfer'
+        && (source.index !== parent.node || source.node.edges.length === 1)
         && Number.isFinite(face.area) && face.area > 0) {
       return { parent, name, generalized: true as const,
         signature: toSig({ kind: 'plane', at: face.centroid, dir: face.normal, size: face.area }) };
@@ -48,9 +49,12 @@ function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
       signature: toSig({ kind: 'curved', at: face.centroid, dir: null, size: face.area, radius: face.radius }) };
   }
   const parentNode = ctx.doc.nodes[parent.node];
-  if (parentNode && parentNode.kind === 'fillet' && face.name && !/[+\0]/.test(face.name)) {
+  if (parentNode && parentNode.kind === 'fillet' && face.name && !/[+\0]/.test(face.name)
+      && Number.isFinite(face.area) && face.area > 0) {
     const filletPrefix = featureId(ctx.doc.nodes, parent.node) + '.';
-    if (face.name.startsWith(filletPrefix) && face.name !== filletPrefix + 'face') {
+    const isSingleEdgeFilletFace = face.name === filletPrefix + 'face'
+      && parentNode.edges.length === 1 && !parentNode.radii && !parentNode.section;
+    if (face.name.startsWith(filletPrefix) && (face.name !== filletPrefix + 'face' || isSingleEdgeFilletFace)) {
       return { parent, name: face.name, generalized: true as const,
         signature: toSig({ kind: 'curved', at: face.centroid, dir: null, size: face.area, radius: face.radius }) };
     }

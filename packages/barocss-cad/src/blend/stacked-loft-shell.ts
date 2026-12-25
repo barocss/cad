@@ -1,6 +1,6 @@
 // Direct topological offset shelling for stacked multi-section lofts (2+ sections, homogeneous or heterogeneous
 // profiles, convex or concave inter-span rings, open top/bottom/both or closed cavity) without 3D NURBS slab unions.
-import { BrepError, buildBrep, checkBrep, nurbsOf, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepInput, senseSign, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, nurbsOf, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepInput, senseSign, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
@@ -672,18 +672,46 @@ export function tryStackedLoftShell(
   }
 
   // 5. Assemble watertight B-Rep directly (no 3D NURBS Booleans!).
+  const innerEdgeName = (a: string, b: string, suffix = ''): string => `${[a, b].sort().join('|')}${suffix}`;
+  const remapOuterEdgeName = (name: string | undefined): string | undefined => {
+    if (!name || (!openBot && !openTop)) return name;
+    const suffixMatch = name.match(/(#\d+)$/);
+    const suffix = suffixMatch ? suffixMatch[1] : '';
+    const base = suffix ? name.slice(0, -suffix.length) : name;
+    const parts = base.split('|');
+    if (parts.length !== 2) return name;
+    let changed = false;
+    const mapped = parts.map(part => {
+      if (openBot && botFace.name && part === botFace.name) {
+        changed = true;
+        return `${id}.open.bottom`;
+      }
+      if (openTop && topFace.name && part === topFace.name) {
+        changed = true;
+        return `${id}.open.top`;
+      }
+      return part;
+    });
+    return changed ? `${mapped.sort().join('|')}${suffix}` : name;
+  };
   const innerVerts: { id: string; point: Point }[] = [];
-  const innerEdges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const innerEdges: { id: string; name: string; curve: Curve; vertices: [string, string] }[] = [];
   for (let k = 0; k <= K; k++) for (let i = 0; i < M; i++) innerVerts.push({ id: `${id}_iv_${k}_${i}`, point: V[k][i] });
   for (let k = 0; k <= K; k++) for (let i = 0; i < M; i++) {
     const iNext = (i + 1) % M;
     const S = k < K ? innerSurfs[k][i] : innerSurfs[K - 1][i];
     const c = isoCurve(S, 'u', k < K ? 0 : 1, `${id}_ir_${k}_${i}`);
-    innerEdges.push({ id: `${id}_ir_${k}_${i}`, curve: c, vertices: [`${id}_iv_${k}_${i}`, `${id}_iv_${k}_${iNext}`] });
+    const edgeName = k === 0
+      ? innerEdgeName(`${id}.in.s0.side${i}`, openBot ? `${id}.open.bottom` : `${id}.in.bottom`)
+      : k === K
+        ? innerEdgeName(`${id}.in.s${K - 1}.side${i}`, openTop ? `${id}.open.top` : `${id}.in.top`)
+        : innerEdgeName(`${id}.in.s${k - 1}.side${i}`, `${id}.in.s${k}.side${i}`);
+    innerEdges.push({ id: `${id}_ir_${k}_${i}`, name: edgeName, curve: c, vertices: [`${id}_iv_${k}_${i}`, `${id}_iv_${k}_${iNext}`] });
   }
   for (let k = 0; k < K; k++) for (let i = 0; i < M; i++) {
     const c = isoCurve(innerSurfs[k][i], 'v', 0, `${id}_il_${k}_${i}`);
-    innerEdges.push({ id: `${id}_il_${k}_${i}`, curve: c, vertices: [`${id}_iv_${k}_${i}`, `${id}_iv_${k + 1}_${i}`] });
+    const edgeName = innerEdgeName(`${id}.in.s${k}.side${(i + M - 1) % M}`, `${id}.in.s${k}.side${i}`, M <= 2 ? `#${i}` : '');
+    innerEdges.push({ id: `${id}_il_${k}_${i}`, name: edgeName, curve: c, vertices: [`${id}_iv_${k}_${i}`, `${id}_iv_${k + 1}_${i}`] });
   }
 
   const shiftedCapSurface = (cap: BrepFace, deltaAlongAxis: number, sid: string): Surface => {
@@ -745,7 +773,10 @@ export function tryStackedLoftShell(
   const loops = indexById(body.loops), coedges = indexById(body.coedges);
   const vertices = [...body.vertices.map(v => ({ id: v.id, point: v.point, tolerance: v.tolerance })), ...innerVerts];
   const edges = [
-    ...body.edges.map(e => ({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] as [string, string], tolerance: e.tolerance, ...(e.name ? { name: e.name } : {}) })),
+    ...body.edges.map(e => {
+      const remapped = remapOuterEdgeName(e.name);
+      return { id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] as [string, string], tolerance: e.tolerance, ...(remapped ? { name: remapped } : {}) };
+    }),
     ...innerEdges,
   ];
   const faces: BrepFaceInput[] = [];
