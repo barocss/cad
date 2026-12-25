@@ -145,3 +145,25 @@ test('DFM Oracle 6 — Unknown material ID throws descriptive RangeError instead
     (err) => err instanceof RangeError && /Unknown DFM material/.test(err.message),
   );
 });
+
+test('#5188 CNC_DEEP_POCKET detects 22:1 deep narrow slots along +Z, +X, and +Y pullDirections', () => {
+  // 50x50x50 block with 44 mm deep x 2x2 mm slot along +X (floor at x=6, opening at x=50)
+  const partX = part('deep-slot-x')
+    .box({ w: 50, d: 50, h: 50, x: 0, y: -25, z: -25 })
+    .subtract(t => t.box({ w: 46, d: 2, h: 2, x: 6, y: -1, z: -1 }));
+  const repX = analyzeDfm(partX, { process: 'cnc-3axis', pullDirection: [1, 0, 0], maxPocketAspect: 4.0 });
+  const deepX = repX.findings.filter(f => f.code === 'CNC_DEEP_POCKET');
+  assert.equal(deepX.length, 1, `expected 1 CNC_DEEP_POCKET along +X, got ${JSON.stringify(repX.findings)}`);
+  assert.equal(deepX[0].severity, 'error');
+  assert.ok(Math.abs(deepX[0].measured - 22) < 0.5, `expected measured aspect ~22, got ${deepX[0].measured}`);
+
+  // 50x50x50 block with 44 mm deep x 2x2 mm slot along +Y (floor at y=6, opening at y=50)
+  const partY = part('deep-slot-y')
+    .box({ w: 50, d: 50, h: 50, x: -25, y: 0, z: -25 })
+    .subtract(t => t.box({ w: 2, d: 46, h: 2, x: -1, y: 6, z: -1 }));
+  const repY = analyzeDfm(partY, { process: 'cnc-3axis', pullDirection: [0, 1, 0], maxPocketAspect: 4.0 });
+  const deepY = repY.findings.filter(f => f.code === 'CNC_DEEP_POCKET');
+  assert.equal(deepY.length, 1, `expected 1 CNC_DEEP_POCKET along +Y, got ${JSON.stringify(repY.findings)}`);
+  assert.equal(deepY[0].severity, 'error');
+  assert.ok(Math.abs(deepY[0].measured - 22) < 0.5, `expected measured aspect ~22, got ${deepY[0].measured}`);
+});

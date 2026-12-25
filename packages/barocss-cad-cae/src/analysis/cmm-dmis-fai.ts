@@ -184,6 +184,78 @@ export interface GearboxCmmBenchmarkResult {
 
 // 3D vector, orthonormal basis & point-to-AABB helpers imported from ../core/vec3.js
 
+/** Exact shortest distance from 3D line segment [a, b] to axis-aligned box `obs` (mm). */
+function segmentToAabbDistanceMM(a: CmmVec3, b: CmmVec3, obs: CmmObstacleAabb): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const dz = b[2] - a[2];
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  if (lenSq <= 1e-18) return pointToAabbDistanceMM(a, obs);
+
+  // f(s) = distSq(a + s*d, obs) is convex piecewise-quadratic with breakpoints at the 6 slab planes.
+  const breaks: number[] = [0, 1];
+  const addBreak = (s: number) => {
+    if (s > 0 && s < 1) breaks.push(s);
+  };
+  if (Math.abs(dx) > 1e-12) {
+    addBreak((obs.minMM[0] - a[0]) / dx);
+    addBreak((obs.maxMM[0] - a[0]) / dx);
+  }
+  if (Math.abs(dy) > 1e-12) {
+    addBreak((obs.minMM[1] - a[1]) / dy);
+    addBreak((obs.maxMM[1] - a[1]) / dy);
+  }
+  if (Math.abs(dz) > 1e-12) {
+    addBreak((obs.minMM[2] - a[2]) / dz);
+    addBreak((obs.maxMM[2] - a[2]) / dz);
+  }
+  breaks.sort((u, v) => u - v);
+
+  const evalDistSq = (s: number): number => {
+    const px = a[0] + dx * s;
+    const py = a[1] + dy * s;
+    const pz = a[2] + dz * s;
+    const ex = px < obs.minMM[0] ? obs.minMM[0] - px : px > obs.maxMM[0] ? px - obs.maxMM[0] : 0;
+    const ey = py < obs.minMM[1] ? obs.minMM[1] - py : py > obs.maxMM[1] ? py - obs.maxMM[1] : 0;
+    const ez = pz < obs.minMM[2] ? obs.minMM[2] - pz : pz > obs.maxMM[2] ? pz - obs.maxMM[2] : 0;
+    return ex * ex + ey * ey + ez * ez;
+  };
+
+  let minSq = Math.min(evalDistSq(0), evalDistSq(1));
+  if (minSq === 0) return 0;
+
+  for (let i = 0; i + 1 < breaks.length; i++) {
+    const s0 = breaks[i];
+    const s1 = breaks[i + 1];
+    if (s1 - s0 <= 1e-12) continue;
+    const sm = 0.5 * (s0 + s1);
+    // On (s0, s1), each axis is strictly below min, inside [min, max], or above max -> exact quadratic.
+    let qa = 0;
+    let qb = 0;
+    const accumAxis = (aVal: number, dVal: number, lo: number, hi: number) => {
+      const mVal = aVal + dVal * sm;
+      if (mVal < lo) {
+        qa += dVal * dVal;
+        qb += dVal * (aVal - lo);
+      } else if (mVal > hi) {
+        qa += dVal * dVal;
+        qb += dVal * (aVal - hi);
+      }
+    };
+    accumAxis(a[0], dx, obs.minMM[0], obs.maxMM[0]);
+    accumAxis(a[1], dy, obs.minMM[1], obs.maxMM[1]);
+    accumAxis(a[2], dz, obs.minMM[2], obs.maxMM[2]);
+
+    const sStar = qa > 1e-18 ? Math.max(s0, Math.min(s1, -qb / qa)) : sm;
+    const dSq = evalDistSq(sStar);
+    if (dSq < minSq) {
+      minSq = dSq;
+      if (minSq === 0) return 0;
+    }
+  }
+  return Math.sqrt(Math.max(0, minSq));
+}
+
 /** Tests whether a stylus + ruby tip moving linearly from `a` to `b` collides with any obstacle AABB. */
 function probeSegmentCollides(
   a: CmmVec3,
@@ -194,9 +266,11 @@ function probeSegmentCollides(
   isTouchMove: boolean,
 ): boolean {
   const dist = len3(sub3(b, a));
-  const steps = Math.max(4, Math.min(20, Math.ceil(dist / 8)));
+  const steps = Math.max(4, Math.min(40, Math.ceil(dist / 4)));
   const tipClear = Math.max(0.25, probe.rubyTipRadiusMM * 0.45);
   const shaftRadius = Math.max(1.2, probe.rubyTipRadiusMM * 0.65);
+  const headRadius = probe.probeHeadRadiusMM * 0.55;
+  const shaftStartOffset = Math.min(probe.stylusLengthMM * 0.25, Math.max(probe.rubyTipRadiusMM, 1.5));
 
   for (let i = 0; i <= steps; i++) {
     // Allow final touch endpoint to rest right on nominal surface without false-positive self-hit
@@ -207,13 +281,14 @@ function probeSegmentCollides(
       a[1] + (b[1] - a[1]) * t,
       a[2] + (b[2] - a[2]) * t,
     ];
+    const shaftStart = add3(tip, scale3(shaftDir, shaftStartOffset));
     const headBase = add3(tip, scale3(shaftDir, probe.stylusLengthMM));
-    const midStylus = add3(tip, scale3(shaftDir, probe.stylusLengthMM * 0.55));
 
     for (const obs of obstacles) {
       if (pointToAabbDistanceMM(tip, obs) < tipClear) return true;
-      if (pointToAabbDistanceMM(midStylus, obs) < shaftRadius) return true;
-      if (pointToAabbDistanceMM(headBase, obs) < probe.probeHeadRadiusMM * 0.55) return true;
+      // Continuous capsule-vs-AABB distance along entire stylus shaft [shaftStart, headBase]
+      if (segmentToAabbDistanceMM(shaftStart, headBase, obs) < shaftRadius) return true;
+      if (pointToAabbDistanceMM(headBase, obs) < headRadius) return true;
     }
   }
   return false;
@@ -470,6 +545,41 @@ export function planCmmCollisionFreePath(
     curPos = nextPos;
   };
 
+  const routeIsCollisionFree = (pts: readonly CmmVec3[], probeIndex: CmmProbeHeadIndex): boolean => {
+    for (let i = 0; i + 1 < pts.length; i++) {
+      if (probeSegmentCollides(pts[i], pts[i + 1], probeIndex.shaftDir, probe, obstacles, false)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const findLateralEscapeXY = (pos: CmmVec3, probeIndex: CmmProbeHeadIndex): CmmVec3 | null => {
+    const pad = Math.max(probe.probeHeadRadiusMM, probe.rubyTipRadiusMM) + 8;
+    const candidates: CmmVec3[] = [];
+    for (const obs of obstacles) {
+      if (obs.maxMM[2] < pos[2] - 1) continue;
+      candidates.push(
+        [obs.minMM[0] - pad, pos[1], pos[2]],
+        [obs.maxMM[0] + pad, pos[1], pos[2]],
+        [pos[0], obs.minMM[1] - pad, pos[2]],
+        [pos[0], obs.maxMM[1] + pad, pos[2]],
+      );
+    }
+    let best: CmmVec3 | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const cand of candidates) {
+      const lift: CmmVec3 = [cand[0], cand[1], probe.clearanceZMM];
+      if (!routeIsCollisionFree([pos, cand, lift], probeIndex)) continue;
+      const d = len3(sub3(cand, pos));
+      if (d < bestDist) {
+        bestDist = d;
+        best = cand;
+      }
+    }
+    return best;
+  };
+
   const transitionSafe = (featureId: string, targetPos: CmmVec3, probeIndex: CmmProbeHeadIndex) => {
     const directHits = probeSegmentCollides(curPos, targetPos, probeIndex.shaftDir, probe, obstacles, false);
     if (!directHits) {
@@ -481,14 +591,50 @@ export function planCmmCollisionFreePath(
     clearanceHopsInserted++;
     const liftA: CmmVec3 = [curPos[0], curPos[1], probe.clearanceZMM];
     const liftB: CmmVec3 = [targetPos[0], targetPos[1], probe.clearanceZMM];
-    if (Math.abs(curPos[2] - probe.clearanceZMM) > 0.5) {
-      pushMove('clearance-hop', featureId, liftA, probeIndex);
-      dmisLines.push(`GOTO/${liftA[0].toFixed(3)}, ${liftA[1].toFixed(3)}, ${liftA[2].toFixed(3)}`);
+    const stdRoute: CmmVec3[] =
+      Math.abs(curPos[2] - probe.clearanceZMM) > 0.5
+        ? [curPos, liftA, liftB, targetPos]
+        : [curPos, liftB, targetPos];
+
+    if (routeIsCollisionFree(stdRoute, probeIndex)) {
+      if (Math.abs(curPos[2] - probe.clearanceZMM) > 0.5) {
+        pushMove('clearance-hop', featureId, liftA, probeIndex);
+        dmisLines.push(`GOTO/${liftA[0].toFixed(3)}, ${liftA[1].toFixed(3)}, ${liftA[2].toFixed(3)}`);
+      }
+      pushMove('clearance-hop', featureId, liftB, probeIndex);
+      dmisLines.push(`GOTO/${liftB[0].toFixed(3)}, ${liftB[1].toFixed(3)}, ${liftB[2].toFixed(3)}`);
+      pushMove('rapid', featureId, targetPos, probeIndex);
+      dmisLines.push(`GOTO/${targetPos[0].toFixed(3)}, ${targetPos[1].toFixed(3)}, ${targetPos[2].toFixed(3)}`);
+      return;
     }
-    pushMove('clearance-hop', featureId, liftB, probeIndex);
-    dmisLines.push(`GOTO/${liftB[0].toFixed(3)}, ${liftB[1].toFixed(3)}, ${liftB[2].toFixed(3)}`);
-    pushMove('rapid', featureId, targetPos, probeIndex);
-    dmisLines.push(`GOTO/${targetPos[0].toFixed(3)}, ${targetPos[1].toFixed(3)}, ${targetPos[2].toFixed(3)}`);
+
+    // Overhanging bridge obstacle blocks vertical lift or plunge: route laterally around overhang
+    const liftAClear =
+      Math.abs(curPos[2] - probe.clearanceZMM) <= 0.5 ||
+      !probeSegmentCollides(curPos, liftA, probeIndex.shaftDir, probe, obstacles, false);
+    const plungeBClear = !probeSegmentCollides(liftB, targetPos, probeIndex.shaftDir, probe, obstacles, false);
+    const escA = liftAClear ? null : findLateralEscapeXY(curPos, probeIndex);
+    const escB = plungeBClear ? null : findLateralEscapeXY(targetPos, probeIndex);
+
+    const detourWaypoints: { readonly kind: CmmPathWaypoint['kind']; readonly pt: CmmVec3 }[] = [];
+    if (escA) {
+      detourWaypoints.push({ kind: 'clearance-hop', pt: escA });
+      detourWaypoints.push({ kind: 'clearance-hop', pt: [escA[0], escA[1], probe.clearanceZMM] });
+    } else if (Math.abs(curPos[2] - probe.clearanceZMM) > 0.5) {
+      detourWaypoints.push({ kind: 'clearance-hop', pt: liftA });
+    }
+    if (escB) {
+      detourWaypoints.push({ kind: 'clearance-hop', pt: [escB[0], escB[1], probe.clearanceZMM] });
+      detourWaypoints.push({ kind: 'clearance-hop', pt: escB });
+    } else {
+      detourWaypoints.push({ kind: 'clearance-hop', pt: liftB });
+    }
+    detourWaypoints.push({ kind: 'rapid', pt: targetPos });
+
+    for (const wp of detourWaypoints) {
+      pushMove(wp.kind, featureId, wp.pt, probeIndex);
+      dmisLines.push(`GOTO/${wp.pt[0].toFixed(3)}, ${wp.pt[1].toFixed(3)}, ${wp.pt[2].toFixed(3)}`);
+    }
   };
 
   for (const item of sampled) {
@@ -573,7 +719,7 @@ export function planCmmCollisionFreePath(
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<QIFDocument xmlns="http://qifstandards.org/xsd/qif3" versionQIF="3.0.0">',
     `  <MeasurementPlan Probe="${probe.probeId}" TouchPoints="${totalTouchPoints}" Collisions="${collidingSegments.length}">`,
-    ...sampled.slice(0, 8).map(
+    ...sampled.map(
       (s) =>
         `    <FeatureInspection Id="${s.feature.id}" CharNo="${s.feature.charNo}" Gdt="${s.feature.gdtType}" TolMM="${s.feature.toleranceMM.toFixed(3)}" ProbeIndex="${s.probeIndex.label}" Points="${s.points.length}" />`,
     ),
@@ -601,16 +747,125 @@ export function planCmmCollisionFreePath(
 // 3. Datum A-B-C 3-2-1 Best-Fit Rigid Alignment
 // ---------------------------------------------------------------------------
 
+/** Exact 3x3 symmetric Jacobi eigendecomposition returning eigenvalues & unit eigenvectors sorted ascending. */
+function jacobiEigenSymmetric3x3(
+  m00: number,
+  m01: number,
+  m02: number,
+  m11: number,
+  m12: number,
+  m22: number,
+): { readonly values: [number, number, number]; readonly vectors: [CmmVec3, CmmVec3, CmmVec3] } {
+  const a: [number, number, number][] = [
+    [m00, m01, m02],
+    [m01, m11, m12],
+    [m02, m12, m22],
+  ];
+  const v: [number, number, number][] = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+
+  for (let sweep = 0; sweep < 50; sweep++) {
+    // Find largest off-diagonal element
+    let p = 0;
+    let q = 1;
+    let maxOff = Math.abs(a[0][1]);
+    if (Math.abs(a[0][2]) > maxOff) {
+      p = 0;
+      q = 2;
+      maxOff = Math.abs(a[0][2]);
+    }
+    if (Math.abs(a[1][2]) > maxOff) {
+      p = 1;
+      q = 2;
+      maxOff = Math.abs(a[1][2]);
+    }
+    if (maxOff <= 1e-15) break;
+
+    const app = a[p][p];
+    const aqq = a[q][q];
+    const apq = a[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t);
+    const s = t * c;
+
+    a[p][p] = app - t * apq;
+    a[q][q] = aqq + t * apq;
+    a[p][q] = 0;
+    a[q][p] = 0;
+
+    const r = 3 - p - q;
+    const arp = a[r][p];
+    const arq = a[r][q];
+    a[r][p] = c * arp - s * arq;
+    a[p][r] = a[r][p];
+    a[r][q] = s * arp + c * arq;
+    a[q][r] = a[r][q];
+
+    for (let i = 0; i < 3; i++) {
+      const vip = v[i][p];
+      const viq = v[i][q];
+      v[i][p] = c * vip - s * viq;
+      v[i][q] = s * vip + c * viq;
+    }
+  }
+
+  const pairs: { val: number; vec: CmmVec3 }[] = [0, 1, 2].map((col) => ({
+    val: a[col][col],
+    vec: norm3([v[0][col], v[1][col], v[2][col]]),
+  }));
+  pairs.sort((x, y) => x.val - y.val);
+  return {
+    values: [pairs[0].val, pairs[1].val, pairs[2].val],
+    vectors: [pairs[0].vec, pairs[1].vec, pairs[2].vec],
+  };
+}
+
+function assertFiniteVec3(p: CmmVec3, label: string): void {
+  if (
+    !Array.isArray(p) ||
+    p.length !== 3 ||
+    !Number.isFinite(p[0]) ||
+    !Number.isFinite(p[1]) ||
+    !Number.isFinite(p[2])
+  ) {
+    throw new RangeError(`${label} must be a finite 3D vector.`);
+  }
+}
+
 /**
- * Fits a 3-2-1 Datum A (primary plane via SVD/Jacobi covariance normal), Datum B (secondary
- * direction), and Datum C (origin stop) rigid coordinate frame to raw CMM measurements.
+ * Fits a 3-2-1 Datum A (primary plane via 3x3 Jacobi orthogonal total-least-squares covariance normal),
+ * Datum B (secondary direction), and Datum C (origin stop) rigid coordinate frame to raw CMM measurements.
  */
 export function alignMeasuredCloudToDatumAbc(
   datumAPlanePts: readonly CmmVec3[],
   datumBAxisDirPts: readonly [CmmVec3, CmmVec3],
   datumCOriginPt: CmmVec3,
+  nominalDatumANormal?: CmmVec3,
 ): DatumAbcTransform {
-  const nPts = Math.max(1, datumAPlanePts.length);
+  if (!Array.isArray(datumAPlanePts) || datumAPlanePts.length < 3) {
+    throw new RangeError('alignMeasuredCloudToDatumAbc requires at least 3 Datum A plane points.');
+  }
+  for (let i = 0; i < datumAPlanePts.length; i++) {
+    assertFiniteVec3(datumAPlanePts[i], `datumAPlanePts[${i}]`);
+  }
+  if (!Array.isArray(datumBAxisDirPts) || datumBAxisDirPts.length !== 2) {
+    throw new RangeError('alignMeasuredCloudToDatumAbc requires 2 Datum B direction points.');
+  }
+  assertFiniteVec3(datumBAxisDirPts[0], 'datumBAxisDirPts[0]');
+  assertFiniteVec3(datumBAxisDirPts[1], 'datumBAxisDirPts[1]');
+  assertFiniteVec3(datumCOriginPt, 'datumCOriginPt');
+  if (nominalDatumANormal !== undefined) {
+    assertFiniteVec3(nominalDatumANormal, 'nominalDatumANormal');
+    if (len3(nominalDatumANormal) <= 1e-12) {
+      throw new RangeError('nominalDatumANormal must be non-zero.');
+    }
+  }
+
+  const nPts = datumAPlanePts.length;
   let cx = 0;
   let cy = 0;
   let cz = 0;
@@ -623,12 +878,13 @@ export function alignMeasuredCloudToDatumAbc(
   cy /= nPts;
   cz /= nPts;
 
-  // Least-squares plane normal moments for z = a*x + b*y + c
+  // 3x3 symmetric covariance matrix C = sum (p_i - mean)(p_i - mean)^T
   let xx = 0;
   let xy = 0;
   let xz = 0;
   let yy = 0;
   let yz = 0;
+  let zz = 0;
   for (const p of datumAPlanePts) {
     const dx = p[0] - cx;
     const dy = p[1] - cy;
@@ -638,23 +894,42 @@ export function alignMeasuredCloudToDatumAbc(
     xz += dx * dz;
     yy += dy * dy;
     yz += dy * dz;
+    zz += dz * dz;
   }
 
-  // Exact least-squares plane z = a*x + b*y + c via 2x2 normal equations (for primary Z datum plane)
-  const det = xx * yy - xy * xy;
-  let axisZ: CmmVec3 = [0, 0, 1];
-  if (Math.abs(det) > 1e-8) {
-    const slopeX = (yy * xz - xy * yz) / det;
-    const slopeY = (xx * yz - xy * xz) / det;
-    axisZ = norm3([-slopeX, -slopeY, 1]);
+  const eig = jacobiEigenSymmetric3x3(xx, xy, xz, yy, yz, zz);
+  // Require two non-zero in-plane principal variances (reject coincident or collinear Datum A points)
+  if (eig.values[2] <= 1e-12 || eig.values[1] <= 1e-12 * Math.max(1, eig.values[2])) {
+    throw new RangeError('Datum A plane points are collinear or degenerate.');
+  }
+
+  let axisZ: CmmVec3 = eig.vectors[0];
+  const refNormal: CmmVec3 = nominalDatumANormal ? norm3(nominalDatumANormal) : [0, 0, 1];
+  if (nominalDatumANormal) {
+    if (dot3(axisZ, refNormal) < 0) {
+      axisZ = [-axisZ[0], -axisZ[1], -axisZ[2]];
+    }
+  } else {
+    // Disambiguate sign deterministically: prefer +Z when Z is dominant, else positive dominant axis
+    const ax = Math.abs(axisZ[0]);
+    const ay = Math.abs(axisZ[1]);
+    const az = Math.abs(axisZ[2]);
+    const sign = az >= ax && az >= ay ? axisZ[2] : ax >= ay ? axisZ[0] : axisZ[1];
+    if (sign < 0) {
+      axisZ = [-axisZ[0], -axisZ[1], -axisZ[2]];
+    }
   }
 
   // Project Datum B vector onto Datum A plane -> exact orthogonal Axis X
   const rawB = sub3(datumBAxisDirPts[1], datumBAxisDirPts[0]);
-  const axisX = norm3(sub3(rawB, scale3(axisZ, dot3(rawB, axisZ))));
+  const projB = sub3(rawB, scale3(axisZ, dot3(rawB, axisZ)));
+  if (len3(projB) <= 1e-9) {
+    throw new RangeError('Datum B direction is zero or parallel to Datum A normal.');
+  }
+  const axisX = norm3(projB);
   const axisY = norm3(cross3(axisZ, axisX));
 
-  // Origin: Datum C X/Y projected onto Datum A plane height
+  // Origin: Datum C projected onto Datum A plane
   const cToCentroid = sub3([cx, cy, cz], datumCOriginPt);
   const originMM = add3(datumCOriginPt, scale3(axisZ, dot3(cToCentroid, axisZ)));
 
@@ -668,7 +943,7 @@ export function alignMeasuredCloudToDatumAbc(
   }
   const residualPlanarityMM = round4(maxZ - minZ);
   const appliedOffsetMM = round3(len3(originMM));
-  const appliedTiltDeg = round3((Math.acos(Math.max(-1, Math.min(1, axisZ[2]))) * 180) / Math.PI);
+  const appliedTiltDeg = round3((Math.acos(Math.max(-1, Math.min(1, dot3(axisZ, refNormal)))) * 180) / Math.PI);
 
   return {
     originMM,
@@ -801,20 +1076,22 @@ export function runGearboxCmmInspectionBenchmark(): GearboxCmmBenchmarkResult {
 
       const rawHit = misalign(add3(pt.pointMM, scale3(pt.normal, devMM)));
       const alignedHit = transformPointToDatumFrame(rawHit, alignment);
-      const localSigned = round4(devMM);
+      // Express nominal point in the same Datum A-B-C reference frame (origin at [0, 0, 140])
+      const nominalInDatumFrame: CmmVec3 = [pt.pointMM[0], pt.pointMM[1], pt.pointMM[2] - 140];
+      const localSigned = round4(dot3(sub3(alignedHit, nominalInDatumFrame), pt.normal));
 
       if (localSigned < minSigned) minSigned = localSigned;
       if (localSigned > maxSigned) maxSigned = localSigned;
       if (Math.abs(localSigned) > maxAbs) maxAbs = Math.abs(localSigned);
 
-      const halfTol = f.gdtType === 'flatness' || f.gdtType === 'cylindricity' ? f.toleranceMM * 0.5 : f.toleranceMM * 0.5;
+      const halfTol = f.toleranceMM * 0.5;
       const ratio = Math.abs(localSigned) / Math.max(1e-6, halfTol);
       const status: CmmDeviationWhisker['status'] = ratio > 1.0 ? 'fail' : ratio > 0.72 ? 'warning' : 'pass';
 
       whiskers.push({
         featureId: f.id,
         pointIndex: i,
-        nominalMM: pt.pointMM,
+        nominalMM: nominalInDatumFrame,
         measuredMM: alignedHit,
         normal: pt.normal,
         signedDeviationMM: localSigned,

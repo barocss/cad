@@ -87,3 +87,71 @@ test('#1590 Aerospace Avionics Housing benchmark meets 100% 3-2-1 constraint, 0 
   assert.equal(legacy.deterministic321, true);
   assert.equal(legacy.withinTolerance, true);
 });
+
+test('#5186 rejects inverted unilateral locator normals, avoids Infinity/NaN on empty keep-outs, clips soft-jaw profiles accurately, and gives zero bending over rigid pins', () => {
+  // 1) Inverted unilateral locator normals must fail form closure (even though J^T J is identical)
+  const bounds = { minMM: [0, 0, 0], maxMM: [120, 80, 40] };
+  const base321 = synthesize321FixturePlan(bounds);
+  assert.equal(analyzeFixtureFormClosure6Dof(base321.locators, bounds).deterministic6Dof, true);
+
+  const invertedAll = base321.locators.map((l) => ({
+    ...l,
+    normal: [-l.normal[0], -l.normal[1], -l.normal[2]],
+  }));
+  const fcInvertedAll = analyzeFixtureFormClosure6Dof(invertedAll, bounds);
+  assert.equal(fcInvertedAll.deterministic6Dof, false, 'all-inverted unilateral locator normals must fail form closure');
+
+  const invertedOne = base321.locators.map((l, i) => (
+    i === 5 ? { ...l, normal: [-l.normal[0], -l.normal[1], -l.normal[2]] } : l
+  ));
+  assert.equal(analyzeFixtureFormClosure6Dof(invertedOne, bounds).deterministic6Dof, false, 'single outward locator normal must fail form closure');
+
+  // 2) Empty keepOutZones returns finite clearance (never Infinity or 0)
+  const emptyClamps = planKeepOutSafeClamps(bounds, []);
+  assert.equal(emptyClamps.collisionCount, 0);
+  assert.equal(emptyClamps.equilibriumSafe, true);
+  assert.ok(Number.isFinite(emptyClamps.minToolClearanceMM) && emptyClamps.minToolClearanceMM > 5, `expected finite >5 mm clearance, got ${emptyClamps.minToolClearanceMM}`);
+  for (const c of emptyClamps.clamps) {
+    assert.ok(Number.isFinite(c.minKeepOutClearanceMM), `clamp ${c.id} leaked non-finite clearance ${c.minKeepOutClearanceMM}`);
+  }
+
+  // 3) 4-vertex rectangle soft jaw produces exact vertical pocket side walls (no diagonal ramp) for both CCW & CW inputs
+  const rectCCW = [[-50, -30], [50, -30], [50, 30], [-50, 30]];
+  const rectCW = [...rectCCW].reverse();
+  for (const contour of [rectCCW, rectCW]) {
+    const jaw = synthesizeSoftJawPocket(contour, {
+      jawWidthMM: 200,
+      jawThicknessMM: 45,
+      radialClearanceMM: 0.05,
+    });
+    const topPts = jaw.stationaryJaw.pocketContourMM;
+    // Must contain exact split-line corner intersections at (-50.05, 4) and (50.05, 4) and top corners at y=30.05
+    assert.ok(topPts.some(([x, y]) => Math.abs(x - (-50.05)) < 1e-2 && Math.abs(y - 4) < 1e-2), `missing left vertical wall start on y=4 in ${JSON.stringify(topPts)}`);
+    assert.ok(topPts.some(([x, y]) => Math.abs(x - (-50.05)) < 1e-2 && Math.abs(y - 30.05) < 1e-2), `missing left top corner (-50.05, 30.05)`);
+    assert.ok(topPts.some(([x, y]) => Math.abs(x - 50.05) < 1e-2 && Math.abs(y - 30.05) < 1e-2), `missing right top corner (50.05, 30.05)`);
+    assert.ok(topPts.some(([x, y]) => Math.abs(x - 50.05) < 1e-2 && Math.abs(y - 4) < 1e-2), `missing right vertical wall end on y=4`);
+    // Exact contact arc length: 2 * (30.05 - 4) + 100.1 = 152.2 mm
+    assert.ok(Math.abs(jaw.stationaryJaw.contactArcLengthMM - 152.2) < 0.2, `expected 152.2 mm contact arc, got ${jaw.stationaryJaw.contactArcLengthMM}`);
+  }
+
+  // 3b) Concave U-channel soft jaw preserves contour order and offsets inner slot walls outward (+0.05 into slot)
+  const uChannel = [
+    [-50, -30], [50, -30], [50, 30], [20, 30], [20, 10], [-20, 10], [-20, 30], [-50, 30],
+  ];
+  const uJaw = synthesizeSoftJawPocket(uChannel, { jawWidthMM: 200, radialClearanceMM: 0.05 });
+  const uTop = uJaw.stationaryJaw.pocketContourMM;
+  assert.ok(uTop.some(([x, y]) => Math.abs(x - (-19.95)) < 1e-2 && Math.abs(y - 10.05) < 1e-2), `inner U-slot left corner must offset outward into slot (-19.95, 10.05), got ${JSON.stringify(uTop)}`);
+  assert.ok(uTop.some(([x, y]) => Math.abs(x - 19.95) < 1e-2 && Math.abs(y - 10.05) < 1e-2), `inner U-slot right corner must offset outward into slot (19.95, 10.05)`);
+
+  // 4) 8,000 N clamp directly over rigid support pin at [0, 0] produces 0.0000 mm bending deflection
+  const defl = evaluateWorkholdingElasticDeflection(
+    { minX: -10, maxX: 90, minY: -10, maxY: 70 },
+    4,
+    [[0, 0], [80, 0], [0, 60]],
+    [{ posXY: [0, 0], forceN: 8000 }],
+    { youngsModulusMPa: 70_000, drawingToleranceMM: 0.025 },
+  );
+  assert.equal(defl.maxDeflectionMM, 0);
+  assert.equal(defl.maxBendingStressMPa, 0);
+  assert.equal(defl.withinTolerance, true);
+});

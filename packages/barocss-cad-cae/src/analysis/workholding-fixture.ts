@@ -200,12 +200,28 @@ export function analyzeFixtureFormClosure6Dof(
     ) * 0.5,
   );
 
-  // Build 6×6 Gram matrix G = J^T J where each locator contributes a 6-wrench row
+  // Build 6×6 Gram matrix G = J^T J and verify unilateral inward locator orientation.
+  // Because (-J)^T(-J) = J^T J is sign-blind, every unilateral support pin must also push
+  // inward toward the workpiece interior (dot(centroid - p_i, n_i) > 0) with a non-zero normal.
   const G: number[][] = Array.from({ length: 6 }, () => new Array<number>(6).fill(0));
+  let unilateralOrientationValid = locators.length >= 6;
   for (const loc of locators) {
+    const nLen = Math.hypot(loc.normal[0], loc.normal[1], loc.normal[2]);
+    if (!Number.isFinite(nLen) || nLen <= 1e-6) {
+      unilateralOrientationValid = false;
+      continue;
+    }
+    const nx = loc.normal[0] / nLen;
+    const ny = loc.normal[1] / nLen;
+    const nz = loc.normal[2] / nLen;
     const r = sub3(loc.positionMM, centroid);
-    const m = cross3([r[0] / lChar, r[1] / lChar, r[2] / lChar], loc.normal);
-    const w = [loc.normal[0], loc.normal[1], loc.normal[2], m[0], m[1], m[2]];
+    // Inward vector from contact point toward workpiece centroid is -r = centroid - p_i
+    const inwardDot = -r[0] * nx - r[1] * ny - r[2] * nz;
+    if (!Number.isFinite(inwardDot) || inwardDot <= 1e-6 * lChar) {
+      unilateralOrientationValid = false;
+    }
+    const m = cross3([r[0] / lChar, r[1] / lChar, r[2] / lChar], [nx, ny, nz]);
+    const w = [nx, ny, nz, m[0], m[1], m[2]];
     for (let i = 0; i < 6; i++) {
       for (let j = 0; j < 6; j++) {
         G[i][j] += w[i] * w[j];
@@ -230,7 +246,12 @@ export function analyzeFixtureFormClosure6Dof(
   }
 
   return {
-    deterministic6Dof: rank === 6 && locators.length >= 6 && Number.isFinite(conditionNumber) && conditionNumber < 80,
+    deterministic6Dof:
+      unilateralOrientationValid &&
+      rank === 6 &&
+      locators.length >= 6 &&
+      Number.isFinite(conditionNumber) &&
+      conditionNumber < 80,
     matrixRank: rank,
     determinantAbs: round4(detAbs),
     conditionNumber: Number.isFinite(conditionNumber) ? round3(conditionNumber) : 9999,
@@ -276,6 +297,9 @@ export function planKeepOutSafeClamps(
     candidates.push({ pos: [x0 + (x1 - x0) * frac, y1 - 8, z1], side: 'N' });
   }
 
+  // Finite upper bound used when keepOutZones is empty (never leak Infinity / NaN)
+  const partDiagMM = Math.max(marginMM, round3(Math.hypot(x1 - x0, y1 - y0, z1 - z0)));
+
   // Filter candidates for strict CAM keep-out clearance
   const safeCandidates: {
     readonly pos: FixVec3;
@@ -290,22 +314,30 @@ export function planKeepOutSafeClamps(
       minMM: [cand.pos[0] - padHalf, cand.pos[1] - padHalf, z1] as FixVec3,
       maxMM: [cand.pos[0] + padHalf, cand.pos[1] + padHalf, z1 + 14] as FixVec3,
     };
-    let minClear = Number.POSITIVE_INFINITY;
+    let minClear = keepOutZones.length === 0 ? partDiagMM : Number.POSITIVE_INFINITY;
     for (const kz of keepOutZones) {
       const d = aabbDistanceMM(padBounds, kz);
       if (d < minClear) minClear = d;
     }
+    if (!Number.isFinite(minClear)) minClear = partDiagMM;
     if (minClear >= marginMM) {
       safeCandidates.push({ pos: cand.pos, side: cand.side, padBounds, minClear });
     }
   }
+
+  const cmpClearDesc = (a: number, b: number): number => {
+    if (a === b) return 0;
+    if (!Number.isFinite(a)) return -1;
+    if (!Number.isFinite(b)) return 1;
+    return b - a;
+  };
 
   // Greedily pick well-spaced clamps maximizing spatial spread & clearance
   const chosen: typeof safeCandidates = [];
   const usedSides = new Set<string>();
   // First pass: one best-clearance clamp per side
   for (const side of ['W', 'E', 'S', 'N']) {
-    const bySide = safeCandidates.filter((c) => c.side === side).sort((a, b) => b.minClear - a.minClear);
+    const bySide = safeCandidates.filter((c) => c.side === side).sort((a, b) => cmpClearDesc(a.minClear, b.minClear));
     if (bySide.length > 0 && chosen.length < targetCount) {
       chosen.push(bySide[0]);
       usedSides.add(side);
@@ -385,11 +417,34 @@ export function synthesizeSoftJawPocket(
   } = {},
 ): SoftJawSynthesisResult {
   const t0 = performance.now();
+  if (!Array.isArray(workpieceContourMM) || workpieceContourMM.length < 3) {
+    throw new RangeError('synthesizeSoftJawPocket requires a workpieceContourMM polygon with at least 3 vertices.');
+  }
+  for (let i = 0; i < workpieceContourMM.length; i++) {
+    const p = workpieceContourMM[i];
+    if (!Array.isArray(p) || p.length !== 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+      throw new RangeError(`workpieceContourMM[${i}] must be a finite 2D point.`);
+    }
+  }
+
+  // Normalize winding to CCW via signed shoelace area
+  let signedArea2 = 0;
+  for (let i = 0; i < workpieceContourMM.length; i++) {
+    const a = workpieceContourMM[i];
+    const b = workpieceContourMM[(i + 1) % workpieceContourMM.length];
+    signedArea2 += a[0] * b[1] - b[0] * a[1];
+  }
+  if (Math.abs(signedArea2) <= 1e-9) {
+    throw new RangeError('synthesizeSoftJawPocket requires a non-degenerate workpiece contour with non-zero area.');
+  }
+  const ccwContour: FixVec2[] =
+    signedArea2 > 0 ? [...workpieceContourMM] : [...workpieceContourMM].reverse();
+
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
-  for (const [x, y] of workpieceContourMM) {
+  for (const [x, y] of ccwContour) {
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
@@ -400,38 +455,135 @@ export function synthesizeSoftJawPocket(
   const jawThick = options.jawThicknessMM ?? 48;
   const jawHeight = options.jawHeightMM ?? 45;
   const stepDepth = options.pocketStepDepthMM ?? 10.0;
-  const clearance = options.radialClearanceMM ?? 0.05;
+  const clearance = Math.max(0, options.radialClearanceMM ?? 0.05);
   const reliefR = options.cornerReliefRadiusMM ?? 3.0;
   const gripForceN = options.viseGripForceN ?? 12_000;
 
   const cx = (minX + maxX) * 0.5;
   const jx0 = round3(cx - jawWidth * 0.5);
   const jx1 = round3(cx + jawWidth * 0.5);
-  const jawGapHalf = 4.0; // 8 mm jaw closing stroke gap along Y = midY
+  const jawGapHalf = Math.min(4.0, (maxY - minY) * 0.2);
 
-  // Offset contour outward by radialClearanceMM from centroid
-  const offsetContour: FixVec2[] = workpieceContourMM.map(([x, y]) => {
-    const dx = x - cx;
-    const dy = y - midY;
-    const l = Math.hypot(dx, dy) || 1;
-    return [round3(x + (dx / l) * clearance), round3(y + (dy / l) * clearance)];
+  // Exact mitered outward edge-normal offset (+clearance) on CCW polygon (handles convex & concave U-slots)
+  const nVerts = ccwContour.length;
+  const edgeNormals: FixVec2[] = [];
+  for (let i = 0; i < nVerts; i++) {
+    const a = ccwContour[i];
+    const b = ccwContour[(i + 1) % nVerts];
+    const ex = b[0] - a[0];
+    const ey = b[1] - a[1];
+    const len = Math.hypot(ex, ey) || 1;
+    // Outward right-hand normal of CCW edge (ex, ey) is (ey, -ex) / len
+    edgeNormals.push([ey / len, -ex / len]);
+  }
+  const offsetContour: FixVec2[] = ccwContour.map((pt, i) => {
+    const nPrev = edgeNormals[(i + nVerts - 1) % nVerts];
+    const nCurr = edgeNormals[i];
+    const denom = 1 + nPrev[0] * nCurr[0] + nPrev[1] * nCurr[1];
+    const scale = denom > 0.25 ? clearance / denom : clearance / 0.25;
+    return [
+      round3(pt[0] + (nPrev[0] + nCurr[0]) * scale),
+      round3(pt[1] + (nPrev[1] + nCurr[1]) * scale),
+    ];
   });
+
+  // Exact Sutherland-Hodgman half-plane polygon clipping against y >= ySplit (top) or y <= ySplit (bottom)
+  const clipHalfPlaneY = (poly: readonly FixVec2[], ySplit: number, keepAbove: boolean): FixVec2[] => {
+    const inside = (p: FixVec2): boolean => (keepAbove ? p[1] >= ySplit - 1e-9 : p[1] <= ySplit + 1e-9);
+    const intersect = (a: FixVec2, b: FixVec2): FixVec2 => {
+      const dy = b[1] - a[1];
+      if (Math.abs(dy) <= 1e-12) return [round3(a[0]), round3(ySplit)];
+      const t = (ySplit - a[1]) / dy;
+      return [round3(a[0] + t * (b[0] - a[0])), round3(ySplit)];
+    };
+    const out: FixVec2[] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const aIn = inside(a);
+      const bIn = inside(b);
+      if (aIn && bIn) {
+        out.push(b);
+      } else if (aIn && !bIn) {
+        out.push(intersect(a, b));
+      } else if (!aIn && bIn) {
+        out.push(intersect(a, b));
+        out.push(b);
+      }
+    }
+    // Deduplicate consecutive coincident vertices
+    const cleaned: FixVec2[] = [];
+    for (const p of out) {
+      const prev = cleaned[cleaned.length - 1];
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-6) {
+        cleaned.push(p);
+      }
+    }
+    if (
+      cleaned.length > 1 &&
+      Math.hypot(cleaned[0][0] - cleaned[cleaned.length - 1][0], cleaned[0][1] - cleaned[cleaned.length - 1][1]) <= 1e-6
+    ) {
+      cleaned.pop();
+    }
+    return cleaned;
+  };
 
   // Extract stationary jaw pocket (+Y half: y >= midY + jawGapHalf) and movable jaw pocket (-Y half: y <= midY - jawGapHalf)
   const buildJaw = (isTop: boolean): SoftJawProfile => {
-    const ySplit = isTop ? midY + jawGapHalf : midY - jawGapHalf;
-    const yBack = isTop ? maxY + jawThick * 0.65 : minY - jawThick * 0.65;
-    const halfPts = offsetContour
-      .filter(([, y]) => (isTop ? y >= ySplit - 1 : y <= ySplit + 1))
-      .sort((a, b) => (isTop ? a[0] - b[0] : b[0] - a[0]));
+    const ySplit = round3(isTop ? midY + jawGapHalf : midY - jawGapHalf);
+    const yBack = round3(isTop ? maxY + jawThick * 0.65 : minY - jawThick * 0.65);
+    const clipped = clipHalfPlaneY(offsetContour, ySplit, isTop);
+
+    // Extract open workpiece-contact chains by splitting the clipped CCW boundary at y = ySplit chords.
+    // Reversing each CCW contact chain walks left-to-right (isTop) or right-to-left (!isTop) without X-sorting.
+    const onSplit = (p: FixVec2): boolean => Math.abs(p[1] - ySplit) <= 1e-3;
+    const chains: FixVec2[][] = [];
+    if (clipped.length >= 2) {
+      const chordIndices: number[] = [];
+      for (let i = 0; i < clipped.length; i++) {
+        const a = clipped[i];
+        const b = clipped[(i + 1) % clipped.length];
+        if (onSplit(a) && onSplit(b)) {
+          chordIndices.push(i);
+        }
+      }
+      if (chordIndices.length > 0) {
+        for (let ci = 0; ci < chordIndices.length; ci++) {
+          const startIdx = (chordIndices[ci] + 1) % clipped.length;
+          const endIdx = chordIndices[(ci + 1) % chordIndices.length];
+          const chain: FixVec2[] = [];
+          let idx = startIdx;
+          for (let guard = 0; guard <= clipped.length; guard++) {
+            chain.push(clipped[idx]);
+            if (idx === endIdx) break;
+            idx = (idx + 1) % clipped.length;
+          }
+          if (chain.length >= 2) {
+            chain.reverse();
+            chains.push(chain);
+          }
+        }
+        // Order multiple disconnected prongs along the jaw split line (left-to-right for top, right-to-left for bottom)
+        chains.sort((c1, c2) => (isTop ? c1[0][0] - c2[0][0] : c2[0][0] - c1[0][0]));
+      } else {
+        chains.push([...clipped].reverse());
+      }
+    }
 
     let arcLen = 0;
-    for (let i = 1; i < halfPts.length; i++) {
-      arcLen += Math.hypot(halfPts[i][0] - halfPts[i - 1][0], halfPts[i][1] - halfPts[i - 1][1]);
+    const pocketPoints: FixVec2[] = [];
+    for (const chain of chains) {
+      for (let i = 1; i < chain.length; i++) {
+        arcLen += Math.hypot(chain[i][0] - chain[i - 1][0], chain[i][1] - chain[i - 1][1]);
+      }
+      for (const p of chain) {
+        pocketPoints.push(p);
+      }
     }
+
     const pocketContour: FixVec2[] = isTop
-      ? [[jx0, ySplit], ...halfPts, [jx1, ySplit], [jx1, yBack], [jx0, yBack]]
-      : [[jx1, ySplit], ...halfPts, [jx0, ySplit], [jx0, yBack], [jx1, yBack]];
+      ? [[jx0, ySplit], ...pocketPoints, [jx1, ySplit], [jx1, yBack], [jx0, yBack]]
+      : [[jx1, ySplit], ...pocketPoints, [jx0, ySplit], [jx0, yBack], [jx1, yBack]];
 
     return {
       jawId: isTop ? 'stationary-jaw' : 'movable-jaw',
@@ -525,8 +677,10 @@ export function evaluateWorkholdingElasticDeflection(
           const d = Math.hypot(load.posXY[0] - s[0], load.posXY[1] - s[1]);
           if (d < dLoadSup) dLoadSup = d;
         }
+        // Zero bending deflection when load reacts directly over a rigid support pin (dLoadSup -> 0)
+        const spanEff = Number.isFinite(dLoadSup) ? dLoadSup : Math.min(spanX, spanY) * 0.5;
+        if (spanEff <= 1e-9) continue;
         const rLoad = Math.hypot(x - load.posXY[0], y - load.posXY[1]);
-        const spanEff = Math.max(12, dLoadSup);
         // Plate deflection amplitude at load center: alpha * F * a^2 / D (Roark clamped circular plate alpha = 1/(16*pi))
         const wCenter = (load.forceN * spanEff * spanEff) / (16 * Math.PI * D);
         const spatialDecay = Math.exp(-(rLoad * rLoad) / (2 * Math.max(18, spanEff * 0.65) ** 2));

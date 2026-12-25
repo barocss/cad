@@ -132,15 +132,14 @@ test('#1583 compareManufacturingProcesses identifies volume breakeven crossover 
   assert.equal(highQty.recommendedProcess, 'injection-molding', 'high qty 20k should recommend injection molding');
 });
 
-test('#1583 cost crossover search keeps the earlier switch and reversal at a mold-class step', () => {
+test('#1583 #5188 cost crossover search matches brute-force witness cleanly without mold-class reversal cliffs', () => {
   const housing = {
     boundingBoxMM: [90, 55, 22], partVolumeMM3: 16_000, surfaceAreaMM2: 16_000,
     material: 'abs', quantity: 1, cnc: { machineRatePerHrUSD: 10 },
   };
   const processes = ['cnc-milling', 'injection-molding'];
   const { crossovers } = compareManufacturingProcesses(housing, processes);
-  // Independent integer-by-integer search over this known fixture, with the
-  // same cost functions but without the production search's breakpoints.
+  // Independent integer-by-integer search over this fixture
   const witness = [];
   let previous;
   for (let quantity = 1; quantity <= 100_000; quantity++) {
@@ -153,6 +152,60 @@ test('#1583 cost crossover search keeps the earlier switch and reversal at a mol
     }
     previous = winner;
   }
-  assert.deepEqual(witness.map(x => x.breakevenQuantity), [3617, 5000, 5521]);
+  assert.equal(witness.length, 1, `expected single monotonic crossover without cliff reversal, got ${JSON.stringify(witness)}`);
   assert.deepEqual(crossovers, witness);
+});
+
+test('#5188 injection molding totalCostUSD is strictly monotone with zero tier cliffs, impossible volumes throw RangeError, and thin metal includes sheet-metal', () => {
+  const base = {
+    boundingBoxMM: [80, 60, 18],
+    partVolumeMM3: 18_000,
+    surfaceAreaMM2: 14_000,
+    material: 'abs',
+    injectionMold: { wallThicknessMM: 2.2, sideActionsCount: 1 },
+  };
+  // Verify zero cliffs across all former breakpoints (5k, 10k, 50k, 100k)
+  for (const q of [4_999, 9_999, 49_999, 99_999]) {
+    const lo = estimateInjectionMoldingCost({ ...base, quantity: q });
+    const hi = estimateInjectionMoldingCost({ ...base, quantity: q + 1 });
+    const deltaTotal = hi.totalCostUSD - lo.totalCostUSD;
+    assert.ok(deltaTotal > 0 && deltaTotal < 5.0, `qty ${q}->${q + 1} marginal cost must be in (0, $5), got $${deltaTotal.toFixed(2)}`);
+    assert.ok(hi.unitCostUSD <= lo.unitCostUSD + 1e-9, `qty ${q}->${q + 1} unitCost must be non-increasing`);
+  }
+
+  // Physically impossible partVolumeMM3 > bbox volume throws RangeError
+  const impossible = {
+    boundingBoxMM: [20, 20, 20],
+    partVolumeMM3: 50_000,
+    surfaceAreaMM2: 2_400,
+    quantity: 10,
+    material: 'titanium-ti6al4v',
+  };
+  assert.throws(() => estimateCncCost(impossible), RangeError);
+  assert.throws(() => estimateSheetMetalCost(impossible), RangeError);
+  assert.throws(() => estimateInjectionMoldingCost(impossible), RangeError);
+  assert.throws(() => estimateAdditiveCost(impossible, 'additive-dmls'), RangeError);
+  assert.throws(() => compareManufacturingProcesses(impossible), RangeError);
+
+  // compareManufacturingProcesses includes 'sheet-metal' for thin-walled metal parts without explicit sheetMetal config
+  const thinPlate = {
+    boundingBoxMM: [120, 80, 2],
+    partVolumeMM3: 18_000,
+    surfaceAreaMM2: 19_600,
+    quantity: 50,
+    material: 'aluminum-6061',
+  };
+  const thinCmp = compareManufacturingProcesses(thinPlate);
+  assert.ok(thinCmp.estimates.some(e => e.process === 'sheet-metal'), 'thin metal plate must include sheet-metal in comparison');
+
+  // Thick solid metal block excludes 'sheet-metal' when sheetMetal option is omitted
+  const thickBlock = {
+    boundingBoxMM: [100, 80, 40],
+    partVolumeMM3: 300_000,
+    surfaceAreaMM2: 30_000,
+    quantity: 50,
+    material: 'aluminum-6061',
+  };
+  const thickCmp = compareManufacturingProcesses(thickBlock);
+  assert.ok(!thickCmp.estimates.some(e => e.process === 'sheet-metal'), 'thick solid block should not auto-include sheet-metal');
 });
