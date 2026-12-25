@@ -10,3 +10,4 @@
 | **TC-ENG-05-04** | STEP AP214/AP242 내보내기 → 재가져오기 라운드트립 | `Bracket-01` + 다중 바디(2개 솔리드) STEP 쓰기 → 파싱 → 솔리드 평가 | 솔리드 개수 일치, 각 바디 체적 오차 `<= 1%` | `INV-5` |
 | **TC-ENG-05-05** | STL 바이너리 내보내기 → 수밀성 검증 | `Bracket-01` 바이너리 STL 생성 | 헤더·삼각형 수 일치(`84 + 50*N`), 유한 법선/정점 | `INV-5` |
 | **TC-ENG-05-06** | 판금 전개도 DXF(2000/R12, default/shop/cut-only) 라운드트립 | 90° 플랜지 판금 전개도 → 3가지 DXF 프로파일 출력 | 비어 있지 않은 유효 DXF 섹션(`ENTITIES`, `EOF`), 레이어 분리 일치 | `TC-04-04` |
+| **TC-ENG-05-07** | 공면 반높이 어셈블리 간섭 정밀 체적 `2,000 mm³` 검증 | 공면 `20×20×10` 2개 박스 X축 `10 mm` 중첩 → `solveAssembly` + `checkAssemblyInterference(computeExactVolume: true)` | `hasCollision === true`, `interferenceVolumeMm3 = 2000 ± 1e-6` | `#4212` |

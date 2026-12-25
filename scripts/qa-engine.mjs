@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = import.meta.dirname;
 const REPO = resolve(HERE, '..');
@@ -87,8 +87,10 @@ async function loadWorkspaceRuntime() {
   const bundlePath = join(scratchDir, 'qa-engine-bundle.mjs');
   const entrySource = [
     'export * as cad from "@barocss/cad";',
+    'export * as cadApi from "@barocss/cad/api";',
     'export * as cadAssembly from "@barocss/cad/assembly";',
     'export * as cadSheet from "@barocss/cad-sheet";',
+    'export * as modelApi from "@barocss/cad-model/api";',
     'export { commands } from "@barocss/cad-model/app";',
     'export { emptyDoc, starterDoc, withNode, prefixDoc, withIds } from "@barocss/cad-model/doc";',
     'export { evaluateDoc, snapshotOf, captureSignatures } from "@barocss/cad-model/engine";',
@@ -198,7 +200,7 @@ function analyzeSolidMesh(mesh) {
   };
 }
 
-function assertSolidInvariants(body, opts = {}) {
+export function assertSolidInvariants(body, opts = {}) {
   if (!body || !body.mesh) throw new Error('INV-1: missing evaluated body or display mesh');
   const m = analyzeSolidMesh(body.mesh);
   if (m.nanVertices > 0) throw new Error(`INV-2: ${m.nanVertices} non-finite vertices`);
@@ -206,21 +208,24 @@ function assertSolidInvariants(body, opts = {}) {
   if (!opts.allowOpen && (m.boundaryEdges > 0 || m.nonManifoldEdges > 0)) {
     throw new Error(`INV-1: non-watertight mesh (boundary=${m.boundaryEdges}, nonManifold=${m.nonManifoldEdges})`);
   }
-  if (!opts.allowOpen && m.signedVolume <= 0) {
-    throw new Error(`INV-2: non-positive signed volume (${m.signedVolume.toFixed(3)})`);
+  if (!opts.allowOpen && (!Number.isFinite(m.signedVolume) || m.signedVolume <= 0)) {
+    throw new Error(`INV-2: non-positive or non-finite signed volume (${String(m.signedVolume)})`);
   }
-  if (!opts.allowOpen && Number.isFinite(body.volume) && body.volume > 0) {
+  if (!opts.allowOpen && body.volume !== undefined) {
+    if (!Number.isFinite(body.volume) || body.volume <= 0) {
+      throw new Error(`INV-2: non-finite or non-positive body.volume (${String(body.volume)})`);
+    }
     const relErr = Math.abs(m.signedVolume - body.volume) / body.volume;
     const tol = opts.volumeRelTol ?? 0.03;
-    if (relErr > tol) {
+    if (!Number.isFinite(relErr) || relErr > tol) {
       throw new Error(`INV-2: mesh signedVolume (${m.signedVolume.toFixed(2)}) diverges from body.volume (${body.volume.toFixed(2)}), relErr=${(relErr * 100).toFixed(2)}%`);
     }
   }
   if (opts.expectedVolume !== undefined) {
     const tol = opts.expectedVolumeRelTol ?? 0.025;
     const rel = Math.abs(body.volume - opts.expectedVolume) / Math.max(1e-6, opts.expectedVolume);
-    if (rel > tol) {
-      throw new Error(`INV-2: body.volume=${body.volume.toFixed(2)} != expected ${opts.expectedVolume.toFixed(2)} (rel=${(rel * 100).toFixed(2)}%)`);
+    if (!Number.isFinite(body.volume) || !Number.isFinite(rel) || rel > tol) {
+      throw new Error(`INV-2: body.volume=${String(body.volume)} != expected ${opts.expectedVolume.toFixed(2)} (rel=${Number.isFinite(rel) ? `${(rel * 100).toFixed(2)}%` : String(rel)})`);
     }
   }
   if (opts.envelope) {
@@ -234,10 +239,29 @@ function assertSolidInvariants(body, opts = {}) {
       throw new Error(`INV-3: bounding envelope spike/flap detected (${leaks.join(', ')})`);
     }
   }
+  if (opts.brep && typeof opts.checkBrep === 'function') {
+    const chk = opts.checkBrep(opts.brep, { strict: true });
+    if (!chk.valid) {
+      throw new Error(`INV-1: strict checkBrep failed: ${(chk.issues ?? []).join('; ')}`);
+    }
+  }
+  const faceCount = opts.brep && Array.isArray(opts.brep.faces)
+    ? opts.brep.faces.length
+    : Array.isArray(body.mesh?.faces)
+      ? body.mesh.faces.length
+      : null;
+  if (opts.maxFaces !== undefined) {
+    if (faceCount === null) {
+      throw new Error(`INV-6: maxFaces=${opts.maxFaces} requested without B-Rep or mesh face metadata`);
+    }
+    if (faceCount > opts.maxFaces) {
+      throw new Error(`INV-6: B-Rep face explosion (${faceCount} > maxFaces ${opts.maxFaces})`);
+    }
+  }
   if (opts.maxTris !== undefined && m.tris > opts.maxTris) {
     throw new Error(`INV-6: triangle explosion (${m.tris} > max ${opts.maxTris})`);
   }
-  return m;
+  return { ...m, faces: faceCount ?? 0 };
 }
 
 // Helper: build rounded-rectangle loop segments (CCW) on XY: [0..W] x [0..H], corner radius R
@@ -330,7 +354,7 @@ function makeBoxBrep(rt, w, d, h) {
 // ---------------------------------------------------------------------------
 
 function buildSuites(rt) {
-  const { cad, cadAssembly, cadSheet, emptyDoc, starterDoc, evaluateDoc, snapshotOf, encodeStudioFile, readStudioFileWithCache, withIds } = rt;
+  const { cad, cadApi, cadAssembly, cadSheet, modelApi, emptyDoc, starterDoc, evaluateDoc, snapshotOf, encodeStudioFile, readStudioFileWithCache, withIds } = rt;
   const evDoc = (doc, label) => evalOrThrow(rt, doc, label);
   const runCmd = (id, doc, bodies, selection, overrides) => buildCmd(rt, id, doc, bodies, selection, overrides);
 
@@ -383,7 +407,7 @@ function buildSuites(rt) {
               ],
             });
             let ev = evDoc(doc);
-            doc = runCmd('extrude', ev.doc, ev.bodies, { sketches: [2] }, { h: 8, op: 'cut', direction: 'flip' });
+            doc = runCmd('extrude', ev.doc, ev.bodies, { sketches: [2] }, { h: 8, op: 'cut' });
             ev = evDoc(doc, 'pocket cut');
             const floorFace = ev.bodies[0].mesh.faces.findIndex(
               (f, idx) => f.kind === 'plane' && f.normal[2] > 0.99 && Math.abs(faceCenterZ(ev.bodies[0], idx) - 12) < 0.25,
@@ -428,14 +452,14 @@ function buildSuites(rt) {
               { kind: 'line', start: [24, 12] },
               { kind: 'arc', start: [6, 12], center: [6, 6], direction: 'ccw' },
             ];
-            let doc = withIds({
+            const doc = withIds({
               ...emptyDoc(),
               nodes: [
                 { kind: 'sketch', profile: 'loop', segments: slotLoop },
                 { kind: 'extrude', sketch: 0, height: 10 },
               ],
             });
-            let ev = evDoc(doc);
+            const ev = evDoc(doc);
             const v0 = ev.bodies[0].volume;
             // 1. Tangent-touching mirror across yz (x=0): produces 2 strict-manifold bodies tangent at (0, 6, z)
             const tangentDoc = runCmd('mirror', ev.doc, ev.bodies, { bodies: [0] }, { plane: 'yz', result: 'separate' });
@@ -552,6 +576,85 @@ function buildSuites(rt) {
             doc = runCmd('difference', ev.doc, ev.bodies, { bodies: [0, 1] });
             ev = evDoc(doc, 'difference');
             return assertSolidInvariants(ev.bodies[0], { envelope: { min: [0, 0, 0], max: [40, 30, 20] } });
+          },
+        },
+        {
+          id: 'TC-ENG-01-09',
+          title: 'Steinmetz 2- & 3-cylinder intersection (R=15) analytic volume < 1e-12 & strict B-Rep (#5454)',
+          budgetMs: 2500,
+          run() {
+            const { part: kPart, Location } = cadApi;
+            const D1 = { density: 1 };
+            const R = 15;
+            const H = 40;
+            const cylZ = kPart('steinmetz').cylinder({ r: R, h: H }).moved(Location.of({ position: [0, 0, -H / 2] }));
+            const st2 = cylZ.intersect(q =>
+              q.cylinder({ r: R, h: H })
+                .moved(Location.of({ position: [0, 0, -H / 2] }))
+                .moved(Location.of({ rotation: [0, 90, 0] })),
+            );
+            const v2 = st2.mass(D1).volume;
+            const exp2 = (16 / 3) * R * R * R; // 18,000 mm^3
+            const rel2 = Math.abs(v2 - exp2) / exp2;
+            if (rel2 >= 1e-12) {
+              throw new Error(`INV-2 (Steinmetz 2-cyl): volume=${v2} != ${exp2} (relErr=${rel2.toExponential(3)} >= 1e-12)`);
+            }
+            const brep2 = cad.evaluateCadPart(st2.doc).outputs[0].brep;
+            const chk2 = cad.checkBrep(brep2, { strict: true });
+            if (!chk2.valid) throw new Error(`INV-1 (Steinmetz 2-cyl): strict checkBrep failed: ${chk2.issues.join('; ')}`);
+            if (brep2.faces.length > 12) throw new Error(`INV-6 (Steinmetz 2-cyl): face explosion (${brep2.faces.length} > 12)`);
+
+            const st3 = st2.intersect(q =>
+              q.cylinder({ r: R, h: H })
+                .moved(Location.of({ position: [0, 0, -H / 2] }))
+                .moved(Location.of({ rotation: [90, 0, 0] })),
+            );
+            const v3 = st3.mass(D1).volume;
+            const exp3 = 8 * (2 - Math.SQRT2) * R * R * R; // 15,816.233815926433 mm^3
+            const rel3 = Math.abs(v3 - exp3) / exp3;
+            if (rel3 >= 1e-12) {
+              throw new Error(`INV-2 (Steinmetz 3-cyl): volume=${v3} != ${exp3} (relErr=${rel3.toExponential(3)} >= 1e-12)`);
+            }
+            const brep3 = cad.evaluateCadPart(st3.doc).outputs[0].brep;
+            const mesh3 = st3.meshes()[0];
+            return assertSolidInvariants(
+              { mesh: mesh3, volume: v3 },
+              {
+                brep: brep3,
+                checkBrep: cad.checkBrep,
+                maxFaces: 16,
+                expectedVolume: exp3,
+                expectedVolumeRelTol: 1e-12,
+                envelope: { min: [-R, -R, -R], max: [R, R, R], tol: 0.05 },
+              },
+            );
+          },
+        },
+        {
+          id: 'TC-ENG-01-10',
+          title: 'Inscribed tangent cylinder subtraction refuses cleanly without invalid B-Rep (#4200)',
+          budgetMs: 1200,
+          run() {
+            const { part: kPart, Location, BarocssError } = cadApi;
+            const cases = [
+              ['cyl-in-cyl tangent', () => kPart('t1').cylinder({ r: 10, h: 20 }).subtract(q => q.cylinder({ r: 5, h: 20 }).moved(Location.of({ position: [5, 0, 0] })))],
+              ['cyl-in-box tangent', () => kPart('t2').box({ w: 20, d: 20, h: 20 }).subtract(q => q.cylinder({ r: 5, h: 20 }).moved(Location.of({ position: [5, 10, 0] })))],
+            ];
+            for (const [label, build] of cases) {
+              try {
+                const p = build();
+                const brep = cad.evaluateCadPart(p.doc).outputs[0]?.brep;
+                const chk = brep ? cad.checkBrep(brep, { strict: true }) : { valid: false, issues: ['missing brep'] };
+                if (!chk.valid) {
+                  throw new Error(`INV-1 (#4200 ${label}): silently returned invalid B-Rep: ${chk.issues.join('; ')}`);
+                }
+              } catch (err) {
+                if (!(err instanceof BarocssError)) {
+                  throw new Error(`INV-1 (#4200 ${label}): expected structured BarocssError refusal, got ${err}`);
+                }
+              }
+            }
+            return { tris: 0 };
           },
         },
       ],
@@ -786,8 +889,9 @@ function buildSuites(rt) {
             doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [surfIdx] }, { t: 3 });
             ev = evDoc(doc, 'thicken');
             const outBody = ev.bodies[ev.bodies.length - 1];
+            const outBrep = snapshotOf(doc).outputs.at(-1)?.brep;
             const expected = (64 * 32 - Math.PI * 16) * 3;
-            return assertSolidInvariants(outBody, { expectedVolume: expected });
+            return assertSolidInvariants(outBody, { expectedVolume: expected, brep: outBrep, checkBrep: cad.checkBrep, maxFaces: 12 });
           },
         },
         {
@@ -828,7 +932,8 @@ function buildSuites(rt) {
             ev = evDoc(doc, 'surface-extrude');
             doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [0] }, { t: 2 });
             ev = evDoc(doc, 'thicken curved');
-            return assertSolidInvariants(ev.bodies[0]);
+            const thickBrep = snapshotOf(doc).outputs.at(-1)?.brep;
+            return assertSolidInvariants(ev.bodies[0], { brep: thickBrep, checkBrep: cad.checkBrep, maxFaces: 12 });
           },
         },
         {
@@ -995,7 +1100,7 @@ function buildSuites(rt) {
           title: 'Plastic Vent (38.5x12 overlapping Hole Ø8 at default center) on Bracket-01 top face (#4196)',
           budgetMs: 2500,
           run() {
-            let ev = evDoc(starterDoc());
+            const ev = evDoc(starterDoc());
             const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
             // Case A: Default Studio vent on Bracket-01 top face (U=29.5, V=24 -> exact tangency with Hole Ø8 at y=20)
             const docA = runCmd('vent', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { width: 38.5, height: 12, x: 29.5, y: 24 });
@@ -1108,6 +1213,46 @@ function buildSuites(rt) {
             doc = runCmd('face-knurl', ev.doc, ev.bodies, { faces: [{ body: 0, face: cylFace }] }, { pattern: 'diamond', count: 24 });
             ev = evDoc(doc, 'face-knurl diamond 24T');
             return assertSolidInvariants(ev.bodies[0], { maxTris: 120_000 });
+          },
+        },
+        {
+          id: 'TC-ENG-04-10',
+          title: 'Sheet metal bendAllowance/bendDeduction/outsideSetback negative, NaN & 180°+ guards (#4251)',
+          budgetMs: 500,
+          run() {
+            const mustThrow = [
+              ['bendAllowance(NaN)', () => cadSheet.bendAllowance(Number.NaN, 2, 2, 0.4)],
+              ['bendAllowance(R=-2)', () => cadSheet.bendAllowance(Math.PI / 2, -2, 2, 0.4)],
+              ['bendAllowance(T=-2)', () => cadSheet.bendAllowance(Math.PI / 2, 2, -2, 0.4)],
+              ['bendAllowance(K=1.5)', () => cadSheet.bendAllowance(Math.PI / 2, 2, 2, 1.5)],
+              ['bendAllowance(K=-0.1)', () => cadSheet.bendAllowance(Math.PI / 2, 2, 2, -0.1)],
+              ['bendDeduction(NaN)', () => cadSheet.bendDeduction(Number.NaN, 2, 2, 0.4)],
+              ['outsideSetback(angle<=0)', () => cadSheet.outsideSetback(-0.5, 2, 2)],
+            ];
+            for (const [label, fn] of mustThrow) {
+              let threw = false;
+              try {
+                fn();
+              } catch {
+                threw = true;
+              }
+              if (!threw) throw new Error(`INV-2 (#4251): ${label} must throw structured error`);
+            }
+            for (const angle of [Math.PI, 1.25 * Math.PI]) {
+              const ossb = cadSheet.outsideSetback(angle, 2, 2);
+              const bd = cadSheet.bendDeduction(angle, 2, 2, 0.4);
+              if (!Number.isNaN(ossb) || !Number.isNaN(bd)) {
+                throw new Error(`INV-2 (#4251): angle=${angle} (>= pi) must yield NaN for OSSB/BD, got ossb=${ossb}, bd=${bd}`);
+              }
+            }
+            const ba90 = cadSheet.bendAllowance(Math.PI / 2, 2, 2, 0.4);
+            const ossb90 = cadSheet.outsideSetback(Math.PI / 2, 2, 2);
+            const bd90 = cadSheet.bendDeduction(Math.PI / 2, 2, 2, 0.4);
+            const expBa = (Math.PI / 2) * (2 + 0.4 * 2);
+            if (Math.abs(ba90 - expBa) > 1e-12 || Math.abs(ossb90 - 4) > 1e-12 || Math.abs(bd90 - (8 - expBa)) > 1e-12) {
+              throw new Error(`INV-2 (#4251): 90 deg closed-form mismatch (ba=${ba90}, ossb=${ossb90}, bd=${bd90})`);
+            }
+            return { tris: 0 };
           },
         },
       ],
@@ -1237,6 +1382,28 @@ function buildSuites(rt) {
               }
             }
             return { tris: ev.bodies[0].mesh.indices.length / 3 };
+          },
+        },
+        {
+          id: 'TC-ENG-05-07',
+          title: 'Coplanar half-height assembly interference exact volume 2,000 mm³ (#4212)',
+          budgetMs: 1000,
+          run() {
+            const { part: kPart, Location } = cadApi;
+            const b1 = cad.evaluateCadPart(kPart('co1').box({ w: 20, d: 20, h: 10 }).doc).outputs[0].brep;
+            const b2 = cad.evaluateCadPart(kPart('co2').box({ w: 20, d: 20, h: 10 }).moved(Location.of({ position: [10, 0, 0] })).doc).outputs[0].brep;
+            const asm = cadAssembly.createAssembly('CoplanarHalfHeight2000');
+            asm.addPart('a', b1, { fixed: true }).addPart('b', b2, { transform: { position: [0, 0, 0] } });
+            const inter = cadAssembly.checkAssemblyInterference(cadAssembly.solveAssembly(asm), { computeExactVolume: true });
+            if (!inter.hasCollision || inter.collisionPairCount !== 1 || inter.pairs.length !== 1) {
+              throw new Error(`INV-2 (#4212): expected 1 collision pair, got hasCollision=${inter.hasCollision}, count=${inter.collisionPairCount}`);
+            }
+            const vol = inter.pairs[0].interferenceVolumeMm3;
+            const rel = Math.abs(vol - 2000) / 2000;
+            if (!Number.isFinite(vol) || rel > 1e-6) {
+              throw new Error(`INV-2 (#4212): expected exact interference volume 2000 mm³, got ${vol} (rel=${rel})`);
+            }
+            return { tris: 0 };
           },
         },
       ],
@@ -1415,6 +1582,138 @@ function buildSuites(rt) {
             return { tris: 0 };
           },
         },
+        {
+          id: 'TC-ENG-06-07',
+          title: 'KernelPart (@barocss/cad/api) <-> StudioPart (@barocss/cad-model/api) facade parity (#5452, #5454)',
+          budgetMs: 2500,
+          run() {
+            const { part: kPart, param, BarocssError } = cadApi;
+            const { part: sPart } = modelApi;
+            const D1 = { density: 1 };
+            const assertVolParity = (stage, kv, sv) => {
+              const absErr = Math.abs(kv - sv);
+              const relErr = absErr / Math.max(1e-9, Math.abs(sv));
+              if (absErr >= 1e-9 && relErr >= 1e-9) {
+                throw new Error(`PARITY (${stage}): KernelPart vol=${kv} != StudioPart vol=${sv} (abs=${absErr.toExponential(3)}, rel=${relErr.toExponential(3)})`);
+              }
+            };
+
+            let kp = kPart('parity').parameter('W', 40).box({ w: param('W'), d: 30, h: 20 });
+            let sp = sPart('parity').parameter('W', 40).box({ w: param('W'), d: 30, h: 20 });
+            assertVolParity('box', kp.mass(D1).volume, sp.mass(D1).volume);
+
+            kp = kp.hole(b => b.faces().facing('+z'), { d: 8, x: 20, y: 15 });
+            sp = sp.hole(b => b.faces().facing('+z'), { d: 8, x: 20, y: 15 });
+            assertVolParity('hole', kp.mass(D1).volume, sp.mass(D1).volume);
+
+            kp = kp.fillet(b => b.edges().parallelTo('z'), { radius: 2 });
+            sp = sp.fillet(b => b.edges().parallelTo('z'), { radius: 2 });
+            assertVolParity('fillet', kp.mass(D1).volume, sp.mass(D1).volume);
+
+            kp = kp.shell(b => b.faces().facing('-z'), { t: 2 });
+            sp = sp.shell(b => b.faces().facing('-z'), { t: 2 });
+            const kVol1 = kp.mass(D1).volume;
+            const sVol1 = sp.mass(D1).volume;
+            assertVolParity('shell', kVol1, sVol1);
+
+            const kKinds = kp.features().map(f => f.kind);
+            const sKinds = sp.features().map(f => f.kind);
+            if (kKinds.join(',') !== sKinds.join(',')) {
+              throw new Error(`PARITY (features): KernelPart=[${kKinds}] != StudioPart=[${sKinds}]`);
+            }
+
+            const kp2 = kp.withParameters({ W: 50 });
+            const sp2 = sp.withParameters({ W: 50 });
+            assertVolParity('withParameters(W=50)', kp2.mass(D1).volume, sp2.mass(D1).volume);
+
+            const sHoleId = sp.features().find(f => f.kind === 'hole')?.id;
+            const kHoleId = kp.features().find(f => f.kind === 'hole')?.id;
+            const sSup = sp.suppressed(sHoleId, true);
+            const sSupVol = sSup.mass(D1).volume;
+            if (Math.abs(sSupVol - sVol1) < 1e-3) {
+              throw new Error(`PARITY (StudioPart.suppressed): suppressing ${sHoleId} did not change volume (${sSupVol})`);
+            }
+            const sRestoredVol = sSup.suppressed(sHoleId, false).mass(D1).volume;
+            assertVolParity('StudioPart.unsuppressed', sRestoredVol, sVol1);
+
+            // KernelPart.suppressed(): verify exact parity if supported, or structured UNAVAILABLE refusal (#5452)
+            try {
+              const kSup = kp.suppressed(kHoleId, true);
+              assertVolParity('KernelPart.suppressed(true)', kSup.mass(D1).volume, sSupVol);
+              const kRestored = kSup.suppressed(kHoleId, false);
+              assertVolParity('KernelPart.suppressed(false)', kRestored.mass(D1).volume, sVol1);
+            } catch (err) {
+              if (!(err instanceof BarocssError) || err.code !== 'UNAVAILABLE') {
+                throw err;
+              }
+            }
+
+            const kBrep = cad.evaluateCadPart(kp2.doc).outputs[0].brep;
+            const kMesh = kp2.meshes()[0];
+            return assertSolidInvariants(
+              { mesh: kMesh, volume: kp2.mass(D1).volume },
+              { brep: kBrep, checkBrep: cad.checkBrep, maxFaces: 32 },
+            );
+          },
+        },
+        {
+          id: 'TC-ENG-06-08',
+          title: '144-cell (12x12) high-genus hole pattern <= 5000ms & STEP AP242 294-face round-trip (#5452, #5454)',
+          budgetMs: 5000,
+          run() {
+            const { part: kPart, BarocssError } = cadApi;
+            const D1 = { density: 1 };
+            const expectedVol = 140 * 140 * 6 - 144 * Math.PI * 2.5 * 2.5 * 6;
+
+            // Prefer single-call 12x12 rectangularFeaturePattern if supported; otherwise verify clean
+            // structured cap refusal (#5452) and exercise the exact 144-hole grid via 3 x (12x4) bands.
+            let plate;
+            try {
+              plate = kPart('grid144')
+                .box({ w: 140, d: 140, h: 6 })
+                .hole(b => b.faces().facing('+z'), { d: 5, x: 15, y: 15 })
+                .rectangularFeaturePattern({ axis: 'x', count: 12, spacing: 10, axis2: 'y', count2: 12, spacing2: 10 });
+            } catch (err) {
+              if (!(err instanceof BarocssError) || (err.code !== 'VALUE' && err.code !== 'INPUT')) {
+                throw err;
+              }
+              plate = kPart('grid144').box({ w: 140, d: 140, h: 6 });
+              for (let band = 0; band < 3; band++) {
+                plate = plate
+                  .hole(b => b.faces().facing('+z'), { d: 5, x: 15, y: 15 + band * 40 })
+                  .rectangularFeaturePattern({ axis: 'x', count: 12, spacing: 10, axis2: 'y', count2: 4, spacing2: 10 });
+              }
+            }
+
+            const brep = cad.evaluateCadPart(plate.doc).outputs[0].brep;
+            const chk = cad.checkBrep(brep, { strict: true });
+            if (!chk.valid) throw new Error(`INV-1 (144-hole): strict checkBrep failed: ${chk.issues.join('; ')}`);
+            if (brep.faces.length !== 294) {
+              throw new Error(`INV-6 (144-hole): expected 294 B-Rep faces, got ${brep.faces.length}`);
+            }
+
+            const vol = plate.mass(D1).volume;
+            const volRel = Math.abs(vol - expectedVol) / expectedVol;
+            if (volRel > 1e-9) {
+              throw new Error(`INV-2 (144-hole): volume=${vol} != expected ${expectedVol} (rel=${volRel.toExponential(3)})`);
+            }
+
+            // STEP AP242 round-trip face-count & volume preservation
+            const stepText = cad.exportStep(brep);
+            const reimp = cad.importStep(stepText);
+            if (!reimp) throw new Error('INV-5 (144-hole): STEP AP242 import returned empty B-Rep');
+            if (reimp.faces.length !== 294) {
+              throw new Error(`INV-5 (144-hole): STEP AP242 round-trip face count ${reimp.faces.length} != 294`);
+            }
+            const reimpVol = cad.brepMassProperties(reimp, 1).volume;
+            const stepRel = Math.abs(reimpVol - expectedVol) / expectedVol;
+            if (stepRel > 1e-6) {
+              throw new Error(`INV-5 (144-hole): STEP AP242 round-trip volume drift ${stepRel.toExponential(3)}`);
+            }
+
+            return { tris: 0, faces: brep.faces.length };
+          },
+        },
       ],
     },
   ];
@@ -1444,9 +1743,11 @@ async function main() {
         let status = 'PASS';
         let error = null;
         let tris = 0;
+        let faces = 0;
         try {
           const out = await tc.run();
           tris = out?.tris ?? 0;
+          faces = out?.faces ?? 0;
           const wallMs = performance.now() - t0;
           if (tc.budgetMs && wallMs > tc.budgetMs) {
             status = 'FAIL';
@@ -1457,7 +1758,7 @@ async function main() {
           error = err instanceof Error ? err.message : String(err);
         }
         const wallMs = +(performance.now() - t0).toFixed(1);
-        results.push({ suite: suite.id, suiteName: suite.name, id: tc.id, title: tc.title, status, wallMs, budgetMs: tc.budgetMs, tris, error });
+        results.push({ suite: suite.id, suiteName: suite.name, id: tc.id, title: tc.title, status, wallMs, budgetMs: tc.budgetMs, tris, faces, error });
       }
     }
 
@@ -1474,7 +1775,10 @@ async function main() {
         console.log(`\n[Suite ${suite.id}] ${suite.name}: ${sPass}/${sRows.length} PASS`);
         for (const r of sRows) {
           const mark = r.status === 'PASS' ? 'PASS' : 'FAIL';
-          console.log(`  ${mark}  ${r.id}  (${r.wallMs}ms${r.tris ? `, ${r.tris} tris` : ''})  ${r.title}`);
+          const metrics = [`${r.wallMs}ms`];
+          if (r.tris) metrics.push(`${r.tris} tris`);
+          if (r.faces) metrics.push(`${r.faces} faces`);
+          console.log(`  ${mark}  ${r.id}  (${metrics.join(', ')})  ${r.title}`);
           if (r.error) console.log(`        -> ${r.error}`);
         }
       }
@@ -1487,4 +1791,6 @@ async function main() {
   }
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  await main();
+}
