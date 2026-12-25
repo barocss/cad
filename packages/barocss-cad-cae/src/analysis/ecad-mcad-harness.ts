@@ -7,6 +7,7 @@ import {
 } from '@barocss/cad';
 import {
   assertAllFiniteFields,
+  assertNonNegative,
   assertPositive,
 } from '../internal/validation.js';
 
@@ -132,7 +133,17 @@ export function routeWireHarness3D(spec: WireHarnessSpec): RoutedWireHarness {
   assertPositive(spec.minBendRadiusMM, 'spec.minBendRadiusMM');
   assertPositive(spec.outerDiameterMM, 'spec.outerDiameterMM');
 
-  const pts: Vec3Tuple[] = [spec.from, ...(spec.waypoints ?? []), spec.to];
+  const rawPts: Vec3Tuple[] = [spec.from, ...(spec.waypoints ?? []), spec.to];
+  // Deduplicate consecutive coincident waypoints (<= 1e-6 mm) so zero-length segments
+  // cannot mask sharp corners (#5184).
+  const pts: Vec3Tuple[] = [rawPts[0]];
+  for (let i = 1; i < rawPts.length; i++) {
+    const prev = pts[pts.length - 1];
+    const cur = rawPts[i];
+    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]) > 1e-6) {
+      pts.push(cur);
+    }
+  }
   let totalLen = 0;
   let minRadius = Infinity;
   let bendCount = 0;
@@ -192,7 +203,7 @@ export interface EcadMcadBoardState {
 }
 
 export interface EcadMcadSyncChange {
-  readonly domain: 'outline' | 'mounting-hole' | 'keepout';
+  readonly domain: 'outline' | 'thickness' | 'mounting-hole' | 'keepout';
   readonly action: 'added' | 'removed' | 'modified';
   readonly targetId: string;
   readonly detail: string;
@@ -214,6 +225,10 @@ export function computeEcadMcadSyncDiff(
   mcad: EcadMcadBoardState,
   tolMM = 0.05,
 ): EcadMcadSyncReport {
+  assertAllFiniteFields(ecad, 'computeEcadMcadSyncDiff.ecad');
+  assertAllFiniteFields(mcad, 'computeEcadMcadSyncDiff.mcad');
+  assertNonNegative(tolMM, 'tolMM');
+
   const changes: EcadMcadSyncChange[] = [];
   if (Math.abs(ecad.widthMM - mcad.widthMM) > tolMM || Math.abs(ecad.heightMM - mcad.heightMM) > tolMM) {
     changes.push({
@@ -221,6 +236,14 @@ export function computeEcadMcadSyncDiff(
       action: 'modified',
       targetId: 'BOARD_OUTLINE',
       detail: `${ecad.widthMM}×${ecad.heightMM} mm → ${mcad.widthMM}×${mcad.heightMM} mm`,
+    });
+  }
+  if (Math.abs(ecad.thicknessMM - mcad.thicknessMM) > tolMM) {
+    changes.push({
+      domain: 'thickness',
+      action: 'modified',
+      targetId: 'BOARD_THICKNESS',
+      detail: `${ecad.thicknessMM} mm → ${mcad.thicknessMM} mm`,
     });
   }
 
@@ -249,8 +272,27 @@ export function computeEcadMcadSyncDiff(
   const mKo = new Map(mcad.keepouts.map(k => [k.id, k]));
   for (const id of new Set([...eKo.keys(), ...mKo.keys()])) {
     const ek = eKo.get(id), mk = mKo.get(id);
-    if (!ek && mk) changes.push({ domain: 'keepout', action: 'added', targetId: id, detail: 'new MCAD height keepout' });
-    else if (ek && !mk) changes.push({ domain: 'keepout', action: 'removed', targetId: id, detail: 'keepout removed' });
+    if (!ek && mk) {
+      changes.push({ domain: 'keepout', action: 'added', targetId: id, detail: 'new MCAD height keepout' });
+    } else if (ek && !mk) {
+      changes.push({ domain: 'keepout', action: 'removed', targetId: id, detail: 'keepout removed' });
+    } else if (ek && mk) {
+      const boundsChanged =
+        Math.abs(ek.minMM[0] - mk.minMM[0]) > tolMM ||
+        Math.abs(ek.minMM[1] - mk.minMM[1]) > tolMM ||
+        Math.abs(ek.minMM[2] - mk.minMM[2]) > tolMM ||
+        Math.abs(ek.maxMM[0] - mk.maxMM[0]) > tolMM ||
+        Math.abs(ek.maxMM[1] - mk.maxMM[1]) > tolMM ||
+        Math.abs(ek.maxMM[2] - mk.maxMM[2]) > tolMM;
+      if (boundsChanged) {
+        changes.push({
+          domain: 'keepout',
+          action: 'modified',
+          targetId: id,
+          detail: `[${ek.minMM.join(',')}]..[${ek.maxMM.join(',')}] → [${mk.minMM.join(',')}]..[${mk.maxMM.join(',')}]`,
+        });
+      }
+    }
   }
 
   return {
@@ -491,7 +533,36 @@ export function routeMultiBranchHarness3D(
         throw new RangeError(`Branch ${br.branchId}: waypoint coordinates must be finite`);
       }
     }
-    const pts = br.waypoints;
+    // Deduplicate consecutive coincident waypoints (<= 1e-6 mm) so duplicate corners cannot
+    // skip bend-radius evaluation (#5184).
+    const pts: Vec3Tuple[] = [br.waypoints[0]];
+    for (let k = 1; k < br.waypoints.length; k++) {
+      const prev = pts[pts.length - 1];
+      const cur = br.waypoints[k];
+      if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]) > 1e-6) {
+        pts.push(cur);
+      }
+    }
+    if (pts.length < 2) {
+      throw new RangeError(`Branch ${br.branchId}: requires at least 2 distinct waypoints`);
+    }
+    const distStartToSplice = Math.hypot(
+      pts[0][0] - spliceNodeMM[0],
+      pts[0][1] - spliceNodeMM[1],
+      pts[0][2] - spliceNodeMM[2],
+    );
+    const lastWp = pts[pts.length - 1];
+    const distEndToSplice = Math.hypot(
+      lastWp[0] - spliceNodeMM[0],
+      lastWp[1] - spliceNodeMM[1],
+      lastWp[2] - spliceNodeMM[2],
+    );
+    const minSpliceDist = Math.min(distStartToSplice, distEndToSplice);
+    if (minSpliceDist > 1e-3) {
+      throw new RangeError(
+        `Branch ${br.branchId}: start/end waypoints do not connect to spliceNodeMM [${spliceNodeMM.join(', ')}] (min distance ${minSpliceDist.toFixed(3)} mm > 0.001 mm)`,
+      );
+    }
     const sampled: Vec3Tuple[] = [pts[0]];
     let exactLen = 0;
     let minObsR = Infinity;

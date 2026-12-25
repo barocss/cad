@@ -1,5 +1,7 @@
 // #1574: Optical Design & Spectral Raytracing — Cauchy/Sellmeier Dispersion, Snell/Fresnel & Caustic Irradiance
 
+import { assertFinite, assertFiniteRange, assertPositive } from '../internal/validation.js';
+
 export interface OpticalGlassMaterial {
   readonly name: string;
   /** Cauchy dispersion coefficients: n(lambda_um) = a + b / lambda^2 + c / lambda^4 */
@@ -28,18 +30,42 @@ export interface SpectralPrismTraceResult {
 }
 
 export function refractiveIndexCauchy(material: OpticalGlassMaterial, wavelengthNm: number): number {
-  const um = Math.max(0.2, wavelengthNm * 1e-3);
+  assertFinite(material.cauchyA, 'material.cauchyA');
+  assertFinite(material.cauchyB, 'material.cauchyB');
+  if (material.cauchyC !== undefined) {
+    assertFinite(material.cauchyC, 'material.cauchyC');
+  }
+  assertPositive(wavelengthNm, 'wavelengthNm');
+  const um = wavelengthNm * 1e-3;
   const inv2 = 1 / (um * um);
-  return material.cauchyA + material.cauchyB * inv2 + (material.cauchyC ?? 0) * inv2 * inv2;
+  const n = material.cauchyA + material.cauchyB * inv2 + (material.cauchyC ?? 0) * inv2 * inv2;
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new RangeError(`Refractive index must be a positive finite number (got ${n} at ${wavelengthNm} nm)`);
+  }
+  return n;
+}
+
+function fresnelReflectancesSP(
+  cosThetaI: number,
+  n1: number,
+  n2: number,
+): { readonly rs: number; readonly rp: number; readonly unpolarized: number; readonly tir: boolean } {
+  assertFiniteRange(cosThetaI, 'cosThetaI', 0, 1);
+  assertPositive(n1, 'n1');
+  assertPositive(n2, 'n2');
+  const sin2I = Math.max(0, 1 - cosThetaI * cosThetaI);
+  const sin2T = (n1 / n2) ** 2 * sin2I;
+  if (sin2T >= 1 - 1e-12) {
+    return { rs: 1, rp: 1, unpolarized: 1, tir: true };
+  }
+  const cosT = Math.sqrt(Math.max(0, 1 - sin2T));
+  const rs = ((n1 * cosThetaI - n2 * cosT) / (n1 * cosThetaI + n2 * cosT)) ** 2;
+  const rp = ((n1 * cosT - n2 * cosThetaI) / (n1 * cosT + n2 * cosThetaI)) ** 2;
+  return { rs, rp, unpolarized: 0.5 * (rs + rp), tir: false };
 }
 
 export function fresnelReflectanceUnpolarized(cosThetaI: number, n1: number, n2: number): number {
-  const sin2T = (n1 / n2) ** 2 * Math.max(0, 1 - cosThetaI * cosThetaI);
-  if (sin2T >= 1) return 1; // Total internal reflection
-  const cosT = Math.sqrt(1 - sin2T);
-  const rs = ((n1 * cosThetaI - n2 * cosT) / (n1 * cosThetaI + n2 * cosT)) ** 2;
-  const rp = ((n1 * cosT - n2 * cosThetaI) / (n1 * cosT + n2 * cosThetaI)) ** 2;
-  return 0.5 * (rs + rp);
+  return fresnelReflectancesSP(cosThetaI, n1, n2).unpolarized;
 }
 
 /**
@@ -52,30 +78,54 @@ export function traceSpectralDispersion(
   slabThicknessMM: number,
   wavelengthsNm: readonly number[] = [450, 550, 650],
 ): SpectralPrismTraceResult {
+  assertFiniteRange(incidentAngleDeg, 'incidentAngleDeg', 0, 90, { maxExclusive: true });
+  assertPositive(slabThicknessMM, 'slabThicknessMM');
+  if (wavelengthsNm.length === 0) {
+    throw new RangeError('wavelengthsNm must contain at least one wavelength');
+  }
+
   const thetaI = (incidentAngleDeg * Math.PI) / 180;
   const sinI = Math.sin(thetaI);
   const cosI = Math.cos(thetaI);
   const samples: SpectralRaySample[] = [];
+  const transmittedXs: number[] = [];
 
   for (const wl of wavelengthsNm) {
     const n = refractiveIndexCauchy(material, wl);
-    const sinT = Math.min(1, sinI / n);
-    const thetaT = Math.asin(sinT);
-    const R = fresnelReflectanceUnpolarized(cosI, 1.0, n);
-    const T = (1 - R) * (1 - R); // entry + exit Fresnel transmittance
+    const sinTRaw = sinI / n;
+    if (sinTRaw >= 1 - 1e-12) {
+      // Total internal reflection / critical-angle ULP guard: zero transmitted irradiance, no tan(pi/2) blowup (#5181)
+      samples.push({
+        wavelengthNm: wl,
+        ior: Math.round(n * 1e5) / 1e5,
+        refractedAngleDeg: 90,
+        fresnelReflectance: 1,
+        transmittedIrradiance: 0,
+        sensorHitXMM: 0,
+      });
+      continue;
+    }
+    const thetaT = Math.asin(sinTRaw);
+    const { rs, rp, unpolarized: R } = fresnelReflectancesSP(cosI, 1.0, n);
+    // Exact two-face unpolarized slab transmittance: average of s- and p-polarized two-interface paths
+    const T = 0.5 * ((1 - rs) ** 2 + (1 - rp) ** 2);
     const hitX = slabThicknessMM * Math.tan(thetaT);
+    const roundedHitX = Math.round(hitX * 1e4) / 1e4;
+    transmittedXs.push(roundedHitX);
     samples.push({
       wavelengthNm: wl,
       ior: Math.round(n * 1e5) / 1e5,
       refractedAngleDeg: Math.round(((thetaT * 180) / Math.PI) * 1e3) / 1e3,
       fresnelReflectance: Math.round(R * 1e5) / 1e5,
       transmittedIrradiance: Math.round(T * 1e5) / 1e5,
-      sensorHitXMM: Math.round(hitX * 1e4) / 1e4,
+      sensorHitXMM: roundedHitX,
     });
   }
 
-  const xs = samples.map(s => s.sensorHitXMM);
-  const chromaticSpreadMM = xs.length >= 2 ? Math.round((Math.max(...xs) - Math.min(...xs)) * 1e4) / 1e4 : 0;
+  const chromaticSpreadMM =
+    transmittedXs.length >= 2
+      ? Math.round((Math.max(...transmittedXs) - Math.min(...transmittedXs)) * 1e4) / 1e4
+      : 0;
   const peakIrradiance = samples.reduce((m, s) => Math.max(m, s.transmittedIrradiance), 0);
   return { material: material.name, samples, chromaticSpreadMM, peakIrradiance };
 }

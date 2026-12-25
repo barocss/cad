@@ -86,10 +86,14 @@ export function evaluateTrapezoidProfile(
   const tauDecelPeak = Math.abs(input.inertiaKgM2 * aPeak - damping * vPeak) + gravity;
   const peakTorqueNm = Math.max(tauAccelPeak, tauCruise, tauDecelPeak);
 
-  // Piecewise RMS torque approximation over accel / cruise / decel phases
-  const meanTauSqAccel = (input.inertiaKgM2 * aPeak + gravity) ** 2 + (damping * vPeak) ** 2 / 3;
+  // Exact piecewise mean-square torque integral over linear accel / cruise / decel ramps (#5181):
+  // int_0^1 (tau0 + dv * u)^2 du = tau0^2 + tau0 * dv + dv^2 / 3
+  const dv = damping * vPeak;
+  const tau0Accel = input.inertiaKgM2 * aPeak + gravity;
+  const tau0Decel = -input.inertiaKgM2 * aPeak + gravity;
+  const meanTauSqAccel = tau0Accel ** 2 + tau0Accel * dv + (dv ** 2) / 3;
   const meanTauSqCruise = tauCruise ** 2;
-  const meanTauSqDecel = (input.inertiaKgM2 * aPeak - gravity) ** 2 + (damping * vPeak) ** 2 / 3;
+  const meanTauSqDecel = tau0Decel ** 2 + tau0Decel * dv + (dv ** 2) / 3;
   const energyProxy =
     ta * meanTauSqAccel + Math.max(0, tc) * meanTauSqCruise + ta * meanTauSqDecel;
   const rmsTorqueNm = Math.sqrt(energyProxy / durationSec);
@@ -193,10 +197,8 @@ export function optimizeSingleJointTrajectory(
   if (objective === 'min_time') {
     optimal = evaluateTrapezoidProfile(input, minFeasibleDuration);
   } else {
-    const upperDuration = Math.max(
-      minFeasibleDuration,
-      input.baselineDurationSec * maxDurationFactor,
-    );
+    const upperDuration =
+      Math.max(minFeasibleDuration, input.baselineDurationSec) * maxDurationFactor;
     const samples = 64;
     let best = evaluateTrapezoidProfile(input, minFeasibleDuration);
     for (let i = 1; i <= samples; i++) {

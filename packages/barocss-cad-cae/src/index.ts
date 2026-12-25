@@ -445,6 +445,7 @@ export {
   type BimVec3,
   type Ifc43Element,
   type FloatingOriginFrame,
+  type BimClashOptions,
   type BimClashReport,
 } from './analysis/bim-ifc43.js';
 

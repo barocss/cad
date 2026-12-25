@@ -27,7 +27,13 @@ export interface XrSpatialMeasurement {
  * Converts a WebXR real-world pose in meters into 1:1 CAD model coordinates in millimeters.
  */
 export function xrMetersToCadMM(posM: XrVec3, scaleFactor = 1.0): XrVec3 {
-  const s = 1000 / Math.max(1e-6, scaleFactor);
+  if (!(Number.isFinite(scaleFactor) && scaleFactor > 0)) {
+    throw new RangeError('scaleFactor must be a finite positive number');
+  }
+  if (!Number.isFinite(posM[0]) || !Number.isFinite(posM[1]) || !Number.isFinite(posM[2])) {
+    throw new RangeError('posM coordinates must be finite numbers');
+  }
+  const s = 1000 / scaleFactor;
   return [posM[0] * s, posM[1] * s, posM[2] * s];
 }
 
