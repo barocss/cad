@@ -381,7 +381,7 @@ export function solve3(
 
 /**
  * Dense N×N multi-RHS Gaussian elimination with partial pivoting (`A X = B`).
- * Returns `null` when a pivot magnitude falls below `eps` (when `eps > 0`).
+ * Returns `null` when any input/intermediate/solution entry is non-finite or a pivot falls below `eps`.
  */
 export function solveDenseLinearMulti(
   A: readonly (readonly number[])[],
@@ -391,28 +391,47 @@ export function solveDenseLinearMulti(
   const n = A.length;
   if (n === 0) return [];
   const cols = B[0]?.length ?? 0;
-  const a = A.map(r => r.slice());
-  const b = B.map(r => r.slice());
+  const a: number[][] = new Array(n);
+  const b: number[][] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const ar = A[i];
+    const br = B[i];
+    if (!ar || !br || ar.length < n || br.length < cols) return null;
+    const ra = new Array<number>(n);
+    for (let j = 0; j < n; j++) {
+      if (!Number.isFinite(ar[j])) return null;
+      ra[j] = ar[j];
+    }
+    const rb = new Array<number>(cols);
+    for (let j = 0; j < cols; j++) {
+      if (!Number.isFinite(br[j])) return null;
+      rb[j] = br[j];
+    }
+    a[i] = ra;
+    b[i] = rb;
+  }
   for (let k = 0; k < n; k++) {
     let p = k;
     let best = Math.abs(a[k][k]);
     for (let i = k + 1; i < n; i++) {
       const v = Math.abs(a[i][k]);
+      if (!Number.isFinite(v)) return null;
       if (v > best) {
         best = v;
         p = i;
       }
     }
-    if (eps > 0 && !(best >= eps)) return null;
+    if (!Number.isFinite(best) || (eps > 0 && !(best >= eps))) return null;
     if (p !== k) {
       const ta = a[k]; a[k] = a[p]; a[p] = ta;
       const tb = b[k]; b[k] = b[p]; b[p] = tb;
     }
     const diag = a[k][k];
-    if (diag === 0) return null;
+    if (!Number.isFinite(diag) || diag === 0) return null;
     for (let i = k + 1; i < n; i++) {
       const f = a[i][k] / diag;
-      if (!f) continue;
+      if (f === 0) continue;
+      if (!Number.isFinite(f)) return null;
       for (let j = k; j < n; j++) a[i][j] -= f * a[k][j];
       for (let j = 0; j < cols; j++) b[i][j] -= f * b[k][j];
     }
@@ -420,10 +439,13 @@ export function solveDenseLinearMulti(
   const x = Array.from({ length: n }, () => new Array<number>(cols).fill(0));
   for (let i = n - 1; i >= 0; i--) {
     const diag = a[i][i];
+    if (!Number.isFinite(diag) || diag === 0) return null;
     for (let j = 0; j < cols; j++) {
       let s = b[i][j];
       for (let q = i + 1; q < n; q++) s -= a[i][q] * x[q][j];
-      x[i][j] = s / diag;
+      const v = s / diag;
+      if (!Number.isFinite(v)) return null;
+      x[i][j] = v;
     }
   }
   return x;
@@ -473,9 +495,10 @@ export function solveFlatLinear(
       rhs[pivot] = rt;
     }
     const diag = M[col * n + col];
-    if (!(Math.abs(diag) > eps)) continue;
+    if (!Number.isFinite(diag) || !(Math.abs(diag) > eps)) continue;
     for (let row = col + 1; row < n; row++) {
       const f = M[row * n + col] / diag;
+      if (f === 0 || !Number.isFinite(f)) continue;
       for (let j = col + 1; j < n; j++) M[row * n + j] -= f * M[col * n + j];
       rhs[row] -= f * rhs[col];
     }
@@ -485,7 +508,8 @@ export function solveFlatLinear(
     let s = rhs[i];
     for (let j = i + 1; j < n; j++) s -= M[i * n + j] * x[j];
     const diag = M[i * n + i];
-    x[i] = Math.abs(diag) > eps ? s / diag : 0;
+    const v = Number.isFinite(diag) && Math.abs(diag) > eps ? s / diag : 0;
+    x[i] = Number.isFinite(v) ? v : 0;
   }
   return x;
 }
