@@ -4,6 +4,27 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.98] - 2026-12-25
+
+### Added
+- **AnTT Formal Specifications & Differential Conformance (#5344)**: Added machine-checked AnTT formal theorems and differential conformance tests covering the Dec 24 geometry, B-Rep, and sketch waves (`#5309`, `#5310`, `#5311`, `#5314`, `#5316`, `#5326`).
+
+### Performance
+- **Bounded Resilient Fillet/Shell Ladders & 27× Faster Incremental GCS3D Rank Diagnostics (#5334, refs #5303, #5295, #5223)**: Bounded resilient fillet and shell fallback ladders to eliminate unbounded retry latency and introduced incremental GCS3D rank diagnostics delivering a 27× solver speedup.
+
+### Fixed
+- **Bundle Budget Layer-0 Math SSOT & Shell-Resilient Regression Fixes (#5346, #5345, refs #5332, #5333, #5338, #5339)**: Deduplicated Layer-0 math/geometry SSOT helpers to satisfy the `api#part` bundle budget, fixed the `shell-resilient` unnamed-face test, and resolved `analytic-boolean` quadrature/edge-touch and `cad-cli` `fea-mesh-convergence` regressions.
+- **Replace-Face Open Sheet, Arbitrary-Axis Wrap/Boss Relief & Open-Arc Pipe Dedup (#5316, refs #5296, #5291, #5277)**: Hardened `replaceFace` for open sheet bodies, supported arbitrary-axis wrap/boss relief projections, and deduplicated open-arc pipe path segments.
+- **Steinmetz Saddle Fillet, 360° Revolve Dome, Delete-Face Heal, Drafted Cone Shell & Split Offset-Face (#5310)**: Resolved Steinmetz saddle fillet seams, 360° revolve dome poles, fillet delete-face healing, chamfered/drafted cone shell geometry, and split offset-face topology.
+- **B-Rep Boolean Stitch, Seam Winding, Steep Ellipse Fit & Curved UV Tessellation (#5314, refs #5290, #5271, #5265, #5264)**: Fixed analytic boolean stitch parity, `seamHalves` winding orientation, steep ellipse fitting, and curved UV surface tessellation.
+- **Circle Region Virtual Splitting, Collinear Edge Dedup, Arc Center Drift, Keyway/Gear/Thread & `editCommand` Parity (#5311, #5326, #5322, refs #5308, #5304, #5270, #5318)**: Fixed circle region virtual splitting, deduplicated post-split collinear overlapping edges in `extractPlanarRegions`, re-projected arc centers for small transform drift in `buildProfileLoop`, and hardened keyway/gear/thread/gizmo geometry and `editCommand` parity.
+- **Surface Sweep, Trim, Sew, 3D Sketch Solver & SubD Self-Intersection (#5309, refs #5301, #5286, #5273, #5274, #5275, #5285)**: Fixed surface sweep framing, surface trim/sew boundary robustness, 3D sketch solver convergence, and SubD self-intersection handling.
+- **Robot Pure-Assembly Root, ECAD KiCad Keepout/3D-Height/Enclosure Rim & Multiphysics Domain Guards (#5307, refs #5293, #5298, #5294)**: Fixed pure-assembly robot root resolution, KiCad keepout/3D-height/enclosure rim interoperability, and multiphysics domain guards.
+- **FEA/Thermal/LBM, Curvature/Measure/Draft, CAM G-Code Gates & Specialty Solvers (#5306)**: Resolved Wave 1A P1 fixes across FEA, thermal, LBM, curvature/measure/draft diagnostics, CAM G-code verification gates, cycloidal drives, magnetic, and vacuum solvers.
+
+### Documentation
+- **Baseline-First Regression Prevention & Lockstep Gates (#5343)**: Documented Rule 10 baseline-first regression prevention, fresh-build, bundle-budget, and AnTT lockstep gates in `AGENTS.md`.
+
 ## [0.5.97] - 2026-12-24
 
 ### Fixed
