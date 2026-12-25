@@ -4,6 +4,31 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.108] - 2026-12-26
+
+### Added
+- **QA Engine Oracles & Parity Gates (#5519, refs #5454)**: Added the INV-6 `maxFaces` oracle, `KernelPart` ↔ `StudioPart` parity verification, 144-cell rectangular pattern gate, and Steinmetz precision oracle to `qa-engine`.
+
+### Fixed
+- **Kernel Part Suppression, 1024-Cell Pattern, Concave Inner-Corner Chamfer & Analytic `thickenSolid` (#5521, refs #5452)**: Implemented `KernelPart.suppressed`, scaled rectangular feature patterns to 1024 cells, fixed concave inner-corner chamfers, and added analytic `thickenSolid`.
+- **Oblique-Trimmed Torus Slabs in `generalShell` & 4-Edge Arch Fillet Speedup (#5522, refs #5448)**: Added support for oblique-trimmed torus slabs in `generalShell` and accelerated 4-edge arch fillet synthesis.
+- **Cylindrical Face Rotate Guard, Radial Hole Angle, Loft Section Linking, Var-Fillet Shell Face Grouping & Thicken Fold Guard (#5520, refs #5337)**: Guarded cylindrical face rotation, restored radial hole angle orientation, linked loft sections, grouped variable-fillet shell faces, and blocked extreme thicken self-folds.
+- **Convergent Mesh, TPMS Lattice & Plastics Enclosure Hardening (#5518, refs #5470, #5429)**: Fixed hybrid boolean T-junctions, repair weld counts, converted mesh decimation, single-body TPMS generation, blob lifecycle cleanup, and plastic enclosure safe limits.
+- **Replace-Face Split/Healed Solid Admission, Localized BOM Tables & Louver/Frame Diagnostics (#5517, refs #5428)**: Admitted split and healed solids in `replace-face`, localized BOM table headers/labels, and cleaned up sheet-metal louver unfold and frame diagnostics.
+- **Sketch Graph, Curve Math, Plastic Validation & Face-Guide Guards (#5516)**: Hardened 2D sketch graph construction, curve math edge cases, plastic feature validation, and projection face-guide guards across `@barocss/cad-model` and `@barocss/cad-projection`.
+- **RHS R6 Envelope Butt, Symmetric Closed-Loop Butt Pairs & Default Cope Corner Mode (#5515, refs #5422)**: Allowed RHS R6 envelope butt joints, normalized symmetric closed-loop butt pairs, and defaulted structural frame corners to Cope mode.
+- **Non-Finite Sketch/Interop Guards & `Polygon.beziers`/Rules Preservation (#5514)**: Added non-finite input guards across sketch and interop boundaries while preserving `Polygon.beziers` and rules metadata.
+- **Sketch Patterns, Conflict Diagnostics, `explodeText`, `vectorNetwork` & `project3d` Hardening (#5513)**: Hardened sketch patterns, constraint conflict handling, `explodeText`, `vectorNetwork`, and `project3d` in `@barocss/cad-model/sketch`.
+- **Out-of-Bounds Break View Rejection & Non-Finite Projection Guards (#5512, refs #5437, #5406, #5405, #5402, #5401, #5399)**: Rejected out-of-bounds drawing break views and added non-finite numeric guards across `@barocss/cad-projection`.
+- **Open-Bottom Mold Core/Cavity Split & Side-Core/Shut-Off Loop Handling (#5511, refs #5473)**: Fixed open-bottom shell core/cavity splitting, auto-inferred side cores, and `toolingPlan` side-core/shut-off loop handling in `@barocss/plugin-mold-plastics`.
+- **Thin-Wall/Hole-Preserving Hex8 Voxelizer, C3D8I Bending Modes & Cylindrical Pin BC (#5510, refs #5459)**: Upgraded `@barocss/cad-cae` with thin-wall/hole-preserving Hex8 voxelization, C3D8I incompatible bending modes, and cylindrical Pin boundary conditions.
+- **Exact Sheet Thicken, `cap(sheet)` Downstream Shell Guard, Trimmed Bounds & Closed 2D Sketch Patch (#5509, refs #5458, #5445)**: Fixed exact sheet thickening, guarded `cap(sheet)` for downstream shells, tightened trimmed surface bounds, and fixed closed 2D sketch surface patches.
+- **Direct-Edit Defeature Corner Blends, History-Free Auto-Reblend & Disjoint Boss Union Guard (#5508, refs #5450)**: Fixed direct-edit defeature corner blends, history-free delete-face/offset auto-reblending, and disjoint boss union guards.
+- **Cylinder-Pipe Fillet G1 Saddle Chains & Nearest-Branch Seam Stations (#5507, refs #5486)**: Preserved G1 curved saddle chains and nearest-branch seam stations for cylinder-pipe fillets.
+- **Canonical `faceA|faceB` Edge Naming in `sewSolid`/`sewBreps` & Edge ID Fallback (#5506, refs #5446)**: Assigned canonical `faceA|faceB` edge names in `sewSolid`/`sewBreps` and resolved edge ID fallbacks in `part-finish`.
+- **Cylindrical Wrap Half-Turn/Axis/Probe-Depth & Hangul Text-Relief Fallback (#5505)**: Fixed cylindrical wrap half-turn, axis, and probe-depth handling alongside Hangul text-relief fallback rendering.
+- **Full-Circle Concentric/Tangent Constraint Persistence & GCS Non-Finite Guards (#5504)**: Persisted paired full-circle concentric/tangent constraints, guarded non-finite GCS solver inputs, and migrated `equalRadii`/`concentric` constraints.
+
 ## [0.5.107] - 2026-12-26
 
 ### Added
