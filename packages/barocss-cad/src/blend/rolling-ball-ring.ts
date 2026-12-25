@@ -91,12 +91,16 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const gA = prev ? prev.st.pA : addScaled(X, input.start.wA, backA), gB = prev ? prev.st.pB : addScaled(X, input.start.wB, backB);
     if (!chamfer) return stationOn(As, Bs, prev ? [prev.a, prev.b] : [0, 0], sigma, rAt(x), X, t, gA, gB, prev?.st.uvA, prev?.st.uvB, scaleMM, check);
     const last: [number, number] = prev ? [prev.a, prev.b] : [0, 0];
+    let best: { st: Station; a: number; b: number; cost: number } | null = null;
     for (let i = 0; i < As.length; i++) for (let j = 0; j < Bs.length; j++) {
       const a = (last[0] + i) % As.length, b = (last[1] + j) % Bs.length, A = As[a], B = Bs[b];
       const st = solvePair(A.sheet, B.sheet, x, X, t, invertOn(A.sheet, gA, i === 0 ? prev?.st.uvA : undefined), invertOn(B.sheet, gB, j === 0 ? prev?.st.uvB : undefined));
-      if (st && contactOk(A, st.uvA, st.pA, check) && contactOk(B, st.uvB, st.pB, check)) return { st, a, b };
+      if (!st || !contactOk(A, st.uvA, st.pA, check) || !contactOk(B, st.uvB, st.pB, check)) continue;
+      const cost = dist(st.pA, gA) + dist(st.pB, gB);
+      if (i === 0 && j === 0 && cost <= 2 * r) return { st, a, b };
+      if (!best || cost < best.cost) best = { st, a, b, cost };
     }
-    return null;
+    return best ? { st: best.st, a: best.a, b: best.b } : null;
   };
   // (Within reach of an end run past, a contact may run off its face across that end — beyond it, it is not checked —
   // but not off across the face's side, D97.)
