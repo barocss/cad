@@ -890,7 +890,7 @@ export function splitFaceAlongCurvesPartial(brep: Brep, face: string, curves: re
       try {
         out.push(...curveCuts(f, curves[i], i, tols));
       } catch (err) {
-        if (err instanceof BrepError && err.message.includes('[OFF_FACE]')) {
+        if (err instanceof BrepError && /\[OFF_FACE\]/.test(err.message)) {
           lastOff = err;
           continue;
         }
