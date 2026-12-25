@@ -194,6 +194,10 @@ test('#5406 sheet-layout formatting, transformViewPoint, and resolveLinearDrawin
   assert.throws(() => formatDisplayLength(10, 'mm', NaN), RangeError);
   assert.throws(() => formatDisplayLength(10, 'mm', -1), RangeError);
   assert.throws(() => formatDisplayLength(10, 'mm', 1.5), RangeError);
+  // Overflowing finite magnitude in fractional inches must throw instead of hanging in gcdPositive
+  assert.throws(() => formatFractionalInches(Number.MAX_VALUE, 64), RangeError);
+  assert.throws(() => formatFractionalInches(-Number.MAX_VALUE, 64), RangeError);
+  assert.throws(() => formatDimensionLength(Number.MAX_VALUE, 'in', 'fractional-inch', 64), RangeError);
 
   const validView = {
     id: 'front',
@@ -212,6 +216,9 @@ test('#5406 sheet-layout formatting, transformViewPoint, and resolveLinearDrawin
     assert.throws(() => transformViewPoint(validView, [bad, 6]), RangeError);
     assert.throws(() => transformViewPoint(validView, [5, bad]), RangeError);
   }
+  // Overflowing finite inputs that produce non-finite sheet coordinates must throw
+  assert.throws(() => transformViewPoint({ ...validView, scale: 1e308 }, [10, 0]), RangeError);
+  assert.throws(() => transformViewPoint({ ...validView, originY: 1e308, scale: 1 }, [0, 1e308]), RangeError);
 
   // resolveLinearDrawingDimension returns null for any non-finite input across all 3 kinds
   for (const bad of nonFinite) {

@@ -95,9 +95,12 @@ export function formatDisplayLength(mm: number, unit: DrawingDisplayUnit, decima
 }
 
 function gcdPositive(a: number, b: number): number {
-  let x = a;
-  let y = b;
-  while (y !== 0) {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) {
+    throw new RangeError(`gcdPositive requires finite non-negative numbers (received ${String(a)}, ${String(b)})`);
+  }
+  let x = Math.trunc(a);
+  let y = Math.trunc(b);
+  while (Number.isFinite(y) && y !== 0) {
     const t = x % y;
     x = y;
     y = t;
@@ -131,6 +134,9 @@ export function formatFractionalInches(
   if (Math.abs(inches) < 1e-9) return '0"';
   const sign = inches < 0 ? '-' : '';
   const totalTicks = Math.round(Math.abs(inches) * denom);
+  if (!Number.isFinite(totalTicks)) {
+    throw new RangeError(`mm magnitude overflows fractional inch representation (received ${String(mm)})`);
+  }
   if (totalTicks === 0) return '0"';
   const whole = Math.floor(totalTicks / denom);
   const rem = totalTicks % denom;
@@ -1898,7 +1904,12 @@ export function transformViewPoint(
   ) {
     throw new RangeError('transformViewPoint requires finite view origin, scale, and point coordinates');
   }
-  return [view.originX + p[0] * view.scale, view.originY + p[1] * view.scale];
+  const x = view.originX + p[0] * view.scale;
+  const y = view.originY + p[1] * view.scale;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new RangeError('transformViewPoint result overflowed to a non-finite coordinate');
+  }
+  return [x, y];
 }
 
 /**
