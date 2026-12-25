@@ -112,3 +112,100 @@ test('3D Pin-Jointed Tripod Space Truss & Portal Frame: exact axial compression,
   // Total steel length = 3200 mm, area = 40*40 - 34*34 = 444 mm^2 => mass = 444*3200*7.85/1e6 = 11.153 kg
   assert.ok(Math.abs(portal.totalMassKg - (444 * 3200 * 7.85) / 1e6) < 1e-3);
 });
+
+test('3D Space Frame DSM (#5197): rejects unbraced truss mechanisms & preserves circular-tube rotational invariance and station-by-station bending stress', () => {
+  const tube = beamSectionHollowTube(60, 4);
+
+  // 1. Unbraced planar XY truss loaded out-of-plane (+Z) must throw singular mechanism error (never auto-weld in mid-air!)
+  assert.throws(
+    () =>
+      solveSpaceFrame3D({
+        nodes: [
+          { id: 'A', position: [0, 0, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'B', position: [1000, 0, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'C', position: [500, 500, 0], forceN: [0, 0, 10000] },
+        ],
+        members: [
+          { id: 'm1', startNode: 'A', endNode: 'C', section: tube, material: STEEL, elementType: 'truss' },
+          { id: 'm2', startNode: 'B', endNode: 'C', section: tube, material: STEEL, elementType: 'truss' },
+        ],
+      }),
+    /singular stiffness matrix|mechanism/i,
+  );
+
+  // 2. External nodal moment applied to a pure-truss pin joint must throw rotational mechanism error
+  assert.throws(
+    () =>
+      solveSpaceFrame3D({
+        nodes: [
+          { id: 'b0', position: [600, 0, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'b1', position: [-300, 519.615, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'b2', position: [-300, -519.615, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'apex', position: [0, 0, 800], momentNmm: [0, 0, 50000] },
+        ],
+        members: [
+          { id: 'l0', startNode: 'b0', endNode: 'apex', section: tube, material: STEEL, elementType: 'truss' },
+          { id: 'l1', startNode: 'b1', endNode: 'apex', section: tube, material: STEEL, elementType: 'truss' },
+          { id: 'l2', startNode: 'b2', endNode: 'apex', section: tube, material: STEEL, elementType: 'truss' },
+        ],
+      }),
+    /singular stiffness matrix|mechanism/i,
+  );
+
+  // 3. Axisymmetric circular hollow tube rotational invariance: 1000 N along +Y vs 45 deg ([0, 707.1, 707.1])
+  const cant0 = solveSpaceFrame3D({
+    nodes: [
+      { id: 'w', position: [0, 0, 0], support: { tx: true, ty: true, tz: true, rx: true, ry: true, rz: true } },
+      { id: 't', position: [1000, 0, 0], forceN: [0, 1000, 0] },
+    ],
+    members: [{ id: 'b', startNode: 'w', endNode: 't', section: tube, material: STEEL, upHint: [0, 1, 0] }],
+  });
+  const f45 = 1000 / Math.SQRT2;
+  const cant45 = solveSpaceFrame3D({
+    nodes: [
+      { id: 'w', position: [0, 0, 0], support: { tx: true, ty: true, tz: true, rx: true, ry: true, rz: true } },
+      { id: 't', position: [1000, 0, 0], forceN: [0, f45, f45] },
+    ],
+    members: [{ id: 'b', startNode: 'w', endNode: 't', section: tube, material: STEEL, upHint: [0, 1, 0] }],
+  });
+  const expectedTubeStress = (1000 * 1000) / tube.syMM3;
+  assert.ok(Math.abs(cant0.maxVonMisesMPa - expectedTubeStress) < 1e-6);
+  assert.ok(
+    Math.abs(cant45.maxVonMisesMPa - cant0.maxVonMisesMPa) < 1e-6,
+    `45-deg tube stress=${cant45.maxVonMisesMPa} vs 0-deg=${cant0.maxVonMisesMPa}`,
+  );
+
+  // 4. Opposite-end orthogonal moments on a simply-supported square beam must NOT double-count (1.0x, not 2.0x!)
+  const rect = beamSectionRectangle(40, 40); // Sy = Sz = 40^3/6 = 10666.67 mm^3 -> 1e6 / S = 93.75 MPa
+  const oppEnds = solveSpaceFrame3D({
+    nodes: [
+      { id: 'n0', position: [0, 0, 0], support: { tx: true, ty: true, tz: true, rx: true }, momentNmm: [0, 1e6, 0] },
+      { id: 'n1', position: [1000, 0, 0], support: { ty: true, tz: true }, momentNmm: [0, 0, 1e6] },
+    ],
+    members: [{ id: 'b', startNode: 'n0', endNode: 'n1', section: rect, material: STEEL, upHint: [0, 1, 0] }],
+  });
+  assert.ok(
+    Math.abs(oppEnds.members[0].bendingStressMPa - 93.75) < 1e-6,
+    `expected 93.75 MPa (no opposite-end double-count), got ${oppEnds.members[0].bendingStressMPa}`,
+  );
+
+  // 5. Tilted off-axis 2-bar 3D truss mechanism lying in x + y + z = 0:
+  // All global diagonal entries K[tx,tx], K[ty,ty], K[tz,tz] are positive (~1e5 N/mm), so only
+  // scaled partial pivoting with a relative pivot threshold catches the out-of-plane mechanism!
+  const tiltedTube = beamSectionHollowTube(50, 4);
+  assert.throws(
+    () =>
+      solveSpaceFrame3D({
+        nodes: [
+          { id: 'n1', position: [0, 0, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'n2', position: [1000, -1000, 0], support: { tx: true, ty: true, tz: true } },
+          { id: 'n3', position: [300, 200, -500], forceN: [100, 100, 100] },
+        ],
+        members: [
+          { id: 't1', startNode: 'n1', endNode: 'n3', section: tiltedTube, material: STEEL, elementType: 'truss' },
+          { id: 't2', startNode: 'n2', endNode: 'n3', section: tiltedTube, material: STEEL, elementType: 'truss' },
+        ],
+      }),
+    /singular|mechanism/i,
+  );
+});

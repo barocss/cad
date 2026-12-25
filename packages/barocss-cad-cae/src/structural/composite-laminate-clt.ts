@@ -287,12 +287,18 @@ function evaluateFailureAtStress(
   }
   const maxStressReserveFactor = maxStressIndex > 1e-12 ? 1 / maxStressIndex : Number.POSITIVE_INFINITY;
 
-  // Tsai-Hill criterion (using sign-appropriate X, Y)
+  // Generalized symmetric positive-definite Tsai-Hill criterion (using sign-appropriate X, Y).
+  // Standard Hill's 3D orthotropic yield criterion sets 2H = 1/X^2 + 1/Y^2 - 1/Z^2.
+  // Assuming Z = max(X, Y) (i.e. 2H = min(1/X^2, 1/Y^2)) equals classic Tsai-Hill (1/X^2) for
+  // fiber-dominant plies (X >= Y) while preserving positive-definiteness and 1<->2 rotational
+  // symmetry for weft-dominant / transverse-reinforced plies where Y > X (avoiding negative index
+  // when Y > 2*X).
   const X = s1 >= 0 ? mat.xtMPa : mat.xcMPa;
   const Y = s2 >= 0 ? mat.ytMPa : mat.ycMPa;
   const S = mat.s12MPa;
+  const hillInteraction = Math.min(1 / (X * X), 1 / (Y * Y));
   const tsaiHillIndex =
-    (s1 * s1) / (X * X) - (s1 * s2) / (X * X) + (s2 * s2) / (Y * Y) + (t12 * t12) / (S * S);
+    (s1 * s1) / (X * X) - hillInteraction * s1 * s2 + (s2 * s2) / (Y * Y) + (t12 * t12) / (S * S);
   if (!Number.isFinite(tsaiHillIndex)) {
     throw new RangeError('Non-finite Tsai-Hill failure index computed');
   }

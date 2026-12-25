@@ -162,8 +162,90 @@ export function evaluateDoubleCardanDriveline(
   const constantVelocityAchieved = equivalentTorsionalAngleDeg < 0.05;
 
   const omega = (2 * Math.PI * input.operatingRpm) / 60;
-  const betaEqRad = equivalentTorsionalAngleDeg * DEG2RAD;
-  const residualPeakAccelRadPerS2 = omega * omega * Math.sin(betaEqRad) * Math.sin(betaEqRad);
+  const beta1 = b1 * DEG2RAD;
+  const beta2 = b2 * DEG2RAD;
+  const dPsi = phaseErrDeg * DEG2RAD;
+
+  // Exact compound two-joint Cardan angular acceleration via chain rule:
+  //   theta_2 = atan2(sin(theta_1), cos(beta_1)*cos(theta_1)), phi_2 = theta_2 + pi/2 + delta_psi
+  //   alpha_3 / omega_1^2 = r_1'(theta_1) * r_2(phi_2) + r_1(theta_1)^2 * r_2'(phi_2)
+  const exactSinglePeak = (betaRad: number): number => {
+    const sinB = Math.sin(betaRad);
+    const sin2B = sinB * sinB;
+    if (sin2B <= 1e-15) return 0;
+    const cosB = Math.cos(betaRad);
+    const uStar = (3 * sin2B - 2 + Math.sqrt(9 * sin2B * sin2B - 4 * sin2B + 4)) / (4 * sin2B);
+    const thetaStar = Math.acos(Math.sqrt(Math.max(0, Math.min(1, uStar))));
+    const denomStar = 1 - sin2B * uStar;
+    return (omega * omega * cosB * sin2B * Math.sin(2 * thetaStar)) / (denomStar * denomStar);
+  };
+
+  let residualPeakAccelRadPerS2 = 0;
+  if (b1 === 0 && b2 === 0) {
+    residualPeakAccelRadPerS2 = 0;
+  } else if (b2 === 0) {
+    residualPeakAccelRadPerS2 = exactSinglePeak(beta1);
+  } else if (b1 === 0) {
+    residualPeakAccelRadPerS2 = exactSinglePeak(beta2);
+  } else if (Math.abs(b1 - b2) < 1e-12 && phaseErrDeg < 1e-12) {
+    residualPeakAccelRadPerS2 = 0;
+  } else {
+    const c1 = Math.cos(beta1);
+    const s1sq = Math.sin(beta1) ** 2;
+    const c2 = Math.cos(beta2);
+    const s2sq = Math.sin(beta2) ** 2;
+    const evalAlphaMag = (th1: number): number => {
+      const cosT1 = Math.cos(th1);
+      const sinT1 = Math.sin(th1);
+      const d1 = 1 - s1sq * cosT1 * cosT1;
+      const r1 = c1 / d1;
+      const r1p = -(c1 * s1sq * Math.sin(2 * th1)) / (d1 * d1);
+      const th2 = Math.atan2(sinT1, c1 * cosT1);
+      const phi2 = th2 + 0.5 * Math.PI + dPsi;
+      const cosP2 = Math.cos(phi2);
+      const d2 = 1 - s2sq * cosP2 * cosP2;
+      const r2 = c2 / d2;
+      const r2p = -(c2 * s2sq * Math.sin(2 * phi2)) / (d2 * d2);
+      return omega * omega * Math.abs(r1p * r2 + r1 * r1 * r2p);
+    };
+
+    // Coarse search over [0, pi) (exact period pi) + golden-section refinement around peak
+    const nGrid = 360;
+    const step = Math.PI / nGrid;
+    let bestTheta = 0;
+    let bestVal = -1;
+    for (let i = 0; i < nGrid; i++) {
+      const th = i * step;
+      const v = evalAlphaMag(th);
+      if (v > bestVal) {
+        bestVal = v;
+        bestTheta = th;
+      }
+    }
+    let lo = bestTheta - step;
+    let hi = bestTheta + step;
+    const phi = 0.5 * (Math.sqrt(5) - 1);
+    let x1 = hi - phi * (hi - lo);
+    let x2 = lo + phi * (hi - lo);
+    let f1 = evalAlphaMag(x1);
+    let f2 = evalAlphaMag(x2);
+    for (let iter = 0; iter < 40; iter++) {
+      if (f1 < f2) {
+        lo = x1;
+        x1 = x2;
+        f1 = f2;
+        x2 = lo + phi * (hi - lo);
+        f2 = evalAlphaMag(x2);
+      } else {
+        hi = x2;
+        x2 = x1;
+        f2 = f1;
+        x1 = hi - phi * (hi - lo);
+        f1 = evalAlphaMag(x1);
+      }
+    }
+    residualPeakAccelRadPerS2 = Math.max(bestVal, f1, f2);
+  }
 
   // First critical whirling speed of simply-supported tubular shaft:
   //   n_cr = (30 * pi / L^2) * sqrt(E * (Do^2 + Di^2) / (16 * rho))

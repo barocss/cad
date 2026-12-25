@@ -112,4 +112,61 @@ test('LEFM Fracture Toughness & Paris-Erdogan Crack Growth: matches exact closed
   });
   assert.equal(arrested.crackArrestedBelowThreshold, true);
   assert.equal(arrested.cyclesToFailure, Infinity);
+
+  // #5198: Repeating-block fatigue must be phase-invariant via ASTM E1049-85 §5.4.3 peak-rotation
+  const baseFatigue = {
+    ultimateStrengthMPa: 800,
+    basquinStrengthCoeffMPa: 1100,
+    basquinExponentB: -0.09,
+    enduranceLimitMPa: 0,
+    meanStressCorrection: 'goodman',
+  };
+  const blockZeroStart = evaluateVariableAmplitudeFatigue({
+    ...baseFatigue,
+    stressHistoryMPa: [0, 200, 0, -200],
+  });
+  const blockPeakStart = evaluateVariableAmplitudeFatigue({
+    ...baseFatigue,
+    stressHistoryMPa: [200, -200, 200],
+  });
+  const blockValleyStart = evaluateVariableAmplitudeFatigue({
+    ...baseFatigue,
+    stressHistoryMPa: [-200, 0, 200, 0],
+  });
+  assert.ok(
+    Math.abs(blockZeroStart.blocksToFailure - blockPeakStart.blocksToFailure) / blockPeakStart.blocksToFailure < 1e-12,
+    `zero-start=${blockZeroStart.blocksToFailure} vs peak-start=${blockPeakStart.blocksToFailure}`,
+  );
+  assert.ok(
+    Math.abs(blockValleyStart.blocksToFailure - blockPeakStart.blocksToFailure) / blockPeakStart.blocksToFailure < 1e-12,
+    `valley-start=${blockValleyStart.blocksToFailure} vs peak-start=${blockPeakStart.blocksToFailure}`,
+  );
+
+  // #5198: Inverted Paris stress (minStressMPa > maxStressMPa) and non-finite stress must throw
+  assert.throws(
+    () =>
+      analyzeFractureAndParisGrowth({
+        crackGeometry: 'infinite-center-crack',
+        initialCrackLengthMM: 2.0,
+        maxStressMPa: 150,
+        minStressMPa: 200,
+        fractureToughnessMPaSqrtM: 50,
+        parisC_MPerCycle: 1e-11,
+        parisExponentM: 3.0,
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      analyzeFractureAndParisGrowth({
+        crackGeometry: 'infinite-center-crack',
+        initialCrackLengthMM: 2.0,
+        maxStressMPa: 150,
+        minStressMPa: Number.NaN,
+        fractureToughnessMPaSqrtM: 50,
+        parisC_MPerCycle: 1e-11,
+        parisExponentM: 3.0,
+      }),
+    Error,
+  );
 });

@@ -124,3 +124,32 @@ test('Multi-Step Gearbox Countershaft: biaxial loading, shoulder fillet Kt/Kf se
   );
   assert.ok(generous.criticalSpeedRatio > 2.0, 'countershaft must run well below first critical speed');
 });
+
+test('Stepped-Shaft Shoulder Torque & Shear Discontinuity (#5196): evaluates both x_i^- and x_i^+ limits so shoulder torque is never blind-spotted', () => {
+  const res = analyzeSteppedShaft({
+    segments: [
+      { lengthMM: 100, outerDiameterMM: 50 },
+      { lengthMM: 100, outerDiameterMM: 25, leftFilletRadiusMM: 0.5 },
+    ],
+    bearingAXMM: 0,
+    bearingBXMM: 200,
+    loads: [
+      { xMM: 100, radialFyN: -1200, torqueTxNm: 450 },
+      { xMM: 200, torqueTxNm: -450 },
+    ],
+    material: 'aisi-1045-cd',
+  });
+
+  const shoulder = res.stations.find((s) => Math.abs(s.xMM - 100) < 1e-6);
+  assert.ok(shoulder);
+  assert.equal(shoulder.torqueNm, 450, 'shoulder must capture right-limit x=100^+ transmitted torque');
+  assert.ok(shoulder.meanStressMPa > 200, `shoulder meanStressMPa=${shoulder.meanStressMPa}`);
+  assert.ok(
+    res.minFatigueSafetyFactor < 0.85 && res.minFatigueSafetyFactor > 0.70,
+    `expected true shoulder fatigue SF ~0.785 (FAIL), got ${res.minFatigueSafetyFactor}`,
+  );
+  assert.ok(
+    res.minYieldSafetyFactor < 0.96 && res.minYieldSafetyFactor > 0.85,
+    `expected true shoulder yield SF ~0.917 (FAIL), got ${res.minYieldSafetyFactor}`,
+  );
+});

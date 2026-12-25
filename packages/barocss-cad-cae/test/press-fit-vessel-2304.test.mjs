@@ -122,3 +122,29 @@ test('Lamé Thick-Walled Cylinder & ASME BPVC Sec VIII Div 1: exact UG-27/UG-32 
   assert.ok(hemi.asmeRequiredThicknessMM < ellip.asmeRequiredThicknessMM);
   assert.ok(ellip.asmeRequiredThicknessMM < tori.asmeRequiredThicknessMM);
 });
+
+test('Vacuum Vessel Negative Gauge Internal Pressure (#5196): routes negative internalPressureMPa into external differential pressure instead of zeroing', () => {
+  const vac = analyzePressureVessel({
+    geometry: 'cylindrical-shell',
+    insideDiameterMM: 2000,
+    wallThicknessMM: 2,
+    internalPressureMPa: -0.101325,
+    allowableStressMPa: 138,
+    weldJointEfficiency: 1.0,
+  });
+  const equivExt = analyzePressureVessel({
+    geometry: 'cylindrical-shell',
+    insideDiameterMM: 2000,
+    wallThicknessMM: 2,
+    internalPressureMPa: 0,
+    externalPressureMPa: 0.101325,
+    allowableStressMPa: 138,
+    weldJointEfficiency: 1.0,
+  });
+
+  assert.ok(vac.innerHoopStressMPa < -50, `expected compressive vacuum hoop stress < -50 MPa, got ${vac.innerHoopStressMPa}`);
+  assert.ok(vac.asmeRequiredThicknessMM > 0, `expected positive required thickness, got ${vac.asmeRequiredThicknessMM}`);
+  assert.ok(Number.isFinite(vac.asmeMarginFactor));
+  assert.ok(Math.abs(vac.innerHoopStressMPa - equivExt.innerHoopStressMPa) < 1e-12);
+  assert.ok(Math.abs(vac.asmeRequiredThicknessMM - equivExt.asmeRequiredThicknessMM) < 1e-12);
+});

@@ -114,22 +114,39 @@ export function analyzeFlatPlateBending(spec: FlatPlateSpec): FlatPlateResult {
         loc = 'center';
       }
     } else if (spec.centralLoadN !== undefined) {
+      if (!Number.isFinite(spec.centralLoadN)) {
+        throw new Error('CircularPlateSpec centralLoadN must be finite.');
+      }
       const W = Math.abs(spec.centralLoadN);
-      const r0 = Math.max(1e-3, spec.loadPatchRadiusMM ?? 0.1 * a);
-      // Roark equivalent patch radius r0' for thick-patch correction when r0 < 0.5*t
-      const r0Prime = r0 < 0.5 * t ? Math.sqrt(1.6 * r0 * r0 + t * t) - 0.675 * t : r0;
-      const lnTerm = Math.log(Math.max(1.01, a / r0Prime));
+      const rawR0 = spec.loadPatchRadiusMM ?? 0.1 * a;
+      if (!Number.isFinite(rawR0) || !(rawR0 > 0) || rawR0 > a + 1e-9) {
+        throw new RangeError(`CircularPlateSpec loadPatchRadiusMM (${rawR0}) must be in (0, radiusMM (${a})].`);
+      }
+      const r0 = Math.min(a, Math.max(1e-3, rawR0));
+      const rho = r0 / a;
+      const rho2 = rho * rho;
+      // Roark equivalent patch radius r0' for thick-patch stress correction when r0 < 0.5*t
+      const r0Prime = Math.min(
+        a,
+        r0 < 0.5 * t ? Math.sqrt(1.6 * r0 * r0 + t * t) - 0.675 * t : r0,
+      );
+      const lnDefl = Math.log(Math.max(1.0, a / r0));
+      const lnStress = Math.log(Math.max(1.0, a / r0Prime));
       if (spec.support === 'clamped') {
-        // Roark Table 11.2 Case 16b
-        wMax = (W * a * a) / (16 * Math.PI * D);
-        const sCenter = ((3 * W) / (2 * Math.PI * t * t)) * ((1 + nu) * lnTerm);
-        const sEdge = (3 * W) / (2 * Math.PI * t * t);
+        // Exact Kirchhoff / Roark Table 11.2 Case 16b (reduces to Case 10b when r0 = a)
+        wMax = ((W * a * a) / (16 * Math.PI * D)) * (1 - rho2 * (0.75 + lnDefl));
+        const sCenter = ((3 * W) / (2 * Math.PI * t * t)) * (1 + nu) * (lnStress + 0.25 * rho2);
+        const sEdge = ((3 * W) / (2 * Math.PI * t * t)) * (1 - 0.5 * rho2);
         sigmaMax = Math.max(sCenter, sEdge);
         loc = sCenter >= sEdge ? 'center' : 'edge';
       } else {
-        // Roark Table 11.2 Case 16a
-        wMax = ((3 + nu) * W * a * a) / (16 * Math.PI * (1 + nu) * D);
-        sigmaMax = ((3 * W) / (2 * Math.PI * t * t)) * ((1 + nu) * lnTerm + 1);
+        // Exact Kirchhoff / Roark Table 11.2 Case 16a (reduces to Case 10a when r0 = a)
+        wMax =
+          ((W * a * a) / (16 * Math.PI * (1 + nu) * D)) *
+          ((3 + nu) - rho2 * ((7 + 3 * nu) / 4 + (1 + nu) * lnDefl));
+        sigmaMax =
+          ((3 * W) / (2 * Math.PI * t * t)) *
+          ((1 + nu) * lnStress + 1 - 0.25 * (1 - nu) * rho2);
         loc = 'center';
       }
     } else {

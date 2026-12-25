@@ -100,6 +100,62 @@ describe('Wave 13 Item 2 (#2327) — Roark Flat Plate Bending & Buckling + Winkl
     assert.ok((clRect.bucklingCriticalStressMPa ?? 0) > (sqPlate.bucklingCriticalStressMPa ?? 0) * 2.4);
     assert.ok(clRect.maxDeflectionMM < sqPlate.maxDeflectionMM * 0.35);
     assert.equal(clRect.peakStressLocation, 'edge');
+
+    // #5198: Full-area circular patch (r0 = a, W = pi*a^2*q) must identically match uniform pressure Case 10a/10b
+    const fullW = Math.PI * a * a * q;
+    const clampedFullPatch = analyzeFlatPlateBending({
+      shape: 'circular',
+      support: 'clamped',
+      radiusMM: a,
+      thicknessMM: t,
+      centralLoadN: fullW,
+      loadPatchRadiusMM: a,
+      elasticModulusMPa: E,
+      poissonsRatio: nu,
+    });
+    assert.ok(
+      Math.abs(clampedFullPatch.maxDeflectionMM - clamped.maxDeflectionMM) / clamped.maxDeflectionMM < 1e-12,
+      `clamped full patch w=${clampedFullPatch.maxDeflectionMM} vs uniform ${clamped.maxDeflectionMM}`,
+    );
+    assert.ok(
+      Math.abs(clampedFullPatch.maxBendingStressMPa - clamped.maxBendingStressMPa) / clamped.maxBendingStressMPa < 1e-12,
+      `clamped full patch sigma=${clampedFullPatch.maxBendingStressMPa} vs uniform ${clamped.maxBendingStressMPa}`,
+    );
+    assert.equal(clampedFullPatch.peakStressLocation, 'edge');
+
+    const ssFullPatch = analyzeFlatPlateBending({
+      shape: 'circular',
+      support: 'simply-supported',
+      radiusMM: a,
+      thicknessMM: t,
+      centralLoadN: fullW,
+      loadPatchRadiusMM: a,
+      elasticModulusMPa: E,
+      poissonsRatio: nu,
+    });
+    assert.ok(
+      Math.abs(ssFullPatch.maxDeflectionMM - ss.maxDeflectionMM) / ss.maxDeflectionMM < 1e-12,
+      `ss full patch w=${ssFullPatch.maxDeflectionMM} vs uniform ${ss.maxDeflectionMM}`,
+    );
+    assert.ok(
+      Math.abs(ssFullPatch.maxBendingStressMPa - ss.maxBendingStressMPa) / ss.maxBendingStressMPa < 1e-12,
+      `ss full patch sigma=${ssFullPatch.maxBendingStressMPa} vs uniform ${ss.maxBendingStressMPa}`,
+    );
+
+    // Patch radius exceeding plate radius must throw
+    assert.throws(
+      () =>
+        analyzeFlatPlateBending({
+          shape: 'circular',
+          support: 'clamped',
+          radiusMM: a,
+          thicknessMM: t,
+          centralLoadN: fullW,
+          loadPatchRadiusMM: a * 1.1,
+          elasticModulusMPa: E,
+        }),
+      RangeError,
+    );
   });
 
   it('verifies exact Winkler-Bach curved-beam neutral-axis shift and stress amplification across rectangular, circular, trapezoidal, and T-sections', () => {

@@ -81,4 +81,45 @@ describe('Wave 32 Item 2 (#2449) — Mechanical Shock Response Spectrum (SRS) & 
     assert.equal(tight.meetsSwayLimit, false);
     assert.equal(tight.feasible, false);
   });
+
+  it('remains unconditionally stable at huge fn*tau (50 kHz, 2500 ms) and sizes sub-0.5 Hz isolators on long 250 ms pulses (#5198)', () => {
+    // High fn*tau = 125,000 half-sine: exact rigid asymptote ~ 50 g (must NOT blow up to 10^306 g!)
+    const hfHalfSine = evaluateShockSrsPoint(
+      { shape: 'half-sine', peakAccelG: 50, durationMs: 2500 },
+      50_000,
+      0.05,
+    );
+    assert.ok(Number.isFinite(hfHalfSine.maximaxAccelG));
+    assert.ok(
+      Math.abs(hfHalfSine.maximaxAccelG - 50) < 0.5,
+      `expected ~50 g rigid asymptote, got ${hfHalfSine.maximaxAccelG}`,
+    );
+
+    // High fn*tau rectangular pulse: initial transient overshoot = A0 * (1 + exp(-pi*zeta/sqrt(1-zeta^2))) ~= 92.72 g
+    const hfRect = evaluateShockSrsPoint(
+      { shape: 'rectangular', peakAccelG: 50, durationMs: 2500 },
+      50_000,
+      0.05,
+    );
+    const expectedRectPeak = 50 * (1 + Math.exp((-Math.PI * 0.05) / Math.sqrt(1 - 0.05 * 0.05)));
+    assert.ok(
+      Math.abs(hfRect.maximaxAccelG - expectedRectPeak) < 1.0,
+      `expected ~${expectedRectPeak.toFixed(2)} g, got ${hfRect.maximaxAccelG}`,
+    );
+
+    // 250 ms long-duration pulse with sub-0.5 Hz required natural frequency:
+    // previously clamped at fMin = 0.5 Hz (falsely reporting 8.67 g > 2.0 g, feasible: false)
+    const longPulseIso = sizeShockIsolator({
+      pulse: { shape: 'half-sine', peakAccelG: 20, durationMs: 250 },
+      payloadMassKg: 100,
+      dampingRatio: 0.1,
+      maxTransmittedAccelG: 2.0,
+      availableSwaySpaceMM: 50_000,
+    });
+    assert.equal(longPulseIso.meetsAccelLimit, true);
+    assert.equal(longPulseIso.meetsSwayLimit, true);
+    assert.equal(longPulseIso.feasible, true);
+    assert.ok(longPulseIso.selectedNaturalFreqHz < 0.5, `fn=${longPulseIso.selectedNaturalFreqHz}`);
+    assert.ok(longPulseIso.transmittedPeakAccelG <= 2.0);
+  });
 });

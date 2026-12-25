@@ -47,6 +47,37 @@ export interface SingleCellBredtResult {
   readonly walls: readonly SingleCellWallResult[];
 }
 
+function segmentsIntersect2D(
+  a0: ThinWallPoint2D,
+  a1: ThinWallPoint2D,
+  b0: ThinWallPoint2D,
+  b1: ThinWallPoint2D,
+  tol: number,
+): boolean {
+  const cross2 = (o: ThinWallPoint2D, p: ThinWallPoint2D, q: ThinWallPoint2D): number =>
+    (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const onSegment = (p: ThinWallPoint2D, q: ThinWallPoint2D, r: ThinWallPoint2D): boolean =>
+    q[0] >= Math.min(p[0], r[0]) - tol &&
+    q[0] <= Math.max(p[0], r[0]) + tol &&
+    q[1] >= Math.min(p[1], r[1]) - tol &&
+    q[1] <= Math.max(p[1], r[1]) + tol;
+
+  const d1 = cross2(b0, b1, a0);
+  const d2 = cross2(b0, b1, a1);
+  const d3 = cross2(a0, a1, b0);
+  const d4 = cross2(a0, a1, b1);
+
+  if (((d1 > tol && d2 < -tol) || (d1 < -tol && d2 > tol)) &&
+      ((d3 > tol && d4 < -tol) || (d3 < -tol && d4 > tol))) {
+    return true;
+  }
+  if (Math.abs(d1) <= tol && onSegment(b0, a0, b1)) return true;
+  if (Math.abs(d2) <= tol && onSegment(b0, a1, b1)) return true;
+  if (Math.abs(d3) <= tol && onSegment(a0, b0, a1)) return true;
+  if (Math.abs(d4) <= tol && onSegment(a0, b1, a1)) return true;
+  return false;
+}
+
 /**
  * Evaluates a closed single-cell thin-walled section (box beam, wing D-spar, tube)
  * using exact Bredt-Batho shear flow, torsional constant J, and twist rate equations.
@@ -56,7 +87,12 @@ export function analyzeSingleCellBredtTorsion(
 ): SingleCellBredtResult {
   const n = spec.vertices.length;
   if (n < 3) throw new Error('SingleCellBredtSpec requires at least 3 polygon vertices.');
-  if (!(spec.shearModulusMPa > 0)) throw new Error('shearModulusMPa must be positive.');
+  if (!Number.isFinite(spec.shearModulusMPa) || !(spec.shearModulusMPa > 0)) {
+    throw new Error('shearModulusMPa must be positive.');
+  }
+  if (!Number.isFinite(spec.torqueNmm)) {
+    throw new Error('torqueNmm must be finite.');
+  }
 
   let area2 = 0;
   let perimeterMM = 0;
@@ -67,17 +103,40 @@ export function analyzeSingleCellBredtTorsion(
   for (let i = 0; i < n; i++) {
     const p0 = spec.vertices[i];
     const p1 = spec.vertices[(i + 1) % n];
+    if (
+      !Number.isFinite(p0[0]) || !Number.isFinite(p0[1])
+      || !Number.isFinite(p1[0]) || !Number.isFinite(p1[1])
+    ) {
+      throw new Error(`Polygon vertex at index ${i} must have finite coordinates.`);
+    }
     area2 += p0[0] * p1[1] - p1[0] * p0[1];
     const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
     if (!(len > 1e-12)) throw new Error(`Zero-length wall segment at index ${i}.`);
     const t = spec.wallThicknessesMM ? spec.wallThicknessesMM[i] : spec.uniformThicknessMM;
-    if (!(t !== undefined && t > 0)) {
+    if (!(t !== undefined && Number.isFinite(t) && t > 0)) {
       throw new Error('Every wall segment requires a strictly positive thickness.');
     }
     lengths.push(len);
     thicknesses.push(t);
     perimeterMM += len;
     contourIntegral += len / t;
+  }
+
+  // Reject self-intersecting / figure-8 closed-cell polygons where shoelace loops cancel out
+  const tol = Math.max(1e-9, perimeterMM * 1e-9);
+  for (let i = 0; i < n; i++) {
+    const a0 = spec.vertices[i];
+    const a1 = spec.vertices[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // adjacent wrap-around edges share vertex 0
+      const b0 = spec.vertices[j];
+      const b1 = spec.vertices[(j + 1) % n];
+      if (segmentsIntersect2D(a0, a1, b0, b1, tol)) {
+        throw new RangeError(
+          `Closed cell midline polygon is self-intersecting (edges ${i} and ${j} intersect).`,
+        );
+      }
+    }
   }
 
   const enclosedAreaMM2 = 0.5 * Math.abs(area2);

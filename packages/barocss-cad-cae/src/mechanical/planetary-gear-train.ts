@@ -241,11 +241,21 @@ export function analyzePlanetaryGearStage(
 
   const omegaIn = (2 * Math.PI * Math.abs(wIn)) / 60;
   const inputPowerW = Math.abs(tIn) * omegaIn;
+  // Non-concentric tooth counts (Zr !== Zs + 2*Zp) cannot physically mesh; zero transmitted torque & efficiency.
+  if (!concentricitySatisfied) {
+    epicyclicEfficiency = 0;
+    sunNm = 0;
+    ringNm = 0;
+    carrierNm = 0;
+    idealOutNm = 0;
+  }
   const outputPowerW = inputPowerW * epicyclicEfficiency;
-  const powerLossW = inputPowerW - outputPowerW;
+  const powerLossW = concentricitySatisfied ? inputPowerW - outputPowerW : 0;
   const actualOutputTorqueNm = idealOutNm * epicyclicEfficiency;
 
-  const tangentialForcePerPlanetN = ((2000 * Math.abs(sunNm)) / (sunPitchDiameterMM * Np)) * KGamma;
+  const tangentialForcePerPlanetN = concentricitySatisfied
+    ? ((2000 * Math.abs(sunNm)) / (sunPitchDiameterMM * Np)) * KGamma
+    : 0;
 
   return {
     mode: spec.mode,
@@ -322,8 +332,8 @@ export function enumeratePlanetaryToothSolutions(
           ? 1 + u
           : mode === 'sun-fixed-ring-in'
             ? (1 + u) / u
-            : u;
-      const relErr = target > 1e-9 ? (Math.abs(actualRatio - target) / target) * 100 : 0;
+            : -u;
+      const relErr = target > 1e-9 ? (Math.abs(Math.abs(actualRatio) - target) / target) * 100 : 0;
       candidates.push({
         sunTeeth: Zs,
         planetTeeth: Zp,

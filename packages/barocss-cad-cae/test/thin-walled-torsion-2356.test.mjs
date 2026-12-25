@@ -96,4 +96,27 @@ describe('Wave 17 Item 2 (#2356) — Thin-Walled Multi-Cell Bredt-Batho Torsion 
     assert.ok(Math.abs(slit.shearCenterOffsetMM - 80) < 1e-12);
     assert.ok(Math.abs((slit.closedToOpenStiffnessRatio ?? 0) - 1200) < 1e-9);
   });
+
+  it('rejects self-intersecting figure-8 polygons and non-finite inputs in single-cell Bredt torsion (#5198)', () => {
+    assert.throws(
+      () =>
+        analyzeSingleCellBredtTorsion({
+          vertices: [[0, 0], [100, 100], [100, 0], [0, 99.9]],
+          uniformThicknessMM: 2,
+          torqueNmm: 1e5,
+          shearModulusMPa: 27000,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        analyzeSingleCellBredtTorsion({
+          vertices: [[0, 0], [Number.NaN, 0], [100, 50], [0, 50]],
+          uniformThicknessMM: 2,
+          torqueNmm: 1e5,
+          shearModulusMPa: 27000,
+        }),
+      Error,
+    );
+  });
 });

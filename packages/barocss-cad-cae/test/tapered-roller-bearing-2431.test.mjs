@@ -84,4 +84,36 @@ describe('Wave 29 Item 4 (#2431) — ISO 281 Paired Tapered Roller Bearing Syste
       /Effective load-center spread/i,
     );
   });
+
+  it('matches ISO 281:2007 Table 1 a_1 reliability factors and rejects NaN loads instead of silently dropping bearings (#5196)', () => {
+    // ISO 281:2007 Table 1: a1(0.95)=0.64, a1(0.99)=0.25, a1(0.999)=0.093
+    assert.ok(Math.abs(iso281ReliabilityFactor(0.95) - 0.64) < 0.005, `a1(0.95)=${iso281ReliabilityFactor(0.95)}`);
+    assert.ok(Math.abs(iso281ReliabilityFactor(0.99) - 0.25) < 0.005, `a1(0.99)=${iso281ReliabilityFactor(0.99)}`);
+    assert.ok(Math.abs(iso281ReliabilityFactor(0.999) - 0.093) < 0.002, `a1(0.999)=${iso281ReliabilityFactor(0.999)}`);
+
+    assert.throws(
+      () =>
+        evaluatePairedTaperedRollerBearings({
+          arrangement: 'back-to-back-O',
+          bearingA: { ...brg30208, radialLoadN: Number.NaN },
+          bearingB: { ...brg30208, radialLoadN: 5000 },
+          externalAxialLoadN: 0,
+          speedRpm: 1200,
+          centerSpacingMM: 120,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        evaluatePairedTaperedRollerBearings({
+          arrangement: 'back-to-back-O',
+          bearingA: { ...brg30208, radialLoadN: 5000 },
+          bearingB: { ...brg30208, radialLoadN: 5000 },
+          externalAxialLoadN: Number.NaN,
+          speedRpm: 1200,
+          centerSpacingMM: 120,
+        }),
+      RangeError,
+    );
+  });
 });

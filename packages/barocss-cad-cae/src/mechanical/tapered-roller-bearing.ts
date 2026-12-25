@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertFinite } from '../internal/validation.js';
+
 /**
  * Wave 29 Item 4 (#2431): ISO 281 Paired Tapered Roller Bearing System Analysis.
  *
@@ -89,13 +91,19 @@ function validateBearing(b: TaperedBearingSpec, label: string): void {
   }
 }
 
-/** ISO 281 reliability factor a_1 (Weibull slope 1.5 approximation for 0.90..0.999). */
+/**
+ * ISO 281:2007 Table 1 / ISO/TR 1281-2 reliability factor a_1 using the 3-parameter Weibull
+ * minimum-life shift (gamma = 0.05, slope e = 1.5):
+ *   a_1 = 0.05 + 0.95 * (ln(1 / R) / ln(1 / 0.9))^(2/3)
+ * Matches ISO 281:2007 Table 1: a_1(0.90) = 1.00, a_1(0.95) = 0.64, a_1(0.99) = 0.25, a_1(0.999) = 0.093.
+ */
 export function iso281ReliabilityFactor(reliability: number): number {
+  assertFinite(reliability, 'reliability');
   if (reliability <= 0.5 || reliability >= 0.9999) {
     throw new Error('reliability must be in (0.5, 0.9999)');
   }
   if (Math.abs(reliability - 0.9) < 1e-12) return 1.0;
-  return Math.pow(Math.log(1 / reliability) / Math.log(1 / 0.9), 1 / 1.5);
+  return 0.05 + 0.95 * Math.pow(Math.log(1 / reliability) / Math.log(1 / 0.9), 1 / 1.5);
 }
 
 function evaluateSingleBearing(
@@ -143,6 +151,7 @@ function evaluateSingleBearing(
 export function evaluatePairedTaperedRollerBearings(
   input: PairedTaperedBearingInput,
 ): PairedTaperedBearingResult {
+  assertAllFiniteFields(input, 'evaluatePairedTaperedRollerBearings');
   validateBearing(input.bearingA, 'A');
   validateBearing(input.bearingB, 'B');
   if (input.speedRpm <= 0) throw new Error('speedRpm must be positive');

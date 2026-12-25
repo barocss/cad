@@ -234,6 +234,35 @@ test('composite-laminate-clt rejects non-finite nu12, angleDeg, loads, and unsta
   const failRes = analyzeCompositeLaminateClt(plies, { nNPerMM: [2000, 0, 0] });
   assert.equal(failRes.firstPlyFailureSafe, false);
   assert.ok(Number.isFinite(failRes.minTsaiWuReserveFactor) && failRes.minTsaiWuReserveFactor < 1);
+
+  // #5198: Weft-dominant ply (Y > 2*X) under 150% biaxial tensile overload must yield strictly
+  // positive Tsai-Hill failure index (3.75) and finite RF < 1 (0.5164), never negative index / Infinity RF!
+  const weft = {
+    e1MPa: 25000, e2MPa: 75000, g12MPa: 5000, nu12: 0.1,
+    xtMPa: 200, xcMPa: 200, ytMPa: 600, ycMPa: 600, s12MPa: 80,
+  };
+  const weftOverload = analyzeCompositeLaminateClt(
+    [{ material: weft, angleDeg: 0, thicknessMM: 1 }],
+    { nNPerMM: [300, 900, 0] },
+  );
+  // 300^2/200^2 - 300*900/600^2 + 900^2/600^2 = 2.25 - 0.75 + 2.25 = 3.75
+  assert.ok(Math.abs(weftOverload.plies[0].tsaiHillIndex - 3.75) < 1e-9, `got ${weftOverload.plies[0].tsaiHillIndex}`);
+  assert.ok(
+    Math.abs(weftOverload.minTsaiHillReserveFactor - 1 / Math.sqrt(3.75)) < 1e-9,
+    `got ${weftOverload.minTsaiHillReserveFactor}`,
+  );
+  assert.equal(weftOverload.firstPlyFailureSafe, false);
+
+  // Exact 1<->2 rotational symmetry check against fiber-dominant dual ply
+  const warp = {
+    e1MPa: 75000, e2MPa: 25000, g12MPa: 5000, nu12: 0.3,
+    xtMPa: 600, xcMPa: 600, ytMPa: 200, ycMPa: 200, s12MPa: 80,
+  };
+  const warpOverload = analyzeCompositeLaminateClt(
+    [{ material: warp, angleDeg: 0, thicknessMM: 1 }],
+    { nNPerMM: [900, 300, 0] },
+  );
+  assert.ok(Math.abs(warpOverload.plies[0].tsaiHillIndex - weftOverload.plies[0].tsaiHillIndex) < 1e-9);
 });
 
 test('steel-plate-girder-shear rejects NaN and invalid geometry/material/load parameters instead of fail-open passesAllChecks (#4128)', () => {

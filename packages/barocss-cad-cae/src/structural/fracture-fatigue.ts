@@ -150,8 +150,53 @@ export interface VariableAmplitudeFatigueResult {
 }
 
 /**
- * Evaluates variable-amplitude fatigue life via ASTM E1049 Rainflow counting, mean-stress
- * correction (Goodman/Gerber/Morrow), Basquin S-N law, and Palmgren-Miner cumulative damage.
+ * Rearranges a repeating load/stress block per ASTM E1049-85 §5.4.3 so that the periodic turning-point
+ * sequence begins and ends at the global peak (or valley of greatest magnitude), preventing artificial
+ * unclosed half-cycles at the block boundary.
+ */
+function rearrangePeriodicBlockForRainflow(signal: readonly number[]): number[] {
+  if (signal.length <= 1) return [...signal];
+  const dedup: number[] = [signal[0]];
+  for (let i = 1; i < signal.length; i++) {
+    if (signal[i] !== dedup[dedup.length - 1]) dedup.push(signal[i]);
+  }
+  if (dedup.length > 1 && dedup[0] === dedup[dedup.length - 1]) {
+    dedup.pop();
+  }
+  if (dedup.length <= 1) return dedup;
+
+  const m = dedup.length;
+  const periodicExtrema: number[] = [];
+  for (let i = 0; i < m; i++) {
+    const prev = dedup[(i - 1 + m) % m];
+    const cur = dedup[i];
+    const next = dedup[(i + 1) % m];
+    if ((cur > prev && cur > next) || (cur < prev && cur < next)) {
+      periodicExtrema.push(cur);
+    }
+  }
+  if (periodicExtrema.length <= 1) return periodicExtrema;
+
+  // Locate global peak (highest stress; tie-break by earliest occurrence)
+  let peakIdx = 0;
+  for (let i = 1; i < periodicExtrema.length; i++) {
+    if (periodicExtrema[i] > periodicExtrema[peakIdx]) {
+      peakIdx = i;
+    }
+  }
+
+  const rotated: number[] = [];
+  for (let i = 0; i < periodicExtrema.length; i++) {
+    rotated.push(periodicExtrema[(peakIdx + i) % periodicExtrema.length]);
+  }
+  rotated.push(periodicExtrema[peakIdx]);
+  return rotated;
+}
+
+/**
+ * Evaluates variable-amplitude fatigue life via ASTM E1049 Rainflow counting (with §5.4.3 periodic
+ * block peak-rotation), mean-stress correction (Goodman/Gerber/Morrow), Basquin S-N law, and
+ * Palmgren-Miner cumulative damage.
  */
 export function evaluateVariableAmplitudeFatigue(
   spec: VariableAmplitudeFatigueSpec,
@@ -175,7 +220,8 @@ export function evaluateVariableAmplitudeFatigue(
   if (spec.enduranceLimitMPa !== undefined && (!Number.isFinite(spec.enduranceLimitMPa) || spec.enduranceLimitMPa < 0)) {
     throw new Error('enduranceLimitMPa must be a non-negative finite number.');
   }
-  const rf = rainflowCountCycles(spec.stressHistoryMPa);
+  const periodicSignal = rearrangePeriodicBlockForRainflow(spec.stressHistoryMPa);
+  const rf = rainflowCountCycles(periodicSignal);
   const Se = Math.max(0, spec.enduranceLimitMPa ?? 0);
 
   let damage = 0;
@@ -342,8 +388,19 @@ export function analyzeFractureAndParisGrowth(
   const m = spec.parisExponentM;
   const dKth = Math.max(0, spec.thresholdDeltaK_MPaSqrtM ?? 0);
 
-  if (!(a0 > 0) || !(sMax > 0) || !(KIc > 0) || !(C > 0) || !(m > 0)) {
-    throw new Error('FractureParisGrowthSpec requires positive initialCrackLengthMM, maxStressMPa, fractureToughnessMPaSqrtM, parisC_MPerCycle, and parisExponentM.');
+  if (
+    !Number.isFinite(a0) || !(a0 > 0)
+    || !Number.isFinite(sMax) || !(sMax > 0)
+    || !Number.isFinite(sMin)
+    || !Number.isFinite(KIc) || !(KIc > 0)
+    || !Number.isFinite(C) || !(C > 0)
+    || !Number.isFinite(m) || !(m > 0)
+    || (spec.thresholdDeltaK_MPaSqrtM !== undefined && (!Number.isFinite(spec.thresholdDeltaK_MPaSqrtM) || spec.thresholdDeltaK_MPaSqrtM < 0))
+  ) {
+    throw new Error('FractureParisGrowthSpec requires positive finite initialCrackLengthMM, maxStressMPa, fractureToughnessMPaSqrtM, parisC_MPerCycle, and parisExponentM.');
+  }
+  if (sMin > sMax) {
+    throw new RangeError(`minStressMPa (${sMin}) must not exceed maxStressMPa (${sMax}).`);
   }
 
   // Only tensile portion of stress cycle opens a Mode-I crack
