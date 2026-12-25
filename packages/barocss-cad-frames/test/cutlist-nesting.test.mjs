@@ -40,3 +40,18 @@ test('formatCutListMarkdown renders rows and totals row', () => {
   assert.ok(md.includes('| 1 | SHS 40x40x3 | 4 | 1000.0 | 1000.0 | 3420.0 | 13680.0 |'));
   assert.ok(md.includes('| **Total** | — | **4** | **4000.0** | — | — | **13680.0** |'));
 });
+
+test('#5192 nestCutLengths1D reports kerfLossMm per bar and totalKerfMm conserving stock length exactly', () => {
+  const res = nestCutLengths1D([500, 496], 1000, 4);
+  assert.equal(res.bars.length, 1);
+  assert.equal(res.bars[0].kerfLossMm, 4);
+  assert.equal(res.totalStockMm, 1000);
+  assert.equal(res.totalCutMm, 996);
+  assert.equal(res.totalKerfMm, 4);
+  assert.equal(res.totalWasteMm, 0);
+  assert.equal(res.totalCutMm + res.totalKerfMm + res.totalWasteMm, res.totalStockMm);
+
+  const multi = nestCutLengths1D([3200, 2700, 2700, 1500], 6000, 3);
+  assert.equal(multi.totalKerfMm, 6);
+  assert.equal(multi.totalCutMm + multi.totalKerfMm + multi.totalWasteMm, multi.totalStockMm);
+});

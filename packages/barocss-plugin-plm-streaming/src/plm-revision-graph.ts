@@ -326,7 +326,7 @@ export class PlmVault {
   private readonly revisions = new Map<string, PlmPartRevision>();
   private readonly revisionsByPart = new Map<string, Map<string, PlmPartRevision>>();
   private readonly latestByPart = new Map<string, PlmPartRevision>();
-  // Incremental O(1) reverse adjacency index: childPartId -> Set<parentPartId>
+  // Incremental O(1) revision-qualified reverse adjacency index: childPartId -> Set<parentPartId@parentRev>
   private readonly reverseParentIndex = new Map<string, Set<string>>();
 
   private storeRevision(entry: PlmPartRevision): void {
@@ -397,7 +397,7 @@ export class PlmVault {
     this.storeRevision(entry);
     this.latestByPart.set(entry.partId, entry);
 
-    // Update O(1) reverse Where-Used index
+    // Update O(1) revision-qualified reverse Where-Used index: childPartId -> Set<parentPartId@parentRev>
     const newChildIds = new Set<string>();
     for (const child of entry.children) {
       newChildIds.add(child.partId);
@@ -406,31 +406,18 @@ export class PlmVault {
         parents = new Set<string>();
         this.reverseParentIndex.set(child.partId, parents);
       }
-      parents.add(entry.partId);
+      parents.add(key);
     }
 
     // Prune stale reverseParentIndex edges when overwriting a non-RELEASED revision (#3806)
     if (existing && existing.children.length > 0) {
-      const partRevs = this.revisionsByPart.get(entry.partId);
       for (const oldChild of existing.children) {
         if (newChildIds.has(oldChild.partId)) continue;
-        let stillReferenced = false;
-        if (partRevs) {
-          for (const otherRev of partRevs.values()) {
-            if (otherRev.revision === entry.revision) continue;
-            if (otherRev.children.some((c) => c.partId === oldChild.partId)) {
-              stillReferenced = true;
-              break;
-            }
-          }
-        }
-        if (!stillReferenced) {
-          const parents = this.reverseParentIndex.get(oldChild.partId);
-          if (parents) {
-            parents.delete(entry.partId);
-            if (parents.size === 0) {
-              this.reverseParentIndex.delete(oldChild.partId);
-            }
+        const parents = this.reverseParentIndex.get(oldChild.partId);
+        if (parents) {
+          parents.delete(key);
+          if (parents.size === 0) {
+            this.reverseParentIndex.delete(oldChild.partId);
           }
         }
       }
@@ -495,8 +482,13 @@ export class PlmVault {
    * Recursively computes unified multi-level EBOM & flattened MBOM with mass, cost,
    * sheet metal cut-list area, wire harness length, and process category breakdown.
    */
-  computeRollupBom(rootPartId: string, rootRevision: string): RollupBomReport {
+  computeRollupBom(
+    rootPartId: string,
+    rootRevision: string,
+    options?: { readonly revisionSubstitutions?: ReadonlyMap<string, string> },
+  ): RollupBomReport {
     const t0 = performance.now();
+    const substitutions = options?.revisionSubstitutions;
     const lines: IndentedBomLine[] = [];
     const mbomMap = new Map<
       string,
@@ -532,7 +524,9 @@ export class PlmVault {
       extendedQty: number,
       path: Set<string>,
     ): { readonly massG: number; readonly costUsd: number } => {
-      const key = revKey(partId, revision);
+      const rawKey = revKey(partId, revision);
+      const effectiveRev = substitutions?.get(rawKey) ?? revision;
+      const key = revKey(partId, effectiveRev);
       if (path.has(key)) throw new Error(`Cyclic BOM reference detected at ${key}`);
       const rev = this.revisions.get(key);
       if (!rev) throw new Error(`Missing BOM component ${key}`);
@@ -633,45 +627,89 @@ export class PlmVault {
   /**
    * Computes O(1)-indexed reverse Where-Used ECO blast radius, impacted assemblies,
    * associative 2D drawings, mates, and simulations in < 1 ms even for 500+ part trees.
+   * Excludes OBSOLETE parent revisions by default and collects linked drawings/mates/sims
+   * strictly from the specific revisions that reference the target part.
    */
-  whereUsedImpact(targetPartId: string): WhereUsedImpactReport {
+  whereUsedImpact(
+    targetPartId: string,
+    options?: { readonly includeObsolete?: boolean },
+  ): WhereUsedImpactReport {
     const t0 = performance.now();
-    const directParents = [...(this.reverseParentIndex.get(targetPartId) ?? [])];
-    const visited = new Map<string, number>();
-    const queue: { readonly id: string; readonly depth: number }[] = directParents.map((id) => ({ id, depth: 1 }));
+    const includeObsolete = options?.includeObsolete ?? false;
+
+    const activeParentRevsOf = (childPartId: string): PlmPartRevision[] => {
+      const keys = this.reverseParentIndex.get(childPartId);
+      if (!keys || keys.size === 0) return [];
+      const out: PlmPartRevision[] = [];
+      for (const pk of keys) {
+        const rev = this.revisions.get(pk);
+        if (!rev) continue;
+        if (!includeObsolete && rev.state === 'OBSOLETE') continue;
+        out.push(rev);
+      }
+      return out;
+    };
+
+    const directParentRevs = activeParentRevsOf(targetPartId);
+    const directParentSet = new Set<string>();
+    const directParents: string[] = [];
+    for (const r of directParentRevs) {
+      if (!directParentSet.has(r.partId)) {
+        directParentSet.add(r.partId);
+        directParents.push(r.partId);
+      }
+    }
+
+    const visitedRevs = new Set<string>();
+    const visitedParts = new Map<string, number>();
+    const queue: { readonly rev: PlmPartRevision; readonly depth: number }[] = directParentRevs.map((rev) => ({
+      rev,
+      depth: 1,
+    }));
+    const topAssemblySet = new Set<string>();
     const topAssemblies: string[] = [];
 
     const drawingSet = new Set<string>();
     const mateSet = new Set<string>();
     const simSet = new Set<string>();
 
-    const collectLinks = (pid: string) => {
-      const rev = this.latestByPart.get(pid);
+    const collectLinksFromRev = (rev: PlmPartRevision | undefined) => {
       if (!rev) return;
       for (const d of rev.linkedDrawingIds ?? []) drawingSet.add(d);
       for (const m of rev.linkedMateIds ?? []) mateSet.add(m);
       for (const s of rev.linkedSimIds ?? []) simSet.add(s);
     };
-    collectLinks(targetPartId);
+
+    const targetLatest = this.latestByPart.get(targetPartId);
+    if (targetLatest && (includeObsolete || targetLatest.state !== 'OBSOLETE')) {
+      collectLinksFromRev(targetLatest);
+    }
 
     let head = 0;
     while (head < queue.length) {
       const cur = queue[head++];
-      if (visited.has(cur.id)) continue;
-      visited.set(cur.id, cur.depth);
-      collectLinks(cur.id);
-      const parents = this.reverseParentIndex.get(cur.id);
-      if (!parents || parents.size === 0) {
-        topAssemblies.push(cur.id);
+      const curKey = revKey(cur.rev.partId, cur.rev.revision);
+      if (visitedRevs.has(curKey)) continue;
+      visitedRevs.add(curKey);
+      if (!visitedParts.has(cur.rev.partId)) {
+        visitedParts.set(cur.rev.partId, cur.depth);
+      }
+      collectLinksFromRev(cur.rev);
+      const parents = activeParentRevsOf(cur.rev.partId);
+      if (parents.length === 0) {
+        if (!topAssemblySet.has(cur.rev.partId)) {
+          topAssemblySet.add(cur.rev.partId);
+          topAssemblies.push(cur.rev.partId);
+        }
       } else {
-        for (const p of parents) queue.push({ id: p, depth: cur.depth + 1 });
+        for (const p of parents) queue.push({ rev: p, depth: cur.depth + 1 });
       }
     }
 
-    const impactedByDepth = Array.from(visited.entries()).map(([partId, depth]) => ({
+    const impactedByDepth = Array.from(visitedParts.entries()).map(([partId, depth]) => ({
       partId,
       depth,
-      role: (topAssemblies.includes(partId)
+      role: (topAssemblySet.has(partId)
         ? 'top-assembly'
         : depth === 1
           ? 'direct-parent'
@@ -682,7 +720,7 @@ export class PlmVault {
       targetPartId,
       directParents,
       affectedTopAssemblies: topAssemblies,
-      allImpactedParts: Array.from(visited.keys()),
+      allImpactedParts: Array.from(visitedParts.keys()),
       impactedByDepth,
       affectedDrawingIds: Array.from(drawingSet),
       affectedMateIds: Array.from(mateSet),
@@ -796,7 +834,11 @@ export class PlmVault {
       approvers: normalizeApprovers(gateChecks.approversSigned),
     };
 
-    const bom = this.computeRollupBom(impact.topAssemblyId, impact.topAssemblyRevision);
+    // Roll up effective post-ECO BOM with targetPartId@fromRevision -> toRevision substituted
+    // so released bomCsv and erpJson reflect the newly RELEASED target revision and updated mass/cost.
+    const bom = this.computeRollupBom(impact.topAssemblyId, impact.topAssemblyRevision, {
+      revisionSubstitutions: new Map([[oldKey, impact.toRevision]]),
+    });
     const bomCsv = exportBomToCsv(bom);
     const erpJson = exportBomToErpJson(bom);
     const packageHash = computeRevisionContentHash({ ...released, name: `${impact.ecoId}:${released.name}` });

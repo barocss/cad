@@ -140,4 +140,26 @@ describe('LDraw (.ldr / .mpd) import and export', () => {
     );
     assert.ok(performance.now() - tSkip < 100, 'skip-policy default-budget DAG rejection must complete in < 100 ms');
   });
+
+  it('#5182: measureLDrawRoundTripErrorMm sorts original by canonical step order and verifies partId/colorCode equality', () => {
+    const unsorted = [
+      { partId: '3001.DAT', colorCode: 4, step: 3, positionMm: [100, 0, 0] },
+      { partId: '3002.dat', colorCode: 1, step: 1, positionMm: [0, 0, 0] },
+      { partId: '3005.dat', step: 1, positionMm: [8, 0, 0] },
+    ];
+    const reimp = importLDrawAssembly(exportLDrawAssembly(unsorted));
+    const err = measureLDrawRoundTripErrorMm(unsorted, reimp.instances);
+    assert.equal(err.instanceCountMatches, true);
+    assert.equal(err.stepsMatch, true);
+    assert.equal(err.partIdsMatch, true);
+    assert.equal(err.colorCodesMatch, true);
+    assert.ok(err.maxPositionErrorMm < 1e-4, `maxPositionErrorMm=${err.maxPositionErrorMm}`);
+    assert.ok(err.maxMatrixElementError < 1e-4, `maxMatrixElementError=${err.maxMatrixElementError}`);
+
+    // Mismatched partId / colorCode must be detected
+    const tampered = reimp.instances.map((inst, i) => (i === 0 ? { ...inst, partId: '9999.dat', colorCode: 99 } : inst));
+    const bad = measureLDrawRoundTripErrorMm(unsorted, tampered);
+    assert.equal(bad.partIdsMatch, false);
+    assert.equal(bad.colorCodesMatch, false);
+  });
 });

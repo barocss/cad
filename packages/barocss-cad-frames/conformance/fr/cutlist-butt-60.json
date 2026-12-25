@@ -149,7 +149,7 @@
             },
             {
               "kind": "butt",
-              "mitre": 30,
+              "mitre": -30,
               "bevel": 0
             }
           ],

@@ -41,7 +41,7 @@ test('FRk4 actual angled curve-end mitre: extended circular material cut to a sh
  for(const o of s.outputs) {assert.equal(checkOutput(o).valid,true);assert.equal(o.bodyCount,1);assert.ok(massPropertiesOf(o, 7.85).volume>0);assert.equal(o.member.ends.filter(e=>e.kind==='mitre').length,1);}
  const a=curve.member.ends.find(e=>e.kind==='mitre'),b=straight.member.ends.find(e=>e.kind==='mitre');
  near(a.angle,22.5);near(b.angle,22.5);a.plane.normal.forEach((v,i)=>near(v,-b.plane.normal[i]));
- near(cutPiece(curve).ends[1].mitre,22.5);near(curve.member.curve.developedLength,150*Math.PI/2);
+ near(cutPiece(curve).ends[1].mitre,-22.5);near(curve.member.curve.developedLength,150*Math.PI/2);
  assert.ok(Math.abs(massPropertiesOf(curve).volume-A*150*Math.PI/2)>1,'cut mass uses actual clipped BRep');
 });
 

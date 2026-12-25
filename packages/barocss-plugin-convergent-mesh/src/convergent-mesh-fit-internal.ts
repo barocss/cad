@@ -364,13 +364,47 @@ export function convFitSphere(
   }
   // Verify triangle normals align with radial vectors from sphere center (rejects 2-ring cylinders!)
   let normalAlignSum = 0;
+  const normCov = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
   for (let i = 0; i < triIndices.length; i++) {
     const tr = tris[triIndices[i]];
     const rad = convUnitSafe(sub(tr.centroid, center));
     normalAlignSum += Math.abs(dot(rad, tr.normal));
+    const tn = tr.normal;
+    normCov[0][0] += tn[0] * tn[0];
+    normCov[0][1] += tn[0] * tn[1];
+    normCov[0][2] += tn[0] * tn[2];
+    normCov[1][1] += tn[1] * tn[1];
+    normCov[1][2] += tn[1] * tn[2];
+    normCov[2][2] += tn[2] * tn[2];
   }
   if (triIndices.length > 0 && normalAlignSum / triIndices.length < 0.985) {
     return null;
+  }
+  // Reject 2-ring / planar-normal cylinders whose vertices lie on a circumsphere:
+  // along the minimum-normal-variance direction e0, a cylinder has |n · e0| ~ 0 while
+  // its centroids have non-zero |dot(centroid - center, e0)| / radius; a true sphere tracks ~1:1.
+  if (triIndices.length >= 4) {
+    normCov[1][0] = normCov[0][1];
+    normCov[2][0] = normCov[0][2];
+    normCov[2][1] = normCov[1][2];
+    const eig = convSymmetricEigen3(normCov);
+    const e0 = eig.eigenvectors[0];
+    let actualAxialSum = 0;
+    let expectedAxialSum = 0;
+    for (let i = 0; i < triIndices.length; i++) {
+      const tr = tris[triIndices[i]];
+      actualAxialSum += Math.abs(dot(tr.normal, e0));
+      expectedAxialSum += Math.abs(dot(sub(tr.centroid, center), e0)) / radius;
+    }
+    const actualAxialMean = actualAxialSum / triIndices.length;
+    const expectedAxialMean = expectedAxialSum / triIndices.length;
+    if (expectedAxialMean > 1e-3 && actualAxialMean < expectedAxialMean * 0.45) {
+      return null;
+    }
   }
 
   return {

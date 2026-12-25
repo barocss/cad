@@ -119,3 +119,43 @@ test('#1588 PlmVault computes multi-level BOM rollups, Where-Used ECO impact, an
   assert.equal(vault.approve('ROBOT_ARM', 'A', 'lead-eng').state, 'IN_REVIEW');
   assert.equal(vault.approve('ROBOT_ARM', 'A', 'qa-mgr').state, 'RELEASED');
 });
+
+test('#5176 releaseEcoPackage exports newly RELEASED target revision in ERP JSON/CSV and whereUsedImpact excludes OBSOLETE parent edges', () => {
+  const vault = new PlmVault();
+  vault.addRevision({ partId: 'bolt', revision: 'A', name: 'Steel Bolt', unitMassG: 50, unitCostUsd: 2, requiredApprovals: 1, state: 'RELEASED', children: [] });
+  vault.addRevision({ partId: 'bolt', revision: 'B', parentRevision: 'A', name: 'Ti Bolt', unitMassG: 28, unitCostUsd: 9, requiredApprovals: 1, state: 'IN_REVIEW', children: [] });
+  vault.addRevision({ partId: 'topAsm', revision: 'A', name: 'Top', unitMassG: 200, unitCostUsd: 30, requiredApprovals: 1, state: 'RELEASED', children: [{ partId: 'bolt', revision: 'A', qty: 4 }] });
+
+  const impact = vault.analyzeEcoImpact('ECO-101', 'bolt', 'A', 'B', 'topAsm', 'A');
+  const pkg = vault.releaseEcoPackage(impact, {
+    brepValid: true,
+    dfmCriticalCount: 0,
+    assemblyInterferenceCount: 0,
+    approversSigned: ['lead-eng'],
+    requiredApprovals: 1,
+  });
+  const erp = JSON.parse(pkg.erpJson);
+  assert.deepEqual(
+    erp.items.map((i) => `${i.partId}@${i.revision}`).sort(),
+    ['bolt@B', 'topAsm@A'],
+  );
+  assert.equal(erp.summary.totalMassKg, 0.312);
+  assert.equal(erp.summary.totalCostUsd, 66);
+  assert.match(pkg.bomCsv, /^bolt,B,/m);
+  assert.doesNotMatch(pkg.bomCsv, /^bolt,A,/m);
+
+  // Stale OBSOLETE parent edges must not appear in default whereUsedImpact or leak newer revision drawings
+  vault.addRevision({ partId: 'legacyPin', revision: 'A', name: 'Pin', unitMassG: 5, requiredApprovals: 0, state: 'RELEASED', children: [] });
+  vault.addRevision({ partId: 'subAsm', revision: 'A', name: 'Sub A', unitMassG: 20, requiredApprovals: 0, state: 'OBSOLETE', linkedDrawingIds: ['DRW-A'], children: [{ partId: 'legacyPin', revision: 'A', qty: 2 }] });
+  vault.addRevision({ partId: 'subAsm', revision: 'B', name: 'Sub B', unitMassG: 25, requiredApprovals: 0, state: 'RELEASED', linkedDrawingIds: ['DRW-B-NEW'], children: [] });
+
+  const activeImpact = vault.whereUsedImpact('legacyPin');
+  assert.deepEqual(activeImpact.directParents, []);
+  assert.deepEqual(activeImpact.allImpactedParts, []);
+  assert.deepEqual(activeImpact.affectedDrawingIds, []);
+
+  // Explicitly including obsolete revisions still attaches only DRW-A (never DRW-B-NEW)
+  const histImpact = vault.whereUsedImpact('legacyPin', { includeObsolete: true });
+  assert.deepEqual(histImpact.directParents, ['subAsm']);
+  assert.deepEqual(histImpact.affectedDrawingIds, ['DRW-A']);
+});

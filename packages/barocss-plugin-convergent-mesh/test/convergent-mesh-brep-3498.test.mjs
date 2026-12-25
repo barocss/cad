@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { exportStep } from '@barocss/cad';
+import { exportStep, extrudeProfileWithHoles, tessellateBrep } from '@barocss/cad';
 import {
   meshToBrep,
   applyConvergentMeshFeature,
@@ -145,7 +145,8 @@ test('Convergent B-Rep x Mesh datum-plane cut, mounting boss, and bolt hole stay
     height: 8,
   });
   assert.equal(bossRes.watertight, true, `open edges: ${bossRes.openBoundaryEdgeCount}`);
-  assert.equal(bossRes.analyticFaceGroupCount, 2);
+  assert.equal(bossRes.analyticFaceGroupCount, 3);
+  assert.ok(bossRes.mesh.faceGroups.some((g) => g.groupId === 'top_datum_cut' && g.analyticKind === 'plane'));
   assert.ok(bossRes.mesh.faceGroups.some((g) => g.analyticKind === 'cylinder' && g.radius === 5));
 
   const holeRes = applyConvergentMeshFeature(bossRes.mesh, {
@@ -173,5 +174,74 @@ test('Convergent mesh and meshToBrep reject invalid inputs with [INVALID_INPUT] 
         height: 5,
       }),
     /\[INVALID_INPUT\]/,
+  );
+});
+
+test('#5177: chained applyConvergentMeshFeature preserves all prior analytic faceGroups and meshToBrep classifies 2-ring cylinders (H/R <= 1.05) as cylinders', () => {
+  const toScanMesh = (id, brep) => {
+    const t = tessellateBrep(brep, { segmentsPerQuarter: 8 });
+    const positions = [];
+    for (let i = 0; i < t.positions.length; i += 3) {
+      positions.push([t.positions[i], t.positions[i + 1], t.positions[i + 2]]);
+    }
+    return { id, positions, indices: Array.from(t.indices) };
+  };
+
+  // 1) Chained datum-plane-cut -> mounting-boss -> cylindrical-hole preserves all prior analytic faceGroups
+  const box = extrudeProfileWithHoles({
+    id: 'box',
+    outer: [
+      { kind: 'line', start: [-30, -20] },
+      { kind: 'line', start: [30, -20] },
+      { kind: 'line', start: [30, 20] },
+      { kind: 'line', start: [-30, 20] },
+    ],
+    holes: [],
+    height: 24,
+  });
+  const s1 = applyConvergentMeshFeature(toScanMesh('scan', box), {
+    kind: 'datum-plane-cut', id: 'datum_A', origin: [0, 0, 20], normal: [0, 0, 1],
+  });
+  const s2 = applyConvergentMeshFeature(s1.mesh, {
+    kind: 'mounting-boss', id: 'boss_1', origin: [-15, 0, 18], axis: [0, 0, 1], radius: 8, height: 10,
+  });
+  const s3 = applyConvergentMeshFeature(s2.mesh, {
+    kind: 'cylindrical-hole', id: 'bore_1', origin: [-15, 0, -2], axis: [0, 0, 1], radius: 4, depth: 34,
+  });
+  assert.equal(s3.watertight, true, `open edges: ${s3.openBoundaryEdgeCount}`);
+  assert.equal(s3.analyticFaceGroupCount, 4);
+  const groupIds = s3.mesh.faceGroups.map((g) => g.groupId);
+  assert.ok(groupIds.includes('datum_A'), `missing datum_A in ${groupIds.join(', ')}`);
+  assert.ok(groupIds.includes('boss_1_cylinder'), `missing boss_1_cylinder in ${groupIds.join(', ')}`);
+  assert.ok(groupIds.includes('boss_1_caps'), `missing boss_1_caps in ${groupIds.join(', ')}`);
+  assert.ok(groupIds.includes('bore_1_cylinder'), `missing bore_1_cylinder in ${groupIds.join(', ')}`);
+  const coveredTris = s3.mesh.faceGroups.reduce((sum, g) => sum + g.triangleCount, 0);
+  assert.equal(coveredTris, s3.mesh.indices.length / 3);
+
+  // 2) 2-ring hollow cylinder (outer R=30, inner R=12, H=25, H/R = 0.833 <= 1.05) must NOT classify as spheres
+  const arcCircle = (r, dir) => [
+    { kind: 'arc', start: [r, 0], center: [0, 0], direction: dir },
+    { kind: 'arc', start: [-r, 0], center: [0, 0], direction: dir },
+  ];
+  const hollowCyl = extrudeProfileWithHoles({
+    id: 'hc',
+    outer: arcCircle(30, 'ccw'),
+    holes: [arcCircle(12, 'cw')],
+    height: 25,
+  });
+  const m2b = meshToBrep(toScanMesh('hc_scan', hollowCyl), { synthesizeFeatureTree: true });
+  assert.equal(m2b.strictCheck.valid, true);
+  assert.equal(
+    m2b.regions.filter((r) => r.primitive.kind === 'sphere').length,
+    0,
+    '2-ring cylinder must never be misclassified as a circumscribed sphere',
+  );
+  const cylRegions = m2b.regions.filter((r) => r.primitive.kind === 'cylinder');
+  assert.ok(cylRegions.some((r) => Math.abs(r.primitive.radius - 30) < 1e-3), 'outer R=30 cylinder detected');
+  assert.ok(cylRegions.some((r) => Math.abs(r.primitive.radius - 12) < 1e-3), 'inner R=12 bore cylinder detected');
+  assert.equal(
+    m2b.synthesizedFeatures.filter((f) => f.kind === 'revolve').length,
+    0,
+    'no spurious sphere revolve features synthesized',
   );
 });

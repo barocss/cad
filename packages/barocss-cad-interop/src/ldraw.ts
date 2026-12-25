@@ -94,6 +94,8 @@ export interface LDrawExportOptions {
 export interface LDrawRoundTripError {
   readonly instanceCountMatches: boolean;
   readonly stepsMatch: boolean;
+  readonly partIdsMatch: boolean;
+  readonly colorCodesMatch: boolean;
   readonly maxPositionErrorMm: number;
   readonly maxMatrixElementError: number;
 }
@@ -554,20 +556,37 @@ export function measureLDrawRoundTripErrorMm(
     return {
       instanceCountMatches: false,
       stepsMatch: false,
+      partIdsMatch: false,
+      colorCodesMatch: false,
       maxPositionErrorMm: Number.POSITIVE_INFINITY,
       maxMatrixElementError: Number.POSITIVE_INFINITY,
     };
   }
 
+  // Order original using the exact same canonical stable step comparator as exportLDrawAssembly.
+  const orderedOriginal = original
+    .map((inst, index) => ({
+      inst,
+      index,
+      step: inst.step !== undefined && Number.isFinite(inst.step) && inst.step >= 1 ? Math.floor(inst.step) : 1,
+    }))
+    .sort((a, b) => a.step - b.step || a.index - b.index);
+
   let stepsMatch = true;
+  let partIdsMatch = true;
+  let colorCodesMatch = true;
   let maxPositionErrorMm = 0;
   let maxMatrixElementError = 0;
 
-  for (let idx = 0; idx < original.length; idx += 1) {
-    const src = original[idx];
+  for (let idx = 0; idx < orderedOriginal.length; idx += 1) {
+    const { inst: src, step: srcStep } = orderedOriginal[idx];
     const dst = reimported[idx];
-    const srcStep = src.step ?? 1;
     if (srcStep !== dst.step) stepsMatch = false;
+    if (normalizeLDrawPartId(src.partId) !== dst.partId) partIdsMatch = false;
+    const srcColor = src.colorCode !== undefined && Number.isFinite(src.colorCode)
+      ? Math.floor(src.colorCode)
+      : 16;
+    if (srcColor !== dst.colorCode) colorCodesMatch = false;
 
     const srcMat: LDrawMat4 = src.transformMm
       ? src.transformMm
@@ -593,6 +612,8 @@ export function measureLDrawRoundTripErrorMm(
   return {
     instanceCountMatches: true,
     stepsMatch,
+    partIdsMatch,
+    colorCodesMatch,
     maxPositionErrorMm,
     maxMatrixElementError,
   };
