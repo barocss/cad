@@ -951,9 +951,6 @@ export function directMoveFaces(
       const moved = allCoplanar
         ? transformFaceBrep(brep, { faces: spec.faces, mode: 'translate', offset: scale(p0.n, spec.distanceMM) }, id)
         : transformFaceBrep(brep, { faces: spec.faces, mode: 'normal-offset', distance: spec.distanceMM }, id);
-      if (moved.bodies.length > 1) {
-        brepGeometry(`CAPABILITY: moving face(s) splits the solid into ${moved.bodies.length} disconnected pieces`);
-      }
       const volAfter = safeVolume(moved);
       return {
         brep: moved,
@@ -976,9 +973,6 @@ export function directMoveFaces(
   const moved = spec.mode === 'translate'
     ? transformFaceBrep(brep, { faces: resolvedNames, mode: 'translate', offset: spec.offset }, id)
     : transformFaceBrep(brep, { faces: resolvedNames, mode: 'rotate', pivot: spec.pivot, axis: spec.axis, angle: spec.angleDeg }, id);
-  if (moved.bodies.length > 1) {
-    brepGeometry(`CAPABILITY: moving face(s) splits the solid into ${moved.bodies.length} disconnected pieces`);
-  }
 
   const volAfter = safeVolume(moved);
   return {

@@ -547,7 +547,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                         });
                         const steppedSolid = boolean({ kind: 'brep', brep }, { kind: 'brep', brep: stepWorld }, distance > 0 ? 'union' : 'difference', at);
                         const steppedBrep = brepOf({ solid: steppedSolid }, at);
-                        if (steppedBrep.bodies.length > 0 && checkBrepStrict(steppedBrep).valid) {
+                        if (steppedBrep.bodies.length === 1 && checkBrepStrict(steppedBrep).valid) {
                           offset = steppedBrep;
                         }
                       } catch { /* fall through to existing fallback / refusal */ }
@@ -568,7 +568,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                       const half = exactObliqueHalf(geo.n, targetD, bounds(target[0].solid), true, at, face);
                       const cutSolid = boolean({ kind: 'brep', brep }, half, 'intersection', at);
                       const cutBrep = brepOf({ solid: cutSolid }, at);
-                      if (cutBrep.bodies.length > 0 && checkBrepStrict(cutBrep).valid) {
+                      if (cutBrep.bodies.length === 1 && checkBrepStrict(cutBrep).valid) {
                         offset = cutBrep;
                       }
                     }
@@ -612,9 +612,6 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             if (draftedErr !== undefined) throw draftedErr;
             return fail('GEOMETRY', `Offset face: face ${face} could not be offset.`);
           }
-        }
-        if (offset.bodies.length > 1) {
-          return fail('GEOMETRY', `[OFFSET_FACE_DISCONNECTED] Offset face splits the solid into ${offset.bodies.length} disconnected pieces.`);
         }
         return one({ kind: 'brep', brep: offset });
       };
