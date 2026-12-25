@@ -11,9 +11,9 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
-import { classifyUvLoopOrientation } from '../core/kernel-ssot-utils.js';
+import { classifyUvLoopOrientation, indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, dist2, clamp, neg } from '../core/vec3.js';
 import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js';
 import { erodeSection } from '../brep/section-offset.js';
 import { deleteFacesAndHeal } from '../brep/direct-heal.js';
@@ -145,7 +145,7 @@ export interface ResilientShellResult {
 }
 
 function buildFaceAdjacencyMap(body: Brep): Map<string, Set<string>> {
-  const faceByLoop = new Map(body.loops.map(l => [l.id, l.face]));
+  const faceByLoop = indexFieldById(body.loops, 'face');
   const facesByEdge = new Map<string, Set<string>>();
   for (const c of body.coedges) {
     const fid = faceByLoop.get(c.loop);
@@ -193,7 +193,7 @@ export function analyzeCurvatureCollapse(
   const openSet = normalizeOpenSet(openFaces);
   const feasibility = analyzeShellFeasibility(body, thicknessMM, openSet);
   const adj = buildFaceAdjacencyMap(body);
-  const faceById = new Map(body.faces.map(f => [f.id, f]));
+  const faceById = indexById(body.faces);
   const reportByFaceId = new Map(feasibility.faces.map(f => [f.faceId, f]));
 
   const healthyFaces: CurvatureCollapseFaceEntry[] = [];
@@ -309,7 +309,7 @@ function analyticPlaneOffsetIntersects(a: BrepFace, b: BrepFace): boolean {
       return true;
     }
     if (ga.kind === 'cylinder' && gb.kind === 'cylinder') {
-      return len(cross(ga.a, gb.a)) > 1e-6 || len(sub(ga.c, gb.c)) > 1e-6;
+      return len(cross(ga.a, gb.a)) > 1e-6 || dist(ga.c, gb.c) > 1e-6;
     }
   } catch { /* fall through */ }
   return false;
@@ -348,8 +348,8 @@ export interface BrepTrimLoopInversion {
  */
 export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopInversion[] {
   const loopById = new Map<string, BrepLoop>(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
   const findings: BrepTrimLoopInversion[] = [];
 
   for (const face of brep.faces) {
@@ -366,7 +366,7 @@ export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopIn
       }
 
       if (plane) {
-        const nOut = face.sense === 'forward' ? plane.normal : scale(plane.normal, -1);
+        const nOut = face.sense === 'forward' ? plane.normal : neg(plane.normal);
         const e1 = unit(Math.abs(nOut[0]) < 0.9 ? cross([1, 0, 0], nOut) : cross([0, 1, 0], nOut));
         const e2 = cross(nOut, e1);
         const uvPts: [number, number][] = [];
@@ -413,7 +413,7 @@ export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopIn
           const startUv = evaluateCurve(pc, tStart);
           if (
             lastEndUV !== null
-            && Math.hypot(startUv[0] - lastEndUV[0], startUv[1] - lastEndUV[1]) > uvJumpTol
+            && dist2(startUv, lastEndUV) > uvJumpTol
           ) {
             continuousInUv = false;
             break;
@@ -544,7 +544,7 @@ export function pruneLocalOffsetSelfIntersections(
   const maxNurbsPairs = options.maxNurbsPairs ?? 12;
   const analysis = analyzeCurvatureCollapse(body, thicknessMM, openSet);
   const adj = buildFaceAdjacencyMap(body);
-  const faceById = new Map(body.faces.map(f => [f.id, f]));
+  const faceById = indexById(body.faces);
   const healthyIds = new Set(analysis.healthyFaces.map(f => f.faceId));
 
   // Collect candidate neighboring offset face pairs:
@@ -575,7 +575,7 @@ export function pruneLocalOffsetSelfIntersections(
   let maxSsiDeviationMM = 0;
   let nurbsPairsEvaluated = 0;
 
-  const loopById = new Map(body.loops.map(l => [l.id, l]));
+  const loopById = indexById(body.loops);
   const offsetCache = new Map<string, ReturnType<typeof approximateTrimmedOffsetSurface>>();
   const ssiInvertedSourceIds = new Set<string>();
   const ssiInvertedSourceNames = new Set<string>();
@@ -859,7 +859,7 @@ function tryPrismaticSectionErodeShell(
       if (Math.abs(ha - lo) <= tol && Math.abs(hb - hi) <= tol) {
         bottomCap = pa;
         topCap = pb;
-        axis = scale(ax, -1);
+        axis = neg(ax);
         hMin = -hi;
         hMax = -lo;
         break;
@@ -886,9 +886,9 @@ function tryPrismaticSectionErodeShell(
   const e2 = cross(axis, e1);
   const to2 = (p: Point): XY => [dot(p, e1), dot(p, e2)];
 
-  const loops = new Map(body.loops.map(l => [l.id, l]));
-  const coedges = new Map(body.coedges.map(c => [c.id, c]));
-  const edges = new Map(body.edges.map(e => [e.id, e]));
+  const loops = indexById(body.loops);
+  const coedges = indexById(body.coedges);
+  const edges = indexById(body.edges);
   const facesOfEdge = new Map<string, BrepFace[]>();
   for (const f of body.faces) {
     for (const lid of f.loops) {
@@ -1301,7 +1301,7 @@ function shellSolidResilientWithin(
 
   let selfIntersectionReport: LocalSelfIntersectionReport;
   if (runSsiTrimDiagnostics) {
-    const remainingBudgetMs = Math.max(500, Math.min(4_000, RESILIENT_SHELL_BUDGET_MS - (performance.now() - tStart)));
+    const remainingBudgetMs = clamp(RESILIENT_SHELL_BUDGET_MS - (performance.now() - tStart), 500, 4_000);
     selfIntersectionReport = pruneLocalOffsetSelfIntersections(workBody, t, openSet, {
       targetBrep: brep,
       id: `${id}_prune`,

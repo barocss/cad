@@ -7,7 +7,7 @@ import {
   curveDomain, evaluateCurve,
   surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep, loopVectorArea, nurbsOf as surfaceOfFace,
@@ -15,11 +15,12 @@ import {
 } from '../brep/brep-core.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
-  bsplineBasisDers, buildPlaneSurface, clampedUniformKnots, closestSurfacePointUV, curveTangentAt,
+  bsplineBasisDers, buildPlaneSurface, clampedUniformKnots, closestSurfacePointUV, collectFaceUsesByEdge, curveTangentAt,
   fitBestPlane, fitClampedCurve, normalizeBrepEdgeNames, solveSpdSystem, surfaceFrameAt,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type PatchContinuity = 'C0' | 'G1';
 
@@ -88,24 +89,7 @@ function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEd
       const side = opts.sides[sideIdx];
       if (!side.edges.length) throw new SurfacePatchError('INPUT', 'patch side edge list cannot be empty');
       const { brep } = side;
-      const loopById = new Map(brep.loops.map(l => [l.id, l]));
-      const ceById = new Map(brep.coedges.map(c => [c.id, c]));
-      const faceUses = new Map<string, { face: BrepFace; surface: Surface; edgeForward: boolean }[]>();
-      for (const f of brep.faces) {
-        const surf = surfaceOfFace(f, 'surface patch');
-        for (const lid of f.loops) {
-          const loop = loopById.get(lid);
-          if (!loop) continue;
-          for (const cid of loop.coedges) {
-            const ce = ceById.get(cid);
-            if (!ce) continue;
-            const rec = { face: f, surface: surf, edgeForward: ce.sense === 'forward' };
-            const arr = faceUses.get(ce.edge);
-            if (arr) arr.push(rec);
-            else faceUses.set(ce.edge, [rec]);
-          }
-        }
-      }
+      const faceUses = collectFaceUsesByEdge(brep, 'surface patch');
       for (const req of side.edges) {
         const matched = brep.edges.filter(e => e.name === req || e.id === req);
         if (!matched.length) throw new SurfacePatchError('REFERENCE', `edge ${req} not found on source body`);
@@ -176,8 +160,8 @@ function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEd
     let bestDist = Infinity;
     for (let i = 0; i < rawList.length; i++) {
       if (used[i]) continue;
-      const d0 = len(sub(rawList[i].p0, end));
-      const d1 = len(sub(rawList[i].p1, end));
+      const d0 = dist(rawList[i].p0, end);
+      const d1 = dist(rawList[i].p1, end);
       if (d0 <= linkTol && d0 < bestDist) { bestDist = d0; bestIdx = i; bestFlip = false; }
       if (d1 <= linkTol && d1 < bestDist) { bestDist = d1; bestIdx = i; bestFlip = true; }
     }
@@ -187,7 +171,7 @@ function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEd
     pushSeg(bestIdx, bestFlip);
   }
 
-  const closeGap = len(sub(segs[segs.length - 1].pEnd, segs[0].pStart));
+  const closeGap = dist(segs[segs.length - 1].pEnd, segs[0].pStart);
   if (closeGap > linkTol) {
     throw new SurfacePatchError('INPUT', `patch boundary loop is open (gap ${closeGap.toFixed(4)} mm)`);
   }
@@ -249,17 +233,17 @@ function adjSampleOnEdge(
   const uS = proj.u, vS = proj.v;
   const adjNormal = surfaceFrameAt(surface, uS, vS, face.sense).normal;
   // On adjacent face, coedge direction has material on left (N x T_coedge), so T_coedge x N points outward into patch.
-  const coedgeT = coedgeForward ? tangent : scale(tangent, -1);
+  const coedgeT = coedgeForward ? tangent : neg(tangent);
   let inward = cross(coedgeT, adjNormal);
   if (len(inward) > 1e-12) {
     inward = unit(inward);
     // If edge belongs to a 2-face solid edge or inverted opening, ensure inward points toward loop center when clearly wrong.
     const toCenter = sub(loopCenter, point);
     if (len(toCenter) > 1e-9 && dot(inward, toCenter) < -0.5 * len(toCenter)) {
-      inward = scale(inward, -1);
+      inward = neg(inward);
     }
   } else {
-    inward = unit(sub(loopCenter, point));
+    inward = dir3(loopCenter, point);
   }
   return { point, tangent, adjNormal, inward };
 }
@@ -281,7 +265,7 @@ function measureSeamNormalDeviation(
       const proj = closestSurfacePointUV(faceSurface, s.point);
       const patchN = surfaceFrameAt(faceSurface, proj.u, proj.v, faceSense).normal;
       // Use signed dot product so 180° inverted normals report 180° instead of being masked as 0° G1.
-      const c = Math.min(1, Math.max(-1, dot(patchN, s.adjNormal)));
+      const c = clamp(dot(patchN, s.adjNormal), -1, 1);
       const deg = (Math.acos(c) * 180) / Math.PI;
       if (deg > maxDeg) maxDeg = deg;
     }
@@ -303,7 +287,7 @@ function assembleSingleFaceSheet(
   for (let i = 0; i < n; i++) {
     const prevEnd = segs[(i - 1 + n) % n].pEnd;
     const curStart = segs[i].pStart;
-    vertices.push({ id: `${id}_v${i}`, point: scale(add(prevEnd, curStart), 0.5), tolerance: Math.max(tol, len(sub(prevEnd, curStart))) });
+    vertices.push({ id: `${id}_v${i}`, point: scale(add(prevEnd, curStart), 0.5), tolerance: Math.max(tol, dist(prevEnd, curStart)) });
   }
 
   const evalEdgeSurfaceGap = (c: Curve): number => {
@@ -580,8 +564,8 @@ function buildStarQuadFallback(
   for (const p of halfPts) center = add(center, p);
   center = scale(center, 1 / n);
   if (Math.abs(bulgeFactor) > 1e-6) {
-    const radius = allMidPts.reduce((acc, p) => Math.max(acc, len(sub(p, center))), 1);
-    center = add(center, scale(plane.normal, bulgeFactor * 0.25 * radius));
+    const radius = allMidPts.reduce((acc, p) => Math.max(acc, dist(p, center)), 1);
+    center = addScaled(center, plane.normal, bulgeFactor * 0.25 * radius);
   }
 
   const vertices: BrepVertexInput[] = [];
@@ -615,14 +599,14 @@ function buildStarQuadFallback(
     firstHalfIds.push(c1.id);
     secondHalfIds.push(c2.id);
 
-    const rMid = add(scale(add(halfPts[i], center), 0.5), scale(plane.normal, bulgeFactor * 0.08 * len(sub(center, halfPts[i]))));
+    const rMid = addScaled(scale(add(halfPts[i], center), 0.5), plane.normal, bulgeFactor * 0.08 * dist(center, halfPts[i]));
     const spoke = fitClampedCurve([halfPts[i], scale(add(halfPts[i], rMid), 0.5), rMid, scale(add(rMid, center), 0.5), center], `${id}_er${i}`, 5);
     edges.push({ id: spoke.id, curve: spoke, vertices: [vMidIds[i], vCenterId], tolerance: tol });
     radialIds.push(spoke.id);
   }
 
   // Build N Coons bilinear/bicubic quad faces meeting at center.
-  const edgeMap = new Map(edges.map(e => [e.id, e.curve]));
+  const edgeMap = indexFieldById(edges, 'curve');
   const edgeGapById = new Map<string, number>();
   let maxBoundaryGap = 0;
   const evalEdgeGap = (surf: Surface, c: Curve): number => {
@@ -722,7 +706,7 @@ function buildStarQuadFallback(
         if (!s.adjNormal) continue;
         const proj = closestSurfacePointUV(qm.surf, s.point);
         const patchN = surfaceFrameAt(qm.surf, proj.u, proj.v, qm.sense).normal;
-        const deg = (Math.acos(Math.min(1, Math.max(-1, dot(patchN, s.adjNormal)))) * 180) / Math.PI;
+        const deg = (Math.acos(clamp(dot(patchN, s.adjNormal), -1, 1)) * 180) / Math.PI;
         if (deg > maxNormalDeviationDeg) maxNormalDeviationDeg = deg;
       }
     }
@@ -733,7 +717,7 @@ function buildStarQuadFallback(
         if (!s.adjNormal) continue;
         const proj = closestSurfacePointUV(qm.surf, s.point);
         const patchN = surfaceFrameAt(qm.surf, proj.u, proj.v, qm.sense).normal;
-        const deg = (Math.acos(Math.min(1, Math.max(-1, dot(patchN, s.adjNormal)))) * 180) / Math.PI;
+        const deg = (Math.acos(clamp(dot(patchN, s.adjNormal), -1, 1)) * 180) / Math.PI;
         if (deg > maxNormalDeviationDeg) maxNormalDeviationDeg = deg;
       }
     }
@@ -835,11 +819,11 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
       meanAdjNormal = unit(sumN);
       if (dot(meanAdjNormal, plane.normal) < 0) {
         // Flip e2 to match normal = e1 x e2 orientation with meanAdjNormal.
-        plane.normal = scale(plane.normal, -1);
+        plane.normal = neg(plane.normal);
       }
     }
   }
-  const e1 = unit(sub(plane.e1, scale(plane.normal, dot(plane.e1, plane.normal))));
+  const e1 = unit(subScaled(plane.e1, plane.normal, dot(plane.e1, plane.normal)));
   const e2 = unit(cross(plane.normal, e1));
 
   // Case 2: 4-sided loop -> direct [0, 1] x [0, 1] thin-plate + G1 Hermite-Coons cubic NURBS surface!
@@ -855,10 +839,10 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     // side 2: (1-f, 1), inwardUV=(0, -1)
     // side 3: (0, 1-f), inwardUV=(+1, 0)
     const sideSpans = [
-      len(sub(segs[0].pEnd, segs[0].pStart)),
-      len(sub(segs[1].pEnd, segs[1].pStart)),
-      len(sub(segs[2].pEnd, segs[2].pStart)),
-      len(sub(segs[3].pEnd, segs[3].pStart)),
+      dist(segs[0].pEnd, segs[0].pStart),
+      dist(segs[1].pEnd, segs[1].pStart),
+      dist(segs[2].pEnd, segs[2].pStart),
+      dist(segs[3].pEnd, segs[3].pStart),
     ];
     const sideCrossScale = [sideSpans[1], sideSpans[0], sideSpans[3], sideSpans[2]];
     const nSamp = 14;
@@ -892,7 +876,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     }
 
     const bulgeCfg = Math.abs(bulge) > 1e-6
-      ? { centerPos: add(center, scale(plane.normal, bulge * 0.25 * scaleSize)), weight: 5e2 }
+      ? { centerPos: addScaled(center, plane.normal, bulge * 0.25 * scaleSize), weight: 5e2 }
       : undefined;
 
     const maxAllowedGap = Math.max(tol * 50, 5e-4 * scaleSize);
@@ -946,7 +930,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     adjNormal?: Point; g1Weight?: number; inwardUV?: [number, number];
     targetTangent3?: Point; tangentWeight?: number;
   }[] = [];
-  const nPerSeg = Math.max(8, Math.min(18, Math.ceil(60 / segs.length)));
+  const nPerSeg = clamp(Math.ceil(60 / segs.length), 8, 18);
   for (const seg of segs) {
     for (let k = 0; k < nPerSeg; k++) {
       const f = k / nPerSeg;
@@ -980,7 +964,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
   }
 
   const bulgeCfgN = Math.abs(bulge) > 1e-6
-    ? { centerPos: add(center, scale(plane.normal, bulge * 0.25 * scaleSize)), weight: 5e2 }
+    ? { centerPos: addScaled(center, plane.normal, bulge * 0.25 * scaleSize), weight: 5e2 }
     : undefined;
 
   for (const gridN of [14, 16]) {

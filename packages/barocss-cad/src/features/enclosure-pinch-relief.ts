@@ -10,7 +10,7 @@ import {
   type CurveRegion2,
   type CurveSegment2,
 } from '../brep/curved-arrangement.js';
-import { dot, sub } from '../core/vec3.js';
+import { dotSub } from '../core/vec3.js';
 import {
   ensureCCW,
   extractFaceLoops2D,
@@ -114,7 +114,7 @@ export function buildHostFaceSafeEnvelopeBreps(
   if (!safeRegions.length) return [];
   let maxNormalDist = 8;
   for (const v of brep.vertices) {
-    const d = Math.abs(dot(sub(v.point, frame.origin), frame.normal));
+    const d = Math.abs(dotSub(v.point, frame.origin, frame.normal));
     if (d > maxNormalDist) maxNormalDist = d;
   }
   const span = maxNormalDist + 8;

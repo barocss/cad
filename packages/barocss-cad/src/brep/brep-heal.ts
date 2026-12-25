@@ -1,4 +1,4 @@
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, subScaled, dotSub, triCross } from '../core/vec3.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { Point, Surface } from '../types.js';
 import {
@@ -34,6 +34,7 @@ import {
   tryFitTorus,
 } from './brep-heal-fit.js';
 import { findDisjointRoot, measureEdgePairGap, stitchOpenBoundaryGapsPass, unionDisjointVertices } from './brep-heal-stitch.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface AnalyticSimplificationOptions {
   readonly toleranceMM?: number;
@@ -215,7 +216,7 @@ function detectSplitCylinderPairs(
     if (Math.abs(cylA.radius - cylB.radius) > toleranceMM) continue;
     if (Math.abs(dot(cylA.axis, cylB.axis)) < 1 - 1e-5) continue;
     const diff = sub(cylB.origin, cylA.origin);
-    const perp = sub(diff, scale(cylA.axis, dot(diff, cylA.axis)));
+    const perp = subScaled(diff, cylA.axis, dot(diff, cylA.axis));
     if (len(perp) > toleranceMM * 10) continue;
     pairs.push({
       faceIds: [idA, idB],
@@ -377,7 +378,7 @@ function estimateFaceSliverMetrics(
   const anchor = polygon[0];
   let areaSum = 0;
   for (let i = 1; i < polygon.length - 1; i++) {
-    const tri = cross(sub(polygon[i], anchor), sub(polygon[i + 1], anchor));
+    const tri = triCross(anchor, polygon[i], polygon[i + 1]);
     areaSum += 0.5 * len(tri);
   }
   // Effective strip width: for a thin rectangle of L x w, 2 * area / perimeter ~= w.
@@ -769,8 +770,8 @@ function distanceToSurfaceApprox(surface: Surface, p: Point): number | null {
     const v = sub(p01, p00);
     const n = cross(u, v);
     const nl = len(n);
-    if (nl > 1e-12 && len(sub(p11, add(p10, v))) <= 1e-9 * Math.max(1, len(u), len(v))) {
-      return Math.abs(dot(sub(p, p00), scale(n, 1 / nl)));
+    if (nl > 1e-12 && dist(p11, add(p10, v)) <= 1e-9 * Math.max(1, len(u), len(v))) {
+      return Math.abs(dotSub(p, p00, scale(n, 1 / nl)));
     }
   }
   // General NURBS surface: coarse 12x12 grid + damped coordinate descent
@@ -807,10 +808,10 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
   const hasOversizedVertex = brep.vertices.some(v => v.tolerance > TIGHTEN_TRIGGER);
   if (!hasOversizedEdge && !hasOversizedVertex) return brep;
 
-  const vertexById = new Map(brep.vertices.map(v => [v.id, v]));
+  const vertexById = indexById(brep.vertices);
   const facesByEdge = new Map<string, BrepFace[]>();
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const coedgeById = indexById(brep.coedges);
+  const loopById = indexById(brep.loops);
   for (const face of brep.faces) {
     for (const lid of face.loops) {
       const lp = loopById.get(lid);

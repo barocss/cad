@@ -4,6 +4,7 @@
 import type { Point } from '../types.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core.js';
 import { binary64Dyadic } from '../core/dyadic.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type I3 = [bigint, bigint, bigint];
 interface Certificate { ends: [Point, Point][]; normals: I3[]; u: [number, number]; v: [number, number] }
@@ -41,7 +42,7 @@ export function cubicExtrusionSilhouette(toward: Point): (body: Brep, edge: Brep
     charge(body.faces.length + body.loops.length + body.coedges.length + body.edges.length);
     const loops = new Map<string, { loop: BrepLoop; members: Set<string>; valid: boolean }>();
     for (const loop of body.loops) { charge(loop.coedges.length); const members = new Set(loop.coedges); loops.set(loop.id, { loop, members, valid: members.size === loop.coedges.length }); }
-    result = { faces: new Map(body.faces.map(face => [face.id, face])), edges: new Map(), uses: new Map() };
+    result = { faces: indexById(body.faces), edges: new Map(), uses: new Map() };
     for (const edge of body.edges) result.edges.set(edge.id, edge);
     for (const coedge of body.coedges) {
       const entry = loops.get(coedge.loop); if (!entry?.valid || !entry.members.has(coedge.id)) continue;

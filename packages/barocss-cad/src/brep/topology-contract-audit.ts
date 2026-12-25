@@ -3,7 +3,8 @@
 // and blocks unjustified silent tolerance growth across B-rep creation, boolean, and healing pipelines.
 import { checkBrep, BrepError, type Brep, type BrepCheckReport } from './brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { len, sub } from '../core/vec3.js';
+import { dist } from '../core/vec3.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface BrepContractAuditOptions {
   /** Require explicit toleranceGrowth reason on any vertex/edge above this tolerance in mm (default: 1e-4). */
@@ -127,7 +128,7 @@ export function auditBrepContract(
   }
 
   // Degenerate micro-edges + vertex-edge incidence gaps
-  const vertById = new Map(brep.vertices.map(v => [v.id, v]));
+  const vertById = indexById(brep.vertices);
   const degenerateEdges: string[] = [];
   const gapViolations: { readonly edgeId: string; readonly vertexId: string; readonly gapMM: number }[] = [];
   let maxVertexEdgeGapMM = 0;
@@ -138,21 +139,21 @@ export function auditBrepContract(
     const p0 = evaluateCurve(e.curve, t0);
     const pMid = evaluateCurve(e.curve, (t0 + t1) / 2);
     const p1 = evaluateCurve(e.curve, t1);
-    const span = Math.max(len(sub(p1, p0)), len(sub(pMid, p0)) + len(sub(p1, pMid)));
+    const span = Math.max(dist(p1, p0), dist(pMid, p0) + dist(p1, pMid));
     if (span < minEdgeLen) {
       degenerateEdges.push(e.id);
     }
     const v0 = vertById.get(e.vertices[0]);
     const v1 = vertById.get(e.vertices[1]);
     if (v0) {
-      const g0 = len(sub(v0.point, p0));
+      const g0 = dist(v0.point, p0);
       if (g0 > maxVertexEdgeGapMM) { maxVertexEdgeGapMM = g0; worstEdgeId = e.id; }
       if (g0 > Math.max(maxGap, v0.tolerance + e.tolerance)) {
         gapViolations.push({ edgeId: e.id, vertexId: v0.id, gapMM: g0 });
       }
     }
     if (v1) {
-      const g1 = len(sub(v1.point, p1));
+      const g1 = dist(v1.point, p1);
       if (g1 > maxVertexEdgeGapMM) { maxVertexEdgeGapMM = g1; worstEdgeId = e.id; }
       if (g1 > Math.max(maxGap, v1.tolerance + e.tolerance)) {
         gapViolations.push({ edgeId: e.id, vertexId: v1.id, gapMM: g1 });

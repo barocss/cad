@@ -1,6 +1,6 @@
 import { curveDomain, curveEvaluator, evaluateCurve, validateSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
 import { nurbsOf, to2, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
 import { curve2, curve3, facesOf, maxInputTolerance, regionRings, stitch, type FrozenFace, type Piece } from '../brep/analytic-boolean.js';
 import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
@@ -13,7 +13,8 @@ import { buildEmbossWrapChart, resolveEmbossWrapFaces, transformWrapPoint2D, val
 import { orthonormalBasis, ProjectCurveError, resolveTargetFaces, smoothSpansOf, type TargetFace } from './project-curve.js';
 import { SurfaceEmbossError, type SurfaceEmbossRing, type SurfaceEmbossInput, type SurfaceEmbossResult, TRACE_SAMPLES, BISECTION_STEPS, type PairedCutPiece, point3DistSq, checkPolylineSelfIntersection, fitPairedCubicPieces, safeSurfaceNormalOutward, buildAnalyticOrFittedOffsetSurf, subdivideInteriorCell } from './surface-emboss-projection.js';
 import { checkOffsetCurvatureAndClearance, findSeamEdgePoint, splitInteriorTJunctions, checkOffsetBoundarySelfIntersection } from './surface-emboss-trimming.js';
-import { checkEmbossMeshSelfIntersection, projectAndFitRings, buildRing2DAdapter } from './surface-emboss-solidify.js';
+import { appendEmbossPerFaceCut, buildRing2DAdapter, checkEmbossMeshSelfIntersection, closeAndFilterEmbossSpans, projectAndFitRings } from './surface-emboss-solidify.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 export { type SurfaceEmbossMode, type SurfaceEmbossProjection, type SurfaceEmbossRefusal, type SurfaceEmbossErrorCode, SurfaceEmbossError, type SurfaceEmbossRing, type SurfaceEmbossInput, type SurfaceEmbossReport, type SurfaceEmbossResult } from './surface-emboss-projection.js';
 
 /**
@@ -173,44 +174,15 @@ function wrapAndFitRings(
       });
     }
 
-    if (spanRecords.length > 0) {
-      const avgClosed: Point = [
-        0.5 * (spanRecords[0].startPt[0] + spanRecords[spanRecords.length - 1].endPt[0]),
-        0.5 * (spanRecords[0].startPt[1] + spanRecords[spanRecords.length - 1].endPt[1]),
-        0.5 * (spanRecords[0].startPt[2] + spanRecords[spanRecords.length - 1].endPt[2]),
-      ];
-      const f0 = targets[spanRecords[0].tfIndex].face.id;
-      const fLast = targets[spanRecords[spanRecords.length - 1].tfIndex].face.id;
-      const closedPt = f0 !== fLast
-        ? (findSeamEdgePoint(brep, f0, fLast, avgClosed, gapLimit) ?? avgClosed)
-        : avgClosed;
-      spanRecords[0] = { ...spanRecords[0], startPt: closedPt };
-      spanRecords[spanRecords.length - 1] = { ...spanRecords[spanRecords.length - 1], endPt: closedPt };
-    }
-
     const [rDom0, rDom1] = r2.domain;
-    const minSpanLen = Math.max(1e-6, 1e-5 * (rDom1 - rDom0));
-    const filteredSpans: typeof spanRecords = [];
-    for (let k = 0; k < spanRecords.length; k++) {
-      const rec = spanRecords[k];
-      if (rec.tEnd - rec.tStart > minSpanLen) {
-        if (filteredSpans.length && dist(filteredSpans[filteredSpans.length - 1].endPt, rec.startPt) <= gapLimit) {
-          const junction: Point = [
-            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[0] + rec.startPt[0]),
-            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[1] + rec.startPt[1]),
-            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[2] + rec.startPt[2]),
-          ];
-          filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: junction };
-          filteredSpans.push({ ...rec, startPt: junction });
-        } else {
-          filteredSpans.push(rec);
-        }
-      } else if (filteredSpans.length > 0) {
-        filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: rec.endPt };
-      } else if (k + 1 < spanRecords.length) {
-        spanRecords[k + 1] = { ...spanRecords[k + 1], startPt: rec.startPt };
-      }
-    }
+    const filteredSpans = closeAndFilterEmbossSpans(
+      spanRecords,
+      brep,
+      targets,
+      Math.max(1e-6, 1e-5 * (rDom1 - rDom0)),
+      gapLimit,
+      true,
+    );
 
     for (let k = 0; k < filteredSpans.length; k++) {
       const rec = filteredSpans[k];
@@ -234,7 +206,7 @@ function wrapAndFitRings(
       const deltaEnd = sub(rec.endPt, rawEnd.point);
 
       const evalAt = (t: number) => {
-        const u = Math.min(1, Math.max(0, (t - rec.tStart) / tLen));
+        const u = clamp((t - rec.tStart) / tLen, 0, 1);
         const res = evalStripDirect(t);
         const blend: Point = [
           deltaStart[0] * (1 - u) + deltaEnd[0] * u,
@@ -242,7 +214,7 @@ function wrapAndFitRings(
           deltaStart[2] * (1 - u) + deltaEnd[2] * u,
         ];
         const p = u <= 1e-12 ? rec.startPt : u >= 1 - 1e-12 ? rec.endPt : add(res.point, blend);
-        const pOff = wantsOffset ? add(p, scale(res.normal, signedDepth)) : null;
+        const pOff = wantsOffset ? addScaled(p, res.normal, signedDepth) : null;
         return { p, pOff };
       };
 
@@ -272,46 +244,14 @@ function wrapAndFitRings(
           const tang = sub(p1, p0);
           if (len(tang) > 1e-12) {
             const leftDir = cross(midRes.normal, unit(tang));
-            if (dot(sub(inPt3, midRes.point), leftDir) < 0) flipOrientation = true;
+            if (dotSub(inPt3, midRes.point, leftDir) < 0) flipOrientation = true;
           }
         }
         if (flipOrientation) {
           baseCurve = curveReversed(baseCurve);
         }
 
-        const tag = `embcut:${ri}:${k}:${pi}`;
-        const seg = curve2(gf, curve3(baseCurve, true), fitTol, tag);
-        const s0 = segAt2(seg, 0), s1 = segAt2(seg, 1);
-        const list = perFaceCuts.get(rec.tfIndex) ?? [];
-        const baseAt = curveEvaluator(baseCurve);
-        const normalAt = (u: number) => {
-          const pt = baseAt(u);
-          if (gf.surf.kind === 'plane') return gf.surf.n;
-          if (gf.surf.kind === 'cylinder') {
-            const rel = sub(pt, gf.surf.c);
-            const rad = sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)));
-            return scale(unit(rad), gf.surf.s);
-          }
-          const uv2 = to2(gf, pt);
-          const nS = gf.surf;
-          return safeSurfaceNormalOutward(tf, uv2[0] / nS.ku, uv2[1] / nS.kv);
-        };
-
-        list.push({
-          seg,
-          inward: true,
-          piece: {
-            faceIndex: rec.tfIndex,
-            baseCurve,
-            uvStart: s0,
-            uvEnd: s1,
-            uvFn: (u: number) => seg.kind === 'curve' ? seg.f(seg.t0 + (seg.t1 - seg.t0) * u) : segAt2(seg, u),
-            baseAt,
-            normalAt,
-            tag,
-          },
-        });
-        perFaceCuts.set(rec.tfIndex, list);
+        appendEmbossPerFaceCut(perFaceCuts, rec.tfIndex, tf, gf, baseCurve, fitTol, `embcut:${ri}:${k}:${pi}`);
       }
     }
     if (ringPoly.length >= 4) sampledPolylines.push(ringPoly);
@@ -459,13 +399,13 @@ function liftRegionToOffsetFace(
       } else if (origFace.surf.kind === 'cylinder') {
         const pt = to3({ surf: origFace.surf }, xy);
         const rel = sub(pt, origFace.surf.c);
-        n = scale(unit(sub(rel, scale(origFace.surf.a, dot(rel, origFace.surf.a)))), origFace.surf.s);
+        n = scale(unit(subScaled(rel, origFace.surf.a, dot(rel, origFace.surf.a))), origFace.surf.s);
       } else {
         const origN = origFace.surf as Extract<Surf, { kind: 'nurbs' }>;
         n = safeSurfaceNormalOutward(tf, xy[0] / origN.ku, xy[1] / origN.kv);
       }
       const p = to3({ surf: origFace.surf }, xy);
-      return { p: add(p, scale(n, signedDepth)), pOff: null };
+      return { p: addScaled(p, n, signedDepth), pOff: null };
     }, 0, 1, fitTol, `${opId}_${cellPrefix}_seg_${idx}`);
 
     return fits.map((sp) => ({
@@ -595,9 +535,9 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   const targetFaceIdSet = new Set(targets.map(t => t.face.id));
   const targetVertexIdSet = new Set<string>();
   {
-    const loopMap = new Map(brep.loops.map(l => [l.id, l]));
-    const coedgeMap = new Map(brep.coedges.map(c => [c.id, c]));
-    const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+    const loopMap = indexById(brep.loops);
+    const coedgeMap = indexById(brep.coedges);
+    const edgeMap = indexById(brep.edges);
     for (const tf of targets) {
       for (const lid of tf.face.loops) {
         const lp = loopMap.get(lid);
@@ -670,7 +610,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
 
     // Classify each region in 3D world space using the oriented cutPiece inward normal M_in = N_out x T,
     // which is completely invariant to UV parameterization handedness or face sense.
-    const stepScale = Math.max(baseTol * 50, Math.min(1e-2, 1e-3 * scaleMM));
+    const stepScale = clamp(1e-3 * scaleMM, baseTol * 50, 1e-2);
 
     for (const r of subRegs) {
       for (const ring of regionRings(r.region)) {
@@ -941,12 +881,12 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
             nVec = gf.surf.n;
           } else if (gf.surf.kind === 'cylinder') {
             const rel = sub(p, gf.surf.c);
-            nVec = scale(unit(sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)))), gf.surf.s);
+            nVec = scale(unit(subScaled(rel, gf.surf.a, dot(rel, gf.surf.a))), gf.surf.s);
           } else {
             const ns = gf.surf as Extract<Surf, { kind: 'nurbs' }>;
             nVec = safeSurfaceNormalOutward(tf, xy[0] / ns.ku, xy[1] / ns.kv);
           }
-          return { p, pOff: add(p, scale(nVec, signedDepth)) };
+          return { p, pOff: addScaled(p, nVec, signedDepth) };
         };
 
         if (!isCut) {
@@ -1022,7 +962,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
       id: `${opId}_cap${i}`,
       ...(offsetAnalytic ? { analytic: offsetAnalytic } : {}),
     };
-    const capKey3 = capKey2 ? to3(dummyOffFace, capKey2) : add(item.key, scale([0, 0, 1], signedDepth));
+    const capKey3 = capKey2 ? to3(dummyOffFace, capKey2) : addScaled(item.key, [0, 0, 1], signedDepth);
     resultPieces.push({ face: dummyOffFace, region: liftedRegion, out: 1, key: capKey3 });
     const capName = allocUniqueName(`${opId}.${mode}${i}`);
     resultNames.push(capName);
@@ -1054,7 +994,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
         const tMid = closestParamOnSeg(gf, seg, wMid);
         if (dist(wMid, to3(gf, segAt2(seg, tMid))) > Math.max(traceTol, 0.05)) continue;
         const w0 = evaluateCurve(wc, d0), w1 = evaluateCurve(wc, d1);
-        const forward = dot(sub(w1, w0), sub(segS1, segS0)) >= 0;
+        const forward = dotSub(w1, w0, sub(segS1, segS0)) >= 0;
         matched.push({ param: tMid, curve: forward ? wc : curveReversed(wc) });
       }
       if (!matched.length) return [seg];

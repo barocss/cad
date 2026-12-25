@@ -6,7 +6,7 @@ import { KernelError } from '../core/barocss-error.js';
 import {
   averagedKnots, curveDomain, evalBsplineBasisRow, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep, nurbsOf as surfaceOfFace,
@@ -14,10 +14,11 @@ import {
 } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
-  closestSurfacePointUV, curveTangentAt, normalizeBrepEdgeNames, surfaceFrameAt,
+  closestSurfacePointUV, curveTangentAt, fitSplinePoles3D, isoCurveFromGrid, normalizeBrepEdgeNames, solveLinear3D as solveLinear3DShared, surfaceFrameAt,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type BlendContinuity = 'g0' | 'g1' | 'g2';
 
@@ -128,21 +129,21 @@ function evalFaceFrameOnCurve(
   const frame = surfaceFrameAt(surface, uv.u, uv.v);
   const faceSign = face.sense === 'reversed' ? -1 : 1;
   const normal: Point = scale(frame.normal, faceSign);
-  const coedgeDir = sameAsCoedge ? tangent : scale(tangent, -1);
+  const coedgeDir = sameAsCoedge ? tangent : neg(tangent);
   let outVec = cross(coedgeDir, normal);
   if (len(outVec) <= 1e-9) {
     return { normal, outward: [0, 0, 0], tangent, valid: false };
   }
   outVec = unit(outVec);
 
-  const probePlus = add(pt, scale(outVec, probeStep));
-  const probeMinus = add(pt, scale(outVec, -probeStep));
+  const probePlus = addScaled(pt, outVec, probeStep);
+  const probeMinus = addScaled(pt, outVec, -probeStep);
   const uvPlus = closestSurfacePointUV(surface, probePlus);
   const uvMinus = closestSurfacePointUV(surface, probeMinus);
-  const dPlus = len(sub(evaluateSurface(surface, uvPlus.u, uvPlus.v), probePlus));
-  const dMinus = len(sub(evaluateSurface(surface, uvMinus.u, uvMinus.v), probeMinus));
+  const dPlus = dist(evaluateSurface(surface, uvPlus.u, uvPlus.v), probePlus);
+  const dMinus = dist(evaluateSurface(surface, uvMinus.u, uvMinus.v), probeMinus);
   if (dPlus + 1e-4 < dMinus) {
-    outVec = scale(outVec, -1);
+    outVec = neg(outVec);
   }
   return { normal, outward: outVec, tangent, valid: true };
 }
@@ -190,8 +191,8 @@ function selectConsistentFacesForChain(
   for (let idx = 0; idx < m; idx++) {
     const seg = ordered[segIndicesWithFaces[idx]];
     const [t0, t1] = curveDomain(seg.curve);
-    const chord = len(sub(seg.pEnd, seg.pStart));
-    const probeStep = Math.min(Math.max(chord * 0.01, 0.02), 0.5);
+    const chord = dist(seg.pEnd, seg.pStart);
+    const probeStep = clamp(chord * 0.01, 0.02, 0.5);
     const sf: { normal: Point; outward: Point; tangent: Point; valid: boolean }[] = [];
     const ef: { normal: Point; outward: Point; tangent: Point; valid: boolean }[] = [];
     for (const opt of seg.faceOpts) {
@@ -306,8 +307,8 @@ function buildOrderedSideChain(side: BlendSideInput, label: string, tol: number)
   const { brep, edges: requested, referenceFace } = side;
   if (!requested.length) throw new BlendSurfaceError('INPUT', `select at least one edge for ${label}`);
 
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
+  const loopById = indexById(brep.loops);
+  const ceById = indexById(brep.coedges);
   const faceUsesByEdge = new Map<string, FaceUseOption[]>();
   for (const face of brep.faces) {
     const surf = surfaceOfFace(face, 'blend surface');
@@ -370,7 +371,7 @@ function buildOrderedSideChain(side: BlendSideInput, label: string, tol: number)
     let deg0 = 0;
     for (let j = 0; j < rawSegs.length; j++) {
       if (i === j) continue;
-      if (len(sub(rawSegs[i].p0, rawSegs[j].p0)) <= snapTol || len(sub(rawSegs[i].p0, rawSegs[j].p1)) <= snapTol) deg0++;
+      if (dist(rawSegs[i].p0, rawSegs[j].p0) <= snapTol || dist(rawSegs[i].p0, rawSegs[j].p1) <= snapTol) deg0++;
     }
     if (deg0 === 0) { startIdx = i; break; }
   }
@@ -389,13 +390,13 @@ function buildOrderedSideChain(side: BlendSideInput, label: string, tol: number)
     let found = false;
     for (let i = 0; i < rawSegs.length; i++) {
       if (used[i]) continue;
-      if (len(sub(rawSegs[i].p0, tail)) <= snapTol) {
+      if (dist(rawSegs[i].p0, tail) <= snapTol) {
         used[i] = true;
         ordered.push({ curve: rawSegs[i].curve, pStart: rawSegs[i].p0, pEnd: rawSegs[i].p1, reversed: false, faceOpts: rawSegs[i].faceOpts });
         found = true;
         break;
       }
-      if (len(sub(rawSegs[i].p1, tail)) <= snapTol) {
+      if (dist(rawSegs[i].p1, tail) <= snapTol) {
         used[i] = true;
         ordered.push({ curve: curveReversed(rawSegs[i].curve), pStart: rawSegs[i].p1, pEnd: rawSegs[i].p0, reversed: true, faceOpts: rawSegs[i].faceOpts });
         found = true;
@@ -406,13 +407,13 @@ function buildOrderedSideChain(side: BlendSideInput, label: string, tol: number)
     const head = ordered[0].pStart;
     for (let i = 0; i < rawSegs.length; i++) {
       if (used[i]) continue;
-      if (len(sub(rawSegs[i].p1, head)) <= snapTol) {
+      if (dist(rawSegs[i].p1, head) <= snapTol) {
         used[i] = true;
         ordered.unshift({ curve: rawSegs[i].curve, pStart: rawSegs[i].p0, pEnd: rawSegs[i].p1, reversed: false, faceOpts: rawSegs[i].faceOpts });
         found = true;
         break;
       }
-      if (len(sub(rawSegs[i].p0, head)) <= snapTol) {
+      if (dist(rawSegs[i].p0, head) <= snapTol) {
         used[i] = true;
         ordered.unshift({ curve: curveReversed(rawSegs[i].curve), pStart: rawSegs[i].p1, pEnd: rawSegs[i].p0, reversed: true, faceOpts: rawSegs[i].faceOpts });
         found = true;
@@ -424,7 +425,7 @@ function buildOrderedSideChain(side: BlendSideInput, label: string, tol: number)
     }
   }
 
-  const closed = len(sub(ordered[0].pStart, ordered[ordered.length - 1].pEnd)) <= snapTol;
+  const closed = dist(ordered[0].pStart, ordered[ordered.length - 1].pEnd) <= snapTol;
   const chosenFaces = selectConsistentFacesForChain(ordered, closed, referenceFace);
   const segs: ChainSeg[] = ordered.map((o, idx) => {
     const f0 = chosenFaces[idx];
@@ -469,7 +470,7 @@ function sampleSideAtArcLength(segs: readonly ChainSeg[], closed: boolean): Side
       const u = t0 + ((t1 - t0) * k) / perSeg;
       const p = evaluateCurve(c, u);
       if (pts.length > 0) {
-        total += len(sub(p, pts[pts.length - 1]));
+        total += dist(p, pts[pts.length - 1]);
         cumLen.push(total);
       }
       pts.push(p);
@@ -484,7 +485,7 @@ function sampleSideAtArcLength(segs: readonly ChainSeg[], closed: boolean): Side
   const segArcStarts = segStartSampleIdx.map(idx => cumLen[idx] / total);
   segArcStarts.push(1);
 
-  const probeStep = Math.min(Math.max(total * 0.005, 0.02), 0.5);
+  const probeStep = clamp(total * 0.005, 0.02, 0.5);
 
   const evalSegAtU = (si: number, u: number, flipOutward: boolean): SideSample => {
     const seg = segs[si];
@@ -510,7 +511,7 @@ function sampleSideAtArcLength(segs: readonly ChainSeg[], closed: boolean): Side
     const faceSign = face.sense === 'reversed' ? -1 : 1;
     const normal: Point = scale(frame.normal, faceSign);
 
-    const coedgeDir = sameAsCoedge ? edgeTangent : scale(edgeTangent, -1);
+    const coedgeDir = sameAsCoedge ? edgeTangent : neg(edgeTangent);
     let trueOutVec = cross(coedgeDir, normal);
     if (len(trueOutVec) <= 1e-9) {
       return {
@@ -527,35 +528,35 @@ function sampleSideAtArcLength(segs: readonly ChainSeg[], closed: boolean): Side
 
     const dom = surfaceDomain(surface);
     const uMin = dom.u[0], uMax = dom.u[1], vMin = dom.v[0], vMax = dom.v[1];
-    const probePlus = add(point, scale(trueOutVec, probeStep));
-    const probeMinus = add(point, scale(trueOutVec, -probeStep));
+    const probePlus = addScaled(point, trueOutVec, probeStep);
+    const probeMinus = addScaled(point, trueOutVec, -probeStep);
     const uvPlus = closestSurfacePointUV(surface, probePlus);
     const uvMinus = closestSurfacePointUV(surface, probeMinus);
-    const dPlus = len(sub(evaluateSurface(surface, uvPlus.u, uvPlus.v), probePlus));
-    const dMinus = len(sub(evaluateSurface(surface, uvMinus.u, uvMinus.v), probeMinus));
+    const dPlus = dist(evaluateSurface(surface, uvPlus.u, uvPlus.v), probePlus);
+    const dMinus = dist(evaluateSurface(surface, uvMinus.u, uvMinus.v), probeMinus);
     if (dPlus + 1e-4 < dMinus) {
-      trueOutVec = scale(trueOutVec, -1);
+      trueOutVec = neg(trueOutVec);
     }
 
     // Measure Weingarten normal curvature strictly inward into the adjacent face (-trueOutVec).
     let curvature = 0;
-    const inDir = scale(trueOutVec, -1);
-    const eps = Math.min(Math.max(total * 0.015, 0.05), 1.0);
-    const pIn = add(point, scale(inDir, eps));
+    const inDir = neg(trueOutVec);
+    const eps = clamp(total * 0.015, 0.05, 1.0);
+    const pIn = addScaled(point, inDir, eps);
     const uvIn = closestSurfacePointUV(surface, pIn);
-    const inClampedU = Math.max(uMin, Math.min(uMax, uvIn.u));
-    const inClampedV = Math.max(vMin, Math.min(vMax, uvIn.v));
+    const inClampedU = clamp(uvIn.u, uMin, uMax);
+    const inClampedV = clamp(uvIn.v, vMin, vMax);
     const pSurfIn = evaluateSurface(surface, inClampedU, inClampedV);
-    const stepActual = len(sub(pSurfIn, point));
+    const stepActual = dist(pSurfIn, point);
     if (stepActual > 1e-5) {
       const fIn = surfaceFrameAt(surface, inClampedU, inClampedV);
       const nIn = scale(fIn.normal, faceSign);
-      const stepUnit = unit(sub(pSurfIn, point));
-      curvature = -dot(sub(nIn, normal), stepUnit) / stepActual;
+      const stepUnit = dir3(pSurfIn, point);
+      curvature = -dotSub(nIn, normal, stepUnit) / stepActual;
       if (!Number.isFinite(curvature)) curvature = 0;
     }
 
-    const outVec = flipOutward ? scale(trueOutVec, -1) : trueOutVec;
+    const outVec = flipOutward ? neg(trueOutVec) : trueOutVec;
     return {
       point,
       edgeTangent,
@@ -705,7 +706,7 @@ function combineCornerSamples(left: SideSample, right: SideSample, flipOutward: 
     const bisUnit = unit(bisRaw);
     const proj = dot(nLine, bisUnit);
     if (Math.abs(proj) > 0.25) {
-      trueOutward = proj >= 0 ? nLine : scale(nLine, -1);
+      trueOutward = proj >= 0 ? nLine : neg(nLine);
     } else {
       trueOutward = bisUnit;
     }
@@ -715,7 +716,7 @@ function combineCornerSamples(left: SideSample, right: SideSample, flipOutward: 
     trueOutward = left.trueOutward;
   }
 
-  const outward = flipOutward ? scale(trueOutward, -1) : trueOutward;
+  const outward = flipOutward ? neg(trueOutward) : trueOutward;
   const avgTanRaw = add(left.edgeTangent, right.edgeTangent);
   const edgeTangent: Point = len(avgTanRaw) > 1e-9 ? unit(avgTanRaw) : left.edgeTangent;
   return {
@@ -731,26 +732,12 @@ function combineCornerSamples(left: SideSample, right: SideSample, flipOutward: 
 
 // ---- Piegl & Tiller global clamped B-spline interpolation -----------------------------------------------
 
-function solveLinear3D(A: number[][], rhs: readonly Point[]): Point[] {
-  const solved = solveDenseLinearMulti(A, rhs, 1e-14);
-  if (!solved) {
-    throw new BlendSurfaceError('GEOMETRY', 'singular interpolation matrix along blend edges');
-  }
-  return solved.map(row => [row[0], row[1], row[2]] as Point);
-}
-
+const failBlendSingular = (): never => {
+  throw new BlendSurfaceError('GEOMETRY', 'singular interpolation matrix along blend edges');
+};
+const solveLinear3D = (A: number[][], rhs: readonly Point[]): Point[] => solveLinear3DShared(A, rhs, failBlendSingular);
 function fitSplinePoles(pts: readonly Point[], params: readonly number[], degree: number): { degree: number; knots: number[]; poles: Point[] } {
-  const n = pts.length;
-  const p = Math.min(degree, n - 1);
-  if (p <= 1) {
-    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => [q[0], q[1], q[2]] as Point) };
-  }
-  const knots = averagedKnots(params, p);
-  const A = params.map(u => evalBsplineBasisRow(u, p, knots, n));
-  const poles = solveLinear3D(A, pts);
-  poles[0] = [pts[0][0], pts[0][1], pts[0][2]];
-  poles[n - 1] = [pts[n - 1][0], pts[n - 1][1], pts[n - 1][2]];
-  return { degree: p, knots, poles };
+  return fitSplinePoles3D(pts, params, degree, failBlendSingular);
 }
 
 /** Piegl & Tiller Algorithm A5.1: single Boehm knot insertion (exact geometric identity). */
@@ -873,19 +860,6 @@ function fitPeriodicCubicUniform(pts: readonly Point[]): { degree: number; knots
   return { degree: 3, knots, poles };
 }
 
-function isoCurveFromGrid(id: string, degree: number, knots: readonly number[], poles: readonly Point[]): Curve {
-  const c: Curve = {
-    kind: 'curve',
-    id,
-    degree,
-    knots: [...knots],
-    controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point),
-    weights: poles.map(() => 1),
-  };
-  validateCurve(c);
-  return c;
-}
-
 interface StripSpan {
   readonly a0: number;
   readonly da: number;
@@ -908,7 +882,7 @@ function fineClosedShiftAlignment(
       const f = i / probeCount;
       const pb = samplerB.evalPointAt(rev ? shift - f : shift + f);
       const d = sub(pb, ptsA[i]);
-      cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      cost += dot(d, d);
     }
     return cost;
   };
@@ -990,7 +964,7 @@ function buildStripSpans(
             const pa = samplerA.evalPointAt(stA[s] + (stA[s + 1] - stA[s]) * t);
             const pb = samplerB.evalPointAt(stB[s] + (stB[s + 1] - stB[s]) * t);
             const d = sub(pb, pa);
-            cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            cost += dot(d, d);
           }
         }
         return cost;
@@ -1034,7 +1008,7 @@ function buildStripSpans(
           const pa = samplerA.evalPointAt(wrap01(a0 + da * t));
           const pb = samplerB.evalPointAt(wrap01(b0 + db * t));
           const d = sub(pb, pa);
-          cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+          cost += dot(d, d);
         }
       }
       return cost;
@@ -1109,7 +1083,7 @@ function buildStripSpans(
           const pa = samplerA.evalPointAt(f);
           const pb = samplerB.evalPointAt(rev ? 1 - f : f);
           const d = sub(pb, pa);
-          cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+          cost += dot(d, d);
         }
         return cost;
       };
@@ -1257,7 +1231,7 @@ function buildStripSpans(
       const minStepA = Math.min(1e-5, 0.2 * spanA);
       const offANew = (offATarget > minStepA && offATarget < spanA - minStepA)
         ? offATarget
-        : Math.max(minStepA, Math.min(spanA - minStepA, fracB * spanA));
+        : clamp(fracB * spanA, minStepA, spanA - minStepA);
       const uANew = isClosed ? wrap01(loA + offANew) : loA + offANew;
       pairs.splice(insAfter + 1, 0, { uA: uANew, uB: uTarget, fixedA: false, fixedB: true });
     }
@@ -1283,7 +1257,7 @@ function buildStripSpans(
         const pa = samplerA.evalPointAt(f);
         const pb = samplerB.evalPointAt(rev ? 1 - f : f);
         const d = sub(pb, pa);
-        cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        cost += dot(d, d);
       }
       return cost;
     };
@@ -1349,7 +1323,7 @@ function buildVControlColumn(
   const chordDir = len(chordVec) > 1e-12 ? unit(chordVec) : ([0, 0, 1] as Point);
 
   const tA: Point = a.hasFace && len(a.outward) > 1e-9 ? a.outward : chordDir;
-  const tB: Point = b.hasFace && len(b.outward) > 1e-9 ? b.outward : scale(chordDir, -1);
+  const tB: Point = b.hasFace && len(b.outward) > 1e-9 ? b.outward : neg(chordDir);
 
   if (continuity === 'g0') {
     return [a.point, b.point];
@@ -1359,22 +1333,22 @@ function buildVControlColumn(
     const m2 = bulge2 * chord;
     return [
       a.point,
-      add(a.point, scale(tA, m1 / 3)),
-      add(b.point, scale(tB, m2 / 3)),
+      addScaled(a.point, tA, m1 / 3),
+      addScaled(b.point, tB, m2 / 3),
       b.point,
     ];
   }
   const m1 = bulge1 * chord;
   const m2 = bulge2 * chord;
   const maxNormalLift = 0.35 * chord;
-  const liftA = Math.max(-maxNormalLift, Math.min(maxNormalLift, (m1 * m1 * a.curvature) / 20));
-  const liftB = Math.max(-maxNormalLift, Math.min(maxNormalLift, (m2 * m2 * b.curvature) / 20));
+  const liftA = clamp((m1 * m1 * a.curvature) / 20, -maxNormalLift, maxNormalLift);
+  const liftB = clamp((m2 * m2 * b.curvature) / 20, -maxNormalLift, maxNormalLift);
   return [
     a.point,
-    add(a.point, scale(tA, m1 / 5)),
-    add(add(a.point, scale(tA, (2 * m1) / 5)), scale(a.normal, liftA)),
-    add(add(b.point, scale(tB, (2 * m2) / 5)), scale(b.normal, liftB)),
-    add(b.point, scale(tB, m2 / 5)),
+    addScaled(a.point, tA, m1 / 5),
+    addScaled(add(a.point, scale(tA, (2 * m1) / 5)), a.normal, liftA),
+    addScaled(add(b.point, scale(tB, (2 * m2) / 5)), b.normal, liftB),
+    addScaled(b.point, tB, m2 / 5),
     b.point,
   ];
 }
@@ -1464,11 +1438,11 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
     const touchTol = Math.max(tol * 25, 1e-3);
     const ptsA = chainA.segs.flatMap(s => [s.pStart, s.pEnd]);
     const ptsB = chainB.segs.flatMap(s => [s.pStart, s.pEnd]);
-    const touchesAny = (p: Point, others: readonly Point[]): boolean => others.some(q => len(sub(p, q)) <= touchTol);
+    const touchesAny = (p: Point, others: readonly Point[]): boolean => others.some(q => dist(p, q) <= touchTol);
     const hasTouch = ptsA.some(p => touchesAny(p, ptsB));
     if (hasTouch) {
       const pickFreeEdges = (side: BlendSideInput, otherPts: readonly Point[]): string[] => {
-        const vMap = new Map(side.brep.vertices.map(v => [v.id, v.point]));
+        const vMap = indexFieldById(side.brep.vertices, 'point');
         const out: string[] = [];
         for (const req of side.edges) {
           const e = side.brep.edges.find(ed => ed.name === req || ed.id === req);
@@ -1510,7 +1484,7 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
   let maxChord = 0;
   for (let uk = 0; uk < uStationCount; uk++) {
     const pair = evalStationPair(uk, spans, samplerA, samplerB, closed, flipA, flipB);
-    const d = len(sub(pair.b.point, pair.a.point));
+    const d = dist(pair.b.point, pair.a.point);
     if (d > maxChord) maxChord = d;
     stationCols.push(buildVControlColumn(pair.a, pair.b, continuity, bulge1, bulge2, tol));
   }
@@ -1521,7 +1495,7 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
     const sB = closed ? wrap01(sp.b0 + sp.db * frac) : clamp01(sp.b0 + sp.db * frac);
     const a = samplerA.evalAt(sA, flipA, 'mid');
     const b = samplerB.evalAt(sB, flipB, 'mid');
-    const d = len(sub(b.point, a.point));
+    const d = dist(b.point, a.point);
     if (d > maxChord) maxChord = d;
     return buildVControlColumn(a, b, continuity, bulge1, bulge2, tol);
   };
@@ -1731,7 +1705,7 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
           if (len(sFrameA.su) > 1e-12) {
             const refRawA = cross(unit(sFrameA.su), sampleA.trueOutward);
             if (len(refRawA) > 1e-9) {
-              const cDotA = Math.max(-1, Math.min(1, dot(sFrameA.normal, unit(refRawA))));
+              const cDotA = clamp(dot(sFrameA.normal, unit(refRawA)), -1, 1);
               const angleDegA = (Math.acos(cDotA) * 180) / Math.PI;
               if (angleDegA > maxG1AngleDeg) maxG1AngleDeg = angleDegA;
             }
@@ -1746,7 +1720,7 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
             // Entering Side B smoothly requires Sv aligned with -trueOutwardB, so Su × (-trueOutwardB) = trueOutwardB × Su.
             const refRawB = cross(sampleB.trueOutward, unit(sFrameB.su));
             if (len(refRawB) > 1e-9) {
-              const cDotB = Math.max(-1, Math.min(1, dot(sFrameB.normal, unit(refRawB))));
+              const cDotB = clamp(dot(sFrameB.normal, unit(refRawB)), -1, 1);
               const angleDegB = (Math.acos(cDotB) * 180) / Math.PI;
               if (angleDegB > maxG1AngleDeg) maxG1AngleDeg = angleDegB;
             }

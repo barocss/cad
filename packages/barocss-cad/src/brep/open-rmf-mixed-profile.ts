@@ -1,7 +1,7 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import { maxOf, minAt, maxAt } from '../core/extent.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, len, scale, sub } from '../core/vec3.js';
+import { add, scale, sub, dist, addScaled, dist2 } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './profile-loop-core.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -114,8 +114,8 @@ function isSimpleMixedLoop(segments: readonly ProfileSegment[]): boolean {
   if (segments.some(segment => segment.kind === 'nurbs')) return false;
   for (const segment of segments) {
     if (segment.kind !== 'arc') continue;
-    const r0 = Math.hypot(segment.start[0] - segment.center[0], segment.start[1] - segment.center[1]);
-    const r1 = Math.hypot(segment.end[0] - segment.center[0], segment.end[1] - segment.center[1]);
+    const r0 = dist2(segment.start, segment.center);
+    const r1 = dist2(segment.end, segment.center);
     if (!(r0 > 0) || Math.abs(r0 - r1) > 1e-11 * Math.max(1, r0)) return false;
   }
   const ring: CurveSegment2[] = segments.map((segment): CurveSegment2 => {
@@ -124,7 +124,7 @@ function isSimpleMixedLoop(segments: readonly ProfileSegment[]): boolean {
     throw new Error('unreachable');
   });
   const tol = curveTolerance([ring]);
-  const atJoin = (p: XY, q: XY) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= tol;
+  const atJoin = (p: XY, q: XY) => dist2(p, q) <= tol;
   for (let i = 0; i < ring.length; i++) {
     const midI = segmentMidpoint(segments[i]);
     for (let j = i + 1; j < ring.length; j++) {
@@ -249,7 +249,7 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
     }
     return pts;
   });
-  return { curves, uvCurves, corners, centroid, radius: maxOf(corners.map(point => len(sub(point, centroid)))),
+  return { curves, uvCurves, corners, centroid, radius: maxOf(corners.map(point => dist(point, centroid))),
     minimumWidth: Math.min(width, height), maximumUvShift, exactChart, boundaryPoints,
     tags: loop.reversed ? tags?.outer.slice().reverse() : tags?.outer };
 }
@@ -268,7 +268,7 @@ function affineRows(section: OpenRmfMixedProfile, tracks: readonly Curve[], refu
   if (!section.exactChart) {
     return section.uvCurves.map(curve => curve.controlPoints.map(([u, v]) => tracks[0].controlPoints.map((_, pole): Point => {
       const a = tracks[0].controlPoints[pole], b = tracks[1].controlPoints[pole], d = tracks[3].controlPoints[pole];
-      return add(a, add(scale(sub(b, a), u), scale(sub(d, a), v)));
+      return add(a, addScaled(scale(sub(b, a), u), sub(d, a), v));
     })));
   }
   return section.uvCurves.map(curve => curve.controlPoints.map(([u, v]) => tracks[0].controlPoints.map((_, pole): Point => {

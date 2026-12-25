@@ -1,7 +1,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { readSurfaceColours } from './step-colours.js';
 import {
@@ -141,7 +141,7 @@ export function parseStepSolidEntities(
     if (!(len(q) > 0)) stepRefuse('DIRECTION vector must be nonzero');
     return unit(q);
   };
-  const frameOf = (v: StepValue): Frame => { const a = get(v).args; const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]); let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]); x = unit(sub(x, scale(z, dot(x, z)))); return { o: pointOf(a[1]), x, y: cross(z, x), z }; };
+  const frameOf = (v: StepValue): Frame => { const a = get(v).args; const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]); let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]); x = unit(subScaled(x, z, dot(x, z))); return { o: pointOf(a[1]), x, y: cross(z, x), z }; };
   const offsetPoint = (v: StepValue, direction = false): Point => {
     const e = get(v), p = e.args[1];
     if (e.type !== (direction ? 'DIRECTION' : 'CARTESIAN_POINT') || !Array.isArray(p) || p.length !== 3) stepRefuse('OFFSET_SURFACE requires finite three-dimensional frame values');
@@ -156,7 +156,7 @@ export function parseStepSolidEntities(
     if (e.type !== 'AXIS2_PLACEMENT_3D' || a.length !== 4) stepRefuse('OFFSET_SURFACE requires AXIS2_PLACEMENT_3D');
     const o = offsetPoint(a[1]), rawAxis = a[2] === null ? [0, 0, 1] as Point : offsetPoint(a[2], true), z = unit(rawAxis);
     const rawX = a[3] === null ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : offsetPoint(a[3], true);
-    const perpendicular = sub(rawX, scale(z, dot(rawX, z)));
+    const perpendicular = subScaled(rawX, z, dot(rawX, z));
     if (!(len(perpendicular) > 0) || !Number.isFinite(len(perpendicular))) stepRefuse('OFFSET_SURFACE frame directions must not be parallel');
     const x = unit(perpendicular), y = cross(z, x);
     if (!(len(y) > 0) || !Number.isFinite(len(y))) stepRefuse('OFFSET_SURFACE frame is degenerate');
@@ -223,8 +223,8 @@ export function parseStepSolidEntities(
     const oriented = forwardInDir ? subCurve : reverseCurve(subCurve);
     if (a && b) {
       const [o0, o1] = curveDomain(oriented);
-      const errTrim = len(sub(evaluateCurve(oriented, o0), a)) + len(sub(evaluateCurve(oriented, o1), b));
-      const errFull = len(sub(evaluateCurve(c, dom0), a)) + len(sub(evaluateCurve(c, dom1), b));
+      const errTrim = dist(evaluateCurve(oriented, o0), a) + dist(evaluateCurve(oriented, o1), b);
+      const errFull = dist(evaluateCurve(c, dom0), a) + dist(evaluateCurve(c, dom1), b);
       if (errFull < 1e-6 && errTrim > errFull + 1e-6) return c;
     }
     return oriented;
@@ -395,7 +395,7 @@ export function parseStepSolidEntities(
         const f = offsetFrameOf(base.args[1]);
         const input = { origin: f.o, axis: offsetAxes.get(f)!, distance }; let sd: OffsetSupport;
         if (base.type === 'PLANE') {
-          const o = add(f.o, scale(f.z, distance));
+          const o = addScaled(f.o, f.z, distance);
           if (!o.every(Number.isFinite)) stepRefuse('OFFSET_SURFACE plane origin is not finite');
           sd = { kind: 'plane', f: { ...f, o }, input };
           offsetBasisKinds.set(sd, 'plane');
@@ -462,17 +462,17 @@ export function parseStepSolidEntities(
       const ax = get(e.args[2]), o = pointOf(ax.args[1]), z = ax.args[2] === null ? [0, 0, 1] as Point : dirOf(ax.args[2]), w = sweptOf(e.args[1]);
       // The meridian the curve lies in: from its points off the axis.
       const probe: Point[] = 'line' in w ? [w.line, add(w.line, w.dir)] : w.kind === 'curve' ? w.c.controlPoints as Point[] : [0, 1, 2, 3].map(k => sweptAt(w, k * Math.PI / 2));
-      const radial = (p: Point) => { const q = sub(p, o); return sub(q, scale(z, dot(q, z))); };
+      const radial = (p: Point) => { const q = sub(p, o); return subScaled(q, z, dot(q, z)); };
       const far = probe.map(radial).reduce((m, r) => len(r) > len(m) ? r : m, [0, 0, 0] as Point);
       if (!(len(far) > 1e-9)) stepRefuse('a surface of revolution of a curve on its axis');
-      const x = unit(far), y = cross(z, x), size = Math.max(1, ...probe.map(p => len(sub(p, o))));
+      const x = unit(far), y = cross(z, x), size = Math.max(1, ...probe.map(p => dist(p, o)));
       if (probe.some(p => Math.abs(dot(radial(p), y)) > 1e-7 * size)) stepRefuse('a surface of revolution of a curve off a plane through its axis is not supported yet');
       const f: Frame = { o, x, y, z };
       if ('line' in w) {
         // A line turned about the axis: a cylinder (parallel) or a cone.
-        const dir = dot(w.dir, z) < 0 ? scale(w.dir, -1) : w.dir, along = dot(dir, z), q = sub(w.line, o);
+        const dir = dot(w.dir, z) < 0 ? neg(w.dir) : w.dir, along = dot(dir, z), q = sub(w.line, o);
         if (Math.abs(along) < 1e-9) stepRefuse('a surface of revolution of a line square to its axis (a plane ring) is not supported yet');
-        const t = -dot(q, z) / along, foot = add(w.line, scale(dir, t)), r = dot(sub(foot, o), x), slope = dot(dir, x) / along;
+        const t = -dot(q, z) / along, foot = addScaled(w.line, dir, t), r = dotSub(foot, o, x), slope = dot(dir, x) / along;
         const fr: Frame = { o, x, y, z };
         return Math.abs(slope) < 1e-12 ? { kind: 'cylinder', f: fr, r } : { kind: 'cone', f: fr, r, tan: slope };
       }

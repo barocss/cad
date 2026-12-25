@@ -1,3 +1,4 @@
+import { indexById } from '../core/kernel-ssot-utils.js';
 // #1563: Real-Time Multiplayer CAD Collaboration
 // - Feature-graph Hybrid Logical Clock (HLC) LWW-Element-Set CRDT with deterministic merge
 // - 3D geometry diff (added/removed/modified face/body regions + volume delta)
@@ -407,8 +408,8 @@ export function computeGeometryDiff(
   after: readonly GeometryRegionSummary[],
   tolMM = 1e-3,
 ): GeometryDiffReport {
-  const bMap = new Map(before.map(r => [r.id, r]));
-  const aMap = new Map(after.map(r => [r.id, r]));
+  const bMap = indexById(before);
+  const aMap = indexById(after);
   const added: string[] = [];
   const removed: string[] = [];
   const modified: string[] = [];

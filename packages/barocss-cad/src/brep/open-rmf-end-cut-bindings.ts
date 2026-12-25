@@ -1,6 +1,6 @@
 import { curveDomain, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { maxOf, minOf } from '../core/extent.js';
-import { add, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dot, len, scale, sub, dist, addScaled, dotSub, clamp } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -8,6 +8,7 @@ import { affinePlaneInverse } from './affine-plane-binding.js';
 import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace } from './brep-core.js';
 import { readAffineBoxPlane as planeOf, readRectangularBox as readBox, signedPlaneDistance as signed, type Plane } from './finite-box-binding.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 interface Sources {
   readonly complete: boolean;
@@ -18,7 +19,7 @@ interface Sources {
 }
 interface Seam { pcurve: Curve; end: number }
 const angular = 1024 * Number.EPSILON;
-const distance = (a: Point, b: Point) => len(sub(a, b));
+const distance = (a: Point, b: Point) => dist(a, b);
 const sameNumbers = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 const samePoints = (a: readonly Point[], b: readonly Point[]) => a.length === b.length && a.every((p, i) => sameNumbers(p, b[i]));
 
@@ -77,10 +78,10 @@ function rulingBinding(edge: Curve, s: Surface, at: number, allowance: number): 
   if (!(dd > allowance * allowance)) return;
   const points: Point[] = [];
   for (const pole of edge.controlPoints) {
-    const fraction = dot(sub(pole, a), d) / dd;
+    const fraction = dotSub(pole, a, d) / dd;
     if (fraction < -angular || fraction > 1 + angular) return;
-    const withinChart = Math.max(0, Math.min(1, fraction));
-    if (distance(pole, add(a, scale(d, withinChart))) > allowance) return;
+    const withinChart = clamp(fraction, 0, 1);
+    if (distance(pole, addScaled(a, d, withinChart)) > allowance) return;
     points.push([u[0] + (u[1] - u[0]) * withinChart, at, 0]);
   }
   return { ...edge, id: 'pcurve', controlPoints: points };
@@ -111,7 +112,7 @@ export function straightRimCurve(curve: Curve, a: Point, b: Point, allowance: nu
     // The positive projected differences keep the spline monotone. The convex hull of
     // the perpendicular residuals bounds the whole curve, including between knots.
     if (!(along > previous + roundoff && along < length - roundoff
-      && len(sub(offset, scale(direction, along))) + roundoff <= allowance)) return;
+      && dist(offset, scale(direction, along)) + roundoff <= allowance)) return;
     previous = along;
   }
   return { ...lineCurve(curve.id, a, b), knots: [lo, lo, hi, hi] };
@@ -179,7 +180,7 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
   const roundoff = 1024 * Number.EPSILON * size, allowance = Math.min(1e-7, tolerance) / 8;
   const box = readBox(b, roundoff);
   if (!box || !a.shells[0].closed || !checkBrep(a, { strict: true }).valid || !checkBrep(result, { strict: true }).valid) return;
-  const native = new Map(a.faces.map(f => [f.id, f])), tool = new Map(b.faces.map(f => [f.id, f]));
+  const native = indexById(a.faces), tool = indexById(b.faces);
   const walls: BrepFace[] = [];
   let oldCap: BrepFace | undefined, newCap: BrepFace | undefined, active: Plane | undefined;
   const represented = new Set<string>();
@@ -227,7 +228,7 @@ export function bindOpenRmfEndCutBindings(a: Brep, b: Brep, result: Brep, tolera
     remaining.delete(peers[0]); next = chartCurve(peers[0].surface as Surface, 1);
   }
   if (!samePoints(next.controlPoints, tracks[0].controlPoints) || tracks.length !== 4) return;
-  const owner = new Map(result.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))), edges = new Map(result.edges.map(edge => [edge.id, edge]));
+  const owner = new Map(result.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))), edges = indexById(result.edges);
   const wallIds = new Set(walls.map(f => f.id)), edgeOwners = new Map<string, BrepFace[]>();
   for (const use of result.coedges) {
     const f = owner.get(use.loop);

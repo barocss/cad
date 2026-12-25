@@ -12,8 +12,9 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { tessellateBrepWithParameters } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, lerp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const refuse = (detail: string): never => { throw new BrepError('GEOMETRY', `CAPABILITY: shell: ${detail}`); };
 /** An entity's id as a curve's or surface's (an identifier: letters, digits, _ and -). */
@@ -71,7 +72,7 @@ function sizeOf(body: Brep): number {
 function keptFace(body: Brep, f: BrepFace, size: number): Patch | Exact | null {
   const exact = exactOf(f, size);
   if (exact) return exact;
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
   const S = nurbsOf(f);
   if (f.loops.length === 1 && loops.get(f.loops[0])!.kind === 'outer' && S.degreeU <= 3 && S.degreeV <= 3) {
     const F = patchOf(f, size);
@@ -203,7 +204,7 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
   }
   thinCheck(body, faces, fits, t, slab ? [] : body.faces.filter(opened).map(f => patchOf(f, size)), exacts);
   // ---- Topology: the body's, its edges split where a face's grid line meets them ----
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
   const faceOfEdge = new Map<string, Patch>(), exactOfEdge = new Map<string, Exact>();
   for (const F of faces) for (const cid of loops.get(F.face.loops[0])!.coedges) { const e = coedges.get(cid)!.edge; if (!faceOfEdge.has(e)) faceOfEdge.set(e, F); }
   for (const X of exacts) for (const lid of X.face.loops) for (const cid of loops.get(lid)!.coedges) { const e = coedges.get(cid)!.edge; if (!exactOfEdge.has(e)) exactOfEdge.set(e, X); }
@@ -373,7 +374,7 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
 
   /** The opened shell (D111): the kept faces as they are, the cells turned inside out, a band at each edge of the opening. */
   function openedShell(): { brep: Brep; report: OffsetCavityReport } {
-    const keptVertices = new Set(keptEdges.flatMap(e => [...e.vertices])), vertexPoint = new Map(body.vertices.map(v => [v.id, v.point]));
+    const keptVertices = new Set(keptEdges.flatMap(e => [...e.vertices])), vertexPoint = indexFieldById(body.vertices, 'point');
     const bands: FaceInput[] = [], radials = new Map<string, { id: string; curve: Curve; a: string; b: string }>();
     const radialAt = (v: string) => {
       let r = radials.get(v);
@@ -474,7 +475,7 @@ function fitBand(F: Patch, side: 0 | 1 | 2 | 3, sa: number, sb: number, t: numbe
     const surface: Surface = { kind: 'surface', id, degreeU: 3, degreeV: 1, knotsU: K, knotsV: [0, 0, 1, 1], controlPoints: P, weights: P.map(r2 => r2.map(() => 1)) };
     const at = surfaceEvaluator(surface);
     let deviation = 0;
-    for (const w of between(g)) { const [u, v] = uvAt(w); deviation = Math.max(deviation, len(sub(t0 ? offsetPoint(F, t0, u, v) : F.at(u, v), at(w, 0))), len(sub(offsetPoint(F, t, u, v), at(w, 1)))); }
+    for (const w of between(g)) { const [u, v] = uvAt(w); deviation = Math.max(deviation, dist(t0 ? offsetPoint(F, t0, u, v) : F.at(u, v), at(w, 0)), dist(offsetPoint(F, t, u, v), at(w, 1))); }
     if (deviation <= target || poles(K) >= MAX_POLES) return { surface, deviation };
   }
 }
@@ -518,12 +519,12 @@ function exactOf(f: BrepFace, size: number): Exact | null {
     if (!(alpha > 1e-6 && alpha < Math.PI / 2 - 1e-6)) return null;
     const a = unit(c.axis);
     const sinA = Math.sin(alpha), cosA = Math.cos(alpha), tanA = Math.tan(alpha);
-    const apex = sub(c.origin, scale(a, c.radius / tanA));
+    const apex = subScaled(c.origin, a, c.radius / tanA);
     const S = nurbsOf(f);
     let hMin = Infinity, hMax = -Infinity;
     for (const row of S.controlPoints) {
       for (const p of row) {
-        const h = dot(sub(p, apex), a);
+        const h = dotSub(p, apex, a);
         if (h < hMin) hMin = h;
         if (h > hMax) hMax = h;
       }
@@ -542,10 +543,10 @@ function exactOf(f: BrepFace, size: number): Exact | null {
 }
 /** A point of the exact face's surface, t inside it. */
 function mapExact(X: Exact, t: number, p: Point): Point {
-  if (X.plane) return sub(p, scale(X.plane.n, t));
+  if (X.plane) return subScaled(p, X.plane.n, t);
   if (X.cylinder) {
     const { c, a, r, out } = X.cylinder, d = sub(p, c), h = dot(d, a);
-    return add(add(c, scale(a, h)), scale(sub(d, scale(a, h)), (r - t * out) / r));
+    return addScaled(add(c, scale(a, h)), subScaled(d, a, h), (r - t * out) / r);
   }
   const { apex, a, sinA, hMid, out } = X.cone!;
   // Exact affine offset of a circular cone: shift apex by dh = t*out/sin(alpha) along axis and
@@ -553,32 +554,32 @@ function mapExact(X: Exact, t: number, p: Point): Point {
   // with zero axial drift at mid-height.
   const dh = (t * out) / sinA;
   const lambda = 1 - dh / hMid;
-  const newApex = add(apex, scale(a, dh));
-  return add(newApex, scale(sub(p, apex), lambda));
+  const newApex = addScaled(apex, a, dh);
+  return addScaled(newApex, sub(p, apex), lambda);
 }
 function exactNormal(X: Exact, p: Point): Point {
   if (X.plane) return X.plane.n;
   if (X.cylinder) {
     const { c, a, out } = X.cylinder, d = sub(p, c);
-    return scale(unit(sub(d, scale(a, dot(d, a)))), out > 0 ? 1 : -1);
+    return scale(unit(subScaled(d, a, dot(d, a))), out > 0 ? 1 : -1);
   }
   const { apex, a, sinA, cosA, out } = X.cone!;
-  const d = sub(p, apex), h = dot(d, a), radial = sub(d, scale(a, h));
+  const d = sub(p, apex), h = dot(d, a), radial = subScaled(d, a, h);
   const uR = unit(radial);
-  return scale(sub(scale(uR, cosA), scale(a, sinA)), out > 0 ? 1 : -1);
+  return scale(subScaled(scale(uR, cosA), a, sinA), out > 0 ? 1 : -1);
 }
 /** The point of the exact face's surface nearest q (along its normal). */
 function exactFoot(X: Exact, q: Point): Point {
-  if (X.plane) return sub(q, scale(X.plane.n, dot(sub(q, X.plane.o), X.plane.n)));
+  if (X.plane) return subScaled(q, X.plane.n, dotSub(q, X.plane.o, X.plane.n));
   if (X.cylinder) {
-    const { c, a, r } = X.cylinder, d = sub(q, c), h = dot(d, a), radial = sub(d, scale(a, h)), l = len(radial);
-    return add(add(c, scale(a, h)), l > 0 ? scale(radial, r / l) : scale(unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), r));
+    const { c, a, r } = X.cylinder, d = sub(q, c), h = dot(d, a), radial = subScaled(d, a, h), l = len(radial);
+    return add(addScaled(c, a, h), l > 0 ? scale(radial, r / l) : scale(unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), r));
   }
   const { apex, a, sinA, cosA } = X.cone!;
-  const d = sub(q, apex), h = dot(d, a), radial = sub(d, scale(a, h)), l = len(radial);
+  const d = sub(q, apex), h = dot(d, a), radial = subScaled(d, a, h), l = len(radial);
   const uR = l > 0 ? scale(radial, 1 / l) : unit(cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
   const s = Math.max(0, h * cosA + l * sinA);
-  return add(apex, add(scale(a, s * cosA), scale(uR, s * sinA)));
+  return add(apex, addScaled(scale(a, s * cosA), uR, s * sinA));
 }
 const mapCurve = (X: Exact, t: number, c: Curve, id: string): Curve => ({ ...c, id, controlPoints: c.controlPoints.map(p => mapExact(X, t, p)) });
 const mapSurface = (X: Exact, t: number, S: Surface, id: string): Surface => ({ ...S, id, controlPoints: S.controlPoints.map(row => row.map(p => mapExact(X, t, p))) });
@@ -713,7 +714,7 @@ function isCollapsedSide(F: Patch, side: 0 | 1 | 2 | 3, size: number): boolean {
   const p0 = sidePoint(F, side, a0);
   const tol = 1e-7 * Math.max(1, size);
   for (let k = 1; k <= 4; k++) {
-    if (len(sub(sidePoint(F, side, a0 + (a1 - a0) * k / 4), p0)) > tol) return false;
+    if (dist(sidePoint(F, side, a0 + (a1 - a0) * k / 4), p0) > tol) return false;
   }
   return true;
 }
@@ -771,15 +772,15 @@ const sideUV = (F: Patch, side: number, s: number): [number, number] => side ===
 function sideParam(F: Patch, side: number, p: Point): { s: number; d: number } {
   const [a0, a1] = side === 0 || side === 2 ? F.U : F.V, N = 32;
   let best = a0, bd = Infinity;
-  for (let i = 0; i <= N; i++) { const s = a0 + (a1 - a0) * i / N, d = len(sub(sidePoint(F, side, s), p)); if (d < bd) { bd = d; best = s; } }
+  for (let i = 0; i <= N; i++) { const s = a0 + (a1 - a0) * i / N, d = dist(sidePoint(F, side, s), p); if (d < bd) { bd = d; best = s; } }
   let lo = Math.max(a0, best - (a1 - a0) / N), hi = Math.min(a1, best + (a1 - a0) / N);
   const g = (Math.sqrt(5) - 1) / 2;
   for (let it = 0; it < 80 && hi - lo > 1e-15 * (a1 - a0); it++) {
     const x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
-    if (len(sub(sidePoint(F, side, x1), p)) < len(sub(sidePoint(F, side, x2), p))) hi = x2; else lo = x1;
+    if (dist(sidePoint(F, side, x1), p) < dist(sidePoint(F, side, x2), p)) hi = x2; else lo = x1;
   }
   const s = (lo + hi) / 2;
-  return { s, d: len(sub(sidePoint(F, side, s), p)) };
+  return { s, d: dist(sidePoint(F, side, s), p) };
 }
 /** Where a point on the face's boundary lies, as (u, v). */
 function project(F: Patch, p: Point): [number, number] {
@@ -801,12 +802,12 @@ function sideUse(F: Patch, curve: Curve, edge: string, size: number): SideUse {
 function curveParam(curve: Curve, p: Point): number {
   const [c0, c1] = curveDomain(curve), N = 64, at = curveEvaluator(curve);
   let best = c0, bd = Infinity;
-  for (let i = 0; i <= N; i++) { const x = c0 + (c1 - c0) * i / N, d = len(sub(at(x), p)); if (d < bd) { bd = d; best = x; } }
+  for (let i = 0; i <= N; i++) { const x = c0 + (c1 - c0) * i / N, d = dist(at(x), p); if (d < bd) { bd = d; best = x; } }
   let lo = Math.max(c0, best - (c1 - c0) / N), hi = Math.min(c1, best + (c1 - c0) / N);
   const g = (Math.sqrt(5) - 1) / 2;
   for (let it = 0; it < 90 && hi - lo > 1e-15 * (c1 - c0); it++) {
     const x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
-    if (len(sub(at(x1), p)) < len(sub(at(x2), p))) hi = x2; else lo = x1;
+    if (dist(at(x1), p) < dist(at(x2), p)) hi = x2; else lo = x1;
   }
   return (lo + hi) / 2;
 }
@@ -837,7 +838,7 @@ class Registry {
   at(p: Point): string {
     const q = this.near * 4, c = [Math.floor(p[0] / q), Math.floor(p[1] / q), Math.floor(p[2] / q)];
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) {
-      for (const x of this.cells.get(`${c[0] + a},${c[1] + b},${c[2] + d}`) ?? []) if (len(sub(x.p, p)) <= this.near) return x.key;
+      for (const x of this.cells.get(`${c[0] + a},${c[1] + b},${c[2] + d}`) ?? []) if (dist(x.p, p) <= this.near) return x.key;
     }
     const key = `v${this.order.length}`, cell = `${c[0]},${c[1]},${c[2]}`;
     this.cells.set(cell, [...(this.cells.get(cell) ?? []), { key, p }]); this.order.push(key);
@@ -850,7 +851,7 @@ class Registry {
 
 /** Every edge between two kept faces: the largest angle between their outward normals, at its middle and quarters (and ends with `ends`). */
 function meetsOf(body: Brep, kept: ReadonlyMap<string, Patch | Exact>, ends = false): { edge: string; angle: number }[] {
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), uses = new Map<string, BrepFace[]>();
+  const loops = indexById(body.loops), coedges = indexById(body.coedges), uses = new Map<string, BrepFace[]>();
   for (const f of body.faces) for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) { const e = coedges.get(cid)!.edge; uses.set(e, [...(uses.get(e) ?? []), f]); }
   const out: { edge: string; angle: number }[] = [];
   for (const e of body.edges) {
@@ -969,9 +970,9 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
   const openedAdjacent = new Map<string, Set<string>>();
   const keptAdjacent = new Map<string, Set<string>>();
   {
-    const faceOfLoop = new Map(body.loops.map(l => [l.id, l.face]));
+    const faceOfLoop = indexFieldById(body.loops, 'face');
     const edgeFaces = new Map<string, string[]>();
-    const edgeById = new Map(body.edges.map(e => [e.id, e]));
+    const edgeById = indexById(body.edges);
     const vertFaces = new Map<string, Set<string>>();
     for (const c of body.coedges) {
       const fid = faceOfLoop.get(c.loop);
@@ -1039,7 +1040,7 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
             const nF = (() => { const dv = sub(srcP, q), l = len(dv); return l > 1e-12 ? scale(dv, 1 / l) : null; })();
             if (nF && dot(nF, exactNormal(X, foot)) >= -1e-6) continue;
           }
-          const d = len(sub(q, foot));
+          const d = dist(q, foot);
           if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${X.name}: the body is thinner than twice the wall there`);
           continue;
         }
@@ -1082,18 +1083,18 @@ function triangleDistance(P: ArrayLike<number>, I: ArrayLike<number>, i: number,
   const bp = sub(q, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
   if (d3 >= 0 && d4 <= d3) return len(bp);
   const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const w = d1 / (d1 - d3); return len(sub(q, [a[0] + ab[0] * w, a[1] + ab[1] * w, a[2] + ab[2] * w])); }
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const w = d1 / (d1 - d3); return dist(q, [a[0] + ab[0] * w, a[1] + ab[1] * w, a[2] + ab[2] * w]); }
   const cp = sub(q, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
   if (d6 >= 0 && d5 <= d6) return len(cp);
   const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return len(sub(q, [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w])); }
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return dist(q, [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w]); }
   const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return len(sub(q, [b[0] + (c[0] - b[0]) * w, b[1] + (c[1] - b[1]) * w, b[2] + (c[2] - b[2]) * w])); }
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return dist(q, lerp(b, c, w)); }
   const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
-  return len(sub(q, [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]));
+  return dist(q, [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]);
 }
 /** The distance from q to the face's surface, by Newton from (u, v) (kept in the domain). */
-function surfaceDistance(F: Patch, q: Point, u0: number, v0: number): number { const [u, v] = nearestOn(F, q, u0, v0); return len(sub(F.at(u, v), q)); }
+function surfaceDistance(F: Patch, q: Point, u0: number, v0: number): number { const [u, v] = nearestOn(F, q, u0, v0); return dist(F.at(u, v), q); }
 /** The face's nearest point to q, by Newton from (u, v) (kept in the domain). */
 function nearestOn(F: Patch, q: Point, u0: number, v0: number): [number, number] {
   let u = Math.min(F.U[1], Math.max(F.U[0], u0)), v = Math.min(F.V[1], Math.max(F.V[0], v0));
@@ -1174,7 +1175,7 @@ function fitCell(F: Patch, t: number, KU: number[], KV: number[], id: string): C
   const mu = between(gu), mv = between(gv);
   let deviation = 0;
   const cellAt = surfaceEvaluator(surface);
-  for (const u of mu) for (const v of mv) deviation = Math.max(deviation, len(sub(offsetPoint(F, t, u, v), cellAt(u, v))));
+  for (const u of mu) for (const v of mv) deviation = Math.max(deviation, dist(offsetPoint(F, t, u, v), cellAt(u, v)));
   return { surface, samples: pts.flat(), deviation, iso: (axis, end) => isoCurve(surface, axis, end, `${id}_${axis}${end}`) };
 }
 /** Parameters between consecutive ones, and a quarter in from each. */
@@ -1248,7 +1249,7 @@ function fitEdge(F: Patch, side: 0 | 1 | 2 | 3, sa: number, sb: number, t: numbe
     const curve: Curve = { kind: 'curve', id, degree: 3, knots: K, controlPoints: cp, weights: cp.map(() => 1) };
     let deviation = 0;
     const curveAt = curveEvaluator(curve);
-    for (const w of between(g)) deviation = Math.max(deviation, len(sub(at(w), curveAt(w))));
+    for (const w of between(g)) deviation = Math.max(deviation, dist(at(w), curveAt(w)));
     if (deviation <= target || poles(K) >= 60) return { curve, deviation };
   }
 }

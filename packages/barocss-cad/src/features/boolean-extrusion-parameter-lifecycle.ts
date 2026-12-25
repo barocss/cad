@@ -3,6 +3,7 @@ import { evaluateBooleanExtrusionFeatureGraph, validateBooleanExtrusionFeatureGr
 import type { BooleanExtrusionFeatureGraphResult, BooleanExtrusionLengthParameter, BooleanExtrusionLengthDefinition } from './boolean-extrusion-feature-graph.js';
 import { admitParameter, definition } from '../sketch/circle-graph-internal.js';
 import { copyCadData } from '../data-copy.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type BooleanExtrusionParameterOperation = { kind: 'upsert'; parameter: BooleanExtrusionLengthParameter } | { kind: 'remove'; parameterId: string };
 export interface BooleanExtrusionParameterTransaction {
@@ -92,7 +93,7 @@ export function transactBooleanExtrusionFeatureGraphParameters(previousInput: Bo
   check(Array.isArray(parameterInputs) && parameterInputs.length >= 1 && parameterInputs.length <= 16, CODE.BUDGET,
     'required1..16 parameter operations', { path: '$transaction.parameterOperations' });
   check(Array.isArray(distanceInputs) && distanceInputs.length <= 4, CODE.BUDGET, 'explicit0..4 distance edits required', { path: '$transaction.distanceEdits' });
-  const starting = new Map(previous.document.parameters.map(parameter => [parameter.id, parameter])), reserved = startingIdentities(previous), targets = new Set<string>();
+  const starting = indexById(previous.document.parameters), reserved = startingIdentities(previous), targets = new Set<string>();
   const operations: BooleanExtrusionParameterOperation[] = parameterInputs.map((input, index) => {
     const path = '$transaction.parameterOperations[' + index + ']';
     check(input !== null && typeof input === 'object' && !Array.isArray(input), CODE.INPUT, 'parameter operation record required', { path });

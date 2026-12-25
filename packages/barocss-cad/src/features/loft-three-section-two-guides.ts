@@ -8,6 +8,7 @@ import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import { twoGuideRectangle } from './loft-two-guide-rectangle.js';
 import type { LoftInput } from './loft.js';
 import type { Point } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type BuiltLoft = { brep: Brep; mass: (density: number) => MassProperties };
 type Fail = (reason: string) => never;
@@ -45,8 +46,8 @@ function exactMiddleCap(brep: Brep, name: string, points: readonly Point[], norm
     || surface.weights.length !== 2 || !surface.weights.every(row => same(row, [1, 1]))) return;
   const loop = brep.loops.find(loop => loop.id === face.loops[0]);
   if (!loop || loop.face !== face.id || loop.kind !== 'outer' || loop.coedges.length !== 4) return;
-  const uses = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
-  const vertices = new Map(brep.vertices.map(vertex => [vertex.id, vertex.point])), matched = new Set<number>();
+  const uses = indexById(brep.coedges), edges = indexById(brep.edges);
+  const vertices = indexFieldById(brep.vertices, 'point'), matched = new Set<number>();
   for (const id of loop.coedges) {
     const use = uses.get(id), edge = use && edges.get(use.edge), curve = edge?.curve;
     if (!use || use.loop !== loop.id || !use.pcurve || !edge || !curve || curve.degree !== 1

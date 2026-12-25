@@ -1,7 +1,7 @@
 // Private permission for native probes on complete convex cylinder/cap rims.
 // Whole boundary bindings restrict this support to the original native rim.
 import { binary64Dyadic } from '../core/dyadic.js';
-import { add, cross, dot, len, scale, sub, unit as normalize } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit as normalize, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import type { FaceGeometry } from './analytic-boolean.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core.js';
@@ -147,9 +147,9 @@ export function concaveBoreRimFront(
   if (Math.abs(dot(circleNormal, cylinder.a)) < 1 - 1e-9) return null;
   const scaleTol = Math.max(eps, 1e-5 * Math.max(1, circle.r));
   if (Math.abs(circle.r - cylinder.r) > scaleTol) return null;
-  if (Math.abs(dot(sub(circle.c, plane.o), plane.n)) > scaleTol) return null;
+  if (Math.abs(dotSub(circle.c, plane.o, plane.n)) > scaleTol) return null;
   const axisDelta = sub(circle.c, cylinder.c);
-  if (len(sub(axisDelta, scale(cylinder.a, dot(axisDelta, cylinder.a)))) > scaleTol) return null;
+  if (dist(axisDelta, scale(cylinder.a, dot(axisDelta, cylinder.a))) > scaleTol) return null;
   const surface = cylinderFace.surface;
   if (surface.controlPoints.length > 128) return null;
   for (let i = 0; i < surface.controlPoints.length; i++) {
@@ -157,7 +157,7 @@ export function concaveBoreRimFront(
     if (!wRow || row.length !== wRow.length || row.length > 128) return null;
     for (let j = 0; j < row.length; j++) {
       if (!(wRow[j] > 0) || !Number.isFinite(wRow[j])) return null;
-      if (dot(sub(row[j], plane.o), plane.n) > scaleTol) return null;
+      if (dotSub(row[j], plane.o, plane.n) > scaleTol) return null;
     }
   }
   return (point: Point) => nativeRimFront(point, circle.c, toward);
@@ -194,9 +194,9 @@ export function convexCylinderRimFront(
   if (Math.abs(dot(circleNormal, cylinder.a)) < 1 - 1e-9) return null;
   const scaleTol = Math.max(eps, 1e-5 * Math.max(1, circle.r));
   if (Math.abs(circle.r - cylinder.r) > scaleTol) return null;
-  if (Math.abs(dot(sub(circle.c, plane.o), plane.n)) > scaleTol) return null;
+  if (Math.abs(dotSub(circle.c, plane.o, plane.n)) > scaleTol) return null;
   const axisDelta = sub(circle.c, cylinder.c);
-  if (len(sub(axisDelta, scale(cylinder.a, dot(axisDelta, cylinder.a)))) > scaleTol) return null;
+  if (dist(axisDelta, scale(cylinder.a, dot(axisDelta, cylinder.a))) > scaleTol) return null;
   const surface = cylinderFace.surface;
   if (surface.controlPoints.length > 128) return null;
   let minSide = Infinity, maxSide = -Infinity;
@@ -205,7 +205,7 @@ export function convexCylinderRimFront(
     if (!wRow || row.length !== wRow.length || row.length > 128) return null;
     for (let j = 0; j < row.length; j++) {
       if (!(wRow[j] > 0) || !Number.isFinite(wRow[j])) return null;
-      const d = dot(sub(row[j], plane.o), plane.n);
+      const d = dotSub(row[j], plane.o, plane.n);
       if (d < minSide) minSide = d;
       if (d > maxSide) maxSide = d;
     }
@@ -227,12 +227,12 @@ function planePcurveMatches(edge: BrepEdge, plane: BrepFace, use: Use, charge: C
   const origin = S.controlPoints[0][0], u = sub(S.controlPoints[1][0], origin), v = sub(S.controlPoints[0][1], origin);
   const end = S.controlPoints[1][1], magnitude = Math.max(1, len(origin), len(end), len(u), len(v));
   const error = 512 * Number.EPSILON * magnitude;
-  if (!(len(cross(u, v)) > error * Math.max(len(u), len(v))) || !(len(sub(end, add(origin, add(u, v)))) <= error)) return false;
+  if (!(len(cross(u, v)) > error * Math.max(len(u), len(v))) || !(dist(end, add(origin, add(u, v))) <= error)) return false;
   if (pc.degree !== c.degree || pc.knots.length !== c.knots.length || pc.weights.length !== c.weights.length
     || pc.controlPoints.length !== c.controlPoints.length
     || pc.knots.some((x, k) => x !== c.knots[k]) || pc.weights.some((x, k) => x !== c.weights[k])) return false;
   return pc.controlPoints.every(([s,t,z], k) => z === 0 && Number.isFinite(s) && Number.isFinite(t)
-    && len(sub(c.controlPoints[k], add(origin, add(scale(u, s), scale(v, t))))) <= error * Math.max(1, Math.abs(s), Math.abs(t)));
+    && dist(c.controlPoints[k], add(origin, addScaled(scale(u, s), v, t))) <= error * Math.max(1, Math.abs(s), Math.abs(t)));
 }
 
 /** Same B-spline basis and a bounded perturbation of all positive rational coefficients. */
@@ -260,8 +260,8 @@ export function reconstructedBoundary(edge: Curve, boundary: Curve, reversed: bo
   let separation = 0, reach = 0;
   for (const [i, point] of edge.controlPoints.entries()) {
     const other = boundary.controlPoints[index(i, boundary.controlPoints.length)];
-    separation = Math.max(separation, len(sub(point, other)));
-    reach = Math.max(reach, len(sub(other, origin)));
+    separation = Math.max(separation, dist(point, other));
+    reach = Math.max(reach, dist(other, origin));
   }
   // Positive basis weights bound the pole error by their maximum. Changing the weights adds
   // at most the control hull diameter times the weight error over the smallest denominator.
@@ -316,13 +316,13 @@ function separatedInteriorRimLoops(face: BrepFace, table: Topology, origin: Poin
         || !(p[0] > u0 + guard && p[0] < u1 - guard && p[1] > guard && p[1] < 1 - guard)) return false;
       for (const p of c.controlPoints) {
         if (p.length !== 3 || !p.every(Number.isFinite)) return false;
-        const h = dot(sub(p, origin), axis), roundoff = Math.max(error, 1024 * Number.EPSILON * Math.max(1, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])));
+        const h = dotSub(p, origin, axis), roundoff = Math.max(error, 1024 * Number.EPSILON * Math.max(1, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])));
         if (!(h > roundoff && h < height - roundoff)) return false;
       }
       for (const end of ENDS) {
         const vertex = vertices.get(edge.vertices[end]), p = c.controlPoints[end ? c.controlPoints.length - 1 : 0];
         if (!vertex || vertex.point.length !== 3 || !vertex.point.every(Number.isFinite) || !(Number.isFinite(edge.tolerance) && edge.tolerance > 0)
-          || len(sub(vertex.point, p)) > Math.min(error, edge.tolerance)) return false;
+          || dist(vertex.point, p) > Math.min(error, edge.tolerance)) return false;
       }
       const ends = use.sense === 'forward' ? pc.controlPoints : [pc.controlPoints[1], pc.controlPoints[0]];
       if ((ends[0][0] === ends[1][0]) === (ends[0][1] === ends[1][1])) return false;
@@ -354,7 +354,7 @@ function completeCylinderChart(face: BrepFace, table: Topology, context: ConvexR
   for (const row of grid) for (const point of row) magnitude = Math.max(magnitude, len(point));
   const error = 1024 * Number.EPSILON * magnitude;
   if (!(height > error) || !grid.every((row, i) => row.length === 2 && row[0].every(Number.isFinite) && row[1].every(Number.isFinite)
-    && len(sub(sub(row[1], row[0]), delta)) <= error && weights[i].length === 2 && weights[i][0] === weights[i][1])) return null;
+    && dist(sub(row[1], row[0]), delta) <= error && weights[i].length === 2 && weights[i][0] === weights[i][1])) return null;
   const iso: Curve[] = [
     { kind: 'curve', id: 'u0', degree: 1, knots: S.knotsV, controlPoints: grid[0], weights: weights[0] },
     { kind: 'curve', id: 'u1', degree: 1, knots: S.knotsV, controlPoints: grid[grid.length - 1], weights: weights[weights.length - 1] },
@@ -411,7 +411,7 @@ function completeCylinderChart(face: BrepFace, table: Topology, context: ConvexR
       for (const end of ENDS) {
         const vertex = vertices.get(edge.vertices[end]), point = c.controlPoints[end ? c.controlPoints.length - 1 : 0];
         if (!vertex) return null;
-        const separation = len(sub(vertex.point, point));
+        const separation = dist(vertex.point, point);
         if (!(separation <= reconstructionLimit)) return null;
         residual = Math.max(residual, separation);
       }
@@ -429,7 +429,7 @@ function completeCylinderChart(face: BrepFace, table: Topology, context: ConvexR
   if (reconstruction && !reconstructedEnd) return null;
   const axis = normalize(delta);
   if (Math.abs(dot(base.e1, axis)) > 512 * Number.EPSILON || Math.abs(dot(base.e2, axis)) > 512 * Number.EPSILON) return null;
-  const e1 = normalize(sub(base.e1, scale(axis, dot(axis, base.e1)))), e2 = cross(axis, e1);
+  const e1 = normalize(subScaled(base.e1, axis, dot(axis, base.e1))), e2 = cross(axis, e1);
   const vector = (p: Point): Point => [dot(p, e1), dot(p, e2), dot(p, axis)];
   const point = (p: Point): Point => vector(sub(p, base.c));
   if (face.loops.length > 1 && !separatedInteriorRimLoops(face, table, grid[0][0], axis, height, error, charge)) return null;
@@ -509,7 +509,7 @@ export function convexCylinderRimSupport(toward: Point, context: ConvexRimContex
         const margin = exactEnd ? 0 : chart.positionError * len(toward);
         const query = (count: 64 | 128) => context.chargeQuery ? context.chargeQuery(count, body, edge) : charge(count);
         result = Object.assign((point: Point) => { query(64); return nativeRimFront(point, circle.c, toward)
-          && (margin === 0 || dot(sub(point, circle.c), toward) > margin); },
+          && (margin === 0 || dotSub(point, circle.c, toward) > margin); },
         chart.frontOnly ? {} : { nativeHidden: (point: Point, epsilon: number) => { query(128); return nativeRimHidden(chart, center, cap, ray, chart.point(point), epsilon); } });
       }
     }

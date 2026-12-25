@@ -6,7 +6,7 @@ import { KernelError } from '../core/barocss-error.js';
 import {
   curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, unit, dist, addScaled, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
@@ -14,7 +14,7 @@ import {
 } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
-  closestSurfacePointUV, curveTangentAt, fitBestPlane, fitCompanionCurveInRationalBasis, normalizeBrepEdgeNames,
+  closestSurfacePointUV, collectFaceUsesByEdge, curveTangentAt, fitBestPlane, fitCompanionCurveInRationalBasis, normalizeBrepEdgeNames,
   surfaceFrameAt, type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -80,24 +80,7 @@ function buildOrderedChain(opts: RuledSurfaceOptions, tol: number): { segs: Chai
     const { brep, edges: requested, referenceFace } = opts.chain;
     if (!requested.length) throw new RuledSurfaceError('INPUT', 'select at least one edge for ruled surface');
     const seenEdgeIds = new Set<string>();
-    const loopById = new Map(brep.loops.map(l => [l.id, l]));
-    const ceById = new Map(brep.coedges.map(c => [c.id, c]));
-    const faceUsesByEdge = new Map<string, { face: BrepFace; surface: Surface; edgeForward: boolean }[]>();
-    for (const face of brep.faces) {
-      const surf = surfaceOfFace(face, 'ruled surface');
-      for (const lid of face.loops) {
-        const loop = loopById.get(lid);
-        if (!loop) continue;
-        for (const cid of loop.coedges) {
-          const ce = ceById.get(cid);
-          if (!ce) continue;
-          const entry = { face, surface: surf, edgeForward: ce.sense === 'forward' };
-          const list = faceUsesByEdge.get(ce.edge);
-          if (list) list.push(entry);
-          else faceUsesByEdge.set(ce.edge, [entry]);
-        }
-      }
-    }
+    const faceUsesByEdge = collectFaceUsesByEdge(brep, 'ruled surface');
 
     // Resolve each requested name against edges (support name or id match; unique name matching multiple split pieces -> take matching edges).
     for (const req of requested) {
@@ -146,8 +129,8 @@ function buildOrderedChain(opts: RuledSurfaceOptions, tol: number): { segs: Chai
   const deg = (p: Point): number => {
     let d = 0;
     for (const s of rawSegs) {
-      if (len(sub(s.p0, p)) <= linkTol) d++;
-      if (len(sub(s.p1, p)) <= linkTol) d++;
+      if (dist(s.p0, p) <= linkTol) d++;
+      if (dist(s.p1, p) <= linkTol) d++;
     }
     return d;
   };
@@ -187,8 +170,8 @@ function buildOrderedChain(opts: RuledSurfaceOptions, tol: number): { segs: Chai
     let bestD = Infinity;
     for (let i = 0; i < rawSegs.length; i++) {
       if (used[i]) continue;
-      const d0 = len(sub(rawSegs[i].p0, curEnd));
-      const d1 = len(sub(rawSegs[i].p1, curEnd));
+      const d0 = dist(rawSegs[i].p0, curEnd);
+      const d1 = dist(rawSegs[i].p1, curEnd);
       if (d0 <= linkTol && d0 < bestD) { bestD = d0; found = i; foundFlip = false; }
       if (d1 <= linkTol && d1 < bestD) { bestD = d1; found = i; foundFlip = true; }
     }
@@ -198,7 +181,7 @@ function buildOrderedChain(opts: RuledSurfaceOptions, tol: number): { segs: Chai
     pushSeg(found, foundFlip);
   }
 
-  const closed = len(sub(ordered[ordered.length - 1].pEnd, ordered[0].pStart)) <= linkTol && ordered.length >= 1;
+  const closed = dist(ordered[ordered.length - 1].pEnd, ordered[0].pStart) <= linkTol && ordered.length >= 1;
   const samplePts: Point[] = [];
   for (const s of ordered) {
     const [t0, t1] = curveDomain(s.curve);
@@ -251,7 +234,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       const proj = closestSurfacePointUV(af.surface, pt);
       Nref = surfaceFrameAt(af.surface, proj.u, proj.v, af.face.sense).normal;
       // If chain runs in coedge direction, Nref x T points INTO adjFace, so T x Nref points OUT of adjFace.
-      const coedgeT = af.coedgeForward ? T : scale(T, -1);
+      const coedgeT = af.coedgeForward ? T : neg(T);
       const rawOut = cross(coedgeT, Nref);
       Bout = len(rawOut) > 1e-12 ? unit(rawOut) : unit(cross(Nref, T));
     } else {
@@ -260,18 +243,18 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
     }
 
     if (directionMode === 'direction') {
-      const P = unit(flip ? scale(options.direction!, -1) : options.direction!);
+      const P = unit(flip ? neg(options.direction!) : options.direction!);
       const lat = cross(T, P);
       const Bperp = len(lat) > 1e-10 ? unit(lat) : unit(cross(Nref, P));
-      return { dir: unit(add(scale(P, cosT), scale(Bperp, sinT))), tangent: T, refNormal: P };
+      return { dir: unit(addScaled(scale(P, cosT), Bperp, sinT)), tangent: T, refNormal: P };
     }
     if (directionMode === 'tangent') {
-      const Bdir = flip ? scale(Bout, -1) : Bout;
-      return { dir: unit(add(scale(Bdir, cosT), scale(Nref, sinT))), tangent: T, refNormal: Nref };
+      const Bdir = flip ? neg(Bout) : Bout;
+      return { dir: unit(addScaled(scale(Bdir, cosT), Nref, sinT)), tangent: T, refNormal: Nref };
     }
     // 'normal' mode
-    const Ndir = flip ? scale(Nref, -1) : Nref;
-    return { dir: unit(add(scale(Ndir, cosT), scale(Bout, sinT))), tangent: T, refNormal: Ndir };
+    const Ndir = flip ? neg(Nref) : Nref;
+    return { dir: unit(addScaled(scale(Ndir, cosT), Bout, sinT)), tangent: T, refNormal: Ndir };
   };
   const dirAlong = (si: number, uNorm: number): Point => dirFrameAlong(si, uNorm).dir;
 
@@ -295,7 +278,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       const rNext = startRulings[j];
       const dPrev = endFrames[i].dir;
       const dNext = startFrames[j].dir;
-      if (len(sub(rPrev, rNext)) <= Math.max(tol * 10, 1e-6 * length) || dot(dPrev, dNext) >= smoothCos) {
+      if (dist(rPrev, rNext) <= Math.max(tol * 10, 1e-6 * length) || dot(dPrev, dNext) >= smoothCos) {
         const avgDir = add(dPrev, dNext);
         const sharedSmooth = len(avgDir) > 1e-12 ? scale(unit(avgDir), length) : rNext;
         endRulings[i] = sharedSmooth;
@@ -337,7 +320,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
           let mDir = scale(mRaw, 1 / mLen);
           const avgDir = add(d0, d1);
           if (len(avgDir) > 1e-10 && dot(mDir, avgDir) < 0) {
-            mDir = scale(mDir, -1);
+            mDir = neg(mDir);
           }
           const elevRaw = add(endFrames[i].refNormal, startFrames[j].refNormal);
           if (len(elevRaw) > 1e-10) {
@@ -471,8 +454,8 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
     const topA = startTopVert[i].point, topB = endTopVert[i].point;
     const baseC = seg.curve;
     const r0 = startRulings[i], r1 = endRulings[i];
-    const constantRuling = len(sub(r1, r0)) <= tol * 10 &&
-      len(sub(scale(dirAlong(i, 0.5), length), r0)) <= tol * 10;
+    const constantRuling = dist(r1, r0) <= tol * 10 &&
+      dist(scale(dirAlong(i, 0.5), length), r0) <= tol * 10;
 
     // Preserve exact base curve along v=0; snap tiny endpoints cleanly.
     const botCps = [...baseC.controlPoints];
@@ -496,10 +479,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
           const raw = scale(dirAlong(i, uNorm), length);
           const blendStart = uNorm < 0.25 ? Math.pow(1 - uNorm / 0.25, 2) : 0;
           const blendEnd = uNorm > 0.75 ? Math.pow((uNorm - 0.75) / 0.25, 2) : 0;
-          const rVec = add(
-            add(scale(r0, blendStart), scale(r1, blendEnd)),
-            scale(raw, 1 - blendStart - blendEnd),
-          );
+          const rVec = addScaled(add(scale(r0, blendStart), scale(r1, blendEnd)), raw, 1 - blendStart - blendEnd);
           return add(bp, rVec);
         },
         topA,
@@ -535,8 +515,8 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       const su = surface.knotsU[surface.degreeU] + (surface.knotsU[botCps.length] - surface.knotsU[surface.degreeU]) * s;
       maxBoundaryGap = Math.max(
         maxBoundaryGap,
-        len(sub(evaluateCurve(botCurve, b0 + (b1 - b0) * s), evaluateSurface(surface, su, 0))),
-        len(sub(evaluateCurve(topCurve, b0 + (b1 - b0) * s), evaluateSurface(surface, su, 1))),
+        dist(evaluateCurve(botCurve, b0 + (b1 - b0) * s), evaluateSurface(surface, su, 0)),
+        dist(evaluateCurve(topCurve, b0 + (b1 - b0) * s), evaluateSurface(surface, su, 1)),
       );
     }
 

@@ -5,11 +5,12 @@
  * #11 offset curvature-fold and fit-tolerance diagnostics (OFFSET_FOLDS, APPROX_TOLERANCE_NOT_MET),
  * and strict B-rep validation (checkBrep({ strict: true })).
  */
+import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
 import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { validateCurve, validateSurface } from '../core/math.js';
-import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit, dist2, clamp, len2 } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, splitNurbs2At, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { sideName } from '../document/side-names.js';
@@ -581,7 +582,7 @@ export function fitDraftedNurbsSegment(
         const u = u0 + (u1 - u0) * i / checkN;
         const pFit = evaluateNurbs2(fitted, u);
         const ex = evalExactOffset(u);
-        const posErr = Math.hypot(pFit[0] - ex.pt[0], pFit[1] - ex.pt[1]);
+        const posErr = dist2(pFit, ex.pt);
         if (posErr > maxPosErr) maxPosErr = posErr;
         if (posErr > worstErrVal) { worstErrVal = posErr; worstMidU = u; }
 
@@ -600,10 +601,10 @@ export function fitDraftedNurbsSegment(
             continue;
           }
           const nActual = scale(cr, surfSense / nMag);
-          const cosDiff = Math.max(-1, Math.min(1, dot(nActual, nExactUnit)));
+          const cosDiff = clamp(dot(nActual, nExactUnit), -1, 1);
           const normAngle = Math.acos(cosDiff);
           if (normAngle > maxNormErr) maxNormErr = normAngle;
-          const draftActual = Math.asin(Math.max(-1, Math.min(1, nActual[2])));
+          const draftActual = Math.asin(clamp(nActual[2], -1, 1));
           const angleDiff = Math.abs(draftActual - theta);
           if (angleDiff > maxAngleErr) maxAngleErr = angleDiff;
         }
@@ -785,7 +786,7 @@ function segToSegDist2D(a: ProfileSegment, b: ProfileSegment): number {
 
 function pointSegDist(p: XY, a: XY, b: XY): number {
   const ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy;
-  const t = l2 > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / l2)) : 0;
+  const t = l2 > 0 ? clamp(((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / l2, 0, 1) : 0;
   return Math.hypot(p[0] - a[0] - t * ux, p[1] - a[1] - t * uy);
 }
 
@@ -1037,8 +1038,8 @@ export function validateAndOffsetCurveLoop(
           },
         );
       }
-      outBottom.push({ kind: 'line', start: bStart, end: bEnd, length: Math.hypot(bVec[0], bVec[1]) });
-      outTop.push({ kind: 'line', start: tStart, end: tEnd, length: Math.hypot(tVec[0], tVec[1]) });
+      outBottom.push({ kind: 'line', start: bStart, end: bEnd, length: len2(bVec) });
+      outTop.push({ kind: 'line', start: tStart, end: tEnd, length: len2(tVec) });
       outNames.push(baseNames[i]);
       nurbsPairs.push(null);
       startOutNormals.push(diffs[i].outNormal(0.5, outSign));
@@ -1468,26 +1469,7 @@ export function draftedNurbsExtrusion(input: DraftedExtrusionInput): Brep {
     edges,
     bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }],
   });
-  const faceName = new Map(brep.faces.map(f => [f.id, f.name!]));
-  const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
-  const byEdge = new Map<string, string[]>();
-  for (const c of brep.coedges) {
-    const prev = byEdge.get(c.edge) ?? [];
-    prev.push(faceName.get(loopFace.get(c.loop)!)!);
-    byEdge.set(c.edge, prev);
-  }
-  const baseName = (e: Brep['edges'][number]) => [...new Set(byEdge.get(e.id))].sort().join('|');
-  const count = new Map<string, number>(), seen = new Map<string, number>();
-  for (const e of brep.edges) count.set(baseName(e), (count.get(baseName(e)) ?? 0) + 1);
-  const named: Brep = {
-    ...brep,
-    edges: brep.edges.map(e => {
-      const b = baseName(e);
-      const k = (seen.get(b) ?? 0) + 1;
-      seen.set(b, k);
-      return { ...e, name: (count.get(b) ?? 1) > 1 ? `${b}#${k}` : b };
-    }),
-  };
+  const named = assignBrepEdgeNamesInOrder(brep);
   const report = checkBrep(named, { strict: true });
   if (!report.valid) {
     failDraft('GEOMETRY', `the drafted extrusion is invalid: ${report.issues[0]}`, 'DRAFT_TOPOLOGY_CHANGE');
@@ -1555,7 +1537,7 @@ export function measureDraftNativeErrorBounds(
         minJac = Math.min(minJac, crLen);
         if (crLen > 1e-12) {
           const n = scale(cr, sign / crLen);
-          const draftDeg = Math.asin(Math.max(-1, Math.min(1, dot(n, u)))) * 180 / Math.PI;
+          const draftDeg = Math.asin(clamp(dot(n, u), -1, 1)) * 180 / Math.PI;
           maxAngleErr = Math.max(maxAngleErr, Math.abs(Math.abs(draftDeg) - thetaExpected));
         }
       }

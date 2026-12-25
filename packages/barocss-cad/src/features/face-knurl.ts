@@ -14,6 +14,7 @@ import {
 } from '../brep/brep-core.js';
 import { buildPlaneSurface, createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
+import { clamp } from '../core/vec3.js';
 
 export type KnurlPattern = 'diamond' | 'straight' | 'diagonal-right' | 'diagonal-left';
 export type KnurlMode = 'raised' | 'cut';
@@ -135,7 +136,7 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     // Exact DIN 82 RGE staggered 4-faceted diamond pyramid lattice.
     const tanA = Math.tan((helixAngleDeg * Math.PI) / 180);
     const halfRowPitch = (Math.PI * rV) / (N * tanA);
-    const pairs = Math.max(1, Math.min(8, Math.round(L / (2 * halfRowPitch))));
+    const pairs = clamp(Math.round(L / (2 * halfRowPitch)), 1, 8);
     const M = pairs * 2; // even number of half-rows so rings 0 and M share identical phase
 
     // Create M + 1 valley rings of N vertices each
@@ -233,7 +234,7 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     const maxStepRad = Math.min(twoPi / N, 2 * Math.acos(cosHalfMax));
     const toothSlices = sign === 0
       ? 1
-      : Math.max(3, Math.min(128, Math.ceil(Math.abs(totalTwist) / maxStepRad)));
+      : clamp(Math.ceil(Math.abs(totalTwist) / maxStepRad), 3, 128);
 
     const rings: number[][] = [];
     // Bottom flat-radius transition ring at z0 (all at rV so end bevel closes smoothly)

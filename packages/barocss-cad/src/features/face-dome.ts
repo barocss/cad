@@ -4,13 +4,14 @@
 // polygonal face loop, ready for clean non-tangent Boolean union or difference.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { dot, len, sub } from '../core/vec3.js';
+import { dot, sub, dist, dist2, clamp } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep, type Brep, type BrepBuildInput,
 } from '../brep/brep-core.js';
 import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type FaceDomeShape = 'elliptical' | 'spherical';
 export type FaceDomeDirection = 'convex' | 'concave';
@@ -59,9 +60,9 @@ export function extractPlanarFacesLoop2D(
   e2: Point,
 ): [number, number][] {
   if (faceIds.length === 0) throw new FaceDomeError('REFERENCE', 'no face specified');
-  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopsById = indexById(brep.loops);
+  const coedgesById = indexById(brep.coedges);
+  const edgesById = indexById(brep.edges);
 
   const outerCoedges: { readonly id: string; readonly edge: string; readonly sense: 'forward' | 'reversed' }[] = [];
   for (const faceId of faceIds) {
@@ -105,7 +106,7 @@ export function extractPlanarFacesLoop2D(
     const cps = edge.curve.controlPoints;
     if (cps.length >= 2) {
       const p0 = cps[0];
-      if (cps.every(cp => len(sub(cp, p0)) <= 1e-9)) return false;
+      if (cps.every(cp => dist(cp, p0) <= 1e-9)) return false;
     }
     return true;
   });
@@ -146,7 +147,7 @@ export function extractPlanarFacesLoop2D(
         let bestDist = 1e-4;
         for (let j = 0; j < eps.length; j++) {
           if (used[j]) continue;
-          const d = len(sub(eps[j].pStart, curP));
+          const d = dist(eps[j].pStart, curP);
           if (d < bestDist) {
             bestDist = d;
             nextIdx = j;
@@ -182,7 +183,7 @@ export function extractPlanarFacesLoop2D(
       const t = ce.sense === 'forward' ? t0 + f * (t1 - t0) : t1 - f * (t1 - t0);
       const p2 = project2(evaluateCurve(edge.curve, t));
       const prev = pts[pts.length - 1];
-      if (!prev || Math.hypot(p2[0] - prev[0], p2[1] - prev[1]) > 1e-4) {
+      if (!prev || dist2(p2, prev) > 1e-4) {
         pts.push(p2);
       }
     }
@@ -243,8 +244,8 @@ function distPointToSegment2D(p: Vec2, a: Vec2, b: Vec2): number {
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];
   const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 1e-18) return Math.hypot(p[0] - a[0], p[1] - a[1]);
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  if (lenSq <= 1e-18) return dist2(p, a);
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq, 0, 1);
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
 }
 
@@ -265,7 +266,7 @@ function isStrictlyStarCenter2D(poly: readonly Vec2[], center: Vec2, minClearanc
   for (let i = 0; i < n; i++) {
     const a = poly[i];
     const b = poly[(i + 1) % n];
-    const edgeLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const edgeLen = dist2(b, a);
     if (edgeLen <= 1e-9) return false;
     const ax = a[0] - center[0];
     const ay = a[1] - center[1];
@@ -472,7 +473,7 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
   if (!(Number.isFinite(inset) && inset >= 0)) {
     throw new FaceDomeError('PARAMETER', 'dome rim inset must be non-negative');
   }
-  const embed = opts.embed ?? Math.min(0.45, Math.max(0.2, h * 0.15));
+  const embed = opts.embed ?? clamp(h * 0.15, 0.2, 0.45);
   if (!(Number.isFinite(embed) && embed > 0)) {
     throw new FaceDomeError('PARAMETER', `dome embed depth must be finite and positive (got ${opts.embed})`);
   }
@@ -487,7 +488,7 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
       throw new FaceDomeError('PARAMETER', 'dome boundary contains non-finite coordinates');
     }
     const prev = cleanBoundary[cleanBoundary.length - 1];
-    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 1e-6) {
+    if (!prev || dist2(pt, prev) > 1e-6) {
       cleanBoundary.push([pt[0], pt[1]]);
     }
   }
@@ -535,7 +536,7 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
   }
 
   // Clean minimum seating bezel avoids coplanar side-wall overlap and sub-0.1 mm sliver rings in strict B-rep checks
-  const minBezel = Math.min(0.4, Math.max(0.25, rMin * 0.025));
+  const minBezel = clamp(rMin * 0.025, 0.25, 0.4);
   const effInset = Math.max(inset, minBezel);
   if (effInset >= rMin * 0.85) {
     throw new FaceDomeError('PARAMETER', `rim inset (${inset} mm) exceeds available face width (max ${(rMin * 0.8).toFixed(2)} mm)`);

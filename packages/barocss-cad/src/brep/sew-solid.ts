@@ -7,12 +7,12 @@
 import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
-import { bindSymmetricMate } from '../core/kernel-ssot-utils.js';
+import { bindSymmetricMate, indexById } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { dist } from '../core/vec3.js';
+import { dist, clamp } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 
 /** This module's refusal (R7.3a batch 2: the SewError class folded, D279): a BarocssError, `details.source` 'sew'. */
@@ -392,7 +392,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   }
   const bboxTol = Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
   const defaultTol = Number.isFinite(minEdgeSpan)
-    ? Math.max(1e-6, Math.min(bboxTol, minEdgeSpan * 0.25))
+    ? clamp(minEdgeSpan * 0.25, 1e-6, bboxTol)
     : bboxTol;
   const tol = req.tolerance ?? defaultTol;
   if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
@@ -417,9 +417,9 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const seenEdgeNames = new Map<string, number>();
   for (let bi = 0; bi < breps.length; bi++) {
     const b = breps[bi];
-    const loopById = new Map(b.loops.map(l => [l.id, l]));
-    const coedgeById = new Map(b.coedges.map(c => [c.id, c]));
-    const vertexById = new Map(b.vertices.map(v => [v.id, v]));
+    const loopById = indexById(b.loops);
+    const coedgeById = indexById(b.coedges);
+    const vertexById = indexById(b.vertices);
     const edgeUses = new Map<string, { faceIdx: number; sense: 'forward' | 'reversed'; pcurve: Curve | null; key: string }[]>();
 
     for (const f of b.faces) {
@@ -633,8 +633,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   for (let c = 0; c < corners.points.length; c++) {
     if (usedVerts.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   }
-  const edgeById = new Map(edges.map(e => [e.id, e]));
-  const vertexByIdAll = new Map(vertices.map(v => [v.id, v]));
+  const edgeById = indexById(edges);
+  const vertexByIdAll = indexById(vertices);
 
   // Record actual observed seam gap tolerance instead of stamping the search radius onto 0-gap edges (#4381, #5128).
   const brepTol = Math.min(tol, Math.max(maxInputTol, maxObservedGap * 1.15));

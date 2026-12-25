@@ -1,21 +1,22 @@
 import { assertBoundaryBindings, faceBoundaryContradiction } from './brep-boundary-binding-internal.js';
 import { planar, polesOf, segmentKey, tessellateBrepWithParameters, type FaceParameters } from './brep-tessellate.js';
-import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
+import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { curveD1Evaluator, type CurveD1Result } from '../core/derivatives.js';
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { facetIntegrals } from '../mesh/facet-patch.js';
 import type { FacetPatch } from '../types.js';
-import { cross, dot, sub } from '../core/vec3.js';
+import { dist, clamp } from '../core/vec3.js';
 import { gauss } from '../core/quadrature.js';
 import { balancedQuadraticRule } from './balanced-quadratic-stations.js';
 import { compressedChordRules, type SpanRule } from './compressed-edge-stations.js';
 import type { Maps } from './brep-mass-quadrature.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type XY = readonly [number, number];
 
 export function wholePatchTest(brep: Brep): (face: BrepFace) => boolean {
-  const maps: Maps = { loops: new Map(brep.loops.map(l => [l.id, l])), coedges: new Map(brep.coedges.map(c => [c.id, c])), edges: new Map(brep.edges.map(e => [e.id, e])) };
+  const maps: Maps = { loops: indexById(brep.loops), coedges: indexById(brep.coedges), edges: indexById(brep.edges) };
   return face => face.surface.kind === 'surface' && !faceBoundaryContradiction(brep, face) && wholePatch(face, maps);
 }
 const _sideTmp = new Float64Array(3);
@@ -87,7 +88,7 @@ export function edgeProbesOf(edge: Brep['edges'][number], maps: Maps): { readonl
   for (let k = 0; k <= EDGE_SAMPLES; k++) {
     const p = c(t0 + (t1 - t0) * k / EDGE_SAMPLES);
     if (k % (EDGE_SAMPLES / 8) === 0) probes.push(p);
-    if (last) length += Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2]);
+    if (last) length += dist(p, last);
     last = p;
   }
   entry = { probes, length };
@@ -165,7 +166,7 @@ function sidePoint(at: (u: number, v: number) => Point, U: readonly number[], V:
 }
 function sideDistance(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], k: number, s: number, p: Point): number {
   const q = sidePoint(at, U, V, k, s);
-  return Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+  return dist(q, p);
 }
 function nearBoundarySampled(
   at: (u: number, v: number) => Point,
@@ -217,7 +218,7 @@ export function nearBoundary(
     if (sd.linear) {
       const ax = s[0], ay = s[1], az = s[2], dx = s[3] - ax, dy = s[4] - ay, dz = s[5] - az;
       const l2 = dx * dx + dy * dy + dz * dz;
-      const t = l2 > 0 ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / l2)) : 0;
+      const t = l2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / l2, 0, 1) : 0;
       const ex = ax + dx * t - px, ey = ay + dy * t - py, ez = az + dz * t - pz;
       const d2 = ex * ex + ey * ey + ez * ez;
       if (d2 <= near2 && Math.hypot(ex, ey, ez) <= near) return true;
@@ -249,7 +250,7 @@ export function nearBoundary(
     const dx = pts[o1] - ax, dy = pts[o1 + 1] - ay, dz = pts[o1 + 2] - az;
     const l2 = dx * dx + dy * dy + dz * dz;
     if (l2 > 0) {
-      const t = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / l2));
+      const t = clamp(((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / l2, 0, 1);
       if (t > 0 && t < 1) {
         const sProj = (seg + t) / ISO_SAMPLES;
         sidePointInto(ev, U, V, side, sProj, _sideTmp);

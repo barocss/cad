@@ -6,7 +6,7 @@
 import { KernelError } from '../core/barocss-error.js';
 import { curveD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
 
 function normalize(v: Point): Point {
   const l = len(v);
@@ -81,7 +81,7 @@ function safeCurveUnitTangent(
   t0: number,
   t1: number,
 ): Point | null {
-  const clamped = Math.max(t0, Math.min(t1, u));
+  const clamped = clamp(u, t0, t1);
   try {
     const d = d1Eval(clamped).derivative;
     if (len(d) > 1e-12) return normalize(d);
@@ -121,7 +121,7 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
     if (ci > 0) {
       const prevEnd = pts[pts.length - 1];
       const nextStart = evaluateCurve(c, t0);
-      if (len(sub(prevEnd, nextStart)) > Math.max(tol * 20, 1e-3)) {
+      if (dist(prevEnd, nextStart) > Math.max(tol * 20, 1e-3)) {
         throw new SurfaceSweepError('GEOMETRY', `path curves are disconnected between segment ${ci - 1} and ${ci}`);
       }
       junctionIndices.push(pts.length - 1);
@@ -130,7 +130,7 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
       const u = t0 + ((t1 - t0) * k) / samplesPerCurve;
       const p = evaluateCurve(c, u);
       if (pts.length > 0) {
-        total += len(sub(p, pts[pts.length - 1]));
+        total += dist(p, pts[pts.length - 1]);
         cumLen.push(total);
       }
       pts.push(p);
@@ -141,7 +141,7 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
   if (!(total > tol * 10)) {
     throw new SurfaceSweepError('GEOMETRY', 'path has zero arc length');
   }
-  const closed = len(sub(pts[0], pts[pts.length - 1])) <= Math.max(tol * 20, 1e-3);
+  const closed = dist(pts[0], pts[pts.length - 1]) <= Math.max(tol * 20, 1e-3);
 
   // Detect C0 corners (segment junctions with tangent discontinuity > 2 deg, or interior C0 knots)
   // so smooth curves keep exact 0-deg analytic tangents while sharp elbows retain local smoothing (#3684).
@@ -194,7 +194,7 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
   const locateOnCurve = (sNorm: number): { ci: number; u: number; lo: number; hi: number; f: number } => {
     const clamped = closed
       ? ((sNorm % 1) + 1) % 1
-      : Math.max(0, Math.min(1, sNorm));
+      : clamp(sNorm, 0, 1);
     const target = clamped * total;
     let lo = 0;
     let hi = cumLen.length - 1;
@@ -243,7 +243,7 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
   const tangentAt = (sNorm: number, cornerWindow = 0): Point => {
     const sWrapped = closed
       ? ((sNorm % 1) + 1) % 1
-      : Math.max(0, Math.min(1, sNorm));
+      : clamp(sNorm, 0, 1);
     // Apply local corner smoothing ONLY near actual C0 segment junctions / sharp elbows (#3684).
     if (cornerWindow > 0 && cornerFracs.length > 0) {
       let nearCorner = false;
@@ -295,7 +295,7 @@ function inferProfileFrame(profile: readonly Curve[], tol: number): {
     if (ci > 0) {
       const prevEnd = samples[samples.length - 1];
       const nextStart = evaluateCurve(c, t0);
-      if (len(sub(prevEnd, nextStart)) > Math.max(tol * 20, 1e-3)) {
+      if (dist(prevEnd, nextStart) > Math.max(tol * 20, 1e-3)) {
         throw new SurfaceSweepError('GEOMETRY', `profile curves are disconnected between segment ${ci - 1} and ${ci}`);
       }
     }
@@ -303,7 +303,7 @@ function inferProfileFrame(profile: readonly Curve[], tol: number): {
       samples.push(evaluateCurve(c, t0 + ((t1 - t0) * k) / 16));
     }
   }
-  const closed = len(sub(samples[0], samples[samples.length - 1])) <= Math.max(tol * 20, 1e-3);
+  const closed = dist(samples[0], samples[samples.length - 1]) <= Math.max(tol * 20, 1e-3);
 
   // Centroid
   let cx = 0, cy = 0, cz = 0;
@@ -348,9 +348,9 @@ function inferProfileFrame(profile: readonly Curve[], tol: number): {
 }
 
 function projectOrthonormal(hintU: Point, hintV: Point, tangent: Point): { x: Point; y: Point } {
-  let proj = sub(hintU, scale(tangent, dot(hintU, tangent)));
+  let proj = subScaled(hintU, tangent, dot(hintU, tangent));
   if (len(proj) < 1e-5) {
-    proj = sub(hintV, scale(tangent, dot(hintV, tangent)));
+    proj = subScaled(hintV, tangent, dot(hintV, tangent));
   }
   const x = len(proj) >= 1e-5 ? normalize(proj) : anyPerp(tangent);
   const y = normalize(cross(tangent, x));
@@ -414,7 +414,7 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
   let prevT = pathSampler.tangentAt(0);
   for (let i = 1; i <= probeN; i++) {
     const curT = pathSampler.tangentAt(i / probeN);
-    const cosA = Math.max(-1, Math.min(1, dot(prevT, curT)));
+    const cosA = clamp(dot(prevT, curT), -1, 1);
     totalTurn += Math.acos(cosA);
     prevT = curT;
   }
@@ -445,8 +445,8 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
   // If path start lies near the profile plane and near the profile, preserve exact profile offset from P0;
   // otherwise center the profile onto P0 so profiles drawn on any sketch plane sweep cleanly.
   const p0 = positions[0];
-  const distToProfPlane = Math.abs(dot(sub(p0, inferred.centroid), profFrame.normal));
-  const distToCentroid = len(sub(p0, inferred.centroid));
+  const distToProfPlane = Math.abs(dotSub(p0, inferred.centroid, profFrame.normal));
+  const distToCentroid = dist(p0, inferred.centroid);
   const anchoredAtP0 = distToProfPlane <= Math.max(tol * 50, 0.5) && distToCentroid <= Math.max(inferred.radius * 3, 10);
   const anchor: Point = anchoredAtP0 ? p0 : inferred.centroid;
 
@@ -472,15 +472,15 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
         frameN.push(tangents[i + 1]);
         continue;
       }
-      const rL = sub(frameX[i], scale(v1, (2 / c1) * dot(v1, frameX[i])));
-      const tL = sub(tangents[i], scale(v1, (2 / c1) * dot(v1, tangents[i])));
+      const rL = subScaled(frameX[i], v1, (2 / c1) * dot(v1, frameX[i]));
+      const tL = subScaled(tangents[i], v1, (2 / c1) * dot(v1, tangents[i]));
       const v2 = sub(tangents[i + 1], tL);
       const c2 = dot(v2, v2);
       const rNext = c2 > 1e-18
-        ? sub(rL, scale(v2, (2 / c2) * dot(v2, rL)))
+        ? subScaled(rL, v2, (2 / c2) * dot(v2, rL))
         : rL;
       // Re-orthogonalize against tangents[i + 1]
-      const xNext = normalize(sub(rNext, scale(tangents[i + 1], dot(rNext, tangents[i + 1]))));
+      const xNext = normalize(subScaled(rNext, tangents[i + 1], dot(rNext, tangents[i + 1])));
       const yNext = normalize(cross(tangents[i + 1], xNext));
       frameX.push(xNext);
       frameY.push(yNext);
@@ -497,14 +497,14 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
       if (c1 < 1e-18) {
         xClosed = frameX[last];
       } else {
-        const rL = sub(frameX[last], scale(v1, (2 / c1) * dot(v1, frameX[last])));
-        const tL = sub(tangents[last], scale(v1, (2 / c1) * dot(v1, tangents[last])));
+        const rL = subScaled(frameX[last], v1, (2 / c1) * dot(v1, frameX[last]));
+        const tL = subScaled(tangents[last], v1, (2 / c1) * dot(v1, tangents[last]));
         const v2 = sub(tangents[0], tL);
         const c2 = dot(v2, v2);
         const rNext = c2 > 1e-18
-          ? sub(rL, scale(v2, (2 / c2) * dot(v2, rL)))
+          ? subScaled(rL, v2, (2 / c2) * dot(v2, rL))
           : rL;
-        xClosed = normalize(sub(rNext, scale(tangents[0], dot(rNext, tangents[0]))));
+        xClosed = normalize(subScaled(rNext, tangents[0], dot(rNext, tangents[0])));
       }
       const holonomyRad = Math.atan2(dot(xClosed, frameY[0]), dot(xClosed, frameX[0]));
       if (Math.abs(holonomyRad) > 1e-9) {
@@ -514,8 +514,8 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
           const sinC = Math.sin(corr);
           const xi = frameX[i];
           const yi = frameY[i];
-          frameX[i] = add(scale(xi, cosC), scale(yi, sinC));
-          frameY[i] = add(scale(xi, -sinC), scale(yi, cosC));
+          frameX[i] = addScaled(scale(xi, cosC), yi, sinC);
+          frameY[i] = addScaled(scale(xi, -sinC), yi, cosC);
         }
       }
     }
@@ -570,16 +570,16 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
     const xi = frameX[i];
     const yi = frameY[i];
     const ni = frameN[i];
-    const xRot: Point = add(scale(xi, cosT), scale(yi, sinT));
-    const yRot: Point = add(scale(xi, -sinT), scale(yi, cosT));
+    const xRot: Point = addScaled(scale(xi, cosT), yi, sinT);
+    const yRot: Point = addScaled(scale(xi, -sinT), yi, cosT);
     const origin = positions[i];
 
     const stationCurves: Curve[] = profileLocal.map((item, ci) => ({
       ...item.curve,
       id: `${id}_st${i}_c${ci}`,
       controlPoints: item.coords.map(([u, v, w]) => {
-        const p = add(origin, add(scale(xRot, sc * u), scale(yRot, sc * v)));
-        return Math.abs(w) > 1e-12 ? add(p, scale(ni, sc * w)) : p;
+        const p = add(origin, addScaled(scale(xRot, sc * u), yRot, sc * v));
+        return Math.abs(w) > 1e-12 ? addScaled(p, ni, sc * w) : p;
       }),
     }));
     sections.push(stationCurves);

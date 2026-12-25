@@ -9,7 +9,7 @@ import type { PriorCircularCut, PriorCircularPattern } from './part-prior-circul
 import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import type { Point } from '../types.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, unit, subScaled, dotSub, neg, len2 } from '../core/vec3.js';
 import type { EndpointBeadFeature } from './part-registry.js';
 import { checkCosmeticThreadDiameter, parseThreadDesignation, type ParsedThreadDesignation } from '../features/thread-standards.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -66,7 +66,7 @@ function transformAxisDirectionForFeature(
     if (!n && isRecord(pl) && Array.isArray(pl.normal) && pl.normal.length === 3) {
       const vals = pl.normal.map(x => resolveDimNum(x, parameters));
       if (vals.every((x): x is number => x !== null)) {
-        const l = Math.hypot(vals[0], vals[1], vals[2]);
+        const l = len(vals);
         if (l > 1e-12) n = [vals[0] / l, vals[1] / l, vals[2] / l];
       }
     }
@@ -106,12 +106,12 @@ function rebindCosmeticThreadOnBrep(
 
   const expectedDir = transformAxisDirectionForFeature(ct.axisDirection, f, parameters);
   const gUnit = unit(g.a);
-  const a: Point = dot(gUnit, expectedDir) >= 0 ? gUnit : scale(gUnit, -1);
+  const a: Point = dot(gUnit, expectedDir) >= 0 ? gUnit : neg(gUnit);
 
   let t0 = Infinity, t1 = -Infinity;
   for (const face of matched) {
     for (const pt of faceVertices(brep, face.id)) {
-      const proj = dot(sub(pt, g.c), a);
+      const proj = dotSub(pt, g.c, a);
       if (proj < t0) t0 = proj;
       if (proj > t1) t1 = proj;
     }
@@ -320,7 +320,7 @@ export function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartA
     const n = snapUnit(g.n);
     if (!baseNormal || !baseOrigin) {
       baseNormal = n; baseOrigin = g.o;
-    } else if (dot(n, baseNormal) < 1 - 1e-6 || Math.abs(dot(sub(g.o, baseOrigin), baseNormal)) > 1e-5) {
+    } else if (dot(n, baseNormal) < 1 - 1e-6 || Math.abs(dotSub(g.o, baseOrigin, baseNormal)) > 1e-5) {
       return fail('SELECTION', `${name} is ambiguous: matched faces do not share one plane`);
     }
   }
@@ -334,7 +334,7 @@ export function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartA
   if (k !== undefined) {
     return { kind: 'cardinal', axis: (['x', 'y', 'z'] as const)[k], k, at: o[k], side: n[k] > 0 ? 'max' : 'min' };
   }
-  const h = Math.hypot(n[0], n[1]);
+  const h = len2(n);
   const uAxis = snapUnit([-n[1] / h, n[0] / h, 0]);
   const vAxis = snapUnit(cross(n, uAxis));
   const planeDist = dot(o, n);
@@ -774,16 +774,16 @@ export function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tool
   // Zero rounding noise (< 1e-12) and renormalize so axis-aligned planes stay exact without flattening shallow tilts.
   const snap = (v: Point): Point => {
     const zeroed = v.map(c => (Math.abs(c) < 1e-12 ? 0 : c)) as Point;
-    const l = Math.hypot(zeroed[0], zeroed[1], zeroed[2]);
+    const l = len(zeroed);
     return (l > 0 ? zeroed.map(c => (c / l === 0 ? 0 : c / l)) : zeroed) as Point;
   };
   const n = snap(direction(plane.normal, 'normal')), x0 = direction(plane.xAxis, 'xAxis');
   if (Math.abs(dot(x0, n)) > 1e-9) fail('INPUT', 'plane xAxis must be perpendicular to its normal');
-  const x = snap(unit(sub(x0, scale(n, dot(x0, n))))), y = snap(cross(n, x));
+  const x = snap(unit(subScaled(x0, n, dot(x0, n)))), y = snap(cross(n, x));
   return { m: [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]], o: xyz(plane.origin, 'plane origin') };
 }
 /** A point of a sketch's own XYZ in the part. */
-export const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [frame.m[0] * p[0] + frame.m[1] * p[1] + frame.m[2] * p[2] + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
+export const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [dot(frame.m, p) + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
 export const ADMITTED_PATTERN_TARGET_KINDS: ReadonlySet<CadPartFeature['kind']> = new Set([
   'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'profile-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout', 'cable-grommet', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid',
 ]);

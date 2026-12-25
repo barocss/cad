@@ -4,6 +4,7 @@ import { evaluateSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import type { Point, Surface } from '../types.js';
 import type { SubdControlCage, SubdControlCageInput, SubdEdgeCrease } from './subd-minimal-nurbs.js';
+import { dist, len, add, sub, scale, dot } from '../core/vec3.js';
 
 export interface SubdVertexCrease {
   readonly vertex: number;
@@ -111,23 +112,23 @@ function failInvalid(detail: string): never {
 }
 
 function vAdd(a: Point, b: Point): Point {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  return add(a, b);
 }
 
 function vSub(a: Point, b: Point): Point {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  return sub(a, b);
 }
 
 function vScale(a: Point, s: number): Point {
-  return [a[0] * s, a[1] * s, a[2] * s];
+  return scale(a, s);
 }
 
 function vDot(a: Point, b: Point): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return dot(a, b);
 }
 
 function vLen(a: Point): number {
-  return Math.hypot(a[0], a[1], a[2]);
+  return len(a);
 }
 
 function vNorm(a: Point): Point {
@@ -137,7 +138,7 @@ function vNorm(a: Point): Point {
 }
 
 function vDist(a: Point, b: Point): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function clamp01(x: number): number {

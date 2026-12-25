@@ -7,7 +7,7 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepFromPrismatic, prismaticFromProfile } from './prismatic-solid.js';
 import { revolveProfile } from './revolve.js';
 import { evaluateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
 import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 
@@ -145,7 +145,7 @@ function brepBBox(body: Brep): BBox3 {
     }
   }
   if (!Number.isFinite(lo[0])) return { lo: [0, 0, 0], hi: [0, 0, 0], diagonal: 1 };
-  const diag = Math.max(1, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+  const diag = Math.max(1, dist(hi, lo));
   return { lo, hi, diagonal: diag };
 }
 
@@ -177,7 +177,7 @@ function faceBBox(body: Brep, face: BrepFace): BBox3 {
     }
   }
   if (!Number.isFinite(lo[0])) return { lo: [0, 0, 0], hi: [0, 0, 0], diagonal: 1 };
-  const diag = Math.max(1, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+  const diag = Math.max(1, dist(hi, lo));
   return { lo, hi, diagonal: diag };
 }
 
@@ -192,7 +192,7 @@ function pointInBBox(pt: Point, box: BBox3, pad: number): boolean {
 function normalizeFrame(frame: SketchPlaneFrame | undefined, direction: Point | undefined): NormalizedFrame {
   const f = frame ?? DEFAULT_FRAME;
   const uAxis = unit(f.uAxis);
-  const vRaw = sub(f.vAxis, scale(uAxis, dot(f.vAxis, uAxis)));
+  const vRaw = subScaled(f.vAxis, uAxis, dot(f.vAxis, uAxis));
   if (len(vRaw) <= 1e-12) {
     throw new BrepError('INPUT', 'PARAMETER: sketch frame uAxis and vAxis must be linearly independent');
   }
@@ -221,7 +221,7 @@ function profileSamplePoints3D(profile: readonly ProfileSegmentInput[], frame: N
     // Blend 70% toward centroid so rays stay strictly inside the profile boundary
     pts2.push([0.3 * p[0] + 0.7 * c2[0], 0.3 * p[1] + 0.7 * c2[1]]);
   }
-  return pts2.map(([u, v]) => add(frame.origin, add(scale(frame.uAxis, u), scale(frame.vAxis, v))));
+  return pts2.map(([u, v]) => add(frame.origin, addScaled(scale(frame.uAxis, u), frame.vAxis, v)));
 }
 
 function findFaceByNameOrId(body: Brep, selector: string): BrepFace | undefined {
@@ -244,7 +244,7 @@ function surfaceNormalAtUV(surface: Surface, sense: 'forward' | 'reversed', u: n
   const n = cross(su, sv);
   if (len(n) <= 1e-12) return null;
   const uN = unit(n);
-  return sense === 'reversed' ? scale(uN, -1) : uN;
+  return sense === 'reversed' ? neg(uN) : uN;
 }
 
 function classifyFaceCarrier(face: BrepFace, scaleMM: number): AnalyticCarrier {
@@ -264,7 +264,7 @@ function classifyFaceCarrier(face: BrepFace, scaleMM: number): AnalyticCarrier {
       const slope = Math.tan(analytic.halfAngle);
       const cosHalf = Math.cos(analytic.halfAngle);
       if (Math.abs(slope) > 1e-9 && cosHalf > 1e-6) {
-        const apex = sub(analytic.origin, scale(a, analytic.radius / slope));
+        const apex = subScaled(analytic.origin, a, analytic.radius / slope);
         return { kind: 'cone', apex, axis: a, slope: Math.abs(slope), cosHalf, out: analytic.outward };
       }
     }
@@ -298,8 +298,8 @@ function intersectRayWithCarrier(
   if (carrier.kind === 'plane') {
     const denom = dot(dir, carrier.n);
     if (Math.abs(denom) <= 1e-12) return hits;
-    const t = dot(sub(carrier.o, origin), carrier.n) / denom;
-    const pt = add(origin, scale(dir, t));
+    const t = dotSub(carrier.o, origin, carrier.n) / denom;
+    const pt = addScaled(origin, dir, t);
     if (pointInBBox(pt, box, pad)) {
       hits.push({ t, point: pt, outwardNormal: carrier.n });
     }
@@ -308,8 +308,8 @@ function intersectRayWithCarrier(
 
   if (carrier.kind === 'cylinder') {
     const d0 = sub(origin, carrier.c);
-    const dPerp = sub(dir, scale(carrier.a, dot(dir, carrier.a)));
-    const oPerp = sub(d0, scale(carrier.a, dot(d0, carrier.a)));
+    const dPerp = subScaled(dir, carrier.a, dot(dir, carrier.a));
+    const oPerp = subScaled(d0, carrier.a, dot(d0, carrier.a));
     const A = dot(dPerp, dPerp);
     if (A <= 1e-12) return hits;
     const B = 2 * dot(oPerp, dPerp);
@@ -319,10 +319,10 @@ function intersectRayWithCarrier(
     const s = Math.sqrt(Math.max(0, disc));
     const roots = s <= 1e-12 ? [-B / (2 * A)] : [(-B - s) / (2 * A), (-B + s) / (2 * A)];
     for (const t of roots) {
-      const pt = add(origin, scale(dir, t));
+      const pt = addScaled(origin, dir, t);
       if (!pointInBBox(pt, box, pad)) continue;
       const dp = sub(pt, carrier.c);
-      const rad = sub(dp, scale(carrier.a, dot(dp, carrier.a)));
+      const rad = subScaled(dp, carrier.a, dot(dp, carrier.a));
       if (len(rad) <= 1e-12) continue;
       const n = scale(unit(rad), carrier.out);
       hits.push({ t, point: pt, outwardNormal: n });
@@ -339,7 +339,7 @@ function intersectRayWithCarrier(
     const s = Math.sqrt(Math.max(0, disc));
     const roots = s <= 1e-12 ? [-B / 2] : [(-B - s) / 2, (-B + s) / 2];
     for (const t of roots) {
-      const pt = add(origin, scale(dir, t));
+      const pt = addScaled(origin, dir, t);
       if (!pointInBBox(pt, box, pad)) continue;
       const rad = sub(pt, carrier.c);
       if (len(rad) <= 1e-12) continue;
@@ -352,8 +352,8 @@ function intersectRayWithCarrier(
     const oc = sub(origin, carrier.apex);
     const da = dot(dir, carrier.axis);
     const oa = dot(oc, carrier.axis);
-    const dPerp = sub(dir, scale(carrier.axis, da));
-    const oPerp = sub(oc, scale(carrier.axis, oa));
+    const dPerp = subScaled(dir, carrier.axis, da);
+    const oPerp = subScaled(oc, carrier.axis, oa);
     const k2 = carrier.slope * carrier.slope;
     const A = dot(dPerp, dPerp) - k2 * da * da;
     const B = 2 * (dot(oPerp, dPerp) - k2 * oa * da);
@@ -361,12 +361,12 @@ function intersectRayWithCarrier(
     if (Math.abs(A) <= 1e-12) {
       if (Math.abs(B) > 1e-12) {
         const t = -C / B;
-        const pt = add(origin, scale(dir, t));
-        if (dot(sub(pt, carrier.apex), carrier.axis) > 0 && pointInBBox(pt, box, pad)) {
+        const pt = addScaled(origin, dir, t);
+        if (dotSub(pt, carrier.apex, carrier.axis) > 0 && pointInBBox(pt, box, pad)) {
           const dp = sub(pt, carrier.apex);
-          const rad = sub(dp, scale(carrier.axis, dot(dp, carrier.axis)));
+          const rad = subScaled(dp, carrier.axis, dot(dp, carrier.axis));
           if (len(rad) > 1e-12) {
-            const n = unit(sub(unit(rad), scale(carrier.axis, carrier.slope)));
+            const n = unit(subScaled(unit(rad), carrier.axis, carrier.slope));
             hits.push({ t, point: pt, outwardNormal: scale(n, carrier.out) });
           }
         }
@@ -378,12 +378,12 @@ function intersectRayWithCarrier(
     const s = Math.sqrt(Math.max(0, disc));
     const roots = s <= 1e-12 ? [-B / (2 * A)] : [(-B - s) / (2 * A), (-B + s) / (2 * A)];
     for (const t of roots) {
-      const pt = add(origin, scale(dir, t));
-      if (dot(sub(pt, carrier.apex), carrier.axis) <= 0 || !pointInBBox(pt, box, pad)) continue;
+      const pt = addScaled(origin, dir, t);
+      if (dotSub(pt, carrier.apex, carrier.axis) <= 0 || !pointInBBox(pt, box, pad)) continue;
       const dp = sub(pt, carrier.apex);
-      const rad = sub(dp, scale(carrier.axis, dot(dp, carrier.axis)));
+      const rad = subScaled(dp, carrier.axis, dot(dp, carrier.axis));
       if (len(rad) <= 1e-12) continue;
-      const n = unit(sub(unit(rad), scale(carrier.axis, carrier.slope)));
+      const n = unit(subScaled(unit(rad), carrier.axis, carrier.slope));
       hits.push({ t, point: pt, outwardNormal: scale(n, carrier.out) });
     }
     return hits;
@@ -408,7 +408,7 @@ function intersectRayWithCarrier(
         const p = evaluateSurface(surf, u, v);
         const rel = sub(p, origin);
         const t = dot(rel, dir);
-        const perp = sub(rel, scale(dir, t));
+        const perp = subScaled(rel, dir, t);
         const d = len(perp);
         if (d < bestDist) {
           bestDist = d;
@@ -429,24 +429,24 @@ function intersectRayWithCarrier(
 
 function isPointInsideCarrierSolid(pt: Point, carrier: AnalyticCarrier, offsetMM: number): boolean {
   if (carrier.kind === 'plane') {
-    const oOff = add(carrier.o, scale(carrier.n, offsetMM));
-    return dot(sub(pt, oOff), carrier.n) < 0;
+    const oOff = addScaled(carrier.o, carrier.n, offsetMM);
+    return dotSub(pt, oOff, carrier.n) < 0;
   }
   if (carrier.kind === 'cylinder') {
     const rEff = carrier.r + carrier.out * offsetMM;
     const d = sub(pt, carrier.c);
-    const rad = len(sub(d, scale(carrier.a, dot(d, carrier.a))));
+    const rad = dist(d, scale(carrier.a, dot(d, carrier.a)));
     return rad < rEff;
   }
   if (carrier.kind === 'sphere') {
     const rEff = carrier.r + carrier.out * offsetMM;
-    return len(sub(pt, carrier.c)) < rEff;
+    return dist(pt, carrier.c) < rEff;
   }
   if (carrier.kind === 'cone') {
     const d = sub(pt, carrier.apex);
     const h = dot(d, carrier.axis);
     if (h <= 0) return false;
-    const rad = len(sub(d, scale(carrier.axis, h)));
+    const rad = dist(d, scale(carrier.axis, h));
     const rEff = h * carrier.slope + (carrier.out * offsetMM) / carrier.cosHalf;
     return rad < rEff;
   }
@@ -464,7 +464,7 @@ function buildCarrierSolid(
 
   if (carrier.kind === 'plane') {
     const n = unit(carrier.n);
-    const o = add(carrier.o, scale(n, offsetMM));
+    const o = addScaled(carrier.o, n, offsetMM);
     const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
     const e2 = cross(n, e1);
     const h = size / 2;
@@ -503,7 +503,7 @@ function buildCarrierSolid(
     const a = unit(carrier.a);
     const e1 = unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a));
     const e2 = cross(a, e1);
-    const dc = dot(sub(refPt, carrier.c), a);
+    const dc = dotSub(refPt, carrier.c, a);
     const prism = brepFromPrismatic(
       prismaticFromProfile({
         outer: [
@@ -516,7 +516,7 @@ function buildCarrierSolid(
       }),
       { id },
     );
-    const offset = add(carrier.c, scale(a, dc - size / 2));
+    const offset = addScaled(carrier.c, a, dc - size / 2);
     return transformBrep(prism, {
       matrix: [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]],
       offset: [offset[0], offset[1], offset[2]],
@@ -552,8 +552,8 @@ function buildCarrierSolid(
   if (carrier.kind === 'cone') {
     const a = unit(carrier.axis);
     const shiftH = (carrier.out * offsetMM) / (carrier.cosHalf * carrier.slope);
-    const apexEff = add(carrier.apex, scale(a, -shiftH));
-    const hMax = Math.max(dot(sub(refPt, apexEff), a) + size, size);
+    const apexEff = addScaled(carrier.apex, a, -shiftH);
+    const hMax = Math.max(dotSub(refPt, apexEff, a) + size, size);
     const rMax = hMax * carrier.slope;
     const e1 = unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a));
     const e3 = cross(e1, a);
@@ -808,7 +808,7 @@ function planCurvedExtrude(options: CurvedExtrudeOptions): { readonly plan?: Res
             iy === 0 ? bbox.lo[1] : bbox.hi[1],
             iz === 0 ? bbox.lo[2] : bbox.hi[2],
           ];
-          const t = dot(sub(corner, frame.origin), frame.dir);
+          const t = dotSub(corner, frame.origin, frame.dir);
           if (t < loT) loT = t;
           if (t > hiT) hiT = t;
         }
@@ -857,11 +857,11 @@ function planCurvedExtrude(options: CurvedExtrudeOptions): { readonly plan?: Res
   let zRawLo = startCarrier ? zStartMin - margin : zStartMin;
   let zRawHi = endCarrier ? Math.max(zEndMax, endDistanceMM + margin) : zEndMax;
   if (startCarrier && (startCarrier.kind === "cylinder" || startCarrier.kind === "sphere")) {
-    const tCenter = dot(sub(startCarrier.c, frame.origin), frame.dir);
+    const tCenter = dotSub(startCarrier.c, frame.origin, frame.dir);
     if (tCenter < startDistanceMM) zRawLo = Math.max(zRawLo, tCenter);
   }
   if (endCarrier && (endCarrier.kind === "cylinder" || endCarrier.kind === "sphere")) {
-    const tCenter = dot(sub(endCarrier.c, frame.origin), frame.dir);
+    const tCenter = dotSub(endCarrier.c, frame.origin, frame.dir);
     if (tCenter > endDistanceMM) zRawHi = Math.min(zRawHi, tCenter);
   }
   if (!(zRawHi > zRawLo + 1e-6)) {
@@ -869,8 +869,8 @@ function planCurvedExtrude(options: CurvedExtrudeOptions): { readonly plan?: Res
   }
 
   const midT = 0.5 * (startDistanceMM + endDistanceMM);
-  const keepPtStart = startCarrier ? add(centerOrigin, scale(frame.dir, Math.max(midT, zStartMax + 0.5))) : undefined;
-  const keepPtEnd = endCarrier ? add(centerOrigin, scale(frame.dir, Math.min(midT, startDistanceMM + 0.25 * Math.max(1, endDistanceMM - startDistanceMM)))) : undefined;
+  const keepPtStart = startCarrier ? addScaled(centerOrigin, frame.dir, Math.max(midT, zStartMax + 0.5)) : undefined;
+  const keepPtEnd = endCarrier ? addScaled(centerOrigin, frame.dir, Math.min(midT, startDistanceMM + 0.25 * Math.max(1, endDistanceMM - startDistanceMM))) : undefined;
 
   const analysis: StartEndConditionAnalysis = {
     feasible: true,

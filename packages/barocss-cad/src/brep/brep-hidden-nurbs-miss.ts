@@ -14,10 +14,11 @@
 // - Any real native hit, unsupported surface, or budget/depth exhaustion returns `false`
 //   (UNKNOWN), leaving the tessellated triangle opaque.
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { cross, dot, len } from '../core/vec3.js';
+import { cross, dot, len, clamp } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
 import type { Brep, BrepFace } from './brep-core.js';
 import type { BrepMesh, FaceParameters } from './brep-tessellate.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const EPS = Number.EPSILON; // 2^-52
 const MIN_ERR = 1e-300;
@@ -199,9 +200,9 @@ function prepareFaceSpans(
       const pt = rowP[j], w = rowW[j];
       if (!Number.isFinite(w) || !(w > 0)) return null;
       if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) return null;
-      const x = pt[0] * right[0] + pt[1] * right[1] + pt[2] * right[2];
-      const y = pt[0] * up[0] + pt[1] * up[1] + pt[2] * up[2];
-      const z = pt[0] * toward[0] + pt[1] * toward[1] + pt[2] * toward[2];
+      const x = dot(pt, right);
+      const y = dot(pt, up);
+      const z = dot(pt, toward);
       const ax = Math.abs(pt[0] * right[0]) + Math.abs(pt[1] * right[1]) + Math.abs(pt[2] * right[2]);
       const ay = Math.abs(pt[0] * up[0]) + Math.abs(pt[1] * up[1]) + Math.abs(pt[2] * up[2]);
       const az = Math.abs(pt[0] * toward[0]) + Math.abs(pt[1] * toward[1]) + Math.abs(pt[2] * toward[2]);
@@ -316,7 +317,7 @@ export function createNurbsSurfaceMissCertifier(input: {
   const entries: FaceEntry[] = [];
   for (let bi = 0; bi < breps.length; bi++) {
     const brep = breps[bi], source = meshSources[bi], mesh = source.mesh;
-    const faceById = new Map(brep.faces.map(f => [f.id, f]));
+    const faceById = indexById(brep.faces);
     for (const mf of mesh.faces) {
       const face = faceById.get(mf.faceId)!;
       entries.push({
@@ -536,8 +537,8 @@ export function createNurbsSurfaceMissCertifier(input: {
     const d1 = entry.d1;
     const [uMin, uMax, vMin, vMax] = entry.domain;
     const uv0 = params.uv[lv0], uv1 = params.uv[lv1], uv2 = params.uv[lv2];
-    let u = Math.max(uMin, Math.min(uMax, l0 * uv0[0] + l1 * uv1[0] + l2 * uv2[0]));
-    let v = Math.max(vMin, Math.min(vMax, l0 * uv0[1] + l1 * uv1[1] + l2 * uv2[1]));
+    let u = clamp(l0 * uv0[0] + l1 * uv1[0] + l2 * uv2[0], uMin, uMax);
+    let v = clamp(l0 * uv0[1] + l1 * uv1[1] + l2 * uv2[1], vMin, vMax);
     const uMargin = 1e-6 * (uMax - uMin);
     const vMargin = 1e-6 * (vMax - vMin);
 
@@ -565,8 +566,8 @@ export function createNurbsSurfaceMissCertifier(input: {
       if (nu < uMin - uMargin || nu > uMax + uMargin || nv < vMin - vMargin || nv > vMax + vMargin) {
         return false;
       }
-      u = Math.max(uMin, Math.min(uMax, nu));
-      v = Math.max(vMin, Math.min(vMax, nv));
+      u = clamp(nu, uMin, uMax);
+      v = clamp(nv, vMin, vMax);
     }
     try {
       const ev = d1(u, v);

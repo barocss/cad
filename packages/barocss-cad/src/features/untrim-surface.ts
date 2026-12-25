@@ -18,6 +18,7 @@ import {
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type UntrimSurfaceMode = 'internal' | 'all';
 
@@ -113,10 +114,10 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
   }
 
   const isSolid = src.bodies.some(b => b.kind === 'solid');
-  const loopById = new Map(src.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(src.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(src.edges.map(e => [e.id, e]));
-  const vertexById = new Map(src.vertices.map(v => [v.id, v]));
+  const loopById = indexById(src.loops);
+  const coedgeById = indexById(src.coedges);
+  const edgeById = indexById(src.edges);
+  const vertexById = indexById(src.vertices);
 
   const requested = options.faces?.filter(Boolean) ?? [];
   if (isSolid && !requested.length) {

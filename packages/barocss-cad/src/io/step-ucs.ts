@@ -4,7 +4,7 @@
 // + AXIS2_PLACEMENT_3D entities so semantic user coordinate systems stay strictly separate from
 // geometric surface placements and assembly occurrence transforms.
 import { BrepError } from '../brep/brep-core.js';
-import { cross, dot, len } from '../core/vec3.js';
+import { cross, dot, len, scale } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { StepEntity, StepValue } from './step-import.js';
 import { formatReals, unicodeNameText } from './step-internal.js';
@@ -371,7 +371,7 @@ export function readNamedCoordinateSystemsFromData(
         id: stableId,
         name: rawAxName,
         owner,
-        originMM: [rawOrigin[0] * unitInfo.toMM, rawOrigin[1] * unitInfo.toMM, rawOrigin[2] * unitInfo.toMM],
+        originMM: scale(rawOrigin, unitInfo.toMM),
         xAxis: [rawX[0], rawX[1], rawX[2]],
         yAxis: [yAxis[0], yAxis[1], yAxis[2]],
         zAxis: [rawZ[0], rawZ[1], rawZ[2]],

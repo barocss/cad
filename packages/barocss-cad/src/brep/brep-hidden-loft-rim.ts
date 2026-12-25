@@ -1,6 +1,6 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import { curveEvaluator } from '../core/math.js';
-import { dot, sub } from '../core/vec3.js';
+import { dot, dotSub } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError } from './brep-hidden-native-iso-binding.js';
@@ -98,7 +98,7 @@ export function createLoftRimBinder(toward: Point) {
     const last = s.controlPoints[0].length - 1;
     const at = boundary.side === 0 ? 0 : last, next = boundary.side === 0 ? 1 : last - 1;
     const points = s.controlPoints.map(row => row[at]), inside = s.controlPoints.map(row => row[next]);
-    const distance = (p: Point) => dot(sub(p, plane.o), plane.n), eps = boundary.coefficientRoundoffMM * 4;
+    const distance = (p: Point) => dotSub(p, plane.o, plane.n), eps = boundary.coefficientRoundoffMM * 4;
     if (points.some(p => Math.abs(distance(p)) > eps) || inside.some(p => distance(p) >= -eps)
       || brep.faces.some(f => f.surface.kind !== 'surface' || f.surface.controlPoints.some(row => row.some(p => distance(p) > eps)))) return;
     const weights = [at, next].flatMap(k => s.weights.map(row => row[k]));

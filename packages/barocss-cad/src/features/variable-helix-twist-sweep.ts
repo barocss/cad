@@ -22,6 +22,7 @@ import {
   interpolateCurvePlain,
   type PlainPoint,
 } from './fit-plain.js';
+import { dist, clamp, sub, dot } from '../core/vec3.js';
 
 // ─── Public Types: Variable-Pitch / Conical / Barrel / Multi-Start Helices ───
 
@@ -260,7 +261,7 @@ export function buildVariableHelixCurves(req: VariableHelixRequest): VariableHel
   const sign = req.handedness === 'left' ? -1 : 1;
   const startAngleRad = ((req.startAngleDeg ?? 0) * Math.PI) / 180;
   const totalAngleRad = 2 * Math.PI * req.turns;
-  const samplesPerTurn = Math.max(12, Math.min(64, req.samplesPerTurn ?? 24));
+  const samplesPerTurn = clamp(req.samplesPerTurn ?? 24, 12, 64);
   const totalSamples = Math.max(13, Math.ceil(req.turns * samplesPerTurn) + 1);
 
   // Precompute s_i, r(s_i), and exact integrated z(s_i) via Simpson quadrature
@@ -378,7 +379,7 @@ function sweepCross(a: PlainPoint, b: PlainPoint): PlainPoint {
 }
 
 function sweepDot(a: PlainPoint, b: PlainPoint): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return dot(a, b);
 }
 
 function sweepEvalTwistRad(law: SweepTwistLaw, s: number, ast: SafeExprAst | null): number {
@@ -403,7 +404,7 @@ function sweepBuildProfile2D(profile: SweepProfile2D): PlainPoint[] {
     if (!Number.isFinite(profile.radiusMM) || profile.radiusMM <= 0) {
       helixFail('Circular sweep profile radiusMM must be positive');
     }
-    const segs = Math.max(6, Math.min(64, profile.segments ?? 12));
+    const segs = clamp(profile.segments ?? 12, 6, 64);
     for (let i = 0; i < segs; i++) {
       const a = (2 * Math.PI * i) / segs;
       out.push([profile.radiusMM * Math.cos(a), profile.radiusMM * Math.sin(a), 0]);
@@ -454,7 +455,7 @@ function sweepTransportRmf(
   p: PlainPoint,
   T: PlainPoint,
 ): PlainPoint {
-  const v1: PlainPoint = [p[0] - prevP[0], p[1] - prevP[1], p[2] - prevP[2]];
+  const v1: PlainPoint = sub(p, prevP);
   const c1 = sweepDot(v1, v1);
   let rL = prevN;
   let tL = prevT;
@@ -464,7 +465,7 @@ function sweepTransportRmf(
     const k2 = (2 / c1) * sweepDot(v1, prevT);
     tL = [prevT[0] - k2 * v1[0], prevT[1] - k2 * v1[1], prevT[2] - k2 * v1[2]];
   }
-  const v2: PlainPoint = [T[0] - tL[0], T[1] - tL[1], T[2] - tL[2]];
+  const v2: PlainPoint = sub(T, tL);
   const c2 = sweepDot(v2, v2);
   let nextN = rL;
   if (c2 > 1e-18) {
@@ -575,9 +576,9 @@ function sweepGuideNormalAtPoint(
     const sv = d1.dv;
     const gu = su[0] * rx + su[1] * ry + su[2] * rz;
     const gv = sv[0] * rx + sv[1] * ry + sv[2] * rz;
-    const E = su[0] * su[0] + su[1] * su[1] + su[2] * su[2];
-    const F = su[0] * sv[0] + su[1] * sv[1] + su[2] * sv[2];
-    const G = sv[0] * sv[0] + sv[1] * sv[1] + sv[2] * sv[2];
+    const E = dot(su, su);
+    const F = dot(su, sv);
+    const G = dot(sv, sv);
     const damp = 1e-12 * Math.max(E + G, 1);
     const Ed = E + damp;
     const Gd = G + damp;
@@ -1146,8 +1147,8 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   const twistEndRad = sweepEvalTwistRad(req.twistLaw, 1, twistAst);
   const estTwistSpanDeg =
     (Math.max(Math.abs(twistEndRad - twistStartRad), Math.abs(twistMidRad - twistStartRad) * 2) * 180) / Math.PI;
-  const defaultStations = Math.max(20, Math.min(512, Math.ceil(estTwistSpanDeg / 15) + 4));
-  const stationCount = Math.max(4, Math.min(512, Math.round(req.stationCount ?? defaultStations)));
+  const defaultStations = clamp(Math.ceil(estTwistSpanDeg / 15) + 4, 20, 512);
+  const stationCount = clamp(Math.round(req.stationCount ?? defaultStations), 4, 512);
   const capped = req.capped !== false;
 
   const [t0, t1] = curveDomain(req.spineCurve);
@@ -1156,7 +1157,7 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   const pSpine0 = ev(t0);
   const pSpine1 = ev(t1);
   const isClosedSpine =
-    Math.hypot(pSpine1[0] - pSpine0[0], pSpine1[1] - pSpine0[1], pSpine1[2] - pSpine0[2]) <= 1e-6;
+    dist(pSpine1, pSpine0) <= 1e-6;
   const segCount = isClosedSpine ? stationCount : stationCount - 1;
 
   let closeShift = 0;
@@ -1198,15 +1199,15 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
     if (isClosedSpine && i === 0) {
       const pFwd = ev(t0 + dt);
       const pBwd = ev(t1 - dt);
-      const tFwd = sweepNormalize([pFwd[0] - p[0], pFwd[1] - p[1], pFwd[2] - p[2]]);
-      const tBwd = sweepNormalize([p[0] - pBwd[0], p[1] - pBwd[1], p[2] - pBwd[2]]);
+      const tFwd = sweepNormalize(sub(pFwd, p));
+      const tBwd = sweepNormalize(sub(p, pBwd));
       T = sweepDot(tFwd, tBwd) > 0.5
-        ? sweepNormalize([pFwd[0] - pBwd[0], pFwd[1] - pBwd[1], pFwd[2] - pBwd[2]])
+        ? sweepNormalize(sub(pFwd, pBwd))
         : tFwd;
     } else {
       const tp = ev(Math.min(t1, t + dt));
       const tm = ev(Math.max(t0, t - dt));
-      T = sweepNormalize([tp[0] - tm[0], tp[1] - tm[1], tp[2] - tm[2]]);
+      T = sweepNormalize(sub(tp, tm));
     }
     tangents.push(T);
     twistRads.push(sweepEvalTwistRad(req.twistLaw, s, twistAst));

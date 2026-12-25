@@ -19,7 +19,7 @@ import {
   type BrepCheckReport,
 } from '../brep/brep-core.js';
 import { sewSolid } from '../brep/sew-solid.js';
-import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, sub, addScaled, subScaled, clamp, neg, lerp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface SubdEdgeCrease {
@@ -126,7 +126,7 @@ function subdEdgeKey(a: number, b: number): string {
 }
 
 function subdLerp3(a: Point, b: Point, t: number): Point {
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  return lerp(a, b, t);
 }
 
 function subdUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
@@ -137,7 +137,7 @@ function subdUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
 
 function subdClampSharpness(s: number): number {
   if (!Number.isFinite(s)) return 0;
-  return Math.max(0, Math.min(1, s));
+  return clamp(s, 0, 1);
 }
 
 function normalizeSubdCage(cage: SubdControlCageInput): SubdControlCage {
@@ -628,14 +628,14 @@ function subdBuildCanonicalEdgeCubic(
   const isBoundary = (topo.edgeKeyToFaces.get(key)?.length ?? 0) < 2;
   const sharpness = isBoundary ? 1 : (topo.edgeKeyToSharpness.get(key) ?? 0);
 
-  const projA = sub(chord, scale(la.normal, dot(chord, la.normal)));
-  const projB = sub(scale(chord, -1), scale(lb.normal, dot(scale(chord, -1), lb.normal)));
+  const projA = subScaled(chord, la.normal, dot(chord, la.normal));
+  const projB = subScaled(neg(chord), lb.normal, dot(neg(chord), lb.normal));
 
   const smoothDirA = subdUnitSafe(projA, subdUnitSafe(chord));
-  const smoothDirB = subdUnitSafe(projB, subdUnitSafe(scale(chord, -1)));
+  const smoothDirB = subdUnitSafe(projB, subdUnitSafe(neg(chord)));
 
   const sharpDirA = subdUnitSafe(chord);
-  const sharpDirB = subdUnitSafe(scale(chord, -1));
+  const sharpDirB = subdUnitSafe(neg(chord));
 
   const wA = la.isCornerVertex ? 1 : sharpness;
   const wB = lb.isCornerVertex ? 1 : sharpness;
@@ -644,8 +644,8 @@ function subdBuildCanonicalEdgeCubic(
   const dirB = subdUnitSafe(subdLerp3(smoothDirB, sharpDirB, wB), sharpDirB);
 
   const handleLen = chordLen / 3;
-  const p1 = add(p0, scale(dirA, handleLen));
-  const p2 = add(p3, scale(dirB, handleLen));
+  const p1 = addScaled(p0, dirA, handleLen);
+  const p2 = addScaled(p3, dirB, handleLen);
   return [p0, p1, p2, p3];
 }
 

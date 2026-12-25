@@ -19,6 +19,8 @@ import type { Brep } from './brep-core.js';
 import type { PrismaticSolid } from './prismatic-solid.js';
 import type { Point } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { len, add, dot } from '../core/vec3.js';
 
 /**
  * A body's mass properties in MMGS (R7.3b, api-conventions §2): `volume` mm³, `mass` g, `centroid` mm, `inertia` g·mm²
@@ -196,7 +198,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
     if (!local || local.origin[0] === 0 && local.origin[1] === 0 && local.origin[2] === 0) return solidMassFromIntegrals(poly, density, 'planar-exact');
     const props = solidMassFromIntegrals(local.integrals, density, 'planar-exact');
     // The tensor is already centroidal. Restore only the centroid, without rebuilding large world raw moments.
-    return { ...props, centroid: [props.centroid[0] + local.origin[0], props.centroid[1] + local.origin[1], props.centroid[2] + local.origin[2]] };
+    return { ...props, centroid: add(props.centroid, local.origin) };
   }
   const curved = brep.faces.some(f => f.surface.kind === 'surface' && !planar(f.surface));
   const q = options.quadratureSegments ?? 8;
@@ -207,14 +209,14 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
       const props = solidMassFromIntegrals(Q.integrals, density, 'quadrature');
       if (!Q.origin) return props;
       // Inertia is about the centroid: translate only the centroid, never reconstruct large world raw moments.
-      return { ...props, centroid: [props.centroid[0] + Q.origin[0], props.centroid[1] + Q.origin[1], props.centroid[2] + Q.origin[2]] };
+      return { ...props, centroid: add(props.centroid, Q.origin) };
     }
   }
   const segments = curved ? options.segmentsPerQuarter ?? 64 : 1, M = meshIntegrals(brep, segments);
   const translateCentroid = (props: MassProperties, origin: Point): MassProperties =>
     origin[0] === 0 && origin[1] === 0 && origin[2] === 0
       ? props
-      : { ...props, centroid: [props.centroid[0] + origin[0], props.centroid[1] + origin[1], props.centroid[2] + origin[2]] };
+      : { ...props, centroid: add(props.centroid, origin) };
   if (!curved) return translateCentroid(solidMassFromIntegrals(M.integrals, density, 'planar-exact'), M.origin);
   // (Not silently: the chord error is the mesh's, and it is stated — the volume's change from half the segments, some
   // three times its error as the error falls with the square of the step. L4 fuzz 171, D200.)
@@ -262,7 +264,7 @@ export function combineMassProperties(parts: readonly { readonly props: MassProp
   const M = world.reduce((a, w) => a + w.m, 0), V = world.reduce((a, w) => a + w.v, 0);
   const C = [0, 1, 2].map(k => world.reduce((a, w) => a + w.m * w.centroid[k], 0) / M) as Point;
   const I = [0, 1, 2].map(i => [0, 1, 2].map(j => world.reduce((a, w) => {
-    const d = [0, 1, 2].map(k => w.centroid[k] - C[k]), dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    const d = [0, 1, 2].map(k => w.centroid[k] - C[k]), dd = dot(d, d);
     return a + w.I[i][j] + w.m * ((i === j ? dd : 0) - d[i] * d[j]);
   }, 0))) as [[number, number, number], [number, number, number], [number, number, number]];
   return { volume: V, mass: M, centroid: C, inertia: I, method: 'closed-form', siInertia: unsupportedSIInertia('combined') };
@@ -289,7 +291,7 @@ export function polyhedralIntegrals(brep: Brep): readonly number[] | null {
 }
 function polyhedralOf(brep: Brep): readonly number[] | null {
   if (!brep.faces.length) return null;
-  const loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c])), edges = new Map(brep.edges.map(e => [e.id, e]));
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
   // The centre: the middle of the vertices' and facet patches' box, for well-conditioned products.
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const v of brep.vertices) for (let k = 0; k < 3; k++) { if (v.point[k] < lo[k]) lo[k] = v.point[k]; if (v.point[k] > hi[k]) hi[k] = v.point[k]; }
@@ -504,7 +506,7 @@ function computeFastSignedVolume(brep: Brep): number | null {
     if (analytic.kind === 'cylinder') {
       const R = analytic.radius;
       if (!(R > 0)) return null;
-      const al = Math.hypot(analytic.axis[0], analytic.axis[1], analytic.axis[2]);
+      const al = len(analytic.axis);
       if (!(al > 0)) return null;
       const ax = analytic.axis[0] / al, ay = analytic.axis[1] / al, az = analytic.axis[2] / al;
       const ox = analytic.origin[0], oy = analytic.origin[1], oz = analytic.origin[2];
@@ -568,7 +570,7 @@ function computeFastSignedVolume(brep: Brep): number | null {
     if (analytic.kind === 'cone') {
       const tanA = Math.tan(analytic.halfAngle);
       if (!(tanA > 1e-9 && Number.isFinite(tanA))) return null;
-      const al = Math.hypot(analytic.axis[0], analytic.axis[1], analytic.axis[2]);
+      const al = len(analytic.axis);
       if (!(al > 0)) return null;
       const ax = analytic.axis[0] / al, ay = analytic.axis[1] / al, az = analytic.axis[2] / al;
       const apexShift = analytic.radius / tanA;

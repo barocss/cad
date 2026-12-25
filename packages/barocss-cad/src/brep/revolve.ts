@@ -21,8 +21,9 @@ import {
   splitNurbs2ToMaxPoles,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { unsupportedSIInertia, type NativeSIInertiaResult } from './mass-si.js';
-import { add, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, dot, scale, sub, unit, addScaled, clamp, dir3, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface RevolveInput {
   readonly id?: string;
@@ -80,7 +81,7 @@ function revolveSingleHollow(input: RevolveInput, clearance?: SweepClearance, pr
   }, clearance));
   const reverse = (sense: 'forward' | 'reversed'): 'forward' | 'reversed' => sense === 'forward' ? 'reversed' : 'forward';
   const faceInputs = (b: Brep, inward: boolean): BrepFaceInput[] => {
-    const loops = new Map(b.loops.map(l => [l.id, l])), coedges = new Map(b.coedges.map(c => [c.id, c]));
+    const loops = indexById(b.loops), coedges = indexById(b.coedges);
     return b.faces.map(f => ({ id: f.id, name: f.name, surface: f.surface, sense: inward ? reverse(f.sense) : f.sense,
       ...(f.analytic ? { analytic: inward ? flipAnalyticDescriptor(f.analytic) : f.analytic } : {}),
       loops: f.loops.map(lid => {
@@ -293,9 +294,9 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
   // Two walls meeting on the axis at one vertex pinch a full turn to a point (not a manifold solid).
   if (full) loop.forEach((_, v) => { if (pole[v] && !axial[v] && !axial[(v + n - 1) % n]) throw new BrepError('GEOMETRY', 'revolve: the profile meets the axis at a single vertex between two walls (the solid would pinch to a point there)'); });
   // Keep ρ positive: flip s (and so the turning direction stays towards +Z by flipping d as well).
-  const S: Point = side > 0 ? s : scale(s, -1), D: Point = side > 0 ? d : scale(d, -1);
+  const S: Point = side > 0 ? s : neg(s), D: Point = side > 0 ? d : neg(d);
   const toHR = (p: readonly number[]): XY => { const q = sub(p3(p), A0); return [dot(q, D), dot(q, S)]; };
-  const at = (h: number, rho: number, phi: number): Point => add(add(A0, scale(D, h)), add(scale(S, rho * Math.cos(phi)), scale(z, rho * Math.sin(phi))));
+  const at = (h: number, rho: number, phi: number): Point => add(addScaled(A0, D, h), addScaled(scale(S, rho * Math.cos(phi)), z, rho * Math.sin(phi)));
   const stations = full
     ? [startPhi, startPhi + Math.PI, startPhi + 2 * Math.PI]
     : alpha <= Math.PI
@@ -319,11 +320,11 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
   for (let k = 0; k < parts; k++) for (let v = 0; v < n; v++) {
     if (pole[v]) continue;
     const [h, r] = toHR([loop[v].start[0], loop[v].start[1], 0]), arc = unitArc(stations[k + 1] - stations[k]), c0 = Math.cos(stations[k]), s0 = Math.sin(stations[k]);
-    const cps = arc.pts.map(([x, y]): Point => { const X = x * c0 - y * s0, Y = x * s0 + y * c0; return add(add(A0, scale(D, h)), add(scale(S, r * X), scale(z, r * Y))); });
+    const cps = arc.pts.map(([x, y]): Point => { const X = x * c0 - y * s0, Y = x * s0 + y * c0; return add(addScaled(A0, D, h), addScaled(scale(S, r * X), z, r * Y)); });
     edges.push({ id: aid(k, v), curve: { kind: 'curve', id: aid(k, v), degree: 2, knots: arc.knots, controlPoints: cps, weights: arc.w }, vertices: [vid(k, v), vid(k + 1, v)] });
   }
   // Every edge starts and ends exactly on its vertices (rotations computed two ways differ in the last bits).
-  const pointOf = new Map(vertices.map(v => [v.id, v.point]));
+  const pointOf = indexFieldById(vertices, 'point');
   for (const e of edges) { const cp = e.curve.controlPoints as Point[]; cp[0] = pointOf.get(e.vertices[0])!; cp[cp.length - 1] = pointOf.get(e.vertices[1])!; }
 
   // Faces: the wall of every profile segment over every part, and the end caps of a partial turn.
@@ -336,29 +337,29 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
   loop.forEach((seg, i) => {
     if (axial[i]) return;
     const c = profileCurves[i], [t0, t1] = curveDomain(c), mid = evaluateCurve(c, (t0 + t1) / 2), ahead = evaluateCurve(c, (t0 + t1) / 2 + (t1 - t0) * 1e-4);
-    const tan = unit(sub(ahead, mid)), right: Point = [tan[1], -tan[0], 0]; // outward in the sketch plane (material on the left)
+    const tan = dir3(ahead, mid), right: Point = [tan[1], -tan[0], 0]; // outward in the sketch plane (material on the left)
     const [nh, nr] = [dot(right, D), dot(right, S)], [h0, r0] = toHR(seg.start), [h1, r1] = toHR(seg.end);
     const isPlanarAnnulus = seg.kind === 'line' && Math.abs(h1 - h0) <= 1e-8 * Math.max(1, Math.abs(h0), Math.abs(h1), Math.abs(r1 - r0));
     const hAnnulus = 0.5 * (h0 + h1);
     let wallAnalytic: AnalyticSurfaceDescriptor | undefined;
     if (seg.kind === 'line') {
       if (isPlanarAnnulus) {
-        wallAnalytic = analyticPlane(add(A0, scale(D, hAnnulus)), scale(D, nh >= 0 ? 1 : -1));
+        wallAnalytic = analyticPlane(addScaled(A0, D, hAnnulus), scale(D, nh >= 0 ? 1 : -1));
       } else if (Math.abs(r1 - r0) <= 1e-8 * Math.max(1, r0, r1, Math.abs(h1 - h0))) {
         const radius = (r0 + r1) / 2;
         if (radius > 0) wallAnalytic = analyticCylinder(A0, D, radius, nr >= 0 ? 1 : -1);
       } else {
         const dh = h1 - h0, dr = r1 - r0, halfAngle = Math.atan2(Math.abs(dr), Math.abs(dh));
         if (halfAngle > 0 && halfAngle < Math.PI / 2) {
-          const incAxis = dr * dh > 0 ? D : scale(D, -1);
-          const minH = r0 <= r1 ? h0 : h1, minR = Math.max(0, Math.min(r0, r1));
-          wallAnalytic = analyticCone(add(A0, scale(D, minH)), incAxis, minR, halfAngle, nr >= 0 ? 1 : -1);
+          const incAxis = dr * dh > 0 ? D : neg(D);
+          const minH = r0 <= r1 ? h0 : h1, minR = clamp(r1, 0, r0);
+          wallAnalytic = analyticCone(addScaled(A0, D, minH), incAxis, minR, halfAngle, nr >= 0 ? 1 : -1);
         }
       }
     } else if (seg.kind === 'arc') {
       const [hc, rc] = toHR(seg.center), [hm, rm] = toHR(mid);
       const outSign: 1 | -1 = (hm - hc) * nh + (rm - rc) * nr >= 0 ? 1 : -1;
-      const center = add(A0, scale(D, hc));
+      const center = addScaled(A0, D, hc);
       if (Math.abs(rc) <= 1e-9 * Math.max(1, seg.radius)) wallAnalytic = analyticSphere(center, seg.radius, outSign);
       else if (rc > 0) wallAnalytic = analyticTorus(center, D, rc, seg.radius, outSign);
     }
@@ -366,11 +367,11 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
       const phi0 = stations[k], phi1 = stations[k + 1];
       let surface: Surface;
       const arc = unitArc(phi1 - phi0), c0 = Math.cos(phi0), s0 = Math.sin(phi0);
-      const ring = (h: number, r: number) => arc.pts.map(([x, y]): Point => { const X = x * c0 - y * s0, Y = x * s0 + y * c0; return add(add(A0, scale(D, h)), add(scale(S, r * X), scale(z, r * Y))); });
+      const ring = (h: number, r: number) => arc.pts.map(([x, y]): Point => { const X = x * c0 - y * s0, Y = x * s0 + y * c0; return add(addScaled(A0, D, h), addScaled(scale(S, r * X), z, r * Y)); });
       if (isPlanarAnnulus) {
         // Across the axis: a planar annulus sector, as a bilinear patch over its bounds in its plane.
-        const rmax = Math.max(r0, r1) / Math.cos(Math.min(Math.PI / 2, phi1 - phi0) / 2) * 1.01, centre = add(A0, scale(D, hAnnulus));
-        const e1 = S, e2 = z, p = (a: number, b: number): Point => add(centre, add(scale(e1, a), scale(e2, b)));
+        const rmax = Math.max(r0, r1) / Math.cos(Math.min(Math.PI / 2, phi1 - phi0) / 2) * 1.01, centre = addScaled(A0, D, hAnnulus);
+        const e1 = S, e2 = z, p = (a: number, b: number): Point => add(centre, addScaled(scale(e1, a), e2, b));
         surface = { kind: 'surface', id: `${id}_f${i}_${k}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(-rmax, -rmax), p(-rmax, rmax)], [p(rmax, -rmax), p(rmax, rmax)]], weights: [[1, 1], [1, 1]] };
       } else {
         // U around the axis (the arc), V along the profile segment; weights multiply.
@@ -386,11 +387,11 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
     }
   });
   if (!full) for (const [k, name] of [[0, 'start'], [parts, 'end']] as const) {
-    const phi = stations[k], radial = add(scale(S, Math.cos(phi)), scale(z, Math.sin(phi))), outward = k === 0 ? scale(add(scale(S, -Math.sin(phi)), scale(z, Math.cos(phi))), -1) : add(scale(S, -Math.sin(phi)), scale(z, Math.cos(phi)));
+    const phi = stations[k], radial = addScaled(scale(S, Math.cos(phi)), z, Math.sin(phi)), outward = k === 0 ? neg(addScaled(scale(S, -Math.sin(phi)), z, Math.cos(phi))) : addScaled(scale(S, -Math.sin(phi)), z, Math.cos(phi));
     const capPts: readonly XY[] = loop.flatMap(sg => sg.kind === 'nurbs' ? sg.controlPoints : [sg.start]);
     const hs = capPts.map(pt => toHR(pt)[0]), rs = capPts.map(pt => toHR(pt)[1]), pad = 1 + Math.max(...rs);
     const [ha, hb] = [Math.min(...hs) - pad, Math.max(...hs) + pad], [ra, rb] = [0, Math.max(...rs) + pad];
-    const p = (h: number, r: number): Point => add(add(A0, scale(D, h)), scale(radial, r));
+    const p = (h: number, r: number): Point => addScaled(add(A0, scale(D, h)), radial, r);
     const surface: Surface = { kind: 'surface', id: `${id}_${name}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(ha, ra), p(ha, rb)], [p(hb, ra), p(hb, rb)]], weights: [[1, 1], [1, 1]] };
     // End-cap surface has ∂P/∂u × ∂P/∂v = D × radial = +T_phi(φ).
     const uses = k === 0
@@ -407,7 +408,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
 /** Name each edge from its current face owners in native revolve order. */
 export function nameRevolvedEdges(brep: Brep): Brep {
   const faceName = new Map(brep.faces.map(face => [face.id, face.name!]));
-  const loopFace = new Map(brep.loops.map(loop => [loop.id, loop.face]));
+  const loopFace = indexFieldById(brep.loops, 'face');
   const owners = new Map<string, string[]>();
   for (const use of brep.coedges) {
     const names = owners.get(use.edge) ?? [];
@@ -447,7 +448,7 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
     const [a, b] = nurbs2Domain(sg);
     return evaluateNurbs2(sg, 0.5 * (a + b));
   }).map(([x, y]) => hrOf(x, y)[1]).find(r => Math.abs(r) > 1e-9) ?? 1;
-  if (off < 0) { D = scale(D, -1); S = scale(S, -1); }
+  if (off < 0) { D = neg(D); S = neg(S); }
   // ∫∫ hᵐ ρᵏ dA = ∮ hᵐ⁺¹ ρᵏ / (m + 1) dρ (the profile runs counter-clockwise in x, y; in (h, ρ) the
   // orientation is the same when (D, S) is right-handed in the plane, which it is: S = D rotated +90°).
   const GL = [[0.0198550717512319, 0.0506142681451881], [0.1016667612931866, 0.1111905172266872], [0.2372337950418355, 0.1568533229389436], [0.4082826787521751, 0.1813418916891810], [0.5917173212478249, 0.1813418916891810], [0.7627662049581645, 0.1568533229389436], [0.8983332387068134, 0.1111905172266872], [0.9801449282487681, 0.0506142681451881]];
@@ -497,6 +498,6 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
   // Local inertia tensor (products stored as −∫xy dm), rotated to world: columns D, S, Z.
   const L = [[k * (aa + bb), -k * ha, -k * hb], [-k * ha, k * (hh + bb), -k * ab], [-k * hb, -k * ab, k * (hh + aa)]], R = [D, S, Z];
   const world = [0, 1, 2].map(i => [0, 1, 2].map(j => { let v = 0; for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) v += R[p][i] * L[p][q] * R[q][j]; return v; })) as [[number, number, number], [number, number, number], [number, number, number]];
-  const centroid = add(add(A0, scale(D, ch)), add(scale(S, ca), scale(Z, cb)));
+  const centroid = add(addScaled(A0, D, ch), addScaled(scale(S, ca), Z, cb));
   return { volume: V, mass: density * V * 1e-3, centroid, inertia: world, method: 'closed-form', siInertia: unsupportedSIInertia('revolved') };
 }

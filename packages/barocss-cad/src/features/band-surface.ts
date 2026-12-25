@@ -9,8 +9,9 @@ import { KernelError } from '../core/barocss-error.js';
 import { isFacetFace, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { bandSheetBrep } from '../brep/band-sheet.js';
 import { buildAlignedRationalRuledSurface, SectionKnotAlignmentError } from './section-knot-alignment.js';
-import { cross, dist, dot, len, sub } from '../core/vec3.js';
+import { cross, dist, dot, len, sub, dotSub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 /** A band's report (the output's `band`): what was joined, how exactly, and the measured distance of the patches' boundary from the source edges. */
 export interface CadBandReport {
@@ -208,7 +209,7 @@ function nearestOn(c: Piece, p: Point): { s: number; distance: number } {
   let index = 0;
   for (let i = 0; i < ss.length; i++) { const d = dist(pointAt(c, ss[i]), p); if (d < best) { best = d; at = ss[i]; index = i; } }
   let a = ss[Math.max(0, index - 1)], b = ss[Math.min(ss.length - 1, index + 1)];
-  const g = (s: number) => { const e = pointAndTangent(c, s); return dot(sub(e.point, p), e.d); };
+  const g = (s: number) => { const e = pointAndTangent(c, s); return dotSub(e.point, p, e.d); };
   if (g(a) < 0 && g(b) > 0) {
     for (let it = 0; it < 80; it++) { const m = (a + b) / 2; if (g(m) > 0) b = m; else a = m; }
     at = (a + b) / 2; best = dist(pointAt(c, at), p);
@@ -243,7 +244,7 @@ function piecesOf(side: BandSideInput, label: string): BrepEdge[] {
 }
 /** One chain through shared vertices, the first piece run forward (and the chain from there); refused with where it branches or breaks. */
 function chainOf(edges: readonly BrepEdge[], side: BandSideInput, label: string): Chain {
-  const point = new Map(side.brep.vertices.map(v => [v.id, v.point])), where = (v: string) => fmt(point.get(v) ?? []);
+  const point = indexFieldById(side.brep.vertices, 'point'), where = (v: string) => fmt(point.get(v) ?? []);
   const incidence = new Map<string, { i: number; end: 0 | 1 }[]>();
   edges.forEach((e, i) => { for (const end of [0, 1] as const) { const list = incidence.get(e.vertices[end]); if (list) list.push({ i, end }); else incidence.set(e.vertices[end], [{ i, end }]); } });
   for (const [v, list] of incidence) if (list.length > 2) refuse('SELECTION', 'BAND_CHAIN', `band side ${label}: the edges branch at ${where(v)}`);

@@ -3,7 +3,7 @@
 // refined onto both surfaces and traced both ways along n₁ × n₂ (predictor step, corrector: Newton on
 // the two surfaces and the plane normal to the curve through the predicted point) until it leaves a
 // box or closes on itself. The result is a list of point chains (with tangents) on both surfaces.
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, len2 } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -162,7 +162,7 @@ function findBoxExcursion(
     const p0 = pi === 0 ? prev.pa : prev.pb;
     const p1 = pi === 0 ? next.pa : next.pb;
     if (!inside(P, p1)) continue;
-    const stepUv = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const stepUv = dist2(p1, p0);
     const [[u0, v0], [u1, v1]] = P.box;
     const nearU = Math.min(p0[0], p1[0]) - u0 < stepUv || u1 - Math.max(p0[0], p1[0]) < stepUv;
     const nearV = Math.min(p0[1], p1[1]) - v0 < stepUv || v1 - Math.max(p0[1], p1[1]) < stepUv;
@@ -211,7 +211,7 @@ function findBoxExcursion(
       const paSeed: XY = [prev.pa[0] + sStar * (next.pa[0] - prev.pa[0]), prev.pa[1] + sStar * (next.pa[1] - prev.pa[1])];
       const pbSeed: XY = [prev.pb[0] + sStar * (next.pb[0] - prev.pb[0]), prev.pb[1] + sStar * (next.pb[1] - prev.pb[1])];
       const mid = onBoth(A, B, project(A, guessStar, paSeed, s), project(B, guessStar, pbSeed, s), s, { o: guessStar, n: tanNorm });
-      if (mid && withinTolerance(mid) && !strictlyInside(mid) && dot(sub(mid.x, prev.x), t0) > 0) {
+      if (mid && withinTolerance(mid) && !strictlyInside(mid) && dotSub(mid.x, prev.x, t0) > 0) {
         bestS = sStar;
         bestHit = mid;
       }
@@ -271,7 +271,7 @@ function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, s: MarchScratch, plane?: { o
     // Minimum-norm least squares: solve (J Jᵀ) y = rhs, step = Jᵀ y.
     for (let i = 0; i < m; i++) {
       const r = rows[i], row = JJ[i];
-      for (let k = 0; k < m; k++) { const q = rows[k]; row[k] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]; }
+      for (let k = 0; k < m; k++) { const q = rows[k]; row[k] = dot(r, q) + r[3] * q[3]; }
       rhs[i] = r[4];
     }
     if (!solveInto(JJ, rhs, sol, m)) return null;
@@ -282,7 +282,7 @@ function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, s: MarchScratch, plane?: { o
   }
   const paRes: XY = [pa0, pa1], pbRes: XY = [pb0, pb1];
   const xa = A.at(paRes), xb = B.at(pbRes);
-  return { pa: paRes, pb: pbRes, x: [(xa[0] + xb[0]) * 0.5, (xa[1] + xb[1]) * 0.5, (xa[2] + xb[2]) * 0.5] };
+  return { pa: paRes, pb: pbRes, x: midpoint3(xa, xb) };
 }
 function solveInto(M: Float64Array[], b: Float64Array, x: Float64Array, n: number): boolean {
   for (let c = 0; c < n; c++) {
@@ -485,13 +485,13 @@ function tangentAtEndpoint(
   const cEnd = cross(nAE, nBE);
   if (len(cEnd) > crossFloor) {
     const u = unit(cEnd);
-    return dot(u, fallbackDir) >= 0 ? u : scale(u, -1);
+    return dot(u, fallbackDir) >= 0 ? u : neg(u);
   }
-  const nAvg = add(nAE, scale(nBE, dot(nAE, nBE) >= 0 ? 1 : -1));
+  const nAvg = addScaled(nAE, nBE, dot(nAE, nBE) >= 0 ? 1 : -1);
   const nLen = len(nAvg);
   if (nLen > 1e-12) {
     const nU = scale(nAvg, 1 / nLen);
-    const tProj = sub(fallbackDir, scale(nU, dot(fallbackDir, nU)));
+    const tProj = subScaled(fallbackDir, nU, dot(fallbackDir, nU));
     if (len(tProj) > 1e-12) return unit(tProj);
   }
   return fallbackDir;
@@ -517,7 +517,7 @@ function finishTangentBoundary(
   // Higher-order (G2) osculation makes |nA x nB| = O(s^2) drop below 1e-4 up to ~1.5h ahead of the true corner,
   // while bounding lookahead near one step avoids jumping across padded tangent quadric seams.
   const maxFinishDist = Math.max(1.5 * h, 25 * tol);
-  const epsStep = Math.max(1e-6, Math.min(0.05 * h, 0.05));
+  const epsStep = clamp(0.05 * h, 1e-6, 0.05);
   // Rank 3: exact sd/phi/bound root crossing; Rank 2: tangent wall hit on the predicted ray.
   let best: { pa: XY; pb: XY; x: Point; dist: number; rank: number } | null = null;
   const evalWall = (
@@ -536,13 +536,13 @@ function finishTangentBoundary(
     const q3 = Q.at(uvQ);
     const nQ = normalOf(Q, uvQ, scratch);
     const nP = normalOf(P, uvP, scratch);
-    const sd = dot(sub(p3, q3), nQ);
+    const sd = dotSub(p3, q3, nQ);
     const span = sMax - sMin;
     const ds = Math.max(1e-7 * Math.max(1, span), 1e-6 * span);
     const sLo = Math.max(sMin, s - ds), sHi = Math.min(sMax, s + ds);
     const dVec = sub(P.at(axis === 0 ? [edge, sHi] : [sHi, edge]), P.at(axis === 0 ? [edge, sLo] : [sLo, edge]));
     const dLen = len(dVec);
-    const phi = dLen > 1e-12 ? dot(sub(scale(nQ, align), nP), scale(dVec, 1 / dLen)) : 0;
+    const phi = dLen > 1e-12 ? dotSub(scale(nQ, align), nP, scale(dVec, 1 / dLen)) : 0;
     const inQ = inside(Q, uvQ, 1e-9);
     return { uvP, uvQ, p3, q3, sd, phi, inQ };
   };
@@ -560,9 +560,9 @@ function finishTangentBoundary(
     }
   };
   for (const [P, Q, p, q] of [[A, B, pa, pb], [B, A, pb, pa]] as const) {
-    const pProbe = project(P, add(x, scale(t, epsStep)), p, scratch);
+    const pProbe = project(P, addScaled(x, t, epsStep), p, scratch);
     const rates: XY = [(pProbe[0] - p[0]) / epsStep, (pProbe[1] - p[1]) / epsStep];
-    const uvSpeed = Math.hypot(rates[0], rates[1]);
+    const uvSpeed = len2(rates);
     for (const axis of [0, 1] as const) {
       const rate = rates[axis], sRate = rates[1 - axis];
       // Skip walls the curve runs nearly parallel to (e.g. a tangent spline grazing its own seam);
@@ -576,7 +576,7 @@ function finishTangentBoundary(
         if (Math.abs(delta) > 1e-9 && delta * rate <= 0) continue;
         const sEst = Math.abs(rate) > 1e-12 ? Math.max(0, delta / rate) : (Math.abs(delta) <= tol ? 0 : Infinity);
         if (!(sEst <= 2 * maxFinishDist)) continue;
-        const sPred = Math.max(sMin, Math.min(sMax, p[1 - axis] + sRate * sEst));
+        const sPred = clamp(p[1 - axis] + sRate * sEst, sMin, sMax);
         const hw = Math.min(span, Math.max(2 * sEst * (Math.abs(sRate) + 0.5) + Math.min(0.05 * span, 2 * tol), 1e-3 * span));
         const a = Math.max(sMin, sPred - hw), b = Math.min(sMax, sPred + hw);
         if (!(b > a)) continue;
@@ -699,7 +699,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   const strictlyInside = (r: Hit) => inside(A, r.pa) && inside(B, r.pb);
   // Recovery samples must satisfy the same prediction plane as well as both surfaces.
   const onPredictionPlane = (r: Hit, o: Point, n: Point) => [A.at(r.pa), B.at(r.pb), r.x].every(p => {
-    const residual = dot(sub(p, o), n);
+    const residual = dotSub(p, o, n);
     return Number.isFinite(residual) && Math.abs(residual) <= tol;
   });
   // Narrow only a valid inside/outside bracket; a failed correction is never an outside sample.
@@ -708,7 +708,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     let lo = 0, hi = 1, last = start;
     for (let it = 0; it < 40; it++) {
       spend();
-      const m = (lo + hi) / 2, g = add(start.x, scale(sub(outside.x, start.x), m)), r = onBoth(A, B, project(A, g, start.pa, scratch), project(B, g, start.pb, scratch), scratch, { o: g, n: t });
+      const m = (lo + hi) / 2, g = addScaled(start.x, sub(outside.x, start.x), m), r = onBoth(A, B, project(A, g, start.pa, scratch), project(B, g, start.pb, scratch), scratch, { o: g, n: t });
       // A correction that fails is not taken as a point, inside or outside: the end is sought short of it, between the
       // last inside point and it. (Before a cone's apex or a ball's pole — on a domain's side, the normal undefined —
       // corrections fail within a few 1e-6 of it; the end lands there and D208/D269 carry the curve on to the point.)
@@ -734,7 +734,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       // Clamp projected UV to Q.box so flat G2 osculation zones do not score zero outside Q's domain.
       const clampedDist = (w: number): number => {
         const xw = P.at(pt(w)), qp = project(Q, xw, q0, scratch);
-        return len(sub(xw, Q.at([Math.max(Q.box[0][0], Math.min(Q.box[1][0], qp[0])), Math.max(Q.box[0][1], Math.min(Q.box[1][1], qp[1]))])));
+        return len(sub(xw, Q.at([clamp(qp[0], Q.box[0][0], Q.box[1][0]), clamp(qp[1], Q.box[0][1], Q.box[1][1])])));
       };
       let c = b - g * (b - a), e = a + g * (b - a), fc = clampedDist(c), fe = clampedDist(e);
       for (let it = 0; it < 80 && b - a > 1e-15 * (1 + Math.abs(a)); it++) {
@@ -778,8 +778,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     const minTravel = 1e-6;
     if (!(grazeTol > 0)) return null;
     const clampUV = (P: Patch, q: XY): XY => [
-      Math.max(P.box[0][0], Math.min(P.box[1][0], q[0])),
-      Math.max(P.box[0][1], Math.min(P.box[1][1], q[1])),
+      clamp(q[0], P.box[0][0], P.box[1][0]),
+      clamp(q[1], P.box[0][1], P.box[1][1]),
     ];
     const fitsBox = (r: Hit, sAu0: number, sAu1: number, sAv0: number, sAv1: number, sBu0: number, sBu1: number, sBv0: number, sBv1: number): boolean => {
       const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
@@ -800,9 +800,9 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         let advanced: Hit | null = null;
         for (let tries = 0, step = h; tries < 6 && !advanced; tries++, step /= 2) {
           spend();
-          const guess = add(cur.x, scale(tDir, step));
+          const guess = addScaled(cur.x, tDir, step);
           const r = onBoth(A, B, project(A, guess, cur.pa, scratch), project(B, guess, cur.pb, scratch), scratch, { o: guess, n: tDir });
-          if (r && withinTolerance(r) && len(sub(r.x, guess)) < step && dot(sub(r.x, cur.x), tDir) > 0) advanced = r;
+          if (r && withinTolerance(r) && len(sub(r.x, guess)) < step && dotSub(r.x, cur.x, tDir) > 0) advanced = r;
         }
         if (!advanced) break;
         farOut = advanced;
@@ -818,7 +818,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       for (let it = 0; it < 40; it++) {
         spend();
         const m = 0.5 * (lo + hi);
-        const g = add(aHit.x, scale(sub(bHit.x, aHit.x), m));
+        const g = addScaled(aHit.x, sub(bHit.x, aHit.x), m);
         const r = onBoth(A, B, project(A, g, best.pa, scratch), project(B, g, best.pb, scratch), scratch, { o: g, n: tDir });
         if (!r || !withinTolerance(r)) { hi = m; continue; }
         if (fitsBox(r, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1)) { lo = m; best = r; }
@@ -830,7 +830,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     if (len(sub(pass1.hit.x, last.x)) <= minTravel) return null;
     // Refine at exact zero slack on any transverse bound that stays strictly inside at the midpoint of [last, pass1].
     const mMid = 0.5 * pass1.m;
-    const gMid = add(last.x, scale(sub(farOut.x, last.x), mMid));
+    const gMid = addScaled(last.x, sub(farOut.x, last.x), mMid);
     const midHit = onBoth(A, B, project(A, gMid, last.pa, scratch), project(B, gMid, last.pb, scratch), scratch, { o: gMid, n: tDir });
     let refined = pass1.hit;
     if (midHit && withinTolerance(midHit)) {
@@ -1184,7 +1184,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         if (!q) return false;
         const dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
         const dd = dx * dx + dy * dy + dz * dz;
-        const t = dd > 0 ? Math.max(0, Math.min(1, ((xx - px) * dx + (xy - py) * dy + (xz - pz) * dz) / dd)) : 0;
+        const t = dd > 0 ? clamp(((xx - px) * dx + (xy - py) * dy + (xz - pz) * dz) / dd, 0, 1) : 0;
         return Math.hypot(px + dx * t - xx, py + dy * t - xy, pz + dz * t - xz) <= r;
       })) return true;
     }
@@ -1230,8 +1230,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         let sideTailOnCurve = false;
         for (let tries = 0, step = h; tries < 14 && (tries < 6 || step >= minSubStep); tries++, step /= 2) {
           spend();
-          const guess = add(seed.x, scale(t, step)), r = onBoth(A, B, project(A, guess, seed.pa, scratch), project(B, guess, seed.pb, scratch), scratch, { o: guess, n: t });
-          const onCurve = !!r && withinTolerance(r) && onPredictionPlane(r, guess, t) && len(sub(r.x, guess)) < step && dot(sub(r.x, seed.x), t) > 0;
+          const guess = addScaled(seed.x, t, step), r = onBoth(A, B, project(A, guess, seed.pa, scratch), project(B, guess, seed.pb, scratch), scratch, { o: guess, n: t });
+          const onCurve = !!r && withinTolerance(r) && onPredictionPlane(r, guess, t) && len(sub(r.x, guess)) < step && dotSub(r.x, seed.x, t) > 0;
           if (onCurve && strictlyInside(r)) { recovered = boundary(r, seed, t, true); break; }
           sideTailOnCurve = onCurve;
         }
@@ -1280,7 +1280,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // end of a slender loop — a spring's ground plane along its wire — the tangent turns as far between two steps and
         // goes on. L4 fuzz 110, D238.)
         let sign = dir, t = scale(unit(c), sign);
-        if (pts.length > 1 && dot(t, tans[tans.length - 1]) < 0 && len(sub(add(x, scale(t, h)), pts[pts.length - 2])) < 0.5 * h) { sign = -sign as 1 | -1; t = scale(t, -1); touched.push(x); }
+        if (pts.length > 1 && dot(t, tans[tans.length - 1]) < 0 && len(sub(addScaled(x, t, h), pts[pts.length - 2])) < 0.5 * h) { sign = -sign as 1 | -1; t = neg(t); touched.push(x); }
         tans.push(t);
         // Predictor, then corrector on both surfaces and the plane through the prediction normal to t.
         // (`taken`: the step that found the point. The loop's update halves `step` once more after it, and the tests below
@@ -1288,7 +1288,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // again, traced twice. L4 fuzz 119, D236.)
         let step = options.adaptiveStep ? curStep : h, taken = step, next: ReturnType<typeof onBoth> = null;
         for (let tries = 0; tries < 14 && (tries < 6 || step >= minMarchSubStep) && !next; tries++, step /= 2) {
-          const guess = add(x, scale(t, step));
+          const guess = addScaled(x, t, step);
           const r = onBoth(A, B, project(A, guess, pa, scratch), project(B, guess, pb, scratch), scratch, { o: guess, n: t });
           if (!r || !(len(sub(r.x, guess)) < step) || !withinTolerance(r)) continue;
           // Do not bridge a singular C0 cusp where a surface normal flips abruptly (e.g. stepping past a cone apex),
@@ -1307,7 +1307,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // No step down to 1/32 corrects onto both surfaces: the chain ends at its last point, each of which is on both
         // (checked below). Its loose end is the stitch's to close or refuse (a pipe tee's fillet tool where the ball goes
         // over onto the branch's rim, R10.4b: the march from the other side meets it there).
-        if (len(c) < 5e-3 && (!next || (strictlyInside(next) && len(sub(next.x, x)) < 0.25 * h && dot(sub(next.x, x), t) < 0.7 * len(sub(next.x, x))))) {
+        if (len(c) < 5e-3 && (!next || (strictlyInside(next) && len(sub(next.x, x)) < 0.25 * h && dotSub(next.x, x, t) < 0.7 * len(sub(next.x, x))))) {
           if (finishAtBoundary(pa, pb, x, t)) break;
         }
         // (A clearly transversal start, strictly inside both patches, where no corrected step at all lands on the curve:
@@ -1351,7 +1351,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           break;
         }
         // Closing on the start.
-        if (k > 3 && len(sub(next.x, pts[0])) < taken * 0.75 && dot(sub(pts[0], x), t) > 0) { closed = true; break; }
+        if (k > 3 && len(sub(next.x, pts[0])) < taken * 0.75 && dotSub(pts[0], x, t) > 0) { closed = true; break; }
         // Running back over itself (circling a tangency): the curve ends there.
         if (k > 8) {
           while (indexed < pts.length - 8) { const pt = pts[indexed]; trail.insert(pt[0], pt[1], pt[2], indexed); indexed++; }
@@ -1386,11 +1386,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     const backSnapped = back.pts.length === 1 && back.pts[0] !== seed.x;
     const bothSnapped = backSnapped && fwd.pts.length === 1 && fwd.pts[0] !== seed.x;
     const fwdPts = backSnapped && fwd.pts.length > 1 ? [back.pts[0], ...fwd.pts.slice(1)] : fwd.pts;
-    const fwdTans = backSnapped && fwd.pts.length > 1 ? [scale(back.tans[0], -1), ...fwd.tans.slice(1)] : fwd.tans;
+    const fwdTans = backSnapped && fwd.pts.length > 1 ? [neg(back.tans[0]), ...fwd.tans.slice(1)] : fwd.tans;
     const fwdUvA = backSnapped && fwd.pts.length > 1 ? [back.uvA[0], ...fwd.uvA.slice(1)] : fwd.uvA;
     const fwdUvB = backSnapped && fwd.pts.length > 1 ? [back.uvB[0], ...fwd.uvB.slice(1)] : fwd.uvB;
     const points = bothSnapped ? [back.pts[0], fwd.pts[0]] : [...back.pts.slice(1).reverse(), ...fwdPts];
-    const tangents = bothSnapped ? [scale(back.tans[0], -1), fwd.tans[0]] : [...back.tans.slice(1).reverse().map(t => scale(t, -1)), ...fwdTans];
+    const tangents = bothSnapped ? [neg(back.tans[0]), fwd.tans[0]] : [...back.tans.slice(1).reverse().map(t => neg(t)), ...fwdTans];
     const mergedUvA = bothSnapped ? [back.uvA[0], fwd.uvA[0]] : [...back.uvA.slice(1).reverse(), ...fwdUvA];
     const mergedUvB = bothSnapped ? [back.uvB[0], fwd.uvB[0]] : [...back.uvB.slice(1).reverse(), ...fwdUvB];
     if (points.length < 2 && fwd.stalled && back.stalled && strictlyInside(seed)) {
@@ -1418,8 +1418,8 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
     const u2 = u * u, u3 = u2 * u;
     const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
     const g00 = 6 * u2 - 6 * u, g10 = 3 * u2 - 4 * u + 1, g01 = -6 * u2 + 6 * u, g11 = 3 * u2 - 2 * u;
-    return { x: add(add(scale(P[i], h00), scale(T[i], h10 * d)), add(scale(P[i + 1], h01), scale(T[i + 1], h11 * d))),
-      dx: add(add(scale(P[i], g00 / d), scale(T[i], g10)), add(scale(P[i + 1], g01 / d), scale(T[i + 1], g11))) };
+    return { x: add(addScaled(scale(P[i], h00), T[i], h10 * d), addScaled(scale(P[i + 1], h01), T[i + 1], h11 * d)),
+      dx: add(addScaled(scale(P[i], g00 / d), T[i], g10), addScaled(scale(P[i + 1], g01 / d), T[i + 1], g11)) };
   };
   if (on) {
     const scratch = acquireMarchScratch();
@@ -1477,8 +1477,8 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
           const chord = sub(x1, x0);
           if (
             surfDev > tolNow
-            && dot(sub(r.x, x0), chord) > 0
-            && dot(sub(x1, r.x), chord) > 0
+            && dotSub(r.x, x0, chord) > 0
+            && dotSub(x1, r.x, chord) > 0
           ) {
             needRefine = true;
           }
@@ -1486,7 +1486,7 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
         if (needRefine) {
           const rt = scale(c, 1 / cl);
           if (cl > 0.05 || Math.abs(dot(rt, dir)) > 0.5) {
-            const tMid = dot(rt, dir) < 0 ? scale(rt, -1) : rt;
+            const tMid = dot(rt, dir) < 0 ? neg(rt) : rt;
             refine(x0, t0, a0, b0, r.x, tMid, r.pa, r.pb, depth + 1);
             refine(r.x, tMid, r.pa, r.pb, x1, t1, a1, b1, depth + 1);
             return;
@@ -1522,7 +1522,7 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
   const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + len(sub(pts[i], pts[i - 1])));
   const L = s[s.length - 1] || 1;
   return t => {
-    const target = Math.min(1, Math.max(0, t)) * L;
+    const target = clamp(t, 0, 1) * L;
     let i = 0, hi = pts.length - 2; while (i < hi) { const m = (i + hi + 1) >> 1; if (s[m] <= target) i = m; else hi = m - 1; }
     const d = s[i + 1] - s[i] || 1;
     return hermite(pts, tans, i, d, (target - s[i]) / d).x;
@@ -1623,12 +1623,12 @@ function unwrapClosingUV(P: Patch, prevUV: XY, startUV: XY, tol: number): XY {
   const du = u1 - u0, dv = v1 - v0;
   const pRef = P.at(startUV);
   let best: XY = startUV;
-  let bestDist = Math.hypot(startUV[0] - prevUV[0], startUV[1] - prevUV[1]);
+  let bestDist = dist2(startUV, prevUV);
   for (const ku of [-1, 0, 1]) {
     for (const kv of [-1, 0, 1]) {
       if (ku === 0 && kv === 0) continue;
       const cand: XY = [startUV[0] + ku * du, startUV[1] + kv * dv];
-      const dUV = Math.hypot(cand[0] - prevUV[0], cand[1] - prevUV[1]);
+      const dUV = dist2(cand, prevUV);
       if (dUV >= bestDist) continue;
       const pc = P.at(cand);
       if (len(sub(pc, pRef)) <= Math.max(tol, 1e-7)) {
@@ -1755,7 +1755,7 @@ export function fitSynchronizedIntersectionCurve(
       let inserted = 0;
       for (let b = badSpans.length - 1; b >= 0; b--) {
         const sp = badSpans[b];
-        const dir = unit(sub(pts[sp.idx + 1], pts[sp.idx]));
+        const dir = dir3(pts[sp.idx + 1], pts[sp.idx]);
         const r = onBoth(A, B, project(A, sp.p3, sp.pa, scratch), project(B, sp.p3, sp.pb, scratch), scratch, { o: sp.p3, n: dir });
         if (!r) continue;
         // Guard against duplicate or collapsed insertion

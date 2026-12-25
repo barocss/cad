@@ -1,7 +1,8 @@
 import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from './brep-core.js';
-import { add, cross, dist, dot, len, lerp, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const HEXAGON_SIDE_COUNT = 6;
 // Match the authored Part polygon limit. The quadratic support proof is bounded by this count.
@@ -63,7 +64,7 @@ function fractions(chart: Chart, point: Point): [number, number] {
 
 export function trimFits(chart: Chart, point: Point, roundoff: number): boolean {
   const [u, v] = fractions(chart, point), uSlack = roundoff * len(chart.dualU), vSlack = roundoff * len(chart.dualV);
-  return Math.abs(dot(sub(point, chart.origin), chart.normal)) <= roundoff
+  return Math.abs(dotSub(point, chart.origin, chart.normal)) <= roundoff
     && u >= -uSlack && u <= 1 + uSlack && v >= -vSlack && v <= 1 + vSlack;
 }
 
@@ -93,10 +94,10 @@ export function admittedPrism(brep: Brep, includeRectangles = false): Prism | un
   const [z0, z1] = heights, extent = geometryScaleMM(vertices.map(vertex => vertex.point)), linear = linearToleranceMM(extent);
   const roundoff = allowance(extent);
   if (heights.length !== 2 || !(z1 - z0 > linear) || extent > CadNumericPolicy.coordinateAbs) return undefined;
-  const vertexById = new Map(vertices.map(vertex => [vertex.id, vertex]));
-  const edgeById = new Map(edges.map(edge => [edge.id, edge]));
-  const loopById = new Map(loops.map(loop => [loop.id, loop]));
-  const coedgeById = new Map(coedges.map(coedge => [coedge.id, coedge]));
+  const vertexById = indexById(vertices);
+  const edgeById = indexById(edges);
+  const loopById = indexById(loops);
+  const coedgeById = indexById(coedges);
   const edgeBetween = new Map<string, BrepEdge>();
   const below = new Map<string, BrepVertex>();
   for (const edge of edges) {
@@ -167,7 +168,7 @@ export function admittedPrism(brep: Brep, includeRectangles = false): Prism | un
     const { origin, normal: [x, y] } = face.chart, length = Math.hypot(x, y);
     if (!(length > 0)) return undefined;
     const normal: Point = [x / length, y / length, 0];
-    if (!face.chart.surface.controlPoints.flat().every(point => Math.abs(dot(sub(point, origin), normal)) <= roundoff)) return undefined;
+    if (!face.chart.surface.controlPoints.flat().every(point => Math.abs(dotSub(point, origin, normal)) <= roundoff)) return undefined;
     walls.push({ face, origin, normal });
   }
   // Replacement retains its separate rectangular path. Pivot alone also admits rectangular polygon stock.
@@ -229,7 +230,7 @@ export function prismWallReplacementFrame(brep: Brep, faceName: string): { ancho
 export function meetPrismSupports(a: Wall, b: Wall, corner: Point, offset: number, refuse = fail): Point {
   const [nx, ny] = a.normal, [mx, my] = b.normal, determinant = nx * my - ny * mx;
   if (Math.abs(determinant) <= 64 * Number.EPSILON) refuse('GEOMETRY', 'the selected wall and its neighbor are parallel');
-  const p = offset - dot(sub(corner, a.origin), a.normal), q = -dot(sub(corner, b.origin), b.normal);
+  const p = offset - dotSub(corner, a.origin, a.normal), q = -dotSub(corner, b.origin, b.normal);
   return [corner[0] + (p * my - q * ny) / determinant, corner[1] + (nx * q - mx * p) / determinant, corner[2]];
 }
 
@@ -241,7 +242,7 @@ function expandAffineTrim(chart: Chart, origin: Point, sense: BrepFace['sense'],
     const us = uv.map(value => value[0]), vs = uv.map(value => value[1]);
     if (includeOriginal) { us.push(0, 1); vs.push(0, 1); }
     const grid = [Math.min(...us), Math.max(...us)].map(u => [Math.min(...vs), Math.max(...vs)].map(v =>
-      add(origin, add(scale(chart.u, u), scale(chart.v, v)))));
+      add(origin, addScaled(scale(chart.u, u), chart.v, v))));
     if (geometryScaleMM(grid.flat()) > CadNumericPolicy.coordinateAbs) return undefined;
     const adjusted = affineChart({ ...chart.surface, controlPoints: grid }, sense);
     return adjusted && points.every(point => trimFits(adjusted, point, roundoff)) ? adjusted : undefined;
@@ -265,7 +266,7 @@ function rebuiltChart(face: Face, points: readonly Point[], shift: Point, roundo
 
 export function uvPoint(chart: Chart, point: Point): Point {
   const [u, v] = fractions(chart, point), U = chart.surface.knotsU, V = chart.surface.knotsV;
-  const at = (value: number, knots: number[]) => knots[1] + Math.min(1, Math.max(0, value)) * (knots[2] - knots[1]);
+  const at = (value: number, knots: number[]) => knots[1] + clamp(value, 0, 1) * (knots[2] - knots[1]);
   return [at(u, U), at(v, V), 0];
 }
 
@@ -340,7 +341,7 @@ export function rebindPrismTrim(brep: Brep, moved: ReadonlyMap<string, Point>, c
     changedFaces.set(face.original.id, { ...face.original, surface: chart.surface });
   }
   const faces = brep.faces.map(face => changedFaces.get(face.id) ?? face);
-  const edgeById = new Map(edges.map(edge => [edge.id, edge]));
+  const edgeById = indexById(edges);
   const coedges = brep.coedges.map(coedge => {
     if (!coedge.pcurve || (!changedEdges.has(coedge.edge) && !changedCharts.has(coedge.loop))) return coedge;
     const chart = affectedCharts.get(coedge.loop)!, { curve } = edgeById.get(coedge.edge)!;
@@ -398,7 +399,7 @@ export function replacePrismCapIfAdmitted(brep: Brep, faceName: string, plane: R
     return replacementFailure('GEOMETRY', 'the reference plane is too close to perpendicular to the selected cap.');
 
   const { prism, cap, end } = admitted, outward = end === 0 ? -1 : 1;
-  const normal = unit[2] * outward > 0 ? unit : scale(unit, -1);
+  const normal = unit[2] * outward > 0 ? unit : neg(unit);
   const lift = ([x, y]: Point): Point => [x, y, origin[2] - ((x - origin[0]) * normal[0] + (y - origin[1]) * normal[1]) / normal[2]];
   const fixed = prism.caps[end === 0 ? 1 : 0].corners[0].point[2];
   const points = cap.corners.map(vertex => lift(vertex.point));
@@ -419,8 +420,8 @@ export function replacePrismCapIfAdmitted(brep: Brep, faceName: string, plane: R
   if (!chart) return replacementFailure('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
   const support = [...points, ...chart.surface.controlPoints.flat()];
   const supportRoundoff = allowance(Math.max(extent, geometryScaleMM(support)));
-  if (len(sub(chart.normal, normal)) > 128 * Number.EPSILON
-    || support.some(point => Math.abs(dot(sub(point, origin), normal)) > supportRoundoff))
+  if (dist(chart.normal, normal) > 128 * Number.EPSILON
+    || support.some(point => Math.abs(dotSub(point, origin, normal)) > supportRoundoff))
     return replacementFailure('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
 
   const charts = new Map<Face, Chart>([[cap, chart]]);
@@ -487,20 +488,20 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
   const { origin, normal: unit } = replacementPlaneInput(plane);
   const { selected, walls, lower, upper, caps } = prism;
   const wall = walls[selected], previous = prev(selected, walls.length), end = next(selected, walls.length);
-  const horizontal = Math.hypot(unit[0], unit[1]), angularRoundoff = 64 * Number.EPSILON;
+  const horizontal = len2(unit), angularRoundoff = 64 * Number.EPSILON;
   const alignment = dot(unit, wall.normal), projected = Math.abs(alignment);
   if (horizontal <= angularRoundoff || projected <= angularRoundoff)
     return refuse('GEOMETRY', 'the reference plane is too close to perpendicular to the selected wall.');
-  const normal = alignment > 0 ? unit : scale(unit, -1);
+  const normal = alignment > 0 ? unit : neg(unit);
   const horizontalNormal: Point = [normal[0] / horizontal, normal[1] / horizontal, 0];
   const sourceExtent = Math.max(prism.extent, geometryScaleMM([origin]));
   if (!(sourceExtent <= CadNumericPolicy.coordinateAbs))
     return refuse('GEOMETRY', 'the replacement exceeds the modeling coordinate range.');
-  const supportAt = (point: Point) => dot(sub(point, origin), normal);
+  const supportAt = (point: Point) => dotSub(point, origin, normal);
   const refuseParallel = (code: BrepError['code']) => refuse(code, 'the reference plane is parallel to an adjacent wall.');
   const sections = [lower, upper].map((corners, capIndex) => {
     const anchor: Point = [wall.origin[0], wall.origin[1], corners[0].point[2]];
-    const support = { ...wall, origin: add(anchor, scale(horizontalNormal, -supportAt(anchor) / horizontal)), normal: horizontalNormal };
+    const support = { ...wall, origin: addScaled(anchor, horizontalNormal, -supportAt(anchor) / horizontal), normal: horizontalNormal };
     const supports = walls.map((original, i) => i === selected ? support : original);
     // The fixed cap and hinge records never enter an intersection or roundoff-snap calculation.
     if (capIndex === fixedCap) return { corners, points: corners.map(vertex => vertex.point), supports };
@@ -533,7 +534,7 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
     if (points[i] !== corners[i].point) moved.set(corners[i].id, points[i]);
   }
   // Projection along the original horizontal normal lifts the source affine envelope onto the true donor plane.
-  const lift = (point: Point) => add(point, scale(wall.normal, -supportAt(point) / projected));
+  const lift = (point: Point) => addScaled(point, wall.normal, -supportAt(point) / projected);
   const charts = new Map<Face, Chart>();
   for (const face of [...caps, walls[previous].face, wall.face, walls[end].face]) {
     if (!face.corners.some(vertex => moved.has(vertex.id))) continue;
@@ -544,7 +545,7 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
     if (!fitted) return refuse('GEOMETRY', 'the replacement cannot preserve the planar supports and their trims.');
     if (face === wall.face) {
       const poles = fitted.surface.controlPoints.flat(), supportRoundoff = allowance(Math.max(extent, geometryScaleMM(poles)));
-      if (len(sub(fitted.normal, normal)) > 128 * Number.EPSILON || poles.some(point => Math.abs(supportAt(point)) > supportRoundoff))
+      if (dist(fitted.normal, normal) > 128 * Number.EPSILON || poles.some(point => Math.abs(supportAt(point)) > supportRoundoff))
         return refuse('GEOMETRY', 'the replacement cannot preserve the reference plane and its trim.');
     }
     charts.set(face, fitted);

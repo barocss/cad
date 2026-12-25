@@ -1,6 +1,6 @@
 import type { Brep, BrepFace } from './brep-core.js';
 import { curveDomain, curveEvaluator, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dot, len, scale, sub, dist, addScaled, dotSub, clamp, triCross } from '../core/vec3.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import type { Curve, Point } from '../types.js';
 
@@ -49,8 +49,8 @@ function planarCap(face: BrepFace, tolerance: number): boolean {
   const s = face.surface;
   if (s.degreeU !== 1 || s.degreeV !== 1 || s.controlPoints.length !== 2 || s.controlPoints.some(r => r.length !== 2)
     || s.weights.some(r => r.some(w => w !== 1))) return false;
-  const p = s.controlPoints, n = cross(sub(p[1][0], p[0][0]), sub(p[0][1], p[0][0])), length = len(n);
-  return length > tolerance && Math.abs(dot(sub(p[1][1], p[0][0]), n)) <= tolerance * length;
+  const p = s.controlPoints, n = triCross(p[0][0], p[1][0], p[0][1]), length = len(n);
+  return length > tolerance && Math.abs(dotSub(p[1][1], p[0][0], n)) <= tolerance * length;
 }
 /** Narrow polynomial ruled-wall admission. No sampled trim or inferred unowned carrier is accepted. */
 export function finiteRuledContactChart(body: Brep, face: BrepFace): FiniteRuledContactChart | undefined {
@@ -109,18 +109,18 @@ export function finiteRuledEndContact(chart: FiniteRuledContactChart, rim: Rim, 
   ends: readonly { o: Point }[]): boolean {
   if (uv[0] >= 0 && uv[0] <= 1 || uv[0] < -2 || uv[0] > 3 || uv[1] < chart.v[0] || uv[1] > chart.v[1]) return false;
   const row = uv[0] < 0 ? chart.rows[0] : chart.rows[1], p = row.controlPoints[rim.end ? row.controlPoints.length - 1 : 0];
-  return ends.some(e => len(sub(e.o, p)) <= chart.roundoff);
+  return ends.some(e => dist(e.o, p) <= chart.roundoff);
 }
 
 function evaluator(chart: FiniteRuledContactChart) {
   const a = curveEvaluator(chart.rows[0]), b = curveEvaluator(chart.rows[1]);
-  return (u: number, v: number): Point => add(a(v), scale(sub(b(v), a(v)), u));
+  return (u: number, v: number): Point => addScaled(a(v), sub(b(v), a(v)), u);
 }
 /** Inversion proposes a chart path; the complete coefficient enclosure below authorizes it. */
 function inverse(chart: FiniteRuledContactChart, at: (u: number, v: number) => Point, p: Point): UV | undefined {
   let best = Infinity, u = 0, v = chart.v[0];
   for (let i = 0; i <= 4; i++) for (let j = 0; j <= 16; j++) {
-    const a = -2 + 5 * i / 4, b = chart.v[0] + (chart.v[1] - chart.v[0]) * j / 16, d = len(sub(at(a, b), p));
+    const a = -2 + 5 * i / 4, b = chart.v[0] + (chart.v[1] - chart.v[0]) * j / 16, d = dist(at(a, b), p);
     if (d < best) { best = d; u = a; v = b; }
   }
   for (let i = 0; i < 40; i++) {
@@ -129,7 +129,7 @@ function inverse(chart: FiniteRuledContactChart, at: (u: number, v: number) => P
     const aa = dot(du, du), ab = dot(du, dv), bb = dot(dv, dv), det = aa * bb - ab * ab;
     if (!(det > 0 && Number.isFinite(det))) return;
     const da = (bb * dot(error, du) - ab * dot(error, dv)) / det, db = (aa * dot(error, dv) - ab * dot(error, du)) / det;
-    u = Math.max(-2, Math.min(3, u + da)); v = Math.max(chart.v[0], Math.min(chart.v[1], v + db));
+    u = clamp(u + da, -2, 3); v = clamp(v + db, chart.v[0], chart.v[1]);
     if (Math.abs(da) < 1e-14 && Math.abs(db) < 1e-14 * (chart.v[1] - chart.v[0])) break;
   }
   return Number.isFinite(u + v) ? [u, v] : undefined;
@@ -139,7 +139,7 @@ function elevate(p: readonly Point[], target: number): Point[] {
   while (q.length <= target) {
     const previous = q, n = previous.length;
     q = Array.from({ length: n + 1 }, (_, i) => i === 0 ? previous[0] : i === n ? previous[n - 1]
-      : add(scale(previous[i - 1], i / n), scale(previous[i], 1 - i / n)));
+      : addScaled(scale(previous[i - 1], i / n), previous[i], 1 - i / n));
   }
   return q;
 }
@@ -157,12 +157,12 @@ function bound(chart: FiniteRuledContactChart, c: Curve, lo: number, hi: number,
   const composed: Point[] = [];
   for (let i = 0; i <= p + 1; i++) {
     let q = zero;
-    if (i <= p) q = add(q, scale(add(scale(first[i], 1 - a[0]), scale(second[i], a[0])), (p + 1 - i) / (p + 1)));
-    if (i > 0) q = add(q, scale(add(scale(first[i - 1], 1 - b[0]), scale(second[i - 1], b[0])), i / (p + 1)));
+    if (i <= p) q = addScaled(q, add(scale(first[i], 1 - a[0]), scale(second[i], a[0])), (p + 1 - i) / (p + 1));
+    if (i > 0) q = addScaled(q, add(scale(first[i - 1], 1 - b[0]), scale(second[i - 1], b[0])), i / (p + 1));
     composed.push(q);
   }
   const target = Math.max(p + 1, c.degree), x = elevate(source.controlPoints, target), y = elevate(composed, target);
-  let maximum = 0; for (let i = 0; i < x.length; i++) maximum = Math.max(maximum, len(sub(x[i], y[i])));
+  let maximum = 0; for (let i = 0; i < x.length; i++) maximum = Math.max(maximum, dist(x[i], y[i]));
   return maximum + chart.roundoff;
 }
 
@@ -177,8 +177,8 @@ export function finiteRuledContactIntervals(chart: FiniteRuledContactChart, curv
   const cover = (a: number, b: number, depth: number): boolean => {
     if (++work > 8192 || depth > 20) return false;
     const qa = uv(a), qb = uv(b); if (!qa || !qb) return false;
-    if (len(sub(surface(qa[0], qa[1]), at(a))) > tolerance / 4
-      || len(sub(surface(qb[0], qb[1]), at(b))) > tolerance / 4) return false;
+    if (dist(surface(qa[0], qa[1]), at(a)) > tolerance / 4
+      || dist(surface(qb[0], qb[1]), at(b)) > tolerance / 4) return false;
     if (bound(chart, curve, a, b, qa, qb) <= tolerance / 4) { cells.push({ a, b, qa, qb }); return true; }
     const m = a + (b - a) / 2; return m > a && m < b && cover(a, m, depth + 1) && cover(m, b, depth + 1);
   };
@@ -187,7 +187,7 @@ export function finiteRuledContactIntervals(chart: FiniteRuledContactChart, curv
     let start = 0, end = 1;
     const delta = qb[0] - qa[0];
     if (delta === 0) { if (qa[0] < 0 || qa[0] > 1) continue; }
-    else { const x = -qa[0] / delta, y = (1 - qa[0]) / delta; start = Math.max(0, Math.min(x, y)); end = Math.min(1, Math.max(x, y)); }
+    else { const x = -qa[0] / delta, y = (1 - qa[0]) / delta; start = clamp(y, 0, x); end = Math.min(1, Math.max(x, y)); }
     if (!(end > start)) continue;
     const lower = start === 0 ? a : a + (b - a) * start, upper = end === 1 ? b : a + (b - a) * end;
     const last = result[result.length - 1];

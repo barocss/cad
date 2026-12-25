@@ -27,7 +27,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, addScaled, dotSub, dist2, clamp, len2 } from '../core/vec3.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Point } from '../types.js';
@@ -40,6 +40,7 @@ import {
   type PrismaticSolid,
 } from './prismatic-solid.js';
 import { erodeSection, growSection } from './section-offset.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type VentPattern = 'linear' | 'honeycomb' | 'radial';
 export type WebPattern = 'grid' | 'cross' | 'diagonal' | 'radial';
@@ -97,8 +98,8 @@ export function worldToFrame2D(frame: EnclosureFaceFrame, p: Point): XY {
 /** Right-handed affine transform from local (x, y, z) to world space on `frame` centered at user `(u0, v0)`. */
 export function frameAffine(frame: EnclosureFaceFrame, u0 = 0, v0 = 0, angleRad = 0): BrepAffine {
   const c = Math.cos(angleRad), s = Math.sin(angleRad);
-  const bx = add(scale(frame.basisX, c), scale(frame.basisY, s));
-  const by = add(scale(frame.basisX, -s), scale(frame.basisY, c));
+  const bx = addScaled(scale(frame.basisX, c), frame.basisY, s);
+  const by = addScaled(scale(frame.basisX, -s), frame.basisY, c);
   const bz = frame.normal;
   const o = frameToWorld(frame, u0, v0, 0);
   return {
@@ -125,7 +126,7 @@ export function resolveEnclosureFaceFrame(brep: Brep, faceName: string, fail: En
     if (!baseNormal || !baseOrigin) {
       baseNormal = n;
       baseOrigin = g.o;
-    } else if (dot(n, baseNormal) < 1 - 1e-6 || Math.abs(dot(sub(g.o, baseOrigin), baseNormal)) > 1e-5) {
+    } else if (dot(n, baseNormal) < 1 - 1e-6 || Math.abs(dotSub(g.o, baseOrigin, baseNormal)) > 1e-5) {
       fail('SELECTION', `face "${faceName}" matches non-coplanar faces`);
     }
   }
@@ -187,7 +188,7 @@ export function resolveEnclosureFaceFrame(brep: Brep, faceName: string, fail: En
     };
   }
   // General oblique planar face.
-  const h = Math.hypot(n[0], n[1]);
+  const h = len2(n);
   const uAxis = h > 1e-9 ? snapUnit([-n[1] / h, n[0] / h, 0]) : ([1, 0, 0] as Point);
   const vAxis = snapUnit(cross(n, uAxis));
   const d = dot(o, n);
@@ -216,7 +217,7 @@ export function measureWallThickness(brep: Brep, point3D: Point, normal: Point, 
   const pts = [point3D, ...probes];
   let best = Infinity;
   for (const p of pts) {
-    const origin = add(p, scale(inward, offset));
+    const origin = addScaled(p, inward, offset);
     const hit = rayHit(bvh, origin, inward, 1e-6);
     if (Number.isFinite(hit) && hit > 1e-6) {
       best = Math.min(best, hit + offset);
@@ -244,9 +245,9 @@ export function extractFaceLoops2D(
   brep: Brep,
   frame: EnclosureFaceFrame,
 ): { outer: CurveSegment2[][]; inner: CurveSegment2[][] } {
-  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopsById = indexById(brep.loops);
+  const coedgesById = indexById(brep.coedges);
+  const edgesById = indexById(brep.edges);
   const outer: CurveSegment2[][] = [];
   const inner: CurveSegment2[][] = [];
 
@@ -264,7 +265,7 @@ export function extractFaceLoops2D(
         if (curve.degree === 1 && curve.controlPoints.length === 2) {
           const p0 = worldToFrame2D(frame, forward ? curve.controlPoints[0] : curve.controlPoints[1]);
           const p1 = worldToFrame2D(frame, forward ? curve.controlPoints[1] : curve.controlPoints[0]);
-          if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-9) {
+          if (dist2(p1, p0) > 1e-9) {
             segs.push({ kind: 'line', a: p0, b: p1 });
           }
         } else {
@@ -281,7 +282,7 @@ export function extractFaceLoops2D(
             isArc = true;
             for (const s of [0.15, 0.35, 0.65, 0.85]) {
               const q = sample(s);
-              if (Math.abs(Math.hypot(q[0] - fitted.center[0], q[1] - fitted.center[1]) - fitted.radius) > 1e-4 * Math.max(1, fitted.radius)) {
+              if (Math.abs(dist2(q, fitted.center) - fitted.radius) > 1e-4 * Math.max(1, fitted.radius)) {
                 isArc = false;
                 break;
               }
@@ -291,7 +292,7 @@ export function extractFaceLoops2D(
             const a0 = Math.atan2(p0[1] - fitted.center[1], p0[0] - fitted.center[0]);
             const aMid = Math.atan2(pMid[1] - fitted.center[1], pMid[0] - fitted.center[0]);
             const a1 = Math.atan2(p1[1] - fitted.center[1], p1[0] - fitted.center[0]);
-            const closedFull = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 1e-6 * Math.max(1, fitted.radius);
+            const closedFull = dist2(p1, p0) < 1e-6 * Math.max(1, fitted.radius);
             let sweep: number;
             if (closedFull) {
               // Determine CCW vs CW from sample(0.25)
@@ -317,7 +318,7 @@ export function extractFaceLoops2D(
             let prev = p0;
             for (let i = 1; i <= steps; i++) {
               const cur = sample(i / steps);
-              if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) > 1e-9) {
+              if (dist2(cur, prev) > 1e-9) {
                 segs.push({ kind: 'line', a: prev, b: cur });
               }
               prev = cur;
@@ -366,7 +367,7 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
   if (ringCCW.every(s => s.kind === 'arc')) {
     const first = ringCCW[0] as Extract<CurveSegment2, { kind: 'arc' }>;
     const concentric = ringCCW.every(s => s.kind === 'arc'
-      && Math.hypot(s.c[0] - first.c[0], s.c[1] - first.c[1]) < 1e-6
+      && dist2(s.c, first.c) < 1e-6
       && Math.abs(s.r - first.r) < 1e-6);
     if (concentric) {
       const r = first.r + distance;
@@ -455,7 +456,7 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
       const tParam = ((pb[0] - pa[0]) * tb[1] - (pb[1] - pa[1]) * tb[0]) / cr;
       const corner: XY = [pa[0] + ta[0] * tParam, pa[1] + ta[1] * tParam];
       // Reject extreme spikes.
-      if (Math.hypot(corner[0] - v[0], corner[1] - v[1]) > 10 * Math.abs(distance) + 1) return null;
+      if (dist2(corner, v) > 10 * Math.abs(distance) + 1) return null;
       corners.push(corner);
     } else {
       return null;
@@ -516,7 +517,7 @@ function polyRing(pts: readonly XY[], tag?: string): CurveSegment2[] {
   const out: CurveSegment2[] = [];
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length];
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) {
+    if (dist2(b, a) > 1e-9) {
       out.push(tag === undefined ? { kind: 'line', a, b } : { kind: 'line', a, b, tag });
     }
   }
@@ -721,7 +722,7 @@ export function buildMountingBossTools(
     const baseAngle = (ribAngleDeg * Math.PI) / 180;
     const ribTopR = outerRadius - ribHeight * Math.tan(draftRad);
     // Keep ribs starting inside the boss core (away from exact cone apex/axis singularity, yet overlapping solidly).
-    const rStart = Math.max(0.05, Math.min(ribTopR * 0.35, holeRadius > 0 ? holeRadius * 0.5 : outerRadius * 0.25));
+    const rStart = clamp(holeRadius > 0 ? holeRadius * 0.5 : outerRadius * 0.25, 0.05, ribTopR * 0.35);
     const ribEmbed = Math.min(embed, ribHeight * 0.5);
     for (let k = 0; k < ribCount; k++) {
       const theta = (baseAngle + (TAU * k) / ribCount) * frame.vSign;
@@ -923,7 +924,7 @@ export function buildSnapFitTool(
   const xBarb = xNeckFront + hookUndercut;
 
   const dzRet = retentionAngleDeg >= 89.99 ? 0 : hookUndercut / Math.tan((retentionAngleDeg * Math.PI) / 180);
-  const barbFlat = Math.min(0.35, Math.max(0.1, tipThickness * 0.25));
+  const barbFlat = clamp(tipThickness * 0.25, 0.1, 0.35);
   const dzEntry = hookUndercut / Math.tan((entryAngleDeg * Math.PI) / 180);
 
   const zRetStart = beamLength;
@@ -2611,7 +2612,7 @@ export function buildCableGrommetTools(
     const collarProfile = style === 'round'
       ? grommetCircleProfile(0, rCollar)
       : grommetStadiumProfile(halfSpan, rCollar);
-    const embed = Math.min(1.0, Math.max(0.25, (effectiveWall - flangeDepth) * 0.45));
+    const embed = clamp((effectiveWall - flangeDepth) * 0.45, 0.25, 1.0);
     const zStart = -(flangeDepth + embed);
     const colPrism = prismaticFromProfile({
       outer: collarProfile,

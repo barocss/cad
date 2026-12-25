@@ -1,4 +1,4 @@
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg } from '../core/vec3.js';
 import { validateCurve } from '../core/math.js';
 import { ExtrudedProfileLimits } from './profile-loop-core.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -16,6 +16,7 @@ import {
   circleOf, closedRingPlaneBinding, exactSweep, ringChartEdge,
   type ExactSweepInput,
 } from './exact-sweep-core.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type PairedElbowOutletSource = Pick<ExactSweepInput, 'id' | 'mode' | 'path'>;
 const pairedOutletFailure: Refuse = (code, message) => { throw new BrepError(code === 'GEOMETRY' ? 'GEOMETRY' : 'INPUT', `Exact paired elbow outlet offset: ${message}`); };
@@ -58,17 +59,17 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
     if (!rail) return;
     const { first, second } = rail.inlet.pair, path = source.path.controlPoints;
     const extent = geometryScaleMM(brep.vertices.map(vertex => vertex.point)), roundoff = 512 * Number.EPSILON * Math.max(1, extent);
-    const uses = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+    const uses = indexById(brep.coedges), edges = indexById(brep.edges);
     const owners = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const)));
     const start = brep.faces.filter(face => face.name === `${source.id}.start`), end = brep.faces.filter(face => face.name === `${source.id}.end`);
     if (start.length !== 1 || end.length !== 1) return;
-    const normal = scale(first.tangent, -1), terminal = rail.outlet.rail.line.tangent;
+    const normal = neg(first.tangent), terminal = rail.outlet.rail.line.tangent;
     const radii: number[] = [], required = new Set<string>();
     for (const [cap, center, axis] of [[start[0], path[0], normal], [end[0], path[8], terminal]] as const) {
       const geometry = faceGeometry(cap, extent);
       if (geometry.kind !== 'plane' || cap.surface.kind !== 'surface' || cap.loops.length !== 2
-        || len(sub(geometry.n, axis)) * Math.max(1, first.radius, second.radius) > roundoff
-        || cap.surface.controlPoints.flat().some(point => Math.abs(dot(sub(point, center), axis)) > roundoff)) return;
+        || dist(geometry.n, axis) * Math.max(1, first.radius, second.radius) > roundoff
+        || cap.surface.controlPoints.flat().some(point => Math.abs(dotSub(point, center, axis)) > roundoff)) return;
       const loops = cap.loops.map(id => brep.loops.find(loop => loop.id === id));
       if (loops.filter(loop => loop?.kind === 'outer').length !== 1 || loops.filter(loop => loop?.kind === 'inner').length !== 1) return;
       for (const kind of ['outer', 'inner']) {
@@ -77,7 +78,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
         const halves = loop.coedges.map(id => {
           const use = uses.get(id), edge = use && edges.get(use.edge), circle = edge && nativeCircleOf(edge.curve);
           if (!use || !edge || !circle || edge.curve.degree !== 2 || edge.curve.controlPoints.length !== 5
-            || len(sub(circle.c, center)) > roundoff || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > 512 * Number.EPSILON) return;
+            || dist(circle.c, center) > roundoff || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - Math.PI) > 512 * Number.EPSILON) return;
           required.add(edge.id);
           return circle.r;
         });
@@ -100,8 +101,8 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
       }
       const arc = piece === 'first' ? first : second, native = revolutionOf(face.surface, extent);
       if (!native || native.profile.kind !== 'arc') return;
-      const center = add(native.c, scale(native.a, native.profile.c[1])), axis = unit(cross(arc.tangent, arc.toCentre));
-      if (len(sub(center, add(arc.start, arc.toCentre))) > roundoff || Math.abs(native.profile.c[0] - arc.radius) > roundoff
+      const center = addScaled(native.c, native.a, native.profile.c[1]), axis = unit(cross(arc.tangent, arc.toCentre));
+      if (dist(center, add(arc.start, arc.toCentre)) > roundoff || Math.abs(native.profile.c[0] - arc.radius) > roundoff
         || len(cross(native.a, axis)) * arc.radius > roundoff) return;
       return Math.abs(native.profile.r - outside) <= roundoff ? 0 : Math.abs(native.profile.r - bore) <= roundoff ? 1 : undefined;
     };
@@ -126,7 +127,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
       for (const edge of joints) {
         const pair = brep.coedges.filter(use => use.edge === edge.id), lane = lanes.get(owners.get(pair[0]?.loop)?.id ?? '');
         const circle = nativeCircleOf(edge.curve);
-        if (lane === undefined || !circle || len(sub(circle.c, center)) > roundoff
+        if (lane === undefined || !circle || dist(circle.c, center) > roundoff
           || Math.abs(circle.r - (lane ? bore : outside)) > roundoff
           || pair.some(use => lanes.get(owners.get(use.loop)?.id ?? '') !== lane)) return;
         counts[lane]++; rings[lane].push(edge.id); required.add(edge.id);
@@ -148,7 +149,7 @@ export function exactPerpendicularAnnularSweepReceipt(brep: Brep,
           || actual.controlPoints.length !== expected.controlPoints.length || actual.weights.length !== expected.weights.length
           || actual.knots.some((knot, i) => knot !== expected.knots[i])
           || actual.weights.some((weight, i) => !(weight > 0) || Math.abs(weight / actual.weights[0] - expected.weights[i] / expected.weights[0]) > 512 * Number.EPSILON)
-          || actual.controlPoints.some((point, i) => len(sub(point, expected.controlPoints[i])) > 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)))) return;
+          || actual.controlPoints.some((point, i) => dist(point, expected.controlPoints[i]) > 512 * Number.EPSILON * Math.max(1, geometryScaleMM(expected.controlPoints)))) return;
       }
     }
     const report = checkBrep(brep, { strict: true });
@@ -213,8 +214,8 @@ function offsetExactPerpendicularAnnularCapIfAdmitted(brep: Brep, faceName: stri
   if (!(length + distance >= ExtrudedProfileLimits.minimumLengthMM))
     return refuse('GEOMETRY', inlet ? 'the offset would reach or cross the retained inlet-to-bend join.' : 'the offset would reach or cross the retained bend-to-outlet join.');
   const path = structuredClone(source.path), end = inlet ? 0 : 8, middle = inlet ? 1 : 7;
-  path.controlPoints[end] = add(path.controlPoints[end], scale(frame.normal, distance));
-  path.controlPoints[middle] = add(path.controlPoints[middle], scale(frame.normal, distance / 2));
+  path.controlPoints[end] = addScaled(path.controlPoints[end], frame.normal, distance);
+  path.controlPoints[middle] = addScaled(path.controlPoints[middle], frame.normal, distance / 2);
   if (path.controlPoints[end].every((value, axis) => value === source.path.controlPoints[end][axis]))
     return refuse('GEOMETRY', `distance is too small to move the ${inlet ? 'inlet' : 'outlet'}.`);
   const candidate = exactSweep({ ...source, path }, refuse).brep;
@@ -227,7 +228,7 @@ function offsetExactPerpendicularAnnularCapIfAdmitted(brep: Brep, faceName: stri
     && !retainedElbowBoundary(brep, candidate, face))
     return refuse('GEOMETRY', `the offset cannot preserve both bends, the ${inlet ? 'outlet' : 'inlet'} and all three joins.`);
   const next = perpendicularAnnularCapOffsetFrame(candidate, faceName, { ...source, path }, inlet);
-  if (!next || len(sub(next.anchor, add(frame.anchor, scale(frame.normal, distance)))) > linearToleranceMM(geometryScaleMM(candidate.vertices.map(vertex => vertex.point))))
+  if (!next || dist(next.anchor, addScaled(frame.anchor, frame.normal, distance)) > linearToleranceMM(geometryScaleMM(candidate.vertices.map(vertex => vertex.point))))
     return refuse('GEOMETRY', `the ${inlet ? 'inlet' : 'outlet'} cap cannot preserve the signed native displacement.`);
   return candidate;
 }
@@ -238,26 +239,26 @@ function pairedStraightCapRail(path: Curve, inlet: boolean) {
   const ended = tangentLineArcLineArcLine(path, refuse);
   if (ended) {
     const counts = { faces: 62, loops: 66, coedges: 264, edges: 132, vertices: 72 };
-    if (inlet) return { length: ended.leadLength, normal: scale(ended.first.tangent, -1), wallPiece: 'lead' as const,
+    if (inlet) return { length: ended.leadLength, normal: neg(ended.first.tangent), wallPiece: 'lead' as const,
       endpoint: path.controlPoints[0], counts };
     const { second } = ended;
-    const inward = unit(sub(second.toCentre, scale(second.tangent, dot(second.toCentre, second.tangent))));
-    const normal = add(scale(second.tangent, Math.cos(second.angle)), scale(inward, Math.sin(second.angle)));
+    const inward = unit(subScaled(second.toCentre, second.tangent, dot(second.toCentre, second.tangent)));
+    const normal = addScaled(scale(second.tangent, Math.cos(second.angle)), inward, Math.sin(second.angle));
     return { length: ended.tailLength, normal, wallPiece: 'tail' as const, endpoint: path.controlPoints[10],
       counts };
   }
   const elbow = tangentLineArcLine(path, refuse);
   if (elbow?.tailLength !== undefined) {
     const counts = { faces: 38, loops: 42, coedges: 168, edges: 84, vertices: 48 };
-    if (inlet) return { length: elbow.length, normal: scale(elbow.tangent, -1), wallPiece: 'line' as const, counts };
-    const inward = unit(sub(elbow.toCentre, scale(elbow.tangent, dot(elbow.toCentre, elbow.tangent))));
-    const normal = add(scale(elbow.tangent, Math.cos(elbow.angle)), scale(inward, Math.sin(elbow.angle)));
+    if (inlet) return { length: elbow.length, normal: neg(elbow.tangent), wallPiece: 'line' as const, counts };
+    const inward = unit(subScaled(elbow.toCentre, elbow.tangent, dot(elbow.toCentre, elbow.tangent)));
+    const normal = addScaled(scale(elbow.tangent, Math.cos(elbow.angle)), inward, Math.sin(elbow.angle));
     return { length: elbow.tailLength, normal, wallPiece: 'tail' as const, counts };
   }
   if (inlet) return;
   const reversed = tangentArcLine(path, pairedOutletFailure);
   if (!reversed) return;
-  return { length: reversed.length, normal: scale(reversed.tangent, -1), wallPiece: 'line' as const,
+  return { length: reversed.length, normal: neg(reversed.tangent), wallPiece: 'line' as const,
     counts: { faces: 26, loops: 30, coedges: 120, edges: 60, vertices: 36 } };
 }
 
@@ -311,7 +312,7 @@ export function exactPairedElbowOutletOffsetFrame(brep: Brep, faceName: string,
     if (!outer) return;
     const support = faceGeometry(cap);
     if (support.kind !== 'plane') return;
-    if (len(sub(support.n, rail.normal)) > 256 * Number.EPSILON) return;
+    if (dist(support.n, rail.normal) > 256 * Number.EPSILON) return;
     const anchor: Point = [0, 0, 0];
     for (const id of outer.coedges) {
       const use = brep.coedges.find(use => use.id === id), edge = use && brep.edges.find(edge => edge.id === use.edge);
@@ -321,7 +322,7 @@ export function exactPairedElbowOutletOffsetFrame(brep: Brep, faceName: string,
     }
     const endpoint = 'endpoint' in rail ? rail.endpoint
       : rail.wallPiece === 'line' ? source.path.controlPoints[inlet ? 0 : source.path.controlPoints.length - 1] : undefined;
-    if (endpoint && len(sub(anchor, endpoint)) > CadNumericPolicy.linearTolerance) return;
+    if (endpoint && dist(anchor, endpoint) > CadNumericPolicy.linearTolerance) return;
     if ('endpoint' in rail && !pairedEndedCharts(brep, source.id)) return;
     const report = checkBrep(brep, { strict: true });
     if (!report.valid || report.topology.length !== 1 || report.topology[0].genus !== 2 || report.topology[0].shells !== 1) return;
@@ -355,7 +356,7 @@ function pairedSweepTrimRail(brep: Brep, faceName: string, source: ExactSweepInp
   const rail = pairedStraightCapRail(source.path, inlet);
   if (!rail || !('endpoint' in rail)) return;
   const path = source.path.controlPoints;
-  const axis = inlet ? unit(sub(path[0], path[2])) : unit(sub(path[10], path[8]));
+  const axis = inlet ? dir3(path[0], path[2]) : dir3(path[10], path[8]);
   return { end: inlet ? 'inlet' as const : 'outlet' as const, axis, length: rail.length, wallPrefix: `${source.id}.${rail.wallPiece}.` };
 }
 
@@ -398,9 +399,9 @@ export function offsetExactPairedElbowOutletIfAdmitted(brep: Brep, faceName: str
   if (!(length >= ExtrudedProfileLimits.minimumLengthMM))
     return refuse('GEOMETRY', inlet ? 'the offset would reach or cross the retained inlet-to-bend join.' : 'the offset would reach or cross the retained bend-to-outlet join.');
   const path = structuredClone(source.path), end = inlet ? 0 : path.controlPoints.length - 1, middle = inlet ? 1 : end - 1;
-  const normal = unit(sub(source.path.controlPoints[end], source.path.controlPoints[inlet ? 2 : end - 2]));
-  path.controlPoints[middle] = add(path.controlPoints[middle], scale(normal, distance / 2));
-  path.controlPoints[end] = add(path.controlPoints[end], scale(normal, distance));
+  const normal = dir3(source.path.controlPoints[end], source.path.controlPoints[inlet ? 2 : end - 2]);
+  path.controlPoints[middle] = addScaled(path.controlPoints[middle], normal, distance / 2);
+  path.controlPoints[end] = addScaled(path.controlPoints[end], normal, distance);
   if (path.controlPoints[end].every((value, axis) => value === source.path.controlPoints[end][axis]))
     return refuse('GEOMETRY', inlet ? 'distance is too small to move the inlet.' : 'distance is too small to move the outlet.');
   const candidate = exactSweep({ ...source, path }, refuse).brep;
@@ -414,8 +415,8 @@ export function offsetExactPairedElbowOutletIfAdmitted(brep: Brep, faceName: str
     && !retainedElbowBoundary(brep, candidate, face))
     return refuse('GEOMETRY', inlet ? 'the offset cannot preserve the bend, outlet and tangent joins.' : 'the offset cannot preserve the inlet, bend and tangent joins.');
   const next = exactPairedElbowOutletOffsetFrame(candidate, faceName, { ...source, path });
-  const expected = add(frame.anchor, scale(frame.normal, distance));
-  if (!next || len(sub(next.anchor, expected)) > linearToleranceMM(geometryScaleMM(candidate.vertices.map(vertex => vertex.point))))
+  const expected = addScaled(frame.anchor, frame.normal, distance);
+  if (!next || dist(next.anchor, expected) > linearToleranceMM(geometryScaleMM(candidate.vertices.map(vertex => vertex.point))))
     return refuse('GEOMETRY', 'the terminal cap cannot preserve the signed native displacement.');
   return candidate;
 }

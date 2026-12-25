@@ -1,4 +1,4 @@
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { combineMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
@@ -10,6 +10,8 @@ import { loftFramePoint, type LoftCommonFrame } from './loft-common-frame.js';
 import { splitQuadraticGuideExact, staysInSlab } from './loft-three-section-two-guides.js';
 import { twoGuideRectangle } from './loft-two-guide-rectangle.js';
 import type { LoftInput, LoftSectionInput } from './loft.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { midpoint3, add, sub } from '../core/vec3.js';
 
 export type TwoGuideProfileFamily = 'rectangle' | 'conic' | 'polygon' | 'mixed';
 type BuiltLoft = { brep: Brep; mass: (density: number) => MassProperties };
@@ -44,10 +46,10 @@ function elevateQuadratic([start, middle, end]: Controls): [Point, Point, Point,
   return [start, inner(start), inner(end), end];
 }
 
-function add3(a: Point, b: Point): Point { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
-function sub3(a: Point, b: Point): Point { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function add3(a: Point, b: Point): Point { return add(a, b); }
+function sub3(a: Point, b: Point): Point { return sub(a, b); }
 function scale3(a: Point, s: number): Point { return [a[0] * s, a[1] * s, a[2] * s]; }
-function mid3(a: Point, b: Point): Point { return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]; }
+function mid3(a: Point, b: Point): Point { return midpoint3(a, b); }
 
 function edge(id: string, curve: Curve, a: string, b: string, left: string, right: string) {
   return { id, curve, vertices: [a, b] as [string, string], name: [left, right].sort().join('|') };
@@ -343,28 +345,39 @@ export function buildTwoGuideConicLoft(input: LoftInput, guides: NonNullable<Lof
         knotsU: [...quadraticKnots], knotsV: [...(cubic ? cubicKnots : quadraticKnots)],
         controlPoints: patches[i], weights: [[...ones], [...midWeights], [...ones]],
       },
-      loops: [{ kind: 'outer', uses: [
-        sideUse(face, ring(0, i), 'forward', [0, 0], [1, 0]),
-        sideUse(face, rail(i + 1), 'forward', [1, 0], [1, 1]),
-        sideUse(face, ring(1, i), 'reversed', [0, 1], [1, 1]),
-        sideUse(face, rail(i), 'reversed', [0, 0], [0, 1]),
-      ] }],
+      loops: sideQuadLoop(face, ring, rail, i),
     };
   });
+  const origin: Point = [lo.center[0], lo.center[1], lo.z];
+  return finishTwoGuideLoft(id, name, lo, hi, 4, ring, ringCurves, vertices, edges, faces, origin, conicSliceIntegrals(cRows, exRows, eyRows, origin, hi.z - lo.z));
+}
+
+function finishTwoGuideLoft(
+  id: string,
+  name: string,
+  lo: { readonly z: number; readonly bounds: { min: XY; max: XY } },
+  hi: { readonly z: number; readonly bounds: { min: XY; max: XY } },
+  count: number,
+  ring: (k: number, i: number) => string,
+  ringCurves: readonly (readonly Curve[])[],
+  vertices: readonly BrepBuildInput['vertices'][number][],
+  edges: readonly BrepBuildInput['edges'][number][],
+  faces: BrepFaceInput[],
+  origin: Point,
+  integrals: readonly number[],
+): BuiltLoft {
   for (const [k, section] of [lo, hi].entries()) {
     const face = k ? 'top' : 'bottom';
     faces.push({
       id: face, name: `${name}.${face}`, sense: 'forward',
       surface: capSurface(section.bounds, section.z, face, k === 1),
-      loops: [{ kind: 'outer', uses: [0, 1, 2, 3].map(j => k ? j : 3 - j).map(i => ({
+      loops: [{ kind: 'outer', uses: Array.from({ length: count }, (_, j) => (k ? j : count - 1 - j)).map(i => ({
         edge: ring(k, i), sense: k ? 'forward' as const : 'reversed' as const,
         pcurve: capPcurve(face, ring(k, i), ringCurves[k][i], section.bounds, k === 1),
       })) }],
     });
   }
-  const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
-  const origin: Point = [lo.center[0], lo.center[1], lo.z];
-  const integrals = conicSliceIntegrals(cRows, exRows, eyRows, origin, hi.z - lo.z);
+  const brep = buildBrep({ source: { family: 'loft', id }, vertices: [...vertices], edges: [...edges], bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
   return {
     brep,
     mass: (density: number) => {
@@ -372,6 +385,20 @@ export function buildTwoGuideConicLoft(input: LoftInput, guides: NonNullable<Lof
       return { ...local, centroid: local.centroid.map((x, i) => x + origin[i]) as Point };
     },
   };
+}
+
+function sideQuadLoop(
+  face: string,
+  ring: (k: number, i: number) => string,
+  rail: (i: number) => string,
+  i: number,
+): BrepFaceInput['loops'] {
+  return [{ kind: 'outer', uses: [
+    sideUse(face, ring(0, i), 'forward', [0, 0], [1, 0]),
+    sideUse(face, rail(i + 1), 'forward', [1, 0], [1, 1]),
+    sideUse(face, ring(1, i), 'reversed', [0, 1], [1, 1]),
+    sideUse(face, rail(i), 'reversed', [0, 0], [0, 1]),
+  ] }];
 }
 
 function bernsteinWeights(cubic: boolean, t: number): number[] {
@@ -487,34 +514,11 @@ export function buildTwoGuidePolygonLoft(input: LoftInput, guides: NonNullable<L
         knotsU: [...linearKnots], knotsV: [...(cubic ? cubicKnots : quadraticKnots)],
         controlPoints: [rows[i], rows[(i + 1) % n]], weights: [weights, [...weights]],
       },
-      loops: [{ kind: 'outer', uses: [
-        sideUse(face, ring(0, i), 'forward', [0, 0], [1, 0]),
-        sideUse(face, rail(i + 1), 'forward', [1, 0], [1, 1]),
-        sideUse(face, ring(1, i), 'reversed', [0, 1], [1, 1]),
-        sideUse(face, rail(i), 'reversed', [0, 0], [0, 1]),
-      ] }],
+      loops: sideQuadLoop(face, ring, rail, i),
     };
   });
-  for (const [k, section] of [lo, hi].entries()) {
-    const face = k ? 'top' : 'bottom';
-    faces.push({
-      id: face, name: `${name}.${face}`, sense: 'forward',
-      surface: capSurface(section.bounds, section.z, face, k === 1),
-      loops: [{ kind: 'outer', uses: Array.from({ length: n }, (_, j) => k ? j : n - 1 - j).map(i => ({
-        edge: ring(k, i), sense: k ? 'forward' as const : 'reversed' as const,
-        pcurve: capPcurve(face, ring(k, i), ringCurves[k][i], section.bounds, k === 1),
-      })) }],
-    });
-  }
-  const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
-  const origin = lo.points[0], integrals = polygonSliceIntegrals(rows, origin, hi.z - lo.z);
-  return {
-    brep,
-    mass: (density: number) => {
-      const local = solidMassFromIntegrals(integrals, density, 'quadrature');
-      return { ...local, centroid: local.centroid.map((x, i) => x + origin[i]) as Point };
-    },
-  };
+  const origin = lo.points[0];
+  return finishTwoGuideLoft(id, name, lo, hi, n, ring, ringCurves, vertices, edges, faces, origin, polygonSliceIntegrals(rows, origin, hi.z - lo.z));
 }
 
 function polygonSliceIntegrals(rows: readonly Point[][], origin: Point, height: number): number[] {
@@ -651,36 +655,12 @@ export function buildTwoGuideMixedLoft(input: LoftInput, guides: NonNullable<Lof
         knotsU: [...(degU === 1 ? linearKnots : quadraticKnots)], knotsV: [...quadraticKnots],
         controlPoints: grids[i], weights: piece.w.map(w => [w, w, w]),
       },
-      loops: [{ kind: 'outer', uses: [
-        sideUse(face, ring(0, i), 'forward', [0, 0], [1, 0]),
-        sideUse(face, rail(i + 1), 'forward', [1, 0], [1, 1]),
-        sideUse(face, ring(1, i), 'reversed', [0, 1], [1, 1]),
-        sideUse(face, rail(i), 'reversed', [0, 0], [0, 1]),
-      ] }],
+      loops: sideQuadLoop(face, ring, rail, i),
     };
   });
-  for (const [k, sec] of [lo, hi].entries()) {
-    const face = k ? 'top' : 'bottom';
-    faces.push({
-      id: face, name: `${name}.${face}`, sense: 'forward',
-      surface: capSurface(sec.bounds, sec.z, face, k === 1),
-      loops: [{ kind: 'outer', uses: Array.from({ length: m }, (_, j) => k ? j : m - 1 - j).map(i => ({
-        edge: ring(k, i), sense: k ? 'forward' as const : 'reversed' as const,
-        pcurve: capPcurve(face, ring(k, i), ringCurves[k][i], sec.bounds, k === 1),
-      })) }],
-    });
-  }
-  const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
   const origin = lo.anchors[0], baseMoments = normalizedLoopMoments(lo.pieces, lo.norm);
   const uQuad: Controls = [[lo.width, 0, 0], [dx, dy, 0], [hi.width, 0, 0]];
-  const integrals = similaritySliceIntegrals(g1, uQuad, baseMoments, origin, hi.z - lo.z);
-  return {
-    brep,
-    mass: (density: number) => {
-      const local = solidMassFromIntegrals(integrals, density, 'quadrature');
-      return { ...local, centroid: local.centroid.map((x, i) => x + origin[i]) as Point };
-    },
-  };
+  return finishTwoGuideLoft(id, name, lo, hi, m, ring, ringCurves, vertices, edges, faces, origin, similaritySliceIntegrals(g1, uQuad, baseMoments, origin, hi.z - lo.z));
 }
 
 function similaritySliceIntegrals(
@@ -716,8 +696,8 @@ function exactGeneralMiddleCap(brep: Brep, name: string, z: number, expectedCoun
     || surface.weights.length !== 2 || !surface.weights.every(row => same(row, [1, 1]))) return;
   const loop = brep.loops.find(l => l.id === face.loops[0]);
   if (!loop || loop.face !== face.id || loop.kind !== 'outer' || loop.coedges.length !== expectedCount) return;
-  const uses = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(e => [e.id, e]));
-  const vertices = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const uses = indexById(brep.coedges), edges = indexById(brep.edges);
+  const vertices = indexFieldById(brep.vertices, 'point');
   for (const cid of loop.coedges) {
     const use = uses.get(cid), e = use && edges.get(use.edge), c = e?.curve;
     if (!use || use.loop !== loop.id || !use.pcurve || !e || !c

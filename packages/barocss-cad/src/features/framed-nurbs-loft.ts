@@ -6,6 +6,7 @@ import type { LoftInput } from './loft.js';
 import type { LoftLegacyBuilder } from './loft-guide.js';
 import type { LoftNurbsGuideInput } from './loft-nurbs-guide.js';
 import type { Point, XY } from '../types.js';
+import { dist } from '../core/vec3.js';
 
 const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: framed polynomial guide ${detail}`); };
 const separation = 'loft: framed polynomial guides need positive plane separation';
@@ -107,7 +108,7 @@ export function framedNurbsLoftSolid(input: LoftInput, frames: readonly LoftFram
     const restored = loftFramePoint(common, [offset.shift[0], offset.shift[1], offset.height]);
     for (let c = 0; c < 3; c++) if (restored[c] !== frames[i].origin[c]) return fail('needs an exact world/local frame reconstruction');
     if (i > 0) {
-      const a = frames[i - 1].origin, b = frames[i].origin, delta = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      const a = frames[i - 1].origin, b = frames[i].origin, delta = dist(b, a);
       if (!(offset.height - sections[i - 1].z > 1e-9 * Math.max(1, delta))) throw new BrepError('GEOMETRY', separation);
     }
     sections.push({ profile: localProfile(input.sections[i].profile, offset.shift), z: offset.height });

@@ -5,11 +5,12 @@ import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { stepValidationBounds } from '../brep/brep-bounds.js';
-import { dot, len, scale, sub, unit } from '../core/vec3.js';
+import { dot, len, sub, unit, subScaled, dir3 } from '../core/vec3.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { weldVertices } from '../mesh/facet-brep.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export const STEP_BASE_ACCURACY_MM = 1e-6;
 export const AP214 = 'AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }';
@@ -308,15 +309,15 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
       edgeId.set(e.id, add_(`EDGE_CURVE(${unicodeNameText(e.name ?? '')},${vertexId.get(e.vertices[0])},${vertexId.get(e.vertices[1])},${geometry},.T.)`));
     }
     const voidShells = new Set(brep.bodies.filter(body => body.kind === 'solid').flatMap(body => body.shells.slice(1)));
-    const loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
+    const loops = indexById(brep.loops), coedges = indexById(brep.coedges);
     const faceId = new Map<string, string>();
     for (const f of brep.faces) {
       const voidShell = voidShells.has(f.shell);
       const S = f.surface as Surface, g = S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2 ? faceGeometry(f) : { kind: 'other' as const };
       let surface: string, sameSense: boolean;
       if (g.kind === 'plane') {
-        const e1 = unit(sub(S.controlPoints[1][0] as Point, S.controlPoints[0][0] as Point));
-        surface = add_(`PLANE('',${placement(g.o, g.n, unit(sub(e1, scale(g.n, dot(e1, g.n)))))})`); sameSense = true;
+        const e1 = dir3(S.controlPoints[1][0] as Point, S.controlPoints[0][0] as Point);
+        surface = add_(`PLANE('',${placement(g.o, g.n, unit(subScaled(e1, g.n, dot(e1, g.n))))})`); sameSense = true;
       } else { surface = bsplineSurface(S); sameSense = f.sense === 'forward'; }
       const bounds = f.loops.map(lid => {
         const l = loops.get(lid)!, edges = l.coedges.map(cid => { const c = coedges.get(cid)!; return add_(`ORIENTED_EDGE('',*,*,${edgeId.get(c.edge)},${c.sense === 'forward' ? '.T.' : '.F.'})`); });
@@ -325,7 +326,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
       });
       faceId.set(f.id, add_(`ADVANCED_FACE(${unicodeNameText(f.name ?? '')},(${bounds.join(',')}),${surface},${sameSense !== voidShell ? '.T.' : '.F.'})`));
     }
-    const shellOf = new Map(brep.shells.map(s => [s.id, s]));
+    const shellOf = indexById(brep.shells);
     const solids: string[] = [];
     const surfaces: string[] = [];
     const lossNotes: string[] = [];

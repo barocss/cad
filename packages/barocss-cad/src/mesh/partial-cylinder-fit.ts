@@ -1,3 +1,4 @@
+import { len } from '../core/vec3.js';
 export type Vec3Tuple = readonly [number, number, number];
 
 export interface TrianglePatch {
@@ -47,7 +48,7 @@ function cross(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
 }
 
 function length(v: Vec3Tuple): number {
-  return Math.hypot(v[0], v[1], v[2]);
+  return len(v);
 }
 
 function normalize(v: Vec3Tuple): Vec3Tuple | null {

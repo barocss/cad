@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, scale, sub, unit, dist, subScaled, dotSub, dir3 } from '../core/vec3.js';
 import { analyticPlane, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { readFaceGeometry, type FaceGeometry } from '../brep/analytic-surface.js';
 import { buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, type BrepShellInput } from '../brep/brep-core.js';
@@ -8,6 +8,7 @@ import type { Curve, Point, Surface } from '../types.js';
 import { loopBounds2D, offsetMixedLoopInward1to1, polygonConstraintToCurveRegion, sampleMixedLoop2D } from './cell-grid-custom.js';
 import { type CellGridBoundaryRegion, type CellGridReport, type CellGridResult, MIN_CORE_RADIUS_MM, BASE_SAFETY_INSET_MM, TWO_PI, type XY, type ResolvedCellGridConfig, failCellGrid, type BoundaryChecker2D, orientRing2D, type BoundaryLoopConstraint, buildBoundaryChecker2D, type PlacedCell2D } from './cell-grid-profiles.js';
 import { cellFitsChecker, buildRectPlaneSurface, buildRuledWallSurface } from './cell-grid-clip-and-walls.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export function wallCoedgesOf(eBaseK: string, eCapK: string, eVertK: string, eVertNext: string, isRaised: boolean): BrepCoedgeUse[] {
   return isRaised
@@ -36,7 +37,7 @@ export function buildPlanarQuadWall(
   pad: number,
 ): { surface: Surface; analytic: AnalyticSurfaceDescriptor } {
   const origin = isRaised ? pB0 : pC1;
-  const uAxis = isRaised ? unit(sub(pB1, pB0)) : unit(sub(pC0, pC1));
+  const uAxis = isRaised ? dir3(pB1, pB0) : dir3(pC0, pC1);
   const diag = isRaised ? sub(pC0, pB0) : sub(pB0, pC0);
   const wallNormal = unit(cross(uAxis, diag));
   const vAxis = unit(cross(wallNormal, uAxis));
@@ -252,10 +253,10 @@ export class DirectBrepEditor {
   }
 
   build(): { brep: Brep; addedFaceCount: number } {
-    const loopsById = new Map(this.brep.loops.map(l => [l.id, l]));
-    const coedgesById = new Map(this.brep.coedges.map(c => [c.id, c]));
-    const facesById = new Map(this.brep.faces.map(f => [f.id, f]));
-    const shellsById = new Map(this.brep.shells.map(s => [s.id, s]));
+    const loopsById = indexById(this.brep.loops);
+    const coedgesById = indexById(this.brep.coedges);
+    const facesById = indexById(this.brep.faces);
+    const shellsById = indexById(this.brep.shells);
 
     let addedFaceCount = 0;
     const bodies: BrepBuildInput['bodies'][number][] = this.brep.bodies.map(body => {
@@ -335,8 +336,8 @@ export function resolvePlanarFaceFrame(
 function makePlanarFrameFromPlane(origin: Point, normal: Point, xHint?: Point): PlanarFrame3D {
   const n = unit(normal);
   let e1: Point;
-  if (xHint && len(sub(xHint, scale(n, dot(xHint, n)))) > 1e-6) {
-    e1 = unit(sub(xHint, scale(n, dot(xHint, n))));
+  if (xHint && dist(xHint, scale(n, dot(xHint, n))) > 1e-6) {
+    e1 = unit(subScaled(xHint, n, dot(xHint, n)));
   } else {
     const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     e1 = unit(cross(ref, n));
@@ -364,9 +365,9 @@ export function sampleFaceLoopSamples3D(
   curveSteps: number,
   fixedSteps = false,
 ): { kind: 'outer' | 'inner'; items: { p3: Point; isSeam: boolean }[] }[] {
-  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopsById = indexById(brep.loops);
+  const coedgesById = indexById(brep.coedges);
+  const edgesById = indexById(brep.edges);
   const faceByLoop = new Map<string, string>();
   for (const f of brep.faces) for (const l of f.loops) faceByLoop.set(l, f.id);
   const out: { kind: 'outer' | 'inner'; items: { p3: Point; isSeam: boolean }[] }[] = [];
@@ -548,7 +549,7 @@ export function findPlanarThroughExit(
     // Distance along -frame.n at origin of face:
     const chk = buildBoundaryChecker2D([{ outer, holes }], BASE_SAFETY_INSET_MM, 0);
     // Estimate distance along -frame.n from host origin to geom.origin
-    const tCenter = dot(sub(frame.origin, geom.o), geom.n) / dot(frame.n, geom.n);
+    const tCenter = dotSub(frame.origin, geom.o, geom.n) / dot(frame.n, geom.n);
     planarBodies.push({ face: f, origin: geom.o, normal: geom.n, minD: tCenter, checker: chk });
   }
 
@@ -568,7 +569,7 @@ export function findPlanarThroughExit(
           : [cell.center];
       for (const p of pts) {
         const pw = frame3DToPoint(frame, p[0], p[1], 0);
-        const t = dot(sub(pw, cand.origin), cand.normal) / den;
+        const t = dotSub(pw, cand.origin, cand.normal) / den;
         if (!(t > 0.01)) { ok = false; break; }
         if (t < minT) minT = t;
         if (t > maxT) maxT = t;
@@ -594,7 +595,7 @@ export function findPlanarThroughExit(
     const den = dot(frame.n, chosen.normal);
     for (const cell of cells) {
       const pw = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
-      const t = dot(sub(pw, chosen.origin), chosen.normal) / den;
+      const t = dotSub(pw, chosen.origin, chosen.normal) / den;
       const exitInset = t * Math.tan(taperRad);
       if (cell.baseSegs && cell.baseSegs.length > 0) {
         if (!offsetMixedLoopInward1to1(cell.baseSegs, exitInset, MIN_CORE_RADIUS_MM)) {
@@ -621,8 +622,8 @@ export function findPlanarThroughExit(
       const cell = cells[i];
       if (!cand.checker.containsCircle(cell.center[0], cell.center[1], 0, -1)) continue;
       const pw = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
-      const tOther = dot(sub(pw, cand.origin), cand.normal) / denOther;
-      const tCh = dot(sub(pw, chosen.origin), chosen.normal) / denChosen;
+      const tOther = dotSub(pw, cand.origin, cand.normal) / denOther;
+      const tCh = dotSub(pw, chosen.origin, chosen.normal) / denChosen;
       if (tOther > 0.01 && tOther < tCh - 1e-4) {
         failCellGrid('CELL_GRID_GEOMETRY', 'through cut encounters an interior cavity or step before the exit face');
       }

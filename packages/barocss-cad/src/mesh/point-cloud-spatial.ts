@@ -1,3 +1,4 @@
+import { clamp } from '../core/vec3.js';
 // Spatial indexing (octree), voxel/stratified LOD downsampling, scalar filtering, colormaps, and
 // scan-point picking for 3D point clouds.
 
@@ -141,7 +142,7 @@ function readPoint(positions: ArrayLike<number>, index: number): PointCloudVec3 
 export function buildPointCloudOctree(positions: Float32Array | Float64Array, options: PointCloudOctreeOptions = {}): PointCloudOctree {
   const pointCount = Math.floor(positions.length / 3);
   const maxLeafPoints = Math.max(4, Math.floor(options.maxLeafPoints ?? DEFAULT_MAX_LEAF_POINTS));
-  const maxDepth = Math.max(1, Math.min(20, Math.floor(options.maxDepth ?? DEFAULT_MAX_DEPTH)));
+  const maxDepth = clamp(Math.floor(options.maxDepth ?? DEFAULT_MAX_DEPTH), 1, 20);
   const computedBounds = computePointCloudBounds(positions, pointCount);
   if (options.bounds) {
     const { min, max } = options.bounds;
@@ -660,7 +661,7 @@ export function downsamplePointCloudIndices(
   }
   if (activeCount === 0) return new Uint32Array(0);
 
-  const ratio = options.ratio !== undefined ? Math.max(0.01, Math.min(1, options.ratio)) : 1;
+  const ratio = options.ratio !== undefined ? clamp(options.ratio, 0.01, 1) : 1;
   const ratioTarget = ratio < 1 ? Math.max(1, Math.round(activeCount * ratio)) : activeCount;
   const maxTarget = options.maxPoints !== undefined && options.maxPoints > 0
     ? Math.min(activeCount, Math.floor(options.maxPoints))
@@ -765,7 +766,7 @@ const COLORMAP_STOPS: Record<PointCloudColormap, readonly (readonly [number, num
 
 /** Sample a continuous perceptual colormap in normalized sRGB [0..1]. */
 export function samplePointCloudColormap(t: number, colormap: PointCloudColormap = 'turbo'): [number, number, number] {
-  const clamped = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0.5));
+  const clamped = clamp(Number.isFinite(t) ? t : 0.5, 0, 1);
   const stops = COLORMAP_STOPS[colormap] ?? COLORMAP_STOPS.turbo;
   const scaled = clamped * (stops.length - 1);
   const i0 = Math.min(stops.length - 2, Math.floor(scaled));

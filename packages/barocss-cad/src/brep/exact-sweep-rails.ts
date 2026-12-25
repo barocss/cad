@@ -1,4 +1,4 @@
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import { ExtrudedProfileLimits } from './profile-loop-core.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point } from '../types.js';
@@ -30,7 +30,7 @@ export function circularSpan(start: Point, middle: Point, end: Point, weight: nu
   const chordDirection = scale(halfChord, 1 / a);
   const fromMidpoint = sub(sub(middle, start), halfChord);
   const alongChord = dot(fromMidpoint, chordDirection);
-  const perpendicular = sub(fromMidpoint, scale(chordDirection, alongChord)), h = len(perpendicular);
+  const perpendicular = subScaled(fromMidpoint, chordDirection, alongChord), h = len(perpendicular);
   if (h <= tolerance) return;
   const minHeight = a * Math.tan(Math.PI / 12);
   const maxHeight = a * Math.sqrt(3);
@@ -43,12 +43,12 @@ export function circularSpan(start: Point, middle: Point, end: Point, weight: nu
     return poleCorrection + 0.5 * Math.abs(weight - canonicalWeight) * diameter / Math.min(1, weight, canonicalWeight);
   };
   // Keep a rounded quarter arc that previously fitted 90° in one output span.
-  const circularHeight = h > a && deviation(a) <= tolerance ? a : Math.max(minHeight, Math.min(maxHeight, h));
+  const circularHeight = h > a && deviation(a) <= tolerance ? a : clamp(h, minHeight, maxHeight);
   if (deviation(circularHeight) > tolerance) return;
 
   const heightDirection = scale(perpendicular, 1 / h);
-  const toCentre = sub(halfChord, scale(heightDirection, a * (a / circularHeight)));
-  const tangent = unit(add(halfChord, scale(heightDirection, circularHeight)));
+  const toCentre = subScaled(halfChord, heightDirection, a * (a / circularHeight));
+  const tangent = unit(addScaled(halfChord, heightDirection, circularHeight));
   const angle = circularHeight === maxHeight ? 2 * Math.PI / 3 : 2 * Math.atan2(circularHeight, a);
   return { start, toCentre, tangent, radius: len(toCentre), angle, tolerance };
 }
@@ -70,27 +70,27 @@ export function closedCircularPath(path: Curve, refuse: Refuse) {
   if (len(relative[8]) > closureTolerance) return open();
 
   // The first and third quadrant vertices are opposite on the diameter. Work relative to the first pole.
-  const toCentre = scale(relative[4], 0.5), radial = scale(toCentre, -1), radius = len(radial);
+  const toCentre = scale(relative[4], 0.5), radial = neg(toCentre), radius = len(radial);
   if (!(radius > tolerance)) return unsupported();
   const e0 = scale(radial, 1 / radius), side = sub(relative[2], toCentre);
-  const transverse = sub(side, scale(e0, dot(side, e0)));
+  const transverse = subScaled(side, e0, dot(side, e0));
   if (!(len(transverse) > tolerance)) return unsupported();
   const tangent = unit(transverse), nextRadial = scale(tangent, radius);
-  const quadrants = [radial, nextRadial, scale(radial, -1), scale(nextRadial, -1), radial];
+  const quadrants = [radial, nextRadial, neg(radial), neg(nextRadial), radial];
   const angularTolerance = 4 * closureTolerance / radius;
   for (let turn = 0; turn < 4; turn++) {
     const i = 2 * turn, a = quadrants[turn], b = quadrants[turn + 1], weight = weights[i + 1] / weights[0];
     if (!(weight > 0 && weight < 1)) return unsupported();
-    const poleError = Math.max(len(sub(sub(relative[i], toCentre), a)), len(sub(sub(relative[i + 1], toCentre), add(a, b))),
-      len(sub(sub(relative[i + 2], toCentre), b)));
+    const poleError = Math.max(dist(sub(relative[i], toCentre), a), dist(sub(relative[i + 1], toCentre), add(a, b)),
+      dist(sub(relative[i + 2], toCentre), b));
     // A positive rational span moves by at most the largest pole correction. For the weight correction,
     // B1(1−B1) ≤ 1/4, the denominators are ≥ (1+w)/2, and the tangent pole is within R of the chord.
     const weightError = radius * Math.abs(weight - Math.SQRT1_2) / ((1 + weight) * (1 + Math.SQRT1_2));
     if (poleError + weightError > tolerance) return unsupported();
-    const departure = unit(sub(relative[i + 1], relative[i])), arrival = unit(sub(relative[i + 2], relative[i + 1]));
+    const departure = dir3(relative[i + 1], relative[i]), arrival = dir3(relative[i + 2], relative[i + 1]);
     // The canonical arrival is −a/R, also the next canonical departure, including at the closed seam.
-    if (len(sub(departure, scale(b, 1 / radius))) > angularTolerance
-      || len(add(arrival, scale(a, 1 / radius))) > angularTolerance) return open();
+    if (dist(departure, scale(b, 1 / radius)) > angularTolerance
+      || len(addScaled(arrival, a, 1 / radius)) > angularTolerance) return open();
   }
   return { start, tangent, toCentre, radius, tolerance };
 }
@@ -100,17 +100,17 @@ export function joinedCircularSpans(path: Curve, tolerance: number) {
   const [start] = path.controlPoints;
   const [, p1, join, p3, end] = path.controlPoints.map(point => sub(point, start));
   const [, w1, , w3] = path.weights.map(weight => weight / path.weights[0]);
-  if (dot(sub(join, p1), sub(p3, join)) <= 0) return undefined;
+  if (dotSub(join, p1, sub(p3, join)) <= 0) return undefined;
   const origin: Point = [0, 0, 0];
   const halfChord = scale(end, 0.5), a = len(halfChord);
   if (a <= tolerance) return undefined;
   const chordDirection = scale(halfChord, 1 / a);
-  const midpoint = (a: Point, b: Point, c: Point, w: number) => scale(add(add(a, c), scale(b, 2 * w)), 0.5 / (1 + w));
+  const midpoint = (a: Point, b: Point, c: Point, w: number) => scale(addScaled(add(a, c), b, 2 * w), 0.5 / (1 + w));
   // Use the largest sagitta of the join and two span midpoints to condition the circle recovery.
   let along = 0, height = 0, sagitta = origin;
   for (const point of [join, midpoint(origin, p1, join, w1), midpoint(join, p3, end, w3)]) {
     const fromMid = sub(point, halfChord), x = dot(fromMid, chordDirection);
-    const perpendicular = sub(fromMid, scale(chordDirection, x)), y = len(perpendicular);
+    const perpendicular = subScaled(fromMid, chordDirection, x), y = len(perpendicular);
     if (y > height) { along = x; height = y; sagitta = perpendicular; }
   }
   if (height <= tolerance) return undefined;
@@ -119,22 +119,22 @@ export function joinedCircularSpans(path: Curve, tolerance: number) {
   const rawAngle = 2 * Math.atan2(a, -centreHeight);
 
   const fit = (angle: number) => {
-    const toCentre = sub(halfChord, scale(heightDirection, a / Math.tan(angle / 2)));
-    const radial0 = scale(toCentre, -1), radius = len(radial0), tangent = unit(cross(axis, radial0));
+    const toCentre = subScaled(halfChord, heightDirection, a / Math.tan(angle / 2));
+    const radial0 = neg(toCentre), radius = len(radial0), tangent = unit(cross(axis, radial0));
     const relativeJoin = sub(join, toCentre), x = dot(relativeJoin, scale(radial0, 1 / radius)), y = dot(relativeJoin, tangent);
     const joinAngle = Math.atan2(y, x);
     if (!(joinAngle > 0 && joinAngle < angle)) return undefined;
-    const radialJoin = scale(add(scale(radial0, x / radius), scale(tangent, y)), radius / Math.hypot(x, y));
+    const radialJoin = scale(addScaled(scale(radial0, x / radius), tangent, y), radius / Math.hypot(x, y));
     const commonJoin = add(toCentre, radialJoin);
-    const joinCorrection = len(sub(join, commonJoin));
+    const joinCorrection = dist(join, commonJoin);
     const spanFits = (p0: Point, pole: Point, p2: Point, radialA: Point, radialB: Point, chord: number, turn: number, weight: number) => {
       // For a positive-weight quadratic, the projected radial cross derivative is a positive
       // combination of these three ordered crosses. This rules out a kink that reverses travel.
       const ra = sub(p0, toCentre), rm = sub(pole, toCentre), rb = sub(p2, toCentre);
       if (!(dot(axis, cross(ra, rm)) > 0 && dot(axis, cross(ra, rb)) > 0 && dot(axis, cross(rm, rb)) > 0)) return false;
       const canonicalWeight = Math.cos(turn / 2);
-      const canonicalPole = add(toCentre, scale(add(radialA, radialB), 0.5 / (canonicalWeight * canonicalWeight)));
-      const poleCorrection = Math.max(joinCorrection, len(sub(pole, canonicalPole)));
+      const canonicalPole = addScaled(toCentre, add(radialA, radialB), 0.5 / (canonicalWeight * canonicalWeight));
+      const poleCorrection = Math.max(joinCorrection, dist(pole, canonicalPole));
       // Rational weights are positive. The pole error is their convex average. B1 is at most 1/2,
       // and the canonical pole's distance to either endpoint is half the chord divided by its weight.
       const diameter = Math.max(chord, 0.5 * chord / canonicalWeight);
@@ -142,12 +142,12 @@ export function joinedCircularSpans(path: Curve, tolerance: number) {
       return poleCorrection + weightCorrection <= tolerance;
     };
     if (!spanFits(origin, p1, join, radial0, radialJoin, len(commonJoin), joinAngle, w1)
-      || !spanFits(join, p3, end, radialJoin, sub(end, toCentre), len(sub(end, commonJoin)), angle - joinAngle, w3)) return undefined;
+      || !spanFits(join, p3, end, radialJoin, sub(end, toCentre), dist(end, commonJoin), angle - joinAngle, w3)) return undefined;
     return { start, toCentre, tangent, radius, angle, tolerance };
   };
   // Preserve one output span for rounded quarter arcs. Both source spans must pass this fit too.
   return (rawAngle > Math.PI / 2 ? fit(Math.PI / 2) : undefined)
-    ?? fit(Math.max(Math.PI / 6, Math.min(2 * Math.PI / 3, rawAngle)));
+    ?? fit(clamp(rawAngle, Math.PI / 6, 2 * Math.PI / 3));
 }
 
 /** Read the two encodings emitted by Studio's Edge as a curve and Make curves. */
@@ -163,7 +163,7 @@ export function straightSpan(path: Curve, refuse: Refuse) {
   if (degree === 2) {
     // The path differs from its chord by 2t(1−t) times the middle pole's displacement.
     // Its maximum deviation over the whole span is half that displacement.
-    const midpointError = sub(sub(controlPoints[1], start), scale(chord, 0.5));
+    const midpointError = subScaled(sub(controlPoints[1], start), chord, 0.5);
     if (len(midpointError) > 2 * tolerance) return unsupported();
   }
   return { start, tangent: scale(chord, 1 / length), length };
@@ -171,15 +171,15 @@ export function straightSpan(path: Curve, refuse: Refuse) {
 
 export function linearSpan(start: Point, middle: Point, end: Point) {
   const chord = sub(end, start);
-  return { length: len(chord), tangent: unit(chord), error: 0.5 * len(sub(sub(middle, start), scale(chord, 0.5))) };
+  return { length: len(chord), tangent: unit(chord), error: 0.5 * dist(sub(middle, start), scale(chord, 0.5)) };
 }
 
 export function tangentMatches(line: ReturnType<typeof linearSpan>, tangent: Point, handle: Point, extent: number, tolerance: number) {
   const roundoff = 256 * Number.EPSILON * Math.max(1, extent) / Math.min(line.length, len(handle));
   const angleTolerance = Math.min(CadNumericPolicy.relativeComparison, roundoff);
   // Compare the authored and recovered tangents. Place the straight span in the same exact native frame as the bend.
-  const directionError = len(sub(line.tangent, tangent));
-  return directionError <= angleTolerance && len(sub(line.tangent, unit(handle))) <= angleTolerance
+  const directionError = dist(line.tangent, tangent);
+  return directionError <= angleTolerance && dist(line.tangent, unit(handle)) <= angleTolerance
     && line.error + line.length * directionError <= tolerance;
 }
 
@@ -237,8 +237,8 @@ export function tangentLineArcLine(path: Curve, refuse: Refuse) {
   const arc = circularSpan(join, arcPole, arcEnd, weights[3] / weight, tolerance);
   if (!arc) return unsupported();
   const { tangent, toCentre, angle } = arc;
-  const inward = unit(sub(toCentre, scale(tangent, dot(toCentre, tangent))));
-  const exit = unit(add(scale(tangent, Math.cos(angle)), scale(inward, Math.sin(angle))));
+  const inward = unit(subScaled(toCentre, tangent, dot(toCentre, tangent)));
+  const exit = unit(addScaled(scale(tangent, Math.cos(angle)), inward, Math.sin(angle)));
   const extent = geometryScaleMM(poles);
   if (!tangentMatches(lead, tangent, sub(arcPole, join), extent, tolerance)
     || !tangentMatches(tail, exit, sub(arcEnd, arcPole), extent, tolerance))
@@ -256,9 +256,9 @@ export function tangentArcPair(path: Curve, refuse: Refuse) {
   const first = circularSpan(start, leadPole, join, weights[1] / weights[0], tolerance);
   const second = circularSpan(join, tailPole, end, weights[3] / weights[0], tolerance);
   if (!first || !second || joinedCircularSpans(path, tolerance)) return;
-  const inward = (arc: typeof first) => unit(sub(arc.toCentre, scale(arc.tangent, dot(arc.toCentre, arc.tangent))));
+  const inward = (arc: typeof first) => unit(subScaled(arc.toCentre, arc.tangent, dot(arc.toCentre, arc.tangent)));
   const n = inward(first), c = Math.cos(first.angle), s = Math.sin(first.angle);
-  const forward = add(scale(first.tangent, c), scale(n, s)), turned = add(scale(n, c), scale(first.tangent, -s));
+  const forward = addScaled(scale(first.tangent, c), n, s), turned = addScaled(scale(n, c), first.tangent, -s);
   const secondInward = inward(second);
   const turn: 1 | -1 = dot(turned, secondInward) > 0 ? 1 : -1;
   // Keep a true single carrier on the existing one-arc path, including its total-angle limit.
@@ -266,10 +266,10 @@ export function tangentArcPair(path: Curve, refuse: Refuse) {
   const lead = sub(join, leadPole), tail = sub(tailPole, join);
   const roundoff = 256 * Number.EPSILON * Math.max(1, geometryScaleMM(poles), first.radius, second.radius);
   const angular = Math.min(CadNumericPolicy.relativeComparison, roundoff / Math.min(len(lead), len(tail)));
-  if ([unit(lead), unit(tail), second.tangent].some(tangent => len(sub(forward, tangent)) > angular))
+  if ([unit(lead), unit(tail), second.tangent].some(tangent => dist(forward, tangent) > angular))
     return refuse('GEOMETRY', 'The exact two-arc sweep path must meet with a common forward tangent.');
-  const inwardError = len(sub(scale(turned, turn), secondInward));
-  if (inwardError > angular || 2 * second.radius * (inwardError + len(sub(forward, second.tangent))) > tolerance)
+  const inwardError = dist(scale(turned, turn), secondInward);
+  if (inwardError > angular || 2 * second.radius * (inwardError + dist(forward, second.tangent)) > tolerance)
     return refuse('CAPABILITY', 'Exact two-arc sweep needs two coplanar circular arcs.');
   return { first, second, turn };
 }
@@ -289,10 +289,10 @@ export function perpendicularQuarterPair(path: Curve, refuse: Refuse) {
   const lead = sub(p[2], p[1]), tail = sub(p[3], p[2]);
   const angular = Math.min(CadNumericPolicy.relativeComparison, roundoff / Math.min(first.radius, second.radius, len(lead), len(tail)));
   if (Math.abs(first.angle - Math.PI / 2) > angular || Math.abs(second.angle - Math.PI / 2) > angular) return;
-  const inward = (arc: typeof first) => unit(sub(arc.toCentre, scale(arc.tangent, dot(arc.toCentre, arc.tangent))));
+  const inward = (arc: typeof first) => unit(subScaled(arc.toCentre, arc.tangent, dot(arc.toCentre, arc.tangent)));
   const n1 = inward(first), n2 = inward(second);
-  const forward = add(scale(first.tangent, Math.cos(first.angle)), scale(n1, Math.sin(first.angle)));
-  if ([unit(lead), unit(tail), second.tangent].some(tangent => len(sub(forward, tangent)) > angular)
+  const forward = addScaled(scale(first.tangent, Math.cos(first.angle)), n1, Math.sin(first.angle));
+  if ([unit(lead), unit(tail), second.tangent].some(tangent => dist(forward, tangent) > angular)
     || Math.abs(dot(unit(cross(first.tangent, n1)), unit(cross(second.tangent, n2)))) > angular) return;
   return { first: { ...first, tolerance }, second: { ...second, tolerance } };
 }
@@ -310,8 +310,8 @@ export function perpendicularQuarterOutlet(path: Curve, refuse: Refuse) {
   if (line.length < ExtrudedProfileLimits.minimumLengthMM)
     return refuse('PARAMETER', 'Exact perpendicular arc-arc-line sweep needs an outlet at least 0.0001 mm long.');
   const { second } = pair;
-  const inward = unit(sub(second.toCentre, scale(second.tangent, dot(second.toCentre, second.tangent))));
-  const terminal = add(scale(second.tangent, Math.cos(second.angle)), scale(inward, Math.sin(second.angle)));
+  const inward = unit(subScaled(second.toCentre, second.tangent, dot(second.toCentre, second.tangent)));
+  const terminal = addScaled(scale(second.tangent, Math.cos(second.angle)), inward, Math.sin(second.angle));
   if (!tangentMatches(line, terminal, sub(p[4], p[3]), geometryScaleMM(p), tolerance))
     return refuse('GEOMETRY', 'Exact perpendicular arc-arc-line sweep needs one straight outlet with the common forward tangent.');
   return { pair, prefix, line, tolerance };
@@ -366,19 +366,19 @@ export function tangentArcLineArc(path: Curve, refuse: Refuse) {
   const first = circularSpan(start, firstPole, firstEnd, weights[1] / weight, tolerance);
   const second = circularSpan(secondStart, secondPole, end, weights[5] / weight, tolerance);
   if (!first || !second) return unsupported();
-  const inward = (arc: typeof first) => unit(sub(arc.toCentre, scale(arc.tangent, dot(arc.toCentre, arc.tangent))));
+  const inward = (arc: typeof first) => unit(subScaled(arc.toCentre, arc.tangent, dot(arc.toCentre, arc.tangent)));
   const n = inward(first), c = Math.cos(first.angle), s = Math.sin(first.angle);
-  const forward = add(scale(first.tangent, c), scale(n, s)), turned = add(scale(n, c), scale(first.tangent, -s));
+  const forward = addScaled(scale(first.tangent, c), n, s), turned = addScaled(scale(n, c), first.tangent, -s);
   const extent = geometryScaleMM(poles);
   if (!tangentMatches(line, forward, sub(firstEnd, firstPole), extent, tolerance)
     || !tangentMatches(line, second.tangent, sub(secondPole, secondStart), extent, tolerance))
     return refuse('GEOMETRY', 'The exact arc-line-arc sweep path must meet with a common forward tangent at both joins.');
   const roundoff = 256 * Number.EPSILON * Math.max(1, extent, first.radius, second.radius);
   const angular = Math.min(CadNumericPolicy.relativeComparison,
-    roundoff / Math.min(line.length, len(sub(firstEnd, firstPole)), len(sub(secondPole, secondStart))));
+    roundoff / Math.min(line.length, dist(firstEnd, firstPole), dist(secondPole, secondStart)));
   const secondInward = inward(second), turn: 1 | -1 = dot(turned, secondInward) > 0 ? 1 : -1;
-  const inwardError = len(sub(scale(turned, turn), secondInward));
-  if (inwardError > angular || 2 * second.radius * (inwardError + len(sub(forward, second.tangent))) > tolerance)
+  const inwardError = dist(scale(turned, turn), secondInward);
+  if (inwardError > angular || 2 * second.radius * (inwardError + dist(forward, second.tangent)) > tolerance)
     return unsupported();
   return { first, second, turn, length: line.length };
 }
@@ -431,8 +431,8 @@ export function tangentLineArcLineArcLine(path: Curve, refuse: Refuse) {
     knots: [...knots.slice(0, 11), knots[10]] }, fiveSpanRefusal(refuse));
   if (!leading || leading.turn !== -1) return unsupported();
   const { second } = leading;
-  const inward = unit(sub(second.toCentre, scale(second.tangent, dot(second.toCentre, second.tangent))));
-  const terminal = add(scale(second.tangent, Math.cos(second.angle)), scale(inward, Math.sin(second.angle)));
+  const inward = unit(subScaled(second.toCentre, second.tangent, dot(second.toCentre, second.tangent)));
+  const terminal = addScaled(scale(second.tangent, Math.cos(second.angle)), inward, Math.sin(second.angle));
   if (!tangentMatches(tail, terminal, sub(poles[8], poles[7]), geometryScaleMM(poles), tolerance))
     return refuse('GEOMETRY', 'The exact line-arc-line-arc-line sweep path must meet with a common forward tangent at all four joins.');
   return { ...leading, tailLength: tail.length };

@@ -1,8 +1,8 @@
-import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
+import { surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { insertSurfaceKnot } from './surface-knot-insertion.js';
 import type { SurfaceKnotInsertionProvenance, SurfaceKnotUnchangedPole, SurfaceKnotGridCount } from './surface-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
+import { admitNurbsSurface, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, safeMidpoint as midpoint, snapshotNurbsData, surfaceSourceLiteral } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
@@ -50,26 +50,9 @@ function check(condition: boolean, detail: string): asserts condition { requireC
 const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 4096, 8);
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
-function admit(input: unknown): Surface {
-  const data = record(input, ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
-  check(data.kind === 'surface', 'original Surface required'); id(data.id);
-  check(typeof data.degreeU === 'number' && Number.isInteger(data.degreeU) && data.degreeU >= 1 && data.degreeU <= 3 && typeof data.degreeV === 'number' && Number.isInteger(data.degreeV) && data.degreeV >= 1 && data.degreeV <= 3, 'original U/V degree1..3 required');
-  const surface = data as unknown as Surface; validateSurface(surface);
-  check(surface.controlPoints.every(row => row.every(p => p.every(n => Math.abs(n) <= 10000))), 'original XYZ coordinates within±10000mm required');
-  return surface;
-}
-
+const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
 function grid(surface: Surface): SurfaceKnotGridCount {
   const u = surface.controlPoints.length, v = surface.controlPoints[0].length; return { u, v, total: u * v };
-}
-function midpoint(a: number, b: number): number { const delta = b - a; return Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2; }
-function samples(knots: number[], domain: [number, number]): number[] {
-  const breaks = [...new Set(knots)].filter(k => k >= domain[0] && k <= domain[1]), values = new Set(breaks);
-  for (let i = 0; i + 1 < breaks.length; i++) { const mid = midpoint(breaks[i], breaks[i + 1]); if (mid > breaks[i] && mid < breaks[i + 1]) values.add(mid); }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
-function guarded(knots: number[], degree: number, domain: [number, number], parameter: number): boolean {
-  return parameter > domain[0] && parameter < domain[1] && knots.filter(k => k === parameter).length >= degree;
 }
 /** Two increasing-parameter native patches, split through existing Surface refinement. */
 export function splitSurfaceAtParameter(input: Surface, options: SurfaceParameterSplitOptions): SurfaceParameterSplitResult {
@@ -113,9 +96,7 @@ export function splitSurfaceAtParameter(input: Surface, options: SurfaceParamete
       return { surface, provenance: { side, surfaceId, poleMappings, selectedKnots, nonselectedKnots: nonselected.map((value, i) => ({ childKnotIndex: i, refinedKnotIndex: i, value, origin: 'refined-copy' })) } };
     };
     const stagedLower = makeChild('lower', lowerId), stagedUpper = makeChild('upper', upperId);
-    const decimal = (n: number) => curveDecimal(n, LABEL), list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';
-    const literal = (s: Surface) => '@surface #' + s.id + ' { type:nurbs; degree-u:' + decimal(s.degreeU) + '; degree-v:' + decimal(s.degreeV) + '; knots-u:' + list(s.knotsU) + '; knots-v:' + list(s.knotsV) + '; control-points:[' + s.controlPoints.map(row => '[' + row.map(list).join(',') + ']').join(',') + ']; weights:[' + s.weights.map(list).join(',') + ']; }';
-    const source = '@model ' + original.id + ' { version:0; length-unit:mm; ' + literal(stagedLower.surface) + ' ' + literal(stagedUpper.surface) + ' }\n';
+    const source = '@model ' + original.id + ' { version:0; length-unit:mm; ' + surfaceSourceLiteral(stagedLower.surface, LABEL) + ' ' + surfaceSourceLiteral(stagedUpper.surface, LABEL) + ' }\n';
     check(source.length <= 262144, 'generated source exceeds compiler bound');
     const compiled = compileCadModel(source, { sourceVersion: 0 });
     check(compiled.ok, 'actual two-Surface source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')));

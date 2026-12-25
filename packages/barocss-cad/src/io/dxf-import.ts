@@ -17,6 +17,7 @@ import type {
   DxfUnits,
   DxfXY,
 } from './dxf-writer.js';
+import { clamp, len2 } from '../core/vec3.js';
 
 export const DXF_IMPORTER_VERSION = 'barocss-dxf-importer-v1';
 
@@ -1798,8 +1799,8 @@ function evalConic(center: DxfXY, u: DxfXY, v: DxfXY, t: number): [number, numbe
 
 /** Checks whether conjugate semi-diameters (U, V) define a circle (conformal/isometric image). */
 function isConformalConic(u: DxfXY, v: DxfXY): { conformal: boolean; radius: number; cross: number; maxR: number } {
-  const ru = Math.hypot(u[0], u[1]);
-  const rv = Math.hypot(v[0], v[1]);
+  const ru = len2(u);
+  const rv = len2(v);
   const maxR = Math.max(ru, rv);
   const dot = u[0] * v[0] + u[1] * v[1];
   const cross = u[0] * v[1] - u[1] * v[0];
@@ -1863,9 +1864,9 @@ function conicToPolylineSegments(
   chordTol: number,
 ): DxfSketchSegment[] {
   const absSpan = Math.abs(span);
-  const maxR = Math.max(Math.hypot(u[0], u[1]), Math.hypot(v[0], v[1]));
+  const maxR = Math.max(len2(u), len2(v));
   const dTheta = maxR > chordTol ? 2 * Math.acos(Math.max(-1, 1 - chordTol / maxR)) : Math.PI / 4;
-  const count = Math.max(8, Math.min(2048, Math.ceil(absSpan / Math.max(1e-3, dTheta))));
+  const count = clamp(Math.ceil(absSpan / Math.max(1e-3, dTheta)), 8, 2048);
   const segs: DxfSketchSegment[] = [];
   let prev = evalConic(center, u, v, start);
   for (let k = 1; k <= count; k++) {
@@ -1952,7 +1953,7 @@ function evalNurbs2(
   const n = controlPoints.length;
   const uMin = knots[degree];
   const uMax = knots[n];
-  const uc = Math.max(uMin, Math.min(uMax, u));
+  const uc = clamp(u, uMin, uMax);
   let span = degree;
   while (span < n - 1 && uc >= knots[span + 1]) span++;
   const dx = new Array<number>(degree + 1);

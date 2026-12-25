@@ -3,7 +3,7 @@
 // of its already-trimmed parent mesh triangle in (u, v) parameter space, so refined
 // silhouettes can never cross trim loops or leak into holes.
 import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { cross, dot, len } from '../core/vec3.js';
+import { cross, dot, len, dist, dist2, clamp } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
 import type { BrepFace } from './brep-core.js';
 import type { FaceParameters } from './brep-tessellate.js';
@@ -42,8 +42,8 @@ export interface NurbsContourContext {
 
 function pointToSegDist2D(p: XY, a: XY, b: XY): number {
   const dx = b[0] - a[0], dy = b[1] - a[1], dd = dx * dx + dy * dy;
-  if (dd <= 1e-24) return Math.hypot(p[0] - a[0], p[1] - a[1]);
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / dd));
+  if (dd <= 1e-24) return dist2(p, a);
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / dd, 0, 1);
   return Math.hypot(p[0] - (a[0] + dx * t), p[1] - (a[1] + dy * t));
 }
 
@@ -82,16 +82,16 @@ export function createNurbsContourRefiner(ctx: NurbsContourContext): NurbsContou
   // multi-span surfaces (such as revolved B-spline vases) remain smooth without throwing.
   const evalF = (u: number, v: number, towardUv?: XY): { f: number; p: Point } | null => {
     if (!charge(1)) return null;
-    let cu = Math.max(uMin, Math.min(uMax, u));
-    let cv = Math.max(vMin, Math.min(vMax, v));
+    let cu = clamp(u, uMin, uMax);
+    let cv = clamp(v, vMin, vMax);
     let res: ReturnType<typeof d1>;
     try {
       res = d1(cu, cv);
     } catch {
       if (!towardUv) return null;
       const eps = 1e-9;
-      cu = Math.max(uMin, Math.min(uMax, cu + (towardUv[0] - cu) * eps));
-      cv = Math.max(vMin, Math.min(vMax, cv + (towardUv[1] - cv) * eps));
+      cu = clamp(cu + (towardUv[0] - cu) * eps, uMin, uMax);
+      cv = clamp(cv + (towardUv[1] - cv) * eps, vMin, vMax);
       try { res = d1(cu, cv); } catch { return null; }
     }
     const n = cross(res.du, res.dv);
@@ -116,7 +116,7 @@ export function createNurbsContourRefiner(ctx: NurbsContourContext): NurbsContou
     }
     let a = 0, b = 1, fa = e0.f, fb = e1.f;
     let bestT = fa === fb ? 0.5 : a - fa * (b - a) / (fb - fa);
-    bestT = Math.max(0, Math.min(1, bestT));
+    bestT = clamp(bestT, 0, 1);
     let bestP: Point = e0.p, bestAbs = Math.abs(fa);
     if (Math.abs(fb) < bestAbs) { bestAbs = Math.abs(fb); bestP = e1.p; }
     for (let it = 0; it < 12; it++) {
@@ -130,8 +130,8 @@ export function createNurbsContourRefiner(ctx: NurbsContourContext): NurbsContou
       if (Math.abs(ev.f) < 1e-8 || b - a < 1e-10) break;
       if (fa * ev.f <= 0) { b = t; fb = ev.f; } else { a = t; fa = ev.f; }
     }
-    const edgeLen = Math.hypot(e1.p[0] - e0.p[0], e1.p[1] - e0.p[1], e1.p[2] - e0.p[2]);
-    const drift = Math.hypot(bestP[0] - fallbackP[0], bestP[1] - fallbackP[1], bestP[2] - fallbackP[2]);
+    const edgeLen = dist(e1.p, e0.p);
+    const drift = dist(bestP, fallbackP);
     if (!(bestAbs < 1e-5) || drift > 0.45 * edgeLen + 1e-6) {
       edgeRootCache.set(key, null);
       return null;
@@ -194,7 +194,7 @@ export function createNurbsContourRefiner(ctx: NurbsContourContext): NurbsContou
 
       const out: [Point, Point][] = [];
       const subdivide = (uv0: XY, pt0: Point, q0: XY, uv1: XY, pt1: Point, q1: XY, depth: number) => {
-        if (depth >= 4 || Math.hypot(q1[0] - q0[0], q1[1] - q0[1]) <= 2 * chordTol2D) {
+        if (depth >= 4 || dist2(q1, q0) <= 2 * chordTol2D) {
           out.push([pt0, pt1]);
           return;
         }

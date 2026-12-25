@@ -9,6 +9,7 @@
  *  - Explicit typed refusals for invalid partial tangent-chain selections (`DRAFT_INVALID_CHAIN_TRANSITION`),
  *    curvature folds (`OFFSET_FOLDS`), vertex/neighbor conflicts (`DRAFT_TOPOLOGY_CHANGE`), and bad neutral/pull bounds.
  */
+import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
 import { buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepEdge, type BrepFace, type BrepFaceInput } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
@@ -16,13 +17,14 @@ import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dot, len, scale, sub, unit, wrapPi, dist, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
 import { chainCurve, intersectPatches, type IntersectionChain, type Patch } from '../intersect/surface-intersection.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, evaluateNurbs2D1, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, restrictNurbs2Interval, reverseNurbs2, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { segmentCurve, type ProfileSegment, type XY } from './extruded-profile-solid.js';
 import { checkNurbsOffsetFolds, evaluateNurbs2D2, fitCompanionOffsetOnSameBasis, fitDraftedNurbsSegment, validateAndOffsetCurveLoop, validateNurbsCurveSmooth2D, validateSectionRegionWithNurbs } from './nurbs-draft.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Fail = (
   code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
@@ -34,23 +36,6 @@ type PatchWithD1 = Patch & { readonly d1?: (p: readonly [number, number], out: F
 
 const TANGENT_COS_TOL = 1 - 1e-6;
 const QUADRATIC_KNOTS = [0, 0, 0, 1, 1, 1] as const;
-
-function pullBasis(d: Point): readonly [Point, Point, Point] {
-  const n = unit(d);
-  if (n[0] === 0 && n[1] === 0) return n[2] >= 0 ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
-  if (n[0] === 0 && n[2] === 0) return n[1] >= 0 ? [[0, 0, 1], [1, 0, 0], [0, 1, 0]] : [[1, 0, 0], [0, 0, 1], [0, -1, 0]];
-  if (n[1] === 0 && n[2] === 0) return n[0] >= 0 ? [[0, 1, 0], [0, 0, 1], [1, 0, 0]] : [[0, 0, 1], [0, 1, 0], [-1, 0, 0]];
-  const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const e1 = unit(cross(ref, n)), e2 = cross(n, e1);
-  return [e1, e2, n];
-}
-
-function wrapPi(angle: number): number {
-  let a = angle;
-  while (a <= -Math.PI) a += 2 * Math.PI;
-  while (a > Math.PI) a -= 2 * Math.PI;
-  return a;
-}
 
 function unit2(x: number, y: number): XY {
   const l = Math.hypot(x, y);
@@ -137,7 +122,7 @@ function curve3DToSegment2D(
   const pA = to2(evaluateCurve(curve, forward ? t0 : t1));
   const pB = to2(evaluateCurve(curve, forward ? t1 : t0));
   if (curve.degree === 1 && curve.controlPoints.length === 2) {
-    return { kind: 'line', start: pA, end: pB, length: Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) };
+    return { kind: 'line', start: pA, end: pB, length: dist2(pB, pA) };
   }
   const circ = circleOf(curve);
   const dDir = cross(e1, e2);
@@ -151,13 +136,13 @@ function curve3DToSegment2D(
     const midP = to2(evaluateCurve(curve, 0.5 * (t0 + t1)));
     const midExpected: XY = [c2[0] + r * Math.cos(a0 + 0.5 * sweep), c2[1] + r * Math.sin(a0 + 0.5 * sweep)];
     const midOther: XY = [c2[0] + r * Math.cos(a0 - 0.5 * sweep), c2[1] + r * Math.sin(a0 - 0.5 * sweep)];
-    const fixedSweep = Math.hypot(midP[0] - midOther[0], midP[1] - midOther[1]) < Math.hypot(midP[0] - midExpected[0], midP[1] - midExpected[1])
+    const fixedSweep = dist2(midP, midOther) < dist2(midP, midExpected)
       ? -sweep : sweep;
     // Also verify all curve points stay within tolerance of circle (avoid misclassifying near-circular NURBS splines).
     let maxDev = 0;
     for (const f of [0.25, 0.5, 0.75]) {
       const q = to2(evaluateCurve(curve, t0 + (t1 - t0) * f));
-      maxDev = Math.max(maxDev, Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r));
+      maxDev = Math.max(maxDev, Math.abs(dist2(q, c2) - r));
     }
     if (maxDev <= Math.max(1e-7 * sizeScale, 1e-9)) {
       return {
@@ -203,7 +188,7 @@ function fit3DIntersectionCurve(
   tolMM: number,
 ): Curve {
   const sampleFn = chainCurve(chain, { A: onA, B: onB });
-  const totalSamples = Math.min(32, Math.max(8, chain.points.length));
+  const totalSamples = clamp(chain.points.length, 8, 32);
   const rawPts: Point[] = [];
   for (let i = 0; i < totalSamples; i++) {
     const t = i / (totalSamples - 1);
@@ -214,9 +199,9 @@ function fit3DIntersectionCurve(
   const chord = sub(pEnd3, pStart3);
   const chordL2 = dot(chord, chord);
   for (let i = 1; i + 1 < rawPts.length; i++) {
-    const frac = chordL2 > 1e-18 ? dot(sub(rawPts[i], pStart3), chord) / chordL2 : 0;
-    const proj = add(pStart3, scale(chord, Math.max(0, Math.min(1, frac))));
-    maxLineDev = Math.max(maxLineDev, len(sub(rawPts[i], proj)));
+    const frac = chordL2 > 1e-18 ? dotSub(rawPts[i], pStart3, chord) / chordL2 : 0;
+    const proj = addScaled(pStart3, chord, clamp(frac, 0, 1));
+    maxLineDev = Math.max(maxLineDev, dist(rawPts[i], proj));
   }
   if (maxLineDev <= tolMM * 0.25) {
     return {
@@ -233,7 +218,7 @@ function fit3DIntersectionCurve(
   const params: number[] = [0];
   let cum = 0;
   for (let i = 1; i <= m; i++) {
-    cum += Math.max(1e-9, len(sub(rawPts[i], rawPts[i - 1])));
+    cum += Math.max(1e-9, dist(rawPts[i], rawPts[i - 1]));
     params.push(cum);
   }
   const totalLen = Math.max(1e-9, cum);
@@ -355,30 +340,30 @@ function makeRuledExtendedPatch(
     const vNorm = (v - v0) / vSpan;
     if (u < u0) {
       const s = (u - u0) / uSpan;
-      const pBot = add(d00.point, scale(duLeftBot, s));
-      const pTop = add(d01.point, scale(duLeftTop, s));
-      return add(scale(pBot, 1 - vNorm), scale(pTop, vNorm));
+      const pBot = addScaled(d00.point, duLeftBot, s);
+      const pTop = addScaled(d01.point, duLeftTop, s);
+      return addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
     }
     if (u > u1) {
       const s = (u - u1) / uSpan;
-      const pBot = add(d10.point, scale(duRightBot, s));
-      const pTop = add(d11.point, scale(duRightTop, s));
-      return add(scale(pBot, 1 - vNorm), scale(pTop, vNorm));
+      const pBot = addScaled(d10.point, duRightBot, s);
+      const pTop = addScaled(d11.point, duRightTop, s);
+      return addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
     }
     const vc = Math.min(v1, Math.max(v0, v));
     if (vc === v) return evaluateSurface(surface, u, v);
     const r = evaluateSurfaceD1(surface, u, vc);
-    return add(r.point, scale(r.dv, v - vc));
+    return addScaled(r.point, r.dv, v - vc);
   };
   const d1 = ([u, v]: readonly [number, number], out: Float64Array | number[]): boolean => {
     const vNorm = (v - v0) / vSpan;
     const dvScale = 1 / vSpan;
     if (u < u0) {
       const s = (u - u0) / uSpan;
-      const pBot = add(d00.point, scale(duLeftBot, s));
-      const pTop = add(d01.point, scale(duLeftTop, s));
-      const pt = add(scale(pBot, 1 - vNorm), scale(pTop, vNorm));
-      const duVec = add(scale(d00.du, 1 - vNorm), scale(d01.du, vNorm));
+      const pBot = addScaled(d00.point, duLeftBot, s);
+      const pTop = addScaled(d01.point, duLeftTop, s);
+      const pt = addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
+      const duVec = addScaled(scale(d00.du, 1 - vNorm), d01.du, vNorm);
       const dvVec = scale(sub(pTop, pBot), dvScale);
       out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
       out[3] = duVec[0]; out[4] = duVec[1]; out[5] = duVec[2];
@@ -387,10 +372,10 @@ function makeRuledExtendedPatch(
     }
     if (u > u1) {
       const s = (u - u1) / uSpan;
-      const pBot = add(d10.point, scale(duRightBot, s));
-      const pTop = add(d11.point, scale(duRightTop, s));
-      const pt = add(scale(pBot, 1 - vNorm), scale(pTop, vNorm));
-      const duVec = add(scale(d10.du, 1 - vNorm), scale(d11.du, vNorm));
+      const pBot = addScaled(d10.point, duRightBot, s);
+      const pTop = addScaled(d11.point, duRightTop, s);
+      const pt = addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
+      const duVec = addScaled(scale(d10.du, 1 - vNorm), d11.du, vNorm);
       const dvVec = scale(sub(pTop, pBot), dvScale);
       out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
       out[3] = duVec[0]; out[4] = duVec[1]; out[5] = duVec[2];
@@ -399,7 +384,7 @@ function makeRuledExtendedPatch(
     }
     const vc = Math.min(v1, Math.max(v0, v));
     const r = evaluateSurfaceD1(surface, u, vc);
-    const pt = vc === v ? r.point : add(r.point, scale(r.dv, v - vc));
+    const pt = vc === v ? r.point : addScaled(r.point, r.dv, v - vc);
     out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
     out[3] = r.du[0]; out[4] = r.du[1]; out[5] = r.du[2];
     out[6] = r.dv[0]; out[7] = r.dv[1]; out[8] = r.dv[2];
@@ -441,8 +426,8 @@ function makeConeExtendedPatch(
     const r = rBot + v * dr;
     const pt = ptAt(a, v);
     const du2X = -r * sa * spanA, du2Y = r * ca * spanA;
-    const du = add(scale(e1, du2X), scale(e2, du2Y));
-    const dv = add(add(scale(e1, dr * ca), scale(e2, dr * sa)), scale(d, ds));
+    const du = addScaled(scale(e1, du2X), e2, du2Y);
+    const dv = addScaled(add(scale(e1, dr * ca), scale(e2, dr * sa)), d, ds);
     out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
     out[3] = du[0]; out[4] = du[1]; out[5] = du[2];
     out[6] = dv[0]; out[7] = dv[1]; out[8] = dv[2];
@@ -751,9 +736,9 @@ export function draftTangentCurvedWallGroup(
   const dBot = (sMin - resolvedNeutral) * slope;
   const dTop = (sMax - resolvedNeutral) * slope;
 
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const coedgeById = indexById(brep.coedges);
+  const loopById = indexById(brep.loops);
+  const edgeById = indexById(brep.edges);
   const facesByEdge = new Map<string, BrepFace[]>();
   for (const f of brep.faces) {
     for (const lid of f.loops) {
@@ -778,8 +763,8 @@ export function draftTangentCurvedWallGroup(
 
   // Anchor 2D coordinate system on s=0 projection of first cap vertex for optimal numerical conditioning.
   const firstV = brep.vertices[0]?.point ?? [0, 0, 0];
-  const o3: Point = sub(firstV, scale(d, dot(firstV, d)));
-  const to3 = (x: number, y: number, s: number): Point => add(add(o3, add(scale(e1, x), scale(e2, y))), scale(d, s));
+  const o3: Point = subScaled(firstV, d, dot(firstV, d));
+  const to3 = (x: number, y: number, s: number): Point => addScaled(add(o3, add(scale(e1, x), scale(e2, y))), d, s);
 
   // Extract outer & inner loops from `botCap` normalized to CCW (+d view).
   const extractedLoops: { isHole: boolean; outSign: 1 | -1; items: ExtractedLoopSeg[] }[] = [];
@@ -953,7 +938,7 @@ export function draftTangentCurvedWallGroup(
           weights: [1, 1],
         };
         const outN2 = offsetRes.startOutNormals[i];
-        const outW3 = add(scale(e1, outN2[0]), scale(e2, outN2[1]));
+        const outW3 = addScaled(scale(e1, outN2[0]), e2, outN2[1]);
         const surface = makeRuledSurfaceFrom2DCurves(`${id}_l${li}_s${i}`, cBot3, cTop3);
         const sense: 'forward' | 'reversed' = dot(surfaceNormalAtCentre(surface), outW3) >= 0 ? 'forward' : 'reversed';
         let analytic: AnalyticSurfaceDescriptor | undefined;
@@ -968,7 +953,7 @@ export function draftTangentCurvedWallGroup(
             if (halfA > 0 && halfA < Math.PI / 2) {
               analytic = tSeg.radius > bSeg.radius
                 ? analyticCone(to3(bSeg.center[0], bSeg.center[1], sMin), d, bSeg.radius, halfA, arcOutSign)
-                : analyticCone(to3(bSeg.center[0], bSeg.center[1], sMax), scale(d, -1), tSeg.radius, halfA, arcOutSign);
+                : analyticCone(to3(bSeg.center[0], bSeg.center[1], sMax), neg(d), tSeg.radius, halfA, arcOutSign);
             }
           }
         }
@@ -1080,7 +1065,7 @@ export function draftTangentCurvedWallGroup(
         }
         const rB = s.radius - loop.outSign * dB * arcSign;
         const rT = s.radius - loop.outSign * dT * arcSign;
-        const padA = Math.min(Math.PI / 3, marginDist / Math.max(0.5, Math.min(rB, rT)));
+        const padA = Math.min(Math.PI / 3, marginDist / clamp(rT, 0.5, rB));
         const aExt0 = s.startAngle - (arcSign >= 0 ? padA : -padA);
         const extSweep = s.sweep + (arcSign >= 0 ? 2 * padA : -2 * padA);
         const segB: ProfileSegment = {
@@ -1221,26 +1206,30 @@ export function draftTangentCurvedWallGroup(
         continue;
       }
 
+      const buildLineLineTrim = (onParallel: (a: Extract<ProfileSegment, { kind: 'line' }>, b: Extract<ProfileSegment, { kind: 'line' }>) => XY) => {
+        const intersect2D = (a: Extract<ProfileSegment, { kind: 'line' }>, b: Extract<ProfileSegment, { kind: 'line' }>): XY => {
+          const da = unit2(a.end[0] - a.start[0], a.end[1] - a.start[1]);
+          const db = unit2(b.end[0] - b.start[0], b.end[1] - b.start[1]);
+          const det = da[0] * db[1] - da[1] * db[0];
+          if (Math.abs(det) <= 1e-12) return onParallel(a, b);
+          const rx = b.start[0] - a.end[0], ry = b.start[1] - a.end[1];
+          const s = (rx * db[1] - ry * db[0]) / det;
+          return [a.end[0] + s * da[0], a.end[1] + s * da[1]];
+        };
+        const b2 = intersect2D(mA.botFull as Extract<ProfileSegment, { kind: 'line' }>, mB.botFull as Extract<ProfileSegment, { kind: 'line' }>);
+        const t2 = intersect2D(mA.topFull as Extract<ProfileSegment, { kind: 'line' }>, mB.topFull as Extract<ProfileSegment, { kind: 'line' }>);
+        const b3 = to3(b2[0], b2[1], sMin), t3 = to3(t2[0], t2[1], sMax);
+        const uABot = 1 + dot2(b2, (mA.botFull as Extract<ProfileSegment, { kind: 'line' }>).end, mA.extLineDir!) / mA.extLineLen!;
+        const uATop = 1 + dot2(t2, (mA.topFull as Extract<ProfileSegment, { kind: 'line' }>).end, mA.extLineDir!) / mA.extLineLen!;
+        const uBBot = dot2(b2, (mB.botFull as Extract<ProfileSegment, { kind: 'line' }>).start, mB.extLineDir!) / mB.extLineLen!;
+        const uBTop = dot2(t2, (mB.topFull as Extract<ProfileSegment, { kind: 'line' }>).start, mB.extLineDir!) / mB.extLineLen!;
+        const sCurve: Curve = { kind: 'curve', id: `${id}_l${li}_j${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [b3, t3], weights: [1, 1] };
+        trims.push({ endBotParamA: uABot, endTopParamA: uATop, startBotParamB: uBBot, startTopParamB: uBTop, botPt3: b3, topPt3: t3, botPt2: b2, topPt2: t2, seamCurve3: sCurve });
+      };
+
       if (mA.baseItem.selected && mB.baseItem.selected) {
         if (mA.botFull.kind === 'line' && mB.botFull.kind === 'line') {
-          const intersect2D = (a: Extract<ProfileSegment, { kind: 'line' }>, b: Extract<ProfileSegment, { kind: 'line' }>): XY => {
-            const da = unit2(a.end[0] - a.start[0], a.end[1] - a.start[1]);
-            const db = unit2(b.end[0] - b.start[0], b.end[1] - b.start[1]);
-            const det = da[0] * db[1] - da[1] * db[0];
-            if (Math.abs(det) <= 1e-12) return [0.5 * (a.end[0] + b.start[0]), 0.5 * (a.end[1] + b.start[1])];
-            const rx = b.start[0] - a.end[0], ry = b.start[1] - a.end[1];
-            const s = (rx * db[1] - ry * db[0]) / det;
-            return [a.end[0] + s * da[0], a.end[1] + s * da[1]];
-          };
-          const b2 = intersect2D(mA.botFull, mB.botFull);
-          const t2 = intersect2D(mA.topFull as Extract<ProfileSegment, { kind: 'line' }>, mB.topFull as Extract<ProfileSegment, { kind: 'line' }>);
-          const b3 = to3(b2[0], b2[1], sMin), t3 = to3(t2[0], t2[1], sMax);
-          const uABot = 1 + dot2(b2, mA.botFull.end, mA.extLineDir!) / mA.extLineLen!;
-          const uATop = 1 + dot2(t2, (mA.topFull as Extract<ProfileSegment, { kind: 'line' }>).end, mA.extLineDir!) / mA.extLineLen!;
-          const uBBot = dot2(b2, mB.botFull.start, mB.extLineDir!) / mB.extLineLen!;
-          const uBTop = dot2(t2, (mB.topFull as Extract<ProfileSegment, { kind: 'line' }>).start, mB.extLineDir!) / mB.extLineLen!;
-          const sCurve: Curve = { kind: 'curve', id: `${id}_l${li}_j${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [b3, t3], weights: [1, 1] };
-          trims.push({ endBotParamA: uABot, endTopParamA: uATop, startBotParamB: uBBot, startTopParamB: uBTop, botPt3: b3, topPt3: t3, botPt2: b2, topPt2: t2, seamCurve3: sCurve });
+          buildLineLineTrim((a, b) => [0.5 * (a.end[0] + b.start[0]), 0.5 * (a.end[1] + b.start[1])]);
           continue;
         }
         // Smooth G1 tangent selected curve join: shared offset endpoint at sMin and sMax.
@@ -1255,28 +1244,9 @@ export function draftTangentCurvedWallGroup(
 
       // Boundary between selected and unselected wall at sharp G0 corner: run #6 SSI (`intersectPatches`).
       if (mA.botFull.kind === 'line' && mB.botFull.kind === 'line') {
-        const intersect2D = (a: Extract<ProfileSegment, { kind: 'line' }>, b: Extract<ProfileSegment, { kind: 'line' }>): XY => {
-          const da = unit2(a.end[0] - a.start[0], a.end[1] - a.start[1]);
-          const db = unit2(b.end[0] - b.start[0], b.end[1] - b.start[1]);
-          const det = da[0] * db[1] - da[1] * db[0];
-          if (Math.abs(det) <= 1e-12) {
-            fail('GEOMETRY', `Collinear boundary corner between ${mA.baseItem.faceName} and ${mB.baseItem.faceName} cannot form a sharp draft seam.`, {
-              diagnosticCode: 'DRAFT_INVALID_CHAIN_TRANSITION',
-            });
-          }
-          const rx = b.start[0] - a.end[0], ry = b.start[1] - a.end[1];
-          const s = (rx * db[1] - ry * db[0]) / det;
-          return [a.end[0] + s * da[0], a.end[1] + s * da[1]];
-        };
-        const b2 = intersect2D(mA.botFull, mB.botFull);
-        const t2 = intersect2D(mA.topFull as Extract<ProfileSegment, { kind: 'line' }>, mB.topFull as Extract<ProfileSegment, { kind: 'line' }>);
-        const b3 = to3(b2[0], b2[1], sMin), t3 = to3(t2[0], t2[1], sMax);
-        const uABot = 1 + dot2(b2, mA.botFull.end, mA.extLineDir!) / mA.extLineLen!;
-        const uATop = 1 + dot2(t2, (mA.topFull as Extract<ProfileSegment, { kind: 'line' }>).end, mA.extLineDir!) / mA.extLineLen!;
-        const uBBot = dot2(b2, mB.botFull.start, mB.extLineDir!) / mB.extLineLen!;
-        const uBTop = dot2(t2, (mB.topFull as Extract<ProfileSegment, { kind: 'line' }>).start, mB.extLineDir!) / mB.extLineLen!;
-        const sCurve: Curve = { kind: 'curve', id: `${id}_l${li}_j${i}`, degree: 1, knots: [0, 0, 1, 1], controlPoints: [b3, t3], weights: [1, 1] };
-        trims.push({ endBotParamA: uABot, endTopParamA: uATop, startBotParamB: uBBot, startTopParamB: uBTop, botPt3: b3, topPt3: t3, botPt2: b2, topPt2: t2, seamCurve3: sCurve });
+        buildLineLineTrim(() => fail('GEOMETRY', `Collinear boundary corner between ${mA.baseItem.faceName} and ${mB.baseItem.faceName} cannot form a sharp draft seam.`, {
+          diagnosticCode: 'DRAFT_INVALID_CHAIN_TRANSITION',
+        }));
         continue;
       }
 
@@ -1290,7 +1260,7 @@ export function draftTangentCurvedWallGroup(
         .filter(c => c.points.length >= 2 && !c.touches?.length)
         .map(c => {
           let bestD = Infinity;
-          for (const p of c.points) bestD = Math.min(bestD, len(sub(p, neutralPt3D)));
+          for (const p of c.points) bestD = Math.min(bestD, dist(p, neutralPt3D));
           return { chain: c, dist: bestD };
         })
         .sort((a, b) => a.dist - b.dist)[0];
@@ -1309,7 +1279,7 @@ export function draftTangentCurvedWallGroup(
       const flip = ch.uvA[ch.uvA.length - 1][1] < ch.uvA[0][1];
       const orderedChain: IntersectionChain = flip ? {
         points: ch.points.slice().reverse(),
-        tangents: ch.tangents.slice().reverse().map(t => scale(t, -1)),
+        tangents: ch.tangents.slice().reverse().map(t => neg(t)),
         closed: false,
         uvA: ch.uvA.slice().reverse(),
         uvB: ch.uvB.slice().reverse(),
@@ -1345,12 +1315,12 @@ export function draftTangentCurvedWallGroup(
           if (Math.abs(det) <= 1e-18) break;
           const stepA = (f1 * b21 - f2 * b11) / det;
           const stepB = (a11 * f2 - a21 * f1) / det;
-          uA = Math.max(aMin, Math.min(aMax, uA + stepA));
-          uB = Math.max(bMin, Math.min(bMax, uB + stepB));
+          uA = clamp(uA + stepA, aMin, aMax);
+          uB = clamp(uB + stepB, bMin, bMax);
           if (Math.abs(stepA) < 1e-13 && Math.abs(stepB) < 1e-13) break;
         }
         const p3 = mA.patch.at([uA, v]);
-        const err = len(sub(p3, mB.patch.at([uB, v])));
+        const err = dist(p3, mB.patch.at([uB, v]));
         if (err > Math.max(1e-4 * sizeScale, 1e-4)) {
           fail('GEOMETRY', `Drafted wall ${mA.baseItem.faceName} fails to intersect ${mB.baseItem.faceName} at the cap.`, {
             diagnosticCode: 'DRAFT_TOPOLOGY_CHANGE',
@@ -1384,8 +1354,8 @@ export function draftTangentCurvedWallGroup(
         `${id}_l${li}_j${i}`,
         Math.min(1e-6 * sizeScale, 1e-5),
       );
-      const bot2: XY = [dot(sub(solBot.p3, o3), e1), dot(sub(solBot.p3, o3), e2)];
-      const top2: XY = [dot(sub(solTop.p3, o3), e1), dot(sub(solTop.p3, o3), e2)];
+      const bot2: XY = [dotSub(solBot.p3, o3, e1), dotSub(solBot.p3, o3, e2)];
+      const top2: XY = [dotSub(solTop.p3, o3, e1), dotSub(solTop.p3, o3, e2)];
       trims.push({
         endBotParamA: toRealU(mA, solBot.uA),
         endTopParamA: toRealU(mA, solTop.uA),
@@ -1471,7 +1441,7 @@ export function draftTangentCurvedWallGroup(
 
       const clipSeg = (origSeg: ProfileSegment, rowIdx: 0 | 1, nurbsC: NurbsCurve2 | undefined, uA: number, uB: number, pStart: XY, pEnd: XY): { seg: ProfileSegment; nurbs?: NurbsCurve2 } => {
         if (origSeg.kind === 'line') {
-          return { seg: { kind: 'line', start: pStart, end: pEnd, length: Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1]) } };
+          return { seg: { kind: 'line', start: pStart, end: pEnd, length: dist2(pEnd, pStart) } };
         }
         if (origSeg.kind === 'arc') {
           const sA = origSeg.startAngle + uA * origSeg.sweep;
@@ -1515,7 +1485,7 @@ export function draftTangentCurvedWallGroup(
         const [rLo, rHi] = nurbs2Domain(surfRowCurve);
         const uLo = rLo + fA * (rHi - rLo);
         const uHi = rLo + fB * (rHi - rLo);
-        const chunks = restrictNurbs2Interval(surfRowCurve, Math.max(rLo, Math.min(rHi, uLo)), Math.max(rLo, Math.min(rHi, uHi)), 16);
+        const chunks = restrictNurbs2Interval(surfRowCurve, clamp(uLo, rLo, rHi), clamp(uHi, rLo, rHi), 16);
         const c = chunks[0];
         const w = nurbs2Weights(c);
         const nextC: NurbsCurve2 = {
@@ -1534,7 +1504,7 @@ export function draftTangentCurvedWallGroup(
       const cBot3 = toCurve3(cBot.seg, cBot.nurbs ?? null, sMin, `${id}_l${li}_tb${i}`);
       const cTop3 = toCurve3(cTop.seg, cTop.nurbs ?? null, sMax, `${id}_l${li}_tt${i}`);
       const outN = m.outNormalAt(0.5);
-      const outW3 = add(scale(e1, outN[0]), scale(e2, outN[1]));
+      const outW3 = addScaled(scale(e1, outN[0]), e2, outN[1]);
       const sense: 'forward' | 'reversed' = dot(surfaceNormalAtCentre(surf), outW3) >= 0 ? 'forward' : 'reversed';
       let analytic: AnalyticSurfaceDescriptor | undefined;
       if (m.baseItem.seg.kind === 'line') {
@@ -1550,7 +1520,7 @@ export function draftTangentCurvedWallGroup(
           if (halfA > 0 && halfA < Math.PI / 2) {
             analytic = arcT.radius > arcB.radius
               ? analyticCone(to3(arcB.center[0], arcB.center[1], sMin), d, arcB.radius, halfA, arcOutSign)
-              : analyticCone(to3(arcB.center[0], arcB.center[1], sMax), scale(d, -1), arcT.radius, halfA, arcOutSign);
+              : analyticCone(to3(arcB.center[0], arcB.center[1], sMax), neg(d), arcT.radius, halfA, arcOutSign);
           }
         }
       }
@@ -1655,7 +1625,7 @@ export function draftTangentCurvedWallGroup(
         loops: [{ kind: 'outer', uses }],
       });
     }
-    const bOut = scale(d, -1), bIn = d;
+    const bOut = neg(d), bIn = d;
     botLoopUses.push({
       isHole: sl.isHole,
       uses: orient(sl.walls.map((_, k) => ({ edge: `${prefix}be${k}`, sense: 'forward' as const })), sl.isHole ? bIn : bOut),
@@ -1669,7 +1639,7 @@ export function draftTangentCurvedWallGroup(
   const pad = 1;
   const x0 = minX - pad, x1 = maxX + pad, y0 = minY - pad, y1 = maxY + pad;
   for (const [capFace, sVal, outward, loopsList] of [
-    [botCap, sMin, scale(d, -1), botLoopUses] as const,
+    [botCap, sMin, neg(d), botLoopUses] as const,
     [topCap, sMax, d, topLoopUses] as const,
   ]) {
     const capId = `${id}_${sVal === sMin ? 'botCap' : 'topCap'}`;
@@ -1709,26 +1679,7 @@ export function draftTangentCurvedWallGroup(
     bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }],
   });
 
-  const faceName = new Map(rawBrep.faces.map(f => [f.id, f.name!]));
-  const loopFace = new Map(rawBrep.loops.map(l => [l.id, l.face]));
-  const byEdge = new Map<string, string[]>();
-  for (const c of rawBrep.coedges) {
-    const arr = byEdge.get(c.edge) ?? [];
-    arr.push(faceName.get(loopFace.get(c.loop)!)!);
-    byEdge.set(c.edge, arr);
-  }
-  const baseName = (e: Brep['edges'][number]) => [...new Set(byEdge.get(e.id))].sort().join('|');
-  const count = new Map<string, number>(), seen = new Map<string, number>();
-  for (const e of rawBrep.edges) count.set(baseName(e), (count.get(baseName(e)) ?? 0) + 1);
-  const named: Brep = {
-    ...rawBrep,
-    edges: rawBrep.edges.map(e => {
-      const b = baseName(e);
-      const k = (seen.get(b) ?? 0) + 1;
-      seen.set(b, k);
-      return { ...e, name: (count.get(b) ?? 1) > 1 ? `${b}#${k}` : b };
-    }),
-  };
+  const named = assignBrepEdgeNamesInOrder(rawBrep);
 
   const report = checkBrep(named, { strict: true });
   if (!report.valid) {

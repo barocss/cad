@@ -7,6 +7,7 @@
 
 import { resolveDynamicBarrierMargin } from '../core/kernel-ssot-utils.js';
 import type { GcsConstraint2, GcsSketch2 } from './gcs-2d.js';
+import { clamp } from '../core/vec3.js';
 
 export type GcsOrientationBarrier2 =
   | {
@@ -199,7 +200,7 @@ export function extractClosedPointLoops(sketch: GcsSketch2): string[][] {
 
   const seen = new Set<string>();
   const loops: string[][] = [];
-  const maxDepth = Math.min(64, Math.max(8, adj.size));
+  const maxDepth = clamp(adj.size, 8, 64);
   for (const [u, v] of edges) {
     const cycle = findShortestCycleForEdge(u, v, adj, maxDepth);
     if (!cycle || cycle.length < 3) continue;
@@ -559,7 +560,7 @@ export function planDimensionHomotopy(
 
   if (entries.length === 0) return { entries, steps: 1 };
   // ~2 continuation steps per e-fold (~2.7x) change, capped at 10 steps for speed.
-  const steps = Math.min(10, Math.max(2, Math.ceil(maxLogRatio * 2.2)));
+  const steps = clamp(Math.ceil(maxLogRatio * 2.2), 2, 10);
   return { entries, steps };
 }
 

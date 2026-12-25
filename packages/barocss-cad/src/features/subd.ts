@@ -16,7 +16,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildCaps, capKnots, polyMesh, refine, SubdError, type Cap, type PolyMesh } from './subd-sd2.js';
-import { dot as dot3 } from '../core/vec3.js';
+import { dot as dot3, dist } from '../core/vec3.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
 import { selfIntersections } from '../mesh/mesh-repair.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
@@ -85,7 +85,7 @@ export function subdSummary(build: SubdBuild): SubdSummary {
     caps: build.caps.size,
     maxDeviation: max,
     creaseDeviation: crease,
-    size: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]),
+    size: dist(hi, lo),
     selfIntersections: build.selfIntersections,
     warnings: build.warnings,
   };

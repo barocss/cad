@@ -8,6 +8,7 @@ import { resolveCadParameters } from '../document/parameter-semantics.js';
 import { resolveCadFunctionParameters } from '../document/function-quantity-semantics.js';
 import type { CadResolvedFunction, CadFunctionCallReceipt, CadFunctionWork } from '../document/function-quantity-semantics.js';
 import type { CadResolvedParameter, CadFieldBinding, CadParameterDependency } from '../document/parameter-semantics.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 export { copyCadData } from '../data-copy.js';
 export type { CadResolvedParameter, CadFieldBinding, CadQuantityKind, CadParameterDependency } from '../document/parameter-semantics.js';
 export type { CadFunctionQuantity, CadResolvedFunction, CadFunctionCallReceipt, CadFunctionWork } from '../document/function-quantity-semantics.js';
@@ -63,7 +64,7 @@ function geometryRange(d: CadAstDeclaration, message: string): CadSourceRange {
 function analyzeGeometry(ast: CadModelAst, sourceVersion: 0 | 1 | 2 | 3): { name: string; lengthUnit: 'mm'; nodes: (CadLiteralIRNode | CadExtrudeIRNode)[]; dependencies: CadModelIR1['dependencies'] } {
   const nodes: (CadLiteralIRNode | CadExtrudeIRNode)[] = [];
   const literals = new Map<string, CadLiteralIRNode>();
-  const byId = new Map(ast.declarations.map(d => [d.id, d]));
+  const byId = indexById(ast.declarations);
   for (const declaration of ast.declarations) {
     if (declaration.kind === 'parameter') throw new CadAstError('TYPE', 'Unresolved parameter cannot enter geometry validation', declaration.range, declaration.id);
     if (declaration.kind === 'function') throw new CadAstError('TYPE', 'Unresolved function cannot enter geometry validation', declaration.range, declaration.id);

@@ -28,7 +28,7 @@ import {
 } from '../brep/curved-arrangement.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, dir3, neg, triCross } from '../core/vec3.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { affineChart, uvPoint } from '../brep/prism-wall-offset.js';
@@ -45,6 +45,7 @@ import type { Curve, Point, Surface } from '../types.js';
 import { crossBoreShell } from './cross-bore-shell.js';
 import type { ShellJoin } from './general-shell.js';
 import { shiftShellStations, solvePlaneTriple, type ShellPlane } from './shell-plane-stations.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface PerFaceShellOptions {
   readonly id?: string;
@@ -113,8 +114,8 @@ function faceSupportKey(face: BrepFace, extent: number): SupportKey | null {
     if (g.kind === 'cylinder') {
       // Canonicalize point on axis nearest origin so two halves agree identically.
       const proj = dot(g.c, g.a);
-      const q = sub(g.c, scale(g.a, proj));
-      const a = g.a[2] < -1e-6 || (Math.abs(g.a[2]) <= 1e-6 && (g.a[1] < -1e-6 || (Math.abs(g.a[1]) <= 1e-6 && g.a[0] < 0))) ? scale(g.a, -1) : g.a;
+      const q = subScaled(g.c, g.a, proj);
+      const a = g.a[2] < -1e-6 || (Math.abs(g.a[2]) <= 1e-6 && (g.a[1] < -1e-6 || (Math.abs(g.a[1]) <= 1e-6 && g.a[0] < 0))) ? neg(g.a) : g.a;
       return `cyl:${a.map(v => Math.round(v * 1e6)).join(',')}:${q.map(scaleRound).join(',')}:${scaleRound(g.r)}:${g.out}`;
     }
   } catch { /* fall through to analytic descriptor */ }
@@ -147,7 +148,7 @@ export function groupLogicalFaces(brep: Brep): {
     for (const lid of face.loops) loopToFace.set(lid, face);
   }
   const edgeIncidentFaces = new Map<string, BrepFace[]>();
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  const coedges = indexById(brep.coedges);
   for (const loop of brep.loops) {
     const face = loopToFace.get(loop.id);
     if (!face) continue;
@@ -340,7 +341,7 @@ function resolveAndValidateInput(
     const loopFace = new Map<string, BrepFace>();
     for (const face of brep.faces) for (const lid of face.loops) loopFace.set(lid, face);
     const edgeFaces = new Map<string, BrepFace[]>();
-    const coedges = new Map(brep.coedges.map(c => [c.id, c]));
+    const coedges = indexById(brep.coedges);
     for (const loop of brep.loops) {
       const face = loopFace.get(loop.id);
       if (!face) continue;
@@ -397,9 +398,9 @@ function resolveAndValidateInput(
         } else if (a.kind === 'cone' && a.outward === 1) {
           // Verify cone max radius doesn't invert inward offset past axis.
           const vSet = new Set<string>();
-          const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-          const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
-          const edgesById = new Map(brep.edges.map(e => [e.id, e]));
+          const loopsById = indexById(brep.loops);
+          const coedgesById = indexById(brep.coedges);
+          const edgesById = indexById(brep.edges);
           for (const lid of f.loops) {
             for (const cid of loopsById.get(lid)!.coedges) {
               const e = edgesById.get(coedgesById.get(cid)!.edge)!;
@@ -409,7 +410,7 @@ function resolveAndValidateInput(
           }
           const maxR = Math.max(0, ...brep.vertices.filter(v => vSet.has(v.id)).map(v => {
             const d = sub(v.point, a.origin);
-            return len(sub(d, scale(a.axis, dot(d, a.axis))));
+            return dist(d, scale(a.axis, dot(d, a.axis)));
           }));
           const effectiveR = maxR * Math.cos(a.halfAngle);
           if (t >= effectiveR) {
@@ -452,7 +453,7 @@ interface DetectedRevolveFrame {
 
 const mStart = (s: MeridianSeg): XY => s.a;
 const mEnd = (s: MeridianSeg): XY => s.b;
-const sameXY = (p: XY, q: XY, tol: number): boolean => Math.hypot(p[0] - q[0], p[1] - q[1]) <= tol;
+const sameXY = (p: XY, q: XY, tol: number): boolean => dist2(p, q) <= tol;
 
 function tangentAtXY(s: MeridianSeg, end: 0 | 1): XY {
   if (s.kind === 'line') {
@@ -514,7 +515,7 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
     const cos = dot(axisDir, u);
     if (Math.abs(Math.abs(cos) - 1) > 1e-6) return false;
     const d = sub(origin, axisOrigin!);
-    const radial = len(sub(d, scale(axisDir, dot(d, axisDir))));
+    const radial = dist(d, scale(axisDir, dot(d, axisDir)));
     return radial <= 1e-4 * Math.max(1, resolved.extent);
   };
 
@@ -545,7 +546,7 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
       if (Math.abs(Math.abs(dot(a.normal, D)) - 1) > 1e-6) return null;
     } else if (a.kind === 'sphere') {
       const d = sub(a.center, A0);
-      if (len(sub(d, scale(D, dot(d, D)))) > 1e-4 * Math.max(1, resolved.extent)) return null;
+      if (dist(d, scale(D, dot(d, D))) > 1e-4 * Math.max(1, resolved.extent)) return null;
     }
   }
 
@@ -561,10 +562,10 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
     return [h, Math.hypot(rx, ry)];
   };
 
-  const loops = new Map(brep.loops.map(l => [l.id, l]));
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
-  const vertices = new Map(brep.vertices.map(v => [v.id, v]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
+  const vertices = indexById(brep.vertices);
 
   // Verify this is a closed 360° revolve (each group either has seam-split meridian edge or axisymmetric edges only).
   // Extract one undirected meridian segment per LogicalFaceGroup in (h, r), then orient consistently CCW.
@@ -587,12 +588,12 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
       // Seam meridian edge has constant azimuth phi along its curve!
       const [u0, u1] = curveDomain(e.curve);
       const pm = evaluateCurve(e.curve, 0.5 * (u0 + u1));
-      const ang = (p: Point) => Math.atan2(dot(sub(p, A0), Z), dot(sub(p, A0), S));
-      const r0 = Math.hypot(dot(sub(v0, A0), S), dot(sub(v0, A0), Z));
-      const r1 = Math.hypot(dot(sub(v1, A0), S), dot(sub(v1, A0), Z));
-      const rm = Math.hypot(dot(sub(pm, A0), S), dot(sub(pm, A0), Z));
+      const ang = (p: Point) => Math.atan2(dotSub(p, A0, Z), dotSub(p, A0, S));
+      const r0 = Math.hypot(dotSub(v0, A0, S), dotSub(v0, A0, Z));
+      const r1 = Math.hypot(dotSub(v1, A0, S), dotSub(v1, A0, Z));
+      const rm = Math.hypot(dotSub(pm, A0, S), dotSub(pm, A0, Z));
       const samePhi = (r0 <= tol || r1 <= tol || rm <= tol)
-        ? Math.abs(Math.abs(dot(unit(sub(v1, v0)), D))) < 1 // might be pole-to-rim
+        ? Math.abs(Math.abs(dot(dir3(v1, v0), D))) < 1 // might be pole-to-rim
         : (Math.abs(Math.sin(ang(v0) - ang(pm))) < 1e-4 && Math.abs(Math.sin(ang(v1) - ang(pm))) < 1e-4);
       if (samePhi && (e.curve.degree === 1 ? Math.hypot(toHR(v1)[0] - toHR(v0)[0], toHR(v1)[1] - toHR(v0)[1]) > tol : true)) {
         // Check mid-chord doesn't deviate in azimuth for curved meridian segments (spheres/tori).
@@ -635,7 +636,7 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
         expectOut: [0, an.outward],
       });
     } else if (an.kind === 'cone') {
-      const ha = dot(sub(an.origin, A0), D);
+      const ha = dotSub(an.origin, A0, D);
       const slopeSign = dot(an.axis, D) >= 0 ? 1 : -1;
       const rAt = (h: number) => an.radius + slopeSign * (h - ha) * Math.tan(an.halfAngle);
       const nh = -an.outward * slopeSign * Math.sin(an.halfAngle);
@@ -651,8 +652,8 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
     } else if (an.kind === 'sphere' || an.kind === 'torus') {
       // Find meridian curve endpoints on this face.
       const centerHR: XY = an.kind === 'sphere'
-        ? [dot(sub(an.center, A0), D), 0]
-        : [dot(sub(an.center, A0), D), an.majorRadius];
+        ? [dotSub(an.center, A0, D), 0]
+        : [dotSub(an.center, A0, D), an.majorRadius];
       const rad = an.kind === 'sphere' ? an.radius : an.minorRadius;
       // Distinct HR vertices of the meridian arc (deduplicate points at same (h, r)).
       const uniqueHR: XY[] = [];
@@ -800,7 +801,7 @@ function intersectCircleCircle2D(c0: XY, r0: number, c1: XY, r1: number, near: X
   const ux = dx / d, uy = dy / d;
   const px = c0[0] + a * ux, py = c0[1] + a * uy;
   const q1: XY = [px - h * uy, py + h * ux], q2: XY = [px + h * uy, py - h * ux];
-  return Math.hypot(q1[0] - near[0], q1[1] - near[1]) <= Math.hypot(q2[0] - near[0], q2[1] - near[1]) ? q1 : q2;
+  return dist2(q1, near) <= dist2(q2, near) ? q1 : q2;
 }
 
 function intersectMeridianSupports(a: MeridianSeg, b: MeridianSeg, near: XY): XY | null {
@@ -934,7 +935,7 @@ function tryPerFaceRevolvedShell(
     const tangentDot = tA[0] * tB[0] + tA[1] * tB[1];
     if (tangentDot > EPS_DIR) {
       // G1 tangent junction (e.g. capsule equator): direct match or explicit step line across normal discontinuity.
-      const gap = Math.hypot(current.b[0] - nextSeg.a[0], current.b[1] - nextSeg.a[1]);
+      const gap = dist2(current.b, nextSeg.a);
       innerSegs.push(current);
       if (gap > snapTol) {
         const tag = `${at}.step${stepTags.length}`;
@@ -1063,12 +1064,12 @@ function tryPerFaceRevolvedShell(
           return sum;
         }));
         const [cx, cy, cz] = cavMassLocal.centroid;
-        const cavCentroid = add(A0, add(scale(S, cx), add(scale(D, cy), scale(Z, cz))));
+        const cavCentroid = add(A0, add(scale(S, cx), addScaled(scale(D, cy), Z, cz)));
         const cavInertiaC = rotateInertia(cavMassLocal.inertia);
         const V = outerMass.volume - innerVolume;
         const mOut = outerMass.mass, mCav = cavMassLocal.mass;
         const M = mOut - mCav;
-        const centroid = scale(sub(scale(outerMass.centroid, mOut), scale(cavCentroid, mCav)), 1 / M);
+        const centroid = scale(subScaled(scale(outerMass.centroid, mOut), cavCentroid, mCav), 1 / M);
         const steiner = (m: number, dc: Point) => {
           const d2 = dot(dc, dc);
           return (i: number, j: number) => m * ((i === j ? d2 : 0) - dc[i] * dc[j]);
@@ -1191,7 +1192,7 @@ function tryPerFaceRevolvedShell(
         return sum;
       })) as unknown as MassProperties['inertia'];
       const [cx, cy, cz] = mLocal.centroid;
-      const centroid = add(A0, add(scale(S, cx), add(scale(D, cy), scale(Z, cz))));
+      const centroid = add(A0, add(scale(S, cx), addScaled(scale(D, cy), Z, cz)));
       return { ...mLocal, centroid, inertia: movedInertia };
     },
   };
@@ -1207,7 +1208,7 @@ function makePlanarFaceSurface(id: string, face: BrepFace, pts: readonly Point[]
   if (c0) {
     uDir = unit(c0.u);
     vDir = unit(cross(normal, uDir));
-    if (dot(cross(uDir, vDir), normal) < 0) vDir = scale(vDir, -1);
+    if (dot(cross(uDir, vDir), normal) < 0) vDir = neg(vDir);
     origin = pts[0];
   } else {
     const ref: Point = Math.abs(normal[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
@@ -1215,12 +1216,12 @@ function makePlanarFaceSurface(id: string, face: BrepFace, pts: readonly Point[]
     vDir = unit(cross(normal, uDir));
     origin = pts[0];
   }
-  const us = pts.map(p => dot(sub(p, origin), uDir));
-  const vs = pts.map(p => dot(sub(p, origin), vDir));
+  const us = pts.map(p => dotSub(p, origin, uDir));
+  const vs = pts.map(p => dotSub(p, origin, vDir));
   const pad = Math.max(0.1, 0.05 * Math.max(1, Math.max(...us) - Math.min(...us), Math.max(...vs) - Math.min(...vs)));
   const u0 = Math.min(...us) - pad, u1 = Math.max(...us) + pad;
   const v0 = Math.min(...vs) - pad, v1 = Math.max(...vs) + pad;
-  const pAt = (u: number, v: number): Point => add(origin, add(scale(uDir, u), scale(vDir, v)));
+  const pAt = (u: number, v: number): Point => add(origin, addScaled(scale(uDir, u), vDir, v));
   const surface: Surface = {
     kind: 'surface',
     id,
@@ -1260,9 +1261,9 @@ function tryPerFacePolyhedralShell(
   }
   if (brep.edges.some(e => e.curve.degree !== 1)) return null;
 
-  const loops = new Map(brep.loops.map(l => [l.id, l]));
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const vertices = new Map(brep.vertices.map(v => [v.id, v]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const vertices = indexById(brep.vertices);
   const loopToFace = new Map<string, BrepFace>();
   for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
 
@@ -1361,7 +1362,7 @@ function tryPerFacePolyhedralShell(
       const a = shiftedVertex.get(e.vertices[0])!, b = shiftedVertex.get(e.vertices[1])!;
       return { id: `${sat}_ie_${ek}`, curve: lineCurve(`${sat}_ic_${ek}`, a, b), vertices: [`${sat}_iv_${vKey.get(e.vertices[0])}`, `${sat}_iv_${vKey.get(e.vertices[1])}`] as [string, string] };
     });
-    const edgeVerts = new Map(brep.edges.map(e => [e.id, e.vertices]));
+    const edgeVerts = indexFieldById(brep.edges, 'vertices');
     const facesInput = brep.faces.map(f => {
       const fk = fKey.get(f.id)!;
       const p = planes.get(f.id)!;
@@ -1404,7 +1405,7 @@ function tryPerFacePolyhedralShell(
     ...brep.vertices.map(v => ({ id: `${sat}_iv_${vKey.get(v.id)}`, point: shiftedVertex.get(v.id)! })),
   ];
   const edgesInput: { id: string; curve: Curve; vertices: [string, string]; name?: string }[] = [];
-  const edgeVerts = new Map(brep.edges.map(e => [e.id, e.vertices]));
+  const edgeVerts = indexFieldById(brep.edges, 'vertices');
 
   for (const e of brep.edges) {
     const ek = eKey.get(e.id)!;
@@ -1476,7 +1477,7 @@ function tryPerFacePolyhedralShell(
     const fk = fKey.get(f.id)!;
     const origLoop = loops.get(f.loops[0])!;
     const p = planes.get(f.id)!;
-    const invN = scale(p.n, -1);
+    const invN = neg(p.n);
     const corners = origLoop.coedges.map(cid => {
       const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
       return shiftedVertex.get(c.sense === 'forward' ? vs[0] : vs[1])!;
@@ -1537,10 +1538,10 @@ function detectExtrudedPrismFrame(brep: Brep, resolved: ResolvedInput): Extruded
     } catch { return null; }
   }
   // Find a pair of parallel planar caps `bottom` (-u) and `top` (+u) such that EVERY non-cap face is parallel to `u`.
-  const loops = new Map(brep.loops.map(l => [l.id, l]));
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
-  const vertices = new Map(brep.vertices.map(v => [v.id, v]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
+  const vertices = indexById(brep.vertices);
   const loopToFace = new Map<string, BrepFace>();
   for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
 
@@ -1582,7 +1583,7 @@ function detectExtrudedPrismFrame(brep: Brep, resolved: ResolvedInput): Extruded
       const ref: Point = Math.abs(u[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
       const e1 = unit(cross(ref, u)), e2 = unit(cross(u, e1));
       const origin: Point = [0, 0, 0];
-      const toXY = (p: Point): XY => [dot(sub(p, origin), e1), dot(sub(p, origin), e2)];
+      const toXY = (p: Point): XY => [dotSub(p, origin, e1), dotSub(p, origin, e2)];
 
       // Build tagged 2D outer + hole rings from top cap's edges (each edge shares top face & 1 side wall).
       const edgeToWallGroup = new Map<string, string>();
@@ -1754,7 +1755,7 @@ function buildErodedRingClean(
 
     if (tangentDot > EPS_DIR) {
       const endA = segEnd(work[i]), startB = segStart(work[next]);
-      if (Math.hypot(endA[0] - startB[0], endA[1] - startB[1]) > Math.max(1e-6, tol)) {
+      if (dist2(endA, startB) > Math.max(1e-6, tol)) {
         corners[i].push({ kind: 'line', a: endA, b: startB, tag: `${at}.step_${i}` });
       }
       continue;
@@ -1935,12 +1936,12 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
   const n = geom.n, orig = geom.o;
   const ref: Point = Math.abs(n[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
   const e1 = unit(cross(ref, n)), e2 = unit(cross(n, e1));
-  const to2 = (p: Point): XY => [dot(sub(p, orig), e1), dot(sub(p, orig), e2)];
+  const to2 = (p: Point): XY => [dotSub(p, orig, e1), dotSub(p, orig, e2)];
 
-  const loops = new Map(brep.loops.map(l => [l.id, l]));
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
-  const vertices = new Map(brep.vertices.map(v => [v.id, v]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
+  const vertices = indexById(brep.vertices);
   const l = loops.get(face.loops[0])!;
 
   type Line2 = Extract<CurveSegment2, { kind: 'line' }>;
@@ -2040,9 +2041,9 @@ function perFaceGeneralShell(
   const maxT = Math.max(...resolved.wallMap.values());
   const openMargin = Math.max(0.5, 1.37 * maxT);
   const growOut = 2.2 * maxT + 0.5;
-  const loops = new Map(brep.loops.map(l => [l.id, l]));
-  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const vertices = new Map(brep.vertices.map(v => [v.id, v]));
+  const loops = indexById(brep.loops);
+  const coedges = indexById(brep.coedges);
+  const vertices = indexById(brep.vertices);
   const loopToFace = new Map<string, BrepFace>();
   for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
 
@@ -2074,7 +2075,7 @@ function perFaceGeneralShell(
     } catch { continue; }
     if (pA.kind !== 'plane' || pB.kind !== 'plane') continue;
     const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
-    const eTan = inc[0].sense === 'forward' ? unit(sub(p1, p0)) : unit(sub(p0, p1));
+    const eTan = inc[0].sense === 'forward' ? dir3(p1, p0) : dir3(p0, p1);
     // The tangent into face A points to the positive side of plane B at a concave edge.
     if (dot(cross(pA.n, eTan), pB.n) > 1e-6) {
       const tA = resolved.wallMap.get(gA.name)!, tB = resolved.wallMap.get(gB.name)!;
@@ -2109,7 +2110,7 @@ function perFaceGeneralShell(
                 }
               }
             }
-            const zs = samplePts.map(pt => dot(sub(pt, fg.c), fg.a));
+            const zs = samplePts.map(pt => dotSub(pt, fg.c, fg.a));
             const zLo = Math.min(...zs) - growOut, zHi = Math.max(...zs) + growOut;
             const innerR = fg.out === 1 ? fg.r - t : Math.max(NEAR_RADIUS_MM, fg.r - openMargin);
             const outerR = fg.out === 1 ? fg.r + openMargin : fg.r + t;
@@ -2263,7 +2264,7 @@ export function measureFaceWallThicknesses(
       for (let tIdx = mf.indexOffset / 3; tIdx < (mf.indexOffset + mf.indexCount) / 3; tIdx++) {
         const i0 = 3 * I[3 * tIdx], i1 = 3 * I[3 * tIdx + 1], i2 = 3 * I[3 * tIdx + 2];
         const v0: Point = [P[i0], P[i0 + 1], P[i0 + 2]], v1: Point = [P[i1], P[i1 + 1], P[i1 + 2]], v2: Point = [P[i2], P[i2 + 1], P[i2 + 2]];
-        const cr = cross(sub(v1, v0), sub(v2, v0));
+        const cr = triCross(v0, v1, v2);
         const area = 0.5 * len(cr);
         if (area <= 1e-8) continue;
         const center: Point = [(v0[0] + v1[0] + v2[0]) / 3, (v0[1] + v1[1] + v2[1]) / 3, (v0[2] + v1[2] + v2[2]) / 3];
@@ -2274,10 +2275,10 @@ export function measureFaceWallThicknesses(
           if (fg.kind === 'plane') normal = fg.n;
           else if (fg.kind === 'cylinder') {
             const d = sub(center, fg.c);
-            normal = scale(unit(sub(d, scale(fg.a, dot(d, fg.a)))), fg.out);
+            normal = scale(unit(subScaled(d, fg.a, dot(d, fg.a))), fg.out);
           }
         } catch {
-          if (bf.analytic?.kind === 'sphere') normal = scale(unit(sub(center, bf.analytic.center)), bf.analytic.outward);
+          if (bf.analytic?.kind === 'sphere') normal = scale(dir3(center, bf.analytic.center), bf.analytic.outward);
         }
         candidates.push({ center, normal, area });
       }
@@ -2289,7 +2290,7 @@ export function measureFaceWallThicknesses(
     candidates.sort((a, b) => b.area - a.area);
     let bestHit = Infinity;
     const sample = candidates[0];
-    const inward = scale(sample.normal, -1);
+    const inward = neg(sample.normal);
     for (let i = 0; i < I.length / 3; i++) {
       const hit = rayTriangleHit(sample.center, inward, i);
       if (hit !== null && hit < bestHit) bestHit = hit;

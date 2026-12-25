@@ -3,6 +3,7 @@ import { checkBrep, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { cardinalBoxOf } from './part-box-shell.js';
 import { assertEvaluatedSnapshot, CadPartError, CadPartLimits, outputOf, reevaluate } from './part-model.js';
 import type { CadPartAxis, CadPartOutput, CadPartSnapshot } from './part-types.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type SplitTopologyKind = 'face' | 'edge';
 export type SplitTopologySide = 'negative' | 'positive';
@@ -122,7 +123,7 @@ function sideReceipt(source: Qualified, result: Qualified, side: SplitTopologySi
     if (face.name !== original.name) return refuse('GEOMETRY', featureId, 'a retained support lost its original native face name.');
     bySource.set(`face:${original.id}`, { relation: position.axis === axis ? 'retained' : 'modified', image: image('face', face) });
   }
-  const loopFaces = new Map(result.brep.loops.map(loop => [loop.id, loop.face]));
+  const loopFaces = indexFieldById(result.brep.loops, 'face');
   const edgeFaces = new Map<string, string[]>();
   for (const use of result.brep.coedges) {
     const incident = edgeFaces.get(use.edge) ?? [];

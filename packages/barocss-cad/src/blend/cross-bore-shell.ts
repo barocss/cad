@@ -3,7 +3,7 @@ import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analyt
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, dotSub } from '../core/vec3.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { LogicalFaceGroup } from './per-face-shell.js';
@@ -92,11 +92,11 @@ export function crossBoreShell(stock: Brep, groups: readonly LogicalFaceGroup[],
   const wb = dot(w, b);
   const u0 = (wa - c * wb) / (s * s);
   const v0 = (c * wa - wb) / (s * s);
-  const meet = add(barrel.g.c, scale(axis, u0));
-  const boreCenter = add(bore.g.c, scale(b, v0));
+  const meet = addScaled(barrel.g.c, axis, u0);
+  const boreCenter = addScaled(bore.g.c, b, v0);
 
-  const bottom = dot(sub(bottomCap.g.o, meet), axis);
-  const top = dot(sub(topCap.g.o, meet), axis);
+  const bottom = dotSub(bottomCap.g.o, meet, axis);
+  const top = dotSub(topCap.g.o, meet, axis);
   if (!(top > bottom + tol)) return null;
   if (barrel.g.r <= Math.abs(boreOffset) + bore.g.r + tol) return null;
   const stockExtent = obliqueAxialHalfExtent(barrel.g.r, bore.g.r, boreOffset, absC, s);

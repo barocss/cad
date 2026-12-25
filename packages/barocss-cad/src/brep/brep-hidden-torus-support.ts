@@ -3,7 +3,7 @@
 // original marching contour; no foreign occluder is tested at a displaced probe.
 import type { Curve, Point } from '../types.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, subScaled } from '../core/vec3.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop, BrepVertex } from './brep-core.js';
 import type { CircleSilhouetteSupport, CircularTorusSupport } from './brep-hidden-circle-support.js';
 import { circularBoundaryDirection as directionOf } from './sweep-circular-join-bindings.js';
@@ -92,7 +92,7 @@ function fullChart(topology: Topology, face: BrepFace, R: CircularTorusSupport, 
     if (side < 0 || !direction || visited.has(side)) return false;
     visited.add(side);
     const first = topology.vertices.get(edge.vertices[0]), last = topology.vertices.get(edge.vertices[1]);
-    if (!first || !last || len(sub(first.point, edge.curve.controlPoints[0])) > eps || len(sub(last.point, edge.curve.controlPoints.at(-1)!)) > eps) return false;
+    if (!first || !last || dist(first.point, edge.curve.controlPoints[0]) > eps || dist(last.point, edge.curve.controlPoints.at(-1)!) > eps) return false;
     const forward = direction * (use.sense === 'forward' ? 1 : -1) === 1;
     steps.push(forward ? [CORNERS[side][0], CORNERS[side][1]] : [CORNERS[side][1], CORNERS[side][0]]);
     if (use.pcurve) {
@@ -102,14 +102,14 @@ function fullChart(topology: Topology, face: BrepFace, R: CircularTorusSupport, 
         || pc.knots.length !== 4 || pc.knots[0] !== a || pc.knots[1] !== a || pc.knots[2] !== b || pc.knots[3] !== b) return false;
       const start = direction === 1 ? CORNERS[side][0] : CORNERS[side][1], end = direction === 1 ? CORNERS[side][1] : CORNERS[side][0];
       const uvError = 1024 * EPS * Math.max(1, Math.abs(D.u[0]), Math.abs(D.u[1]), Math.abs(D.v[0]), Math.abs(D.v[1]));
-      if (len(sub(pc.controlPoints[0], uv[start])) > uvError || len(sub(pc.controlPoints[1], uv[end])) > uvError) return false;
+      if (dist(pc.controlPoints[0], uv[start]) > uvError || dist(pc.controlPoints[1], uv[end]) > uvError) return false;
     }
   }
   return steps.every((step, k) => step[1] === steps[(k + 1) % 4][0]);
 }
 
 function selfHit(R: CircularTorusSupport, p: Point, view: Point, correctionBound: number): boolean {
-  const d = sub(p, R.center), height = dot(d, R.axis), radial = sub(d, scale(R.axis, height)), rho = len(radial);
+  const d = sub(p, R.center), height = dot(d, R.axis), radial = subScaled(d, R.axis, height), rho = len(radial);
   const magnitude = Math.max(1, len(p), len(R.center), R.major, R.minor), positionError = 1024 * EPS * magnitude;
   if (!(rho > positionError) || positionError > R.minor * 1e-6) return false;
   const E = unit(radial), a = dot(R.axis, view), b = dot(E, view), L = Math.hypot(a, b);
@@ -123,7 +123,7 @@ function selfHit(R: CircularTorusSupport, p: Point, view: Point, correctionBound
     R.center[2] + (R.major + R.minor * co) * E[2] + R.minor * si * R.axis[2]];
   const E2 = cross(R.axis, R.radial), theta = Math.atan2(dot(E, E2), dot(E, R.radial)), phi = Math.atan2(si, co);
   const qError = 8 * (positionError + R.minor * eco) / Math.min(R.major - R.minor, R.minor);
-  if (len(sub(q, p)) > correctionBound || margin(theta, R.angularStart, R.angularSpan) <= qError || margin(phi, R.profileStart, R.profileSpan) <= qError) return false;
+  if (dist(q, p) > correctionBound || margin(theta, R.angularStart, R.angularSpan) <= qError || margin(phi, R.profileStart, R.profileSpan) <= qError) return false;
 
   // At q, F(q+t*v) = t²*(t²+4*B*t+C2). Construct B and the discriminant
   // in the local carrier frame, avoiding subtraction of large translated worlds.
@@ -140,7 +140,7 @@ function selfHit(R: CircularTorusSupport, p: Point, view: Point, correctionBound
     const lo = -2 * (B + eB) + (positive ? low : -high), hi = -2 * (B - eB) + (positive ? high : -low);
     if (!(lo > positionError && t >= lo && t <= hi)) continue;
     const hit: Point = [q[0] + t * view[0], q[1] + t * view[1], q[2] + t * view[2]];
-    const x = sub(hit, R.center), h = dot(x, R.axis), r = sub(x, scale(R.axis, h)), radialLength = len(r);
+    const x = sub(hit, R.center), h = dot(x, R.axis), r = subScaled(x, R.axis, h), radialLength = len(r);
     const angle = Math.atan2(dot(r, E2), dot(r, R.radial)), meridian = Math.atan2(h, radialLength - R.major);
     const angularError = 8 * (hi - lo + positionError + R.minor * eco) / Math.min(R.major - R.minor, R.minor);
     // Only a strict interior hit on this proven whole chart is an occluder.

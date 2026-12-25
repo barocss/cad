@@ -9,6 +9,7 @@ import { checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepVertex } f
 import { measureBrepEdgeContinuity } from './edge-continuity.js';
 import { fitQuarterSweepTorusPcurve } from './quarter-sweep-contact-uv.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const ROUNDING = 512 * Number.EPSILON;
 type Trace = ReturnType<typeof booleanAnalyticTraced>;
@@ -127,11 +128,11 @@ export function bindQuarterSweepFilletContacts(stock: Brep, tool: Brep, capId: s
     return source ? [{ face, source }] : [];
   });
   if (currentBlends.length !== blends.length || new Set(currentBlends.map(b => b.source.id)).size !== blends.length) return result;
-  const loops = new Map(result.loops.map(loop => [loop.id, loop]));
+  const loops = indexById(result.loops);
   const owners = new Map(result.faces.flatMap(face => face.loops.map(id => [id, face] as const)));
-  const uses = new Map(result.coedges.map(use => [use.id, use]));
-  const edges = new Map(result.edges.map(edge => [edge.id, edge]));
-  const vertices = new Map(result.vertices.map(vertex => [vertex.id, vertex]));
+  const uses = indexById(result.coedges);
+  const edges = indexById(result.edges);
+  const vertices = indexById(result.vertices);
   const staged = new Map<string, Curve>();
   const changedEdges = new Map<string, Curve>();
   for (const { face, source } of currentBlends) {

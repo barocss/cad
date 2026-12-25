@@ -2,6 +2,7 @@ import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
 import { basis, validateCurve, validateSurface } from './math.js';
 import { evaluateCurveD1, surfaceD1Evaluator } from './derivatives.js';
 import type { Curve, Surface, Point } from '../types.js';
+import { hasExactOwnFields, isOwnRecord, ownSnapshot } from './own-data.js';
 import { KernelError } from './barocss-error.js';
 
 export const NativeSecondDerivativeDiagnosticCode = Object.freeze({ INPUT: 'INPUT', CONTINUITY: 'CONTINUITY', ARITHMETIC: 'ARITHMETIC', NATIVE: 'NATIVE' } as const);
@@ -50,54 +51,24 @@ const MAX_SNAPSHOT_VALUES = Math.max(32768, CadNurbsLimits.maxSurfacePoles * 6 +
 
 /** Copy only bounded, dense, getter-free plain data before native admission. */
 function snapshot(input: unknown): unknown {
-  let remaining = MAX_SNAPSHOT_VALUES;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 8, CODE.INPUT, `Input value (${MAX_SNAPSHOT_VALUES}) or depth (8) limit exceeded`);
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') {
-      check(Number.isFinite(value), CODE.INPUT, 'Finite input numbers are required');
-      return value;
-    }
-    if (typeof value === 'string') {
-      check(value.length <= 128, CODE.INPUT, 'Input string limit (128) exceeded');
-      return value;
-    }
-    check(typeof value === 'object', CODE.INPUT, 'Plain input data is required');
-    check(!ancestors.has(value), CODE.INPUT, 'Cyclic input is refused');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      CODE.INPUT, 'Plain input prototypes are required');
-    const keys = Reflect.ownKeys(value);
-    check(keys.length <= (array ? MAX_SNAPSHOT_ARRAY + 1 : 16), CODE.INPUT, 'Input field limit exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key]
-      && (array && key === 'length' || descriptors[key].enumerable === true)),
-    CODE.INPUT, 'Getter, symbol, or hidden input fields are refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= MAX_SNAPSHOT_ARRAY && keys.length === length + 1,
-        CODE.INPUT, `Dense arrays with at most ${MAX_SNAPSHOT_ARRAY} elements are required`);
-      result = Array.from({ length }, (_, index) => {
-        check(Object.hasOwn(descriptors, String(index)), CODE.INPUT, 'Sparse or extra array fields are refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else {
-      result = Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    }
-    ancestors.delete(value);
-    return result;
-  };
-  return native(() => copy(input, 0), 'Input snapshot failed', CODE.INPUT);
+  return ownSnapshot(input, false, {
+    input: CODE.INPUT,
+    owned: CODE.INPUT,
+    budget: CODE.INPUT,
+    maxValues: MAX_SNAPSHOT_VALUES,
+    maxDepth: 8,
+    maxString: 128,
+    maxArray: MAX_SNAPSHOT_ARRAY,
+    maxFields: 16,
+    fail: (c, detail) => { throw new NativeSecondDerivativeError(c, detail); },
+    wrap: (c, detail, cause) => { throw new NativeSecondDerivativeError(c, detail, cause); },
+    isRefusal: e => e instanceof NativeSecondDerivativeError,
+  });
 }
 function exactRecord(value: unknown, fields: string[]): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'A native data record is required');
-  const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    CODE.INPUT, 'Exact native data fields are required');
-  return data;
+  check(isOwnRecord(value), CODE.INPUT, 'A native data record is required');
+  check(hasExactOwnFields(value, fields), CODE.INPUT, 'Exact native data fields are required');
+  return value;
 }
 function boundedDegree(value: unknown): void {
   const { minDegree, maxDegree } = CadNurbsLimits;

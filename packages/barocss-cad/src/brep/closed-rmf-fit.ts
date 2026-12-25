@@ -1,5 +1,5 @@
 import { curveEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub } from '../core/vec3.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, subScaled } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import type { OpenRmfStation } from './open-rmf-rational-rail.js';
 import { varyClosedSweepSection, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
@@ -71,16 +71,16 @@ function closedFrames(stations: readonly OpenRmfStation[], spans: readonly Sweep
     const { center, tangent, parameter } = stations[j];
     const u = incoming ? 1 : (j % intervalsPerSpan) / intervalsPerSpan;
     const { velocity, acceleration } = motions[index](u);
-    const speed = len(velocity), tangentDerivative = scale(sub(acceleration, scale(tangent, dot(tangent, acceleration))), 1 / speed);
+    const speed = len(velocity), tangentDerivative = scale(subScaled(acceleration, tangent, dot(tangent, acceleration)), 1 / speed);
     const angle = correctionRadians * lengths[j] / railLengthMM, roll = correctionRadians * speed / railLengthMM;
     const aligned = frame?.frame(index, u, tangent, tangentDerivative);
-    const x = aligned?.x ?? add(scale(raw[j], Math.cos(angle)), scale(cross(tangent, raw[j]), Math.sin(angle)));
+    const x = aligned?.x ?? addScaled(scale(raw[j], Math.cos(angle)), cross(tangent, raw[j]), Math.sin(angle));
     const y = cross(tangent, x);
     // The Bishop derivative is tangent-only. The distributed roll adds the in-plane derivative.
-    const dx = aligned?.dx ?? add(scale(tangent, -dot(x, tangentDerivative)), scale(y, roll));
-    const dy = aligned ? add(cross(tangentDerivative, x), cross(tangent, dx)) : sub(scale(tangent, -dot(y, tangentDerivative)), scale(x, roll));
+    const dx = aligned?.dx ?? addScaled(scale(tangent, -dot(x, tangentDerivative)), y, roll);
+    const dy = aligned ? add(cross(tangentDerivative, x), cross(tangent, dx)) : subScaled(scale(tangent, -dot(y, tangentDerivative)), x, roll);
     const basis = law && j !== 0 ? varyClosedSweepSection({ x, y, dx, dy }, law, (parameter - start) / width, width) : { x, y, dx, dy };
-    const carry = (origin: Point, u: Point, v: Point, k: number): Point => add(origin, add(scale(u, corners[k][0]), scale(v, corners[k][1])));
+    const carry = (origin: Point, u: Point, v: Point, k: number): Point => add(origin, addScaled(scale(u, corners[k][0]), v, corners[k][1]));
     return { parameter: i === last ? stations[last].parameter : parameter,
       corners: four(k => carry(center, basis.x, basis.y, k)), derivatives: four(k => carry(velocity, basis.dx, basis.dy, k)) };
   };
@@ -94,8 +94,8 @@ function closedFrames(stations: readonly OpenRmfStation[], spans: readonly Sweep
 function fitCarrier(id: string, samples: readonly FitStation[], incoming?: Section): Four<Curve> {
   const first = samples[0], last = samples[samples.length - 1], width = last.parameter - first.parameter;
   const knots = [...Array<number>(6).fill(first.parameter), ...Array<number>(6).fill(last.parameter)];
-  const controls = four(k => [first.corners[k], add(first.corners[k], scale(first.derivatives[k], width / 5)),
-    sub(last.corners[k], scale((incoming ?? last.derivatives)[k], width / 5)), last.corners[k]]);
+  const controls = four(k => [first.corners[k], addScaled(first.corners[k], first.derivatives[k], width / 5),
+    subScaled(last.corners[k], (incoming ?? last.derivatives)[k], width / 5), last.corners[k]]);
   const sums = four((): [Point, Point] => [[0, 0, 0], [0, 0, 0]]);
   let aa = 0, ab = 0, bb = 0;
   for (const sample of samples.slice(1, -1)) {
@@ -103,16 +103,16 @@ function fitCarrier(id: string, samples: readonly FitStation[], incoming?: Secti
     const a = 10 * q ** 3 * t ** 2, b = 10 * q ** 2 * t ** 3;
     aa += a * a; ab += a * b; bb += b * b;
     for (const [k, [p0, p1, p4, p5]] of controls.entries()) {
-      const fixed = add(add(scale(p0, q ** 5), scale(p1, 5 * q ** 4 * t)), add(scale(p4, 5 * q * t ** 4), scale(p5, t ** 5)));
+      const fixed = add(addScaled(scale(p0, q ** 5), p1, 5 * q ** 4 * t), addScaled(scale(p4, 5 * q * t ** 4), p5, t ** 5));
       const rhs = sub(sample.corners[k], fixed);
-      sums[k][0] = add(sums[k][0], scale(rhs, a));
-      sums[k][1] = add(sums[k][1], scale(rhs, b));
+      sums[k][0] = addScaled(sums[k][0], rhs, a);
+      sums[k][1] = addScaled(sums[k][1], rhs, b);
     }
   }
   const det = aa * bb - ab * ab;
   return four(k => {
     const [p0, p1, p4, p5] = controls[k], [a, b] = sums[k];
-    const p2 = scale(sub(scale(a, bb), scale(b, ab)), 1 / det), p3 = scale(sub(scale(b, aa), scale(a, ab)), 1 / det);
+    const p2 = scale(subScaled(scale(a, bb), b, ab), 1 / det), p3 = scale(subScaled(scale(b, aa), a, ab), 1 / det);
     return { kind: 'curve', id: id + '_track' + k, degree: 5, knots, controlPoints: [p0, p1, p2, p3, p4, p5], weights: [1, 1, 1, 1, 1, 1] };
   });
 }

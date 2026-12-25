@@ -20,9 +20,10 @@ import { attachOperationLineage } from './brep-lineage.js';
 import { buildHealRefusalError, tryHealByAnalyticExtension } from './direct-heal-analytic.js';
 import { brepMassProperties } from './solid-mass.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type DirectFeatureKind =
   | 'through-hole'
@@ -121,7 +122,7 @@ export function rebuildBilinearPlaneSurface(
   const n = unit(normal);
   let uAxis: Point;
   if (xHint) {
-    const proj = sub(xHint, scale(n, dot(xHint, n)));
+    const proj = subScaled(xHint, n, dot(xHint, n));
     uAxis = len(proj) > 1e-9 ? unit(proj) : unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
   } else {
     uAxis = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
@@ -129,7 +130,7 @@ export function rebuildBilinearPlaneSurface(
   const vAxis = unit(cross(n, uAxis));
 
   const localOrigin = points.length > 0
-    ? sub(points[0], scale(n, dot(sub(points[0], origin), n)))
+    ? subScaled(points[0], n, dotSub(points[0], origin, n))
     : origin;
 
   let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
@@ -144,7 +145,7 @@ export function rebuildBilinearPlaneSurface(
   }
   if (!Number.isFinite(uMin)) { uMin = -1; uMax = 1; vMin = -1; vMax = 1; }
   const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
-  const at = (u: number, v: number): Point => add(localOrigin, add(scale(uAxis, u), scale(vAxis, v)));
+  const at = (u: number, v: number): Point => add(localOrigin, addScaled(scale(uAxis, u), vAxis, v));
   return {
     kind: 'surface',
     id,
@@ -197,11 +198,11 @@ export interface BrepAdjacencyIndex {
 export function buildAdjacencyIndex(brep: Brep): BrepAdjacencyIndex {
   const scaleMM = bodyScaleMM(brep);
   const tol = linearToleranceMM(scaleMM);
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  const vertexById = new Map(brep.vertices.map(v => [v.id, v]));
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
+  const vertexById = indexById(brep.vertices);
 
   const faceGeo = new Map<string, FaceGeometry>();
   for (const f of brep.faces) {
@@ -259,7 +260,7 @@ export function faceOutwardNormalAt(g: FaceGeometry, pt: Point): Point | null {
   if (g.kind === 'plane') return g.n;
   if (g.kind === 'cylinder') {
     const d = sub(pt, g.c);
-    const rad = sub(d, scale(g.a, dot(d, g.a)));
+    const rad = subScaled(d, g.a, dot(d, g.a));
     const rl = len(rad);
     if (rl < 1e-12) return null;
     return scale(rad, g.out / rl);
@@ -272,7 +273,7 @@ function cylinderAxialExtent(faceIds: readonly string[], idx: BrepAdjacencyIndex
   for (const fid of faceIds) {
     for (const ed of idx.faceEdges.get(fid) ?? []) {
       for (const cp of ed.curve.controlPoints) {
-        const z = dot(sub(cp, c), a);
+        const z = dotSub(cp, c, a);
         if (z < minZ) minZ = z;
         if (z > maxZ) maxZ = z;
       }
@@ -361,7 +362,7 @@ export function surfaceNormalNearPoint(face: BrepFace, target: Point): Point | n
   let bestDist = Infinity;
   for (const [u, v] of candidates) {
     const pt = evaluateSurface(surf, u, v);
-    const d = len(sub(pt, target));
+    const d = dist(pt, target);
     if (d < bestDist) {
       bestDist = d;
       best = [u, v];
@@ -376,7 +377,7 @@ export function surfaceNormalNearPoint(face: BrepFace, target: Point): Point | n
   const nLen = len(nRaw);
   if (nLen < 1e-12) return null;
   const n = scale(nRaw, 1 / nLen);
-  return face.sense === 'reversed' ? scale(n, -1) : n;
+  return face.sense === 'reversed' ? neg(n) : n;
 }
 
 export function stableFaceName(f: BrepFace): string {
@@ -516,7 +517,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
             endPlanarNeighbors.set(nbFace.id, {
               face: nbFace,
               isInnerLoopOnNeighbor: nbLoop.kind === 'inner',
-              zCoord: dot(sub(midPt, g0.c), g0.a),
+              zCoord: dotSub(midPt, g0.c, g0.a),
             });
           }
         }
@@ -533,7 +534,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         faceNames: group.map(id => stableFaceName(idx.faceById.get(id)!)),
         supportFaceNames: supportNames,
         axis: g0.a,
-        origin: add(g0.c, scale(g0.a, 0.5 * (extent.minZ + extent.maxZ))),
+        origin: addScaled(g0.c, g0.a, 0.5 * (extent.minZ + extent.maxZ)),
         radiusMM: g0.r,
         diameterMM: 2 * g0.r,
         depthMM: extent.span,
@@ -562,7 +563,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         faceNames: holeFaces.map(id => stableFaceName(idx.faceById.get(id)!)),
         supportFaceNames: hostFaces.map(h => stableFaceName(h.face)),
         axis: g0.a,
-        origin: add(g0.c, scale(g0.a, 0.5 * (extent.minZ + extent.maxZ))),
+        origin: addScaled(g0.c, g0.a, 0.5 * (extent.minZ + extent.maxZ)),
         radiusMM: g0.r,
         diameterMM: 2 * g0.r,
         depthMM: extent.span,
@@ -586,7 +587,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
           faceNames: bossFaces.map(id => stableFaceName(idx.faceById.get(id)!)),
           supportFaceNames: hostFaces.map(h => stableFaceName(h.face)),
           axis: g0.a,
-          origin: add(g0.c, scale(g0.a, 0.5 * (extent.minZ + extent.maxZ))),
+          origin: addScaled(g0.c, g0.a, 0.5 * (extent.minZ + extent.maxZ)),
           radiusMM: g0.r,
           diameterMM: 2 * g0.r,
           depthMM: extent.span,
@@ -696,9 +697,9 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
     const pA = idx.faceGeo.get(startPatch.supAId) as Extract<FaceGeometry, { kind: 'plane' }>;
     const pB = idx.faceGeo.get(startPatch.supBId) as Extract<FaceGeometry, { kind: 'plane' }>;
     const sharpPt = intersectThreePlanes(pA, pB, { o: startPatch.midA, n: startPatch.lineDir });
-    const dA = sharpPt ? len(sub(startPatch.midA, sharpPt)) : 0;
-    const dB = sharpPt ? len(sub(startPatch.midB, sharpPt)) : 0;
-    const dihedralNormalRad = Math.acos(Math.max(-1, Math.min(1, dot(pA.n, pB.n))));
+    const dA = sharpPt ? dist(startPatch.midA, sharpPt) : 0;
+    const dB = sharpPt ? dist(startPatch.midB, sharpPt) : 0;
+    const dihedralNormalRad = Math.acos(clamp(dot(pA.n, pB.n), -1, 1));
     const tanHalf = Math.tan(0.5 * dihedralNormalRad);
     const estRadiusMM = tanHalf > 1e-4 ? (0.5 * (dA + dB)) / tanHalf : 0.5 * (dA + dB);
     const totalLengthMM = component.reduce((s, p) => s + p.spanLength, 0);
@@ -747,7 +748,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       const nbFace = idx.faceById.get(idx.loopById.get(tw.loop)!.face)!;
       const ed = idx.edgeById.get(co.edge)!;
       if (ed.curve.degree !== 1) { validQuad = false; break; }
-      const edgeLen = len(sub(ed.curve.controlPoints[ed.curve.controlPoints.length - 1], ed.curve.controlPoints[0]));
+      const edgeLen = dist(ed.curve.controlPoints[ed.curve.controlPoints.length - 1], ed.curve.controlPoints[0]);
       const nbG = idx.faceGeo.get(nbFace.id);
       adjFaces.push({ face: nbFace, edge: ed, edgeLen, normal: nbG?.kind === 'plane' ? nbG.n : null });
     }
@@ -770,15 +771,15 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       const creaseDir = scale(axisRaw, 1 / axisLen);
       // Chamfer plane normal must be perpendicular to the crease between support faces A and B
       if (Math.abs(dot(g.n, creaseDir)) > 0.08) continue;
-      const angA = Math.acos(Math.max(-1, Math.min(1, Math.abs(dot(g.n, nA))))) * (180 / Math.PI);
-      const angB = Math.acos(Math.max(-1, Math.min(1, Math.abs(dot(g.n, nB))))) * (180 / Math.PI);
+      const angA = Math.acos(clamp(Math.abs(dot(g.n, nA)), -1, 1)) * (180 / Math.PI);
+      const angB = Math.acos(clamp(Math.abs(dot(g.n, nB)), -1, 1)) * (180 / Math.PI);
       if (angA < 15 || angA > 75 || angB < 15 || angB > 75) continue;
 
       // Support edges must run parallel to the crease between support faces A and B
       const cp0 = adjFaces[s0].edge.curve.controlPoints;
       const cp1 = adjFaces[s1].edge.curve.controlPoints;
-      const dir0 = unit(sub(cp0[cp0.length - 1], cp0[0]));
-      const dir1 = unit(sub(cp1[cp1.length - 1], cp1[0]));
+      const dir0 = dir3(cp0[cp0.length - 1], cp0[0]);
+      const dir1 = dir3(cp1[cp1.length - 1], cp1[0]);
       if (Math.abs(dot(dir0, creaseDir)) < 0.99 || Math.abs(dot(dir1, creaseDir)) < 0.99) continue;
 
       // End boundaries must be either nearly perpendicular caps (|dot| <= 0.15) OR mitered oblique
@@ -794,7 +795,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       // Exact perpendicular strip width between the two parallel support edges
       const diffS = sub(cp1[0], cp0[0]);
       const alongCrease = dot(diffS, creaseDir);
-      const widthMM = len(sub(diffS, scale(creaseDir, alongCrease)));
+      const widthMM = dist(diffS, scale(creaseDir, alongCrease));
       const lengthMM = 0.5 * (adjFaces[s0].edgeLen + adjFaces[s1].edgeLen);
       if (widthMM <= 0 || widthMM > lengthMM * 0.85) continue;
 
@@ -885,7 +886,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
               hostIds.add(nbLoop.face);
               const hGeo = idx.faceGeo.get(nbLoop.face);
               if (hGeo && hGeo.kind === 'plane') {
-                wallDepth = Math.abs(dot(sub(hGeo.o, g.o), g.n));
+                wallDepth = Math.abs(dotSub(hGeo.o, g.o, g.n));
               }
             }
           }
@@ -1122,7 +1123,7 @@ function tryUnblendBlendStrip(
 
   const sharpPt0 = intersectThreePlanes(pA, pB, pC0);
   const sharpPt1 = intersectThreePlanes(pA, pB, pC1);
-  if (!sharpPt0 || !sharpPt1 || len(sub(sharpPt1, sharpPt0)) < 1e-5) return null;
+  if (!sharpPt0 || !sharpPt1 || dist(sharpPt1, sharpPt0) < 1e-5) return null;
 
   const cap0Verts = new Set<string>();
   for (const item of cap0Entry[1]) {
@@ -1206,7 +1207,7 @@ function tryUnblendBlendStrip(
       if (!isStraightLineCurve(e.curve, straightTol)) return null;
       const p0 = vertexMap.get(v0)!.point;
       const p1 = vertexMap.get(v1)!.point;
-      if (len(sub(p1, p0)) < 1e-6) return null;
+      if (dist(p1, p0) < 1e-6) return null;
       edgeMap.set(e.id, {
         id: e.id,
         curve: lineCurve(e.curve.id, p0, p1),

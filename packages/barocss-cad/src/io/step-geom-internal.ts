@@ -1,6 +1,6 @@
 import type { Brep } from '../brep/brep-core.js';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import type { StepFrameLike } from './step-assembly-graph-internal.js';
@@ -79,9 +79,9 @@ export type SurfDef = { kind: 'plane'; f: Frame } | { kind: 'cylinder'; f: Frame
   | { kind: 'revolution'; swept: Swept; f: Frame };
 export type Analytic = Exclude<SurfDef, { kind: 'plane' } | { kind: 'bspline' } | { kind: 'extrusion' } | { kind: 'revolution' }>;
 
-const conicAt = (g: Extract<Geo, { kind: 'conic' }>, t: number): Point => add(g.f.o, add(scale(g.f.x, g.a * Math.cos(t)), scale(g.f.y, g.b * Math.sin(t))));
+const conicAt = (g: Extract<Geo, { kind: 'conic' }>, t: number): Point => add(g.f.o, addScaled(scale(g.f.x, g.a * Math.cos(t)), g.f.y, g.b * Math.sin(t)));
 export function geoAt(g: Geo, u: number): Point {
-  if (g.kind === 'line') return add(g.p, scale(sub(g.q, g.p), u));
+  if (g.kind === 'line') return addScaled(g.p, sub(g.q, g.p), u);
   if (g.kind === 'conic') return conicAt(g, g.t0 + g.sweep * u);
   const [t0, t1] = curveDomain(g.c); return evaluateCurve(g.c, t0 + (t1 - t0) * u);
 }
@@ -90,8 +90,8 @@ export function geoPart(g: Geo, u0: number, u1: number, p: Point, q: Point): Geo
   if (g.kind === 'line') return { kind: 'line', p, q };
   if (g.kind === 'conic') return { ...g, t0: g.t0 + g.sweep * u0, sweep: g.sweep * (u1 - u0) };
   const [t0, t1] = curveDomain(g.c);
-  const a = Math.max(t0, Math.min(t1, t0 + (t1 - t0) * u0));
-  const b = Math.max(t0, Math.min(t1, t0 + (t1 - t0) * u1));
+  const a = clamp(t0 + (t1 - t0) * u0, t0, t1);
+  const b = clamp(t0 + (t1 - t0) * u1, t0, t1);
   if (!(b - a > 1e-13 * (t1 - t0))) stepRefuse('cannot split a B-spline edge at a zero-length interval');
   const trimmed = trimCurveDomainExact(g.c, a, b, `${g.c.id}_p`);
   trimmed.controlPoints[0] = [p[0], p[1], p[2]];
@@ -101,7 +101,7 @@ export function geoPart(g: Geo, u0: number, u1: number, p: Point, q: Point): Geo
 /** Rational quadratic arc points of a conic from t0 through sweep (spans of at most a quarter turn). */
 export function conicCurve(g: Extract<Geo, { kind: 'conic' }>, id: string): Curve {
   const spans = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-12)), dt = g.sweep / spans, w = Math.cos(dt / 2), cps: Point[] = [], ws: number[] = [], knots = [0, 0, 0];
-  const at = (t: number, k: number): Point => add(g.f.o, add(scale(g.f.x, g.a * k * Math.cos(t)), scale(g.f.y, g.b * k * Math.sin(t))));
+  const at = (t: number, k: number): Point => add(g.f.o, addScaled(scale(g.f.x, g.a * k * Math.cos(t)), g.f.y, g.b * k * Math.sin(t)));
   for (let s = 0; s < spans; s++) { const ta = g.t0 + dt * s; if (!s) { cps.push(at(ta, 1)); ws.push(1); } cps.push(at(ta + dt / 2, 1 / w), at(ta + dt, 1)); ws.push(w, 1); if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans); }
   knots.push(1, 1, 1);
   return { kind: 'curve', id, degree: 2, controlPoints: cps, knots, weights: ws };
@@ -137,7 +137,7 @@ export function ringSlices<T>(flat: readonly T[], rings: readonly (readonly unkn
 }
 
 // Swept curves.
-export const sweptAt = (w: Swept, t: number): Point => w.kind === 'curve' ? evaluateCurve(w.c, t) : add(w.f.o, add(scale(w.f.x, w.a * Math.cos(t)), scale(w.f.y, w.b * Math.sin(t))));
+export const sweptAt = (w: Swept, t: number): Point => w.kind === 'curve' ? evaluateCurve(w.c, t) : add(w.f.o, addScaled(scale(w.f.x, w.a * Math.cos(t)), w.f.y, w.b * Math.sin(t)));
 /** The swept curve as NURBS: a B-spline whole, a conic from angle t0 to t1. */
 export const sweptCurve = (w: Swept, t0: number, t1: number): Curve => w.kind === 'curve' ? w.c : conicCurve({ kind: 'conic', f: w.f, a: w.a, b: w.b, t0, sweep: t1 - t0 }, 'w');
 const GOLDEN_INV = (Math.sqrt(5) - 1) / 2;
@@ -168,11 +168,11 @@ export function nearestOn(w: Swept, dist: (x: Point) => number): number {
 /** Where a point of a surface swept by a curve lies: the curve's parameter there and the sweep's (height along d, or angle). */
 function sweptCoords(sd: Extract<SurfDef, { kind: 'extrusion' } | { kind: 'revolution' }>, p: Point): [number, number] {
   if (sd.kind === 'extrusion') {
-    const d = sd.d, t = nearestOn(sd.swept, x => { const w = sub(p, x); return len(sub(w, scale(d, dot(w, d)))); });
-    return [t, dot(sub(p, sweptAt(sd.swept, t)), d)];
+    const d = sd.d, t = nearestOn(sd.swept, x => { const w = sub(p, x); return dist(w, scale(d, dot(w, d))); });
+    return [t, dotSub(p, sweptAt(sd.swept, t), d)];
   }
-  const f = sd.f, q = sub(p, f.o), h = dot(q, f.z), rho = Math.hypot(dot(q, f.x), dot(q, f.y)), m = add(f.o, add(scale(f.x, rho), scale(f.z, h)));
-  return [nearestOn(sd.swept, x => len(sub(x, m))), Math.atan2(dot(q, f.y), dot(q, f.x))];
+  const f = sd.f, q = sub(p, f.o), h = dot(q, f.z), rho = Math.hypot(dot(q, f.x), dot(q, f.y)), m = add(f.o, addScaled(scale(f.x, rho), f.z, h));
+  return [nearestOn(sd.swept, x => dist(x, m)), Math.atan2(dot(q, f.y), dot(q, f.x))];
 }
 /** A surface swept by a curve over the face's extent (its points `pts`), parametrized as STEP has it. */
 export function sweptPatch(
@@ -193,10 +193,10 @@ export function sweptPatch(
   else {
     const h = resolveCircularGap(coords.map(c => c[0]), rings, same, (start, span) => {
       const mid = start + span / 2;
-      const dx = add(scale(w.f.x, -w.a * Math.sin(mid)), scale(w.f.y, w.b * Math.cos(mid)));
+      const dx = addScaled(scale(w.f.x, -w.a * Math.sin(mid)), w.f.y, w.b * Math.cos(mid));
       if (sd.kind === 'extrusion') return unit(cross(dx, sd.d));
       const p = sweptAt(w, mid), q = sub(p, sd.f.o);
-      const revU = cross(sd.f.z, sub(q, scale(sd.f.z, dot(q, sd.f.z))));
+      const revU = cross(sd.f.z, subScaled(q, sd.f.z, dot(q, sd.f.z)));
       return len(revU) > 1e-12 ? unit(cross(revU, dx)) : unit(dx);
     }, ringCoords?.map(r => r.map(c => c[0])));
     const m = Math.min(1e-3, (TAU - h.span) / 4);
@@ -212,17 +212,17 @@ export function sweptPatch(
       if (v > hi) hi = v;
     }
     const pad = Math.max(1e-6, 0.01 * (hi - lo)), v0 = lo - pad, v1 = hi + pad;
-    return { kind: 'surface', id, degreeU: K.degree, degreeV: 1, knotsU: [...K.knots], knotsV: [0, 0, 1, 1], controlPoints: cps.map(P => [add(P, scale(sd.d, v0)), add(P, scale(sd.d, v1))]), weights: K.weights.map(x => [x, x]) };
+    return { kind: 'surface', id, degreeU: K.degree, degreeV: 1, knotsU: [...K.knots], knotsV: [0, 0, 1, 1], controlPoints: cps.map(P => [addScaled(P, sd.d, v0), addScaled(P, sd.d, v1)]), weights: K.weights.map(x => [x, x]) };
   }
   const f = sd.f;
   const h = resolveCircularGap(coords.map(c => c[1]), rings, same, (start, span) => {
     const midAngle = start + span / 2;
     const [k0, k1] = curveDomain(K), km = (k0 + k1) / 2, eps = 1e-4 * Math.max(1, k1 - k0);
     const pMid = evaluateCurve(K, km), dv = sub(evaluateCurve(K, Math.min(k1, km + eps)), evaluateCurve(K, Math.max(k0, km - eps)));
-    const rad = sub(pMid, f.o), rhoVec = add(scale(f.x, Math.cos(midAngle)), scale(f.y, Math.sin(midAngle)));
-    const pOn = add(f.o, add(scale(f.z, dot(rad, f.z)), scale(rhoVec, dot(rad, f.x))));
+    const rad = sub(pMid, f.o), rhoVec = addScaled(scale(f.x, Math.cos(midAngle)), f.y, Math.sin(midAngle));
+    const pOn = add(f.o, addScaled(scale(f.z, dot(rad, f.z)), rhoVec, dot(rad, f.x)));
     const du = cross(f.z, sub(pOn, f.o));
-    const dvRot = add(scale(f.z, dot(dv, f.z)), scale(rhoVec, dot(dv, f.x)));
+    const dvRot = addScaled(scale(f.z, dot(dv, f.z)), rhoVec, dot(dv, f.x));
     const nVec = cross(du, dvRot);
     return len(nVec) > 1e-12 ? unit(nVec) : [0, 0, 0];
   }, ringCoords && rings.map((r, i) => r.map((p, j) => (onAxis(f, p) ? null : ringCoords[i][j][1]))));
@@ -230,13 +230,13 @@ export function sweptPatch(
   const m = Math.min(1e-3, (TAU - h.span) / 4);
   const ring = conicCurve({ kind: 'conic', f: { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, a: 1, b: 1, t0: h.start - m, sweep: h.span + 2 * m }, 'r');
   // Each control point turns on its own circle: its radial part along the ring's (cos, sin)/w points.
-  const at = (r: Point, P: Point): Point => { const q = sub(P, f.o), x = dot(q, f.x), z = dot(q, f.z); return add(f.o, add(scale(f.z, z), add(scale(f.x, x * r[0]), scale(f.y, x * r[1])))); };
+  const at = (r: Point, P: Point): Point => { const q = sub(P, f.o), x = dot(q, f.x), z = dot(q, f.z); return add(f.o, add(scale(f.z, z), addScaled(scale(f.x, x * r[0]), f.y, x * r[1]))); };
   return { kind: 'surface', id, degreeU: 2, degreeV: K.degree, knotsU: ring.knots, knotsV: [...K.knots], controlPoints: ring.controlPoints.map(r => cps.map(P => at(r as Point, P))), weights: ring.weights.map(wu => K.weights.map(wv => wu * wv)) };
 }
 /** A geometry turned by `angle` about the axis through o along z. */
 export function turned(g: Geo, o: Point, z: Point, angle: number): Geo {
   const c = Math.cos(angle), sn = Math.sin(angle);
-  const vec = (v: Point): Point => add(add(scale(v, c), scale(cross(z, v), sn)), scale(z, dot(z, v) * (1 - c)));
+  const vec = (v: Point): Point => addScaled(add(scale(v, c), scale(cross(z, v), sn)), z, dot(z, v) * (1 - c));
   const pt = (p: Point): Point => add(o, vec(sub(p, o)));
   if (g.kind === 'line') return { kind: 'line', p: pt(g.p), q: pt(g.q) };
   if (g.kind === 'conic') return { ...g, f: { o: pt(g.f.o), x: vec(g.f.x), y: vec(g.f.y), z: vec(g.f.z) } };
@@ -254,7 +254,7 @@ function profileOf(sd: Analytic, v0: number, v1: number): { pts: [number, number
 /** The patch of a surface of revolution over angles [u0, u1] and profile [v0, v1]. */
 export function revolutionPatch(sd: Analytic, u0: number, u1: number, v0: number, v1: number, id: string): Surface {
   const ring = conicCurve({ kind: 'conic', f: { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, a: 1, b: 1, t0: u0, sweep: u1 - u0 }, 'r'), prof = profileOf(sd, v0, v1), f = sd.f;
-  const at = (ring2: Point, rho: number, h: number): Point => add(f.o, add(scale(f.x, rho * ring2[0]), add(scale(f.y, rho * ring2[1]), scale(f.z, h))));
+  const at = (ring2: Point, rho: number, h: number): Point => add(f.o, add(scale(f.x, rho * ring2[0]), addScaled(scale(f.y, rho * ring2[1]), f.z, h)));
   return { kind: 'surface', id, degreeU: 2, degreeV: prof.degree, knotsU: ring.knots, knotsV: prof.knots,
     controlPoints: ring.controlPoints.map(rp => prof.pts.map(([rho, h]) => at(rp, rho, h))), weights: ring.weights.map(wu => prof.w.map(wv => wu * wv)) };
 }
@@ -262,11 +262,11 @@ export function revolutionPatch(sd: Analytic, u0: number, u1: number, v0: number
 export function naturalNormal(sd: SurfDef, p: Point): Point {
   if (sd.kind === 'plane') return sd.f.z;
   if (sd.kind === 'bspline' || sd.kind === 'extrusion' || sd.kind === 'revolution') return [0, 0, 0];
-  const d = sub(p, sd.f.o), h = dot(d, sd.f.z), radial = unit(sub(d, scale(sd.f.z, h)));
+  const d = sub(p, sd.f.o), h = dot(d, sd.f.z), radial = unit(subScaled(d, sd.f.z, h));
   if (sd.kind === 'cylinder') return radial;
-  if (sd.kind === 'cone') return unit(sub(radial, scale(sd.f.z, sd.tan)));
+  if (sd.kind === 'cone') return unit(subScaled(radial, sd.f.z, sd.tan));
   if (sd.kind === 'sphere') return unit(d);
-  return unit(sub(d, scale(radial, sd.R)));
+  return unit(subScaled(d, radial, sd.R));
 }
 
 /** A sphere patch cannot retain a two-dimensional spherical image in a plane. */
@@ -471,7 +471,7 @@ export function stepFrameOf(data: ReadonlyMap<number, StepEntity>, v: unknown): 
   const a = e.args;
   const z = a[2] === null ? [0, 0, 1] as Point : dirOf(a[2]);
   let x = a[3] === null || a[3] === undefined ? (Math.abs(z[0]) < 0.9 ? [1, 0, 0] as Point : [0, 1, 0] as Point) : dirOf(a[3]);
-  x = unit(sub(x, scale(z, dot(x, z))));
+  x = unit(subScaled(x, z, dot(x, z)));
   return { o: pointOf(a[1]), x, y: cross(z, x), z };
 }
 

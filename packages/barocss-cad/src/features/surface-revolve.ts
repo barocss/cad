@@ -3,7 +3,7 @@
 // open (or closed-torus) sheet B-rep using exact tensor-product rational NURBS surfaces of revolution.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece } from '../nurbs/curves/curve-segment.js';
 import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
@@ -59,16 +59,16 @@ export class SurfaceRevolveError extends KernelError {
 function rotatePointAboutAxis(p: Point, origin: Point, axis: Point, theta: number): Point {
   const d = sub(p, origin);
   const h = dot(d, axis);
-  const radial = sub(d, scale(axis, h));
+  const radial = subScaled(d, axis, h);
   const c = Math.cos(theta), s = Math.sin(theta);
-  const rotated = add(scale(radial, c), scale(cross(axis, radial), s));
+  const rotated = addScaled(scale(radial, c), cross(axis, radial), s);
   return add(origin, add(scale(axis, h), rotated));
 }
 
 function radialDistance(p: Point, origin: Point, axis: Point): number {
   const d = sub(p, origin);
   const h = dot(d, axis);
-  return len(sub(d, scale(axis, h)));
+  return dist(d, scale(axis, h));
 }
 
 function rotateCurveAboutAxis(curve: Curve, id: string, origin: Point, axis: Point, theta: number): Curve {
@@ -126,13 +126,13 @@ function buildParallelArcCurve(
 ): Curve {
   const d = sub(basePoint, origin);
   const h = dot(d, axis);
-  const radial = sub(d, scale(axis, h));
+  const radial = subScaled(d, axis, h);
   const perp = cross(axis, radial);
-  const axialPt = add(origin, scale(axis, h));
+  const axialPt = addScaled(origin, axis, h);
   const cps: Point[] = basis.angles.map((ang, idx) => {
     const sc = basis.radialScales[idx];
-    const rRot = add(scale(radial, Math.cos(ang)), scale(perp, Math.sin(ang)));
-    return add(axialPt, scale(rRot, sc));
+    const rRot = addScaled(scale(radial, Math.cos(ang)), perp, Math.sin(ang));
+    return addScaled(axialPt, rRot, sc);
   });
   const curve: Curve = {
     kind: 'curve',
@@ -163,16 +163,16 @@ function buildRevolvedSurfacePatch(
     const wi = meridian.weights[i];
     const d = sub(p, origin);
     const h = dot(d, axis);
-    const radial = sub(d, scale(axis, h));
+    const radial = subScaled(d, axis, h);
     const perp = cross(axis, radial);
-    const axialPt = add(origin, scale(axis, h));
+    const axialPt = addScaled(origin, axis, h);
     const rowPts: Point[] = [];
     const rowW: number[] = [];
     for (let j = 0; j < nV; j++) {
       const ang = basis.angles[j];
       const sc = basis.radialScales[j];
-      const rRot = add(scale(radial, Math.cos(ang)), scale(perp, Math.sin(ang)));
-      rowPts.push(add(axialPt, scale(rRot, sc)));
+      const rRot = addScaled(scale(radial, Math.cos(ang)), perp, Math.sin(ang));
+      rowPts.push(addScaled(axialPt, rRot, sc));
       rowW.push(wi * basis.weights[j]);
     }
     controlPoints.push(rowPts);
@@ -232,7 +232,7 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
       const segs: Curve[] = [];
       for (let i = 0; i < c.controlPoints.length - 1; i++) {
         const a = c.controlPoints[i], b = c.controlPoints[i + 1];
-        if (len(sub(b, a)) <= poleTol * 0.1) continue;
+        if (dist(b, a) <= poleTol * 0.1) continue;
         segs.push(lineCurve(`${c.id}_s${i}`, a, b));
       }
       return segs.length ? segs : [c];
@@ -283,7 +283,7 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
       const next = expandedCurves[(i + 1) % expN];
       const endCurr = curr.controlPoints[curr.controlPoints.length - 1];
       const startNext = next.controlPoints[0];
-      if (len(sub(endCurr, startNext)) > poleTol * 5) {
+      if (dist(endCurr, startNext) > poleTol * 5) {
         expIsClosed = false;
         break;
       }
@@ -312,7 +312,7 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
   for (let i = 0; i < activeCurves.length - 1; i++) {
     const endI = activeCurves[i].controlPoints[activeCurves[i].controlPoints.length - 1];
     const startNext = activeCurves[i + 1].controlPoints[0];
-    if (len(sub(endI, startNext)) > poleTol * 5) {
+    if (dist(endI, startNext) > poleTol * 5) {
       throw new SurfaceRevolveError('GEOMETRY', `meridian curve ${i} does not meet curve ${i + 1}`);
     }
   }
@@ -320,7 +320,7 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
   const rawLastEnd = activeCurves[activeCurves.length - 1].controlPoints[
     activeCurves[activeCurves.length - 1].controlPoints.length - 1
   ];
-  const closedProfile = activeCurves.length >= 1 && len(sub(rawFirstStart, rawLastEnd)) <= poleTol * 5;
+  const closedProfile = activeCurves.length >= 1 && dist(rawFirstStart, rawLastEnd) <= poleTol * 5;
 
   // When a single smooth closed meridian spline (n === 1) is revolved, split it at its parametric
   // midpoint into 2 smooth meridian arcs so checkBrep never sees a 1-edge self-touching seam loop (#3686).
@@ -378,7 +378,7 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
         poleCreated.add(i);
         // Project exactly onto axis
         const d = sub(basePoints[i], origin);
-        const onAxis = add(origin, scale(axis, dot(d, axis)));
+        const onAxis = addScaled(origin, axis, dot(d, axis));
         vertices.push({ id: `${id}_vp${i}`, point: onAxis, tolerance: tol });
       }
     } else {

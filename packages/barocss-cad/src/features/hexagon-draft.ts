@@ -1,5 +1,5 @@
 import { checkBrep, type Brep } from '../brep/brep-core.js';
-import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { unit, dist, addScaled, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import {
@@ -30,7 +30,7 @@ export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], 
   const parallel = () => refuse('GEOMETRY', 'Draft cannot intersect the selected and adjacent wall supports.');
   const sections = [lower, upper].map(corners => {
     const shift = shiftAt(corners[0].point[2]);
-    const supports = walls.map(wall => selected.has(wall) ? { ...wall, origin: add(wall.origin, scale(wall.normal, shift)) } : wall);
+    const supports = walls.map(wall => selected.has(wall) ? { ...wall, origin: addScaled(wall.origin, wall.normal, shift) } : wall);
     const points = corners.map(({ point }, i) => {
       const previous = previousSide(i);
       return selected.has(walls[previous]) || selected.has(walls[i])
@@ -58,7 +58,7 @@ export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], 
     const sense = face.original.sense, tilted = wall && selected.has(wall) ? wall : undefined;
     const surface = face.chart.surface;
     const seed = tilted ? affineChart({ ...surface, controlPoints: surface.controlPoints.map(row =>
-      row.map(point => add(point, scale(tilted.normal, shiftAt(point[2]))))) }, sense) : face.chart;
+      row.map(point => addScaled(point, tilted.normal, shiftAt(point[2])))) }, sense) : face.chart;
     const corners = face.corners.map(vertex => moved.get(vertex.id) ?? vertex.point);
     const chart = seed && coverAffineTrim(seed, sense, corners, roundoff);
     if (!chart) return refuse('GEOMETRY', 'Draft cannot preserve the planar supports and their trims.');
@@ -66,8 +66,8 @@ export function draftOriginalHexagonWalls(brep: Brep, names: readonly string[], 
       const [nx, ny] = tilted.normal, normal = unit([nx, ny, slope]);
       const poles = chart.surface.controlPoints.flat();
       const supportRoundoff = 64 * Number.EPSILON * Math.max(extent, geometryScaleMM(poles));
-      if (len(sub(chart.normal, normal)) > 128 * Number.EPSILON ||
-        poles.some(point => Math.abs(dot(sub(point, tilted.origin), tilted.normal) - shiftAt(point[2])) > supportRoundoff))
+      if (dist(chart.normal, normal) > 128 * Number.EPSILON ||
+        poles.some(point => Math.abs(dotSub(point, tilted.origin, tilted.normal) - shiftAt(point[2])) > supportRoundoff))
         return refuse('GEOMETRY', 'Draft cannot preserve a selected wall support.');
     }
     charts.set(face, chart);

@@ -5,7 +5,7 @@ import { BrepError, type Brep } from '../brep/brep-core.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, len, scale, sub, unit, dotSub } from '../core/vec3.js';
 import { withOperationDeadline } from '../core/cancel.js';
 import {
   checkAssemblyInterference as checkAnchoredInterference,
@@ -48,6 +48,7 @@ import type {
   Matrix4,
   ResolvedAssemblyBody,
 } from './types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const MM3_TO_M3 = 1e-9;
 const FALLBACK_DIR: readonly [number, number, number] = Object.freeze([1, 0, 0] as const);
@@ -261,7 +262,7 @@ export function checkAssemblyInterference(
   solved: AssemblySolveResult,
   options: AssemblyInterferenceOptions = {},
 ): AssemblyInterferenceSummary {
-  const bodyById = new Map(solved.resolvedBodies.map(b => [b.id, b]));
+  const bodyById = indexById(solved.resolvedBodies);
   const flattened = options.intentional?.length || options.ignorePairs?.length
     ? flattenAssembly(solved.assembly)
     : null;
@@ -773,7 +774,7 @@ export function computeExplodedTransforms(
           0.5 * (b.bounds.min[1] + b.bounds.max[1]),
           0.5 * (b.bounds.min[2] + b.bounds.max[2]),
         ];
-        const proj = dot(sub(bCenter, center), rawAxis);
+        const proj = dotSub(bCenter, center, rawAxis);
         const halfExtent =
           0.5 * (
             Math.abs(rawAxis[0]) * (b.bounds.max[0] - b.bounds.min[0]) +
@@ -876,7 +877,7 @@ export function exportSolvedAssemblyStep(
   options: ExportSolvedAssemblyStepOptions = {},
 ): string {
   const bodies = options.exploded ? options.exploded.resolvedBodies : solved.resolvedBodies;
-  const bodyById = new Map(bodies.map(b => [b.id, b]));
+  const bodyById = indexById(bodies);
   const definitions: StepAssemblyDefinition[] = [];
   const defById = new Map<string, StepAssemblyDefinition>();
   const brepDefMap = new WeakMap<Brep, string>();

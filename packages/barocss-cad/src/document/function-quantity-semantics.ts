@@ -2,6 +2,7 @@ import { CadAstError, type CadAstCode } from '../language/source-ast.js';
 import type { CadExpression, CadModelAst, CadAstValue, CadFunctionAst, CadOrdinaryAstDeclaration, CadSourceRange } from '../language/source-ast.js';
 import type { CadQuantityKind, CadResolvedParameter, CadFieldBinding, CadParameterDependency } from './parameter-semantics.js';
 import { copyCadData } from '../data-copy.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface CadFunctionQuantity { kind: CadQuantityKind; unit: 'mm' | '1'; value: number }
 export interface CadResolvedFunction {
@@ -77,7 +78,7 @@ export function resolveCadFunctionParameters(ast: CadModelAst): {
   dependencies: CadParameterDependency[]; functions: CadResolvedFunction[];
   calls: CadFunctionCallReceipt[]; work: CadFunctionWork;
 } {
-  const byId = new Map(ast.declarations.map(declaration => [declaration.id, declaration]));
+  const byId = indexById(ast.declarations);
   const definitions = new Map<string, CadFunctionAst>();
   const inputs = new Map<string, Input>(), globalKinds = new Map<string, CadQuantityKind>();
   const leaves: Leaf[] = [], dependencies: CadParameterDependency[] = [];

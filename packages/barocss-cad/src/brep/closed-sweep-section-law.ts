@@ -1,4 +1,4 @@
-import { add, scale, sub } from '../core/vec3.js';
+import { add, scale, sub, addScaled, subScaled } from '../core/vec3.js';
 import type { Point } from '../types.js';
 
 /** Midpoint values at half the original knot domain. The seam keeps the original orientation and size. */
@@ -21,12 +21,12 @@ export function varyClosedSweepSection(frame: SectionFrame, law: ClosedSweepSect
   const angle = turn * weight, angularRate = turn * derivative;
   const cosine = Math.cos(angle), sine = Math.sin(angle);
   const size = (1 - weight) + law.scale * weight, sizeRate = (law.scale - 1) * derivative;
-  const x = add(scale(frame.x, cosine), scale(frame.y, sine));
-  const y = sub(scale(frame.y, cosine), scale(frame.x, sine));
-  const dx = add(add(scale(frame.dx, cosine), scale(frame.dy, sine)), scale(y, angularRate));
-  const dy = sub(sub(scale(frame.dy, cosine), scale(frame.dx, sine)), scale(x, angularRate));
+  const x = addScaled(scale(frame.x, cosine), frame.y, sine);
+  const y = subScaled(scale(frame.y, cosine), frame.x, sine);
+  const dx = addScaled(add(scale(frame.dx, cosine), scale(frame.dy, sine)), y, angularRate);
+  const dy = subScaled(sub(scale(frame.dy, cosine), scale(frame.dx, sine)), x, angularRate);
   return {
     x: scale(x, size), y: scale(y, size),
-    dx: add(scale(dx, size), scale(x, sizeRate)), dy: add(scale(dy, size), scale(y, sizeRate)),
+    dx: addScaled(scale(dx, size), x, sizeRate), dy: addScaled(scale(dy, size), y, sizeRate),
   };
 }

@@ -26,7 +26,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain, validateCurve } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { geometryScaleMM } from '../numeric-policy.js';
@@ -243,7 +243,7 @@ function prodLoftSignedArea2D(pts: readonly XY[]): number {
 function prodLoftLiftPoint(frame: ResolvedProfileSection['frame'], xy: XY): Point {
   return add(
     frame.origin,
-    add(scale(frame.xAxis, xy[0]), scale(frame.yAxis, xy[1])),
+    addScaled(scale(frame.xAxis, xy[0]), frame.yAxis, xy[1]),
   );
 }
 
@@ -251,7 +251,7 @@ function resolveSectionFrame(sec: Extract<ProductionLoftSectionInput, { readonly
   if (sec.frame) {
     const xAxis = prodLoftSafeUnit([sec.frame.xAxis[0], sec.frame.xAxis[1], sec.frame.xAxis[2]], 'section frame xAxis');
     const yRaw: Point = [sec.frame.yAxis[0], sec.frame.yAxis[1], sec.frame.yAxis[2]];
-    const yProj = sub(yRaw, scale(xAxis, dot(yRaw, xAxis)));
+    const yProj = subScaled(yRaw, xAxis, dot(yRaw, xAxis));
     const yAxis = prodLoftSafeUnit(yProj, 'section frame yAxis');
     const normal = prodLoftSafeUnit(cross(xAxis, yAxis), 'section frame normal');
     const origin: Point = [sec.frame.origin[0], sec.frame.origin[1], sec.frame.origin[2]];
@@ -331,7 +331,7 @@ function buildResolvedProfileSection(
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % pts.length];
-    total += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    total += dist2(b, a);
     cumArc.push(total);
   }
   if (!(total > 1e-9)) {
@@ -565,9 +565,9 @@ function measureRingPairTwistDeg(ringA: readonly Point[], cA: Point, ringB: read
   let sumCos = 0;
   for (let i = 0; i < m; i++) {
     const rA = sub(ringA[i], cA);
-    const pA = sub(rA, scale(axis, dot(rA, axis)));
+    const pA = subScaled(rA, axis, dot(rA, axis));
     const rB = sub(ringB[i], cB);
-    const pB = sub(rB, scale(axis, dot(rB, axis)));
+    const pB = subScaled(rB, axis, dot(rB, axis));
     const lA = len(pA);
     const lB = len(pB);
     if (lA <= 1e-12 || lB <= 1e-12) continue;
@@ -591,14 +591,14 @@ function computeRmfFramesAlongCurve(curve: Curve, sampleCount: number, initialX?
     } catch {
       const uPrev = Math.max(t0, u - 1e-5 * (t1 - t0));
       const uNext = Math.min(t1, u + 1e-5 * (t1 - t0));
-      T.push(unit(sub(evaluateCurve(curve, uNext), evaluateCurve(curve, uPrev))));
+      T.push(dir3(evaluateCurve(curve, uNext), evaluateCurve(curve, uPrev)));
     }
   }
   const ref0: Point = initialX ?? (Math.abs(T[0][2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]);
-  let xProj = sub(ref0, scale(T[0], dot(ref0, T[0])));
+  let xProj = subScaled(ref0, T[0], dot(ref0, T[0]));
   if (len(xProj) < 1e-6) {
     const alt: Point = Math.abs(T[0][0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-    xProj = sub(alt, scale(T[0], dot(alt, T[0])));
+    xProj = subScaled(alt, T[0], dot(alt, T[0]));
   }
   const X: Point[] = [unit(xProj)];
   for (let k = 0; k < sampleCount; k++) {
@@ -608,12 +608,12 @@ function computeRmfFramesAlongCurve(curve: Curve, sampleCount: number, initialX?
       X.push(X[k]);
       continue;
     }
-    const rL = add(X[k], scale(v1, (-2 / c1) * dot(v1, X[k])));
-    const tL = add(T[k], scale(v1, (-2 / c1) * dot(v1, T[k])));
+    const rL = addScaled(X[k], v1, (-2 / c1) * dot(v1, X[k]));
+    const tL = addScaled(T[k], v1, (-2 / c1) * dot(v1, T[k]));
     const v2 = sub(T[k + 1], tL);
     const c2 = dot(v2, v2);
-    const xNext = c2 > 1e-24 ? add(rL, scale(v2, (-2 / c2) * dot(v2, rL))) : rL;
-    X.push(unit(sub(xNext, scale(T[k + 1], dot(xNext, T[k + 1])))));
+    const xNext = c2 > 1e-24 ? addScaled(rL, v2, (-2 / c2) * dot(v2, rL)) : rL;
+    X.push(unit(subScaled(xNext, T[k + 1], dot(xNext, T[k + 1]))));
   }
   const frames: RmfFrame[] = [];
   for (let k = 0; k <= sampleCount; k++) {
@@ -646,16 +646,16 @@ function sampleFaceTangentAndCurvatureAtPoint(
   try {
     const g = faceGeometry(face, scaleMM);
     if (g.kind === 'plane') {
-      const tRaw = sub(preferredDir, scale(g.n, dot(preferredDir, g.n)));
+      const tRaw = subScaled(preferredDir, g.n, dot(preferredDir, g.n));
       const t = len(tRaw) > 1e-9 ? scale(unit(tRaw), sign) : scale(unit(preferredDir), sign);
       return { tangent: t, curvatureVec: [0, 0, 0] };
     }
     if (g.kind === 'cylinder') {
       const d = sub(pt, g.c);
-      const rad = sub(d, scale(g.a, dot(d, g.a)));
+      const rad = subScaled(d, g.a, dot(d, g.a));
       const rl = len(rad);
       const n = rl > 1e-12 ? scale(rad, g.out / rl) : g.a;
-      const tRaw = sub(preferredDir, scale(n, dot(preferredDir, n)));
+      const tRaw = subScaled(preferredDir, n, dot(preferredDir, n));
       const t = len(tRaw) > 1e-9 ? scale(unit(tRaw), sign) : scale(g.a, sign);
       const sinTheta = len(cross(t, g.a));
       const kappa = g.r > 1e-9 ? -(sinTheta * sinTheta) / g.r : 0;
@@ -693,7 +693,7 @@ function sampleFaceTangentAndCurvatureAtPoint(
       const d1 = evaluateSurfaceD1(surf, bestU, bestV);
       const cr = cross(d1.du, d1.dv);
       const n = len(cr) > 1e-12 ? scale(cr, (face.sense === 'reversed' ? -1 : 1) / len(cr)) : [0, 0, 1] as Point;
-      const tRaw = sub(preferredDir, scale(n, dot(preferredDir, n)));
+      const tRaw = subScaled(preferredDir, n, dot(preferredDir, n));
       const t = len(tRaw) > 1e-9 ? scale(unit(tRaw), sign) : scale(unit(preferredDir), sign);
       let curvVec: Point = [0, 0, 0];
       try {
@@ -800,7 +800,7 @@ function computeEndBoundaryDerivatives(
     }
 
     if (cond.kind === 'normal-to-profile') {
-      const dir = dot(sectionFrameNormal, chordDir) >= 0 ? sectionFrameNormal : scale(sectionFrameNormal, -1);
+      const dir = dot(sectionFrameNormal, chordDir) >= 0 ? sectionFrameNormal : neg(sectionFrameNormal);
       tangents.push(scale(dir, chordLen * weight));
       secondDerivs.push([0, 0, 0]);
       targetUnitDirs.push(dir);
@@ -890,7 +890,7 @@ function buildWatertightLoftBrepFromRings(
     const ref: Point = Math.abs(nVec[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     const e1 = unit(cross(ref, nVec));
     const e2 = cross(nVec, e1);
-    const poly2: XY[] = firstPts.map(p => [dot(sub(p, c), e1), dot(sub(p, c), e2)]);
+    const poly2: XY[] = firstPts.map(p => [dotSub(p, c, e1), dotSub(p, c, e2)]);
     const tris = triangulatePolygonWithHoles(poly2, []);
     for (const [ta, tb, tc] of tris) {
       idx.push(firstIdx[ta], firstIdx[tc], firstIdx[tb]);
@@ -916,7 +916,7 @@ function buildWatertightLoftBrepFromRings(
     const ref: Point = Math.abs(nVec[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     const e1 = unit(cross(ref, nVec));
     const e2 = cross(nVec, e1);
-    const poly2: XY[] = lastPts.map(p => [dot(sub(p, c), e1), dot(sub(p, c), e2)]);
+    const poly2: XY[] = lastPts.map(p => [dotSub(p, c, e1), dotSub(p, c, e2)]);
     const tris = triangulatePolygonWithHoles(poly2, []);
     for (const [ta, tb, tc] of tris) {
       idx.push(lastIdx[ta], lastIdx[tb], lastIdx[tc]);
@@ -933,7 +933,7 @@ function buildSectionSynchronization(
   readonly synchronizedRings: Point[][];
   readonly report: TwistAndSelfIntersectionReport;
 } {
-  const m = Math.max(8, Math.min(128, Math.round(options.sampleCount ?? 24)));
+  const m = clamp(Math.round(options.sampleCount ?? 24), 8, 128);
   const minimizeTwist = options.minimizeTwist ?? true;
   const kCount = profileSections.length;
 
@@ -1095,7 +1095,7 @@ export function productionLoftSolid(options: ProductionLoftOptions): ProductionL
     assertNoCrossingGuideRails(sampledGuides, 'loft guide rails');
   }
 
-  const sampleCount = Math.max(8, Math.min(128, Math.round(options.profileSamples ?? 24)));
+  const sampleCount = clamp(Math.round(options.profileSamples ?? 24), 8, 128);
   const sync = buildSectionSynchronization(profileSections, {
     sampleCount,
     syncPins: options.syncPins,
@@ -1115,7 +1115,7 @@ export function productionLoftSolid(options: ProductionLoftOptions): ProductionL
 
   const totalSec = controlRings.length;
   const spanCount = totalSec - 1;
-  const stepsPerSpan = Math.max(4, Math.min(48, Math.round(options.spanSamples ?? 12)));
+  const stepsPerSpan = clamp(Math.round(options.spanSamples ?? 12), 4, 48);
 
   const startNormal = profileSections[0].frame.normal;
   const endNormal = profileSections[profileSections.length - 1].frame.normal;
@@ -1186,13 +1186,13 @@ export function productionLoftSolid(options: ProductionLoftOptions): ProductionL
         for (let i = 0; i < sampleCount; i++) {
           const locA = startIsApex
             ? [0, 0] as XY
-            : [dot(sub(pA[i], secA.centroid3D), secA.frame.xAxis), dot(sub(pA[i], secA.centroid3D), secA.frame.yAxis)] as XY;
+            : [dotSub(pA[i], secA.centroid3D, secA.frame.xAxis), dotSub(pA[i], secA.centroid3D, secA.frame.yAxis)] as XY;
           const locB = endIsApex
             ? [0, 0] as XY
-            : [dot(sub(pB[i], secB.centroid3D), secB.frame.xAxis), dot(sub(pB[i], secB.centroid3D), secB.frame.yAxis)] as XY;
+            : [dotSub(pB[i], secB.centroid3D, secB.frame.xAxis), dotSub(pB[i], secB.centroid3D, secB.frame.yAxis)] as XY;
           const lx = (1 - localT) * locA[0] + localT * locB[0];
           const ly = (1 - localT) * locA[1] + localT * locB[1];
-          ringPts.push(add(cf.point, add(scale(cf.xAxis, lx), scale(cf.yAxis, ly))));
+          ringPts.push(add(cf.point, addScaled(scale(cf.xAxis, lx), cf.yAxis, ly)));
         }
       } else {
         const doQuintic = (sp === 0 && useQuinticStart) || (sp === spanCount - 1 && useQuinticEnd);
@@ -1315,16 +1315,16 @@ export function productionLoftSolid(options: ProductionLoftOptions): ProductionL
 
   if (!apexStart && allRings.length >= 3 && startDerivs.kind !== 'free') {
     for (let i = 0; i < sampleCount; i++) {
-      const d1 = scale(sub(sub(scale(allRings[1].points[i], 4), scale(allRings[0].points[i], 3)), allRings[2].points[i]), 1 / (2 * dv));
+      const d1 = scale(sub(subScaled(scale(allRings[1].points[i], 4), allRings[0].points[i], 3), allRings[2].points[i]), 1 / (2 * dv));
       const l1 = len(d1);
       if (l1 > 1e-9) {
-        const c = Math.max(-1, Math.min(1, dot(scale(d1, 1 / l1), startDerivs.targetUnitDirs[i])));
+        const c = clamp(dot(scale(d1, 1 / l1), startDerivs.targetUnitDirs[i]), -1, 1);
         const ang = (Math.acos(c) * 180) / Math.PI;
         if (ang > maxStartG1ErrorDeg) maxStartG1ErrorDeg = ang;
       }
       if (startDerivs.kind === 'curvature-to-face') {
         const d2 = scale(
-          add(sub(allRings[2].points[i], scale(allRings[1].points[i], 2)), allRings[0].points[i]),
+          add(subScaled(allRings[2].points[i], allRings[1].points[i], 2), allRings[0].points[i]),
           1 / (dv * dv),
         );
         const speed2 = Math.max(1e-9, dot(d1, d1));
@@ -1337,16 +1337,16 @@ export function productionLoftSolid(options: ProductionLoftOptions): ProductionL
   if (!apexEnd && allRings.length >= 3 && endDerivs.kind !== 'free') {
     const last = allRings.length - 1;
     for (let i = 0; i < sampleCount; i++) {
-      const d1 = scale(add(sub(scale(allRings[last].points[i], 3), scale(allRings[last - 1].points[i], 4)), allRings[last - 2].points[i]), 1 / (2 * dv));
+      const d1 = scale(add(subScaled(scale(allRings[last].points[i], 3), allRings[last - 1].points[i], 4), allRings[last - 2].points[i]), 1 / (2 * dv));
       const l1 = len(d1);
       if (l1 > 1e-9) {
-        const c = Math.max(-1, Math.min(1, dot(scale(d1, 1 / l1), endDerivs.targetUnitDirs[i])));
+        const c = clamp(dot(scale(d1, 1 / l1), endDerivs.targetUnitDirs[i]), -1, 1);
         const ang = (Math.acos(c) * 180) / Math.PI;
         if (ang > maxEndG1ErrorDeg) maxEndG1ErrorDeg = ang;
       }
       if (endDerivs.kind === 'curvature-to-face') {
         const d2 = scale(
-          add(sub(allRings[last].points[i], scale(allRings[last - 1].points[i], 2)), allRings[last - 2].points[i]),
+          add(subScaled(allRings[last].points[i], allRings[last - 1].points[i], 2), allRings[last - 2].points[i]),
           1 / (dv * dv),
         );
         const speed2 = Math.max(1e-9, dot(d1, d1));
@@ -1444,7 +1444,7 @@ export function productionSweepSolid(options: ProductionSweepOptions): Productio
     validateCurve(guides[g]);
   }
 
-  const N = Math.max(12, Math.min(256, Math.round(options.samples ?? 48)));
+  const N = clamp(Math.round(options.samples ?? 48), 12, 256);
   const xInit = prodLoftSafeUnit(options.xAxis, 'xAxis');
   const frames = computeRmfFramesAlongCurve(options.path, N, xInit);
 
@@ -1470,11 +1470,11 @@ export function productionSweepSolid(options: ProductionSweepOptions): Productio
       const ang = twistRad * frac;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
-      xk = unit(add(scale(frames[k].xAxis, ca), scale(frames[k].yAxis, sa)));
+      xk = unit(addScaled(scale(frames[k].xAxis, ca), frames[k].yAxis, sa));
       yk = unit(cross(frames[k].tangent, xk));
     }
     if (k > 0) {
-      const stepDeg = (Math.acos(Math.max(-1, Math.min(1, dot(adjustedX[k - 1], xk)))) * 180) / Math.PI;
+      const stepDeg = (Math.acos(clamp(dot(adjustedX[k - 1], xk), -1, 1)) * 180) / Math.PI;
       if (stepDeg > maxTwistStepDeg) maxTwistStepDeg = stepDeg;
     }
     adjustedX.push(xk);
@@ -1496,9 +1496,9 @@ export function productionSweepSolid(options: ProductionSweepOptions): Productio
     if (!(ds > 1e-12)) continue;
     const tMid = unit(add(frames[k].tangent, frames[k + 1].tangent));
     for (const [u, v] of loops[0]) {
-      const p0 = add(frames[k].point, add(scale(adjustedX[k], u * scaleFactors[k]), scale(adjustedY[k], v * scaleFactors[k])));
-      const p1 = add(frames[k + 1].point, add(scale(adjustedX[k + 1], u * scaleFactors[k + 1]), scale(adjustedY[k + 1], v * scaleFactors[k + 1])));
-      const margin = dot(sub(p1, p0), tMid) / ds;
+      const p0 = add(frames[k].point, addScaled(scale(adjustedX[k], u * scaleFactors[k]), adjustedY[k], v * scaleFactors[k]));
+      const p1 = add(frames[k + 1].point, addScaled(scale(adjustedX[k + 1], u * scaleFactors[k + 1]), adjustedY[k + 1], v * scaleFactors[k + 1]));
+      const margin = dotSub(p1, p0, tMid) / ds;
       if (margin < minFoldOverMargin) minFoldOverMargin = margin;
       if (margin <= 1e-6) {
         hasSelfIntersection = true;
@@ -1525,7 +1525,7 @@ export function productionSweepSolid(options: ProductionSweepOptions): Productio
     for (const l of loops) {
       const ids: number[] = [];
       for (const [u, v] of l) {
-        const q = add(p, add(scale(xk, u * sc), scale(yk, v * sc)));
+        const q = add(p, addScaled(scale(xk, u * sc), yk, v * sc));
         pos.push(q[0], q[1], q[2]);
         ids.push(pos.length / 3 - 1);
       }

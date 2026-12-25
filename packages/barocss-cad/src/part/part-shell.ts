@@ -29,7 +29,7 @@ import { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } 
 import { regionShellWithReport } from '../blend/region-shell.js';
 import { meshInnerOffset } from '../mesh/mesh-offset.js';
 import { type MassProperties } from '../brep/solid-mass.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, addScaled, dotSub, clamp, dir3, neg, triCross } from '../core/vec3.js';
 import { type Point } from '../types.js';
 import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
@@ -39,6 +39,7 @@ import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers, Par
 import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, movedMass, profiling, sweepBrep } from './part-runtime.js';
 import { finishEdges } from './part-finish.js';
 import { checkExpected, expectOf } from './part-expect.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const IDENTITY_MATRIX_3X3 = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1] as const);
 
@@ -317,7 +318,7 @@ function singleLCapOpening(brep: Brep, original: Brep, capName: string, thicknes
     || retained[0].face.loops.length !== 1 || cavity[0].face.loops.length !== 1 || cap.loops.length !== 2) return false;
   const loops = cap.loops.map(id => brep.loops.find(loop => loop.id === id));
   if (loops.filter(loop => loop?.kind === 'outer').length !== 1 || loops.filter(loop => loop?.kind === 'inner').length !== 1) return false;
-  const coedges = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const coedges = indexById(brep.coedges), edges = indexById(brep.edges);
   return loops.every(loop => loop && loop.coedges.every(id => {
     const use = coedges.get(id), edge = use && edges.get(use.edge);
     return edge && edge.curve.controlPoints.every(point => Math.abs(point[2] - rimStation) <= roundoff);
@@ -416,7 +417,7 @@ function closedLCapCavity(brep: Brep, original: Brep, stock: PrismaticSolid, z0:
     || !originals.every(face => { const support = faceGeometry(face); return support.kind === 'plane'
       && (support.n[2] === -1 && Math.abs(support.o[2] - slab.z0) <= roundoff || support.n[2] === 1 && Math.abs(support.o[2] - slab.z1) <= roundoff); })
     || !capAt(`${id}.floor`, cavity, z0, 1) || !capAt(`${id}.ceiling`, cavity, z1, -1)) return false;
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop])), uses = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const loops = indexById(brep.loops), uses = indexById(brep.coedges), edges = indexById(brep.edges);
   return innerFaces.every(face => face.loops.length === 1 && face.loops.every(loopId => {
     const loop = loops.get(loopId);
     return loop?.coedges.every(useId => {
@@ -512,9 +513,9 @@ function extractOrientedCapLoops2D(
     const d = sub(p, origin);
     return [dot(d, e1), dot(d, e2)];
   };
-  const loops = new Map(body.loops.map(l => [l.id, l]));
-  const coedges = new Map(body.coedges.map(c => [c.id, c]));
-  const edges = new Map(body.edges.map(e => [e.id, e]));
+  const loops = indexById(body.loops);
+  const coedges = indexById(body.coedges);
+  const edges = indexById(body.edges);
   const TAU2 = 2 * Math.PI;
   const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
 
@@ -634,8 +635,8 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
   const origin = scale(u, zLo);
 
   const facesOfEdge = new Map<string, Brep['faces'][number][]>();
-  const loops = new Map(body.loops.map(l => [l.id, l]));
-  const coedges = new Map(body.coedges.map(c => [c.id, c]));
+  const loops = indexById(body.loops);
+  const coedges = indexById(body.coedges);
   for (const f of body.faces) {
     for (const lid of f.loops) {
       for (const cid of loops.get(lid)!.coedges) {
@@ -688,7 +689,7 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
 
 function flipAnalyticDescriptor(a: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined {
   if (!a) return undefined;
-  if (a.kind === 'plane') return { ...a, normal: scale(a.normal, -1) };
+  if (a.kind === 'plane') return { ...a, normal: neg(a.normal) };
   return { ...a, outward: a.outward === 1 ? -1 : 1 };
 }
 
@@ -758,7 +759,7 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
     const P0 = evaluateSurface(S, um, vm);
     const Pu = evaluateSurface(S, Math.min(u1, um + du), vm);
     const Pv = evaluateSurface(S, um, Math.min(v1, vm + dv));
-    const raw = cross(sub(Pu, P0), sub(Pv, P0));
+    const raw = triCross(P0, Pu, Pv);
     if (!(len(raw) > 1e-12)) return null;
     return unit(scale(raw, f.sense === 'forward' ? 1 : -1));
   };
@@ -934,8 +935,8 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
   for (let ri = 0; ri < innerWorldBreps.length; ri++) {
     const inn = innerWorldBreps[ri];
     const pfx = `i${ri}_`;
-    const iLoops = new Map(inn.loops.map(l => [l.id, l]));
-    const iCoedges = new Map(inn.coedges.map(c => [c.id, c]));
+    const iLoops = indexById(inn.loops);
+    const iCoedges = indexById(inn.coedges);
     for (const v of inn.vertices) {
       vertices.push({ id: `${pfx}${v.id}`, point: v.point, tolerance: v.tolerance });
     }
@@ -1132,7 +1133,7 @@ function shellPart(part: Part, t: number, open: string[], at: string, fail: Tool
         if (fin.kind === 'chamfer') {
           // The corner's angle from the faces' normals there (a cap meets a wall square).
           const g = parts.map(n => { try { return faces.has(n) ? faceGeometry(faces.get(n)!) : { kind: 'other' as const }; } catch { return { kind: 'other' as const }; } });
-          const alpha = g[0].kind === 'plane' && g[1].kind === 'plane' ? Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(g[0].n, g[1].n)))) : Math.PI / 2;
+          const alpha = g[0].kind === 'plane' && g[1].kind === 'plane' ? Math.PI - Math.acos(clamp(dot(g[0].n, g[1].n), -1, 1)) : Math.PI / 2;
           size = fin.size + t * (1 - 1 / Math.sin(alpha / 2)) / Math.cos(alpha / 2);
         }
         if (!(size > 1e-9)) continue;
@@ -1173,12 +1174,12 @@ function varyingHollow(hollow: Part, fin: Finish, base: PrismaticSolid, face: (n
     return e.curve.controlPoints as Point[];
   });
   if (radii.length !== 2) fail('CAPABILITY', `[SHELL_VARIABLE_RADIUS] ${fin.id} gives ${radii.length} radii: shell after a variable radius takes two (linear along a straight chain) yet`);
-  const p0 = radii[0].at, u = unit(sub(lines[0][1], lines[0][0]));
+  const p0 = radii[0].at, u = dir3(lines[0][1], lines[0][0]);
   for (const [a, b] of lines) if (len(cross(sub(b, a), u)) > 1e-9 * Math.max(1, len(b)) || len(cross(sub(a, p0), u)) > 1e-6 * Math.max(1, len(a))) fail('CAPABILITY', `[SHELL_VARIABLE_RADIUS] ${fin.id}'s edges do not lie on one line: shell after a variable radius takes a straight chain yet`);
-  const s1 = dot(sub(radii[1].at, p0), u), r = (p: Point) => radii[0].radius + (radii[1].radius - radii[0].radius) * dot(sub(p, p0), u) / s1;
+  const s1 = dotSub(radii[1].at, p0, u), r = (p: Point) => radii[0].radius + (radii[1].radius - radii[0].radius) * dotSub(p, p0, u) / s1;
   const names = fin.edges.map(name => { const m = name.split('|').map(face); if (m.some(n => n === null)) fail('CAPABILITY', `${fin.id} rounds ${name}, an edge made by an earlier finish: shell before that finish`); return (m as string[]).sort().join('|'); });
   const inner = brepOf(hollow, `${at}_hollow`), ends = names.flatMap(n => { const e = inner.edges.find(x => x.name === n); if (!e) return fail('CAPABILITY', `the wall rounds the inside corner of ${n} already: shell inside corners finished by ${fin.id} is not supported yet`); return e.curve.controlPoints as Point[]; });
-  const along = ends.map(p => dot(sub(p, p0), u)), lo = ends[along.indexOf(Math.min(...along))], hi = ends[along.indexOf(Math.max(...along))];
+  const along = ends.map(p => dotSub(p, p0, u)), lo = ends[along.indexOf(Math.min(...along))], hi = ends[along.indexOf(Math.max(...along))];
   const rLo = r(lo) - t, rHi = r(hi) - t;
   if (!(rLo > 1e-9) && !(rHi > 1e-9)) return hollow;
   if (!(rLo > 1e-9) || !(rHi > 1e-9)) fail('CAPABILITY', `[SHELL_VARIABLE_RADIUS] ${fin.id}'s radius falls to the wall (${t} mm) partway along: the hollow's round would run out there; not supported yet`);
@@ -1276,7 +1277,7 @@ function makeMeridianEndTrimBox(
   id: string,
 ): Brep {
   const rh = dot(cross(D, R), N) >= 0;
-  const yAxis = rh ? R : scale(R, -1);
+  const yAxis = rh ? R : neg(R);
   const y0 = rh ? 0 : -(rMax + margin);
   const y1 = rh ? rMax + margin : 0;
   const prism = prismaticFromProfile({
@@ -1405,22 +1406,22 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     const endPhi = ((startDeg + theta) * Math.PI) / 180;
     const margin = Math.max(2, t * 2, (outerBounds.maxRho - outerBounds.minRho) * 0.25);
     const gapDeg = 360 - theta;
-    const safeMinR = Math.max(tol * 10, Math.min(outerBounds.minRho, innerMinRho));
+    const safeMinR = clamp(innerMinRho, tol * 10, outerBounds.minRho);
     const maxSafeOut = theta > 180
-      ? Math.max(tol * 100, Math.min(t + 1, 0.25 * safeMinR * Math.sin((Math.min(85, gapDeg) * Math.PI) / 180)))
+      ? clamp(0.25 * safeMinR * Math.sin((Math.min(85, gapDeg) * Math.PI) / 180), tol * 100, t + 1)
       : t + 1;
     const hMin = Math.min(outerBounds.minH, innerMinH);
     const hMax = Math.max(outerBounds.maxH, innerMaxH);
     const rMax = Math.max(outerBounds.maxRho, innerMaxRho);
     if (!openStart) {
-      const R_start = add(scale(S3, Math.cos(startPhi)), scale(Z3, Math.sin(startPhi)));
-      const N_start = scale(add(scale(S3, -Math.sin(startPhi)), scale(Z3, Math.cos(startPhi))), -1);
+      const R_start = addScaled(scale(S3, Math.cos(startPhi)), Z3, Math.sin(startPhi));
+      const N_start = neg(addScaled(scale(S3, -Math.sin(startPhi)), Z3, Math.cos(startPhi)));
       const trimStart = makeMeridianEndTrimBox(A0, D3, R_start, N_start, hMin, hMax, rMax, t, maxSafeOut, margin, `${at}_trim_s`);
       hollow = booleanAnalytic(hollow, trimStart, 'difference', { id: `${at}_hs` });
     }
     if (!openEnd && hollow.bodies.length) {
-      const R_end = add(scale(S3, Math.cos(endPhi)), scale(Z3, Math.sin(endPhi)));
-      const N_end = add(scale(S3, -Math.sin(endPhi)), scale(Z3, Math.cos(endPhi)));
+      const R_end = addScaled(scale(S3, Math.cos(endPhi)), Z3, Math.sin(endPhi));
+      const N_end = addScaled(scale(S3, -Math.sin(endPhi)), Z3, Math.cos(endPhi));
       const trimEnd = makeMeridianEndTrimBox(A0, D3, R_end, N_end, hMin, hMax, rMax, t, maxSafeOut, margin, `${at}_trim_e`);
       hollow = booleanAnalytic(hollow, trimEnd, 'difference', { id: `${at}_he` });
     }

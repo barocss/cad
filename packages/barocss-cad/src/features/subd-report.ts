@@ -9,6 +9,7 @@ import { evaluateSurface } from '../core/math.js';
 import type { Surface } from '../types.js';
 import { buildSubd, type EdgeRun, type SubdCage, type SubdOptions } from './subd.js';
 import { closestOnCap, limitGrid, polyMesh } from './subd-sd2.js';
+import { dist, clamp, len, dot, cross } from '../core/vec3.js';
 
 export interface SubdReport {
   /** Catmull–Clark steps taken (0: regular, SD1), irregular vertices and caps after them, B-rep faces. */
@@ -33,8 +34,8 @@ function runParam(r: EdgeRun, s: number): [number, number] {
 }
 function normalAt(S: Surface, u: number, v: number): { p: number[]; n: number[] | null } {
   const d = evaluateSurfaceD1(S, u, v), a = d.du, b = d.dv;
-  const n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], l = Math.hypot(n[0], n[1], n[2]);
-  return { p: d.point, n: l > 1e-14 * Math.max(1, Math.hypot(a[0], a[1], a[2]) * Math.hypot(b[0], b[1], b[2])) ? n.map(x => x / l) : null };
+  const n = cross(a, b), l = len(n);
+  return { p: d.point, n: l > 1e-14 * Math.max(1, len(a) * len(b)) ? n.map(x => x / l) : null };
 }
 
 export function subdReport(cage: SubdCage, options: SubdReportOptions = {}): SubdReport {
@@ -47,10 +48,10 @@ export function subdReport(cage: SubdCage, options: SubdReportOptions = {}): Sub
     for (let q = 0; q < per; q++) {
       const s = q / (per - 1), [ua, va] = runParam(runs[0], s), [ub, vb] = runParam(runs[1], 1 - s);
       const A = normalAt(surf(runs[0].face), ua, va), B = normalAt(surf(runs[1].face), ub, vb);
-      maxGap = Math.max(maxGap, Math.hypot(A.p[0] - B.p[0], A.p[1] - B.p[1], A.p[2] - B.p[2]));
+      maxGap = Math.max(maxGap, dist(A.p, B.p));
       if (!A.n || !B.n) continue;
       samples++;
-      maxAngle = Math.max(maxAngle, Math.acos(Math.max(-1, Math.min(1, A.n[0] * B.n[0] + A.n[1] * B.n[1] + A.n[2] * B.n[2]))) * 180 / Math.PI);
+      maxAngle = Math.max(maxAngle, Math.acos(clamp(dot(A.n, B.n), -1, 1)) * 180 / Math.PI);
     }
   }
   // Deviation: caps, and up to `exactQuads` quads that are exact B-spline (a check that the measure reads 0 there).
@@ -61,9 +62,9 @@ export function subdReport(cage: SubdCage, options: SubdReportOptions = {}): Sub
     if (!cap && exactLeft <= 0) return;
     if (!cap) exactLeft--;
     for (const g of limitGrid(mesh, c.face, c.r, levels)) {
-      const p = evaluateSurface(surf(k), c.i + g.u, c.j + g.v), d = Math.hypot(p[0] - g.p[0], p[1] - g.p[1], p[2] - g.p[2]);
+      const p = evaluateSurface(surf(k), c.i + g.u, c.j + g.v), d = dist(p, g.p);
       if (!cap) { exactMax = Math.max(exactMax, d); exactN++; continue; }
-      const [cu, cv] = closestOnCap(surf(k), g.p, g.u, g.v), q = evaluateSurface(surf(k), cu, cv), e = Math.hypot(q[0] - g.p[0], q[1] - g.p[1], q[2] - g.p[2]);
+      const [cu, cv] = closestOnCap(surf(k), g.p, g.u, g.v), q = evaluateSurface(surf(k), cu, cv), e = dist(q, g.p);
       paramMax = Math.max(paramMax, d); maxDev = Math.max(maxDev, e); sum += e * e; n++;
     }
   }));
@@ -78,7 +79,7 @@ export function subdReport(cage: SubdCage, options: SubdReportOptions = {}): Sub
     const straight = fan.sharp[at] && fan.sharp[(at + 1) % fan.sharp.length];
     for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) {
       if (straight && i === 0 && j === 0) { lens[0] = NaN; nrm[0] = null; continue; }
-      const d = evaluateSurfaceD1(surf(k), i / N, j / N), a = d.du, b = d.dv, n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], l = Math.hypot(n[0], n[1], n[2]);
+      const d = evaluateSurfaceD1(surf(k), i / N, j / N), a = d.du, b = d.dv, n = cross(a, b), l = len(n);
       lens[i * (N + 1) + j] = l; nrm[i * (N + 1) + j] = l > 0 ? n.map(x => x / l) : null;
     }
     const sorted = Float64Array.from(lens.filter(x => !Number.isNaN(x))).sort(), median = sorted[sorted.length >> 1];
@@ -86,7 +87,7 @@ export function subdReport(cage: SubdCage, options: SubdReportOptions = {}): Sub
     for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) for (const [di, dj] of [[1, 0], [0, 1]]) {
       if (i + di > N || j + dj > N || (straight && i === 0 && j === 0)) continue;
       const p = nrm[i * (N + 1) + j], q = nrm[(i + di) * (N + 1) + j + dj];
-      maxTurn = p && q ? Math.max(maxTurn, Math.acos(Math.max(-1, Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]))) * 180 / Math.PI) : 180;
+      maxTurn = p && q ? Math.max(maxTurn, Math.acos(clamp(dot(p, q), -1, 1)) * 180 / Math.PI) : 180;
     }
   });
   const irregular = build.mesh ? build.mesh.fans.filter(f => f && !f.regular).length : 0;

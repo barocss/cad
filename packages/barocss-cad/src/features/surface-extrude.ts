@@ -4,7 +4,7 @@
 // supporting One-sided, Symmetric, and Two-sided depths plus optional draft taper.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
-import { add, dist, len, scale, unit } from '../core/vec3.js';
+import { add, dist, len, scale, unit, dist2, neg, dot } from '../core/vec3.js';
 import {
   buildBrep, checkBrep, lineCurve,
   type Brep, type BrepFaceInput,
@@ -17,6 +17,7 @@ import { ruledSurface, RuledSurfaceError } from './ruled-surface.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 import type { ThinChainSegmentInput } from './thin-extrude.js';
 import type { Curve, Point, XY } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type SurfaceExtrudeDirection = 'one' | 'symmetric' | 'two';
 
@@ -71,7 +72,7 @@ function makeWorldMapper(frame?: SurfaceExtrudeFrame): (p: Point) => Point {
   if (!frame) return p => [p[0], p[1], p[2]];
   const { o, m } = frame;
   return p => [
-    o[0] + p[0] * m[0] + p[1] * m[1] + p[2] * m[2],
+    o[0] + dot(p, m),
     o[1] + p[0] * m[3] + p[1] * m[4] + p[2] * m[5],
     o[2] + p[0] * m[6] + p[1] * m[7] + p[2] * m[8],
   ];
@@ -136,7 +137,7 @@ function arcSegmentsToCurves(
     throw new SurfaceExtrudeError('GEOMETRY', 'arc segment has zero radius');
   }
   const a0 = Math.atan2(dy0, dx0);
-  const fullCircle = Math.hypot(end[0] - start[0], end[1] - start[1]) <= 1e-9 * Math.max(1, radius);
+  const fullCircle = dist2(end, start) <= 1e-9 * Math.max(1, radius);
   if (fullCircle) {
     const half = direction === 'ccw' ? Math.PI : -Math.PI;
     return [
@@ -336,8 +337,8 @@ function stitchBiDirectionalDraftSheet(
     }
   }
 
-  const posLoopById = new Map(posBrep.loops.map(l => [l.id, l]));
-  const posCeById = new Map(posBrep.coedges.map(c => [c.id, c]));
+  const posLoopById = indexById(posBrep.loops);
+  const posCeById = indexById(posBrep.coedges);
   const faces: BrepFaceInput[] = posBrep.faces.map((f, idx) => ({
     id: `${id}_f${idx}`,
     name: `${id}.face${idx}`,
@@ -357,8 +358,8 @@ function stitchBiDirectionalDraftSheet(
 
   // Flip neg faces' orientation so outward normals match pos across the shared sketch crease
   // and shared Z=0 base edges receive strictly opposite twin coedge senses.
-  const negLoopById = new Map(negBrep.loops.map(l => [l.id, l]));
-  const negCeById = new Map(negBrep.coedges.map(c => [c.id, c]));
+  const negLoopById = indexById(negBrep.loops);
+  const negCeById = indexById(negBrep.coedges);
   for (let fi = 0; fi < negBrep.faces.length; fi++) {
     const f = negBrep.faces[fi];
     const faceIdx = faces.length;
@@ -495,7 +496,7 @@ export function extrudeSurfaceSheet(options: ExtrudeSurfaceSheetOptions): Extrud
         curves: options.curves,
         referenceNormal: baseAxis,
         directionMode: 'direction',
-        direction: scale(baseAxis, -1),
+        direction: neg(baseAxis),
         length: negDist / cosDraft,
         // Negating draftAngle compensates for cross(T, -baseAxis) = -cross(T, baseAxis) so both halves taper identically!
         draftAngle: -draftAngle,
@@ -530,7 +531,7 @@ export function extrudeSurfaceSheet(options: ExtrudeSurfaceSheetOptions): Extrud
   let totalLength: number;
 
   if (direction === 'one') {
-    sweepDir = flip ? scale(baseAxis, -1) : baseAxis;
+    sweepDir = flip ? neg(baseAxis) : baseAxis;
     startShift = [0, 0, 0];
     totalLength = Math.abs(draftAngle) > 1e-9 ? distance / cosDraft : distance;
   } else if (direction === 'symmetric') {

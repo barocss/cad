@@ -5,11 +5,12 @@ import {
   evaluateSurface,
   surfaceDomain,
 } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import { type Brep, type BrepEdge, type BrepFace, type BrepVertex } from '../brep/brep-core.js';
 import { canonicalFrame, readFaceGeometry } from '../brep/analytic-surface.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export const ConstructionPlaneDiagnosticCode = Object.freeze({
   TANGENT_PLANE_SURFACE: 'TANGENT_PLANE_SURFACE',
@@ -166,13 +167,13 @@ export function buildOrthonormalPlaneFrame(origin: Point, normal: Point, preferr
 
   let xAxis: Point | null = null;
   if (preferredX) {
-    const xProj = sub(preferredX, scale(n, dot(preferredX, n)));
+    const xProj = subScaled(preferredX, n, dot(preferredX, n));
     const xLen = len(xProj);
     if (xLen > 1e-9) xAxis = scale(xProj, 1 / xLen);
   }
   if (!xAxis) {
     const cand: Point = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-    const xProj = sub(cand, scale(n, dot(cand, n)));
+    const xProj = subScaled(cand, n, dot(cand, n));
     const xLen = len(xProj);
     if (xLen > 1e-9) {
       xAxis = scale(xProj, 1 / xLen);
@@ -243,10 +244,10 @@ export function resolveBrepVertexById(brep: Brep, vertexId: string, role: string
 }
 
 function collectFaceSamplePoints(brep: Brep, face: BrepFace): Point[] {
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  const vertexById = new Map(brep.vertices.map(v => [v.id, v]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const edgeById = indexById(brep.edges);
+  const vertexById = indexById(brep.vertices);
+  const coedgeById = indexById(brep.coedges);
+  const loopById = indexById(brep.loops);
 
   const pts: Point[] = [];
   const seenVert = new Set<string>();
@@ -299,7 +300,7 @@ function axialMidpointOnPoints(origin: Point, axis: Point, points: readonly Poin
   let minS = Infinity;
   let maxS = -Infinity;
   for (const p of points) {
-    const s = dot(sub(p, origin), axis);
+    const s = dotSub(p, origin, axis);
     if (s < minS) minS = s;
     if (s > maxS) maxS = s;
   }
@@ -311,7 +312,7 @@ function sameLine(o1: Point, a1: Point, o2: Point, a2: Point, tol: number): bool
   const dotA = dot(a1, a2);
   if (Math.abs(Math.abs(dotA) - 1) > 1e-5) return false;
   const diff = sub(o2, o1);
-  const perp = sub(diff, scale(a1, dot(diff, a1)));
+  const perp = subScaled(diff, a1, dot(diff, a1));
   return len(perp) <= Math.max(tol * 100, 1e-4);
 }
 
@@ -327,7 +328,7 @@ function carrierMatches(a: CurvedSurfaceCarrier, b: CurvedSurfaceCarrier, tol: n
     if (dot(a.axis, b.axis) < 1 - 1e-5) return false;
     if (Math.abs(a.halfAngle - b.halfAngle) > 1e-5) return false;
     if (!sameLine(a.origin, a.axis, b.origin, b.axis, tol)) return false;
-    const sDiff = dot(sub(b.origin, a.origin), a.axis);
+    const sDiff = dotSub(b.origin, a.origin, a.axis);
     const rExpectedAtB = a.radius + sDiff * Math.tan(a.halfAngle);
     return Math.abs(rExpectedAtB - b.radius) <= Math.max(tol * 100, 1e-4);
   }
@@ -447,8 +448,8 @@ export function extractCurvedSurfaceCarrier(
         );
       }
       if (dr <= toleranceMm * 10) {
-        const origin = add(rev.c, scale(revAxis, p0[1]));
-        const radial = unit(sub(sub(samplePt, origin), scale(revAxis, dot(sub(samplePt, origin), revAxis))));
+        const origin = addScaled(rev.c, revAxis, p0[1]);
+        const radial = unit(subScaled(sub(samplePt, origin), revAxis, dotSub(samplePt, origin, revAxis)));
         const outward: 1 | -1 = sampleN && dot(sampleN, radial) < 0 ? -1 : 1;
         carriers.push({
           kind: 'cylinder',
@@ -462,11 +463,11 @@ export function extractCurvedSurfaceCarrier(
       }
 
       const [low, high] = p0[0] <= p1[0] ? [p0, p1] : [p1, p0];
-      const incAxis = high[1] >= low[1] ? revAxis : scale(revAxis, -1);
+      const incAxis = high[1] >= low[1] ? revAxis : neg(revAxis);
       const halfAngle = Math.atan2(high[0] - low[0], Math.abs(high[1] - low[1]));
-      const origin = add(rev.c, scale(revAxis, low[1]));
-      const radial = unit(sub(sub(samplePt, origin), scale(incAxis, dot(sub(samplePt, origin), incAxis))));
-      const refNormal = sub(scale(radial, Math.cos(halfAngle)), scale(incAxis, Math.sin(halfAngle)));
+      const origin = addScaled(rev.c, revAxis, low[1]);
+      const radial = unit(subScaled(sub(samplePt, origin), incAxis, dotSub(samplePt, origin, incAxis)));
+      const refNormal = subScaled(scale(radial, Math.cos(halfAngle)), incAxis, Math.sin(halfAngle));
       const outward: 1 | -1 = sampleN && dot(sampleN, refNormal) < 0 ? -1 : 1;
       let sMid = axialMidpointOnPoints(origin, incAxis, pts);
       if (low[0] + sMid * Math.tan(halfAngle) <= toleranceMm) {
@@ -485,8 +486,8 @@ export function extractCurvedSurfaceCarrier(
     }
 
     if (rev.profile.kind === 'arc' && Math.abs(rev.profile.c[0]) <= toleranceMm * 10) {
-      const center = add(rev.c, scale(revAxis, rev.profile.c[1]));
-      const radial = unit(sub(samplePt, center));
+      const center = addScaled(rev.c, revAxis, rev.profile.c[1]);
+      const radial = dir3(samplePt, center);
       const outward: 1 | -1 = sampleN && dot(sampleN, radial) < 0 ? -1 : 1;
       carriers.push({
         kind: 'sphere',
@@ -556,7 +557,7 @@ export function extractPlanarSupport(
       baseNormal = fNormal;
       baseOrigin = fOrigin;
     } else {
-      if (len(cross(baseNormal, fNormal)) > 1e-5 || Math.abs(dot(sub(fOrigin, baseOrigin), baseNormal)) > Math.max(toleranceMm * 100, 1e-4)) {
+      if (len(cross(baseNormal, fNormal)) > 1e-5 || Math.abs(dotSub(fOrigin, baseOrigin, baseNormal)) > Math.max(toleranceMm * 100, 1e-4)) {
         const tag = errorCode === ConstructionPlaneDiagnosticCode.MIDPLANE_NOT_PLANAR ? '[MIDPLANE_NOT_PLANAR]' : `[${errorCode}]`;
         throw new ConstructionPlaneError(errorCode, `${tag} Referenced planar face pieces are not coplanar.`);
       }
@@ -570,8 +571,8 @@ export function extractPlanarSupport(
     let sx = 0, sy = 0, sz = 0;
     for (const p of pts) { sx += p[0]; sy += p[1]; sz += p[2]; }
     const avg: Point = [sx / pts.length, sy / pts.length, sz / pts.length];
-    const offset = dot(sub(avg, baseOrigin!), normal);
-    origin = sub(avg, scale(normal, offset));
+    const offset = dotSub(avg, baseOrigin!, normal);
+    origin = subScaled(avg, normal, offset);
   }
   return buildOrthonormalPlaneFrame(origin, normal);
 }
@@ -641,17 +642,17 @@ export function evaluateTangentPlane(
           '[TANGENT_PLANE_NOT_PARALLEL] Parallel reference plane normal must be perpendicular to the cylinder axis.',
         );
       }
-      const nProj = unit(sub(nRef, scale(a, dot(nRef, a))));
-      const targetN = flip ? scale(nProj, -1) : nProj;
+      const nProj = unit(subScaled(nRef, a, dot(nRef, a)));
+      const targetN = flip ? neg(nProj) : nProj;
       u = scale(targetN, sgn);
-      contact = add(add(c, scale(a, sMid)), scale(u, r));
+      contact = addScaled(add(c, scale(a, sMid)), u, r);
       normal = targetN;
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
     } else if (hasRefPoint) {
       const q = assertFinitePoint(options.referencePoint, 'referencePoint');
       const rel = sub(q, c);
       const qAx = dot(rel, a);
-      const qRad = sub(rel, scale(a, qAx));
+      const qRad = subScaled(rel, a, qAx);
       const d = len(qRad);
       if (d < r - tol) {
         throw new ConstructionPlaneError(
@@ -663,13 +664,13 @@ export function evaluateTangentPlane(
       const ePerp = cross(a, eQ);
       if (d <= r + tol) {
         u = eQ;
-        contact = add(add(c, scale(a, sMid)), scale(u, r));
+        contact = addScaled(add(c, scale(a, sMid)), u, r);
         normal = flip ? scale(u, -sgn) : scale(u, sgn);
       } else {
-        const cosPhi = Math.min(1, Math.max(-1, r / d));
+        const cosPhi = clamp(r / d, -1, 1);
         const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
-        u = unit(flip ? sub(scale(eQ, cosPhi), scale(ePerp, sinPhi)) : add(scale(eQ, cosPhi), scale(ePerp, sinPhi)));
-        contact = add(add(c, scale(a, sMid)), scale(u, r));
+        u = unit(flip ? subScaled(scale(eQ, cosPhi), ePerp, sinPhi) : addScaled(scale(eQ, cosPhi), ePerp, sinPhi));
+        contact = addScaled(add(c, scale(a, sMid)), u, r);
         normal = scale(u, sgn);
       }
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
@@ -678,8 +679,8 @@ export function evaluateTangentPlane(
       if (typeof theta !== 'number' || !Number.isFinite(theta)) {
         throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
       }
-      u = unit(add(scale(e1, Math.cos(theta)), scale(e2, Math.sin(theta))));
-      contact = add(add(c, scale(a, sMid)), scale(u, r));
+      u = unit(addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta)));
+      contact = addScaled(add(c, scale(a, sMid)), u, r);
       normal = flip ? scale(u, -sgn) : scale(u, sgn);
       resolvedAngle = theta;
     }
@@ -696,7 +697,7 @@ export function evaluateTangentPlane(
     const sa = Math.sin(halfAngle);
     const ta = Math.tan(halfAngle);
     const rMid = r0 + sMid * ta;
-    const coneNormal = (uDir: Point): Point => scale(sub(scale(uDir, ca), scale(a, sa)), sgn);
+    const coneNormal = (uDir: Point): Point => scale(subScaled(scale(uDir, ca), a, sa), sgn);
 
     let u: Point;
     let contact: Point;
@@ -712,20 +713,20 @@ export function evaluateTangentPlane(
         );
       }
       // Orient reference normal to align with dot(coneNormal(u), a) = -sgn * sa
-      const signedN = dot(nRef, a) * sgn <= 0 ? nRef : scale(nRef, -1);
-      const uProj = sub(scale(signedN, sgn), scale(a, dot(scale(signedN, sgn), a)));
+      const signedN = dot(nRef, a) * sgn <= 0 ? nRef : neg(nRef);
+      const uProj = subScaled(scale(signedN, sgn), a, dot(scale(signedN, sgn), a));
       u = unit(uProj);
-      contact = add(add(c, scale(a, sMid)), scale(u, rMid));
-      normal = flip ? scale(coneNormal(u), -1) : coneNormal(u);
+      contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+      normal = flip ? neg(coneNormal(u)) : coneNormal(u);
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
     } else if (hasRefPoint) {
       const q = assertFinitePoint(options.referencePoint, 'referencePoint');
-      const apex = sub(c, scale(a, r0 / ta));
+      const apex = subScaled(c, a, r0 / ta);
       const relApex = sub(q, apex);
       const hQ = dot(relApex, a);
-      const qRad = sub(relApex, scale(a, hQ));
+      const qRad = subScaled(relApex, a, hQ);
       const d = len(qRad);
-      const rCone = r0 + dot(sub(q, c), a) * ta;
+      const rCone = r0 + dotSub(q, c, a) * ta;
       if (d <= tol && Math.abs(rCone) <= tol) {
         throw new ConstructionPlaneError(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NO_SOLUTION,
@@ -741,14 +742,14 @@ export function evaluateTangentPlane(
       const eQ = unit(qRad);
       const ePerp = cross(a, eQ);
       if (Math.abs(d - Math.abs(rCone)) <= tol) {
-        u = rCone >= 0 ? eQ : scale(eQ, -1);
-        contact = add(add(c, scale(a, sMid)), scale(u, rMid));
-        normal = flip ? scale(coneNormal(u), -1) : coneNormal(u);
+        u = rCone >= 0 ? eQ : neg(eQ);
+        contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+        normal = flip ? neg(coneNormal(u)) : coneNormal(u);
       } else {
-        const cosPhi = Math.min(1, Math.max(-1, rCone / d));
+        const cosPhi = clamp(rCone / d, -1, 1);
         const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
-        u = unit(flip ? sub(scale(eQ, cosPhi), scale(ePerp, sinPhi)) : add(scale(eQ, cosPhi), scale(ePerp, sinPhi)));
-        contact = add(add(c, scale(a, sMid)), scale(u, rMid));
+        u = unit(flip ? subScaled(scale(eQ, cosPhi), ePerp, sinPhi) : addScaled(scale(eQ, cosPhi), ePerp, sinPhi));
+        contact = addScaled(add(c, scale(a, sMid)), u, rMid);
         normal = coneNormal(u);
       }
       resolvedAngle = Math.atan2(dot(u, e2), dot(u, e1));
@@ -757,9 +758,9 @@ export function evaluateTangentPlane(
       if (typeof theta !== 'number' || !Number.isFinite(theta)) {
         throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
       }
-      u = unit(add(scale(e1, Math.cos(theta)), scale(e2, Math.sin(theta))));
-      contact = add(add(c, scale(a, sMid)), scale(u, rMid));
-      normal = flip ? scale(coneNormal(u), -1) : coneNormal(u);
+      u = unit(addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta)));
+      contact = addScaled(add(c, scale(a, sMid)), u, rMid);
+      normal = flip ? neg(coneNormal(u)) : coneNormal(u);
       resolvedAngle = theta;
     }
 
@@ -777,9 +778,9 @@ export function evaluateTangentPlane(
 
   if (hasParallel) {
     const nRef = assertFiniteUnit(options.parallelPlane!.normal, 'parallelPlane.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
-    const targetN = flip ? scale(nRef, -1) : nRef;
+    const targetN = flip ? neg(nRef) : nRef;
     u = scale(targetN, sgn);
-    contact = add(center, scale(u, r));
+    contact = addScaled(center, u, r);
     normal = targetN;
     resolvedAngle = Math.atan2(u[1], u[0]);
   } else if (hasRefPoint) {
@@ -795,15 +796,15 @@ export function evaluateTangentPlane(
     const eQ = unit(rel);
     if (d <= r + tol) {
       u = eQ;
-      contact = add(center, scale(u, r));
+      contact = addScaled(center, u, r);
       normal = flip ? scale(u, -sgn) : scale(u, sgn);
     } else {
       const aux: Point = Math.abs(eQ[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-      const ePerp = unit(sub(aux, scale(eQ, dot(aux, eQ))));
-      const cosPhi = Math.min(1, Math.max(-1, r / d));
+      const ePerp = unit(subScaled(aux, eQ, dot(aux, eQ)));
+      const cosPhi = clamp(r / d, -1, 1);
       const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
-      u = unit(flip ? sub(scale(eQ, cosPhi), scale(ePerp, sinPhi)) : add(scale(eQ, cosPhi), scale(ePerp, sinPhi)));
-      contact = add(center, scale(u, r));
+      u = unit(flip ? subScaled(scale(eQ, cosPhi), ePerp, sinPhi) : addScaled(scale(eQ, cosPhi), ePerp, sinPhi));
+      contact = addScaled(center, u, r);
       normal = scale(u, sgn);
     }
     resolvedAngle = Math.atan2(u[1], u[0]);
@@ -816,7 +817,7 @@ export function evaluateTangentPlane(
     const ce = Math.cos(elev);
     const se = Math.sin(elev);
     u = unit([ce * Math.cos(theta), ce * Math.sin(theta), se]);
-    contact = add(center, scale(u, r));
+    contact = addScaled(center, u, r);
     normal = flip ? scale(u, -sgn) : scale(u, sgn);
     resolvedAngle = theta;
   }
@@ -837,7 +838,7 @@ export function evaluatePlaneAtAngle(options: PlaneAtAngleOptions): PlaneAtAngle
   let baseNormal: Point;
   if (options.referencePlane !== undefined) {
     const nRef = assertFiniteUnit(options.referencePlane.normal, 'referencePlane.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
-    const nProj = sub(nRef, scale(k, dot(nRef, k)));
+    const nProj = subScaled(nRef, k, dot(nRef, k));
     const projLen = len(nProj);
     if (projLen <= 1e-5) {
       throw new ConstructionPlaneError(
@@ -849,12 +850,12 @@ export function evaluatePlaneAtAngle(options: PlaneAtAngleOptions): PlaneAtAngle
   } else {
     // Deterministic 0-deg reference normal orthogonal to rotation axis k: Z if not parallel, else Y.
     const worldPref: Point = Math.abs(dot(k, [0, 0, 1])) < 1 - tol ? [0, 0, 1] : [0, 1, 0];
-    baseNormal = unit(sub(worldPref, scale(k, dot(worldPref, k))));
+    baseNormal = unit(subScaled(worldPref, k, dot(worldPref, k)));
   }
 
   const theta = options.flip ? -options.angle : options.angle;
   const rotatedNormal = unit(
-    add(scale(baseNormal, Math.cos(theta)), scale(cross(k, baseNormal), Math.sin(theta))),
+    addScaled(scale(baseNormal, Math.cos(theta)), cross(k, baseNormal), Math.sin(theta)),
   );
   const frame = buildOrthonormalPlaneFrame(origin, rotatedNormal, k);
   return {
@@ -892,7 +893,7 @@ export function evaluateThreePointPlane(options: ThreePointPlaneOptions): ThreeP
   }
 
   let normal = scale(nRaw, 1 / area2);
-  if (options.flip) normal = scale(normal, -1);
+  if (options.flip) normal = neg(normal);
   const origin: Point = [
     (p0[0] + p1[0] + p2[0]) / 3,
     (p0[1] + p1[1] + p2[1]) / 3,
@@ -915,7 +916,7 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
   // Align unit normals so n1 · n2 >= 0; the primary bisector is then (n1 + n2) · p = d1 + d2
   // when pA and pB lie in the acute-normal sector, or (n1 - n2) · p = d1 - d2 across an obtuse wedge.
   const n1 = nA;
-  const n2 = dot(nA, nB) >= 0 ? nB : scale(nB, -1);
+  const n2 = dot(nA, nB) >= 0 ? nB : neg(nB);
   const cVec = cross(n1, n2);
   const sinAngle = len(cVec);
   const deltaP = sub(pB, pA);
@@ -937,8 +938,8 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
       );
     }
     const origin = lerp(pA, pB, 0.5);
-    const nOriented = dot(deltaP, uAvg) >= 0 ? uAvg : scale(uAvg, -1);
-    const normal = options.flip ? scale(nOriented, -1) : nOriented;
+    const nOriented = dot(deltaP, uAvg) >= 0 ? uAvg : neg(uAvg);
+    const normal = options.flip ? neg(nOriented) : nOriented;
     return {
       plane: buildOrthonormalPlaneFrame(origin, normal),
       parallel: true,
@@ -969,11 +970,11 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
   const signedErr = usePlus
     ? (sinAngle / (lenPlus * lenPlus)) * dot(uMinus, deltaP)
     : ((lenPlus * lenPlus) / (4 * sinAngle)) * dot(uPlus, deltaP);
-  const origin = sub(cMid, scale(baseNormal, signedErr));
+  const origin = subScaled(cMid, baseNormal, signedErr);
 
   let normal = baseNormal;
-  if (dot(deltaP, normal) < 0) normal = scale(normal, -1);
-  if (options.flip) normal = scale(normal, -1);
+  if (dot(deltaP, normal) < 0) normal = neg(normal);
+  if (options.flip) normal = neg(normal);
 
   return {
     plane: buildOrthonormalPlaneFrame(origin, normal, lDir),
@@ -1001,8 +1002,8 @@ export function evaluateOffsetPlane(options: OffsetPlaneOptions): OffsetPlaneRes
       '[INVALID_INPUT] Offset distance must be finite.',
     );
   }
-  const normal = options.flip ? scale(n0, -1) : n0;
-  const origin = add(p0, scale(normal, options.offset));
+  const normal = options.flip ? neg(n0) : n0;
+  const origin = addScaled(p0, normal, options.offset);
   return {
     plane: buildOrthonormalPlaneFrame(origin, normal, options.source.xAxis),
     offset: options.offset,

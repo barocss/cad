@@ -4,8 +4,9 @@ import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import type { Curve } from '../types.js';
 import { check, exact } from './xy-circular-numerical-sketch-admission-internal.js';
 import type { XYCircularNumericalSketchDocumentV0, XYCircularNumericalSketchPoint, XYCircularNumericalSketchRadius, XYCircularNumericalSketchSuccess, XYCircularNumericalSketchBinding } from './xy-circular-numerical-sketch.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 export function native(document: XYCircularNumericalSketchDocumentV0, points: XYCircularNumericalSketchPoint[], radii: XYCircularNumericalSketchRadius[]): Omit<XYCircularNumericalSketchSuccess['solution'], 'points' | 'radii'> {
-  const positions = new Map(points.map(p => [p.id, p.position]));
+  const positions = indexFieldById(points, 'position');
   const curves: Curve[] = document.segments.map(s => ({ kind: 'curve', id: s.id, degree: 1, knots: [0, 0, 1, 1],
     controlPoints: [positions.get(s.startPointId)!, positions.get(s.endPointId)!].map(p => [p[0], p[1], 0]), weights: [1, 1] }));
   const bindings: XYCircularNumericalSketchBinding[] = [];

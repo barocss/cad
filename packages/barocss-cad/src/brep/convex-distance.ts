@@ -2,7 +2,7 @@
 // sub-algorithm on the simplex (a point, segment, triangle or tetrahedron of the Minkowski difference; Ericson's
 // regions), our own; moved down from the studio's robot track (RM6, O19), where the links' convex hulls are the sets
 // and a distance above zero proves two links apart (the collision sweep's prefilter). 0 when they touch or overlap.
-import { add as addV, cross, dot, scale, sub } from '../core/vec3.js';
+import { add as addV, dot, scale, sub, dotSub, neg, triCross } from '../core/vec3.js';
 
 type V = [number, number, number];
 interface Closest { p: V; s: V[] }
@@ -14,7 +14,7 @@ function support(pts: ArrayLike<number>, d: V): V {
   return [pts[k], pts[k + 1], pts[k + 2]];
 }
 /** Whether the origin lies on the far side of face pqr from the tetrahedron's fourth corner o. */
-function originOutside(p: V, q: V, r: V, o: V): boolean { const n = cross(sub(q, p), sub(r, p)); return dot(scale(p, -1), n) * dot(sub(o, p), n) < 0; }
+function originOutside(p: V, q: V, r: V, o: V): boolean { const n = triCross(p, q, r); return dot(neg(p), n) * dotSub(o, p, n) < 0; }
 /** The point of a simplex closest to the origin, and the smallest sub-simplex holding it. */
 function closest(s: V[]): Closest {
   if (s.length === 1) return { p: s[0], s };
@@ -37,14 +37,14 @@ function closest(s: V[]): Closest {
 }
 /** The closest point to the origin on triangle abc (Ericson 5.1.5), and its sub-simplex. */
 function triangle(a: V, b: V, c: V): Closest {
-  const ab = sub(b, a), ac = sub(c, a), ap = scale(a, -1);
+  const ab = sub(b, a), ac = sub(c, a), ap = neg(a);
   const d1 = dot(ab, ap), d2 = dot(ac, ap);
   if (d1 <= 0 && d2 <= 0) return { p: a, s: [a] };
-  const bp = scale(b, -1), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  const bp = neg(b), d3 = dot(ab, bp), d4 = dot(ac, bp);
   if (d3 >= 0 && d4 <= d3) return { p: b, s: [b] };
   const vc = d1 * d4 - d3 * d2;
   if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return { p: addV(a, scale(ab, v)), s: [a, b] }; }
-  const cp = scale(c, -1), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  const cp = neg(c), d5 = dot(ab, cp), d6 = dot(ac, cp);
   if (d6 >= 0 && d5 <= d6) return { p: c, s: [c] };
   const vb = d5 * d2 - d1 * d6;
   if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return { p: addV(a, scale(ac, w)), s: [a, c] }; }
@@ -60,13 +60,13 @@ function inSimplex(s: readonly V[], w: V): boolean { for (const x of s) if (x[0]
 export function convexDistance(a: ArrayLike<number>, b: ArrayLike<number>, tol = 1e-10): number {
   let d: V = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   if (dot(d, d) === 0) d = [1, 0, 0];
-  let s: V[] = [sub(support(a, scale(d, -1)), support(b, d))], dist = Infinity;
+  let s: V[] = [sub(support(a, neg(d)), support(b, d))], dist = Infinity;
   for (let it = 0; it < 64; it++) {
     const c = closest(s), p = c.p, pp = Math.sqrt(dot(p, p));
     s = c.s;
     if (pp <= tol || s.length === 4) return 0;
     // (The support of the difference against p: no point of it nearer the origin along p → p is the closest.)
-    const w = sub(support(a, scale(p, -1)), support(b, p)), gap = pp - dot(w, p) / pp;
+    const w = sub(support(a, neg(p)), support(b, p)), gap = pp - dot(w, p) / pp;
     dist = Math.min(dist, pp);
     if (gap <= tol * Math.max(1, pp) || inSimplex(s, w)) return pp;
     s = [...s, w];

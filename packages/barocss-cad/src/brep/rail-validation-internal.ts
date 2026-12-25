@@ -4,6 +4,7 @@
 import { BrepError } from './brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import type { Curve, Point } from '../types.js';
+import { clamp } from '../core/vec3.js';
 
 /** Minimum Euclidean distance between 3D segments [p0, p1] and [q0, q1], plus closest midpoint witness. */
 function segmentSegmentDist3D(
@@ -161,7 +162,7 @@ export function assertNoSelfIntersectingRailPoints(
     }
   }
 
-  const hitTol = Math.min(1e-2, Math.max(1e-5, 1e-6 * totalLen));
+  const hitTol = clamp(1e-6 * totalLen, 1e-5, 1e-2);
   const minArcSep = 4 * hitTol;
 
   // Skip immediate neighbors (and wraparound end-to-start pair when closed)

@@ -1,10 +1,10 @@
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
-import { buildBrep, checkBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { curveDomain, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, surfaceEvaluator } from '../core/math.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, neg, triCross } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
@@ -53,6 +53,7 @@ import { stepRefuse, type StepEntity } from './step-parse-internal.js';
 import { periodicCoords, periodicGapsOf, resolveCircularGap, trySplitPeriodicFace } from './step-periodic-internal.js';
 import { parseStepSolidEntities } from './step-solids-parse-internal.js';
 import { renumbered } from './step-tessellated-internal.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface StepPatchSplitProfile {
   readonly maxDegree?: number;
@@ -225,7 +226,7 @@ export function importStepSolidsFromData(
       const split = splitClosedBipolarSurface(S, tol, `${f.id}_bp`);
       if (!split) { stepRefuse(`B_SPLINE_SURFACE face ${f.name ?? f.id} bounded only by VERTEX_LOOPs must close in one direction and collapse to a pole at both ends of the other`); continue; }
       const poleVertex = (p: Point, k: number): string => {
-        const hit = f.bsplinePoles!.find(vid => len(sub(points.get(vid)!, p)) <= tol * 10);
+        const hit = f.bsplinePoles!.find(vid => dist(points.get(vid)!, p) <= tol * 10);
         if (hit) return hit;
         const vid = `${f.id}_pole${k}`;
         points.set(vid, p);
@@ -312,7 +313,7 @@ export function importStepSolidsFromData(
           : nv > profile.maxPolesPerDirection && nu <= profile.maxPolesPerDirection
             ? (S.degreeV + 1 < nv ? ['v'] : ['u'])
             : nu >= nv ? ['u', 'v'] : ['v', 'u'];
-      const grid = surfaceSeedGrid(S, Math.min(48, Math.max(24, Math.max(nu, nv))));
+      const grid = surfaceSeedGrid(S, clamp(Math.max(nu, nv), 24, 48));
       const uvCache = new Map<string, readonly [number, number]>();
       const uvOfPoint = (pt: Point): readonly [number, number] => {
         const key = `${pt[0]},${pt[1]},${pt[2]}`;
@@ -466,8 +467,8 @@ export function importStepSolidsFromData(
       const cutEdgeId = `${id}_ps${fresh++}`;
       const isoCurve = surfaceIsoCurveExact(S, axis, cut, `${cutEdgeId}_iso`);
       const [wMin, wMax] = curveDomain(isoCurve);
-      const w1 = Math.max(wMin, Math.min(wMax, uvOfPoint(points.get(P1)!)[otherIdx]));
-      const w2 = Math.max(wMin, Math.min(wMax, uvOfPoint(points.get(P2)!)[otherIdx]));
+      const w1 = clamp(uvOfPoint(points.get(P1)!)[otherIdx], wMin, wMax);
+      const w2 = clamp(uvOfPoint(points.get(P2)!)[otherIdx], wMin, wMax);
       if (!(Math.abs(w2 - w1) > 1e-12 * (wMax - wMin))) {
         stepRefuse(`surface ${cur.name ?? cur.id} cut along ${axis}=${cut} produced a degenerate isoparametric edge`);
       }
@@ -592,7 +593,7 @@ export function importStepSolidsFromData(
         if (av > maxAbs) maxAbs = av;
       }
       const pad = 1 + 0.01 * maxAbs, u0 = uMin - pad, u1 = uMax + pad, v0 = vMin - pad, v1 = vMax + pad;
-      const at = (u: number, v: number): Point => add(p.o, add(scale(p.x, u), scale(p.y, v)));
+      const at = (u: number, v: number): Point => add(p.o, addScaled(scale(p.x, u), p.y, v));
       surface = { kind: 'surface', id: sid, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
     } else {
       // Angles: the smallest arc holding every boundary point (by the widest gap between them).
@@ -612,7 +613,7 @@ export function importStepSolidsFromData(
         const vGaps = periodicGapsOf(vWrapped, natRings?.map(r => r.map(q => q[1])));
         let vPick = vGaps[0];
         if (vGaps.length > 1 && vGaps[0].size - vGaps[1].size < 1e-6) {
-          const avgSin = pts.reduce((acc, pt) => acc + dot(sub(pt, effective.o), effective.z), 0);
+          const avgSin = pts.reduce((acc, pt) => acc + dotSub(pt, effective.o, effective.z), 0);
           const mid0 = vGaps[0].start + (TAU - vGaps[0].size) / 2;
           const mid1 = vGaps[1].start + (TAU - vGaps[1].size) / 2;
           if (Math.sin(mid1) * avgSin > Math.sin(mid0) * avgSin) vPick = vGaps[1];
@@ -656,7 +657,7 @@ export function importStepSolidsFromData(
         for (const ring of loopPoints(f)) {
           const origin = ring[0]; if (!origin) continue;
           // A closed ring has the same vector area in this local frame, without world-coordinate cancellation.
-          for (let i = 0; i < ring.length; i++) area = add(area, scale(cross(sub(ring[i], origin), sub(ring[(i + 1) % ring.length], origin)), 0.5));
+          for (let i = 0; i < ring.length; i++) area = addScaled(area, triCross(origin, ring[i], ring[(i + 1) % ring.length]), 0.5);
         }
         const score = (g: { size: number; start: number }) => { const mid = g.start + (TAU - g.size) / 2, vm = (vlo + vhi) / 2, probe = revolutionPatch(an, mid - 1e-3, mid + 1e-3, vm - 1e-3, vm + 1e-3, 'probe'), P = probe.controlPoints[1][Math.floor(probe.controlPoints[1].length / 2)] as Point; return dot(area, naturalNormal(sd, P)) * (f.same ? 1 : -1); };
         if (score(gaps[1]) > score(gaps[0])) pick = gaps[1];
@@ -703,16 +704,16 @@ export function importStepSolidsFromData(
     const out: 1 | -1 = outwardPositive ? 1 : -1;
     if (sd.kind === 'plane') {
       const origin = (surface.controlPoints[0]?.[0] as Point | undefined) ?? sd.f.o;
-      return analyticPlane(origin, outwardPositive ? sd.f.z : scale(sd.f.z, -1), sd.f.x, outwardPositive ? sd.f.y : scale(sd.f.y, -1));
+      return analyticPlane(origin, outwardPositive ? sd.f.z : neg(sd.f.z), sd.f.x, outwardPositive ? sd.f.y : neg(sd.f.y));
     }
     if (sd.kind === 'cylinder' && sd.r > 0) return analyticCylinder(sd.f.o, sd.f.z, sd.r, out);
     if (sd.kind === 'cone' && Number.isFinite(sd.tan) && Math.abs(sd.tan) > 1e-12) {
       const halfAngle = Math.atan(Math.abs(sd.tan));
       if (halfAngle > 0 && halfAngle < Math.PI / 2) {
-        if (sd.r >= 0) return analyticCone(sd.f.o, sd.tan >= 0 ? sd.f.z : scale(sd.f.z, -1), sd.r, halfAngle, out);
+        if (sd.r >= 0) return analyticCone(sd.f.o, sd.tan >= 0 ? sd.f.z : neg(sd.f.z), sd.r, halfAngle, out);
         const hApex = -sd.r / sd.tan;
         if (Number.isFinite(hApex)) {
-          return analyticCone(add(sd.f.o, scale(sd.f.z, hApex)), sd.tan >= 0 ? sd.f.z : scale(sd.f.z, -1), 0, halfAngle, out);
+          return analyticCone(addScaled(sd.f.o, sd.f.z, hApex), sd.tan >= 0 ? sd.f.z : neg(sd.f.z), 0, halfAngle, out);
         }
       }
     }
@@ -740,7 +741,7 @@ export function importStepSolidsFromData(
   });
   // Offsets get bounded analytic or curvature/closest-point binding preflight; legacy import families are unchanged.
   if (offsetDefinitions.size) {
-  const offsetEdges = new Map(brep.edges.map(e => [e.id, e])), byLoop = new Map(brep.loops.map(l => [l.id, l])), byCoedge = new Map(brep.coedges.map(c => [c.id, c]));
+  const offsetEdges = indexById(brep.edges), byLoop = indexById(brep.loops), byCoedge = indexById(brep.coedges);
   for (const face of brep.faces) {
     const support = face.surface.kind === 'surface' ? offsetPatches.get(face.surface) : undefined;
     const nurbsMeta = face.surface.kind === 'surface' ? nurbsOffsetPatches.get(face.surface) : undefined;
@@ -805,10 +806,10 @@ export function importStepSolidsFromData(
       || (sd.kind === 'bspline' && Math.min(sd.s.degreeU, sd.s.degreeV) === 1 && Math.max(sd.s.degreeU, sd.s.degreeV) === 2)))
       .map(shell => ({ id: `${body.id}/${shell.id}`, ref: shell.ref })) : []);
   if (checkedClosedShells.length) {
-    const facesById = new Map(brep.faces.map(face => [face.id, face]));
-    const loopsById = new Map(brep.loops.map(loop => [loop.id, loop]));
-    const usesById = new Map(brep.coedges.map(use => [use.id, use]));
-    const shellsById = new Map(brep.shells.map(shell => [shell.id, shell]));
+    const facesById = indexById(brep.faces);
+    const loopsById = indexById(brep.loops);
+    const usesById = indexById(brep.coedges);
+    const shellsById = indexById(brep.shells);
     for (const { id: shellId, ref } of checkedClosedShells) {
       const useCounts = new Map<string, number>();
       throwIfCancelled();
@@ -830,7 +831,7 @@ export function importStepSolidsFromData(
     }) : []));
   verifyStepCavityShells(brep, cavityShells);
   // Unnamed edges are named by their two faces (as edges of any body), numbered where that repeats.
-  const faceName = new Map(brep.faces.map(f => [f.id, f.name ?? f.id])), loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+  const faceName = new Map(brep.faces.map(f => [f.id, f.name ?? f.id])), loopFace = indexFieldById(brep.loops, 'face');
   const byEdge = new Map<string, string[]>(); for (const c of brep.coedges) byEdge.set(c.edge, [...(byEdge.get(c.edge) ?? []), faceName.get(loopFace.get(c.loop)!)!]);
   const base = (eid: string) => [...new Set(byEdge.get(eid))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
   for (const e of brep.edges) if (!e.name) count.set(base(e.id), (count.get(base(e.id)) ?? 0) + 1);

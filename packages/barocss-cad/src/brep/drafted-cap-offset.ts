@@ -1,10 +1,11 @@
 import { faceGeometry } from './analytic-boolean.js';
 import { BrepError, checkBrep, type Brep, type BrepFace, type BrepVertex } from './brep-core.js';
-import { dot, len, scale, sub } from '../core/vec3.js';
+import { dot, len, sub, dist, dotSub, neg } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
 import { capSurface } from './profile-loop-core.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type Axis = 0 | 1;
 type End = 0 | 1;
@@ -92,10 +93,10 @@ function admittedTaper(brep: Brep, profile: 'taper' | 'box' = 'taper'): Taper | 
       || !XY_AXES.every(axis => widths(base, axis) > linear && ENDS.every(end => base.ranges[axis][end] === top.ranges[axis][end]))) return undefined;
   } else if (!XY_AXES.some(axis => Math.abs(widths(base, axis) - widths(top, axis)) > roundoff)) return undefined;
 
-  const point = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
-  const edgeById = new Map(edges.map(edge => [edge.id, edge]));
-  const coedgeById = new Map(coedges.map(coedge => [coedge.id, coedge]));
-  const loopById = new Map(loops.map(loop => [loop.id, loop]));
+  const point = indexFieldById(vertices, 'point');
+  const edgeById = indexById(edges);
+  const coedgeById = indexById(coedges);
+  const loopById = indexById(loops);
   const pairs = new Set<string>();
   for (const edge of edges) {
     const [a, b] = edge.vertices.map(id => point.get(id));
@@ -271,7 +272,7 @@ function offsetCap(brep: Brep, cap: DraftedCap, distance: number): Brep {
     const point: Point = [far.ranges[0][endOf(selected, p, 0)], far.ranges[1][endOf(selected, p, 1)], z];
     return { ...vertex, point };
   });
-  const point = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
+  const point = indexFieldById(vertices, 'point');
   const edges = brep.edges.map(edge => {
     const [a, b] = edge.vertices.map(id => point.get(id)!);
     if (a[2] === fixed.z && b[2] === fixed.z) return edge;
@@ -614,7 +615,7 @@ function replacementPlane({ axis, end }: FaceRole, plane: ReplacementPlane): Pla
     return replacementFailure('GEOMETRY', `the reference plane is too close to perpendicular to the selected ${axis === 2 ? 'cap' : 'wall'}.`);
   // Material is on the original side of the selected axis, even for a steeply tilted plane.
   const outward = end === 0 ? -1 : 1;
-  return { kind: 'plane', o: plane.origin, n: n[axis] * outward > 0 ? n : scale(n, -1) };
+  return { kind: 'plane', o: plane.origin, n: n[axis] * outward > 0 ? n : neg(n) };
 }
 
 function liftToPlane(point: Point, axis: FaceRole['axis'], { o, n }: Plane): Point {
@@ -719,7 +720,7 @@ function buildDraftedCapReplacement(brep: Brep, cap: DraftedCap, plane: Replacem
   const linear = linearToleranceMM(replacementExtent(brep, lifted.map(({ point }) => point), wanted));
   for (const { point, travel, fixedCorner, xWall, yWall } of lifted) {
     const roundoff = roundoffAt([point, fixedCorner, wanted.o]);
-    if (travel <= linear || dot(sub(fixedCorner, wanted.o), wanted.n) >= -roundoff)
+    if (travel <= linear || dotSub(fixedCorner, wanted.o, wanted.n) >= -roundoff)
       return replacementFailure('GEOMETRY', 'the replacement would reach or cross the opposite cap at one corner.');
     // All four rails meet the cap before either opposed pair of side supports can cross.
     for (const wall of walls) {
@@ -729,9 +730,9 @@ function buildDraftedCapReplacement(brep: Brep, cap: DraftedCap, plane: Replacem
     }
   }
   requireReplacementTilt(lifted.map(({ point }) => point[2]), linear, 'cap');
-  const points = new Map(brep.vertices.map(vertex => [vertex.id, vertex.point]));
+  const points = indexFieldById(brep.vertices, 'point');
   for (const { vertex, point } of lifted) points.set(vertex.id, point);
-  if (brep.edges.some(({ vertices: [a, b] }) => len(sub(points.get(a)!, points.get(b)!)) <= linear))
+  if (brep.edges.some(({ vertices: [a, b] }) => dist(points.get(a)!, points.get(b)!) <= linear))
     return replacementFailure('GEOMETRY', 'the replacement would collapse an edge.');
   return rebuildReplacementTrim(brep, cap, cap.named, 2, wanted, lifted);
 }
@@ -752,10 +753,10 @@ function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis
     return { ...edge, curve: { ...edge.curve, controlPoints: [a ?? edge.curve.controlPoints[0], b ?? edge.curve.controlPoints[1]] } };
   });
 
-  const point = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
-  const edgeById = new Map(edges.map(edge => [edge.id, edge]));
-  const uses = new Map(brep.coedges.map(use => [use.id, use]));
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
+  const point = indexFieldById(vertices, 'point');
+  const edgeById = indexById(edges);
+  const uses = indexById(brep.coedges);
+  const loops = indexById(brep.loops);
   const charts = new Map<string, NonNullable<ReturnType<typeof affineChart>>>(), changedLoops = new Set<string>();
   const faces = brep.faces.map(current => {
     const loop = loops.get(current.loops[0])!;
@@ -773,9 +774,9 @@ function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis
       // Holding the other two coordinates fixed makes the lift of a parallelogram affine.
       const chart = current === face ? affineChart({ ...surface, controlPoints: surface.controlPoints.map(row => row.map(p => liftToPlane(p, axis, wanted))) }, sense) : original;
       const fitted = chart && coverAffineTrim(chart, sense, corners, roundoffAt([...corners, support.o]));
-      if (!fitted || len(sub(fitted.normal, support.n)) > 128 * Number.EPSILON) return undefined;
+      if (!fitted || dist(fitted.normal, support.n) > 128 * Number.EPSILON) return undefined;
       const points = [...fitted.surface.controlPoints.flat(), ...corners], roundoff = roundoffAt([...points, support.o]);
-      if (points.some(p => Math.abs(dot(sub(p, support.o), support.n)) > roundoff)) return undefined;
+      if (points.some(p => Math.abs(dotSub(p, support.o, support.n)) > roundoff)) return undefined;
       return { chart: fitted, sense };
     }
     let fitted = current.surface.kind === 'surface' ? fit(current.surface, current.sense) : undefined;

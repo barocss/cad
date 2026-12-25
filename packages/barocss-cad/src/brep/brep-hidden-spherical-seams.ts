@@ -1,8 +1,9 @@
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, dir3, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import { circularChainInterval } from './brep-hidden-circular-chain.js';
 import { circleOf } from './brep-tessellate.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Circle = NonNullable<ReturnType<typeof circleOf>>;
 const ROUND = 256 * Number.EPSILON;
@@ -28,13 +29,13 @@ function sphereOf(surface: Surface, limit: number) {
   const centre = scale(add(rows[0][equator], rows[4][equator]), .5);
   const axial = sub(rows[0][tip], centre), radius = len(axial);
   if (!(radius > 0 && limit < radius * 1e-9)) return;
-  const pole = unit(axial), start = unit(sub(rows[0][equator], centre)), mid = unit(sub(rows[2][equator], centre));
+  const pole = unit(axial), start = dir3(rows[0][equator], centre), mid = dir3(rows[2][equator], centre);
   if (Math.abs(dot(pole, start)) > ROUND || Math.abs(dot(pole, mid)) > ROUND || Math.abs(dot(start, mid)) > ROUND) return;
-  const directions = [start, add(start, mid), mid, sub(mid, start), scale(start, -1)];
+  const directions = [start, add(start, mid), mid, sub(mid, start), neg(start)];
   const gauge = weights[0][0];
   if (!(gauge > 0) || !rows.every((row, u) => row.every((point, v) => {
     const weight = weights[u][v] / gauge;
-    const expected = add(centre, add(scale(axial, v === equator ? 0 : 1), scale(directions[u], v === tip ? 0 : radius)));
+    const expected = add(centre, addScaled(scale(axial, v === equator ? 0 : 1), directions[u], v === tip ? 0 : radius));
     return Math.abs(weight - HALF_WEIGHTS[u] * QUARTER_WEIGHTS[v]) <= ROUND && dist(point, expected) <= limit;
   }))) return;
   const orientation = Math.sign(dot(cross(pole, mid), start)) * (tip === 0 ? 1 : -1);
@@ -88,8 +89,8 @@ function continuationOf(face: BrepFace, equator: Boundary, centre: Point, pole: 
       return dist(row[end], rim) <= limit && dist(row[1 - end], add(rim, shift)) <= limit;
     });
     if (!matches) continue;
-    const start = unit(sub(rows[0][end], centre)), tangent = unit(sub(rows[2][end], centre));
-    const axis = unit(sub(rows[0][1], rows[0][0])), sign = face.sense === 'forward' ? 1 : -1;
+    const start = dir3(rows[0][end], centre), tangent = dir3(rows[2][end], centre);
+    const axis = dir3(rows[0][1], rows[0][0]), sign = face.sense === 'forward' ? 1 : -1;
     if (sign * dot(cross(tangent, axis), start) > 1 - ROUND)
       return [rowOf(surface, 0, LINE_KNOTS), rowOf(surface, 4, LINE_KNOTS), columnOf(surface, 0), columnOf(surface, 1)];
   }
@@ -99,12 +100,12 @@ function continuationOf(face: BrepFace, equator: Boundary, centre: Point, pole: 
 export function createSphericalSeamBinder(brep: Brep, toward: Point) {
   const [body] = brep.bodies;
   const index = () => ({
-    shells: new Map(brep.shells.map(shell => [shell.id, shell])),
-    faces: new Map(brep.faces.map(face => [face.id, face])),
-    loops: new Map(brep.loops.map(loop => [loop.id, loop])),
-    uses: new Map(brep.coedges.map(use => [use.id, use])),
-    edges: new Map(brep.edges.map(item => [item.id, item])),
-    vertices: new Map(brep.vertices.map(vertex => [vertex.id, vertex])),
+    shells: indexById(brep.shells),
+    faces: indexById(brep.faces),
+    loops: indexById(brep.loops),
+    uses: indexById(brep.coedges),
+    edges: indexById(brep.edges),
+    vertices: indexById(brep.vertices),
   });
   let topology: ReturnType<typeof index> | undefined;
   const loopOf = (face: BrepFace, boundaries: Boundary[], edge: BrepEdge, limit: number) => {
@@ -165,7 +166,7 @@ export function createSphericalSeamBinder(brep: Brep, toward: Point) {
     const view = faceOnCircle(edge.curve, 5, HALF_KNOTS);
     if (!view) return;
     const { circle, limit } = view, support = supportOf(sphere, circle, limit);
-    if (!support || support.orientation !== 1 || len(sub(support.pole, toward)) > ROUND) return;
+    if (!support || support.orientation !== 1 || dist(support.pole, toward) > ROUND) return;
     const equator = columnOf(support.surface, support.equator);
     if (!sameBoundary(edge.curve, equator, limit)) return;
     const cylinderTrim = continuationOf(cylinder, equator, support.centre, support.pole, limit);
@@ -185,7 +186,7 @@ export function sphericalMeridianProbe(chain: Point[], meridians: readonly Circl
   }
   return (s: number): Point => {
     const circle = spans[Math.min(Math.floor(s), spans.length - 1)], radial = sub(at(s), circle.c);
-    const onPlane = add(scale(circle.e1, dot(radial, circle.e1)), scale(circle.e2, dot(radial, circle.e2)));
-    return add(circle.c, scale(unit(onPlane), circle.r));
+    const onPlane = addScaled(scale(circle.e1, dot(radial, circle.e1)), circle.e2, dot(radial, circle.e2));
+    return addScaled(circle.c, unit(onPlane), circle.r);
   };
 }

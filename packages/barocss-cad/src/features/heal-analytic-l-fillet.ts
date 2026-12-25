@@ -4,12 +4,13 @@ import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Axis = 0 | 1 | 2;
 type Plane = { surface: Surface; u: Axis; v: Axis; axis: Axis; at: number };
 type SectionPoint = [number, number];
 const axes = [0, 1, 2] as const;
-const byId = <T extends { readonly id: string }>(items: readonly T[]) => new Map(items.map(item => [item.id, item]));
+const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance;
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 const lineKnots = [0, 0, 1, 1];

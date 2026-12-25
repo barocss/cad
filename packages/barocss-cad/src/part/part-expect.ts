@@ -11,6 +11,8 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point } from '../types.js';
 import type { CadPartErrorCode } from './part-model.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { midpoint3, len, sub, dot, cross } from '../core/vec3.js';
 
 /** What a stored name looked like (cad-model's rematch.ts `Signature`): an edge straight or not, a face planar or not. */
 export interface CadPartNameSignature {
@@ -86,7 +88,7 @@ function alike(a: Sig, b: Sig, edge: boolean): boolean {
   if (a.kind !== b.kind) return false;
   if ((a.radius === undefined) !== (b.radius === undefined) || (a.radius !== undefined && Math.abs(a.radius - b.radius!) > SAME_RADIUS * Math.max(1, a.radius))) return false;
   if (!a.dir || !b.dir) return !a.dir && !b.dir;
-  const c = a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] + a.dir[2] * b.dir[2];
+  const c = dot(a.dir, b.dir);
   return (edge ? Math.abs(c) : c) >= SAME_DIRECTION;
 }
 const dist = (p: readonly number[], q: readonly number[]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
@@ -94,7 +96,7 @@ const fmt = (p: readonly number[]) => `(${p.map(x => +x.toFixed(4)).join(', ')})
 
 /** Each edge name's signature on a body: its pieces joined as the display joins them (straight: the extreme ends; curved: the chain's free ends). */
 export function edgeSignatures(brep: Brep): Map<string, Sig> {
-  const point = new Map(brep.vertices.map(v => [v.id, v.point])), groups = new Map<string, { straight: boolean; ends: Point[] }>();
+  const point = indexFieldById(brep.vertices, 'point'), groups = new Map<string, { straight: boolean; ends: Point[] }>();
   for (const e of brep.edges) {
     if (!e.name) continue;
     const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2, g = groups.get(e.name) ?? { straight, ends: [] };
@@ -105,8 +107,8 @@ export function edgeSignatures(brep: Brep): Map<string, Sig> {
     let a = g.ends[0], b = g.ends[1];
     if (g.straight) { let best = -1; for (let i = 0; i < g.ends.length; i++) for (let j = i + 1; j < g.ends.length; j++) { const d = dist(g.ends[i], g.ends[j]); if (d > best) { best = d; a = g.ends[i]; b = g.ends[j]; } } }
     else if (g.ends.length > 2) { const size = Math.max(1, ...g.ends.map(p => Math.hypot(...p))), free = g.ends.filter(p => g.ends.filter(q => dist(p, q) <= 1e-6 * size).length === 1); if (free.length === 2) [a, b] = free; else b = a; }
-    const d: Point = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = Math.hypot(...d);
-    out.set(name, { kind: g.straight ? 'line' : 'curve', at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], dir: g.straight && l > 0 ? [d[0] / l, d[1] / l, d[2] / l] : null });
+    const d: Point = sub(b, a), l = Math.hypot(...d);
+    out.set(name, { kind: g.straight ? 'line' : 'curve', at: midpoint3(a, b), dir: g.straight && l > 0 ? [d[0] / l, d[1] / l, d[2] / l] : null });
   }
   return out;
 }
@@ -114,19 +116,19 @@ export function edgeSignatures(brep: Brep): Map<string, Sig> {
 /** Each face name's signature on a body: planar or curved, its area centroid and normal over its tessellation, its radius. */
 export function faceSignatures(brep: Brep, nativePlanar = false, logicalFaces?: ReadonlyMap<string, { readonly name: string }>): Map<string, Sig> {
   const groupAreas = new Map<string, number>();
-  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), byId = new Map(brep.faces.map(f => [f.id, f])), P = mesh.positions, out = new Map<string, Sig>();
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), byId = indexById(brep.faces), P = mesh.positions, out = new Map<string, Sig>();
   for (const mf of mesh.faces) {
     const face = byId.get(mf.faceId); if (!face?.name) continue;
     let area = 0; const c = [0, 0, 0], n = [0, 0, 0];
     for (let t = mf.indexOffset; t < mf.indexOffset + mf.indexCount; t += 3) {
       const ia = 3 * mesh.indices[t], ib = 3 * mesh.indices[t + 1], ic = 3 * mesh.indices[t + 2];
       const u = [P[ib] - P[ia], P[ib + 1] - P[ia + 1], P[ib + 2] - P[ia + 2]], v = [P[ic] - P[ia], P[ic + 1] - P[ia + 1], P[ic + 2] - P[ia + 2]];
-      const cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], ar = Math.hypot(cr[0], cr[1], cr[2]) / 2;
+      const cr = cross(u, v), ar = len(cr) / 2;
       area += ar; for (let k = 0; k < 3; k++) { c[k] += (P[ia + k] + P[ib + k] + P[ic + k]) / 3 * ar; n[k] += cr[k]; }
     }
     const draftedPlane = nativePlanar && brep.source.family === 'drafted-extrusion' && mf.kind !== 'planar' && mf.kind !== 'facet' ? draftedWallPlane(face) : undefined;
     const planar = mf.kind === 'planar' || (mf.kind === 'facet' && planeOf(face)) || draftedPlane !== undefined;
-    const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+    const nl = len(n) || 1;
     const radius = planar || mf.kind === 'facet' ? undefined : radiusOf(face);
     const sig: Sig = { kind: planar ? 'plane' : 'curved', at: (area > 0 ? c.map(x => x / area) : [P[3 * mf.vertexOffset], P[3 * mf.vertexOffset + 1], P[3 * mf.vertexOffset + 2]]) as unknown as Point, dir: draftedPlane ?? (planar ? [n[0] / nl, n[1] / nl, n[2] / nl] : null), ...(radius !== undefined ? { radius } : {}) };
     if (logicalFaces) {

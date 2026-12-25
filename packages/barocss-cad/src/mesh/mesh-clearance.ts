@@ -7,6 +7,7 @@
 // distances (Ericson 5.1.5 and 5.1.9). It replaces the studio's box-pruned all-pairs search (RM6) and its vertex-only
 // clearance (A2.2). No allocation per pair.
 import { triangleBvh, type TriangleBvh } from './triangle-bvh.js';
+import { clamp } from '../core/vec3.js';
 
 export interface MeshClearance {
   /** The least distance between the two surfaces, mm (0 when they touch or cross; Infinity when either has no triangle). */
@@ -158,7 +159,7 @@ function cornerTriangle2(px: number, py: number, pz: number, T: Float64Array): n
         const ex = T[i1] - T[i0], ey = T[i1 + 1] - T[i0 + 1], ez = T[i1 + 2] - T[i0 + 2];
         const len2 = ex * ex + ey * ey + ez * ez;
         const t = len2 > 1e-30
-          ? Math.min(1, Math.max(0, ((px - T[i0]) * ex + (py - T[i0 + 1]) * ey + (pz - T[i0 + 2]) * ez) / len2))
+          ? clamp(((px - T[i0]) * ex + (py - T[i0 + 1]) * ey + (pz - T[i0 + 2]) * ez) / len2, 0, 1)
           : 0;
         const qx = T[i0] + ex * t, qy = T[i0 + 1] + ey * t, qz = T[i0 + 2] + ez * t;
         const dd = (px - qx) * (px - qx) + (py - qy) * (py - qy) + (pz - qz) * (pz - qz);
@@ -180,15 +181,15 @@ function segmentSegment2(a: Float64Array, i: number, j: number, b: Float64Array,
   const A = d1x * d1x + d1y * d1y + d1z * d1z, E = d2x * d2x + d2y * d2y + d2z * d2z, F = d2x * rx + d2y * ry + d2z * rz;
   let s: number, t: number;
   if (A <= 1e-18 && E <= 1e-18) { s = 0; t = 0; }
-  else if (A <= 1e-18) { s = 0; t = Math.min(1, Math.max(0, F / E)); }
+  else if (A <= 1e-18) { s = 0; t = clamp(F / E, 0, 1); }
   else {
     const C = d1x * rx + d1y * ry + d1z * rz;
-    if (E <= 1e-18) { t = 0; s = Math.min(1, Math.max(0, -C / A)); }
+    if (E <= 1e-18) { t = 0; s = clamp(-C / A, 0, 1); }
     else {
       const Bd = d1x * d2x + d1y * d2y + d1z * d2z, den = A * E - Bd * Bd;
-      s = den > 1e-18 ? Math.min(1, Math.max(0, (Bd * F - C * E) / den)) : 0;
+      s = den > 1e-18 ? clamp((Bd * F - C * E) / den, 0, 1) : 0;
       t = (Bd * s + F) / E;
-      if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -C / A)); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (Bd - C) / A)); }
+      if (t < 0) { t = 0; s = clamp(-C / A, 0, 1); } else if (t > 1) { t = 1; s = clamp((Bd - C) / A, 0, 1); }
     }
   }
   S[0] = p1x + d1x * s; S[1] = p1y + d1y * s; S[2] = p1z + d1z * s; S[3] = p2x + d2x * t; S[4] = p2y + d2y * t; S[5] = p2z + d2z * t;

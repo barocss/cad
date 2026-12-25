@@ -1,8 +1,9 @@
 import type { Brep } from '../brep/brep-core.js';
 import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { curveD1Evaluator } from '../core/derivatives.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 /** Private carrier proof supplied only by the complete convex quarter-Sweep rim reader. */
 export interface QuarterSweepContactProof {
@@ -34,7 +35,7 @@ export function quarterSweepRimPath(
     at: s => {
       const remainder = s % length, angle = (remainder < 0 ? remainder + length : remainder) / proof.radius;
       const c = Math.cos(angle), sn = Math.sin(angle);
-      return { X: add(proof.capCenter, scale(add(scale(u, c), scale(v, sn)), proof.radius)), t: add(scale(u, -sn), scale(v, c)) };
+      return { X: addScaled(proof.capCenter, add(scale(u, c), scale(v, sn)), proof.radius), t: addScaled(scale(u, -sn), v, c) };
     },
   };
 }
@@ -45,12 +46,12 @@ export function quarterSweepContactAt(
 ): { normal: Point; gap: number } | undefined {
   if (owner === proof.capId) return {
     normal: proof.capNormal,
-    gap: Math.abs(dot(sub(point, proof.capPoint), proof.capNormal)),
+    gap: Math.abs(dotSub(point, proof.capPoint, proof.capNormal)),
   };
   if (!proof.wallIds.includes(owner)) return;
-  const offset = sub(point, proof.center), planar = sub(offset, scale(proof.axis, dot(offset, proof.axis))), radial = len(planar);
+  const offset = sub(point, proof.center), planar = subScaled(offset, proof.axis, dot(offset, proof.axis)), radial = len(planar);
   if (!(Number.isFinite(radial) && radial > 0)) return;
-  const tube = sub(offset, scale(planar, proof.majorRadius / radial)), distance = len(tube);
+  const tube = subScaled(offset, planar, proof.majorRadius / radial), distance = len(tube);
   if (!(Number.isFinite(distance) && distance > 0)) return;
   return { normal: scale(tube, 1 / distance), gap: Math.abs(distance - proof.radius) };
 }
@@ -63,7 +64,7 @@ export function quarterSweepContactFit(
   brep: Brep, id: string, proof: QuarterSweepContactProof,
   owners: readonly (readonly [string, string])[],
 ): { contact: number; tangent: number; samples: number } | undefined {
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const edges = indexById(brep.edges);
   const faces = new Map(brep.faces.filter(face => face.surface.kind === 'surface').map(face => [(face.surface as Surface).id, face]));
   let contact = 0, tangent = 0, samples = 0;
   for (let patch = 0; patch < owners.length; patch++) {

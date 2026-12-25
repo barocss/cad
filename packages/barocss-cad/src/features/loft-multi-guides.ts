@@ -15,7 +15,7 @@
 import { BrepError, buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { curveDomain, evalBsplineBasisRow, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, len, scale, solveDenseLinear as solveDenseLinearCore, solveDenseLinearMulti, sub } from '../core/vec3.js';
+import { scale, solveDenseLinear as solveDenseLinearCore, solveDenseLinearMulti, dist, addScaled } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftCommonFrame, loftFrameLocal, placeLoftInFrame } from './loft-common-frame.js';
@@ -228,7 +228,7 @@ function closestUOnSection(sampler: ClosedSectionSampler, target: Point): { u: n
   let bestD = Infinity;
   for (let i = 0; i < N; i++) {
     const u = i / N;
-    const d = len(sub(sampler.evalAt(u), target));
+    const d = dist(sampler.evalAt(u), target);
     if (d < bestD) { bestD = d; bestU = u; }
   }
   let lo = bestU - 1 / N;
@@ -237,13 +237,13 @@ function closestUOnSection(sampler: ClosedSectionSampler, target: Point): { u: n
   for (let it = 0; it < 48; it++) {
     const m1 = hi - phi * (hi - lo);
     const m2 = lo + phi * (hi - lo);
-    const d1 = len(sub(sampler.evalAt(m1), target));
-    const d2 = len(sub(sampler.evalAt(m2), target));
+    const d1 = dist(sampler.evalAt(m1), target);
+    const d2 = dist(sampler.evalAt(m2), target);
     if (d1 < d2) hi = m2;
     else lo = m1;
   }
   const u = (((0.5 * (lo + hi)) % 1) + 1) % 1;
-  return { u, dist: len(sub(sampler.evalAt(u), target)) };
+  return { u, dist: dist(sampler.evalAt(u), target) };
 }
 
 /** Solve `evaluateCurve(curve, t)[2] = targetZ` for a strictly z-monotone guide curve. */
@@ -288,7 +288,7 @@ function boehmInsertOnce(knots: readonly number[], poles: readonly Point[], u: n
     } else {
       const denom = knots[i + p] - knots[i];
       const alpha = denom > 1e-15 ? (u - knots[i]) / denom : 0;
-      nextPoles.push(add(scale(poles[i - 1], 1 - alpha), scale(poles[i], alpha)));
+      nextPoles.push(addScaled(scale(poles[i - 1], 1 - alpha), poles[i], alpha));
     }
   }
   return { knots: nextKnots, poles: nextPoles };
@@ -626,7 +626,7 @@ export function multiGuideLoftSolid(input: LoftInput): { brep: Brep; mass: (dens
     if (secPts.length === 2) {
       const p0 = secPts[0];
       const p1 = secPts[1];
-      return (v: number): Point => add(scale(p0, 1 - v), scale(p1, v));
+      return (v: number): Point => addScaled(scale(p0, 1 - v), p1, v);
     }
     const fitted = fitClampedCubic(secPts, sectionVParams);
     const crv: Curve = {

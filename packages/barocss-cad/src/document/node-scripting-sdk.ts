@@ -1,3 +1,4 @@
+import { indexById } from '../core/kernel-ssot-utils.js';
 // #1579: Open CAD Visual Node-Programming Engine, Bidirectional TypeScript Sync & Sandboxed Plugin SDK
 
 export type PluginCapability = 'read-geometry' | 'emit-features' | 'read-parameters' | 'export-mesh';
@@ -656,7 +657,7 @@ export class CadNodeGraphEngine {
       throw new Error(`Node count ${graph.nodes.length} exceeds sandbox limit (${this.limits.maxNodes})`);
     }
 
-    const byId = new Map(graph.nodes.map(n => [n.id, n]));
+    const byId = indexById(graph.nodes);
     const inDegree = new Map<string, number>();
     const outgoing = new Map<string, CadGraphEdge[]>();
     const incoming = new Map<string, CadGraphEdge[]>();
@@ -759,7 +760,7 @@ export class CadNodeGraphEngine {
  * Deterministically compiles a visual CadNodeGraph into FeatureScript-style TypeScript source.
  */
 export function compileNodeGraphToTypeScript(graph: CadNodeGraph): string {
-  const byId = new Map(graph.nodes.map(n => [n.id, n]));
+  const byId = indexById(graph.nodes);
   const inDegree = new Map<string, number>();
   const outgoing = new Map<string, CadGraphEdge[]>();
   const incoming = new Map<string, CadGraphEdge[]>();

@@ -2,7 +2,7 @@
 // This fits a pcurve; it does not change the canonical edge, carrier or D1 policy.
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, surfaceDomain, validateCurve } from '../core/math.js';
-import { add, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dot, len, scale, sub, dist, addScaled, subScaled } from '../core/vec3.js';
 import { invertOn, sheetOf } from '../blend/rolling-ball.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
@@ -11,7 +11,7 @@ interface Sample { t: number; uv: Point; derivative: Point }
 interface Span { a: Sample; b: Sample }
 class BindingRefusal extends Error {}
 const refuse = (): never => { throw new BindingRefusal(); };
-const distance = (a: Point, b: Point) => len(sub(a, b));
+const distance = (a: Point, b: Point) => dist(a, b);
 const MAX_SPANS = 31; // 2N + 2 poles for the C1 cubic, within the existing 64-pole limit.
 const MAX_CHAIN_RESIDUAL = 5e-8; // Leave margin below the unchanged 1e-7 contact policy.
 
@@ -65,7 +65,7 @@ function composite(spans: Span[]): Curve {
   for (let i = 0; i < spans.length; i++) {
     const { a, b } = spans[i], h = (b.t - a.t) / 3;
     if (i === 0) poles.push(a.uv);
-    poles.push(add(a.uv, scale(a.derivative, h)), sub(b.uv, scale(b.derivative, h)));
+    poles.push(addScaled(a.uv, a.derivative, h), subScaled(b.uv, b.derivative, h));
     if (i === spans.length - 1) poles.push(b.uv);
     else knots.push(b.t, b.t);
   }
@@ -102,7 +102,7 @@ export function fitQuarterSweepTorusPcurve(edge: Curve, surface: Surface, tolera
         q = next;
       }
       const native = carrier.at(...q), derivative = chartDerivative(native.du, native.dv, target.derivative);
-      const chain = add(scale(native.du, derivative[0]), scale(native.dv, derivative[1]));
+      const chain = addScaled(scale(native.du, derivative[0]), native.dv, derivative[1]);
       if (distance(native.point, target.point) > tolerance / 2
         || distance(chain, target.derivative) / speed > MAX_CHAIN_RESIDUAL) refuse();
       const result: Sample = { t, uv: [q[0], q[1], 0], derivative: [derivative[0], derivative[1], 0] };
@@ -128,7 +128,7 @@ export function fitQuarterSweepTorusPcurve(edge: Curve, surface: Surface, tolera
           if (!(speed > 0 && Number.isFinite(speed))) { rejected = true; break; }
           if (!inside(uv.point)) { rejected = true; break; }
           const native = carrier.at(uv.point[0], uv.point[1]);
-          const chain = add(scale(native.du, uv.derivative[0]), scale(native.dv, uv.derivative[1]));
+          const chain = addScaled(scale(native.du, uv.derivative[0]), native.dv, uv.derivative[1]);
           if (distance(native.point, target.point) > tolerance / 2
             || distance(chain, target.derivative) / speed > MAX_CHAIN_RESIDUAL) { rejected = true; break; }
         }

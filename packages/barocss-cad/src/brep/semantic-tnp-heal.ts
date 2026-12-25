@@ -1,4 +1,4 @@
-import { cross, dist, dot, len, sub, unit } from '../core/vec3.js';
+import { cross, dist, dot, len, sub, unit, dotSub, clamp, triCross } from '../core/vec3.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
@@ -316,7 +316,7 @@ function estimateFaceAreaAndCentroid(
       const outer = loopPolys[0].poly;
       const anchor = outer[0];
       for (let i = 1; i < outer.length - 1; i++) {
-        areaMM2 += 0.5 * len(cross(sub(outer[i], anchor), sub(outer[i + 1], anchor)));
+        areaMM2 += 0.5 * len(triCross(anchor, outer[i], outer[i + 1]));
       }
     }
     const bounds = Number.isFinite(minX)
@@ -408,7 +408,7 @@ function estimateFaceAreaAndCentroid(
       const outer = loopPolys[0].poly;
       const anchor = outer[0];
       for (let i = 1; i < outer.length - 1; i++) {
-        areaMM2 += 0.5 * len(cross(sub(outer[i], anchor), sub(outer[i + 1], anchor)));
+        areaMM2 += 0.5 * len(triCross(anchor, outer[i], outer[i + 1]));
       }
     }
   }
@@ -472,7 +472,7 @@ function descriptorAxisOrigin(
     const ax = safeUnitPoint(desc.axis);
     if (!ax) return undefined;
     const baseOrigin = desc.kind === 'torus' ? desc.center : desc.origin;
-    const t = dot(sub(centroid, baseOrigin), ax);
+    const t = dotSub(centroid, baseOrigin, ax);
     return [
       baseOrigin[0] + ax[0] * t,
       baseOrigin[1] + ax[1] * t,
@@ -724,7 +724,7 @@ function edgeNeighborNormalSimilarity(a: readonly Point[], b: readonly Point[], 
   const tiltLimit = Math.max(1, maxTiltDeg);
   const draftLimit = Math.max(tiltLimit + 17, 32);
   const pairAlign = (u: Point, v: Point): number => {
-    const d = Math.max(-1, Math.min(1, dot(u, v)));
+    const d = clamp(dot(u, v), -1, 1);
     const deg = (Math.acos(d) * 180) / Math.PI;
     if (deg <= tiltLimit) return 0.90 + 0.10 * (1 - deg / tiltLimit);
     if (deg <= draftLimit) return 0.90 - 0.22 * ((deg - tiltLimit) / (draftLimit - tiltLimit));
@@ -790,7 +790,7 @@ function scoreSemanticCandidate(
     const rawDot = dot(expected.normalOrAxis, candidate.normalOrAxis);
     // Planes carry signed outward normals; edges & cylinder axes are orientation-invariant on sign.
     const signedAlign = expected.kind === 'face' && expected.surfaceKind === 'plane'
-      ? Math.max(-1, Math.min(1, rawDot))
+      ? clamp(rawDot, -1, 1)
       : Math.min(1, Math.abs(rawDot));
     const angleDeg = (Math.acos(signedAlign) * 180) / Math.PI;
     const tiltLimit = Math.max(1, maxTiltDeg);

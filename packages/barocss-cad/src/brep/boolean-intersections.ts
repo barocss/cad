@@ -4,7 +4,7 @@ import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { type CurveSegment2, type CurveEval2, type XY, regionRings, segmentsApart, boxInto, intersectSegments, paramOf as paramOfCurve, locateInRegion, segAt as segAtAny } from './curved-arrangement.js';
 import { type IntersectionChain, type Patch, intersectPatches, SurfaceIntersectionError, chainCurve } from '../intersect/surface-intersection.js';
 import { booleanTolerancesFromBase, type BooleanTolerances } from '../numeric-policy.js';
-import { add, scale, dot, sub, cross, unit, len } from '../core/vec3.js';
+import { add, scale, dot, sub, cross, unit, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { minOf, maxOf } from '../core/extent.js';
 import { type P3, type GFace, to2XYZInto, to2, TWO_PI, type Curve3, to3, type Cylinder, type Nurbs, type Plane, nurbsParam, to3Extended, type Surf } from './analytic-surface.js';
@@ -201,21 +201,21 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     return insideIntervals(f, params, at, tol, strict);
   }
   if (k.kind === 'line') {
-    at = t => add(k.p, scale(k.d, t)); param = x => dot(sub(x, k.p), k.d) / dot(k.d, k.d);
+    at = t => addScaled(k.p, k.d, t); param = x => dotSub(x, k.p, k.d) / dot(k.d, k.d);
     const a = to2(f, at(k.lo)), b = to2(f, at(k.hi));
     probe = [{ kind: 'line', a, b: f.surf.kind === 'cylinder' ? [a[0], b[1]] : b }];
     params.push(k.lo, k.hi);
   } else {
-    const e2 = cross(k.n, k.e1); at = t => add(k.c, add(scale(k.e1, k.r * Math.cos(t)), scale(e2, k.r * Math.sin(t))));
+    const e2 = cross(k.n, k.e1); at = t => add(k.c, addScaled(scale(k.e1, k.r * Math.cos(t)), e2, k.r * Math.sin(t)));
     param = x => { const d = sub(x, k.c); let t = Math.atan2(dot(d, e2), dot(d, k.e1)); while (t < k.lo) t += TWO_PI; while (t >= k.lo + TWO_PI) t -= TWO_PI; return t; };
     // On a cylinder the probe's halves end a quarter turn either side of the face's centre: a point on
     // the domain's seam (θ = ref ± π) maps to either side of it, and a half starting there could land on
     // the wrong side whole (missing where the circle crosses the face).
     let s0 = k.lo;
-    if (f.surf.kind === 'cylinder') { const c = f.surf; s0 = param(add(k.c, add(scale(c.e1, Math.cos(c.ref)), scale(c.e2, Math.sin(c.ref))))) - Math.PI / 2; }
+    if (f.surf.kind === 'cylinder') { const c = f.surf; s0 = param(add(k.c, addScaled(scale(c.e1, Math.cos(c.ref)), c.e2, Math.sin(c.ref)))) - Math.PI / 2; }
     const norm = (t: number) => { while (t < k.lo) t += TWO_PI; while (t >= k.lo + TWO_PI) t -= TWO_PI; return t; };
-    const arc: Curve3 = { kind: 'arc', c: k.c, n: k.n, r: k.r, u: unit(sub(at(s0), k.c)), sweep: Math.PI };
-    const arc2: Curve3 = { ...arc, u: unit(sub(at(s0 + Math.PI), k.c)) };
+    const arc: Curve3 = { kind: 'arc', c: k.c, n: k.n, r: k.r, u: dir3(at(s0), k.c), sweep: Math.PI };
+    const arc2: Curve3 = { ...arc, u: dir3(at(s0 + Math.PI), k.c) };
     probe = [curve2(f, arc, tol), curve2(f, arc2, tol)];
     // (A cross-section's half that runs past the domain's seam — a line in (U, V) beyond the window — goes on from the
     // window's other side: a face over most of a turn has its edges there too, and the line past the window met none of
@@ -240,7 +240,7 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     for (const ring of rings) {
       const rb = unionBoxOfRing(ring);
       if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
-      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); if (!found.some(q => len(sub(q, y)) <= curveSnapTol)) params.push(param(y)); }
+      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); if (!found.some(q => dist(q, y) <= curveSnapTol)) params.push(param(y)); }
     }
   }
   return insideIntervals(f, params, at, tol, strict);
@@ -264,12 +264,12 @@ function throughPole(k: Extract<Curve3, { kind: 'param' }>, fa: GFace, fb: GFace
     if (f.surf.kind !== 'nurbs') continue;
     for (const pole of f.surf.poles) {
       let best = 0, bd = Infinity;
-      for (let i = 0; i <= 64; i++) { const d = len(sub(k.at(k.t0 + span * i / 64), pole.point)); if (d < bd) { bd = d; best = i; } }
+      for (let i = 0; i <= 64; i++) { const d = dist(k.at(k.t0 + span * i / 64), pole.point); if (d < bd) { bd = d; best = i; } }
       if (best === 0 || best === 64) continue;
       let lo = k.t0 + span * (best - 1) / 64, hi = k.t0 + span * (best + 1) / 64;
-      for (let it = 0; it < 60; it++) { const m1 = hi - (hi - lo) * 0.6180339887, m2 = lo + (hi - lo) * 0.6180339887; if (len(sub(k.at(m1), pole.point)) < len(sub(k.at(m2), pole.point))) hi = m2; else lo = m1; }
+      for (let it = 0; it < 60; it++) { const m1 = hi - (hi - lo) * 0.6180339887, m2 = lo + (hi - lo) * 0.6180339887; if (dist(k.at(m1), pole.point) < dist(k.at(m2), pole.point)) hi = m2; else lo = m1; }
       const t = (lo + hi) / 2;
-      if (len(sub(k.at(t), pole.point)) <= curveSnapTol && len(sub(k.at(t), k.at(k.t0))) > curveSnapTol && len(sub(k.at(t), k.at(k.t1))) > curveSnapTol) return t;
+      if (dist(k.at(t), pole.point) <= curveSnapTol && dist(k.at(t), k.at(k.t0)) > curveSnapTol && dist(k.at(t), k.at(k.t1)) > curveSnapTol) return t;
     }
   }
   return null;
@@ -307,14 +307,14 @@ function toAlongBoundary(
       const N = 32;
       let u0 = 0, d0 = Infinity;
       for (let s = 0; s <= N; s++) {
-        const d = len(sub(pointOf(k, s / N), x));
+        const d = dist(pointOf(k, s / N), x);
         if (d < d0) { d0 = d; u0 = s / N; }
       }
-      if (d0 > maxDist + len(sub(pointOf(k, 1 / N), pointOf(k, 0)))) continue;
+      if (d0 > maxDist + dist(pointOf(k, 1 / N), pointOf(k, 0))) continue;
       let lo = Math.max(0, u0 - 1 / N), hi = Math.min(1, u0 + 1 / N);
       for (let it = 0; it < 48 && hi - lo > 1e-14; it++) {
         const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
-        if (len(sub(pointOf(k, m1), x)) < len(sub(pointOf(k, m2), x))) hi = m2;
+        if (dist(pointOf(k, m1), x) < dist(pointOf(k, m2), x)) hi = m2;
         else lo = m1;
       }
       const q = pointOf(k, 0.5 * (lo + hi));
@@ -333,17 +333,17 @@ function toAlongBoundary(
     const bridgePts: P3[] = [];
     const bridgeUva: XY[] = [];
     const bridgeUvb: XY[] = [];
-    const subSteps = Math.max(4, Math.min(8, Math.ceil(bestD / Math.max(reach * 0.15, tol * 100))));
+    const subSteps = clamp(Math.ceil(bestD / Math.max(reach * 0.15, tol * 100)), 4, 8);
     for (let si = 1; si < subSteps; si++) {
       const f = si / subSteps;
-      let m: P3 = [x[0] + (bestQ[0] - x[0]) * f, x[1] + (bestQ[1] - x[1]) * f, x[2] + (bestQ[2] - x[2]) * f];
+      let m: P3 = lerp(x, bestQ, f);
       let ma = to2(fa, m), mb = to2(fb, m);
       for (let it = 0; it < 12; it++) {
         m = to3(fa, ma);
         mb = to2(fb, m);
         m = to3(fb, mb);
         ma = to2(fa, m);
-        const da = len(sub(to3(fa, ma), m));
+        const da = dist(to3(fa, ma), m);
         if (da <= tol * 0.1) break;
       }
       if (inBox(ma, boxA, tol * 10) && inBox(mb, boxB, tol * 10)) {
@@ -398,13 +398,13 @@ function toPoles(chain: IntersectionChain, fa: GFace, fb: GFace, boxA: readonly 
     const i = end ? points.length - 1 : 0, x = points[i];
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) {
       if (f.surf.kind !== 'nurbs') continue;
-      const pole = f.surf.poles.find(o => len(sub(o.point, x)) > tol && len(sub(o.point, x)) <= reach && offSurface(g, o.point, curveSnapTol) <= tol);
+      const pole = f.surf.poles.find(o => dist(o.point, x) > tol && dist(o.point, x) <= reach && offSurface(g, o.point, curveSnapTol) <= tol);
       if (!pole) continue;
       let k = i;
-      const march = points, behind = (j: number, from: number) => dot(sub(march[j], march[from]), sub(pole.point, march[j])) < 0;
-      const overshootStep = (j: number, from: number) => len(sub(march[j], pole.point)) <= reach
-        && (len(sub(march[from], pole.point)) <= len(sub(march[j], pole.point)) || dot(sub(march[from], pole.point), sub(march[j], pole.point)) <= 0);
-      if (len(sub(x, pole.point)) <= broadPhasePadTol) {
+      const march = points, behind = (j: number, from: number) => dotSub(march[j], march[from], sub(pole.point, march[j])) < 0;
+      const overshootStep = (j: number, from: number) => dist(march[j], pole.point) <= reach
+        && (dist(march[from], pole.point) <= dist(march[j], pole.point) || dotSub(march[from], pole.point, sub(march[j], pole.point)) <= 0);
+      if (dist(x, pole.point) <= broadPhasePadTol) {
         if (end) while (k > 1 && behind(k, k - 1)) k--;
         else while (k < points.length - 2 && behind(k, k + 1)) k++;
       } else {
@@ -454,7 +454,7 @@ export function insideIntervals(f: GFace, params: number[], at: (t: number) => P
     const x = at((a + b) / 2);
     if (locateInRegion(to2(f, x), f.region, tol) === 'out') continue;
     // On a general patch a point off it projects onto its edge: only points on the patch count.
-    if (strict && f.surf.kind === 'nurbs' && len(sub(to3(f, to2(f, x)), x)) > curveSnapTol) continue;
+    if (strict && f.surf.kind === 'nurbs' && dist(to3(f, to2(f, x)), x) > curveSnapTol) continue;
     if (out.length && Math.abs(out[out.length - 1][1] - a) <= 1e-12 * Math.max(1, Math.abs(a))) out[out.length - 1][1] = b; else out.push([a, b]);
   }
   return out;
@@ -477,7 +477,7 @@ function subCurve3(k: Curve3, uLo: number, uHi: number): Curve3 {
   if (k.kind === 'arc') {
     const ang = k.sweep * uLo, ca = Math.cos(ang), sa = Math.sin(ang);
     const v = cross(k.n, k.u);
-    return { ...k, u: add(scale(k.u, ca), scale(v, sa)), sweep: k.sweep * (uHi - uLo) };
+    return { ...k, u: addScaled(scale(k.u, ca), v, sa), sweep: k.sweep * (uHi - uLo) };
   }
   return { ...k, t0: k.t0 + (k.t1 - k.t0) * uLo, t1: k.t0 + (k.t1 - k.t0) * uHi };
 }
@@ -514,7 +514,7 @@ function onSurfaceSpan(k: Curve3, g: GFace, tol: number): [number, number] | nul
     uHi = lo;
   }
   if (!(uHi - uLo > 1e-6)) return null;
-  if (!(len(sub(pointOf(k, uLo), pointOf(k, uHi))) > tol)) return null;
+  if (!(dist(pointOf(k, uLo), pointOf(k, uHi)) > tol)) return null;
   if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, uLo + (uHi - uLo) * u), tol) <= tol)) return null;
   return [uLo, uHi];
 }
@@ -548,13 +548,13 @@ function patchClearOf(n: Nurbs, s: Plane | Cylinder, gap: number): boolean {
   for (const row of W) for (const w of row) if (!(w > 0)) return false;
   if (s.kind === 'plane') {
     let above = 0, below = 0, count = 0;
-    for (const row of P) for (const q of row) { const d = dot(sub(q, s.o), s.n); count++; if (d > gap) above++; else if (d < -gap) below++; else return false; }
+    for (const row of P) for (const q of row) { const d = dotSub(q, s.o, s.n); count++; if (d > gap) above++; else if (d < -gap) below++; else return false; }
     return above === count || below === count;
   }
   // Radial vectors of the control points (off the axis), their mean.
   let inside = true, mx = 0, my = 0, mz = 0; const R: P3[] = [];
   for (const row of P) for (const q of row) {
-    const d = sub(q, s.c), w = sub(d, scale(s.a, dot(d, s.a)));
+    const d = sub(q, s.c), w = subScaled(d, s.a, dot(d, s.a));
     R.push(w); mx += w[0]; my += w[1]; mz += w[2];
     if (!(len(w) < s.r - gap)) inside = false;
   }
@@ -585,10 +585,10 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (finite && k.kind === 'param') {
           let added = false, clipped = false;
           for (const [a, b] of finite.ranges) {
-            const lo = Math.max(Math.min(k.t0, k.t1), a), hi = Math.min(Math.max(k.t0, k.t1), b);
+            const lo = clamp(k.t1, a, k.t0), hi = Math.min(Math.max(k.t0, k.t1), b);
             if (!(hi > lo)) continue;
             const piece = { ...k, t0: k.t1 > k.t0 ? lo : hi, t1: k.t1 > k.t0 ? hi : lo };
-            if (len(sub(startOf(piece), endOf(piece))) <= tol) continue;
+            if (dist(startOf(piece), endOf(piece)) <= tol) continue;
             g.cuts.push(curve2(g, piece, tol)); added = true;
             clipped ||= lo > Math.min(k.t0, k.t1) || hi < Math.max(k.t0, k.t1);
           }
@@ -631,19 +631,19 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   const lineCuts = (p: P3, d: P3) => {
     const ia = intervals(fa, { kind: 'line', p, d, lo: -span, hi: span }, tol); if (!ia.length) return;
     for (const [lo, hi] of overlaps(ia, intervals(fb, { kind: 'line', p, d, lo: -span, hi: span }, tol)))
-      if ((hi - lo) * len(d) > tol) addCut({ kind: 'line', p: add(p, scale(d, lo)), q: add(p, scale(d, hi)) });
+      if ((hi - lo) * len(d) > tol) addCut({ kind: 'line', p: addScaled(p, d, lo), q: addScaled(p, d, hi) });
   };
   const circleCuts = (c: P3, n: P3, e1: P3, r: number, lo: number) => {
     const k = { kind: 'circle' as const, c, n, e1, r, lo }, ia = intervals(fa, k, tol); if (!ia.length) return;
     for (const [a, b] of overlaps(ia, intervals(fb, k, tol))) if ((b - a) * r > tol) {
-      const e2 = cross(n, e1), u = unit(add(scale(e1, Math.cos(a)), scale(e2, Math.sin(a))));
+      const e2 = cross(n, e1), u = unit(addScaled(scale(e1, Math.cos(a)), e2, Math.sin(a)));
       addCut({ kind: 'arc', c, n, r, u, sweep: b - a });
     }
   };
   const paramCuts = (at: (t: number) => P3, lo: number, hi: number, march = false) => {
     const ia = intervals(fa, { kind: 'param', at, lo, hi }, tol); if (!ia.length) return;
     for (const [a, b] of overlaps(ia, intervals(fb, { kind: 'param', at, lo, hi }, tol)))
-      if (len(sub(at(b), at(a))) > tol || b - a > 1e-6 * (hi - lo)) {
+      if (dist(at(b), at(a)) > tol || b - a > 1e-6 * (hi - lo)) {
         if (march && A.kind === 'nurbs' && B.kind === 'nurbs') {
           fa.tracedGeneralPair = true;
           fb.tracedGeneralPair = true;
@@ -668,9 +668,9 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const lo: XY = [minX - mx, minY - my], hi: XY = [maxX + mx, maxY + my], s = f.surf;
       // A patch ends at its domain: the march stops exactly there (its boundary is the face's edge).
       if (s.kind === 'nurbs') { const u0 = s.U[0] * s.ku, u1 = s.U[1] * s.ku, v0 = s.V[0] * s.kv, v1 = s.V[1] * s.kv;
-        lo[0] = Math.max(lo[0], Math.min(u0, u1)); hi[0] = Math.min(hi[0], Math.max(u0, u1)); lo[1] = Math.max(lo[1], Math.min(v0, v1)); hi[1] = Math.min(hi[1], Math.max(v0, v1)); }
+        lo[0] = clamp(u1, lo[0], u0); hi[0] = Math.min(hi[0], Math.max(u0, u1)); lo[1] = clamp(v1, lo[1], v0); hi[1] = Math.min(hi[1], Math.max(v0, v1)); }
       const made: [XY, XY] = [lo, hi]; marchBoxes.set(f, made); return made; };
-    const diag = Math.min(len(sub(fa.max, fa.min)), len(sub(fb.max, fb.min)));
+    const diag = Math.min(dist(fa.max, fa.min), dist(fb.max, fb.min));
     // Two general faces on one surface (a torus and its copy turned about its axis, or a sub-patch sitting
     // inside a larger coincident NURBS face) meet everywhere they overlap: each face's boundary, where it
     // runs inside the other face, cuts that face; nothing is marched.
@@ -684,7 +684,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const x = to3(f, [lo[0] + (hi[0] - lo[0]) * (i + 0.5) / 5, lo[1] + (hi[1] - lo[1]) * (j + 0.5) / 5]), q = nurbsParam(g, x);
           const inner = q[0] > g.U[0] + 1e-9 * (g.U[1] - g.U[0]) && q[0] < g.U[1] - 1e-9 * (g.U[1] - g.U[0]) && q[1] > g.V[0] + 1e-9 * (g.V[1] - g.V[0]) && q[1] < g.V[1] - 1e-9 * (g.V[1] - g.V[0]);
           if (!inner) continue;
-          if (len(sub(g.ev(q[0], q[1]), x)) > tol) return { status: -1, spread2d: false };
+          if (dist(g.ev(q[0], q[1]), x) > tol) return { status: -1, spread2d: false };
           hits.push(x);
         }
         let spread2d = false;
@@ -723,7 +723,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const k = exactly(rawK, tol);
       if (AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) { g.cuts.push(curve2(g, k, tol)); along.push(k); }
     }
-    const alongWithin = (x: P3, r: number) => along.some(k => onCurve(k, x, r) !== null || len(sub(x, startOf(k))) <= r || len(sub(x, endOf(k))) <= r);
+    const alongWithin = (x: P3, r: number) => along.some(k => onCurve(k, x, r) !== null || dist(x, startOf(k)) <= r || dist(x, endOf(k)) <= r);
     const onAlong = (x: P3) => alongWithin(x, curveSnapTol);
     const patchOf = (f: GFace): Patch => {
       let p = marchPatches.get(f);
@@ -791,7 +791,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
               const ptMin = pointOf(rawK, 0.5 * (lo + hi));
               if (offSurface(fa, ptMin, marchTol) <= marchTol && offSurface(fb, ptMin, marchTol) <= marchTol) {
                 if (along.length && alongWithin(ptMin, curveSnapTol)) continue;
-                if (!grazeSeeds.some(q => len(sub(q, ptMin)) <= marchTol)) grazeSeeds.push(ptMin);
+                if (!grazeSeeds.some(q => dist(q, ptMin) <= marchTol)) grazeSeeds.push(ptMin);
               }
             }
           }
@@ -879,7 +879,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const first = swap ? fb : fa, second = swap ? fa : fb;
       for (const [l, h] of onPatches(at, lo, hi)) {
         const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
-        for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true))) if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut(make(a, b));
+        for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true))) if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut(make(a, b));
       }
     };
     const arcAround = (centre: P3, n: P3, e1: P3, r: number) => {
@@ -935,7 +935,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           for (const [l, h] of onCirclePatches(p0, p1)) {
             if ((l > p0 || h < p1) && subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, l, h, other.min, other.max, tol)) continue;
             for (const [a, b] of intervals(other, { kind: 'param', at, lo: l, hi: h }, tol, true))
-              if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a });
+              if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: dir3(at(a), centre), sweep: b - a });
           }
         }
         return;
@@ -945,7 +945,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       for (const [l, h] of onCirclePatches(0, TWO_PI)) {
         const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
         for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true)))
-          if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a });
+          if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: dir3(at(a), centre), sweep: b - a });
       }
     };
     const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
@@ -961,7 +961,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const carrierLim = Math.max(4 * tol, 1e-5);
       for (const [a, b] of spans) {
         const p0 = pointOf(k, a), p1 = pointOf(k, b), pm = pointOf(k, (a + b) / 2);
-        if (Math.max(len(sub(p1, p0)), len(sub(pm, p0))) <= tol) continue;
+        if (Math.max(dist(p1, p0), dist(pm, p0)) <= tol) continue;
         if (carrierRev && (revCarrierDist(carrierRev, pm) > carrierLim || revCarrierDist(carrierRev, p0) > carrierLim || revCarrierDist(carrierRev, p1) > carrierLim)) continue;
         pushEdgeOn(into, keepWhole && a <= 1e-12 && b >= 1 - 1e-12 ? k : part(k, a, b, p0, p1), useWindow);
       }
@@ -1003,24 +1003,24 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const reach = R.profile.kind === 'line' ? Math.max(R.profile.p[0], R.profile.q[0], tol) : Math.max(R.profile.c[0] + R.profile.r, tol);
       if (Math.sqrt(Math.max(0, 1 - along * along)) * reach <= tol) {
         // Square to the axis: circles where the profile reaches the plane's height.
-        const h0 = dot(sub(P.o, R.c), R.a), pr = R.profile;
+        const h0 = dotSub(P.o, R.c, R.a), pr = R.profile;
         // (A circle where the profile only touches the plane — a fillet's tangent edge — is no cut.)
         const rs = pr.kind === 'line' ? (Math.abs(pr.q[1] - pr.p[1]) < 1e-12 ? [] : [pr.p[0] + (pr.q[0] - pr.p[0]) * (h0 - pr.p[1]) / (pr.q[1] - pr.p[1])])
           : (() => { const dh = h0 - pr.c[1], w = pr.r * pr.r - dh * dh; return w <= 4 * tol * pr.r ? [] : [pr.c[0] - Math.sqrt(w), pr.c[0] + Math.sqrt(w)]; })();
         // A circle along the patch's own edge (its rim in the plane): that edge is the cut.
         if (rs.some(r => atProfileEdge(R, r, h0))) edgesOn(fr, fp);
-        for (const r of rs) if (r > tol && !atProfileEdge(R, r, h0)) circle(add(R.c, scale(R.a, h0)), R.a, r);
+        for (const r of rs) if (r > tol && !atProfileEdge(R, r, h0)) circle(addScaled(R.c, R.a, h0), R.a, r);
         return true;
       }
-      const dAxis = dot(sub(R.c, P.o), P.n);
+      const dAxis = dotSub(R.c, P.o, P.n);
       if (Math.abs(along) <= 1e-9 && Math.abs(dAxis) <= tol) {
         // Through the axis: the profile on the two meridians in the plane.
         const m0 = unit(cross(R.a, P.n)), pr = R.profile;
         // A meridian along a patch's own edge (a seam in the cutting plane) is left to the general path.
-        const edgeAngle = (S: Surf) => { if (S.kind !== 'nurbs' || !S.rev?.patch) return false; const pa = S.rev.patch, th = (m: P3) => Math.atan2(dot(m, S.rev!.e2), dot(m, S.rev!.e1)), near = (x: number, y: number) => Math.abs(((x - y) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) < 1e-9; return [m0, scale(m0, -1)].some(m => near(th(m), pa.th0) || near(th(m), pa.th0 + pa.span)); };
+        const edgeAngle = (S: Surf) => { if (S.kind !== 'nurbs' || !S.rev?.patch) return false; const pa = S.rev.patch, th = (m: P3) => Math.atan2(dot(m, S.rev!.e2), dot(m, S.rev!.e1)), near = (x: number, y: number) => Math.abs(((x - y) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) < 1e-9; return [m0, neg(m0)].some(m => near(th(m), pa.th0) || near(th(m), pa.th0 + pa.span)); };
         if (edgeAngle(A) || edgeAngle(B)) return false;
-        for (const m of [m0, scale(m0, -1)]) {
-          const pt = (rho: number, h: number): P3 => add(R.c, add(scale(R.a, h), scale(m, rho)));
+        for (const m of [m0, neg(m0)]) {
+          const pt = (rho: number, h: number): P3 => add(R.c, addScaled(scale(R.a, h), m, rho));
           if (pr.kind === 'line') { const at = (t: number) => pt(pr.p[0] + (pr.q[0] - pr.p[0]) * t, pr.p[1] + (pr.q[1] - pr.p[1]) * t); piece(at, -0.01, 1.01, (a, b) => ({ kind: 'line', p: at(a), q: at(b) })); }
           else {
             // The arc in the plane: about its centre, CCW about the normal m × a.
@@ -1037,13 +1037,13 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (Math.abs(dh) > 1e-12) {
           const k = (pr.q[0] - pr.p[0]) / dh, rho0 = pr.p[0] - k * pr.p[1], d = dot(P.n, P.o) - dot(P.n, R.c), na = dot(P.n, R.a);
           // Through the apex the plane meets the cone in rulings, not a curve in θ: the general path.
-          if (Math.abs(k) > 1e-12 && Math.abs(dot(sub(add(R.c, scale(R.a, -rho0 / k)), P.o), P.n)) <= curveSnapTol) return false;
+          if (Math.abs(k) > 1e-12 && Math.abs(dotSub(addScaled(R.c, R.a, -rho0 / k), P.o, P.n)) <= curveSnapTol) return false;
           // Parallel to the axis a cylinder's plane meets it in rulings too.
           if (Math.abs(k) <= 1e-12 && Math.abs(na) <= 1e-9) return false;
           const at = (th: number): P3 => {
-            const e = add(scale(R.e1, Math.cos(th)), scale(R.e2, Math.sin(th))), ne = dot(P.n, e), den = na + k * ne;
+            const e = addScaled(scale(R.e1, Math.cos(th)), R.e2, Math.sin(th)), ne = dot(P.n, e), den = na + k * ne;
             if (Math.abs(den) < 1e-12) return [Infinity, Infinity, Infinity];
-            const h = (d - rho0 * ne) / den; return add(R.c, add(scale(R.a, h), scale(e, rho0 + k * h)));
+            const h = (d - rho0 * ne) / den; return add(R.c, addScaled(scale(R.a, h), e, rho0 + k * h));
           };
           const th0 = R.patch.th0, th1 = th0 + R.patch.span;
           const loBound = th0 - 1e-9, hiBound = th1 + 1e-9;
@@ -1058,7 +1058,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
             const breaks: number[] = [loBound, hiBound];
             const addCosRoots = (val: number) => {
               if (!Number.isFinite(val) || Math.abs(val) > 1 + 1e-12) return;
-              const a = Math.acos(Math.max(-1, Math.min(1, val)));
+              const a = Math.acos(clamp(val, -1, 1));
               for (const raw of [alpha + a, alpha - a]) {
                 let t = raw;
                 while (t < loBound) t += TWO_PI;
@@ -1091,7 +1091,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           }
           for (const [l, h] of spans)
             for (const [a, b] of overlaps(intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true), intervals(fb, { kind: 'param', at, lo: l, hi: h }, tol, true)))
-              if (len(sub(at(b), at(a))) > tol) addCut({ kind: 'param', at, t0: a, t1: b, exact: true });
+              if (dist(at(b), at(a)) > tol) addCut({ kind: 'param', at, t0: a, t1: b, exact: true });
           return true;
         }
       }
@@ -1101,10 +1101,10 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         const dMin = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po;
         const dMax = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po;
         if (dMin > tol || dMax < -tol) return true;
-        const C = add(R.c, scale(R.a, R.profile.c[1])), d = dot(sub(C, P.o), P.n), w = R.profile.r ** 2 - d * d;
+        const C = addScaled(R.c, R.a, R.profile.c[1]), d = dotSub(C, P.o, P.n), w = R.profile.r ** 2 - d * d;
         if (w > tol * tol) {
           if (dMin >= -tol || dMax <= tol) edgesOn(fr, fp);
-          else circle(sub(C, scale(P.n, d)), P.n, Math.sqrt(w));
+          else circle(subScaled(C, P.n, d), P.n, Math.sqrt(w));
         }
         return true;
       }
@@ -1121,8 +1121,8 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     if (sphere(RA) && sphere(RB)) {
       const prA = RA!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
       const prB = RB!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
-      const cA = add(RA!.c, scale(RA!.a, prA.c[1]));
-      const cB = add(RB!.c, scale(RB!.a, prB.c[1]));
+      const cA = addScaled(RA!.c, RA!.a, prA.c[1]);
+      const cB = addScaled(RB!.c, RB!.a, prB.c[1]);
       const rA = prA.r, rB = prB.r;
       const diff = sub(cB, cA);
       const d = len(diff);
@@ -1145,7 +1145,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (surfaceTouches && d > tol && (Math.abs(d - (rA + rB)) <= tol || Math.abs(d - Math.abs(rA - rB)) <= tol)) {
           const dir = scale(diff, 1 / d);
           const sgn = d >= rA + rB - tol || rA >= rB ? 1 : -1;
-          const touchPt = add(cA, scale(dir, sgn * rA));
+          const touchPt = addScaled(cA, dir, sgn * rA);
           if (
             offSurface(fa, touchPt, curveSnapTol) <= curveSnapTol
             && offSurface(fb, touchPt, curveSnapTol) <= curveSnapTol
@@ -1161,18 +1161,18 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const x = (d * d + rA * rA - rB * rB) / (2 * d);
       const r2 = rA * rA - x * x;
       if (r2 > tol * tol) {
-        circle(add(cA, scale(dir, x)), dir, Math.sqrt(r2));
+        circle(addScaled(cA, dir, x), dir, Math.sqrt(r2));
       }
       return true;
     }
     if (RA && RB && len(cross(RA.a, RB.a)) <= 1e-12 && len(cross(sub(RB.c, RA.c), RA.a)) <= tol) {
       // Coaxial: circles where the profiles cross (B's profile in A's meridian coordinates).
-      const flip = dot(RA.a, RB.a) < 0 ? -1 : 1, dh = dot(sub(RB.c, RA.c), RA.a), mapB = (p: [number, number]): [number, number] => [p[0], dh + flip * p[1]];
+      const flip = dot(RA.a, RB.a) < 0 ? -1 : 1, dh = dotSub(RB.c, RA.c, RA.a), mapB = (p: [number, number]): [number, number] => [p[0], dh + flip * p[1]];
       const pb = RB.profile.kind === 'line' ? { kind: 'line' as const, p: mapB(RB.profile.p), q: mapB(RB.profile.q) } : { kind: 'arc' as const, c: mapB(RB.profile.c), r: RB.profile.r };
       if (pb.kind === RA.profile.kind && (pb.kind === 'arc' ? Math.hypot(pb.c[0] - (RA.profile as typeof pb).c[0], pb.c[1] - (RA.profile as typeof pb).c[1]) <= tol && Math.abs(pb.r - (RA.profile as typeof pb).r) <= tol : false)) return false;
       const crossings = profileCrossings(RA.profile, pb, tol), edge = ([rho, h]: [number, number]) => atProfileEdge(RA, rho, h) || atProfileEdge(RB, rho, (h - dh) * flip);
       if (crossings.some(edge)) { edgesOn(fa, fb); edgesOn(fb, fa); }
-      for (const c of crossings) if (!edge(c)) circle(add(RA.c, scale(RA.a, c[1])), RA.a, c[0]);
+      for (const c of crossings) if (!edge(c)) circle(addScaled(RA.c, RA.a, c[1]), RA.a, c[0]);
       return true;
     }
     // Exact analytic parallel-axis Cone × Cone / Cone × Cylinder intersection (#4387):
@@ -1180,7 +1180,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // the two intersection branches are exact closed-form curves x(h) = (D² + rA² - rB²)/(2D),
     // y(h) = ±sqrt(rA² - x²) — avoiding SSI marching stall at micro-offsets dx ∈ [1e-4, 1e-2] mm.
     if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) <= 1e-12) {
-      const aAxis = RA.a, diffC = sub(RB.c, RA.c), dh = dot(diffC, aAxis), dPerp = sub(diffC, scale(aAxis, dh)), D = len(dPerp);
+      const aAxis = RA.a, diffC = sub(RB.c, RA.c), dh = dot(diffC, aAxis), dPerp = subScaled(diffC, aAxis, dh), D = len(dPerp);
       if (D > tol) {
         const flip = dot(aAxis, RB.a) < 0 ? -1 : 1;
         const pA = RA.profile, pB = RB.profile;
@@ -1188,7 +1188,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (Math.abs(hA1 - hA0) > 1e-12 && Math.abs(hB1 - hB0) > 1e-12) {
           const kA = (pA.q[0] - pA.p[0]) / (hA1 - hA0), rA0 = pA.p[0] - kA * hA0;
           const kB = (pB.q[0] - pB.p[0]) / (hB1 - hB0), rB0 = pB.p[0] - kB * hB0;
-          const hLo = Math.max(Math.min(hA0, hA1), Math.min(hB0, hB1));
+          const hLo = clamp(hB1, Math.min(hA0, hA1), hB0);
           const hHi = Math.min(Math.max(hA0, hA1), Math.max(hB0, hB1));
           if (hHi <= hLo + tol) return true;
           const y2At = (h: number) => {
@@ -1207,7 +1207,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
                 const ra = rA0 + kA * h, rb = rB0 + kB * h;
                 const x = (D * D + ra * ra - rb * rb) / (2 * D);
                 const y = sgn * Math.sqrt(Math.max(0, ra * ra - x * x));
-                return add(RA.c, add(scale(aAxis, h), add(scale(ux, x), scale(uy, y))));
+                return add(RA.c, add(scale(aAxis, h), addScaled(scale(ux, x), uy, y)));
               };
               piece(at, hLo - padH, hHi + padH, (t0, t1) => ({ kind: 'param', at, t0, t1, exact: true }));
             }
@@ -1225,7 +1225,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const sphRev = A.kind === 'cylinder' ? RB! : RA!;
       const cylSurf = cylFace.surf as Cylinder;
       const sphPr = sphRev.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
-      const sphC = add(sphRev.c, scale(sphRev.a, sphPr.c[1]));
+      const sphC = addScaled(sphRev.c, sphRev.a, sphPr.c[1]);
       const sphR = sphPr.r;
       if (len(cross(sub(sphC, cylSurf.c), cylSurf.a)) <= tol) {
         if (cylSurf.r > sphR + tol) return true;
@@ -1244,14 +1244,14 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         const dh = Math.sqrt(Math.max(0, sphR * sphR - cylSurf.r * cylSurf.r));
         if (dh > tol) {
-          circle(add(sphC, scale(cylSurf.a, dh)), cylSurf.a, cylSurf.r);
-          circle(add(sphC, scale(cylSurf.a, -dh)), cylSurf.a, cylSurf.r);
+          circle(addScaled(sphC, cylSurf.a, dh), cylSurf.a, cylSurf.r);
+          circle(addScaled(sphC, cylSurf.a, -dh), cylSurf.a, cylSurf.r);
           return true;
         }
       } else {
         // Non-coaxial sphere × cylinder: exact closed-form parameterization (including near-tangent Viviani band).
         const ca = cylSurf.a, cr = cylSurf.r;
-        const proj = add(cylSurf.c, scale(ca, dot(sub(sphC, cylSurf.c), ca)));
+        const proj = addScaled(cylSurf.c, ca, dotSub(sphC, cylSurf.c, ca));
         const off = sub(sphC, proj), d = len(off);
         const e1 = scale(off, 1 / d), e2 = cross(ca, e1);
         const dMin = Math.abs(d - cr), dMax = d + cr;
@@ -1277,13 +1277,13 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         let poleNear0Neg = Infinity;
         if (sphFace.surf.kind === 'nurbs') {
           const zRad = Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin));
-          const pPos = add(proj, add(scale(e1, cr), scale(ca, zRad)));
-          const pNeg = add(proj, add(scale(e1, cr), scale(ca, -zRad)));
+          const pPos = add(proj, addScaled(scale(e1, cr), ca, zRad));
+          const pNeg = add(proj, addScaled(scale(e1, cr), ca, -zRad));
           for (let pi = 0; pi < sphFace.surf.poles.length; pi++) {
             const pt = sphFace.surf.poles[pi].point;
-            const d0 = len(sub(pt, pPos));
+            const d0 = dist(pt, pPos);
             if (d0 < poleNear0) poleNear0 = d0;
-            const d1 = len(sub(pt, pNeg));
+            const d1 = dist(pt, pNeg);
             if (d1 < poleNear0Neg) poleNear0Neg = d1;
           }
         }
@@ -1301,7 +1301,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
                 const th = sgnY * (Math.PI - delta);
                 const sHalf = Math.sin(delta / 2);
                 const z = sgnZ * Math.sqrt(Math.max(0, eps + 4 * d * cr * sHalf * sHalf));
-                return add(proj, add(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), scale(ca, z)));
+                return add(proj, addScaled(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), ca, z));
               };
               for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
             }
@@ -1310,12 +1310,12 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         if (Math.abs(dMax - sphR) <= epsTang) {
           // Exact Viviani figure-8 tangency at T = proj − r·e1 (θ = π, z = 0).
-          const touchPt = sub(proj, scale(e1, cr));
+          const touchPt = subScaled(proj, e1, cr);
           if (touched) touched.push(touchPt);
           const vivAt = (phi: number): P3 => {
             const th = 2 * phi;
             const z = twoSqrtDR * Math.cos(phi);
-            return add(proj, add(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), scale(ca, z)));
+            return add(proj, addScaled(add(scale(e1, cr * Math.cos(th)), scale(e2, cr * Math.sin(th))), ca, z));
           };
           emitCurve(vivAt, -Math.PI / 2, 0);
           emitCurve(vivAt, 0, Math.PI / 2);
@@ -1336,7 +1336,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const cosTh = 1 - 2 * sHalf * sHalf;
           const sinTh = 2 * sHalf * cHalf;
           const z = twoSqrtDR * k * cp;
-          return add(proj, add(add(scale(e1, cr * cosTh), scale(e2, cr * sinTh)), scale(ca, z)));
+          return add(proj, addScaled(add(scale(e1, cr * cosTh), scale(e2, cr * sinTh)), ca, z));
         };
         for (const [phiCenter, dir] of [[-halfPi, -1], [-halfPi, 1], [halfPi, -1], [halfPi, 1]] as const) {
           const at = (delta: number): P3 => ptPhi(phiCenter + dir * delta);
@@ -1354,7 +1354,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     const D = cross(A.n, B.n);
     if (len(D) < 1e-12) { if (Math.abs(dot(A.n, sub(B.o, A.o))) <= tol) { same(fb, fa); same(fa, fb); } return; }
     const det = dot(D, D), da = dot(A.n, A.o), db = dot(B.n, B.o);
-    lineCuts(scale(add(scale(cross(B.n, D), da), scale(cross(D, A.n), db)), 1 / det), unit(D));
+    lineCuts(scale(addScaled(scale(cross(B.n, D), da), cross(D, A.n), db), 1 / det), unit(D));
     return;
   }
   if (A.kind === 'cylinder' && B.kind === 'cylinder') {
@@ -1362,7 +1362,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       // Crossing axes: apart, or a quartic. On the smaller cylinder S at angle θ, the points along its
       // axis on the larger cylinder L solve a quadratic in the axial coordinate; when it has two roots
       // for every θ, the curve is two closed branches.
-      const w = cross(A.a, B.a), gap = Math.abs(dot(sub(B.c, A.c), unit(w)));
+      const w = cross(A.a, B.a), gap = Math.abs(dotSub(B.c, A.c, unit(w)));
       if (gap >= A.r + B.r - tol) return;
       const mitreTol = Math.min(
         tol * 1e-2,
@@ -1371,12 +1371,12 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       if (Math.abs(A.r - B.r) <= mitreTol && gap <= mitreTol) {
         // Equal radii, axes meeting at O (two fillets meeting in a mitre): the points equally far from both
         // axes lie on the planes through O normal to a₁ − a₂ and a₁ + a₂ — two ellipses, on either cylinder.
-        const d = sub(B.c, A.c), k = dot(A.a, B.a), sa = (dot(d, A.a) - k * dot(d, B.a)) / (1 - k * k), O = add(A.c, scale(A.a, sa));
+        const d = sub(B.c, A.c), k = dot(A.a, B.a), sa = (dot(d, A.a) - k * dot(d, B.a)) / (1 - k * k), O = addScaled(A.c, A.a, sa);
         const ac0 = A.c[0], ac1 = A.c[1], ac2 = A.c[2];
         const ae1x = A.e1[0], ae1y = A.e1[1], ae1z = A.e1[2];
         const ae2x = A.e2[0], ae2y = A.e2[1], ae2z = A.e2[2];
         const aax = A.a[0], aay = A.a[1], aaz = A.a[2], ar = A.r;
-        for (const n of [unit(sub(A.a, B.a)), unit(add(A.a, B.a))]) {
+        for (const n of [dir3(A.a, B.a), unit(add(A.a, B.a))]) {
           const nx = n[0], ny = n[1], nz = n[2];
           const invAlong = 1 / (nx * aax + ny * aay + nz * aaz);
           const nDotC = (nx * O[0] + ny * O[1] + nz * O[2]) - (nx * ac0 + ny * ac1 + nz * ac2);
@@ -1400,12 +1400,12 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         return;
       }
-      const [S, L] = A.r <= B.r ? [A, B] : [B, A], dPerp = sub(S.a, scale(L.a, dot(S.a, L.a))), qa = dot(dPerp, dPerp);
-      const coeff = (th: number) => { const q = add(sub(S.c, L.c), add(scale(S.e1, S.r * Math.cos(th)), scale(S.e2, S.r * Math.sin(th)))), wp = sub(q, scale(L.a, dot(q, L.a))); return { q, b: dot(wp, dPerp), c: dot(wp, wp) - L.r * L.r }; };
+      const [S, L] = A.r <= B.r ? [A, B] : [B, A], dPerp = subScaled(S.a, L.a, dot(S.a, L.a)), qa = dot(dPerp, dPerp);
+      const coeff = (th: number) => { const q = add(sub(S.c, L.c), addScaled(scale(S.e1, S.r * Math.cos(th)), S.e2, S.r * Math.sin(th))), wp = subScaled(q, L.a, dot(q, L.a)); return { q, b: dot(wp, dPerp), c: dot(wp, wp) - L.r * L.r }; };
       const disc = (th: number) => { const { b, c } = coeff(th); return b * b - qa * c; }, N = 720, margin = 1e-6 * L.r * L.r * qa;
       const ds = Array.from({ length: N }, (_, i) => disc(S.ref - Math.PI + TWO_PI * i / N));
       if (maxOf(ds) < -margin) return;
-      const point = (th: number, sign: number): P3 => { const { q, b, c } = coeff(th), t = (-b + sign * Math.sqrt(Math.max(0, b * b - qa * c))) / qa; return add(add(L.c, q), scale(S.a, t)); };
+      const point = (th: number, sign: number): P3 => { const { q, b, c } = coeff(th), t = (-b + sign * Math.sqrt(Math.max(0, b * b - qa * c))) / qa; return addScaled(add(L.c, q), S.a, t); };
       if (minOf(ds) > margin) {
         // The smaller cylinder passes right through: two closed branches over the whole turn.
         for (const sign of [-1, 1]) paramCuts(th => point(th, sign), S.ref - Math.PI, S.ref + Math.PI);
@@ -1491,7 +1491,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         const sigma = (th: number) => { let k = 0; const t = ((th - (S.ref - Math.PI)) % TWO_PI + TWO_PI) % TWO_PI + S.ref - Math.PI; for (const z of doubles) if (z < t) k++; return k % 2 ? -1 : 1; };
         for (const sign of [-1, 1]) paramCuts(th => {
           const { q, b, c } = coeff(th), t = (-b + sign * sigma(th) * Math.sqrt(Math.max(0, b * b - qa * c))) / qa;
-          return add(add(L.c, q), scale(S.a, t));
+          return addScaled(add(L.c, q), S.a, t);
         }, S.ref - Math.PI, S.ref + Math.PI);
         return;
       }
@@ -1511,7 +1511,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       emitPartialBranches(zeros);
       return;
     }
-    const d = sub(B.c, A.c), dPerp = sub(d, scale(A.a, dot(d, A.a))), D = len(dPerp);
+    const d = sub(B.c, A.c), dPerp = subScaled(d, A.a, dot(d, A.a)), D = len(dPerp);
     if (D <= tol && Math.abs(A.r - B.r) <= tol) { same(fb, fa); same(fa, fb); return; }
     if (D <= tol || D > A.r + B.r + tol || D < Math.abs(A.r - B.r) - tol) return;
     const x = (D * D + A.r * A.r - B.r * B.r) / (2 * D), h = Math.sqrt(Math.max(0, A.r * A.r - x * x)), ux = scale(dPerp, 1 / D), uy = cross(A.a, ux);
@@ -1519,42 +1519,42 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     const tangent = h <= tol || D >= A.r + B.r - tol || internalTangent;
     if (internalTangent && surfaceTouches) {
       const sgn = A.r >= B.r ? 1 : -1;
-      const p0 = add(A.c, scale(ux, sgn * A.r));
+      const p0 = addScaled(A.c, ux, sgn * A.r);
       const ia = intervals(fa, { kind: 'line', p: p0, d: A.a, lo: -span, hi: span }, tol);
       if (ia.length) {
         const ov = overlaps(ia, intervals(fb, { kind: 'line', p: p0, d: A.a, lo: -span, hi: span }, tol));
         for (let oi = 0; oi < ov.length; oi++) {
           const lo = ov[oi][0], hi = ov[oi][1];
           if ((hi - lo) * len(A.a) > tol) {
-            surfaceTouches.push({ x: add(p0, scale(A.a, 0.5 * (lo + hi))), n: scale(ux, sgn) });
+            surfaceTouches.push({ x: addScaled(p0, A.a, 0.5 * (lo + hi)), n: scale(ux, sgn) });
           }
         }
       }
     }
-    for (const sgn of tangent ? [0] : [-1, 1]) lineCuts(add(A.c, add(scale(ux, x), scale(uy, sgn * h))), A.a);
+    for (const sgn of tangent ? [0] : [-1, 1]) lineCuts(add(A.c, addScaled(scale(ux, x), uy, sgn * h)), A.a);
     return;
   }
   const [P, C] = (A.kind === 'plane' ? [A, B] : [B, A]) as [Plane, Cylinder];
-  const along = dot(P.n, C.a), extent = Math.max(len(sub(fa.max, fa.min)), len(sub(fb.max, fb.min)), C.r);
+  const along = dot(P.n, C.a), extent = Math.max(dist(fa.max, fa.min), dist(fb.max, fb.min), C.r);
   // Parallel to the axis to within the tolerance over the faces (a plane turned by rounding meets the
   // cylinder in its rulings, not in an ellipse taller than the model).
   if (Math.abs(along) * extent <= tol) {
-    const n = unit(sub(P.n, scale(C.a, along))), delta = dot(n, sub(C.c, P.o));
+    const n = unit(subScaled(P.n, C.a, along)), delta = dot(n, sub(C.c, P.o));
     if (Math.abs(delta) > C.r + tol) return;
-    const foot = sub(C.c, scale(n, delta)), w = unit(cross(C.a, n)), h = Math.sqrt(Math.max(0, C.r * C.r - delta * delta));
+    const foot = subScaled(C.c, n, delta), w = unit(cross(C.a, n)), h = Math.sqrt(Math.max(0, C.r * C.r - delta * delta));
     if (h <= tol) return;
-    for (const sgn of [-1, 1]) lineCuts(add(foot, scale(w, sgn * h)), C.a);
+    for (const sgn of [-1, 1]) lineCuts(addScaled(foot, w, sgn * h), C.a);
     return;
   }
   // Square to the axis to within the tolerance across the cylinder: a cross-section circle.
   if (Math.sqrt(Math.max(0, 1 - along * along)) * C.r <= tol) {
-    const h0 = (dot(P.n, P.o) - dot(P.n, C.c)) / along, centre = add(C.c, scale(C.a, h0));
+    const h0 = (dot(P.n, P.o) - dot(P.n, C.c)) / along, centre = addScaled(C.c, C.a, h0);
     circleCuts(centre, C.a, C.e1, C.r, C.ref - Math.PI);
     return;
   }
   // A plane at an angle: the ellipse V(θ) = (d − n·(c + r ρ(θ))) / (n·a) over one turn.
   const dP = dot(P.n, P.o);
-  paramCuts(th => { const rho = add(scale(C.e1, Math.cos(th)), scale(C.e2, Math.sin(th))), base = add(C.c, scale(rho, C.r)); return add(base, scale(C.a, (dP - dot(P.n, base)) / along)); }, C.ref - Math.PI, C.ref + Math.PI);
+  paramCuts(th => { const rho = addScaled(scale(C.e1, Math.cos(th)), C.e2, Math.sin(th)), base = addScaled(C.c, rho, C.r); return addScaled(base, C.a, (dP - dot(P.n, base)) / along); }, C.ref - Math.PI, C.ref + Math.PI);
 }
 
 /**
@@ -1569,26 +1569,26 @@ function snapEnds(fa: GFace, fb: GFace, at: (t: number) => P3, t0: number, t1: n
   for (const t of [t0, t1]) {
     const x = at(t); let best: P3 | null = null, bd = reach;
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) for (const ring of regionRings(f.region)) for (const seg of ring) {
-      const c = edgeCrossing(curve3Of(f, seg, tol), g, x, reach, tol), d = c ? len(sub(c, x)) : Infinity;
+      const c = edgeCrossing(curve3Of(f, seg, tol), g, x, reach, tol), d = c ? dist(c, x) : Infinity;
       if (c && d <= bd) { best = c; bd = d; }
     }
     moves.push(best ? sub(best, x) : ZERO3);
   }
   if (moves.every(m => m[0] === 0 && m[1] === 0 && m[2] === 0)) return { kind: 'param', at, t0, t1 };
   const [m0, m1] = moves, w = t1 - t0;
-  return { kind: 'param', at: t => add(at(t), add(scale(m0, (t1 - t) / w), scale(m1, (t - t0) / w))), t0, t1 };
+  return { kind: 'param', at: t => add(at(t), addScaled(scale(m0, (t1 - t) / w), m1, (t - t0) / w)), t0, t1 };
 }
 /** Where the edge k meets g's surface, near x (within r of it, along k); null if it does not, to rounding. */
 function edgeCrossing(k: Curve3, g: GFace, x: P3, r: number, tol: number): P3 | null {
   if (!boxNear(g, x, r)) return null;
   const N = 32; let u0 = 0, d0 = Infinity;
-  for (let i = 0; i <= N; i++) { const d = len(sub(pointOf(k, i / N), x)); if (d < d0) { d0 = d; u0 = i / N; } }
-  if (d0 > r + len(sub(pointOf(k, 1 / N), pointOf(k, 0)))) return null;
+  for (let i = 0; i <= N; i++) { const d = dist(pointOf(k, i / N), x); if (d < d0) { d0 = d; u0 = i / N; } }
+  if (d0 > r + dist(pointOf(k, 1 / N), pointOf(k, 0))) return null;
   let lo = Math.max(0, u0 - 1 / N), hi = Math.min(1, u0 + 1 / N);
-  for (let it = 0; it < 80 && hi - lo > 1e-15; it++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (len(sub(pointOf(k, m1), x)) < len(sub(pointOf(k, m2), x))) hi = m2; else lo = m1; }
+  for (let it = 0; it < 80 && hi - lo > 1e-15; it++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (dist(pointOf(k, m1), x) < dist(pointOf(k, m2), x)) hi = m2; else lo = m1; }
   u0 = (lo + hi) / 2;
-  if (len(sub(pointOf(k, u0), x)) > r) return null;
-  const h = 1e-6, speed = len(sub(pointOf(k, Math.min(1, u0 + h)), pointOf(k, Math.max(0, u0 - h)))) / (Math.min(1, u0 + h) - Math.max(0, u0 - h));
+  if (dist(pointOf(k, u0), x) > r) return null;
+  const h = 1e-6, speed = dist(pointOf(k, Math.min(1, u0 + h)), pointOf(k, Math.max(0, u0 - h))) / (Math.min(1, u0 + h) - Math.max(0, u0 - h));
   if (!(speed > 0)) return null;
   const off = (u: number) => offSurface(g, pointOf(k, u), Infinity);
   lo = Math.max(0, u0 - 2 * r / speed); hi = Math.min(0 + 1, u0 + 2 * r / speed);
@@ -1596,15 +1596,15 @@ function edgeCrossing(k: Curve3, g: GFace, x: P3, r: number, tol: number): P3 | 
   if (off(lo) <= tol && off(hi) <= tol) return null;
   for (let it = 0; it < 100 && hi - lo > 1e-16; it++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (off(m1) < off(m2)) hi = m2; else lo = m1; }
   const u = (lo + hi) / 2, c = pointOf(k, u);
-  return off(u) <= tol && len(sub(c, x)) <= r ? c : null;
+  return off(u) <= tol && dist(c, x) <= r ? c : null;
 }
 const boxNear = (f: GFace, x: P3, r: number) => [0, 1, 2].every(i => x[i] >= f.min[i] - r && x[i] <= f.max[i] + r);
 function cutDistance(g: CurveSegment2, p: XY): number {
-  if (g.kind === 'line') { const d = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l2 = d[0] * d[0] + d[1] * d[1], t = l2 ? Math.max(0, Math.min(1, ((p[0] - g.a[0]) * d[0] + (p[1] - g.a[1]) * d[1]) / l2)) : 0; return Math.hypot(p[0] - g.a[0] - d[0] * t, p[1] - g.a[1] - d[1] * t); }
+  if (g.kind === 'line') { const d = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l2 = d[0] * d[0] + d[1] * d[1], t = l2 ? clamp(((p[0] - g.a[0]) * d[0] + (p[1] - g.a[1]) * d[1]) / l2, 0, 1) : 0; return Math.hypot(p[0] - g.a[0] - d[0] * t, p[1] - g.a[1] - d[1] * t); }
   if (g.kind === 'arc') {
     const a = Math.atan2(p[1] - g.c[1], p[0] - g.c[0]), lo = Math.min(g.t0, g.t0 + g.sweep), rel = ((a - lo) % TWO_PI + TWO_PI) % TWO_PI;
-    if (rel <= Math.abs(g.sweep)) return Math.abs(Math.hypot(p[0] - g.c[0], p[1] - g.c[1]) - g.r);
-    const e0 = segAtAny(g, 0), e1 = segAtAny(g, 1); return Math.min(Math.hypot(e0[0] - p[0], e0[1] - p[1]), Math.hypot(e1[0] - p[0], e1[1] - p[1]));
+    if (rel <= Math.abs(g.sweep)) return Math.abs(dist2(p, g.c) - g.r);
+    const e0 = segAtAny(g, 0), e1 = segAtAny(g, 1); return Math.min(dist2(e0, p), dist2(e1, p));
   }
   return Infinity;
 }
@@ -1705,7 +1705,7 @@ export function dedupeCuts(cuts: CurveSegment2[], tol: number, planar = false): 
   }
   const at = (g: CurveSegment2, u: number) => segAtAny(g, u);
   const same = (g: CurveSegment2, h: CurveSegment2) => {
-    const d = (x: XY, y: XY) => Math.hypot(x[0] - y[0], x[1] - y[1]) <= eps;
+    const d = (x: XY, y: XY) => dist2(x, y) <= eps;
     return d(at(g, 0.5), at(h, 0.5)) && ((d(at(g, 0), at(h, 0)) && d(at(g, 1), at(h, 1))) || (d(at(g, 0), at(h, 1)) && d(at(g, 1), at(h, 0))));
   };
   const apart = (gi: CurvePolyInfo, hi: CurvePolyInfo) => {
@@ -1763,7 +1763,7 @@ function isAtRevolutionProfileEdge(R: Revolution, rho: number, h: number, curveS
   if (!R.patch) return false;
   const pr = R.profile, P = R.patch;
   if (pr.kind === 'line') {
-    const L = Math.hypot(pr.q[0] - pr.p[0], pr.q[1] - pr.p[1]);
+    const L = dist2(pr.q, pr.p);
     const s = ((rho - pr.p[0]) * (pr.q[0] - pr.p[0]) + (h - pr.p[1]) * (pr.q[1] - pr.p[1])) / (L * L);
     return Math.abs(s - P.s0) * L <= curveSnapTol || Math.abs(s - P.s1) * L <= curveSnapTol;
   }

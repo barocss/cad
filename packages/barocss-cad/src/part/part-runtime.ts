@@ -24,10 +24,11 @@ import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded
 import { classifyNestedProfileLoops } from '../features/holed-profile.js';
 import type { BeadSharedComponent } from './part-frame-types.js';
 import type { FacetPatch, Point } from '../types.js';
-import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, scale, sub, unit, addScaled, subScaled, midpoint3 } from '../core/vec3.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 import { refusalCodeOf, type CadRefusalCode } from '../core/error-codes.js';
 import type { CadPartAxis, CadPartErrorCode, CadPartProfileCalls, Part, Result, Solid, SweepStep } from './part-types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 /**
  * A part-model refusal. Its `code` is the specific bracketed code of its message where it has one (`[FIT_TABLE_MISS]
@@ -233,7 +234,7 @@ export const brepOf = (part: Part, id: string): Brep => {
 export const exactVolume = (s: Solid) => s.kind === 'upright' ? prismaticVolume(s.solid) : brepMassProperties(s.brep, 1).volume;
 /** The points of a face's loops' vertices (its edges' ends). */
 export function faceVertices(brep: Brep, face: string): Point[] {
-  const loops = new Set(brep.loops.filter(l => l.face === face).map(l => l.id)), edges = new Map(brep.edges.map(x => [x.id, x])), out: Point[] = [];
+  const loops = new Set(brep.loops.filter(l => l.face === face).map(l => l.id)), edges = indexById(brep.edges), out: Point[] = [];
   for (const c of brep.coedges) if (loops.has(c.loop)) { const p = edges.get(c.edge)!.curve.controlPoints; out.push(p[0], p[p.length - 1]); }
   return out;
 }
@@ -243,8 +244,8 @@ export function faceVertices(brep: Brep, face: string): Point[] {
  * (inradius 2R about o) and its apex 4R off it, so that it holds everything within R of o on its side.
  */
 export function obliqueHalf(o: Point, n: Point, x: Point, y: Point, R: number, below: boolean, at: string, capName?: string): Solid {
-  const corner = (deg: number) => add(o, add(scale(x, 4 * R * Math.cos(deg * Math.PI / 180)), scale(y, 4 * R * Math.sin(deg * Math.PI / 180))));
-  const apex = add(o, scale(n, below ? -4 * R : 4 * R));
+  const corner = (deg: number) => add(o, addScaled(scale(x, 4 * R * Math.cos(deg * Math.PI / 180)), y, 4 * R * Math.sin(deg * Math.PI / 180)));
+  const apex = addScaled(o, n, below ? -4 * R : 4 * R);
   const positions = [...corner(90), ...corner(210), ...corner(330), ...apex];
   // The base first (wound about +n below, −n above), then the sides against its edges.
   const indices = below ? [0, 1, 2, 1, 0, 3, 2, 1, 3, 0, 2, 3] : [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
@@ -263,7 +264,7 @@ export function exactObliqueHalf(normal: Point, level: number, box: { readonly m
   const k = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
   const i = (k + 1) % 3, j = (k + 2) % 3;
   const nk = normal[k], ni = normal[i], nj = normal[j];
-  const c: Point = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+  const c: Point = midpoint3(box.min, box.max);
   const snap = (v: number, span: number) => (span >= 1 ? Math.round(v) : v);
   const oi = snap(c[i], box.max[i] - box.min[i]);
   const oj = snap(c[j], box.max[j] - box.min[j]);
@@ -284,16 +285,16 @@ export function exactObliqueHalf(normal: Point, level: number, box: { readonly m
   const nLen = Math.hypot(normal[0], normal[1], normal[2]);
   const s = Math.pow(2, Math.ceil(Math.log2((4 * rBox) / (0.35 * Math.abs(nk)))));
   const sn = Math.pow(2, Math.ceil(Math.log2((4 * rBox) / nLen)));
-  const p0 = add(o, add(scale(t1, -s), scale(t2, -s)));
-  const pA = add(o, add(scale(t1, 2 * s), scale(t2, -s)));
-  const pB = add(o, add(scale(t1, -s), scale(t2, 2 * s)));
+  const p0 = add(o, addScaled(scale(t1, -s), t2, -s));
+  const pA = add(o, addScaled(scale(t1, 2 * s), t2, -s));
+  const pB = add(o, addScaled(scale(t1, -s), t2, 2 * s));
   // (pA - p0) × (pB - p0) = 9 s² · nk · normal; ensure (p0, p1, p2) is CCW about +normal.
   const p1 = nk > 0 ? pA : pB, p2 = nk > 0 ? pB : pA;
-  const apex = add(o, scale(normal, below ? -sn : sn));
+  const apex = addScaled(o, normal, below ? -sn : sn);
   const positions = [...p0, ...p1, ...p2, ...apex];
   if (!positions.every(Number.isFinite)) {
     const n = unit(normal), d = level / nLen;
-    const oFallback = sub(c, scale(n, dot(n, c) - d));
+    const oFallback = subScaled(c, n, dot(n, c) - d);
     const R = Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) + 2;
     const x = unit(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x);
     return obliqueHalf(oFallback, n, x, y, R, below, at, capName);
@@ -517,7 +518,7 @@ export function rotation(axis: CadPartAxis, deg: number, pivot: Point): { m: Bre
     const r = deg * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
     m = axis === 'z' ? [c, -sn, 0, sn, c, 0, 0, 0, 1] : axis === 'x' ? [1, 0, 0, 0, c, -sn, 0, sn, c] : [c, 0, sn, 0, 1, 0, -sn, 0, c];
   }
-  const mp = [m[0] * pivot[0] + m[1] * pivot[1] + m[2] * pivot[2], m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2], m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2]];
+  const mp = [dot(m, pivot), m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2], m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2]];
   return { m, o: [pivot[0] - mp[0], pivot[1] - mp[1], pivot[2] - mp[2]] };
 }
 
@@ -538,7 +539,7 @@ export function rotationAboutVector(rawAxis: Point, deg: number, pivot: Point): 
     t * uz * ux - sn * uy, t * uz * uy + sn * ux, t * uz * uz + c,
   ];
   const mp = [
-    m[0] * pivot[0] + m[1] * pivot[1] + m[2] * pivot[2],
+    dot(m, pivot),
     m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2],
     m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2],
   ];
@@ -609,7 +610,7 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
   let o: Point = [centre[0], centre[1], 0], x: Point = [1, 0, 0], y: Point = [0, 1, 0], z: Point = [0, 0, 1];
   // (Ids are identifiers; the pieces' faces are named `${at}.s${k}.…`, normalizing untagged bend bores `_hole` -> `.hole`.)
   const place = (b: Brep, k: number): Brep => transformBrep(b, { matrix: [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]], offset: [o[0], o[1], o[2]] }, n => n.split(`${at}_s${k}_hole`).join(`${at}.s${k}.hole`).split(`${at}_s${k}`).join(`${at}.s${k}`));
-  const rot = (v: Point, d: Point, t: number): Point => add(add(scale(v, Math.cos(t)), scale(cross(d, v), Math.sin(t))), scale(d, dot(d, v) * (1 - Math.cos(t))));
+  const rot = (v: Point, d: Point, t: number): Point => addScaled(add(scale(v, Math.cos(t)), scale(cross(d, v), Math.sin(t))), d, dot(d, v) * (1 - Math.cos(t)));
   // Each piece's mass in its own frame; these add only when the pieces are glued without overlap.
   const pieces: Brep[] = [], masses: { local: (density: number) => MassProperties; axes: [Point, Point, Point]; offset: Point }[] = [];
   steps.forEach((st, k) => {
@@ -624,7 +625,7 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
       });
       masses.push({ local: d => prismaticMassProperties(prism, d), axes: [x, y, z], offset: o });
       pieces.push(place(brepFromPrismatic(prism, { id: tag }), k));
-      o = add(o, scale(z, st.length));
+      o = addScaled(o, z, st.length);
       return;
     }
     // The bend axis lies in the profile's plane, `radius` towards the side, square to that side.
@@ -637,7 +638,7 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
     pieces.push(place(turned!, k));
     masses.push({ local: d => revolveMassProperties(revInput, d), axes: [x, y, z], offset: o });
     // The frame turns about the axis by the bend's angle (z towards the side).
-    const sideDir = sx ? scale(x, sx) : scale(y, sy), d = unit(cross(z, sideDir)), A = add(o, scale(sideDir, st.radius)), t = st.angle * Math.PI / 180;
+    const sideDir = sx ? scale(x, sx) : scale(y, sy), d = unit(cross(z, sideDir)), A = addScaled(o, sideDir, st.radius), t = st.angle * Math.PI / 180;
     o = add(A, rot(sub(o, A), d, t)); x = rot(x, d, t); y = rot(y, d, t); z = rot(z, d, t);
   });
   // Consecutive pieces meet in a cross-section, each on its side of its plane: they are glued there,

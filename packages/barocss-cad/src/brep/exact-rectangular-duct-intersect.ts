@@ -1,10 +1,11 @@
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { add, dot, len, scale, sub } from '../core/vec3.js';
+import { dot, len, scale, sub, addScaled, len2 } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepFace } from './brep-core.js';
 import { circleOf, planar } from './brep-tessellate.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const ANGULAR = 512 * Number.EPSILON;
 const HALF_KNOTS = [0, 0, 0, .5, .5, 1, 1, 1];
@@ -63,7 +64,7 @@ function readCylinder(face: BrepFace, roundoff: number, offset = 0): Cylinder | 
   const circle = circleOf(base), axis = sub(s.controlPoints[0][1], s.controlPoints[0][0]);
   if (!circle || circle.spans.length !== (s.controlPoints.length - 1) / 2
     || Math.abs(circle.spans.reduce((sum, span) => sum + span.phi, 0) - (offset === 0 ? Math.PI : 2 * Math.acos(offset / circle.r))) > ANGULAR
-    || Math.hypot(circle.c[0], circle.c[1]) > roundoff || Math.hypot(axis[0], axis[1]) > roundoff || Math.abs(axis[2]) <= roundoff
+    || len2(circle.c) > roundoff || len2(axis) > roundoff || Math.abs(axis[2]) <= roundoff
     || s.controlPoints.some(row => dist(sub(row[1], row[0]), axis) > roundoff)
     || (offset > 0 && !clippedArcMatches(s, circle.r, offset, roundoff))) return;
   // U follows the oriented circle, V follows its extrusion; their cross product is radial with this sign.
@@ -204,7 +205,7 @@ export function planeBoundaryBinding(edge: Curve, surface: Surface, roundoff: nu
   for (const point of edge.controlPoints) {
     const q = sub(point, o), aq = dot(a, q), bq = dot(b, q), x = (bb * aq - ab * bq) / determinant, y = (aa * bq - ab * aq) / determinant;
     if (!(x >= -uvTolerance && x <= 1 + uvTolerance && y >= -uvTolerance && y <= 1 + uvTolerance)
-      || dist(q, add(scale(a, x), scale(b, y))) > roundoff) return;
+      || dist(q, addScaled(scale(a, x), b, y)) > roundoff) return;
     poles.push([u[0] + x * (u[1] - u[0]), v[0] + y * (v[1] - v[0]), 0]);
   }
   return { ...edge, id: 'pcurve', controlPoints: poles };
@@ -268,7 +269,7 @@ function repair(result: Brep, duct: Duct, offset: number): Brep | undefined {
     for (const candidate of candidates) matched.add(candidate);
   }
   if (matched.size !== 8 * count || capStations.size !== 2) return;
-  const edges = new Map(result.edges.map(edge => [edge.id, edge])), bindings = new Map<string, Curve>();
+  const edges = indexById(result.edges), bindings = new Map<string, Curve>();
   for (const use of result.coedges) {
     const wall = faces.get(use.loop), edge = edges.get(use.edge);
     if (!wall || !edge) return;

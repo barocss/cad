@@ -1,4 +1,4 @@
-import { add, dist, dot, len, scale, solveDenseLinear, sub, unit } from '../core/vec3.js';
+import { add, dist, dot, len, scale, solveDenseLinear, sub, unit, addScaled, subScaled, dotSub, neg } from '../core/vec3.js';
 import { symmetricEigen3InPlace } from '../core/section-properties.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
@@ -7,6 +7,7 @@ import { buildBrep, lineCurve, type Brep } from '../brep/brep-core.js';
 import { meshBrepError } from './mesh-brep.js';
 import { extractMeshTriangles } from './mesh-input-internal.js';
 import { selfIntersections } from './mesh-repair.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type MeshToCadInput =
   | Uint8Array
@@ -900,7 +901,7 @@ export function fitCircle2D(pts: readonly [number, number][]): { cx: number; cy:
     if (!delta) break;
     cx += delta[0]; cy += delta[1]; radius += delta[2];
     if (!(radius > 1e-6 && Number.isFinite(radius))) return null;
-    if (Math.hypot(delta[0], delta[1], delta[2]) < 1e-13) break;
+    if (len(delta) < 1e-13) break;
   }
   return { cx, cy, radius };
 }
@@ -909,7 +910,7 @@ export function fitCircle2D(pts: readonly [number, number][]): { cx: number; cy:
 
 export function surfaceDistanceAndNormal(m: RegionModel, p: Point): { d: number; n: Point } | null {
   if (m.kind === 'plane') {
-    return { d: dot(sub(p, m.origin), m.normal), n: m.normal };
+    return { d: dotSub(p, m.origin, m.normal), n: m.normal };
   }
   if (m.kind === 'sphere') {
     const v = sub(p, m.center), l = len(v);
@@ -917,15 +918,15 @@ export function surfaceDistanceAndNormal(m: RegionModel, p: Point): { d: number;
     return { d: l - m.radius, n: scale(v, 1 / l) };
   }
   if (m.kind === 'cylinder') {
-    const q = sub(p, m.origin), h = dot(q, m.axis), rVec = sub(q, scale(m.axis, h)), l = len(rVec);
+    const q = sub(p, m.origin), h = dot(q, m.axis), rVec = subScaled(q, m.axis, h), l = len(rVec);
     if (l < 1e-12) return null;
     return { d: l - m.radius, n: scale(rVec, 1 / l) };
   }
   if (m.kind === 'cone') {
-    const q = sub(p, m.apex), h = dot(q, m.axis), rVec = sub(q, scale(m.axis, h)), l = len(rVec);
+    const q = sub(p, m.apex), h = dot(q, m.axis), rVec = subScaled(q, m.axis, h), l = len(rVec);
     if (l < 1e-12) return { d: 0, n: m.axis };
     const ca = Math.cos(m.halfAngle), sa = Math.sin(m.halfAngle);
-    return { d: l * ca - h * sa, n: unit(sub(scale(rVec, ca / l), scale(m.axis, sa))) };
+    return { d: l * ca - h * sa, n: unit(subScaled(scale(rVec, ca / l), m.axis, sa)) };
   }
   return null;
 }
@@ -995,7 +996,7 @@ export function circularArcCurve3(
   const c0 = Math.cos(a0), s0 = Math.sin(a0);
   const cps = arc.pts.map(([x, y]): Point => {
     const X = x * c0 - y * s0, Y = x * s0 + y * c0;
-    return add(center, add(scale(u, radius * X), scale(v, radius * Y)));
+    return add(center, addScaled(scale(u, radius * X), v, radius * Y));
   });
   return { kind: 'curve', id, degree: 2, knots: arc.knots, controlPoints: cps, weights: arc.w };
 }
@@ -1073,7 +1074,7 @@ export function buildPlaneSurface(id: string, m: PlaneModel, pts: readonly Point
   }
   const pad = Math.max(1, 0.1 * Math.max(uMax - uMin, vMax - vMin));
   uMin -= pad; uMax += pad; vMin -= pad; vMax += pad;
-  const pt = (u: number, v: number): Point => add(m.origin, add(scale(m.uAxis, u), scale(m.vAxis, v)));
+  const pt = (u: number, v: number): Point => add(m.origin, addScaled(scale(m.uAxis, u), m.vAxis, v));
   return {
     kind: 'surface',
     id,
@@ -1101,8 +1102,8 @@ export function buildCylinderSurface(
   const arc = unitArc(phi1 - phi0), c0 = Math.cos(phi0), s0 = Math.sin(phi0);
   const controlPoints = arc.pts.map(([x, y]) => {
     const X = x * c0 - y * s0, Y = x * s0 + y * c0;
-    const rad = add(scale(U, m.radius * X), scale(V, m.radius * Y));
-    return [add(add(m.origin, scale(m.axis, ha)), rad), add(add(m.origin, scale(m.axis, hb)), rad)];
+    const rad = addScaled(scale(U, m.radius * X), V, m.radius * Y);
+    return [add(addScaled(m.origin, m.axis, ha), rad), add(addScaled(m.origin, m.axis, hb), rad)];
   });
   return {
     kind: 'surface',
@@ -1133,8 +1134,8 @@ export function buildConeSurface(
   const arc = unitArc(phi1 - phi0), c0 = Math.cos(phi0), s0 = Math.sin(phi0);
   const controlPoints = arc.pts.map(([x, y]) => {
     const X = x * c0 - y * s0, Y = x * s0 + y * c0;
-    const dir = add(scale(U, X), scale(V, Y));
-    return [add(add(m.apex, scale(m.axis, ha)), scale(dir, ra)), add(add(m.apex, scale(m.axis, hb)), scale(dir, rb))];
+    const dir = addScaled(scale(U, X), V, Y);
+    return [addScaled(add(m.apex, scale(m.axis, ha)), dir, ra), addScaled(add(m.apex, scale(m.axis, hb)), dir, rb)];
   });
   return {
     kind: 'surface',
@@ -1163,11 +1164,11 @@ export function buildSphereSurface(
   const lat = unitArc(theta1 - theta0), ct0 = Math.cos(theta0), st0 = Math.sin(theta0);
   const controlPoints = az.pts.map(([ax, ay]) => {
     const X = ax * ca0 - ay * sa0, Y = ax * sa0 + ay * ca0;
-    const dir = add(scale(U, X), scale(V, Y));
+    const dir = addScaled(scale(U, X), V, Y);
     return lat.pts.map(([lx, ly]): Point => {
       const cosT = lx * ct0 - ly * st0, sinT = lx * st0 + ly * ct0;
       // Note: latitude angle from -pi/2 (south pole) to +pi/2 (north pole): radius = R*cosT, height = R*sinT
-      return add(m.center, add(scale(axis, m.radius * sinT), scale(dir, m.radius * cosT)));
+      return add(m.center, addScaled(scale(axis, m.radius * sinT), dir, m.radius * cosT));
     });
   });
   return {
@@ -1226,9 +1227,9 @@ export function invertDescriptor(desc: AnalyticSurfaceDescriptor | undefined): A
   if (desc.kind === 'plane') {
     return analyticPlane(
       desc.origin,
-      scale(desc.normal, -1),
+      neg(desc.normal),
       desc.xAxis,
-      desc.yAxis ? scale(desc.yAxis, -1) : undefined,
+      desc.yAxis ? neg(desc.yAxis) : undefined,
     );
   }
   if (desc.kind === 'cylinder') return analyticCylinder(desc.origin, desc.axis, desc.radius, desc.outward === 1 ? -1 : 1);
@@ -1242,8 +1243,8 @@ export function combineBreps(id: string, comps: readonly Brep[], meta: readonly 
   if (comps.length === 1) return comps[0];
 
   const extractShellInputs = (b: Brep) => {
-    const loopsById = new Map(b.loops.map(l => [l.id, l]));
-    const coedgesById = new Map(b.coedges.map(c => [c.id, c]));
+    const loopsById = indexById(b.loops);
+    const coedgesById = indexById(b.coedges);
     return b.bodies.flatMap(body => body.shells.map(sid => {
       const s = b.shells.find(sh => sh.id === sid)!;
       return {

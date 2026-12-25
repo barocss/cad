@@ -26,9 +26,10 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { grownRegion, joined } from './general-shell.js';
 import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE, type OffsetCavityReport } from './offset-cavity.js';
 import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const TAU = 2 * Math.PI;
 const wrapAngle = (a: number) => ((a % TAU) + TAU) % TAU;
@@ -120,7 +121,7 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
 /** A void of a solid (one of its inner shells) as a solid of its own: its faces turned to face out of it. */
 function voidSolid(b: Brep, shellId: string, id: string): Brep {
   const sh = b.shells.find(x => x.id === shellId)!, faces = sh.faces.map(fid => b.faces.find(f => f.id === fid)!);
-  const loops = new Map(b.loops.map(l => [l.id, l])), coedges = new Map(b.coedges.map(c => [c.id, c]));
+  const loops = indexById(b.loops), coedges = indexById(b.coedges);
   const usedEdges = new Set(faces.flatMap(f => f.loops.flatMap(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge))));
   const edges = b.edges.filter(e => usedEdges.has(e.id)), usedVerts = new Set(edges.flatMap(e => [...e.vertices]));
   return buildBrep({
@@ -183,10 +184,10 @@ function planarFaceRegion2D(
           (aa * (B[1] - C[1]) + bb * (C[1] - A[1]) + cc * (A[1] - B[1])) / det,
           (aa * (C[0] - B[0]) + bb * (A[0] - C[0]) + cc * (B[0] - A[0])) / det,
         ];
-        r = Math.hypot(A[0] - c2[0], A[1] - c2[1]);
+        r = dist2(A, c2);
         for (let i = 1; i < 16; i++) {
           const q = to2(evaluateCurve(curve, t0 + (t1 - t0) * i / 16));
-          if (Math.abs(Math.hypot(q[0] - c2[0], q[1] - c2[1]) - r) > 1e-6 * size) return null;
+          if (Math.abs(dist2(q, c2) - r) > 1e-6 * size) return null;
         }
       }
       const ang = (pt: Point) => { const q = to2(pt); return Math.atan2(q[1] - c2[1], q[0] - c2[0]); };
@@ -202,7 +203,7 @@ function planarFaceRegion2D(
       const run = [i];
       for (let j = i + 1; j < out.length; j++) {
         const h = out[j];
-        if (h.kind === 'arc' && Math.hypot(h.c[0] - g.c[0], h.c[1] - g.c[1]) < 1e-5 * size && Math.abs(h.r - g.r) < 1e-5 * size) run.push(j);
+        if (h.kind === 'arc' && dist2(h.c, g.c) < 1e-5 * size && Math.abs(h.r - g.r) < 1e-5 * size) run.push(j);
         else break;
       }
       if (run.length < 2) continue;
@@ -268,7 +269,7 @@ function planarSlabOf(P: PlanarSlabSpec, t: number, size: number, id: string): B
 function partsOf(body: Brep, open: ReadonlySet<string>) {
   let size = 1;
   for (const v of body.vertices) for (const x of v.point) size = Math.max(size, Math.abs(x));
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
   const kept = body.faces.filter(f => !(f.name && open.has(f.name))), keptIds = new Set(kept.map(f => f.id));
   const facesOf = new Map<string, BrepFace[]>();
   const coedgeFaceUse = new Map<string, { face: BrepFace; forward: boolean }[]>();
@@ -289,7 +290,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     return angle !== undefined ? angle <= SMOOTH_EDGE : !!(pa && pb && len(cross(pa.n, pb.n)) < SMOOTH_EDGE && dot(pa.n, pb.n) > 0);
   };
   // Components by union–find over the smooth edges.
-  const root = new Map(kept.map(f => [f.id, f.id])), find = (x: string): string => { let r = x; while (root.get(r) !== r) r = root.get(r)!; root.set(x, r); return r; };
+  const root = indexFieldById(kept, 'id'), find = (x: string): string => { let r = x; while (root.get(r) !== r) r = root.get(r)!; root.set(x, r); return r; };
   const sharp: { e: string; a: BrepFace; b: BrepFace }[] = [];
   for (const [e, fs] of facesOf) {
     if (fs.length !== 2 || fs[0] === fs[1] || !keptIds.has(fs[0].id) || !keptIds.has(fs[1].id)) continue;
@@ -307,8 +308,8 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     if (!useA || !edge) return null;
     const [t0, t1] = curveDomain(edge.curve), tm = (t0 + t1) / 2, h = 1e-6 * (t1 - t0);
     const pm = evaluateCurve(edge.curve, tm);
-    const T0 = unit(sub(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h)));
-    const T = useA.forward ? T0 : scale(T0, -1);
+    const T0 = dir3(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h));
+    const T = useA.forward ? T0 : neg(T0);
     const nA = faceNormalAtPoint(faceA, pm), nB = faceNormalAtPoint(faceB, pm);
     if (!nA || !nB) return null;
     return { kind: dot(cross(nA, nB), T) > 0 ? 'convex' : 'concave', cosAngle: dot(nA, nB) };
@@ -327,7 +328,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
   }
   for (const fs of groups.values()) {
     const p0 = planes.get(fs[0].id);
-    const flat = !!p0 && fs.every(f => { const p = planes.get(f.id); return !!p && len(cross(p.n, p0.n)) < SMOOTH_EDGE && Math.abs(dot(sub(p.o, p0.o), p0.n)) < 1e-7 * size; });
+    const flat = !!p0 && fs.every(f => { const p = planes.get(f.id); return !!p && len(cross(p.n, p0.n)) < SMOOTH_EDGE && Math.abs(dotSub(p.o, p0.o, p0.n)) < 1e-7 * size; });
     if (flat && bounds(p0!.n, p0!.o)) { for (const f of fs) bandOf.set(f.id, bands.length); bands.push({ n: p0!.n, o: p0!.o, faces: fs }); continue; }
     // Try finite grown planar slab for a non-bounding plane (step, boss side, pocket floor/wall) whose boundary is
     // line/arc and whose sharp concave neighbours are planar within 90°.
@@ -427,7 +428,7 @@ function bandOf(n: Point, o: Point, t: number, L: number, id: string): Brep {
  * `prismOn` builds valid ruled side surfaces (within validateSurface's 2..16 U control point cap) that glue 1-to-1.
  */
 function splitDenseFaceEdges(body: Brep, f: BrepFace): Brep {
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
   const splitMap = new Map<string, { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string }[]>();
   const extraVerts: { id: string; point: Point; tolerance: number }[] = [];
   const usedIds = new Set(f.loops.flatMap(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge)));
@@ -555,15 +556,15 @@ function faceNormalAtPoint(face: BrepFace, p: Point): Point | null {
     if (!(Math.abs(det) > 1e-24)) break;
     const du = (b1 * a22 - b2 * a12) / det;
     const dv = (a11 * b2 - a12 * b1) / det;
-    u = Math.max(u0, Math.min(u1, u + du));
-    v = Math.max(v0, Math.min(v1, v + dv));
+    u = clamp(u + du, u0, u1);
+    v = clamp(v + dv, v0, v1);
     if (Math.abs(du) < 1e-12 * duSpan && Math.abs(dv) < 1e-12 * dvSpan) break;
   }
   const { Su, Sv } = deriv(u, v);
   const raw = cross(Su, Sv);
   if (!(len(raw) > 1e-12)) return null;
   const n = unit(raw);
-  return face.sense === 'forward' ? n : scale(n, -1);
+  return face.sense === 'forward' ? n : neg(n);
 }
 
 /** Solve small n×n linear system A * X = B (each row of B is a 3D point) via Gaussian elimination with partial pivoting. */
@@ -594,13 +595,13 @@ function tangentShift(n: Point, N: Point, d: number, faceLabel: string): Point {
   if (!(denom > 2e-3)) {
     refuse(`[SHELL_NOT_CLOSED] face ${faceLabel} meets the opened face nearly tangentially: opening extension is not supported yet`);
   }
-  return scale(sub(n, scale(N, c)), d / denom);
+  return scale(subScaled(n, N, c), d / denom);
 }
 
 /** Project `p` strictly onto the plane passing through `planeOrigin` with unit normal `n`. */
 function snapToPlane(p: Point, planeOrigin: Point, n: Point): Point {
-  const err = dot(sub(p, planeOrigin), n);
-  return sub(p, scale(n, err));
+  const err = dotSub(p, planeOrigin, n);
+  return subScaled(p, n, err);
 }
 
 /**
@@ -610,7 +611,7 @@ function snapToPlane(p: Point, planeOrigin: Point, n: Point): Point {
  * straight prism along `n`; for flared or tapered NURBS lofts it keeps the extension inside the same smooth region.
  */
 function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: string): Brep {
-  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e])), vertices = new Map(body.vertices.map(v => [v.id, v]));
+  const loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges), vertices = indexById(body.vertices);
   const adjOfEdge = new Map<string, BrepFace>();
   for (const face of body.faces) {
     if (face.id === f.id) continue;
@@ -620,7 +621,7 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
   }
   const usedEdges = [...new Set(f.loops.flatMap(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge)))];
   const usedVerts = [...new Set(usedEdges.flatMap(e => [...edges.get(e)!.vertices]))];
-  const topPlaneOrigin = add(o, scale(n, d));
+  const topPlaneOrigin = addScaled(o, n, d);
 
   // Determine the exact extension top point for each boundary vertex from its incident adjacent faces.
   const incidentFaces = new Map<string, BrepFace[]>();
@@ -725,7 +726,7 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
   }
   const pad = Math.max(1, 0.25 * Math.max(uMax - uMin, vMax - vMin));
   uMin -= pad; uMax += pad; vMin -= pad; vMax += pad;
-  const ptOnTop = (u: number, v: number): Point => add(topPlaneOrigin, add(scale(e1, u), scale(e2, v)));
+  const ptOnTop = (u: number, v: number): Point => add(topPlaneOrigin, addScaled(scale(e1, u), e2, v));
   const S = nurbsOf(f);
   const top: Surface = {
     kind: 'surface',

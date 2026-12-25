@@ -1,8 +1,9 @@
 import type { Brep } from './brep-core.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { cross, dot, len, scale, sub } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, dist, dotSub, clamp, neg } from '../core/vec3.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { Point, Surface } from '../types.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 /** Default declared G1 angular bound (degrees) across setback corner patch boundaries. */
 export const SETBACK_G1_ANGULAR_BOUND_DEG = 2.0;
@@ -66,7 +67,7 @@ export function unitSurfaceNormal(surface: Surface, sense: 'forward' | 'reversed
   const l = len(n);
   if (!(l > 16 * Number.EPSILON * len(du) * len(dv))) return null;
   const uN = scale(n, 1 / l);
-  return sense === 'reversed' ? scale(uN, -1) : uN;
+  return sense === 'reversed' ? neg(uN) : uN;
 }
 
 /** Find closest `(u, v)` on `surface` to `target` using coarse grid seed + damped Gauss-Newton. */
@@ -103,20 +104,20 @@ export function projectPointToSurface(surface: Surface, target: Point, seed?: re
     if (!(Math.abs(det) > 1e-18)) break;
     const stepU = (a11 * b0 - a01 * b1) / det;
     const stepV = (-a01 * b0 + a00 * b1) / det;
-    const nextU = Math.max(u0, Math.min(u1, bestU + stepU));
-    const nextV = Math.max(v0, Math.min(v1, bestV + stepV));
+    const nextU = clamp(bestU + stepU, u0, u1);
+    const nextV = clamp(bestV + stepV, v0, v1);
     const nextP = evaluateSurface(surface, nextU, nextV);
-    if (dot(sub(target, nextP), sub(target, nextP)) < dot(res, res)) {
+    if (dotSub(target, nextP, sub(target, nextP)) < dot(res, res)) {
       bestU = nextU;
       bestV = nextV;
     } else {
-      bestU = Math.max(u0, Math.min(u1, bestU + 0.5 * stepU));
-      bestV = Math.max(v0, Math.min(u1, bestV + 0.5 * stepV));
+      bestU = clamp(bestU + 0.5 * stepU, u0, u1);
+      bestV = clamp(bestV + 0.5 * stepV, v0, u1);
     }
     if (Math.hypot(stepU, stepV) < 1e-10) break;
   }
   const pt = evaluateSurface(surface, bestU, bestV);
-  return { u: bestU, v: bestV, pt, gap: len(sub(pt, target)) };
+  return { u: bestU, v: bestV, pt, gap: dist(pt, target) };
 }
 
 /**
@@ -128,11 +129,11 @@ export function auditSetbackCornerTopology(
   brep: Brep,
   angularBoundDeg = SETBACK_G1_ANGULAR_BOUND_DEG,
 ): SetbackCornerAuditResult {
-  const faceByLoop = new Map(brep.loops.map(l => [l.id, l.face]));
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const faceByLoop = indexFieldById(brep.loops, 'face');
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
   const coedgesByEdge = new Map<string, typeof brep.coedges[number][]>();
   for (const c of brep.coedges) {
     const list = coedgesByEdge.get(c.edge) ?? [];
@@ -194,7 +195,7 @@ export function auditSetbackCornerTopology(
         const nCorner = unitSurfaceNormal(S, face.sense, pCorner.u, pCorner.v);
         const nAdj = unitSurfaceNormal(adjFace.surface, adjFace.sense, pAdj.u, pAdj.v);
         if (nCorner && nAdj) {
-          const ang = Math.acos(Math.max(-1, Math.min(1, dot(nCorner, nAdj)))) * (180 / Math.PI);
+          const ang = Math.acos(clamp(dot(nCorner, nAdj), -1, 1)) * (180 / Math.PI);
           maxNormalDevDeg = Math.max(maxNormalDevDeg, ang);
         } else {
           samplesWithinBound = false;

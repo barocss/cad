@@ -9,12 +9,13 @@ import {
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { sewBreps } from '../brep/sew-solid.js';
 import { curveDomain, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import { surfaceFrameAt } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { isStraightCurve, type EdgeFinishKind } from './edge-finish-reach.js';
 import { refuse, type FinishOptions } from './edge-finish-diagnostics.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 interface LoopSeg {
   readonly p0: Point;
@@ -23,10 +24,10 @@ interface LoopSeg {
 }
 
 function faceLoopSegments(body: Brep, face: BrepFace): LoopSeg[] {
-  const loopById = new Map(body.loops.map(l => [l.id, l]));
-  const ceById = new Map(body.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(body.edges.map(e => [e.id, e]));
-  const vertById = new Map(body.vertices.map(v => [v.id, v]));
+  const loopById = indexById(body.loops);
+  const ceById = indexById(body.coedges);
+  const edgeById = indexById(body.edges);
+  const vertById = indexById(body.vertices);
   const outer = loopById.get(face.loops[0]);
   if (!outer) return [];
   const out: LoopSeg[] = [];
@@ -89,8 +90,8 @@ function makeFilletSectionCurve(
   alpha: number,
   isG2: boolean,
 ): Curve {
-  const P1 = add(pCorner, scale(u1, d));
-  const P2 = add(pCorner, scale(u2, d));
+  const P1 = addScaled(pCorner, u1, d);
+  const P2 = addScaled(pCorner, u2, d);
   const curve: Curve = isG2
     ? {
       kind: 'curve',
@@ -99,10 +100,10 @@ function makeFilletSectionCurve(
       knots: [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
       controlPoints: [
         P1,
-        add(P1, scale(u1, -0.3 * d)),
-        add(P1, scale(u1, -0.65 * d)),
-        add(P2, scale(u2, -0.65 * d)),
-        add(P2, scale(u2, -0.3 * d)),
+        addScaled(P1, u1, -0.3 * d),
+        addScaled(P1, u1, -0.65 * d),
+        addScaled(P2, u2, -0.65 * d),
+        addScaled(P2, u2, -0.3 * d),
         P2,
       ],
       weights: [1, 1, 1, 1, 1, 1],
@@ -126,7 +127,7 @@ function clipPlanarFaceHalfSpace(
   idPrefix: string,
   tol: number,
 ): LoopSeg[] | null {
-  const signed = (p: Point) => dot(sub(p, origin), keepDir);
+  const signed = (p: Point) => dotSub(p, origin, keepDir);
   const out: LoopSeg[] = [];
   let seq = 0;
   for (const seg of segs) {
@@ -139,11 +140,11 @@ function clipPlanarFaceHalfSpace(
     } else if (in0 !== in1) {
       if (!isStraightCurve(seg.curve)) return null;
       const frac = s0 / (s0 - s1);
-      const hit = add(seg.p0, scale(sub(seg.p1, seg.p0), frac));
+      const hit = addScaled(seg.p0, sub(seg.p1, seg.p0), frac);
       if (in0) {
-        if (len(sub(hit, seg.p0)) > tol) out.push({ p0: seg.p0, p1: hit, curve: lineCurve(`${idPrefix}_c${seq++}`, seg.p0, hit) });
+        if (dist(hit, seg.p0) > tol) out.push({ p0: seg.p0, p1: hit, curve: lineCurve(`${idPrefix}_c${seq++}`, seg.p0, hit) });
       } else {
-        if (len(sub(seg.p1, hit)) > tol) out.push({ p0: hit, p1: seg.p1, curve: lineCurve(`${idPrefix}_c${seq++}`, hit, seg.p1) });
+        if (dist(seg.p1, hit) > tol) out.push({ p0: hit, p1: seg.p1, curve: lineCurve(`${idPrefix}_c${seq++}`, hit, seg.p1) });
       }
     }
   }
@@ -154,7 +155,7 @@ function clipPlanarFaceHalfSpace(
     const cur = out[i];
     const nxt = out[(i + 1) % out.length];
     closed.push(cur);
-    if (len(sub(nxt.p0, cur.p1)) > tol) {
+    if (dist(nxt.p0, cur.p1) > tol) {
       closed.push({ p0: cur.p1, p1: nxt.p0, curve: lineCurve(`${idPrefix}_cl${seq++}`, cur.p1, nxt.p0) });
     }
   }
@@ -172,20 +173,20 @@ function roundCapCorner(
   idPrefix: string,
   tol: number,
 ): LoopSeg[] | null {
-  const idx = segs.findIndex(s => len(sub(s.p1, corner)) <= tol * 10);
+  const idx = segs.findIndex(s => dist(s.p1, corner) <= tol * 10);
   if (idx < 0) return null;
   const nextIdx = (idx + 1) % segs.length;
   const prevSeg = segs[idx];
   const nextSeg = segs[nextIdx];
   if (!isStraightCurve(prevSeg.curve) || !isStraightCurve(nextSeg.curve)) return null;
-  const prevDir = unit(sub(prevSeg.p0, corner));
-  const nextDir = unit(sub(nextSeg.p1, corner));
+  const prevDir = dir3(prevSeg.p0, corner);
+  const nextDir = dir3(nextSeg.p1, corner);
   const prevIsU1 = dot(prevDir, u1) > 1 - 1e-4 && dot(nextDir, u2) > 1 - 1e-4;
   const prevIsU2 = dot(prevDir, u2) > 1 - 1e-4 && dot(nextDir, u1) > 1 - 1e-4;
   if (!prevIsU1 && !prevIsU2) return null;
-  if (len(sub(prevSeg.p0, corner)) <= d + tol || len(sub(nextSeg.p1, corner)) <= d + tol) return null;
-  const qPrev = add(corner, scale(prevDir, d));
-  const qNext = add(corner, scale(nextDir, d));
+  if (dist(prevSeg.p0, corner) <= d + tol || dist(nextSeg.p1, corner) <= d + tol) return null;
+  const qPrev = addScaled(corner, prevDir, d);
+  const qNext = addScaled(corner, nextDir, d);
   const rawArc = makeFilletSectionCurve(`${idPrefix}_arc`, corner, prevIsU1 ? u1 : u2, prevIsU1 ? u2 : u1, d, alpha, isG2);
   const out: LoopSeg[] = [];
   for (let i = 0; i < segs.length; i++) {
@@ -210,9 +211,9 @@ function filletSingleOpenSheetEdge(
   tol: number,
 ): Brep {
   const edge = body.edges.find(e => e.id === edgeId)!;
-  const loopById = new Map(body.loops.map(l => [l.id, l]));
-  const faceById = new Map(body.faces.map(f => [f.id, f]));
-  const vertById = new Map(body.vertices.map(v => [v.id, v]));
+  const loopById = indexById(body.loops);
+  const faceById = indexById(body.faces);
+  const vertById = indexById(body.vertices);
   const uses = body.coedges
     .filter(c => c.edge === edge.id)
     .map(c => ({ ce: c, face: faceById.get(loopById.get(c.loop)!.face)! }));
@@ -250,12 +251,12 @@ function filletSingleOpenSheetEdge(
   }
 
   // Coedge traversal around each face has face interior on left: n × ceDir points strictly into the face.
-  const dir1 = uses[0].ce.sense === 'forward' ? t : scale(t, -1);
-  const dir2 = uses[1].ce.sense === 'forward' ? t : scale(t, -1);
+  const dir1 = uses[0].ce.sense === 'forward' ? t : neg(t);
+  const dir2 = uses[1].ce.sense === 'forward' ? t : neg(t);
   const u1 = unit(cross(n1, dir1));
   const u2 = unit(cross(n2, dir2));
 
-  const cos2a = Math.max(-1, Math.min(1, dot(u1, u2)));
+  const cos2a = clamp(dot(u1, u2), -1, 1);
   const alpha = Math.acos(cos2a) * 0.5;
   if (!(alpha > 1e-4 && alpha < Math.PI * 0.5 - 1e-4)) {
     throw new BrepError('GEOMETRY', 'open-surface fillet requires a non-degenerate corner angle');
@@ -269,8 +270,8 @@ function filletSingleOpenSheetEdge(
   }
   const segs1 = faceLoopSegments(body, f1);
   const segs2 = faceLoopSegments(body, f2);
-  const clipped1 = clipPlanarFaceHalfSpace(segs1, add(A, scale(u1, d)), u1, `${stepId}_f1`, tol);
-  const clipped2 = clipPlanarFaceHalfSpace(segs2, add(A, scale(u2, d)), u2, `${stepId}_f2`, tol);
+  const clipped1 = clipPlanarFaceHalfSpace(segs1, addScaled(A, u1, d), u1, `${stepId}_f1`, tol);
+  const clipped2 = clipPlanarFaceHalfSpace(segs2, addScaled(A, u2, d), u2, `${stepId}_f2`, tol);
   if (!clipped1 || !clipped2) {
     return refuse('PARAMETER', `fillet radius ${radius} mm is too large for the adjacent open surface face`);
   }
@@ -370,7 +371,7 @@ export function filletOpenSheetEdges(
   // Record target edge endpoint pairs up front so multi-edge sequential fillets resolve stably after re-sewing.
   const byName = new Map<string, Brep['edges'][number]>();
   for (const e of body.edges) { byName.set(e.id, e); if (e.name) byName.set(e.name, e); }
-  const vertById = new Map(body.vertices.map(v => [v.id, v]));
+  const vertById = indexById(body.vertices);
   const targets: { a: Point; b: Point; name: string }[] = [];
   const seen = new Set<string>();
   for (const name of names) {
@@ -384,12 +385,12 @@ export function filletOpenSheetEdges(
   let current = body;
   for (let i = 0; i < targets.length; i++) {
     const tgt = targets[i];
-    const vMap = new Map(current.vertices.map(v => [v.id, v]));
+    const vMap = indexById(current.vertices);
     const match = current.edges.find(e => {
       const p0 = vMap.get(e.vertices[0])!.point;
       const p1 = vMap.get(e.vertices[1])!.point;
-      return (len(sub(p0, tgt.a)) <= 1e-4 && len(sub(p1, tgt.b)) <= 1e-4)
-        || (len(sub(p0, tgt.b)) <= 1e-4 && len(sub(p1, tgt.a)) <= 1e-4);
+      return (dist(p0, tgt.a) <= 1e-4 && dist(p1, tgt.b) <= 1e-4)
+        || (dist(p0, tgt.b) <= 1e-4 && dist(p1, tgt.a) <= 1e-4);
     });
     if (!match) refuse('SELECTION', `edge ${tgt.name} could not be resolved on the open surface`);
     current = filletSingleOpenSheetEdge(current, match!.id, size, isG2, targets.length === 1 ? id : `${id}_e${i}`, tol);

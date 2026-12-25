@@ -17,6 +17,7 @@ import type { C0ElevationKnotBlock } from '../curves/curve-c0-degree-elevation-i
 import { elevateC0BezierChainCoefficientsTrusted } from '../curves/curve-c0-degree-elevation-internal.js';
 import { insertCurveKnotCoefficientsTrusted } from '../curves/curve-knot-insertion.js';
 import { curveDecimal } from '../curves/curve-source.js';
+import { clamp } from '../../core/vec3.js';
 
 export type HomogeneousPole = [number, number, number, number];
 
@@ -498,7 +499,7 @@ export function computeAlignedRationalCurveDistanceBound<C extends string>(
         reverseSpan = Math.min(reverseSpan, (4 / 9) * (rTerms[1] + rTerms[2]));
       }
     }
-    maxUpperBoundMM = Math.max(maxUpperBoundMM, Math.min(forwardSpan, reverseSpan));
+    maxUpperBoundMM = clamp(reverseSpan, maxUpperBoundMM, forwardSpan);
   }
   return { maxUpperBoundMM, maxPoleDiffMM, maxWeightDiff, spanCount };
 }
@@ -565,7 +566,7 @@ export function computeAlignedRationalSurfaceDistanceBound<C extends string>(
           reverseCell = Math.max(reverseCell, dP + wRelR * diamB);
         }
       }
-      maxUpperBoundMM = Math.max(maxUpperBoundMM, Math.min(forwardCell, reverseCell));
+      maxUpperBoundMM = clamp(reverseCell, maxUpperBoundMM, forwardCell);
     }
   }
   return { maxUpperBoundMM, maxPoleDiffMM, maxWeightDiff, spanCount };
@@ -1205,7 +1206,7 @@ export function tryRestoreSmoothInteriorKnots<C extends string>(
   let current = stepped;
   for (const blk of originalInteriorBlocks) {
     if (blk.multiplicity >= originalDegree) continue;
-    const desiredMult = Math.max(1, Math.min(current.degree, blk.multiplicity));
+    const desiredMult = clamp(blk.multiplicity, 1, current.degree);
     while (true) {
       const blocksNow = collectDistinctKnotBlocks(current.knots);
       const found = blocksNow.find(b => Math.abs(b.value - blk.value) <= 1e-12);

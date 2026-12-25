@@ -10,6 +10,7 @@ import { evaluate, solve } from './xy-numerical-sketch-solver-internal.js';
 import { checkedNullspace } from './xy-numerical-sketch-mobility-internal.js';
 export { XYNumericalSketchError, XYNumericalSketchDiagnosticCode } from './xy-numerical-sketch-admission-internal.js';
 import type { XYNumericalSketchDiagnosticCode } from './xy-numerical-sketch-admission-internal.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface XYNumericalSketchPoint { id: string; position: XYPoint }
 export interface XYNumericalSketchSegment { id: string; startPointId: string; endPointId: string }
@@ -49,7 +50,7 @@ export type XYNumericalSketchResult = XYNumericalSketchSuccess | { ok: false; di
 /** Atomic native construction after independently re-evaluating final solved coefficients. */
 export function buildXYNumericalSketch(input: XYNumericalSketchDocumentV0): XYNumericalSketchSuccess {
   try {
-    const document = admit(input), { points, report } = solve(document), positions = new Map(points.map(p => [p.id, p.position]));
+    const document = admit(input), { points, report } = solve(document), positions = indexFieldById(points, 'position');
     const curves: Curve[] = document.segments.map(s => ({ kind: 'curve', id: s.id, degree: 1, knots: [0, 0, 1, 1],
       controlPoints: [positions.get(s.startPointId)!, positions.get(s.endPointId)!].map(p => [p[0], p[1], 0]), weights: [1, 1] }));
     const decimal = (n: number) => curveDecimal(n, 'XY numerical sketch');

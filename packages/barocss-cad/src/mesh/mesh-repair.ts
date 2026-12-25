@@ -19,7 +19,7 @@ import { weldVertices } from './facet-brep.js';
 import { triangleArea2 } from './facet-patch.js';
 import { meshBrepError } from './mesh-brep.js';
 import type { Point } from '../types.js';
-import { cross as crossP, unit as normalize } from '../core/vec3.js';
+import { cross as crossP, unit as normalize, clamp } from '../core/vec3.js';
 
 export interface MeshRepairSteps {
   readonly weld?: boolean; readonly degenerate?: boolean; readonly fins?: boolean; readonly orient?: boolean;
@@ -529,7 +529,7 @@ export function selfIntersections(P: Float64Array, I: Uint32Array, outTris?: Set
     for (let k = 0; k < 3; k++) { if (box[6 * t + k] < lo[k]) lo[k] = box[6 * t + k]; if (box[6 * t + 3 + k] > hi[k]) hi[k] = box[6 * t + 3 + k]; }
     edge += box[6 * t + 3] - box[6 * t] + box[6 * t + 4] - box[6 * t + 1] + box[6 * t + 5] - box[6 * t + 2];
   }
-  const cell = Math.max(1e-12, 2 * edge / (3 * nt)), n = [0, 1, 2].map(k => Math.max(1, Math.min(1024, Math.ceil((hi[k] - lo[k]) / cell) + 1)));
+  const cell = Math.max(1e-12, 2 * edge / (3 * nt)), n = [0, 1, 2].map(k => clamp(Math.ceil((hi[k] - lo[k]) / cell) + 1, 1, 1024));
   const at0 = (x: number, k: number) => Math.min(n[k] - 1, Math.max(0, Math.floor((x - lo[k]) / cell)));
   // Cells as typed runs: an entry (triangle, cell) per cell a box covers, in the order a map keyed by the cell would
   // be filled; the entries sorted by cell (two stable 16-bit passes), then the cells taken in the order of their first
@@ -644,5 +644,5 @@ const dist = (P: number[], a: number, b: number) => Math.hypot(P[3 * b] - P[3 * 
 function angle(P: number[], v: number, a: number, b: number): number {
   const ux = P[3 * a] - P[3 * v], uy = P[3 * a + 1] - P[3 * v + 1], uz = P[3 * a + 2] - P[3 * v + 2], wx = P[3 * b] - P[3 * v], wy = P[3 * b + 1] - P[3 * v + 1], wz = P[3 * b + 2] - P[3 * v + 2];
   const d = (ux * wx + uy * wy + uz * wz) / (Math.hypot(ux, uy, uz) * Math.hypot(wx, wy, wz) || 1);
-  return Math.acos(Math.max(-1, Math.min(1, d)));
+  return Math.acos(clamp(d, -1, 1));
 }

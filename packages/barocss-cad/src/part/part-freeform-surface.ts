@@ -555,25 +555,11 @@ export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unkno
     try {
       const curves = sketchToWorldCurves(at, sketchRes);
       const fr = sketchRes.frame;
-      const mapPt = (p: [number, number]): Point => fr
-        ? [
-            fr.o[0] + p[0] * fr.m[0] + p[1] * fr.m[1],
-            fr.o[1] + p[0] * fr.m[3] + p[1] * fr.m[4],
-            fr.o[2] + p[0] * fr.m[6] + p[1] * fr.m[7],
-          ]
-        : [p[0], p[1], 0];
-      const mapDir = (d: [number, number]): Point => fr
-        ? [
-            d[0] * fr.m[0] + d[1] * fr.m[1],
-            d[0] * fr.m[3] + d[1] * fr.m[4],
-            d[0] * fr.m[6] + d[1] * fr.m[7],
-          ]
-        : [d[0], d[1], 0];
       const out = revolveSurfaceSheet({
         id: at,
         curves,
-        axisOrigin: mapPt(origin2),
-        axisDirection: mapDir(dir2),
+        axisOrigin: mapSketch2DPoint(fr, origin2),
+        axisDirection: mapSketch2DDir(fr, dir2),
         angle,
         direction,
         ...(angle2 !== undefined ? { angle2 } : {}),
@@ -585,6 +571,26 @@ export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unkno
       throw cause;
     }
   };
+}
+
+function mapSketch2DPoint(fr: { readonly o: Point; readonly m: readonly number[] } | undefined, p: readonly [number, number]): Point {
+  return fr
+    ? [
+        fr.o[0] + p[0] * fr.m[0] + p[1] * fr.m[1],
+        fr.o[1] + p[0] * fr.m[3] + p[1] * fr.m[4],
+        fr.o[2] + p[0] * fr.m[6] + p[1] * fr.m[7],
+      ]
+    : [p[0], p[1], 0];
+}
+
+function mapSketch2DDir(fr: { readonly m: readonly number[] } | undefined, d: readonly [number, number]): Point {
+  return fr
+    ? [
+        d[0] * fr.m[0] + d[1] * fr.m[1],
+        d[0] * fr.m[3] + d[1] * fr.m[4],
+        d[0] * fr.m[6] + d[1] * fr.m[7],
+      ]
+    : [d[0], d[1], 0];
 }
 
 const RAIL_REVOLVE_KEYS = new Set(['id', 'kind', 'profile', 'rail', 'axis', 'scaleMode', 'referenceRadius', 'capEnds', 'solid', 'suppressed']);
@@ -657,25 +663,11 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
       const profileCurves = sketchToWorldCurves(`${at}_prof`, profileRes);
       const railCurves = sketchToWorldCurves(`${at}_rail`, railRes);
       const fr = profileRes.frame;
-      const mapPt = (p: [number, number]): Point => fr
-        ? [
-            fr.o[0] + p[0] * fr.m[0] + p[1] * fr.m[1],
-            fr.o[1] + p[0] * fr.m[3] + p[1] * fr.m[4],
-            fr.o[2] + p[0] * fr.m[6] + p[1] * fr.m[7],
-          ]
-        : [p[0], p[1], 0];
-      const mapDir = (d: [number, number]): Point => fr
-        ? [
-            d[0] * fr.m[0] + d[1] * fr.m[1],
-            d[0] * fr.m[3] + d[1] * fr.m[4],
-            d[0] * fr.m[6] + d[1] * fr.m[7],
-          ]
-        : [d[0], d[1], 0];
       const out = railRevolve({
         id: at,
         axis: {
-          origin: axisWorldOrigin ?? mapPt(origin2),
-          direction: axisWorldDir ?? mapDir(dir2),
+          origin: axisWorldOrigin ?? mapSketch2DPoint(fr, origin2),
+          direction: axisWorldDir ?? mapSketch2DDir(fr, dir2),
         },
         profileCurve: profileCurves,
         railCurve: railCurves,

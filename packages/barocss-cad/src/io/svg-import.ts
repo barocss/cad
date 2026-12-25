@@ -6,6 +6,7 @@
 // `nurbs`), closed outer/hole profiles, self-intersection diagnostics, and transparent unsupported
 // element reports — directly consumable by `evaluateCadPart` (`sketch` `profile: 'loop'`).
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
+import { len2 } from '../core/vec3.js';
 
 export const SVG_IMPORTER_VERSION = 'barocss-svg-importer-v1';
 
@@ -340,7 +341,7 @@ function xfDet(m: SvgMatrix2D): number {
 }
 
 function xfUniformScale(m: SvgMatrix2D): number | null {
-  const s1 = Math.hypot(m[0], m[1]);
+  const s1 = len2(m);
   const s2 = Math.hypot(m[2], m[3]);
   const maxS = Math.max(s1, s2);
   if (!(maxS > 1e-12)) return null;

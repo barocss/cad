@@ -1,5 +1,6 @@
 import type { Curve, Point } from '../types.js';
 import type { Brep, BrepEdge } from './brep-core.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const byPosition = (a: Point, b: Point): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -99,4 +100,32 @@ export function assignBrepEdgeNames(brep: Brep): Brep {
   }
 
   return { ...brep, edges };
+}
+
+/**
+ * Assign `<faceA>|<faceB>` names (with `#1`, `#2`, ... in edge-array order when multiple edges share
+ * a face pair) to all B-rep edges, matching legacy draft/extrusion edge naming.
+ */
+export function assignBrepEdgeNamesInOrder(brep: Brep): Brep {
+  const faceName = new Map(brep.faces.map(f => [f.id, f.name!]));
+  const loopFace = indexFieldById(brep.loops, 'face');
+  const byEdge = new Map<string, string[]>();
+  for (const c of brep.coedges) {
+    const arr = byEdge.get(c.edge) ?? [];
+    arr.push(faceName.get(loopFace.get(c.loop)!)!);
+    byEdge.set(c.edge, arr);
+  }
+  const base = (e: BrepEdge) => [...new Set(byEdge.get(e.id))].sort().join('|');
+  const count = new Map<string, number>();
+  const seen = new Map<string, number>();
+  for (const e of brep.edges) count.set(base(e), (count.get(base(e)) ?? 0) + 1);
+  return {
+    ...brep,
+    edges: brep.edges.map(e => {
+      const b = base(e);
+      const k = (seen.get(b) ?? 0) + 1;
+      seen.set(b, k);
+      return { ...e, name: (count.get(b) ?? 1) > 1 ? `${b}#${k}` : b };
+    }),
+  };
 }

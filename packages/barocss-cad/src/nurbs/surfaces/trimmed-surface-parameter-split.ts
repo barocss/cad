@@ -8,6 +8,7 @@ import { splitSurfaceAtParameter, type SurfaceParameterSplitOptions, type Surfac
 import { splitAffineFrame, splitChildBinding, splitRational, type SplitChildBindingProof } from './trimmed-surface-split-binding.js';
 import { canonicalRing, compareRings, compareRingRelations, coordinateCompare, pointInRing, pointKey, ringArea2, simpleRing, uvRing, type SplitTopologyWork, type SplitUV } from './trimmed-surface-split-topology.js';
 import { splitCheck, TrimmedSurfaceParameterSplitError } from './trimmed-surface-split-common.js';
+import { dist } from '../../core/vec3.js';
 export { TrimmedSurfaceParameterSplitError } from './trimmed-surface-split-common.js';
 export type { TrimmedSurfaceParameterSplitDiagnosticCode } from './trimmed-surface-split-common.js';
 
@@ -123,7 +124,7 @@ function splitTrimmed(surfaceInput: Surface,trimInput: readonly SurfaceAxisTrimL
         const chart=q.upward(q.max(du,dv)),world=q.upward(q.add(bounds[component.side],q.add(q.mul(du,frame.scaleU),q.mul(dv,frame.scaleV))));
         splitCheck(chart<=CadNumericPolicy.uvBindingTolerance&&world<=CadNumericPolicy.linearTolerance,'BINDING','joint used-child and UV-rounding displacement exceeds original policy');
         maximumUVRoundingBound=Math.max(maximumUVRoundingBound,chart);maximumWorldBoundaryBound=Math.max(maximumWorldBoundaryBound,world);
-        const a=evaluateSurface(parent.original,mapped[0],mapped[1]),b=evaluateSurface(parent[component.side],mapped[0],mapped[1]),difference=Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+        const a=evaluateSurface(parent.original,mapped[0],mapped[1]),b=evaluateSurface(parent[component.side],mapped[0],mapped[1]),difference=dist(a, b);
         splitCheck(Number.isFinite(difference)&&difference<=CadNumericPolicy.linearTolerance,'BINDING','actual stored-parameter native child/original comparison exceeds linear policy');maximumNativePointDifference=Math.max(maximumNativePointDifference,difference);
         uv.push([mapped[0],mapped[1]]);
       }

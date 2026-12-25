@@ -11,7 +11,7 @@ import {
   validateCurve,
   validateSurface,
 } from '../core/math.js';
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, unit, dist, clamp, dir3, midpoint3 } from '../core/vec3.js';
 import { readFaceGeometry } from './analytic-surface.js';
 import type { AnalyticSurfaceDescriptor, Brep, BrepFace } from './brep-core.js';
 import { wholePatchTest } from './brep-mass-quadrature.js';
@@ -861,8 +861,8 @@ function polishSurfaceExtremum(
       const norm = Math.hypot(gu * duSpan, gv * dvSpan);
       if (norm > 0) {
         const inv = 1 / norm;
-        const nu = Math.max(u0, Math.min(u1, u + gu * duSpan * inv * stepU));
-        const nv = Math.max(v0, Math.min(v1, v + gv * dvSpan * inv * stepV));
+        const nu = clamp(u + gu * duSpan * inv * stepU, u0, u1);
+        const nv = clamp(v + gv * dvSpan * inv * stepV, v0, v1);
         if (!uvFilter || pointInsideUvFilter(nu, nv, uvFilter)) {
           evInto(nu, nv, _surfEvalTmp);
           growPoint(lo, hi, _surfEvalTmp);
@@ -1269,8 +1269,8 @@ function projectLoopsStereographic(
     const r2: XY[] = [];
     for (let i = 0; i < r3.length; i++) {
       const a = r3[i], b = r3[(i + 1) % r3.length];
-      let ua = unit(sub(a, center));
-      const ub = unit(sub(b, center));
+      let ua = dir3(a, center);
+      const ub = dir3(b, center);
       const stackPts: Point[] = [ub, ua];
       const stackD: number[] = [0, 0];
       while (stackPts.length > 1) {
@@ -1281,7 +1281,7 @@ function projectLoopsStereographic(
         const chordDot = dot(u0, u1);
         // Subdivide spherical arcs that pass near the antipode or span > ~15deg near it.
         if (d0 < 5 && minDot < -0.92 && chordDot < 0.999) {
-          const mid = unit([(u0[0] + u1[0]) * 0.5, (u0[1] + u1[1]) * 0.5, (u0[2] + u1[2]) * 0.5]);
+          const mid = unit(midpoint3(u0, u1));
           stackPts.push(mid);
           stackD.push(d0 + 1);
           stackPts.push(u0);
@@ -1312,8 +1312,8 @@ function spherePointInsideFace(
   for (let li = 0; li < loops3.length; li++) {
     const ring = loops3[li];
     for (let i = 0; i < ring.length; i++) {
-      const q = unit(sub(ring[i], center));
-      if (Math.hypot(q[0] - pCandDir[0], q[1] - pCandDir[1], q[2] - pCandDir[2]) <= 1e-6) return false;
+      const q = dir3(ring[i], center);
+      if (dist(q, pCandDir) <= 1e-6) return false;
     }
   }
   // Pick a known strictly interior triangle centroid on the face mesh that stays clear of the antipode -pCandDir.
@@ -1538,7 +1538,7 @@ export function brepEnclosingBounds(brep: Brep): EnclosingBounds3 {
         if (d.kind === 'sphere') {
           const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(f.surface);
           surfaceEvaluatorInto(f.surface)(0.5 * (u0 + u1), 0.5 * (v0 + v1), _surfEvalTmp);
-          const midR = Math.hypot(_surfEvalTmp[0] - d.center[0], _surfEvalTmp[1] - d.center[1], _surfEvalTmp[2] - d.center[2]);
+          const midR = dist(_surfEvalTmp, d.center);
           if (Math.abs(midR - d.radius) <= 1e-4 * Math.max(1, d.radius)) {
             const loops3 = faceBoundaryLoops3(f, loopById, coedgeById, edgePointsById);
             for (let axis = 0 as 0 | 1 | 2; axis < 3; axis = (axis + 1) as 0 | 1 | 2) {
@@ -1559,7 +1559,7 @@ export function brepEnclosingBounds(brep: Brep): EnclosingBounds3 {
           }
         } else if (d.kind === 'cone') {
           if (d.radius === 0) {
-            if (pointNearFaceMesh(d.origin, mesh, faceIdx, 1e-4 * Math.max(1, len(sub(hi, lo))))) growPoint(lo, hi, d.origin);
+            if (pointNearFaceMesh(d.origin, mesh, faceIdx, 1e-4 * Math.max(1, dist(hi, lo)))) growPoint(lo, hi, d.origin);
           }
           continue;
         } else if (d.kind === 'torus') {

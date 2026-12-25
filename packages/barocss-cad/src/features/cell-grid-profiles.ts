@@ -3,6 +3,7 @@ import type { Brep } from '../brep/brep-core.js';
 import { segStart } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { makeBuiltinCellSegments, type LineOrArcSeg2, type NormalizedCellProfile2D } from './cell-grid-custom.js';
+import { clamp } from '../core/vec3.js';
 
 type CellGridRefusal =
   | 'CELL_GRID_BOUNDS'
@@ -249,7 +250,7 @@ function pointInRing2D(x: number, y: number, ring: readonly XY[]): boolean {
 }
 
 function distSqPtToSeg(px: number, py: number, ax: number, ay: number, dx: number, dy: number, len2: number): number {
-  const t = len2 <= 1e-24 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  const t = len2 <= 1e-24 ? 0 : clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1);
   const ex = px - (ax + t * dx), ey = py - (ay + t * dy);
   return ex * ex + ey * ey;
 }
@@ -339,13 +340,13 @@ export function buildBoundaryChecker2D(
   // Spatial bucket index over boundary segments for fast O(1) per-cell proximity lookup across 1000+ cells.
   const spanX = Math.max(1e-3, maxX - minX);
   const spanY = Math.max(1e-3, maxY - minY);
-  const gridN = Math.max(8, Math.min(64, Math.ceil(Math.sqrt(allSegs.length))));
+  const gridN = clamp(Math.ceil(Math.sqrt(allSegs.length)), 8, 64);
   const cellW = spanX / gridN;
   const cellH = spanY / gridN;
   const pad = defaultClearance + extraMaxClearance;
   const buckets = new Array<number[]>(gridN * gridN);
 
-  const clampIx = (v: number) => Math.max(0, Math.min(gridN - 1, v));
+  const clampIx = (v: number) => clamp(v, 0, gridN - 1);
   for (let si = 0; si < allSegs.length; si++) {
     const s = allSegs[si].seg;
     const x0 = clampIx(Math.floor((s.minX - pad - minX) / cellW));

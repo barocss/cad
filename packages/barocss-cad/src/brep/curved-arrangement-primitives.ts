@@ -1,6 +1,7 @@
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { evaluateNurbs2D1, nurbs2Domain, restrictNurbs2Interval, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { XY } from '../types.js';
+import { clamp } from '../core/vec3.js';
 /** Optional zero-allocation evaluator attached to tabulated domain curves (`(t, out) => void`). */
 export type CurveEval2 = ((t: number) => XY) & { readonly into?: (t: number, out: [number, number]) => void };
 /**
@@ -481,7 +482,7 @@ function nearerChords(ps: readonly XY[], px: number, py: number, d2: number): nu
   const out: { k: number; d: number }[] = [];
   for (let k = 0; k + 1 < ps.length; k++) {
     const a = ps[k], b = ps[k + 1], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
-    const t = l2 > 0 ? Math.min(1, Math.max(0, ((px - a[0]) * dx + (py - a[1]) * dy) / l2)) : 0, ex = a[0] + t * dx - px, ey = a[1] + t * dy - py, d = ex * ex + ey * ey;
+    const t = l2 > 0 ? clamp(((px - a[0]) * dx + (py - a[1]) * dy) / l2, 0, 1) : 0, ex = a[0] + t * dx - px, ey = a[1] + t * dy - py, d = ex * ex + ey * ey;
     if (d < d2) out.push({ k, d });
   }
   return out.sort((x, y) => x.d - y.d).map(x => x.k);
@@ -506,7 +507,7 @@ export function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: 
     if ((ax > px + pad && bx > px + pad) || (ax < px - pad && bx < px - pad)) return false;
     if ((ay > py + pad && by > py + pad) || (ay < py - pad && by < py - pad)) return false;
     const dx = bx - ax, dy = by - ay;
-    const u = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
+    const u = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0, 1);
     return hypotWithin(ax + dx * u - px, ay + dy * u - py, eps);
   }
   if (s.kind === 'arc') {
@@ -522,7 +523,7 @@ export function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: 
     let dt = (Math.atan2(dy, dx) - s.t0) * dir;
     dt = ((dt % TWO_PI) + TWO_PI) % TWO_PI;
     if (dt > w && TWO_PI - dt < dt - w) dt -= TWO_PI;
-    const u = Math.min(1, Math.max(0, dt / w));
+    const u = clamp(dt / w, 0, 1);
     const t = s.t0 + s.sweep * u;
     return hypotWithin(cx + r * Math.cos(t) - px, cy + r * Math.sin(t) - py, eps);
   }
@@ -582,11 +583,11 @@ export function pointWithinSeg(s: CurveSegment2, p: XY, eps: number): boolean {
 export function segDistance(s: CurveSegment2, p: XY): number {
   if (s.kind === 'line') {
     const ax = s.a[0], ay = s.a[1], dx = s.b[0] - ax, dy = s.b[1] - ay;
-    const u = Math.min(1, Math.max(0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / (dx * dx + dy * dy)));
+    const u = clamp(((p[0] - ax) * dx + (p[1] - ay) * dy) / (dx * dx + dy * dy), 0, 1);
     return Math.hypot(ax + dx * u - p[0], ay + dy * u - p[1]);
   }
   if (s.kind === 'arc') {
-    const u = Math.min(1, Math.max(0, paramOf(s, p)));
+    const u = clamp(paramOf(s, p), 0, 1);
     const t = s.t0 + s.sweep * u;
     return Math.hypot(s.c[0] + s.r * Math.cos(t) - p[0], s.c[1] + s.r * Math.sin(t) - p[1]);
   }

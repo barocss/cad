@@ -7,6 +7,7 @@
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
+import { clamp, midpoint3, dot } from '../core/vec3.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';
@@ -797,7 +798,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
             const cRel = normalizePointInBox(faceCentroid(c), inBox);
             const relDist = Math.hypot(cRel[0] - outRel[0], cRel[1] - outRel[1], cRel[2] - outRel[2]);
             const cNorm = newellNormalOfFace(c);
-            const normPen = outNorm && cNorm ? 0.5 * (1 - Math.max(-1, Math.min(1, outNorm[0] * cNorm[0] + outNorm[1] * cNorm[1] + outNorm[2] * cNorm[2]))) : 0;
+            const normPen = outNorm && cNorm ? 0.5 * (1 - clamp(dot(outNorm, cNorm), -1, 1)) : 0;
             const cost = relDist + normPen;
             if (cost < bestCost) { bestCost = cost; best = c; }
           }
@@ -928,12 +929,12 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
           // Disambiguate multiple edges between the same two faces by scale-invariant relative midpoint proximity (#1544).
           const inBox = getInBox();
           const outBox = getOutBox();
-          const outMid: Point = [(outE.p0[0] + outE.p1[0]) / 2, (outE.p0[1] + outE.p1[1]) / 2, (outE.p0[2] + outE.p1[2]) / 2];
+          const outMid: Point = midpoint3(outE.p0, outE.p1);
           const outRel = normalizePointInBox(outMid, outBox);
           let best = candidates[0], bestDist = Infinity;
           for (let c = 0; c < candidates.length; c++) {
             const cand = candidates[c];
-            const candMid: Point = [(cand.p0[0] + cand.p1[0]) / 2, (cand.p0[1] + cand.p1[1]) / 2, (cand.p0[2] + cand.p1[2]) / 2];
+            const candMid: Point = midpoint3(cand.p0, cand.p1);
             const candRel = normalizePointInBox(candMid, inBox);
             const d = Math.hypot(candRel[0] - outRel[0], candRel[1] - outRel[1], candRel[2] - outRel[2]);
             if (d < bestDist) { bestDist = d; best = cand; }
@@ -1704,7 +1705,7 @@ export function captureEntitySignature(
     const dx = edge.p1[0] - edge.p0[0], dy = edge.p1[1] - edge.p0[1], dz = edge.p1[2] - edge.p0[2];
     const length = Math.hypot(dx, dy, dz);
     const direction: Point | undefined = length > 1e-12 ? [dx / length, dy / length, dz / length] : undefined;
-    const midpoint: Point = [(edge.p0[0] + edge.p1[0]) * 0.5, (edge.p0[1] + edge.p1[1]) * 0.5, (edge.p0[2] + edge.p1[2]) * 0.5];
+    const midpoint: Point = midpoint3(edge.p0, edge.p1);
     return {
       kind: 'edge',
       entityId: edge.key,
@@ -1824,7 +1825,7 @@ export function resolveEntityV3(
         // Scale-invariant proximity: use max(absolute, bbox-relative) so large resizes/translations remain invariant.
         const prox = Math.max(absProx, relProx);
         const normalSim = sig.normal && cSig.normal
-          ? Math.max(0, sig.normal[0] * cSig.normal[0] + sig.normal[1] * cSig.normal[1] + sig.normal[2] * cSig.normal[2])
+          ? Math.max(0, dot(sig.normal, cSig.normal))
           : 0.5;
         const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
         const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
@@ -1840,7 +1841,7 @@ export function resolveEntityV3(
         const relProx = Math.exp(-relDist / 0.35);
         const prox = Math.max(absProx, relProx);
         const dirSim = sig.direction && cSig.direction
-          ? Math.abs(sig.direction[0] * cSig.direction[0] + sig.direction[1] * cSig.direction[1] + sig.direction[2] * cSig.direction[2])
+          ? Math.abs(dot(sig.direction, cSig.direction))
           : 0.5;
         const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
         const maxLen = Math.max(sig.length, cSig.length, 1e-6);
@@ -2008,7 +2009,7 @@ function computeRemapCandidates(
       const relProx = Math.exp(-relDist / 0.35);
       const prox = Math.max(absProx, relProx);
       normSim = sig.normal && cSig.normal
-        ? Math.max(0, sig.normal[0] * cSig.normal[0] + sig.normal[1] * cSig.normal[1] + sig.normal[2] * cSig.normal[2])
+        ? Math.max(0, dot(sig.normal, cSig.normal))
         : 0.5;
       const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
       adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
@@ -2023,7 +2024,7 @@ function computeRemapCandidates(
       const relProx = Math.exp(-relDist / 0.35);
       const prox = Math.max(absProx, relProx);
       normSim = sig.direction && cSig.direction
-        ? Math.abs(sig.direction[0] * cSig.direction[0] + sig.direction[1] * cSig.direction[1] + sig.direction[2] * cSig.direction[2])
+        ? Math.abs(dot(sig.direction, cSig.direction))
         : 0.5;
       adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
       const maxLen = Math.max(sig.length, cSig.length, 1e-6);

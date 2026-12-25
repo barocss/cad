@@ -1,11 +1,12 @@
 // Fit Curves to Mesh Section (fit-mesh-section): slices a triangle mesh or B-rep solid with a
 // plane, extracts oriented closed outer and hole intersection loops, and automatically fits straight
 // lines, circular arcs, and full circles into closed 2D sketch profiles ready for `extrude`/`revolve`.
-import { add, cross, dist, dist2 as dist2D, dot, len, pointInPolygon2D as pointInPoly2D, scale, signedArea2D, solveDenseLinear, sub, unit } from '../core/vec3.js';
+import { cross, dist, dist2 as dist2D, dot, len, pointInPolygon2D as pointInPoly2D, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, triCross } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
 import { meshBrepError } from './mesh-brep.js';
 import { extractMeshTriangles } from './mesh-input-internal.js';
+import { fitCircle2D } from './mesh-to-cad-segmentation.js';
 import type { MeshToCadInput } from './mesh-to-cad.js';
 
 type CadPartLoopSegment =
@@ -106,12 +107,12 @@ function resolvePlaneFrame(
     normal = unit(nRaw);
     if (planeInput.xAxis) {
       const xr: Point = [planeInput.xAxis[0], planeInput.xAxis[1], planeInput.xAxis[2]];
-      const proj = sub(xr, scale(normal, dot(xr, normal)));
+      const proj = subScaled(xr, normal, dot(xr, normal));
       if (len(proj) > 1e-6) xHint = unit(proj);
     }
   }
 
-  const shiftedOrigin = add(origin, scale(normal, offset));
+  const shiftedOrigin = addScaled(origin, normal, offset);
   const xAxis = xHint ?? canonicalFrame(normal).e1;
   const yAxis = unit(cross(normal, xAxis));
   return {
@@ -145,7 +146,7 @@ function weldSoup(
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
   const scaleMM = Math.max(1e-3, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
-  const weldTol = weldOpt ?? Math.min(1e-4, Math.max(1e-7, 2e-6 * scaleMM));
+  const weldTol = weldOpt ?? clamp(2e-6 * scaleMM, 1e-7, 1e-4);
   const cell = Math.max(weldTol * 2, 1e-6), tolSq = weldTol * weldTol;
   const buckets = new Map<string, number[]>(), uniq: number[] = [], remap = new Uint32Array(nVerts);
 
@@ -200,7 +201,7 @@ function sliceWeldedMesh(
     const k = eKey(u, v);
     if (!xPt.has(k)) {
       const du = dists[u], dv = dists[v], denom = du - dv;
-      const t = Math.abs(denom) > 1e-18 ? Math.max(0, Math.min(1, du / denom)) : 0.5;
+      const t = Math.abs(denom) > 1e-18 ? clamp(du / denom, 0, 1) : 0.5;
       const ux = P[3 * u], uy = P[3 * u + 1], uz = P[3 * u + 2];
       xPt.set(k, [
         ux + (P[3 * v] - ux) * t,
@@ -238,9 +239,9 @@ function sliceWeldedMesh(
     const p0: Point = [P[3 * i0], P[3 * i0 + 1], P[3 * i0 + 2]];
     const p1: Point = [P[3 * i1], P[3 * i1 + 1], P[3 * i1 + 2]];
     const p2: Point = [P[3 * i2], P[3 * i2 + 1], P[3 * i2 + 2]];
-    const triN = cross(sub(p1, p0), sub(p2, p0));
+    const triN = triCross(p0, p1, p2);
     const ccwDir = cross(normal, triN);
-    if (dot(sub(pb, pa), ccwDir) < 0) {
+    if (dotSub(pb, pa, ccwDir) < 0) {
       const tmp = ka; ka = kb; kb = tmp;
     }
 
@@ -275,56 +276,15 @@ function sliceWeldedMesh(
 
 // ---- 2D Curve Fitting (Lines, Circular Arcs, Full Circles) ---------------------------------------
 
-function solve2or3(A: number[][], b: number[]): number[] | null {
-  const x = solveDenseLinear(A, b, 1e-15);
-  return x && x.every(Number.isFinite) ? x : null;
-}
-
 function fitCircle2DLS(pts: readonly XY[]): { cx: number; cy: number; radius: number; maxErr: number } | null {
-  const n = pts.length;
-  if (n < 3) return null;
-  let mx = 0, my = 0;
-  for (const [x, y] of pts) { mx += x; my += y; }
-  mx /= n; my /= n;
-  let sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0;
-  for (const [px, py] of pts) {
-    const x = px - mx, y = py - my, z = x * x + y * y;
-    sxx += x * x; sxy += x * y; syy += y * y;
-    sxz += x * z; syz += y * z;
-  }
-  const init = solve2or3([[2 * sxx, 2 * sxy], [2 * sxy, 2 * syy]], [sxz, syz]);
-  if (!init) return null;
-  let cx = mx + init[0], cy = my + init[1], r2 = 0;
-  for (const [px, py] of pts) r2 += (px - cx) ** 2 + (py - cy) ** 2;
-  let radius = Math.sqrt(r2 / n);
-  if (!(radius > 1e-6 && Number.isFinite(radius))) return null;
-
-  for (let iter = 0; iter < 14; iter++) {
-    const H = [[1e-12, 0, 0], [0, 1e-12, 0], [0, 0, 1e-12]];
-    const g = [0, 0, 0];
-    for (const [px, py] of pts) {
-      const dx = px - cx, dy = py - cy, d = Math.hypot(dx, dy);
-      if (d < 1e-12) continue;
-      const err = d - radius;
-      const j0 = -dx / d, j1 = -dy / d, j2 = -1;
-      H[0][0] += j0 * j0; H[0][1] += j0 * j1; H[0][2] += j0 * j2;
-      H[1][1] += j1 * j1; H[1][2] += j1 * j2; H[2][2] += j2 * j2;
-      g[0] -= j0 * err; g[1] -= j1 * err; g[2] -= j2 * err;
-    }
-    H[1][0] = H[0][1]; H[2][0] = H[0][2]; H[2][1] = H[1][2];
-    const delta = solve2or3(H, g);
-    if (!delta) break;
-    cx += delta[0]; cy += delta[1]; radius += delta[2];
-    if (!(radius > 1e-6 && Number.isFinite(radius))) return null;
-    if (Math.hypot(delta[0], delta[1], delta[2]) < 1e-13) break;
-  }
-
+  const fit = fitCircle2D(pts);
+  if (!fit) return null;
   let maxErr = 0;
   for (const [px, py] of pts) {
-    const e = Math.abs(Math.hypot(px - cx, py - cy) - radius);
+    const e = Math.abs(Math.hypot(px - fit.cx, py - fit.cy) - fit.radius);
     if (e > maxErr) maxErr = e;
   }
-  return { cx, cy, radius, maxErr };
+  return { ...fit, maxErr };
 }
 
 /** Maximum radial deviation from any point on chord [a, b] to circle (cx, cy, radius). */
@@ -340,7 +300,7 @@ function segmentToCircleMaxDeviation(a: XY, b: XY, cx: number, cy: number, radiu
   if (lenSq > 1e-24) {
     // Radial distance along a straight chord is convex, so its extrema occur at endpoints or
     // the closest point to the circle center (e.g. chord midpoint sagitta on regular polygons).
-    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+    const t = clamp(-(ax * dx + ay * dy) / lenSq, 0, 1);
     const dMin = Math.hypot(ax + t * dx, ay + t * dy);
     const minErr = Math.abs(dMin - radius);
     if (minErr > maxErr) maxErr = minErr;
@@ -401,7 +361,7 @@ function simplifyCollinearClosed(
       const b = cur[i].pt;
       const c = cur[(i + 1) % cur.length].pt;
       const ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1];
-      const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy), lTot = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy), lTot = dist2(c, a);
       if (lu > 0 && lv > 0 && lTot > 0) {
         const dotCos = (ux * vx + uy * vy) / (lu * lv);
         const perp = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / lTot;
@@ -455,9 +415,9 @@ function fitClosedLoop2D(
     if (y < minY) minY = y; if (y > maxY) maxY = y;
   }
   const scale = Math.max(1e-3, Math.hypot(maxX - minX, maxY - minY));
-  const epsDist = Math.max(1e-7, Math.min(1e-6 * scale, arcTol > 0 ? 0.1 * arcTol : 1e-7));
+  const epsDist = clamp(arcTol > 0 ? 0.1 * arcTol : 1e-7, 1e-7, 1e-6 * scale);
   const epsCollinear = Math.max(1e-6, Math.min(lineTol, arcTol > 0 ? 0.25 * arcTol : 1e-6, 2e-4 * scale));
-  const epsLineMerge = Math.max(1e-6, Math.min(lineTol, 2e-4 * scale));
+  const epsLineMerge = clamp(2e-4 * scale, 1e-6, lineTol);
   const { sourceRing, ring, origIdx } = simplifyCollinearClosed(orientedRing, epsDist, epsCollinear);
 
   const n = ring.length;
@@ -768,7 +728,7 @@ export function fitCurvesToMeshSection(
   // If plane sits flush on a boundary cap with zero straddling triangles, probe tiny interior epsilon
   if (!loops3D.length) {
     for (const delta of [1e-5 * scaleMM, -1e-5 * scaleMM]) {
-      const probe = sliceWeldedMesh(P, tris, add(resolved.origin, scale(resolved.normal, delta)), resolved.normal);
+      const probe = sliceWeldedMesh(P, tris, addScaled(resolved.origin, resolved.normal, delta), resolved.normal);
       if (probe.length) { loops3D = probe; break; }
     }
   }

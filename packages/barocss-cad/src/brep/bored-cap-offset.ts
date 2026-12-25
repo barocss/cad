@@ -5,12 +5,13 @@ import { createCylindricalBoreCheck, readTiltedRectangularPlateBore } from './cy
 import { transformBrep } from './brep-transform.js';
 import { circleOf } from './brep-tessellate.js';
 import { evaluateSurface } from '../core/math.js';
-import { add, dist, dot, len, scale, sub } from '../core/vec3.js';
+import { add, dist, dot, len, scale, sub, addScaled } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface, XY, PlaneOriginNormal } from '../types.js';
 import { boxCapOffsetFrame } from './drafted-cap-offset.js';
 import { capSurface } from './profile-loop-core.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type StockKind = 'bored' | 'two-bore' | 'circular' | 'annular';
 type Cap = { readonly point: Point; readonly sign: 1 | -1; readonly opposite: number; readonly min: XY; readonly max: XY;
@@ -32,7 +33,7 @@ const isRectangular = (kind: StockKind) => kind === 'bored' || kind === 'two-bor
 const boredPlateKind = (brep: Brep) => brep.faces.length === stockCounts['two-bore'][0] ? 'two-bore' : 'bored';
 
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
-const byId = <T extends { readonly id: string }>(items: readonly T[]) => new Map(items.map(item => [item.id, item]));
+const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const samePoles = (a: readonly Point[], b: readonly Point[]) => a.length === b.length && a.every((point, i) => same(point, b[i]));
 const level = (edge: BrepEdge, z: number) => edge.curve.controlPoints.every(point => point[2] === z);
 
@@ -72,7 +73,7 @@ function cylinderPair(cylinders: readonly BrepFace[], extent: number, out: 1 | -
     // The ring arrangement can recompute a quarter span's weight one ulp from sqrt(1/2).
     if (!surface.weights.every(([weight], i) => i % 2 === 0 ? weight === 1 : Math.abs(weight - Math.SQRT1_2) <= 4 * Number.EPSILON)) return;
     const [start, tangent1, middle, tangent2, end] = surface.controlPoints.map(row => row[0]);
-    const center = add(start, scale(sub(end, start), 0.5));
+    const center = addScaled(start, sub(end, start), 0.5);
     const radial = sub(start, center), quarter = sub(middle, center), radius = len(radial);
     if (!(radius > linearToleranceMM(extent)) || !(Math.abs(len(quarter) - radius) <= roundoff)
       || !(Math.abs(dot(scale(radial, 1 / radius), quarter)) <= roundoff)
@@ -250,7 +251,7 @@ function admittedAxialStock(brep: Brep, kind: StockKind, retainedCardinalTrims =
       if (!(round.radius - bore.radius > separation + tolerance)) return;
       // Pick a point on cap material, on the thicker side of an eccentric tube.
       const direction: Point = separation > tolerance ? scale(away, 1 / separation) : [1, 0, 0];
-      anchor = add(round.center, scale(direction, (round.radius + bore.radius) / 2));
+      anchor = addScaled(round.center, direction, (round.radius + bore.radius) / 2);
     }
     return { bottom, top, lo, hi, min, max, radius: round.radius, center, anchorX: anchor[0], anchorY: anchor[1] };
   }
@@ -825,7 +826,7 @@ export function draftAnnularWallsIfAdmitted(brep: Brep, faceNames: readonly stri
       return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
     }) };
   // The component receipts prove the conical charts. Remeasure the final rim owners after correspondence and UV merging.
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop])), uses = byId(brep.coedges);
+  const loops = indexById(brep.loops), uses = byId(brep.coedges);
   const nextExtent = geometryScaleMM([...vertices.map(vertex => vertex.point), ...edges.flatMap(edge => edge.curve.controlPoints)]);
   const roundoff = 128 * Number.EPSILON * Math.max(1, nextExtent);
   for (const cap of [stock.bottom, stock.top]) for (const loopId of cap.loops) {

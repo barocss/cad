@@ -4,14 +4,14 @@
 // graceful best-effort vs strict re-filleting, and non-destructive live preview for Studio Direct Gizmos.
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { checkBrep, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
+import { checkBrep, type Brep, type BrepCheckReport, type BrepFace } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, clamp, neg } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import {
   deleteFacesAndHeal,
@@ -22,6 +22,7 @@ import {
 } from './direct-modeling.js';
 import type { ProfileSegmentInput, XY } from './extruded-profile-solid.js';
 import { transformFaceBrep } from './transform-face.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const SOURCE = 'topology-direct-edit';
 
@@ -150,7 +151,7 @@ function topoSolve3(rows: readonly [Point, Point, Point], b: readonly [number, n
   if (Math.abs(det) < 1e-12) return null;
   const c1 = cross(rows[2], rows[0]);
   const c2 = cross(rows[0], rows[1]);
-  return scale(add(add(scale(c0, b[0]), scale(c1, b[1])), scale(c2, b[2])), 1 / det);
+  return scale(addScaled(add(scale(c0, b[0]), scale(c1, b[1])), c2, b[2]), 1 / det);
 }
 
 function topoRotateVec(v: Point, axisUnit: Point, angleDeg: number): Point {
@@ -159,15 +160,12 @@ function topoRotateVec(v: Point, axisUnit: Point, angleDeg: number): Point {
   const s = Math.sin(rad);
   const kDotV = dot(axisUnit, v);
   const kCrossV = cross(axisUnit, v);
-  return add(
-    add(scale(v, c), scale(kCrossV, s)),
-    scale(axisUnit, kDotV * (1 - c)),
-  );
+  return addScaled(add(scale(v, c), scale(kCrossV, s)), axisUnit, kDotV * (1 - c));
 }
 
 function topoBuildNeighborMap(brep: Brep): Map<string, Set<string>> {
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
   const map = new Map<string, Set<string>>();
   for (const f of brep.faces) {
     const nbs = new Set<string>();
@@ -229,8 +227,8 @@ function topoCollectFaceEdgeIds(
   brep: Brep,
   face: BrepFace,
 ): Set<string> {
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
   const out = new Set<string>();
   for (const lid of face.loops) {
     const lp = loopById.get(lid);
@@ -249,7 +247,7 @@ function topoFindSharedSharpEdge(
   expectedNormals: readonly [Point, Point],
 ): string | null {
   const scaleMM = topoBodyScale(brep);
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const edgeById = indexById(brep.edges);
   const faceA = topoFindFaceByNameOrNormal(brep, scaleMM, supportNames[0], expectedNormals[0]);
   if (!faceA) return null;
   const faceB = topoFindFaceByNameOrNormal(brep, scaleMM, supportNames[1], expectedNormals[1], faceA.id);
@@ -275,9 +273,9 @@ function topoExtractPlanarOuterLoop2D(
   readonly origin: Point;
   readonly segments: ProfileSegmentInput[];
 } | null {
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
 
   const outerLoop = face.loops.map(lid => loopById.get(lid)!).find(l => l.kind === 'outer');
   if (!outerLoop || outerLoop.coedges.length < 3) return null;
@@ -333,7 +331,7 @@ function topoApplyBooleanPlanarMove(
 
   let current = sharpBrep;
   const isUnion = signedDistMM > 0;
-  const pad = Math.min(0.25, Math.max(0.05, 0.05 * absDist));
+  const pad = clamp(0.05 * absDist, 0.05, 0.25);
 
   for (let i = 0; i < faceNames.length; i++) {
     const face = topoFindFaceByNameOrLabel(current, faceNames[i]);
@@ -421,7 +419,7 @@ function topoApplyLocalDraft(
   }
   const pullUnit = scale(spec.pullDirection, 1 / pullLen);
   let neutralN = scale(spec.neutralPlane.normal, 1 / neutralLen);
-  if (dot(neutralN, pullUnit) < 0) neutralN = scale(neutralN, -1);
+  if (dot(neutralN, pullUnit) < 0) neutralN = neg(neutralN);
 
   let current = sharpBrep;
   const updatedNormals = new Map<string, Point>();
@@ -454,7 +452,7 @@ function topoApplyLocalDraft(
     let axis = unit(hingeRaw);
     // Orient rotation axis so positive draftAngleDeg tilts face normal toward +pullUnit (narrowing along +pullUnit).
     if (dot(cross(axis, g.n), pullUnit) < 0) {
-      axis = scale(axis, -1);
+      axis = neg(axis);
     }
     const pivot = topoSolve3(
       [g.n, neutralN, axis],
@@ -500,7 +498,7 @@ function topoCollectAttachedBlends(
   options: TopologyDirectEditOptions,
 ): ReblendBlendRecord[] {
   const scaleMM = topoBodyScale(working);
-  const faceById = new Map(working.faces.map(f => [f.id, f]));
+  const faceById = indexById(working.faces);
   const neighbors = topoBuildNeighborMap(working);
   const rec = recognizeDirectFeatures(working);
   const explicitSet = options.blendFeatureIds ? new Set(options.blendFeatureIds) : null;

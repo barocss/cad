@@ -1,6 +1,7 @@
 import { CadAstError } from '../language/source-ast.js';
 import type { CadExpression, CadAstValue, CadAstDeclaration, CadOrdinaryAstDeclaration, CadModelAst, CadSourceRange } from '../language/source-ast.js';
 import { copyCadData } from '../data-copy.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type CadQuantityKind = 'length' | 'scalar';
 interface Quantity { kind: CadQuantityKind; value: number }
@@ -39,7 +40,7 @@ function literalMillimetres(value: CadExpression): boolean {
 export function resolveCadParameters(ast: CadModelAst): {
   ast: CadModelAst; parameters: CadResolvedParameter[]; bindings: CadFieldBinding[]; dependencies: CadParameterDependency[];
 } {
-  const byId = new Map(ast.declarations.map(d => [d.id, d]));
+  const byId = indexById(ast.declarations);
   const inputs = new Map<string, ParameterInput>();
   const dependencies: CadParameterDependency[] = [];
   const edges = new Map<string, { id: string; range: CadSourceRange }[]>();

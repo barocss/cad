@@ -1,6 +1,6 @@
 import { KernelError } from '../core/barocss-error.js';
 import { basis, curveEvaluator, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
 import { classifyNurbsAnalyticSurface } from '../brep/brep-heal.js';
 import { nurbsOf, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
@@ -149,7 +149,7 @@ export function segmentDistanceSq3(p0: Point, p1: Point, q0: Point, q1: Point): 
   }
   const sc = Math.abs(sN) < 1e-18 ? 0 : sN / sD;
   const tc = Math.abs(tN) < 1e-18 ? 0 : tN / tD;
-  const diff = sub(add(w, scale(u, sc)), scale(v, tc));
+  const diff = subScaled(addScaled(w, u, sc), v, tc);
   return dot(diff, diff);
 }
 
@@ -311,10 +311,10 @@ export function fitPairedCubicPieces(
   if (tryLine && !fitUv) {
     for (const s of [0.25, 0.5, 0.75]) {
       const m = evalPair(t0 + (t1 - t0) * s);
-      const linP = add(a.p, scale(sub(b.p, a.p), s));
+      const linP = addScaled(a.p, sub(b.p, a.p), s);
       if (dist(m.p, linP) > tol) { tryLine = false; break; }
       if (a.pOff && b.pOff && m.pOff) {
-        const linOff = add(a.pOff, scale(sub(b.pOff, a.pOff), s));
+        const linOff = addScaled(a.pOff, sub(b.pOff, a.pOff), s);
         if (dist(m.pOff, linOff) > tol) { tryLine = false; break; }
       }
     }
@@ -459,7 +459,7 @@ function buildOffsetCubicNurbsCell(
       const tv = clampV(j === 0 ? vLo : j === n - 1 ? vHi : tauV[j]);
       const p = ev(tu, tv);
       const nrm = safeSurfaceNormalOutward(tf, tu, tv);
-      const q = add(p, scale(nrm, signedDepth));
+      const q = addScaled(p, nrm, signedDepth);
       const idx = (i * n + j) * 3;
       Q[idx] = q[0]; Q[idx + 1] = q[1]; Q[idx + 2] = q[2];
     }
@@ -519,7 +519,7 @@ function buildOffsetCubicNurbsCell(
     const u = clampU(i === 0 ? uLo : i === M ? uHi : uLo + ((uHi - uLo) * i) / M);
     for (let j = 0; j <= M; j++) {
       const v = clampV(j === 0 ? vLo : j === M ? vHi : vLo + ((vHi - vLo) * j) / M);
-      const target = add(ev(u, v), scale(safeSurfaceNormalOutward(tf, u, v), signedDepth));
+      const target = addScaled(ev(u, v), safeSurfaceNormalOutward(tf, u, v), signedDepth);
       const actual = checkEv(u, v);
       maxError = Math.max(maxError, dist(actual, target));
     }
@@ -549,10 +549,10 @@ export function buildAnalyticOrFittedOffsetSurf(
 
   if (s.kind === 'plane') {
     const nOut = s.n;
-    const shiftedO = add(s.o, scale(nOut, signedDepth));
+    const shiftedO = addScaled(s.o, nOut, signedDepth);
     const offsetSurf: Surf = { kind: 'plane', o: shiftedO, n: s.n, e1: s.e1, e2: s.e2 };
     const offsetAnalytic = an?.kind === 'plane'
-      ? analyticPlane(add(an.origin, scale(an.normal, signedDepth)), an.normal, an.xAxis, an.yAxis)
+      ? analyticPlane(addScaled(an.origin, an.normal, signedDepth), an.normal, an.xAxis, an.yAxis)
       : analyticPlane(shiftedO, nOut, s.e1, s.e2);
     return { offsetSurf, offsetAnalytic, mapUV2ToOffset2d: (xy) => [xy[0], xy[1]] };
   }
@@ -583,7 +583,7 @@ export function buildAnalyticOrFittedOffsetSurf(
       ...srcS,
       id,
       controlPoints: srcS.controlPoints.map(row =>
-        row.map(p => add(an.center, scale(sub(p, an.center), factor))),
+        row.map(p => addScaled(an.center, sub(p, an.center), factor)),
       ),
     };
     const offsetSurf = nurbsOf(offsetNurbs, s.kind === 'nurbs' ? s.sense : 1);
@@ -613,21 +613,21 @@ export function buildAnalyticOrFittedOffsetSurf(
       const pRef = ev(u0, vParams[j]);
       const rel = sub(pRef, an.origin);
       const zVal = dot(rel, an.axis);
-      const rNom = len(sub(rel, scale(an.axis, zVal)));
+      const rNom = dist(rel, scale(an.axis, zVal));
       if (!(rNom > 1e-4) || !(rNom + dRad > 1e-4)) { canUseExactCone = false; break; }
       rowScales[j] = (rNom + dRad) / rNom;
     }
     if (canUseExactCone) {
       const newRadius = an.radius + dRad;
-      const newOrigin = add(an.origin, scale(an.axis, dAx));
+      const newOrigin = addScaled(an.origin, an.axis, dAx);
       const coneSurface: Surface = {
         ...srcS,
         id,
         controlPoints: srcS.controlPoints.map(row => row.map((p, j) => {
           const rel = sub(p, an.origin);
           const zVal = dot(rel, an.axis);
-          const perp = sub(rel, scale(an.axis, zVal));
-          return add(an.origin, add(scale(an.axis, zVal + dAx), scale(perp, rowScales[j])));
+          const perp = subScaled(rel, an.axis, zVal);
+          return add(an.origin, addScaled(scale(an.axis, zVal + dAx), perp, rowScales[j]));
         })),
       };
       const evOff = surfaceEvaluator(coneSurface);
@@ -636,7 +636,7 @@ export function buildAnalyticOrFittedOffsetSurf(
         const uu = tf.domain.u[0] + (tf.domain.u[1] - tf.domain.u[0]) * uFrac;
         for (const vFrac of [0.25, 0.5, 0.75]) {
           const vv = tf.domain.v[0] + (tf.domain.v[1] - tf.domain.v[0]) * vFrac;
-          const expected = add(ev(uu, vv), scale(safeSurfaceNormalOutward(tf, uu, vv), signedDepth));
+          const expected = addScaled(ev(uu, vv), safeSurfaceNormalOutward(tf, uu, vv), signedDepth);
           maxErr = Math.max(maxErr, dist(evOff(uu, vv), expected));
         }
       }
@@ -663,7 +663,7 @@ export function buildAnalyticOrFittedOffsetSurf(
     const nU = srcS.controlPoints.length;
     const nV = srcS.controlPoints[0].length;
     // Detect which parameter axis is major ring vs minor meridian by checking seam circle variance
-    const axisZDiffU = Math.max(...srcS.controlPoints.map(row => Math.abs(dot(sub(row[0], srcS.controlPoints[0][0]), an.axis))));
+    const axisZDiffU = Math.max(...srcS.controlPoints.map(row => Math.abs(dotSub(row[0], srcS.controlPoints[0][0], an.axis))));
     const majorIsU = axisZDiffU <= 1e-4;
     let canUseExactTorus = true;
     const offsetControlPoints = srcS.controlPoints.map(row => row.map(p => [...p] as Point));
@@ -673,7 +673,7 @@ export function buildAnalyticOrFittedOffsetSurf(
       const pRef = majorIsU ? srcS.controlPoints[0][j] : srcS.controlPoints[j][0];
       const relRef = sub(pRef, an.center);
       const zRef = dot(relRef, an.axis);
-      const rCtrl = len(sub(relRef, scale(an.axis, zRef)));
+      const rCtrl = dist(relRef, scale(an.axis, zRef));
       if (!(rCtrl > 1e-4)) { canUseExactTorus = false; break; }
       const rNewCtrl = an.majorRadius + (rCtrl - an.majorRadius) * minorRatio;
       if (!(rNewCtrl > 1e-4)) { canUseExactTorus = false; break; }
@@ -685,8 +685,8 @@ export function buildAnalyticOrFittedOffsetSurf(
         const p = srcS.controlPoints[ui][vj];
         const rel = sub(p, an.center);
         const zVal = dot(rel, an.axis);
-        const perp = sub(rel, scale(an.axis, zVal));
-        offsetControlPoints[ui][vj] = add(an.center, add(scale(an.axis, zVal * minorRatio), scale(perp, rScale)));
+        const perp = subScaled(rel, an.axis, zVal);
+        offsetControlPoints[ui][vj] = add(an.center, addScaled(scale(an.axis, zVal * minorRatio), perp, rScale));
       }
     }
     if (canUseExactTorus) {
@@ -698,7 +698,7 @@ export function buildAnalyticOrFittedOffsetSurf(
         const uu = tf.domain.u[0] + (tf.domain.u[1] - tf.domain.u[0]) * uFrac;
         for (const vFrac of [0.25, 0.5, 0.75]) {
           const vv = tf.domain.v[0] + (tf.domain.v[1] - tf.domain.v[0]) * vFrac;
-          const expected = add(ev(uu, vv), scale(safeSurfaceNormalOutward(tf, uu, vv), signedDepth));
+          const expected = addScaled(ev(uu, vv), safeSurfaceNormalOutward(tf, uu, vv), signedDepth);
           maxErr = Math.max(maxErr, dist(evOff(uu, vv), expected));
         }
       }
@@ -744,7 +744,7 @@ export function buildAnalyticOrFittedOffsetSurf(
     offsetAnalytic = analyticTorus(an.center, an.axis, an.majorRadius, an.minorRadius + signedDepth * an.outward, an.outward);
   } else if (an?.kind === 'cone') {
     const newRadius = an.radius + signedDepth * an.outward * Math.cos(an.halfAngle);
-    const newOrigin = add(an.origin, scale(an.axis, -signedDepth * an.outward * Math.sin(an.halfAngle)));
+    const newOrigin = addScaled(an.origin, an.axis, -signedDepth * an.outward * Math.sin(an.halfAngle));
     if (newRadius >= 0) {
       offsetAnalytic = analyticCone(newOrigin, an.axis, newRadius, an.halfAngle, an.outward);
     }

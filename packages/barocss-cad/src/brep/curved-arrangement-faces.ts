@@ -2,6 +2,7 @@ import { evaluateNurbs2D2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { XY } from '../types.js';
 import { type CurveSegment2, TWO_PI, segStart, segEnd, segAt, segReverse, segPart, samples, paramOf, hypotWithin, pointWithinSeg } from './curved-arrangement-primitives.js';
 import { intersectSegments, type Piece, type Edge, type Half, halves, curveTolerance, type LooseEndAuditPolicy, joinLooseEnds, tangentOrder } from './curved-arrangement-intersections.js';
+import { clamp } from '../core/vec3.js';
 export function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2[] }[], tolerance?: number, joinEnds = false, audit?: LooseEndAuditPolicy) {
   const pieces: Piece[] = [];
   for (const { polygon, ring } of rings) for (const seg of ring) for (const h of halves(seg)) pieces.push({ seg: h, polygon });
@@ -203,8 +204,8 @@ export function arrange(rings: readonly { polygon: number; ring: readonly CurveS
       if (pc.seg.kind === 'line' && (pc.seg.b[0] !== pc.seg.a[0] || pc.seg.b[1] !== pc.seg.a[1])) {
         u0 = 0; u1 = 1;
       } else {
-        u0 = Math.min(1, Math.max(0, paramOf(pc.seg, p0)));
-        u1 = Math.min(1, Math.max(0, paramOf(pc.seg, p1)));
+        u0 = clamp(paramOf(pc.seg, p0), 0, 1);
+        u1 = clamp(paramOf(pc.seg, p1), 0, 1);
       }
       const v0 = vid(p0), v1 = vid(p1);
       if (v0 !== v1) {
@@ -216,7 +217,7 @@ export function arrange(rings: readonly { polygon: number; ring: readonly CurveS
     const params = new Array<{ u: number; v: number }>(m);
     for (let k = 0; k < m; k++) {
       const p = ci[k];
-      params[k] = { u: Math.min(1, Math.max(0, paramOf(pc.seg, p))), v: vid(p) };
+      params[k] = { u: clamp(paramOf(pc.seg, p), 0, 1), v: vid(p) };
     }
     params.sort((x, y) => x.u - y.u);
     let prevU = params[0].u, prevV = params[0].v;

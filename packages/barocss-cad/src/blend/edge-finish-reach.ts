@@ -4,9 +4,10 @@ import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
-import { add, cross, dot, len, scale, signedArea2D, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross, lerp } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type EdgeFinishKind = 'fillet' | 'chamfer';
 /** Optional asymmetric solid chamfer profile: either two distances (`distance2`) or distance + bevel angle (`angle` in degrees), with optional `flip`. */
@@ -65,17 +66,17 @@ export interface Use { face: Brep['faces'][number]; geometry: Geo; sense: 'forwa
 
 export function outwardNormal(g: Geo, x: Point): Point | null {
   if (g.kind === 'plane') return g.n;
-  if (g.kind === 'cylinder') { const d = sub(x, g.c), radial = unit(sub(d, scale(g.a, dot(d, g.a)))); return scale(radial, g.out); }
+  if (g.kind === 'cylinder') { const d = sub(x, g.c), radial = unit(subScaled(d, g.a, dot(d, g.a))); return scale(radial, g.out); }
   return null;
 }
 /** The meridian normal of a surface of revolution at x (away from a profile arc's centre; a profile line's left turned right). */
 export function meridianNormal(R: Revolution, x: Point): Point {
-  const d = sub(x, R.c), h = dot(d, R.a), off = sub(d, scale(R.a, h)), rho = len(off), pr = R.profile;
+  const d = sub(x, R.c), h = dot(d, R.a), off = subScaled(d, R.a, h), rho = len(off), pr = R.profile;
   const er = rho > 0 ? scale(off, 1 / rho) : R.e1;
   let m: XY;
   if (pr.kind === 'line') { const t = [pr.q[0] - pr.p[0], pr.q[1] - pr.p[1]], l = Math.hypot(t[0], t[1]); m = [t[1] / l, -t[0] / l]; }
   else { const v = [rho - pr.c[0], h - pr.c[1]], l = Math.hypot(v[0], v[1]); m = [v[0] / l, v[1] / l]; }
-  return add(scale(er, m[0]), scale(R.a, m[1]));
+  return addScaled(scale(er, m[0]), R.a, m[1]);
 }
 /** A face's geometry, with surfaces of revolution other than planes and cylinders recognised (R10.1). */
 export function isStraightCurve(curve: Curve): boolean {
@@ -109,7 +110,7 @@ export function geoOf(face: Brep['faces'][number], scaleMM: number): Geo {
   if (!R) return g;
   // Which side is out: the parametric normal at the patch's middle (∂u × ∂v, turned by the face's sense).
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S), um = (u0 + u1) / 2, vm = (v0 + v1) / 2, du = 1e-6 * (u1 - u0), dv = 1e-6 * (v1 - v0);
-  const c = evaluateSurface(S, um, vm), n = cross(sub(evaluateSurface(S, um + du, vm), c), sub(evaluateSurface(S, um, vm + dv), c));
+  const c = evaluateSurface(S, um, vm), n = triCross(c, evaluateSurface(S, um + du, vm), evaluateSurface(S, um, vm + dv));
   const sign = Math.sign(dot(n, meridianNormal(R, c))) * (face.sense === 'forward' ? 1 : -1);
   return sign ? { kind: 'revolution', R, sign } : g;
 }
@@ -124,7 +125,7 @@ export function intoFaces(e: Brep['edges'][number], uses: Use[], x: Point, tange
   return uses.map(u => {
     const n = normalOf(u.geometry, x);
     if (!n) refuseFillet('NOT_ANALYTIC_PAIR', `edge ${e.name}: a face is neither a plane nor a surface of revolution; finishing it arrives with R10.2`);
-    const dir = u.sense === 'forward' ? tangent : scale(tangent, -1);
+    const dir = u.sense === 'forward' ? tangent : neg(tangent);
     return { n: n!, w: unit(cross(n!, dir)) };
   });
 }
@@ -140,7 +141,7 @@ export function intoFaces(e: Brep['edges'][number], uses: Use[], x: Point, tange
 export type Chart = { kind: 'straight'; P: Point; d: Point; u: Point; v: Point; L: number } | { kind: 'circle'; c: Point; a: Point; er0: Point; et0: Point; sweep: number };
 const TAU = 2 * Math.PI;
 function alongOf(ch: Chart, q: Point): number {
-  if (ch.kind === 'straight') return dot(sub(q, ch.P), ch.d);
+  if (ch.kind === 'straight') return dotSub(q, ch.P, ch.d);
   const d = sub(q, ch.c);
   return ((Math.atan2(dot(d, ch.et0), dot(d, ch.er0)) % TAU) + TAU) % TAU;
 }
@@ -148,7 +149,7 @@ function sectionOf(ch: Chart, q: Point): XY {
   const d = sub(q, ch.kind === 'straight' ? ch.P : ch.c);
   if (ch.kind === 'straight') return [dot(d, ch.u), dot(d, ch.v)];
   const h = dot(d, ch.a);
-  return [len(sub(d, scale(ch.a, h))), h];
+  return [len(subScaled(d, ch.a, h)), h];
 }
 const lengthOf = (ch: Chart) => ch.kind === 'straight' ? ch.L : ch.sweep;
 function besideAt(ch: Chart, q: Point, tolAlong: number): boolean {
@@ -169,12 +170,12 @@ function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: nu
       if (a0 < loLim || a0 > hiLim) return Infinity;
     } else {
       const tLo = (loLim - a0) / da, tHi = (hiLim - a0) / da;
-      u0 = Math.max(0, Math.min(tLo, tHi));
+      u0 = clamp(tHi, 0, tLo);
       u1 = Math.min(1, Math.max(tLo, tHi));
       if (u0 > u1) return Infinity;
     }
-    const p0: Point = [a[0] + (b[0] - a[0]) * u0, a[1] + (b[1] - a[1]) * u0, a[2] + (b[2] - a[2]) * u0];
-    const p1: Point = [a[0] + (b[0] - a[0]) * u1, a[1] + (b[1] - a[1]) * u1, a[2] + (b[2] - a[2]) * u1];
+    const p0: Point = lerp(a, b, u0);
+    const p1: Point = lerp(a, b, u1);
     const v0 = acrossOf(side, X, sectionOf(ch, p0)), v1 = acrossOf(side, X, sectionOf(ch, p1));
     let best = Infinity;
     if (v0 > eps) best = Math.min(best, v0);
@@ -209,10 +210,10 @@ function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: nu
 /** A B-rep edge at its middle: convex or concave (its faces' material angle under or over 180°), smooth (the faces
  * tangent there: a seam between halves of one surface, a fillet's tangent edge), or unknown (a face R10.1 cannot read). */
 export function edgeKind(body: Brep, o: Brep['edges'][number], scaleMM: number): 'convex' | 'concave' | 'smooth' | 'unknown' {
-  const loopFace = new Map(body.loops.map(l => [l.id, l.face])), uses: Use[] = [];
+  const loopFace = indexFieldById(body.loops, 'face'), uses: Use[] = [];
   for (const c of body.coedges) if (c.edge === o.id) { const f = body.faces.find(x => x.id === loopFace.get(c.loop))!; uses.push({ face: f, geometry: geoOf(f, scaleMM), sense: c.sense }); }
   const [t0, t1] = curveDomain(o.curve), tm = (t0 + t1) / 2, h = 1e-6 * (t1 - t0), x = evaluateCurve(o.curve, tm);
-  const tangent = unit(sub(evaluateCurve(o.curve, tm + h), evaluateCurve(o.curve, tm - h)));
+  const tangent = dir3(evaluateCurve(o.curve, tm + h), evaluateCurve(o.curve, tm - h));
   if (uses.length !== 2 || uses.some(u => !normalOf(u.geometry, x))) return 'unknown';
   const sides = intoFaces(o, uses, x, tangent);
   if (len(sub(sides[0].n, sides[1].n)) < 1e-9) return 'smooth';
@@ -236,10 +237,10 @@ export function squareRefusal(cause: unknown, edge: string): unknown {
 export class Overflow extends BrepError { constructor(readonly edge: string) { super('GEOMETRY', `overflow onto a smooth neighbour at edge ${edge}`); } }
 /** Whether the two faces at a smooth edge lie on one surface (halves of a cylinder, a plane split): their geometries the same. */
 function sameSurfaceAcross(body: Brep, o: Brep['edges'][number], scaleMM: number): boolean {
-  const loopFace = new Map(body.loops.map(l => [l.id, l.face])), fs = Array.from(new Set(body.coedges.filter(c => c.edge === o.id).map(c => loopFace.get(c.loop)!))).map(id => body.faces.find(f => f.id === id)!);
+  const loopFace = indexFieldById(body.loops, 'face'), fs = Array.from(new Set(body.coedges.filter(c => c.edge === o.id).map(c => loopFace.get(c.loop)!))).map(id => body.faces.find(f => f.id === id)!);
   if (fs.length !== 2) return true;
   const [g, h] = fs.map(f => geoOf(f, scaleMM)), tol = 1e-7 * scaleMM;
-  if (g.kind === 'plane' && h.kind === 'plane') return len(sub(g.n, h.n)) < 1e-9 && Math.abs(dot(sub(h.o, g.o), g.n)) < tol;
+  if (g.kind === 'plane' && h.kind === 'plane') return len(sub(g.n, h.n)) < 1e-9 && Math.abs(dotSub(h.o, g.o, g.n)) < tol;
   if (g.kind === 'cylinder' && h.kind === 'cylinder') return len(cross(unit(g.a), unit(h.a))) < 1e-9 && Math.abs(g.r - h.r) < tol && len(cross(sub(h.c, g.c), unit(g.a))) < tol;
   if (g.kind === 'revolution' && h.kind === 'revolution') return len(cross(g.R.a, h.R.a)) < 1e-9 && len(cross(sub(h.R.c, g.R.c), g.R.a)) < tol && g.R.profile.kind === h.R.profile.kind && JSON.stringify(g.R.profile) === JSON.stringify(h.R.profile);
   // (Unknown surfaces — B-spline halves of one patch — count as one surface, as before.)
@@ -262,9 +263,9 @@ function atAnEnd(curve: Curve, ch: Chart, tolAlong: number): boolean {
  */
 export function trueReach(body: Brep, faceId: string, e: Brep['edges'][number], ch: Chart, side: SectionSide, X: XY, scaleMM: number, removes: boolean, out?: { smooth: number }): number {
   const own = new Set(e.vertices), eps = side.curve.kind === 'line' ? 1e-7 * scaleMM : 1e-9, tolAlong = ch.kind === 'straight' ? 1e-9 * scaleMM : 1e-12;
-  const loopFace = new Map(body.loops.map(l => [l.id, l.face])), edgesOf = new Map<string, { edge: string; loop: string }[]>();
+  const loopFace = indexFieldById(body.loops, 'face'), edgesOf = new Map<string, { edge: string; loop: string }[]>();
   for (const c of body.coedges) { const f = loopFace.get(c.loop)!; let list = edgesOf.get(f); if (!list) { list = []; edgesOf.set(f, list); } list.push({ edge: c.edge, loop: c.loop }); }
-  const byId = new Map(body.edges.map(x => [x.id, x])), faceOfLoop = (l: string) => loopFace.get(l)!;
+  const byId = indexById(body.edges), faceOfLoop = (l: string) => loopFace.get(l)!;
   const mine = new Set((edgesOf.get(faceId) ?? []).filter(u => u.edge === e.id).map(u => u.loop)), seen = new Set([faceId]), walked = new Set<string>();
   let reach = Infinity;
   for (const queue = [faceId]; queue.length;) {
@@ -297,7 +298,7 @@ export function trueReach(body: Brep, faceId: string, e: Brep['edges'][number], 
 }
 /** A plane face's true reach across the straight edge P → Q along w (into the face). */
 export function planeReach(body: Brep, faceId: string, e: Brep['edges'][number], P: Point, Q: Point, w: Point, scaleMM: number, removes: boolean, out?: { smooth: number }): number {
-  const d = unit(sub(Q, P)), v = cross(d, w), ch: Chart = { kind: 'straight', P, d, u: w, v, L: len(sub(Q, P)) };
+  const d = dir3(Q, P), v = cross(d, w), ch: Chart = { kind: 'straight', P, d, u: w, v, L: len(sub(Q, P)) };
   return trueReach(body, faceId, e, ch, { curve: { kind: 'line', p: [0, 0], d: [1, 0] }, w: [1, 0], n: [0, 1] }, [0, 0], scaleMM, removes, out);
 }
 /** A plane face's true reach across a straight edge, from it along w, for a finish that removes material or adds it (the wedge chamfer's). */
@@ -415,7 +416,7 @@ export function concaveSupportTurnAwayIndex(
  * grown by g outside that corner. Returns the profile and whether the edge is convex (`material`).
  */
 export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFinishKind, g: number, name: string, size2?: number): ProfileSegmentInput[] {
-  const c = Math.max(-1, Math.min(1, w1[0] * w2[0] + w1[1] * w2[1])), alpha = Math.acos(c);
+  const c = clamp(w1[0] * w2[0] + w1[1] * w2[1], -1, 1), alpha = Math.acos(c);
   if (alpha > Math.PI - 1e-6) refuseFillet('TANGENT_FACES', `edge ${name}: its faces meet tangentially; there is no corner to finish`);
   const t1 = kind === 'fillet' ? size / Math.tan(alpha / 2) : size;
   const t2 = kind === 'fillet' ? t1 : (size2 ?? size);
@@ -436,7 +437,7 @@ export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFin
 }
 export const convexAt = (sides: { n: Point; w: Point }[]) => dot(sides[1].w, sides[0].n) < 0;
 export const finishSize = (sides: { w: Point }[], size: number, kind: EdgeFinishKind) => {
-  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
+  const alpha = Math.acos(clamp(dot(sides[0].w, sides[1].w), -1, 1));
   return kind === 'fillet' ? size / Math.tan(alpha / 2) : size;
 };
 
@@ -545,9 +546,9 @@ function faceRings2D(
   eu: Point,
   ev: Point,
 ): { outers: XY[][]; holes: XY[][] } {
-  const loopById = new Map(body.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(body.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(body.edges.map(e => [e.id, e]));
+  const loopById = indexById(body.loops);
+  const coedgeById = indexById(body.coedges);
+  const edgeById = indexById(body.edges);
   const to2 = (p: Point): XY => {
     const d = sub(p, origin);
     return [dot(d, eu), dot(d, ev)];
@@ -589,7 +590,7 @@ function ringToSegments(pts: readonly XY[], reverse = false): CurveSegment2[] {
   for (let i = 0; i < n; i++) {
     const a = reverse ? pts[(n - i) % n] : pts[i];
     const b = reverse ? pts[n - 1 - i] : pts[(i + 1) % n];
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0) segs.push({ kind: 'line', a, b });
+    if (dist2(b, a) > 0) segs.push({ kind: 'line', a, b });
   }
   return segs;
 }

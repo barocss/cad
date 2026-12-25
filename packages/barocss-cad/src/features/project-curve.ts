@@ -10,7 +10,7 @@ import {
   validateCurve,
 } from '../core/math.js';
 import { evaluateCurveD1, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
-import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit, addScaled, subScaled, dotSub, midpoint3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { closestPointOnSurface, surfaceD1Near, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
@@ -391,7 +391,7 @@ function solveRayNurbs(
   const cu = Math.min(U[1], Math.max(U[0], u));
   const cv = Math.min(V[1], Math.max(V[0], v));
   const p = evaluateSurface(tf.surface, cu, cv);
-  const rayPt = add(Q, scale(D, s));
+  const rayPt = addScaled(Q, D, s);
   const residual = dist(p, rayPt);
   if (!(residual <= Math.max(1e-6, 1e-7 * tf.scaleMM))) return null;
   if (!isInsideFace(tf, p, [cu, cv])) return null;
@@ -418,8 +418,8 @@ function rayHitsFace(
   if (s.kind === 'plane') {
     const denom = dot(D, s.n);
     if (Math.abs(denom) <= 1e-10) return [];
-    const t = dot(sub(s.o, Q), s.n) / denom;
-    const P = add(Q, scale(D, t));
+    const t = dotSub(s.o, Q, s.n) / denom;
+    const P = addScaled(Q, D, t);
     if (!isInsideFace(tf, P)) return [];
     return [{ faceIndex: tf.index, point: P, uv: [0, 0], paramS: t, dist: Math.abs(t), normal: normalOut(tf.gface, P) }];
   }
@@ -427,8 +427,8 @@ function rayHitsFace(
   // 2. Exact cylindrical fast path
   if (s.kind === 'cylinder') {
     const oc = sub(Q, s.c);
-    const dPerp = sub(D, scale(s.a, dot(D, s.a)));
-    const oPerp = sub(oc, scale(s.a, dot(oc, s.a)));
+    const dPerp = subScaled(D, s.a, dot(D, s.a));
+    const oPerp = subScaled(oc, s.a, dot(oc, s.a));
     const A = dot(dPerp, dPerp);
     if (A <= 1e-14) return [];
     const B = dot(oPerp, dPerp);
@@ -439,12 +439,12 @@ function rayHitsFace(
     const roots = sd <= 1e-12 * s.r * Math.sqrt(A) ? [-B / A] : [(-B - sd) / A, (-B + sd) / A];
     const hits: SurfaceHit[] = [];
     for (const t of roots) {
-      const rawP = add(Q, scale(D, t));
+      const rawP = addScaled(Q, D, t);
       const rel = sub(rawP, s.c);
       const h = dot(rel, s.a);
-      const rad = sub(rel, scale(s.a, h));
+      const rad = subScaled(rel, s.a, h);
       const rl = len(rad);
-      const P: Point = rl > 1e-12 ? add(add(s.c, scale(s.a, h)), scale(rad, s.r / rl)) : rawP;
+      const P: Point = rl > 1e-12 ? addScaled(add(s.c, scale(s.a, h)), rad, s.r / rl) : rawP;
       if (!isInsideFace(tf, P)) continue;
       hits.push({ faceIndex: tf.index, point: P, uv: [0, 0], paramS: t, dist: Math.abs(t), normal: normalOut(tf.gface, P) });
     }
@@ -463,10 +463,10 @@ function rayHitsFace(
     const roots = sd <= 1e-12 * radius ? [-B] : [-B - sd, -B + sd];
     const hits: SurfaceHit[] = [];
     for (const t of roots) {
-      const rawP = add(Q, scale(D, t));
+      const rawP = addScaled(Q, D, t);
       const rad = sub(rawP, center);
       const rl = len(rad);
-      const P: Point = rl > 1e-12 ? add(center, scale(rad, radius / rl)) : rawP;
+      const P: Point = rl > 1e-12 ? addScaled(center, rad, radius / rl) : rawP;
       const cp = closestPointOnSurface(tf.surface, P, { grid: getSeedGrid(tf) });
       if (cp.distance > Math.max(1e-4, 10 * tf.regionTol)) continue;
       if (!isInsideFace(tf, cp.point, [cp.u, cp.v])) continue;
@@ -546,8 +546,8 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
   const s = tf.gface.surf;
   // 1. Planar exact normal projection
   if (s.kind === 'plane') {
-    const d = dot(sub(Q, s.o), s.n);
-    const P = sub(Q, scale(s.n, d));
+    const d = dotSub(Q, s.o, s.n);
+    const P = subScaled(Q, s.n, d);
     if (!isInsideFace(tf, P)) return null;
     return { faceIndex: tf.index, point: P, uv: [0, 0], paramS: d, dist: Math.abs(d), normal: normalOut(tf.gface, P) };
   }
@@ -556,21 +556,21 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
   if (s.kind === 'cylinder') {
     const oc = sub(Q, s.c);
     const h = dot(oc, s.a);
-    const radial = sub(oc, scale(s.a, h));
+    const radial = subScaled(oc, s.a, h);
     const rl = len(radial);
     let dir: Point;
     if (rl > 1e-10) {
       dir = scale(radial, 1 / rl);
     } else if (prevHit && prevHit.faceIndex === tf.index) {
       const prevRel = sub(prevHit.point, s.c);
-      const prevRad = sub(prevRel, scale(s.a, dot(prevRel, s.a)));
+      const prevRad = subScaled(prevRel, s.a, dot(prevRel, s.a));
       const pl = len(prevRad);
       if (!(pl > 1e-10)) return null;
       dir = scale(prevRad, 1 / pl);
     } else {
       return null;
     }
-    const P = add(add(s.c, scale(s.a, h)), scale(dir, s.r));
+    const P = addScaled(add(s.c, scale(s.a, h)), dir, s.r);
     if (!isInsideFace(tf, P)) return null;
     return {
       faceIndex: tf.index,
@@ -589,7 +589,7 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
     const vl = len(v);
     if (!(vl > 1e-10)) return null;
     const dir = scale(v, 1 / vl);
-    const P = add(center, scale(dir, radius));
+    const P = addScaled(center, dir, radius);
     const cp = closestPointOnSurface(tf.surface, P, { grid: getSeedGrid(tf) });
     if (cp.distance > Math.max(1e-4, 10 * tf.regionTol)) return null;
     if (!isInsideFace(tf, cp.point, [cp.u, cp.v])) return null;
@@ -607,26 +607,26 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
   if (tf.face.analytic?.kind === 'torus') {
     const { center, axis, majorRadius, minorRadius, outward } = tf.face.analytic;
     const v = sub(Q, center);
-    const vPlanar = sub(v, scale(axis, dot(v, axis)));
+    const vPlanar = subScaled(v, axis, dot(v, axis));
     const rp = len(vPlanar);
     let eR: Point;
     if (rp > 1e-10) {
       eR = scale(vPlanar, 1 / rp);
     } else if (prevHit && prevHit.faceIndex === tf.index) {
       const pv = sub(prevHit.point, center);
-      const pvPlanar = sub(pv, scale(axis, dot(pv, axis)));
+      const pvPlanar = subScaled(pv, axis, dot(pv, axis));
       const pl = len(pvPlanar);
       if (!(pl > 1e-10)) return null;
       eR = scale(pvPlanar, 1 / pl);
     } else {
       return null;
     }
-    const ringPt = add(center, scale(eR, majorRadius));
+    const ringPt = addScaled(center, eR, majorRadius);
     const tubeVec = sub(Q, ringPt);
     const tl = len(tubeVec);
     if (!(tl > 1e-10)) return null;
     const tubeDir = scale(tubeVec, 1 / tl);
-    const P = add(ringPt, scale(tubeDir, minorRadius));
+    const P = addScaled(ringPt, tubeDir, minorRadius);
     const cp = prevHit && prevHit.faceIndex === tf.index
       ? closestPointOnSurface(tf.surface, P, { seed: prevHit.uv })
       : closestPointOnSurface(tf.surface, P, { grid: getSeedGrid(tf) });
@@ -1001,10 +1001,10 @@ function minDistanceToTargetFaces(p: Point, faces: readonly TargetFace[]): numbe
     const s = tf.gface.surf;
     let d: number;
     if (s.kind === 'plane') {
-      d = Math.abs(dot(sub(p, s.o), s.n));
+      d = Math.abs(dotSub(p, s.o, s.n));
     } else if (s.kind === 'cylinder') {
       const oc = sub(p, s.c);
-      const rad = sub(oc, scale(s.a, dot(oc, s.a)));
+      const rad = subScaled(oc, s.a, dot(oc, s.a));
       d = Math.abs(len(rad) - s.r);
     } else if (tf.face.analytic?.kind === 'sphere') {
       d = Math.abs(dist(p, tf.face.analytic.center) - tf.face.analytic.radius);
@@ -1050,7 +1050,7 @@ function isCollinearPoints(points: readonly Point[], tol: number): boolean {
   for (let i = 1; i < points.length - 1; i++) {
     const ap = sub(points[i], a);
     const proj = dot(ap, u);
-    const perp = sub(ap, scale(u, proj));
+    const perp = subScaled(ap, u, proj);
     if (len(perp) > tol) return false;
   }
   return true;
@@ -1108,7 +1108,7 @@ function fitRunToNurbs(
   const initPts = samples.map(s => s.hit.point);
   if (isCollinearPoints(initPts, Math.min(1e-7, targetTol * 0.05))) {
     const p0 = samples[0].hit.point, p1 = samples[samples.length - 1].hit.point;
-    const mid: Point = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+    const mid: Point = midpoint3(p0, p1);
     if (minDistanceToTargetFaces(mid, runFaces) <= targetTol * 0.1) {
       return {
         kind: 'curve',
@@ -1178,7 +1178,7 @@ function elevatePolynomialCurve(curve: Curve, targetDeg: number): Curve {
   if (curve.degree === 1 && curve.controlPoints.length === 2) {
     const a = curve.controlPoints[0], b = curve.controlPoints[1];
     if (targetDeg === 2) {
-      const m: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      const m: Point = midpoint3(a, b);
       return { kind: 'curve', id: curve.id, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[...a], m, [...b]], weights: [1, 1, 1] };
     }
     if (targetDeg === 3) {
@@ -1281,7 +1281,7 @@ export function projectCurvesOntoFaces(input: ProjectCurveInput): ProjectCurveRe
     if (!rawDir || rawDir.length !== 3 || !rawDir.every(v => typeof v === 'number' && Number.isFinite(v))) {
       throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_DIRECTION', 'along-direction mode requires a finite direction vector [x, y, z].');
     }
-    const dLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+    const dLen = len(rawDir);
     if (!(dLen > 1e-12)) {
       throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_DIRECTION', 'projection direction vector must be non-zero.');
     }

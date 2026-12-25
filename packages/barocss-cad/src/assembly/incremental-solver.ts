@@ -24,6 +24,7 @@ import type {
   AssemblySolveResult,
   ResolvedAssemblyBody,
 } from './types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface LazyBrepProxyDescriptor {
   readonly partKey: string;
@@ -173,7 +174,7 @@ export function partitionAssemblyComponents(
   for (const leaf of graph.leaves) {
     parent.set(leaf.id, leaf.id);
   }
-  const mateById = new Map(graph.mates.map((m) => [m.id, m]));
+  const mateById = indexById(graph.mates);
   for (const mate of graph.mates) {
     const refs = mateReferencedPartIds(mate, mateById).filter((id) => parent.has(id));
     for (let i = 1; i < refs.length; i++) {
@@ -262,8 +263,8 @@ export function solveAssemblyIncremental(
   const prevPoseById = new Map<string, RigidPose3D>(
     Object.entries(previousResult.poses),
   );
-  const leafById = new Map(graph.leaves.map((l) => [l.id, l]));
-  const mateById = new Map(graph.mates.map((m) => [m.id, m]));
+  const leafById = indexById(graph.leaves);
+  const mateById = indexById(graph.mates);
 
   const mergedBodies = new Map<string, ResolvedAssemblyBody>();
   const mergedPoses: Record<string, RigidPose3D> = {};

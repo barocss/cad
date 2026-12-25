@@ -1,9 +1,10 @@
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, dist, addScaled, dotSub } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import { checkBrep, type Brep } from './brep-core.js';
 import { readAffineBoxPlane, readRectangularBox, signedPlaneDistance, type Plane } from './finite-box-binding.js';
 import { completeBindings, readCylinder, retainedChart, sameSupport, type Cylinder, type Sources } from './straight-sweep-cylinder-charts.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const angular = 1024 * Number.EPSILON;
 
@@ -20,8 +21,8 @@ export function straightSweepEndCutCandidate(a: Brep, b: Brep): boolean {
 /** A perpendicular finite cutter contains the complete removed disk extrusion, and no retained interior. */
 function terminalBox(original: Cylinder, kept: Cylinder, cap: Plane, oldCap: Plane, box: Plane[], active: Plane,
   roundoff: number): boolean {
-  const axis = original.axis, station = (p: Point) => dot(sub(p, original.center), axis);
-  const endpoints = [station(kept.center), station(add(kept.center, scale(kept.axis, kept.length)))].sort((a, b) => a - b);
+  const axis = original.axis, station = (p: Point) => dotSub(p, original.center, axis);
+  const endpoints = [station(kept.center), station(addScaled(kept.center, kept.axis, kept.length))].sort((a, b) => a - b);
   const cut = station(cap.origin), old = station(oldCap.origin), length = original.length;
   if (len(cross(active.normal, axis)) > angular || len(add(cap.normal, active.normal)) > angular
     || !(cut > roundoff && cut < length - roundoff) || Math.abs(Math.abs(dot(oldCap.normal, axis)) - 1) > angular) return false;
@@ -35,12 +36,12 @@ function terminalBox(original: Cylinder, kept: Cylinder, cap: Plane, oldCap: Pla
   for (const plane of box) {
     if (plane === active) continue;
     const radial = len(cross(plane.normal, axis)) * original.radius;
-    const first = signedPlaneDistance(plane, add(original.center, scale(axis, removed[0])));
-    const last = signedPlaneDistance(plane, add(original.center, scale(axis, removed[1])));
+    const first = signedPlaneDistance(plane, addScaled(original.center, axis, removed[0]));
+    const last = signedPlaneDistance(plane, addScaled(original.center, axis, removed[1]));
     // Leave room for the complete base-pole and common-translation roundoff bounds above.
     if (!(Math.max(first, last) + radial < -8 * roundoff)) return false;
   }
-  return Math.abs(signedPlaneDistance(active, add(original.center, scale(axis, cut)))) <= roundoff;
+  return Math.abs(signedPlaneDistance(active, addScaled(original.center, axis, cut))) <= roundoff;
 }
 
 interface BindingProof {
@@ -85,7 +86,7 @@ export function bindStraightSweepEndCutBindings(a: Brep, b: Brep, result: Brep, 
   const proof = prepareBindings(a, b, result, tolerance, sources);
   if (!proof) return;
   const { roundoff, box, originalWalls, originalCaps } = proof;
-  const native = new Map(a.faces.map(face => [face.id, face])), tool = new Map(b.faces.map(face => [face.id, face]));
+  const native = indexById(a.faces), tool = indexById(b.faces);
   const walls: Cylinder[] = [], represented = new Set<string>();
   let oldCap: Plane | undefined, newCap: Plane | undefined, active: Plane | undefined;
   for (const face of result.faces) {
@@ -106,7 +107,7 @@ export function bindStraightSweepEndCutBindings(a: Brep, b: Brep, result: Brep, 
       if (wall && sourceWall && retainedChart(wall, sourceWall, roundoff)) walls.push(wall);
       else {
         const plane = readAffineBoxPlane(face, roundoff), sourcePlane = originalCaps.find(plane => plane.face.id === parent.id);
-        if (oldCap || !plane || !sourcePlane || len(sub(plane.normal, sourcePlane.normal)) > angular
+        if (oldCap || !plane || !sourcePlane || dist(plane.normal, sourcePlane.normal) > angular
           || face.surface.controlPoints.flat().some(p => Math.abs(signedPlaneDistance(sourcePlane, p)) > roundoff)) return;
         oldCap = plane;
       }
@@ -120,7 +121,7 @@ export function bindStraightSweepEndCutBindings(a: Brep, b: Brep, result: Brep, 
 
 /** One signed native box plane strictly separates the complete finite stock cylinder. */
 function disjointBox(wall: Cylinder, box: Plane[], roundoff: number): boolean {
-  const end = add(wall.center, scale(wall.axis, wall.length));
+  const end = addScaled(wall.center, wall.axis, wall.length);
   return box.some(plane => {
     const first = signedPlaneDistance(plane, wall.center), last = signedPlaneDistance(plane, end);
     const radial = len(cross(plane.normal, wall.axis)) * wall.radius;
@@ -132,8 +133,8 @@ function disjointBox(wall: Cylinder, box: Plane[], roundoff: number): boolean {
 
 /** Keep both complete original axial stations, allowing a reversed reconstructed V chart. */
 function fullWallInterval(actual: Cylinder, original: Cylinder, roundoff: number): boolean {
-  const station = (point: Point) => dot(sub(point, original.center), original.axis);
-  const ends = [station(actual.center), station(add(actual.center, scale(actual.axis, actual.length)))].sort((a, b) => a - b);
+  const station = (point: Point) => dotSub(point, original.center, original.axis);
+  const ends = [station(actual.center), station(addScaled(actual.center, actual.axis, actual.length))].sort((a, b) => a - b);
   return Math.abs(ends[0]) <= roundoff && Math.abs(ends[1] - original.length) <= roundoff;
 }
 
@@ -157,7 +158,7 @@ export function bindStraightSweepDisjointBoxBindings(a: Brep, b: Brep, result: B
       walls.push(wall);
     } else {
       const originalCap = originalCaps.find(cap => cap.face.id === source.faceId), cap = readAffineBoxPlane(face, roundoff);
-      if (!originalCap || !cap || len(sub(cap.normal, originalCap.normal)) > angular
+      if (!originalCap || !cap || dist(cap.normal, originalCap.normal) > angular
         || face.surface.controlPoints.flat().some(p => Math.abs(signedPlaneDistance(originalCap, p)) > roundoff)) return;
       caps.push(cap);
     }

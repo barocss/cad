@@ -5,7 +5,7 @@
 // and materializes user-selected cell(s) into a watertight `strict: true` B-rep solid.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dot, len, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, sub, unit, dist, dotSub, clamp, triCross, scale } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import {
@@ -213,7 +213,7 @@ function buildPieceTriMesh(piece: SubdividedPiece, curveSamples: number, curvedS
   let largestCenter: P3 = piece.point3;
   for (const [i0, i1, i2] of tris) {
     const a = verts3[i0], b = verts3[i1], c = verts3[i2];
-    const cr = cross(sub(b, a), sub(c, a));
+    const cr = triCross(a, b, c);
     const crLen = len(cr);
     area += 0.5 * crLen;
     if (crLen > largestCrLen) {
@@ -331,7 +331,7 @@ function rayHitsAabb(origin: P3, dir: P3, min: P3, max: P3, pad: number, maxT: n
     } else {
       const invD = 1 / dir[k];
       const t0 = (a - origin[k]) * invD, t1 = (b - origin[k]) * invD;
-      tMin = Math.max(tMin, Math.min(t0, t1));
+      tMin = clamp(t1, tMin, t0);
       tMax = Math.min(tMax, Math.max(t0, t1));
       if (tMin > tMax) return false;
     }
@@ -549,7 +549,7 @@ function findVerifiedCellInteriorPoint(
       for (let ti = 0; ti < tris.length; ti += step) {
         const [i0, i1, i2] = tris[ti];
         const a = mesh.verts3[i0], b = mesh.verts3[i1], c = mesh.verts3[i2];
-        const cr = cross(sub(b, a), sub(c, a));
+        const cr = triCross(a, b, c);
         const crLen = len(cr);
         if (crLen <= tol * tol) continue;
         const triCenter: P3 = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
@@ -691,13 +691,13 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   if (hasBrep && !hasTriple) {
     const brepCenter = scaleVec(add(bMin, bMax), 0.5);
     for (const p of planeInfos) {
-      growPoint(sub(brepCenter, scaleVec(p.n, dot(sub(brepCenter, p.o), p.n))));
+      growPoint(sub(brepCenter, scaleVec(p.n, dotSub(brepCenter, p.o, p.n))));
     }
   } else if (!hasBrep && !hasTriple) {
     for (const p of planeInfos) growPoint(p.o);
   }
   const hasBounds = bMin[0] <= bMax[0];
-  const extentLen = hasBounds ? len(sub(bMax, bMin)) : 0;
+  const extentLen = hasBounds ? dist(bMax, bMin) : 0;
   const coordScale = hasBounds ? Math.max(10, extentLen, geometryScaleMM([bMin, bMax])) : 200;
   const tol = Math.max(options.tolerance ?? 0, linearToleranceMM(coordScale));
   const span = Math.max(50, extentLen * 2.5);
@@ -740,7 +740,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   }
   for (const p of planeInfos) {
     // Center the bounded plane patch around the projection of `center` onto the plane so all solids/cells are covered.
-    const projCenter = sub(center, scaleVec(p.n, dot(sub(center, p.o), p.n)));
+    const projCenter = sub(center, scaleVec(p.n, dotSub(center, p.o, p.n)));
     faceEntries.push({ face: boundedPlaneGFace(p.id, projCenter, p.n, span, p.ti), tool: p.ti });
   }
 
@@ -772,7 +772,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
         if (Math.abs(dot(rawPieces[pi].normal3, rawPieces[prevIdx].normal3)) <= 0.99) continue;
         const uv = to2(rawPieces[prevIdx].face, rawPieces[pi].point3);
         const proj = to3(rawPieces[prevIdx].face, uv);
-        if (len(sub(proj, rawPieces[pi].point3)) <= dupTol && locateInRegion(uv, rawPieces[prevIdx].region, dupTol) !== 'out') {
+        if (dist(proj, rawPieces[pi].point3) <= dupTol && locateInRegion(uv, rawPieces[prevIdx].region, dupTol) !== 'out') {
           duplicate = true;
           break;
         }
@@ -1037,7 +1037,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
 }
 
 function scaleVec(v: Point, k: number): P3 {
-  return [v[0] * k, v[1] * k, v[2] * k];
+  return scale(v, k);
 }
 
 function resolveCellSelection(arr: Arrangement, select: BoundaryFillSelect): number[] {

@@ -8,12 +8,13 @@
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
 import { curveDomain, surfaceDomain, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { dist as distance, dot } from '../core/vec3.js';
+import { dist, dist as distance, dot } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { KernelError, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import type { BrepLineageTable } from './brep-lineage.js';
 import type { ToleranceGrowthRecord } from '../exact-proof/certified-predicates.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 export type { AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind } from './analytic-descriptor.js';
 export type { BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution, RemapCandidate, CrossEditRecoveryContext } from './brep-lineage.js';
 
@@ -234,8 +235,8 @@ export function wrapsWithoutPolesWith(surface: Surface, reach: number, evInto: (
     const along = side < 2 ? 0 : 1, at = side === 0 ? V0 : side === 1 ? V1 : side === 2 ? U0 : U1;
     if (along === 0) { evInto(U0, at, _bcP0); evInto(um, at, _bcP1); evInto(U1, at, _bcP2); }
     else { evInto(at, V0, _bcP0); evInto(at, vm, _bcP1); evInto(at, V1, _bcP2); }
-    if (Math.hypot(_bcP0[0] - _bcP1[0], _bcP0[1] - _bcP1[1], _bcP0[2] - _bcP1[2]) <= reach
-      && Math.hypot(_bcP0[0] - _bcP2[0], _bcP0[1] - _bcP2[1], _bcP0[2] - _bcP2[2]) <= reach) return false;
+    if (dist(_bcP0, _bcP1) <= reach
+      && dist(_bcP0, _bcP2) <= reach) return false;
   }
   return true;
 }
@@ -264,6 +265,6 @@ export const index = <T extends { id: string }>(items: readonly T[], kind: strin
   return map;
 };
 /** Coedge start / end vertex ids. */
-export function coedgeVertices(brep: Brep, coedge: BrepCoedge, edges = new Map(brep.edges.map(e => [e.id, e]))): [string, string] {
+export function coedgeVertices(brep: Brep, coedge: BrepCoedge, edges = indexById(brep.edges)): [string, string] {
   const edge = edges.get(coedge.edge)!; return coedge.sense === 'forward' ? [edge.vertices[0], edge.vertices[1]] : [edge.vertices[1], edge.vertices[0]];
 }

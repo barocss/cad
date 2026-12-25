@@ -1,6 +1,6 @@
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { evaluateCurve, evaluateSurface } from '../core/math.js';
-import { dist as d3 } from '../core/vec3.js';
+import { dist as d3, dist2, clamp } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import {
   evaluateNurbs2D1,
@@ -9,6 +9,7 @@ import {
   nurbs2LengthAndMoments,
   reverseNurbs2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 // Extruded profile solids: a closed XY loop of lines and circular arcs, swept straight along +Z.
 // Geometry is binary64 with explicit tolerances (not exact rationals); arcs are exact rational
@@ -95,7 +96,7 @@ const xy = (v: unknown, what: string): XY => {
   if (!Array.isArray(v) || v.length !== 2) fail('INPUT', `${what} must be an [x, y] pair`);
   return [finite((v as unknown[])[0], what + '[0]'), finite((v as unknown[])[1], what + '[1]')];
 };
-const dist = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const dist = (a: XY, b: XY) => dist2(a, b);
 const TAU = Math.PI * 2;
 
 /** Admits and normalises a loop: closed, simple, counter-clockwise. */
@@ -447,8 +448,8 @@ function nurbsSamplesWithNormals(
 ): { point: XY; normal: XY }[] {
   const breaks = nurbs2KnotBreaks(s);
   const spanCount = Math.max(1, breaks.length - 1);
-  const perSpan = Math.max(4, Math.min(24, Math.ceil((Math.PI / 4) / step)));
-  const totalPerSpan = Math.max(2, Math.min(perSpan, Math.ceil(192 / spanCount)));
+  const perSpan = clamp(Math.ceil((Math.PI / 4) / step), 4, 24);
+  const totalPerSpan = clamp(Math.ceil(192 / spanCount), 2, perSpan);
   const raw: { point: XY; deriv: XY }[] = [];
   for (let b = 0; b < spanCount; b++) {
     const u0 = breaks[b];
@@ -507,7 +508,7 @@ function checkSimple(loop: readonly ProfileSegment[], tol: number) {
   const ptSegDistSq = (p: XY, s0: XY, s1: XY): number => {
     const sx = s1[0] - s0[0], sy = s1[1] - s0[1];
     const len2 = sx * sx + sy * sy;
-    const t = len2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s0[0]) * sx + (p[1] - s0[1]) * sy) / len2)) : 0;
+    const t = len2 > 0 ? clamp(((p[0] - s0[0]) * sx + (p[1] - s0[1]) * sy) / len2, 0, 1) : 0;
     const dx = p[0] - (s0[0] + t * sx), dy = p[1] - (s0[1] + t * sy);
     return dx * dx + dy * dy;
   };
@@ -624,7 +625,7 @@ export function buildExtrudedProfileSolid(profile: ProfileLoop, options: Extrude
   for (const e of edges) { const u = uses.get(e.id) ?? []; if (u.length !== 2 || u[0] === u[1]) fail('TOPOLOGY', `Edge ${e.id} is not used once in each direction`); }
   const euler = vertices.length - edges.length + faces.length;
   if (euler !== 2) fail('TOPOLOGY', `Euler characteristic ${euler} ≠ 2`);
-  const vmap = new Map(vertices.map(v => [v.id, v.point]));
+  const vmap = indexFieldById(vertices, 'point');
   let deviation = 0;
   const tol = Math.max(ExtrudedProfileLimits.tolerance, Math.max(1, ...profile.bounds.max.map(Math.abs), ...profile.bounds.min.map(Math.abs), Math.abs(z1)) * 1e-11);
   for (const e of edges) {
@@ -632,7 +633,7 @@ export function buildExtrudedProfileSolid(profile: ProfileLoop, options: Extrude
     deviation = Math.max(deviation, d3(a, vmap.get(e.vertexIds[0])!), d3(b, vmap.get(e.vertexIds[1])!));
     const s = segs[e.segment];
     if (e.role !== 'vertical' && s.kind === 'arc') for (let k = 1; k < 16; k++) {
-      const p = evaluateCurve(e.curve, k / 16); deviation = Math.max(deviation, Math.abs(Math.hypot(p[0] - s.center[0], p[1] - s.center[1]) - s.radius));
+      const p = evaluateCurve(e.curve, k / 16); deviation = Math.max(deviation, Math.abs(dist2(p, s.center) - s.radius));
     }
   }
   for (const f of faces) if (f.role === 'side') {

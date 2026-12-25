@@ -1,4 +1,5 @@
 import type { SketchCircleLengthDefinition, SketchCircleLengthParameter, SketchCircleGraphFeature, SketchCircleResolvedParameter, SketchCircleFeatureGraphV0 } from './sketch-circle-feature-graph.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 // Shared original circle admission and resolution. This module is internal.
 export function check(condition: boolean, label: string, path: string, detail: string): asserts condition { if (!condition) throw new Error((label + ': ' + path.slice(0, 256) + ': ' + detail).slice(0, 1024)); }
@@ -66,7 +67,7 @@ export function admitFeature(input: unknown, label: string, path: string): Sketc
 }
 
 export function resolve(parameters: SketchCircleLengthParameter[], label: string): SketchCircleResolvedParameter[] {
-  const byId = new Map(parameters.map(p => [p.id, p])), pending = new Set(parameters.map(p => p.id)), values = new Map<string, number>(), result: SketchCircleResolvedParameter[] = [];
+  const byId = indexById(parameters), pending = new Set(parameters.map(p => p.id)), values = new Map<string, number>(), result: SketchCircleResolvedParameter[] = [];
   for (const p of parameters) if (p.definition.kind === 'offset') {
     check(byId.has(p.definition.parameterId), label + ' parameter #' + p.id, '$.parameters.definition.parameterId #' + p.definition.parameterId, 'missing length dependency');
     check(p.definition.parameterId !== p.id, label + ' parameter #' + p.id, '$.parameters.definition.parameterId', 'self dependency #' + p.id + ' -> #' + p.id);

@@ -1,6 +1,12 @@
 // Shared analytic face-edit vertex, curve-projection, and surface-extension solvers (#5338).
 // Single source of truth for `combine-cut-offset.ts` and `transform-face.ts`.
-import { add, cross, dot, len, scale, solve3, sub, unit } from '../core/vec3.js';
+import { analyticCone, analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
+import type { FaceGeometry } from '../brep/analytic-boolean.js';
+import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from '../brep/brep-core.js';
+import { pointInPolygon as pointInPolygon2D, type XY } from '../brep/curved-arrangement.js';
+import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface } from '../brep/direct-heal.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
+import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface AnalyticPlaneEq {
@@ -36,14 +42,14 @@ export function radialScaleAboutAxis(pt: Point, c: Point, a: Point, factor: numb
   const z = dot(d, a);
   const axial = scale(a, z);
   const rad = sub(d, axial);
-  return add(add(c, axial), scale(rad, factor));
+  return addScaled(add(c, axial), rad, factor);
 }
 
 export function dedupePlanes<T extends AnalyticPlaneEq>(list: readonly T[], tol: number, refPoint: Point): T[] {
   const out: T[] = [];
   for (const p of list) {
     const dp = dot(p.n, sub(p.o, refPoint));
-    const dup = out.some(q => len(sub(q.n, p.n)) < 1e-9 && Math.abs(dot(q.n, sub(q.o, refPoint)) - dp) <= 10 * tol);
+    const dup = out.some(q => dist(q.n, p.n) < 1e-9 && Math.abs(dot(q.n, sub(q.o, refPoint)) - dp) <= 10 * tol);
     if (!dup) out.push(p);
   }
   return out;
@@ -132,24 +138,24 @@ export function solveAnalyticPlaneCylinderVertex(
       fail('parallel', `plane is parallel to adjacent cylinder axis at vertex ${vertexId}`);
     }
     const t = dot(p.n, sub(p.o, radRef)) / denom;
-    return add(radRef, scale(cyl.a, t));
+    return addScaled(radRef, cyl.a, t);
   }
   if (uniqPlanes.length >= 2) {
     if (tangencyScaleMM !== undefined) {
       const tangentPlane = uniqPlanes.find(p => {
         if (Math.abs(dot(p.n, cyl.a)) > 1e-6) return false;
-        const signedDist = dot(sub(p.o, cyl.c), p.n);
+        const signedDist = dotSub(p.o, cyl.c, p.n);
         return Math.abs(Math.abs(signedDist) - cyl.r) <= Math.max(1e-5, 1e3 * tol) * Math.max(1, tangencyScaleMM * 1e-3);
       });
       const capPlane = tangentPlane
         ? uniqPlanes.find(p => p !== tangentPlane && Math.abs(dot(p.n, cyl.a)) > 1e-6)
         : undefined;
       if (tangentPlane && capPlane && uniqPlanes.length === 2) {
-        const signedDist = dot(sub(tangentPlane.o, cyl.c), tangentPlane.n);
-        const radialDir = signedDist >= 0 ? tangentPlane.n : scale(tangentPlane.n, -1);
-        const onGen = add(cyl.c, scale(radialDir, cyl.r));
+        const signedDist = dotSub(tangentPlane.o, cyl.c, tangentPlane.n);
+        const radialDir = signedDist >= 0 ? tangentPlane.n : neg(tangentPlane.n);
+        const onGen = addScaled(cyl.c, radialDir, cyl.r);
         const t = dot(capPlane.n, sub(capPlane.o, onGen)) / dot(capPlane.n, cyl.a);
-        const pt = add(onGen, scale(cyl.a, t));
+        const pt = addScaled(onGen, cyl.a, t);
         const residualTol = Math.max(1e-5, 1e3 * tol);
         if (
           Math.abs(dot(tangentPlane.n, sub(pt, tangentPlane.o))) <= residualTol
@@ -179,7 +185,7 @@ export function solveAnalyticPlaneCylinderVertex(
     if (!dx0) {
       fail('parallel', `failed to intersect planes at cylinder vertex ${vertexId}`);
     }
-    const perp = (v: Point): Point => sub(v, scale(cyl.a, dot(v, cyl.a)));
+    const perp = (v: Point): Point => subScaled(v, cyl.a, dot(v, cyl.a));
     const q0 = perp(add(sub(radRef, cyl.c), dx0));
     const qd = perp(lineDir);
     const aCoef = dot(qd, qd);
@@ -194,8 +200,8 @@ export function solveAnalyticPlaneCylinderVertex(
       fail('topology', `planes miss adjacent cylinder at vertex ${vertexId}`);
     }
     const sq = Math.sqrt(Math.max(0, disc));
-    const d1 = add(dx0, scale(lineDir, (-bCoef + sq) / (2 * aCoef)));
-    const d2 = add(dx0, scale(lineDir, (-bCoef - sq) / (2 * aCoef)));
+    const d1 = addScaled(dx0, lineDir, (-bCoef + sq) / (2 * aCoef));
+    const d2 = addScaled(dx0, lineDir, (-bCoef - sq) / (2 * aCoef));
     const chosen = add(radRef, len(d1) <= len(d2) ? d1 : d2);
     const residualTol = Math.max(1e-5, 1e3 * tol);
     for (const p of uniqPlanes) {
@@ -237,7 +243,7 @@ export function solveAnalyticPlaneConeVertex(
     if (!(t > 1e-6)) {
       fail('degenerate', `plane crosses cone apex at vertex ${vertexId}`);
     }
-    return add(cone.apex, scale(rDir, t));
+    return addScaled(cone.apex, rDir, t);
   }
   if (uniqPlanes.length >= 2) {
     let pA = uniqPlanes[0];
@@ -264,15 +270,15 @@ export function solveAnalyticPlaneConeVertex(
     const q0 = sub(x0, cone.apex);
     const z0 = dot(q0, cone.a);
     const zd = dot(lineDir, cone.a);
-    const p0 = sub(q0, scale(cone.a, z0));
-    const pd = sub(lineDir, scale(cone.a, zd));
+    const p0 = subScaled(q0, cone.a, z0);
+    const pd = subScaled(lineDir, cone.a, zd);
     const s2 = cone.slope * cone.slope;
     const aCoef = dot(pd, pd) - s2 * zd * zd;
     const bCoef = 2 * (dot(p0, pd) - s2 * z0 * zd);
     const cCoef = dot(p0, p0) - s2 * z0 * z0;
     const candidates: Point[] = [];
     if (Math.abs(aCoef) < 1e-12) {
-      if (Math.abs(bCoef) > 1e-12) candidates.push(add(x0, scale(lineDir, -cCoef / bCoef)));
+      if (Math.abs(bCoef) > 1e-12) candidates.push(addScaled(x0, lineDir, -cCoef / bCoef));
     } else {
       const disc = bCoef * bCoef - 4 * aCoef * cCoef;
       const slack = Math.max(1e-6, 4 * tol) * Math.abs(aCoef);
@@ -280,14 +286,14 @@ export function solveAnalyticPlaneConeVertex(
         fail('topology', `planes miss adjacent cone at vertex ${vertexId}`);
       }
       const sq = Math.sqrt(Math.max(0, disc));
-      candidates.push(add(x0, scale(lineDir, (-bCoef + sq) / (2 * aCoef))));
-      candidates.push(add(x0, scale(lineDir, (-bCoef - sq) / (2 * aCoef))));
+      candidates.push(addScaled(x0, lineDir, (-bCoef + sq) / (2 * aCoef)));
+      candidates.push(addScaled(x0, lineDir, (-bCoef - sq) / (2 * aCoef)));
     }
-    const valid = candidates.filter(pt => dot(sub(pt, cone.apex), cone.a) > Math.max(1e-6, 10 * tol));
+    const valid = candidates.filter(pt => dotSub(pt, cone.apex, cone.a) > Math.max(1e-6, 10 * tol));
     if (!valid.length) {
       fail('degenerate', `planes miss active half-cone at vertex ${vertexId}`);
     }
-    valid.sort((u, v) => len(sub(u, refPt)) - len(sub(v, refPt)));
+    valid.sort((u, v) => dist(u, refPt) - dist(v, refPt));
     const chosen = valid[0];
     if (verifyResidual) {
       const residualTol = Math.max(1e-5, 1e3 * tol);
@@ -317,7 +323,7 @@ export function projectCurveAlongCylinderToPlane(
   const controlPoints = curve.controlPoints.map(pt => {
     const base = hasScale ? radialScaleAboutAxis(pt, cyl.c, cyl.a, factor) : pt;
     const t = dot(plane.n, sub(plane.o, base)) / denom;
-    return add(base, scale(cyl.a, t));
+    return addScaled(base, cyl.a, t);
   });
   return { ...curve, controlPoints };
 }
@@ -344,7 +350,7 @@ export function projectCurveAlongConeToPlane(
     if (!(s > 1e-6) || !Number.isFinite(s)) {
       fail('degenerate', 'plane produces unbounded or inverted section on adjacent cone');
     }
-    controlPoints.push(add(cone.apex, scale(dir, 1 / s)));
+    controlPoints.push(addScaled(cone.apex, dir, 1 / s));
     rawWeights.push(curve.weights[i] * s);
   }
   const wScale = rawWeights[0] / curve.weights[0];
@@ -361,7 +367,7 @@ export function extendAnalyticCylinderSurface(surface: Surface, cyl: AnalyticCyl
   const cp = surface.controlPoints.map(row =>
     row.map(pt => (hasScale ? radialScaleAboutAxis(pt, cyl.c, cyl.a, factor) : ([...pt] as Point))),
   );
-  const axial = (pt: Point): number => dot(sub(pt, cyl.c), cyl.a);
+  const axial = (pt: Point): number => dotSub(pt, cyl.c, cyl.a);
 
   if (surface.degreeU === 1 && cp.length === 2) {
     const z0 = axial(cp[0][0]);
@@ -370,8 +376,8 @@ export function extendAnalyticCylinderSurface(surface: Surface, cyl: AnalyticCyl
     const hiRow = 1 - loRow;
     const dLo = loZ - axial(cp[loRow][0]);
     const dHi = hiZ - axial(cp[hiRow][0]);
-    cp[loRow] = cp[loRow].map(p => add(p, scale(cyl.a, dLo)));
-    cp[hiRow] = cp[hiRow].map(p => add(p, scale(cyl.a, dHi)));
+    cp[loRow] = cp[loRow].map(p => addScaled(p, cyl.a, dLo));
+    cp[hiRow] = cp[hiRow].map(p => addScaled(p, cyl.a, dHi));
     return { ...surface, controlPoints: cp };
   }
   if (surface.degreeV === 1 && cp[0].length === 2) {
@@ -382,8 +388,8 @@ export function extendAnalyticCylinderSurface(surface: Surface, cyl: AnalyticCyl
     const dLo = loZ - axial(cp[0][loCol]);
     const dHi = hiZ - axial(cp[0][hiCol]);
     for (let i = 0; i < cp.length; i++) {
-      cp[i][loCol] = add(cp[i][loCol], scale(cyl.a, dLo));
-      cp[i][hiCol] = add(cp[i][hiCol], scale(cyl.a, dHi));
+      cp[i][loCol] = addScaled(cp[i][loCol], cyl.a, dLo);
+      cp[i][hiCol] = addScaled(cp[i][hiCol], cyl.a, dHi);
     }
     return { ...surface, controlPoints: cp };
   }
@@ -394,14 +400,14 @@ export function extendAnalyticConeSurface(surface: Surface, cone: AnalyticConeEq
   const hasShift = cone.selected && cone.origApex !== undefined;
   const apexDelta = hasShift ? sub(cone.apex, cone.origApex!) : null;
   const pad = Math.max(0.5, 0.25 * Math.max(zMax - zMin, 1));
-  const loZ = Math.max(Math.min(0.5 * zMin, 1e-2), Math.max(0.25 * zMin, zMin - pad));
+  const loZ = clamp(0.5 * zMin, Math.max(0.25 * zMin, zMin - pad), 1e-2);
   const hiZ = zMax + pad;
   const cp = surface.controlPoints.map(row =>
     row.map(pt => (apexDelta ? add(pt, apexDelta) : ([...pt] as Point))),
   );
   if (!(loZ > 1e-6 && hiZ > loZ)) return hasShift ? { ...surface, controlPoints: cp } : surface;
-  const axial = (pt: Point): number => dot(sub(pt, cone.apex), cone.a);
-  const scaleFromApex = (pt: Point, k: number): Point => add(cone.apex, scale(sub(pt, cone.apex), k));
+  const axial = (pt: Point): number => dotSub(pt, cone.apex, cone.a);
+  const scaleFromApex = (pt: Point, k: number): Point => addScaled(cone.apex, sub(pt, cone.apex), k);
 
   if (surface.degreeU === 1 && cp.length === 2) {
     const z0 = axial(cp[0][0]);
@@ -432,4 +438,375 @@ export function extendAnalyticConeSurface(surface: Surface, cone: AnalyticConeEq
     }
   }
   return hasShift ? { ...surface, controlPoints: cp } : surface;
+}
+
+export function buildFaceVertexAdjacency(
+  brep: Brep,
+  loopById: ReadonlyMap<string, BrepLoop>,
+  coedgeById: ReadonlyMap<string, BrepCoedge>,
+  edgeById: ReadonlyMap<string, BrepEdge>,
+): {
+  readonly edgeFaces: Map<string, BrepFace[]>;
+  readonly vertexFaces: Map<string, Set<BrepFace>>;
+  readonly vertexEdges: Map<string, Set<string>>;
+} {
+  const edgeFaces = new Map<string, BrepFace[]>();
+  const vertexFaces = new Map<string, Set<BrepFace>>();
+  const vertexEdges = new Map<string, Set<string>>();
+  for (const f of brep.faces) {
+    for (const lid of f.loops) {
+      const loop = loopById.get(lid)!;
+      for (const cid of loop.coedges) {
+        const co = coedgeById.get(cid)!;
+        const e = edgeById.get(co.edge)!;
+        let ef = edgeFaces.get(e.id);
+        if (!ef) { ef = []; edgeFaces.set(e.id, ef); }
+        if (!ef.includes(f)) ef.push(f);
+        for (const vid of e.vertices) {
+          let vf = vertexFaces.get(vid);
+          if (!vf) { vf = new Set(); vertexFaces.set(vid, vf); }
+          vf.add(f);
+          let ve = vertexEdges.get(vid);
+          if (!ve) { ve = new Set(); vertexEdges.set(vid, ve); }
+          ve.add(e.id);
+        }
+      }
+    }
+  }
+  return { edgeFaces, vertexFaces, vertexEdges };
+}
+
+function segmentsIntersect2D(a: XY, b: XY, c: XY, d: XY, eps: number): boolean {
+  const maxAx = Math.max(a[0], b[0]), minAx = Math.min(a[0], b[0]);
+  const maxAy = Math.max(a[1], b[1]), minAy = Math.min(a[1], b[1]);
+  const maxCx = Math.max(c[0], d[0]), minCx = Math.min(c[0], d[0]);
+  const maxCy = Math.max(c[1], d[1]), minCy = Math.min(c[1], d[1]);
+  if (maxAx + eps < minCx || maxCx + eps < minAx || maxAy + eps < minCy || maxCy + eps < minAy) return false;
+  const cross2 = (p: XY, q: XY, r: XY) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = cross2(c, d, a);
+  const d2 = cross2(c, d, b);
+  const d3 = cross2(a, b, c);
+  const d4 = cross2(a, b, d);
+  if (((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))) {
+    return true;
+  }
+  const onSeg = (p: XY, q: XY, r: XY) =>
+    Math.abs(cross2(p, q, r)) <= eps * Math.max(1, dist2(q, p))
+    && r[0] >= Math.min(p[0], q[0]) - eps
+    && r[0] <= Math.max(p[0], q[0]) + eps
+    && r[1] >= Math.min(p[1], q[1]) - eps
+    && r[1] <= Math.max(p[1], q[1]) + eps;
+  return onSeg(c, d, a) || onSeg(c, d, b) || onSeg(a, b, c) || onSeg(a, b, d);
+}
+
+export function checkAnalyticPlanarLoops(
+  face: BrepFace,
+  loopById: ReadonlyMap<string, BrepLoop>,
+  coedgeById: ReadonlyMap<string, BrepCoedge>,
+  edgeById: ReadonlyMap<string, BrepEdge>,
+  plane: AnalyticPlaneEq,
+  tol: number,
+  opts: {
+    readonly curvedSteps: number;
+    readonly checkSelfAndHoleContainment: boolean;
+    readonly onFail: (detail: string) => never;
+  },
+): void {
+  const n = plane.n;
+  const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
+  const e2 = unit(cross(n, e1));
+
+  let netArea = 0;
+  let totalPerimeter = 0;
+  let maxFaceEdgeTol = 0;
+  let outerPoly: XY[] | null = null;
+  const innerPolys: XY[][] = [];
+
+  for (const lid of face.loops) {
+    const loop = loopById.get(lid)!;
+    const rawPts: Point[] = [];
+    let loopEdgeTol = 0;
+    for (const cid of loop.coedges) {
+      const c = coedgeById.get(cid)!;
+      const e = edgeById.get(c.edge)!;
+      if (e.tolerance > loopEdgeTol) loopEdgeTol = e.tolerance;
+      if (e.tolerance > maxFaceEdgeTol) maxFaceEdgeTol = e.tolerance;
+      const [t0, t1] = curveDomain(e.curve);
+      const steps = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : opts.curvedSteps;
+      for (let s = 0; s < steps; s++) {
+        const u = c.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
+        rawPts.push(evaluateCurve(e.curve, u));
+      }
+    }
+    if (rawPts.length < 3) {
+      opts.onFail(`face ${face.name ?? face.id} ${loop.kind} loop collapsed or inverted`);
+    }
+    const ref3D = rawPts[0];
+    const pts: XY[] = new Array(rawPts.length);
+    for (let i = 0; i < rawPts.length; i++) {
+      const d = sub(rawPts[i], ref3D);
+      pts[i] = [dot(d, e1), dot(d, e2)];
+    }
+    let perimeter = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      perimeter += dist2(b, a);
+    }
+    const area = signedArea2D(pts);
+    const orientedArea = loop.kind === 'outer' ? area : -area;
+    const minWidth = Math.max(1e-7, 2 * tol, loopEdgeTol);
+    const minArea = Math.max(1e-14, 0.5 * perimeter * minWidth);
+    if (!(perimeter > 0) || !(orientedArea > minArea)) {
+      opts.onFail(`face ${face.name ?? face.id} ${loop.kind} loop collapsed or inverted`);
+    }
+    if (opts.checkSelfAndHoleContainment) {
+      const m = pts.length;
+      const selfEps = Math.max(1e-8, tol);
+      for (let i = 0; i < m; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % m];
+        for (let j = i + 2; j < m; j++) {
+          if (i === 0 && j === m - 1) continue;
+          const c = pts[j];
+          const d = pts[(j + 1) % m];
+          if (segmentsIntersect2D(a, b, c, d, selfEps)) {
+            opts.onFail(`face ${face.name ?? face.id} ${loop.kind} loop self-intersected`);
+          }
+        }
+      }
+      const commonPts: XY[] = rawPts.map(p => {
+        const d = sub(p, plane.o);
+        return [dot(d, e1), dot(d, e2)];
+      });
+      if (loop.kind === 'outer') outerPoly = commonPts;
+      else innerPolys.push(commonPts);
+    }
+    netArea += area;
+    totalPerimeter += perimeter;
+  }
+
+  if (opts.checkSelfAndHoleContainment && outerPoly && innerPolys.length > 0) {
+    const minWidth = Math.max(1e-7, 2 * tol, maxFaceEdgeTol);
+    const minFaceArea = Math.max(1e-14, 0.5 * totalPerimeter * minWidth);
+    if (!(netArea > minFaceArea)) {
+      opts.onFail(`face ${face.name ?? face.id} collapsed`);
+    }
+    const crossEps = Math.max(1e-8, tol);
+    for (const inner of innerPolys) {
+      for (let i = 0; i < inner.length; i++) {
+        if (!pointInPolygon2D(inner[i], outerPoly)) {
+          opts.onFail(`inner loop crossed outer boundary on face ${face.name ?? face.id}`);
+        }
+        const a = inner[i];
+        const b = inner[(i + 1) % inner.length];
+        for (let j = 0; j < outerPoly.length; j++) {
+          const c = outerPoly[j];
+          const d = outerPoly[(j + 1) % outerPoly.length];
+          if (segmentsIntersect2D(a, b, c, d, crossEps)) {
+            opts.onFail(`inner loop intersected outer boundary on face ${face.name ?? face.id}`);
+          }
+        }
+      }
+    }
+    if (innerPolys.length >= 2) {
+      for (let a = 0; a < innerPolys.length; a++) {
+        const polyA = innerPolys[a];
+        for (let b = a + 1; b < innerPolys.length; b++) {
+          const polyB = innerPolys[b];
+          if (pointInPolygon2D(polyA[0], polyB) || pointInPolygon2D(polyB[0], polyA)) {
+            opts.onFail(`inner loops overlapped on face ${face.name ?? face.id}`);
+          }
+          for (let i = 0; i < polyA.length; i++) {
+            const p1 = polyA[i];
+            const p2 = polyA[(i + 1) % polyA.length];
+            for (let j = 0; j < polyB.length; j++) {
+              const q1 = polyB[j];
+              const q2 = polyB[(j + 1) % polyB.length];
+              if (segmentsIntersect2D(p1, p2, q1, q2, crossEps)) {
+                opts.onFail(`inner loops intersected on face ${face.name ?? face.id}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  } else if (!opts.checkSelfAndHoleContainment && face.loops.length > 1) {
+    const minWidth = Math.max(1e-7, 2 * tol, maxFaceEdgeTol);
+    const minFaceArea = Math.max(1e-14, 0.5 * totalPerimeter * minWidth);
+    if (!(netArea > minFaceArea)) {
+      opts.onFail(`face ${face.name ?? face.id} became inverted or degenerate`);
+    }
+  }
+}
+
+export function rebuildAnalyticEditedFacesAndCoedges(params: {
+  readonly brep: Brep;
+  readonly selectedIds: ReadonlySet<string>;
+  readonly changedEdgeIds: ReadonlySet<string>;
+  readonly loopById: ReadonlyMap<string, BrepLoop>;
+  readonly coedgeById: ReadonlyMap<string, BrepCoedge>;
+  readonly newEdgeMap: ReadonlyMap<string, BrepEdge>;
+  readonly faceGeo: ReadonlyMap<string, FaceGeometry>;
+  readonly updatedPlane: ReadonlyMap<string, AnalyticPlaneEq>;
+  readonly updatedCyl: ReadonlyMap<string, AnalyticCylEq>;
+  readonly updatedCone: ReadonlyMap<string, AnalyticConeEq>;
+  readonly tol: number;
+  readonly curvedSteps: number;
+  readonly checkSelfAndHoleContainment: boolean;
+  readonly requireAxialCylSpan: boolean;
+  readonly requireAxialConeSpan: boolean;
+  readonly mapPoint?: (p: Point) => Point;
+  readonly mapDir?: (d: Point) => Point;
+  readonly onCollapse: (detail: string) => never;
+}): {
+  readonly newFaces: BrepFace[];
+  readonly newCoedges: BrepCoedge[];
+  readonly facesWithRebuiltSurface: Set<string>;
+  readonly facesWithModifiedCurved: Set<string>;
+} {
+  const {
+    brep, selectedIds, changedEdgeIds, loopById, coedgeById, newEdgeMap,
+    faceGeo, updatedPlane, updatedCyl, updatedCone, tol,
+    curvedSteps, checkSelfAndHoleContainment, requireAxialCylSpan, requireAxialConeSpan,
+    mapPoint, mapDir, onCollapse,
+  } = params;
+  const newFaces: BrepFace[] = [];
+  const faceNewSurface = new Map<string, Surface>();
+  const facesWithRebuiltSurface = new Set<string>();
+  const facesWithModifiedCurved = new Set<string>();
+
+  for (const f of brep.faces) {
+    let faceChanged = selectedIds.has(f.id);
+    if (!faceChanged) {
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid)!;
+          if (changedEdgeIds.has(co.edge)) { faceChanged = true; break; }
+        }
+        if (faceChanged) break;
+      }
+    }
+    if (!faceChanged) {
+      newFaces.push(f);
+      continue;
+    }
+
+    const g = faceGeo.get(f.id)!;
+    if (g.kind === 'plane') {
+      const pe = updatedPlane.get(f.id)!;
+      checkAnalyticPlanarLoops(f, loopById, coedgeById, newEdgeMap, pe, tol, {
+        curvedSteps,
+        checkSelfAndHoleContainment,
+        onFail: onCollapse,
+      });
+      const loopPts: Point[] = [];
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid)!;
+          const ed = newEdgeMap.get(co.edge)!;
+          for (const cp of ed.curve.controlPoints) loopPts.push(cp);
+        }
+      }
+      const xHint = f.analytic?.kind === 'plane' && f.analytic.xAxis
+        ? (pe.selected && mapDir ? mapDir(f.analytic.xAxis) : f.analytic.xAxis)
+        : undefined;
+      const rawSurf = f.surface as Surface;
+      const surface = rebuildBilinearPlaneSurface(rawSurf.id, loopPts, pe.o, pe.n, xHint);
+      const analytic = planeDescriptorFromBilinear(surface, 'forward');
+      newFaces.push({ ...f, surface, sense: 'forward', analytic });
+      faceNewSurface.set(f.id, surface);
+      facesWithRebuiltSurface.add(f.id);
+      continue;
+    }
+
+    if (g.kind === 'cylinder') {
+      const cy = updatedCyl.get(f.id)!;
+      const rawSurf = f.surface as Surface;
+      const baseSurf = cy.selected && mapPoint
+        ? { ...rawSurf, controlPoints: rawSurf.controlPoints.map(row => row.map(mapPoint)) }
+        : rawSurf;
+      let zMin = Infinity, zMax = -Infinity;
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid)!;
+          const ed = newEdgeMap.get(co.edge)!;
+          for (const cp of ed.curve.controlPoints) {
+            const z = dotSub(cp, cy.c, cy.a);
+            if (z < zMin) zMin = z;
+            if (z > zMax) zMax = z;
+          }
+        }
+      }
+      if (requireAxialCylSpan) {
+        if (!Number.isFinite(zMin) || !(zMax - zMin > Math.max(1e-6, 10 * tol))) {
+          onCollapse(`cylindrical face ${f.name ?? f.id} collapsed axially`);
+        }
+      } else if (!Number.isFinite(zMin)) {
+        zMin = -1; zMax = 1;
+      }
+      const surface = extendAnalyticCylinderSurface(baseSurf, cy, zMin, zMax);
+      newFaces.push({ ...f, surface, analytic: analyticCylinder(cy.c, cy.a, cy.r, cy.out) });
+      facesWithModifiedCurved.add(f.id);
+      continue;
+    }
+
+    if (updatedCone.has(f.id)) {
+      const cn = updatedCone.get(f.id)!;
+      const rawSurf = f.surface as Surface;
+      const baseSurf = cn.selected && mapPoint
+        ? { ...rawSurf, controlPoints: rawSurf.controlPoints.map(row => row.map(mapPoint)) }
+        : rawSurf;
+      let zMin = Infinity, zMax = -Infinity;
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid)!;
+          const ed = newEdgeMap.get(co.edge)!;
+          const [t0, t1] = curveDomain(ed.curve);
+          const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 1 : 8;
+          for (let s = 0; s <= steps; s++) {
+            const pt = evaluateCurve(ed.curve, t0 + ((t1 - t0) * s) / steps);
+            const z = dotSub(pt, cn.apex, cn.a);
+            if (z < zMin) zMin = z;
+            if (z > zMax) zMax = z;
+          }
+        }
+      }
+      if (!Number.isFinite(zMin) || !(zMin > 1e-6) || (requireAxialConeSpan && !(zMax - zMin > Math.max(1e-6, 10 * tol)))) {
+        onCollapse(`conical face ${f.name ?? f.id} collapsed past its apex`);
+      }
+      const surface = extendAnalyticConeSurface(baseSurf, cn, zMin, zMax);
+      const zRef = 0.5 * (zMin + zMax);
+      const refOrigin = addScaled(cn.apex, cn.a, zRef);
+      newFaces.push({ ...f, surface, analytic: analyticCone(refOrigin, cn.a, cn.slope * zRef, cn.halfAngle, cn.out) });
+      facesWithModifiedCurved.add(f.id);
+      continue;
+    }
+
+    newFaces.push(f);
+  }
+
+  const newCoedges: BrepCoedge[] = brep.coedges.map(co => {
+    const loop = loopById.get(co.loop)!;
+    const faceId = loop.face;
+    if (facesWithRebuiltSurface.has(faceId)) {
+      const surf = faceNewSurface.get(faceId)!;
+      const ed = newEdgeMap.get(co.edge)!;
+      if (!co.pcurve && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
+        const pcurveId = `pc_${co.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+        return { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, pcurveId) };
+      }
+      return co.pcurve ? { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, co.pcurve.id) } : co;
+    }
+    if (facesWithModifiedCurved.has(faceId)) {
+      return co.pcurve ? { ...co, pcurve: null } : co;
+    }
+    return co;
+  });
+
+  return { newFaces, newCoedges, facesWithRebuiltSurface, facesWithModifiedCurved };
 }

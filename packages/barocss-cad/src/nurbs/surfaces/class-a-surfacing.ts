@@ -3,7 +3,7 @@
 import { KernelError } from '../../core/barocss-error.js';
 import { curveDomain, surfaceDomain, validateCurve, validateSurface } from '../../core/math.js';
 import { evaluateCurveD2, evaluateSurfaceD2 } from '../../core/second-derivatives.js';
-import { add, cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg } from '../../core/vec3.js';
 import type { Curve, Point, Surface } from '../../types.js';
 import { evaluateCurveCurvature, evaluateSurfaceCurvature } from './local-curvature.js';
 
@@ -243,14 +243,14 @@ function geometricInvariantsFromD3(d1: Point, d2: Point, d3: Point): {
   const T = scale(d1, 1 / v);
   const vPrime = dot(d2, T);
   const v2 = v * v;
-  const kappa = scale(sub(d2, scale(T, vPrime)), 1 / v2);
+  const kappa = scale(subScaled(d2, T, vPrime), 1 / v2);
   const k2 = dot(kappa, kappa);
   const kMag = Math.sqrt(k2);
 
-  const rem = sub(d3, scale(kappa, 3 * v * vPrime));
-  const remPerp = sub(rem, scale(T, dot(rem, T)));
+  const rem = subScaled(d3, kappa, 3 * v * vPrime);
+  const remPerp = subScaled(rem, T, dot(rem, T));
   const dKappaDsPerp = scale(remPerp, 1 / (v2 * v));
-  const dKappaDs = sub(dKappaDsPerp, scale(T, k2));
+  const dKappaDs = subScaled(dKappaDsPerp, T, k2);
 
   return { speed: v, tangent: T, curvatureVec: kappa, curvatureMag: kMag, dKappaDs };
 }
@@ -313,22 +313,22 @@ export function analyzeCurveContinuity(
   const daRaw = curveEndpointDerivativesAtStart(aWork);
   const da = {
     p: daRaw.p,
-    d1: scale(daRaw.d1, -1),
+    d1: neg(daRaw.d1),
     d2: daRaw.d2,
-    d3: scale(daRaw.d3, -1),
+    d3: neg(daRaw.d3),
   };
   const db = curveEndpointDerivativesAtStart(bWork);
 
   const invA = geometricInvariantsFromD3(da.d1, da.d2, da.d3);
   const invB = geometricInvariantsFromD3(db.d1, db.d2, db.d3);
 
-  const positionGapMM = len(sub(da.p, db.p));
-  const cosAng = Math.max(-1, Math.min(1, dot(invA.tangent, invB.tangent)));
+  const positionGapMM = dist(da.p, db.p);
+  const cosAng = clamp(dot(invA.tangent, invB.tangent), -1, 1);
   const tangentAngleDeg = invA.speed === 0 || invB.speed === 0
     ? Infinity : Math.acos(cosAng) * (180 / Math.PI);
   const curvatureDiffPerMM = Math.abs(invA.curvatureMag - invB.curvatureMag);
-  const curvatureVectorDiffPerMM = len(sub(invA.curvatureVec, invB.curvatureVec));
-  const curvatureDerivativeDiffPerMM2 = len(sub(invA.dKappaDs, invB.dKappaDs));
+  const curvatureVectorDiffPerMM = dist(invA.curvatureVec, invB.curvatureVec);
+  const curvatureDerivativeDiffPerMM2 = dist(invA.dKappaDs, invB.dKappaDs);
 
   const achievedOrder = classifyOrder(
     positionGapMM,
@@ -384,9 +384,9 @@ export function matchCurveContinuity(
   const tgtWork = targetEnd === 'end' ? reverseCurveParam(targetCurve) : targetCurve;
 
   const rRaw = curveEndpointDerivativesAtStart(refWork);
-  const rD1 = scale(rRaw.d1, -1);
+  const rD1 = neg(rRaw.d1);
   const rD2 = rRaw.d2;
-  const rD3 = scale(rRaw.d3, -1);
+  const rD3 = neg(rRaw.d3);
   const refInv = geometricInvariantsFromD3(rD1, rD2, rD3);
 
   const origD = curveEndpointDerivativesAtStart(tgtWork);
@@ -407,25 +407,22 @@ export function matchCurveContinuity(
       ? Math.max(1e-4, options.tangentScale * refInv.speed)
       : Math.max(1e-4, origSpeed > 1e-6 ? origSpeed : refInv.speed);
     const qD1 = scale(refInv.tangent, beta1);
-    pts[1] = add(pts[0], scale(qD1, d1Span / deg));
+    pts[1] = addScaled(pts[0], qD1, d1Span / deg);
 
     if (order === 'G2' || order === 'G3') {
       const beta2 = dot(origD.d2, refInv.tangent);
-      const qD2 = add(scale(refInv.curvatureVec, beta1 * beta1), scale(refInv.tangent, beta2));
-      const p1_1 = add(qD1, scale(qD2, d1Span / (deg - 1)));
-      pts[2] = add(pts[1], scale(p1_1, d2Span / deg));
+      const qD2 = addScaled(scale(refInv.curvatureVec, beta1 * beta1), refInv.tangent, beta2);
+      const p1_1 = addScaled(qD1, qD2, d1Span / (deg - 1));
+      pts[2] = addScaled(pts[1], p1_1, d2Span / deg);
 
       if (order === 'G3') {
         const k2 = dot(refInv.curvatureVec, refInv.curvatureVec);
-        const dKappaPerp = add(refInv.dKappaDs, scale(refInv.tangent, k2));
+        const dKappaPerp = addScaled(refInv.dKappaDs, refInv.tangent, k2);
         const beta3 = dot(origD.d3, refInv.tangent);
-        const qD3 = add(
-          add(scale(dKappaPerp, beta1 * beta1 * beta1), scale(refInv.curvatureVec, 3 * beta1 * beta2)),
-          scale(refInv.tangent, beta3),
-        );
-        const p1_2 = add(qD2, scale(qD3, d1Span / (deg - 2)));
-        const p2_1 = add(p1_1, scale(p1_2, d2Span / (deg - 1)));
-        pts[3] = add(pts[2], scale(p2_1, d3Span / deg));
+        const qD3 = addScaled(add(scale(dKappaPerp, beta1 * beta1 * beta1), scale(refInv.curvatureVec, 3 * beta1 * beta2)), refInv.tangent, beta3);
+        const p1_2 = addScaled(qD2, qD3, d1Span / (deg - 2));
+        const p2_1 = addScaled(p1_1, p1_2, d2Span / (deg - 1));
+        pts[3] = addScaled(pts[2], p2_1, d3Span / deg);
       }
     }
   }
@@ -449,7 +446,7 @@ function surfaceIsoCurveAcrossBoundary(surface: Surface, edge: SurfaceBoundaryEd
   const nU = surface.controlPoints.length;
   const nV = surface.controlPoints[0].length;
   if (edge === 'u0' || edge === 'u1') {
-    const j = Math.max(0, Math.min(nV - 1, lineIdx));
+    const j = clamp(lineIdx, 0, nV - 1);
     const curve: Curve = {
       kind: 'curve',
       id: `${surface.id}_isoU_${j}`,
@@ -460,7 +457,7 @@ function surfaceIsoCurveAcrossBoundary(surface: Surface, edge: SurfaceBoundaryEd
     };
     return edge === 'u1' ? reverseCurveParam(curve) : curve;
   }
-  const i = Math.max(0, Math.min(nU - 1, lineIdx));
+  const i = clamp(lineIdx, 0, nU - 1);
   const curve: Curve = {
     kind: 'curve',
     id: `${surface.id}_isoV_${i}`,
@@ -474,7 +471,7 @@ function surfaceIsoCurveAcrossBoundary(surface: Surface, edge: SurfaceBoundaryEd
 
 function boundaryUV(surface: Surface, edge: SurfaceBoundaryEdge, frac: number): [number, number] {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  const f = Math.max(0, Math.min(1, frac));
+  const f = clamp(frac, 0, 1);
   switch (edge) {
     case 'u0': return [u0, v0 + (v1 - v0) * f];
     case 'u1': return [u1, v0 + (v1 - v0) * f];
@@ -501,7 +498,7 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   const dCross = alongU ? scale(d2.du, dirSign) : scale(d2.dv, dirSign);
   const seamVec = alongU ? d2.dv : d2.du;
   const seamTangent = unit(seamVec);
-  const inwardConormal = sub(dCross, scale(seamTangent, dot(dCross, seamTangent)));
+  const inwardConormal = subScaled(dCross, seamTangent, dot(dCross, seamTangent));
 
   // Evaluate true geometric normal curvature along the inward conormal direction w = alpha*r_u + beta*r_v
   // via the Second Fundamental Form, invariant to sheared/non-orthogonal NURBS parameterization (#4346).
@@ -519,12 +516,9 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
       beta = dirSign;
       alpha = du2 > 1e-24 ? -beta * (duv / du2) : 0;
     }
-    const w = add(scale(d.du, alpha), scale(d.dv, beta));
+    const w = addScaled(scale(d.du, alpha), d.dv, beta);
     const w2 = Math.max(1e-24, dot(w, w));
-    const d2w = add(
-      add(scale(d.duu, alpha * alpha), scale(d.duv, 2 * alpha * beta)),
-      scale(d.dvv, beta * beta),
-    );
+    const d2w = addScaled(add(scale(d.duu, alpha * alpha), scale(d.duv, 2 * alpha * beta)), d.dvv, beta * beta);
     return { kn: dot(nLocal, d2w) / w2, alpha, beta };
   };
 
@@ -540,14 +534,14 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   if (uStep < u0 || uStep > u1 || vStep < v0 || vStep > v1) {
     // At boundary corners where the sheared conormal steps outside the parametric box,
     // clamp gently inside the domain while preserving finite inward displacement.
-    uStep = Math.max(u0, Math.min(u1, uStep));
-    vStep = Math.max(v0, Math.min(v1, vStep));
-    if (alongU && Math.abs(uStep - u) < 1e-12) uStep = Math.max(u0, Math.min(u1, u + dirSign * Math.min(1e-4, uSpan * 1e-3)));
-    if (!alongU && Math.abs(vStep - v) < 1e-12) vStep = Math.max(v0, Math.min(v1, v + dirSign * Math.min(1e-4, vSpan * 1e-3)));
+    uStep = clamp(uStep, u0, u1);
+    vStep = clamp(vStep, v0, v1);
+    if (alongU && Math.abs(uStep - u) < 1e-12) uStep = clamp(u + dirSign * Math.min(1e-4, uSpan * 1e-3), u0, u1);
+    if (!alongU && Math.abs(vStep - v) < 1e-12) vStep = clamp(v + dirSign * Math.min(1e-4, vSpan * 1e-3), v0, v1);
   }
   const d2Next = evaluateSurfaceD2(surface, uStep, vStep);
   const { kn: kn1 } = evalConormalKn(d2Next);
-  const ds = Math.max(1e-12, len(sub(d2Next.point, d2.point)));
+  const ds = Math.max(1e-12, dist(d2Next.point, d2.point));
   const dKnDs = (kn1 - kn0) / ds;
 
   return { point: d2.point, normal: n, normalCurvature: kn0, dNormalCurvatureDs: dKnDs, inwardConormal };
@@ -586,12 +580,12 @@ export function analyzeSurfaceContinuity(
     const jA = surfaceBoundaryJet(surfaceA, options.edgeA, fracA);
     const jB = surfaceBoundaryJet(surfaceB, options.edgeB, fracB);
 
-    const positionGapMM = len(sub(jA.point, jB.point));
+    const positionGapMM = dist(jA.point, jB.point);
     // Coplanar faces with parallel normals can still double back over the same patch.
     const opposed = dot(jA.inwardConormal, jB.inwardConormal) < -1e-9 * len(jA.inwardConormal) * len(jB.inwardConormal);
     opposedPatchSides &&= opposed;
     const nSign = dot(jA.normal, jB.normal) >= 0 ? 1 : -1;
-    const cosAng = Math.max(-1, Math.min(1, Math.abs(dot(jA.normal, jB.normal))));
+    const cosAng = clamp(Math.abs(dot(jA.normal, jB.normal)), -1, 1);
     const normalAngleDeg = Math.acos(cosAng) * (180 / Math.PI);
     const knB = jB.normalCurvature * nSign;
     const normalCurvatureDiffPerMM = Math.abs(jA.normalCurvature - knB);
@@ -762,12 +756,12 @@ export function sampleCurvatureComb(
     const pt = c.derivatives.point;
     const k = c.curvaturePer;
     const kVec = c.curvatureVectorPer;
-    const tip = add(pt, scale(kVec, combScale));
+    const tip = addScaled(pt, kVec, combScale);
 
     if (k > maxCurv) maxCurv = k;
     if (k < minCurv) minCurv = k;
     if (prevPt) {
-      const ds = len(sub(pt, prevPt));
+      const ds = dist(pt, prevPt);
       bendingEnergy += k * k * ds;
     }
     if (prevKVec && len(prevKVec) > 1e-6 && k > 1e-6 && dot(prevKVec, kVec) < 0) {
@@ -823,8 +817,8 @@ export function evaluateZebraField(surface: Surface, options: ZebraFieldOptions 
       const c = evaluateSurfaceCurvature(surface, u, v);
       const N = c.unitNormal;
       const vn = dot(V, N);
-      const R = unit(sub(scale(N, 2 * vn), V));
-      const cosR = Math.max(-1, Math.min(1, dot(R, axis)));
+      const R = dir3(scale(N, 2 * vn), V);
+      const cosR = clamp(dot(R, axis), -1, 1);
       const angle = Math.acos(cosR);
       const stripePhase = (angle / Math.PI) * stripeCount;
       const isLightBand = Math.floor(stripePhase * 2) % 2 === 0;
@@ -871,11 +865,11 @@ function discreteBendingEnergy(cp: readonly (readonly Point[])[]): number {
   for (let i = 0; i < nU; i++) {
     for (let j = 0; j < nV; j++) {
       if (i > 0 && i + 1 < nU) {
-        const d = sub(add(cp[i - 1][j], cp[i + 1][j]), scale(cp[i][j], 2));
+        const d = subScaled(add(cp[i - 1][j], cp[i + 1][j]), cp[i][j], 2);
         energy += dot(d, d);
       }
       if (j > 0 && j + 1 < nV) {
-        const d = sub(add(cp[i][j - 1], cp[i][j + 1]), scale(cp[i][j], 2));
+        const d = subScaled(add(cp[i][j - 1], cp[i][j + 1]), cp[i][j], 2);
         energy += dot(d, d);
       }
       if (i > 0 && i + 1 < nU && j > 0 && j + 1 < nV) {
@@ -894,7 +888,7 @@ function discreteBendingEnergy(cp: readonly (readonly Point[])[]): number {
 export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {}): SurfaceFairingResult {
   validateSurface(surface);
   const iters = countInRange(options.iterations ?? 20, 1, 10_000, 'fairing iteration count');
-  const alpha = Math.max(0.01, Math.min(0.45, options.stepFactor ?? 0.22));
+  const alpha = clamp(options.stepFactor ?? 0.22, 0.01, 0.45);
   const fidelity = Math.max(0, options.fidelityWeight ?? 0.05);
   const lockRings = options.preserveContinuity === 'G2' ? 3 : options.preserveContinuity === 'G0' ? 1 : 2;
 
@@ -951,7 +945,7 @@ export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {
   let maxDisplacementMM = 0;
   for (let i = 0; i < nU; i++) {
     for (let j = 0; j < nV; j++) {
-      const d = len(sub(cur[i][j], orig[i][j]));
+      const d = dist(cur[i][j], orig[i][j]);
       if (d > maxDisplacementMM) maxDisplacementMM = d;
     }
   }

@@ -12,6 +12,7 @@ import { repairMesh } from '../mesh/mesh-repair.js';
 import { nearestDistance2, triangleBvh } from '../mesh/triangle-bvh.js';
 import { marchingTetrahedra } from '../mesh/voxel-field.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { clamp } from '../core/vec3.js';
 
 /** 3D Signed Distance Function: d < 0 inside, d = 0 on surface, d > 0 outside. */
 export type SdfField3D = (x: number, y: number, z: number) => number;
@@ -249,7 +250,7 @@ export function evaluateSdfSmoothBlendRescue(
     const gz = (request.blendSdf(mx, my, mz + eps) - request.blendSdf(mx, my, mz - eps)) / (2 * eps);
     const gl = Math.hypot(gx, gy, gz);
     if (gl < 1e-12) continue;
-    const dot = Math.max(-1, Math.min(1, (nx0 * gx + ny0 * gy + nz0 * gz) / (nl * gl)));
+    const dot = clamp((nx0 * gx + ny0 * gy + nz0 * gz) / (nl * gl), -1, 1);
     const deg = (Math.acos(Math.abs(dot)) * 180) / Math.PI;
     if (deg > maxNormalErrorDeg) maxNormalErrorDeg = deg;
     sumNormalErrorDeg += deg;

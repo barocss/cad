@@ -1,6 +1,6 @@
 import type { Brep } from './brep-core.js';
 import { type CurveRegion2, type CurveSegment2, regionRings, segAt as segAtAny } from './curved-arrangement.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, scale, sub, dist, dotSub, dist2 } from '../core/vec3.js';
 import { TWO_PI, type Curve3, type P3, type Surf, nurbsParam, to3, wrap } from './analytic-surface.js';
 import { INNER_QUARTERS, curve3, midOf, onCurve, pointOf } from './boolean-geometry.js';
 import { SpatialHash3 } from '../core/bvh.js';
@@ -10,10 +10,10 @@ import type { Curve } from '../types.js';
 export function regionLength(region: CurveRegion2): number {
   let total = 0;
   for (const ring of regionRings(region)) for (const g of ring) {
-    if (g.kind === 'line') { total += Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1]); continue; }
+    if (g.kind === 'line') { total += dist2(g.b, g.a); continue; }
     if (g.kind === 'arc') { total += Math.abs(g.sweep) * g.r; continue; }
     let last = segAtAny(g, 0);
-    for (let k = 1; k <= 16; k++) { const q = segAtAny(g, k / 16); total += Math.hypot(q[0] - last[0], q[1] - last[1]); last = q; }
+    for (let k = 1; k <= 16; k++) { const q = segAtAny(g, k / 16); total += dist2(q, last); last = q; }
   }
   return total;
 }
@@ -36,12 +36,12 @@ export function frozenFaceKeepsLoops(
       if (e.vertices[0] === e.vertices[1]) return false;
       const p0 = R.vertices.get(e.vertices[0])!.point as P3;
       const p1 = R.vertices.get(e.vertices[1])!.point as P3;
-      if (!(len(sub(p0, p1)) > minChord)) return false;
+      if (!(dist(p0, p1) > minChord)) return false;
       // On a plane, a degree-2 edge slightly tilted off the plane maps as a fitted curve rather than an exact arc.
       if (surf.kind === 'plane' && e.curve.degree === 2) {
         const cps = e.curve.controlPoints;
         for (let ci = 0; ci < cps.length; ci++) {
-          if (Math.abs(dot(sub(cps[ci], surf.o), surf.n)) > tol) return false;
+          if (Math.abs(dotSub(cps[ci], surf.o, surf.n)) > tol) return false;
         }
       }
       // On a cylinder, only axis-aligned generators (degree 1) and cross-section arcs (degree 2, constant axial height)
@@ -49,7 +49,7 @@ export function frozenFaceKeepsLoops(
       if (surf.kind === 'cylinder') {
         if (e.curve.degree === 1 && e.curve.controlPoints.length === 2) {
           const d = sub(p1, p0), axial = dot(d, surf.a);
-          if (len(sub(d, scale(surf.a, axial))) > Math.max(tol, 1e-9 * surf.r)) return false;
+          if (dist(d, scale(surf.a, axial)) > Math.max(tol, 1e-9 * surf.r)) return false;
         } else if (e.curve.degree === 2) {
           const cps = e.curve.controlPoints, h0 = dot(cps[0], surf.a);
           for (let ci = 1; ci < cps.length; ci++) {
@@ -131,13 +131,13 @@ export function twicePassed(rings: readonly (readonly { index: number; sense: st
   const n = pts.length;
   if (n < 2) return null;
   if (n <= 16) {
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (len(sub(pts[i], pts[j])) <= tol) return pts[i];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (dist(pts[i], pts[j]) <= tol) return pts[i];
     return null;
   }
   const hash = new SpatialHash3(tol > 0 ? tol * 4 : 1e-6);
   for (let i = 0; i < n; i++) {
     const p = pts[i];
-    const match = hash.findFirstInRadius(p[0], p[1], p[2], tol, k => len(sub(pts[k], p)) <= tol);
+    const match = hash.findFirstInRadius(p[0], p[1], p[2], tol, k => dist(pts[k], p) <= tol);
     if (match >= 0) return pts[match];
     hash.insert(p[0], p[1], p[2], i);
   }
@@ -154,12 +154,12 @@ function onFaceSeam(f: { surf: Surf }, x: P3, seamTol: number): boolean {
   if (f.surf.kind === 'cylinder') return onCylinderSeam(f, x, seamTol);
   if (f.surf.kind !== 'nurbs') return false;
   const s = f.surf;
-  const closesU = INNER_QUARTERS.every(t => len(sub(s.ev(s.U[0], s.V[0] + t * (s.V[1] - s.V[0])), s.ev(s.U[1], s.V[0] + t * (s.V[1] - s.V[0])))) <= seamTol);
-  const closesV = INNER_QUARTERS.every(t => len(sub(s.ev(s.U[0] + t * (s.U[1] - s.U[0]), s.V[0]), s.ev(s.U[0] + t * (s.U[1] - s.U[0]), s.V[1]))) <= seamTol);
+  const closesU = INNER_QUARTERS.every(t => dist(s.ev(s.U[0], s.V[0] + t * (s.V[1] - s.V[0])), s.ev(s.U[1], s.V[0] + t * (s.V[1] - s.V[0]))) <= seamTol);
+  const closesV = INNER_QUARTERS.every(t => dist(s.ev(s.U[0] + t * (s.U[1] - s.U[0]), s.V[0]), s.ev(s.U[0] + t * (s.U[1] - s.U[0]), s.V[1])) <= seamTol);
   if (!closesU && !closesV) return false;
   const p = nurbsParam(s, x);
-  if (closesU && len(sub(s.ev(s.U[0], p[1]), x)) <= seamTol) return true;
-  if (closesV && len(sub(s.ev(p[0], s.V[0]), x)) <= seamTol) return true;
+  if (closesU && dist(s.ev(s.U[0], p[1]), x) <= seamTol) return true;
+  if (closesV && dist(s.ev(p[0], s.V[0]), x) <= seamTol) return true;
   return false;
 }
 /**

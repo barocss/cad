@@ -1,5 +1,6 @@
 import type { Point, Surface } from '../types.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
+import { dist } from '../core/vec3.js';
 
 /** The left/right Bezier controls at t, including polynomial extrapolation outside [0, 1]. */
 function split(controls: readonly Point[], t: number): { left: Point[]; right: Point[] } {
@@ -51,11 +52,11 @@ export function polynomialRunSurface(surface: Surface): Surface {
   for (const row of surface.controlPoints) for (const point of row) for (const value of point) size = Math.max(size, Math.abs(value));
   for (let i = 0; i < rows; i++) {
     const a = surface.controlPoints[i][0], b = surface.controlPoints[i][columns - 1];
-    if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 1e-9 * size) closedV = false;
+    if (dist(a, b) > 1e-9 * size) closedV = false;
   }
   for (let j = 0; j < columns; j++) {
     const a = surface.controlPoints[0][j], b = surface.controlPoints[rows - 1][j];
-    if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 1e-9 * size) closedU = false;
+    if (dist(a, b) > 1e-9 * size) closedU = false;
   }
   if (closedU) knotsU = null;
   if (closedV) knotsV = null;

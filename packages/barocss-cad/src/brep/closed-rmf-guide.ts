@@ -1,4 +1,4 @@
-import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, lerp, scale, sub, unit, addScaled, subScaled } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import { bernsteinVectorLowerBound } from './bernstein-vector-bound.js';
 import { checkClosedSweepJoins, cubicMotion, type ClosedSweepGuide, type SweepRailSpan } from './closed-rmf-fit.js';
@@ -9,16 +9,16 @@ function crossPoles(offset: Point[], velocity: Point[]): Point[] {
   const poles: Point[] = Array.from({ length: 6 }, () => [0, 0, 0]);
   for (const [i, d] of offset.entries()) for (const [j, v] of velocity.entries()) {
     const k = i + j;
-    poles[k] = add(poles[k], scale(cross(d, v), cubic[i] * quadratic[j] / quintic[k]));
+    poles[k] = addScaled(poles[k], cross(d, v), cubic[i] * quadratic[j] / quintic[k]);
   }
   return poles;
 }
 
 export function projectSweepDirection(offset: Point, d: Point, tangent: Point, tangentDerivative: Point) {
-  const axial = dot(offset, tangent), projected = sub(offset, scale(tangent, axial));
+  const axial = dot(offset, tangent), projected = subScaled(offset, tangent, axial);
   const x = unit(projected);
-  const dp = sub(sub(d, scale(tangentDerivative, axial)), scale(tangent, dot(d, tangent) + dot(offset, tangentDerivative)));
-  return { x, dx: scale(sub(dp, scale(x, dot(dp, x))), 1 / len(projected)) };
+  const dp = subScaled(sub(d, scale(tangentDerivative, axial)), tangent, dot(d, tangent) + dot(offset, tangentDerivative));
+  return { x, dx: scale(subScaled(dp, x, dot(dp, x)), 1 / len(projected)) };
 }
 
 export function prepareClosedSweepGuide(rail: readonly SweepRailSpan[], guide: readonly SweepRailSpan[],

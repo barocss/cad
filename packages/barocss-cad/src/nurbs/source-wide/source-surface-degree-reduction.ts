@@ -30,6 +30,7 @@ import {
   type ObservationSummary,
   type SourceFieldPatch,
 } from './source-edit-utils.js';
+import { clamp } from '../../core/vec3.js';
 
 export const SourceSurfaceDegreeReductionDiagnosticCode = Object.freeze({
   INPUT: 'INPUT',
@@ -224,7 +225,7 @@ export function reduceSourceSurfaceAxisDegree(
   if (!wasAlreadyC0) {
     for (const blk of origInteriorBlocks) {
       if (blk.multiplicity >= originalDegree) continue;
-      const desiredMult = Math.max(1, Math.min(targetDegree, blk.multiplicity));
+      const desiredMult = clamp(blk.multiplicity, 1, targetDegree);
       while (true) {
         const blocksNow = collectDistinctKnotBlocks(reducedStrips[0].knots);
         const found = blocksNow.find(b => Math.abs(b.value - blk.value) <= 1e-12);

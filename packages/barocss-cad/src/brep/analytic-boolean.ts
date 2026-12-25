@@ -32,7 +32,7 @@ import { baseName } from './polyhedral-boolean.js';
 import { validateCurve, curveDomain, curveEvaluator } from '../core/math.js';
 import { surfaceIsoclines, chainNeighbours, catmullRom } from '../nurbs/surfaces/surface-isocline.js';
 import { booleanTolerancesFromBase, booleanTolerancesMM, type BooleanTolerances } from '../numeric-policy.js';
-import { add, scale, unit, len, sub, dot, cross } from '../core/vec3.js';
+import { scale, unit, len, sub, dot, cross, dist, addScaled, subScaled, dotSub, dist2, clamp } from '../core/vec3.js';
 import { Bvh2 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
 import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3, TWO_PI } from './analytic-surface.js';
@@ -40,6 +40,7 @@ import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, t
 import { cutPair, lastCutPairUsedMarch, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
 import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, lazyKeptPiece, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
 import { stitch, touchChecked } from './boolean-stitch.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
 const _segBoxTmp = new Float64Array(4);
@@ -82,7 +83,7 @@ function pointNearCurve3(eb: Curve3, p: P3, eps: number): boolean {
   if (eb.kind === 'line') {
     const dx = eb.q[0] - eb.p[0], dy = eb.q[1] - eb.p[1], dz = eb.q[2] - eb.p[2];
     const l2 = dx * dx + dy * dy + dz * dz;
-    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - eb.p[0]) * dx + (p[1] - eb.p[1]) * dy + (p[2] - eb.p[2]) * dz) / l2)) : 0;
+    const t = l2 > 0 ? clamp(((p[0] - eb.p[0]) * dx + (p[1] - eb.p[1]) * dy + (p[2] - eb.p[2]) * dz) / l2, 0, 1) : 0;
     return hypotWithin3(p[0] - eb.p[0] - dx * t, p[1] - eb.p[1] - dy * t, p[2] - eb.p[2] - dz * t, eps);
   }
   if (eb.kind === 'arc') {
@@ -277,18 +278,18 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
     if (f.surface.kind !== 'surface') return candidate;
     const rev = revolutionOf(f.surface, scaleMM + 1);
     if (!rev || rev.profile.kind !== 'arc' || Math.abs(rev.profile.c[0]) > tol) return candidate;
-    const c = add(rev.c, scale(rev.a, rev.profile.c[1])), r = rev.profile.r;
+    const c = addScaled(rev.c, rev.a, rev.profile.c[1]), r = rev.profile.r;
     if (!sphC) { sphC = c; sphR = r; sphAxis = unit(rev.a); }
-    else if (len(sub(c, sphC)) > 10 * tol || Math.abs(r - sphR) > 10 * tol) return candidate;
+    else if (dist(c, sphC) > 10 * tol || Math.abs(r - sphR) > 10 * tol) return candidate;
   }
   if (!sphC || !sphAxis || !(sphR > tol)) return candidate;
-  const poles: [P3, P3] = [add(sphC, scale(sphAxis, sphR)), sub(sphC, scale(sphAxis, sphR))];
+  const poles: [P3, P3] = [addScaled(sphC, sphAxis, sphR), subScaled(sphC, sphAxis, sphR)];
   const nearBand = 2e-3 * sphR;
   for (const oface of other.faces) {
     const g = readFaceGeometry(oface, scaleMM);
     if (g.kind !== 'cylinder') continue;
     const ca = unit(g.a);
-    const proj = add(g.c, scale(ca, dot(sub(sphC, g.c), ca)));
+    const proj = addScaled(g.c, ca, dotSub(sphC, g.c, ca));
     const off = sub(sphC, proj), d = len(off);
     if (!(d > tol)) continue;
     const minPoleDist = Math.min(
@@ -310,7 +311,7 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
       m(2, 0), m(2, 1), m(2, 2),
     ];
     const rotC: P3 = [
-      matrix[0] * sphC[0] + matrix[1] * sphC[1] + matrix[2] * sphC[2],
+      dot(matrix, sphC),
       matrix[3] * sphC[0] + matrix[4] * sphC[1] + matrix[5] * sphC[2],
       matrix[6] * sphC[0] + matrix[7] * sphC[1] + matrix[8] * sphC[2],
     ];
@@ -367,7 +368,7 @@ function minParallelPlanarMicroGap(
         const axCross = cross(sa.a, sb.a);
         const sinAx = len(axCross);
         if (sinAx <= 1e-10) {
-          const dAxis = len(sub(dc, scale(sa.a, dot(dc, sa.a))));
+          const dAxis = dist(dc, scale(sa.a, dot(dc, sa.a)));
           takeGap(Math.abs(dAxis - (sa.r + sb.r)));
           takeGap(Math.abs(dAxis - Math.abs(sa.r - sb.r)));
         } else {
@@ -570,7 +571,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // Revisit only non-planar pairs with no surviving cut of their own when a neighbour later placed an uncovered
   // cut endpoint on both faces within marchTol (eliminates face-order misses between coarse grid samples).
   const hasCutEndNear = (f: GFace, p: P3, r: number): boolean => f.cuts.some(g =>
-    len(sub(to3(f, segAtAny(g, 0)), p)) <= r || len(sub(to3(f, segAtAny(g, 1)), p)) <= r);
+    dist(to3(f, segAtAny(g, 0)), p) <= r || dist(to3(f, segAtAny(g, 1)), p) <= r);
   const survivingSet = new WeakMap<GFace, Set<CurveSegment2>>();
   const cutsOf = (f: GFace) => {
     let s = survivingSet.get(f);
@@ -903,7 +904,7 @@ export function splitFaceAlongCurve(brep: Brep, face: string, curves: Curve | re
  * sign over the face (NO_ISOCLINE); otherwise as `splitFaceAlongCurve` (an isocline crossing itself at a saddle: SELF_CROSSING).
  */
 export function splitFaceAlongIsocline(brep: Brep, face: string, pull: readonly number[], options: FaceSplitOptions = {}): FaceSplit {
-  const l = Array.isArray(pull) && pull.length === 3 ? Math.hypot(pull[0], pull[1], pull[2]) : NaN;
+  const l = Array.isArray(pull) && pull.length === 3 ? len(pull) : NaN;
   if (!(l > 0) || !Number.isFinite(l)) throw splitError('INPUT', 'PULL', 'the pull must be a finite, nonzero [x, y, z]');
   const d: P3 = [pull[0] / l, pull[1] / l, pull[2] / l];
   return splitFace(brep, face, options, (f, tols, span) => isoclineCuts(f, d, tols, span), d);
@@ -921,7 +922,7 @@ function curveCuts(f: GFace, c: Curve, source: number, tols: BooleanTolerances):
   const spans = intervals(f, { kind: 'param', at: evalAt, lo: t0, hi: t1 }, tol, true);
   if (!spans.length) throw splitError('GEOMETRY', 'OFF_FACE', `curve ${source} lies on the face's surface but outside the face`);
   // (On a cylinder, pieces cut at its domain's seam, a piece of no length — a whole circle through the seam — left out.)
-  return spans.flatMap(([a, b]) => seamRanges(f, evalAt, a, b)).filter(([a, b]) => Math.max(len(sub(evalAt(b), evalAt(a))), len(sub(evalAt((a + b) / 2), evalAt(a)))) > tol)
+  return spans.flatMap(([a, b]) => seamRanges(f, evalAt, a, b)).filter(([a, b]) => Math.max(dist(evalAt(b), evalAt(a)), dist(evalAt((a + b) / 2), evalAt(a))) > tol)
     .map(([a, b]) => ({ source, seg: intoWindow(f, curve2(f, exactly(useProjected ? { kind: 'param', at: evalAt, t0: a, t1: b, exact: true } : { kind: 'param', at: evalAt, t0: a, t1: b, exact: true, src: c }, tols.solveTol), tol), tol) }));
 }
 /** The isocline's pieces on the face, as domain cuts. */
@@ -935,12 +936,12 @@ function isoclineCuts(f: GFace, d: P3, tols: BooleanTolerances, span: number): S
   const out: SourcedCut[] = [];
   if (s.kind === 'cylinder') {
     // The generators where the radial direction is square to the pull: ±(a × d⊥).
-    const perp = sub(d, scale(s.a, dot(d, s.a)));
+    const perp = subScaled(d, s.a, dot(d, s.a));
     if (len(perp) <= 1e-12) throw splitError('GEOMETRY', 'WALL', 'the face is a cylinder along the pull (n·d = 0 throughout): no isocline divides it');
     const rho = unit(cross(s.a, perp));
     [1, -1].forEach((sg, source) => {
-      const p = add(s.c, scale(rho, sg * s.r));
-      for (const [lo, hi] of intervals(f, { kind: 'line', p, d: s.a, lo: -span, hi: span }, tol)) if (hi - lo > tol) out.push({ source, seg: curve2(f, { kind: 'line', p: add(p, scale(s.a, lo)), q: add(p, scale(s.a, hi)) }, tol) });
+      const p = addScaled(s.c, rho, sg * s.r);
+      for (const [lo, hi] of intervals(f, { kind: 'line', p, d: s.a, lo: -span, hi: span }, tol)) if (hi - lo > tol) out.push({ source, seg: curve2(f, { kind: 'line', p: addScaled(p, s.a, lo), q: addScaled(p, s.a, hi) }, tol) });
     });
     if (!out.length) throw splitError('GEOMETRY', 'NO_ISOCLINE', 'the isocline misses the face: it lies wholly on one side');
     return out;
@@ -997,7 +998,7 @@ function checkPolylineSelfCrossings(f: GFace, polys: readonly (readonly XY[])[],
     const A = polys[a], B = polys[b];
     if (!crossesProperly(A[i], A[i + 1], B[j], B[j + 1])) return;
     const m: XY = [(A[i][0] + A[i + 1][0]) / 2, (A[i][1] + A[i + 1][1]) / 2];
-    if (ends.some(e => Math.hypot(e[0] - m[0], e[1] - m[1]) <= eps)) return;
+    if (ends.some(e => dist2(e, m) <= eps)) return;
     hits.push({ a, b, i, j, m });
   });
   if (!hits.length) return;
@@ -1009,13 +1010,13 @@ function checkCuts(f: GFace, cuts: readonly SourcedCut[], tols: BooleanTolerance
   const region = f.region, rings = [region.outer, ...region.holes], tol = tols.baseTol, eps = tols.curveSnapTol;
   for (const c of cuts) {
     const k = curve3Of(f, c.seg, tol);
-    if (len(sub(startOf(k), endOf(k))) > eps) for (const u of [0, 1]) {
+    if (dist(startOf(k), endOf(k)) > eps) for (const u of [0, 1]) {
       const p = segAtAny(c.seg, u);
       if (locateInRegion(p, region, eps) === 'boundary') {
         const t1 = tangent3(f, c.seg, u);
         for (const ring of rings) for (const g of ring) if (segDistance(g, p) <= eps) {
           // (A domain side collapsed to a point — a pole — has no direction: nothing to meet at an angle.)
-          const t2 = tangent3(f, g, Math.min(1, Math.max(0, paramOfCurve(g, p)))); if (len(t2) <= 1e-9 * len(t1)) continue;
+          const t2 = tangent3(f, g, clamp(paramOfCurve(g, p), 0, 1)); if (len(t2) <= 1e-9 * len(t1)) continue;
           const sine = len(cross(t1, t2)) / (len(t1) * len(t2));
           if (!(sine >= 1e-3)) throw splitError('GEOMETRY', 'TANGENT', `the ${what} meets the face's boundary at ${fmt3(to3(f, p))} at ${(Math.asin(Math.min(1, sine)) * 180 / Math.PI).toPrecision(3)}° (under 0.057°: a sliver)`);
         }
@@ -1045,10 +1046,10 @@ function nearestOn(k: Curve3, x: P3): { t: number; d: number } {
   return dt < bd ? { t, d: dt } : { t: best, d: bd };
 }
 /** |k(u) − x| (module level, not a closure per call: R5.2, D219). */
-const distanceOn = (k: Curve3, x: P3, u: number) => len(sub(pointOf(k, u), x));
+const distanceOn = (k: Curve3, x: P3, u: number) => dist(pointOf(k, u), x);
 /** Domain pieces grouped by meeting across the face's seam (an edge its loops use twice): each group one piece of the face. */
 function seamGroups(brep: Brep, target: BrepFace, pieces: readonly Piece[], tols: BooleanTolerances): Piece[][] {
-  const loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c])), edges = new Map(brep.edges.map(e => [e.id, e]));
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges);
   const used = target.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge));
   const seams = [...new Set(used.filter((e, i) => used.indexOf(e) !== i))].map(e => curve3(edges.get(e)!.curve, true));
   const root = pieces.map((_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
@@ -1091,7 +1092,7 @@ const byKey = (a: Piece, b: Piece) => a.key[0] - b.key[0] || a.key[1] - b.key[1]
 
 function sameAnalyticCarrier(a: Brep['faces'][number]['analytic'], b: Brep['faces'][number]['analytic']): boolean {
   if (!a || !b || a.kind !== b.kind || a.kind === 'plane') return false;
-  const close3 = (p: readonly number[], q: readonly number[]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) <= 1e-4;
+  const close3 = (p: readonly number[], q: readonly number[]) => dist(p, q) <= 1e-4;
   if (a.kind === 'sphere' && b.kind === 'sphere') {
     return a.outward === b.outward && Math.abs(a.radius - b.radius) <= 1e-4 && close3(a.center, b.center);
   }
@@ -1099,7 +1100,7 @@ function sameAnalyticCarrier(a: Brep['faces'][number]['analytic'], b: Brep['face
     if (a.outward !== b.outward || Math.abs(a.radius - b.radius) > 1e-4) return false;
     if (Math.abs(dot(a.axis, b.axis)) < 1 - 1e-5) return false;
     const d = sub(a.origin, b.origin);
-    return len(sub(d, scale(a.axis, dot(d, a.axis)))) <= 1e-4;
+    return dist(d, scale(a.axis, dot(d, a.axis))) <= 1e-4;
   }
   if (a.kind === 'cone' && b.kind === 'cone') {
     return a.outward === b.outward && Math.abs(a.radius - b.radius) <= 1e-4 && Math.abs(a.halfAngle - b.halfAngle) <= 1e-5

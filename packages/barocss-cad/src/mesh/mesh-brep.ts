@@ -8,7 +8,7 @@ import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } 
 import type { Point, Surface } from '../types.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { add, cross, dot, sub } from '../core/vec3.js';
+import { add, cross, dot, sub, dotSub, triCross } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 
 /** This module's refusal (R7.3a batch 2: the MeshBrepError class folded, D279): a BarocssError, `details.source` 'mesh-brep'. */
@@ -59,7 +59,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
     }
     const a = remap[ia], b = remap[ib], c = remap[ic];
     if (a === b || b === c || a === c) continue;
-    const nrm = cross(sub(points[b], points[a]), sub(points[c], points[a])), l = Math.hypot(...nrm);
+    const nrm = triCross(points[a], points[b], points[c]), l = Math.hypot(...nrm);
     if (!(l > weld * weld)) continue;
     tris.push([a, b, c]); normals.push([nrm[0] / l, nrm[1] / l, nrm[2] / l]); group.push(options.groups ? options.groups[t] ?? -1 : -1);
   }
@@ -72,7 +72,7 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
   // Outward: a positive enclosed volume anchored at points[0] to prevent far-from-origin cancellation (else every triangle is turned over).
   const p0 = points[tris[0][0]];
   let vol = 0;
-  for (const [a, b, c] of tris) vol += dot(sub(points[a], p0), cross(sub(points[b], p0), sub(points[c], p0)));
+  for (const [a, b, c] of tris) vol += dotSub(points[a], p0, triCross(p0, points[b], points[c]));
   const flip = vol < 0;
   if (flip) for (let t = 0; t < tris.length; t++) { const [a, b, c] = tris[t]; tris[t] = [a, c, b]; normals[t] = [-normals[t][0], -normals[t][1], -normals[t][2]]; }
   if (flip) { directed.clear(); tris.forEach(([a, b, c], t) => { for (const [p, q] of [[a, b], [b, c], [c, a]]) directed.set(ek(p, q), t); }); }

@@ -1,8 +1,9 @@
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
 import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Cylinder = Extract<FaceGeometry, { kind: 'cylinder' }>;
 type Plane = Extract<FaceGeometry, { kind: 'plane' }>;
@@ -21,16 +22,16 @@ function sameCylinder(a: Cylinder, b: Cylinder, tolerance: number, angleToleranc
 
 function sameSupport(a: FaceGeometry, b: FaceGeometry, tolerance: number, angleTolerance: number = angularTolerance): boolean {
   if (a.kind === 'cylinder' && b.kind === 'cylinder') return a.out === b.out && sameCylinder(a, b, tolerance, angleTolerance);
-  return a.kind === 'plane' && b.kind === 'plane' && len(sub(a.n, b.n)) <= angleTolerance
-    && Math.abs(dot(sub(a.o, b.o), a.n)) <= tolerance;
+  return a.kind === 'plane' && b.kind === 'plane' && dist(a.n, b.n) <= angleTolerance
+    && Math.abs(dotSub(a.o, b.o, a.n)) <= tolerance;
 }
 
 /** Index the directed boundary and its neighbors after strict native validation. */
 function boundary(brep: Brep) {
-  const faces = new Map(brep.faces.map(face => [face.id, face]));
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const uses = new Map(brep.coedges.map(use => [use.id, use]));
-  const edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const faces = indexById(brep.faces);
+  const loops = indexById(brep.loops);
+  const uses = indexById(brep.coedges);
+  const edges = indexById(brep.edges);
   return (face: BrepFace) => face.loops.map(id => {
     const loop = loops.get(id)!;
     const boundary = loop.coedges.map(id => {
@@ -61,9 +62,9 @@ function centralThroughTool(outer: BrepFace, wall: Cylinder, inner: Cylinder, ca
   tool: Cylinder, toolCaps: readonly Plane[], tolerance: number) {
   if (outer.surface.kind !== 'surface' || outer.surface.controlPoints.length !== 5) return;
   const radial = sub(outer.surface.controlPoints[2][0], wall.c);
-  const crown = unit(sub(radial, scale(wall.a, dot(radial, wall.a))));
+  const crown = unit(subScaled(radial, wall.a, dot(radial, wall.a)));
   const tangent = cross(wall.a, crown);
-  const center = add(wall.c, scale(wall.a, dot(sub(tool.c, wall.c), wall.a)));
+  const center = addScaled(wall.c, wall.a, dotSub(tool.c, wall.c, wall.a));
   const angleError = len(cross(crown, tool.a)), centerError = len(cross(sub(center, tool.c), tool.a));
   if (angleError > angularTolerance || centerError > tolerance) return;
 
@@ -76,7 +77,7 @@ function centralThroughTool(outer: BrepFace, wall: Cylinder, inner: Cylinder, ca
   const clears = [...caps, ...toolCaps].every(cap => {
     const radialSlope = dot(cap.n, crown);
     const diskReach = diskRadius * Math.hypot(dot(cap.n, tangent), dot(cap.n, wall.a));
-    return dot(sub(center, cap.o), cap.n) + Math.max(first * radialSlope, last * radialSlope) + diskReach < -tolerance;
+    return dotSub(center, cap.o, cap.n) + Math.max(first * radialSlope, last * radialSlope) + diskReach < -tolerance;
   });
   if (clears) return { center, crown, diskRadius };
 }
@@ -149,12 +150,12 @@ export function exactSemicylinderBoredOuterWallOffsetFrame(bored: Brep, stock: B
   if (!proof) return;
   const { outside, bottom, clearance, tolerance } = proof;
   const { center, crown, diskRadius } = clearance;
-  const atCrown = add(center, scale(crown, outside.r));
+  const atCrown = addScaled(center, crown, outside.r);
   const alignment = dot(bottom.n, outside.a);
   if (!(alignment < 0)) return;
-  const lower = dot(sub(bottom.o, atCrown), bottom.n) / alignment;
+  const lower = dotSub(bottom.o, atCrown, bottom.n) / alignment;
   if (!(-diskRadius - lower > tolerance)) return;
-  return { anchor: add(atCrown, scale(outside.a, lower + (-diskRadius - lower) / 2)), normal: crown };
+  return { anchor: addScaled(atCrown, outside.a, lower + (-diskRadius - lower) / 2), normal: crown };
 }
 
 type BoreProof = NonNullable<ReturnType<typeof certifyExactCylinderBore>>;

@@ -1,6 +1,6 @@
 import { BrepError } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, triCross } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { StepFrameLike } from './step-assembly-graph-internal.js';
 
@@ -73,16 +73,16 @@ export function isPeriodicCarrier(sd: PeriodicSurfDef): boolean {
     const [t0, t1] = curveDomain(c);
     const p0 = evaluateCurve(c, t0), p1 = evaluateCurve(c, t1);
     const extent = Math.max(1, ...c.controlPoints.flat().map(Math.abs));
-    return len(sub(p0, p1)) <= 1e-6 * extent;
+    return dist(p0, p1) <= 1e-6 * extent;
   }
   return false;
 }
 
 function edgeGeoAt(g: PeriodicGeo, u: number): Point {
-  if (g.kind === 'line') return add(g.p, scale(sub(g.q, g.p), u));
+  if (g.kind === 'line') return addScaled(g.p, sub(g.q, g.p), u);
   if (g.kind === 'conic') {
     const t = g.t0 + g.sweep * u;
-    return add(g.f.o, add(scale(g.f.x, g.a * Math.cos(t)), scale(g.f.y, g.b * Math.sin(t))));
+    return add(g.f.o, addScaled(scale(g.f.x, g.a * Math.cos(t)), g.f.y, g.b * Math.sin(t)));
   }
   const [t0, t1] = curveDomain(g.c);
   return evaluateCurve(g.c, t0 + (t1 - t0) * u);
@@ -101,7 +101,7 @@ export function periodicCoords(
       const f = sd.swept.f, denom = dot(d, f.z);
       const q = sub(p, f.o);
       const v = Math.abs(denom) > 1e-9 ? dot(q, f.z) / denom : dot(q, d);
-      const onPlane = sub(q, scale(d, v));
+      const onPlane = subScaled(q, d, v);
       const u = Math.atan2(dot(onPlane, f.y) / sd.swept.b, dot(onPlane, f.x) / sd.swept.a);
       return [u, v];
     }
@@ -109,11 +109,11 @@ export function periodicCoords(
     let bestT = t0, bestD = Infinity;
     for (let k = 0; k <= 64; k++) {
       const t = t0 + (t1 - t0) * k / 64, w = sub(p, evaluateCurve(c, t));
-      const perp = len(sub(w, scale(d, dot(w, d))));
+      const perp = dist(w, scale(d, dot(w, d)));
       if (perp < bestD) { bestD = perp; bestT = t; }
     }
     const u = TAU * (bestT - t0) / Math.max(1e-30, t1 - t0) - Math.PI;
-    return [u, dot(sub(p, evaluateCurve(c, bestT)), d)];
+    return [u, dotSub(p, evaluateCurve(c, bestT), d)];
   }
   const f = overrideFrame ?? sd.f;
   const d = sub(p, f.o), u = Math.atan2(dot(d, f.y), dot(d, f.x)), h = dot(d, f.z);
@@ -214,7 +214,7 @@ export function resolveCircularGap(
       const origin = ring[0];
       if (!origin) continue;
       for (let i = 0; i < ring.length; i++) {
-        area = add(area, scale(cross(sub(ring[i], origin), sub(ring[(i + 1) % ring.length], origin)), 0.5));
+        area = addScaled(area, triCross(origin, ring[i], ring[(i + 1) % ring.length]), 0.5);
       }
     }
     const score = (g: { size: number; start: number }) =>
@@ -255,7 +255,7 @@ export function validateVertexLoopOnSurface(
   }
   if (sd.kind === 'bspline') {
     const S = sd.s;
-    const isCollapsedSide = (points: readonly Point[]) => points.every(pt => len(sub(pt, polePoint)) <= scaleRef);
+    const isCollapsedSide = (points: readonly Point[]) => points.every(pt => dist(pt, polePoint) <= scaleRef);
     const cols0 = S.controlPoints.map(r => r[0]), cols1 = S.controlPoints.map(r => r[r.length - 1]);
     if (!isCollapsedSide(S.controlPoints[0]) && !isCollapsedSide(S.controlPoints[S.controlPoints.length - 1])
       && !isCollapsedSide(cols0) && !isCollapsedSide(cols1)) {
@@ -265,21 +265,21 @@ export function validateVertexLoopOnSurface(
   }
   if (sd.kind === 'cone') {
     if (Math.abs(sd.tan) < 1e-12) return refuse(`VERTEX_LOOP on zero-slope cone ${faceLabel} is not supported yet`);
-    const apex = add(sd.f.o, scale(sd.f.z, -sd.r / sd.tan));
-    if (len(sub(polePoint, apex)) > scaleRef) {
+    const apex = addScaled(sd.f.o, sd.f.z, -sd.r / sd.tan);
+    if (dist(polePoint, apex) > scaleRef) {
       return refuse(`VERTEX_LOOP on CONICAL_SURFACE ${faceLabel} must lie at the cone apex (not supported yet)`);
     }
     return { keepPole: !alreadyInEdges };
   }
   if (sd.kind === 'sphere') {
-    const radErr = Math.abs(len(sub(polePoint, sd.f.o)) - sd.r);
+    const radErr = Math.abs(dist(polePoint, sd.f.o) - sd.r);
     if (radErr > scaleRef) {
       throw new BrepError('GEOMETRY', `STEP: VERTEX_LOOP vertex is separated from SPHERICAL_SURFACE (${faceLabel})`);
     }
     return { keepPole: !alreadyInEdges };
   }
   // Surface of revolution: pole must sit on axis of revolution at an endpoint of swept meridian.
-  const q = sub(polePoint, sd.f.o), radial = len(sub(q, scale(sd.f.z, dot(q, sd.f.z))));
+  const q = sub(polePoint, sd.f.o), radial = dist(q, scale(sd.f.z, dot(q, sd.f.z)));
   if (radial > scaleRef) {
     return refuse(`VERTEX_LOOP on SURFACE_OF_REVOLUTION ${faceLabel} must lie on the revolution axis (not supported yet)`);
   }
@@ -319,7 +319,7 @@ function loopAngularWinding(
 export function alignedSphereFrame(center: Point, poleAxis: Point): PeriodicFrame {
   const z = unit(poleAxis);
   const seed: Point = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const x = unit(sub(seed, scale(z, dot(seed, z))));
+  const x = unit(subScaled(seed, z, dot(seed, z)));
   return { o: center, x, y: cross(z, x), z };
 }
 
@@ -355,8 +355,8 @@ function buildCutGeo(
     if (seamGeo && seamAngle !== undefined) {
       const g = ctx.turnedGeo(seamGeo, sd.f.o, sd.f.z, cutAngle - seamAngle);
       const directed = vStartIsP1 ? g : flipGeo(g, ctx.reverseCurve);
-      if (len(sub(edgeGeoAt(directed, 0), p1)) <= 1e-6 * Math.max(1, len(p1))
-        && len(sub(edgeGeoAt(directed, 1), p2)) <= 1e-6 * Math.max(1, len(p2))) {
+      if (dist(edgeGeoAt(directed, 0), p1) <= 1e-6 * Math.max(1, len(p1))
+        && dist(edgeGeoAt(directed, 1), p2) <= 1e-6 * Math.max(1, len(p2))) {
         return directed;
       }
     }
@@ -364,8 +364,8 @@ function buildCutGeo(
     const turnedBase = ctx.turnedGeo({ kind: 'curve', c: baseK }, sd.f.o, sd.f.z, cutAngle);
     const pStart = edgeGeoAt(turnedBase, 0), pEnd = edgeGeoAt(turnedBase, 1);
     const tol = 1e-5 * Math.max(1, len(p1), len(p2));
-    if (len(sub(pStart, p1)) <= tol && len(sub(pEnd, p2)) <= tol) return turnedBase;
-    if (len(sub(pEnd, p1)) <= tol && len(sub(pStart, p2)) <= tol) return flipGeo(turnedBase, ctx.reverseCurve);
+    if (dist(pStart, p1) <= tol && dist(pEnd, p2) <= tol) return turnedBase;
+    if (dist(pEnd, p1) <= tol && dist(pStart, p2) <= tol) return flipGeo(turnedBase, ctx.reverseCurve);
     refuse('a surface of revolution cut could not match its meridian endpoints');
   }
   if (sd.kind === 'cylinder' || sd.kind === 'cone' || sd.kind === 'extrusion') {
@@ -373,12 +373,12 @@ function buildCutGeo(
   }
   const s = sd as Extract<PeriodicSurfDef, { kind: 'sphere' | 'torus' }>;
   const frame = overrideFrame ?? s.f;
-  const e1 = add(scale(frame.x, Math.cos(cutAngle)), scale(frame.y, Math.sin(cutAngle)));
-  const centre = s.kind === 'sphere' ? frame.o : add(frame.o, scale(e1, s.R));
+  const e1 = addScaled(scale(frame.x, Math.cos(cutAngle)), frame.y, Math.sin(cutAngle));
+  const centre = s.kind === 'sphere' ? frame.o : addScaled(frame.o, e1, s.R);
   const fr: PeriodicFrame = { o: centre, x: e1, y: frame.z, z: cross(e1, frame.z) };
-  const ang = (p: Point) => Math.atan2(dot(sub(p, centre), fr.y), dot(sub(p, centre), fr.x));
+  const ang = (p: Point) => Math.atan2(dotSub(p, centre, fr.y), dotSub(p, centre, fr.x));
   const t0 = ang(p1), t1 = ang(p2);
-  if (len(sub(p1, p2)) <= 1e-9 * Math.max(1, s.r)) {
+  if (dist(p1, p2) <= 1e-9 * Math.max(1, s.r)) {
     return { kind: 'conic', f: fr, a: s.r, b: s.r, t0, sweep: TAU };
   }
   const ccw = wrapAngle(t1 - t0);
@@ -428,8 +428,8 @@ export function splitChainAtAngle(
         }
         const u = (lo + hi) / 2;
         const hit = edgeGeoAt(e.geo, u);
-        if (u < 1e-6 && len(sub(hit, ctx.points.get(e.v[0])!)) < tol) return e.v[0];
-        if (u > 1 - 1e-6 && len(sub(hit, ctx.points.get(e.v[1])!)) < tol) return e.v[1];
+        if (u < 1e-6 && dist(hit, ctx.points.get(e.v[0])!) < tol) return e.v[0];
+        if (u > 1 - 1e-6 && dist(hit, ctx.points.get(e.v[1])!) < tol) return e.v[1];
         return ctx.splitEdge(e.id, u);
       }
       prev = cur;
@@ -632,7 +632,7 @@ export function trySplitPeriodicFace(
       for (let i = 0; i < steps; i++) {
         const pt = edgeGeoAt(e.geo, i / steps);
         if (axisRef) {
-          const q = sub(pt, axisRef.o), perp = sub(q, scale(axisRef.z, dot(q, axisRef.z)));
+          const q = sub(pt, axisRef.o), perp = subScaled(q, axisRef.z, dot(q, axisRef.z));
           if (len(perp) <= 1e-6 * Math.max(1, len(q))) continue;
         }
         samples.push(wrapAngle(angleOf(pt)));
@@ -838,9 +838,9 @@ function splitTorusTubeSeam(
   let geo: PeriodicGeo;
   if (sd.kind === 'torus') {
     const zVal = sd.r * Math.sin(cutV), ringR = Math.max(1e-9, sd.R + sd.r * Math.cos(cutV));
-    const o = add(sd.f.o, scale(sd.f.z, zVal));
+    const o = addScaled(sd.f.o, sd.f.z, zVal);
     const fr: PeriodicFrame = { o, x: sd.f.x, y: sd.f.y, z: sd.f.z };
-    const ang = (p: Point) => Math.atan2(dot(sub(p, o), fr.y), dot(sub(p, o), fr.x));
+    const ang = (p: Point) => Math.atan2(dotSub(p, o, fr.y), dotSub(p, o, fr.x));
     const t0 = ang(p1), t1 = ang(p2), sameDir = useFrom(sPlus) === seamEdge.v[0];
     let sweep = sameDir ? wrapAngle(t1 - t0) : -wrapAngle(t0 - t1);
     if (Math.abs(sweep) <= 1e-12) sweep = sameDir ? TAU : -TAU;
@@ -848,10 +848,10 @@ function splitTorusTubeSeam(
   } else {
     const r0 = ctx.sweptAt((sd as Extract<PeriodicSurfDef, { kind: 'revolution' }>).swept, cutV);
     const fRev = (sd as Extract<PeriodicSurfDef, { kind: 'revolution' }>).f;
-    const d = sub(r0, fRev.o), h = dot(d, fRev.z), ringR = len(sub(d, scale(fRev.z, h)));
-    const o = add(fRev.o, scale(fRev.z, h));
+    const d = sub(r0, fRev.o), h = dot(d, fRev.z), ringR = dist(d, scale(fRev.z, h));
+    const o = addScaled(fRev.o, fRev.z, h);
     const fr: PeriodicFrame = { o, x: fRev.x, y: fRev.y, z: fRev.z };
-    const ang = (p: Point) => Math.atan2(dot(sub(p, o), fr.y), dot(sub(p, o), fr.x));
+    const ang = (p: Point) => Math.atan2(dotSub(p, o, fr.y), dotSub(p, o, fr.x));
     const t0 = ang(p1), t1 = ang(p2), sameDir = useFrom(sPlus) === seamEdge.v[0];
     let sweep = sameDir ? wrapAngle(t1 - t0) : -wrapAngle(t0 - t1);
     if (Math.abs(sweep) <= 1e-12) sweep = sameDir ? TAU : -TAU;
@@ -948,8 +948,8 @@ function splitLoopAtAngle(
             if (g(m) * prev > 0) lo = m; else hi = m;
           }
           const u = (lo + hi) / 2, hit = edgeGeoAt(e.geo, u);
-          const vid = u < 1e-6 && len(sub(hit, ctx.points.get(e.v[0])!)) < 1e-9 ? e.v[0]
-            : u > 1 - 1e-6 && len(sub(hit, ctx.points.get(e.v[1])!)) < 1e-9 ? e.v[1]
+          const vid = u < 1e-6 && dist(hit, ctx.points.get(e.v[0])!) < 1e-9 ? e.v[0]
+            : u > 1 - 1e-6 && dist(hit, ctx.points.get(e.v[1])!) < 1e-9 ? e.v[1]
             : ctx.splitEdge(e.id, u);
           if (!crossed.includes(vid)) crossed.push(vid);
           found = true; break;

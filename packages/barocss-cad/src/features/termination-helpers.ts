@@ -10,9 +10,10 @@ import { prismaticFromProfile, brepFromPrismatic, type PrismaticSolid } from './
 import { draftedExtrusion } from './drafted-extrusion.js';
 import { revolveProfile } from './revolve.js';
 import { extractPlanarSupport, resolveBrepFacesByNames } from './construction-planes.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface TerminationFrame {
   readonly o: Point;
@@ -180,7 +181,7 @@ function getCachedRayBrep(brep: Brep): CachedRayBrep {
   const existing = rayBrepCache.get(brep);
   if (existing) return existing;
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: 16 });
-  const faceMap = new Map(brep.faces.map(f => [f.id, f]));
+  const faceMap = indexById(brep.faces);
   const faces: CachedFaceData[] = [];
   let gMinX = Infinity, gMinY = Infinity, gMinZ = Infinity;
   let gMaxX = -Infinity, gMaxY = -Infinity, gMaxZ = -Infinity;
@@ -260,7 +261,7 @@ function refineHitAnalytically(
   if (geom.kind === 'plane') {
     const denom = dot(dir, geom.n);
     if (Math.abs(denom) > 1e-9) {
-      const t = dot(sub(geom.o, origin), geom.n) / denom;
+      const t = dotSub(geom.o, origin, geom.n) / denom;
       if (Number.isFinite(t) && Math.abs(t - triT) < 1.0) {
         return { t, normal: geom.n };
       }
@@ -270,8 +271,8 @@ function refineHitAnalytically(
   if (geom.kind === 'cylinder') {
     const a = geom.a;
     const oc = sub(origin, geom.c);
-    const dPerp = sub(dir, scale(a, dot(dir, a)));
-    const ocPerp = sub(oc, scale(a, dot(oc, a)));
+    const dPerp = subScaled(dir, a, dot(dir, a));
+    const ocPerp = subScaled(oc, a, dot(oc, a));
     const A = dot(dPerp, dPerp);
     if (A > 1e-12) {
       const B = 2 * dot(dPerp, ocPerp);
@@ -283,9 +284,9 @@ function refineHitAnalytically(
         const r2 = (-B + s) / (2 * A);
         const bestT = Math.abs(r1 - triT) <= Math.abs(r2 - triT) ? r1 : r2;
         if (Math.abs(bestT - triT) < Math.max(0.5, 0.25 * geom.r)) {
-          const hitPt = add(origin, scale(dir, bestT));
+          const hitPt = addScaled(origin, dir, bestT);
           const rel = sub(hitPt, geom.c);
-          const radial = sub(rel, scale(a, dot(rel, a)));
+          const radial = subScaled(rel, a, dot(rel, a));
           const rLen = len(radial);
           if (rLen > 1e-12) {
             return { t: bestT, normal: scale(radial, geom.out / rLen) };
@@ -306,7 +307,7 @@ function refineHitAnalytically(
       const r2 = (-B + s) / 2;
       const bestT = Math.abs(r1 - triT) <= Math.abs(r2 - triT) ? r1 : r2;
       if (Math.abs(bestT - triT) < Math.max(0.5, 0.25 * radius)) {
-        const hitPt = add(origin, scale(dir, bestT));
+        const hitPt = addScaled(origin, dir, bestT);
         const radial = sub(hitPt, center);
         const rLen = len(radial);
         if (rLen > 1e-12) {
@@ -376,7 +377,7 @@ export function castRayAgainstBrep(brep: Brep, origin: Point, dir: Point, tMin =
 
       rawHits.push({
         t: refined.t,
-        point: add(origin, scale(uDir, refined.t)),
+        point: addScaled(origin, uDir, refined.t),
         normal: refined.normal,
         faceId: cf.face.id,
         ...(cf.face.name ? { faceName: cf.face.name } : {}),
@@ -422,11 +423,11 @@ export function isPointInsideBrep(point: Point, brep: Brep): boolean {
 // ---- Connected Component Split & Analytic Half-Space Clipping -----------------------------------
 
 export function splitConnectedBrepComponents(brep: Brep, prefix: string): Brep[] {
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  const vtxById = new Map(brep.vertices.map(v => [v.id, v]));
+  const faceById = indexById(brep.faces);
+  const loopById = indexById(brep.loops);
+  const ceById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
+  const vtxById = indexById(brep.vertices);
 
   const facesByEdge = new Map<string, string[]>();
   for (const face of brep.faces) {
@@ -564,8 +565,8 @@ export function buildPlaneHalfSpaceSolid(
       boundsBox.max[2] - boundsBox.min[2],
     ),
   );
-  const dPlane = dot(sub([cx, cy, cz], point), n);
-  const onPlane = sub([cx, cy, cz], scale(n, dPlane));
+  const dPlane = dotSub([cx, cy, cz], point, n);
+  const onPlane = subScaled([cx, cy, cz], n, dPlane);
   let minU = Infinity, maxU = -Infinity;
   let minV = Infinity, maxV = -Infinity;
   let maxW = 0;
@@ -663,7 +664,7 @@ function sampleRegionPoints2D(outer: readonly ProfileSegmentInput[], holes: read
   const outerPoly = loopToPolygon(outerLoop);
   const holePolys = holeLoops.map(loopToPolygon);
   const { min, max } = outerLoop.bounds;
-  const span = Math.max(1e-3, Math.min(max[0] - min[0], max[1] - min[1]));
+  const span = clamp(max[1] - min[1], 1e-3, max[0] - min[0]);
   const inset = Math.min(5e-3, span * 1e-3);
   const samples: XY[] = [];
   const pushIfInside = (pt: XY) => {
@@ -945,10 +946,10 @@ function buildLocalPlaneEval(
   const nLocal: Point = [nLocalRaw[0] * sign, nLocalRaw[1] * sign, nLocalRaw[2] * sign];
   const worldNormal: Point = scale(nWorldRaw, sign);
   const { z } = frameAxes(frame);
-  const worldPoint: Point = add(plane.point, scale(z, zOffset));
+  const worldPoint: Point = addScaled(plane.point, z, zOffset);
   const pLocal = worldToLocalPoint(worldPoint, frame);
   const rhs = dot(pLocal, nLocal);
-  const flat = Math.hypot(nLocal[0], nLocal[1]) <= 1e-7;
+  const flat = len2(nLocal) <= 1e-7;
   return {
     flat,
     worldPoint,
@@ -1142,7 +1143,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
             ? 0
             : draft === 0
               ? pad
-              : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5));
+              : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0);
           const wStart = startEval.flat
             ? startEval.evalW(0, 0)
             : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
@@ -1157,10 +1158,10 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
               fwdPad = pad;
             } else {
               const nEndLocal = worldToLocalVector(resolvedEndPlane.worldNormal, frame);
-              const slope = Math.hypot(nEndLocal[0], nEndLocal[1]) / Math.max(1e-6, Math.abs(nEndLocal[2]));
+              const slope = len2(nEndLocal) / Math.max(1e-6, Math.abs(nEndLocal[2]));
               const tanDraft = Math.abs(Math.tan((draft * Math.PI) / 180));
               const tiltGrowth = (endDirReach * tanDraft * slope) / Math.max(0.15, 1 - tanDraft * slope);
-              fwdPad = Math.max(2.0, Math.min(pad, tiltGrowth * 2 + 2.0));
+              fwdPad = clamp(tiltGrowth * 2 + 2.0, 2.0, pad);
             }
           }
           const built = buildSafeDraftedRegion(
@@ -1244,7 +1245,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
     for (const [u, v] of samples) {
       const wStart = startEval.evalW(u, v);
       const startPt = localToWorldPoint([u, v, wStart], frame);
-      const probePt = add(startPt, scale(rayDir, probeEps));
+      const probePt = addScaled(startPt, rayDir, probeEps);
       probePoints.push(probePt);
 
       let insideAny = -1;
@@ -1258,8 +1259,8 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         insideCount++;
         hostIndicesForInside.add(insideAny);
         // Check backward clearance behind startPt (so cut prism can clear coplanar entry face without hitting material behind)
-        const backHits = castRayAgainstBrep(candidateBreps[insideAny].brep, startPt, scale(rayDir, -1), 1e-4);
-        const startInsideBehind = isPointInsideBrep(add(startPt, scale(rayDir, -probeEps)), candidateBreps[insideAny].brep);
+        const backHits = castRayAgainstBrep(candidateBreps[insideAny].brep, startPt, neg(rayDir), 1e-4);
+        const startInsideBehind = isPointInsideBrep(addScaled(startPt, rayDir, -probeEps), candidateBreps[insideAny].brep);
         if (startInsideBehind) {
           minBackClearance = 0;
         } else if (backHits.length > 0) {
@@ -1343,7 +1344,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
             cutter = built.solid;
           } else {
             const pad = Math.max(20, maxExitT * 0.5);
-            const backPad = draft === 0 ? pad : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5));
+            const backPad = draft === 0 ? pad : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0);
             const wStart0 = dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad;
             const startSpan = sExt.maxW - sExt.minW;
             const minReq = backPad + startSpan + maxExitT + exitPad;
@@ -1362,10 +1363,10 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
             cutter = built.solid;
             const rawBox = brepBounds(ops.brepOf({ solid: cutter }, `${rTag}_cut_raw`));
             const startKeepNormal = scale(startEval.worldNormal, dirSign);
-            const startPtShifted = add(startEval.worldPoint, scale(rayDir, -startPad));
+            const startPtShifted = addScaled(startEval.worldPoint, rayDir, -startPad);
             const startHalf = buildPlaneHalfSpaceSolid(startPtShifted, startKeepNormal, rawBox, `${rTag}_cut_hs0`);
-            const endPtShifted = add(startEval.worldPoint, scale(rayDir, maxExitT + exitPad));
-            const endHalf = buildPlaneHalfSpaceSolid(endPtShifted, scale(startKeepNormal, -1), rawBox, `${rTag}_cut_hs1`);
+            const endPtShifted = addScaled(startEval.worldPoint, rayDir, maxExitT + exitPad);
+            const endHalf = buildPlaneHalfSpaceSolid(endPtShifted, neg(startKeepNormal), rawBox, `${rTag}_cut_hs1`);
             cutter = ops.boolean(ops.boolean(cutter, startHalf, 'intersection', `${rTag}_cut_c0`), endHalf, 'intersection', `${rTag}_cut`);
           }
           producedSolids.push(cutter);
@@ -1373,7 +1374,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           // Overlapping exit & Wall #2 elevations (e.g., steeply sloped cavity):
           // isolate exact first-wall solid plug via connected components of (P_long ∩ B_host).
           const pad = Math.max(20, 0.5 * maxExitT);
-          const backPad = startEval.flat ? 0 : (draft === 0 ? pad : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5)));
+          const backPad = startEval.flat ? 0 : (draft === 0 ? pad : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0));
           const wStart0 = startEval.flat
             ? startEval.evalW(0, 0)
             : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
@@ -1400,7 +1401,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
       } else {
         // op === 'new' | 'join' starting inside solid: clip to first exit plug
         const pad = Math.max(20, 0.5 * maxExitT);
-        const backPad = startEval.flat ? 0 : (draft === 0 ? pad : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5)));
+        const backPad = startEval.flat ? 0 : (draft === 0 ? pad : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0));
         const wStart0 = startEval.flat
           ? startEval.evalW(0, 0)
           : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
@@ -1483,7 +1484,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         const pad = Math.max(20, maxFirstHitT * 0.5);
         const backPad = draft === 0
           ? pad
-          : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5));
+          : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0);
         const wBack = (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
         const wBackDir = wBack * dirSign;
         const minReq = Math.max(0.5, (startMaxDirW - wBackDir) + maxFirstHitT + 0.25);
@@ -1636,7 +1637,7 @@ export function resolveRevolveTerminationAngles(input: ResolveRevolveTermination
   readonly angle: number;
 } {
   const { profile, axisOrigin, axisDirection, frame, fromObject, to, explicitAngle, explicitStartAngle, direction, fail } = input;
-  const dl = Math.hypot(axisDirection[0], axisDirection[1]);
+  const dl = len2(axisDirection);
   if (!(dl > 1e-12)) fail('INPUT', 'revolve axis direction must be non-zero');
   const d: Point = [axisDirection[0] / dl, axisDirection[1] / dl, 0];
   const s: Point = [-d[1], d[0], 0];
@@ -1650,7 +1651,7 @@ export function resolveRevolveTerminationAngles(input: ResolveRevolveTermination
       ? [seg.start, seg.end, [seg.center[0] + seg.radius * Math.cos(seg.startAngle + seg.sweep * 0.5), seg.center[1] + seg.radius * Math.sin(seg.startAngle + seg.sweep * 0.5)]]
       : [seg.start, seg.end];
     for (const p of pts) {
-      const rho = dot(sub([p[0], p[1], 0], A0), s);
+      const rho = dotSub([p[0], p[1], 0], A0, s);
       if (Math.abs(rho) > 1e-7) {
         side = Math.sign(rho);
         break;
@@ -1659,13 +1660,13 @@ export function resolveRevolveTerminationAngles(input: ResolveRevolveTermination
     if (side !== 0) break;
   }
   if (side === 0) fail('GEOMETRY', 'revolve profile lies on the axis');
-  const S: Point = side > 0 ? s : scale(s, -1);
-  const D: Point = side > 0 ? d : scale(d, -1);
+  const S: Point = side > 0 ? s : neg(s);
+  const D: Point = side > 0 ? d : neg(d);
 
   const resolveBoundaryCandidates = (spec: RevolveBoundarySpec, role: string): number[] => {
     if (spec.kind === 'point') {
       const q = worldToLocalPoint(spec.point, frame);
-      const qS = dot(sub(q, A0), S);
+      const qS = dotSub(q, A0, S);
       const qZ = q[2];
       if (Math.hypot(qS, qZ) <= 1e-6) {
         fail('GEOMETRY', `[REVOLVE_POINT_ON_AXIS] ${role} construction point lies on the revolve axis`);
@@ -1676,12 +1677,12 @@ export function resolveRevolveTerminationAngles(input: ResolveRevolveTermination
     const p0 = worldToLocalPoint(spec.plane.point, frame);
     const n = unit(worldToLocalVector(spec.plane.normal, frame));
     const axisPerpErr = Math.abs(dot(D, n));
-    const axisDistErr = Math.abs(dot(sub(A0, p0), n));
+    const axisDistErr = Math.abs(dotSub(A0, p0, n));
     if (axisPerpErr > 1e-6 || axisDistErr > 1e-5) {
       fail('GEOMETRY', `[REVOLVE_PLANE_NOT_CONTAINING_AXIS] ${role} plane does not contain the revolve axis`);
     }
     // If plane's origin point itself lies off-axis, it selects one specific half-plane cleanly.
-    const p0S = dot(sub(p0, A0), S);
+    const p0S = dotSub(p0, A0, S);
     const p0Z = p0[2];
     if (Math.hypot(p0S, p0Z) > 1e-5) {
       return [Math.atan2(p0Z, p0S)];
@@ -1741,7 +1742,7 @@ export function resolveRevolveTerminationAngles(input: ResolveRevolveTermination
   while (finalStartDeg >= 360) finalStartDeg -= 360;
   while (finalStartDeg <= -360) finalStartDeg += 360;
   if (Math.abs(finalStartDeg) < 1e-9) finalStartDeg = 0;
-  finalAngleDeg = Math.min(360, Math.max(1e-6, finalAngleDeg));
+  finalAngleDeg = clamp(finalAngleDeg, 1e-6, 360);
 
   return { startAngle: finalStartDeg, angle: finalAngleDeg };
 }
@@ -1758,7 +1759,7 @@ export function resolveHoleBoundaryAlongAxis(
 ): { readonly s: number; readonly tiltedPlane?: ResolvedPlane } {
   const d = unit(drillDir);
   if (spec.kind === 'point') {
-    const s = dot(sub(spec.point, axisOrigin), d);
+    const s = dotSub(spec.point, axisOrigin, d);
     return { s };
   }
   const n = unit(spec.plane.normal);
@@ -1766,7 +1767,7 @@ export function resolveHoleBoundaryAlongAxis(
   if (Math.abs(denom) <= 1e-6) {
     fail('GEOMETRY', `[HOLE_PLANE_PARALLEL] Hole ${role} plane is parallel to the hole axis`);
   }
-  const s = dot(sub(spec.plane.point, axisOrigin), n) / denom;
+  const s = dotSub(spec.plane.point, axisOrigin, n) / denom;
   const isTilted = Math.abs(Math.abs(denom) - 1) > 1e-6;
   return { s, ...(isTilted ? { tiltedPlane: { point: spec.plane.point, normal: n } } : {}) };
 }
@@ -1815,15 +1816,15 @@ export function analyzeHoleExitAcrossTargets(
 
   // Check if explicit sEnd terminates strictly inside any target solid
   if (sEnd !== null) {
-    const endProbe = add(axisOrigin, scale(d, sEnd - 1e-3));
-    const justPastEnd = add(axisOrigin, scale(d, sEnd + 2e-3));
+    const endProbe = addScaled(axisOrigin, d, sEnd - 1e-3);
+    const justPastEnd = addScaled(axisOrigin, d, sEnd + 2e-3);
     for (let pi = 0; pi < targetBreps.length; pi++) {
       if (isPointInsideBrep(justPastEnd, targetBreps[pi])) {
         stopsBlindInside = true;
         break;
       }
       if (!stopsBlindInside && isPointInsideBrep(endProbe, targetBreps[pi])) {
-        const hitsAhead = castRayAgainstBrep(targetBreps[pi], add(axisOrigin, scale(d, sEnd)), d, 2e-3);
+        const hitsAhead = castRayAgainstBrep(targetBreps[pi], addScaled(axisOrigin, d, sEnd), d, 2e-3);
         const exitAhead = hitsAhead.find(h => !h.entering);
         if (exitAhead && exitAhead.t > 2e-3) {
           stopsBlindInside = true;
@@ -1849,7 +1850,7 @@ export function analyzeHoleExitAcrossTargets(
             firstEntry = {
               partIndex: pi,
               entryS: hit.t,
-              entryPoint: add(axisOrigin, scale(d, hit.t)),
+              entryPoint: addScaled(axisOrigin, d, hit.t),
               entryNormal: hit.normal,
             };
           }
@@ -1859,7 +1860,7 @@ export function analyzeHoleExitAcrossTargets(
             bestExit = {
               partIndex: pi,
               exitS: hit.t,
-              exitPoint: add(axisOrigin, scale(d, hit.t)),
+              exitPoint: addScaled(axisOrigin, d, hit.t),
               exitNormal: hit.normal,
               reachesExit: true,
             };

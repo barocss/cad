@@ -13,9 +13,10 @@ import { finishTopology, validateStraightPlanarFillets } from '../blend/edge-fin
 import { chamferLegs, geoOf, isStraightCurve } from '../blend/edge-finish-reach.js';
 import { expectOf } from './part-expect.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, lerp, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross } from '../core/vec3.js';
 import { brepOf, profiling, planarBoolean, planarBrep } from './part-runtime.js';
 import type { CadPartDim, CadPartPoint3, CadPartFeature, Result, Tools, PartHelpers, Part, Solid, CadPartErrorCode } from './part-model.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const stationFractionTolerance = 1e-9;
 
@@ -157,7 +158,7 @@ function atChainEnds(radii: readonly { at: Point; radius: number; atEnd: boolean
   }
   const ends = [...uses].filter(([, n]) => n === 1).map(([v]) => brep.vertices.find(x => x.id === v)!.point as Point);
   if (ends.length !== 2) fail('SELECTION', 'a radius at the chain\'s end needs the edges to make one open chain');
-  const d = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const d = (a: Point, b: Point) => dist(a, b);
   if (ending.length === 1) { const p = radii[ending[0]].at; plain[ending[0]].at = [...(d(p, ends[0]) <= d(p, ends[1]) ? ends[0] : ends[1])]; return plain; }
   const [i, j] = ending;
   const forward = d(radii[i].at, ends[0]) + d(radii[j].at, ends[1]);
@@ -168,7 +169,7 @@ function atChainEnds(radii: readonly { at: Point; radius: number; atEnd: boolean
   if (names.length === 1 && Math.abs(forward - backward) <= 4 * Number.EPSILON * Math.max(forward, backward)) {
     const edge = brep.edges.find(e => e.name === names[0]);
     if (edge && isStraightCurve(edge.curve)) {
-      const alignment = dot(sub(radii[j].at, radii[i].at), sub(ends[1], ends[0]));
+      const alignment = dotSub(radii[j].at, radii[i].at, sub(ends[1], ends[0]));
       if (alignment !== 0) keep = alignment > 0;
     }
   }
@@ -222,8 +223,8 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   // (F0: a mesh body's region edges cannot be rounded yet; its names would not survive the planar path.)
   if (brep.faces.some(isFacetFace)) fail('CAPABILITY', `${kind} on mesh faces is not supported yet (general fillet and chamfer arrive with R10)`, MESH_FACE_CONVERT_DIAGNOSTIC);
   const vertical: { x: number; y: number; z0: number; z1: number; name: string }[] = [], wedges: Brep['edges'][number][] = [], general: string[] = [];
-  const loopFaceForEdge = new Map(brep.loops.map(l => [l.id, l.face]));
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
+  const loopFaceForEdge = indexFieldById(brep.loops, 'face');
+  const faceById = indexById(brep.faces);
   const bothFacesPlanar = (edge: Brep['edges'][number]): boolean => {
     const adj = brep.coedges.filter(c => c.edge === edge.id).map(c => faceById.get(loopFaceForEdge.get(c.loop)!)!);
     return adj.length === 2 && adj.every(f => faceGeometry(f).kind === 'plane');
@@ -244,12 +245,12 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   // Straight chamfer edges that close a tangent loop with curved general edges (e.g., face-picked slot or
   // rounded-rectangle rims) must stay in the single general pass so wedge cuts do not notch the adjacent cylinders.
   if (kind === 'chamfer' && wedges.length && general.length) {
-    const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+    const loopFace = indexFieldById(brep.loops, 'face');
     const facesOfEdge = (edgeId: string) => new Set(brep.coedges.filter(c => c.edge === edgeId).map(c => loopFace.get(c.loop)!));
     const endTangent = (edge: Brep['edges'][number], vertexId: string): Point | null => {
       const [t0, t1] = curveDomain(edge.curve), h = 1e-6 * (t1 - t0);
-      if (edge.vertices[0] === vertexId) { const p = evaluateCurve(edge.curve, t0); return unit(sub(evaluateCurve(edge.curve, t0 + h), p)); }
-      if (edge.vertices[1] === vertexId) { const q = evaluateCurve(edge.curve, t1); return unit(sub(evaluateCurve(edge.curve, t1 - h), q)); }
+      if (edge.vertices[0] === vertexId) { const p = evaluateCurve(edge.curve, t0); return dir3(evaluateCurve(edge.curve, t0 + h), p); }
+      if (edge.vertices[1] === vertexId) { const q = evaluateCurve(edge.curve, t1); return dir3(evaluateCurve(edge.curve, t1 - h), q); }
       return null;
     };
     const tangentPeers = (edge: Brep['edges'][number], v: string): Brep['edges'][number][] => {
@@ -312,7 +313,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   }
   if (wedges.length >= 2) {
     const top = finishTopology(brep);
-    try { validateStraightPlanarFillets(brep, new Map(wedges.map(e => [e.id, e])), new Set(), undefined, size, 1e-9 * top.scaleMM, top.scaleMM, top.usesOf, top.atVertex, top.ends, top.facesOf, top.continues, top.geom, false, false, 'chamfer', chamfer); }
+    try { validateStraightPlanarFillets(brep, indexById(wedges), new Set(), undefined, size, 1e-9 * top.scaleMM, top.scaleMM, top.usesOf, top.atVertex, top.ends, top.facesOf, top.continues, top.geom, false, false, 'chamfer', chamfer); }
     catch (cause) { failFromBrepError(cause, fail); }
   }
   for (const e of wedges) solid = wedgeChamfer(solid, brep, e, size, at, fail, chamfer);
@@ -344,10 +345,10 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
             if (!cand.name || usedBodyEdgeIds.has(cand.id)) return false;
             if (pairKey(cand.name) !== origPair) return false;
             const [ca, cm, cb] = edgeTriplet(cand);
-            if (len(sub(cm, om)) > tolMatch) return false;
+            if (dist(cm, om) > tolMatch) return false;
             return (
-              (len(sub(ca, oa)) <= tolMatch && len(sub(cb, ob)) <= tolMatch)
-              || (len(sub(ca, ob)) <= tolMatch && len(sub(cb, oa)) <= tolMatch)
+              (dist(ca, oa) <= tolMatch && dist(cb, ob) <= tolMatch)
+              || (dist(ca, ob) <= tolMatch && dist(cb, oa) <= tolMatch)
             );
           });
           // Fallback for straight edges trimmed by preceding vertical/wedge chamfers (#4213):
@@ -455,7 +456,7 @@ function cornerFinish(solid: PrismaticSolid, corners: { x: number; y: number; z0
         const s1 = out[i], s2 = out[(i + 1) % out.length];
         if (s1.kind !== 'line' || s2.kind !== 'line') fail('CAPABILITY', `edge ${c.name}: only corners between two straight walls can be finished yet`);
         const l1 = s1 as Extract<CurveSegment2, { kind: 'line' }>, l2 = s2 as Extract<CurveSegment2, { kind: 'line' }>;
-        const L1 = Math.hypot(l1.b[0] - l1.a[0], l1.b[1] - l1.a[1]), L2 = Math.hypot(l2.b[0] - l2.a[0], l2.b[1] - l2.a[1]);
+        const L1 = dist2(l1.b, l1.a), L2 = dist2(l2.b, l2.a);
         const u: XY = [(l1.b[0] - l1.a[0]) / L1, (l1.b[1] - l1.a[1]) / L1], v: XY = [(l2.b[0] - l2.a[0]) / L2, (l2.b[1] - l2.a[1]) / L2];
         const cross = u[0] * v[1] - u[1] * v[0], dot = u[0] * v[0] + u[1] * v[1];
         if (Math.abs(cross) < 1e-9) fail('SELECTION', `edge ${c.name} joins two walls in line; there is no corner to finish`);
@@ -509,7 +510,7 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
   const uses = source.coedges.filter(c => c.edge === edge.id);
   if (uses.length !== 2) fail('SELECTION', `edge ${edge.name} does not join exactly two faces`);
   const faceOf = (loopId: string) => source.faces.find(f => f.loops.includes(loopId))!;
-  const pts = edge.curve.controlPoints, P = pts[0], Q = pts[pts.length - 1], e = unit(sub(Q, P));
+  const pts = edge.curve.controlPoints, P = pts[0], Q = pts[pts.length - 1], e = dir3(Q, P);
   const sides = uses.map(c => {
     const f = faceOf(c.loop), g = geoOf(f, 1);
     if (g.kind !== 'plane') fail('CAPABILITY', `edge ${edge.name}: chamfers along horizontal edges need planar faces`);
@@ -518,7 +519,7 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
     return { n, w: unit(cross(n, dir)), name: f.name }; // w: into the face, perpendicular to the edge
   });
   const [s1, s2] = sides, convex = dot(s2.w, s1.n) < 0;
-  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(s1.w, s2.w))));
+  const alpha = Math.acos(clamp(dot(s1.w, s2.w), -1, 1));
   const [d1, d2] = resolveChamferLegs(s1.name, s2.name, alpha, d, chamfer, edge.name ?? edge.id, fail);
   const legs = [d1, d2] as const;
   // The chamfer must fit on both faces: each leg at most its face's reach across the edge — cutting, or filling (where
@@ -541,17 +542,17 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
     });
   }
   const corner = (X: Point) => {
-    const A1 = add(X, scale(s1.w, d1)), A2 = add(X, scale(s2.w, d2)), M = scale(add(A1, A2), 0.5);
+    const A1 = addScaled(X, s1.w, d1), A2 = addScaled(X, s2.w, d2), M = scale(add(A1, A2), 0.5);
     // Grown about the chamfer line so no wedge face lies on a face of the body.
     return [sub(scale(A1, 2), A2), sub(scale(A2, 2), A1), sub(scale(X, 2), M)];
   };
   // The wedge ends where the edge's end face is — oblique too: its corners carried along the edge onto that face's
   // plane. A cutting one runs past an end where the body ends (the Boolean trims it) but not into a wall there; a filling
   // one stops at either (it stopped square before, adding past an oblique end, and a cutting one notched a wall, D98).
-  const planes = [0, 1].map(k => endPlaneOf(source, edge, k as 0 | 1)), away = (k: number) => k ? e : scale(e, -1);
+  const planes = [0, 1].map(k => endPlaneOf(source, edge, k as 0 | 1)), away = (k: number) => k ? e : neg(e);
   const ends = planes.map((pl, k) => pl && !(convex && dot(pl.n, away(k)) > 0) ? pl : null), past = planes.map((pl, k) => convex && !ends[k] ? Math.max(d1, d2) : 0);
-  const onto = (T: Point[], pl: { o: Point; n: Point } | null) => pl ? T.map(X => add(X, scale(e, dot(sub(pl.o, X), pl.n) / dot(e, pl.n)))) : T;
-  const T0 = onto(corner(sub(P, scale(e, past[0]))), ends[0]), T1 = onto(corner(add(Q, scale(e, past[1]))), ends[1]);
+  const onto = (T: Point[], pl: { o: Point; n: Point } | null) => pl ? T.map(X => addScaled(X, e, dotSub(pl.o, X, pl.n) / dot(e, pl.n))) : T;
+  const T0 = onto(corner(subScaled(P, e, past[0])), ends[0]), T1 = onto(corner(addScaled(Q, e, past[1])), ends[1]);
   const wedge = prismBrep(T0, T1, `${at}.face`);
   const body = solid.kind === 'upright' ? brepFromPrismatic(solid.solid) : solid.brep;
   // (A wedge ending in an end face's plane: the analytic Boolean, which takes the coplanar cap; the polyhedral one does not, D98.)
@@ -566,16 +567,16 @@ function wedgeChamfer(solid: Solid, source: Brep, edge: Brep['edges'][number], d
  * wedge stops square there, a cutting one run past).
  */
 function endPlaneOf(source: Brep, edge: Brep['edges'][number], k: 0 | 1): { o: Point; n: Point } | null {
-  const v = edge.vertices[k], loopFace = new Map(source.loops.map(l => [l.id, l.face])), facesOf = (id: string) => source.coedges.filter(c => c.edge === id).map(c => loopFace.get(c.loop)!);
+  const v = edge.vertices[k], loopFace = indexFieldById(source.loops, 'face'), facesOf = (id: string) => source.coedges.filter(c => c.edge === id).map(c => loopFace.get(c.loop)!);
   const own = new Set(facesOf(edge.id)), at = [...new Set(source.edges.filter(x => x.vertices.includes(v)).flatMap(x => facesOf(x.id)).filter(f => !own.has(f)))];
-  const p = edge.curve.controlPoints, e = unit(sub(p[p.length - 1], p[0])), tol = 1e-9 * Math.max(1, ...p.flat().map(Math.abs));
+  const p = edge.curve.controlPoints, e = dir3(p[p.length - 1], p[0]), tol = 1e-9 * Math.max(1, ...p.flat().map(Math.abs));
   let plane: { o: Point; n: Point } | null = null;
   for (const id of at) {
     const face = source.faces.find(x => x.id === id)!, g = geoOf(face, 1);
     if (g.kind !== 'plane') return null;
     const p00 = g.o, n = unit(g.n);
     if (!plane) plane = { o: p00, n };
-    else if (len(sub(n, plane.n)) > 1e-9 || Math.abs(dot(sub(p00, plane.o), plane.n)) > tol) return null;
+    else if (dist(n, plane.n) > 1e-9 || Math.abs(dotSub(p00, plane.o, plane.n)) > tol) return null;
   }
   return plane && Math.abs(dot(plane.n, e)) > 1e-6 ? plane : null;
 }
@@ -584,12 +585,12 @@ function prismBrep(T0: Point[], T1: Point[], name: string): Brep {
   const a = T0[0], A = T1[0];
   let [b, c] = [T0[1], T0[2]], [B, C] = [T1[1], T1[2]];
   // Orient so the T0 triangle faces away from T1.
-  if (dot(cross(sub(b, a), sub(c, a)), sub(A, a)) > 0) { [b, c] = [c, b]; [B, C] = [C, B]; }
+  if (dot(triCross(a, b, c), sub(A, a)) > 0) { [b, c] = [c, b]; [B, C] = [C, B]; }
   const pts = [a, b, c, A, B, C];
   const faces = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]];
-  const plane = (ids: number[]) => { const p = ids.map(i => pts[i]), n = unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))), e1 = unit(sub(p[1], p[0])), e2 = cross(n, e1);
-    const uv = p.map(q => [dot(sub(q, p[0]), e1), dot(sub(q, p[0]), e2)]), u0 = Math.min(...uv.map(x => x[0])) - 1, u1 = Math.max(...uv.map(x => x[0])) + 1, v0 = Math.min(...uv.map(x => x[1])) - 1, v1 = Math.max(...uv.map(x => x[1])) + 1;
-    const pt = (u: number, v: number): Point => add(p[0], add(scale(e1, u), scale(e2, v)));
+  const plane = (ids: number[]) => { const p = ids.map(i => pts[i]), n = unit(triCross(p[0], p[1], p[2])), e1 = dir3(p[1], p[0]), e2 = cross(n, e1);
+    const uv = p.map(q => [dotSub(q, p[0], e1), dotSub(q, p[0], e2)]), u0 = Math.min(...uv.map(x => x[0])) - 1, u1 = Math.max(...uv.map(x => x[0])) + 1, v0 = Math.min(...uv.map(x => x[1])) - 1, v1 = Math.max(...uv.map(x => x[1])) + 1;
+    const pt = (u: number, v: number): Point => add(p[0], addScaled(scale(e1, u), e2, v));
     return { kind: 'surface' as const, id: 'w', degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[pt(u0, v0), pt(u0, v1)], [pt(u1, v0), pt(u1, v1)]], weights: [[1, 1], [1, 1]] };
   };
   const edgeIds = new Map<string, { id: string; v: [number, number] }>();

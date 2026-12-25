@@ -6,7 +6,7 @@ import { KernelError } from '../core/barocss-error.js';
 import {
   curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
@@ -505,7 +505,7 @@ function interpolateCurveThroughPoints(id: string, pts: readonly Point[], maxDeg
   const params: number[] = new Array(n);
   params[0] = 0;
   for (let i = 1; i < n; i++) {
-    params[i] = params[i - 1] + Math.max(1e-6, len(sub(pts[i], pts[i - 1])));
+    params[i] = params[i - 1] + Math.max(1e-6, dist(pts[i], pts[i - 1]));
   }
   const total = params[n - 1] || 1;
   for (let i = 0; i < n; i++) params[i] /= total;
@@ -534,7 +534,7 @@ function resolveFrame(opts: NetworkSurfaceOptions): { origin: Point; ex: Point; 
     throw new NetworkSurfaceError('PARAMETER', 'normal vector cannot be zero');
   }
   const rawX = opts.xAxis ?? DEFAULT_X;
-  const projX = sub(rawX, scale(ez, dot(rawX, ez)));
+  const projX = subScaled(rawX, ez, dot(rawX, ez));
   const ex = len(projX) > 1e-9
     ? unit(projX)
     : unit(cross(Math.abs(ez[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], ez));
@@ -580,7 +580,7 @@ export function buildParametricGordonCurves(opts: NetworkSurfaceOptions): { uCur
   const toWorld = (u: number, v: number, z: number): Point => {
     const x = (u - 0.5) * width;
     const y = (v - 0.5) * depth;
-    return add(origin, add(scale(ex, x), add(scale(ey, y), scale(ez, z))));
+    return add(origin, add(scale(ex, x), addScaled(scale(ey, y), ez, z)));
   };
 
   // Exact symmetric height field on the 3x3 curve network ensuring exact compatibility at all 9 intersections:
@@ -929,7 +929,7 @@ export function networkSurfaceSheet(opts: NetworkSurfaceOptions): NetworkSurface
     const v = vBar[i];
     for (let k = 0; k <= 16; k++) {
       const u = k / 16;
-      const err = len(sub(evaluateSurface(surface, u, v), evalReparamU(i, u)));
+      const err = dist(evaluateSurface(surface, u, v), evalReparamU(i, u));
       if (err > maxCurveError) maxCurveError = err;
     }
   }
@@ -937,7 +937,7 @@ export function networkSurfaceSheet(opts: NetworkSurfaceOptions): NetworkSurface
     const u = uBar[j];
     for (let k = 0; k <= 16; k++) {
       const v = k / 16;
-      const err = len(sub(evaluateSurface(surface, u, v), evalReparamV(j, v)));
+      const err = dist(evaluateSurface(surface, u, v), evalReparamV(j, v));
       if (err > maxCurveError) maxCurveError = err;
     }
   }

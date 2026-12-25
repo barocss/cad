@@ -24,11 +24,24 @@ import {
   symmetricEigenvaluesDesc,
 } from '../dist/index.js';
 import {
+  add2,
+  addScaled,
+  cardinalOrthonormalBasis,
+  dir3,
+  dotSub,
+  len2,
+  neg,
   solve3,
   solveDenseLinear,
   solveDenseLinearMulti,
   solveFlatLinear,
+  sub2,
+  subScaled,
+  triCross,
+  unit2,
+  wrapPi,
 } from '../dist/core/vec3.js';
+import { freezeDeep, indexById, indexFieldById } from '../dist/core/kernel-ssot-utils.js';
 
 test('core/vec3 canonical 3D vector, basis, angle & rounding primitives', () => {
   assert.deepEqual(add3([1, 2, 3], [4, 5, 6]), [5, 7, 9]);
@@ -142,4 +155,32 @@ test('core/vec3 linear solvers (solve3, solveDenseLinear, solveDenseLinearMulti,
 
   const flatNanEntry = solveFlatLinear(new Float64Array([1, 0, Number.NaN, 1]), new Float64Array([2, 3]), 2);
   assert.ok(Number.isFinite(flatNanEntry[0]) && Number.isFinite(flatNanEntry[1]));
+});
+
+test('Layer-0 SSOT fused vec3 and kernel-ssot-utils helpers', () => {
+  assert.deepEqual(addScaled([1, 2, 3], [2, -1, 4], 3), [7, -1, 15]);
+  assert.deepEqual(subScaled([7, -1, 15], [2, -1, 4], 3), [1, 2, 3]);
+  assert.equal(dotSub([4, 5, 6], [1, 2, 3], [2, 0, -1]), 3);
+  assert.deepEqual(neg([1, -2, 3]), [-1, 2, -3]);
+  assert.deepEqual(dir3([4, 2, 3], [1, 2, 3]), [1, 0, 0]);
+  assert.deepEqual(dir3([1, 1, 1], [1, 1, 1]), [0, 0, 0]);
+  assert.deepEqual(triCross([1, 1, 1], [2, 1, 1], [1, 3, 1]), [0, 0, 2]);
+  assert.deepEqual(add2([1, 2], [3, 4]), [4, 6]);
+  assert.deepEqual(sub2([4, 6], [1, 2]), [3, 4]);
+  assert.equal(len2([3, 4]), 5);
+  assert.deepEqual(unit2([3, 4]), [0.6, 0.8]);
+  assert.ok(Math.abs(wrapPi(3 * Math.PI) - Math.PI) < 1e-12);
+  assert.ok(Math.abs(wrapPi(-3 * Math.PI) - Math.PI) < 1e-12);
+  const [e1, e2, n] = cardinalOrthonormalBasis([0, 0, -5]);
+  assert.deepEqual([e1, e2, n], [[1, 0, 0], [0, -1, 0], [0, 0, -1]]);
+
+  const items = [{ id: 'a', val: 10 }, { id: 'b', val: 20 }];
+  const byId = indexById(items);
+  assert.equal(byId.get('b')?.val, 20);
+  const fieldById = indexFieldById(items, 'val');
+  assert.equal(fieldById.get('a'), 10);
+  const tree = freezeDeep({ a: [1, { b: 2 }] });
+  assert.equal(Object.isFrozen(tree), true);
+  assert.equal(Object.isFrozen(tree.a), true);
+  assert.equal(Object.isFrozen(tree.a[1]), true);
 });

@@ -1,5 +1,6 @@
 // Cooperative cancellation & progress reporting across heavy kernel operations (Fillet, SubD, Boolean, Shell, STEP import).
 import { KernelError } from './barocss-error.js';
+import { clamp } from './vec3.js';
 
 /** Keep the host's full AbortSignal type when available. The kernel only reads these two fields. */
 export type CadAbortSignal = typeof globalThis extends { AbortSignal: { prototype: infer Signal } }
@@ -51,7 +52,7 @@ export function reportOperationProgress(progress: CadOperationProgress): void {
 export function reportStageProgress(stage: string, completed: number, total: number, detail?: string, featureId?: string): void {
   throwIfCancelled();
   const safeTotal = Math.max(1, total);
-  const clamped = Math.max(0, Math.min(safeTotal, completed));
+  const clamped = clamp(completed, 0, safeTotal);
   reportOperationProgress({
     stage,
     completed: clamped,

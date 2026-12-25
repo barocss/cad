@@ -1,4 +1,4 @@
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, dotSub, dir3, neg } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
 import { checkBrep, type Brep, type BrepFace } from './brep-core.js';
@@ -58,16 +58,15 @@ function quarterWall(face: BrepFace, roundoff: number): QuarterWall | undefined 
   if (!(minorRadius > 32 * roundoff && majorRadius > minorRadius + 32 * roundoff)
     || Math.abs(len(last) - majorRadius) > roundoff) return;
   const radialStart = unit(first), radialEnd = unit(last), axis = unit(cross(radialStart, radialEnd));
-  const profileAxis = unit(sub(s.controlPoints[0][2], centers[0]));
+  const profileAxis = dir3(s.controlPoints[0][2], centers[0]);
   if (Math.abs(dot(radialStart, radialEnd)) > angular || len(cross(axis, profileAxis)) > angular) return;
-  const profileStart: 1 | -1 = dot(sub(s.controlPoints[0][0], centers[0]), radialStart) > 0 ? 1 : -1;
+  const profileStart: 1 | -1 = dotSub(s.controlPoints[0][0], centers[0], radialStart) > 0 ? 1 : -1;
   const radialPoles = [profileStart, profileStart, 0, -profileStart, -profileStart];
   const axialPoles = [0, 1, 1, 1, 0];
   const rays = [radialStart, add(radialStart, radialEnd), radialEnd];
   // Positive product weights and every original pole certify the entire two-span half profile.
   for (let i = 0; i < 3; i++) for (let j = 0; j < 5; j++) {
-    const expected = add(center, add(scale(rays[i], majorRadius + minorRadius * radialPoles[j]),
-      scale(profileAxis, minorRadius * axialPoles[j])));
+    const expected = add(center, addScaled(scale(rays[i], majorRadius + minorRadius * radialPoles[j]), profileAxis, minorRadius * axialPoles[j]));
     if (dist(s.controlPoints[i][j], expected) > roundoff) return;
   }
   // At (U,V)=(0,0) both derivatives are nonzero. The proved product family keeps this
@@ -80,15 +79,15 @@ function quarterWall(face: BrepFace, roundoff: number): QuarterWall | undefined 
 function complementary(a: QuarterWall, b: QuarterWall, roundoff: number): boolean {
   return dist(a.center, b.center) <= roundoff && Math.abs(a.majorRadius - b.majorRadius) <= roundoff
     && Math.abs(a.minorRadius - b.minorRadius) <= roundoff && dist(a.radialStart, b.radialStart) <= angular
-    && dist(a.radialEnd, b.radialEnd) <= angular && dist(a.profileAxis, scale(b.profileAxis, -1)) <= angular
+    && dist(a.radialEnd, b.radialEnd) <= angular && dist(a.profileAxis, neg(b.profileAxis)) <= angular
     && a.profileStart === -b.profileStart;
 }
 
 function sourceCaps(source: Brep, wall: QuarterWall, walls: readonly BrepFace[], roundoff: number): readonly [Plane, Plane] | undefined {
   const caps = source.faces.filter(face => !walls.includes(face)).map(face => readAffineBoxPlane(face, roundoff));
   if (caps.length !== 2 || caps.some(cap => !cap)) return;
-  const at = [add(wall.center, scale(wall.radialStart, wall.majorRadius)), add(wall.center, scale(wall.radialEnd, wall.majorRadius))];
-  const normals = [scale(wall.radialEnd, -1), scale(wall.radialStart, -1)];
+  const at = [addScaled(wall.center, wall.radialStart, wall.majorRadius), addScaled(wall.center, wall.radialEnd, wall.majorRadius)];
+  const normals = [neg(wall.radialEnd), neg(wall.radialStart)];
   const matched = at.map((point, i) => caps.filter((cap): cap is Plane => !!cap
     && Math.abs(signedPlaneDistance(cap, point)) <= roundoff && dist(cap.normal, normals[i]) <= angular));
   if (matched.some(caps => caps.length !== 1) || matched[0][0] === matched[1][0]) return;

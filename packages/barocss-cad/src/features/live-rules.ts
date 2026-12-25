@@ -6,7 +6,8 @@ import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, clamp, neg } from '../core/vec3.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export type LiveRuleKind =
   | 'coplanar'
@@ -82,7 +83,7 @@ function faceCentroid(brep: Brep, face: BrepFace, edgeMap: ReadonlyMap<string, B
 const SYMMETRY_AXES = ['x', 'y', 'z'] as const;
 
 function projOnAxis(p: Point, origin: Point, axis: Point): Point {
-  return add(origin, scale(axis, dot(sub(p, origin), axis)));
+  return addScaled(origin, axis, dotSub(p, origin, axis));
 }
 
 function normalAtNurbsSurface(surface: Surface, sense: 'forward' | 'reversed', p: Point): Point | null {
@@ -144,8 +145,8 @@ function normalAtNurbsSurface(surface: Surface, sense: 'forward' | 'reversed', p
     let improved = false;
     let alpha = 1;
     for (let ls = 0; ls < 6; ls++) {
-      const nu = Math.max(u0, Math.min(u1, u + alpha * stepU));
-      const nv = Math.max(v0, Math.min(v1, v + alpha * stepV));
+      const nu = clamp(u + alpha * stepU, u0, u1);
+      const nv = clamp(v + alpha * stepV, v0, v1);
       const np = evalD1(nu, nv).point;
       const nr = sub(np, p);
       if (dot(nr, nr) < dSq) {
@@ -174,14 +175,14 @@ function normalAtNurbsSurface(surface: Surface, sense: 'forward' | 'reversed', p
     if (nLen <= 1e-10) return null;
   }
   const n = scale(nRaw, 1 / nLen);
-  return sense === 'reversed' ? scale(n, -1) : n;
+  return sense === 'reversed' ? neg(n) : n;
 }
 
 function normalAtGeo(face: BrepFace, g: FaceGeometry, p: Point): Point | null {
   if (g.kind === 'plane') return g.n;
   if (g.kind === 'cylinder') {
     const d = sub(p, g.c);
-    const rad = sub(d, scale(g.a, dot(d, g.a)));
+    const rad = subScaled(d, g.a, dot(d, g.a));
     const l = len(rad);
     return l > 1e-12 ? scale(rad, g.out / l) : null;
   }
@@ -193,20 +194,20 @@ function normalAtGeo(face: BrepFace, g: FaceGeometry, p: Point): Point | null {
   }
   if (analytic?.kind === 'cone') {
     const d = sub(p, analytic.origin);
-    const rad = sub(d, scale(analytic.axis, dot(d, analytic.axis)));
+    const rad = subScaled(d, analytic.axis, dot(d, analytic.axis));
     const rLen = len(rad);
     if (rLen <= 1e-12) return null;
     const rHat = scale(rad, 1 / rLen);
-    const nAway = sub(scale(rHat, Math.cos(analytic.halfAngle)), scale(analytic.axis, Math.sin(analytic.halfAngle)));
+    const nAway = subScaled(scale(rHat, Math.cos(analytic.halfAngle)), analytic.axis, Math.sin(analytic.halfAngle));
     const nLen = len(nAway);
     return nLen > 1e-12 ? scale(nAway, analytic.outward / nLen) : null;
   }
   if (analytic?.kind === 'torus') {
     const d = sub(p, analytic.center);
-    const rad = sub(d, scale(analytic.axis, dot(d, analytic.axis)));
+    const rad = subScaled(d, analytic.axis, dot(d, analytic.axis));
     const rLen = len(rad);
     if (rLen <= 1e-12) return null;
-    const tubeCenter = add(analytic.center, scale(rad, analytic.majorRadius / rLen));
+    const tubeCenter = addScaled(analytic.center, rad, analytic.majorRadius / rLen);
     const v = sub(p, tubeCenter);
     const vLen = len(v);
     return vLen > 1e-12 ? scale(v, analytic.outward / vLen) : null;
@@ -245,8 +246,8 @@ export function recognizeLiveRules(
   const maxThick = options.maxThicknessMM ?? Infinity;
   const angTol = 1e-5;
 
-  const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
-  const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+  const edgeMap = indexById(brep.edges);
+  const loopFace = indexFieldById(brep.loops, 'face');
   const geoMap = new Map<string, FaceGeometry>();
   const centroidMap = new Map<string, Point>();
   for (const f of brep.faces) {
@@ -262,7 +263,7 @@ export function recognizeLiveRules(
     if (list) list.push(fid);
     else edgeFaces.set(co.edge, [fid]);
   }
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
+  const faceById = indexById(brep.faces);
   const smoothAdj = new Map<string, Set<string>>();
   for (const [eid, fids] of edgeFaces) {
     if (fids.length !== 2 || fids[0] === fids[1]) continue;
@@ -326,7 +327,7 @@ export function recognizeLiveRules(
 
       if (sGeo.kind === 'plane' && cGeo.kind === 'plane') {
         const nd = dot(sGeo.n, cGeo.n);
-        const signedDist = dot(sub(cGeo.o, sGeo.o), sGeo.n);
+        const signedDist = dotSub(cGeo.o, sGeo.o, sGeo.n);
         if (nd >= 1 - angTol && Math.abs(signedDist) <= tol) {
           coplanar.add(cName);
           relations.push({ kind: 'coplanar', seedFace: sName, relatedFace: cName });
@@ -344,7 +345,7 @@ export function recognizeLiveRules(
           mirrorN[ax] = -mirrorN[ax];
           const mirrorC: Point = [sC[0], sC[1], sC[2]];
           mirrorC[ax] = 2 * mid[ax] - mirrorC[ax];
-          if (Math.abs(sC[ax] - mid[ax]) > tol && dot(mirrorN, cGeo.n) >= 1 - angTol && len(sub(mirrorC, cC)) <= tol * 10) {
+          if (Math.abs(sC[ax] - mid[ax]) > tol && dot(mirrorN, cGeo.n) >= 1 - angTol && dist(mirrorC, cC) <= tol * 10) {
             symmetric.add(cName);
             relations.push({
               kind: 'symmetric',
@@ -381,7 +382,7 @@ export function recognizeLiveRules(
             if (
               Math.abs(sAxisC[ax] - mid[ax]) > tol
               && Math.abs(dot(mirrorA, cGeo.a)) >= 1 - angTol
-              && len(sub(mirrorC, cAxisC)) <= tol * 10
+              && dist(mirrorC, cAxisC) <= tol * 10
             ) {
               symmetric.add(cName);
               relations.push({

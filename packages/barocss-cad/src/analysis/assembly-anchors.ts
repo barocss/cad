@@ -9,7 +9,7 @@ import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { withOperationDeadline } from '../core/cancel.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, midpoint3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import {
   solveAssemblyMates3D,
@@ -21,6 +21,7 @@ import {
   type RigidPose3D,
 } from '../document/assembly-mate-solver.js';
 import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type PartAnchorKind =
   | 'explicit'
@@ -223,12 +224,12 @@ function buildOrthonormalBasis(zRaw: Point, xHint?: Point): { xAxis: Point; yAxi
   const zAxis = cleanPt(unit(zRaw));
   let xCand: Point | null = null;
   if (xHint) {
-    const proj = sub(xHint, scale(zAxis, dot(xHint, zAxis)));
+    const proj = subScaled(xHint, zAxis, dot(xHint, zAxis));
     if (len(proj) > 1e-9) xCand = cleanPt(unit(proj));
   }
   if (!xCand) {
     const fallback: Point = Math.abs(zAxis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-    const proj = sub(fallback, scale(zAxis, dot(fallback, zAxis)));
+    const proj = subScaled(fallback, zAxis, dot(fallback, zAxis));
     xCand = cleanPt(unit(proj));
   }
   const yAxis = cleanPt(unit(cross(zAxis, xCand)));
@@ -317,7 +318,7 @@ function transposeMat3(m: Mat3): Mat3 {
 
 function applyMat3(m: Mat3, v: Point): Point {
   return [
-    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    dot(m, v),
     m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
     m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
   ];
@@ -468,7 +469,7 @@ function longestEdgeDirection(brep: Brep, face: BrepFace, normal: Point): Point 
       const a = edge.curve.controlPoints[0];
       const b = edge.curve.controlPoints[edge.curve.controlPoints.length - 1];
       const d = sub(b, a);
-      const proj = sub(d, scale(normal, dot(d, normal)));
+      const proj = subScaled(d, normal, dot(d, normal));
       const l = len(proj);
       if (l > bestLen) {
         bestLen = l;
@@ -518,13 +519,13 @@ export function deriveFaceAnchor(
       }
       const avg: Point = [cx / pts.length, cy / pts.length, cz / pts.length];
       // Project centroid cleanly onto exact plane carrier:
-      const distOff = dot(sub(avg, analytic.origin), analytic.normal);
-      const onPlane = sub(avg, scale(analytic.normal, distOff));
-      const origin = cleanPt(add(onPlane, scale(zAxis, offset)));
+      const distOff = dotSub(avg, analytic.origin, analytic.normal);
+      const onPlane = subScaled(avg, analytic.normal, distOff);
+      const origin = cleanPt(addScaled(onPlane, zAxis, offset));
       const xHint = longestEdgeDirection(brep, face, zAxis) ?? analytic.xAxis;
       return definePartAnchor({ name, origin, zAxis, xAxis: xHint, kind: 'face-planar', sourceFace: face.name ?? face.id });
     }
-    const origin = cleanPt(add(analytic.origin, scale(zAxis, offset)));
+    const origin = cleanPt(addScaled(analytic.origin, zAxis, offset));
     return definePartAnchor({ name, origin, zAxis, xAxis: analytic.xAxis, kind: 'face-planar', sourceFace: face.name ?? face.id });
   }
 
@@ -534,7 +535,7 @@ export function deriveFaceAnchor(
     let tMin = Infinity;
     let tMax = -Infinity;
     for (const p of pts) {
-      const t = dot(sub(p, analytic.origin), axisUnit);
+      const t = dotSub(p, analytic.origin, axisUnit);
       if (t < tMin) tMin = t;
       if (t > tMax) tMax = t;
     }
@@ -546,8 +547,8 @@ export function deriveFaceAnchor(
           ? tMax
           : 0.5 * (tMin + tMax)
       : 0;
-    const baseOrigin = add(analytic.origin, scale(axisUnit, tBase));
-    const origin = cleanPt(add(baseOrigin, scale(zAxis, offset)));
+    const baseOrigin = addScaled(analytic.origin, axisUnit, tBase);
+    const origin = cleanPt(addScaled(baseOrigin, zAxis, offset));
     return definePartAnchor({
       name,
       origin,
@@ -560,7 +561,7 @@ export function deriveFaceAnchor(
 
   if (analytic?.kind === 'sphere') {
     const zAxis: Point = [0, 0, flip];
-    const origin = cleanPt(add(analytic.center, scale(zAxis, offset)));
+    const origin = cleanPt(addScaled(analytic.center, zAxis, offset));
     return definePartAnchor({
       name,
       origin,
@@ -582,7 +583,7 @@ export function deriveFaceAnchor(
       let tMin = Infinity;
       let tMax = -Infinity;
       for (const p of pts) {
-        const t = dot(sub(p, geom.c), axisUnit);
+        const t = dotSub(p, geom.c, axisUnit);
         if (t < tMin) tMin = t;
         if (t > tMax) tMax = t;
       }
@@ -590,8 +591,8 @@ export function deriveFaceAnchor(
       const tBase = Number.isFinite(tMin) && Number.isFinite(tMax)
         ? axialPos === 'start' ? tMin : axialPos === 'end' ? tMax : 0.5 * (tMin + tMax)
         : 0;
-      const baseOrigin = add(geom.c, scale(axisUnit, tBase));
-      const origin = cleanPt(add(baseOrigin, scale(zAxis, offset)));
+      const baseOrigin = addScaled(geom.c, axisUnit, tBase);
+      const origin = cleanPt(addScaled(baseOrigin, zAxis, offset));
       return definePartAnchor({
         name,
         origin,
@@ -607,13 +608,13 @@ export function deriveFaceAnchor(
       if (pts.length > 0) {
         for (const p of pts) { cx += p[0]; cy += p[1]; cz += p[2]; }
         const avg: Point = [cx / pts.length, cy / pts.length, cz / pts.length];
-        const distOff = dot(sub(avg, geom.o), unit(geom.n));
-        const onPlane = sub(avg, scale(unit(geom.n), distOff));
-        const origin = cleanPt(add(onPlane, scale(zAxis, offset)));
+        const distOff = dotSub(avg, geom.o, unit(geom.n));
+        const onPlane = subScaled(avg, unit(geom.n), distOff);
+        const origin = cleanPt(addScaled(onPlane, zAxis, offset));
         const xHint = longestEdgeDirection(brep, face, zAxis);
         return definePartAnchor({ name, origin, zAxis, xAxis: xHint, kind: 'face-planar', sourceFace: face.name ?? face.id });
       }
-      const origin = cleanPt(add(geom.o, scale(zAxis, offset)));
+      const origin = cleanPt(addScaled(geom.o, zAxis, offset));
       return definePartAnchor({ name, origin, zAxis, kind: 'face-planar', sourceFace: face.name ?? face.id });
     }
     const dom = surfaceDomain(face.surface);
@@ -626,7 +627,7 @@ export function deriveFaceAnchor(
     const rawN = cross(d1.du, d1.dv);
     const senseSign = face.sense === 'reversed' ? -1 : 1;
     const zAxis = len(rawN) > 1e-12 ? cleanPt(scale(unit(rawN), senseSign * flip)) : ([0, 0, flip] as Point);
-    const origin = cleanPt(add(pMid, scale(zAxis, offset)));
+    const origin = cleanPt(addScaled(pMid, zAxis, offset));
     return definePartAnchor({
       name,
       origin,
@@ -722,8 +723,8 @@ function relativePoseBetweenAnchors(
 
   const c = Math.cos(spinRad);
   const s = Math.sin(spinRad);
-  const xDesired = cleanPt(add(scale(anchorA.xAxis, c), scale(anchorA.yAxis, s)));
-  const zDesired = orientation === 'opposed' ? cleanPt(scale(anchorA.zAxis, -1)) : anchorA.zAxis;
+  const xDesired = cleanPt(addScaled(scale(anchorA.xAxis, c), anchorA.yAxis, s));
+  const zDesired = orientation === 'opposed' ? cleanPt(neg(anchorA.zAxis)) : anchorA.zAxis;
   const yDesired = cleanPt(unit(cross(zDesired, xDesired)));
   const rDesired = frameToMat3(xDesired, yDesired, zDesired);
   const rLocalB = frameToMat3(anchorB.xAxis, anchorB.yAxis, anchorB.zAxis);
@@ -731,8 +732,8 @@ function relativePoseBetweenAnchors(
   const rotation = mat3ToQuat(rRel);
 
   const targetOrigin = add(
-    add(anchorA.origin, scale(anchorA.zAxis, offset)),
-    add(scale(anchorA.xAxis, dx), scale(anchorA.yAxis, dy)),
+    addScaled(anchorA.origin, anchorA.zAxis, offset),
+    addScaled(scale(anchorA.xAxis, dx), anchorA.yAxis, dy),
   );
   const position = cleanPt(sub(targetOrigin, applyMat3(rRel, anchorB.origin)));
   return { position, rotation };
@@ -952,7 +953,7 @@ function extractAnalyticCurvedInfo(
       let zMax = -Infinity;
       for (const row of face.surface.controlPoints) {
         for (const cp of row) {
-          const z = dot(sub(cp, origin), axis);
+          const z = dotSub(cp, origin, axis);
           if (z < zMin) zMin = z;
           if (z > zMax) zMax = z;
         }
@@ -1208,7 +1209,7 @@ function closestPointOnTriangle(p: Point, a: Point, b: Point, c: Point): Point {
   const vc = d1 * d4 - d3 * d2;
   if (vc <= 0 && d1 >= 0 && d3 <= 0) {
     const v = d1 / (d1 - d3);
-    return add(a, scale(ab, v));
+    return addScaled(a, ab, v);
   }
 
   const cp = sub(p, c);
@@ -1219,19 +1220,19 @@ function closestPointOnTriangle(p: Point, a: Point, b: Point, c: Point): Point {
   const vb = d5 * d2 - d1 * d6;
   if (vb <= 0 && d2 >= 0 && d6 <= 0) {
     const w = d2 / (d2 - d6);
-    return add(a, scale(ac, w));
+    return addScaled(a, ac, w);
   }
 
   const va = d3 * d6 - d5 * d4;
   if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
     const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
-    return add(b, scale(sub(c, b), w));
+    return addScaled(b, sub(c, b), w);
   }
 
   const denom = 1 / (va + vb + vc);
   const v = vb * denom;
   const w = vc * denom;
-  return add(a, add(scale(ab, v), scale(ac, w)));
+  return add(a, addScaled(scale(ab, v), ac, w));
 }
 
 /** Exact closest points between two 3D line segments (p1-q1) and (p2-q2) (Ericson §5.1.9). */
@@ -1249,27 +1250,27 @@ function closestPointsOnSegments(p1: Point, q1: Point, p2: Point, q2: Point): re
     return [p1, p2, distSqPt(p1, p2)];
   }
   if (a <= EPS) {
-    t = Math.max(0, Math.min(1, f / e));
+    t = clamp(f / e, 0, 1);
   } else {
     const c = dot(d1, r);
     if (e <= EPS) {
-      s = Math.max(0, Math.min(1, -c / a));
+      s = clamp(-c / a, 0, 1);
     } else {
       const b = dot(d1, d2);
       const denom = a * e - b * b;
-      s = denom !== 0 ? Math.max(0, Math.min(1, (b * f - c * e) / denom)) : 0;
+      s = denom !== 0 ? clamp((b * f - c * e) / denom, 0, 1) : 0;
       t = (b * s + f) / e;
       if (t < 0) {
         t = 0;
-        s = Math.max(0, Math.min(1, -c / a));
+        s = clamp(-c / a, 0, 1);
       } else if (t > 1) {
         t = 1;
-        s = Math.max(0, Math.min(1, (b - c) / a));
+        s = clamp((b - c) / a, 0, 1);
       }
     }
   }
-  const c1 = add(p1, scale(d1, s));
-  const c2 = add(p2, scale(d2, t));
+  const c1 = addScaled(p1, d1, s);
+  const c2 = addScaled(p2, d2, t);
   return [c1, c2, distSqPt(c1, c2)];
 }
 
@@ -1287,8 +1288,8 @@ function segmentIntersectsTriangle(
   const e1 = sub(b, a);
   const e2 = sub(c, a);
   const triN = cross(e1, e2);
-  const triNLen = Math.hypot(triN[0], triN[1], triN[2]);
-  const dirLen = Math.hypot(dir[0], dir[1], dir[2]);
+  const triNLen = len(triN);
+  const dirLen = len(dir);
   if (!(triNLen > 1e-14) || !(dirLen > 1e-14)) return null;
   const pvec = cross(dir, e2);
   const det = dot(e1, pvec);
@@ -1297,8 +1298,8 @@ function segmentIntersectsTriangle(
   // Require endpoints to strictly straddle the triangle plane beyond touchTol (ignoring flush touches, #4440).
   const planeTol = Math.max(touchTol, 1e-5);
   const invN = 1 / triNLen;
-  const s0 = dot(sub(p0, a), triN) * invN;
-  const s1 = dot(sub(p1, a), triN) * invN;
+  const s0 = dotSub(p0, a, triN) * invN;
+  const s1 = dotSub(p1, a, triN) * invN;
   if (!((s0 > planeTol && s1 < -planeTol) || (s0 < -planeTol && s1 > planeTol))) return null;
   const invDet = 1 / det;
   const tvec = sub(p0, a);
@@ -1309,7 +1310,7 @@ function segmentIntersectsTriangle(
   if (v < tol || u + v > 1 - tol) return null;
   const t = dot(e2, qvec) * invDet;
   if (t < tol || t > 1 - tol) return null;
-  return add(p0, scale(dir, t));
+  return addScaled(p0, dir, t);
 }
 
 function trianglePairDistance(
@@ -1433,10 +1434,10 @@ function countRayCrossingsBvh(pt: Point, dir: Point, prep: PreparedMesh): number
     const tx1 = (bvh.minX[n] - ox) * invX, tx2 = (bvh.maxX[n] - ox) * invX;
     let tmin = Math.min(tx1, tx2), tmax = Math.max(tx1, tx2);
     const ty1 = (bvh.minY[n] - oy) * invY, ty2 = (bvh.maxY[n] - oy) * invY;
-    tmin = Math.max(tmin, Math.min(ty1, ty2));
+    tmin = clamp(ty2, tmin, ty1);
     tmax = Math.min(tmax, Math.max(ty1, ty2));
     const tz1 = (bvh.minZ[n] - oz) * invZ, tz2 = (bvh.maxZ[n] - oz) * invZ;
-    tmin = Math.max(tmin, Math.min(tz1, tz2));
+    tmin = clamp(tz2, tmin, tz1);
     tmax = Math.min(tmax, Math.max(tz1, tz2));
     if (tmax < Math.max(0, tmin)) continue;
     const cnt = bvh.countOrNegRight[n];
@@ -1634,12 +1635,12 @@ function hasDeepInteriorWitnessBeyondSagitta(
   const secondPrep = firstPrep === prepA ? prepB : prepA;
   const secondMargin = firstPrep === prepA ? marginB : marginA;
   const boxCenter: Point = [0.5 * (ox0 + ox1), 0.5 * (oy0 + oy1), 0.5 * (oz0 + oz1)];
-  const midPt: Point = [0.5 * (crossPt[0] + boxCenter[0]), 0.5 * (crossPt[1] + boxCenter[1]), 0.5 * (crossPt[2] + boxCenter[2])];
+  const midPt: Point = midpoint3(crossPt, boxCenter);
   const candidates: Point[] = [boxCenter, midPt];
   const step = Math.max(2 * (marginA + marginB), 0.1);
   const toCenter = sub(boxCenter, crossPt);
   const L = len(toCenter);
-  if (L > 1e-6) candidates.push(add(crossPt, scale(toCenter, Math.min(0.5, step / L))));
+  if (L > 1e-6) candidates.push(addScaled(crossPt, toCenter, Math.min(0.5, step / L)));
   for (let ci = 0; ci < candidates.length; ci++) {
     const pt = candidates[ci];
     if (isPointStrictlyInsideMesh(pt, firstPrep, firstMargin) && isPointStrictlyInsideMesh(pt, secondPrep, secondMargin)) {
@@ -1864,7 +1865,7 @@ function measurePreparedClearance(
           const zLo = Math.max(cA.zMin, bZMin);
           const zHi = Math.min(cA.zMax, bZMax);
           const dz = zLo <= zHi ? 0 : zLo - zHi;
-          const radialVec = sub(bOriginRel, scale(axis, bAxialShift));
+          const radialVec = subScaled(bOriginRel, axis, bAxialShift);
           const dAxis = len(radialVec);
           let radialGap = Infinity;
           let dir: Point;
@@ -1881,7 +1882,7 @@ function measurePreparedClearance(
               cy = (PB[i0 + 1] + PB[i1 + 1] + PB[i2 + 1]) / 3 - cA.origin[1];
               cz = (PB[i0 + 2] + PB[i1 + 2] + PB[i2 + 2]) / 3 - cA.origin[2];
             }
-            const pr = sub([cx, cy, cz], scale(axis, dot([cx, cy, cz], axis)));
+            const pr = subScaled([cx, cy, cz], axis, dot([cx, cy, cz], axis));
             dir = len(pr) > 1e-9 ? unit(pr) : (Math.abs(axis[0]) < 0.9 ? unit(cross(axis, [1, 0, 0])) : unit(cross(axis, [0, 1, 0])));
           }
           let pAOnCyl: Point | null = null;
@@ -1890,17 +1891,17 @@ function measurePreparedClearance(
           const zB = zLo <= zHi ? zA : (cA.zMax < bZMin ? bZMin : bZMax);
           if (!cA.isInner && !cB.isInner) {
             radialGap = Math.max(0, dAxis - cA.radius - cB.radius);
-            pAOnCyl = add(add(cA.origin, scale(axis, zA)), scale(dir, cA.radius));
-            pBOnCyl = add(add(cA.origin, scale(axis, zB)), scale(dir, dAxis - cB.radius));
+            pAOnCyl = addScaled(add(cA.origin, scale(axis, zA)), dir, cA.radius);
+            pBOnCyl = addScaled(add(cA.origin, scale(axis, zB)), dir, dAxis - cB.radius);
           } else if (cA.isInner && !cB.isInner && cA.radius >= cB.radius) {
             radialGap = Math.max(0, cA.radius - cB.radius - dAxis);
-            pAOnCyl = add(add(cA.origin, scale(axis, zA)), scale(dir, cA.radius));
-            pBOnCyl = add(add(cA.origin, scale(axis, zB)), scale(dir, dAxis + cB.radius));
+            pAOnCyl = addScaled(add(cA.origin, scale(axis, zA)), dir, cA.radius);
+            pBOnCyl = addScaled(add(cA.origin, scale(axis, zB)), dir, dAxis + cB.radius);
           } else if (!cA.isInner && cB.isInner && cB.radius >= cA.radius) {
             radialGap = Math.max(0, cB.radius - cA.radius - dAxis);
-            dir = scale(dir, -1);
-            pAOnCyl = add(add(cA.origin, scale(axis, zA)), scale(dir, cA.radius));
-            pBOnCyl = add(add(cA.origin, scale(axis, zB)), scale(dir, cB.radius - dAxis));
+            dir = neg(dir);
+            pAOnCyl = addScaled(add(cA.origin, scale(axis, zA)), dir, cA.radius);
+            pBOnCyl = addScaled(add(cA.origin, scale(axis, zB)), dir, cB.radius - dAxis);
           }
           if (pAOnCyl && pBOnCyl) {
             const onFace = (pt: Point, prep: PreparedMesh, c: AnalyticCylinderFace): boolean => {
@@ -1978,7 +1979,7 @@ function measurePreparedClearance(
         finalB = exactB;
       } else if (strictCrossing || contained) {
         // Non-cylindrical curved false-positive: re-measure at higher angular resolution.
-        const fineSegs = Math.min(48, Math.max(prepA.segs * 3, 24));
+        const fineSegs = clamp(prepA.segs * 3, 24, 48);
         const fineA = prepareClearanceMesh(prepA.brep, fineSegs);
         const fineB = prepareClearanceMesh(prepB.brep, fineSegs);
         let fBestSq = Infinity;
@@ -2166,7 +2167,7 @@ export function solveAnchoredAssembly(spec: AnchoredAssemblySpec): SolvedAnchore
   });
 
   const solve = solveAssemblyMates3D({ bodies, mates }, spec.solveOptions);
-  const solvedById = new Map(solve.bodies.map(b => [b.id, b]));
+  const solvedById = indexById(solve.bodies);
 
   const solvedInstances: SolvedAnchoredInstance[] = spec.instances.map(inst => {
     const part = instPartMap.get(inst.id)!;
@@ -2291,7 +2292,7 @@ export function deriveEdgeAnchor(
   const flip = options.flipNormal ? -1 : 1;
   const offset = options.offset ?? 0;
   const zAxis = cleanPt(scale(unit(cross(circ.e1, circ.e2)), flip));
-  const origin = cleanPt(add(circ.c, scale(zAxis, offset)));
+  const origin = cleanPt(addScaled(circ.c, zAxis, offset));
   const name = anchorName?.trim() || edge.name || edge.id;
   return definePartAnchor({
     name,

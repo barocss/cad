@@ -1,5 +1,5 @@
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { dist, neg } from '../core/vec3.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import type { Point, Surface } from '../types.js';
 import {
   analyticCone,
@@ -178,7 +178,7 @@ export function stitchOpenBoundaryGapsPass(
   const invertAnalytic = (desc: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined => {
     if (!desc) return undefined;
     if (desc.kind === 'plane') {
-      return analyticPlane(desc.origin, scale(desc.normal, -1), desc.xAxis, desc.yAxis ? scale(desc.yAxis, -1) : undefined);
+      return analyticPlane(desc.origin, neg(desc.normal), desc.xAxis, desc.yAxis ? neg(desc.yAxis) : undefined);
     }
     if (desc.kind === 'cylinder') return analyticCylinder(desc.origin, desc.axis, desc.radius, desc.outward === 1 ? -1 : 1);
     if (desc.kind === 'cone') return analyticCone(desc.origin, desc.axis, desc.radius, desc.halfAngle, desc.outward === 1 ? -1 : 1);

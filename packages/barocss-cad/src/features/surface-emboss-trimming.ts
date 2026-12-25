@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dist2, clamp, neg } from '../core/vec3.js';
 import { normalOut, to2, to3, type GFace, type P3, type Surf } from '../brep/analytic-surface.js';
 import { regionRings } from '../brep/analytic-boolean.js';
 import type { Brep } from '../brep/brep-core.js';
@@ -7,6 +7,7 @@ import { locateInRegion, regionBox, regionInteriorPoint, segAt as segAt2, type C
 import type { Curve, Point } from '../types.js';
 import { orthonormalBasis, projectPointOntoFaces, rayIntersectionsInRange, type TargetFace } from './project-curve.js';
 import { type SurfaceEmbossProjection, SurfaceEmbossError, point3DistSq, segmentDistanceSq3, safeSurfaceNormalOutward } from './surface-emboss-projection.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 function aabbOverlaps3(
   aMin: readonly [number, number, number],
@@ -29,7 +30,7 @@ function collectClearanceSamples2D(region: CurveRegion2, baseTol: number): XY[] 
       for (let k = 0; k <= steps; k++) {
         const pt = segAt2(seg, k / steps);
         const prev = samples.length ? samples[samples.length - 1] : null;
-        if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) <= 1e-9) continue;
+        if (prev && dist2(pt, prev) <= 1e-9) continue;
         samples.push(pt);
       }
     }
@@ -103,10 +104,10 @@ export function checkOffsetCurvatureAndClearance(
     const Sv = scale(sub(pPv, pMv), 0.5 / hV);
     if (len(cross(Su, Sv)) <= 1e-12) continue;
 
-    const oPu = add(pPu, scale(nrm(u + hU, v), signedDepth));
-    const oMu = add(pMu, scale(nrm(u - hU, v), signedDepth));
-    const oPv = add(pPv, scale(nrm(u, v + hV), signedDepth));
-    const oMv = add(pMv, scale(nrm(u, v - hV), signedDepth));
+    const oPu = addScaled(pPu, nrm(u + hU, v), signedDepth);
+    const oMu = addScaled(pMu, nrm(u - hU, v), signedDepth);
+    const oPv = addScaled(pPv, nrm(u, v + hV), signedDepth);
+    const oMv = addScaled(pMv, nrm(u, v - hV), signedDepth);
     const Ou = scale(sub(oPu, oMu), 0.5 / hU);
     const Ov = scale(sub(oPv, oMv), 0.5 / hV);
 
@@ -156,8 +157,8 @@ export function checkOffsetCurvatureAndClearance(
       const nVec = origSurf.kind === 'nurbs'
         ? safeSurfaceNormalOutward(tf, xy[0] / ku, xy[1] / kv)
         : normalOut(gf, p3);
-      const rayDir = signedDepth >= 0 ? nVec : scale(nVec, -1);
-      const pEnd = add(p3, scale(rayDir, absDepth));
+      const rayDir = signedDepth >= 0 ? nVec : neg(nVec);
+      const pEnd = addScaled(p3, rayDir, absDepth);
       rays.push({ p3, nVec, rayDir, pEnd });
       rMinX = Math.min(rMinX, p3[0], pEnd[0]); rMinY = Math.min(rMinY, p3[1], pEnd[1]); rMinZ = Math.min(rMinZ, p3[2], pEnd[2]);
       rMaxX = Math.max(rMaxX, p3[0], pEnd[0]); rMaxY = Math.max(rMaxY, p3[1], pEnd[1]); rMaxZ = Math.max(rMaxZ, p3[2], pEnd[2]);
@@ -214,7 +215,7 @@ export function checkOffsetCurvatureAndClearance(
         const diff = sub(v.point, h.point);
         const d = len(diff);
         if (d < minS || d > maxS) continue;
-        const expectedDir = signedDepth >= 0 ? h.normal : scale(h.normal, -1);
+        const expectedDir = signedDepth >= 0 ? h.normal : neg(h.normal);
         if (dot(diff, expectedDir) / d <= 0.999) continue;
         if (locateInRegion(to2(gf, h.point), region, baseTol) === 'out') continue;
         throwCollision();
@@ -233,7 +234,7 @@ function segMinDistSq2(seg: CurveSegment2, pt: XY): number {
     const cur = segAt2(seg, i / N);
     const vx = cur[0] - prev[0], vy = cur[1] - prev[1];
     const vv = vx * vx + vy * vy;
-    const t = vv > 1e-24 ? Math.max(0, Math.min(1, ((pt[0] - prev[0]) * vx + (pt[1] - prev[1]) * vy) / vv)) : 0;
+    const t = vv > 1e-24 ? clamp(((pt[0] - prev[0]) * vx + (pt[1] - prev[1]) * vy) / vv, 0, 1) : 0;
     const dx = pt[0] - (prev[0] + vx * t), dy = pt[1] - (prev[1] + vy * t);
     const d2 = dx * dx + dy * dy;
     if (d2 < best) best = d2;
@@ -260,7 +261,7 @@ export function signed2dClearance(region: CurveRegion2, pt: XY): number {
 export function rayMissDist(q: Point, pHit: Point, projection: SurfaceEmbossProjection, dir: Point | null): number {
   if (projection === 'along-direction' && dir) {
     const v = sub(pHit, q);
-    const perp = sub(v, scale(dir, dot(v, dir)));
+    const perp = subScaled(v, dir, dot(v, dir));
     return len(perp);
   }
   return dist(q, pHit);
@@ -367,7 +368,7 @@ export function splitInteriorTJunctions<T extends { readonly brepIdx: number; re
           const a = pts32[k], b = pts32[k + 1];
           const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
           const vv = abx * abx + aby * aby + abz * abz;
-          const s = vv > 1e-24 ? Math.max(0, Math.min(1, ((v[0] - a[0]) * abx + (v[1] - a[1]) * aby + (v[2] - a[2]) * abz) / vv)) : 0;
+          const s = vv > 1e-24 ? clamp(((v[0] - a[0]) * abx + (v[1] - a[1]) * aby + (v[2] - a[2]) * abz) / vv, 0, 1) : 0;
           const dx = v[0] - (a[0] + abx * s), dy = v[1] - (a[1] + aby * s), dz = v[2] - (a[2] + abz * s);
           const d2 = dx * dx + dy * dy + dz * dz;
           if (d2 < bestChordSq) { bestChordSq = d2; bestSegK = k; }
@@ -454,9 +455,9 @@ export function checkOffsetBoundarySelfIntersection(curves: readonly Curve[], to
 
 export function buildFaceAdjacency(brep: Brep): Map<string, Set<string>> {
   const adj = new Map<string, Set<string>>();
-  const loopMap = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeMap = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+  const loopMap = indexById(brep.loops);
+  const coedgeMap = indexById(brep.coedges);
+  const edgeMap = indexById(brep.edges);
   const facesByEdge = new Map<string, Set<string>>();
   const facesByVertex = new Map<string, Set<string>>();
 
@@ -605,7 +606,7 @@ function edgeCrossesTri3(
   }
   const denom = dp - dq;
   if (Math.abs(denom) <= 1e-24) return false;
-  const t = Math.min(1, Math.max(0, dp / denom));
+  const t = clamp(dp / denom, 0, 1);
   if (t < minT) return false;
   const x = px + t * (qx - px), y = py + t * (qy - py), z = pz + t * (qz - pz);
   const bx = [b0x, b1x, b2x], by = [b0y, b1y, b2y], bz = [b0z, b1z, b2z];

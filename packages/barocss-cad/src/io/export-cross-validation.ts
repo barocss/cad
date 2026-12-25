@@ -25,6 +25,8 @@ import {
 } from './step-import.js';
 import { solidMassSubset } from './step-internal.js';
 import { exportStep, type StepExportOptions } from './step.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { dist } from '../core/vec3.js';
 
 export type ExportCrossValidationFormat = 'step' | 'stl' | 'glb';
 
@@ -274,7 +276,7 @@ export function flattenStepAssemblyBreps(
 ): readonly Brep[] {
   const maxDepth = options?.maxDepth ?? MAX_STEP_ASSEMBLY_DEPTH;
   const maxBreps = options?.maxBreps ?? MAX_STEP_ASSEMBLY_FLATTENED_BREPS;
-  const defById = new Map(assembly.definitions.map(d => [d.id, d]));
+  const defById = indexById(assembly.definitions);
 
   // O(|V|+|E|) memoized pre-flight leaf-count and cycle/depth validation before expanding any DAG (#4504).
   const memoCount = new Map<string, number>();
@@ -400,7 +402,7 @@ export function measureBrepsExportMetrics(breps: readonly Brep[]): ExportGeometr
     ? [roundMetric(max[0]), roundMetric(max[1]), roundMetric(max[2])]
     : [0, 0, 0];
   const diagonal = hasBounds
-    ? Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2])
+    ? dist(max, min)
     : 0;
 
   let centroid: [number, number, number];

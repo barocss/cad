@@ -17,6 +17,7 @@ import type {
   Matrix4,
   RigidTransformInput,
 } from './types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 const IDENTITY_QUAT: Quat4 = Object.freeze([0, 0, 0, 1] as const);
 const ZERO_POINT: Point = Object.freeze([0, 0, 0]) as Point;
@@ -568,7 +569,7 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
     }
   }
   if (externallyMatedSubs.size > 0) {
-    const leafById = new Map(leaves.map(l => [l.id, l]));
+    const leafById = indexById(leaves);
     for (let i = 0; i < leaves.length; i++) {
       const leaf = leaves[i];
       if (!leaf.parentPath) continue;

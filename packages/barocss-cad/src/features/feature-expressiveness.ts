@@ -17,7 +17,8 @@ import { BrepError, checkBrep, type Brep, type BrepFace } from '../brep/brep-cor
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dist2, neg } from '../core/vec3.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type DomeShape = 'spherical' | 'elliptical';
 export type DomeDirection = 'convex' | 'concave';
@@ -123,7 +124,7 @@ function unit3(v: Point): Point {
 
 function basisForNormal(n: Point): readonly [Point, Point] {
   const seed: Point = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit3(sub(seed, scale(n, dot(seed, n))));
+  const e1 = unit3(subScaled(seed, n, dot(seed, n)));
   const e2 = unit3(cross(n, e1));
   return [e1, e2];
 }
@@ -151,8 +152,8 @@ function findNamedFaces(brep: Brep, name: string): BrepFace[] {
   if (!seed) throw new BrepError('INPUT', `face "${name}" not found on B-rep`);
   const g0 = faceGeometry(seed);
   if (g0.kind !== 'plane' || siblings.length <= 1) return [seed];
-  const loopMap = new Map(brep.loops.map(l => [l.id, l]));
-  const coMap = new Map(brep.coedges.map(c => [c.id, c]));
+  const loopMap = indexById(brep.loops);
+  const coMap = indexById(brep.coedges);
   const edgesOf = (fc: BrepFace) => {
     const s = new Set<string>();
     for (const lid of fc.loops) {
@@ -167,7 +168,7 @@ function findNamedFaces(brep: Brep, name: string): BrepFace[] {
   };
   const coplanar = siblings.filter(fc => {
     const g = faceGeometry(fc);
-    return g.kind === 'plane' && dot(g.n, g0.n) >= 1 - 1e-6 && Math.abs(dot(sub(g.o, g0.o), g0.n)) <= 1e-4;
+    return g.kind === 'plane' && dot(g.n, g0.n) >= 1 - 1e-6 && Math.abs(dotSub(g.o, g0.o, g0.n)) <= 1e-4;
   });
   const eSets = new Map(coplanar.map(fc => [fc.id, edgesOf(fc)]));
   const group: BrepFace[] = [seed];
@@ -196,8 +197,8 @@ function findNamedFaces(brep: Brep, name: string): BrepFace[] {
 }
 
 function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly points: Point[]; readonly isCircular: boolean; readonly center?: Point; readonly radius?: number } {
-  const coMap = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+  const coMap = indexById(brep.coedges);
+  const edgeMap = indexById(brep.edges);
   const allCoedges: { readonly id: string; readonly edge: string; readonly sense: 'forward' | 'reversed' }[] = [];
   for (const face of faces) {
     const outerLoopId = face.loops[0];
@@ -222,7 +223,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
     const e = edgeMap.get(ce.edge);
     if (!e) return false;
     const p0 = e.curve.controlPoints[0];
-    if (e.curve.controlPoints.every(cp => len(sub(cp, p0)) <= 1e-9)) return false;
+    if (e.curve.controlPoints.every(cp => dist(cp, p0) <= 1e-9)) return false;
     return true;
   });
   let ordered = exterior;
@@ -250,7 +251,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
           let best = 1e-4;
           for (let j = 0; j < eps.length; j++) {
             if (used[j]) continue;
-            const d = len(sub(eps[j].pStart, curP));
+            const d = dist(eps[j].pStart, curP);
             if (d < best) { best = d; nextIdx = j; }
           }
         }
@@ -283,7 +284,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
     const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
     const cz = pts.reduce((s, p) => s + p[2], 0) / pts.length;
     const center: Point = [cx, cy, cz];
-    const dists = pts.map(p => len(sub(p, center)));
+    const dists = pts.map(p => dist(p, center));
     const avgR = dists.reduce((s, d) => s + d, 0) / dists.length;
     const maxDev = Math.max(...dists.map(d => Math.abs(d - avgR)));
     // Only treat as exact circle if every exterior edge has degree > 1 (rational circular arcs) AND deviation < 1e-4 * R
@@ -305,7 +306,7 @@ function makeArcCurve3(center: Point, xAxis: Point, yAxis: Point, radius: number
   const spans = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-12));
   const dt = sweep / spans;
   const wm = Math.cos(dt / 2);
-  const ptAt = (a: number, r: number): Point => add(center, add(scale(xAxis, r * Math.cos(a)), scale(yAxis, r * Math.sin(a))));
+  const ptAt = (a: number, r: number): Point => add(center, addScaled(scale(xAxis, r * Math.cos(a)), yAxis, r * Math.sin(a)));
   const controlPoints: Point[] = [ptAt(a0, radius)];
   const weights: number[] = [1];
   const knots: number[] = [0, 0, 0];
@@ -347,7 +348,7 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
   const loopInfo = faceOuterLoopPoints(brep, faces);
   const n = geo.n;
   const [e1] = basisForNormal(n);
-  const faceDir = direction === 'convex' ? n : scale(n, -1);
+  const faceDir = direction === 'convex' ? n : neg(n);
   const e2Oriented = cross(faceDir, e1);
 
   const volBefore = brepMassProperties(brep, 1).volume;
@@ -364,8 +365,8 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
     const cz = loopInfo.points.reduce((s, p) => s + p[2], 0) / loopInfo.points.length;
     // Project onto exact face plane
     const rawC: Point = [cx, cy, cz];
-    center = sub(rawC, scale(n, dot(sub(rawC, geo.o), n)));
-    rimRadius = Math.max(...loopInfo.points.map(p => len(sub(p, center))));
+    center = subScaled(rawC, n, dotSub(rawC, geo.o, n));
+    rimRadius = Math.max(...loopInfo.points.map(p => dist(p, center)));
   }
 
   // Construct the revolved dome cap in local (X = radial >= 0, Y = axial height >= 0), revolved about Y axis!
@@ -465,7 +466,7 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
     brep: combined,
     shape,
     direction,
-    apex: add(center, scale(faceDir, height)),
+    apex: addScaled(center, faceDir, height),
     rimRadius,
     volumeDelta: volAfter - volBefore,
     valid: check.valid,
@@ -477,7 +478,7 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
 // =====================================================================================================================
 
 function framePt3(frame: SplitLineFrame, pt2: XY): Point {
-  return add(frame.origin, add(scale(frame.xAxis, pt2[0]), scale(frame.yAxis, pt2[1])));
+  return add(frame.origin, addScaled(scale(frame.xAxis, pt2[0]), frame.yAxis, pt2[1]));
 }
 
 function projectPointOntoPlane(p: Point, dir: Point, planeO: Point, planeN: Point): Point {
@@ -485,8 +486,8 @@ function projectPointOntoPlane(p: Point, dir: Point, planeO: Point, planeN: Poin
   if (Math.abs(denom) <= 1e-9) {
     throw new BrepError('GEOMETRY', '[SPLIT_LINE_PARALLEL] projection direction is parallel to target planar face');
   }
-  const t = dot(sub(planeO, p), planeN) / denom;
-  return add(p, scale(dir, t));
+  const t = dotSub(planeO, p, planeN) / denom;
+  return addScaled(p, dir, t);
 }
 
 function projectSegmentOntoFace(
@@ -507,13 +508,13 @@ function projectSegmentOntoFace(
       const s3 = projectPointOntoPlane(framePt3(frame, seg.start), projDir, geo.o, geo.n);
       // Parallel planar projection preserves circular arcs exactly when sketch plane || face plane
       if (Math.abs(Math.abs(dot(frame.normal, geo.n)) - 1) <= 1e-6 && Math.abs(Math.abs(dot(projDir, geo.n)) - 1) <= 1e-6) {
-        const r = Math.hypot(seg.start[0] - seg.center[0], seg.start[1] - seg.center[1]);
+        const r = dist2(seg.start, seg.center);
         const xDir = unit3(sub(s3, c3));
-        const faceN = dot(frame.normal, geo.n) >= 0 ? geo.n : scale(geo.n, -1);
+        const faceN = dot(frame.normal, geo.n) >= 0 ? geo.n : neg(geo.n);
         const yDir = unit3(cross(faceN, xDir));
         const a0 = Math.atan2(seg.start[1] - seg.center[1], seg.start[0] - seg.center[0]);
         let sweep: number;
-        if (Math.hypot(nextStart[0] - seg.start[0], nextStart[1] - seg.start[1]) <= 1e-9) {
+        if (dist2(nextStart, seg.start) <= 1e-9) {
           sweep = seg.direction === 'ccw' ? 2 * Math.PI : -2 * Math.PI;
         } else {
           const a1 = Math.atan2(nextStart[1] - seg.center[1], nextStart[0] - seg.center[0]);
@@ -544,7 +545,7 @@ function planeFaceIntersectionCurve(
   // Compute body span to bound infinite intersection lines comfortably past the face
   let span = 100;
   for (const v of brep.vertices) {
-    span = Math.max(span, len(sub(v.point, splitOrigin)));
+    span = Math.max(span, dist(v.point, splitOrigin));
   }
   const L = span * 2 + 20;
 
@@ -562,16 +563,16 @@ function planeFaceIntersectionCurve(
     const det = 1 - n12 * n12;
     const c1 = (d1 - n12 * d2) / det;
     const c2 = (d2 - n12 * d1) / det;
-    const p0 = add(scale(geo.n, c1), scale(nSplit, c2));
-    return makeLineCurve3(add(p0, scale(u, -L)), add(p0, scale(u, L)));
+    const p0 = addScaled(scale(geo.n, c1), nSplit, c2);
+    return makeLineCurve3(addScaled(p0, u, -L), addScaled(p0, u, L));
   }
 
   if (geo.kind === 'cylinder') {
     const cosAng = dot(geo.a, nSplit);
     if (Math.abs(Math.abs(cosAng) - 1) <= 1e-9) {
       // Plane perpendicular to cylinder axis -> exact circle on cylinder!
-      const t = dot(sub(splitOrigin, geo.c), nSplit) / cosAng;
-      const center = add(geo.c, scale(geo.a, t));
+      const t = dotSub(splitOrigin, geo.c, nSplit) / cosAng;
+      const center = addScaled(geo.c, geo.a, t);
       const [xDir, yDir] = basisForNormal(geo.a);
       return makeArcCurve3(center, xDir, yDir, geo.r, 0, 2 * Math.PI);
     }
@@ -586,10 +587,10 @@ function planeFaceIntersectionCurve(
  * (SolidWorks / Onshape Split Line: projection, plane intersection, or silhouette isocline).
  */
 function faceSignaturePoints(brep: Brep, face: BrepFace): Point[] {
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  const vertById = new Map(brep.vertices.map(v => [v.id, v]));
+  const loopById = indexById(brep.loops);
+  const coedgeById = indexById(brep.coedges);
+  const edgeById = indexById(brep.edges);
+  const vertById = indexById(brep.vertices);
   const pts: Point[] = [];
   for (const lid of face.loops) {
     const lp = loopById.get(lid);
@@ -617,7 +618,7 @@ function sameFaceGeometrySnapshot(origBrep: Brep, origFace: BrepFace, curBrep: B
     for (let i = 0; i < a.controlPoints.length; i++) {
       for (let j = 0; j < a.controlPoints[i].length; j++) {
         const pa = a.controlPoints[i][j], pb = b.controlPoints[i][j];
-        if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) > 1e-5) return false;
+        if (dist(pa, pb) > 1e-5) return false;
       }
     }
   }
@@ -717,7 +718,7 @@ export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line
 function targetExtentAlongFrame(brep: Brep, frame: SplitLineFrame): { readonly minZ: number; readonly maxZ: number } {
   let minZ = Infinity, maxZ = -Infinity;
   for (const v of brep.vertices) {
-    const z = dot(sub(v.point, frame.origin), frame.normal);
+    const z = dotSub(v.point, frame.origin, frame.normal);
     if (z < minZ) minZ = z;
     if (z > maxZ) maxZ = z;
   }
@@ -773,7 +774,7 @@ function keepStartSideLump(brep: Brep, frame: SplitLineFrame, startZ: number, id
     for (const e of brep.edges) {
       if (edgeBody.get(e.id) !== b.id) continue;
       for (const p of e.curve.controlPoints) {
-        const z = dot(sub(p, frame.origin), frame.normal);
+        const z = dotSub(p, frame.origin, frame.normal);
         const d = Math.abs(z - startZ);
         if (d < minD) minD = d;
       }
@@ -833,7 +834,7 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
     if (Math.abs(Math.abs(dot(geo.n, frame.normal)) - 1) > 1e-6) {
       throw new BrepError('GEOMETRY', '[FROM_FACE_NOT_PARALLEL] from-face start currently requires a face parallel to the sketch plane');
     }
-    startZ = dot(sub(geo.o, frame.origin), frame.normal) + (start.offset ?? 0);
+    startZ = dotSub(geo.o, frame.origin, frame.normal) + (start.offset ?? 0);
   }
 
   // 2. Build extruded tool according to endCondition
@@ -856,15 +857,15 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
     const off = end.offset ?? 0;
     if (geo.kind === 'plane' && Math.abs(Math.abs(dot(geo.n, frame.normal)) - 1) <= 1e-6) {
       // Exact parallel planar face -> closed-form endZ
-      endZ = dot(sub(geo.o, frame.origin), frame.normal) + off;
+      endZ = dotSub(geo.o, frame.origin, frame.normal) + off;
       tool = buildFramedPrism(input.outer, input.holes, startZ, endZ, frame, `${id}_tool`);
     } else if (geo.kind === 'plane') {
       // Tilted planar face -> extrude past target and trim with exact half-space slab on the tilted plane!
       const ext = targetExtentAlongFrame(end.target, frame);
       const farZ = Math.max(ext.maxZ, startZ) + 50;
       const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
-      const planeN = dot(geo.n, frame.normal) >= 0 ? geo.n : scale(geo.n, -1);
-      const planeO = add(geo.o, scale(planeN, off));
+      const planeN = dot(geo.n, frame.normal) >= 0 ? geo.n : neg(geo.n);
+      const planeO = addScaled(geo.o, planeN, off);
       const [px, py] = basisForNormal(planeN);
       const M = Math.max(200, Math.abs(farZ - startZ) * 4);
       const slab = brepFromPrismatic(prismaticFromProfile({

@@ -1,6 +1,6 @@
 import { maxOf, minOf } from '../core/extent.js';
 import { basis, curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, dotSub, dir3 } from '../core/vec3.js';
 import { sideName, type SideTags } from '../document/side-names.js';
 import type { ProfileSegmentInput } from './profile-loop-core.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
@@ -147,11 +147,11 @@ function derivativePoles(poles: readonly Point[]): Point[] {
 function checkInitialFold(velocity: Point, acceleration: Point, corners: readonly Point[], axes: Axes, tolerance: number, refuse: Refuse): void {
   const [x, y, tangent] = axes, speed = len(velocity);
   if (speed <= tolerance) return;
-  const curvature = scale(sub(acceleration, scale(tangent, dot(acceleration, tangent))), 1 / (speed * speed));
+  const curvature = scale(subScaled(acceleration, tangent, dot(acceleration, tangent)), 1 / (speed * speed));
   const margin = tolerance * len(curvature) + 64 * Number.EPSILON;
   // The sweep Jacobian is positive at the center. It changes sign if an inward corner lies past
   // the first section's curvature center. Continuity carries this fold into the open rail interval.
-  if (corners.some(corner => dot(curvature, add(scale(x, corner[0]), scale(y, corner[1]))) > 1 + margin))
+  if (corners.some(corner => dot(curvature, addScaled(scale(x, corner[0]), y, corner[1])) > 1 + margin))
     return refuse('GEOMETRY', '[SWEEP_SELF_INTERSECTS] The initial section crosses the rail curvature center.');
 }
 
@@ -172,7 +172,7 @@ const midpoint = (points: readonly Point[]) => lerp(points[0], points[points.len
 
 function separated(a: readonly Point[], b: readonly Point[], direction: Point, margin: number): boolean {
   const axis = unit(direction), origin = a[0];
-  const x = a.map(p => dot(sub(p, origin), axis)), y = b.map(p => dot(sub(p, origin), axis));
+  const x = a.map(p => dotSub(p, origin, axis)), y = b.map(p => dotSub(p, origin, axis));
   return maxOf(x) + margin < minOf(y) || maxOf(y) + margin < minOf(x);
 }
 
@@ -186,7 +186,7 @@ function certifyRailClearance(spans: RailSpan[], radius: number, tolerance: numb
   let exactCurvature: boolean | undefined;
   const pieces = (closed ? quarters_.flatMap(splitHalf) : quarters_).map(poles => {
     const derivatives = derivativePoles(poles);
-    const axis = unit(sub(poles[poles.length - 1], poles[0]));
+    const axis = dir3(poles[poles.length - 1], poles[0]);
     const speed = minOf(derivatives.map(d => dot(d, axis))) - tolerance;
     if (!(speed > 16 * tolerance))
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rail must have a bounded, nonzero forward tangent.');
@@ -230,7 +230,7 @@ function sampleRail(path: Curve, spans: RailSpan[], tolerance: number, refuse: R
       if (parameter <= (samples[samples.length - 1]?.parameter ?? -Infinity) || dist(center, bezierPoint) > tolerance / 32)
         return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] Rail stations cannot preserve the authored parameter and coefficients.');
       const tangent = unit(poles.length === 4
-        ? add(add(scale(d[0], r * r), scale(d[1], 2 * r * t)), scale(d[2], t * t))
+        ? addScaled(add(scale(d[0], r * r), scale(d[1], 2 * r * t)), d[2], t * t)
         : bezierAt(d, t));
       samples.push({ parameter, center, tangent });
     }
@@ -250,12 +250,12 @@ function rotationMinimizingFrames(stations: readonly Station[], corners: Section
       const angle = (law.twist * Math.PI / 180) * u;
       const size = 1 + (law.scale - 1) * u;
       const cosine = Math.cos(angle), sine = Math.sin(angle);
-      const rx = add(scale(x, cosine), scale(y, sine));
-      const ry = sub(scale(y, cosine), scale(x, sine));
+      const rx = addScaled(scale(x, cosine), y, sine);
+      const ry = subScaled(scale(y, cosine), x, sine);
       x = scale(rx, size);
       y = scale(ry, size);
     }
-    return { parameter: station.parameter, center, tangent, corners: mapFour(k => add(center, add(scale(x, corners[k][0]), scale(y, corners[k][1])))) };
+    return { parameter: station.parameter, center, tangent, corners: mapFour(k => add(center, addScaled(scale(x, corners[k][0]), y, corners[k][1]))) };
   });
 }
 
@@ -297,7 +297,7 @@ function fitTracks(id: string, knots: number[], poleCount: number, stations: rea
     const row = Array<number>(poleCount).fill(0), weights = basis(knots, degree, poleCount, s.parameter);
     weights.values.forEach((w, i) => { row[weights.start + i] = w; });
     const rhs = s.corners.flatMap((point, k) => sub(sub(point, origin),
-      add(scale(sub(first[k], origin), row[0]), scale(sub(last[k], origin), row[poleCount - 1]))));
+      addScaled(scale(sub(first[k], origin), row[0]), sub(last[k], origin), row[poleCount - 1])));
     return row.slice(1, -1).concat(rhs);
   });
   for (let c = 0; c < free; c++) {
@@ -670,7 +670,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     stations = sampled;
   } else {
     const { spans } = rail, first = spans[0], derivatives = derivativePoles(first.poles);
-    initial = frame(unit(sub(first.poles[1], first.poles[0])));
+    initial = frame(dir3(first.poles[1], first.poles[0]));
     checkInitialFold(derivatives[0], derivativePoles(derivatives)[0], foldPoints, initial, tolerance, refuse);
     certifyRailClearance(spans, section.radius * maxSectionScale, tolerance, refuse);
     stations = sampleRail(path, spans, tolerance, refuse);

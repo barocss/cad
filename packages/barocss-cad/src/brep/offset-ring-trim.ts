@@ -1,5 +1,5 @@
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub } from '../core/vec3.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 
@@ -28,7 +28,7 @@ interface Sample {
 
 function radialPart(point: Point, frame: OffsetRingFrame) {
   const offset = sub(point, frame.center);
-  return sub(offset, scale(frame.axis, dot(offset, frame.axis)));
+  return subScaled(offset, frame.axis, dot(offset, frame.axis));
 }
 
 // The parameter and the angle on the original two equal rational quarter spans.
@@ -47,11 +47,11 @@ export function offsetRingTrim(frame: OffsetRingFrame, surface: Surface, side: 1
   const { R, r, center, axis, inward, station } = frame, transverse = scale(cross(axis, inward), side);
   const start = unit(radialPart(surface.controlPoints[0][0], frame)), next = unit(radialPart(surface.controlPoints[2][0], frame));
   const radialSense = Math.sign(len(radialPart(surface.controlPoints[0][0], frame)) - R);
-  const axialSense = Math.sign(dot(sub(surface.controlPoints[0][2], center), axis));
+  const axialSense = Math.sign(dotSub(surface.controlPoints[0][2], center, axis));
   const orbitSense = Math.sign(dot(cross(inward, transverse), cross(start, next)));
   const orbitAngle = (rho: number) => {
     const along = Math.sqrt((rho - station) * (rho + station));
-    const ray = add(scale(inward, station), scale(transverse, along));
+    const ray = addScaled(scale(inward, station), transverse, along);
     return Math.atan2(dot(ray, next), dot(ray, start));
   };
   const a = orbitAngle(R - r), b = orbitAngle(R + r), quarter = a < QUARTER ? 0 : 1;
@@ -70,22 +70,22 @@ export function offsetRingTrim(frame: OffsetRingFrame, surface: Surface, side: 1
     const u = angularParameter(orbitAngle(rho), quarter);
     const uSpeed = orbitSense * station * alongSpeed / (rho * rho * angleAndSpeed(u).speed);
     return {
-      point: add(center, add(scale(inward, station), add(scale(transverse, along), scale(axis, z)))),
-      tangent: add(scale(transverse, alongSpeed), scale(axis, zSpeed)),
+      point: add(center, add(scale(inward, station), addScaled(scale(transverse, along), axis, z))),
+      tangent: addScaled(scale(transverse, alongSpeed), axis, zSpeed),
       uv: [u, v, 0],
       uvTangent: [uSpeed, 1, 0],
     };
   };
   const profileParameter = (point: Point, endpoint: boolean, tolerance: number) => {
     if (endpoint) {
-      const atStart = len(sub(point, at(0).point)) <= tolerance, atEnd = len(sub(point, at(1).point)) <= tolerance;
+      const atStart = dist(point, at(0).point) <= tolerance, atEnd = dist(point, at(1).point) <= tolerance;
       return atStart !== atEnd ? atStart ? 0 : 1 : undefined;
     }
-    const rho = len(radialPart(point, frame)), z = dot(sub(point, center), axis);
+    const rho = len(radialPart(point, frame)), z = dotSub(point, center, axis);
     const angle = Math.atan2(axialSense * z, radialSense * (rho - R));
     if (!(angle > 0 && angle < Math.PI)) return;
     const v = angularParameter(angle, angle <= QUARTER ? 0 : 1);
-    if (len(sub(point, at(v).point)) <= tolerance) return v;
+    if (dist(point, at(v).point) <= tolerance) return v;
   };
   return { at, profileParameter };
 }
@@ -97,7 +97,7 @@ function hermite(id: string, parameters: readonly number[], samples: readonly { 
   const controlPoints = [samples[0].point], knots = [0, 0, 0, 0];
   for (let i = 0; i + 1 < samples.length; i++) {
     const a = samples[i], b = samples[i + 1], reach = (parameters[i + 1] - parameters[i]) / 3;
-    controlPoints.push(add(a.point, scale(a.tangent, reach)), sub(b.point, scale(b.tangent, reach)));
+    controlPoints.push(addScaled(a.point, a.tangent, reach), subScaled(b.point, b.tangent, reach));
     if (i + 2 < samples.length) knots.push(parameters[i + 1], parameters[i + 1]);
   }
   controlPoints.push(samples[samples.length - 1].point);
@@ -111,10 +111,10 @@ function validateFit(edge: Curve, uv: Curve, surface: Surface, sample: (t: numbe
     const expected = sample(t), actual = edgeAt(t), binding = uvAt(t);
     const [u, v] = binding.point;
     if (!(u >= 0 && u <= 1 && u !== .5 && v >= 0 && v <= 1 && v !== .5)) return false;
-    const world = surfaceAt(u, v), tangent = add(scale(world.du, binding.derivative[0]), scale(world.dv, binding.derivative[1]));
-    return len(sub(actual.point, expected.point)) <= FIT_POSITION_LIMIT && len(sub(world.point, actual.point)) <= FIT_POSITION_LIMIT
-      && len(sub(tangent, actual.derivative)) <= FIT_TANGENT_LIMIT * len(expected.tangent)
-      && len(sub(actual.derivative, expected.tangent)) <= FIT_TANGENT_LIMIT * len(expected.tangent);
+    const world = surfaceAt(u, v), tangent = addScaled(scale(world.du, binding.derivative[0]), world.dv, binding.derivative[1]);
+    return dist(actual.point, expected.point) <= FIT_POSITION_LIMIT && dist(world.point, actual.point) <= FIT_POSITION_LIMIT
+      && dist(tangent, actual.derivative) <= FIT_TANGENT_LIMIT * len(expected.tangent)
+      && dist(actual.derivative, expected.tangent) <= FIT_TANGENT_LIMIT * len(expected.tangent);
   };
   for (let i = 0; i + 1 < parameters.length; i++) {
     const a = parameters[i], length = parameters[i + 1] - a;

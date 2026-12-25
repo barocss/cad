@@ -8,6 +8,7 @@ import { dot, sub } from '../core/vec3.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { Part, Tools } from './part-model.js';
 import { brepOf } from './part-runtime.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 /** This admission binds the cavity to one literal, unplaced, unmodified authored circle extrusion. */
 export function originalCylinderCaps(reference: string, part: Part, t: Tools): { stock: PrismaticSolid; center: Readonly<XY>; radius: number } | undefined {
@@ -147,7 +148,7 @@ function cylinderCapSupports(brep: Brep, original: Brep, center: Readonly<XY>, r
   lo: number, hi: number, z0: number, z1: number, id: string, opening?: string, openingSign: 1 | -1 = 1): boolean {
   const [outer, cavity] = brep.bodies[0].shells, inner = opening ? outer : cavity, roundoff = 128 * Number.EPSILON * Math.max(1, radius, ...center.map(Math.abs), Math.abs(lo), Math.abs(hi));
   const near = (a: number, b: number) => Math.abs(a - b) <= roundoff;
-  const loops = new Map(brep.loops.map(loop => [loop.id, loop])), uses = new Map(brep.coedges.map(use => [use.id, use])), edges = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const loops = indexById(brep.loops), uses = indexById(brep.coedges), edges = indexById(brep.edges);
   if (new Set(brep.faces.map(face => face.name)).size !== (opening ? 7 : 8)
     || brep.faces.filter(face => face.shell === outer).length !== (opening ? 7 : 4)
     || !opening && (outer === inner || brep.faces.filter(face => face.shell === inner).length !== 4)) return false;

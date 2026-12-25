@@ -6,6 +6,7 @@
 // Open segments (the wall removed there) are not swept; the section is instead grown past them, so
 // the eroded section runs through them.
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
+import { clamp, len2 } from '../core/vec3.js';
 
 const TAU = 2 * Math.PI;
 const at = (c: XY, r: number, a: number): XY => [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
@@ -66,7 +67,7 @@ function pointToSegDist(p: XY, g: LineOrArc): number {
   if (g.kind === 'line') {
     const dx = g.b[0] - g.a[0], dy = g.b[1] - g.a[1], l2 = dx * dx + dy * dy;
     if (l2 <= 1e-24) return Math.hypot(p[0] - g.a[0], p[1] - g.a[1]);
-    const u = Math.max(0, Math.min(1, ((p[0] - g.a[0]) * dx + (p[1] - g.a[1]) * dy) / l2));
+    const u = clamp(((p[0] - g.a[0]) * dx + (p[1] - g.a[1]) * dy) / l2, 0, 1);
     return Math.hypot(p[0] - (g.a[0] + u * dx), p[1] - (g.a[1] + u * dy));
   }
   const a = Math.atan2(p[1] - g.c[1], p[0] - g.c[0]);
@@ -322,7 +323,7 @@ function smoothJoint(prev: CurveSegment2, next: CurveSegment2): boolean {
 
 /** A line swept by a disc: two offset lines and two half circles, counter-clockwise. */
 function capsule(a: XY, b: XY, t: number, tag: string): CurveSegment2[] {
-  const d: XY = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(d[0], d[1]), n: XY = [-d[1] / l, d[0] / l], ang = Math.atan2(n[1], n[0]);
+  const d: XY = [b[0] - a[0], b[1] - a[1]], l = len2(d), n: XY = [-d[1] / l, d[0] / l], ang = Math.atan2(n[1], n[0]);
   const p = (q: XY, s: number): XY => [q[0] + n[0] * t * s, q[1] + n[1] * t * s];
   return [
     { kind: 'line', a: p(a, -1), b: p(b, -1), tag }, { kind: 'arc', c: b, r: t, t0: ang + Math.PI, sweep: Math.PI, tag },
@@ -478,7 +479,7 @@ export function erodeSection(
       if (open(g.tag)) {
         // Material lies left of every segment: grow the section rightwards past the open wall.
         if (g.kind === 'line') {
-          const d: XY = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l = Math.hypot(d[0], d[1]), m: XY = [d[1] / l * (2 * t + 1), -d[0] / l * (2 * t + 1)];
+          const d: XY = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l = len2(d), m: XY = [d[1] / l * (2 * t + 1), -d[0] / l * (2 * t + 1)];
           grown.push([{ kind: 'line', a: g.b, b: g.a, tag: g.tag }, { kind: 'line', a: g.a, b: [g.a[0] + m[0], g.a[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.a[0] + m[0], g.a[1] + m[1]], b: [g.b[0] + m[0], g.b[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.b[0] + m[0], g.b[1] + m[1]], b: g.b, tag: g.tag }]);
         } else if (allowOpenArc && g.kind === 'arc') {
           const arcRings = openArcGrowthRings(g, t);

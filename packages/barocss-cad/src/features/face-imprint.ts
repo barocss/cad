@@ -3,7 +3,7 @@
 // footprints without altering solid volume, while preserving persistent sub-face IDs, lineage,
 // and strict B-Rep manifold validity for FEA loads, thermal pads, decals, and two-tone appearances.
 import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain, validateCurve } from '../core/math.js';
-import { dot, len, sub } from '../core/vec3.js';
+import { dot, sub, dist, dotSub } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   BrepError,
@@ -912,8 +912,8 @@ function imprintTryPlaneInfo(face: BrepFace): ImprintPlaneInfo | null {
   const pMid = evaluateSurface(surf, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
   const p11 = evaluateSurface(surf, u1, v1);
   if (
-    Math.abs(dot(sub(pMid, p00), nPt)) > 1e-4 ||
-    Math.abs(dot(sub(p11, p00), nPt)) > 1e-4
+    Math.abs(dotSub(pMid, p00, nPt)) > 1e-4 ||
+    Math.abs(dotSub(p11, p00, nPt)) > 1e-4
   ) {
     return null;
   }
@@ -923,7 +923,7 @@ function imprintTryPlaneInfo(face: BrepFace): ImprintPlaneInfo | null {
 function imprintPlanesCoplanar(a: ImprintPlaneInfo, b: ImprintPlaneInfo, tol: number): boolean {
   const align = Math.abs(dot(a.normal, b.normal));
   if (align < 1 - 1e-4) return false;
-  const distPlane = Math.abs(dot(sub(b.origin, a.origin), a.normal));
+  const distPlane = Math.abs(dotSub(b.origin, a.origin, a.normal));
   return distPlane <= tol;
 }
 
@@ -1061,7 +1061,7 @@ export function imprintContactFootprint(
             };
             const [t0, t1] = curveDomain(ssiCurve);
             const ev = curveEvaluator(ssiCurve);
-            if (len(sub(ev(t1), ev(t0))) > contactTol || len(sub(ev(0.5 * (t0 + t1)), ev(t0))) > contactTol) {
+            if (dist(ev(t1), ev(t0)) > contactTol || dist(ev(0.5 * (t0 + t1)), ev(t0)) > contactTol) {
               extractedCurves.push(ssiCurve);
               added++;
             }

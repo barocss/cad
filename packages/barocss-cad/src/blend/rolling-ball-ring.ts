@@ -1,8 +1,7 @@
 // Rolling-ball ring fillet & curved-face chamfer solver (R10.2 / R10.5 / R10.5b).
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, addScaled, clamp } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath } from './rolling-contact-fit.js';
 import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
@@ -37,7 +36,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     return { ...side, sheet: { ...side.sheet, normalAt: point => quarterSweepContactAt(quarterContact, face.id, point)?.normal } };
   };
   const As = input.sideA.map(solveSide), Bs = input.sideB.map(solveSide);
-  const alpha = Math.acos(Math.max(-1, Math.min(1, dot(input.start.wA, input.start.wB))));
+  const alpha = Math.acos(clamp(dot(input.start.wA, input.start.wB), -1, 1));
   if (alpha > Math.PI - 1e-6) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
   const exactPath = quarterContact ? quarterSweepRimPath(quarterContact, input.loop) : undefined;
   if (quarterContact && !exactPath) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the complete quarter-Sweep contact path is not admitted`);
@@ -45,7 +44,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const chamferDistancesAt = (A: Sheet, B: Sheet, X: Point, seedA?: XY, seedB?: XY): [number, number] => {
     if (!chamfer || chamfer.angle === undefined) return [chamfer?.dA ?? r, chamfer?.dB ?? r];
     const nAX = normalOn(A, ...invertOn(A, X, seedA)), nBX = normalOn(B, ...invertOn(B, X, seedB));
-    const localAlpha = Math.acos(Math.max(-1, Math.min(1, -dot(nAX, nBX))));
+    const localAlpha = Math.acos(clamp(-dot(nAX, nBX), -1, 1));
     const theta = chamfer.angle * Math.PI / 180;
     if (!(localAlpha + theta < Math.PI - 1e-6)) {
       throw new BrepError(
@@ -103,7 +102,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       : sectionOf(st, sigma, sigma, rAt(x), g, undefined, undefined, shaped && sA && sB ? shapeAt(shaped, st, sA, sB, rAt(x)) : undefined);
   const solveAt = (x: number, prev: { st: Station; a: number; b: number } | undefined, check: Check) => {
     const { X, t } = at(x);
-    const gA = prev ? prev.st.pA : add(X, scale(input.start.wA, backA)), gB = prev ? prev.st.pB : add(X, scale(input.start.wB, backB));
+    const gA = prev ? prev.st.pA : addScaled(X, input.start.wA, backA), gB = prev ? prev.st.pB : addScaled(X, input.start.wB, backB);
     if (!chamfer) return stationOn(As, Bs, prev ? [prev.a, prev.b] : [0, 0], sigma, rAt(x), X, t, gA, gB, prev?.st.uvA, prev?.st.uvB, scaleMM, check);
     const last: [number, number] = prev ? [prev.a, prev.b] : [0, 0];
     for (let i = 0; i < As.length; i++) for (let j = 0; j < Bs.length; j++) {
@@ -148,7 +147,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       const nA = normalOn(As[aIdx].sheet, st.uvA[0], st.uvA[1]);
       const nB = normalOn(Bs[bIdx].sheet, st.uvB[0], st.uvB[1]);
       if (len(cross(nA, nB)) < 0.05) return true;
-      const dA = len(sub(st.pA, st.X)), dB = len(sub(st.pB, st.X));
+      const dA = dist(st.pA, st.X), dB = dist(st.pB, st.X);
       return Math.min(dA, dB) < Math.max(0.05 * rx, 0.02);
     };
     const solveSeedAt = (x: number) => {
@@ -164,13 +163,13 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
           const nB = normalOn(B.sheet, uvB0[0], uvB0[1]);
           const sinA = len(cross(nA, nB));
           if (sinA < 0.05) continue;
-          const localAlpha = Math.acos(Math.max(-1, Math.min(1, -dot(nA, nB))));
+          const localAlpha = Math.acos(clamp(-dot(nA, nB), -1, 1));
           const localBack = rx / Math.max(1e-3, Math.tan(localAlpha / 2));
           const dirA0 = unit(cross(nA, t));
           const dirB0 = unit(cross(nB, t));
           for (const sa of [1, -1]) for (const sb of [1, -1]) {
-            const gA = add(X, scale(dirA0, sa * localBack));
-            const gB = add(X, scale(dirB0, sb * localBack));
+            const gA = addScaled(X, dirA0, sa * localBack);
+            const gB = addScaled(X, dirB0, sb * localBack);
             const st = solvePair(A.sheet, B.sheet, x, X, t, invertOn(A.sheet, gA, uvA0), invertOn(B.sheet, gB, uvB0));
             if (st && contactOk(A, st.uvA, st.pA, beside(x)) && contactOk(B, st.uvB, st.pB, beside(x))) {
               return { st, a, b };
@@ -180,10 +179,10 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       }
       return null;
     };
-    let jMid = Math.max(1, Math.min(N0 - 1, Math.floor(N0 / 4)));
+    let jMid = clamp(Math.floor(N0 / 4), 1, N0 - 1);
     let midGot: { st: Station; a: number; b: number } | null = null;
     for (const candJ of [Math.floor(N0 / 4), Math.floor(N0 / 2) - 1, Math.floor((3 * N0) / 4), Math.floor(N0 / 2)]) {
-      const clampedJ = Math.max(1, Math.min(N0 - 1, candJ));
+      const clampedJ = clamp(candJ, 1, N0 - 1);
       const xCand = L * clampedJ / N0;
       midGot = solveSeedAt(xCand);
       for (let k = 0; !midGot && k < 3 && growSides(body, As, Bs, { a: 0, b: 0 }, !closed, scaleMM); k++) {
@@ -380,10 +379,10 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     if (chamfer) {
       sols.forEach((st, j) => {
         const [dA, dB] = chamferDistancesAt(sheetsOf[j][0], sheetsOf[j][1], st.X, st.uvA, st.uvB);
-        ball = Math.max(ball, Math.abs(len(sub(st.pA, st.X)) - dA), Math.abs(len(sub(st.pB, st.X)) - dB));
+        ball = Math.max(ball, Math.abs(dist(st.pA, st.X) - dA), Math.abs(dist(st.pB, st.X) - dB));
       });
     } else {
-      sols.forEach((st, j) => { ball = Math.max(ball, Math.abs(len(sub(st.c, st.pA)) - radiusOf[j]), Math.abs(len(sub(st.c, st.pB)) - radiusOf[j])); });
+      sols.forEach((st, j) => { ball = Math.max(ball, Math.abs(dist(st.c, st.pA) - radiusOf[j]), Math.abs(dist(st.c, st.pB) - radiusOf[j])); });
     }
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)

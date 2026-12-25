@@ -1,8 +1,8 @@
-import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
+import { surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { insertCurveKnot } from '../curves/curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance } from '../curves/curve-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
+import { admitNurbsSurface, knotSpanSamples as samples, requireCurveValue, requireExactRecord, safeMidpoint as midpoint, snapshotNurbsData, surfaceSourceLiteral } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
@@ -40,28 +40,7 @@ const LABEL = 'Surface knot insertion';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
 const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 4096, 8);
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
-const id = (input: unknown): string => requireAsciiId48(input, LABEL);
-function admit(input: unknown): Surface {
-  const data = record(input, ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
-  check(data.kind === 'surface', 'original Surface required'); id(data.id);
-  check(typeof data.degreeU === 'number' && Number.isInteger(data.degreeU) && data.degreeU >= 1 && data.degreeU <= 3 && typeof data.degreeV === 'number' && Number.isInteger(data.degreeV) && data.degreeV >= 1 && data.degreeV <= 3, 'original U/V degree1..3 required');
-  const surface = data as unknown as Surface; validateSurface(surface);
-  check(surface.controlPoints.every(row => row.every(p => p.every(n => Math.abs(n) <= 10000))), 'original XYZ coordinates within±10000mm required');
-  return surface;
-}
-
-function midpoint(a: number, b: number): number {
-  const delta = b - a;
-  return Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
-}
-function samples(knots: number[], domain: [number, number]): number[] {
-  const breaks = [...new Set(knots)].filter(k => k >= domain[0] && k <= domain[1]), values = new Set(breaks);
-  for (let i = 0; i + 1 < breaks.length; i++) {
-    const mid = midpoint(breaks[i], breaks[i + 1]);
-    if (mid > breaks[i] && mid < breaks[i + 1]) values.add(mid);
-  }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
+const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
 function guardKnots(surface: Surface): { u: number[]; v: number[] } {
   const domain = surfaceDomain(surface);
   const guards = (knots: number[], degree: number, d: [number, number]) => [...new Set(knots)].filter(k => k > d[0] && k < d[1] && knots.filter(x => x === k).length >= degree);
@@ -106,8 +85,7 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
     };
     admit(candidate);
     check(sameData(surfaceDomain(candidate), domain), 'original U/V domain bits must remain');
-    const decimal = (n: number) => curveDecimal(n, LABEL), list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';
-    const source = '@model ' + candidate.id + ' { version:0; length-unit:mm; @surface #' + candidate.id + ' { type:nurbs; degree-u:' + decimal(candidate.degreeU) + '; degree-v:' + decimal(candidate.degreeV) + '; knots-u:' + list(candidate.knotsU) + '; knots-v:' + list(candidate.knotsV) + '; control-points:[' + candidate.controlPoints.map(row => '[' + row.map(list).join(',') + ']').join(',') + ']; weights:[' + candidate.weights.map(list).join(',') + ']; } }\n';
+    const source = '@model ' + candidate.id + ' { version:0; length-unit:mm; ' + surfaceSourceLiteral(candidate, LABEL) + ' }\n';
     check(source.length <= 262144, 'generated source exceeds compiler bound');
     const compiled = compileCadModel(source, { sourceVersion: 0 });
     check(compiled.ok, 'actual refined source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')));

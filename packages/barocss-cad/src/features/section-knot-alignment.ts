@@ -7,6 +7,7 @@ import { adopt } from '../intersect/own-plane-cylinder-intersection-internal.js'
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Model } from '../types.js';
 import { same } from '../core/structural-equality.js';
+import { hasExactOwnFields, isOwnRecord, ownSnapshot } from '../core/own-data.js';
 import { KernelError } from '../core/barocss-error.js';
 
 export const SectionKnotAlignmentDiagnosticCode = Object.freeze({
@@ -63,39 +64,19 @@ function native<T>(action: () => T, detail: string): T {
   try { return action(); } catch (cause) { throw new SectionKnotAlignmentError(CODE.NATIVE, detail, cause); }
 }
 function snapshot(input: unknown, code: SectionKnotAlignmentDiagnosticCode): unknown {
-  let remaining = 1048576; const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 64, code, 'Own value or depth limit exceeded');
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') { check(Number.isFinite(value), code, 'Finite own numbers are required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 262144, code, 'Own source string limit exceeded'); return value; }
-    check(typeof value === 'object' && !ancestors.has(value), code, 'Acyclic plain own data is required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, code, 'Plain own-data prototypes are required');
-    check(keys.length <= (array ? 8193 : 64), code, 'Own field limit exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key]
-      && (array && key === 'length' || descriptors[key].enumerable === true)), code, 'Getter, symbol, or hidden fields are refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 8192 && keys.length === length + 1, code, 'Dense bounded own arrays are required');
-      result = Array.from({ length }, (_, index) => {
-        check(Object.hasOwn(descriptors, String(index)), code, 'Sparse or extra own array fields are refused'); return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else result = Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    ancestors.delete(value); return result;
-  };
-  try { return copy(input, 0); } catch (cause) {
-    if (cause instanceof SectionKnotAlignmentError) throw cause;
-    throw new SectionKnotAlignmentError(code, 'Own-data snapshot failed', cause);
-  }
+  return ownSnapshot(input, false, {
+    input: code,
+    owned: code,
+    budget: code,
+    fail: (c, detail) => { throw new SectionKnotAlignmentError(c, detail); },
+    wrap: (c, detail, cause) => { throw new SectionKnotAlignmentError(c, detail, cause); },
+    isRefusal: e => e instanceof SectionKnotAlignmentError,
+  });
 }
 function record(value: unknown, fields: string[], code: SectionKnotAlignmentDiagnosticCode = CODE.INPUT): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), code, 'An own record is required');
-  const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'Exact own fields are required'); return data;
+  check(isOwnRecord(value), code, 'An own record is required');
+  check(hasExactOwnFields(value, fields), code, 'Exact own fields are required');
+  return value;
 }
 function id(value: unknown, maximum = 48): string {
   check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'A bounded ASCII identifier is required'); return value;

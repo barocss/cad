@@ -1,5 +1,6 @@
 import { preflightExtrusion } from './extrusion-validation.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { add } from './vec3.js';
 
 export interface ExtrusionOptions { id: string; vector: Point }
 
@@ -15,7 +16,7 @@ export function extrudeCurve(curve: Curve, options: ExtrusionOptions): Surface {
     knotsU: [...curve.knots], knotsV: [0, 0, 1, 1],
     controlPoints: curve.controlPoints.map((point): Point[] => [
       [point[0], point[1], point[2]],
-      [point[0] + vector[0], point[1] + vector[1], point[2] + vector[2]],
+      add(point, vector),
     ]),
     weights: curve.weights.map((weight) => [weight, weight]),
   };

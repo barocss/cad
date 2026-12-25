@@ -21,7 +21,7 @@ export interface OrthonormalBasis3 {
   readonly n: Vec3;
 }
 
-type V = readonly number[];
+type V = ArrayLike<number>;
 
 // ---------------------------------------------------------------------------
 // Core B-rep Vector Helpers (preserved verbatim for existing B-rep callers)
@@ -42,8 +42,28 @@ export const unit = (a: V): Point => {
   const l = len(a) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
+/** −a. */
+export const neg = (a: V): Point => [-a[0], -a[1], -a[2]];
+/** unit(a − b) without intermediate array allocation. */
+export const dir3 = (a: V, b: V): Point => {
+  const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  const l = Math.hypot(dx, dy, dz) || 1;
+  return [dx / l, dy / l, dz / l];
+};
 /** |a − b|. */
 export const dist = (a: V, b: V): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+/** a + b * k without intermediate array allocation. */
+export const addScaled = (a: V, b: V, k: number): Point => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+/** a − b * k without intermediate array allocation. */
+export const subScaled = (a: V, b: V, k: number): Point => [a[0] - b[0] * k, a[1] - b[1] * k, a[2] - b[2] * k];
+/** (a − b) · c without intermediate array allocation. */
+export const dotSub = (a: V, b: V, c: V): number => (a[0] - b[0]) * c[0] + (a[1] - b[1]) * c[1] + (a[2] - b[2]) * c[2];
+/** (b − a) × (c − a) without intermediate array allocations. */
+export const triCross = (a: V, b: V, c: V): Point => {
+  const bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
+  const cx = c[0] - a[0], cy = c[1] - a[1], cz = c[2] - a[2];
+  return [by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx];
+};
 export const lerp = (a: V, b: V, t: number): Point => [
   a[0] + (b[0] - a[0]) * t,
   a[1] + (b[1] - a[1]) * t,
@@ -330,9 +350,38 @@ export const midpoint3 = (a: V, b: V): Point => [
 
 export const samePoint3 = (a: V, b: V, tol: number): boolean => dist(a, b) <= tol;
 
-export const dot2 = (a: Vec2, b: Vec2): number => a[0] * b[0] + a[1] * b[1];
-export const cross2 = (a: Vec2, b: Vec2): number => a[0] * b[1] - a[1] * b[0];
-export const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+export const dot2 = (a: V, b: V): number => a[0] * b[0] + a[1] * b[1];
+export const cross2 = (a: V, b: V): number => a[0] * b[1] - a[1] * b[0];
+export const dist2 = (a: V, b: V): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+export const add2 = (a: V, b: V): [number, number] => [a[0] + b[0], a[1] + b[1]];
+export const sub2 = (a: V, b: V): [number, number] => [a[0] - b[0], a[1] - b[1]];
+export const len2 = (a: V): number => Math.hypot(a[0], a[1]);
+export const unit2 = (a: V): [number, number] => {
+  const l = Math.hypot(a[0], a[1]) || 1;
+  return [a[0] / l, a[1] / l];
+};
+
+/** Wrap angle (radians) into `(-π, π]`. */
+export function wrapPi(angle: number): number {
+  let a = angle;
+  while (a <= -Math.PI) a += 2 * Math.PI;
+  while (a > Math.PI) a -= 2 * Math.PI;
+  return a;
+}
+
+/** Right-handed orthonormal basis `[e1, e2, n]` with exact cardinal fast paths for axis-aligned pulls. */
+export function cardinalOrthonormalBasis(d: V): readonly [Point, Point, Point] {
+  const n = unit(d);
+  if (Math.abs(n[2] - 1) <= 1e-12) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  if (Math.abs(n[2] + 1) <= 1e-12) return [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+  if (Math.abs(n[0] - 1) <= 1e-12) return [[0, 1, 0], [0, 0, 1], [1, 0, 0]];
+  if (Math.abs(n[0] + 1) <= 1e-12) return [[0, 1, 0], [0, 0, -1], [-1, 0, 0]];
+  if (Math.abs(n[1] - 1) <= 1e-12) return [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+  if (Math.abs(n[1] + 1) <= 1e-12) return [[0, 0, 1], [-1, 0, 0], [0, -1, 0]];
+  const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const e1 = unit(cross(ref, n));
+  return [e1, cross(n, e1), n];
+}
 
 /** Origin-shifted shoelace signed area of a 2D polygon (`> 0` CCW, `< 0` CW). */
 export function signedArea2D(pts: readonly Vec2[]): number {

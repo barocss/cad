@@ -1,3 +1,4 @@
+import { dist, clamp, len, lerp } from '../core/vec3.js';
 // #1534 / #1663: Hinge Cable Length, Unused Length, Independent Rounded Guide Bend Radius,
 // Tube Clearance/Contact Witness & Fail-Closed Qualification Across Intermediate Poses.
 
@@ -149,7 +150,7 @@ function isFiniteVec3(v: unknown): v is CableVec3 {
 }
 
 function rotatePointAroundAxis(p: CableVec3, origin: CableVec3, axis: CableVec3, angleRad: number): CableVec3 {
-  const aLen = Math.hypot(axis[0], axis[1], axis[2]);
+  const aLen = len(axis);
   const ux = axis[0] / aLen, uy = axis[1] / aLen, uz = axis[2] / aLen;
   const vx = p[0] - origin[0], vy = p[1] - origin[1], vz = p[2] - origin[2];
   const c = Math.cos(angleRad), s = Math.sin(angleRad);
@@ -167,16 +168,16 @@ function rotatePointAroundAxis(p: CableVec3, origin: CableVec3, axis: CableVec3,
 function pointToSegmentDist(p: CableVec3, a: CableVec3, b: CableVec3): number {
   const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
   const len2 = abx * abx + aby * aby + abz * abz;
-  if (len2 < 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1], p[2] - a[2]);
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / len2));
+  if (len2 < 1e-12) return dist(p, a);
+  const t = clamp(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / len2, 0, 1);
   return Math.hypot(p[0] - (a[0] + t * abx), p[1] - (a[1] + t * aby), p[2] - (a[2] + t * abz));
 }
 
 function clampToBox(p: CableVec3, min: CableVec3, max: CableVec3): CableVec3 {
   return [
-    Math.max(min[0], Math.min(max[0], p[0])),
-    Math.max(min[1], Math.min(max[1], p[1])),
-    Math.max(min[2], Math.min(max[2], p[2])),
+    clamp(p[0], min[0], max[0]),
+    clamp(p[1], min[1], max[1]),
+    clamp(p[2], min[2], max[2]),
   ];
 }
 
@@ -190,10 +191,10 @@ export function segmentToBoxWitness(
 ): { readonly distanceMM: number; readonly cablePointMM: CableVec3; readonly obstaclePointMM: CableVec3 } {
   // Check exact endpoints, slab-crossing candidate t values, and golden-section refinement on the convex f(t) = dist(seg(t), box)^2.
   const evalAt = (t: number) => {
-    const ct = Math.max(0, Math.min(1, t));
-    const cp: CableVec3 = [a[0] + (b[0] - a[0]) * ct, a[1] + (b[1] - a[1]) * ct, a[2] + (b[2] - a[2]) * ct];
+    const ct = clamp(t, 0, 1);
+    const cp: CableVec3 = lerp(a, b, ct);
     const op = clampToBox(cp, box.minMM, box.maxMM);
-    const d = Math.hypot(cp[0] - op[0], cp[1] - op[1], cp[2] - op[2]);
+    const d = dist(cp, op);
     return { t: ct, d, cp, op };
   };
 
@@ -316,7 +317,7 @@ export function qualifyHingeCableAcrossPoses(
   assertFiniteVec3(spec.fixedAnchorMM, 'fixedAnchorMM');
   assertFiniteVec3(spec.movingAnchorAtZeroMM, 'movingAnchorAtZeroMM');
   if (spec.pinchPointMM !== undefined) assertFiniteVec3(spec.pinchPointMM, 'pinchPointMM');
-  if (!(Math.hypot(spec.hingeAxis[0], spec.hingeAxis[1], spec.hingeAxis[2]) > 1e-12)) {
+  if (!(len(spec.hingeAxis) > 1e-12)) {
     throw new RangeError('hinge-cable-check: hingeAxis must be a nonzero vector.');
   }
   if (!Number.isFinite(spec.cableLengthMM) || !(spec.cableLengthMM > 0)) {
@@ -396,7 +397,7 @@ export function qualifyHingeCableRoute(spec: HingeCableRouteSpec): HingeCableRou
   if (!spec.movingAnchorAtZero || !spec.movingAnchorAtZero.occurrenceId || !spec.movingAnchorAtZero.anchorId || !isFiniteVec3(spec.movingAnchorAtZero.pointMM)) {
     failReasons.push('Missing or invalid moving anchor ownership.');
   }
-  if (!isFiniteVec3(spec.hingeOriginMM) || !isFiniteVec3(spec.hingeAxis) || !(Math.hypot(spec.hingeAxis[0], spec.hingeAxis[1], spec.hingeAxis[2]) > 1e-12)) {
+  if (!isFiniteVec3(spec.hingeOriginMM) || !isFiniteVec3(spec.hingeAxis) || !(len(spec.hingeAxis) > 1e-12)) {
     failReasons.push('Invalid hinge origin or zero hinge axis.');
   }
   if (!Number.isInteger(spec.sampleCount) || spec.sampleCount < 2 || spec.sampleCount > MAX_POSE_SAMPLES) {

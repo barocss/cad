@@ -2,6 +2,7 @@ import { BrepError } from './brep-core.js';
 import { turn, type Triangle } from './brep-planar-boundary.js';
 import type { NativeMeshPreparationGuard } from './tessellate-edges.js';
 import type { XY } from '../types.js';
+import { clamp } from '../core/vec3.js';
 
 
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
@@ -193,7 +194,7 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
       orderDirty = false;
     };
 
-    const gRes = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(pts.length))));
+    const gRes = clamp(Math.ceil(Math.sqrt(pts.length)), 1, 256);
     const gCell = Math.max(x1 - x0, y1 - y0, 1e-300) / gRes;
     const gNx = Math.floor((x1 - x0) / gCell) + 1;
     const gNy = Math.floor((y1 - y0) / gCell) + 1;

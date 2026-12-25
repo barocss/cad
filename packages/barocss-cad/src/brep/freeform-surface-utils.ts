@@ -3,10 +3,10 @@
 // Layer 2 (brep): imports only from core, numeric-policy, nurbs, intersect, and brep siblings.
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import {
-  curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
+  averagedKnots, curveDomain, curveEvaluator, evalBsplineBasisRow, evaluateCurve, evaluateSurface,
   surfaceD1Into, surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, solveFlatLinear, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, solveFlatLinear, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg } from '../core/vec3.js';
 import { booleanTolerancesFromBase, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { closestPointOnSurface } from '../nurbs/surfaces/surface-closest.js';
@@ -37,6 +37,7 @@ function reverseCopy<T>(arr: readonly T[]): T[] {
 }
 import { circleOf } from './brep-tessellate.js';
 import { curveFaceRegions, intersectSegments, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segAt as segAtAny, segDistance, segReverse, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type { P3, XY, GFace, Surf, Plane, Cylinder, Nurbs, Curve3 };
 
@@ -57,7 +58,7 @@ function ternaryMin(f: (x: number) => number, lo: number, hi: number, iters = 16
 /** Find closest parameter `t` and 3D distance from `pt` to `curve`. */
 export function closestPointOnCurve(curve: Curve, pt: P3, samples = 16): { t: number; point: P3; dist: number } {
   const [t0, t1] = curveDomain(curve), at = curveEvaluator(curve);
-  const dAt = (t: number) => len(sub(at(t), pt));
+  const dAt = (t: number) => dist(at(t), pt);
   let bestT = t0, bestD = Infinity;
   for (let i = 0; i <= samples; i++) {
     const t = t0 + ((t1 - t0) * i) / samples, d = dAt(t);
@@ -66,7 +67,7 @@ export function closestPointOnCurve(curve: Curve, pt: P3, samples = 16): { t: nu
   const dt = (t1 - t0) / samples;
   const t = ternaryMin(dAt, Math.max(t0, bestT - dt), Math.min(t1, bestT + dt), 16);
   const point = at(t);
-  return { t, point, dist: len(sub(point, pt)) };
+  return { t, point, dist: dist(point, pt) };
 }
 
 /** Partition sheet faces into edge-connected open shells for strict B-rep validity. */
@@ -128,7 +129,7 @@ export function normalizedChordParams(points: readonly Point[]): number[] {
   if (n <= 1) return [0];
   const cum = new Array<number>(n);
   cum[0] = 0;
-  for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + len(sub(points[i], points[i - 1]));
+  for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + dist(points[i], points[i - 1]);
   const total = cum[n - 1];
   if (total <= 1e-12) return points.map((_, i) => i / (n - 1));
   return cum.map(c => c / total);
@@ -263,7 +264,7 @@ export function surfaceFrameAt(
     cr = cross(dIn.su, dIn.sv);
   }
   const n = len(cr) > 1e-14 ? unit(cr) : ([0, 0, 1] as Point);
-  return { point, su, sv, suu, suv, svv, normal: sense === 'reversed' ? scale(n, -1) : n };
+  return { point, su, sv, suu, suv, svv, normal: sense === 'reversed' ? neg(n) : n };
 }
 
 /** Unit tangent along a NURBS curve at parameter `t`. */
@@ -285,7 +286,7 @@ export function curveLength(curve: Curve, samples = 32): number {
   let prev = at(t0);
   for (let i = 1; i <= samples; i++) {
     const cur = at(t0 + ((t1 - t0) * i) / samples);
-    total += len(sub(cur, prev));
+    total += dist(cur, prev);
     prev = cur;
   }
   return total;
@@ -347,7 +348,7 @@ export function fitClampedCurve(
 ): Curve {
   if (points.length <= 2) return lineCurve(id, points[0], points[points.length - 1]);
   const us = params ? [...params] : normalizedChordParams(points);
-  const maxPoles = Math.min(64, Math.max(4, targetPoleCount ?? Math.min(24, points.length)));
+  const maxPoles = clamp(targetPoleCount ?? Math.min(24, points.length), 4, 64);
   const count = Math.min(maxPoles, points.length);
   const degree = Math.min(3, count - 1);
   const knots = clampedUniformKnots(count, degree, 0, 1);
@@ -402,7 +403,7 @@ export function fitClampedCurve(
       const kv = sum / degree;
       const minK = lsKnots[degree + j - 1] + 1e-12;
       const maxK = 1 - (nInternal - j + 1) * 1e-12;
-      lsKnots[degree + j] = Math.max(minK, Math.min(maxK, kv));
+      lsKnots[degree + j] = clamp(kv, minK, maxK);
     }
   }
   for (let i = count; i < lsKnots.length; i++) lsKnots[i] = 1;
@@ -438,7 +439,7 @@ export function fitCompanionCurveInRationalBasis(
 /** Create an exact 3D plane CurveSegment / Surface bilinear descriptor covering [u0,u1] x [v0,v1]. */
 export function buildPlaneSurface(id: string, o: Point, e1: Point, e2: Point, u0: number, u1: number, v0: number, v1: number): { surface: Surface; analytic: AnalyticSurfaceDescriptor } {
   const n = unit(cross(e1, e2));
-  const at = (u: number, v: number): Point => add(o, add(scale(e1, u), scale(e2, v)));
+  const at = (u: number, v: number): Point => add(o, addScaled(scale(e1, u), e2, v));
   const surface: Surface = {
     kind: 'surface',
     id,
@@ -515,14 +516,14 @@ export function fitBestPlane(points: readonly Point[]): { origin: Point; normal:
   let normal = eigs[0].vec;
   if (newellLen > 1e-12) {
     const nn = unit([nx, ny, nz]);
-    if (dot(nn, normal) < 0) normal = scale(normal, -1);
+    if (dot(nn, normal) < 0) normal = neg(normal);
   }
   let e1 = eigs[2].vec;
-  e1 = unit(sub(e1, scale(normal, dot(e1, normal))));
+  e1 = unit(subScaled(e1, normal, dot(e1, normal)));
   if (len(e1) <= 1e-12) e1 = canonicalFrame(normal).e1;
   const e2 = unit(cross(normal, e1));
   let maxDeviation = 0;
-  for (const p of points) maxDeviation = Math.max(maxDeviation, Math.abs(dot(sub(p, origin), normal)));
+  for (const p of points) maxDeviation = Math.max(maxDeviation, Math.abs(dotSub(p, origin, normal)));
   return { origin, normal, e1, e2, maxDeviation };
 }
 
@@ -540,7 +541,7 @@ export function curve3FromBrepCurve(c: Curve, forward: boolean): Curve3 {
   const total = k.spans.reduce((s, x) => s + x.phi, 0);
   const n = scale(cross(k.e1, k.e2), k.sign);
   const from = forward ? p : q;
-  return { kind: 'arc', c: k.c, n: forward ? n : scale(n, -1), r: k.r, u: unit(sub(from, k.c)), sweep: total };
+  return { kind: 'arc', c: k.c, n: forward ? n : neg(n), r: k.r, u: dir3(from, k.c), sweep: total };
 }
 
 export function curve3Start(k: Curve3): P3 {
@@ -550,7 +551,7 @@ export function curve3End(k: Curve3): P3 {
   return k.kind === 'line' ? k.q : k.kind === 'arc' ? arcAt(k, k.sweep) : k.at(k.t1);
 }
 export function curve3Point(k: Curve3, u: number): P3 {
-  return k.kind === 'line' ? add(k.p, scale(sub(k.q, k.p), u)) : k.kind === 'arc' ? arcAt(k, k.sweep * u) : paramAt(k, u);
+  return k.kind === 'line' ? addScaled(k.p, sub(k.q, k.p), u) : k.kind === 'arc' ? arcAt(k, k.sweep * u) : paramAt(k, u);
 }
 
 /** Convert a 3D curve piece to a 2D segment in `face`'s parameter domain. */
@@ -558,7 +559,7 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
   const tOpt = tag === undefined ? {} : { tag };
   const s = face.surf;
   if (s.kind === 'nurbs') {
-    const at3 = k.kind === 'param' ? k.at : k.kind === 'line' ? (u: number) => add(k.p, scale(sub(k.q, k.p), u)) : (u: number) => arcAt(k, u);
+    const at3 = k.kind === 'param' ? k.at : k.kind === 'line' ? (u: number) => addScaled(k.p, sub(k.q, k.p), u) : (u: number) => arcAt(k, u);
     if (k.kind === 'param' && k.src) curveSrcMap.set(at3, k.src);
     const t0 = k.kind === 'param' ? k.t0 : 0;
     const t1 = k.kind === 'param' ? k.t1 : k.kind === 'line' ? 1 : k.sweep;
@@ -566,7 +567,7 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
     const hint = { p: nurbsParam(s, at3((t0 + t1) * 0.5)) };
     const g = (x: number): XY => {
       const P = at3(x);
-      const q = s.poles.find(o => len(sub(P, o.point)) <= 1e-9 * (s.size + 1));
+      const q = s.poles.find(o => dist(P, o.point) <= 1e-9 * (s.size + 1));
       if (!q) return to2(face, P, hint);
       const toward = Math.abs(x - t0) < Math.abs(x - t1) ? 1 : -1;
       const n1 = to2(face, at3(x + toward * 1e-3 * span), hint);
@@ -614,8 +615,8 @@ export function projectCurve3CutsToGFace(face: GFace, k: Curve3, tol: number): C
   const span = t1 - t0;
   if (!(Math.abs(span) > 1e-12)) return [];
 
-  const faceScale = Math.max(1, len(sub(face.max, face.min)));
-  const innerTol = Math.max(1e-8 * faceScale, Math.min(tol * 0.05, 1e-6 * faceScale));
+  const faceScale = Math.max(1, dist(face.max, face.min));
+  const innerTol = clamp(1e-6 * faceScale, 1e-8 * faceScale, tol * 0.05);
   const isIn = (t: number): boolean => locateInRegion(f(t), face.region, innerTol) === 'in';
 
   const N = 96;
@@ -663,7 +664,7 @@ export function projectCurve3CutsToGFace(face: GFace, k: Curve3, tol: number): C
       const surfTol = Math.max(tol * 2, 1e-5 * faceScale);
       for (let s = 0; s <= 8; s++) {
         const t = a + ((b - a) * s) / 8;
-        if (len(sub(seg.src(t), to3(face, f(t)))) > surfTol) {
+        if (dist(seg.src(t), to3(face, f(t))) > surfTol) {
           keepSrc = false;
           break;
         }
@@ -691,8 +692,8 @@ export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3
     if (g.kind === 'line') return { kind: 'line', p: to3(face, g.a), q: to3(face, g.b) };
     if (g.kind === 'arc') {
       const c = to3(face, g.c);
-      const u = unit(add(scale(s.e1, Math.cos(g.t0)), scale(s.e2, Math.sin(g.t0))));
-      return { kind: 'arc', c, n: g.sweep > 0 ? s.n : scale(s.n, -1), r: g.r, u, sweep: Math.abs(g.sweep) };
+      const u = unit(addScaled(scale(s.e1, Math.cos(g.t0)), s.e2, Math.sin(g.t0)));
+      return { kind: 'arc', c, n: g.sweep > 0 ? s.n : neg(s.n), r: g.r, u, sweep: Math.abs(g.sweep) };
     }
     const src = g.src ? curveSrcMap.get(g.src) : undefined;
     return src
@@ -703,10 +704,10 @@ export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3
     const ax = g.a[0], ay = g.a[1], bx = g.b[0], by = g.b[1];
     const th0 = ax / (s.s * s.r);
     if (Math.abs(bx - ax) < 1e-12 * Math.max(1, s.r)) return { kind: 'line', p: to3(face, g.a), q: to3(face, g.b) };
-    const uVec = unit(add(scale(s.e1, Math.cos(th0)), scale(s.e2, Math.sin(th0))));
+    const uVec = unit(addScaled(scale(s.e1, Math.cos(th0)), s.e2, Math.sin(th0)));
     const dTh = (bx - ax) / (s.s * s.r);
     if (Math.abs(by - ay) < 1e-12 * Math.max(1, s.r)) {
-      return { kind: 'arc', c: add(s.c, scale(s.a, ay)), n: dTh > 0 ? s.a : scale(s.a, -1), r: s.r, u: uVec, sweep: Math.abs(dTh) };
+      return { kind: 'arc', c: addScaled(s.c, s.a, ay), n: dTh > 0 ? s.a : neg(s.a), r: s.r, u: uVec, sweep: Math.abs(dTh) };
     }
     return { kind: 'param', at: u => to3(face, [ax + (bx - ax) * u, ay + (by - ay) * u]), t0: 0, t1: 1, exact: true };
   }
@@ -715,9 +716,9 @@ export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3
 
 /** Convert all faces of a `Brep` into `GFace`s (`solid` flag stores tool index 0|1 or tag). */
 export function brepToGFaces(brep: Brep, toolTag: number, tol: number): { face: GFace; brepFace: BrepFace; tool: number }[] {
-  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
-  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgesById = indexById(brep.edges);
+  const loopsById = indexById(brep.loops);
+  const coedgesById = indexById(brep.coedges);
   const out: { face: GFace; brepFace: BrepFace; tool: number }[] = [];
 
   for (const bf of brep.faces) {
@@ -869,7 +870,7 @@ function gfacePatch(f: GFace, tol: number): Patch {
   const loV = Math.min(vA, vB), hiV = Math.max(vA, vB);
   return {
     box: [[loU, loV], [hiU, hiV]],
-    at: p => to3(f, [Math.max(loU, Math.min(hiU, p[0])), Math.max(loV, Math.min(hiV, p[1]))]),
+    at: p => to3(f, [clamp(p[0], loU, hiU), clamp(p[1], loV, hiV)]),
   };
 }
 
@@ -879,16 +880,16 @@ function intervalsOnGFace(f: GFace, k: ParamCarrier, tol: number): [number, numb
   const lo = k.kind === 'circle' ? k.lo : k.lo;
   const hi = k.kind === 'circle' ? k.lo + TWO_PI : k.hi;
   const at3 = k.kind === 'line'
-    ? (t: number): P3 => add(k.p, scale(k.d, t))
+    ? (t: number): P3 => addScaled(k.p, k.d, t)
     : k.kind === 'circle'
-      ? (t: number): P3 => add(k.c, add(scale(k.e1, k.r * Math.cos(t)), scale(cross(k.n, k.e1), k.r * Math.sin(t))))
+      ? (t: number): P3 => add(k.c, addScaled(scale(k.e1, k.r * Math.cos(t)), cross(k.n, k.e1), k.r * Math.sin(t)))
       : k.at;
   let seg2: CurveSegment2;
   if (s.kind === 'plane' && k.kind === 'line') {
     seg2 = { kind: 'line', a: to2(f, at3(lo)), b: to2(f, at3(hi)) };
   } else if (s.kind === 'plane' && k.kind === 'circle') {
     const c = to2(f, k.c);
-    const a = to2(f, add(k.c, scale(k.e1, k.r)));
+    const a = to2(f, addScaled(k.c, k.e1, k.r));
     const t0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
     seg2 = { kind: 'arc', c, r: k.r, t0, sweep: dot(k.n, s.n) > 0 ? TWO_PI : -TWO_PI };
   } else {
@@ -964,13 +965,13 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
   const ovDiag = Math.hypot(ovMaxX - ovMinX, ovMaxY - ovMinY, ovMaxZ - ovMinZ);
   const lineCuts = (p: P3, d: P3) => {
     const d2 = dot(d, d);
-    const pRef = d2 > 0 ? add(p, scale(d, dot(sub(ovMid, p), d) / d2)) : p;
+    const pRef = d2 > 0 ? addScaled(p, d, dotSub(ovMid, p, d) / d2) : p;
     const halfSpan = Math.max(span, d2 > 0 ? ovDiag / Math.sqrt(d2) : span);
     const ia = intervalsOnGFace(fa, { kind: 'line', p: pRef, d, lo: -halfSpan, hi: halfSpan }, tol);
     if (!ia.length) return;
     const ib = intervalsOnGFace(fb, { kind: 'line', p: pRef, d, lo: -halfSpan, hi: halfSpan }, tol);
     for (const [lo, hi] of overlapIntervals(ia, ib)) {
-      if ((hi - lo) * len(d) > tol) addCut({ kind: 'line', p: add(pRef, scale(d, lo)), q: add(pRef, scale(d, hi)) });
+      if ((hi - lo) * len(d) > tol) addCut({ kind: 'line', p: addScaled(pRef, d, lo), q: addScaled(pRef, d, hi) });
     }
   };
   const circleCuts = (c: P3, n: P3, e1: P3, r: number, lo: number) => {
@@ -980,7 +981,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     for (const [a, b] of overlapIntervals(ia, ib)) {
       if ((b - a) * r > tol) {
         const e2 = cross(n, e1);
-        const u = unit(add(scale(e1, Math.cos(a)), scale(e2, Math.sin(a))));
+        const u = unit(addScaled(scale(e1, Math.cos(a)), e2, Math.sin(a)));
         addCut({ kind: 'arc', c, n, r, u, sweep: b - a });
       }
     }
@@ -990,7 +991,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     if (!ia.length) return;
     const ib = intervalsOnGFace(fb, { kind: 'param', at, lo, hi }, tol);
     for (const [a, b] of overlapIntervals(ia, ib)) {
-      if (len(sub(at(b), at(a))) > tol || b - a > 1e-5 * (hi - lo)) addCut(src ? { kind: 'param', at, t0: a, t1: b, src } : { kind: 'param', at, t0: a, t1: b });
+      if (dist(at(b), at(a)) > tol || b - a > 1e-5 * (hi - lo)) addCut(src ? { kind: 'param', at, t0: a, t1: b, src } : { kind: 'param', at, t0: a, t1: b });
     }
   };
 
@@ -1011,7 +1012,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const denom = 1 - n12 * n12;
     const c1 = (d1 - n12 * d2) / denom;
     const c2 = (d2 - n12 * d1) / denom;
-    lineCuts(add(scale(A.n, c1), scale(B.n, c2)), dir);
+    lineCuts(addScaled(scale(A.n, c1), B.n, c2), dir);
     transferBoundaryTouches(fa, fb, tol);
     transferBoundaryTouches(fb, fa, tol);
     return;
@@ -1022,29 +1023,29 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const na = dot(P.n, C.a);
     if (Math.abs(na) <= 1e-8) {
       const m = unit(cross(C.a, P.n));
-      const h = dot(sub(P.o, C.c), P.n);
+      const h = dotSub(P.o, C.c, P.n);
       if (Math.abs(h) > C.r + tol) return;
-      const base = add(C.c, scale(P.n, h));
+      const base = addScaled(C.c, P.n, h);
       if (Math.abs(h) >= C.r - tol) { lineCuts(base, C.a); return; }
       const d = Math.sqrt(Math.max(0, C.r * C.r - h * h));
-      lineCuts(add(base, scale(m, d)), C.a);
-      lineCuts(sub(base, scale(m, d)), C.a);
+      lineCuts(addScaled(base, m, d), C.a);
+      lineCuts(subScaled(base, m, d), C.a);
       transferBoundaryTouches(fa, fb, tol);
       transferBoundaryTouches(fb, fa, tol);
       return;
     }
     if (Math.abs(Math.abs(na) - 1) <= 1e-8) {
-      const c = add(C.c, scale(C.a, dot(sub(P.o, C.c), P.n) / na));
+      const c = addScaled(C.c, C.a, dotSub(P.o, C.c, P.n) / na);
       circleCuts(c, C.a, C.e1, C.r, -Math.PI);
       transferBoundaryTouches(fa, fb, tol);
       transferBoundaryTouches(fb, fa, tol);
       return;
     }
     const at = (th: number): P3 => {
-      const rVec = add(scale(C.e1, C.r * Math.cos(th)), scale(C.e2, C.r * Math.sin(th)));
+      const rVec = addScaled(scale(C.e1, C.r * Math.cos(th)), C.e2, C.r * Math.sin(th));
       const q = add(C.c, rVec);
-      const tAx = dot(sub(P.o, q), P.n) / na;
-      return add(q, scale(C.a, tAx));
+      const tAx = dotSub(P.o, q, P.n) / na;
+      return addScaled(q, C.a, tAx);
     };
     paramCuts(at, -Math.PI, Math.PI);
     transferBoundaryTouches(fa, fb, tol);
@@ -1056,7 +1057,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const P = (A.kind === 'plane' ? A : B) as Plane;
     const N = (A.kind === 'nurbs' ? A : B) as Nurbs;
     const S = N.S;
-    const chainsUV = traceSurfaceScalarZero(S, (u, v) => dot(sub(N.ev(u, v), P.o), P.n), {
+    const chainsUV = traceSurfaceScalarZero(S, (u, v) => dotSub(N.ev(u, v), P.o, P.n), {
       grid: 24,
       tolerance: Math.max(tol * 0.5, 1e-5),
       maxPoints: 2048,
@@ -1068,9 +1069,9 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
       const dedup: P3[] = [];
       for (const [u, v] of ch.uv) {
         const pt = N.ev(u, v);
-        if (!dedup.length || len(sub(pt, dedup[dedup.length - 1])) > 1e-6) dedup.push(pt);
+        if (!dedup.length || dist(pt, dedup[dedup.length - 1]) > 1e-6) dedup.push(pt);
       }
-      if (ch.closed && dedup.length >= 3 && len(sub(dedup[0], dedup[dedup.length - 1])) > 1e-6) dedup.push(dedup[0]);
+      if (ch.closed && dedup.length >= 3 && dist(dedup[0], dedup[dedup.length - 1]) > 1e-6) dedup.push(dedup[0]);
       if (dedup.length < 2) continue;
       const curve = fitClampedCurve(dedup, `${cleanA}_${cleanB}_pn_${cIdx++}`, Math.min(49, dedup.length));
       const [t0, t1] = curveDomain(curve);
@@ -1084,7 +1085,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
   // General NURBS / oblique cylinders: March with intersectPatches!
   const pA = gfacePatch(fa, tol);
   const pB = gfacePatch(fb, tol);
-  const marchStep = Math.max(0.2, Math.min(2.5, span * 0.015));
+  const marchStep = clamp(span * 0.015, 0.2, 2.5);
   let chains;
   try {
     chains = intersectPatches(pA, pB, {
@@ -1104,12 +1105,12 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const hits: P3[] = [];
     const surfTol = Math.max(tol * 25, 1e-3);
     const dstDist = (pt: P3): number => {
-      if (dst.surf.kind === 'plane') return Math.abs(dot(sub(pt, dst.surf.o), dst.surf.n));
+      if (dst.surf.kind === 'plane') return Math.abs(dotSub(pt, dst.surf.o, dst.surf.n));
       const uv = to2(dst, pt);
-      return len(sub(to3(dst, uv), pt));
+      return dist(to3(dst, uv), pt);
     };
     const pushHit = (pt: P3) => {
-      if (!hits.some(h => len(sub(h, pt)) <= surfTol * 2)) hits.push(pt);
+      if (!hits.some(h => dist(h, pt) <= surfTol * 2)) hits.push(pt);
     };
     const N = 32;
     for (const ring of regionRings(src.region)) {
@@ -1183,8 +1184,8 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     const uA = to2(fa, mid);
     const uB = to2(fb, mid);
     const { curveSnapTol } = booleanTolerancesFromBase(tol);
-    if (len(sub(to3(fa, uA), mid)) > Math.max(tol * 25, 0.05)) continue;
-    if (len(sub(to3(fb, uB), mid)) > Math.max(tol * 25, 0.05)) continue;
+    if (dist(to3(fa, uA), mid) > Math.max(tol * 25, 0.05)) continue;
+    if (dist(to3(fb, uB), mid) > Math.max(tol * 25, 0.05)) continue;
     // Clip param curve to overlapping inside regions of fa & fb.
     paramCuts(k.at, t0, t1, curve);
     void curveSnapTol;
@@ -1199,7 +1200,7 @@ function transferBoundaryTouches(src: GFace, dst: GFace, tol: number): void {
   const surfTol = Math.max(tol * 25, 1e-3);
   const probeDist = (pt: P3): { dist: number; uv: XY } => {
     const uv = to2(dst, pt);
-    return { dist: len(sub(to3(dst, uv), pt)), uv };
+    return { dist: dist(to3(dst, uv), pt), uv };
   };
   for (const ring of regionRings(src.region)) {
     for (const seg of ring) {
@@ -1292,7 +1293,7 @@ export interface CanonicalTopology {
 function rationalArcCurve(id: string, c: P3, uDir: P3, vDir: P3, r: number, sweep: number, pA?: P3, pB?: P3): Curve {
   const numArcs = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI * 0.5)));
   const dTheta = sweep / numArcs, cosH = Math.cos(dTheta * 0.5);
-  const arcPt = (phi: number, rad: number): P3 => add(c, add(scale(uDir, rad * Math.cos(phi)), scale(vDir, rad * Math.sin(phi))));
+  const arcPt = (phi: number, rad: number): P3 => add(c, addScaled(scale(uDir, rad * Math.cos(phi)), vDir, rad * Math.sin(phi)));
   const cps: P3[] = [pA ?? arcPt(0, r)], ws: number[] = [1], knots: number[] = [0, 0, 0];
   for (let i = 0; i < numArcs; i++) {
     const aMid = (i + 0.5) * dTheta, a1 = (i + 1) * dTheta;
@@ -1321,7 +1322,7 @@ export function buildCanonicalTopology(
   const vertices: { id: string; point: P3; tolerance: number }[] = [];
   const vHash = new SpatialHash3(mergeTol * 4);
   const ensureVertex = (p: P3): number => {
-    const found = vHash.findFirstInRadius(p[0], p[1], p[2], mergeTol, k => len(sub(vertices[k].point, p)) <= mergeTol);
+    const found = vHash.findFirstInRadius(p[0], p[1], p[2], mergeTol, k => dist(vertices[k].point, p) <= mergeTol);
     if (found >= 0) return found;
     const idx = vertices.length;
     vertices.push({ id: `${id}_v${idx}`, point: [p[0], p[1], p[2]], tolerance: mergeTol });
@@ -1360,7 +1361,7 @@ export function buildCanonicalTopology(
         vp[1] < minY - snapTol || vp[1] > maxY + snapTol ||
         vp[2] < minZ - snapTol || vp[2] > maxZ + snapTol
       ) continue;
-      if (len(sub(vp, pStart)) <= mergeTol || len(sub(vp, pEnd)) <= mergeTol) continue;
+      if (dist(vp, pStart) <= mergeTol || dist(vp, pEnd) <= mergeTol) continue;
       // Find closest normalized u in (0, 1) on k.
       let bestU = -1;
       let bestD = Infinity;
@@ -1368,15 +1369,15 @@ export function buildCanonicalTopology(
         const dVec = sub(k.q, k.p);
         const l2 = dot(dVec, dVec);
         if (l2 > 0) {
-          const u = dot(sub(vp, k.p), dVec) / l2;
+          const u = dotSub(vp, k.p, dVec) / l2;
           if (u > 1e-4 && u < 1 - 1e-4) {
             bestU = u;
-            bestD = len(sub(vp, add(k.p, scale(dVec, u))));
+            bestD = dist(vp, addScaled(k.p, dVec, u));
           }
         }
       } else {
         const N = 24;
-        const dAt = (u: number) => len(sub(vp, curve3Point(k, u)));
+        const dAt = (u: number) => dist(vp, curve3Point(k, u));
         for (let i = 0; i <= N; i++) {
           const u = i / N, d = dAt(u);
           if (d < bestD) { bestD = d; bestU = u; }
@@ -1402,7 +1403,7 @@ export function buildCanonicalTopology(
       if (k.kind === 'line') piecesOut.push({ kind: 'line', p: curve3Point(k, uA), q: curve3Point(k, uB) });
       else if (k.kind === 'arc') {
         const phi0 = k.sweep * uA;
-        const uDir = unit(sub(arcAt(k, phi0), k.c));
+        const uDir = dir3(arcAt(k, phi0), k.c);
         piecesOut.push({ kind: 'arc', c: k.c, n: k.n, r: k.r, u: uDir, sweep: k.sweep * (uB - uA) });
       } else {
         const a = k.t0 + (k.t1 - k.t0) * uA;
@@ -1427,7 +1428,7 @@ export function buildCanonicalTopology(
         if (k.t1 < k.t0) sliced = curveReversed(sliced);
         // Pin first and last control point strictly to vertex points.
         const cps = sliced.controlPoints.slice();
-        const err = Math.max(len(sub(cps[0], pA)), len(sub(cps[cps.length - 1], pB)));
+        const err = Math.max(dist(cps[0], pA), dist(cps[cps.length - 1], pB));
         if (err <= snapTol * 4) {
           cps[0] = pA;
           cps[cps.length - 1] = pB;
@@ -1464,7 +1465,7 @@ export function buildCanonicalTopology(
     if (cands) {
       for (const ei of cands) {
         const rec = edges[ei];
-        const midMatch = len(sub(rec.mid3, mid)) <= snapTol
+        const midMatch = dist(rec.mid3, mid) <= snapTol
           || (closestPointOnCurve(rec.curve, mid).dist <= snapTol && (v0 === v1 || closestPointOnCurve(rec.curve, curve3Point(k, 0.25)).dist <= snapTol));
         if (midMatch) {
           let sameDir = rec.v0 === v0 && rec.v1 === v1;
@@ -1505,14 +1506,14 @@ export function buildCanonicalTopology(
         for (const subK of splitCurve3ByVertices(baseK3)) {
           const v0 = ensureVertex(curve3Start(subK));
           const v1 = ensureVertex(curve3End(subK));
-          if (v0 === v1 && len(sub(curve3Point(subK, 0.5), vertices[v0].point)) <= mergeTol) continue;
+          if (v0 === v1 && dist(curve3Point(subK, 0.5), vertices[v0].point) <= mergeTol) continue;
           const { edgeIdx, sense } = ensureEdge(v0, v1, subK);
           const edgeMid = curve3Point(subK, 0.5);
           const edgeNormRaw = normalOut(p.face, edgeMid);
           const edgeNorm = len(edgeNormRaw) > 1e-12 ? unit(edgeNormRaw) : p.normal3;
           const dEnd = curve3Point(subK, 0.51);
           const dStart = curve3Point(subK, 0.49);
-          const tanSub = unit(sub(dEnd, dStart));
+          const tanSub = dir3(dEnd, dStart);
           // Piece normal is edgeNorm and segment traverses CCW around outer material -> inward = edgeNorm x tanSub.
           const inward = cross(edgeNorm, tanSub);
           ringOut.push({
@@ -1544,7 +1545,7 @@ export function fitSurfaceForPiece(
     const S = surfaceOfFace(origFace, 'fitSurfaceForPiece');
     const outSense = ((origFace.sense === 'reversed' ? -1 : 1) * senseOut) > 0 ? 'forward' : 'reversed';
     const analytic = senseOut < 0 && origFace.analytic?.kind === 'plane'
-      ? analyticPlane(origFace.analytic.origin, scale(origFace.analytic.normal, -1), origFace.analytic.xAxis)
+      ? analyticPlane(origFace.analytic.origin, neg(origFace.analytic.normal), origFace.analytic.xAxis)
       : senseOut < 0 && origFace.analytic?.kind === 'cylinder'
         ? analyticCylinder(origFace.analytic.origin, origFace.analytic.axis, origFace.analytic.radius, origFace.analytic.outward === 1 ? -1 : 1)
         : origFace.analytic;
@@ -1565,7 +1566,7 @@ export function fitSurfaceForPiece(
     return {
       surface,
       sense: senseOut > 0 ? 'forward' : 'reversed',
-      analytic: senseOut > 0 ? analytic : analyticPlane(surf.o, scale(surf.n, -1), surf.e1),
+      analytic: senseOut > 0 ? analytic : analyticPlane(surf.o, neg(surf.n), surf.e1),
     };
   }
   if (surf.kind === 'cylinder') {
@@ -1585,9 +1586,9 @@ export function fitSurfaceForPiece(
     const th0 = Math.min(tA, tB);
     const th1 = Math.max(tA, tB);
     const dTh = Math.max(1e-4, th1 - th0);
-    const vStart = add(surf.c, scale(surf.a, v0));
+    const vStart = addScaled(surf.c, surf.a, v0);
     const dv = scale(surf.a, Math.max(1e-4, v1 - v0));
-    const uStart = unit(add(scale(surf.e1, Math.cos(th0)), scale(surf.e2, Math.sin(th0))));
+    const uStart = unit(addScaled(scale(surf.e1, Math.cos(th0)), surf.e2, Math.sin(th0)));
     const baseArc = rationalArcCurve(`${id}_arc`, vStart, uStart, cross(surf.a, uStart), surf.r, dTh);
     const surface: Surface = {
       kind: 'surface',
@@ -1654,7 +1655,7 @@ export function buildSheetBrepFromPieces(
         const measureMaxD = (curve: Curve): number => {
           const [ct0, ct1] = curveDomain(curve);
           let m = 0;
-          const nCheck = Math.min(64, Math.max(32, curve.controlPoints.length * 2));
+          const nCheck = clamp(curve.controlPoints.length * 2, 32, 64);
           for (let s = 1; s < nCheck; s++) {
             const d = closestSurfacePointUV(fitted.surface, evaluateCurve(curve, ct0 + ((ct1 - ct0) * s) / nCheck)).dist;
             if (d > m) m = d;
@@ -1731,8 +1732,8 @@ export function buildSheetBrepFromPieces(
 export function normalizeBrepEdgeNames(brep: Brep): void {
   const faceName = new Map<string, string>();
   const edgeToFaces = new Map<string, string[]>();
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
+  const loopById = indexById(brep.loops);
+  const ceById = indexById(brep.coedges);
   for (const f of brep.faces) {
     faceName.set(f.id, f.name ?? f.id);
     for (const lid of f.loops) {
@@ -1831,7 +1832,7 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
     if (nLen < 1e-12) return;
     const n: Point = [nx / nLen, ny / nLen, nz / nLen];
 
-    let xAxis = unit(sub(pts[1], p0));
+    let xAxis = dir3(pts[1], p0);
     if (len(xAxis) < 1e-12) {
       xAxis = unit(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n));
     }
@@ -1872,4 +1873,77 @@ export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio =
   };
 
   return { vertices, edges, faces, addVertex, getEdge, addPolyFace };
+}
+
+/** Solve dense N×N linear system for 3D point columns `A * X = rhs`. */
+export function solveLinear3D(A: number[][], rhs: readonly Point[], onSingular: () => never): Point[] {
+  const solved = solveDenseLinearMulti(A, rhs, 1e-14);
+  if (!solved) onSingular();
+  return solved.map(row => [row[0], row[1], row[2]] as Point);
+}
+
+/** Piegl & Tiller global clamped B-spline interpolation of 3D points at given parameters. */
+export function fitSplinePoles3D(
+  pts: readonly Point[],
+  params: readonly number[],
+  degree: number,
+  onSingular: () => never,
+): { degree: number; knots: number[]; poles: Point[] } {
+  const n = pts.length;
+  const p = Math.min(degree, n - 1);
+  if (p <= 1) {
+    return { degree: 1, knots: [0, ...params, 1], poles: pts.map(q => [q[0], q[1], q[2]] as Point) };
+  }
+  const knots = averagedKnots(params, p);
+  const A = params.map(u => evalBsplineBasisRow(u, p, knots, n));
+  const poles = solveLinear3D(A, pts, onSingular);
+  poles[0] = [pts[0][0], pts[0][1], pts[0][2]];
+  poles[n - 1] = [pts[n - 1][0], pts[n - 1][1], pts[n - 1][2]];
+  return { degree: p, knots, poles };
+}
+
+/** Construct and validate a NURBS curve from a grid row/column of control points. */
+export function isoCurveFromGrid(
+  id: string,
+  degree: number,
+  knots: readonly number[],
+  poles: readonly Point[],
+  weights?: readonly number[],
+): Curve {
+  const c: Curve = {
+    kind: 'curve',
+    id,
+    degree,
+    knots: [...knots],
+    controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point),
+    weights: weights ? [...weights] : poles.map(() => 1),
+  };
+  validateCurve(c);
+  return c;
+}
+
+/** Collect `{ face, surface, edgeForward }` uses indexed by `edge.id` across a B-rep. */
+export function collectFaceUsesByEdge(
+  brep: Brep,
+  label: string,
+): Map<string, { face: BrepFace; surface: Surface; edgeForward: boolean }[]> {
+  const loopById = indexById(brep.loops);
+  const ceById = indexById(brep.coedges);
+  const map = new Map<string, { face: BrepFace; surface: Surface; edgeForward: boolean }[]>();
+  for (const face of brep.faces) {
+    const surf = surfaceOfFace(face, label);
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      for (const cid of loop.coedges) {
+        const ce = ceById.get(cid);
+        if (!ce) continue;
+        const entry = { face, surface: surf, edgeForward: ce.sense === 'forward' };
+        const list = map.get(ce.edge);
+        if (list) list.push(entry);
+        else map.set(ce.edge, [entry]);
+      }
+    }
+  }
+  return map;
 }

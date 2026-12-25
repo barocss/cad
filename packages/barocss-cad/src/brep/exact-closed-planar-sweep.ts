@@ -3,7 +3,7 @@
 // instead of cubic NURBS walls, unlocking downstream analytic Booleans, Shell, and Fillet on rounded rectangles,
 // L-loops, obrounds, and multi-arc closed rails.
 import { maxAt, minAt } from '../core/extent.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import {
@@ -246,7 +246,7 @@ export function parseClosedPlanarLineArcPath(path: Curve): ParsedClosedPlanarPat
     maxCoord = Math.max(maxCoord, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
   }
   const tol = 1e-6 * maxCoord;
-  if (len(sub(controlPoints[n - 1], controlPoints[0])) > tol) return null;
+  if (dist(controlPoints[n - 1], controlPoints[0]) > tol) return null;
   for (const w of weights) {
     if (!(w > 0 && Number.isFinite(w))) return null;
   }
@@ -279,7 +279,7 @@ export function parseClosedPlanarLineArcPath(path: Curve): ParsedClosedPlanarPat
 
   // Verify every control point lies in the plane.
   for (const p of controlPoints) {
-    if (Math.abs(dot(sub(p, origin), normal)) > 10 * tol) return null;
+    if (Math.abs(dotSub(p, origin, normal)) > 10 * tol) return null;
   }
   const to2D = (p: Point): XY2 => {
     const d = sub(p, origin);
@@ -571,7 +571,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
   // Build world-space station-0 normal plane basis (left0World, normal) and map user profile (xAxis, yAxis) into it.
   const firstSpan = spans[0];
   const left0_2d = firstSpan.kind === 'line' ? firstSpan.left : firstSpan.left0;
-  const left0World = add(scale(e1, left0_2d[0]), scale(e2, left0_2d[1]));
+  const left0World = addScaled(scale(e1, left0_2d[0]), e2, left0_2d[1]);
   const xU = dot(req.xAxis, left0World);
   const xV = dot(req.xAxis, normal);
   const yU = dot(req.yAxis, left0World);
@@ -610,8 +610,8 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
     if (!(clear > 10 * tolerance)) return null;
   }
 
-  const toWorld = (local: Point): Point => add(add(origin, scale(e1, local[0])), add(scale(e2, local[1]), scale(normal, local[2])));
-  const dirToWorld = (local: Point): Point => unit(add(add(scale(e1, local[0]), scale(e2, local[1])), scale(normal, local[2])));
+  const toWorld = (local: Point): Point => add(addScaled(origin, e1, local[0]), addScaled(scale(e2, local[1]), normal, local[2]));
+  const dirToWorld = (local: Point): Point => unit(addScaled(add(scale(e1, local[0]), scale(e2, local[1])), normal, local[2]));
 
   const allVertices: { id: string; point: Point }[] = [];
   const allEdges: { id: string; name: string; vertices: readonly [string, string]; curve: Curve }[] = [];
@@ -743,7 +743,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
               const outward: 1 | -1 = dot(radDirLocal, expectedOutLocal) >= 0 ? 1 : -1;
               analytic = {
                 kind: 'cylinder',
-                origin: add(c3World, scale(normal, 0.5 * (v0 + v1))),
+                origin: addScaled(c3World, normal, 0.5 * (v0 + v1)),
                 axis: normal,
                 radius: 0.5 * (r0 + r1),
                 outward,
@@ -763,7 +763,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
               const outward: 1 | -1 = dot(radDirLocal, expectedOutLocal) >= 0 ? 1 : -1;
               analytic = {
                 kind: 'cone',
-                origin: add(c3World, scale(normal, hApex)),
+                origin: addScaled(c3World, normal, hApex),
                 axis: coneAxis,
                 radius: 0,
                 halfAngle,
@@ -776,7 +776,7 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
               const minorOut: 1 | -1 = dot2(sub2(pMidSec2D, side.arcCenter), outSec2D) >= 0 ? 1 : -1;
               analytic = {
                 kind: 'torus',
-                center: add(c3World, scale(normal, side.arcCenter[1])),
+                center: addScaled(c3World, normal, side.arcCenter[1]),
                 axis: normal,
                 majorRadius: majorR,
                 minorRadius: side.arcRadius,

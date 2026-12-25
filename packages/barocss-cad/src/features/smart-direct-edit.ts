@@ -1,4 +1,4 @@
-import { dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { dist, dot, scale, sub, unit, subScaled, dotSub } from '../core/vec3.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
 import type { Point } from '../types.js';
 import {
@@ -202,19 +202,19 @@ function defaultSymmetryPlanesForBrep(brep: Brep): readonly SmartSymmetryPlaneSp
 
 function reflectPointAcrossPlane(p: Point, plane: SmartSymmetryPlaneSpec): Point {
   const n = unit(plane.normal);
-  const d = dot(sub(p, plane.origin), n);
-  return sub(p, scale(n, 2 * d));
+  const d = dotSub(p, plane.origin, n);
+  return subScaled(p, n, 2 * d);
 }
 
 function reflectVectorAcrossPlane(v: Point, plane: SmartSymmetryPlaneSpec): Point {
   const n = unit(plane.normal);
-  return sub(v, scale(n, 2 * dot(v, n)));
+  return subScaled(v, n, 2 * dot(v, n));
 }
 
 function axisDistanceBetweenLines(o1: Point, a1: Point, o2: Point): number {
   const diff = sub(o2, o1);
   const along = scale(a1, dot(diff, a1));
-  return len(sub(diff, along));
+  return dist(diff, along);
 }
 
 function descriptorAxisInfo(desc: AnalyticSurfaceDescriptor | null): { readonly origin: Point; readonly axis: Point } | null {
@@ -308,7 +308,7 @@ function detectCoPlanarGroup(
     for (let k = 0; k < seedPlanes.length; k++) {
       const sp = seedPlanes[k];
       if (dot(a.normal, sp.normal) >= cosTol) {
-        const offset = Math.abs(dot(sub(a.origin, sp.origin), sp.normal));
+        const offset = Math.abs(dotSub(a.origin, sp.origin, sp.normal));
         if (offset <= distTol) {
           isMatch = true;
           break;
@@ -398,7 +398,7 @@ function isSymmetricFacePair(
     const reflectedNormal = reflectVectorAcrossPlane(seed.analytic.normal, plane);
     if (dot(reflectedNormal, candidate.analytic.normal) < cosTol) return false;
     const reflectedOrigin = reflectPointAcrossPlane(seed.analytic.origin, plane);
-    const planeDist = Math.abs(dot(sub(candidate.analytic.origin, reflectedOrigin), candidate.analytic.normal));
+    const planeDist = Math.abs(dotSub(candidate.analytic.origin, reflectedOrigin, candidate.analytic.normal));
     if (planeDist > symTol) return false;
     return dist(reflectedCentroid, candidate.centroid) <= Math.max(symTol * 10, 0.5);
   }

@@ -3,6 +3,7 @@ import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
 import { cardinalBoxOf } from './part-box-shell.js';
 import type { Tools } from './part-model.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 type Ranges = readonly (readonly number[])[];
 type CardinalBox = NonNullable<ReturnType<typeof cardinalBoxOf>>;
@@ -97,7 +98,7 @@ function rebuildDraftedBox(brep: Brep, box: CardinalBox, sides: readonly BoxSide
     const point: Point = [cap[0][Number(x === box.ranges[0][1])], cap[1][Number(y === box.ranges[1][1])], z];
     return { ...vertex, point };
   });
-  const points = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
+  const points = indexFieldById(vertices, 'point');
   const edges = brep.edges.map(edge => edge.id === hingeId ? edge : ({ ...edge,
     curve: lineCurve(edge.curve.id, points.get(edge.vertices[0])!, points.get(edge.vertices[1])!) }));
   const faces = brep.faces.map(face => {

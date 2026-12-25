@@ -1,7 +1,7 @@
 import { BrepError, type Brep, type BrepCoedge } from './brep-core.js';
 import { surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
-import { cross, dot, sub, unit } from '../core/vec3.js';
+import { cross, sub, unit, dist, dotSub, clamp, len, triCross, add } from '../core/vec3.js';
 import { type Triangle } from './brep-planar-boundary.js';
 import { triangulatePolygon, type EarCost } from './polygon-triangulate.js';
 import { isLine, type NativeMeshPreparationGuard } from './tessellate-edges.js';
@@ -23,7 +23,7 @@ export function triangulatePolygonWithHoles(outer: readonly XY[], holes: readonl
 export function planar(surface: Surface): { origin: Point; normal: Point; e1: Point; e2: Point } | null {
   if (surface.degreeU !== 1 || surface.degreeV !== 1 || surface.controlPoints.length !== 2 || surface.controlPoints[0].length !== 2) return null;
   const [[p00, p01], [p10, p11]] = surface.controlPoints, u = sub(p10, p00), v = sub(p01, p00), n = cross(u, v);
-  const corner = sub(p11, [p10[0] + v[0], p10[1] + v[1], p10[2] + v[2]]);
+  const corner = sub(p11, add(p10, v));
   if (Math.hypot(...corner) > 1e-9 * Math.max(1, Math.hypot(...u), Math.hypot(...v)) || Math.hypot(...n) === 0) return null;
   const e1 = unit(u), normal = unit(n); return { origin: p00, normal, e1, e2: cross(normal, e1) };
 }
@@ -33,9 +33,9 @@ export function planar(surface: Surface): { origin: Point; normal: Point; e1: Po
 export function flat(S: Surface): boolean {
   const P = S.controlPoints.flat(), o = P[0], size = Math.max(1, ...P.map(p => Math.hypot(...sub(p, o))));
   let n: Point = [0, 0, 0];
-  for (let i = 1; i < P.length && Math.hypot(...n) < 1e-9 * size * size; i++) for (let j = i + 1; j < P.length; j++) { const c = cross(sub(P[i], o), sub(P[j], o)); if (Math.hypot(...c) > Math.hypot(...n)) n = c; }
+  for (let i = 1; i < P.length && Math.hypot(...n) < 1e-9 * size * size; i++) for (let j = i + 1; j < P.length; j++) { const c = triCross(o, P[i], P[j]); if (Math.hypot(...c) > Math.hypot(...n)) n = c; }
   const l = Math.hypot(...n);
-  return l > 0 && P.every(p => Math.abs(dot(sub(p, o), n)) / l <= 1e-9 * size);
+  return l > 0 && P.every(p => Math.abs(dotSub(p, o, n)) / l <= 1e-9 * size);
 }
 
 
@@ -64,7 +64,7 @@ const _rfTmp = new Float64Array(3);
 function makeRuledFrame(S: Surface) {
   const atInto = surfaceEvaluatorInto(S), d = surfaceDomain(S);
   let size = 1;
-  for (const row of S.controlPoints) for (const p of row) { const l = Math.hypot(p[0], p[1], p[2]); if (l > size) size = l; }
+  for (const row of S.controlPoints) for (const p of row) { const l = len(p); if (l > size) size = l; }
   const tol = 1e-7 * size;
   const isos = [{ along: d.u, fix: d.v[0] }, { along: d.u, fix: d.v[1] }, { along: d.v, fix: d.u[0] }, { along: d.v, fix: d.u[1] }];
   const point = (i: number, t: number): Point => {
@@ -119,7 +119,7 @@ function makeRuledFrame(S: Surface) {
     const lin = linearIso[i];
     if (lin) {
       const rx = px - lin.ax, ry = py - lin.ay, rz = pz - lin.az;
-      const s = lin.ab2 > 0 ? Math.max(0, Math.min(1, (rx * lin.abx + ry * lin.aby + rz * lin.abz) / lin.ab2)) : 0;
+      const s = lin.ab2 > 0 ? clamp((rx * lin.abx + ry * lin.aby + rz * lin.abz) / lin.ab2, 0, 1) : 0;
       const dx = rx - s * lin.abx, dy = ry - s * lin.aby, dz = rz - s * lin.abz;
       return [lin.t0 + lin.dt * s, Math.sqrt(dx * dx + dy * dy + dz * dz)];
     }
@@ -146,7 +146,7 @@ function makeRuledFrame(S: Surface) {
       const bx = c[o1 + 1] - ax, by = c[o1 + 2] - ay, bz = c[o1 + 3] - az;
       const l2 = bx * bx + by * by + bz * bz;
       if (!(l2 > 0)) return;
-      const s = Math.max(0, Math.min(1, ((px - ax) * bx + (py - ay) * by + (pz - az) * bz) / l2));
+      const s = clamp(((px - ax) * bx + (py - ay) * by + (pz - az) * bz) / l2, 0, 1);
       const tc = c[o0] + (c[o1] - c[o0]) * s;
       if (tc > a && tc < b && tc !== x) {
         const fc = dist2(i, tc, px, py, pz);
@@ -231,7 +231,7 @@ function makeRuledFrame(S: Surface) {
       const u = d.u[0] + (d.u[1] - d.u[0]) * (0.05 + 0.9 * k / 8);
       normalInto(u, d.v[0], _n0);
       normalInto(u, d.v[1], _n1);
-      const gap = Math.hypot(_n0[0] - _n1[0], _n0[1] - _n1[1], _n0[2] - _n1[2]);
+      const gap = dist(_n0, _n1);
       if (gap > most) most = gap;
     }
     return most > 1e-4 ? 2 * Math.asin(Math.min(1, most / 2)) : 0;

@@ -1,6 +1,6 @@
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { surfaceDomain } from '../core/math.js';
-import { dot, sub } from '../core/vec3.js';
+import { dot, sub, dotSub } from '../core/vec3.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -54,7 +54,7 @@ export function fitNearbyBlendPcurve(edge: Curve, surface: Surface, u: number, t
   if (t0 < v[0] || t0 > v[1] || t1 < v[0] || t1 > v[1] || domainU[0] >= domainU[1]) return;
   const propose = (point: Point, t: number) => {
     const source = at(u, t);
-    const shift = dot(sub(point, source.point), source.du) / dot(source.du, source.du);
+    const shift = dotSub(point, source.point, source.du) / dot(source.du, source.du);
     return Math.min(domainU[1], Math.max(domainU[0], u + shift));
   };
   const last = edge.controlPoints.length - 1;

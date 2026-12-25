@@ -37,6 +37,8 @@ import {
 } from './analytic-boolean.js';
 import { transformBrep } from './brep-transform.js';
 import { brepMassProperties } from './solid-mass.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { dist, scale, dot } from '../core/vec3.js';
 
 export interface EntityToleranceViolation {
   readonly id: string;
@@ -155,7 +157,7 @@ export interface TolerantBooleanResult {
 }
 
 function dist3(a: Point, b: Point): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return dist(a, b);
 }
 
 function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
@@ -167,7 +169,7 @@ function cross3(a: readonly [number, number, number], b: readonly [number, numbe
 }
 
 function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return dot(a, b);
 }
 
 function norm3(a: readonly [number, number, number]): number {
@@ -453,8 +455,8 @@ export function healTolerantBrep(
   const ledgerAdditions: ToleranceGrowthRecord[] = [];
   let tightened = false;
 
-  const vViolationById = new Map(inspectionBefore.violatingVertices.map(v => [v.id, v]));
-  const eViolationById = new Map(inspectionBefore.violatingEdges.map(e => [e.id, e]));
+  const vViolationById = indexById(inspectionBefore.violatingVertices);
+  const eViolationById = indexById(inspectionBefore.violatingEdges);
 
   const nextVertices = brep.vertices.map(v => {
     const viol = vViolationById.get(v.id);
@@ -1659,7 +1661,7 @@ function detectNearCoplanarShift(
       const mag = Math.abs(gap);
       if (mag > 1e-10 && mag <= snapTolMM && mag < bestMag) {
         bestMag = mag;
-        bestShift = [pa.n[0] * gap, pa.n[1] * gap, pa.n[2] * gap];
+        bestShift = scale(pa.n, gap);
       }
     }
   }

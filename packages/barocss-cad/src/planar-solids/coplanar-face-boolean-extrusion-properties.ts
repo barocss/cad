@@ -5,6 +5,7 @@ import type { SurfaceD1Result } from '../core/derivatives.js';
 import type { Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export const CoplanarFaceBooleanExtrusionPropertiesDiagnosticCode = Object.freeze({ INPUT: 'INPUT', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
   REPRESENTABILITY: 'REPRESENTABILITY', OWNED: 'OWNED' } as const);
@@ -117,7 +118,7 @@ export function measureCoplanarFaceBooleanExtrusion(extrusionInput: CoplanarFace
   check(boundarySegmentCount <= options.maximumBoundarySegments && boundarySegmentCount <= 64 && region.components.length <= options.maximumSurfaceEvaluations
     && region.components.length <= 8, CODE.BUDGET, 'complete selected boundary/component budgets required before new support D1 evaluation');
   let surfaceD1EvaluationCount = 0;
-  const vertexById = new Map(region.vertices.map(vertex => [vertex.id, vertex]));
+  const vertexById = indexById(region.vertices);
   const components: CoplanarFaceBooleanExtrusionPropertiesComponent[] = region.components.map(component => {
     const outer = region.loops.find(loop => loop.id === component.outerLoopId), shell = extrusion.shells.find(shell => shell.componentId === component.id);
     check(outer !== undefined && outer.role === 'outer' && shell !== undefined, CODE.INPUT, 'actual native component outer loop and separate Shell required');

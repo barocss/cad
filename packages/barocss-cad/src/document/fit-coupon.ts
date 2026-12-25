@@ -1,3 +1,4 @@
+import { clamp, dot } from '../core/vec3.js';
 // #1610: Physical Fit-Test Coupon Generator, Print-Context Staleness Tracking
 // & Confirmation-Gated Source Feature Apply Proposal (pure document/math layer).
 
@@ -45,7 +46,7 @@ export function generateFitTestCoupon(req: FitCouponRequest): FitCouponSpec {
 
   const couponWidthMM = Math.round((margin + variants.length * pitch) * 1e3) / 1e3;
   const couponDepthMM = Math.round((maxDia + 2 * margin) * 1e3) / 1e3;
-  const couponHeightMM = Math.max(3, Math.min(12, req.depthMM));
+  const couponHeightMM = clamp(req.depthMM, 3, 12);
   const blockVol = couponWidthMM * couponDepthMM * couponHeightMM;
   const holesVol = variants.reduce((s, v) => s + Math.PI * (v.actualDiameterMM * 0.5) ** 2 * couponHeightMM, 0);
 
@@ -409,7 +410,7 @@ export function evaluatePhysicalFitStatus(
   }
   const curOri = normalizeAxis(currentPrintContext.orientation) ?? [0, 0, 1];
   const recOri = normalizeAxis(record.printContext.orientation) ?? [0, 0, 1];
-  const oriDot = curOri[0] * recOri[0] + curOri[1] * recOri[1] + curOri[2] * recOri[2];
+  const oriDot = dot(curOri, recOri);
   if (oriDot < 1 - 1e-6) {
     staleReasons.push(`Print orientation changed ([${recOri.map(round6).join(',')}] -> [${curOri.map(round6).join(',')}]).`);
   }

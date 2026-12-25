@@ -1,4 +1,4 @@
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, midpoint3 } from '../core/vec3.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
@@ -7,7 +7,8 @@ import { BrepError, buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNorm
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepSignedVolumeFast, brepSurfaceArea } from '../brep/solid-mass.js';
 import { facetVectorArea, boundsOf } from './facet-patch.js';
-import { type MeshToCadInput, type ConvertMeshToCadOptions, type RecognizedFaceReport, type UnrecognizedMeshCluster, type MeshToCadResult, type MeshConvertReport, type PlaneModel, type CylinderModel, type ConeModel, type SphereModel, type RegionModel, type TriMesh, type RegionInfo, TAU, clamp, normalizeAngle, extractInputSoup, preprocessMesh, symmetricEigen3, solveLinear, type TriGeom, type FitOutcome, fitCircle2D, surfaceDistanceAndNormal, projectCornerToAnalytic, unitArc, circularArcCurve3, polylineCurve3, interpBsplineCurve3, buildPlaneSurface, buildCylinderSurface, buildConeSurface, buildSphereSurface, type GraphVertex, type GraphEdge, type GraphLoopRef, type GraphFace, descriptorOf, invertDescriptor, combineBreps } from './mesh-to-cad-segmentation.js';
+import { type MeshToCadInput, type ConvertMeshToCadOptions, type RecognizedFaceReport, type UnrecognizedMeshCluster, type MeshToCadResult, type MeshConvertReport, type PlaneModel, type CylinderModel, type ConeModel, type SphereModel, type RegionModel, type TriMesh, type RegionInfo, TAU, normalizeAngle, extractInputSoup, preprocessMesh, symmetricEigen3, solveLinear, type TriGeom, type FitOutcome, fitCircle2D, surfaceDistanceAndNormal, projectCornerToAnalytic, unitArc, circularArcCurve3, polylineCurve3, interpBsplineCurve3, buildPlaneSurface, buildCylinderSurface, buildConeSurface, buildSphereSurface, type GraphVertex, type GraphEdge, type GraphLoopRef, type GraphFace, descriptorOf, invertDescriptor, combineBreps } from './mesh-to-cad-segmentation.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 export type { MeshToCadInput, ConvertMeshToCadOptions, RecognizedPrimitiveKind, RecognizedFaceReport, UnrecognizedMeshCluster, MeshToCadReport, MeshToCadResult, MeshConvertReport } from './mesh-to-cad-segmentation.js';
 
 function buildTriGeom(mesh: TriMesh): TriGeom {
@@ -99,12 +100,12 @@ function evalPlaneFit(
   if (values[1] < values[minIdx]) minIdx = 1;
   if (values[2] < values[minIdx]) minIdx = 2;
   let normal: Point = unit([vectors[3 * minIdx], vectors[3 * minIdx + 1], vectors[3 * minIdx + 2]]);
-  if (dot(normal, [avgX, avgY, avgZ]) < 0) normal = scale(normal, -1);
+  if (dot(normal, [avgX, avgY, avgZ]) < 0) normal = neg(normal);
 
   let maxErr = 0, sumSq = 0;
   const origin: Point = [cx, cy, cz];
   for (const p of verts) {
-    const d = Math.abs(dot(sub(p, origin), normal));
+    const d = Math.abs(dotSub(p, origin, normal));
     if (d > maxErr) maxErr = d;
     sumSq += d * d;
   }
@@ -182,7 +183,7 @@ function fitSphere(
     areaTot += a;
     const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
     const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
-    const rad = unit(sub(c, center));
+    const rad = dir3(c, center);
     const d = dot(n, rad);
     vote += a * d;
     areaAlign += a * Math.abs(d);
@@ -215,7 +216,7 @@ function fitCylinderWithAxis(
   let mAxis = 0;
   for (const p of verts) mAxis += dot(p, axis);
   mAxis /= verts.length;
-  let origin: Point = add(scale(axis, mAxis), add(scale(U0, circ.cx), scale(V0, circ.cy)));
+  let origin: Point = add(scale(axis, mAxis), addScaled(scale(U0, circ.cx), V0, circ.cy));
   let radius = circ.radius;
 
   // 5-DOF Levenberg-Marquardt: [dO_u, dO_v, dA_u, dA_v, dR]
@@ -224,7 +225,7 @@ function fitCylinderWithAxis(
     let ss = 0;
     for (const v of verts) {
       const p = sub(v, o);
-      const q = sub(p, scale(a, dot(p, a)));
+      const q = subScaled(p, a, dot(p, a));
       const e = len(q) - r;
       ss += e * e;
     }
@@ -240,7 +241,7 @@ function fitCylinderWithAxis(
     for (const v of verts) {
       const p = sub(v, origin);
       const h = dot(p, axis);
-      const q = sub(p, scale(axis, h));
+      const q = subScaled(p, axis, h);
       const d = len(q);
       if (d < 1e-12) continue;
       const err = d - radius;
@@ -255,15 +256,15 @@ function fitCylinderWithAxis(
     const step = solveLinear(H, g);
     if (!step) { lambda *= 10; continue; }
     const stepNorm = Math.hypot(...step);
-    const candAxis = unit(add(axis, add(scale(U, step[2]), scale(V, step[3]))));
-    let candOrigin = add(origin, add(scale(U, step[0]), scale(V, step[1])));
+    const candAxis = unit(add(axis, addScaled(scale(U, step[2]), V, step[3])));
+    let candOrigin = add(origin, addScaled(scale(U, step[0]), V, step[1]));
     const candRadius = radius + step[4];
     if (!(candRadius > 1e-4 && Number.isFinite(candRadius))) { lambda *= 10; continue; }
     // Re-center origin axially at mean projection
     let meanH = 0;
-    for (const v of verts) meanH += dot(sub(v, candOrigin), candAxis);
+    for (const v of verts) meanH += dotSub(v, candOrigin, candAxis);
     meanH /= verts.length;
-    candOrigin = add(candOrigin, scale(candAxis, meanH));
+    candOrigin = addScaled(candOrigin, candAxis, meanH);
     const rss = evalRss(candOrigin, candAxis, candRadius);
     if (rss <= bestRss + 1e-18) {
       origin = candOrigin;
@@ -280,7 +281,7 @@ function fitCylinderWithAxis(
   let maxErr = 0;
   for (const v of verts) {
     const p = sub(v, origin);
-    const q = sub(p, scale(axis, dot(p, axis)));
+    const q = subScaled(p, axis, dot(p, axis));
     const err = Math.abs(len(q) - radius);
     if (err > maxErr) maxErr = err;
   }
@@ -293,7 +294,7 @@ function fitCylinderWithAxis(
     const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
     const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
     const p = sub(c, origin);
-    const q = sub(p, scale(axis, dot(p, axis)));
+    const q = subScaled(p, axis, dot(p, axis));
     const ql = len(q);
     if (ql < 1e-12) continue;
     const rad = scale(q, 1 / ql);
@@ -406,12 +407,12 @@ function fitCone(
   let mv = [0, 0, 0] as Point;
   for (const v of verts) mv = [mv[0] + v[0], mv[1] + v[1], mv[2] + v[2]];
   mv = scale(mv, 1 / verts.length);
-  if (dot(sub(mv, apex), axis) < 0) axis = scale(axis, -1);
+  if (dotSub(mv, apex, axis) < 0) axis = neg(axis);
 
   // Initial half-angle from vertices
   let numTan = 0, denTan = 0;
   for (const v of verts) {
-    const p = sub(v, apex), h = dot(p, axis), q = sub(p, scale(axis, h)), r = len(q);
+    const p = sub(v, apex), h = dot(p, axis), q = subScaled(p, axis, h), r = len(q);
     numTan += r * h;
     denTan += h * h;
   }
@@ -425,7 +426,7 @@ function fitCone(
     const ca = Math.cos(al), sa = Math.sin(al);
     let ss = 0;
     for (const v of verts) {
-      const p = sub(v, px), h = dot(p, ax), r = len(sub(p, scale(ax, h)));
+      const p = sub(v, px), h = dot(p, ax), r = dist(p, scale(ax, h));
       const e = r * ca - h * sa;
       ss += e * e;
     }
@@ -439,11 +440,11 @@ function fitCone(
     const H = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (__, j) => i === j ? diag : 0));
     const g = [0, 0, 0, 0, 0, 0];
     for (const v of verts) {
-      const p = sub(v, apex), h = dot(p, axis), q = sub(p, scale(axis, h)), r = len(q);
+      const p = sub(v, apex), h = dot(p, axis), q = subScaled(p, axis, h), r = len(q);
       const ur = r > 1e-12 ? scale(q, 1 / r) : U;
       const err = r * ca - h * sa;
-      const nPerp = sub(scale(ur, ca), scale(axis, sa));
-      const dA = add(scale(ur, h * ca), scale(p, sa));
+      const nPerp = subScaled(scale(ur, ca), axis, sa);
+      const dA = addScaled(scale(ur, h * ca), p, sa);
       const J = [-nPerp[0], -nPerp[1], -nPerp[2], -dot(dA, U), -dot(dA, V), -(r * sa + h * ca)];
       for (let i = 0; i < 6; i++) {
         g[i] -= J[i] * err;
@@ -454,7 +455,7 @@ function fitCone(
     const step = solveLinear(H, g);
     if (!step) { lambda *= 10; continue; }
     const candApex: Point = [apex[0] + step[0], apex[1] + step[1], apex[2] + step[2]];
-    const candAxis = unit(add(axis, add(scale(U, step[3]), scale(V, step[4]))));
+    const candAxis = unit(add(axis, addScaled(scale(U, step[3]), V, step[4])));
     const candAlpha = halfAngle + step[5];
     if (candAlpha < 0.3 * Math.PI / 180 || candAlpha > 88.5 * Math.PI / 180 || !Number.isFinite(candAlpha)) {
       lambda *= 10;
@@ -473,7 +474,7 @@ function fitCone(
   let maxErr = 0, minH = Infinity;
   const ca = Math.cos(halfAngle), sa = Math.sin(halfAngle);
   for (const v of verts) {
-    const p = sub(v, apex), h = dot(p, axis), r = len(sub(p, scale(axis, h)));
+    const p = sub(v, apex), h = dot(p, axis), r = dist(p, scale(axis, h));
     if (h < minH) minH = h;
     const err = Math.abs(r * ca - h * sa);
     if (err > maxErr) maxErr = err;
@@ -485,9 +486,9 @@ function fitCone(
     const a = geom.areas[t];
     const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
     const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
-    const p = sub(c, apex), h = dot(p, axis), q = sub(p, scale(axis, h)), ql = len(q);
+    const p = sub(c, apex), h = dot(p, axis), q = subScaled(p, axis, h), ql = len(q);
     if (ql < 1e-12) continue;
-    const coneOut = unit(sub(scale(q, ca / ql), scale(axis, sa)));
+    const coneOut = unit(subScaled(scale(q, ca / ql), axis, sa));
     const d = dot(n, coneOut);
     vote += a * d;
     align += a * Math.abs(d);
@@ -503,7 +504,7 @@ function fitCone(
       apex,
       axis,
       halfAngle,
-      baseOrigin: add(apex, scale(axis, h0)),
+      baseOrigin: addScaled(apex, axis, h0),
       minRadius: h0 * Math.tan(halfAngle),
       outward: vote >= 0 ? 1 : -1,
     },
@@ -591,7 +592,7 @@ function segmentAndFitMesh(
           let okVert = true;
           for (const vi of [ia, ib, ic]) {
             const p: Point = [mesh.positions[3 * vi], mesh.positions[3 * vi + 1], mesh.positions[3 * vi + 2]];
-            if (Math.abs(dot(sub(p, oRef), nRef)) > strictCompoundPlaneTol) { okVert = false; break; }
+            if (Math.abs(dotSub(p, oRef, nRef)) > strictCompoundPlaneTol) { okVert = false; break; }
           }
           if (!okVert) continue;
           patchSet.add(nb);
@@ -705,14 +706,14 @@ function segmentAndFitMesh(
 
   /** Check point residual against a RegionModel. */
   const modelPointDist = (m: RegionModel, p: Point): number => {
-    if (m.kind === 'plane') return Math.abs(dot(sub(p, m.origin), m.normal));
+    if (m.kind === 'plane') return Math.abs(dotSub(p, m.origin, m.normal));
     if (m.kind === 'sphere') return Math.abs(dist(p, m.center) - m.radius);
     if (m.kind === 'cylinder') {
       const q = sub(p, m.origin);
-      return Math.abs(len(sub(q, scale(m.axis, dot(q, m.axis)))) - m.radius);
+      return Math.abs(dist(q, scale(m.axis, dot(q, m.axis))) - m.radius);
     }
     if (m.kind === 'cone') {
-      const q = sub(p, m.apex), h = dot(q, m.axis), r = len(sub(q, scale(m.axis, h)));
+      const q = sub(p, m.apex), h = dot(q, m.axis), r = dist(q, scale(m.axis, h));
       return Math.abs(r * Math.cos(m.halfAngle) - h * Math.sin(m.halfAngle));
     }
     return 0;
@@ -1055,7 +1056,7 @@ function buildComponentBrep(
         checkPt(c.controlPoints[i] as Point);
         if (i + 1 < c.controlPoints.length) {
           const a = c.controlPoints[i] as Point, b = c.controlPoints[i + 1] as Point;
-          checkPt([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])]);
+          checkPt(midpoint3(a, b));
         }
       }
     } else {
@@ -1063,7 +1064,7 @@ function buildComponentBrep(
       const samples = Math.max(9, c.controlPoints.length * 2);
       for (let k = 0; k <= samples; k++) checkPt(evaluateCurve(c, t0 + (t1 - t0) * k / samples));
     }
-    return Math.max(scaleEdgeTol, Math.min(Math.max(scaleEdgeTol, worst * 0.5), cap));
+    return clamp(cap, scaleEdgeTol, Math.max(scaleEdgeTol, worst * 0.5));
   };
 
   // Detect closed circular intersections between (mA, mB)
@@ -1075,23 +1076,23 @@ function buildComponentBrep(
     const checkPlaneCyl = (pl: PlaneModel, cy: CylinderModel) => {
       const nd = dot(pl.normal, cy.axis);
       if (Math.abs(nd) < 0.999) return null;
-      const t = dot(sub(pl.origin, cy.origin), pl.normal) / nd;
-      const center = add(cy.origin, scale(cy.axis, t));
+      const t = dotSub(pl.origin, cy.origin, pl.normal) / nd;
+      const center = addScaled(cy.origin, cy.axis, t);
       return { center, normal: cy.axis, radius: cy.radius };
     };
     const checkPlaneCone = (pl: PlaneModel, co: ConeModel) => {
       const nd = dot(pl.normal, co.axis);
       if (Math.abs(nd) < 0.999) return null;
-      const h = dot(sub(pl.origin, co.apex), pl.normal) / nd;
-      const center = add(co.apex, scale(co.axis, h));
+      const h = dotSub(pl.origin, co.apex, pl.normal) / nd;
+      const center = addScaled(co.apex, co.axis, h);
       const radius = Math.abs(h) * Math.tan(co.halfAngle);
       return radius > 1e-5 ? { center, normal: co.axis, radius } : null;
     };
     const checkPlaneSphere = (pl: PlaneModel, sp: SphereModel) => {
-      const signed = dot(sub(pl.origin, sp.center), pl.normal);
+      const signed = dotSub(pl.origin, sp.center, pl.normal);
       const r2 = sp.radius * sp.radius - signed * signed;
       if (!(r2 > 1e-10)) return null;
-      const center = add(sp.center, scale(pl.normal, signed));
+      const center = addScaled(sp.center, pl.normal, signed);
       return { center, normal: pl.normal, radius: Math.sqrt(r2) };
     };
     if (mA.kind === 'plane' && mB.kind === 'cylinder') return checkPlaneCyl(mA, mB);
@@ -1117,7 +1118,7 @@ function buildComponentBrep(
           let hMin = Infinity, hMax = -Infinity, rMin = Infinity, rMax = -Infinity;
           for (const p of pts) {
             const q = sub(p, refOA), h = dot(q, ax);
-            const r = len(sub(q, scale(ax, h)));
+            const r = dist(q, scale(ax, h));
             hMean += h;
             rMean += r;
             if (h < hMin) hMin = h;
@@ -1128,7 +1129,7 @@ function buildComponentBrep(
           hMean /= pts.length;
           rMean /= pts.length;
           if (rMean > 1e-5 && (hMax - hMin) <= coaxialTol && (rMax - rMin) <= coaxialTol) {
-            return { center: add(refOA, scale(ax, hMean)), normal: ax, radius: rMean };
+            return { center: addScaled(refOA, ax, hMean), normal: ax, radius: rMean };
           }
         }
       }
@@ -1138,7 +1139,7 @@ function buildComponentBrep(
           const ax = scale(dVec, 1 / dLen);
           const x = (dLen * dLen + mA.radius * mA.radius - mB.radius * mB.radius) / (2 * dLen);
           const r2 = mA.radius * mA.radius - x * x;
-          if (r2 > 1e-10) return { center: add(mA.center, scale(ax, x)), normal: ax, radius: Math.sqrt(r2) };
+          if (r2 > 1e-10) return { center: addScaled(mA.center, ax, x), normal: ax, radius: Math.sqrt(r2) };
         }
       }
     }
@@ -1162,11 +1163,11 @@ function buildComponentBrep(
   };
 
   const obliquePointOnCyl = (pl: PlaneModel, cy: CylinderModel, u: Point, v: Point, dirX: number, dirY: number): Point => {
-    const radial = add(scale(u, cy.radius * dirX), scale(v, cy.radius * dirY));
+    const radial = addScaled(scale(u, cy.radius * dirX), v, cy.radius * dirY);
     const base = add(cy.origin, radial);
     const dn = dot(cy.axis, pl.normal);
-    const h = dot(sub(pl.origin, base), pl.normal) / dn;
-    return add(base, scale(cy.axis, h));
+    const h = dotSub(pl.origin, base, pl.normal) / dn;
+    return addScaled(base, cy.axis, h);
   };
 
   /** Signed azimuthal winding (in radians, ~ ±2*pi if chain wraps axis, ~ 0 if side hole) around (refO, axis). */
@@ -1228,7 +1229,7 @@ function buildComponentBrep(
         }
         if (bestTheta > 1e-6 && bestClearance > 0.05) {
           const c = Math.cos(bestTheta), s = Math.sin(bestTheta);
-          const e1 = unit(add(scale(base.e1, c), scale(base.e2, s)));
+          const e1 = unit(addScaled(scale(base.e1, c), base.e2, s));
           const e2 = unit(cross(axis, e1));
           revFrameOf.set(reg.id, { a: axis, e1, e2 });
         } else {
@@ -1289,7 +1290,7 @@ function buildComponentBrep(
       const circ = detectCirclePair(mA, mB, ptsRaw);
       if (circ && ptsRaw.length >= 2) {
         const { e1: U, e2: V } = canonicalFrame(circ.normal);
-        const angOf = (p: Point) => Math.atan2(dot(sub(p, circ.center), V), dot(sub(p, circ.center), U));
+        const angOf = (p: Point) => Math.atan2(dotSub(p, circ.center, V), dotSub(p, circ.center, U));
         const a0 = angOf(vStart.point), a1 = angOf(vEnd.point);
         const aMid = angOf(ptsRaw[Math.floor(ptsRaw.length / 2)]);
         // Determine signed sweep from a0 -> a1 passing near aMid
@@ -1301,7 +1302,7 @@ function buildComponentBrep(
         if (Math.abs(sweep) > 0.98 * Math.PI) {
           // Split > 176 deg arc into 2 edges at midpoint vertex
           const midPhi = a0 + sweep * 0.5;
-          const midPt = add(circ.center, add(scale(U, circ.radius * Math.cos(midPhi)), scale(V, circ.radius * Math.sin(midPhi))));
+          const midPt = add(circ.center, addScaled(scale(U, circ.radius * Math.cos(midPhi)), V, circ.radius * Math.sin(midPhi)));
           const vMid = newFreeVertex(midPt);
           const c1 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, circ.center, U, V, circ.radius, a0, sweep * 0.5), vStart.point, vMid.point);
           const ge1 = addEdge(vStart.id, vMid.id, c1, computeEdgeTolerance(c1, mA, mB));
@@ -1317,12 +1318,12 @@ function buildComponentBrep(
       }
 
       // Check collinear straight line (e.g. cylinder/cone generator or meridian)
-      const dir = unit(sub(vEnd.point, vStart.point));
+      const dir = dir3(vEnd.point, vStart.point);
       const dLen = dist(vStart.point, vEnd.point);
       let maxDev = 0;
       for (const p of ptsRaw) {
         const q = sub(p, vStart.point);
-        const d = len(sub(q, scale(dir, dot(q, dir))));
+        const d = dist(q, scale(dir, dot(q, dir)));
         if (d > maxDev) maxDev = d;
       }
       if (dLen > 1e-6 && maxDev <= Math.max(1e-3, 2 * residualTol)) {
@@ -1367,8 +1368,8 @@ function buildComponentBrep(
         // Ensure frame's normal matches circ.normal direction consistently
         const U = frame.e1;
         const V = unit(cross(circ.normal, U));
-        const p0 = add(circ.center, scale(U, circ.radius));
-        const p1 = sub(circ.center, scale(U, circ.radius));
+        const p0 = addScaled(circ.center, U, circ.radius);
+        const p1 = subScaled(circ.center, U, circ.radius);
         const v0 = newFreeVertex(p0), v1 = newFreeVertex(p1);
         const c1 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, circ.center, U, V, circ.radius, 0, Math.PI), v0.point, v1.point);
         const ge1 = addEdge(v0.id, v1.id, c1, computeEdgeTolerance(c1, mA, mB));
@@ -1567,7 +1568,7 @@ function buildComponentBrep(
       const surf = buildPlaneSurface(fid, m, pts);
       const loops: GraphLoopRef[] = scored.map((r, idx) => ({
         kind: idx === 0 ? 'outer' : 'inner',
-        uses: orientUses(r.uses, idx === 0 ? m.normal : scale(m.normal, -1)),
+        uses: orientUses(r.uses, idx === 0 ? m.normal : neg(m.normal)),
       }));
       const isExplodedFacet = reg.fromUnrecognizedFacets === true;
       const desc = isExplodedFacet ? undefined : descriptorOf(m);
@@ -1595,20 +1596,20 @@ function buildComponentBrep(
 
       // Full closed sphere with zero boundary edges -> split into 2 hemispheres [0, pi] & [pi, 2*pi]
       if (m.kind === 'sphere' && chains.length === 0) {
-        const southPt = add(m.center, scale(axis, -m.radius));
-        const northPt = add(m.center, scale(axis, m.radius));
+        const southPt = addScaled(m.center, axis, -m.radius);
+        const northPt = addScaled(m.center, axis, m.radius);
         const vS = newFreeVertex(southPt), vN = newFreeVertex(northPt);
         const meridian0 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, m.center, axis, U, m.radius, Math.PI, -Math.PI), southPt, northPt);
         // Note: from -axis (pi) via +U (pi/2) to +axis (0): in (axis, U) plane, vector is (-cos a)*axis? Actually axis=e_x, U=e_y: angle pi -> -axis, pi/2 -> +U, 0 -> +axis, sweep = -pi!
         const eM0 = addEdge(vS.id, vN.id, meridian0, scaleEdgeTol);
-        const meridian1 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, m.center, axis, scale(U, -1), m.radius, Math.PI, -Math.PI), southPt, northPt);
+        const meridian1 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, m.center, axis, neg(U), m.radius, Math.PI, -Math.PI), southPt, northPt);
         const eM1 = addEdge(vS.id, vN.id, meridian1, scaleEdgeTol);
         const desc = descriptorOf(m);
         for (const [k, [phi0, phi1]] of [[0, [0, Math.PI]], [1, [Math.PI, TAU]]] as const) {
           const fid = `${idPrefix}_f${faces.length}`;
           const surf = buildSphereSurface(fid, m, U, V, axis, phi0, phi1, -Math.PI / 2, Math.PI / 2);
           const pm = (phi0 + phi1) / 2;
-          const outMid = scale(add(scale(U, Math.cos(pm)), scale(V, Math.sin(pm))), m.outward);
+          const outMid = scale(addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm)), m.outward);
           const rawUses: { edge: string; sense: 'forward' | 'reversed' }[] = k === 0
             ? [{ edge: eM0.id, sense: 'forward' }, { edge: eM1.id, sense: 'reversed' }]
             : [{ edge: eM1.id, sense: 'forward' }, { edge: eM0.id, sense: 'reversed' }];
@@ -1655,14 +1656,14 @@ function buildComponentBrep(
           const uFirstHalf = pA <= Math.PI ? uses[0] : uses[1];
           const uSecondHalf = pA <= Math.PI ? uses[1] : uses[0];
           const midPt = evaluateCurve(edgeById.get(uFirstHalf.edge)!.curve, 0.5);
-          const hVal = dot(sub(midPt, refOrigin), axis);
+          const hVal = dotSub(midPt, refOrigin, axis);
           const built = builtChainEdges.get(ch.key)!;
           return { uses, uFirstHalf, uSecondHalf, hVal, splitVerts: built.splitVerts, midAngleFirst: pA <= Math.PI ? pA : pB };
         }).sort((a, b) => a.hVal - b.hVal);
 
         let hMin = Infinity, hMax = -Infinity;
         for (const p of verts) {
-          const h = dot(sub(p, refOrigin), axis);
+          const h = dotSub(p, refOrigin, axis);
           if (h < hMin) hMin = h; if (h > hMax) hMax = h;
         }
         const desc = descriptorOf(m);
@@ -1673,9 +1674,9 @@ function buildComponentBrep(
           const seamCurve = (id: string, p0: Point, p1: Point): Curve => {
             if (m.kind !== 'sphere') return lineCurve(id, p0, p1);
             // Meridian arc on sphere between bottom lat and top lat
-            const tOf = (pt: Point) => Math.atan2(dot(sub(pt, m.center), axis), len(sub(sub(pt, m.center), scale(axis, dot(sub(pt, m.center), axis)))));
+            const tOf = (pt: Point) => Math.atan2(dotSub(pt, m.center, axis), dist(sub(pt, m.center), scale(axis, dotSub(pt, m.center, axis))));
             const lat0 = tOf(p0), lat1 = tOf(p1);
-            const planeU = unit(sub(p0, add(m.center, scale(axis, dot(sub(p0, m.center), axis)))));
+            const planeU = dir3(p0, addScaled(m.center, axis, dotSub(p0, m.center, axis)));
             return circularArcCurve3(id, m.center, planeU, axis, m.radius, lat0, lat1 - lat0);
           };
           const seam0 = addEdge(bot.splitVerts![0].id, top.splitVerts![0].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![0].point, top.splitVerts![0].point), scaleEdgeTol);
@@ -1712,9 +1713,9 @@ function buildComponentBrep(
                 ? buildConeSurface(fid, m, U, V, phi0, phi1, hMin, hMax)
                 : buildSphereSurface(fid, m, U, V, axis, phi0, phi1, -Math.PI / 2, Math.PI / 2);
             const pm = (phi0 + phi1) / 2;
-            const rad = add(scale(U, Math.cos(pm)), scale(V, Math.sin(pm)));
+            const rad = addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm));
             const outwardMid = m.kind === 'cone'
-              ? scale(sub(scale(rad, Math.cos(m.halfAngle)), scale(axis, Math.sin(m.halfAngle))), m.outward)
+              ? scale(subScaled(scale(rad, Math.cos(m.halfAngle)), axis, Math.sin(m.halfAngle)), m.outward)
               : scale(rad, m.outward);
             const rawUses = makeChain(k);
             // Fix winding if edge order didn't match endpoints cleanly: stitch directly by vertex matching
@@ -1727,7 +1728,7 @@ function buildComponentBrep(
               if (halfOfHole === k) {
                 innerHoleLoops.push({
                   kind: 'inner',
-                  uses: orientUses(chainUsesForRegion(hCh), scale(outwardMid, -1)),
+                  uses: orientUses(chainUsesForRegion(hCh), neg(outwardMid)),
                 });
               }
             }
@@ -1744,17 +1745,17 @@ function buildComponentBrep(
             ? m.apex
             : (() => {
               // Sphere dome pole on opposite axial side of rim from sphere center
-              const meanH = dot(sub(verts[0], m.center), axis);
+              const meanH = dotSub(verts[0], m.center, axis);
               let sign = 0;
-              for (const p of verts) sign += dot(sub(p, m.center), axis);
-              return add(m.center, scale(axis, (sign >= meanH * 0 ? 1 : -1) * (sign >= 0 ? m.radius : -m.radius)));
+              for (const p of verts) sign += dotSub(p, m.center, axis);
+              return addScaled(m.center, axis, (sign >= meanH * 0 ? 1 : -1) * (sign >= 0 ? m.radius : -m.radius));
             })();
           const vPole = newFreeVertex(polePt);
           const seamCurve = (id: string, p0: Point): Curve => {
             if (m.kind === 'cone') return lineCurve(id, p0, polePt);
-            const tOf = (pt: Point) => Math.atan2(dot(sub(pt, m.center), axis), len(sub(sub(pt, m.center), scale(axis, dot(sub(pt, m.center), axis)))));
+            const tOf = (pt: Point) => Math.atan2(dotSub(pt, m.center, axis), dist(sub(pt, m.center), scale(axis, dotSub(pt, m.center, axis))));
             const lat0 = tOf(p0), lat1 = tOf(polePt);
-            const planeU = unit(sub(p0, add(m.center, scale(axis, dot(sub(p0, m.center), axis)))));
+            const planeU = dir3(p0, addScaled(m.center, axis, dotSub(p0, m.center, axis)));
             return circularArcCurve3(id, m.center, planeU, axis, m.radius, lat0, lat1 - lat0);
           };
           const rimSplit = rim.splitVerts!;
@@ -1767,9 +1768,9 @@ function buildComponentBrep(
               ? buildConeSurface(fid, m, U, V, phi0, phi1, 0, hMax)
               : buildSphereSurface(fid, m, U, V, axis, phi0, phi1, -Math.PI / 2, Math.PI / 2);
             const pm = (phi0 + phi1) / 2;
-            const rad = add(scale(U, Math.cos(pm)), scale(V, Math.sin(pm)));
+            const rad = addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm));
             const outwardMid = m.kind === 'cone'
-              ? scale(sub(scale(rad, Math.cos(m.halfAngle)), scale(axis, Math.sin(m.halfAngle))), m.outward)
+              ? scale(subScaled(scale(rad, Math.cos(m.halfAngle)), axis, Math.sin(m.halfAngle)), m.outward)
               : scale(rad, m.outward);
             const arcU = k === 0 ? rim.uFirstHalf : rim.uSecondHalf;
             const eA = edgeById.get(arcU.edge)!;
@@ -1808,7 +1809,7 @@ function buildComponentBrep(
       const phiSpan = Math.min(TAU - 1e-4, Math.max(0, TAU - maxGap));
       let hMin = Infinity, hMax = -Infinity;
       for (const p of verts) {
-        const h = dot(sub(p, refOrigin), axis);
+        const h = dotSub(p, refOrigin, axis);
         if (h < hMin) hMin = h; if (h > hMax) hMax = h;
       }
       const scored = rings.map(r => ({ uses: r.uses, mag: len(curveAreaVec(r.uses)) })).sort((a, b) => b.mag - a.mag);
@@ -1821,9 +1822,9 @@ function buildComponentBrep(
       const isSliverWedge = !(phiSpan > 2e-3) || !(scored[0] && scored[0].mag > 1e-8 * mesh.extentMM * mesh.extentMM);
       if (!isDegenerateAxial && !isDegenerateConeRadius && !isSliverWedge) {
         const pm = phiStart + phiSpan * 0.5;
-        const rad = add(scale(U, Math.cos(pm)), scale(V, Math.sin(pm)));
+        const rad = addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm));
         const outwardMid = m.kind === 'cone'
-          ? scale(sub(scale(rad, Math.cos(m.halfAngle)), scale(axis, Math.sin(m.halfAngle))), m.outward)
+          ? scale(subScaled(scale(rad, Math.cos(m.halfAngle)), axis, Math.sin(m.halfAngle)), m.outward)
           : scale(rad, m.outward);
         const fid = `${idPrefix}_f${faces.length}`;
         const surf = m.kind === 'cylinder'
@@ -1833,7 +1834,7 @@ function buildComponentBrep(
             : buildSphereSurface(fid, m, U, V, axis, phiStart, phiStart + phiSpan, -Math.PI / 2, Math.PI / 2);
         const loops: GraphLoopRef[] = scored.map((r, idx) => ({
           kind: idx === 0 ? 'outer' : 'inner',
-          uses: orientUses(r.uses, idx === 0 ? outwardMid : scale(outwardMid, -1)),
+          uses: orientUses(r.uses, idx === 0 ? outwardMid : neg(outwardMid)),
         }));
         const desc = descriptorOf(m);
         faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops });
@@ -1866,7 +1867,7 @@ function buildComponentBrep(
     const scored = rings.map(r => ({ uses: r.uses, mag: len(curveAreaVec(r.uses)) })).sort((a, b) => b.mag - a.mag);
     const loops: GraphLoopRef[] = scored.map((r, idx) => ({
       kind: idx === 0 ? 'outer' : 'inner',
-      uses: orientUses(r.uses, idx === 0 ? patchVec : scale(patchVec, -1)),
+      uses: orientUses(r.uses, idx === 0 ? patchVec : neg(patchVec)),
     }));
     faces.push({ id: fid, name: `${faceNamePrefix}facets${reg.id}`, surface: patch, sense: 'forward', loops });
     faceReports.push({ faceId: fid, name: `${faceNamePrefix}facets${reg.id}`, kind: 'facets', triangleCount: reg.tris.length, maxVertexErrorMM: 0, rmsVertexErrorMM: 0 });
@@ -1895,7 +1896,7 @@ function buildComponentBrep(
   });
 
   // Snap endpoints of all curves tightly to final vertices
-  const ptOf = new Map(vertices.map(v => [v.id, v.point]));
+  const ptOf = indexFieldById(vertices, 'point');
   for (const e of namedEdges) {
     const cp = e.curve.controlPoints as Point[];
     cp[0] = ptOf.get(e.vertices[0])!.slice() as Point;

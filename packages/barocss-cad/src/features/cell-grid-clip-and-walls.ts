@@ -1,4 +1,4 @@
-import { add, dist, scale } from '../core/vec3.js';
+import { add, dist, scale, addScaled, clamp } from '../core/vec3.js';
 import { lineCurve } from '../brep/brep-core.js';
 import { regionBox, ringArea, type CurveRegion2 } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -232,7 +232,7 @@ export function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridCon
       }
     } else if (effPitchMin !== undefined && Number.isFinite(effPitchMin)) {
       pitch = effPitchMin;
-      wallWidth = Math.max(MIN_WALL_WIDTH_MM, Math.min(pitch * 0.25, pitch - MIN_CELL_SIZE_MM));
+      wallWidth = clamp(pitch - MIN_CELL_SIZE_MM, MIN_WALL_WIDTH_MM, pitch * 0.25);
       cellSize = pitch - wallWidth;
       if (!(cellSize >= MIN_CELL_SIZE_MM && wallWidth >= MIN_WALL_WIDTH_MM)) {
         failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) is too small to split into valid cellSize and wallWidth`);
@@ -507,10 +507,10 @@ export function buildRectPlaneSurface(
   vMin: number,
   vMax: number,
 ): Surface {
-  const p00 = add(origin, add(scale(uAxis, uMin), scale(vAxis, vMin)));
-  const p10 = add(origin, add(scale(uAxis, uMax), scale(vAxis, vMin)));
-  const p01 = add(origin, add(scale(uAxis, uMin), scale(vAxis, vMax)));
-  const p11 = add(origin, add(scale(uAxis, uMax), scale(vAxis, vMax)));
+  const p00 = add(origin, addScaled(scale(uAxis, uMin), vAxis, vMin));
+  const p10 = add(origin, addScaled(scale(uAxis, uMax), vAxis, vMin));
+  const p01 = add(origin, addScaled(scale(uAxis, uMin), vAxis, vMax));
+  const p11 = add(origin, addScaled(scale(uAxis, uMax), vAxis, vMax));
   return {
     kind: 'surface',
     id,
@@ -575,7 +575,7 @@ export function buildArcCurve3D(
   const halfStep = step * 0.5;
   const wMid = Math.cos(halfStep);
   const ptAt = (th: number, rScale = 1): Point =>
-    add(center3, add(scale(e1, radius * rScale * Math.cos(th)), scale(e2, radius * rScale * Math.sin(th))));
+    add(center3, addScaled(scale(e1, radius * rScale * Math.cos(th)), e2, radius * rScale * Math.sin(th)));
 
   const cps: Point[] = [ptAt(t0)];
   const ws: number[] = [1];

@@ -14,7 +14,7 @@
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, midpoint3 } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { approximateOffsetSurface } from './shell-offset-analysis.js';
@@ -115,12 +115,12 @@ function detectPlane(surface: Surface, samples: readonly { p: Point; n: Point }[
   const p0 = samples[0].p;
   for (const s of samples) {
     if (dot(s.n, n0) < 1 - 1e-11) return null;
-    if (Math.abs(dot(sub(s.p, p0), n0)) > 1e-9) return null;
+    if (Math.abs(dotSub(s.p, p0, n0)) > 1e-9) return null;
   }
   // Confirm every control point also lies on the plane
   for (const row of surface.controlPoints) {
     for (const cp of row) {
-      if (Math.abs(dot(sub(cp, p0), n0)) > 1e-9) return null;
+      if (Math.abs(dotSub(cp, p0, n0)) > 1e-9) return null;
     }
   }
   return { normal: n0 };
@@ -154,14 +154,14 @@ function detectSphere(
   if (Math.abs(denom) < 1e-10) return null;
   const t0 = (b * e - c * d) / denom;
   const t1 = (a * e - b * d) / denom;
-  const c0 = add(s0.p, scale(s0.n, t0));
-  const c1 = add(s1.p, scale(s1.n, t1));
-  if (len(sub(c0, c1)) > 1e-7) return null;
+  const c0 = addScaled(s0.p, s0.n, t0);
+  const c1 = addScaled(s1.p, s1.n, t1);
+  if (dist(c0, c1) > 1e-7) return null;
 
-  const center: Point = [0.5 * (c0[0] + c1[0]), 0.5 * (c0[1] + c1[1]), 0.5 * (c0[2] + c1[2])];
-  const radius = len(sub(s0.p, center));
+  const center: Point = midpoint3(c0, c1);
+  const radius = dist(s0.p, center);
   if (!(radius > 1e-6)) return null;
-  const sense: 1 | -1 = dot(sub(s0.p, center), s0.n) >= 0 ? 1 : -1;
+  const sense: 1 | -1 = dotSub(s0.p, center, s0.n) >= 0 ? 1 : -1;
 
   for (const s of samples) {
     const rv = sub(s.p, center);
@@ -198,7 +198,7 @@ function detectCylinder(
   }
 
   // Project two samples with separated normals onto plane perpendicular to axis and intersect normal rays
-  const proj = (p: Point): Point => sub(p, scale(axis, dot(p, axis)));
+  const proj = (p: Point): Point => subScaled(p, axis, dot(p, axis));
   const p0 = proj(s0.p);
   let s1 = samples[1];
   let sep = 0;
@@ -217,10 +217,10 @@ function detectCylinder(
   const d = dot(s0.n, w);
   const e = dot(s1.n, w);
   const t0 = (b * e - d) / denom;
-  const origin = add(p0, scale(s0.n, t0));
-  const radius = len(sub(p0, origin));
+  const origin = addScaled(p0, s0.n, t0);
+  const radius = dist(p0, origin);
   if (!(radius > 1e-6)) return null;
-  const sense: 1 | -1 = dot(sub(p0, origin), s0.n) >= 0 ? 1 : -1;
+  const sense: 1 | -1 = dotSub(p0, origin, s0.n) >= 0 ? 1 : -1;
 
   for (const s of samples) {
     const rp = sub(proj(s.p), origin);
@@ -276,13 +276,13 @@ function detectTorus(
   // evaluateSurfaceCurvature k = +II/I where II = <S_uu, n>, so center of curvature is at p + (1/k) * n)
   const rMinor = 1 / Math.abs(kMinor);
   for (const signTry of [1, -1] as const) {
-    const spines = samples.map(s => add(s.p, scale(s.n, signTry * rMinor)));
+    const spines = samples.map(s => addScaled(s.p, s.n, signTry * rMinor));
     // All spine points must lie on a common plane (normal = torus axis) and common circle of radius R_major
     const pA = spines[0];
     let pB = spines[1];
     let maxD = 0;
     for (const sp of spines) {
-      const d = len(sub(sp, pA));
+      const d = dist(sp, pA);
       if (d > maxD) {
         maxD = d;
         pB = sp;
@@ -302,7 +302,7 @@ function detectTorus(
     }
     if (!axisRaw || bestArea < 1e-6) continue;
     const axis = unit(axisRaw);
-    if (spines.some(sp => Math.abs(dot(sub(sp, pA), axis)) > 1e-6)) continue;
+    if (spines.some(sp => Math.abs(dotSub(sp, pA, axis)) > 1e-6)) continue;
 
     // Fit circle in spine plane using 3 well-spread spine points (pA, pB, pC)
     let pC = spines[0];
@@ -327,12 +327,12 @@ function detectTorus(
     if (Math.abs(D) < 1e-10) continue;
     const ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / D;
     const uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / D;
-    const center = add(pA, add(scale(e1, ux), scale(e2, uy)));
-    const majorRadius = len(sub(pA, center));
+    const center = add(pA, addScaled(scale(e1, ux), e2, uy));
+    const majorRadius = dist(pA, center);
     if (!(majorRadius > rMinor + 1e-6)) continue;
 
     // Verify all spine points lie on circle (center, axis, majorRadius)
-    const okSpine = spines.every(sp => Math.abs(len(sub(sp, center)) - majorRadius) < 1e-6 * majorRadius);
+    const okSpine = spines.every(sp => Math.abs(dist(sp, center) - majorRadius) < 1e-6 * majorRadius);
     if (!okSpine) continue;
 
     // Sense: if spine = p - r*n (signTry === -1), n points AWAY from spine (+1 outward); else -1 inward
@@ -341,10 +341,10 @@ function detectTorus(
     const okSamples = samples.every(s => {
       const rel = sub(s.p, center);
       const z = dot(rel, axis);
-      const rad = sub(rel, scale(axis, z));
+      const rad = subScaled(rel, axis, z);
       const radLen = len(rad);
       if (radLen < 1e-9) return false;
-      const sp = add(center, scale(rad, majorRadius / radLen));
+      const sp = addScaled(center, rad, majorRadius / radLen);
       const minorVec = sub(s.p, sp);
       return Math.abs(len(minorVec) - rMinor) < 1e-6 * rMinor;
     });
@@ -531,9 +531,9 @@ export function offsetSurface(
     const ratio = newRadius / cyl.radius;
     const controlPoints = surface.controlPoints.map(row =>
       row.map(p => {
-        const axial = scale(cyl.axis, dot(sub(p, cyl.origin), cyl.axis));
+        const axial = scale(cyl.axis, dotSub(p, cyl.origin, cyl.axis));
         const spine = add(cyl.origin, axial);
-        return add(spine, scale(sub(p, spine), ratio));
+        return addScaled(spine, sub(p, spine), ratio);
       }),
     );
     return {
@@ -565,7 +565,7 @@ export function offsetSurface(
     }
     const ratio = newRadius / sph.radius;
     const controlPoints = surface.controlPoints.map(row =>
-      row.map(p => add(sph.center, scale(sub(p, sph.center), ratio))),
+      row.map(p => addScaled(sph.center, sub(p, sph.center), ratio)),
     );
     return {
       surface: {
@@ -607,11 +607,11 @@ export function offsetSurface(
           const rEff = tor.majorRadius * (w00 / azWeight);
           const rel = sub(p, tor.center);
           const z = dot(rel, tor.axis);
-          const rad = sub(rel, scale(tor.axis, z));
+          const rad = subScaled(rel, tor.axis, z);
           const radLen = len(rad);
           if (radLen < 1e-9) return p;
-          const spine = add(tor.center, scale(rad, rEff / radLen));
-          return add(spine, scale(sub(p, spine), ratio));
+          const spine = addScaled(tor.center, rad, rEff / radLen);
+          return addScaled(spine, sub(p, spine), ratio);
         }),
       );
       const candidate: Surface = {
@@ -624,9 +624,9 @@ export function offsetSurface(
       };
       let maxCheck = 0;
       for (const s of samples) {
-        const target = add(s.p, scale(s.n, offsetMM));
+        const target = addScaled(s.p, s.n, offsetMM);
         const actual = evaluateSurface(candidate, s.u, s.v);
-        const err = len(sub(actual, target));
+        const err = dist(actual, target);
         if (err > maxCheck) maxCheck = err;
       }
       if (maxCheck < 1e-6) {
@@ -679,9 +679,9 @@ export function offsetSurface(
       const v = v0 + ((v1 - v0) * j) / (VG - 1);
       const n = unitNormalAt(surface, u, v);
       if (!n) continue;
-      const target = add(evaluateSurface(surface, u, v), scale(n, offsetMM));
+      const target = addScaled(evaluateSurface(surface, u, v), n, offsetMM);
       const actual = evaluateSurface(fittedOnDomain, u, v);
-      const err = len(sub(actual, target));
+      const err = dist(actual, target);
       if (err > maxVerifiedErr) maxVerifiedErr = err;
     }
   }

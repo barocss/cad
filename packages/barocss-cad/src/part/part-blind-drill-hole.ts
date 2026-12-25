@@ -9,6 +9,8 @@ import type { Point } from '../types.js';
 import { holeFaceGeometry } from './part-model-geometry-utils.js';
 import type { Tools } from './part-model.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, Part, Result, Solid } from './part-types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { dist, dist2, clamp, len, len2, scale, dot } from '../core/vec3.js';
 
 const OBSTRUCTION_MM = 1e-3;
 const PHI_INV = (Math.sqrt(5) - 1) / 2;
@@ -49,7 +51,7 @@ function cross3(a: Point, b: Point): Point {
 
 function resolveDrillFaceFrame(planeOrigin: Point, rawNormal: Point): DrillFaceFrame | null {
   if (!planeOrigin.every(Number.isFinite) || !rawNormal.every(Number.isFinite)) return null;
-  const nLen = Math.hypot(rawNormal[0], rawNormal[1], rawNormal[2]);
+  const nLen = len(rawNormal);
   if (!(nLen > 1e-12)) return null;
   const n: Point = [rawNormal[0] / nLen, rawNormal[1] / nLen, rawNormal[2] / nLen];
   const cardinal = [0, 1, 2].find(i => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
@@ -89,15 +91,15 @@ function resolveDrillFaceFrame(planeOrigin: Point, rawNormal: Point): DrillFaceF
       isPlusZ: false,
     };
   }
-  const h = Math.hypot(n[0], n[1]);
+  const h = len2(n);
   if (!(h > 1e-12)) return null;
   const uAxis: Point = [-n[1] / h, n[0] / h, 0];
   const vRaw = cross3(n, uAxis);
-  const vLen = Math.hypot(vRaw[0], vRaw[1], vRaw[2]);
+  const vLen = len(vRaw);
   if (!(vLen > 1e-12)) return null;
   const vAxis: Point = [vRaw[0] / vLen, vRaw[1] / vLen, vRaw[2] / vLen];
-  const planeDist = planeOrigin[0] * n[0] + planeOrigin[1] * n[1] + planeOrigin[2] * n[2];
-  const frameOrigin: Point = [n[0] * planeDist, n[1] * planeDist, n[2] * planeDist];
+  const planeDist = dot(planeOrigin, n);
+  const frameOrigin: Point = scale(n, planeDist);
   return {
     frameOrigin,
     uAxis,
@@ -119,7 +121,7 @@ function projectToFace2D(p: Point, frameOrigin: Point, uAxis: Point, vAxis: Poin
 function distSqPointToSegment2(p: XY, a: XY, b: XY): number {
   const dx = b[0] - a[0], dy = b[1] - a[1], lenSq = dx * dx + dy * dy;
   if (lenSq === 0) return (p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2;
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq, 0, 1);
   const qx = a[0] + t * dx, qy = a[1] + t * dy;
   return (p[0] - qx) ** 2 + (p[1] - qy) ** 2;
 }
@@ -162,9 +164,9 @@ function circleStrictlyInsidePlanarFace(
   margin: number,
 ): boolean {
   if (!face.loops.length) return false;
-  const loopsById = new Map(brep.loops.map(loop => [loop.id, loop]));
-  const coedgesById = new Map(brep.coedges.map(coedge => [coedge.id, coedge]));
-  const edgesById = new Map(brep.edges.map(edge => [edge.id, edge]));
+  const loopsById = indexById(brep.loops);
+  const coedgesById = indexById(brep.coedges);
+  const edgesById = indexById(brep.edges);
   const minClearanceSq = (radius + margin) ** 2;
   let hasOuter = false;
   const to2D = (p: Point): XY => frame.isPlusZ ? [p[0], p[1]] : projectToFace2D(p, frame.frameOrigin, frame.uAxis, frame.vAxis);
@@ -191,7 +193,7 @@ function circleStrictlyInsidePlanarFace(
         let chordSpan = 0;
         for (let i = 1; i < curve.controlPoints.length; i++) {
           const prev = to2D(curve.controlPoints[i - 1]), curr = to2D(curve.controlPoints[i]);
-          chordSpan += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+          chordSpan += dist2(curr, prev);
         }
         const n = Math.min(512, Math.max(64, 16 * Math.max(1, curve.controlPoints.length - 1), Math.ceil(chordSpan / Math.max(0.25, radius * 0.5))));
         const pts: XY[] = new Array(n + 1);
@@ -327,7 +329,7 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
     if (!check.valid || check.topology.length !== 1 || check.topology[0].shells !== 1
       || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid')
       return fail('GEOMETRY', 'Blind drill hole did not retain one strict closed solid with a blind conical point.');
-    const hasApex = brep.vertices.some(vertex => Math.hypot(vertex.point[0] - apexPoint[0], vertex.point[1] - apexPoint[1], vertex.point[2] - apexPoint[2]) <= margin);
+    const hasApex = brep.vertices.some(vertex => dist(vertex.point, apexPoint) <= margin);
     if (!hasApex)
       return fail('GEOMETRY', `Blind drill hole would reach the bottom: full-diameter depth ${depth} mm plus the ${pointAngle}° point ${tipHeight} mm needs more stock thickness.`);
     const wallFaces = brep.faces.filter(face => face.name?.startsWith(`${at}.wall`));
@@ -337,7 +339,7 @@ export function blindDrillHoleOperation(f: CadPartFeature & Record<string, unkno
     const wallIds = new Set(wallFaces.map(face => face.id));
     const pointIds = new Set(pointFaces.map(face => face.id));
     const faceByLoop = new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face])));
-    const faceById = new Map(brep.faces.map(face => [face.id, face]));
+    const faceById = indexById(brep.faces);
     const edgeFaces = new Map<string, Set<string>>();
     for (const coedge of brep.coedges) {
       const owner = faceByLoop.get(coedge.loop);

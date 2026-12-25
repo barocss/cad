@@ -1,7 +1,7 @@
 import { curveD1Evaluator, surfaceD1Evaluator, type CurveD1Result, type SurfaceD1Result } from '../core/derivatives.js';
 import { curveD1Into, curveDomain, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, unit, addScaled, subScaled } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace } from './brep-core.js';
@@ -177,13 +177,13 @@ function normalCurvature(surface: SurfaceD2Result, normal: Point, commonDirectio
   if (!(sine * sine > CURVATURE_METRIC_FLOOR)) throw new RangeError('Ill-conditioned surface chart');
 
   // Project the common world direction onto this support, then express it in the normalized UV basis.
-  const projected = sub(commonDirection, scale(normal, dot(commonDirection, normal)));
+  const projected = subScaled(commonDirection, normal, dot(commonDirection, normal));
   if (!(len(projected) > CadNumericPolicy.relativeComparison)) throw new RangeError('Degenerate transverse direction');
   const direction = unit(projected);
   const chartNormal = unit(chartCross);
   const a = dot(cross(direction, v), chartNormal) / sine;
   const b = dot(cross(u, direction), chartNormal) / sine;
-  if (!(dist(add(scale(u, a), scale(v, b)), direction) <= CadNumericPolicy.relativeComparison)) {
+  if (!(dist(addScaled(scale(u, a), v, b), direction) <= CadNumericPolicy.relativeComparison)) {
     throw new RangeError('Could not resolve the transverse direction in the surface chart');
   }
 
@@ -293,7 +293,7 @@ export function measureBrepEdgeContinuity(
         const u = chartParameter(uv.point[0], side.domain.u), v = chartParameter(uv.point[1], side.domain.v);
         if (u === undefined || v === undefined) return refuse('binding-mismatch');
         const support = side.surfaceAt(u, v);
-        const chain = add(scale(support.du, uv.derivative[0]), scale(support.dv, uv.derivative[1]));
+        const chain = addScaled(scale(support.du, uv.derivative[0]), support.dv, uv.derivative[1]);
         const tangentError = dist(chain, world.derivative) / speed;
         if (!(dist(support.point, world.point) <= tolerance && tangentError <= CadNumericPolicy.relativeComparison)) {
           return refuse('binding-mismatch');

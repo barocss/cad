@@ -1,4 +1,4 @@
-import { cross, dot, len, sub } from '../core/vec3.js';
+import { cross, dot, len, sub, clamp } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { circleOf } from './brep-tessellate.js';
 
@@ -20,7 +20,7 @@ export function circularChainInterval(chain: Point[], circle: Circle): [number, 
     if (t < -epsilon) t += 2 * Math.PI;
     if (t > 2 * Math.PI - epsilon) t = 0;
     if (!(t >= -epsilon && t <= total + epsilon)) return;
-    t = Math.max(0, Math.min(total, t));
+    t = clamp(t, 0, total);
     if (previous !== undefined && Math.abs(t - previous) > epsilon) {
       const next = Math.sign(t - previous);
       if (direction && next !== direction) return;

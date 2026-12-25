@@ -22,7 +22,7 @@ import { validateCurve } from '../core/math.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import type { Curve, Point } from '../types.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dotSub } from '../core/vec3.js';
 import { finishOperation } from './part-finish.js';
 import { getKernelPartOperation, getPartOperation, type PartOperationContext } from './part-registry.js';
 import { meshOperation } from './part-mesh.js';
@@ -51,6 +51,7 @@ import { namedFaceTargetBrep, OBSTRUCTION_MM, clearanceAboveFrame, clearanceAbov
 import { buildHolePart, mulMat3, finishCountersinkHole, carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
 
 import { holePartOperation } from './part-model-hole-operation.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 // ---- operations ---------------------------------------------------------------------------------------
 export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { dim, xy, xyz, axisOf, solids, ref, fail, at } = t;
@@ -305,15 +306,15 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                 const mg = faceGeometry(m);
                 return mg.kind === 'plane'
                   && dot(mg.n, geo.n) > 1 - 1e-4
-                  && Math.abs(dot(sub(mg.o, geo.o), geo.n)) <= 1e-3;
+                  && Math.abs(dotSub(mg.o, geo.o, geo.n)) <= 1e-3;
               });
               // Support direct planar cap/wall offset on base-feature solids, split/shell/boolean derived solids
               // (#5276/#5278/#5348), AND vertically filleted/extruded solids whose adjacent faces are perpendicular planes
               // or parallel-axis cylinders (#4349).
               let allowTransformFallback = (baseFeatureBacked || derivedBacked) && allCoplanar;
               if (!allowTransformFallback && matches.length === 1 && filletedBacked && geo.kind === 'plane') {
-                const loopById = new Map(brep.loops.map(l => [l.id, l]));
-                const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+                const loopById = indexById(brep.loops);
+                const coedgeById = indexById(brep.coedges);
                 const targetEdgeIds = new Set<string>();
                 for (const lid of targetFace.loops) {
                   for (const cid of loopById.get(lid)?.coedges ?? []) {
@@ -363,9 +364,9 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                       const d = sub(pt, geo.o);
                       return [dot(d, xAxis), dot(d, yAxis)];
                     };
-                    const lMap = new Map(brep.loops.map(l => [l.id, l]));
-                    const cMap = new Map(brep.coedges.map(c => [c.id, c]));
-                    const eMap = new Map(brep.edges.map(e => [e.id, e]));
+                    const lMap = indexById(brep.loops);
+                    const cMap = indexById(brep.coedges);
+                    const eMap = indexById(brep.edges);
                     let outerSegs: { kind: 'line'; start: XY }[] | null = null;
                     const holeSegs: { kind: 'line'; start: XY }[][] = [];
                     let okLoop = true;

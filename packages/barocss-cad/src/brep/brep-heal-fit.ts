@@ -1,4 +1,4 @@
-import { add, clamp as clampNumber, cross, dist, dot, len, scale, solveDenseLinear, sub, unit } from '../core/vec3.js';
+import { add, clamp as clampNumber, cross, dist, dot, len, scale, solveDenseLinear, sub, unit, addScaled, subScaled, dotSub, neg, triCross } from '../core/vec3.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
 import { symmetricEigen3 } from '../core/section-properties.js';
 import type { Point, Surface } from '../types.js';
@@ -143,7 +143,7 @@ export function sampleNurbsSurface(
       const dvVec = sub(evaluateSurface(surface, u, vPlus), evaluateSurface(surface, u, vMinus));
       const rawNormal = safeUnitVec(cross(duVec, dvVec));
       if (!rawNormal) continue;
-      const normal: Point = sense === 'reversed' ? scale(rawNormal, -1) : rawNormal;
+      const normal: Point = sense === 'reversed' ? neg(rawNormal) : rawNormal;
       samples.push({ point: pt, normal, u, v });
     }
   }
@@ -194,7 +194,7 @@ export function tryFitPlane(samples: readonly SampledSurfacePoint[], toleranceMM
   let maxErrorMM = 0;
   let sumSq = 0;
   for (let i = 0; i < samples.length; i++) {
-    const err = Math.abs(dot(sub(samples[i].point, centroid), normal));
+    const err = Math.abs(dotSub(samples[i].point, centroid, normal));
     if (err > maxErrorMM) maxErrorMM = err;
     sumSq += err * err;
   }
@@ -219,7 +219,7 @@ export function tryFitSphere(samples: readonly SampledSurfacePoint[], toleranceM
   for (let i = 0; i < samples.length; i++) {
     const d = sub(samples[i].point, centroid);
     const row = [2 * d[0], 2 * d[1], 2 * d[2], 1];
-    const rhs = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    const rhs = dot(d, d);
     for (let r = 0; r < 4; r++) {
       atb[r] += row[r] * rhs;
       for (let c = 0; c < 4; c++) ata[r][c] += row[r] * row[c];
@@ -268,7 +268,7 @@ export function fitCylinderWithAxis(
   }
   const circle = fitCircle2D(projected);
   if (!circle || circle.radius <= toleranceMM * 2 || circle.maxError > toleranceMM) return null;
-  const origin = add(centroid, add(scale(u, circle.cx), scale(v, circle.cy)));
+  const origin = add(centroid, addScaled(scale(u, circle.cx), v, circle.cy));
   let outwardVote = 0;
   let maxNormalAxisDot = 0;
   for (let i = 0; i < samples.length; i++) {
@@ -365,7 +365,7 @@ export function tryFitCone(samples: readonly SampledSurfacePoint[], toleranceMM:
   const eig = jacobiSymmetric3x3(nCov);
   let axis = safeUnitVec(eig.vectors[0]);
   if (!axis) return null;
-  if (dot(sub(centroid, apex), axis) < 0) axis = scale(axis, -1);
+  if (dotSub(centroid, apex, axis) < 0) axis = neg(axis);
 
   let angleSum = 0;
   let angleCount = 0;
@@ -375,7 +375,7 @@ export function tryFitCone(samples: readonly SampledSurfacePoint[], toleranceMM:
     const h = dot(rel, axis);
     if (h <= 1e-9) return null;
     if (h < minHeight) minHeight = h;
-    const radial = len(sub(rel, scale(axis, h)));
+    const radial = dist(rel, scale(axis, h));
     angleSum += Math.atan2(radial, h);
     angleCount++;
   }
@@ -391,21 +391,21 @@ export function tryFitCone(samples: readonly SampledSurfacePoint[], toleranceMM:
   for (let i = 0; i < samples.length; i++) {
     const rel = sub(samples[i].point, apex);
     const h = dot(rel, axis);
-    const radialVec = sub(rel, scale(axis, h));
+    const radialVec = subScaled(rel, axis, h);
     const radial = len(radialVec);
     const err = Math.abs(radial * cosA - h * sinA);
     if (err > maxErrorMM) maxErrorMM = err;
     sumSq += err * err;
     if (radial > 1e-12) {
       const radialUnit = scale(radialVec, 1 / radial);
-      const expectedOutward = add(scale(radialUnit, cosA), scale(axis, -sinA));
+      const expectedOutward = addScaled(scale(radialUnit, cosA), axis, -sinA);
       outwardVote += dot(samples[i].normal, expectedOutward);
     }
   }
   if (maxErrorMM > toleranceMM) return null;
   const outward: 1 | -1 = outwardVote >= 0 ? 1 : -1;
   const refHeight = Math.max(0, minHeight);
-  const origin = add(apex, scale(axis, refHeight));
+  const origin = addScaled(apex, axis, refHeight);
   const radius = refHeight * Math.tan(halfAngle);
   return {
     descriptor: analyticCone(origin, axis, radius, halfAngle, outward),
@@ -448,13 +448,13 @@ export function tryFitTorusWithAxis(
   if (validRows < 4) return null;
   const offsetSol = solveLinearSystem(ata, atb);
   if (!offsetSol) return null;
-  const axisOrigin = add(centroid, add(scale(u, offsetSol[0]), scale(v, offsetSol[1])));
+  const axisOrigin = add(centroid, addScaled(scale(u, offsetSol[0]), v, offsetSol[1]));
 
   const meridianPoints: [number, number][] = [];
   for (let i = 0; i < samples.length; i++) {
     const rel = sub(samples[i].point, axisOrigin);
     const z = dot(rel, axis);
-    const rho = len(sub(rel, scale(axis, z)));
+    const rho = dist(rel, scale(axis, z));
     meridianPoints.push([rho, z]);
   }
   const circle = fitCircle2D(meridianPoints);
@@ -464,15 +464,15 @@ export function tryFitTorusWithAxis(
   if (majorRadius <= toleranceMM * 2 || minorRadius <= toleranceMM * 2 || circle.maxError > toleranceMM) {
     return null;
   }
-  const center = add(axisOrigin, scale(axis, circle.cy));
+  const center = addScaled(axisOrigin, axis, circle.cy);
   let outwardVote = 0;
   for (let i = 0; i < samples.length; i++) {
     const rel = sub(samples[i].point, center);
     const z = dot(rel, axis);
-    const radialVec = sub(rel, scale(axis, z));
+    const radialVec = subScaled(rel, axis, z);
     const rho = len(radialVec);
     if (rho <= 1e-12) continue;
-    const tubeCenter = add(center, scale(radialVec, majorRadius / rho));
+    const tubeCenter = addScaled(center, radialVec, majorRadius / rho);
     const toPoint = safeUnitVec(sub(samples[i].point, tubeCenter));
     if (toPoint) outwardVote += dot(samples[i].normal, toPoint);
   }
@@ -519,18 +519,12 @@ export function collectTorusCandidateAxes(
   const v3 = domain.v[0] + 0.85 * (domain.v[1] - domain.v[0]);
 
   const uIsoNormal = safeUnitVec(
-    cross(
-      sub(evaluateSurface(surface, u2, vMid), evaluateSurface(surface, u1, vMid)),
-      sub(evaluateSurface(surface, u3, vMid), evaluateSurface(surface, u1, vMid)),
-    ),
+    triCross(evaluateSurface(surface, u1, vMid), evaluateSurface(surface, u2, vMid), evaluateSurface(surface, u3, vMid)),
   );
   if (uIsoNormal) candidates.push(uIsoNormal);
 
   const vIsoNormal = safeUnitVec(
-    cross(
-      sub(evaluateSurface(surface, uMid, v2), evaluateSurface(surface, uMid, v1)),
-      sub(evaluateSurface(surface, uMid, v3), evaluateSurface(surface, uMid, v1)),
-    ),
+    triCross(evaluateSurface(surface, uMid, v1), evaluateSurface(surface, uMid, v2), evaluateSurface(surface, uMid, v3)),
   );
   if (vIsoNormal) candidates.push(vIsoNormal);
 

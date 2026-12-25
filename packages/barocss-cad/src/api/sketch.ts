@@ -11,6 +11,7 @@ import {
   type EquationCurveCloseMode,
   type EquationCurveRangeUnit,
 } from '../sketch/equation-curve.js';
+import { dot } from '../core/vec3.js';
 
 export type Vec2 = readonly [number, number];
 
@@ -57,7 +58,7 @@ export class Plane {
     record('plane', data);
     const o = vec3('origin', data.origin), n = vec3('normal', data.normal), x = vec3('xAxis', data.xAxis);
     if (Math.abs(Math.hypot(...n) - 1) > UNIT_TOL || Math.abs(Math.hypot(...x) - 1) > UNIT_TOL) throw refuse('VALUE', 'a plane\'s normal and X axis must be unit vectors');
-    if (Math.abs(n[0] * x[0] + n[1] * x[1] + n[2] * x[2]) > UNIT_TOL) throw refuse('VALUE', 'a plane\'s X axis must lie in it, square to its normal');
+    if (Math.abs(dot(n, x)) > UNIT_TOL) throw refuse('VALUE', 'a plane\'s X axis must lie in it, square to its normal');
     return new Plane(o, n, x);
   }
 

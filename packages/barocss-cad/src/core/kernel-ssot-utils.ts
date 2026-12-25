@@ -1,3 +1,4 @@
+import { clamp } from './vec3.js';
 // Layer 0 shared geometric & topological Single-Source-of-Truth (SSOT) kernel utilities (#3775).
 // Pure math/topology primitives with zero upward layer dependencies.
 
@@ -144,8 +145,34 @@ export function resolveDynamicBarrierMargin(
   maxFraction = 0.1,
 ): number {
   const safeBase = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1;
-  const clampedRatio = Math.min(1, Math.max(1e-6, Number.isFinite(lengthScaleRatio) ? lengthScaleRatio : 1));
+  const clampedRatio = clamp(Number.isFinite(lengthScaleRatio) ? lengthScaleRatio : 1, 1e-6, 1);
   const scaleMult = dimensionOrder === 1 ? clampedRatio : clampedRatio * clampedRatio;
   const refScale = Math.max(1e-6, safeBase * scaleMult);
   return Math.min(maxFraction * refScale, Math.max(minMargin, fraction * refScale));
+}
+
+/** Build an `id -> item` lookup `Map` from any array of `{ id: string }` entities. */
+export function indexById<T extends { readonly id: string }>(items: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>();
+  for (let i = 0; i < items.length; i++) map.set(items[i].id, items[i]);
+  return map;
+}
+
+/** Build an `id -> item[field]` lookup `Map` from any array of `{ id: string }` entities. */
+export function indexFieldById<T extends { readonly id: string }, K extends keyof T>(
+  items: readonly T[],
+  field: K,
+): Map<string, T[K]> {
+  const map = new Map<string, T[K]>();
+  for (let i = 0; i < items.length; i++) map.set(items[i].id, items[i][field]);
+  return map;
+}
+
+/** Recursively freeze plain object/array trees in place. */
+export function freezeDeep<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) freezeDeep(child);
+  }
+  return value;
 }

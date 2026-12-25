@@ -2,7 +2,7 @@ import { BrepError } from '../brep/brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
 import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, len, unit, dist, addScaled } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { CadNurbsLimits } from '../numeric-policy.js';
@@ -132,9 +132,9 @@ function offsetPointAt(
       throw new BrepError('INPUT', 'STEP: OFFSET_SURFACE NURBS basis has a singular normal (not supported yet)');
     }
     const baseAtRequested = evaluateSurfaceD2(surface, u, v).point;
-    return add(baseAtRequested, scale(unit(crossVec), distance));
+    return addScaled(baseAtRequested, unit(crossVec), distance);
   }
-  return add(d.point, scale(unit(crossVec), distance));
+  return addScaled(d.point, unit(crossVec), distance);
 }
 
 function verifyNurbsOffsetRegularity(surface: Surface, distance: number, faceLabel: string): void {
@@ -233,7 +233,7 @@ export function buildNurbsOffsetSurface(
     let maxDev = 0;
     for (const u of checkU) {
       for (const v of checkV) {
-        const d = len(sub(offsetPointAt(basisSurface, distance, u, v, dom), ev(u, v)));
+        const d = dist(offsetPointAt(basisSurface, distance, u, v, dom), ev(u, v));
         if (d > maxDev) maxDev = d;
       }
     }

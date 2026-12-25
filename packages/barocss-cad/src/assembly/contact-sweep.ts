@@ -8,6 +8,7 @@ import { checkAssemblyInterference } from './analysis.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import type { AssemblyLike, AssemblySolveOptions, AssemblySolveResult } from './types.js';
 import type { RigidPose3D } from '../document/assembly-mate-solver.js';
+import { clamp } from '../core/vec3.js';
 
 export interface JointContactSweepOptions {
   /** Driven revolute or slider mate ID to sweep. */
@@ -106,7 +107,7 @@ function rotationDeltaRad(poseA: RigidPose3D, poseB: RigidPose3D): number {
   // trace(R_A^T * R_B) = sum_i col_i(A) . col_i(B) = sum_k ra[k] * rb[k]
   let tr = 0;
   for (let k = 0; k < 9; k++) tr += ra[k] * rb[k];
-  const cosTheta = Math.max(-1, Math.min(1, 0.5 * (tr - 1)));
+  const cosTheta = clamp(0.5 * (tr - 1), -1, 1);
   return Math.acos(cosTheta);
 }
 
@@ -166,8 +167,8 @@ export function sweepJointContactLimits(
   assembly: AssemblyLike,
   options: JointContactSweepOptions,
 ): JointContactSweepResult {
-  const steps = Math.max(1, Math.min(360, Math.floor(options.steps ?? 18)));
-  const refineSteps = Math.max(0, Math.min(20, Math.floor(options.refineSteps ?? 6)));
+  const steps = clamp(Math.floor(options.steps ?? 18), 1, 360);
+  const refineSteps = clamp(Math.floor(options.refineSteps ?? 6), 0, 20);
   const touchToleranceMm = options.touchToleranceMm ?? 1e-3;
   const baseDrives = options.baseDrives ?? {};
 

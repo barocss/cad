@@ -1,6 +1,7 @@
 import { validateCurve } from '../core/math.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
 import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
+import { freezeDeep as freezeData } from '../core/kernel-ssot-utils.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
 import type { Curve } from '../types.js';
@@ -227,10 +228,6 @@ function evaluate(a: Polynomial, share: R, ctx: CoefficientContext): R {
   return row[0];
 }
 function fractions(a: Polynomial, q: SectionRationalContext): SectionFraction[] { const result: SectionFraction[] = []; for (const item of a) result.push(q.text(item)); return result; }
-function freezeData(value: unknown): void {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
-  Object.freeze(value); for (const item of Object.values(value)) freezeData(item);
-}
 function admit(source: Curve, options: CylindricalWrapMapOptions, ctx: CoefficientContext): void {
   if (typeof options.radius !== 'number' || !Number.isFinite(options.radius) || options.radius < 0.01 || options.radius > CadNumericPolicy.coordinateAbs || typeof options.tolerance !== 'number' || !Number.isFinite(options.tolerance) || options.tolerance <= 0 || options.tolerance > CadNumericPolicy.coordinateAbs) fail('INPUT', 'Radius0.01..10000 and positive chart tolerance at most10000 are required');
   try { validateCurve(source); } catch (error) { fail('SUPPORT', error instanceof Error ? error.message : 'Invalid native source curve'); }

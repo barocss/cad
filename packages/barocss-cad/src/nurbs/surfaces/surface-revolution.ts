@@ -2,7 +2,7 @@
 // axis (or poles), and the boundary across them is a line or an arc in a plane through the axis — the
 // patches revolve, STEP import and drafted or rounded features make (cones, spheres, tori).
 import { circleOf } from '../../brep/brep-tessellate.js';
-import { cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
+import { cross, dot, len, sub, unit, subScaled, clamp, len2 } from '../../core/vec3.js';
 import type { Point, Surface, XY } from '../../types.js';
 
 /** About the axis through c along a (frame e1, e2): the meridian profile in (ρ, h), h along a from c. */
@@ -81,7 +81,7 @@ export function revolutionOf(S: Surface, size: number): Revolution | null {
     if (!real.every(q => len(cross(unit(cross(q.e1, q.e2)), a)) < 1e-9 && len(cross(sub(q.c, c), a)) < 1e-7 * size)) continue;
     const prof: Point[] = rows.map(r => r[0] as Point), pw = wts.map(w => w[0]), pk = along === 0 ? S.knotsV : S.knotsU, pd = along === 0 ? S.degreeV : S.degreeU;
     const e1 = unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1);
-    const mer = (p: Point): XY => { const d = sub(p, c), h = dot(d, a); return [len(sub(d, scale(a, h))), h]; };
+    const mer = (p: Point): XY => { const d = sub(p, c), h = dot(d, a); return [len(subScaled(d, a, h)), h]; };
     // The patch's angles: those of a circle across it, from its start through its middle to its end.
     const row = circles.findIndex(q => q !== 'pole'), cps = rows[row], ang = (p: Point) => { const d = sub(p, c); return Math.atan2(dot(d, e2), dot(d, e1)); };
     const th0 = ang(cps[0] as Point), thE = wrap(ang(cps[cps.length - 1] as Point) - th0) || TAU, thM = wrap(ang(cps[Math.floor(cps.length / 2)] as Point) - th0);
@@ -100,7 +100,7 @@ export function revolutionOf(S: Surface, size: number): Revolution | null {
 
 /** Where two meridian profiles cross, (ρ, h) — lines extended, circles whole; ρ ≥ 0 only. */
 export function profileCrossings(A: Revolution['profile'], B: Revolution['profile'], tol: number): XY[] {
-  const lineOf = (p: Revolution['profile'] & { kind: 'line' }) => { const d: XY = [p.q[0] - p.p[0], p.q[1] - p.p[1]], l = Math.hypot(d[0], d[1]); return { o: p.p, d: [d[0] / l, d[1] / l] as XY }; };
+  const lineOf = (p: Revolution['profile'] & { kind: 'line' }) => { const d: XY = [p.q[0] - p.p[0], p.q[1] - p.p[1]], l = len2(d); return { o: p.p, d: [d[0] / l, d[1] / l] as XY }; };
   const out: XY[] = [];
   if (A.kind === 'line' && B.kind === 'line') {
     const a = lineOf(A), b = lineOf(B), det = a.d[0] * -b.d[1] - a.d[1] * -b.d[0];
@@ -113,7 +113,7 @@ export function profileCrossings(A: Revolution['profile'], B: Revolution['profil
     if (D < tol || gap < -tol) return [];
     const ux = dx / D, uy = dy / D, x = (D * D + (A.r - B.r) * (A.r + B.r)) / (2 * D);
     if (gap <= tol) {
-      const xc = Math.max(-A.r, Math.min(A.r, x));
+      const xc = clamp(x, -A.r, A.r);
       out.push([A.c[0] + ux * xc, A.c[1] + uy * xc]);
     } else {
       const h = Math.sqrt(Math.max(0, (A.r - Math.abs(x)) * (A.r + Math.abs(x))));

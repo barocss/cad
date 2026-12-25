@@ -1,6 +1,5 @@
 // Rolling-ball corner & cliff numerical solvers and geometric helpers (R10.3a / R10.4b).
-import { curveD1Into, curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3 } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import {
   clampU, clampV, invertOn, norm, normalOn, offsetPoint, pointOn,
@@ -14,14 +13,14 @@ import { cachedCurve, curveTangent, type Face, type Side } from './rolling-ball-
 export let cornerTrace: ((x: { sols: readonly Station[]; cuts: readonly number[]; spans: readonly unknown[]; breaks: readonly unknown[] }) => void) | null = null;
 export function setCornerTrace(f: typeof cornerTrace): void { cornerTrace = f; }
 /** 0 at 0, 1 at 1, flat at both (C¹): 3x² − 2x³. */
-export function smooth(x: number): number { const y = Math.max(0, Math.min(1, x)); return y * y * (3 - 2 * y); }
+export function smooth(x: number): number { const y = clamp(x, 0, 1); return y * y * (3 - 2 * y); }
 /** The unit part of x square to the unit e. */
-export function across(x: Point, e: Point): Point { return unit(sub(x, scale(e, dot(x, e)))); }
+export function across(x: Point, e: Point): Point { return unit(subScaled(x, e, dot(x, e))); }
 /** From a to b (unit, square to the edge) by the fraction θ of the angle between them, the short way round. */
 export function slerpUnit(a: Point, b: Point, theta: number): Point {
-  const om = Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
+  const om = Math.acos(clamp(dot(a, b), -1, 1));
   if (!(om > 1e-12)) return a;
-  return unit(add(scale(a, Math.sin((1 - theta) * om)), scale(b, Math.sin(theta * om))));
+  return unit(addScaled(scale(a, Math.sin((1 - theta) * om)), b, Math.sin(theta * om)));
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, at the angle θ round it. */
 export function cornerResidual(S: Sheet, sigma: number, r: number, C: Curve, n1: Point, n2: Point, theta: number, q: readonly number[]): number[] {
@@ -69,20 +68,20 @@ export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before
       q = nextQ; f = fn;
     }
     if (!(norm(f) <= 1e-9 * size)) return null;
-    const moved = edgeNormals(before, next, ev(q[2]), frame.hints), settled = len(sub(moved.n1, frame.n1)) + len(sub(moved.n2, frame.n2)) <= 1e-13;
+    const moved = edgeNormals(before, next, ev(q[2]), frame.hints), settled = dist(moved.n1, frame.n1) + dist(moved.n2, frame.n2) <= 1e-13;
     frame = moved;
     if (settled) break;
   }
-  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = add(pS, scale(nS, sigma * r)), foot = ev(q[2]);
+  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = addScaled(pS, nS, sigma * r), foot = ev(q[2]);
   const e = unit(curveTangent(C, q[2])), m = slerpUnit(across(scale(frame.n1, sigma), e), across(scale(frame.n2, sigma), e), theta);
-  if (!(dot(sub(c, foot), m) > 0) || Math.abs(len(sub(c, foot)) - r) > 1e-9 * size) return null;
+  if (!(dotSub(c, foot, m) > 0) || Math.abs(dist(c, foot) - r) > 1e-9 * size) return null;
   return { c, pS, uvS, nS, foot, t: q[2], m };
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, its centre in the station's plane. */
 export function cliffResidual(S: Sheet, sigma: number, r: number, C: Curve, X: Point, tn: Point, q: readonly number[]): number[] {
   const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = Math.min(t1, Math.max(t0, q[2]));
   const e = unit(curveTangent(C, t)), d = sub(c, ev(t));
-  return [dot(d, e), len(d) - r, dot(sub(c, X), tn)];
+  return [dot(d, e), len(d) - r, dotSub(c, X, tn)];
 }
 /**
  * The ball of radius r touching S and the edge C — rolling on along that edge where the face beside it ends (a cliff
@@ -114,13 +113,13 @@ export function solveCliff(S: Sheet, sigma: number, r: number, C: Curve, X: Poin
     q = nextQ; f = fn;
   }
   if (!(norm(f) <= 1e-9 * size)) return null;
-  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = add(pS, scale(nS, sigma * r)), foot = ev(q[2]);
-  return { c, pS, uvS, nS, foot, t: q[2], m: unit(sub(c, foot)) };
+  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = addScaled(pS, nS, sigma * r), foot = ev(q[2]);
+  return { c, pS, uvS, nS, foot, t: q[2], m: dir3(c, foot) };
 }
 /** Whether a ball's way from its foot on an edge (`m`) lies within the wedge outside the edge's two faces (normals n1, n2, σ as for the ball), off both. */
 export function withinWedge(m: Point, n1: Point, n2: Point, sigma: number, slack = 1e-9): boolean {
-  const a = scale(n1, sigma), b = scale(n2, sigma), w = Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
-  const ta = Math.acos(Math.max(-1, Math.min(1, dot(m, a)))), tb = Math.acos(Math.max(-1, Math.min(1, dot(m, b))));
+  const a = scale(n1, sigma), b = scale(n2, sigma), w = Math.acos(clamp(dot(a, b), -1, 1));
+  const ta = Math.acos(clamp(dot(m, a), -1, 1)), tb = Math.acos(clamp(dot(m, b), -1, 1));
   return ta < w - slack && tb < w - slack && Math.abs(ta + tb - w) < 1e-6;
 }
 /** A corner ball as a station: its contacts on sides A and B (the foot standing for the edge's side, its normal from the foot to the centre). */
@@ -134,13 +133,13 @@ export function cornerStation(b: NonNullable<ReturnType<typeof solveCorner>>, si
  */
 export function spanAt(P: (x: number) => Point, h: number, x: number, lo: number, hi: number): { X: Point; t: Point } {
   const X = P(x);
-  if (x - h < lo) return { X, t: unit(add(add(scale(X, -3), scale(P(x + h), 4)), scale(P(x + 2 * h), -1))) };
-  if (x + h > hi) return { X, t: unit(add(add(scale(X, 3), scale(P(x - h), -4)), P(x - 2 * h))) };
-  return { X, t: unit(sub(P(x + h), P(x - h))) };
+  if (x - h < lo) return { X, t: unit(addScaled(add(scale(X, -3), scale(P(x + h), 4)), P(x + 2 * h), -1)) };
+  if (x + h > hi) return { X, t: unit(add(addScaled(scale(X, 3), P(x - h), -4), P(x - 2 * h))) };
+  return { X, t: dir3(P(x + h), P(x - h)) };
 }
 /** The x in [lo, hi] where (c − X(x))·t(x) changes sign (bisection), the span's tangents one-sided within [lo, hi]. */
 export function planeThrough(P: (x: number) => Point, h: number, c: Point, lo: number, hi: number, spanLo: number, spanHi: number): number {
-  const f = (x: number) => { const { X, t } = spanAt(P, h, x, spanLo, spanHi); return dot(sub(c, X), t); };
+  const f = (x: number) => { const { X, t } = spanAt(P, h, x, spanLo, spanHi); return dotSub(c, X, t); };
   let a = lo, b = hi, fa = f(a);
   for (let k = 0; k < 80; k++) { const m = (a + b) / 2, fm = f(m); if ((fm > 0) === (fa > 0)) { a = m; fa = fm; } else b = m; }
   return (a + b) / 2;

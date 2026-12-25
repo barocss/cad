@@ -1,3 +1,4 @@
+import { clamp } from '../core/vec3.js';
 // Planar region extraction from a vector-network-compatible sketch graph:
 // - Excludes construction segments from region boundaries.
 // - Supports exact line, arc (with analytic circular-segment area/length), cubic Bezier spline,
@@ -247,7 +248,7 @@ function angleOnArc(theta: number, a0: number, dTheta: number, angEps: number): 
   let rel = dTheta > 0 ? normalizeAngle(theta - a0) : normalizeAngle(a0 - theta);
   if (rel > TWO_PI - angEps) rel = 0;
   if (rel <= sweep + angEps) {
-    return Math.max(0, Math.min(1, rel / sweep));
+    return clamp(rel / sweep, 0, 1);
   }
   return null;
 }
@@ -302,7 +303,7 @@ function segmentCircleIntersections(a: Pt, b: Pt, c: Pt, r: number, eps: number)
   if (disc <= eps * eps * lenSq) {
     const t = -halfB / lenSq;
     if (t >= -tMargin && t <= 1 + tMargin) {
-      const tc = Math.max(0, Math.min(1, t));
+      const tc = clamp(t, 0, 1);
       out.push({ t: tc, p: { x: a.x + tc * dx, y: a.y + tc * dy } });
     }
     return out;
@@ -310,7 +311,7 @@ function segmentCircleIntersections(a: Pt, b: Pt, c: Pt, r: number, eps: number)
   const sqrtDisc = Math.sqrt(Math.max(0, disc));
   for (const t of [(-halfB - sqrtDisc) / lenSq, (-halfB + sqrtDisc) / lenSq]) {
     if (t >= -tMargin && t <= 1 + tMargin) {
-      const tc = Math.max(0, Math.min(1, t));
+      const tc = clamp(t, 0, 1);
       out.push({ t: tc, p: { x: a.x + tc * dx, y: a.y + tc * dy } });
     }
   }

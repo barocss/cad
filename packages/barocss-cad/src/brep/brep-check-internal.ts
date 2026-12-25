@@ -4,7 +4,7 @@ import { indexOpenBodyGenus, openBodyGenus } from './brep-open-genus-internal.js
 import { validateCurve, validateSurface, curveEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { cross, dist as distance, dot } from '../core/vec3.js';
+import { cross, dist, dist as distance, dot, len } from '../core/vec3.js';
 import { strictGeometry } from './brep-check-geometry.js';
 import {
   brepSurfaceDigest,
@@ -206,10 +206,10 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
           && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[2]) && c.knots[1] < c.knots[2]) {
           const p0 = c.controlPoints[0], p1 = c.controlPoints[1];
           if (isValidFastPoint(p0) && isValidFastPoint(p1)) {
-            const g0 = Math.hypot(p0[0] - pv0.point[0], p0[1] - pv0.point[1], p0[2] - pv0.point[2]);
+            const g0 = dist(p0, pv0.point);
             if (g0 > maximumVertexGap) maximumVertexGap = g0;
             if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-            const g1 = Math.hypot(p1[0] - pv1.point[0], p1[1] - pv1.point[1], p1[2] - pv1.point[2]);
+            const g1 = dist(p1, pv1.point);
             if (g1 > maximumVertexGap) maximumVertexGap = g1;
             if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
             continue;
@@ -223,10 +223,10 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
           && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[3]) && c.knots[2] < c.knots[3]) {
           const p0 = c.controlPoints[0], p1 = c.controlPoints[1], p2 = c.controlPoints[2];
           if (isValidFastPoint(p0) && isValidFastPoint(p1) && isValidFastPoint(p2)) {
-            const g0 = Math.hypot(p0[0] - pv0.point[0], p0[1] - pv0.point[1], p0[2] - pv0.point[2]);
+            const g0 = dist(p0, pv0.point);
             if (g0 > maximumVertexGap) maximumVertexGap = g0;
             if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-            const g1 = Math.hypot(p2[0] - pv1.point[0], p2[1] - pv1.point[1], p2[2] - pv1.point[2]);
+            const g1 = dist(p2, pv1.point);
             if (g1 > maximumVertexGap) maximumVertexGap = g1;
             if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
             continue;
@@ -432,7 +432,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       if (uv[0] < u0 - 1e-9 || uv[0] > u1 + 1e-9 || uv[1] < v0 - 1e-9 || uv[1] > v1 + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); pcurveOk = false; break; }
       surfEv(Math.min(u1, Math.max(u0, uv[0])), Math.min(v1, Math.max(v0, uv[1])), _bcP0);
       const ep = edgeEv(t);
-      const gap = Math.hypot(_bcP0[0] - ep[0], _bcP0[1] - ep[1], _bcP0[2] - ep[2]);
+      const gap = dist(_bcP0, ep);
       if (gap > localMaxGap) localMaxGap = gap;
       maximumPcurveGap = Math.max(maximumPcurveGap, gap);
       if (gap > edge.tolerance) { add('geometry', `coedge ${c.id} pcurve is ${gap} mm off its edge`); pcurveOk = false; break; }
@@ -539,9 +539,9 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       const ce = coedges.get(oc[ci])!;
       uses.push({ curve: edges.get(ce.edge)!.curve, sense: ce.sense });
     }
-    const area = loopVectorAreaWith(uses, curveEvCache), size = Math.hypot(area[0], area[1], area[2]);
+    const area = loopVectorAreaWith(uses, curveEvCache), size = len(area);
     const normal = bilinearPlaneNormal(surf) ?? surfaceNormalAtCentreWith(surf, getSurfEv(surf));
-    if (size <= 1e-6 * Math.max(1, extent) ** 2 || Math.hypot(normal[0], normal[1], normal[2]) === 0) continue;
+    if (size <= 1e-6 * Math.max(1, extent) ** 2 || len(normal) === 0) continue;
     const disagree = dot(area, normal) * (f.sense === 'forward' ? 1 : -1) < 0;
     const reach = (disagree || !isPlanar) ? Math.max(100 * maxTol, 1e-6 * Math.max(1, extent)) : 0;
     const winds = disagree || (!isPlanar && wrapsWithoutPolesWith(surf, reach, getSurfEv(surf))) ? loopWindsInDomain(surf, uses, reach) : undefined;

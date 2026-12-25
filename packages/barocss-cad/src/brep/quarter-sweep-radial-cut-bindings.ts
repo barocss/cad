@@ -1,5 +1,5 @@
 import { surfaceDomain } from '../core/math.js';
-import { add, cross, len, scale, sub } from '../core/vec3.js';
+import { add, cross, len, scale, dist } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
@@ -9,6 +9,7 @@ import { readAffineBoxPlane, signedPlaneDistance, type Plane } from './finite-bo
 import { bindQuarterCutIsoBoundary, isoCurve } from './quarter-sweep-radial-curve.js';
 import { proveQuarterSweepRadialCut } from './quarter-sweep-radial-cut-proof.js';
 import { sameSurfaceChart } from './surface-chart-identity.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 interface Sources {
   readonly complete: boolean;
@@ -19,7 +20,7 @@ interface Sources {
 }
 interface Wall { face: BrepFace; interval: readonly [number, number] }
 const angular = 1024 * Number.EPSILON;
-const distance = (a: Point, b: Point) => len(sub(a, b));
+const distance = (a: Point, b: Point) => dist(a, b);
 
 /** Selection only. Native coefficients, signed supports and finite removal are proved separately. */
 export function quarterSweepRadialCutCandidate(a: Brep, b: Brep): boolean {
@@ -45,10 +46,10 @@ function sameBinding(actual: Curve, expected: Curve): boolean {
 /** Match all four native wall boundaries and both complete, signed disk loops. */
 function completeBindings(body: Brep, walls: readonly Wall[], caps: readonly Plane[], allowance: number): Map<string, Curve> | undefined {
   const owners = new Map(body.faces.flatMap(face => face.loops.map(id => [id, face] as const)));
-  const loops = new Map(body.loops.map(loop => [loop.id, loop]));
-  const uses = new Map(body.coedges.map(use => [use.id, use]));
-  const edges = new Map(body.edges.map(edge => [edge.id, edge]));
-  const vertices = new Map(body.vertices.map(vertex => [vertex.id, vertex]));
+  const loops = indexById(body.loops);
+  const uses = indexById(body.coedges);
+  const edges = indexById(body.edges);
+  const vertices = indexById(body.vertices);
   if (owners.size !== 4 || loops.size !== 4 || uses.size !== 12 || edges.size !== 6 || vertices.size !== 4
     || body.faces.some(face => face.loops.length !== 1) || walls.length !== 2 || caps.length !== 2
     || new Set([...walls.map(wall => wall.face.id), ...caps.map(cap => cap.face.id)]).size !== 4) return;
@@ -142,7 +143,7 @@ export function bindQuarterSweepRadialCutBindings(a: Brep, b: Brep, result: Brep
     || result.bodies.length !== 1 || result.bodies[0].kind !== 'solid' || result.shells.length !== 1 || !result.shells[0].closed
     || result.faces.length !== 4 || result.loops.length !== 4 || result.coedges.length !== 12 || result.edges.length !== 6 || result.vertices.length !== 4
     || !checkBrep(a, { strict: true }).valid || !checkBrep(result, { strict: true }).valid) return;
-  const native = new Map(a.faces.map(face => [face.id, face])), tool = new Map(b.faces.map(face => [face.id, face]));
+  const native = indexById(a.faces), tool = indexById(b.faces);
   const represented = new Set<string>(), parents = new Map<string, BrepFace>();
   let newCap: BrepFace | undefined, active: BrepFace | undefined;
   for (const face of result.faces) {

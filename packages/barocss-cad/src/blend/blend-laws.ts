@@ -5,10 +5,11 @@
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import { BrepError } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, unit, dir3, neg } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { invertOn, normalOn, sheetOf, type RadiusAt } from './rolling-ball.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface EdgeCurvatureLimitEntry {
   readonly edgeName: string;
@@ -104,8 +105,8 @@ function safeRadiusAtFacePoint(face: BrepFace, uv: readonly [number, number], si
 }
 
 function resolveEdgeUses(body: Brep, edgeNames: readonly string[]): readonly { readonly edge: BrepEdge; readonly faces: readonly [BrepFace, BrepFace]; readonly senses: readonly ['forward' | 'reversed', 'forward' | 'reversed'] }[] {
-  const faceById = new Map(body.faces.map(f => [f.id, f]));
-  const faceByLoop = new Map(body.loops.map(l => [l.id, l.face]));
+  const faceById = indexById(body.faces);
+  const faceByLoop = indexFieldById(body.loops, 'face');
   const edgeByName = new Map(body.edges.map(e => [e.name ?? e.id, e]));
   const coedgesByEdge = new Map<string, typeof body.coedges[number][]>();
   for (const c of body.coedges) {
@@ -137,15 +138,15 @@ function sampleEdgeStation(
   const at = evaluateCurve(edge.curve, t);
   const h = 1e-6 * Math.max(1e-9, t1 - t0);
   const ta = Math.max(t0, t - h), tb = Math.min(t1, t + h);
-  const tan = unit(sub(evaluateCurve(edge.curve, tb), evaluateCurve(edge.curve, ta)));
+  const tan = dir3(evaluateCurve(edge.curve, tb), evaluateCurve(edge.curve, ta));
 
   const r0 = faceOutwardNormal(faces[0], at);
   const r1 = faceOutwardNormal(faces[1], at);
   if (!r0 || !r1) {
     return { at, dihedralRad: Math.PI / 2, convex: true, safeRadiusMM: Infinity, limitingFace: null };
   }
-  const dir0 = senses[0] === 'forward' ? tan : scale(tan, -1);
-  const dir1 = senses[1] === 'forward' ? tan : scale(tan, -1);
+  const dir0 = senses[0] === 'forward' ? tan : neg(tan);
+  const dir1 = senses[1] === 'forward' ? tan : neg(tan);
   const w0 = unit(cross(r0.n, dir0));
   const w1 = unit(cross(r1.n, dir1));
   const dihedralRad = Math.acos(Math.max(-1, Math.min(1, dot(w0, w1))));

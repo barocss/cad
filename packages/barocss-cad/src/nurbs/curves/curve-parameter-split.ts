@@ -1,9 +1,9 @@
-import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
-import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
+import { linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
+import { curveDomain, evaluateCurve } from '../../core/math.js';
 import { insertCurveKnot } from './curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance, CurveKnotUnchangedPole, CurveKnotUnchangedKnot } from './curve-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from './curve-source.js';
+import { admitNurbsCurve, curveDecimal, isGuardedKnot, knotSpanSamples, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
@@ -46,33 +46,9 @@ function check(condition: boolean, detail: string): asserts condition { requireC
 const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 1024, 6);
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
-function samples(curve: Curve): number[] {
-  const [min, max] = curveDomain(curve), values = new Set<number>([min, max]);
-  const breaks = [...new Set(curve.knots)].filter(k => k >= min && k <= max);
-  for (let i = 0; i < breaks.length; i++) {
-    values.add(breaks[i]);
-    if (i + 1 < breaks.length) {
-      const a = breaks[i], b = breaks[i + 1], delta = b - a, mid = Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
-      // Adjacent binary64 knots may have no representable interior sample.
-      if (mid > a && mid < b) values.add(mid);
-    }
-  }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
-
-function admit(input: unknown): Curve {
-  const data = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
-  check(data.kind === 'curve', 'original Curve required'); id(data.id);
-  check(typeof data.degree === 'number' && Number.isInteger(data.degree) && data.degree >= 1 && data.degree <= 3, 'degree 1..3 required');
-  check(Array.isArray(data.controlPoints) && data.controlPoints.length >= 2 && data.controlPoints.length <= 16, 'original poles 2..16 required');
-  const curve = data as unknown as Curve; validateCurve(curve);
-  check(curve.controlPoints.every(p => p.every(n => Math.abs(n) <= CadNumericPolicy.geometryCoordinateAbs)), 'XYZ coordinates within the geometry range +/-' + CadNumericPolicy.geometryCoordinateAbs + ' mm required');
-  return curve;
-}
-function guarded(curve: Curve, parameter: number): boolean {
-  const [min, max] = curveDomain(curve);
-  return parameter > min && parameter < max && curve.knots.filter(k => k === parameter).length >= curve.degree;
-}
+const samples = (curve: Curve): number[] => knotSpanSamples(curve.knots, curveDomain(curve));
+const admit = (input: unknown): Curve => admitNurbsCurve(input, LABEL);
+const guarded = (curve: Curve, parameter: number): boolean => isGuardedKnot(curve.knots, curve.degree, curveDomain(curve), parameter);
 /** Observation tolerance of the current split: CadNumericPolicy.linearTolerance of the curve (1e-7 mm within the modeling range). */
 let observationTolerance = 1e-7;
 function difference(a: Point, b: Point): number {

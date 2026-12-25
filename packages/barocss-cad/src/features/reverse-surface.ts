@@ -13,6 +13,7 @@ import {
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export interface ReverseSurfaceSheetOptions {
   readonly id?: string;
@@ -54,8 +55,8 @@ export function reverseSurfaceSheet(options: ReverseSurfaceSheetOptions): Revers
   const allPts = src.vertices.map(v => v.point);
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
 
-  const loopById = new Map(src.loops.map(l => [l.id, l]));
-  const coedgeById = new Map(src.coedges.map(c => [c.id, c]));
+  const loopById = indexById(src.loops);
+  const coedgeById = indexById(src.coedges);
 
   const vertices: BrepVertexInput[] = src.vertices.map(v => ({
     id: v.id,
@@ -70,8 +71,8 @@ export function reverseSurfaceSheet(options: ReverseSurfaceSheetOptions): Revers
     tolerance: e.tolerance,
   }));
 
-  const faceById = new Map(src.faces.map(f => [f.id, f]));
-  const shellById = new Map(src.shells.map(s => [s.id, s]));
+  const faceById = indexById(src.faces);
+  const shellById = indexById(src.shells);
 
   const bodies: BrepBodyInput[] = src.bodies.map((b, bi) => ({
     id: `${id}_sheet_${bi}`,

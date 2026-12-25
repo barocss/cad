@@ -1,5 +1,6 @@
 import type { Curve, Point } from '../types.js';
 import { buildBrep, type Brep, type BrepFaceInput } from './brep-core.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 type Refuse = (code: 'GEOMETRY', message: string) => never;
 
@@ -54,8 +55,8 @@ function joinReferences(first: Brep, second: Brep, refuse: Refuse) {
 }
 
 function outerFaces(id: string, section: Brep, part: number, hasPrevious: boolean, hasNext: boolean, replaceEdges: ReadonlyMap<string, string>): BrepFaceInput[] {
-  const loops = new Map(section.loops.map(loop => [loop.id, loop]));
-  const coedges = new Map(section.coedges.map(coedge => [coedge.id, coedge]));
+  const loops = indexById(section.loops);
+  const coedges = indexById(section.coedges);
   const prefix = section.source.id;
   return section.faces.filter(face => {
     const sourceId = face.id.slice(face.shell.length + 1);

@@ -4,6 +4,7 @@
 // deleting faces, bridging two boundary loops, filling a hole, welding, creases, and one mirror plane.
 import { symmetricEigen3 } from '../core/section-properties.js';
 import { limitPosition, polyMesh, refine, SubdError } from './subd-sd2.js';
+import { clamp, len, dot, lerp } from '../core/vec3.js';
 
 export interface Cage { readonly positions: readonly number[]; readonly faces: readonly (readonly number[])[]; readonly creases?: readonly (readonly [number, number])[] }
 type V3 = [number, number, number];
@@ -160,10 +161,10 @@ function regionNormals(c: Cage, faces: readonly number[]): Map<number, V3> {
   for (const k of faces) {
     const f = c.faces[k], n: V3 = [0, 0, 0];
     for (let i = 0; i < f.length; i++) { const p = pt(c, f[i]), q = pt(c, f[(i + 1) % f.length]); n[0] += (p[1] - q[1]) * (p[2] + q[2]); n[1] += (p[2] - q[2]) * (p[0] + q[0]); n[2] += (p[0] - q[0]) * (p[1] + q[1]); }
-    const l = Math.hypot(n[0], n[1], n[2]) || 1;
+    const l = len(n) || 1;
     for (const v of f) { const m = out.get(v) ?? [0, 0, 0]; out.set(v, [m[0] + n[0] / l, m[1] + n[1] / l, m[2] + n[2] / l]); }
   }
-  for (const [v, m] of out) { const l = Math.hypot(m[0], m[1], m[2]) || 1; out.set(v, [m[0] / l, m[1] / l, m[2] / l]); }
+  for (const [v, m] of out) { const l = len(m) || 1; out.set(v, [m[0] / l, m[1] / l, m[2] / l]); }
   return out;
 }
 /**
@@ -363,7 +364,7 @@ export function bevelEdges(
   };
   const lerpPt = (a: number, b: number, s: number): V3 => {
     const pa = pt(c, a), pb = pt(c, b);
-    return [pa[0] + (pb[0] - pa[0]) * s, pa[1] + (pb[1] - pa[1]) * s, pa[2] + (pb[2] - pa[2]) * s];
+    return lerp(pa, pb, s);
   };
 
   // Collect vertices touched by at least one beveled edge.
@@ -597,7 +598,7 @@ export function relaxVertices(
   if (!Number.isFinite(strength) || strength <= 0 || strength > 1) {
     throw new SubdError('INPUT', `relax: strength must be in (0, 1] (got ${strength})`);
   }
-  const iterations = Math.max(1, Math.min(20, Math.round(options.iterations ?? 2)));
+  const iterations = clamp(Math.round(options.iterations ?? 2), 1, 20);
   const pinBoundary = options.pinBoundary !== false;
 
   const t = cageTopology(c);
@@ -822,7 +823,7 @@ export function thickenCage(
       n[1] += (p[2] - q[2]) * (p[0] + q[0]);
       n[2] += (p[0] - q[0]) * (p[1] + q[1]);
     }
-    const l = Math.hypot(n[0], n[1], n[2]);
+    const l = len(n);
     return l > 1e-12 ? [n[0] / l, n[1] / l, n[2] / l] : [0, 0, 1];
   });
 
@@ -852,10 +853,10 @@ export function thickenCage(
     let cosSum = 0;
     for (const fi of inc) {
       const fn = faceNormals[fi];
-      cosSum += fn[0] * n[0] + fn[1] * n[1] + fn[2] * n[2];
+      cosSum += dot(fn, n);
     }
     const meanCos = inc.length ? cosSum / inc.length : 1;
-    miterScale[v] = 1 / Math.max(0.45, Math.min(1, meanCos));
+    miterScale[v] = 1 / clamp(meanCos, 0.45, 1);
   }
 
   const outerShift = direction === 'outward' ? thickness : direction === 'symmetric' ? thickness * 0.5 : 0;

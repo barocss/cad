@@ -1,6 +1,6 @@
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp } from '../core/vec3.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { affinePlaneQuadraticBinding } from './affine-plane-binding.js';
@@ -18,7 +18,7 @@ export interface Sources {
 }
 export interface Cylinder { face: BrepFace; surface: Surface; base: Curve; center: Point; axis: Point; radius: number; length: number }
 const angular = 1024 * Number.EPSILON;
-const distance = (a: Point, b: Point) => len(sub(a, b));
+const distance = (a: Point, b: Point) => dist(a, b);
 
 /** Two full quadratic quarter spans, translated by one common axial vector. */
 export function readCylinder(face: BrepFace, roundoff: number): Cylinder | undefined {
@@ -47,7 +47,7 @@ export function readCylinder(face: BrepFace, roundoff: number): Cylinder | undef
       || distance(sub(base.controlPoints[2 * i + 2], circle.c), tangent) > roundoff) return;
   }
   const at = evaluateSurfaceD1(s, (u[0] + s.knotsU[3]) / 2, (v[0] + v[1]) / 2);
-  const radial = sub(sub(at.point, circle.c), scale(axis, dot(sub(at.point, circle.c), axis)));
+  const radial = subScaled(sub(at.point, circle.c), axis, dotSub(at.point, circle.c, axis));
   const outward = scale(cross(at.du, at.dv), face.sense === 'forward' ? 1 : -1);
   if (!(len(outward) > 0 && len(radial) > 0) || dot(unit(outward), unit(radial)) < 1 - angular) return;
   return { face, surface: s, base, center: circle.c, axis, radius: circle.r, length };
@@ -78,8 +78,8 @@ export function rulingSubsegment(edge: Curve, source: Curve, roundoff: number): 
   const a = source.controlPoints[0], d = sub(source.controlPoints[1], a), dd = dot(d, d);
   if (!(dd > roundoff * roundoff)) return false;
   return edge.controlPoints.every(p => {
-    const t = dot(sub(p, a), d) / dd;
-    return t >= -angular && t <= 1 + angular && distance(p, add(a, scale(d, Math.max(0, Math.min(1, t))))) <= roundoff;
+    const t = dotSub(p, a, d) / dd;
+    return t >= -angular && t <= 1 + angular && distance(p, addScaled(a, d, clamp(t, 0, 1))) <= roundoff;
   });
 }
 
@@ -124,7 +124,7 @@ export function completeBindings(body: Brep, walls: Cylinder[], caps: Plane[], r
       const capBinding = affinePlaneQuadraticBinding(edge.curve, cap.face.surface as Surface, roundoff);
       if (!circle || !wallBinding || !capBinding) return;
       const normal = scale(cross(circle.e1, circle.e2), circle.sign * (uses[capIndex].sense === 'forward' ? 1 : -1));
-      if (len(sub(normal, cap.normal)) > angular) return;
+      if (dist(normal, cap.normal) > angular) return;
       capAngles.set(cap.face.id, capAngles.get(cap.face.id)! + circle.spans.reduce((sum, span) => sum + span.phi, 0));
       bindings.set(uses[wallIndex].id, wallBinding); bindings.set(uses[capIndex].id, capBinding); rims++;
     }

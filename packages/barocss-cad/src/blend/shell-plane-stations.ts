@@ -2,6 +2,7 @@ import type { Brep, BrepFace } from '../brep/brep-core.js';
 import { cross, dist, dot, len, solve3 } from '../core/vec3.js';
 import { affineChart, trimFits } from '../brep/prism-wall-offset.js';
 import type { Point } from '../types.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export function solvePlaneTriple(
   n1: Point, d1: number,
@@ -73,7 +74,7 @@ export function shiftShellStations(
   }
   // Keep the inverse frame well conditioned relative to the gap and vertex checks.
   if (families.length !== 3 || Math.abs(dot(families[0].normal, cross(families[1].normal, families[2].normal))) < 0.125) return 'unsupported';
-  const vertices = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const vertices = indexFieldById(brep.vertices, 'point');
   for (const [id, faces] of incident) {
     const point = vertices.get(id)!;
     const atVertex = faces.map(f => bindings.get(f.id)!);

@@ -9,6 +9,7 @@ import type { CompatibleRuledSurfaceResult } from '../nurbs/surfaces/compatible-
 import { buildCoplanarExtrusionGeometry } from './coplanar-face-boolean-extrusion-geometry.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
 
 export const CoplanarFaceBooleanExtrusionDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET',
   NATIVE: 'NATIVE', REPRESENTABILITY: 'REPRESENTABILITY', BINDING: 'BINDING', INCIDENCE: 'INCIDENCE', OWNED: 'OWNED' } as const);
@@ -230,8 +231,8 @@ export function extrudeCoplanarFaceBoolean(regionInput: CoplanarFaceBooleanResul
     region.vertices.forEach((vertex, i) => edges.push({ id: role('_e_v_' + i), componentId: vertexComponent.get(vertex.id)!, kind: 'vertical',
       curve: geometry.verticalCurves[i], source: pointer(geometry.verticalCurves[i].id), vertexIds: [role('_v_b_' + i), role('_v_t_' + i)],
       nativeFragmentId: null, nativeVertexId: vertex.id, uses: [] }));
-    const edgeById = new Map(edges.map(edge => [edge.id, edge]));
-    const vertexById = new Map(vertices.map(vertex => [vertex.id, vertex]));
+    const edgeById = indexById(edges);
+    const vertexById = indexById(vertices);
     const use = (faceId: string, loopId: string, orientation: 'forward' | 'reverse', edgeId: string, sense: 'forward' | 'reverse',
       pcurve: Curve, fragmentIndex: number | null, nativeUseId: string | null, useId: string,
       wall: boolean): CoplanarFaceBooleanExtrusionEdgeUse => {

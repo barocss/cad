@@ -3,7 +3,7 @@ import { BrepError, buildBrep, type AnalyticSurfaceDescriptor, type Brep } from 
 import { analyticCylinder, analyticTorus } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { basis, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, dist, addScaled, subScaled, clamp, neg } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   invertOn, pointOn, sectionAt, sheetOf,
@@ -16,7 +16,7 @@ import {
  * one-sided at the segment's ends (both O(h⁴)); three-point where the segment is shorter.
  */
 function segmentDerivative(values: readonly (readonly number[])[], i: number, a: number, b: number, closed = true): number[] {
-  const n = values.length, at = (k: number) => values[closed ? ((k % n) + n) % n : Math.max(0, Math.min(n - 1, k))], dim = at(i).length, out = Array(dim).fill(0);
+  const n = values.length, at = (k: number) => values[closed ? ((k % n) + n) % n : clamp(k, 0, n - 1)], dim = at(i).length, out = Array(dim).fill(0);
   const w = (ks: number[], cs: number[], den: number) => { for (let j = 0; j < dim; j++) { let x = 0; ks.forEach((k, q) => { x += cs[q] * at(k)[j]; }); out[j] = x / den; } return out; };
   if (b - a >= 4) {
     if (i - 2 >= a && i + 2 <= b) return w([i - 2, i - 1, i + 1, i + 2], [1, -8, 8, -1], 12);
@@ -138,17 +138,17 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
     if (!pole[p] && !linearSec && !inner && spans >= 1) {
       const sStart = used[i0 % n], sEnd = used[i1 % n];
       const axisVec = sub(sEnd.c, sStart.c), axisLen = len(axisVec);
-      const r0 = len(sub(sStart.corners[0], sStart.c)), w0 = sStart.w;
+      const r0 = dist(sStart.corners[0], sStart.c), w0 = sStart.w;
       if (axisLen > 1e-9 && r0 > 1e-9 && w0 > 1e-9 && w0 < 1 - 1e-9) {
         const ax = scale(axisVec, 1 / axisLen);
         const tolCyl = 1e-9 * Math.max(1, axisLen, r0);
         const checkStation = (sc: Section, t: number): boolean => {
-          const cExp = add(sStart.c, scale(axisVec, t));
-          if (len(sub(sc.c, cExp)) > tolCyl) return false;
+          const cExp = addScaled(sStart.c, axisVec, t);
+          if (dist(sc.c, cExp) > tolCyl) return false;
           if (Math.abs(sc.w - w0) > 1e-9) return false;
-          if (len(sub(sc.corners[0], add(sStart.corners[0], scale(axisVec, t)))) > tolCyl) return false;
-          if (len(sub(sc.corners[4], add(sStart.corners[4], scale(axisVec, t)))) > tolCyl) return false;
-          if (len(sub(sc.mid, add(sStart.mid, scale(axisVec, t)))) > tolCyl) return false;
+          if (dist(sc.corners[0], addScaled(sStart.corners[0], axisVec, t)) > tolCyl) return false;
+          if (dist(sc.corners[4], addScaled(sStart.corners[4], axisVec, t)) > tolCyl) return false;
+          if (dist(sc.mid, addScaled(sStart.mid, axisVec, t)) > tolCyl) return false;
           const v0 = sub(sc.corners[0], sc.c), v4 = sub(sc.corners[4], sc.c);
           return Math.abs(dot(v0, ax)) <= tolCyl && Math.abs(dot(v4, ax)) <= tolCyl
             && Math.abs(len(v0) - r0) <= tolCyl && Math.abs(len(v4) - r0) <= tolCyl;
@@ -176,7 +176,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       if (r0 > 1e-9 && Math.abs(r1 - r0) <= 1e-9 * Math.max(1, r0) && wU > 1e-9 && wU < 1 - 1e-9 && crLen > 1e-9 * r0 * r0) {
         const ax = scale(cr, 1 / crLen);
         const e0 = scale(u0, 1 / r0), e1 = scale(u1, 1 / r1);
-        const cosTheta = Math.max(-1, Math.min(1, dot(e0, e1)));
+        const cosTheta = clamp(dot(e0, e1), -1, 1);
         if (cosTheta > -0.95) {
           const theta = Math.acos(cosTheta), wV = Math.cos(theta / 2);
           const tolT = 1e-7 * Math.max(1, r0);
@@ -184,15 +184,15 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
           const h0 = dot(d0, ax), rad0 = dot(d0, e0);
           const hM = dot(dM, ax), radM = dot(dM, e0);
           const checkTorusStation = (sc: Section): boolean => {
-            if (len(sub(sc.corners[torusPoleCorner], A)) > tolT) return false;
+            if (dist(sc.corners[torusPoleCorner], A) > tolT) return false;
             if (Math.abs(sc.w - wU) > 1e-7) return false;
             const u = sub(sc.c, A), ru = len(u);
             if (Math.abs(dot(u, ax)) > tolT || Math.abs(ru - r0) > tolT) return false;
             const er = scale(u, 1 / ru);
             if (dot(cross(e0, er), ax) < -1e-6 || dot(cross(er, e1), ax) < -1e-6) return false;
-            const expArc = add(A, add(scale(ax, h0), scale(er, rad0)));
-            const expM = add(A, add(scale(ax, hM), scale(er, radM)));
-            return len(sub(sc.corners[arcCorner], expArc)) <= tolT && len(sub(sc.mid, expM)) <= tolT;
+            const expArc = add(A, addScaled(scale(ax, h0), er, rad0));
+            const expM = add(A, addScaled(scale(ax, hM), er, radM));
+            return dist(sc.corners[arcCorner], expArc) <= tolT && dist(sc.mid, expM) <= tolT;
           };
           let ok = true;
           for (let idx = i0; idx <= i1 && ok; idx++) {
@@ -204,8 +204,8 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
           }
           if (ok) {
             const bis = unit(add(e0, e1));
-            const midArc = add(A, add(scale(ax, h0), scale(bis, rad0 / wV)));
-            const midM = add(A, add(scale(ax, hM), scale(bis, radM / wV)));
+            const midArc = add(A, addScaled(scale(ax, h0), bis, rad0 / wV));
+            const midM = add(A, addScaled(scale(ax, hM), bis, radM / wV));
             exactTorus = { poleCorner: torusPoleCorner, arcCorner, center: A, axis: ax, radius: r0, wU, wV, A, midM, midArc, sStart, sEnd };
           }
         }
@@ -290,7 +290,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // An open loft's caps: the end sections, in their planes, facing back at the start and on at the end.
   if (!closed) for (const [b, sign] of [[0, -1], [patches, 1]] as const) {
     const sc = used[bounds[b] % n], other = used[bounds[b] % n + (sign < 0 ? 1 : -1)], out = scale(sub(centroid(sc), centroid(other)), 1);
-    let nrm = newell(sc.corners); if (dot(nrm, out) < 0) nrm = scale(nrm, -1);
+    let nrm = newell(sc.corners); if (dot(nrm, out) < 0) nrm = neg(nrm);
     const uses = [0, 1, 2, 3, 4].map(k => ({ edge: `s${k}_${b}`, sense: 'forward' as const }));
     // (The loop T1 → … → T2 → arc → T1 runs about `newell(corners)`; turned when that points in.)
     const along = dot(newell(sc.corners), nrm) > 0;
@@ -346,8 +346,8 @@ function newell(ps: readonly Point[]): Point {
 function bezierKnots(p: number): number[] { return [...Array(p + 1).fill(0), ...Array(p + 1).fill(1)]; }
 /** A plane patch through a section, Su × Sv along n, covering it (and its arc) with room. */
 export function planePatch(s: Section, nrm: Point): Surface {
-  const n = unit(nrm), o = s.c, d = sub(s.corners[0], o), e1 = unit(sub(d, scale(n, dot(d, n)))), e2 = cross(n, e1), pts = [...s.corners, s.mid, ...(s.poles ?? [])];
-  const reach = 2 * Math.max(...pts.map(p => len(sub(p, o)))) + 1, at = (u: number, v: number): Point => add(o, add(scale(e1, u), scale(e2, v)));
+  const n = unit(nrm), o = s.c, d = sub(s.corners[0], o), e1 = unit(subScaled(d, n, dot(d, n))), e2 = cross(n, e1), pts = [...s.corners, s.mid, ...(s.poles ?? [])];
+  const reach = 2 * Math.max(...pts.map(p => dist(p, o))) + 1, at = (u: number, v: number): Point => add(o, addScaled(scale(e1, u), e2, v));
   return { kind: 'surface', id: 'cap', degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(-reach, -reach), at(-reach, reach)], [at(reach, -reach), at(reach, reach)]], weights: [[1, 1], [1, 1]] };
 }
 /** The closed tool of a ring (loftTool, closed). */
@@ -356,7 +356,7 @@ export function ringTool(sections: readonly Section[], id: string, breaks: reado
 /** The true arc's middle: r from the ball's centre towards the middle pole. */
 export function arcMiddle(s: Section): Point { return sectionAt(s, 0.5); }
 /** How far x lies from the surface: Gauss–Newton from (u, v). */
-export function distanceTo(s: Sheet, x: Point, start: XY): number { const uv = invertOn(s, x, start); return len(sub(pointOn(s, ...uv), x)); }
+export function distanceTo(s: Sheet, x: Point, start: XY): number { const uv = invertOn(s, x, start); return dist(pointOn(s, ...uv), x); }
 
 /** Whether a tool face's Su × Sv at its middle points away from the middle of a section near it. */
 export function facesOut(S: Surface, near: Section, fillet = false): boolean {

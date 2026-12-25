@@ -4,7 +4,7 @@
 // second-fundamental-form limits) across analytic and NURBS B-Rep surfaces.
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, dist, addScaled, subScaled, neg } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   BrepError,
@@ -116,7 +116,7 @@ function seamNormInputError(detail: string): BrepError {
 }
 
 function seamNormUnit3(v: Point): Point | null {
-  const m = Math.hypot(v[0], v[1], v[2]);
+  const m = len(v);
   if (!Number.isFinite(m) || m <= 1e-14) return null;
   return [v[0] / m, v[1] / m, v[2] / m];
 }
@@ -173,7 +173,7 @@ function seamNormCheckIsoCollapse(
   const ref = pts[0];
   let maxDev = 0;
   for (let i = 1; i < pts.length; i++) {
-    const d = len(sub(pts[i], ref));
+    const d = dist(pts[i], ref);
     if (d > maxDev) maxDev = d;
   }
   if (maxDev > tol) return null;
@@ -205,8 +205,8 @@ function seamNormCheckPeriodicAxis(
       const pStart = evaluateSurface(surface, u0, v);
       const pEnd = evaluateSurface(surface, u1, v);
       const pMid = evaluateSurface(surface, 0.5 * (u0 + u1), v);
-      const gap = len(sub(pEnd, pStart));
-      const chord = len(sub(pMid, pStart));
+      const gap = dist(pEnd, pStart);
+      const chord = dist(pMid, pStart);
       if (gap > maxGap) maxGap = gap;
       if (chord > maxChord) maxChord = chord;
     } else {
@@ -214,8 +214,8 @@ function seamNormCheckPeriodicAxis(
       const pStart = evaluateSurface(surface, u, v0);
       const pEnd = evaluateSurface(surface, u, v1);
       const pMid = evaluateSurface(surface, u, 0.5 * (v0 + v1));
-      const gap = len(sub(pEnd, pStart));
-      const chord = len(sub(pMid, pStart));
+      const gap = dist(pEnd, pStart);
+      const chord = dist(pMid, pStart);
       if (gap > maxGap) maxGap = gap;
       if (chord > maxChord) maxChord = chord;
     }
@@ -579,12 +579,12 @@ function seamNormAnalyticPoleEval(
     if (!axisUnit) return null;
     const rel = sub(point, analytic.origin);
     const along = dot(rel, axisUnit);
-    const radial = sub(rel, scale(axisUnit, along));
+    const radial = subScaled(rel, axisUnit, along);
     const radUnit = seamNormUnit3(radial);
     if (radUnit) {
       const ca = Math.cos(analytic.halfAngle);
       const sa = Math.sin(analytic.halfAngle);
-      const rawN = add(scale(radUnit, ca), scale(axisUnit, -sa));
+      const rawN = addScaled(scale(radUnit, ca), axisUnit, -sa);
       const nUnit = seamNormUnit3(rawN);
       if (nUnit) {
         const normal = scale(nUnit, analytic.outward);
@@ -612,7 +612,7 @@ function seamNormAnalyticPoleEval(
     const axisUnit = seamNormUnit3(analytic.axis);
     if (!axisUnit) return null;
     const rel = sub(point, analytic.origin);
-    const radial = sub(rel, scale(axisUnit, dot(rel, axisUnit)));
+    const radial = subScaled(rel, axisUnit, dot(rel, axisUnit));
     const radUnit = seamNormUnit3(radial);
     if (!radUnit) return null;
     const normal = scale(radUnit, analytic.outward);
@@ -629,10 +629,10 @@ function seamNormAnalyticPoleEval(
     const axisUnit = seamNormUnit3(analytic.axis);
     if (!axisUnit) return null;
     const rel = sub(point, analytic.center);
-    const radial = sub(rel, scale(axisUnit, dot(rel, axisUnit)));
+    const radial = subScaled(rel, axisUnit, dot(rel, axisUnit));
     const radUnit = seamNormUnit3(radial);
     if (!radUnit) return null;
-    const tubeCenter = add(analytic.center, scale(radUnit, analytic.majorRadius));
+    const tubeCenter = addScaled(analytic.center, radUnit, analytic.majorRadius);
     const tubeVec = sub(point, tubeCenter);
     const tubeUnit = seamNormUnit3(tubeVec);
     if (!tubeUnit) return null;
@@ -800,7 +800,7 @@ export function evaluateSurfaceSingularitySafe(
   }
 
   if (limitNormal && orientedRef && dot(limitNormal, orientedRef) < 0) {
-    limitNormal = scale(limitNormal, -1);
+    limitNormal = neg(limitNormal);
   }
 
   if (!limitNormal && orientedRef) {
@@ -893,7 +893,7 @@ function seamNormPcurveMatchesEdgeInDomain(
     }
     const sp = evaluateSurface(surface, seamNormClamp(uv[0], u0, u1), seamNormClamp(uv[1], v0, v1));
     const ep = evaluateCurve(edge.curve, t);
-    if (len(sub(sp, ep)) > tol) return false;
+    if (dist(sp, ep) > tol) return false;
   }
   return true;
 }

@@ -23,6 +23,8 @@ import { brepFromTriangles, isMeshBrepError } from './mesh-brep.js';
 import { selfIntersections } from './mesh-repair.js';
 import type { FacetPatch, Point, Surface } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import { indexById } from '../core/kernel-ssot-utils.js';
+import { dist, clamp, midpoint3, len, dot, cross } from '../core/vec3.js';
 
 export interface FacetBooleanOptions {
   /** The result's id. */
@@ -290,7 +292,7 @@ function planarOf(inside: Soup, id: string): Brep {
 
 /** A Boolean's result tessellated into the soup, each face under its source (t<k>, a piece's #n left off); caps left out. */
 function addTessellated(soup: Soup, brep: Brep, q: number, sources: Source[], toolStart: number): void {
-  const mesh = tessellateBrep(brep, { segmentsPerQuarter: q }), faces = new Map(brep.faces.map(f => [f.id, f]));
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: q }), faces = indexById(brep.faces);
   for (const mf of mesh.faces) {
     const face = faces.get(mf.faceId)!;
     const name = (face.name ?? '').replace(/#\d+$/, '');
@@ -429,7 +431,7 @@ function restore(brep: Brep, sources: Source[], segmentsPerQuarter = 32): Brep {
   // Rim tolerances: each edge on an exact face, its chords' sagitta. (Its corners lie on the exact rim, which lies on
   // the surface: a chord is no farther from the surface than from the rim, L²κ/8 for a chord of length L where the
   // rim bends by κ, taken from three corners in a row. No projection: beside a pole a parameter search can stall.)
-  const coedges = new Map(brep.coedges.map(c => [c.id, c])), loops = new Map(brep.loops.map(l => [l.id, l])), edgeById = new Map(brep.edges.map(e => [e.id, e])), tol = new Map<string, number>();
+  const coedges = indexById(brep.coedges), loops = indexById(brep.loops), edgeById = indexById(brep.edges), tol = new Map<string, number>();
   for (const f of faces) {
     const S = exact.get(f.id); if (!S) continue;
     for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
@@ -443,7 +445,7 @@ function restore(brep: Brep, sources: Source[], segmentsPerQuarter = 32): Brep {
           worst = Math.max(worst, nearest(S, pts[pi]).distance);
           if (pi + 1 < pts.length) {
             const a = pts[pi], b = pts[pi + 1];
-            worst = Math.max(worst, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance);
+            worst = Math.max(worst, nearest(S, midpoint3(a, b)).distance);
           }
         }
       } else if (pts.length >= 3) {
@@ -457,13 +459,13 @@ function restore(brep: Brep, sources: Source[], segmentsPerQuarter = 32): Brep {
           measured = Math.max(measured, nearest(S, pts[pi]).distance);
           if (pi + 1 < pts.length) {
             const a = pts[pi], b = pts[pi + 1];
-            measured = Math.max(measured, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance);
+            measured = Math.max(measured, nearest(S, midpoint3(a, b)).distance);
           }
         }
-        worst = Math.max(worst, Math.min(sag, measured * 0.625));
+        worst = clamp(measured * 0.625, worst, sag);
       } else {
-        const [a, b] = pts, half = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2;
-        worst = Math.max(worst, Math.min(half, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance));
+        const [a, b] = pts, half = dist(b, a) / 2;
+        worst = clamp(nearest(S, midpoint3(a, b)).distance, worst, half);
       }
       tol.set(e.id, worst);
     }
@@ -484,14 +486,14 @@ function facing(S: Surface, F: FacetPatch, sense: 'forward' | 'reversed'): 'forw
   for (let t = 0; t < I.length; t += 3) {
     const a = 3 * I[t], b = 3 * I[t + 1], c = 3 * I[t + 2];
     const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-    const n: Point = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], area = Math.hypot(n[0], n[1], n[2]);
+    const n: Point = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], area = len(n);
     if (big.length < 5 || area > big[4].area) {
       big.push({ area, out: [s * n[0], s * n[1], s * n[2]], at: [(P[a] + P[b] + P[c]) / 3, (P[a + 1] + P[b + 1] + P[c + 1]) / 3, (P[a + 2] + P[b + 2] + P[c + 2]) / 3] });
       big.sort((x, y) => y.area - x.area); if (big.length > 5) big.pop();
     }
   }
   let vote = 0;
-  for (const t of big) { const n = nearest(S, t.at).normal; vote += Math.sign(n[0] * t.out[0] + n[1] * t.out[1] + n[2] * t.out[2]); }
+  for (const t of big) { const n = nearest(S, t.at).normal; vote += Math.sign(dot(n, t.out)); }
   return vote >= 0 ? 'forward' : 'reversed';
 }
 /** The largest sagitta of a polyline's chords, from the curvature through each three corners in a row. */
@@ -499,7 +501,7 @@ function sagitta(pts: readonly (readonly number[])[]): number {
   let worst = 0;
   for (let i = 1; i + 1 < pts.length; i++) {
     const a = pts[i - 1], b = pts[i], c = pts[i + 1];
-    const ab = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), bc = Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]), ca = Math.hypot(a[0] - c[0], a[1] - c[1], a[2] - c[2]);
+    const ab = dist(b, a), bc = dist(c, b), ca = dist(a, c);
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
     const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
     if (!(ab * bc * ca > 0)) continue;
@@ -517,7 +519,7 @@ function nearest(S: Surface, p: Point): { distance: number; normal: Point } {
   // (Seeds: the four nearest of a grid — beside a pole or a fold one seed can settle on the wrong side.)
   const seeds: [number, number, number][] = [];
   for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) {
-    const a = U[0] + (U[1] - U[0]) * i / N, b = V[0] + (V[1] - V[0]) * j / N, q = at(a, b), d = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+    const a = U[0] + (U[1] - U[0]) * i / N, b = V[0] + (V[1] - V[0]) * j / N, q = at(a, b), d = dist(q, p);
     if (seeds.length < 4 || d < seeds[3][0]) { seeds.push([d, a, b]); seeds.sort((x, y) => x[0] - y[0]); if (seeds.length > 4) seeds.pop(); }
   }
   let best = { distance: Infinity, normal: [0, 0, 1] as Point };
@@ -531,9 +533,9 @@ function refine(at: (u: number, v: number) => Point, U: readonly number[], V: re
   for (let it = 0; it < 40; it++) {
     const q = at(u, v), r = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     du = diff(at, U, V, u, v, hu, 0); dv = diff(at, U, V, u, v, 0, hv);
-    const a = du[0] * du[0] + du[1] * du[1] + du[2] * du[2], b = du[0] * dv[0] + du[1] * dv[1] + du[2] * dv[2], c = dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2];
+    const a = dot(du, du), b = dot(du, dv), c = dot(dv, dv);
     // (Levenberg–Marquardt: damped, so a near-singular step beside a pole still moves the other way.)
-    const ru = r[0] * du[0] + r[1] * du[1] + r[2] * du[2], rv = r[0] * dv[0] + r[1] * dv[1] + r[2] * dv[2], damp = 1e-9 * (a + c) + 1e-300;
+    const ru = dot(r, du), rv = dot(r, dv), damp = 1e-9 * (a + c) + 1e-300;
     const A = a + damp, C = c + damp, det = A * C - b * b;
     if (!(Math.abs(det) > 1e-300)) break;
     const su = (C * ru - b * rv) / det, sv = (A * rv - b * ru) / det;
@@ -541,7 +543,7 @@ function refine(at: (u: number, v: number) => Point, U: readonly number[], V: re
     if (Math.abs(su) < 1e-13 * (U[1] - U[0]) && Math.abs(sv) < 1e-13 * (V[1] - V[0])) break;
   }
   const q = at(u, v);
-  return { distance: Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]), normal: [du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]] };
+  return { distance: dist(q, p), normal: cross(du, dv) };
 }
 /** A central difference of `at` (one-sided at the domain's ends). */
 function diff(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], u: number, v: number, hu: number, hv: number): Point {

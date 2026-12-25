@@ -1,6 +1,6 @@
 // Complete native torus coefficients and rectangular iso topology are required for an axial rim.
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, sub, unit, dist, subScaled, clamp } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError } from './brep-hidden-native-iso-binding.js';
@@ -30,7 +30,7 @@ export function createAxialTorusRimProof(toward: Point) {
     const c = checkedCircle(edge.curve);
     if (!c || len(cross(unit(cross(c.e1, c.e2)), a.axis)) > ANGULAR) return;
     const error = roundoff([a.center, b.center, c.c], c.r);
-    if (len(sub(c.c, a.center)) > error || len(sub(c.c, b.center)) > error
+    if (dist(c.c, a.center) > error || dist(c.c, b.center) > error
       || Math.abs(a.major - b.major) > error || Math.abs(a.minor - b.minor) > error) return;
     const outer = Math.abs(c.r - (a.major + a.minor)) <= error;
     if (!outer && Math.abs(c.r - (a.major - a.minor)) > error) return;
@@ -60,7 +60,7 @@ export function axialRimInterval(chain: Point[], circle: Circle): [number, numbe
     if (t < -epsilon) t += 2 * Math.PI;
     if (t > 2 * Math.PI - epsilon) t = 0;
     if (!(t >= -epsilon && t <= total + epsilon)) return;
-    t = Math.max(0, Math.min(total, t));
+    t = clamp(t, 0, total);
     if (previous !== undefined && Math.abs(t - previous) > epsilon) {
       const next = Math.sign(t - previous);
       if (direction && next !== direction) return;
@@ -102,7 +102,7 @@ function checkedCircle(curve: Curve): Circle | null {
     const w = curve.weights[i]; if (!(w > 0 && w < 1)) return null;
     const a = sub(curve.controlPoints[i - 1], c.c), b = sub(curve.controlPoints[i + 1], c.c);
     const expected: Point = [c.c[0] + (a[0] + b[0]) / (2 * w * w), c.c[1] + (a[1] + b[1]) / (2 * w * w), c.c[2] + (a[2] + b[2]) / (2 * w * w)];
-    if (len(sub(curve.controlPoints[i], expected)) > eps || dot(cross(a, b), n) * c.sign <= 0
+    if (dist(curve.controlPoints[i], expected) > eps || dot(cross(a, b), n) * c.sign <= 0
       || Math.abs(dot(a, b) / (c.r * c.r) - (2 * w * w - 1)) > 8 * eps / c.r) return null;
   }
   return c;
@@ -123,17 +123,17 @@ function checkedTorus(S: Surface, circle: (curve: Curve) => Circle | null): Toru
     const angular = circle({ kind: 'curve', id: 'angular', degree: 2, knots: axis ? S.knotsV : S.knotsU, controlPoints: angularPoints, weights: angularWeights });
     const profile = circle({ kind: 'curve', id: 'profile', degree: 2, knots: axis ? S.knotsU : S.knotsV, controlPoints: profilePoints, weights: profileWeights });
     if (!angular || !profile || len(cross(unit(cross(angular.e1, angular.e2)), R.a)) > ANGULAR || Math.abs(profile.r - minor) > eps) continue;
-    const d0 = sub(point(0, 0), center), h0 = dot(d0, R.a), radial0 = sub(d0, scale(R.a, h0)), rho0 = len(radial0), E = unit(radial0);
-    if (!(rho0 > 0) || len(sub(profile.c, [center[0] + major * E[0], center[1] + major * E[1], center[2] + major * E[2]])) > eps) continue;
+    const d0 = sub(point(0, 0), center), h0 = dot(d0, R.a), radial0 = subScaled(d0, R.a, h0), rho0 = len(radial0), E = unit(radial0);
+    if (!(rho0 > 0) || dist(profile.c, [center[0] + major * E[0], center[1] + major * E[1], center[2] + major * E[2]]) > eps) continue;
     let valid = true;
     for (let j = 0; j < profileCount && valid; j++) {
       const d = sub(point(0, j), center), h = dot(d, R.a), rho = dot(d, E);
-      if (!(rho > 0) || len(sub(d, [rho * E[0] + h * R.a[0], rho * E[1] + h * R.a[1], rho * E[2] + h * R.a[2]])) > eps) { valid = false; break; }
+      if (!(rho > 0) || dist(d, [rho * E[0] + h * R.a[0], rho * E[1] + h * R.a[1], rho * E[2] + h * R.a[2]]) > eps) { valid = false; break; }
       for (let i = 0; i < angularCount; i++) {
-        const radial = sub(sub(point(i, 0), center), scale(R.a, h0));
+        const radial = subScaled(sub(point(i, 0), center), R.a, h0);
         const expected: Point = [center[0] + h * R.a[0] + rho / rho0 * radial[0], center[1] + h * R.a[1] + rho / rho0 * radial[1], center[2] + h * R.a[2] + rho / rho0 * radial[2]];
         const w = weight(i, j) / firstWeight, expectedWeight = angularWeights[i] * profileWeights[j];
-        if (!(w > 0) || Math.abs(w - expectedWeight) > ANGULAR * Math.max(1, Math.abs(w), Math.abs(expectedWeight)) || len(sub(point(i, j), expected)) > eps) { valid = false; break; }
+        if (!(w > 0) || Math.abs(w - expectedWeight) > ANGULAR * Math.max(1, Math.abs(w), Math.abs(expectedWeight)) || dist(point(i, j), expected) > eps) { valid = false; break; }
       }
     }
     if (valid) {

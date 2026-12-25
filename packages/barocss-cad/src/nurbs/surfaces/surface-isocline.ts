@@ -8,7 +8,7 @@
 import { surfaceDomain, surfaceEvaluator, validateSurface } from '../../core/math.js';
 import { surfaceD1Near } from './surface-closest.js';
 import type { Point, Surface } from '../../types.js';
-import { cross, dot, len, sub } from '../../core/vec3.js';
+import { cross, dot, len, dist, dist2 } from '../../core/vec3.js';
 
 /** One isocline in the surface's domain: points on n·d = 0 in order, `closed` when it returns to its start. */
 export interface SurfaceIsocline { readonly closed: boolean; readonly uv: readonly (readonly [number, number])[] }
@@ -68,9 +68,9 @@ function onIsocline(F: Field, q: UV): UV {
 }
 /** Centripetal Catmull–Rom (α = 0.5) point between p1 and p2 at s ∈ [0, 1] (guaranteed cusp- and loop-free, #4367). */
 export function catmullRom(p0: readonly number[], p1: readonly number[], p2: readonly number[], p3: readonly number[], s: number): UV {
-  const d01 = Math.sqrt(Math.hypot(p1[0] - p0[0], p1[1] - p0[1]));
-  const d12 = Math.sqrt(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
-  const d23 = Math.sqrt(Math.hypot(p3[0] - p2[0], p3[1] - p2[1]));
+  const d01 = Math.sqrt(dist2(p1, p0));
+  const d12 = Math.sqrt(dist2(p2, p1));
+  const d23 = Math.sqrt(dist2(p3, p2));
   if (!(d12 > 1e-15)) return [p1[0], p1[1]];
   const t0 = 0;
   const t1 = d01 > 1e-15 ? d01 : d12;
@@ -99,7 +99,7 @@ export function chainNeighbours(P: readonly (readonly number[])[], i: number, cl
 /** The isoclines n·d = 0 of `surface` for the pull `pull` (any length), in its domain. */
 export function surfaceIsoclines(surface: Surface, pull: readonly number[], options: SurfaceIsoclineOptions = {}): SurfaceIsocline[] {
   validateSurface(surface);
-  const l = Math.hypot(pull[0], pull[1], pull[2]);
+  const l = len(pull);
   if (!(l > 0) || !Number.isFinite(l)) throw new RangeError('surfaceIsoclines: the pull must be a finite, nonzero vector');
   return traceFieldZero(surface, [pull[0] / l, pull[1] / l, pull[2] / l], undefined, options);
 }
@@ -127,10 +127,10 @@ function traceFieldZero(
   // A degenerate domain side — collapsed to a point (a pole), or along which n·d is 0 throughout (a flat edge square to the
   // pull) — takes its nodes' sides, and its edges' crossings, from the row just inside it: the field there says nothing (no
   // normal at a pole; zero all along the other), and an isocline reaching it ends where it is extrapolated to (below).
-  const size = len(sub(F.at(D.u[1], D.v[1]), F.at(D.u[0], D.v[0]))) + len(sub(F.at(D.u[1], D.v[0]), F.at(D.u[0], D.v[1])));
+  const size = dist(F.at(D.u[1], D.v[1]), F.at(D.u[0], D.v[0])) + dist(F.at(D.u[1], D.v[0]), F.at(D.u[0], D.v[1]));
   const degenerate = (fixed: 0 | 1, at: number) => {
     const p = (t: number): UV => fixed ? [D.u[0] + (D.u[1] - D.u[0]) * t, at] : [at, D.v[0] + (D.v[1] - D.v[0]) * t], o = F.at(...p(0)), ts = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
-    return ts.every(t => len(sub(F.at(...p(t)), o)) <= 1e-12 * (size + 1)) || [0, ...ts].every(t => Math.abs(fieldAt(F, ...p(t))) <= 1e-9);
+    return ts.every(t => dist(F.at(...p(t)), o) <= 1e-12 * (size + 1)) || [0, ...ts].every(t => Math.abs(fieldAt(F, ...p(t))) <= 1e-9);
   };
   const degV = [degenerate(1, D.v[0]), degenerate(1, D.v[1])], degU = [degenerate(0, D.u[0]), degenerate(0, D.u[1])];
   const inI = (i: number) => i === 0 && degU[0] ? 1 : i === N && degU[1] ? N - 1 : i, inJ = (j: number) => j === 0 && degV[0] ? 1 : j === N && degV[1] ? N - 1 : j;
@@ -210,21 +210,21 @@ function traceFieldZero(
         next.push(P[i]);
         if (i >= intervals || total + P.length + added >= maxPoints) continue;
         // (Points already this close in space — by a pole, where the domain's sides shrink — need nothing between them.)
-        const a = P[i], b = P[(i + 1) % P.length]; if (len(sub(F.at(a[0], a[1]), F.at(b[0], b[1]))) <= 4 * tol) continue;
+        const a = P[i], b = P[(i + 1) % P.length]; if (dist(F.at(a[0], a[1]), F.at(b[0], b[1])) <= 4 * tol) continue;
         // (The curve's middle clamped to the domain: near its edge the curve can bulge past it.)
         const [p0, p1, p2, p3] = chainNeighbours(P, i, ch.closed), c = catmullRom(p0, p1, p2, p3, 0.5);
         const m: UV = [Math.min(F.U[1], Math.max(F.U[0], c[0])), Math.min(F.V[1], Math.max(F.V[0], c[1]))];
         const abx = b[0] - a[0], aby = b[1] - a[1], ab2 = abx * abx + aby * aby;
         const projOnChord = (pt: UV) => (ab2 > 1e-24 ? ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby) / ab2 : 0.5);
         let q = onIsocline(F, m);
-        const offCurve = len(sub(F.at(m[0], m[1]), F.at(q[0], q[1]))) > tol;
+        const offCurve = dist(F.at(m[0], m[1]), F.at(q[0], q[1])) > tol;
         // Guard against non-uniform chord Catmull-Rom overshoot projecting behind `a` or past `b` (#4367).
         const tq = projOnChord(q);
         if (!(tq > 0.05 && tq < 0.95)) {
           const midUv: UV = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
           const qMid = onIsocline(F, midUv);
           const tMid = projOnChord(qMid);
-          if (tMid > 0.05 && tMid < 0.95 && (offCurve || len(sub(F.at(midUv[0], midUv[1]), F.at(qMid[0], qMid[1]))) > tol)) {
+          if (tMid > 0.05 && tMid < 0.95 && (offCurve || dist(F.at(midUv[0], midUv[1]), F.at(qMid[0], qMid[1])) > tol)) {
             next.push(qMid);
             added++;
           }

@@ -8,12 +8,13 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { dot3, len3, orthonormalBasis3, signedArea2D, sub3 } from '../core/vec3.js';
+import { dot3, len3, orthonormalBasis3, signedArea2D, sub3, clamp } from '../core/vec3.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 import { splitSolidWithSheet } from './split-by-tool.js';
+import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 export interface ReplaceFaceWithSheetOptions {
   readonly id?: string;
@@ -238,8 +239,8 @@ function intersectLineWithSheet(
       if (!Number.isFinite(det) || Math.abs(det) < 1e-14) break;
       const du = -(j11 * fx - j01 * fy) / det;
       const dv = -(-j10 * fx + j00 * fy) / det;
-      const uNext = Math.max(g.u0, Math.min(g.u1, u + du));
-      const vNext = Math.max(g.v0, Math.min(g.v1, v + dv));
+      const uNext = clamp(u + du, g.u0, g.u1);
+      const vNext = clamp(v + dv, g.v0, g.v1);
       if (Math.abs(uNext - u) < 1e-13 && Math.abs(vNext - v) < 1e-13) {
         const dFinal = sub3(evaluateSurface(g.surface, uNext, vNext), p);
         if (Math.hypot(dot3(dFinal, eX), dot3(dFinal, eY)) <= tol) {
@@ -298,10 +299,10 @@ export function replaceFaceWithSheet(
   const { eX, eY, n } = buildOrthonormalBasis(outwardNormal);
 
   // Extract outer + inner loops of the replaced planar face in its local (eX, eY) frame.
-  const loopMap = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgeMap = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
-  const vertMap = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const loopMap = indexById(brep.loops);
+  const coedgeMap = indexById(brep.coedges);
+  const edgeMap = indexById(brep.edges);
+  const vertMap = indexFieldById(brep.vertices, 'point');
 
   let outerSegs: ProfileSegmentInput[] | null = null;
   const holeSegs: ProfileSegmentInput[][] = [];

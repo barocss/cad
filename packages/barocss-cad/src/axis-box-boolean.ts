@@ -12,6 +12,7 @@ import type { Curve, Surface, Model, Point } from './types.js';
 import { same } from './core/structural-equality.js';
 import { KernelError } from './core/barocss-error.js';
 import { EXACT_OWN_FIELDS_REQUIRED, OWN_RECORD_REQUIRED, hasExactOwnFields, isOwnRecord } from './core/own-data.js';
+import { indexById } from './core/kernel-ssot-utils.js';
 
 export const AxisBoxSolidBooleanDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', SOURCE: 'SOURCE', BINDING: 'BINDING', CONTACT: 'CONTACT', TOPOLOGY: 'TOPOLOGY', NATIVE: 'NATIVE', OWNED: 'OWNED' } as const);
 export type AxisBoxSolidBooleanDiagnosticCode = typeof AxisBoxSolidBooleanDiagnosticCode[keyof typeof AxisBoxSolidBooleanDiagnosticCode];
@@ -197,7 +198,7 @@ export function buildAxisBoxSolidBoolean(aInput: AxisBoxSolidBooleanAsset, bInpu
     check(current === edgeIds[0] && seen.size === edgeIds.length && new Set(cycleArcIndices).size === arcs.length, CODE.TOPOLOGY, 'All vertex-link nodes and corners must form one connected oriented cycle'); return { ...vertex, link: { edgeIds, arcs, degrees, cycleEdgeIds, cycleArcIndices } };
   });
   check(vertices.reduce((count, vertex) => count + vertex.link.arcs.length, 0) === 4 * plans.length, CODE.TOPOLOGY, 'Every planned panel corner must occur in exactly one accounted vertex link');
-  const byPanel = new Map(plans.map(plan => [plan.id, plan])), shellSeen = new Set<string>(), shells: Shell[] = [];
+  const byPanel = indexById(plans), shellSeen = new Set<string>(), shells: Shell[] = [];
   for (const initial of plans) if (!shellSeen.has(initial.id)) {
     const queue = [initial]; shellSeen.add(initial.id);
     for (let cursor = 0; cursor < queue.length; cursor++) for (const edgeId of queue[cursor].edgeIds) {
