@@ -219,11 +219,15 @@ export function sketchShapesToCurveSegments(
         if (Math.abs(bulge) <= 1e-12) {
           out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], ...(tag ? { tag } : {}) });
         } else {
-          const arc = arcOf(a, b, bulge);
-          if (Number.isFinite(arc.radius) && arc.radius > 1e-9 && Math.abs(arc.sweep) > 1e-12) {
-            out.push({ kind: 'arc', c: [arc.center[0], arc.center[1]], r: arc.radius, t0: arc.start, sweep: arc.sweep, ...(tag ? { tag } : {}) });
-          } else {
-            out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], ...(tag ? { tag } : {}) });
+          try {
+            const arc = arcOf(a, b, bulge);
+            if (Number.isFinite(arc.radius) && arc.radius > 1e-9 && Math.abs(arc.sweep) > 1e-12) {
+              out.push({ kind: 'arc', c: [arc.center[0], arc.center[1]], r: arc.radius, t0: arc.start, sweep: arc.sweep, ...(tag ? { tag } : {}) });
+            } else {
+              out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], ...(tag ? { tag } : {}) });
+            }
+          } catch {
+            // Skip overflow/degenerate arc without poisoning sibling regions.
           }
         }
       }

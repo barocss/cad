@@ -136,4 +136,20 @@ test('#5432 split()/dimensionKey() respect Polygon.beziers and NaN bulges; dimen
   assert.equal(dimensionValue(nanPtPoly, 'dist0_1'), null);
   assert.equal(dimensionValue(nanPtPoly, 'dx0_1'), null);
   assert.equal(dimensionValue(nanPtPoly, 'ang0_2'), null);
+
+  // Zero-chord bulged edge and extreme-bulge overflow must return null rather than throwing RangeError
+  const zeroChordArcPoly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [0, 0], [40, 20]],
+    bulges: [0.5, 0, 0],
+  };
+  assert.equal(dimensionValue(zeroChordArcPoly, 'rad0'), null);
+  const overflowBulgePoly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [40, 0], [40, 20]],
+    bulges: [1e200, 0, 0],
+  };
+  assert.equal(dimensionValue(overflowBulgePoly, 'rad0'), null);
 });

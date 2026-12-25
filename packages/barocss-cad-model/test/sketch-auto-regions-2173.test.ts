@@ -133,6 +133,17 @@ test('#5363 sketchShapesToCurveSegments skips NaN/Infinity shapes without poison
   const regions = detectSketchRegions([badShapes[5], validRect]);
   assert.equal(regions.length, 1);
   assert.ok(close(regions[0].area, 100, 1e-3));
+
+  // Extreme finite bulge (1e200) whose arcOf overflows must be skipped cleanly without poisoning sibling regions
+  const overflowBulgePoly: SketchShape = {
+    kind: 'polygon',
+    points: [[20, 0], [30, 0], [30, 10]],
+    bulges: [1e200, 0, 0],
+    closed: true,
+  };
+  const regionsWithOverflow = detectSketchRegions([overflowBulgePoly, validRect]);
+  assert.equal(regionsWithOverflow.length, 1);
+  assert.ok(close(regionsWithOverflow[0].area, 100, 1e-3));
 });
 
 test('#5361 sketchShapesToCurveSegments preserves 1-vertex closed cubic Bézier teardrop loops', () => {

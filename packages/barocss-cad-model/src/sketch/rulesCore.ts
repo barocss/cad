@@ -402,7 +402,12 @@ export function dimensionValue(s: Polygon, key: string): number | null {
   }
   const bulge = s.bulges?.[d.i] ?? 0;
   if (!Number.isFinite(bulge) || (d.kind === 'rad') !== (bulge !== 0)) return null;
-  return finiteOrNull(bulge ? arcOf(a, b, bulge).radius : Math.hypot(b[0] - a[0], b[1] - a[1]));
+  if (!bulge) return finiteOrNull(Math.hypot(b[0] - a[0], b[1] - a[1]));
+  try {
+    return finiteOrNull(arcOf(a, b, bulge).radius);
+  } catch {
+    return null;
+  }
 }
 /** The authored value of a driving dimension, independent of the solved geometry. */
 export function drivingDimensionValue(s: Polygon, key: string): number | undefined {
