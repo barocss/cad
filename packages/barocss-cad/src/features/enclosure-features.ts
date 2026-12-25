@@ -6,7 +6,7 @@
 //
 // All builders emit exact PrismaticSolid or strict manifold Brep geometry suitable for
 // checkBrep({ strict: true }), STEP/STL export, and downstream shell/fillet operations.
-import { checkBrep, type Brep, type BrepFace, isLineCurve, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, type BrepFace, isLineCurve, brepEdgeMaps, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import {
   booleanCurveRegions,
   curveTolerance,
@@ -36,7 +36,6 @@ import {
   type PrismaticSolid,
 } from './prismatic-solid.js';
 import { erodeSection, growSection } from './section-offset.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type VentPattern = 'linear' | 'honeycomb' | 'radial';
 export type WebPattern = 'grid' | 'cross' | 'diagonal' | 'radial';
@@ -639,6 +638,12 @@ export interface MountingBossBuildResult {
   };
 }
 
+function maxVertexProj(brep: Brep, dir: Point): number {
+  let m = -Infinity;
+  for (let i = 0; i < brep.vertices.length; i++) { const p = dot(brep.vertices[i].point, dir); if (p > m) m = p; }
+  return m;
+}
+
 export function buildMountingBossTools(
   brep: Brep,
   targetIsUpright: boolean,
@@ -658,6 +663,8 @@ export function buildMountingBossTools(
 
   if (!(outerRadius >= 0.2)) fail('PARAMETER', 'mounting boss outerDiameter must be at least 0.4 mm');
   if (!(height >= 0.1)) fail('PARAMETER', 'mounting boss height must be at least 0.1 mm');
+  const interiorNormalSpan = maxVertexProj(brep, frame.normal) - dot(frame.origin, frame.normal);
+  if (interiorNormalSpan > 0.5 && height > interiorNormalSpan + 1e-4) fail('PARAMETER', `mounting boss height (${height} mm) exceeds cavity depth (safe max ${+interiorNormalSpan.toFixed(3)} mm)`);
   if (!(draftDeg >= 0 && draftDeg < 30)) fail('PARAMETER', 'mounting boss draftDeg must be between 0 and 30 degrees');
   if (!(topOuterRadius >= 0.15)) fail('PARAMETER', 'mounting boss draftDeg collapses the boss top before reaching height');
   if (holeDiameter < 0) fail('PARAMETER', 'mounting boss holeDiameter must be non-negative');
@@ -1000,6 +1007,7 @@ export function buildSnapFitTool(
   if (!(beamLength >= 0.5)) fail('PARAMETER', 'snap-fit beamLength must be at least 0.5 mm');
   if (!(width >= 0.3)) fail('PARAMETER', 'snap-fit width must be at least 0.3 mm');
   if (!(hookUndercut >= 0.1)) fail('PARAMETER', 'snap-fit hookUndercut must be at least 0.1 mm');
+  if (hookUndercut > beamLength + 1e-6) fail('PARAMETER', `snap-fit hookUndercut (${hookUndercut} mm) exceeds beamLength (safe max ${+beamLength.toFixed(3)} mm)`);
   if (!(entryAngleDeg >= 5 && entryAngleDeg <= 85)) fail('PARAMETER', 'snap-fit entryAngleDeg must be between 5 and 85 degrees');
   if (!(retentionAngleDeg >= 15 && retentionAngleDeg <= 90)) fail('PARAMETER', 'snap-fit retentionAngleDeg must be between 15 and 90 degrees');
 
@@ -1056,6 +1064,10 @@ export function buildSnapFitTool(
   // Rotate about face normal by directionDeg and translate to position on face.
   const angleRad = ((directionDeg * Math.PI) / 180) * frame.vSign;
   const placement = frameAffine(frame, position[0], position[1], angleRad);
+  const overhangDir: Point = [placement.matrix[0], placement.matrix[3], placement.matrix[6]];
+  const availOverhang = maxVertexProj(brep, overhangDir) - dot(pos3D, overhangDir);
+  const barbOverlapsBody = dot(frame.origin, frame.normal) + zBarbLo < maxVertexProj(brep, frame.normal) - 1e-3;
+  if (barbOverlapsBody && availOverhang > 1e-3 && xBarb > availOverhang + 1e-3) fail('PARAMETER', `snap-fit hookUndercut (${hookUndercut} mm) exceeds outer wall (safe max ${+Math.max(0.1, availOverhang - xNeckFront).toFixed(3)} mm)`);
   const placed = transformBrep(localHook, placement);
   const check = checkBrepStrict(placed);
   if (!check.valid) fail('GEOMETRY', `snap-fit hook geometry is invalid: ${check.issues[0]}`);

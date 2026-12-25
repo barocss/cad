@@ -102,3 +102,26 @@ test('the worker\'s wire in step: a dropped blob is forgotten as sent, the worke
   assert.ok(w2.blobs?.some(([h]) => h === p), 'sent again');
   assert.equal(w2.dropped, undefined);
 });
+
+test('#5470: re-putting an existing blob refreshes its grace generation and WireSender.resetBlobs resends active mesh blobs', async () => {
+  sweep2([]);
+  const P = new Float64Array([9.25, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), I = new Uint32Array([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]);
+  const p = await putBlob(P.slice()), i = await putBlob(I.slice()), doc = withMesh(emptyDoc(), p, i);
+  // First sweep clears fresh for p/i if unreferenced, then re-putting p refreshes its grace generation:
+  evictBlobs([]);
+  assert.equal(await putBlob(P.slice()), p);
+  const s = evictBlobs([])!;
+  assert.ok(s.graced.includes(p) && hasBlob(p), 're-put blob must survive the next sweep via refreshed grace');
+  // Re-put i and verify WireSender.resetBlobs() forces full resend (e.g. after view toggle / worker restart):
+  await putBlob(I.slice());
+  const sender = new WireSender(), receiver = new WireReceiver();
+  const w1 = sender.pack(doc);
+  assert.equal(w1.blobs?.length, 2);
+  receiver.unpack(w1);
+  const w2 = sender.pack(doc);
+  assert.equal(w2.blobs, undefined);
+  sender.resetBlobs();
+  const w3 = sender.pack(doc);
+  assert.deepEqual(new Set(w3.blobs?.map(([h]) => h)), new Set([p, i]));
+  receiver.unpack(w3);
+});

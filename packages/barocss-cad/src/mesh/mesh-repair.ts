@@ -160,8 +160,24 @@ function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null
     const groups = indices ? closedManifoldWeldGroups(indices, n, count) : null;
     ({ P, remap } = groups ? weldVerticesByGroup(positions, n, weld, groups) : weldVertices(positions, n, weld));
   } else { P = Float64Array.from(positions); remap = new Uint32Array(n); for (let v = 0; v < n; v++) remap[v] = v; }
-  counts.welded = n - P.length / 3;
-  const nv = P.length / 3, T: number[] = [], seen = new Map<number, number[]>();
+  const nv = P.length / 3;
+  // Count geometrically distinct input vertices collapsed into each welded vertex (#5470).
+  counts.welded = 0;
+  if (s.weld !== false && n > nv) {
+    const first = new Int32Array(nv).fill(-1), extra = new Map<number, number[]>();
+    for (let v = 0; v < n; v++) {
+      const out = remap[v], f = first[out];
+      if (f < 0) { first[out] = v; continue; }
+      const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
+      if (x === positions[3 * f] && y === positions[3 * f + 1] && z === positions[3 * f + 2]) continue;
+      let list = extra.get(out);
+      if (!list) extra.set(out, list = []);
+      let i = 0;
+      for (; i < list.length; i += 3) if (x === list[i] && y === list[i + 1] && z === list[i + 2]) break;
+      if (i === list.length) { list.push(x, y, z); counts.welded++; }
+    }
+  }
+  const T: number[] = [], seen = new Map<number, number[]>();
   for (let t = 0; t < count; t++) {
     const a = remap[indices ? indices[3 * t] : 3 * t], b = remap[indices ? indices[3 * t + 1] : 3 * t + 1], c = remap[indices ? indices[3 * t + 2] : 3 * t + 2];
     // Compare twice the area (mm²) to the squared weld length, matching facet import.
@@ -246,15 +262,15 @@ function holeLoops(T: number[], sides: Sides): number[][] {
 export function diagnoseMesh(positions: ArrayLike<number>, indices: ArrayLike<number> | null, options: { readonly weldDistance?: number } = {}): MeshDiagnosis {
   const counts = { welded: 0, degenerate: 0, duplicates: 0 }, m = prepare(positions, indices, { weldDistance: options.weldDistance }, counts);
   const sides = edgeSides(m.T, m.nv), { of, count } = pieces(m.T, sides);
-  let nonManifold = 0, inconsistent = 0;
-  for (let g = 0; g < sides.count; g++) { const s0 = sides.start[g], n = sides.start[g + 1] - s0; if (n > 2) nonManifold++; else if (n === 2 && from(m.T, sides.half[s0]) === from(m.T, sides.half[s0 + 1])) inconsistent++; }
+  let nonManifold = 0, inconsistent = 0, openEdges = 0;
+  for (let g = 0; g < sides.count; g++) { const s0 = sides.start[g], n = sides.start[g + 1] - s0; if (n === 1) openEdges++; else if (n > 2) nonManifold++; else if (n === 2 && from(m.T, sides.half[s0]) === from(m.T, sides.half[s0 + 1])) inconsistent++; }
   const loops = holeLoops(m.T, sides), vols = volumesOf(m.P, m.T, of, count).map(Math.abs), largest = Math.max(0, ...vols);
   const crossing = selfIntersections(Float64Array.from(m.P), Uint32Array.from(m.T));
   return {
     triangles: m.T.length / 3, vertices: m.nv, welded: counts.welded, degenerate: counts.degenerate, duplicates: counts.duplicates,
     nonManifoldEdges: nonManifold, inconsistentEdges: inconsistent, holes: loops.map((l, index) => holeOf(m.P, l, index)), pieces: count, pieceVolumes: vols,
     floaters: vols.filter(v => v < 0.01 * largest).length, selfIntersections: crossing.count, selfIntersectionAt: crossing.at,
-    closed: !loops.length && !nonManifold && !inconsistent,
+    closed: m.T.length > 0 && !openEdges && !loops.length && !nonManifold && !inconsistent,
   };
 }
 function holeOf(P: number[], loop: number[], index: number): MeshHole {

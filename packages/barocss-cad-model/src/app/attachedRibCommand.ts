@@ -57,6 +57,17 @@ const ATTACHED_RIB_FIELDS: readonly Field[] = [
   { key: 'y', label: 'Centre Y', kind: 'mm' },
 ];
 
+function ribNormalSafeMax(ctx: Ctx, target: NonNullable<ReturnType<typeof ribAttachment>>): number | undefined {
+  const picked = ctx.selection.faces[0];
+  const bounds = picked ? ctx.bodies[picked.body]?.mesh.bounds : undefined;
+  if (!bounds) return undefined;
+  const z = target.attachment.p[2];
+  // Measure strictly along the rib extrusion normal (±Z), never max(X, Y, Z) (#5429).
+  const interiorSpan = target.sign > 0 ? bounds.max[2] - z : z - bounds.min[2];
+  if (Number.isFinite(interiorSpan) && interiorSpan > 0.5) return +interiorSpan.toFixed(3);
+  return undefined;
+}
+
 export const ATTACHED_RIB: Command = {
   id: 'rib', label: 'Rib', icon: 'cad-extrude', group: 'create', keywords: 'rib reinforce reinforcement top bottom',
   hint: 'Add a straight rib on the selected stock face.',
@@ -65,7 +76,12 @@ export const ATTACHED_RIB: Command = {
     const target = ribAttachment(ctx);
     return { length: 20, width: 2, height: 5, x: target?.attachment.p[0] ?? 0, y: target?.attachment.p[1] ?? 0 };
   },
-  fields: () => ATTACHED_RIB_FIELDS,
+  fields: ctx => {
+    const target = ribAttachment(ctx);
+    const maxHeight = target ? ribNormalSafeMax(ctx, target) : undefined;
+    if (maxHeight === undefined) return ATTACHED_RIB_FIELDS;
+    return ATTACHED_RIB_FIELDS.map(f => (f.key === 'height' ? { ...f, max: maxHeight } : f));
+  },
   steps: ctx => {
     const target = ribAttachment(ctx);
     return target ? [{ label: 'Attachment', text: `${target.sign > 0 ? 'Top · +Z' : 'Bottom · −Z'} · ${target.opening}`, done: true }] : [];
@@ -90,6 +106,10 @@ export const ATTACHED_RIB: Command = {
     if (![length, width, height].every(value => Number.isFinite(value) && value > CadNumericPolicy.linearTolerance)
       || !Number.isFinite(x) || !Number.isFinite(y))
       throw refusal('VALUE', 'Enter a positive length, width and protrusion, and a finite centre.');
+    const maxHeight = ribNormalSafeMax(ctx, target);
+    if (maxHeight !== undefined && height > maxHeight + 1e-4) {
+      throw refusal('VALUE', `Rib protrusion (${height} mm) exceeds the housing cavity span along the face normal (safe max ${maxHeight} mm).`, { safeMax: maxHeight });
+    }
     const z = attachment.p[2];
     const min: Vec3 = [x - length / 2, y - width / 2, z - (sign > 0 ? engagement : height)];
     const max: Vec3 = [x + length / 2, y + width / 2, z + (sign > 0 ? height : engagement)];

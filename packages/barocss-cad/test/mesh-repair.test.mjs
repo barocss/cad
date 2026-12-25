@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnoseMesh, repairMesh, selfIntersections, facetBrepFromTriangles, facetBrepsFromTriangles, checkBrep, evaluateCadPart, CadPartError, DEFAULT_REPAIR, outputOf, massPropertiesOf } from '../dist/index.js';
+import { diagnoseMesh, repairMesh, selfIntersections, facetBrepFromTriangles, facetBrepsFromTriangles, checkBrep, evaluateCadPart, CadPartError, DEFAULT_REPAIR, outputOf, massPropertiesOf, tessellateBrep } from '../dist/index.js';
 
 // M3 (R3.4): the broken set — a hole, flipped triangles, a fin, floaters, degenerate and duplicate triangles, crossing
 // shells, an open sheet — each diagnosed, repaired by explicit steps, with the report it should give.
@@ -160,4 +160,67 @@ test('fill coarseness: half the resolution, about a quarter of the triangles; st
   assert.ok(fine.report.closed && coarse.report.closed);
   const ratio = coarse.report.fillTriangles / fine.report.fillTriangles;
   assert.ok(ratio > 0.15 && ratio < 0.45, `${coarse.report.fillTriangles} / ${fine.report.fillTriangles}`);
+});
+
+test('#5470 / #5429: face-split indexed meshes do not invert welded count (> unique vertices), and diagnoseMesh never reports closed=true when open edges exist', () => {
+  // 1. 40x30x10 box with 24 per-face split vertices (8 unique corners): welded must be 0, never 16 (> 8).
+  const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
+  const snap = evaluateCadPart(D([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 10 },
+  ]));
+  const boxBrep = outputOf(snap, 'e').brep;
+  // Build face-split 24-vertex display-style mesh (3 copies per corner at exact coordinates)
+  const { P: baseP, I: baseI } = gridBox();
+  const splitP = [], splitI = [];
+  for (let t = 0; t < baseI.length; t += 3) {
+    const b = splitP.length / 3;
+    for (let k = 0; k < 3; k++) {
+      const v = baseI[t + k];
+      splitP.push(baseP[3 * v], baseP[3 * v + 1], baseP[3 * v + 2]);
+      splitI.push(b + k);
+    }
+  }
+  const repClean = repairMesh(splitP, splitI);
+  assert.equal(repClean.report.welded, 0, 'exact face-split duplicates must report 0 welded vertices');
+  assert.equal(repClean.report.closed, true);
+  assert.ok(Math.abs(volumeOf(repClean.positions, repClean.indices) - 1000) < 1e-9);
+
+  // 2. Real tolerance crack (2 vertices separated by 1e-7 mm): welded must be exactly 1 (<= unique vertices).
+  const crackedP = baseP.slice(), crackedI = baseI.slice();
+  const vCrack = crackedP.length / 3;
+  crackedP.push(baseP[0] + 1e-7, baseP[1], baseP[2]);
+  crackedI[0] = vCrack;
+  const repCracked = repairMesh(crackedP, crackedI);
+  assert.equal(repCracked.report.welded, 1, 'real seam crack must count exactly 1 welded vertex');
+  assert.ok(repCracked.report.welded <= repCracked.positions.length / 3);
+  assert.equal(repCracked.report.closed, true);
+
+  // 3. Non-loop open slit (2 open edges that cannot form a >=3-edge loop): closed MUST be false (#5429).
+  assert.ok(boxBrep.faces.length === 6);
+  const openTriP = [0, 0, 0, 10, 0, 0, 0, 10, 0];
+  const openTriI = [0, 1, 2];
+  const diagOpen = diagnoseMesh(openTriP, openTriI);
+  assert.equal(diagOpen.closed, false, 'mesh with open boundary edges must never report closed=true');
+});
+
+test('#5429: Solid Box (40x40x30) intersect Mesh Cylinder (D24x40 at 30,20,0) produces watertight 0-hole tessellation', () => {
+  const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+  const cyl = outputOf(evaluateCadPart(D([
+    { id: 'sc', kind: 'sketch', profile: 'circle', center: [30, 20], radius: 12 },
+    { id: 'c', kind: 'extrude', sketch: 'sc', height: 40 },
+  ])), 'c');
+  const cylMesh = tessellateBrep(cyl.brep);
+  const res = outputOf(evaluateCadPart(D([
+    { id: 'sb', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'b', kind: 'extrude', sketch: 'sb', height: 30 },
+    { id: 'mc', kind: 'mesh', positions: Array.from(cylMesh.positions), indices: Array.from(cylMesh.indices), representation: 'facets' },
+    { id: 'ix', kind: 'intersect', target: 'b', tool: 'mc' },
+  ])), 'ix');
+  assert.deepEqual(checkBrep(res.brep, { strict: true }).issues, []);
+  const tm = tessellateBrep(res.brep);
+  const diag = diagnoseMesh(tm.positions, tm.indices);
+  assert.equal(diag.holes.length, 0, `expected 0 open boundary holes, got ${diag.holes.length}`);
+  assert.equal(diag.closed, true, 'expected watertight closed mesh');
+  assert.ok(Math.abs(massPropertiesOf(res).volume - 12960.8) < 25, `volume ${massPropertiesOf(res).volume}`);
 });

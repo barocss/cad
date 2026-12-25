@@ -204,7 +204,20 @@ export const mountingBossCommand: Command = {
     }
     return values;
   },
-  fields: () => MOUNTING_BOSS_FIELDS,
+  fields: ctx => {
+    const picked = selectedPlanarFace(ctx);
+    if (!picked) return MOUNTING_BOSS_FIELDS;
+    const nAxis = picked.face.normal;
+    const faceProj = dot(picked.face.centroid, nAxis);
+    const b = picked.body.mesh.bounds;
+    const maxProj = Math.max(b.min[0] * nAxis[0], b.max[0] * nAxis[0])
+      + Math.max(b.min[1] * nAxis[1], b.max[1] * nAxis[1])
+      + Math.max(b.min[2] * nAxis[2], b.max[2] * nAxis[2]);
+    const interiorNormalSpan = maxProj - faceProj;
+    if (!(Number.isFinite(interiorNormalSpan) && interiorNormalSpan > 0.5)) return MOUNTING_BOSS_FIELDS;
+    const maxHeight = +interiorNormalSpan.toFixed(3);
+    return MOUNTING_BOSS_FIELDS.map(f => (f.key === 'height' ? { ...f, max: maxHeight } : f));
+  },
   steps: ctx => {
     const picked = selectedPlanarFace(ctx);
     return picked ? [{ label: 'Face', text: picked.faceName, done: true }] : [];
@@ -245,7 +258,44 @@ export const mountingBossCommand: Command = {
     const holeDiameter = Number(v.holeDiameter ?? 0);
     const holeDepth = Number(v.holeDepth ?? height);
     const draft = Number(v.draft ?? 0);
-    const ribCount = Math.round(Number(v.ribCount ?? 0));
+    const rawRibCount = Number(v.ribCount ?? 0);
+    if (!Number.isInteger(rawRibCount) || rawRibCount < 0 || rawRibCount > 12) {
+      throw refusal('VALUE', `Radial rib count (${v.ribCount}) must be an integer between 0 and 12.`);
+    }
+    const ribCount = rawRibCount;
+    if (!(Number.isFinite(outerDiameter) && outerDiameter >= 0.4)) {
+      throw refusal('VALUE', 'Mounting boss outer diameter must be at least 0.4 mm.');
+    }
+    if (!(Number.isFinite(height) && height >= 0.1)) {
+      throw refusal('VALUE', 'Mounting boss height must be at least 0.1 mm.');
+    }
+    if (!(Number.isFinite(draft) && draft >= 0 && draft < 30)) {
+      throw refusal('VALUE', 'Mounting boss draft angle must be between 0° and 30°.');
+    }
+    if (!(Number.isFinite(holeDiameter) && holeDiameter >= 0)) {
+      throw refusal('VALUE', 'Mounting boss pilot hole diameter must be non-negative.');
+    }
+    if (holeDiameter > 0) {
+      const topOuterDiameter = outerDiameter - 2 * height * Math.tan((draft * Math.PI) / 180);
+      if (holeDiameter >= outerDiameter) {
+        throw refusal('VALUE', `Pilot hole diameter (${holeDiameter} mm) must be smaller than boss outer diameter (${outerDiameter} mm).`);
+      }
+      if (holeDiameter > topOuterDiameter - 0.2) {
+        throw refusal('VALUE', `Pilot hole diameter (${holeDiameter} mm) leaves less than 0.1 mm wall at the top (top OD ${topOuterDiameter.toFixed(2)} mm).`);
+      }
+    }
+    // Enforce normal-axis cavity envelope when placed on an interior housing face (#5429).
+    const nAxis = picked.face.normal;
+    const faceProj = dot(picked.face.centroid, nAxis);
+    const b = picked.body.mesh.bounds;
+    const maxProj = Math.max(b.min[0] * nAxis[0], b.max[0] * nAxis[0])
+      + Math.max(b.min[1] * nAxis[1], b.max[1] * nAxis[1])
+      + Math.max(b.min[2] * nAxis[2], b.max[2] * nAxis[2]);
+    const interiorNormalSpan = maxProj - faceProj;
+    if (Number.isFinite(interiorNormalSpan) && interiorNormalSpan > 0.5 && height > interiorNormalSpan + 1e-4) {
+      const safeMax = +interiorNormalSpan.toFixed(3);
+      throw refusal('VALUE', `Mounting boss height (${height} mm) exceeds housing cavity depth along face normal (safe max ${safeMax} mm).`, { safeMax });
+    }
     const ribThickness = Number(v.ribThickness ?? 1.6);
     const ribHeight = Number(v.ribHeight ?? height * 0.75);
     const ribLength = Number(v.ribLength ?? outerDiameter * 0.5);
@@ -382,6 +432,17 @@ export const snapFitCommand: Command = {
   build: (ctx, v) => {
     const picked = selectedPlanarFace(ctx);
     if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to mount the snap-fit hook on.');
+    const beamLength = Number(v.beamLength);
+    const hookUndercut = Number(v.hookUndercut);
+    if (!(Number.isFinite(beamLength) && beamLength >= 0.5)) {
+      throw refusal('VALUE', 'Snap-fit beam length must be at least 0.5 mm.');
+    }
+    if (!(Number.isFinite(hookUndercut) && hookUndercut >= 0.1)) {
+      throw refusal('VALUE', 'Snap-fit hook undercut must be at least 0.1 mm.');
+    }
+    if (hookUndercut > beamLength + 1e-6) {
+      throw refusal('VALUE', `Snap-fit hook undercut (${hookUndercut} mm) exceeds cantilever beam length (safe max ${+beamLength.toFixed(3)} mm).`, { safeMax: +beamLength.toFixed(3) });
+    }
     const node: SnapFitNode = {
       kind: 'snap-fit',
       parent: refOf(picked.body),
@@ -390,9 +451,9 @@ export const snapFitCommand: Command = {
       direction: Number(v.direction ?? 0),
       baseThickness: Number(v.baseThickness),
       tipThickness: Number(v.tipThickness),
-      beamLength: Number(v.beamLength),
+      beamLength,
       width: Number(v.width),
-      hookUndercut: Number(v.hookUndercut),
+      hookUndercut,
       entryAngle: Number(v.entryAngle ?? 30),
       retentionAngle: Number(v.retentionAngle ?? 85),
     };

@@ -166,3 +166,14 @@ test('R7 decimation wallTime is seconds and preserves a triangle when no collaps
   assert.deepEqual(Array.from(result.positions), positions); assert.deepEqual(Array.from(result.indices), indices);
   assert.equal(JSON.parse(JSON.stringify(result.report)).wallTime, 0.5);
 });
+
+test('#5470: decimate feature accepts converted planar mesh bodies (source.family === "mesh") in addition to faceted meshes', () => {
+  const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+  const b = gridBox(10);
+  const planarMesh = { id: 'm', kind: 'mesh', positions: b.positions, indices: b.indices };
+  const out = outputOf(evaluateCadPart(D([planarMesh, { id: 'd', kind: 'decimate', target: 'm', ratio: 0.25 }])), 'd');
+  assert.equal(checkOutput(out).valid, true);
+  assert.equal(out.representation, 'faceted');
+  assert.ok(out.decimate.trianglesAfter < b.indices.length / 3);
+  assert.ok(Math.abs(massPropertiesOf(out).volume - 1000) < 1e-6);
+});

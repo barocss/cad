@@ -150,13 +150,18 @@ test('#1564 reports detached gyroid fragments independently of the overhang scor
     kind: 'gyroid', mode: 'sheet', bounds: [0, 0, 0, 20, 20, 20],
     cellSizeMM: 10, isoThreshold: 0.45,
   };
-  const coarse = analyzeAmPrintability(generateTpmsLatticeMesh({ ...spec, resolution: [16, 16, 16] }));
+  // Explicitly preserve disconnected components to verify printability multi-component reporting:
+  const coarseRaw = analyzeAmPrintability(generateTpmsLatticeMesh({ ...spec, resolution: [16, 16, 16], keepDisconnectedComponents: true }));
+  // Default (#5470): prunes disconnected islands so the TPMS lattice stays a single connected watertight body:
+  const coarseDefault = analyzeAmPrintability(generateTpmsLatticeMesh({ ...spec, resolution: [16, 16, 16] }));
   const refined = analyzeAmPrintability(generateTpmsLatticeMesh({ ...spec, resolution: [32, 32, 32] }));
-  assert.equal(coarse.indexedComponentCount, 50);
-  assert.equal(coarse.connectivity, 'multiple-indexed-components');
+  assert.equal(coarseRaw.indexedComponentCount, 50);
+  assert.equal(coarseRaw.connectivity, 'multiple-indexed-components');
+  assert.equal(coarseDefault.indexedComponentCount, 1);
+  assert.equal(coarseDefault.connectivity, 'single-indexed-component');
   assert.equal(refined.indexedComponentCount, 1);
   assert.equal(refined.connectivity, 'single-indexed-component');
-  assert.ok(coarse.printabilityScore > 0);
+  assert.ok(coarseRaw.printabilityScore > 0);
 });
 
 test('#1564 refined gyroid keeps valid small facets after export rounding', () => {
@@ -262,4 +267,24 @@ test('#5130: build3mfModelXml and build3mfPackageFiles refuse non-array objects 
   assert.throws(() => build3mfModelXml([null]), isInputErr);
   assert.throws(() => build3mfModelXml([{ name: 'no_mesh' }]), isInputErr);
   assert.throws(() => build3mfModelXml([{ name: 'bad_mesh', mesh: { positions: null, indices: [] } }]), isInputErr);
+});
+
+test('#5470 / #5429: TPMS gyroid lattice (64x32x8, cell 10, density 0.35, res 12) emits a single connected watertight lattice instead of 17 fragments', () => {
+  const mesh = generateTpmsLatticeMesh({
+    kind: 'gyroid',
+    mode: 'sheet',
+    bounds: [0, 0, 0, 64, 32, 8],
+    cellSizeMM: 10,
+    isoThreshold: 0.35,
+    resolution: [12, 12, 12],
+  });
+  const diag = diagnoseMesh(mesh.positions, mesh.indices);
+  const am = analyzeAmManifoldAndSupports(mesh);
+  assert.equal(diag.pieces, 1, `expected 1 connected TPMS lattice body, got ${diag.pieces}`);
+  assert.equal(diag.holes.length, 0);
+  assert.equal(diag.closed, true);
+  assert.equal(am.watertight, true);
+  assert.equal(am.boundaryEdgeCount, 0);
+  assert.equal(am.nonManifoldEdgeCount, 0);
+  assert.equal(am.escapePathsClear, true);
 });

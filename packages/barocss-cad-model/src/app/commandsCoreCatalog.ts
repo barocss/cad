@@ -1112,8 +1112,13 @@ export const coreModelingAndBlendCommands: Command[] = [
   },
   // (R9, D85: a mesh body simplified; its faces keep their regions and names, its report in the body's notes.)
   {
-    id: 'decimate', label: 'Simplify mesh', icon: 'cad-decimate', hint: 'Fewer triangles on a mesh body (an STL, a scan): target a keep percentage or exact triangle count while keeping region boundaries and open edges', group: 'modify', keywords: 'decimate reduce simplify triangles polygons lod mesh scan stl qem',
-    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : NO_MESH_BODY; },
+    id: 'decimate', label: 'Simplify mesh', icon: 'cad-decimate', hint: 'Fewer triangles on a mesh body (an STL, a scan, or a converted mesh): target a keep percentage or exact triangle count while keeping region boundaries and open edges', group: 'modify', keywords: 'decimate reduce simplify triangles polygons lod mesh scan stl qem',
+    available: ctx => {
+      const b = selectedBodies(ctx.selection);
+      const body = b.length === 1 ? ctx.bodies[b[0]] : undefined;
+      const isMesh = !!body && (body.family === 'faceted' || body.family === 'mesh' || (body.ref !== undefined && ctx.doc.nodes[body.ref.node]?.kind === 'mesh'));
+      return isMesh ? ok : NO_MESH_BODY;
+    },
     fields: () => DECIMATE_FIELDS,
     defaults: ctx => {
       const b = selectedBodies(ctx.selection);
@@ -1122,7 +1127,8 @@ export const coreModelingAndBlendCommands: Command[] = [
     },
     build: (ctx, v) => {
       const body = ctx.bodies[selectedBodies(ctx.selection)[0]], maxError = Number(v.maxError), crease = Number(v.crease);
-      if (!body || body.family !== 'faceted') throw refusal('BAD_REFERENCE', NO_MESH_BODY.reason);
+      const isMesh = !!body && (body.family === 'faceted' || body.family === 'mesh' || (body.ref !== undefined && ctx.doc.nodes[body.ref.node]?.kind === 'mesh'));
+      if (!isMesh) throw refusal('BAD_REFERENCE', NO_MESH_BODY.reason);
       if (v.target === 'triangles') {
         const triangles = Math.round(Number(v.triangles));
         if (!(Number.isFinite(triangles) && triangles >= 4)) throw refusal('DECIMATE_KEEP', 'Target triangle count must be at least 4.');
@@ -1135,12 +1141,18 @@ export const coreModelingAndBlendCommands: Command[] = [
   },
   {
     id: 'convert-mesh-to-cad', label: 'Convert to B-Rep', icon: 'cad-solid', hint: 'Recognize planar, cylindrical, conical, and spherical faces from a mesh body into a watertight editable B-rep solid exportable to STEP', group: 'modify', keywords: 'convert mesh to cad brep stl reverse engineer analytic cylinder plane step',
-    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && ctx.bodies[b[0]]?.family === 'faceted' ? ok : NO_MESH_BODY; },
+    available: ctx => {
+      const b = selectedBodies(ctx.selection);
+      const body = b.length === 1 ? ctx.bodies[b[0]] : undefined;
+      const isMesh = !!body && (body.family === 'faceted' || body.family === 'mesh' || (body.ref !== undefined && ctx.doc.nodes[body.ref.node]?.kind === 'mesh'));
+      return isMesh ? ok : NO_MESH_BODY;
+    },
     fields: () => CONVERT_MESH_TO_CAD_FIELDS,
     defaults: () => CONVERT_MESH_TO_CAD_DEFAULTS,
     build: (ctx, v) => {
       const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
-      if (!body || body.family !== 'faceted') throw refusal('BAD_REFERENCE', NO_MESH_BODY.reason);
+      const isMesh = !!body && (body.family === 'faceted' || body.family === 'mesh' || (body.ref !== undefined && ctx.doc.nodes[body.ref.node]?.kind === 'mesh'));
+      if (!isMesh) throw refusal('BAD_REFERENCE', NO_MESH_BODY.reason);
       const planarAngle = Number(v.planarAngle);
       const smoothAngle = Number(v.smoothAngle);
       return withNode(ctx.doc, {

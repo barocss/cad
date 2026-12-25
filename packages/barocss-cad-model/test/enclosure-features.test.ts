@@ -13,6 +13,7 @@ import { commandById, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { checkNode } from '../src/chat/features';
 import { withNode } from '../src/doc/graph';
+import { emptyDoc } from '../src/doc/types';
 import type { StudioDoc } from '../src/doc/types';
 import { featureLabel } from '../src/doc/labels';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
@@ -240,4 +241,29 @@ test('enclosure features: interactive Studio commands build valid features from 
   assert.equal(ventCmd.available(ctxVent).ok, true);
   doc = ventCmd.build!(ctxVent, { ...ventCmd.defaults!(ctxVent), pattern: 'honeycomb', x: 75, y: 40, width: 42, height: 32, slotWidth: 6 });
   assertStrictDoc(doc, 'after vent command');
+});
+
+test('#5429: mounting-boss and snap-fit Studio commands validate cavity height, negative ribCount, pilotDiameter >= outerDiameter, and excessive hookUndercut', () => {
+  let doc: StudioDoc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 28 });
+  doc = withNode(doc, { kind: 'shell', parent: { node: 1, side: 'solid' }, thickness: 2.5, open: ['n1.top'] });
+  const ev = evaluateDoc(doc, 1);
+  if (!ev.ok) throw new Error(ev.error.title);
+  const floorIdx = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99 && Math.abs(f.centroid[2] - 2.5) < 0.05);
+  assert.ok(floorIdx >= 0);
+  const ctxFloor: Ctx = { doc, bodies: ev.bodies, selection: { faces: [{ body: 0, face: floorIdx }], edges: [], bodies: [] } };
+
+  const bossCmd = commandById('mounting-boss')!;
+  const bossDefs = bossCmd.defaults!(ctxFloor);
+  const bossHeightField = bossCmd.fields(ctxFloor, bossDefs).find(f => f.key === 'height');
+  assert.equal(bossHeightField?.max, 25.5);
+
+  assert.throws(() => bossCmd.build!(ctxFloor, { ...bossDefs, height: 60 }), /25\.5/);
+  assert.throws(() => bossCmd.build!(ctxFloor, { ...bossDefs, ribCount: -1 }), /0 and 12/);
+  assert.throws(() => bossCmd.build!(ctxFloor, { ...bossDefs, outerDiameter: 10, holeDiameter: 12 }), /smaller than boss outer diameter/);
+
+  const snapCmd = commandById('snap-fit')!;
+  const snapDefs = snapCmd.defaults!(ctxFloor);
+  assert.throws(() => snapCmd.build!(ctxFloor, { ...snapDefs, beamLength: 10, hookUndercut: 25 }), /exceeds cantilever beam length/);
 });
