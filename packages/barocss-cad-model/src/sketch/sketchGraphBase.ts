@@ -155,11 +155,14 @@ export function measureSketchGraphDimensionValue(
       const p0: P2 = [a.x, a.y];
       const p3: P2 = [b.x, b.y];
       if (!isFiniteP2(p0) || !isFiniteP2(p3)) return null;
-      if (e.kind === 'arc' && Math.abs(e.bulge ?? 0) > 1e-9) {
-        if (!isFiniteNum(e.bulge)) return null;
-        const arc = arcOf(p0, p3, e.bulge);
-        if (!Number.isFinite(arc.radius) || !Number.isFinite(arc.sweep)) return null;
-        return arc.radius * Math.abs(arc.sweep);
+      if (e.kind === 'arc') {
+        if (e.bulge !== undefined && !isFiniteNum(e.bulge)) return null;
+        const bulge = e.bulge ?? 0;
+        if (Math.abs(bulge) > 1e-9) {
+          const arc = arcOf(p0, p3, bulge);
+          if (!Number.isFinite(arc.radius) || !Number.isFinite(arc.sweep)) return null;
+          return arc.radius * Math.abs(arc.sweep);
+        }
       }
       if (e.kind === 'bezier') {
         const cp1: P2 = e.cp1 ?? [p0[0] + (p3[0] - p0[0]) / 3, p0[1] + (p3[1] - p0[1]) / 3];

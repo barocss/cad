@@ -163,6 +163,12 @@ test('#5426 autoConstrainPolygon skips Polygon.beziers, NaN bulges, and invalid 
   assert.equal(autoConstrainPolygon(rect, { centerTolMM: -1 }).added.length, 0);
   assert.equal(autoConstrainPolygon(rect, { maxAdded: Number.NaN }).added.length, 0);
 
+  // Non-finite vertex coordinates must return cleanly before calling solveGcs2D (never throw RangeError)
+  const nanVertexPoly: Polygon = { kind: 'polygon', closed: true, points: [[Number.NaN, 0], [20, 0], [20, 20], [0, 20]] };
+  const nanVertexRes = autoConstrainPolygon(nanVertexPoly);
+  assert.equal(nanVertexRes.added.length, 0);
+  assert.equal(nanVertexRes.status, 'conflicting');
+
   // 2) transformConstraints guards
   for (const badAngle of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.throws(() => classifyRotationAngle(badAngle), RangeError);

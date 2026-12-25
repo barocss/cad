@@ -373,5 +373,19 @@ describe('Sketch Graph Local Operations Diff API & 5-Stage Validation Ladder (#3
     assert.ok(bezLen !== null && bezLen > 19.9 && bezLen < 20.1, `expected cubic Bézier arc length ~20.00, got ${bezLen}`);
     const arcLen = measureSketchGraphDimensionValue(g2, g2.constraints[1] as Extract<typeof g2.constraints[number], { kind: 'length' }>);
     assert.ok(arcLen !== null && Math.abs(arcLen - 5 * Math.PI) < 1e-6, `expected semicircle arc length 5π, got ${arcLen}`);
+
+    // Arc with NaN/Infinity bulge must return null (not fall back to straight chord length)
+    for (const badBulge of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const gBadArc = createSketchGraph({
+        vertices: [{ id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 10, y: 0 }],
+        edges: [{ id: 'a_bad', startVertexId: 'v0', endVertexId: 'v1', kind: 'arc', bulge: badBulge }],
+        constraints: [{ id: 'c_len_bad', kind: 'length', segmentId: 'a_bad', value: 10 }],
+      });
+      assert.equal(
+        measureSketchGraphDimensionValue(gBadArc, gBadArc.constraints[0] as Extract<typeof gBadArc.constraints[number], { kind: 'length' }>),
+        null,
+        `arc with bulge=${String(badBulge)} must return null`,
+      );
+    }
   });
 });

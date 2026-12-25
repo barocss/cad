@@ -68,6 +68,10 @@ export function autoConstrainPolygon(
   const rawCenterTolMM = options.centerTolMM ?? 0.25;
   const rawMaxAdded = options.maxAdded ?? 64;
 
+  if (shape.points.some(pt => !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]))) {
+    return { polygon: shape, added: [], dofBefore: 0, dofAfter: 0, status: 'conflicting' };
+  }
+
   const initialSolve = solveGcs2D(polygonToGcsSketch(shape));
   const dofBefore = initialSolve.dof;
   if (
@@ -77,7 +81,6 @@ export function autoConstrainPolygon(
     || !Number.isFinite(rawLengthTolRel) || rawLengthTolRel < 0
     || !Number.isFinite(rawCenterTolMM) || rawCenterTolMM < 0
     || !Number.isFinite(rawMaxAdded) || rawMaxAdded < 0
-    || shape.points.some(pt => !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]))
   ) {
     return { polygon: shape, added: [], dofBefore, dofAfter: dofBefore, status: initialSolve.status };
   }
