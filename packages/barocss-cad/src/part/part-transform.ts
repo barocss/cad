@@ -608,7 +608,7 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       };
     }
     case 'circular-feature-pattern': {
-      const { seed, resolveSteps } = t.cutSource(f.target, f.source, 'linear');
+      const { seed, resolveSteps } = t.cutSource(f.target, f.source, 'circular');
       const count = integer(f.count, 'count', 1, CadPartLimits.copies);
       const span = f.span === undefined ? 360 : dim(f.span as CadPartDim, 'span', true);
       if (!(span > 0 && span <= 360)) fail('PARAMETER', 'circular feature pattern span must be in (0, 360] degrees');

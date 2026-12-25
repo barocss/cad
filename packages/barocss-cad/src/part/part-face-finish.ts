@@ -208,7 +208,7 @@ function cardinalDirection(vector: readonly number[]): Point | undefined {
 /** Prove the authored cardinal placement, including its raw axes before frameOf's near-axis snapping. */
 function cardinalCircularDraftStock(reference: unknown, part: Part, t: Tools): CardinalCircularStock | undefined {
   const owner = t.ref(reference, 'Cardinal circular Draft stock'), author = owner.author;
-  if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
+  if (author?.kind !== 'extrude' || (author.op !== undefined && author.op !== 'new') || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
     || (author.draft !== undefined && author.draft !== 0)) return undefined;
   const sketch = t.ref(author.sketch, 'Cardinal circular Draft sketch'), source = sketch.author;
   if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.plane === undefined || source.holes?.length || source.regions?.length
@@ -1252,11 +1252,17 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             }
           }
         }
-        // Each face's wedge, from the body as it was: the face pushed in (or out) as deep as the turn takes
-        // its top, met with the half-space beyond its turned plane (through its line on the neutral plane).
-        const wedges = names.map(name => {
+        const resolvedWedgeFaces = names.map(name => {
           const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
           if (!face) return fail('REFERENCE', `no face ${name} on the target`);
+          return face;
+        });
+        const selectedWedgeIds = new Set(resolvedWedgeFaces.map(fc => fc.id));
+        const allWedgePlanar = resolvedWedgeFaces.every(fc => faceGeometry(fc).kind === 'plane');
+        // Each face's wedge, from the body as it was: the face pushed in (or out) as deep as the turn takes
+        // its top, met with the half-space beyond its turned plane (through its line on the neutral plane).
+        const wedges = names.map((name, idx) => {
+          const face = resolvedWedgeFaces[idx];
           const loop = brep.loops.find(l => l.id === face.loops[0])!;
           const ring = loop.coedges.map(id => { const c = coedges.get(id)!, e = edges.get(c.edge)!; return points.get(c.sense === 'forward' ? e.vertices[0] : e.vertices[1])!; });
           let nrm: Point = [0, 0, 0];
@@ -1270,11 +1276,13 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const m: BrepAffine['matrix'] = [x[0], y[0], along[0], x[1], y[1], along[1], x[2], y[2], along[2]], o = ring[0];
           const uv = ring.map(p => { const d = sub(p, o); return [dot(d, x), dot(d, y)]; });
           // (A little wider and taller than the face on convex boundaries, so the wedge's ends do not lie on its
-          // neighbours' planes; clamp to 0 on concave step-ledge boundaries so the wedge does not slice into adjacent walls.)
-          const e = 1e-3 * R, wide = a > 0 ? e : 0;
+          // neighbours' planes; clamp to 0 on concave step-ledge boundaries with undrafted neighbours so the wedge
+          // does not slice into adjacent walls, or extend by depth across drafted concave miters.)
+          const e = 1e-3 * R, wide = a > 0 ? e : 0, depth = height * Math.tan(Math.abs(a)) + 1;
           const minU = Math.min(...uv.map(q => q[0])), maxU = Math.max(...uv.map(q => q[0]));
           const minV = Math.min(...uv.map(q => q[1])), maxV = Math.max(...uv.map(q => q[1]));
-          let concaveMinU = false, concaveMaxU = false, concaveMaxV = false;
+          let concaveMinU = false, concaveMaxU = false, concaveMinV = false, concaveMaxV = false;
+          let draftedConcaveMinU = false, draftedConcaveMaxU = false;
           if (wide > 0) {
             for (const cid of loop.coedges) {
               const c = coedges.get(cid)!, ed = edges.get(c.edge)!;
@@ -1285,14 +1293,21 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
               for (const nbr of nbrs) {
                 const ng = faceGeometry(nbr);
                 if (ng.kind !== 'plane') continue;
-                if (Math.abs(uA - minU) < 1e-5 && Math.abs(uB - minU) < 1e-5 && dot(ng.n, [-x[0], -x[1], -x[2]]) < -1e-6) concaveMinU = true;
-                if (Math.abs(uA - maxU) < 1e-5 && Math.abs(uB - maxU) < 1e-5 && dot(ng.n, x) < -1e-6) concaveMaxU = true;
+                const nbrDrafted = selectedWedgeIds.has(nbr.id);
+                if (Math.abs(uA - minU) < 1e-5 && Math.abs(uB - minU) < 1e-5 && dot(ng.n, [-x[0], -x[1], -x[2]]) < -1e-6) {
+                  if (nbrDrafted) draftedConcaveMinU = true; else concaveMinU = true;
+                }
+                if (Math.abs(uA - maxU) < 1e-5 && Math.abs(uB - maxU) < 1e-5 && dot(ng.n, x) < -1e-6) {
+                  if (nbrDrafted) draftedConcaveMaxU = true; else concaveMaxU = true;
+                }
+                if (Math.abs(vA - minV) < 1e-5 && Math.abs(vB - minV) < 1e-5 && dot(ng.n, y) > 1e-6) concaveMinV = true;
                 if (Math.abs(vA - maxV) < 1e-5 && Math.abs(vB - maxV) < 1e-5 && dot(ng.n, y) < -1e-6) concaveMaxV = true;
               }
             }
           }
-          const u0 = minU - (concaveMinU ? 0 : wide), u1 = maxU + (concaveMaxU ? 0 : wide), v0 = minV - (a > 0 ? 2 * lift : 0), v1 = maxV + (concaveMaxV ? 0 : wide);
-          const depth = height * Math.tan(Math.abs(a)) + 1;
+          const u0 = minU - (concaveMinU ? 0 : draftedConcaveMinU ? Math.max(wide, depth) : wide);
+          const u1 = maxU + (concaveMaxU ? 0 : draftedConcaveMaxU ? Math.max(wide, depth) : wide);
+          const v0 = minV - (a > 0 && !concaveMinV ? 2 * lift : 0), v1 = maxV + (concaveMaxV ? 0 : wide);
           // Preserve the original profile admission separately from the outward tool's exact extent.
           const outline: ProfileSegmentInput[] = [[u0, minV - 2 * lift], [u1, minV - 2 * lift], [u1, v1], [u0, v1]].map(start => ({ kind: 'line', start: start as XY }));
           const prism = prismaticFromProfile({ outer: outline, height: depth, from: a > 0 ? 0 : -1e-3, tag: `${at}.draft` });
@@ -1338,13 +1353,25 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           }
           return wedge;
         });
-        // The wedge path still takes only disjoint faces.
-        const edgesOf = (name: string) => { const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name)!; return new Set(face.loops.flatMap(l => brep.loops.find(x => x.id === l)!.coedges.map(c => coedges.get(c)!.edge))); };
-        const sets = names.map(edgesOf);
-        sets.forEach((x, i) => sets.forEach((y, j) => { if (j > i && [...x].some(e => y.has(e))) fail('CAPABILITY', `${names[i]} and ${names[j]} meet along an edge: draft faces that do not touch (or every side of an extrusion with its draft)`); }));
-        // The wedges together, then off the body (or onto it) at once.
-        const all = wedges.filter(w => !empty(w)).reduce<Solid | null>((u, w) => u ? boolean(u, w, 'union', at) : w, null);
-        const result = all ? boolean(localSolid, all, a > 0 ? 'difference' : 'union', at) : localSolid;
+        // Adjacent distinct planar walls under inward draft (a > 0) miter via sequential wedge subtraction (#5396);
+        // duplicate faces, non-planar touching faces, and outward touching wedges stay refused.
+        const sets = resolvedWedgeFaces.map(fc => new Set(fc.loops.flatMap(l => brep.loops.find(x => x.id === l)!.coedges.map(c => coedges.get(c)!.edge))));
+        let hasAdjacentWedges = false;
+        sets.forEach((x, i) => sets.forEach((y, j) => {
+          if (j > i && [...x].some(e => y.has(e))) {
+            if (resolvedWedgeFaces[i].id === resolvedWedgeFaces[j].id || !(a > 0 && allWedgePlanar && zN >= box.min[2] - 1e-6)) {
+              fail('CAPABILITY', `${names[i]} and ${names[j]} meet along an edge: draft faces that do not touch (or every side of an extrusion with its draft)`);
+            }
+            hasAdjacentWedges = true;
+          }
+        }));
+        const nonEmptyWedges = wedges.filter(w => !empty(w));
+        const result = hasAdjacentWedges
+          ? nonEmptyWedges.reduce<Solid>((cur, w) => boolean(cur, w, 'difference', at), localSolid)
+          : (() => {
+            const all = nonEmptyWedges.reduce<Solid | null>((u, w) => u ? boolean(u, w, 'union', at) : w, null);
+            return all ? boolean(localSolid, all, a > 0 ? 'difference' : 'union', at) : localSolid;
+          })();
         return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
       };
     }

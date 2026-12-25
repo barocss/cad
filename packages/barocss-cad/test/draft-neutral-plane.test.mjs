@@ -792,3 +792,71 @@ test('#5347: single-wall Draft sign flip (+12° -> +18° -> -8° -> -15°) prese
   assert.ok(negDraft.brep.edges.some(e => e.name === 'n1.top|n2.draft.bottom'), 'exact TNP edge n1.top|n2.draft.bottom must survive sign flip');
   assert.equal(negDraft.brep.edges.some(e => e.name === 'n1.top#1|n1.top#2'), false, 'no self-adjacent coplanar seam edge');
 });
+
+test('#5396: multi-step joined solids draft adjacent planar walls (inset boss, all 8 stepped walls, flush boss, circular boss)', () => {
+  const angleDeg = 4;
+  const slope = Math.tan(angleDeg * Math.PI / 180);
+  const frustumVol = (w0, d0, h, t0, t1) => {
+    const a0 = (w0 - 2 * t0) * (d0 - 2 * t0);
+    const a1 = (w0 - 2 * t1) * (d0 - 2 * t1);
+    return (h / 3) * (a0 + a1 + Math.sqrt(a0 * a1));
+  };
+
+  // 1. Inset rectangular boss on base: draft all 4 outer base walls
+  const insetOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [-24, -24], max: [24, 24] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 14 },
+      { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20], plane: { origin: [0, 0, 14], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'n3', kind: 'extrude', sketch: 'n2', height: 10, op: 'join', target: 'n1' },
+      { id: 'n4', kind: 'draft', target: 'n3', faces: ['n1.side0', 'n1.side1', 'n1.side2', 'n1.side3'], angle: angleDeg, pull: 'z' },
+    ],
+  }).outputs[0];
+  assert.equal(checkBrep(insetOut.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(insetOut).volume, frustumVol(48, 48, 14, 0, 14 * slope) + 40 * 40 * 10, 1e-3, 'inset boss base draft volume');
+
+  // 2. Inset rectangular boss on base: draft ALL 8 stepped walls simultaneously via adjacent planar wedge subtraction
+  const allEightOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [-24, -24], max: [24, 24] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 14 },
+      { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20], plane: { origin: [0, 0, 14], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'n3', kind: 'extrude', sketch: 'n2', height: 10, op: 'join', target: 'n1' },
+      { id: 'n4', kind: 'draft', target: 'n3', faces: ['n1.side0', 'n1.side1', 'n1.side2', 'n1.side3', 'n3.side0', 'n3.side1', 'n3.side2', 'n3.side3'], angle: angleDeg, pull: 'z' },
+    ],
+  }).outputs[0];
+  assert.equal(checkBrep(allEightOut.brep, { strict: true }).valid, true);
+  const expectedEightVol = frustumVol(48, 48, 14, 0, 14 * slope) + frustumVol(40, 40, 10, 14 * slope, 24 * slope);
+  close(massPropertiesOf(allEightOut).volume, expectedEightVol, 1e-2, 'all 8 stepped walls draft volume');
+
+  // 3. Flush-side joined boss (stepped 6-edge side wall): draft all 4 base walls
+  const flushOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [-24, -24], max: [24, 24] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 14 },
+      { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [-24, -20], max: [20, 20], plane: { origin: [0, 0, 14], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'n3', kind: 'extrude', sketch: 'n2', height: 10, op: 'join', target: 'n1' },
+      { id: 'n4', kind: 'draft', target: 'n3', faces: ['n1.side0', 'n1.side1', 'n1.side2', 'n1.side3'], angle: angleDeg, pull: 'z' },
+    ],
+  }).outputs[0];
+  assert.equal(checkBrep(flushOut.brep, { strict: true }).valid, true);
+  const flushUndraftedVol = 48 * 48 * 14 + 44 * 40 * 10;
+  assert.ok(massPropertiesOf(flushOut).volume < flushUndraftedVol - 1000 && massPropertiesOf(flushOut).volume > flushUndraftedVol - 3000);
+
+  // 4. Circular boss joined onto rectangular base: draft all 4 planar base walls without circular-stock hijack
+  const circBossOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [-24, -24], max: [24, 24] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 14 },
+      { id: 'n2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15, plane: { origin: [0, 0, 14], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'n3', kind: 'extrude', sketch: 'n2', height: 10, op: 'join', target: 'n1' },
+      { id: 'n4', kind: 'draft', target: 'n3', faces: ['n1.side0', 'n1.side1', 'n1.side2', 'n1.side3'], angle: angleDeg, pull: 'z' },
+    ],
+  }).outputs[0];
+  assert.equal(checkBrep(circBossOut.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(circBossOut).volume, frustumVol(48, 48, 14, 0, 14 * slope) + Math.PI * 15 * 15 * 10, 1, 'circular boss base draft volume');
+});
