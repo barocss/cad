@@ -472,4 +472,24 @@ test('continues keeps G1 subdivided curved SSI saddle loops intact under spline-
   const sharedV = e0.vertices.find(v => e1.vertices.includes(v));
   const end0 = kTopo.ends(e0).find(x => x.v === sharedV);
   assert.equal(kTopo.continues(e0, end0).some(x => x.id === e1.id), false, '0.5 deg straight-edge kink must not continue');
+
+  // Negative check: two circular arcs on a shared planar face meeting at a 0.5 deg kink must NOT continue
+  // (their cylinder normals differ by 0.5 deg, so sameSurfPair is false and strict 1e-9 tangent guard applies).
+  const arcR = 20;
+  const c2x = arcR - arcR * Math.cos(ang), c2y = arcR + arcR * Math.sin(ang);
+  const arcKinkProfile = [
+    { kind: 'arc', start: [0, 0], center: [0, arcR], direction: 'ccw' },
+    { kind: 'arc', start: [arcR, arcR], center: [c2x, c2y], direction: 'ccw' },
+    { kind: 'line', start: [c2x, c2y + arcR] },
+    { kind: 'line', start: [-10, c2y + arcR] },
+    { kind: 'line', start: [-10, 0] },
+  ];
+  const arcKinkBox = prism(arcKinkProfile, 8, 'ak');
+  const akTopo = finishTopology(arcKinkBox);
+  const a0 = arcKinkBox.edges.find(e => e.name === 'ak.side0|ak.top');
+  const a1 = arcKinkBox.edges.find(e => e.name === 'ak.side1|ak.top');
+  assert.ok(a0 && a1);
+  const akV = a0.vertices.find(v => a1.vertices.includes(v));
+  const akEnd0 = akTopo.ends(a0).find(x => x.v === akV);
+  assert.equal(akTopo.continues(a0, akEnd0).some(x => x.id === a1.id), false, '0.5 deg curved-arc kink must not continue');
 });

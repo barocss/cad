@@ -88,8 +88,8 @@ export function finishTopology(body: Brep) {
     if (!sharesFace && !sameSurfPair) return false;
     // Subdivided curved SSI chains on the same transverse surface pair (including across G1 seams)
     // have a mathematically unique smooth tangent; tolerate spline-fit/finite-difference endpoint noise
-    // while keeping straight-edge junctions strictly collinear.
-    const tangentTol = sameSurfPair ? 4e-3 : (e.curve.degree > 1 || o.curve.degree > 1 ? 1e-4 : 1e-9);
+    // while keeping junctions between distinct surfaces strictly G1 (1e-9) so shallow arc kinks never merge.
+    const tangentTol = sameSurfPair ? 4e-3 : 1e-9;
     return ends(o).some(oe => oe.v === end.v && dot(oe.out, end.out) <= -1 + tangentTol);
   });
   return { scaleMM, geom, usesOf, atVertex, ends, faces, facesOf, continues };
