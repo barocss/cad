@@ -252,3 +252,59 @@ test('#3746: post-processor dialect guide exists and documents LinuxCNC vs GRBL'
   assert.ok(content.includes('{jobHash}'));
   assert.ok(content.includes('{policyState}'));
 });
+
+test('#5449: Fanuc/GRBL/LinuxCNC emit active WCS (G54 default, G55-G59 configurable), Fanuc emits G43 Hn Z... & G49/G91 G28 Z0, and GRBL multi-tool safety works', () => {
+  const { lib, tool1, tp } = makeSafeJob();
+  const tool3 = { ...toCamToolSpec(resolveLibraryTool(lib, 'builtin-ball-4mm-2fl')), number: 3 };
+  const tp2 = { ...tp, operation: 'finish_pocket', tool: tool3 };
+
+  // 1. Default G54 across all 3 dialects + Fanuc G43 H1 Z... before G0 Z12 + G49 / G91 G28 Z0 footer
+  const fanucSingle = emitGCode([tp], { programName: 'O25', dialect: 'fanuc' });
+  assert.ok(fanucSingle.includes('G54'), 'Fanuc safe start must emit G54');
+  const t1Idx = fanucSingle.indexOf('T1 M06');
+  const g43Idx = fanucSingle.indexOf('G43 H1 Z12');
+  const firstG0ZIdx = fanucSingle.indexOf('G0 Z12');
+  assert.ok(t1Idx >= 0 && g43Idx > t1Idx, 'Fanuc must emit G43 H1 Z12 after T1 M06');
+  assert.ok(firstG0ZIdx > g43Idx, 'Fanuc must emit G43 H1 Z12 before G0 Z12 approach');
+  assert.ok(fanucSingle.includes('G49\nG91 G28 Z0\nG90\nM30'), 'Fanuc footer must cancel H offset (G49) and retract safely (G91 G28 Z0 -> G90)');
+
+  const grblSingle = emitGCode([tp], { programName: 'PART_A', dialect: 'grbl' });
+  assert.ok(grblSingle.includes('G90 G21 G17 G94 G54'), 'GRBL safe start must emit G54');
+
+  // 2. Configurable WCS (G55..G59) and invalid WCS rejection
+  const fanucG55 = emitGCode([tp], { dialect: 'fanuc', wcs: 'G55' });
+  assert.ok(fanucG55.includes('G55') && !fanucG55.includes('G54'));
+  const grblG59 = emitGCode([tp], { dialect: 'grbl', wcs: 'G59' });
+  assert.ok(grblG59.includes('G59') && !grblG59.includes('G54'));
+  assert.throws(() => createCustomPostConfig('fanuc', { wcs: 'G99' }), /PostConfig wcs must be one of/);
+
+  // 3. Fanuc multi-tool: G49 + G91 G28 Z0 + G90 before T3 M06, then G43 H3 Z12 before Z approach
+  const fanucMulti = emitGCode([tp, tp2], { dialect: 'fanuc' });
+  const t3Idx = fanucMulti.indexOf('T3 M06');
+  const g43H3Idx = fanucMulti.indexOf('G43 H3 Z12');
+  assert.ok(t3Idx > g43Idx, 'T3 M06 must follow T1 operation');
+  assert.ok(fanucMulti.slice(g43Idx, t3Idx).includes('G49\nG91 G28 Z0\nG90'), 'Fanuc must cancel H offset and retract safely before T3 M06');
+  assert.ok(g43H3Idx > t3Idx, 'Fanuc must emit G43 H3 Z12 after T3 M06');
+  const fanucMultiCheck = validateGCodeRapidClearance(fanucMulti, tool1, {
+    dialect: 'fanuc',
+    requireSafetyModals: true,
+    toolTable: new Map([[1, tool1], [3, tool3]]),
+  });
+  assert.equal(fanucMultiCheck.ok, true, `Fanuc multi-tool replay failed: ${fanucMultiCheck.modalErrors.join('; ')}`);
+
+  // 4. Custom GRBL with manual tool-change mode (requireSingleTool: false) emits safe M0 pause
+  const grblManualPost = createCustomPostConfig('grbl', {
+    id: 'grbl-manual-tc',
+    toolChange: { requireSingleTool: false },
+  });
+  const grblManual = emitGCode([tp, tp2], { postConfig: grblManualPost });
+  assert.ok(grblManual.includes('M5\nG0 Z12\n(MANUAL TOOL CHANGE: T3'), 'Manual GRBL tool change must stop spindle and retract to safeZ');
+  assert.ok(grblManual.includes('\nM0\n'), 'Manual GRBL tool change must emit M0 pause');
+  assert.doesNotMatch(grblManual, /\bM0?6\b/, 'Manual GRBL post must not emit unsupported M6/M06');
+  const grblManualCheck = validateGCodeRapidClearance(grblManual, tool1, {
+    postConfig: grblManualPost,
+    requireSafetyModals: true,
+    toolTable: new Map([[1, tool1], [3, tool3]]),
+  });
+  assert.equal(grblManualCheck.ok, true, `GRBL manual multi-tool replay failed: ${grblManualCheck.modalErrors.join('; ')}`);
+});

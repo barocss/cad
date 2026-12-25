@@ -118,3 +118,41 @@ test('#3741: offset robustness corpus rejects self-intersecting, degenerate, and
   assert.equal(valid.ok, true);
   assert.ok(Math.abs(valid.areaMM2 - 600) < 1e-6);
 });
+
+test('#5449: pipeline refuses zero-clearance endmill plunge into equal-diameter internal hole while allowing matching drill', () => {
+  const mill16 = { number: 1, kind: 'flat-endmill', diameterMM: 16, flutes: 3 };
+  const drill16 = { number: 2, kind: 'drill', diameterMM: 16, flutes: 2 };
+  const hole16 = {
+    id: 'center-hole-16',
+    kind: 'hole',
+    setup: '+Z',
+    topZMM: 25,
+    bottomZMM: 0,
+    center: [40, 30],
+    diameterMM: 16,
+  };
+
+  // Without matching drill, a Ø16 flat-endmill must NOT plunge-drill a Ø16 hole (0 mm radial clearance)
+  const skippedJob = buildCamJobFromFeatures({
+    jobName: 'ZERO_CLEARANCE_HOLE',
+    millTool: mill16,
+    params: { ...PARAMS, safeZMM: 37, retractZMM: 27, stepdownMM: 10 },
+    features: [hole16],
+  });
+  assert.equal(skippedJob.operations.length, 0);
+  assert.equal(skippedJob.skipped.length, 1);
+  assert.equal(skippedJob.skipped[0].code, 'TOOL_TOO_LARGE');
+  assert.match(skippedJob.skipped[0].reason, /zero\/insufficient radial clearance/i);
+
+  // With a matching Ø16 drill tool, the hole is drilled safely
+  const drilledJob = buildCamJobFromFeatures({
+    jobName: 'MATCHING_DRILL_HOLE',
+    millTool: mill16,
+    drillTool: drill16,
+    params: { ...PARAMS, safeZMM: 37, retractZMM: 27, stepdownMM: 10 },
+    features: [hole16],
+  });
+  assert.equal(drilledJob.operations.length, 1);
+  assert.equal(drilledJob.operations[0].toolpath.operation, 'drill');
+  assert.equal(drilledJob.skipped.length, 0);
+});

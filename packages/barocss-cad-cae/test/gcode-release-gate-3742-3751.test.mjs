@@ -7,8 +7,12 @@ import {
   GCODE_PREVIEW_BANNER,
   CNC_VERIFICATION_AID_NOTICE,
   CamGCodeReleaseGateError,
+  auditGCodeSafetyModals,
+  createCustomPostConfig,
   emitGatedGCode,
+  getBuiltinPostConfig,
   verifyGCodeReleaseBinding,
+  validateCamToolpathClearance,
   validateGCodeRapidClearance,
   generatePocketToolpath2D,
   generateProfileToolpath2D,
@@ -473,4 +477,158 @@ test('#5289 emitGatedGCode blocks G1 fixture cuts, plunge holder-stock crashes, 
   assert.equal(validateGCodeRapidClearance(g3R15, tool, g18Opts(g18LowerShallow)).ok, true);
   assert.equal(validateGCodeRapidClearance(g2R15, tool, g18Opts(g18LowerShallow)).ok, false);
   assert.equal(validateGCodeRapidClearance(g2R15, tool, g18Opts(g18UpperShallow)).ok, true);
+});
+
+test('#5449 CNC safety modal post-condition gate refuses RELEASABLE when G54, G90, G17, or Fanuc G43 Hn is missing', () => {
+  const { tp, stock } = makeCleanPocket();
+  const baseVerification = {
+    stock,
+    clearance: { startPosition: [0, 0, 6] },
+    replay: { startPosition: [0, 0, 6] },
+  };
+
+  // Clean Fanuc program passes all 3 gates + safety modal audit and emits RELEASABLE with G54 and G43 H1 Z6
+  const fanucReleasable = emitGatedGCode([tp], {
+    programName: 'O25',
+    dialect: 'fanuc',
+    mode: 'release',
+    verification: baseVerification,
+  });
+  assert.equal(fanucReleasable.policyState, 'releasable');
+  assert.equal(fanucReleasable.notForProduction, false);
+  assert.ok(fanucReleasable.gcode.includes('G54'));
+  assert.ok(fanucReleasable.gcode.includes('G43 H1 Z6'));
+
+  // 1. Custom post omitting G54 is refused RELEASABLE even if caller injects a forged passing replayResult
+  const noWcsPost = createCustomPostConfig('grbl', {
+    id: 'grbl-no-wcs',
+    safeStartBlock: ['G90 {unitCode} G17 G94'],
+  });
+  const forgedReplay = {
+    ok: true,
+    totalBlocks: 10,
+    rapidMovesChecked: 2,
+    feedMovesChecked: 8,
+    collisions: [],
+    modalErrors: [],
+  };
+  assert.throws(
+    () => emitGatedGCode([tp], {
+      postConfig: noWcsPost,
+      mode: 'release',
+      verification: { ...baseVerification, replayResult: forgedReplay },
+    }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.equal(err.verification.replay.passed, false);
+      assert.ok(err.reasons.some(r => /G54-G59/.test(r)));
+      return true;
+    },
+  );
+
+  // 2. Custom Fanuc post omitting G43 Hn is refused RELEASABLE
+  const fanucNoG43Post = createCustomPostConfig('fanuc', {
+    id: 'fanuc-no-g43',
+    toolChange: { lengthOffsetFormat: '' },
+  });
+  assert.throws(
+    () => emitGatedGCode([tp], {
+      postConfig: fanucNoG43Post,
+      mode: 'release',
+      verification: baseVerification,
+    }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.equal(err.verification.replay.passed, false);
+      assert.ok(err.reasons.some(r => /G43 H1/.test(r)));
+      return true;
+    },
+  );
+
+  // 3. auditGCodeSafetyModals rejects H-register mismatch, bare G43, and Z move before G43 Hn
+  const fanucCfg = getBuiltinPostConfig('fanuc');
+  const badHRegister = auditGCodeSafetyModals('G90 G21 G17 G54\nT2 M06\nS10000 M3\nG43 H1 Z10\nG0 Z10\nM30\n', fanucCfg);
+  assert.equal(badHRegister.ok, false);
+  assert.ok(badHRegister.errors.some(e => e.includes('G43 H1 does not match active tool T2')));
+
+  const bareG43 = auditGCodeSafetyModals('G90 G21 G17 G54\nT1 M06\nS10000 M3\nG43 Z10\nM30\n', fanucCfg);
+  assert.equal(bareG43.ok, false);
+  assert.ok(bareG43.errors.some(e => e.includes('missing H-register')));
+
+  const zBeforeG43 = auditGCodeSafetyModals('G90 G21 G17 G54\nT1 M06\nS10000 M3\nG0 Z10\nG43 H1\nM30\n', fanucCfg);
+  assert.equal(zBeforeG43.ok, false);
+  assert.ok(zBeforeG43.errors.some(e => e.includes('Z-axis move issued after T1 M06 without G43 H1')));
+});
+
+test('#5449 internal hole zero-clearance gate (toolDiameterMM >= holeDiameterMM) fails clearance and blocks RELEASABLE', () => {
+  // Exact #5449 repro: 80 x 60 x 25 mm box with Ø16 mm center hole at (40, 30)
+  const stock = {
+    minX: -5,
+    minY: -5,
+    maxX: 85,
+    maxY: 65,
+    stockTopZMM: 25,
+    stockBottomZMM: 0,
+    nx: 40,
+    ny: 30,
+  };
+  const params = { spindleRpm: 12000, feedRateMMPerMin: 900, safeZMM: 37, stepdownMM: 10, stepoverRatio: 0.4 };
+  const centerHole16 = [{ id: 'center-through-hole', center: [40, 30], diameterMM: 16 }];
+
+  // 1. Equal-diameter Ø16 mm flat endmill on Ø16 mm hole (0 mm radial clearance) -> MUST FAIL clearance & block RELEASABLE
+  const tool16 = { number: 1, kind: 'flat-endmill', diameterMM: 16, fluteLengthMM: 30 };
+  const tpZeroClearance = generateProfileToolpath2D(tool16, params, {
+    contour: rectPoly(0, 0, 80, 60),
+    topZMM: 25,
+    bottomZMM: 15,
+    side: 'outside',
+    internalHoles: centerHole16,
+  });
+  const clrZero = validateCamToolpathClearance(tpZeroClearance, { stock, startPosition: [0, 0, 37] });
+  assert.equal(clrZero.ok, false);
+  assert.ok(clrZero.collisions.some(c => c.target === 'zero-clearance-hole' && c.fixtureId === 'center-through-hole'));
+
+  assert.throws(
+    () => emitGatedGCode([tpZeroClearance], {
+      dialect: 'fanuc',
+      mode: 'release',
+      verification: { stock, clearance: { startPosition: [0, 0, 37] }, replay: { startPosition: [0, 0, 37] } },
+    }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.equal(err.verification.clearance.passed, false);
+      assert.ok(err.reasons.some(r => /zero-clearance|radial clearance/i.test(r)));
+      return true;
+    },
+  );
+
+  // 2. Oversized Ø20 mm endmill on Ø16 mm hole -> MUST FAIL with penetrationMM === 4
+  const tool20 = { number: 1, kind: 'flat-endmill', diameterMM: 20, fluteLengthMM: 30 };
+  const tpOversized = generateProfileToolpath2D(tool20, params, {
+    contour: rectPoly(0, 0, 80, 60),
+    topZMM: 25,
+    bottomZMM: 15,
+    side: 'outside',
+  });
+  const clrOver = validateCamToolpathClearance(tpOversized, { holes: centerHole16 });
+  assert.equal(clrOver.ok, false);
+  assert.equal(clrOver.maxPenetrationMM, 4);
+
+  // 3. Smaller Ø12 mm endmill on Ø16 mm hole (2 mm radial clearance) -> PASSES and emits RELEASABLE
+  const tool12 = { number: 1, kind: 'flat-endmill', diameterMM: 12, fluteLengthMM: 30 };
+  const tpSafe = generateProfileToolpath2D(tool12, params, {
+    contour: rectPoly(0, 0, 80, 60),
+    topZMM: 25,
+    bottomZMM: 15,
+    side: 'outside',
+    internalHoles: centerHole16,
+  });
+  const releasable = emitGatedGCode([tpSafe], {
+    dialect: 'fanuc',
+    mode: 'release',
+    verification: { stock, clearance: { startPosition: [0, 0, 37] }, replay: { startPosition: [0, 0, 37] } },
+  });
+  assert.equal(releasable.policyState, 'releasable');
+  assert.equal(releasable.notForProduction, false);
+  assert.equal(releasable.verification.allPassed, true);
 });
