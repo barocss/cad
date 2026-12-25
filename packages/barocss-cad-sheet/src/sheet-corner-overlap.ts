@@ -690,8 +690,10 @@ export function planCornerOverlap(params: {
     const pieceCuts: CornerPrismSpec[] = [];
 
     // ---- Modify existing F1 (on plate) at this corner ----
-    // Bend cut on F1 for u1 ∈ [maxU1Bend, adj.curBendMaxU1 + 2] below s1 = 0 (strictly x1_rel >= 0).
-    if (maxU1Bend < adj.curBendMaxU1 - 1e-5) {
+    // Bend cut on F1 for u1 ∈ [maxU1Bend, max(curBendMaxU1, u1Leg, cornerEnd) + 2] below s1 = 0 (strictly x1_rel >= 0).
+    // Extending u1To past `dot(match.pEnd, adj.dirOut1)` also clears any residual pre-existing corner-relief sliver when thickness increases.
+    const cornerEndU1 = dot(match.pEnd, adj.dirOut1);
+    if (maxU1Bend < Math.max(adj.curBendMaxU1, cornerEndU1) - 1e-5) {
       const xMax1 = adj.r1 + T + 2;
       const yTopAtXMax = adj.r1 - (xMax1 * adj.cos1) / adj.sin1;
       const bendPoly: [number, number][] = [
@@ -702,7 +704,7 @@ export function planCornerOverlap(params: {
       ];
       // Check orientation in (m1, n) along dirOut1:
       const u1From = maxU1Bend;
-      const u1To = Math.max(adj.curBendMaxU1, u1Leg0, u1LegS) + 2;
+      const u1To = Math.max(adj.curBendMaxU1, u1Leg0, u1LegS, cornerEndU1) + 2;
       plateCuts.push(makeRightHandedPrism({
         uVec: adj.m1,
         vVec: n,

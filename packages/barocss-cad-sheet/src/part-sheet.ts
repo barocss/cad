@@ -260,6 +260,10 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (open || openCurves?.length) fail('INPUT', 'sheet-base requires a closed sketch loop');
         if (regions?.length) fail('CAPABILITY', 'a sheet\'s base takes one outer loop (holes allowed) yet');
         if (f.reverse !== undefined && typeof f.reverse !== 'boolean') fail('INPUT', 'reverse must be true or false');
+        const minSpan = profileMinSpan2D(outer);
+        if (minSpan > 0 && T > minSpan + 1e-9) {
+          fail('PARAMETER', `[SHEET_THICKNESS_EXCEEDS_SPAN] sheet thickness ${T} mm exceeds the sheet's minimum span (${+minSpan.toFixed(6)} mm): use a thinner gauge or Extrude for a thick solid block`);
+        }
         const report: SheetReport = {
           thickness: T,
           bendRadius: R,
@@ -2181,24 +2185,246 @@ export function edgeNamed(brep: Brep, name: string, fail: Tools['fail']): Brep['
 export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, corner: string, shape: 'square' | 'round', s: number, fail: Tools['fail']): Result {
   const T = sheet.thickness, brep = brepOf(part, 'target'), e = edgeNamed(brep, corner, fail);
   const ends = e.curve.controlPoints, A = ends[0], B = ends[ends.length - 1], tol = 1e-9 * Math.max(1, ...A.map(Math.abs), ...B.map(Math.abs));
-  if (!(e.curve.degree === 1 && ends.length === 2 && Math.abs(len(sub(B, A)) - T) <= 1e-7 * Math.max(1, T))) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not a corner of the sheet: the straight edge, ${T} mm long, between two thickness faces`);
-  const d = scale(sub(B, A), 1 / len(sub(B, A))), loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+  const isStraightT = e.curve.degree === 1 && ends.length === 2 && Math.abs(len(sub(B, A)) - T) <= 1e-7 * Math.max(1, T);
+  const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
   const faces = brep.coedges.filter(c => c.edge === e.id).map(c => brep.faces.find(x => x.id === loopFace.get(c.loop))!), geos = faces.map(x => faceGeometry(x));
-  if (faces.length !== 2 || geos.some(g => g.kind !== 'plane') || geos.some(g => Math.abs(dot((g as { n: Point }).n, d)) > 1e-9)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not between two thickness faces of the sheet`);
-  const m1 = (geos[0] as { n: Point }).n, m2 = (geos[1] as { n: Point }).n;
-  if (Math.abs(dot(m1, m2)) > 1e-9) fail('CAPABILITY', `[CORNER_NOT_SQUARE] the corner ${e.name} is ${+(Math.acos(Math.max(-1, Math.min(1, -dot(m1, m2)))) * 180 / Math.PI).toFixed(6)}°: corner reliefs are made at square corners yet`);
-  // Convex: each face behind the other's plane.
-  const behind = (face: string, n: Point) => faceVertices(brep, face).every(q => dot(sub(q, A), n) <= tol);
-  if (!behind(faces[1].id, m1) || !behind(faces[0].id, m2)) fail('CAPABILITY', `[CORNER_NOT_SQUARE] the corner ${e.name} is not convex`);
-  const X = scale(m1, -1), Y = scale(m2, -1), Z = cross(X, Y), zB = dot(sub(B, A), Z), z0 = Math.min(0, zB) - 1, z1 = Math.max(0, zB) + 1;
-  const outer: ProfileSegmentInput[] = shape === 'square' ? [{ kind: 'line', start: [-1, -1] }, { kind: 'line', start: [s, -1] }, { kind: 'line', start: [s, s] }, { kind: 'line', start: [-1, s] }] : [{ kind: 'arc', start: [s, 0], center: [0, 0], direction: 'ccw' }];
-  const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: z1 - z0, from: z0, tag: at }) }, [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]], A);
+  const isPlainPlateCorner = isStraightT
+    && faces.length === 2
+    && geos.every(g => g.kind === 'plane')
+    && (() => {
+      const d = scale(sub(B, A), 1 / len(sub(B, A)));
+      if (geos.some(g => Math.abs(dot((g as { n: Point }).n, d)) > 1e-9)) return false;
+      const m1 = (geos[0] as { n: Point }).n, m2 = (geos[1] as { n: Point }).n;
+      return Math.abs(dot(m1, m2)) <= 1e-9;
+    })();
+
+  if (isPlainPlateCorner) {
+    const m1 = (geos[0] as { n: Point }).n, m2 = (geos[1] as { n: Point }).n;
+    // Convex: each face behind the other's plane.
+    const behind = (face: string, n: Point) => faceVertices(brep, face).every(q => dot(sub(q, A), n) <= tol);
+    if (behind(faces[1].id, m1) && behind(faces[0].id, m2)) {
+      const X = scale(m1, -1), Y = scale(m2, -1), Z = cross(X, Y), zB = dot(sub(B, A), Z), z0 = Math.min(0, zB) - 1, z1 = Math.max(0, zB) + 1;
+      const outer: ProfileSegmentInput[] = shape === 'square' ? [{ kind: 'line', start: [-1, -1] }, { kind: 'line', start: [s, -1] }, { kind: 'line', start: [s, s] }, { kind: 'line', start: [-1, s] }] : [{ kind: 'arc', start: [s, 0], center: [0, 0], direction: 'ccw' }];
+      const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: z1 - z0, from: z0, tag: at }) }, [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]], A);
+      let out: Solid;
+      try { out = boolean(part.solid, tool, 'difference', at); }
+      catch (cause) { if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} meets more than the plate's corner`); throw cause; }
+      const want = (shape === 'square' ? s * s : Math.PI * s * s / 4) * T, took = exactVolume(part.solid) - exactVolume(out!), pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
+      if (pieces === 1 && Math.abs(took - want) <= 1e-8 * Math.max(want, exactVolume(part.solid))) {
+        return { kind: 'solid', parts: [{ solid: out!, sheet }] };
+      }
+      // If a folded 2-bend corner sits at this edge (e.g. root corner edge after two adjacent flanges), fall through to folded 2-bend relief.
+      if (sheet.bends.length < 2) {
+        fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} would take ${+took.toPrecision(9)} mm³ (the plate's corner is ${+want.toPrecision(9)}): a flange or a cut is there already, or the size reaches past the plate`);
+      }
+    } else if (sheet.bends.length < 2) {
+      fail('CAPABILITY', `[CORNER_NOT_SQUARE] the corner ${e.name} is not convex`);
+    }
+  } else if (sheet.bends.length < 2) {
+    if (!isStraightT) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not a corner of the sheet: the straight edge, ${T} mm long, between two thickness faces`);
+    const d = scale(sub(B, A), 1 / len(sub(B, A)));
+    if (faces.length !== 2 || geos.some(g => g.kind !== 'plane') || geos.some(g => Math.abs(dot((g as { n: Point }).n, d)) > 1e-9)) {
+      fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not between two thickness faces of the sheet`);
+    }
+    const m1 = (geos[0] as { n: Point }).n, m2 = (geos[1] as { n: Point }).n;
+    fail('CAPABILITY', `[CORNER_NOT_SQUARE] the corner ${e.name} is ${+(Math.acos(Math.max(-1, Math.min(1, -dot(m1, m2)))) * 180 / Math.PI).toFixed(6)}°: corner reliefs are made at square corners yet`);
+  }
+
+  // Post-flange 2-bend intersection corner relief: resolve the orthogonal bend-axis intersection on the base skin plane
+  // and cut an analytic square or quarter-round relief through the bend-root corner.
+  const folded = resolveFoldedTwoBendCorner(brep, sheet, e);
+  if (!folded) {
+    if (isPlainPlateCorner) {
+      fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} meets more than the plate's corner`);
+    }
+    fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not a corner of the sheet: pick a flat plate corner edge (${T} mm) or an intersection edge of two orthogonal bends`);
+  }
+  const r = s / 2;
+  if (!(r > 1e-6) || r >= folded.spanX - 1e-4 || r >= folded.spanY - 1e-4) {
+    fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief size ${s} mm at ${e.name} reaches past the plate (${+folded.spanX.toFixed(3)} × ${+folded.spanY.toFixed(3)} mm)`);
+  }
+  const { origin, X, Y, Z, ext, zMin, zMax } = folded;
+  const outer: ProfileSegmentInput[] = shape === 'square'
+    ? [
+        { kind: 'line', start: [-ext, -ext] },
+        { kind: 'line', start: [r, -ext] },
+        { kind: 'line', start: [r, r] },
+        { kind: 'line', start: [-ext, r] },
+      ]
+    : [
+        { kind: 'line', start: [-ext, -ext] },
+        { kind: 'line', start: [r, -ext] },
+        { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+        { kind: 'line', start: [0, r] },
+        { kind: 'line', start: [-ext, r] },
+      ];
+  const tool = affine(
+    { kind: 'upright', solid: prismaticFromProfile({ outer, height: zMax - zMin, from: zMin, tag: at }) },
+    [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]],
+    origin,
+  );
   let out: Solid;
   try { out = boolean(part.solid, tool, 'difference', at); }
-  catch (cause) { if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} meets more than the plate's corner`); throw cause; }
-  const want = (shape === 'square' ? s * s : Math.PI * s * s / 4) * T, took = exactVolume(part.solid) - exactVolume(out!), pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
-  if (pieces > 1 || Math.abs(took - want) > 1e-8 * Math.max(want, exactVolume(part.solid))) fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} would take ${+took.toPrecision(9)} mm³ (the plate's corner is ${+want.toPrecision(9)}): a flange or a cut is there already, or the size reaches past the plate`);
+  catch (cause) {
+    if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) {
+      fail('GEOMETRY', `[CORNER_NOT_CLEAR] the folded corner relief at ${e.name} could not cut cleanly through the bend intersection`);
+    }
+    throw cause;
+  }
+  const pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
+  const took = exactVolume(part.solid) - exactVolume(out!);
+  if (pieces !== 1 || !(took > 1e-6) || (out!.kind === 'brep' && !checkBrep(out!.brep, { strict: true }).valid)) {
+    fail('GEOMETRY', `[CORNER_NOT_CLEAR] the folded corner relief at ${e.name} left an invalid or disconnected sheet (${pieces} pieces)`);
+  }
   return { kind: 'solid', parts: [{ solid: out!, sheet }] };
+}
+
+/** Exact minimum 2D bounding span of a closed profile loop (exact line endpoints + analytic arc cardinal extrema). */
+function profileMinSpan2D(outer: readonly ProfileSegmentInput[]): number {
+  if (!outer.length) return 0;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (let i = 0; i < outer.length; i++) {
+    const seg = outer[i];
+    const nxt = outer[(i + 1) % outer.length];
+    include(seg.start[0], seg.start[1]);
+    if (seg.kind === 'arc') {
+      const [cx, cy] = seg.center;
+      const r = Math.hypot(seg.start[0] - cx, seg.start[1] - cy);
+      if (!(r > 0)) continue;
+      if (outer.length === 1) {
+        include(cx + r, cy); include(cx - r, cy); include(cx, cy + r); include(cx, cy - r);
+        continue;
+      }
+      const a0 = Math.atan2(seg.start[1] - cy, seg.start[0] - cx);
+      const a1 = Math.atan2(nxt.start[1] - cy, nxt.start[0] - cx);
+      const ccw = seg.direction !== 'cw';
+      let sweep = a1 - a0;
+      if (ccw) { while (sweep <= 1e-12) sweep += 2 * Math.PI; }
+      else { while (sweep >= -1e-12) sweep -= 2 * Math.PI; }
+      for (const ca of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+        let d = ca - a0;
+        if (ccw) {
+          while (d < 0) d += 2 * Math.PI;
+          while (d >= 2 * Math.PI) d -= 2 * Math.PI;
+          if (d <= sweep + 1e-12) include(cx + r * Math.cos(ca), cy + r * Math.sin(ca));
+        } else {
+          while (d > 0) d -= 2 * Math.PI;
+          while (d <= -2 * Math.PI) d += 2 * Math.PI;
+          if (d >= sweep - 1e-12) include(cx + r * Math.cos(ca), cy + r * Math.sin(ca));
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return 0;
+  return Math.min(maxX - minX, maxY - minY);
+}
+
+/**
+ * Analytically resolves the bend-axis intersection frame `(origin, X, Y, Z)` of two orthogonal bends
+ * meeting near edge `e` on a folded sheet-metal body.
+ */
+function resolveFoldedTwoBendCorner(
+  brep: Brep,
+  sheet: SheetReport,
+  e: Brep['edges'][number],
+): { origin: Point; X: Point; Y: Point; Z: Point; ext: number; zMin: number; zMax: number; spanX: number; spanY: number } | null {
+  const bends = sheet.bends;
+  if (bends.length < 2) return null;
+  const fixedFace = brep.faces.find(f => f.name === sheet.fixedFace);
+  const candidateSkins = fixedFace ? [fixedFace] : brep.faces;
+  const ends = e.curve.controlPoints;
+  const eA = ends[0], eB = ends[ends.length - 1];
+  const T = sheet.thickness;
+
+  let best: {
+    dist: number;
+    origin: Point;
+    X: Point;
+    Y: Point;
+    Z: Point;
+    ext: number;
+    zMin: number;
+    zMax: number;
+    spanX: number;
+    spanY: number;
+  } | null = null;
+
+  for (const skinFace of candidateSkins) {
+    const sg = faceGeometry(skinFace);
+    if (sg.kind !== 'plane') continue;
+    const Z = sg.n, skinO = sg.o;
+    const skinVerts = faceVertices(brep, skinFace.id);
+    if (skinVerts.length < 3) continue;
+    const projSkin = (p: Point): Point => sub(p, scale(Z, dot(sub(p, skinO), Z)));
+    const pA = projSkin(eA), pB = projSkin(eB);
+
+    for (let i = 0; i < bends.length; i++) {
+      const b1 = bends[i];
+      const l1 = len(b1.axis.direction);
+      if (!(l1 > 1e-9)) continue;
+      const w1 = scale(b1.axis.direction, 1 / l1);
+      if (Math.abs(dot(w1, Z)) > 1e-4) continue;
+      for (let j = i + 1; j < bends.length; j++) {
+        const b2 = bends[j];
+        const l2 = len(b2.axis.direction);
+        if (!(l2 > 1e-9)) continue;
+        const w2 = scale(b2.axis.direction, 1 / l2);
+        if (Math.abs(dot(w2, Z)) > 1e-4 || Math.abs(dot(w1, w2)) > 1e-4) continue;
+        const o1 = projSkin(b1.axis.origin), o2 = projSkin(b2.axis.origin);
+        const P_ix = add(o1, scale(w1, dot(sub(o2, o1), w1)));
+        const dA = len(sub(pA, P_ix)), dB = len(sub(pB, P_ix));
+        const maxReach = Math.hypot(b1.setback, b2.setback) + T + 1.5;
+        if (Math.max(dA, dB) > maxReach) continue;
+
+        const orientInward = (w: Point): { u: Point; span: number } => {
+          let lo = Infinity, hi = -Infinity;
+          for (const v of skinVerts) {
+            const p = dot(sub(v, P_ix), w);
+            if (p < lo) lo = p;
+            if (p > hi) hi = p;
+          }
+          return hi >= -lo ? { u: w, span: hi } : { u: scale(w, -1), span: -lo };
+        };
+        const r1 = orientInward(w1), r2 = orientInward(w2);
+        if (!(r1.span > 1e-4 && r2.span > 1e-4)) continue;
+        const rightHanded = dot(cross(r1.u, r2.u), Z) >= 0;
+        const X = rightHanded ? r1.u : r2.u;
+        const Y = rightHanded ? r2.u : r1.u;
+        const spanX = rightHanded ? r1.span : r2.span;
+        const spanY = rightHanded ? r2.span : r1.span;
+
+        let zMin = Infinity, zMax = -Infinity;
+        for (const v of brep.vertices) {
+          const zv = dot(sub(v.point, P_ix), Z);
+          if (zv < zMin) zMin = zv;
+          if (zv > zMax) zMax = zv;
+        }
+        const dist = Math.min(dA, dB);
+        if (!best || dist < best.dist) {
+          best = {
+            dist,
+            origin: P_ix,
+            X,
+            Y,
+            Z,
+            ext: Math.max(b1.setback, b2.setback) + T + 2,
+            zMin: zMin - 2,
+            zMax: zMax + 2,
+            spanX,
+            spanY,
+          };
+        }
+      }
+    }
+    if (best) break;
+  }
+  return best;
 }
 /**
  * Resolves the local skin/thickness frame `(n = skin outward normal, m = thickness outward normal)`
