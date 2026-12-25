@@ -386,11 +386,11 @@ test('#5429: mounting-boss and snap-fit enforce housing cavity height and outer-
     ])),
     e => e instanceof CadPartError && e.code === 'PARAMETER' && /hookUndercut/.test(e.message),
   );
-  // Outward-pointing barb on rim (1.25 mm from Y=0 outer wall) with hookUndercut=5 mm punches through outer wall
+  // Outward-pointing barb inside housing cavity (on sh.floor, 3.5 mm from Y=0 outer wall) with hookUndercut=5 mm punches through outer wall
   assert.throws(
     () => evaluateCadPart(doc([
       ...baseHousing,
-      { id: 'snap', kind: 'snap-fit', target: 'sh', face: 'box.top', position: [40, 1.25], direction: 270, baseThickness: 2, tipThickness: 1.2, beamLength: 10, width: 8, hookUndercut: 5 },
+      { id: 'snap', kind: 'snap-fit', target: 'sh', face: 'sh.floor', position: [40, 3.5], direction: 270, baseThickness: 2, tipThickness: 1.2, beamLength: 10, width: 8, hookUndercut: 5 },
     ])),
     e => e instanceof CadPartError && e.code === 'PARAMETER' && /outer wall/i.test(e.message),
   );

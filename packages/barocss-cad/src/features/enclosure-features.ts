@@ -1066,7 +1066,8 @@ export function buildSnapFitTool(
   const placement = frameAffine(frame, position[0], position[1], angleRad);
   const overhangDir: Point = [placement.matrix[0], placement.matrix[3], placement.matrix[6]];
   const availOverhang = maxVertexProj(brep, overhangDir) - dot(pos3D, overhangDir);
-  if (availOverhang > 1e-3 && xBarb > availOverhang + 1e-3) fail('PARAMETER', `snap-fit hookUndercut (${hookUndercut} mm) exceeds outer wall (safe max ${+Math.max(0.1, availOverhang - xNeckFront).toFixed(3)} mm)`);
+  const barbOverlapsBody = dot(frame.origin, frame.normal) + zBarbLo < maxVertexProj(brep, frame.normal) - 1e-3;
+  if (barbOverlapsBody && availOverhang > 1e-3 && xBarb > availOverhang + 1e-3) fail('PARAMETER', `snap-fit hookUndercut (${hookUndercut} mm) exceeds outer wall (safe max ${+Math.max(0.1, availOverhang - xNeckFront).toFixed(3)} mm)`);
   const placed = transformBrep(localHook, placement);
   const check = checkBrepStrict(placed);
   if (!check.valid) fail('GEOMETRY', `snap-fit hook geometry is invalid: ${check.issues[0]}`);
