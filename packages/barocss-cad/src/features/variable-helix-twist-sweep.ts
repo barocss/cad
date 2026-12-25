@@ -112,7 +112,7 @@ export interface TwistLawSweepResult {
 // ─── Module-Level Helpers (Zero Nested Functions) ────────────────────────────
 
 function helixFail(msg: string): never {
-  throw new BarocssError(`[INVALID_INPUT] ${msg}`, 'INVALID_INPUT');
+  throw new BarocssError('INVALID_INPUT', msg);
 }
 
 function helixOrthonormalBasis(dir: readonly [number, number, number]): {
@@ -383,19 +383,51 @@ function sweepDot(a: PlainPoint, b: PlainPoint): number {
 }
 
 function sweepEvalTwistRad(law: SweepTwistLaw, s: number, ast: SafeExprAst | null): number {
-  if (law.kind === 'constant') return (law.angleDeg * Math.PI) / 180;
+  if (law.kind === 'constant') {
+    if (typeof law.angleDeg !== 'number' || !Number.isFinite(law.angleDeg)) {
+      helixFail('twistLaw constant angleDeg must be a finite number');
+    }
+    return (law.angleDeg * Math.PI) / 180;
+  }
   if (law.kind === 'linear') {
+    if (
+      typeof law.startAngleDeg !== 'number' ||
+      !Number.isFinite(law.startAngleDeg) ||
+      typeof law.endAngleDeg !== 'number' ||
+      !Number.isFinite(law.endAngleDeg)
+    ) {
+      helixFail('twistLaw linear startAngleDeg and endAngleDeg must be finite numbers');
+    }
     const deg = law.startAngleDeg + (law.endAngleDeg - law.startAngleDeg) * s;
-    return (deg * Math.PI) / 180;
+    const rad = (deg * Math.PI) / 180;
+    if (!Number.isFinite(rad)) helixFail('twistLaw linear evaluated to a non-finite angle');
+    return rad;
   }
   if (law.kind === 'cubic-ease') {
+    if (
+      typeof law.startAngleDeg !== 'number' ||
+      !Number.isFinite(law.startAngleDeg) ||
+      typeof law.endAngleDeg !== 'number' ||
+      !Number.isFinite(law.endAngleDeg)
+    ) {
+      helixFail('twistLaw cubic-ease startAngleDeg and endAngleDeg must be finite numbers');
+    }
     const ease = s * s * (3 - 2 * s);
     const deg = law.startAngleDeg + (law.endAngleDeg - law.startAngleDeg) * ease;
-    return (deg * Math.PI) / 180;
+    const rad = (deg * Math.PI) / 180;
+    if (!Number.isFinite(rad)) helixFail('twistLaw cubic-ease evaluated to a non-finite angle');
+    return rad;
   }
   const res = evalSafeExpressionAst(ast!, { ...(law.parameters ?? {}), s, t: s });
   if (!res.ok) helixFail(`Failed evaluating twistLaw expression: ${res.error}`);
-  return law.angleUnit === 'rad' ? res.value : (res.value * Math.PI) / 180;
+  if (!Number.isFinite(res.value)) {
+    helixFail(`twistLaw expression evaluated to a non-finite value at s=${s}`);
+  }
+  const rad = law.angleUnit === 'rad' ? res.value : (res.value * Math.PI) / 180;
+  if (!Number.isFinite(rad)) {
+    helixFail(`twistLaw expression angle overflowed at s=${s}`);
+  }
+  return rad;
 }
 
 function sweepBuildProfile2D(profile: SweepProfile2D): PlainPoint[] {
@@ -403,6 +435,9 @@ function sweepBuildProfile2D(profile: SweepProfile2D): PlainPoint[] {
   if (profile.kind === 'circle') {
     if (!Number.isFinite(profile.radiusMM) || profile.radiusMM <= 0) {
       helixFail('Circular sweep profile radiusMM must be positive');
+    }
+    if (profile.segments !== undefined && !Number.isFinite(profile.segments)) {
+      helixFail('Circular sweep profile segments must be a finite number');
     }
     const segs = clamp(profile.segments ?? 12, 6, 64);
     for (let i = 0; i < segs; i++) {
@@ -412,7 +447,12 @@ function sweepBuildProfile2D(profile: SweepProfile2D): PlainPoint[] {
     return out;
   }
   if (profile.kind === 'rectangle') {
-    if (profile.widthMM <= 0 || profile.heightMM <= 0) {
+    if (
+      !Number.isFinite(profile.widthMM) ||
+      !Number.isFinite(profile.heightMM) ||
+      profile.widthMM <= 0 ||
+      profile.heightMM <= 0
+    ) {
       helixFail('Rectangular sweep profile dimensions must be positive');
     }
     const hw = profile.widthMM * 0.5;
@@ -1125,6 +1165,21 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   if (frameMode === 'guide-surface' && !req.guideSurface) {
     helixFail('guide-surface frameMode requires a guideSurface');
   }
+  if (
+    req.twistLaw.kind !== 'constant' &&
+    req.twistLaw.kind !== 'linear' &&
+    req.twistLaw.kind !== 'cubic-ease' &&
+    req.twistLaw.kind !== 'expression'
+  ) {
+    helixFail(`Unsupported twistLaw kind "${String((req.twistLaw as { kind?: unknown }).kind)}"`);
+  }
+  if (req.twistLaw.kind === 'expression' && req.twistLaw.parameters !== undefined) {
+    for (const [k, v] of Object.entries(req.twistLaw.parameters)) {
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        helixFail(`twistLaw expression parameter "${k}" must be a finite number`);
+      }
+    }
+  }
   const twistAst = req.twistLaw.kind === 'expression'
     ? helixCompileExpr(req.twistLaw.expr, 'twistLaw')
     : null;
@@ -1133,6 +1188,9 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   const endScale = req.endScale ?? 1;
   if (!Number.isFinite(startScale) || startScale <= 0 || !Number.isFinite(endScale) || endScale <= 0) {
     helixFail('startScale and endScale must be positive finite numbers');
+  }
+  if (req.stationCount !== undefined && (!Number.isFinite(req.stationCount) || req.stationCount <= 0)) {
+    helixFail('stationCount must be a positive finite number');
   }
 
   const profPts = sweepBuildProfile2D(req.profile);
@@ -1153,9 +1211,20 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
 
   const [t0, t1] = curveDomain(req.spineCurve);
   const ev = curveEvaluator(req.spineCurve);
+  const arcSamples = 32;
+  let spineArcLength = 0;
+  let prevSample = ev(t0);
+  const pSpine0 = prevSample;
+  for (let k = 1; k <= arcSamples; k++) {
+    const curSample = ev(t0 + ((t1 - t0) * k) / arcSamples);
+    spineArcLength += dist(prevSample, curSample);
+    prevSample = curSample;
+  }
+  if (!Number.isFinite(spineArcLength) || spineArcLength <= 1e-6) {
+    helixFail('spineCurve must have positive non-degenerate arc length (> 1e-6 mm)');
+  }
   const dt = (t1 - t0) * 1e-4;
-  const pSpine0 = ev(t0);
-  const pSpine1 = ev(t1);
+  const pSpine1 = prevSample;
   const isClosedSpine =
     dist(pSpine1, pSpine0) <= 1e-6;
   const segCount = isClosedSpine ? stationCount : stationCount - 1;
