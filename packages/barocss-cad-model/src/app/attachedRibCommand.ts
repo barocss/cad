@@ -5,24 +5,46 @@ import { refusal } from '../engine/refusal';
 import { boxShellSelection } from './boxShellSelection';
 import type { Command, Ctx, Field } from './commands';
 
-const selectionReason = 'Select one original top or bottom face of a rectangular stock extrusion.';
+const selectionReason = 'Select one horizontal planar face (top, bottom, or shell floor) on a solid body.';
 const engagement = 1;
 
 export function ribAttachment(ctx: Ctx) {
   if (ctx.selection.sketches?.length || ctx.selection.vertices?.length || ctx.direct?.length) return;
   const box = boxShellSelection(ctx, 'rib');
-  if (!box?.opening) return;
-  const { parent, opening, sigs } = box;
-  const source = ctx.doc.nodes[parent.node], signature = sigs[opening], sign = signature.d?.[2];
-  if (box.secondOpening && sign !== 1) return;
-  if (source?.kind !== 'extrude' || source.draft || source.from !== undefined || (sign !== 1 && sign !== -1)) return;
-  const sketch = ctx.doc.nodes[source.sketch];
-  if (sketch?.kind !== 'sketch' || sketch.profile !== 'rectangle') return;
-  const picked = ctx.selection.faces[0], face = ctx.bodies[picked.body].mesh.faces[picked.face];
-  if (face.nativeAxisPlane?.axis !== 'z') return;
-  const z = face.nativeAxisPlane.at;
-  const p: Vec3 = [signature.p[0], signature.p[1], z];
-  return { parent, opening, sign, attachment: { ...signature, p } };
+  if (box?.opening) {
+    const { parent, opening, sigs } = box;
+    const source = ctx.doc.nodes[parent.node], signature = sigs[opening], sign = signature.d?.[2];
+    if (box.secondOpening && sign !== 1) return;
+    if (source?.kind !== 'extrude' || source.draft || source.from !== undefined || (sign !== 1 && sign !== -1)) return;
+    const sketch = ctx.doc.nodes[source.sketch];
+    if (sketch?.kind !== 'sketch' || sketch.profile !== 'rectangle') return;
+    const picked = ctx.selection.faces[0], face = ctx.bodies[picked.body].mesh.faces[picked.face];
+    if (face.nativeAxisPlane?.axis !== 'z') return;
+    const z = face.nativeAxisPlane.at;
+    const p: Vec3 = [signature.p[0], signature.p[1], z];
+    return { parent, opening, sign, attachment: { ...signature, p } };
+  }
+
+  // General horizontal planar face on a shelled, bossed, or multi-feature solid (e.g. Shell 1 · Floor face at Z = 2.5 mm).
+  // Binds directly to the clicked face's exact plane origin & normal rather than snapping to the stock's top Z.
+  const { faces, edges, bodies } = ctx.selection;
+  if (faces.length !== 1 || edges.length > 0 || bodies.length > 0) return;
+  const picked = faces[0];
+  const body = ctx.bodies[picked.body];
+  const parent = body?.ref;
+  const face = body?.mesh.faces[picked.face];
+  if (!parent || parent.side !== 'solid' || body.topology?.kind !== 'solid' || body.topology.bodyCount !== 1) return;
+  if (!face || face.kind !== 'plane') return;
+  const nz = face.normal?.[2];
+  if (typeof nz !== 'number' || Math.abs(Math.abs(nz) - 1) > 1e-6) return;
+  const sign: 1 | -1 = nz > 0 ? 1 : -1;
+  const opening = face.nativePlaneName ?? face.name.split('+')[0];
+  if (!opening) return;
+  const z = face.nativeAxisPlane?.axis === 'z' ? face.nativeAxisPlane.at : face.centroid[2];
+  if (!Number.isFinite(z) || !Number.isFinite(face.area) || !(face.area > 0)) return;
+  const p: Vec3 = [face.centroid[0], face.centroid[1], z];
+  const d: Vec3 = [0, 0, sign];
+  return { parent, opening, sign, attachment: { k: 'plane' as const, p, d, s: face.area } };
 }
 
 const OK = { ok: true as const };

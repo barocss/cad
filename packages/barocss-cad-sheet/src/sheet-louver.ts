@@ -9,10 +9,10 @@ import type { Curve, Point } from '@barocss/cad/plugin';
 import type { SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,
+  checkSheetFormingClearance,
   orientLoopUses,
   planeSurfaceForPoints,
   resolveSheetSkinPair,
-  sampleFace2DContains,
   to2D,
   to3D,
   VertexPool,
@@ -104,9 +104,9 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
   const halfW = W / 2;
   const innerHalfL = halfL - T;
 
-  // Validate every louver footprint lies cleanly inside both outer and inner skin faces.
+  // Validate every louver footprint lies cleanly inside both outer and inner skin faces
+  // and clears all adjacent cylindrical bend tangent lines by at least max(2*T, R_inner + T).
   const outerSamples: XY[] = [];
-  const innerSamples: XY[] = [];
   for (let idx = 0; idx < count; idx++) {
     const shiftY = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
     const c2: XY = [centerWork[0] + ly[0] * shiftY, centerWork[1] + ly[1] * shiftY];
@@ -118,13 +118,21 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
       const pWork: XY = [c2[0] + lx[0] * lu + ly[0] * lv, c2[1] + lx[1] * lu + ly[1] * lv];
       const pWorldOuter = to3D(workFrame, pWork, 0);
       outerSamples.push(to2D(pair.frame, pWorldOuter));
-      innerSamples.push(to2D(workFrame, pWorldOuter));
     }
   }
   const margin = Math.max(0.25, T * 0.25);
-  if (!sampleFace2DContains(targetBrep, pair.face, pair.frame, outerSamples, margin)) {
-    fail('GEOMETRY', 'louver footprint extends outside the selected sheet face or too close to a bend/edge');
-  }
+  checkSheetFormingClearance({
+    brep: targetBrep,
+    face: pair.face,
+    opposite: pair.opposite,
+    frame: pair.frame,
+    samples: outerSamples,
+    thickness: T,
+    edgeMargin: margin,
+    featureLabel: 'louver',
+    outOfFaceMessage: 'louver footprint extends outside the selected sheet face or too close to a bend/edge',
+    fail,
+  });
 
   const vPool = new VertexPool(`${id}_lv`, 1e-6);
   const newEdges: { readonly id: string; readonly name?: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly tolerance?: number }[] = [];

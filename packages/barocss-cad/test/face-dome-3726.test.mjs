@@ -383,3 +383,98 @@ test('face-dome (#5297): 360-deg Revolve cylinder circular cap merges coplanar s
   assert.equal(cvExact.valid, true);
   assert.ok(Math.abs(cvExact.volumeDelta + exactEllVol) < 1e-2, `exact concave delta ${cvExact.volumeDelta} vs ${-exactEllVol}`);
 });
+
+test('face-dome (#5372): circular planar cap produces smooth rational NURBS / analytic sphere dome (zero faceted polygons) on frustum U torus', () => {
+  // Exact #5372 repro: cone frustum (bottom R20, top R6, height 35) U torus (major R18, minor R6, Z=15) -> dome height 5 on top circular face
+  const res = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'skFrustum',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [20, 0] },
+          { kind: 'line', start: [6, 35] },
+          { kind: 'line', start: [0, 35] },
+        ],
+      },
+      { id: 'frustum', kind: 'revolve', sketch: 'skFrustum', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: 'skTorus', kind: 'sketch', profile: 'circle', center: [18, 15], radius: 6 },
+      { id: 'torus', kind: 'revolve', sketch: 'skTorus', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: 'u1', kind: 'union', target: 'frustum', tool: 'torus' },
+      { id: 'dEll', kind: 'face-dome', target: 'u1', face: 'frustum.side2', height: 5, shape: 'elliptical', direction: 'convex' },
+    ],
+  });
+  const out = res.outputs.find(o => o.id === 'dEll');
+  assert.ok(out, 'expected dEll output');
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  // Dome cap faces must be smooth degree-2 rational NURBS surfaces, NOT planar addPolyFace facets!
+  const domeNurbsFaces = out.brep.faces.filter(
+    f => f.surface.kind === 'surface' && f.surface.degreeU === 2 && f.surface.degreeV === 2 && f.name?.includes('dEll'),
+  );
+  assert.equal(domeNurbsFaces.length, 2, `expected 2 smooth NURBS ellipsoid dome halves, got ${domeNurbsFaces.length}`);
+  const domeFlatFacets = out.brep.faces.filter(f => f.name?.includes('bandA_') || f.name?.includes('crown_'));
+  assert.equal(domeFlatFacets.length, 0, 'circular continuous dome must emit 0 polyhedral facet faces');
+
+  // Verify exact spherical circular dome emits analytic sphere descriptor & matches closed-form spherical cap volume
+  const rRim = 10 - 0.25 / Math.cos(Math.PI / 24); // exact miter-offset vertex radius of 24-gon inscribed in R=10 with effInset=0.25
+  const h = 4;
+  const embed = 0.45;
+  const Rs = (rRim * rRim + h * h) / (2 * h);
+  const expectedSphericalVol = Math.PI * rRim * rRim * embed + (Math.PI * h * h * (3 * Rs - h)) / 3;
+  const circle24 = Array.from({ length: 24 }, (_, i) => {
+    const a = (2 * Math.PI * i) / 24;
+    return [10 * Math.cos(a), 10 * Math.sin(a)];
+  });
+  const sph = buildFaceDomeSolid({
+    id: 'sph_exact',
+    boundary2D: circle24,
+    height: h,
+    shape: 'spherical',
+    direction: 'convex',
+    embed,
+  });
+  assert.equal(checkBrep(sph.brep, { strict: true }).valid, true);
+  const sphereFaces = sph.brep.faces.filter(f => f.analytic?.kind === 'sphere');
+  assert.equal(sphereFaces.length, 2, `expected 2 exact analyticSphere faces, got ${sphereFaces.length}`);
+  const sphVol = brepMassProperties(sph.brep, 1).volume;
+  assert.ok(
+    Math.abs(sphVol - expectedSphericalVol) <= 1e-2,
+    `spherical dome volume ${sphVol.toFixed(4)} must match exact closed-form ${expectedSphericalVol.toFixed(4)}`,
+  );
+
+  // Verify elliptical circular dome matches exact closed-form (2/3)*pi*R^2*h + pi*R^2*embed
+  const expectedEllVol = Math.PI * rRim * rRim * embed + (2 / 3) * Math.PI * rRim * rRim * h;
+  const ell = buildFaceDomeSolid({
+    id: 'ell_exact',
+    boundary2D: circle24,
+    height: h,
+    shape: 'elliptical',
+    direction: 'convex',
+    embed,
+  });
+  assert.equal(checkBrep(ell.brep, { strict: true }).valid, true);
+  const ellVol = brepMassProperties(ell.brep, 1).volume;
+  assert.ok(
+    Math.abs(ellVol - expectedEllVol) <= 1e-2,
+    `elliptical dome volume ${ellVol.toFixed(4)} must match exact closed-form ${expectedEllVol.toFixed(4)}`,
+  );
+
+  // Explicit continuous: false must still emit polyhedral architectural facets
+  const faceted = buildFaceDomeSolid({
+    id: 'faceted_arch',
+    boundary2D: circle24,
+    height: h,
+    shape: 'spherical',
+    direction: 'convex',
+    continuous: false,
+    embed,
+  });
+  assert.equal(checkBrep(faceted.brep, { strict: true }).valid, true);
+  assert.ok(faceted.brep.faces.some(f => f.name?.includes('crown_')), 'continuous:false must keep polyhedral architectural dome');
+});

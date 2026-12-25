@@ -84,6 +84,45 @@ export function attachedRibSignature(doc: StudioDoc, parent: BodyRef, face: stri
   return currentCap(doc, parent, face, doc.nodes.length, prefix).signature;
 }
 
+function currentGeneralHorizontalFace(
+  doc: StudioDoc,
+  parent: BodyRef,
+  faceName: string,
+  index: number,
+  prefix: readonly CadPartFeature[],
+  sign: 1 | -1,
+): { z: number; thickness: number } {
+  if (!parent) return bad('one preceding solid body is required.');
+  const stock = doc.nodes[parent.node], name = stock && featureId(doc.nodes, parent.node);
+  if (doc.instances?.length || parent.side !== 'solid' || !Number.isInteger(parent.node) || parent.node < 0 || parent.node >= index
+    || !stock || stock.suppressed || stock.held !== undefined
+    || !name || doc.nodes.filter((_, i) => featureId(doc.nodes, i) === name).length !== 1)
+    return bad('select a horizontal planar face on one preceding solid body.');
+  let outputs: readonly CadPartOutput[];
+  try { ({ outputs } = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: doc.parameters, features: [...prefix] })); }
+  catch { return bad('the source prefix could not be evaluated.'); }
+  const matches = outputs.filter(output => output.id === name && output.feature === name), output = matches[0];
+  if (matches.length !== 1 || output.brep.bodies.length !== 1 || output.brep.bodies[0].kind !== 'solid'
+    || !output.brep.shells.every(shell => shell.closed) || !checkOutput(output).valid)
+    return bad('the target body must remain one valid closed solid.');
+  const exact = output.brep.faces.filter(f => f.name === faceName);
+  const faceMatches = exact.length ? exact : output.brep.faces.filter(f => (f.name ?? '').split('#')[0] === faceName);
+  if (!faceMatches.length) return bad(`the attached face "${faceName}" is missing.`);
+  let planeZ: number | undefined;
+  for (const f of faceMatches) {
+    const geometry = faceGeometry(f);
+    if (geometry.kind !== 'plane' || Math.abs(geometry.n[0]) > 1e-6 || Math.abs(geometry.n[1]) > 1e-6
+      || Math.abs(geometry.n[2] - sign) > 1e-6 || !finite(geometry.o[2]))
+      return bad('the attached face must remain horizontal with its saved outward normal.');
+    if (planeZ === undefined) planeZ = geometry.o[2];
+    else if (Math.abs(geometry.o[2] - planeZ) > TOL) return bad('the attached face pieces are not coplanar.');
+  }
+  const levels = output.brep.vertices.map(v => v.point[2]);
+  const thickness = Math.max(...levels) - Math.min(...levels);
+  if (planeZ === undefined || !(thickness > TOL)) return bad('the attached face is outside the supported numeric range.');
+  return { z: planeZ, thickness };
+}
+
 /** Resolve a Rib's saved cap reference and lower only its Z translation.
  * Missing sigs retain the legacy absolute Rib contract; a present malformed
  * signature never falls back to that contract. The native Rib still checks its
@@ -96,9 +135,6 @@ export function resolveAttachedRib(doc: StudioDoc, node: Rib, index: number, pre
     || !Array.isArray(saved.d) || saved.d.length !== 3 || saved.d[0] !== 0 || saved.d[1] !== 0 || (saved.d[2] !== 1 && saved.d[2] !== -1)
     || !Number.isFinite(saved.s) || saved.s <= 0 || node.rematched !== undefined)
     return bad('one exact saved cap plane and outward normal are required; do not rematch the attachment.');
-  const cap = currentCap(doc, node.parent, face, index, prefix), actual = cap.signature;
-  if (actual.d![2] !== saved.d[2])
-    return bad('the original cap orientation changed.');
   if (!Array.isArray(node.min) || node.min.length !== 3 || !Array.isArray(node.max) || node.max.length !== 3)
     return bad('the authored Rib needs two three-dimensional corners.');
   const min = node.min.map(value => dimension(value, doc)) as Point, max = node.max.map(value => dimension(value, doc)) as Point;
@@ -106,14 +142,29 @@ export function resolveAttachedRib(doc: StudioDoc, node: Rib, index: number, pre
     return bad('the Rib must straddle its saved attachment plane with positive interior and exterior material.');
   const embed = saved.d[2] === 1 ? saved.p[2] - min[2] : max[2] - saved.p[2];
   const protrusion = saved.d[2] === 1 ? max[2] - saved.p[2] : saved.p[2] - min[2];
-  if (!(embed > TOL && protrusion > TOL && embed < cap.thickness)
-    || min[0] < cap.min[0] || min[1] < cap.min[1] || max[0] > cap.max[0] || max[1] > cap.max[1])
-    return bad('the current cap must fully support the Rib footprint and a positive embed below the stock thickness.');
-  const delta = actual.p[2] - saved.p[2], before = [min[2], max[2]];
+
+  const stock = node.parent ? doc.nodes[node.parent.node] : undefined;
+  let actualZ: number;
+  if (!stock || stock.kind === 'extrude') {
+    const cap = currentCap(doc, node.parent, face, index, prefix), actual = cap.signature;
+    if (actual.d![2] !== saved.d[2])
+      return bad('the original cap orientation changed.');
+    if (!(embed > TOL && protrusion > TOL && embed < cap.thickness)
+      || min[0] < cap.min[0] || min[1] < cap.min[1] || max[0] > cap.max[0] || max[1] > cap.max[1])
+      return bad('the current cap must fully support the Rib footprint and a positive embed below the stock thickness.');
+    actualZ = actual.p[2];
+  } else {
+    const faceInfo = currentGeneralHorizontalFace(doc, node.parent, face, index, prefix, saved.d[2] as 1 | -1);
+    if (!(embed > TOL && protrusion > TOL && embed < faceInfo.thickness))
+      return bad('the Rib must maintain a positive embed and protrusion on the attached face.');
+    actualZ = faceInfo.z;
+  }
+
+  const delta = actualZ - saved.p[2], before = [min[2], max[2]];
   min[2] += delta; max[2] += delta;
   if (![...min, ...max].every(finite) || (delta !== 0 && (min[2] === before[0] || max[2] === before[1]))
-    || Math.abs((saved.d[2] === 1 ? actual.p[2] - min[2] : max[2] - actual.p[2]) - embed) > TOL
-    || Math.abs((saved.d[2] === 1 ? max[2] - actual.p[2] : actual.p[2] - min[2]) - protrusion) > TOL)
+    || Math.abs((saved.d[2] === 1 ? actualZ - min[2] : max[2] - actualZ) - embed) > TOL
+    || Math.abs((saved.d[2] === 1 ? max[2] - actualZ : actualZ - min[2]) - protrusion) > TOL)
     return bad('the attached coordinates cannot retain the authored embed and protrusion.');
   return { min, max };
 }

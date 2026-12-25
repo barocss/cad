@@ -430,6 +430,118 @@ export function sampleFace2DContains(
   return true;
 }
 
+/**
+ * Validate that a sheet-forming feature's 2D footprint lies cleanly inside BOTH opposing skin faces
+ * (`face` and `opposite`) and maintains minimum DFM bend clearance (`max(2·T, R_inner + T)`) from
+ * every adjacent cylindrical bend tangent edge on either skin.
+ */
+export function checkSheetFormingClearance(opts: {
+  readonly brep: Brep;
+  readonly face: BrepFace;
+  readonly opposite: BrepFace;
+  readonly frame: Frame3D;
+  readonly samples: readonly XY[];
+  readonly thickness: number;
+  readonly edgeMargin: number;
+  readonly featureLabel: string;
+  readonly outOfFaceMessage: string;
+  readonly fail: (code: 'GEOMETRY', msg: string) => never;
+}): void {
+  const { brep, face, opposite, frame, samples, thickness, edgeMargin, featureLabel, outOfFaceMessage, fail } = opts;
+
+  if (
+    !sampleFace2DContains(brep, face, frame, samples, edgeMargin) ||
+    !sampleFace2DContains(brep, opposite, frame, samples, edgeMargin)
+  ) {
+    fail('GEOMETRY', outOfFaceMessage);
+  }
+
+  // Inspect edges of both skin faces to detect cylindrical bend tangent boundaries.
+  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
+  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
+  const facesByEdge = new Map<string, BrepFace[]>();
+  for (const f of brep.faces) {
+    for (const lid of f.loops) {
+      const lp = loopsById.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedgesById.get(cid);
+        if (!ce) continue;
+        let arr = facesByEdge.get(ce.edge);
+        if (!arr) {
+          arr = [];
+          facesByEdge.set(ce.edge, arr);
+        }
+        arr.push(f);
+      }
+    }
+  }
+
+  const skinEdgeIds = new Set<string>();
+  for (const skin of [face, opposite]) {
+    for (const lid of skin.loops) {
+      const lp = loopsById.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedgesById.get(cid);
+        if (ce) skinEdgeIds.add(ce.edge);
+      }
+    }
+  }
+
+  const distPointToSeg2D = (pt: XY, a: XY, b: XY): number => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(pt[0] - (a[0] + t * dx), pt[1] - (a[1] + t * dy));
+  };
+
+  for (const eid of skinEdgeIds) {
+    const owners = facesByEdge.get(eid);
+    if (!owners) continue;
+    let maxReqClearance = 0;
+    let rInnerForMsg = 0;
+    for (const adj of owners) {
+      if (adj.id === face.id || adj.id === opposite.id) continue;
+      const g = faceGeometry(adj);
+      if (g.kind !== 'cylinder') continue;
+      // Only cylindrical BEND faces have their axis lying in the sheet plane (perpendicular to face normal);
+      // cylinders whose axis is parallel to face normal are curved sheet-edge cut walls / holes / obround ends.
+      if (Math.abs(dot(unit(g.a), frame.normal)) > 1e-3) continue;
+      const rInner = g.out === -1 ? g.r : Math.max(0, g.r - thickness);
+      const req = Math.max(2 * thickness, rInner + thickness);
+      if (req > maxReqClearance) {
+        maxReqClearance = req;
+        rInnerForMsg = rInner;
+      }
+    }
+    if (!(maxReqClearance > 0)) continue;
+
+    const edge = edgesById.get(eid);
+    if (!edge) continue;
+    const [t0, t1] = curveDomain(edge.curve);
+    const steps = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2 ? 1 : 16;
+    const edgePts: XY[] = [];
+    for (let k = 0; k <= steps; k++) {
+      edgePts.push(to2D(frame, evaluateCurve(edge.curve, t0 + ((t1 - t0) * k) / steps)));
+    }
+
+    let minDist = Infinity;
+    for (const pt of samples) {
+      for (let k = 0; k < edgePts.length - 1; k++) {
+        const d = distPointToSeg2D(pt, edgePts[k], edgePts[k + 1]);
+        if (d < minDist) minDist = d;
+      }
+    }
+    if (minDist < maxReqClearance - 1e-6) {
+      fail(
+        'GEOMETRY',
+        `[SHEET_BEND_CLEARANCE] ${featureLabel} footprint encroaches within ${minDist.toFixed(2)} mm of a bend tangent line (minimum bend clearance ${maxReqClearance.toFixed(2)} mm for R${rInnerForMsg.toFixed(2)} / T${thickness.toFixed(2)})`,
+      );
+    }
+  }
+}
+
 /** Find a sheet face and its opposing planar skin face at thickness T. */
 export function resolveSheetSkinPair(
   brep: Brep,

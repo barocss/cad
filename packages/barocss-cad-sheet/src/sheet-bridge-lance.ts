@@ -9,10 +9,10 @@ import type { Curve, Point } from '@barocss/cad/plugin';
 import type { SheetReport } from './sheet-metal.js';
 import {
   applyBrepSurgery,
+  checkSheetFormingClearance,
   orientLoopUses,
   planeSurfaceForPoints,
   resolveSheetSkinPair,
-  sampleFace2DContains,
   to2D,
   to3D,
   VertexPool,
@@ -129,9 +129,18 @@ export function buildSheetBridgeLance(input: SheetBridgeLanceInput): SheetBridge
     }
   }
   const margin = Math.max(0.25, T * 0.25);
-  if (!sampleFace2DContains(targetBrep, pair.face, pair.frame, outerSamples, margin)) {
-    fail('GEOMETRY', 'bridge lance footprint extends outside the selected sheet face or too close to a bend/edge');
-  }
+  checkSheetFormingClearance({
+    brep: targetBrep,
+    face: pair.face,
+    opposite: pair.opposite,
+    frame: pair.frame,
+    samples: outerSamples,
+    thickness: T,
+    edgeMargin: margin,
+    featureLabel: 'bridge lance',
+    outOfFaceMessage: 'bridge lance footprint extends outside the selected sheet face or too close to a bend/edge',
+    fail,
+  });
 
   const vPool = new VertexPool(`${id}_blv`, 1e-6);
   const newEdges: { readonly id: string; readonly name?: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly tolerance?: number }[] = [];

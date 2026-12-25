@@ -301,3 +301,46 @@ test('#5052: measureWallThickness normalizes non-unit normal vectors and guards 
   assert.equal(measureWallThickness(box, [0, 0, 20], [0, 0, Number.NaN]), Infinity);
   assert.equal(measureWallThickness(box, [0, 0, 20], [0, 0, Number.POSITIVE_INFINITY]), Infinity);
 });
+
+test('#5372: mounting-boss radial ribs clip cleanly to shelled housing inner floor without protruding through outer walls', () => {
+  // Exact #5372 repro: 80x60x28 open-top shell (2.5 mm wall) + mounting boss Ø10x14 (draft 1.5°, 4 ribs, ribLength=5)
+  // placed at y=50.5 so an unclipped +Y rib would reach y = 50.5 + 5 + 5 = 60.5 mm (+0.5 mm past outer wall Y=60!).
+  for (const draft of [1.5, 0]) {
+    for (const ribAngle of [0, 45]) {
+      const res = evaluateCadPart(doc([
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+        { id: 'box', kind: 'extrude', sketch: 'sk', height: 28 },
+        { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 2.5 },
+        {
+          id: 'boss',
+          kind: 'mounting-boss',
+          target: 'sh',
+          face: 'sh.floor',
+          center: [40, 50.5],
+          outerDiameter: 10,
+          height: 14,
+          holeDiameter: 3.5,
+          holeDepth: 11,
+          draft,
+          ribCount: 4,
+          ribThickness: 1.6,
+          ribHeight: 9,
+          ribLength: 5,
+          ribAngle,
+        },
+      ]));
+      const out = res.outputs[0];
+      const { mass } = assertStrictSolid(out, `clipped mounting-boss draft=${draft} angle=${ribAngle}`);
+      const xs = out.brep.vertices.map(v => v.point[0]);
+      const ys = out.brep.vertices.map(v => v.point[1]);
+      const zs = out.brep.vertices.map(v => v.point[2]);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const minZ = Math.min(...zs), maxZ = Math.max(...zs);
+      assert.ok(minX >= -1e-6 && maxX <= 80 + 1e-6, `X bounds [${minX}, ${maxX}] escaped [0, 80]`);
+      assert.ok(minY >= -1e-6 && maxY <= 60 + 1e-6, `Y bounds [${minY}, ${maxY}] protruded past outer wall Y=60`);
+      assert.ok(minZ >= -1e-6 && maxZ <= 28 + 1e-6, `Z bounds [${minZ}, ${maxZ}] escaped [0, 28]`);
+      assert.ok(mass.volume > 29212, `expected boss to add positive volume above shell 29212, got ${mass.volume}`);
+    }
+  }
+});

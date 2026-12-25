@@ -192,7 +192,7 @@ jobs:
             libbuild-tsgo-sdk-${{ runner.os }}-
       - name: Build AnTT conformance libraries (fast path)
         if: github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true'
-        run: node scripts/build-library.mjs --only=barocss-cad,barocss-cad-projection
+        run: node scripts/build-library.mjs --only=barocss-cad-model
       - name: Build all 23 MIT SDK & plugin libraries
         if: "!(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true')"
         run: pnpm build:library
