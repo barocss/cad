@@ -5,7 +5,8 @@ import { flatPatternDxf } from '@barocss/cad-sheet';
 import { commands, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { dispatchTool, type ChatState } from '../src/chat/tools';
-import { emptyDoc, featureLabel, withNode, type StudioDoc } from '../src/engine/doc';
+import { emptyDoc, featureLabel, prefixDoc, spliceRolledBackSuffix, withNode, type StudioDoc } from '../src/engine/doc';
+import { captureSignatures } from '../src/engine';
 import { evaluateDoc, evaluatePart, type BodyResult } from '../src/engine/evaluate';
 import { readStudioDoc } from '../src/engine/migrate';
 import { toPartDocument } from '../src/engine/part';
@@ -253,4 +254,70 @@ test('Issue #1404: sheetPerforateCommand, run_command, and evaluateDoc refuse be
     assert.ok(Math.abs(innerCuts[0].center[1] - 30) <= 1e-6);
     assert.ok(Math.abs(innerCuts[0].radius - 5) <= 1e-6);
   }
+});
+
+test('#5398: sheetFlangeCommand auto-defaults adjacent corners to butt gap 0.2, supports post-flange corner relief, rollback path-flange splice, and parent thickness 2->3 mm rebuild', () => {
+  const flangeCmd = commands.find(c => c.id === 'sheet-flange');
+  const cornerCmd = commands.find(c => c.id === 'sheet-corner-relief');
+  assert.ok(flangeCmd?.defaults && flangeCmd.build);
+  assert.ok(cornerCmd?.defaults && cornerCmd.build);
+
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] });
+  doc = withNode(doc, { kind: 'sheet-base', sketch: 0, thickness: 2, bendRadius: 2, kFactor: 0.44 });
+  const baseBodies = bodiesOf(doc);
+
+  // 1) First flange on plain plate keeps cornerOverlap: 'none'
+  const e0 = baseBodies[0].mesh.edges.findIndex(e => e.names.includes('n1.side0|n1.top'));
+  assert.ok(e0 >= 0);
+  const ctx1: Ctx = { doc, bodies: baseBodies, selection: { ...none, edges: [{ body: 0, edge: e0 }] } } as never;
+  const def1 = flangeCmd.defaults(ctx1);
+  assert.equal(def1.cornerOverlap, 'none');
+  doc = captureSignatures(flangeCmd.build(ctx1, { ...def1, length: 30 }), baseBodies);
+  const afterF1 = bodiesOf(doc);
+
+  // 2) Second flange on adjacent edge automatically defaults to cornerOverlap: 'butt', cornerGap: 0.2
+  const e1 = afterF1[0].mesh.edges.findIndex(e => e.names.includes('n1.side1|n1.top'));
+  assert.ok(e1 >= 0);
+  const ctx2: Ctx = { doc, bodies: afterF1, selection: { ...none, edges: [{ body: 0, edge: e1 }] } } as never;
+  const def2 = flangeCmd.defaults(ctx2);
+  assert.equal(def2.cornerOverlap, 'butt');
+  assert.equal(def2.cornerGap, 0.2);
+  doc = captureSignatures(flangeCmd.build(ctx2, { ...def2, length: 30 }), afterF1);
+  const afterF2 = bodiesOf(doc);
+  assert.equal(afterF2[0].flat?.bends.length, 2);
+
+  // 3) Post-flange corner relief (square & round) on the vertical 2-flange corner edge succeeds
+  const cornerEdgeIdx = afterF2[0].mesh.edges.findIndex(e => e.names.some(n => n.includes('n3.end#2|n3.leg.outer')));
+  assert.ok(cornerEdgeIdx >= 0);
+  const ctxCR: Ctx = { doc, bodies: afterF2, selection: { ...none, edges: [{ body: 0, edge: cornerEdgeIdx }] } } as never;
+  for (const shape of ['square', 'round'] as const) {
+    const docCR = cornerCmd.build(ctxCR, { shape, size: 4 });
+    const resCR = evaluateDoc(docCR, 1);
+    assert.equal(resCR.ok, true, `post-flange corner relief (${shape}) must succeed`);
+    if (resCR.ok) {
+      assert.ok(resCR.bodies[0].volume < afterF2[0].volume - 100);
+    }
+  }
+
+  // 4) Rollback before F1 (marker = 2) with keep-after splice of sheet-path-flange on non-conflicting edge rebuilds at T=2 and T=3
+  const prefix = prefixDoc(doc, 2);
+  const prefixBodies = bodiesOf(prefix);
+  const insertedPrefix = captureSignatures(
+    withNode(prefix, { kind: 'sheet-path-flange', parent: { node: 1, side: 'solid' }, edges: ['n1.side2|n1.top'], height: 18, position: 'bend-outside' }),
+    prefixBodies,
+  );
+  const spliced = spliceRolledBackSuffix(doc, insertedPrefix, 2);
+  assert.ok(spliced, 'spliceRolledBackSuffix must succeed');
+  const splicedT2 = bodiesOf(spliced!);
+  assert.equal(splicedT2[0].flat?.bends.length, 3);
+
+  // 5) Parent sheet-base thickness edit (2 -> 3 mm) rebuilds the multi-flange + path-flange part cleanly
+  const splicedT3Doc: StudioDoc = {
+    ...spliced!,
+    nodes: spliced!.nodes.map((n, i) => (i === 1 && n.kind === 'sheet-base' ? { ...n, thickness: 3 } : n)),
+  };
+  const splicedT3 = bodiesOf(splicedT3Doc);
+  assert.equal(splicedT3[0].sheet?.thickness, 3);
+  assert.equal(splicedT3[0].flat?.bends.length, 3);
+  assert.ok(splicedT3[0].volume > 1.45 * splicedT2[0].volume);
 });

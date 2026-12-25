@@ -488,3 +488,119 @@ test('Issue #30546: material-inside inward return flanges close coplanar miter c
   assert.equal(step4.bodies.length, 1);
   assert.equal(checkBrep(step4, { strict: true }).valid, true);
 });
+
+test('#5398: post-flange 2-bend corner relief (square & round, tilted frame, none & butt), multi-flange thickness 2->3 mm rebuild, rollback path-flange, and excessive thickness guard', () => {
+  // 1. Post-flange 2-bend corner relief on adjacent 90 deg flanges (both none and butt modes, square and round)
+  for (const mode of ['none', 'butt']) {
+    const baseFeatures = [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+      { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+      { id: 'f1', kind: 'sheet-flange', target: 'p', edge: 'p.side0|p.top', length: 30 },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p.side1|p.top', length: 30, ...(mode === 'butt' ? { cornerOverlap: 'butt', cornerGap: 0.2 } : {}) },
+    ];
+    const baseOut = outputOf(evaluateCadPart(doc(baseFeatures)), 'f2');
+    const baseVol = massPropertiesOf(baseOut).volume;
+    const verticalEdge = mode === 'butt' ? 'f2.end#2|f2.leg.outer' : 'f2.end|f2.leg.outer';
+
+    for (const shape of ['square', 'round']) {
+      const snap = evaluateCadPart(doc([
+        ...baseFeatures,
+        { id: 'cr', kind: 'sheet-corner-relief', target: 'f2', corner: verticalEdge, shape, size: 4 },
+      ]));
+      const out = outputOf(snap, 'cr');
+      assertValidSolid(out, `post-flange 2-bend relief ${mode}/${shape}`);
+      const cutVol = baseVol - massPropertiesOf(out).volume;
+      assert.ok(cutVol > 100, `post-flange relief ${mode}/${shape} must remove corner bend volume (got ${cutVol})`);
+      const flat = flatPatternOf(out);
+      assert.equal(flat.bends.length, 2, `post-flange relief ${mode}/${shape} flat bends`);
+    }
+
+    // Unrelated edge far from the 2-bend corner must refuse with EDGE_NOT_SHEET
+    assert.throws(
+      () => evaluateCadPart(doc([...baseFeatures, { id: 'crBad', kind: 'sheet-corner-relief', target: 'f2', corner: 'f1.leg.outer|f1.tip', shape: 'square', size: 4 }])),
+      e => e.code === 'EDGE_NOT_SHEET',
+    );
+    // Oversized relief reaching past the plate must refuse with CORNER_NOT_CLEAR
+    assert.throws(
+      () => evaluateCadPart(doc([...baseFeatures, { id: 'crBig', kind: 'sheet-corner-relief', target: 'f2', corner: verticalEdge, shape: 'square', size: 150 }])),
+      e => e.code === 'CORNER_NOT_CLEAR',
+    );
+  }
+
+  // 2. Post-flange 2-bend corner relief on a tilted off-origin affine sketch plane (Pillar 2)
+  const tiltedFeatures = [
+    {
+      id: 'sk',
+      kind: 'sketch',
+      plane: { origin: [15, -10, 8], normal: [-0.8, 0, 0.6], xAxis: [0.6, 0, 0.8] },
+      profile: 'rectangle',
+      min: [0, 0],
+      max: [80, 50],
+    },
+    { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+    { id: 'f1', kind: 'sheet-flange', target: 'p', edge: 'p.side0|p.top', length: 24 },
+    { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p.side1|p.top', length: 24, cornerOverlap: 'butt', cornerGap: 0.2 },
+    { id: 'cr', kind: 'sheet-corner-relief', target: 'f2', corner: 'f2.end#2|f2.leg.outer', shape: 'round', size: 4 },
+  ];
+  const tiltedOut = outputOf(evaluateCadPart(doc(tiltedFeatures)), 'cr');
+  assertValidSolid(tiltedOut, 'tilted post-flange 2-bend round corner relief');
+  assert.equal(flatPatternOf(tiltedOut).bends.length, 2);
+
+  // 3. Parent sheet-base thickness edit (2 -> 3 mm) with pre-existing round corner relief (size 4), 2 adjacent butt flanges, and rolled hem
+  const buildAtThickness = T => outputOf(evaluateCadPart(doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: 2, kFactor: 0.44 },
+    { id: 'cr', kind: 'sheet-corner-relief', target: 'p', corner: 'p.side0|p.side1', shape: 'round', size: 4 },
+    { id: 'f1', kind: 'sheet-flange', target: 'cr', edge: 'p.side0|p.top', length: 30 },
+    { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p.side1|p.top', length: 30, cornerOverlap: 'butt', cornerGap: 0.2 },
+    { id: 'h1', kind: 'sheet-hem', target: 'f2', edge: 'f1.leg.inner|f1.tip', hemType: 'rolled', radius: 3, angle: 250 },
+  ])), 'h1');
+  const outT2 = buildAtThickness(2);
+  const outT3 = buildAtThickness(3);
+  assertValidSolid(outT2, 'multi-flange + relief + hem at T=2');
+  assertValidSolid(outT3, 'multi-flange + relief + hem at T=3');
+  assert.equal(outT3.sheet.thickness, 3);
+  assert.equal(outT3.sheet.bends.length, 3);
+  assert.ok(massPropertiesOf(outT3).volume > 1.45 * massPropertiesOf(outT2).volume, 'T=3 volume must scale up proportionally from T=2');
+
+  // 4. Rollback-inserted sheet-path-flange before 2 adjacent flanges (both bend-outside & material-inside)
+  for (const pos of ['bend-outside', 'material-inside']) {
+    const pfOut = outputOf(evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+      { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+      { id: 'pf', kind: 'sheet-path-flange', target: 'p', edges: ['p.side2|p.top'], height: 18, position: pos },
+      { id: 'f1', kind: 'sheet-flange', target: 'pf', edge: 'p.side0|p.top', length: 30 },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p.side1|p.top', length: 30, cornerOverlap: 'butt', cornerGap: 0.2 },
+    ])), 'f2');
+    assertValidSolid(pfOut, `rollback path-flange (${pos}) + 2 flanges`);
+    assert.equal(pfOut.sheet.bends.length, 3);
+    assert.equal(flatPatternOf(pfOut).bends.length, 3);
+  }
+
+  // 5. Excessive sheet-base thickness guard (SHEET_THICKNESS_EXCEEDS_SPAN)
+  for (const badT of [61, 100]) {
+    assert.throws(
+      () => evaluateCadPart(doc([
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+        { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: badT, bendRadius: 2, kFactor: 0.44 },
+      ])),
+      e => e.code === 'SHEET_THICKNESS_EXCEEDS_SPAN',
+      `T=${badT} on 100x60 sheet must refuse with SHEET_THICKNESS_EXCEEDS_SPAN`,
+    );
+  }
+  // Curved circular blank of diameter 40 mm with T = 41 mm also refused via exact arc bounds
+  assert.throws(
+    () => evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 },
+      { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: 41, bendRadius: 2, kFactor: 0.44 },
+    ])),
+    e => e.code === 'SHEET_THICKNESS_EXCEEDS_SPAN',
+  );
+  // Slender 10:1 sheet (100 x 10 mm) with valid thin gauge T = 2 mm succeeds
+  const slenderOut = outputOf(evaluateCadPart(doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 10] },
+    { id: 'p', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+  ])), 'p');
+  assertValidSolid(slenderOut, '10:1 slender sheet T=2');
+  assert.ok(Math.abs(massPropertiesOf(slenderOut).volume - 2000) <= 1e-6);
+});

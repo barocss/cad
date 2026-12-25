@@ -15,12 +15,42 @@ import { ok, no, RULES, SHEET_FLANGE_DEFAULTS, SHEET_BEAD_DEFAULTS, SHEET_CORNER
  * offsets from the edge's ends, with a relief cut at each end inside the edge (T wide and T past the bend unless given:
  * estimates).
  */
+/** Whether the picked sheet edge shares an endpoint with an existing bend or flange wall on the same body. */
+function edgeMeetsExistingBend(body: BodyResult, edge: BodyResult['mesh']['edges'][number]): boolean {
+  if (!body.sheet) return false;
+  const tol2 = 1e-6;
+  const nearPt = (p: Vec3, q: Vec3) => {
+    const dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+    return dx * dx + dy * dy + dz * dz <= tol2;
+  };
+  const isBendFace = (faceIdx: number) => {
+    const f = body.mesh.faces[faceIdx];
+    if (!f) return false;
+    if (f.kind === 'curved') return true;
+    const name = f.nativePlaneName ?? f.name;
+    return /\.(bend|leg|trim|start|end)\b/.test(name);
+  };
+  for (const other of body.mesh.edges) {
+    if (other === edge) continue;
+    const touchesEnd = nearPt(other.a, edge.a) || nearPt(other.b, edge.a) || nearPt(other.a, edge.b) || nearPt(other.b, edge.b);
+    if (!touchesEnd) continue;
+    if (other.faces.some(isBendFace)) return true;
+  }
+  return false;
+}
+
 export const sheetFlangeCommand: Command = {
   id: 'sheet-flange', label: 'Flange', icon: 'cad-sheet-flange', group: 'modify', keywords: 'sheet metal edge flange bend tab lip return',
   hint: 'Bend a flange up from a straight edge of a sheet: its length, angle and position, part width with reliefs at its ends',
   available: ctx => { const problem = flangeEdgeProblem(sheetEdge(ctx)); return problem ? no(problem) : ok; },
   fields: () => SHEET_FLANGE_FIELDS,
-  defaults: () => SHEET_FLANGE_DEFAULTS,
+  defaults: ctx => {
+    const p = sheetEdge(ctx);
+    if (p && edgeMeetsExistingBend(p.body, p.edge)) {
+      return { ...SHEET_FLANGE_DEFAULTS, cornerOverlap: 'butt', cornerGap: 0.2 };
+    }
+    return SHEET_FLANGE_DEFAULTS;
+  },
   steps: ctx => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
     return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? FLANGE_PICK, done: !problem }];
