@@ -904,7 +904,7 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
         features.push(...convert(node, i));
         return;
       case 'surface-patch':
-        if (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node))) { gone.add(i); return; }
+        if (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)) || (node.skeleton !== undefined && gone.has(node.skeleton))) { gone.add(i); return; }
         features.push(...convert(node, i));
         return;
       case 'surface-extrude': {

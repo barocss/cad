@@ -313,3 +313,61 @@ test('#5348: Union(Box, Cyl) -> Split(X=32) cutting plane accepts inward offset-
   const vol = massPropertiesOf(out).volume;
   assert.ok(vol > 33000 && vol < 36000, `expected trimmed volume near 34520 mm³, got ${vol}`);
 });
+
+test('#5415: Draft angle re-edit (+12° -> -8° -> +15°) preserves side slanted edge TNP expect for downstream Fillet R3 & Shell 2 mm', () => {
+  // Capture +12° side slanted edge signatures (`n1.side1|n2.draft.bottom`, `n1.side3|n2.draft.bottom`)
+  const rad12 = (12 * Math.PI) / 180;
+  const expectAtPlus12 = {
+    'n1.side1|n2.draft.bottom': {
+      kind: 'line',
+      at: [50 - 15 * Math.tan(rad12), 0, 15],
+      dir: [-Math.sin(rad12), 0, -Math.cos(rad12)],
+      size: 30 / Math.cos(rad12),
+    },
+    'n1.side3|n2.draft.bottom': {
+      kind: 'line',
+      at: [50 - 15 * Math.tan(rad12), 40, 15],
+      dir: [-Math.sin(rad12), 0, -Math.cos(rad12)],
+      size: 30 / Math.cos(rad12),
+    },
+  };
+
+  const evalChain = angle => evalLast([
+    { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+    { id: 'n1', kind: 'extrude', sketch: 'n0', height: 30 },
+    { id: 'n2', kind: 'draft', target: 'n1', faces: ['n1.side2'], angle, pull: '-z', neutral: 30 },
+    { id: 'n3', kind: 'fillet', target: 'n2', edges: ['n1.side1|n2.draft.bottom', 'n1.side3|n2.draft.bottom'], radius: 3, expect: expectAtPlus12 },
+    { id: 'n4', kind: 'shell', target: 'n3', thickness: 2, open: ['n1.top'] },
+  ]);
+
+  const out12 = evalChain(12);
+  const outNeg8 = evalChain(-8);
+  const out15 = evalChain(15);
+
+  for (const [label, out] of [['+12°', out12], ['-8°', outNeg8], ['+15°', out15]]) {
+    assertStrictValid(out.brep, `#5415 drafted side-edge fillet+shell at ${label}`, 1, 0);
+  }
+  const v12 = massPropertiesOf(out12).volume;
+  const vNeg8 = massPropertiesOf(outNeg8).volume;
+  const v15 = massPropertiesOf(out15).volume;
+  assert.ok(vNeg8 > v12 && v12 > v15, `expected shell volume monotonic with outward expansion: V(-8°)=${vNeg8.toFixed(1)} > V(+12°)=${v12.toFixed(1)} > V(+15°)=${v15.toFixed(1)}`);
+
+  // Adversarial counterexample: a genuinely perpendicular (90°) edge expectation must STILL refuse with [REFERENCE_MOVED]
+  assert.throws(
+    () => evalLast([
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 30 },
+      { id: 'n2', kind: 'draft', target: 'n1', faces: ['n1.side2'], angle: -8, pull: '-z', neutral: 30 },
+      {
+        id: 'n3',
+        kind: 'fillet',
+        target: 'n2',
+        edges: ['n1.side1|n2.draft.bottom'],
+        radius: 3,
+        expect: { 'n1.side1|n2.draft.bottom': { kind: 'line', at: [50, 20, 30], dir: [0, 1, 0], size: 40 } },
+      },
+    ]),
+    err => err && /REFERENCE_MOVED/.test(err.message),
+    'perpendicular (90°) expectation on a drafted edge must still refuse with [REFERENCE_MOVED]',
+  );
+});

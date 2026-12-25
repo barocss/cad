@@ -774,3 +774,69 @@ test('#5126: STEP round-trip recovers analytic cone/cylinder descriptors and sup
   assert.equal(checkBrep(tiltedWrap.brep, { strict: true }).valid, true, JSON.stringify(checkBrep(tiltedWrap.brep, { strict: true }).issues));
   assert.ok(Math.abs(brepMassProperties(tiltedWrap.brep, 1).volume - directVol) / directVol < 1e-4);
 });
+
+test('#5409: facing 3D offset sketchPlane aligns along-direction and wrap modes identically on cylinder & cone (no vOriginDot double offset)', () => {
+  // Exact #5409 cylinder reproduction: R=20, H=35, front plane at Y=-25 with origin Z=0, rectangle Z in [10, 22]
+  const baseFeatures = [
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 35 },
+    {
+      id: 'front_sk',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-6, 10],
+      max: [6, 22],
+      plane: { origin: [0, -25, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    },
+  ];
+  const baseOut = solidOf(evaluateCadPart(docOf(baseFeatures)), 'cyl');
+  const baseVol = volumeOf(baseOut);
+  const frontCylFace = baseOut.brep.faces.find(f => f.name === 'cyl.side0#2')?.name ?? 'cyl.side0#2';
+
+  const alongOut = solidOf(evaluateCadPart(docOf([
+    ...baseFeatures,
+    { id: 'emb_along', kind: 'surface-emboss', target: 'cyl', faces: [frontCylFace], sketch: 'front_sk', mode: 'deboss', depth: 2, projection: 'along-direction' },
+  ])), 'emb_along');
+  const wrapOut = solidOf(evaluateCadPart(docOf([
+    ...baseFeatures,
+    { id: 'emb_wrap', kind: 'surface-emboss', target: 'cyl', faces: [frontCylFace], sketch: 'front_sk', mode: 'deboss', depth: 2, projection: 'wrap', tangentChain: true },
+  ])), 'emb_wrap');
+
+  assertStrictValidAndTessellates(alongOut, '#5409 along-direction deboss');
+  assertStrictValidAndTessellates(wrapOut, '#5409 wrap deboss');
+  const alongDV = baseVol - volumeOf(alongOut);
+  const wrapDV = baseVol - volumeOf(wrapOut);
+  // Exact arc-length deboss volume for w=12, h=12, R=20, depth=2: 0.5*(20^2 - 18^2)*(12/20)*12 = 273.6 mm³
+  assert.ok(Math.abs(wrapDV - 273.6) < 2.0, `expected wrap deboss dV≈273.6 mm³, got ${wrapDV.toFixed(2)}`);
+  assert.ok(Math.abs(alongDV - wrapDV) < 10.0, `along-direction dV (${alongDV.toFixed(2)}) and wrap dV (${wrapDV.toFixed(2)}) should match closely`);
+
+  // Verify the embossed pocket sits at Z in [10, 22] (NOT double-offset to [27.5, 39.5])
+  const wrapZs = wrapOut.brep.vertices
+    .filter(v => Math.abs(v.point[1]) > 15 && v.point[2] > 1 && v.point[2] < 34)
+    .map(v => v.point[2]);
+  assert.ok(wrapZs.length >= 4, 'expected pocket vertices on front cylinder wall');
+  assert.ok(Math.abs(Math.min(...wrapZs) - 10) < 0.05, `expected pocket min Z=10, got ${Math.min(...wrapZs)}`);
+  assert.ok(Math.abs(Math.max(...wrapZs) - 22) < 0.05, `expected pocket max Z=22, got ${Math.max(...wrapZs)}`);
+
+  // Conical frustum (revolved around Y axis, Y in [0, 36]) with facing 3D sketchPlane at origin Y=0 and profile v in [12, 22]
+  const coneFeatures = [
+    ...revolveConeFeatures('cone5409', 24, 12, 36),
+    {
+      id: 'cone_sk',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-4, 12],
+      max: [4, 22],
+      plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+  ];
+  const coneBase = solidOf(evaluateCadPart(docOf(coneFeatures)), 'cone5409');
+  const coneFace = coneBase.brep.faces.find(f => f.analytic?.kind === 'cone')?.name;
+  assert.ok(coneFace);
+  const coneWrapOut = solidOf(evaluateCadPart(docOf([
+    ...coneFeatures,
+    { id: 'cone_wrap', kind: 'surface-emboss', target: 'cone5409', faces: [coneFace], sketch: 'cone_sk', mode: 'emboss', depth: 1.5, projection: 'wrap', tangentChain: true },
+  ])), 'cone_wrap');
+  assertStrictValidAndTessellates(coneWrapOut, '#5409 cone facing-plane wrap emboss');
+  assert.ok(volumeOf(coneWrapOut) > volumeOf(coneBase) + 80);
+});

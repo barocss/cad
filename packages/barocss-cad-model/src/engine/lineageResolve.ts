@@ -24,6 +24,9 @@ import { dist as dist3 } from './vec3';
 
 /** Cosine of the largest angle between directions taken as compatible across L1 lineage (15°, survives deliberate side-wall drafts/tapers, #3576). */
 const LINEAGE_SAME_DIRECTION = Math.cos((15 * Math.PI) / 180);
+/** Draft-derived faces/edges legitimately rotate up to ±60° across draft angle edits (#5415). */
+const DRAFT_LINEAGE_SAME_DIRECTION = Math.cos(Math.PI / 3);
+const isDraftedEntityName = (name: string): boolean => /(?:^|[|+])[^|+]*\.draft(?:\.|#|$)/.test(name);
 
 export type SignatureMatcher = (old: Signature, candidates: ReadonlyMap<string, Signature>, edge: boolean) => string | string[];
 
@@ -85,11 +88,12 @@ export function hasUntaggedSketchSegmentCountChange(prev: StudioDoc, next: Studi
  * Checks whether a lineage-linked entity still has compatible kind and orientation,
  * intentionally allowing size/radius changes across parametric resizes.
  */
-function compatibleLineageGeometry(old: Signature, now: Signature, edge: boolean): boolean {
+function compatibleLineageGeometry(old: Signature, now: Signature, edge: boolean, entityName?: string): boolean {
   if (old.kind !== now.kind) return false;
   if (!old.dir || !now.dir) return !old.dir && !now.dir;
   const c = old.dir[0] * now.dir[0] + old.dir[1] * now.dir[1] + old.dir[2] * now.dir[2];
-  return (edge ? Math.abs(c) : c) >= LINEAGE_SAME_DIRECTION;
+  const minCos = entityName && isDraftedEntityName(entityName) ? DRAFT_LINEAGE_SAME_DIRECTION : LINEAGE_SAME_DIRECTION;
+  return (edge ? Math.abs(c) : c) >= minCos;
 }
 
 function collectLiveTargets(
@@ -109,7 +113,7 @@ function collectLiveTargets(
     }
     if (!key) continue;
     const sig = candidates.get(key)!;
-    if (compatibleLineageGeometry(oldSig, sig, edge)) out.set(key, sig);
+    if (compatibleLineageGeometry(oldSig, sig, edge, key)) out.set(key, sig);
   }
   return out;
 }

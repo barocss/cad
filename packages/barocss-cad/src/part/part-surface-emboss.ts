@@ -413,7 +413,7 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
             normal: frameNormal(primaryFrame),
             xAxis: [primaryFrame.m[0], primaryFrame.m[3], primaryFrame.m[6]] as Point,
           }
-        : { origin: [0, 0, 0] as Point, normal: [0, 0, 1] as Point, xAxis: [1, 0, 0] as Point };
+        : undefined;
       const out = surfaceEmbossOperation({
         id: at,
         brep,
@@ -428,7 +428,7 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
         ...(projection === 'wrap' && placement.offsetX !== 0 ? { offsetX: placement.offsetX } : {}),
         ...(projection === 'wrap' && placement.offsetY !== 0 ? { offsetY: placement.offsetY } : {}),
         ...(projection === 'wrap' && placement.rotationDeg !== 0 ? { rotationDeg: placement.rotationDeg } : {}),
-        sketchPlane,
+        ...(sketchPlane ? { sketchPlane } : {}),
       });
       return {
         kind: 'solid',

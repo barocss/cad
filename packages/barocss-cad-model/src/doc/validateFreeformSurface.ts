@@ -34,7 +34,7 @@ function unknownFieldsProblem(input: Record<string, unknown>, allowed: ReadonlyS
   return null;
 }
 
-const PATCH_ALLOWED = new Set(['kind', 'version', 'sides', 'curves', 'continuity', 'bulge', ...NODE_EXTRA_FIELDS]);
+const PATCH_ALLOWED = new Set(['kind', 'version', 'sides', 'curves', 'skeleton', 'continuity', 'bulge', ...NODE_EXTRA_FIELDS]);
 
 export function surfacePatchNodeProblem(
   input: unknown,
@@ -54,7 +54,13 @@ export function surfacePatchNodeProblem(
   }
   const hasSides = Array.isArray(input.sides) && input.sides.length > 0;
   const hasCurves = Array.isArray(input.curves) && input.curves.length > 0;
-  if (!hasSides && !hasCurves) return 'Surface patch: either sides edge references or boundary curves are required.';
+  const hasSkeleton = input.skeleton !== undefined;
+  if (!hasSides && !hasCurves && !hasSkeleton) return 'Surface patch: either sides edge references, a 3D skeleton, or boundary curves are required.';
+  if (hasSkeleton) {
+    if (typeof input.skeleton !== 'number' || !Number.isInteger(input.skeleton) || input.skeleton < 0 || input.skeleton >= nodes.length || nodes[input.skeleton]?.kind !== 'skeleton') {
+      return 'Surface patch: skeleton must reference an earlier 3D skeleton feature.';
+    }
+  }
   if (hasSides) {
     const leaves = leafBodies(nodes);
     for (let i = 0; i < (input.sides as unknown[]).length; i++) {

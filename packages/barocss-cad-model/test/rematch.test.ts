@@ -191,3 +191,25 @@ test('rematch: reordered & duplicate prev indices are deduplicated and evaluated
     assert.ok(prevCalls[i].len > prevCalls[i - 1].len, `prev call lengths must be strictly ascending: ${JSON.stringify(prevCalls)}`);
   }
 });
+
+test('#5415: rematchNames preserves side slanted edge n1.side1|n2.draft.bottom when Draft angle flips +12° -> -8°', async () => {
+  let doc = withNode(withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] }), { kind: 'extrude', sketch: 0, height: 30 });
+  doc = withNode(doc, { kind: 'draft', parent: { node: 1, side: 'solid' }, faces: ['n1.side2'], angle: 12, pull: '-z', neutral: 30 });
+  const beforeDraft = await stateOf(doc);
+  const sideSlanted = beforeDraft.bodies[0].mesh.edges
+    .map(e => e.names[0])
+    .filter(n => n === 'n1.side1|n2.draft.bottom' || n === 'n1.side3|n2.draft.bottom');
+  assert.equal(sideSlanted.length, 2, 'expected both side slanted drafted edges');
+  doc = withNode(doc, { kind: 'fillet', parent: { node: 2, side: 'solid' }, edges: sideSlanted, radius: 3 });
+  doc = withNode(doc, { kind: 'shell', parent: { node: 3, side: 'solid' }, thickness: 2, open: ['n1.top'] });
+  const initState = await stateOf(doc);
+  const prevDoc = initState.doc;
+
+  const editedNodes = prevDoc.nodes.map((n, i) => (i === 2 && n.kind === 'draft' ? { ...n, angle: -8 } : n));
+  const nextDoc: StudioDoc = { ...prevDoc, nodes: editedNodes };
+  const rematched = await rematchNames(prevDoc, nextDoc, async d => evaluateDoc(d, 1, 8, false));
+  assert.ok(!('error' in rematched), `rematchNames failed on Draft +12° -> -8°: ${'error' in rematched ? rematched.error : ''}`);
+  const finalEval = await evaluate(rematched.doc);
+  assert.ok(finalEval.ok, `re-evaluation after Draft +12° -> -8° failed: ${!finalEval.ok ? JSON.stringify(finalEval.error) : ''}`);
+  assert.equal(finalEval.bodies.length, 1);
+});
