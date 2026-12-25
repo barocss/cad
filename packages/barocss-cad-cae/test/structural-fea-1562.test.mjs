@@ -1,7 +1,7 @@
 // #1562: 3D Matrix-Free Linear Elastic Structural FEA Solver (H8 & Tet4) verification tests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, booleanAnalytic } from '@barocss/cad';
+import { evaluateCadPart, booleanAnalytic, outputOf } from '@barocss/cad';
 import {
   FEA_MATERIALS,
   generateHexBoxFeaMesh,
@@ -12,6 +12,8 @@ import {
   buildFeaMatvecWgsl,
   voxelizeBrepToHexFeaMesh,
   selectFeaNodesOnPlane,
+  selectFeaNodesOnCylinder,
+  distributeConsistentSurfaceLoad,
   renderFeaStressHeatmapSvg,
 } from '../src/index.ts';
 
@@ -319,4 +321,310 @@ test('#5299 1-layer hex8 pure bending recovers Gauss-point bending stress instea
     `expected 1-layer hex8 Gauss bending stress ${expectedGaussMPa.toFixed(3)} MPa, got ${res.maxVonMisesMPa.toFixed(3)} MPa`,
   );
   assert.ok(Number.isFinite(res.minSafetyFactor) && res.minSafetyFactor < 20);
+});
+
+test('#5459 thin-wall voxelization preserves Ø10 through-hole and C3D8I incompatible modes + extrapolated stress match Euler-Bernoulli cantilever (no false SF pass)', () => {
+  // 100 x 30 x 10 mm Aluminum 6061-T6 cantilever, fixed X=0, tip load -Z = 1000 N at X=100
+  // Euler-Bernoulli exact: I = 30*10^3/12 = 2500 mm^4, sigma_nom = 6*1000*100/(30*100) = 200.0 MPa,
+  // delta_EB = 1000*100^3/(3*68900*2500) = 1.9352 mm, SF = 276/200 = 1.38x (FAIL vs 2.0x target).
+  const boxSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 30] },
+      { id: 'box', kind: 'extrude', sketch: 'sk', height: 10 },
+    ],
+  });
+  const boxBrep = outputOf(boxSnap, 'box').brep;
+
+  const holeSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 30] },
+      { id: 'box', kind: 'extrude', sketch: 'sk', height: 10 },
+      { id: 'sk_h', kind: 'sketch', profile: 'circle', center: [50, 15], radius: 5 },
+      { id: 'cyl', kind: 'extrude', sketch: 'sk_h', height: 10 },
+      { id: 'part', kind: 'difference', target: 'box', tool: 'cyl' },
+    ],
+  });
+  const holeBrep = outputOf(holeSnap, 'part').brep;
+
+  // Even at coarse 5 mm voxel size (20 divisions along X), thin-wall minAxisDivisions >= 4 prevents nz=2 starvation.
+  const boxVox = voxelizeBrepToHexFeaMesh(boxBrep, 5.0);
+  assert.ok(boxVox.gridDivisions[2] >= 4, `expected nz >= 4 on 10 mm thin wall, got ${boxVox.gridDivisions[2]}`);
+
+  const boxFixed = selectFeaNodesOnPlane(boxVox.mesh, [0, 15, 5], [-1, 0, 0], 0.4);
+  const boxLoadNodes = selectFeaNodesOnPlane(boxVox.mesh, [100, 15, 5], [1, 0, 0], 0.4);
+  const boxRes = solveStructuralFea3D({
+    mesh: boxVox.mesh,
+    material: 'aluminum-6061',
+    formulation: 'incompatible',
+    constraints: boxFixed.map(nodeIndex => ({ nodeIndex })),
+    loads: distributeConsistentSurfaceLoad(boxVox.mesh, boxLoadNodes, [0, 0, -1000]),
+    tolerance: 1e-8,
+  });
+  assert.equal(boxRes.converged, true);
+  assert.ok(
+    Math.abs(boxRes.maxVonMisesMPa - 200.0) / 200.0 < 0.05,
+    `expected cantilever bending stress within 5% of 200 MPa, got ${boxRes.maxVonMisesMPa.toFixed(2)} MPa`,
+  );
+  assert.ok(
+    Math.abs(boxRes.maxDisplacementMM - 1.9352) / 1.9352 < 0.05,
+    `expected cantilever deflection within 5% of 1.935 mm, got ${boxRes.maxDisplacementMM.toFixed(4)} mm`,
+  );
+  assert.ok(boxRes.minSafetyFactor < 1.5, `must NOT false-pass SF >= 2.0 (expected ~1.38x, got ${boxRes.minSafetyFactor.toFixed(3)}x)`);
+  assert.ok(Math.abs(boxRes.totalReactionForceN[2] - 1000) < 1e-2);
+
+  // Adding Ø10 mm through-hole (exact volume 29,214.6 mm^3) MUST remove hole voxels, increase deflection & stress, and reduce SF!
+  const holeVox = voxelizeBrepToHexFeaMesh(holeBrep, 5.0);
+  assert.ok(holeVox.gridDivisions[0] >= 30 && holeVox.gridDivisions[1] >= 9 && holeVox.gridDivisions[2] >= 4);
+  const fullCells = holeVox.gridDivisions[0] * holeVox.gridDivisions[1] * holeVox.gridDivisions[2];
+  assert.ok(holeVox.occupiedCount < fullCells, 'Ø10 mm through-hole must remove interior voxels');
+  const exactHoleVol = 100 * 30 * 10 - Math.PI * 25 * 10; // 29,214.6 mm^3
+  assert.ok(
+    Math.abs(holeVox.volumeMM3 - exactHoleVol) / exactHoleVol < 0.02,
+    `expected voxelized hole volume near ${exactHoleVol.toFixed(1)} mm^3, got ${holeVox.volumeMM3.toFixed(1)} mm^3`,
+  );
+
+  const holeFixed = selectFeaNodesOnPlane(holeVox.mesh, [0, 15, 5], [-1, 0, 0], 0.4);
+  const holeLoadNodes = selectFeaNodesOnPlane(holeVox.mesh, [100, 15, 5], [1, 0, 0], 0.4);
+  const holeRes = solveStructuralFea3D({
+    mesh: holeVox.mesh,
+    material: 'aluminum-6061',
+    formulation: 'incompatible',
+    constraints: holeFixed.map(nodeIndex => ({ nodeIndex })),
+    loads: distributeConsistentSurfaceLoad(holeVox.mesh, holeLoadNodes, [0, 0, -1000]),
+    tolerance: 1e-8,
+  });
+  assert.equal(holeRes.converged, true);
+  assert.ok(holeRes.maxDisplacementMM > boxRes.maxDisplacementMM * 1.02, 'hole must reduce stiffness and increase tip deflection');
+  assert.ok(holeRes.maxVonMisesMPa > boxRes.maxVonMisesMPa, 'hole must increase peak von Mises stress');
+  assert.ok(holeRes.minSafetyFactor < boxRes.minSafetyFactor, 'hole must decrease minimum safety factor');
+
+  // Verify auto-refinement budget cap clamps gracefully without throwing when maxAutoRefinedCells is tight
+  const cappedVox = voxelizeBrepToHexFeaMesh(holeBrep, 10.0, { maxAutoRefinedCells: 160 });
+  const cappedCells = cappedVox.gridDivisions[0] * cappedVox.gridDivisions[1] * cappedVox.gridDivisions[2];
+  assert.ok(cappedCells <= 160, `expected capped grid <= 160 cells, got ${cappedCells}`);
+
+  // Verify preserveHoles: false skips hole-driven XY refinement while honoring minAxisDivisions
+  const noHoleRefine = voxelizeBrepToHexFeaMesh(holeBrep, 5.0, { preserveHoles: false, minAxisDivisions: 2 });
+  assert.deepEqual(noHoleRefine.gridDivisions, [20, 6, 2]);
+});
+
+test('#5459 C3D8I incompatible modes pass distorted 3D constant-strain patch test and 1-layer bending without Poisson thickness locking', () => {
+  // 1. Distorted trapezoidal Hex8 constant-strain uniaxial tension patch test (exercises uncached TBW detJ0/detJg path)
+  const { mesh: distMesh, boundaryNodes: distBnd } = generateHexBoxFeaMesh([[0, 0, 0], [20, 10, 10]], [2, 1, 1]);
+  // Perturb interior x=10 plane nodes unevenly to create non-parallelepiped distorted elements
+  const distNodes = new Float64Array(distMesh.nodes);
+  for (let i = 0; i < distMesh.nodeCount; i++) {
+    if (Math.abs(distNodes[i * 3] - 10) < 1e-9) {
+      const y = distNodes[i * 3 + 1];
+      const z = distNodes[i * 3 + 2];
+      distNodes[i * 3] += (y > 5 ? 1.2 : -0.8) + (z > 5 ? 0.6 : -0.4);
+    }
+  }
+  const patchedMesh = { ...distMesh, nodes: distNodes };
+  const mat = FEA_MATERIALS['aluminum-6061'];
+  const patchConstraints = distBnd.minX.map(ni => ({
+    nodeIndex: ni,
+    fixX: true,
+    fixY: Math.abs(patchedMesh.nodes[ni * 3 + 1]) < 1e-9,
+    fixZ: Math.abs(patchedMesh.nodes[ni * 3 + 2]) < 1e-9,
+  }));
+  const F = 10_000; // A = 100 mm^2 -> exact sigma_xx = 100 MPa
+  const patchLoads = distBnd.maxX.map(ni => ({ nodeIndex: ni, forceN: [F / 4, 0, 0] }));
+  const patchRes = solveStructuralFea3D({
+    mesh: patchedMesh,
+    material: mat,
+    formulation: 'incompatible',
+    constraints: patchConstraints,
+    loads: patchLoads,
+    tolerance: 1e-11,
+  });
+  assert.equal(patchRes.converged, true);
+  const exactDx = (F * 20) / (mat.youngsModulusMPa * 100);
+  for (const ni of distBnd.maxX) {
+    assert.ok(Math.abs(patchRes.displacementsMM[ni * 3] - exactDx) / exactDx < 1e-6);
+  }
+  assert.ok(Math.abs(patchRes.maxVonMisesMPa - 100) < 1e-4, `distorted C3D8I patch stress=${patchRes.maxVonMisesMPa}`);
+
+  // 2. 1-layer (nz=1) slender cantilever with nu=0.33: C3D8I eliminates BOTH shear & Poisson thickness locking!
+  const { mesh: thinMesh, boundaryNodes: thinBnd } = generateHexBoxFeaMesh([[0, 0, 0], [100, 10, 10]], [10, 1, 1]);
+  const thinRes = solveStructuralFea3D({
+    mesh: thinMesh,
+    material: 'aluminum-6061',
+    formulation: 'incompatible',
+    constraints: thinBnd.minX.map(ni => ({ nodeIndex: ni, fixX: true, fixY: Math.abs(thinMesh.nodes[ni * 3 + 1]) < 1e-9, fixZ: true })),
+    loads: thinBnd.maxX.map(ni => ({ nodeIndex: ni, forceN: [0, 0, -100 / thinBnd.maxX.length] })),
+    tolerance: 1e-10,
+  });
+  assert.equal(thinRes.converged, true);
+  // Analytical EB: I = 10*10^3/12 = 833.333, delta = 100*1e6/(3*68900*833.333) = 0.58055 mm, sigma_root = 60 MPa
+  const avgTipZ = thinBnd.maxX.reduce((s, ni) => s + thinRes.displacementsMM[ni * 3 + 2], 0) / thinBnd.maxX.length;
+  assert.ok(Math.abs(Math.abs(avgTipZ) - 0.58055) / 0.58055 < 0.03, `1-layer C3D8I tipZ=${avgTipZ}`);
+  assert.ok(Math.abs(thinRes.maxVonMisesMPa - 60.0) / 60.0 < 0.05, `1-layer C3D8I root stress=${thinRes.maxVonMisesMPa}`);
+});
+
+test('#5459 cylindrical Pin BC allows free circumferential rotation (rank 5/6 alone, zero pin torque, hinge vs clamp deflection, sliding journal & tilted axis)', () => {
+  // Build a plate 100 x 30 x 10 mm with a central Ø10 mm through-hole along Z at (50, 15)
+  const holeSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 30] },
+      { id: 'box', kind: 'extrude', sketch: 'sk', height: 10 },
+      { id: 'sk_h', kind: 'sketch', profile: 'circle', center: [50, 15], radius: 5 },
+      { id: 'cyl', kind: 'extrude', sketch: 'sk_h', height: 10 },
+      { id: 'part', kind: 'difference', target: 'box', tool: 'cyl' },
+    ],
+  });
+  const holeBrep = outputOf(holeSnap, 'part').brep;
+  const vox = voxelizeBrepToHexFeaMesh(holeBrep, 5.0);
+  const tolR = Math.max(vox.voxelSizeMM[0], vox.voxelSizeMM[1]) * 0.75;
+  const holeNodes = selectFeaNodesOnCylinder(vox.mesh, [50, 15, 0], [0, 0, 1], 5, tolR);
+  assert.ok(holeNodes.length >= 20, `expected >= 20 cylindrical bore nodes, got ${holeNodes.length}`);
+
+  // 1. Single cylindrical Pin BC alone leaves rotation about Z unconstrained -> MUST refuse with rank 5/6!
+  const tipNodes = selectFeaNodesOnPlane(vox.mesh, [100, 15, 5], [1, 0, 0], 0.4);
+  assert.throws(
+    () => solveStructuralFea3D({
+      mesh: vox.mesh,
+      material: 'aluminum-6061',
+      constraints: [],
+      pinConstraints: [{ nodeIndices: holeNodes, axisOriginMM: [50, 15, 0], axisDirection: [0, 0, 1], fixAxial: true }],
+      loads: distributeConsistentSurfaceLoad(vox.mesh, tipNodes, [0, 100, 0]),
+    }),
+    /rigid-body support.*rank 5\/6/,
+  );
+
+  // 2. Pin at central hole + Y-roller at X=0 (prevents rigid spin, zero moment clamp) under in-plane +Y tip load at X=100:
+  // Compare Fixed hole vs Pin hole: Pin unlocks tangential rotation around Z!
+  const leftEndNodes = selectFeaNodesOnPlane(vox.mesh, [0, 15, 5], [-1, 0, 0], 0.4);
+  const yRollerAtLeft = leftEndNodes.map(nodeIndex => ({ nodeIndex, fixX: false, fixY: true, fixZ: false }));
+  const yLoads = distributeConsistentSurfaceLoad(vox.mesh, tipNodes, [0, 500, 0]);
+
+  const fixedRes = solveStructuralFea3D({
+    mesh: vox.mesh,
+    material: 'aluminum-6061',
+    formulation: 'incompatible',
+    constraints: [...yRollerAtLeft, ...holeNodes.map(nodeIndex => ({ nodeIndex }))],
+    loads: yLoads,
+    tolerance: 1e-9,
+  });
+  const pinRes = solveStructuralFea3D({
+    mesh: vox.mesh,
+    material: 'aluminum-6061',
+    formulation: 'incompatible',
+    constraints: yRollerAtLeft,
+    pinConstraints: [{ nodeIndices: holeNodes, axisOriginMM: [50, 15, 0], axisDirection: [0, 0, 1], fixAxial: true }],
+    loads: yLoads,
+    tolerance: 1e-9,
+  });
+  assert.equal(fixedRes.converged, true);
+  assert.equal(pinRes.converged, true);
+  // Pin locks 2 DOFs per hole node (radial + axial) instead of 3 (X, Y, Z) -> exactly holeNodes.length fewer constrained DOFs!
+  assert.equal(fixedRes.constrainedDofCount - pinRes.constrainedDofCount, holeNodes.length);
+  // Pin rotates freely about Z -> strictly larger tip deflection than rigidly clamped hole!
+  assert.ok(
+    pinRes.maxDisplacementMM > fixedRes.maxDisplacementMM * 1.05,
+    `Pin must allow hinge rotation (pinDisp=${pinRes.maxDisplacementMM.toFixed(4)} vs fixedDisp=${fixedRes.maxDisplacementMM.toFixed(4)})`,
+  );
+  // Verify exact u_r = 0, u_z = 0, and nonzero u_theta on every bore node!
+  let maxRadialErr = 0;
+  let maxAxialErr = 0;
+  let maxTangentialDisp = 0;
+  for (const ni of holeNodes) {
+    const rx = vox.mesh.nodes[ni * 3] - 50;
+    const ry = vox.mesh.nodes[ni * 3 + 1] - 15;
+    const rLen = Math.hypot(rx, ry);
+    const erx = rx / rLen, ery = ry / rLen;
+    const etx = -ery, ety = erx;
+    const ux = pinRes.displacementsMM[ni * 3];
+    const uy = pinRes.displacementsMM[ni * 3 + 1];
+    const uz = pinRes.displacementsMM[ni * 3 + 2];
+    maxRadialErr = Math.max(maxRadialErr, Math.abs(ux * erx + uy * ery));
+    maxAxialErr = Math.max(maxAxialErr, Math.abs(uz));
+    maxTangentialDisp = Math.max(maxTangentialDisp, Math.abs(ux * etx + uy * ety));
+  }
+  assert.ok(maxRadialErr < 1e-10, `radial displacement must be 0, got ${maxRadialErr}`);
+  assert.ok(maxAxialErr < 1e-10, `axial displacement must be 0, got ${maxAxialErr}`);
+  assert.ok(maxTangentialDisp > 1e-4, `tangential displacement must be nonzero (pin rotation), got ${maxTangentialDisp}`);
+  // Global force equilibrium holds to tight tolerance
+  assert.ok(Math.abs(pinRes.totalReactionForceN[1] + 500) < 1e-2, `reaction Y=${pinRes.totalReactionForceN[1]}`);
+
+  // 3. Sliding journal pin (fixAxial: false) unlocks axial Z translation as well (1 DOF locked per bore node)
+  const fixedEnd = leftEndNodes.map(nodeIndex => ({ nodeIndex }));
+  const slidingPinRes = solveStructuralFea3D({
+    mesh: vox.mesh,
+    material: 'aluminum-6061',
+    formulation: 'incompatible',
+    constraints: fixedEnd,
+    pinConstraints: [{ nodeIndices: holeNodes, axisOriginMM: [50, 15, 0], axisDirection: [0, 0, 1], fixAxial: false }],
+    loads: distributeConsistentSurfaceLoad(vox.mesh, tipNodes, [0, 0, -500]),
+    tolerance: 1e-9,
+  });
+  assert.equal(slidingPinRes.converged, true);
+  assert.equal(slidingPinRes.constrainedDofCount, fixedEnd.length * 3 + holeNodes.length);
+  let maxSlidingAxialZ = 0;
+  for (const ni of holeNodes) {
+    maxSlidingAxialZ = Math.max(maxSlidingAxialZ, Math.abs(slidingPinRes.displacementsMM[ni * 3 + 2]));
+  }
+  assert.ok(maxSlidingAxialZ > 1e-3, `sliding journal pin (fixAxial: false) must allow axial Z slip, got ${maxSlidingAxialZ}`);
+
+  // 4. Tilted off-origin cylinder axis + combined Cartesian+Pin merge + on-axis node guard
+  const { mesh: cubeMesh, boundaryNodes: cubeBnd } = generateHexBoxFeaMesh([[0, 0, 0], [10, 10, 10]], [2, 2, 2]);
+  const tiltedAxis = [-0.8, 0, 0.6];
+  const tiltedOrigin = [5, 5, 5];
+  // Node at [5, 5, 5] sits directly on the axis (exercises rLen <= 1e-9 branch)
+  let centerNode = -1;
+  for (let i = 0; i < cubeMesh.nodeCount; i++) {
+    if (cubeMesh.nodes[i * 3] === 5 && cubeMesh.nodes[i * 3 + 1] === 5 && cubeMesh.nodes[i * 3 + 2] === 5) {
+      centerNode = i;
+      break;
+    }
+  }
+  assert.ok(centerNode >= 0);
+  const tiltedRes = solveStructuralFea3D({
+    mesh: cubeMesh,
+    material: 'steel-a36',
+    constraints: [
+      ...cubeBnd.minX.map(nodeIndex => ({ nodeIndex })),
+      // Combine Cartesian fixY with a pin constraint on the same node
+      { nodeIndex: cubeBnd.maxX[0], fixX: false, fixY: true, fixZ: false },
+    ],
+    pinConstraints: [{
+      nodeIndices: [centerNode, cubeBnd.maxX[0], cubeBnd.maxX[1]],
+      axisOriginMM: tiltedOrigin,
+      axisDirection: tiltedAxis,
+      fixAxial: true,
+    }],
+    loads: [{ nodeIndex: cubeBnd.maxX[cubeBnd.maxX.length - 1], forceN: [0, 0, -200] }],
+  });
+  assert.equal(tiltedRes.converged, true);
+  // Node on the tilted axis with fixAxial: true has all 3 DOFs locked (u = 0)
+  assert.ok(
+    Math.hypot(
+      tiltedRes.displacementsMM[centerNode * 3],
+      tiltedRes.displacementsMM[centerNode * 3 + 1],
+      tiltedRes.displacementsMM[centerNode * 3 + 2],
+    ) < 1e-12,
+  );
+  // Global reaction equilibrium
+  assert.ok(Math.abs(tiltedRes.totalReactionForceN[2] - 200) < 1e-3);
+
+  // 5. Strict non-finite / invalid input refusal guards (Pillar 3)
+  assert.throws(() => selectFeaNodesOnCylinder(vox.mesh, [NaN, 0, 0], [0, 0, 1], 5), RangeError);
+  assert.throws(() => selectFeaNodesOnCylinder(vox.mesh, [0, 0, 0], [0, 0, 0], 5), RangeError);
+  assert.throws(() => selectFeaNodesOnCylinder(vox.mesh, [0, 0, 0], [0, 0, 1], 0), RangeError);
+  assert.throws(() => selectFeaNodesOnCylinder(vox.mesh, [0, 0, 0], [0, 0, 1], 5, -1), RangeError);
+  assert.throws(() => voxelizeBrepToHexFeaMesh(holeBrep, 5, { minAxisDivisions: 0 }), RangeError);
+  assert.throws(() => voxelizeBrepToHexFeaMesh(holeBrep, 5, { minHoleDivisions: NaN }), RangeError);
+  assert.throws(() => voxelizeBrepToHexFeaMesh(holeBrep, 5, { maxAutoRefinedCells: 0 }), RangeError);
+  assert.throws(
+    () => solveStructuralFea3D({
+      mesh: cubeMesh,
+      material: 'steel-a36',
+      constraints: cubeBnd.minX.map(nodeIndex => ({ nodeIndex })),
+      pinConstraints: [{ nodeIndices: [0], axisOriginMM: [0, 0, 0], axisDirection: [0, 0, 0] }],
+    }),
+    RangeError,
+  );
 });
