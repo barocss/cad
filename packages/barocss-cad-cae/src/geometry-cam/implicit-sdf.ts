@@ -316,19 +316,34 @@ export function sdfMirror(sdf: Sdf3D, axis: 'x' | 'y' | 'z'): Sdf3D {
 }
 
 /**
- * Repeats an SDF radially `count` times around the Z axis via exact polar sector folding.
+ * Repeats an SDF radially `count` times around the Z axis via exact cyclic union:
+ *   min_{k = 0 .. n-1} sdf(R_{-2*pi*k/n}(x, y), z)
+ * Preserves exact signed distance for arbitrary asymmetric, off-+X, or sector-straddling features.
  */
 export function sdfRadialArray(sdf: Sdf3D, count: number): Sdf3D {
+  if (!Number.isFinite(count) || Math.floor(count) < 1) {
+    throw new RangeError('sdfRadialArray requires finite count >= 1.');
+  }
   const n = Math.floor(count);
-  if (n < 1) throw new Error('sdfRadialArray requires count >= 1.');
   if (n === 1) return sdf;
-  const sector = (2 * Math.PI) / n;
+  const cosTable = new Float64Array(n);
+  const sinTable = new Float64Array(n);
+  const step = (2 * Math.PI) / n;
+  for (let k = 0; k < n; k++) {
+    const theta = k * step;
+    cosTable[k] = Math.cos(theta);
+    sinTable[k] = Math.sin(theta);
+  }
   return (x, y, z) => {
-    const r = Math.hypot(x, y);
-    const theta = Math.atan2(y, x);
-    const k = Math.round(theta / sector);
-    const localAngle = theta - k * sector;
-    return sdf(r * Math.cos(localAngle), r * Math.sin(localAngle), z);
+    let minDist = sdf(x, y, z);
+    for (let k = 1; k < n; k++) {
+      const c = cosTable[k];
+      const s = sinTable[k];
+      // Rotate query point by -theta_k around Z (inverse of rotating solid by +theta_k)
+      const d = sdf(c * x + s * y, -s * x + c * y, z);
+      if (d < minDist) minDist = d;
+    }
+    return minDist;
   };
 }
 

@@ -138,4 +138,38 @@ describe('Wave 13 Item 3 (#2327) — 3D Implicit CSG & Smooth-Blend SDF Field En
       `shell vol=${shellMesh.signedVolume} vs ${analyticShellVol}`,
     );
   });
+
+  it('evaluates full cyclic union in sdfRadialArray for off-+X and sector-straddling features (#5232)', () => {
+    // Sphere placed on +Y (theta = pi/2, completely outside [-pi/3, +pi/3]) with count = 3
+    const radial3 = sdfRadialArray(sdfSphere(8, [0, 24, 0]), 3);
+    const centers = [
+      [0, 24, 0],
+      [-12 * Math.sqrt(3), -12, 0],
+      [12 * Math.sqrt(3), -12, 0],
+    ];
+    for (const [cx, cy, cz] of centers) {
+      assert.ok(Math.abs(radial3(cx, cy, cz) + 8) < 1e-10, `expected -8 at center [${cx}, ${cy}, ${cz}]`);
+    }
+    // Origin is distance 24 - 8 = 16 outside all 3 spheres
+    assert.ok(Math.abs(radial3(0, 0, 0) - 16) < 1e-10);
+
+    // Extracted mesh must recover all 3 spheres with analytical volume 3 * (4/3)*pi*8^3 = 6433.98 mm^3
+    const mesh = extractImplicitSdfMesh(radial3, {
+      bounds: { min: [-34, -34, -10], max: [34, 34, 10] },
+      cellSize: 2.0,
+    });
+    const analyticVol = 3 * (4 / 3) * Math.PI * 8 ** 3;
+    assert.equal(mesh.isWatertight, true);
+    assert.ok(mesh.triangleCount > 500);
+    assert.ok(
+      Math.abs(mesh.signedVolume - analyticVol) / analyticVol < 0.05,
+      `radial3 vol=${mesh.signedVolume.toFixed(2)} vs ${analyticVol.toFixed(2)}`,
+    );
+
+    // Feature straddling the sector boundary theta = pi/3 with count = 3 must not be sliced
+    const ang = Math.PI / 3;
+    const straddle = sdfRadialArray(sdfSphere(6, [15 * Math.cos(ang), 15 * Math.sin(ang), 0]), 3);
+    assert.ok(Math.abs(straddle(15 * Math.cos(ang), 15 * Math.sin(ang), 0) + 6) < 1e-10);
+    assert.ok(Math.abs(straddle(-15, 0, 0) + 6) < 1e-10); // rotated by +2*pi/3 -> pi
+  });
 });

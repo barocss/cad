@@ -3,6 +3,8 @@
 //
 // Benchmarks CATIA / ANSYS / Megson "Aircraft Structures for Engineering Students" Ch. 18 & Ch. 20.
 
+import { assertFinite, assertPositive } from '../internal/validation.js';
+
 export type ThinWallPoint2D = readonly [number, number];
 
 export interface SingleCellBredtSpec {
@@ -86,12 +88,13 @@ export function analyzeSingleCellBredtTorsion(
   spec: SingleCellBredtSpec,
 ): SingleCellBredtResult {
   const n = spec.vertices.length;
-  if (n < 3) throw new Error('SingleCellBredtSpec requires at least 3 polygon vertices.');
-  if (!Number.isFinite(spec.shearModulusMPa) || !(spec.shearModulusMPa > 0)) {
-    throw new Error('shearModulusMPa must be positive.');
-  }
-  if (!Number.isFinite(spec.torqueNmm)) {
-    throw new Error('torqueNmm must be finite.');
+  if (n < 3) throw new RangeError('SingleCellBredtSpec requires at least 3 polygon vertices.');
+  assertPositive(spec.shearModulusMPa, 'shearModulusMPa');
+  assertFinite(spec.torqueNmm, 'torqueNmm');
+  if (spec.lengthMM !== undefined) assertPositive(spec.lengthMM, 'lengthMM');
+  if (spec.shearYieldMPa !== undefined) assertPositive(spec.shearYieldMPa, 'shearYieldMPa');
+  if (spec.wallThicknessesMM !== undefined && spec.wallThicknessesMM.length !== n) {
+    throw new RangeError('wallThicknessesMM length must match vertices length.');
   }
 
   let area2 = 0;
@@ -274,42 +277,81 @@ export function analyzeMultiCellBredtTorsion(
 ): MultiCellBredtResult {
   const N = spec.cells.length;
   if (N < 1 || spec.walls.length < 1) {
-    throw new Error('MultiCellBredtSpec requires at least 1 cell and 1 wall.');
+    throw new RangeError('MultiCellBredtSpec requires at least 1 cell and 1 wall.');
   }
-  if (!(spec.shearModulusMPa > 0)) {
-    throw new Error('shearModulusMPa must be positive.');
-  }
+  assertPositive(spec.shearModulusMPa, 'shearModulusMPa');
+  assertFinite(spec.torqueNmm, 'torqueNmm');
+  if (spec.lengthMM !== undefined) assertPositive(spec.lengthMM, 'lengthMM');
+  if (spec.shearYieldMPa !== undefined) assertPositive(spec.shearYieldMPa, 'shearYieldMPa');
   for (const c of spec.cells) {
-    if (!(c.enclosedAreaMM2 > 0)) throw new Error(`Cell ${c.id} requires positive enclosedAreaMM2.`);
+    assertPositive(c.enclosedAreaMM2, `cell[${c.id}].enclosedAreaMM2`);
   }
 
   // Unknowns: [q_0, ..., q_{N-1}, G*theta']
   const dim = N + 1;
   const A: number[][] = Array.from({ length: dim }, () => new Array<number>(dim).fill(0));
   const rhs: number[] = new Array<number>(dim).fill(0);
+  const cellAdj: Set<number>[] = Array.from({ length: N }, () => new Set<number>());
+  let exteriorWallCount = 0;
 
   for (const w of spec.walls) {
-    if (!(w.lengthMM > 0) || !(w.thicknessMM > 0)) {
-      throw new Error(`Wall ${w.id} requires positive lengthMM and thicknessMM.`);
-    }
+    assertPositive(w.lengthMM, `wall[${w.id}].lengthMM`);
+    assertPositive(w.thicknessMM, `wall[${w.id}].thicknessMM`);
     const sOverT = w.lengthMM / w.thicknessMM;
     const i = w.leftCellIndex;
-    if (i < 0 || i >= N) throw new Error(`Wall ${w.id} has out-of-range leftCellIndex.`);
+    if (!Number.isInteger(i) || i < 0 || i >= N) {
+      throw new RangeError(`Wall ${w.id} has invalid leftCellIndex (${String(i)}).`);
+    }
     A[i][i] += sOverT / (2 * spec.cells[i].enclosedAreaMM2);
 
     if (w.rightCellIndex !== undefined) {
       const j = w.rightCellIndex;
-      if (j < 0 || j >= N || j === i) {
-        throw new Error(`Wall ${w.id} has invalid rightCellIndex.`);
+      if (!Number.isInteger(j) || j < 0 || j >= N || j === i) {
+        throw new RangeError(`Wall ${w.id} has invalid rightCellIndex (${String(j)}).`);
       }
       A[i][j] -= sOverT / (2 * spec.cells[i].enclosedAreaMM2);
       A[j][j] += sOverT / (2 * spec.cells[j].enclosedAreaMM2);
       A[j][i] -= sOverT / (2 * spec.cells[j].enclosedAreaMM2);
+      cellAdj[i].add(j);
+      cellAdj[j].add(i);
+    } else {
+      exteriorWallCount += 1;
     }
   }
 
-  if (!Number.isFinite(spec.torqueNmm)) {
-    throw new Error('torqueNmm must be a finite number.');
+  // Reject unreferenced / wall-less ghost cells (A[k][k] === 0 forces G*theta' = 0 across the entire section)
+  for (let k = 0; k < N; k++) {
+    if (!(A[k][k] > 0)) {
+      throw new RangeError(
+        `Cell ${spec.cells[k].id} (index ${k}) has no incident walls; every cell must have closed-wall perimeter.`,
+      );
+    }
+  }
+  if (exteriorWallCount === 0) {
+    throw new RangeError('MultiCellBredtSpec requires at least one exterior boundary wall.');
+  }
+
+  // Reject disconnected multi-component cell graphs when N > 1
+  if (N > 1) {
+    const visited = new Uint8Array(N);
+    const queue: number[] = [0];
+    visited[0] = 1;
+    let visitedCount = 1;
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const nb of cellAdj[cur]) {
+        if (!visited[nb]) {
+          visited[nb] = 1;
+          visitedCount += 1;
+          queue.push(nb);
+        }
+      }
+    }
+    if (visitedCount !== N) {
+      throw new RangeError(
+        `MultiCellBredtSpec cell graph is disconnected (${visitedCount} of ${N} cells reachable from cell 0).`,
+      );
+    }
   }
 
   for (let k = 0; k < N; k++) {
@@ -418,12 +460,15 @@ export function analyzeOpenSectionShearCenter(
 ): OpenThinSectionResult {
   const T = spec.torqueNmm;
   const G = spec.shearModulusMPa;
+  if (T !== undefined) assertFinite(T, 'torqueNmm');
+  if (G !== undefined) assertPositive(G, 'shearModulusMPa');
 
   if (spec.kind === 'c-channel') {
     const { webHeightMM: h, flangeWidthMM: b, webThicknessMM: tw, flangeThicknessMM: tf } = spec;
-    if (!(h > 0) || !(b > 0) || !(tw > 0) || !(tf > 0)) {
-      throw new Error('C-channel requires strictly positive web/flange dimensions and thicknesses.');
-    }
+    assertPositive(h, 'webHeightMM');
+    assertPositive(b, 'flangeWidthMM');
+    assertPositive(tw, 'webThicknessMM');
+    assertPositive(tf, 'flangeThicknessMM');
     const e = (3 * b * b * tf) / (6 * b * tf + h * tw);
     const jOpen = (h * Math.pow(tw, 3) + 2 * b * Math.pow(tf, 3)) / 3;
     const tMax = Math.max(tw, tf);
@@ -432,13 +477,15 @@ export function analyzeOpenSectionShearCenter(
       shearCenterOffsetMM: e,
       openTorsionalConstantJMM4: jOpen,
       maxShearStressMPa: T !== undefined ? (Math.abs(T) * tMax) / jOpen : undefined,
-      twistRateRadPerMM: T !== undefined && G && G > 0 ? T / (G * jOpen) : undefined,
+      twistRateRadPerMM: T !== undefined && G !== undefined ? T / (G * jOpen) : undefined,
     };
   }
 
   const { meanRadiusMM: R, wallThicknessMM: t } = spec;
-  if (!(R > 0) || !(t > 0 && t < R)) {
-    throw new Error('Slit circle requires positive meanRadiusMM and 0 < wallThicknessMM < meanRadiusMM.');
+  assertPositive(R, 'meanRadiusMM');
+  assertPositive(t, 'wallThicknessMM');
+  if (t >= R) {
+    throw new RangeError('Slit circle requires 0 < wallThicknessMM < meanRadiusMM.');
   }
   const e = 2 * R;
   const jOpen = (2 * Math.PI * R * Math.pow(t, 3)) / 3;
@@ -450,6 +497,6 @@ export function analyzeOpenSectionShearCenter(
     closedReferenceJMM4: jClosed,
     closedToOpenStiffnessRatio: jClosed / jOpen, // exact 3 * (R / t)^2
     maxShearStressMPa: T !== undefined ? (Math.abs(T) * t) / jOpen : undefined,
-    twistRateRadPerMM: T !== undefined && G && G > 0 ? T / (G * jOpen) : undefined,
+    twistRateRadPerMM: T !== undefined && G !== undefined ? T / (G * jOpen) : undefined,
   };
 }

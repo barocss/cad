@@ -125,18 +125,33 @@ function solvePolarizationTmm(
     const nj = layer.refractiveIndex;
     const sinThetaJ = n0Sin0 / nj;
     if (Math.abs(sinThetaJ) >= 1.0) {
-      // Evanescent layer handling (frustrated TIR)
-      const kappa = Math.sqrt(sinThetaJ * sinThetaJ - 1);
-      const alpha = (2 * Math.PI * nj * layer.thicknessNm * kappa) / wavelengthNm;
-      const ch = Math.cosh(alpha);
-      const sh = Math.sinh(alpha);
-      // eta_j = i * nj * kappa (TE) or -i * nj / kappa (TM) -> real off-diagonal terms
-      const qTE = nj * kappa;
-      const qVal = pol === 'TE' ? qTE : -nj / kappa;
-      const l00: Complex = { re: ch, im: 0 };
-      const l01: Complex = { re: sh / qVal, im: 0 };
-      const l10: Complex = { re: qVal * sh, im: 0 };
-      const l11: Complex = { re: ch, im: 0 };
+      // Evanescent layer handling (frustrated TIR):
+      // delta_j = i * alpha => i * sin(delta_j) = -sinh(alpha), eta_j = i * qVal
+      // => L_01 = i * sin(delta_j) / eta_j = +i * (sinh(alpha) / qVal)
+      // => L_10 = i * eta_j * sin(delta_j) = -i * (qVal * sinh(alpha))
+      // Preserves exact unitarity det(L) = cosh^2(alpha) - sinh^2(alpha) = 1.
+      const kappa = Math.sqrt(Math.max(0, sinThetaJ * sinThetaJ - 1));
+      let l00: Complex;
+      let l01: Complex;
+      let l10: Complex;
+      let l11: Complex;
+      if (kappa < 1e-12) {
+        // Exact grazing/critical-angle limit (kappa -> 0)
+        const phaseScale = (2 * Math.PI * layer.thicknessNm) / wavelengthNm;
+        l00 = { re: 1, im: 0 };
+        l01 = pol === 'TE' ? { re: 0, im: phaseScale } : { re: 0, im: 0 };
+        l10 = pol === 'TE' ? { re: 0, im: 0 } : { re: 0, im: -nj * nj * phaseScale };
+        l11 = { re: 1, im: 0 };
+      } else {
+        const alpha = Math.min(150, (2 * Math.PI * nj * layer.thicknessNm * kappa) / wavelengthNm);
+        const ch = Math.cosh(alpha);
+        const sh = Math.sinh(alpha);
+        const qVal = pol === 'TE' ? nj * kappa : -nj / kappa;
+        l00 = { re: ch, im: 0 };
+        l01 = { re: 0, im: sh / qVal };
+        l10 = { re: 0, im: -qVal * sh };
+        l11 = { re: ch, im: 0 };
+      }
       const n00 = cAdd(cMul(m00, l00), cMul(m01, l10));
       const n01 = cAdd(cMul(m00, l01), cMul(m01, l11));
       const n10 = cAdd(cMul(m10, l00), cMul(m11, l10));

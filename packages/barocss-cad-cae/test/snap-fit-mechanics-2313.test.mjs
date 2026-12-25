@@ -101,3 +101,58 @@ test('Annular Polymer Snap-Fit: exact hoop strain & ductile PP vs brittle PA66-G
   assert.ok(ppCap.retentionPullOffForceN > ppCap.matingInsertionForceN);
   assert.ok(gf30Cap.matingInsertionForceN > ppCap.matingInsertionForceN * 3.0);
 });
+
+test('#5231: cantilever snap-fit enforces root Kt localStrainSafetyFactor and rejects invalid angles / self-locks at 90 deg', () => {
+  // Sharp root fillet (r = 0.05*h0 -> Kt ~= 2.91) causes root yield failure even when nominal strain passes
+  const sharpRoot = analyzeCantileverSnapFit({
+    lengthMM: 20,
+    baseThicknessMM: 2.0,
+    baseWidthMM: 8.0,
+    undercutMM: 2.6,
+    leadInAngleDeg: 30,
+    returnAngleDeg: 60,
+    rootFilletRadiusMM: 0.1,
+    material: 'abs',
+    includeWallFlexibilityQ: false,
+  });
+  assert.ok(sharpRoot.strainSafetyFactor >= 1.0, `expected nominal SF >= 1, got ${sharpRoot.strainSafetyFactor}`);
+  assert.ok(sharpRoot.localStrainSafetyFactor < 1.0, `expected local SF < 1, got ${sharpRoot.localStrainSafetyFactor}`);
+  assert.equal(sharpRoot.passesStrainCheck, false);
+
+  // 90 deg vertical lead-in wall or self-locking angle (1 - mu * tan(alpha) <= 0) => Infinity insertion force
+  const wall90 = analyzeCantileverSnapFit({
+    lengthMM: 20,
+    baseThicknessMM: 2.0,
+    baseWidthMM: 8.0,
+    undercutMM: 1.0,
+    leadInAngleDeg: 90,
+    material: 'abs',
+  });
+  assert.equal(wall90.matingInsertionForceN, Infinity);
+
+  const selfLockLeadIn = analyzeCantileverSnapFit({
+    lengthMM: 20,
+    baseThicknessMM: 2.0,
+    baseWidthMM: 8.0,
+    undercutMM: 1.0,
+    leadInAngleDeg: 75, // mu = 0.35, 0.35 * tan(75 deg) = 1.306 > 1 => self-locking
+    material: 'abs',
+  });
+  assert.equal(selfLockLeadIn.matingInsertionForceN, Infinity);
+
+  // Reject unphysical leadInAngleDeg <= 0 or > 90, returnAngleDeg <= 0 or > 90, negative frictionMu, negative rootFilletRadiusMM
+  const baseSpec = {
+    lengthMM: 20,
+    baseThicknessMM: 2.0,
+    baseWidthMM: 8.0,
+    undercutMM: 1.0,
+    leadInAngleDeg: 30,
+    material: /** @type {const} */ ('abs'),
+  };
+  for (const badAngle of [0, -15, 95, 180]) {
+    assert.throws(() => analyzeCantileverSnapFit({ ...baseSpec, leadInAngleDeg: badAngle }), RangeError);
+    assert.throws(() => analyzeCantileverSnapFit({ ...baseSpec, returnAngleDeg: badAngle }), RangeError);
+  }
+  assert.throws(() => analyzeCantileverSnapFit({ ...baseSpec, frictionMu: -0.1 }), RangeError);
+  assert.throws(() => analyzeCantileverSnapFit({ ...baseSpec, rootFilletRadiusMM: -0.5 }), RangeError);
+});

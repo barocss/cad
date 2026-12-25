@@ -1,3 +1,5 @@
+import { assertNonNegative, assertPositive } from '../internal/validation.js';
+
 /**
  * Paraxial ABCD Ray-Transfer Multi-Element Optical Lens System Analyzer.
  *
@@ -90,26 +92,27 @@ export function computeSystemAbcdMatrix(
   objectIndex = 1.0,
 ): AbcdMatrix2x2 {
   if (surfaces.length === 0) {
-    throw new Error('At least one optical surface is required.');
+    throw new RangeError('At least one optical surface is required.');
   }
-  if (objectIndex <= 0) {
-    throw new Error('objectIndex must be positive.');
-  }
+  assertPositive(objectIndex, 'objectIndex');
 
   let mat: [number, number, number, number] = [1, 0, 0, 1];
   let nPrev = objectIndex;
 
   for (let i = 0; i < surfaces.length; i++) {
     const surf = surfaces[i];
-    if (surf.indexAfter <= 0 || surf.thicknessToNextMm < 0) {
-      throw new Error(`Invalid indexAfter or negative thickness at surface ${i}.`);
+    assertPositive(surf.indexAfter, `surfaces[${i}].indexAfter`);
+    assertNonNegative(surf.thicknessToNextMm, `surfaces[${i}].thicknessToNextMm`);
+    if (surf.radiusMm !== null && (typeof surf.radiusMm !== 'number' || Number.isNaN(surf.radiusMm))) {
+      throw new RangeError(`surfaces[${i}].radiusMm must be a number, null, or +/-Infinity (got ${String(surf.radiusMm)})`);
     }
     const isFlat =
       surf.radiusMm === null ||
-      !Number.isFinite(surf.radiusMm) ||
+      surf.radiusMm === Infinity ||
+      surf.radiusMm === -Infinity ||
       Math.abs(surf.radiusMm) > 1e12;
     if (!isFlat && Math.abs(surf.radiusMm!) < 1e-9) {
-      throw new Error(`Surface ${i} radiusMm cannot be zero.`);
+      throw new RangeError(`Surface ${i} radiusMm cannot be zero.`);
     }
 
     const cRef = isFlat
@@ -153,9 +156,8 @@ export function analyzeOpticalLensAbcd(
 ): OpticalLensAbcdResult {
   const objectIndex = input.objectIndex ?? 1.0;
   const entrancePupilDiameterMm = input.entrancePupilDiameterMm ?? 25;
-  if (entrancePupilDiameterMm <= 0) {
-    throw new Error('entrancePupilDiameterMm must be positive.');
-  }
+  assertPositive(objectIndex, 'objectIndex');
+  assertPositive(entrancePupilDiameterMm, 'entrancePupilDiameterMm');
 
   const systemMatrix = computeSystemAbcdMatrix(input.surfaces, objectIndex);
   const { a, b, c, d, determinant } = systemMatrix;
@@ -206,9 +208,7 @@ export function analyzeOpticalLensAbcd(
   let imageDistanceFromLastVertexMm: number | null = null;
   let lateralMagnification: number | null = null;
   if (input.objectDistanceMm !== undefined) {
-    if (input.objectDistanceMm <= 0) {
-      throw new Error('objectDistanceMm must be positive.');
-    }
+    assertPositive(input.objectDistanceMm, 'objectDistanceMm');
     const so = input.objectDistanceMm;
     const denom = c * so + d;
     if (Math.abs(denom) > 1e-12) {

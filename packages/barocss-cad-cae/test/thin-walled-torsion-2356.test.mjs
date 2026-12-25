@@ -119,4 +119,87 @@ describe('Wave 17 Item 2 (#2356) — Thin-Walled Multi-Cell Bredt-Batho Torsion 
       Error,
     );
   });
+
+  it('rejects wall-less ghost cells, disconnected cell graphs, non-integer indices, and NaN scalars (#5231)', () => {
+    // 1. Wall-less ghost cell (cell 1 has zero incident walls)
+    assert.throws(
+      () =>
+        analyzeMultiCellBredtTorsion({
+          cells: [
+            { id: 'real', enclosedAreaMM2: 2500 },
+            { id: 'ghost', enclosedAreaMM2: 2500 },
+          ],
+          walls: [{ id: 'outer-0', lengthMM: 200, thicknessMM: 2, leftCellIndex: 0 }],
+          torqueNmm: 1e6,
+          shearModulusMPa: 27000,
+        }),
+      RangeError,
+    );
+
+    // 2. Disconnected multi-component cell graph (no shared wall connecting cell 0 and cell 1)
+    assert.throws(
+      () =>
+        analyzeMultiCellBredtTorsion({
+          cells: [
+            { id: 'left', enclosedAreaMM2: 2500 },
+            { id: 'right', enclosedAreaMM2: 2500 },
+          ],
+          walls: [
+            { id: 'left-outer', lengthMM: 200, thicknessMM: 2, leftCellIndex: 0 },
+            { id: 'right-outer', lengthMM: 200, thicknessMM: 2, leftCellIndex: 1 },
+          ],
+          torqueNmm: 1e6,
+          shearModulusMPa: 27000,
+        }),
+      RangeError,
+    );
+
+    // 3. Non-integer cell index
+    assert.throws(
+      () =>
+        analyzeMultiCellBredtTorsion({
+          cells: [{ id: 'c0', enclosedAreaMM2: 2500 }],
+          walls: [{ id: 'w0', lengthMM: 200, thicknessMM: 2, leftCellIndex: 0.5 }],
+          torqueNmm: 1e6,
+          shearModulusMPa: 27000,
+        }),
+      RangeError,
+    );
+
+    // 4. NaN scalar inputs across single-cell, multi-cell, and open-section solvers
+    const validSingle = {
+      vertices: /** @type {const} */ ([[0, 0], [100, 0], [100, 50], [0, 50]]),
+      uniformThicknessMM: 2,
+      torqueNmm: 1e6,
+      shearModulusMPa: 27000,
+    };
+    assert.throws(() => analyzeSingleCellBredtTorsion({ ...validSingle, torqueNmm: Number.NaN }), RangeError);
+    assert.throws(() => analyzeSingleCellBredtTorsion({ ...validSingle, lengthMM: Number.NaN }), RangeError);
+    assert.throws(() => analyzeSingleCellBredtTorsion({ ...validSingle, shearYieldMPa: Number.NaN }), RangeError);
+
+    assert.throws(
+      () =>
+        analyzeOpenSectionShearCenter({
+          kind: 'c-channel',
+          webHeightMM: 100,
+          flangeWidthMM: 50,
+          webThicknessMM: 4,
+          flangeThicknessMM: 4,
+          torqueNmm: Number.NaN,
+          shearModulusMPa: 79000,
+        }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        analyzeOpenSectionShearCenter({
+          kind: 'slit-circle',
+          meanRadiusMM: 40,
+          wallThicknessMM: 2,
+          torqueNmm: 50000,
+          shearModulusMPa: Number.NaN,
+        }),
+      RangeError,
+    );
+  });
 });

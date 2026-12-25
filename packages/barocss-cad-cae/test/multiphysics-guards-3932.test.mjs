@@ -11,7 +11,9 @@ import {
   analyzeHoistDrumCapacity,
   analyzeIso6358PneumaticFlow,
   analyzeMosfetSwitchingThermal,
+  analyzeOpticalLensAbcd,
   analyzeOrificePlateIso5167,
+  analyzePlateHeatExchanger,
   analyzePneumaticTankBlowdown,
   analyzeQuarterWaveStub,
   analyzeSteelWebCripplingAisc,
@@ -22,8 +24,11 @@ import {
   beamSectionHollowTube,
   clipElementsByStoreyElevation,
   computePrandtlMeyerAngleDeg,
+  computeReaderHarrisGallagherC,
+  computeSystemAbcdMatrix,
   detectBimMepClashes,
   evaluateThetaBetaM,
+  evaluateThinFilmStack,
   generateNaca4Airfoil,
   shoreAToElastomerModuli,
   sizeControlValveGas,
@@ -406,4 +411,217 @@ test('#5294: multiphysics domain guards reject negative/out-of-domain inputs and
   }];
   assert.throws(() => clipElementsByStoreyElevation(sampleBim, 5000, -10), RangeError);
   assert.throws(() => detectBimMepClashes(sampleBim, -5), RangeError);
+});
+
+test('#5236: ISO 5167-2 tapping-specific Re bounds, gas throat density expansion, and asymmetric PHE channels', () => {
+  // 1. ISO 5167-2 §5.3.2.1: DN500 corner & d_and_d2 taps at beta=0.50 require Re_D >= 5000 (not flange 21,250)
+  const dn500Base = {
+    pipeInnerDiameterMm: 500,
+    orificeBoreDiameterMm: 250,
+    differentialPressureKpa: 0.05,
+    upstreamPressureKpa: 200,
+    fluidDensityKgPerM3: 1000,
+    dynamicViscosityPaS: 0.0014,
+    fluidPhase: /** @type {const} */ ('liquid'),
+  };
+  const cornerDn500 = analyzeOrificePlateIso5167({ ...dn500Base, tappingType: 'corner' });
+  const dd2Dn500 = analyzeOrificePlateIso5167({ ...dn500Base, tappingType: 'd_and_d2' });
+  const flangeDn500 = analyzeOrificePlateIso5167({ ...dn500Base, tappingType: 'flange' });
+  // Re_D is in (5000, 21250): valid for corner & d_and_d2, out of bounds for flange
+  assert.ok(cornerDn500.pipeReynoldsNumber > 5000 && cornerDn500.pipeReynoldsNumber < 21250);
+  assert.equal(cornerDn500.withinIso5167Bounds, true);
+  assert.equal(dd2Dn500.withinIso5167Bounds, true);
+  assert.equal(flangeDn500.withinIso5167Bounds, false);
+
+  // For beta > 0.56 (e.g. beta = 0.70), corner/d_and_d2 minRe = 16000 * 0.7^2 = 7840
+  const highBetaLowRe = analyzeOrificePlateIso5167({
+    pipeInnerDiameterMm: 200,
+    orificeBoreDiameterMm: 140,
+    tappingType: 'corner',
+    differentialPressureKpa: 0.01,
+    upstreamPressureKpa: 200,
+    fluidDensityKgPerM3: 1000,
+    dynamicViscosityPaS: 0.0015,
+    fluidPhase: 'liquid',
+  });
+  assert.ok(highBetaLowRe.pipeReynoldsNumber > 5000 && highBetaLowRe.pipeReynoldsNumber < 7840);
+  assert.equal(highBetaLowRe.withinIso5167Bounds, false);
+
+  // Runtime enum guards
+  assert.throws(
+    () => analyzeOrificePlateIso5167({ ...dn500Base, tappingType: /** @type {any} */ ('vena_contracta') }),
+    RangeError,
+  );
+  assert.throws(
+    () => analyzeOrificePlateIso5167({ ...dn500Base, tappingType: 'corner', fluidPhase: /** @type {any} */ ('plasma') }),
+    RangeError,
+  );
+  assert.throws(
+    () => computeReaderHarrisGallagherC(0.5, 1e5, 100, /** @type {any} */ ('invalid')),
+    RangeError,
+  );
+
+  // Gas throat velocity uses expanded density rho_2 = rho_1 * (p_2 / p_1)^(1 / kappa)
+  const gasOrifice = analyzeOrificePlateIso5167({
+    pipeInnerDiameterMm: 150,
+    orificeBoreDiameterMm: 75,
+    tappingType: 'corner',
+    differentialPressureKpa: 40,
+    upstreamPressureKpa: 200,
+    fluidDensityKgPerM3: 2.4,
+    dynamicViscosityPaS: 1.8e-5,
+    fluidPhase: 'gas',
+    isentropicExponentKappa: 1.4,
+  });
+  const tau = 1 - 40 / 200; // 0.8
+  const expectedExpansionFactor = Math.pow(tau, -1 / 1.4);
+  const boreAreaM2 = (Math.PI / 4) * 0.075 * 0.075;
+  const upstreamVolVelAtThroat = (gasOrifice.volumetricFlowRateM3PerHr / 3600) / boreAreaM2;
+  assert.ok(
+    Math.abs(gasOrifice.orificeVelocityMPerS / upstreamVolVelAtThroat - expectedExpansionFactor) < 1e-12,
+    `expected gas throat velocity ratio ${expectedExpansionFactor}, got ${gasOrifice.orificeVelocityMPerS / upstreamVolVelAtThroat}`,
+  );
+
+  // 2. Chevron PHE: even activePlateCount=4 => 5 total channels split 3 (outer cold) vs 2 (inner hot)
+  const waterStream = {
+    massFlowKgPerS: 1.5,
+    inletTempC: 70,
+    outletTempC: 40,
+    densityKgPerM3: 985,
+    specificHeatJPerKgK: 4180,
+    viscosityPaS: 0.0005,
+    thermalConductivityWPerMK: 0.64,
+  };
+  const coldWaterStream = {
+    massFlowKgPerS: 1.5,
+    inletTempC: 20,
+    densityKgPerM3: 995,
+    specificHeatJPerKgK: 4180,
+    viscosityPaS: 0.0008,
+    thermalConductivityWPerMK: 0.61,
+  };
+  const pheBase = {
+    plateWidthM: 0.35,
+    plateLengthM: 0.9,
+    channelSpacingMM: 3.0,
+    plateThicknessMM: 0.6,
+    plateThermalConductivityWPerMK: 16.0,
+    chevronAngleDeg: /** @type {const} */ (45),
+    activePlateCount: 4,
+    hotStream: waterStream,
+    coldStream: coldWaterStream,
+  };
+  const phe4 = analyzePlateHeatExchanger(pheBase);
+  assert.equal(phe4.coldSide.channelsPerPass, 3);
+  assert.equal(phe4.hotSide.channelsPerPass, 2);
+  assert.equal(phe4.coldSide.channelsPerPass + phe4.hotSide.channelsPerPass, 5);
+  // 3 channels vs 2 channels reduces cold-side channel pressure drop by ~2.06x
+  const phe3 = analyzePlateHeatExchanger({ ...pheBase, activePlateCount: 3 });
+  assert.equal(phe3.coldSide.channelsPerPass, 2);
+  assert.equal(phe3.hotSide.channelsPerPass, 2);
+  const dpRatio = phe3.coldSide.channelPressureDropKPa / phe4.coldSide.channelPressureDropKPa;
+  assert.ok(dpRatio > 2.0 && dpRatio < 2.15, `expected ~2.06x dP drop from 2->3 channels, got ${dpRatio}`);
+
+  // Multi-pass divisibility & symmetry validation
+  assert.throws(() => analyzePlateHeatExchanger({ ...pheBase, activePlateCount: 4, passesPerSide: 2 }), RangeError);
+  assert.throws(() => analyzePlateHeatExchanger({ ...pheBase, activePlateCount: 5, passesPerSide: 2 }), RangeError);
+  const pheMultiValid = analyzePlateHeatExchanger({ ...pheBase, activePlateCount: 7, passesPerSide: 2 });
+  assert.equal(pheMultiValid.hotSide.channelsPerPass, 2);
+  assert.equal(pheMultiValid.coldSide.channelsPerPass, 2);
+
+  // Positive stream thermophysical property guards
+  assert.throws(() => analyzePlateHeatExchanger({ ...pheBase, hotStream: { ...waterStream, densityKgPerM3: 0 } }), RangeError);
+  assert.throws(() => analyzePlateHeatExchanger({ ...pheBase, coldStream: { ...coldWaterStream, viscosityPaS: -1e-3 } }), RangeError);
+  assert.throws(() => analyzePlateHeatExchanger({ ...pheBase, hotStream: { ...waterStream, specificHeatJPerKgK: 0 } }), RangeError);
+  assert.throws(() => analyzePlateHeatExchanger({ ...pheBase, coldStream: { ...coldWaterStream, thermalConductivityWPerMK: 0 } }), RangeError);
+});
+
+test('#5234: evanescent FTIR TMM unitarity & exponential decay, and paraxial ABCD NaN rejection', () => {
+  // 1. Frustrated Total Internal Reflection (FTIR): glass prisms (n=1.52) separated by air gap (n=1.0) at 57.8235 deg
+  const thickAirGap = evaluateThinFilmStack({
+    incidentIndex: 1.52,
+    substrateIndex: 1.52,
+    layers: [{ label: 'air-gap', refractiveIndex: 1.0, thicknessNm: 5000 }],
+    wavelengthNm: 550,
+    incidenceAngleDeg: 57.8235,
+  });
+  assert.ok(thickAirGap.reflectanceTE > 0.999999, `expected R_TE -> 1 across 5000 nm air gap, got ${thickAirGap.reflectanceTE}`);
+  assert.ok(thickAirGap.reflectanceTM > 0.999999, `expected R_TM -> 1 across 5000 nm air gap, got ${thickAirGap.reflectanceTM}`);
+  assert.ok(Math.abs(thickAirGap.reflectanceTE + thickAirGap.transmittanceTE - 1) < 1e-12);
+  assert.ok(Math.abs(thickAirGap.reflectanceTM + thickAirGap.transmittanceTM - 1) < 1e-12);
+
+  // Thin air gaps exhibit monotonic FTIR tunneling decay with gap thickness
+  const gap100 = evaluateThinFilmStack({
+    incidentIndex: 1.52,
+    substrateIndex: 1.52,
+    layers: [{ refractiveIndex: 1.0, thicknessNm: 100 }],
+    wavelengthNm: 550,
+    incidenceAngleDeg: 57.8235,
+  });
+  const gap300 = evaluateThinFilmStack({
+    incidentIndex: 1.52,
+    substrateIndex: 1.52,
+    layers: [{ refractiveIndex: 1.0, thicknessNm: 300 }],
+    wavelengthNm: 550,
+    incidenceAngleDeg: 57.8235,
+  });
+  assert.ok(gap100.transmittanceTE > 0.05 && gap100.transmittanceTE < 0.99);
+  assert.ok(gap100.transmittanceTE > gap300.transmittanceTE && gap300.transmittanceTE > thickAirGap.transmittanceTE);
+  assert.ok(gap100.transmittanceTM > gap300.transmittanceTM && gap300.transmittanceTM > thickAirGap.transmittanceTM);
+
+  // Exact critical angle (kappa -> 0) stays finite and lossless
+  const critAngleDeg = (Math.asin(1 / 1.52) * 180) / Math.PI;
+  const atCritical = evaluateThinFilmStack({
+    incidentIndex: 1.52,
+    substrateIndex: 1.52,
+    layers: [{ refractiveIndex: 1.0, thicknessNm: 200 }],
+    wavelengthNm: 550,
+    incidenceAngleDeg: critAngleDeg,
+  });
+  assert.ok(Number.isFinite(atCritical.reflectanceTE) && Number.isFinite(atCritical.reflectanceTM));
+  assert.ok(Math.abs(atCritical.reflectanceTE + atCritical.transmittanceTE - 1) < 1e-12);
+
+  // 2. Paraxial ABCD rejects NaN radiusMm and NaN scalars while preserving null / +/-Infinity flat surfaces
+  assert.throws(
+    () => computeSystemAbcdMatrix([{ radiusMm: Number.NaN, thicknessToNextMm: 5, indexAfter: 1.5 }]),
+    RangeError,
+  );
+  assert.throws(
+    () => computeSystemAbcdMatrix([{ radiusMm: 50, thicknessToNextMm: Number.NaN, indexAfter: 1.5 }]),
+    RangeError,
+  );
+  assert.throws(
+    () => computeSystemAbcdMatrix([{ radiusMm: 50, thicknessToNextMm: 5, indexAfter: Number.NaN }]),
+    RangeError,
+  );
+  assert.throws(
+    () => computeSystemAbcdMatrix([{ radiusMm: 50, thicknessToNextMm: 5, indexAfter: 1.5 }], Number.NaN),
+    RangeError,
+  );
+  assert.throws(
+    () => analyzeOpticalLensAbcd({
+      surfaces: [{ radiusMm: 50, thicknessToNextMm: 5, indexAfter: 1.5 }, { radiusMm: -50, thicknessToNextMm: 0, indexAfter: 1.0 }],
+      entrancePupilDiameterMm: Number.NaN,
+    }),
+    RangeError,
+  );
+  assert.throws(
+    () => analyzeOpticalLensAbcd({
+      surfaces: [{ radiusMm: 50, thicknessToNextMm: 5, indexAfter: 1.5 }, { radiusMm: -50, thicknessToNextMm: 0, indexAfter: 1.0 }],
+      objectDistanceMm: Number.NaN,
+    }),
+    RangeError,
+  );
+  // null, +Infinity, and -Infinity remain valid flat optical windows
+  for (const flatRadius of [null, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const flatRes = analyzeOpticalLensAbcd({
+      surfaces: [
+        { radiusMm: flatRadius, thicknessToNextMm: 10, indexAfter: 1.5 },
+        { radiusMm: flatRadius, thicknessToNextMm: 0, indexAfter: 1.0 },
+      ],
+    });
+    assert.ok(Math.abs(flatRes.opticalPowerPerMm) < 1e-12);
+    assert.equal(flatRes.effectiveFocalLengthMm, Infinity);
+    assert.ok(Math.abs(flatRes.systemMatrix.determinant - 1) < 1e-12);
+  }
 });

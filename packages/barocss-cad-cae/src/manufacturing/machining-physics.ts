@@ -3,7 +3,13 @@
 //
 // Benchmarks Mastercam, Sandvik CoroPlus & Yusuf Altintas "Manufacturing Automation".
 
-import { assertAllFiniteFields, assertIntegerRange, assertOwnKey } from '../internal/validation.js';
+import {
+  assertAllFiniteFields,
+  assertFiniteRange,
+  assertIntegerRange,
+  assertOwnKey,
+  assertPositive,
+} from '../internal/validation.js';
 
 const MAX_CHATTER_SAMPLES = 10_000;
 
@@ -185,15 +191,27 @@ export function analyzeMillingCuttingPhysics(
 ): MillingCuttingPhysicsResult {
   assertAllFiniteFields(spec, 'analyzeMillingCuttingPhysics');
   const D = spec.toolDiameterMM;
-  const z = Math.max(1, Math.round(spec.fluteCount));
+  if (!Number.isInteger(spec.fluteCount) || spec.fluteCount < 1) {
+    throw new RangeError(`fluteCount must be a positive integer >= 1 (got ${String(spec.fluteCount)})`);
+  }
+  const z = spec.fluteCount;
   const L = spec.toolOverhangMM;
   const ap = spec.axialDepthMM;
   const ae = spec.radialEngagementMM;
   const rpm = spec.spindleRpm;
 
   if (!(D > 0) || !(L > 0) || !(ap > 0) || !(ae > 0) || ae > D + 1e-9 || !(rpm > 0)) {
-    throw new Error('MillingCuttingPhysicsSpec requires positive D, L, ap, rpm and 0 < ae <= D.');
+    throw new RangeError('MillingCuttingPhysicsSpec requires positive D, L, ap, rpm and 0 < ae <= D.');
   }
+  const eff = assertFiniteRange(
+    spec.spindleEfficiency ?? 0.85,
+    'spindleEfficiency',
+    0,
+    1,
+    { minExclusive: true },
+  );
+  const Etool = spec.toolElasticModulusMPa ?? 580_000;
+  assertPositive(Etool, 'toolElasticModulusMPa');
 
   const mat = resolveWorkpieceMaterial(spec.material);
   let fz: number;
@@ -224,7 +242,6 @@ export function analyzeMillingCuttingPhysics(
 
   // Net cutting power P_c = MRR * kc / 60,000 [kW]
   const netPowerKW = (mrr * kc) / 60_000;
-  const eff = Math.min(1.0, Math.max(0.3, spec.spindleEfficiency ?? 0.85));
   const motorPowerKW = netPowerKW / eff;
   const spindleTorqueNm = (9549.2965855 * netPowerKW) / rpm;
 
@@ -234,7 +251,6 @@ export function analyzeMillingCuttingPhysics(
   const fLatPeak = Math.hypot(ftPeak, frPeak);
 
   // End-mill cylindrical cantilever deflection (fluted core diameter d_eff = 0.80 * D)
-  const Etool = spec.toolElasticModulusMPa ?? 580_000;
   const dEff = 0.80 * D;
   const Itool = (Math.PI / 64) * Math.pow(dEff, 4);
   const toolDeflectionMM = (fLatPeak * L * L * L) / (3 * Etool * Itool);
@@ -340,11 +356,20 @@ export function computeChatterStabilityLobes(
   const zeta = spec.dampingRatio;
   const k = spec.modalStiffnessNPerM;
   const Ks = spec.specificCuttingForceMPa; // N/mm^2 = 1e6 N/m^2
-  const z = Math.max(1, Math.round(spec.fluteCount));
-  const immersion = Math.min(1.0, Math.max(0.05, spec.radialImmersionRatio ?? 0.5));
+  if (!Number.isInteger(spec.fluteCount) || spec.fluteCount < 1) {
+    throw new RangeError(`fluteCount must be a positive integer >= 1 (got ${String(spec.fluteCount)})`);
+  }
+  const z = spec.fluteCount;
+  const immersion = assertFiniteRange(
+    spec.radialImmersionRatio ?? 0.5,
+    'radialImmersionRatio',
+    0,
+    1,
+    { minExclusive: true },
+  );
 
   if (!(fn > 0) || !(zeta > 0) || !(k > 0) || !(Ks > 0) || !(spec.maxRpm > spec.minRpm) || !(spec.minRpm > 0)) {
-    throw new Error('ChatterStabilityLobeSpec requires positive modal parameters, Ks, and 0 < minRpm < maxRpm.');
+    throw new RangeError('ChatterStabilityLobeSpec requires positive modal parameters, Ks, and 0 < minRpm < maxRpm.');
   }
 
   // Effective directional tooth-in-cut factor (Altintas Ch. 4: N_t* = z * immersion * 0.5)
@@ -355,48 +380,49 @@ export function computeChatterStabilityLobes(
   // min(Re[G]) = -1 / (4 * k * zeta * (1 + zeta)) => b_lim_min = 2 * k * zeta * (1 + zeta) / (Ks * dirFactor)
   const unconditionalStableDepthMM = (2 * kEffNPerMM * zeta * (1 + zeta)) / (Ks * dirFactor);
 
-  // Generate raw (rpm, bLim, lobe) branches for lobes k = 0..maxLobe over chatter freq ratio r in (1.001..1.6)
-  const maxLobe = Math.min(40, Math.ceil((60 * fn * 1.3) / (z * spec.minRpm)) + 2);
-  const freqSamples = 250;
-  interface LobeBranch {
-    readonly lobe: number;
-    readonly rpms: number[];
-    readonly depths: number[];
-  }
-  const branches: LobeBranch[] = [];
+  // Exact analytical lobe evaluation for any spindle speed rpm > 0 and arbitrary lobe order k >= 0:
+  // For r > 1, psi(r) = atan2(-2*zeta*r, 1 - r^2) in (-pi, -pi/2) is strictly decreasing,
+  // so eps(r) = 3*pi + 2*psi(r) in (pi, 2*pi) is strictly decreasing and
+  // N_k(r) = 60*fn*r / (z * (k + eps(r)/(2*pi))) is strictly increasing on (1, +inf)
+  // with infimum 60*fn / (z * (k + 1)).
+  // Because b_lim(r) is unimodal with its global minimum at r_min = sqrt(1 + 2*zeta) and r_k(rpm)
+  // increases strictly with k, the governing lobe at any rpm is exact among {kMin, kStar, kStar + 1}.
+  const rMin = Math.sqrt(1 + 2 * zeta);
+  const epsOfR = (r: number): number => 3 * Math.PI + 2 * Math.atan2(-2 * zeta * r, 1 - r * r);
+  const rpmOfLobeR = (lobe: number, r: number): number =>
+    (60 * fn * r) / (z * (lobe + epsOfR(r) / (2 * Math.PI)));
+  const depthOfR = (r: number): number => {
+    const r2m1 = r * r - 1;
+    const denom = r2m1 * r2m1 + (2 * zeta * r) * (2 * zeta * r);
+    const negReG = r2m1 / (kEffNPerMM * denom);
+    return 1 / (2 * Ks * dirFactor * negReG);
+  };
+  const epsAtRMin = epsOfR(rMin);
 
-  for (let lobe = 0; lobe <= maxLobe; lobe++) {
-    const rpms: number[] = [];
-    const depths: number[] = [];
-    for (let i = 1; i <= freqSamples; i++) {
-      // Logarithmic clustering near r = 1+ where Re[G] peaks sharply
-      const u = i / freqSamples;
-      const r = 1 + 0.002 + 0.8 * u * u;
-      const fc = r * fn;
-      const denom = Math.pow(1 - r * r, 2) + Math.pow(2 * zeta * r, 2);
-      const reG = (1 - r * r) / (kEffNPerMM * denom); // negative for r > 1
-      const imG = (-2 * zeta * r) / (kEffNPerMM * denom);
-      if (reG >= -1e-18) continue;
-
-      const bLim = -1 / (2 * Ks * dirFactor * reG);
-      // Phase psi = atan2(imG, reG) in (-pi, -pi/2); regeneration phase eps = 3*pi + 2*psi in (pi, 2*pi)
-      const psi = Math.atan2(imG, reG);
-      const eps = 3 * Math.PI + 2 * psi;
-      const nRpm = (60 * fc) / (z * (lobe + eps / (2 * Math.PI)));
-      rpms.push(nRpm);
-      depths.push(bLim);
+  const solveLobeDepthAtRpm = (lobe: number, rpm: number): number => {
+    // Lower bound r -> 1+ where N_k(1+) = 60*fn / (z * (lobe + 1)) < rpm
+    let lo = 1 + 1e-12;
+    if (rpmOfLobeR(lobe, lo) >= rpm) {
+      return Infinity;
     }
-    if (rpms.length >= 2) {
-      // Ensure ascending RPM order for binary-search interpolation
-      if (rpms[0] > rpms[rpms.length - 1]) {
-        rpms.reverse();
-        depths.reverse();
+    // Upper bound guaranteed to exceed rpm since eps(r) > pi => k + eps/(2*pi) > k + 0.5
+    let hi = Math.max(2.0, ((z * rpm * (lobe + 1)) / (60 * fn)) * 1.1 + 1.0);
+    while (rpmOfLobeR(lobe, hi) < rpm) {
+      hi *= 2.0;
+    }
+    for (let iter = 0; iter < 60; iter++) {
+      const mid = 0.5 * (lo + hi);
+      if (rpmOfLobeR(lobe, mid) < rpm) {
+        lo = mid;
+      } else {
+        hi = mid;
       }
-      branches.push({ lobe, rpms, depths });
+      if (hi - lo <= 1e-12 * hi) break;
     }
-  }
+    return depthOfR(0.5 * (lo + hi));
+  };
 
-  // Evaluate lower envelope across uniform RPM grid in [minRpm, maxRpm]
+  // Evaluate exact lower envelope across uniform RPM grid in [minRpm, maxRpm]
   const nPts = Math.max(10, Math.round(spec.sampleCount ?? 120));
   assertIntegerRange(nPts, 'sampleCount', 10, MAX_CHATTER_SAMPLES);
   const stabilityEnvelope: ChatterStabilityPoint[] = [];
@@ -405,36 +431,33 @@ export function computeChatterStabilityLobes(
 
   for (let s = 0; s < nPts; s++) {
     const rpm = spec.minRpm + (s / (nPts - 1)) * (spec.maxRpm - spec.minRpm);
-    let minDepth = Infinity;
-    let govLobe = 0;
+    // Smallest lobe k >= 0 with 60*fn / (z*(k+1)) < rpm
+    const kMin = Math.max(0, Math.floor((60 * fn) / (z * rpm)));
+    // Largest lobe k with r_k(rpm) <= rMin
+    const kStar = Math.floor((60 * fn * rMin) / (z * rpm) - epsAtRMin / (2 * Math.PI));
 
-    for (const br of branches) {
-      const nB = br.rpms.length;
-      if (rpm < br.rpms[0] || rpm > br.rpms[nB - 1]) continue;
-      // Binary search bracketing interval
-      let lo = 0, hi = nB - 1;
-      while (hi - lo > 1) {
-        const mid = (lo + hi) >> 1;
-        if (br.rpms[mid] <= rpm) lo = mid;
-        else hi = mid;
-      }
-      const span = br.rpms[hi] - br.rpms[lo];
-      const alpha = span > 1e-12 ? (rpm - br.rpms[lo]) / span : 0;
-      const d = br.depths[lo] + alpha * (br.depths[hi] - br.depths[lo]);
+    const candidates = new Set<number>([kMin]);
+    if (kStar >= kMin) candidates.add(kStar);
+    if (kStar + 1 >= kMin) candidates.add(kStar + 1);
+    if (kMin + 1 >= 0) candidates.add(kMin + 1);
+
+    let minDepth = Infinity;
+    let govLobe = kMin;
+    for (const lobe of candidates) {
+      const d = solveLobeDepthAtRpm(lobe, rpm);
       if (d < minDepth) {
         minDepth = d;
-        govLobe = br.lobe;
+        govLobe = lobe;
       }
     }
 
-    const finalDepth = Number.isFinite(minDepth) ? minDepth : unconditionalStableDepthMM * 8;
     stabilityEnvelope.push({
       rpm,
-      criticalDepthMM: finalDepth,
+      criticalDepthMM: minDepth,
       governingLobe: govLobe,
     });
-    if (finalDepth > sweetSpotCriticalDepthMM) {
-      sweetSpotCriticalDepthMM = finalDepth;
+    if (minDepth > sweetSpotCriticalDepthMM) {
+      sweetSpotCriticalDepthMM = minDepth;
       sweetSpotRpm = rpm;
     }
   }

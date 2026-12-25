@@ -104,3 +104,106 @@ test('Altintas 1-DOF Regenerative Chatter Stability Lobe Diagram (SLD): exact un
   // Primary sweet-spot near tooth-pass harmonic 60*fn/z = 12,000 RPM
   assert.ok(sld.sweetSpotRpm >= 10_500 && sld.sweetSpotRpm <= 16_000);
 });
+
+test('#5235: SLD evaluates exact high-order low-RPM lobes (k > 40) and ultra-high RPM without 8x fallback, and rejects invalid milling inputs', () => {
+  // Ti-6Al-4V low-RPM roughing: fn = 2200 Hz, z = 4, 300..700 RPM -> governing lobe orders k = 47..110 (far above 40)
+  const lowRpm = computeChatterStabilityLobes({
+    naturalFrequencyHz: 2200,
+    dampingRatio: 0.03,
+    modalStiffnessNPerM: 18e6,
+    specificCuttingForceMPa: 1550,
+    fluteCount: 4,
+    radialImmersionRatio: 0.5,
+    minRpm: 300,
+    maxRpm: 700,
+    sampleCount: 41,
+  });
+  for (const pt of lowRpm.stabilityEnvelope) {
+    assert.ok(pt.governingLobe >= 45, `expected high-order lobe k >= 45 at ${pt.rpm} RPM, got k=${pt.governingLobe}`);
+    // Dense low-RPM lobes converge tightly to unconditionalStableDepthMM (no 8x fallback spike!)
+    assert.ok(
+      pt.criticalDepthMM >= lowRpm.unconditionalStableDepthMM * 0.999 &&
+        pt.criticalDepthMM <= lowRpm.unconditionalStableDepthMM * 1.15,
+      `unexpected depth ${pt.criticalDepthMM} vs floor ${lowRpm.unconditionalStableDepthMM} at ${pt.rpm} RPM`,
+    );
+  }
+
+  // Wide sweep 300..12000 RPM must select a genuine high-RPM pocket, never 300 RPM
+  const wideSweep = computeChatterStabilityLobes({
+    naturalFrequencyHz: 2200,
+    dampingRatio: 0.03,
+    modalStiffnessNPerM: 18e6,
+    specificCuttingForceMPa: 1550,
+    fluteCount: 4,
+    radialImmersionRatio: 0.5,
+    minRpm: 300,
+    maxRpm: 12_000,
+    sampleCount: 120,
+  });
+  assert.ok(wideSweep.sweetSpotRpm > 5000, `expected high-RPM sweet spot, got ${wideSweep.sweetSpotRpm} RPM`);
+
+  // Ultra-high RPM above lobe k=0 (r > 1.802): fn = 800 Hz, z = 4, 24000..40000 RPM
+  const ultraHigh = computeChatterStabilityLobes({
+    naturalFrequencyHz: 800,
+    dampingRatio: 0.03,
+    modalStiffnessNPerM: 10e6,
+    specificCuttingForceMPa: 750,
+    fluteCount: 4,
+    radialImmersionRatio: 0.5,
+    minRpm: 24_000,
+    maxRpm: 40_000,
+    sampleCount: 25,
+  });
+  for (let i = 1; i < ultraHigh.stabilityEnvelope.length; i++) {
+    assert.equal(ultraHigh.stabilityEnvelope[i].governingLobe, 0);
+    // Above lobe 0 minimum, b_lim(r) increases monotonically with RPM (no flat 8x cap)
+    assert.ok(
+      ultraHigh.stabilityEnvelope[i].criticalDepthMM > ultraHigh.stabilityEnvelope[i - 1].criticalDepthMM,
+    );
+  }
+
+  // Reject invalid fluteCount, spindleEfficiency, and radialImmersionRatio instead of silently clamping
+  const validMill = {
+    material: /** @type {const} */ ('steel-1045'),
+    toolDiameterMM: 12,
+    fluteCount: 4,
+    toolOverhangMM: 36,
+    axialDepthMM: 6,
+    radialEngagementMM: 3,
+    spindleRpm: 4000,
+    feedPerToothMM: 0.08,
+  };
+  for (const badFlutes of [0, -2, 2.5, Number.NaN]) {
+    assert.throws(() => analyzeMillingCuttingPhysics({ ...validMill, fluteCount: badFlutes }), RangeError);
+    assert.throws(
+      () => computeChatterStabilityLobes({
+        naturalFrequencyHz: 800,
+        dampingRatio: 0.03,
+        modalStiffnessNPerM: 10e6,
+        specificCuttingForceMPa: 750,
+        fluteCount: badFlutes,
+        minRpm: 4000,
+        maxRpm: 16000,
+      }),
+      RangeError,
+    );
+  }
+  for (const badEff of [0, -0.2, 1.05, Number.NaN]) {
+    assert.throws(() => analyzeMillingCuttingPhysics({ ...validMill, spindleEfficiency: badEff }), RangeError);
+  }
+  for (const badImm of [0, -0.1, 1.2, Number.NaN]) {
+    assert.throws(
+      () => computeChatterStabilityLobes({
+        naturalFrequencyHz: 800,
+        dampingRatio: 0.03,
+        modalStiffnessNPerM: 10e6,
+        specificCuttingForceMPa: 750,
+        fluteCount: 4,
+        radialImmersionRatio: badImm,
+        minRpm: 4000,
+        maxRpm: 16000,
+      }),
+      RangeError,
+    );
+  }
+});
