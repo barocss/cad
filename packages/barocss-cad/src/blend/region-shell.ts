@@ -25,6 +25,7 @@ import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js'
 import { transformBrep } from '../brep/brep-transform.js';
 import { grownRegion, joined } from './general-shell.js';
 import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE, type OffsetCavityReport } from './offset-cavity.js';
+import { tryStackedLoftShell } from './stacked-loft-shell.js';
 import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg } from '../core/vec3.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
@@ -60,6 +61,8 @@ export function regionShell(body: Brep, t: number, open: ReadonlySet<string>, id
 
 function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): { brep: Brep; report: OffsetCavityReport } {
   if (!(t > 0)) refuse('the wall must be positive');
+  const stacked = tryStackedLoftShell(body, t, open, id);
+  if (stacked) return stacked;
   let parts = partsOf(body, open);
   // A face opened beside a region: the body run out through it (a tangent-continuous extension on it), the parts the extended body's.
   let work = body;
@@ -82,7 +85,14 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
   parts.bands.forEach((P, k) => slabs.push(bandOf(P.n, P.o, t, 4 * size * (1 + 0.013 * k), `${id}_p${k}`)));
   parts.planarSlabs.forEach((P, k) => slabs.push(planarSlabOf(P, t, size, `${id}_s${k}`)));
   parts.regions.forEach((R, k) => {
-    const built = regionSlab(work, R, t, `${id}_g${k}`, id);
+    const rimExtend = new Map<string, number>();
+    const regionConcave = parts.concaveRegionEdges.get(k);
+    if (regionConcave) {
+      for (const [eid, maxAlpha] of regionConcave) {
+        rimExtend.set(eid, t * (Math.tan(maxAlpha / 2) + 0.35));
+      }
+    }
+    const built = regionSlab(work, R, t, `${id}_g${k}`, id, rimExtend.size ? { rimExtend } : undefined);
     slabs.push(built.slab);
     reports.push(built.report);
   });
@@ -385,6 +395,33 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     for (const f of fs) regionOf.set(f.id, regions.length);
     regions.push(new Set(fs.map(f => f.id)));
   }
+  const edgeConcaveMaxAlpha = (eid: string, faceA: BrepFace, faceB: BrepFace): number | null => {
+    const uses = coedgeFaceUse.get(eid);
+    const useA = uses?.find(u => u.face.id === faceA.id);
+    const edge = edges.get(eid);
+    if (!useA || !edge) return null;
+    const [t0, t1] = curveDomain(edge.curve), dt = t1 - t0;
+    if (!(dt > 0)) return null;
+    const h = 1e-6 * dt;
+    let maxAlpha = 0;
+    for (const frac of [0.02, 0.25, 0.5, 0.75, 0.98]) {
+      const tm = t0 + frac * dt;
+      const pm = evaluateCurve(edge.curve, tm);
+      const tLo = Math.max(t0, tm - h), tHi = Math.min(t1, tm + h);
+      const T0 = dir3(evaluateCurve(edge.curve, tHi), evaluateCurve(edge.curve, tLo));
+      const T = useA.forward ? T0 : neg(T0);
+      const nA = faceNormalAtPoint(faceA, pm), nB = faceNormalAtPoint(faceB, pm);
+      if (!nA || !nB) return null;
+      const crossDot = dot(cross(nA, nB), T);
+      const cosA = clamp(dot(nA, nB), -1, 1);
+      // Must stay concave (or locally smooth) with bend <= ~98.6 deg (matching planarSlabOf concave limit).
+      if (crossDot > 1e-6 || cosA < -0.15) return null;
+      const alpha = Math.acos(cosA);
+      if (alpha > maxAlpha) maxAlpha = alpha;
+    }
+    return maxAlpha;
+  };
+  const concaveRegionEdges = new Map<number, Map<string, number>>();
   for (const { e, a, b } of sharp) {
     if (bandOf.has(a.id) || bandOf.has(b.id)) continue;
     if (planarSlabOfMap.has(a.id) || planarSlabOfMap.has(b.id)) continue;
@@ -392,9 +429,23 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     // region slabs overlap inside the corner and their union miters the convex wall cleanly (#5287).
     const conv = edgeConvexity(e, a, b);
     if (conv && conv.kind === 'convex' && conv.cosAngle >= -1e-6) continue;
+    const flatOne = [a, b].find(f => crossed.has(f.id));
+    if (!flatOne && conv && conv.kind === 'concave' && conv.cosAngle >= -0.15) {
+      const ra = regionOf.get(a.id), rb = regionOf.get(b.id);
+      if (ra !== undefined && rb !== undefined && ra !== rb) {
+        const maxAlpha = edgeConcaveMaxAlpha(e, a, b);
+        if (maxAlpha !== null) {
+          for (const ri of [ra, rb]) {
+            let map = concaveRegionEdges.get(ri);
+            if (!map) { map = new Map(); concaveRegionEdges.set(ri, map); }
+            map.set(e, Math.max(map.get(e) ?? 0, maxAlpha));
+          }
+          continue;
+        }
+      }
+    }
     const at = facesOf.get(e) && body.edges.find(x => x.id === e), p = at ? evaluateCurve(at.curve, (curveDomain(at.curve)[0] + curveDomain(at.curve)[1]) / 2) : regionZeroPt;
     const loc: [number, number, number] = [+p[0].toFixed(4), +p[1].toFixed(4), +p[2].toFixed(4)];
-    const flatOne = [a, b].find(f => crossed.has(f.id));
     if (flatOne) {
       const flatId = flatOne.name ?? flatOne.id;
       refuse(`[SHELL_PLANE_NOT_BOUNDING] face ${flatId} is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet`, {
@@ -412,7 +463,7 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     });
   }
   const neighbours = (f: BrepFace) => f.loops.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => (facesOf.get(coedges.get(cid)!.edge) ?? []).filter(g => g !== f)));
-  return { size, bands, planarSlabs, regions, regionOf, neighbours };
+  return { size, bands, planarSlabs, regions, regionOf, neighbours, concaveRegionEdges };
 }
 
 /** A plane's band: from t inside it to 1.37 t out, a square of half-side L round the origin's foot. */

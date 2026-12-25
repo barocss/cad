@@ -3,6 +3,7 @@ import { type Revolution, revolutionOf, patchMargin, patchMarginXYZ, profileCros
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { type CurveSegment2, type CurveEval2, type XY, regionRings, segmentsApart, boxInto, intersectSegments, paramOf as paramOfCurve, locateInRegion, segAt as segAtAny } from './curved-arrangement.js';
 import { type IntersectionChain, type Patch, intersectPatches, SurfaceIntersectionError, chainCurve } from '../intersect/surface-intersection.js';
+import { throwIfCancelled } from '../core/cancel.js';
 import { booleanTolerancesFromBase, type BooleanTolerances } from '../numeric-policy.js';
 import { add, scale, dot, sub, cross, unit, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp } from '../core/vec3.js';
 import type { Curve } from '../types.js';
@@ -568,6 +569,7 @@ let _lastCutPairUsedMarch = false;
 export function lastCutPairUsedMarch(): boolean { return _lastCutPairUsedMarch; }
 
 export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = false, touched: P3[] | null = null, surfaceTouches: { x: P3; n: P3 }[] | null = null): void {
+  throwIfCancelled();
   _lastCutPairUsedMarch = false;
   const tols = booleanTolerancesFromBase(tol);
   const { curveSnapTol, marchStepMinTol, marchTol, broadPhasePadTol } = tols;

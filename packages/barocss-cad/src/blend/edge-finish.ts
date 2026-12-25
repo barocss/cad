@@ -24,7 +24,7 @@
 import { BrepError, checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
+import { isAbortError, reportStageProgress, throwIfCancelled, withOperationDeadline } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
@@ -73,11 +73,42 @@ import { filletOpenSheetEdges } from './open-sheet-fillet.js';
 
 export { guardTangentEdges, supportsQuarterRimFillet, type FilletContinuity, type FilletCornerMode, type FinishOptions };
 
+/** Default wall-clock budget (ms) for {@link finishBrepEdges} so pathological multi-patch chains refuse cleanly instead of hanging (#5384). */
+export const DEFAULT_FINISH_BUDGET_MS = 12_000;
+
 export function finishBrepEdges(body: Brep, names: readonly string[], size: number, kind: EdgeFinishKind, id: string, options: FinishOptions = {}): Brep {
-  if (body.bodies.length > 0 && body.bodies.every(b => b.kind === 'sheet')) {
-    return filletOpenSheetEdges(body, names, size, kind, id, options);
+  const budgetMs = options.budgetMs ?? DEFAULT_FINISH_BUDGET_MS;
+  if (!(typeof budgetMs === 'number' && budgetMs > 0)) {
+    throw new BrepError('INPUT', `PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
   }
-  return runFinishBrepEdgesWithFallback(finishEdges, body, names, size, kind, id, options);
+  const run = (): Brep => {
+    if (body.bodies.length > 0 && body.bodies.every(b => b.kind === 'sheet')) {
+      return filletOpenSheetEdges(body, names, size, kind, id, options);
+    }
+    return runFinishBrepEdgesWithFallback(finishEdges, body, names, size, kind, id, options);
+  };
+  if (!Number.isFinite(budgetMs)) return run();
+  return withOperationDeadline(budgetMs, deadline => {
+    try {
+      return run();
+    } catch (err) {
+      if (!isAbortError(err) || deadline.outerAborted()) throw err;
+      throw new BrepError(
+        'GEOMETRY',
+        `CAPABILITY: [FILLET_BUDGET_EXCEEDED] ${kind} of ${+size.toFixed(6)} mm on [${names.join(', ')}] exceeded its ${deadline.budgetMs} ms budget`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'FILLET_BUDGET_EXCEEDED',
+          entityIds: [...names],
+          measured: size,
+          unit: 'mm',
+          recoveryHint: 'Reduce the radius, select fewer edges, or finish interacting edge chains in separate features.',
+          context: { budgetMs: deadline.budgetMs },
+        },
+      );
+    }
+  });
 }
 
 function finishEdges(body: Brep, names: readonly string[], size: number, kind: EdgeFinishKind, id: string, options: FinishOptions, used: { cylinder: boolean } = { cylinder: false }): Brep {

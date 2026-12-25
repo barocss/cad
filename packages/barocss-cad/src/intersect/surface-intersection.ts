@@ -7,6 +7,7 @@ import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, addScale
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
+import { throwIfCancelled } from '../core/cancel.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { twoDiff, twoSum } from '../exact-proof/certified-predicates.js';
 import {
@@ -675,6 +676,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   readonly adaptiveStep?: boolean;
 }): IntersectionChain[] {
   const n = options.grid ?? 24, h = options.step, tol = options.tolerance;
+  throwIfCancelled();
   if (!Number.isFinite(h) || !(h > 0)) throw new SurfaceIntersectionError('step must be a finite positive number');
   if (!Number.isFinite(tol) || !(tol >= 0)) throw new SurfaceIntersectionError('tolerance must be a finite nonnegative number');
   if (!Number.isFinite(n) || !Number.isInteger(n) || !(n > 0)) throw new SurfaceIntersectionError('grid must be a finite positive integer');
@@ -694,7 +696,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   };
   let budget = options.budget ?? 200000;
   if (!Number.isFinite(budget) || !(budget >= 0)) throw new SurfaceIntersectionError('budget must be a finite nonnegative number');
-  const spend = () => { if (--budget < 0) throw new SurfaceIntersectionError('too many marching steps (the surfaces touch or overlap along a curve)'); };
+  const spend = () => { if ((budget & 15) === 0) throwIfCancelled(); if (--budget < 0) throw new SurfaceIntersectionError('too many marching steps (the surfaces touch or overlap along a curve)'); };
   type Hit = NonNullable<ReturnType<typeof onBoth>>;
   const strictlyInside = (r: Hit) => inside(A, r.pa) && inside(B, r.pb);
   // Recovery samples must satisfy the same prediction plane as well as both surfaces.

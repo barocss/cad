@@ -260,6 +260,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const state = (f: { st: Station; a: number; b: number }) => `${f.a},${f.b},${strictlyInside(As[f.a], f.st.uvA)},${strictlyInside(Bs[f.b], f.st.uvB)}`;
   const breaks: { s: number; a: number; b: number }[] = [];
   for (let j = 0; j < N1; j++) {
+    if ((j & 7) === 0) throwIfCancelled();
     const p = first[j], q = first[(j + 1) % M0], key = state(p);
     if (closed ? p.a === q.a && p.b === q.b : key === state(q)) continue;
     let lo = p.s, hi = closed && j + 1 === M0 ? L : q.s;
@@ -344,6 +345,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   let usedPerStretch = false;
   const stretchCounts = stretchFrac.map(f => Math.max(4, 2 * Math.round(N * f / 2)));
   for (let tries = 0; ; tries++) {
+    throwIfCancelled();
     const totalStations = stretchCounts.reduce((acc, c) => acc + c, 0);
     if (totalStations > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
@@ -352,6 +354,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       const A = As[breaks[k].a], B = Bs[breaks[k].b], last = !closed && k === breaks.length - 1;
       cuts.push(sols.length / 2);
       for (let j = 0; j < n + (last ? 1 : 0); j++) {
+        if ((j & 7) === 0) throwIfCancelled();
         const x = a0 + (a1 - a0) * j / n, { X, t } = at(x), prev = sols.at(-1);
         // (Seeded by the last station in the stretch; its first by the previous contact, inverted afresh on this face —
         // the last one's (u, v) belong to the face across the seam.)
