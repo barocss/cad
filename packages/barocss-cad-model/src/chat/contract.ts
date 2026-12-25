@@ -202,7 +202,7 @@ const READ: Record<string, JsonSchema | null> = {
     ['revision', 'evidenceRevision', 'candidate', 'requirement', 'expected', 'unit', 'status']),
   ] },
   // (FR4a, D127: a frame's cut list.)
-  cut_list: o({ rows: arr, totals: obj, densities: str, nesting: obj, csv: str }, ['rows', 'totals', 'densities', 'nesting']),
+  cut_list: o({ rows: arr, totals: obj, plates: arr, weldBeads: arr, summary: obj, densities: str, nesting: obj, csv: str }, ['rows', 'totals', 'densities', 'nesting']),
   // (D155: a hole–shaft fit.)
   fit_clearance: o({ kind: str, clearanceMin: num, clearanceMax: num, estimate: bool, hole: obj, shaft: obj, offset: num, length: num, margin: num, mmc: obj, lmc: obj, contradicted: bool, message: str }, ['kind', 'clearanceMin', 'clearanceMax', 'estimate', 'hole', 'shaft']),
   // (FRd1, O118: a frame's welds.)

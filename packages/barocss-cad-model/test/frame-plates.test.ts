@@ -7,6 +7,10 @@ import { elementLines } from '../src/engine/elements';
 import { bomPanelDataOf, purchaseCsv } from '../src/bom/bom';
 import { checkBom } from '../src/team/assembly';
 import { weldList, weldListTable } from '../src/frames/welds';
+import { partCutList, cutListTable } from '../src/app/cutList';
+import { massProperties } from '../src/analysis/analysis';
+import { dispatchTool } from '../src/chat/tools';
+import { outputSchemaOf, validate } from '../src/chat/contract';
 
 // FRk1 (D165) on the outer lane's side: a frame's gusset and end cap are made plates — elements with their sizes, BOM
 // lines of their own (thickness, area, volume, material; merged over copies), out of the made-elements list — and their
@@ -57,4 +61,53 @@ test('FRk1 seams as weld joints: the gusset\'s on each member (105, 85), the cap
   assert.ok(w.joints.some(j => j.kind === 'mitre'), 'the corner\'s mitre joint stays');
   const t = weldListTable(w, new Map());
   assert.deepEqual(t.rows.map(r => r[1]).filter(x => x !== 'MITRE'), ['GUSSET', 'GUSSET', 'END CAP']);
+});
+
+test('#5476 & #5479 cut list reconciles symmetric table members (3 rows 4/2/2), accessory plates (end-cap + gusset), and weld-bead mass to 0.0 g discrepancy with 3D part mass', async () => {
+  const ROUND = { kind: 'rect-tube' as const, width: 40, height: 40, wall: 3, outerRadius: 6 };
+  const points: [number, number, number][] = [[0, 0, 0], [600, 0, 0], [600, 400, 0], [0, 400, 0], [0, 0, 700], [600, 0, 700], [600, 400, 700], [0, 400, 700]];
+  const segments: [number, number][] = [[0, 4], [1, 5], [2, 6], [3, 7], [4, 5], [5, 6], [6, 7], [7, 4]];
+  let doc: StudioDoc = withNode(emptyDoc(), { kind: 'frame', points, segments, section: ROUND, corners: { default: 'mitre', multi: 'order' } });
+  // Add an end cap on leg 0 start (4 mm) and a 60x60x8 mm gusset between leg 0 (body 0) and long rail 4 (body 4)
+  doc = cap.build!(ctxOf(doc, [0]), { end: 'start', fit: 'over', t: 4 });
+  doc = gusset.build!(ctxOf(doc, [0, 4]), { ...gusset.defaults!(ctxOf(doc, [0, 4])), l1: 60, l2: 60, t: 8, clip: 10 });
+  // Add a 3 mm fillet weld bead on the gusset (node index 2)
+  doc = withNode(doc, { kind: 'weld-bead', frame: 0, on: { gusset: 2 }, leg: 3 });
+
+  const bodies = evaluated(doc).bodies;
+  const list = partCutList(doc, bodies);
+  assert.ok(list, 'partCutList returned a cut list');
+  // #5476: 8 symmetric members group into 3 rows (4 / 2 / 2)
+  assert.equal(list.rows.length, 3);
+  assert.deepEqual(list.rows.map(r => r.quantity), [4, 2, 2]);
+  assert.equal(list.totals.quantity, 8);
+
+  // #5479: plates (end-cap + gusset) and weld-bead bodies are aggregated and reconcile to 0.0 g with 3D part mass
+  assert.equal(list.plates?.length, 2);
+  assert.deepEqual(list.plates!.map(p => p.kind).sort(), ['end-cap', 'gusset']);
+  assert.equal(list.weldBeads?.length, 1);
+  assert.ok(list.weldBeads![0].volume > 0 && list.weldBeads![0].mass > 0);
+  assert.ok(list.summary, 'summary present');
+  assert.equal(list.summary!.plateCount, 2);
+  assert.equal(list.summary!.weldBeadCount, 1);
+
+  const partMassG = (massProperties(doc, bodies) as { mass: number }[]).reduce((s, m) => s + m.mass, 0);
+  // massProperties rounds each body mass to 3 decimals (r3), so exact reconciliation is within 0.005 g across 11 bodies
+  const exactPartMassG = bodies.reduce((s, b) => s + (b.volume ?? 0) * 2.7 * 1e-3, 0);
+  assert.ok(Math.abs(list.summary!.totalMassG - exactPartMassG) <= 1e-9, `exact reconciliation: ${list.summary!.totalMassG} vs ${exactPartMassG}`);
+  assert.ok(Math.abs(list.summary!.totalMassG - partMassG) <= 0.005, `display reconciliation: ${list.summary!.totalMassG} vs ${partMassG}`);
+  assert.ok(Math.abs(list.summary!.totalMassKg - list.summary!.totalMassG / 1000) <= 1e-12);
+
+  // Drawing table notes report both accessory plates and weld beads
+  const table = cutListTable(list);
+  assert.ok(table.notes!.some(n => n.includes('2 accessory plates') && n.includes('1 weld bead')), JSON.stringify(table.notes));
+
+  // Chat cut_list tool validates against contract schema and exposes plates, weldBeads, summary
+  const toolRes = await dispatchTool({ doc, bodies }, 'cut_list', {}, async d => evaluated(d));
+  assert.ok(!toolRes.isError, toolRes.content);
+  const parsed = JSON.parse(toolRes.content);
+  assert.deepEqual(validate(outputSchemaOf('cut_list')!, parsed), [], 'cut_list output matches contract schema');
+  assert.equal(parsed.plates.length, 2);
+  assert.equal(parsed.weldBeads.length, 1);
+  assert.ok(Math.abs(parsed.summary.totalMassG - exactPartMassG) <= 1e-9);
 });
