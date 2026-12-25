@@ -19,6 +19,15 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const PACKAGE_TEST_FILE_RE = /^packages\/([^/]+)\/(tests?)\/([^/]+\.test\.(?:ts|mjs))$/;
+const REVERSE_DEP_TEST_MAP = [
+  {
+    prefix: 'packages/barocss-cad-cae/',
+    tests: [
+      'packages/barocss-cad-cli/test/fea-mesh-convergence.test.ts',
+      'packages/barocss-cad-cli/test/mcp-cae-tools.test.ts',
+    ],
+  },
+];
 
 function tryGit(args, cwd = REPO_ROOT) {
   try {
@@ -82,15 +91,13 @@ export function planChangedTestRuns(
 
   /** @type {Map<string, { pkgDir: string; testDir: string; files: Set<string> }>} */
   const groups = new Map();
-
-  for (const raw of files) {
-    const file = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+  const addTestPath = (file) => {
     const m = PACKAGE_TEST_FILE_RE.exec(file);
-    if (!m) continue;
+    if (!m) return;
 
     const [, pkgDir, testDir, basename] = m;
     const absPath = resolve(repoRoot, file);
-    if (!exists(absPath)) continue;
+    if (!exists(absPath)) return;
 
     const groupKey = `${pkgDir}:${testDir}`;
     let group = groups.get(groupKey);
@@ -99,6 +106,16 @@ export function planChangedTestRuns(
       groups.set(groupKey, group);
     }
     group.files.add(basename);
+  };
+
+  for (const raw of files) {
+    const file = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+    addTestPath(file);
+    for (const rule of REVERSE_DEP_TEST_MAP) {
+      if (file.startsWith(rule.prefix)) {
+        for (const depTest of rule.tests) addTestPath(depTest);
+      }
+    }
   }
 
   const plans = [];

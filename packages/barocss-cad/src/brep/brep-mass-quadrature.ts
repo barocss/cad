@@ -1,4 +1,4 @@
-import { assertBoundaryBindings, faceBoundaryContradiction } from './brep-boundary-binding-internal.js';
+import { assertBoundaryBindings } from './brep-boundary-binding-internal.js';
 // Volume integrals of a B-rep over its exact surfaces. A curved face that is a whole patch (its one loop
 // runs along the patch's domain boundary) is integrated by tensor Gauss–Legendre over each knot span with
 // the surface's analytic derivatives: no tessellation, exact to rounding for polynomial patches. Each
@@ -19,9 +19,9 @@ import type { FacetPatch } from '../types.js';
 import { cross, dot, sub } from '../core/vec3.js';
 import { gauss } from '../core/quadrature.js';
 import { balancedQuadraticRule } from './balanced-quadratic-stations.js';
-import { compressedChordRules, type SpanRule } from './compressed-edge-stations.js';
+import { compressedChordRules } from './compressed-edge-stations.js';
 import { accumulateLocalScalar, patchPoint, patchPointPoly, ruledChordRules, spanBases, spans, uSums, uSumsPoly } from './brep-mass-basis.js';
-import { edgeProbesOf, nearBoundary, wholePatch, wholePatchTest } from './brep-mass-boundary.js';
+import { wholePatch, wholePatchTest } from './brep-mass-boundary.js';
 export { wholePatchTest };
 
 type XY = readonly [number, number];
@@ -333,8 +333,13 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
         // 93, D192. That distance is the step's own no more: a chord within four of its lengths, as D192 had it, took its
         // strip at 16 segments a quarter and not at 8, and the extrapolation took the jump for the square of the step's
         // error, 2400 e off: L4 fuzz 65, D198.)
-        if (pole && besidePole(pa, point(b), poles, poleNear)) ribbonOnly(sink, uv[a - off], uv[b - off], fromA ? seg.tFrom : seg.tTo, fromA ? seg.tTo : seg.tFrom);
-        else strip(sink, uv[a - off], uv[b - off], fromA ? seg.tFrom : seg.tTo, fromA ? seg.tTo : seg.tFrom);
+        if (pole && besidePole(pa, point(b), poles, poleNear)) {
+          if (!strip(sink, uv[a - off], uv[b - off], fromA ? seg.tFrom : seg.tTo, fromA ? seg.tTo : seg.tFrom, true)) {
+            ribbonOnly(sink, uv[a - off], uv[b - off], fromA ? seg.tFrom : seg.tTo, fromA ? seg.tTo : seg.tFrom);
+          }
+        } else {
+          strip(sink, uv[a - off], uv[b - off], fromA ? seg.tFrom : seg.tTo, fromA ? seg.tTo : seg.tFrom);
+        }
       }
     }
     // Its vector area (∫ n dA) against the exact one, ½∮ x × dx along its edges: coverage or orientation gone
@@ -637,9 +642,10 @@ const stripE = new Float64Array(24), stripT = new Float64Array(24), ribbonN: Poi
  * put on the surface, or lands far off its chord (a seam), drops the strip, counted (`dropped`): the face's
  * vector-area check then holds it to 1e-9.
  */
-function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number): void {
+function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnDrop = false): boolean {
+  const fail = (): false => { if (!fallbackOnDrop) s.dropped++; return false; };
   const ex = q[0] - p[0], ey = q[1] - p[1], chord2 = ex * ex + ey * ey;
-  if (!(chord2 > 0)) return;
+  if (!(chord2 > 0)) return true;
   // An edge straight in (u, v) to rounding (a circle about a cylinder's axis, a ruling) leaves no strip. (Its
   // points only: the probes can fall on a circle's C0 knots, where it has no derivative.)
   // (Straight in (u, v) but off the surface — a facet mesh's chord against an exact wall — it still has its ribbon: the
@@ -647,36 +653,36 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number): void {
   let straight = true;
   for (const t of PROBES) {
     const l0 = p[0] + ex * t, l1 = p[1] + ey * t;
-    let c: XY | null, E: Point; try { E = s.ev(tp + (tq - tp) * t); c = nearUV(s, E, [l0, l1]); } catch { s.dropped++; return; }
-    if (!c) { s.dropped++; return; }
+    let c: XY | null, E: Point; try { E = s.ev(tp + (tq - tp) * t); c = nearUV(s, E, [l0, l1]); } catch { return fail(); }
+    if (!c) return fail();
     const off = ex * (c[1] - l1) - ey * (c[0] - l0);
     if (off * off > 1e-24 * chord2 * chord2) { straight = false; break; }
     const P = s.at(c[0], c[1]), gap = Math.hypot(E[0] - P[0], E[1] - P[1], E[2] - P[2]);
     if (gap > 1e-12 * (1 + Math.abs(E[0]) + Math.abs(E[1]) + Math.abs(E[2]))) { straight = false; break; }
   }
-  if (straight) return;
+  if (straight) return true;
   for (let i = 0; i < 8; i++) {
     const t = ST.x[i], l0 = p[0] + ex * t, l1 = p[1] + ey * t;
     let c: XY | null, E: Point, dE: Point;
-    try { ({ point: E, derivative: dE } = s.d1(tp + (tq - tp) * t)); c = nearUV(s, E, [l0, l1]); } catch { s.dropped++; return; }
-    if (!c) { s.dropped++; return; }
+    try { ({ point: E, derivative: dE } = s.d1(tp + (tq - tp) * t)); c = nearUV(s, E, [l0, l1]); } catch { return fail(); }
+    if (!c) return fail();
     const off = ex * (c[1] - l1) - ey * (c[0] - l0);
-    if (off * off > 0.25 * chord2 * chord2) { s.dropped++; return; }
+    if (off * off > 0.25 * chord2 * chord2) return fail();
     if (s.analytic) {
       try {
         const dc = s.analytic.projectDerivative(E, dE), [su, sv] = s.analytic.partials(c[0], c[1]), d0 = dc[0] * (tq - tp), d1 = dc[1] * (tq - tp);
         stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
         stripE[3 * i] = E[0]; stripE[3 * i + 1] = E[1]; stripE[3 * i + 2] = E[2];
         stripT[3 * i] = su[0] * d0 + sv[0] * d1; stripT[3 * i + 1] = su[1] * d0 + sv[1] * d1; stripT[3 * i + 2] = su[2] * d0 + sv[2] * d1;
-      } catch { s.dropped++; return; }
+      } catch { return fail(); }
       continue;
     }
     // C′(t) from the surface's tangents there: dE/dt = Su du + Sv dv (least squares).
     let Su: Point, Sv: Point;
-    try { const cu = stencilU(s, c[0]), cv = stencilV(s, c[1]), pu = s.at(cu + s.hu, c[1]), mu = s.at(cu - s.hu, c[1]), pv = s.at(c[0], cv + s.hv), mv = s.at(c[0], cv - s.hv); Su = sub(pu, mu); Sv = sub(pv, mv); } catch { s.dropped++; return; }
+    try { const cu = stencilU(s, c[0]), cv = stencilV(s, c[1]), pu = s.at(cu + s.hu, c[1]), mu = s.at(cu - s.hu, c[1]), pv = s.at(c[0], cv + s.hv), mv = s.at(c[0], cv - s.hv); Su = sub(pu, mu); Sv = sub(pv, mv); } catch { return fail(); }
     Su = [Su[0] / (2 * s.hu), Su[1] / (2 * s.hu), Su[2] / (2 * s.hu)]; Sv = [Sv[0] / (2 * s.hv), Sv[1] / (2 * s.hv), Sv[2] / (2 * s.hv)];
     const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), det = g11 * g22 - g12 * g12, r1 = dot(Su, dE) * (tq - tp), r2 = dot(Sv, dE) * (tq - tp);
-    if (!(Math.abs(det) > 0)) { s.dropped++; return; }
+    if (!(Math.abs(det) > 0)) return fail();
     const d0 = (r1 * g22 - r2 * g12) / det, d1 = (g11 * r2 - g12 * r1) / det;
     stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
     stripE[3 * i] = E[0]; stripE[3 * i + 1] = E[1]; stripE[3 * i + 2] = E[2];
@@ -703,9 +709,10 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number): void {
       accumulate(stripI, ribbonM, ribbonN, w);
       stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += Math.hypot(ribbonN[0], ribbonN[1], ribbonN[2]) * Math.abs(w);
     }
-  } catch { s.area = area; s.signed = signed; s.dropped++; return; }
+  } catch { s.area = area; s.signed = signed; return fail(); }
   for (let k = 0; k < 10; k++) s.curved[k] += stripI[k];
   s.vec[0] += stripVec[0]; s.vec[1] += stripVec[1]; s.vec[2] += stripVec[2];
+  return true;
 }
 /**
  * The ribbon alone (D184), for a chord beside a surface's pole, where the strip stays out: from the surface's point
