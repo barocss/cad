@@ -29,32 +29,41 @@ export function bodyScaleMM(body: Brep): number {
 }
 
 /**
- * Refuse with `TANGENT_FACES` when the two faces meeting at `e` are tangent along it (180° dihedral angle),
- * such as revolve seam edges between half-faces or fillet tangent boundaries. Samples interior stations
- * (`0.5`, `0.25`, `0.75`) so endpoint poles never degenerate and single-point grazing intersections are skipped.
+ * Returns true when the two faces meeting at `e` are tangent along it (180° dihedral angle),
+ * such as revolve seam edges between half-faces, fillet tangent boundaries, or smooth SubD G1 seams.
+ * Samples interior stations (`0.5`, `0.25`, `0.75`) so endpoint poles never degenerate and single-point grazing intersections are skipped.
  */
-export function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
-  if (uses.length !== 2 || uses.some(u => u.face.surface.kind === 'facets')) return;
+export function isTangentEdge(e: Edge, uses: readonly Use[]): boolean {
+  if (uses.length !== 2 || uses.some(u => u.face.surface.kind === 'facets')) return false;
   const [t0, t1] = curveDomain(e.curve), dt = t1 - t0;
-  if (!(Number.isFinite(t0) && Number.isFinite(t1) && dt > 0)) return;
+  if (!(Number.isFinite(t0) && Number.isFinite(t1) && dt > 0)) return false;
   const h = 1e-6 * dt;
   for (const frac of TANGENT_SAMPLE_FRACTIONS) {
     const t = t0 + frac * dt, x = evaluateCurve(e.curve, t);
     const d = sub(evaluateCurve(e.curve, t + h), evaluateCurve(e.curve, t - h));
-    if (len(d) <= 1e-12) return;
+    if (len(d) <= 1e-12) return false;
     const tangent = unit(d);
     const sides: { n: Point; w: Point }[] = [];
     for (const u of uses) {
       const n = normalOf(u.geometry, x) ?? sheetNormal(u.face, x);
-      if (!Number.isFinite(n[0]) || !Number.isFinite(n[1]) || !Number.isFinite(n[2]) || len(n) <= 1e-12) return;
+      if (!Number.isFinite(n[0]) || !Number.isFinite(n[1]) || !Number.isFinite(n[2]) || len(n) <= 1e-12) return false;
       const dir = orientSense(tangent, u.sense);
       const c = cross(n, dir);
-      if (len(c) <= 1e-12) return;
+      if (len(c) <= 1e-12) return false;
       sides.push({ n: unit(n), w: unit(c) });
     }
-    if (!(dot(sides[0].w, sides[1].w) < -1 + 1e-9 && dot(sides[0].n, sides[1].n) > 1 - 1e-6)) return;
+    if (!(dot(sides[0].w, sides[1].w) < -1 + 1e-9 && dot(sides[0].n, sides[1].n) > 1 - 1e-6)) return false;
   }
-  refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`, makeDiagnostic('TANGENT_FACES', [e.name ?? e.id]));
+  return true;
+}
+
+/**
+ * Refuse with `TANGENT_FACES` when the two faces meeting at `e` are tangent along it (180° dihedral angle).
+ */
+export function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
+  if (isTangentEdge(e, uses)) {
+    refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`, makeDiagnostic('TANGENT_FACES', [e.name ?? e.id]));
+  }
 }
 
 /**

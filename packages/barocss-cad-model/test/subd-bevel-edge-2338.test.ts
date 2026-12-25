@@ -8,13 +8,13 @@ test('bevelCageSelection bevels a single edge and a full edge loop with undo sup
   const box = boxCage(40, 30, 20, 2, [0, 0, 0]);
   const s0 = startSession(0, box);
 
-  // 1. Single edge bevel
+  // 1. Single edge bevel (corner m=3 at one end, valence-4 m=4 quad+tri cap at the other end, #5484)
   const firstFace = box.faces[0];
   const singleEdge: [number, number] = [firstFace[0], firstFace[1]];
   const sSingleSel = { ...s0, mode: 'edge' as const, sel: { vertices: [], edges: [singleEdge], faces: [] } };
   const sSingle = bevelCageSelection(sSingleSel, 0.25);
   assert.equal(validationOf(sSingle).valid, true);
-  assert.equal(sSingle.cage.faces.length, box.faces.length + 1);
+  assert.equal(sSingle.cage.faces.length, box.faces.length + 4);
   assert.equal(undoSession(sSingle).cage.faces.length, box.faces.length);
 
   // 2. Closed valence-4 edge loop around the 2x2x2 subdivided box

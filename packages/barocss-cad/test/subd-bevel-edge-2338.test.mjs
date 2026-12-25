@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   bevelEdges,
+  brepMassProperties,
   cageTopology,
   checkBrep,
   edgeLoop,
@@ -9,6 +10,7 @@ import {
   subdBrep,
   validateCage,
 } from '../dist/index.js';
+import { buildSubd } from '../dist/features/subd.js';
 
 function unitCubeCage(size = 20) {
   const s = size / 2;
@@ -78,8 +80,64 @@ test('bevelEdges bevels all 12 cube edges (k=3 at all 8 corners) into exact 26-f
   assert.equal(checkBrep(brep, { strict: true }).valid, true);
 });
 
-test('bevelEdges refuses invalid ratio', () => {
+test('bevelEdges refuses invalid or non-finite ratios', () => {
   const cube = unitCubeCage(20);
-  assert.throws(() => bevelEdges(cube, [[4, 5]], 0), /ratio/);
-  assert.throws(() => bevelEdges(cube, [[4, 5]], 0.5), /ratio/);
+  for (const bad of [0, 0.5, -0.1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => bevelEdges(cube, [[4, 5]], bad), /ratio/);
+  }
+});
+
+function boxCageGrid(w, d, h, n) {
+  const at = new Map(), positions = [], faces = [];
+  const vertex = (p) => {
+    const key = p.join(',');
+    let i = at.get(key);
+    if (i === undefined) {
+      i = positions.length / 3;
+      at.set(key, i);
+      positions.push(-w / 2 + (p[0] * w) / n, -d / 2 + (p[1] * d) / n, (p[2] * h) / n);
+    }
+    return i;
+  };
+  for (const a of [0, 1, 2]) for (const s of [0, n]) {
+    const [b, c] = s ? [(a + 1) % 3, (a + 2) % 3] : [(a + 2) % 3, (a + 1) % 3];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const p = (u, v) => { const q = [0, 0, 0]; q[a] = s; q[b] = u; q[c] = v; return vertex(q); };
+      faces.push([p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)]);
+    }
+  }
+  return { positions, faces };
+}
+
+test('bevelEdges on 54-quad SubD box single top-front ridge edge produces pure quad bevel strip, 0 n-gons (>=5), 0 self-intersections, and strict-valid B-Rep (#5484)', () => {
+  const box = boxCageGrid(30, 20, 16, 3);
+  assert.equal(box.faces.length, 54);
+  const topo = cageTopology(box);
+  const topFrontEdges = [...topo.edges.values()].filter(e =>
+    Math.abs(box.positions[3 * e.a + 2] - 16) < 1e-6 &&
+    Math.abs(box.positions[3 * e.b + 2] - 16) < 1e-6 &&
+    Math.abs(box.positions[3 * e.a + 1] + 10) < 1e-6 &&
+    Math.abs(box.positions[3 * e.b + 1] + 10) < 1e-6,
+  );
+  assert.equal(topFrontEdges.length, 3);
+
+  // Middle top-front ridge edge (valence-4 at both endpoints): 0 faces of degree >= 5, pure quad bevel strip
+  const midEdge = topFrontEdges.find(e => topo.neighbours[e.a].length === 4 && topo.neighbours[e.b].length === 4);
+  assert.ok(midEdge, 'expected middle valence-4 top-front edge');
+  const { cage, bevelFaces, cornerFaces } = bevelEdges(box, [[midEdge.a, midEdge.b]], 0.25);
+  const val = validateCage(cage);
+  assert.equal(val.valid, true, `expected valid manifold cage, got ${JSON.stringify(val)}`);
+  assert.equal(bevelFaces.length, 1);
+  assert.equal(cage.faces[bevelFaces[0]].length, 4, 'bevel strip must be a pure quad (4 vertices)');
+  assert.equal(cornerFaces.length, 2, 'two valence-4 open ends must close with clean triangle caps');
+  const highDegreeNgons = cage.faces.filter(f => f.length >= 5);
+  assert.equal(highDegreeNgons.length, 0, `expected 0 faces with >= 5 vertices, got ${highDegreeNgons.map(f => f.length)}`);
+
+  const build = buildSubd(cage, { rejectSelfIntersection: true });
+  assert.equal(build.selfIntersections, 0);
+  assert.equal(build.warnings.length, 0);
+  const chk = checkBrep(build.brep, { strict: true });
+  assert.equal(chk.valid, true, `strict B-Rep check failed: ${chk.issues.join('; ')}`);
+  const vol = brepMassProperties(build.brep, 1).volume;
+  assert.ok(vol > 8400 && vol < 8750, `expected beveled SubD box volume near 8600 mm^3, got ${vol}`);
 });
