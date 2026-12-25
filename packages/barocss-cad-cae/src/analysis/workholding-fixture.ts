@@ -560,11 +560,36 @@ export function synthesizeSoftJawPocket(
           }
           if (chain.length >= 2) {
             chain.reverse();
-            chains.push(chain);
+            // Keep only exterior workpiece-contact chains traversing monotonically in the jaw's X-direction
+            // (drops inner cavity chains that traverse backward along the split line)
+            const startX = chain[0][0];
+            const endX = chain[chain.length - 1][0];
+            if (isTop ? endX >= startX - 1e-6 : endX <= startX + 1e-6) {
+              chains.push(chain);
+            }
           }
         }
-        // Order multiple disconnected prongs along the jaw split line (left-to-right for top, right-to-left for bottom)
-        chains.sort((c1, c2) => (isTop ? c1[0][0] - c2[0][0] : c2[0][0] - c1[0][0]));
+        // Order exterior chains along jaw split line (left-to-right for top, right-to-left for bottom)
+        chains.sort((c1, c2) => {
+          const cmp = isTop ? c1[0][0] - c2[0][0] : c2[0][0] - c1[0][0];
+          if (Math.abs(cmp) > 1e-6) return cmp;
+          const span1 = Math.abs(c1[c1.length - 1][0] - c1[0][0]);
+          const span2 = Math.abs(c2[c2.length - 1][0] - c2[0][0]);
+          return span2 - span1;
+        });
+        // Keep only non-overlapping exterior X-intervals so closing segments never backtrack
+        const exteriorChains: FixVec2[][] = [];
+        let cursorX = isTop ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+        for (const chain of chains) {
+          const startX = chain[0][0];
+          const endX = chain[chain.length - 1][0];
+          if (isTop ? startX >= cursorX - 1e-3 : startX <= cursorX + 1e-3) {
+            exteriorChains.push(chain);
+            cursorX = isTop ? Math.max(cursorX, endX) : Math.min(cursorX, endX);
+          }
+        }
+        chains.length = 0;
+        chains.push(...exteriorChains);
       } else {
         chains.push([...clipped].reverse());
       }

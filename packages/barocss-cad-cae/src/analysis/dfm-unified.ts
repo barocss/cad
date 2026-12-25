@@ -869,11 +869,25 @@ export function analyzeDfm(brepOrPart: DfmInput, options: DfmAnalyzeOptions): Df
     }
 
     // 2c. Deep narrow pockets (vertical concave walls / sharp internal corners whose height / min opening > maxPocketAspect)
-    // Exact directional AABB support function along pullDir (handles +X/+Y/+Z/-Z and arbitrary tilted directions)
-    const zMax =
-      (pullDir[0] >= 0 ? wall.maxBounds[0] : wall.minBounds[0]) * pullDir[0] +
-      (pullDir[1] >= 0 ? wall.maxBounds[1] : wall.minBounds[1]) * pullDir[1] +
-      (pullDir[2] >= 0 ? wall.maxBounds[2] : wall.minBounds[2]) * pullDir[2];
+    // Exact mesh-vertex extrema along pullDir (falls back to directional AABB support only if mesh is empty)
+    let zMax = -Infinity;
+    let baseProj = Infinity;
+    const meshPos = mesh.positions;
+    for (let i = 0; i + 2 < meshPos.length; i += 3) {
+      const proj = meshPos[i] * pullDir[0] + meshPos[i + 1] * pullDir[1] + meshPos[i + 2] * pullDir[2];
+      if (proj > zMax) zMax = proj;
+      if (proj < baseProj) baseProj = proj;
+    }
+    if (!Number.isFinite(zMax) || !Number.isFinite(baseProj)) {
+      zMax =
+        (pullDir[0] >= 0 ? wall.maxBounds[0] : wall.minBounds[0]) * pullDir[0] +
+        (pullDir[1] >= 0 ? wall.maxBounds[1] : wall.minBounds[1]) * pullDir[1] +
+        (pullDir[2] >= 0 ? wall.maxBounds[2] : wall.minBounds[2]) * pullDir[2];
+      baseProj =
+        (pullDir[0] >= 0 ? wall.minBounds[0] : wall.maxBounds[0]) * pullDir[0] +
+        (pullDir[1] >= 0 ? wall.minBounds[1] : wall.maxBounds[1]) * pullDir[1] +
+        (pullDir[2] >= 0 ? wall.minBounds[2] : wall.maxBounds[2]) * pullDir[2];
+    }
     const { u: pullU, v: pullV } = orthonormalBasis3(pullDir);
 
     const pocketFloorFaces = allFaces.filter(f => {
@@ -975,10 +989,6 @@ export function analyzeDfm(brepOrPart: DfmInput, options: DfmAnalyzeOptions): Df
     }
 
     // 2e. 3-Axis undercuts (downward-facing surfaces above the base plane)
-    const baseProj =
-      (pullDir[0] >= 0 ? wall.minBounds[0] : wall.maxBounds[0]) * pullDir[0] +
-      (pullDir[1] >= 0 ? wall.minBounds[1] : wall.maxBounds[1]) * pullDir[1] +
-      (pullDir[2] >= 0 ? wall.minBounds[2] : wall.maxBounds[2]) * pullDir[2];
     const undercutFaces = allFaces.filter(f => {
       if (f.kind !== 'plane') return false;
       if (dot3(f.normal, pullDir) >= -0.15) return false;

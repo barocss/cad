@@ -143,6 +143,25 @@ test('#5186 rejects inverted unilateral locator normals, avoids Infinity/NaN on 
   assert.ok(uTop.some(([x, y]) => Math.abs(x - (-19.95)) < 1e-2 && Math.abs(y - 10.05) < 1e-2), `inner U-slot left corner must offset outward into slot (-19.95, 10.05), got ${JSON.stringify(uTop)}`);
   assert.ok(uTop.some(([x, y]) => Math.abs(x - 19.95) < 1e-2 && Math.abs(y - 10.05) < 1e-2), `inner U-slot right corner must offset outward into slot (19.95, 10.05)`);
 
+  // 3c) Deep U-channel whose inner slot crosses the movable-jaw split line y=21 must not backtrack/self-overlap
+  const deepU = [
+    [0, 0], [60, 0], [60, 50], [50, 50], [50, 10], [10, 10], [10, 50], [0, 50],
+  ];
+  const deepUJaw = synthesizeSoftJawPocket(deepU, { jawWidthMM: 250, radialClearanceMM: 0.05 });
+  const movPts = deepUJaw.movableJaw.pocketContourMM;
+  // Movable jaw pocket points on y=21 must traverse monotonically from right to left (jx1 -> 60.05 -> -0.05 -> jx0), dropping nested cavity (10.05 -> 49.95)
+  const movSplitXs = movPts.filter(([, y]) => Math.abs(y - 21) < 1e-2).map(([x]) => x);
+  for (let i = 1; i < movSplitXs.length; i++) {
+    assert.ok(movSplitXs[i] <= movSplitXs[i - 1] + 1e-6, `movable jaw split-line X must be non-increasing (no backtrack), got ${JSON.stringify(movSplitXs)}`);
+  }
+  assert.ok(!movPts.some(([x, y]) => Math.abs(x - 10.05) < 0.2 && Math.abs(y - 10.05) < 0.2), `inner cavity must not be stitched into movable jaw exterior contour`);
+
+  // Stationary jaw split-line X must be non-decreasing (left-to-right across both prongs)
+  const statSplitXs = deepUJaw.stationaryJaw.pocketContourMM.filter(([, y]) => Math.abs(y - 29) < 1e-2).map(([x]) => x);
+  for (let i = 1; i < statSplitXs.length; i++) {
+    assert.ok(statSplitXs[i] >= statSplitXs[i - 1] - 1e-6, `stationary jaw split-line X must be non-decreasing (no backtrack), got ${JSON.stringify(statSplitXs)}`);
+  }
+
   // 4) 8,000 N clamp directly over rigid support pin at [0, 0] produces 0.0000 mm bending deflection
   const defl = evaluateWorkholdingElasticDeflection(
     { minX: -10, maxX: 90, minY: -10, maxY: 70 },

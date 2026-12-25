@@ -715,13 +715,21 @@ export function planCmmCollisionFreePath(
   transitionSafe('HOME', homePos, curIndex ?? computeProbeHeadIndexAB([0, 0, 1]));
   dmisLines.push('ENDFIL');
 
+  const escapeXmlAttr = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
   const qifXml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<QIFDocument xmlns="http://qifstandards.org/xsd/qif3" versionQIF="3.0.0">',
-    `  <MeasurementPlan Probe="${probe.probeId}" TouchPoints="${totalTouchPoints}" Collisions="${collidingSegments.length}">`,
+    `  <MeasurementPlan Probe="${escapeXmlAttr(probe.probeId)}" TouchPoints="${totalTouchPoints}" Collisions="${collidingSegments.length}">`,
     ...sampled.map(
       (s) =>
-        `    <FeatureInspection Id="${s.feature.id}" CharNo="${s.feature.charNo}" Gdt="${s.feature.gdtType}" TolMM="${s.feature.toleranceMM.toFixed(3)}" ProbeIndex="${s.probeIndex.label}" Points="${s.points.length}" />`,
+        `    <FeatureInspection Id="${escapeXmlAttr(s.feature.id)}" CharNo="${s.feature.charNo}" Gdt="${escapeXmlAttr(s.feature.gdtType)}" TolMM="${s.feature.toleranceMM.toFixed(3)}" ProbeIndex="${escapeXmlAttr(s.probeIndex.label)}" Points="${s.points.length}" />`,
     ),
     '  </MeasurementPlan>',
     '</QIFDocument>',

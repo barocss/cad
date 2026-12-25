@@ -232,4 +232,29 @@ test('#5189 #5169 Datum A-B-C alignment handles vertical, bottom & tilted planes
   );
   assert.equal(thinShaftBlock.collisionCount, 0);
   assert.ok(thinShaftBlock.clearanceHopsInserted >= 1, 'continuous capsule check must detect thin bar at 0.25*L and insert hop');
+
+  // 8) QIF 3.0 XML escapes special characters (&, <, >, ", ') in probeId and feature attributes
+  const escapedPlan = planCmmCollisionFreePath(
+    [
+      {
+        id: 'BORE_<1>&"A"\'',
+        charNo: 1,
+        label: 'Special XML Id',
+        kind: 'plane',
+        gdtType: 'flatness',
+        datumRef: 'A',
+        centerMM: [0, 0, 20],
+        axisDir: [0, 0, 1],
+        nominalMM: 20,
+        toleranceMM: 0.03,
+        depthOrSpanMM: 10,
+        widthMM: 10,
+        minPointCount: 4,
+      },
+    ],
+    [],
+    { probeId: 'PH10M&<"TP20\'>' },
+  );
+  assert.ok(escapedPlan.qifXml.includes('Probe="PH10M&amp;&lt;&quot;TP20&apos;&gt;"'), `expected escaped Probe attr in ${escapedPlan.qifXml}`);
+  assert.ok(escapedPlan.qifXml.includes('Id="BORE_&lt;1&gt;&amp;&quot;A&quot;&apos;"'), `expected escaped Id attr in ${escapedPlan.qifXml}`);
 });
