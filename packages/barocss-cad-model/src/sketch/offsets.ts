@@ -8,6 +8,7 @@ import { sidesOf, withIds } from './entityIds';
 import { loopOf, openProfileOf, profileOf } from './loops';
 import { offsetShapes, type OffsetShapesOptions, type SketchOffsetErrorCode } from './offset';
 import { xyPlane } from './plane';
+import { arcOf } from './profile';
 import type { SketchShape } from './types';
 
 export interface ResolvedOffsetValues {
@@ -163,12 +164,198 @@ function collectUsedIds(shapes: readonly SketchShape[], excludeOffsetId?: string
   return used;
 }
 
+const FILLET_EPS = 1e-6;
+const FILLET_CLEAN_ZERO = 1e-12;
+
+function cleanCoord(v: number): number {
+  return Math.abs(v) < FILLET_CLEAN_ZERO ? 0 : v;
+}
+
+function signedArea2D(pts: readonly [number, number][]): number {
+  if (pts.length < 3) return 0;
+  let acc = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    acc += a[0] * b[1] - b[0] * a[1];
+  }
+  return 0.5 * acc;
+}
+
+/**
+ * Re-applies exact analytic circular corner fillets from a previously filleted derived offset shape
+ * onto a freshly recomputed straight-sided offset contour when the upstream source contour resizes (#5482).
+ * Degrades cleanly to `nextShape` whenever a corner radius no longer fits the resized contour.
+ */
+function reapplyCornerFilletsToOffsetShape(
+  prevShape: SketchShape | undefined,
+  nextShape: SketchShape,
+): SketchShape {
+  if (!prevShape || prevShape.kind !== 'polygon' || !prevShape.closed) return nextShape;
+  if (prevShape.beziers?.some(Boolean)) return nextShape;
+  const prevBulges = prevShape.bulges;
+  if (!prevBulges || !prevBulges.some(b => Number.isFinite(b) && Math.abs(b) > 1e-9)) return nextShape;
+
+  let basePts: [number, number][];
+  if (nextShape.kind === 'rectangle') {
+    const loX = Math.min(nextShape.a[0], nextShape.b[0]);
+    const hiX = Math.max(nextShape.a[0], nextShape.b[0]);
+    const loY = Math.min(nextShape.a[1], nextShape.b[1]);
+    const hiY = Math.max(nextShape.a[1], nextShape.b[1]);
+    basePts = [[loX, loY], [hiX, loY], [hiX, hiY], [loX, hiY]];
+  } else if (
+    nextShape.kind === 'polygon'
+    && nextShape.closed
+    && !(nextShape.bulges?.some(b => Number.isFinite(b) && Math.abs(b) > 1e-9))
+    && !(nextShape.beziers?.some(Boolean))
+  ) {
+    basePts = nextShape.points.map(p => [p[0], p[1]]);
+  } else {
+    return nextShape;
+  }
+
+  const n = basePts.length;
+  const prevPts = prevShape.points;
+  const m = prevPts.length;
+  if (n < 3 || m <= n) return nextShape;
+
+  const lineIndices: number[] = [];
+  let arcCount = 0;
+  for (let i = 0; i < m; i++) {
+    const b = prevBulges[i] ?? 0;
+    if (Math.abs(b) > 1e-9) {
+      arcCount++;
+      const nextB = prevBulges[(i + 1) % m] ?? 0;
+      if (Math.abs(nextB) > 1e-9) return nextShape;
+    } else {
+      lineIndices.push(i);
+    }
+  }
+  if (arcCount === 0 || lineIndices.length !== n) return nextShape;
+
+  const lineDirs: [number, number][] = [];
+  const cornerRadii = new Array<number>(n).fill(0);
+  for (let j = 0; j < n; j++) {
+    const li = lineIndices[j];
+    const nextIdx = (li + 1) % m;
+    const dx = prevPts[nextIdx][0] - prevPts[li][0];
+    const dy = prevPts[nextIdx][1] - prevPts[li][1];
+    const edgeLen = Math.hypot(dx, dy);
+    if (!(edgeLen > FILLET_EPS)) return nextShape;
+    lineDirs.push([dx / edgeLen, dy / edgeLen]);
+    const nextB = prevBulges[nextIdx] ?? 0;
+    if (Math.abs(nextB) > 1e-9) {
+      const arc = arcOf(prevPts[nextIdx], prevPts[(nextIdx + 1) % m], nextB);
+      if (!arc || !(arc.radius > FILLET_EPS) || !Number.isFinite(arc.radius)) return nextShape;
+      cornerRadii[(j + 1) % n] = arc.radius;
+    }
+  }
+
+  const existArea = signedArea2D(prevPts);
+  const baseArea = signedArea2D(basePts);
+  const oriented: [number, number][] = (existArea * baseArea < 0 ? [...basePts].reverse() : [...basePts])
+    .map(p => [p[0], p[1]]);
+
+  let bestShift = 0;
+  let bestScore = -Infinity;
+  for (let shift = 0; shift < n; shift++) {
+    let score = 0;
+    for (let j = 0; j < n; j++) {
+      const a = oriented[(j + shift) % n];
+      const b = oriented[(j + shift + 1) % n];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const edgeLen = Math.hypot(dx, dy);
+      if (!(edgeLen > FILLET_EPS)) return nextShape;
+      score += (dx / edgeLen) * lineDirs[j][0] + (dy / edgeLen) * lineDirs[j][1];
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestShift = shift;
+    }
+  }
+  if (!(bestScore > n * 0.5)) return nextShape;
+
+  const aligned: [number, number][] = Array.from({ length: n }, (_, j) => oriented[(j + bestShift) % n]);
+  const setbacks = new Array<number>(n).fill(0);
+  const t1s: ([number, number] | null)[] = new Array(n).fill(null);
+  const t2s: ([number, number] | null)[] = new Array(n).fill(null);
+  const cornerBulges = new Array<number>(n).fill(0);
+
+  for (let c = 0; c < n; c++) {
+    const r = cornerRadii[c];
+    if (!(r > 0)) continue;
+    const prev = aligned[(c - 1 + n) % n];
+    const curr = aligned[c];
+    const next = aligned[(c + 1) % n];
+    const dInX = prev[0] - curr[0];
+    const dInY = prev[1] - curr[1];
+    const dOutX = next[0] - curr[0];
+    const dOutY = next[1] - curr[1];
+    const lIn = Math.hypot(dInX, dInY);
+    const lOut = Math.hypot(dOutX, dOutY);
+    if (!(lIn > FILLET_EPS && lOut > FILLET_EPS)) return nextShape;
+    const uInX = dInX / lIn;
+    const uInY = dInY / lIn;
+    const uOutX = dOutX / lOut;
+    const uOutY = dOutY / lOut;
+    const cosTheta = Math.max(-1, Math.min(1, uInX * uOutX + uInY * uOutY));
+    const theta = Math.acos(cosTheta);
+    if (!(theta > 1e-3 && Math.PI - theta > 1e-3)) return nextShape;
+    const half = theta / 2;
+    const t = r / Math.tan(half);
+    const bisX = uInX + uOutX;
+    const bisY = uInY + uOutY;
+    const bisLen = Math.hypot(bisX, bisY);
+    if (!(bisLen > FILLET_EPS)) return nextShape;
+    const centerDist = r / Math.sin(half);
+    const cx = curr[0] + (bisX / bisLen) * centerDist;
+    const cy = curr[1] + (bisY / bisLen) * centerDist;
+    const t1: [number, number] = [cleanCoord(curr[0] + uInX * t), cleanCoord(curr[1] + uInY * t)];
+    const t2: [number, number] = [cleanCoord(curr[0] + uOutX * t), cleanCoord(curr[1] + uOutY * t)];
+    const crossVal = (t1[0] - cx) * (t2[1] - cy) - (t1[1] - cy) * (t2[0] - cx);
+    const signedSweep = (crossVal >= 0 ? 1 : -1) * (Math.PI - theta);
+    setbacks[c] = t;
+    t1s[c] = t1;
+    t2s[c] = t2;
+    cornerBulges[c] = Math.tan(signedSweep / 4);
+  }
+
+  for (let j = 0; j < n; j++) {
+    const a = aligned[j];
+    const b = aligned[(j + 1) % n];
+    const edgeLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(setbacks[j] + setbacks[(j + 1) % n] < edgeLen - FILLET_EPS)) return nextShape;
+  }
+
+  const rebuiltPoints: [number, number][] = [];
+  const rebuiltBulges: number[] = [];
+  for (let j = 0; j < n; j++) {
+    const ls = t2s[j] ?? [cleanCoord(aligned[j][0]), cleanCoord(aligned[j][1])];
+    rebuiltPoints.push(ls);
+    rebuiltBulges.push(0);
+    const c = (j + 1) % n;
+    if (cornerRadii[c] > 0) {
+      rebuiltPoints.push(t1s[c]!);
+      rebuiltBulges.push(cornerBulges[c]);
+    }
+  }
+
+  if (Math.abs(prevBulges[0] ?? 0) > 1e-9) {
+    rebuiltPoints.unshift(rebuiltPoints.pop()!);
+    rebuiltBulges.unshift(rebuiltBulges.pop()!);
+  }
+  if (rebuiltPoints.length !== m) return nextShape;
+  return { kind: 'polygon', points: rebuiltPoints, bulges: rebuiltBulges, closed: true };
+}
+
 function assignCopyIds(
   spec: SketchOffsetSpec,
   generated: readonly SketchShape[],
   allBaseShapes: readonly SketchShape[],
   allSpecs: readonly SketchOffsetSpec[],
   usedIds: Set<string>,
+  prevDerived?: readonly SketchShape[],
 ): { shapes: SketchShape[]; tags: string[][] } {
   let nextNum = highestEntityIndex(allBaseShapes, allSpecs, usedIds) + 1;
   const nextTag = (): string => {
@@ -186,7 +373,8 @@ function assignCopyIds(
   for (let k = 0; k < generated.length; k++) {
     const g = generated[k];
     const needed = sidesOf(g);
-    const existing = prevTags[k];
+    const prevIds = prevDerived?.[k]?.ids;
+    const existing = prevIds && prevIds.length === needed ? prevIds : prevTags[k];
     let copyIds: string[];
     if (
       existing &&
@@ -295,7 +483,8 @@ export function syncSketchOffsets(
       : Math.min(found.index + 1, withoutOld.length);
 
     const usedIds = collectUsedIds(withoutOld);
-    const { shapes: taggedCopies, tags } = assignCopyIds(spec, offsetRes.shapes, withoutOld, nextOffsets, usedIds);
+    const filletedCopies = offsetRes.shapes.map((sh, k) => reapplyCornerFilletsToOffsetShape(prevDerived[k], sh));
+    const { shapes: taggedCopies, tags } = assignCopyIds(spec, filletedCopies, withoutOld, nextOffsets, usedIds, prevDerived);
     // Preserve construction flag if ALL prior derived copies of this offset were marked as construction.
     const preserveConstruction = prevDerived.length > 0 && prevDerived.every(s => s.construction === true);
     const normalizedCopies = preserveConstruction
@@ -461,7 +650,8 @@ export function removeSketchOffset(
   const shapes = options?.keepGeometry
     ? inputShapes.map(s => {
         if (s.offsetOf !== offsetId) return s;
-        const { offsetOf: _drop, ...rest } = s;
+        const rest = { ...s };
+        delete rest.offsetOf;
         return rest;
       })
     : inputShapes.filter(s => s.offsetOf !== offsetId);
@@ -560,7 +750,8 @@ export function rebuildSketchNodeWithOffsets(
   }));
 
   const cleanedConstruction = construction.map(s => {
-    const { offsetOf: _drop, ...rest } = s;
+    const rest = { ...s };
+    delete rest.offsetOf;
     return rest;
   });
 
@@ -573,6 +764,8 @@ export function rebuildSketchNodeWithOffsets(
     ...(extraMeta.suppressed !== undefined ? { suppressed: extraMeta.suppressed } : {}),
     ...(resolvedBaseNode.references?.length ? { references: resolvedBaseNode.references } : {}),
     ...(resolvedBaseNode.texts?.length ? { texts: resolvedBaseNode.texts } : {}),
+    ...(resolvedBaseNode.projectedRefs?.length ? { projectedRefs: resolvedBaseNode.projectedRefs } : {}),
+    ...(resolvedBaseNode.patterns?.length ? { patterns: resolvedBaseNode.patterns } : {}),
     ...(cleanedConstruction.length ? { construction: cleanedConstruction } : {}),
     ...(keptOffsets.length ? { offsets: keptOffsets } : {}),
     ...(resolvedBaseNode.offsetSeq !== undefined ? { offsetSeq: resolvedBaseNode.offsetSeq } : {}),

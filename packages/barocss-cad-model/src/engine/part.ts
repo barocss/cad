@@ -31,7 +31,7 @@ import { extractSketchEdgeChain, type SketchEdgeSource } from './sketchEdgeExtra
 import { isBuiltinNodeKind, isPluginNodeRegistered, isValidFallbackBrep, type PluginNodeFallbackSnapshot } from '../doc/pluginNodeResolve';
 import { getFeatureNodeSpec } from '../doc/featureNodeRegistry';
 import { PartOperationRegistry, registerPartOperation } from '@barocss/cad/spi';
-import { cross, dot, unit } from './vec3';
+import { unit } from './vec3';
 import { bearingContextOf, bearingDependencyKey, bearingHousingRef, bearingHousingTarget, withBearingContext } from './bearingContext';
 import { bearingInExternalHousing } from './bearingHousing';
 import type { BeadSharedComponent, CadPartDocument, CadPartFeature } from '@barocss/cad';
@@ -54,7 +54,7 @@ import { offsetShape } from '../sketch/offset';
 import { profileOf } from '../sketch/loops';
 import { bandProfile } from '../sketch/band';
 import { resolveRoundedInsetRecipe, validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
-import { current, library, bearingRows, fitTables, fitFaces, ringRows, oringRows, driveRows, connectorRows, params, partsNow, id, ref, expectOf, beltFeature, resolveFeatureDims, associationError, bodyKeyOf, helixOf, setCurrentNodes, setCurvePathDoc, setPartConversionState } from './partConversionState';
+import { current, params, id, ref, expectOf, resolveFeatureDims, associationError, bodyKeyOf, setCurrentNodes, setCurvePathDoc, setPartConversionState } from './partConversionState';
 import { featureOf } from './partFeatureMechanical';
 import { checkTextExpansion, featuresOf, textFeatures } from './partTextExpansion';
 
@@ -340,6 +340,9 @@ export function breakSketchProjectionLink(
       prefix.params,
     );
     baked = resolved.sketch;
+    if (baked.offsets?.length || baked.patterns?.length) {
+      baked = resolveSketchDims(baked, prefix.params);
+    }
   } catch {
     // Keep last-known static 2D coordinates if prefix evaluation fails
     baked = { ...node };
@@ -774,7 +777,7 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
           features.push(...featuresOf(banded.offsets?.length ? resolveSketchDims(banded, params) : banded, i, CadPartLimits.features - features.length));
           return;
         }
-        if (sketchNode.offsets?.length) {
+        if (sketchNode.offsets?.length || sketchNode.patterns?.length) {
           let offsetResolved: SketchNode;
           try {
             offsetResolved = resolveSketchDims(sketchNode, params);
@@ -784,6 +787,8 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
             }
             throw err;
           }
+          pocketSketches.set(i, offsetResolved);
+          setCurrentNodes(current.map((item, k) => k === i ? offsetResolved : item));
           features.push(...featuresOf(offsetResolved, i, CadPartLimits.features - features.length));
           return;
         }

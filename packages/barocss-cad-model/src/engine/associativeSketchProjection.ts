@@ -65,7 +65,16 @@ function cleanNum(v: number): number {
   return Math.abs(v) < CLEAN_ZERO ? 0 : v;
 }
 
-function buildPlaneBasis(plane: DocPlane): PlaneBasis {
+function isFiniteVec3(v: readonly number[] | undefined): v is Vec3 {
+  return Array.isArray(v) && v.length === 3
+    && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+function buildPlaneBasis(plane: DocPlane): PlaneBasis | null {
+  if (!isFiniteVec3(plane.origin) || !isFiniteVec3(plane.normal) || !isFiniteVec3(plane.xAxis)) {
+    return null;
+  }
+  if (!(len(plane.normal) > 1e-12)) return null;
   const n = unit(plane.normal);
   const projX = sub(plane.xAxis, scale(n, dot(plane.xAxis, n)));
   let x: Vec3;
@@ -76,6 +85,7 @@ function buildPlaneBasis(plane: DocPlane): PlaneBasis {
     x = unit(cross(seed, n));
   }
   const y = unit(cross(n, x));
+  if (!isFiniteVec3(n) || !isFiniteVec3(x) || !isFiniteVec3(y)) return null;
   return { origin: plane.origin, n, x, y };
 }
 
@@ -567,6 +577,37 @@ function reconcileSideTagsForLoop(
   }
 }
 
+function boundsOfPoints2D(pts: readonly [number, number][]): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of pts) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  if (!(maxX > minX + EPS && maxY > minY + EPS)) return null;
+  return { minX: cleanNum(minX), minY: cleanNum(minY), maxX: cleanNum(maxX), maxY: cleanNum(maxY) };
+}
+
+function isAxisAlignedRectLoop(pts: readonly [number, number][], b: { minX: number; minY: number; maxX: number; maxY: number }): boolean {
+  if (pts.length !== 4) return false;
+  for (const [x, y] of pts) {
+    const onX = Math.abs(x - b.minX) <= PLANE_EPS || Math.abs(x - b.maxX) <= PLANE_EPS;
+    const onY = Math.abs(y - b.minY) <= PLANE_EPS || Math.abs(y - b.maxY) <= PLANE_EPS;
+    if (!onX || !onY) return false;
+  }
+  return true;
+}
+
+function clearStaleOuterOutline(sketch: SketchNode): void {
+  if (sketch.outline !== undefined) delete sketch.outline;
+  if (sketch.profile === 'loop' && sketch.slot !== undefined) delete sketch.slot;
+}
+
 function applyProjectedGeometry(
   sketch: SketchNode,
   ref: SketchProjectedRef,
@@ -579,6 +620,9 @@ function applyProjectedGeometry(
     if (geom.kind !== 'circle') {
       return `Target "circle" requires circular projected geometry (got "${geom.kind}").`;
     }
+    if (!Number.isFinite(geom.center[0]) || !Number.isFinite(geom.center[1]) || !Number.isFinite(geom.radius) || !(geom.radius > EPS)) {
+      return 'Projected circle has non-finite or degenerate geometry.';
+    }
     if (sketch.profile === 'circle') {
       sketch.center = [geom.center[0], geom.center[1]];
       sketch.radius = geom.radius;
@@ -586,57 +630,50 @@ function applyProjectedGeometry(
     }
     if (sketch.profile === 'loop' && sketch.segments.length === 2 && sketch.segments.every(s => s.kind === 'arc')) {
       sketch.segments = circleLoopSegments(geom.center, geom.radius);
+      clearStaleOuterOutline(sketch);
       return null;
     }
     return `Sketch profile "${sketch.profile}" does not support target kind "circle".`;
   }
 
   if (target.kind === 'rectangle') {
-    if (sketch.profile === 'loop' && geom.kind === 'loop') {
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const [x, y] of geom.points) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-      }
-      if (!(maxX > minX + EPS && maxY > minY + EPS)) {
-        return 'Projected loop has degenerate bounding box for rectangle target.';
-      }
+    if (geom.kind === 'loop') {
+      const b = boundsOfPoints2D(geom.points);
+      if (!b) return 'Projected loop has degenerate bounding box for rectangle target.';
       const rectPts: [number, number][] = geom.points.length === 4
         ? geom.points.map(p => [p[0], p[1]])
-        : [[cleanNum(minX), cleanNum(minY)], [cleanNum(maxX), cleanNum(minY)], [cleanNum(maxX), cleanNum(maxY)], [cleanNum(minX), cleanNum(maxY)]];
-      const filleted = reapplyCornerFilletsToLoop(sketch.segments, rectPts, params);
-      if (filleted) {
-        sketch.segments = filleted;
-        reconcileSideTagsForLoop(sketch, 'outer', filleted.length);
+        : [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]];
+      if (sketch.profile === 'rectangle') {
+        sketch.min = [b.minX, b.minY];
+        sketch.max = [b.maxX, b.maxY];
+        reconcileSideTagsForLoop(sketch, 'outer', 4);
         return null;
       }
-    }
-    if (sketch.profile !== 'rectangle') {
+      if (sketch.profile === 'polygon') {
+        sketch.points = rectPts;
+        clearStaleOuterOutline(sketch);
+        reconcileSideTagsForLoop(sketch, 'outer', rectPts.length);
+        return null;
+      }
+      if (sketch.profile === 'loop') {
+        const filleted = reapplyCornerFilletsToLoop(sketch.segments, rectPts, params);
+        const finalSegs: LoopSegment[] = filleted ?? rectPts.map(p => ({ kind: 'line' as const, start: [p[0], p[1]] as [number, number] }));
+        sketch.segments = finalSegs;
+        clearStaleOuterOutline(sketch);
+        reconcileSideTagsForLoop(sketch, 'outer', finalSegs.length);
+        return null;
+      }
       return `Sketch profile "${sketch.profile}" does not support target kind "rectangle".`;
     }
-    if (geom.kind === 'loop') {
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const [x, y] of geom.points) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-      }
-      if (!(maxX > minX + EPS && maxY > minY + EPS)) {
-        return 'Projected loop has degenerate bounding box for rectangle target.';
-      }
-      sketch.min = [cleanNum(minX), cleanNum(minY)];
-      sketch.max = [cleanNum(maxX), cleanNum(maxY)];
-      return null;
-    }
     if (geom.kind === 'circle') {
+      if (sketch.profile !== 'rectangle') {
+        return `Sketch profile "${sketch.profile}" does not support target kind "rectangle".`;
+      }
       const [cx, cy] = geom.center;
       const r = geom.radius;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || !(r > EPS)) {
+        return 'Projected circle has non-finite or degenerate geometry.';
+      }
       sketch.min = [cleanNum(cx - r), cleanNum(cy - r)];
       sketch.max = [cleanNum(cx + r), cleanNum(cy + r)];
       return null;
@@ -645,20 +682,6 @@ function applyProjectedGeometry(
   }
 
   if (target.kind === 'loop') {
-    if (sketch.profile === 'polygon') {
-      if (target.loop !== 'outer') {
-        return `Polygon sketch only supports target loop "outer" (got "${target.loop}").`;
-      }
-      if (geom.kind !== 'loop') {
-        return `Polygon outer loop target requires loop projected geometry (got "${geom.kind}").`;
-      }
-      sketch.points = geom.points.map(p => [p[0], p[1]]);
-      reconcileSideTagsForLoop(sketch, 'outer', sketch.points.length);
-      return null;
-    }
-    if (sketch.profile !== 'loop') {
-      return `Sketch profile "${sketch.profile}" does not support target kind "loop".`;
-    }
     const nextSegs: LoopSegment[] | null =
       geom.kind === 'circle'
         ? circleLoopSegments(geom.center, geom.radius)
@@ -668,13 +691,49 @@ function applyProjectedGeometry(
     if (!nextSegs) {
       return `Target "loop" requires loop or circle projected geometry (got "${geom.kind}").`;
     }
+
     if (target.loop === 'outer') {
-      const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.segments, geom.points, params) : null;
-      const finalSegs = preserved ?? nextSegs;
-      sketch.segments = finalSegs;
-      reconcileSideTagsForLoop(sketch, 'outer', finalSegs.length);
-      return null;
+      if (sketch.profile === 'polygon') {
+        if (geom.kind !== 'loop') {
+          return `Polygon outer loop target requires loop projected geometry (got "${geom.kind}").`;
+        }
+        sketch.points = geom.points.map(p => [p[0], p[1]]);
+        clearStaleOuterOutline(sketch);
+        reconcileSideTagsForLoop(sketch, 'outer', sketch.points.length);
+        return null;
+      }
+      if (sketch.profile === 'rectangle') {
+        if (geom.kind !== 'loop') {
+          return `Rectangle outer loop target requires loop projected geometry (got "${geom.kind}").`;
+        }
+        const b = boundsOfPoints2D(geom.points);
+        if (!b) return 'Projected loop has degenerate bounding box for rectangle outer loop.';
+        if (isAxisAlignedRectLoop(geom.points, b)) {
+          sketch.min = [b.minX, b.minY];
+          sketch.max = [b.maxX, b.maxY];
+          reconcileSideTagsForLoop(sketch, 'outer', 4);
+          return null;
+        }
+        const rec = sketch as unknown as Record<string, unknown>;
+        delete rec.min;
+        delete rec.max;
+        delete rec.outline;
+        rec.profile = 'loop';
+        rec.segments = nextSegs;
+        reconcileSideTagsForLoop(sketch, 'outer', nextSegs.length);
+        return null;
+      }
+      if (sketch.profile === 'loop') {
+        const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.segments, geom.points, params) : null;
+        const finalSegs = preserved ?? nextSegs;
+        sketch.segments = finalSegs;
+        clearStaleOuterOutline(sketch);
+        reconcileSideTagsForLoop(sketch, 'outer', finalSegs.length);
+        return null;
+      }
+      return `Sketch profile "${sketch.profile}" does not support outer target kind "loop".`;
     }
+
     const loopIndex = target.loopIndex ?? 0;
     if (target.loop === 'region') {
       if (!sketch.regions || loopIndex < 0 || loopIndex >= sketch.regions.length) {
@@ -683,6 +742,7 @@ function applyProjectedGeometry(
       const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.regions[loopIndex], geom.points, params) : null;
       const finalSegs = preserved ?? nextSegs;
       sketch.regions[loopIndex] = finalSegs;
+      if (sketch.regionLengths !== undefined) delete sketch.regionLengths;
       reconcileSideTagsForLoop(sketch, 'region', finalSegs.length, loopIndex);
       return null;
     }
@@ -693,6 +753,7 @@ function applyProjectedGeometry(
       const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.holes[loopIndex], geom.points, params) : null;
       const finalSegs = preserved ?? nextSegs;
       sketch.holes[loopIndex] = finalSegs;
+      if (sketch.holeOutlines !== undefined) delete sketch.holeOutlines;
       reconcileSideTagsForLoop(sketch, 'hole', finalSegs.length, loopIndex);
       return null;
     }
@@ -700,10 +761,7 @@ function applyProjectedGeometry(
   }
 
   // target.kind === 'segment'
-  if (sketch.profile === 'polygon') {
-    if (target.loop !== 'outer' && target.loop !== 'open') {
-      return `Polygon sketch only supports "outer" or "open" segment targets.`;
-    }
+  if (sketch.profile === 'polygon' && (target.loop === 'outer' || target.loop === 'open')) {
     if (geom.kind !== 'segment') {
       return `Polygon segment target requires segment projected geometry (got "${geom.kind}").`;
     }
@@ -719,16 +777,16 @@ function applyProjectedGeometry(
     const [p0, p1] = orientSegmentPair(geom.a, geom.b, oldStart, oldEnd);
     sketch.points[segIdx] = p0;
     sketch.points[nextIdx] = p1;
+    clearStaleOuterOutline(sketch);
     return null;
   }
 
-  if (sketch.profile !== 'loop') {
-    return `Sketch profile "${sketch.profile}" does not support target kind "segment".`;
-  }
-
   let segs: LoopSegment[] | undefined;
-  const isOpen = target.loop === 'open' || (target.loop === 'outer' && sketch.closed === false);
+  const isOpen = target.loop === 'open' || (target.loop === 'outer' && sketch.profile === 'loop' && sketch.closed === false);
   if (target.loop === 'outer' || target.loop === 'open') {
+    if (sketch.profile !== 'loop') {
+      return `Sketch profile "${sketch.profile}" does not support target kind "segment".`;
+    }
     segs = sketch.segments;
   } else if (target.loop === 'region') {
     segs = sketch.regions?.[target.loopIndex ?? 0];
@@ -748,7 +806,7 @@ function applyProjectedGeometry(
     if (isOpen) {
       if (segIdx + 1 < segs.length) {
         oldEnd = resolveDimPair(segs[segIdx + 1].start, params);
-      } else if (sketch.end) {
+      } else if (sketch.profile === 'loop' && sketch.end) {
         oldEnd = resolveDimPair(sketch.end, params);
       }
     } else {
@@ -760,13 +818,16 @@ function applyProjectedGeometry(
     if (isOpen) {
       if (segIdx + 1 < segs.length) {
         segs[segIdx + 1] = { ...segs[segIdx + 1], start: p1 };
-      } else {
+      } else if (sketch.profile === 'loop') {
         sketch.end = p1;
       }
     } else {
       const nextIdx = (segIdx + 1) % segs.length;
       segs[nextIdx] = { ...segs[nextIdx], start: p1 };
     }
+    if (target.loop === 'outer' || target.loop === 'open') clearStaleOuterOutline(sketch);
+    else if (target.loop === 'region' && sketch.regionLengths !== undefined) delete sketch.regionLengths;
+    else if (target.loop === 'hole' && sketch.holeOutlines !== undefined) delete sketch.holeOutlines;
     return null;
   }
 
@@ -776,7 +837,7 @@ function applyProjectedGeometry(
     const oldStart = resolveDimPair(seg.start, params);
     const nextIdx = isOpen ? segIdx + 1 : (segIdx + 1) % segs.length;
     const oldEnd = isOpen && nextIdx >= segs.length
-      ? (sketch.end ? resolveDimPair(sketch.end, params) : null)
+      ? (sketch.profile === 'loop' && sketch.end ? resolveDimPair(sketch.end, params) : null)
       : resolveDimPair(segs[nextIdx].start, params);
     const projectToCircle = (pt: [number, number] | null, fallbackAngle: number): [number, number] => {
       if (pt) {
@@ -792,10 +853,13 @@ function applyProjectedGeometry(
     segs[segIdx] = { kind: 'arc', start: nextStart, center: [cx, cy], direction: seg.direction };
     if (isOpen) {
       if (nextIdx < segs.length) segs[nextIdx] = { ...segs[nextIdx], start: nextEnd };
-      else sketch.end = nextEnd;
+      else if (sketch.profile === 'loop') sketch.end = nextEnd;
     } else {
       segs[nextIdx] = { ...segs[nextIdx], start: nextEnd };
     }
+    if (target.loop === 'outer' || target.loop === 'open') clearStaleOuterOutline(sketch);
+    else if (target.loop === 'region' && sketch.regionLengths !== undefined) delete sketch.regionLengths;
+    else if (target.loop === 'hole' && sketch.holeOutlines !== undefined) delete sketch.holeOutlines;
     return null;
   }
 
@@ -871,6 +935,23 @@ export function resolveAssociativeSketchProjections(
     }
   }
   const basis = buildPlaneBasis(sketchPlane);
+  if (!basis) {
+    const brokenStatuses: AssociativeProjectionStatus[] = refs.map(ref => ({
+      refId: ref.id,
+      entityName: ref.entityName,
+      entityKind: ref.entityKind,
+      mode: ref.mode,
+      sourceBody: ref.sourceBody,
+      status: 'broken',
+      reason: 'Sketch plane has non-finite or degenerate frame.',
+    }));
+    return {
+      sketch: working,
+      statuses: brokenStatuses,
+      resolvedCount: 0,
+      brokenCount: brokenStatuses.length,
+    };
+  }
 
   const getBodyMesh = (sourceBody: BodyRef): { mesh: DisplayMesh } | { reason: string } => {
     const idx = sourceBody.node;
