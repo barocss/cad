@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { evaluateCadPart } from '@barocss/cad';
 import { compactFillPolygons, projectBreps, projectFourViews, renderPng, renderSvg } from '../src/index.js';
+import { compactCoord } from '../src/compact-fills.js';
 
 function nonzeroWinding(polygons: readonly (readonly (readonly [number, number])[])[], x: number, y: number): boolean {
   let winding = 0;
@@ -86,4 +87,28 @@ test('accept-worm-reducer completes two-color fills across all views with >10x c
 
   const png = await renderPng(four, { width: 1000, height: 1000, padding: 32 });
   assert.ok(png.length > 1024);
+});
+
+test('#5405 compactCoord and compactFillPolygons reject non-finite values across single- and multi-polygon paths', () => {
+  assert.equal(compactCoord(-0, 2), '0');
+  assert.equal(compactCoord(12.34, 2), '12.34');
+
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => compactCoord(bad, 2), RangeError);
+    assert.throws(() => compactCoord(1.25, bad), RangeError);
+    // Single-polygon fast path
+    assert.throws(() => compactFillPolygons([[[bad, 0], [1, 0], [1, 1]]]), RangeError);
+    assert.throws(() => compactFillPolygons([[[0, bad], [1, 0], [1, 1]]]), RangeError);
+    // Multi-polygon path
+    assert.throws(
+      () =>
+        compactFillPolygons([
+          [[bad, 0], [1, 0], [1, 1]],
+          [[1, 0], [2, 0], [2, 1]],
+        ]),
+      RangeError,
+    );
+  }
+  assert.throws(() => compactCoord(1.25, -1), RangeError);
+  assert.throws(() => compactCoord(1.25, 1.5), RangeError);
 });

@@ -378,3 +378,55 @@ test('Top-14 #8: projection validation errors throw BarocssError with structured
     assert.ok(typeof diag.recoveryHint === 'string' && diag.recoveryHint.length > 10, `${c.label}: expected actionable recoveryHint`);
   }
 });
+
+test('#5437 applyBreakView rejects out-of-bounds or full-annihilation break bands with BREAK_VIEW_BAND_OUT_OF_BOUNDS', () => {
+  const proj: BrepProjection = {
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+    toward: [0, 0, 1],
+    min: [0, 0],
+    max: [60, 20],
+    edges: [
+      { name: 'e0', kind: 'line', ends: null, circle: null, pieces: [{ visible: true, curve: { kind: 'line', a: [0, 0], b: [60, 0] } }] },
+      { name: 'e1', kind: 'line', ends: null, circle: null, pieces: [{ visible: true, curve: { kind: 'line', a: [60, 0], b: [60, 20] } }] },
+    ],
+  };
+
+  const badCases: Array<{ label: string; run: () => unknown }> = [
+    { label: 'vertical covers 100% [-100, 200]', run: () => applyBreakView(proj, { orientation: 'vertical', start: -100, end: 200, gap: 4 }) },
+    { label: 'vertical touches min [0, 30]', run: () => applyBreakView(proj, { orientation: 'vertical', start: 0, end: 30, gap: 4 }) },
+    { label: 'vertical touches max [30, 60]', run: () => applyBreakView(proj, { orientation: 'vertical', start: 30, end: 60, gap: 4 }) },
+    { label: 'vertical entirely left of min [-40, -10]', run: () => applyBreakView(proj, { orientation: 'vertical', start: -40, end: -10, gap: 2 }) },
+    { label: 'vertical entirely right of max [70, 90]', run: () => applyBreakView(proj, { orientation: 'vertical', start: 70, end: 90, gap: 2 }) },
+    { label: 'horizontal covers 100% [-10, 50]', run: () => applyBreakView(proj, { orientation: 'horizontal', start: -10, end: 50, gap: 2 }) },
+    { label: 'multi-band with second band touching max', run: () => applyBreakView(proj, { breaks: [{ start: 10, end: 20, gap: 2 }, { start: 40, end: 60, gap: 2 }] }) },
+    {
+      label: 'degenerate zero-span projection bounds',
+      run: () => applyBreakView({ ...proj, min: [10, 0], max: [10, 20] }, { orientation: 'vertical', start: 9, end: 11, gap: 0.5 }),
+    },
+    {
+      label: 'non-finite projection bounds',
+      run: () => applyBreakView({ ...proj, min: [NaN, 0], max: [60, 20] }, { orientation: 'vertical', start: 10, end: 50, gap: 2 }),
+    },
+  ];
+
+  for (const c of badCases) {
+    let caught: unknown;
+    try {
+      c.run();
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof BarocssError, `${c.label}: expected BarocssError`);
+    assert.equal(caught.code, 'BREAK_VIEW_BAND_OUT_OF_BOUNDS', `${c.label}: unexpected code`);
+    const diag = kernelDiagnosticOf(caught);
+    assert.ok(diag, `${c.label}: expected KernelDiagnostic`);
+    assert.equal(diag.diagnosticCode, 'BREAK_VIEW_BAND_OUT_OF_BOUNDS', `${c.label}: unexpected diagnosticCode`);
+    assert.ok(typeof diag.recoveryHint === 'string' && diag.recoveryHint.length > 10);
+  }
+
+  // Strictly interior band succeeds and preserves both end segments
+  const valid = applyBreakView(proj, { orientation: 'vertical', start: 15, end: 45, gap: 4, style: 'zigzag' });
+  assert.equal(valid.totalCollapsedLength, 26);
+  assert.ok(valid.projection.edges.some(e => !isBreakLineEdge(e)));
+});

@@ -443,7 +443,16 @@ function normalizeBreakOptions(projection: BrepProjection, options: BreakViewOpt
   }
 
   const axis: 0 | 1 = orientation === 'vertical' ? 0 : 1;
-  const sourceSpan = Math.max(0, projection.max[axis] - projection.min[axis]);
+  const sourceMin = projection.min[axis];
+  const sourceMax = projection.max[axis];
+  if (!Number.isFinite(sourceMin) || !Number.isFinite(sourceMax) || sourceMax <= sourceMin + EPS) {
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_BAND_OUT_OF_BOUNDS',
+      `Projection bounds along ${axis === 0 ? 'X' : 'Y'} ([${String(sourceMin)}, ${String(sourceMax)}]) are degenerate or non-finite and cannot accept a break band.`,
+      'Apply break views only to projections with a finite, strictly positive span along the broken axis.',
+    );
+  }
+  const sourceSpan = sourceMax - sourceMin;
   const rawList: BreakGap[] = options.breaks?.length
     ? [...options.breaks]
     : (options.start !== undefined && options.end !== undefined
@@ -464,6 +473,18 @@ function normalizeBreakOptions(projection: BrepProjection, options: BreakViewOpt
         'BREAK_VIEW_BAND_INVALID',
         `Break band #${index} must have finite coordinates with end > start.`,
         'Ensure every break interval uses finite numbers with end strictly greater than start.',
+      );
+    }
+    if (entry.start <= sourceMin + EPS || entry.end >= sourceMax - EPS) {
+      throw projectionDiagnosticError(
+        'BREAK_VIEW_BAND_OUT_OF_BOUNDS',
+        `Break band #${index} ([${entry.start}, ${entry.end}]) must lie strictly inside projection ${axis === 0 ? 'X' : 'Y'} bounds (${sourceMin}, ${sourceMax}) so both end segments remain visible.`,
+        'Choose start > projection.min[axis] and end < projection.max[axis] so material remains on both sides of the break.',
+        {
+          measured: entry.end - entry.start,
+          limit: sourceSpan,
+          unit: 'mm',
+        },
       );
     }
     const removedWidth = entry.end - entry.start;

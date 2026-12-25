@@ -4,12 +4,18 @@ import { extrudeProfileWithHoles } from '@barocss/cad/brep';
 import {
   buildDrawingDxfDocument,
   computeSheetLayout,
+  convertLengthFromMm,
   exportDrawingDxf,
+  formatDimensionLength,
+  formatDisplayLength,
+  formatDisplayMass,
+  formatFractionalInches,
   projectBreps,
   renderPdf,
   resolveLinearDrawingDimension,
   type DrawingDimension,
 } from '../src/index.ts';
+import { transformViewPoint } from '../src/sheet-layout.ts';
 
 function buildTallHoledPlate() {
   // 100 mm wide × 155 mm tall × 8 mm thick plate with two circular bores for A4 beside-title-block 1:1 test
@@ -169,4 +175,64 @@ test('point-to-line and circle-to-circle dimensions compute exact distances and 
     dimensions: dims,
   });
   assert.match(dxfRes.text, /EOF/);
+});
+
+test('#5406 sheet-layout formatting, transformViewPoint, and resolveLinearDrawingDimension reject non-finite inputs', () => {
+  const nonFinite = [NaN, Infinity, -Infinity] as const;
+
+  for (const bad of nonFinite) {
+    assert.throws(() => convertLengthFromMm(bad, 'mm'), RangeError);
+    assert.throws(() => convertLengthFromMm(bad, 'in'), RangeError);
+    assert.throws(() => formatDisplayLength(bad, 'mm'), RangeError);
+    assert.throws(() => formatDisplayLength(bad, 'in'), RangeError);
+    assert.throws(() => formatFractionalInches(bad, 16), RangeError);
+    assert.throws(() => formatDimensionLength(bad, 'in', 'fractional-inch', 16), RangeError);
+    assert.throws(() => formatDimensionLength(bad, 'mm', 'decimal'), RangeError);
+    assert.throws(() => formatDisplayMass(bad, 'mm'), RangeError);
+    assert.throws(() => formatDisplayMass(bad, 'in'), RangeError);
+  }
+  assert.throws(() => formatDisplayLength(10, 'mm', NaN), RangeError);
+  assert.throws(() => formatDisplayLength(10, 'mm', -1), RangeError);
+  assert.throws(() => formatDisplayLength(10, 'mm', 1.5), RangeError);
+  // Overflowing finite magnitude in fractional inches must throw instead of hanging in gcdPositive
+  assert.throws(() => formatFractionalInches(Number.MAX_VALUE, 64), RangeError);
+  assert.throws(() => formatFractionalInches(-Number.MAX_VALUE, 64), RangeError);
+  assert.throws(() => formatDimensionLength(Number.MAX_VALUE, 'in', 'fractional-inch', 64), RangeError);
+
+  const validView = {
+    id: 'front',
+    label: 'FRONT',
+    originX: 10,
+    originY: 20,
+    scale: 2,
+    box: { x: 0, y: 0, width: 100, height: 100 },
+    projection: {} as never,
+  };
+  assert.deepEqual(transformViewPoint(validView, [5, 6]), [20, 32]);
+  for (const bad of nonFinite) {
+    assert.throws(() => transformViewPoint({ ...validView, scale: bad }, [5, 6]), RangeError);
+    assert.throws(() => transformViewPoint({ ...validView, originX: bad }, [5, 6]), RangeError);
+    assert.throws(() => transformViewPoint({ ...validView, originY: bad }, [5, 6]), RangeError);
+    assert.throws(() => transformViewPoint(validView, [bad, 6]), RangeError);
+    assert.throws(() => transformViewPoint(validView, [5, bad]), RangeError);
+  }
+  // Overflowing finite inputs that produce non-finite sheet coordinates must throw
+  assert.throws(() => transformViewPoint({ ...validView, scale: 1e308 }, [10, 0]), RangeError);
+  assert.throws(() => transformViewPoint({ ...validView, originY: 1e308, scale: 1 }, [0, 1e308]), RangeError);
+
+  // resolveLinearDrawingDimension returns null for any non-finite input across all 3 kinds
+  for (const bad of nonFinite) {
+    assert.equal(resolveLinearDrawingDimension({ kind: 'linear', p1: [bad, 0], p2: [10, 0], offset: 5 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'linear', p1: [0, 0], p2: [10, bad], offset: 5 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'linear', p1: [0, 0], p2: [10, 0], offset: bad }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'linear', p1: [0, 0], p2: [10, 0], textHeightMm: bad }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'point-to-line', point: [bad, 5], lineStart: [0, 0], lineEnd: [10, 0], offset: 5 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'point-to-line', point: [5, 5], lineStart: [bad, 0], lineEnd: [10, 0], offset: 5 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'point-to-line', point: [5, 5], lineStart: [0, 0], lineEnd: [10, bad], offset: 5 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'circle-to-circle', c1: [bad, 0], c2: [10, 0], r1: 2, r2: 2 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'circle-to-circle', c1: [0, 0], c2: [10, 0], r1: bad, r2: 2 }), null);
+    assert.equal(resolveLinearDrawingDimension({ kind: 'circle-to-circle', c1: [0, 0], c2: [10, 0], r1: 2, r2: bad }), null);
+  }
+  // Overflowing finite coordinates that produce Infinity distance also return null
+  assert.equal(resolveLinearDrawingDimension({ kind: 'linear', p1: [-1e308, 0], p2: [1e308, 0] }), null);
 });
