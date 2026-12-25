@@ -100,6 +100,8 @@ export class WireSender {
     this.disposed = true; this.unsubscribe?.(); this.unsubscribe = null;
     this.ids.clear(); this.used.clear(); this.sentBlobs.clear(); this.dropped = [];
   }
+  /** Forget which blobs were sent so the next `pack()` resends all live blobs (e.g. after worker restart or view toggle). */
+  resetBlobs(): void { if (this.disposed) return; this.sentBlobs.clear(); this.dropped = []; }
   /** These blobs are gone from the store: not sent any more, and the worker told with the next document. */
   forget(hashes: readonly string[]): void { if (this.disposed) return; for (const h of hashes) if (this.sentBlobs.delete(h)) this.dropped.push(h); }
   pack(doc: StudioDoc, { assemblyCuts = false }: { assemblyCuts?: boolean } = {}): WireDoc {
@@ -113,7 +115,7 @@ export class WireSender {
     }
     if (seq % PRUNE_EVERY === 0) for (const [id, u] of this.used) if (u.at < seq - KEEP_FOR) { this.used.delete(id); this.ids.delete(u.node); }
     const blobs: [string, BlobArray][] = [];
-    for (const source of [doc, ...(context?.targets.map(t => t.doc) ?? [])]) for (const h of blobRefs(source)) { const a = getBlob(h); if (a && !this.sentBlobs.has(h)) { this.sentBlobs.add(h); blobs.push([h, a]); } }
+    for (const source of [doc, evaluated, ...(context?.targets.map(t => t.doc) ?? [])]) for (const h of blobRefs(source)) { const a = getBlob(h); if (a && !this.sentBlobs.has(h)) { this.sentBlobs.add(h); blobs.push([h, a]); } }
     const dropped = this.dropped.filter(h => !this.sentBlobs.has(h)); this.dropped = [];
     return { doc: { ...evaluated, nodes: [] }, ids, added, shopRows: provenanceOfTree(doc), ...(context ? { bearingContext: context } : {}), ...(blobs.length ? { blobs } : {}), ...(dropped.length ? { dropped } : {}) };
   }

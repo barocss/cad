@@ -21,6 +21,11 @@ export interface TpmsLatticeSpec {
   readonly domainSdf?: (x: number, y: number, z: number) => number;
   /** Voxel grid resolution [nx, ny, nz] (default: [20, 20, 20]). */
   readonly resolution?: readonly [number, number, number];
+  /**
+   * When false (default), prunes disconnected boundary islands/slivers and retains only the single
+   * largest connected watertight lattice component so the TPMS lattice stays one unified body (#5470).
+   */
+  readonly keepDisconnectedComponents?: boolean;
 }
 
 export interface IndexedTriangleMesh3D {
@@ -438,8 +443,75 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
     }
   }
 
-  const positions = new Float32Array(positionsArr);
-  const indices = new Uint32Array(indicesArr);
+  let positions = new Float32Array(positionsArr);
+  let indices = new Uint32Array(indicesArr);
+
+  // Prune disconnected boundary slivers/islands so TPMS lattice emits a single connected watertight
+  // body by default instead of fragmenting into dozens of loose shells (#5470, #5429).
+  if (!spec.keepDisconnectedComponents && indices.length > 0) {
+    const nv = positions.length / 3;
+    const parent = new Int32Array(nv);
+    for (let i = 0; i < nv; i++) parent[i] = i;
+    const find = (x: number): number => {
+      let r = x;
+      while (parent[r] !== r) r = parent[r];
+      while (parent[x] !== r) { const p = parent[x]; parent[x] = r; x = p; }
+      return r;
+    };
+    const unite = (a: number, b: number): void => {
+      const ra = find(a), rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+    for (let i = 0; i < indices.length; i += 3) {
+      unite(indices[i], indices[i + 1]);
+      unite(indices[i + 1], indices[i + 2]);
+    }
+    const compVol6 = new Map<number, number>();
+    const compTris = new Map<number, number>();
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+      const root = find(a);
+      const i0 = a * 3, i1 = b * 3, i2 = c * 3;
+      const x0 = positions[i0], y0 = positions[i0 + 1], z0 = positions[i0 + 2];
+      const x1 = positions[i1], y1 = positions[i1 + 1], z1 = positions[i1 + 2];
+      const x2 = positions[i2], y2 = positions[i2 + 1], z2 = positions[i2 + 2];
+      const v6 = x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2);
+      compVol6.set(root, (compVol6.get(root) ?? 0) + v6);
+      compTris.set(root, (compTris.get(root) ?? 0) + 1);
+    }
+    if (compVol6.size > 1) {
+      let bestRoot = -1;
+      let bestVol = -1;
+      let bestTris = -1;
+      for (const [root, v6] of compVol6) {
+        const av = Math.abs(v6);
+        const tc = compTris.get(root) ?? 0;
+        if (av > bestVol || (av === bestVol && tc > bestTris)) {
+          bestRoot = root;
+          bestVol = av;
+          bestTris = tc;
+        }
+      }
+      const remap = new Int32Array(nv).fill(-1);
+      const keptPos: number[] = [];
+      const keptIdx: number[] = [];
+      for (let i = 0; i < indices.length; i += 3) {
+        if (find(indices[i]) !== bestRoot) continue;
+        for (let k = 0; k < 3; k++) {
+          const v = indices[i + k];
+          let mapped = remap[v];
+          if (mapped < 0) {
+            mapped = keptPos.length / 3;
+            remap[v] = mapped;
+            keptPos.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
+          }
+          keptIdx.push(mapped);
+        }
+      }
+      positions = new Float32Array(keptPos);
+      indices = new Uint32Array(keptIdx);
+    }
+  }
   let surfaceAreaMM2 = 0;
   let signedVol6 = 0;
   for (let i = 0; i < indices.length; i += 3) {

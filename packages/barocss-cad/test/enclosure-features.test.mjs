@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   brepMassProperties,
+  CadPartError,
   checkBrep,
   encodeBinaryStl,
   evaluateCadPart,
@@ -343,4 +344,54 @@ test('#5372: mounting-boss radial ribs clip cleanly to shelled housing inner flo
       assert.ok(mass.volume > 29212, `expected boss to add positive volume above shell 29212, got ${mass.volume}`);
     }
   }
+});
+
+test('#5429: mounting-boss and snap-fit enforce housing cavity height and outer-wall punch-through safe limits', () => {
+  const baseHousing = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 28 },
+    { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 2.5 },
+  ];
+
+  // 1. Boss height 60 mm > 25.5 mm cavity depth must refuse with safe max 25.5 mm
+  assert.throws(
+    () => evaluateCadPart(doc([
+      ...baseHousing,
+      { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 60 },
+    ])),
+    e => e instanceof CadPartError && e.code === 'PARAMETER' && /25\.5/.test(e.message),
+  );
+
+  // 2. Boss negative ribCount and pilotDiameter >= outerDiameter must refuse
+  assert.throws(
+    () => evaluateCadPart(doc([
+      ...baseHousing,
+      { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 14, ribCount: -1 },
+    ])),
+    e => e instanceof CadPartError && e.code === 'PARAMETER' && /ribCount/.test(e.message),
+  );
+  assert.throws(
+    () => evaluateCadPart(doc([
+      ...baseHousing,
+      { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 14, holeDiameter: 12, holeDepth: 8 },
+    ])),
+    e => e instanceof CadPartError && e.code === 'PARAMETER' && /holeDiameter/.test(e.message),
+  );
+
+  // 3. Snap-fit hookUndercut = 25 mm > beamLength = 10 mm and outer-wall punch-through must refuse
+  assert.throws(
+    () => evaluateCadPart(doc([
+      ...baseHousing,
+      { id: 'snap', kind: 'snap-fit', target: 'sh', face: 'box.top', position: [40, 1.25], direction: 90, baseThickness: 2, tipThickness: 1.2, beamLength: 10, width: 8, hookUndercut: 25 },
+    ])),
+    e => e instanceof CadPartError && e.code === 'PARAMETER' && /hookUndercut/.test(e.message),
+  );
+  // Outward-pointing barb on rim (1.25 mm from Y=0 outer wall) with hookUndercut=5 mm punches through outer wall
+  assert.throws(
+    () => evaluateCadPart(doc([
+      ...baseHousing,
+      { id: 'snap', kind: 'snap-fit', target: 'sh', face: 'box.top', position: [40, 1.25], direction: 270, baseThickness: 2, tipThickness: 1.2, beamLength: 10, width: 8, hookUndercut: 5 },
+    ])),
+    e => e instanceof CadPartError && e.code === 'PARAMETER' && /outer wall/i.test(e.message),
+  );
 });

@@ -229,4 +229,15 @@ test('#5372: Rib attached to open-top shell inner floor binds to floor Z=2.5 (no
   const loweredRib = toPartDocument(thicker).features.at(-1);
   assert.ok(loweredRib?.kind === 'rib');
   assert.ok(Math.abs((loweredRib.min as number[])[2] - 2.5) < 1e-6 && Math.abs((loweredRib.max as number[])[2] - 8.5) < 1e-6);
+
+  // #5429: normal-axis safe max on 80x60x28 housing inner floor (Z=2.5, +Z normal) must be 25.5 mm (NOT 80 mm X span)
+  const heightField = ribCmd.fields(ctx, defaults).find(f => f.key === 'height');
+  assert.equal(heightField?.max, 25.5, `expected height field max=25.5 along +Z normal, got ${heightField?.max}`);
+  assert.throws(
+    () => ribCmd.build(ctx, { ...defaults, length: 20, width: 2, height: 100, x: 40, y: 30 }),
+    (err: unknown) => {
+      const e = err as { code?: string; message?: string; details?: { safeMax?: number } };
+      return e.code === 'VALUE' && e.details?.safeMax === 25.5 && /25\.5/.test(e.message ?? '');
+    },
+  );
 });

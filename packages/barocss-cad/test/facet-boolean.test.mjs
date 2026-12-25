@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeBreps, facetBrepFromTriangles, facetBoolean, isFacetBooleanError, evaluateCadPart, brepMassProperties, checkBrep, exportStep, importStep, massPropertiesOf, outputOf, checkOutput, tessellateBrep } from '../dist/index.js';
+import { mergeBreps, facetBrepFromTriangles, facetBoolean, isFacetBooleanError, evaluateCadPart, brepMassProperties, checkBrep, exportStep, importStep, massPropertiesOf, outputOf, checkOutput, tessellateBrep, diagnoseMesh } from '../dist/index.js';
 
 // F2 (R6, D52): a mesh body with an exact one — the mesh near the tool through the exact Boolean, the tool's faces
 // kept exact (their rims polylines on them), the far mesh untouched; mixed bodies go on through F1 and F2.
@@ -202,4 +202,25 @@ test('drilling a hole on a hybrid convert-mesh-to-cad solid with finely tessella
   const removed = massPropertiesOf(converted).volume - massPropertiesOf(drilled).volume;
   const expected = Math.PI * 16 * 20;
   assert.ok(Math.abs(removed - expected) < 2, `removed ${removed} vs expected ${expected}`);
+});
+
+test('#5429: Solid Box (40x40x30) intersect Mesh Cylinder (D24x40 at 30,20,0) produces watertight 0-hole tessellation', () => {
+  const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+  const cyl = outputOf(evaluateCadPart(D([
+    { id: 'sc', kind: 'sketch', profile: 'circle', center: [30, 20], radius: 12 },
+    { id: 'c', kind: 'extrude', sketch: 'sc', height: 40 },
+  ])), 'c');
+  const cylMesh = tessellateBrep(cyl.brep);
+  const res = outputOf(evaluateCadPart(D([
+    { id: 'sb', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'b', kind: 'extrude', sketch: 'sb', height: 30 },
+    { id: 'mc', kind: 'mesh', positions: Array.from(cylMesh.positions), indices: Array.from(cylMesh.indices), representation: 'facets' },
+    { id: 'ix', kind: 'intersect', target: 'b', tool: 'mc' },
+  ])), 'ix');
+  assert.deepEqual(checkBrep(res.brep, { strict: true }).issues, []);
+  const tm = tessellateBrep(res.brep);
+  const diag = diagnoseMesh(tm.positions, tm.indices);
+  assert.equal(diag.holes.length, 0, `expected 0 open boundary holes, got ${diag.holes.length}`);
+  assert.equal(diag.closed, true, 'expected watertight closed mesh');
+  assert.ok(Math.abs(massPropertiesOf(res).volume - 12960.8) < 25, `volume ${massPropertiesOf(res).volume}`);
 });

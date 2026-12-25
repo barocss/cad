@@ -161,3 +161,45 @@ test('fill coarseness: half the resolution, about a quarter of the triangles; st
   const ratio = coarse.report.fillTriangles / fine.report.fillTriangles;
   assert.ok(ratio > 0.15 && ratio < 0.45, `${coarse.report.fillTriangles} / ${fine.report.fillTriangles}`);
 });
+
+test('#5470 / #5429: face-split indexed meshes do not invert welded count (> unique vertices), and diagnoseMesh never reports closed=true when open edges exist', () => {
+  // 1. 40x30x10 box with 24 per-face split vertices (8 unique corners): welded must be 0, never 16 (> 8).
+  const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
+  const snap = evaluateCadPart(D([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 10 },
+  ]));
+  const boxBrep = outputOf(snap, 'e').brep;
+  // Build face-split 24-vertex display-style mesh (3 copies per corner at exact coordinates)
+  const { P: baseP, I: baseI } = gridBox();
+  const splitP = [], splitI = [];
+  for (let t = 0; t < baseI.length; t += 3) {
+    const b = splitP.length / 3;
+    for (let k = 0; k < 3; k++) {
+      const v = baseI[t + k];
+      splitP.push(baseP[3 * v], baseP[3 * v + 1], baseP[3 * v + 2]);
+      splitI.push(b + k);
+    }
+  }
+  const repClean = repairMesh(splitP, splitI);
+  assert.equal(repClean.report.welded, 0, 'exact face-split duplicates must report 0 welded vertices');
+  assert.equal(repClean.report.closed, true);
+  assert.ok(Math.abs(volumeOf(repClean.positions, repClean.indices) - 1000) < 1e-9);
+
+  // 2. Real tolerance crack (2 vertices separated by 1e-7 mm): welded must be exactly 1 (<= unique vertices).
+  const crackedP = baseP.slice(), crackedI = baseI.slice();
+  const vCrack = crackedP.length / 3;
+  crackedP.push(baseP[0] + 1e-7, baseP[1], baseP[2]);
+  crackedI[0] = vCrack;
+  const repCracked = repairMesh(crackedP, crackedI);
+  assert.equal(repCracked.report.welded, 1, 'real seam crack must count exactly 1 welded vertex');
+  assert.ok(repCracked.report.welded <= repCracked.positions.length / 3);
+  assert.equal(repCracked.report.closed, true);
+
+  // 3. Non-loop open slit (2 open edges that cannot form a >=3-edge loop): closed MUST be false (#5429).
+  assert.ok(boxBrep.faces.length === 6);
+  const openTriP = [0, 0, 0, 10, 0, 0, 0, 10, 0];
+  const openTriI = [0, 1, 2];
+  const diagOpen = diagnoseMesh(openTriP, openTriI);
+  assert.equal(diagOpen.closed, false, 'mesh with open boundary edges must never report closed=true');
+});

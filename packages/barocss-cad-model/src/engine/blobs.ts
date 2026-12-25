@@ -27,7 +27,7 @@ const evicted = new Set<string>();
 const EVICTED_KEPT = 4096;
 /** What eviction did this session (the studio shows it in DEV): sweeps, bytes freed (the last sweep's and in all), dropped hashes asked for again. */
 export const blobStats = { sweeps: 0, lastFreed: 0, freed: 0, lastDropped: 0, evictedAsked: [] as string[] };
-const keep = (h: string, a: BlobArray) => { if (!store.has(h)) { store.set(h, a); fresh.add(h); evicted.delete(h); } };
+const keep = (h: string, a: BlobArray) => { if (!store.has(h)) store.set(h, a); fresh.add(h); evicted.delete(h); };
 
 /** The SHA-256 of an array's bytes, hex. */
 export async function sha256(a: BlobArray): Promise<string> {

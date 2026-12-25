@@ -1,6 +1,6 @@
 // R5.3 (D224): the mesh and import features of the part model — STEP import, SubD, sew, mesh, decimate and separate —
 // moved out of part-model.ts's operation() as they were there. The dispatcher calls `meshOperation` for those kinds.
-import { type Brep, BrepError, checkBrep, isFacetFace, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, BrepError, isFacetFace, checkBrepStrict } from '../brep/brep-core.js';
 import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
@@ -162,12 +162,23 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       if (!(typeof angle === 'number' && angle > 0 && angle <= 180)) fail('INPUT', 'featureAngle must be degrees between 0 and 180');
       return () => {
         const s = target[0].solid;
-        if (!facetBody(s) || s.kind !== 'brep' || !s.brep.faces.every(isFacetFace)) fail('CAPABILITY', 'decimate takes a mesh body (facet faces); a body of exact faces is not a mesh');
-        const brep = (s as { brep: Brep }).brep, mesh = facetTriangles(brep), sheet = brep.bodies.some(b => b.kind === 'sheet');
-        const r = decimateMesh(mesh.positions, mesh.indices, { ...(triangles !== undefined ? { targetTriangles: triangles as number } : {}), ...(ratio !== undefined ? { ratio: ratio as number } : {}), ...(maxError !== undefined ? { maxError: maxError } : {}), feature: angle as number, groups: mesh.groups });
+        const isFacet = facetBody(s) && s.kind === 'brep' && s.brep.faces.every(isFacetFace);
+        const isMeshSource = s.kind === 'brep' && s.brep.source.family === 'mesh';
+        if (!isFacet && !isMeshSource) fail('CAPABILITY', 'decimate takes a mesh body (facet faces); a body of exact faces is not a mesh');
+        const brep = (s as { brep: Brep }).brep, sheet = brep.bodies.some(b => b.kind === 'sheet');
+        if (isFacet) {
+          const mesh = facetTriangles(brep);
+          const r = decimateMesh(mesh.positions, mesh.indices, { ...(triangles !== undefined ? { targetTriangles: triangles as number } : {}), ...(ratio !== undefined ? { ratio: ratio as number } : {}), ...(maxError !== undefined ? { maxError: maxError } : {}), feature: angle as number, groups: mesh.groups });
+          try {
+            // (Each source face's triangles a group of its own, named as that face: its references keep resolving.)
+            const out = facetBrepFromTriangles(r.positions, r.indices, { id: at, maximumTriangles: CadPartLimits.meshTriangles, groups: r.groups!, groupName: g => mesh.names[g], crease: 180, ...(sheet ? { open: true } : {}) });
+            return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out }, decimate: r.report }] };
+          } catch (cause) { if (isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
+        }
+        const m = tessellateBrep(brep);
+        const r = decimateMesh(m.positions, m.indices, { ...(triangles !== undefined ? { targetTriangles: triangles as number } : {}), ...(ratio !== undefined ? { ratio: ratio as number } : {}), ...(maxError !== undefined ? { maxError: maxError } : {}), feature: angle as number });
         try {
-          // (Each source face's triangles a group of its own, named as that face: its references keep resolving.)
-          const out = facetBrepFromTriangles(r.positions, r.indices, { id: at, maximumTriangles: CadPartLimits.meshTriangles, groups: r.groups!, groupName: g => mesh.names[g], crease: 180, ...(sheet ? { open: true } : {}) });
+          const out = facetBrepFromTriangles(r.positions, r.indices, { id: at, maximumTriangles: CadPartLimits.meshTriangles, crease: 180, ...(sheet ? { open: true } : {}) });
           return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out }, decimate: r.report }] };
         } catch (cause) { if (isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
       };

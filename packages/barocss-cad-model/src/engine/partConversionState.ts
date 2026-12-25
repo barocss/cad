@@ -162,8 +162,10 @@ export function meshArrays(node: { positions?: number[]; indices?: number[]; blo
   if (node.blob) {
     // (Single-precision positions as stored: the kernel widens them when it reads them, D45.)
     const p = getBlob(node.blob.positions), i = getBlob(node.blob.indices);
-    if (!(p instanceof Float64Array || p instanceof Float32Array) || !(i instanceof Uint32Array)) throw refusal('MESH_NOT_LOADED', `The mesh's data (${(p ? node.blob.indices : node.blob.positions).slice(0, 12)}…) is not loaded: open the file it was saved in again`);
-    return { positions: p, indices: i };
+    if ((p instanceof Float64Array || p instanceof Float32Array) && i instanceof Uint32Array) return { positions: p, indices: i };
+    if (!(node.positions?.length && node.indices?.length)) {
+      throw refusal('MESH_NOT_LOADED', `The mesh's data (${(p ? node.blob.indices : node.blob.positions).slice(0, 12)}…) is not loaded: open the file it was saved in again`);
+    }
   }
   const P = node.positions ?? [], I = node.indices ?? [];
   let t = typedMeshes.get(P);
