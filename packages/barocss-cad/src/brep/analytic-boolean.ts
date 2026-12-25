@@ -40,7 +40,6 @@ import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, t
 import { cutPair, lastCutPairUsedMarch, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
 import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, lazyKeptPiece, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
 import { stitch, touchChecked } from './boolean-stitch.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
 const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
 const _segBoxTmp = new Float64Array(4);
@@ -875,6 +874,32 @@ export function splitFaceAlongCurve(brep: Brep, face: string, curves: Curve | re
   if (!list.length || list.length > 64) throw splitError('INPUT', 'CURVES', 'give 1 to 64 curves');
   list.forEach((c, i) => { try { validateCurve(c); } catch (cause) { throw splitError('INPUT', 'CURVES', `curve ${i}: ${cause instanceof Error ? cause.message : String(cause)}`); } });
   return splitFace(brep, face, options, (f, tols) => list.flatMap((c, i) => curveCuts(f, c, i, tols)), null);
+}
+/**
+ * Like `splitFaceAlongCurve`, but ignores individual curves that lie off the target face (`OFF_FACE`) as long as at
+ * least one curve intersects it — used for axial plane-cylinder split lines where a partial cylindrical sub-face may be
+ * intersected by 1 or 2 of the cylinder's two generator lines (#5455).
+ */
+export function splitFaceAlongCurvesPartial(brep: Brep, face: string, curves: readonly Curve[], options: FaceSplitOptions = {}): FaceSplit {
+  if (!curves.length || curves.length > 64) throw splitError('INPUT', 'CURVES', 'give 1 to 64 curves');
+  curves.forEach((c, i) => { try { validateCurve(c); } catch (cause) { throw splitError('INPUT', 'CURVES', `curve ${i}: ${cause instanceof Error ? cause.message : String(cause)}`); } });
+  return splitFace(brep, face, options, (f, tols) => {
+    const out: SourcedCut[] = [];
+    let lastOff: unknown;
+    for (let i = 0; i < curves.length; i++) {
+      try {
+        out.push(...curveCuts(f, curves[i], i, tols));
+      } catch (err) {
+        if (err instanceof BrepError && err.message.includes('[OFF_FACE]')) {
+          lastOff = err;
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!out.length) throw lastOff instanceof Error ? lastOff : splitError('GEOMETRY', 'OFF_FACE', 'no curve intersects the face');
+    return out;
+  }, null);
 }
 /**
  * The face cut along its isocline n·d = 0 for the pull `pull`: its pieces each on one side (`side`). Refused on a plane
