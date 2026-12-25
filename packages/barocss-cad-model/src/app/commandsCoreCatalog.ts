@@ -973,11 +973,11 @@ export const coreModelingAndBlendCommands: Command[] = [
     build: buildFaceKnurl,
   },
   {
-    id: 'full-round', label: 'Full round', icon: 'cad-full-round', hint: 'Round the picked flat top of a rib or wall side to side: one half cylinder, its radius half the width', group: 'modify', keywords: 'face fillet round top rib',
+    id: 'full-round', label: 'Full round', icon: 'cad-full-round', hint: 'Round a picked flat planar face of a rib or wall side to side: one half cylinder, its radius half the width', group: 'modify', keywords: 'face fillet round top rib',
     available: ctx => { const d = fullRoundOf(ctx); return typeof d === 'string' ? no(d) : ok; },
     fields: () => FULL_ROUND_FIELDS,
     defaults: () => FULL_ROUND_DEFAULTS,
-    steps: ctx => { const d = fullRoundOf(ctx); return typeof d === 'string' ? [{ label: 'Faces', text: d, done: false }] : [{ label: 'Faces', text: `${d.faces.length} top face${d.faces.length === 1 ? '' : 's'}, each rounded across its width`, done: true }]; },
+    steps: ctx => { const d = fullRoundOf(ctx); return typeof d === 'string' ? [{ label: 'Faces', text: d, done: false }] : [{ label: 'Faces', text: `${d.faces.length} flat face${d.faces.length === 1 ? '' : 's'}, each rounded across its width`, done: true }]; },
     build: buildFullRound,
   },
   {

@@ -269,40 +269,85 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       return () => {
         if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'full round on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
         const brep = brepOf(target[0], at), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point'), coedges = indexById(brep.coedges);
-        // Each face's rectangle, read from the body as it was (before any round): its span along and across, and its height.
+        // Each face's rectangle, read from the body as it was (before any round) in its own right-handed
+        // orthonormal frame (ex, ey, n) where n is the face's outward unit normal.
         const rounds = (names as string[]).map(name => {
           const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
           if (!face) return fail('REFERENCE', `no face ${name} on the target`);
           const g = faceGeometry(face);
-          if (g.kind !== 'plane' || Math.abs(g.n[2] - 1) > 1e-9) fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not a planar face facing +Z`);
+          if (g.kind !== 'plane') return fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not a planar face`);
           if (face.loops.length !== 1) fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} has holes`);
           const loop = brep.loops.find(l => l.id === face.loops[0])!;
           const ring = loop.coedges.map(id => { const c = coedges.get(id)!, e = edges.get(c.edge)!; if (e.curve.degree !== 1 || e.curve.controlPoints.length !== 2) fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} has a curved edge`); return points.get(coedgeStartVertex(c, e))!; });
-          const xs = ring.map(q => q[0]), ys = ring.map(q => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), z = ring[0][2];
-          const tol = 1e-9 * Math.max(1, ...ring.flat().map(Math.abs));
-          const corner = (q: Point) => (Math.abs(q[0] - x0) <= tol || Math.abs(q[0] - x1) <= tol) && (Math.abs(q[1] - y0) <= tol || Math.abs(q[1] - y1) <= tol);
-          if (ring.length !== 4 || !ring.every(corner) || new Set(ring.map(q => `${Math.abs(q[0] - x0) <= tol}${Math.abs(q[1] - y0) <= tol}`)).size !== 4) fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not an axis-aligned rectangle`);
-          const dir = along ?? (x1 - x0 >= y1 - y0 ? 'x' : 'y');
-          const [l0, l1, a0, a1] = dir === 'x' ? [x0, x1, y0, y1] : [y0, y1, x0, x1];
-          return { name, dir, l0, l1, a0, a1, z, r: (a1 - a0) / 2 };
+          const n = unit(g.n);
+          const tol = 1e-8 * Math.max(1, ...ring.flat().map(Math.abs));
+          if (ring.length !== 4) fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not a rectangle`);
+          const e0 = sub(ring[1], ring[0]), e1 = sub(ring[2], ring[1]), e2 = sub(ring[3], ring[2]), e3 = sub(ring[0], ring[3]);
+          const L0 = len(e0), L1 = len(e1);
+          if (!(Number.isFinite(L0) && Number.isFinite(L1) && L0 > tol && L1 > tol)
+            || len(add(e0, e2)) > tol || len(add(e1, e3)) > tol) {
+            fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not a rectangle`);
+          }
+          const u0 = scale(e0, 1 / L0), u1 = scale(e1, 1 / L1);
+          if (Math.abs(dot(u0, u1)) > 1e-7 || Math.abs(dot(u0, n)) > 1e-7 || Math.abs(dot(u1, n)) > 1e-7
+            || !ring.every(q => Math.abs(dotSub(q, ring[0], n)) <= tol)) {
+            fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not a rectangle`);
+          }
+          const pickEx = (a: Point, b: Point): Point => {
+            const ax = Math.abs(a[0]), bx = Math.abs(b[0]);
+            if (Math.abs(ax - bx) > 1e-9) return ax > bx ? a : b;
+            const ay = Math.abs(a[1]), by = Math.abs(b[1]);
+            if (Math.abs(ay - by) > 1e-9) return ay > by ? a : b;
+            return a;
+          };
+          let ex = unit(sub(pickEx(u0, u1), scale(n, dot(pickEx(u0, u1), n))));
+          const dom = Math.abs(ex[0]) >= Math.abs(ex[1]) && Math.abs(ex[0]) >= Math.abs(ex[2])
+            ? 0 : (Math.abs(ex[1]) >= Math.abs(ex[2]) ? 1 : 2);
+          if (ex[dom] < 0) ex = neg(ex);
+          const ey = unitCross(n, ex);
+          const xs = ring.map(q => dotSub(q, ring[0], ex)), ys = ring.map(q => dotSub(q, ring[0], ey));
+          const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+          const Lx = x1 - x0, Ly = y1 - y0;
+          const baseOrigin = add(add(ring[0], scale(ex, x0)), scale(ey, y0));
+          const dir = along ?? (Lx >= Ly ? 'x' : 'y');
+          const alongAxis = dir === 'x' ? ex : ey;
+          const acrossAxis = dir === 'x' ? ey : neg(ex);
+          const startOrigin = dir === 'x' ? baseOrigin : add(baseOrigin, scale(ex, Lx));
+          const L = dir === 'x' ? Lx : Ly;
+          const W = dir === 'x' ? Ly : Lx;
+          return { name, alongAxis, acrossAxis, n, startOrigin, L, W, r: W / 2 };
         });
         let out = target[0].solid;
         rounds.forEach((q, k) => {
-          // The corner material above the round, in (across, height), laid along the face: up one side, over the top,
-          // down the other and back over the half circle. X, Y, Z: the local axes' images (determinant +1).
-          const across = q.dir === 'x' ? [q.a0, q.a1] : [-q.a1, -q.a0], base = q.z - q.r, mid = (across[0] + across[1]) / 2;
-          const outer: ProfileSegmentInput[] = [{ kind: 'line', start: [across[0], base] }, { kind: 'line', start: [across[0], q.z + q.r] }, { kind: 'line', start: [across[1], q.z + q.r] }, { kind: 'arc', start: [across[1], base], center: [mid, base], direction: 'ccw' }];
-          const m: BrepAffine['matrix'] = q.dir === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [-1, 0, 0, 0, 0, 1, 0, 1, 0];
-          const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: q.l1 - q.l0, from: 0, tag: `${at}.round${k}` }) }, m, q.dir === 'x' ? [q.l0, 0, 0] : [0, q.l0, 0], n => n === `${at}.round${k}.side3` ? `${at}.round${k}` : n);
+          // The corner material above the round, in local (across, normal), extruded along the face:
+          // up one side, over the top, down the other and back over the half circle.
+          // Frame columns (acrossAxis, n, alongAxis) are a cyclic permutation of right-handed (alongAxis, acrossAxis, n), det = +1.
+          const outer: ProfileSegmentInput[] = [
+            { kind: 'line', start: [0, -q.r] },
+            { kind: 'line', start: [0, q.r] },
+            { kind: 'line', start: [q.W, q.r] },
+            { kind: 'arc', start: [q.W, -q.r], center: [q.r, -q.r], direction: 'ccw' },
+          ];
+          const m: BrepAffine['matrix'] = [
+            q.acrossAxis[0], q.n[0], q.alongAxis[0],
+            q.acrossAxis[1], q.n[1], q.alongAxis[1],
+            q.acrossAxis[2], q.n[2], q.alongAxis[2],
+          ];
+          const tool = affine(
+            { kind: 'upright', solid: prismaticFromProfile({ outer, height: q.L, from: 0, tag: `${at}.round${k}` }) },
+            m,
+            q.startOrigin,
+            nName => nName === `${at}.round${k}.side3` ? `${at}.round${k}` : nName,
+          );
           // Open sides: no material just outside either side, a radius deep, from the round's foot to the top (a plate
           // under the face, or a neighbour within the radius, would be grooved by the cut).
-          for (const [s0, s1] of [[q.a0 - q.r, q.a0], [q.a1, q.a1 + q.r]]) {
-            const strip = q.dir === 'x' ? boxSolid([q.l0, s0, base], [q.l1, s1, q.z], `${at}.clear${k}`) : boxSolid([s0, q.l0, base], [s1, q.l1, q.z], `${at}.clear${k}`);
+          for (const [s0, s1] of [[-q.r, 0], [q.W, q.W + q.r]]) {
+            const strip = affine(boxSolid([s0, -q.r, 0], [s1, 0, q.L], `${at}.clear${k}`), m, q.startOrigin);
             const beside = boolean(out, strip, 'intersection', at);
             if (!empty(beside) && exactVolume(beside) > 1e-9 * exactVolume(strip)) fail('GEOMETRY', `[FULL_ROUND_NOT_CLEAR] the full round of ${q.name} needs its sides open ${+q.r.toPrecision(9)} mm down from it: material stands beside it`);
           }
           const before = exactVolume(out), next = boolean(out, tool, 'difference', at), pieces = next.kind === 'brep' ? next.brep.bodies.length : 1;
-          const took = before - (empty(next) ? 0 : exactVolume(next)), want = (q.l1 - q.l0) * (q.a1 - q.a0) ** 2 * (4 - Math.PI) / 8;
+          const took = before - (empty(next) ? 0 : exactVolume(next)), want = q.L * q.W ** 2 * (4 - Math.PI) / 8;
           if (pieces !== 1 || Math.abs(took - want) > 1e-8 * Math.max(want, before)) fail('GEOMETRY', `[FULL_ROUND_NOT_CLEAR] the full round of ${q.name} would take ${+took.toPrecision(9)} mm³, not the ${+want.toPrecision(9)} its top holds: its sides must drop at least ${+q.r.toPrecision(9)} mm and nothing may stand above it`);
           out = next;
         });

@@ -311,7 +311,7 @@ export type CadPartModelingFeature = Base & (
   /** One rectangle in original native UV, first +Y wall quarter; height must equal the source radius. Mass is over its certified closed radial reference. */
   | { readonly kind: 'cylindrical-wrap'; readonly target: string; readonly faces: readonly string[]; readonly rectangle: { readonly u: readonly [number, number]; readonly v: readonly [number, number] }; readonly height: CadPartDim; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /**
-   * A full round (a face fillet): each named face — planar, facing +Z, an axis-aligned rectangle — becomes a half
+   * A full round (a face fillet): each named face — any planar rectangle regardless of orientation — becomes a half
    * cylinder tangent to its two sides along `along` (default: each face's longer side), of radius half its width
    * across. The sides must drop at least that radius and nothing may stand above the face: the material taken is
    * checked against L·W²(4 − π)/8. The round faces are named `<id>.round<k>`.

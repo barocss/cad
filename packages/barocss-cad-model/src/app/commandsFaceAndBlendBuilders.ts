@@ -469,14 +469,14 @@ export function buildFaceFillet(ctx: Ctx, v: Values): StudioDoc {
   return withNode(ctx.doc, { kind: 'face-fillet', parent: refOf(d.body), faces: d.faces, radius: r });
 }
 
-/** The flat +Z tops picked for a full round (one body), by name, or why not. */
+/** The flat planar faces picked for a full round (one body), by name, or why not. */
 export function fullRoundOf(ctx: Ctx): { body: BodyResult; faces: string[] } | string {
-  const picks = ctx.selection.faces; if (!picks.length) return 'Pick the flat top face of a rib or wall (Shift-click for more).';
+  const picks = ctx.selection.faces; if (!picks.length) return 'Pick a flat face of a rib or wall (Shift-click for more).';
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
   const body = ctx.bodies[picks[0].body], faces = picks.map(f => body?.mesh.faces[f.face]);
-  if (!body) return 'Pick the flat top face of a rib or wall (Shift-click for more).';
-  if (body.topology?.kind === 'sheet') return 'Pick flat top faces on a solid body: open surfaces cannot be full-rounded (use Thicken first).';
-  if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[2] - 1) > 1e-6)) return 'A full round takes flat top faces, facing up (+Z).';
+  if (!body) return 'Pick a flat face of a rib or wall (Shift-click for more).';
+  if (body.topology?.kind === 'sheet') return 'Pick flat faces on a solid body: open surfaces cannot be full-rounded (use Thicken first).';
+  if (faces.some(f => !f || f.kind !== 'plane')) return 'A full round takes flat planar faces.';
   return { body, faces: faces.flatMap(f => f!.name.split('+')) };
 }
 export const FULL_ROUND_ALONG = ['auto', 'x', 'y'] as const;
