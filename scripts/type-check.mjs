@@ -14,7 +14,9 @@
 //   packages in parallel against the emitted `.d.ts` boundaries.
 //
 // Usage:
-//   node scripts/type-check.mjs [--concurrency=N] [--clean] [--no-cache] [--model-tests-bench]
+//   node scripts/type-check.mjs [--concurrency=N] [--clean] [--no-cache] [--tsc|--tsgo] [--model-tests-bench]
+// Env:
+//   BAROCSS_TYPECHECK_BIN=tsgo|tsc (default: tsgo; overridden by --tsc / --tsgo)
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,6 +37,22 @@ const PRUNE_CANDIDATE_EXTS = Object.freeze(['.ts', '.tsx', '.d.ts', '.mts', '.d.
 const require = createRequire(join(REPO_ROOT, 'package.json'));
 const TSC_BIN = require.resolve('typescript/bin/tsc');
 const ts = require('typescript');
+
+function resolveTsgoInfo() {
+  try {
+    const pkgPath = require.resolve('@typescript/native-preview/package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    const relBin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.tsgo;
+    if (typeof relBin !== 'string') return null;
+    const binPath = resolve(dirname(pkgPath), relBin);
+    if (!existsSync(binPath)) return null;
+    return { bin: binPath, version: String(pkg.version ?? 'unknown') };
+  } catch {
+    return null;
+  }
+}
+
+const TSGO_INFO = resolveTsgoInfo();
 
 const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
 
@@ -89,6 +107,7 @@ function parseArgs(argv) {
   let clean = false;
   let noCache = false;
   let modelTestsBench = false;
+  let compiler = (process.env.BAROCSS_TYPECHECK_BIN ?? '').trim().toLowerCase() || 'tsgo';
   let concurrency = process.env.TYPECHECK_CONCURRENCY ? Number(process.env.TYPECHECK_CONCURRENCY) : undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -96,6 +115,10 @@ function parseArgs(argv) {
       clean = true;
     } else if (arg === '--no-cache') {
       noCache = true;
+    } else if (arg === '--tsc') {
+      compiler = 'tsc';
+    } else if (arg === '--tsgo') {
+      compiler = 'tsgo';
     } else if (arg === '--model-tests-bench') {
       modelTestsBench = true;
     } else if (arg.startsWith('--concurrency=')) {
@@ -107,10 +130,18 @@ function parseArgs(argv) {
       process.exit(2);
     }
   }
+  if (compiler !== 'tsgo' && compiler !== 'tsc') {
+    console.error(`type-check: unsupported compiler "${compiler}" (expected "tsgo" or "tsc")`);
+    process.exit(2);
+  }
+  if (compiler === 'tsgo' && !TSGO_INFO) {
+    console.warn('type-check: @typescript/native-preview (tsgo) not found; falling back to tsc');
+    compiler = 'tsc';
+  }
   const effectiveConcurrency = Number.isInteger(concurrency) && concurrency > 0
     ? concurrency
     : Math.max(1, Math.min(4, availableParallelism()));
-  return { clean, noCache, modelTestsBench, concurrency: effectiveConcurrency };
+  return { clean, noCache, modelTestsBench, compiler, concurrency: effectiveConcurrency };
 }
 
 /** Recursively collect transitive upstream library IDs (excluding self). */
@@ -258,9 +289,10 @@ function collectFilesRecursively(dir, filterFn = null, out = []) {
   return out;
 }
 
-function computeGlobalEnvHash() {
+function computeGlobalEnvHash(compiler) {
   const hash = createHash('sha256');
-  hash.update(`version:${DIGEST_VERSION}\0ts:${ts.version}\0`);
+  const compilerVersion = compiler === 'tsgo' ? (TSGO_INFO?.version ?? 'unknown') : ts.version;
+  hash.update(`version:${DIGEST_VERSION}\0compiler:${compiler}\0compilerVersion:${compilerVersion}\0ts:${ts.version}\0`);
   const lockPath = join(REPO_ROOT, 'pnpm-lock.yaml');
   if (existsSync(lockPath)) {
     hash.update('pnpm-lock.yaml\0');
@@ -414,10 +446,12 @@ function generateTaskConfig(task) {
   return configPath;
 }
 
-function runTsc(task, configPath) {
+function runCompiler(task, configPath, compiler) {
   return new Promise(resolvePromise => {
     const started = performance.now();
-    const child = spawn(process.execPath, [...(task.nodeArgs ?? []), TSC_BIN, '-p', configPath, '--pretty', 'false'], {
+    const bin = compiler === 'tsgo' ? TSGO_INFO.bin : TSC_BIN;
+    const nodeArgs = compiler === 'tsc' ? [...(task.nodeArgs ?? [])] : [];
+    const child = spawn(process.execPath, [...nodeArgs, bin, '-p', configPath, '--pretty', 'false'], {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -436,7 +470,7 @@ function runTsc(task, configPath) {
 }
 
 async function main() {
-  const { clean, noCache, modelTestsBench, concurrency } = parseArgs(process.argv.slice(2));
+  const { clean, noCache, modelTestsBench, compiler, concurrency } = parseArgs(process.argv.slice(2));
   if (clean) {
     rmSync(TSBUILD_DIR, { recursive: true, force: true });
   }
@@ -478,7 +512,7 @@ async function main() {
     configPaths.set(task.taskKey, generateTaskConfig(task));
   }
 
-  const globalEnvHash = computeGlobalEnvHash();
+  const globalEnvHash = computeGlobalEnvHash(compiler);
   const depOutputDigests = new Map();
 
   const totalStarted = performance.now();
@@ -495,7 +529,7 @@ async function main() {
       return diff !== 0 ? diff : a.localeCompare(b);
     });
 
-  console.log(`type-check: running ${tasks.length} tasks (concurrency=${concurrency}${noCache ? ', no-cache' : ''})`);
+  console.log(`type-check: running ${tasks.length} tasks (compiler=${compiler}, concurrency=${concurrency}${noCache ? ', no-cache' : ''})`);
 
   await new Promise(resolveAll => {
     const schedule = () => {
@@ -535,7 +569,7 @@ async function main() {
           if (running.size >= concurrency) continue;
           pending.delete(key);
           running.add(key);
-          runTsc(task, configPath).then(result => {
+          runCompiler(task, configPath, compiler).then(result => {
             running.delete(key);
             const secs = (result.durationMs / 1000).toFixed(1);
             if (result.code === 0) {

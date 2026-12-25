@@ -234,7 +234,7 @@ function createStorageBuffer(device: MultiphysicsGpuDevice, data: Float32Array |
  */
 export async function requestComputeGpuDevice(): Promise<MultiphysicsGpuDevice | null> {
   if (typeof navigator === 'undefined') return null;
-  const gpu = (navigator as Navigator & {
+  const gpu = (navigator as unknown as {
     gpu?: { requestAdapter(): Promise<{ requestDevice(): Promise<MultiphysicsGpuDevice> } | null> };
   }).gpu;
   if (!gpu) return null;

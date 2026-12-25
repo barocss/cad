@@ -1,9 +1,26 @@
-import { readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(resolve(process.env.REPO_DEPS_ROOT ?? root, 'package.json'));
+function resolveCompilerBin() {
+  const pref = (process.env.BAROCSS_TYPECHECK_BIN ?? '').trim().toLowerCase() || 'tsgo';
+  if (pref !== 'tsc') {
+    try {
+      const pkgPath = require.resolve('@typescript/native-preview/package.json');
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      const relBin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.tsgo;
+      if (typeof relBin === 'string') {
+        const binPath = resolve(dirname(pkgPath), relBin);
+        if (existsSync(binPath)) return binPath;
+      }
+    } catch {
+      // Fallback to tsc when @typescript/native-preview is unavailable.
+    }
+  }
+  return require.resolve('typescript/bin/tsc');
+}
 const mode = process.argv[2];
 if (mode === 'build:fast') {
   // (For tests: each source transpiled alone by esbuild into dist — no type check, dist not cleared, so the last full
@@ -22,5 +39,5 @@ if (mode === 'build:fast') {
   const extraArgs = mode === 'type-check'
     ? ['--noEmit', '--incremental', '--tsBuildInfoFile', '../../.tsbuild/standalone/barocss-cad.tsbuildinfo']
     : [];
-  execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json', ...extraArgs], { stdio: 'inherit' });
+  execFileSync(process.execPath, [resolveCompilerBin(), '-p', 'tsconfig.json', ...extraArgs], { stdio: 'inherit' });
 }

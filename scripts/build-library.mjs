@@ -9,7 +9,7 @@
 //   its current dist/ contents against `.libbuild/<id>.digest.json`. Unchanged libraries skip in 0.0s.
 //
 // Usage:
-//   node scripts/build-library.mjs [--concurrency=N] [--only=id1,id2,...] [--clean] [--no-cache]
+//   node scripts/build-library.mjs [--concurrency=N] [--only=id1,id2,...] [--clean] [--no-cache] [--tsc|--tsgo]
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,12 +60,19 @@ const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));
 const require = createRequire(join(REPO_ROOT, 'package.json'));
 const tsVersion = require('typescript/package.json').version;
 const esbuildVersion = require('esbuild/package.json').version;
+let tsgoVersion = null;
+try {
+  tsgoVersion = require('@typescript/native-preview/package.json').version ?? null;
+} catch {
+  tsgoVersion = null;
+}
 
 const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
 
 export function parseArgs(argv) {
   let clean = false;
   let noCache = false;
+  let compiler = (process.env.BAROCSS_TYPECHECK_BIN ?? '').trim().toLowerCase() || 'tsgo';
   let concurrency = process.env.BUILD_LIBRARY_CONCURRENCY
     ? Number(process.env.BUILD_LIBRARY_CONCURRENCY)
     : undefined;
@@ -76,6 +83,10 @@ export function parseArgs(argv) {
       clean = true;
     } else if (arg === '--no-cache') {
       noCache = true;
+    } else if (arg === '--tsc') {
+      compiler = 'tsc';
+    } else if (arg === '--tsgo') {
+      compiler = 'tsgo';
     } else if (arg.startsWith('--concurrency=')) {
       concurrency = Number(arg.slice('--concurrency='.length));
     } else if ((arg === '--concurrency' || arg === '-j') && i + 1 < argv.length) {
@@ -91,10 +102,17 @@ export function parseArgs(argv) {
       process.exit(2);
     }
   }
+  if (compiler !== 'tsgo' && compiler !== 'tsc') {
+    console.error(`build-library: unsupported compiler "${compiler}" (expected "tsgo" or "tsc")`);
+    process.exit(2);
+  }
+  if (compiler === 'tsgo' && !tsgoVersion) {
+    compiler = 'tsc';
+  }
   const effectiveConcurrency = Number.isInteger(concurrency) && concurrency > 0
     ? concurrency
     : Math.max(1, Math.min(4, availableParallelism()));
-  return { clean, noCache, concurrency: effectiveConcurrency, only };
+  return { clean, noCache, compiler, concurrency: effectiveConcurrency, only };
 }
 
 export function resolveTargetLibraries(onlyIds) {
@@ -168,9 +186,9 @@ function collectFilesRecursively(dir, filterFn = null, out = []) {
   return out;
 }
 
-function computeGlobalEnvHash() {
+function computeGlobalEnvHash(compiler) {
   const hash = createHash('sha256');
-  hash.update(`version:${DIGEST_VERSION}\0ts:${tsVersion}\0esbuild:${esbuildVersion}\0`);
+  hash.update(`version:${DIGEST_VERSION}\0compiler:${compiler}\0tsgo:${tsgoVersion ?? 'none'}\0ts:${tsVersion}\0esbuild:${esbuildVersion}\0`);
   for (const rel of ['pnpm-lock.yaml', ...SHARED_BUILD_SCRIPTS]) {
     const full = join(REPO_ROOT, rel);
     if (!existsSync(full)) continue;
@@ -271,11 +289,12 @@ function readSavedDigest(libId) {
   }
 }
 
-function runPackageBuild(lib) {
+function runPackageBuild(lib, compiler) {
   return new Promise(resolvePromise => {
     const started = performance.now();
     const child = spawn('pnpm', ['--dir', join(REPO_ROOT, lib.dir), 'run', 'build:library'], {
       cwd: REPO_ROOT,
+      env: { ...process.env, BAROCSS_TYPECHECK_BIN: compiler },
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: process.platform === 'win32',
     });
@@ -294,7 +313,7 @@ function runPackageBuild(lib) {
 }
 
 async function main() {
-  const { clean, noCache, concurrency, only } = parseArgs(process.argv.slice(2));
+  const { clean, noCache, compiler, concurrency, only } = parseArgs(process.argv.slice(2));
   let targetLibs;
   try {
     targetLibs = resolveTargetLibraries(only);
@@ -327,7 +346,7 @@ async function main() {
     }
   }
 
-  const globalEnvHash = computeGlobalEnvHash();
+  const globalEnvHash = computeGlobalEnvHash(compiler);
   const depDtsDigests = new Map();
   const completed = new Set();
   const running = new Set();
@@ -344,7 +363,7 @@ async function main() {
 
   const totalStarted = performance.now();
   const onlyLabel = only && only.length > 0 ? `, only=${only.join(',')}` : '';
-  console.log(`build-library: building ${targetLibs.length} libraries (concurrency=${concurrency}${noCache ? ', no-cache' : ''}${onlyLabel})`);
+  console.log(`build-library: building ${targetLibs.length} libraries (compiler=${compiler}, concurrency=${concurrency}${noCache ? ', no-cache' : ''}${onlyLabel})`);
 
   await new Promise(resolveAll => {
     const schedule = () => {
@@ -373,7 +392,7 @@ async function main() {
           if (running.size >= concurrency) continue;
           pending.delete(id);
           running.add(id);
-          runPackageBuild(lib).then(result => {
+          runPackageBuild(lib, compiler).then(result => {
             running.delete(id);
             const secs = (result.durationMs / 1000).toFixed(1);
             if (result.code === 0) {

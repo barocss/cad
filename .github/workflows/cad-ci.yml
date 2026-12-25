@@ -130,10 +130,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .tsbuild
-          key: tsbuildinfo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-${{ github.sha }}
+          key: tsbuildinfo-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-${{ github.sha }}
           restore-keys: |
-            tsbuildinfo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
-            tsbuildinfo-sdk-${{ runner.os }}-
+            tsbuildinfo-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
+            tsbuildinfo-tsgo-sdk-${{ runner.os }}-
       - run: pnpm check:deps
       - run: pnpm check:microkernel
       - run: pnpm check:antipatterns
@@ -186,10 +186,10 @@ jobs:
             packages/barocss-plugin-lattice-3mf/dist
             packages/barocss-plugin-vcarve-text/dist
             packages/barocss-plugin-runtime/dist
-          key: libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
+          key: libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-${{ github.sha }}
           restore-keys: |
-            libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
-            libbuild-sdk-${{ runner.os }}-
+            libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-
+            libbuild-tsgo-sdk-${{ runner.os }}-
       - name: Build AnTT conformance libraries (fast path)
         if: github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true'
         run: node scripts/build-library.mjs --only=barocss-cad,barocss-cad-projection
@@ -264,10 +264,10 @@ jobs:
             packages/barocss-plugin-lattice-3mf/dist
             packages/barocss-plugin-vcarve-text/dist
             packages/barocss-plugin-runtime/dist
-          key: libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
+          key: libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-${{ github.sha }}
           restore-keys: |
-            libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
-            libbuild-sdk-${{ runner.os }}-
+            libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-
+            libbuild-tsgo-sdk-${{ runner.os }}-
       - run: pnpm --filter @barocss/cad-projection check:coverage
       - name: Build @barocss/cad, @barocss/cad-cae, and @barocss/gpu dists for headless contract tests
         run: node scripts/build-library.mjs --only=barocss-cad,barocss-cad-cae,barocss-gpu

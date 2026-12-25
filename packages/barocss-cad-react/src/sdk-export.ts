@@ -465,11 +465,11 @@ export function triggerCadExportDownload(artifact: CadExportArtifact): boolean {
     if (typeof URL.revokeObjectURL === 'function') {
       if (downloadTriggered && typeof setTimeout === 'function') {
         // Defer object URL revocation asynchronously so browsers begin reading the Blob before invalidation (#3796).
-        const timer = setTimeout(() => {
+        const timer: unknown = setTimeout(() => {
           URL.revokeObjectURL(href);
         }, REVOKE_OBJECT_URL_DELAY_MS);
-        if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
-          timer.unref();
+        if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof (timer as { unref?: unknown }).unref === 'function') {
+          (timer as { unref(): void }).unref();
         }
       } else {
         URL.revokeObjectURL(href);
