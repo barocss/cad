@@ -269,3 +269,83 @@ test('Issue #3363/#3382: checkAssemblyInterference detects overlapping solids, e
   assert.equal(ignored.hasInterference, false);
   assert.equal(ignored.pairs.length, 0);
 });
+
+test('#5324: coplanar-contact housing + meshing toothed gears (m=1.5, z20+z40) terminates fast, separates flush contact from interference, and honors pairBudgetMs', async () => {
+  const { evaluateCadPart, brepEnclosingBounds, prismaticFromProfile, brepFromPrismatic } = await import('../dist/index.js');
+  const { checkAssemblyInterference: checkFullAssemblyInterference } = await import('../dist/assembly/analysis.js');
+  const makeSpurWheel = (id, cx, cy, z0, faceWidth, teeth, mod, boreR) => {
+    const rp = (mod * teeth) / 2;
+    const ra = rp + mod;
+    const rf = rp - 1.25 * mod;
+    const outer = [];
+    const step = (2 * Math.PI) / teeth;
+    for (let k = 0; k < teeth; k++) {
+      const a0 = k * step;
+      const a1 = a0 + 0.18 * step;
+      const a2 = a0 + 0.32 * step;
+      const a3 = a0 + 0.50 * step;
+      const a4 = a0 + 0.64 * step;
+      const a5 = a0 + 0.82 * step;
+      const pt = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+      outer.push({ kind: 'line', start: pt(rf, a0) });
+      outer.push({ kind: 'line', start: pt(rf, a1) });
+      outer.push({ kind: 'line', start: pt(rp, a2) });
+      outer.push({ kind: 'line', start: pt(ra, a3) });
+      outer.push({ kind: 'line', start: pt(ra, a4) });
+      outer.push({ kind: 'line', start: pt(rp, a5) });
+    }
+    const hole = [
+      { kind: 'arc', start: [cx + boreR, cy], center: [cx, cy], direction: 'ccw' },
+      { kind: 'arc', start: [cx - boreR, cy], center: [cx, cy], direction: 'ccw' },
+    ];
+    return brepFromPrismatic(prismaticFromProfile({ outer, holes: [hole], height: faceWidth, from: z0, tag: id }), { id });
+  };
+  const part = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk_h', kind: 'sketch', profile: 'rectangle', min: [-30, -35], max: [90, 35] },
+      { id: 'bx', kind: 'extrude', sketch: 'sk_h', height: 24 },
+      { id: 'housing', kind: 'shell', target: 'bx', thickness: 4, open: ['bx.top'] },
+    ],
+  });
+  const housing = part.outputs.find(o => o.id === 'housing').brep;
+  const z20 = makeSpurWheel('z20', 0, 0, 4, 12, 20, 1.5, 5);
+  const z40 = makeSpurWheel('z40', 45, 0, 4, 12, 40, 1.5, 5);
+  const solved = {
+    assembly: { parts: [], instances: [], mates: [] },
+    resolvedBodies: [
+      { id: 'housing', brep: housing, bounds: brepEnclosingBounds(housing) },
+      { id: 'z20', brep: z20, bounds: brepEnclosingBounds(z20) },
+      { id: 'z40', brep: z40, bounds: brepEnclosingBounds(z40) },
+    ],
+  };
+
+  const t0 = performance.now();
+  const report = checkFullAssemblyInterference(solved);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 8000, `expected gear+housing interference check < 8s, took ${elapsedMs.toFixed(1)} ms`);
+
+  const h20 = report.pairs.find(p => (p.idA === 'housing' && p.idB === 'z20') || (p.idA === 'z20' && p.idB === 'housing'));
+  const h40 = report.pairs.find(p => (p.idA === 'housing' && p.idB === 'z40') || (p.idA === 'z40' && p.idB === 'housing'));
+  const g2040 = report.pairs.find(p => (p.idA === 'z20' && p.idB === 'z40') || (p.idA === 'z40' && p.idB === 'z20'));
+  assert.ok(h20 && h40 && g2040, 'all 3 pairs must be reported');
+  // Flush Z=4 contact with housing floor is contact, NOT positive interference volume!
+  assert.equal(h20.interfering, false, 'flush Z=4 gear-housing contact must not report interference');
+  assert.equal(h20.classification, 'contact');
+  assert.equal(h20.interferenceVolumeMm3, 0);
+  // Gear z40 (outer R=31.5mm) penetrates housing inner wall at Y=±31mm; unphased z20+z40 overlap.
+  assert.equal(h40.interfering, true);
+  assert.ok(h40.interferenceVolumeMm3 > 0, `expected positive wall overlap, got ${h40.interferenceVolumeMm3}`);
+  assert.equal(g2040.interfering, true);
+  assert.ok(g2040.interferenceVolumeMm3 > 0, `expected positive meshing overlap, got ${g2040.interferenceVolumeMm3}`);
+
+  // Bounded deadline safety net: pairBudgetMs=1 must terminate promptly without hanging.
+  const t1 = performance.now();
+  const bounded = checkFullAssemblyInterference(solved, { pairBudgetMs: 1 });
+  const boundedMs = performance.now() - t1;
+  assert.ok(boundedMs < 2000, `bounded deadline check must finish quickly, took ${boundedMs.toFixed(1)} ms`);
+  assert.equal(bounded.pairs.length, 3);
+});

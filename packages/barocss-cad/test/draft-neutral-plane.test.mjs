@@ -753,3 +753,42 @@ test('four-side native Draft preserves out-of-range neutral, duplicate/cap refus
   assert.equal(checkBrep(holedOut.brep, { strict: true }).valid, true);
   assert.equal(checkBrep(holedOut.brep, { strict: true }).topology[0].genus, 1);
 });
+
+test('#5347: single-wall Draft sign flip (+12° -> +18° -> -8° -> -15°) preserves TNP edge identity for downstream Fillet, Chamfer, and Shell', () => {
+  const buildChain = angle => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 30 },
+      { id: 'n2', kind: 'draft', target: 'n1', faces: ['n1.side0'], angle, pull: 'z', neutral: 0 },
+      { id: 'n3', kind: 'fillet', target: 'n2', edges: ['n1.top|n2.draft.bottom'], radius: 4 },
+      { id: 'n4', kind: 'chamfer', target: 'n3', edges: ['n1.side2|n1.top'], distance: 3, distance2: 6 },
+      { id: 'n5', kind: 'shell', target: 'n4', thickness: 2.5, open: ['n1.top'] },
+    ],
+  });
+  for (const angle of [12, 18, -8, -15]) {
+    const out = buildChain(angle).outputs[0];
+    const report = checkBrep(out.brep, { strict: true });
+    assert.equal(report.valid, true, `angle ${angle}° invalid: ${report.issues.join('; ')}`);
+    const vol = massPropertiesOf(out).volume;
+    assert.ok(vol > 15000 && vol < 20000, `angle ${angle}° unexpected shell volume ${vol}`);
+  }
+  // Draft alone at -8° must keep exact unfragmented 6-face topology & exact edge name n1.top|n2.draft.bottom
+  const negDraft = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+      { id: 'n1', kind: 'extrude', sketch: 'n0', height: 30 },
+      { id: 'n2', kind: 'draft', target: 'n1', faces: ['n1.side0'], angle: -8, pull: 'z', neutral: 0 },
+    ],
+  }).outputs[0];
+  assert.equal(negDraft.brep.faces.length, 6, 'negative draft must not fragment neighbor faces');
+  assert.ok(negDraft.brep.edges.some(e => e.name === 'n1.top|n2.draft.bottom'), 'exact TNP edge n1.top|n2.draft.bottom must survive sign flip');
+  assert.equal(negDraft.brep.edges.some(e => e.name === 'n1.top#1|n1.top#2'), false, 'no self-adjacent coplanar seam edge');
+});

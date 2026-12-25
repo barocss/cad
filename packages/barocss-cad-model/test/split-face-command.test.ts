@@ -29,3 +29,19 @@ test('split-face command splits a curved cylinder face along a parting pull vect
   assert.ok(builtEv.bodies[0].mesh.faces.length > ev.bodies[0].mesh.faces.length,
     `expected split-face to increase face count (${builtEv.bodies[0].mesh.faces.length} vs ${ev.bodies[0].mesh.faces.length})`);
 });
+
+test('#5320: split-face command splits a Sphere primitive along Z parting axis without [AMBIGUOUS]', () => {
+  const sphereCmd = commandById('sphere')!;
+  const doc = sphereCmd.build!({ doc: emptyDoc(), bodies: [], selection: { bodies: [], faces: [], edges: [] }, direct: [] }, { r: 15, x: 0, y: 0, z: 0 });
+  const ev = evaluateDoc(doc, 1);
+  assert.ok(ev.ok);
+  const ctx: Ctx = { doc, bodies: ev.bodies, selection: { bodies: [], faces: [{ body: 0, face: 0 }], edges: [] }, direct: [] };
+  const splitCmd = commandById('split-face')!;
+  assert.deepEqual(splitCmd.available(ctx), { ok: true });
+  const built = splitCmd.build!(ctx, { ...splitCmd.defaults!(ctx), method: 'pull', pullAxis: 'z' });
+  const builtEv = evaluateDoc(built, 2);
+  assert.ok(builtEv.ok, builtEv.ok ? '' : builtEv.error.detail);
+  assert.equal(builtEv.bodies[0].mesh.faces.length, 4);
+  const expectedVol = (4 / 3) * Math.PI * 15 ** 3;
+  assert.ok(Math.abs((builtEv.bodies[0].volume ?? 0) - expectedVol) / expectedVol < 1e-4);
+});

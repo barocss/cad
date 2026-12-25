@@ -263,9 +263,30 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       if (!atPole) {
         const h = 1e-6 * span;
         if (brk) {
+          const dirSign = span < 0 ? -1 : 1;
+          const absH = Math.abs(h);
           const side = (sg: 1 | -1): XY | null => {
-            const a = at3(x + sg * h), b = at3(x + sg * 2 * h), qa = gAt(x + sg * 2 * h, b);
-            const inv = 1 / (2 * sg * h);
+            let a: P3, b: P3, qa: XY, inv: number;
+            try {
+              a = at3(x + sg * h);
+              b = at3(x + sg * 2 * h);
+              qa = gAt(x + sg * 2 * h, b);
+              inv = 1 / (2 * sg * h);
+            } catch {
+              const stepSign = sg * dirSign;
+              const avail = stepSign > 0 ? hi - x : x - lo;
+              if (!(avail > 0)) return null;
+              const step = Math.min(absH, 0.49 * avail);
+              if (!(step > 0)) return null;
+              const delta = stepSign * step;
+              const xa = Math.max(lo, Math.min(hi, x + delta));
+              const xb = Math.max(lo, Math.min(hi, x + 2 * delta));
+              if (xa === x || xb === xa) return null;
+              a = at3(xa);
+              b = at3(xb);
+              qa = gAt(xb, b);
+              inv = 1 / (2 * delta);
+            }
             return rateXYZ(
               q,
               (-3 * P[0] + 4 * a[0] - b[0]) * inv,

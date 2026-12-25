@@ -242,3 +242,74 @@ test('#1165 downstream Hole on shelled floor and STEP export/import round-trip',
     assert.equal(impBrep.faces.length, shelled.brep.faces.length, `${label} STEP face count mismatch`);
   }
 });
+
+test('#5348: 3-pt arc (R=35.1) circular (Ø12) curved-pipe shell 1.5mm succeeds with strict B-Rep & exact annular volume, and refuses t >= 6mm', () => {
+  const chord = Math.hypot(36.8, 47.2);
+  const R = 35.1;
+  const h = Math.sqrt(R * R - (chord / 2) ** 2);
+  const cx = 18.4 + (47.2 / chord) * h;
+  const cz = 25.2 - (36.8 / chord) * h;
+  const a0 = Math.atan2(1.6 - cz, 0 - cx);
+  const a1 = Math.atan2(48.8 - cz, 36.8 - cx);
+  let sweepAngle = a1 - a0;
+  if (sweepAngle > Math.PI) sweepAngle -= 2 * Math.PI;
+  if (sweepAngle < -Math.PI) sweepAngle += 2 * Math.PI;
+  const half = sweepAngle / 2;
+  const wm = Math.cos(half);
+  const am = a0 + half;
+  const p0 = [0, 0, 1.6];
+  const p2 = [36.8, 0, 48.8];
+  const p1 = [cx + (R / wm) * Math.cos(am), 0, cz + (R / wm) * Math.sin(am)];
+  const path = { degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, p1, p2], weights: [1, wm, 1] };
+  const baseFeatures = [
+    { id: 'sec', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: XY },
+    { id: 'pipe', kind: 'sweep-curve', sketch: 'sec', path },
+  ];
+  const arcLen = R * Math.abs(sweepAngle);
+
+  // Closed hollow curved pipe (t = 1.5 mm)
+  const closed = evalLast([
+    ...baseFeatures,
+    { id: 'sh', kind: 'shell', target: 'pipe', thickness: 1.5, open: [] },
+  ]);
+  assertStrictValid(closed.brep, '#5348 closed curved-pipe shell', 2, 0);
+  const expClosed = Math.PI * 36 * arcLen - Math.PI * 4.5 * 4.5 * (arcLen - 3);
+  const volClosed = massPropertiesOf(closed).volume;
+  assert.ok(Math.abs(volClosed - expClosed) / expClosed < 2e-3, `closed pipe volume ${volClosed} vs ${expClosed}`);
+
+  // Open-ends hollow curved pipe (t = 1.5 mm)
+  const opened = evalLast([
+    ...baseFeatures,
+    { id: 'sh', kind: 'shell', target: 'pipe', thickness: 1.5, open: ['pipe.start', 'pipe.end'] },
+  ]);
+  assertStrictValid(opened.brep, '#5348 open curved-pipe shell', 1, 1);
+  const expOpen = Math.PI * (36 - 4.5 * 4.5) * arcLen;
+  const volOpen = massPropertiesOf(opened).volume;
+  assert.ok(Math.abs(volOpen - expOpen) / expOpen < 1e-4, `open pipe volume ${volOpen} vs ${expOpen}`);
+
+  // Over-thick wall (t = 6.0 mm >= pipe radius 6 mm) must still be refused
+  assert.throws(
+    () => evalLast([
+      ...baseFeatures,
+      { id: 'sh', kind: 'shell', target: 'pipe', thickness: 6.0, open: [] },
+    ]),
+    /OFFSET_FOLDS|WALL_TOO_THIN|turns over/i,
+  );
+});
+
+test('#5348: Union(Box, Cyl) -> Split(X=32) cutting plane accepts inward offset-face (-4 mm)', () => {
+  const out = evalLast([
+    { id: 'sk_b', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'bx', kind: 'extrude', sketch: 'sk_b', height: 30 },
+    { id: 'sk_c', kind: 'sketch', profile: 'circle', center: [40, 40], radius: 15 },
+    { id: 'cy', kind: 'extrude', sketch: 'sk_c', height: 40 },
+    { id: 'u', kind: 'union', target: 'bx', tool: 'cy' },
+    { id: 'sp', kind: 'split', target: 'u', axis: 'x', at: 32 },
+    { id: 'off', kind: 'offset-face', target: 'sp/0', face: 'sp.cut.side1', distance: -4 },
+  ]);
+  assertStrictValid(out.brep, '#5348 split cutting plane offset-face', 1, 0);
+  const maxX = Math.max(...out.brep.vertices.map(v => v.point[0]));
+  assert.ok(Math.abs(maxX - 28) < 1e-4, `expected cut face shifted to X=28, got ${maxX}`);
+  const vol = massPropertiesOf(out).volume;
+  assert.ok(vol > 33000 && vol < 36000, `expected trimmed volume near 34520 mm³, got ${vol}`);
+});
