@@ -84,6 +84,8 @@ function apply(doc: StudioDoc, spec: FeatureSpec, body: string | null): StudioDo
         ...(spec.values.endRadius !== undefined ? { endRadius: spec.values.endRadius } : {}),
         ...(spec.values.keepTopEdge ? { keepTopEdge: 'yes' } : {}),
         ...(spec.values.rollOver ? { rollOver: 'yes' } : {}),
+        ...(spec.values.overflow ? { overflow: spec.values.overflow } : {}),
+        ...(spec.values.cornerSolution ? { cornerSolution: spec.values.cornerSolution } : {}),
       }
       : spec.command === 'thin-extrude'
         ? (() => {

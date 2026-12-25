@@ -45,6 +45,13 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       if (corner !== undefined && corner !== 'ball' && corner !== 'g2') {
         fail('INPUT', `corner must be "ball" or "g2" (got ${String(corner)})`);
       }
+      const cornerSolution = f.kind === 'fillet' ? (f.cornerSolution as 'hollow' | 'raised' | undefined) : undefined;
+      if (cornerSolution !== undefined && cornerSolution !== 'hollow' && cornerSolution !== 'raised') {
+        fail('INPUT', `cornerSolution must be "hollow" or "raised" (got ${String(cornerSolution)})`);
+      }
+      if (f.kind === 'chamfer' && f.cornerSolution !== undefined) {
+        fail('INPUT', 'cornerSolution applies only to fillets');
+      }
       const setback = f.kind === 'fillet' && f.setback !== undefined ? dim(f.setback as CadPartDim, 'setback', true) : undefined;
       if (varying && (!Array.isArray(f.radii) || f.radii.length < 2 || f.radii.length > 16)) fail('INPUT', 'radii must list 2 to 16 points, each { at: [x, y, z], radius }');
       const authored = varying ? (f.radii as { at: CadPartPoint3; radius: CadPartDim; atEnd?: unknown; fraction?: unknown }[]).map((p, k) => {
@@ -95,7 +102,7 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       if (rollOver !== undefined && typeof rollOver !== 'boolean') fail('INPUT', 'rollOver must be a boolean');
       if (overflow !== undefined && overflow !== 'auto' && overflow !== 'none') fail('INPUT', 'overflow must be "auto" or "none"');
       if (f.kind === 'chamfer' && (f.keepTopEdge !== undefined || f.rollOver !== undefined)) fail('INPUT', 'keepTopEdge and rollOver apply only to fillets');
-      const cliffOptions = (keepTopEdge || rollOver || overflow === 'auto' || continuity !== undefined || resolvedEdgeRadii !== undefined || corner !== undefined || setback !== undefined)
+      const cliffOptions = (keepTopEdge || rollOver || overflow === 'auto' || continuity !== undefined || resolvedEdgeRadii !== undefined || corner !== undefined || cornerSolution !== undefined || setback !== undefined)
         ? {
             ...(keepTopEdge ? { keepTopEdge } : {}),
             ...(rollOver ? { rollOver } : {}),
@@ -103,6 +110,7 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
             ...(continuity !== undefined ? { continuity } : {}),
             ...(resolvedEdgeRadii !== undefined ? { edgeRadii: resolvedEdgeRadii } : {}),
             ...(corner !== undefined ? { corner } : {}),
+            ...(cornerSolution !== undefined ? { cornerSolution } : {}),
             ...(setback !== undefined ? { setback } : {}),
           }
         : undefined;
@@ -117,7 +125,7 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
         // variable-radius fillet too (its hollow's radius is the outer one less the wall, D108), not past a conic or G2 one
         // or an asymmetric chamfer.
         const base = t.solid.kind === 'upright' ? t.solid.solid : t.history?.base, before = t.solid.kind === 'upright' ? [] : t.history?.finishes ?? [];
-        const history = solid.kind === 'brep' && base && !shape && !chamferProfile && !keepTopEdge && !rollOver && overflow !== 'auto' && !continuity && !resolvedEdgeRadii && !corner && setback === undefined
+        const history = solid.kind === 'brep' && base && !shape && !chamferProfile && !keepTopEdge && !rollOver && overflow !== 'auto' && !continuity && !resolvedEdgeRadii && !corner && !cornerSolution && setback === undefined
           ? { base, finishes: [...before, { kind, edges: f.edges as string[], size, id: at, ...(radii ? { radii } : {}) }] } : undefined;
         const scope = targets?.size
           ? kind === 'chamfer' ? { chamferTargets: [...targets] } : { filletTargets: [...targets] }
@@ -203,7 +211,7 @@ function atStraightEdgeStations(
 }
 // Edge-finishing helpers moved from part-model.ts (3b, D361).
 // ---- chamfers and fillets ------------------------------------------------------------------------------
-export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none'; readonly continuity?: FilletContinuity; readonly edgeRadii?: readonly number[]; readonly corner?: FilletCornerMode; readonly setback?: number }, expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): Solid {
+export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none'; readonly continuity?: FilletContinuity; readonly edgeRadii?: readonly number[]; readonly corner?: FilletCornerMode; readonly cornerSolution?: 'hollow' | 'raised'; readonly setback?: number }, expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): Solid {
   if (profiling) profiling.finishes++;
   // Vertical corners of an upright body keep it upright (its section is finished exactly); straight
   // chamfers elsewhere cut a wedge; every other edge (sloping or curved, on any body) gets a rolling-ball
@@ -224,7 +232,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     const p = e!.curve.controlPoints, a = p[0], b = p[p.length - 1], straight = isStraightCurve(e!.curve);
     const tol = 1e-9 * Math.max(1, ...a.map(Math.abs), ...b.map(Math.abs));
     // (A variable radius, cliff/rollover, smooth overflow, G2 continuity, per-edge radii, or G2 corner routes directly through finishBrepEdges.)
-    if (radii || shape || cliffOptions?.keepTopEdge || cliffOptions?.rollOver || cliffOptions?.overflow === 'auto' || cliffOptions?.continuity === 'curvature' || cliffOptions?.continuity === 'g2' || cliffOptions?.edgeRadii || cliffOptions?.corner === 'g2' || cliffOptions?.setback !== undefined) { general.push(name); continue; }
+    if (radii || shape || cliffOptions?.keepTopEdge || cliffOptions?.rollOver || cliffOptions?.overflow === 'auto' || cliffOptions?.continuity === 'curvature' || cliffOptions?.continuity === 'g2' || cliffOptions?.edgeRadii || cliffOptions?.corner === 'g2' || cliffOptions?.cornerSolution !== undefined || cliffOptions?.setback !== undefined) { general.push(name); continue; }
     if (straight && part.solid.kind === 'upright' && Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && uprightCorner(part.solid.solid, a[0], a[1], tol)) vertical.push({ x: a[0], y: a[1], z0: Math.min(a[2], b[2]), z1: Math.max(a[2], b[2]), name: name });
     else if (straight && kind === 'chamfer' && bothFacesPlanar(e!)) wedges.push(e!);
     else general.push(name);

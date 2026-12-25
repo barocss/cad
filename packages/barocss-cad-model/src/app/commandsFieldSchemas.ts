@@ -73,7 +73,7 @@ export const LATTICE_FIELDS: readonly Field[] = [
 export const FACE_FILLET_DEFAULTS: Values = { r: 2 };
 export const FULL_ROUND_DEFAULTS: Values = { along: 'auto' };
 export const CHAMFER_DEFAULTS: Values = Object.freeze({ profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no', tangentPropagation: 'yes', overflow: 'none' });
-export const FILLET_DEFAULTS: Values = Object.freeze({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, tangentPropagation: 'yes', rollOver: 'no', keepTopEdge: 'no', overflow: 'none' });
+export const FILLET_DEFAULTS: Values = Object.freeze({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, tangentPropagation: 'yes', rollOver: 'no', keepTopEdge: 'no', overflow: 'none', cornerSolution: 'hollow' });
 export const CONVERT_MESH_TO_CAD_DEFAULTS: Values = { planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' };
 export const LINEAR_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 20, count: 3 };
 export const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 };
@@ -326,6 +326,10 @@ const FILLET_SHAPE_OPTIONS = [
 ];
 const FILLET_ROLLOVER_OPTIONS = [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }];
 const FILLET_KEEP_TOP_OPTIONS = [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }];
+export const FILLET_CORNER_SOLUTION_OPTIONS = Object.freeze([
+  { value: 'hollow', label: 'Hollow' },
+  { value: 'raised', label: 'Raised' },
+]);
 export const FILLET_TAIL_FIELDS: readonly Field[] = [
   { key: 'shape', label: 'Section', kind: 'choice', options: FILLET_SHAPE_OPTIONS },
   { key: 'rho', label: 'Rho', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'conic' },
@@ -334,6 +338,7 @@ export const FILLET_TAIL_FIELDS: readonly Field[] = [
   { key: 'rollOver', label: 'Step roll-over', kind: 'choice', options: FILLET_ROLLOVER_OPTIONS },
   { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: FILLET_KEEP_TOP_OPTIONS },
   { key: 'overflow', label: 'Face overflow', kind: 'choice', options: EDGE_OVERFLOW_OPTIONS },
+  { key: 'cornerSolution', label: 'Corner solution', kind: 'choice', options: FILLET_CORNER_SOLUTION_OPTIONS },
 ];
 export const FILLET_SIMPLE_FIELDS: Field[] = [
   { key: 'radius', label: 'Radius', kind: 'mm', min: 0.1 },

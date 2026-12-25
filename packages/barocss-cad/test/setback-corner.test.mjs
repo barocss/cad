@@ -636,3 +636,59 @@ test('Teddy Bear 6-valent alternating corner fillet: Pillar 1 inner-loop (throug
     'straddling through-hole must refuse with RADIUS_EXCEEDS_FACE',
   );
 });
+
+test('evaluateCadPart fillet cornerSolution: hollow vs raised exact volume duality and INPUT refusals', () => {
+  const zPlane = { origin: [0, 0, -10], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  const baseFeatures = [
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', plane: zPlane, min: [-10, -10], max: [10, 0] },
+    { id: 'b1', kind: 'extrude', sketch: 'sk1', height: 10 },
+    { id: 'sk2', kind: 'sketch', profile: 'rectangle', plane: zPlane, min: [-10, -10], max: [0, 10] },
+    { id: 'b2', kind: 'extrude', sketch: 'sk2', height: 10 },
+    { id: 'u12', kind: 'union', target: 'b1', tool: 'b2' },
+    { id: 'sk3', kind: 'sketch', profile: 'rectangle', plane: zPlane, min: [-10, -10], max: [0, 0] },
+    { id: 'b3', kind: 'extrude', sketch: 'sk3', height: 20 },
+    { id: 'teddy', kind: 'union', target: 'u12', tool: 'b3' },
+  ];
+  const baseDoc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures };
+  const baseBrep = evaluateCadPart(baseDoc).outputs[0].brep;
+  const edges = sixEdgesAtCorner(baseBrep);
+
+  const evalFillet = (cornerSolution) => evaluateCadPart({
+    ...baseDoc,
+    features: [
+      ...baseFeatures,
+      { id: 'f1', kind: 'fillet', target: 'teddy', edges, radius: 1, ...(cornerSolution !== undefined ? { cornerSolution } : {}) },
+    ],
+  }).outputs[0].brep;
+
+  const hollow = evalFillet('hollow');
+  const raised = evalFillet('raised');
+  assert.equal(checkBrep(hollow, { strict: true }).valid, true);
+  assert.equal(checkBrep(raised, { strict: true }).valid, true);
+
+  const vH = volume(hollow);
+  const vR = volume(raised);
+  assert.ok(Math.abs(vH - 3999.659) < 0.01, `expected hollow volume ~3999.6590, got ${vH}`);
+  assert.ok(Math.abs(vR - 4000.341) < 0.01, `expected raised volume ~4000.3410, got ${vR}`);
+  assert.ok(Math.abs(vH + vR - 8000) < 0.01, `expected Vol(hollow)+Vol(raised)=8000.0000, got ${vH + vR}`);
+
+  // Invalid cornerSolution on fillet refuses with INPUT error.
+  assert.throws(
+    () => evalFillet('diagonal'),
+    err => err?.code === 'INPUT' && String(err?.message).includes('cornerSolution'),
+    'invalid cornerSolution must throw INPUT error',
+  );
+
+  // cornerSolution on chamfer refuses with INPUT error.
+  assert.throws(
+    () => evaluateCadPart({
+      ...baseDoc,
+      features: [
+        ...baseFeatures,
+        { id: 'c1', kind: 'chamfer', target: 'teddy', edges: [edges[0]], distance: 1, cornerSolution: 'raised' },
+      ],
+    }),
+    err => err?.code === 'INPUT' && String(err?.message).includes('cornerSolution'),
+    'cornerSolution on chamfer must throw INPUT error',
+  );
+});

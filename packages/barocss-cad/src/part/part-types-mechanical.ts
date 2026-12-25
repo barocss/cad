@@ -654,6 +654,7 @@ export type CadPartMechanicalFeature = Base & (
     readonly radii?: readonly { readonly at: CadPartPoint3; readonly radius: CadPartDim; readonly atEnd?: true; readonly fraction?: number }[];
     readonly continuity?: FilletContinuity;
     readonly corner?: FilletCornerMode;
+    readonly cornerSolution?: 'hollow' | 'raised';
     readonly setback?: CadPartDim;
     readonly section?: { readonly kind: 'circular' } | { readonly kind: 'conic'; readonly rho: number } | { readonly kind: 'g2'; readonly tension?: number };
     readonly keepTopEdge?: boolean;

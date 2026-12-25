@@ -799,6 +799,7 @@ export function exportDocumentToCommandScript(
             targetNode: mapIdx(node.parent.node),
             ...(node.continuity ? { continuity: node.continuity } : {}),
             ...(node.corner ? { corner: node.corner } : {}),
+            ...(node.cornerSolution ? { cornerSolution: node.cornerSolution } : {}),
             ...(node.setback !== undefined ? { setback: resolveDim(node.setback, doc.parameters) } : {}),
             ...(node.overflow ? { overflow: node.overflow } : {}),
           },

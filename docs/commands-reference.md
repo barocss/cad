@@ -228,6 +228,7 @@ Apply a constant-radius edge fillet to one or more solid edges.
 | `edgeRadii` | `array` | No | minItems: 1 | Optional 1:1 per-edge radii in mm matching edges. |
 | `continuity` | string (`tangent`, `g1`, `curvature`, `g2`) | No | — | Cross-section continuity mode. |
 | `corner` | string (`ball`, `g2`) | No | — | Corner treatment at 3+ edge vertices. |
+| `cornerSolution` | string (`hollow`, `raised`) | No | — | Corner blend solution for 6-valent alternating corners (hollow or raised). |
 | `setback` | `number` | No | > 0 | Uniform corner setback distance in mm (defaults to 1.5 * radius for corner: "g2"). |
 | `targetNode` | `integer` | No | >= 0 | Optional target solid node index. |
 | `overflow` | string (`auto`, `none`) | No | — | Overflow rollover behavior. |
