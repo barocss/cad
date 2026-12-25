@@ -2651,6 +2651,33 @@ export function directMoveEdges(
       const [p0, p1] = primary.curve.controlPoints;
       return deformCoplanarSplitEdge(brep, working, primary, infoA, infoB, add(p0, offset), add(p1, offset), resolvedEdgeNames, idx, volBefore, id);
     }
+    if (
+      !spec.targetFace
+      && !spec.autoReblend
+      && primary.curve.degree === 1
+      && primary.curve.controlPoints.length === 2
+      && infoA.geo.kind === 'plane'
+      && infoB.geo.kind === 'plane'
+    ) {
+      const movesA = Math.abs(dot(offset, infoA.geo.n)) > 1e-7 * offsetLen;
+      const movesB = Math.abs(dot(offset, infoB.geo.n)) > 1e-7 * offsetLen;
+      if (!movesA && !movesB) {
+        throw new BrepError(
+          'INPUT',
+          'PARAMETER: [DIRECT_EDGE_PARALLEL] translate offset is parallel to all faces incident to the selected edge(s)',
+        );
+      }
+      const [p0, p1] = primary.curve.controlPoints;
+      try {
+        return deformCoplanarSplitEdge(
+          brep, working, primary, infoA, infoB, add(p0, offset), add(p1, offset), resolvedEdgeNames, idx, volBefore, id,
+        );
+      } catch (err) {
+        if (!(err instanceof BrepError) || !err.message.includes('[DIRECT_EDGE_UNSUPPORTED]')) {
+          throw err;
+        }
+      }
+    }
   }
 
   let faceIdsToMove: Set<string>;

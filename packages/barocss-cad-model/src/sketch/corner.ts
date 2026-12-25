@@ -38,6 +38,7 @@ const ERR_CHAMFER_NOT_SETTLED = { error: 'The chamfer could not be settled.' } a
 const ERR_CHAMFER_MOVE_OTHER = { error: 'The chamfer would move other sketch geometry or lose the requested distance.' } as const;
 const ERR_CHAMFER_TWO_CORNERS = { error: 'The settled bevel does not form two distinct corners.' } as const;
 const ERR_BEVEL_TOUCH_OR_CIRCLE = { error: 'The bevel would touch another edge or change a circle’s region.' } as const;
+const ERR_BEZIER_CORNER = { error: 'Cannot round a corner adjacent to a cubic Bézier edge.' } as const;
 const EMPTY_DROP: readonly number[] = [];
 const EMPTY_RULES: SketchRule[] = [];
 
@@ -57,6 +58,7 @@ export function roundCorner(s: Polygon, i: number, r: number): { shape: Polygon 
   if (!s.closed && (i === 0 || i === n - 1)) return ERR_PICK_CORNER;
   if (!(r > 0)) return ERR_GIVE_RADIUS;
   const prev = (i - 1 + n) % n;
+  if (s.beziers?.[prev] || s.beziers?.[i]) return ERR_BEZIER_CORNER;
   if (bulges[prev] || bulges[i]) return roundLineArc(s, i, r);
   const p = s.points[i], a = s.points[prev], b = s.points[(i + 1) % n];
   const la = Math.hypot(a[0] - p[0], a[1] - p[1]), lb = Math.hypot(b[0] - p[0], b[1] - p[1]);
@@ -82,7 +84,7 @@ export function roundStraightCornerForEdit(s: Polygon, i: number, radius: number
   if (!Number.isFinite(radius) || radius < ExtrudedProfileLimits.minimumRadiusMM)
     return ERR_MIN_RADIUS;
   const prev = (i - 1 + n) % n;
-  if (s.bulges?.[prev] || s.bulges?.[i] || s.spline || s.ellipse || s.circles?.length)
+  if (s.bulges?.[prev] || s.bulges?.[i] || s.beziers?.[prev] || s.beziers?.[i] || s.spline || s.ellipse || s.circles?.length)
     return ERR_INDEPENDENT_STRAIGHT_CORNER;
   const planned = roundCorner({ ...s, hv: hvOf(s) }, i, radius);
   if ('error' in planned) return planned;
@@ -141,7 +143,7 @@ function perpendicularCarriers(s: Polygon, incoming: number, outgoing: number, h
 export function canChamferWithTwoSetbacks(s: Polygon, i: number): boolean {
   const n = s.points.length, prev = (i - 1 + n) % n;
   return s.closed && !s.pending && n >= 3 && Number.isInteger(i) && i >= 0 && i < n &&
-    !s.bulges?.[prev] && !s.bulges?.[i] && perpendicularCarriers(s, prev, i);
+    !s.bulges?.[prev] && !s.bulges?.[i] && !s.beziers?.[prev] && !s.beziers?.[i] && perpendicularCarriers(s, prev, i);
 }
 
 /** Join the trimmed carrier ends. A second setback applies to the outgoing edge in outline order. */
@@ -155,7 +157,7 @@ export function chamferCorner(s: Polygon, i: number, distance: number, outgoingD
   if (!Number.isFinite(distance) || distance <= tolerance || !Number.isFinite(outgoingSetback) || outgoingSetback <= tolerance)
     return ERR_CHAMFER_POSITIVE_DIST;
   const prev = (i - 1 + n) % n;
-  if (s.bulges?.[prev] || s.bulges?.[i])
+  if (s.bulges?.[prev] || s.bulges?.[i] || s.beziers?.[prev] || s.beziers?.[i])
     return ERR_CHAMFER_STRAIGHT_CORNER;
   const hv = hvOf(s);
   const orthogonal = perpendicularCarriers(s, prev, i, hv);
@@ -239,6 +241,13 @@ function replaceCorner(s: Polygon, i: number, A: P2, B: P2, bulge: number, chamf
   const points = [...s.points.slice(0, i), A, B, ...s.points.slice(i + 1)];
   const nb = [...bulges.slice(0, i), bulge, ...bulges.slice(i)];
   const out: Polygon = { ...s, points, bulges: nb };
+  if (s.beziers) {
+    const orig = Array.from({ length: n }, (_, k) => s.beziers?.[k] ?? null);
+    const mapped = [...orig.slice(0, i), null, ...orig.slice(i)]
+      .map(bz => (bz ? { cp1: [bz.cp1[0], bz.cp1[1]] as [number, number], cp2: [bz.cp2[0], bz.cp2[1]] as [number, number] } : null));
+    if (mapped.some(Boolean)) out.beziers = mapped;
+    else delete out.beziers;
+  }
   delete out.fromRectangle;
   delete out.fromSpline; delete out.spline; delete out.fromEllipse; delete out.ellipse; // (A rounded corner makes a spline or ellipse an ordinary outline.)
   // (Ids, R10a: the edges either side keep theirs — the one leaving the corner now from B; the new segment's is given with the

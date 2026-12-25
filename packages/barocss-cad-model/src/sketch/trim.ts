@@ -6,17 +6,29 @@
 import { ExtrudedProfileLimits } from '@barocss/cad';
 import type { SketchShape } from './types';
 import { arcOf } from './profile';
+import { bezierPoint, splitCubicBezier, subCubicBezier, wellFormedBezierSegment } from './bezier';
 import { carryPolygon, inheritIds, nextIdOf, withIds } from './entityIds';
 import type { XY as P2 } from '../doc/drawingTypes';
 
-type Poly = { points: P2[]; bulges: number[]; closed: boolean };
-/** A piece of an outline on t ∈ [0, 1]: a line a→b, or an arc about c from angle t0 by sw (a full circle: sw = 2π). */
-type Piece = { kind: 'line'; a: P2; b: P2 } | { kind: 'arc'; c: P2; r: number; t0: number; sw: number };
+type BezSeg = { readonly cp1: P2; readonly cp2: P2 };
+type Poly = { points: P2[]; bulges: number[]; beziers?: (BezSeg | null)[]; closed: boolean };
+/** A piece of an outline on t ∈ [0, 1]: a line a→b, an arc about c from angle t0 by sw (a full circle: sw = 2π), or a cubic Bézier. */
+type Piece =
+  | { kind: 'line'; a: P2; b: P2 }
+  | { kind: 'arc'; c: P2; r: number; t0: number; sw: number }
+  | { kind: 'bezier'; a: P2; cp1: P2; cp2: P2; b: P2 };
 
 const TAU = 2 * Math.PI, r6 = (v: number) => Math.round(v * 1e6) / 1e6;
-const at = (s: Piece, t: number): P2 => s.kind === 'line' ? [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t] : [s.c[0] + s.r * Math.cos(s.t0 + s.sw * t), s.c[1] + s.r * Math.sin(s.t0 + s.sw * t)];
+const cloneBez = (bz: unknown): BezSeg | null =>
+  wellFormedBezierSegment(bz) ? { cp1: [bz.cp1[0], bz.cp1[1]], cp2: [bz.cp2[0], bz.cp2[1]] } : null;
+const at = (s: Piece, t: number): P2 =>
+  s.kind === 'line'
+    ? [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t]
+    : s.kind === 'arc'
+      ? [s.c[0] + s.r * Math.cos(s.t0 + s.sw * t), s.c[1] + s.r * Math.sin(s.t0 + s.sw * t)]
+      : bezierPoint([s.a, s.cp1, s.cp2, s.b], t);
 
-/** A shape as an outline of points and bulges (a circle: null, it has no points). */
+/** A shape as an outline of points, bulges, and optional cubic Bézier segments (a circle: null, it has no points). */
 function polyOf(s: SketchShape): Poly | null {
   switch (s.kind) {
     case 'rectangle': return { points: [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]], bulges: [0, 0, 0, 0], closed: true };
@@ -25,7 +37,11 @@ function polyOf(s: SketchShape): Poly | null {
       const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) || 1, n: P2 = [-(s.b[1] - s.a[1]) / l * s.r, (s.b[0] - s.a[0]) / l * s.r];
       return { points: [[s.a[0] - n[0], s.a[1] - n[1]], [s.b[0] - n[0], s.b[1] - n[1]], [s.b[0] + n[0], s.b[1] + n[1]], [s.a[0] + n[0], s.a[1] + n[1]]], bulges: [0, 1, 0, 1], closed: true };
     }
-    case 'polygon': return { points: s.points, bulges: s.points.map((_, i) => s.bulges?.[i] ?? 0), closed: s.closed };
+    case 'polygon': {
+      const hasBeziers = !!s.beziers?.some(wellFormedBezierSegment);
+      const beziers = hasBeziers ? s.points.map((_, i) => cloneBez(s.beziers?.[i])) : undefined;
+      return { points: s.points, bulges: s.points.map((_, i) => s.bulges?.[i] ?? 0), ...(beziers ? { beziers } : {}), closed: s.closed };
+    }
     case 'bezier': case 'equation-curve': case 'text': return null;
   }
 }
@@ -36,15 +52,35 @@ function piecesOf(s: SketchShape): Piece[] {
   const p = polyOf(s)!, n = p.points.length, out: Piece[] = [];
   for (let i = 0; i < (p.closed ? n : n - 1); i++) {
     const a = p.points[i], b = p.points[(i + 1) % n];
+    const bz = p.beziers?.[i];
+    if (bz) { out.push({ kind: 'bezier', a, cp1: bz.cp1, cp2: bz.cp2, b }); continue; }
     if (!p.bulges[i]) { out.push({ kind: 'line', a, b }); continue; }
     const arc = arcOf(a, b, p.bulges[i]); out.push({ kind: 'arc', c: arc.center, r: arc.radius, t0: arc.start, sw: arc.sweep });
   }
   return out;
 }
 
-/** The parameter of a point on a piece (its nearest for a line; by angle for an arc, in [0, 1) for a circle). */
+/** The parameter of a point on a piece (its nearest for a line/bezier; by angle for an arc, in [0, 1) for a circle). */
 function paramOf(s: Piece, p: P2): number {
   if (s.kind === 'line') { const d = [s.b[0] - s.a[0], s.b[1] - s.a[1]], l2 = d[0] * d[0] + d[1] * d[1] || 1; return ((p[0] - s.a[0]) * d[0] + (p[1] - s.a[1]) * d[1]) / l2; }
+  if (s.kind === 'bezier') {
+    const N = 32;
+    let bestT = 0, bestD2 = Infinity;
+    for (let k = 0; k <= N; k++) {
+      const t = k / N, q = at(s, t);
+      const d2 = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
+      if (d2 < bestD2) { bestD2 = d2; bestT = t; }
+    }
+    let lo = Math.max(0, bestT - 1 / N), hi = Math.min(1, bestT + 1 / N);
+    for (let iter = 0; iter < 28; iter++) {
+      const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+      const q1 = at(s, m1), q2 = at(s, m2);
+      const d1 = (q1[0] - p[0]) ** 2 + (q1[1] - p[1]) ** 2;
+      const d2 = (q2[0] - p[0]) ** 2 + (q2[1] - p[1]) ** 2;
+      if (d1 < d2) hi = m2; else lo = m1;
+    }
+    return 0.5 * (lo + hi);
+  }
   const g = (Math.atan2(p[1] - s.c[1], p[0] - s.c[0]) - s.t0) * Math.sign(s.sw), u = ((g % TAU) + TAU) % TAU / Math.abs(s.sw);
   // Past the end of an arc: the nearer reading (just before the start, or just after the end).
   return u > 1 && Math.abs(s.sw) < TAU ? (u - 1 < TAU / Math.abs(s.sw) - u ? u : u - TAU / Math.abs(s.sw)) : u;
@@ -53,10 +89,83 @@ function distance(s: Piece, p: P2): number {
   const t = Math.max(0, Math.min(1, paramOf(s, p))), q = at(s, t);
   return Math.hypot(q[0] - p[0], q[1] - p[1]);
 }
+function bezierCrossingsWithFn(bz: Extract<Piece, { kind: 'bezier' }>, fn: (p: P2) => number): number[] {
+  const N = 48, roots: number[] = [];
+  let tPrev = 0, vPrev = fn(at(bz, 0));
+  for (let k = 1; k <= N; k++) {
+    const tCur = k / N, vCur = fn(at(bz, tCur));
+    if (Math.abs(vCur) <= 1e-12) {
+      roots.push(tCur);
+    } else if (vPrev * vCur < 0) {
+      let lo = tPrev, hi = tCur, vLo = vPrev;
+      for (let iter = 0; iter < 48; iter++) {
+        const mid = 0.5 * (lo + hi), vMid = fn(at(bz, mid));
+        if (Math.abs(vMid) <= 1e-14) { lo = hi = mid; break; }
+        if (vLo * vMid <= 0) hi = mid; else { lo = mid; vLo = vMid; }
+      }
+      roots.push(0.5 * (lo + hi));
+    }
+    tPrev = tCur; vPrev = vCur;
+  }
+  return roots;
+}
 /** Parameters on `s` where it meets `o` (both bounded). */
 function crossings(s: Piece, o: Piece): number[] {
   const eps = 1e-9, pts: P2[] = [];
   const onBoth = (p: P2) => [s, o].every(x => { const t = paramOf(x, p); return t >= -eps && t <= 1 + eps; });
+  if (s.kind === 'bezier' || o.kind === 'bezier') {
+    const dedup = (ts: number[]) => {
+      const sorted = ts.filter(t => t >= -1e-6 && t <= 1 + 1e-6).map(t => Math.max(0, Math.min(1, t))).sort((a, b) => a - b);
+      const out: number[] = [];
+      for (const t of sorted) if (!out.length || t - out[out.length - 1] > 1e-5) out.push(t);
+      return out;
+    };
+    if (s.kind === 'bezier' && o.kind === 'line') {
+      const dx = o.b[0] - o.a[0], dy = o.b[1] - o.a[1];
+      const ts = bezierCrossingsWithFn(s, p => (p[0] - o.a[0]) * dy - (p[1] - o.a[1]) * dx);
+      return dedup(ts.filter(t => { const u = paramOf(o, at(s, t)); return u >= -1e-6 && u <= 1 + 1e-6; }));
+    }
+    if (o.kind === 'bezier' && s.kind === 'line') {
+      const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1];
+      const to = bezierCrossingsWithFn(o, p => (p[0] - s.a[0]) * dy - (p[1] - s.a[1]) * dx);
+      return dedup(to.map(u => paramOf(s, at(o, u))).filter(t => t >= -1e-6 && t <= 1 + 1e-6));
+    }
+    if (s.kind === 'bezier' && o.kind === 'arc') {
+      const ts = bezierCrossingsWithFn(s, p => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) - o.r);
+      return dedup(ts.filter(t => { const u = paramOf(o, at(s, t)); return u >= -1e-6 && u <= 1 + 1e-6; }));
+    }
+    if (o.kind === 'bezier' && s.kind === 'arc') {
+      const to = bezierCrossingsWithFn(o, p => Math.hypot(p[0] - s.c[0], p[1] - s.c[1]) - s.r);
+      return dedup(to.map(u => paramOf(s, at(o, u))).filter(t => t >= -1e-6 && t <= 1 + 1e-6));
+    }
+    // bezier x bezier: chord intersection + alternating projection refinement.
+    const N = 48;
+    const sPts = Array.from({ length: N + 1 }, (_, k) => at(s, k / N));
+    const oPts = Array.from({ length: N + 1 }, (_, k) => at(o, k / N));
+    const found: number[] = [];
+    for (let i = 0; i < N; i++) {
+      const a0 = sPts[i], a1 = sPts[i + 1];
+      for (let j = 0; j < N; j++) {
+        const b0 = oPts[j], b1 = oPts[j + 1];
+        const d1x = a1[0] - a0[0], d1y = a1[1] - a0[1];
+        const d2x = b1[0] - b0[0], d2y = b1[1] - b0[1];
+        const den = d1x * d2y - d1y * d2x;
+        if (Math.abs(den) <= 1e-12) continue;
+        const u = ((b0[0] - a0[0]) * d2y - (b0[1] - a0[1]) * d2x) / den;
+        const v = ((b0[0] - a0[0]) * d1y - (b0[1] - a0[1]) * d1x) / den;
+        if (u < -1e-3 || u > 1 + 1e-3 || v < -1e-3 || v > 1 + 1e-3) continue;
+        let ts = Math.max(0, Math.min(1, (i + u) / N));
+        let to = Math.max(0, Math.min(1, (j + v) / N));
+        for (let iter = 0; iter < 8; iter++) {
+          to = Math.max(0, Math.min(1, paramOf(o, at(s, ts))));
+          ts = Math.max(0, Math.min(1, paramOf(s, at(o, to))));
+        }
+        const ps = at(s, ts), po = at(o, to);
+        if (Math.hypot(ps[0] - po[0], ps[1] - po[1]) <= 1e-4) found.push(ts);
+      }
+    }
+    return dedup(found);
+  }
   if (s.kind === 'line' && o.kind === 'line') {
     const d1 = [s.b[0] - s.a[0], s.b[1] - s.a[1]], d2 = [o.b[0] - o.a[0], o.b[1] - o.a[1]], den = d1[0] * d2[1] - d1[1] * d2[0];
     if (Math.abs(den) > 1e-12) { const t = ((o.a[0] - s.a[0]) * d2[1] - (o.a[1] - s.a[1]) * d2[0]) / den; pts.push(at(s, t)); }
@@ -98,6 +207,7 @@ export function arcMeetsOtherOutline(shape: Extract<SketchShape, { kind: 'polygo
 }
 
 function arcMeetsPiece(arc: ArcPiece, other: Piece): boolean {
+  if (other.kind === 'bezier') return crossings(arc, other).length > 0;
   const tol = ExtrudedProfileLimits.tolerance;
   const onBoth = (p: P2) => distance(arc, p) <= tol && distance(other, p) <= tol;
   const ends = [0, 1];
@@ -142,8 +252,13 @@ function arcMeetsPiece(arc: ArcPiece, other: Piece): boolean {
   return [-half, half].some(step => onBoth([arc.c[0] + ux * along - uy * step, arc.c[1] + uy * along + ux * step]));
 }
 
-/** The outline of piece `s` from t0 to t1 as its start point and bulge. */
-const partBulge = (s: Piece, t0: number, t1: number) => s.kind === 'line' ? 0 : Math.round(Math.tan(s.sw * (t1 - t0) / 4) * 1e9) / 1e9;
+/** The outline of piece `s` from t0 to t1 as its start point, bulge, and optional cubic Bézier handles. */
+const partBulge = (s: Piece, t0: number, t1: number) => s.kind === 'arc' ? Math.round(Math.tan(s.sw * (t1 - t0) / 4) * 1e9) / 1e9 : 0;
+const partBezier = (s: Piece, t0: number, t1: number): BezSeg | null => {
+  if (s.kind !== 'bezier') return null;
+  const sub = subCubicBezier(s.a, s.cp1, s.cp2, s.b, t0, t1);
+  return { cp1: [r6(sub.cp1[0]), r6(sub.cp1[1])], cp2: [r6(sub.cp2[0]), r6(sub.cp2[1])] };
+};
 const pt = (s: Piece, t: number): P2 => { const q = at(s, t); return [r6(q[0]), r6(q[1])]; };
 
 /** The piece nearest `p` (within `tol` mm) and the part of it a trim there removes: t from lo to hi. */
@@ -179,7 +294,7 @@ function target(shapes: SketchShape[], p: P2, tol: number, protectedShapes?: Rea
 export function trimPreview(shapes: SketchShape[], p: P2, tol: number, protectedShapes?: ReadonlySet<SketchShape>,
   excludedBoundaries?: ReadonlySet<SketchShape>): P2[] | null {
   const t = target(shapes, p, tol, protectedShapes, undefined, excludedBoundaries); if (!t) return null;
-  const n = t.s.kind === 'line' ? 1 : Math.max(2, Math.ceil(Math.abs(t.s.sw) * (t.hi - t.lo) / (Math.PI / 24)));
+  const n = t.s.kind === 'line' ? 1 : t.s.kind === 'bezier' ? 24 : Math.max(2, Math.ceil(Math.abs(t.s.sw) * (t.hi - t.lo) / (Math.PI / 24)));
   return Array.from({ length: n + 1 }, (_, k) => pt(t.s, t.lo + (t.hi - t.lo) * k / n));
 }
 
@@ -196,28 +311,31 @@ export function trimAt(shapes: SketchShape[], p: P2, tol: number, protectedShape
   // What the outline's attached circles become: shapes of their own.
   const loose: SketchShape[] = shape.kind === 'polygon' && shape.circles?.length ? shape.circles.map(c => ({ kind: 'circle', c: c.c, r: c.r, ...(shape.construction ? { construction: true as const } : {}) })) : [];
   const flag = shape.construction ? { construction: true as const } : {};
-  const open = (points: P2[], bulges: number[]): SketchShape => ({ kind: 'polygon', points, bulges, closed: false, ...flag });
+  const open = (points: P2[], bulges: number[], beziers?: (BezSeg | null)[]): SketchShape => ({
+    kind: 'polygon', points, bulges, ...(beziers?.some(Boolean) ? { beziers } : {}), closed: false, ...flag,
+  });
   let made: SketchShape[];
   if (full) made = T.gone ? [] : [open([pt(s, hi), pt(s, lo + 1)], [partBulge(s, hi, lo + 1), 0])];
   else {
     const P = polyOf(shape)!, n = P.points.length;
     if (P.closed) {
       // Round from the far end of the cut to its near end: the trimmed piece's rest, then all the others.
-      const pts: P2[] = [], bs: number[] = [];
-      if (hi < 1) { pts.push(pt(s, hi)); bs.push(partBulge(s, hi, 1)); }
-      for (let k = 1; k < n; k++) { const i = (pi + k) % n; pts.push(P.points[i]); bs.push(P.bulges[i]); }
-      pts.push(P.points[pi]); bs.push(lo > 0 ? partBulge(s, 0, lo) : 0);
-      if (lo > 0) { pts.push(pt(s, lo)); bs.push(0); }
-      made = [open(pts, bs)];
+      const pts: P2[] = [], bs: number[] = [], bzs: (BezSeg | null)[] = [];
+      if (hi < 1) { pts.push(pt(s, hi)); bs.push(partBulge(s, hi, 1)); bzs.push(partBezier(s, hi, 1)); }
+      for (let k = 1; k < n; k++) { const i = (pi + k) % n; pts.push(P.points[i]); bs.push(P.bulges[i]); bzs.push(cloneBez(P.beziers?.[i])); }
+      pts.push(P.points[pi]); bs.push(lo > 0 ? partBulge(s, 0, lo) : 0); bzs.push(lo > 0 ? partBezier(s, 0, lo) : null);
+      if (lo > 0) { pts.push(pt(s, lo)); bs.push(0); bzs.push(null); }
+      made = [open(pts, bs, bzs)];
     } else {
       made = [];
       const head: P2[] = P.points.slice(0, pi + 1), hb = P.bulges.slice(0, pi);
-      if (lo > 0) { hb.push(partBulge(s, 0, lo)); head.push(pt(s, lo)); }
-      if (head.length >= 2) made.push(open(head, [...hb, 0]));
-      const tail: P2[] = [], tb: number[] = [];
-      if (hi < 1) { tail.push(pt(s, hi)); tb.push(partBulge(s, hi, 1)); }
-      for (let i = pi + 1; i < n; i++) { tail.push(P.points[i]); tb.push(i < n - 1 ? P.bulges[i] : 0); }
-      if (tail.length >= 2) made.push(open(tail, tb));
+      const hbz: (BezSeg | null)[] = Array.from({ length: pi }, (_, k) => cloneBez(P.beziers?.[k]));
+      if (lo > 0) { hb.push(partBulge(s, 0, lo)); hbz.push(partBezier(s, 0, lo)); head.push(pt(s, lo)); }
+      if (head.length >= 2) made.push(open(head, [...hb, 0], [...hbz, null]));
+      const tail: P2[] = [], tb: number[] = [], tbz: (BezSeg | null)[] = [];
+      if (hi < 1) { tail.push(pt(s, hi)); tb.push(partBulge(s, hi, 1)); tbz.push(partBezier(s, hi, 1)); }
+      for (let i = pi + 1; i < n; i++) { tail.push(P.points[i]); tb.push(i < n - 1 ? P.bulges[i] : 0); tbz.push(i < n - 1 ? cloneBez(P.beziers?.[i]) : null); }
+      if (tail.length >= 2) made.push(open(tail, tb, tbz));
     }
   }
   // (The pieces left keep their sides' ids by where they start, R10a.)
@@ -356,6 +474,16 @@ function lineReach(pieces: Piece[][], shape: number, atEnd: boolean, s: LinePiec
       return;
     }
 
+    if (target.kind === 'bezier') {
+      const ts = bezierCrossingsWithFn(target, p => (p[0] - from[0]) * uy - (p[1] - from[1]) * ux);
+      for (const t of ts) {
+        const q = at(target, t);
+        const d = project(q[0] - from[0], q[1] - from[1]);
+        if (d > 1e-6) consider(d, endpointBudget * 0.5);
+      }
+      return;
+    }
+
     const x = target.c[0] - from[0], y = target.c[1] - from[1];
     const along = project(x, y), across = side(x, y), radius = target.r, sweep = Math.abs(target.sw);
     if (![along, across, radius, target.t0, sweep].every(Number.isFinite) || radius <= 0 || sweep === 0) return;
@@ -423,6 +551,7 @@ function reach(shapes: SketchShape[], p: P2, tol: number, protectedShapes?: Read
   });
   if (!best) return { error: 'Click near the open end of a line or arc to extend it.' };
   const { shape: si, atEnd } = best as { shape: number; atEnd: boolean }, ps = pieces[si], s = atEnd ? ps[ps.length - 1] : ps[0];
+  if (s.kind === 'bezier') return { error: 'Cannot extend a cubic Bézier segment.' };
   if (s.kind === 'line') return lineReach(pieces, si, atEnd, s);
   // The run past the end, as a piece of its own from the end outwards.
   const rest = TAU - Math.abs(s.sw) - 1e-6, sg = Math.sign(s.sw);
@@ -452,7 +581,8 @@ export function extendAt(shapes: SketchShape[], p: P2, tol: number, protectedSha
   if (r.atEnd) { points[n - 1] = end; if (r.kind === 'arc') bulges[n - 2] = arcBulge(r.s, Math.abs(r.ext.sw) * r.t); }
   else { points = [end, ...points.slice(1)]; if (r.kind === 'arc') bulges[0] = arcBulge(r.s, Math.abs(r.ext.sw) * r.t); }
   // (Kept edge lengths and the like no longer hold.)
-  const next: SketchShape = { kind: 'polygon', points, bulges, closed: false, ...(sh.construction ? { construction: true as const } : {}) };
+  const beziers = sh.beziers?.some(wellFormedBezierSegment) ? sh.points.map((_, i) => cloneBez(sh.beziers?.[i])) : undefined;
+  const next: SketchShape = { kind: 'polygon', points, bulges, ...(beziers ? { beziers } : {}), closed: false, ...(sh.construction ? { construction: true as const } : {}) };
   const joined = joinOpen(shapes.map((x, i) => i === r.shape ? next : x), undefined, protectedShapes);
   return { shapes: inheritIds(shapes, joined, protectedShapes) };
 }
@@ -488,7 +618,22 @@ export function splitAt(input: SketchShape[], p: P2, tol: number, protectedShape
   // The piece's first part keeps its id; the second, from the new point, has a new one. Every other side keeps its id,
   // and an outline's constraints and dimensions on them stay (the split piece's own length or radius goes).
   points.splice(pi + 1, 0, at2); bulges.splice(pi, 1, partBulge(s, 0, t), partBulge(s, t, 1)); ids.splice(pi + 1, 0, fresh);
-  let next: SketchShape = { kind: 'polygon', points, bulges, closed: P.closed, ids, ...flag };
+  let beziers: (BezSeg | null)[] | undefined;
+  if (P.beziers) {
+    beziers = [...P.beziers];
+    if (s.kind === 'bezier') {
+      const sp = splitCubicBezier(s.a, s.cp1, s.cp2, s.b, t);
+      beziers.splice(
+        pi,
+        1,
+        { cp1: [r6(sp.left.cp1[0]), r6(sp.left.cp1[1])], cp2: [r6(sp.left.cp2[0]), r6(sp.left.cp2[1])] },
+        { cp1: [r6(sp.right.cp1[0]), r6(sp.right.cp1[1])], cp2: [r6(sp.right.cp2[0]), r6(sp.right.cp2[1])] },
+      );
+    } else {
+      beziers.splice(pi, 1, null, null);
+    }
+  }
+  let next: SketchShape = { kind: 'polygon', points, bulges, ...(beziers?.some(Boolean) ? { beziers } : {}), closed: P.closed, ids, ...flag };
   if (shape.kind === 'polygon') next = carryPolygon(shape, next, points.map((_, j) => j <= pi ? j : j === pi + 1 ? -1 : j - 1));
   return { shapes: shapes.map((x, i) => i === si ? next : x) };
 }

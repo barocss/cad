@@ -570,6 +570,17 @@ export function resolveDirectEditInverse(
       const cur = doc.nodes[idx];
       if (!cur) break;
       if (cur.kind === 'split') return true;
+      if (cur.kind === 'split-line' || cur.kind === 'split-face') {
+        const targetBase = target.face ? baseFaceName(target.face) : undefined;
+        const splitFaces = 'faces' in cur && Array.isArray(cur.faces)
+          ? cur.faces
+          : 'face' in cur && typeof cur.face === 'string'
+            ? [cur.face]
+            : [];
+        if (!targetBase || splitFaces.length === 0 || splitFaces.some(f => baseFaceName(String(f)) === targetBase)) {
+          return true;
+        }
+      }
       if ('parent' in cur && cur.parent && typeof cur.parent === 'object' && 'node' in cur.parent) {
         if (cur.parent.side === 'negative' || cur.parent.side === 'positive') return true;
         idx = cur.parent.node;

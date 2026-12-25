@@ -186,7 +186,8 @@ test('directMoveEdges executes single-edge slide, 2D dual-face translate, hinged
   assert.equal(slid.check.valid, true, slid.check.issues.join('; '));
   assert.ok(Math.abs(slid.volumeAfterMM3 - 9000) < 1e-4, `slid vol=${slid.volumeAfterMM3}`);
 
-  // 2. Simultaneous 2D translate (+4 in Y, +6 in Z) -> V = 30 * 16 * 26 = 12,480
+  // 2. Simultaneous 2D translate (+4 in Y, +6 in Z) on single straight edge -> hinged wedge (#5365)
+  // YZ cross-section: (0,0) -> (20,0) -> (20,20) -> (4,26), area = 420 mm², V = 30 * 420 = 12,600 mm³
   const moved2D = directMoveEdges(box, {
     edges: [topFront.name],
     mode: 'translate',
@@ -194,7 +195,7 @@ test('directMoveEdges executes single-edge slide, 2D dual-face translate, hinged
   }, 'move_2d');
   assert.equal(moved2D.check.valid, true, moved2D.check.issues.join('; '));
   assert.equal(moved2D.movedFaceNames.length, 2);
-  assert.ok(Math.abs(moved2D.volumeAfterMM3 - 12480) < 1e-4, `2D vol=${moved2D.volumeAfterMM3}`);
+  assert.ok(Math.abs(moved2D.volumeAfterMM3 - 12600) < 1e-4, `2D wedge vol=${moved2D.volumeAfterMM3}`);
 
   // 3. Hinged tilt (+15 deg about opposite top-back edge) -> V = 30 * (400 + 200 * tan(15°))
   const tilted = directMoveEdges(box, {
@@ -523,4 +524,36 @@ test('directMoveEdges deforms coplanar split-line edges via translate (ridge/val
     mode: 'translate',
     offset: [0, 0, -12],
   }, 'split_pierce_bottom'), BrepError);
+});
+
+test('#5365 directMoveEdges single-edge translate creates exact hinged wedge on 40x30x20 box (24000 -> 28416 mm³) and pure-Z wedge (27000 mm³)', () => {
+  const box = makeBox('bx40', 0, 0, 40, 30, 0, 20); // V = 24,000 mm^3
+  const topFront = findEdgeNear(box, [20, 0, 20]);
+
+  // Exact #5365 repro: offset [0, -3.54, 5] -> YZ quad (0,0)-(30,0)-(30,20)-(-3.54,25)
+  // Area = 0.5 * (30*20 + 30*25 + 20*3.54) = 710.4 mm^2 -> V = 40 * 710.4 = 28,416 mm^3 (NOT 33,540 mm^3!)
+  const wedge = directMoveEdges(box, {
+    edges: [topFront.name],
+    mode: 'translate',
+    offset: [0, -3.54, 5],
+  }, 'wedge_5365');
+  assert.equal(wedge.check.valid, true, wedge.check.issues.join('; '));
+  assert.equal(checkBrep(wedge.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(wedge.volumeAfterMM3 - 28416) < 1e-4, `expected 28416, got ${wedge.volumeAfterMM3}`);
+  assertStepRoundTrip(wedge.brep, 'wedge_5365', 28416);
+
+  // Pure Z translate [0, 0, 5] -> YZ quad (0,0)-(30,0)-(30,20)-(0,25), Area = 675 mm^2 -> V = 27,000 mm^3
+  const wedgeZ = directMoveEdges(box, {
+    edges: [topFront.name],
+    mode: 'translate',
+    offset: [0, 0, 5],
+  }, 'wedge_z');
+  assert.equal(wedgeZ.check.valid, true, wedgeZ.check.issues.join('; '));
+  assert.ok(Math.abs(wedgeZ.volumeAfterMM3 - 27000) < 1e-4, `expected 27000, got ${wedgeZ.volumeAfterMM3}`);
+
+  // Degenerate downward translate piercing bottom face cleanly throws
+  assert.throws(
+    () => directMoveEdges(box, { edges: [topFront.name], mode: 'translate', offset: [0, 0, -25] }, 'wedge_pierce'),
+    BrepError,
+  );
 });

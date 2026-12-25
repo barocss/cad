@@ -190,7 +190,8 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       }
       const baseFeatureBacked = baseCursor?.kind === 'base-feature';
       const filletedBacked = baseCursor?.kind === 'fillet';
-      const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'shell'
+      const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'split-line'
+        || baseCursor?.kind === 'split-face' || baseCursor?.kind === 'shell'
         || baseCursor?.kind === 'difference' || baseCursor?.kind === 'union' || baseCursor?.kind === 'intersect';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
@@ -354,9 +355,63 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                 try {
                   offset = transformFaceBrep(brep, { faces: targetNames, mode: 'translate', offset: scale(geo.n, distance) }, at);
                 } catch (cause) {
+                  // Stepped local patch extrusion when offsetting a coplanar split-line / split-face patch (#5365).
+                  if (derivedBacked && matches.length === 1 && cause instanceof BrepError && cause.message.includes('TRANSFORM_FACE_PARALLEL')) {
+                    const xAxis = unit(Math.abs(geo.n[0]) < 0.9 ? cross([1, 0, 0], geo.n) : cross([0, 1, 0], geo.n));
+                    const yAxis = unit(cross(geo.n, xAxis));
+                    const to2D = (pt: Point): XY => {
+                      const d = sub(pt, geo.o);
+                      return [dot(d, xAxis), dot(d, yAxis)];
+                    };
+                    const lMap = new Map(brep.loops.map(l => [l.id, l]));
+                    const cMap = new Map(brep.coedges.map(c => [c.id, c]));
+                    const eMap = new Map(brep.edges.map(e => [e.id, e]));
+                    let outerSegs: { kind: 'line'; start: XY }[] | null = null;
+                    const holeSegs: { kind: 'line'; start: XY }[][] = [];
+                    let okLoop = true;
+                    for (const lid of targetFace.loops) {
+                      const lp = lMap.get(lid);
+                      if (!lp || lp.coedges.length < 3) { okLoop = false; break; }
+                      const segs: { kind: 'line'; start: XY }[] = [];
+                      for (const cid of lp.coedges) {
+                        const co = cMap.get(cid);
+                        const ed = co && eMap.get(co.edge);
+                        if (!ed || ed.curve.degree !== 1 || ed.curve.controlPoints.length !== 2) { okLoop = false; break; }
+                        segs.push({ kind: 'line', start: to2D(co.sense === 'forward' ? ed.curve.controlPoints[0] : ed.curve.controlPoints[1]) });
+                      }
+                      if (!okLoop) break;
+                      if (lp.kind === 'outer') outerSegs = segs;
+                      else holeSegs.push(segs);
+                    }
+                    if (okLoop && outerSegs) {
+                      try {
+                        const pad = distance < 0 ? Math.min(1, Math.abs(distance) * 0.1) : 0;
+                        const prism = prismaticFromProfile({
+                          outer: outerSegs,
+                          ...(holeSegs.length ? { holes: holeSegs } : {}),
+                          from: distance > 0 ? 0 : distance,
+                          height: Math.abs(distance) + pad,
+                          tag: `${at}_step`,
+                        });
+                        const stepWorld = transformBrep(brepFromPrismatic(prism, { id: `${at}_step` }), {
+                          matrix: [
+                            xAxis[0], yAxis[0], geo.n[0],
+                            xAxis[1], yAxis[1], geo.n[1],
+                            xAxis[2], yAxis[2], geo.n[2],
+                          ],
+                          offset: geo.o,
+                        });
+                        const steppedSolid = boolean({ kind: 'brep', brep }, { kind: 'brep', brep: stepWorld }, distance > 0 ? 'union' : 'difference', at);
+                        const steppedBrep = brepOf({ solid: steppedSolid }, at);
+                        if (steppedBrep.bodies.length > 0 && checkBrep(steppedBrep, { strict: true }).valid) {
+                          offset = steppedBrep;
+                        }
+                      } catch { /* fall through to existing fallback / refusal */ }
+                    }
+                  }
                   // When a planar cut/bounding face on a derived solid (e.g. Union -> Split) borders curved walls,
                   // direct vertex-sliding fails; an inward offset of a bounding plane is exact intersection with the shifted half-space (#5348).
-                  if (derivedBacked && allCoplanar && distance < 0) {
+                  if (!offset && derivedBacked && allCoplanar && distance < 0) {
                     let minProj = Infinity, maxProj = -Infinity;
                     const planeD = dot(geo.o, geo.n);
                     for (const v of brep.vertices) {

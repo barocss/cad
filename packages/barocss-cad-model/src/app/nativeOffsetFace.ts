@@ -523,14 +523,16 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       signature: { k: 'plane', p: [...currentDisplay.centroid] as XYZ, d: normal, s: area },
     };
   }
-  const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'shell';
+  const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'split-line'
+    || baseCursor?.kind === 'split-face' || baseCursor?.kind === 'shell';
   const derivedPlanarFallback = () => {
     if (!derivedBacked) return undefined;
     const current = currentOffsetBody(ctx.doc, body);
     const currentDisplay = current.mesh.faces[ctx.selection.faces[0].face];
     if (!currentDisplay || currentDisplay.name !== display.name)
       return missing('the picked display no longer agrees with the current document.');
-    nativeOffsetBody(ctx, body, currentDisplay);
+    const { selected } = nativeOffsetBody(ctx, body, currentDisplay);
+    const faceName = selected.name ?? display.name;
     const rawDir = currentDisplay.exact?.kind === 'plane' ? currentDisplay.exact.n : currentDisplay.normal;
     const mag = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
     if (!(mag > 1e-12)) return unsupported('the selected planar face normal is degenerate.');
@@ -538,7 +540,7 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
     const area = Number.isFinite(currentDisplay.area) && currentDisplay.area > 0 ? currentDisplay.area : 1;
     return {
       parent: ref,
-      face: display.name,
+      face: faceName,
       anchor: [...currentDisplay.centroid] as XYZ,
       normal,
       allowsPlane: false,

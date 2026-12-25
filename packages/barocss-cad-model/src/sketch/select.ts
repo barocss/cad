@@ -2,6 +2,7 @@
 // Select and Dimension tools.
 import type { SketchShape, SketchState } from './types';
 import { sampleSegment, type P2 } from './profile';
+import { bezierSamples, wellFormedBezierSegment } from './bezier';
 import { angleKey, circlePairKeys, derivedPatternCircles, distanceKey, edgeCircleKey, isSettled, patternCopyDimensionKeys, samePick, type Polygon, type SketchPick } from './rules';
 import { segmentDistance as toSegment, insideRing, signedArea } from '../engine/geom2';
 import { shapeNode, shapeOutline } from './loops';
@@ -34,7 +35,13 @@ export function pickSketch(s: Polygon, project: Project, x: number, y: number, d
   (s.circles ?? []).forEach((c, i) => { const d = circleDistance(c.c, c.r); if (d <= bestD) { bestD = d; best = { kind: 'circle', i }; } });
   for (let i = 0; i < n; i++) {
     const a = s.points[i] as P2, b = s.points[(i + 1) % n] as P2;
-    const pts = outlinePath ? outlinePath(i) : [...sampleSegment(a, b, s.bulges?.[i] ?? 0, 16), b].map(p => project(p[0], p[1]));
+    const bez = s.beziers?.[i];
+    const pts = outlinePath
+      ? outlinePath(i)
+      : (bez && wellFormedBezierSegment(bez)
+          ? bezierSamples([a, bez.cp1, bez.cp2, b], 32)
+          : [...sampleSegment(a, b, s.bulges?.[i] ?? 0, 16), b]
+        ).map(p => project(p[0], p[1]));
     for (let k = 0; k + 1 < pts.length; k++) { const d = toSegment(at, pts[k], pts[k + 1]); if (d <= bestD) { bestD = d; best = { kind: 'edge', i }; } }
   }
   return best;
