@@ -476,3 +476,33 @@ test('#5417 (B): skeletonLoopToPlanarSketchProfile preserves planar 3D Bézier c
     assert.ok((nonPlanarRes.maxDeviationMm ?? 0) > 2.0, `expected out-of-plane deviation > 2 mm, got ${nonPlanarRes.maxDeviationMm}`);
   }
 });
+
+test('#5423: skeletonPathToSweepCurve produces C1-matched knots for G1 3D splines so fitted Twist/Scale sweep succeeds', () => {
+  const skel4: Skeleton3DCurveSketch = {
+    points: [[0, 0, 0], [20, 10, 12], [42, -4, 28], [64, 12, 20]],
+    segments: [[0, 1], [1, 2], [2, 3]],
+    curves: [
+      { kind: 'cubic-bezier', c1: [7, 3, 4], c2: [13, 12, 8] },
+      { kind: 'cubic-bezier', c1: [27, 8, 16], c2: [35, -6, 25] },
+      { kind: 'cubic-bezier', c1: [49, -2, 31], c2: [57, 8, 24] },
+    ],
+  };
+  const exported = skeletonPathToSweepCurve(skel4);
+  assert.equal(exported.ok, true);
+  if (!exported.ok) return;
+  const doc = {
+    format: 'barocss-cad-part' as const,
+    version: 1 as const,
+    units: 'mm' as const,
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch' as const, profile: 'rectangle' as const, min: [-1, -1] as [number, number], max: [1, 1] as [number, number] },
+      { id: 'sw', kind: 'sweep-curve' as const, sketch: 'sec', mode: 'exact' as const, path: exported.path, sectionLaw: { twist: 180, scale: 0.5 } },
+    ],
+  };
+  const snap = evaluateCadPart(doc);
+  const out = snap.outputs[0];
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  const vol = brepMassProperties(out.brep, 1).volume;
+  assert.ok(vol > 170 && vol < 230, `expected 4-pt 3D spline twisted/tapered sweep vol ~198.5, got ${vol}`);
+});

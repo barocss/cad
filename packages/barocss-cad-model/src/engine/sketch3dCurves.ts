@@ -1204,7 +1204,26 @@ export function skeletonPathToSweepCurve(
     return { ok: false, reason: '3D skeleton path has zero total length.' };
   }
 
-  // Assemble clamped degree-3 rational NURBS curve with arc-length knot intervals
+  // Assemble clamped degree-3 rational NURBS curve. When consecutive polynomial spans meet with G1
+  // tangent continuity (e.g. 3D splines), match knot interval widths to handle lengths so velocity
+  // is exactly C1 across every interior knot without altering the 3D Bezier geometry (#5423).
+  const spanWidths: number[] = spans.map(sp => sp.length);
+  for (let i = 1; i < spans.length; i++) {
+    const prev = spans[i - 1], curr = spans[i];
+    if (prev.w1 !== 1 || prev.w2 !== 1 || curr.w1 !== 1 || curr.w2 !== 1) continue;
+    const vL = sub(prev.p3, prev.p2);
+    const vR = sub(curr.p1, curr.p0);
+    const lenL = len3(vL), lenR = len3(vR);
+    if (!(lenL > 1e-9 && lenR > 1e-9)) continue;
+    const cos = (vL[0] * vR[0] + vL[1] * vR[1] + vL[2] * vR[2]) / (lenL * lenR);
+    const ratio = lenR / lenL;
+    if (cos > 1 - 1e-6 && ratio >= 0.01 && ratio <= 100) {
+      spanWidths[i] = spanWidths[i - 1] * ratio;
+    }
+  }
+  let totalSpanWidth = 0;
+  for (let i = 0; i < spanWidths.length; i++) totalSpanWidth += spanWidths[i];
+
   const controlPoints: Point[] = [[spans[0].p0[0], spans[0].p0[1], spans[0].p0[2]]];
   const weights: number[] = [1];
   const knots: number[] = [0, 0, 0, 0];
@@ -1218,8 +1237,8 @@ export function skeletonPathToSweepCurve(
       [sp.p3[0], sp.p3[1], sp.p3[2]],
     );
     weights.push(sp.w1, sp.w2, 1);
-    accum += sp.length;
-    const u = i === spans.length - 1 ? 1 : accum / totalLengthMm;
+    accum += spanWidths[i];
+    const u = i === spans.length - 1 ? 1 : accum / totalSpanWidth;
     if (i === spans.length - 1) {
       knots.push(1, 1, 1, 1);
     } else {

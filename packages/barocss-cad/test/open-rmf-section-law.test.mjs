@@ -146,3 +146,61 @@ test('straight vertical rail (L=35mm, k=0) with Twist=180 deg and Scale=2.0x..3.
   const tiltedExpected = (35 * 64 * (1 + 2 + 4)) / 3;
   assert.ok(Math.abs(massPropertiesOf(tiltedOut, 1).volume - tiltedExpected) / tiltedExpected < 2e-3);
 });
+
+test('#5423: open degree-2 quadratic 3D spline and 3-span C1 triple-knot cubic 3D spline support Twist=180 deg and Scale=0.5x', () => {
+  // 1. 3-point degree-2 quadratic NURBS rail (elevated exactly to degree 3).
+  const deg2Doc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [1, 1] },
+      {
+        id: 'sw',
+        kind: 'sweep-curve',
+        sketch: 'sec',
+        mode: 'exact',
+        path: { degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[0, 0, 0], [18, 12, 15], [36, 2, 35]], weights: [1, 1, 1] },
+        sectionLaw: { twist: 180, scale: 0.5 },
+      },
+    ],
+  };
+  const deg2Out = evaluateCadPart(deg2Doc).outputs[0];
+  assert.equal(checkBrep(deg2Out.brep, { strict: true }).valid, true);
+  const deg2Vol = massPropertiesOf(deg2Out, 1).volume;
+  assert.ok(deg2Vol > 100 && deg2Vol < 140, `expected deg2 swept volume ~120, got ${deg2Vol}`);
+
+  // 2. 4-point 3-span nonplanar C1 triple-knot cubic 3D spline with Twist=180 deg and Scale=0.5x.
+  const cubic3SpanDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [1, 1] },
+      {
+        id: 'sw',
+        kind: 'sweep-curve',
+        sketch: 'sec',
+        mode: 'exact',
+        path: {
+          degree: 3,
+          knots: [0, 0, 0, 0, 1 / 3, 1 / 3, 1 / 3, 2 / 3, 2 / 3, 2 / 3, 1, 1, 1, 1],
+          controlPoints: [
+            [0, 0, 0], [7, 3, 4], [13, 12, 8],
+            [20, 10, 12], [27, 8, 16], [35, -6, 25],
+            [42, -4, 28], [49, -2, 31], [57, 8, 24],
+            [64, 12, 20],
+          ],
+          weights: Array(10).fill(1),
+        },
+        sectionLaw: { twist: 180, scale: 0.5 },
+      },
+    ],
+  };
+  const cubic3Out = evaluateCadPart(cubic3SpanDoc).outputs[0];
+  assert.equal(checkBrep(cubic3Out.brep, { strict: true }).valid, true);
+  const cubic3Vol = massPropertiesOf(cubic3Out, 1).volume;
+  assert.ok(cubic3Vol > 170 && cubic3Vol < 230, `expected 3-span cubic swept volume ~198.5, got ${cubic3Vol}`);
+});

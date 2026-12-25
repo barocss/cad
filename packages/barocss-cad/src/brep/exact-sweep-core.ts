@@ -1117,9 +1117,70 @@ function endedSpacedArcSweep(id: string, rail: NonNullable<ReturnType<typeof tan
   ]) };
 }
 
+/** Exact polynomial degree elevation of an open clamped equal-weight quadratic NURBS curve to degree 3 (#5423). */
+function elevateOpenQuadraticToCubic(path: Curve): Curve | null {
+  if (path.degree !== 2) return null;
+  const pts = path.controlPoints, knots = path.knots, weights = path.weights;
+  if (pts.length < 3 || knots.length !== pts.length + 3 || weights.length !== pts.length) return null;
+  if (!weights.every(w => w > 0 && w === weights[0])) return null;
+  if (dist(pts[0], pts[pts.length - 1]) === 0) return null;
+  const uStart = knots[0], uEnd = knots[knots.length - 1];
+  if (!(uEnd > uStart)) return null;
+  for (let i = 0; i <= 2; i++) if (knots[i] !== uStart || knots[knots.length - 1 - i] !== uEnd) return null;
+  const breaks: number[] = [uStart];
+  for (let i = 1; i < knots.length; i++) {
+    if (knots[i] < knots[i - 1]) return null;
+    if (knots[i] > breaks[breaks.length - 1]) breaks.push(knots[i]);
+  }
+  if (breaks.length - 1 > 20) return null;
+  // Insert any multiplicity-1 interior knot once (Boehm's algorithm for degree 2) so every span is a Bezier quadratic.
+  let curPts: Point[] = pts.map(p => [p[0], p[1], p[2]]);
+  let curKnots: number[] = [...knots];
+  for (let b = 1; b < breaks.length - 1; b++) {
+    const u = breaks[b];
+    const mult = curKnots.filter(k => k === u).length;
+    if (mult > 2) return null;
+    if (mult === 1) {
+      let k = 2;
+      while (k < curPts.length - 1 && curKnots[k + 1] <= u) k++;
+      const nextPts: Point[] = new Array(curPts.length + 1);
+      for (let i = 0; i <= k - 2; i++) nextPts[i] = curPts[i];
+      for (let i = k - 1; i <= k; i++) {
+        const denom = curKnots[i + 2] - curKnots[i];
+        const a = denom > 0 ? (u - curKnots[i]) / denom : 0;
+        const p0 = curPts[i - 1], p1 = curPts[i];
+        nextPts[i] = [p0[0] + a * (p1[0] - p0[0]), p0[1] + a * (p1[1] - p0[1]), p0[2] + a * (p1[2] - p0[2])];
+      }
+      for (let i = k + 1; i <= curPts.length; i++) nextPts[i] = curPts[i - 1];
+      curPts = nextPts;
+      curKnots = [...curKnots.slice(0, k + 1), u, ...curKnots.slice(k + 1)];
+    }
+  }
+  const spanCount = breaks.length - 1;
+  if (curPts.length !== 2 * spanCount + 1) return null;
+  const outPts: Point[] = [curPts[0]];
+  const outKnots: number[] = [uStart, uStart, uStart, uStart];
+  for (let s = 0; s < spanCount; s++) {
+    const A = curPts[2 * s], B = curPts[2 * s + 1], C = curPts[2 * s + 2];
+    outPts.push(
+      [(A[0] + 2 * B[0]) / 3, (A[1] + 2 * B[1]) / 3, (A[2] + 2 * B[2]) / 3],
+      [(2 * B[0] + C[0]) / 3, (2 * B[1] + C[1]) / 3, (2 * B[2] + C[2]) / 3],
+      C,
+    );
+    const uHi = breaks[s + 1];
+    if (s === spanCount - 1) outKnots.push(uHi, uHi, uHi, uHi);
+    else outKnots.push(uHi, uHi, uHi);
+  }
+  return makeCurve(path.id, 3, outKnots, outPts, outPts.map(() => 1));
+}
+
 /** Build a native solid by carrying a profile along a selected world-space path. */
 export function exactSweep(input: ExactSweepInput, refuse: Refuse): SweepSolid {
-  const { id, mode, outer, holes = [], path, guide, sectionLaw, frameLaw, xAxis, yAxis, sideTags } = input;
+  const { id, mode, outer, holes = [], path: rawPath, guide, sectionLaw, frameLaw, xAxis, yAxis, sideTags } = input;
+  const elevatedQuadratic = mode === 'exact' && sectionLaw && rawPath.degree === 2
+    ? elevateOpenQuadraticToCubic(rawPath)
+    : null;
+  const path = elevatedQuadratic ?? rawPath;
   if (frameLaw && (mode !== 'exact' || path.degree !== 3 || guide))
     return refuse('CAPABILITY', frameLaw === 'frenet'
       ? '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail without a section guide.'

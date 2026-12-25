@@ -383,3 +383,40 @@ test('#5302: equal-radius cylinder intersection (±30 deg & 90 deg Steinmetz Sad
   assert.equal(checkBrep(b90, { strict: true }).valid, true);
   assert.ok(vol90 - brepMassProperties(b90, 1).volume > 3.0);
 });
+
+test('#5441: equal-radius ±30 deg Steinmetz Saddle supports constant-radius R1 & R2 fillets across 2-, 3-, and 4-edge equatorial selections without R10.3b or planar setback refusal', () => {
+  const skB = { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [-40, -45], max: [40, 45] };
+  const bx = { id: 'bx', kind: 'extrude', sketch: 'skB', height: 50 };
+  const skC = { id: 'skC', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 };
+  const c1raw = { id: 'c1raw', kind: 'extrude', sketch: 'skC', height: 90, from: -45 };
+  const c2raw = { id: 'c2raw', kind: 'extrude', sketch: 'skC', height: 90, from: -45 };
+  const c1r = { id: 'c1r', kind: 'rotate', target: 'c1raw', axis: 'y', angle: 30 };
+  const c2r = { id: 'c2r', kind: 'rotate', target: 'c2raw', axis: 'y', angle: -30 };
+  const c1 = { id: 'c1', kind: 'translate', target: 'c1r', offset: [0, 0, 25] };
+  const c2 = { id: 'c2', kind: 'translate', target: 'c2r', offset: [0, 0, 25] };
+  const d1 = { id: 'd1', kind: 'difference', target: 'bx', tool: 'c1' };
+  const d2 = { id: 'd2', kind: 'difference', target: 'd1', tool: 'c2' };
+  const base = [skB, bx, skC, c1raw, c2raw, c1r, c2r, c1, c2, d1, d2];
+  const baseVol = brepMassProperties(outputOf(evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: base }), 'd2').brep, 1).volume;
+
+  const selections = [
+    ['single #2 seam-crossing arc', ['c1raw.side0#2|c2raw.side0#2#2'], [0.7, 1.0], [3.0, 3.8]],
+    ['2 opposite arcs at equatorial vertex', ['c1raw.side0#3|c2raw.side0#1#1', 'c1raw.side0#1|c2raw.side0#3#1'], [5.5, 7.0], [14.0, 18.0]],
+    ['4 equatorial saddle arcs', ['c1raw.side0#3|c2raw.side0#1#1', 'c1raw.side0#1|c2raw.side0#1#2', 'c1raw.side0#1|c2raw.side0#3#1', 'c1raw.side0#3|c2raw.side0#3#1'], [7.0, 9.0], [20.0, 26.0]],
+  ];
+
+  for (const [label, edges, [lo1, hi1], [lo2, hi2]] of selections) {
+    const s1 = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [...base, { id: 'f1', kind: 'fillet', target: 'd2', edges, radius: 1 }] });
+    const b1 = outputOf(s1, 'f1').brep;
+    assert.equal(checkBrep(b1, { strict: true }).valid, true, `${label} R=1 strict B-Rep`);
+    const dV1 = baseVol - brepMassProperties(b1, 1).volume;
+    assert.ok(dV1 >= lo1 && dV1 <= hi1, `${label} R=1 dV=${dV1.toFixed(3)} not in [${lo1}, ${hi1}]`);
+
+    const s2 = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [...base, { id: 'f2', kind: 'fillet', target: 'd2', edges, radius: 2 }] });
+    const b2 = outputOf(s2, 'f2').brep;
+    assert.equal(checkBrep(b2, { strict: true }).valid, true, `${label} R=2 strict B-Rep`);
+    const dV2 = baseVol - brepMassProperties(b2, 1).volume;
+    assert.ok(dV2 >= lo2 && dV2 <= hi2, `${label} R=2 dV=${dV2.toFixed(3)} not in [${lo2}, ${hi2}]`);
+    assert.ok(dV2 > dV1 * 2.2, `${label}: expected R=2 removed volume (${dV2.toFixed(3)}) > 2.2x R=1 (${dV1.toFixed(3)})`);
+  }
+});

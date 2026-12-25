@@ -5,7 +5,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
-import { isStraightCurve } from './edge-finish-reach.js';
+import { isStraightCurve, normalOf } from './edge-finish-reach.js';
 import { fitCornerHeightGraph } from './setback-graph.js';
 import type { FilletCornerReport } from './rolling-ball.js';
 import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal, projectPointToSurface } from '../brep/setback-audit.js';
@@ -101,6 +101,25 @@ export function tryBuildLocalSetbackSolid(
   for (const [vId, incident] of ctx.atVertex) {
     const here = [...new Set(incident.filter(e => chain.has(e.id)))];
     if (here.length < 3) continue;
+    const pt = body.vertices.find(v => v.id === vId)!.point;
+    const rs = here.map(e => radiusOf(e.id));
+    const minR = Math.min(...rs), maxR = Math.max(...rs);
+    const hasCustomSetback =
+      options.corner === 'g2'
+      || options.setback !== undefined
+      || options.setbackFactor !== undefined
+      || (options.edgeSetbacks !== undefined && Object.keys(options.edgeSetbacks).length > 0);
+    // At an equatorial tangent pinch singularity (e.g. equal-radius Steinmetz cylinder intersection where
+    // n1 || n2), constant-radius rolling-ball fillets naturally pinch to zero width before reaching the
+    // vertex, so planar setback corner blending does not apply (#5441).
+    const isTangentPinchSingularity = !hasCustomSetback && maxR - minR <= 1e-6 && here.every(e => {
+      const uses = ctx.usesOf.get(e.id) ?? [];
+      if (uses.length !== 2 || uses.every(u => u.geometry.kind === 'plane')) return false;
+      const n0 = normalOf(uses[0].geometry, pt);
+      const n1 = normalOf(uses[1].geometry, pt);
+      return n0 !== null && n1 !== null && len(cross(n0, n1)) < 1e-2;
+    });
+    if (isTangentPinchSingularity) continue;
     const cs = here.map(e => {
       const uses = ctx.usesOf.get(e.id) ?? [];
       const [e0] = ctx.ends(e);
@@ -112,18 +131,10 @@ export function tryBuildLocalSetbackSolid(
     const nConvex = cs.filter(Boolean).length;
     if (nConvex > 0 && nConvex < here.length) {
       if (here.length >= 4) {
-        const pt = body.vertices.find(v => v.id === vId)!.point;
         setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `${here.length} finished edges meet at (${pt.map(x => +x.toFixed(3)).join(', ')}), the two ways round; blending more than three there is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', here.map(e => e.name ?? e.id), 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.', here.length, 3, 'count', [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)]));
       }
       continue;
     }
-    const rs = here.map(e => radiusOf(e.id));
-    const minR = Math.min(...rs), maxR = Math.max(...rs);
-    const hasCustomSetback =
-      options.corner === 'g2'
-      || options.setback !== undefined
-      || options.setbackFactor !== undefined
-      || (options.edgeSetbacks !== undefined && Object.keys(options.edgeSetbacks).length > 0);
     if (here.length >= 4 || maxR - minR > 1e-6 || hasCustomSetback) anyQualifies = true;
     vertexStarsInput.push({ vertexId: vId, edges: here, convex: cs[0] });
   }

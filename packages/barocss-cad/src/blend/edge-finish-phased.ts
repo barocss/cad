@@ -90,9 +90,18 @@ export function tryPhasedMixedOrSetbackFillet(params: {
       for (const [v, incident] of atVertex) {
         const here = [...new Set(incident.filter(e => chain.has(e.id)))];
         if (here.length < 2) continue;
+        const pt = body.vertices.find(x => x.id === v)!.point;
+        // Skip equatorial tangent pinch singularities (e.g. equal-radius Steinmetz cylinder intersections where
+        // n1 || n2): rolling-ball fillets pinch to zero width before reaching the vertex and need no phased corner wave (#5441).
+        const isTangentPinch = here.every(e => {
+          const uses = usesOf.get(e.id) ?? [];
+          if (uses.length !== 2 || uses.every(u => u.geometry.kind === 'plane')) return false;
+          const n0 = normalOf(uses[0].geometry, pt), n1 = normalOf(uses[1].geometry, pt);
+          return n0 !== null && n1 !== null && Math.hypot(...cross(n0, n1)) < 1e-2;
+        });
+        if (isTangentPinch) continue;
         const cs = here.map(convex), nConvex = cs.filter(c => c).length, nConcave = here.length - nConvex;
         if (nConvex === 0 || nConcave === 0) continue;
-        const pt = body.vertices.find(x => x.id === v)!.point;
         const where = pt.map(x => +x.toFixed(3)).join(', ');
         if (here.length >= 3 && hasCustomSetback) {
           refuse('CAPABILITY', 'Custom setbacks are not supported at mixed convex/concave corners.', vertexBlendDiagnostic(here[0].name));

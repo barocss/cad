@@ -632,15 +632,17 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     return refuse('PARAMETER', '[OPEN_SWEEP_RAIL] Fitted open sweep path coordinates must be within ±10000 mm.');
   const tolerance = linearToleranceMM(extent), rail = openRail(path, tolerance, refuse, law !== undefined);
   const knots = [...new Set(path.knots)], railDegree = path.degree;
-  // Keep the polynomial cubic fallback and two-span joined cubic as one carrier; split multi-span rational or higher-degree rails at curvature jumps.
+  // Keep the polynomial cubic fallback and two-span joined cubic as one carrier; split multi-span rational, higher-degree,
+  // or section-law polynomial multi-span rails at curvature jumps (#5423).
   const splitLayout = (rail.kind === 'rational' && !(knots.length === 3 && path.controlPoints.length === 7 && railDegree === 3))
     || railDegree > 3
     || (knots.length === 3 && path.controlPoints.length === 6)
-    || (knots.length === 4 && hasSupportedRationalKnots(path, knots));
+    || (knots.length === 4 && hasSupportedRationalKnots(path, knots))
+    || (law !== undefined && rail.kind === 'polynomial' && knots.length >= 3);
   const interior = path.knots.slice(railDegree + 1, -(railDegree + 1));
   const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
     const count = path.knots.filter(knot => knot === at).length;
-    return rail.kind === 'rational' || railDegree > 3
+    return rail.kind === 'rational' || railDegree > 3 || law !== undefined
       ? count >= railDegree - 1
       : count === 2;
   }) : [];
@@ -668,7 +670,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     stations = sampleRail(path, spans, tolerance, refuse);
   }
   const fitTargetMM = Math.min(0.01, section.side * minSectionScale * 0.005);
-  const segmented = (rail.kind === 'rational' && knots.length >= 6) || splitKnots.length >= 4 || (railDegree > 3 && splitKnots.length >= 1);
+  const segmented = (rail.kind === 'rational' && knots.length >= 6) || splitKnots.length >= 4 || ((railDegree > 3 || law !== undefined) && splitKnots.length >= 1);
   if (segmented) {
     const { carriers, report: sweepFit } = fitSegmentedSection(id, stations, section.corners, initial, fitTargetMM, refuse,
       mixed?.maximumUvShift, splitKnots, knots.slice(1, -1), law);

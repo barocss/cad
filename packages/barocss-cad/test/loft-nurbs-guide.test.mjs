@@ -196,3 +196,33 @@ test('#5319: descending top->bottom guide auto-reverses and edge-midpoint crossi
   assert.ok(Math.abs(mAsc.volume - 39200) < 1e-6, `asc volume ${mAsc.volume}`);
   for (let i = 0; i < 3; i++) assert.ok(Math.abs(mDesc.centroid[i] - mAsc.centroid[i]) < 1e-8);
 });
+
+test('#5423: strictly rising 3D spline guide with duplicate join Z or handle overshoot succeeds (and descending auto-reverses), while genuine Z dip still refuses', () => {
+  const sections = [{ profile: sq(0, 0, 40), z: 0 }, { profile: sq(0, 0, 20), z: 50 }];
+  // Expected Cavalieri frustum volume: (50 / 3) * (40^2 + 40*20 + 20^2) = 46666.6666667 mm^3.
+  const expectedVol = (50 / 3) * (1600 + 800 + 400);
+
+  // 1. Duplicate join Z (controlPoints[2].z === controlPoints[3].z === 25) on strictly rising 2-span cubic.
+  const dupZ = {
+    kind: 'nurbs', degree: 3, knots: [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1],
+    controlPoints: [[40, 40, 0], [42, 42, 10], [44, 44, 25], [45, 45, 25], [38, 38, 35], [28, 28, 44], [20, 20, 50]],
+  };
+  const rDup = solid({ id: 'dupZ', name: 'dupZ', sections, guide: dupZ });
+  assert.ok(Math.abs(rDup.m.volume - expectedVol) < 1e-6, `dupZ volume ${rDup.m.volume}`);
+
+  // 2. Descending reversed version auto-reverses and matches volume & centroid identically.
+  const dupZDesc = {
+    kind: 'nurbs', degree: 3, knots: [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1],
+    controlPoints: [...dupZ.controlPoints].reverse(),
+  };
+  const rDesc = solid({ id: 'dupZDesc', name: 'dupZDesc', sections, guide: dupZDesc });
+  assert.ok(Math.abs(rDesc.m.volume - expectedVol) < 1e-6, `dupZDesc volume ${rDesc.m.volume}`);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(rDesc.m.centroid[i] - rDup.m.centroid[i]) < 1e-8);
+
+  // 3. Genuine non-monotone dip in Z (z'(0.5) < 0) must still be refused.
+  const dipping = {
+    kind: 'nurbs', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [[40, 40, 0], [42, 42, 45], [30, 30, -10], [20, 20, 50]],
+  };
+  assert.throws(() => loftSolid({ id: 'dip', name: 'dip', sections, guide: dipping }), /must rise along the sections' normal/);
+});
