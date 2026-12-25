@@ -29,12 +29,14 @@ function inspect(source: Polygon, edge: number): Fillet | undefined {
   const n = source.points.length;
   if (!source.closed || source.pending || source.construction || n < 4 || !Number.isInteger(edge) || edge < 0 || edge >= n
     || source.spline || source.ellipse || source.points.some(p => !finitePoint(p))
-    || !source.bulges || source.bulges.length !== n || source.bulges.some(b => !Number.isFinite(b))) return;
+    || !source.bulges || source.bulges.length !== n || source.bulges.some(b => !Number.isFinite(b))
+    || (source.beziers && source.beziers.length !== n)) return;
   if (source.ids && (source.ids.length !== n || new Set(source.ids.filter(Boolean)).size !== source.ids.filter(Boolean).length)) return;
   const prev = (edge - 1 + n) % n, next = (edge + 1) % n;
   const radius = source.radii?.[edge], bulge = source.bulges[edge];
   if (!Number.isFinite(radius) || !(radius! >= ExtrudedProfileLimits.minimumRadiusMM)
     || !bulge || !(Math.abs(bulge) < 1) || source.bulges[prev] || source.bulges[next]
+    || source.beziers?.[prev] || source.beziers?.[edge] || source.beziers?.[next]
     || !source.tangents?.includes(edge) || !source.tangents.includes(next)) return;
   const hv = hvOf(source);
   const orthogonal = (hv.h.includes(prev) && hv.v.includes(next)) || (hv.v.includes(prev) && hv.h.includes(next))

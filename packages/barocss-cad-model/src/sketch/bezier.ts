@@ -53,6 +53,41 @@ export function wellFormedBezierSegment(x: unknown): x is { readonly cp1: P2; re
   return !!s && typeof s === 'object' && isP2(s.cp1) && isP2(s.cp2);
 }
 
+/** Exact De Casteljau split of a 2D cubic Bézier `[a, cp1, cp2, b]` at `t ∈ [0, 1]`. */
+export function splitCubicBezier(
+  a: P2,
+  cp1: P2,
+  cp2: P2,
+  b: P2,
+  t: number,
+): { point: P2; left: { cp1: P2; cp2: P2 }; right: { cp1: P2; cp2: P2 } } {
+  const lerp = (p: P2, q: P2): P2 => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+  const m0 = lerp(a, cp1);
+  const m1 = lerp(cp1, cp2);
+  const m2 = lerp(cp2, b);
+  const q0 = lerp(m0, m1);
+  const q1 = lerp(m1, m2);
+  const point = lerp(q0, q1);
+  return { point, left: { cp1: m0, cp2: q0 }, right: { cp1: q1, cp2: m2 } };
+}
+
+/** Exact De Casteljau sub-segment of a 2D cubic Bézier `[a, cp1, cp2, b]` on `[t0, t1] ⊆ [0, 1]`. */
+export function subCubicBezier(
+  a: P2,
+  cp1: P2,
+  cp2: P2,
+  b: P2,
+  t0: number,
+  t1: number,
+): { cp1: P2; cp2: P2 } {
+  if (t0 <= 0 && t1 >= 1) return { cp1: [cp1[0], cp1[1]], cp2: [cp2[0], cp2[1]] };
+  const s1 = t1 < 1 ? splitCubicBezier(a, cp1, cp2, b, t1) : { point: b, left: { cp1, cp2 } };
+  if (t0 <= 0) return { cp1: [s1.left.cp1[0], s1.left.cp1[1]], cp2: [s1.left.cp2[0], s1.left.cp2[1]] };
+  const u = t1 > 1e-15 ? t0 / t1 : 0;
+  const s0 = splitCubicBezier(a, s1.left.cp1, s1.left.cp2, s1.point, u);
+  return { cp1: [s0.right.cp1[0], s0.right.cp1[1]], cp2: [s0.right.cp2[0], s0.right.cp2[1]] };
+}
+
 /** Exact arc length of a 2D cubic Bézier `[a, cp1, cp2, b]` via 8-point Gauss-Legendre quadrature (4 sub-intervals). */
 export function cubicBezierArcLength(a: P2, cp1: P2, cp2: P2, b: P2): number {
   const poles: readonly P2[] = [a, cp1, cp2, b];

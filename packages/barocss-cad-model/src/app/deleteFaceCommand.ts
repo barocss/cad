@@ -8,18 +8,37 @@ import type { Command, Ctx, Field } from './commands';
 
 const PICK_FACE = 'Select the cylindrical wall of a supported through hole, both distinct bore walls of a flat two-hole plate, a supported cylindrical boss top, one full-span box chamfer or fillet, or one full-height chamfer or fillet of a straight L-bracket.';
 
+function sourceNodeOfFace(nodes: Ctx['doc']['nodes'], faceName: string) {
+  const dot = faceName.indexOf('.');
+  if (dot <= 0) return undefined;
+  const fid = faceName.slice(0, dot);
+  for (let i = 0; i < nodes.length; i++) {
+    if (featureId(nodes, i) === fid) return { index: i, node: nodes[i] };
+  }
+  return undefined;
+}
+
 function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
   const body = ctx.bodies[pick.body], parent = body?.ref, face = body?.mesh.faces[pick.face];
   if (!parent || parent.side !== 'solid' || !face || face.facet) return;
   if (face.kind === 'plane') {
-    const name = face.nativePlaneName;
+    const name = face.nativePlaneName ?? (face.name && !/[+\0]/.test(face.name) ? face.name : undefined);
     if (!name) return;
     const target = planarDeleteFaceTarget(ctx.doc.nodes, parent.node, name);
-    if (target?.name !== name) return;
-    const signature = signaturesOf(body, 'plane').faces.get(name);
-    if (signature?.kind !== 'plane' || !signature.dir || !planarDeleteFaceDirection(signature.dir, target.role) ||
-        !Number.isFinite(signature.size) || signature.size <= 0) return;
-    return { parent, name, signature: toSig(signature) };
+    if (target?.name === name) {
+      const signature = signaturesOf(body, 'plane').faces.get(name);
+      if (signature?.kind !== 'plane' || !signature.dir || !planarDeleteFaceDirection(signature.dir, target.role) ||
+          !Number.isFinite(signature.size) || signature.size <= 0) return;
+      return { parent, name, signature: toSig(signature) };
+    }
+    // Compound solid chamfer face (e.g. Box + Chamfer + Hole): heal via generalized deleteFacesAndHeal (#5365).
+    const source = sourceNodeOfFace(ctx.doc.nodes, name);
+    if (source && source.index !== parent.node && source.node.kind === 'chamfer'
+        && Number.isFinite(face.area) && face.area > 0) {
+      return { parent, name, generalized: true as const,
+        signature: toSig({ kind: 'plane', at: face.centroid, dir: face.normal, size: face.area }) };
+    }
+    return;
   }
   if (face.kind !== 'curved') return;
   if (isDeleteFaceFilletSource(ctx.doc.nodes, parent.node)) {
@@ -37,15 +56,30 @@ function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
     }
   }
   const radialBore = radialBoreDeleteFaces(ctx.doc.nodes, parent.node, ctx.doc.parameters);
-  if (!radialBore && !isBoredPlateHealSource(ctx.doc.nodes, parent.node)) return;
-  const members = face.nativeFaces ?? [];
-  if (members.length !== 2 || members[0].name === members[1].name ||
-      members.some(member => member.kind !== 'curved' || !member.name || /[+\0]/.test(member.name) ||
-        !Number.isFinite(member.radius) || !Number.isFinite(member.area) || member.area <= 0)) return;
-  if (radialBore && !radialBore.every(name => members.some(member => member.name === name))) return;
-  const member = members[0].name < members[1].name ? members[0] : members[1];
-  return { parent, name: member.name,
-    signature: toSig({ kind: 'curved', at: member.centroid, dir: null, size: member.area, radius: member.radius }) };
+  if (radialBore || isBoredPlateHealSource(ctx.doc.nodes, parent.node)) {
+    const members = face.nativeFaces ?? [];
+    if (members.length !== 2 || members[0].name === members[1].name ||
+        members.some(member => member.kind !== 'curved' || !member.name || /[+\0]/.test(member.name) ||
+          !Number.isFinite(member.radius) || !Number.isFinite(member.area) || member.area <= 0)) return;
+    if (radialBore && !radialBore.every(name => members.some(member => member.name === name))) return;
+    const member = members[0].name < members[1].name ? members[0] : members[1];
+    return { parent, name: member.name,
+      signature: toSig({ kind: 'curved', at: member.centroid, dir: null, size: member.area, radius: member.radius }) };
+  }
+  // Compound solid through-hole or fillet curved wall (including seam-split halves):
+  // pick one native wall name with generalized=true so deleteFacesAndHeal(expandCoaxial=true) heals all coaxial halves (#5365).
+  const validMembers = (face.nativeFaces ?? [])
+    .filter(m => m.kind === 'curved' && !!m.name && !/[+\0]/.test(m.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const nativeName = validMembers[0]?.name ?? (face.name && !/[+\0]/.test(face.name) ? face.name : undefined);
+  if (!nativeName) return;
+  const source = sourceNodeOfFace(ctx.doc.nodes, nativeName);
+  if (source && ((source.node.kind === 'hole' && source.node.depth === undefined && !source.node.countersink)
+      || (source.node.kind === 'fillet' && source.index !== parent.node))) {
+    return { parent, name: nativeName, generalized: true as const,
+      signature: toSig({ kind: 'curved', at: face.centroid, dir: null, size: face.area, radius: face.radius }) };
+  }
+  return;
 }
 
 function pickedHealFaces(ctx: Ctx) {

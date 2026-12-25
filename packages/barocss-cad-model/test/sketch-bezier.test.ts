@@ -7,7 +7,11 @@ import { nearestSnap, shapeSnaps } from '../src/sketch/osnap';
 import { extendAt, joinOpen, splitAt, trimAt } from '../src/sketch/trim';
 import { offsetShape } from '../src/sketch/offset';
 import { sketchDxf } from '../src/sketch/dxf';
-import { startPicking } from '../src/sketch/select';
+import { startPicking, pickSketch } from '../src/sketch/select';
+import { applyAnalyticCornerFillet } from '../src/sketch/analyticFillet';
+import { chamferCorner, roundCorner, roundStraightCornerForEdit } from '../src/sketch/corner';
+import { savedFilletRadius } from '../src/sketch/filletEdit';
+import { savedChamferSetback } from '../src/sketch/chamferEdit';
 import { outlineCurve, curvesSource } from '../src/engine/curveSource';
 import { toWorld, tiltPlane, xyPlane } from '../src/sketch/plane';
 import { profileOf } from '../src/sketch/loops';
@@ -287,4 +291,167 @@ test('#5350 joinOpen preserves cubic Bézier edges on join, close, and reversal 
       { cp1: [15, -10], cp2: [5, -10] },
     ]);
   }
+});
+
+test('#5356 pickSketch hits cubic Bézier edges and 2-vertex curved loops while ignoring invisible chords', () => {
+  const bezPoly: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [100, 0], [100, -50], [0, -50]],
+    bulges: [0, 0, 0, 0],
+    beziers: [{ cp1: [0, 80], cp2: [100, 80] }, null, null, null], // midpoint at (50, 60)
+  };
+  const idProj = (u: number, v: number) => [u, v] as const;
+  assert.deepEqual(pickSketch(bezPoly, idProj, 50, 60), { kind: 'edge', i: 0 });
+  assert.equal(pickSketch(bezPoly, idProj, 50, 0), null, 'straight chord must not be picked');
+
+  const bez2V: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [100, 0]],
+    bulges: [0, 0],
+    beziers: [
+      { cp1: [0, 80], cp2: [100, 80] },
+      { cp1: [100, -80], cp2: [0, -80] },
+    ],
+  };
+  assert.deepEqual(pickSketch(bez2V, idProj, 50, 60), { kind: 'edge', i: 0 });
+  assert.deepEqual(pickSketch(bez2V, idProj, 50, -60), { kind: 'edge', i: 1 });
+  assert.equal(pickSketch(bez2V, idProj, 50, 0), null);
+});
+
+test('#5364 applyAnalyticCornerFillet preserves untouched Polygon.beziers and refuses Bézier-adjacent corners', () => {
+  const poly: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [100, 0], [100, 100], [0, 100]],
+    bulges: [0, 0, 0, 0],
+    beziers: [null, null, { cp1: [70, 130], cp2: [30, 130] }, null],
+  };
+  // Corner 1 is between straight edges 0 and 1; untouched Bézier on edge 2 shifts to index 3
+  const okRes = applyAnalyticCornerFillet(poly, 1, 10);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.shape.points.length, 5);
+    assert.equal(okRes.shape.beziers?.length, 5);
+    assert.deepEqual(okRes.shape.beziers?.[3], { cp1: [70, 130], cp2: [30, 130] });
+    assert.equal(okRes.shape.beziers?.[1], null);
+  }
+  // Corners 2 and 3 are adjacent to the cubic Bézier edge 2 -> refused
+  assert.equal(applyAnalyticCornerFillet(poly, 2, 10).ok, false);
+  assert.equal(applyAnalyticCornerFillet(poly, 3, 10).ok, false);
+});
+
+test('#5367 corner, filletEdit, and chamferEdit keep Polygon.beziers aligned and refuse Bézier-overridden edges', () => {
+  const poly: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [100, 0], [100, 100], [0, 100]],
+    bulges: [0, 0, 0, 0],
+    beziers: [null, null, { cp1: [70, 130], cp2: [30, 130] }, null],
+  };
+
+  // Untouched corner 1: edge 2 shifts to index 3 with length 5
+  const r1 = roundCorner(poly, 1, 10);
+  assert.ok('shape' in r1);
+  assert.equal(r1.shape.beziers?.length, 5);
+  assert.deepEqual(r1.shape.beziers?.[3], { cp1: [70, 130], cp2: [30, 130] });
+  assert.equal(r1.shape.beziers?.[1], null);
+
+  const rEdit = roundStraightCornerForEdit(poly, 1, 10);
+  assert.ok('shape' in rEdit);
+  assert.equal(rEdit.shape.beziers?.length, 5);
+  assert.deepEqual(rEdit.shape.beziers?.[3], { cp1: [70, 130], cp2: [30, 130] });
+
+  const c1 = chamferCorner(poly, 1, 10);
+  assert.ok('shape' in c1);
+  assert.equal(c1.shape.beziers?.length, 5);
+  assert.deepEqual(c1.shape.beziers?.[3], { cp1: [70, 130], cp2: [30, 130] });
+
+  // Adjacent corner 2 -> refused across all three
+  assert.ok('error' in roundCorner(poly, 2, 10));
+  assert.ok('error' in roundStraightCornerForEdit(poly, 2, 10));
+  assert.ok('error' in chamferCorner(poly, 2, 10));
+
+  // Bézier override on a saved fillet or chamfer edge -> savedFilletRadius / savedChamferSetback returns undefined
+  const filletWithBez: Extract<SketchShape, { kind: 'polygon' }> = {
+    ...rEdit.shape,
+    beziers: rEdit.shape.points.map((_, k) => (k === 1 ? { cp1: [95, 2], cp2: [98, 5] } : null)),
+  };
+  assert.equal(savedFilletRadius(rEdit.shape, 1), 10);
+  assert.equal(savedFilletRadius(filletWithBez, 1), undefined);
+
+  const chamferWithBez: Extract<SketchShape, { kind: 'polygon' }> = {
+    ...c1.shape,
+    beziers: c1.shape.points.map((_, k) => (k === 1 ? { cp1: [95, 2], cp2: [98, 5] } : null)),
+  };
+  assert.equal(savedChamferSetback(c1.shape, 1), 10);
+  assert.equal(savedChamferSetback(chamferWithBez, 1), undefined);
+});
+
+test('#5373 trimAt, extendAt, and splitAt preserve Polygon.beziers and De Casteljau split cubic Bézier segments', () => {
+  const bez0 = { cp1: [6, 12] as P2, cp2: [14, 12] as P2 };
+  const poly: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    points: [[0, 0], [20, 0], [20, 10], [0, 10]],
+    closed: true,
+    bulges: [0, 0, 0, 0],
+    beziers: [bez0, null, null, null],
+  };
+
+  // 1) splitAt on straight edge 1 preserves untouched edge 0 Bézier
+  const sp1 = splitAt([poly], [20, 5], 1);
+  assert.ok('shapes' in sp1);
+  const sp1Poly = sp1.shapes[0];
+  assert.equal(sp1Poly.kind, 'polygon');
+  if (sp1Poly.kind === 'polygon') {
+    assert.equal(sp1Poly.points.length, 5);
+    assert.equal(sp1Poly.beziers?.length, 5);
+    assert.deepEqual(sp1Poly.beziers?.[0], bez0);
+  }
+
+  // 2) splitAt directly on cubic Bézier edge 0 performs exact De Casteljau subdivision
+  const midPt = bezierPoint([[0, 0], bez0.cp1, bez0.cp2, [20, 0]], 0.5); // [10, 9]
+  const spBez = splitAt([poly], midPt, 1);
+  assert.ok('shapes' in spBez);
+  const spBezPoly = spBez.shapes[0];
+  assert.equal(spBezPoly.kind, 'polygon');
+  if (spBezPoly.kind === 'polygon') {
+    assert.equal(spBezPoly.points.length, 5);
+    assert.ok(Math.hypot(spBezPoly.points[1][0] - midPt[0], spBezPoly.points[1][1] - midPt[1]) < 1e-4);
+    assert.ok(spBezPoly.beziers?.[0] && spBezPoly.beziers?.[1], 'both split halves must remain cubic Béziers');
+    const qLeft = bezierPoint([spBezPoly.points[0], spBezPoly.beziers![0]!.cp1, spBezPoly.beziers![0]!.cp2, spBezPoly.points[1]], 0.5);
+    const qOrig = bezierPoint([[0, 0], bez0.cp1, bez0.cp2, [20, 0]], 0.25);
+    assert.ok(Math.hypot(qLeft[0] - qOrig[0], qLeft[1] - qOrig[1]) < 1e-4, 'left half must match original curve at t=0.25');
+  }
+
+  // 3) trimAt on straight edge 2 preserves untouched edge 0 Bézier
+  const cutter: SketchShape = { kind: 'polygon', points: [[10, -5], [10, 15]], closed: false };
+  const tr = trimAt([poly, cutter], [15, 10], 1);
+  assert.ok('shapes' in tr);
+  const trPoly = tr.shapes.find(s => s.kind === 'polygon' && s.points.length >= 4);
+  assert.ok(trPoly && trPoly.kind === 'polygon');
+  if (trPoly && trPoly.kind === 'polygon') {
+    assert.ok(trPoly.beziers?.some(b => b && b.cp1[0] === 6 && b.cp1[1] === 12), 'untouched Bézier must survive trimAt');
+  }
+
+  // 4) extendAt on straight edge 1 preserves untouched edge 0 Bézier; extending directly on Bézier end returns error
+  const openWithBez: Extract<SketchShape, { kind: 'polygon' }> = {
+    kind: 'polygon',
+    points: [[0, 0], [10, 0], [20, 0]],
+    closed: false,
+    bulges: [0, 0, 0],
+    beziers: [{ cp1: [3, 6], cp2: [7, 6] }, null, null],
+  };
+  const wall: SketchShape = { kind: 'polygon', points: [[30, -5], [30, 5]], closed: false };
+  const ext = extendAt([openWithBez, wall], [18, 0], 1);
+  assert.ok('shapes' in ext);
+  const extPoly = ext.shapes[0];
+  assert.equal(extPoly.kind, 'polygon');
+  if (extPoly.kind === 'polygon') {
+    assert.deepEqual(extPoly.points[2], [30, 0]);
+    assert.deepEqual(extPoly.beziers?.[0], { cp1: [3, 6], cp2: [7, 6] });
+  }
+  const extOnBez = extendAt([openWithBez, wall], [2, 3], 3);
+  assert.ok('error' in extOnBez, 'extending directly on a cubic Bézier end should return an error');
 });

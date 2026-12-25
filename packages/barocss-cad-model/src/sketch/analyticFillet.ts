@@ -414,6 +414,9 @@ export function applyAnalyticCornerFillet(
 
   const prevIdx = (vertexIndex - 1 + n) % n;
   const nextIdx = (vertexIndex + 1) % n;
+  if (poly.beziers?.[prevIdx] || poly.beziers?.[vertexIndex]) {
+    return { ok: false, reason: 'Analytic corner fillet does not support corners adjacent to a cubic Bézier edge.' };
+  }
   const prevBulge = poly.bulges?.[prevIdx] ?? 0;
   const nextBulge = poly.bulges?.[vertexIndex] ?? 0;
   const prev = poly.points[prevIdx] as P2;
@@ -445,13 +448,20 @@ export function applyAnalyticCornerFillet(
   const nextPoints: [number, number][] = [];
   const nextBulges: number[] = [];
   const origBulges = poly.bulges ?? poly.points.map(() => 0);
+  const hasBeziers = !!poly.beziers?.some(Boolean);
+  const nextBeziers: ({ readonly cp1: [number, number]; readonly cp2: [number, number] } | null)[] | undefined = hasBeziers ? [] : undefined;
   for (let i = 0; i < n; i++) {
     if (i === vertexIndex) {
       nextPoints.push([sol.pIn[0], sol.pIn[1]], [sol.pOut[0], sol.pOut[1]]);
       nextBulges.push(sol.filletBulge, sol.remBulge2);
+      nextBeziers?.push(null, null);
     } else {
       nextPoints.push([poly.points[i][0], poly.points[i][1]]);
       nextBulges.push(i === prevIdx ? sol.remBulge1 : (origBulges[i] ?? 0));
+      if (nextBeziers) {
+        const bz = poly.beziers?.[i];
+        nextBeziers.push(bz ? { cp1: [bz.cp1[0], bz.cp1[1]], cp2: [bz.cp2[0], bz.cp2[1]] } : null);
+      }
     }
   }
 
@@ -459,7 +469,7 @@ export function applyAnalyticCornerFillet(
     ...poly,
     points: nextPoints,
     bulges: nextBulges,
-    beziers: undefined,
+    beziers: nextBeziers,
     lengths: undefined,
     radii: undefined,
     expressions: undefined,

@@ -15,6 +15,7 @@ import {
   directResizeCylinder,
   resolveEntityProvenance,
 } from '../src/engine/directManipulation';
+import { resolveDirectEditInverse } from '../src/engine/inverseEditResolver';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { partSnapshot } from '../src/engine/part';
 import {
@@ -389,4 +390,101 @@ test('rail-revolve and worm-wheel interactive commands build, evaluate, and expo
   assert.ok(wwEv.bodies.length === 1 && (wwEv.bodies[0].volume ?? 0) > 0);
   const wwFields = editFields(wwDoc.nodes, wwDoc.nodes.length - 1, wwDoc.parameters);
   assert.ok(wwFields.some(f => f.key === 'z' && f.label === 'Teeth'));
+});
+
+test('#5365 direct-move-edge wedge (28416 mm³), split-line half-face offset (+5/-5 mm -> 27000/21000 mm³), and compound chamfer+hole delete-face', () => {
+  // 1) Move Edge on 40x30x20 box top-front edge with [0, -3.54, 5] -> wedge 28,416 mm³ (NOT 33,540 mm³)
+  const box40 = rectanglePart(40, 30, 20);
+  const boxEv = evaluateDoc(box40, 1);
+  assert.equal(boxEv.ok, true);
+  assert.ok(Math.abs(boxEv.bodies[0].volume! - 24000) < 1e-4);
+
+  const edgeIdx = boxEv.bodies[0].mesh.edges.findIndex(e =>
+    Math.abs(0.5 * (e.a[1] + e.b[1])) < 1e-3 && Math.abs(0.5 * (e.a[2] + e.b[2]) - 20) < 1e-3,
+  );
+  assert.ok(edgeIdx >= 0, 'top-front edge must exist');
+  const moveCmd = commandById('direct-move-edge')!;
+  const moveCtx = {
+    doc: box40,
+    bodies: boxEv.bodies,
+    selection: { bodies: [], faces: [], edges: [{ body: 0, edge: edgeIdx }] },
+  } as never;
+  const wedgeDoc = moveCmd.build!(moveCtx, { mode: 'translate', dx: 0, dy: -3.54, dz: 5, propagation: 'none', autoReblend: 'no' });
+  const wedgeEv = evaluateDoc(wedgeDoc, 1);
+  assert.equal(wedgeEv.ok, true, `wedge eval failed: ${JSON.stringify(wedgeEv.error)}`);
+  assert.ok(Math.abs(wedgeEv.bodies[0].volume! - 28416) < 1e-3, `expected 28416, got ${wedgeEv.bodies[0].volume}`);
+  const wedgeSnap = partSnapshot(wedgeDoc);
+  assert.equal(checkBrep(wedgeSnap.outputs[0].brep, { strict: true }).valid, true);
+
+  // 2) Split Line (X=20) on 40x30x20 box top face -> two 600 mm² faces;
+  //    resolveDirectEditInverse must NOT offer +0 extrude.height; offsetFaceCommand steps ONLY the selected half!
+  const splitDoc = withNode(box40, {
+    kind: 'split-line',
+    parent: { node: 1, side: 'solid' },
+    faces: ['n1.top'],
+    mode: 'intersection',
+    planeAxis: 'x',
+    planeOffset: 20,
+  });
+  const splitEv = evaluateDoc(splitDoc, 1);
+  assert.equal(splitEv.ok, true, `split-line eval failed: ${JSON.stringify(splitEv.error)}`);
+  const topHalves = splitEv.bodies[0].mesh.faces.filter(f => f.kind === 'plane' && f.normal[2] > 0.9);
+  assert.equal(topHalves.length, 2, `expected 2 split top halves, got ${splitEv.bodies[0].mesh.faces.map(f => `${f.name}(nz=${f.normal[2].toFixed(2)})`).join(', ')}`);
+  const leftHalf = topHalves.find(f => f.centroid[0] < 20)!;
+  assert.ok(leftHalf && Math.abs(leftHalf.area - 600) < 1e-2, `expected 600 mm², got ${leftHalf?.area}`);
+
+  // Inverse edit resolver must NOT mutate upstream extrude.height (+0) on a split-line half-face
+  const inv = resolveDirectEditInverse(splitDoc, { face: leftHalf.name, body: { node: 2, side: 'solid' } }, 5);
+  assert.notEqual(inv.tier, 'EXACT_PARAMETRIC_INVERSE', 'split-line half-face must not resolve to +0 extrude.height');
+
+  // Offset face +5 mm -> stepped top 24,000 + 600*5 = 27,000 mm³
+  const offsetCmd = commandById('offset-face')!;
+  const offsetCtx = {
+    doc: splitDoc,
+    bodies: splitEv.bodies,
+    selection: { bodies: [], edges: [], faces: [{ body: 0, face: leftHalf.index }] },
+  } as never;
+  assert.equal(offsetCmd.available(offsetCtx).ok, true, `offset-face must be available: ${JSON.stringify(offsetCmd.available(offsetCtx))}`);
+  const steppedUpDoc = offsetCmd.build!(offsetCtx, { d: 5 });
+  const steppedUpEv = evaluateDoc(steppedUpDoc, 1);
+  assert.equal(steppedUpEv.ok, true, `stepped +5 eval failed: ${JSON.stringify(steppedUpEv.error)}`);
+  assert.ok(Math.abs(steppedUpEv.bodies[0].volume! - 27000) < 1e-2, `expected 27000, got ${steppedUpEv.bodies[0].volume}`);
+  assert.equal(checkBrep(partSnapshot(steppedUpDoc).outputs[0].brep, { strict: true }).valid, true);
+
+  // Offset face -5 mm -> recessed step 24,000 - 600*5 = 21,000 mm³
+  const steppedDnDoc = offsetCmd.build!(offsetCtx, { d: -5 });
+  const steppedDnEv = evaluateDoc(steppedDnDoc, 1);
+  assert.equal(steppedDnEv.ok, true, `stepped -5 eval failed: ${JSON.stringify(steppedDnEv.error)}`);
+  assert.ok(Math.abs(steppedDnEv.bodies[0].volume! - 21000) < 1e-2, `expected 21000, got ${steppedDnEv.bodies[0].volume}`);
+  assert.equal(checkBrep(partSnapshot(steppedDnDoc).outputs[0].brep, { strict: true }).valid, true);
+
+  // 3) Compound solid: Box 40x30x20 + Chamfer 4mm + Through-Hole Ø8 -> Delete Face heals BOTH chamfer and hole!
+  let compDoc = withNode(box40, { kind: 'chamfer', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], distance: 4 });
+  compDoc = withNode(compDoc, { kind: 'hole', parent: { node: 2, side: 'solid' }, center: [20, 15], radius: 4, face: 'n1.top' });
+  const compEv = evaluateDoc(compDoc, 1);
+  assert.equal(compEv.ok, true, `compound eval failed: ${JSON.stringify(compEv.error)}`);
+  const deleteCmd = commandById('delete-face')!;
+
+  // (a) Delete chamfer face -> volume = 24000 - pi*16*20
+  const chamferFaceIdx = compEv.bodies[0].mesh.faces.findIndex(f => f.name.startsWith('n2.'));
+  assert.ok(chamferFaceIdx >= 0, 'chamfer face must exist on compound solid');
+  const chCtx = { doc: compDoc, bodies: compEv.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: chamferFaceIdx }] } } as never;
+  assert.equal(deleteCmd.available(chCtx).ok, true, 'delete-face must be available on compound chamfer face');
+  const healedChDoc = deleteCmd.build!(chCtx, {});
+  const healedChEv = evaluateDoc(healedChDoc, 1);
+  assert.equal(healedChEv.ok, true, `healed chamfer eval failed: ${JSON.stringify(healedChEv.error)}`);
+  const expNoChamfer = 24000 - Math.PI * 16 * 20;
+  assert.ok(Math.abs(healedChEv.bodies[0].volume! - expNoChamfer) < 1e-2, `expected ${expNoChamfer}, got ${healedChEv.bodies[0].volume}`);
+  assert.equal(checkBrep(partSnapshot(healedChDoc).outputs[0].brep, { strict: true }).valid, true);
+
+  // (b) Delete through-hole inner wall (even single seam-split half) -> volume = 24000 - 0.5*4*4*40 = 23680
+  const holeFaceIdx = compEv.bodies[0].mesh.faces.findIndex(f => f.kind === 'curved' && (f.name.startsWith('n3.') || f.nativeFaces?.some(m => m.name.startsWith('n3.'))));
+  assert.ok(holeFaceIdx >= 0, 'hole wall face must exist on compound solid');
+  const hlCtx = { doc: compDoc, bodies: compEv.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: holeFaceIdx }] } } as never;
+  assert.equal(deleteCmd.available(hlCtx).ok, true, 'delete-face must be available on compound hole wall');
+  const healedHlDoc = deleteCmd.build!(hlCtx, {});
+  const healedHlEv = evaluateDoc(healedHlDoc, 1);
+  assert.equal(healedHlEv.ok, true, `healed hole eval failed: ${JSON.stringify(healedHlEv.error)}`);
+  assert.ok(Math.abs(healedHlEv.bodies[0].volume! - 23680) < 1e-2, `expected 23680, got ${healedHlEv.bodies[0].volume}`);
+  assert.equal(checkBrep(partSnapshot(healedHlDoc).outputs[0].brep, { strict: true }).valid, true);
 });

@@ -33,10 +33,11 @@ function inspect(source: Polygon, bevel: number): Chamfer | undefined {
   const n = source.points.length;
   if (!source.closed || source.pending || source.construction || n < 4 || !Number.isInteger(bevel) || bevel < 0 || bevel >= n
     || source.spline || source.ellipse || source.points.some(p => !finitePoint(p))
-    || (source.bulges && (source.bulges.length !== n || source.bulges.some(b => !Number.isFinite(b))))) return;
+    || (source.bulges && (source.bulges.length !== n || source.bulges.some(b => !Number.isFinite(b))))
+    || (source.beziers && source.beziers.length !== n)) return;
   if (source.ids && (source.ids.length !== n || new Set(source.ids.filter(Boolean)).size !== source.ids.filter(Boolean).length)) return;
   const prev = (bevel - 1 + n) % n, next = (bevel + 1) % n;
-  if ([prev, bevel, next].some(i => source.bulges?.[i])) return;
+  if ([prev, bevel, next].some(i => source.bulges?.[i] || source.beziers?.[i])) return;
   const length = source.lengths?.[bevel];
   if (!Number.isFinite(length) || !(length! > tolerance * Math.SQRT2)) return;
   // The saved recipe has one joint-angle lock. An ordinary diagonal or an unlocked
