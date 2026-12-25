@@ -8,7 +8,7 @@
  * if an upstream `dist/` has not been built yet.
  *
  * Usage (from a package directory):
- *   node ../../scripts/build-workspace-tsc.mjs [--tsconfig tsconfig.json] [--clean-dist]
+ *   node ../../scripts/build-workspace-tsc.mjs [--tsconfig tsconfig.json] [--clean-dist] [--tsc|--tsgo]
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,6 +21,21 @@ const require = createRequire(join(REPO_ROOT, 'package.json'));
 const TSC_BIN = require.resolve('typescript/bin/tsc');
 const ts = require('typescript');
 
+function resolveTsgoBin() {
+  try {
+    const pkgPath = require.resolve('@typescript/native-preview/package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    const relBin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.tsgo;
+    if (typeof relBin !== 'string') return null;
+    const binPath = resolve(dirname(pkgPath), relBin);
+    return existsSync(binPath) ? binPath : null;
+  } catch {
+    return null;
+  }
+}
+
+const TSGO_BIN = resolveTsgoBin();
+
 const toPosix = p => (sep === '/' ? p : p.split(sep).join('/'));
 
 function relativePosix(fromDir, toPath) {
@@ -31,6 +46,7 @@ function relativePosix(fromDir, toPath) {
 function parseArgs(argv) {
   let tsconfig = 'tsconfig.json';
   let cleanDist = false;
+  let compiler = (process.env.BAROCSS_TYPECHECK_BIN ?? '').trim().toLowerCase() || 'tsgo';
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--tsconfig' && i + 1 < argv.length) {
@@ -39,11 +55,21 @@ function parseArgs(argv) {
       tsconfig = arg.slice('--tsconfig='.length);
     } else if (arg === '--clean-dist') {
       cleanDist = true;
+    } else if (arg === '--tsc') {
+      compiler = 'tsc';
+    } else if (arg === '--tsgo') {
+      compiler = 'tsgo';
     } else {
       throw new Error(`build-workspace-tsc: unknown argument "${arg}"`);
     }
   }
-  return { tsconfig, cleanDist };
+  if (compiler !== 'tsgo' && compiler !== 'tsc') {
+    throw new Error(`build-workspace-tsc: unsupported compiler "${compiler}" (expected "tsgo" or "tsc")`);
+  }
+  if (compiler === 'tsgo' && !TSGO_BIN) {
+    compiler = 'tsc';
+  }
+  return { tsconfig, cleanDist, compiler };
 }
 
 function readTsConfigMerged(filePath) {
@@ -136,7 +162,7 @@ function buildDistDeclarationPaths(pkgEntry, baseDir) {
 }
 
 function main() {
-  const { tsconfig, cleanDist } = parseArgs(process.argv.slice(2));
+  const { tsconfig, cleanDist, compiler } = parseArgs(process.argv.slice(2));
   const pkgRoot = process.cwd();
   const manifest = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'));
   const workspacePackages = discoverWorkspacePackages();
@@ -168,12 +194,14 @@ function main() {
 
   const hasHeapLimit = /--max-old-space-size(?:=|\s)/.test(process.env.NODE_OPTIONS ?? '')
     || process.execArgv.some(arg => arg.startsWith('--max-old-space-size'));
-  const tscArgs = hasHeapLimit
-    ? [TSC_BIN, '-p', tempConfig]
-    : ['--max-old-space-size=4096', TSC_BIN, '-p', tempConfig];
+  const compilerArgs = compiler === 'tsgo'
+    ? [TSGO_BIN, '-p', tempConfig]
+    : (hasHeapLimit
+      ? [TSC_BIN, '-p', tempConfig]
+      : ['--max-old-space-size=4096', TSC_BIN, '-p', tempConfig]);
 
   try {
-    const result = spawnSync(process.execPath, tscArgs, {
+    const result = spawnSync(process.execPath, compilerArgs, {
       cwd: pkgRoot,
       stdio: 'inherit',
     });

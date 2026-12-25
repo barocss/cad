@@ -1733,7 +1733,7 @@ export async function executeWasmPlugin(
   }
 
   return Object.freeze({
-    ok: true,
+    ok: true as const,
     pluginId: record.pluginId,
     entryId: entrySpec.id,
     exitCode,

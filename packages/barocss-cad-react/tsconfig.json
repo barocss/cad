@@ -13,7 +13,6 @@
     "incremental": true,
     "tsBuildInfoFile": "../../.tsbuild/standalone/barocss-cad-react.tsbuildinfo",
     "skipLibCheck": true,
-    "baseUrl": ".",
     "paths": {
       "@barocss/cad": [
         "../barocss-cad/src/index.ts"
