@@ -13,6 +13,7 @@ import { copySketchEntities, pasteSketchEntities } from '../src/sketch/clipboard
 import { chamferCorner, roundCorner } from '../src/sketch/corner';
 import { applyCornerSmoothingG2 } from '../src/sketch/cornerSmoothingG2';
 import { ellipseShape } from '../src/sketch/ellipse';
+import { extendToNext, previewExtendToNext } from '../src/sketch/extend';
 import { shapeNode } from '../src/sketch/loops';
 import { mirrorSketchShapes } from '../src/sketch/mirror';
 import { offsetShape, offsetShapes } from '../src/sketch/offset';
@@ -794,4 +795,50 @@ test('Regression #5379: mirrorSketchShapes preserves Polygon.rules and reflects 
   assert.equal(mirroredO.hv, undefined);
   assert.equal(mirroredO.rules?.some(r => r.kind === 'dx' || r.kind === 'dy'), false);
   assert.equal(mirroredO.rules?.length, 7);
+});
+
+test('Regression #5407: extendToNext refuses extending a cubic Bézier end directly and preserves Polygon.beziers on adjacent edges', () => {
+  // 1. Direct repro C1-03-re: single-segment open cubic Bézier must be refused, never flattened to a chord.
+  const bezOnly: Polygon = {
+    kind: 'polygon',
+    points: [[0, 5], [10, 5]],
+    closed: false,
+    beziers: [{ cp1: [3, 9], cp2: [7, 9] }],
+  };
+  const wall: Polygon = { kind: 'polygon', points: [[25, 0], [25, 20]], closed: false };
+  const refused = extendToNext([bezOnly, wall], { shapeIndex: 0, end: 'end', tolerance: 2 });
+  assert.ok('error' in refused, 'extending a cubic Bézier segment directly must return an error');
+  assert.match(refused.error, /Bézier/i);
+  assert.equal(previewExtendToNext([bezOnly, wall], 0, 'end', 2), null);
+
+  // 2. Multi-segment open polygon: segment 0 is cubic Bézier, segment 1 is straight line.
+  // Extending the straight end must extend to wall AND preserve beziers[0] verbatim.
+  const mixed: Polygon = {
+    kind: 'polygon',
+    points: [[0, 5], [10, 5], [15, 5]],
+    bulges: [0, 0, 0],
+    beziers: [{ cp1: [3, 9], cp2: [7, 9] }, null, null],
+    closed: false,
+  };
+  const extended = extendToNext([mixed, wall], { shapeIndex: 0, end: 'end', tolerance: 2 });
+  assert.ok(!('error' in extended), `expected straight end extension to succeed: ${'error' in extended ? extended.error : ''}`);
+  assert.deepEqual(extended.extendedEnds, ['end']);
+  const outPoly = extended.shapes[0] as Polygon;
+  assert.equal(outPoly.kind, 'polygon');
+  assert.deepEqual(outPoly.points[2], [25, 5]);
+  assert.deepEqual(outPoly.beziers?.[0], { cp1: [3, 9], cp2: [7, 9] });
+  assertAllCoordsFinite(outPoly, 'extendToNext mixed bezier+line');
+
+  // 3. end: 'both' on mixed polygon extends the straight end while skipping the Bézier start and preserving beziers[0].
+  const bothRes = extendToNext([mixed, wall], { shapeIndex: 0, end: 'both', tolerance: 2 });
+  assert.ok(!('error' in bothRes));
+  assert.deepEqual(bothRes.extendedEnds, ['end']);
+  assert.deepEqual((bothRes.shapes[0] as Polygon).beziers?.[0], { cp1: [3, 9], cp2: [7, 9] });
+
+  // 4. Coincident endpoint with another straight shape at lower index must still refuse Bézier end on shapeIndex=1.
+  const sharedWall: Polygon = { kind: 'polygon', points: [[0, 5], [0, 20]], closed: false };
+  const topWall: Polygon = { kind: 'polygon', points: [[-5, 25], [25, 25]], closed: false };
+  const refusedCoincident = extendToNext([sharedWall, bezOnly, topWall], { shapeIndex: 1, end: 'start', tolerance: 2 });
+  assert.ok('error' in refusedCoincident, 'coincident endpoint on another shape must not bypass Bézier refusal');
+  assert.match(refusedCoincident.error, /Bézier/i);
 });
