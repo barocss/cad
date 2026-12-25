@@ -110,6 +110,17 @@ export interface FeaFixedConstraint {
   readonly fixZ?: boolean;
 }
 
+export interface FeaCylindricalPinConstraint {
+  /** Node indices lying on the cylindrical bore/pin wall. */
+  readonly nodeIndices: readonly number[];
+  /** Point on the cylinder axis in mm. */
+  readonly axisOriginMM: FeaVec3;
+  /** Cylinder axis direction vector (normalized internally; must be non-zero finite). */
+  readonly axisDirection: FeaVec3;
+  /** Lock translation along the cylinder axis (default: true). Set false for an axially sliding journal pin. */
+  readonly fixAxial?: boolean;
+}
+
 export interface FeaNodalLoad {
   readonly nodeIndex: number;
   /** Force vector [Fx, Fy, Fz] in Newtons (N). */
@@ -120,6 +131,12 @@ export interface FeaSolveInput {
   readonly mesh: FeaMesh3D;
   readonly material: FeaMaterialId | FeaMaterialSpec;
   readonly constraints: readonly FeaFixedConstraint[];
+  /**
+   * Optional cylindrical pin constraints locking radial (and optionally axial) translation in each
+   * node's local cylindrical frame `(r, theta, a)` while leaving circumferential rotation (`u_theta`)
+   * about the pin axis completely free (#5459).
+   */
+  readonly pinConstraints?: readonly FeaCylindricalPinConstraint[];
   readonly loads?: readonly FeaNodalLoad[];
   /** Optional gravity acceleration vector in m/s^2 (e.g. [0, 0, -9.80665]). */
   readonly gravityMPerS2?: FeaVec3;
@@ -127,13 +144,27 @@ export interface FeaSolveInput {
   readonly tolerance?: number;
   /** Maximum PCG iterations (default: 4000). */
   readonly maxIterations?: number;
-  /** Hex8 integration formulation: 'standard' (full 2x2x2 Gauss) or 'sri' (Selective Reduced Integration, locking-free bending). */
-  readonly formulation?: 'standard' | 'sri';
+  /**
+   * Hex8 integration formulation:
+   * - `'standard'`: full 2x2x2 Gauss (default)
+   * - `'sri'`: Selective Reduced Integration (locking-free shear)
+   * - `'incompatible'`: Taylor-Beresford-Wilson Incompatible Modes (C3D8I / H8-I9) — eliminates both
+   *   shear locking and Poisson thickness locking in thin-wall bending (#5459).
+   */
+  readonly formulation?: 'standard' | 'sri' | 'incompatible';
+  /**
+   * Hex8 stress recovery mode:
+   * - `'gauss'`: evaluate stresses at the 8 Gauss points `(+/- 1/sqrt(3))^3`
+   * - `'extrapolated'`: Hinton-Campbell trilinear extrapolation from the 8 Gauss points to the
+   *   8 element corner nodes `(+/- 1)^3`, recovering outer-fiber surface bending stress (#5459).
+   * Defaults to `'extrapolated'` for `formulation: 'incompatible'` and `'gauss'` otherwise.
+   */
+  readonly stressRecovery?: 'gauss' | 'extrapolated';
 }
 
 export interface FeaElementStress {
   readonly elementIndex: number;
-  /** [sxx, syy, szz, txy, tyz, tzx] in MPa at element center. */
+  /** [sxx, syy, szz, txy, tyz, tzx] in MPa at element peak stress point. */
   readonly stressMPa: readonly [number, number, number, number, number, number];
   readonly vonMisesMPa: number;
   readonly safetyFactor: number;
@@ -145,6 +176,8 @@ export interface FeaSolveResult {
   readonly iterations: number;
   readonly relativeResidual: number;
   readonly dofCount: number;
+  /** Total scalar degrees of freedom constrained across Cartesian and cylindrical pin supports. */
+  readonly constrainedDofCount: number;
   /** Flat nodal displacements [ux, uy, uz, ...] in mm. */
   readonly displacementsMM: Float64Array;
   /** Nodal displacement magnitude sqrt(ux^2+uy^2+uz^2) in mm. */
@@ -385,12 +418,24 @@ const HEX8_GAUSS: readonly (readonly [number, number, number])[] = [
   [-GP, -GP,  GP], [ GP, -GP,  GP], [ GP,  GP,  GP], [-GP,  GP,  GP],
 ];
 
-function hex8ShapeDersAt(
+// Hinton-Campbell exact trilinear extrapolation matrix from 8 Gauss points (+/-1/sqrt(3))^3
+// to the 8 Hex8 corner nodes (+/-1)^3 (reproduces any linear bending stress field exactly at outer faces).
+const SQRT3 = Math.sqrt(3);
+const HEX8_GAUSS_TO_NODE: readonly (readonly number[])[] = Array.from({ length: 8 }, (_, c) =>
+  Array.from({ length: 8 }, (_, g) =>
+    0.125
+    * (1 + SQRT3 * HEX8_XI[c] * HEX8_XI[g])
+    * (1 + SQRT3 * HEX8_ETA[c] * HEX8_ETA[g])
+    * (1 + SQRT3 * HEX8_ZET[c] * HEX8_ZET[g]),
+  ),
+);
+
+function hex8JacobianAt(
   xi: number,
   eta: number,
   zet: number,
   coords: Float64Array,
-): { dNdx: Float64Array; dNdy: Float64Array; dNdz: Float64Array; detJ: number } {
+): { inv: number[]; det: number; dNdXi: Float64Array; dNdEta: Float64Array; dNdZet: Float64Array } {
   const dNdXi = new Float64Array(8);
   const dNdEta = new Float64Array(8);
   const dNdZet = new Float64Array(8);
@@ -408,6 +453,16 @@ function hex8ShapeDersAt(
     J[6] += dNdZet[i] * x; J[7] += dNdZet[i] * y; J[8] += dNdZet[i] * z;
   }
   const { inv, det } = inv3x3(J);
+  return { inv, det, dNdXi, dNdEta, dNdZet };
+}
+
+function hex8ShapeDersAt(
+  xi: number,
+  eta: number,
+  zet: number,
+  coords: Float64Array,
+): { dNdx: Float64Array; dNdy: Float64Array; dNdz: Float64Array; detJ: number } {
+  const { inv, det, dNdXi, dNdEta, dNdZet } = hex8JacobianAt(xi, eta, zet, coords);
   const dNdx = new Float64Array(8);
   const dNdy = new Float64Array(8);
   const dNdz = new Float64Array(8);
@@ -417,6 +472,163 @@ function hex8ShapeDersAt(
     dNdz[i] = inv[6] * dNdXi[i] + inv[7] * dNdEta[i] + inv[8] * dNdZet[i];
   }
   return { dNdx, dNdy, dNdz, detJ: det };
+}
+
+function solveDense9x24(AIn: Float64Array, BIn: Float64Array): Float64Array {
+  // Gauss-Jordan with partial pivoting for 9x9 SPD Kaa * G = Kua^T (9 x 24).
+  const n = 9;
+  const m = 24;
+  const A = new Float64Array(AIn);
+  const X = new Float64Array(BIn);
+  for (let col = 0; col < n; col++) {
+    let pivRow = col;
+    let pivAbs = Math.abs(A[col * n + col]);
+    for (let r = col + 1; r < n; r++) {
+      const v = Math.abs(A[r * n + col]);
+      if (v > pivAbs) {
+        pivAbs = v;
+        pivRow = r;
+      }
+    }
+    if (!(pivAbs > 1e-18)) {
+      throw new RangeError('FEA incompatible-mode internal stiffness matrix Kaa is singular');
+    }
+    if (pivRow !== col) {
+      for (let j = col; j < n; j++) {
+        const tmp = A[col * n + j];
+        A[col * n + j] = A[pivRow * n + j];
+        A[pivRow * n + j] = tmp;
+      }
+      for (let j = 0; j < m; j++) {
+        const tmp = X[col * m + j];
+        X[col * m + j] = X[pivRow * m + j];
+        X[pivRow * m + j] = tmp;
+      }
+    }
+    const invPiv = 1 / A[col * n + col];
+    for (let j = col; j < n; j++) A[col * n + j] *= invPiv;
+    for (let j = 0; j < m; j++) X[col * m + j] *= invPiv;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const f = A[r * n + col];
+      if (f === 0) continue;
+      for (let j = col; j < n; j++) A[r * n + j] -= f * A[col * n + j];
+      for (let j = 0; j < m; j++) X[r * m + j] -= f * X[col * m + j];
+    }
+  }
+  return X;
+}
+
+function buildHex8IncompatibleB(
+  xi: number,
+  eta: number,
+  zet: number,
+  invJ0: readonly number[],
+  detRatio: number,
+): Float64Array {
+  // 3 incompatible quadratic bubble modes M_1=1-xi^2, M_2=1-eta^2, M_3=1-zet^2
+  // mapped through center Jacobian J0 with detJ0/detJg scaling (Taylor-Beresford-Wilson C3D8I)
+  // so int_Ve B_a dV = 0 identically (exact 3D constant-strain patch test).
+  const Ba = new Float64Array(6 * 9);
+  const dM = [-2 * xi, -2 * eta, -2 * zet];
+  for (let m = 0; m < 3; m++) {
+    const dm = dM[m] * detRatio;
+    const gx = invJ0[m] * dm;
+    const gy = invJ0[3 + m] * dm;
+    const gz = invJ0[6 + m] * dm;
+    const c = m * 3;
+    Ba[0 * 9 + c] = gx;
+    Ba[1 * 9 + c + 1] = gy;
+    Ba[2 * 9 + c + 2] = gz;
+    Ba[3 * 9 + c] = gy;     Ba[3 * 9 + c + 1] = gx;
+    Ba[4 * 9 + c + 1] = gz; Ba[4 * 9 + c + 2] = gy;
+    Ba[5 * 9 + c] = gz;     Ba[5 * 9 + c + 2] = gx;
+  }
+  return Ba;
+}
+
+function buildHex8IncompatibleStiffness(
+  coords: Float64Array,
+  D: Float64Array,
+): { Ke: Float64Array; volume: number; incompatibleG: Float64Array } {
+  const Kuu = new Float64Array(24 * 24);
+  const Kua = new Float64Array(24 * 9);
+  const Kaa = new Float64Array(9 * 9);
+  const { inv: invJ0, det: detJ0 } = hex8JacobianAt(0, 0, 0, coords);
+  let volume = 0;
+
+  for (let g = 0; g < 8; g++) {
+    const [xi, eta, zet] = HEX8_GAUSS[g];
+    const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
+    volume += detJ;
+    const Bu = new Float64Array(6 * 24);
+    for (let i = 0; i < 8; i++) {
+      const c = i * 3;
+      const gx = dNdx[i], gy = dNdy[i], gz = dNdz[i];
+      Bu[0 * 24 + c] = gx;
+      Bu[1 * 24 + c + 1] = gy;
+      Bu[2 * 24 + c + 2] = gz;
+      Bu[3 * 24 + c] = gy;     Bu[3 * 24 + c + 1] = gx;
+      Bu[4 * 24 + c + 1] = gz; Bu[4 * 24 + c + 2] = gy;
+      Bu[5 * 24 + c] = gz;     Bu[5 * 24 + c + 2] = gx;
+    }
+    const Ba = buildHex8IncompatibleB(xi, eta, zet, invJ0, detJ0 / detJ);
+
+    const DBu = new Float64Array(6 * 24);
+    const DBa = new Float64Array(6 * 9);
+    for (let r = 0; r < 6; r++) {
+      const rOff = r * 6;
+      for (let k = 0; k < 6; k++) {
+        const drk = D[rOff + k];
+        if (drk === 0) continue;
+        for (let c = 0; c < 24; c++) DBu[r * 24 + c] += drk * Bu[k * 24 + c];
+        for (let c = 0; c < 9; c++) DBa[r * 9 + c] += drk * Ba[k * 9 + c];
+      }
+    }
+    for (let i = 0; i < 24; i++) {
+      const rOff = i * 24;
+      for (let j = i; j < 24; j++) {
+        let s = 0;
+        for (let r = 0; r < 6; r++) s += Bu[r * 24 + i] * DBu[r * 24 + j];
+        const v = detJ * s;
+        Kuu[rOff + j] += v;
+        if (j !== i) Kuu[j * 24 + i] += v;
+      }
+      for (let j = 0; j < 9; j++) {
+        let s = 0;
+        for (let r = 0; r < 6; r++) s += Bu[r * 24 + i] * DBa[r * 9 + j];
+        Kua[i * 9 + j] += detJ * s;
+      }
+    }
+    for (let i = 0; i < 9; i++) {
+      for (let j = i; j < 9; j++) {
+        let s = 0;
+        for (let r = 0; r < 6; r++) s += Ba[r * 9 + i] * DBa[r * 9 + j];
+        const v = detJ * s;
+        Kaa[i * 9 + j] += v;
+        if (j !== i) Kaa[j * 9 + i] += v;
+      }
+    }
+  }
+
+  // Kua^T (9 x 24)
+  const Kau = new Float64Array(9 * 24);
+  for (let i = 0; i < 24; i++) {
+    for (let j = 0; j < 9; j++) Kau[j * 24 + i] = Kua[i * 9 + j];
+  }
+  const incompatibleG = solveDense9x24(Kaa, Kau);
+  // Static condensation: Ke = Kuu - Kua * G
+  const Ke = new Float64Array(24 * 24);
+  for (let i = 0; i < 24; i++) {
+    for (let j = i; j < 24; j++) {
+      let s = 0;
+      for (let k = 0; k < 9; k++) s += Kua[i * 9 + k] * incompatibleG[k * 24 + j];
+      const v = Kuu[i * 24 + j] - s;
+      Ke[i * 24 + j] = v;
+      Ke[j * 24 + i] = v;
+    }
+  }
+  return { Ke, volume, incompatibleG };
 }
 
 function accumulateBtDB(
@@ -531,8 +743,11 @@ function hex8LocalSriConstitutive(coords: Float64Array, D: Float64Array): {
 function buildHex8Stiffness(
   coords: Float64Array,
   D: Float64Array,
-  formulation: 'standard' | 'sri' = 'standard',
-): { Ke: Float64Array; volume: number } {
+  formulation: 'standard' | 'sri' | 'incompatible' = 'standard',
+): { Ke: Float64Array; volume: number; incompatibleG?: Float64Array } {
+  if (formulation === 'incompatible') {
+    return buildHex8IncompatibleStiffness(coords, D);
+  }
   const Ke = new Float64Array(24 * 24);
   let volume = 0;
   if (formulation === 'sri') {
@@ -626,7 +841,39 @@ function buildTet4Stiffness(coords: Float64Array, D: Float64Array): {
   return { Ke, volume, dNdx, dNdy, dNdz };
 }
 
-function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): Uint8Array {
+interface FeaObliqueNodeProjector {
+  readonly nodeIndex: number;
+  /** Symmetric idempotent 3x3 projector P onto the node's free subspace (length 9, row-major). */
+  readonly proj: readonly [number, number, number, number, number, number, number, number, number];
+  /** Number of scalar DOFs constrained at this node (1 or 2). */
+  readonly constrainedCount: number;
+}
+
+interface StructuralBoundaryConstraints {
+  readonly fixedMask: Uint8Array;
+  readonly obliqueNodes: readonly FeaObliqueNodeProjector[];
+  readonly constrainedDofCount: number;
+}
+
+function addOrthonormal3(basis: [number, number, number][], raw: readonly [number, number, number]): void {
+  if (basis.length === 3) return;
+  let vx = raw[0], vy = raw[1], vz = raw[2];
+  for (const q of basis) {
+    const d = q[0] * vx + q[1] * vy + q[2] * vz;
+    vx -= d * q[0];
+    vy -= d * q[1];
+    vz -= d * q[2];
+  }
+  const len = Math.hypot(vx, vy, vz);
+  if (len > 1e-10) {
+    basis.push([vx / len, vy / len, vz / len]);
+  }
+}
+
+function buildStructuralBoundaryConstraints(
+  input: FeaSolveInput,
+  nodesPerElement: number,
+): StructuralBoundaryConstraints {
   const { mesh } = input;
   const n = mesh.nodeCount;
   if (!Number.isInteger(n) || n <= 0 || mesh.nodes.length !== n * 3
@@ -659,6 +906,10 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
   if (!Array.isArray(input.constraints)) {
     throw new RangeError('FEA constraints must be an array of { nodeIndex, fixX?, fixY?, fixZ? } entries');
   }
+  if (input.pinConstraints !== undefined && !Array.isArray(input.pinConstraints)) {
+    throw new RangeError('FEA pinConstraints must be an array of cylindrical pin constraint objects');
+  }
+
   const mask = new Uint8Array(n * 3);
   for (const [i, support] of input.constraints.entries()) {
     if (!support || typeof support !== 'object') {
@@ -670,6 +921,99 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
     if (support.fixY ?? true) mask[g + 1] = 1;
     if (support.fixZ ?? true) mask[g + 2] = 1;
   }
+
+  // Collect cylindrical pin constraint directions per node (radial + optional axial, tangent free).
+  const nodeConstrainedDirs = new Map<number, [number, number, number][]>();
+  for (const [pi, pin] of (input.pinConstraints ?? []).entries()) {
+    if (!pin || typeof pin !== 'object') {
+      throw new RangeError(`FEA pinConstraints[${pi}] must be an object`);
+    }
+    if (!Array.isArray(pin.nodeIndices)) {
+      throw new RangeError(`FEA pinConstraints[${pi}].nodeIndices must be an array of node indices`);
+    }
+    finiteVec(pin.axisOriginMM, `pinConstraints[${pi}].axisOriginMM`);
+    finiteVec(pin.axisDirection, `pinConstraints[${pi}].axisDirection`);
+    const aLen = Math.hypot(pin.axisDirection[0], pin.axisDirection[1], pin.axisDirection[2]);
+    if (!(aLen > 1e-12)) {
+      throw new RangeError(`FEA pinConstraints[${pi}].axisDirection must be non-zero`);
+    }
+    if (pin.fixAxial !== undefined && typeof pin.fixAxial !== 'boolean') {
+      throw new RangeError(`FEA pinConstraints[${pi}].fixAxial must be a boolean`);
+    }
+    const ax = pin.axisDirection[0] / aLen;
+    const ay = pin.axisDirection[1] / aLen;
+    const az = pin.axisDirection[2] / aLen;
+    const fixAxial = pin.fixAxial ?? true;
+
+    for (const [niIdx, nodeIndex] of pin.nodeIndices.entries()) {
+      checkNode(nodeIndex, `pinConstraints[${pi}].nodeIndices[${niIdx}]`);
+      let dirs = nodeConstrainedDirs.get(nodeIndex);
+      if (!dirs) {
+        dirs = [];
+        const g = nodeIndex * 3;
+        if (mask[g]) addOrthonormal3(dirs, [1, 0, 0]);
+        if (mask[g + 1]) addOrthonormal3(dirs, [0, 1, 0]);
+        if (mask[g + 2]) addOrthonormal3(dirs, [0, 0, 1]);
+        nodeConstrainedDirs.set(nodeIndex, dirs);
+      }
+      if (fixAxial) {
+        addOrthonormal3(dirs, [ax, ay, az]);
+      }
+      const rx = mesh.nodes[nodeIndex * 3] - pin.axisOriginMM[0];
+      const ry = mesh.nodes[nodeIndex * 3 + 1] - pin.axisOriginMM[1];
+      const rz = mesh.nodes[nodeIndex * 3 + 2] - pin.axisOriginMM[2];
+      const projA = rx * ax + ry * ay + rz * az;
+      const dx = rx - projA * ax;
+      const dy = ry - projA * ay;
+      const dz = rz - projA * az;
+      const rLen = Math.hypot(dx, dy, dz);
+      if (rLen > 1e-9) {
+        addOrthonormal3(dirs, [dx / rLen, dy / rLen, dz / rLen]);
+      } else {
+        // Node lies directly on the pin axis: lock both transverse directions perpendicular to axis.
+        const ref: [number, number, number] = Math.abs(ax) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const t1x = ay * ref[2] - az * ref[1];
+        const t1y = az * ref[0] - ax * ref[2];
+        const t1z = ax * ref[1] - ay * ref[0];
+        const t1Len = Math.hypot(t1x, t1y, t1z) || 1;
+        const u1x = t1x / t1Len, u1y = t1y / t1Len, u1z = t1z / t1Len;
+        addOrthonormal3(dirs, [u1x, u1y, u1z]);
+        addOrthonormal3(dirs, [ay * u1z - az * u1y, az * u1x - ax * u1z, ax * u1y - ay * u1x]);
+      }
+    }
+  }
+
+  const obliqueNodes: FeaObliqueNodeProjector[] = [];
+  for (const [nodeIndex, dirs] of nodeConstrainedDirs.entries()) {
+    const g = nodeIndex * 3;
+    if (dirs.length === 3) {
+      mask[g] = 1;
+      mask[g + 1] = 1;
+      mask[g + 2] = 1;
+    } else if (dirs.length > 0) {
+      // Clear Cartesian mask so oblique projector owns this node's free subspace P = I - sum q_m q_m^T.
+      mask[g] = 0;
+      mask[g + 1] = 0;
+      mask[g + 2] = 0;
+      const p = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      for (const q of dirs) {
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 3; c++) {
+            p[r * 3 + c] -= q[r] * q[c];
+          }
+        }
+      }
+      obliqueNodes.push({
+        nodeIndex,
+        proj: [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]],
+        constrainedCount: dirs.length,
+      });
+    }
+  }
+
+  let constrainedDofCount = 0;
+  for (let i = 0; i < n * 3; i++) if (mask[i]) constrainedDofCount++;
+  for (const ob of obliqueNodes) constrainedDofCount += ob.constrainedCount;
 
   // A small residual does not rule out rigid translations and rotations.
   // Check their six constraint columns per node-connected mesh component.
@@ -749,6 +1093,19 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
     if (norm > 1e-10) basis.push(row.map(x => x / norm));
   };
   for (let i = 0; i < n; i++) {
+    const dirs = nodeConstrainedDirs.get(i);
+    if (dirs && dirs.length > 0 && dirs.length < 3) {
+      const rep = root(i);
+      const { scale, basis } = components.get(rep)!;
+      const x = (mesh.nodes[3 * i] - mesh.nodes[3 * rep]) / (scale || 1);
+      const y = (mesh.nodes[3 * i + 1] - mesh.nodes[3 * rep + 1]) / (scale || 1);
+      const z = (mesh.nodes[3 * i + 2] - mesh.nodes[3 * rep + 2]) / (scale || 1);
+      // n . (t + ω × r) = n . t + (r × n) . ω = 0
+      for (const [nx, ny, nz] of dirs) {
+        addRow(basis, [nx, ny, nz, y * nz - z * ny, z * nx - x * nz, x * ny - y * nx]);
+      }
+      continue;
+    }
     if (!(mask[3 * i] || mask[3 * i + 1] || mask[3 * i + 2])) continue;
     const rep = root(i);
     const { scale, basis } = components.get(rep)!;
@@ -765,7 +1122,26 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
       throw new RangeError(`FEA rigid-body support is insufficient near node ${rep} (rank ${basis.length}/6)`);
     }
   }
-  return mask;
+  return { fixedMask: mask, obliqueNodes, constrainedDofCount };
+}
+
+function projectVectorInPlace(
+  v: Float64Array,
+  fixedMask: Uint8Array,
+  obliqueNodes: readonly FeaObliqueNodeProjector[],
+): void {
+  for (let i = 0; i < v.length; i++) {
+    if (fixedMask[i]) v[i] = 0;
+  }
+  for (let k = 0; k < obliqueNodes.length; k++) {
+    const ob = obliqueNodes[k];
+    const g = ob.nodeIndex * 3;
+    const p = ob.proj;
+    const vx = v[g], vy = v[g + 1], vz = v[g + 2];
+    v[g]     = p[0] * vx + p[1] * vy + p[2] * vz;
+    v[g + 1] = p[3] * vx + p[4] * vy + p[5] * vz;
+    v[g + 2] = p[6] * vx + p[7] * vy + p[8] * vz;
+  }
 }
 
 export interface PreparedStructuralFeaSystem {
@@ -776,7 +1152,10 @@ export interface PreparedStructuralFeaSystem {
   readonly elemDof: number;
   readonly dofCount: number;
   readonly fixedMask: Uint8Array;
+  readonly obliqueNodes: readonly FeaObliqueNodeProjector[];
+  readonly constrainedDofCount: number;
   readonly elemK: readonly Float64Array[];
+  readonly elemIncompatibleG?: readonly (Float64Array | undefined)[];
   readonly elemVol: Float64Array;
   readonly diag: Float64Array;
   readonly fExt: Float64Array;
@@ -812,7 +1191,7 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
   const nElem = mesh.elementCount;
   const dofCount = nNodes * 3;
   const nodesPerElem: 8 | 4 = mesh.elementKind === 'hex8' ? 8 : 4;
-  const fixedMask = structuralBoundaryMask(input, nodesPerElem);
+  const { fixedMask, obliqueNodes, constrainedDofCount } = buildStructuralBoundaryConstraints(input, nodesPerElem);
   const elemDof = nodesPerElem * 3;
   if (input.tolerance !== undefined) assertPositive(input.tolerance, 'tolerance');
   if (input.maxIterations !== undefined) assertIntegerRange(input.maxIterations, 'maxIterations', 1, MAX_FEA_ITERATIONS);
@@ -821,10 +1200,13 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
 
   const D = isotropicDMatrix(mat.youngsModulusMPa, mat.poissonsRatio);
   const formulation = input.formulation ?? 'standard';
-  const hexKeCache = new Map<string, { Ke: Float64Array; volume: number }>();
+  const hexKeCache = new Map<string, { Ke: Float64Array; volume: number; incompatibleG?: Float64Array }>();
 
   // Precompute compact per-element stiffness matrices Ke & volumes (O(nElem) memory, never global N x N)
   const elemK = new Array<Float64Array>(nElem);
+  const elemIncompatibleG = formulation === 'incompatible' && mesh.elementKind === 'hex8'
+    ? new Array<Float64Array | undefined>(nElem)
+    : undefined;
   const elemVol = new Float64Array(nElem);
   const diag = new Float64Array(dofCount);
   const fExt = new Float64Array(dofCount);
@@ -840,7 +1222,7 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
       coords[i * 3 + 1] = mesh.nodes[ni * 3 + 1];
       coords[i * 3 + 2] = mesh.nodes[ni * 3 + 2];
     }
-    let built: { Ke: Float64Array; volume: number };
+    let built: { Ke: Float64Array; volume: number; incompatibleG?: Float64Array };
     if (mesh.elementKind === 'hex8') {
       const cacheKey = congruentAxisAlignedHexKey(coords);
       const cached = cacheKey ? hexKeCache.get(cacheKey) : undefined;
@@ -854,6 +1236,7 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
       built = buildTet4Stiffness(coords, D);
     }
     elemK[e] = built.Ke;
+    if (elemIncompatibleG) elemIncompatibleG[e] = built.incompatibleG;
     elemVol[e] = built.volume;
     totalVolumeMM3 += built.volume;
 
@@ -901,7 +1284,10 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
     elemDof,
     dofCount,
     fixedMask,
+    obliqueNodes,
+    constrainedDofCount,
     elemK,
+    ...(elemIncompatibleG ? { elemIncompatibleG } : {}),
     elemVol,
     diag,
     fExt,
@@ -918,9 +1304,17 @@ function applyElementByElementK(
   y: Float64Array,
   enforceZeroBC: boolean,
   elemU: Float64Array,
+  xScratch?: Float64Array,
 ): void {
-  const { input: { mesh }, nodesPerElem, elemDof, dofCount, fixedMask, elemK } = system;
+  const { input: { mesh }, nodesPerElem, elemDof, fixedMask, obliqueNodes, elemK } = system;
   const nElem = mesh.elementCount;
+  let xSrc = x;
+  if (enforceZeroBC && obliqueNodes.length > 0) {
+    const buf = xScratch ?? new Float64Array(x.length);
+    buf.set(x);
+    projectVectorInPlace(buf, fixedMask, obliqueNodes);
+    xSrc = buf;
+  }
   y.fill(0);
   for (let e = 0; e < nElem; e++) {
     const eOff = e * nodesPerElem;
@@ -928,9 +1322,9 @@ function applyElementByElementK(
     for (let i = 0; i < nodesPerElem; i++) {
       const g = mesh.elements[eOff + i] * 3;
       const l = i * 3;
-      elemU[l]     = enforceZeroBC && fixedMask[g]     ? 0 : x[g];
-      elemU[l + 1] = enforceZeroBC && fixedMask[g + 1] ? 0 : x[g + 1];
-      elemU[l + 2] = enforceZeroBC && fixedMask[g + 2] ? 0 : x[g + 2];
+      elemU[l]     = enforceZeroBC && fixedMask[g]     ? 0 : xSrc[g];
+      elemU[l + 1] = enforceZeroBC && fixedMask[g + 1] ? 0 : xSrc[g + 1];
+      elemU[l + 2] = enforceZeroBC && fixedMask[g + 2] ? 0 : xSrc[g + 2];
     }
     for (let i = 0; i < nodesPerElem; i++) {
       const g = mesh.elements[eOff + i] * 3;
@@ -944,7 +1338,7 @@ function applyElementByElementK(
     }
   }
   if (enforceZeroBC) {
-    for (let i = 0; i < dofCount; i++) if (fixedMask[i]) y[i] = 0;
+    projectVectorInPlace(y, fixedMask, obliqueNodes);
   }
 }
 
@@ -957,13 +1351,28 @@ export function finalizeStructuralFeaResult(
   u: Float64Array,
   solver: { readonly converged: boolean; readonly iterations: number; readonly relativeResidual: number },
 ): FeaSolveResult {
-  const { input: { mesh }, mat, D, nodesPerElem, elemDof, dofCount, fixedMask, elemVol, fExt, totalVolumeMM3, totalAppliedForceN } = system;
+  const {
+    input: { mesh },
+    mat,
+    D,
+    nodesPerElem,
+    elemDof,
+    dofCount,
+    fixedMask,
+    obliqueNodes,
+    constrainedDofCount,
+    elemIncompatibleG,
+    elemVol,
+    fExt,
+    totalVolumeMM3,
+    totalAppliedForceN,
+  } = system;
   const nNodes = mesh.nodeCount;
   const nElem = mesh.elementCount;
   const elemU = new Float64Array(elemDof);
   const coords = new Float64Array(nodesPerElem * 3);
 
-  // Compute full unmasked K*u for reaction forces at constrained DOFs: R = K*u - fExt
+  // Compute full unmasked K*u for reaction forces at constrained DOFs: R = (I - P) * (K*u - fExt)
   const KuFull = new Float64Array(dofCount);
   applyElementByElementK(system, u, KuFull, false, elemU);
   let reactFx = 0, reactFy = 0, reactFz = 0;
@@ -972,6 +1381,20 @@ export function finalizeStructuralFeaResult(
     if (fixedMask[g])     reactFx += KuFull[g] - fExt[g];
     if (fixedMask[g + 1]) reactFy += KuFull[g + 1] - fExt[g + 1];
     if (fixedMask[g + 2]) reactFz += KuFull[g + 2] - fExt[g + 2];
+  }
+  for (let k = 0; k < obliqueNodes.length; k++) {
+    const ob = obliqueNodes[k];
+    const g = ob.nodeIndex * 3;
+    const p = ob.proj;
+    const dx = KuFull[g] - fExt[g];
+    const dy = KuFull[g + 1] - fExt[g + 1];
+    const dz = KuFull[g + 2] - fExt[g + 2];
+    const freeX = p[0] * dx + p[1] * dy + p[2] * dz;
+    const freeY = p[3] * dx + p[4] * dy + p[5] * dz;
+    const freeZ = p[6] * dx + p[7] * dy + p[8] * dz;
+    reactFx += dx - freeX;
+    reactFy += dy - freeY;
+    reactFz += dz - freeZ;
   }
 
   // Strain energy U = 0.5 * u^T * fExt
@@ -987,13 +1410,16 @@ export function finalizeStructuralFeaResult(
     if (mag > maxDisplacementMM) maxDisplacementMM = mag;
   }
 
-  // Post-process element stresses (8-Gauss integration points for hex8, constant-strain for tet4)
-  // and nodal averaged von Mises stress (#5299).
+  // Post-process element stresses (8-Gauss or Hinton-Campbell corner-extrapolated for hex8,
+  // constant-strain for tet4) and nodal averaged von Mises stress (#5299, #5459).
   const nodalVmSum = new Float64Array(nNodes);
   const nodalVmCount = new Uint32Array(nNodes);
   const elementStresses: FeaElementStress[] = [];
   let maxVonMisesMPa = 0;
   let minSafetyFactor = Infinity;
+  const formulation = system.input.formulation ?? 'standard';
+  const stressRecovery = system.input.stressRecovery ?? (formulation === 'incompatible' ? 'extrapolated' : 'gauss');
+  const elemAlpha = new Float64Array(9);
 
   for (let e = 0; e < nElem; e++) {
     const eOff = e * nodesPerElem;
@@ -1008,11 +1434,29 @@ export function finalizeStructuralFeaResult(
     let vm = 0;
 
     if (mesh.elementKind === 'hex8') {
-      // Evaluate normal strains at all 8 Gauss points (+/- 1/sqrt(3)) matching corner ordering
-      // HEX8_XI/ETA/ZET so 1-layer bending elements capture bending stress without neutral-axis
-      // (0,0,0) cancellation (#5299). For SRI elements, use reduced center shear strains consistent
-      // with ANS-SRI stiffness integration so parasitic corner shear modes are not amplified.
-      const useReducedShear = system.input.formulation === 'sri';
+      const useReducedShear = formulation === 'sri';
+      const Gmat = elemIncompatibleG?.[e];
+      let invJ0: number[] | undefined;
+      let detJ0 = 0;
+      if (Gmat) {
+        const j0 = hex8JacobianAt(0, 0, 0, coords);
+        invJ0 = j0.inv;
+        detJ0 = j0.det;
+        for (let i = 0; i < 8; i++) {
+          const g = mesh.elements[eOff + i] * 3;
+          elemU[i * 3] = u[g];
+          elemU[i * 3 + 1] = u[g + 1];
+          elemU[i * 3 + 2] = u[g + 2];
+        }
+        // a_e = -G * u_e
+        for (let rIdx = 0; rIdx < 9; rIdx++) {
+          let s = 0;
+          const rOff = rIdx * 24;
+          for (let cIdx = 0; cIdx < 24; cIdx++) s += Gmat[rOff + cIdx] * elemU[cIdx];
+          elemAlpha[rIdx] = -s;
+        }
+      }
+
       let gxyCenter = 0, gyzCenter = 0, gzxCenter = 0;
       if (useReducedShear) {
         const cDers = hex8ShapeDersAt(0, 0, 0, coords);
@@ -1025,6 +1469,8 @@ export function finalizeStructuralFeaResult(
           gzxCenter += gz * ux + gx * uz;
         }
       }
+
+      const gpStresses: [number, number, number, number, number, number][] = new Array(8);
       for (let gp = 0; gp < 8; gp++) {
         const [gxi, geta, gzet] = HEX8_GAUSS[gp];
         const ders = hex8ShapeDersAt(gxi, geta, gzet, coords);
@@ -1042,6 +1488,18 @@ export function finalizeStructuralFeaResult(
             gzx += gz * ux + gx * uz;
           }
         }
+        if (Gmat && invJ0) {
+          const Ba = buildHex8IncompatibleB(gxi, geta, gzet, invJ0, detJ0 / ders.detJ);
+          for (let cIdx = 0; cIdx < 9; cIdx++) {
+            const a = elemAlpha[cIdx];
+            exx += Ba[0 * 9 + cIdx] * a;
+            eyy += Ba[1 * 9 + cIdx] * a;
+            ezz += Ba[2 * 9 + cIdx] * a;
+            gxy += Ba[3 * 9 + cIdx] * a;
+            gyz += Ba[4 * 9 + cIdx] * a;
+            gzx += Ba[5 * 9 + cIdx] * a;
+          }
+        }
         const eps = useReducedShear
           ? [exx, eyy, ezz, gxyCenter, gyzCenter, gzxCenter]
           : [exx, eyy, ezz, gxy, gyz, gzx];
@@ -1051,13 +1509,43 @@ export function finalizeStructuralFeaResult(
           for (let k = 0; k < 6; k++) s += D[rIdx * 6 + k] * eps[k];
           gpS[rIdx] = s;
         }
-        const gpVm = vonMisesFromStress(gpS);
-        const ni = mesh.elements[eOff + gp];
-        nodalVmSum[ni] += gpVm;
-        nodalVmCount[ni]++;
-        if (gpVm >= vm) {
-          vm = gpVm;
-          sig = gpS;
+        gpStresses[gp] = gpS;
+      }
+
+      if (stressRecovery === 'extrapolated') {
+        for (let c = 0; c < 8; c++) {
+          const weights = HEX8_GAUSS_TO_NODE[c];
+          const cS: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+          for (let gp = 0; gp < 8; gp++) {
+            const w = weights[gp];
+            const gs = gpStresses[gp];
+            cS[0] += w * gs[0];
+            cS[1] += w * gs[1];
+            cS[2] += w * gs[2];
+            cS[3] += w * gs[3];
+            cS[4] += w * gs[4];
+            cS[5] += w * gs[5];
+          }
+          const cVm = vonMisesFromStress(cS);
+          const ni = mesh.elements[eOff + c];
+          nodalVmSum[ni] += cVm;
+          nodalVmCount[ni]++;
+          if (cVm >= vm) {
+            vm = cVm;
+            sig = cS;
+          }
+        }
+      } else {
+        for (let gp = 0; gp < 8; gp++) {
+          const gpS = gpStresses[gp];
+          const gpVm = vonMisesFromStress(gpS);
+          const ni = mesh.elements[eOff + gp];
+          nodalVmSum[ni] += gpVm;
+          nodalVmCount[ni]++;
+          if (gpVm >= vm) {
+            vm = gpVm;
+            sig = gpS;
+          }
         }
       }
     } else {
@@ -1112,6 +1600,7 @@ export function finalizeStructuralFeaResult(
     iterations: solver.iterations,
     relativeResidual: solver.relativeResidual,
     dofCount,
+    constrainedDofCount,
     displacementsMM: u,
     displacementMagnitudesMM,
     maxDisplacementMM,
@@ -1135,10 +1624,11 @@ export function finalizeStructuralFeaResult(
  */
 export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   const system = prepareStructuralFeaSystem(input);
-  const { elemDof, dofCount, fixedMask, diag, fExt, tol, maxIter } = system;
+  const { elemDof, dofCount, fixedMask, obliqueNodes, diag, fExt, tol, maxIter } = system;
   const elemU = new Float64Array(elemDof);
+  const xScratch = obliqueNodes.length > 0 ? new Float64Array(dofCount) : undefined;
 
-  // Jacobi-Preconditioned Conjugate Gradient (PCG)
+  // Projected Jacobi-Preconditioned Conjugate Gradient (PCG)
   const u = new Float64Array(dofCount);
   const r = new Float64Array(dofCount);
   const z = new Float64Array(dofCount);
@@ -1146,14 +1636,22 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   const Ap = new Float64Array(dofCount);
   const invDiag = new Float64Array(dofCount);
 
-  let fNorm2 = 0;
   for (let i = 0; i < dofCount; i++) {
     invDiag[i] = !fixedMask[i] && diag[i] > 1e-18 ? 1 / diag[i] : 0;
     r[i] = fixedMask[i] ? 0 : fExt[i];
+  }
+  if (obliqueNodes.length > 0) {
+    projectVectorInPlace(r, fixedMask, obliqueNodes);
+  }
+  let fNorm2 = 0;
+  for (let i = 0; i < dofCount; i++) {
     fNorm2 += r[i] * r[i];
     z[i] = invDiag[i] * r[i];
-    p[i] = z[i];
   }
+  if (obliqueNodes.length > 0) {
+    projectVectorInPlace(z, fixedMask, obliqueNodes);
+  }
+  p.set(z);
 
   const fNorm = Math.sqrt(fNorm2);
   let rz = 0;
@@ -1166,7 +1664,7 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   if (!converged) {
     for (let it = 1; it <= maxIter; it++) {
       iterations = it;
-      applyElementByElementK(system, p, Ap, true, elemU);
+      applyElementByElementK(system, p, Ap, true, elemU, xScratch);
       let pAp = 0;
       for (let i = 0; i < dofCount; i++) pAp += p[i] * Ap[i];
       if (!(pAp > 1e-30)) break;
@@ -1182,15 +1680,22 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
         converged = true;
         break;
       }
-      let rzNext = 0;
       for (let i = 0; i < dofCount; i++) {
         z[i] = invDiag[i] * r[i];
-        rzNext += r[i] * z[i];
       }
+      if (obliqueNodes.length > 0) {
+        projectVectorInPlace(z, fixedMask, obliqueNodes);
+      }
+      let rzNext = 0;
+      for (let i = 0; i < dofCount; i++) rzNext += r[i] * z[i];
       const beta = rz > 1e-30 ? rzNext / rz : 0;
       for (let i = 0; i < dofCount; i++) p[i] = z[i] + beta * p[i];
       rz = rzNext;
     }
+  }
+
+  if (obliqueNodes.length > 0) {
+    projectVectorInPlace(u, fixedMask, obliqueNodes);
   }
 
   return finalizeStructuralFeaResult(system, u, {
@@ -1283,18 +1788,64 @@ function rayCrossesTrianglePosX(
 const MAX_VOXEL_FEA_AXIS = 256;
 const MAX_VOXEL_FEA_CELLS = 250_000;
 const MAX_VOXEL_FEA_RAY_TESTS = 50_000_000;
+const DEFAULT_VOXEL_MIN_AXIS_DIVISIONS = 4;
+const DEFAULT_VOXEL_MIN_HOLE_DIVISIONS = 3;
+const DEFAULT_VOXEL_MAX_AUTO_CELLS = 16_000;
+
+export interface BrepVoxelFeaOptions {
+  /**
+   * Minimum voxel divisions guaranteed along every bounding-box axis so thin plates/beams
+   * do not suffer through-thickness element starvation (default: `4`). Must be an integer >= 1.
+   */
+  readonly minAxisDivisions?: number;
+  /**
+   * Automatically refine transverse axes when concave cylindrical holes (`analytic.kind === 'cylinder'`,
+   * `outward === -1`) are smaller than `minHoleDivisions` voxels across (default: `true`).
+   */
+  readonly preserveHoles?: boolean;
+  /**
+   * Minimum target voxel divisions across the smallest detected internal cylindrical hole diameter
+   * when `preserveHoles` is true (default: `3`). Must be a finite number in `[1, 16]`.
+   */
+  readonly minHoleDivisions?: number;
+  /**
+   * Maximum cell budget for automatic thin-wall/hole refinement (default: `16_000`).
+   * User-requested `targetVoxelSizeMM` always enforces `MAX_VOXEL_FEA_CELLS`.
+   */
+  readonly maxAutoRefinedCells?: number;
+}
 
 /**
  * Generates a face-connected conforming 3D H8 voxel-hexahedral FEA mesh directly from any
  * watertight B-Rep solid (e.g., L-brackets, gusseted mounts, pocketed housings).
+ * Applies thin-wall minimum through-thickness divisions and concave cylindrical hole preservation
+ * by default so thin plates and Ø10 mm through-holes are never starved or silently dropped (#5459).
  */
 export function voxelizeBrepToHexFeaMesh(
   brep: Brep,
   targetVoxelSizeMM: number,
+  options: BrepVoxelFeaOptions = {},
 ): BrepVoxelFeaMeshResult {
   if (!(Number.isFinite(targetVoxelSizeMM) && targetVoxelSizeMM > 0.1)) {
     throw new RangeError(`targetVoxelSizeMM must be > 0.1 mm (got ${targetVoxelSizeMM})`);
   }
+  const minAxisDivisions = options.minAxisDivisions ?? DEFAULT_VOXEL_MIN_AXIS_DIVISIONS;
+  if (!Number.isInteger(minAxisDivisions) || minAxisDivisions < 1 || minAxisDivisions > MAX_VOXEL_FEA_AXIS) {
+    throw new RangeError(`minAxisDivisions must be an integer in [1, ${MAX_VOXEL_FEA_AXIS}] (got ${String(minAxisDivisions)})`);
+  }
+  const preserveHoles = options.preserveHoles ?? true;
+  if (typeof preserveHoles !== 'boolean') {
+    throw new RangeError(`preserveHoles must be a boolean (got ${String(preserveHoles)})`);
+  }
+  const minHoleDivisions = options.minHoleDivisions ?? DEFAULT_VOXEL_MIN_HOLE_DIVISIONS;
+  if (!Number.isFinite(minHoleDivisions) || minHoleDivisions < 1 || minHoleDivisions > 16) {
+    throw new RangeError(`minHoleDivisions must be a finite number in [1, 16] (got ${String(minHoleDivisions)})`);
+  }
+  const maxAutoRefinedCells = options.maxAutoRefinedCells ?? DEFAULT_VOXEL_MAX_AUTO_CELLS;
+  if (!Number.isInteger(maxAutoRefinedCells) || maxAutoRefinedCells < 1 || maxAutoRefinedCells > MAX_VOXEL_FEA_CELLS) {
+    throw new RangeError(`maxAutoRefinedCells must be an integer in [1, ${MAX_VOXEL_FEA_CELLS}] (got ${String(maxAutoRefinedCells)})`);
+  }
+
   const tess = tessellateBrep(brep);
   const pos = tess.positions;
   const idx = tess.indices;
@@ -1311,27 +1862,84 @@ export function voxelizeBrepToHexFeaMesh(
     throw new RangeError('B-Rep bounding box is degenerate for voxel FEA meshing');
   }
 
-  const nx = Math.max(1, Math.round(spanX / targetVoxelSizeMM));
-  const ny = Math.max(1, Math.round(spanY / targetVoxelSizeMM));
-  const nz = Math.max(1, Math.round(spanZ / targetVoxelSizeMM));
-  const totalCells = nx * ny * nz;
+  const rawNx = Math.max(1, Math.round(spanX / targetVoxelSizeMM));
+  const rawNy = Math.max(1, Math.round(spanY / targetVoxelSizeMM));
+  const rawNz = Math.max(1, Math.round(spanZ / targetVoxelSizeMM));
+  const rawTotalCells = rawNx * rawNy * rawNz;
   const nTri = idx.length / 3;
   if (
-    !Number.isFinite(totalCells)
-    || nx > MAX_VOXEL_FEA_AXIS
-    || ny > MAX_VOXEL_FEA_AXIS
-    || nz > MAX_VOXEL_FEA_AXIS
-    || totalCells > MAX_VOXEL_FEA_CELLS
+    !Number.isFinite(rawTotalCells)
+    || rawNx > MAX_VOXEL_FEA_AXIS
+    || rawNy > MAX_VOXEL_FEA_AXIS
+    || rawNz > MAX_VOXEL_FEA_AXIS
+    || rawTotalCells > MAX_VOXEL_FEA_CELLS
   ) {
     throw new RangeError(
-      `voxelizeBrepToHexFeaMesh: voxel grid [${nx}, ${ny}, ${nz}] (${totalCells} cells) exceeds budget (max axis ${MAX_VOXEL_FEA_AXIS}, max cells ${MAX_VOXEL_FEA_CELLS}); increase targetVoxelSizeMM`,
+      `voxelizeBrepToHexFeaMesh: voxel grid [${rawNx}, ${rawNy}, ${rawNz}] (${rawTotalCells} cells) exceeds budget (max axis ${MAX_VOXEL_FEA_AXIS}, max cells ${MAX_VOXEL_FEA_CELLS}); increase targetVoxelSizeMM`,
     );
   }
-  if (totalCells * nTri > MAX_VOXEL_FEA_RAY_TESTS) {
+  if (rawTotalCells * nTri > MAX_VOXEL_FEA_RAY_TESTS) {
     throw new RangeError(
-      `voxelizeBrepToHexFeaMesh: ray-cast workload (${totalCells} cells × ${nTri} triangles) exceeds budget (${MAX_VOXEL_FEA_RAY_TESTS}); increase targetVoxelSizeMM`,
+      `voxelizeBrepToHexFeaMesh: ray-cast workload (${rawTotalCells} cells × ${nTri} triangles) exceeds budget (${MAX_VOXEL_FEA_RAY_TESTS}); increase targetVoxelSizeMM`,
     );
   }
+
+  // Anisotropic thin-wall floor & concave cylindrical hole-feature preservation (#5459)
+  let nx = Math.max(rawNx, minAxisDivisions);
+  let ny = Math.max(rawNy, minAxisDivisions);
+  let nz = Math.max(rawNz, minAxisDivisions);
+
+  if (preserveHoles && Array.isArray(brep.faces)) {
+    const spans: readonly [number, number, number] = [spanX, spanY, spanZ];
+    const reqDivs: [number, number, number] = [nx, ny, nz];
+    for (const face of brep.faces) {
+      const a = face.analytic;
+      if (!a || a.kind !== 'cylinder' || a.outward !== -1) continue;
+      if (!Number.isFinite(a.radius) || !(a.radius > 1e-4)) continue;
+      const axis = a.axis;
+      const aLen = Math.hypot(axis[0], axis[1], axis[2]);
+      if (!Number.isFinite(aLen) || !(aLen > 1e-12)) continue;
+      const unitAxis: readonly [number, number, number] = [axis[0] / aLen, axis[1] / aLen, axis[2] / aLen];
+      const holeTargetSpacing = (2 * a.radius) / minHoleDivisions;
+      for (let k = 0; k < 3; k++) {
+        // Transverse projection factor of a circle perpendicular to unitAxis onto global axis k.
+        const perp = Math.sqrt(Math.max(0, 1 - unitAxis[k] * unitAxis[k]));
+        if (perp > 0.1) {
+          const needed = Math.ceil(spans[k] / holeTargetSpacing);
+          if (needed > reqDivs[k]) reqDivs[k] = Math.min(MAX_VOXEL_FEA_AXIS, needed);
+        }
+      }
+    }
+    nx = reqDivs[0];
+    ny = reqDivs[1];
+    nz = reqDivs[2];
+  }
+
+  // Clamp auto-refinement excess cleanly to stay inside auto cell & ray-test budgets without
+  // shrinking below the user's explicit raw divisions.
+  const autoCapCells = Math.min(
+    MAX_VOXEL_FEA_CELLS,
+    Math.max(rawTotalCells, maxAutoRefinedCells),
+    Math.max(rawTotalCells, Math.floor(MAX_VOXEL_FEA_RAY_TESTS / Math.max(1, nTri))),
+  );
+  nx = Math.min(MAX_VOXEL_FEA_AXIS, nx);
+  ny = Math.min(MAX_VOXEL_FEA_AXIS, ny);
+  nz = Math.min(MAX_VOXEL_FEA_AXIS, nz);
+  if (nx * ny * nz > autoCapCells) {
+    const scale = Math.cbrt(autoCapCells / (nx * ny * nz));
+    nx = Math.max(rawNx, Math.min(nx, Math.floor(nx * scale)));
+    ny = Math.max(rawNy, Math.min(ny, Math.floor(ny * scale)));
+    nz = Math.max(rawNz, Math.min(nz, Math.floor(nz * scale)));
+    while (nx * ny * nz > autoCapCells) {
+      const exX = nx - rawNx, exY = ny - rawNy, exZ = nz - rawNz;
+      if (exX <= 0 && exY <= 0 && exZ <= 0) break;
+      if (exX >= exY && exX >= exZ) nx--;
+      else if (exY >= exX && exY >= exZ) ny--;
+      else nz--;
+    }
+  }
+
+  const totalCells = nx * ny * nz;
   const dx = spanX / nx, dy = spanY / ny, dz = spanZ / nz;
 
   // Precompute per-triangle YZ bounding boxes for fast ray-cast culling
@@ -1485,6 +2093,57 @@ export function selectFeaNodesOnPlane(
     const z = mesh.nodes[i * 3 + 2];
     const dist = Math.abs((x - origin[0]) * nx + (y - origin[1]) * ny + (z - origin[2]) * nz);
     if (dist <= tolMM && (!filter || filter(x, y, z))) {
+      out.push(i);
+    }
+  }
+  return out;
+}
+
+/**
+ * Selects all FEA mesh node indices lying within `tolMM` of a cylindrical surface
+ * `(axisOriginMM, axisDirection, radiusMM)` for binding cylindrical Pin / bearing constraints (#5459).
+ */
+export function selectFeaNodesOnCylinder(
+  mesh: FeaMesh3D,
+  axisOriginMM: FeaVec3,
+  axisDirection: FeaVec3,
+  radiusMM: number,
+  tolMM = 0.5,
+  filter?: (x: number, y: number, z: number) => boolean,
+): number[] {
+  if (!Array.isArray(axisOriginMM) || axisOriginMM.length !== 3 || !axisOriginMM.every(Number.isFinite)) {
+    throw new RangeError('selectFeaNodesOnCylinder: axisOriginMM must have three finite components');
+  }
+  if (!Array.isArray(axisDirection) || axisDirection.length !== 3 || !axisDirection.every(Number.isFinite)) {
+    throw new RangeError('selectFeaNodesOnCylinder: axisDirection must have three finite components');
+  }
+  const aLen = Math.hypot(axisDirection[0], axisDirection[1], axisDirection[2]);
+  if (!(aLen > 1e-12)) {
+    throw new RangeError('selectFeaNodesOnCylinder: axisDirection must be non-zero');
+  }
+  if (!Number.isFinite(radiusMM) || !(radiusMM > 0)) {
+    throw new RangeError(`selectFeaNodesOnCylinder: radiusMM must be finite and positive (got ${String(radiusMM)})`);
+  }
+  if (!Number.isFinite(tolMM) || tolMM < 0) {
+    throw new RangeError(`selectFeaNodesOnCylinder: tolMM must be finite and >= 0 (got ${String(tolMM)})`);
+  }
+  const ax = axisDirection[0] / aLen;
+  const ay = axisDirection[1] / aLen;
+  const az = axisDirection[2] / aLen;
+  const out: number[] = [];
+  for (let i = 0; i < mesh.nodeCount; i++) {
+    const x = mesh.nodes[i * 3];
+    const y = mesh.nodes[i * 3 + 1];
+    const z = mesh.nodes[i * 3 + 2];
+    const rx = x - axisOriginMM[0];
+    const ry = y - axisOriginMM[1];
+    const rz = z - axisOriginMM[2];
+    const axial = rx * ax + ry * ay + rz * az;
+    const dx = rx - axial * ax;
+    const dy = ry - axial * ay;
+    const dz = rz - axial * az;
+    const radialDist = Math.hypot(dx, dy, dz);
+    if (Math.abs(radialDist - radiusMM) <= tolMM && (!filter || filter(x, y, z))) {
       out.push(i);
     }
   }

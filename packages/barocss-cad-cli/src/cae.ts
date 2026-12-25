@@ -363,6 +363,7 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
           elementCount: mesh.elementCount,
           nodeCount: mesh.nodeCount,
           solved,
+          effectiveVoxelSizeMM: Math.min(...voxelized.voxelSizeMM),
         },
         convergenceThresholdPct,
         refinementFactor,

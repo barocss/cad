@@ -127,6 +127,8 @@ export interface FeaMeshConvergenceSweepInput {
     readonly elementCount: number;
     readonly nodeCount: number;
     readonly solved: FeaSolveResult;
+    /** Optional achieved minimum voxel spacing (mm) if baseline was auto-refined for thin walls or holes. */
+    readonly effectiveVoxelSizeMM?: number;
   };
   readonly convergenceThresholdPct?: number;
   readonly refinementFactor?: number;
@@ -548,9 +550,14 @@ export function runFeaMeshConvergenceSweep(input: FeaMeshConvergenceSweepInput):
     voxelSchedule.push(h);
   }
 
+  let prevElementCount = 0;
+  let prevAchievedSpacingMM = Number.POSITIVE_INFINITY;
+
   const solveAtVoxel = (level: number, voxelSizeMM: number): FeaConvergenceLevelResult => {
     if (level === 0 && input.baselineSolve) {
       const s = input.baselineSolve.solved;
+      prevElementCount = input.baselineSolve.elementCount;
+      prevAchievedSpacingMM = input.baselineSolve.effectiveVoxelSizeMM ?? voxelSizeMM;
       return {
         level,
         voxelSizeMM: roundTo(voxelSizeMM, 4),
@@ -567,10 +574,23 @@ export function runFeaMeshConvergenceSweep(input: FeaMeshConvergenceSweepInput):
       };
     }
 
-    const voxelized = voxelizeBrepToHexFeaMesh(input.brep, voxelSizeMM);
+    let effectiveTargetMM = voxelSizeMM;
+    let voxelized = voxelizeBrepToHexFeaMesh(input.brep, effectiveTargetMM);
+    if (level > 0 && voxelized.mesh.elementCount <= prevElementCount) {
+      // Previous level was auto-refined for a thin wall or small hole; step down from the
+      // achieved spacing so every convergence level strictly refines the mesh (#5459).
+      const achievedMin = Math.min(prevAchievedSpacingMM, ...voxelized.voxelSizeMM);
+      const refinedTarget = roundTo(Math.max(0.15, achievedMin * refinementFactor), 4);
+      if (refinedTarget < effectiveTargetMM) {
+        effectiveTargetMM = refinedTarget;
+        voxelized = voxelizeBrepToHexFeaMesh(input.brep, effectiveTargetMM);
+      }
+    }
+    prevElementCount = voxelized.mesh.elementCount;
+    prevAchievedSpacingMM = Math.min(...voxelized.voxelSizeMM);
     const mesh = voxelized.mesh;
-    const fixedTolMM = computeFeaPlaneSelectionToleranceMM(voxelized.voxelSizeMM, voxelSizeMM, input.fixedFaceNormal);
-    const loadTolMM = computeFeaPlaneSelectionToleranceMM(voxelized.voxelSizeMM, voxelSizeMM, input.loadFaceNormal);
+    const fixedTolMM = computeFeaPlaneSelectionToleranceMM(voxelized.voxelSizeMM, effectiveTargetMM, input.fixedFaceNormal);
+    const loadTolMM = computeFeaPlaneSelectionToleranceMM(voxelized.voxelSizeMM, effectiveTargetMM, input.loadFaceNormal);
 
     const fixedNodes = selectFeaNodesOnPlane(
       mesh,
