@@ -46,11 +46,17 @@ export function simulateFdtdEmiShielding(spec: FdtdShieldingSpec): FdtdShielding
   const eps0 = 8.854187817e-12;
   const mu0 = 4 * Math.PI * 1e-7;
   const dz = spec.cellSizeMM * 1e-3;
-  const dt = 0.5 * dz / c0; // Courant factor S = 0.5
-  const N = Math.max(32, spec.gridCells);
-  const srcCell = Math.max(4, Math.floor(spec.shieldStartCell * 0.4));
-  const probeIn = Math.max(srcCell + 2, spec.shieldStartCell - 3);
-  const probeOut = Math.min(N - 4, spec.shieldEndCell + 4);
+  const courantS = 0.5;
+  const dt = (courantS * dz) / c0; // Courant factor S = 0.5
+  const murCoeff = (courantS - 1) / (courantS + 1); // -1/3 for S = 0.5
+
+  // Pad the internal FDTD domain so srcCell < shieldStart <= shieldEnd < probeOut < N - 1 always holds (#5180).
+  const padLeft = Math.max(0, 6 - spec.shieldStartCell);
+  const shieldStart = spec.shieldStartCell + padLeft;
+  const shieldEnd = spec.shieldEndCell + padLeft;
+  const N = Math.max(32, spec.gridCells + padLeft, shieldEnd + 8);
+  const srcCell = Math.max(2, Math.floor(shieldStart * 0.4));
+  const probeOut = shieldEnd + 4;
   const omega = 2 * Math.PI * spec.sourceFrequencyGHz * 1e9;
 
   const runGrid = (withShield: boolean): number => {
@@ -61,20 +67,27 @@ export function simulateFdtdEmiShielding(spec: FdtdShieldingSpec): FdtdShielding
     const db = dt / (mu0 * dz);
 
     if (withShield) {
-      for (let i = spec.shieldStartCell; i <= spec.shieldEndCell && i < N; i++) {
+      for (let i = shieldStart; i <= shieldEnd && i < N; i++) {
         const loss = (spec.shieldConductivitySPerM * dt) / (2 * eps0);
         ca[i] = (1 - loss) / (1 + loss);
         cb[i] = (dt / (eps0 * dz)) / (1 + loss);
       }
     }
 
-    let peakOut = 0;
+    let peakAtProbe = 0;
     for (let n = 0; n < spec.steps; n++) {
       // Update Hy
       for (let i = 0; i < N - 1; i++) {
         Hy[i] += db * (Ez[i + 1] - Ez[i]);
       }
-      // Update Ez
+
+      // Snapshot boundary fields before Ez update for true Mur 1st-order ABC
+      const ez0Prev = Ez[0];
+      const ez1Prev = Ez[1];
+      const ezN2Prev = Ez[N - 2];
+      const ezN1Prev = Ez[N - 1];
+
+      // Update interior Ez
       for (let i = 1; i < N - 1; i++) {
         Ez[i] = ca[i] * Ez[i] + cb[i] * (Hy[i] - Hy[i - 1]);
       }
@@ -83,14 +96,15 @@ export function simulateFdtdEmiShielding(spec: FdtdShieldingSpec): FdtdShielding
       const env = Math.min(1, n / 20);
       Ez[srcCell] += env * Math.sin(omega * t);
 
-      // Mur 1st-order ABC at boundaries
-      Ez[0] = 0;
-      Ez[N - 1] = 0;
+      // True Mur 1st-order absorbing boundary condition (S = c0 * dt / dz = 0.5)
+      Ez[0] = ez1Prev + murCoeff * (Ez[1] - ez0Prev);
+      Ez[N - 1] = ezN2Prev + murCoeff * (Ez[N - 2] - ezN1Prev);
 
-      const sample = Math.abs(Ez[withShield ? probeOut : probeIn]);
-      if (sample > peakOut) peakOut = sample;
+      // Matched-probe sampling: both free-space reference and shielded runs sample probeOut
+      const sample = Math.abs(Ez[probeOut]);
+      if (sample > peakAtProbe) peakAtProbe = sample;
     }
-    return peakOut;
+    return peakAtProbe;
   };
 
   const peakIncident = Math.max(1e-12, runGrid(false));

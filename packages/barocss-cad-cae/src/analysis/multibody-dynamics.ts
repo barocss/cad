@@ -92,13 +92,13 @@ export function simulateMbdSpringFriction(
   const normalN = body.massKg * g;
   const maxFrictionN = body.frictionMu * normalN;
 
-  const accel = (t: number, x: number, v: number): { a: number; fSpring: number; fContact: number } => {
+  const accel = (t: number, x: number, v: number): { a: number; fSpring: number; fDamp: number; fContact: number } => {
     const fSpring = -body.stiffnessNPerM * x;
     const fDamp = -body.dampingNPerMPerS * v;
     const fDrive = (body.driveForceN ?? 0) * Math.sin(2 * Math.PI * (body.driveFreqHz ?? 0) * t);
     // Smooth regularized Coulomb friction to avoid chatter at v=0
     const fContact = -maxFrictionN * Math.tanh(v / 1e-3);
-    return { a: (fSpring + fDamp + fDrive + fContact) / Math.max(1e-9, body.massKg), fSpring, fContact };
+    return { a: (fSpring + fDamp + fDrive + fContact) / Math.max(1e-9, body.massKg), fSpring, fDamp, fContact };
   };
 
   let x = body.initialPosM;
@@ -111,7 +111,7 @@ export function simulateMbdSpringFriction(
   for (let i = 0; i <= steps; i++) {
     const t = i * dt;
     const cur = accel(t, x, v);
-    const totalReaction = Math.abs(cur.fSpring + cur.fContact);
+    const totalReaction = Math.abs(cur.fSpring + cur.fDamp + cur.fContact);
     if (!Number.isFinite(x) || !Number.isFinite(v) || !Number.isFinite(cur.a) || !Number.isFinite(totalReaction)) {
       throw new RangeError(`MBD RK4 integration diverged to non-finite state at step ${i} (t=${t}s); reduce options.dtS`);
     }

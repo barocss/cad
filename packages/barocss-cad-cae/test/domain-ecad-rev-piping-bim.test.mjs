@@ -228,3 +228,134 @@ test('#1578 BIM / IFC 4.3 preserves sub-mm floating-origin precision at 500km UT
   assert.match(ifc, /IFC4X3_ADD2/);
   assert.match(ifc, /IFCDUCTSEGMENT\('DUCT_01'/);
 });
+
+test('#5184 ECAD-MCAD sync diff detects thickness & modified keepout bounds; harness deduplicates waypoints & validates splice connectivity', () => {
+  const baseBoard = {
+    revision: 'REV-1',
+    widthMM: 80,
+    heightMM: 50,
+    thicknessMM: 1.6,
+    mountingHoles: [{ id: 'MH1', xMM: 5, yMM: 5, diameterMM: 3.2 }],
+    keepouts: [{ id: 'KO_CAP_ZONE', minMM: [0, 0, 18], maxMM: [80, 50, 25] }],
+  };
+  const rev2Board = {
+    ...baseBoard,
+    revision: 'REV-2',
+    thicknessMM: 3.2,
+    keepouts: [{ id: 'KO_CAP_ZONE', minMM: [0, 0, 3], maxMM: [80, 50, 4] }],
+  };
+  const diff = computeEcadMcadSyncDiff(baseBoard, rev2Board);
+  assert.equal(diff.inSync, false);
+  assert.equal(diff.changes.length, 2);
+  assert.ok(diff.changes.some(c => c.domain === 'thickness' && c.action === 'modified' && c.targetId === 'BOARD_THICKNESS'));
+  assert.ok(diff.changes.some(c => c.domain === 'keepout' && c.action === 'modified' && c.targetId === 'KO_CAP_ZONE'));
+
+  // Identical boards remain in sync
+  const sameDiff = computeEcadMcadSyncDiff(baseBoard, baseBoard);
+  assert.equal(sameDiff.inSync, true);
+  assert.equal(sameDiff.changes.length, 0);
+
+  // Duplicate consecutive waypoint at a 90-deg corner must NOT bypass bend-radius check
+  const dupCorner = routeWireHarness3D({
+    id: 'DUP-90',
+    from: [0, 0, 0],
+    waypoints: [[20, 0, 0], [20, 0, 0]],
+    to: [20, 20, 0],
+    outerDiameterMM: 6,
+    minBendRadiusMM: 25,
+  });
+  assert.equal(dupCorner.totalLengthMM, 40);
+  assert.equal(dupCorner.bendCount, 1);
+  assert.equal(dupCorner.minObservedBendRadiusMM, 10);
+  assert.equal(dupCorner.bendRadiusOk, false);
+
+  // Multi-branch harness rejects disconnected spliceNodeMM
+  assert.throws(
+    () =>
+      routeMultiBranchHarness3D(
+        'WH-BAD-SPLICE',
+        [999, 999, 999],
+        [
+          {
+            branchId: 'BR-1',
+            fromConnector: 'SPL-1',
+            toConnector: 'J1',
+            gaugeAwg: 18,
+            colorHex: '#ef4444',
+            waypoints: [[0, 0, 0], [50, 0, 0], [50, 50, 0]],
+            outerDiameterMM: 4,
+            minBendRadiusMM: 10,
+          },
+        ],
+      ),
+    RangeError,
+  );
+
+  // Multi-branch harness also deduplicates duplicate corner waypoints
+  const dupMulti = routeMultiBranchHarness3D(
+    'WH-DUP-CORNER',
+    [0, 0, 0],
+    [
+      {
+        branchId: 'BR-DUP',
+        fromConnector: 'SPL-1',
+        toConnector: 'J1',
+        gaugeAwg: 18,
+        colorHex: '#ef4444',
+        waypoints: [[0, 0, 0], [20, 0, 0], [20, 0, 0], [20, 20, 0]],
+        outerDiameterMM: 6,
+        minBendRadiusMM: 25,
+      },
+    ],
+  );
+  assert.equal(dupMulti.branches[0].bendRadiusOk, false);
+  assert.equal(dupMulti.bendRadiusViolations, 1);
+  assert.equal(dupMulti.allValid, false);
+});
+
+test('#5183 BIM clash detection includes intra-discipline hard clashes by default and IFC4X3 export satisfies 9-attribute arity, geometry & STEP-P21 escaping', () => {
+  const elements = [
+    { globalId: 'B1', ifcClass: 'IfcBeam', discipline: 'structural', storeyName: "Level'02", worldMinMM: [0, 0, 3000], worldMaxMM: [6000, 400, 3600] },
+    { globalId: 'C1', ifcClass: 'IfcColumn', discipline: 'structural', storeyName: "Level'02", worldMinMM: [2800, 0, 0], worldMaxMM: [3200, 400, 3400] },
+    { globalId: 'D1', ifcClass: 'IfcDuctSegment', discipline: 'mep', storeyName: "Level'02", worldMinMM: [1000, -500, 3100], worldMaxMM: [1500, 1500, 3450] },
+    { globalId: 'P1', ifcClass: 'IfcPipeSegment', discipline: 'mep', storeyName: "Level'02", worldMinMM: [1150, -500, 3200], worldMaxMM: [1300, 1500, 3350] },
+  ];
+
+  // Default: detects both intra-discipline (B1-C1 400mm, D1-P1 150mm) and cross-discipline clashes
+  const full = detectBimMepClashes(elements);
+  const b1c1 = full.clashes.find(c => c.elementA === 'B1' && c.elementB === 'C1');
+  const d1p1 = full.clashes.find(c => c.elementA === 'D1' && c.elementB === 'P1');
+  assert.ok(b1c1, 'structural:structural B1-C1 clash must be detected');
+  assert.equal(b1c1.disciplinePair, 'structural:structural');
+  assert.equal(b1c1.penetrationMM, 400);
+  assert.ok(d1p1, 'mep:mep D1-P1 clash must be detected');
+  assert.equal(d1p1.disciplinePair, 'mep:mep');
+  assert.equal(d1p1.penetrationMM, 150);
+
+  // Opt-in crossDisciplineOnly filters intra-discipline pairs
+  const crossOnly = detectBimMepClashes(elements, 1.0, { crossDisciplineOnly: true });
+  assert.equal(crossOnly.clashes.some(c => c.disciplinePair === 'structural:structural'), false);
+  assert.equal(crossOnly.clashes.some(c => c.disciplinePair === 'mep:mep'), false);
+  assert.equal(crossOnly.clashCount, 2);
+
+  // ISO 16739-1 IFC4X3_ADD2 export: escaped quotes, 9 attributes, placement/solid geometry, storey containment
+  const step = exportIfc43Snippet("Tower'A_Phase1.ifc", elements);
+  assert.ok(step.includes("FILE_NAME('Tower''A_Phase1.ifc',"), 'embedded single quote in FILE_NAME must be doubled');
+  assert.ok(step.includes("IFCBUILDINGSTOREY('STOREY_1',$,'Level''02'"), 'storey must be emitted with escaped single quote');
+  assert.ok(step.includes('IFCRELCONTAINEDINSPATIALSTRUCTURE('), 'spatial containment relation must be emitted');
+  assert.ok(step.includes('IFCLOCALPLACEMENT('), 'local placement must be emitted');
+  assert.ok(step.includes('IFCRECTANGLEPROFILEDEF(.AREA.,$,$,6000.,400.)'), 'beam profile dimensions must match worldMaxMM - worldMinMM');
+  assert.ok(step.includes('IFCEXTRUDEDAREASOLID('), 'extruded solid must be emitted');
+
+  // Verify every IFC product entity has exactly 9 explicit attributes ending with .NOTDEFINED.
+  const productLines = step
+    .split('\n')
+    .filter(l => /^#\d+=IFC(WALL|SLAB|BEAM|COLUMN|PIPESEGMENT|DUCTSEGMENT)\(/.test(l));
+  assert.equal(productLines.length, 4);
+  for (const line of productLines) {
+    const inner = line.slice(line.indexOf('(') + 1, line.lastIndexOf(')'));
+    const attrs = inner.split(',');
+    assert.equal(attrs.length, 9, `expected 9 IFC4X3 attributes on ${line}, got ${attrs.length}`);
+    assert.equal(attrs[8], '.NOTDEFINED.');
+  }
+});

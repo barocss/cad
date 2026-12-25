@@ -1,5 +1,7 @@
 // #1586: NVH Modal Analysis & Acoustic Sound Radiation Solver
 
+import { assertFinite, assertPositive } from '../internal/validation.js';
+
 export interface ModalModeResult {
   readonly modeIndex: number;
   readonly frequencyHz: number;
@@ -25,12 +27,43 @@ export function solveStructuralModalNvh(
   options: { readonly radiatingAreaM2?: number; readonly radiationEfficiency?: number; readonly refVelocityMPerS?: number } = {},
 ): ModalAnalysisResult {
   const n = massDiagKg.length;
-  if (n === 0 || stiffnessK.length !== n) throw new Error('Invalid stiffness/mass matrix dimensions');
+  if (n === 0 || stiffnessK.length !== n) {
+    throw new RangeError('Invalid stiffness/mass matrix dimensions');
+  }
+  for (let i = 0; i < n; i++) {
+    assertPositive(massDiagKg[i], `massDiagKg[${i}]`);
+    const row = stiffnessK[i];
+    if (!Array.isArray(row) || row.length !== n) {
+      throw new RangeError(`stiffnessK row ${i} must have length ${n} (got ${Array.isArray(row) ? row.length : typeof row})`);
+    }
+    for (let j = 0; j < n; j++) {
+      assertFinite(row[j], `stiffnessK[${i}][${j}]`);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const kij = stiffnessK[i][j];
+      const kji = stiffnessK[j][i];
+      const tol = 1e-6 * Math.max(1, Math.abs(kij), Math.abs(kji));
+      if (Math.abs(kij - kji) > tol) {
+        throw new RangeError(
+          `stiffnessK must be symmetric: K[${i}][${j}]=${kij} !== K[${j}][${i}]=${kji}`,
+        );
+      }
+    }
+  }
+
+  const area = options.radiatingAreaM2 ?? 0.05;
+  const sigmaRad = options.radiationEfficiency ?? 0.5;
+  const vRef = options.refVelocityMPerS ?? 0.01;
+  assertPositive(area, 'options.radiatingAreaM2');
+  assertPositive(sigmaRad, 'options.radiationEfficiency');
+  assertPositive(vRef, 'options.refVelocityMPerS');
 
   // Form mass-normalized symmetric matrix A = M^{-1/2} K M^{-1/2}
-  const invSqrtM = massDiagKg.map(m => 1 / Math.sqrt(Math.max(1e-12, m)));
+  const invSqrtM = massDiagKg.map(m => 1 / Math.sqrt(m));
   const A = Array.from({ length: n }, (_, i) =>
-    Array.from({ length: n }, (_, j) => stiffnessK[i][j] * invSqrtM[i] * invSqrtM[j]),
+    Array.from({ length: n }, (_, j) => 0.5 * (stiffnessK[i][j] + stiffnessK[j][i]) * invSqrtM[i] * invSqrtM[j]),
   );
   const V: number[][] = Array.from({ length: n }, (_, i) =>
     Array.from({ length: n }, (_, j): number => (i === j ? 1 : 0)),
@@ -68,9 +101,6 @@ export function solveStructuralModalNvh(
 
   const rhoAir = 1.225;
   const cAir = 343;
-  const area = options.radiatingAreaM2 ?? 0.05;
-  const sigmaRad = options.radiationEfficiency ?? 0.5;
-  const vRef = options.refVelocityMPerS ?? 0.01;
 
   const rawModes = Array.from({ length: n }, (_, k) => {
     const lambda = Math.max(0, A[k][k]);

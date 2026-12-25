@@ -36,15 +36,23 @@ export function evaluateDigitalTwinOverlay(
 
   bindings.forEach((b, i) => {
     const sample = byId.get(b.sensorId);
-    const val = sample?.value ?? b.minNormal;
-    const span = Math.max(1e-6, b.maxNormal - b.minNormal);
-    const norm = Math.max(0, Math.min(1, (val - b.minNormal) / span));
-    if (sample && (val < b.minNormal || val > b.maxNormal)) {
+    const val = sample !== undefined ? sample.value : b.minNormal;
+    let norm: number;
+    if (!Number.isFinite(val)) {
+      // Flag non-finite telemetry as an alert and write a finite sentinel heat value (1.0)
+      // so NaN/Infinity never poisons WebGPU uniform buffers (#5184).
       alertSensorIds.push(b.sensorId);
+      norm = 1;
+    } else {
+      const span = Math.max(1e-6, b.maxNormal - b.minNormal);
+      norm = Math.max(0, Math.min(1, (val - b.minNormal) / span));
+      if (sample && (val < b.minNormal || val > b.maxNormal)) {
+        alertSensorIds.push(b.sensorId);
+      }
     }
-    gpuUniformData[i * 4 + 0] = b.positionMM[0];
-    gpuUniformData[i * 4 + 1] = b.positionMM[1];
-    gpuUniformData[i * 4 + 2] = b.positionMM[2];
+    gpuUniformData[i * 4 + 0] = Number.isFinite(b.positionMM[0]) ? b.positionMM[0] : 0;
+    gpuUniformData[i * 4 + 1] = Number.isFinite(b.positionMM[1]) ? b.positionMM[1] : 0;
+    gpuUniformData[i * 4 + 2] = Number.isFinite(b.positionMM[2]) ? b.positionMM[2] : 0;
     gpuUniformData[i * 4 + 3] = norm;
   });
 
