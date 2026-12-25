@@ -209,54 +209,94 @@ function circumcircle3D(
   };
 }
 
-/** Column-pivoted Householder QR rank on an m × n matrix. */
-function qrRank3(rows: readonly Float64Array[], cols: number, relTol = 1e-8): number {
-  const m = rows.length;
-  if (m === 0 || cols === 0) return 0;
-  const a: Float64Array[] = rows.map(r => Float64Array.from(r));
-  const diags: number[] = [];
-  const lim = Math.min(m, cols);
-  for (let k = 0; k < lim; k++) {
-    let piv = k;
-    let best = -1;
-    for (let j = k; j < cols; j++) {
-      let s = 0;
-      for (let i = k; i < m; i++) s += a[i][j] * a[i][j];
-      if (s > best) { best = s; piv = j; }
-    }
-    if (best <= 1e-24) break;
-    if (piv !== k) {
-      for (let i = 0; i < m; i++) {
-        const tmp = a[i][k];
-        a[i][k] = a[i][piv];
-        a[i][piv] = tmp;
+/**
+ * Incremental row-space orthonormal basis (2-pass Modified Gram-Schmidt / DGKS reorthogonalization)
+ * with sparse active-column bounds. Computes exact incremental rank per row and per-column
+ * projection norm squared `||Q e_c||^2` in O(m * r * nnz_active) instead of O(N^4) repeated QR.
+ */
+interface IncrementalRowBasis3 {
+  readonly rank: () => number;
+  readonly addRow: (row: Float64Array) => number;
+  readonly colNormSq: Float64Array;
+}
+
+function createIncrementalRowBasis3(cols: number, maxColNorm: number, relTol = 1e-8): IncrementalRowBasis3 {
+  const basis: Float64Array[] = [];
+  const basisLo: number[] = [];
+  const basisHi: number[] = [];
+  const colNormSq = new Float64Array(cols);
+  const w = new Float64Array(cols);
+  const thresh = Math.max(1e-12, maxColNorm * relTol);
+
+  const projectPass = (wLo: number, wHi: number): [number, number] => {
+    let loW = wLo;
+    let hiW = wHi;
+    for (let j = 0; j < basis.length; j++) {
+      const qLo = basisLo[j];
+      const qHi = basisHi[j];
+      const lo = loW > qLo ? loW : qLo;
+      const hi = hiW < qHi ? hiW : qHi;
+      if (lo > hi) continue;
+      const q = basis[j];
+      let dot = 0;
+      for (let c = lo; c <= hi; c++) dot += q[c] * w[c];
+      if (dot !== 0) {
+        if (qLo < loW) loW = qLo;
+        if (qHi > hiW) hiW = qHi;
+        for (let c = qLo; c <= qHi; c++) w[c] -= dot * q[c];
       }
     }
-    let norm = 0;
-    for (let i = k; i < m; i++) norm += a[i][k] * a[i][k];
-    norm = Math.sqrt(norm);
-    if (norm <= 1e-15) break;
-    const sign = a[k][k] >= 0 ? 1 : -1;
-    const u0 = a[k][k] + sign * norm;
-    const v = new Float64Array(m - k);
-    v[0] = 1;
-    for (let i = 1; i < m - k; i++) v[i] = a[k + i][k] / u0;
-    let beta = 0;
-    for (let i = 0; i < v.length; i++) beta += v[i] * v[i];
-    beta = 2 / beta;
-    for (let j = k; j < cols; j++) {
-      let dot = 0;
-      for (let i = 0; i < v.length; i++) dot += v[i] * a[k + i][j];
-      const s = beta * dot;
-      for (let i = 0; i < v.length; i++) a[k + i][j] -= s * v[i];
+    return [loW, hiW];
+  };
+
+  const addRow = (row: Float64Array): number => {
+    if (basis.length >= cols) return basis.length;
+    w.set(row);
+    let wLo = cols;
+    let wHi = -1;
+    for (let c = 0; c < cols; c++) {
+      if (w[c] !== 0) {
+        if (c < wLo) wLo = c;
+        wHi = c;
+      }
     }
-    diags.push(Math.abs(a[k][k]));
-  }
-  if (diags.length === 0) return 0;
-  const thresh = Math.max(1e-12, diags[0] * relTol);
-  let rank = 0;
-  for (const d of diags) if (d > thresh) rank++;
-  return rank;
+    if (wHi < wLo) return basis.length;
+
+    // Two-pass Modified Gram-Schmidt (DGKS) for machine-precision orthogonality
+    [wLo, wHi] = projectPass(wLo, wHi);
+    [wLo, wHi] = projectPass(wLo, wHi);
+
+    let norm2 = 0;
+    for (let c = wLo; c <= wHi; c++) norm2 += w[c] * w[c];
+    const norm = Math.sqrt(norm2);
+    if (!(norm > thresh)) return basis.length;
+
+    const inv = 1 / norm;
+    const q = new Float64Array(cols);
+    let qLo = cols;
+    let qHi = -1;
+    for (let c = wLo; c <= wHi; c++) {
+      const v = w[c] * inv;
+      if (v !== 0) {
+        q[c] = v;
+        colNormSq[c] += v * v;
+        if (c < qLo) qLo = c;
+        qHi = c;
+      }
+    }
+    if (qHi >= qLo) {
+      basis.push(q);
+      basisLo.push(qLo);
+      basisHi.push(qHi);
+    }
+    return basis.length;
+  };
+
+  return {
+    rank: () => basis.length,
+    addRow,
+    colNormSq,
+  };
 }
 
 /** Dense symmetric linear system solver (Gaussian elimination with partial pivoting). */
@@ -1592,19 +1632,28 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
         }
       }
 
-      const compRank = qrRank3(jacRows, nVars);
-      totalRank += compRank;
+      let maxColNormSq = 0;
+      for (let v = 0; v < nVars; v++) {
+        let s = 0;
+        for (let row = 0; row < nConsRows; row++) {
+          const val = jacRows[row][v];
+          s += val * val;
+        }
+        if (s > maxColNormSq) maxColNormSq = s;
+      }
+      const maxColNorm = Math.sqrt(maxColNormSq);
 
-      // Incremental rank check per constraint to detect over-constrained / redundant constraints
-      const accumRows: Float64Array[] = [];
+      // Incremental rank check per constraint via 2-pass MGS row-space basis (O(N^3) worst-case,
+      // near-O(N^2) on sparse chains instead of O(N^4) repeated full QR).
+      const rowBasis = createIncrementalRowBasis3(nVars, maxColNorm);
       let prevRank = 0;
       let rowCursor = 0;
       for (const cc of compCons) {
+        let nextRank = prevRank;
         for (let k = 0; k < cc.rowNames.length; k++) {
-          accumRows.push(jacRows[rowCursor + k]);
+          nextRank = rowBasis.addRow(jacRows[rowCursor + k]);
         }
         rowCursor += cc.rowNames.length;
-        const nextRank = qrRank3(accumRows, nVars);
         const gain = nextRank - prevRank;
         if (cc.intrinsicRank > 0 && gain < cc.intrinsicRank) {
           redundantConstraintIds.push(cc.id);
@@ -1612,18 +1661,22 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
         prevRank = nextRank;
       }
 
-      // Under-constrained points: removing a free point's 3 columns drops fewer than 3 rank if constrained,
-      // or check if component has DOF > 0 and which points still have free directions.
+      const compRank = rowBasis.rank();
+      totalRank += compRank;
+
+      // Under-constrained points: a free point has >0 free DOF iff at least one of its 3 unit
+      // coordinate axes has a non-zero component orthogonal to rowspace(J), i.e. 1 - ||Q e_c||^2 > tol^2.
       if (nVars > compRank) {
+        const freeAxisTol = Math.min(1e-4, Math.max(1e-6, maxColNorm * 1e-8));
+        const freeAxisTolSq = freeAxisTol * freeAxisTol;
+        const colNormSq = rowBasis.colNormSq;
         for (let localIdx = 0; localIdx < nFree; localIdx++) {
-          // Test if fixing this point's 3 coordinates strictly increases rank -> point has >0 free DOF
-          const probeRows = [...jacRows];
-          for (let axis = 0; axis < 3; axis++) {
-            const unitRow = new Float64Array(nVars);
-            unitRow[localIdx * 3 + axis] = 1;
-            probeRows.push(unitRow);
-          }
-          if (qrRank3(probeRows, nVars) > compRank) {
+          const base = localIdx * 3;
+          if (
+            1 - colNormSq[base] > freeAxisTolSq
+            || 1 - colNormSq[base + 1] > freeAxisTolSq
+            || 1 - colNormSq[base + 2] > freeAxisTolSq
+          ) {
             underConstrainedPointIds.push(sketch.points[comp.pointIndices[localIdx]].id);
           }
         }

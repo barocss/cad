@@ -180,12 +180,17 @@ export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, i
   if (body.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'shell of a mesh body: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   // Multi-lump solid: shell each body independently and merge (#4366).
   if (body.bodies.length > 1) {
-    const shelledBodies: Brep[] = [];
-    for (let bi = 0; bi < body.bodies.length; bi++) {
-      const subBody = extractSingleBodyBrep(body, bi);
+    // Fail fast (#5295): any lump that cannot be shelled refuses the whole call, so the lumps are shelled cheapest
+    // first (fewest faces, then input order). A small lump that leaves no hollow refuses in milliseconds instead of
+    // after seconds of slab unions on a large lump. The merged result keeps the input body order and ids.
+    const subBodies = body.bodies.map((_, bi) => extractSingleBodyBrep(body, bi));
+    const order = subBodies.map((_, bi) => bi).sort((x, y) => (subBodies[x].faces.length - subBodies[y].faces.length) || (x - y));
+    const shelledBodies: Brep[] = new Array(subBodies.length);
+    for (const bi of order) {
+      const subBody = subBodies[bi];
       const subFaceNames = new Set(subBody.faces.flatMap(f => f.name ? [f.name, f.name.replace(/#\d+$/, ''), f.id] : [f.id]));
       const subOpen = new Set([...open].filter(n => subFaceNames.has(n)));
-      shelledBodies.push(generalShell(subBody, t, subOpen, `${id}_b${bi}`, join));
+      shelledBodies[bi] = generalShell(subBody, t, subOpen, `${id}_b${bi}`, join);
     }
     return attachOperationLineage(mergeBreps(shelledBodies, { family: 'shell', id }), [body], id, 'shell');
   }

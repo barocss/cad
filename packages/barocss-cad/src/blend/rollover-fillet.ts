@@ -14,6 +14,7 @@ import {
   type BrepFace,
 } from '../brep/brep-core.js';
 import { BarocssError, kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
+import { isAbortError, withOperationDeadline, type OperationDeadline } from '../core/cancel.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { computeUnwrappedArcSpan } from '../core/kernel-ssot-utils.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -128,7 +129,19 @@ export interface ResilientFilletOptions {
   readonly allowChainedWaves?: boolean;
   /** Chain healing options for post-boolean split/sliver edges. */
   readonly healOptions?: PostBooleanChainHealOptions;
+  /**
+   * Total wall-clock budget in ms for the whole resilient strategy ladder (default 20 000 ms, #5303). Each
+   * full-selection attempt (direct, overflow/roll-over) additionally gets at most 4 000 ms so a stalled analytic
+   * Boolean retry ladder falls through to the cheaper per-chain strategies instead of hanging. When the total
+   * budget runs out the call refuses with `[FILLET_BUDGET_EXCEEDED]` rather than running on.
+   */
+  readonly budgetMs?: number;
 }
+
+/** Default total wall-clock budget (ms) for {@link filletEdgesResilient} (#5303). */
+export const RESILIENT_FILLET_BUDGET_MS = 20_000;
+/** Per full-selection strategy budget cap (ms): a stalled attempt yields to the next strategy (#5303). */
+export const RESILIENT_FILLET_STRATEGY_BUDGET_MS = 4_000;
 
 export interface ResilientFilletResult {
   readonly brep: Brep;
@@ -1680,6 +1693,62 @@ export function filletEdgesResilient(
   radiusMM: number,
   options: ResilientFilletOptions = {},
 ): ResilientFilletResult {
+  const budgetMs = options.budgetMs ?? RESILIENT_FILLET_BUDGET_MS;
+  if (!(typeof budgetMs === 'number' && budgetMs > 0)) {
+    throw new BrepError('INPUT', `PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
+  }
+  return withOperationDeadline(budgetMs, deadline => {
+    try {
+      return filletEdgesResilientWithin(body, edgeNames, radiusMM, options, deadline);
+    } catch (err) {
+      // A real caller cancel stays an abort; our own budget running out becomes a typed refusal (#5303).
+      if (!isAbortError(err) || deadline.outerAborted()) throw err;
+      throw new BrepError(
+        'GEOMETRY',
+        `CAPABILITY: [FILLET_BUDGET_EXCEEDED] resilient fillet of ${+radiusMM.toFixed(6)} mm on [${edgeNames.join(', ')}] exceeded its ${deadline.budgetMs} ms budget`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'FILLET_BUDGET_EXCEEDED',
+          entityIds: [...edgeNames],
+          measured: radiusMM,
+          unit: 'mm',
+          recoveryHint: 'Reduce the fillet radius, select fewer edges, or fillet the interacting edge chains in separate features.',
+          context: { budgetMs: deadline.budgetMs },
+        },
+      );
+    }
+  });
+}
+
+/**
+ * One full-selection strategy attempt under a nested sub-budget: when only the sub-budget runs out the attempt
+ * fails with a typed `[FILLET_BUDGET_EXCEEDED]` refusal (recorded as the strategy's error) so the ladder moves on;
+ * the total budget or a caller cancel still propagates as an abort (#5303).
+ */
+function withinStrategyBudget<T>(deadline: OperationDeadline, label: string, fn: () => T): T {
+  const subBudget = Math.min(RESILIENT_FILLET_STRATEGY_BUDGET_MS, deadline.remainingMs());
+  try {
+    return withOperationDeadline(subBudget, () => fn());
+  } catch (err) {
+    if (!isAbortError(err) || deadline.outerAborted() || deadline.expired()) throw err;
+    throw new BrepError(
+      'GEOMETRY',
+      `CAPABILITY: [FILLET_BUDGET_EXCEEDED] ${label} fillet attempt exceeded its ${+subBudget.toFixed(0)} ms strategy budget`,
+      undefined,
+      undefined,
+      { diagnosticCode: 'FILLET_BUDGET_EXCEEDED', context: { budgetMs: +subBudget.toFixed(0), strategy: label } },
+    );
+  }
+}
+
+function filletEdgesResilientWithin(
+  body: Brep,
+  edgeNames: readonly string[],
+  radiusMM: number,
+  options: ResilientFilletOptions,
+  deadline: OperationDeadline,
+): ResilientFilletResult {
   if (!hasValidClosedSolidShells(body)) {
     throw new BrepError('GEOMETRY', 'CAPABILITY: filletEdgesResilient requires a single closed solid body');
   }
@@ -1816,7 +1885,7 @@ export function filletEdgesResilient(
   // Strategy 1: Direct exact fillet (when no overflow is detected)
   if (analysis.recommendedStrategy === 'direct' || !allowOverflow) {
     try {
-      const directBrep = finishBrepEdges(body, targetNames, radiusMM, 'fillet', opId);
+      const directBrep = withinStrategyBudget(deadline, 'direct', () => finishBrepEdges(body, targetNames, radiusMM, 'fillet', opId));
       const val = validateFilletSolid(directBrep, body.bodies.length);
       if (val.ok) {
         const finalBrep = attachOperationLineage(directBrep, [body], opId, 'fillet', { generatedSourceEdges: targetNames });
@@ -1838,6 +1907,7 @@ export function filletEdgesResilient(
         };
       }
     } catch (err) {
+      if (isAbortError(err)) throw err;
       lastError = err;
     }
   }
@@ -1845,11 +1915,11 @@ export function filletEdgesResilient(
   // Strategy 2: Smooth overflow / cliff roll-over fillet
   if (allowOverflow) {
     try {
-      const overflowBrep = finishBrepEdges(body, targetNames, radiusMM, 'fillet', opId, {
+      const overflowBrep = withinStrategyBudget(deadline, 'overflow', () => finishBrepEdges(body, targetNames, radiusMM, 'fillet', opId, {
         overflow: 'auto',
         rollOver: true,
         keepTopEdge: true,
-      });
+      }));
       const val = validateFilletSolid(overflowBrep, body.bodies.length);
       if (val.ok) {
         const strat: Exclude<FilletOverflowStrategy, 'tangent-skip' | 'unfeasible'> =
@@ -1879,6 +1949,7 @@ export function filletEdgesResilient(
         };
       }
     } catch (err) {
+      if (isAbortError(err)) throw err;
       lastError = err;
     }
   }
@@ -1949,6 +2020,7 @@ export function filletEdgesResilient(
         });
         for (let k = 0; k < waveTargets.length; k++) appliedWaveEdges.push(waveTargets[k]);
       } catch (err) {
+        if (isAbortError(err)) throw err;
         lastError = err;
         wavesOk = false;
         break;

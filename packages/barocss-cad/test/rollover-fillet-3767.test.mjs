@@ -325,3 +325,84 @@ test('4. #3767: rejects invalid shell configurations (0 outer shells, 2 outer sh
     );
   }
 });
+
+// #5303: deterministic fuzz seed (sphere ∪ box − sphere ∩ cone, 10 faces / 44 edges) that used to stall the
+// resilient fillet ladder for > 60 s. Each full-selection attempt now has a strategy budget and the call a total one.
+async function buildFuzzSeed5303(seed) {
+  const { revolveProfile, booleanAnalytic: boolA, transformBrep: xf } = await import('../dist/index.js');
+  const { createBoxBrep } = await import('../dist/api/index.js');
+  const rng = (a => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; })(seed);
+  const rr = (lo, hi) => lo + rng() * (hi - lo), ri = (lo, hi) => Math.floor(rr(lo, hi + 1)), pk = a => a[Math.floor(rng() * a.length)];
+  const mo = () => (rng() < 0.5 ? -1 : 1) * Math.pow(10, rr(-4, -2));
+  const rm = () => { const ax = rr(-1, 1), ay = rr(-1, 1), az = rr(-1, 1), l = Math.hypot(ax, ay, az) || 1, x = ax / l, y = ay / l, z = az / l, a = rr(0.05, Math.PI * 1.95), c = Math.cos(a), s = Math.sin(a), t = 1 - c; return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c]; };
+  const mm = (ax, m) => { const s = [ax === 0 ? -1 : 1, ax === 1 ? -1 : 1, ax === 2 ? -1 : 1]; return m.map((v, i) => v * s[Math.floor(i / 3)]); };
+  const mk = (k, id) => {
+    if (k === 'box') { const w = rr(10, 28), d = rr(10, 28), h = rr(10, 28); return createBoxBrep(w, d, h, { origin: [-w / 2, -d / 2, -h / 2], id }); }
+    if (k === 'cone') { const r1 = rr(6, 14), r2 = rr(2, r1 * 0.7), h = rr(10, 26); return revolveProfile({ id, profile: [{ kind: 'line', start: [0, -h / 2] }, { kind: 'line', start: [r1, -h / 2] }, { kind: 'line', start: [r2, h / 2] }, { kind: 'line', start: [0, h / 2] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }); }
+    const r = rr(5, 14); return revolveProfile({ id, profile: [{ kind: 'line', start: [0, r] }, { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+  };
+  const PRIMS = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve', 'sweep', 'loft'], OPS = ['union', 'difference', 'intersection'];
+  const n = ri(4, 6);
+  let acc = mk(pk(PRIMS), `s${seed}_p0`);
+  if (rng() < 0.6) { let m = rng() < 0.7 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1]; if (rng() < 0.25) m = mm(ri(0, 2), m); acc = xf(acc, { matrix: m, offset: [mo(), mo(), mo()] }); }
+  for (let i = 1; i < n; i++) {
+    const op = i === 1 ? (rng() < 0.65 ? 'union' : 'difference') : pk(OPS), k = pk(PRIMS);
+    let b = mk(k, `s${seed}_p${i}`), m = rng() < 0.75 ? rm() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    if (rng() < 0.25) m = mm(ri(0, 2), m);
+    b = xf(b, { matrix: m, offset: rng() < 0.45 ? [mo(), mo(), mo()] : [rr(-8, 8), rr(-8, 8), rr(-8, 8)] });
+    acc = boolA(acc, b, op, { id: `s${seed}_b${i}`, allowEmpty: true });
+  }
+  return acc;
+}
+
+test('#5303: seed 45127 resilient fillet finishes in seconds with a strict-valid fillet or a typed refusal (was > 60 s)', async () => {
+  const acc = await buildFuzzSeed5303(45127);
+  assert.equal(checkBrep(acc, { strict: true }).valid, true);
+  assert.equal(acc.faces.length, 10);
+  assert.equal(acc.edges.length, 44);
+  const names = acc.edges.slice(0, 4).map(e => e.id);
+  assert.deepEqual(names, ['s45127_b3_e0', 's45127_b3_e1', 's45127_b3_e2', 's45127_b3_e3']);
+  const t0 = performance.now();
+  let outcome;
+  try {
+    const r = filletEdgesResilient(acc, names, 0.45, { id: 's45127_fil' });
+    assert.equal(checkBrep(r.brep, { strict: true }).valid, true);
+    assert.ok(r.volumeAfterMM3 > 0 && Number.isFinite(r.volumeAfterMM3));
+    outcome = 'filleted';
+  } catch (err) {
+    assert.ok(err instanceof BrepError, `untyped failure: ${err}`);
+    assert.equal(err.code, 'GEOMETRY');
+    assert.match(err.message, /CAPABILITY/);
+    outcome = 'refused';
+  }
+  const ms = performance.now() - t0;
+  assert.ok(ms < 10_000, `seed 45127 resilient fillet (${outcome}) took ${ms.toFixed(0)} ms`);
+});
+
+test('#5303: resilient fillet total budget refuses with typed FILLET_BUDGET_EXCEEDED; caller cancel stays an abort; bad budgets rejected', async () => {
+  const { withOperationCancel } = await import('../dist/core/cancel.js');
+  const { isAbortError } = await import('../dist/index.js');
+  const acc = await buildFuzzSeed5303(45127);
+  const names = acc.edges.slice(0, 4).map(e => e.id);
+  const t0 = performance.now();
+  assert.throws(() => filletEdgesResilient(acc, names, 0.45, { id: 'tight', budgetMs: 1 }), err => {
+    assert.ok(err instanceof BrepError, String(err));
+    assert.match(err.message, /\[FILLET_BUDGET_EXCEEDED\]/);
+    const diag = kernelDiagnosticOf(err);
+    assert.equal(diag?.diagnosticCode, 'FILLET_BUDGET_EXCEEDED');
+    assert.deepEqual(diag?.entityIds, names);
+    return true;
+  });
+  assert.ok(performance.now() - t0 < 3_000, 'an exhausted budget must stop the ladder promptly');
+  const ac = new AbortController();
+  ac.abort('user cancelled fillet');
+  assert.throws(() => withOperationCancel({ signal: ac.signal }, () => filletEdgesResilient(acc, names, 0.45, { id: 'cancel' })),
+    err => isAbortError(err) && /user cancelled fillet/.test(err.message));
+  for (const budgetMs of [0, -5, Number.NaN, ...makeNonFiniteValues().filter(v => typeof v !== 'number' || !(v > 0))]) {
+    assert.throws(() => filletEdgesResilient(acc, names, 0.45, { budgetMs }), err => err instanceof BrepError && err.code === 'INPUT');
+  }
+  // A simple fillet still succeeds well within the default budget (no false budget refusals).
+  const box = makeBox(0, 0, 0, 20, 14, 9, 'bud');
+  const ok = filletEdgesResilient(box, ['bud.side0|bud.top'], 1, { id: 'bud_fil' });
+  assert.equal(checkBrep(ok.brep, { strict: true }).valid, true);
+});

@@ -3,6 +3,7 @@
 // 2. Pairwise offset-surface SSI local self-intersection diagnostics, inverted-loop pruning & inner-shell verification.
 // 3. 2D-curved extrusion (ellipse/spline/equation-curve) & multi-face-removed thick-wall shell routing.
 import { BrepError, checkBrep, isFacetFace, loopVectorArea, loopWindsInDomain, type Brep, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
+import { isAbortError, withOperationDeadline } from '../core/cancel.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -120,7 +121,16 @@ export interface ResilientShellOptions {
   readonly collapseSliverFillets?: boolean;
   /** Run pairwise SSI local self-intersection diagnostics (default `true`). */
   readonly runSsiTrimDiagnostics?: boolean;
+  /**
+   * Hard total wall-clock budget in ms for the whole resilient route ladder (default 12 000 ms, #5295). Every
+   * analytic Boolean / slab union inside the ladder checks it cooperatively, so a stalled route can never hang:
+   * the call refuses with `[SHELL_WALL_UNION] … exceeded the N ms analytic Boolean budget` instead.
+   */
+  readonly budgetMs?: number;
 }
+
+/** Default hard total wall-clock budget (ms) for {@link shellSolidResilient} (#5295). */
+export const RESILIENT_SHELL_TOTAL_BUDGET_MS = 12_000;
 
 export interface ResilientShellResult {
   readonly brep: Brep;
@@ -1021,6 +1031,37 @@ export function shellSolidResilient(
   body: Brep,
   options: ResilientShellOptions,
 ): ResilientShellResult {
+  const budgetMs = options.budgetMs ?? RESILIENT_SHELL_TOTAL_BUDGET_MS;
+  if (!(typeof budgetMs === 'number' && budgetMs > 0)) {
+    throw new BrepError('INPUT', `PARAMETER: budgetMs must be a positive number of milliseconds (got ${String(budgetMs)})`);
+  }
+  return withOperationDeadline(budgetMs, deadline => {
+    try {
+      return shellSolidResilientWithin(body, options);
+    } catch (err) {
+      // A real caller cancel stays an abort; our own budget running out becomes a typed refusal (#5295).
+      if (!isAbortError(err) || deadline.outerAborted()) throw err;
+      throw new BrepError(
+        'GEOMETRY',
+        `CAPABILITY: shell: [SHELL_WALL_UNION] resilient shell exceeded the ${deadline.budgetMs} ms analytic Boolean budget`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'SHELL_WALL_UNION',
+          measured: options.thicknessMM,
+          unit: 'mm',
+          recoveryHint: 'Simplify the body (fewer curved/boolean faces) or shell it before adding fine detail.',
+          context: { budgetMs: deadline.budgetMs },
+        },
+      );
+    }
+  });
+}
+
+function shellSolidResilientWithin(
+  body: Brep,
+  options: ResilientShellOptions,
+): ResilientShellResult {
   const {
     thicknessMM: t,
     perFaceThickness,
@@ -1096,7 +1137,7 @@ export function shellSolidResilient(
   const tStart = performance.now();
   const RESILIENT_SHELL_BUDGET_MS = 10_000;
   const isBudgetError = (err: unknown): boolean =>
-    err instanceof Error && /exceeded the \d+ ms analytic Boolean budget/i.test(err.message);
+    isAbortError(err) || (err instanceof Error && /exceeded the \d+ ms analytic Boolean budget/i.test(err.message));
   const checkBudget = (): void => {
     if (performance.now() - tStart > RESILIENT_SHELL_BUDGET_MS) {
       throw new BrepError(
@@ -1250,6 +1291,7 @@ export function shellSolidResilient(
   }
 
   if (!brep) {
+    if (isAbortError(lastError)) throw lastError;
     if (lastError instanceof BrepError) throw lastError;
     throw new BrepError(
       'GEOMETRY',
@@ -1299,7 +1341,10 @@ export function shellSolidResilient(
             }
           }
         }
-      } catch { /* fall through to explicit structured refusal */ }
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        /* fall through to explicit structured refusal */
+      }
 
       if (recovered) {
         brep = recovered;

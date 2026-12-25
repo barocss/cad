@@ -537,3 +537,76 @@ test('#4100 antipodal stationary-point escape for angle_line_line (0° <-> 180°
   assert.equal(genuineConflict.diagnosticCode, 'GCS3D_CONFLICTING');
   assert.deepEqual(genuineConflict.conflictingConstraintIds, ['c_ang']);
 });
+
+// #5223: rank / redundancy / under-constrained diagnostics via one incremental row basis instead of O(N^4) repeated QR.
+function chain3d5223(nSeg, { dropAxisEvery = 0, dup = false, close = false } = {}) {
+  const points = [], lines = [], constraints = [];
+  for (let i = 0; i <= nSeg; i++) points.push({ id: `p${i}`, x: i * 10 + 0.5 * Math.sin(i), y: 0.4 * Math.cos(i), z: 0.3 * Math.sin(i * 1.7), fixed: i === 0 });
+  for (let i = 0; i < nSeg; i++) {
+    lines.push({ id: `l${i}`, startPointId: `p${i}`, endPointId: `p${i + 1}` });
+    constraints.push({ id: `len${i}`, kind: 'length3d', lineId: `l${i}`, value: 10 });
+    if (dropAxisEvery && i % dropAxisEvery === 0) continue;
+    constraints.push({ id: `ax${i}`, kind: 'along_axis', lineId: `l${i}`, axis: 'xyz'[i % 3] });
+    if (dup && i % 5 === 0) constraints.push({ id: `dup${i}`, kind: 'length3d', lineId: `l${i}`, value: 10 });
+  }
+  if (close) { lines.push({ id: 'close', startPointId: `p${nSeg}`, endPointId: 'p0' }); constraints.push({ id: 'closeLen', kind: 'length3d', lineId: 'close', value: 5 }); }
+  return { points, lines, constraints };
+}
+
+test('#5223 solveGcs3D diagnostics parity: rank, DOF, redundant, conflicting & under-constrained ids unchanged by the incremental rank basis', () => {
+  const pIds = n => Array.from({ length: n }, (_, i) => `p${i + 1}`);
+  const full = solveGcs3D(chain3d5223(20));
+  assert.equal(full.status, 'fully-constrained');
+  assert.equal(full.rank, 60);
+  assert.equal(full.dof, 0);
+  assert.deepEqual(full.redundantConstraintIds, []);
+  assert.deepEqual(full.underConstrainedPointIds, []);
+  assert.ok(full.maxResidual <= 1e-6);
+
+  // Every 4th axis dropped: 5 missing rank-2 constraints -> DOF 10 spread down the whole chain.
+  const under = solveGcs3D(chain3d5223(20, { dropAxisEvery: 4 }));
+  assert.equal(under.status, 'under-constrained');
+  assert.equal(under.rank, 50);
+  assert.equal(under.dof, 10);
+  assert.deepEqual(under.redundantConstraintIds, []);
+  assert.deepEqual(under.underConstrainedPointIds, pIds(20));
+
+  // Duplicate (consistent) lengths add no rank: flagged redundant, rank stays 60.
+  const dup = solveGcs3D(chain3d5223(20, { dup: true }));
+  assert.equal(dup.status, 'over-constrained');
+  assert.equal(dup.rank, 60);
+  assert.deepEqual(dup.redundantConstraintIds, ['dup0', 'dup5', 'dup10', 'dup15']);
+  assert.deepEqual(dup.underConstrainedPointIds, []);
+
+  // Closing a fully determined chain with an inconsistent length: redundant + conflicting.
+  const frame = solveGcs3D(chain3d5223(12, { close: true }));
+  assert.equal(frame.status, 'conflicting');
+  assert.equal(frame.rank, 36);
+  assert.deepEqual(frame.redundantConstraintIds, ['closeLen']);
+  assert.ok(frame.conflictingConstraintIds.includes('closeLen'));
+  assert.deepEqual(frame.underConstrainedPointIds, []);
+
+  // Partially fixed point: only one free axis remains on the last point -> it alone is under-constrained.
+  const partial = solveGcs3D({
+    points: [{ id: 'a', x: 0, y: 0, z: 0, fixed: true }, { id: 'b', x: 3, y: 0.2, z: -0.1 }],
+    lines: [{ id: 'l', startPointId: 'a', endPointId: 'b' }],
+    constraints: [{ id: 'len', kind: 'length3d', lineId: 'l', value: 5 }, { id: 'pl', kind: 'on_plane', pointId: 'b', plane: { origin: [0, 0, 0], normal: [0, 0, 1] } }],
+  });
+  assert.equal(partial.dof, 1);
+  assert.deepEqual(partial.underConstrainedPointIds, ['b']);
+});
+
+test('#5223 solveGcs3D chain3d N=160 diagnostics stay well under 300 ms (was ~1.3 s with repeated O(N^4) qrRank3)', () => {
+  solveGcs3D(chain3d5223(20)); // warm up JIT
+  const sk = chain3d5223(80);
+  const t0 = performance.now();
+  const r = solveGcs3D(sk);
+  const ms = performance.now() - t0;
+  assert.equal(r.status, 'fully-constrained');
+  assert.equal(r.rank, 240);
+  assert.equal(r.dof, 0);
+  assert.deepEqual(r.redundantConstraintIds, []);
+  assert.deepEqual(r.underConstrainedPointIds, []);
+  assert.ok(r.maxResidual <= 1e-6, `maxResidual ${r.maxResidual}`);
+  assert.ok(ms < 300, `chain3d N=160 took ${ms.toFixed(1)} ms`);
+});
