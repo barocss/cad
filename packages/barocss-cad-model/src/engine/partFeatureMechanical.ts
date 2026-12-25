@@ -348,8 +348,8 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       return { ...at, kind: 'spur-gear', ...modules, teeth: node.teeth, faceWidth: node.faceWidth, generator: node.generator, ...own, ...(node.toolTipRadius !== undefined ? { toolTipRadius: node.toolTipRadius } : {}), ...(node.profileShift ? { profileShift: node.profileShift } : {}), ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'sew': return node.targets?.length
-      ? { ...at, kind: 'sew', targets: node.targets.map(ref), ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) }
-      : { ...at, kind: 'sew', surfaces: node.surfaces ?? [], ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) };
+      ? { ...at, kind: 'sew', targets: node.targets.map(ref), ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}), ...(node.allowOpenShell ? { allowOpenShell: true } : {}) }
+      : { ...at, kind: 'sew', surfaces: node.surfaces ?? [], ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}), ...(node.allowOpenShell ? { allowOpenShell: true } : {}) };
     case 'draft': return { ...at, kind: 'draft', target: ref(node.parent), faces: node.faces, angle: node.angle,
       ...(node.angle2 !== undefined ? { angle2: node.angle2 } : {}),
       ...(Object.hasOwn(node, 'pull') ? { pull: structuredClone(node.pull) } : {}),

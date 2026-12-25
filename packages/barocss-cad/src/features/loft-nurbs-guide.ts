@@ -59,11 +59,22 @@ export function admitNurbsGuide(value: unknown, z: readonly number[], tol: numbe
   });
   const n = P.length;
   if (!Array.isArray(g.knots) || g.knots.length !== n + p + 1 || !(g.knots as unknown[]).every(x => typeof x === 'number' && Number.isFinite(x))) return fail(`needs ${n + p + 1} finite knots (control points + degree + 1)`);
-  const U = [...g.knots as number[]];
-  for (let i = 1; i < U.length; i++) if (!(U[i] >= U[i - 1])) return fail('knots must not decrease');
-  for (let i = 1; i <= p; i++) if (U[i] !== U[0] || U[U.length - 1 - i] !== U[U.length - 1]) return fail(`must be clamped: ${p + 1} equal knots at each end`);
-  if (!(U[U.length - 1] > U[0])) return fail('knots must span a positive range');
-  for (let i = p + 1; i < n; i++) { let m = 1; while (i + m < n && U[i + m] === U[i]) m++; if (m > p) return fail(`an interior knot repeats more than ${p} times`); }
+  const U0 = [...g.knots as number[]];
+  for (let i = 1; i < U0.length; i++) if (!(U0[i] >= U0[i - 1])) return fail('knots must not decrease');
+  for (let i = 1; i <= p; i++) if (U0[i] !== U0[0] || U0[U0.length - 1 - i] !== U0[U0.length - 1]) return fail(`must be clamped: ${p + 1} equal knots at each end`);
+  if (!(U0[U0.length - 1] > U0[0])) return fail('knots must span a positive range');
+  for (let i = p + 1; i < n; i++) { let m = 1; while (i + m < n && U0[i + m] === U0[i]) m++; if (m > p) return fail(`an interior knot repeats more than ${p} times`); }
+  // Auto-reverse a strictly descending (top -> bottom) guide so designers can draw rails in either direction (#5319).
+  let U = U0;
+  if (P[0][2] > P[n - 1][2]) {
+    let strictlyDescending = true;
+    for (let i = 1; i < n; i++) if (!(P[i][2] < P[i - 1][2])) { strictlyDescending = false; break; }
+    if (strictlyDescending) {
+      P.reverse();
+      const uMin = U0[0], uMax = U0[U0.length - 1];
+      U = U0.map(x => uMin + uMax - x).reverse();
+    }
+  }
   // Its height rises strictly: each control point above the one before (so its derivative's control points are positive).
   for (let i = 1; i < n; i++) if (!(P[i][2] > P[i - 1][2])) return fail(`must rise along the sections' normal: controlPoints[${i}] is not above controlPoints[${i - 1}]`);
   const curve: Curve = { kind: 'curve', id: 'guide', degree: p, knots: U, controlPoints: P, weights: Array(n).fill(1) };

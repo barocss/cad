@@ -463,3 +463,68 @@ test('#5274: multi-face keep.point preserves all seam-connected walls and closed
     `expected 9280 mm^2 area outside window, got ${outsideRes.report.surfaceArea}`,
   );
 });
+
+test('#5329 & #5317: natural extend blocks >360° self-intersection without Z divergence, and G1 patch trims cleanly at Z=15 mm', () => {
+  const makeArc = (id, R, z) => {
+    const w = Math.SQRT1_2;
+    return {
+      kind: 'curve', id, degree: 2,
+      knots: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+      controlPoints: [[R, 0, z], [R, R, z], [0, R, z], [-R, R, z], [-R, 0, z]],
+      weights: [1, w, 1, w, 1],
+    };
+  };
+  const makeSemi = (id, R, H) => {
+    const arc = makeArc(`${id}_a`, R, 0);
+    const surf = {
+      kind: 'surface', id: `${id}_s`, degreeU: 2, degreeV: 1,
+      knotsU: [...arc.knots], knotsV: [0, 0, 1, 1],
+      controlPoints: arc.controlPoints.map(p => [p, [p[0], p[1], H]]),
+      weights: arc.weights.map(w => [w, w]),
+    };
+    return buildBrep({
+      source: { family: 'test', id },
+      vertices: [
+        { id: 'v0', point: [R, 0, 0] }, { id: 'v1', point: [-R, 0, 0] },
+        { id: 'v2', point: [-R, 0, H] }, { id: 'v3', point: [R, 0, H] },
+      ],
+      edges: [
+        { id: 'e0', name: 'e0', curve: arc, vertices: ['v0', 'v1'] },
+        { id: 'e1', name: 'e1', curve: lineCurve('e1', [-R, 0, 0], [-R, 0, H]), vertices: ['v1', 'v2'] },
+        { id: 'e2', name: 'e2', curve: makeArc('e2', R, H), vertices: ['v3', 'v2'] },
+        { id: 'e3', name: 'e3', curve: lineCurve('e3', [R, 0, 0], [R, 0, H]), vertices: ['v0', 'v3'] },
+      ],
+      bodies: [{ id: 'b0', kind: 'sheet', shells: [{ id: 'sh0', closed: false, faces: [{
+        id: 'f0', name: 'f0', surface: surf, sense: 'forward',
+        loops: [{ kind: 'outer', uses: [
+          { edge: 'e0', sense: 'forward' }, { edge: 'e1', sense: 'forward' },
+          { edge: 'e2', sense: 'reversed' }, { edge: 'e3', sense: 'reversed' },
+        ] }],
+      }] }] }],
+    });
+  };
+
+  // #5329A: R=11.2, H=20 natural extend 100 mm (>360°) MUST refuse cleanly; 15 mm succeeds with Z invariant [0, 20].
+  const arcSheet = makeSemi('arc5329', 11.2, 20);
+  assert.throws(
+    () => extendSurfaceSheet({ brep: arcSheet, side: 'u-max', distance: 100, mode: 'natural' }),
+    /self-intersection|safe limit/i,
+  );
+  const extOk = extendSurfaceSheet({ brep: arcSheet, side: 'u-max', distance: 15, mode: 'natural' });
+  assert.equal(checkBrep(extOk.brep, { strict: true }).valid, true);
+  const zs = extOk.brep.vertices.map(v => v.point[2]);
+  assert.ok(Math.abs(Math.min(...zs) - 0) < 1e-4 && Math.abs(Math.max(...zs) - 20) < 1e-4, `Z must stay [0, 20], got [${Math.min(...zs)}, ${Math.max(...zs)}]`);
+
+  // #5317B: R15xH30 semi-cylinder G1 surface patch trimmed by Z=15 mm plane.
+  const semi15 = makeSemi('semi5317', 15, 30);
+  const patchG1 = surfacePatch({ id: 'patch5317', sides: [{ brep: semi15, edges: ['e0', 'e1', 'e2', 'e3'] }], continuity: 'G1', bulge: 0 });
+  const trimmed = trimSurfaceSheet({
+    id: 'trim5317',
+    target: patchG1.brep,
+    tool: { kind: 'plane', origin: [0, 0, 15], normal: [0, 0, 1] },
+    keep: 'positive',
+  });
+  assert.equal(checkBrep(trimmed.brep, { strict: true }).valid, true);
+  assert.equal(trimmed.report.keptFaces, 1);
+  assert.ok(trimmed.report.surfaceArea > 600 && trimmed.report.surfaceArea < 750, `expected ~675 mm^2 half-patch area, got ${trimmed.report.surfaceArea}`);
+});

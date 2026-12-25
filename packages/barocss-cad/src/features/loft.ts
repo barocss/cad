@@ -567,12 +567,60 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   if (nurbsGuide) {
     if (input.smooth && K >= 2) fail('a guide takes ruled sections (not smooth)');
     const { spans, through } = admitNurbsGuide(nurbsGuide, z, tol);
-    sections.forEach((p, k) => {
-      const at = p.findIndex(q => { const v = startOf(q); return Math.hypot(v[0] - through[k][0], v[1] - through[k][1]) <= tol; });
-      if (at < 0) fail(`guide must pass through a vertex of section ${k} (it crosses it at ${through[k].map(x => +x.toPrecision(9)).join(', ')})`);
-      sections[k] = [...p.slice(at), ...p.slice(0, at)];
-      if (k === 0) outerAligned.src0.splice(0, outerAligned.src0.length, ...outerAligned.src0.slice(at), ...outerAligned.src0.slice(0, at));
-    });
+    const vertexHits = sections.map((p, k) =>
+      p.findIndex(q => { const v = startOf(q); return Math.hypot(v[0] - through[k][0], v[1] - through[k][1]) <= tol; }),
+    );
+    if (vertexHits.every(at => at >= 0)) {
+      sections.forEach((p, k) => {
+        const at = vertexHits[k];
+        sections[k] = [...p.slice(at), ...p.slice(0, at)];
+        if (k === 0) outerAligned.src0.splice(0, outerAligned.src0.length, ...outerAligned.src0.slice(at), ...outerAligned.src0.slice(0, at));
+      });
+    } else if (vertexHits.every(at => at < 0)) {
+      // Split every section's edge at its guide crossing when the guide passes through edge interiors (e.g. midpoints, #5319).
+      const hitTol = Math.max(tol * 100, 1e-4);
+      const splits = sections.map((p, k) => {
+        const pt: XY = [through[k][0], through[k][1]];
+        for (let i = 0; i < p.length; i++) {
+          const q = p[i];
+          if (q.kind === 'line') {
+            const dx = q.b[0] - q.a[0], dy = q.b[1] - q.a[1], l2 = dx * dx + dy * dy;
+            if (l2 <= 0) continue;
+            const t = ((pt[0] - q.a[0]) * dx + (pt[1] - q.a[1]) * dy) / l2;
+            if (t > 1e-6 && t < 1 - 1e-6) {
+              const proj: XY = [q.a[0] + t * dx, q.a[1] + t * dy];
+              if (Math.hypot(pt[0] - proj[0], pt[1] - proj[1]) <= hitTol) {
+                return { pieces: [...p.slice(0, i), { kind: 'line' as const, a: q.a, b: proj }, { kind: 'line' as const, a: proj, b: q.b }, ...p.slice(i + 1)], at: i + 1, srcIdx: i };
+              }
+            }
+          } else if (q.kind === 'arc') {
+            if (Math.abs(Math.hypot(pt[0] - q.c[0], pt[1] - q.c[1]) - q.r) <= hitTol) {
+              let delta = Math.atan2(pt[1] - q.c[1], pt[0] - q.c[0]) - q.t0;
+              if (q.dt > 0) { while (delta <= 0) delta += 2 * Math.PI; while (delta > 2 * Math.PI) delta -= 2 * Math.PI; }
+              else { while (delta >= 0) delta -= 2 * Math.PI; while (delta < -2 * Math.PI) delta += 2 * Math.PI; }
+              const frac = delta / q.dt;
+              if (frac > 1e-6 && frac < 1 - 1e-6) {
+                return { pieces: [...p.slice(0, i), { ...q, dt: delta }, { ...q, t0: q.t0 + delta, dt: q.dt - delta }, ...p.slice(i + 1)], at: i + 1, srcIdx: i };
+              }
+            }
+          }
+        }
+        return null;
+      });
+      const failedIdx = splits.findIndex(s => s === null);
+      if (failedIdx >= 0) fail(`guide must pass through a vertex of section ${failedIdx} (it crosses it at ${through[failedIdx].map(x => +x.toPrecision(9)).join(', ')})`);
+      splits.forEach((sp, k) => {
+        const { pieces: nextP, at, srcIdx } = sp!;
+        sections[k] = [...nextP.slice(at), ...nextP.slice(0, at)];
+        if (k === 0) {
+          const nextSrc = [...outerAligned.src0.slice(0, srcIdx), outerAligned.src0[srcIdx], outerAligned.src0[srcIdx], ...outerAligned.src0.slice(srcIdx + 1)];
+          outerAligned.src0.splice(0, outerAligned.src0.length, ...nextSrc.slice(at), ...nextSrc.slice(0, at));
+        }
+      });
+    } else {
+      const missK = vertexHits.findIndex(at => at < 0);
+      fail(`guide must pass through a vertex of section ${missK} (it crosses it at ${through[missK].map(x => +x.toPrecision(9)).join(', ')})`);
+    }
     for (let k = 0; k < K; k++) {
       if (collapsesQuadSpan(sections[k], sections[k + 1]))
         fail(`guide collapses the span between sections ${k + 1} and ${k + 2} to one point`);

@@ -3,9 +3,11 @@ import test from 'node:test';
 import {
   buildBrep,
   checkBrep,
+  evaluateCadPart,
   lineCurve,
   ruledSurface,
   surfacePatch,
+  unstitchSurfaceSheet,
 } from '../dist/index.js';
 
 test('(1) buildStarQuadFallback produces non-folded strict B-Rep with honest C0 continuity & real gap/deviation on folded 3D loops (#3759)', () => {
@@ -207,4 +209,31 @@ test('(3) multi-body anonymous sides with colliding edge IDs do not collide, and
     `180° inverted adjacent normal must be detected (> 170°), got ${resInverted.report.maxNormalDeviationDeg.toFixed(2)}°`,
   );
   assert.equal(resInverted.report.continuityAchieved, 'C0');
+});
+
+test('(4) #5329: 5-face open box shell top 4-edge loop G1 patch uses smooth corner taper with G1 <= 2.5 deg and strict B-Rep', () => {
+  const part = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+      { id: 'b', kind: 'extrude', sketch: 'sk', height: 20 },
+    ],
+  });
+  const box = part.outputs[0].brep;
+  const topFace = box.faces.find(f => f.name?.endsWith('top'));
+  const shell5 = unstitchSurfaceSheet({ brep: box, faces: [topFace.name] }).breps.find(b => b.faces.length === 5);
+  const topEdges = shell5.edges.filter(e => {
+    const p0 = shell5.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = shell5.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[2] - 20) < 1e-3 && Math.abs(p1[2] - 20) < 1e-3;
+  });
+  const res = surfacePatch({
+    id: 'box5_g1_5329',
+    sides: [{ brep: shell5, edges: topEdges.map(e => e.name) }],
+    continuity: 'G1',
+    bulge: 0,
+  });
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  assert.equal(res.report.continuityAchieved, 'G1');
+  assert.ok(res.report.maxNormalDeviationDeg <= 2.5, `expected G1 <= 2.5 deg, got ${res.report.maxNormalDeviationDeg}`);
 });

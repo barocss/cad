@@ -19,6 +19,7 @@ export function admitLoftGuide(value: unknown, start: Point, end: Point, normal:
       if (!Array.isArray(p) || p.length !== 3 || ![0, 1, 2].every(i => typeof p[i] === 'number' && Number.isFinite(p[i]) && Math.abs(p[i]) <= ExtrudedProfileLimits.coordinateMM)) return cubicFail('needs finite three-component points within the existing coordinate range');
       return [...p] as Point;
     });
+    if (start.every((x, c) => x === controls[3][c]) && end.every((x, c) => x === controls[0][c])) controls.reverse();
     if (!start.every((x, c) => x === controls[0][c]) || !end.every((x, c) => x === controls[3][c])) return cubicFail(endpointDetail);
     const offsets = [1, 2].map(i => controls[i].map((x, c) => x - (start[c] + (end[c] - start[c]) * (i / 3))) as Point);
     for (let i = 0; i < 2; i++) if (normal[0] * offsets[i][0] + normal[1] * offsets[i][1] + normal[2] * offsets[i][2] !== 0) return cubicFail(`control ${i + 1} must lie exactly on the cap fraction ${i + 1}/3 plane`);
@@ -35,6 +36,7 @@ export function admitLoftGuide(value: unknown, start: Point, end: Point, normal:
     if (!Array.isArray(p) || p.length !== 3 || !p.every(x => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= ExtrudedProfileLimits.coordinateMM)) return fail('needs finite three-component points within the existing coordinate range');
     return [...p] as Point;
   });
+  if (start.every((x, c) => x === controls[2][c]) && end.every((x, c) => x === controls[0][c])) controls.reverse();
   if (!start.every((x, c) => x === controls[0][c]) || !end.every((x, c) => x === controls[2][c])) return fail(endpointDetail);
   const d = controls[1].map((x, c) => x - (start[c] + end[c]) / 2) as Point;
   if (normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2] !== 0) return fail('middle control must lie exactly on the cap midplane');

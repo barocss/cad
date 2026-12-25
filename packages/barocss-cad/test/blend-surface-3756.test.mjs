@@ -10,6 +10,7 @@ import {
   evaluateCurve,
   evaluateSurface,
   lineCurve,
+  ruledSurface,
   surfaceDomain,
 } from '../dist/index.js';
 
@@ -1036,4 +1037,51 @@ test('9. Chamfered 5-corner <-> 4-corner closed & open Case 3 merges preserve st
     [[0, 0, 15], [20.06, 0, 15]],
     [[20.06, 0, 15], [20.06, 19.94, 15]],
   ]) < 1e-3);
+});
+
+test('10. #5317: adjacent sheets sharing a coincident boundary edge auto-extract opposing non-touching chains for valid G1 blend', () => {
+  const R = 15, H = 30, w = Math.SQRT1_2;
+  const makeArc = (id, z) => ({
+    kind: 'curve', id, degree: 2,
+    knots: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+    controlPoints: [[R, 0, z], [R, R, z], [0, R, z], [-R, R, z], [-R, 0, z]],
+    weights: [1, w, 1, w, 1],
+  });
+  const arc = makeArc('a0', 0);
+  const surf = {
+    kind: 'surface', id: 's0', degreeU: 2, degreeV: 1,
+    knotsU: [...arc.knots], knotsV: [0, 0, 1, 1],
+    controlPoints: arc.controlPoints.map(p => [p, [p[0], p[1], H]]),
+    weights: arc.weights.map(wt => [wt, wt]),
+  };
+  const semi = buildBrep({
+    source: { family: 'test', id: 'semi5317' },
+    vertices: [
+      { id: 'v0', point: [R, 0, 0] }, { id: 'v1', point: [-R, 0, 0] },
+      { id: 'v2', point: [-R, 0, H] }, { id: 'v3', point: [R, 0, H] },
+    ],
+    edges: [
+      { id: 'e0', name: 'e0', curve: arc, vertices: ['v0', 'v1'] },
+      { id: 'e1', name: 'e1', curve: lineCurve('e1', [-R, 0, 0], [-R, 0, H]), vertices: ['v1', 'v2'] },
+      { id: 'e2', name: 'e2', curve: makeArc('e2', H), vertices: ['v3', 'v2'] },
+      { id: 'e3', name: 'e3', curve: lineCurve('e3', [R, 0, 0], [R, 0, H]), vertices: ['v0', 'v3'] },
+    ],
+    bodies: [{ id: 'b0', kind: 'sheet', shells: [{ id: 'sh0', closed: false, faces: [{
+      id: 'f0', name: 'f0', surface: surf, sense: 'forward',
+      loops: [{ kind: 'outer', uses: [
+        { edge: 'e0', sense: 'forward' }, { edge: 'e1', sense: 'forward' },
+        { edge: 'e2', sense: 'reversed' }, { edge: 'e3', sense: 'reversed' },
+      ] }],
+    }] }] }],
+  });
+  const ruled = ruledSurface({ id: 'r5317', chain: { brep: semi, edges: ['e1'] }, directionMode: 'tangent', length: 18.5 });
+  const bl = blendSurfaceSheet({
+    id: 'bl5317',
+    sideA: { brep: semi, edges: ['e0', 'e1', 'e2', 'e3'] },
+    sideB: { brep: ruled.brep, edges: ruled.brep.edges.map(e => e.name) },
+    continuity: 'g1',
+  });
+  assert.equal(checkBrep(bl.brep, { strict: true }).valid, true);
+  assert.equal(bl.report.closedLoop, false);
+  assert.ok(bl.report.maxG1AngleDeg < 1.0, `expected G1 < 1 deg, got ${bl.report.maxG1AngleDeg}`);
 });

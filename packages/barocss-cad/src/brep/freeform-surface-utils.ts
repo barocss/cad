@@ -1636,6 +1636,7 @@ export function buildSheetBrepFromPieces(
     return candidate;
   };
   const edgeSurfGap = new Map<number, number>();
+  const refinedEdgeCurves = new Map<number, Curve>();
   const faces: BrepFaceInput[] = pieces.map((p, pi) => {
     const rings = topo.pieceLoops[pi];
     for (const r of rings) for (const u of r) {
@@ -1649,15 +1650,41 @@ export function buildSheetBrepFromPieces(
       for (const r of rings) for (const u of r) {
         if (checked.has(u.edgeIdx)) continue;
         checked.add(u.edgeIdx);
-        const c = topo.edges[u.edgeIdx].curve;
-        const [ct0, ct1] = curveDomain(c);
-        let maxD = edgeSurfGap.get(u.edgeIdx) ?? 0;
-        const nCheck = Math.min(64, Math.max(32, c.controlPoints.length * 2));
-        for (let s = 1; s < nCheck; s++) {
-          const d = closestSurfacePointUV(fitted.surface, evaluateCurve(c, ct0 + ((ct1 - ct0) * s) / nCheck)).dist;
-          if (d > maxD) maxD = d;
+        let c = refinedEdgeCurves.get(u.edgeIdx) ?? topo.edges[u.edgeIdx].curve;
+        const measureMaxD = (curve: Curve): number => {
+          const [ct0, ct1] = curveDomain(curve);
+          let m = 0;
+          const nCheck = Math.min(64, Math.max(32, curve.controlPoints.length * 2));
+          for (let s = 1; s < nCheck; s++) {
+            const d = closestSurfacePointUV(fitted.surface, evaluateCurve(curve, ct0 + ((ct1 - ct0) * s) / nCheck)).dist;
+            if (d > m) m = d;
+          }
+          return m;
+        };
+        let maxD = measureMaxD(c);
+        // Refine NURBS trim boundary curves whose chord deviates from the host surface (e.g. G1 patch plane trim, #5317).
+        if (maxD > 0.005) {
+          const [ct0, ct1] = curveDomain(c);
+          const nRef = 25;
+          const refPts: P3[] = [];
+          const p0 = topo.vertices[topo.edges[u.edgeIdx].v0].point;
+          const p1 = topo.vertices[topo.edges[u.edgeIdx].v1].point;
+          refPts.push(p0);
+          for (let s = 1; s < nRef - 1; s++) {
+            const uv = closestSurfacePointUV(fitted.surface, evaluateCurve(c, ct0 + ((ct1 - ct0) * s) / (nRef - 1)));
+            refPts.push(evaluateSurface(fitted.surface, uv.u, uv.v));
+          }
+          refPts.push(p1);
+          const refined = fitClampedCurve(refPts, topo.edges[u.edgeIdx].id, nRef);
+          const refD = measureMaxD(refined);
+          if (refD < maxD) {
+            c = refined;
+            maxD = refD;
+            refinedEdgeCurves.set(u.edgeIdx, refined);
+          }
         }
-        if (maxD > 0) edgeSurfGap.set(u.edgeIdx, maxD);
+        const prevD = edgeSurfGap.get(u.edgeIdx) ?? 0;
+        if (maxD > prevD) edgeSurfGap.set(u.edgeIdx, maxD);
       }
     }
     return buildFaceInput(
@@ -1675,11 +1702,13 @@ export function buildSheetBrepFromPieces(
   const vertices: BrepVertexInput[] = [...usedVerts].map(vi => topo.vertices[vi]);
   const edges: BrepEdgeInput[] = [...usedEdges].map(ei => {
     const gap = edgeSurfGap.get(ei) ?? 0;
-    const edgeTol = Math.max(topo.edges[ei].tolerance, gap * 1.5);
+    const baseEdgeTol = edgeSurfGap.has(ei) ? tol : topo.edges[ei].tolerance;
+    // Cap speculative coarse-projection tolerance below strict cap (0.03 mm); checkBrep still verifies true exact gap.
+    const edgeTol = Math.min(0.025, Math.max(baseEdgeTol, gap * 1.15));
     return {
       id: topo.edges[ei].id,
       name: topo.edges[ei].id,
-      curve: topo.edges[ei].curve,
+      curve: refinedEdgeCurves.get(ei) ?? topo.edges[ei].curve,
       vertices: [topo.vertices[topo.edges[ei].v0].id, topo.vertices[topo.edges[ei].v1].id],
       tolerance: edgeTol,
     };

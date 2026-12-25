@@ -135,36 +135,41 @@ function resolveOpenBoundaryEdges(
   }
 
   if (side) {
-    const face = brep.faces[0];
-    if (!face) throw new TrimExtendError('REFERENCE', 'sheet has no faces');
-    const surf = surfaceOfFace(face, 'extend surface');
-    const dom = surfaceDomain(surf);
+    if (!brep.faces.length) throw new TrimExtendError('REFERENCE', 'sheet has no faces');
     const isU = side[0] === 'u', isMin = side.endsWith('min');
-    const domSpan = isU ? dom.u : dom.v;
-    const domTarget = isMin ? domSpan[0] : domSpan[1];
-    const domTol = 1e-3 * Math.max(1e-6, domSpan[1] - domSpan[0]);
-    const coordOf = (p: Point) => { const uv = closestSurfacePointUV(surf, p); return isU ? uv.u : uv.v; };
-    const openEdges: { edgeId: string; face: BrepFace; coedgeSense: 'forward' | 'reversed'; c0: number; cMid: number; c1: number }[] = [];
+    const openEdges: { edgeId: string; face: BrepFace; coedgeSense: 'forward' | 'reversed'; c0: number; cMid: number; c1: number; isIso: boolean; domTarget: number; domTol: number }[] = [];
     for (const [edgeId, uses] of usesByEdge) {
       if (uses.length !== 1) continue;
       const e = edgeById.get(edgeId);
       if (!e) continue;
+      const ownFace = uses[0].face;
+      const ownSurf = surfaceOfFace(ownFace, 'extend surface');
+      const dom = surfaceDomain(ownSurf);
+      const domSpan = isU ? dom.u : dom.v;
+      const domTarget = isMin ? domSpan[0] : domSpan[1];
+      const domTol = 1e-3 * Math.max(1e-6, domSpan[1] - domSpan[0]);
+      const coordOf = (p: Point) => { const uv = closestSurfacePointUV(ownSurf, p); return isU ? uv.u : uv.v; };
       const [t0, t1] = curveDomain(e.curve);
       const c0 = coordOf(evaluateCurve(e.curve, t0)), cMid = coordOf(evaluateCurve(e.curve, (t0 + t1) * 0.5)), c1 = coordOf(evaluateCurve(e.curve, t1));
-      openEdges.push({ edgeId, face: uses[0].face, coedgeSense: uses[0].sense, c0, cMid, c1 });
-      if (Math.abs(cMid - domTarget) <= domTol) out.push({ edgeId, face: uses[0].face, coedgeSense: uses[0].sense });
+      const isIso = Math.abs(c0 - c1) <= domTol * 5 && Math.abs(cMid - c0) <= domTol * 5;
+      openEdges.push({ edgeId, face: ownFace, coedgeSense: uses[0].sense, c0, cMid, c1, isIso, domTarget, domTol });
+      if (isIso && Math.abs(cMid - domTarget) <= domTol) {
+        out.push({ edgeId, face: ownFace, coedgeSense: uses[0].sense });
+      }
     }
     if (!out.length && openEdges.length) {
+      const isoEdges = openEdges.filter(oe => oe.isIso);
+      const pool = isoEdges.length ? isoEdges : openEdges;
       let lo = Infinity, hi = -Infinity;
-      for (const oe of openEdges) { lo = Math.min(lo, oe.c0, oe.cMid, oe.c1); hi = Math.max(hi, oe.c0, oe.cMid, oe.c1); }
+      for (const oe of pool) { lo = Math.min(lo, oe.c0, oe.cMid, oe.c1); hi = Math.max(hi, oe.c0, oe.cMid, oe.c1); }
       const target = isMin ? lo : hi, eTol = 1e-3 * Math.max(1e-6, hi - lo);
-      for (const oe of openEdges) {
+      for (const oe of pool) {
         if (Math.abs(oe.c0 - target) <= eTol && Math.abs(oe.cMid - target) <= eTol && Math.abs(oe.c1 - target) <= eTol) {
           out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
         }
       }
       if (!out.length) {
-        for (const oe of openEdges) {
+        for (const oe of pool) {
           if (Math.abs(oe.cMid - target) <= eTol) out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
         }
       }
@@ -330,16 +335,50 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   });
 
   // Helper to evaluate natural or linear trajectory end & middle Bézier pole at uNorm.
+  const origSurfs = options.brep.faces.map(f => surfaceOfFace(f, 'extend surface'));
   const trajectoryAt = (prep: ExtPrep, uNorm: number): { q0: Point; q1: Point; q2: Point; phi: number; normal: Point } => {
     const { p0, outDir, normal, kappaN } = prep.sampleAt(uNorm);
-    maxCurvatureKappa = Math.max(maxCurvatureKappa, Math.abs(kappaN));
-    if (mode === 'linear' || Math.abs(kappaN) * distance <= 1e-5) {
+    const absK = Math.abs(kappaN);
+    maxCurvatureKappa = Math.max(maxCurvatureKappa, absK);
+    if (mode === 'linear' || absK * distance <= 1e-5) {
       const q2 = add(p0, scale(outDir, distance));
       return { q0: p0, q1: scale(add(p0, q2), 0.5), q2, phi: 0, normal };
     }
-    const phi = Math.min(Math.PI * 0.45, Math.abs(kappaN) * distance);
-    const R = distance / phi;
+    const rawPhi = absK * distance;
+    const R = 1 / absK;
     const dirN = kappaN >= 0 ? normal : scale(normal, -1);
+    if (rawPhi >= Math.PI * 1.95) {
+      const maxSafe = +((Math.PI * 1.9) * R).toFixed(2);
+      throw new TrimExtendError(
+        'PARAMETER',
+        `natural extend distance (${distance} mm) exceeds 360° curvature self-intersection limit for radius ${R.toFixed(2)} mm (max safe distance <= ${maxSafe} mm)`,
+      );
+    }
+    // Check whether the osculating arc collides with the existing sheet (self-intersection past 360° closure).
+    const checkSamples = Math.min(24, Math.max(8, Math.ceil(rawPhi / 0.15)));
+    const hitTol = Math.max(tol * 25, Math.min(0.1, 0.015 * R));
+    for (let s = 2; s <= checkSamples; s++) {
+      const th = (rawPhi * s) / checkSamples;
+      if (th < 0.25) continue;
+      const pt = add(add(p0, scale(outDir, R * Math.sin(th))), scale(dirN, R * (1 - Math.cos(th))));
+      for (const os of origSurfs) {
+        if (closestSurfacePointUV(os, pt).dist <= hitTol) {
+          const maxSafe = +(Math.max(0.1, ((rawPhi * (s - 1)) / checkSamples) * R)).toFixed(2);
+          throw new TrimExtendError(
+            'PARAMETER',
+            `natural extend distance (${distance} mm) self-intersects the existing sheet (max safe distance <= ${maxSafe} mm)`,
+          );
+        }
+      }
+    }
+    if (rawPhi >= Math.PI * 0.92) {
+      const maxSafe = +((Math.PI * 0.9) * R).toFixed(2);
+      throw new TrimExtendError(
+        'PARAMETER',
+        `natural extend sweep (${((rawPhi * 180) / Math.PI).toFixed(1)}°) exceeds single-span safe limit (max safe distance <= ${maxSafe} mm)`,
+      );
+    }
+    const phi = rawPhi;
     const q1 = add(p0, scale(outDir, R * Math.tan(phi * 0.5)));
     const q2 = add(
       add(p0, scale(outDir, R * Math.sin(phi))),
@@ -453,7 +492,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
 
     // Side edges: base -> outer corner (using outer.phi consistently across shared corners & surface boundary weights, #3758)
     const sideWeightOf = (outerPhi: number): number =>
-      (!useCurvedQuad || outerPhi <= 1e-5) ? 1 : Math.max(0.5, Math.cos(outerPhi * 0.5));
+      (!useCurvedQuad || outerPhi <= 1e-5) ? 1 : Math.max(0.1, Math.cos(outerPhi * 0.5));
 
     const makeSideEdge = (baseVid: string, basePt: Point, outer: typeof cStart) => {
       if (sideEdgesCreated.has(baseVid)) return sideEdgesCreated.get(baseVid)!;
@@ -539,7 +578,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
         if (k === 0) return wStart;
         if (k === m - 1) return wEnd;
         const localPhi = trajectoryAt(prep, k / (m - 1)).phi;
-        return localPhi <= 1e-5 ? 1 : Math.max(0.5, Math.cos(localPhi * 0.5));
+        return localPhi <= 1e-5 ? 1 : Math.max(0.1, Math.cos(localPhi * 0.5));
       });
       surface = {
         kind: 'surface',

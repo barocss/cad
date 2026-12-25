@@ -1458,6 +1458,40 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
   }
   const closed = chainA.closed;
 
+  // If two closed loops share a coincident/touching seam (e.g. adjacent sheets where all boundary edges were passed, #5317),
+  // extract the opposing non-touching open chains automatically to avoid degenerate zero-width self-intersecting loops.
+  if (closed && chainA.segs.length >= 2 && chainB.segs.length >= 2) {
+    const touchTol = Math.max(tol * 25, 1e-3);
+    const ptsA = chainA.segs.flatMap(s => [s.pStart, s.pEnd]);
+    const ptsB = chainB.segs.flatMap(s => [s.pStart, s.pEnd]);
+    const touchesAny = (p: Point, others: readonly Point[]): boolean => others.some(q => len(sub(p, q)) <= touchTol);
+    const hasTouch = ptsA.some(p => touchesAny(p, ptsB));
+    if (hasTouch) {
+      const pickFreeEdges = (side: BlendSideInput, otherPts: readonly Point[]): string[] => {
+        const vMap = new Map(side.brep.vertices.map(v => [v.id, v.point]));
+        const out: string[] = [];
+        for (const req of side.edges) {
+          const e = side.brep.edges.find(ed => ed.name === req || ed.id === req);
+          if (!e) continue;
+          const p0 = vMap.get(e.vertices[0])!;
+          const p1 = vMap.get(e.vertices[1])!;
+          if (!touchesAny(p0, otherPts) && !touchesAny(p1, otherPts)) out.push(req);
+        }
+        return out;
+      };
+      const freeA = pickFreeEdges(options.sideA, ptsB);
+      const freeB = pickFreeEdges(options.sideB, ptsA);
+      if (freeA.length > 0 && freeB.length > 0) {
+        return blendSurfaceSheet({
+          ...options,
+          sideA: { ...options.sideA, edges: freeA },
+          sideB: { ...options.sideB, edges: freeB },
+        });
+      }
+      throw new BlendSurfaceError('INPUT', 'blend sides share coincident or touching edges; select non-touching boundary edges on each sheet');
+    }
+  }
+
   const samplerA = sampleSideAtArcLength(chainA.segs, closed);
   const samplerB = sampleSideAtArcLength(chainB.segs, closed);
 

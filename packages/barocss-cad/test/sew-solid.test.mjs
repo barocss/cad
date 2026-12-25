@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf, kernelDiagnosticOf, sewSolid, isSewError } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf, kernelDiagnosticOf, sewSolid, sewBreps, isSewError, unstitchSurfaceSheet, finishBrepEdges, brepSurfaceArea } from '../dist/index.js';
 import { part, BarocssError } from '../dist/api/index.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -196,4 +196,62 @@ test('STEP refuses a measured Sew gap in either face order and permits coinciden
       assert.equal(imported.faces.length, 6);
     }
   }
+});
+
+test('#5330: sewBreps(allowOpenShell: true) stitches adjacent open multi-patch sheets and open-sheet interior edges fillet cleanly (circular & G2)', () => {
+  const doc = D([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+    { id: 'b', kind: 'extrude', sketch: 'sk', height: 20 },
+  ]);
+  const box = evaluateCadPart(doc).outputs[0].brep;
+  const allUn = unstitchSurfaceSheet({ brep: box });
+  assert.equal(allUn.breps.length, 6);
+
+  // 2 touching faces (bottom + front wall) sew into a strict-valid open multi-patch sheet (800 mm^2).
+  const bottom = allUn.breps.find(b => b.faces[0].name?.endsWith('bottom'));
+  const side0 = allUn.breps.find(b => b.faces[0].name?.endsWith('side0'));
+  const top = allUn.breps.find(b => b.faces[0].name?.endsWith('top'));
+  assert.ok(bottom && side0 && top);
+  const openL = sewBreps({ id: 'open_l', breps: [bottom, side0], allowOpenShell: true });
+  assert.equal(checkBrep(openL, { strict: true }).valid, true);
+  assert.equal(openL.bodies[0].kind, 'sheet');
+  assert.equal(openL.shells[0].closed, false);
+  assert.ok(Math.abs(brepSurfaceArea(openL) - 800) < 1e-3);
+
+  // 2 disjoint opposite faces (bottom & top) still refuse even with allowOpenShell: true.
+  assert.throws(() => sewBreps({ id: 'disjoint', breps: [bottom, top], allowOpenShell: true }), isSewError);
+
+  // 5-face open box shell: circular R=3 mm & G2 R=3 mm interior shared-edge fillet.
+  const topFace = box.faces.find(f => f.name?.endsWith('top'));
+  const shell5 = unstitchSurfaceSheet({ brep: box, faces: [topFace.name] }).breps.find(b => b.faces.length === 5);
+  assert.ok(shell5);
+  const vertEdges = shell5.edges.filter(e => {
+    const p0 = shell5.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = shell5.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[0] - p1[0]) < 1e-6 && Math.abs(p0[1] - p1[1]) < 1e-6 && Math.abs(Math.abs(p0[2] - p1[2]) - 20) < 1e-3;
+  });
+  assert.equal(vertEdges.length, 4);
+
+  const fCirc = finishBrepEdges(shell5, [vertEdges[0].name], 3, 'fillet', 'open_circ');
+  assert.equal(checkBrep(fCirc, { strict: true }).valid, true);
+  assert.equal(fCirc.bodies[0].kind, 'sheet');
+  assert.equal(fCirc.faces.length, 6);
+  // Closed-form area: 2000 - 2*3*20 + (pi/2)*3*20 - (3^2 - pi*3^2/4) = 1972.31637...
+  const expectedArea = 2000 - 120 + (Math.PI / 2) * 3 * 20 - (9 - (Math.PI * 9) / 4);
+  assert.ok(Math.abs(brepSurfaceArea(fCirc) - expectedArea) < 1e-2, `area ${brepSurfaceArea(fCirc)} vs ${expectedArea}`);
+
+  const fG2 = finishBrepEdges(shell5, [vertEdges[0].name], 3, 'fillet', 'open_g2', { continuity: 'g2' });
+  assert.equal(checkBrep(fG2, { strict: true }).valid, true);
+  assert.equal(fG2.bodies[0].kind, 'sheet');
+  assert.equal(fG2.faces.length, 6);
+
+  // Free boundary edge on open sheet must be refused cleanly.
+  const freeTopEdge = shell5.edges.find(e => {
+    const p0 = shell5.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = shell5.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[2] - 20) < 1e-3 && Math.abs(p1[2] - 20) < 1e-3;
+  });
+  assert.ok(freeTopEdge);
+  assert.throws(() => finishBrepEdges(shell5, [freeTopEdge.name], 3, 'fillet', 'open_free'), /free boundary edges cannot be filleted/);
+  assert.throws(() => finishBrepEdges(shell5, [vertEdges[0].name], 3, 'chamfer', 'open_ch'), /open-surface chamfer is not supported/);
 });
