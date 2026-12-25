@@ -1,5 +1,5 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
-import { add, cross, dist, dot, len, scale } from '../core/vec3.js';
+import { cross, dist, dot, len, solve3 } from '../core/vec3.js';
 import { affineChart, trimFits } from '../brep/prism-wall-offset.js';
 import type { Point } from '../types.js';
 
@@ -8,12 +8,7 @@ export function solvePlaneTriple(
   n2: Point, d2: number,
   n3: Point, d3: number,
 ): Point | null {
-  const c23 = cross(n2, n3);
-  const det = dot(n1, c23);
-  if (Math.abs(det) <= 1e-11) return null;
-  const c31 = cross(n3, n1);
-  const c12 = cross(n1, n2);
-  return scale(add(add(scale(c23, d1), scale(c31, d2)), scale(c12, d3)), 1 / det);
+  return solve3([n1, n2, n3], [d1, d2, d3], 1e-11);
 }
 
 export interface ShellPlane {

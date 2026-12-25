@@ -9,7 +9,7 @@
 // the body (`WALL_TOO_THIN`), a fit that does not reach the target (`APPROX_TOLERANCE_NOT_MET`), a body this is not for.
 import { BrepError, buildBrep, isFacetFace, lineCurve, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { curveDomain, curveEvaluator, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { tessellateBrepWithParameters } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -672,13 +672,8 @@ class Derivs {
     }
   }
 }
-function findSpan(n: number, p: number, u: number, K: readonly number[]): number {
-  if (u >= K[n + 1]) return n;
-  if (u <= K[p]) return p;
-  let lo = p, hi = n + 1, mid = (lo + hi) >> 1;
-  while (u < K[mid] || u >= K[mid + 1]) { if (u < K[mid]) hi = mid; else lo = mid; mid = (lo + hi) >> 1; }
-  return mid;
-}
+const findSpan = (n: number, p: number, u: number, K: readonly number[]): number =>
+  u <= K[p] ? p : u >= K[n + 1] ? n : findSpanCore(K, p, n + 1, u, K[n + 1], p);
 /** Basis functions and their derivatives up to `order` at u (Piegl & Tiller A2.3), into out[k][0 … p]. */
 function dersBasis(i: number, u: number, p: number, order: number, K: readonly number[], out: number[][]): void {
   const ndu = [[1, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], left = [0, 0, 0, 0], right = [0, 0, 0, 0];

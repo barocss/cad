@@ -5,6 +5,60 @@ import type { Curve, Model, Point } from '../../types.js';
 export function requireCurveValue(condition: boolean, detail: string, label = 'XY profile'): asserts condition {
   if (!condition) throw new Error(label + ': ' + detail);
 }
+
+/** Shared bounded own-data snapshot for NURBS surface/curve operations (#5338). */
+export function snapshotNurbsData(
+  input: unknown,
+  label: string,
+  maxValues = 4096,
+  maxDepth = 8,
+  maxFields = 8,
+): unknown {
+  let remaining = maxValues;
+  const copy = (value: unknown, depth: number): unknown => {
+    requireCurveValue(--remaining >= 0 && depth <= maxDepth, `input exceeds${maxValues} own values/depth${maxDepth}`, label);
+    if (typeof value === 'number') { requireCurveValue(Number.isFinite(value), 'finite numeric data required', label); return value; }
+    if (typeof value === 'string') { requireCurveValue(value.length <= 128, 'string exceeds128', label); return value; }
+    requireCurveValue(value !== null && typeof value === 'object', 'plain numeric/string/record data required', label);
+    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
+    requireCurveValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported', label);
+    requireCurveValue(keys.length <= (array ? 65 : maxFields), 'own field bound exceeded', label);
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    requireCurveValue(
+      keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)),
+      'getters, symbols or hidden fields unsupported',
+      label,
+    );
+    if (array) {
+      const length = descriptors.length.value as number;
+      requireCurveValue(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required', label);
+      const result: unknown[] = [];
+      for (let i = 0; i < length; i++) {
+        requireCurveValue(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field', label);
+        result.push(copy(descriptors[String(i)].value, depth + 1));
+      }
+      return result;
+    }
+    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
+  };
+  return copy(input, 0);
+}
+
+export function requireExactRecord(input: unknown, fields: readonly string[], label: string): Record<string, unknown> {
+  requireCurveValue(input !== null && typeof input === 'object' && !Array.isArray(input), 'record required', label);
+  const value = input as Record<string, unknown>;
+  requireCurveValue(
+    Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key)),
+    'exact fields required: ' + fields.join(','),
+    label,
+  );
+  return value;
+}
+
+export function requireAsciiId48(input: unknown, label: string): string {
+  requireCurveValue(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), 'ASCII ID1..48 required', label);
+  return input;
+}
 export function snapshotCurveRequest(input: unknown, label = 'XY profile'): unknown {
   let remaining = 1024;
   const copy = (value: unknown, depth: number): unknown => {

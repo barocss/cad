@@ -11,7 +11,7 @@ import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { facetBrepsFromTriangles, weldVertices } from './facet-brep.js';
 import { isMeshBrepError } from './mesh-brep.js';
 import type { FacetPatch, Point, XY } from '../types.js';
-import { cross as crossOf } from '../core/vec3.js';
+import { cross as crossOf, pointInPolygon2D, signedArea2D as signedArea, unit as unitOf } from '../core/vec3.js';
 
 export interface FacetSplitOptions {
   /** The plane n·p = offset (n need not be unit); below is n·p < offset. */
@@ -222,7 +222,6 @@ function leftmost(a: XY, b: XY, outs: XY[]): number {
   outs.forEach((c, k) => { const ex = c[0] - b[0], ey = c[1] - b[1], angle = Math.atan2(dx * ey - dy * ex, dx * ex + dy * ey); if (angle > bestAngle) { bestAngle = angle; best = k; } });
   return best;
 }
-function signedArea(r: XY[]): number { let s = 0; for (let k = 0; k < r.length; k++) { const a = r[k], b = r[(k + 1) % r.length]; s += a[0] * b[1] - a[1] * b[0]; } return s / 2; }
 function boxOf(r: XY[]): [number, number, number, number] { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const p of r) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; } return [x0, y0, x1, y1]; }
 const inBox = (o: number[], i: number[]) => i[0] >= o[0] && i[1] >= o[1] && i[2] <= o[2] && i[3] <= o[3];
 /** A point of ring r not on ring o (r may touch o at a corner): a corner of r that o does not share, else an edge's midpoint. */
@@ -231,12 +230,7 @@ function probeOf(r: XY[], o: XY[]): XY {
   for (const p of r) if (!at.has(`${p[0]},${p[1]}`)) return p;
   return [(r[0][0] + r[1][0]) / 2, (r[0][1] + r[1][1]) / 2];
 }
-function inside(r: XY[], p: XY): boolean {
-  let c = false;
-  for (let i = 0, j = r.length - 1; i < r.length; j = i++) if ((r[i][1] > p[1]) !== (r[j][1] > p[1]) && p[0] < (r[j][0] - r[i][0]) * (p[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) c = !c;
-  return c;
-}
-const unitOf = (a: Point): Point => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+const inside = (r: XY[], p: XY): boolean => pointInPolygon2D(p, r);
 
 /** One side's triangles as a facet B-rep: its pieces (each closed by its cap, or a sheet when the body was one), names kept. */
 function sideBrep(P: Float64Array, T: number[], G: number[], s: Soup, id: string, groupName: (g: number) => string, weld: number): Brep {

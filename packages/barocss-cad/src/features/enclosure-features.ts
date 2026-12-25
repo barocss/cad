@@ -334,7 +334,7 @@ export function extractFaceLoops2D(
 }
 
 /** Signed area of a 2D line+arc ring (>0 for CCW, <0 for CW). */
-function ringSignedArea(ring: readonly CurveSegment2[]): number {
+export function ringSignedArea(ring: readonly CurveSegment2[]): number {
   const pts = sampleRing(ring, Math.PI / 32);
   let area = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -345,7 +345,7 @@ function ringSignedArea(ring: readonly CurveSegment2[]): number {
 }
 
 /** Ensure a ring is oriented CCW (positive signed area). */
-function ensureCCW(ring: readonly CurveSegment2[]): CurveSegment2[] {
+export function ensureCCW(ring: readonly CurveSegment2[]): CurveSegment2[] {
   return ringSignedArea(ring) >= 0 ? [...ring] : [...ring].reverse().map(segReverse);
 }
 
@@ -556,7 +556,7 @@ function retagRegions(regions: readonly CurveRegion2[], tag: string): CurveRegio
 }
 
 /** Map a 2D user-coordinate CurveSegment2 ring to local right-handed frame coordinates (handles vSign = -1). */
-function ringToLocalFrame(ring: readonly CurveSegment2[], vSign: 1 | -1): CurveSegment2[] {
+export function ringToLocalFrame(ring: readonly CurveSegment2[], vSign: 1 | -1): CurveSegment2[] {
   if (vSign === 1) return [...ring];
   const mapped: CurveSegment2[] = ring.map(s => {
     if (s.kind === 'line') return { ...s, a: [s.a[0], -s.a[1]], b: [s.b[0], -s.b[1]] };
@@ -567,7 +567,7 @@ function ringToLocalFrame(ring: readonly CurveSegment2[], vSign: 1 | -1): CurveS
   return mapped.reverse().map(segReverse);
 }
 
-function regionsToLocalFrame(regions: readonly CurveRegion2[], vSign: 1 | -1): CurveRegion2[] {
+export function regionsToLocalFrame(regions: readonly CurveRegion2[], vSign: 1 | -1): CurveRegion2[] {
   if (vSign === 1) return [...regions];
   return regions.map(r => ({
     outer: ringToLocalFrame(r.outer, -1),

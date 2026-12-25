@@ -8,6 +8,7 @@ import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { dot3, len3, orthonormalBasis3, signedArea2D, sub3 } from '../core/vec3.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
@@ -20,42 +21,10 @@ export interface ReplaceFaceWithSheetOptions {
 
 type XY = readonly [number, number];
 
-function dot3(a: Point, b: Point): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-function sub3(a: Point, b: Point): Point {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-function cross3(a: Point, b: Point): Point {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-function unit3(v: Point): Point | null {
-  const l = Math.hypot(v[0], v[1], v[2]);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : null;
-}
-
 function buildOrthonormalBasis(normal: Point): { readonly eX: Point; readonly eY: Point; readonly n: Point } {
-  const n = unit3(normal);
-  if (!n) throw new BrepError('GEOMETRY', 'Replace face: replaced planar face has degenerate normal.');
-  const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const eX = unit3(cross3(ref, n));
-  if (!eX) throw new BrepError('GEOMETRY', 'Replace face: could not build planar face basis.');
-  const eY = unit3(cross3(n, eX));
-  if (!eY) throw new BrepError('GEOMETRY', 'Replace face: could not build planar face basis.');
-  return { eX, eY, n };
-}
-
-function signedArea2D(pts: readonly XY[]): number {
-  let a = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i], q = pts[(i + 1) % pts.length];
-    a += p[0] * q[1] - q[0] * p[1];
-  }
-  return 0.5 * a;
+  if (len3(normal) <= 1e-12) throw new BrepError('GEOMETRY', 'Replace face: replaced planar face has degenerate normal.');
+  const { u, v, n } = orthonormalBasis3(normal);
+  return { eX: [u[0], u[1], u[2]], eY: [v[0], v[1], v[2]], n: [n[0], n[1], n[2]] };
 }
 
 /** Extract exact 2D profile segments and witness points from a planar B-rep face loop. */

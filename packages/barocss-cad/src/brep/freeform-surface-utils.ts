@@ -6,7 +6,7 @@ import {
   curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
   surfaceD1Into, surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveFlatLinear, sub, unit } from '../core/vec3.js';
 import { booleanTolerancesFromBase, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { closestPointOnSurface } from '../nurbs/surfaces/surface-closest.js';
@@ -219,35 +219,7 @@ export function bsplineBasisDers(
 
 /** Solve linear system `A * x = b` via partial-pivoted Gaussian elimination. */
 export function solveSpdSystem(A: Float64Array, b: Float64Array, n: number): Float64Array {
-  const M = new Float64Array(A);
-  const rhs = new Float64Array(b);
-  for (let k = 0; k < n; k++) {
-    let piv = k, best = Math.abs(M[k * n + k]);
-    for (let i = k + 1; i < n; i++) {
-      const v = Math.abs(M[i * n + k]);
-      if (v > best) { best = v; piv = i; }
-    }
-    if (piv !== k) {
-      for (let j = k; j < n; j++) { const tmp = M[k * n + j]; M[k * n + j] = M[piv * n + j]; M[piv * n + j] = tmp; }
-      const tr = rhs[k]; rhs[k] = rhs[piv]; rhs[piv] = tr;
-    }
-    const diag = M[k * n + k];
-    if (Math.abs(diag) <= 1e-16) continue;
-    for (let i = k + 1; i < n; i++) {
-      const f = M[i * n + k] / diag;
-      if (f === 0) continue;
-      for (let j = k; j < n; j++) M[i * n + j] -= f * M[k * n + j];
-      rhs[i] -= f * rhs[k];
-    }
-  }
-  const x = new Float64Array(n);
-  for (let i = n - 1; i >= 0; i--) {
-    let sum = rhs[i];
-    for (let j = i + 1; j < n; j++) sum -= M[i * n + j] * x[j];
-    const diag = M[i * n + i];
-    x[i] = Math.abs(diag) > 1e-16 ? sum / diag : 0;
-  }
-  return x;
+  return solveFlatLinear(A, b, n, 1e-16);
 }
 
 /** Evaluate exact surface point, partials (D1), FD D2, and unit oriented normal inside domain. */
@@ -1773,4 +1745,102 @@ export { Bvh3, SpatialHash3 };
 export function closestSurfacePointUV(surface: Surface, target: Point): { u: number; v: number; dist: number } {
   const hit = closestPointOnSurface(surface, target);
   return { u: hit.u, v: hit.v, dist: hit.distance };
+}
+
+/** Shared watertight planar-polygon B-rep builder for polyhedral feature solids (#5338). */
+export function createPolyhedralSolidBuilder(id: string, tol: number, padRatio = 0.2): {
+  readonly vertices: { id: string; point: Point; tolerance: number }[];
+  readonly edges: { id: string; curve: Curve; vertices: [string, string]; tolerance: number }[];
+  readonly faces: BrepFaceInput[];
+  readonly addVertex: (p: Point) => number;
+  readonly getEdge: (a: number, b: number) => { edge: string; sense: 'forward' | 'reversed' };
+  readonly addPolyFace: (name: string, idxs: readonly number[]) => void;
+} {
+  const vertices: { id: string; point: Point; tolerance: number }[] = [];
+  const edges: { id: string; curve: Curve; vertices: [string, string]; tolerance: number }[] = [];
+  const edgeMap = new Map<string, { id: string; v0: string; v1: string }>();
+  const faces: BrepFaceInput[] = [];
+
+  const addVertex = (p: Point): number => {
+    const idx = vertices.length;
+    vertices.push({ id: `${id}_v${idx}`, point: p, tolerance: tol });
+    return idx;
+  };
+
+  const getEdge = (a: number, b: number): { edge: string; sense: 'forward' | 'reversed' } => {
+    const va = vertices[a].id;
+    const vb = vertices[b].id;
+    const kFwd = `${va}>${vb}`;
+    const foundFwd = edgeMap.get(kFwd);
+    if (foundFwd) return { edge: foundFwd.id, sense: 'forward' };
+    const kRev = `${vb}>${va}`;
+    const foundRev = edgeMap.get(kRev);
+    if (foundRev) return { edge: foundRev.id, sense: 'reversed' };
+    const eid = `${id}_e${edges.length}`;
+    edges.push({
+      id: eid,
+      curve: lineCurve(eid, vertices[a].point, vertices[b].point),
+      vertices: [va, vb],
+      tolerance: tol,
+    });
+    edgeMap.set(kFwd, { id: eid, v0: va, v1: vb });
+    return { edge: eid, sense: 'forward' };
+  };
+
+  const addPolyFace = (name: string, idxs: readonly number[]) => {
+    const pts = idxs.map(i => vertices[i].point);
+    const p0 = pts[0];
+    let nx = 0; let ny = 0; let nz = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      nx += (a[1] - b[1]) * (a[2] + b[2]);
+      ny += (a[2] - b[2]) * (a[0] + b[0]);
+      nz += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-12) return;
+    const n: Point = [nx / nLen, ny / nLen, nz / nLen];
+
+    let xAxis = unit(sub(pts[1], p0));
+    if (len(xAxis) < 1e-12) {
+      xAxis = unit(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n));
+    }
+    const yAxis = unit(cross(n, xAxis));
+
+    let minU = Infinity; let maxU = -Infinity;
+    let minV = Infinity; let maxV = -Infinity;
+    for (const p of pts) {
+      const d = sub(p, p0);
+      const u = dot(d, xAxis);
+      const v = dot(d, yAxis);
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    const pad = Math.max(0.5, (maxU - minU + maxV - minV) * padRatio);
+    const fid = `${id}_f${faces.length}`;
+    const { surface, analytic } = buildPlaneSurface(
+      `${fid}_s`,
+      p0,
+      xAxis,
+      yAxis,
+      minU - pad,
+      maxU + pad,
+      minV - pad,
+      maxV + pad,
+    );
+    const uses = idxs.map((vi, k) => getEdge(vi, idxs[(k + 1) % idxs.length]));
+    faces.push({
+      id: fid,
+      name,
+      surface,
+      analytic,
+      sense: 'forward',
+      loops: [{ kind: 'outer', uses }],
+    });
+  };
+
+  return { vertices, edges, faces, addVertex, getEdge, addPolyFace };
 }

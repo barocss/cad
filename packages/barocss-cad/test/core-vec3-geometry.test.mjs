@@ -23,6 +23,12 @@ import {
   rayIntersectAabbMM,
   symmetricEigenvaluesDesc,
 } from '../dist/index.js';
+import {
+  solve3,
+  solveDenseLinear,
+  solveDenseLinearMulti,
+  solveFlatLinear,
+} from '../dist/core/vec3.js';
 
 test('core/vec3 canonical 3D vector, basis, angle & rounding primitives', () => {
   assert.deepEqual(add3([1, 2, 3], [4, 5, 6]), [5, 7, 9]);
@@ -70,4 +76,70 @@ test('core/vec3 canonical AABB, segment, ray-slab & symmetric Jacobi eigensolver
   assert.ok(Math.abs(eigs[0] - 5) < 1e-6);
   assert.ok(Math.abs(eigs[1] - 3) < 1e-6);
   assert.ok(Math.abs(eigs[2] - 1) < 1e-6);
+});
+
+test('core/vec3 linear solvers (solve3, solveDenseLinear, solveDenseLinearMulti, solveFlatLinear) handle exact, singular, and non-finite inputs', () => {
+  // Exact 3x3 system: x = 2, y = -1, z = 4
+  const A3 = [
+    [2, 1, -1],
+    [-3, -1, 2],
+    [-2, 1, 2],
+  ];
+  const b3 = [8, -11, -3];
+  const x3 = solve3(A3, b3);
+  assert.ok(x3 !== null);
+  assert.ok(Math.abs(x3[0] - 2) < 1e-12 && Math.abs(x3[1] - 3) < 1e-12 && Math.abs(x3[2] - (-1)) < 1e-12);
+
+  const xd = solveDenseLinear(A3, b3);
+  assert.ok(xd !== null);
+  assert.ok(Math.abs(xd[0] - 2) < 1e-12 && Math.abs(xd[1] - 3) < 1e-12 && Math.abs(xd[2] - (-1)) < 1e-12);
+
+  const xm = solveDenseLinearMulti(A3, [
+    [8, 1],
+    [-11, 0],
+    [-3, 0],
+  ]);
+  assert.ok(xm !== null);
+  assert.ok(Math.abs(xm[0][0] - 2) < 1e-12 && Math.abs(xm[1][0] - 3) < 1e-12 && Math.abs(xm[2][0] - (-1)) < 1e-12);
+
+  const xf = solveFlatLinear(new Float64Array(A3.flat()), new Float64Array(b3), 3);
+  assert.ok(Math.abs(xf[0] - 2) < 1e-12 && Math.abs(xf[1] - 3) < 1e-12 && Math.abs(xf[2] - (-1)) < 1e-12);
+
+  // Singular systems return null
+  const singular = [
+    [1, 2, 3],
+    [2, 4, 6],
+    [0, 1, 1],
+  ];
+  assert.equal(solve3(singular, [1, 2, 3]), null);
+  assert.equal(solveDenseLinear(singular, [1, 2, 3]), null);
+  assert.equal(solveDenseLinearMulti(singular, [[1], [2], [3]]), null);
+
+  // Non-finite A[1][0] = NaN, A[0][1] = NaN, b[0] = NaN, b[0] = Infinity MUST return null (never silently treat NaN as 0)
+  assert.equal(solveDenseLinear([[1, 0], [Number.NaN, 1]], [1, 1]), null);
+  assert.equal(solveDenseLinear([[1, Number.NaN], [0, 1]], [1, 1]), null);
+  assert.equal(solveDenseLinear([[1, 0], [0, 1]], [Number.NaN, 1]), null);
+  assert.equal(solveDenseLinear([[1, 0], [0, 1]], [Number.POSITIVE_INFINITY, 1]), null);
+  assert.equal(solveDenseLinear([[1, 0], [0, 1]], [Number.NEGATIVE_INFINITY, 1]), null);
+
+  assert.equal(solveDenseLinearMulti([[1, 0], [Number.NaN, 1]], [[1, 2], [1, 3]]), null);
+  assert.equal(solveDenseLinearMulti([[1, Number.NaN], [0, 1]], [[1, 2], [1, 3]]), null);
+  assert.equal(solveDenseLinearMulti([[1, 0], [0, 1]], [[Number.NaN, 2], [1, 3]]), null);
+  assert.equal(solveDenseLinearMulti([[1, 0], [0, 1]], [[Number.POSITIVE_INFINITY, 2], [1, 3]]), null);
+
+  assert.equal(solve3([[1, 0, 0], [Number.NaN, 1, 0], [0, 0, 1]], [1, 1, 1]), null);
+  assert.equal(solve3([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [Number.NaN, 1, 1]), null);
+  assert.equal(solve3([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [Number.POSITIVE_INFINITY, 1, 1]), null);
+
+  // solveFlatLinear: zero-multiplier skip avoids 0 * NaN propagation & guards non-finite results
+  const flatNoProp = solveFlatLinear(new Float64Array([1, 0, 0, 1]), new Float64Array([Number.NaN, 5]), 2);
+  assert.equal(flatNoProp[0], 0);
+  assert.equal(flatNoProp[1], 5);
+
+  const flatInf = solveFlatLinear(new Float64Array([1, 0, 0, 1]), new Float64Array([Number.POSITIVE_INFINITY, 3]), 2);
+  assert.equal(flatInf[0], 0);
+  assert.equal(flatInf[1], 3);
+
+  const flatNanEntry = solveFlatLinear(new Float64Array([1, 0, Number.NaN, 1]), new Float64Array([2, 3]), 2);
+  assert.ok(Number.isFinite(flatNanEntry[0]) && Number.isFinite(flatNanEntry[1]));
 });

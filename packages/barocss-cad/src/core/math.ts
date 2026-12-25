@@ -131,7 +131,7 @@ export function basis(knots: number[], degree: number, count: number, parameter:
 }
 
 /** Locate the unique knot span for parameter ∈ [left, right], fast-pathing hintSpan and adjacent spans before binary search. */
-function findSpan(
+export function findSpan(
   knots: ArrayLike<number>, degree: number, count: number, parameter: number, right: number, hintSpan: number,
 ): number {
   if (parameter === right) return count - 1;
@@ -997,6 +997,58 @@ export function sampleCurve(curve: Curve, count: number): CurveSample[] {
     const parameter = parameterAt(left, right, index, count);
     return { parameter, point: ev(parameter) };
   });
+}
+
+/** Piegl & Tiller averaged clamped knot vector for global B-spline interpolation on `[0, 1]`. */
+export function averagedKnots(params: readonly number[], degree: number): number[] {
+  const n = params.length;
+  const p = Math.min(degree, n - 1);
+  const knots: number[] = [];
+  for (let i = 0; i <= p; i++) knots.push(0);
+  for (let j = 1; j <= n - p - 1; j++) {
+    let sum = 0;
+    for (let i = j; i < j + p; i++) sum += params[i];
+    knots.push(sum / p);
+  }
+  for (let i = 0; i <= p; i++) knots.push(1);
+  return knots;
+}
+
+/** Evaluate the full length-`n` Cox-de Boor B-spline basis row at parameter `u` on clamped `knots`. */
+export function evalBsplineBasisRow(
+  u: number,
+  degree: number,
+  knots: readonly number[],
+  n: number,
+): number[] {
+  const N = new Array<number>(n).fill(0);
+  if (u <= knots[0]) {
+    N[0] = 1;
+    return N;
+  }
+  if (u >= knots[knots.length - 1]) {
+    N[n - 1] = 1;
+    return N;
+  }
+  const span = findSpan(knots, degree, n, u, knots[n], degree);
+  const left = new Array<number>(degree + 1).fill(0);
+  const right = new Array<number>(degree + 1).fill(0);
+  const b = new Array<number>(degree + 1).fill(0);
+  b[0] = 1;
+  for (let j = 1; j <= degree; j++) {
+    left[j] = u - knots[span + 1 - j];
+    right[j] = knots[span + j] - u;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      const denom = right[r + 1] + left[j - r];
+      const temp = denom > 1e-15 ? b[r] / denom : 0;
+      b[r] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    b[j] = saved;
+  }
+  for (let j = 0; j <= degree; j++) N[span - degree + j] = b[j];
+  return N;
 }
 
 /** Rows follow U and columns follow V. The product of counts is at most 4096. */

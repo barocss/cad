@@ -10,7 +10,7 @@ import {
   validateCurve,
 } from '../core/math.js';
 import { evaluateCurveD1, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, orthonormalBasis3, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { closestPointOnSurface, surfaceD1Near, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
@@ -159,11 +159,8 @@ const MAX_CURVE_POLES = 64;
 const baseName = (name: string): string => name.replace(/#\d+$/, '');
 
 export function orthonormalBasis(d: Point): { readonly e1: Point; readonly e2: Point } {
-  const ax = Math.abs(d[0]), ay = Math.abs(d[1]), az = Math.abs(d[2]);
-  const ref: Point = ax <= ay && ax <= az ? [1, 0, 0] : ay <= az ? [0, 1, 0] : [0, 0, 1];
-  const e1 = unit(cross(d, ref));
-  const e2 = unit(cross(d, e1));
-  return { e1, e2 };
+  const { u, v } = orthonormalBasis3(d);
+  return { e1: [u[0], u[1], u[2]], e2: [v[0], v[1], v[2]] };
 }
 
 function closesAlongAxis(surface: Surface, U: readonly [number, number], V: readonly [number, number], along: 0 | 1, tol: number): boolean {

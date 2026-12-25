@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, scale, solve3, sub, unit } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Maps } from './brep-check-geometry.js';
@@ -66,15 +66,7 @@ function solve3x3(
   a10: number, a11: number, a12: number, b1: number,
   a20: number, a21: number, a22: number, b2: number,
 ): Point | null {
-  const det =
-    a00 * (a11 * a22 - a12 * a21)
-    - a01 * (a10 * a22 - a12 * a20)
-    + a02 * (a10 * a21 - a11 * a20);
-  if (!(Math.abs(det) > 1e-18)) return null;
-  const x = (b0 * (a11 * a22 - a12 * a21) - a01 * (b1 * a22 - a12 * b2) + a02 * (b1 * a21 - a11 * b2)) / det;
-  const y = (a00 * (b1 * a22 - a12 * b2) - b0 * (a10 * a22 - a12 * a20) + a02 * (a10 * b2 - b1 * a20)) / det;
-  const z = (a00 * (a11 * b2 - b1 * a21) - a01 * (a10 * b2 - b1 * a20) + b0 * (a10 * a21 - a11 * a20)) / det;
-  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
+  return solve3([[a00, a01, a02], [a10, a11, a12], [a20, a21, a22]], [b0, b1, b2], 1e-18);
 }
 
 function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {

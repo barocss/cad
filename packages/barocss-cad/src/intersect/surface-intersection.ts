@@ -3,7 +3,7 @@
 // refined onto both surfaces and traced both ways along n₁ × n₂ (predictor step, corrector: Newton on
 // the two surfaces and the plane normal to the curve through the predicted point) until it leaves a
 // box or closes on itself. The result is a list of point chains (with tangents) on both surfaces.
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -1552,25 +1552,9 @@ export function evaluateNurbs3(c: NurbsCurve3, u: number): Point {
 }
 
 function solveLinear3D(A: number[][], B: Point[]): Point[] {
-  const n = A.length;
-  const M = A.map((row, i) => [...row, B[i][0], B[i][1], B[i][2]]);
-  for (let c = 0; c < n; c++) {
-    let piv = c;
-    for (let r = c + 1; r < n; r++) {
-      if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    }
-    if (Math.abs(M[piv][c]) < 1e-14) throw new SurfaceIntersectionError('singular 3D spline interpolation matrix');
-    if (piv !== c) [M[c], M[piv]] = [M[piv], M[c]];
-    const diag = M[c][c];
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const f = M[r][c] / diag;
-      if (f !== 0) {
-        for (let k = c; k < n + 3; k++) M[r][k] -= f * M[c][k];
-      }
-    }
-  }
-  return M.map((row, i) => [row[n] / row[i], row[n + 1] / row[i], row[n + 2] / row[i]]);
+  const res = solveDenseLinearMulti(A, B, 1e-14);
+  if (!res) throw new SurfaceIntersectionError('singular 3D spline interpolation matrix');
+  return res.map(row => [row[0], row[1], row[2]] as Point);
 }
 
 function interpolateCubicClamped3D(

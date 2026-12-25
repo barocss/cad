@@ -1,4 +1,5 @@
-import { add, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, dist, dot, len, scale, solveDenseLinear, sub, unit } from '../core/vec3.js';
+import { symmetricEigen3InPlace } from '../core/section-properties.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, type AnalyticSurfaceDescriptor } from '../brep/analytic-descriptor.js';
@@ -785,65 +786,24 @@ export function preprocessMesh(
 
 // ---- Dense Linear Solver & Eigen Helpers ---------------------------------------------------------
 
-/** Exact 3x3 symmetric Jacobi eigensolver returning eigenvalues + eigenvectors (row-major columns in 9-array). */
+/** Exact 3x3 symmetric Jacobi eigensolver returning eigenvalues + eigenvectors (row-major rows in 9-array). */
 export function symmetricEigen3(M: ArrayLike<number>): { values: [number, number, number]; vectors: Float64Array } {
   const a = Float64Array.from(M);
-  const v = Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-  for (let sweep = 0; sweep < 25; sweep++) {
-    for (let p = 0; p < 2; p++) {
-      for (let q = p + 1; q < 3; q++) {
-        const apq = a[3 * p + q];
-        if (Math.abs(apq) <= 1e-15) continue;
-        const tau = (a[3 * q + q] - a[3 * p + p]) / (2 * apq);
-        const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
-        const c = 1 / Math.sqrt(1 + t * t), s = t * c;
-        const app = a[3 * p + p], aqq = a[3 * q + q];
-        a[3 * p + p] = app - t * apq;
-        a[3 * q + q] = aqq + t * apq;
-        a[3 * p + q] = a[3 * q + p] = 0;
-        for (let r = 0; r < 3; r++) {
-          if (r !== p && r !== q) {
-            const arp = a[3 * r + p], arq = a[3 * r + q];
-            a[3 * r + p] = a[3 * p + r] = c * arp - s * arq;
-            a[3 * r + q] = a[3 * q + r] = s * arp + c * arq;
-          }
-          const vp = v[3 * p + r], vq = v[3 * q + r];
-          v[3 * p + r] = c * vp - s * vq;
-          v[3 * q + r] = s * vp + c * vq;
-        }
-      }
-    }
-  }
-  return { values: [a[0], a[4], a[8]], vectors: v };
+  const vCol = new Float64Array(9);
+  symmetricEigen3InPlace(a, vCol);
+  // Transpose column-eigenvectors to row-eigenvectors for callers indexing v[3*i + c].
+  const vRow = new Float64Array([
+    vCol[0], vCol[3], vCol[6],
+    vCol[1], vCol[4], vCol[7],
+    vCol[2], vCol[5], vCol[8],
+  ]);
+  return { values: [a[0], a[4], a[8]], vectors: vRow };
 }
 
 /** Small dense linear system solver A x = b via scaled partial-pivot Gaussian elimination. */
 export function solveLinear(A: number[][], b: number[]): number[] | null {
-  const n = b.length;
-  const M = A.map((r, i) => [...r, b[i]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col, best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < n; r++) {
-      const v = Math.abs(M[r][col]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (!(best > 1e-15)) return null;
-    if (piv !== col) [M[col], M[piv]] = [M[piv], M[col]];
-    const diag = M[col][col];
-    for (let r = col + 1; r < n; r++) {
-      const f = M[r][col] / diag;
-      if (f === 0) continue;
-      for (let k = col; k <= n; k++) M[r][k] -= f * M[col][k];
-    }
-  }
-  const x = new Array<number>(n).fill(0);
-  for (let r = n - 1; r >= 0; r--) {
-    let s = M[r][n];
-    for (let k = r + 1; k < n; k++) s -= M[r][k] * x[k];
-    x[r] = s / M[r][r];
-    if (!Number.isFinite(x[r])) return null;
-  }
-  return x;
+  const x = solveDenseLinear(A, b, 1e-15);
+  return x && x.every(Number.isFinite) ? x : null;
 }
 
 /** Triangle precomputed attributes for fitting & clustering. */

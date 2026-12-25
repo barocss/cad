@@ -2,14 +2,24 @@ import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { analyticCone, analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface, signedArea2D, solve3 } from '../brep/direct-heal.js';
+import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface } from '../brep/direct-heal.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, signedArea2D, sub, unit } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import {
+  extendAnalyticConeSurface,
+  extendAnalyticCylinderSurface,
+  projectCurveAlongConeToPlane as projectCurveAlongConeToPlaneShared,
+  projectCurveAlongCylinderToPlane as projectCurveAlongCylinderToPlaneShared,
+  solveAnalyticPlanarVertex,
+  solveAnalyticPlaneConeVertex,
+  solveAnalyticPlaneCylinderVertex,
+  type FaceEditFailFn,
+} from './analytic-face-edit-solvers.js';
 
 export type TransformFaceSpec =
   | { readonly faces: readonly string[]; readonly mode: 'normal-offset'; readonly distance: number }
@@ -135,15 +145,13 @@ function applyMat(m: Matrix3, v: Point): Point {
   ];
 }
 
-function dedupePlanes(list: readonly PlaneEq[], tol: number, refPoint: Point): PlaneEq[] {
-  const out: PlaneEq[] = [];
-  for (const p of list) {
-    const dp = dot(p.n, sub(p.o, refPoint));
-    const dup = out.some(q => len(sub(q.n, p.n)) < 1e-9 && Math.abs(dot(q.n, sub(q.o, refPoint)) - dp) <= 10 * tol);
-    if (!dup) out.push(p);
-  }
-  return out;
-}
+const failTransformSolver: FaceEditFailFn = (kind, detail) => {
+  const code: TransformFaceRefusal =
+    kind === 'parallel' ? 'TRANSFORM_FACE_PARALLEL'
+      : kind === 'degenerate' ? 'TRANSFORM_FACE_DEGENERATE'
+        : 'TRANSFORM_FACE_TOPOLOGY';
+  refuse('GEOMETRY', 'GEOMETRY', code, detail);
+};
 
 function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
   const out: CylEq[] = [];
@@ -173,60 +181,7 @@ function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
 }
 
 function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string, refPoint: Point): Point {
-  const uniq = dedupePlanes(planes, tol, refPoint);
-  if (uniq.length === 2 && planes.length >= 2) {
-    // Coplanar split-face or 2-valent collinear edge-split vertex (2 distinct support planes):
-    // project refPoint orthogonally onto the unique line p0 ∩ p1.
-    const [p0, p1] = uniq;
-    const c = cross(p0.n, p1.n);
-    if (len(c) < 1e-8) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed face is parallel to an adjacent face at vertex ${vertexId}`);
-    }
-    const lineDir = unit(c);
-    const d0 = solve3([p0.n, p1.n, lineDir], [dot(p0.n, sub(p0.o, refPoint)), dot(p1.n, sub(p1.o, refPoint)), 0]);
-    if (!d0) refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at vertex ${vertexId}`);
-    return add(refPoint, d0);
-  }
-  if (uniq.length < 3) {
-    refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `vertex ${vertexId} has fewer than 3 independent support planes after face transform`);
-  }
-  let bestTriple: [PlaneEq, PlaneEq, PlaneEq] | null = null;
-  let bestDet = 0;
-  for (let i = 0; i < uniq.length; i++) {
-    for (let j = i + 1; j < uniq.length; j++) {
-      for (let k = j + 1; k < uniq.length; k++) {
-        const d = Math.abs(dot(uniq[i].n, cross(uniq[j].n, uniq[k].n)));
-        if (d > bestDet) {
-          bestDet = d;
-          bestTriple = [uniq[i], uniq[j], uniq[k]];
-        }
-      }
-    }
-  }
-  if (!bestTriple || bestDet < 1e-8) {
-    refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed face is parallel to an adjacent face at vertex ${vertexId}`);
-  }
-  const [p0, p1, p2] = bestTriple;
-  const delta0 = solve3(
-    [p0.n, p1.n, p2.n],
-    [dot(p0.n, sub(p0.o, refPoint)), dot(p1.n, sub(p1.o, refPoint)), dot(p2.n, sub(p2.o, refPoint))],
-  );
-  if (!delta0) {
-    refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at vertex ${vertexId}`);
-  }
-  const pt0 = add(refPoint, delta0);
-  const delta1 = solve3(
-    [p0.n, p1.n, p2.n],
-    [dot(p0.n, sub(p0.o, pt0)), dot(p1.n, sub(p1.o, pt0)), dot(p2.n, sub(p2.o, pt0))],
-  );
-  const pt = delta1 ? add(pt0, delta1) : pt0;
-  const residualTol = Math.max(1e-5, 1e3 * tol);
-  for (const p of uniq) {
-    if (Math.abs(dot(p.n, sub(pt, p.o))) > residualTol) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed faces do not meet cleanly at multi-plane vertex ${vertexId}`);
-    }
-  }
-  return pt;
+  return solveAnalyticPlanarVertex(planes, tol, vertexId, refPoint, failTransformSolver, true);
 }
 
 function solveMixedPlaneCylinderVertex(
@@ -236,77 +191,11 @@ function solveMixedPlaneCylinderVertex(
   tol: number,
   vertexId: string,
 ): Point {
-  const uniqPlanes = dedupePlanes(planes, tol, mappedRefPoint);
-  if (uniqPlanes.length === 1) {
-    const p = uniqPlanes[0];
-    const denom = dot(p.n, cyl.a);
-    if (Math.abs(denom) < 1e-8) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed plane is parallel to adjacent cylinder seam at vertex ${vertexId}`);
-    }
-    const t = dot(p.n, sub(p.o, mappedRefPoint)) / denom;
-    return add(mappedRefPoint, scale(cyl.a, t));
-  }
-  if (uniqPlanes.length >= 2) {
-    // Find best-conditioned plane pair intersecting cleanly, then solve quadratic along P_a ∩ P_b with cyl.
-    let pA = uniqPlanes[0];
-    let pB = uniqPlanes[1];
-    let bestCross = len(cross(pA.n, pB.n));
-    for (let i = 0; i < uniqPlanes.length; i++) {
-      for (let j = i + 1; j < uniqPlanes.length; j++) {
-        const cLen = len(cross(uniqPlanes[i].n, uniqPlanes[j].n));
-        if (cLen > bestCross) { bestCross = cLen; pA = uniqPlanes[i]; pB = uniqPlanes[j]; }
-      }
-    }
-    if (bestCross < 1e-8) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `adjacent planes are parallel at cylinder vertex ${vertexId}`);
-    }
-    const lineDir = unit(cross(pA.n, pB.n));
-    const dx0 = solve3(
-      [pA.n, pB.n, lineDir],
-      [dot(pA.n, sub(pA.o, mappedRefPoint)), dot(pB.n, sub(pB.o, mappedRefPoint)), 0],
-    );
-    if (!dx0) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at cylinder vertex ${vertexId}`);
-    }
-    const perp = (v: Point): Point => sub(v, scale(cyl.a, dot(v, cyl.a)));
-    const q0 = perp(add(sub(mappedRefPoint, cyl.c), dx0));
-    const qd = perp(lineDir);
-    const aCoef = dot(qd, qd);
-    if (aCoef < 1e-12) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `plane intersection runs parallel to cylinder axis at vertex ${vertexId}`);
-    }
-    const bCoef = 2 * dot(q0, qd);
-    const cCoef = dot(q0, q0) - cyl.r * cyl.r;
-    const disc = bCoef * bCoef - 4 * aCoef * cCoef;
-    const discSlack = Math.max(1e-6 * cyl.r * cyl.r, 4 * cyl.r * tol) * aCoef;
-    if (disc < -discSlack) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed planes miss adjacent cylinder at vertex ${vertexId}`);
-    }
-    const sq = Math.sqrt(Math.max(0, disc));
-    const d1 = add(dx0, scale(lineDir, (-bCoef + sq) / (2 * aCoef)));
-    const d2 = add(dx0, scale(lineDir, (-bCoef - sq) / (2 * aCoef)));
-    const chosen = add(mappedRefPoint, len(d1) <= len(d2) ? d1 : d2);
-    const residualTol = Math.max(1e-5, 1e3 * tol);
-    for (const p of uniqPlanes) {
-      if (Math.abs(dot(p.n, sub(chosen, p.o))) > residualTol) {
-        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed faces do not meet cleanly at cylinder vertex ${vertexId}`);
-      }
-    }
-    return chosen;
-  }
-  refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `invalid plane-cylinder incidence at vertex ${vertexId}`);
+  return solveAnalyticPlaneCylinderVertex(planes, cyl, mappedRefPoint, tol, vertexId, failTransformSolver);
 }
 
 function projectCurveAlongCylinderToPlane(curve: Curve, cyl: CylEq, plane: PlaneEq): Curve {
-  const denom = dot(plane.n, cyl.a);
-  if (Math.abs(denom) < 1e-8) {
-    refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', 'transformed plane is parallel to adjacent cylinder axis');
-  }
-  const controlPoints = curve.controlPoints.map(pt => {
-    const t = dot(plane.n, sub(plane.o, pt)) / denom;
-    return add(pt, scale(cyl.a, t));
-  });
-  return { ...curve, controlPoints };
+  return projectCurveAlongCylinderToPlaneShared(curve, cyl, plane, failTransformSolver);
 }
 
 function solveMixedPlaneConeVertex(
@@ -316,185 +205,15 @@ function solveMixedPlaneConeVertex(
   tol: number,
   vertexId: string,
 ): Point {
-  const uniqPlanes = dedupePlanes(planes, tol, mappedRefPoint);
-  if (uniqPlanes.length === 1) {
-    const p = uniqPlanes[0];
-    const rDir = sub(mappedRefPoint, cone.apex);
-    const rLen = len(rDir);
-    if (!(rLen > Math.max(1e-9, tol))) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `vertex ${vertexId} coincides with cone apex`);
-    }
-    const denom = dot(p.n, rDir);
-    if (Math.abs(denom) < 1e-9 * rLen) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed plane is parallel to adjacent cone ruling at vertex ${vertexId}`);
-    }
-    const t = dot(p.n, sub(p.o, cone.apex)) / denom;
-    if (!(t > 1e-6)) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `transformed plane crosses cone apex at vertex ${vertexId}`);
-    }
-    return add(cone.apex, scale(rDir, t));
-  }
-  if (uniqPlanes.length >= 2) {
-    let pA = uniqPlanes[0];
-    let pB = uniqPlanes[1];
-    let bestCross = len(cross(pA.n, pB.n));
-    for (let i = 0; i < uniqPlanes.length; i++) {
-      for (let j = i + 1; j < uniqPlanes.length; j++) {
-        const cLen = len(cross(uniqPlanes[i].n, uniqPlanes[j].n));
-        if (cLen > bestCross) { bestCross = cLen; pA = uniqPlanes[i]; pB = uniqPlanes[j]; }
-      }
-    }
-    if (bestCross < 1e-8) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `adjacent planes are parallel at cone vertex ${vertexId}`);
-    }
-    const lineDir = unit(cross(pA.n, pB.n));
-    const dx0 = solve3(
-      [pA.n, pB.n, lineDir],
-      [dot(pA.n, sub(pA.o, mappedRefPoint)), dot(pB.n, sub(pB.o, mappedRefPoint)), 0],
-    );
-    if (!dx0) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at cone vertex ${vertexId}`);
-    }
-    const x0 = add(mappedRefPoint, dx0);
-    const q0 = sub(x0, cone.apex);
-    const z0 = dot(q0, cone.a);
-    const zd = dot(lineDir, cone.a);
-    const p0 = sub(q0, scale(cone.a, z0));
-    const pd = sub(lineDir, scale(cone.a, zd));
-    const s2 = cone.slope * cone.slope;
-    const aCoef = dot(pd, pd) - s2 * zd * zd;
-    const bCoef = 2 * (dot(p0, pd) - s2 * z0 * zd);
-    const cCoef = dot(p0, p0) - s2 * z0 * z0;
-
-    const candidates: Point[] = [];
-    if (Math.abs(aCoef) < 1e-12) {
-      if (Math.abs(bCoef) > 1e-12) {
-        candidates.push(add(x0, scale(lineDir, -cCoef / bCoef)));
-      }
-    } else {
-      const disc = bCoef * bCoef - 4 * aCoef * cCoef;
-      const slack = Math.max(1e-6, 4 * tol) * Math.abs(aCoef);
-      if (disc < -slack) {
-        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed planes miss adjacent cone at vertex ${vertexId}`);
-      }
-      const sq = Math.sqrt(Math.max(0, disc));
-      candidates.push(add(x0, scale(lineDir, (-bCoef + sq) / (2 * aCoef))));
-      candidates.push(add(x0, scale(lineDir, (-bCoef - sq) / (2 * aCoef))));
-    }
-    const valid = candidates.filter(pt => dot(sub(pt, cone.apex), cone.a) > Math.max(1e-6, 10 * tol));
-    if (!valid.length) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `transformed planes miss active half-cone at vertex ${vertexId}`);
-    }
-    valid.sort((u, v) => len(sub(u, mappedRefPoint)) - len(sub(v, mappedRefPoint)));
-    const chosen = valid[0];
-    const residualTol = Math.max(1e-5, 1e3 * tol);
-    for (const p of uniqPlanes) {
-      if (Math.abs(dot(p.n, sub(chosen, p.o))) > residualTol) {
-        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed faces do not meet cleanly at cone vertex ${vertexId}`);
-      }
-    }
-    return chosen;
-  }
-  refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `invalid plane-cone incidence at vertex ${vertexId}`);
+  return solveAnalyticPlaneConeVertex(planes, cone, mappedRefPoint, tol, vertexId, failTransformSolver, true);
 }
 
-/** Exact projective rational projection of a curve on a cone along its rulings onto a plane. */
 function projectCurveAlongConeToPlane(curve: Curve, cone: ConeEq, plane: PlaneEq, tol: number): Curve {
-  const d0 = dot(plane.n, sub(plane.o, cone.apex));
-  if (Math.abs(d0) < Math.max(1e-8, 10 * tol)) {
-    refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transformed plane passes through adjacent cone apex');
-  }
-  const controlPoints: Point[] = [];
-  const rawWeights: number[] = [];
-  for (let i = 0; i < curve.controlPoints.length; i++) {
-    const dir = sub(curve.controlPoints[i], cone.apex);
-    const s = dot(plane.n, dir) / d0;
-    if (!(s > 1e-6) || !Number.isFinite(s)) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transformed plane produces unbounded or inverted section on adjacent cone');
-    }
-    controlPoints.push(add(cone.apex, scale(dir, 1 / s)));
-    rawWeights.push(curve.weights[i] * s);
-  }
-  const wScale = rawWeights[0] / curve.weights[0];
-  const weights = rawWeights.map(w => w / wScale);
-  return { ...curve, controlPoints, weights };
+  return projectCurveAlongConeToPlaneShared(curve, cone, plane, tol, failTransformSolver);
 }
 
-function extendConeSurface(surface: Surface, cone: ConeEq, zMin: number, zMax: number): Surface {
-  const pad = Math.max(0.5, 0.25 * Math.max(zMax - zMin, 1));
-  const loZ = Math.max(Math.min(0.5 * zMin, 1e-2), Math.max(0.25 * zMin, zMin - pad));
-  const hiZ = zMax + pad;
-  if (!(loZ > 1e-6 && hiZ > loZ)) return surface;
-  const cp = surface.controlPoints.map(row => row.map(pt => [...pt] as Point));
-  const axial = (pt: Point): number => dot(sub(pt, cone.apex), cone.a);
-  const scaleFromApex = (pt: Point, k: number): Point => add(cone.apex, scale(sub(pt, cone.apex), k));
-
-  if (surface.degreeU === 1 && cp.length === 2) {
-    const z0 = axial(cp[0][0]);
-    const z1 = axial(cp[1][0]);
-    if (z0 > 1e-6 && z1 > 1e-6) {
-      const loRow = z0 <= z1 ? 0 : 1;
-      const hiRow = 1 - loRow;
-      const kLo = loZ / axial(cp[loRow][0]);
-      const kHi = hiZ / axial(cp[hiRow][0]);
-      cp[loRow] = cp[loRow].map(p => scaleFromApex(p, kLo));
-      cp[hiRow] = cp[hiRow].map(p => scaleFromApex(p, kHi));
-      return { ...surface, controlPoints: cp };
-    }
-  }
-  if (surface.degreeV === 1 && cp[0].length === 2) {
-    const z0 = axial(cp[0][0]);
-    const z1 = axial(cp[0][1]);
-    if (z0 > 1e-6 && z1 > 1e-6) {
-      const loCol = z0 <= z1 ? 0 : 1;
-      const hiCol = 1 - loCol;
-      const kLo = loZ / axial(cp[0][loCol]);
-      const kHi = hiZ / axial(cp[0][hiCol]);
-      for (let i = 0; i < cp.length; i++) {
-        cp[i][loCol] = scaleFromApex(cp[i][loCol], kLo);
-        cp[i][hiCol] = scaleFromApex(cp[i][hiCol], kHi);
-      }
-      return { ...surface, controlPoints: cp };
-    }
-  }
-  return surface;
-}
-
-function extendCylinderSurface(surface: Surface, cyl: CylEq, zMin: number, zMax: number): Surface {
-  const pad = Math.max(0.5, 0.25 * Math.max(zMax - zMin, 1));
-  const loZ = zMin - pad;
-  const hiZ = zMax + pad;
-  const cp = surface.controlPoints.map(row => row.map(pt => [...pt] as Point));
-  const axial = (pt: Point): number => dot(sub(pt, cyl.c), cyl.a);
-
-  if (surface.degreeU === 1 && cp.length === 2) {
-    const z0 = axial(cp[0][0]);
-    const z1 = axial(cp[1][0]);
-    const loRow = z0 <= z1 ? 0 : 1;
-    const hiRow = 1 - loRow;
-    const loTarget = loZ;
-    const hiTarget = hiZ;
-    const dLo = loTarget - axial(cp[loRow][0]);
-    const dHi = hiTarget - axial(cp[hiRow][0]);
-    cp[loRow] = cp[loRow].map(p => add(p, scale(cyl.a, dLo)));
-    cp[hiRow] = cp[hiRow].map(p => add(p, scale(cyl.a, dHi)));
-    return { ...surface, controlPoints: cp };
-  }
-  if (surface.degreeV === 1 && cp[0].length === 2) {
-    const z0 = axial(cp[0][0]);
-    const z1 = axial(cp[0][1]);
-    const loCol = z0 <= z1 ? 0 : 1;
-    const hiCol = 1 - loCol;
-    const dLo = loZ - axial(cp[0][loCol]);
-    const dHi = hiZ - axial(cp[0][hiCol]);
-    for (let i = 0; i < cp.length; i++) {
-      cp[i][loCol] = add(cp[i][loCol], scale(cyl.a, dLo));
-      cp[i][hiCol] = add(cp[i][hiCol], scale(cyl.a, dHi));
-    }
-    return { ...surface, controlPoints: cp };
-  }
-  return surface;
-}
+const extendConeSurface = extendAnalyticConeSurface;
+const extendCylinderSurface = extendAnalyticCylinderSurface;
 
 /** Validate updated planar face loops: positive outer CCW area, CW holes, non-degenerate width/area. */
 function checkPlanarLoops(

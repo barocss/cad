@@ -317,3 +317,199 @@ export function symmetricEigenvaluesDesc(matrix: readonly (readonly number[])[],
   }
   return Array.from({ length: n }, (_, i) => A[i][i]).sort((a, b) => b - a);
 }
+
+// ---------------------------------------------------------------------------
+// Layer-0 SSOT: 2D Vector / Polygon & Dense Linear Algebra Helpers (#5338)
+// ---------------------------------------------------------------------------
+
+export const midpoint3 = (a: V, b: V): Point => [
+  0.5 * (a[0] + b[0]),
+  0.5 * (a[1] + b[1]),
+  0.5 * (a[2] + b[2]),
+];
+
+export const samePoint3 = (a: V, b: V, tol: number): boolean => dist(a, b) <= tol;
+
+export const dot2 = (a: Vec2, b: Vec2): number => a[0] * b[0] + a[1] * b[1];
+export const cross2 = (a: Vec2, b: Vec2): number => a[0] * b[1] - a[1] * b[0];
+export const dist2 = (a: Vec2, b: Vec2): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+/** Origin-shifted shoelace signed area of a 2D polygon (`> 0` CCW, `< 0` CW). */
+export function signedArea2D(pts: readonly Vec2[]): number {
+  if (pts.length < 3) return 0;
+  const x0 = pts[0][0];
+  const y0 = pts[0][1];
+  let area2 = 0;
+  for (let i = 1; i + 1 < pts.length; i++) {
+    area2 += (pts[i][0] - x0) * (pts[i + 1][1] - y0) - (pts[i + 1][0] - x0) * (pts[i][1] - y0);
+  }
+  return area2 * 0.5;
+}
+
+/** Ray-casting point-in-polygon test in 2D. */
+export function pointInPolygon2D(p: Vec2, ring: readonly Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Exact 3×3 linear solver `rows · x = b` via Cramer's rule, or `null` when `|det| < eps`. */
+export function solve3(
+  rows: readonly [V, V, V] | readonly V[],
+  b: readonly [number, number, number] | readonly number[],
+  eps = 1e-12,
+): Point | null {
+  const c0 = cross(rows[1], rows[2]);
+  const det = dot(rows[0], c0);
+  if (!(Math.abs(det) >= eps)) return null;
+  const c1 = cross(rows[2], rows[0]);
+  const c2 = cross(rows[0], rows[1]);
+  const inv = 1 / det;
+  const x = (c0[0] * b[0] + c1[0] * b[1] + c2[0] * b[2]) * inv;
+  const y = (c0[1] * b[0] + c1[1] * b[1] + c2[1] * b[2]) * inv;
+  const z = (c0[2] * b[0] + c1[2] * b[1] + c2[2] * b[2]) * inv;
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
+}
+
+/**
+ * Dense N×N multi-RHS Gaussian elimination with partial pivoting (`A X = B`).
+ * Returns `null` when any input/intermediate/solution entry is non-finite or a pivot falls below `eps`.
+ */
+export function solveDenseLinearMulti(
+  A: readonly (readonly number[])[],
+  B: readonly (readonly number[])[],
+  eps = 1e-14,
+): number[][] | null {
+  const n = A.length;
+  if (n === 0) return [];
+  const cols = B[0]?.length ?? 0;
+  const a: number[][] = new Array(n);
+  const b: number[][] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const ar = A[i];
+    const br = B[i];
+    if (!ar || !br || ar.length < n || br.length < cols) return null;
+    const ra = new Array<number>(n);
+    for (let j = 0; j < n; j++) {
+      if (!Number.isFinite(ar[j])) return null;
+      ra[j] = ar[j];
+    }
+    const rb = new Array<number>(cols);
+    for (let j = 0; j < cols; j++) {
+      if (!Number.isFinite(br[j])) return null;
+      rb[j] = br[j];
+    }
+    a[i] = ra;
+    b[i] = rb;
+  }
+  for (let k = 0; k < n; k++) {
+    let p = k;
+    let best = Math.abs(a[k][k]);
+    for (let i = k + 1; i < n; i++) {
+      const v = Math.abs(a[i][k]);
+      if (!Number.isFinite(v)) return null;
+      if (v > best) {
+        best = v;
+        p = i;
+      }
+    }
+    if (!Number.isFinite(best) || (eps > 0 && !(best >= eps))) return null;
+    if (p !== k) {
+      const ta = a[k]; a[k] = a[p]; a[p] = ta;
+      const tb = b[k]; b[k] = b[p]; b[p] = tb;
+    }
+    const diag = a[k][k];
+    if (!Number.isFinite(diag) || diag === 0) return null;
+    for (let i = k + 1; i < n; i++) {
+      const f = a[i][k] / diag;
+      if (f === 0) continue;
+      if (!Number.isFinite(f)) return null;
+      for (let j = k; j < n; j++) a[i][j] -= f * a[k][j];
+      for (let j = 0; j < cols; j++) b[i][j] -= f * b[k][j];
+    }
+  }
+  const x = Array.from({ length: n }, () => new Array<number>(cols).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    const diag = a[i][i];
+    if (!Number.isFinite(diag) || diag === 0) return null;
+    for (let j = 0; j < cols; j++) {
+      let s = b[i][j];
+      for (let q = i + 1; q < n; q++) s -= a[i][q] * x[q][j];
+      const v = s / diag;
+      if (!Number.isFinite(v)) return null;
+      x[i][j] = v;
+    }
+  }
+  return x;
+}
+
+/** Dense N×N single-RHS Gaussian elimination with partial pivoting (`A x = b`), or `null` when singular. */
+export function solveDenseLinear(
+  A: readonly (readonly number[])[],
+  b: readonly number[],
+  eps = 1e-14,
+): number[] | null {
+  const res = solveDenseLinearMulti(A, b.map(v => [v]), eps);
+  return res ? res.map(r => r[0]) : null;
+}
+
+/** Flat row-major N×N Gaussian elimination with partial pivoting (`A x = b`). */
+export function solveFlatLinear(
+  A: ArrayLike<number>,
+  b: ArrayLike<number>,
+  n: number,
+  eps = 1e-18,
+): Float64Array {
+  const M = new Float64Array(n * n);
+  const rhs = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    rhs[i] = b[i];
+    for (let j = 0; j < n; j++) M[i * n + j] = A[i * n + j];
+  }
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    let maxVal = Math.abs(M[col * n + col]);
+    for (let row = col + 1; row < n; row++) {
+      const v = Math.abs(M[row * n + col]);
+      if (v > maxVal) {
+        maxVal = v;
+        pivot = row;
+      }
+    }
+    if (pivot !== col) {
+      for (let j = col; j < n; j++) {
+        const tmp = M[col * n + j];
+        M[col * n + j] = M[pivot * n + j];
+        M[pivot * n + j] = tmp;
+      }
+      const rt = rhs[col];
+      rhs[col] = rhs[pivot];
+      rhs[pivot] = rt;
+    }
+    const diag = M[col * n + col];
+    if (!Number.isFinite(diag) || !(Math.abs(diag) > eps)) continue;
+    for (let row = col + 1; row < n; row++) {
+      const f = M[row * n + col] / diag;
+      if (f === 0 || !Number.isFinite(f)) continue;
+      for (let j = col + 1; j < n; j++) M[row * n + j] -= f * M[col * n + j];
+      rhs[row] -= f * rhs[col];
+    }
+  }
+  const x = new Float64Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = rhs[i];
+    for (let j = i + 1; j < n; j++) s -= M[i * n + j] * x[j];
+    const diag = M[i * n + i];
+    const v = Number.isFinite(diag) && Math.abs(diag) > eps ? s / diag : 0;
+    x[i] = Number.isFinite(v) ? v : 0;
+  }
+  return x;
+}

@@ -1,5 +1,6 @@
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, clamp as clampNumber, cross, dist, dot, len, scale, solveDenseLinear, sub, unit } from '../core/vec3.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
+import { symmetricEigen3 } from '../core/section-properties.js';
 import type { Point, Surface } from '../types.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from './analytic-descriptor.js';
 import type { AnalyticSurfaceFit } from './brep-heal.js';
@@ -19,9 +20,7 @@ export interface Circle2DFit {
   readonly rmsError: number;
 }
 
-export function clampNumber(value: number, min: number, max: number): number {
-  return value < min ? min : value > max ? max : value;
-}
+export { clampNumber };
 
 export function safeUnitVec(v: Point): Point | null {
   const length = len(v);
@@ -37,117 +36,26 @@ export function orthonormalBasisFromAxis(axis: Point): { readonly u: Point; read
 }
 
 export function solveLinearSystem(matrix: number[][], rhs: number[]): number[] | null {
-  const n = rhs.length;
-  const a: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    a.push([...matrix[i], rhs[i]]);
-  }
-  for (let col = 0; col < n; col++) {
-    let pivotRow = col;
-    let pivotAbs = Math.abs(a[col][col]);
-    for (let row = col + 1; row < n; row++) {
-      const candidate = Math.abs(a[row][col]);
-      if (candidate > pivotAbs) {
-        pivotAbs = candidate;
-        pivotRow = row;
-      }
-    }
-    if (!Number.isFinite(pivotAbs) || pivotAbs <= 1e-14) return null;
-    if (pivotRow !== col) {
-      const tmp = a[col];
-      a[col] = a[pivotRow];
-      a[pivotRow] = tmp;
-    }
-    const diag = a[col][col];
-    for (let j = col; j <= n; j++) a[col][j] /= diag;
-    for (let row = 0; row < n; row++) {
-      if (row === col) continue;
-      const factor = a[row][col];
-      if (factor === 0) continue;
-      for (let j = col; j <= n; j++) {
-        a[row][j] -= factor * a[col][j];
-      }
-    }
-  }
-  const result: number[] = [];
-  for (let i = 0; i < n; i++) {
-    if (!Number.isFinite(a[i][n])) return null;
-    result.push(a[i][n]);
-  }
-  return result;
+  const res = solveDenseLinear(matrix, rhs, 1e-14);
+  return res && res.every(Number.isFinite) ? res : null;
 }
 
 export function jacobiSymmetric3x3(mat: readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]): {
   readonly values: [number, number, number];
   readonly vectors: [Point, Point, Point];
 } {
-  const a: number[][] = [
-    [mat[0][0], mat[0][1], mat[0][2]],
-    [mat[1][0], mat[1][1], mat[1][2]],
-    [mat[2][0], mat[2][1], mat[2][2]],
-  ];
-  const v: number[][] = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ];
-  for (let iter = 0; iter < 32; iter++) {
-    let p = 0;
-    let q = 1;
-    let maxOff = Math.abs(a[0][1]);
-    if (Math.abs(a[0][2]) > maxOff) {
-      p = 0;
-      q = 2;
-      maxOff = Math.abs(a[0][2]);
-    }
-    if (Math.abs(a[1][2]) > maxOff) {
-      p = 1;
-      q = 2;
-      maxOff = Math.abs(a[1][2]);
-    }
-    if (maxOff <= 1e-15) break;
-    const diff = a[q][q] - a[p][p];
-    const t = Math.abs(a[p][q]) < 1e-30
-      ? 0
-      : Math.abs(diff) < 1e-30
-        ? (a[p][q] >= 0 ? 1 : -1)
-        : (() => {
-            const phi = diff / (2 * a[p][q]);
-            return 1 / (Math.abs(phi) + Math.sqrt(phi * phi + 1)) * (phi < 0 ? -1 : 1);
-          })();
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
-    const app = a[p][p];
-    const aqq = a[q][q];
-    const apq = a[p][q];
-    a[p][p] = app - t * apq;
-    a[q][q] = aqq + t * apq;
-    a[p][q] = 0;
-    a[q][p] = 0;
-    for (let r = 0; r < 3; r++) {
-      if (r !== p && r !== q) {
-        const arp = a[r][p];
-        const arq = a[r][q];
-        a[r][p] = c * arp - s * arq;
-        a[p][r] = a[r][p];
-        a[r][q] = s * arp + c * arq;
-        a[q][r] = a[r][q];
-      }
-      const vrp = v[r][p];
-      const vrq = v[r][q];
-      v[r][p] = c * vrp - s * vrq;
-      v[r][q] = s * vrp + c * vrq;
-    }
-  }
-  const pairs: { value: number; vec: Point }[] = [
-    { value: a[0][0], vec: [v[0][0], v[1][0], v[2][0]] },
-    { value: a[1][1], vec: [v[0][1], v[1][1], v[2][1]] },
-    { value: a[2][2], vec: [v[0][2], v[1][2], v[2][2]] },
-  ];
-  pairs.sort((lhs, rhs) => lhs.value - rhs.value);
+  const { values, vectors } = symmetricEigen3([
+    mat[0][0], mat[0][1], mat[0][2],
+    mat[1][0], mat[1][1], mat[1][2],
+    mat[2][0], mat[2][1], mat[2][2],
+  ]);
   return {
-    values: [pairs[0].value, pairs[1].value, pairs[2].value],
-    vectors: [pairs[0].vec, pairs[1].vec, pairs[2].vec],
+    values: [values[0], values[1], values[2]],
+    vectors: [
+      [vectors[0], vectors[3], vectors[6]],
+      [vectors[1], vectors[4], vectors[7]],
+      [vectors[2], vectors[5], vectors[8]],
+    ],
   };
 }
 

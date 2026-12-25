@@ -1,7 +1,7 @@
 // Fit Curves to Mesh Section (fit-mesh-section): slices a triangle mesh or B-rep solid with a
 // plane, extracts oriented closed outer and hole intersection loops, and automatically fits straight
 // lines, circular arcs, and full circles into closed 2D sketch profiles ready for `extrude`/`revolve`.
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dist2 as dist2D, dot, len, pointInPolygon2D as pointInPoly2D, scale, signedArea2D, solveDenseLinear, sub, unit } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
 import { meshBrepError } from './mesh-brep.js';
@@ -276,26 +276,8 @@ function sliceWeldedMesh(
 // ---- 2D Curve Fitting (Lines, Circular Arcs, Full Circles) ---------------------------------------
 
 function solve2or3(A: number[][], b: number[]): number[] | null {
-  const n = b.length;
-  const M = A.map((r, i) => [...r, b[i]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col, best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < n; r++) if (Math.abs(M[r][col]) > best) { best = Math.abs(M[r][col]); piv = r; }
-    if (!(best > 1e-15)) return null;
-    if (piv !== col) [M[col], M[piv]] = [M[piv], M[col]];
-    for (let r = col + 1; r < n; r++) {
-      const f = M[r][col] / M[col][col];
-      for (let k = col; k <= n; k++) M[r][k] -= f * M[col][k];
-    }
-  }
-  const x = new Array<number>(n).fill(0);
-  for (let r = n - 1; r >= 0; r--) {
-    let s = M[r][n];
-    for (let k = r + 1; k < n; k++) s -= M[r][k] * x[k];
-    x[r] = s / M[r][r];
-    if (!Number.isFinite(x[r])) return null;
-  }
-  return x;
+  const x = solveDenseLinear(A, b, 1e-15);
+  return x && x.every(Number.isFinite) ? x : null;
 }
 
 function fitCircle2DLS(pts: readonly XY[]): { cx: number; cy: number; radius: number; maxErr: number } | null {
@@ -344,28 +326,6 @@ function fitCircle2DLS(pts: readonly XY[]): { cx: number; cy: number; radius: nu
   }
   return { cx, cy, radius, maxErr };
 }
-
-function signedArea2D(pts: readonly XY[]): number {
-  let a = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i], q = pts[(i + 1) % pts.length];
-    a += p[0] * q[1] - q[0] * p[1];
-  }
-  return 0.5 * a;
-}
-
-function pointInPoly2D(pt: XY, ring: readonly XY[]): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
-    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi + 0) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-function dist2D(a: XY, b: XY): number { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
 
 /** Maximum radial deviation from any point on chord [a, b] to circle (cx, cy, radius). */
 function segmentToCircleMaxDeviation(a: XY, b: XY, cx: number, cy: number, radius: number): number {

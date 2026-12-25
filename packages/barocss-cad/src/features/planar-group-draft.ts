@@ -11,6 +11,7 @@ import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
 import { buildProfileLoop, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
+import { loopDistance2D as loopDist2D, pointInLoop2D } from './drafted-extrusion.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
 
 type Fail = (
@@ -72,124 +73,7 @@ function segmentFromEdge2D(
   return undefined;
 }
 
-function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { kind: 'arc' }>): boolean {
-  const rel = angle - arc.startAngle;
-  if (arc.sweep > 0) {
-    let d = rel % (2 * Math.PI); if (d < 0) d += 2 * Math.PI;
-    return d <= arc.sweep + 1e-9;
-  }
-  let d = rel % (2 * Math.PI); if (d > 0) d -= 2 * Math.PI;
-  return d >= arc.sweep - 1e-9;
-}
-
 type LineOrArcSegment = Extract<ProfileSegment, { kind: 'line' | 'arc' }>;
-
-function pointToSegmentDist2D(p: XY, s: LineOrArcSegment): number {
-  if (s.kind === 'line') {
-    const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1], l2 = dx * dx + dy * dy;
-    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s.start[0]) * dx + (p[1] - s.start[1]) * dy) / l2)) : 0;
-    return Math.hypot(p[0] - (s.start[0] + t * dx), p[1] - (s.start[1] + t * dy));
-  }
-  const dx = p[0] - s.center[0], dy = p[1] - s.center[1], d = Math.hypot(dx, dy);
-  if (d > 1e-12 && pointOnArcAngle(Math.atan2(dy, dx), s)) return Math.abs(d - s.radius);
-  return Math.min(Math.hypot(p[0] - s.start[0], p[1] - s.start[1]), Math.hypot(p[0] - s.end[0], p[1] - s.end[1]));
-}
-
-function segmentToSegmentDist2D(a: LineOrArcSegment, b: LineOrArcSegment): number {
-  let best = Math.min(
-    pointToSegmentDist2D(a.start, b), pointToSegmentDist2D(a.end, b),
-    pointToSegmentDist2D(b.start, a), pointToSegmentDist2D(b.end, a),
-  );
-  if (a.kind === 'line' && b.kind === 'line') {
-    const ux = a.end[0] - a.start[0], uy = a.end[1] - a.start[1];
-    const vx = b.end[0] - b.start[0], vy = b.end[1] - b.start[1];
-    const den = ux * vy - uy * vx;
-    if (Math.abs(den) > 1e-12) {
-      const wx = b.start[0] - a.start[0], wy = b.start[1] - a.start[1];
-      const s = (wx * vy - wy * vx) / den, t = (wx * uy - wy * ux) / den;
-      if (s >= 0 && s <= 1 && t >= 0 && t <= 1) return 0;
-    }
-    return best;
-  }
-  if (a.kind === 'line' && b.kind === 'arc') return segmentToSegmentDist2D(b, a);
-  if (a.kind === 'arc' && b.kind === 'line') {
-    const ux = b.end[0] - b.start[0], uy = b.end[1] - b.start[1], l2 = ux * ux + uy * uy;
-    const tProj = l2 > 0 ? Math.max(0, Math.min(1, ((a.center[0] - b.start[0]) * ux + (a.center[1] - b.start[1]) * uy) / l2)) : 0;
-    const closest: XY = [b.start[0] + tProj * ux, b.start[1] + tProj * uy];
-    best = Math.min(best, pointToSegmentDist2D(closest, a));
-    const l = Math.sqrt(l2);
-    if (l > 0) {
-      const tx = ux / l, ty = uy / l, dx = b.start[0] - a.center[0], dy = b.start[1] - a.center[1];
-      const proj = dx * tx + dy * ty, perp = dx * (-ty) + dy * tx;
-      const disc = a.radius * a.radius - perp * perp;
-      if (disc >= 0) {
-        const root = Math.sqrt(disc);
-        for (const sLen of [-proj - root, -proj + root]) {
-          if (sLen >= 0 && sLen <= l) {
-            const ix = b.start[0] + sLen * tx, iy = b.start[1] + sLen * ty;
-            if (pointOnArcAngle(Math.atan2(iy - a.center[1], ix - a.center[0]), a)) return 0;
-          }
-        }
-      }
-    }
-    return best;
-  }
-  const arcA = a as Extract<ProfileSegment, { kind: 'arc' }>, arcB = b as Extract<ProfileSegment, { kind: 'arc' }>;
-  const dx = arcB.center[0] - arcA.center[0], dy = arcB.center[1] - arcA.center[1], d = Math.hypot(dx, dy);
-  if (d <= 1e-12) {
-    return Math.abs(arcA.radius - arcB.radius);
-  }
-  const ex = dx / d, ey = dy / d;
-  for (const sgn of [1, -1]) {
-    const pA: XY = [arcA.center[0] + sgn * arcA.radius * ex, arcA.center[1] + sgn * arcA.radius * ey];
-    if (pointOnArcAngle(Math.atan2(pA[1] - arcA.center[1], pA[0] - arcA.center[0]), arcA)) best = Math.min(best, pointToSegmentDist2D(pA, arcB));
-    const pB: XY = [arcB.center[0] + sgn * arcB.radius * ex, arcB.center[1] + sgn * arcB.radius * ey];
-    if (pointOnArcAngle(Math.atan2(pB[1] - arcB.center[1], pB[0] - arcB.center[0]), arcB)) best = Math.min(best, pointToSegmentDist2D(pB, arcA));
-  }
-  if (d <= arcA.radius + arcB.radius + 1e-12 && d >= Math.abs(arcA.radius - arcB.radius) - 1e-12) {
-    const along = (arcA.radius * arcA.radius - arcB.radius * arcB.radius + d * d) / (2 * d);
-    const h = Math.sqrt(Math.max(0, arcA.radius * arcA.radius - along * along));
-    for (const sgn of [1, -1]) {
-      const ix = arcA.center[0] + along * ex - sgn * h * ey;
-      const iy = arcA.center[1] + along * ey + sgn * h * ex;
-      if (pointOnArcAngle(Math.atan2(iy - arcA.center[1], ix - arcA.center[0]), arcA)
-        && pointOnArcAngle(Math.atan2(iy - arcB.center[1], ix - arcB.center[0]), arcB)) return 0;
-    }
-  }
-  return best;
-}
-
-function sampleLoop2D(loop: readonly LineOrArcSegment[]): XY[] {
-  const out: XY[] = [];
-  for (const s of loop) {
-    if (s.kind === 'line') { out.push(s.start); continue; }
-    const steps = Math.max(4, Math.ceil(Math.abs(s.sweep) / (Math.PI / 72)));
-    for (let k = 0; k < steps; k++) {
-      const a = s.startAngle + s.sweep * (k / steps);
-      out.push(k === 0 ? s.start : [s.center[0] + s.radius * Math.cos(a), s.center[1] + s.radius * Math.sin(a)]);
-    }
-  }
-  return out;
-}
-
-function pointInLoop2D(p: XY, loop: readonly LineOrArcSegment[]): boolean {
-  const ring = sampleLoop2D(loop);
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
-    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-function loopDist2D(a: readonly LineOrArcSegment[], b: readonly LineOrArcSegment[]): number {
-  let best = Infinity;
-  for (const sa of a) for (const sb of b) {
-    best = Math.min(best, segmentToSegmentDist2D(sa, sb));
-    if (best === 0) return 0;
-  }
-  return best;
-}
 
 /**
  * Draft any subset of planar walls perpendicular to `pullDir` on a straight prism (upright,

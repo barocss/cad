@@ -25,7 +25,7 @@ import { attachOperationLineage } from './brep-lineage.js';
 import { brepMassProperties } from './solid-mass.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, orthonormalBasis3, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface AnalyticPlane {
@@ -114,10 +114,8 @@ function deduplicatePlanes(planes: readonly AnalyticPlane[], distTol: number): A
 }
 
 function planeBasis(n: Point): { readonly u: Point; readonly v: Point } {
-  const un = unit(n);
-  const u = unit(Math.abs(un[0]) < 0.9 ? cross([1, 0, 0], un) : cross([0, 1, 0], un));
-  const v = unit(cross(un, u));
-  return { u, v };
+  const { u, v } = orthonormalBasis3(n);
+  return { u: [u[0], u[1], u[2]], v: [v[0], v[1], v[2]] };
 }
 
 function signedPolygonArea(pts: readonly Point[], n: Point): number {

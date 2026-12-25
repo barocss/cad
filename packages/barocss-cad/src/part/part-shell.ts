@@ -493,6 +493,81 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
 const PRISMATIC_X_AXIS: Point = [1, 0, 0];
 const PRISMATIC_Y_AXIS: Point = [0, 1, 0];
 
+function extractOrientedCapLoops2D(
+  body: Brep,
+  capFace: Brep['faces'][number],
+  origin: Point,
+  e1: Point,
+  e2: Point,
+  u: Point,
+  axisTol: number,
+  edgeTag?: (edgeId: string) => string | undefined,
+): {
+  readonly outerRing: CurveSegment2[];
+  readonly orientedHoles: CurveSegment2[][];
+  readonly loops: Map<string, Brep['loops'][number]>;
+  readonly coedges: Map<string, Brep['coedges'][number]>;
+} | null {
+  const proj2 = (p: Point): XY => {
+    const d = sub(p, origin);
+    return [dot(d, e1), dot(d, e2)];
+  };
+  const loops = new Map(body.loops.map(l => [l.id, l]));
+  const coedges = new Map(body.coedges.map(c => [c.id, c]));
+  const edges = new Map(body.edges.map(e => [e.id, e]));
+  const TAU2 = 2 * Math.PI;
+  const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
+
+  let outerRing: CurveSegment2[] | null = null;
+  const holeRings: CurveSegment2[][] = [];
+  for (const lid of capFace.loops) {
+    const lp = loops.get(lid)!;
+    const segs: CurveSegment2[] = [];
+    for (const cid of lp.coedges) {
+      const ce = coedges.get(cid)!;
+      const e = edges.get(ce.edge)!;
+      const tag = edgeTag?.(e.id);
+      const c = e.curve;
+      const [t0, t1] = curveDomain(c);
+      const pStart = evaluateCurve(c, ce.sense === 'forward' ? t0 : t1);
+      const pEnd = evaluateCurve(c, ce.sense === 'forward' ? t1 : t0);
+      if (c.degree === 1 && c.controlPoints.length === 2) {
+        segs.push({ kind: 'line', a: proj2(pStart), b: proj2(pEnd), ...(tag ? { tag } : {}) });
+      } else {
+        const circ = circleOf(c);
+        if (!circ) return null;
+        const cn = unit(cross(circ.e1, circ.e2));
+        if (Math.abs(Math.abs(dot(cn, u)) - 1) > axisTol) return null;
+        const c2 = proj2(circ.c);
+        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
+        const ang2 = (pt: Point): number => {
+          const q = proj2(pt);
+          return Math.atan2(q[1] - c2[1], q[0] - c2[0]);
+        };
+        const aStart = ang2(pStart), aMid = ang2(pMid), aEnd = ang2(pEnd);
+        const ccw = wrap2(aEnd - aStart) || TAU2;
+        const viaM = wrap2(aMid - aStart);
+        const sweep = viaM < ccw ? ccw : ccw - TAU2;
+        segs.push({ kind: 'arc', c: c2, r: circ.r, t0: aStart, sweep, ...(tag ? { tag } : {}) });
+      }
+    }
+    if (!segs.length) return null;
+    if (lp.kind === 'outer') outerRing = segs;
+    else holeRings.push(segs);
+  }
+  if (!outerRing) return null;
+  const orientLoop = (ring: CurveSegment2[], wantCCW: boolean): CurveSegment2[] => {
+    const area = regionMoments({ outer: ring, holes: [] })[0];
+    return (wantCCW ? area < 0 : area > 0) ? [...ring].reverse().map(segReverse) : ring;
+  };
+  return {
+    outerRing: orientLoop(outerRing, true),
+    orientedHoles: holeRings.map(h => orientLoop(h, false)),
+    loops,
+    coedges,
+  };
+}
+
 /**
  * Exact 2D-offset prismatic shell for curved/biarc extrusions stored as general B-Reps on arbitrary
  * 3D planes (e.g. non-XY extruded ellipse, closed spline, equation curve, or thin-extruded Bezier).
@@ -557,15 +632,10 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
   const e1 = unit(cross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS));
   const e2 = cross(u, e1);
   const origin = scale(u, zLo);
-  const proj2 = (p: Point): XY => {
-    const d = sub(p, origin);
-    return [dot(d, e1), dot(d, e2)];
-  };
 
+  const facesOfEdge = new Map<string, Brep['faces'][number][]>();
   const loops = new Map(body.loops.map(l => [l.id, l]));
   const coedges = new Map(body.coedges.map(c => [c.id, c]));
-  const edges = new Map(body.edges.map(e => [e.id, e]));
-  const facesOfEdge = new Map<string, Brep['faces'][number][]>();
   for (const f of body.faces) {
     for (const lid of f.loops) {
       for (const cid of loops.get(lid)!.coedges) {
@@ -575,55 +645,18 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
       }
     }
   }
-
-  let outerRing: CurveSegment2[] | null = null;
-  const holeRings: CurveSegment2[][] = [];
-  for (const lid of capHi.face.loops) {
-    const lp = loops.get(lid)!;
-    const segs: CurveSegment2[] = [];
-    for (const cid of lp.coedges) {
-      const ce = coedges.get(cid)!;
-      const e = edges.get(ce.edge)!;
-      const adj = facesOfEdge.get(e.id)?.find(f => f !== capHi!.face);
-      const tag = adj?.name?.replace(/#\d+$/, '');
-      const c = e.curve;
-      const [t0, t1] = curveDomain(c);
-      const pStart = evaluateCurve(c, ce.sense === 'forward' ? t0 : t1);
-      const pEnd = evaluateCurve(c, ce.sense === 'forward' ? t1 : t0);
-      if (c.degree === 1 && c.controlPoints.length === 2) {
-        segs.push({ kind: 'line', a: proj2(pStart), b: proj2(pEnd), ...(tag ? { tag } : {}) });
-      } else {
-        const circ = circleOf(c);
-        if (!circ) return null;
-        const cn = unit(cross(circ.e1, circ.e2));
-        if (Math.abs(Math.abs(dot(cn, u)) - 1) > 1e-5) return null;
-        const c2 = proj2(circ.c);
-        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
-        const ang2 = (pt: Point): number => {
-          const q = proj2(pt);
-          return Math.atan2(q[1] - c2[1], q[0] - c2[0]);
-        };
-        const TAU2 = 2 * Math.PI;
-        const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
-        const aStart = ang2(pStart), aMid = ang2(pMid), aEnd = ang2(pEnd);
-        const ccw = wrap2(aEnd - aStart) || TAU2;
-        const viaM = wrap2(aMid - aStart);
-        const sweep = viaM < ccw ? ccw : ccw - TAU2;
-        segs.push({ kind: 'arc', c: c2, r: circ.r, t0: aStart, sweep, ...(tag ? { tag } : {}) });
-      }
-    }
-    if (!segs.length) return null;
-    if (lp.kind === 'outer') outerRing = segs;
-    else holeRings.push(segs);
-  }
-  if (!outerRing) return null;
-  // Normalize 2D loop orientations (outer CCW, holes CW) regardless of face.sense (e.g. STEP-imported faces).
-  const orientLoop = (ring: CurveSegment2[], wantCCW: boolean): CurveSegment2[] => {
-    const area = regionMoments({ outer: ring, holes: [] })[0];
-    return (wantCCW ? area < 0 : area > 0) ? [...ring].reverse().map(segReverse) : ring;
-  };
-  outerRing = orientLoop(outerRing, true);
-  const orientedHoles = holeRings.map(h => orientLoop(h, false));
+  const capLoops = extractOrientedCapLoops2D(
+    body,
+    capHi.face,
+    origin,
+    e1,
+    e2,
+    u,
+    1e-5,
+    eid => facesOfEdge.get(eid)?.find(f => f !== capHi!.face)?.name?.replace(/#\d+$/, ''),
+  );
+  if (!capLoops) return null;
+  const { outerRing, orientedHoles } = capLoops;
 
   const height = zHi - zLo;
   const region: CurveRegion2 = { outer: outerRing, holes: orientedHoles };
@@ -793,61 +826,10 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
   const e1 = unit(cross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS));
   const e2 = cross(u, e1);
   const origin = scale(u, zLo);
-  const proj2 = (p: Point): XY => {
-    const d = sub(p, origin);
-    return [dot(d, e1), dot(d, e2)];
-  };
 
-  const loops = new Map(body.loops.map(l => [l.id, l]));
-  const coedges = new Map(body.coedges.map(c => [c.id, c]));
-  const edges = new Map(body.edges.map(e => [e.id, e]));
-  const TAU2 = 2 * Math.PI;
-  const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
-
-  let outerRing: CurveSegment2[] | null = null;
-  const holeRings: CurveSegment2[][] = [];
-  for (const lid of capLo.face.loops) {
-    const lp = loops.get(lid)!;
-    const segs: CurveSegment2[] = [];
-    for (const cid of lp.coedges) {
-      const ce = coedges.get(cid)!;
-      const e = edges.get(ce.edge)!;
-      const c = e.curve;
-      const [t0, t1] = curveDomain(c);
-      const pStart = evaluateCurve(c, ce.sense === 'forward' ? t0 : t1);
-      const pEnd = evaluateCurve(c, ce.sense === 'forward' ? t1 : t0);
-      if (c.degree === 1 && c.controlPoints.length === 2) {
-        segs.push({ kind: 'line', a: proj2(pStart), b: proj2(pEnd) });
-      } else {
-        const circ = circleOf(c);
-        if (!circ) return null;
-        const cn = unit(cross(circ.e1, circ.e2));
-        if (Math.abs(Math.abs(dot(cn, u)) - 1) > 1e-4) return null;
-        const c2 = proj2(circ.c);
-        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
-        const ang2 = (pt: Point): number => {
-          const q = proj2(pt);
-          return Math.atan2(q[1] - c2[1], q[0] - c2[0]);
-        };
-        const aStart = ang2(pStart), aMid = ang2(pMid), aEnd = ang2(pEnd);
-        const ccw = wrap2(aEnd - aStart) || TAU2;
-        const viaM = wrap2(aMid - aStart);
-        const sweep = viaM < ccw ? ccw : ccw - TAU2;
-        segs.push({ kind: 'arc', c: c2, r: circ.r, t0: aStart, sweep });
-      }
-    }
-    if (!segs.length) return null;
-    if (lp.kind === 'outer') outerRing = segs;
-    else holeRings.push(segs);
-  }
-  if (!outerRing) return null;
-
-  const orientLoop = (ring: CurveSegment2[], wantCCW: boolean): CurveSegment2[] => {
-    const area = regionMoments({ outer: ring, holes: [] })[0];
-    return (wantCCW ? area < 0 : area > 0) ? [...ring].reverse().map(segReverse) : ring;
-  };
-  outerRing = orientLoop(outerRing, true);
-  const orientedHoles = holeRings.map(h => orientLoop(h, false));
+  const capLoops = extractOrientedCapLoops2D(body, capLo.face, origin, e1, e2, u, 1e-4);
+  if (!capLoops) return null;
+  const { outerRing, orientedHoles, loops, coedges } = capLoops;
 
   let eroded: CurveRegion2[];
   try {

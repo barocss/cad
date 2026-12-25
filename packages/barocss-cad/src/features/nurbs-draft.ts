@@ -9,7 +9,7 @@ import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre,
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { validateCurve, validateSurface } from '../core/math.js';
-import { cross, dot, len, scale, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, splitNurbs2At, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { sideName } from '../document/side-names.js';
@@ -363,43 +363,6 @@ export function checkNurbsOffsetFolds(
       },
     );
   }
-}
-
-function solveDenseLinear(A: Float64Array, b: Float64Array, n: number): Float64Array {
-  const M = new Float64Array(n * n);
-  const rhs = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    rhs[i] = b[i];
-    for (let j = 0; j < n; j++) M[i * n + j] = A[i * n + j];
-  }
-  for (let col = 0; col < n; col++) {
-    let pivot = col, maxVal = Math.abs(M[col * n + col]);
-    for (let row = col + 1; row < n; row++) {
-      const v = Math.abs(M[row * n + col]);
-      if (v > maxVal) { maxVal = v; pivot = row; }
-    }
-    if (pivot !== col) {
-      for (let j = col; j < n; j++) {
-        const tmp = M[col * n + j]; M[col * n + j] = M[pivot * n + j]; M[pivot * n + j] = tmp;
-      }
-      const rt = rhs[col]; rhs[col] = rhs[pivot]; rhs[pivot] = rt;
-    }
-    const diag = M[col * n + col];
-    if (!(Math.abs(diag) > 1e-18)) continue;
-    for (let row = col + 1; row < n; row++) {
-      const f = M[row * n + col] / diag;
-      if (f === 0) continue;
-      for (let j = col; j < n; j++) M[row * n + j] -= f * M[col * n + j];
-      rhs[row] -= f * rhs[col];
-    }
-  }
-  const x = new Float64Array(n);
-  for (let row = n - 1; row >= 0; row--) {
-    let sum = rhs[row];
-    for (let col = row + 1; col < n; col++) sum -= M[row * n + col] * x[col];
-    x[row] = Math.abs(M[row * n + row]) > 1e-18 ? sum / M[row * n + row] : 0;
-  }
-  return x;
 }
 
 /** Build a companion offset curve on the EXACT same `(degree, knots, weights)` as `base`, clamping P0, P1, Pn-2, Pn-1 to exact offset position & tangent derivative. */
