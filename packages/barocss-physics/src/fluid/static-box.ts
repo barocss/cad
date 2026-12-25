@@ -14,11 +14,74 @@ export function inflatedBoxBounds(centerM: readonly [number, number, number],
 }
 
 export function confineStaticBox(positions: Float64Array, velocities: Float64Array,
-  index: number, box: FluidStaticBox): number {
+  index: number, box: FluidStaticBox, previousPositions?: Float64Array): number {
   const offset = index * 3;
   const { low, high } = box;
-  if (![0, 1, 2].every(axis =>
-    positions[offset + axis] > low[axis] && positions[offset + axis] < high[axis])) return 0;
+  const endInside =
+    positions[offset] > low[0] && positions[offset] < high[0] &&
+    positions[offset + 1] > low[1] && positions[offset + 1] < high[1] &&
+    positions[offset + 2] > low[2] && positions[offset + 2] < high[2];
+
+  // Swept ray-AABB entry along segment previousPositions -> positions prevents converting
+  // a deep vertical step into a sideways teleport onto a closer side wall.
+  if (previousPositions && offset + 2 < previousPositions.length) {
+    const p0x = previousPositions[offset];
+    const p0y = previousPositions[offset + 1];
+    const p0z = previousPositions[offset + 2];
+    const startStrictlyInside =
+      p0x > low[0] + 1e-12 && p0x < high[0] - 1e-12 &&
+      p0y > low[1] + 1e-12 && p0y < high[1] - 1e-12 &&
+      p0z > low[2] + 1e-12 && p0z < high[2] - 1e-12;
+
+    if (!startStrictlyInside) {
+      const p0 = [p0x, p0y, p0z];
+      const dp = [
+        positions[offset] - p0x,
+        positions[offset + 1] - p0y,
+        positions[offset + 2] - p0z,
+      ];
+      let tEnter = -Infinity;
+      let tExit = Infinity;
+      let hitAxis = -1;
+      let hitFace = 0;
+      let intersects = true;
+
+      for (let axis = 0; axis < 3; axis++) {
+        const d = dp[axis];
+        if (Math.abs(d) <= 1e-15) {
+          if (p0[axis] <= low[axis] || p0[axis] >= high[axis]) {
+            intersects = false;
+            break;
+          }
+          continue;
+        }
+        const t1 = (low[axis] - p0[axis]) / d;
+        const t2 = (high[axis] - p0[axis]) / d;
+        const near = t1 < t2 ? t1 : t2;
+        const far = t1 < t2 ? t2 : t1;
+        const face = t1 < t2 ? low[axis] : high[axis];
+        if (near > tEnter) {
+          tEnter = near;
+          hitAxis = axis;
+          hitFace = face;
+        }
+        if (far < tExit) tExit = far;
+        if (tEnter > tExit) {
+          intersects = false;
+          break;
+        }
+      }
+
+      if (intersects && hitAxis >= 0 && tEnter <= 1 && tExit >= 0 && tEnter >= -1e-12) {
+        positions[offset + hitAxis] = hitFace;
+        velocities[offset + hitAxis] = 0;
+        return 1;
+      }
+    }
+  }
+
+  if (!endInside) return 0;
+
   let selectedAxis = 0;
   let selectedFace = low[0];
   let smallestDistance = Infinity;

@@ -1,12 +1,12 @@
-import { FLUID_COUNT } from './constants.js';
 import { densityKernel } from './kernel.js';
 import { NeighborGrid } from './neighbors.js';
 
 /** Simultaneous neighbour velocity blend for the opt-in visual profile. */
 export function blendVisualViscosity(positions: Float64Array, velocities: Float64Array,
   grid: NeighborGrid, output: Float64Array, coefficient: number): void {
+  const count = Math.floor(positions.length / 3);
   grid.rebuild(positions);
-  for (let index = 0; index < FLUID_COUNT; index++) {
+  for (let index = 0; index < count; index++) {
     const offset = index * 3;
     let weightSum = 0;
     let vx = 0, vy = 0, vz = 0;
@@ -23,5 +23,5 @@ export function blendVisualViscosity(positions: Float64Array, velocities: Float6
     output[offset + 1] = velocities[offset + 1] + blend * (vy - weightSum * velocities[offset + 1]);
     output[offset + 2] = velocities[offset + 2] + blend * (vz - weightSum * velocities[offset + 2]);
   }
-  velocities.set(output);
+  velocities.set(output.subarray(0, count * 3));
 }

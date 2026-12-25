@@ -171,7 +171,9 @@ export interface PhysicsState {
   readonly cloths: readonly { readonly id: EntityId; readonly positionsM: Float64Array;
     readonly velocitiesMps: Float64Array; readonly diagnostics: {
       readonly maxStructuralExtension: number; readonly maxStructuralCompression: number;
-      readonly maxVertexPenetrationM: number; readonly maxPinDriftM: number; readonly totalMassKg: number } }[];
+      readonly maxVertexPenetrationM: number; readonly maxTrianglePenetrationM?: number;
+      readonly maxShearStrain?: number; readonly minTriangleAreaRatio?: number;
+      readonly maxPinDriftM: number; readonly totalMassKg: number } }[];
   readonly fluids: readonly { readonly id: EntityId; readonly positionsM: Float64Array;
     readonly velocitiesMps: Float64Array; readonly diagnostics: {
       readonly meanAbsoluteDensityError: number; readonly p95Compression: number;

@@ -242,6 +242,7 @@ export interface WasmPluginExecutionMetrics {
   readonly stackDepthLimit: number;
   readonly peakMemoryPages: number;
   readonly memoryPageLimit: number;
+  readonly deniedMemoryGrows: number;
   readonly durationMs: number;
 }
 
@@ -265,6 +266,13 @@ export interface ExecuteWasmPluginRequest {
   readonly archiveBytes: Uint8Array;
   readonly runCommand: WasmHostCommandDispatcher;
   readonly commandGroupOf?: (command: string) => string | null;
+  /**
+   * Controls how out-of-budget `memory.grow` probes behave:
+   * - `'trap'` (default): fail-fast with `WasmPluginError('memory_exceeded')`.
+   * - `'return_neg1'`: let Wasm's clamped linear memory return `-1` per spec so guest allocators
+   *   (`dlmalloc`, `wee_alloc`, Rust `std::alloc`) can fall back to free lists without aborting.
+   */
+  readonly memoryGrowPolicy?: 'trap' | 'return_neg1';
 }
 
 // ── Pure-TS Bounded ZIP Reader & Deterministic Packer ──
@@ -1433,6 +1441,8 @@ export async function executeWasmPlugin(
   let maxCallDepth = 0;
   let commandCalls = 0;
   let peakMemoryPages = 0;
+  let deniedMemoryGrows = 0;
+  const memoryGrowPolicy = request.memoryGrowPolicy ?? 'trap';
   let guestMemory: WebAssembly.Memory | null = null;
   let guestOutput: unknown = null;
   const logs: string[] = [];
@@ -1502,10 +1512,14 @@ export async function executeWasmPlugin(
         const delta = deltaPages >>> 0;
         const current = currentPages >>> 0;
         const target = current + delta;
-        if (target > peakMemoryPages) peakMemoryPages = target;
         if (delta > maxMemoryPages || target > maxMemoryPages) {
+          deniedMemoryGrows++;
+          if (memoryGrowPolicy === 'return_neg1') {
+            return deltaPages;
+          }
           throw new MemoryExceededSignal(target, maxMemoryPages);
         }
+        if (target > peakMemoryPages) peakMemoryPages = target;
         return deltaPages;
       },
       check_bulk(length: number): number {
@@ -1749,6 +1763,7 @@ export async function executeWasmPlugin(
       stackDepthLimit: budget.stackDepth,
       peakMemoryPages,
       memoryPageLimit: maxMemoryPages,
+      deniedMemoryGrows,
       durationMs: Math.max(0, Date.now() - t0),
     }),
     approvalHash: record.approvalHash,

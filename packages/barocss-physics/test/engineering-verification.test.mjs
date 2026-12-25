@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, extrudeProfileWithHoles } from '@barocss/cad';
+import { booleanAnalytic, brepMassProperties, extrudeProfileWithHoles } from '@barocss/cad';
 import { PhysicsError } from '../src/index.ts';
 import { admitCadSurfaceProxy } from '../src/cad-proxy.ts';
 import {
@@ -475,4 +475,99 @@ test('#3969 checkMotionClearance handles prototype-key part IDs, non-object pose
   assert.ok(performance.now() - t0 < 200, 'oversized face range must clamp in O(triCount)');
   assert.equal(clampedRes.collides, false);
   assert.equal(clampedRes.minClearanceFaces?.[0], 'top');
+});
+
+test('#5194: simulateDropSettle tips unstable cantilevered B-Rep using true CoM and measures zero tilt on tilted datum planes', () => {
+  // 1. Cantilevered steel L-structure: narrow foot x in [0, 20] mm, wide upper overhang x in [0, 100] mm
+  const foot = makeRectBrep('foot', 0, -20, 20, 20, 0, 20);
+  const overhang = makeRectBrep('overhang', 0, -20, 100, 20, 20, 50);
+  const lBrep = booleanAnalytic(foot, overhang, 'union');
+
+  const stability = checkAssemblyStability({
+    bodies: [{ id: 'L', brep: lBrep, densityGPerCm3: 7.85 }],
+    supportPointsMM: [[0, -20, 0], [20, -20, 0], [20, 20, 0], [0, 20, 0]],
+  });
+  assert.equal(stability.stable, false);
+  assert.ok(stability.marginMM < -25, `expected marginMM < -25 mm, got ${stability.marginMM}`);
+
+  const dropRes = simulateDropSettle({
+    part: {
+      kind: 'brep',
+      id: 'cantilever_L',
+      brep: lBrep,
+      densityGPerCm3: 7.85,
+      initialPose: { positionMM: [0, 0, 2], orientationXYZW: [0, 0, 0, 1] },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+    maxSteps: 900,
+  });
+  const expectedTipDeg = (Math.atan2(20, 80) * 180) / Math.PI; // 14.036 deg: foot (20,0) & overhang (100,20) rest on datum
+  assert.equal(dropRes.converged, true);
+  assert.equal(dropRes.inContact, true);
+  near(dropRes.tiltAngleDeg, expectedTipDeg, 0.5);
+  assert.ok(
+    dropRes.clearanceToDatumMM >= -0.5,
+    `settled B-Rep must not sink below datum plane, got clearance ${dropRes.clearanceToDatumMM.toFixed(3)} mm`,
+  );
+
+  // 2. Flat box resting flush on a 30-degree tilted datum plane must report ~0 deg tilt (not 30 deg).
+  const q30 = [0, Math.sin((15 * Math.PI) / 180), 0, Math.cos((15 * Math.PI) / 180)];
+  const n30 = [0.5, 0, Math.cos((30 * Math.PI) / 180)];
+  const rampRes = simulateDropSettle({
+    part: {
+      kind: 'box',
+      id: 'ramp_box',
+      massKg: 2,
+      halfExtentsMM: [40, 40, 10],
+      initialPose: { positionMM: [6, 0, 10.3923], orientationXYZW: q30 },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: n30 },
+  });
+  assert.equal(rampRes.converged, true);
+  assert.equal(rampRes.inContact, true);
+  assert.ok(
+    rampRes.tiltAngleDeg < 0.5,
+    `flat box aligned with 30-deg ramp must report ~0 deg tilt, got ${rampRes.tiltAngleDeg.toFixed(3)} deg`,
+  );
+
+  // 3. Accumulated Coulomb friction on a 45-deg ramp under vertical gravity [0, 0, -9.81]:
+  //    low-friction (mu = 0.2 < tan(45 deg) = 1.0) B-Rep block must slide, while high-friction (mu = 1.5 > 1.0) must settle.
+  const slideBlock = makeRectBrep('slide_block', -20, -20, 20, 20, 0, 10);
+  const q45 = [0, Math.sin((22.5 * Math.PI) / 180), 0, Math.cos((22.5 * Math.PI) / 180)];
+  const n45 = [Math.SQRT1_2, 0, Math.SQRT1_2];
+  const lowFrictionRes = simulateDropSettle({
+    part: {
+      kind: 'brep',
+      id: 'low_mu_block',
+      brep: slideBlock,
+      densityGPerCm3: 2.7,
+      initialPose: { positionMM: [1, 0, 1], orientationXYZW: q45 },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: n45 },
+    gravityMps2: [0, 0, -9.81],
+    material: { restitution: 0, staticFriction: 0.2, dynamicFriction: 0.2 },
+    linearDamping: 0,
+    maxSteps: 180,
+  });
+  assert.equal(lowFrictionRes.converged, false, 'mu=0.2 B-Rep block on 45-deg ramp must slide instead of sticking');
+  assert.ok(
+    lowFrictionRes.linearSpeedMps > 0.5,
+    `mu=0.2 B-Rep block on 45-deg ramp must accelerate > 0.5 m/s, got ${lowFrictionRes.linearSpeedMps.toFixed(3)} m/s`,
+  );
+
+  const highFrictionRes = simulateDropSettle({
+    part: {
+      kind: 'brep',
+      id: 'high_mu_block',
+      brep: slideBlock,
+      densityGPerCm3: 2.7,
+      initialPose: { positionMM: [1, 0, 1], orientationXYZW: q45 },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: n45 },
+    gravityMps2: [0, 0, -9.81],
+    material: { restitution: 0, staticFriction: 1.5, dynamicFriction: 1.2 },
+    maxSteps: 300,
+  });
+  assert.equal(highFrictionRes.converged, true, 'mu=1.5 B-Rep block on 45-deg ramp must settle stably');
+  assert.ok(highFrictionRes.tiltAngleDeg < 0.5);
 });

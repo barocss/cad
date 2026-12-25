@@ -9,7 +9,9 @@ import {
   WasmPluginError,
   buildAdversarialWasmModule,
   buildCommandRunnerWasmModule,
+  executeWasmPlugin,
   inspectWasmPluginArchive,
+  instrumentWasmModule,
   isRelativePathWithinAllowedDirs,
   packWasmPluginArchive,
   runWasmPluginTransaction,
@@ -857,4 +859,173 @@ test('#4162: rejects absolute paths in allowedDirs (including "/") and normalize
   );
   assert.equal(spaceAbsTx.ok, false);
   assert.equal(spaceAbsTx.error.code, 'path_denied');
+});
+
+test('#5179: function-level br/br_if/br_table & multi-value returns invoke meterExit without callDepth leak, and return_neg1 allows OOM memory.grow probes', async () => {
+  const store = new WasmPluginApprovalStore();
+  const sec = (id: number, payload: number[]): number[] => [id, payload.length, ...payload];
+  const body = (bytes: number[]): number[] => [bytes.length, ...bytes];
+  const wasmHeader = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+  // 1. Exact #5179 repro: func 0 exits via (block (result i32) (i32.const 7) (br 1));
+  //    func 1 ("run") calls func 0 sequentially 20 times in a flat loop (true stack depth = 2, limit = 16).
+  const brLeakWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [0x01, 0x60, 0x00, 0x01, 0x7f]),
+    ...sec(3, [0x02, 0x00, 0x00]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01]),
+    ...sec(10, [
+      0x02,
+      ...body([0x00, 0x02, 0x7f, 0x41, 0x07, 0x0c, 0x01, 0x0b, 0x0b]),
+      ...body([
+        0x01, 0x01, 0x7f,
+        0x41, 0x14, 0x21, 0x00,
+        0x03, 0x40, 0x10, 0x00, 0x1a, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b,
+        0x41, 0x00, 0x0b,
+      ]),
+    ]),
+  ]);
+  const brManifest = makeManifest({
+    id: 'branch.leak',
+    permissions: { commandGroups: [], net: false },
+    budget: { fuel: 100_000, memoryMiB: 4, stackDepth: 16, maxCommandCalls: 4 },
+    entries: [{ id: 'build', title: 'Main', exportName: 'run', inputSchema: { type: 'object', properties: {} } }],
+  });
+  const brZip = packWasmPluginArchive(brManifest, brLeakWasm);
+  const brInsp = await inspectWasmPluginArchive(brZip);
+  await store.install(brZip, { approve: { approvalHash: brInsp.approvalHash, archiveHash: brInsp.archiveHash } });
+
+  const brRes = await executeWasmPlugin(store, {
+    pluginId: 'branch.leak',
+    entryId: 'build',
+    archiveBytes: brZip,
+    runCommand: () => ({ ok: true }),
+  });
+  assert.equal(brRes.ok, true);
+  assert.equal(brRes.exitCode, 0);
+  assert.equal(brRes.metrics.maxCallDepth, 2, 'flat loop of 20 br-exiting helper calls must stay at depth 2');
+
+  // 2. Multi-value helper: func 0 () -> (i32, i64) exits via br_if 0 and br_table 0;
+  //    func 1 ("run") calls func 0 20 times in a flat loop.
+  const multiValWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [
+      0x02,
+      0x60, 0x00, 0x02, 0x7f, 0x7e,
+      0x60, 0x00, 0x01, 0x7f,
+    ]),
+    ...sec(3, [0x02, 0x00, 0x01]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01]),
+    ...sec(10, [
+      0x02,
+      ...body([
+        0x00,
+        0x41, 0x07, 0x42, 0x09, 0x41, 0x01, 0x0d, 0x00,
+        0x1a, 0x1a, 0x41, 0x00, 0x42, 0x00, 0x41, 0x00, 0x0e, 0x00, 0x00, 0x0b,
+      ]),
+      ...body([
+        0x01, 0x01, 0x7f,
+        0x41, 0x14, 0x21, 0x00,
+        0x03, 0x40, 0x10, 0x00, 0x1a, 0x1a, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b,
+        0x41, 0x00, 0x0b,
+      ]),
+    ]),
+  ]);
+  const mvManifest = makeManifest({
+    id: 'branch.multival',
+    permissions: { commandGroups: [], net: false },
+    budget: { fuel: 100_000, memoryMiB: 4, stackDepth: 16, maxCommandCalls: 4 },
+    entries: [{ id: 'build', title: 'Main', exportName: 'run', inputSchema: { type: 'object', properties: {} } }],
+  });
+  const mvZip = packWasmPluginArchive(mvManifest, multiValWasm);
+  const mvInsp = await inspectWasmPluginArchive(mvZip);
+  await store.install(mvZip, { approve: { approvalHash: mvInsp.approvalHash, archiveHash: mvInsp.archiveHash } });
+  const mvRes = await executeWasmPlugin(store, {
+    pluginId: 'branch.multival',
+    entryId: 'build',
+    archiveBytes: mvZip,
+    runCommand: () => ({ ok: true }),
+  });
+  assert.equal(mvRes.ok, true);
+  assert.equal(mvRes.exitCode, 0);
+  assert.equal(mvRes.metrics.maxCallDepth, 2, 'multi-value br_if/br_table helper must not leak callDepth');
+
+  // 3. Soft OOM probe with memoryGrowPolicy='return_neg1':
+  //    func 0 ("run"): memory.grow(64) -> expects -1; returns (result == -1 ? 0 : 1).
+  const probeWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [0x01, 0x60, 0x00, 0x01, 0x7f]),
+    ...sec(3, [0x01, 0x00]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00]),
+    ...sec(10, [
+      0x01,
+      ...body([0x00, 0x41, 0xc0, 0x00, 0x40, 0x00, 0x41, 0x7f, 0x47, 0x0b]),
+    ]),
+  ]);
+  const probeManifest = makeManifest({
+    id: 'alloc.probe',
+    permissions: { commandGroups: [], net: false },
+    budget: { fuel: 100_000, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 4 },
+    entries: [{ id: 'build', title: 'Main', exportName: 'run', inputSchema: { type: 'object', properties: {} } }],
+  });
+  const probeZip = packWasmPluginArchive(probeManifest, probeWasm);
+  const probeInsp = await inspectWasmPluginArchive(probeZip);
+  await store.install(probeZip, { approve: { approvalHash: probeInsp.approvalHash, archiveHash: probeInsp.archiveHash } });
+
+  // Under return_neg1, memory.grow(64) returns -1 per Wasm spec without aborting the plugin.
+  const softRes = await executeWasmPlugin(store, {
+    pluginId: 'alloc.probe',
+    entryId: 'build',
+    archiveBytes: probeZip,
+    memoryGrowPolicy: 'return_neg1',
+    runCommand: () => ({ ok: true }),
+  });
+  assert.equal(softRes.ok, true);
+  assert.equal(softRes.exitCode, 0, 'guest must observe spec -1 return from clamped memory.grow');
+  assert.equal(softRes.metrics.deniedMemoryGrows, 1);
+  assert.ok(softRes.metrics.peakMemoryPages <= softRes.metrics.memoryPageLimit);
+
+  // Under default 'trap' policy, the same probe still fails fast with memory_exceeded.
+  await assert.rejects(
+    () => executeWasmPlugin(store, {
+      pluginId: 'alloc.probe',
+      entryId: 'build',
+      archiveBytes: probeZip,
+      runCommand: () => ({ ok: true }),
+    }),
+    (err: unknown) => err instanceof WasmPluginError && err.code === 'memory_exceeded',
+  );
+
+  // 4. Security guard: out-of-range br (blockDepth + 1) must be rejected with invalid_wasm
+  //    so the synthetic outer wrapper block can never promote an invalid branch past call $meterExit.
+  const forgedBrWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [0x01, 0x60, 0x00, 0x01, 0x7f]),
+    ...sec(3, [0x01, 0x00]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00]),
+    // body: i32.const 0; br 1 (invalid at blockDepth=0, would jump past synthetic wrapper's meterExit); end
+    ...sec(10, [0x01, ...body([0x00, 0x41, 0x00, 0x0c, 0x01, 0x0b])]),
+  ]);
+  assert.throws(
+    () => instrumentWasmModule(forgedBrWasm, { maxMemoryPages: 16 }),
+    (err: unknown) => err instanceof WasmPluginError && err.code === 'invalid_wasm',
+  );
+
+  const forgedBrTableWasm = new Uint8Array([
+    ...wasmHeader,
+    ...sec(1, [0x01, 0x60, 0x00, 0x01, 0x7f]),
+    ...sec(3, [0x01, 0x00]),
+    ...sec(5, [0x01, 0x00, 0x01]),
+    ...sec(7, [0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00]),
+    // body: i32.const 0; i32.const 0; br_table 1 [0] default=1 (invalid at blockDepth=0); end
+    ...sec(10, [0x01, ...body([0x00, 0x41, 0x00, 0x41, 0x00, 0x0e, 0x01, 0x00, 0x01, 0x0b])]),
+  ]);
+  assert.throws(
+    () => instrumentWasmModule(forgedBrTableWasm, { maxMemoryPages: 16 }),
+    (err: unknown) => err instanceof WasmPluginError && err.code === 'invalid_wasm',
+  );
 });
