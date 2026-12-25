@@ -22,7 +22,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const chamfer = input.chamfer;
   const shaped = !chamfer && input.shape && input.shape.kind !== 'circular' ? input.shape : null;
   if (input.corners?.length) return cornerFillet(body, input);
-  const { r, id, scaleMM, tolMM } = input, closed = input.closed !== false, sigma = input.convex ? -1 : 1, name = input.names[0], kindLabel = chamfer ? 'chamfer' : 'fillet';
+  const { r, id, scaleMM, tolMM } = input, secTolMM = input.sectionTolMM ?? 4 * tolMM, closed = input.closed !== false, sigma = input.convex ? -1 : 1, name = input.names[0], kindLabel = chamfer ? 'chamfer' : 'fillet';
   const quarterContact = !chamfer && input.quarterSweepContact && closed && input.convex && !input.radii && !shaped
     ? input.quarterSweepContact : undefined;
   const solveSide = (face: Face): Side => {
@@ -360,7 +360,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   for (let tries = 0; ; tries++) {
     throwIfCancelled();
     const totalStations = stretchCounts.reduce((acc, c) => acc + c, 0);
-    if (totalStations > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
+    if (totalStations > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${secTolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = stretchCounts[k];
@@ -402,7 +402,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     }
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
-    const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));
+    const worst = Math.max(contact / tolMM, report.maxDeviationMM / secTolMM);
     const candidate = { brep, contactFaces, sides: [...As, ...Bs].map(sd => sd.face.name ?? sd.face.id), report: { ...(patchSupportFaces && { patchSupportFaces }), edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
     const finish = () => {
       const contacts = [...As, ...Bs].flatMap(side => side.finiteContact?.used ? [side.finiteContact] : []);
@@ -436,7 +436,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       for (let k = 0; k + 1 < cuts.length; k++) {
         if (halfIdx >= cuts[k] && halfIdx < cuts[k + 1]) { sk = k; break; }
       }
-      const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / (4 * tolMM));
+      const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / secTolMM);
       if (pw > stretchWorst[sk]) stretchWorst[sk] = pw;
     }
     const anyStretchFails = stretchWorst.some(w => w > 1);

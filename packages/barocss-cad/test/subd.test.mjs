@@ -668,3 +668,163 @@ test('Issue #5475: 54-quad SubD box 100% crease edge preserves sharp dihedral fo
     /tangentially/,
   );
 });
+
+function makeSubdBoxCageGrid(W, D, H, nx, ny, nz) {
+  const positions = [];
+  const vMap = new Map();
+  const vid = (ix, iy, iz) => {
+    const k = `${ix},${iy},${iz}`;
+    if (vMap.has(k)) return vMap.get(k);
+    const id = positions.length / 3;
+    positions.push(-W / 2 + (W * ix) / nx, -D / 2 + (D * iy) / ny, (H * iz) / nz);
+    vMap.set(k, id);
+    return id;
+  };
+  const faces = [];
+  for (let ix = 0; ix < nx; ix++) for (let iy = 0; iy < ny; iy++) {
+    faces.push([vid(ix, iy, 0), vid(ix, iy + 1, 0), vid(ix + 1, iy + 1, 0), vid(ix + 1, iy, 0)]);
+    faces.push([vid(ix, iy, nz), vid(ix + 1, iy, nz), vid(ix + 1, iy + 1, nz), vid(ix, iy + 1, nz)]);
+  }
+  for (let ix = 0; ix < nx; ix++) for (let iz = 0; iz < nz; iz++) {
+    faces.push([vid(ix, 0, iz), vid(ix + 1, 0, iz), vid(ix + 1, 0, iz + 1), vid(ix, 0, iz + 1)]);
+    faces.push([vid(ix, ny, iz), vid(ix, ny, iz + 1), vid(ix + 1, ny, iz + 1), vid(ix + 1, ny, iz)]);
+  }
+  for (let iy = 0; iy < ny; iy++) for (let iz = 0; iz < nz; iz++) {
+    faces.push([vid(0, iy, iz), vid(0, iy, iz + 1), vid(0, iy + 1, iz + 1), vid(0, iy + 1, iz)]);
+    faces.push([vid(nx, iy, iz), vid(nx, iy + 1, iz), vid(nx, iy + 1, iz + 1), vid(nx, iy, iz + 1)]);
+  }
+  return { positions, faces };
+}
+
+test('Issue #5305 (1): SubD -> NURBS solid after cylindrical cut supports closed & curved-open Shell across trimmed NURBS patches and refuses concave boss', () => {
+  const docOf = (features) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, id: 'subd5305', features });
+
+  // 1a. 2x2x2 SubD box (30x20x16) with Ø6 mm hole crossing 4-patch seam -> Closed Shell 1.0 mm
+  const cage1 = makeSubdBoxCageGrid(30, 20, 16, 2, 2, 2);
+  const cutFeats1 = [
+    { id: 'box', kind: 'subd', cage: cage1 },
+    { id: 'sk1', kind: 'sketch', plane: { origin: [0, 0, -5], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 3 },
+    { id: 'cyl', kind: 'extrude', sketch: 'sk1', height: 30 },
+    { id: 'cut1', kind: 'difference', target: 'box', tool: 'cyl' },
+  ];
+  const cut1 = evaluateCadPart(docOf(cutFeats1)).outputs[0].brep;
+  const cutVol1 = brepMassProperties(cut1, 1).volume;
+
+  const closed1 = evaluateCadPart(docOf([...cutFeats1, { id: 'sh1', kind: 'shell', target: 'cut1', thickness: 1.0, open: [] }])).outputs[0].brep;
+  const chk1 = checkBrep(closed1, { strict: true });
+  assert.equal(chk1.valid, true, `closed 1mm shell invalid: ${chk1.issues.join('; ')}`);
+  assert.equal(closed1.shells.length, 2, 'closed hollow shell must have outer + inner cavity shell');
+  const volClosed1 = brepMassProperties(closed1, 1).volume;
+  assert.ok(volClosed1 > 0 && volClosed1 < cutVol1 * 0.5, `expected hollow wall volume, got ${volClosed1} vs cut=${cutVol1}`);
+
+  // 1b. Exact 2x scale invariance (60x40x32, Ø12 mm hole, Shell 2.0 mm): volume must scale by exact 8x
+  const cage2 = makeSubdBoxCageGrid(60, 40, 32, 2, 2, 2);
+  const cutFeats2 = [
+    { id: 'box', kind: 'subd', cage: cage2 },
+    { id: 'sk1', kind: 'sketch', plane: { origin: [0, 0, -5], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 6 },
+    { id: 'cyl', kind: 'extrude', sketch: 'sk1', height: 50 },
+    { id: 'cut1', kind: 'difference', target: 'box', tool: 'cyl' },
+  ];
+  const closed2 = evaluateCadPart(docOf([...cutFeats2, { id: 'sh1', kind: 'shell', target: 'cut1', thickness: 2.0, open: [] }])).outputs[0].brep;
+  const chk2 = checkBrep(closed2, { strict: true });
+  assert.equal(chk2.valid, true, `closed 2mm shell invalid: ${chk2.issues.join('; ')}`);
+  assert.equal(closed2.shells.length, 2);
+  const volClosed2 = brepMassProperties(closed2, 1).volume;
+  assert.ok(Math.abs(volClosed2 - 8 * volClosed1) / (8 * volClosed1) < 1e-3, `2x scale volume mismatch: ${volClosed2} vs 8*${volClosed1}`);
+
+  // 1c. Curved-open Shell opening a smooth SubD patch on the cut solid
+  const openPatch = cut1.faces.find(f => f.name && f.name.startsWith('box.patch') && f.loops.length === 1);
+  assert.ok(openPatch, 'expected an unpierced smooth SubD patch to open');
+  const opened = evaluateCadPart(docOf([...cutFeats1, { id: 'shOpen', kind: 'shell', target: 'cut1', thickness: 1.0, open: [openPatch.name] }])).outputs[0].brep;
+  const chkOpen = checkBrep(opened, { strict: true });
+  assert.equal(chkOpen.valid, true, `open curved shell invalid: ${chkOpen.issues.join('; ')}`);
+  assert.equal(opened.shells.length, 1, 'opened shell must have a single closed manifold shell');
+  const volOpen = brepMassProperties(opened, 1).volume;
+  assert.ok(volOpen > 0 && volOpen < volClosed1, `opened shell volume ${volOpen} must be strictly less than closed ${volClosed1}`);
+
+  // 1d. Tilted & off-origin SubD solid (Pillar 2 affine frame invariance) + cylindrical cut -> Closed Shell 1.0 mm
+  const tiltOrigin = [40, -25, 17];
+  const tiltE1 = [0.8, 0, 0.6];
+  const tiltE2 = [0, 1, 0];
+  const tiltN = [-0.6, 0, 0.8];
+  const tiltedPositions = [];
+  for (let i = 0; i < cage1.positions.length; i += 3) {
+    const lx = cage1.positions[i], ly = cage1.positions[i + 1], lz = cage1.positions[i + 2];
+    tiltedPositions.push(
+      tiltOrigin[0] + lx * tiltE1[0] + ly * tiltE2[0] + lz * tiltN[0],
+      tiltOrigin[1] + lx * tiltE1[1] + ly * tiltE2[1] + lz * tiltN[1],
+      tiltOrigin[2] + lx * tiltE1[2] + ly * tiltE2[2] + lz * tiltN[2],
+    );
+  }
+  const tiltedCage = { positions: tiltedPositions, faces: cage1.faces };
+  const tiltedShell = evaluateCadPart(docOf([
+    { id: 'box', kind: 'subd', cage: tiltedCage },
+    { id: 'sk1', kind: 'sketch', plane: { origin: [tiltOrigin[0] - 5 * tiltN[0], tiltOrigin[1] - 5 * tiltN[1], tiltOrigin[2] - 5 * tiltN[2]], normal: tiltN, xAxis: tiltE1 }, profile: 'circle', center: [0, 0], radius: 3 },
+    { id: 'cyl', kind: 'extrude', sketch: 'sk1', height: 30 },
+    { id: 'cut1', kind: 'difference', target: 'box', tool: 'cyl' },
+    { id: 'shTilt', kind: 'shell', target: 'cut1', thickness: 1.0, open: [] },
+  ])).outputs[0].brep;
+  const chkTilt = checkBrep(tiltedShell, { strict: true });
+  assert.equal(chkTilt.valid, true, `tilted/off-origin 1mm shell invalid: ${chkTilt.issues.join('; ')}`);
+  assert.equal(tiltedShell.shells.length, 2, 'tilted closed shell must have outer + inner cavity shell');
+  const volTilt = brepMassProperties(tiltedShell, 1).volume;
+  assert.ok(Math.abs(volTilt - volClosed1) / volClosed1 < 1e-3, `tilted shell volume mismatch: ${volTilt} vs ${volClosed1}`);
+
+  // 1e. Adversarial concave boss unioned onto SubD solid must be refused cleanly with SHELL_FACE_KIND
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'box', kind: 'subd', cage: cage1 },
+      { id: 'sk1', kind: 'sketch', plane: { origin: [0, 0, 8], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 3 },
+      { id: 'cyl', kind: 'extrude', sketch: 'sk1', height: 15 },
+      { id: 'boss1', kind: 'union', target: 'box', tool: 'cyl' },
+      { id: 'shBoss', kind: 'shell', target: 'boss1', thickness: 1.0, open: [] },
+    ])),
+    err => /SHELL_FACE_KIND|non-convex sharp edge/.test(err?.message ?? ''),
+  );
+});
+
+test('Issue #5305 (2): SubD -> NURBS asymmetric extruded/creased cowl cut-edge Fillet R1 mm succeeds with strict manifold validity', () => {
+  const docOf = (features) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, id: 'subd5305_fil', features });
+  const cage = makeSubdBoxCageGrid(30, 20, 16, 3, 3, 3);
+  for (let i = 0; i < cage.positions.length; i += 3) {
+    if (cage.positions[i + 2] > 15 && cage.positions[i] > 0 && cage.positions[i] < 8 && cage.positions[i + 1] > 0 && cage.positions[i + 1] < 8) {
+      cage.positions[i + 2] = 20;
+    }
+  }
+  const topLeftIdx = cage.faces.findIndex(f => f.every(vi => cage.positions[vi * 3 + 2] > 15 && cage.positions[vi * 3] < -4 && Math.abs(cage.positions[vi * 3 + 1]) < 8));
+  assert.ok(topLeftIdx >= 0);
+  const fTop = cage.faces[topLeftIdx];
+  const newTop = fTop.map(vi => {
+    const ni = cage.positions.length / 3;
+    cage.positions.push(cage.positions[vi * 3], cage.positions[vi * 3 + 1], cage.positions[vi * 3 + 2] + 3);
+    return ni;
+  });
+  cage.faces[topLeftIdx] = newTop;
+  const weightedCreases = [];
+  for (let i = 0; i < 4; i++) {
+    const a = fTop[i], b = fTop[(i + 1) % 4], c = newTop[(i + 1) % 4], d = newTop[i];
+    cage.faces.push([a, b, c, d]);
+    weightedCreases.push({ edge: [c, d], sharpness: 0.5 });
+  }
+  cage.weightedCreases = weightedCreases;
+
+  const baseFeats = [
+    { id: 'box', kind: 'subd', cage },
+    { id: 'sk1', kind: 'sketch', plane: { origin: [0, 0, -5], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 3 },
+    { id: 'cyl', kind: 'extrude', sketch: 'sk1', height: 30 },
+    { id: 'cut1', kind: 'difference', target: 'box', tool: 'cyl' },
+  ];
+  const cutBody = evaluateCadPart(docOf(baseFeats)).outputs[0].brep;
+  const cutVol = brepMassProperties(cutBody, 1).volume;
+  const topEdge = cutBody.edges
+    .filter(e => e.name && e.name.includes('cyl') && e.name.includes('box'))
+    .reduce((best, e) => (!best || e.curve.controlPoints[0][2] > best.curve.controlPoints[0][2] ? e : best), null);
+  assert.ok(topEdge, 'expected top cut edge between SubD patch and bore cylinder');
+
+  const filBody = evaluateCadPart(docOf([...baseFeats, { id: 'fil1', kind: 'fillet', target: 'cut1', edges: [topEdge.name], radius: 1 }])).outputs[0].brep;
+  const chk = checkBrep(filBody, { strict: true });
+  assert.equal(chk.valid, true, `filleted SubD cut solid invalid: ${chk.issues.join('; ')}`);
+  const filVol = brepMassProperties(filBody, 1).volume;
+  const removed = cutVol - filVol;
+  assert.ok(removed > 3 && removed < 8, `expected R1 mm rim fillet removal ~4.5 mm^3, got ${removed.toFixed(3)} mm^3`);
+});
