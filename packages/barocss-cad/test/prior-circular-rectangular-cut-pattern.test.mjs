@@ -141,7 +141,7 @@ test('omitted source repeats the current rectangle while unsupported original fa
   for (const id of ['circleTool', 'laterTool']) refused(doc => { doc.features.find(f => f.id === id).height = 5; });
   for (const count2 of [1, 2]) refused(doc => { Object.assign(doc.features.at(-1), { axis2: 'z', count2 }); });
   refused(doc => { doc.features.at(-1).axis2 = 'x'; }, ['INPUT']);
-  refused(doc => { Object.assign(doc.features.at(-1), { count: 9, count2: 8 }); }, ['INPUT']);
+  refused(doc => { Object.assign(doc.features.at(-1), { count: 33, count2: 32 }); }, ['INPUT']);
   refused(doc => { doc.parameters.pitchX = 0; }, ['PARAMETER']);
   refused(doc => { doc.features.splice(4, 0, { id: 'movedTool', kind: 'translate', target: 'circleTool', offset: [0, 0, 0] }); doc.features.find(f => f.id === 'first').tool = 'movedTool'; });
   refused(doc => { doc.features[2].holes = [[{ kind: 'arc', center: [10, 10], start: [11, 10], direction: 'ccw' }]]; doc.features[2].sideTags.holes = [['island']]; });

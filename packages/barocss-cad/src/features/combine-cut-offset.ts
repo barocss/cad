@@ -3,6 +3,7 @@
 // negative = inward press-fit) without mutating the original tool body, optionally
 // rounding sharp edges shared between offset faces with exact analytic fillets.
 import { finishBrepEdges } from '../blend/edge-finish.js';
+import { sameCylinder } from '../brep/cylindrical-bore.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry, type NonManifoldMode } from '../brep/analytic-boolean.js';
 import { BrepError, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -92,14 +93,7 @@ function refuse(
 const failCollapsed: FaceEditFailFn = (_kind, detail) =>
   refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', detail);
 
-function sameCylinderSupport(a: Pick<CylEq, 'c' | 'a' | 'r' | 'out'>, b: Pick<CylEq, 'c' | 'a' | 'r' | 'out'>, tol: number): boolean {
-  return (
-    a.out === b.out
-    && len(cross(a.a, b.a)) < 1e-9
-    && Math.abs(a.r - b.r) <= 10 * tol
-    && len(cross(sub(a.c, b.c), b.a)) <= 10 * tol
-  );
-}
+const sameCylinderSupport = (a: Pick<CylEq, 'c' | 'a' | 'r' | 'out'>, b: Pick<CylEq, 'c' | 'a' | 'r' | 'out'>, tol: number) => a.out === b.out && sameCylinder(a as Parameters<typeof sameCylinder>[0], b as Parameters<typeof sameCylinder>[1], 10 * tol, 1e-9);
 
 function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
   const out: CylEq[] = [];

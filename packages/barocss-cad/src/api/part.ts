@@ -138,6 +138,7 @@ export class Part<D> {
 
   /** A feature suppressed (left out of the model, kept in its history) or not, by its id — the History panel's toggle. */
   suppressed(id: string, suppressed = true): this {
+    if (typeof suppressed !== 'boolean') throw refuse('VALUE', `suppressed must be a boolean, not ${typeof suppressed}`);
     if (!this.features().some(f => f.id === id)) throw refuse('FEATURE_UNKNOWN', `no feature ${id}; the features are ${this.features().map(f => f.id).join(', ') || 'none'}`);
     return this.next(this.backend.suppress(this.#doc, id, suppressed), null);
   }

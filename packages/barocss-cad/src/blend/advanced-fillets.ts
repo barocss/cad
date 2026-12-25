@@ -13,7 +13,7 @@ import type { Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { computeChordWidthStations } from './blend-laws.js';
 import { finishBrepEdges } from './edge-finish.js';
-import { validateEdgeNames, validateRadiiSchedule } from './edge-finish-diagnostics.js';
+import { bodyScaleMM, validateEdgeNames, validateRadiiSchedule } from './edge-finish-diagnostics.js';
 import type { FilletReport, RadiusAt } from './rolling-ball.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
@@ -119,17 +119,6 @@ export interface SetbackVertexBlendResult {
   readonly checkReport: BrepCheckReport;
   readonly continuityReports: readonly BrepEdgeContinuityResult[];
   readonly worstContinuityAngleDeg: number;
-}
-
-function bodyScaleMM(body: Brep): number {
-  let maxAbs = 1;
-  for (const v of body.vertices) {
-    for (const c of v.point) {
-      const a = Math.abs(c);
-      if (a > maxAbs) maxAbs = a;
-    }
-  }
-  return maxAbs;
 }
 
 function classifyConicRho(rho: number): ConicSectionKind {

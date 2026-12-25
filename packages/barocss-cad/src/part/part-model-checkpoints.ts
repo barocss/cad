@@ -148,6 +148,17 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
     };
     const cutSource: Tools['cutSource'] = (r, source, pattern = 'rectangular') => {
       const selected = ref(r, 'target'), author = doc.features.find(f => f.id === selected.id);
+      const checkSingleActiveSolid = () => {
+        const used = consumed.get(selected.id);
+        if (used === 'all' || used?.has(0)) return fail('REFERENCE', 'feature pattern target must still be active');
+        if (selected.result.kind !== 'solid' || selected.result.parts.length !== 1 || empty(selected.result.parts[0].solid)) {
+          return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
+        }
+        const selectedBrep = brepOf({ solid: selected.result.parts[0].solid }, selected.id);
+        if (selectedBrep.bodies.length !== 1 || selectedBrep.bodies[0].kind !== 'solid') {
+          return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
+        }
+      };
       if (source !== undefined && (pattern === 'linear' || pattern === 'rectangular' || pattern === 'circular')) {
         const label = `${pattern} feature pattern source`;
         const previous = ref(source, label), prototype = previous.author;
@@ -163,18 +174,10 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           && previous.part === null
           && source === previous.id
           && (selected.id !== previous.id || pattern === 'circular' || prototype.kind !== 'difference')
-          && !('suppressed' in author && author.suppressed)
-          && !('suppressed' in prototype && prototype.suppressed)
+          && !author.suppressed
+          && !prototype.suppressed
         ) {
-          const used = consumed.get(selected.id);
-          if (used === 'all' || used?.has(0)) return fail('REFERENCE', 'feature pattern target must still be active');
-          if (selected.result.kind !== 'solid' || selected.result.parts.length !== 1 || empty(selected.result.parts[0].solid)) {
-            return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
-          }
-          const selectedBrep = brepOf({ solid: selected.result.parts[0].solid }, selected.id);
-          if (selectedBrep.bodies.length !== 1 || selectedBrep.bodies[0].kind !== 'solid') {
-            return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
-          }
+          checkSingleActiveSolid();
           const PLACING_KINDS = new Set(['translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'circular-pattern', 'curve-body-pattern']);
           const visited = new Set<string>();
           const walkToSource = (curId: string): boolean => {
@@ -182,12 +185,11 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
             if (visited.has(curId)) return false;
             visited.add(curId);
             const curFeat = doc.features.find(feat => feat.id === curId) as (CadPartFeature & Record<string, unknown>) | undefined;
-            if (!curFeat || ('suppressed' in curFeat && curFeat.suppressed) || PLACING_KINDS.has(curFeat.kind)) return false;
+            if (!curFeat || curFeat.suppressed || PLACING_KINDS.has(curFeat.kind)) return false;
             const parentRef = typeof curFeat.target === 'string' ? curFeat.target : typeof curFeat.parent === 'string' ? curFeat.parent : undefined;
             if (!parentRef) return false;
             const resolvedParent = ref(parentRef, `${label} ancestor`);
-            if (resolvedParent.part !== null) return false;
-            return walkToSource(resolvedParent.id);
+            return resolvedParent.part === null && walkToSource(resolvedParent.id);
           };
           if (walkToSource(selected.id)) {
             if (prototype.kind === 'union' || prototype.kind === 'difference') {
@@ -207,15 +209,10 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
         }
       }
       if (!author || !ADMITTED_PATTERN_TARGET_KINDS.has(author.kind)) return fail('REFERENCE', 'feature pattern target must be a difference, union, hole, or detail feature');
-      if ('suppressed' in author && author.suppressed) {
+      if (author.suppressed) {
         return fail('REFERENCE', author.kind === 'difference' ? 'feature pattern target must be an unsuppressed difference' : `feature pattern target must be an unsuppressed ${author.kind}`);
       }
-      const used = consumed.get(selected.id);
-      if (used === 'all' || used?.has(0)) return fail('REFERENCE', 'feature pattern target must still be active');
-      if (selected.result.kind !== 'solid' || selected.result.parts.length !== 1 || empty(selected.result.parts[0].solid)) return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
-      // One Part may hold several B-rep bodies; count the existing representation without mutating the cached Part.
-      const selectedBrep = brepOf({ solid: selected.result.parts[0].solid }, selected.id);
-      if (selectedBrep.bodies.length !== 1 || selectedBrep.bodies[0].kind !== 'solid') return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
+      checkSingleActiveSolid();
       if (source !== undefined) {
         const label = `${pattern} feature pattern source`;
         const previous = ref(source, label), prototype = previous.author;
@@ -223,22 +220,24 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           ? `${label} must be an unsuppressed hole, union, detail, or difference feature in the current target's history`
           : `${label} must be an earlier unsuppressed difference in the current target's direct Difference chain`);
         if (selected.part !== null || previous.part !== null || source !== previous.id || selected.id === previous.id
-          || author.kind !== 'difference' || prototype?.kind !== 'difference' || ('suppressed' in prototype && prototype.suppressed)) return invalidChain();
-        const original = (reference: unknown, what: string): Part => {
+          || author.kind !== 'difference' || prototype?.kind !== 'difference' || prototype.suppressed) return invalidChain();
+        const checkOriginal = (reference: unknown, profiles: readonly ('circle' | 'rectangle')[], what: string, reqMsg: string, noDraft: boolean): Part => {
           const producer = ref(reference, what);
-          if (producer.part !== null || producer.author?.kind !== 'extrude' || ('suppressed' in producer.author && producer.author.suppressed))
-            return fail('CAPABILITY', `${label} needs original rectangular extrusions for the stock and every cutter`);
+          if ((noDraft && reference !== producer.id) || producer.part !== null || producer.author?.kind !== 'extrude' || producer.author.suppressed
+            || (noDraft && producer.author.draft !== undefined && producer.author.draft !== 0)) return fail('CAPABILITY', reqMsg);
           const sketch = ref(producer.author.sketch, `${what} sketch`).author;
-          if (sketch?.kind !== 'sketch' || sketch.profile !== 'rectangle' || ('suppressed' in sketch && sketch.suppressed) || sketch.holes?.length || sketch.regions?.length)
-            return fail('CAPABILITY', `${label} needs original rectangular extrusions for the stock and every cutter`);
+          if (sketch?.kind !== 'sketch' || !profiles.includes(sketch.profile as 'circle' | 'rectangle') || sketch.suppressed || sketch.holes?.length || sketch.regions?.length)
+            return fail('CAPABILITY', reqMsg);
           if (producer.result.kind !== 'solid' || producer.result.parts.length !== 1 || empty(producer.result.parts[0].solid))
             return fail('REFERENCE', `${what} must be one nonempty solid`);
           return producer.result.parts[0];
         };
+        const rectReq = `${label} needs original rectangular extrusions for the stock and every cutter`;
+        const original = (reference: unknown, what: string) => checkOriginal(reference, ['rectangle'], what, rectReq, false);
         const links: { result: Part; cutterRef: string }[] = [], seen = new Set<string>();
         for (let link = selected; ; ) {
           const cut = link.author;
-          if (link.part !== null || seen.has(link.id) || cut?.kind !== 'difference' || ('suppressed' in cut && cut.suppressed)
+          if (link.part !== null || seen.has(link.id) || cut?.kind !== 'difference' || cut.suppressed
             || link.result.kind !== 'solid' || link.result.parts.length !== 1 || empty(link.result.parts[0].solid)) return invalidChain();
           seen.add(link.id);
           links.push({ result: link.result.parts[0], cutterRef: cut.tool });
@@ -254,17 +253,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           if (sourceSketch?.kind === 'sketch' && sourceSketch.profile === 'circle') {
             const requirement = `${label} needs one original circular extrusion followed by original rectangular or circular extrusions on upright rectangular stock`;
             if (links.length < 2) return fail('CAPABILITY', requirement);
-            const exactOriginal = (reference: unknown, profiles: readonly ('circle' | 'rectangle')[], what: string): Part => {
-              const producer = ref(reference, what);
-              if (reference !== producer.id || producer.part !== null || producer.author?.kind !== 'extrude' || ('suppressed' in producer.author && producer.author.suppressed)
-                || (producer.author.draft !== undefined && producer.author.draft !== 0)) return fail('CAPABILITY', requirement);
-              const sketch = ref(producer.author.sketch, `${what} sketch`).author;
-              if (sketch?.kind !== 'sketch' || !profiles.some(profile => sketch.profile === profile) || ('suppressed' in sketch && sketch.suppressed)
-                || sketch.holes?.length || sketch.regions?.length) return fail('CAPABILITY', requirement);
-              if (producer.result.kind !== 'solid' || producer.result.parts.length !== 1 || empty(producer.result.parts[0].solid))
-                return fail('REFERENCE', `${what} must be one nonempty solid`);
-              return producer.result.parts[0];
-            };
+            const exactOriginal = (reference: unknown, profiles: readonly ('circle' | 'rectangle')[], what: string) => checkOriginal(reference, profiles, what, requirement, true);
             const stock = exactOriginal(prototype.target, ['rectangle'], 'source stock');
             const first = { result: links[0].result, cutter: exactOriginal(links[0].cutterRef, ['circle'], 'source circular cutter') };
             const later = links.slice(1).map((link, i) => ({ result: link.result, cutter: exactOriginal(link.cutterRef, ['rectangle', 'circle'], `source later cutter ${i + 1}`) }));
@@ -293,9 +282,24 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
 
     let result: Result;
     const f = feature as CadPartFeature & Record<string, unknown>;
+    const resolveSolidBrep = (targetId: string, role: string): Brep => {
+      const owner = ref(targetId, role);
+      if (owner.result.kind !== 'solid') fail('REFERENCE', `${role}: ${owner.id} is a ${owner.result.kind}, not a solid`);
+      const sr = owner.result as Extract<Result, { kind: 'solid' }>;
+      const parts = owner.part === null ? sr.parts : [sr.parts[owner.part]];
+      if (parts.length !== 1 || empty(parts[0].solid)) fail('SELECTION', `${role}: ${targetId} must resolve to one nonempty solid`);
+      return brepOf(parts[0], owner.id);
+    };
     // A feature whose resolved definition and inputs are unchanged is reused.
     try {
-      if (f.kind === 'plane-along-path') {
+      if (f.suppressed !== undefined && typeof f.suppressed !== 'boolean') fail('INPUT', 'suppressed must be a boolean');
+      if (f.suppressed === true) {
+        if (f.kind === 'sketch' || f.kind === 'split') fail('CAPABILITY', `a ${f.kind} feature cannot be suppressed`);
+        result = typeof f.target === 'string' && results.get(f.target.split('/')[0])?.kind === 'solid'
+          ? { kind: 'solid', parts: solids(f.target, 'target', true) }
+          : { kind: 'solid', parts: [] };
+        remember(featureMemoKey(at, f, doc, pendingMemos), deps.map(d => results.get(d)!), result);
+      } else if (f.kind === 'plane-along-path') {
         const rawPath = f.path;
         if (!isRecord(rawPath)) fail('INPUT', 'path must be a NURBS curve or { target, edge }');
         const hasT = f.t !== undefined;
@@ -320,14 +324,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           if (typeof pathObj.target !== 'string' || typeof pathObj.edge !== 'string' || !pathObj.edge) {
             fail('INPUT', 'edge path must be { target, edge }');
           }
-          const targetId = pathObj.target as string;
-          const edgeName = pathObj.edge as string;
-          const owner = ref(targetId, 'path target');
-          if (owner.result.kind !== 'solid') fail('REFERENCE', `path target: ${owner.id} is a ${owner.result.kind}, not a solid`);
-          const solidResult = owner.result as Extract<Result, { kind: 'solid' }>;
-          const parts = owner.part === null ? solidResult.parts : [solidResult.parts[owner.part]];
-          if (parts.length !== 1 || empty(parts[0].solid)) fail('SELECTION', `path target: ${targetId} must resolve to one nonempty solid`);
-          const targetBrep = brepOf(parts[0], owner.id);
+          const targetId = pathObj.target as string, edgeName = pathObj.edge as string, targetBrep = resolveSolidBrep(targetId, 'path target');
           let matches = targetBrep.edges.filter(e => e.name === edgeName || e.id === edgeName);
           if (!matches.length) matches = targetBrep.edges.filter(e => e.name !== undefined && e.name.split('#')[0] === edgeName);
           if (matches.length !== 1) fail('REFERENCE', matches.length ? `edge ${edgeName} is ambiguous on ${targetId}` : `no edge ${edgeName} on ${targetId}`);
@@ -450,14 +447,6 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           throw cause;
         }
       } else if (f.kind === 'tangent-plane' || f.kind === 'plane-at-angle' || f.kind === 'three-point-plane' || f.kind === 'midplane' || f.kind === 'offset-plane') {
-        const resolveSolidBrep = (targetId: string, role: string): Brep => {
-          const owner = ref(targetId, role);
-          if (owner.result.kind !== 'solid') fail('REFERENCE', `${role}: ${owner.id} is a ${owner.result.kind}, not a solid`);
-          const solidResult = owner.result as Extract<Result, { kind: 'solid' }>;
-          const parts = owner.part === null ? solidResult.parts : [solidResult.parts[owner.part]];
-          if (parts.length !== 1 || empty(parts[0].solid)) fail('SELECTION', `${role}: ${targetId} must resolve to one nonempty solid`);
-          return brepOf(parts[0], owner.id);
-        };
         const frameToPlanar = (fr: Frame): PlanarSupport => ({
           origin: fr.o,
           normal: [fr.m[2], fr.m[5], fr.m[8]],
@@ -472,49 +461,31 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
             if (owner.part !== null || owner.result.kind !== 'plane') fail('REFERENCE', `${role}: ${obj.planeRef} is not a construction plane`);
             return frameToPlanar((owner.result as Extract<Result, { kind: 'plane' }>).frame);
           }
-          if ('plane' in obj) {
-            return frameToPlanar(frameOf(obj.plane as CadPartSketchPlane, xyz, fail));
-          }
+          if ('plane' in obj) return frameToPlanar(frameOf(obj.plane as CadPartSketchPlane, xyz, fail));
           if (typeof obj.target !== 'string' || !Array.isArray(obj.faces)) fail('INPUT', `${role} must be { target, faces }, { plane }, or { planeRef }`);
-          const brep = resolveSolidBrep(obj.target as string, role);
-          return extractPlanarSupport(brep, obj.faces as string[]);
+          return extractPlanarSupport(resolveSolidBrep(obj.target as string, role), obj.faces as string[]);
         };
         const resolvePointSource = (raw: unknown, role: string): Point => {
           if (Array.isArray(raw)) return xyz(raw as [CadPartDim, CadPartDim, CadPartDim], role);
-          if (!isRecord(raw)) fail('INPUT', `${role} must be [x, y, z], { target, vertex }, or { target, edge }`);
-          const obj = raw as Record<string, unknown>;
-          if (typeof obj.target !== 'string') fail('INPUT', `${role} must be [x, y, z], { target, vertex }, or { target, edge }`);
-          const brep = resolveSolidBrep(obj.target as string, role);
-          if ('vertex' in obj && obj.vertex !== undefined) {
-            return resolveBrepVertexById(brep, obj.vertex as string, role).point;
-          }
-          if ('edge' in obj && obj.edge !== undefined) {
-            const edge = resolveBrepEdgeByName(brep, obj.edge as string, role);
-            const [t0, t1] = curveDomain(edge.curve);
-            const end = obj.end === undefined ? 'start' : obj.end;
+          if (!isRecord(raw) || typeof raw.target !== 'string') fail('INPUT', `${role} must be [x, y, z], { target, vertex }, or { target, edge }`);
+          const obj = raw as Record<string, unknown>, brep = resolveSolidBrep(obj.target as string, role);
+          if (obj.vertex !== undefined) return resolveBrepVertexById(brep, obj.vertex as string, role).point;
+          if (obj.edge !== undefined) {
+            const edge = resolveBrepEdgeByName(brep, obj.edge as string, role), [t0, t1] = curveDomain(edge.curve), end = obj.end ?? 'start';
             if (end !== 'start' && end !== 'end' && end !== 'mid') fail('INPUT', `${role}.end must be start, end, or mid`);
-            const t = end === 'start' ? t0 : end === 'end' ? t1 : 0.5 * (t0 + t1);
-            return evaluateCurve(edge.curve, t);
+            return evaluateCurve(edge.curve, end === 'start' ? t0 : end === 'end' ? t1 : 0.5 * (t0 + t1));
           }
           return fail('INPUT', `${role} must specify vertex or edge`);
         };
         const resolveAxisSource = (raw: unknown, role: string): AxisLine => {
-          if (raw === 'x' || raw === 'y' || raw === 'z') {
-            return { origin: [0, 0, 0], direction: raw === 'x' ? [1, 0, 0] : raw === 'y' ? [0, 1, 0] : [0, 0, 1] };
-          }
+          if (raw === 'x' || raw === 'y' || raw === 'z') return { origin: [0, 0, 0], direction: raw === 'x' ? [1, 0, 0] : raw === 'y' ? [0, 1, 0] : [0, 0, 1] };
           if (!isRecord(raw)) fail('INPUT', `${role} must be 'x' | 'y' | 'z', { target, edge }, or { origin, direction }`);
           const obj = raw as Record<string, unknown>;
           if ('edge' in obj || 'target' in obj) {
             if (typeof obj.target !== 'string' || typeof obj.edge !== 'string') fail('INPUT', `${role} edge axis must be { target, edge }`);
-            const brep = resolveSolidBrep(obj.target as string, role);
-            return extractAxisLineFromEdge(resolveBrepEdgeByName(brep, obj.edge as string, role));
+            return extractAxisLineFromEdge(resolveBrepEdgeByName(resolveSolidBrep(obj.target as string, role), obj.edge as string, role));
           }
-          if ('origin' in obj && 'direction' in obj) {
-            return {
-              origin: xyz(obj.origin as [CadPartDim, CadPartDim, CadPartDim], `${role}.origin`),
-              direction: xyz(obj.direction as [CadPartDim, CadPartDim, CadPartDim], `${role}.direction`),
-            };
-          }
+          if ('origin' in obj && 'direction' in obj) return { origin: xyz(obj.origin as [CadPartDim, CadPartDim, CadPartDim], `${role}.origin`), direction: xyz(obj.direction as [CadPartDim, CadPartDim, CadPartDim], `${role}.direction`) };
           return fail('INPUT', `${role} must be a valid axis source`);
         };
 
@@ -530,47 +501,29 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
 
         try {
           if (f.kind === 'tangent-plane') {
-            const rawSrc = (f as { source?: unknown }).source;
-            if (!isRecord(rawSrc)) fail('INPUT', 'tangent-plane source must be { target, faces }');
-            const srcObj = rawSrc as Record<string, unknown>;
-            if (typeof srcObj.target !== 'string' || !Array.isArray(srcObj.faces)) {
-              fail('INPUT', 'tangent-plane source must be { target, faces }');
-            }
-            const brep = resolveSolidBrep(srcObj.target as string, 'tangent-plane source');
-            const carrier = extractCurvedSurfaceCarrier(brep, srcObj.faces as string[]);
+            const srcObj = f.source as Record<string, unknown>;
+            if (!isRecord(srcObj) || typeof srcObj.target !== 'string' || !Array.isArray(srcObj.faces)) fail('INPUT', 'tangent-plane source must be { target, faces }');
+            const carrier = extractCurvedSurfaceCarrier(resolveSolidBrep(srcObj.target as string, 'tangent-plane source'), srcObj.faces as string[]);
             const angle = f.angle !== undefined ? dim(f.angle as CadPartDim, 'angle', false) : undefined;
-            const elevation = (f as { elevation?: CadPartDim }).elevation !== undefined
-              ? dim((f as { elevation?: CadPartDim }).elevation, 'elevation', false)
-              : undefined;
-            const rawRefPt = (f as { referencePoint?: unknown }).referencePoint;
-            const rawParallel = (f as { parallelPlane?: unknown }).parallelPlane;
-            const referencePoint = rawRefPt !== undefined ? resolvePointSource(rawRefPt, 'referencePoint') : undefined;
-            const parallelPlane = rawParallel !== undefined ? resolvePlanarTarget(rawParallel, 'parallelPlane') : undefined;
+            const elevation = f.elevation !== undefined ? dim(f.elevation as CadPartDim, 'elevation', false) : undefined;
+            const referencePoint = f.referencePoint !== undefined ? resolvePointSource(f.referencePoint, 'referencePoint') : undefined;
+            const parallelPlane = f.parallelPlane !== undefined ? resolvePlanarTarget(f.parallelPlane, 'parallelPlane') : undefined;
             computePlane = () => evaluateTangentPlane(carrier, { angle, elevation, referencePoint, parallelPlane, flip });
           } else if (f.kind === 'plane-at-angle') {
-            const axis = resolveAxisSource((f as { axis?: unknown }).axis, 'plane-at-angle axis');
-            const angle = dim(f.angle as CadPartDim, 'angle', false);
-            const rawRef = (f as { referencePlane?: unknown }).referencePlane;
-            const referencePlane = rawRef !== undefined ? resolvePlanarTarget(rawRef, 'referencePlane') : undefined;
+            const axis = resolveAxisSource(f.axis, 'plane-at-angle axis'), angle = dim(f.angle as CadPartDim, 'angle', false);
+            const referencePlane = f.referencePlane !== undefined ? resolvePlanarTarget(f.referencePlane, 'referencePlane') : undefined;
             computePlane = () => evaluatePlaneAtAngle({ axis, angle, referencePlane, flip });
           } else if (f.kind === 'three-point-plane') {
-            const rawPts = (f as { points?: unknown }).points;
-            if (!Array.isArray(rawPts) || rawPts.length !== 3) fail('INPUT', 'three-point-plane points must have length 3');
-            const ptArr = rawPts as unknown[];
-            const points: [Point, Point, Point] = [
-              resolvePointSource(ptArr[0], 'points[0]'),
-              resolvePointSource(ptArr[1], 'points[1]'),
-              resolvePointSource(ptArr[2], 'points[2]'),
-            ];
+            const ptArr = f.points as unknown as unknown[];
+            if (!Array.isArray(ptArr) || ptArr.length !== 3) fail('INPUT', 'three-point-plane points must have length 3');
+            const points: [Point, Point, Point] = [resolvePointSource(ptArr[0], 'points[0]'), resolvePointSource(ptArr[1], 'points[1]'), resolvePointSource(ptArr[2], 'points[2]')];
             computePlane = () => evaluateThreePointPlane({ points, flip });
           } else if (f.kind === 'offset-plane') {
-            const source = resolvePlanarTarget((f as { source?: unknown }).source, 'offset-plane source');
-            const offset = dim(f.offset as CadPartDim, 'offset', false);
+            const source = resolvePlanarTarget(f.source, 'offset-plane source'), offset = dim(f.offset as CadPartDim, 'offset', false);
             computePlane = () => evaluateOffsetPlane({ source, offset, flip });
           } else {
-            const a = resolvePlanarTarget((f as { a?: unknown }).a, 'midplane a');
-            const b = resolvePlanarTarget((f as { b?: unknown }).b, 'midplane b');
-            const alternate = (f as { alternate?: unknown }).alternate === undefined ? false : (f as { alternate?: boolean }).alternate;
+            const a = resolvePlanarTarget(f.a, 'midplane a'), b = resolvePlanarTarget(f.b, 'midplane b');
+            const alternate = f.alternate ?? false;
             if (typeof alternate !== 'boolean') fail('INPUT', 'alternate must be a boolean');
             computePlane = () => evaluateMidplane({ a, b, alternate, flip });
           }

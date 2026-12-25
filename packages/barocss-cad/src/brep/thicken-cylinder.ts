@@ -1,5 +1,5 @@
 // Explicit cylinder-sector Thicken: algebraic admission, then native annular-sector boundaries.
-import { binary64Dyadic } from '../core/dyadic.js';
+import { binary64Dyadic, dyadicIntPoints, dyadicRatio } from '../core/dyadic.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { sub, dist, clamp, len2 } from '../core/vec3.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput } from './profile-loop-core.js';
@@ -23,27 +23,8 @@ export const isThickenCylinderError = (error: unknown): error is KernelError => 
 const integerSub = (a: IntegerPoint, b: IntegerPoint): IntegerPoint => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: IntegerPoint, b: IntegerPoint) => a.reduce((sum, value, axis) => sum + value * b[axis], 0n);
 
-/** Put the stored binary64 controls on a common exact integer grid. */
-function integerControls(points: Point[]): IntegerPoint[] {
-  const dyadics = points.map(point => point.map(binary64Dyadic));
-  let exponent = -Infinity;
-  for (const row of dyadics) for (const value of row) exponent = Math.max(exponent, value.k);
-  return dyadics.map(point => {
-    const at = (axis: number) => point[axis].m << BigInt(exponent - point[axis].k);
-    return [at(0), at(1), at(2)];
-  });
-}
-
-/** Positive ratio rounded once to binary64; the conditioned angle ratio is between 1/16 and 15/16. */
-function ratio(n: bigint, d: bigint): number {
-  let exponent = n.toString(2).length - d.toString(2).length;
-  if (exponent >= 0 ? n < (d << BigInt(exponent)) : (n << BigInt(-exponent)) < d) exponent--;
-  const shifted = n << BigInt(52 - exponent);
-  let quotient = shifted / d;
-  const remainder = shifted % d;
-  if (2n * remainder > d || 2n * remainder === d && (quotient & 1n) !== 0n) quotient++;
-  return Number(quotient) * 2 ** (exponent - 52);
-}
+const integerControls = dyadicIntPoints;
+const ratio = (n: bigint, d: bigint): number => dyadicRatio(n, d)!;
 
 /** sqrt(n/d) must round to this exact weight, using exact squares of adjacent binary64 midpoints. */
 function canonicalWeight(weight: number, n: bigint, d: bigint): boolean {

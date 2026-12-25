@@ -21,6 +21,7 @@
 // Works in binary64 with the numeric policy's tolerance at the inputs' scale.
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { assertBrepShape, type Brep, mergeBreps, BrepError, isFacetFace, checkBrep, type BrepFace, brepEdgeMaps, brepInput, brepGeometry, isNurbsFace, checkBrepStrict } from './brep-core.js';
+import { sameAnalyticCarrier as sameCarrierDesc } from './analytic-descriptor.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from './brep-transform.js';
 import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
@@ -1094,26 +1095,7 @@ function seamGroups(brep: Brep, target: BrepFace, pieces: readonly Piece[], tols
 const byKey = (a: Piece, b: Piece) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2];
 
 function sameAnalyticCarrier(a: Brep['faces'][number]['analytic'], b: Brep['faces'][number]['analytic']): boolean {
-  if (!a || !b || a.kind !== b.kind || a.kind === 'plane') return false;
-  const close3 = (p: readonly number[], q: readonly number[]) => dist(p, q) <= 1e-4;
-  if (a.kind === 'sphere' && b.kind === 'sphere') {
-    return a.outward === b.outward && Math.abs(a.radius - b.radius) <= 1e-4 && close3(a.center, b.center);
-  }
-  if (a.kind === 'cylinder' && b.kind === 'cylinder') {
-    if (a.outward !== b.outward || Math.abs(a.radius - b.radius) > 1e-4) return false;
-    if (Math.abs(dot(a.axis, b.axis)) < 1 - 1e-5) return false;
-    const d = sub(a.origin, b.origin);
-    return dist(d, scale(a.axis, dot(d, a.axis))) <= 1e-4;
-  }
-  if (a.kind === 'cone' && b.kind === 'cone') {
-    return a.outward === b.outward && Math.abs(a.radius - b.radius) <= 1e-4 && Math.abs(a.halfAngle - b.halfAngle) <= 1e-5
-      && dot(a.axis, b.axis) > 1 - 1e-5 && close3(a.origin, b.origin);
-  }
-  if (a.kind === 'torus' && b.kind === 'torus') {
-    return a.outward === b.outward && Math.abs(a.majorRadius - b.majorRadius) <= 1e-4 && Math.abs(a.minorRadius - b.minorRadius) <= 1e-4
-      && Math.abs(dot(a.axis, b.axis)) > 1 - 1e-5 && close3(a.center, b.center);
-  }
-  return false;
+  return !!(a && b && a.kind !== 'plane' && sameCarrierDesc(a, b, 1e-4, { angleTol: 1e-5, halfAngleTol: 1e-5, checkOrientation: true }));
 }
 
 function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (f: GFace, tols: BooleanTolerances, span: number) => SourcedCut[], pull: P3 | null): FaceSplit {

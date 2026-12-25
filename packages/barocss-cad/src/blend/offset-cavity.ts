@@ -7,6 +7,7 @@
 // control points a surface is kept (cells are their own faces). The fit's deviation is reported and is every entity's
 // tolerance. Refused by name: a face curving more tightly than the wall (`OFFSET_FOLDS`), a wall meeting another part of
 // the body (`WALL_TOO_THIN`), a fit that does not reach the target (`APPROX_TOLERANCE_NOT_MET`), a body this is not for.
+export { offsetSurface } from './offset-surface.js';
 import { assertBrepShape, BrepError, buildBrep, isFacetFace, lineCurve, nurbsOf, type Brep, type BrepFace, brepEdgeMaps, flipSense, brepInput, brepGeometry, senseSign, isForward, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { basis, bsplineBasisDersAtSpan, curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';

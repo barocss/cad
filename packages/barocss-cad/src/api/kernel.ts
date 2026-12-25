@@ -274,7 +274,15 @@ export const kernelBackend: PartBackend<CadPartDocument> = {
     return next;
   },
   features: doc => doc.features.map(f => ({ id: f.id, kind: f.kind, label: f.id })),
-  suppress(_doc, id) { throw refuse('UNAVAILABLE', `a kernel part's features can't be suppressed: the CadPartDocument has no suppressed flag yet (${id})`); },
+  suppress(doc, id, suppressed) {
+    const i = doc.features.findIndex(f => f.id === id), feat = doc.features[i];
+    if (feat.kind === 'sketch' || feat.kind === 'split') throw refuse('UNAVAILABLE', `a ${feat.kind} can't be suppressed`);
+    if (!!feat.suppressed === suppressed) return doc;
+    const { suppressed: _s, ...rest } = feat; void _s;
+    const next = { ...doc, features: doc.features.map((x, k) => k !== i ? x : suppressed ? { ...x, suppressed: true as const } : rest as CadPartFeature) };
+    if (next.features.length) outputsOf(next);
+    return next;
+  },
 };
 
 /** A kernel part: the one part over a CadPartDocument, with the kernel's STL besides. */

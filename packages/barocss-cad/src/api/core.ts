@@ -74,25 +74,21 @@ export function outputsOf(doc: CadPartDocument): readonly CadPartOutput[] {
     }
   }
   try {
-    let bestPrefix: CachedPartEval | null = null;
+    let bestPrefix: CachedPartEval | null = null, bestCommon = 0;
     if (keys && keys.featureKeys.length > 0) {
       for (const entry of partEvalCache.values()) {
         if (entry.paramKey !== keys.paramKey) continue;
-        const n = entry.featureKeys.length;
-        if (n === 0 || n >= keys.featureKeys.length) continue;
-        if (bestPrefix && n <= bestPrefix.featureKeys.length) continue;
-        let match = true;
-        for (let i = 0; i < n; i++) {
-          if (entry.featureKeys[i] !== keys.featureKeys[i]) { match = false; break; }
-        }
-        if (match) bestPrefix = entry;
+        const limit = Math.min(entry.featureKeys.length, keys.featureKeys.length);
+        let common = 0;
+        while (common < limit && entry.featureKeys[common] === keys.featureKeys[common]) common++;
+        if (common > bestCommon) { bestCommon = common; bestPrefix = entry; }
       }
     }
     const snapshot = bestPrefix
       ? reevaluate(bestPrefix.snapshot, { document: doc })
       : evaluateCadPart(doc);
     if (keys) {
-      if (bestPrefix) {
+      if (bestPrefix && bestCommon === bestPrefix.featureKeys.length && bestPrefix.featureKeys.length < keys.featureKeys.length) {
         // Evict superseded prefix snapshot from the same growing chain to prevent O(N^2) heap growth (#4309).
         partEvalCache.delete(bestPrefix.key);
       }

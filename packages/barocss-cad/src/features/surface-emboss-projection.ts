@@ -10,6 +10,7 @@ import { curveFaceRegions, regionArea, regionInteriorPoint, segAt as segAt2, typ
 import { surfaceD1Near } from '../nurbs/surfaces/surface-closest.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { EmbossWrapSketchPlaneHint } from '../brep/emboss-wrap.js';
+import { uniformClampedKnots, greville as grevilleParams } from '../blend/stacked-loft-shell.js';
 import { surfaceNormalOutward, type ProjectCurveMode, type TargetFace } from './project-curve.js';
 
 import { senseSign } from '../brep/brep-core.js';
@@ -182,29 +183,6 @@ export function checkPolylineSelfIntersection(loops: readonly (readonly Point[])
     }
   }
   return false;
-}
-
-/** Uniformly spaced clamped cubic B-spline knots of count `nPoles + degree + 1` on [0, 1]. */
-function uniformClampedKnots(nPoles: number, degree: number, u0 = 0, u1 = 1): number[] {
-  const m = nPoles + degree + 1;
-  const knots = new Array<number>(m);
-  const interior = nPoles - degree - 1;
-  for (let i = 0; i <= degree; i++) knots[i] = u0;
-  for (let j = 1; j <= interior; j++) knots[degree + j] = u0 + ((u1 - u0) * j) / (interior + 1);
-  for (let i = m - degree - 1; i < m; i++) knots[i] = u1;
-  return knots;
-}
-
-function grevilleParams(knots: readonly number[], degree: number, nPoles: number): number[] {
-  const out = new Array<number>(nPoles);
-  for (let i = 0; i < nPoles; i++) {
-    let s = 0;
-    for (let k = 1; k <= degree; k++) s += knots[i + k];
-    out[i] = s / degree;
-  }
-  out[0] = knots[0];
-  out[nPoles - 1] = knots[knots.length - 1];
-  return out;
 }
 
 /** Solve small dense n x n system AX = B (multiple right-hand-side columns in flat array rows * cols). */
