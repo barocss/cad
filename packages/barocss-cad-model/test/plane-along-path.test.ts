@@ -346,3 +346,48 @@ test('plane-along-path preserves open arc endpoint (does not close 1-segment ope
   const endPlane = evaluatePlaneAlongPathNode(doc, 1);
   assert.ok(dist(endPlane.plane.origin, [0, R, 0]) <= 1e-6, `expected open arc end (0, ${R}, 0), got ${endPlane.plane.origin}`);
 });
+
+test('#5462 plane-along-path handles single-segment loop sketch when closed is omitted', () => {
+  // 1. Single line segment with explicit end and closed omitted
+  let docOmitted = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [{ kind: 'line', start: [0, 0], end: [50, 0] }],
+  });
+  docOmitted = withNode(docOmitted, { kind: 'plane-along-path', source: { kind: 'sketch', sketch: 0 }, t: 0.5 });
+  const midOmitted = evaluatePlaneAlongPathNode(docOmitted, 1);
+  assert.ok(dist(midOmitted.plane.origin, [25, 0, 0]) <= 1e-9, `expected midpoint [25,0,0], got ${midOmitted.plane.origin}`);
+  assert.ok(dist(midOmitted.plane.normal, [1, 0, 0]) <= 1e-9, `expected normal [1,0,0], got ${midOmitted.plane.normal}`);
+  assert.ok(Math.abs(midOmitted.totalLength - 50) <= 1e-9, `expected length 50, got ${midOmitted.totalLength}`);
+
+  // 2. Single line segment with closed: false matches identically
+  let docOpen = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    closed: false,
+    segments: [{ kind: 'line', start: [0, 0], end: [50, 0] }],
+  });
+  docOpen = withNode(docOpen, { kind: 'plane-along-path', source: { kind: 'sketch', sketch: 0 }, t: 0.5 });
+  const midOpen = evaluatePlaneAlongPathNode(docOpen, 1);
+  assert.ok(dist(midOpen.plane.origin, midOmitted.plane.origin) <= 1e-9);
+
+  // 3. Single arc segment with explicit end and closed omitted stays a 90° open arc
+  let docArcOpen = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [{ kind: 'arc', start: [10, 0], end: [0, 10], center: [0, 0], direction: 'ccw' }],
+  });
+  docArcOpen = withNode(docArcOpen, { kind: 'plane-along-path', source: { kind: 'sketch', sketch: 0 }, t: 1 });
+  const arcEnd = evaluatePlaneAlongPathNode(docArcOpen, 1);
+  assert.ok(dist(arcEnd.plane.origin, [0, 10, 0]) <= 1e-6, `expected arc end [0,10,0], got ${arcEnd.plane.origin}`);
+
+  // 4. Single full-circle arc WITHOUT end and closed omitted remains a 360° circle
+  let docCircle = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [{ kind: 'arc', start: [10, 0], center: [0, 0], direction: 'ccw' }],
+  });
+  docCircle = withNode(docCircle, { kind: 'plane-along-path', source: { kind: 'sketch', sketch: 0 }, t: 0.5 });
+  const circleMid = evaluatePlaneAlongPathNode(docCircle, 1);
+  assert.ok(dist(circleMid.plane.origin, [-10, 0, 0]) <= 1e-6, `expected circle midpoint [-10,0,0], got ${circleMid.plane.origin}`);
+});

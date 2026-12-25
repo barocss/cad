@@ -1,6 +1,6 @@
 // Analytic termination helpers for Extrude (To Next / Construction Plane & Point),
 // Revolve (Axis-Containing Plane / Off-Axis Point), and Hole (Plane/Point From/To & Far-Side Seat).
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFace, forEachFaceCoedge, brepMaps, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepBuildInput, type BrepFace, forEachFaceCoedge, brepMaps, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -10,7 +10,7 @@ import { prismaticFromProfile, brepFromPrismatic, type PrismaticSolid } from './
 import { draftedExtrusion } from './drafted-extrusion.js';
 import { revolveProfile } from './revolve.js';
 import { extractPlanarSupport, resolveBrepFacesByNames } from './construction-planes.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2, unitCross, lenSq, orthonormalBasis3, reject3, clone3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, neg, len2, lenSq, orthonormalBasis3, reject3, clone3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -998,10 +998,10 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
 
     if (!to) {
       if (height === undefined || height === 0) return fail('PARAMETER', 'height must not be zero');
-      const hVal: number = height;
+      const signedHeight: number = direction !== undefined ? direction * Math.abs(height) : height;
       if (startEval.flat) {
         const w0 = startEval.evalW(0, 0);
-        const w1 = w0 + hVal;
+        const w1 = w0 + signedHeight;
         resolvedEndPlane = {
           flat: true,
           worldPoint: localToWorldPoint([0, 0, w1], frame),
@@ -1009,11 +1009,11 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           evalW: () => w1,
         };
       } else {
-        // Shift tilted start plane along sketch normal by `height`
+        // Shift tilted start plane along sketch normal by `signedHeight`
         resolvedEndPlane = buildLocalPlaneEval(
           { point: startEval.worldPoint, normal: startEval.worldNormal },
           frame,
-          hVal,
+          signedHeight,
           'End',
           fail,
         );

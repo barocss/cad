@@ -125,9 +125,10 @@ function loopSegmentsToCurve(
   for (const idx of indices) {
     const seg = segments[idx];
     const a2 = pt2(seg.start);
+    const rawEnd = ('end' in seg && seg.end) ? seg.end : (idx === n - 1 ? openEnd : undefined);
+    const hasExplicitEnd = rawEnd !== undefined;
     let b2: [number, number];
-    if (!closed && idx === n - 1) {
-      const rawEnd = ('end' in seg && seg.end) ? seg.end : openEnd;
+    if ((!closed || (n === 1 && hasExplicitEnd)) && idx === n - 1) {
       b2 = rawEnd ? pt2(rawEnd) : pt2(segments[0].start);
     } else {
       const nextSeg = segments[(idx + 1) % n];
@@ -144,7 +145,7 @@ function loopSegmentsToCurve(
       const t0 = Math.atan2(a2[1] - c2[1], a2[0] - c2[0]);
       const t1 = Math.atan2(b2[1] - c2[1], b2[0] - c2[0]);
       let sw = seg.direction === 'ccw' ? t1 - t0 : t0 - t1;
-      if ((closed && n === 1) || Math.abs(a2[0] - b2[0]) + Math.abs(a2[1] - b2[1]) < 1e-9) {
+      if ((closed && n === 1 && !hasExplicitEnd) || Math.abs(a2[0] - b2[0]) + Math.abs(a2[1] - b2[1]) < 1e-9) {
         sw = 2 * Math.PI;
       } else {
         while (sw <= 1e-12) sw += 2 * Math.PI;

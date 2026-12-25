@@ -819,3 +819,122 @@ test('#3984 Hole with flat fromObject inside solid cuts strictly from sStart wit
     `expected exact interior through-hole remaining volume ${expectedVol2.toFixed(3)}, got ${actualVol2.toFixed(3)}`,
   );
 });
+
+test('#5463 Extrude direction: -1 works for op new, join, cut, intersect, and fromObject (flat & tilted)', () => {
+  const zRangeOf = (out) => {
+    const zs = out.brep.vertices.map(v => v.point[2]);
+    return [Math.min(...zs), Math.max(...zs)];
+  };
+  const cylVol = Math.PI * 5 * 5 * 15;
+
+  // 1. op: 'new' (default, no termination) on z=35 plane with direction: -1 -> Z in [20, 35]
+  const snapNew = evaluateCadPart(docOf([
+    {
+      id: 'sk',
+      kind: 'sketch',
+      profile: 'circle',
+      center: [0, 0],
+      radius: 5,
+      plane: { origin: [0, 0, 35], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'ext', kind: 'extrude', sketch: 'sk', height: 15, direction: -1 },
+  ]));
+  const outNew = outputOf(snapNew, 'ext');
+  assertStrictValid(outNew, 'extrude op:new direction:-1');
+  const [minZNew, maxZNew] = zRangeOf(outNew);
+  assert.ok(Math.abs(minZNew - 20) < 1e-6 && Math.abs(maxZNew - 35) < 1e-6, `expected Z [20, 35], got [${minZNew}, ${maxZNew}]`);
+  assert.ok(Math.abs(volOf(snapNew, 'ext') - cylVol) < 0.05, `expected vol ${cylVol.toFixed(3)}, got ${volOf(snapNew, 'ext').toFixed(3)}`);
+
+  // 1b. op: 'new' with draft and direction: -1 -> Z in [20, 35]
+  const snapDraft = evaluateCadPart(docOf([
+    {
+      id: 'sk',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-10, -10],
+      max: [10, 10],
+      plane: { origin: [0, 0, 35], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'ext', kind: 'extrude', sketch: 'sk', height: 15, direction: -1, draft: 5 },
+  ]));
+  const outDraft = outputOf(snapDraft, 'ext');
+  assertStrictValid(outDraft, 'extrude op:new drafted direction:-1');
+  const [minZD, maxZD] = zRangeOf(outDraft);
+  assert.ok(Math.abs(minZD - 20) < 1e-6 && Math.abs(maxZD - 35) < 1e-6, `expected drafted Z [20, 35], got [${minZD}, ${maxZD}]`);
+
+  // 2. Host box [-15,15]x[-15,15]x[0,30] (vol = 27000) + circle at z=35 extruding -Z by 15 -> overlaps z in [20, 30]
+  const boxVol = 30 * 30 * 30;
+  const overlapVol = Math.PI * 5 * 5 * 10;
+  const protrudeVol = Math.PI * 5 * 5 * 5;
+  for (const [op, expectedVol] of [
+    ['join', boxVol + protrudeVol],
+    ['cut', boxVol - overlapVol],
+    ['intersect', overlapVol],
+  ]) {
+    const snapOp = evaluateCadPart(docOf([
+      { id: 'sk_box', kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] },
+      { id: 'box', kind: 'extrude', sketch: 'sk_box', height: 30 },
+      {
+        id: 'sk_cyl',
+        kind: 'sketch',
+        profile: 'circle',
+        center: [0, 0],
+        radius: 5,
+        plane: { origin: [0, 0, 35], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      },
+      { id: 'ext', kind: 'extrude', sketch: 'sk_cyl', height: 15, direction: -1, op, target: 'box' },
+    ]));
+    const outOp = outputOf(snapOp, 'ext');
+    assertStrictValid(outOp, `extrude op:${op} direction:-1`);
+    const v = volOf(snapOp, 'ext');
+    assert.ok(
+      Math.abs(v - expectedVol) < 0.5,
+      `op:${op} expected volume ${expectedVol.toFixed(3)}, got ${v.toFixed(3)}`,
+    );
+  }
+
+  // 3. fromObject (flat planeRef at z=35) + direction: -1 + height: 15 -> Z in [20, 35]
+  const snapFromFlat = evaluateCadPart(docOf([
+    { id: 'pl35', kind: 'offset-plane', source: { plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, offset: 35 },
+    { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 },
+    { id: 'ext', kind: 'extrude', sketch: 'sk', fromObject: { planeRef: 'pl35' }, height: 15, direction: -1 },
+  ]));
+  const outFromFlat = outputOf(snapFromFlat, 'ext');
+  assertStrictValid(outFromFlat, 'extrude fromObject flat direction:-1');
+  const [minZF, maxZF] = zRangeOf(outFromFlat);
+  assert.ok(Math.abs(minZF - 20) < 1e-6 && Math.abs(maxZF - 35) < 1e-6, `expected flat fromObject Z [20, 35], got [${minZF}, ${maxZF}]`);
+  assert.ok(Math.abs(volOf(snapFromFlat, 'ext') - cylVol) < 0.05);
+
+  // 4. fromObject (tilted plane through z=35) + direction: -1 + height: 15 -> prism volume = area * 15
+  const snapFromTilt = evaluateCadPart(docOf([
+    {
+      id: 'sk',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-5, -5],
+      max: [5, 5],
+    },
+    {
+      id: 'ext',
+      kind: 'extrude',
+      sketch: 'sk',
+      fromObject: { plane: { origin: [0, 0, 35], normal: [0.2, 0, Math.sqrt(0.96)], xAxis: [0, 1, 0] } },
+      height: 15,
+      direction: -1,
+    },
+  ]));
+  const outFromTilt = outputOf(snapFromTilt, 'ext');
+  assertStrictValid(outFromTilt, 'extrude fromObject tilted direction:-1');
+  assert.ok(Math.abs(volOf(snapFromTilt, 'ext') - 10 * 10 * 15) < 0.05);
+  const [, maxZT] = zRangeOf(outFromTilt);
+  assert.ok(maxZT < 36.5, `tilted direction:-1 should extrude downward below z~36, got maxZ=${maxZT}`);
+
+  // 5. Invalid direction value on op: 'new' is refused
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'ext', kind: 'extrude', sketch: 'sk', height: 10, direction: 2 },
+    ])),
+    /extrude\.direction must be 1 or -1/,
+  );
+});

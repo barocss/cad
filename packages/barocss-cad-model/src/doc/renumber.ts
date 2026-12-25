@@ -120,6 +120,10 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     case 'revolve':
       if (node.fromObject !== undefined) n.fromObject = remapBoundarySpec(node.fromObject, map, ref);
       if (node.to !== undefined) n.to = remapBoundarySpec(node.to, map, ref);
+      if (node.target !== undefined) n.target = ref(node.target);
+      break;
+    case 'mirror':
+      if (node.planeRef !== undefined) n.planeRef = map(node.planeRef);
       break;
     case 'hole':
       if (node.fromObject !== undefined) n.fromObject = remapBoundarySpec(node.fromObject, map, ref);
@@ -164,6 +168,15 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
       if (node.source) n.source = ref(node.source);
       if ('sketch' in node.path) n.path = { sketch: map(node.path.sketch) };
       break;
+    case 'curve-body-pattern': {
+      const p = node.path;
+      if (isObj(p)) {
+        if ('sketch' in p && typeof p.sketch === 'number') n.path = { ...p, sketch: map(p.sketch) };
+        else if ('skeleton' in p && typeof p.skeleton === 'number') n.path = { ...p, skeleton: map(p.skeleton) };
+        else if ('body' in p && isObj(p.body)) n.path = { ...p, body: ref(p.body) };
+      }
+      break;
+    }
     case 'replace-face':
       if (node.target) n.target = { ...node.target, body: ref(node.target.body) };
       if (node.sheet) n.sheet = ref(node.sheet);
@@ -220,6 +233,12 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     case 'bearing':
       n.shaft = map(node.shaft);
       if (node.housing !== undefined) n.housing = map(node.housing);
+      if (isObj(node.housingRef)) {
+        const hr = node.housingRef as unknown as Record<string, unknown>;
+        if (isObj(hr.body) && typeof hr.body.node === 'number') {
+          n.housingRef = { ...hr, body: ref(hr.body as unknown as BodyRef) };
+        }
+      }
       break;
     case 'key':
       n.shaft = map(node.shaft);
