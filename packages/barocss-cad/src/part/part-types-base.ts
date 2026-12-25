@@ -173,7 +173,7 @@ export type CadPartSweepStep = { readonly kind: 'straight'; readonly length: Cad
  * Points where three or more members end are left as they are (an ordered trim, FR3b) and reported square.
  */
 export interface CadPartFrameCorners {
-  readonly default?: 'mitre' | 'butt' | 'none';
+  readonly default?: 'mitre' | 'butt' | 'cope' | 'none';
   /** Full joint clearance in mm; a mitre moves each plane by gap/2. */
   readonly gap?: CadPartDim;
   /** Where three or more members end (FR3b, D126): `order` (an ordered trim: the larger sections first, then the lower index) or `none` (the default: left square). */

@@ -585,14 +585,14 @@ function memberFrame(u: Point, up: Point, rollDegrees: number): { x: Point; y: P
 /** A member built: its section extruded L in its own XY (ends `.start`, `.end`), moved onto its line, its report on it. */
 type JointKind = 'mitre' | 'butt' | 'cope' | 'order' | 'none';
 type CornerAt = { readonly kind: JointKind; readonly through?: number; readonly trim?: 'face' | 'envelope'; readonly order?: readonly number[]; readonly gap?: number; readonly notch?: FrameNotchReport };
-type CornerSpec = { readonly fallback: 'mitre' | 'butt' | 'none'; readonly multi: 'order' | 'none'; readonly tee: 'butt' | 'cope' | 'none'; readonly gap: number; readonly at: ReadonlyMap<number, CornerAt> };
+type CornerSpec = { readonly fallback: 'mitre' | 'butt' | 'cope' | 'none'; readonly multi: 'order' | 'none'; readonly tee: 'butt' | 'cope' | 'none'; readonly gap: number; readonly at: ReadonlyMap<number, CornerAt> };
 /** A frame's `corners` checked (their points as the first point at the same place), or null when it has none. */
 function frameCorners(v: unknown, points: readonly Point[], pairs: readonly (readonly [number, number])[], integer: Tools['integer'], fail: Tools['fail'], dim: Tools['dim']): CornerSpec | null {
   if (v === undefined) return null;
   if (!isRecord(v)) fail('INPUT', 'corners must be { default?, multi?, tee?, at? }');
   const c = v as Record<string, unknown>;
   const pick = <T extends string>(key: string, kinds: readonly T[], dflt: T): T => { if (c[key] !== undefined && !kinds.includes(c[key] as T)) fail('INPUT', `corners.${key} must be ${kinds.slice(0, -1).join(', ')} or ${kinds[kinds.length - 1]}`); return (c[key] as T | undefined) ?? dflt; };
-  const fallback = pick('default', ['mitre', 'butt', 'none'] as const, 'mitre'), multi = pick('multi', ['order', 'none'] as const, 'none'), tee = pick('tee', ['butt', 'cope', 'none'] as const, 'none');
+  const fallback = pick('default', ['mitre', 'butt', 'cope', 'none'] as const, 'mitre'), multi = pick('multi', ['order', 'none'] as const, 'none'), tee = pick('tee', ['butt', 'cope', 'none'] as const, 'none');
   const extra = Object.keys(c).find(k => !['default', 'multi', 'tee', 'at', 'gap'].includes(k));
   if (extra) fail('INPUT', `corners has no ${extra}`);
   const taggedDimension = (v: unknown, name: string, tag: 'GAP_SIZE' | 'NOTCH_CUTTER'): number => {
@@ -743,7 +743,7 @@ const reachOf = (P: MemberPlace, at: Point): number => Math.max(...boxCorners(P,
  * the material on that side (`BUTT_ON_OPEN_SIDE`: an angle's or a channel's open side, a round tube, a round corner).
  */
 function faceButt(PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Point, at: Point, where: string, fail: Tools['fail'],
-  joint?: { readonly point: number; readonly member: number; readonly through: number }): { face: Point; w: Point; side: number; runO: number; deg: number } {
+  joint?: { readonly point: number; readonly member: number; readonly through: number }, strictFace = false): { face: Point; w: Point; side: number; runO: number; deg: number } {
   // The side of T that O comes from, square to T's line, in T's section axes.
   const tAxis = inT ?? PT.u, w0 = sub(scale(inO, -1), scale(tAxis, dot(scale(inO, -1), tAxis))), wl = len(w0), w = scale(w0, 1 / wl), wx = dot(w, PT.F.x), wy = dot(w, PT.F.y);
   const found: 0 | 1 | -1 = Math.abs(Math.abs(wx) - 1) < 1e-9 ? 0 : Math.abs(Math.abs(wy) - 1) < 1e-9 ? 1 : -1;
@@ -753,7 +753,17 @@ function faceButt(PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Poin
   // O's end spans, along T's other section axis (in T's section coordinates), what must all land on T's material there.
   const otherDir = axis === 0 ? PT.F.y : PT.F.x, other = 1 - axis, ext = boxCorners(PO, at).map(v => dot(sub(v, at), otherDir) + PT.q[other]);
   const lo = Math.min(...ext), hi = Math.max(...ext), contact = sideContact(PT, axis, boxAt), tol = 1e-9 * Math.max(1, hi - lo);
-  if (!contact.some(([a, b]) => a <= lo + tol && b >= hi - tol)) {
+  const flatCovers = contact.some(([a, b]) => a <= lo + tol && b >= hi - tol);
+  // Standard cold-formed rectangular/square hollow sections (RHS/SHS) have corner fillets on a closed flat face:
+  // default planar saw-cut butt trims to the outer envelope plane when the incoming end stays within the through
+  // tube's outer box span (leaving the standard corner-radius fillet weld groove). Explicit `trim: 'face'`,
+  // overhanging members, round tubes, and open-sided sections (angle/channel/i-beam recesses) still refuse BUTT_ON_OPEN_SIDE.
+  const rhsEnvelopeCovers = !strictFace
+    && PT.shape.kind === 'rect-tube'
+    && contact.length > 0
+    && PT.box.min[other] <= lo + tol
+    && PT.box.max[other] >= hi - tol;
+  if (!flatCovers && !rhsEnvelopeCovers) {
     const names = ['x', 'y'], spans = contact.length ? contact.map(([a, b]) => `${+a.toFixed(3)} to ${+b.toFixed(3)}`).join(', ') : 'none';
     fail('PARAMETER', `[BUTT_ON_OPEN_SIDE] ${where}: its end spans ${+lo.toFixed(3)} to ${+hi.toFixed(3)} mm along the through member's section ${names[other]}, but the side ${sign > 0 ? '+' : '−'}${names[axis]} of that section has material only at ${spans}: a gap would be left (trim it to the envelope, or cope it)`, {
       diagnosticCode: 'BUTT_ON_OPEN_SIDE',
@@ -791,6 +801,54 @@ function compareCanonicalAxis(a: Point, b: Point): number {
     if (Math.abs(diff) > 1e-9) return diff;
   }
   return 0;
+}
+/**
+ * Default through-member selection at a 2-member butt/cope corner:
+ * - On closed degree-2 loops (e.g. rectangular/square/tilted frames), rank by:
+ *   1. Larger section area.
+ *   2. Longer member (both long rails run through, both short rails butt symmetrically).
+ *   3. Canonical undirected axis direction (square or tilted equal-length frames stay symmetric across opposing sides).
+ *   4. Lowest member index.
+ * - On open chains (e.g. L-corners, open portals), preserve existing area-then-index priority.
+ */
+function defaultTwoMemberThrough(a: number, b: number, places: readonly MemberPlace[], lengths: readonly number[], closedLoop: boolean): number {
+  const areaDiff = places[b].area - places[a].area;
+  if (Math.abs(areaDiff) > 1e-9) return areaDiff > 0 ? b : a;
+  if (closedLoop) {
+    const lenDiff = lengths[b] - lengths[a];
+    if (Math.abs(lenDiff) > 1e-9) return lenDiff > 0 ? b : a;
+    const axisDiff = compareCanonicalAxis(places[a].u, places[b].u);
+    if (axisDiff !== 0) return axisDiff > 0 ? b : a;
+  }
+  return Math.min(a, b);
+}
+/** Returns canonical corner points that belong to a closed cycle of degree-2 (non-pass) corners. */
+function closedLoopCornerPoints(
+  points: readonly Point[],
+  pairs: readonly (readonly [number, number])[],
+  ends: ReadonlyMap<number, readonly JointEnd[]>,
+  passes: ReadonlyMap<number, readonly JointPass[]>,
+): Set<number> {
+  const closed = new Set<number>(), visited = new Set<number>();
+  for (const start of ends.keys()) {
+    if (visited.has(start)) continue;
+    const comp: number[] = [], queue = [start];
+    visited.add(start);
+    let isCycle = true;
+    while (queue.length) {
+      const u = queue.pop()!;
+      comp.push(u);
+      const inc = ends.get(u);
+      if (!inc || inc.length !== 2 || passes.has(u)) { isCycle = false; continue; }
+      for (const e of inc) {
+        const otherIdx = pairs[e.member][1 - e.end];
+        const v = canonicalPoint(points, otherIdx);
+        if (!visited.has(v)) { visited.add(v); queue.push(v); }
+      }
+    }
+    if (isCycle && comp.length >= 3) for (const p of comp) closed.add(p);
+  }
+  return closed;
 }
 /**
  * Default ordered-trim ranking at a multi-member joint:
@@ -873,6 +931,7 @@ function planCorners(spec: CornerSpec, points: readonly Point[], pairs: readonly
   for (const [p, list] of passes) if (list.length > 1) fail('PARAMETER', `[MEMBERS_CLASH] members ${list[0].member} and ${list[1].member} both run through point ${p}`);
   for (const p of spec.at.keys()) if (!ends.has(p)) fail('PARAMETER', `[CORNER_NOT_A_JOINT] point ${p}: no member ends there`);
   const Rmax = Math.max(...places.map((P, k) => reachOf(P, points[pairs[k][0]])));
+  const closedCorners = closedLoopCornerPoints(points, pairs, ends, passes);
   for (const [p, list] of ends) {
     const there = points[p], pass = passes.get(p)?.[0], set = spec.at.get(p), gap = set?.gap ?? spec.gap;
     if (gap > 0 && ((set?.kind === 'none' || set?.kind === 'order') || (!pass && list.length > 2) || (!pass && list.length === 1 && set?.gap !== undefined))) fail('PARAMETER', '[GAP_SIZE] gap requires a two-member mitre or face butt');
@@ -886,7 +945,7 @@ function planCorners(spec: CornerSpec, points: readonly Point[], pairs: readonly
       for (const O of list) {
         const PO = places[O.member], inO = O.end ? PO.u : scale(PO.u, -1);
         if (len(cross(inO, PT.u)) < 1e-9) fail('PARAMETER', `[CORNER_ANGLE] point ${p}: member ${O.member} runs along member ${pass.member}`);
-        teeOrButt(plan, kind === 'cope' || set?.trim === 'envelope', PT, PO, null, inO, there, O, pass.member, p, T0, lengths[pass.member], { s: pass.s }, 0, Rmax, at, fail, set?.notch, lengths[O.member]);
+        teeOrButt(plan, kind === 'cope' || set?.trim === 'envelope', PT, PO, null, inO, there, O, pass.member, p, T0, lengths[pass.member], { s: pass.s }, 0, Rmax, at, fail, set?.notch, lengths[O.member], set?.trim === 'face');
       }
       continue;
     }
@@ -899,14 +958,14 @@ function planCorners(spec: CornerSpec, points: readonly Point[], pairs: readonly
       if (c < -1 + 1e-12) fail('PARAMETER', `[CORNER_ANGLE] point ${p}: members ${A.member} and ${B.member} are in line, no corner to finish`);
       if (c > 1 - 1e-12) fail('PARAMETER', `[CORNER_ANGLE] point ${p}: members ${A.member} and ${B.member} fold back on each other`);
       if (kind === 'mitre') { mitre(plan, A, B, PA, PB, inA, inB, there, p, fail); continue; }
-      const through = set?.through ?? (PA.area > PB.area + 1e-9 ? A.member : PB.area > PA.area + 1e-9 ? B.member : Math.min(A.member, B.member));
+      const through = set?.through ?? defaultTwoMemberThrough(A.member, B.member, places, lengths, closedCorners.has(p));
       if (through !== A.member && through !== B.member) fail('INPUT', `corners at point ${p}: through must be member ${A.member} or ${B.member}`);
       const [T, O] = through === A.member ? [A, B] : [B, A], PT = places[T.member], PO = places[O.member], inT = T === A ? inA : inB, inO = T === A ? inB : inA;
       // T runs on past the point to cover O's section there.
       const runT = Math.max(0, ...boxCorners(PO, there).map(v => dot(sub(v, there), inT)));
       plan.extend[T.member][T.end] = runT;
       plan.report[T.member].push({ end: endName(T.end), point: p, kind: 'through', with: O.member, extended: runT });
-      teeOrButt(plan, kind === 'cope' || set?.trim === 'envelope', PT, PO, inT, inO, there, O, T.member, p, points[pairs[T.member][0]], lengths[T.member], { end: T.end }, runT, Rmax, at, fail, set?.notch, lengths[O.member]);
+      teeOrButt(plan, kind === 'cope' || set?.trim === 'envelope', PT, PO, inT, inO, there, O, T.member, p, points[pairs[T.member][0]], lengths[T.member], { end: T.end }, runT, Rmax, at, fail, set?.notch, lengths[O.member], set?.trim === 'face');
       continue;
     }
     // Three or more: an ordered trim, the first running through.
@@ -1058,7 +1117,7 @@ function mitre(plan: EndsPlan, A: JointEnd, B: JointEnd, PA: MemberPlace, PB: Me
   }
 }
 /** O's end on T at a corner (T running on `on` past it) or a T-joint (T passing through): on T's box face, or to its envelope (a cope). */
-function teeOrButt(plan: EndsPlan, envelope: boolean, PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Point, at: Point, O: JointEnd, T: number, p: number, T0: Point, LT: number, where: { end?: 0 | 1; s?: number }, on: number, Rmax: number, id: string, fail: Tools['fail'], notch?: FrameNotchReport, length = Infinity): void {
+function teeOrButt(plan: EndsPlan, envelope: boolean, PT: MemberPlace, PO: MemberPlace, inT: Point | null, inO: Point, at: Point, O: JointEnd, T: number, p: number, T0: Point, LT: number, where: { end?: 0 | 1; s?: number }, on: number, Rmax: number, id: string, fail: Tools['fail'], notch?: FrameNotchReport, length = Infinity, strictFace = false): void {
   if (notch) {
     planNotch(plan, notch, PT, PO, inO, at, O, T, p, T0, Rmax, id, fail, length); return;
   }
@@ -1070,7 +1129,7 @@ function teeOrButt(plan: EndsPlan, envelope: boolean, PT: MemberPlace, PO: Membe
     plan.report[O.member].push({ end: endName(O.end), point: p, kind: 'cope', with: T });
     return;
   }
-  const b = faceButt(PT, PO, inT, inO, at, `point ${p}: member ${O.member} meets member ${T}`, fail, { point: p, member: O.member, through: T });
+  const b = faceButt(PT, PO, inT, inO, at, `point ${p}: member ${O.member} meets member ${T}`, fail, { point: p, member: O.member, through: T }, strictFace);
   plan.extend[O.member][O.end] = b.runO;
   plan.cuts[O.member].push({ o: b.face, n: scale(b.w, -1), name: `${endName(O.end)}.butt` });
   plan.report[O.member].push({ end: endName(O.end), point: p, kind: 'butt', with: T, angle: b.deg, plane: { origin: b.face, normal: scale(b.w, -1) } });

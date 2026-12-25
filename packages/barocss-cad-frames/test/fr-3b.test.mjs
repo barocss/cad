@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, booleanPolyhedra, booleanAnalytic, brepMassProperties, BrepError, massPropertiesOf, outputOf, checkOutput } from '@barocss/cad';
-import { registerCadFramesOperations } from '../src/index.ts';
+import { evaluateCadPart, booleanPolyhedra, booleanAnalytic, brepMassProperties, BrepError, massPropertiesOf, outputOf, checkOutput, checkBrep, faceGeometry, coTessellateBrepWatertight } from '@barocss/cad';
+import { registerCadFramesOperations, cutList, cutPiece } from '../src/index.ts';
 registerCadFramesOperations();
 
 // FR3b (D126): the planar fallback's typed reason; butts never leave a silent gap (an open side refused); ordered trims at
@@ -39,8 +39,15 @@ test('FR3b a butt never leaves a silent gap: on an angle\'s open side, a round t
   // From −Y it lands on the angle's back (x 0, material 0 to 60): built, A·300 — the heel's line is on the back itself.
   const ok = run(corner(-300, { ...SHARP, width: 20, height: 20, wall: 2 }, ANG)), A20 = 400 - 16 * 16;
   near(volume(ok.outputs[1]), A20 * 300, 1e-12, 'on the back'); assert.equal(ok.outputs[1].member.ends[1].kind, 'butt');
-  // A round-cornered through member: its flat side spans only 28 of the 40 the other member's end covers.
-  refuse([{ id: 'f', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [400, 300, 0]], segments: [[0, 1], [1, 2]], section: ROUND, corners: { at: [{ point: 1, kind: 'butt', through: 0 }] } }], /\[BUTT_ON_OPEN_SIDE\] point 1: member 1 meets member 0: its end spans -20 to 20 .* material only at -14 to 14/);
+  // A round-cornered through member: default planar butt trims to the outer envelope (allowing corner-fillet weld groove),
+  // while explicit `trim: 'face'` or an overhanging incoming member still refuses BUTT_ON_OPEN_SIDE.
+  const rhsButt = run([{ id: 'f', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [400, 300, 0]], segments: [[0, 1], [1, 2]], section: ROUND, corners: { at: [{ point: 1, kind: 'butt', through: 0 }] } }]);
+  near(volume(rhsButt.outputs[0]), A_ROUND * 420, 1e-9, 'RHS default butt through');
+  near(volume(rhsButt.outputs[1]), A_ROUND * 280, 1e-9, 'RHS default butt branch');
+  assert.equal(rhsButt.outputs[1].member.ends[0].kind, 'butt');
+  assert.ok(checkOutput(rhsButt.outputs[0]).valid && checkOutput(rhsButt.outputs[1]).valid);
+  refuse([{ id: 'f', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [400, 300, 0]], segments: [[0, 1], [1, 2]], section: ROUND, corners: { at: [{ point: 1, kind: 'butt', through: 0, trim: 'face' }] } }], /\[BUTT_ON_OPEN_SIDE\] point 1: member 1 meets member 0: its end spans -20 to 20 .* material only at -14 to 14/);
+  refuse([{ id: 'f', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [400, 300, 0]], segments: [[0, 1], [1, 2]], section: ROUND, overrides: [{ member: 1, section: { kind: 'rect-tube', width: 50, height: 50, wall: 3, outerRadius: 6 } }], corners: { at: [{ point: 1, kind: 'butt', through: 0 }] } }], /\[BUTT_ON_OPEN_SIDE\] point 1: member 1 meets member 0: its end spans -25 to 25/);
   // A round tube through: no flat side at all.
   refuse([{ id: 'f', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [400, 300, 0]], segments: [[0, 1], [1, 2]], section: { kind: 'round-tube', diameter: 40, wall: 3 }, corners: { at: [{ point: 1, kind: 'butt', through: 0 }] } }], /BUTT_ON_OPEN_SIDE.*material only at none/);
 });
@@ -130,4 +137,86 @@ test('FR3b refusals by name: MEMBERS_CLASH (crossing inside both lengths, two th
   refuse(f({ points: [[0, 0, 0], [300, 0, 0]], segments: [[0, 1]], trims: [{ member: 0, end: 'end', plane: { origin: [200, 0, 0], normal: [1, 0, 0] }, body: 'x' }] }), /takes a plane or a body \(one of them\)/);
   refuse(f({ points: [[0, 0, 0], [300, 0, 0], [300, 300, 0]], segments: [[0, 1], [1, 2]], corners: { default: 'mitre' }, trims: [{ member: 0, end: 'end', plane: { origin: [200, 0, 0], normal: [1, 0, 0] } }] }), /member 0's end is finished by its joint already/);
   refuse(f({ points: [[0, 0, 0], [300, 0, 0]], segments: [[0, 1]], corners: { weld: true } }), /corners has no weld/);
+});
+
+test('#5422: rounded RHS orthogonal butt succeeds at 0°/90° roll & T-joint, rectangular/square/tilted butt produces 2 symmetric pairs, and I-beam mitre/cope stays watertight native B-Rep', () => {
+  // 1. Standard cold-formed RHS 40×40×3 (R6) 400×300 rectangle with Butt (roll 0° and 90°, gap 0 and 1 mm)
+  const rectPts = [[0, 0, 0], [400, 0, 0], [400, 300, 0], [0, 300, 0]];
+  const rectSegs = [[0, 1], [1, 2], [2, 3], [3, 0]];
+  for (const roll of [0, 90]) {
+    for (const gap of [0, 1]) {
+      const snap = run([{ id: 'f', kind: 'frame', points: rectPts, segments: rectSegs, section: ROUND, roll, corners: { default: 'butt', ...(gap ? { gap } : {}) } }]);
+      assert.equal(snap.outputs.length, 4);
+      const wantShort = 300 - 40 - 2 * gap;
+      const wantLong = 400 + 40;
+      const expectedLengths = [wantLong, wantShort, wantLong, wantShort];
+      snap.outputs.forEach((o, k) => {
+        const chk = checkBrep(o.brep, { strict: true });
+        assert.equal(chk.valid, true, `roll=${roll} gap=${gap} m${k} strict valid: ${chk.issues.join('; ')}`);
+        assert.equal(o.bodyCount, 1);
+        near(volume(o), A_ROUND * expectedLengths[k], 1e-9, `roll=${roll} gap=${gap} m${k} volume`);
+        // Verify signed outward normals on planar butt cut faces point toward the through member (away from the branch)
+        const buttFaces = o.brep.faces.filter(f => /\.butt$/.test(f.name));
+        if (k === 1 || k === 3) {
+          assert.equal(buttFaces.length, 2, `roll=${roll} gap=${gap} m${k} should have 2 butt cut faces`);
+          for (const bf of buttFaces) {
+            const g = faceGeometry(bf);
+            const u = o.member.axis;
+            const outwardSign = bf.name.includes('.start.butt') ? -1 : 1;
+            const signedDot = g.n[0] * (u[0] * outwardSign) + g.n[1] * (u[1] * outwardSign) + g.n[2] * (u[2] * outwardSign);
+            assert.ok(signedDot >= 1 - 1e-6, `signed butt face normal on ${bf.name}: ${signedDot}`);
+          }
+        }
+      });
+      // Cut list must collapse to exactly 2 symmetric rows of quantity 2 each (never 4 asymmetric pinwheel rows)
+      const list = cutList(snap.outputs.map(o => cutPiece(o)), { density: 7.85 });
+      assert.equal(list.rows.length, 2, `roll=${roll} gap=${gap} cut list must have 2 symmetric rows`);
+      const lens = list.rows.map(r => [r.quantity, Math.round(r.longPoint)]).sort((a, b) => b[1] - a[1]);
+      assert.deepEqual(lens, [[2, wantLong], [2, wantShort]]);
+    }
+  }
+
+  // 2. Square 400×400 and tilted off-origin 3D rectangular frame (normal [-0.8, 0, 0.6]) also produce 2 symmetric pairs
+  const sqSnap = run([{ id: 'sq', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [400, 400, 0], [0, 400, 0]], segments: rectSegs, section: SHARP, corners: { default: 'butt' } }]);
+  const sqList = cutList(sqSnap.outputs.map(o => cutPiece(o)), { density: 7.85 });
+  assert.equal(sqList.rows.length, 2, 'square butt frame must have 2 symmetric rows');
+  assert.deepEqual(sqList.rows.map(r => [r.quantity, Math.round(r.longPoint)]).sort((a, b) => b[1] - a[1]), [[2, 440], [2, 360]]);
+
+  // Tilted off-origin 400×300 rectangle on plane with normal [-0.8, 0, 0.6], u1 = [0.6, 0, 0.8], u2 = [0, 1, 0]
+  const O = [15, -25, 40], ex = [0.6, 0, 0.8], ey = [0, 1, 0], nTilt = [-0.8, 0, 0.6];
+  const ptAt = (a, b) => [O[0] + a * ex[0] + b * ey[0], O[1] + a * ex[1] + b * ey[1], O[2] + a * ex[2] + b * ey[2]];
+  const tiltSnap = run([{ id: 't', kind: 'frame', points: [ptAt(0, 0), ptAt(400, 0), ptAt(400, 300), ptAt(0, 300)], segments: rectSegs, section: ROUND, up: nTilt, corners: { default: 'butt' } }]);
+  const tiltList = cutList(tiltSnap.outputs.map(o => cutPiece(o)), { density: 7.85 });
+  assert.equal(tiltList.rows.length, 2, 'tilted 3D rectangle butt must have 2 symmetric rows');
+  assert.deepEqual(tiltList.rows.map(r => [r.quantity, Math.round(r.longPoint)]).sort((a, b) => b[1] - a[1]), [[2, 440], [2, 260]]);
+
+  // 3. RHS T-joint default butt succeeds with exact A_ROUND * (300 - 20)
+  const teeRhs = run([{ id: 'tr', kind: 'frame', points: [[0, 0, 0], [400, 0, 0], [200, 0, 0], [200, 300, 0]], segments: [[0, 1], [2, 3]], section: ROUND, corners: { tee: 'butt' } }]);
+  near(volume(teeRhs.outputs[0]), A_ROUND * 400, 1e-9, 'RHS T-joint through');
+  near(volume(teeRhs.outputs[1]), A_ROUND * 280, 1e-9, 'RHS T-joint branch');
+  assert.equal(checkBrep(teeRhs.outputs[1].brep, { strict: true }).valid, true);
+
+  // 4. I/H-beam 40×40×5×8 (rootRadius: 6) 500×500 L-corner with default 'mitre' and default 'cope' preserves exact watertight B-Rep
+  const IBEAM = { kind: 'i-beam', height: 40, width: 40, web: 5, flange: 8, rootRadius: 6, toeRadius: 0, flangeSlope: 0 };
+  const A_IBEAM = 40 * 8 * 2 + (40 - 16) * 5 + 4 * 36 * (1 - Math.PI / 4);
+  for (const kind of ['mitre', 'cope']) {
+    const ibSnap = run([{ id: 'ib', kind: 'frame', points: [[0, 0, 0], [500, 0, 0], [500, 500, 0]], segments: [[0, 1], [1, 2]], section: IBEAM, corners: { default: kind } }]);
+    assert.equal(ibSnap.outputs.length, 2);
+    for (const o of ibSnap.outputs) {
+      assert.notEqual(o.brep.source.family, 'mesh', `I-beam ${kind} must never downgrade to mesh`);
+      const chk = checkBrep(o.brep, { strict: true });
+      assert.equal(chk.valid, true, `I-beam ${kind} strict valid: ${chk.issues.join('; ')}`);
+      const wt = coTessellateBrepWatertight(o.brep).verification;
+      assert.equal(wt.isWatertight, true, `I-beam ${kind} watertight`);
+      assert.equal(wt.nonManifoldEdgeCount, 0, `I-beam ${kind} manifold`);
+      assert.ok(volume(o) > 0, `I-beam ${kind} positive volume`);
+    }
+    if (kind === 'mitre') {
+      near(volume(ibSnap.outputs[0]), A_IBEAM * 500, 1e-7, 'I-beam mitre m0 volume');
+      near(volume(ibSnap.outputs[1]), A_IBEAM * 500, 1e-7, 'I-beam mitre m1 volume');
+    } else {
+      assert.equal(ibSnap.outputs[1].member.ends[0].kind, 'cope');
+      near(volume(ibSnap.outputs[0]), A_IBEAM * 520, 1e-7, 'I-beam cope through volume');
+    }
+  }
 });

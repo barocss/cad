@@ -120,6 +120,6 @@ test('FR3a refusals by name: CORNER_NOT_A_JOINT, CORNER_ANGLE, MITRE_SECTIONS_DI
   // The through member rolled 30°: the other meets it at an edge of its box.
   refuse({ points: [[0, 0, 0], [300, 0, 0], [300, 300, 0]], segments: [[0, 1], [1, 2]], overrides: [{ member: 0, roll: 30 }], corners: { at: [{ point: 1, kind: 'butt', through: 0 }] } }, /\[BUTT_NOT_ON_A_FACE\] point 1: member 1 meets member 0/);
   refuse({ points: [[0, 0, 0], [300, 0, 0], [300, 300, 0], [0, 300, 0]], segments: [[0, 1], [1, 2], [2, 3]], corners: { at: [{ point: 1, kind: 'butt', through: 2 }] } }, /through must be member 0 or 1/);
-  refuse({ ...L3, corners: { default: 'weld' } }, /corners\.default must be mitre, butt or none/);
+  refuse({ ...L3, corners: { default: 'weld' } }, /corners\.default must be mitre, butt, cope or none/);
   refuse({ ...L3, corners: { at: [{ point: 1, kind: 'mitre', through: 0 }] } }, /through belongs to a butt/);
 });

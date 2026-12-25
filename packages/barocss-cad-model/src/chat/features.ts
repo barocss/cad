@@ -414,7 +414,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
         return x.kind === 'v' && Object.keys(x).every(k => FRAME_CORNER_V_KEYS.includes(k)) && length(x.depth, true) && length(x.angle, true) && resolved(x.angle) < 180;
       };
       if (!isObj(v) || Object.keys(v).some(k => !FRAME_CORNER_TOP_KEYS.includes(k))) return 'corners has default, multi, tee, gap and at only';
-      if (v.default !== undefined && !FRAME_CORNER_DEFAULT_KINDS.includes(String(v.default))) return 'corners.default: mitre, butt or none';
+      if (v.default !== undefined && !FRAME_CORNER_DEFAULT_KINDS.includes(String(v.default))) return 'corners.default: mitre, butt, cope or none';
       if (v.multi !== undefined && !FRAME_CORNER_MULTI_KINDS.includes(String(v.multi))) return 'corners.multi: order or none';
       if (v.tee !== undefined && !FRAME_CORNER_TEE_KINDS.includes(String(v.tee))) return 'corners.tee: butt, cope or none';
       if (v.gap !== undefined && !length(v.gap)) return 'corners.gap: a nonnegative finite length or parameter';

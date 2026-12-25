@@ -4,7 +4,7 @@
   "decisions": [
     "D126"
   ],
-  "about": "FR3b: a tube butted on a round-cornered tube's face is refused by name: its end spans 40, the face's flat only 28 (a gap at the rounds; trim it to the envelope instead).",
+  "about": "FR3b: a tube butted on a round-cornered tube's strict flat face (trim: 'face') is refused by name: its end spans 40, the face's flat only 28 (a gap at the rounds; use default envelope butt or cope instead).",
   "input": {
     "partDocument": {
       "format": "barocss-cad-part",
@@ -54,7 +54,8 @@
               {
                 "point": 1,
                 "kind": "butt",
-                "through": 0
+                "through": 0,
+                "trim": "face"
               }
             ]
           }

@@ -90,6 +90,7 @@ export const EYE_BOLT_STYLE_OPTIONS = [
 export const FRAME_CORNERS_OPTIONS = [
   { value: 'mitre', label: 'Mitre' },
   { value: 'butt', label: 'Butt' },
+  { value: 'cope', label: 'Cope' },
   { value: 'none', label: 'None' },
 ] as const;
 export const FRAME_BASE_PLATE_BOLT_OPTIONS = [

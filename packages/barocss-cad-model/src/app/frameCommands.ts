@@ -182,7 +182,7 @@ function pointIndex(points: P3[], p: readonly number[]): number {
 const SKELETONS = [{ value: 'table', label: 'Table (top and legs)' }, { value: 'box', label: 'Box (12 edges)' }, { value: 'rectangle', label: 'Rectangle' }, { value: 'edges', label: 'Picked edges' }, { value: 'l', label: 'L (two members)' }, { value: 'tee', label: 'T (through and branch)' }];
 const preset = (v: Values) => v.skeleton !== 'edges';
 /** How the corners of two members are finished (FR3a): mitred, butted (the larger section runs through), or left square. */
-const CORNERS = [{ value: 'mitre', label: 'Mitre' }, { value: 'butt', label: 'Butt' }, { value: 'none', label: 'None (overlap)' }];
+const CORNERS = [{ value: 'mitre', label: 'Mitre' }, { value: 'butt', label: 'Butt' }, { value: 'cope', label: 'Cope' }, { value: 'none', label: 'None (overlap)' }];
 
 /**
  * A frame (FR2, D124): one member along each segment of a skeleton — a preset (a table, a box, a rectangle) sized by
@@ -246,7 +246,7 @@ export const frameCommand: Command = {
     if (!sk) throw refusal('FRAME_SKELETON_PICK', 'Pick straight edges (of a layout box or sketch) for the skeleton, or choose a preset.');
     if (preset(v) && !(Number(v.W) > 0 && Number(v.D) > 0 && (!['table', 'box'].includes(String(v.skeleton)) || Number(v.H) > 0))) throw refusal('FRAME_VALUE', 'Give the skeleton a width, a depth and a height above 0.');
     const roll = Number(v.roll) || 0, anchor = String(v.anchor) as FrameAnchor, estimates = estimatesOf(v);
-    const corners = (['mitre', 'butt', 'none'].includes(String(v.corners)) ? v.corners : 'mitre') as 'mitre' | 'butt' | 'none';
+    const corners = (['mitre', 'butt', 'cope', 'none'].includes(String(v.corners)) ? v.corners : 'mitre') as 'mitre' | 'butt' | 'cope' | 'none';
     const multi = v.multi === 'none' ? 'none' : 'order', tee = (['butt', 'cope', 'none'].includes(String(v.tee)) ? v.tee : 'butt') as 'butt' | 'cope' | 'none';
     if (v.skeleton === 'tee' && Number(v.branchOffset)) {
       sk.points[2][2] += Number(v.branchOffset); sk.points[3][2] += Number(v.branchOffset);

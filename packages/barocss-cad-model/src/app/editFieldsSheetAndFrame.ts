@@ -63,7 +63,7 @@ export function editFieldsSheetAndFrame(
       out.push({
         kind: 'choice', key: 'corners', label: 'Corners', options: FRAME_CORNERS_OPTIONS,
         get: n => { const c = self<F>(n).corners; return c ? c.default ?? 'mitre' : 'none'; },
-        set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, default: v as 'mitre' | 'butt' | 'none' } }); },
+        set: (n, v) => { const f = self<F>(n); return replace(n, i, { ...f, corners: { ...f.corners, default: v as 'mitre' | 'butt' | 'cope' | 'none' } }); },
       });
       out.push({
         kind: 'choice', key: 'multi', label: 'Three or more members', options: FRAME_MULTI_OPTIONS,
