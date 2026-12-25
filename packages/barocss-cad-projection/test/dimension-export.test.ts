@@ -71,3 +71,24 @@ test('renderDimensionsPdfOps emits valid vector line and escaped text operators'
   assert.ok(pdf.includes('(\u00d86.0 \\(THRU\\)) Tj'));
   assert.throws(() => renderDimensionsPdfOps(SAMPLE_DIMS, { strokeWidth: -1 }));
 });
+
+test('#5399 renderDimensionsDxf and renderDimensionsPdfOps reject non-finite placement coordinates', () => {
+  const baseLinear = SAMPLE_DIMS[0];
+  const baseCallout = SAMPLE_DIMS[2];
+
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    const badVariants: readonly AutoDimensionPlacement[] = [
+      { ...baseLinear, startCoord: bad },
+      { ...baseLinear, endCoord: bad },
+      { ...baseLinear, textX: bad },
+      { ...baseLinear, textY: bad },
+      { ...baseCallout, textX: bad },
+      { ...baseCallout, textY: bad },
+      { ...baseCallout, startCoord: bad },
+    ];
+    for (const dim of badVariants) {
+      assert.throws(() => renderDimensionsDxf([dim]), RangeError);
+      assert.throws(() => renderDimensionsPdfOps([dim]), RangeError);
+    }
+  }
+});

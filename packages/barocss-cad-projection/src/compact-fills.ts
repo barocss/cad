@@ -10,6 +10,17 @@ import type { ProjectedXY } from '@barocss/cad';
  * while eliminating shared interior mesh edges.
  */
 export function compactFillPolygons(polygons: readonly (readonly ProjectedXY[])[]): ProjectedXY[][] {
+  for (let pi = 0; pi < polygons.length; pi++) {
+    const poly = polygons[pi];
+    for (let vi = 0; vi < poly.length; vi++) {
+      const p = poly[vi];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+        throw new RangeError(
+          `compactFillPolygons: polygon #${pi} vertex #${vi} has non-finite coordinate (${String(p[0])}, ${String(p[1])})`,
+        );
+      }
+    }
+  }
   if (polygons.length <= 1) return polygons.map(p => p.slice());
 
   const pointKey = (p: ProjectedXY) => `${Object.is(p[0], -0) ? 0 : p[0]},${Object.is(p[1], -0) ? 0 : p[1]}`;
@@ -119,6 +130,12 @@ function simplifyExactCollinear(loop: ProjectedXY[]): ProjectedXY[] {
 
 /** Compactly format a coordinate rounded to `decimals` fractional digits without trailing zeros. */
 export function compactCoord(value: number, decimals: number): string {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`compactCoord value must be finite (received ${String(value)})`);
+  }
+  if (!Number.isFinite(decimals) || !Number.isInteger(decimals) || decimals < 0 || decimals > 20) {
+    throw new RangeError(`compactCoord decimals must be an integer in [0, 20] (received ${String(decimals)})`);
+  }
   const rounded = Object.is(value, -0) ? 0 : Number(value.toFixed(decimals));
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }

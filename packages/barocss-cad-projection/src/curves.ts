@@ -7,6 +7,10 @@ export function validateCurve(c: ProjectedCurve): void {
 }
 /** Evaluate a 2D projected elliptical/circular arc at parameter `t`. */
 export function arcPointAt(c: Extract<ProjectedCurve, { kind: 'arc' }>, t: number): [number, number] {
+  validateCurve(c);
+  if (!Number.isFinite(t)) {
+    throw new RangeError(`Arc parameter t must be finite (received ${String(t)})`);
+  }
   return [
     c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t),
     c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t),

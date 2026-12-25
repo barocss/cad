@@ -1,4 +1,7 @@
-import type { AutoDimensionPlacement } from './auto-dimensioning.js';
+import {
+  assertFiniteDimensionPlacement,
+  type AutoDimensionPlacement,
+} from './auto-dimensioning.js';
 
 export interface DimensionExportOptions {
   /** DXF layer name (default: `DIMENSIONS`). */
@@ -63,6 +66,7 @@ export function renderDimensionsDxf(
 
   const out: string[] = [];
   for (const d of dimensions) {
+    assertFiniteDimensionPlacement(d);
     if (d.kind === 'callout') {
       out.push(...dxfText(layer, d.textX, d.textY, textHeight, d.label));
     } else if (d.axis === 'x') {
@@ -98,6 +102,7 @@ export function renderDimensionsPdfOps(
 
   const ops: string[] = ['q', `${strokeWidth.toFixed(3)} w`, '0 0 0 RG', '0 0 0 rg'];
   for (const d of dimensions) {
+    assertFiniteDimensionPlacement(d);
     const label = escapePdfText(d.label);
     if (d.kind === 'callout') {
       ops.push(

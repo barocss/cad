@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 import { evaluateCadPart, transformBrep } from '@barocss/cad';
 import { projectBreps, projectFourViews, projectGeometry, renderSvg, renderPng, encodePng, curveSvg, type ProjectionDocument, type ProjectionCamera, type ProjectedCurve } from '../src/index.js';
+import { arcPointAt } from '../src/curves.js';
 const breps = () => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
   { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
   { id: 'p', kind: 'extrude', sketch: 's', height: 8 },
@@ -205,4 +206,26 @@ test('renderSvg semanticMetadata emits data-item, data-face, data-edge-kind, and
   assert.match(enriched, /data-visible="false"/);
   assert.match(enriched, new RegExp(`<path data-item="bracket/left" data-face="${topFace.id}" fill="#d0e2ff"`));
   assert.match(enriched, /data-face="[^"]+"/);
+});
+
+test('#5401 arcPointAt validates curve geometry and rejects non-finite parameter t', () => {
+  const arc: Extract<ProjectedCurve, { kind: 'arc' }> = {
+    kind: 'arc',
+    center: [0, 0],
+    u: [10, 0],
+    v: [0, 10],
+    t0: 0,
+    t1: Math.PI,
+  };
+  const [x0, y0] = arcPointAt(arc, 0);
+  assert.ok(Math.abs(x0 - 10) < 1e-12 && Math.abs(y0) < 1e-12);
+  const [xHalf, yHalf] = arcPointAt(arc, Math.PI / 2);
+  assert.ok(Math.abs(xHalf) < 1e-12 && Math.abs(yHalf - 10) < 1e-12);
+
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => arcPointAt(arc, bad), RangeError);
+    assert.throws(() => arcPointAt({ ...arc, center: [bad, 0] }, 0), /finite/);
+    assert.throws(() => arcPointAt({ ...arc, u: [10, bad] }, 0), /finite/);
+    assert.throws(() => arcPointAt({ ...arc, t1: bad }, 0), /finite/);
+  }
 });

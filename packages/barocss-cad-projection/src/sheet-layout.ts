@@ -76,12 +76,18 @@ export interface DrawingTitleBlockCustomField {
 
 /** Convert canonical kernel length (mm) to presentation-layer display unit (`mm` or `in`). */
 export function convertLengthFromMm(mm: number, unit: DrawingDisplayUnit): number {
+  if (!Number.isFinite(mm)) {
+    throw new RangeError(`mm must be a finite number (received ${String(mm)})`);
+  }
   return unit === 'in' ? mm / MM_PER_INCH : mm;
 }
 
 /** Format canonical kernel length (mm) into clean presentation-layer dimension text (`mm` or `in`). */
 export function formatDisplayLength(mm: number, unit: DrawingDisplayUnit, decimals?: number): string {
   const value = convertLengthFromMm(mm, unit);
+  if (decimals !== undefined && (!Number.isFinite(decimals) || !Number.isInteger(decimals) || decimals < 0 || decimals > 20)) {
+    throw new RangeError(`decimals must be an integer in [0, 20] (received ${String(decimals)})`);
+  }
   const precision = decimals ?? (unit === 'in' ? 3 : 2);
   const clean = Math.abs(value) < 1e-9 ? 0 : value;
   const formatted = clean.toFixed(precision).replace(/\.?0+$/, '');
@@ -117,9 +123,12 @@ export function formatFractionalInches(
   mm: number,
   denominator: FractionalInchDenominator = DEFAULT_FRACTIONAL_INCH_DENOMINATOR,
 ): string {
+  if (!Number.isFinite(mm)) {
+    throw new RangeError(`mm must be a finite number (received ${String(mm)})`);
+  }
   const denom = resolveFractionalInchDenominator(denominator);
   const inches = mm / MM_PER_INCH;
-  if (!Number.isFinite(inches) || Math.abs(inches) < 1e-9) return '0"';
+  if (Math.abs(inches) < 1e-9) return '0"';
   const sign = inches < 0 ? '-' : '';
   const totalTicks = Math.round(Math.abs(inches) * denom);
   if (totalTicks === 0) return '0"';
@@ -151,6 +160,9 @@ export function formatDimensionLength(
 
 /** Format canonical mass (grams) for title blocks & reports (`g` in metric, `lb` in imperial). */
 export function formatDisplayMass(massGrams: number, unit: DrawingDisplayUnit): string {
+  if (!Number.isFinite(massGrams)) {
+    throw new RangeError(`massGrams must be a finite number (received ${String(massGrams)})`);
+  }
   if (unit === 'in') {
     return `${(massGrams / GRAMS_PER_POUND).toFixed(3)} lb`;
   }
@@ -433,7 +445,18 @@ export interface ResolvedLinearDimension {
  * Returns `null` for `'diameter'`/`'radius'` or degenerate inputs.
  */
 export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLinearDimension | null {
+  const isFiniteXY = (p: readonly [number, number]): boolean =>
+    Number.isFinite(p[0]) && Number.isFinite(p[1]);
+
   if (dim.kind === 'linear') {
+    if (
+      !isFiniteXY(dim.p1)
+      || !isFiniteXY(dim.p2)
+      || (dim.offset !== undefined && !Number.isFinite(dim.offset))
+      || (dim.textHeightMm !== undefined && !Number.isFinite(dim.textHeightMm))
+    ) {
+      return null;
+    }
     const axis = dim.axis ?? 'aligned';
     const measuredModel =
       axis === 'horizontal'
@@ -441,6 +464,7 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
         : axis === 'vertical'
           ? Math.abs(dim.p2[1] - dim.p1[1])
           : Math.hypot(dim.p2[0] - dim.p1[0], dim.p2[1] - dim.p1[1]);
+    if (!Number.isFinite(measuredModel)) return null;
     return {
       p1: dim.p1,
       p2: dim.p2,
@@ -453,13 +477,23 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
   }
 
   if (dim.kind === 'point-to-line') {
+    if (
+      !isFiniteXY(dim.point)
+      || !isFiniteXY(dim.lineStart)
+      || !isFiniteXY(dim.lineEnd)
+      || (dim.offset !== undefined && !Number.isFinite(dim.offset))
+      || (dim.textHeightMm !== undefined && !Number.isFinite(dim.textHeightMm))
+    ) {
+      return null;
+    }
     const ldx = dim.lineEnd[0] - dim.lineStart[0];
     const ldy = dim.lineEnd[1] - dim.lineStart[1];
     const lenSq = ldx * ldx + ldy * ldy;
-    if (!(lenSq > 1e-12)) return null;
+    if (!Number.isFinite(lenSq) || !(lenSq > 1e-12)) return null;
     const t = ((dim.point[0] - dim.lineStart[0]) * ldx + (dim.point[1] - dim.lineStart[1]) * ldy) / lenSq;
     const foot: readonly [number, number] = [dim.lineStart[0] + t * ldx, dim.lineStart[1] + t * ldy];
     const measuredModel = Math.hypot(dim.point[0] - foot[0], dim.point[1] - foot[1]);
+    if (!Number.isFinite(t) || !isFiniteXY(foot) || !Number.isFinite(measuredModel)) return null;
     const referenceExtension: readonly [readonly [number, number], readonly [number, number]] | undefined =
       t < -1e-6 ? [dim.lineStart, foot] : t > 1 + 1e-6 ? [dim.lineEnd, foot] : undefined;
     return {
@@ -475,6 +509,16 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
   }
 
   if (dim.kind === 'circle-to-circle') {
+    if (
+      !isFiniteXY(dim.c1)
+      || !isFiniteXY(dim.c2)
+      || (dim.r1 !== undefined && !Number.isFinite(dim.r1))
+      || (dim.r2 !== undefined && !Number.isFinite(dim.r2))
+      || (dim.offset !== undefined && !Number.isFinite(dim.offset))
+      || (dim.textHeightMm !== undefined && !Number.isFinite(dim.textHeightMm))
+    ) {
+      return null;
+    }
     const axis = dim.axis ?? 'aligned';
     const mode = dim.mode ?? 'center';
     const r1 = Math.max(0, dim.r1 ?? 0);
@@ -513,6 +557,7 @@ export function resolveLinearDrawingDimension(dim: DrawingDimension): ResolvedLi
         : mode === 'max' && axis === 'aligned'
           ? centerDist + r1 + r2
           : rawDist;
+    if (!isFiniteXY(p1) || !isFiniteXY(p2) || !Number.isFinite(measuredModel)) return null;
 
     return {
       p1,
@@ -1844,6 +1889,15 @@ export function transformViewPoint(
   view: SheetViewPlacement,
   p: readonly [number, number],
 ): [number, number] {
+  if (
+    !Number.isFinite(view.originX)
+    || !Number.isFinite(view.originY)
+    || !Number.isFinite(view.scale)
+    || !Number.isFinite(p[0])
+    || !Number.isFinite(p[1])
+  ) {
+    throw new RangeError('transformViewPoint requires finite view origin, scale, and point coordinates');
+  }
   return [view.originX + p[0] * view.scale, view.originY + p[1] * view.scale];
 }
 

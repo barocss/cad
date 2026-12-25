@@ -75,6 +75,17 @@ function assertFinite(n: number, label: string): void {
   }
 }
 
+export function assertFiniteDimensionPlacement(d: AutoDimensionPlacement): void {
+  assertFinite(d.textX, `dimension(${d.id}).textX`);
+  assertFinite(d.textY, `dimension(${d.id}).textY`);
+  if (d.kind !== 'callout' || d.startCoord !== undefined) {
+    assertFinite(d.startCoord, `dimension(${d.id}).startCoord`);
+  }
+  if (d.kind !== 'callout' || d.endCoord !== undefined) {
+    assertFinite(d.endCoord, `dimension(${d.id}).endCoord`);
+  }
+}
+
 function fmtDim(value: number): string {
   const abs = Math.abs(value);
   return Number.isInteger(Math.round(abs * 100) / 100)
@@ -101,8 +112,16 @@ export function solveZeroOverlapDimensions(
   const baseOffsetMM = options.baseOffsetMM ?? 12;
   const laneStepMM = options.laneStepMM ?? 8;
   const minLabelGapMM = options.minLabelGapMM ?? 6;
-  if (!(baseOffsetMM > 0) || !(laneStepMM > 0) || !(minLabelGapMM >= 0)) {
-    throw new RangeError('dimension spacing parameters must be valid positive numbers');
+  if (
+    !Number.isFinite(baseOffsetMM) || !(baseOffsetMM > 0)
+    || !Number.isFinite(laneStepMM) || !(laneStepMM > 0)
+    || !Number.isFinite(minLabelGapMM) || !(minLabelGapMM >= 0)
+  ) {
+    throw new RangeError('dimension spacing parameters must be valid finite positive numbers');
+  }
+
+  for (const d of datums) {
+    assertFinite(d.coordinate, `datum(${d.id}).coordinate`);
   }
 
   const datumX = datums.find(d => d.axis === 'x') ?? {
@@ -128,6 +147,15 @@ export function solveZeroOverlapDimensions(
   for (const f of features) {
     assertFinite(f.centerX, `feature(${f.id}).centerX`);
     assertFinite(f.centerY, `feature(${f.id}).centerY`);
+    if (f.diameter !== undefined) {
+      assertFinite(f.diameter, `feature(${f.id}).diameter`);
+    }
+    if (f.width !== undefined) {
+      assertFinite(f.width, `feature(${f.id}).width`);
+    }
+    if (f.height !== undefined) {
+      assertFinite(f.height, `feature(${f.id}).height`);
+    }
 
     const dx = Math.abs(f.centerX - datumX.coordinate);
     if (dx > EPS) {
@@ -275,6 +303,9 @@ export function checkDimensionCompleteness(
   dimensions: readonly AutoDimensionPlacement[],
   minLabelGapMM = 6,
 ): readonly DimensionCompletenessDiagnostic[] {
+  if (!Number.isFinite(minLabelGapMM) || minLabelGapMM < 0) {
+    throw new RangeError('minLabelGapMM must be a finite non-negative number');
+  }
   const diagnostics: DimensionCompletenessDiagnostic[] = [];
   const datumX = datums.find(d => d.axis === 'x');
   const datumY = datums.find(d => d.axis === 'y');
@@ -309,16 +340,30 @@ export function checkDimensionCompleteness(
     byLane.set(key, list);
   }
   for (const laneDims of byLane.values()) {
+    if (laneDims.length === 1) {
+      const only = laneDims[0];
+      if (!Number.isFinite(only.textX) || !Number.isFinite(only.textY)) {
+        diagnostics.push({
+          code: 'DIM_OVERLAP',
+          severity: 'error',
+          message: `Dimension label ${only.id} has non-finite coordinates`,
+          dimensionIds: [only.id],
+        });
+      }
+      continue;
+    }
     for (let i = 0; i < laneDims.length; i++) {
       for (let j = i + 1; j < laneDims.length; j++) {
         const a = laneDims[i];
         const b = laneDims[j];
         const dist = Math.hypot(a.textX - b.textX, a.textY - b.textY);
-        if (dist < minLabelGapMM) {
+        if (!Number.isFinite(dist) || dist < minLabelGapMM) {
           diagnostics.push({
             code: 'DIM_OVERLAP',
             severity: 'error',
-            message: `Dimension labels ${a.id} and ${b.id} overlap (${dist.toFixed(2)} mm < ${minLabelGapMM} mm)`,
+            message: Number.isFinite(dist)
+              ? `Dimension labels ${a.id} and ${b.id} overlap (${dist.toFixed(2)} mm < ${minLabelGapMM} mm)`
+              : `Dimension labels ${a.id} and ${b.id} have non-finite coordinates`,
             dimensionIds: [a.id, b.id],
           });
         }
@@ -372,6 +417,7 @@ export function checkDimensionCompleteness(
 export function renderDimensionsSvg(dimensions: readonly AutoDimensionPlacement[]): string {
   const parts: string[] = ['<g class="auto-dimensions" font-family="sans-serif" font-size="3.5">'];
   for (const d of dimensions) {
+    assertFiniteDimensionPlacement(d);
     if (d.kind === 'callout') {
       parts.push(
         `  <text x="${d.textX.toFixed(2)}" y="${d.textY.toFixed(2)}" data-dim-id="${d.id}">${d.label}</text>`,
