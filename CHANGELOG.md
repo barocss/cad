@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.101] - 2026-12-25
+
+### Performance
+- **SubD→B-Rep Multi-Seam Chamfer Speedup (#5453, refs #5438)**: Optimized `rolling-ball-loft.ts` and guarded `CORNER_NUDGES` in `analytic-surface.ts`, delivering a 2.45× performance speedup alongside full multi-seam chamfer support on SubD-converted B-Rep solids.
+
+### Fixed
+- **Mesh-to-CAD Section/Decimate Binding, PDF 1.4 Hangul/CJK CID Encoding & SubD Multi-Patch Chamfer (#5453, refs #5444, #5436, #5438)**: Added `sliceTargetBody` and `BAD_REFERENCE` guards for `fit-mesh-section`, `decimate`, and `convert-mesh-to-cad`; implemented PDF 1.4 Type0/CIDFontType0 Hangul/CJK encoding (`/F3`/`/F4`, `UniKS-UTF16-H`) with `substitutedChars` reporting; and enabled multi-seam chamfering on SubD→B-Rep patches.
+- **Equal-Radius Steinmetz Saddle Constant-Radius Fillet & 3D Spline Loft/Sweep (#5447, refs #5441, #5423)**: Fixed constant-radius (`R1`/`R2`) filleting across all 4 equatorial arcs of equal-radius Ø24 ±30° Steinmetz saddles while removing internal `R10.3b` strings; enforced evaluated curve monotonicity for 3D spline guide lofts, C1 knot-width matching, and quadratic→cubic elevation for non-planar `sectionLaw` sweeps.
+- **2.5D CAM Depth & Tool Bounds, URDF Topology/XML & LDraw MPD DAG Guards (#5443, refs #5434, #5435, #5439)**: Enforced 2.5D CAM inverted cut-depth safety guards (`bottomZ < topZ`) and `[CAM_INVALID_TOOL]` bounds validation in `camPackage`/`camPreview`; rejected URDF kinematic cycles, zero-axes, and negative masses with proper XML escaping; and added a memoized `O(V+E)` LDraw MPD DAG DoS/OOM guard (`< 1 ms` rejection).
+
 ## [0.5.100] - 2026-12-25
 
 ### Added
