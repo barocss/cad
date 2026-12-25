@@ -32,9 +32,17 @@ export interface PocketPass {
   readonly note?: string;
 }
 export interface DrillPoint { readonly kind: 'drill'; readonly feature: string; readonly setup: string; readonly at: readonly number[]; readonly axis: readonly number[]; readonly depth: number; readonly diameter: number }
+export interface CamPreviewOptions {
+  readonly toolDiameter?: number;
+  /** Optional dedicated drill tool diameter (mm) for hole operations; defaults to `toolDiameter`. */
+  readonly drillToolDiameter?: number;
+  /** Optional per-feature tool diameter overrides (mm), keyed by feature id. */
+  readonly operationTools?: Readonly<Record<string, number>>;
+}
 export interface CamPreview {
   readonly banner: string; readonly notForProduction: true;
   readonly tool: { readonly diameter: number; readonly basis: 'given' | 'estimate' };
+  readonly drillTool?: { readonly diameter: number; readonly basis: 'given' };
   readonly stepover: number; readonly stepdown: number; readonly basis: string;
   readonly operations: readonly (PocketPass | DrillPoint)[];
   /** Features not previewed, and why. */
@@ -94,21 +102,56 @@ export function inset(poly: readonly P2[], d: number): P2[] | null {
 }
 
 /** The preview: pockets' loops and holes' drill points for the part's features; `tool` the diameter (default an estimate). */
-export function camPreview(doc: StudioDoc, all: readonly BodyResult[], o: { toolDiameter?: number } = {}): CamPreview {
+export function camPreview(doc: StudioDoc, all: readonly BodyResult[], o: CamPreviewOptions = {}): CamPreview {
   const bodies = madeBodies(doc.nodes, all); // (O160: a bought element is not machined.)
   if (o.toolDiameter !== undefined && (!Number.isFinite(o.toolDiameter) || !(o.toolDiameter > 0))) {
     throw new RangeError(`[CAM_INVALID_TOOL] toolDiameter must be a finite positive number (got ${String(o.toolDiameter)})`);
   }
-  const D = o.toolDiameter !== undefined ? o.toolDiameter : TOOL_ESTIMATE_MM, R = D / 2, so = STEPOVER_SHARE * D, sd = STEPDOWN_SHARE * D;
+  if (o.drillToolDiameter !== undefined && (!Number.isFinite(o.drillToolDiameter) || !(o.drillToolDiameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] drillToolDiameter must be a finite positive number (got ${String(o.drillToolDiameter)})`);
+  }
+  if (o.operationTools !== undefined) {
+    for (const [featId, diam] of Object.entries(o.operationTools)) {
+      if (!Number.isFinite(diam) || !(diam > 0)) {
+        throw new RangeError(`[CAM_INVALID_TOOL] operationTools["${featId}"] must be a finite positive number (got ${String(diam)})`);
+      }
+    }
+  }
+  const D = o.toolDiameter !== undefined ? o.toolDiameter : TOOL_ESTIMATE_MM, so = STEPOVER_SHARE * D, sd = STEPDOWN_SHARE * D;
+  const drillD = o.drillToolDiameter !== undefined ? o.drillToolDiameter : D;
   const holes = holesOf(bodies), features = featuresOf(doc, bodies, holes), ops: (PocketPass | DrillPoint)[] = [], skipped: { feature: string; why: string }[] = [];
   for (const f of features) {
-    if (f.kind === 'pocket') { const p = pocketPass(f, bodies, R, so, sd); if (p) ops.push(p); else skipped.push({ feature: f.id, why: 'its floor\'s outline could not be read' }); }
-    // (O161, F3: a plunge of the tool makes a hole of the tool's diameter, so a wider one is milled as a circular pocket.)
-    else if (f.kind === 'hole') for (const dp of drillPoints(f, holes)) ops.push(dp.diameter > D + 1e-9 ? boreAsPocket(dp, R, so, sd) : dp);
+    const opOverride = o.operationTools?.[f.id];
+    if (f.kind === 'pocket') {
+      const pD = opOverride ?? D, pR = pD / 2, pSo = STEPOVER_SHARE * pD, pSd = STEPDOWN_SHARE * pD;
+      const p = pocketPass(f, bodies, pR, pSo, pSd);
+      if (p) ops.push(p); else skipped.push({ feature: f.id, why: 'its floor\'s outline could not be read' });
+    }
+    // (O161, F3, #5456: a plunge of the drill tool makes a hole of the drill tool's diameter; a wider hole is milled as a circular pocket.)
+    else if (f.kind === 'hole') {
+      const hD = opOverride ?? drillD;
+      for (const dp of drillPoints(f, holes)) {
+        if (dp.diameter > hD + 1e-9) {
+          const millD = opOverride !== undefined ? opOverride : (dp.diameter > D + 1e-9 ? D : hD);
+          ops.push(boreAsPocket(dp, millD / 2, STEPOVER_SHARE * millD, STEPDOWN_SHARE * millD));
+        } else {
+          ops.push(dp);
+        }
+      }
+    }
     else if (f.kind === 'slot' || f.kind === 'step') skipped.push({ feature: f.id, why: `a ${f.kind} is open on a side: not previewed` });
   }
-  return { banner: NOT_FOR_PRODUCTION, notForProduction: true, tool: { diameter: D, basis: o.toolDiameter !== undefined ? 'given' : 'estimate' }, stepover: r6(so), stepdown: r6(sd),
-    basis: `the stepover ${STEPOVER_SHARE * 100} % and the step-down ${STEPDOWN_SHARE * 100} % of the tool's diameter: estimates`, operations: ops, skipped };
+  return {
+    banner: NOT_FOR_PRODUCTION,
+    notForProduction: true,
+    tool: { diameter: D, basis: o.toolDiameter !== undefined ? 'given' : 'estimate' },
+    ...(o.drillToolDiameter !== undefined ? { drillTool: { diameter: o.drillToolDiameter, basis: 'given' as const } } : {}),
+    stepover: r6(so),
+    stepdown: r6(sd),
+    basis: `the stepover ${STEPOVER_SHARE * 100} % and the step-down ${STEPDOWN_SHARE * 100} % of the tool's diameter: estimates`,
+    operations: ops,
+    skipped,
+  };
 }
 function pocketPass(f: Feature, bodies: readonly BodyResult[], R: number, so: number, sd: number): PocketPass | null {
   const b = bodies.find(x => x.key === f.body); if (!b) return null;

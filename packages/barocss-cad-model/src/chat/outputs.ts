@@ -88,7 +88,11 @@ export async function runOutputTool(doc: StudioDoc, _bodies: readonly BodyResult
     if (!result?.ok || !result.bodies.length) return { error: '[OUTPUT_EVALUATION] The selected part has no successfully evaluated bodies.' };
     const context = { revision, part: id, provenance: resolved.provenance };
     if (name === 'output_cam_package') {
-      const pack = camPackage(resolved.doc, result.bodies, args.toolDiameter === undefined ? {} : { toolDiameter: args.toolDiameter as number });
+      const pack = camPackage(resolved.doc, result.bodies, {
+        ...(args.toolDiameter !== undefined ? { toolDiameter: args.toolDiameter as number } : {}),
+        ...(args.drillToolDiameter !== undefined ? { drillToolDiameter: args.drillToolDiameter as number } : {}),
+        ...(args.operationTools !== undefined ? { operationTools: args.operationTools as Record<string, number> } : {}),
+      });
       if ('refused' in pack.stock) return { error: `[${pack.stock.refused.code}] ${pack.stock.refused.message}` };
       return { content: { ...context, package: pack, files: [file('cam-package.json', 'application/json', json({ ...pack, ...context }))] }, summary: 'CAM preview package: NOT FOR PRODUCTION' };
     }

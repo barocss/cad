@@ -493,8 +493,9 @@ export interface AssemblyInterferencePairDetail {
   /** How the pair meets (#29179). */
   readonly classification: AssemblyInterferenceClass;
   /**
-   * Mean overlap depth (mm): 2·V/A of the overlap solid (V its volume, A its surface area) — a thin shell of thickness
-   * t over area S has V ≈ S·t and A ≈ 2·S. 0 without an overlap volume (#29179).
+   * Geometric penetration depth (mm) of the overlap solid: minimum separating directional span across
+   * separating face/axis/edge normals, or exact radial thickness (`rOuter - rInner`) for coaxial annular
+   * press-fit shells. 0 without an overlap volume (#29179, #5464).
    */
   readonly interferenceDepthMm: number;
   /** The intended kind, for an `'intentional'` pair or a declared one past its allowance. */

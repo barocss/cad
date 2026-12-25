@@ -6,11 +6,16 @@ import assert from 'node:assert/strict';
 import {
   BrepError,
   brepMassProperties,
+  brepSurfaceArea,
   buildBrep,
+  buildSketch3DArcCurve,
   checkBrep,
+  evaluateSurface,
+  extrudeSurfaceSheet,
   lineCurve,
   mergeBreps,
   revolveSurfaceSheet,
+  ruledSurface,
 } from '../dist/index.js';
 import { thickenSheetBrep } from '../dist/brep/thicken-solid.js';
 
@@ -224,4 +229,50 @@ test('#3685-3: sharp 90-deg L-sheet crease & 3-face box corner preserve exact pe
   assert.equal(checkBrep(cylThick, { strict: true }).valid, true);
   const maxR = Math.max(...cylThick.vertices.map((v) => Math.hypot(v.point[0], v.point[1])));
   assert.ok(Math.abs(maxR - 23) < 0.05, `expected smooth cylinder outer radius 23.0 mm, got ${maxR}`);
+});
+
+test('#5451: ruledSurface on open arc (R=29.11 mm, L=25 mm, 15 deg, miter) keeps exact cone profile and thickens cleanly in normal/reverse/both directions', () => {
+  const R = 29.11;
+  const sweep = 72.3 / R;
+  const rInnerExpected = R - 25 * Math.cos((15 * Math.PI) / 180);
+
+  for (const cw of [true, false]) {
+    const pStart = cw ? [R * Math.cos(sweep), R * Math.sin(sweep), 0] : [R, 0, 0];
+    const pMid = [R * Math.cos(sweep / 2), R * Math.sin(sweep / 2), 0];
+    const pEnd = cw ? [R, 0, 0] : [R * Math.cos(sweep), R * Math.sin(sweep), 0];
+    const arc = buildSketch3DArcCurve({ id: `arc_${cw ? 'cw' : 'ccw'}`, startPoint: pStart, midPoint: pMid, endPoint: pEnd });
+    const ext = extrudeSurfaceSheet({ curves: [arc], axis: [0, 0, 1], distance: 20 });
+    const topEdge = ext.brep.edges.find((e) => e.curve.controlPoints.every((p) => Math.abs(p[2] - 20) < 1e-3));
+    assert.ok(topEdge, 'top arc edge should exist');
+
+    const ruled = ruledSurface({
+      chain: { brep: ext.brep, edges: [topEdge.name || topEdge.id] },
+      directionMode: 'normal',
+      length: 25,
+      draftAngle: 15,
+      cornerMode: 'miter',
+    });
+    assert.equal(checkBrep(ruled.brep, { strict: true }).valid, true);
+
+    // Exact cone check: unmitered ends must not distort the interior companion curve!
+    const expectedTopR = cw ? rInnerExpected : R + 25 * Math.cos((15 * Math.PI) / 180);
+    const surf = ruled.brep.faces[0].surface;
+    for (let i = 0; i <= 16; i++) {
+      const p = evaluateSurface(surf, i / 16, 1);
+      const r = Math.hypot(p[0], p[1]);
+      assert.ok(Math.abs(r - expectedTopR) < 1e-5, `cw=${cw} u=${i / 16} top radius ${r} != ${expectedTopR}`);
+    }
+
+    const sheetArea = brepSurfaceArea(ruled.brep);
+    for (const side of ['normal', 'reverse', 'both']) {
+      for (const thickness of [2.0, 2.5]) {
+        const solid = thickenSheetBrep({ id: `thick_${cw}_${side}_${thickness}`, brep: ruled.brep, thickness, side });
+        const chk = checkBrep(solid, { strict: true });
+        assert.equal(chk.valid, true, `cw=${cw} side=${side} t=${thickness} strict check failed: ${chk.issues.join('; ')}`);
+        const vol = brepMassProperties(solid, 1).volume;
+        const approxVol = sheetArea * thickness;
+        assert.ok(Math.abs(vol - approxVol) / approxVol < 0.05, `cw=${cw} side=${side} t=${thickness} vol=${vol} vs ~${approxVol}`);
+      }
+    }
+  }
 });

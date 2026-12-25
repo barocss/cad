@@ -4,9 +4,9 @@
 // strict sheet B-rep with clean corner mitering and exact base boundary reproduction.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, unit, dist, addScaled, neg, unitCross, div3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, neg, unitCross, div3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepFace, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   closestSurfacePointUV, collectFaceUsesByEdge, curveTangentAt, fitBestPlane, fitCompanionCurveInRationalBasis, normalizeBrepEdgeNames,
@@ -467,16 +467,20 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
     } else if (botCps.length === 2) {
       topCps = [topA, topB];
     } else {
+      const rawStart = scale(startFrames[i].dir, length);
+      const rawEnd = scale(endFrames[i].dir, length);
+      const miterDeltaStart = sub(r0, rawStart);
+      const miterDeltaEnd = sub(r1, rawEnd);
       topCps = fitCompanionCurveInRationalBasis(
         botCurve,
         uNorm => {
           const [t0, t1] = curveDomain(botCurve);
           const bp = evaluateCurve(botCurve, t0 + (t1 - t0) * uNorm);
-          // Blend interior direction smoothly with mitered end rulings near endpoints.
+          // Blend only the corner miter offset delta so unmitered curved segments keep their exact ruling direction (#5451).
           const raw = scale(dirAlong(i, uNorm), length);
           const blendStart = uNorm < 0.25 ? Math.pow(1 - uNorm / 0.25, 2) : 0;
           const blendEnd = uNorm > 0.75 ? Math.pow((uNorm - 0.75) / 0.25, 2) : 0;
-          const rVec = addScaled(addScaled(scale(r0, blendStart), r1, blendEnd), raw, 1 - blendStart - blendEnd);
+          const rVec = addScaled(addScaled(raw, miterDeltaStart, blendStart), miterDeltaEnd, blendEnd);
           return add(bp, rVec);
         },
         topA,
