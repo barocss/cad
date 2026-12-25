@@ -190,3 +190,68 @@ export interface Sketch3DDocument {
   readonly constraints?: readonly Sketch3DConstraint[];
   readonly dimensions?: readonly Sketch3DDimension[];
 }
+
+// ---------------------------------------------------------------------------
+// 2D Sketch Parametric Standard Profile Metadata
+// ---------------------------------------------------------------------------
+
+export type ParametricSketchProfileKind =
+  | 'involute-gear'
+  | 'bolt-circle'
+  | 'keyway-shaft'
+  | 'hex-nut';
+
+export interface InvoluteGearProfileParams {
+  readonly module: number;
+  readonly teeth: number;
+  readonly pressureAngleDeg?: number;
+  readonly profileShift?: number;
+  readonly boreDiameter?: number;
+  readonly keyway?: boolean;
+  readonly center?: readonly [number, number];
+  readonly rotationDeg?: number;
+}
+
+export interface BoltCircleProfileParams {
+  readonly pcd: number;
+  readonly holeDiameter: number;
+  readonly count: number;
+  readonly startAngleDeg?: number;
+  readonly centerHoleDiameter?: number;
+  readonly outerDiameter?: number;
+  readonly center?: readonly [number, number];
+  readonly skipIndices?: readonly number[];
+}
+
+export interface KeywayShaftProfileParams {
+  readonly diameter: number;
+  readonly keyWidth?: number;
+  readonly keyDepth?: number;
+  readonly mode: 'shaft' | 'hub';
+  readonly center?: readonly [number, number];
+  readonly rotationDeg?: number;
+}
+
+export interface HexNutProfileParams {
+  readonly acrossFlats: number;
+  readonly boreDiameter?: number;
+  readonly center?: readonly [number, number];
+  readonly rotationDeg?: number;
+}
+
+export type InvoluteGearProfileSpec = InvoluteGearProfileParams & { readonly kind: 'involute-gear' };
+export type BoltCircleProfileSpec = BoltCircleProfileParams & { readonly kind: 'bolt-circle' };
+export type KeywayShaftProfileSpec = KeywayShaftProfileParams & { readonly kind: 'keyway-shaft' };
+export type HexNutProfileSpec = HexNutProfileParams & { readonly kind: 'hex-nut' };
+
+export type ParametricSketchProfileSpec =
+  | InvoluteGearProfileSpec
+  | BoltCircleProfileSpec
+  | KeywayShaftProfileSpec
+  | HexNutProfileSpec;
+
+export type SketchParametricProfileMeta =
+  | { readonly kind: 'involute-gear'; readonly params: InvoluteGearProfileParams }
+  | { readonly kind: 'bolt-circle'; readonly params: BoltCircleProfileParams }
+  | { readonly kind: 'keyway-shaft'; readonly params: KeywayShaftProfileParams }
+  | { readonly kind: 'hex-nut'; readonly params: HexNutProfileParams };

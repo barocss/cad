@@ -31,7 +31,17 @@ export * from './fontSource';
 export * from './dim';
 export * from './canvasTypes';
 export type {
+  BoltCircleProfileParams,
+  BoltCircleProfileSpec,
+  HexNutProfileParams,
+  HexNutProfileSpec,
+  InvoluteGearProfileParams,
+  InvoluteGearProfileSpec,
+  KeywayShaftProfileParams,
+  KeywayShaftProfileSpec,
   P3,
+  ParametricSketchProfileKind,
+  ParametricSketchProfileSpec,
   Sketch3DArcEntity,
   Sketch3DAxis,
   Sketch3DConstraint,
@@ -43,6 +53,7 @@ export type {
   Sketch3DPointEntity,
   Sketch3DSnapRef,
   Sketch3DSplineEntity,
+  SketchParametricProfileMeta,
 } from './sketchTypes';
 
 export interface DerivedTransform {

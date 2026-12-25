@@ -9,6 +9,7 @@ import type {
   Sketch3DEntity,
   SketchBand,
   SketchOffsetSpec,
+  SketchParametricProfileMeta,
 } from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
@@ -98,6 +99,8 @@ export type SketchShape = (
   ids?: string[];
   /** When derived by a parametric sketch offset relation, references `SketchOffsetSpec.id`. */
   offsetOf?: string;
+  /** Parametric standard profile metadata for associative creation and re-editing. */
+  parametricProfile?: SketchParametricProfileMeta;
 };
 
 /** What a sketch plane is placed from: the face it was started on or a coordinate plane, moved by `offset` along its normal. */
