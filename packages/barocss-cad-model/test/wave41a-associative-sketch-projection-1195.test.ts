@@ -370,3 +370,111 @@ test('Wave 41A (#1195): dependency graph, node renumbering, and Zod schema prese
   const parsed = SketchNodeSchema.safeParse(sketch);
   assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues));
 });
+
+test('#5325: 3D projected rectangle with R=5 corner fillets extrudes without sideTags mismatch and updates on parent resize (40 -> 60 mm)', () => {
+  // Exact 40x40 rectangle with R=5 corner fillets (8 segments: 4 lines + 4 quarter-circle arcs)
+  const filleted40Segments: Extract<SketchNode, { profile: 'loop' }>['segments'] = [
+    { kind: 'line', start: [5, 0] },
+    { kind: 'arc', start: [35, 0], center: [35, 5], direction: 'ccw' },
+    { kind: 'line', start: [40, 5] },
+    { kind: 'arc', start: [40, 35], center: [35, 35], direction: 'ccw' },
+    { kind: 'line', start: [35, 40] },
+    { kind: 'arc', start: [5, 40], center: [5, 35], direction: 'ccw' },
+    { kind: 'line', start: [0, 35] },
+    { kind: 'arc', start: [0, 5], center: [5, 5], direction: 'ccw' },
+  ];
+  const outerTags = ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8'];
+
+  for (const target of [
+    { kind: 'loop' as const, loop: 'outer' as const },
+    { kind: 'rectangle' as const },
+  ]) {
+    const makeDoc = (size: number): StudioDoc => ({
+      format: 'barocss-cad-model',
+      schema: 3,
+      units: 'mm',
+      parameters: {},
+      nodes: [
+        { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [size, size] },
+        { kind: 'extrude', sketch: 0, height: 20 },
+        {
+          kind: 'sketch',
+          profile: 'loop',
+          plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          segments: filleted40Segments,
+          sideTags: { outer: [...outerTags] },
+          projectedRefs: [
+            {
+              id: 'proj_top',
+              mode: 'project',
+              sourceBody: { node: 1, side: 'solid' },
+              entityName: 'n1.top',
+              entityKind: 'face',
+              target,
+            },
+          ],
+        },
+        { kind: 'extrude', sketch: 2, height: 10 },
+      ],
+    });
+
+    // 1. Initial 40x40 box -> extruded filleted profile has exact volume (1600 - (4 - pi)*25) * 10
+    const doc40 = makeDoc(40);
+    const statuses40 = inspectSketchProjections(doc40, 2);
+    assert.equal(statuses40.length, 1);
+    assert.equal(statuses40[0].status, 'resolved', statuses40[0].reason);
+    const body40 = findBodyByNodeIndex(doc40, 3);
+    const expectedVol40 = (40 * 40 - (4 - Math.PI) * 25) * 10;
+    assert.ok(Math.abs(body40.volume - expectedVol40) < 5, `40x40 filleted extrude vol ${body40.volume} vs ${expectedVol40}`);
+
+    // 2. Resize parent box 40 -> 60 mm -> projected filleted profile updates associatively to (3600 - (4 - pi)*25) * 10
+    const doc60 = makeDoc(60);
+    const statuses60 = inspectSketchProjections(doc60, 2);
+    assert.equal(statuses60.length, 1);
+    assert.equal(statuses60[0].status, 'resolved', statuses60[0].reason);
+    const body60 = findBodyByNodeIndex(doc60, 3);
+    const expectedVol60 = (60 * 60 - (4 - Math.PI) * 25) * 10;
+    assert.ok(Math.abs(body60.volume - expectedVol60) < 5, `60x60 filleted extrude vol ${body60.volume} vs ${expectedVol60}`);
+    assert.ok(Math.abs((body60.mesh.bounds.max[0] - body60.mesh.bounds.min[0]) - 60) < 0.05);
+    assert.ok(Math.abs((body60.mesh.bounds.max[1] - body60.mesh.bounds.min[1]) - 60) < 0.05);
+  }
+
+  // 3. Non-fillet segment-count mismatch (e.g. 6-segment polygon with 6 sideTags updated to 4-segment face loop) reconciles sideTags cleanly
+  const mismatchDoc: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: {},
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      {
+        kind: 'sketch',
+        profile: 'loop',
+        plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        segments: [
+          { kind: 'line', start: [5, 0] },
+          { kind: 'line', start: [35, 0] },
+          { kind: 'line', start: [40, 5] },
+          { kind: 'line', start: [40, 35] },
+          { kind: 'line', start: [35, 40] },
+          { kind: 'line', start: [0, 35] },
+        ],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4', 'e5', 'e6'] },
+        projectedRefs: [
+          {
+            id: 'proj_top_plain',
+            mode: 'project',
+            sourceBody: { node: 1, side: 'solid' },
+            entityName: 'n1.top',
+            entityKind: 'face',
+            target: { kind: 'loop', loop: 'outer' },
+          },
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 10 },
+    ],
+  };
+  const bodyPlain = findBodyByNodeIndex(mismatchDoc, 3);
+  assert.ok(Math.abs(bodyPlain.volume - 40 * 40 * 10) < 1, `reconciled plain extrude vol ${bodyPlain.volume}`);
+});

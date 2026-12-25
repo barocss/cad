@@ -146,12 +146,12 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
     };
     const cutSource: Tools['cutSource'] = (r, source, pattern = 'rectangular') => {
       const selected = ref(r, 'target'), author = doc.features.find(f => f.id === selected.id);
-      if (source !== undefined && (pattern === 'linear' || pattern === 'rectangular')) {
+      if (source !== undefined && (pattern === 'linear' || pattern === 'rectangular' || pattern === 'circular')) {
         const label = `${pattern} feature pattern source`;
         const previous = ref(source, label), prototype = previous.author;
         const isEarlierGeneralSource = !!(
           prototype
-          && prototype.kind !== 'difference'
+          && (prototype.kind !== 'difference' || pattern === 'circular')
           && ADMITTED_PATTERN_TARGET_KINDS.has(prototype.kind)
         );
         if (
@@ -160,7 +160,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           && selected.part === null
           && previous.part === null
           && source === previous.id
-          && selected.id !== previous.id
+          && (selected.id !== previous.id || pattern === 'circular' || prototype.kind !== 'difference')
           && !('suppressed' in author && author.suppressed)
           && !('suppressed' in prototype && prototype.suppressed)
         ) {
@@ -188,12 +188,13 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
             return walkToSource(resolvedParent.id);
           };
           if (walkToSource(selected.id)) {
-            if (prototype.kind === 'union') {
+            if (prototype.kind === 'union' || prototype.kind === 'difference') {
               const base = solids(prototype.target, `${prototype.kind} target`, true), tool = solids(prototype.tool, `${prototype.kind} tool`, true);
               if (base.length !== 1) return fail('REFERENCE', `feature pattern ${prototype.kind} must have one base solid`);
+              const op: PatternStep['op'] = prototype.kind === 'union' ? 'union' : 'difference';
               return {
                 seed: solids(r, 'target')[0],
-                resolveSteps: (id: string) => tool.length ? [{ op: 'union', solid: unionAll(tool.map(p => p.solid), id) }] : [],
+                resolveSteps: (id: string) => tool.length ? [{ op, solid: unionAll(tool.map(p => p.solid), id) }] : [],
               };
             }
             if (previous.result.kind === 'solid' && previous.result.parts.length === 1 && previous.result.parts[0].patternSteps?.length) {
@@ -216,7 +217,9 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
       if (source !== undefined) {
         const label = `${pattern} feature pattern source`;
         const previous = ref(source, label), prototype = previous.author;
-        const invalidChain = () => fail('REFERENCE', `${label} must be an earlier unsuppressed difference in the current target's direct Difference chain`);
+        const invalidChain = () => fail('REFERENCE', pattern === 'circular'
+          ? `${label} must be an unsuppressed hole, union, detail, or difference feature in the current target's history`
+          : `${label} must be an earlier unsuppressed difference in the current target's direct Difference chain`);
         if (selected.part !== null || previous.part !== null || source !== previous.id || selected.id === previous.id
           || author.kind !== 'difference' || prototype?.kind !== 'difference' || ('suppressed' in prototype && prototype.suppressed)) return invalidChain();
         const original = (reference: unknown, what: string): Part => {

@@ -345,3 +345,47 @@ test('#1211: earlier raised-boss union and profile-relief sources pattern cleanl
   ]));
   strictOutput(relAfterHole, 80 * 40 * 10 + 3 * (8 * 10 * 3) - Math.PI * 9 * 10, 1);
 });
+
+test('#5397: circular-feature-pattern of a hole (direct, explicit self-source, earlier source) and accurate circular error diagnostics', () => {
+  const flangeBase = [
+    { id: 'n0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 30 },
+    { id: 'n1', kind: 'extrude', sketch: 'n0', height: 12 },
+    { id: 'n2', kind: 'hole', target: 'n1', center: [18, 0], radius: 3, axis: 'z', side: 'max' },
+  ];
+  const flangeVol = Math.PI * 30 * 30 * 12;
+  const holeVol = Math.PI * 3 * 3 * 12;
+
+  // 1. Direct target hole (no explicit source)
+  const directSnap = evaluateCadPart(docOf([
+    ...flangeBase,
+    { id: 'n3', kind: 'circular-feature-pattern', target: 'n2', axis: 'z', count: 6, full: true },
+  ]));
+  strictOutput(directSnap, flangeVol - 6 * holeVol, 6);
+
+  // 2. Explicit self-source pointing to the hole itself
+  const selfSourceSnap = evaluateCadPart(docOf([
+    ...flangeBase,
+    { id: 'n3', kind: 'circular-feature-pattern', target: 'n2', source: 'n2', axis: 'z', count: 6, full: true },
+  ]));
+  strictOutput(selfSourceSnap, flangeVol - 6 * holeVol, 6);
+
+  // 3. Earlier hole source after a downstream center hole
+  const centerHoleVol = Math.PI * 6 * 6 * 12;
+  const earlierHoleSnap = evaluateCadPart(docOf([
+    ...flangeBase,
+    { id: 'n2b', kind: 'hole', target: 'n2', center: [0, 0], radius: 6, axis: 'z', side: 'max' },
+    { id: 'n3', kind: 'circular-feature-pattern', target: 'n2b', source: 'n2', axis: 'z', count: 6, full: true },
+  ]));
+  strictOutput(earlierHoleSnap, flangeVol - 6 * holeVol - centerHoleVol, 7);
+
+  // 4. Invalid source (base extrude n1 instead of a patternable hole/cut/boss) reports circular context, never linear
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      ...flangeBase,
+      { id: 'n3', kind: 'circular-feature-pattern', target: 'n2', source: 'n1', axis: 'z', count: 6, full: true },
+    ])),
+    err => err.code === 'REFERENCE'
+      && /circular feature pattern source/i.test(err.message)
+      && !/linear feature pattern/i.test(err.message),
+  );
+});

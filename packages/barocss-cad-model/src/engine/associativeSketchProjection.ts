@@ -371,6 +371,202 @@ function circleLoopSegments(center: [number, number], radius: number): LoopSegme
   ];
 }
 
+/**
+ * Re-applies exact analytic tangent circular corner fillets from `existing` onto an updated
+ * `N`-vertex projected polygon `basePts`, preserving both the user's corner radii and the
+ * exact 1:1 segment/sideTags ordering when the upstream projected face resizes (#5325).
+ */
+function reapplyCornerFilletsToLoop(
+  existing: readonly LoopSegment[],
+  basePts: readonly [number, number][],
+  params: Readonly<Record<string, number>>,
+): LoopSegment[] | null {
+  const n = basePts.length;
+  if (n < 3 || existing.length <= n) return null;
+  const m = existing.length;
+  const starts: [number, number][] = [];
+  const lineIndices: number[] = [];
+  let arcCount = 0;
+  for (let i = 0; i < m; i++) {
+    const seg = existing[i];
+    const pt = resolveDimPair(seg.start, params);
+    if (!pt) return null;
+    starts.push(pt);
+    if (seg.kind === 'line') {
+      lineIndices.push(i);
+    } else if (seg.kind === 'arc') {
+      arcCount++;
+      if (existing[(i + 1) % m].kind === 'arc') return null;
+    } else {
+      return null;
+    }
+  }
+  if (arcCount === 0 || lineIndices.length !== n) return null;
+
+  const lineDirs: [number, number][] = [];
+  const cornerRadii = new Array<number>(n).fill(0);
+  for (let j = 0; j < n; j++) {
+    const li = lineIndices[j];
+    const nextIdx = (li + 1) % m;
+    const dx = starts[nextIdx][0] - starts[li][0];
+    const dy = starts[nextIdx][1] - starts[li][1];
+    const len = Math.hypot(dx, dy);
+    if (!(len > EPS)) return null;
+    lineDirs.push([dx / len, dy / len]);
+    const nextSeg = existing[nextIdx];
+    if (nextSeg.kind === 'arc') {
+      const center = resolveDimPair(nextSeg.center, params);
+      if (!center) return null;
+      const r = Math.hypot(starts[nextIdx][0] - center[0], starts[nextIdx][1] - center[1]);
+      if (!(r > EPS)) return null;
+      cornerRadii[(j + 1) % n] = r;
+    }
+  }
+
+  const existArea = signedArea2D(starts);
+  const baseArea = signedArea2D(basePts);
+  const oriented: [number, number][] = (existArea * baseArea < 0 ? [...basePts].reverse() : [...basePts])
+    .map(p => [p[0], p[1]]);
+
+  let bestShift = 0;
+  let bestScore = -Infinity;
+  for (let shift = 0; shift < n; shift++) {
+    let score = 0;
+    for (let j = 0; j < n; j++) {
+      const a = oriented[(j + shift) % n];
+      const b = oriented[(j + shift + 1) % n];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (!(len > EPS)) return null;
+      score += (dx / len) * lineDirs[j][0] + (dy / len) * lineDirs[j][1];
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestShift = shift;
+    }
+  }
+
+  const aligned: [number, number][] = Array.from({ length: n }, (_, j) => oriented[(j + bestShift) % n]);
+  const setbacks = new Array<number>(n).fill(0);
+  const t1s: ([number, number] | null)[] = new Array(n).fill(null);
+  const t2s: ([number, number] | null)[] = new Array(n).fill(null);
+  const centers: ([number, number] | null)[] = new Array(n).fill(null);
+  const dirs: ('ccw' | 'cw' | null)[] = new Array(n).fill(null);
+
+  for (let c = 0; c < n; c++) {
+    const r = cornerRadii[c];
+    if (!(r > 0)) continue;
+    const prev = aligned[(c - 1 + n) % n];
+    const curr = aligned[c];
+    const next = aligned[(c + 1) % n];
+    const dInX = prev[0] - curr[0], dInY = prev[1] - curr[1];
+    const dOutX = next[0] - curr[0], dOutY = next[1] - curr[1];
+    const lIn = Math.hypot(dInX, dInY), lOut = Math.hypot(dOutX, dOutY);
+    if (!(lIn > EPS && lOut > EPS)) return null;
+    const uInX = dInX / lIn, uInY = dInY / lIn;
+    const uOutX = dOutX / lOut, uOutY = dOutY / lOut;
+    const cosTheta = Math.max(-1, Math.min(1, uInX * uOutX + uInY * uOutY));
+    const theta = Math.acos(cosTheta);
+    if (!(theta > 1e-3 && Math.PI - theta > 1e-3)) return null;
+    const half = theta / 2;
+    const t = r / Math.tan(half);
+    const bisX = uInX + uOutX, bisY = uInY + uOutY;
+    const bisLen = Math.hypot(bisX, bisY);
+    if (!(bisLen > EPS)) return null;
+    const centerDist = r / Math.sin(half);
+    const cx = curr[0] + (bisX / bisLen) * centerDist;
+    const cy = curr[1] + (bisY / bisLen) * centerDist;
+    const t1: [number, number] = [curr[0] + uInX * t, curr[1] + uInY * t];
+    const t2: [number, number] = [curr[0] + uOutX * t, curr[1] + uOutY * t];
+    const cross = (t1[0] - cx) * (t2[1] - cy) - (t1[1] - cy) * (t2[0] - cx);
+    setbacks[c] = t;
+    t1s[c] = t1;
+    t2s[c] = t2;
+    centers[c] = [cx, cy];
+    dirs[c] = cross >= 0 ? 'ccw' : 'cw';
+  }
+
+  for (let j = 0; j < n; j++) {
+    const a = aligned[j];
+    const b = aligned[(j + 1) % n];
+    const edgeLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(setbacks[j] + setbacks[(j + 1) % n] < edgeLen - 1e-6)) return null;
+  }
+
+  const rebuilt: LoopSegment[] = [];
+  for (let j = 0; j < n; j++) {
+    const ls = t2s[j] ?? aligned[j];
+    rebuilt.push({ kind: 'line', start: [cleanNum(ls[0]), cleanNum(ls[1])] });
+    const c = (j + 1) % n;
+    if (cornerRadii[c] > 0) {
+      const t1 = t1s[c]!;
+      const ctr = centers[c]!;
+      rebuilt.push({
+        kind: 'arc',
+        start: [cleanNum(t1[0]), cleanNum(t1[1])],
+        center: [cleanNum(ctr[0]), cleanNum(ctr[1])],
+        direction: dirs[c]!,
+      });
+    }
+  }
+
+  if (existing[0].kind === 'arc') {
+    rebuilt.unshift(rebuilt.pop()!);
+  }
+  return rebuilt.length === m ? rebuilt : null;
+}
+
+/**
+ * Ensures `sketch.sideTags` matches the updated loop segment count so topology-changing
+ * upstream projections or post-projection fillets never trip `sideTags.* must give N tags` (#5325).
+ */
+function reconcileSideTagsForLoop(
+  sketch: SketchNode,
+  loop: 'outer' | 'region' | 'hole',
+  nextCount: number,
+  loopIndex = 0,
+): void {
+  const tags = sketch.sideTags;
+  if (!tags) return;
+  const current = loop === 'outer'
+    ? tags.outer
+    : loop === 'region'
+      ? tags.regions?.[loopIndex]
+      : tags.holes?.[loopIndex];
+  if (!current || current.length === nextCount) return;
+
+  const used = new Set<string>();
+  const addTags = (arr: readonly string[] | undefined) => {
+    if (!arr) return;
+    for (const t of arr) used.add(t);
+  };
+  if (loop !== 'outer') addTags(tags.outer);
+  tags.regions?.forEach((arr, idx) => { if (!(loop === 'region' && idx === loopIndex)) addTags(arr); });
+  tags.holes?.forEach((arr, idx) => { if (!(loop === 'hole' && idx === loopIndex)) addTags(arr); });
+
+  const next: string[] = [];
+  for (let i = 0; i < Math.min(current.length, nextCount); i++) {
+    next.push(current[i]);
+    used.add(current[i]);
+  }
+  let seq = 1;
+  while (next.length < nextCount) {
+    let cand = `e${seq++}`;
+    while (used.has(cand)) cand = `e${seq++}`;
+    used.add(cand);
+    next.push(cand);
+  }
+
+  if (loop === 'outer') {
+    tags.outer = next;
+  } else if (loop === 'region' && tags.regions) {
+    tags.regions[loopIndex] = next;
+  } else if (loop === 'hole' && tags.holes) {
+    tags.holes[loopIndex] = next;
+  }
+}
+
 function applyProjectedGeometry(
   sketch: SketchNode,
   ref: SketchProjectedRef,
@@ -396,6 +592,27 @@ function applyProjectedGeometry(
   }
 
   if (target.kind === 'rectangle') {
+    if (sketch.profile === 'loop' && geom.kind === 'loop') {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of geom.points) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+      if (!(maxX > minX + EPS && maxY > minY + EPS)) {
+        return 'Projected loop has degenerate bounding box for rectangle target.';
+      }
+      const rectPts: [number, number][] = geom.points.length === 4
+        ? geom.points.map(p => [p[0], p[1]])
+        : [[cleanNum(minX), cleanNum(minY)], [cleanNum(maxX), cleanNum(minY)], [cleanNum(maxX), cleanNum(maxY)], [cleanNum(minX), cleanNum(maxY)]];
+      const filleted = reapplyCornerFilletsToLoop(sketch.segments, rectPts, params);
+      if (filleted) {
+        sketch.segments = filleted;
+        reconcileSideTagsForLoop(sketch, 'outer', filleted.length);
+        return null;
+      }
+    }
     if (sketch.profile !== 'rectangle') {
       return `Sketch profile "${sketch.profile}" does not support target kind "rectangle".`;
     }
@@ -436,6 +653,7 @@ function applyProjectedGeometry(
         return `Polygon outer loop target requires loop projected geometry (got "${geom.kind}").`;
       }
       sketch.points = geom.points.map(p => [p[0], p[1]]);
+      reconcileSideTagsForLoop(sketch, 'outer', sketch.points.length);
       return null;
     }
     if (sketch.profile !== 'loop') {
@@ -451,7 +669,10 @@ function applyProjectedGeometry(
       return `Target "loop" requires loop or circle projected geometry (got "${geom.kind}").`;
     }
     if (target.loop === 'outer') {
-      sketch.segments = nextSegs;
+      const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.segments, geom.points, params) : null;
+      const finalSegs = preserved ?? nextSegs;
+      sketch.segments = finalSegs;
+      reconcileSideTagsForLoop(sketch, 'outer', finalSegs.length);
       return null;
     }
     const loopIndex = target.loopIndex ?? 0;
@@ -459,14 +680,20 @@ function applyProjectedGeometry(
       if (!sketch.regions || loopIndex < 0 || loopIndex >= sketch.regions.length) {
         return `Target region loop index ${loopIndex} is out of bounds.`;
       }
-      sketch.regions[loopIndex] = nextSegs;
+      const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.regions[loopIndex], geom.points, params) : null;
+      const finalSegs = preserved ?? nextSegs;
+      sketch.regions[loopIndex] = finalSegs;
+      reconcileSideTagsForLoop(sketch, 'region', finalSegs.length, loopIndex);
       return null;
     }
     if (target.loop === 'hole') {
       if (!sketch.holes || loopIndex < 0 || loopIndex >= sketch.holes.length) {
         return `Target hole loop index ${loopIndex} is out of bounds.`;
       }
-      sketch.holes[loopIndex] = nextSegs;
+      const preserved = geom.kind === 'loop' ? reapplyCornerFilletsToLoop(sketch.holes[loopIndex], geom.points, params) : null;
+      const finalSegs = preserved ?? nextSegs;
+      sketch.holes[loopIndex] = finalSegs;
+      reconcileSideTagsForLoop(sketch, 'hole', finalSegs.length, loopIndex);
       return null;
     }
     return `Unsupported target loop "${String(target.loop)}".`;
