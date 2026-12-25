@@ -720,7 +720,22 @@ function computeSheetBoundaries(brep: Brep): DisplayMesh['sheetBoundaries'] {
   if (!surf || !('degreeU' in surf)) return undefined;
   try {
     const dom = surfaceDomain(surf);
-    const u0 = dom.u[0], u1 = dom.u[1], v0 = dom.v[0], v1 = dom.v[1];
+    let u0 = dom.u[0], u1 = dom.u[1], v0 = dom.v[0], v1 = dom.v[1];
+    // For trimmed sheets, clamp boundary midpoints to active trimmed face vertices rather than untrimmed carrier domain (#5445).
+    if (brep.source?.family === 'trim-surface' && brep.vertices.length >= 2) {
+      let tU0 = Infinity, tU1 = -Infinity, tV0 = Infinity, tV1 = -Infinity;
+      for (const v of brep.vertices) {
+        const hit = closestPointOnSurface(surf, v.point);
+        if (hit && Number.isFinite(hit.u) && Number.isFinite(hit.v)) {
+          if (hit.u < tU0) tU0 = hit.u; if (hit.u > tU1) tU1 = hit.u;
+          if (hit.v < tV0) tV0 = hit.v; if (hit.v > tV1) tV1 = hit.v;
+        }
+      }
+      if (tU1 > tU0 + 1e-6 && tV1 > tV0 + 1e-6) {
+        u0 = Math.max(u0, tU0); u1 = Math.min(u1, tU1);
+        v0 = Math.max(v0, tV0); v1 = Math.min(v1, tV1);
+      }
+    }
     const uMid = (u0 + u1) * 0.5, vMid = (v0 + v1) * 0.5;
     const sample = (u: number, v: number, axis: 'u' | 'v', sign: 1 | -1): { point: Vec3; outDir: Vec3 } | null => {
       const d1 = evaluateSurfaceD1(surf, u, v);

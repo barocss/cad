@@ -18,7 +18,7 @@ import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 const OK = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
-const NO_SURFACE_PATCH = no('Select a closed loop of 2 or more edges (or a face loop) to patch.');
+const NO_SURFACE_PATCH = no('Select a closed loop of 2 or more edges, a face loop, or a closed 2D sketch to patch.');
 const NO_SURFACE_EXTRUDE_MULTI = no('Select one open or closed sketch (or one planar face) for Extrude surface.');
 const NO_SURFACE_SKETCH_OR_FACE = no('Finish an open or closed sketch (or pick a planar face) first.');
 const NO_SURFACE_REVOLVE_MULTI = no('Select one open or closed sketch for Revolve surface.');
@@ -276,18 +276,35 @@ function selectedBodyList(ctx: Ctx): BodyResult[] {
   return out;
 }
 
+function selectedClosedSketchForPatch(ctx: Ctx): { index: number; node: SketchNode | Extract<ModelNode, { kind: 'driven-sketch' }> } | null {
+  const isClosed2d = (n: ModelNode | undefined): n is SketchNode | Extract<ModelNode, { kind: 'driven-sketch' }> => {
+    if (!n || (n.kind !== 'sketch' && n.kind !== 'driven-sketch')) return false;
+    if (n.kind === 'sketch' && 'closed' in n && n.closed === false) return false;
+    return true;
+  };
+  const pr = ctx.selection.profileRegions;
+  if (pr && typeof pr.sketch === 'number' && isClosed2d(ctx.doc.nodes[pr.sketch])) {
+    return { index: pr.sketch, node: ctx.doc.nodes[pr.sketch] as SketchNode | Extract<ModelNode, { kind: 'driven-sketch' }> };
+  }
+  const sks = ctx.selection.sketches;
+  if (sks && sks.length === 1 && isClosed2d(ctx.doc.nodes[sks[0]])) {
+    return { index: sks[0], node: ctx.doc.nodes[sks[0]] as SketchNode | Extract<ModelNode, { kind: 'driven-sketch' }> };
+  }
+  return null;
+}
+
 export const surfacePatchCommand: Command = {
   id: 'surface-patch',
   label: 'Surface patch',
   icon: 'cad-surface-patch',
   group: 'create',
-  hint: 'Fill a closed 3D edge loop with a C0 or G1 smooth surface patch.',
-  keywords: 'patch n-sided fill c0 g1 surface sheet',
+  hint: 'Fill a closed 3D edge loop or closed 2D sketch with a C0 or G1 smooth surface patch.',
+  keywords: 'patch n-sided fill c0 g1 surface sheet sketch planar',
   available: ctx => {
     const sides = collectSidesFromSelection(ctx);
-    return sides.reduce((s, x) => s + x.edges.length, 0) >= 2
-      ? OK
-      : NO_SURFACE_PATCH;
+    if (sides.reduce((s, x) => s + x.edges.length, 0) >= 2) return OK;
+    if (selectedClosedSketchForPatch(ctx)) return OK;
+    return NO_SURFACE_PATCH;
   },
   fields: () => SURFACE_PATCH_FIELDS,
   defaults: () => SURFACE_PATCH_DEFAULTS,
@@ -348,13 +365,22 @@ export const surfacePatchCommand: Command = {
     const sides = collectSidesFromSelection(ctx);
     const continuity = values.continuity === 'C0' ? 'C0' : 'G1';
     const bulge = Number(values.bulge ?? 0);
-    const node: Extract<ModelNode, { kind: 'surface-patch' }> = {
-      kind: 'surface-patch',
-      version: 1,
-      sides,
-      continuity,
-      ...(bulge !== 0 ? { bulge } : {}),
-    };
+    const closedSketch = sides.reduce((s, x) => s + x.edges.length, 0) >= 2 ? null : selectedClosedSketchForPatch(ctx);
+    const node: Extract<ModelNode, { kind: 'surface-patch' }> = closedSketch
+      ? {
+          kind: 'surface-patch',
+          version: 1,
+          sketch: closedSketch.index,
+          continuity,
+          ...(bulge !== 0 ? { bulge } : {}),
+        }
+      : {
+          kind: 'surface-patch',
+          version: 1,
+          sides,
+          continuity,
+          ...(bulge !== 0 ? { bulge } : {}),
+        };
     const problem = surfacePatchNodeProblem(node, ctx.doc.nodes, ctx.doc.parameters);
     if (problem) throw refusal('VALUE', problem);
     return captureSignatures(withNode(ctx.doc, node), ctx.bodies);

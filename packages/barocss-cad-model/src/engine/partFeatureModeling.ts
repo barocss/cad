@@ -327,6 +327,7 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
         kind: 'surface-patch',
         ...(node.sides ? { sides: node.sides.map(s => ({ target: ref(s.parent), edges: [...s.edges], ...(s.face ? { face: s.face } : {}) })) } : {}),
         ...(liveCurves ? { curves: liveCurves } : {}),
+        ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
         ...(node.continuity ? { continuity: node.continuity } : {}),
         ...(node.bulge !== undefined ? { bulge: node.bulge } : {}),
         ...(node.sides ? expectOf(node, node.sides.flatMap(s => s.edges)) : {}),

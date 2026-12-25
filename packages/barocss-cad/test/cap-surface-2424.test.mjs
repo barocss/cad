@@ -82,4 +82,47 @@ describe('cap-surface (#2424)', () => {
       { id: 'bad', kind: 'cap-surface', target: 'box' },
     ]), /already closed/i);
   });
+
+  it('keeps cap(mode:"sheet") as a sheet across downstream fillet and refuses downstream shell with SHELL_REQUIRES_SOLID (#5458)', () => {
+    const [capSolid] = evalPart([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'se', kind: 'surface-extrude', sketch: 'sk', distance: 25 },
+      { id: 'cap', kind: 'cap-surface', target: 'se', mode: 'solid' },
+    ]);
+    const vertEdge = capSolid.brep.edges.find(e => {
+      const v0 = capSolid.brep.vertices.find(v => v.id === e.vertices[0]).point;
+      const v1 = capSolid.brep.vertices.find(v => v.id === e.vertices[1]).point;
+      return Math.abs(v0[2] - v1[2]) > 20;
+    }).name;
+    const topFace = capSolid.brep.faces.find(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.origin[2] - 25) < 1e-3).name;
+
+    // Solid mode chain succeeds end-to-end.
+    const [solidShelled] = evalPart([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'se', kind: 'surface-extrude', sketch: 'sk', distance: 25 },
+      { id: 'cap', kind: 'cap-surface', target: 'se', mode: 'solid' },
+      { id: 'fil', kind: 'fillet', target: 'cap', edges: [vertEdge], radius: 2 },
+      { id: 'sh', kind: 'shell', target: 'fil', thickness: 2, open: [topFace] },
+    ]);
+    assert.equal(solidShelled.brep.bodies[0].kind, 'solid');
+    assert.equal(checkBrep(solidShelled.brep, { strict: true }).valid, true);
+
+    // Switching cap to mode:'sheet' preserves sheet kind through fillet and refuses shell with SHELL_REQUIRES_SOLID.
+    const [sheetFilleted] = evalPart([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'se', kind: 'surface-extrude', sketch: 'sk', distance: 25 },
+      { id: 'cap', kind: 'cap-surface', target: 'se', mode: 'sheet' },
+      { id: 'fil', kind: 'fillet', target: 'cap', edges: [vertEdge], radius: 2 },
+    ]);
+    assert.equal(sheetFilleted.brep.bodies[0].kind, 'sheet');
+    assert.equal(checkBrep(sheetFilleted.brep, { strict: true }).valid, true);
+
+    assert.throws(() => evalPart([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'se', kind: 'surface-extrude', sketch: 'sk', distance: 25 },
+      { id: 'cap', kind: 'cap-surface', target: 'se', mode: 'sheet' },
+      { id: 'fil', kind: 'fillet', target: 'cap', edges: [vertEdge], radius: 2 },
+      { id: 'sh', kind: 'shell', target: 'fil', thickness: 2, open: [topFace] },
+    ]), /SHELL_REQUIRES_SOLID/);
+  });
 });

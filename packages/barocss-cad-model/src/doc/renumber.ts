@@ -256,6 +256,7 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     case 'surface-patch':
       if (node.sides) n.sides = node.sides.map(s => ({ ...s, parent: ref(s.parent) }));
       if (node.skeleton !== undefined) n.skeleton = map(node.skeleton);
+      if (node.sketch !== undefined) n.sketch = map(node.sketch);
       break;
     case 'network-surface':
       if (node.uSides) n.uSides = node.uSides.map(s => ({ ...s, parent: ref(s.parent) }));

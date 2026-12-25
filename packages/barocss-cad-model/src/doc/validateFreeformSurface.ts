@@ -34,7 +34,7 @@ function unknownFieldsProblem(input: Record<string, unknown>, allowed: ReadonlyS
   return null;
 }
 
-const PATCH_ALLOWED = new Set(['kind', 'version', 'sides', 'curves', 'skeleton', 'continuity', 'bulge', ...NODE_EXTRA_FIELDS]);
+const PATCH_ALLOWED = new Set(['kind', 'version', 'sides', 'curves', 'skeleton', 'sketch', 'continuity', 'bulge', ...NODE_EXTRA_FIELDS]);
 
 export function surfacePatchNodeProblem(
   input: unknown,
@@ -55,7 +55,17 @@ export function surfacePatchNodeProblem(
   const hasSides = Array.isArray(input.sides) && input.sides.length > 0;
   const hasCurves = Array.isArray(input.curves) && input.curves.length > 0;
   const hasSkeleton = input.skeleton !== undefined;
-  if (!hasSides && !hasCurves && !hasSkeleton) return 'Surface patch: either sides edge references, a 3D skeleton, or boundary curves are required.';
+  const hasSketch = input.sketch !== undefined;
+  if (!hasSides && !hasCurves && !hasSkeleton && !hasSketch) return 'Surface patch: either sides edge references, a closed 2D sketch, a 3D skeleton, or boundary curves are required.';
+  if (hasSketch) {
+    const sk = typeof input.sketch === 'number' && Number.isInteger(input.sketch) && input.sketch >= 0 && input.sketch < nodes.length ? nodes[input.sketch] : undefined;
+    if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch')) {
+      return 'Surface patch: sketch must reference an earlier closed 2D sketch feature.';
+    }
+    if (sk.kind === 'sketch' && 'closed' in sk && sk.closed === false) {
+      return 'Surface patch: sketch must be a closed 2D profile (open sketches cannot be patched).';
+    }
+  }
   if (hasSkeleton) {
     if (typeof input.skeleton !== 'number' || !Number.isInteger(input.skeleton) || input.skeleton < 0 || input.skeleton >= nodes.length || nodes[input.skeleton]?.kind !== 'skeleton') {
       return 'Surface patch: skeleton must reference an earlier 3D skeleton feature.';

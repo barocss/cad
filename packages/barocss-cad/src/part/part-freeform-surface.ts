@@ -207,7 +207,7 @@ function singleBrepFromRef(
   return brepOf(picked[0], tools.at);
 }
 
-const PATCH_KEYS = new Set(['id', 'kind', 'sides', 'curves', 'continuity', 'bulge', 'expect', 'suppressed']);
+const PATCH_KEYS = new Set(['id', 'kind', 'sides', 'curves', 'sketch', 'continuity', 'bulge', 'expect', 'suppressed']);
 
 export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -222,7 +222,14 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
   }
 
   let resolvedSides: { side: SurfacePatchSideInput; names: string[] }[] | undefined;
-  if (f.sides !== undefined) {
+  let sketchCurves: Curve[] | undefined;
+  if (typeof f.sketch === 'string') {
+    const skRec = t.ref(f.sketch, 'surface-patch sketch');
+    if (skRec.result.kind !== 'sketch') return fail('REFERENCE', 'surface-patch sketch must be a 2D sketch');
+    const skRes = skRec.result;
+    if (!skRes.outer?.length || skRes.openChain?.length || skRes.openCurves?.length) return fail('INPUT', 'surface-patch requires a closed sketch');
+    sketchCurves = sketchToWorldCurves(at, skRes);
+  } else if (f.sides !== undefined) {
     if (!Array.isArray(f.sides) || !f.sides.length) {
       fail('INPUT', 'surface-patch sides must be a non-empty array');
     }
@@ -247,17 +254,18 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
       };
     });
   } else if (!Array.isArray(f.curves) || (f.curves as unknown[]).length < 2) {
-    fail('INPUT', 'surface-patch requires either `sides` edge references or `curves` (at least 2)');
+    fail('INPUT', 'surface-patch requires `sides`, a closed `sketch`, or `curves` (at least 2)');
   }
 
   return () => {
     if (resolvedSides) {
       for (const s of resolvedSides) checkSubExpect(s.side.brep, expect, s.names, true, 'surface-patch', fail);
     }
+    const curves = sketchCurves ?? (f.curves as readonly Curve[] | undefined);
     return runSurfaceOp(SurfacePatchError, 'surfacePatch', fail, () => surfacePatch({
       id: at,
       ...(resolvedSides ? { sides: resolvedSides.map(s => s.side) } : {}),
-      ...(f.curves ? { curves: f.curves as readonly Curve[] } : {}),
+      ...(curves ? { curves } : {}),
       continuity,
       ...(f.bulge !== undefined ? { bulge: f.bulge as number } : {}),
     }));

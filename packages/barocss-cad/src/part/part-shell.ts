@@ -32,6 +32,7 @@ import { type MassProperties } from '../brep/solid-mass.js';
 import { cross, dot, len, scale, sub, unit, addScaled, dotSub, clamp, dir3, neg, triCross, unitCross, sub2, dot2, lineSeg2 } from '../core/vec3.js';
 import { type Point } from '../types.js';
 import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
+import { thickenSheetExact } from '../features/offset-surface-sheet.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateSurface, makeSurface } from '../core/math.js';
@@ -58,8 +59,13 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
         const targetBrep = brepOf(picked[0], at);
         return () => {
           try {
-            return one({ kind: 'brep', brep: thickenSheetBrep({ id: at, brep: targetBrep, thickness, side: side as 'normal' | 'reverse' | 'both' }) });
+            const sideVal = side as 'normal' | 'reverse' | 'both';
+            const exact = thickenSheetExact({ id: at, brep: targetBrep, thickness, side: sideVal });
+            const brep = exact ?? thickenSheetBrep({ id: at, brep: targetBrep, thickness, side: sideVal });
+            return one({ kind: 'brep', brep });
           } catch (cause) {
+            const m = cause instanceof BrepError ? /CAPABILITY: thicken: (.*)$/s.exec(cause.message) : null;
+            if (m) fail('CAPABILITY', m[1]);
             if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message);
             throw cause;
           }
@@ -430,9 +436,18 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
   if (profiling) profiling.shells++;
   // A mesh body (facet faces): its cavity its triangles offset in, the wall it achieves measured (R11.3, D114).
   const s = part.solid;
+  if (s.kind === 'brep' && s.brep.bodies.some(b => b.kind === 'sheet')) {
+    if (s.brep.faces.length && s.brep.faces.every(isFacetFace)) {
+      fail('CAPABILITY', 'a mesh sheet encloses nothing to shell: thicken it instead');
+    }
+    fail(
+      'CAPABILITY',
+      '[SHELL_REQUIRES_SOLID] Shell requires a solid body, not a sheet.',
+      makeDiagnostic('SHELL_REQUIRES_SOLID', undefined, 'Change Cap to Solid or use Thicken.'),
+    );
+  }
   if (s.kind === 'brep' && s.brep.faces.length && s.brep.faces.every(isFacetFace)) {
     if (open.length) fail('CAPABILITY', `opening a face of a mesh body (${open.join(', ')}) is not supported yet: shell it closed`, MESH_FACE_CONVERT_DIAGNOSTIC);
-    if (s.brep.bodies.some(b => b.kind === 'sheet')) fail('CAPABILITY', 'a mesh sheet encloses nothing to shell: thicken it instead');
     const mesh = facetTriangles(s.brep);
     try {
       const r = meshInnerOffset(mesh.positions, mesh.indices, t);

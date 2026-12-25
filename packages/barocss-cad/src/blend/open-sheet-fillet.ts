@@ -309,7 +309,11 @@ function filletSingleOpenSheetEdge(
   }
   faceBreps.push(buildSingleFaceSheet(`${stepId}_fillet`, `${stepId}.fillet`, filletSurf, filletSense, filletSegs, tol));
 
-  const sewn = sewBreps({ id: stepId, breps: faceBreps, tolerance: Math.max(tol * 20, 1e-4), allowOpenShell: true });
+  const sewnRaw = sewBreps({ id: stepId, breps: faceBreps, tolerance: Math.max(tol * 20, 1e-4), allowOpenShell: true });
+  // Open-surface fillet on a sheet body must never silently promote a closed sheet (e.g., Cap mode:'sheet') into a solid (#5458).
+  const sewn: Brep = sewnRaw.bodies.some(b => b.kind !== 'sheet')
+    ? { ...sewnRaw, bodies: sewnRaw.bodies.map(b => ({ ...b, kind: 'sheet' as const })) }
+    : sewnRaw;
   const strict = checkBrepStrict(sewn);
   if (!strict.valid) {
     brepGeometry(`open-surface fillet produced invalid B-rep: ${strict.issues[0]}`);

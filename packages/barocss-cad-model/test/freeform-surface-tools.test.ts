@@ -571,3 +571,60 @@ test('Issue #1358: StudioDoc G2 pocket keeps both saved ruled-surface edges and 
   assert.ok(Math.abs(surfaceAreaOf(movedSkirt2) - area2) < 1e-6);
   assert.ok(Math.abs(surfaceAreaOf(movedOuter) - 210) < 1e-6);
 });
+
+test('#5445 & #5458: closed 2D sketch surface-patch, trimmed undo bounds, and cap(sheet) downstream shell refusal', () => {
+  // 1. #5445(c): surfacePatchCommand accepts closed 2D sketch & profileRegions, rejects open sketch.
+  const patchCmd = commandById('surface-patch')!;
+  const closedSkDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20.6, 16] });
+  const ctxSk: Ctx = { doc: closedSkDoc, bodies: [], selection: { bodies: [], faces: [], edges: [], sketches: [0] }, direct: [] };
+  assert.equal(patchCmd.available(ctxSk).ok, true);
+  const patchedDoc = patchCmd.build(ctxSk, patchCmd.defaults(ctxSk));
+  assert.equal(patchedDoc.nodes[1].kind, 'surface-patch');
+  assert.deepEqual(parentsOf(patchedDoc.nodes[1]), [0]);
+  const patchBodies = evalBodies(patchedDoc);
+  assert.equal(patchBodies.length, 1);
+  assert.equal(patchBodies[0].topology?.kind, 'sheet');
+  assert.ok(Math.abs((patchBodies[0].area ?? 0) - 20.6 * 16) < 1e-4);
+
+  const ctxPr: Ctx = { doc: closedSkDoc, bodies: [], selection: { bodies: [], faces: [], edges: [], profileRegions: { sketch: 0, indices: [0] } }, direct: [] };
+  assert.equal(patchCmd.available(ctxPr).ok, true);
+
+  const openSkDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'loop', closed: false, segments: [{ kind: 'line', start: [0, 0], end: [20, 0] }] });
+  const ctxOpen: Ctx = { doc: openSkDoc, bodies: [], selection: { bodies: [], faces: [], edges: [], sketches: [0] }, direct: [] };
+  assert.equal(patchCmd.available(ctxOpen).ok, false);
+
+  // 2. #5445(b): trim-surface -> extend-surface -> Undo preserves trimmed Z=30 bounds & clamped sheetBoundaries.
+  let trimDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'loop', closed: false, segments: [{ kind: 'line', start: [0, 0], end: [0, 32.2] }] });
+  trimDoc = withNode(trimDoc, { kind: 'surface-extrude', version: 1, sketch: 0, distance: 60 });
+  trimDoc = withNode(trimDoc, { kind: 'trim-surface', version: 1, parent: solid(1), tool: { kind: 'plane', origin: [0, 0, 30], normal: [0, 0, 1] }, keep: 'positive' });
+  const extDoc = withNode(trimDoc, { kind: 'extend-surface', version: 1, parent: solid(2), side: 'u-max', distance: 10 });
+  evalBodies(trimDoc);
+  evalBodies(extDoc);
+  const undoBodies = evalBodies(trimDoc);
+  assert.equal(undoBodies.length, 1);
+  const nb = undoBodies[0].nativeBounds!;
+  assert.ok(Math.abs((nb.max[2] - nb.min[2]) - 30) < 1e-6);
+  const sb = undoBodies[0].mesh.sheetBoundaries;
+  if (sb) {
+    assert.ok(sb['v-min'].point[2] >= 30 - 1e-4 && sb['v-max'].point[2] <= 60 + 1e-4);
+  }
+
+  // 3. #5458(b): Cap(sheet) with downstream fillet + shell fails with SHELL_REQUIRES_SOLID instead of silently keeping a solid.
+  let capDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] });
+  capDoc = withNode(capDoc, { kind: 'surface-extrude', version: 1, sketch: 0, distance: 25 });
+  capDoc = withNode(capDoc, { kind: 'cap-surface', version: 1, parent: solid(1) });
+  const capBodies = evalBodies(capDoc);
+  const vertEdge = capBodies[0].mesh.edges.find(e => Math.abs(e.a[2] - e.b[2]) > 20)!.names[0];
+  const topFace = capBodies[0].mesh.faces.find(f => f.normal[2] > 0.9)!.name;
+  let chainSheetDoc = withNode(capDoc, { kind: 'fillet', parent: solid(2), edges: [vertEdge], radius: 2 });
+  chainSheetDoc = withNode(chainSheetDoc, { kind: 'shell', parent: solid(3), thickness: 2, open: [topFace] });
+  chainSheetDoc = {
+    ...chainSheetDoc,
+    nodes: chainSheetDoc.nodes.map((n, idx) => (idx === 2 ? { ...n, mode: 'sheet' } as ModelNode : n)),
+  };
+  const sheetEval = evaluateDoc(chainSheetDoc, 2);
+  assert.equal(sheetEval.ok, false);
+  if (!sheetEval.ok) {
+    assert.match(JSON.stringify(sheetEval.error), /SHELL_REQUIRES_SOLID|solid body/i);
+  }
+});

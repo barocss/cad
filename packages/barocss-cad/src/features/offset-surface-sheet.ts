@@ -5,11 +5,14 @@
 // surface offsetting to `offsetSurface()` (exact analytic plane/cylinder/sphere/torus and certified
 // NURBS with strict `OFFSET_FOLDS` refusal) while preserving outer and inner hole trim loops.
 import { KernelError, isFrom } from '../core/barocss-error.js';
-import { basis, curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve } from '../core/math.js';
-import { add, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, div3, clone3 } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, div3, clone3, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { buildBrep, checkBrep, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
+import { buildBrep, flipSense, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepGeometry, brepInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
+import { analyticPlane, flipAnalyticDescriptor } from '../brep/analytic-descriptor.js';
+import { brepMassProperties } from '../brep/solid-mass.js';
 import {
   closestSurfacePointUV, fitClampedCurve, fitCompanionCurveInRationalBasis,
   normalizeBrepEdgeNames, partitionSheetShells,
@@ -17,7 +20,7 @@ import {
 } from '../brep/freeform-surface-utils.js';
 import { isOffsetSurfaceError, offsetSurface, type OffsetSurfaceKind } from '../blend/offset-surface.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById, incMapCount } from '../core/kernel-ssot-utils.js';
+import { incMapCount } from '../core/kernel-ssot-utils.js';
 
 export interface OffsetSurfaceSheetOptions {
   readonly id?: string;
@@ -144,30 +147,6 @@ function cloneCurve(curve: Curve, id: string, controlPoints?: readonly Point[]):
   return out;
 }
 
-function surfaceIsoCurve(surface: Surface, axis: 'u' | 'v', param: number, id: string): Curve {
-  const nu = surface.controlPoints.length, nv = surface.controlPoints[0].length;
-  const fixedU = axis === 'u';
-  const { start, values } = basis(fixedU ? surface.knotsU : surface.knotsV, fixedU ? surface.degreeU : surface.degreeV, fixedU ? nu : nv, param);
-  const nVar = fixedU ? nv : nu;
-  const cps: Point[] = new Array(nVar);
-  const ws: number[] = new Array(nVar);
-  for (let j = 0; j < nVar; j++) {
-    let hx = 0, hy = 0, hz = 0, hw = 0;
-    for (let k = 0; k < values.length; k++) {
-      const b = values[k];
-      if (b === 0) continue;
-      const iu = fixedU ? start + k : j, iv = fixedU ? j : start + k;
-      const w = surface.weights[iu][iv], p = surface.controlPoints[iu][iv], f = b * w;
-      hx += f * p[0]; hy += f * p[1]; hz += f * p[2]; hw += f;
-    }
-    cps[j] = [hx / hw, hy / hw, hz / hw];
-    ws[j] = hw;
-  }
-  const out: Curve = makeCurve(id, fixedU ? surface.degreeV : surface.degreeU, [...(fixedU ? surface.knotsV : surface.knotsU)], cps, ws);
-  validateCurve(out);
-  return out;
-}
-
 function maxCurveSurfaceGap(curve: Curve, surf: Surface, samples = 17): number {
   const [t0, t1] = curveDomain(curve);
   let maxD = 0;
@@ -223,7 +202,7 @@ function mapCurveToOffsetSurface(
     if (fHi - fLo > 1e-4 * fSpan) return null;
     const avg = 0.5 * (fLo + fHi);
     const param = Math.abs(avg - fMin) <= 1e-4 * fSpan ? fMin : Math.abs(avg - fMax) <= 1e-4 * fSpan ? fMax : avg;
-    let iso = surfaceIsoCurve(offSurf, axis, param, newCurveId);
+    let iso = extractSurfaceIsoCurve(offSurf, { fixedAxis: axis, parameter: param, curveId: newCurveId }).curve;
     if (vLo > vMin + 1e-5 * varSpan || vHi < vMax - 1e-5 * varSpan) {
       if (vHi - vLo <= 1e-6 * varSpan) return null;
       iso = curvePiece(iso, Math.max(vMin, vLo), Math.min(vMax, vHi), newCurveId);
@@ -249,11 +228,8 @@ function mapCurveToOffsetSurface(
     return evaluateSurface(offSurf, u, v);
   };
   const comp = cloneCurve(srcCurve, newCurveId, fitCompanionCurveInRationalBasis(srcCurve, liftAt, pinnedStart, pinnedEnd));
-  if (maxCurveSurfaceGap(comp, offSurf) <= Math.max(tol * 0.5, 1e-5)) return comp;
-
-  // Higher-DOF clamped B-spline refit directly on offSurf(u, v) when srcCurve's basis lacks sufficient DOF.
-  let best = comp;
-  let bestGap = maxCurveSurfaceGap(comp, offSurf);
+  let best = comp, bestGap = maxCurveSurfaceGap(comp, offSurf);
+  if (bestGap <= Math.max(tol * 0.5, 1e-5)) return comp;
   for (const nPts of [25, 49]) {
     const pts: Point[] = [];
     for (let i = 0; i < nPts; i++) {
@@ -473,19 +449,7 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     });
   }
 
-  const rawShells = partitionSheetShells(faces, id);
-  const shells = rawShells.map(sh => {
-    const useCounts = new Map<string, number>();
-    for (const f of sh.faces) {
-      for (const lp of f.loops) {
-        for (const u of lp.uses) {
-          incMapCount(useCounts, u.edge);
-        }
-      }
-    }
-    const isClosed = sh.faces.length >= 2 && useCounts.size > 0 && [...useCounts.values()].every(c => c === 2);
-    return { ...sh, closed: isClosed };
-  });
+  const shells = partitionClosedShells(faces, id);
   const allClosed = shells.length > 0 && shells.every(s => s.closed);
   const body: BrepBodyInput = {
     id: `${id}_sheet`,
@@ -517,4 +481,118 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
       surfaceKinds,
     },
   };
+}
+
+function partitionClosedShells(faces: readonly BrepFaceInput[], id: string) {
+  return partitionSheetShells(faces, id).map(sh => {
+    const uses = new Map<string, number>();
+    for (const f of sh.faces) for (const lp of f.loops) for (const u of lp.uses) incMapCount(uses, u.edge);
+    return { ...sh, closed: sh.faces.length >= 2 && uses.size > 0 && [...uses.values()].every(c => c === 2) };
+  });
+}
+
+function buildRuledSideSurface(cLo: Curve, cHi: Curve, surfId: string): Surface {
+  const normK = (ks: readonly number[]) => { const a = ks[0], sp = ks[ks.length - 1] - a; return ks.map(k => (k - a) / sp); };
+  let a = cLo, b = cHi, ku = normK(cLo.knots);
+  const kHi = normK(cHi.knots);
+  if (a.degree !== b.degree || a.controlPoints.length !== b.controlPoints.length || ku.length !== kHi.length || ku.some((k, i) => Math.abs(k - kHi[i]) > 1e-9)) {
+    const sample = (c: Curve, sfx: string) => {
+      const [t0, t1] = curveDomain(c);
+      return fitClampedCurve(Array.from({ length: 25 }, (_, i) => evaluateCurve(c, t0 + ((t1 - t0) * i) / 24)), `${surfId}_${sfx}`, 25);
+    };
+    a = sample(cLo, 'a'); b = sample(cHi, 'b'); ku = normK(a.knots);
+  }
+  const surf = makeSurface(surfId, a.degree, 1, ku, [0, 0, 1, 1], a.controlPoints.map((p, i) => [p, b.controlPoints[i]]), a.weights.map((w, i) => [w, b.weights[i]]));
+  validateSurface(surf);
+  return surf;
+}
+
+function tryPlanarRuledAnalytic(surface: Surface, tol: number): AnalyticSurfaceDescriptor | undefined {
+  const g = surface.controlPoints, o = g[0][0], du = sub(g[1][0], o), dv = sub(g[0][1], o), nRaw = cross(du, dv);
+  if (!(len(nRaw) > tol * tol)) return undefined;
+  const n = unit(nRaw);
+  return g.flat().every(p => Math.abs(dotSub(p, o, n)) <= Math.max(tol * 20, len(du) * 1e-6)) ? analyticPlane(o, n, unit(du)) : undefined;
+}
+
+export function thickenSheetExact(req: {
+  readonly id?: string;
+  readonly brep: Brep;
+  readonly thickness: number;
+  readonly side?: 'normal' | 'reverse' | 'both';
+}): Brep | null {
+  const id = req.id ?? 'thicken', t = req.thickness, src = req.brep;
+  if (!(t > 0) || !Number.isFinite(t)) brepInput('a thickness must be positive');
+  if (!src.faces.length || src.faces.some(isFacetFace)) return null;
+
+  const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
+  const faceIds = src.faces.map(f => f.id);
+  const runOffset = (tag: string, d: number): Brep | null => {
+    try { return offsetSurfaceSheet({ id: `${id}_${tag}`, brep: src, faces: faceIds, distance: d }).brep; }
+    catch (cause) {
+      if (cause instanceof Error && /OFFSET_FOLDS/i.test(cause.message)) brepGeometry(`CAPABILITY: thicken: ${cause.message}`);
+      return null;
+    }
+  };
+  const loBrep = runOffset('lo', lo), hiBrep = loBrep ? runOffset('hi', hi) : null;
+  if (!loBrep || !hiBrep || [loBrep, hiBrep].some(b => b.faces.length !== src.faces.length || b.edges.length !== src.edges.length || b.vertices.length !== src.vertices.length)) return null;
+
+  const srcMaps = brepMaps(src), loMaps = brepMaps(loBrep), hiMaps = brepMaps(hiBrep);
+  const tol = linearToleranceMM(geometryScaleMM(src.vertices.map(v => v.point)));
+  const srcEdgeUses = new Map<string, number>();
+  for (const ce of src.coedges) incMapCount(srcEdgeUses, ce.edge);
+
+  const vertices: BrepVertexInput[] = [...loBrep.vertices, ...hiBrep.vertices];
+  const edges: BrepEdgeInput[] = [...loBrep.edges, ...hiBrep.edges];
+  const faces: BrepFaceInput[] = [];
+  const pillarByPair = new Map<string, string>();
+  const getPillar = (vLo: string, vHi: string): string => {
+    const key = `${vLo}|${vHi}`, prev = pillarByPair.get(key);
+    if (prev) return prev;
+    const pLo = loMaps.vertices.get(vLo)!.point, pHi = hiMaps.vertices.get(vHi)!.point;
+    if (dist(pLo, pHi) <= tol) throw new RangeError('degenerate pillar');
+    const eid = `${id}_p${pillarByPair.size}`;
+    edges.push({ id: eid, curve: lineCurve(eid, pLo, pHi), vertices: [vLo, vHi], tolerance: tol });
+    pillarByPair.set(key, eid);
+    return eid;
+  };
+  const copyLoops = (f: BrepFace, m: ReturnType<typeof brepMaps>, rev: boolean) => f.loops.map(lid => {
+    const lp = m.loops.get(lid)!, cids = rev ? [...lp.coedges].reverse() : lp.coedges;
+    return { kind: lp.kind, uses: cids.map(cid => { const ce = m.coedges.get(cid)!; return { edge: ce.edge, sense: rev ? flipSense(ce.sense) : ce.sense }; }) };
+  });
+
+  let sideIdx = 0;
+  try {
+    for (let fi = 0; fi < src.faces.length; fi++) {
+      const srcF = src.faces[fi], loF = loBrep.faces[fi], hiF = hiBrep.faces[fi], sfx = src.faces.length > 1 ? `${fi}` : '';
+      faces.push(
+        { id: `${id}_hi_${fi}`, name: `${id}.normal${sfx}`, surface: surfaceOfFace(hiF, 'thicken'), sense: hiF.sense, ...(hiF.analytic ? { analytic: hiF.analytic } : {}), loops: copyLoops(hiF, hiMaps, false) },
+        { id: `${id}_lo_${fi}`, name: `${id}.reverse${sfx}`, surface: surfaceOfFace(loF, 'thicken'), sense: flipSense(loF.sense), ...(loF.analytic ? { analytic: flipAnalyticDescriptor(loF.analytic) } : {}), loops: copyLoops(loF, loMaps, true) },
+      );
+      for (let li = 0; li < srcF.loops.length; li++) {
+        const srcLp = srcMaps.loops.get(srcF.loops[li])!, loLp = loMaps.loops.get(loF.loops[li])!, hiLp = hiMaps.loops.get(hiF.loops[li])!;
+        if (loLp.coedges.length !== srcLp.coedges.length || hiLp.coedges.length !== srcLp.coedges.length) return null;
+        for (let ci = 0; ci < srcLp.coedges.length; ci++) {
+          if (srcEdgeUses.get(srcMaps.coedges.get(srcLp.coedges[ci])!.edge) !== 1) continue;
+          const loCe = loMaps.coedges.get(loLp.coedges[ci])!, hiCe = hiMaps.coedges.get(hiLp.coedges[ci])!;
+          const loE = loMaps.edges.get(loCe.edge)!, hiE = hiMaps.edges.get(hiCe.edge)!;
+          const loFwd = loCe.sense === 'forward', hiFwd = hiCe.sense === 'forward';
+          const pA = getPillar(loE.vertices[loFwd ? 0 : 1], hiE.vertices[hiFwd ? 0 : 1]);
+          const pB = getPillar(loE.vertices[loFwd ? 1 : 0], hiE.vertices[hiFwd ? 1 : 0]);
+          const wallSurf = buildRuledSideSurface(loFwd ? loE.curve : curveReversed(loE.curve), hiFwd ? hiE.curve : curveReversed(hiE.curve), `${id}_w${sideIdx}`);
+          const analytic = tryPlanarRuledAnalytic(wallSurf, tol);
+          faces.push({
+            id: `${id}_side_${sideIdx}`, name: `${id}.side${sideIdx}`, surface: wallSurf, sense: 'forward',
+            ...(analytic ? { analytic } : {}),
+            loops: [{ kind: 'outer', uses: [{ edge: loCe.edge, sense: loCe.sense }, { edge: pB, sense: 'forward' }, { edge: hiCe.edge, sense: flipSense(hiCe.sense) }, { edge: pA, sense: 'reversed' }] }],
+          });
+          sideIdx++;
+        }
+      }
+    }
+    const shells = partitionClosedShells(faces, id);
+    if (!shells.length || !shells.every(s => s.closed)) return null;
+    const solid = buildBrep({ source: { family: 'thicken', id }, vertices, edges, bodies: [{ id: `${id}_solid`, kind: 'solid', shells }], tolerance: tol });
+    normalizeBrepEdgeNames(solid);
+    return checkBrepStrict(solid).valid && brepMassProperties(solid, 1).volume > 1e-9 ? solid : null;
+  } catch { return null; }
 }

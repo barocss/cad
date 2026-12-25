@@ -1491,7 +1491,7 @@ export function brepEnclosingBounds(brep: Brep): EnclosingBounds3 {
     }
     if (gridWithinBox(f.surface.controlPoints, lo, hi)) continue;
     if (isPlanarFace(f)) continue;
-    if (whole(f)) {
+    if (brep.source?.family !== 'trim-surface' && whole(f)) {
       wholeNurbsFaces.push(f);
       continue;
     }
