@@ -69,6 +69,7 @@ export {
 } from './engine/part';
 export * from './sketch/clipboard';
 export * from './sketch/circularPattern';
+export * from './sketch/associativePattern';
 export * from './sketch/parametricConstraints';
 export * from './sketch/masterSketch';
 export {

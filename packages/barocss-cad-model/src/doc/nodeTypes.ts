@@ -25,7 +25,7 @@ import type {
 import type { FontSource, TextFontSource, TextStyle } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
-import type { SketchLinearPattern, SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec, SketchReferenceDimension, SketchRule } from './sketchTypes';
+import type { SketchLinearPattern, SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec, SketchPatternGroup, SketchReferenceDimension, SketchRule } from './sketchTypes';
 import type { CollisionOverride, PhysicalOverride } from './physicalOverride';
 export type { SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec };
 
@@ -893,7 +893,7 @@ export interface SketchProjectedRef {
   readonly broken?: boolean;
 }
 
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; derivedLink?: DerivedSketchLinkMeta; projectedRefs?: readonly SketchProjectedRef[]; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; derivedLink?: DerivedSketchLinkMeta; projectedRefs?: readonly SketchProjectedRef[]; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; patterns?: readonly SketchPatternGroup[]; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];

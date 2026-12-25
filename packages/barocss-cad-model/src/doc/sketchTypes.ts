@@ -64,6 +64,42 @@ export interface SketchLinearPattern {
   count: number;
 }
 
+/** 2D point tuple in sketch-plane millimeter coordinates. */
+export type Pt2 = readonly [number, number];
+
+/** Associative 2D sketch linear pattern (1D or 2D grid) persisted on a sketch draft or `SketchNode`. */
+export interface SketchLinearPatternGroup {
+  readonly kind: 'linear';
+  readonly id: string;
+  readonly sourceShapeIds: readonly string[];
+  readonly count1: number;
+  readonly spacing1: number;
+  readonly angle1Deg: number;
+  readonly count2: number;
+  readonly spacing2: number;
+  readonly angle2Deg: number;
+  readonly skipIndices?: readonly number[];
+  readonly generatedShapeIds: readonly string[];
+}
+
+/** Associative 2D sketch circular pattern persisted on a sketch draft or `SketchNode`. */
+export interface SketchCircularPatternGroup {
+  readonly kind: 'circular';
+  readonly id: string;
+  readonly sourceShapeIds: readonly string[];
+  readonly center: Pt2;
+  readonly count: number;
+  readonly totalAngleDeg: number;
+  readonly equalSpacing: boolean;
+  readonly stepAngleDeg?: number;
+  readonly rotateInstances: boolean;
+  readonly skipIndices?: readonly number[];
+  readonly generatedShapeIds: readonly string[];
+}
+
+/** Discriminated union of associative 2D sketch pattern groups. */
+export type SketchPatternGroup = SketchLinearPatternGroup | SketchCircularPatternGroup;
+
 export type ReferenceDimensionKind = 'distance' | 'dx' | 'dy';
 
 export interface SketchReferenceDimension {

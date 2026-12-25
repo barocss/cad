@@ -10,6 +10,7 @@ import type {
   SketchBand,
   SketchOffsetSpec,
   SketchParametricProfileMeta,
+  SketchPatternGroup,
 } from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
@@ -138,6 +139,8 @@ export interface SketchState { plane: SketchPlane; anchor?: SketchAnchor; /** Cl
   offsets?: SketchOffsetSpec[];
   /** Monotonic offset ID counter so removed offset relation IDs are never reused. */
   offsetSeq?: number;
+  /** Associative 2D sketch linear/circular pattern groups active in this draft. */
+  patterns?: readonly SketchPatternGroup[];
   /** Plane-free 3D sketch mode flag (#3895). When absent, existing 2D planar sketch behavior is 100% unchanged. */
   sketch3d?: true;
   /** 3D sketch entities (`point3d`, `line3d`, `arc3d`, `spline3d`) with optional associative snap refs. */
