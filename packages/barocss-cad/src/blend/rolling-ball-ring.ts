@@ -315,7 +315,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   // fillet where the contact already crossed onto the next plane before the spine finished the arc, #4344):
   // place a patch break at each interior spine junction not already within 2h of a break so the cubic loft
   // never spans a C0 tangent/curvature kink in the rolling-ball trajectory.
-  if ((chamfer || prof) && path.starts.length > 1 && breaks.length > 0) {
+  if (!chamfer && prof && path.starts.length > 1 && breaks.length > 0) {
     const stops = path.starts.slice(1).map(x => closed ? ((x % L) + L) % L : x);
     const added: { s: number; a: number; b: number }[] = [];
     for (const x of stops) {

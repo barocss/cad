@@ -223,9 +223,11 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
   const evInto = s.evInto;
   const d1Into = s.d1Into;
   let lastDist = Infinity;
+  let lastSingular = false;
   const newton = (startA: number, startB: number): XY => {
     let a = startA, b = startB;
     lastDist = Infinity;
+    lastSingular = false;
     for (let it = 0; it < 30; it++) {
       if (!d1Into || !d1Into(a, b, _paramD1)) {
         evalNurbsFD(s, a, b, 1e-7, _paramD1, _paramP0, _paramP1, _paramP2);
@@ -244,12 +246,15 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         da = (r1 * g22 - r2 * g12) / det;
         db = (g11 * r2 - g12 * r1) / det;
       } else if (g11 >= g22 && g11 > 1e-300) {
+        lastSingular = true;
         da = r1 / g11;
         db = 0;
       } else if (g22 > 1e-300) {
+        lastSingular = true;
         da = 0;
         db = r2 / g22;
       } else {
+        lastSingular = true;
         lastDist = Math.hypot(rx, ry, rz);
         break;
       }
@@ -293,14 +298,17 @@ export function nurbsParam(s: Nurbs, x: P3, hint?: { p: XY }): XY {
         // When closest grid seed sits on a singular boundary/corner (e.g., 180-deg crease vertex),
         // probe nearby interior offsets to escape the rank-deficient Jacobian.
         const du = u1 - u0, dv = v1 - v0;
-        const sx = bestU > (u0 + u1) * 0.5 ? -1 : 1;
-        const sy = bestV > (v0 + v1) * 0.5 ? -1 : 1;
-        for (let i = 0; i < CORNER_NUDGES.length && bestDist > acceptDist; i++) {
-          const nu = Math.min(u1, Math.max(u0, bestU + sx * CORNER_NUDGES[i][0] * du));
-          const nv = Math.min(v1, Math.max(v0, bestV + sy * CORNER_NUDGES[i][1] * dv));
-          const qn = newton(nu, nv);
-          const dqn = lastDist < bestDist ? lastDist : near(qn);
-          if (dqn < bestDist) { bestP = qn; bestDist = dqn; }
+        const onBoundary = bestU <= u0 + 1e-12 * du || bestU >= u1 - 1e-12 * du || bestV <= v0 + 1e-12 * dv || bestV >= v1 - 1e-12 * dv;
+        if (lastSingular || (onBoundary && bestDist < 1e-3 * s.size)) {
+          const sx = bestU > (u0 + u1) * 0.5 ? -1 : 1;
+          const sy = bestV > (v0 + v1) * 0.5 ? -1 : 1;
+          for (let i = 0; i < CORNER_NUDGES.length && bestDist > acceptDist; i++) {
+            const nu = Math.min(u1, Math.max(u0, bestU + sx * CORNER_NUDGES[i][0] * du));
+            const nv = Math.min(v1, Math.max(v0, bestV + sy * CORNER_NUDGES[i][1] * dv));
+            const qn = newton(nu, nv);
+            const dqn = lastDist < bestDist ? lastDist : near(qn);
+            if (dqn < bestDist) { bestP = qn; bestDist = dqn; }
+          }
         }
       }
     }

@@ -90,8 +90,10 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   const mid = used.map(s => [s.mid[0] * s.w, s.mid[1] * s.w, s.mid[2] * s.w, s.w]);
   // (A G2 section's inner poles, each along the chain: the fillet a quartic across, weights 1, R10.5b.)
   const inner = used[0].poles ? used[0].poles.map((_, j) => used.map(s => s.poles![j] as number[])) : null;
-  // Patches: between the breaks, each cut into pieces of at most 13 spans; an open loft ends at its last station.
-  const per = 13, cuts = [...new Set(closed ? breaks : [0, ...breaks])].filter(c => closed || (c >= 0 && c < n - 1)).sort((x, y) => x - y), bounds: number[] = [];
+  // Patches: between the breaks, each cut into pieces of at most `per` spans; an open loft ends at its last station.
+  // Linear-section (chamfer) strips use wider multi-span patches (up to 48 spans) to keep multi-patch Boolean face
+  // counts compact without relaxing contact/section tolerance (#5438).
+  const per = used[0].linear ? 96 : 13, cuts = [...new Set(closed ? breaks : [0, ...breaks])].filter(c => closed || (c >= 0 && c < n - 1)).sort((x, y) => x - y), bounds: number[] = [];
   const end = closed ? cuts[0] + n : n - 1;
   for (let k = 0; k < cuts.length; k++) {
     const x = cuts[k], y = k + 1 < cuts.length ? cuts[k + 1] : end, pieces = Math.ceil((y - x) / per);

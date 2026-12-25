@@ -444,7 +444,16 @@ test('fit-mesh-section (#5444): resolves single faceted mesh body even with empt
   assert.equal(holeSketch.profile, 'loop');
   assert.equal(holeSketch.holes?.length, 1);
 
-  // Case C: Ambiguous 2 faceted meshes with empty selection -> structured BAD_REFERENCE refusal (never TypeError)
+  // Case C2: Explicitly selecting a point-cloud body must NOT fall through to an unselected faceted mesh body
+  const pcBodies = [...ev.bodies, { ...ev.bodies[1], key: 'b99', family: 'point-cloud' as const }];
+  const ctxPcSelected = { doc, bodies: pcBodies, selection: { bodies: [2], faces: [], edges: [] } };
+  assert.equal(fitCmd.available(ctxPcSelected).ok, false, 'selecting a point-cloud body must not fall through to an unselected mesh');
+  assert.throws(
+    () => fitCmd.build!(ctxPcSelected, { plane: 'xy', offset: 10 }),
+    (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /BAD_REFERENCE/.test(err.message),
+  );
+
+  // Case D: Ambiguous 2 faceted meshes with empty selection -> structured BAD_REFERENCE refusal (never TypeError)
   let twoMeshDoc = withNode(emptyDoc(), { kind: 'mesh', name: 'M1', unit: 'mm', ...boxMesh, representation: 'facets' });
   twoMeshDoc = withNode(twoMeshDoc, { kind: 'mesh', name: 'M2', unit: 'mm', ...boxMesh, representation: 'facets' });
   const evTwo = evaluateDoc(twoMeshDoc, 1);

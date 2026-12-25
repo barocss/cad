@@ -265,7 +265,7 @@ function sliceTargetBody(ctx: Ctx): BodyResult | null {
   if (picked.length > 1) return null;
   if (picked.length === 1) {
     const body = ctx.bodies[picked[0]];
-    if (body && body.family !== 'point-cloud') return body;
+    if (body) return body.family !== 'point-cloud' ? body : null;
   }
   const faceted = ctx.bodies.filter(b => b.family === 'faceted');
   if (faceted.length === 1) return faceted[0];
