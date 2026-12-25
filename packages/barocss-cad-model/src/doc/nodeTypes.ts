@@ -66,7 +66,7 @@ export type FrameNotch = { kind: 'holesaw'; diameter: Dim; offset?: Dim } | { ki
 export interface FrameCorners {
   /** Full joint clearance in mm; a per-point zero overrides this default. */
   gap?: Dim;
-  default?: 'mitre' | 'butt' | 'none';
+  default?: 'mitre' | 'butt' | 'cope' | 'none';
   /** Three or more members ending at a point (FR3b, D126): an ordered trim (`order`) or left square (`none`, the default). */
   multi?: 'order' | 'none';
   /** Members ending on another's length (T-joints, FR3b): butted on its face, coped to its envelope, or left (`none`, the default). */
