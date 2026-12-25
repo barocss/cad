@@ -188,3 +188,61 @@ test('#3484 Copy/Paste translates entities with fresh IDs and X toggle flips con
   assert.equal(t2.profileCount, 4);
   assert.equal(t2.shapes[0].construction, undefined);
 });
+
+test('#5340 project3DEdgeToSketch returns null for non-finite segment, polyline, and circle inputs', () => {
+  const plane = standardPlane('xy');
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(
+      project3DEdgeToSketch({ kind: 'segment', start: [bad, 0, 0], end: [10, 0, 0] }, plane),
+      null,
+      `segment with start[0]=${String(bad)} must return null`,
+    );
+    assert.equal(
+      project3DEdgeToSketch({ kind: 'segment', start: [0, 0, 0], end: [10, bad, 0] }, plane),
+      null,
+      `segment with end[1]=${String(bad)} must return null`,
+    );
+    assert.equal(
+      project3DEdgeToSketch({ kind: 'polyline', points: [[0, 0, 0], [bad, 5, 0], [10, 0, 0]], closed: true }, plane),
+      null,
+      `closed polyline with non-finite point=${String(bad)} must return null`,
+    );
+    assert.equal(
+      project3DEdgeToSketch({ kind: 'circle', center: [bad, 0, 0], normal: [0, 0, 1], radius: 5 }, plane),
+      null,
+      `circle with non-finite center=${String(bad)} must return null`,
+    );
+    assert.equal(
+      project3DEdgeToSketch({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, bad], radius: 5 }, plane),
+      null,
+      `circle with non-finite normal=${String(bad)} must return null`,
+    );
+    assert.equal(
+      project3DEdgeToSketch({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: bad }, plane),
+      null,
+      `circle with non-finite radius=${String(bad)} must return null`,
+    );
+  }
+
+  // Zero normal circle and invalid tolerance must also return null
+  assert.equal(
+    project3DEdgeToSketch({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, 0], radius: 5 }, plane),
+    null,
+  );
+  assert.equal(
+    project3DEdgeToSketch({ kind: 'segment', start: [0, 0, 0], end: [10, 0, 0] }, plane, { deduplicateTolerance: Number.NaN }),
+    null,
+  );
+
+  // project3DFaceToSketch skips non-finite loops cleanly while keeping valid loops
+  const faceRes = project3DFaceToSketch(
+    {
+      outerLoop: [[0, 0, 0], [20, 0, 0], [20, 10, 0], [0, 10, 0]],
+      innerLoops: [[[Number.NaN, 2, 0], [5, 2, 0], [5, 5, 0]]],
+    },
+    plane,
+  );
+  assert.equal(faceRes.projectedLoopCount, 1);
+  assert.equal(faceRes.skippedDegenerateCount, 1);
+});

@@ -378,6 +378,9 @@ export function joinVectorNetworkSelection(
 ): JoinVectorNetworkOutcome {
   const smooth = opts.smooth ?? false;
   const weldTolMm = opts.weldTolMm ?? 1.0;
+  if (!Number.isFinite(weldTolMm) || weldTolMm < 0) {
+    return { ok: false, reason: 'Weld tolerance must be a finite non-negative number.' };
+  }
 
   let pair: [string, string] | null = null;
   if (opts.vertexIds && opts.vertexIds.length >= 2) {
@@ -420,7 +423,14 @@ export function joinVectorNetworkSelection(
   const vb = vMap.get(pair[1]);
   if (!va || !vb) return { ok: false, reason: 'Open endpoint vertex missing.' };
 
+  if (!Number.isFinite(va.x) || !Number.isFinite(va.y) || !Number.isFinite(vb.x) || !Number.isFinite(vb.y)) {
+    return { ok: false, reason: 'Endpoint vertex coordinates must be finite.' };
+  }
+
   const dist = Math.hypot(vb.x - va.x, vb.y - va.y);
+  if (!Number.isFinite(dist)) {
+    return { ok: false, reason: 'Endpoint vertex coordinates must be finite.' };
+  }
   if (dist <= weldTolMm) {
     const welded = weldOpenEndpoints(net, pair[0], pair[1]);
     if (!welded.ok) return welded;

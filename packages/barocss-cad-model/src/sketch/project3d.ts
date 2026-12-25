@@ -77,9 +77,18 @@ function buildOrthonormalBasis(normal: Vec3): readonly [Vec3, Vec3] {
   return [u, v];
 }
 
+function isFiniteVec3(v: Vec3 | undefined): v is Vec3 {
+  return Array.isArray(v) && v.length >= 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+function isFiniteP2(p: P2 | undefined): p is P2 {
+  return Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+}
+
 /**
  * Projects a single 3D edge (segment, polyline, or analytic circle) onto `plane`.
- * Returns `null` if the projected entity collapses to a degenerate point (e.g. edge-on segment).
+ * Returns `null` if the projected entity collapses to a degenerate point (e.g. edge-on segment)
+ * or contains non-finite coordinates.
  */
 export function project3DEdgeToSketch(
   edge: ProjectableEdge3D,
@@ -87,12 +96,16 @@ export function project3DEdgeToSketch(
   options: Project3DOptions = {},
 ): SketchShape | null {
   const tol = options.deduplicateTolerance ?? 1e-6;
+  if (!Number.isFinite(tol) || tol < 0) return null;
   const constructionMeta = options.construction ? { construction: true as const } : {};
 
   if (edge.kind === 'segment') {
+    if (!isFiniteVec3(edge.start) || !isFiniteVec3(edge.end)) return null;
     const a = toLocal(plane, edge.start);
     const b = toLocal(plane, edge.end);
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= tol) return null;
+    if (!isFiniteP2(a) || !isFiniteP2(b)) return null;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!Number.isFinite(len) || !(len > tol)) return null;
     return {
       kind: 'polygon',
       points: [a, b],
@@ -102,11 +115,13 @@ export function project3DEdgeToSketch(
   }
 
   if (edge.kind === 'polyline') {
+    if (!edge.points.every(isFiniteVec3)) return null;
     const closed = edge.closed ?? false;
     const projected = edge.points.map(pt => toLocal(plane, pt));
+    if (!projected.every(isFiniteP2)) return null;
     const cleaned = deduplicate2DPoints(projected, closed, tol);
     if (closed ? cleaned.length < 3 : cleaned.length < 2) return null;
-    if (closed && Math.abs(signedArea2D(cleaned)) <= tol * tol) return null;
+    if (closed && !(Math.abs(signedArea2D(cleaned)) > tol * tol)) return null;
     return {
       kind: 'polygon',
       points: cleaned,
@@ -116,15 +131,22 @@ export function project3DEdgeToSketch(
   }
 
   // Analytic circle projection
-  if (!(edge.radius > tol)) return null;
+  if (!Number.isFinite(edge.radius) || !(edge.radius > tol)) return null;
+  if (!isFiniteVec3(edge.center) || !isFiniteVec3(edge.normal)) return null;
+  if (!isFiniteVec3(plane.normal)) return null;
+  if (!(Math.hypot(edge.normal[0], edge.normal[1], edge.normal[2]) > 1e-12)) return null;
+  if (!(Math.hypot(plane.normal[0], plane.normal[1], plane.normal[2]) > 1e-12)) return null;
   const cn = unit(edge.normal);
   const pn = unit(plane.normal);
   const cosAngle = Math.abs(dot(cn, pn));
+  if (!Number.isFinite(cosAngle)) return null;
   if (cosAngle >= 1 - 1e-5) {
     // Coplanar or parallel plane: preserve exact analytic 2D circle!
+    const c = toLocal(plane, edge.center);
+    if (!isFiniteP2(c)) return null;
     return {
       kind: 'circle',
-      c: toLocal(plane, edge.center),
+      c,
       r: edge.radius,
       ...constructionMeta,
     };
@@ -144,7 +166,9 @@ export function project3DEdgeToSketch(
     ];
     const a = toLocal(plane, p0);
     const b = toLocal(plane, p1);
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= tol) return null;
+    if (!isFiniteP2(a) || !isFiniteP2(b)) return null;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!Number.isFinite(len) || !(len > tol)) return null;
     return { kind: 'polygon', points: [a, b], closed: false, ...constructionMeta };
   }
 
@@ -161,10 +185,12 @@ export function project3DEdgeToSketch(
       edge.center[1] + u[1] * ct + v[1] * st,
       edge.center[2] + u[2] * ct + v[2] * st,
     ];
-    pts.push(toLocal(plane, w));
+    const p = toLocal(plane, w);
+    if (!isFiniteP2(p)) return null;
+    pts.push(p);
   }
   const cleaned = deduplicate2DPoints(pts, true, tol);
-  if (cleaned.length < 3 || Math.abs(signedArea2D(cleaned)) <= tol * tol) return null;
+  if (cleaned.length < 3 || !(Math.abs(signedArea2D(cleaned)) > tol * tol)) return null;
   return {
     kind: 'polygon',
     points: cleaned,

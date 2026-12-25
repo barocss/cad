@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { BarocssError } from '@barocss/cad';
+import { pinBlobs } from '../src/engine/blobs';
+import { fontFromBytes } from '../src/engine/font/source';
 import { readTrueTypeFont, isTrueTypeError, type TrueTypeErrorCode, type TrueTypeGlyph, type TrueTypePoint } from '../src/engine/font/trueType';
+import { createSketchTextShape, explodeSketchTextShape, sketchTextShapeError } from '../src/sketch/explodeText';
 
 const fontRoot = resolve(import.meta.dirname, 'fixtures/fonts');
 const fontFiles = ['abeezee/ABeeZee-Regular.ttf', 'nanum-gothic/NanumGothic-Regular.ttf', 'nanum-myeongjo/NanumMyeongjo-Regular.ttf'];
@@ -263,4 +267,30 @@ test('composite expansion enforces whole-query point and component budgets', () 
   const empty = new Uint8Array();
   throwsCode(() => readTrueTypeFont(makeFont([empty, manyComponents(257, 0)])).glyph(0x1f600), 'TTF_BUDGET');
   throwsCode(() => readTrueTypeFont(makeFont([empty, repeatedOriginGlyph(40000), manyComponents(2, 1)])).glyph(0x1f600), 'TTF_BUDGET');
+});
+
+test('#5355 sketchTextShapeError and createSketchTextShape reject zero, negative, and non-finite tolerance', async () => {
+  const font = await fontFromBytes(fontBytes(0), { filename: 'ABeeZee-Regular.ttf' });
+  const release = pinBlobs([font.blob]);
+  try {
+    const valid = createSketchTextShape({ text: 'A', font, size: 10, at: [0, 0], tolerance: 0.02 });
+    assert.equal(sketchTextShapeError(valid), null);
+
+    for (const badTol of [0, -5, -1e-9, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.ok(
+        sketchTextShapeError({ ...valid, tolerance: badTol }) !== null,
+        `expected sketchTextShapeError refusal for tolerance=${String(badTol)}`,
+      );
+      assert.throws(
+        () => createSketchTextShape({ text: 'A', font, size: 10, at: [0, 0], tolerance: badTol }),
+        error => error instanceof BarocssError && error.code === 'VALUE',
+      );
+      assert.throws(
+        () => explodeSketchTextShape(valid, { tolerance: badTol }),
+        error => error instanceof BarocssError && error.code === 'VALUE',
+      );
+    }
+  } finally {
+    release();
+  }
 });

@@ -71,6 +71,7 @@ export type CircularPatternResult =
 
 const DEG_TO_RAD = Math.PI / 180;
 const EPS = 1e-12;
+export const CIRCULAR_PATTERN_MAX_COUNT = 360;
 
 function isFinitePoint2(p: Point2 | undefined): p is Point2 {
   return Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
@@ -251,6 +252,9 @@ export function computeCircularPatternAngles(spec: CircularPatternSpec): readonl
   }
   const count = Math.trunc(spec.count);
   if (count < 2) return [];
+  if (count > CIRCULAR_PATTERN_MAX_COUNT) {
+    throw new RangeError(`computeCircularPatternAngles: count must be <= ${CIRCULAR_PATTERN_MAX_COUNT} (got ${String(spec.count)}).`);
+  }
   const equalSpacing = spec.equalSpacing !== false;
   const sign = spec.clockwise ? -1 : 1;
 
@@ -299,16 +303,16 @@ export function validateCircularPattern(
       reason: 'Circular pattern center must be a finite 2D point [x, y].',
     };
   }
-  if (!Number.isInteger(spec.count) || spec.count < 2) {
+  if (!Number.isInteger(spec.count) || spec.count < 2 || spec.count > CIRCULAR_PATTERN_MAX_COUNT) {
     return {
       code: 'INVALID_COUNT',
-      reason: `Circular pattern count must be an integer >= 2 (got ${String(spec.count)}).`,
+      reason: `Circular pattern count must be an integer in 2..${CIRCULAR_PATTERN_MAX_COUNT} (got ${String(spec.count)}).`,
     };
   }
   const equalSpacing = spec.equalSpacing !== false;
   if (equalSpacing) {
     const total = spec.totalAngleDeg ?? 360;
-    if (!Number.isFinite(total) || Math.abs(total) <= EPS || Math.abs(total) > 360 + 1e-6) {
+    if (!Number.isFinite(total) || total <= EPS || total > 360 + 1e-6) {
       return {
         code: 'INVALID_ANGLE',
         reason: `Equal-spacing totalAngleDeg must be in (0, 360] (got ${String(total)}).`,

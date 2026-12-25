@@ -108,8 +108,12 @@ function autoReg_uniqueTag(base: string, usedTags: Set<string>): string {
   return unique;
 }
 
+function isFiniteP2(p: P2 | undefined): p is P2 {
+  return Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+}
+
 function addCircleSegments(out: CurveSegment2[], c: P2, r: number, tag: string | undefined): void {
-  if (!(r > 1e-9)) return;
+  if (!isFiniteP2(c) || !Number.isFinite(r) || !(r > 1e-9)) return;
   out.push({ kind: 'arc', c: [c[0], c[1]], r, t0: 0, sweep: Math.PI, ...(tag ? { tag } : {}) });
   out.push({ kind: 'arc', c: [c[0], c[1]], r, t0: Math.PI, sweep: Math.PI, ...(tag ? { tag } : {}) });
 }
@@ -133,14 +137,15 @@ export function sketchShapesToCurveSegments(
     }
 
     if (s.kind === 'rectangle') {
+      if (!isFiniteP2(s.a) || !isFiniteP2(s.b)) continue;
       const x0 = Math.min(s.a[0], s.b[0]), x1 = Math.max(s.a[0], s.b[0]);
       const y0 = Math.min(s.a[1], s.b[1]), y1 = Math.max(s.a[1], s.b[1]);
-      if (x1 - x0 <= 1e-9 || y1 - y0 <= 1e-9) continue;
+      if (!(x1 - x0 > 1e-9) || !(y1 - y0 > 1e-9)) continue;
       // Match rectangle corners order (`a -> (b.x, a.y) -> b -> (a.x, b.y)`) so `s.ids[0..3]` align cleanly.
       const corners: P2[] = [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
       for (let i = 0; i < 4; i++) {
         const a = corners[i], b = corners[(i + 1) % 4];
-        if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-9) continue;
+        if (!(Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9)) continue;
         out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], ...(s.ids?.[i] ? { tag: s.ids[i] } : {}) });
       }
       continue;
@@ -152,8 +157,9 @@ export function sketchShapesToCurveSegments(
     }
 
     if (s.kind === 'slot') {
+      if (!isFiniteP2(s.a) || !isFiniteP2(s.b) || !Number.isFinite(s.r)) continue;
       const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]);
-      if (!(s.r > 1e-9) || len <= 1e-9) continue;
+      if (!(s.r > 1e-9) || !(len > 1e-9)) continue;
       const segs = slotSegments(s.a, s.b, s.r);
       for (let i = 0; i < segs.length; i++) {
         const cur = segs[i], next = segs[(i + 1) % segs.length];
@@ -173,9 +179,28 @@ export function sketchShapesToCurveSegments(
     if (s.kind === 'polygon') {
       const pts = s.points;
       const segCount = s.closed ? pts.length : Math.max(0, pts.length - 1);
+      // Validate the entire polygon operand upfront so non-finite vertices, Bézier control points,
+      // or arc bulges never silently degrade into straight-line fallbacks (#5352).
+      let validPolygon = pts.every(isFiniteP2);
+      if (validPolygon) {
+        for (let i = 0; i < segCount; i++) {
+          const bez = s.beziers?.[i];
+          if (bez !== undefined && bez !== null && !wellFormedBezierSegment(bez)) {
+            validPolygon = false;
+            break;
+          }
+          const rawBulge = s.bulges?.[i];
+          if (rawBulge !== undefined && !Number.isFinite(rawBulge)) {
+            validPolygon = false;
+            break;
+          }
+        }
+      }
+      if (!validPolygon) continue;
+
       for (let i = 0; i < segCount; i++) {
         const a = pts[i], b = pts[(i + 1) % pts.length];
-        if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-9) continue;
+        if (!(Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9)) continue;
         const tag = s.ids?.[i];
         const bez = s.beziers?.[i];
         if (bez && wellFormedBezierSegment(bez)) {

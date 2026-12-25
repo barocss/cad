@@ -107,7 +107,7 @@ const canonicalIndex = (k: string) => String(Number(k)) === k && Number.isIntege
  */
 export function rectilinearConflict(points: P2[], c: OutlineConstraints, bulges: number[] = []): ConflictProof {
   const n = points.length, out: ConflictProof = { proven: false, why: 'outside-class' };
-  if (!n || bulges.some(Boolean) || c.circles?.length || c.circleRadii?.length || Object.keys(c.radii ?? {}).length
+  if (!n || bulges.some(b => !Number.isFinite(b) || b !== 0) || c.circles?.length || c.circleRadii?.length || Object.keys(c.radii ?? {}).length
     || c.tangents?.length || c.equalRadii?.length || c.concentric?.length) return out;
   if (!points.every(p => finite(p[0], p[1]))) return out;
   const hv = c.hv ?? inferredHV(points, bulges), isH = new Set(hv.h), isV = new Set(hv.v);

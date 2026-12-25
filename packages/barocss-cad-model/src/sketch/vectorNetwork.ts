@@ -662,11 +662,13 @@ export function vectorNetworkToCurveSegments(
     if (!va || !vb) continue;
     const a: P2 = edgeTrimStart.get(e.id) ?? [va.x, va.y];
     const b: P2 = edgeTrimEnd.get(e.id) ?? [vb.x, vb.y];
-    if (vn_dist(a, b) <= VN_EPS) continue;
+    if (!Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) continue;
+    if (!(vn_dist(a, b) > VN_EPS)) continue;
 
     if (e.kind === 'line') {
       out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], tag: e.id });
     } else if (e.kind === 'arc') {
+      if (e.bulge !== undefined && !Number.isFinite(e.bulge)) continue;
       const bulge = e.bulge ?? 0;
       if (Math.abs(bulge) <= 1e-12) {
         out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]], tag: e.id });
