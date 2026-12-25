@@ -70,10 +70,14 @@ import {
   cornerTool, straightTool, pairOf, byTag, translationalTool, coaxialTool, arcTool,
 } from './edge-finish-tools.js';
 import { tryPhasedMixedOrSetbackFillet, runFinishBrepEdgesWithFallback } from './edge-finish-phased.js';
+import { filletOpenSheetEdges } from './open-sheet-fillet.js';
 
 export { guardTangentEdges, supportsQuarterRimFillet, type FilletContinuity, type FilletCornerMode, type FinishOptions };
 
 export function finishBrepEdges(body: Brep, names: readonly string[], size: number, kind: EdgeFinishKind, id: string, options: FinishOptions = {}): Brep {
+  if (body.bodies.length > 0 && body.bodies.every(b => b.kind === 'sheet')) {
+    return filletOpenSheetEdges(body, names, size, kind, id, options);
+  }
   return runFinishBrepEdgesWithFallback(finishEdges, body, names, size, kind, id, options);
 }
 

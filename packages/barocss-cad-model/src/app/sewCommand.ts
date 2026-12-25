@@ -7,8 +7,11 @@ import { refusal } from '../engine/refusal';
 import { refOf, selectedBodies } from './bodyRef';
 
 const OK = { ok: true as const };
-const SEW_FIELDS: readonly Field[] = [{ key: 'tol', label: SEW_TOLERANCE_LABEL, kind: 'mm', min: 0, max: 1 }];
-const SEW_DEFAULTS: Values = { tol: 0 };
+const SEW_FIELDS: readonly Field[] = [
+  { key: 'tol', label: SEW_TOLERANCE_LABEL, kind: 'mm', min: 0, max: 1 },
+  { key: 'allowOpenShell', label: 'Allow open surface', kind: 'choice', options: [{ value: 'yes', label: 'Yes (keep open sheet if unclosed)' }, { value: 'no', label: 'No (require closed solid)' }] },
+];
+const SEW_DEFAULTS: Values = { tol: 0, allowOpenShell: 'yes' };
 
 const MAX_SEW_SHEETS = CadPartLimits.sewTargets ?? 256;
 
@@ -54,12 +57,14 @@ export const sewCommand: Command = {
     if (sheets) {
       const tol = Number(values.tol ?? 0);
       if (!Number.isFinite(tol) || tol < 0 || tol > 1) throw refusal('VALUE', 'Sew: tolerance must be between 0 and 1 mm.');
+      const allowOpenShell = values.allowOpenShell !== 'no';
       return withNode(ctx.doc, {
         kind: 'sew',
         names: sheets.map(s => s.key),
         targets: sheets.map(refOf),
         surfaces: [],
         ...(tol > 0 ? { tolerance: tol } : {}),
+        ...(allowOpenShell ? { allowOpenShell: true } : {}),
       });
     }
     const snap = sewSnapshot(ctx);

@@ -870,8 +870,11 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
         const f = k / (nSamp - 1);
         const uv: [number, number] = si === 0 ? [f, 0] : si === 1 ? [1, f] : si === 2 ? [1 - f, 1] : [0, 1 - f];
         const s = adjSampleOnEdge(seg, f, center, tol);
-        const cornerInterior = f >= 0.14 && f <= 0.86;
-        const useG1 = continuity === 'G1' && cornerInterior && s.adjNormal !== undefined;
+        // Smooth C2 Hermite taper toward corners prevents step-function twist pinching on orthogonal box shells (#5329).
+        const edgeDist = Math.min(f, 1 - f);
+        const tCorner = Math.min(1, edgeDist / 0.22);
+        const cornerWeight = tCorner * tCorner * (3 - 2 * tCorner);
+        const useG1 = continuity === 'G1' && cornerWeight > 1e-4 && s.adjNormal !== undefined;
         constraints.push({
           u: uv[0],
           v: uv[1],
@@ -879,10 +882,10 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
           posWeight: 5e7,
           ...(useG1 ? {
             adjNormal: s.adjNormal,
-            g1Weight: 5e4,
+            g1Weight: 5e4 * cornerWeight,
             inwardUV,
             targetTangent3: scale(s.inward!, Math.max(tol, sideCrossScale[si])),
-            tangentWeight: 25,
+            tangentWeight: 25 * cornerWeight,
           } : {}),
         });
       }

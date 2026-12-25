@@ -69,14 +69,22 @@ test('Sew unlocks for 2+ parametric open surface sheets and sews a closed 6-shee
   const oneCtx: Ctx = { doc, bodies, selection: { bodies: [sheetIndices[0]], faces: [], edges: [] } };
   assert.equal(sewCmd.available(oneCtx).ok, false);
 
-  // 2. Selecting 2 open sheets unlocks Sew and reports SEW_UNMATCHED_EDGES when evaluated (not stuck disabled!)
+  // 2a. Selecting 2 adjacent open sheets unlocks Sew and sews into a valid open multi-patch sheet by default (#5330)
   const twoCtx: Ctx = { doc, bodies, selection: { bodies: sheetIndices.slice(0, 2), faces: [], edges: [] } };
   assert.equal(sewCmd.available(twoCtx).ok, true);
   const twoDoc = sewCmd.build!(twoCtx, { tol: 0 });
   const twoEval = evaluateDoc(twoDoc, 2);
-  assert.equal(twoEval.ok, false);
-  if (!twoEval.ok) {
-    assert.equal(twoEval.error.title, 'Sew leaves unmatched edges');
+  assert.ok(twoEval.ok, twoEval.ok ? '' : `${twoEval.error.title}: ${twoEval.error.detail}`);
+  const twoSheet = twoEval.bodies.find(b => b.ref?.node === twoDoc.nodes.length - 1);
+  assert.ok(twoSheet, 'expected sewn open multi-patch sheet');
+  assert.equal(twoSheet.topology?.kind, 'sheet');
+
+  // 2b. Explicitly setting allowOpenShell: 'no' requires a closed solid and reports SEW_UNMATCHED_EDGES
+  const strictTwoDoc = sewCmd.build!(twoCtx, { tol: 0, allowOpenShell: 'no' });
+  const strictTwoEval = evaluateDoc(strictTwoDoc, 20);
+  assert.equal(strictTwoEval.ok, false);
+  if (!strictTwoEval.ok) {
+    assert.equal(strictTwoEval.error.title, 'Sew leaves unmatched edges');
   }
 
   // 3. Selecting all 6 closing sheets unlocks Sew and sews into a valid watertight 20x15x10 solid (3000 mm³)!
@@ -89,4 +97,27 @@ test('Sew unlocks for 2+ parametric open surface sheets and sews a closed 6-shee
   assert.ok(sewnSolid, 'expected new sewn solid body');
   assert.equal(sewnSolid.topology?.kind, 'solid');
   assert.ok(Math.abs((sewnSolid.volume ?? 0) - 3000) < 1e-2, `expected ~3000 mm³, got ${sewnSolid.volume}`);
+});
+
+test('#5317: multi-piece faceted mesh node (e.g. TPMS gyroid) evaluates cleanly in evaluateDoc without explicit pieces count', () => {
+  // Two disjoint closed tetrahedra representing a multi-component TPMS lattice mesh added to scene.
+  const positions = [
+    0, 0, 0,  10, 0, 0,  0, 10, 0,  0, 0, 10,
+    20, 0, 0, 30, 0, 0, 20, 10, 0, 20, 0, 10,
+  ];
+  const indices = [
+    0, 2, 1,  0, 1, 3,  1, 2, 3,  0, 3, 2,
+    4, 6, 5,  4, 5, 7,  5, 6, 7,  4, 7, 6,
+  ];
+  const doc = withNode(emptyDoc(), {
+    kind: 'mesh',
+    name: 'b3 TPMS (gyroid)',
+    unit: 'mm',
+    positions,
+    indices,
+    representation: 'facets',
+  });
+  const res = evaluateDoc(doc, 1);
+  assert.ok(res.ok, res.ok ? '' : `${res.error.title}: ${res.error.detail}`);
+  assert.equal(res.bodies.length, 2, 'expected both disconnected TPMS components to evaluate as bodies');
 });

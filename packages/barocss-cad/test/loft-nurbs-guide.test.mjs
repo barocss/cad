@@ -174,3 +174,25 @@ test('CG1.3 quintic nonuniform height and a wide bow retain independently integr
   for (let i = 0; i < 3; i++) assert.ok(Math.abs(m.centroid[i] - expected.centroid[i]) < 1e-8, `${m.centroid}`);
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) assert.ok(Math.abs(m.inertia[i][j] - expected.inertia[i][j]) < 1e-8, `inertia ${i},${j}: ${m.inertia[i][j]} != ${expected.inertia[i][j]}`);
 });
+
+test('#5319: descending top->bottom guide auto-reverses and edge-midpoint crossing splits section edges cleanly', () => {
+  const rect = (w, d) => [
+    { kind: 'line', start: [-w / 2, -d / 2], end: [w / 2, -d / 2] },
+    { kind: 'line', start: [w / 2, -d / 2], end: [w / 2, d / 2] },
+    { kind: 'line', start: [w / 2, d / 2], end: [-w / 2, d / 2] },
+    { kind: 'line', start: [-w / 2, d / 2], end: [-w / 2, -d / 2] },
+  ];
+  const sections = [{ profile: rect(40, 30), z: 0 }, { profile: rect(24, 18), z: 50 }];
+  // Descending top->bottom guide crossing right edge midpoints (12, 0, 50) -> (32, 0, 25) -> (20, 0, 0).
+  const descMid = { kind: 'nurbs', degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[12, 0, 50], [32, 0, 25], [20, 0, 0]] };
+  const ascMid = { kind: 'nurbs', degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[20, 0, 0], [32, 0, 25], [12, 0, 50]] };
+  const rDesc = loftSolid({ id: 'l_desc', name: 'l_desc', sections, guide: descMid });
+  const rAsc = loftSolid({ id: 'l_asc', name: 'l_asc', sections, guide: ascMid });
+  assert.equal(checkBrep(rDesc.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(rAsc.brep, { strict: true }).valid, true);
+  const mDesc = rDesc.mass(1), mAsc = rAsc.mass(1);
+  // Cavalieri frustum volume: (50/3) * (40*30 + sqrt(40*30*24*18) + 24*18) = 39200 mm^3.
+  assert.ok(Math.abs(mDesc.volume - 39200) < 1e-6, `desc volume ${mDesc.volume}`);
+  assert.ok(Math.abs(mAsc.volume - 39200) < 1e-6, `asc volume ${mAsc.volume}`);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(mDesc.centroid[i] - mAsc.centroid[i]) < 1e-8);
+});
