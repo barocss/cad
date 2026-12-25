@@ -13,7 +13,14 @@ function curveMidpoint(curve: Curve): Point {
 }
 
 function withEdgeName(edge: BrepEdge, name: string): BrepEdge {
-  return { id: edge.id, curve: edge.curve, vertices: edge.vertices, tolerance: edge.tolerance, name };
+  return {
+    id: edge.id,
+    curve: edge.curve,
+    vertices: edge.vertices,
+    tolerance: edge.tolerance,
+    name,
+    ...(edge.toleranceGrowth === undefined ? {} : { toleranceGrowth: edge.toleranceGrowth }),
+  };
 }
 
 function sortedFacePairName(names: string[]): string {
@@ -81,14 +88,26 @@ export function assignBrepEdgeNames(brep: Brep): Brep {
   }
 
   const finalNames = baseNames.slice();
+  const usedNames = new Set<string>();
+  for (const [base, group] of groups) {
+    if (group.length === 1) usedNames.add(base);
+  }
   const compareIndex = (i: number, j: number): number =>
     byPosition(curveMidpoint(brep.edges[i].curve), curveMidpoint(brep.edges[j].curve));
 
   for (const [base, group] of groups) {
     if (group.length <= 1) continue;
     group.sort(compareIndex);
+    let suffix = 1;
     for (let k = 0; k < group.length; k++) {
-      finalNames[group[k]] = `${base}#${k + 1}`;
+      let cand = `${base}#${suffix}`;
+      while (usedNames.has(cand)) {
+        suffix++;
+        cand = `${base}#${suffix}`;
+      }
+      usedNames.add(cand);
+      finalNames[group[k]] = cand;
+      suffix++;
     }
   }
 

@@ -85,7 +85,8 @@ export function finishTopology(body: Brep) {
 /** Recognize the native quarter rim qualified for two endpoint radii in the part facade. */
 export function supportsQuarterRimFillet(body: Brep, name: string, a: Point, b: Point): boolean {
   if (!isSingleClosedSolid(body)) return false;
-  const found = body.edges.filter(edge => edge.name === name);
+  const byNameMatches = body.edges.filter(edge => edge.name === name);
+  const found = byNameMatches.length ? byNameMatches : body.edges.filter(edge => edge.id === name);
   if (found.length !== 1) return false;
   const [edge] = found;
   const circle = circleOf(edge.curve);

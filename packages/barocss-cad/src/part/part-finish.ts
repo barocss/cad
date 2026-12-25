@@ -117,10 +117,11 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       const finishExpect = expectOf(f, fail);
       return () => {
         const t = target[0], kind = f.kind as 'chamfer' | 'fillet', reports: FilletReport[] = [];
-        const radii = authored && atChainEnds(authored, k.brepOf(t, 'target'), f.edges as string[], fail, kind, finishExpect);
+        const targetId = typeof f.target === 'string' && f.target.length ? f.target : 'target';
+        const radii = authored && atChainEnds(authored, k.brepOf(t, targetId), f.edges as string[], fail, kind, finishExpect);
         const targets = !shape && !continuity && !resolvedEdgeRadii && !corner ? new Set<string>() : undefined;
         const singleConvexEdge = authored?.length === 4 && authored.some(point => point.fraction !== undefined);
-        const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge, chamferProfile, cliffOptions, finishExpect);
+        const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge, chamferProfile, cliffOptions, finishExpect, targetId);
         // A body that left the upright family keeps how it was made, so that it can still be shelled — past a
         // variable-radius fillet too (its hollow's radius is the outer one less the wall, D108), not past a conic or G2 one
         // or an asymmetric chamfer.
@@ -149,7 +150,7 @@ function atChainEnds(radii: readonly { at: Point; radius: number; atEnd: boolean
   if (!ending.length) return plain;
   const uses = new Map<string, number>();
   for (const name of names) {
-    const e = brep.edges.find(x => x.name === name);
+    const e = brep.edges.find(x => x.name === name) ?? brep.edges.find(x => x.id === name);
     if (!e) fail('SELECTION', `no edge named ${name}`, buildBrokenReferenceDiagnostic(brep, 'edge', name, { expected: expect?.get(name), featureKind }));
     for (const v of e!.vertices) incMapCount(uses, v);
   }
@@ -164,7 +165,7 @@ function atChainEnds(radii: readonly { at: Point; radius: number; atEnd: boolean
   // A straight edge moved beyond both authored points gives equal distance sums.
   // Recover the endpoint order from the authored and live directions in this tie.
   if (names.length === 1 && Math.abs(forward - backward) <= 4 * Number.EPSILON * Math.max(forward, backward)) {
-    const edge = brep.edges.find(e => e.name === names[0]);
+    const edge = brep.edges.find(e => e.name === names[0]) ?? brep.edges.find(e => e.id === names[0]);
     if (edge && isStraightCurve(edge.curve)) {
       const alignment = dotSub(radii[j].at, radii[i].at, sub(ends[1], ends[0]));
       if (alignment !== 0) keep = alignment > 0;
@@ -190,7 +191,8 @@ function atStraightEdgeStations(
   });
   if (resolved.length === 2 && resolved[1].fraction - resolved[0].fraction <= stationFractionTolerance)
     return fail('INPUT', 'interior fillet station fractions must increase from the original start and be distinct.');
-  const edges = brep.edges.filter(edge => edge.name === names[0]);
+  const byNameMatches = brep.edges.filter(edge => edge.name === names[0]);
+  const edges = byNameMatches.length ? byNameMatches : brep.edges.filter(edge => edge.id === names[0]);
   if (edges.length !== 1) return fail('SELECTION', 'the interior fillet station needs one unique native edge.', edges.length === 0 ? buildBrokenReferenceDiagnostic(brep, 'edge', names[0], { expected: expect?.get(names[0]), featureKind }) : undefined);
   const edge = edges[0], { curve } = edge;
   const [a, b] = edge.vertices.map(id => brep.vertices.find(vertex => vertex.id === id)?.point);
@@ -211,12 +213,15 @@ function atStraightEdgeStations(
 }
 // Edge-finishing helpers moved from part-model.ts (3b, D361).
 // ---- chamfers and fillets ------------------------------------------------------------------------------
-export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none'; readonly continuity?: FilletContinuity; readonly edgeRadii?: readonly number[]; readonly corner?: FilletCornerMode; readonly cornerSolution?: 'hollow' | 'raised'; readonly setback?: number }, expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): Solid {
+export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none'; readonly continuity?: FilletContinuity; readonly edgeRadii?: readonly number[]; readonly corner?: FilletCornerMode; readonly cornerSolution?: 'hollow' | 'raised'; readonly setback?: number }, expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null, targetId = 'target'): Solid {
   if (profiling) profiling.finishes++;
   // Vertical corners of an upright body keep it upright (its section is finished exactly); straight
   // chamfers elsewhere cut a wedge; every other edge (sloping or curved, on any body) gets a rolling-ball
   // tool (finishBrepEdges).
-  const brep = brepOf(part, 'target'), byName = new Map(brep.edges.map(e => [e.name, e]));
+  const brep = brepOf(part, targetId);
+  const byName = new Map<string | undefined, Brep['edges'][number]>();
+  for (const e of brep.edges) byName.set(e.id, e);
+  for (const e of brep.edges) if (e.name) byName.set(e.name, e);
   // (F0: a mesh body's region edges cannot be rounded yet; its names would not survive the planar path.)
   if (brep.faces.some(isFacetFace)) fail('CAPABILITY', `${kind} on mesh faces is not supported yet (general fillet and chamfer arrive with R10)`, MESH_FACE_CONVERT_DIAGNOSTIC);
   const vertical: { x: number; y: number; z0: number; z1: number; name: string }[] = [], wedges: Brep['edges'][number][] = [], general: string[] = [];
@@ -281,7 +286,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     for (let i = wedges.length - 1; i >= 0; i--) {
       const w = wedges[i];
       if (reachableIds.has(w.id)) {
-        general.push(w.name!);
+        general.push(w.name ?? w.id);
         wedges.splice(i, 1);
       }
     }
@@ -318,7 +323,8 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     const body = solid.kind === 'upright' ? brepFromPrismatic(solid.solid) : solid.brep;
     let resolvedGeneral = general;
     if (vertical.length || wedges.length) {
-      const remainingNames = new Set(body.edges.map(edge => edge.name));
+      const remainingNames = new Set<string>();
+      for (const edge of body.edges) { remainingNames.add(edge.id); if (edge.name) remainingNames.add(edge.name); }
       const needsRemap = general.some(name => !remainingNames.has(name));
       if (needsRemap) {
         const pairKey = (nm: string) => nm.split('|').map(x => x.replace(/#\d+$/, '')).sort().join('|');
@@ -337,7 +343,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
           if (!orig) return name;
           const [oa, om, ob] = edgeTriplet(orig);
           const tolMatch = 1e-4 * Math.max(1, len(oa), len(ob));
-          const origPair = pairKey(name);
+          const origPair = pairKey(orig.name ?? name);
           let match = body.edges.find(cand => {
             if (!cand.name || usedBodyEdgeIds.has(cand.id)) return false;
             if (pairKey(cand.name) !== origPair) return false;
@@ -398,11 +404,11 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   if (targets) {
     if (!general.length) {
       for (const edge of vertical) targets.add(edge.name);
-      for (const edge of wedges) targets.add(edge.name!);
+      for (const edge of wedges) targets.add(edge.name ?? edge.id);
     // When every edge resolved by the general pass existed on the original body, publish the complete original scope.
     } else if (tangentTargets && [...tangentTargets].every(name => byName.has(name))) {
       for (const edge of vertical) targets.add(edge.name);
-      for (const edge of wedges) targets.add(edge.name!);
+      for (const edge of wedges) targets.add(edge.name ?? edge.id);
       for (const edge of tangentTargets) targets.add(edge);
     }
   }

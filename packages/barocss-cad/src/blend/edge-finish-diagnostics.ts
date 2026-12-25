@@ -72,7 +72,8 @@ export function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
  */
 export function guardTangentEdges(body: Brep, names: readonly string[]): void {
   const byName = new Map<string | undefined, Edge>();
-  for (const e of body.edges) { byName.set(e.id, e); if (e.name) byName.set(e.name, e); }
+  for (const e of body.edges) byName.set(e.id, e);
+  for (const e of body.edges) if (e.name) byName.set(e.name, e);
   const selected: Edge[] = [], selectedIds = new Set<string>();
   for (const name of names) {
     const e = byName.get(name);

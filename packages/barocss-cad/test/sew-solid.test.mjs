@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf, kernelDiagnosticOf, sewSolid, sewBreps, isSewError, unstitchSurfaceSheet, finishBrepEdges, brepSurfaceArea } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf, brepMassProperties, kernelDiagnosticOf, sewSolid, sewBreps, isSewError, unstitchSurfaceSheet, finishBrepEdges, brepSurfaceArea } from '../dist/index.js';
+import { assignBrepEdgeNames } from '../dist/brep/edge-names.js';
 import { part, BarocssError } from '../dist/api/index.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -254,4 +255,248 @@ test('#5330: sewBreps(allowOpenShell: true) stitches adjacent open multi-patch s
   assert.ok(freeTopEdge);
   assert.throws(() => finishBrepEdges(shell5, [freeTopEdge.name], 3, 'fillet', 'open_free'), /free boundary edges cannot be filleted/);
   assert.throws(() => finishBrepEdges(shell5, [vertEdges[0].name], 3, 'chamfer', 'open_ch'), /open-surface chamfer is not supported/);
+});
+
+test('#5446: mutual trim + patch + sew solid assigns canonical faceA|faceB edge names and fillets cleanly (all 12 edges, single edge by name/id, chamfer, parametric rebuild)', () => {
+  const buildTrimmedSewn = (widthX) => {
+    const halfX = widthX / 2;
+    const sk2 = {
+      id: 'sk2',
+      kind: 'sketch',
+      plane: { origin: [0, 30, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      profile: 'polygon',
+      closed: false,
+      points: [[-halfX - 10, 21.9], [halfX + 10, 21.9]],
+    };
+    const base = [
+      { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-halfX, -20], max: [halfX, 20] },
+      { id: 's1', kind: 'surface-extrude', sketch: 'sk1', distance: 30 },
+      sk2,
+      { id: 's2', kind: 'surface-extrude', sketch: 'sk2', distance: 60 },
+      { id: 't1', kind: 'trim-surface', target: 's1', tool: { kind: 'target', target: 's2' }, keep: 'positive' },
+      { id: 't2', kind: 'trim-surface', target: 's2', tool: { kind: 'target', target: 's1' }, keep: 'inside' },
+    ];
+    const pre = evaluateCadPart(D(base));
+    const t1 = pre.outputs.find(o => o.id === 't1').brep;
+    const botEdges = t1.edges
+      .filter(e => Math.abs(e.curve.controlPoints[0][2]) < 1e-3 && Math.abs(e.curve.controlPoints.at(-1)[2]) < 1e-3)
+      .map(e => e.name);
+    assert.equal(botEdges.length, 4);
+    return [
+      ...base,
+      { id: 'pbot', kind: 'surface-patch', sides: [{ target: 't1', edges: botEdges }], continuity: 'C0' },
+      { id: 'st', kind: 'sew', targets: ['t1', 't2', 'pbot'] },
+    ];
+  };
+
+  const features40 = buildTrimmedSewn(40);
+  const st40 = evaluateCadPart(D(features40)).outputs.find(o => o.id === 'st').brep;
+  assert.equal(checkBrep(st40, { strict: true }).valid, true);
+  assert.equal(st40.bodies.length, 1);
+  assert.equal(st40.shells.length, 1);
+  assert.equal(st40.faces.length, 6);
+  assert.equal(st40.edges.length, 12);
+  assert.equal(st40.vertices.length, 8);
+  assert.ok(Math.abs(brepMassProperties(st40, 1).volume - 35040) < 1e-4);
+  assert.ok(Math.abs(brepSurfaceArea(st40) - 6704) < 1e-4);
+
+  // Every sewn edge must have a unique canonical faceA|faceB name (never undefined).
+  const names40 = st40.edges.map(e => e.name);
+  assert.ok(names40.every(n => typeof n === 'string' && n.includes('|')), `expected canonical faceA|faceB names, got ${JSON.stringify(names40)}`);
+  assert.equal(new Set(names40).size, 12);
+
+  // 1. All 12 sharp edges filleted at R=2 mm: exact closed-form rounded cuboid volume.
+  const r = 2;
+  const fAll = evaluateCadPart(D([
+    ...features40,
+    { id: 'f_all', kind: 'fillet', target: 'st', edges: names40, radius: r },
+  ])).outputs.find(o => o.id === 'f_all').brep;
+  assert.equal(checkBrep(fAll, { strict: true }).valid, true);
+  const expectedRoundedVol = 35040
+    - (4 * (40 - 2 * r) + 4 * (40 - 2 * r) + 4 * (21.9 - 2 * r)) * r * r * (1 - Math.PI / 4)
+    - 8 * (r * r * r - (Math.PI / 6) * r * r * r);
+  const actualRoundedVol = brepMassProperties(fAll, 1).volume;
+  assert.ok(Math.abs(actualRoundedVol - expectedRoundedVol) < 1e-1, `all-12 R2 vol ${actualRoundedVol} vs ${expectedRoundedVol}`);
+
+  // 2. Single bottom-patch boundary edge filleted by canonical name AND by legacy edge id (st_e11).
+  const bottomEdge = st40.edges.find(e => e.name.includes('pbot.face0'));
+  assert.ok(bottomEdge);
+  const expectedSingleFilletVol = 35040 - 40 * r * r * (1 - Math.PI / 4);
+  for (const token of [bottomEdge.name, bottomEdge.id]) {
+    const fOne = evaluateCadPart(D([
+      ...features40,
+      { id: 'f_one', kind: 'fillet', target: 'st', edges: [token], radius: r },
+    ])).outputs.find(o => o.id === 'f_one').brep;
+    assert.equal(checkBrep(fOne, { strict: true }).valid, true);
+    const vOne = brepMassProperties(fOne, 1).volume;
+    assert.ok(Math.abs(vOne - expectedSingleFilletVol) < 1e-2, `single fillet (${token}) vol ${vOne} vs ${expectedSingleFilletVol}`);
+  }
+
+  // 3. Single sewn edge chamfer 2 mm: closed-form volume 35040 - 40 * (2*2/2) = 34960.
+  const cOne = evaluateCadPart(D([
+    ...features40,
+    { id: 'c_one', kind: 'chamfer', target: 'st', edges: [bottomEdge.name], distance: 2 },
+  ])).outputs.find(o => o.id === 'c_one').brep;
+  assert.equal(checkBrep(cOne, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(cOne, 1).volume - 34960) < 1e-2);
+
+  // 4. Parametric width edit 40 -> 50 mm keeps canonical edge name stable and rebuilds cleanly.
+  const features50 = buildTrimmedSewn(50);
+  const f50 = evaluateCadPart(D([
+    ...features50,
+    { id: 'f_one', kind: 'fillet', target: 'st', edges: [bottomEdge.name], radius: r },
+  ])).outputs.find(o => o.id === 'f_one').brep;
+  assert.equal(checkBrep(f50, { strict: true }).valid, true);
+  const st50 = evaluateCadPart(D(features50)).outputs.find(o => o.id === 'st').brep;
+  const edgeLen50 = Math.hypot(
+    st50.vertices.find(v => v.id === st50.edges.find(e => e.name === bottomEdge.name).vertices[1]).point[0]
+      - st50.vertices.find(v => v.id === st50.edges.find(e => e.name === bottomEdge.name).vertices[0]).point[0],
+    st50.vertices.find(v => v.id === st50.edges.find(e => e.name === bottomEdge.name).vertices[1]).point[1]
+      - st50.vertices.find(v => v.id === st50.edges.find(e => e.name === bottomEdge.name).vertices[0]).point[1],
+  );
+  const expectedVol50 = 43800 - edgeLen50 * r * r * (1 - Math.PI / 4);
+  assert.ok(Math.abs(brepMassProperties(f50, 1).volume - expectedVol50) < 1e-2);
+});
+
+test('#5446 adversarial (Pillars 1-5): non-convex L-shape sewn solid, multi-shell hollow sewn solid, sewSolid, and collision-safe assignBrepEdgeNames', () => {
+  // 1. Non-convex L-shape surface extrude (area = 40*40 - 20*20 = 1200, H = 20 -> V = 24000) + top/bottom C0 patches -> sew -> fillet concave & convex edges.
+  const lPts = [[0, 0], [40, 0], [40, 20], [20, 20], [20, 40], [0, 40]];
+  const lPre = evaluateCadPart(D([
+    { id: 'skL', kind: 'sketch', profile: 'polygon', points: lPts },
+    { id: 'seL', kind: 'surface-extrude', sketch: 'skL', distance: 20 },
+  ])).outputs[0].brep;
+  const botL = lPre.edges.filter(e => Math.abs(e.curve.controlPoints[0][2]) < 1e-3 && Math.abs(e.curve.controlPoints.at(-1)[2]) < 1e-3).map(e => e.name);
+  const topL = lPre.edges.filter(e => Math.abs(e.curve.controlPoints[0][2] - 20) < 1e-3 && Math.abs(e.curve.controlPoints.at(-1)[2] - 20) < 1e-3).map(e => e.name);
+  const lFeatures = [
+    { id: 'skL', kind: 'sketch', profile: 'polygon', points: lPts },
+    { id: 'seL', kind: 'surface-extrude', sketch: 'skL', distance: 20 },
+    { id: 'pbL', kind: 'surface-patch', sides: [{ target: 'seL', edges: botL }], continuity: 'C0' },
+    { id: 'ptL', kind: 'surface-patch', sides: [{ target: 'seL', edges: topL }], continuity: 'C0' },
+    { id: 'stL', kind: 'sew', targets: ['seL', 'pbL', 'ptL'] },
+  ];
+  const stL = evaluateCadPart(D(lFeatures)).outputs.find(o => o.id === 'stL').brep;
+  assert.equal(checkBrep(stL, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(stL, 1).volume - 24000) < 1e-2);
+  assert.ok(stL.edges.every(e => typeof e.name === 'string' && e.name.includes('|')));
+  assert.equal(new Set(stL.edges.map(e => e.name)).size, stL.edges.length);
+
+  // Fillet a horizontal sewn edge on the non-convex L-shape top cap (removes material: V < 24000).
+  const topEdgeL = stL.edges.find(e => e.name.includes('ptL.face0'));
+  assert.ok(topEdgeL);
+  const fTopL = evaluateCadPart(D([
+    ...lFeatures,
+    { id: 'flL', kind: 'fillet', target: 'stL', edges: [topEdgeL.name], radius: 2 },
+  ])).outputs.find(o => o.id === 'flL').brep;
+  assert.equal(checkBrep(fTopL, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(fTopL, 1).volume < 24000 - 10);
+
+  // 2. Multi-shell hollow sewn solid (outer 30x30x30 + inner cavity 10x10x10 -> 2 shells, 24 edges all uniquely named).
+  const outerBox = evaluateCadPart(D([
+    { id: 'sko', kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] },
+    { id: 'bo', kind: 'extrude', sketch: 'sko', height: 30 },
+  ])).outputs[0].brep;
+  const innerBox = evaluateCadPart(D([
+    { id: 'ski', kind: 'sketch', plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-5, -5], max: [5, 5] },
+    { id: 'bi', kind: 'extrude', sketch: 'ski', height: 10 },
+  ])).outputs[0].brep;
+  const hollow = sewBreps({
+    id: 'hollow',
+    breps: [...unstitchSurfaceSheet({ brep: outerBox }).breps, ...unstitchSurfaceSheet({ brep: innerBox }).breps],
+  });
+  assert.equal(checkBrep(hollow, { strict: true }).valid, true);
+  assert.equal(hollow.shells.length, 2);
+  assert.equal(hollow.edges.length, 24);
+  assert.ok(hollow.edges.every(e => typeof e.name === 'string' && e.name.includes('|')));
+  assert.equal(new Set(hollow.edges.map(e => e.name)).size, 24);
+  assert.ok(Math.abs(brepMassProperties(hollow, 1).volume - (27000 - 1000)) < 1e-2);
+
+  // 3. sewSolid 6-patch cube assigns canonical faceA|faceB edge names and fillets via part-model.
+  const sewDoc = [
+    { id: 's', kind: 'sew', surfaces: CUBE },
+  ];
+  const sewnCube = evaluateCadPart(D(sewDoc)).outputs[0].brep;
+  assert.equal(sewnCube.edges.length, 12);
+  assert.ok(sewnCube.edges.every(e => typeof e.name === 'string' && e.name.includes('|')));
+  assert.equal(new Set(sewnCube.edges.map(e => e.name)).size, 12);
+  const fSewCube = evaluateCadPart(D([
+    ...sewDoc,
+    { id: 'fc', kind: 'fillet', target: 's', edges: [sewnCube.edges[0].name], radius: 1.5 },
+  ])).outputs[0].brep;
+  assert.equal(checkBrep(fSewCube, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(fSewCube, 1).volume - (1000 - 10 * 1.5 * 1.5 * (1 - Math.PI / 4))) < 1e-2);
+
+  // 4. Collision-safe disambiguation in assignBrepEdgeNames when an existing edge already carries base#1.
+  const synthetic = {
+    ...sewnCube,
+    edges: sewnCube.edges.map((e, idx) => {
+      if (idx === 0) return { ...e, name: `${sewnCube.faces[0].name}|${sewnCube.faces[1].name}#1` };
+      if (idx === 1 || idx === 2) return { ...e, name: `${sewnCube.faces[0].name}|${sewnCube.faces[1].name}` };
+      return e;
+    }),
+  };
+  const named = assignBrepEdgeNames(synthetic);
+  assert.equal(new Set(named.edges.map(e => e.name)).size, named.edges.length, 'assignBrepEdgeNames must never produce duplicate names');
+});
+
+test('#5446 critic CE3a & CE3c: strict e.name precedence over colliding e.id, and mixed upright vertical + legacy e.id general fillet remapping', () => {
+  // CE3a: On a 20x10x5 box (vol = 1000 mm^3), when an earlier 20 mm edge has `name === laterEdge.id` (5 mm vertical edge),
+  // finishBrepEdges must strictly prefer `e.name` over `e.id` so the 20 mm edge is filleted (vol = 1000 - 20*(1 - pi/4) = 995.7080 mm^3,
+  // NOT 998.9270 mm^3 on the 5 mm edge).
+  const box20 = evaluateCadPart(D([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 10] },
+    { id: 'ex', kind: 'extrude', sketch: 'sk', height: 5 },
+  ])).outputs[0].brep;
+  const edgeLen = (b, e) => {
+    const p0 = b.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = b.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+  };
+  const longIdx = box20.edges.findIndex(e => Math.abs(edgeLen(box20, e) - 20) < 1e-6);
+  const shortIdx = box20.edges.findIndex((e, i) => i > longIdx && Math.abs(edgeLen(box20, e) - 5) < 1e-6);
+  assert.ok(longIdx >= 0 && shortIdx > longIdx, 'need a 20 mm edge before a 5 mm edge');
+  const collidingToken = box20.edges[shortIdx].id;
+  const collidingBrep = {
+    ...box20,
+    edges: box20.edges.map((e, i) => (i === longIdx ? { ...e, name: collidingToken } : e)),
+  };
+  const filletedLong = finishBrepEdges(collidingBrep, [collidingToken], 1, 'fillet', 'ce3a');
+  assert.equal(checkBrep(filletedLong, { strict: true }).valid, true);
+  const expectedLongVol = 1000 - 20 * (1 - Math.PI / 4); // 995.70796...
+  const actualLongVol = brepMassProperties(filletedLong, 1).volume;
+  assert.ok(
+    Math.abs(actualLongVol - expectedLongVol) < 1e-3,
+    `CE3a: expected 20 mm edge filleted (${expectedLongVol.toFixed(4)} mm^3), got ${actualLongVol.toFixed(4)} mm^3`,
+  );
+
+  // CE3c: Mixed upright `vertical` + legacy `e.id` `general` fillet on a 20x10x10 extruded box (vol = 2000 mm^3).
+  // After the upright vertical pass rebuilds the prismatic solid, the non-adjacent top edge referenced by its legacy `e.id`
+  // must remap via `orig.name` instead of failing with `no edge named <id>`.
+  const box10Doc = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 10] },
+    { id: 'ex', kind: 'extrude', sketch: 'sk', height: 10 },
+  ];
+  const box10 = evaluateCadPart(D(box10Doc)).outputs[0].brep;
+  const vEdge = box10.edges.find(e => {
+    const p0 = box10.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = box10.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[0]) < 1e-6 && Math.abs(p0[1]) < 1e-6 && Math.abs(p1[0]) < 1e-6 && Math.abs(p1[1]) < 1e-6;
+  });
+  const farTopEdge = box10.edges.find(e => {
+    const p0 = box10.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = box10.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(p0[2] - 10) < 1e-6 && Math.abs(p1[2] - 10) < 1e-6 && Math.abs(p0[0] - 20) < 1e-6 && Math.abs(p1[0] - 20) < 1e-6;
+  });
+  assert.ok(vEdge && farTopEdge, 'expected vertical edge at (0,0) and far top edge at x=20, z=10');
+  const mixedRes = evaluateCadPart(D([
+    ...box10Doc,
+    { id: 'f_mix', kind: 'fillet', target: 'ex', edges: [vEdge.name, farTopEdge.id], radius: 1 },
+  ])).outputs.find(o => o.id === 'f_mix').brep;
+  assert.equal(checkBrep(mixedRes, { strict: true }).valid, true);
+  // Both edges are length 10 mm and disjoint -> volume = 2000 - 2 * 10 * (1 - pi/4) = 1995.70796...
+  const expectedMixedVol = 2000 - 20 * (1 - Math.PI / 4);
+  const actualMixedVol = brepMassProperties(mixedRes, 1).volume;
+  assert.ok(
+    Math.abs(actualMixedVol - expectedMixedVol) < 1e-2,
+    `CE3c: expected mixed vertical + legacy-id top fillet vol ${expectedMixedVol.toFixed(4)}, got ${actualMixedVol.toFixed(4)}`,
+  );
 });

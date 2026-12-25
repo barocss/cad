@@ -101,9 +101,9 @@ const fmt = (p: readonly number[]) => `(${p.map(x => +x.toFixed(4)).join(', ')})
 export function edgeSignatures(brep: Brep): Map<string, Sig> {
   const point = indexFieldById(brep.vertices, 'point'), groups = new Map<string, { straight: boolean; ends: Point[] }>();
   for (const e of brep.edges) {
-    if (!e.name) continue;
-    const straight = isLineCurve(e.curve), g = groups.get(e.name) ?? { straight, ends: [] };
-    g.straight &&= straight; g.ends.push(point.get(e.vertices[0])!, point.get(e.vertices[1])!); groups.set(e.name, g);
+    const key = e.name ?? e.id;
+    const straight = isLineCurve(e.curve), g = groups.get(key) ?? { straight, ends: [] };
+    g.straight &&= straight; g.ends.push(point.get(e.vertices[0])!, point.get(e.vertices[1])!); groups.set(key, g);
   }
   const out = new Map<string, Sig>();
   for (const [name, g] of groups) {

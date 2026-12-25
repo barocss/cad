@@ -114,7 +114,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   const { scaleMM, geom, usesOf, atVertex, ends, faces, facesOf, continues } = finishTopology(body);
   const tol = 1e-9 * scaleMM;
   const byName = new Map<string | undefined, Brep['edges'][number]>();
-  for (const e of body.edges) { byName.set(e.id, e); if (e.name) byName.set(e.name, e); }
+  for (const e of body.edges) byName.set(e.id, e);
+  for (const e of body.edges) if (e.name) byName.set(e.name, e);
   // (Where the body's faces on a cylinder meet each other: the straight edges along its axis between two of them, as
   // vectors from its axis, D94.)
   const seamsOf = (g: Extract<FaceGeometry, { kind: 'cylinder' }>): Point[] => {
