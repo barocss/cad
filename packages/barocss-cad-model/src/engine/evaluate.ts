@@ -195,7 +195,7 @@ export interface BodyResult {
    */
   lumpTouch?: [number, number][];
   /** What a generator says of the body (a gear: its dimensions, its flank fit, its root). */
-  notes?: { text: string; warning?: boolean }[];
+  notes?: { text: string; warning?: boolean; code?: string; params?: Readonly<Record<string, string | number | boolean>> }[];
   /** A machine element's kernel report as plain data, with the user's row it was checked against (O142; a stable shape). */
   element?: BodyElement;
   /** Enclosed voids, exactly: the B-rep's inner shells (a solid's shells past its first; AM3 cavities). */

@@ -12,7 +12,10 @@ import { refusal } from '../engine/refusal';
 import type { Vec3 as V3 } from '../doc/refTypes';
 
 const ok = { ok: true as const };
-const no = (reason: string) => ({ ok: false as const, reason });
+const no = (reason: string, code?: string) => (code ? { ok: false as const, reason, code } : { ok: false as const, reason });
+type PickError = { readonly code: string; readonly reason: string };
+const pickErr = (code: string, reason: string): PickError => ({ code, reason });
+const isPickError = (x: unknown): x is PickError => typeof x === 'object' && x !== null && 'code' in x && 'reason' in x;
 type FrameNode = Extract<ModelNode, { kind: 'frame' }>;
 
 /** A picked body's frame and member: the frame node, its index, the member (its side `part<k>`, or the one member). */
@@ -46,15 +49,15 @@ function jointOf(ctx: Ctx, node: FrameNode, a: number, b: number): { point: numb
   return null;
 }
 /** The two picked members of one frame and where they meet, or why not. */
-function gussetPick(ctx: Ctx): { node: FrameNode; index: number; members: [number, number]; point: number; pass?: number } | string {
+function gussetPick(ctx: Ctx): { node: FrameNode; index: number; members: [number, number]; point: number; pass?: number } | PickError {
   const bodies = picked(ctx);
-  if (bodies.length !== 2) return 'Pick the two members of a frame the gusset joins.';
+  if (bodies.length !== 2) return pickErr('GUSSET_PICK_COUNT', 'Pick the two members of a frame the gusset joins.');
   const [a, b] = bodies.map(i => memberOf(ctx, i));
-  if (!a || !b || a.member < 0 || b.member < 0) return 'Pick two members of a frame.';
-  if (a.index !== b.index) return 'Pick two members of the same frame.';
-  if (!skeletonOf(ctx, a.node)) return 'Gussets on curved or bent frame paths are not supported. Pick straight frame members.';
+  if (!a || !b || a.member < 0 || b.member < 0) return pickErr('GUSSET_PICK_MEMBER', 'Pick two members of a frame.');
+  if (a.index !== b.index) return pickErr('GUSSET_PICK_SAME_FRAME', 'Pick two members of the same frame.');
+  if (!skeletonOf(ctx, a.node)) return pickErr('GUSSET_PICK_STRAIGHT', 'Gussets on curved or bent frame paths are not supported. Pick straight frame members.');
   const j = jointOf(ctx, a.node, a.member, b.member);
-  if (!j) return 'Those two members do not meet: pick two that share a corner, or one ending on the other.';
+  if (!j) return pickErr('GUSSET_PICK_JOINT', 'Those two members do not meet: pick two that share a corner, or one ending on the other.');
   return { node: a.node, index: a.index, members: [a.member, b.member], ...j };
 }
 const GUSSET_BASE_FIELDS: readonly Field[] = [
@@ -76,15 +79,15 @@ const END_CAP_DEFAULTS: Values = { end: 'end', fit: 'over', t: 4 };
 const gussetCommand: Command = {
   id: 'gusset', label: 'Gusset', icon: 'cad-gusset', group: 'modify', keywords: 'gusset',
   hint: 'A triangular plate in the corner of the two picked frame members, on their flat inner faces from where those meet: its legs along each, the corner clipped for the weld, its thickness; centred on the members or moved off. Its seams go to the weld list',
-  available: ctx => { const p = gussetPick(ctx); return typeof p === 'string' ? no(p) : ok; },
+  available: ctx => { const p = gussetPick(ctx); return isPickError(p) ? no(p.reason, p.code) : ok; },
   fields: ctx => {
-    const p = gussetPick(ctx), tee = typeof p !== 'string' && p.pass !== undefined;
+    const p = gussetPick(ctx), tee = !isPickError(p) && p.pass !== undefined;
     return tee ? GUSSET_TEE_FIELDS : GUSSET_BASE_FIELDS;
   },
   defaults: () => GUSSET_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = gussetPick(ctx);
-    if (typeof p === 'string') return [];
+    if (isPickError(p)) return [];
     const sk = skeletonOf(ctx, p.node);
     if (!sk) return [];
     const origin = sk.points[p.point];
@@ -130,25 +133,25 @@ const gussetCommand: Command = {
   },
   build: (ctx, v) => {
     const p = gussetPick(ctx);
-    if (typeof p === 'string') throw refusal('GUSSET_PICK', p);
+    if (isPickError(p)) throw refusal('GUSSET_PICK', p.reason);
     const clip = Number(v.clip) || 0, offset = Number(v.offset) || 0;
     return withNode(ctx.doc, { kind: 'gusset', frame: p.index, point: p.point, members: p.members, ...(p.pass !== undefined ? { along: Number(v.along) < 0 ? -1 : 1 } : {}), legs: [Number(v.l1), Number(v.l2)], thickness: Number(v.t), ...(clip ? { clip } : {}), ...(offset ? { offset } : {}) });
   },
 };
 /** The one picked member, or why not. */
-function capPick(ctx: Ctx): { index: number; member: number } | string {
+function capPick(ctx: Ctx): { index: number; member: number } | PickError {
   const bodies = picked(ctx), m = bodies.length === 1 ? memberOf(ctx, bodies[0]) : null;
-  return m && m.member >= 0 ? { index: m.index, member: m.member } : 'Pick one frame member for the cap.';
+  return m && m.member >= 0 ? { index: m.index, member: m.member } : pickErr('CAP_PICK_MEMBER', 'Pick one frame member for the cap.');
 }
 const endCapCommand: Command = {
   id: 'end-cap', label: 'End cap', icon: 'cad-end-cap', group: 'modify', keywords: 'cap plug',
   hint: 'A plate over the picked frame member\'s square end (its outline) or a plug in its bore, of the thickness given. Its seam goes to the weld list; a mitred, butted or coped end takes none',
-  available: ctx => { const p = capPick(ctx); return typeof p === 'string' ? no(p) : ok; },
+  available: ctx => { const p = capPick(ctx); return isPickError(p) ? no(p.reason, p.code) : ok; },
   fields: () => END_CAP_FIELDS,
   defaults: () => END_CAP_DEFAULTS,
   handles: (ctx, v): HandleSpec[] => {
     const p = capPick(ctx);
-    if (typeof p === 'string') return [];
+    if (isPickError(p)) return [];
     const t = Number(v.t ?? 4);
     if (!Number.isFinite(t)) return [];
     const bodyIdx = picked(ctx)[0];
@@ -176,30 +179,30 @@ const endCapCommand: Command = {
   },
   build: (ctx, v) => {
     const p = capPick(ctx);
-    if (typeof p === 'string') throw refusal('CAP_PICK', p);
+    if (isPickError(p)) throw refusal('CAP_PICK', p.reason);
     return withNode(ctx.doc, { kind: 'end-cap', frame: p.index, member: p.member, end: v.end === 'start' ? 'start' : 'end', fit: v.fit === 'inset' ? 'inset' : 'over', thickness: Number(v.t) });
   },
 };
 /** The one picked member or gusset for a fillet weld bead, or why not. */
-function beadPick(ctx: Ctx): { frame: number; member: number; end: 'start' | 'end' } | { frame: number; gusset: number } | string {
+function beadPick(ctx: Ctx): { frame: number; member: number; end: 'start' | 'end' } | { frame: number; gusset: number } | PickError {
   const bodies = picked(ctx);
-  if (bodies.length !== 1) return 'Pick one frame member or gusset to weld.';
+  if (bodies.length !== 1) return pickErr('BEAD_PICK_TARGET', 'Pick one frame member or gusset to weld.');
   const body = ctx.bodies[bodies[0]], ref = body?.ref, node = ref ? ctx.doc.nodes[ref.node] : undefined;
   if (node?.kind === 'gusset') return { frame: node.frame, gusset: ref!.node };
-  if (node?.kind === 'end-cap') return 'End caps sit flush and take a corner weld; pick a frame member or gusset.';
+  if (node?.kind === 'end-cap') return pickErr('BEAD_PICK_END_CAP', 'End caps sit flush and take a corner weld; pick a frame member or gusset.');
   const m = memberOf(ctx, bodies[0]);
-  if (!m || m.member < 0) return 'Pick one frame member or gusset to weld.';
+  if (!m || m.member < 0) return pickErr('BEAD_PICK_TARGET', 'Pick one frame member or gusset to weld.');
   const pickedStart = ctx.selection.faces.some(f => f.body === bodies[0] && /(?:^|\.)start(?:\.|$)/.test(body?.mesh.faces[f.face]?.name ?? ''));
   return { frame: m.index, member: m.member, end: pickedStart ? 'start' : 'end' };
 }
 const weldBeadCommand: Command = {
   id: 'weld-bead', label: 'Weld bead', icon: 'cad-weld-bead', group: 'modify', keywords: 'weld bead fillet seam frame gusset',
   hint: 'Add a fillet weld bead on a frame member end (square joint) or along a gusset\'s seams',
-  available: ctx => { const p = beadPick(ctx); return typeof p === 'string' ? no(p) : ok; },
+  available: ctx => { const p = beadPick(ctx); return isPickError(p) ? no(p.reason, p.code) : ok; },
   fields: ctx => {
     const p = beadPick(ctx);
     const leg: Field = { key: 'leg', label: 'Leg size', kind: 'mm', min: 0.1 };
-    if (typeof p !== 'string' && 'gusset' in p) return [leg];
+    if (!isPickError(p) && 'gusset' in p) return [leg];
     return [
       { key: 'end', label: 'End', kind: 'choice', options: [{ value: 'end', label: 'Its end' }, { value: 'start', label: 'Its start' }] },
       leg,
@@ -208,11 +211,11 @@ const weldBeadCommand: Command = {
   },
   defaults: (ctx): Record<string, string | number> => {
     const p = beadPick(ctx);
-    return typeof p !== 'string' && 'gusset' in p ? { leg: 3 } : { end: typeof p === 'string' ? 'end' : p.end, leg: 3, inner: 'no' };
+    return !isPickError(p) && 'gusset' in p ? { leg: 3 } : { end: isPickError(p) ? 'end' : p.end, leg: 3, inner: 'no' };
   },
   handles: (ctx, v): HandleSpec[] => {
     const p = beadPick(ctx);
-    if (typeof p === 'string') return [];
+    if (isPickError(p)) return [];
     const leg = Number(v.leg ?? 3);
     if (!Number.isFinite(leg)) return [];
     const bodyIdx = picked(ctx)[0];
@@ -250,7 +253,7 @@ const weldBeadCommand: Command = {
   },
   build: (ctx, v) => {
     const p = beadPick(ctx);
-    if (typeof p === 'string') throw refusal('BAD_REFERENCE', p);
+    if (isPickError(p)) throw refusal('BAD_REFERENCE', p.reason);
     const leg = Number(v.leg);
     if (!Number.isFinite(leg) || leg <= 0) throw refusal('VALUE', 'Weld bead leg size must be a positive number.');
     if ('gusset' in p) return withNode(ctx.doc, { kind: 'weld-bead', frame: p.frame, on: { gusset: p.gusset }, leg });

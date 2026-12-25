@@ -16,7 +16,7 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
   for (const key of Object.keys(input)) if (!allowed.has(key)) return `${label}: unknown field ${key}.`;
   const parent = input.parent;
   const validParentSide = parent && textRecord(parent)
-    && (parent.side === 'solid' || (kind === 'offset-face' && (parent.side === 'negative' || parent.side === 'positive')));
+    && (parent.side === 'solid' || parent.side === 'negative' || parent.side === 'positive');
   if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !validParentSide ||
       typeof parent.node !== 'number' || !Number.isSafeInteger(parent.node) || parent.node < 0 || parent.node >= index) {
     return `${label}: a preceding solid parent is required.`;
@@ -296,6 +296,16 @@ export function isDraftedFaceReplacementSource(nodes: readonly unknown[], index:
     plainExtrudeSketch(nodes, index)?.profile === 'rectangle';
 }
 export { isDraftedFaceReplacementSource as isDraftedCapReplacementSource };
+
+const DERIVED_PLANAR_REPLACEMENT_KINDS = new Set([
+  'split', 'split-face', 'split-line', 'offset-face', 'delete-face', 'base-feature', 'replace-face', 'shell',
+]);
+
+/** Derived, split, or healed solid parents whose planar faces are certified geometrically by the kernel (#5428). */
+export function isDerivedPlanarReplacementSource(nodes: readonly unknown[], index: number): boolean {
+  const node = nodes[index];
+  return textRecord(node) && typeof node.kind === 'string' && DERIVED_PLANAR_REPLACEMENT_KINDS.has(node.kind);
+}
 
 /** Identify a rectangular source for bore healing. The kernel proves the selected wall pair. */
 export function isBoredPlateHealSource(nodes: readonly unknown[], index: number): boolean {

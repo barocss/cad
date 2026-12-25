@@ -1,5 +1,5 @@
 import { faceGeometry } from './analytic-boolean.js';
-import { BrepError, checkBrep, type Brep, type BrepFace, type BrepVertex, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
+import { BrepError, type Brep, type BrepFace, type BrepVertex, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { dot, len, sub, dist, dotSub, neg } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
@@ -104,7 +104,7 @@ function admittedTaper(brep: Brep, profile: 'taper' | 'box' = 'taper'): Taper | 
     const [a, b] = edge.vertices.map(id => point.get(id));
     const poles = edge.curve.controlPoints, key = JSON.stringify([...edge.vertices].sort());
     if (!a || !b || pairs.has(key) || edge.curve.degree !== 1 || poles.length !== 2
-      || !poles[0].every((value, i) => value === a[i]) || !poles[1].every((value, i) => value === b[i])) return undefined;
+      || !poles[0].every((value, i) => Math.abs(value - a[i]) <= roundoff) || !poles[1].every((value, i) => Math.abs(value - b[i]) <= roundoff)) return undefined;
     pairs.add(key);
     const endA = a[2] === base.z ? base : top, endB = b[2] === base.z ? base : top;
     const differing = XY_AXES.filter(axis => endOf(endA, a, axis) !== endOf(endB, b, axis)).length;
@@ -133,7 +133,7 @@ function admittedTaper(brep: Brep, profile: 'taper' | 'box' = 'taper'): Taper | 
     occupied.add(key);
     const poles = face.surface.controlPoints.flat();
     if (axis === 2) {
-      if (!poles.every(p => p[2] === (end === 0 ? base.z : top.z))) return undefined;
+      if (!poles.every(p => Math.abs(p[2] - (end === 0 ? base.z : top.z)) <= roundoff)) return undefined;
       caps[end] = face;
       continue;
     }

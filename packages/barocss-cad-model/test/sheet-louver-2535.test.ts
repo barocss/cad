@@ -51,4 +51,42 @@ describe('Sheet -> Form -> Louver command & Inspector (#2535)', () => {
     const ev3 = evaluateDoc({ ...doc2, nodes: nextNodes }, 0);
     assert.equal(ev3.ok, true);
   });
+
+  it('unfolds stacked louvers with all instance outlines and emits structured form-suppression notes (#5428)', () => {
+    const louverCmd = commandById('sheet-louver')!;
+    let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] });
+    doc = withNode(doc, { kind: 'sheet-base', sketch: 0, thickness: 2, bendRadius: 2, kFactor: 0.44 });
+    const ev1 = evaluateDoc(doc, 0);
+    assert.equal(ev1.ok, true);
+    const topIdx = ev1.bodies[0].mesh.faces.findIndex(f => f.normal[2] > 0.99);
+    const ctx = {
+      doc,
+      bodies: ev1.bodies,
+      selection: { bodies: [], faces: [{ body: 0, face: topIdx }], edges: [], sketches: [], planes: [], direct: [] },
+      activeSketch: null,
+      sketchPlane: null,
+    };
+    const doc2 = louverCmd.build!(ctx, { ...louverCmd.defaults!(ctx), length: 24, width: 8, height: 4.5, count: 3, spacing: 12 });
+    const ev2 = evaluateDoc(doc2, 0);
+    assert.equal(ev2.ok, true, ev2.ok ? '' : ev2.error.detail);
+    const body = ev2.bodies[0];
+    assert.ok(body.flat, 'sheet with stacked louvers must unfold to flat pattern');
+    assert.equal(body.flat.forms?.length, 1);
+    const form = body.flat.forms![0];
+    assert.equal(form.kind, 'louver');
+    assert.equal(form.outline.length, 3, 'all 3 stacked louver outlines must be projected onto the flat pattern');
+    assert.equal(form.centerline.length, 3, 'all 3 stacked louver centerlines must be projected');
+    // Verify exact 12 mm spacing between consecutive louver centerlines in flat pattern coordinates
+    const ys = form.centerline.map(seg => (seg.kind === 'line' ? seg.a[1] : 0)).sort((a, b) => a - b);
+    assert.ok(Math.abs((ys[1] - ys[0]) - 12) < 1e-6 && Math.abs((ys[2] - ys[1]) - 12) < 1e-6, `unexpected louver spacing: ${ys}`);
+
+    // Verify structured notes & suppression warning
+    const formNote = body.notes?.find(n => n.code === 'SHEET_FORM');
+    assert.ok(formNote, 'expected structured SHEET_FORM note');
+    assert.equal(formNote.params?.count, 3);
+    assert.match(formNote.text, /× 3/);
+    const suppressedNote = body.notes?.find(n => n.code === 'SHEET_FLAT_FORMS_SUPPRESSED');
+    assert.ok(suppressedNote && suppressedNote.warning === true, 'expected warning note explaining form suppression and 3D mass basis');
+    assert.equal(suppressedNote.params?.count, 1);
+  });
 });

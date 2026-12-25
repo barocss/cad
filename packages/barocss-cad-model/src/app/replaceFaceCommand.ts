@@ -1,4 +1,4 @@
-import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isAnnularReplacementSource, isBoredPlateReplacementSource, isBoxReplacementSource, isCylinderReplacementSource, isDraftedFaceReplacementSource, isPairedFiveSpanCapPlaneSource, isStraightPolygonReplacementSource, pairedFiveSpanOppositeReplacementSourceIndex } from '../doc/validateFaceEdits';
+import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isAnnularReplacementSource, isBoredPlateReplacementSource, isBoxReplacementSource, isCylinderReplacementSource, isDerivedPlanarReplacementSource, isDraftedFaceReplacementSource, isPairedFiveSpanCapPlaneSource, isStraightPolygonReplacementSource, pairedFiveSpanOppositeReplacementSourceIndex } from '../doc/validateFaceEdits';
 import { withNode } from '../doc/graph';
 import type { BodyRef, StudioDoc } from '../doc/types';
 import { captureSignatures } from '../engine/references';
@@ -49,7 +49,7 @@ function pickedFace(ctx: Ctx) {
   if (selection.faces.length !== 1 || selection.edges.length || selection.bodies.length || selection.sketches?.length ||
       selection.vertices?.length || selection.profileRegions || ctx.direct?.length) return;
   const pick = selection.faces[0], body = ctx.bodies[pick.body], parent = body?.ref, face = body?.mesh.faces[pick.face];
-  if (!parent || parent.side !== 'solid' ||
+  if (!parent || (parent.side !== 'solid' && parent.side !== 'negative' && parent.side !== 'positive') ||
       !face?.name || face.exact?.kind !== 'plane') return;
   const hasSheetBodies = ctx.bodies.some(b => b.topology?.kind === 'sheet' && b.ref && b.ref.node !== parent.node);
   if (face.nativePlaneName === face.name) {
@@ -62,7 +62,8 @@ function pickedFace(ctx: Ctx) {
       || exactSemicylinderCapAfterWall(ctx.doc.nodes, parent.node, ctx.doc.parameters, face.name) !== undefined;
     const sweepCap = isPairedFiveSpanCapPlaneSource(ctx.doc.nodes, parent.node, face.name) ||
       pairedFiveSpanOppositeReplacementSourceIndex(ctx.doc.nodes, parent.node, face.name) !== undefined;
-    if (boxFace || polygonFace || circularCap || semicylinderCap || sweepCap || isDraftedFaceReplacementSource(ctx.doc.nodes, parent.node)) {
+    const derivedFace = isDerivedPlanarReplacementSource(ctx.doc.nodes, parent.node);
+    if (boxFace || polygonFace || circularCap || semicylinderCap || sweepCap || derivedFace || isDraftedFaceReplacementSource(ctx.doc.nodes, parent.node)) {
       return { parent, face: face.name };
     }
   }

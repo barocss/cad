@@ -8,7 +8,7 @@ import { weldList, type WeldJoint } from '../frames/welds';
 import { baseBodyFaces, brepsFor, evaluatePart, type BodyResult } from '../engine/evaluate';
 import type { StudioDoc } from '../doc/types';
 import { projectViews } from './project';
-import { tableContent } from './tables';
+import { tableContent, type BomTableLabelOverrides } from './tables';
 import { bomPanelDataOf } from '../bom/bom';
 import type { Bom } from '../bom/core';
 import { drawingHoleCallouts } from './callout';
@@ -42,8 +42,12 @@ function weldJointsOf(doc: StudioDoc): readonly WeldJoint[] {
 }
 
 /** What the drawing is built from: the part's views, its drawing settings, callouts, threads and sections (O148 X1). */
-export function drawingInputs(doc: StudioDoc, settings: DrawingSettings = readDrawing(doc.drawing)): SheetInputs | string {
-  return readDrawingInputs(doc, settings);
+export function drawingInputs(
+  doc: StudioDoc,
+  settings: DrawingSettings = readDrawing(doc.drawing),
+  options?: { locale?: string; bomLabels?: BomTableLabelOverrides },
+): SheetInputs | string {
+  return readDrawingInputs(doc, settings, true, options);
 }
 
 function requiredViewsFor(settings: DrawingSettings): SheetViewId[] {
@@ -56,7 +60,12 @@ function requiredViewsFor(settings: DrawingSettings): SheetViewId[] {
   return [...views];
 }
 
-export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, includeBom = true): DrawingReadInputs | string {
+export function readDrawingInputs(
+  doc: StudioDoc,
+  settings: DrawingSettings,
+  includeBom = true,
+  options?: { locale?: string; bomLabels?: BomTableLabelOverrides },
+): DrawingReadInputs | string {
   const sourceDoc = doc;
   let authored = doc;
   try { authored = drawingSource(doc, settings); doc = drawingDocument(doc, settings); } catch (cause) { return String(cause instanceof Error ? cause.message : cause); }
@@ -175,6 +184,8 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
           : {}),
         ...(bom ? { bom } : {}),
         ...(context ? { drawing: { ...context, wholeSettings: readDrawing(sourceDoc.drawing) } } : {}),
+        ...(options?.locale ? { locale: options.locale } : {}),
+        ...(options?.bomLabels ? { bomLabels: options.bomLabels } : {}),
       }),
       ...(settings.weldSymbols ? { welds: weldJointsOf(doc) } : {}),
       ...(bom ? { bom } : {}),

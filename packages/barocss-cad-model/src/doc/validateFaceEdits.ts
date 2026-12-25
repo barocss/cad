@@ -7,7 +7,7 @@ import {
   exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement,
   faceEditNodeProblem, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole,
   isBoredPlateOffsetBase, isBoredPlateReplacementSource, isBoxReplacementSource,
-  isCylinderReplacementSource, isDraftedFaceReplacementSource, isExactCylinderFaceEditChain,
+  isCylinderReplacementSource, isDerivedPlanarReplacementSource, isDraftedFaceReplacementSource, isExactCylinderFaceEditChain,
   isExactCylinderThicken, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource,
   isPairedFiveSpanCapPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource,
   isStraightPolygonReplacementSource, offsetSourceBase, pairedFiveSpanOppositeReplacementSourceIndex,
@@ -21,7 +21,7 @@ export {
   exactSemicylinderSecondOffset, exactSemicylinderCapAfterWall, exactSemicylinderWallAfterReplacement,
   isExactCylinderOffsetChain, isExactCylinderFaceEditChain, isBoredCapOffsetSource,
   isBoredPlateOffsetSource, isBoxReplacementSource, isBoxWallReplacementSource,
-  isBoxCapOffsetSource, isCylinderReplacementSource, isDraftedFaceReplacementSource,
+  isBoxCapOffsetSource, isCylinderReplacementSource, isDerivedPlanarReplacementSource, isDraftedFaceReplacementSource,
   isDraftedCapReplacementSource, isBoredPlateHealSource, exactSemicylinderRadialBoreSource,
   radialBoreDeleteFaces, isDeleteFaceFilletSource, cylindricalBossTopFace,
   planarDeleteFaceTarget, planarDeleteFaceDirection, isPairedElbowOutletOffsetSource,
@@ -85,7 +85,8 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         }
         if (!isBoxReplacementSource(value.nodes, parentIndex) && !isDraftedFaceReplacementSource(value.nodes, parentIndex) &&
             !isStraightPolygonReplacementSource(value.nodes, value.nodes[parentIndex]) && !isBoredPlateReplacementSource(value.nodes, parentIndex) &&
-            !isCylinderReplacementSource(value.nodes, parentIndex) && !isAnnularReplacementSource(value.nodes, parentIndex))
+            !isCylinderReplacementSource(value.nodes, parentIndex) && !isAnnularReplacementSource(value.nodes, parentIndex) &&
+            !isDerivedPlanarReplacementSource(value.nodes, parentIndex))
           return 'Replace face: select a supported extrusion or a cap with a supported through bore.';
         continue;
       }

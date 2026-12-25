@@ -95,6 +95,13 @@ export function authoredFlangeOwners(o: CadPartSnapshot['outputs'][number], flat
   return owners;
 }
 
+export interface BodyNote {
+  text: string;
+  warning?: boolean;
+  code?: string;
+  params?: Readonly<Record<string, string | number | boolean>>;
+}
+
 export function sheetOf(o: CadPartSnapshot['outputs'][number]): Pick<BodyResult, 'notes' | 'flat' | 'flatRefused' | 'sheet' | 'sheetBendOwners'> {
   let f = flats.get(o.brep);
   if (!f) { try { f = { flat: flatPatternOf(o) }; } catch (e) { f = { refused: e instanceof Error ? e.message.replace(/^[^:]*: /, '') : String(e) }; } flats.set(o.brep, f); }
@@ -102,9 +109,22 @@ export function sheetOf(o: CadPartSnapshot['outputs'][number]): Pick<BodyResult,
   if ('flat' in f) {
     const b = f.flat.box.max, n = f.flat.bends.length, fm = f.flat.forms?.length ?? 0;
     const owners = authoredFlangeOwners(o, f.flat);
-    return { notes: [...notes, { text: `Flat pattern ${+b[0].toFixed(3)} × ${+b[1].toFixed(3)} mm, ${n} bend${n === 1 ? '' : 's'}${fm > 0 ? `, ${fm} form${fm === 1 ? '' : 's'}` : ''}` }], flat: f.flat, sheet, ...(owners.length ? { sheetBendOwners: owners } : {}) };
+    const flatNotes: BodyNote[] = [
+      {
+        text: `Flat pattern ${+b[0].toFixed(3)} × ${+b[1].toFixed(3)} mm, ${n} bend${n === 1 ? '' : 's'}${fm > 0 ? `, ${fm} form${fm === 1 ? '' : 's'}` : ''}`,
+        code: 'SHEET_FLAT_PATTERN',
+        params: { width: +b[0].toFixed(3), height: +b[1].toFixed(3), bends: n, forms: fm },
+      },
+      ...(fm > 0 ? [{
+        text: `Flat pattern suppresses ${fm} formed feature${fm === 1 ? '' : 's'} (projected as flat punch/form outlines); volume and mass reflect the formed 3D state.`,
+        warning: true,
+        code: 'SHEET_FLAT_FORMS_SUPPRESSED',
+        params: { count: fm, kinds: [...new Set((f.flat.forms ?? []).map(x => x.kind))].join(',') },
+      }] : []),
+    ];
+    return { notes: [...notes, ...flatNotes], flat: f.flat, sheet, ...(owners.length ? { sheetBendOwners: owners } : {}) };
   }
-  return { notes: [...notes, { text: `No flat pattern: ${f.refused}`, warning: true }], flatRefused: f.refused, sheet };
+  return { notes: [...notes, { text: `No flat pattern: ${f.refused}`, warning: true, code: 'SHEET_FLAT_REFUSED', params: { reason: f.refused } }], flatRefused: f.refused, sheet };
 }
 
 
@@ -112,26 +132,53 @@ export function sheetOf(o: CadPartSnapshot['outputs'][number]): Pick<BodyResult,
  * A sheet-metal body's rules and bends as lines for its panel (R12.1, D116). A K-factor of 0.5 (the studio's prefill)
  * is the sheet's middle, no material data: said so, as an estimate.
  */
-function sheetNotes(s: NonNullable<CadPartSnapshot['outputs'][number]['sheet']>): { text: string; warning?: boolean }[] {
+function sheetNotes(s: NonNullable<CadPartSnapshot['outputs'][number]['sheet']>): BodyNote[] {
   const mm = (x: number) => `${+x.toFixed(3)} mm`;
   // (A bend table: each bend says the rows its K came from, and an estimate among them as a warning; R12.4, D120.)
   const t = s.bendTable, short = oneFeature(s.bends);
   return [
-    { text: `Sheet metal: ${mm(s.thickness)} thick, bends of inner radius ${mm(s.bendRadius)}, ${t ? `K from bend table ${t.id} (${t.rows.length} rows)` : `K-factor ${s.kFactor}`}` },
-    ...(s.kFactor === 0.5 ? [{ text: 'K 0.5 is an estimate (the sheet\u2019s middle, no material data): real air bends lie lower, so the flat is long. Use your shop\u2019s value.', warning: true }] : []),
-    ...s.bends.map(b => ({ text: `${bendLabel(b.name, short)}: ${+b.angle.toFixed(3)}°, allowance ${mm(b.allowance)}, setback ${mm(b.setback)}, deduction ${mm(b.deduction)}${b.cornerOverlap ? `, ${b.cornerOverlap} corner${b.cornerGap !== undefined ? ` (${mm(b.cornerGap)} gap)` : ''}` : ''}${b.table ? `; K ${+b.kFactor.toFixed(4)} from ${b.table.how === 'exact' ? 'row' : 'rows'} ${b.table.rows.join(', ')}${b.table.how === 'interpolated' ? ' (interpolated)' : ''}${b.table.estimate ? ', an estimate among them' : ''}` : ''}`, ...(b.table?.estimate ? { warning: true } : {}) })),
-    ...(s.forms ?? []).map(fm => {
+    {
+      text: `Sheet metal: ${mm(s.thickness)} thick, bends of inner radius ${mm(s.bendRadius)}, ${t ? `K from bend table ${t.id} (${t.rows.length} rows)` : `K-factor ${s.kFactor}`}`,
+      code: 'SHEET_SUMMARY',
+      params: { thickness: +s.thickness.toFixed(3), bendRadius: +s.bendRadius.toFixed(3), ...(t ? { bendTable: t.id, bendTableRows: t.rows.length } : s.kFactor !== undefined ? { kFactor: s.kFactor } : {}) },
+    },
+    ...(s.kFactor === 0.5 ? [{ text: 'K 0.5 is an estimate (the sheet\u2019s middle, no material data): real air bends lie lower, so the flat is long. Use your shop\u2019s value.', warning: true, code: 'SHEET_K_ESTIMATE', params: { kFactor: 0.5 } }] : []),
+    ...s.bends.map(b => ({
+      text: `${bendLabel(b.name, short)}: ${+b.angle.toFixed(3)}°, allowance ${mm(b.allowance)}, setback ${mm(b.setback)}, deduction ${mm(b.deduction)}${b.cornerOverlap ? `, ${b.cornerOverlap} corner${b.cornerGap !== undefined ? ` (${mm(b.cornerGap)} gap)` : ''}` : ''}${b.table ? `; K ${+b.kFactor.toFixed(4)} from ${b.table.how === 'exact' ? 'row' : 'rows'} ${b.table.rows.join(', ')}${b.table.how === 'interpolated' ? ' (interpolated)' : ''}${b.table.estimate ? ', an estimate among them' : ''}` : ''}`,
+      code: 'SHEET_BEND',
+      params: { name: bendLabel(b.name, short), angle: +b.angle.toFixed(3), allowance: +b.allowance.toFixed(3), setback: +b.setback.toFixed(3), deduction: +b.deduction.toFixed(3), kFactor: +b.kFactor.toFixed(4) },
+      ...(b.table?.estimate ? { warning: true } : {}),
+    })),
+    ...(s.forms ?? []).map((fm): BodyNote => {
+      const instanceCount = Math.max(1, fm.footprint3D?.length ?? 1);
+      const countSuffix = instanceCount > 1 ? ` × ${instanceCount}` : '';
       if (fm.kind === 'extruded-hole') {
         const pilot = fm.pilotHoleDiameter !== undefined ? `, pilot Ø${+fm.pilotHoleDiameter.toFixed(3)} mm` : '';
-        return { text: `Form ${fm.id}: burring / extruded hole Ø${+fm.width.toFixed(3)} × ${mm(fm.depth)}${pilot} (${fm.direction})` };
+        return {
+          text: `Form ${fm.id}: burring / extruded hole Ø${+fm.width.toFixed(3)} × ${mm(fm.depth)}${pilot} (${fm.direction})`,
+          code: 'SHEET_FORM',
+          params: { id: fm.id, kind: fm.kind, width: +fm.width.toFixed(3), depth: +fm.depth.toFixed(3), direction: fm.direction, count: instanceCount, ...(fm.pilotHoleDiameter !== undefined ? { pilotHoleDiameter: +fm.pilotHoleDiameter.toFixed(3) } : {}) },
+        };
       }
       if (fm.kind === 'gusset') {
-        return { text: `Form ${fm.id}: bend gusset ${mm(fm.width)} × ${mm(fm.depth)}` };
+        return {
+          text: `Form ${fm.id}: bend gusset ${mm(fm.width)} × ${mm(fm.depth)}`,
+          code: 'SHEET_FORM',
+          params: { id: fm.id, kind: fm.kind, width: +fm.width.toFixed(3), depth: +fm.depth.toFixed(3), direction: fm.direction, count: instanceCount },
+        };
       }
       const kindLabel = fm.kind === 'bead' ? `${fm.endCondition} bead` : fm.kind.replace(/-/g, ' ');
-      return { text: `Form ${fm.id}: ${kindLabel} ${mm(fm.width)} × ${mm(fm.depth)} (${fm.direction})` };
+      return {
+        text: `Form ${fm.id}: ${kindLabel} ${mm(fm.width)} × ${mm(fm.depth)}${countSuffix} (${fm.direction})`,
+        code: 'SHEET_FORM',
+        params: { id: fm.id, kind: fm.kind, endCondition: fm.endCondition, width: +fm.width.toFixed(3), depth: +fm.depth.toFixed(3), direction: fm.direction, count: instanceCount },
+      };
     }),
-    ...(s.perforations ?? []).map(pf => ({ text: `Perforation ${pf.id}: ${pf.holeCount} ${pf.pattern} holes (${mm(pf.holeSize)} @ ${mm(pf.pitch)} pitch, ${mm(pf.margin)} margin)` })),
+    ...(s.perforations ?? []).map(pf => ({
+      text: `Perforation ${pf.id}: ${pf.holeCount} ${pf.pattern} holes (${mm(pf.holeSize)} @ ${mm(pf.pitch)} pitch, ${mm(pf.margin)} margin)`,
+      code: 'SHEET_PERFORATION',
+      params: { id: pf.id, holeCount: pf.holeCount, pattern: pf.pattern, holeSize: +pf.holeSize.toFixed(3), pitch: +pf.pitch.toFixed(3), margin: +pf.margin.toFixed(3) },
+    })),
   ];
 }
 

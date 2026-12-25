@@ -14,8 +14,105 @@ import type { Bom } from '../bom/core';
 import { fitDimensionTable, type FitListContext } from './fitList';
 import { csvGeneralTableSource, familyTableSource } from './familyTable';
 
+export interface BomTableSummaryContext {
+  readonly totalQty: number;
+  readonly elementQty: number;
+  readonly hasSubAssembly: boolean;
+}
+
+export interface BomTableLabels {
+  readonly title: string;
+  readonly columns: {
+    readonly no: string;
+    readonly item: string;
+    readonly qty: string;
+    readonly material: string;
+    readonly row: string;
+    readonly source: string;
+    readonly bought: string;
+    readonly mass: string;
+  };
+  readonly cells: {
+    readonly estimate: string;
+    readonly made: string;
+    readonly bought: string;
+    readonly boughtSet: string;
+    readonly boughtLibrary: string;
+  };
+  readonly notes: {
+    readonly summary: string | ((ctx: BomTableSummaryContext) => string);
+    readonly disclaimer: string;
+  };
+  readonly errors: {
+    readonly notComputed: string;
+    readonly empty: string;
+  };
+}
+
+export interface BomTableLabelOverrides {
+  readonly title?: string;
+  readonly columns?: Partial<BomTableLabels['columns']>;
+  readonly cells?: Partial<BomTableLabels['cells']>;
+  readonly notes?: Partial<BomTableLabels['notes']>;
+  readonly errors?: Partial<BomTableLabels['errors']>;
+}
+
+export const DEFAULT_BOM_TABLE_LABELS: Readonly<Record<'en' | 'ko', BomTableLabels>> = {
+  en: {
+    title: 'BILL OF MATERIALS',
+    columns: { no: 'NO.', item: 'ITEM', qty: 'QTY', material: 'MATERIAL', row: 'ROW', source: 'SOURCE', bought: 'BOUGHT', mass: 'MASS' },
+    cells: { estimate: 'estimate', made: 'made', bought: 'bought', boughtSet: 'bought (set)', boughtLibrary: 'bought (library part)' },
+    notes: {
+      summary: ({ totalQty, elementQty, hasSubAssembly }) =>
+        `${totalQty} part${totalQty === 1 ? '' : 's'}${elementQty ? `, ${elementQty} bought element${elementQty === 1 ? '' : 's'}` : ''}; the mass is each line's whole (an element's is in its part's${hasSubAssembly ? '; a sub-assembly\'s includes the parts under it, whose rows (marked ›) are not added again' : ''})`,
+      disclaimer: 'Rows and sources are yours (none built in); not validated for manufacturing',
+    },
+    errors: {
+      notComputed: 'the BOM was not worked out for this sheet',
+      empty: 'the BOM has no lines',
+    },
+  },
+  ko: {
+    title: '부품표 (BOM)',
+    columns: { no: '번호', item: '품목', qty: '수량', material: '재질', row: '규격', source: '출처', bought: '구분', mass: '질량' },
+    cells: { estimate: '추정치', made: '제작품', bought: '구매품', boughtSet: '구매품 (지정)', boughtLibrary: '구매품 (라이브러리)' },
+    notes: {
+      summary: ({ totalQty, elementQty, hasSubAssembly }) =>
+        `총 부품 ${totalQty}개${elementQty ? `, 구매 요소 ${elementQty}개` : ''}; 질량은 각 항목의 전체 질량입니다 (요소 질량은 소속 부품에 포함${hasSubAssembly ? '; 하위 어셈블리는 하위 부품(› 표시) 질량을 포함하며 중복 합산하지 않음' : ''})`,
+      disclaimer: '규격과 출처는 사용자 지정 값이며(내장 표준 없음) 제조 적합성은 검증되지 않았습니다',
+    },
+    errors: {
+      notComputed: '이 시트의 부품표(BOM)가 계산되지 않았습니다',
+      empty: '부품표(BOM)에 항목이 없습니다',
+    },
+  },
+};
+
+/** Resolve BOM table labels for a BCP-47 locale (e.g. `'ko'`, `'ko-KR'`, `'en'`) with optional caller overrides. */
+export function resolveBomTableLabels(locale?: string, overrides?: BomTableLabelOverrides): BomTableLabels {
+  const base = locale?.trim().toLowerCase().startsWith('ko') ? DEFAULT_BOM_TABLE_LABELS.ko : DEFAULT_BOM_TABLE_LABELS.en;
+  if (!overrides) return base;
+  return {
+    title: overrides.title ?? base.title,
+    columns: { ...base.columns, ...overrides.columns },
+    cells: { ...base.cells, ...overrides.cells },
+    notes: { ...base.notes, ...overrides.notes },
+    errors: { ...base.errors, ...overrides.errors },
+  };
+}
+
 /** `bom` (O147 B2): the BOM, worked out by the caller (the studio through its engine worker), for the 'bom' source. */
-export interface TableSourceContext { doc: StudioDoc; bodies?: readonly BodyResult[]; bom?: Bom; /** Unscoped doc and the same build's resolved sheet, with whole settings. */ drawing?: FitListContext }
+export interface TableSourceContext {
+  doc: StudioDoc;
+  bodies?: readonly BodyResult[];
+  bom?: Bom;
+  /** Unscoped doc and the same build's resolved sheet, with whole settings. */
+  drawing?: FitListContext;
+  /** Optional BCP-47 locale (e.g. `'ko'`, `'en'`) for localized drawing table headers, cell labels, and notes. */
+  locale?: string;
+  /** Optional label overrides for BOM tables. */
+  bomLabels?: BomTableLabelOverrides;
+}
 export type TableSource = (ctx: TableSourceContext) => TableContent | { error: string };
 
 const label = (name: string, short: boolean) => (short ? name.slice(name.lastIndexOf('.') + 1) : name);
@@ -62,16 +159,38 @@ export function bendTable(ctx: TableSourceContext, options?: BendTableOptions): 
  * the placed parts (merged by their parts), then the bought elements (merged by kind, size and row over copies).
  */
 export function bomSource(ctx: TableSourceContext): TableContent | { error: string } {
-  if (!ctx.bom) return { error: 'the BOM was not worked out for this sheet' };
-  if (!ctx.bom.lines.length) return { error: 'the BOM has no lines' };
+  const labels = resolveBomTableLabels(ctx.locale, ctx.bomLabels);
+  if (!ctx.bom) return { error: labels.errors.notComputed };
+  if (!ctx.bom.lines.length) return { error: labels.errors.empty };
   const lines = ctx.bom.lines;
+  const hasSubAssembly = lines.some(l => l.assembly);
+  const summaryNote = typeof labels.notes.summary === 'function'
+    ? labels.notes.summary({ totalQty: ctx.bom.totalQty, elementQty: ctx.bom.elementQty ?? 0, hasSubAssembly })
+    : labels.notes.summary;
+  const cols = labels.columns, cells = labels.cells;
   return {
-    title: 'BILL OF MATERIALS',
-    columns: [{ key: 'no', label: 'NO.', digits: 0 }, { key: 'item', label: 'ITEM' }, { key: 'qty', label: 'QTY', digits: 0 }, { key: 'material', label: 'MATERIAL' }, { key: 'row', label: 'ROW' },
-      { key: 'source', label: 'SOURCE' }, { key: 'bought', label: 'BOUGHT' }, { key: 'mass', label: 'MASS', unit: 'g', digits: 1 }],
-    rows: lines.map((l, k) => [k + 1, l.level && l.parent ? `${lines.find(x => x.parts.includes(l.parent!))?.item ?? l.parent} › ${l.item}` : l.item, l.qty, l.material, [l.row, l.catalogue].filter(Boolean).join(' · ') || null, l.estimate ? 'estimate' : l.source,
-      l.kind !== undefined ? `bought${l.override ? ' (set)' : ''}` : l.source !== null ? 'bought (library part)' : 'made', l.mass]),
-    notes: [`${ctx.bom.totalQty} part${ctx.bom.totalQty === 1 ? '' : 's'}${ctx.bom.elementQty ? `, ${ctx.bom.elementQty} bought element${ctx.bom.elementQty === 1 ? '' : 's'}` : ''}; the mass is each line's whole (an element's is in its part's${lines.some(l => l.assembly) ? '; a sub-assembly\'s includes the parts under it, whose rows (marked ›) are not added again' : ''})`, 'Rows and sources are yours (none built in); not validated for manufacturing'],
+    title: labels.title,
+    columns: [
+      { key: 'no', label: cols.no, digits: 0 },
+      { key: 'item', label: cols.item },
+      { key: 'qty', label: cols.qty, digits: 0 },
+      { key: 'material', label: cols.material },
+      { key: 'row', label: cols.row },
+      { key: 'source', label: cols.source },
+      { key: 'bought', label: cols.bought },
+      { key: 'mass', label: cols.mass, unit: 'g', digits: 1 },
+    ],
+    rows: lines.map((l, k) => [
+      k + 1,
+      l.level && l.parent ? `${lines.find(x => x.parts.includes(l.parent!))?.item ?? l.parent} › ${l.item}` : l.item,
+      l.qty,
+      l.material,
+      [l.row, l.catalogue].filter(Boolean).join(' · ') || null,
+      l.estimate ? cells.estimate : l.source,
+      l.kind !== undefined ? (l.override ? cells.boughtSet : cells.bought) : l.source !== null ? cells.boughtLibrary : cells.made,
+      l.mass,
+    ]),
+    notes: [summaryNote, labels.notes.disclaimer],
   };
 }
 

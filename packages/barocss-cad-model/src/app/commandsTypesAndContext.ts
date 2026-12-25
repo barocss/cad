@@ -35,7 +35,7 @@ export interface Command {
   keywords?: string;
   /** One line on what it does (the rail's tooltip). */
   hint?: string;
-  available(ctx: Ctx): { ok: true } | { ok: false; reason: string };
+  available(ctx: Ctx): { ok: true } | { ok: false; reason: string; code?: string };
   /** Its fields (`values`: the current ones, when they decide what is offered). */
   fields?(ctx: Ctx, values?: Values): readonly Field[];
   defaults?(ctx: Ctx): Values;
