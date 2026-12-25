@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.107] - 2026-12-26
+
+### Added
+- **Generalized Full-Round Fillet for Arbitrary Planar Orientations (#5502, refs #5465)**: Generalized Full-Round Fillet (`full-round` in `@barocss/cad` and `fullRoundOf` in `@barocss/cad-model`) from hardcoded `+Z`-only XY rectangles to arbitrary planar rectangular orientations (`±X`, `±Y`, `±Z`, and tilted off-origin ribs) using exact right-handed orthonormal frames (`det = +1`) with zero drift on untouched faces.
+
 ## [0.5.106] - 2026-12-25
 
 ### Fixed
