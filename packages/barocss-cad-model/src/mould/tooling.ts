@@ -92,30 +92,128 @@ export function toolingPlan(bodies: readonly BodyResult[], pull: readonly number
   if (unsplit.length) return refuse('MOULD_STRADDLE', `${unsplit.length} face${unsplit.length === 1 ? '' : 's'} straddle the pull (${[...new Set(unsplit.map(x => x.face))].join(', ')}), not split along the isocline: split them first (${WAITS_FOR.MOULD_STRADDLE}) — or put the whole face in one half (sides)`);
   if (!parting.loops.length) return refuse('MOULD_NO_PARTING', 'no parting line: every face in one half');
   const s = pull[k] > 0 ? 1 : -1 as 1 | -1, size = Math.max(...[0, 1, 2].map(i => bodies[0].mesh.bounds.max[i] - bodies[0].mesh.bounds.min[i])), tol = 1e-4 * (1 + size);
+  // Side-core undercut loops (e.g. a horizontal side-hole's rim or isocline on faces already assigned to a sideCore)
+  // belong to the side action, not the main +/-pull parting plane — exclude them from the main parting height/riser check.
+  const sideCoreMask = buildSideCoreFaceMask(bodies[0], sideCores);
+  const mainLoops = sideCoreMask ? parting.loops.filter(l => !isSideCoreLoop(l.points, bodies[0], sideCoreMask, tol)) : parting.loops;
+  if (!mainLoops.length) return refuse('MOULD_NO_PARTING', 'no main parting loop outside side-core regions');
   // (Each loop's height: a flat loop's own; IM7b (O113): a loop that climbs only along walls of the pull — a rod's end
   // caps above its split isocline — takes the height of its runs across the pull, the cut plane crossing those walls.)
   const levelOf = new Map<PartingReport['loops'][number], number>();
-  for (const l of parting.loops) {
+  for (const l of mainLoops) {
     const lv = l.flat ? l.pullRange[0] : loopLevel(l.points, bodies[0], pull, tol);
     if (lv === null) return refuse('MOULD_STEPPED', `a parting loop not across the pull in one plane (${r6(l.pullRange[0])} … ${r6(l.pullRange[1])}), climbing across faces that are not along the pull: it waits for ${WAITS_FOR.MOULD_STEPPED}`);
     levelOf.set(l, lv);
   }
-  const heights: number[] = [];
-  for (const h of [...levelOf.values()].sort((a, b) => a - b)) if (!heights.length || h - heights[heights.length - 1] > tol) heights.push(h);
   const at = (h: number) => r6(s * h);
+  // A shut-off is a closed loop strictly enclosed inside a larger closed parting loop in projection across the pull
+  // AND enclosing an actual through-hole opening (clear of the part along the pull line — never a solid boss!).
+  let bvh: ReturnType<typeof triangleBvh> | null = null;
+  const isThroughOpening = (l: PartingReport['loops'][number]): boolean => {
+    const witness = loopInteriorWitness(l.points, k, at(levelOf.get(l)!));
+    if (!witness) return false;
+    if (!bvh) bvh = triangleBvh(bodies[0].mesh.positions, bodies[0].mesh.indices);
+    const origin: Vec3 = [witness[0], witness[1], witness[2]];
+    const bnd = bodies[0].mesh.bounds;
+    origin[k] = s > 0 ? bnd.min[k] - 1 : bnd.max[k] + 1;
+    return rayHit(bvh, origin, pull) === Infinity;
+  };
+  const isShutOffLoop = (l: PartingReport['loops'][number]): boolean =>
+    l.closed
+    && mainLoops.some(o => o !== l && o.closed && loopArea(l.points, k) < loopArea(o.points, k) - tol && inside(l.points[0], o.points, k))
+    && isThroughOpening(l);
+  const shutOffLoops = mainLoops.filter(isShutOffLoop);
+  const shutOffSet = new Set(shutOffLoops);
+  const outerLoops = mainLoops.filter(l => !shutOffSet.has(l));
+  const heightSourceLoops = outerLoops.length ? outerLoops : mainLoops;
+  const heights: number[] = [];
+  for (const h of heightSourceLoops.map(l => levelOf.get(l)!).sort((a, b) => a - b)) if (!heights.length || h - heights[heights.length - 1] > tol) heights.push(h);
   // IM7a (O111): between two heights the halves meet on a riser — a flat wall (along the pull) of the part running from
   // one parting height to the other; its plane, across an axis, cuts the block too.
   const risers = heights.length > 1 ? risersOf(bodies[0], pull, heights, tol) : { cuts: [], missing: null };
   if (heights.length > 1 && risers.missing) return refuse('MOULD_STEPPED', `parting loops at ${heights.length} heights (${heights.map(r6).join(', ')}) with ${risers.missing}: it waits for ${WAITS_FOR.MOULD_STEPPED}`);
   const cuts: { axis: Axis; at: number }[] = [...heights.map(h => ({ axis: AXES[k], at: at(h) })), ...(heights.length > 1 ? risers.cuts : [])];
-  const outer = [...parting.loops].sort((a, b) => b.length - a.length)[0];
+  const outer = [...heightSourceLoops].sort((a, b) => b.length - a.length)[0];
   const b = bodies[0].mesh.bounds, min = [0, 1, 2].map(i => r6(b.min[i] - margin)), max = [0, 1, 2].map(i => r6(b.max[i] + margin));
-  // (A shut-off: a closed loop inside another at its height — smaller, a point of it within — the halves touching across an opening there.)
-  const loops = parting.loops.map(l => ({ at: at(levelOf.get(l)!), points: l.points }));
-  const shutOffs: ShutOff[] = parting.loops.filter(l => l.closed && parting.loops.some(o => o !== l && Math.abs(levelOf.get(o)! - levelOf.get(l)!) <= tol && loopArea(l.points, k) < loopArea(o.points, k) && inside(l.points[0], o.points, k))).map(l => ({ at: at(levelOf.get(l)!), length: r6(l.length), area: r6(loopArea(l.points, k)), centroid: loopCentroid(l.points, k, at(levelOf.get(l)!)) }));
+  const loops = mainLoops.map(l => ({ at: at(levelOf.get(l)!), points: l.points }));
+  const shutOffs: ShutOff[] = shutOffLoops.map(l => ({ at: at(levelOf.get(l)!), length: r6(l.length), area: r6(loopArea(l.points, k)), centroid: loopCentroid(l.points, k, at(levelOf.get(l)!)) }));
   const notBuilt = [...(sideCores.length ? [`${sideCores.length} side core${sideCores.length === 1 ? '' : 's'}: their directions given, their bodies not built`] : []),
     'no gate, runner, cooling, ejectors or mould base: the halves are the impression only'];
   return { ok: true, plan: { pull: pull.map(r6) as Vec3, axis: AXES[k], sign: s, planeAt: at(levelOf.get(outer)!), levels: heights.map(at), cuts, loops, margin, block: { min, max }, shutOffs, sideCores, stuck, notBuilt } };
+}
+
+/** Mask of display faces belonging to any classified side-core undercut region (matching split `#k` children too). */
+function buildSideCoreFaceMask(body: BodyResult, sideCores: readonly SideCore[]): Uint8Array | null {
+  if (!sideCores.length) return null;
+  const scNames = new Set<string>();
+  for (const sc of sideCores) for (const f of sc.faces) scNames.add(f);
+  if (!scNames.size) return null;
+  const mask = new Uint8Array(body.mesh.faces.length);
+  let any = false;
+  for (const df of body.mesh.faces) {
+    const base = df.name.split('+')[0];
+    let hit = scNames.has(base);
+    if (!hit) {
+      for (const sc of scNames) {
+        if (base.startsWith(`${sc}#`) || sc.startsWith(`${base}#`)) { hit = true; break; }
+      }
+    }
+    if (hit) { mask[df.index] = 1; any = true; }
+  }
+  return any ? mask : null;
+}
+
+/** True when every segment of a parting loop lies on triangles of side-core undercut faces. */
+function isSideCoreLoop(points: readonly Vec3[], body: BodyResult, sideCoreMask: Uint8Array, tol: number): boolean {
+  if (points.length < 2) return false;
+  const m = body.mesh, P = m.positions, F = m.faceOfVertex, I = m.indices;
+  const scTris: number[] = [];
+  for (let t = 0; t < I.length; t += 3) if (sideCoreMask[F[I[t]]]) scTris.push(t / 3);
+  if (!scTris.length) return false;
+  const tol2 = Math.max(1e-6, tol * tol);
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    const qx = (a[0] + b[0]) / 2, qy = (a[1] + b[1]) / 2, qz = (a[2] + b[2]) / 2;
+    let on = false;
+    for (let j = 0; j < scTris.length; j++) {
+      if (pointTriangleDistance2(P, I, scTris[j], qx, qy, qz) <= tol2) { on = true; break; }
+    }
+    if (!on) return false;
+  }
+  return true;
+}
+
+/**
+ * Guaranteed interior witness point of a closed loop in projection across axis k (Pillar 2 safe:
+ * uses area centroid when inside, else scans horizontal chord midpoints for non-convex/L/U loops).
+ */
+function loopInteriorWitness(points: readonly Vec3[], k: number, at: number): Vec3 | null {
+  if (points.length < 3) return null;
+  const c = loopCentroid(points, k, at);
+  if (inside(c, points, k)) return c;
+  const a = (k + 1) % 3, b = (k + 2) % 3;
+  const bs = [...new Set(points.map(p => p[b]))].sort((x, y) => x - y);
+  for (let bi = 0; bi + 1 < bs.length; bi++) {
+    if (bs[bi + 1] - bs[bi] <= 1e-9) continue;
+    const scanB = 0.5 * (bs[bi] + bs[bi + 1]);
+    const xs: number[] = [];
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const pi = points[i], pj = points[j];
+      if ((pi[b] > scanB) !== (pj[b] > scanB)) {
+        xs.push(pi[a] + (pj[a] - pi[a]) * (scanB - pi[b]) / (pj[b] - pi[b]));
+      }
+    }
+    xs.sort((x, y) => x - y);
+    for (let xi = 0; xi + 1 < xs.length; xi += 2) {
+      if (xs[xi + 1] - xs[xi] <= 1e-9) continue;
+      const pt: Vec3 = [0, 0, 0];
+      pt[k] = at;
+      pt[a] = 0.5 * (xs[xi] + xs[xi + 1]);
+      pt[b] = scanB;
+      if (inside(pt, points, k)) return pt;
+    }
+  }
+  return null;
 }
 
 /**

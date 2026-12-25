@@ -5,6 +5,8 @@ import {
   brepFromPrismatic,
   brepMassProperties,
   checkBrep,
+  emptyCadPart,
+  evaluateCadPart,
   prismaticFromProfile,
   transformBrep,
 } from '@barocss/cad';
@@ -403,4 +405,179 @@ test('#5100 [2]: straddling side-cores crossing partingZOverride preserve exact 
   assert.ok(intersectionVolume(split.sideCoreSolids[0].solid, split.cavitySolid) < 1e-3);
   assert.ok(intersectionVolume(split.sideCoreSolids[0].solid, split.coreSolid) < 1e-3);
   assert.ok(intersectionVolume(split.sideCoreSolids[0].solid, part) < 1e-3);
+});
+
+test('#5473 [1]: open-bottom drafted shell housing (60x40x20, +3 deg draft, 2mm shell, top Ø10 shutoff, side Ø6 undercut) produces male core protrusion, auto-inferred slider, zero die-lock, and exact volume conservation', () => {
+  // Exact #5473 reproduction part: 60x40x20 box, +3 deg draft, open-bottom 2mm shell, top Ø10 hole, side Ø6 hole
+  const shelled = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 20, draft: 3 },
+      { id: 'sh', kind: 'shell', target: 'ex', thickness: 2, open: ['ex.bottom'] },
+    ],
+  }).outputs[0].brep;
+
+  const topHolePin = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 'sk_top', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 15], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'ex_top', kind: 'extrude', sketch: 'sk_top', height: 10 },
+    ],
+  }).outputs[0].brep;
+  const withTopHole = booleanAnalytic(shelled, topHolePin, 'difference', { id: 'housing_top_hole' });
+
+  const sideHolePin = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 'sk_side', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3, plane: { origin: [20, 0, 9], normal: [1, 0, 0], xAxis: [0, 1, 0] } },
+      { id: 'ex_side', kind: 'extrude', sketch: 'sk_side', height: 20 },
+    ],
+  }).outputs[0].brep;
+  const housing = booleanAnalytic(withTopHole, sideHolePin, 'difference', { id: 'housing_5473' });
+  assert.equal(checkBrep(housing, { strict: true }).valid, true, 'input housing B-Rep must be strict-valid');
+  const partVol = brepMassProperties(housing, 1).volume;
+  assert.ok(partVol > 9500 && partVol < 12000, `expected shelled housing volume ~10924 mm³, got ${partVol}`);
+
+  // Run with default options (NO explicit sideCoreDirections)
+  const split = buildMoldToolingSplit({
+    id: 'housing_5473_split',
+    part: housing,
+    pullDirection: [0, 0, 1],
+    minDraftAngleDeg: 1.5,
+    moldBlockPaddingMM: 10,
+    moldBlockMarginZMM: 15,
+    partingMode: 'radiated',
+  });
+
+  assert.equal(split.strictValid.cavity, true, 'cavity must be strict-valid');
+  assert.equal(split.strictValid.core, true, 'core must be strict-valid');
+  assert.equal(split.strictValid.sideCores, true, 'sideCores must be strict-valid');
+
+  // 1. Auto-inferred orthogonal slider for the side Ø6 undercut hole
+  assert.ok(split.sideCoreSolids.length >= 1, `expected auto-inferred side-core slider, got ${split.sideCoreSolids.length}`);
+  assert.ok((split.autoInferredSideCoreDirections?.length ?? 0) >= 1, 'expected autoInferredSideCoreDirections');
+  assert.equal(split.unresolvedUndercutFaceIds?.length ?? 0, 0, 'all side-hole undercuts must be resolved by auto-inferred slider');
+
+  // 2. Core must NOT degenerate into a flat 12-triangle slab (72,000 mm³): must have male interior protrusion up to Z = 18 mm
+  const coreMaxZ = Math.max(...split.coreSolid.vertices.map((v) => v.point[2]));
+  assert.ok(coreMaxZ >= 17.5, `core must protrude into interior hollow up to ~18 mm (got maxZ=${coreMaxZ})`);
+  assert.ok(split.coreSolid.faces.length > 6, `core must not be a 6-face flat slab (got ${split.coreSolid.faces.length} faces)`);
+  const flatSlabVol = 80 * 60 * 15; // 72,000 mm³
+  assert.ok(
+    split.volumesMM3.coreSolid > flatSlabVol + 25000,
+    `coreSolid volume (${split.volumesMM3.coreSolid}) must include interior hollow male core (> ${flatSlabVol + 25000})`,
+  );
+
+  // 3. Zero die-lock: interior hollow probe [-10,10]x[-8,8]x[2,16] (vol = 4,480 mm³) must lie 100% in coreSolid and 0% in cavitySolid
+  const interiorProbe = makeBox('interior_probe', -10, 10, -8, 8, 2, 16);
+  const probeVol = 20 * 16 * 14;
+  assert.ok(
+    intersectionVolume(split.cavitySolid, interiorProbe) < 1e-3,
+    'cavitySolid must NOT occupy the interior hollow (zero die-lock)',
+  );
+  const coreInHollow = intersectionVolume(split.coreSolid, interiorProbe);
+  assert.ok(
+    Math.abs(coreInHollow - probeVol) < 1e-2,
+    `coreSolid must completely fill interior hollow probe (expected ${probeVol}, got ${coreInHollow})`,
+  );
+
+  // 4. Exact volume conservation: V_cavity + V_core + V_sideCores + V_part = V_mold_stock
+  const v = split.volumesMM3;
+  const sideVol = split.sideCoreSolids.reduce((acc, s) => acc + s.volumeMM3, 0);
+  const mb = split.moldBlockBoundsLocal;
+  const expectedStock = (mb.maxU - mb.minU) * (mb.maxV - mb.minV) * (mb.maxW - mb.minW);
+  assert.ok(Math.abs(v.moldBlockTotal - expectedStock) < 1e-2, `moldBlockTotal=${v.moldBlockTotal} vs expectedStock=${expectedStock}`);
+  assert.ok(
+    Math.abs((v.cavitySolid + v.coreSolid + sideVol + partVol) - v.moldBlockTotal) < 1e-1,
+    `conservation mismatch: cavity(${v.cavitySolid}) + core(${v.coreSolid}) + side(${sideVol}) + part(${partVol}) vs stock(${v.moldBlockTotal})`,
+  );
+  assert.ok(
+    Math.abs((v.cavityPocket + v.corePocket) - partVol) < 1e-1,
+    `pocket mismatch: ${v.cavityPocket + v.corePocket} vs ${partVol}`,
+  );
+
+  // 5. Zero pairwise interference between cavity, core, side-cores, and part
+  assert.ok(intersectionVolume(split.cavitySolid, split.coreSolid) < 1e-2, 'cavity and core must not overlap');
+  assert.ok(intersectionVolume(split.cavitySolid, housing) < 1e-2, 'cavity and part must not overlap');
+  assert.ok(intersectionVolume(split.coreSolid, housing) < 1e-2, 'core and part must not overlap');
+  for (const sc of split.sideCoreSolids) {
+    assert.ok(intersectionVolume(sc.solid, split.cavitySolid) < 1e-2, `${sc.id} must not overlap cavity`);
+    assert.ok(intersectionVolume(sc.solid, split.coreSolid) < 1e-2, `${sc.id} must not overlap core`);
+    assert.ok(intersectionVolume(sc.solid, housing) < 1e-2, `${sc.id} must not overlap part`);
+  }
+
+  // 6. Ruled mode also succeeds cleanly with distinct partingSurface geometry
+  const splitRuled = buildMoldToolingSplit({
+    id: 'housing_5473_ruled',
+    part: housing,
+    pullDirection: [0, 0, 1],
+    minDraftAngleDeg: 1.5,
+    moldBlockPaddingMM: 10,
+    moldBlockMarginZMM: 15,
+    partingMode: 'ruled',
+  });
+  assert.equal(splitRuled.strictValid.cavity, true);
+  assert.equal(splitRuled.strictValid.core, true);
+  assert.ok(splitRuled.volumesMM3.coreSolid > flatSlabVol + 25000);
+});
+
+test('#5473 [2]: out-of-bounds partingZOverride (+60 / -40) clamps partingLine.partingZ consistently with partingW and emits [PARTING_Z_CLAMPED] warning', () => {
+  const part = makeBox('clamp_box', -20, 20, -15, 15, 0, 20);
+
+  const hi = buildMoldToolingSplit({ part, partingZOverride: 60 });
+  assert.equal(hi.partingZClamped, true);
+  assert.ok(Math.abs(hi.partingLine.partingZ - 20) < 1e-9, `expected clamped partingZ=20, got ${hi.partingLine.partingZ}`);
+  assert.ok(Math.abs(hi.moldBlockBoundsLocal.partingW - 20) < 1e-9);
+  assert.ok(hi.warnings?.some((w) => w.includes('[PARTING_Z_CLAMPED]')), `expected [PARTING_Z_CLAMPED] warning, got ${JSON.stringify(hi.warnings)}`);
+  assert.equal(hi.strictValid.cavity, true);
+  assert.equal(hi.strictValid.core, true);
+
+  const lo = buildMoldToolingSplit({ part, partingZOverride: -40 });
+  assert.equal(lo.partingZClamped, true);
+  assert.ok(Math.abs(lo.partingLine.partingZ - 0) < 1e-9, `expected clamped partingZ=0, got ${lo.partingLine.partingZ}`);
+  assert.ok(Math.abs(lo.moldBlockBoundsLocal.partingW - 0) < 1e-9);
+  assert.ok(lo.warnings?.some((w) => w.includes('[PARTING_Z_CLAMPED]')));
+  assert.equal(lo.strictValid.cavity, true);
+  assert.equal(lo.strictValid.core, true);
+});
+
+test('#5473 [3]: blind open-bottom shell (no shutoff holes) and explicit non-covering slider report unresolved undercuts cleanly', () => {
+  // Blind open-bottom cup: 40x30x20 outer, 2mm wall, open bottom at Z=0, NO top hole
+  const blindCup = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 20, draft: 3 },
+      { id: 'sh', kind: 'shell', target: 'ex', thickness: 2, open: ['ex.bottom'] },
+    ],
+  }).outputs[0].brep;
+  const cupVol = brepMassProperties(blindCup, 1).volume;
+
+  const split = buildMoldToolingSplit({
+    id: 'blind_cup_split',
+    part: blindCup,
+    pullDirection: [0, 0, 1],
+    moldBlockPaddingMM: 10,
+    moldBlockMarginZMM: 10,
+  });
+  assert.equal(split.strictValid.cavity, true);
+  assert.equal(split.strictValid.core, true);
+  const coreMaxZ = Math.max(...split.coreSolid.vertices.map((v) => v.point[2]));
+  assert.ok(coreMaxZ >= 17.5, `blind cup core must protrude into hollow up to ~18 mm, got ${coreMaxZ}`);
+  const v = split.volumesMM3;
+  assert.ok(Math.abs((v.cavitySolid + v.coreSolid + cupVol) - v.moldBlockTotal) < 1e-1);
+
+  // Explicit wrong-side slider (-X) on a +X side-pocket leaves +X undercuts unresolved and warns
+  const blk = makeBox('uc_blk', -20, 20, -15, 15, 0, 20);
+  const pkt = makeBox('uc_pkt', 10, 22, -5, 5, 6, 14);
+  const ucPart = booleanAnalytic(blk, pkt, 'difference', { id: 'uc_only_plus_x' });
+  const splitWrong = buildMoldToolingSplit({
+    id: 'wrong_slider',
+    part: ucPart,
+    pullDirection: [0, 0, 1],
+    sideCoreDirections: [[-1, 0, 0]],
+  });
+  assert.ok((splitWrong.unresolvedUndercutFaceIds?.length ?? 0) >= 1, 'expected unresolved undercuts when slider is on wrong side');
+  assert.ok(splitWrong.warnings?.some((w) => w.includes('[UNRESOLVED_UNDERCUT]')));
 });
