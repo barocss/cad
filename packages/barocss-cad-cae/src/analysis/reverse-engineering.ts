@@ -417,12 +417,33 @@ export function fitCylinderRansac(
   const pca = pcaCovariance3D(points);
 
   // Every cylinder's axis is an exact eigenvector of its 3D covariance matrix (whether tall or squat).
-  // Include cardinal axes [0,0,1], [1,0,0], [0,1,0] alongside PCA axes so gross outliers cannot
-  // bias axis-aligned cylinders, then refine the winning axis via PCA on RANSAC inliers.
+  // Include cardinal axes, global PCA axes, and median-distance-trimmed PCA axes (50% & 70% closest
+  // to the coordinate-wise median) so up to ~30%+ gross outliers cannot bias tilted cylinder axes.
   const candidateAxes: ScanPoint3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
-  for (const ax of pca.axes) {
+  const pushAxisIfNew = (ax: ScanPoint3) => {
     if (!candidateAxes.some(c => Math.abs(c[0] * ax[0] + c[1] * ax[1] + c[2] * ax[2]) > 0.9995)) {
       candidateAxes.push(ax);
+    }
+  };
+  for (const ax of pca.axes) pushAxisIfNew(ax);
+
+  const xsSorted = points.map(p => p[0]).sort((a, b) => a - b);
+  const ysSorted = points.map(p => p[1]).sort((a, b) => a - b);
+  const zsSorted = points.map(p => p[2]).sort((a, b) => a - b);
+  const midIdx = n >> 1;
+  const medX = xsSorted[midIdx];
+  const medY = ysSorted[midIdx];
+  const medZ = zsSorted[midIdx];
+  const byDist = points
+    .map((p, idx) => ({ idx, d2: (p[0] - medX) ** 2 + (p[1] - medY) ** 2 + (p[2] - medZ) ** 2 }))
+    .sort((a, b) => a.d2 - b.d2);
+  for (const frac of [0.5, 0.7]) {
+    const k = Math.floor(n * frac);
+    if (k >= 6 && k < n) {
+      const trimmed: ScanPoint3[] = [];
+      for (let i = 0; i < k; i++) trimmed.push(points[byDist[i].idx]);
+      const trimPca = pcaCovariance3D(trimmed);
+      for (const ax of trimPca.axes) pushAxisIfNew(ax);
     }
   }
 
@@ -485,12 +506,16 @@ export function fitCylinderRansac(
     }
   };
 
+  const medianOrigin: ScanPoint3 = [medX, medY, medZ];
   for (const candAxis of candidateAxes) {
-    evaluateAxis(candAxis, pca.mean);
+    evaluateAxis(candAxis, medianOrigin);
   }
 
-  // Refine tilted cylinder axis via PCA on the outlier-free RANSAC inlier set
-  if (bestInlierCount >= 6 && bestInlierCount < n) {
+  // Up to 3 iterative inlier-PCA refinement passes on the outlier-free RANSAC inlier set
+  for (let refIter = 0; refIter < 3; refIter++) {
+    if (bestInlierCount < 6 || bestInlierCount >= n) break;
+    const prevScore = bestScore;
+    const prevRms = bestRms;
     const { u: bu, v: bv } = Math.abs(bestAxis[2]) > 0.9995
       ? { u: [1, 0, 0] as ScanPoint3, v: [0, 1, 0] as ScanPoint3 }
       : orthonormalBasisForAxis(bestAxis);
@@ -505,12 +530,12 @@ export function fitCylinderRansac(
         inlierPts.push(points[i]);
       }
     }
-    if (inlierPts.length >= 6) {
-      const inlierPca = pcaCovariance3D(inlierPts);
-      for (const ax of inlierPca.axes) {
-        evaluateAxis(ax, inlierPca.mean);
-      }
+    if (inlierPts.length < 6) break;
+    const inlierPca = pcaCovariance3D(inlierPts);
+    for (const ax of inlierPca.axes) {
+      evaluateAxis(ax, inlierPca.mean);
     }
+    if (bestScore === prevScore && Math.abs(bestRms - prevRms) < 1e-9) break;
   }
 
   return {
@@ -854,6 +879,9 @@ export function reconstructFlangeBrepFromScanCloud(
   for (let i = 0; i < N; i++) {
     const o = i * 3;
     const x = packedPoints[o], y = packedPoints[o + 1], z = packedPoints[o + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new RangeError(`reconstructFlangeBrepFromScanCloud: non-finite point coordinate at index ${i}`);
+    }
     const rdx = x - fOx, rdy = y - fOy, rdz = z - fOz;
     const lx = isWorldZ ? rdx : rdx * u0 + rdy * u1 + rdz * u2;
     const ly = isWorldZ ? rdy : rdx * v0 + rdy * v1 + rdz * v2;

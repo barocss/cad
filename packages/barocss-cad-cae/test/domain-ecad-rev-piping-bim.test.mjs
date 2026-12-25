@@ -515,9 +515,34 @@ test('#5178 reconstructFlangeBrepFromScanCloud and fitCylinderRansac are invaria
   assert.ok(Math.abs(fitTilt.radiusMM - 18.0) < 0.05, `tilted radius=${fitTilt.radiusMM}`);
   assert.ok(fitTilt.rmsErrorMM < 0.05);
 
-  // 4) Non-finite guards
+  // 3b) Tilted [0.6, 0.8, 0] R=14.5 mm cylinder with 20% asymmetric gross outliers 200 mm away
+  // Orthonormal basis for axis a = [0.6, 0.8, 0]: u = [-0.8, 0.6, 0], v = [0, 0, 1]
+  const noisyTiltPts = [];
+  for (let i = 0; i < 80; i++) {
+    const th = (i * 2 * Math.PI) / 80;
+    const s = (i % 8) * 10 - 35;
+    const ru = 14.5 * Math.cos(th), rv = 14.5 * Math.sin(th);
+    noisyTiltPts.push([
+      15 + 0.6 * s - 0.8 * ru,
+      -20 + 0.8 * s + 0.6 * ru,
+      8 + rv,
+    ]);
+  }
+  for (let i = 0; i < 20; i++) {
+    noisyTiltPts.push([215 + i * 2, 180 - i, 208 + (i % 5) * 3]); // 20% asymmetric gross outliers ~200+ mm away
+  }
+  const fitNoisyTilt = fitCylinderRansac(noisyTiltPts, 0.1);
+  const noisyAxisDot = Math.abs(fitNoisyTilt.axis[0] * 0.6 + fitNoisyTilt.axis[1] * 0.8);
+  assert.ok(noisyAxisDot > 0.999, `expected axis [0.6,0.8,0], got ${JSON.stringify(fitNoisyTilt.axis)}`);
+  assert.ok(Math.abs(fitNoisyTilt.radiusMM - 14.5) < 0.05, `noisy tilted radius=${fitNoisyTilt.radiusMM}`);
+  assert.ok(fitNoisyTilt.inlierRatio >= 0.78, `expected inlierRatio >= 0.78, got ${fitNoisyTilt.inlierRatio}`);
+
+  // 4) Non-finite guards (including non-strided NaN at odd index in N=50,000 cloud where stride=2)
   assert.throws(() => fitCylinderRansac([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [NaN, 0, 0]]), RangeError);
   const badCloud = new Float32Array(150);
   badCloud[0] = Number.POSITIVE_INFINITY;
   assert.throws(() => reconstructFlangeBrepFromScanCloud(badCloud), RangeError);
+  const oddNanCloud = generateIndustrialFlangeScanCloud({ pointCount: 50_000 });
+  oddNanCloud[3] = Number.NaN; // index 1 (odd), skipped by Pass 1 stride=2, caught in Pass 2
+  assert.throws(() => reconstructFlangeBrepFromScanCloud(oddNanCloud), RangeError);
 });
