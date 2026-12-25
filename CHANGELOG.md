@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.105] - 2026-12-25
+
+### Fixed
+- **Symmetric Frame Corner Trim Ordering & Cut List Weld-Bead Mass Reconciliation (#5492, refs #5476, #5479)**: Canonicalized symmetric frame corner trim ordering (3 rows `4/2/2`, `0.000 mm` diff) and reconciled Cut List accessory plate and weld-bead mass totals (including `physicalOverride.massKg`).
+- **Self-Master Derived Part Isolation & Non-Finite Sketch Pattern/Hole Guards (#5494, refs #5474, #5478)**: Isolated same-document `selfMaster` derived part parameters and outputs with live fingerprint detection, and added non-finite/non-positive radius guards in sketch pattern and `circleHoleLoop` helpers.
+- **Stacked-Loft-Shell Open Rim TNP Remapping & Coexisting Single-Edge Fillet Delete Face (#5495, refs #5488, #5471)**: Remapped stacked-loft-shell open rim TNP edge names to surviving-face names (`24/24`) and allowed Delete Face healing on coexisting single-edge circular fillets and chamfers.
+- **Twist-Law Sweep Admission Guards & Scale-Aware Loft Bézier Guide Tolerance (#5496, refs #5485, #5469)**: Added degenerate/zero-length spine and non-finite `twistLaw` admission guards in `buildTwistLawSweepSolid`, and applied scale-aware tolerance to loft cubic and quadratic Bézier guides.
+- **Associative 3D Sketch Projection Re-Evaluation, Post-Offset Corner Fillets & Downstream Propagation (#5497, refs #5482)**: Recalculated associative 3D sketch projections on parent resize, preserved exact analytic post-offset corner fillets (`arcOf`), and propagated updates through downstream offsets and patterns.
+
 ## [0.5.104] - 2026-12-25
 
 ### Added
