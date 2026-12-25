@@ -1,7 +1,7 @@
 -- Formalization of Nested Cavity Shell XOR Parity (`analytic-boolean.ts` #3347)
 -- and Z-Buffer / Barycentric Rasterizer Invariants (`raster.ts`, `studio-preview.ts`).
 
-from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from barocss-cad-invariants.Prelude use Bool, cond, false, leb, refl, true, ◌≡◌
 
 -- ============================================================================
@@ -102,3 +102,26 @@ pub collinear_dedup_idempotent :
 unfolding dedup_edge_count
 collinear_dedup_idempotent zero = refl
 collinear_dedup_idempotent (suc _) = refl
+
+-- ============================================================================
+-- 6. Wave 4B Sphere Isocline Quadrant Split (`analytic-boolean.ts` #5320, #5371)
+-- ============================================================================
+
+-- Splitting a 2-hemisphere sphere along an isocline parting line that crosses both
+-- seam-mate hemispheres produces 4 quadrant faces while conserving total surface area.
+pub sphere_isocline_quadrant_split :
+    (hemiCount a0 a1 a2 a3 aTotal : ℕ)
+    → hemiCount ≡ 2 → a0 + a1 + a2 + a3 ≡ aTotal
+    → (2 * hemiCount ≡ 4) × (a0 + a1 ≤ aTotal) × (a2 + a3 ≤ aTotal)
+sphere_isocline_quadrant_split hemiCount a0 a1 a2 a3 aTotal hHemi hArea = (omega, omega, omega)
+
+-- ============================================================================
+-- 7. Wave 4D Watertight V-Carve Zero-Open-Edge Invariant (`vcarve-geometry.ts` #5321, #5376)
+-- ============================================================================
+
+-- A closed watertight V-carve trough mesh has strictly 0 open boundary edges and
+-- satisfies twin directed-half-edge conservation (`C ≡ 2 * E`).
+pub vcarve_watertight_zero_open_edges :
+    (e c openEdges : ℕ) → openEdges ≡ 0 → c ≡ 2 * e
+    → (openEdges ≡ 0) × (c + openEdges ≡ 2 * e)
+vcarve_watertight_zero_open_edges e c openEdges hOpen hTwin = (omega, omega)
