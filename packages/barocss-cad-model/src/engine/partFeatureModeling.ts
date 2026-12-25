@@ -6,7 +6,7 @@ import { explodeSketchTextItemsToLoops } from './font/explode';
 import { scale } from './vec3';
 import type { CadPartFeature } from '@barocss/cad';
 import { type Dim, type ModelNode, resolveDim } from '../doc/types';
-import { skeletonPathToPatchCurves } from '../frames/sketch3dCurves';
+import { skeletonPathToPatchCurves } from './sketch3dCurves';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { coded, refusal } from './refusal';
 import { mirrorReplacementProblem } from './mirrorReplacement';
