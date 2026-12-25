@@ -859,3 +859,56 @@ test('Wave 14 (#4942): projected circular arcs and shop-annotation arcs export i
     assert.ok(Math.abs(sweepDeg - 90) < 1.0, `raw DXF ARC codes 50/51 sweep must be ~90°, got ${sweepDeg.toFixed(4)}°`);
   }
 });
+
+test('#5436: renderPdf encodes Hangul/CJK title block, notes, and BOM via Type0 UniKS-UTF16-H CID fonts without "?" loss and tracks substitutedChars', () => {
+  const proj = projectFourViews(makeBracketPart());
+
+  // 1) Pure ASCII control: no CJK font objects emitted, zero substitutedChars
+  const asciiPdf = renderPdf({
+    projection: proj,
+    titleBlock: { title: 'BRACKET_EN', partNumber: 'DRW-01', author: 'Kim', organization: 'BaroCSS' },
+  });
+  assertValidPdf14(asciiPdf.bytes, asciiPdf.text);
+  assert.equal(asciiPdf.stats.substitutedChars, 0);
+  assert.ok(!asciiPdf.text.includes('/UniKS-UTF16-H'), 'pure ASCII sheet must not emit unnecessary CJK font objects');
+
+  // 2) Korean Hangul in title block, notes, and BOM: zero '?' loss, Type0 CID fonts + UTF-16BE hex
+  const koPdf = renderPdf({
+    projection: proj,
+    sheetSize: 'A3',
+    orientation: 'landscape',
+    scale: '1:1',
+    projectionAngle: 'third-angle',
+    titleBlock: {
+      title: '브래킷_한글도면',
+      partNumber: 'DRW-한글-01',
+      author: '홍길동',
+      organization: '바로설계팀',
+    },
+    notes: [{ id: 'n1', position: [30, 40], text: '일반공차 ISO 2768-mK / 열처리' }],
+    bom: [
+      { item: 1, partNumber: 'BRK-01', description: '상단 브래킷', material: '알루미늄 6061', quantity: 2, massGrams: 42.5 },
+    ],
+  });
+  assertValidPdf14(koPdf.bytes, koPdf.text);
+  assert.equal(koPdf.stats.substitutedChars, 0, 'Hangul text must produce zero substitutedChars');
+  assert.ok(!koPdf.text.includes('???'), 'Hangul text must never be corrupted into literal "???"');
+  assert.ok(koPdf.text.includes('/Subtype /Type0'), 'must declare Type0 composite font');
+  assert.ok(koPdf.text.includes('/Encoding /UniKS-UTF16-H'), 'must use predefined UniKS-UTF16-H CMap');
+  assert.ok(koPdf.text.includes('/Ordering (Korea1)'), 'must declare Adobe-Korea1 CIDSystemInfo');
+  // '브래킷' = U+BE0C U+B798 U+D0B7
+  assert.ok(koPdf.text.includes('<BE0CB798D0B7>'), 'content stream must contain exact UTF-16BE hex for Hangul');
+  // /Info /Title = '브래킷_한글도면' with UTF-16BE BOM
+  assert.ok(
+    koPdf.text.includes('/Title <FEFFBE0CB798D0B7005FD55CAE00B3C4BA74>'),
+    '/Info /Title must preserve Hangul via UTF-16BE BOM hex string',
+  );
+
+  // 3) Genuinely unsupported non-WinAnsi non-CJK glyph (emoji) reports substitutedChars > 0
+  const emojiPdf = renderPdf({
+    projection: proj,
+    titleBlock: { title: 'Part 🚀' },
+  });
+  assertValidPdf14(emojiPdf.bytes, emojiPdf.text);
+  assert.ok(emojiPdf.stats.substitutedChars >= 1, `expected substitutedChars >= 1 for astral emoji, got ${emojiPdf.stats.substitutedChars}`);
+});

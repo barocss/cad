@@ -76,7 +76,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   //    bisection to rounding, so the tool's patches break there with the contacts on the seam. An open chain run past
   //    an end goes on, a step at a time, until the section there lies beyond that end's plane (the body ends there; the
   //    Boolean trims the tool), refused where the ball no longer touches both faces first.
-  const g = 0.5 * (chamfer ? Math.max(backA, backB) : r), N0 = Math.max(64, 2 * Math.ceil(L / (Math.max(rMin, 1e-3) / 4) / 2)), h = L / N0, first: { st: Station; a: number; b: number; s: number }[] = [];
+  const g = 0.5 * (chamfer ? Math.max(backA, backB) : r), rawN0 = Math.max(64, 2 * Math.ceil(L / (Math.max(rMin, 1e-3) / 4) / 2)), N0 = chamfer ? Math.min(256, rawN0) : rawN0, h = L / N0, first: { st: Station; a: number; b: number; s: number }[] = [];
   const solvePair = (A: Sheet, B: Sheet, x: number, X: Point, t: Point, seedA: XY, seedB: XY): Station | null => {
     if (!chamfer) return solveStation(A, sigma, B, sigma, rAt(x), X, t, seedA, seedB, scaleMM);
     const [dA, dB] = chamferDistancesAt(A, B, X, seedA, seedB);
@@ -247,23 +247,45 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const breaks: { s: number; a: number; b: number }[] = [];
   for (let j = 0; j < N1; j++) {
     if ((j & 7) === 0) throwIfCancelled();
-    const p = first[j], q = first[(j + 1) % M0], key = state(p);
-    if (closed ? p.a === q.a && p.b === q.b : key === state(q)) continue;
-    let lo = p.s, hi = closed && j + 1 === M0 ? L : q.s;
-    const tangentSeam = (startTangentSingularity || endTangentSingularity) && (p.a !== q.a || p.b !== q.b);
-    for (let k = 0; k < 60; k++) {
-      const m = (lo + hi) / 2, { X, t } = at(m), st = solvePair(As[p.a].sheet, Bs[p.b].sheet, m, X, t, p.st.uvA, p.st.uvB);
-      if (st && (closed || tangentSeam ? strictlyInside(As[p.a], st.uvA) && strictlyInside(Bs[p.b], st.uvB) : state({ st, a: p.a, b: p.b }) === key)) lo = m; else hi = m;
+    const p0 = first[j], q = first[(j + 1) % M0];
+    if (closed ? p0.a === q.a && p0.b === q.b : state(p0) === state(q)) continue;
+    const endS = closed && j + 1 === M0 ? L : q.s;
+    let cur = p0;
+    for (let subStep = 0; subStep < 8; subStep++) {
+      const key = state(cur);
+      if (closed ? cur.a === q.a && cur.b === q.b : key === state(q)) break;
+      let lo = cur.s, hi = endS;
+      const tangentSeam = (startTangentSingularity || endTangentSingularity) && (cur.a !== q.a || cur.b !== q.b);
+      for (let k = 0; k < 60; k++) {
+        const m = (lo + hi) / 2, { X, t } = at(m), st = solvePair(As[cur.a].sheet, Bs[cur.b].sheet, m, X, t, cur.st.uvA, cur.st.uvB);
+        if (st && (closed || tangentSeam ? strictlyInside(As[cur.a], st.uvA) && strictlyInside(Bs[cur.b], st.uvB) : state({ st, a: cur.a, b: cur.b }) === key)) lo = m; else hi = m;
+      }
+      // (Where a contact leaves its face across an end run past — the face's edge in that end's plane — the break is put
+      // in the plane itself: found on the face's sampled outline it lay up to 1e-5 off, and the plane that clips the tool
+      // there then passed a hair beside the tool's vertex, cutting a corner of 1e-4 off a patch, R10.B, D99.)
+      const curSnap = cur;
+      if (!closed) hi = breakOnEnd(clippedEnds, hi, curSnap.s, q.s, x => solvePair(As[curSnap.a].sheet, Bs[curSnap.b].sheet, x, at(x).X, at(x).t, curSnap.st.uvA, curSnap.st.uvB), scaleMM);
+      // (Near an end the Boolean trims, the break's section is moved on until it lies wholly beyond that end's plane: where
+      // the chain meets the end face nearly square, a section across it lies a hair beside the face, and the cut leaves a
+      // lens of the patch beyond — a two-vertex face, D102.)
+      if (!closed && trimmedEnds.length) hi = breakBeyond(trimmedEnds, hi, h, x => { const st = solvePair(As[q.a].sheet, Bs[q.b].sheet, x, at(x).X, at(x).t, q.st.uvA, q.st.uvB); return st && makeSection(st, x); });
+      // Multi-seam step (e.g. cylinder seam + SubD G1 cap seam closer than coarse step h):
+      // probe immediately past `hi` to detect any intermediate face-pair stretch before `q`.
+      if (subStep < 7 && endS - hi > 1e-6 * L) {
+        const probeS = Math.min(endS, hi + Math.max(1e-7 * L, (endS - hi) * 1e-3));
+        let next = solveAt(probeS, cur, beside(probeS));
+        for (let gk = 0; !next && gk < 3 && growSides(body, As, Bs, cur, !closed, scaleMM); gk++) {
+          next = solveAt(probeS, cur, beside(probeS));
+        }
+        if (next && (next.a !== cur.a || next.b !== cur.b) && (next.a !== q.a || next.b !== q.b)) {
+          breaks.push({ s: hi, a: next.a, b: next.b });
+          cur = { ...next, s: probeS };
+          continue;
+        }
+      }
+      breaks.push({ s: hi, a: q.a, b: q.b });
+      break;
     }
-    // (Where a contact leaves its face across an end run past — the face's edge in that end's plane — the break is put
-    // in the plane itself: found on the face's sampled outline it lay up to 1e-5 off, and the plane that clips the tool
-    // there then passed a hair beside the tool's vertex, cutting a corner of 1e-4 off a patch, R10.B, D99.)
-    if (!closed) hi = breakOnEnd(clippedEnds, hi, p.s, q.s, x => solvePair(As[p.a].sheet, Bs[p.b].sheet, x, at(x).X, at(x).t, p.st.uvA, p.st.uvB), scaleMM);
-    // (Near an end the Boolean trims, the break's section is moved on until it lies wholly beyond that end's plane: where
-    // the chain meets the end face nearly square, a section across it lies a hair beside the face, and the cut leaves a
-    // lens of the patch beyond — a two-vertex face, D102.)
-    if (!closed && trimmedEnds.length) hi = breakBeyond(trimmedEnds, hi, h, x => { const st = solvePair(As[q.a].sheet, Bs[q.b].sheet, x, at(x).X, at(x).t, q.st.uvA, q.st.uvB); return st && makeSection(st, x); });
-    breaks.push({ s: hi, a: q.a, b: q.b });
   }
   // (An open chain's first stretch starts at its start, on the first station's faces; where it runs past an end, the
   // path turns from the edge to a straight run there — a jump in its curvature: a break too.)
@@ -293,7 +315,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   // fillet where the contact already crossed onto the next plane before the spine finished the arc, #4344):
   // place a patch break at each interior spine junction not already within 2h of a break so the cubic loft
   // never spans a C0 tangent/curvature kink in the rolling-ball trajectory.
-  if (!chamfer && prof && path.starts.length > 1 && breaks.length > 0) {
+  if ((chamfer || prof) && path.starts.length > 1 && breaks.length > 0) {
     const stops = path.starts.slice(1).map(x => closed ? ((x % L) + L) % L : x);
     const added: { s: number; a: number; b: number }[] = [];
     for (const x of stops) {
@@ -387,7 +409,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     if (worst <= 1) {
       if (!fit || (fit.contact <= tolMM && fit.tangent <= QUARTER_CONTACT_TANGENT)) return finish();
     }
-    if (tries >= 6) {
+    if (tries >= (usedPerStretch ? 9 : 6)) {
       stretchCounts[0] = 8192;
       continue;
     }
@@ -397,7 +419,8 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const nextN = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * positionalRate, 1.15 * tangentRate) / 2);
     const globalNext = stretchFrac.map(f => Math.max(4, 2 * Math.round(nextN * f / 2)));
     const globalTotal = globalNext.reduce((acc, c) => acc + c, 0);
-    if (fitNeedsGlobal || (!usedPerStretch && globalTotal <= 2048)) {
+    const globalCap = chamfer && breaks.length >= 6 ? 512 : 2048;
+    if (fitNeedsGlobal || (!usedPerStretch && globalTotal <= globalCap)) {
       N = nextN;
       for (let k = 0; k < breaks.length; k++) stretchCounts[k] = Math.max(stretchCounts[k], globalNext[k]);
       continue;

@@ -48,7 +48,7 @@ import { decodeDraftPullValue, draftAngle2, draftInputs, draftNeutral, draftNeut
 import { holeCircleCentreProblem, holeRowSpacingProblem } from './holePatternInput';
 import type { Vec3 as V3 } from '../doc/refTypes';
 import type { BodyResult } from '../engine/evaluate';
-import { type Values, type Command, type HandleSpec, ok, no, r1 } from './commandsTypesAndContext';
+import { type Ctx, type Values, type Command, type HandleSpec, ok, no, r1 } from './commandsTypesAndContext';
 
 type CurvedHoleFrame = {
   readonly plane: DocPlane;
@@ -259,6 +259,19 @@ function resolveCurvedHolePlane(
 }
 import { holeAxis, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome } from './commandsFaceAndBlendBuilders';
 import { BOX_FIELDS, CYLINDER_FIELDS, FACE_FILLET_FIELDS, FULL_ROUND_FIELDS, DECIMATE_FIELDS, CONVERT_MESH_TO_CAD_FIELDS, FIT_MESH_SECTION_FIELDS, FACE_FILLET_DEFAULTS, FULL_ROUND_DEFAULTS, CHAMFER_DEFAULTS, FILLET_DEFAULTS, CONVERT_MESH_TO_CAD_DEFAULTS, FACE_THREAD_FALLBACK_DEFAULTS, FACE_KNURL_FIELDS, FACE_KNURL_DEFAULTS, knurlFaceOf, buildFaceKnurl, FACE_DOME_FIELDS, FACE_DOME_DEFAULTS, CRUSH_RIB_FIELDS, CRUSH_RIB_DEFAULTS, crushRibFaceOf, buildCrushRib, HOLE_TYPE_BASE_OPTIONS, HOLE_TYPE_WITH_DRILL_OPTIONS, HOLE_TEND_OPTIONS, HOLE_PAT_OPTIONS, FACE_THREAD_EXTERNAL_FIELDS, FACE_THREAD_INTERNAL_FIELDS, CHAMFER_EQUAL_FIELDS, CHAMFER_TWO_DIST_FIELDS, FILLET_STATION_MODE_OPTIONS, FILLET_TAIL_FIELDS, FILLET_SIMPLE_FIELDS, NO_MESH_BODY, NO_SLICE_BODY, NO_HOLE_NO_FACE, NO_HOLE_MULTI_FACE, NO_HOLE_SHEET, NO_HOLE_NOT_FLAT, NO_CHAMFER_EDGES, NO_CHAMFER_SHEET, NO_FILLET_EDGES } from './commandsFieldSchemas';
+
+function sliceTargetBody(ctx: Ctx): BodyResult | null {
+  const picked = selectedBodies(ctx.selection);
+  if (picked.length > 1) return null;
+  if (picked.length === 1) {
+    const body = ctx.bodies[picked[0]];
+    if (body && body.family !== 'point-cloud') return body;
+  }
+  const faceted = ctx.bodies.filter(b => b.family === 'faceted');
+  if (faceted.length === 1) return faceted[0];
+  const sliceable = ctx.bodies.filter(b => b.family !== 'point-cloud');
+  return sliceable.length === 1 ? sliceable[0] : null;
+}
 
 function holeFaceFrame(face: { normal: readonly number[]; centroid: readonly number[] }) {
   const h = holeAxis(face.normal);
@@ -1108,6 +1121,7 @@ export const coreModelingAndBlendCommands: Command[] = [
     },
     build: (ctx, v) => {
       const body = ctx.bodies[selectedBodies(ctx.selection)[0]], maxError = Number(v.maxError), crease = Number(v.crease);
+      if (!body || body.family !== 'faceted') throw refusal('BAD_REFERENCE', NO_MESH_BODY.reason);
       if (v.target === 'triangles') {
         const triangles = Math.round(Number(v.triangles));
         if (!(Number.isFinite(triangles) && triangles >= 4)) throw refusal('DECIMATE_KEEP', 'Target triangle count must be at least 4.');
@@ -1125,6 +1139,7 @@ export const coreModelingAndBlendCommands: Command[] = [
     defaults: () => CONVERT_MESH_TO_CAD_DEFAULTS,
     build: (ctx, v) => {
       const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
+      if (!body || body.family !== 'faceted') throw refusal('BAD_REFERENCE', NO_MESH_BODY.reason);
       const planarAngle = Number(v.planarAngle);
       const smoothAngle = Number(v.smoothAngle);
       return withNode(ctx.doc, {
@@ -1138,15 +1153,16 @@ export const coreModelingAndBlendCommands: Command[] = [
   },
   {
     id: 'fit-mesh-section', label: 'Fit section curves', icon: 'cad-sketch', hint: 'Slice a mesh body with a plane and fit closed 2D lines, circular arcs, and circles ready for Extrude or Revolve', group: 'create', keywords: 'fit curves mesh section slice stl sketch profile extrude revolve',
-    available: ctx => { const b = selectedBodies(ctx.selection); const body = ctx.bodies[b[0]]; return b.length === 1 && Boolean(body) && body.family !== 'point-cloud' ? ok : NO_SLICE_BODY; },
+    available: ctx => sliceTargetBody(ctx) ? ok : NO_SLICE_BODY,
     fields: () => FIT_MESH_SECTION_FIELDS,
     defaults: ctx => {
-      const b = ctx.bodies[selectedBodies(ctx.selection)[0]];
+      const b = sliceTargetBody(ctx);
       const cz = b ? Math.round(((b.mesh.bounds.min[2] + b.mesh.bounds.max[2]) * 0.5) * 100) / 100 : 0;
       return { plane: 'xy', offset: cz };
     },
     build: (ctx, v) => {
-      const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
+      const body = sliceTargetBody(ctx);
+      if (!body) throw refusal('BAD_REFERENCE', NO_SLICE_BODY.reason);
       const pl = v.plane === 'xz' || v.plane === 'yz' ? v.plane : 'xy';
       return withNode(ctx.doc, {
         kind: 'fit-mesh-section',

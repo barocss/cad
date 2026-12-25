@@ -389,6 +389,9 @@ export function diagnoseEdgeRadiusBottlenecks(
         for (const oe of siblings) {
           if (oe.index === idx) continue;
           if (edgesShareOpenEndpoint(e, oe, tol)) continue;
+          const of0 = mesh.faces[oe.faces[0]];
+          const of1 = mesh.faces[oe.faces[1]];
+          if (of0?.freeform && of1?.freeform && dot(of0.normal, of1.normal) > 0.96) continue;
           const across = orthogonalAcrossDistance(eSegs, getSegs(oe.index), tol);
           if (!Number.isFinite(across)) continue;
           const room = selectedSet.has(oe.index) ? across * 0.5 : across;

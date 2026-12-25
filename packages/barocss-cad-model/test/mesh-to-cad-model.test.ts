@@ -400,3 +400,67 @@ test('fit-mesh-section (#1359): refuses coarse 16-sided R10 circle at 0.01 mm ar
     assert.ok(Math.abs((cylSketch.radius as number) - R) < 1e-4);
   }
 });
+
+test('fit-mesh-section (#5444): resolves single faceted mesh body even with empty/stale selection and refuses ambiguously without TypeError', () => {
+  const fitCmd = commands.find(c => c.id === 'fit-mesh-section')!;
+  const decimateCmd = commands.find(c => c.id === 'decimate')!;
+  const convertCmd = commands.find(c => c.id === 'convert-mesh-to-cad')!;
+  assert.ok(fitCmd && decimateCmd && convertCmd);
+
+  // Case A: Solid + converted faceted mesh body in the same document, launched with empty selection
+  const boxMesh = makeRegularPrismMesh(4, 20, 20);
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 20 });
+  doc = withNode(doc, { kind: 'mesh', name: 'Box Mesh 1', unit: 'mm', ...boxMesh, representation: 'facets' });
+  const ev = evaluateDoc(doc, 2);
+  assert.ok(ev.ok);
+  assert.equal(ev.bodies.length, 2);
+
+  const emptySel = { bodies: [] as number[], faces: [], edges: [] };
+  const ctxEmpty = { doc, bodies: ev.bodies, selection: emptySel };
+  assert.equal(fitCmd.available(ctxEmpty).ok, true, 'fit-mesh-section must resolve single faceted mesh when selection is empty');
+  const defs = fitCmd.defaults!(ctxEmpty);
+  assert.equal(defs.plane, 'xy');
+  assert.equal(defs.offset, 10, 'defaults must compute midpoint Z=10 of Box Mesh 1');
+
+  const builtDoc = fitCmd.build!(ctxEmpty, { plane: 'xy', offset: 10 });
+  const fitNode = builtDoc.nodes[builtDoc.nodes.length - 1];
+  assert.equal(fitNode.kind, 'fit-mesh-section');
+  if (fitNode.kind === 'fit-mesh-section') {
+    assert.equal(fitNode.target.node, 2, 'must bind to the faceted mesh node (index 2)');
+  }
+  const sketch = resolveFitMeshSectionSketch(builtDoc, builtDoc.nodes.length - 1);
+  assert.equal(sketch.profile, 'loop');
+  assert.equal(sketch.segments.length, 4);
+
+  // Case B: Hollow cylinder mesh (concentric 2-loop section) with stale out-of-range selection index
+  const holeMesh = makePlateWithRegularHoleMesh(20, 20, 64, 4, 30);
+  const docHole = withNode(emptyDoc(), { kind: 'mesh', name: 'Hollow Mesh 1', unit: 'mm', ...holeMesh, representation: 'facets' });
+  const evHole = evaluateDoc(docHole, 1);
+  assert.ok(evHole.ok);
+  const ctxStale = { doc: docHole, bodies: evHole.bodies, selection: { bodies: [99], faces: [], edges: [] } };
+  const builtHole = fitCmd.build!(ctxStale, { plane: 'xy', offset: 15 });
+  const holeSketch = resolveFitMeshSectionSketch(builtHole, builtHole.nodes.length - 1);
+  assert.equal(holeSketch.profile, 'loop');
+  assert.equal(holeSketch.holes?.length, 1);
+
+  // Case C: Ambiguous 2 faceted meshes with empty selection -> structured BAD_REFERENCE refusal (never TypeError)
+  let twoMeshDoc = withNode(emptyDoc(), { kind: 'mesh', name: 'M1', unit: 'mm', ...boxMesh, representation: 'facets' });
+  twoMeshDoc = withNode(twoMeshDoc, { kind: 'mesh', name: 'M2', unit: 'mm', ...boxMesh, representation: 'facets' });
+  const evTwo = evaluateDoc(twoMeshDoc, 1);
+  assert.ok(evTwo.ok);
+  const ctxAmbiguous = { doc: twoMeshDoc, bodies: evTwo.bodies, selection: emptySel };
+  assert.equal(fitCmd.available(ctxAmbiguous).ok, false);
+  assert.throws(
+    () => fitCmd.build!(ctxAmbiguous, { plane: 'xy', offset: 10 }),
+    (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /BAD_REFERENCE/.test(err.message),
+  );
+  assert.throws(
+    () => convertCmd.build!(ctxAmbiguous, { planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' }),
+    (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /BAD_REFERENCE/.test(err.message),
+  );
+  assert.throws(
+    () => decimateCmd.build!(ctxAmbiguous, { target: 'ratio', keep: 50, triangles: 10, maxError: 0, crease: 0 }),
+    (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /BAD_REFERENCE/.test(err.message),
+  );
+});

@@ -230,3 +230,74 @@ test('general curved-face chamfer refusals: oversized leg leaves face and excess
     e => e instanceof CadPartError && e.code === 'CHAMFER_ANGLE_EXCEEDS_CORNER',
   );
 });
+
+test('#5438: SubD-to-BRep multi-patch G1 quilt through-cylinder rim chamfer succeeds across 1.0, 0.5, and 0.2 mm', () => {
+  // Build 30x20x16 mm 3x3x3 SubD box cage (54 quads) + extrude top corner quad +4 mm with 100% crease (58 quads)
+  const verts = [];
+  const vMap = new Map();
+  const addV = (ix, iy, iz) => {
+    const k = `${ix},${iy},${iz}`;
+    if (vMap.has(k)) return vMap.get(k);
+    const id = verts.length;
+    verts.push([-15 + (30 * ix) / 3, -10 + (20 * iy) / 3, (16 * iz) / 3]);
+    vMap.set(k, id);
+    return id;
+  };
+  const faces = [];
+  for (let ix = 0; ix < 3; ix++) for (let iy = 0; iy < 3; iy++)
+    faces.push([addV(ix, iy, 3), addV(ix + 1, iy, 3), addV(ix + 1, iy + 1, 3), addV(ix, iy + 1, 3)]);
+  for (let ix = 0; ix < 3; ix++) for (let iy = 0; iy < 3; iy++)
+    faces.push([addV(ix, iy, 0), addV(ix, iy + 1, 0), addV(ix + 1, iy + 1, 0), addV(ix + 1, iy, 0)]);
+  for (let ix = 0; ix < 3; ix++) for (let iz = 0; iz < 3; iz++)
+    faces.push([addV(ix, 0, iz), addV(ix + 1, 0, iz), addV(ix + 1, 0, iz + 1), addV(ix, 0, iz + 1)]);
+  for (let ix = 0; ix < 3; ix++) for (let iz = 0; iz < 3; iz++)
+    faces.push([addV(ix, 3, iz), addV(ix, 3, iz + 1), addV(ix + 1, 3, iz + 1), addV(ix + 1, 3, iz)]);
+  for (let iy = 0; iy < 3; iy++) for (let iz = 0; iz < 3; iz++)
+    faces.push([addV(0, iy, iz), addV(0, iy, iz + 1), addV(0, iy + 1, iz + 1), addV(0, iy + 1, iz)]);
+  for (let iy = 0; iy < 3; iy++) for (let iz = 0; iz < 3; iz++)
+    faces.push([addV(3, iy, iz), addV(3, iy + 1, iz), addV(3, iy + 1, iz + 1), addV(3, iy, iz + 1)]);
+
+  const f0 = faces[0];
+  const topNew = f0.map(vi => {
+    const p = verts[vi];
+    const id = verts.length;
+    verts.push([p[0], p[1], p[2] + 4]);
+    return id;
+  });
+  faces[0] = topNew;
+  const creases = [];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    faces.push([f0[i], f0[j], topNew[j], topNew[i]]);
+    creases.push([topNew[i], topNew[j]]);
+  }
+  const cage = { positions: verts.flat(), faces, creases };
+
+  const baseFeatures = [
+    { id: 'sub', kind: 'subd', cage },
+    { id: 'cylSk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: { origin: [0, 0, -10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'cyl', kind: 'extrude', sketch: 'cylSk', height: 40 },
+    { id: 'cut', kind: 'difference', target: 'sub', tool: 'cyl' },
+  ];
+  const cutOut = out(baseFeatures);
+  const cutVol = massPropertiesOf(cutOut).volume;
+  const topRimEdges = cutOut.brep.edges
+    .filter(e => /cyl\.side/.test(e.name ?? '') && /sub\./.test(e.name ?? '') && e.curve.controlPoints.every(p => p[2] > 5))
+    .map(e => e.name);
+  assert.ok(topRimEdges.length >= 12, `expected multi-patch SubD cut loop (>=12 edges), got ${topRimEdges.length}`);
+
+  const removedVols = [];
+  for (const d of [1.0, 0.5, 0.2]) {
+    const res = out([...baseFeatures, { id: 'ch', kind: 'chamfer', target: 'cut', edges: topRimEdges, distance: d }]);
+    assert.equal(checkBrep(res.brep, { strict: true }).valid, true, `d=${d} chamfer must be strictly valid B-Rep`);
+    assert.ok(watertight(res.brep), `d=${d} chamfer must be watertight`);
+    const dVol = cutVol - massPropertiesOf(res).volume;
+    assert.ok(dVol > 0, `d=${d} chamfer must remove positive material, got dVol=${dVol}`);
+    removedVols.push(dVol);
+  }
+  // Quantitative quadratic volume scaling: dVol ~ 0.5 * d^2 * 2*pi*R (R=6) -> ~19.8, ~4.8, ~0.76 mm^3
+  assert.ok(removedVols[0] > 15 && removedVols[0] < 25, `d=1.0 dVol=${removedVols[0]}`);
+  assert.ok(removedVols[1] > 3.5 && removedVols[1] < 6.5, `d=0.5 dVol=${removedVols[1]}`);
+  assert.ok(removedVols[2] > 0.5 && removedVols[2] < 1.2, `d=0.2 dVol=${removedVols[2]}`);
+  assert.ok(removedVols[0] > removedVols[1] && removedVols[1] > removedVols[2]);
+});
