@@ -224,8 +224,14 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'loft': return patch(node, { sections: node.sections.map(s => ({ ...s, sketch: s.sketch + k })), ...(node.from ? { from: node.from.map(i => i + k) } : {}) });
     case 'union': case 'intersect': return patch(node, { left: ref(node.left), right: ref(node.right) });
     case 'difference': return patch(node, { parent: ref(node.parent), tool: ref(node.tool) });
-    case 'linear-feature-pattern': case 'circular-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern':
+    case 'linear-feature-pattern': case 'circular-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern':
       return patch(node, { parent: ref(node.parent), ...(node.source ? { source: ref(node.source) } : {}) });
+    case 'curve-feature-pattern':
+      return patch(node, {
+        parent: ref(node.parent),
+        ...(node.source ? { source: ref(node.source) } : {}),
+        ...('sketch' in node.path ? { path: { sketch: node.path.sketch + k } } : {}),
+      });
     case 'curve-body-pattern': {
       const path = 'sketch' in node.path ? { sketch: node.path.sketch + k }
         : 'skeleton' in node.path ? { skeleton: node.path.skeleton + k }

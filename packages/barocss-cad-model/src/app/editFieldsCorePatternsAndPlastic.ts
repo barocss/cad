@@ -200,7 +200,10 @@ export function editFieldsCorePatternsAndPlastic(
         kind: 'choice',
         key: 'path',
         label: 'Path',
-        options: [...('objectId' in node.path || 'sketch' in node.path ? [] : [{ value: '', label: 'Inline path' }]), ...eligibleCurvePatternPaths(scope?.doc ?? { nodes: [...nodes], parameters })],
+        options: [
+          ...('objectId' in node.path || 'sketch' in node.path ? [] : [{ value: '', label: 'Inline path' }]),
+          ...eligibleCurvePatternPaths({ ...(scope?.doc ?? {}), nodes: (scope?.doc?.nodes ?? nodes).slice(0, i), parameters: scope?.doc?.parameters ?? parameters }),
+        ],
         get: n => formatCurvePatternPathChoice(self<typeof node>(n).path),
         set: (n, v) => v === '' ? [...n] : replace(n, i, { ...self<typeof node>(n), path: parseCurvePatternPathChoice(v) }),
       });

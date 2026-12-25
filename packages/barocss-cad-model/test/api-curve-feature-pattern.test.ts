@@ -233,4 +233,27 @@ test('completed open 2D sketches (straight line & general 3-pt circular arc) app
   assert.ok(sk.kind === 'sketch' && sk.profile === 'polygon');
   sk.points[1][0] = 65;
   assert.deepEqual(affectedCurveFeaturePatterns(lineDoc, editedLineDoc), [lineDoc.nodes.length - 1]);
+
+  // editFields excludes open sketches authored AFTER the pattern node
+  const patternIdx = arcDoc.nodes.length - 1;
+  const withLaterSketch = {
+    ...arcDoc,
+    nodes: [...arcDoc.nodes, { kind: 'sketch' as const, plane: topPlane, profile: 'polygon' as const, closed: false as const, points: [[10, 10], [50, 10]] as [number, number][] }],
+  };
+  const laterIdx = withLaterSketch.nodes.length - 1;
+  const fieldsWithLater = editFields(withLaterSketch.nodes, patternIdx, withLaterSketch.parameters, undefined, { doc: withLaterSketch });
+  const pathChoiceWithLater = fieldsWithLater.find(f => f.key === 'path');
+  assert.ok(pathChoiceWithLater?.kind === 'choice');
+  assert.ok(!pathChoiceWithLater.options.some(o => o.value === `sketch:${laterIdx}`), 'sketches authored after node i must not appear');
+
+  // flattenAssembly shifts node.path.sketch by +k when placed after another part
+  const basePart = part('spacer').box({ w: 10, d: 10, h: 10 }).doc;
+  const kOffset = basePart.nodes.length;
+  const assembly = addPart(basePart, { name: 'patterned', doc: lineDoc }).doc;
+  const flat = flattenAssembly(assembly);
+  const flatPattern = flat.nodes.find(n => n.kind === 'curve-feature-pattern');
+  assert.ok(flatPattern && flatPattern.kind === 'curve-feature-pattern' && 'sketch' in flatPattern.path);
+  assert.equal(flatPattern.path.sketch, lineSketchIdx + kOffset);
+  const flatEval = evaluateDoc(flat, 1);
+  assert.ok(flatEval.ok, flatEval.ok ? '' : flatEval.error.detail);
 });
