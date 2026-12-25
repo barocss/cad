@@ -322,11 +322,61 @@ function readLimits(r: WasmReader): { flags: number; initial: number; max: numbe
   throw new WasmPluginError('invalid_wasm', `Unsupported or shared limits flags 0x${flags.toString(16)}`);
 }
 
-function skipValType(r: WasmReader): void {
+function readValType(r: WasmReader): number {
   const b = r.readByte();
   if (b !== 0x7f && b !== 0x7e && b !== 0x7d && b !== 0x7c && b !== 0x70 && b !== 0x6f) {
     throw new WasmPluginError('invalid_wasm', `Unsupported WebAssembly value type 0x${b.toString(16)}`);
   }
+  return b;
+}
+
+function skipValType(r: WasmReader): void {
+  readValType(r);
+}
+
+/** Encodes a non-negative type index as signed LEB128 (s33) for Wasm blocktype immediates. */
+function encodeS33(value: number): Uint8Array {
+  const out: number[] = [];
+  let v = value;
+  while (true) {
+    const byte = v & 0x7f;
+    v = Math.floor(v / 128);
+    if (v === 0 && (byte & 0x40) === 0) {
+      out.push(byte);
+      break;
+    }
+    out.push(byte | 0x80);
+  }
+  return new Uint8Array(out);
+}
+
+function parseTypeSectionResults(payload: Uint8Array): Uint8Array[] {
+  const r = new WasmReader(payload);
+  const count = r.readU32();
+  const resultsByType: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const form = r.readByte();
+    if (form !== 0x60) {
+      throw new WasmPluginError('invalid_wasm', `Unsupported WebAssembly type form 0x${form.toString(16)}`);
+    }
+    const paramCount = r.readU32();
+    for (let p = 0; p < paramCount; p++) skipValType(r);
+    const resultCount = r.readU32();
+    const results = new Uint8Array(resultCount);
+    for (let k = 0; k < resultCount; k++) results[k] = readValType(r);
+    resultsByType.push(results);
+  }
+  return resultsByType;
+}
+
+function parseFunctionSectionTypeIndices(payload: Uint8Array): number[] {
+  const r = new WasmReader(payload);
+  const count = r.readU32();
+  const typeIndices: number[] = [];
+  for (let i = 0; i < count; i++) {
+    typeIndices.push(r.readU32());
+  }
+  return typeIndices;
 }
 
 function parseImportSection(payload: Uint8Array): WasmImportSummary[] {
@@ -833,6 +883,7 @@ function decodeFunctionBodyInstructions(
 function instrumentCodeSection(
   payload: Uint8Array,
   origImportedFuncs: number,
+  funcWrapperBlockTypes: readonly Uint8Array[],
   meterTickIdx: number,
   meterEnterIdx: number,
   meterExitIdx: number,
@@ -841,6 +892,12 @@ function instrumentCodeSection(
 ): Uint8Array {
   const r = new WasmReader(payload);
   const funcCount = r.readU32();
+  if (funcCount !== funcWrapperBlockTypes.length) {
+    throw new WasmPluginError(
+      'invalid_wasm',
+      `WASM function/code section count mismatch (${funcWrapperBlockTypes.length} vs ${funcCount})`,
+    );
+  }
   const out: Uint8Array[] = [encodeU32(funcCount)];
 
   for (let f = 0; f < funcCount; f++) {
@@ -870,18 +927,24 @@ function instrumentCodeSection(
       return cost;
     };
 
+    // Wrap the function body in a synthetic outer `block <funcResultBlockType> ... end` so every
+    // function-level `br`/`br_if`/`br_table` lands on the wrapper's `end` right before `call $meterExit`.
     const bodyChunks: Uint8Array[] = [
       localsHeader,
       emitCall(meterEnterIdx),
+      new Uint8Array([0x02]),
+      funcWrapperBlockTypes[f],
       emitFuelCharge(meterTickIdx, blockCostAt(0)),
     ];
 
     for (let i = 0; i < instrs.length; i++) {
       const ins = instrs[i];
       const isFinalEnd = ins.isEnd && i === instrs.length - 1;
-      if (ins.isReturn || ins.isTailCall || isFinalEnd) {
-        bodyChunks.push(emitCall(meterExitIdx));
-        bodyChunks.push(ins.bytes);
+      if (isFinalEnd) {
+        // Close synthetic wrapper block, decrement callDepth via meterExit, then emit function's final end.
+        bodyChunks.push(new Uint8Array([0x0b]), emitCall(meterExitIdx), ins.bytes);
+      } else if (ins.isReturn || ins.isTailCall) {
+        bodyChunks.push(emitCall(meterExitIdx), ins.bytes);
       } else if (ins.isMemGrow) {
         // Stack has [delta]; push memory.size -> call check_grow(delta, current) -> delta -> memory.grow
         const memIdxEnc = encodeU32(ins.memIdx ?? 0);
@@ -932,30 +995,55 @@ export function instrumentWasmModule(
     if (sec.id !== 0) byId.set(sec.id, sec.payload);
   }
 
-  // 1. Type section: append 4 metering signatures:
+  // 1. Type section: append 4 metering signatures + any synthetic multi-value wrapper block types:
   //    typeTick:      (i32) -> ()
   //    typeVoid:      () -> ()
   //    typeCheckGrow: (i32, i32) -> (i32)
   //    typeCheckBulk: (i32) -> (i32)
   let origTypeCount = 0;
   let origTypeBody: Uint8Array = new Uint8Array(0);
+  let origTypeResults: Uint8Array[] = [];
   const rawTypeSec = byId.get(1);
   if (rawTypeSec) {
     const tr = new WasmReader(rawTypeSec);
     origTypeCount = tr.readU32();
     origTypeBody = rawTypeSec.subarray(tr.pos);
+    origTypeResults = parseTypeSectionResults(rawTypeSec);
   }
   const typeTickIdx = origTypeCount;
   const typeVoidIdx = origTypeCount + 1;
   const typeCheckGrowIdx = origTypeCount + 2;
   const typeCheckBulkIdx = origTypeCount + 3;
+
+  const funcSec = byId.get(3);
+  const funcTypeIndices = funcSec ? parseFunctionSectionTypeIndices(funcSec) : [];
+  const extraWrapperTypes: Uint8Array[] = [];
+  const multiResultTypeMap = new Map<string, number>();
+  const funcWrapperBlockTypes: Uint8Array[] = funcTypeIndices.map((typeIdx) => {
+    const results = origTypeResults[typeIdx];
+    if (!results) {
+      throw new WasmPluginError('invalid_wasm', `WASM function references out-of-range type index ${typeIdx}`);
+    }
+    if (results.length === 0) return new Uint8Array([0x40]);
+    if (results.length === 1) return new Uint8Array([results[0]]);
+    const key = Array.from(results).join(',');
+    let wrapperTypeIdx = multiResultTypeMap.get(key);
+    if (wrapperTypeIdx === undefined) {
+      wrapperTypeIdx = origTypeCount + 4 + extraWrapperTypes.length;
+      multiResultTypeMap.set(key, wrapperTypeIdx);
+      extraWrapperTypes.push(concatBytes([new Uint8Array([0x60, 0x00]), encodeU32(results.length), results]));
+    }
+    return encodeS33(wrapperTypeIdx);
+  });
+
   const newTypePayload = concatBytes([
-    encodeU32(origTypeCount + 4),
+    encodeU32(origTypeCount + 4 + extraWrapperTypes.length),
     origTypeBody,
     new Uint8Array([0x60, 0x01, 0x7f, 0x00]),             // (i32) -> ()
     new Uint8Array([0x60, 0x00, 0x00]),                   // () -> ()
     new Uint8Array([0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f]), // (i32, i32) -> (i32)
     new Uint8Array([0x60, 0x01, 0x7f, 0x01, 0x7f]),       // (i32) -> (i32)
+    ...extraWrapperTypes,
   ]);
 
   // 2. Import section: preserve all validated `barocss_host` imports and append 5 internal meter imports.
@@ -993,7 +1081,6 @@ export function instrumentWasmModule(
     encodeSection(2, newImportPayload),
   ];
 
-  const funcSec = byId.get(3);
   if (funcSec) outSections.push(encodeSection(3, funcSec));
 
   const tableSec = byId.get(4);
@@ -1024,6 +1111,7 @@ export function instrumentWasmModule(
         instrumentCodeSection(
           codeSec,
           origImportedFuncs,
+          funcWrapperBlockTypes,
           meterTickIdx,
           meterEnterIdx,
           meterExitIdx,

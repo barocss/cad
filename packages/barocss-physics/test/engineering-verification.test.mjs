@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, extrudeProfileWithHoles } from '@barocss/cad';
+import { booleanAnalytic, brepMassProperties, extrudeProfileWithHoles } from '@barocss/cad';
 import { PhysicsError } from '../src/index.ts';
 import { admitCadSurfaceProxy } from '../src/cad-proxy.ts';
 import {
@@ -475,4 +475,58 @@ test('#3969 checkMotionClearance handles prototype-key part IDs, non-object pose
   assert.ok(performance.now() - t0 < 200, 'oversized face range must clamp in O(triCount)');
   assert.equal(clampedRes.collides, false);
   assert.equal(clampedRes.minClearanceFaces?.[0], 'top');
+});
+
+test('#5194: simulateDropSettle tips unstable cantilevered B-Rep using true CoM and measures zero tilt on tilted datum planes', () => {
+  // 1. Cantilevered steel L-structure: narrow foot x in [0, 20] mm, wide upper overhang x in [0, 100] mm
+  const foot = makeRectBrep('foot', 0, -20, 20, 20, 0, 20);
+  const overhang = makeRectBrep('overhang', 0, -20, 100, 20, 20, 50);
+  const lBrep = booleanAnalytic(foot, overhang, 'union');
+
+  const stability = checkAssemblyStability({
+    bodies: [{ id: 'L', brep: lBrep, densityGPerCm3: 7.85 }],
+    supportPointsMM: [[0, -20, 0], [20, -20, 0], [20, 20, 0], [0, 20, 0]],
+  });
+  assert.equal(stability.stable, false);
+  assert.ok(stability.marginMM < -25, `expected marginMM < -25 mm, got ${stability.marginMM}`);
+
+  const dropRes = simulateDropSettle({
+    part: {
+      kind: 'brep',
+      id: 'cantilever_L',
+      brep: lBrep,
+      densityGPerCm3: 7.85,
+      initialPose: { positionMM: [0, 0, 2], orientationXYZW: [0, 0, 0, 1] },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+    maxSteps: 900,
+  });
+  const expectedTipDeg = (Math.atan2(20, 80) * 180) / Math.PI; // 14.036 deg: foot (20,0) & overhang (100,20) rest on datum
+  assert.equal(dropRes.converged, true);
+  assert.equal(dropRes.inContact, true);
+  near(dropRes.tiltAngleDeg, expectedTipDeg, 0.5);
+  assert.ok(
+    dropRes.clearanceToDatumMM >= -0.5,
+    `settled B-Rep must not sink below datum plane, got clearance ${dropRes.clearanceToDatumMM.toFixed(3)} mm`,
+  );
+
+  // 2. Flat box resting flush on a 30-degree tilted datum plane must report ~0 deg tilt (not 30 deg).
+  const q30 = [0, Math.sin((15 * Math.PI) / 180), 0, Math.cos((15 * Math.PI) / 180)];
+  const n30 = [0.5, 0, Math.cos((30 * Math.PI) / 180)];
+  const rampRes = simulateDropSettle({
+    part: {
+      kind: 'box',
+      id: 'ramp_box',
+      massKg: 2,
+      halfExtentsMM: [40, 40, 10],
+      initialPose: { positionMM: [6, 0, 10.3923], orientationXYZW: q30 },
+    },
+    datumPlane: { originMM: [0, 0, 0], normal: n30 },
+  });
+  assert.equal(rampRes.converged, true);
+  assert.equal(rampRes.inContact, true);
+  assert.ok(
+    rampRes.tiltAngleDeg < 0.5,
+    `flat box aligned with 30-deg ramp must report ~0 deg tilt, got ${rampRes.tiltAngleDeg.toFixed(3)} deg`,
+  );
 });

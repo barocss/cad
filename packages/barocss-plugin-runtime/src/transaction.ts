@@ -34,6 +34,8 @@ export interface WasmPluginTransactionOptions {
   readonly commandGroupOf?: (command: string) => string | null;
   /** Optional Undo step label override. */
   readonly undoLabel?: string;
+  /** Optional `memory.grow` OOM policy (`'trap'` default, or `'return_neg1'` for spec `-1` allocator probes). */
+  readonly memoryGrowPolicy?: 'trap' | 'return_neg1';
 }
 
 export interface WasmPluginTransactionRequest {
@@ -494,6 +496,7 @@ export async function runWasmPluginTransaction(
       ...(request.input ? { input: request.input } : {}),
       archiveBytes: request.archiveBytes,
       commandGroupOf: options.commandGroupOf ?? defaultCommandGroupOf,
+      ...(options.memoryGrowPolicy ? { memoryGrowPolicy: options.memoryGrowPolicy } : {}),
       runCommand: (command, args, context) =>
         applyScratchCommand(
           scratchDoc,

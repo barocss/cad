@@ -9,6 +9,7 @@ const size = FLUID_BASIN_M.map((extent, axis) =>
 const cellCount = size[0] * size[1] * size[2];
 
 function cellIndex(x: number, y: number, z: number): number {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return -1;
   const gx = x - minimum[0], gy = y - minimum[1], gz = z - minimum[2];
   if (gx < 0 || gx >= size[0] || gy < 0 || gy >= size[1]
     || gz < 0 || gz >= size[2]) return -1;
@@ -23,6 +24,9 @@ export class NeighborGrid {
   private readonly radiusSquared = FLUID_SMOOTHING_RADIUS_M ** 2;
 
   rebuild(positions: Float64Array): void {
+    if (positions.length % 3 !== 0) {
+      throw new Error('Fluid positions buffer length must be a multiple of 3');
+    }
     this.positions = positions;
     this.head.fill(-1);
     this.tail.fill(-1);
@@ -30,9 +34,15 @@ export class NeighborGrid {
     if (this.next.length < count) this.next = new Int32Array(count);
     for (let index = 0; index < count; index++) {
       const offset = index * 3;
-      const x = Math.floor(positions[offset] / FLUID_SMOOTHING_RADIUS_M);
-      const y = Math.floor(positions[offset + 1] / FLUID_SMOOTHING_RADIUS_M);
-      const z = Math.floor(positions[offset + 2] / FLUID_SMOOTHING_RADIUS_M);
+      const px = positions[offset];
+      const py = positions[offset + 1];
+      const pz = positions[offset + 2];
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) {
+        throw new Error('Fluid particle position contains non-finite coordinates');
+      }
+      const x = Math.floor(px / FLUID_SMOOTHING_RADIUS_M);
+      const y = Math.floor(py / FLUID_SMOOTHING_RADIUS_M);
+      const z = Math.floor(pz / FLUID_SMOOTHING_RADIUS_M);
       const cell = cellIndex(x, y, z);
       if (cell < 0) throw new Error('Fluid neighbor cell is outside the admitted basin');
       this.next[index] = -1;
