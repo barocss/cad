@@ -35,8 +35,14 @@ export function beltFeature(node: Extract<ModelNode, { kind: 'belt' }>, row: Dri
   const dx = b.center[0] - a.center[0], dy = b.center[1] - a.center[1], C = Math.hypot(dx, dy);
   const across = a.kind === 'sprocket' ? a.width : a.width ?? 0;
   const width = row.kind === 'chain' ? row.innerWidth ?? Math.min(5, across) : row.kind === 'flat-belt' ? row.width : row.kind === 'v-belt' ? row.datumWidth : across;
-  const z = (a.from ?? 0) + (row.kind === 'v-belt' ? row.edge - width / 2 : Math.max(0, (across - width) / 2));
-  return { kind: 'belt', row, pitchRadii: [R(a), R(b)], centerDistance: C, ...(node.rounding ? { rounding: node.rounding } : {}), width, center: a.center, ...(z ? { from: z } : {}), ...(dx || dy ? { rotation: Math.atan2(dy, dx) * 180 / Math.PI } : {}), generator: node.generator };
+  const grooves = row.kind === 'v-belt'
+    ? Math.max(1, Math.min(a.kind === 'pulley' ? (a.grooves ?? 1) : 1, b.kind === 'pulley' ? (b.grooves ?? 1) : 1))
+    : undefined;
+  const tipRadii = row.kind === 'chain' && a.kind === 'sprocket' && b.kind === 'sprocket'
+    ? [a.tip / 2, b.tip / 2] as const
+    : undefined;
+  const z = (a.from ?? 0) + (row.kind === 'v-belt' ? row.edge : Math.max(0, (across - width) / 2));
+  return { kind: 'belt', row, pitchRadii: [R(a), R(b)], centerDistance: C, ...(node.rounding ? { rounding: node.rounding } : {}), ...(tipRadii ? { tipRadii } : {}), ...(grooves !== undefined ? { grooves } : {}), width, center: a.center, ...(z ? { from: z } : {}), ...(dx || dy ? { rotation: Math.atan2(dy, dx) * 180 / Math.PI } : {}), generator: node.generator };
 }
 /** The document's bearing rows and fit tables (R12c.4: a bearing's row and its seats' classes inline in its feature). */
 export let bearingRows: ReadonlyMap<string, BearingRow> = new Map();

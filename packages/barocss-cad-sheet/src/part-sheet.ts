@@ -181,6 +181,8 @@ function withRegisteredSheetForm(
     readonly spanX?: number;
     readonly spanY?: number;
     readonly angleDeg?: number;
+    readonly pilotHoleDiameter?: number;
+    readonly outerDiameter?: number;
   },
 ): SheetReport {
   const stripSuffix = (n: string) => n.replace(/#\d+$/, '');
@@ -231,6 +233,8 @@ function withRegisteredSheetForm(
     centerline3D,
     footprint3D,
     faceNames,
+    ...(meta.pilotHoleDiameter !== undefined ? { pilotHoleDiameter: meta.pilotHoleDiameter } : {}),
+    ...(meta.outerDiameter !== undefined ? { outerDiameter: meta.outerDiameter } : {}),
   };
   return {
     ...targetSheet,
@@ -1247,6 +1251,8 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           spanX: innerDiameter,
           spanY: innerDiameter,
           angleDeg,
+          pilotHoleDiameter: built.pilotHoleDiameter,
+          outerDiameter: built.outerDiameter,
         });
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };

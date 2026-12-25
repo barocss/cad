@@ -145,15 +145,22 @@ test('a meshing gear (R6a.4b, D56): placed beside its driver and turned to mesh 
     const r0 = outputOf(evaluateCadPart(D([g1(0), g2({ direction: 30 })])), 'g2').gearPlacement.rotation;
     close(p2.rotation - r0, -turn * Math.PI / 180, 1e-12, 'ratio');
   }
-  // A phase of half a pitch: the teeth cross.
-  const r = evaluateCadPart(D([g1(7), g2({ direction: 30, phase: 10 })]));
-  const c = checkPlacedSpurGears(outputOf(r, 'g1').gearPlacement, outputOf(r, 'g2').gearPlacement);
-  close(c.relativePhase, 10, 1e-9, 'phase'); assert.equal(c.sweep.interference, true);
+  // A phase of half a pitch or too-small centre distance: the teeth cross and part-gears refuses (#5313).
+  assert.throws(() => evaluateCadPart(D([g1(7), g2({ direction: 30, phase: 10 })])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[SELF_INTERSECTION\]/.test(e.message));
+  assert.throws(() => evaluateCadPart(D([
+    { id: 'd1', kind: 'spur-gear', module: 2, teeth: 20, faceWidth: 10 },
+    { id: 'd2', kind: 'spur-gear', module: 2, teeth: 40, faceWidth: 10, mesh: { gear: 'd1', centerDistance: 55 } },
+  ])), e => /\[(MATE_INCOMPATIBLE|SELF_INTERSECTION)\]/.test(e.message));
+  assert.throws(() => evaluateCadPart(D([
+    { id: 'd1', kind: 'spur-gear', module: 2, teeth: 20, faceWidth: 10 },
+    { id: 'd2', kind: 'spur-gear', module: 2, teeth: 40, faceWidth: 10, mesh: { gear: 'd1', centerDistance: 58 } },
+  ])), e => (e.details?.category ?? e.code) === 'GEOMETRY' && /\[SELF_INTERSECTION\]/.test(e.message));
   // Another module, a gear that is not one, faces apart along the axis.
   assert.throws(() => evaluateCadPart(D([g1(0), g2({}, { module: 3 })])), e => (e.details?.category ?? e.code) === 'INPUT' && /MATE_INCOMPATIBLE/.test(e.message));
   assert.throws(() => evaluateCadPart(D([g1(0), { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3 }, { id: 'c', kind: 'extrude', sketch: 's', height: 3 }, { ...g2({}), mesh: { gear: 'c' } }])), e => (e.details?.category ?? e.code) === 'REFERENCE' && /not a spur gear/.test(e.message));
-  const apart = { ...outputOf(r, 'g2').gearPlacement, from: 10 };
-  assert.throws(() => checkPlacedSpurGears(outputOf(r, 'g1').gearPlacement, apart), e => isGearError(e) && e.code === 'MATE_INCOMPATIBLE');
+  const okPair = evaluateCadPart(D([g1(7), g2({ direction: 30 })]));
+  const apart = { ...outputOf(okPair, 'g2').gearPlacement, from: 10 };
+  assert.throws(() => checkPlacedSpurGears(outputOf(okPair, 'g1').gearPlacement, apart), e => isGearError(e) && e.code === 'MATE_INCOMPATIBLE');
 });
 
 test('profile shift (R6a.5a, D57): KHK\'s shifted pair (m 3, z 12 and 24, x 0.6 and 0.36) — α_w 26.0886°, a 56.4999 mm, df 32.1; at that distance no backlash, and the exact profiles swept touch without crossing (the formula and the geometry agree); a meshing gear stands there', () => {

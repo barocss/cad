@@ -176,12 +176,13 @@ test('Meshing gear (R6a.4b, D56): beside the selected gear at the centre distanc
   const rot = editFields(two.nodes, 0).find(f => f.key === 'rot')! as Extract<ReturnType<typeof editFields>[number], { kind: 'number' }>, turned = { ...two, nodes: rot.set(two.nodes, 7.3) };
   const r3 = evaluateDoc(turned, 3); assert.ok(r3.ok);
   assert.ok(r3.ok && r3.bodies.find(b => b.ref?.node === 1)!.notes!.some(n => /^Clear over/.test(n.text)));
-  // Half a pitch of phase (4.5° on 40 teeth): the teeth cross, said as a warning.
+  // Half a pitch of phase (4.5° on 40 teeth): the teeth cross, refused by part-gears (#5313).
   const ph = editFields(two.nodes, 1).find(f => f.key === 'ph')! as Extract<ReturnType<typeof editFields>[number], { kind: 'number' }>, off = { ...two, nodes: ph.set(two.nodes, 4.5) };
   assert.deepEqual(editFields(two.nodes, 1).map(f => f.key).filter(k => ['rot', 'dir', 'a', 'ph'].includes(k)), ['dir', 'a', 'ph']);
   assert.equal(editFields(two.nodes, 1).find(f => f.key === 'a')!.get(two.nodes), 60);
-  const r4 = evaluateDoc(off, 4); assert.ok(r4.ok);
-  assert.ok(r4.ok && r4.bodies.find(b => b.ref?.node === 1)!.notes!.some(n => n.warning && /The teeth cross at .* \(phase 4\.50°\): interference/.test(n.text)));
+  const r4 = evaluateDoc(off, 4);
+  assert.equal(r4.ok, false);
+  assert.match(r4.ok ? '' : r4.error.detail, /\[SELF_INTERSECTION\]/);
   // The gear it meshes with: not deleted from under it, not moved after it.
   assert.match((deleteFeature(two, 0) as { error: string }).error, /used by feature 1/);
   assert.ok('error' in moveFeature(two, 1, -1));
@@ -240,9 +241,10 @@ test('Internal gear (R12b.2a, D132): a ring from the command (x2 0.5 by default)
   assert.equal(r2.ok && r2.bodies.length, 2);
   const a = editFields(two.nodes, 1).find(f => f.key === 'a')!;
   assert.ok(a.kind === 'number' && Math.abs(Number(a.get(two.nodes)) - 36.91848518) < 1e-6);
-  // A ring of 40 with a 36-tooth pinion: its tip circle does not fit inside — radial assembly impossible, said; the teeth cross.
+  // A ring of 40 with a 36-tooth pinion: trochoid/tooth interference is refused by part-gears (#5313).
   const tight = { ...two, nodes: [{ ...node, teeth: 40, rim: 100, profileShift: 0, generator: 'internal-gear@0' as const, cutter: undefined }, { ...p, teeth: 36 }] }, r3 = evaluateDoc(tight, 3);
-  assert.ok(r3.ok && r3.bodies.find(b => b.ref?.node === 1)!.notes!.some(n => n.warning && /Radial assembly impossible/.test(n.text)));
+  assert.equal(r3.ok, false);
+  assert.match(r3.ok ? '' : r3.error.detail, /\[(TROCHOID_INTERFERENCE|INVOLUTE_INTERFERENCE|SELF_INTERSECTION)\]/);
   // The ring is used by the pinion: it cannot be deleted from under it.
   assert.match((deleteFeature(two, 0) as { error: string }).error, /used by feature 1/);
   // A helical ring: its pinion takes the same hand.
@@ -400,10 +402,11 @@ test('Gear rack (R6a.5b, D58): on its own (the basic rack on a bar, its exact vo
   const k3 = r3.ok ? r3.bodies.find(b => b.ref?.node === 1)! : null!;
   close(k3.centroid![0] - k.centroid![0], 20 * Math.PI / 18, 1e-6);
   assert.ok(k3.notes!.some(n => /^Clear over/.test(n.text)));
-  // Slid 1 mm off its place: the teeth cross.
+  // Slid 1 mm off its place: the teeth cross and part-gears refuses (#5313).
   const slide = editFields(two.nodes, 1).find(f => f.key === 'ph')! as Extract<ReturnType<typeof editFields>[number], { kind: 'number' }>;
-  const r4 = evaluateDoc({ ...two, nodes: slide.set(two.nodes, 1) }, 5); assert.ok(r4.ok);
-  assert.ok(r4.ok && r4.bodies.find(b => b.ref?.node === 1)!.notes!.some(n => n.warning && /The teeth cross .* \(slid 1\.000 mm\): interference/.test(n.text)));
+  const r4 = evaluateDoc({ ...two, nodes: slide.set(two.nodes, 1) }, 5);
+  assert.equal(r4.ok, false);
+  assert.match(r4.ok ? '' : r4.error.detail, /\[SELF_INTERSECTION\]/);
   // Gear queries take a gear and a rack.
   const bodies = r2.ok ? r2.bodies : [], ev = async () => r2;
   const cd = await runCheck(two, bodies, ev as never, { op: '==', query: { fn: 'gear_center_distance', a: 'n0', b: 'n1' }, value: 20, tol: 1e-9 });

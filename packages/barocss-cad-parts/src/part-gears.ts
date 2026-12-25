@@ -1,10 +1,10 @@
 // R5.3 (D221): the gear features of the part model — spur, internal, bevel, worm, worm wheel and rack — moved out of
 // part-model.ts's operation() as they were there. The dispatcher calls `gearOperation` for those kinds.
 import { type BevelGearSpec, type PlacedBevelGear, bevelGear, bevelGearMatrix, bevelMatePlacement } from './gear-bevel.js';
-import { type GearDiagnosticCode, isGearError, type SpurGearSpec, spurGear, spurGearCenterDistance, spurGearDimensions } from './gear.js';
-import { type InternalGearSpec, type PlacedInternalGear, internalGear, internalGearCenterDistance, pinionTurnInside } from './gear-internal.js';
+import { type GearDiagnosticCode, isGearError, type SpurGearSpec, checkPlacedSpurGears, spurGear, spurGearCenterDistance, spurGearDimensions } from './gear.js';
+import { type InternalGearSpec, type PlacedInternalGear, checkPlacedInternalGears, internalGear, internalGearCenterDistance, pinionTurnInside } from './gear-internal.js';
 import { type PlacedThroatedWheel, type ThroatedWheelSpec, throatedWormPlacement, throatedWormWheel } from './gear-worm-wheel.js';
-import { type SpurRackSpec, spurRack } from './gear-rack.js';
+import { type SpurRackSpec, checkPlacedSpurRack, spurRack } from './gear-rack.js';
 import { type WormSpec, wormMatrix, wormPlacement, worm as wormSolid } from './gear-worm.js';
 import { transformBrep } from '@barocss/cad/plugin';
 import type { BevelGearPlacement, CadPartDim, CadPartErrorCode, CadPartPoint2, GearPlacement, RackPlacement, WormPlacement, CadPartFeature, Result, Tools, PartHelpers } from '@barocss/cad/plugin';
@@ -51,6 +51,22 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
           if (mesh!.centerDistance !== undefined) a = dim(mesh!.centerDistance as CadPartDim, 'mesh.centerDistance', true);
           const phi = (dirDeg as number) * Math.PI / 180;
           place = { spec, center: [ringPlace.center[0] + a * Math.cos(phi), ringPlace.center[1] + a * Math.sin(phi)], from: ringPlace.from, rotation: pinionTurnInside(ringPlace, f.teeth as number, phi, (phaseDeg as number) * Math.PI / 180), meshesWith: String(mesh!.gear), ring: ringPlace };
+          // Gate internal gear meshing on trochoid/involute interference and tooth sweep (#5313).
+          let internalChk: ReturnType<typeof checkPlacedInternalGears>;
+          try { internalChk = checkPlacedInternalGears(ringPlace, place, { mode: 'verdict' }); }
+          catch (cause) { if (isGearError(cause)) fail(GEAR_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^gear: /, '')}`); throw cause; }
+          if (internalChk!.interference.trochoidMargin < 0 || internalChk!.diagnostics.some(d => d.code === 'TROCHOID_INTERFERENCE')) {
+            fail('GEOMETRY', `[TROCHOID_INTERFERENCE] pinion and internal ring ${String(mesh!.gear)} suffer trochoid interference (trochoidMargin = ${internalChk!.interference.trochoidMargin.toFixed(6)} rad, centre distance ${a.toFixed(3)} mm)`);
+          }
+          if (internalChk!.interference.involuteMargin < 0 || internalChk!.diagnostics.some(d => d.code === 'INVOLUTE_INTERFERENCE')) {
+            fail('GEOMETRY', `[INVOLUTE_INTERFERENCE] pinion and internal ring ${String(mesh!.gear)} suffer involute interference (involuteMargin = ${internalChk!.interference.involuteMargin.toFixed(6)}, centre distance ${a.toFixed(3)} mm)`);
+          }
+          if (internalChk!.sweep.interference) {
+            fail('GEOMETRY', `[SELF_INTERSECTION] teeth intersect internal ring ${String(mesh!.gear)} at ${internalChk!.sweep.at.toFixed(2)}° (centre distance ${a.toFixed(3)} mm)`);
+          }
+          if (!(internalChk!.usableContactRatio > 0)) {
+            fail('GEOMETRY', `[MATE_INCOMPATIBLE] pinion does not engage internal ring ${String(mesh!.gear)} (usable contact ratio ${internalChk!.usableContactRatio.toFixed(3)})`);
+          }
           return () => {
             let made: ReturnType<typeof spurGear>;
             try { made = spurGear(spec, { id: at }); }
@@ -68,6 +84,16 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
         const phi = (dirDeg as number) * Math.PI / 180;
         place = { spec, center: [driver!.center[0] + a * Math.cos(phi), driver!.center[1] + a * Math.sin(phi)], from: driver!.from,
           rotation: phi + Math.PI - Math.PI / z2 - (driver!.rotation - phi) * z1 / z2 + (phaseDeg as number) * Math.PI / 180, meshesWith: String(mesh!.gear), driver: driver! };
+        // Gate external spur gear pair on tooth sweep interference and positive contact ratio (#5313).
+        let pairChk: ReturnType<typeof checkPlacedSpurGears>;
+        try { pairChk = checkPlacedSpurGears(driver!, place, { mode: 'verdict' }); }
+        catch (cause) { if (isGearError(cause)) fail(GEAR_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^gear: /, '')}`); throw cause; }
+        if (pairChk!.sweep.interference) {
+          fail('GEOMETRY', `[SELF_INTERSECTION] teeth intersect ${String(mesh!.gear)} at ${pairChk!.sweep.at.toFixed(2)}° (centre distance ${a.toFixed(3)} mm, phase ${pairChk!.relativePhase.toFixed(2)}°)`);
+        }
+        if (!(pairChk!.usableContactRatio > 0)) {
+          fail('GEOMETRY', `[MATE_INCOMPATIBLE] gears do not engage ${String(mesh!.gear)} (usable contact ratio ${pairChk!.usableContactRatio.toFixed(3)})`);
+        }
       } else {
         place = { spec, center: f.center === undefined ? [0, 0] : xy(f.center as CadPartPoint2, 'center'), from: f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from'), rotation: ((f.rotation as number | undefined) ?? 0) * Math.PI / 180 };
       }
@@ -241,6 +267,16 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
         const x0 = r * (g!.rotation - (phi - tooth * Math.round(phi / tooth))) + phase - Math.PI * gd.mt * Math.round((f.teeth as number) / 2);
         const cb = Math.cos(beta), sb = Math.sin(beta);
         place = { spec, origin: [g!.center[0] + cb * x0 + sb * D, g!.center[1] + sb * x0 - cb * D], angle: beta, from: g!.from, meshesWith: String(mesh.gear), driver: g! };
+        // Gate rack-and-pinion mesh on tooth sweep interference and positive contact ratio (#5313).
+        let rackChk: ReturnType<typeof checkPlacedSpurRack>;
+        try { rackChk = checkPlacedSpurRack(g!, place, { mode: 'verdict' }); }
+        catch (cause) { if (isGearError(cause)) fail(GEAR_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^gear: /, '')}`); throw cause; }
+        if (rackChk!.sweep.interference) {
+          fail('GEOMETRY', `[SELF_INTERSECTION] rack teeth intersect ${String(mesh.gear)} at ${rackChk!.sweep.at.toFixed(2)}° (phase ${rackChk!.rackPhase.toFixed(3)} mm)`);
+        }
+        if (!(rackChk!.usableContactRatio > 0) || !(rackChk!.idealContactRatio > 0)) {
+          fail('GEOMETRY', `[MATE_INCOMPATIBLE] rack does not engage ${String(mesh.gear)} (usable contact ratio ${rackChk!.usableContactRatio.toFixed(3)}, ideal ${rackChk!.idealContactRatio.toFixed(3)})`);
+        }
       } else {
         place = { spec, origin: f.origin === undefined ? [0, 0] : xy(f.origin as CadPartPoint2, 'origin'), angle: ((f.angle as number | undefined) ?? 0) * Math.PI / 180, from: f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from') };
       }

@@ -416,13 +416,30 @@ export function vcarveBuildFacetedBrep(
         }
       }
     }
+    // Determine whether this connected component is strictly closed (every edge used once forward and once reversed).
+    const compEdgeCounts = new Map<string, [number, number]>();
+    for (const face of compFaces) {
+      for (const lp of face.loops) {
+        for (const u of lp.uses) {
+          let counts = compEdgeCounts.get(u.edge);
+          if (!counts) { counts = [0, 0]; compEdgeCounts.set(u.edge, counts); }
+          if (u.sense === 'forward') counts[0]++;
+          else counts[1]++;
+        }
+      }
+    }
+    let isClosed = compFaces.length > 0;
+    for (const [fwd, rev] of compEdgeCounts.values()) {
+      if (fwd !== 1 || rev !== 1) { isClosed = false; break; }
+    }
     shells.push({
       id: shells.length === 0 ? 'vcarve_trough' : `vcarve_trough_${shells.length}`,
-      closed: false,
+      closed: isClosed,
       faces: compFaces,
     });
   }
 
+  const allClosed = shells.length > 0 && shells.every((s) => s.closed);
   return buildBrep({
     source: { family: 'medial-axis-vcarve', id: bodyId },
     vertices,
@@ -430,7 +447,7 @@ export function vcarveBuildFacetedBrep(
     bodies: [
       {
         id: bodyId,
-        kind: 'sheet',
+        kind: allClosed ? 'solid' : 'sheet',
         shells,
       },
     ],

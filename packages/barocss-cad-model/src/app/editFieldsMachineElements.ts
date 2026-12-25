@@ -59,6 +59,9 @@ export function editFieldsMachineElements(
       number('rim', 'Rim Ø', 'mm', (n, ctx) => ctx.num(g(n).rim), (n, v) => ({ ...g(n), rim: v }));
       number('shift', 'Profile shift x', undefined, n => g(n).profileShift ?? 0, (n, v) => { const next = { ...g(n) }; delete next.shiftDefault; if (v) next.profileShift = v; else delete next.profileShift; return next; });
       number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
+      number('x', 'Centre X', 'mm', n => g(n).center?.[0] ?? 0, (n, v) => ({ ...g(n), center: [v, g(n).center?.[1] ?? 0] as [number, number] }));
+      number('y', 'Centre Y', 'mm', n => g(n).center?.[1] ?? 0, (n, v) => ({ ...g(n), center: [g(n).center?.[0] ?? 0, v] as [number, number] }));
+      number('z', 'At Z', 'mm', (n, ctx) => ctx.num(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next; });
       number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
       if (!node.helixAngle) {
         out.push({
@@ -173,7 +176,12 @@ export function editFieldsMachineElements(
         return rows.length === 1 && rows[0].kind === 'chain';
       };
       if (node.kind === 'belt' && chainLinksEditable(nodes)) out.push({ kind: 'choice', key: 'links', label: 'Links (a chain)', options: CHAIN_LINKS_OPTIONS, get: n => self<typeof node>(n).rounding ?? 'whole', set: (n, v) => chainLinksEditable(n) ? replace(n, i, { ...self<typeof node>(n), rounding: v as 'whole' | 'even' }) : [...n] });
-      if (node.kind !== 'belt') keyed('rot', 'Rotation', '°', 'rotation');
+      if (node.kind !== 'belt') {
+        number('x', 'Centre X', 'mm', n => ((g(n).center as [number, number] | undefined)?.[0]) ?? 0, (n, v) => ({ ...g(n), center: [v, ((g(n).center as [number, number] | undefined)?.[1]) ?? 0] as [number, number] } as ModelNode));
+        number('y', 'Centre Y', 'mm', n => ((g(n).center as [number, number] | undefined)?.[1]) ?? 0, (n, v) => ({ ...g(n), center: [((g(n).center as [number, number] | undefined)?.[0]) ?? 0, v] as [number, number] } as ModelNode));
+        number('z', 'At Z', 'mm', n => Number(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next as ModelNode; });
+        keyed('rot', 'Rotation', '°', 'rotation');
+      }
       return out;
     }
     case 'pipe-flange': {
@@ -922,7 +930,12 @@ export function editFieldsMachineElements(
       number('b', 'Face width', 'mm', (n, ctx) => ctx.num(g(n).faceWidth), (n, v) => ({ ...g(n), faceWidth: v }));
       number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
       number('ds', 'Thinner by', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
-      if (!node.mesh) number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      if (!node.mesh) {
+        number('x', 'Centre X', 'mm', n => g(n).center?.[0] ?? 0, (n, v) => ({ ...g(n), center: [v, g(n).center?.[1] ?? 0] as [number, number] }));
+        number('y', 'Centre Y', 'mm', n => g(n).center?.[1] ?? 0, (n, v) => ({ ...g(n), center: [g(n).center?.[0] ?? 0, v] as [number, number] }));
+        number('z', 'At Z', 'mm', (n, ctx) => ctx.num(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next; });
+        number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      }
       else {
         number('dir', 'Direction', '°', n => g(n).mesh!.direction ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, direction: v } }));
         number('ph', 'Phase', '°', n => g(n).mesh!.phase ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, phase: v } }));
@@ -946,7 +959,12 @@ export function editFieldsMachineElements(
         set: (n, v) => { const next = { ...self<typeof node>(n), generator: v as 'spur-gear@0' | 'spur-gear@1' }; if (v !== 'spur-gear@1') delete next.toolTipRadius; return replace(n, i, next); },
       });
       if (node.generator === 'spur-gear@1') number('rho', 'Tool tip radius', 'mm', (n, ctx) => ctx.num(g(n).toolTipRadius ?? 0.38 * ctx.num(g(n).module)), (n, v, ctx) => { const next = { ...g(n) }; if (Math.abs(v - 0.38 * ctx.num(next.module)) < 1e-12) delete next.toolTipRadius; else next.toolTipRadius = v; return next; });
-      if (!node.mesh) number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      if (!node.mesh) {
+        number('x', 'Centre X', 'mm', n => g(n).center?.[0] ?? 0, (n, v) => ({ ...g(n), center: [v, g(n).center?.[1] ?? 0] as [number, number] }));
+        number('y', 'Centre Y', 'mm', n => g(n).center?.[1] ?? 0, (n, v) => ({ ...g(n), center: [g(n).center?.[0] ?? 0, v] as [number, number] }));
+        number('z', 'At Z', 'mm', (n, ctx) => ctx.num(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next; });
+        number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      }
       else {
         const other = nodes[node.mesh.gear];
         const nominal = (n: ModelNode, ctx: Parameters<typeof meshDistance>[3]) => other?.kind === 'gear' ? meshDistance(other, g(n), nodes, ctx) : other?.kind === 'internal-gear' ? insideDistance(other, g(n), nodes, ctx) : 0;

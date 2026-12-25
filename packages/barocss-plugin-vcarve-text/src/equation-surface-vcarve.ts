@@ -178,6 +178,8 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
   if (interiorTris.length === 0) {
     eqSurfFail('Contours produced no valid interior V-carve triangulation');
   }
+  // Snapshot the pure boundary-only triangulation (all vertices at depth = 0) to close the top cap (#5321).
+  const topCapTris: [number, number, number][] = interiorTris.map(([a, b, c]) => [a, b, c]);
 
   // Step 3: Extract sharp convex corner tips + medial-axis spine candidates
   // (corner bisector ridge peaks + Voronoi-Delaunay interior triangle circumcenters)
@@ -351,6 +353,46 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
   }
   vcarveLawsonFlipPass(interiorTris, verts, constrainedEdges);
 
+  // Step 4b: Split any remaining interior boundary-to-boundary chord (u, v) in `interiorTris` at its
+  // midpoint so `trough` and `topCapTris` share ONLY the exact boundary constraint rim and never an
+  // interior diagonal (guarantees strict 2-manifold watertight closure with 0 open/non-manifold edges, #5321).
+  {
+    const chordMidpoint = new Map<string, number>();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let ti = 0; ti < interiorTris.length; ti++) {
+        const tri = interiorTris[ti];
+        let splitSlot = -1;
+        for (let k = 0; k < 3; k++) {
+          const u = tri[k];
+          const v = tri[(k + 1) % 3];
+          if (u < nBoundary && v < nBoundary && !constrainedEdges.has(vcarveEdgeKey(u, v))) {
+            splitSlot = k;
+            break;
+          }
+        }
+        if (splitSlot < 0) continue;
+        const u = tri[splitSlot];
+        const v = tri[(splitSlot + 1) % 3];
+        const w = tri[(splitSlot + 2) % 3];
+        const key = vcarveEdgeKey(u, v);
+        let midIdx = chordMidpoint.get(key);
+        if (midIdx === undefined) {
+          const mx = 0.5 * (verts[u].x + verts[v].x);
+          const my = 0.5 * (verts[u].y + verts[v].y);
+          const [nx, ny] = toNorm(mx, my);
+          midIdx = verts.length;
+          verts.push({ x: mx, y: my, nx, ny, isBoundary: false });
+          chordMidpoint.set(key, midIdx);
+        }
+        interiorTris[ti] = [u, midIdx, w];
+        interiorTris.push([midIdx, v, w]);
+        changed = true;
+      }
+    }
+  }
+
   // Step 5: Evaluate exact per-vertex depths, compact referenced vertices, integrate exact prism volume & map to 3D
   const vertDepths = new Float64Array(verts.length);
   for (let i = nBoundary; i < verts.length; i++) {
@@ -376,6 +418,11 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
     return cid;
   };
 
+  // For planar or standard NURBS (carving along -normal), top cap faces +normal (CCW in 2D)
+  // and trough faces -normal (CW in 2D) so the closed mesh has strictly positive outward volume.
+  // When target.flipNormal === true on NURBS, carving goes along +normal so winding reverses.
+  const flipWinding = target.kind === 'nurbs' && target.flipNormal === true;
+
   for (let ti = 0; ti < interiorTris.length; ti++) {
     const [i0, i1, i2] = interiorTris[ti];
     const v0 = verts[i0];
@@ -386,7 +433,26 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
     const triArea2D = 0.5 * area2;
     const avgDepth = (vertDepths[i0] + vertDepths[i1] + vertDepths[i2]) / 3;
     removedVol += triArea2D * avgDepth;
-    idxList.push(ensureCompactVertex(i0), ensureCompactVertex(i1), ensureCompactVertex(i2));
+    const c0 = ensureCompactVertex(i0);
+    const c1 = ensureCompactVertex(i1);
+    const c2 = ensureCompactVertex(i2);
+    if (flipWinding) idxList.push(c0, c1, c2);
+    else idxList.push(c0, c2, c1);
+  }
+
+  // Emit closed top cap triangles (depth = 0) with opposing winding along the shared boundary rim (#5321).
+  for (let ti = 0; ti < topCapTris.length; ti++) {
+    const [i0, i1, i2] = topCapTris[ti];
+    const v0 = verts[i0];
+    const v1 = verts[i1];
+    const v2 = verts[i2];
+    const area2 = vcarveOrient2(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
+    if (area2 <= 1e-10) continue;
+    const c0 = ensureCompactVertex(i0);
+    const c1 = ensureCompactVertex(i1);
+    const c2 = ensureCompactVertex(i2);
+    if (flipWinding) idxList.push(c0, c2, c1);
+    else idxList.push(c0, c1, c2);
   }
 
   const positions = new Float64Array(posList);

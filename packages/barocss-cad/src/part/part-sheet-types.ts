@@ -127,6 +127,10 @@ export interface SheetFormFeature {
   readonly footprint3D: readonly (readonly SheetFormSegment[])[];
   readonly lanceCuts3D?: readonly (readonly SheetFormSegment[])[];
   readonly faceNames: readonly string[];
+  /** Pre-pierced pilot hole diameter in mm for burring / extruded-hole forms (#5312). */
+  readonly pilotHoleDiameter?: number;
+  /** Finished outer collar diameter in mm for burring / extruded-hole forms (#5312). */
+  readonly outerDiameter?: number;
 }
 
 export interface SheetReport {
@@ -183,6 +187,8 @@ export interface FlatFormFeature {
   readonly outline: readonly (readonly FlatSegment[])[];
   readonly lanceCuts?: readonly (readonly FlatSegment[])[];
   readonly labelAt: XY;
+  readonly pilotHoleDiameter?: number;
+  readonly outerDiameter?: number;
 }
 
 export interface FlatBend {
@@ -196,6 +202,7 @@ export interface FlatBend {
   readonly radius: number;
   readonly kFactor: number;
   readonly allowance: number;
+  readonly deduction?: number;
   readonly centre: readonly [XY, XY];
   readonly tangents: readonly [readonly [XY, XY], readonly [XY, XY]];
   readonly arc?: { readonly center: XY; readonly radius: number; readonly start: XY; readonly end: XY; readonly ccw: boolean };

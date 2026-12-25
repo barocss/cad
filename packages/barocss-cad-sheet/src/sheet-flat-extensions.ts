@@ -31,6 +31,10 @@ export interface FlatFormFeature {
   readonly outline: readonly (readonly FlatSegment[])[];
   readonly lanceCuts?: readonly (readonly FlatSegment[])[];
   readonly labelAt: XY;
+  /** Pre-pierced pilot hole diameter in mm for burring / extruded-hole forms (#5312). */
+  readonly pilotHoleDiameter?: number;
+  /** Finished outer collar diameter in mm for burring / extruded-hole forms (#5312). */
+  readonly outerDiameter?: number;
 }
 
 export interface PlanarDevTransform {
@@ -101,15 +105,55 @@ export function makeFaceDevTransform(
   };
 }
 
-/** Project formed beads onto their unfolded planar faces in unshifted flat coordinates. */
+/** Project formed features onto their unfolded planar faces or bend lines in unshifted flat coordinates. */
 export function projectSheetForms(
   forms: readonly SheetFormFeature[],
   faceDevByFaceName: ReadonlyMap<string, PlanarDevTransform>,
+  bends: readonly FlatBend[] = [],
 ): FlatFormFeature[] {
+  const stripSuffix = (n: string) => n.replace(/#\d+$/, '');
   const out: FlatFormFeature[] = [];
   for (const form of forms) {
     const dev = faceDevByFaceName.get(form.face);
-    if (!dev) continue;
+    if (!dev) {
+      // Bend gussets sit on cylindrical bend faces rather than planar skins: project onto matching FlatBend (#5312).
+      if (form.kind === 'gusset' && bends.length > 0) {
+        const targetBase = stripSuffix(form.face);
+        const match =
+          bends.find(b => b.name === form.face || b.name === targetBase || b.faces.some(bf => bf === form.face || stripSuffix(bf) === targetBase))
+          ?? (bends.length === 1 ? bends[0] : undefined);
+        if (match) {
+          const [p0, p1] = match.centre;
+          const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+          const L = Math.hypot(dx, dy);
+          const ux = L > 1e-9 ? dx / L : 1, uy = L > 1e-9 ? dy / L : 0;
+          const vx = -uy, vy = ux;
+          const mid: XY = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2];
+          const hw = Math.max(0.5, form.width * 0.5);
+          const hd = Math.max(0.5, form.depth * 0.5);
+          const pt = (au: number, av: number): XY => [mid[0] + au * ux + av * vx, mid[1] + au * uy + av * vy];
+          const c0 = pt(-hw, -hd), c1 = pt(hw, -hd), c2 = pt(hw, hd), c3 = pt(-hw, hd);
+          out.push({
+            id: form.id,
+            kind: form.kind,
+            endCondition: form.endCondition,
+            direction: form.direction,
+            width: form.width,
+            depth: form.depth,
+            closed: form.closed,
+            centerline: [{ kind: 'line', a: pt(0, -hd), b: pt(0, hd) }],
+            outline: [[
+              { kind: 'line', a: c0, b: c1 },
+              { kind: 'line', a: c1, b: c2 },
+              { kind: 'line', a: c2, b: c3 },
+              { kind: 'line', a: c3, b: c0 },
+            ]],
+            labelAt: mid,
+          });
+        }
+      }
+      continue;
+    }
     const centerline = projectFormSegments(form.centerline3D, dev);
     const outline = form.footprint3D.map(loop => projectFormSegments(loop, dev));
     const lanceCuts = form.lanceCuts3D?.map(loop => projectFormSegments(loop, dev));
@@ -129,6 +173,8 @@ export function projectSheetForms(
       outline,
       ...(lanceCuts?.length ? { lanceCuts } : {}),
       labelAt,
+      ...(form.pilotHoleDiameter !== undefined ? { pilotHoleDiameter: form.pilotHoleDiameter } : {}),
+      ...(form.outerDiameter !== undefined ? { outerDiameter: form.outerDiameter } : {}),
     });
   }
   return out;
@@ -363,8 +409,16 @@ export function augmentFlatPatternDxf(params: {
       pushSegs(layer, form.centerline);
       for (const fp of form.outline) pushSegs(layer, fp);
       if (includeBendNotes) {
-        const kindTag = form.kind.toUpperCase().replace(/-/g, ' ');
-        const label = `${kindTag} ${form.direction.toUpperCase()} ${form.endCondition.toUpperCase()} W${+form.width.toFixed(2)} D${+form.depth.toFixed(2)}`;
+        let label: string;
+        if (form.kind === 'extruded-hole') {
+          const pilot = form.pilotHoleDiameter !== undefined ? ` PILOT Ø${+form.pilotHoleDiameter.toFixed(2)}` : '';
+          label = `BURRING Ø${+form.width.toFixed(2)}×${+form.depth.toFixed(2)}${pilot} ${form.direction.toUpperCase()}`;
+        } else if (form.kind === 'gusset') {
+          label = `GUSSET ${+form.width.toFixed(2)}×${+form.depth.toFixed(2)}`;
+        } else {
+          const kindTag = form.kind.toUpperCase().replace(/-/g, ' ');
+          label = `${kindTag} ${form.direction.toUpperCase()} ${form.endCondition.toUpperCase()} W${+form.width.toFixed(2)} D${+form.depth.toFixed(2)}`;
+        }
         entities.push({
           type: 'text',
           layer: 'FORM_NOTES',

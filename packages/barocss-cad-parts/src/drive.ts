@@ -22,13 +22,11 @@
 //   offsets of the path at ±t/2, whose area between is L·t (each offset's length differs from L by πt).
 // - A coupling: the row's envelope, a sleeve of its outside Ø and length with its two bores (stepped at the row's depth),
 //   revolved; a bought item, its report carrying `bought` with the row's part number and supplier.
-import type { Brep } from '@barocss/cad/plugin';
+import type { Brep, BrepFaceInput, Surface } from '@barocss/cad/plugin';
 import type { Curve, Point } from '@barocss/cad/plugin';
+import { assignBrepEdgeNames, buildBrep, evaluateCurve, isFrom, kernelRefusal, transformBrep, type KernelError } from '@barocss/cad/plugin';
 import { arcCurve, extrudedProfile, lineCurve, reversed } from './gear.js';
-import { evaluateCurve } from '@barocss/cad/plugin';
 import { revolveSketchBrep, type MachineLoopSegment } from './machine-primitives.js';
-import { transformBrep } from '@barocss/cad/plugin';
-import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 
 export type DriveCode = 'INVALID_INPUT' | 'UNSUPPORTED_TOOTH_FORM' | 'TOOTH_FORM' | 'BELT_GEOMETRY';
 /** This module's refusal (R7.3a batch 2: the DriveError class folded, D279): a BarocssError, `details.source` 'drive'. */
@@ -355,6 +353,10 @@ export interface BeltSpec {
   readonly rounding?: 'whole' | 'even';
   /** The band's width across (default the row's: a flat belt's width, a chain's inner width, else 5). */
   readonly width?: number;
+  /** Chains: optional sprocket tip radii [Rt1, Rt2] so the chain envelope clears the teeth (#5313). */
+  readonly tipRadii?: readonly [number, number];
+  /** V-belts: number of grooves/strands spaced by `row.spacing` along +Z (default 1, #5313). */
+  readonly grooves?: number;
 }
 export interface BeltReport {
   readonly generator: 'belt@0'; readonly row: string; readonly kind: DriveRow['kind']; readonly rowEstimate: boolean; readonly rowSource?: string;
@@ -362,8 +364,133 @@ export interface BeltReport {
   /** Chains: pitches at this distance, the links, the distance for them. */
   readonly chain?: { readonly pitches: number; readonly links: number; readonly centerDistance: number };
   readonly bandThickness: number; readonly bandWidth: number; readonly bandEstimate: boolean;
+  readonly grooves?: number;
   readonly warnings: readonly string[];
 }
+
+/** Build an exact analytic trapezoidal V-belt B-Rep (one closed solid shell per groove, zero pulley interference, #5313). */
+function vBeltBrep(
+  id: string,
+  row: VBeltRow,
+  R1: number,
+  R2: number,
+  C: number,
+  g: number,
+  t: number,
+  grooves: number,
+): Brep {
+  const tanHalf = Math.tan((row.angle * Math.PI) / 360);
+  const dOut = Math.min(t / 2, row.aboveDatum);
+  const maxDIn = Math.min(row.belowDatum * 0.99, (row.datumWidth * 0.9) / (2 * tanHalf));
+  const dIn = Math.min(t - dOut, maxDIn);
+  const wTop = row.datumWidth + 2 * dOut * tanHalf;
+  const wBot = row.datumWidth - 2 * dIn * tanHalf;
+
+  const vertices: { id: string; point: Point }[] = [];
+  const edges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const bodies: { id: string; kind: 'solid'; shells: { id: string; faces: BrepFaceInput[]; closed: boolean }[] }[] = [];
+
+  const curveAtZ = (c: Curve, z: number): Curve => ({
+    ...c,
+    controlPoints: c.controlPoints.map(p => [p[0], p[1], z] as Point),
+  });
+  const ruledSurface = (sid: string, cA: Curve, cB: Curve): Surface => ({
+    kind: 'surface',
+    id: sid,
+    degreeU: cA.degree,
+    degreeV: 1,
+    knotsU: [...cA.knots],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: cA.controlPoints.map((pa, idx) => [pa, cB.controlPoints[idx]]),
+    weights: cA.weights.map((wa, idx) => [wa, cB.weights[idx]]),
+  });
+
+  const sideNames = ['flankA', 'outer', 'flankB', 'inner'] as const;
+  for (let gi = 0; gi < grooves; gi++) {
+    const zMid = gi * row.spacing;
+    const corners: readonly (readonly [number, number])[] = [
+      [-dIn, zMid - wBot / 2],
+      [dOut, zMid - wTop / 2],
+      [dOut, zMid + wTop / 2],
+      [-dIn, zMid + wBot / 2],
+    ];
+    const pfx = grooves === 1 ? id : `${id}_g${gi + 1}`;
+    const vIds: string[][] = [];
+    const loopCurves: Curve[][] = [];
+    const loopEIds: string[][] = [];
+
+    for (let ci = 0; ci < 4; ci++) {
+      const [rOff, z] = corners[ci];
+      const a = R1 + rOff, b = R2 + rOff;
+      const A1 = (s: number): V2 => [a * Math.cos(s), a * Math.sin(s)];
+      const A2 = (s: number): V2 => [C + b * Math.cos(s), b * Math.sin(s)];
+      const pts: V2[] = [A2(-g), A2(g), A1(g), A1(-g)];
+      const cv: string[] = [];
+      for (let k = 0; k < 4; k++) {
+        const vid = `${pfx}_v${ci}_${k}`;
+        vertices.push({ id: vid, point: [pts[k][0], pts[k][1], z] });
+        cv.push(vid);
+      }
+      vIds.push(cv);
+      const segs: Curve[] = [
+        curveAtZ(arcAbout(`${pfx}_c${ci}_0`, [C, 0], b, -g, 2 * g), z),
+        curveAtZ(lineCurve(`${pfx}_c${ci}_1`, P3(pts[1]), P3(pts[2])), z),
+        curveAtZ(arcAbout(`${pfx}_c${ci}_2`, [0, 0], a, g, TAU - 2 * g), z),
+        curveAtZ(lineCurve(`${pfx}_c${ci}_3`, P3(pts[3]), P3(pts[0])), z),
+      ];
+      loopCurves.push(segs);
+      const ce: string[] = [];
+      for (let k = 0; k < 4; k++) {
+        const eid = `${pfx}_e${ci}_${k}`;
+        edges.push({ id: eid, curve: segs[k], vertices: [cv[k], cv[(k + 1) % 4]] });
+        ce.push(eid);
+      }
+      loopEIds.push(ce);
+    }
+
+    // Cross-section ribs connecting corner ci -> (ci + 1) % 4 at each station k = 0..3
+    const ribEIds: string[][] = [];
+    for (let ci = 0; ci < 4; ci++) {
+      const cj = (ci + 1) % 4;
+      const re: string[] = [];
+      for (let k = 0; k < 4; k++) {
+        const eid = `${pfx}_r${ci}_${k}`;
+        const pA = vertices.find(v => v.id === vIds[ci][k])!.point;
+        const pB = vertices.find(v => v.id === vIds[cj][k])!.point;
+        edges.push({ id: eid, curve: lineCurve(eid, pA, pB), vertices: [vIds[ci][k], vIds[cj][k]] });
+        re.push(eid);
+      }
+      ribEIds.push(re);
+    }
+
+    const faces: BrepFaceInput[] = [];
+    for (let ci = 0; ci < 4; ci++) {
+      const cj = (ci + 1) % 4;
+      for (let k = 0; k < 4; k++) {
+        const kNext = (k + 1) % 4;
+        const fid = `${pfx}_f${ci}_${k}`;
+        faces.push({
+          id: fid,
+          name: `${id}.${sideNames[ci]}#${gi * 4 + k + 1}`,
+          surface: ruledSurface(`${fid}_s`, loopCurves[ci][k], loopCurves[cj][k]),
+          sense: 'forward',
+          loops: [{
+            kind: 'outer',
+            uses: [
+              { edge: loopEIds[ci][k], sense: 'forward' },
+              { edge: ribEIds[ci][kNext], sense: 'forward' },
+              { edge: loopEIds[cj][k], sense: 'reversed' },
+              { edge: ribEIds[ci][k], sense: 'reversed' },
+            ],
+          }],
+        });
+      }
+    }
+    bodies.push({ id: pfx, kind: 'solid', shells: [{ id: `${pfx}_shell`, faces, closed: true }] });
+  }
+  return assignBrepEdgeNames(buildBrep({ source: { family: 'belt', id }, vertices, edges, bodies }));
+}
+
 /**
  * The belt or chain as a band about its pitch path, the row's thickness (a chain's plate height) across it and `width`
  * wide, from z 0: faces `<id>.outer#k`, `.inner#k` (the arcs and lines), `.face0/.face1`. Wheel 1 at the origin, wheel 2
@@ -378,26 +505,49 @@ export function beltBand(spec: BeltSpec, options: { readonly id?: string } = {})
   if (chain && Math.abs(chain.pitches - chain.links) > 1e-6) warnings.push(`CHAIN_LINKS: ${r6(chain.pitches)} pitches at ${r6(C)} mm; ${chain.links} links need a centre distance of ${r6(chain.centerDistance)} mm`);
   const tRow = row.kind === 'chain' ? row.plateHeight : row.thickness, t = tRow ?? (row.kind === 'chain' ? row.rollerDiameter : 2), bandEst = tRow === undefined;
   if (bandEst) warnings.push(`the band's thickness ${t} mm is a stand-in (the row gives none): its volume is not the ${row.kind === 'chain' ? 'chain' : 'belt'}'s`);
-  const w = spec.width ?? (row.kind === 'flat-belt' ? row.width : row.kind === 'chain' ? row.innerWidth ?? 5 : 5);
+  const w = spec.width ?? (row.kind === 'flat-belt' ? row.width : row.kind === 'chain' ? row.innerWidth ?? 5 : row.kind === 'v-belt' ? row.datumWidth : 5);
   if (!(num(w) && w > 0)) fail('INVALID_INPUT', 'width must be a number of mm above 0');
   if (!(t / 2 < Math.min(R1, R2))) fail('BELT_GEOMETRY', `a band ${t} thick is too thick for a wheel of pitch radius ${r6(Math.min(R1, R2))}`);
+  const grooves = row.kind === 'v-belt' ? (spec.grooves ?? 1) : undefined;
+  if (grooves !== undefined && !(Number.isInteger(grooves) && grooves >= 1 && grooves <= 20)) fail('INVALID_INPUT', 'grooves must be a whole number, 1 to 20');
   // The path's top normal at γ = π/2 − β (sin β = (R1 − R2)/C) on both wheels.
-  const g = Math.PI / 2 - len.beta * Math.PI / 180, ring = (off: number, tag: string, ccw: boolean) => {
-    const a = R1 + off, b = R2 + off, A1 = (s: number): V2 => [a * Math.cos(s), a * Math.sin(s)], A2 = (s: number): V2 => [C + b * Math.cos(s), b * Math.sin(s)];
-    const list = [
-      { name: `${tag}#1`, curve: arcAbout(`${tag}a2`, [C, 0], b, -g, 2 * g) },
-      { name: `${tag}#2`, curve: lineCurve(`${tag}l1`, P3(A2(g)), P3(A1(g))) },
-      { name: `${tag}#3`, curve: arcAbout(`${tag}a1`, [0, 0], a, g, TAU - 2 * g) },
-      { name: `${tag}#4`, curve: lineCurve(`${tag}l2`, P3(A1(-g)), P3(A2(-g))) },
-    ];
-    if (ccw) return list;
-    // (A hole runs clockwise: the pieces reversed, each turned round.)
-    return list.reverse().map(q => ({ name: q.name, curve: reversed(q.curve) }));
-  };
-  const outer = ring(t / 2, 'outer', true), inner = ring(-t / 2, 'inner', false);
-  const brep = extrudedProfile(id, 'belt', outer.map(q => ({ name: `${id}.${q.name}`, curve: q.curve })), inner.map(q => ({ name: `${id}.${q.name}`, curve: q.curve })), w, C + R1 + R2 + t + 1);
+  const g = Math.PI / 2 - len.beta * Math.PI / 180;
+  let brep: Brep;
+  if (row.kind === 'v-belt') {
+    brep = vBeltBrep(id, row, R1, R2, C, g, t, grooves!);
+  } else {
+    // Timing belts sit flush on the pulley outside land (R - pitchLineOffset);
+    // roller chains clear the sprocket tooth tips (#5313); flat belts straddle their centre-line pitch circle.
+    let in1 = R1 - t / 2, in2 = R2 - t / 2, out1 = R1 + t / 2, out2 = R2 + t / 2;
+    if (row.kind === 'timing-belt') {
+      in1 = R1 - row.pitchLineOffset;
+      in2 = R2 - row.pitchLineOffset;
+      out1 = in1 + t;
+      out2 = in2 + t;
+    } else if (row.kind === 'chain') {
+      const clearOff = Math.min(row.pitch * 0.45, row.rollerDiameter * 0.6);
+      in1 = spec.tipRadii ? Math.max(R1, spec.tipRadii[0]) : R1 + clearOff;
+      in2 = spec.tipRadii ? Math.max(R2, spec.tipRadii[1]) : R2 + clearOff;
+      out1 = in1 + t;
+      out2 = in2 + t;
+    }
+    const ringAt = (a: number, b: number, tag: string, ccw: boolean) => {
+      const gg = Math.PI / 2 - Math.asin(Math.max(-0.999999, Math.min(0.999999, (a - b) / C)));
+      const A1 = (s: number): V2 => [a * Math.cos(s), a * Math.sin(s)], A2 = (s: number): V2 => [C + b * Math.cos(s), b * Math.sin(s)];
+      const list = [
+        { name: `${tag}#1`, curve: arcAbout(`${tag}a2`, [C, 0], b, -gg, 2 * gg) },
+        { name: `${tag}#2`, curve: lineCurve(`${tag}l1`, P3(A2(gg)), P3(A1(gg))) },
+        { name: `${tag}#3`, curve: arcAbout(`${tag}a1`, [0, 0], a, gg, TAU - 2 * gg) },
+        { name: `${tag}#4`, curve: lineCurve(`${tag}l2`, P3(A1(-gg)), P3(A2(-gg))) },
+      ];
+      if (ccw) return list;
+      return list.reverse().map(q => ({ name: q.name, curve: reversed(q.curve) }));
+    };
+    const outer = ringAt(out1, out2, 'outer', true), inner = ringAt(in1, in2, 'inner', false);
+    brep = extrudedProfile(id, 'belt', outer.map(q => ({ name: `${id}.${q.name}`, curve: q.curve })), inner.map(q => ({ name: `${id}.${q.name}`, curve: q.curve })), w, C + Math.max(out1, out2) + 1);
+  }
   return { brep, report: { generator: 'belt@0', row: row.id, kind: row.kind, rowEstimate: row.estimate === true, ...(row.source ? { rowSource: row.source } : {}), pitchRadii: [R1, R2], centerDistance: C, length: len.length, wrap: [len.wrap1, len.wrap2],
-    ...(chain ? { chain } : {}), bandThickness: t, bandWidth: w, bandEstimate: bandEst, warnings } };
+    ...(chain ? { chain } : {}), bandThickness: t, bandWidth: w, bandEstimate: bandEst, ...(grooves !== undefined ? { grooves } : {}), warnings } };
 }
 
 // ---------------------------------------------------------------- couplings

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, brepMassProperties, evaluateSurface, surfaceDomain, evaluateCadPart, outputOf } from '@barocss/cad';
+import { booleanAnalytic, checkBrep, brepMassProperties, evaluateSurface, surfaceDomain, evaluateCadPart, outputOf } from '@barocss/cad';
 import { sprocket, sprocketPitchDiameter, timingPitchDiameter, pulley, openBeltLength, chainLinks, beltBand, couplingEnvelope, driveRowProblem, isDriveError } from '../src/index.ts';
 import { registerCadPartsOperations } from '../src/registry.ts';
 
@@ -172,4 +172,54 @@ test('R12c.6b part model: sprocket, pulley, belt and coupling kinds placed, thei
   refused({ id: 's', kind: 'sprocket', row: CHAIN, teeth: 17, tip: 75, width: 7, toothForm: 'iso-606' }, 'CAPABILITY', 'UNSUPPORTED_TOOTH_FORM');
   refused({ id: 'b', kind: 'belt', row: FLAT, pitchRadii: [40, 25], centerDistance: 50 }, 'GEOMETRY', 'BELT_GEOMETRY');
   refused({ id: 'p', kind: 'pulley', row: { ...FLAT, estimate: undefined }, diameter: 80, width: 50, bore: 20 }, 'INPUT', 'INVALID_INPUT');
+});
+
+test('#5313 V-belt (trapezoidal multi-groove), timing belt, and roller chain bands have zero 3D volume interference with their pulleys and sprockets', () => {
+  const overlapVol = (a, b) => {
+    try {
+      const hit = booleanAnalytic(a, b, 'intersection');
+      return hit.bodies.length ? vol(hit) : 0;
+    } catch (e) {
+      if (e instanceof Error && /empty|no solid|nothing/i.test(e.message)) return 0;
+      throw e;
+    }
+  };
+
+  // 1. 2-groove V-pulley (Ø80) + 2-groove trapezoidal V-belt (C = 100 mm)
+  const vSnap = evaluateCadPart(D([
+    { id: 'vp1', kind: 'pulley', row: VBELT, diameter: 80, grooves: 2, bore: 12, center: [0, 0] },
+    { id: 'vp2', kind: 'pulley', row: VBELT, diameter: 80, grooves: 2, bore: 12, center: [100, 0] },
+    { id: 'vb', kind: 'belt', row: VBELT, pitchRadii: [40, 40], centerDistance: 100, grooves: 2, from: VBELT.edge },
+  ]));
+  const vb = outputOf(vSnap, 'vb');
+  assert.equal(checkBrep(vb.brep, { strict: true }).valid, true, '2-groove V-belt must be strict valid');
+  assert.equal(vb.brep.bodies.length, 2, '2-groove V-belt must generate 2 groove strands');
+  assert.equal(vb.belt.grooves, 2);
+  assert.ok(overlapVol(outputOf(vSnap, 'vp1').brep, vb.brep) < 1e-4, 'V-belt must not interfere with pulley 1');
+  assert.ok(overlapVol(outputOf(vSnap, 'vp2').brep, vb.brep) < 1e-4, 'V-belt must not interfere with pulley 2');
+
+  // 2. Timing pulleys (z=20) + timing belt
+  const tR = timingPitchDiameter(TIMING.pitch, 20) / 2;
+  const tSnap = evaluateCadPart(D([
+    { id: 'tp1', kind: 'pulley', row: TIMING, teeth: 20, width: 10, bore: 8, center: [0, 0] },
+    { id: 'tp2', kind: 'pulley', row: TIMING, teeth: 20, width: 10, bore: 8, center: [100, 0] },
+    { id: 'tb', kind: 'belt', row: TIMING, pitchRadii: [tR, tR], centerDistance: 100, width: 10 },
+  ]));
+  const tb = outputOf(tSnap, 'tb');
+  assert.equal(checkBrep(tb.brep, { strict: true }).valid, true, 'timing belt must be strict valid');
+  assert.ok(overlapVol(outputOf(tSnap, 'tp1').brep, tb.brep) < 1e-4, 'timing belt must not interfere with timing pulley 1');
+  assert.ok(overlapVol(outputOf(tSnap, 'tp2').brep, tb.brep) < 1e-4, 'timing belt must not interfere with timing pulley 2');
+
+  // 3. Chain sprockets (z=17, tip=76.322 and z=25, tip=108) + roller chain envelope
+  const sR1 = sprocketPitchDiameter(CHAIN.pitch, 17) / 2;
+  const sR2 = sprocketPitchDiameter(CHAIN.pitch, 25) / 2;
+  const cSnap = evaluateCadPart(D([
+    { id: 'sp1', kind: 'sprocket', row: CHAIN, teeth: 17, tip: 76.322, width: 7, center: [0, 0] },
+    { id: 'sp2', kind: 'sprocket', row: CHAIN, teeth: 25, tip: 108, width: 7, center: [150, 0] },
+    { id: 'cb', kind: 'belt', row: CHAIN, pitchRadii: [sR1, sR2], tipRadii: [76.322 / 2, 108 / 2], centerDistance: 150 },
+  ]));
+  const cb = outputOf(cSnap, 'cb');
+  assert.equal(checkBrep(cb.brep, { strict: true }).valid, true, 'chain band must be strict valid');
+  assert.ok(overlapVol(outputOf(cSnap, 'sp1').brep, cb.brep) < 1e-4, 'chain band must not interfere with sprocket 1');
+  assert.ok(overlapVol(outputOf(cSnap, 'sp2').brep, cb.brep) < 1e-4, 'chain band must not interfere with sprocket 2');
 });

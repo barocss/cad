@@ -120,7 +120,17 @@ function sheetNotes(s: NonNullable<CadPartSnapshot['outputs'][number]['sheet']>)
     { text: `Sheet metal: ${mm(s.thickness)} thick, bends of inner radius ${mm(s.bendRadius)}, ${t ? `K from bend table ${t.id} (${t.rows.length} rows)` : `K-factor ${s.kFactor}`}` },
     ...(s.kFactor === 0.5 ? [{ text: 'K 0.5 is an estimate (the sheet\u2019s middle, no material data): real air bends lie lower, so the flat is long. Use your shop\u2019s value.', warning: true }] : []),
     ...s.bends.map(b => ({ text: `${bendLabel(b.name, short)}: ${+b.angle.toFixed(3)}°, allowance ${mm(b.allowance)}, setback ${mm(b.setback)}, deduction ${mm(b.deduction)}${b.cornerOverlap ? `, ${b.cornerOverlap} corner${b.cornerGap !== undefined ? ` (${mm(b.cornerGap)} gap)` : ''}` : ''}${b.table ? `; K ${+b.kFactor.toFixed(4)} from ${b.table.how === 'exact' ? 'row' : 'rows'} ${b.table.rows.join(', ')}${b.table.how === 'interpolated' ? ' (interpolated)' : ''}${b.table.estimate ? ', an estimate among them' : ''}` : ''}`, ...(b.table?.estimate ? { warning: true } : {}) })),
-    ...(s.forms ?? []).map(fm => ({ text: `Form ${fm.id}: ${fm.endCondition} bead ${mm(fm.width)} × ${mm(fm.depth)} (${fm.direction})` })),
+    ...(s.forms ?? []).map(fm => {
+      if (fm.kind === 'extruded-hole') {
+        const pilot = fm.pilotHoleDiameter !== undefined ? `, pilot Ø${+fm.pilotHoleDiameter.toFixed(3)} mm` : '';
+        return { text: `Form ${fm.id}: burring / extruded hole Ø${+fm.width.toFixed(3)} × ${mm(fm.depth)}${pilot} (${fm.direction})` };
+      }
+      if (fm.kind === 'gusset') {
+        return { text: `Form ${fm.id}: bend gusset ${mm(fm.width)} × ${mm(fm.depth)}` };
+      }
+      const kindLabel = fm.kind === 'bead' ? `${fm.endCondition} bead` : fm.kind.replace(/-/g, ' ');
+      return { text: `Form ${fm.id}: ${kindLabel} ${mm(fm.width)} × ${mm(fm.depth)} (${fm.direction})` };
+    }),
     ...(s.perforations ?? []).map(pf => ({ text: `Perforation ${pf.id}: ${pf.holeCount} ${pf.pattern} holes (${mm(pf.holeSize)} @ ${mm(pf.pitch)} pitch, ${mm(pf.margin)} margin)` })),
   ];
 }
