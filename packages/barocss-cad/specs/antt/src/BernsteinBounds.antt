@@ -2,7 +2,7 @@
 -- (`packages/barocss-cad/src/brep/bernstein-vector-bound.ts`, `brep-bounds.ts`, `brep-hidden-bvh.ts`).
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from barocss-cad-invariants.Prelude use ◌≡◌
+from barocss-cad-invariants.Prelude use refl, ◌≡◌
 
 pub record Span : Type 0 where
   lo : ℕ
@@ -57,3 +57,31 @@ cubic_right_subdivision_enclosed s p1 p2 p3 h1 h2 h3 =
 pub projected_lower_bound_positive :
     (threshold lower proj : ℕ) → threshold < lower → lower ≤ proj → 1 ≤ proj - threshold
 projected_lower_bound_positive threshold lower proj hlt hle = omega
+
+-- ============================================================================
+-- Wave 4A & Spec Track 1: Cubic Bézier Reversal & Crescent Offset Guards (#5360, #5386)
+-- ============================================================================
+
+-- Cubic Bézier control-point quadruple (p0, p1, p2, p3).
+-- Reversing a cubic segment in `joinOpen` swaps endpoints and control handles (p0↔p3, p1↔p2).
+pub record CubicPoles : Type 0 where
+  pub p0 : ℕ
+  pub p1 : ℕ
+  pub p2 : ℕ
+  pub p3 : ℕ
+
+pub reverse_cubic_poles : CubicPoles → CubicPoles
+reverse_cubic_poles q = record { p0 = q.p3; p1 = q.p2; p2 = q.p1; p3 = q.p0 }
+
+-- Double reversal is an exact identity, preserving both endpoints and cubic handles.
+pub bezier_reverse_involutive :
+    (q : CubicPoles) → reverse_cubic_poles (reverse_cubic_poles q) ≡ q
+unfolding reverse_cubic_poles
+bezier_reverse_involutive q = refl
+
+-- Crescent inward offset refusal (`offset.ts` #5328):
+-- For a 2-arc crescent with max inscribed radius `rMax`, any oversized inward distance
+-- `d` with `rMax < d` is provably disjoint from valid non-inverting inward offset `d ≤ rMax`.
+pub crescent_inward_offset_refused :
+    (rMax d : ℕ) → rMax < d → d ≤ rMax → ⊥
+crescent_inward_offset_refused rMax d hover hvalid = omega

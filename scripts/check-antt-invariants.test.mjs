@@ -22,7 +22,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'RevolveShellAndFeatureDag',
     'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 84);
+  assert.equal(res.theoremsVerified, 94);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -31,7 +31,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 148, `expected >= 148 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 164, `expected >= 164 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -107,4 +107,9 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.dec24Waves.wave2cReplaceFaceAndWrapChecks, 3);
   assert.equal(report.dec24Waves.wave2aCircleSplitAndDedupChecks, 5);
   assert.equal(report.dec24Waves.wave1cOpenSewAndSubdGateChecks, 4);
+  assert.equal(report.waves4a5a.wave4aBezierAndCrescentChecks, 3);
+  assert.equal(report.waves4a5a.wave4bCurvedPipeAndSphereSplitChecks, 2);
+  assert.equal(report.waves4a5a.wave4cOpenSheetFilletChecks, 1);
+  assert.equal(report.waves4a5a.wave4dWatertightVCarveChecks, 1);
+  assert.equal(report.waves4a5a.wave5aDirectEditChecks, 3);
 });

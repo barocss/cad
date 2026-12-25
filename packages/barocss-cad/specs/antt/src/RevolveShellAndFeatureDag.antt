@@ -258,3 +258,72 @@ pub cylindrical_wrap_bore_non_invasion :
     → rBore < rOuter → rPadIn ≡ rOuter → 0 < h
     → (rBore < rPadIn) × (rPadIn < rOuter + h) × ((rOuter + h) - rPadIn ≡ h)
 cylindrical_wrap_bore_non_invasion rBore rOuter rPadIn h hBore hEq hPos = (omega, omega, omega)
+
+-- ============================================================================
+-- Area #7: Wave 4B Curved-Pipe Shell Annular Thickness Bound (#5348, #5371)
+-- ============================================================================
+
+-- Shelling a curved pipe of radius `rPipe` by wall thickness `t` (`0 < t < rPipe`)
+-- guarantees strictly positive inner cavity radius `rPipe - t < rPipe` with exact
+-- radial partition `(rPipe - t) + t ≡ rPipe`.
+pub curved_pipe_shell_annular_bound :
+    (rPipe t : ℕ) → 0 < t → t < rPipe
+    → (0 < rPipe - t) × (rPipe - t < rPipe) × ((rPipe - t) + t ≡ rPipe)
+curved_pipe_shell_annular_bound rPipe t hPos hLt = (omega, omega, omega)
+
+-- ============================================================================
+-- Area #8: Wave 5A Direct-Edit Wedge, Split-Line Step & Compound Hole Delete (#5378)
+-- ============================================================================
+
+-- Single-edge translate into a hinged wedge (`directMoveEdges` #5365) preserves the exact
+-- combinatorics `(V, E, C, L, F, S, G)` and Euler-Poincaré balance while keeping the moved
+-- edge strictly above the base plane (`hBase < hEdge`).
+pub move_edge_wedge_euler_preserved :
+    (t : TopoCounts) → (hBase hEdge : ℕ)
+    → EulerBalanced t → hBase < hEdge
+    → EulerBalanced t × (0 < hEdge - hBase)
+move_edge_wedge_euler_preserved t hBase hEdge hBal hAbove = (hBal, omega)
+
+-- Helper: strict monotonicity of multiplication on the right factor for positive `d`.
+mul_strict_mono_right : (d a b : ℕ) → 0 < d → a < b → d * a < d * b
+mul_strict_mono_right zero a b hPos hLt = omega
+mul_strict_mono_right (suc zero) a b hPos hLt = omega
+mul_strict_mono_right (suc (suc d')) a b hPos hLt =
+    omega (mul_strict_mono_right (suc d') a b omega hLt)
+
+-- Split-line half-face offset (`offset-face` #5373):
+-- Splitting a face of area `aTotal` into two positive halves (`aLeft + aRight ≡ aTotal`)
+-- and offsetting only `aLeft` by `d > 0` adds strictly less volume (`d * aLeft < d * aTotal`)
+-- than mutating the full upstream extrude height.
+pub split_line_half_face_step_volume :
+    (aLeft aRight aTotal d : ℕ)
+    → aLeft + aRight ≡ aTotal → 0 < aLeft → 0 < aRight → 0 < d
+    → d * aLeft < d * aTotal
+split_line_half_face_step_volume aLeft aRight aTotal d hSum hL hR hD =
+    mul_strict_mono_right d aLeft aTotal hD omega
+
+-- Compound delete-face of a through-hole inner wall (`delete-face` #5367):
+-- Removing the hole wall (`dv` vertices, `de` edges, `2*de` coedges, `fWall` faces, `lWall` loops)
+-- and dropping topological genus by 1 (`G' = G - 1`) preserves both Euler-Poincaré balance
+-- and twin coedge parity whenever `dv + 2*fWall + 2 ≡ de + lWall`.
+pub hole_delete_counts : TopoCounts → ℕ → ℕ → ℕ → ℕ → TopoCounts
+hole_delete_counts t dv de fWall lWall = record {
+  V = t.V - dv;
+  E = t.E - de;
+  C = t.C - 2 * de;
+  L = t.L - lWall;
+  F = t.F - fWall;
+  S = t.S;
+  G = t.G - 1
+}
+
+pub compound_hole_delete_genus_drop :
+    (t : TopoCounts) → (dv de fWall lWall : ℕ)
+    → dv ≤ t.V → de ≤ t.E → 2 * de ≤ t.C → fWall ≤ t.F → lWall ≤ t.L → 1 ≤ t.G
+    → dv + 2 * fWall + 2 ≡ de + lWall
+    → EulerBalanced t → t.C ≡ 2 * t.E
+    → EulerBalanced (hole_delete_counts t dv de fWall lWall)
+      × ((hole_delete_counts t dv de fWall lWall).C ≡ 2 * (hole_delete_counts t dv de fWall lWall).E)
+unfolding hole_delete_counts
+compound_hole_delete_genus_drop t dv de fWall lWall hV hE hC hF hL hG hRel hBal hTwin =
+    (omega, omega)

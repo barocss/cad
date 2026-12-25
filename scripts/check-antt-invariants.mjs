@@ -35,7 +35,13 @@ const PACKAGES_DIR = join(ROOT, 'packages');
 const PACKAGE_DIST_MAP = new Map([
   ['@barocss/cad', join(PACKAGES_DIR, 'barocss-cad/dist')],
   ['@barocss/cad-cae', join(PACKAGES_DIR, 'barocss-cad-cae/dist')],
+  ['@barocss/cad-frames', join(PACKAGES_DIR, 'barocss-cad-frames/dist')],
+  ['@barocss/cad-interop', join(PACKAGES_DIR, 'barocss-cad-interop/dist')],
+  ['@barocss/cad-model', join(PACKAGES_DIR, 'barocss-cad-model/dist')],
+  ['@barocss/cad-parts', join(PACKAGES_DIR, 'barocss-cad-parts/dist')],
   ['@barocss/cad-projection', join(PACKAGES_DIR, 'barocss-cad-projection/dist')],
+  ['@barocss/cad-sheet', join(PACKAGES_DIR, 'barocss-cad-sheet/dist')],
+  ['@barocss/cad-solver', join(PACKAGES_DIR, 'barocss-cad-solver/dist')],
   ['@barocss/physics', join(PACKAGES_DIR, 'barocss-physics/dist')],
   ['@barocss/plugin-vcarve-text', join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist')],
 ]);
@@ -81,6 +87,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'cubic_left_subdivision_enclosed',
     'cubic_right_subdivision_enclosed',
     'projected_lower_bound_positive',
+    'bezier_reverse_involutive',
+    'crescent_inward_offset_refused',
   ]),
   BooleanAndDepth: Object.freeze([
     'shell_crossing_involutive',
@@ -93,6 +101,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'replace_face_sheet_non_collapse',
     'circle_split_area_partition_conservation',
     'collinear_dedup_idempotent',
+    'sphere_isocline_quadrant_split',
+    'vcarve_watertight_zero_open_edges',
   ]),
   BooleanStitchAndCurvature: Object.freeze([
     'stitch_manifold_pairing',
@@ -139,6 +149,10 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'blend_chain_delete_heal_euler_poincare',
     'shell_open_single_shell_monotone_volume',
     'cylindrical_wrap_bore_non_invasion',
+    'curved_pipe_shell_annular_bound',
+    'move_edge_wedge_euler_preserved',
+    'split_line_half_face_step_volume',
+    'compound_hole_delete_genus_drop',
   ]),
   SubdCrdtAndHlrCache: Object.freeze([
     'subd_quad_step_preserves_euler_balanced',
@@ -158,6 +172,8 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'sew_open_shell_connected_admission',
     'sew_open_shell_disconnected_refused',
     'subd_self_intersection_witness_sound',
+    'open_sheet_fillet_adds_blend_face',
+    'two_vertex_curved_loop_closed_valid',
   ]),
   KinematicsAndContact: Object.freeze([
     'unilateral_contact_nonnegative',
@@ -384,10 +400,18 @@ export async function runAnttConformanceSuite(options = {}) {
   const projDistIndex = join(PACKAGES_DIR, 'barocss-cad-projection/dist/index.js');
   const physicsDistIndex = join(PACKAGES_DIR, 'barocss-physics/dist/index.js');
   const cadCaeDistIndex = join(PACKAGES_DIR, 'barocss-cad-cae/dist/index.js');
+  const cadModelOffsetDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/sketch/offset.js');
+  const cadModelTrimDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/sketch/trim.js');
+  const cadModelDocGraphDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/doc/graph.js');
+  const cadModelEvalDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/engine/evaluate.js');
+  const cadModelPartDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/engine/part.js');
+  const cadModelInvDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/engine/inverseEditResolver.js');
+  const cadModelCmdDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/app/commands.js');
+  const vcarveDistIndex = join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist/index.js');
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex)) {
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex)) {
     violations.push(
-      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, or packages/barocss-cad-cae/dist. Run `pnpm build:library` first.',
+      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-model/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, packages/barocss-cad-cae/dist, or packages/barocss-plugin-vcarve-text/dist. Run `pnpm build:library` first.',
     );
     return {
       ok: false,
@@ -400,6 +424,7 @@ export async function runAnttConformanceSuite(options = {}) {
       subdCrdtAndHlr: null,
       kinematicsAndContact: null,
       dec24Waves: null,
+      waves4a5a: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -411,13 +436,17 @@ export async function runAnttConformanceSuite(options = {}) {
     SubdError,
     booleanAnalytic,
     brepMassProperties,
+    brepSurfaceArea,
     checkBrep,
     convertSubdToMinimalNurbsBrep,
     deleteFacesAndHeal,
+    directMoveEdges,
     evaluateCadPart,
     extrudeProfileWithHoles,
     extrudeSurfaceSheet,
     faceGeometry,
+    facetBrepsFromTriangles,
+    finishBrepEdges,
     generalShell,
     kernelDiagnosticOf,
     lineCurve,
@@ -428,13 +457,23 @@ export async function runAnttConformanceSuite(options = {}) {
     revolveProfile,
     sewBreps,
     sewSolid,
+    splitFaceAlongIsocline,
     splitSolidWithCurve,
     subdToNurbsBridge,
     subdivideCatmullClarkWithCreases,
     transformBrep,
+    unstitchSurfaceSheet,
   } = await import(
     pathToFileURL(cadDistIndex).href
   );
+  const { offsetShape } = await import(pathToFileURL(cadModelOffsetDist).href);
+  const { joinOpen } = await import(pathToFileURL(cadModelTrimDist).href);
+  const { rectanglePart, withNode } = await import(pathToFileURL(cadModelDocGraphDist).href);
+  const { evaluateDoc } = await import(pathToFileURL(cadModelEvalDist).href);
+  const { partSnapshot } = await import(pathToFileURL(cadModelPartDist).href);
+  const { resolveDirectEditInverse } = await import(pathToFileURL(cadModelInvDist).href);
+  const { commandById } = await import(pathToFileURL(cadModelCmdDist).href);
+  const { buildMedialAxisVCarve } = await import(pathToFileURL(vcarveDistIndex).href);
   const { createBoxBrep, createCylinderBrep, part } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
@@ -1836,6 +1875,385 @@ export async function runAnttConformanceSuite(options = {}) {
     );
   }
 
+  // 9. Differential Conformance: Post-v0.5.98 Waves 4A–5A & Spec Track 1 (#5360, #5371, #5374, #5378, #5376, #5386)
+  let wave4aBezierAndCrescentChecks = 0;
+  let wave4bCurvedPipeAndSphereSplitChecks = 0;
+  let wave4cOpenSheetFilletChecks = 0;
+  let wave4dWatertightVCarveChecks = 0;
+  let wave5aDirectEditChecks = 0;
+
+  // 9a. Wave 4A & Spec Track 1 (#5360, #5386): joinOpen cubic Bézier reversal + 2-vertex curved lens/crescent offset
+  try {
+    const segA = {
+      kind: 'polygon',
+      closed: false,
+      points: [[0, 0], [10, 0]],
+      bulges: [0],
+      beziers: [{ cp1: [3, 4], cp2: [7, 4] }],
+    };
+    const segB = {
+      kind: 'polygon',
+      closed: false,
+      points: [[20, 0], [10, 0]],
+      bulges: [0],
+      beziers: [{ cp1: [17, -4], cp2: [13, -4] }],
+    };
+    const joined = joinOpen([segA, segB]);
+    if (
+      joined.length !== 1
+      || joined[0].kind !== 'polygon'
+      || !joined[0].beziers?.[0]
+      || !joined[0].beziers?.[1]
+      || Math.hypot(joined[0].beziers[1].cp1[0] - 13, joined[0].beziers[1].cp1[1] - -4) > 1e-6
+      || Math.hypot(joined[0].beziers[1].cp2[0] - 17, joined[0].beziers[1].cp2[1] - -4) > 1e-6
+    ) {
+      violations.push('[BernsteinBounds.bezier_reverse_involutive] joinOpen did not preserve/swap reversed cubic Bézier handles');
+    } else {
+      wave4aBezierAndCrescentChecks++;
+    }
+
+    const lens2v = {
+      kind: 'polygon',
+      closed: true,
+      points: [[-10, 0], [10, 0]],
+      bulges: [0, 0],
+      beziers: [
+        { cp1: [-4, 12], cp2: [4, 12] },
+        { cp1: [4, -12], cp2: [-4, -12] },
+      ],
+    };
+    const lensOut = offsetShape(lens2v, 2);
+    const lensIn = offsetShape(lens2v, -1);
+    const lensOverIn = offsetShape(lens2v, -15);
+    if (
+      !('shape' in lensOut)
+      || lensOut.shape.kind !== 'polygon'
+      || !lensOut.shape.closed
+      || !lensOut.shape.beziers?.some(Boolean)
+      || !('shape' in lensIn)
+      || !('error' in lensOverIn)
+    ) {
+      violations.push('[SubdCrdtAndHlrCache.two_vertex_curved_loop_closed_valid] 2-vertex cubic Bézier lens offset parity failed');
+    } else {
+      wave4aBezierAndCrescentChecks++;
+    }
+
+    const crescent = {
+      kind: 'polygon',
+      closed: true,
+      points: [[-4.4, 0], [4.4, 0]],
+      bulges: [-2.06 / 4.4, 1.00 / 4.4],
+    };
+    const cresOut = offsetShape(crescent, 2);
+    const cresInOk = offsetShape(crescent, -0.3);
+    const cresInRefused = offsetShape(crescent, -1.0);
+    const cresOutMaxX = 'shape' in cresOut ? Math.max(...cresOut.shape.points.map(p => p[0])) : Infinity;
+    const cresOutMinX = 'shape' in cresOut ? Math.min(...cresOut.shape.points.map(p => p[0])) : -Infinity;
+    if (
+      !('shape' in cresOut)
+      || cresOut.shape.points.length > 6
+      || (cresOutMaxX - cresOutMinX) > 12.85
+      || !('shape' in cresInOk)
+      || !('error' in cresInRefused)
+    ) {
+      violations.push('[BernsteinBounds.crescent_inward_offset_refused] 2-arc crescent offset guard failed');
+    } else {
+      wave4aBezierAndCrescentChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BernsteinBounds.bezier_reverse_involutive] Wave 4A check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 9b. Wave 4B (#5371): curved-pipe shell annular bound + sphere isocline quadrant split
+  try {
+    const chord = Math.hypot(36.8, 47.2);
+    const R = 35.1;
+    const h = Math.sqrt(R * R - (chord / 2) ** 2);
+    const cx = 18.4 + (47.2 / chord) * h;
+    const cz = 25.2 - (36.8 / chord) * h;
+    const a0 = Math.atan2(1.6 - cz, 0 - cx);
+    const a1 = Math.atan2(48.8 - cz, 36.8 - cx);
+    let sweepAngle = a1 - a0;
+    if (sweepAngle > Math.PI) sweepAngle -= 2 * Math.PI;
+    if (sweepAngle < -Math.PI) sweepAngle += 2 * Math.PI;
+    const half = sweepAngle / 2;
+    const wm = Math.cos(half);
+    const am = a0 + half;
+    const path = {
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [[0, 0, 1.6], [cx + (R / wm) * Math.cos(am), 0, cz + (R / wm) * Math.sin(am)], [36.8, 0, 48.8]],
+      weights: [1, wm, 1],
+    };
+    const pipeBase = [
+      { id: 'sec', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'pipe', kind: 'sweep-curve', sketch: 'sec', path },
+    ];
+    const openPipeOut = outputOf(
+      evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [...pipeBase, { id: 'sh', kind: 'shell', target: 'pipe', thickness: 1.5, open: ['pipe.start', 'pipe.end'] }],
+      }),
+      'sh',
+    );
+    const arcLen = R * Math.abs(sweepAngle);
+    const expPipeVol = Math.PI * (36 - 4.5 * 4.5) * arcLen;
+    const actualPipeVol = massPropertiesOf(openPipeOut, 1).volume;
+    let overThickRefused = false;
+    try {
+      evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [...pipeBase, { id: 'sh_bad', kind: 'shell', target: 'pipe', thickness: 6.0, open: [] }],
+      });
+    } catch {
+      overThickRefused = true;
+    }
+    if (
+      !checkBrep(openPipeOut.brep, { strict: true }).valid
+      || openPipeOut.brep.shells.length !== 1
+      || Math.abs(actualPipeVol - expPipeVol) / expPipeVol > 1e-4
+      || !overThickRefused
+    ) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.curved_pipe_shell_annular_bound] curved pipe shell failed (vol=${actualPipeVol} vs ${expPipeVol}, overThickRefused=${overThickRefused})`,
+      );
+    } else {
+      wave4bCurvedPipeAndSphereSplitChecks++;
+    }
+
+    const rSph = 15;
+    const rawSph = revolveProfile({
+      id: 'antt_sp',
+      profile: [
+        { kind: 'arc', start: [0, 0], end: [0, 2 * rSph], center: [0, rSph], direction: 'ccw' },
+        { kind: 'line', start: [0, 2 * rSph], end: [0, 0] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    });
+    const sphere = transformBrep(rawSph, { matrix: [1, 0, 0, 0, 0, -1, 0, 1, 0], offset: [0, 0, 0] });
+    const splitSph = splitFaceAlongIsocline(sphere, 'antt_sp.side0', [0, 0, 1], { id: 'antt_parting' });
+    const expSphArea = 4 * Math.PI * rSph * rSph;
+    const expSphVol = (4 / 3) * Math.PI * rSph ** 3;
+    let seamPullRefused = false;
+    try {
+      splitFaceAlongIsocline(sphere, 'antt_sp.side0', [0, 1, 0], { id: 'antt_parting_y' });
+    } catch {
+      seamPullRefused = true;
+    }
+    if (
+      !checkBrep(splitSph.brep, { strict: true }).valid
+      || splitSph.brep.faces.length !== 4
+      || Math.abs(brepSurfaceArea(splitSph.brep) - expSphArea) / expSphArea > 1e-5
+      || Math.abs(brepMassProperties(splitSph.brep, 1).volume - expSphVol) / expSphVol > 1e-5
+      || !seamPullRefused
+    ) {
+      violations.push(
+        `[BooleanAndDepth.sphere_isocline_quadrant_split] sphere isocline split failed (faces=${splitSph.brep.faces.length}, seamPullRefused=${seamPullRefused})`,
+      );
+    } else {
+      wave4bCurvedPipeAndSphereSplitChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[RevolveShellAndFeatureDag.curved_pipe_shell_annular_bound] Wave 4B check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 9c. Wave 4C (#5374): open-sheet interior shared-edge fillet adds 1 blend face & refuses free boundary edge
+  try {
+    const box20 = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+        { id: 'b', kind: 'extrude', sketch: 'sk', height: 20 },
+      ],
+    }).outputs[0].brep;
+    const topF = box20.faces.find(f => f.name?.endsWith('top'));
+    const shell5 = unstitchSurfaceSheet({ brep: box20, faces: [topF.name] }).breps.find(b => b.faces.length === 5);
+    const vertEdge = shell5.edges.find(e => {
+      const p0 = shell5.vertices.find(v => v.id === e.vertices[0]).point;
+      const p1 = shell5.vertices.find(v => v.id === e.vertices[1]).point;
+      return Math.abs(p0[0] - p1[0]) < 1e-6 && Math.abs(p0[1] - p1[1]) < 1e-6 && Math.abs(Math.abs(p0[2] - p1[2]) - 20) < 1e-3;
+    });
+    const freeEdge = shell5.edges.find(e => {
+      const p0 = shell5.vertices.find(v => v.id === e.vertices[0]).point;
+      const p1 = shell5.vertices.find(v => v.id === e.vertices[1]).point;
+      return Math.abs(p0[2] - 20) < 1e-3 && Math.abs(p1[2] - 20) < 1e-3;
+    });
+    const fOpen = finishBrepEdges(shell5, [vertEdge.name], 3, 'fillet', 'antt_open_fillet');
+    const expOpenArea = 2000 - 120 + (Math.PI / 2) * 3 * 20 - (9 - (Math.PI * 9) / 4);
+    let freeEdgeRefused = false;
+    try {
+      finishBrepEdges(shell5, [freeEdge.name], 3, 'fillet', 'antt_open_free');
+    } catch {
+      freeEdgeRefused = true;
+    }
+    if (
+      !checkBrep(fOpen, { strict: true }).valid
+      || fOpen.bodies[0]?.kind !== 'sheet'
+      || fOpen.faces.length !== 6
+      || Math.abs(brepSurfaceArea(fOpen) - expOpenArea) > 1e-2
+      || !freeEdgeRefused
+    ) {
+      violations.push(
+        `[SubdCrdtAndHlrCache.open_sheet_fillet_adds_blend_face] open sheet fillet failed (faces=${fOpen.faces.length}, freeEdgeRefused=${freeEdgeRefused})`,
+      );
+    } else {
+      wave4cOpenSheetFilletChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[SubdCrdtAndHlrCache.open_sheet_fillet_adds_blend_face] Wave 4C check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 9d. Wave 4D (#5376): watertight V-carve trough mesh has 0 open edges & strict-valid closed B-Rep
+  try {
+    const vc = buildMedialAxisVCarve({
+      id: 'antt_vcarve_wt',
+      contours: [
+        [[-8, -5], [8, -5], [8, 5], [-8, 5]],
+        [[-3, -2], [-3, 2], [3, 2], [3, -2]],
+      ],
+      vBitAngleDeg: 90,
+      maxDepthMM: 2.5,
+      targetSurface: { kind: 'planar', zOffsetMM: 10 },
+    });
+    const { positions, indices } = vc.troughMesh;
+    const directed = new Map();
+    for (let i = 0; i < indices.length; i += 3) {
+      const tri = [indices[i], indices[i + 1], indices[i + 2]];
+      for (let e = 0; e < 3; e++) {
+        const k = `${tri[e]}->${tri[(e + 1) % 3]}`;
+        directed.set(k, (directed.get(k) ?? 0) + 1);
+      }
+    }
+    let vcOpenEdges = 0;
+    let vcNonManifold = 0;
+    for (const [key, cnt] of directed) {
+      if (cnt !== 1) vcNonManifold++;
+      const [a, b] = key.split('->');
+      if (directed.get(`${b}->${a}`) !== 1) vcOpenEdges++;
+    }
+    const pieces = facetBrepsFromTriangles(positions, indices, { id: 'antt_vc_piece' });
+    const allStrict = pieces.length >= 1 && pieces.every(p => checkBrep(p, { strict: true }).valid && brepMassProperties(p, 1).volume > 0);
+    if (vcOpenEdges !== 0 || vcNonManifold !== 0 || !allStrict) {
+      violations.push(
+        `[BooleanAndDepth.vcarve_watertight_zero_open_edges] V-carve watertight check failed (open=${vcOpenEdges}, nonManifold=${vcNonManifold}, allStrict=${allStrict})`,
+      );
+    } else {
+      wave4dWatertightVCarveChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BooleanAndDepth.vcarve_watertight_zero_open_edges] Wave 4D check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 9e. Wave 5A (#5378): wedge move-edge Euler preservation, split-line half-face step, compound hole delete genus drop
+  try {
+    const box40 = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+        { id: 'b', kind: 'extrude', sketch: 'sk', height: 20 },
+      ],
+    }).outputs[0].brep;
+    const topFrontEdge = box40.edges.find(e => {
+      const a = box40.vertices.find(v => v.id === e.vertices[0]).point;
+      const b = box40.vertices.find(v => v.id === e.vertices[1]).point;
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      return Math.hypot(mid[0] - 20, mid[1] - 0, mid[2] - 20) < 1e-3;
+    });
+    const wedge = directMoveEdges(box40, {
+      edges: [topFrontEdge.name],
+      mode: 'translate',
+      offset: [0, -3.54, 5],
+    }, 'antt_wedge_5365');
+    verifyClosedManifold('wave5a_wedge', 'RevolveShellAndFeatureDag.move_edge_wedge_euler_preserved', wedge.brep, 0);
+    if (!wedge.check.valid || Math.abs(wedge.volumeAfterMM3 - 28416) > 1e-3) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.move_edge_wedge_euler_preserved] wedge move-edge volume=${wedge.volumeAfterMM3} vs 28416`,
+      );
+    } else {
+      wave5aDirectEditChecks++;
+    }
+
+    const boxDoc = rectanglePart(40, 30, 20);
+    const splitDoc = withNode(boxDoc, {
+      kind: 'split-line',
+      parent: { node: 1, side: 'solid' },
+      faces: ['n1.top'],
+      mode: 'intersection',
+      planeAxis: 'x',
+      planeOffset: 20,
+    });
+    const splitEv = evaluateDoc(splitDoc, 1);
+    const topHalves = splitEv.bodies[0].mesh.faces.filter(f => f.kind === 'plane' && f.normal[2] > 0.9);
+    const leftHalf = topHalves.find(f => f.centroid[0] < 20);
+    const inv = resolveDirectEditInverse(splitDoc, { face: leftHalf.name, body: { node: 2, side: 'solid' } }, 5);
+    const offsetCmd = commandById('offset-face');
+    const stepDoc = offsetCmd.build({
+      doc: splitDoc,
+      bodies: splitEv.bodies,
+      selection: { bodies: [], edges: [], faces: [{ body: 0, face: leftHalf.index }] },
+    }, { d: 5 });
+    const stepEv = evaluateDoc(stepDoc, 1);
+    if (
+      topHalves.length !== 2
+      || inv.tier === 'EXACT_PARAMETRIC_INVERSE'
+      || !stepEv.ok
+      || Math.abs(stepEv.bodies[0].volume - 27000) > 1e-2
+      || !checkBrep(partSnapshot(stepDoc).outputs[0].brep, { strict: true }).valid
+    ) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.split_line_half_face_step_volume] split-line half-face step failed (vol=${stepEv.bodies?.[0]?.volume}, tier=${inv.tier})`,
+      );
+    } else {
+      wave5aDirectEditChecks++;
+    }
+
+    let compDoc = withNode(boxDoc, { kind: 'chamfer', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], distance: 4 });
+    compDoc = withNode(compDoc, { kind: 'hole', parent: { node: 2, side: 'solid' }, center: [20, 15], radius: 4, face: 'n1.top' });
+    const compEv = evaluateDoc(compDoc, 1);
+    const holeFaceIdx = compEv.bodies[0].mesh.faces.findIndex(f => f.kind === 'curved' && (f.name.startsWith('n3.') || f.nativeFaces?.some(m => m.name.startsWith('n3.'))));
+    const deleteCmd = commandById('delete-face');
+    const healedDoc = deleteCmd.build({
+      doc: compDoc,
+      bodies: compEv.bodies,
+      selection: { bodies: [], edges: [], faces: [{ body: 0, face: holeFaceIdx }] },
+    }, {});
+    const healedEv = evaluateDoc(healedDoc, 1);
+    const healedBrep = partSnapshot(healedDoc).outputs[0].brep;
+    verifyClosedManifold('wave5a_compound_hole_delete', 'RevolveShellAndFeatureDag.compound_hole_delete_genus_drop', healedBrep, 0);
+    if (!healedEv.ok || Math.abs(healedEv.bodies[0].volume - 23680) > 1e-2 || !checkBrep(healedBrep, { strict: true }).valid) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.compound_hole_delete_genus_drop] compound hole delete failed (vol=${healedEv.bodies?.[0]?.volume} vs 23680)`,
+      );
+    } else {
+      wave5aDirectEditChecks++;
+    }
+  } catch (err) {
+    violations.push(
+      `[RevolveShellAndFeatureDag.move_edge_wedge_euler_preserved] Wave 5A check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -1892,6 +2310,13 @@ export async function runAnttConformanceSuite(options = {}) {
       wave2aCircleSplitAndDedupChecks,
       wave1cOpenSewAndSubdGateChecks,
     },
+    waves4a5a: {
+      wave4aBezierAndCrescentChecks,
+      wave4bCurvedPipeAndSphereSplitChecks,
+      wave4cOpenSheetFilletChecks,
+      wave4dWatertightVCarveChecks,
+      wave5aDirectEditChecks,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -1933,6 +2358,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.dec24Waves
         ? `  Dec24Waves: w2bSeamLens=${report.dec24Waves.wave2bMirroredSeamAndLensChecks} w1dHealShell=${report.dec24Waves.wave1dBlendHealAndConeShellChecks} w2cRfWrap=${report.dec24Waves.wave2cReplaceFaceAndWrapChecks} w2aCircleDedup=${report.dec24Waves.wave2aCircleSplitAndDedupChecks} w1cSewSubd=${report.dec24Waves.wave1cOpenSewAndSubdGateChecks}\n`
+        : '')
+      + (report.waves4a5a
+        ? `  Waves4A5A:  w4aBezCres=${report.waves4a5a.wave4aBezierAndCrescentChecks} w4bPipeSph=${report.waves4a5a.wave4bCurvedPipeAndSphereSplitChecks} w4cOpenFil=${report.waves4a5a.wave4cOpenSheetFilletChecks} w4dVCarve=${report.waves4a5a.wave4dWatertightVCarveChecks} w5aDirect=${report.waves4a5a.wave5aDirectEditChecks}\n`
         : ''),
     );
     if (!report.ok) {

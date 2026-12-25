@@ -180,3 +180,37 @@ pub subd_self_intersection_witness_sound :
 unfolding subd_self_int_flagged
 subd_self_intersection_witness_sound zero h = grind
 subd_self_intersection_witness_sound (suc _) _ = refl
+
+-- ============================================================================
+-- Area #5: Wave 4C Open-Sheet Interior Fillet & 2-Vertex Curved Loop Parity (#5374, #5360, #5386)
+-- ============================================================================
+
+-- Open-sheet fillet admission (`open-sheet-fillet.ts` #5330):
+-- Only shared interior edges (`edgeUse = 2`) may be filleted on an open multi-patch sheet,
+-- adding 1 blend face (`F -> F + 1`), while free boundary edges (`edgeUse = 1`) are refused.
+pub admit_open_sheet_fillet : ℕ → Bool
+admit_open_sheet_fillet (suc (suc zero)) = true
+admit_open_sheet_fillet _ = false
+
+pub open_sheet_fillet_adds_blend_face :
+    (f edgeUse : ℕ) → edgeUse ≡ 2
+    → (admit_open_sheet_fillet edgeUse ≡ true) × (f < f + 1) × (admit_open_sheet_fillet 1 ≡ false)
+unfolding admit_open_sheet_fillet
+open_sheet_fillet_adds_blend_face f (suc (suc zero)) _ = (refl, omega, refl)
+open_sheet_fillet_adds_blend_face f zero h = grind
+open_sheet_fillet_adds_blend_face f (suc zero) h = grind
+open_sheet_fillet_adds_blend_face f (suc (suc (suc _))) h = grind
+
+-- 2-vertex curved loop admission (`offset.ts` / `loops.ts` #5342, #5386):
+-- A 2-vertex loop with at least one curved segment (bulge or cubic Bézier) is a valid closed
+-- profile, whereas a 2-vertex straight-only loop is rejected.
+pub admit_closed_loop : ℕ → Bool → Bool
+admit_closed_loop zero _ = false
+admit_closed_loop (suc zero) _ = false
+admit_closed_loop (suc (suc zero)) hasCurve = hasCurve
+admit_closed_loop (suc (suc (suc _))) _ = true
+
+pub two_vertex_curved_loop_closed_valid :
+    (admit_closed_loop 2 true ≡ true) × (admit_closed_loop 2 false ≡ false)
+unfolding admit_closed_loop
+two_vertex_curved_loop_closed_valid = (refl, refl)
