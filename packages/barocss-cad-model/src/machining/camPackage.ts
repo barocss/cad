@@ -38,14 +38,36 @@ export interface SetupProgram {
   notes?: string[];
 }
 export type StockSolid = { kind: 'box'; min: Vec3; max: Vec3 } | { kind: 'cylinder'; start: Vec3; axis: Vec3; length: number; diameter: number };
+export interface CamToolRefusal {
+  readonly feature: string;
+  readonly setup: string;
+  readonly code: 'CAM_TOOL_TOO_LARGE';
+  readonly holeDiameter: number;
+  readonly toolDiameter: number;
+  readonly holeDiameterMM: number;
+  readonly toolDiameterMM: number;
+  readonly message: string;
+}
+export interface CamPackageOptions {
+  readonly toolDiameter?: number;
+  readonly tool?: Partial<Omit<ToolShape, 'basis'>>;
+  /** Optional dedicated drill tool diameter (mm) for hole operations (#5456). */
+  readonly drillToolDiameter?: number;
+  /** Optional dedicated drill tool shape for hole operations (#5456). */
+  readonly drillTool?: Partial<Omit<ToolShape, 'basis'>>;
+  /** Optional per-feature tool diameter (mm) or partial tool shape overrides, keyed by feature id (#5456). */
+  readonly operationTools?: Readonly<Record<string, number | Partial<Omit<ToolShape, 'basis'>>>>;
+}
 export interface CamPackage {
   banner: string; notForProduction: true; version: typeof CAM_PACKAGE_VERSION;
-  tool: ToolShape; stepover: number; stepdown: number; basis: string;
+  tool: ToolShape;
+  drillTool?: ToolShape;
+  stepover: number; stepdown: number; basis: string;
   stock: StockSolid | { refused: { code: string; message: string } };
   setups: SetupProgram[];
   skipped: readonly { feature: string; why: string }[];
   /** Operations refused by name (O166): a hole narrower than the tool is not drilled — a plunge would overcut it. */
-  refusals?: { feature: string; setup: string; code: 'CAM_TOOL_TOO_LARGE'; message: string }[];
+  refusals?: CamToolRefusal[];
 }
 
 const SAFE_ABOVE_MM = 5, RAMP_DEG = 3;
@@ -56,34 +78,85 @@ function axesOf(n: readonly number[]): [Vec3, Vec3, Vec3] {
   return [x, y, [n[0], n[1], n[2]]];
 }
 
+function validateAndBuildToolShape(
+  diameter: number,
+  diameterBasis: 'given' | 'estimate',
+  spec: Partial<Omit<ToolShape, 'basis'>> | undefined,
+  label: string,
+): ToolShape {
+  const kind = spec?.kind ?? 'flat';
+  if (kind !== 'flat' && kind !== 'ball' && kind !== 'bull') {
+    throw new RangeError(`[CAM_INVALID_TOOL] ${label}.kind must be 'flat', 'ball', or 'bull' (got ${String(kind)})`);
+  }
+  if (spec?.cornerRadius !== undefined) {
+    const cr = spec.cornerRadius;
+    if (!Number.isFinite(cr) || cr < 0 || cr > diameter / 2) {
+      throw new RangeError(`[CAM_INVALID_TOOL] ${label}.cornerRadius (${String(cr)}) must be finite and within [0, ${diameter / 2}]`);
+    }
+  }
+  if (spec?.fluteLength !== undefined && (!Number.isFinite(spec.fluteLength) || !(spec.fluteLength > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] ${label}.fluteLength must be a finite positive number (got ${String(spec.fluteLength)})`);
+  }
+  if (spec?.shankDiameter !== undefined && (!Number.isFinite(spec.shankDiameter) || !(spec.shankDiameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] ${label}.shankDiameter must be a finite positive number (got ${String(spec.shankDiameter)})`);
+  }
+  return {
+    kind,
+    diameter,
+    cornerRadius: kind === 'ball' ? diameter / 2 : kind === 'bull' ? spec?.cornerRadius ?? diameter / 4 : 0,
+    fluteLength: spec?.fluteLength ?? 3 * diameter,
+    shankDiameter: spec?.shankDiameter ?? diameter,
+    basis: { diameter: diameterBasis, shape: spec ? 'given' : 'estimate' },
+  };
+}
+
 /** The package: the tool's whole shape (`tool` given, else a flat end mill of CNC8's diameter, its flute 3 D and shank D, estimates). */
-export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { toolDiameter?: number; tool?: Partial<Omit<ToolShape, 'basis'>> } = {}): CamPackage {
+export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: CamPackageOptions = {}): CamPackage {
   if (o.tool?.diameter !== undefined && (!Number.isFinite(o.tool.diameter) || !(o.tool.diameter > 0))) {
     throw new RangeError(`[CAM_INVALID_TOOL] tool.diameter must be a finite positive number (got ${String(o.tool.diameter)})`);
   }
   if (o.toolDiameter !== undefined && (!Number.isFinite(o.toolDiameter) || !(o.toolDiameter > 0))) {
     throw new RangeError(`[CAM_INVALID_TOOL] toolDiameter must be a finite positive number (got ${String(o.toolDiameter)})`);
   }
-  const rawDiameter = o.tool?.diameter !== undefined ? o.tool.diameter : o.toolDiameter;
-  const bodies = madeBodies(doc.nodes, all); // (O160: the stock, the safe height and the cuts are the made part's.)
-  const p = camPreview(doc, bodies, rawDiameter !== undefined ? { toolDiameter: rawDiameter } : {});
-  const D = p.tool.diameter, kind = o.tool?.kind ?? 'flat';
-  if (kind !== 'flat' && kind !== 'ball' && kind !== 'bull') {
-    throw new RangeError(`[CAM_INVALID_TOOL] tool.kind must be 'flat', 'ball', or 'bull' (got ${String(kind)})`);
+  if (o.drillTool?.diameter !== undefined && (!Number.isFinite(o.drillTool.diameter) || !(o.drillTool.diameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] drillTool.diameter must be a finite positive number (got ${String(o.drillTool.diameter)})`);
   }
-  if (o.tool?.cornerRadius !== undefined) {
-    const cr = o.tool.cornerRadius;
-    if (!Number.isFinite(cr) || cr < 0 || cr > D / 2) {
-      throw new RangeError(`[CAM_INVALID_TOOL] tool.cornerRadius (${String(cr)}) must be finite and within [0, ${D / 2}]`);
+  if (o.drillToolDiameter !== undefined && (!Number.isFinite(o.drillToolDiameter) || !(o.drillToolDiameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] drillToolDiameter must be a finite positive number (got ${String(o.drillToolDiameter)})`);
+  }
+  const rawDiameter = o.tool?.diameter !== undefined ? o.tool.diameter : o.toolDiameter;
+  const rawDrillDiameter = o.drillTool?.diameter !== undefined ? o.drillTool.diameter : o.drillToolDiameter;
+  let opToolDiameters: Record<string, number> | undefined;
+  if (o.operationTools !== undefined) {
+    opToolDiameters = {};
+    for (const [featId, spec] of Object.entries(o.operationTools)) {
+      if (typeof spec === 'number') {
+        if (!Number.isFinite(spec) || !(spec > 0)) {
+          throw new RangeError(`[CAM_INVALID_TOOL] operationTools["${featId}"] must be a finite positive number (got ${String(spec)})`);
+        }
+        opToolDiameters[featId] = spec;
+      } else if (spec && typeof spec === 'object') {
+        if (spec.diameter === undefined || !Number.isFinite(spec.diameter) || !(spec.diameter > 0)) {
+          throw new RangeError(`[CAM_INVALID_TOOL] operationTools["${featId}"].diameter must be a finite positive number (got ${String(spec.diameter)})`);
+        }
+        validateAndBuildToolShape(spec.diameter, 'given', spec, `operationTools["${featId}"]`);
+        opToolDiameters[featId] = spec.diameter;
+      } else {
+        throw new RangeError(`[CAM_INVALID_TOOL] operationTools["${featId}"] must be a positive diameter or tool spec`);
+      }
     }
   }
-  if (o.tool?.fluteLength !== undefined && (!Number.isFinite(o.tool.fluteLength) || !(o.tool.fluteLength > 0))) {
-    throw new RangeError(`[CAM_INVALID_TOOL] tool.fluteLength must be a finite positive number (got ${String(o.tool.fluteLength)})`);
-  }
-  if (o.tool?.shankDiameter !== undefined && (!Number.isFinite(o.tool.shankDiameter) || !(o.tool.shankDiameter > 0))) {
-    throw new RangeError(`[CAM_INVALID_TOOL] tool.shankDiameter must be a finite positive number (got ${String(o.tool.shankDiameter)})`);
-  }
-  const tool: ToolShape = { kind, diameter: D, cornerRadius: kind === 'ball' ? D / 2 : kind === 'bull' ? o.tool?.cornerRadius ?? D / 4 : 0, fluteLength: o.tool?.fluteLength ?? 3 * D, shankDiameter: o.tool?.shankDiameter ?? D, basis: { diameter: p.tool.basis, shape: o.tool ? 'given' : 'estimate' } };
+  const bodies = madeBodies(doc.nodes, all); // (O160: the stock, the safe height and the cuts are the made part's.)
+  const p = camPreview(doc, bodies, {
+    ...(rawDiameter !== undefined ? { toolDiameter: rawDiameter } : {}),
+    ...(rawDrillDiameter !== undefined ? { drillToolDiameter: rawDrillDiameter } : {}),
+    ...(opToolDiameters !== undefined ? { operationTools: opToolDiameters } : {}),
+  });
+  const D = p.tool.diameter;
+  const tool = validateAndBuildToolShape(D, p.tool.basis, o.tool, 'tool');
+  const drillTool = rawDrillDiameter !== undefined || o.drillTool !== undefined
+    ? validateAndBuildToolShape(rawDrillDiameter ?? D, rawDrillDiameter !== undefined ? 'given' : p.tool.basis, o.drillTool, 'drillTool')
+    : undefined;
   const st = chooseStock(doc, bodies, 'cnc-milling');
   const stock: CamPackage['stock'] = st.ok ? ('min' in st.choice.placement ? { kind: 'box', min: [...st.choice.placement.min] as Vec3, max: [...st.choice.placement.max] as Vec3 } : { kind: 'cylinder', start: [...st.choice.placement.start] as Vec3, axis: [...st.choice.placement.axis] as Vec3, length: st.choice.placement.length, diameter: st.choice.placement.diameter }) : { refused: { code: st.code, message: st.message } };
   // (The highest point to keep clear of: the stock's corners, else the part's box.)
@@ -120,7 +193,22 @@ export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { tool
   const refusals: NonNullable<CamPackage['refusals']> = [];
   for (const op of p.operations) {
     if (madeIn.get(op.feature) !== op.setup) continue;
-    if (op.kind === 'drill' && op.diameter < tool.diameter - 1e-9) { refusals.push({ feature: op.feature, setup: op.setup, code: 'CAM_TOOL_TOO_LARGE', message: `Ø${op.diameter} hole is narrower than the Ø${tool.diameter} tool: a plunge would overcut it` }); continue; }
+    if (op.kind === 'drill') {
+      const drillDiam = opToolDiameters?.[op.feature] ?? drillTool?.diameter ?? tool.diameter;
+      if (op.diameter < drillDiam - 1e-9) {
+        refusals.push({
+          feature: op.feature,
+          setup: op.setup,
+          code: 'CAM_TOOL_TOO_LARGE',
+          holeDiameter: op.diameter,
+          toolDiameter: drillDiam,
+          holeDiameterMM: op.diameter,
+          toolDiameterMM: drillDiam,
+          message: `Ø${op.diameter} hole is narrower than the Ø${drillDiam} tool: a plunge would overcut it`,
+        });
+        continue;
+      }
+    }
     if (op.kind === 'pocket') pocketMoves(programOf(op.setup), op); else drillMoves(programOf(op.setup), op);
   }
   for (const path of engravingPaths) {
@@ -134,7 +222,7 @@ export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { tool
     for (const setup of from) { const s = setup === by ? undefined : setups.get(setup); if (s) (s.notes ??= []).push(`${feature}: ${p.operations.some(o => o.feature === feature && o.kind === 'drill') ? 'drilled' : 'milled'} in the ${by} setup, not again here`); }
   }
   for (const s of setups.values()) { const last = s.moves.at(-1); if (last && last.b[2] < s.safeZ.value) s.moves.push({ kind: 'retract', a: last.b, b: [last.b[0], last.b[1], s.safeZ.value] }); }
-  return { banner: NOT_FOR_PRODUCTION, notForProduction: true, version: CAM_PACKAGE_VERSION, tool, stepover: p.stepover, stepdown: p.stepdown, basis: p.basis, stock, setups: [...setups.values()], skipped: p.skipped, ...(refusals.length ? { refusals } : {}) };
+  return { banner: NOT_FOR_PRODUCTION, notForProduction: true, version: CAM_PACKAGE_VERSION, tool, ...(drillTool ? { drillTool } : {}), stepover: p.stepover, stepdown: p.stepdown, basis: p.basis, stock, setups: [...setups.values()], skipped: p.skipped, ...(refusals.length ? { refusals } : {}) };
 }
 
 /** A world point in a setup's machine frame. */

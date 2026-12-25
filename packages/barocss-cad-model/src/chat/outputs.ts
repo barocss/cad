@@ -29,9 +29,16 @@ export async function runOutputTool(doc: StudioDoc, _bodies: readonly BodyResult
   if (args.withMade !== undefined && typeof args.withMade !== 'boolean') return bad('withMade must be boolean.');
   if (args.baseline !== undefined && (typeof args.baseline !== 'string' || !args.baseline.trim())) return bad('baseline must be a nonempty id.');
   if (args.part !== undefined && (typeof args.part !== 'string' || !args.part.trim())) return bad('part must be an existing part id.');
-  for (const k of ['toolDiameter', 'near', 'layerHeight']) {
+  for (const k of ['toolDiameter', 'drillToolDiameter', 'near', 'layerHeight']) {
     const value = args[k];
     if (value !== undefined && (!finite(value) || value <= 0 || value > 10000)) return bad(`${k} must be finite, greater than 0 and at most 10000 (mm).`);
+  }
+  if (args.operationTools !== undefined) {
+    const ot = args.operationTools;
+    if (typeof ot !== 'object' || ot === null || Array.isArray(ot)) return bad('operationTools must be an object mapping feature ids to finite diameters in (0, 10000] (mm).');
+    for (const [featId, diam] of Object.entries(ot as Record<string, unknown>)) {
+      if (!finite(diam) || diam <= 0 || diam > 10000) return bad(`operationTools["${featId}"] must be finite, greater than 0 and at most 10000 (mm).`);
+    }
   }
   if (args.overhangLimit !== undefined && (!finite(args.overhangLimit) || args.overhangLimit <= 0 || args.overhangLimit >= 90)) return bad('overhangLimit must be greater than 0 and less than 90 degrees.');
   if (args.direction !== undefined && (!Array.isArray(args.direction) || args.direction.length !== 3 || !args.direction.every(finite) || !Number.isFinite(Math.hypot(...args.direction as number[])) || Math.hypot(...args.direction as number[]) < 1e-12)) return bad('direction must contain three finite numbers with nonzero length.');
@@ -88,7 +95,11 @@ export async function runOutputTool(doc: StudioDoc, _bodies: readonly BodyResult
     if (!result?.ok || !result.bodies.length) return { error: '[OUTPUT_EVALUATION] The selected part has no successfully evaluated bodies.' };
     const context = { revision, part: id, provenance: resolved.provenance };
     if (name === 'output_cam_package') {
-      const pack = camPackage(resolved.doc, result.bodies, args.toolDiameter === undefined ? {} : { toolDiameter: args.toolDiameter as number });
+      const pack = camPackage(resolved.doc, result.bodies, {
+        ...(args.toolDiameter !== undefined ? { toolDiameter: args.toolDiameter as number } : {}),
+        ...(args.drillToolDiameter !== undefined ? { drillToolDiameter: args.drillToolDiameter as number } : {}),
+        ...(args.operationTools !== undefined ? { operationTools: args.operationTools as Record<string, number> } : {}),
+      });
       if ('refused' in pack.stock) return { error: `[${pack.stock.refused.code}] ${pack.stock.refused.message}` };
       return { content: { ...context, package: pack, files: [file('cam-package.json', 'application/json', json({ ...pack, ...context }))] }, summary: 'CAM preview package: NOT FOR PRODUCTION' };
     }

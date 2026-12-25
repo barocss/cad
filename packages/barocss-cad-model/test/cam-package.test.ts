@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { emptyDoc, type StudioDoc } from '../src/engine/doc';
 import { dispatchTool, type ChatState } from '../src/chat/tools';
+import { runOutputTool } from '../src/chat/outputs';
 import { NOT_FOR_PRODUCTION } from '../src/machining/cam';
 import { camPackage, type Move, type SetupProgram } from '../src/machining/camPackage';
 
@@ -202,4 +203,94 @@ test('#5435: camPackage rejects zero/negative/non-finite toolDiameter and non-ph
     shankDiameter: 6,
     basis: { diameter: 'given', shape: 'given' },
   });
+});
+
+test('#5456: camPackage evaluates drillToolDiameter / drillTool / operationTools independently and emits structured CAM_TOOL_TOO_LARGE refusal metadata', async () => {
+  // Exact #5456 repro part: 80×60×15 box + 40×24×6 central pocket + Ø6 through holes × 2 + Ø4 through hole × 1
+  const s = await build([
+    cmd('box', { w: 80, d: 60, h: 15, x: 0, y: 0, z: 0 }),
+    cmd('box', { w: 40, d: 24, h: 6, x: 20, y: 18, z: 9 }),
+    ['run_command', { command: 'difference', values: {}, bodies: ['b1', 'b3'] }],
+    cmd('hole', { d: 6, x: 10, y: 10 }, { faces: ['n1.top'] }),
+    cmd('hole', { d: 6, x: 70, y: 10 }, { faces: ['n1.top'] }),
+    cmd('hole', { d: 4, x: 10, y: 50 }, { faces: ['n1.top'] }),
+  ]);
+  const doc = withStock(s.doc);
+
+  // Baseline Ø6 global tool: only the Ø4 hole is refused; both Ø6 holes are drilled.
+  const base = camPackage(doc, s.bodies, { toolDiameter: 6 });
+  const baseTop = base.setups.find(x => x.setup === '+Z')!;
+  assert.equal(base.refusals?.length, 1);
+  assert.equal(base.refusals![0].code, 'CAM_TOOL_TOO_LARGE');
+  assert.equal(base.refusals![0].holeDiameter, 4);
+  assert.equal(base.refusals![0].toolDiameter, 6);
+  assert.equal(base.refusals![0].holeDiameterMM, 4);
+  assert.equal(base.refusals![0].toolDiameterMM, 6);
+  const baseDrills = baseTop.passes.filter(p => p.kind === 'drill');
+  assert.equal(baseDrills.length, 2, 'two Ø6 holes drilled with Ø6 tool');
+
+  // Changing drill tool to Ø8 while keeping Ø6 endmill for pockets: ALL 3 holes (Ø6, Ø6, Ø4) are refused!
+  const withDrill8 = camPackage(doc, s.bodies, { toolDiameter: 6, drillToolDiameter: 8 });
+  const top8 = withDrill8.setups.find(x => x.setup === '+Z')!;
+  assert.equal(withDrill8.tool.diameter, 6);
+  assert.equal(withDrill8.drillTool?.diameter, 8);
+  assert.equal(withDrill8.refusals?.length, 3, 'Ø4 and both Ø6 holes must be refused under Ø8 drill');
+  const refusedHoleDiams = withDrill8.refusals!.map(r => r.holeDiameterMM).sort((a, b) => a - b);
+  assert.deepEqual(refusedHoleDiams, [4, 6, 6]);
+  for (const r of withDrill8.refusals!) {
+    assert.equal(r.code, 'CAM_TOOL_TOO_LARGE');
+    assert.equal(r.toolDiameter, 8);
+    assert.equal(r.toolDiameterMM, 8);
+    assert.equal(r.holeDiameter, r.holeDiameterMM);
+    assert.match(r.message, /narrower than the Ø8 tool/);
+  }
+  assert.equal(top8.passes.filter(p => p.kind === 'drill').length, 0, 'no overcut drill passes emitted');
+  assert.ok(top8.passes.some(p => p.kind === 'pocket'), 'pocket milling still generated with Ø6 endmill');
+  assert.ok(top8.moves.length < baseTop.moves.length, 'move count drops when overcut drill moves are excluded');
+  linkingHolds(top8);
+
+  // Per-operation override: override only one Ø6 hole to Ø8 drill while leaving the other Ø6 hole at Ø6
+  const oneHoleId = baseDrills[0].feature;
+  const perOp = camPackage(doc, s.bodies, { toolDiameter: 6, operationTools: { [oneHoleId]: 8 } });
+  assert.equal(perOp.refusals?.length, 2, 'Ø4 hole + overridden Ø6 hole refused');
+  assert.ok(perOp.refusals!.some(r => r.feature === oneHoleId && r.holeDiameterMM === 6 && r.toolDiameterMM === 8));
+  assert.equal(perOp.setups.find(x => x.setup === '+Z')!.passes.filter(p => p.kind === 'drill').length, 1);
+
+  // Smaller drill tool (Ø4) with Ø6 pocket endmill: ZERO refusals (Ø4 drilled, Ø6 milled as circular pocket)
+  const withDrill4 = camPackage(doc, s.bodies, { toolDiameter: 6, drillTool: { kind: 'flat', diameter: 4 } });
+  assert.equal('refusals' in withDrill4, false, 'no refusals when drill is Ø4');
+
+  // Invalid drillToolDiameter / operationTools rejected with CAM_INVALID_TOOL
+  for (const bad of [0, -3, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => camPackage(doc, s.bodies, { drillToolDiameter: bad }),
+      (e: unknown) => e instanceof RangeError && e.message.includes('[CAM_INVALID_TOOL]'),
+    );
+    assert.throws(
+      () => camPackage(doc, s.bodies, { operationTools: { [oneHoleId]: bad } }),
+      (e: unknown) => e instanceof RangeError && e.message.includes('[CAM_INVALID_TOOL]'),
+    );
+  }
+
+  // End-to-end output_cam_package tool schema + validation passthrough (drillToolDiameter & operationTools)
+  const outDrill8 = await runOutputTool(doc, s.bodies, 'output_cam_package', { toolDiameter: 6, drillToolDiameter: 8 }, evaluate);
+  assert.ok('content' in outDrill8, 'error' in outDrill8 ? outDrill8.error : '');
+  const outPack8 = outDrill8.content.package as ReturnType<typeof camPackage>;
+  assert.equal(outPack8.tool.diameter, 6);
+  assert.equal(outPack8.drillTool?.diameter, 8);
+  assert.equal(outPack8.refusals?.length, 3);
+  assert.deepEqual(outPack8.refusals!.map(r => r.holeDiameterMM).sort((a, b) => a - b), [4, 6, 6]);
+
+  const outPerOp = await runOutputTool(doc, s.bodies, 'output_cam_package', { toolDiameter: 6, operationTools: { [oneHoleId]: 8 } }, evaluate);
+  assert.ok('content' in outPerOp, 'error' in outPerOp ? outPerOp.error : '');
+  const outPackPerOp = outPerOp.content.package as ReturnType<typeof camPackage>;
+  assert.equal(outPackPerOp.refusals?.length, 2);
+  assert.ok(outPackPerOp.refusals!.some(r => r.feature === oneHoleId && r.toolDiameterMM === 8));
+
+  const badOutDrill = await runOutputTool(doc, s.bodies, 'output_cam_package', { drillToolDiameter: -2 }, evaluate);
+  assert.ok('error' in badOutDrill && badOutDrill.error.includes('[OUTPUT_INPUT]'));
+  const badOutOp = await runOutputTool(doc, s.bodies, 'output_cam_package', { operationTools: { [oneHoleId]: 0 } }, evaluate);
+  assert.ok('error' in badOutOp && badOutOp.error.includes('[OUTPUT_INPUT]'));
+  const badOutOpType = await runOutputTool(doc, s.bodies, 'output_cam_package', { operationTools: [8] as unknown as Record<string, number> }, evaluate);
+  assert.ok('error' in badOutOpType && badOutOpType.error.includes('[OUTPUT_INPUT]'));
 });

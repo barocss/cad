@@ -642,7 +642,7 @@ export class StudioPart extends Part<StudioDoc> {
   manufacturability(o: { direction?: Vec3; finish?: string; sides?: Readonly<Record<string, '+' | '-'>> } = {}) { return manufacturabilityOf(this.document, o); }
 
   /** output_cam_package's reply: the 2.5D CAM preview (NOT FOR PRODUCTION), or its refusal (no stock loaded …). Async: the tool's own. */
-  camPackage(o: { toolDiameter?: number } = {}) { return outputOf(this.document, 'output_cam_package', o); }
+  camPackage(o: { toolDiameter?: number; drillToolDiameter?: number; operationTools?: Readonly<Record<string, number>> } = {}) { return outputOf(this.document, 'output_cam_package', o); }
 
   /**
    * `add_library_part`: a library part (the enclosure library's screw-boss, pcb-standoff, snap-hook, snap-ledge,

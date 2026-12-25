@@ -3,12 +3,13 @@
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
-import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
+import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { add, len, scale, sub, unit, dotSub } from '../core/vec3.js';
 import { withOperationDeadline } from '../core/cancel.js';
 import {
   checkAssemblyInterference as checkAnchoredInterference,
+  computeIntersectionDepthMm,
   measureMinClearance as measureBrepPairClearance,
   transformPartAnchor,
   type ClearanceOptions,
@@ -174,7 +175,7 @@ export function queryTlasOverlapPairs(
   return out;
 }
 
-/** The overlap of two bodies: its exact volume and mean depth 2·V/A (#29179); surfaces unchecked failures (#4413). */
+/** The overlap of two bodies: its exact volume and geometric penetration depth (#5464); surfaces unchecked failures (#4413). */
 function exactIntersectionMm3(
   bodyA: ResolvedAssemblyBody,
   bodyB: ResolvedAssemblyBody,
@@ -203,9 +204,8 @@ function exactIntersectionMm3(
       };
     }
     if (!(vol > 0)) return NO_OVERLAP;
-    let area = 0;
-    try { area = brepSurfaceArea(inter); } catch { area = 0; }
-    return { volume: vol, depth: Number.isFinite(area) && area > 0 ? (2 * vol) / area : boxDepth(bodyA, bodyB) };
+    const depth = computeIntersectionDepthMm(inter, bodyA.brep, bodyB.brep);
+    return { volume: vol, depth: Number.isFinite(depth) && depth > 0 ? depth : boxDepth(bodyA, bodyB) };
   } catch (err) {
     if (outerCancelled) throw err;
     return {
@@ -314,10 +314,10 @@ export function checkAssemblyInterference(
       if (p.exactBooleanChecked) {
         const vol = p.exactIntersectionVolumeMm3 ?? 0;
         if (vol > 1e-6) {
-          const area = p.exactIntersectionAreaMm2 ?? 0;
+          const depth = p.exactIntersectionDepthMm;
           interfering = true;
           interferenceVolumeMm3 = vol;
-          interferenceDepthMm = Number.isFinite(area) && area > 0 ? (2 * vol) / area : boxDepth(bA, bB);
+          interferenceDepthMm = depth !== undefined && Number.isFinite(depth) && depth > 0 ? depth : boxDepth(bA, bB);
         } else {
           interfering = false;
         }

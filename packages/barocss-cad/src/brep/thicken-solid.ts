@@ -6,7 +6,7 @@ import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { tessellateBrep } from './brep-tessellate.js';
 import { evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { BrepError, type Brep, brepInput, brepGeometry } from './brep-core.js';
+import { type Brep, brepInput, brepGeometry } from './brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
 import type { Point, Surface } from '../types.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
@@ -306,10 +306,19 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
     const [a, b, c] = tris[i];
     const fn = triOrigCross[i];
     const fnMag = len(fn);
-    nx[a] += fn[0]; ny[a] += fn[1]; nz[a] += fn[2];
-    nx[b] += fn[0]; ny[b] += fn[1]; nz[b] += fn[2];
-    nx[c] += fn[0]; ny[c] += fn[1]; nz[c] += fn[2];
-    const unitFn = { x: fn[0] / fnMag, y: fn[1] / fnMag, z: fn[2] / fnMag, area: fnMag };
+    const ux = fn[0] / fnMag, uy = fn[1] / fnMag, uz = fn[2] / fnMag;
+    // Angle-weighted smooth vertex normals prevent large adjacent triangles from skewing normals
+    // on tapered/conical curved sheets with unequal triangle areas (#5451).
+    const pa = verts[a], pb = verts[b], pc = verts[c];
+    const ab = sub(pb, pa), ac = sub(pc, pa), bc = sub(pc, pb);
+    const lab = len(ab), lac = len(ac), lbc = len(bc);
+    const angA = lab > 1e-12 && lac > 1e-12 ? Math.acos(clamp(dot(ab, ac) / (lab * lac), -1, 1)) : 1;
+    const angB = lab > 1e-12 && lbc > 1e-12 ? Math.acos(clamp(-dot(ab, bc) / (lab * lbc), -1, 1)) : 1;
+    const angC = lac > 1e-12 && lbc > 1e-12 ? Math.acos(clamp(dot(ac, bc) / (lac * lbc), -1, 1)) : 1;
+    nx[a] += ux * angA; ny[a] += uy * angA; nz[a] += uz * angA;
+    nx[b] += ux * angB; ny[b] += uy * angB; nz[b] += uz * angB;
+    nx[c] += ux * angC; ny[c] += uy * angC; nz[c] += uz * angC;
+    const unitFn = { x: ux, y: uy, z: uz, area: fnMag };
     incidentNormals[a].push(unitFn);
     incidentNormals[b].push(unitFn);
     incidentNormals[c].push(unitFn);

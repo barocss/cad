@@ -142,6 +142,8 @@ export interface ClearanceResult3D {
   readonly exactIntersectionVolumeMm3?: number;
   /** Exact Boolean intersection surface area (mm²) when computed during curved-surface verification (#5324). */
   readonly exactIntersectionAreaMm2?: number;
+  /** Geometric penetration depth (mm) of the Boolean intersection solid (#5464). */
+  readonly exactIntersectionDepthMm?: number;
   /** True when exact B-Rep Boolean intersection already ran for this pair. */
   readonly exactBooleanChecked?: boolean;
 }
@@ -155,6 +157,7 @@ export interface AssemblyInterferencePair {
   readonly closestPointB: Point;
   readonly exactIntersectionVolumeMm3?: number;
   readonly exactIntersectionAreaMm2?: number;
+  readonly exactIntersectionDepthMm?: number;
   readonly exactBooleanChecked?: boolean;
 }
 
@@ -1747,6 +1750,7 @@ function measurePreparedClearance(
   // (4) `exactCurvedBoolean === false` on high-face-count (`> 48` combined faces) SubD/architectural solids.
   let exactIntersectionVolumeMm3: number | undefined;
   let exactIntersectionAreaMm2: number | undefined;
+  let exactIntersectionDepthMm: number | undefined;
   let exactBooleanChecked = false;
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
   const planarCrossingExact = strictCrossing && crossingPairSagitta <= touchTol * 0.5;
@@ -1782,6 +1786,7 @@ function measurePreparedClearance(
             booleanConfirmed = true;
             exactIntersectionVolumeMm3 = vol;
             try { exactIntersectionAreaMm2 = brepSurfaceArea(inter); } catch { exactIntersectionAreaMm2 = 0; }
+            exactIntersectionDepthMm = computeIntersectionDepthMm(inter, prepA.brep, prepB.brep);
             if (inter.vertices.length > 0) {
               let sx = 0, sy = 0, sz = 0;
               for (const v of inter.vertices) { sx += v.point[0]; sy += v.point[1]; sz += v.point[2]; }
@@ -1977,8 +1982,163 @@ function measurePreparedClearance(
     minClearanceMm: interfering ? 0 : finalDist,
     closestPointA: cleanPt(finalA),
     closestPointB: cleanPt(finalB),
-    ...(exactBooleanChecked ? { exactBooleanChecked: true, exactIntersectionVolumeMm3: exactIntersectionVolumeMm3 ?? 0, ...(exactIntersectionAreaMm2 !== undefined ? { exactIntersectionAreaMm2 } : {}) } : {}),
+    ...(exactBooleanChecked ? {
+      exactBooleanChecked: true,
+      exactIntersectionVolumeMm3: exactIntersectionVolumeMm3 ?? 0,
+      ...(exactIntersectionAreaMm2 !== undefined ? { exactIntersectionAreaMm2 } : {}),
+      ...(exactIntersectionDepthMm !== undefined ? { exactIntersectionDepthMm } : {}),
+    } : {}),
   };
+}
+
+/**
+ * Compute geometric penetration depth (mm) of an intersection solid `inter = A ∩ B` (#5464):
+ * - For a coaxial annular cylindrical overlap (e.g. press-fit pin in bore), returns the exact radial
+ *   interference `rOuter - rInner`.
+ * - Otherwise computes the minimum directional separating span `min_d (max(p·d) - min(p·d))` across
+ *   all planar face normals, cylinder/cone axes & inter-axis vectors, sphere center vectors,
+ *   edge-pair cross products, and world coordinate axes.
+ */
+export function computeIntersectionDepthMm(inter: Brep, brepA?: Brep, brepB?: Brep): number {
+  if (!inter.faces.length) return 0;
+
+  // 1. Collect sample points from vertices and tessellated surface mesh (captures curved extrema).
+  const pts: Point[] = [];
+  for (const v of inter.vertices) pts.push(v.point);
+  try {
+    const mesh = tessellateBrep(inter, { segmentsPerQuarter: 8 });
+    const pos = mesh.positions;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      pts.push([pos[i], pos[i + 1], pos[i + 2]]);
+    }
+  } catch { /* vertices alone suffice if tessellation fails */ }
+  if (pts.length < 2) return 0;
+
+  // 2. Detect coaxial annular cylindrical interference band (e.g. press-fit pin in bore).
+  const cyls: { origin: Point; axis: Point; radius: number; outward: boolean }[] = [];
+  const spheres: { center: Point }[] = [];
+  for (const f of inter.faces) {
+    const a = f.analytic;
+    if (!a) continue;
+    if (a.kind === 'cylinder') {
+      const axLen = len(a.axis);
+      if (axLen > 1e-12) {
+        const ax: Point = [a.axis[0] / axLen, a.axis[1] / axLen, a.axis[2] / axLen];
+        const outward = a.outward !== undefined ? a.outward > 0 : f.sense !== 'reversed';
+        cyls.push({ origin: a.origin, axis: ax, radius: a.radius, outward });
+      }
+    } else if (a.kind === 'sphere') {
+      spheres.push({ center: a.center });
+    }
+  }
+  let bestRadialBand = Infinity;
+  for (let i = 0; i < cyls.length; i++) {
+    for (let j = i + 1; j < cyls.length; j++) {
+      const c1 = cyls[i], c2 = cyls[j];
+      if (c1.outward === c2.outward) continue;
+      if (Math.abs(dot(c1.axis, c2.axis)) < 1 - 1e-5) continue;
+      const diff = sub(c2.origin, c1.origin);
+      const proj = dot(diff, c1.axis);
+      const perpSq = Math.max(0, dot(diff, diff) - proj * proj);
+      if (perpSq > 1e-6) continue;
+      const rIn = c1.outward ? c2.radius : c1.radius;
+      const rOut = c1.outward ? c1.radius : c2.radius;
+      const dr = rOut - rIn;
+      if (!(dr > 1e-9) || dr >= bestRadialBand) continue;
+      // Confirm all exact B-Rep vertices of `inter` stay within the coaxial radial band [rIn, rOut].
+      const bandTol = Math.max(1e-3, dr * 0.05);
+      let allInBand = inter.vertices.length > 0;
+      for (let k = 0; k < inter.vertices.length; k++) {
+        const dp = sub(inter.vertices[k].point, c1.origin);
+        const h = dot(dp, c1.axis);
+        const r = Math.sqrt(Math.max(0, dot(dp, dp) - h * h));
+        if (r < rIn - bandTol || r > rOut + bandTol) { allInBand = false; break; }
+      }
+      if (allInBand) bestRadialBand = dr;
+    }
+  }
+
+  // 3. Collect deduplicated unit candidate separating directions.
+  const dirs: Point[] = [];
+  const addDir = (raw: Point) => {
+    const l = len(raw);
+    if (!(l > 1e-9)) return;
+    const d: Point = [raw[0] / l, raw[1] / l, raw[2] / l];
+    for (let i = 0; i < dirs.length; i++) {
+      if (Math.abs(dot(dirs[i], d)) >= 1 - 1e-6) return;
+    }
+    dirs.push(d);
+  };
+  addDir([1, 0, 0]);
+  addDir([0, 1, 0]);
+  addDir([0, 0, 1]);
+
+  const addPlanarNormals = (b?: Brep) => {
+    if (!b) return;
+    for (const f of b.faces) {
+      if (f.analytic?.kind === 'plane') addDir(f.analytic.normal);
+    }
+  };
+  addPlanarNormals(inter);
+  addPlanarNormals(brepA);
+  addPlanarNormals(brepB);
+
+  for (let i = 0; i < cyls.length; i++) {
+    addDir(cyls[i].axis);
+    for (let j = i + 1; j < cyls.length; j++) {
+      if (Math.abs(dot(cyls[i].axis, cyls[j].axis)) >= 1 - 1e-5) {
+        const diff = sub(cyls[j].origin, cyls[i].origin);
+        const proj = dot(diff, cyls[i].axis);
+        addDir([
+          diff[0] - proj * cyls[i].axis[0],
+          diff[1] - proj * cyls[i].axis[1],
+          diff[2] - proj * cyls[i].axis[2],
+        ]);
+      }
+    }
+  }
+  for (let i = 0; i < spheres.length; i++) {
+    for (let j = i + 1; j < spheres.length; j++) {
+      addDir(sub(spheres[j].center, spheres[i].center));
+    }
+  }
+
+  // Add cross products of distinct linear edge directions on `inter` (capped for speed).
+  const edgeDirs: Point[] = [];
+  for (const e of inter.edges) {
+    if (edgeDirs.length >= 12) break;
+    if (e.curve.degree === 1 && e.curve.controlPoints.length >= 2) {
+      const ed = sub(e.curve.controlPoints[e.curve.controlPoints.length - 1], e.curve.controlPoints[0]);
+      const el = len(ed);
+      if (el > 1e-9) {
+        const u: Point = [ed[0] / el, ed[1] / el, ed[2] / el];
+        if (!edgeDirs.some(prev => Math.abs(dot(prev, u)) >= 1 - 1e-5)) edgeDirs.push(u);
+      }
+    }
+  }
+  for (let i = 0; i < edgeDirs.length; i++) {
+    for (let j = i + 1; j < edgeDirs.length; j++) {
+      addDir(cross(edgeDirs[i], edgeDirs[j]));
+    }
+  }
+
+  // 4. Compute minimum directional span across all candidate separating axes.
+  let minSpan = Infinity;
+  for (let di = 0; di < dirs.length; di++) {
+    const d = dirs[di];
+    let lo = Infinity, hi = -Infinity;
+    for (let pi = 0; pi < pts.length; pi++) {
+      const p = pts[pi];
+      const v = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    const span = hi - lo;
+    if (span < minSpan) minSpan = span;
+  }
+
+  const best = Math.min(bestRadialBand, minSpan);
+  return Number.isFinite(best) && best > 0 ? best : 0;
 }
 
 function assertClearanceBrep(brep: unknown, label: string): asserts brep is Brep {
@@ -2067,6 +2227,7 @@ export function checkAssemblyInterference(
           exactBooleanChecked: true,
           exactIntersectionVolumeMm3: res.exactIntersectionVolumeMm3,
           ...(res.exactIntersectionAreaMm2 !== undefined ? { exactIntersectionAreaMm2: res.exactIntersectionAreaMm2 } : {}),
+          ...(res.exactIntersectionDepthMm !== undefined ? { exactIntersectionDepthMm: res.exactIntersectionDepthMm } : {}),
         } : {}),
       });
       if (res.interfering) interferingPairCount++;

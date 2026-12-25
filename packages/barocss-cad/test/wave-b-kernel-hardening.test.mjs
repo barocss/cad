@@ -67,16 +67,15 @@ const PIN_BAND_MM3 = PI * (5.02 ** 2 - 25) * 10;
 const PIN_BAND_AREA = 2 * PI * 5 * 10 + 2 * PI * 5.02 * 10 + 2 * PI * (5.02 ** 2 - 25);
 const BLOCK_OVERLAP_MM3 = 10 * 10 * 5;
 
-test('#29179: undeclared overlaps are collisions; contact and clearance are told apart; depth is 2V/A', () => {
+test('#29179 / #5464: undeclared overlaps are collisions; contact and clearance are told apart; depth is geometric penetration depth', () => {
   const report = checkAssemblyInterference(pressFitAssembly());
   const pin = pairOf(report, 'plate', 'pin'), block = pairOf(report, 'plate', 'block'), lid = pairOf(report, 'plate', 'lid'), far = pairOf(report, 'plate', 'far');
   assert.equal(pin.classification, 'collision');
   close(pin.interferenceVolumeMm3, PIN_BAND_MM3, 1e-6, 'pin band volume');
-  close(pin.interferenceDepthMm, 2 * PIN_BAND_MM3 / PIN_BAND_AREA, 1e-5, 'pin band mean depth');
-  assert.ok(Math.abs(pin.interferenceDepthMm - 0.02) < 1e-3, `pin depth ≈ 0.02 mm (got ${pin.interferenceDepthMm})`);
+  close(pin.interferenceDepthMm, 0.02, 1e-6, 'pin band exact coaxial radial depth (5.02 - 5.00 mm)');
   assert.equal(block.classification, 'collision');
   close(block.interferenceVolumeMm3, BLOCK_OVERLAP_MM3, 1e-9, 'block overlap volume');
-  close(block.interferenceDepthMm, 2.5, 1e-9, 'block overlap mean depth (10 × 10 × 5 box: 2·500/400)');
+  close(block.interferenceDepthMm, 5.0, 1e-9, 'block overlap geometric penetration depth (10 × 10 × 5 box: 5.000 mm)');
   assert.equal(lid.classification, 'contact');
   assert.equal(lid.interfering, false);
   assert.equal(lid.interferenceDepthMm, 0);
@@ -87,6 +86,53 @@ test('#29179: undeclared overlaps are collisions; contact and clearance are told
   assert.equal(report.intentionalPairCount, 0);
   assert.equal(report.hasCollision, true);
   close(report.totalCollisionVolumeMm3, PIN_BAND_MM3 + BLOCK_OVERLAP_MM3, 1e-6, 'collision volume');
+});
+
+test('#5464: interferenceDepthMm reports exact geometric penetration depth (MTD) instead of 2*V/S across planar, holed, rotated, cylindrical, and L-shape overlaps', () => {
+  // Case A: 60×40×10 base (Z: 0..10) + 20×20×20 slider (X: 0..20, Y: 0..20, Z: 5..25) => 5.000 mm (not 3.333 mm)
+  const baseWithHole = prism(rect(0, 0, 60, 40), 0, 10, 'base', [circle(30, 20, 6)]);
+  const sliderA = prism(rect(0, 0, 20, 20), 5, 25, 'sliderA');
+  const repA = checkAssemblyInterference(solveAssembly(createAssembly('CaseA')
+    .addPart('base', baseWithHole, { fixed: true })
+    .addPart('sliderA', sliderA, { fixed: true })));
+  const pairA = pairOf(repA, 'base', 'sliderA');
+  assert.equal(pairA.interfering, true);
+  close(pairA.interferenceVolumeMm3, 2000, 1e-6, 'Case A overlap volume');
+  close(pairA.interferenceDepthMm, 5.0, 1e-6, 'Case A penetration depth (5.000 mm)');
+
+  // Case B: 60×40×10 holed base (Ø12 hole at (30,20)) + 20×20×40 block (X: 10..30, Y: 10..30, Z: 0..40) => 10.000 mm (not 4.416 mm)
+  const blockB = prism(rect(10, 10, 30, 30), 0, 40, 'blockB');
+  const repB = checkAssemblyInterference(solveAssembly(createAssembly('CaseB')
+    .addPart('base', baseWithHole, { fixed: true })
+    .addPart('blockB', blockB, { fixed: true })));
+  const pairB = pairOf(repB, 'base', 'blockB');
+  assert.equal(pairB.interfering, true);
+  close(pairB.interferenceVolumeMm3, 4000 - 0.5 * PI * 36 * 10, 1e-4, 'Case B overlap volume');
+  close(pairB.interferenceDepthMm, 10.0, 1e-6, 'Case B penetration depth (10.000 mm)');
+
+  // Case C: Full 20×20×20 cube coincidence => 20.000 mm (not 6.667 mm)
+  const cube1 = prism(rect(0, 0, 20, 20), 0, 20, 'c1');
+  const cube2 = prism(rect(0, 0, 20, 20), 0, 20, 'c2');
+  const repC = checkAssemblyInterference(solveAssembly(createAssembly('CaseC')
+    .addPart('c1', cube1, { fixed: true })
+    .addPart('c2', cube2, { fixed: true })));
+  close(pairOf(repC, 'c1', 'c2').interferenceDepthMm, 20.0, 1e-6, 'Coincident cube penetration depth (20.000 mm)');
+
+  // Case D: Tilted/rotated 37° around X (off-axis separating normal) overlapping by 4.000 mm
+  const slabA = transformBrep(prism(rect(0, 0, 30, 30), 0, 10, 'sA'), { matrix: rotX(37), offset: [0, 0, 0] });
+  const slabB = transformBrep(prism(rect(0, 0, 30, 30), 6, 16, 'sB'), { matrix: rotX(37), offset: [0, 0, 0] });
+  const repD = checkAssemblyInterference(solveAssembly(createAssembly('CaseD')
+    .addPart('sA', slabA, { fixed: true })
+    .addPart('sB', slabB, { fixed: true })));
+  close(pairOf(repD, 'sA', 'sB').interferenceDepthMm, 4.0, 1e-5, 'Rotated slab penetration depth (4.000 mm)');
+
+  // Case E: Overlapping parallel cylinders (R=10 at (0,0) and (15,0), H=20) => lens width 5.000 mm
+  const cylA = prism(circle(0, 0, 10), 0, 20, 'cylA');
+  const cylB = prism(circle(15, 0, 10), 0, 20, 'cylB');
+  const repE = checkAssemblyInterference(solveAssembly(createAssembly('CaseE')
+    .addPart('cylA', cylA, { fixed: true })
+    .addPart('cylB', cylB, { fixed: true })));
+  close(pairOf(repE, 'cylA', 'cylB').interferenceDepthMm, 5.0, 1e-3, 'Overlapping parallel cylinders depth (5.000 mm)');
 });
 
 test('#29179: a declared press fit within its allowance is intentional; past it, a collision with allowanceExceeded', () => {
