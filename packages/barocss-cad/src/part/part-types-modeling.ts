@@ -227,7 +227,8 @@ export type CadPartModelingFeature = Base & (
         | { readonly constructPoint: CadPartPoint3 };
       readonly direction?: 1 | -1;
     }
-  | { readonly kind: 'union' | 'intersect'; readonly target: string; readonly tool: string; readonly keepTool?: boolean }
+  | { readonly kind: 'union'; readonly target: string; readonly tool: string; readonly keepTool?: boolean; readonly disjointPolicy?: 'keep' | 'split' | 'refuse' }
+  | { readonly kind: 'intersect'; readonly target: string; readonly tool: string; readonly keepTool?: boolean }
   | {
       readonly kind: 'difference';
       readonly target: string;

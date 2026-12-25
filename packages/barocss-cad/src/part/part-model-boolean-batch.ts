@@ -32,6 +32,7 @@ import { projectCurveOperation } from './part-project-curve.js';
 import { surfaceEmbossPartOperation } from './part-surface-emboss.js';
 import { blendSurfaceOperation, boundaryFillOperation, capSurfaceOperation, extendSurfaceOperation, networkSurfaceOperation, offsetSurfaceOperation, reverseSurfaceOperation, ruledSurfaceOperation, surfaceExtrudeOperation, surfaceLoftOperation, surfacePatchOperation, surfaceRevolveOperation, railRevolveOperation, surfaceSweepOperation, trimSurfaceOperation, unstitchSurfaceOperation, untrimSurfaceOperation } from './part-freeform-surface.js';
 import { defeatureBrep, type DefeatureOptions } from '../features/defeature.js';
+import { directMoveFacesWithAutoReblend } from '../features/direct-modeling.js';
 import { applySplitLine, buildDomeOnFace, type SplitLineFrame } from '../features/feature-expressiveness.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
@@ -44,7 +45,7 @@ import { replaceFaceWithSheet } from '../features/replace-face-sheet.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
 import { annularCapReplacementFrame, offsetBoredCapIfAdmitted, offsetBoredPlateWallIfAdmitted, offsetBoreWallIfAdmitted, offsetCircularWallIfAdmitted, replaceAnnularCapIfAdmitted, replaceBoredCapIfAdmitted, replaceCircularCapIfAdmitted } from '../features/bored-cap-offset.js';
-import { CadPartLimits, isRecord, empty, profiling, brepOf, exactObliqueHalf, facetBody, splitFacets } from './part-runtime.js';
+import { CadPartLimits, isRecord, empty, profiling, brepOf, exactObliqueHalf, facetBody, splitBodies, splitFacets } from './part-runtime.js';
 import type { CadPartDim, CadPartPoint3, CadPartFeature, Solid, Part, Result } from './part-types.js';
 import { namedFaceTargetBrep, clearanceAboveFrame, clearanceAbove, bounds, type Tools } from './part-model-geometry-utils.js';
 import { carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
@@ -270,7 +271,19 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         const joined = tool.slice(1).reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), tool[0].solid);
         // Unions merge every target part into one; difference and intersection act on each part.
         if (op === 'union') {
-          const merged = one(target.reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), joined));
+          const mergedSolid = target.reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), joined);
+          // Optional disjoint-lump guard (#5450): refuse or split disconnected multi-body union results.
+          const disjointPolicy = f.kind === 'union' ? f.disjointPolicy : undefined;
+          if (disjointPolicy === 'split' || disjointPolicy === 'refuse') {
+            const mergedBrep = mergedSolid.kind === 'brep' ? mergedSolid.brep : brepOf({ solid: mergedSolid }, at);
+            if (mergedBrep.bodies.length > 1) {
+              if (disjointPolicy === 'refuse') {
+                return fail('GEOMETRY', `[UNION_DISCONNECTED] Union operands are disjoint and produce ${mergedBrep.bodies.length} disconnected pieces.`);
+              }
+              return many(splitBodies(mergedBrep).map(brep => ({ kind: 'brep', brep } as Solid)));
+            }
+          }
+          const merged = one(mergedSolid);
           // Preserve gear placement metadata when unioning a hub/flange onto a single gear body (#1066).
           const gearSources = [...target, ...tool].filter(p => p.gearPlace || p.internalPlace);
           return gearSources.length === 1 ? carrySheet(merged, gearSources) : merged;
@@ -534,7 +547,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                         });
                         const steppedSolid = boolean({ kind: 'brep', brep }, { kind: 'brep', brep: stepWorld }, distance > 0 ? 'union' : 'difference', at);
                         const steppedBrep = brepOf({ solid: steppedSolid }, at);
-                        if (steppedBrep.bodies.length > 0 && checkBrepStrict(steppedBrep).valid) {
+                        if (steppedBrep.bodies.length === 1 && checkBrepStrict(steppedBrep).valid) {
                           offset = steppedBrep;
                         }
                       } catch { /* fall through to existing fallback / refusal */ }
@@ -555,10 +568,24 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                       const half = exactObliqueHalf(geo.n, targetD, bounds(target[0].solid), true, at, face);
                       const cutSolid = boolean({ kind: 'brep', brep }, half, 'intersection', at);
                       const cutBrep = brepOf({ solid: cutSolid }, at);
-                      if (cutBrep.bodies.length > 0 && checkBrepStrict(cutBrep).valid) {
+                      if (cutBrep.bodies.length === 1 && checkBrepStrict(cutBrep).valid) {
                         offset = cutBrep;
                       }
                     }
+                  }
+                  if (!offset) {
+                    // Auto-reblend fallback for planar faces adjacent to tangent fillets/chamfers
+                    // on history-free base-feature, filleted, or derived solids (#5450): Un-fillet -> Offset -> Re-fillet.
+                    try {
+                      const reblended = directMoveFacesWithAutoReblend(
+                        brep,
+                        { faces: targetNames, mode: 'offset', distanceMM: distance },
+                        { id: at },
+                      );
+                      if (reblended.unblendedBlends.length > 0 && reblended.brep.bodies.length === 1 && checkBrepStrict(reblended.brep).valid) {
+                        offset = reblended.brep;
+                      }
+                    } catch { /* fall through to original error */ }
                   }
                   if (!offset) {
                     if (cause instanceof BrepError) {

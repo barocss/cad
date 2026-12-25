@@ -440,9 +440,10 @@ function chamferDeleteFaceTarget(nodes: readonly unknown[], index: number, selec
 }
 
 export function planarDeleteFaceDirection(dir: readonly number[], role: PlanarHealRole): boolean {
-  return role === 'boss' ? dir[0] === 0 && dir[1] === 0 && dir[2] === 1
-    : dir.length === 3 && dir.some(value => value === 0) &&
-      dir.filter(value => Math.abs(Math.abs(value) - Math.SQRT1_2) < 1e-8).length === 2;
+  return role === 'boss'
+    ? Math.abs(dir[0]) < 1e-6 && Math.abs(dir[1]) < 1e-6 && Math.abs(dir[2] - 1) < 1e-6
+    : dir.length === 3 && dir.some(value => Math.abs(value) < 1e-6) &&
+      dir.filter(value => Math.abs(Math.abs(value) - Math.SQRT1_2) < 1e-6).length === 2;
 }
 
 export function deleteFaceRecipeProblem(node: Record<string, unknown>, nodes: readonly unknown[], index: number,

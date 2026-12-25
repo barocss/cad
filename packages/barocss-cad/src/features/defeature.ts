@@ -80,14 +80,15 @@ function baseFaceName(name: string): string {
 }
 
 function featurePriority(kind: DirectFeatureKind): number {
-  // Parasolid best-practice order: blends first (exposing sharp edges & clean rims), then bosses/pockets, then holes.
+  // Remove pure inner-loop holes/pockets/bosses first (O(1) topology leaving clean planar caps),
+  // then outer edge fillets & chamfers; any rim-blended hole that fails pass 1 retries automatically in pass 2 (#5450).
   switch (kind) {
-    case 'fillet': return 0;
-    case 'chamfer': return 1;
-    case 'boss': return 2;
-    case 'pocket': return 3;
-    case 'blind-hole': return 4;
-    case 'through-hole': return 5;
+    case 'through-hole': return 0;
+    case 'blind-hole': return 1;
+    case 'pocket': return 2;
+    case 'boss': return 3;
+    case 'fillet': return 4;
+    case 'chamfer': return 5;
   }
 }
 
@@ -277,14 +278,61 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
       const r = ufFind(i);
       appendToMapArray(groupedMap, r, eligibleFeats[i]);
     }
+    const faceAdj = new Map<string, Set<string>>();
+    for (const f of current.faces) {
+      const nbSet = new Set<string>();
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid);
+        if (!lp) continue;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid);
+          const tw = co?.twin ? coedgeById.get(co.twin) : undefined;
+          const nbFace = tw ? loopById.get(tw.loop)?.face : undefined;
+          if (nbFace && nbFace !== f.id) nbSet.add(nbFace);
+        }
+      }
+      faceAdj.set(f.id, nbSet);
+    }
     const units: DefeatureUnit[] = [];
     for (const grp of groupedMap.values()) {
-      const faceNames = [...new Set(grp.flatMap(f => f.faceNames))];
+      const faceNameSet = new Set(grp.flatMap(f => f.faceNames));
+      if (grp[0].kind === 'fillet') {
+        // Absorb adjacent spherical/toroidal/NURBS corner blend patches bridging >= 2 fillet faces
+        // in this chain so 3-edge corner fillets heal atomically (#5450).
+        const unitFaceIds = new Set<string>();
+        for (const fn of faceNameSet) {
+          const fid = faceIdByName.get(fn) ?? fn;
+          unitFaceIds.add(fid);
+        }
+        let absorbed = true;
+        while (absorbed) {
+          absorbed = false;
+          for (const f of current.faces) {
+            if (unitFaceIds.has(f.id)) continue;
+            const fname = f.name ?? f.id;
+            if (keepExact.has(fname) || keepBase.has(baseFaceName(fname))) continue;
+            if (f.analytic?.kind === 'plane') continue;
+            const nbs = faceAdj.get(f.id);
+            if (!nbs || nbs.size === 0) continue;
+            let unitNbCount = 0;
+            for (const nbId of nbs) {
+              if (unitFaceIds.has(nbId)) unitNbCount++;
+            }
+            if (unitNbCount >= 2) {
+              unitFaceIds.add(f.id);
+              faceNameSet.add(fname);
+              absorbed = true;
+            }
+          }
+        }
+      }
+      const faceNames = [...faceNameSet];
       const sig = `${grp[0].kind}:${[...faceNames].sort().join(',')}`;
       if (failedSignatures.has(sig)) continue;
       units.push({ kind: grp[0].kind, sig, faceNames, items: grp, primary: grp[0] });
     }
 
+    const passFailures: DefeatureSkippedItem[] = [];
     for (const unit of units) {
       const feat = unit.primary;
       const sig = unit.sig;
@@ -321,7 +369,7 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
           const chk = checkBrep(res.brep);
           if (!chk.valid) {
             failedSignatures.add(sig);
-            skipped.push({
+            passFailures.push({
               kind: unit.kind,
               faceNames: [...unit.faceNames],
               reason: 'invalid-brep',
@@ -345,7 +393,7 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
         });
       } catch (cause) {
         failedSignatures.add(sig);
-        skipped.push({
+        passFailures.push({
           kind: unit.kind,
           faceNames: [...unit.faceNames],
           reason: 'heal-failed',
@@ -354,7 +402,13 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
       }
     }
 
-    if (dryRun || removedThisPass === 0) break;
+    if (dryRun || removedThisPass === 0) {
+      skipped.push(...passFailures);
+      break;
+    }
+    // Topology changed in this pass: clear transient failure memory so features unblocked by
+    // removed neighbors (e.g. a hole whose rim chamfer was just removed) retry in the next pass (#5450).
+    failedSignatures.clear();
   }
 
   const facesAfter = current.faces.length;

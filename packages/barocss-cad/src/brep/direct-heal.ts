@@ -695,7 +695,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
     if (outer.coedges.length !== 4) continue;
 
     // Collect the 4 adjacent faces in loop order
-    const adjFaces: { readonly face: BrepFace; readonly edge: BrepEdge; readonly edgeLen: number; readonly normal: Point | null }[] = [];
+    const adjFaces: { readonly face: BrepFace; readonly edge: BrepEdge; readonly edgeLen: number; readonly isLine: boolean; readonly normal: Point | null }[] = [];
     let validQuad = true;
     for (const cid of outer.coedges) {
       const co = idx.coedgeById.get(cid)!;
@@ -703,21 +703,22 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       const tw = idx.coedgeById.get(co.twin)!;
       const nbFace = idx.faceById.get(idx.loopById.get(tw.loop)!.face)!;
       const ed = idx.edgeById.get(co.edge)!;
-      if (ed.curve.degree !== 1) { validQuad = false; break; }
+      const isLine = ed.curve.degree === 1;
       const edgeLen = dist(ed.curve.controlPoints[ed.curve.controlPoints.length - 1], ed.curve.controlPoints[0]);
       const nbG = idx.faceGeo.get(nbFace.id);
-      adjFaces.push({ face: nbFace, edge: ed, edgeLen, normal: nbG?.kind === 'plane' ? nbG.n : null });
+      adjFaces.push({ face: nbFace, edge: ed, edgeLen, isLine, normal: nbG?.kind === 'plane' ? nbG.n : null });
     }
     if (!validQuad) continue;
 
     // Check opposite pairs (0,2) and (1,3): one pair are the oblique support faces, the other are
-    // perpendicular end caps OR mitered adjacent chamfer strips (e.g. 2-edge/4-edge chamfer loops).
+    // perpendicular end caps, mitered adjacent chamfer strips, or curved blend end-boundaries.
     for (const [s0, s1, c0, c1] of [[0, 2, 1, 3], [1, 3, 0, 2]] as const) {
+      if (!adjFaces[s0].isLine || !adjFaces[s1].isLine) continue;
       const nA = adjFaces[s0].normal;
       const nB = adjFaces[s1].normal;
       const nC0 = adjFaces[c0].normal;
       const nC1 = adjFaces[c1].normal;
-      if (!nA || !nB || !nC0 || !nC1) continue;
+      if (!nA || !nB) continue;
       // Support faces must be non-parallel and oblique to chamfer normal (15°..75°)
       const dotAB = dot(nA, nB);
       if (Math.abs(dotAB) > 0.96) continue;
@@ -738,9 +739,10 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       const dir1 = dir3(cp1[cp1.length - 1], cp1[0]);
       if (Math.abs(dot(dir0, creaseDir)) < 0.99 || Math.abs(dot(dir1, creaseDir)) < 0.99) continue;
 
-      // End boundaries must be either nearly perpendicular caps (|dot| <= 0.15) OR mitered oblique
-      // neighbor chamfers (|dot| <= 0.85, strictly non-coplanar with this chamfer face).
-      const isValidEnd = (nC: Point): boolean => {
+      // End boundaries must be either nearly perpendicular planar caps (|dot| <= 0.15), mitered
+      // oblique neighbor chamfers (|dot| <= 0.85), or adjacent curved blend faces (nC === null).
+      const isValidEnd = (nC: Point | null): boolean => {
+        if (!nC) return true;
         const d = Math.abs(dot(g.n, nC));
         if (d <= 0.15) return true;
         // Mitered adjacent chamfer: oblique to g.n and also oblique to the crease direction

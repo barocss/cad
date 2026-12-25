@@ -390,3 +390,91 @@ test('#5292 adversarial: connected blend-chain BFS does not over-delete a separa
     'expected clean refusal rather than silently over-deleting separate named feature boss1.side',
   );
 });
+
+test('#5450 history-free base-feature: chamfer & fillet delete-face, adjacent planar offset-face auto-reblend, and disjoint union guard', () => {
+  // 1. Simple box 40x40x20 + Chamfer 3mm -> delete-face heals on both parametric & history-free base-feature
+  const ch2 = evalPart([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 20 },
+    { id: 'ch', kind: 'chamfer', target: 'box', edges: ['box.side0|box.top'], distance: 3 },
+  ], 'ch');
+  const healedChBase = evalPart([
+    { id: 'bf', kind: 'base-feature', brep: ch2 },
+    { id: 'df', kind: 'delete-face', target: 'bf', face: 'ch.face' },
+  ], 'df');
+  assert.equal(checkBrep(healedChBase, { strict: true }).valid, true);
+  assert.equal(healedChBase.faces.length, 6);
+  assert.ok(Math.abs(vol(healedChBase) - 32000) < 1e-4, `expected 32000 mm3, got ${vol(healedChBase)}`);
+
+  // 2. Compound housing: Box 80x60x30 + Boss D20x12 + Hole D10 + Fillet R4 + Chamfer 3 -> frozen as base-feature
+  const f3base = [
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+    { id: 'box', kind: 'extrude', sketch: 'sk1', height: 30 },
+    { id: 'sk2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'boss', kind: 'extrude', sketch: 'sk2', height: 12 },
+    { id: 'u1', kind: 'union', target: 'box', tool: 'boss' },
+    { id: 'h1', kind: 'hole', target: 'u1', center: [20, 0], radius: 5 },
+  ];
+  const u1h1 = evalPart(f3base, 'h1');
+  const topFrontEdge = u1h1.edges.map(e => e.name).find(n => n && n.includes('side0') && n.includes('top'));
+  const topBackEdge = u1h1.edges.map(e => e.name).find(n => n && n.includes('side2') && n.includes('top'));
+  const housing = evalPart([
+    ...f3base,
+    { id: 'fil', kind: 'fillet', target: 'h1', edges: [topFrontEdge], radius: 4 },
+    { id: 'ch', kind: 'chamfer', target: 'fil', edges: [topBackEdge], distance: 3 },
+  ], 'ch');
+  const housingVol = vol(housing);
+
+  // 2a. Delete Face on R4 fillet after remove-history (base-feature) recovers exact R^2*(1-pi/4)*80 mm3
+  const healedFillet = evalPart([
+    { id: 'bf', kind: 'base-feature', brep: housing },
+    { id: 'df', kind: 'delete-face', target: 'bf', face: 'fil.face' },
+  ], 'df');
+  assert.equal(checkBrep(healedFillet, { strict: true }).valid, true);
+  const expectedFilletDelta = 16 * (1 - Math.PI / 4) * 80;
+  assert.ok(
+    Math.abs((vol(healedFillet) - housingVol) - expectedFilletDelta) < 1e-2,
+    `expected fillet heal delta ${expectedFilletDelta.toFixed(3)}, got ${(vol(healedFillet) - housingVol).toFixed(3)}`,
+  );
+
+  // 2b. Offset Face +5 mm on vertical planar face adjacent to R4 fillet after base-feature auto-reblends R4
+  const offsetHousing = evalPart([
+    { id: 'bf', kind: 'base-feature', brep: housing },
+    { id: 'of', kind: 'offset-face', target: 'bf', face: 'box.side0', distance: 5 },
+  ], 'of');
+  assert.equal(checkBrep(offsetHousing, { strict: true }).valid, true);
+  const expectedOffsetDelta = 80 * 30 * 5;
+  assert.ok(
+    Math.abs((vol(offsetHousing) - housingVol) - expectedOffsetDelta) < 1e-1,
+    `expected offset delta ${expectedOffsetDelta}, got ${(vol(offsetHousing) - housingVol).toFixed(3)}`,
+  );
+
+  // 3. Disjoint floating boss union guard: refuse mode throws UNION_DISCONNECTED; split mode returns 2 single-body solids
+  const disjointFeatures = (disjointPolicy) => ({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+      { id: 'box', kind: 'extrude', sketch: 'sk1', height: 15 },
+      { id: 'sk2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'boss', kind: 'extrude', sketch: 'sk2', height: 12 },
+      { id: 'u1', kind: 'union', target: 'box', tool: 'boss', disjointPolicy },
+    ],
+  });
+  assert.throws(
+    () => evaluateCadPart(disjointFeatures('refuse')),
+    err => err instanceof Error && /UNION_DISCONNECTED.*2 disconnected pieces/.test(err.message),
+    'disjoint union with disjointPolicy=refuse must refuse floating boss cleanly',
+  );
+  const splitSnap = evaluateCadPart(disjointFeatures('split'));
+  assert.equal(splitSnap.outputs.length, 2, 'disjoint union with disjointPolicy=split must return 2 independent bodies');
+  for (const out of splitSnap.outputs) {
+    assert.equal(out.brep.bodies.length, 1);
+    assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  }
+  const vols = splitSnap.outputs.map(o => vol(o.brep)).sort((a, b) => a - b);
+  assert.ok(Math.abs(vols[0] - Math.PI * 100 * 12) < 1e-3, `boss volume ${vols[0]}`);
+  assert.ok(Math.abs(vols[1] - 80 * 60 * 15) < 1e-3, `box volume ${vols[1]}`);
+});

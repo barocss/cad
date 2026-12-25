@@ -582,6 +582,42 @@ export function validateHealedCandidate(
     }
   }
 
+  // Inner-loop hole preservation check (#5450): if a surviving planar neighbor face had an inner
+  // hole loop bordering unrelated faces (not in deleteIds), the candidate must not cap that hole.
+  for (const nbId of neighborIds) {
+    const nf = idx.faceById.get(nbId);
+    const ng = idx.faceGeo.get(nbId);
+    if (!nf || ng?.kind !== 'plane' || nf.loops.length < 2) continue;
+    let preservedInnerCount = 0;
+    for (const lid of nf.loops) {
+      const lp = idx.loopById.get(lid);
+      if (!lp || lp.kind !== 'inner') continue;
+      let touchesDeleted = false;
+      for (const cid of lp.coedges) {
+        const co = idx.coedgeById.get(cid);
+        const tw = co?.twin ? idx.coedgeById.get(co.twin) : undefined;
+        const otherFace = tw ? idx.loopById.get(tw.loop)?.face : undefined;
+        if (otherFace && deleteIds.has(otherFace)) { touchesDeleted = true; break; }
+      }
+      if (!touchesDeleted) preservedInnerCount++;
+    }
+    if (preservedInnerCount > 0) {
+      let candInnerCount = 0;
+      const candLoops = new Map(candidate.loops.map(l => [l.id, l]));
+      for (const cf of candidate.faces) {
+        const cfg = faceGeometry(cf);
+        if (cfg?.kind !== 'plane' || dot(cfg.n, ng.n) < 1 - 1e-4) continue;
+        if (Math.abs(dotSub(cfg.o, ng.o, ng.n)) > surfTol) continue;
+        for (const clid of cf.loops) {
+          if (candLoops.get(clid)?.kind === 'inner') candInnerCount++;
+        }
+      }
+      if (candInnerCount < preservedInnerCount) {
+        return { ok: false, reason: `unrelated inner loop on "${nf.name ?? nf.id}" was collaterally capped` };
+      }
+    }
+  }
+
   return { ok: true };
 }
 

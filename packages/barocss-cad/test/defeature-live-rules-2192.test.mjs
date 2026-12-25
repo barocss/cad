@@ -109,3 +109,56 @@ test('Siemens NX Live Rules: recognizes equal-radius bolt patterns, symmetric fa
   const sideRules = recognizeLiveRules(plateBrep, ['plate.side1']);
   assert.ok(sideRules.byKind.symmetric.includes('plate.side3'), 'opposite side wall must be recognized as symmetric');
 });
+
+test('#5450 defeatureBrep: heals Box 50x40x20 + Hole D8 + 4-edge Fillet R3 + Chamfer 1.43 and 3-edge spherical-corner Fillet back to exact 40000 mm3 box', () => {
+  // 1. Box 50x40x20 + Hole D8 + 4-edge top Fillet R3 + bottom Chamfer 1.43 -> Defeature (Holes <= 10, Fillets <= 3, Chamfers <= 3)
+  const chBrep = evalPart([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-25, -20], max: [25, 20] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 20 },
+    { id: 'h1', kind: 'hole', target: 'box', center: [0, 0], radius: 4 },
+    { id: 'fil', kind: 'fillet', target: 'h1', edges: ['box.side0|box.top', 'box.side1|box.top', 'box.side2|box.top', 'box.side3|box.top'], radius: 3 },
+    { id: 'ch', kind: 'chamfer', target: 'fil', edges: ['box.bottom|box.side0'], distance: 1.43 },
+  ], 'ch');
+  const df1 = defeatureBrep(chBrep, {
+    removeHoles: { maxDiameter: 10 },
+    removeFillets: { maxRadius: 3 },
+    removeChamfers: { maxWidth: 3 },
+  });
+  assert.equal(df1.valid, true);
+  assert.equal(checkBrep(df1.brep, { strict: true }).valid, true);
+  assert.equal(df1.facesAfter, 6);
+  assert.equal(df1.skipped.length, 0, `expected 0 skipped features, got ${JSON.stringify(df1.skipped)}`);
+  assert.ok(Math.abs(df1.volumeAfterMM3 - 40000) < 1e-4, `expected exact 40000 mm3, got ${df1.volumeAfterMM3}`);
+
+  // 2. 3-edge converging corner fillet (with spherical corner patch) + Hole D8 -> absorbs corner patch & heals atomically
+  const cornerBrep = evalPart([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-25, -20], max: [25, 20] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 20 },
+    { id: 'h1', kind: 'hole', target: 'box', center: [0, 0], radius: 4 },
+    { id: 'fil', kind: 'fillet', target: 'h1', edges: ['box.side0|box.top', 'box.side1|box.top', 'box.side0|box.side1'], radius: 3 },
+  ], 'fil');
+  const df2 = defeatureBrep(cornerBrep, {
+    removeHoles: { maxDiameter: 10 },
+    removeFillets: { maxRadius: 3 },
+  });
+  assert.equal(df2.valid, true);
+  assert.equal(checkBrep(df2.brep, { strict: true }).valid, true);
+  assert.equal(df2.facesAfter, 6);
+  assert.equal(df2.skipped.length, 0, `expected 0 skipped features on corner fillet, got ${JSON.stringify(df2.skipped)}`);
+  assert.ok(Math.abs(df2.volumeAfterMM3 - 40000) < 1e-4, `expected exact 40000 mm3, got ${df2.volumeAfterMM3}`);
+
+  // 3. Adversarial Pillar 1: when Hole D8 is PROTECTED (maxDiameter: 4 < 8), unblending 4-edge top fillet
+  //    MUST NOT collaterally cap the protected hole's inner loop on box.top.
+  const dfProtected = defeatureBrep(chBrep, {
+    removeHoles: { maxDiameter: 4 },
+    removeFillets: { maxRadius: 3 },
+    removeChamfers: { maxWidth: 3 },
+  });
+  assert.equal(checkBrep(dfProtected.brep, { strict: true }).valid, true);
+  const topFace = dfProtected.brep.faces.find(f => f.name === 'box.top');
+  assert.ok(topFace, 'box.top must survive');
+  const topInnerLoops = topFace.loops
+    .map(lid => dfProtected.brep.loops.find(l => l.id === lid))
+    .filter(lp => lp?.kind === 'inner');
+  assert.equal(topInnerLoops.length, 1, 'protected through-hole inner loop on box.top must NEVER be collaterally capped');
+});
