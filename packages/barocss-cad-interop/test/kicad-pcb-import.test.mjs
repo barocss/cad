@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   brepFromPrismatic,
   brepMassProperties,
-  checkBrep,
   exportStep,
   prismaticFromProfile,
 } from '@barocss/cad';
@@ -319,4 +318,27 @@ test('parseVrmlModel parses KiCad WRL meshes with transforms & colors', () => {
   assert.ok(parsed);
   assert.ok(parsed.indices.length === 36); // box = 12 triangles = 36 indices
   assert.ok(Math.abs(parsed.color[2] - 0.35) < 1e-4);
+});
+
+test('#5440 importKicadPcb rejects negative, zero, and non-finite board thickness instead of silently clamping to 0.1 mm', () => {
+  for (const badThickness of [-2.5, 0, 'NaN', 'Infinity', '-Infinity']) {
+    const pcbText = makeRealisticMultiLayerBoard({ thickness: badThickness });
+    assert.throws(
+      () => importKicadPcb(pcbText),
+      RangeError,
+      `thickness=${badThickness} must throw RangeError`,
+    );
+  }
+  // Sub-minimum positive thickness (< 0.1 mm) clamps with an explicit diagnostic warning.
+  const thin = importKicadPcb(makeRealisticMultiLayerBoard({ thickness: 0.05 }));
+  assert.equal(thin.thicknessMM, 0.1);
+  assert.ok(
+    thin.diagnostics.some(d => /below minimum 0\.1 mm/i.test(d)),
+    `expected diagnostic warning, got: ${JSON.stringify(thin.diagnostics)}`,
+  );
+  // Omitted (general (thickness ...)) defaults cleanly to 1.6 mm without warnings.
+  const omitted = makeRealisticMultiLayerBoard().replace(/\(thickness\s+[^)]+\)/, '');
+  const defRes = importKicadPcb(omitted);
+  assert.equal(defRes.thicknessMM, 1.6);
+  assert.equal(defRes.diagnostics.filter(d => /thickness/i.test(d)).length, 0);
 });

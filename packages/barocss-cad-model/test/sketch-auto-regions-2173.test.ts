@@ -8,6 +8,7 @@ import {
   pickSketchRegionAt,
   profileOf,
   profileOfRegions,
+  sketchShapesToCurveSegments,
   type SketchShape,
 } from '../src/sketch';
 
@@ -106,4 +107,59 @@ test('#2173 circle bisected by an open overhanging chord produces 2 deterministi
   const ev = evaluatePart(doc, 1);
   assert.ok(ev.ok, JSON.stringify(!ev.ok && ev.error));
   assert.ok(close(ev.bodies[0].volume!, expectedHalf * 4, 1e-2));
+});
+
+test('#5363 sketchShapesToCurveSegments skips NaN/Infinity shapes without poisoning sibling detectSketchRegions', () => {
+  const validRect: SketchShape = { kind: 'rectangle', a: [0, 0], b: [10, 10], ids: ['e1', 'e2', 'e3', 'e4'] };
+  const badShapes: SketchShape[] = [
+    { kind: 'rectangle', a: [Number.NaN, 0], b: [10, 10] },
+    { kind: 'rectangle', a: [0, 0], b: [Number.POSITIVE_INFINITY, 10] },
+    { kind: 'circle', c: [Number.NaN, 0], r: 5 },
+    { kind: 'circle', c: [0, 0], r: Number.POSITIVE_INFINITY },
+    { kind: 'slot', a: [Number.NaN, 0], b: [10, 0], r: 2 },
+    { kind: 'polygon', points: [[Number.NaN, 0], [10, 0], [10, 10]], closed: true },
+    { kind: 'polygon', points: [[0, 0], [10, 0], [10, 10]], bulges: [Number.NaN, 0, 0], closed: true },
+  ];
+  assert.equal(sketchShapesToCurveSegments(badShapes.slice(0, 6)).length, 0);
+  const segs = sketchShapesToCurveSegments([...badShapes, validRect]);
+  assert.ok(segs.length > 0);
+  for (const seg of segs) {
+    if (seg.kind === 'line') {
+      assert.ok(seg.a.every(Number.isFinite) && seg.b.every(Number.isFinite));
+    } else if (seg.kind === 'arc') {
+      assert.ok(seg.c.every(Number.isFinite) && Number.isFinite(seg.r) && Number.isFinite(seg.t0) && Number.isFinite(seg.sweep));
+    }
+  }
+  const regions = detectSketchRegions([badShapes[5], validRect]);
+  assert.equal(regions.length, 1);
+  assert.ok(close(regions[0].area, 100, 1e-3));
+
+  // Extreme finite bulge (1e200) whose arcOf overflows must be skipped cleanly without poisoning sibling regions
+  const overflowBulgePoly: SketchShape = {
+    kind: 'polygon',
+    points: [[20, 0], [30, 0], [30, 10]],
+    bulges: [1e200, 0, 0],
+    closed: true,
+  };
+  const regionsWithOverflow = detectSketchRegions([overflowBulgePoly, validRect]);
+  assert.equal(regionsWithOverflow.length, 1);
+  assert.ok(close(regionsWithOverflow[0].area, 100, 1e-3));
+});
+
+test('#5361 sketchShapesToCurveSegments preserves 1-vertex closed cubic Bézier teardrop loops', () => {
+  const teardrop: SketchShape = {
+    kind: 'polygon',
+    points: [[0, 0]],
+    closed: true,
+    bulges: [0],
+    beziers: [{ cp1: [15, 15], cp2: [-15, 15] }],
+    ids: ['e1'],
+  };
+  const segs = sketchShapesToCurveSegments([teardrop]);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].kind, 'curve');
+  const regions = detectSketchRegions([teardrop]);
+  assert.equal(regions.length, 1);
+  // Exact Green's theorem area of cubic Bézier loop (0,0)-(15,15)-(-15,15)-(0,0): 3/20 * (15*15 - (-15)*15) = 67.5 mm²
+  assert.ok(close(regions[0].area, 67.5, 1e-3), `expected area 67.5, got ${regions[0].area}`);
 });

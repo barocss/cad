@@ -110,7 +110,7 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
     return { kind: 'sketch', profile: 'loop', segments: slotSegments(s.a, s.b, s.r), slot: { a: [...s.a], b: [...s.b], r: s.r, ...(exprs ? { expressions: exprs } : {}) } };
   }
   if (!s.closed || s.pending) return null;
-  if (s.points.length < 2 || !s.points.every(isFinitePt2) || (s.bulges && !s.bulges.every(Number.isFinite))) return null;
+  if (s.points.length < 2 || !s.points.every(isFinitePt2) || (s.bulges && !s.bulges.every(Number.isFinite)) || (s.beziers && !s.beziers.every(b => b == null || wellFormedBezierSegment(b)))) return null;
   const rect = rectangleNode(s); if (rect) return rect;
   // Straight convex outlines keep the polygon path (all features); concave or curved ones become a line + arc + NURBS loop.
   const hasBeziers = (s.beziers ?? []).some(Boolean);
@@ -241,19 +241,39 @@ function exactPolygonBoundaryDistance(s: Extract<SketchShape, { kind: 'polygon' 
 
 /** Where an attached circle lies against its outline: inside it, outside it, or across its edge. */
 export function circleRelation(s: Extract<SketchShape, { kind: 'polygon' }>, c: { c: [number, number]; r: number }): 'inside' | 'outside' | 'crossing' {
+  if (!isFinitePt2(c.c) || !Number.isFinite(c.r) || !(c.r > 0)) {
+    throw new RangeError('circleRelation requires a finite circle center and positive finite radius.');
+  }
   const ring = shapeOutline(s);
-  if (exactPolygonBoundaryDistance(s, c.c) < c.r - 1e-6) return 'crossing';
+  if (ring.length < 3) {
+    throw new RangeError('circleRelation requires a valid finite closed polygon outline.');
+  }
+  const dist = exactPolygonBoundaryDistance(s, c.c);
+  if (!Number.isFinite(dist)) {
+    throw new RangeError('circleRelation encountered non-finite boundary distance.');
+  }
+  if (dist < c.r - 1e-6) return 'crossing';
   return inside(c.c, ring) ? 'inside' : 'outside';
 }
 
 /** A closed shape's outline, sampled (for drawing and for telling holes from regions). */
 export function shapeOutline(s: SketchShape, parameters: Readonly<Record<string, number>> = {}): P2[] {
-  if (s.kind === 'rectangle') return [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
-  if (s.kind === 'circle') return Array.from({ length: 48 }, (_, i) => [s.c[0] + s.r * Math.cos(i * Math.PI / 24), s.c[1] + s.r * Math.sin(i * Math.PI / 24)] as P2);
-  if (s.kind === 'slot') return sampleSlot(s.a, s.b, s.r);
+  if (s.kind === 'rectangle') {
+    if (!isFinitePt2(s.a) || !isFinitePt2(s.b)) return [];
+    return [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
+  }
+  if (s.kind === 'circle') {
+    if (!isFinitePt2(s.c) || !Number.isFinite(s.r) || !(s.r > 0)) return [];
+    return Array.from({ length: 48 }, (_, i) => [s.c[0] + s.r * Math.cos(i * Math.PI / 24), s.c[1] + s.r * Math.sin(i * Math.PI / 24)] as P2);
+  }
+  if (s.kind === 'slot') {
+    if (!isFinitePt2(s.a) || !isFinitePt2(s.b) || !Number.isFinite(s.r) || !(s.r > 0) || (s.a[0] === s.b[0] && s.a[1] === s.b[1])) return [];
+    return sampleSlot(s.a, s.b, s.r);
+  }
   if (s.kind === 'bezier') return wellFormedBezier(s) ? bezierSamples(s.poles) : [];
   if (s.kind === 'equation-curve') return wellFormedEquationCurve(s) ? equationCurveSamples(s, parameters) : [];
   if (s.kind === 'text') return [];
+  if (!s.points.length || !s.points.every(isFinitePt2) || (s.bulges && !s.bulges.every(Number.isFinite)) || (s.beziers && !s.beziers.every(b => b == null || wellFormedBezierSegment(b)))) return [];
   return sampleOutline(s.points as P2[], s.bulges, true, s.beziers);
 }
 
@@ -277,6 +297,7 @@ export function openShapeNode(
     }
   }
   if (s.kind !== 'polygon' || s.closed || s.pending || s.points.length < 2) return shapeNode(s, parameters);
+  if (!s.points.every(isFinitePt2) || (s.bulges && !s.bulges.every(Number.isFinite)) || (s.beziers && !s.beziers.every(b => b == null || wellFormedBezierSegment(b)))) return null;
   const hasSpan = s.points.some((p, i) => i > 0 && Math.hypot(p[0] - s.points[i - 1][0], p[1] - s.points[i - 1][1]) > 1e-5);
   if (!hasSpan) return null;
   const hasOpenBeziers = (s.beziers ?? []).some(Boolean);
@@ -295,12 +316,36 @@ export function openShapeNode(
 
 /** A sketch node's outline as line, arc, and NURBS segments (a circle: one full arc). */
 export function loopOf(n: SketchNode, parameters: Readonly<Record<string, number>> = {}): DocSegment[] {
-  const num = (p: readonly unknown[]) => [Number(p[0]), Number(p[1])] as [number, number];
+  const num = (p: readonly unknown[]) => {
+    const out: [number, number] = [Number(p[0]), Number(p[1])];
+    if (!Number.isFinite(out[0]) || !Number.isFinite(out[1])) {
+      throw new RangeError('Non-finite 2D coordinate in sketch node.');
+    }
+    return out;
+  };
+  const checkRawPt = (p: readonly unknown[]) => {
+    if ((typeof p[0] === 'number' && !Number.isFinite(p[0])) || (typeof p[1] === 'number' && !Number.isFinite(p[1]))) {
+      throw new RangeError('Non-finite 2D coordinate in sketch node.');
+    }
+  };
   switch (n.profile) {
     case 'rectangle': { const a = num(n.min), b = num(n.max); return [a, [b[0], a[1]], b, [a[0], b[1]]].map(start => ({ kind: 'line', start: start as [number, number] })); }
-    case 'circle': { const c = num(n.center), r = Number(n.radius); return [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }]; }
+    case 'circle': {
+      const c = num(n.center), r = Number(n.radius);
+      if (!Number.isFinite(r) || !(r > 0)) throw new RangeError('Non-finite or non-positive circle radius in sketch node.');
+      return [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }];
+    }
     case 'polygon': return (n.closed === false ? n.points.slice(0, -1) : n.points).map(p => ({ kind: 'line', start: num(p) }));
-    case 'loop': return n.segments;
+    case 'loop': {
+      for (const seg of n.segments) {
+        checkRawPt(seg.start);
+        if (seg.kind === 'arc') checkRawPt(seg.center);
+        else if (seg.kind === 'nurbs') {
+          for (const cp of seg.controlPoints) checkRawPt(cp);
+        }
+      }
+      return n.segments;
+    }
     case 'equation-curve': {
       const input = resolveEquationCurveInput(n, parameters);
       if ('error' in input) throw new Error(input.error);

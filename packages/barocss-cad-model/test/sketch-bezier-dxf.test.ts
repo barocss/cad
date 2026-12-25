@@ -42,3 +42,21 @@ test('malformed and degenerate Beziers reject the whole export without mutating 
  }
  for(const poles of [[[0,0],[1,1],[2,2]],[[0,0],[2,0],[0,2],[0,0]]])assert.equal(sketchDxf(node([poles]),{}).report.modelSpace.SPLINE,1);
 });
+
+test('#5375 sketchDxfDocument exports Polygon.beziers on construction polygons as exact cubic SPLINE entities',()=>{
+ const bezPoly={kind:'polygon',points:[[0,0],[20,0],[20,10],[0,10]],closed:true,beziers:[{cp1:[6,12],cp2:[14,12]},null,null,null],construction:true};
+ const source={kind:'sketch',id:'n0',profile:'rectangle',min:[0,0],max:[10,6],construction:[bezPoly]} as unknown as SketchNode;
+ const doc=sketchDxfDocument(source,{});
+ const splines=doc.entities.filter((e): e is Extract<typeof e, { type: 'spline' }>=>e.type==='spline'&&e.layer==='CONSTRUCTION');
+ assert.equal(splines.length,1);
+ assert.equal(splines[0].degree,3);
+ assert.deepEqual(splines[0].control,[[0,0],[6,12],[14,12],[20,0]]);
+ const lines=doc.entities.filter(e=>e.type==='lwpolyline'&&e.layer==='CONSTRUCTION');
+ assert.equal(lines.length,3);
+ // Round-trip through AC1015 writer and verify independent de Boor evaluation at t=0.5
+ const dxf=sketchDxf(source,{});
+ assert.equal(dxf.report.modelSpace.SPLINE,1);
+ const parsed=read(dxf.text);
+ assert.equal(parsed.splines.length,1);
+ near(deBoor(parsed.splines[0],0.5),bernstein([[0,0],[6,12],[14,12],[20,0]],0.5));
+});

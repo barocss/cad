@@ -256,3 +256,12 @@ test('an ellipse hole loses its definition on Finish, so a body edge of it is an
   }
   assert.equal(ellipseSideEdge(doc.nodes, 'n1.side[e1]|n1.top'), false);
 });
+
+test('#5385 ellipseOutline, ellipseShape, and normalAngle reject non-finite and non-positive inputs', () => {
+  assert.throws(() => normalAngle(Number.NaN), RangeError);
+  assert.throws(() => normalAngle(Number.POSITIVE_INFINITY), RangeError);
+  assert.throws(() => ellipseOutline({ center: [0, 0], rx: Number.NaN, ry: 10, angle: 0 }), RangeError);
+  assert.throws(() => ellipseOutline({ center: [Number.POSITIVE_INFINITY, 0], rx: 10, ry: 5, angle: 0 }), RangeError);
+  assert.throws(() => ellipseOutline({ center: [0, 0], rx: 0, ry: 10, angle: 0 }), RangeError);
+  assert.throws(() => ellipseShape({ center: [0, 0], rx: 10, ry: -5, angle: 0 }), RangeError);
+});

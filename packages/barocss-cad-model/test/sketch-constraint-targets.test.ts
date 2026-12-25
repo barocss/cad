@@ -7,7 +7,7 @@ import { partBreps } from '../src/engine/evaluate';
 import { SketchHistory } from '../src/sketch/history';
 import { profileOf } from '../src/sketch/loops';
 import { sketchShapes } from '../src/sketch/reopen';
-import { applyConstraint, constraintEntries, constraintOptions, solveShape, type ConstraintKind, type Polygon, type SketchPick } from '../src/sketch/rules';
+import { applyConstraint, constraintEntries, constraintOptions, dimensionKey, dimensionValue, solveShape, type ConstraintKind, type Polygon, type SketchPick } from '../src/sketch/rules';
 
 const source = (): Polygon => ({
   kind: 'polygon', closed: true,
@@ -82,4 +82,74 @@ test('valid Fix and axis constraints preserve rank, geometry, history and native
   const [{ brep }] = partBreps(result.doc);
   assert.equal(checkBrep(brep, { strict: true }).valid, true);
   assert.ok(Math.abs(brepMassProperties(brep, 1).volume - 40 * 20 * 10) < 1e-8);
+});
+
+test('#5432 split()/dimensionKey() respect Polygon.beziers and NaN bulges; dimensionValue guards non-finite inputs', () => {
+  const bezQuad: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [40, 0], [40, 20], [0, 20]],
+    bulges: [0, 0, 0, 0],
+    beziers: [{ cp1: [12, 10], cp2: [28, 10] }, null, null, null],
+  };
+  // Cubic Bézier edge 0 must NOT be offered straight-line constraints
+  const opt0 = constraintOptions(bezQuad, [edge(0)]);
+  assert.notEqual(opt0.horizontal, null);
+  assert.notEqual(opt0.vertical, null);
+
+  const opt02 = constraintOptions(bezQuad, [edge(0), edge(2)]);
+  assert.notEqual(opt02.parallel, null);
+  assert.notEqual(opt02.perpendicular, null);
+  assert.notEqual(opt02.equal, null);
+  assert.notEqual(opt02.horizontal, null);
+
+  const optSym = constraintOptions(bezQuad, [point(2), point(3), edge(0)]);
+  assert.notEqual(optSym.symmetric, null);
+
+  // Angle dimension between a Bézier edge and a straight edge must be null
+  assert.equal(dimensionKey(bezQuad, [edge(0), edge(2)]), null);
+  // Single Bézier edge still supports length dimension
+  assert.equal(dimensionKey(bezQuad, [edge(0)]), 'len0');
+  const bezLen = dimensionValue(bezQuad, 'len0');
+  assert.ok(bezLen !== null && bezLen > 40 && Number.isFinite(bezLen));
+
+  // NaN bulge must NOT be treated as a straight line
+  const nanBulgePoly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [40, 0], [40, 20], [0, 20]],
+    bulges: [Number.NaN, 0, 0, 0],
+  };
+  assert.notEqual(constraintOptions(nanBulgePoly, [edge(0)]).horizontal, null);
+  assert.equal(dimensionKey(nanBulgePoly, [edge(0)]), null);
+  assert.equal(dimensionKey(nanBulgePoly, [edge(0), edge(2)]), null);
+  assert.equal(dimensionValue(nanBulgePoly, 'len0'), null);
+  assert.equal(dimensionValue(nanBulgePoly, 'rad0'), null);
+
+  // Non-finite point coordinates must return null from dimensionValue, never NaN
+  const nanPtPoly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[Number.NaN, 0], [100, 0], [100, 100], [0, 100]],
+  };
+  assert.equal(dimensionValue(nanPtPoly, 'len0'), null);
+  assert.equal(dimensionValue(nanPtPoly, 'dist0_1'), null);
+  assert.equal(dimensionValue(nanPtPoly, 'dx0_1'), null);
+  assert.equal(dimensionValue(nanPtPoly, 'ang0_2'), null);
+
+  // Zero-chord bulged edge and extreme-bulge overflow must return null rather than throwing RangeError
+  const zeroChordArcPoly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [0, 0], [40, 20]],
+    bulges: [0.5, 0, 0],
+  };
+  assert.equal(dimensionValue(zeroChordArcPoly, 'rad0'), null);
+  const overflowBulgePoly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [40, 0], [40, 20]],
+    bulges: [1e200, 0, 0],
+  };
+  assert.equal(dimensionValue(overflowBulgePoly, 'rad0'), null);
 });

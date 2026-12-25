@@ -434,7 +434,17 @@ export function parseKicadPcbRaw(
 
   const version = sexprNum(sexprChild(root, 'version')?.[1]) ?? 20240108;
   const generator = sexprText(sexprChild(root, 'generator')?.[1]) ?? undefined;
-  const thicknessMM = sexprNum(sexprChild(sexprChild(root, 'general'), 'thickness')?.[1]) ?? 1.6;
+  const thicknessNode = sexprChild(sexprChild(root, 'general'), 'thickness');
+  let thicknessMM = 1.6;
+  if (thicknessNode) {
+    const parsedThickness = sexprNum(thicknessNode[1]);
+    if (parsedThickness === null || !Number.isFinite(parsedThickness) || parsedThickness <= 0) {
+      throw new RangeError(
+        `Invalid .kicad_pcb board thickness (${String(thicknessNode[1])}): thickness must be a positive finite number in mm`,
+      );
+    }
+    thicknessMM = parsedThickness;
+  }
   const setup = sexprChild(root, 'setup');
   const auxXY = sexprXY(sexprChild(setup, 'aux_axis_origin'));
   const auxAxisOrigin = auxXY ? { x: auxXY[0], y: auxXY[1] } : undefined;

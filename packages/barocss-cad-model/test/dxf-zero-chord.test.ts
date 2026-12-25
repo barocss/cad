@@ -3,6 +3,7 @@ import test from 'node:test';
 import { runDraftTool, withDrawingDraft } from '../src/chat/drafts';
 import { emptyDoc } from '../src/engine/doc';
 import { readDxfSketch } from '../src/sketch/dxfRead';
+import { dxfBulge } from '../src/sketch/dxfBulge';
 import { readUnderlay } from '../src/sketch/dxfUnderlay';
 
 type Groups = (string | number)[];
@@ -124,4 +125,13 @@ test('nonfinite derived values and radius underflow are refused before returning
   assert.throws(() => readUnderlay(drawing([], finiteLocal, [10, 0, 20, 1.6e308]), 1), /\[DXF_MALFORMED\].*nonfinite underlay point/);
   const normal = polyline(type, [[-2, 0, 1], [2, 0]]);
   assert.throws(() => readUnderlay(drawing([], normal, [10, 0, 20, 0, 41, 1e155, 42, 1e155]), 1), /\[DXF_MALFORMED\].*invalid underlay scale/);
+});
+
+test('#5383 dxfBulge rejects NaN and ±Infinity bulges with DXF_MALFORMED', () => {
+  for (const bulge of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => dxfBulge([0, 0], [10, 0], bulge, 'LWPOLYLINE'),
+      { message: /\[DXF_MALFORMED\].*nonfinite/ },
+    );
+  }
 });

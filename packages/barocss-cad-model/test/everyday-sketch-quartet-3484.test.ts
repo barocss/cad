@@ -246,3 +246,40 @@ test('#5340 project3DEdgeToSketch returns null for non-finite segment, polyline,
   assert.equal(faceRes.projectedLoopCount, 1);
   assert.equal(faceRes.skippedDegenerateCount, 1);
 });
+
+test('#5400 mirrorSketchShapes preserves Polygon.rules/metadata and rejects ±Infinity axis endpoints', () => {
+  const poly: SketchShape = {
+    kind: 'polygon',
+    points: [[10, 0], [30, 0], [30, 20]],
+    closed: true,
+    ids: ['p0', 'p1', 'p2'],
+    rules: [{ kind: 'equal', a: 0, b: 1 }, { kind: 'fix', point: 0, at: [10, 0] }],
+    expressions: { len0: 'W' },
+    dimHints: { len0: 'W' },
+    pendingParams: { W: { value: 20, expr: null } },
+  };
+  const res = mirrorSketchShapes([poly], {
+    axis: { a: [0, 0], b: [0, 100] },
+    shapeIndices: [0],
+    copy: true,
+  });
+  assert.ok(!('error' in res), 'error' in res ? res.error : '');
+  const mirrored = res.shapes[1];
+  assert.equal(mirrored.kind, 'polygon');
+  assert.deepEqual(mirrored.rules, [{ kind: 'equal', a: 0, b: 1 }, { kind: 'fix', point: 0, at: [-10, 0] }]);
+  assert.deepEqual(mirrored.expressions, { len0: 'W' });
+  assert.deepEqual(mirrored.dimHints, { len0: 'W' });
+  assert.deepEqual(mirrored.pendingParams, { W: { value: 20, expr: null } });
+
+  // Non-finite axis endpoints (±Infinity, NaN, and finite-difference overflow) must return { error }
+  const circle: SketchShape = { kind: 'circle', c: [10, 0], r: 5, ids: ['c0'] };
+  for (const axis of [
+    { a: [0, 0] as [number, number], b: [Number.POSITIVE_INFINITY, 0] as [number, number] },
+    { a: [Number.NEGATIVE_INFINITY, 0] as [number, number], b: [0, 0] as [number, number] },
+    { a: [0, Number.NaN] as [number, number], b: [10, 0] as [number, number] },
+    { a: [-1e308, 0] as [number, number], b: [1e308, 0] as [number, number] },
+  ]) {
+    const errRes = mirrorSketchShapes([circle], { axis, shapeIndices: [0], copy: true });
+    assert.ok('error' in errRes, `expected error for axis=${JSON.stringify(axis)}`);
+  }
+});

@@ -45,9 +45,15 @@ export type ConstraintKind = 'horizontal' | 'vertical' | 'parallel' | 'perpendic
 
 export const isSettled = (s: SketchShape | null | undefined): s is Polygon => s?.kind === 'polygon' && s.closed && !s.pending;
 export const samePick = (a: SketchPick, b: SketchPick) => a.kind === b.kind && a.i === b.i && !a.done === !b.done && (a.pattern ?? '') === (b.pattern ?? '');
-const isArc = (s: Polygon, i: number) => !s.beziers?.[i] && !!s.bulges?.[i];
+const isFiniteBulge = (b: number | undefined): boolean => b === undefined || Number.isFinite(b);
+const isArc = (s: Polygon, i: number) => {
+  if (s.beziers?.[i]) return false;
+  const b = s.bulges?.[i];
+  return b !== undefined && Number.isFinite(b) && b !== 0;
+};
 const isBezier = (s: Polygon, i: number) => !!s.beziers?.[i];
-const isLine = (s: Polygon, i: number) => i >= 0 && i < s.points.length && !isArc(s, i) && !isBezier(s, i);
+const isLine = (s: Polygon, i: number) =>
+  i >= 0 && i < s.points.length && !isBezier(s, i) && isFiniteBulge(s.bulges?.[i]) && !isArc(s, i);
 const edgeName = (s: Polygon, i: number) => `${isBezier(s, i) ? 'curve' : isArc(s, i) ? 'arc' : 'edge'} ${i + 1}`;
 const list = (names: string[]) => names.length <= 1 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
 const round = (v: number) => Math.round(v * 1e4) / 1e4;
@@ -137,7 +143,7 @@ function checkedEdit(candidate: Polygon, prev: Polygon | null, what: string, r: 
 
 function split(s: Polygon, picks: readonly SketchPick[]) {
   const points = picks.filter(p => p.kind === 'point').map(p => p.i), edges = picks.filter(p => p.kind === 'edge').map(p => p.i);
-  return { points, edges, lines: edges.filter(i => !isArc(s, i)), arcs: edges.filter(i => isArc(s, i)), circles: picks.filter(p => p.kind === 'circle' && !p.done).map(p => p.i) };
+  return { points, edges, lines: edges.filter(i => isLine(s, i)), arcs: edges.filter(i => isArc(s, i)), circles: picks.filter(p => p.kind === 'circle' && !p.done).map(p => p.i) };
 }
 const hasRule = (s: Polygon, test: (r: SketchRule) => boolean) => (s.rules ?? []).some(test);
 const pairRule = (kind: SketchRule['kind'], a: number, b: number) => (r: SketchRule) =>
@@ -195,39 +201,40 @@ export function constraintOptions(s: Polygon, picks: readonly SketchPick[]): Rec
     const { points, edges, lines, arcs, circles } = split(s, picks), loose = picks.some(p => p.kind === 'circle' && p.done);
     const coincident = loose ? 'Circles drawn on their own move freely: attach them to the outline (draw them inside it) to constrain them'
       : circles.length === 2 && !points.length && !edges.length ? (hasRule(s, r => r.kind === 'cconc' && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already concentric' : null)
-        : circles.length === 1 && arcs.length === 1 && !lines.length && !points.length ? (hasRule(s, r => r.kind === 'carcconc' && r.arc === arcs[0] && r.circle === circles[0]) ? 'Already concentric' : null)
+        : circles.length === 1 && edges.length === 1 && arcs.length === 1 && !points.length ? (hasRule(s, r => r.kind === 'carcconc' && r.arc === arcs[0] && r.circle === circles[0]) ? 'Already concentric' : null)
           : 'Select two circles, or an arc and a circle (same centre)';
     const tangent = loose ? 'Circles drawn on their own move freely: attach them to the outline to constrain them'
-      : circles.length === 1 && lines.length === 1 && !arcs.length && !points.length ? (hasRule(s, r => r.kind === 'ctan' && r.edge === lines[0] && r.circle === circles[0]) ? 'Already tangent' : null)
-        : circles.length === 1 && arcs.length === 1 && !lines.length && !points.length ? (hasRule(s, r => r.kind === 'actan' && r.arc === arcs[0] && r.circle === circles[0]) ? 'Already tangent' : null)
+      : circles.length === 1 && edges.length === 1 && lines.length === 1 && !points.length ? (hasRule(s, r => r.kind === 'ctan' && r.edge === lines[0] && r.circle === circles[0]) ? 'Already tangent' : null)
+        : circles.length === 1 && edges.length === 1 && arcs.length === 1 && !points.length ? (hasRule(s, r => r.kind === 'actan' && r.arc === arcs[0] && r.circle === circles[0]) ? 'Already tangent' : null)
           : circles.length === 2 && !edges.length && !points.length ? (hasRule(s, r => r.kind === 'cctan' && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already tangent' : null)
             : 'Select a straight edge and a circle, an arc and a circle, or two circles';
     const symmetric = loose ? 'Circles drawn on their own move freely: attach them to the outline to constrain them'
-      : circles.length === 2 && lines.length === 1 && !arcs.length && !points.length ? (hasRule(s, r => r.kind === 'csym' && r.line === lines[0] && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already symmetric' : null)
+      : circles.length === 2 && edges.length === 1 && lines.length === 1 && !points.length ? (hasRule(s, r => r.kind === 'csym' && r.line === lines[0] && ((r.a === circles[0] && r.b === circles[1]) || (r.a === circles[1] && r.b === circles[0]))) ? 'Already symmetric' : null)
         : why;
     return { horizontal: why, vertical: why, parallel: why, perpendicular: why, equal: why, fix: why, coincident, tangent, symmetric };
   }
   const { points, edges, lines, arcs } = split(s, picks), hv = hvOf(s);
   const tangentJoint = selectedTangentJoint(s, picks);
-  const onlyLines = (min: number, max = Infinity) => points.length === 0 && arcs.length === 0 && lines.length >= min && lines.length <= max;
+  const onlyLines = (min: number, max = Infinity) => points.length === 0 && arcs.length === 0 && lines.length === edges.length && lines.length >= min && lines.length <= max;
   const axis = (key: 'h' | 'v', name: string) => !onlyLines(1) ? 'Select one or more straight edges'
     : lines.every(i => hv[key].includes(i)) ? `Already ${name}` : null;
   const pair = (kind: 'parallel' | 'perpendicular') => !onlyLines(2, 2) ? 'Select two straight edges'
     : hasRule(s, pairRule(kind, lines[0], lines[1])) ? `Already ${kind}` : null;
   const endpoint = isSettled(s) && picks.length === 2 && picks.every(p => p.kind === 'edge' && !p.done)
+    && lines.length === 1 && arcs.length === 1
     && endpointPerpendicular(s.points, s.bulges ?? [], edges[0], edges[1]);
   const fixable = points.filter(i => i !== 0 && !hasRule(s, r => r.kind === 'fix' && r.point === i));
-  const coincident = points.length === 1 && arcs.length === 1 && lines.length === 0 ? (pointOnArcEnd(s, points[0], arcs[0]) ?? (hasRule(s, r => r.kind === 'coincident' && r.point === points[0] && r.arc === arcs[0]) ? 'Already coincident' : null))
-    : points.length === 0 && lines.length === 0 && arcs.length === 2 ? ((s.concentric ?? []).some(p => samePair(p, pairOf(arcs[0], arcs[1]))) ? 'Already concentric' : null)
+  const coincident = points.length === 1 && edges.length === 1 && arcs.length === 1 ? (pointOnArcEnd(s, points[0], arcs[0]) ?? (hasRule(s, r => r.kind === 'coincident' && r.point === points[0] && r.arc === arcs[0]) ? 'Already coincident' : null))
+    : points.length === 0 && edges.length === 2 && arcs.length === 2 ? ((s.concentric ?? []).some(p => samePair(p, pairOf(arcs[0], arcs[1]))) ? 'Already concentric' : null)
       : 'Select a point and an arc (point on its centre), or two arcs (same centre)';
   return {
     horizontal: axis('h', 'horizontal'), vertical: axis('v', 'vertical'),
     parallel: pair('parallel'), perpendicular: endpoint
       ? hasRule(s, pairRule('perpendicular', edges[0], edges[1])) ? 'Already perpendicular' : null : pair('perpendicular'),
-    equal: points.length || edges.length < 2 || (lines.length && arcs.length) ? 'Select two or more lines (same length) or arcs (same radius)' : null,
+    equal: points.length || edges.length < 2 || (lines.length !== edges.length && arcs.length !== edges.length) ? 'Select two or more lines (same length) or arcs (same radius)' : null,
     fix: !points.length || edges.length ? 'Select one or more points' : !fixable.length ? (points.includes(0) && points.length === 1 ? 'Point 1 is the sketch anchor: it is already fixed' : 'Already fixed') : null,
     coincident, tangent: tangentJoint === null ? tangentSelectionHint : s.tangents?.includes(tangentJoint) ? 'Already tangent' : null,
-    symmetric: points.length !== 2 || lines.length !== 1 || arcs.length ? 'Select two points and a straight edge (the line they mirror across)'
+    symmetric: points.length !== 2 || edges.length !== 1 || lines.length !== 1 ? 'Select two points and a straight edge (the line they mirror across)'
       : [lines[0], (lines[0] + 1) % s.points.length].some(i => points.includes(i)) ? 'The points must not be the edge’s own ends'
         : hasRule(s, r => r.kind === 'symmetric' && r.line === lines[0] && ((r.a === points[0] && r.b === points[1]) || (r.a === points[1] && r.b === points[0]))) ? 'Already symmetric' : null,
   };
@@ -256,9 +263,14 @@ export function dimensionKey(s: Polygon, picks: readonly SketchPick[]): string |
   if (circles.length === 1 && edges.length === 1 && !points.length) return edgeCircleKey(s, edges[0], circles[0]);
   if (circles.length === 2 && !edges.length && !points.length) return circlePairKeys(circles[0], circles[1]).dist;
   if (circles.length) return null;
-  if (edges.length === 1 && !points.length) return (isArc(s, edges[0]) ? 'rad' : 'len') + edges[0];
+  if (edges.length === 1 && !points.length) {
+    const e = edges[0];
+    if (isArc(s, e)) return 'rad' + e;
+    if (isLine(s, e) || isBezier(s, e)) return 'len' + e;
+    return null;
+  }
   if (points.length === 2 && !edges.length) return distanceKey(s, points[0], points[1]);
-  if (edges.length === 2 && !points.length && edges.every(i => !isArc(s, i))) return angleKey(edges[0], edges[1]);
+  if (edges.length === 2 && !points.length && edges.every(i => isLine(s, i))) return angleKey(edges[0], edges[1]);
   return null;
 }
 /** The straight, horizontal and vertical dimension keys between two points (dist / dx / dy <lo>_<hi>). */
@@ -275,7 +287,7 @@ const pointDimName = { dist: 'Distance', dx: 'Horizontal distance', dy: 'Vertica
 export function distanceKey(s: Polygon, a: number, b: number): string {
   const n = s.points.length, [lo, hi] = a < b ? [a, b] : [b, a];
   const edge = hi === lo + 1 ? lo : lo === 0 && hi === n - 1 ? hi : -1;
-  return edge >= 0 && !isArc(s, edge) ? 'len' + edge : `dist${lo}_${hi}`;
+  return edge >= 0 && isLine(s, edge) ? 'len' + edge : `dist${lo}_${hi}`;
 }
 
 /** Applies one constraint to the selection: the solved outline, or why it is refused. */
@@ -345,44 +357,57 @@ export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: 
 
 /** A dimension's current value in the drawing (len<i>, rad<i>, dist / dx / dy <a>_<b>). */
 export function dimensionValue(s: Polygon, key: string): number | null {
+  const finiteOrNull = (v: number): number | null => (Number.isFinite(v) ? v : null);
   const pk = parsePatternCopyKey(key);
   if (pk) {
     const a = s.points[pk.a], dc = findDerivedPatternCircle(s, pk.pattern, pk.ordinal);
     if (!a || !dc) return null;
     const axis = pk.kind === 'pcdx' ? 0 : 1;
-    return Math.abs(dc.c[axis] - a[axis]);
+    return finiteOrNull(Math.abs(dc.c[axis] - a[axis]));
   }
   const ad = parseAxisDiameterKey(key);
-  if (ad) return axisDiameterGeometry(s, ad.point, ad.axis)?.diameter ?? null;
+  if (ad) {
+    const v = axisDiameterGeometry(s, ad.point, ad.axis)?.diameter;
+    return v !== undefined && Number.isFinite(v) ? v : null;
+  }
   const l = parseLinkKey(key);
   if (l) {
-    if (l.kind === 'cedge') { const c = s.circles?.[l.j], p = s.points[l.edge]; if (!c || !p || !edgeCircleKey(s, l.edge, l.j)) return null; const m = edgeAxis(s, l.edge); return Math.abs(c.c[m] - p[m]); }
-    if (l.kind === 'cgap') return edgeCircleGapGeometry(s, l.edge, l.j)?.gap ?? null;
+    if (l.kind === 'cedge') { const c = s.circles?.[l.j], p = s.points[l.edge]; if (!c || !p || !edgeCircleKey(s, l.edge, l.j)) return null; const m = edgeAxis(s, l.edge); return finiteOrNull(Math.abs(c.c[m] - p[m])); }
+    if (l.kind === 'cgap') {
+      const v = edgeCircleGapGeometry(s, l.edge, l.j)?.gap;
+      return v !== undefined && Number.isFinite(v) ? v : null;
+    }
     const a = s.circles?.[l.a]?.c, b = s.circles?.[l.b]?.c; if (!a || !b || l.a === l.b) return null;
-    return l.kind === 'ccdist' ? Math.hypot(b[0] - a[0], b[1] - a[1]) : Math.abs(b[l.kind === 'ccdx' ? 0 : 1] - a[l.kind === 'ccdx' ? 0 : 1]);
+    return finiteOrNull(l.kind === 'ccdist' ? Math.hypot(b[0] - a[0], b[1] - a[1]) : Math.abs(b[l.kind === 'ccdx' ? 0 : 1] - a[l.kind === 'ccdx' ? 0 : 1]));
   }
   const c = parseCircleKey(key);
   if (c) {
     const circle = s.circles?.[c.j]; if (!circle) return null;
-    if (c.kind === 'cdia') return circle.r * 2;
+    if (c.kind === 'cdia') return finiteOrNull(circle.r * 2);
     const a = s.points[c.a]; if (!a) return null;
-    return c.kind === 'cdist' ? Math.hypot(circle.c[0] - a[0], circle.c[1] - a[1]) : Math.abs(circle.c[c.kind === 'cdx' ? 0 : 1] - a[c.kind === 'cdx' ? 0 : 1]);
+    return finiteOrNull(c.kind === 'cdist' ? Math.hypot(circle.c[0] - a[0], circle.c[1] - a[1]) : Math.abs(circle.c[c.kind === 'cdx' ? 0 : 1] - a[c.kind === 'cdx' ? 0 : 1]));
   }
   const d = parseKey(key), n = s.points.length; if (!d) return null;
-  if (d.kind === 'ang') return isLine(s, d.a) && isLine(s, d.b) && d.a !== d.b ? edgeAngle(s.points as P2[], d.a, d.b).degrees : null;
+  if (d.kind === 'ang') return isLine(s, d.a) && isLine(s, d.b) && d.a !== d.b ? finiteOrNull(edgeAngle(s.points as P2[], d.a, d.b).degrees) : null;
   if ('a' in d) {
     const a = s.points[d.a], b = s.points[d.b]; if (!a || !b) return null;
-    return d.kind === 'dist' ? Math.hypot(b[0] - a[0], b[1] - a[1]) : Math.abs(b[d.kind === 'dx' ? 0 : 1] - a[d.kind === 'dx' ? 0 : 1]);
+    return finiteOrNull(d.kind === 'dist' ? Math.hypot(b[0] - a[0], b[1] - a[1]) : Math.abs(b[d.kind === 'dx' ? 0 : 1] - a[d.kind === 'dx' ? 0 : 1]));
   }
-  const a = s.points[d.i] as P2, b = s.points[(d.i + 1) % n] as P2;
+  const a = s.points[d.i] as P2 | undefined, b = s.points[(d.i + 1) % n] as P2 | undefined;
+  if (!a || !b || !Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) return null;
   const bez = s.beziers?.[d.i];
-  if (bez && wellFormedBezierSegment(bez)) {
-    if (!a || d.kind === 'rad') return null;
-    return cubicBezierArcLength(a, bez.cp1, bez.cp2, b);
+  if (bez) {
+    if (!wellFormedBezierSegment(bez) || d.kind === 'rad') return null;
+    return finiteOrNull(cubicBezierArcLength(a, bez.cp1, bez.cp2, b));
   }
   const bulge = s.bulges?.[d.i] ?? 0;
-  if (!a || (d.kind === 'rad') !== !!bulge) return null;
-  return bulge ? arcOf(a, b, bulge).radius : Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!Number.isFinite(bulge) || (d.kind === 'rad') !== (bulge !== 0)) return null;
+  if (!bulge) return finiteOrNull(Math.hypot(b[0] - a[0], b[1] - a[1]));
+  try {
+    return finiteOrNull(arcOf(a, b, bulge).radius);
+  } catch {
+    return null;
+  }
 }
 /** The authored value of a driving dimension, independent of the solved geometry. */
 export function drivingDimensionValue(s: Polygon, key: string): number | undefined {

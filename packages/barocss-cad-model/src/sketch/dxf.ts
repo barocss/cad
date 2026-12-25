@@ -7,7 +7,7 @@ import { slotSegments, type P2 } from './profile';
 import type { SketchShape } from './types';
 import { refusal } from '../engine/refusal';
 import { bandProfile } from './band';
-import { bezierError } from './bezier';
+import { bezierError, wellFormedBezierSegment } from './bezier';
 import { evaluateEquationCurveShape } from './equationCurve';
 import { loopOf } from './loops';
 import { resolveSketchDims } from './reopen';
@@ -118,9 +118,41 @@ function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
     const exploded = explodeSketchTextShape(shape);
     for (const poly of exploded.shapes) constructionEntities({ ...poly, construction: true }, out);
   }
-  else if (shape.points.length >= 2) {
-    const n = shape.points.length, bulges = shape.bulges?.slice(0, n);
-    out.push({ type: 'lwpolyline', points: shape.points, ...(bulges?.some(b => b) ? { bulges: Array.from({ length: n }, (_, i) => bulges[i] ?? 0) } : {}), closed: shape.closed, layer });
+  else if (shape.points.length >= 2 || (shape.closed && shape.points.length === 1 && shape.beziers?.[0])) {
+    const n = shape.points.length;
+    const segCount = shape.closed ? n : n - 1;
+    const hasBeziers = !!shape.beziers?.slice(0, segCount).some(Boolean);
+    if (hasBeziers) {
+      for (let i = 0; i < segCount; i++) {
+        const a = shape.points[i], b = shape.points[(i + 1) % n];
+        const bez = shape.beziers?.[i];
+        if (bez) {
+          if (!wellFormedBezierSegment(bez)) throw new Error('Invalid cubic Bézier segment in construction polygon.');
+          const why = bezierError([a, bez.cp1, bez.cp2, b]);
+          if (why) throw new Error(why);
+          out.push({
+            type: 'spline',
+            degree: 3,
+            knots: [0, 0, 0, 0, 1, 1, 1, 1],
+            control: [[a[0], a[1]], [bez.cp1[0], bez.cp1[1]], [bez.cp2[0], bez.cp2[1]], [b[0], b[1]]],
+            weights: [1, 1, 1, 1],
+            layer,
+          });
+        } else {
+          const bulge = shape.bulges?.[i] ?? 0;
+          out.push({
+            type: 'lwpolyline',
+            points: [[a[0], a[1]], [b[0], b[1]]],
+            ...(bulge ? { bulges: [bulge, 0] } : {}),
+            closed: false,
+            layer,
+          });
+        }
+      }
+    } else {
+      const bulges = shape.bulges?.slice(0, n);
+      out.push({ type: 'lwpolyline', points: shape.points, ...(bulges?.some(b => b) ? { bulges: Array.from({ length: n }, (_, i) => bulges[i] ?? 0) } : {}), closed: shape.closed, layer });
+    }
     for (const c of shape.circles ?? []) out.push({ type: 'circle', center: c.c, radius: c.r, layer });
   }
 }

@@ -5,6 +5,7 @@ import {
   applyAnalyticCornerFillet,
   applyVertexCornerRadius,
   arcOf,
+  bulgeThrough,
   computeShapeBounds,
   computeVertexCornerHandles,
   createVectorNetwork,
@@ -17,6 +18,7 @@ import {
   fitCubicBezierToBiarcSegments,
   flipShapeAcrossAxis,
   hitTestSketchShape,
+  inferredHV,
   insertMidPathVertexOnSegment,
   joinVectorNetworkSelection,
   outlineStrokeToClosedProfile,
@@ -684,4 +686,22 @@ test('#5351 joinVectorNetworkSelection rejects non-finite endpoint vertex coordi
     const tolRes = joinVectorNetworkSelection(validNet, { vertexIds: ['v1', 'v3'], weldTolMm: badTol });
     assert.equal(tolRes.ok, false);
   }
+});
+
+test('#5385 bulgeThrough, arcOf, and inferredHV guard NaN, Infinity, and zero-chord inputs', () => {
+  assert.equal(bulgeThrough([0, 0], [10, 0], [Number.NaN, 5]), 0);
+  assert.equal(bulgeThrough([0, 0], [10, 0], [5, Number.POSITIVE_INFINITY]), 0);
+  assert.equal(bulgeThrough([5, 5], [5, 5], [6, 6]), 0);
+
+  assert.throws(() => arcOf([0, 0], [10, 0], Number.NaN), RangeError);
+  assert.throws(() => arcOf([0, 0], [10, 0], Number.POSITIVE_INFINITY), RangeError);
+  assert.throws(() => arcOf([0, 0], [10, 0], 0), RangeError);
+  assert.throws(() => arcOf([5, 5], [5, 5], 1), RangeError);
+  assert.throws(() => arcOf([Number.NaN, 0], [10, 0], 0.5), RangeError);
+
+  // NaN / Infinity bulge must skip H/V inference rather than classifying edge 0 as horizontal
+  const hvNan = inferredHV([[0, 0], [10, 0], [10, 10], [0, 10]], [Number.NaN, 0, 0, 0]);
+  assert.deepEqual(hvNan, { h: [2], v: [1, 3] });
+  const hvInf = inferredHV([[0, 0], [10, 0], [10, 10], [0, 10]], [Number.POSITIVE_INFINITY, 0, 0, 0]);
+  assert.deepEqual(hvInf, { h: [2], v: [1, 3] });
 });
