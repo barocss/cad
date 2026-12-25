@@ -142,3 +142,22 @@ for (const [layout, secondEdge] of pairCases) test(`Delete face binds either exa
   }
   assert.deepEqual(doc, original);
 });
+
+test('#5450 Delete face admits chamfer & fillet faces on history-free base-feature solids and tolerates normal noise', async () => {
+  const chamfered = withNode(rectanglePart(40, 30, 10), { kind: 'chamfer', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], distance: 3 });
+  const before = evaluateDoc(chamfered, 1);
+  assert.ok(before.ok);
+  const [{ brep }] = partBreps(chamfered);
+  // Freeze into standalone base-feature (same as remove-history)
+  const frozen = withNode(emptyDoc(), { kind: 'base-feature', brep } as never);
+  const frozenEval = evaluateDoc(frozen, 1);
+  assert.ok(frozenEval.ok);
+  const chIdx = frozenEval.bodies[0].mesh.faces.findIndex(f => f.name === 'n2.face');
+  assert.ok(chIdx >= 0, 'chamfer face must exist on frozen base-feature');
+  const ctx = { doc: frozen, bodies: frozenEval.bodies, selection: { faces: [{ body: 0, face: chIdx }], bodies: [], edges: [] } };
+  assert.equal(deleteFaceCommand.available(ctx).ok, true, 'Delete face must be available on base-feature chamfer face');
+  const next = deleteFaceCommand.build!(ctx, {});
+  const healed = evaluateDoc(next, 1);
+  assert.ok(healed.ok);
+  assert.ok(Math.abs((healed.bodies[0].volume ?? 0) - 12000) < 1e-4, `expected 12000 mm3, got ${healed.bodies[0].volume}`);
+});

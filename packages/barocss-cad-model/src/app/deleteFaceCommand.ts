@@ -27,14 +27,17 @@ function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
     const target = planarDeleteFaceTarget(ctx.doc.nodes, parent.node, name);
     if (target?.name === name) {
       const signature = signaturesOf(body, 'plane').faces.get(name);
-      if (signature?.kind !== 'plane' || !signature.dir || !planarDeleteFaceDirection(signature.dir, target.role) ||
-          !Number.isFinite(signature.size) || signature.size <= 0) return;
-      return { parent, name, signature: toSig(signature) };
+      if (signature?.kind === 'plane' && signature.dir && planarDeleteFaceDirection(signature.dir, target.role) &&
+          Number.isFinite(signature.size) && signature.size > 0) {
+        return { parent, name, signature: toSig(signature) };
+      }
     }
-    // Compound solid chamfer face (e.g. Box + Chamfer + Hole, or Box + Fillet + Chamfer): heal via generalized deleteFacesAndHeal (#5365, #5471).
+    // Compound solid chamfer face (e.g. Box + Chamfer + Hole, Box + Fillet + Chamfer, or single-edge chamfer)
+    // or history-free base-feature / imported B-Rep planar bevel/boss face (#5365, #5450, #5471).
     const source = sourceNodeOfFace(ctx.doc.nodes, name);
-    if (source && source.node.kind === 'chamfer'
-        && (source.index !== parent.node || source.node.edges.length === 1)
+    const parentNode = ctx.doc.nodes[parent.node];
+    if (((source && source.node.kind === 'chamfer' && (source.index !== parent.node || source.node.edges.length === 1))
+        || parentNode?.kind === 'base-feature' || parentNode?.kind === 'import')
         && Number.isFinite(face.area) && face.area > 0) {
       return { parent, name, generalized: true as const,
         signature: toSig({ kind: 'plane', at: face.centroid, dir: face.normal, size: face.area }) };
@@ -70,16 +73,18 @@ function pickedHealFace(ctx: Ctx, pick: Ctx['selection']['faces'][number]) {
     return { parent, name: member.name,
       signature: toSig({ kind: 'curved', at: member.centroid, dir: null, size: member.area, radius: member.radius }) };
   }
-  // Compound solid through-hole or fillet curved wall (including seam-split halves):
-  // pick one native wall name with generalized=true so deleteFacesAndHeal(expandCoaxial=true) heals all coaxial halves (#5365).
+  // Compound solid through-hole or fillet curved wall (including seam-split halves) or history-free
+  // base-feature / imported B-Rep curved fillet/hole face (#5365, #5450):
+  // pick one native wall name with generalized=true so deleteFacesAndHeal(expandCoaxial=true) heals all coaxial halves.
   const validMembers = (face.nativeFaces ?? [])
     .filter(m => m.kind === 'curved' && !!m.name && !/[+\0]/.test(m.name))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const nativeName = validMembers[0]?.name ?? (face.name && !/[+\0]/.test(face.name) ? face.name : undefined);
   if (!nativeName) return;
   const source = sourceNodeOfFace(ctx.doc.nodes, nativeName);
-  if (source && ((source.node.kind === 'hole' && source.node.depth === undefined && !source.node.countersink)
-      || (source.node.kind === 'fillet' && source.index !== parent.node))) {
+  if ((source && ((source.node.kind === 'hole' && source.node.depth === undefined && !source.node.countersink)
+      || (source.node.kind === 'fillet' && source.index !== parent.node)))
+      || parentNode?.kind === 'base-feature' || parentNode?.kind === 'import') {
     return { parent, name: nativeName, generalized: true as const,
       signature: toSig({ kind: 'curved', at: face.centroid, dir: null, size: face.area, radius: face.radius }) };
   }

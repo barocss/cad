@@ -1,4 +1,4 @@
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrepStrict, type Brep } from '../brep/brep-core.js';
 import { deleteFacesAndHeal } from '../brep/direct-heal.js';
 import { healBoredPlateIfAdmitted, healCylindricalBossIfAdmitted } from '../features/bored-cap-offset.js';
 import { healAnalyticLFilletIfAdmitted } from '../features/heal-analytic-l-fillet.js';
@@ -68,6 +68,7 @@ export function deleteFaceOperation(f: Extract<CadPartFeature, { kind: 'delete-f
   if (typeof face !== 'string' || !face.trim() || face.includes('+'))
     return fail('INPUT', 'Delete face needs one exact native face name.');
   const [part] = target;
+  const targetAuthor = t.ref(f.target, 'target').author;
   const remainingEdge = part.solid.kind === 'brep' ? remainingPairedChamferEdge(t, f.target, part.solid.brep, face) : undefined;
   const current = part.solid.kind === 'brep' ? part.solid.brep : undefined;
   const exactBore = current?.faces.length === 8 && /#(?:1|2)$/.test(face) && current.faces.filter(value => value.name === face).length === 1
@@ -128,6 +129,19 @@ export function deleteFaceOperation(f: Extract<CadPartFeature, { kind: 'delete-f
           ?? healAdjacentPrismaticChamferIfAdmitted(brep, face, part.chamferTargets);
     }
     if (!healed && remainingEdge) healed = healPrismaticChamferIfAdmitted(brep, face, remainingEdge);
+    if (!healed && (targetAuthor?.kind === 'base-feature' || targetAuthor?.kind === 'import')) {
+      // Generalized history-free fallback: heals base-feature / STEP-imported fillets, chamfers,
+      // through/blind holes, and bosses via analytic deleteFacesAndHeal (#5450).
+      try {
+        const res = deleteFacesAndHeal(brep, [face], {
+          id: f.id,
+          expandCoaxial: f.expandCoaxial ?? true,
+        });
+        if (checkBrepStrict(res.brep).valid) healed = res.brep;
+      } catch {
+        // Fall through to legacy CAPABILITY refusal when the face is genuinely unhealable.
+      }
+    }
     if (!healed) return fail('CAPABILITY', 'Delete face supports one or two straight through bores in a rectangular plate with flat caps or one tilted cap. Select its cylindrical wall. It also supports one full-height concave circular fillet on an L prism or a two-plate L bracket, one full-height convex circular fillet on an upright L prism, or one full-height vertical or full-span horizontal convex circular fillet on a straight rectangular box. Select its fillet face. To remove a fully enclosed cylindrical boss from straight rectangular stock, select the top face of the boss. To heal a full-height vertical or full-span horizontal chamfer on a straight rectangular box, or one full-height equal-distance outside chamfer on an upright L prism, select the chamfer face. For one of two full-height chamfers on a straight rectangular box, select its exact numbered face.');
     return one({ kind: 'brep', brep: healed });
   };
