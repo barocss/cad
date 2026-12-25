@@ -247,6 +247,8 @@ export interface PdfRenderStats {
   readonly detailViews: number;
   readonly balloons: number;
   readonly pmiCount: number;
+  /** Count of characters that could not be encoded in WinAnsi or CJK CID fonts and fell back to `'?'`. */
+  readonly substitutedChars: number;
   readonly byteLength: number;
 }
 
@@ -304,8 +306,34 @@ function parseHexColor(hex: string): RgbTriple | null {
   };
 }
 
-function pdfLiteral(text: string): string {
+function isWinAnsiCode(code: number): boolean {
+  return (code >= 0x20 && code <= 0x7e) || WINANSI_SPECIAL_OCTAL[code] !== undefined || (code >= 0xa0 && code <= 0xff);
+}
+
+function isCjkCidCode(code: number): boolean {
+  return (
+    (code >= 0xac00 && code <= 0xd7a3) || // Hangul Syllables
+    (code >= 0x1100 && code <= 0x11ff) || // Hangul Jamo
+    (code >= 0x3130 && code <= 0x318f) || // Hangul Compatibility Jamo
+    (code >= 0x3000 && code <= 0x30ff) || // CJK Symbols, Hiragana, Katakana
+    (code >= 0x3400 && code <= 0x4dbf) || // CJK Unified Ideographs Ext A
+    (code >= 0x4e00 && code <= 0x9fff) || // CJK Unified Ideographs
+    (code >= 0xf900 && code <= 0xfaff) || // CJK Compatibility Ideographs
+    (code >= 0xff00 && code <= 0xffef) // Halfwidth and Fullwidth Forms
+  );
+}
+
+function pdfUtf16BeHex(text: string, withBom = false): string {
+  let out = withBom ? '<FEFF' : '<';
+  for (let i = 0; i < text.length; i++) {
+    out += text.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0');
+  }
+  return out + '>';
+}
+
+function pdfLiteralWithCount(text: string): { readonly literal: string; readonly substituted: number } {
   let out = '(';
+  let substituted = 0;
   for (const ch of text) {
     const code = ch.codePointAt(0)!;
     if (code === 0x28) out += '\\(';
@@ -314,17 +342,35 @@ function pdfLiteral(text: string): string {
     else if (code >= 0x20 && code <= 0x7e) out += ch;
     else if (WINANSI_SPECIAL_OCTAL[code] !== undefined) out += WINANSI_SPECIAL_OCTAL[code];
     else if (code >= 0xa0 && code <= 0xff) out += '\\' + code.toString(8).padStart(3, '0');
-    else out += '?';
+    else {
+      out += '?';
+      substituted++;
+    }
   }
-  return out + ')';
+  return { literal: out + ')', substituted };
+}
+
+function pdfInfoString(text: string): string {
+  for (const ch of text) {
+    if (!isWinAnsiCode(ch.codePointAt(0)!)) {
+      return pdfUtf16BeHex(text, true);
+    }
+  }
+  return pdfLiteralWithCount(text).literal;
 }
 
 function approxTextWidthMm(text: string, fontSizePt: number): number {
-  return (text.length * fontSizePt * 0.54) / MM_TO_PT;
+  let units = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    units += isCjkCidCode(code) ? 0.95 : 0.54;
+  }
+  return (units * fontSizePt) / MM_TO_PT;
 }
 
 class PdfContentStream {
   private readonly ops: string[] = [];
+  substitutedChars = 0;
 
   raw(line: string): void {
     this.ops.push(line);
@@ -443,6 +489,7 @@ class PdfContentStream {
   ): void {
     if (!text) return;
     const font = options.bold ? '/F2' : '/F1';
+    const cjkFont = options.bold ? '/F4' : '/F3';
     const align = options.align ?? 'left';
     const wMm = approxTextWidthMm(text, fontSizePt);
     const shiftMm = align === 'center' ? -wMm / 2 : align === 'right' ? -wMm : 0;
@@ -456,7 +503,36 @@ class PdfContentStream {
       Math.abs(angle) > 1e-6
         ? `${fmt(ca)} ${fmt(sa)} ${fmt(-sa)} ${fmt(ca)} ${pt(txMm)} ${pt(tyMm)} Tm`
         : `1 0 0 1 ${pt(txMm)} ${pt(tyMm)} Tm`;
-    this.ops.push(`${colorCmd}BT ${font} ${fmt(fontSizePt)} Tf ${matrix} ${pdfLiteral(text)} Tj ET`);
+    let hasCjk = false;
+    for (const ch of text) {
+      if (isCjkCidCode(ch.codePointAt(0)!)) {
+        hasCjk = true;
+        break;
+      }
+    }
+    if (!hasCjk) {
+      const encoded = pdfLiteralWithCount(text);
+      this.substitutedChars += encoded.substituted;
+      this.ops.push(`${colorCmd}BT ${font} ${fmt(fontSizePt)} Tf ${matrix} ${encoded.literal} Tj ET`);
+      return;
+    }
+    const runs: { cjk: boolean; text: string }[] = [];
+    for (const ch of text) {
+      const cjk = isCjkCidCode(ch.codePointAt(0)!);
+      const last = runs[runs.length - 1];
+      if (last && last.cjk === cjk) last.text += ch;
+      else runs.push({ cjk, text: ch });
+    }
+    const sizeStr = fmt(fontSizePt);
+    const body = runs
+      .map(run => {
+        if (run.cjk) return `${cjkFont} ${sizeStr} Tf ${pdfUtf16BeHex(run.text)} Tj`;
+        const encoded = pdfLiteralWithCount(run.text);
+        this.substitutedChars += encoded.substituted;
+        return `${font} ${sizeStr} Tf ${encoded.literal} Tj`;
+      })
+      .join(' ');
+    this.ops.push(`${colorCmd}BT ${matrix} ${body} ET`);
   }
 
   arrowHeadMm(tipX: number, tipY: number, dirX: number, dirY: number, lengthMm = 2.6, halfWidthMm = 0.75): void {
@@ -1258,24 +1334,40 @@ function assembleMultiPagePdf14(
     return id;
   };
 
-  // Fixed IDs: 1=Catalog, 2=Pages, 3=Font F1, 4=Font F2, then for each page (pageObjId, streamObjId), then Info
+  // Fixed IDs: 1=Catalog, 2=Pages, 3=Font F1, 4=Font F2, [optional 5..10=CJK CID fonts F3/F4], then pages, then Info
+  const hasCjkFont = pages.some(p => p.contentStream.includes('/F3 ') || p.contentStream.includes('/F4 '));
+  const firstPageId = hasCjkFont ? 11 : 5;
   const pageCount = pages.length;
   const pageIds: number[] = [];
   for (let i = 0; i < pageCount; i++) {
-    pageIds.push(5 + i * 2);
+    pageIds.push(firstPageId + i * 2);
   }
 
   addObj('<< /Type /Catalog /Pages 2 0 R >>');
   addObj(`<< /Type /Pages /Kids [${pageIds.map(id => `${id} 0 R`).join(' ')}] /Count ${pageCount} >>`);
   addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
   addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+  if (hasCjkFont) {
+    // 5: /F3 Type0 Korean/CJK regular, 6: CIDFontType0, 7: FontDescriptor
+    addObj('<< /Type /Font /Subtype /Type0 /BaseFont /HYGoThic-Medium /Encoding /UniKS-UTF16-H /DescendantFonts [6 0 R] >>');
+    addObj('<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYGoThic-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 2 >> /DW 1000 /FontDescriptor 7 0 R >>');
+    addObj('<< /Type /FontDescriptor /FontName /HYGoThic-Medium /Flags 4 /FontBBox [-100 -200 1000 900] /ItalicAngle 0 /Ascent 850 /Descent -150 /CapHeight 750 /StemV 80 >>');
+    // 8: /F4 Type0 Korean/CJK bold, 9: CIDFontType0, 10: FontDescriptor
+    addObj('<< /Type /Font /Subtype /Type0 /BaseFont /HYGoThic-Medium,Bold /Encoding /UniKS-UTF16-H /DescendantFonts [9 0 R] >>');
+    addObj('<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYGoThic-Medium,Bold /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 2 >> /DW 1000 /FontDescriptor 10 0 R >>');
+    addObj('<< /Type /FontDescriptor /FontName /HYGoThic-Medium,Bold /Flags 4 /FontBBox [-100 -200 1000 900] /ItalicAngle 0 /Ascent 850 /Descent -150 /CapHeight 750 /StemV 120 >>');
+  }
+
+  const fontRes = hasCjkFont
+    ? '/Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 8 0 R >>'
+    : '/Font << /F1 3 0 R /F2 4 0 R >>';
 
   for (let i = 0; i < pageCount; i++) {
     const page = pages[i];
-    const streamObjId = 5 + i * 2 + 1;
+    const streamObjId = firstPageId + i * 2 + 1;
     const streamBytes = encoder.encode(page.contentStream);
     addObj(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(page.widthPt)} ${fmt(page.heightPt)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${streamObjId} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(page.widthPt)} ${fmt(page.heightPt)}] /Resources << ${fontRes} >> /Contents ${streamObjId} 0 R >>`,
     );
     addObj([
       encoder.encode(`<< /Length ${streamBytes.length} >>\nstream\n`),
@@ -1285,7 +1377,7 @@ function assembleMultiPagePdf14(
   }
 
   const infoId = addObj(
-    `<< /Producer (BaroCSS CAD Projection) /Creator ${pdfLiteral(creator)} /Title ${pdfLiteral(title)} >>`,
+    `<< /Producer (BaroCSS CAD Projection) /Creator ${pdfInfoString(creator)} /Title ${pdfInfoString(title)} >>`,
   );
 
   const xrefOffset = offset;
@@ -1742,6 +1834,7 @@ function buildDrawingPdfContent(
       detailViews: layout.details.length,
       balloons: layout.balloons.length,
       pmiCount: resolved.pmi.length,
+      substitutedChars: stream.substitutedChars,
     },
   };
 }

@@ -582,7 +582,7 @@ export function growSides(body: Brep, As: Side[], Bs: Side[], last: { a: number;
       if (!other || known.has(other)) continue;
       const { ev, t0, t1 } = cachedCurve(e.curve), x = ev((t0 + t1) / 2), g = byId.get(other)!;
       const s1 = sheetOf(face.surface as Surface, face.sense), s2 = sheetOf(g.surface as Surface, g.sense);
-      if (dist(normalOn(s1, ...invertOn(s1, x)), normalOn(s2, ...invertOn(s2, x))) > 1e-6) continue;
+      if (dist(normalOn(s1, ...invertOn(s1, x)), normalOn(s2, ...invertOn(s2, x))) > 5e-3) continue;
       list.push(sideOf(body, g, extend, scaleMM)); known.add(other); added = true;
     }
   }
