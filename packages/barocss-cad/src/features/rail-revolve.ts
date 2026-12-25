@@ -18,8 +18,8 @@
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
-import { buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dir3, neg, unitCross, div3, reject3, clone3, isFinitePoint3 } from '../core/vec3.js';
+import { buildBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   bsplineBasisDers,
   buildPlaneSurface,
@@ -62,6 +62,8 @@ export interface RailRevolveOptions {
   readonly scaleMode?: RailRevolveScaleMode;
   /** Optional explicit profile baseline radius R0 (> 0). Defaults to rail radius along profile meridian. */
   readonly referenceRadius?: number;
+  /** Optional partial revolve angle in degrees in (0, 360]. Defaults to full rail span. */
+  readonly angleDeg?: number;
   /** Cap open ends when creating a closed solid (default: true). */
   readonly capEnds?: boolean;
   /** Return a closed manifold solid B-Rep when true (default), or an open surface body when false. */
@@ -134,15 +136,7 @@ const RIGID_FIT_SAMPLES = 11;
 const RIGID_FIT_POLES = 11;
 const RIGID_FIT_DEGREE = 3;
 
-function isFinitePoint(p: unknown): p is Point {
-  return (
-    Array.isArray(p)
-    && p.length === 3
-    && typeof p[0] === 'number' && Number.isFinite(p[0])
-    && typeof p[1] === 'number' && Number.isFinite(p[1])
-    && typeof p[2] === 'number' && Number.isFinite(p[2])
-  );
-}
+const isFinitePoint = isFinitePoint3;
 
 function refuse(
   refusal: 'INPUT' | 'PARAMETER' | 'GEOMETRY',
@@ -153,38 +147,36 @@ function refuse(
   throw new RailRevolveError(refusal, code, detail, extra);
 }
 
+function requirePos(v: unknown, name: string, min = 0): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || !(v > min)) {
+    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `${name} must be > ${min} (got ${String(v)})`);
+  }
+  return v;
+}
+
 /**
  * Construct an exact rational quadratic NURBS elliptical rail curve in 3D space.
  * Supports full closed 2*PI ellipses (4 rational quadratic spans, 9 poles) and partial elliptical arcs.
  */
 export function createEllipticalRailCurve(options: EllipticalRailCurveOptions): Curve {
   if (!options || !isFinitePoint(options.center) || !isFinitePoint(options.majorAxis) || !isFinitePoint(options.normal)) {
-    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail requires finite center, majorAxis, and normal points');
+    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail requires finite center, majorAxis, normal');
   }
-  const { radiusMajor, radiusMinor } = options;
-  if (typeof radiusMajor !== 'number' || !Number.isFinite(radiusMajor) || radiusMajor <= 1e-9) {
-    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `radiusMajor must be a positive finite number (got ${String(radiusMajor)})`);
-  }
-  if (typeof radiusMinor !== 'number' || !Number.isFinite(radiusMinor) || radiusMinor <= 1e-9) {
-    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `radiusMinor must be a positive finite number (got ${String(radiusMinor)})`);
-  }
+  const radiusMajor = requirePos(options.radiusMajor, 'radiusMajor', 1e-9);
+  const radiusMinor = requirePos(options.radiusMinor, 'radiusMinor', 1e-9);
   const nLen = len(options.normal);
-  if (!(nLen > 1e-12)) {
-    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail normal must be non-zero');
-  }
+  if (!(nLen > 1e-12)) refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail normal must be non-zero');
   const N = scale(options.normal, 1 / nLen);
   const majProj = subScaled(options.majorAxis, N, dot(options.majorAxis, N));
   const majLen = len(majProj);
-  if (!(majLen > 1e-12)) {
-    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail majorAxis cannot be parallel to normal');
-  }
+  if (!(majLen > 1e-12)) refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'elliptical rail majorAxis parallel to normal');
   const E1 = div3(majProj, majLen);
   const E2 = cross(N, E1);
 
   const startAngle = options.startAngle ?? 0;
   const sweepAngle = options.sweepAngle ?? TAU;
   if (!Number.isFinite(startAngle) || !Number.isFinite(sweepAngle) || sweepAngle <= 1e-6 || sweepAngle > TAU + 1e-9) {
-    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `elliptical rail sweepAngle must be in (0, 2*PI] (got ${String(sweepAngle)})`);
+    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `sweepAngle must be in (0, 2*PI] (got ${String(sweepAngle)})`);
   }
   const clampedSweep = Math.min(sweepAngle, TAU);
   const spans = Math.max(1, Math.ceil(clampedSweep / (Math.PI / 2) - 1e-12));
@@ -228,22 +220,14 @@ export function createPolygonRailCurves(
 ): Curve[] {
   const closed = options?.closed ?? true;
   const prefix = options?.id ?? 'poly_rail';
-  if (!Array.isArray(points) || points.length < (closed ? 3 : 2)) {
-    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', `polygon rail requires at least ${closed ? 3 : 2} points`);
-  }
-  for (let i = 0; i < points.length; i++) {
-    if (!isFinitePoint(points[i])) {
-      refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', `polygon rail point[${i}] must be a finite 3D point`);
-    }
+  if (!Array.isArray(points) || points.length < (closed ? 3 : 2) || !points.every(isFinitePoint)) {
+    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'polygon rail requires finite 3D points');
   }
   const curves: Curve[] = [];
   const count = closed ? points.length : points.length - 1;
   for (let i = 0; i < count; i++) {
-    const a = points[i];
-    const b = points[(i + 1) % points.length];
-    if (dist(b, a) <= 1e-9) {
-      refuse('INPUT', 'RAIL_REVOLVE_RAIL_INVALID', `polygon rail segment ${i} has zero length`);
-    }
+    const a = points[i], b = points[(i + 1) % points.length];
+    if (dist(b, a) <= 1e-9) refuse('INPUT', 'RAIL_REVOLVE_RAIL_INVALID', `zero-length rail segment ${i}`);
     curves.push(lineCurve(`${prefix}_${i}`, a, b));
   }
   return curves;
@@ -367,31 +351,21 @@ function prepareCurveChain(
     refuse('GEOMETRY', code, `${role}Curve has zero length`);
   }
 
-  // Verify chain continuity (auto-orienting reversed segments if needed when unambiguously chained).
   const ordered: Curve[] = [splitPieces[0]];
+  const snapTol = tol * 10;
   for (let i = 1; i < splitPieces.length; i++) {
     const prevEnd = curveEndPoint(ordered[ordered.length - 1]);
     const next = splitPieces[i];
     const dStart = dist(prevEnd, curveStartPoint(next));
     const dEnd = dist(prevEnd, curveEndPoint(next));
-    if (dStart <= tol * 10) {
-      ordered.push(next);
-    } else if (dEnd <= tol * 10) {
-      ordered.push(curveReversed(next));
-    } else if (i === 1) {
-      // Allow reversing the first segment if it connects backwards to the second.
-      const prevStart = curveStartPoint(ordered[0]);
-      if (dist(prevStart, curveStartPoint(next)) <= tol * 10) {
-        ordered[0] = curveReversed(ordered[0]);
-        ordered.push(next);
-      } else if (dist(prevStart, curveEndPoint(next)) <= tol * 10) {
-        ordered[0] = curveReversed(ordered[0]);
-        ordered.push(curveReversed(next));
-      } else {
-        refuse('GEOMETRY', code, `${role}Curve segments ${i - 1} and ${i} are disconnected (gap ${Math.min(dStart, dEnd).toFixed(4)} mm)`);
-      }
+    if (dStart <= snapTol) ordered.push(next);
+    else if (dEnd <= snapTol) ordered.push(curveReversed(next));
+    else if (i === 1 && dist(curveStartPoint(ordered[0]), curveStartPoint(next)) <= snapTol) {
+      ordered[0] = curveReversed(ordered[0]); ordered.push(next);
+    } else if (i === 1 && dist(curveStartPoint(ordered[0]), curveEndPoint(next)) <= snapTol) {
+      ordered[0] = curveReversed(ordered[0]); ordered.push(curveReversed(next));
     } else {
-      refuse('GEOMETRY', code, `${role}Curve segments ${i - 1} and ${i} are disconnected (gap ${Math.min(dStart, dEnd).toFixed(4)} mm)`);
+      refuse('GEOMETRY', code, `${role}Curve gap at ${i - 1}-${i} (${Math.min(dStart, dEnd).toFixed(4)} mm)`);
     }
   }
 
@@ -430,8 +404,10 @@ function normalizeClosedOrOpenRail(
   V: Point,
   scaleMode: RailRevolveScaleMode,
   tol: number,
+  angleDeg?: number,
 ): {
   readonly curves: Curve[];
+  readonly closedRail: boolean;
   readonly totalSweepRad: number;
   readonly creaseAtStart: boolean[];
   readonly minRadius: number;
@@ -466,7 +442,7 @@ function normalizeClosedOrOpenRail(
         const [x, y] = toXY(pt);
         const r = Math.hypot(x, y);
         if (!Number.isFinite(r) || r <= Math.max(1e-6, tol * 10)) {
-          refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_INVALID', `rail curve passes through or too close to the revolve axis (radius ${r} mm)`);
+          refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_INVALID', `rail too close to axis (r=${r})`);
         }
         if (r < rMin) rMin = r;
         if (r > rMax) rMax = r;
@@ -490,22 +466,11 @@ function normalizeClosedOrOpenRail(
         const dLen = Math.hypot(dx, dy);
         if (dLen > 1e-12) {
           const cross2 = (x * dy - y * dx) / (r * dLen);
-          if (Math.abs(cross2) <= 1e-5) {
-            refuse(
-              'GEOMETRY',
-              'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED',
-              'rail curve becomes radial or reverses azimuth relative to the revolve axis (not strictly star-shaped)',
-            );
-          }
           const sgn = cross2 > 0 ? 1 : -1;
-          if (sign === 0) sign = sgn;
-          else if (sgn !== sign) {
-            refuse(
-              'GEOMETRY',
-              'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED',
-              'rail curve reverses azimuth direction around the revolve axis (not star-shaped)',
-            );
+          if (Math.abs(cross2) <= 1e-5 || (sign !== 0 && sgn !== sign)) {
+            refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED', 'rail is not strictly star-shaped around axis');
           }
+          if (sign === 0) sign = sgn;
         }
 
         const theta = Math.atan2(y, x);
@@ -514,11 +479,7 @@ function normalizeClosedOrOpenRail(
           if (dTheta > Math.PI) dTheta -= TAU;
           if (dTheta < -Math.PI) dTheta += TAU;
           if (sign !== 0 && dTheta * sign < -1e-6) {
-            refuse(
-              'GEOMETRY',
-              'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED',
-              'rail curve azimuth is not monotonic around the revolve axis',
-            );
+            refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED', 'rail azimuth is not monotonic');
           }
           sweep += dTheta;
         }
@@ -543,58 +504,37 @@ function normalizeClosedOrOpenRail(
 
   if (closedRail) {
     if (Math.abs(totalSweep) < Math.PI) {
-      refuse(
-        'GEOMETRY',
-        'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED',
-        `closed rail does not enclose the revolve axis (net sweep ${(totalSweep * 180 / Math.PI).toFixed(2)} deg)`,
-      );
+      refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_NOT_STAR_SHAPED', 'closed rail does not enclose axis');
     }
     if (Math.abs(totalSweep - TAU) > 1e-2) {
-      refuse(
-        'GEOMETRY',
-        'RAIL_REVOLVE_SELF_INTERSECTION',
-        `closed rail winds around the revolve axis by ${(totalSweep * 180 / Math.PI).toFixed(2)} deg (expected 360 deg)`,
-      );
+      refuse('GEOMETRY', 'RAIL_REVOLVE_SELF_INTERSECTION', 'closed rail winding != 360 deg');
     }
   } else {
-    if (totalSweep <= 1e-4) {
-      refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_INVALID', 'open rail sweeps zero azimuth angle around the revolve axis');
-    }
-    if (totalSweep > TAU + 1e-3) {
-      refuse(
-        'GEOMETRY',
-        'RAIL_REVOLVE_SELF_INTERSECTION',
-        `open rail sweeps ${(totalSweep * 180 / Math.PI).toFixed(2)} deg (> 360 deg self-overlap)`,
-      );
-    }
+    if (totalSweep <= 1e-4) refuse('GEOMETRY', 'RAIL_REVOLVE_RAIL_INVALID', 'open rail sweeps zero angle');
+    if (totalSweep > TAU + 1e-3) refuse('GEOMETRY', 'RAIL_REVOLVE_SELF_INTERSECTION', 'open rail sweep > 360 deg');
   }
+
+  const segSweepAt = (c: Curve, uA: number, uB: number): number => {
+    const [px, py] = toXY(evaluateCurve(c, uA));
+    let s = 0, prevT = Math.atan2(py, px);
+    for (let i = 1; i <= 8; i++) {
+      const [x, y] = toXY(evaluateCurve(c, uA + ((uB - uA) * i) / 8)), th = Math.atan2(y, x);
+      let dt = th - prevT;
+      if (dt < -Math.PI) dt += TAU; else if (dt > Math.PI) dt -= TAU;
+      s += dt; prevT = th;
+    }
+    return s;
+  };
 
   // In rigid-offset mode, keep each smooth span <= 90 deg so cubic Hermite basis stays < 1e-8 mm accurate.
   if (scaleMode === 'rigid-offset') {
     const refined: Curve[] = [];
-    for (let si = 0; si < curves.length; si++) {
-      const c = curves[si];
+    for (const c of curves) {
       const [u0, u1] = curveDomain(c);
-      const [x0, y0] = toXY(evaluateCurve(c, u0));
-      const [x1, y1] = toXY(evaluateCurve(c, u1));
-      let segSweep = Math.atan2(y1, x1) - Math.atan2(y0, x0);
-      if (segSweep <= 0) segSweep += TAU;
-      // Verify via midpoint for ~180 deg spans
-      const [xm, ym] = toXY(evaluateCurve(c, 0.5 * (u0 + u1)));
-      let s1 = Math.atan2(ym, xm) - Math.atan2(y0, x0);
-      if (s1 < 0) s1 += TAU;
-      let s2 = Math.atan2(y1, x1) - Math.atan2(ym, xm);
-      if (s2 < 0) s2 += TAU;
-      segSweep = s1 + s2;
-      const parts = Math.max(1, Math.ceil(segSweep / (Math.PI / 2 + 1e-6)));
-      if (parts === 1) {
-        refined.push(c);
-      } else {
-        for (let p = 0; p < parts; p++) {
-          const ua = u0 + ((u1 - u0) * p) / parts;
-          const ub = u0 + ((u1 - u0) * (p + 1)) / parts;
-          refined.push(curvePiece(c, ua, ub, `${c.id}_r${p}`));
-        }
+      const parts = Math.max(1, Math.ceil(segSweepAt(c, u0, u1) / (Math.PI / 2 + 1e-6)));
+      if (parts === 1) refined.push(c);
+      else for (let p = 0; p < parts; p++) {
+        refined.push(curvePiece(c, u0 + ((u1 - u0) * p) / parts, u0 + ((u1 - u0) * (p + 1)) / parts, `${c.id}_r${p}`));
       }
     }
     curves = refined;
@@ -663,52 +603,87 @@ function normalizeClosedOrOpenRail(
     }
   }
 
-  // Find the rail's intersection radius along the profile meridian ray (+U, y = 0, x > 0) via bisection.
-  let railRadiusAtMeridian: number | null = null;
-  for (const c of curves) {
+  // Find the rail's intersection along the profile meridian ray (+U, y = 0, x > 0) via bisection.
+  let meridianHit: { idx: number; u: number; r: number } | null = null;
+  for (let i = 0; i < curves.length && !meridianHit; i++) {
+    const c = curves[i];
     const [u0, u1] = curveDomain(c);
-    const steps = 48;
     let prevU = u0;
     let [prevX, prevY] = toXY(evaluateCurve(c, u0));
     if (prevX > 0 && Math.abs(prevY) <= tol * 10) {
-      railRadiusAtMeridian = prevX;
+      meridianHit = { idx: i, u: u0, r: prevX };
       break;
     }
-    for (let k = 1; k <= steps; k++) {
-      const curU = u0 + ((u1 - u0) * k) / steps;
+    for (let k = 1; k <= 48; k++) {
+      const curU = u0 + ((u1 - u0) * k) / 48;
       const [curX, curY] = toXY(evaluateCurve(c, curU));
       if (curX > 0 && Math.abs(curY) <= tol * 10) {
-        railRadiusAtMeridian = curX;
+        meridianHit = { idx: i, u: curU, r: curX };
         break;
       }
       if ((prevY <= 0 && curY >= 0) || (prevY >= 0 && curY <= 0)) {
-        // Bisect y(u) = 0 on [prevU, curU] and check x > 0.
         let lo = prevU, hi = curU, yLo = prevY;
         for (let it = 0; it < 40; it++) {
           const mid = 0.5 * (lo + hi);
           const [, yMid] = toXY(evaluateCurve(c, mid));
-          if ((yLo <= 0 && yMid <= 0) || (yLo >= 0 && yMid >= 0)) {
-            lo = mid;
-            yLo = yMid;
-          } else {
-            hi = mid;
-          }
+          if ((yLo <= 0 && yMid <= 0) || (yLo >= 0 && yMid >= 0)) { lo = mid; yLo = yMid; } else hi = mid;
         }
-        const [rx, ry] = toXY(evaluateCurve(c, 0.5 * (lo + hi)));
+        const um = 0.5 * (lo + hi);
+        const [rx, ry] = toXY(evaluateCurve(c, um));
         if (rx > 0 && Math.abs(ry) <= 1e-6 * Math.max(1, rx)) {
-          railRadiusAtMeridian = rx;
+          meridianHit = { idx: i, u: um, r: rx };
           break;
         }
       }
-      prevU = curU;
-      prevX = curX;
-      prevY = curY;
+      prevU = curU; prevX = curX; prevY = curY;
     }
-    if (railRadiusAtMeridian !== null) break;
+  }
+  const railRadiusAtMeridian = meridianHit?.r ?? null;
+
+  // Optional partial revolve angle trimming along the normalized CCW rail (#5465).
+  let effectiveClosed = closedRail;
+  if (angleDeg !== undefined) {
+    const targetSweep = Math.min(TAU, (angleDeg * Math.PI) / 180);
+    if (targetSweep > totalSweep + 1e-4) {
+      refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `angleDeg (${angleDeg}°) exceeds rail sweep (${(totalSweep * 180 / Math.PI).toFixed(2)}°)`);
+    }
+    if (targetSweep < totalSweep - 1e-6) {
+      let ordered = curves;
+      if (effectiveClosed && meridianHit) {
+        const { idx, u } = meridianHit, c = ordered[idx], [u0, u1] = curveDomain(c), epsU = 1e-8 * (u1 - u0);
+        if (u <= u0 + epsU) ordered = [...ordered.slice(idx), ...ordered.slice(0, idx)];
+        else if (u >= u1 - epsU) ordered = [...ordered.slice(idx + 1), ...ordered.slice(0, idx + 1)];
+        else ordered = [curvePiece(c, u, u1, `${c.id}_s1`), ...ordered.slice(idx + 1), ...ordered.slice(0, idx), curvePiece(c, u0, u, `${c.id}_s0`)];
+      }
+      const trimmed: Curve[] = [];
+      let acc = 0;
+      for (const c of ordered) {
+        const [u0, u1] = curveDomain(c), sw = segSweepAt(c, u0, u1);
+        if (acc + sw <= targetSweep + 1e-7) {
+          trimmed.push(c); acc += sw;
+          if (targetSweep - acc <= 1e-7) break;
+        } else {
+          const rem = targetSweep - acc;
+          let lo = u0, hi = u1;
+          for (let it = 0; it < 40; it++) {
+            const m = 0.5 * (lo + hi);
+            if (segSweepAt(c, u0, m) < rem) lo = m; else hi = m;
+          }
+          const uCut = 0.5 * (lo + hi);
+          if (uCut > u0 + 1e-9 * (u1 - u0)) trimmed.push(curvePiece(c, u0, uCut, `${c.id}_trim`));
+          break;
+        }
+      }
+      curves = trimmed;
+      effectiveClosed = false;
+      totalSweep = targetSweep;
+      creaseAtStart.length = 0;
+    }
   }
 
   return {
     curves,
+    closedRail: effectiveClosed,
     totalSweepRad: totalSweep,
     creaseAtStart,
     minRadius: minR,
@@ -850,22 +825,15 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   }
   const capEnds = options.capEnds ?? true;
   const solid = options.solid ?? true;
-  if (typeof capEnds !== 'boolean') {
-    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'capEnds must be a boolean');
+  if (typeof capEnds !== 'boolean' || typeof solid !== 'boolean') {
+    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'capEnds and solid must be booleans');
   }
-  if (typeof solid !== 'boolean') {
-    refuse('INPUT', 'RAIL_REVOLVE_INVALID_INPUT', 'solid must be a boolean');
+  const tol = requirePos(options.tolerance ?? linearToleranceMM(1), 'tolerance', 0);
+  const angleDeg = options.angleDeg;
+  if (angleDeg !== undefined && (typeof angleDeg !== 'number' || !Number.isFinite(angleDeg) || angleDeg <= 1e-3 || angleDeg > 360 + 1e-6)) {
+    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `angleDeg must be in (0, 360] (got ${String(angleDeg)})`);
   }
-  const tol = options.tolerance ?? linearToleranceMM(1);
-  if (typeof tol !== 'number' || !Number.isFinite(tol) || !(tol > 0)) {
-    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `tolerance must be a positive finite number (got ${String(tol)})`);
-  }
-  if (
-    options.referenceRadius !== undefined
-    && (typeof options.referenceRadius !== 'number' || !Number.isFinite(options.referenceRadius) || !(options.referenceRadius > 1e-9))
-  ) {
-    refuse('PARAMETER', 'RAIL_REVOLVE_INVALID_INPUT', `referenceRadius must be a positive finite number (got ${String(options.referenceRadius)})`);
-  }
+  if (options.referenceRadius !== undefined) requirePos(options.referenceRadius, 'referenceRadius', 1e-9);
 
   // 1. Prepare and validate profile chain.
   const preparedProfile = prepareCurveChain(options.profileCurve, 'profile', tol, `${id}_prof`);
@@ -891,9 +859,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
     }
   }
   const axisTol = Math.max(1e-7, tol * 2, 1e-9 * profileSpanScale);
-  if (maxProfR <= axisTol) {
-    refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'profileCurve lies entirely on the revolve axis');
-  }
+  if (maxProfR <= axisTol) refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'profile lies on axis');
   const U: Point = div3(maxRadialVec, maxProfR);
   const V: Point = cross(D, U);
 
@@ -913,25 +879,15 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
     for (const cp of c.controlPoints) {
       const outOfPlane = Math.abs(dotSub(cp, A0, V));
       if (outOfPlane > planeTol) {
-        refuse(
-          'GEOMETRY',
-          'RAIL_REVOLVE_PROFILE_INVALID',
-          `profileCurve[${pi}] is not coplanar with the revolve axis (deviation ${outOfPlane.toFixed(4)} mm)`,
-        );
+        refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', `profile[${pi}] not coplanar with axis`);
       }
     }
     const [u0, u1] = curveDomain(c);
-    const isAxialSeg = c.degree === 1 && onAxis(curveStartPoint(c)) && onAxis(curveEndPoint(c));
-    if (isAxialSeg) continue;
-    const steps = 32;
-    for (let k = 0; k <= steps; k++) {
-      const p = evaluateCurve(c, u0 + ((u1 - u0) * k) / steps);
-      const [, rho] = toHR(p);
-      if (rho < -axisTol) {
-        refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', `profileCurve[${pi}] crosses the revolve axis (rho = ${rho.toFixed(4)} mm)`);
-      }
-      if (k > 0 && k < steps && Math.abs(rho) <= axisTol) {
-        refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', `profileCurve[${pi}] touches the revolve axis in its interior`);
+    if (c.degree === 1 && onAxis(curveStartPoint(c)) && onAxis(curveEndPoint(c))) continue;
+    for (let k = 0; k <= 32; k++) {
+      const [, rho] = toHR(evaluateCurve(c, u0 + ((u1 - u0) * k) / 32));
+      if (rho < -axisTol || (k > 0 && k < 32 && Math.abs(rho) <= axisTol)) {
+        refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', `profile[${pi}] crosses/touches axis`);
       }
     }
   }
@@ -966,9 +922,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   };
 
   let signedAreaHR = computeProfileSignedAreaHR(profileCurves);
-  if (solid && Math.abs(signedAreaHR) <= 1e-8) {
-    refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'profile encloses zero cross-sectional area for a solid rail revolve');
-  }
+  if (solid && Math.abs(signedAreaHR) <= 1e-8) refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'zero profile area');
   if (signedAreaHR > 0) {
     profileCurves = [...profileCurves].reverse().map(c => curveReversed(c));
     signedAreaHR = -signedAreaHR;
@@ -976,9 +930,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
 
   const nProf = profileCurves.length;
   const axial = profileCurves.map(c => c.degree === 1 && onAxis(curveStartPoint(c)) && onAxis(curveEndPoint(c)));
-  if (axial.every(Boolean)) {
-    refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'profileCurve consists only of axial segments');
-  }
+  if (axial.every(Boolean)) refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'profile is purely axial');
 
   // Vertex pole flags (nProf vertices for closed profile, nProf + 1 for open profile).
   const nProfVerts = closedProfile ? nProf : nProf + 1;
@@ -995,11 +947,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   if (closedRail && closedProfile) {
     for (let v = 0; v < nProf; v++) {
       if (pole[v] && !axial[v] && !axial[(v + nProf - 1) % nProf]) {
-        refuse(
-          'GEOMETRY',
-          'RAIL_REVOLVE_PROFILE_INVALID',
-          'closed profile meets the revolve axis at an isolated vertex between two walls (non-manifold pinch)',
-        );
+        refuse('GEOMETRY', 'RAIL_REVOLVE_PROFILE_INVALID', 'closed profile pinches axis at isolated vertex');
       }
     }
   }
@@ -1014,10 +962,13 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
     V,
     scaleMode,
     tol,
+    angleDeg,
   );
   const railCurves = railInfo.curves;
-  const nRail = railCurves.length;
+  const effectiveClosedRail = railInfo.closedRail;
+  const railSweepRad = railInfo.totalSweepRad;
   const creaseCount = railInfo.creaseAtStart.filter(Boolean).length;
+  const nRail = railCurves.length;
 
   // Determine baseline radius R0.
   const railStartPerp = projectPointPerp(curveStartPoint(railCurves[0]), A0, D);
@@ -1049,19 +1000,8 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
         const [, r] = toHR(evaluateCurve(c, u0 + ((u1 - u0) * k) / 24));
         const minOffsetR = r + railInfo.minRadius - R0;
         const maxOffsetR = r + railInfo.maxRadius - R0;
-        if (minOffsetR < -axisTol) {
-          refuse(
-            'GEOMETRY',
-            'RAIL_REVOLVE_SELF_INTERSECTION',
-            `rigid-offset pushes profile across the revolve axis (minimum offset radius ${minOffsetR.toFixed(4)} mm)`,
-          );
-        }
-        if (minOffsetR <= axisTol && maxOffsetR > axisTol) {
-          refuse(
-            'GEOMETRY',
-            'RAIL_REVOLVE_SELF_INTERSECTION',
-            `rigid-offset pinches profile onto the revolve axis (minimum offset radius ${minOffsetR.toFixed(4)} mm, maximum ${maxOffsetR.toFixed(4)} mm)`,
-          );
+        if (minOffsetR < -axisTol || (minOffsetR <= axisTol && maxOffsetR > axisTol)) {
+          refuse('GEOMETRY', 'RAIL_REVOLVE_SELF_INTERSECTION', `rigid-offset crosses/pinches axis (minR=${minOffsetR.toFixed(4)})`);
         }
       }
     }
@@ -1069,13 +1009,9 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
 
   const openStartNeedsCap = !closedProfile && !effectivePole[0];
   const openEndNeedsCap = !closedProfile && !effectivePole[nProfVerts - 1];
-  const needsAnyCap = !closedRail || openStartNeedsCap || openEndNeedsCap;
+  const needsAnyCap = !effectiveClosedRail || openStartNeedsCap || openEndNeedsCap;
   if (solid && !capEnds && needsAnyCap) {
-    refuse(
-      'GEOMETRY',
-      'RAIL_REVOLVE_OPEN_SOLID',
-      'cannot construct a watertight solid with capEnds: false when the profile or rail has open boundaries (set solid: false for an open surface body)',
-    );
+    refuse('GEOMETRY', 'RAIL_REVOLVE_OPEN_SOLID', 'solid requires capEnds: true for open boundaries');
   }
 
   // Precompute rigid-offset rail basis if needed.
@@ -1095,8 +1031,8 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   };
 
   // Station count: closed rail has nRail unique stations (station nRail wraps to 0); open rail has nRail + 1.
-  const nStations = closedRail ? nRail : nRail + 1;
-  const stationIdx = (k: number) => (closedRail ? k % nRail : k);
+  const nStations = effectiveClosedRail ? nRail : nRail + 1;
+  const stationIdx = (k: number) => (effectiveClosedRail ? k % nRail : k);
   const stationRailPerp: Point[] = [];
   for (let k = 0; k < nStations; k++) {
     const pt = k < nRail ? curveStartPoint(railCurves[k]) : curveEndPoint(railCurves[nRail - 1]);
@@ -1104,7 +1040,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   }
 
   // For open rail + open profile + solid + capEnds, we also need axis vertices at hStart/hEnd for pie caps + meridian caps.
-  const needOpenRailPieClosure = solid && capEnds && !closedRail && !closedProfile;
+  const needOpenRailPieClosure = solid && capEnds && !effectiveClosedRail && !closedProfile;
 
   // 3. Build Vertices.
   const vertices: BrepVertexInput[] = [];
@@ -1168,7 +1104,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   for (let k = 0; k < nStations; k++) {
     const qPerp = stationRailPerp[k];
     for (let p = 0; p < nProf; p++) {
-      if (effectiveAxial[p] && (closedRail || !solid || k > 0)) continue;
+      if (effectiveAxial[p] && (effectiveClosedRail || !solid || k > 0)) continue;
       const c = profileCurves[p];
       const mappedCps = c.controlPoints.map(pt => {
         const [h, r] = toHR(pt);
@@ -1375,7 +1311,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
       const capId = `${id}_${capName}`;
       const rawUses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [];
       for (let k = 0; k < nRail; k++) rawUses.push(brepUse(railEdgeId(k, vIdx), 'forward'));
-      if (!closedRail) {
+      if (!effectiveClosedRail) {
         if (vIdx === 0) {
           rawUses.push(brepUse(pieEdgeEnd, 'forward'));
           rawUses.push(brepUse(pieEdgeStart, 'forward'));
@@ -1418,7 +1354,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   }
 
   // 7. Planar Meridian Start/End Caps for open rails when solid && capEnds.
-  if (solid && capEnds && !closedRail) {
+  if (solid && capEnds && !effectiveClosedRail) {
     for (const [k, capName] of [[0, 'start'], [nRail, 'end']] as const) {
       const qPerp = stationRailPerp[k];
       const er = unit(qPerp);
@@ -1487,11 +1423,11 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
       scaleMode,
       solid,
       capEnds,
-      closedRail,
+      closedRail: effectiveClosedRail,
       closedProfile,
       exactEllipticalRail: railInfo.exactEllipticalRail,
       referenceRadius: R0,
-      railSweepRad: railInfo.totalSweepRad,
+      railSweepRad,
       railSegmentCount: nRail,
       creaseCount,
       poleCount,

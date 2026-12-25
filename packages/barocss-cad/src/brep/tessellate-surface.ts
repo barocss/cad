@@ -1,12 +1,10 @@
 import { BrepError, type Brep, brepGeometry, isForward } from './brep-core.js';
 import { surfaceDomain, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
-import { cross, sub, unit, dist, dist2, clamp, clone3 } from '../core/vec3.js';
-import { surfaceD1Evaluator } from '../core/derivatives.js';
-import { matchesMultiRingPolygonBoundary, matchesPolygonBoundary, turn } from './brep-planar-boundary.js';
+import { sub, dist, dist2, clamp, clone3 } from '../core/vec3.js';
+import { matchesMultiRingPolygonBoundary, matchesPolygonBoundary } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
 import { createEdgeAdjacency, type NativeMeshPreparationGuard } from './tessellate-edges.js';
-import { flat } from './tessellate-planar-ruled.js';
 
 // Reusable module-private scratch buffers for non-reentrant hot loops (newtonUV, invert, normalAt).
 const _p0 = new Float64Array(3);
@@ -249,7 +247,7 @@ function localNormalSurface(S: Surface): Surface | null {
   }
   return { ...S, controlPoints };
 }
-export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[] } | { crossingRings: XY[][] } {
+export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[]; boundaryCount: number } | { crossingRings: XY[][] } {
   if (capacity) { let count = 0; for (const r of rings) count += r.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S);
   let worldD1Into: ReturnType<typeof surfaceD1Into> | null = null;
@@ -992,9 +990,33 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   }
   const nPts = pts.length;
   const normals = new Array<Point | null>(nPts);
-  for (let i = 0; i < nPts; i++) normals[i] = atPoleIdx(i) ? null : [nrmX[i], nrmY[i], nrmZ[i]];
-  // (The surface's own normal at each point, along Su × Sv — none at a pole, whose normal depends on the way in.)
-  return { pts, uv, domain: wound, tris: outTris, normals };
+  const smoothPoles: [Point, Point][] = [];
+  if (hasPoles) {
+    for (const q of poles) {
+      const span = q.along === 0 ? U[1] - U[0] : V[1] - V[0], base = q.along === 0 ? U[0] : V[0];
+      let mx = 0, my = 0, mz = 0, ok = true;
+      const sn: Point[] = [];
+      for (const f of [0.1, 0.35, 0.65, 0.9]) {
+        const t = base + span * f;
+        if (q.along === 0) normalInto(t, q.at, _n0); else normalInto(q.at, t, _n0);
+        if (!(Math.hypot(_n0[0], _n0[1], _n0[2]) > 0.5)) { ok = false; break; }
+        sn.push([_n0[0], _n0[1], _n0[2]]);
+        mx += _n0[0]; my += _n0[1]; mz += _n0[2];
+      }
+      const ml = ok ? Math.hypot(mx, my, mz) : 0;
+      if (ml > 0.5) {
+        const mean: Point = [mx / ml, my / ml, mz / ml];
+        if (sn.every(s => s[0] * mean[0] + s[1] * mean[1] + s[2] * mean[2] >= 1 - 1e-4)) smoothPoles.push([q.point, mean]);
+      }
+    }
+  }
+  const poleTol = 1e-9 * (Lu + Lv + 1);
+  for (let i = 0; i < nPts; i++) {
+    normals[i] = !atPoleIdx(i) ? [nrmX[i], nrmY[i], nrmZ[i]]
+      : (smoothPoles.find(([qp]) => dist(pts[i], qp) <= poleTol)?.[1] ?? null);
+  }
+  // (The surface's own normal at each point, along Su × Sv — unique G1 limit normal at smooth poles, null at C0 apexes.)
+  return { pts, uv, domain: wound, tris: outTris, normals, boundaryCount: ringSizes.reduce((a, b) => a + b, 0) };
 }
 /** A facet's agreement with its surface (FRk7, D180): its unit normal, signed by the winding, against its corners' mean normal. */
 function facetAgreementFlat(

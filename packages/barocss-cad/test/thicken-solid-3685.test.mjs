@@ -10,13 +10,16 @@ import {
   buildBrep,
   buildSketch3DArcCurve,
   checkBrep,
+  createPolygonRailCurves,
   evaluateCadPart,
   evaluateSurface,
   extrudeSurfaceSheet,
   lineCurve,
   mergeBreps,
+  railRevolve,
   revolveSurfaceSheet,
   ruledSurface,
+  tessellateBrep,
 } from '../dist/index.js';
 import { thickenSheetBrep } from '../dist/brep/thicken-solid.js';
 
@@ -414,4 +417,41 @@ test('#5337: thickenSheetBrep blocks extreme 100 mm self-intersecting offsets on
   }
   assert.equal(checkBrep(probeU, { strict: true }).valid, true);
   assert.ok(brepMassProperties(probeU, 1).volume > 500);
+});
+
+test('#5465: multi-facet C0 hexagonal pyramid apex (>3 normal clusters) thickens symmetrically on-axis with exact analytical apex offset', () => {
+  const R = 20, H = 20, t = 2;
+  const hexPts = Array.from({ length: 6 }, (_, i) => {
+    const a = (i * Math.PI) / 3;
+    return [R * Math.cos(a), R * Math.sin(a), 0];
+  });
+  const hexRail = createPolygonRailCurves(hexPts, { id: 'hex_rail', closed: true });
+  const slopeProf = lineCurve('hex_slope', [R, 0, 0], [0, 0, H]);
+  const pyrSheet = railRevolve({
+    axis: { origin: [0, 0, 0], direction: [0, 0, 1] },
+    profileCurve: slopeProf,
+    railCurve: hexRail,
+    solid: false,
+  });
+  assert.equal(checkBrep(pyrSheet.brep, { strict: true }).valid, true);
+
+  const th = thickenSheetBrep({ id: 'hex_pyr_th', brep: pyrSheet.brep, thickness: t, side: 'normal' });
+  assert.equal(checkBrep(th, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(th, 1).volume > 0);
+
+  // Regular hexagon apothem a = R * cos(30°); face normal z-component = a / hypot(a, H).
+  // Exact offset of apex along +Z is t / n_z = t * hypot(a, H) / a.
+  const apothem = R * Math.cos(Math.PI / 6);
+  const expectedApexZ = H + (t * Math.hypot(apothem, H)) / apothem;
+  const mesh = tessellateBrep(th);
+  let maxZ = -Infinity, apexX = 0, apexY = 0;
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    if (mesh.positions[i + 2] > maxZ) {
+      maxZ = mesh.positions[i + 2];
+      apexX = mesh.positions[i];
+      apexY = mesh.positions[i + 1];
+    }
+  }
+  assert.ok(Math.hypot(apexX, apexY) < 1e-6, `hex pyramid apex drifted off-axis: (${apexX}, ${apexY})`);
+  assert.ok(Math.abs(maxZ - expectedApexZ) < 1e-3, `apex z=${maxZ.toFixed(4)} vs exact ${expectedApexZ.toFixed(4)}`);
 });
