@@ -46,6 +46,11 @@ function detectedCylinder(ctx: Ctx, picked: { body: Ctx['bodies'][number]; names
   return first;
 }
 
+function isPartialCylinderSelection(ctx: Ctx, picked: { body: Ctx['bodies'][number]; names: string[] }): boolean {
+  if (ctx.selection.faces.length >= picked.body.mesh.faces.length) return false;
+  return ctx.selection.faces.some(p => picked.body.mesh.faces[p.face]?.exact?.kind === 'cylinder');
+}
+
 const OK = { ok: true as const };
 const NO_SELECTION = { ok: false as const, reason: SELECT_REASON };
 const TRANSFORM_FACE_MODE_OPTIONS = [
@@ -54,8 +59,11 @@ const TRANSFORM_FACE_MODE_OPTIONS = [
   { value: 'normal-offset', label: 'Normal offset' },
   { value: 'resize-cylinder', label: 'Resize cylinder' },
 ] as const;
-const TRANSFORM_FACE_FIELDS: readonly Field[] = [
-  { key: 'mode', label: 'Mode', kind: 'choice', options: TRANSFORM_FACE_MODE_OPTIONS },
+const TRANSFORM_FACE_CYLINDER_MODE_OPTIONS = [
+  { value: 'translate', label: 'Translate' },
+  { value: 'resize-cylinder', label: 'Resize cylinder' },
+] as const;
+const TRANSFORM_FACE_SHARED_FIELDS: readonly Field[] = [
   { key: 'distance', label: 'Normal distance', kind: 'mm', step: 1, when: v => v.mode === 'normal-offset' },
   { key: 'radius', label: 'New radius', kind: 'mm', min: 0.1, step: 0.5, when: v => v.mode === 'resize-cylinder' },
   { key: 'dx', label: 'Offset X', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
@@ -69,6 +77,14 @@ const TRANSFORM_FACE_FIELDS: readonly Field[] = [
   { key: 'az', label: 'Axis Z', kind: 'number', step: 0.1, when: v => v.mode === 'rotate' },
   { key: 'angle', label: 'Angle', kind: 'deg', step: 1, when: v => v.mode === 'rotate' },
 ];
+const TRANSFORM_FACE_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Mode', kind: 'choice', options: TRANSFORM_FACE_MODE_OPTIONS },
+  ...TRANSFORM_FACE_SHARED_FIELDS,
+];
+const TRANSFORM_FACE_CYLINDER_FIELDS: readonly Field[] = [
+  { key: 'mode', label: 'Mode', kind: 'choice', options: TRANSFORM_FACE_CYLINDER_MODE_OPTIONS },
+  ...TRANSFORM_FACE_SHARED_FIELDS,
+];
 
 export const transformFaceCommand: Command = {
   id: 'transform-face',
@@ -78,7 +94,10 @@ export const transformFaceCommand: Command = {
   hint: 'Move or rotate selected faces, offset two adjacent planes, or directly resize a cylindrical hole or boss.',
   keywords: 'transform face move rotate tilt slant offset resize cylinder hole boss radius direct edit',
   available: ctx => selectedFaceNames(ctx) ? OK : NO_SELECTION,
-  fields: () => TRANSFORM_FACE_FIELDS,
+  fields: ctx => {
+    const picked = selectedFaceNames(ctx);
+    return picked && isPartialCylinderSelection(ctx, picked) ? TRANSFORM_FACE_CYLINDER_FIELDS : TRANSFORM_FACE_FIELDS;
+  },
   defaults: ctx => {
     const picked = selectedFaceNames(ctx);
     const first = picked ? picked.body.mesh.faces[ctx.selection.faces[0].face]?.centroid : undefined;
@@ -153,6 +172,7 @@ export const transformFaceCommand: Command = {
       return [{ key: 'radius', at: c, dir: n, min: 0.1, step: 0.5 }];
     }
     if (v.mode === 'rotate') {
+      if (isPartialCylinderSelection(ctx, picked)) return [];
       const centre: [number, number, number] = [Number(v.px ?? c[0]), Number(v.py ?? c[1]), Number(v.pz ?? c[2])];
       const rawA: [number, number, number] = [Number(v.ax ?? 0), Number(v.ay ?? 1), Number(v.az ?? 0)];
       const aLen = Math.hypot(rawA[0], rawA[1], rawA[2]);
@@ -227,6 +247,9 @@ export const transformFaceCommand: Command = {
         mode: 'translate',
         offset,
       }), ctx.bodies);
+    }
+    if (mode === 'rotate' && isPartialCylinderSelection(ctx, picked)) {
+      throw refusal('BAD_REFERENCE', 'Rotating an individual cylindrical face (such as a hole bore) is not supported; use Resize cylinder or Translate, or select all faces of the solid.');
     }
     const pivot: [number, number, number] = [Number(v.px ?? 0), Number(v.py ?? 0), Number(v.pz ?? 0)];
     const axis: [number, number, number] = [Number(v.ax ?? 0), Number(v.ay ?? 0), Number(v.az ?? 1)];

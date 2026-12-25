@@ -153,82 +153,46 @@ function computeMiterOffsetVector(
   incidentNormals: readonly { readonly x: number; readonly y: number; readonly z: number; readonly area: number }[] | undefined,
 ): { readonly vec: Point; readonly isCrease: boolean } {
   if (!incidentNormals || incidentNormals.length <= 1) return { vec: avgUnit, isCrease: false };
-  // Cluster nearly-coplanar incident face normals (weighted by triangle area).
   const clusters: { sx: number; sy: number; sz: number; ux: number; uy: number; uz: number }[] = [];
-  for (let k = 0; k < incidentNormals.length; k++) {
-    const fn = incidentNormals[k];
-    let merged = false;
-    for (let c = 0; c < clusters.length; c++) {
-      const cl = clusters[c];
-      if (cl.ux * fn.x + cl.uy * fn.y + cl.uz * fn.z >= THICKEN_CLUSTER_COS) {
-        cl.sx += fn.x * fn.area;
-        cl.sy += fn.y * fn.area;
-        cl.sz += fn.z * fn.area;
-        const m = Math.hypot(cl.sx, cl.sy, cl.sz);
-        if (m > 1e-12) { cl.ux = cl.sx / m; cl.uy = cl.sy / m; cl.uz = cl.sz / m; }
-        merged = true;
-        break;
-      }
-    }
-    if (!merged) {
-      clusters.push({
-        sx: fn.x * fn.area, sy: fn.y * fn.area, sz: fn.z * fn.area,
-        ux: fn.x, uy: fn.y, uz: fn.z,
-      });
+  for (const fn of incidentNormals) {
+    const hit = clusters.find(cl => cl.ux * fn.x + cl.uy * fn.y + cl.uz * fn.z >= THICKEN_CLUSTER_COS);
+    if (hit) {
+      hit.sx += fn.x * fn.area; hit.sy += fn.y * fn.area; hit.sz += fn.z * fn.area;
+      const m = Math.hypot(hit.sx, hit.sy, hit.sz);
+      if (m > 1e-12) { hit.ux = hit.sx / m; hit.uy = hit.sy / m; hit.uz = hit.sz / m; }
+    } else {
+      clusters.push({ sx: fn.x * fn.area, sy: fn.y * fn.area, sz: fn.z * fn.area, ux: fn.x, uy: fn.y, uz: fn.z });
     }
   }
   if (clusters.length <= 1) return { vec: avgUnit, isCrease: false };
-
-  // Check whether any pair of distinct face normal clusters forms a genuine sharp crease (>= 15°).
-  // Smooth curved meshes (cylinders/spheres/NURBS) stay below 15° and keep unit-length radial normals.
   let minPairDot = 1;
   for (let a = 0; a < clusters.length; a++) {
     for (let b = a + 1; b < clusters.length; b++) {
-      const d = clusters[a].ux * clusters[b].ux + clusters[a].uy * clusters[b].uy + clusters[a].uz * clusters[b].uz;
-      if (d < minPairDot) minPairDot = d;
+      minPairDot = Math.min(minPairDot, clusters[a].ux * clusters[b].ux + clusters[a].uy * clusters[b].uy + clusters[a].uz * clusters[b].uz);
     }
   }
   if (minPairDot > THICKEN_CREASE_COS) return { vec: avgUnit, isCrease: false };
 
   let vec: Point | null = null;
   if (clusters.length === 2) {
-    // Exact 2-plane intersection offset: dot(u0, v) = 1 and dot(u1, v) = 1 => v = (u0 + u1) / (1 + dot(u0, u1)).
-    const c0 = clusters[0], c1 = clusters[1];
-    const denom = 1 + (c0.ux * c1.ux + c0.uy * c1.uy + c0.uz * c1.uz);
-    if (denom > 1e-6) {
-      vec = [(c0.ux + c1.ux) / denom, (c0.uy + c1.uy) / denom, (c0.uz + c1.uz) / denom];
-    }
+    const [c0, c1] = clusters;
+    const denom = 1 + c0.ux * c1.ux + c0.uy * c1.uy + c0.uz * c1.uz;
+    if (denom > 1e-6) vec = [(c0.ux + c1.ux) / denom, (c0.uy + c1.uy) / denom, (c0.uz + c1.uz) / denom];
   } else {
-    // Exact 3+ plane intersection / minimum-norm least squares: (U^T U + eps I) v = U^T 1.
-    const eps = 1e-9;
-    let a00 = eps, a01 = 0, a02 = 0, a11 = eps, a12 = 0, a22 = eps;
-    let b0 = 0, b1 = 0, b2 = 0;
-    for (let c = 0; c < clusters.length; c++) {
-      const { ux, uy, uz } = clusters[c];
-      a00 += ux * ux; a01 += ux * uy; a02 += ux * uz;
-      a11 += uy * uy; a12 += uy * uz; a22 += uz * uz;
+    let a00 = 1e-9, a01 = 0, a02 = 0, a11 = 1e-9, a12 = 0, a22 = 1e-9, b0 = 0, b1 = 0, b2 = 0;
+    for (const { ux, uy, uz } of clusters) {
+      a00 += ux * ux; a01 += ux * uy; a02 += ux * uz; a11 += uy * uy; a12 += uy * uz; a22 += uz * uz;
       b0 += ux; b1 += uy; b2 += uz;
     }
     vec = solveSymmetric3x3([a00, a01, a02, a01, a11, a12, a02, a12, a22], [b0, b1, b2]);
   }
-
   if (!vec || dot(vec, avgUnit) <= 1e-6) {
-    // Fallback miter scaling along avgUnit if degenerate/opposing crease normals occur.
     let minDotAvg = 1;
-    for (let c = 0; c < clusters.length; c++) {
-      const d = clusters[c].ux * avgUnit[0] + clusters[c].uy * avgUnit[1] + clusters[c].uz * avgUnit[2];
-      if (d < minDotAvg) minDotAvg = d;
-    }
-    const miterScale = Math.min(THICKEN_MITER_LIMIT, 1 / Math.max(minDotAvg, 1 / THICKEN_MITER_LIMIT));
-    return { vec: scale(avgUnit, miterScale), isCrease: true };
+    for (const c of clusters) minDotAvg = Math.min(minDotAvg, c.ux * avgUnit[0] + c.uy * avgUnit[1] + c.uz * avgUnit[2]);
+    return { vec: scale(avgUnit, Math.min(THICKEN_MITER_LIMIT, 1 / Math.max(minDotAvg, 1 / THICKEN_MITER_LIMIT))), isCrease: true };
   }
-
   const mag = len(vec);
-  if (mag > THICKEN_MITER_LIMIT) {
-    const s = THICKEN_MITER_LIMIT / mag;
-    return { vec: scale(vec, s), isCrease: true };
-  }
-  return { vec, isCrease: true };
+  return { vec: mag > THICKEN_MITER_LIMIT ? scale(vec, THICKEN_MITER_LIMIT / mag) : vec, isCrease: true };
 }
 
 /**
@@ -250,14 +214,10 @@ export function weldSheetTriangles(sheetBrep: Brep, onEmpty: () => never, onNoTr
   if (rawIdx.length < 3) onEmpty();
 
   let minEdgeLenSq = Infinity;
+  const rawD2 = (p: number, q: number) => (rawPos[q] - rawPos[p]) ** 2 + (rawPos[q + 1] - rawPos[p + 1]) ** 2 + (rawPos[q + 2] - rawPos[p + 2]) ** 2;
   for (let i = 0; i < rawIdx.length; i += 3) {
     const i0 = rawIdx[i] * 3, i1 = rawIdx[i + 1] * 3, i2 = rawIdx[i + 2] * 3;
-    const d01 = (rawPos[i1] - rawPos[i0]) ** 2 + (rawPos[i1 + 1] - rawPos[i0 + 1]) ** 2 + (rawPos[i1 + 2] - rawPos[i0 + 2]) ** 2;
-    const d12 = (rawPos[i2] - rawPos[i1]) ** 2 + (rawPos[i2 + 1] - rawPos[i1 + 1]) ** 2 + (rawPos[i2 + 2] - rawPos[i1 + 2]) ** 2;
-    const d20 = (rawPos[i0] - rawPos[i2]) ** 2 + (rawPos[i0 + 1] - rawPos[i2 + 1]) ** 2 + (rawPos[i0 + 2] - rawPos[i2 + 2]) ** 2;
-    if (d01 > 1e-14 && d01 < minEdgeLenSq) minEdgeLenSq = d01;
-    if (d12 > 1e-14 && d12 < minEdgeLenSq) minEdgeLenSq = d12;
-    if (d20 > 1e-14 && d20 < minEdgeLenSq) minEdgeLenSq = d20;
+    for (const d of [rawD2(i0, i1), rawD2(i1, i2), rawD2(i2, i0)]) if (d > 1e-14 && d < minEdgeLenSq) minEdgeLenSq = d;
   }
   const weldTol = Number.isFinite(minEdgeLenSq)
     ? clamp(Math.sqrt(minEdgeLenSq) * 0.1, 1e-7, 1e-4)
@@ -291,127 +251,93 @@ export function weldSheetTriangles(sheetBrep: Brep, onEmpty: () => never, onNoTr
 export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   const t = req.thickness;
   if (!(t > 0) || !Number.isFinite(t)) brepInput('a thickness must be positive');
+  const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
+  const foldFail = (m: string): never => brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] ${m}`);
+  for (const f of req.brep.faces) {
+    if (f.surface.kind === 'surface') {
+      const [fLo, fHi] = f.sense === 'reversed' ? [-hi, -lo] : [lo, hi];
+      try { thickenFoldCheck(f.surface, f.name ?? f.id, fLo, fHi); }
+      catch (e) { brepGeometry(`CAPABILITY: thicken: ${e instanceof Error ? e.message.replace(/^B-rep:\s*CAPABILITY:\s*shell:\s*/, '') : e}`); }
+    }
+  }
   const { verts, tris, triCrosses: triOrigCross, halfEdgeCounts } = weldSheetTriangles(
     req.brep,
     () => { throw new RangeError('the sheet body has no surface triangles to thicken'); },
     () => { throw new RangeError('the sheet body has no non-degenerate surface triangles to thicken'); },
   );
-  const nx = new Float64Array(verts.length);
-  const ny = new Float64Array(verts.length);
-  const nz = new Float64Array(verts.length);
+  const nV = verts.length;
+  const nx = new Float64Array(nV), ny = new Float64Array(nV), nz = new Float64Array(nV);
   const incidentNormals: { readonly x: number; readonly y: number; readonly z: number; readonly area: number }[][] =
-    Array.from({ length: verts.length }, () => []);
-  const edgeKey = (u: number, v: number) => `${u}:${v}`;
+    Array.from({ length: nV }, () => []);
+  const ang = (u: Point, v: Point, lu: number, lv: number, s = 1) =>
+    lu > 1e-12 && lv > 1e-12 ? Math.acos(clamp((s * dot(u, v)) / (lu * lv), -1, 1)) : 1;
   for (let i = 0; i < tris.length; i++) {
-    const [a, b, c] = tris[i];
-    const fn = triOrigCross[i];
-    const fnMag = len(fn);
+    const [a, b, c] = tris[i], fn = triOrigCross[i], fnMag = len(fn);
     const ux = fn[0] / fnMag, uy = fn[1] / fnMag, uz = fn[2] / fnMag;
-    // Angle-weighted smooth vertex normals prevent large adjacent triangles from skewing normals
-    // on tapered/conical curved sheets with unequal triangle areas (#5451).
-    const pa = verts[a], pb = verts[b], pc = verts[c];
-    const ab = sub(pb, pa), ac = sub(pc, pa), bc = sub(pc, pb);
+    const ab = sub(verts[b], verts[a]), ac = sub(verts[c], verts[a]), bc = sub(verts[c], verts[b]);
     const lab = len(ab), lac = len(ac), lbc = len(bc);
-    const angA = lab > 1e-12 && lac > 1e-12 ? Math.acos(clamp(dot(ab, ac) / (lab * lac), -1, 1)) : 1;
-    const angB = lab > 1e-12 && lbc > 1e-12 ? Math.acos(clamp(-dot(ab, bc) / (lab * lbc), -1, 1)) : 1;
-    const angC = lac > 1e-12 && lbc > 1e-12 ? Math.acos(clamp(dot(ac, bc) / (lac * lbc), -1, 1)) : 1;
-    nx[a] += ux * angA; ny[a] += uy * angA; nz[a] += uz * angA;
-    nx[b] += ux * angB; ny[b] += uy * angB; nz[b] += uz * angB;
-    nx[c] += ux * angC; ny[c] += uy * angC; nz[c] += uz * angC;
     const unitFn = { x: ux, y: uy, z: uz, area: fnMag };
-    incidentNormals[a].push(unitFn);
-    incidentNormals[b].push(unitFn);
-    incidentNormals[c].push(unitFn);
+    const addN = (vi: number, w: number) => { nx[vi] += ux * w; ny[vi] += uy * w; nz[vi] += uz * w; incidentNormals[vi].push(unitFn); };
+    addN(a, ang(ab, ac, lab, lac));
+    addN(b, ang(ab, bc, lab, lbc, -1));
+    addN(c, ang(ac, bc, lac, lbc));
   }
 
-  const nV = verts.length;
-  const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
   const pos: number[] = new Array(nV * 6);
   const isCreaseVert = new Uint8Array(nV);
   for (let i = 0; i < nV; i++) {
-    const lx = nx[i], ly = ny[i], lz = nz[i];
-    const mag = Math.hypot(lx, ly, lz);
-    const avgUnit: Point = mag > 1e-12 ? [lx / mag, ly / mag, lz / mag] : [0, 0, 1];
-    const { vec: offVec, isCrease } = computeMiterOffsetVector(avgUnit, incidentNormals[i]);
+    const mag = Math.hypot(nx[i], ny[i], nz[i]);
+    const avgUnit: Point = mag > 1e-12 ? [nx[i] / mag, ny[i] / mag, nz[i] / mag] : [0, 0, 1];
+    const { vec: o, isCrease } = computeMiterOffsetVector(avgUnit, incidentNormals[i]);
     if (isCrease) isCreaseVert[i] = 1;
-    const [vx, vy, vz] = verts[i];
-    pos[i * 3] = vx + offVec[0] * lo;
-    pos[i * 3 + 1] = vy + offVec[1] * lo;
-    pos[i * 3 + 2] = vz + offVec[2] * lo;
-    const topOff = (nV + i) * 3;
-    pos[topOff] = vx + offVec[0] * hi;
-    pos[topOff + 1] = vy + offVec[1] * hi;
-    pos[topOff + 2] = vz + offVec[2] * hi;
+    const v = verts[i];
+    for (let k = 0; k < 3; k++) { pos[i * 3 + k] = v[k] + o[k] * lo; pos[(nV + i) * 3 + k] = v[k] + o[k] * hi; }
   }
 
-  // OFFSET_FOLDS guard: refuse any smooth offset triangle whose area collapses or normal inverts
-  // against its source triangle, OR any global/face-level inversion across crease-incident triangles
-  // (while permitting benign sub-strip overlap at concave C0 tessellation creases when smooth faces stay valid, #3685).
-  const checkOffsetSheetFolds = (vertOffset: number, label: string) => {
-    let totalOrigArea = 0;
-    let invertedOrigArea = 0;
-    let netAlignment = 0;
+  const checkOffsetSheetFolds = (vo: number, label: string) => {
+    let totalOrigArea = 0, invertedOrigArea = 0, netAlignment = 0;
+    const edgeFolded = (u: number, v: number) => {
+      const d = sub(verts[v], verts[u]), d2 = lenSq(d);
+      if (d2 <= 1e-12) return false;
+      const iu = (vo + u) * 3, iv = (vo + v) * 3;
+      return (pos[iv] - pos[iu]) * d[0] + (pos[iv + 1] - pos[iu + 1]) * d[1] + (pos[iv + 2] - pos[iu + 2]) * d[2] < -1e-6 * d2;
+    };
     for (let ti = 0; ti < tris.length; ti++) {
-      const [a, b, c] = tris[ti];
-      const origFn = triOrigCross[ti];
-      const origMagSq = lenSq(origFn);
-      const origArea = Math.sqrt(origMagSq);
+      const [a, b, c] = tris[ti], origFn = triOrigCross[ti], origMagSq = lenSq(origFn), origArea = Math.sqrt(origMagSq);
       totalOrigArea += origArea;
-      const ia = (vertOffset + a) * 3, ib = (vertOffset + b) * 3, ic = (vertOffset + c) * 3;
-      const abx = pos[ib] - pos[ia], aby = pos[ib + 1] - pos[ia + 1], abz = pos[ib + 2] - pos[ia + 2];
-      const acx = pos[ic] - pos[ia], acy = pos[ic + 1] - pos[ia + 1], acz = pos[ic + 2] - pos[ia + 2];
-      const offX = aby * acz - abz * acy;
-      const offY = abz * acx - abx * acz;
-      const offZ = abx * acy - aby * acx;
-      const alignment = offX * origFn[0] + offY * origFn[1] + offZ * origFn[2];
+      const ia = (vo + a) * 3, ib = (vo + b) * 3, ic = (vo + c) * 3;
+      const ab: Point = [pos[ib] - pos[ia], pos[ib + 1] - pos[ia + 1], pos[ib + 2] - pos[ia + 2]];
+      const ac: Point = [pos[ic] - pos[ia], pos[ic + 1] - pos[ia + 1], pos[ic + 2] - pos[ia + 2]];
+      const alignment = dot(cross(ab, ac), origFn);
       netAlignment += alignment;
-      if (!(alignment > 1e-12 * origMagSq)) {
-        const touchesCrease = isCreaseVert[a] === 1 || isCreaseVert[b] === 1 || isCreaseVert[c] === 1;
-        if (!touchesCrease) {
-          brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] ${label} offset by ${t} mm folds or collapses surface triangle #${ti} (thickness exceeds local radius of curvature)`,
-          );
-        }
+      if (!(alignment > 1e-12 * origMagSq) || edgeFolded(a, b) || edgeFolded(b, c) || edgeFolded(c, a)) {
+        if (!isCreaseVert[a] && !isCreaseVert[b] && !isCreaseVert[c]) foldFail(`${label} offset by ${t} mm folds surface triangle #${ti}`);
         invertedOrigArea += origArea;
       }
     }
-    if (netAlignment <= 0 || (totalOrigArea > 1e-12 && invertedOrigArea > 0.25 * totalOrigArea)) {
-      brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] ${label} offset by ${t} mm folds or inverts ${(100 * invertedOrigArea / Math.max(totalOrigArea, 1e-12)).toFixed(1)}% of sheet area`,
-      );
+    if (netAlignment <= 0 || (totalOrigArea > 1e-12 && invertedOrigArea > 0.05 * totalOrigArea)) {
+      foldFail(`${label} offset by ${t} mm inverts ${(100 * invertedOrigArea / Math.max(totalOrigArea, 1e-12)).toFixed(1)}% of sheet area`);
     }
   };
   if (lo !== 0) checkOffsetSheetFolds(0, 'inner');
   if (hi !== 0) checkOffsetSheetFolds(nV, 'outer');
 
   const idx: number[] = [];
-  for (const [a, b, c] of tris) {
-    // Outer (+hi) face
-    idx.push(nV + a, nV + b, nV + c);
-    // Inner (+lo) face (reversed winding)
-    idx.push(a, c, b);
-  }
-  // Stitch every open boundary half-edge (u -> v) whose twin (v -> u) does not exist.
+  for (const [a, b, c] of tris) idx.push(nV + a, nV + b, nV + c, a, c, b);
   for (const [key, count] of halfEdgeCounts) {
     if (count !== 1) continue;
-    const sep = key.indexOf(':');
-    const u = Number(key.slice(0, sep));
-    const v = Number(key.slice(sep + 1));
-    if (halfEdgeCounts.has(edgeKey(v, u))) continue;
-    idx.push(nV + u, u, v, nV + u, v, nV + v);
+    const sep = key.indexOf(':'), u = Number(key.slice(0, sep)), v = Number(key.slice(sep + 1));
+    if (!halfEdgeCounts.has(`${v}:${u}`)) idx.push(nV + u, u, v, nV + u, v, nV + v);
   }
 
-  // Verify closed-shell signed volume is strictly positive (guards against global self-intersection/inversion).
   let signedVol6 = 0;
   for (let i = 0; i < idx.length; i += 3) {
     const i0 = idx[i] * 3, i1 = idx[i + 1] * 3, i2 = idx[i + 2] * 3;
-    const x0 = pos[i0], y0 = pos[i0 + 1], z0 = pos[i0 + 2];
-    const x1 = pos[i1], y1 = pos[i1 + 1], z1 = pos[i1 + 2];
-    const x2 = pos[i2], y2 = pos[i2 + 1], z2 = pos[i2 + 2];
-    signedVol6 += x0 * (y1 * z2 - z1 * y2) + y0 * (z1 * x2 - x1 * z2) + z0 * (x1 * y2 - y1 * x2);
+    signedVol6 += pos[i0] * (pos[i1 + 1] * pos[i2 + 2] - pos[i1 + 2] * pos[i2 + 1])
+      + pos[i0 + 1] * (pos[i1 + 2] * pos[i2] - pos[i1] * pos[i2 + 2])
+      + pos[i0 + 2] * (pos[i1] * pos[i2 + 1] - pos[i1 + 1] * pos[i2]);
   }
-  if (!(signedVol6 > 1e-9)) {
-    brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] thickened solid has non-positive volume (${(signedVol6 / 6).toPrecision(4)} mm^3) — offset inverted`,
-    );
-  }
+  if (!(signedVol6 > 1e-9)) foldFail(`thickened solid has non-positive volume (${(signedVol6 / 6).toPrecision(4)} mm^3)`);
 
   return brepFromTriangles(pos, idx, { id: req.id ?? 'thicken', maximumTriangles: 400_000 });
 }

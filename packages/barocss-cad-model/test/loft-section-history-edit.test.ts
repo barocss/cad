@@ -33,9 +33,10 @@ test('native independent volume, centroid and box corners survive Save/Open',asy
   const points=out.brep.vertices.map(v=>v.point);for(const x of [-10,10])for(const y of [-10,10])for(const z of [0,20])assert.ok(points.some(p=>Math.hypot(p[0]-x,p[1]-y,p[2]-z)<1e-7));
  }
 });
-test('editing original source rectangles does not regenerate the private saved copies',()=>{
+test('editing original source rectangles parametrically updates loft sections without mutating source nodes (#5337)',()=>{
  const doc=patch(fixture(),0,{min:[-30,-40],max:[30,40]}),before=structuredClone(doc),next=build(doc);
- near(massPropertiesOf(output(next)).volume,8000);assert.equal(next.nodes[0],doc.nodes[0]);assert.deepEqual(doc,before);
+ // Frustum from 60x80 (z=0) to 20x20 (z=20): V = 20/6 * (60*80 + 20*20 + 4*40*50) = 44000 mm^3.
+ near(massPropertiesOf(output(next)).volume,44000);assert.equal(next.nodes[0],doc.nodes[0]);assert.deepEqual(doc,before);
 });
 test('owner identity, content revision and invalid choice refuse without mutation',()=>{
  const doc=fixture(),before=structuredClone(doc),c=loftSectionHistoryEdit(doc,6);assert.ok(c?.build&&c.available);
@@ -77,4 +78,21 @@ test('live absent Direct has the same admission and saved result; defined Direct
  assert.ok(loftSectionHistoryEdit(live,6));assert.ok(loftSectionHistoryEdit(saved,6));
  assert.deepEqual(JSON.parse(JSON.stringify(build(live))),build(saved));
  for(const direct of [null,{}, {objects:[]}])assert.equal(loftSectionHistoryEdit({...live,direct} as unknown as StudioDoc,6),null);
+});
+
+test('editing parent sketch of a 2-section loft refreshes static section copy and updates volume (#5337)',()=>{
+ let doc=emptyDoc();
+ doc=withNode(doc,{kind:'sketch',profile:'rectangle',min:[0,0],max:[40,40]});
+ doc=withNode(doc,{kind:'sketch',profile:'rectangle',min:[10,10],max:[30,30],plane:{origin:[0,0,50],normal:[0,0,1],xAxis:[1,0,0]}});
+ const copied=loftSections(doc.nodes,[0,1]);assert.ok('sections' in copied);
+ for(const section of copied.sections)doc=withNode(doc,section.node);
+ doc=withNode(doc,{kind:'loft',sections:copied.sections.map((s,i)=>({sketch:i+2,z:s.z})),from:[0,1]});
+ // Initial frustum 40x40 -> 20x20 over H=50: V = 50/3 * (1600 + 400 + 800) = 46666.6667 mm^3.
+ near(massPropertiesOf(output(doc)).volume,140000/3);
+ // Edit Sketch 1 width 40 -> 70 mm: prismatoid 70x40 -> 20x20 over H=50: V = 50/6 * (2800 + 400 + 4*45*30) = 71666.6667 mm^3.
+ const edited=patch(doc,0,{max:[70,40]});
+ const out=output(edited);
+ near(massPropertiesOf(out).volume,215000/3);
+ const maxX=Math.max(...out.brep.vertices.map(v=>v.point[0]));
+ near(maxX,70);
 });

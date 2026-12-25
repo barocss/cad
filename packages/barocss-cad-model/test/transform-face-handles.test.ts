@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transformFaceCommand } from '../src/app/transformFaceCommand';
 import type { Ctx } from '../src/app/commands';
-import { rectanglePart } from '../src/doc';
+import { rectanglePart, withNode } from '../src/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 
 function topFaceCtx(): Ctx {
@@ -42,4 +42,39 @@ test('transformFaceCommand provides 3D viewport handles for translate, rotate, a
   assert.equal(offsetHandles[0].key, 'distance');
   assert.ok(nearVec(offsetHandles[0].dir, [0, 0, 1]), JSON.stringify(offsetHandles[0].dir));
   assert.ok(nearVec(offsetHandles[0].at, [20, 10, 16]), JSON.stringify(offsetHandles[0].at));
+});
+
+test('transformFaceCommand hides Rotate mode/gizmo and refuses rotate build on cylindrical hole bore faces (#5337)', () => {
+  const baseDoc = rectanglePart(40, 30, 20);
+  const holedDoc = withNode(baseDoc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [20, 15], radius: 4, face: 'n1.top' });
+  const res = evaluateDoc(holedDoc, 1);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const body = res.bodies[0];
+  const boreIdx = body.mesh.faces.findIndex(f => f.exact?.kind === 'cylinder');
+  assert.ok(boreIdx >= 0, 'expected cylindrical hole bore face');
+  const ctx: Ctx = {
+    doc: holedDoc,
+    bodies: res.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: boreIdx }], edges: [] },
+    direct: [],
+  };
+  const modeField = transformFaceCommand.fields(ctx, {}).find(f => f.key === 'mode');
+  assert.ok(modeField && modeField.kind === 'choice');
+  assert.deepEqual(modeField.options.map(o => o.value), ['translate', 'resize-cylinder']);
+  const defaults = transformFaceCommand.defaults!(ctx);
+  assert.equal(defaults.mode, 'resize-cylinder');
+  assert.deepEqual(transformFaceCommand.handles!(ctx, { ...defaults, mode: 'rotate', angle: 15 }), []);
+  assert.throws(
+    () => transformFaceCommand.build(ctx, { ...defaults, mode: 'rotate', angle: 15 }),
+    /Rotating an individual cylindrical face/,
+  );
+  // Resize-cylinder on the same hole bore still builds and evaluates cleanly.
+  const resized = transformFaceCommand.build(ctx, { ...defaults, mode: 'resize-cylinder', radius: 5 });
+  const rResized = evaluateDoc(resized, 1);
+  assert.equal(rResized.ok, true, rResized.ok ? '' : rResized.error.detail);
+  if (rResized.ok) {
+    const expectedVol = (40 * 30 - Math.PI * 25) * 20;
+    assert.ok(Math.abs(rResized.bodies[0].volume! - expectedVol) < 1e-2, `vol=${rResized.bodies[0].volume} vs ${expectedVol}`);
+  }
 });

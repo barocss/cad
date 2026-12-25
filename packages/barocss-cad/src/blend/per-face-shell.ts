@@ -3,7 +3,7 @@
 // across revolved, convex polyhedral, arbitrary-pose extruded prism, and general analytic B-rep families.
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { analyticPlane } from '../brep/analytic-descriptor.js';
-import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, type Brep, type BrepEdge, type BrepFace, brepEdgeMaps, flipSense, isSingleClosedSolid, isForward, brepLoopToFace, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+import { BrepError, buildBrep, isFacetFace, lineCurve, type Brep, type BrepEdge, type BrepFace, brepEdgeMaps, flipSense, isSingleClosedSolid, isForward, brepLoopToFace, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import {
@@ -175,38 +175,27 @@ export function groupLogicalFaces(brep: Brep): {
       continue;
     }
     const keys = list.map(f => faceSupportKey(f, extent));
-    const sameSupport = keys[0] !== null && keys.every(k => k === keys[0]);
+    const sameSupport = (keys[0] !== null && keys.every(k => k === keys[0])) || keys.every(k => k === null);
     let connected = false;
     if (sameSupport) {
       const ids = new Set(list.map(f => f.id));
-      const adj = new Map<string, Set<string>>();
-      for (const id of ids) adj.set(id, new Set());
+      const adj = new Map<string, Set<string>>([...ids].map(id => [id, new Set()]));
       for (const inc of edgeIncidentFaces.values()) {
-        for (let i = 0; i < inc.length; i++) {
-          for (let j = i + 1; j < inc.length; j++) {
-            if (ids.has(inc[i].id) && ids.has(inc[j].id)) {
-              adj.get(inc[i].id)!.add(inc[j].id);
-              adj.get(inc[j].id)!.add(inc[i].id);
-            }
+        for (let i = 0; i < inc.length; i++) for (let j = i + 1; j < inc.length; j++) {
+          if (ids.has(inc[i].id) && ids.has(inc[j].id)) {
+            adj.get(inc[i].id)!.add(inc[j].id);
+            adj.get(inc[j].id)!.add(inc[i].id);
           }
         }
       }
-      const seen = new Set<string>([list[0].id]);
-      const queue = [list[0].id];
-      while (queue.length) {
-        const cur = queue.shift()!;
-        for (const nextId of adj.get(cur)!) {
-          if (!seen.has(nextId)) { seen.add(nextId); queue.push(nextId); }
-        }
-      }
+      const seen = new Set<string>([list[0].id]), queue = [list[0].id];
+      while (queue.length) for (const nextId of adj.get(queue.shift()!)!) if (!seen.has(nextId)) { seen.add(nextId); queue.push(nextId); }
       connected = seen.size === list.length;
     }
     if (sameSupport && connected && list.every(f => { const fn = faceKey(f); return fn !== base && /^#\d+$/.test(fn.slice(base.length)); })) {
       register({ name: base, faces: list, seamSplit: true });
     } else {
-      for (const face of list) {
-        register({ name: faceKey(face), faces: [face], seamSplit: false });
-      }
+      for (const face of list) register({ name: faceKey(face), faces: [face], seamSplit: false });
     }
   }
 

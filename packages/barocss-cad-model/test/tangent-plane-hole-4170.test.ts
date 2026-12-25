@@ -4,6 +4,10 @@ import {
   buildTangentPlaneHolePlan,
   resolveHoleSupportPlane,
 } from '../src/app/tangentPlaneHole.ts';
+import { commandById } from '../src/app/commands';
+import { editFields } from '../src/app/editFields';
+import { evaluateDoc } from '../src/engine/evaluate';
+import { emptyDoc, withNode } from '../src/engine/doc';
 
 function dot(a: readonly number[], b: readonly number[]): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -84,5 +88,37 @@ describe('tangentPlaneHole (#4170)', () => {
     assert.equal(badDia.ok, false);
     if (badDia.ok) return;
     assert.equal(badDia.code, 'INVALID_DIAMETER');
+  });
+
+  it('exposes circumferential angle editField for radial cylinder holes and rotates plane + fromObject (#5337)', () => {
+    let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8 });
+    doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 30 });
+    const rCyl = evaluateDoc(doc, 0);
+    assert.equal(rCyl.ok, true);
+    if (!rCyl.ok) return;
+    const cylFace = rCyl.bodies[0].mesh.faces.findIndex(f => f.exact?.kind === 'cylinder');
+    assert.ok(cylFace >= 0);
+    const holeCmd = commandById('hole')!;
+    const ctx = { doc, bodies: rCyl.bodies, selection: { bodies: [], faces: [{ body: 0, face: cylFace }], edges: [] } };
+    const holeDoc = holeCmd.build(ctx, { ...holeCmd.defaults!(ctx), type: 'blind', d: 6, depth: 8, angleDeg: 30 });
+    const holeIdx = holeDoc.nodes.length - 1;
+    const fields = editFields(holeDoc.nodes, holeIdx, undefined, {});
+    const angleField = fields.find(f => f.key === 'angle');
+    assert.ok(angleField && angleField.kind === 'number', 'expected angle editField on radial cylinder hole');
+    assert.equal(angleField.unit, '°');
+    assert.ok(Math.abs(angleField.get(holeDoc.nodes) - 30) < 1e-4);
+
+    const rotatedNodes = angleField.set(holeDoc.nodes, 90);
+    assert.ok(Math.abs(angleField.get(rotatedNodes) - 90) < 1e-4);
+    const rotatedHole = rotatedNodes[holeIdx];
+    assert.equal(rotatedHole.kind, 'hole');
+    if (rotatedHole.kind === 'hole' && rotatedHole.plane) {
+      assert.ok(Math.abs(rotatedHole.plane.normal[0]) < 1e-6 && Math.abs(rotatedHole.plane.normal[1] - 1) < 1e-6);
+      assert.ok(Math.abs(rotatedHole.plane.origin[0]) < 1e-6 && Math.abs(rotatedHole.plane.origin[1] - 8) < 1e-6);
+      assert.ok(rotatedHole.fromObject && typeof rotatedHole.fromObject === 'object' && 'plane' in rotatedHole.fromObject);
+      assert.deepEqual(rotatedHole.fromObject.plane, rotatedHole.plane);
+    }
+    const rEdited = evaluateDoc({ ...holeDoc, nodes: rotatedNodes }, 0);
+    assert.equal(rEdited.ok, true, rEdited.ok ? '' : rEdited.error.detail);
   });
 });

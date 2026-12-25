@@ -370,3 +370,48 @@ test('thicken sheet target (#5445, #5458): exact analytic/NURBS B-rep on arc, ba
   assert.equal(checkBrep(boxTh, { strict: true }).valid, true);
   assert.ok(brepMassProperties(boxTh, 1).volume > 5000);
 });
+
+test('#5337: thickenSheetBrep blocks extreme 100 mm self-intersecting offsets on curved NURBS and creased zig-zag sheets with OFFSET_FOLDS', () => {
+  // 1. Curved NURBS extruded S-spline sheet directly through thickenSheetBrep must refuse 100 mm via thickenFoldCheck.
+  const splineCurve = {
+    kind: 'curve',
+    id: 's_spline',
+    degree: 3,
+    knots: [0, 0, 0, 0, 0.5, 1, 1, 1, 1],
+    controlPoints: [[0, 0, 0], [8, 0, 10], [18, 0, -2], [30, 0, 8], [40, 0, 0]],
+    weights: [1, 1, 1, 1, 1],
+  };
+  const splineSheet = extrudeSurfaceSheet({ curves: [splineCurve], axis: [0, 1, 0], distance: 20 }).brep;
+  for (const side of ['normal', 'reverse', 'both']) {
+    assert.throws(
+      () => thickenSheetBrep({ id: `spline_${side}`, brep: splineSheet, thickness: 100, side }),
+      (err) => err instanceof BrepError && err.code === 'GEOMETRY' && /OFFSET_FOLDS/.test(err.message),
+      `expected OFFSET_FOLDS on curved NURBS sheet for side=${side} at t=100 mm`,
+    );
+  }
+
+  // 2. Multi-face creased U-channel sheet (10 x 20 x 10 mm) at t=100 mm must refuse inward/both OFFSET_FOLDS,
+  // while t=1 mm still produces a strictly valid closed solid with exact positive volume.
+  const uSheet = extrudeSurfaceSheet({
+    curves: [
+      lineCurve('u0', [0, 0, 10], [0, 0, 0]),
+      lineCurve('u1', [0, 0, 0], [10, 0, 0]),
+      lineCurve('u2', [10, 0, 0], [10, 0, 10]),
+    ],
+    axis: [0, 1, 0],
+    distance: 20,
+  }).brep;
+  // Determine which side offsets inward (smaller X span at t=1 mm).
+  const probeU = thickenSheetBrep({ id: 'u_probe', brep: uSheet, thickness: 1, side: 'normal' });
+  const maxXU = Math.max(...probeU.vertices.map(v => v.point[0]));
+  const inwardU = maxXU > 10.5 ? 'reverse' : 'normal';
+  for (const side of [inwardU, 'both']) {
+    assert.throws(
+      () => thickenSheetBrep({ id: `u_${side}`, brep: uSheet, thickness: 100, side }),
+      (err) => err instanceof BrepError && err.code === 'GEOMETRY' && /OFFSET_FOLDS/.test(err.message),
+      `expected OFFSET_FOLDS on creased U-channel for side=${side} at t=100 mm`,
+    );
+  }
+  assert.equal(checkBrep(probeU, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(probeU, 1).volume > 500);
+});

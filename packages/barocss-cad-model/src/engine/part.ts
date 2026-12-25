@@ -35,7 +35,7 @@ import { unit } from './vec3';
 import { bearingContextOf, bearingDependencyKey, bearingHousingRef, bearingHousingTarget, withBearingContext } from './bearingContext';
 import { bearingInExternalHousing } from './bearingHousing';
 import type { BeadSharedComponent, CadPartDocument, CadPartFeature } from '@barocss/cad';
-import { prefixDoc } from '../doc/graph';
+import { prefixDoc, usesOf } from '../doc/graph';
 import { dimNumber, type DocPlane, type SketchNode, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { rectangularPatternDocumentProblem, textDocumentProblem } from '../doc/validate';
@@ -51,7 +51,7 @@ import { faceProfile } from '../app/faceProfile';
 import { sketchShapes, resolveSketchDims } from '../sketch/reopen';
 import { collectReferencedParameterNames, evaluateModelDrivenFromSnapshot, measureSketchReferenceFromNode, planDrivenDimensions } from './drivenDimensions';
 import { offsetShape } from '../sketch/offset';
-import { profileOf } from '../sketch/loops';
+import { loopOf, profileOf } from '../sketch/loops';
 import { bandProfile } from '../sketch/band';
 import { resolveRoundedInsetRecipe, validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
 import { current, params, id, ref, expectOf, resolveFeatureDims, associationError, bodyKeyOf, setCurrentNodes, setCurvePathDoc, setPartConversionState } from './partConversionState';
@@ -373,6 +373,48 @@ interface BuiltPartContext {
   readonly normalizedDoc: StudioDoc;
 }
 
+function refreshLoftSectionSegments(
+  source: SketchNode | Extract<ModelNode, { kind: 'driven-sketch' }>,
+  targetPlane: DocPlane | undefined,
+  workingParams: Readonly<Record<string, number>>,
+): Extract<SketchNode, { profile: 'loop' }>['segments'] | null {
+  try {
+    const resolved = source.kind === 'driven-sketch'
+      ? resolveDrivenSketch(source, workingParams)
+      : source.profile === 'band'
+        ? bandProfile(source, workingParams)
+        : resolveSketchDims(source, workingParams);
+    if (resolved.profile === 'text' || resolved.regions?.length || resolved.holes?.length) return null;
+    const sp = resolved.plane ?? { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+    const bp = targetPlane ?? { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+    const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if (dot3(sp.normal, bp.normal) < 1 - 1e-9) return null;
+    const cross3 = (a: readonly number[], b: readonly number[]): [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const sy = cross3(sp.normal, sp.xAxis);
+    const by = cross3(bp.normal, bp.xAxis);
+    const snap = (v: number) => Math.round(v * 1e9) / 1e9;
+    const carry = (q: readonly unknown[]): [number, number] => {
+      const qx = Number(q[0]), qy = Number(q[1]);
+      const wx = sp.origin[0] + sp.xAxis[0] * qx + sy[0] * qy;
+      const wy = sp.origin[1] + sp.xAxis[1] * qx + sy[1] * qy;
+      const wz = sp.origin[2] + sp.xAxis[2] * qx + sy[2] * qy;
+      const dx = wx - bp.origin[0], dy = wy - bp.origin[1], dz = wz - bp.origin[2];
+      return [snap(dx * bp.xAxis[0] + dy * bp.xAxis[1] + dz * bp.xAxis[2]), snap(dx * by[0] + dy * by[1] + dz * by[2])];
+    };
+    return loopOf(resolved, workingParams).map(s => s.kind === 'arc'
+      ? { kind: 'arc' as const, start: carry(s.start), center: carry(s.center), direction: s.direction }
+      : s.kind === 'nurbs'
+        ? { kind: 'nurbs' as const, start: carry(s.start), degree: s.degree, knots: [...s.knots], controlPoints: s.controlPoints.map(carry), weights: [...(s.weights ?? s.controlPoints.map(() => 1))] }
+        : { kind: 'line' as const, start: carry(s.start) });
+  } catch {
+    return null;
+  }
+}
+
 function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   return buildPartDocumentInternal(doc, before).document;
 }
@@ -427,6 +469,24 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
   setPartConversionState({ current: doc.nodes, library: new Map((doc.frames?.sections ?? []).map(r => [r.id, r.section])), bearingRows: new Map((doc.bearings?.rows ?? []).map(r => [r.id, r])), oringRows: new Map((doc.orings?.rows ?? []).map(r => [r.id, r])), driveRows: new Map((doc.drives?.rows ?? []).map(r => [r.id, r])), connectorRows: new Map((doc.connectors?.rows ?? []).map(r => [r.id, r])), fitTables: doc.fits?.tables ?? [], fitFaces: doc.fits?.faces ?? [], ringRows: new Map((doc.rings?.rows ?? []).map(r => [r.id, r])), params: workingParams, partsNow: doc.instances ?? [] });
   const gone = new Set<number>(), features: CadPartFeature[] = [], prefixEnds = new Map<number, number>();
   const pocketSketches = new Map<number, SketchNode>();
+  // Parametrically link uniquely-owned static unguided loft section copies back to their parent sketches (`loft.from`) (#5337).
+  const loftSectionOriginByCopy = new Map<number, { loftIdx: number; slot: number; sourceIdx: number }>();
+  for (let li = 0; li < limit; li++) {
+    const ln = doc.nodes[li];
+    if (ln?.kind !== 'loft' || ln.suppressed || ln.guide || ln.guides || !ln.from || ln.from.length !== ln.sections.length) continue;
+    const copies = new Set(ln.sections.map(s => s.sketch));
+    if (copies.size !== ln.sections.length || ln.from.some(src => copies.has(src))) continue;
+    for (let slot = 0; slot < ln.sections.length; slot++) {
+      const copyIdx = ln.sections[slot].sketch, sourceIdx = ln.from[slot];
+      if (!Number.isInteger(sourceIdx) || sourceIdx < 0 || sourceIdx >= copyIdx || copyIdx >= li) continue;
+      const copy = doc.nodes[copyIdx], src = doc.nodes[sourceIdx];
+      if (copy?.kind !== 'sketch' || (src?.kind !== 'sketch' && src?.kind !== 'driven-sketch') || copy.suppressed || src.suppressed) continue;
+      if (copy.on || copy.outline || copy.sideTags || copy.association || copy.pocketFloor
+        || copy.regions?.length || copy.holes?.length || copy.construction?.length) continue;
+      if (doc.nodes.some((other, oi) => oi !== li && usesOf(other, doc.nodes).includes(copyIdx))) continue;
+      loftSectionOriginByCopy.set(copyIdx, { loftIdx: li, slot, sourceIdx });
+    }
+  }
   let hasText = false;
   for (const node of doc.nodes) if (node.kind === 'text' || node.kind === 'text-relief' || (node.kind === 'surface-emboss' && node.text !== undefined) || (node.kind === 'sketch' && (node.profile === 'text' || (node.texts?.length ?? 0) > 0))) { hasText = true; break; }
   // Only this validated document path may remove a linked sweep's marker for kernel conversion.
@@ -765,6 +825,46 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
           return;
         }
         let sketchNode: SketchNode = node;
+        const loftOrigin = loftSectionOriginByCopy.get(i);
+        if (loftOrigin && !gone.has(loftOrigin.sourceIdx)) {
+          const parentRaw = pocketSketches.get(loftOrigin.sourceIdx) ?? current[loftOrigin.sourceIdx];
+          const loftNode = doc.nodes[loftOrigin.loftIdx];
+          if (loftNode?.kind === 'loft' && (parentRaw?.kind === 'sketch' || parentRaw?.kind === 'driven-sketch')) {
+            const sec = loftNode.sections[loftOrigin.slot];
+            if (sec?.z !== undefined && sketchNode.profile === 'loop') {
+              const segments = refreshLoftSectionSegments(parentRaw, sketchNode.plane, workingParams);
+              if (segments) {
+                sketchNode = { ...sketchNode, segments };
+                pocketSketches.set(i, sketchNode);
+                setCurrentNodes(current.map((item, k) => k === i ? sketchNode : item));
+              }
+            } else if (sec?.frame && parentRaw.kind === 'sketch' && parentRaw.profile === sketchNode.profile) {
+              const sp = parentRaw.plane ?? { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+              const sy: [number, number, number] = [
+                sp.normal[1] * sp.xAxis[2] - sp.normal[2] * sp.xAxis[1],
+                sp.normal[2] * sp.xAxis[0] - sp.normal[0] * sp.xAxis[2],
+                sp.normal[0] * sp.xAxis[1] - sp.normal[1] * sp.xAxis[0],
+              ];
+              const sameFrame = sp.origin.every((v, ax) => Math.abs(v - sec.frame!.origin[ax]) < 1e-6
+                && Math.abs(sp.xAxis[ax] - sec.frame!.xAxis[ax]) < 1e-6
+                && Math.abs(sy[ax] - sec.frame!.yAxis[ax]) < 1e-6);
+              if (sameFrame) {
+                const resolved = resolveSketchDims(parentRaw, workingParams);
+                if (sketchNode.profile === 'rectangle' && resolved.profile === 'rectangle') {
+                  sketchNode = { ...sketchNode, min: resolved.min, max: resolved.max };
+                } else if (sketchNode.profile === 'circle' && resolved.profile === 'circle') {
+                  sketchNode = { ...sketchNode, center: resolved.center, radius: resolved.radius };
+                } else if (sketchNode.profile === 'polygon' && resolved.profile === 'polygon') {
+                  sketchNode = { ...sketchNode, points: resolved.points };
+                } else if (sketchNode.profile === 'loop' && resolved.profile === 'loop') {
+                  sketchNode = { ...sketchNode, segments: resolved.segments };
+                }
+                pocketSketches.set(i, sketchNode);
+                setCurrentNodes(current.map((item, k) => k === i ? sketchNode : item));
+              }
+            }
+          }
+        }
         if (sketchNode.projectedRefs?.length) {
           if (hasText) checkTextExpansion(features);
           const proj = resolveAssociativeSketchProjections(doc, i, sketchNode, features, prefixEnds, gone, workingParams);
