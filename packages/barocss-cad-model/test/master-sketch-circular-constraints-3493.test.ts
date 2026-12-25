@@ -10,6 +10,7 @@ import {
   cubicBezierEndCurvature,
   evaluateMasterSketchFeatures,
   offsetPlane,
+  rotatePointAround,
   solveEverydayConstraints,
   updateMasterSketchShapes,
   withIds,
@@ -345,5 +346,36 @@ test('#3493 shared master-sketch multi-region selective extrude/cut & parametric
     if (!broken.ok) {
       assert.deepEqual(broken.missingRegionIds, ['reg[nonexistent]']);
     }
+  }
+});
+
+test('#5478 circular pattern helpers reject non-finite (NaN/Infinity/-Infinity) inputs', () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => rotatePointAround([bad, 0], [0, 0], Math.PI / 2), RangeError);
+    assert.throws(() => rotatePointAround([10, bad], [0, 0], Math.PI / 2), RangeError);
+    assert.throws(() => rotatePointAround([10, 0], [bad, 0], Math.PI / 2), RangeError);
+    assert.throws(() => rotatePointAround([10, 0], [0, bad], Math.PI / 2), RangeError);
+    assert.throws(() => rotatePointAround([10, 0], [0, 0], bad), RangeError);
+
+    assert.throws(
+      () => computeCircularPatternAngles({ seedIds: ['e1'], center: [bad, 0], count: 4, totalAngleDeg: 360 }),
+      RangeError,
+    );
+    assert.throws(
+      () => computeCircularPatternAngles({ seedIds: ['e1'], center: [0, bad], count: 4, totalAngleDeg: 360 }),
+      RangeError,
+    );
+    assert.throws(
+      () => computeCircularPatternAngles({ seedIds: ['e1'], center: [0, 0], count: bad, totalAngleDeg: 360 }),
+      RangeError,
+    );
+    assert.throws(
+      () => computeCircularPatternAngles({ seedIds: ['e1'], center: [0, 0], count: 4, totalAngleDeg: bad }),
+      RangeError,
+    );
+    assert.throws(
+      () => computeCircularPatternAngles({ seedIds: ['e1'], center: [0, 0], count: 4, equalSpacing: false, stepAngleDeg: bad }),
+      RangeError,
+    );
   }
 });

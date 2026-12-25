@@ -137,3 +137,16 @@ test('#1533 Studio end-to-end: 60x40 plate + 3 Ø4 holes grouped, Preview/Cancel
     assert.ok(okUngroup.restoredConstraintIds.includes('bolt-triad:dist:A:B'));
   }
 });
+
+test('#5478 circleHoleLoop rejects non-finite coordinates and non-positive or non-finite radii', () => {
+  const valid = circleHoleLoop(10, 20, 3);
+  assert.deepEqual(valid, [{ kind: 'arc', start: [13, 20], center: [10, 20], direction: 'ccw' }]);
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => circleHoleLoop(bad, 20, 3), RangeError);
+    assert.throws(() => circleHoleLoop(10, bad, 3), RangeError);
+    assert.throws(() => circleHoleLoop(10, 20, bad), RangeError);
+  }
+  assert.throws(() => circleHoleLoop(10, 20, 0), RangeError);
+  assert.throws(() => circleHoleLoop(10, 20, -5), RangeError);
+});

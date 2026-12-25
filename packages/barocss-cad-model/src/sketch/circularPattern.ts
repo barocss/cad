@@ -86,6 +86,15 @@ export function rotatePointAround(
   center: Point2,
   angleRad: number,
 ): [number, number] {
+  if (!isFinitePoint2(point)) {
+    throw new RangeError(`rotatePointAround: point must be a finite 2D point [x, y] (got ${String(point)}).`);
+  }
+  if (!isFinitePoint2(center)) {
+    throw new RangeError(`rotatePointAround: center must be a finite 2D point [x, y] (got ${String(center)}).`);
+  }
+  if (!Number.isFinite(angleRad)) {
+    throw new RangeError(`rotatePointAround: angleRad must be a finite number (got ${String(angleRad)}).`);
+  }
   const c = Math.cos(angleRad);
   const s = Math.sin(angleRad);
   const dx = point[0] - center[0];
@@ -234,6 +243,12 @@ export function rotateSketchShape(
  * step is `totalAngleDeg / (count - 1)` so the last copy lands exactly on `totalAngleDeg`.
  */
 export function computeCircularPatternAngles(spec: CircularPatternSpec): readonly number[] {
+  if (!isFinitePoint2(spec.center)) {
+    throw new RangeError(`computeCircularPatternAngles: center must be a finite 2D point [x, y] (got ${String(spec.center)}).`);
+  }
+  if (!Number.isFinite(spec.count)) {
+    throw new RangeError(`computeCircularPatternAngles: count must be a finite number (got ${String(spec.count)}).`);
+  }
   const count = Math.trunc(spec.count);
   if (count < 2) return [];
   const equalSpacing = spec.equalSpacing !== false;
@@ -242,10 +257,17 @@ export function computeCircularPatternAngles(spec: CircularPatternSpec): readonl
   let stepDeg: number;
   if (equalSpacing) {
     const total = spec.totalAngleDeg ?? 360;
+    if (!Number.isFinite(total)) {
+      throw new RangeError(`computeCircularPatternAngles: totalAngleDeg must be a finite number (got ${String(total)}).`);
+    }
     const isFullCircle = Math.abs(Math.abs(total) - 360) <= 1e-9;
     stepDeg = isFullCircle ? total / count : total / (count - 1);
   } else {
-    stepDeg = spec.stepAngleDeg ?? 0;
+    const step = spec.stepAngleDeg ?? 0;
+    if (!Number.isFinite(step)) {
+      throw new RangeError(`computeCircularPatternAngles: stepAngleDeg must be a finite number (got ${String(step)}).`);
+    }
+    stepDeg = step;
   }
 
   const angles: number[] = [];

@@ -12,7 +12,6 @@ import {
   type RigidBlockExternalAttachment,
   type RigidBlockInternalConstraint,
   type RigidBlockPoint2D,
-  type RigidSketchBlock,
 } from '@barocss/cad';
 import type { LoopSegment, RigidSketchBlockRecord, SketchNode, SketchOutline, StudioDoc } from '../doc/types';
 
@@ -68,6 +67,12 @@ const ERR_DUPLICATE_CIRCLES = { ok: false as const, reason: 'Duplicate circle in
 
 /** Builds a native full-turn CCW circle LoopSegment[] matching `sketch/loops.ts`. */
 export function circleHoleLoop(cx: number, cy: number, radius: number): LoopSegment[] {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    throw new RangeError(`circleHoleLoop: center (${String(cx)}, ${String(cy)}) must be finite.`);
+  }
+  if (!Number.isFinite(radius) || !(radius > 0)) {
+    throw new RangeError(`circleHoleLoop: radius must be a finite positive number (got ${String(radius)}).`);
+  }
   return [{ kind: 'arc', start: [cx + radius, cy], center: [cx, cy], direction: 'ccw' }];
 }
 
