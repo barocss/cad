@@ -14,8 +14,8 @@
 //      with exact linear UV pcurves, zero internal seam splits, and strict `checkBrep({ strict: true })`.
 import { BrepError, buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, len, scale, sub } from '../core/vec3.js';
+import { curveDomain, evalBsplineBasisRow, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
+import { add, len, scale, solveDenseLinear as solveDenseLinearCore, solveDenseLinearMulti, sub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftCommonFrame, loftFrameLocal, placeLoftInFrame } from './loft-common-frame.js';
@@ -264,51 +264,15 @@ function evalGuideAtZ(curve: Curve, targetZ: number): Point {
 }
 
 function solveDenseLinear(A: number[][], b: number[]): number[] {
-  const n = b.length;
-  const M = A.map((row, i) => [...row, b[i]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    let best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < n; r++) {
-      const v = Math.abs(M[r][col]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (best < 1e-14) fail('singular linear system (duplicate or coincident guide rail stations)');
-    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
-    const diag = M[col][col];
-    for (let c = col; c <= n; c++) M[col][c] /= diag;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = M[r][col];
-      if (Math.abs(f) < 1e-16) continue;
-      for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
-    }
-  }
-  return M.map(row => row[n]);
+  const res = solveDenseLinearCore(A, b, 1e-14);
+  if (!res) return fail('singular linear system (duplicate or coincident guide rail stations)');
+  return res;
 }
 
 function solveDenseLinear3D(A: number[][], rhs: readonly Point[]): Point[] {
-  const n = rhs.length;
-  const M = A.map((row, i) => [...row, rhs[i][0], rhs[i][1], rhs[i][2]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    let best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < n; r++) {
-      const v = Math.abs(M[r][col]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (best < 1e-14) fail('singular interpolation system across loft sections');
-    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
-    const diag = M[col][col];
-    for (let c = col; c < n + 3; c++) M[col][c] /= diag;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = M[r][col];
-      if (Math.abs(f) < 1e-16) continue;
-      for (let c = col; c < n + 3; c++) M[r][c] -= f * M[col][c];
-    }
-  }
-  return M.map(row => [row[n], row[n + 1], row[n + 2]] as Point);
+  const res = solveDenseLinearMulti(A, rhs, 1e-14);
+  if (!res) return fail('singular interpolation system across loft sections');
+  return res.map(row => [row[0], row[1], row[2]] as Point);
 }
 
 function boehmInsertOnce(knots: readonly number[], poles: readonly Point[], u: number, p: number): { knots: number[]; poles: Point[] } {
@@ -378,33 +342,7 @@ function fitPeriodicClampedCubic(pts: readonly Point[]): { knots: number[]; pole
   return { knots: clampedKnots, poles: clampedPoles };
 }
 
-function evalBasisRow(u: number, degree: number, knots: readonly number[], n: number): number[] {
-  const N = new Array<number>(n).fill(0);
-  if (u <= knots[0]) { N[0] = 1; return N; }
-  if (u >= knots[knots.length - 1]) { N[n - 1] = 1; return N; }
-  let span = degree;
-  for (let i = degree; i < n; i++) {
-    if (u >= knots[i] && u < knots[i + 1]) { span = i; break; }
-  }
-  const left = new Array<number>(degree + 1).fill(0);
-  const right = new Array<number>(degree + 1).fill(0);
-  const b = new Array<number>(degree + 1).fill(0);
-  b[0] = 1;
-  for (let j = 1; j <= degree; j++) {
-    left[j] = u - knots[span + 1 - j];
-    right[j] = knots[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      const denom = right[r + 1] + left[j - r];
-      const temp = denom > 1e-15 ? b[r] / denom : 0;
-      b[r] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    b[j] = saved;
-  }
-  for (let j = 0; j <= degree; j++) N[span - degree + j] = b[j];
-  return N;
-}
+const evalBasisRow = evalBsplineBasisRow;
 
 function fitClampedCubic(pts: readonly Point[], params: readonly number[]): { degree: number; knots: number[]; poles: Point[] } {
   const n = pts.length;

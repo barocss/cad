@@ -13,7 +13,7 @@ import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre,
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
-import { add, cross, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, pointInPolygon2D, scale, sub, unit } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftHalfDisk, draftCardinalCircularSegment, draftObliqueCircularSegment } from './drafted-half-disk.js';
@@ -287,7 +287,7 @@ function offsetLoop(loop: readonly DraftProfileSegment[], d: number, z0: number,
   return { top, seams, hasNonTangent };
 }
 
-function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { kind: 'arc' }>): boolean {
+export function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { kind: 'arc' }>): boolean {
   const rel = angle - arc.startAngle;
   if (arc.sweep > 0) {
     let d = rel % (2 * Math.PI); if (d < 0) d += 2 * Math.PI;
@@ -297,7 +297,7 @@ function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { kind: 'ar
   return d >= arc.sweep - 1e-9;
 }
 
-function pointToSegmentDist2D(p: XY, s: DraftProfileSegment): number {
+export function pointToSegmentDist2D(p: XY, s: DraftProfileSegment): number {
   if (s.kind === 'line') {
     const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1], l2 = dx * dx + dy * dy;
     const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s.start[0]) * dx + (p[1] - s.start[1]) * dy) / l2)) : 0;
@@ -319,17 +319,12 @@ function sampleSegment2D(s: DraftProfileSegment, maxStep = Math.PI / 36): XY[] {
   return out;
 }
 
-function pointInLoop2D(p: XY, loop: readonly DraftProfileSegment[]): boolean {
+export function pointInLoop2D(p: XY, loop: readonly DraftProfileSegment[]): boolean {
   const ring = loop.flatMap(s => sampleSegment2D(s, Math.PI / 72));
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
-    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
+  return pointInPolygon2D(p, ring);
 }
 
-function segmentToSegmentDist2D(a: DraftProfileSegment, b: DraftProfileSegment): number {
+export function segmentToSegmentDist2D(a: DraftProfileSegment, b: DraftProfileSegment): number {
   let best = Math.min(
     pointToSegmentDist2D(a.start, b), pointToSegmentDist2D(a.end, b),
     pointToSegmentDist2D(b.start, a), pointToSegmentDist2D(b.end, a),
@@ -400,7 +395,7 @@ function segmentToSegmentDist2D(a: DraftProfileSegment, b: DraftProfileSegment):
   return best;
 }
 
-function loopDistance2D(a: readonly DraftProfileSegment[], b: readonly DraftProfileSegment[]): number {
+export function loopDistance2D(a: readonly DraftProfileSegment[], b: readonly DraftProfileSegment[]): number {
   let best = Infinity;
   for (const sa of a) for (const sb of b) {
     best = Math.min(best, segmentToSegmentDist2D(sa, sb));

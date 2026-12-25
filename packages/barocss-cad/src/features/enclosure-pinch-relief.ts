@@ -7,15 +7,15 @@ import {
   booleanCurveRegions,
   curveTolerance,
   regionArea,
-  sampleRing,
-  segReverse,
   type CurveRegion2,
   type CurveSegment2,
 } from '../brep/curved-arrangement.js';
 import { dot, sub } from '../core/vec3.js';
 import {
+  ensureCCW,
   extractFaceLoops2D,
   frameAffine,
+  regionsToLocalFrame,
   type EnclosureFaceFrame,
 } from './enclosure-features.js';
 import { brepFromPrismatic, type PrismaticSolid } from './prismatic-solid.js';
@@ -26,38 +26,6 @@ export const ENCLOSURE_PINCH_RELIEF_SCHEDULE_MM: readonly number[] = [0, 0.05, 0
 
 const ringsOf = (regions: readonly CurveRegion2[]): CurveSegment2[][] =>
   regions.flatMap(r => [[...r.outer], ...r.holes.map(h => [...h])]);
-
-function ringSignedArea(ring: readonly CurveSegment2[]): number {
-  const pts = sampleRing(ring, Math.PI / 32);
-  let area = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  return area / 2;
-}
-
-function ensureCCW(ring: readonly CurveSegment2[]): CurveSegment2[] {
-  return ringSignedArea(ring) >= 0 ? [...ring] : [...ring].reverse().map(segReverse);
-}
-
-function ringToLocalFrame(ring: readonly CurveSegment2[], vSign: 1 | -1): CurveSegment2[] {
-  if (vSign === 1) return [...ring];
-  const mapped: CurveSegment2[] = ring.map(s => {
-    if (s.kind === 'line') return { ...s, a: [s.a[0], -s.a[1]], b: [s.b[0], -s.b[1]] };
-    if (s.kind === 'arc') return { ...s, c: [s.c[0], -s.c[1]], t0: -s.t0, sweep: -s.sweep };
-    return s;
-  });
-  return mapped.reverse().map(segReverse);
-}
-
-function regionsToLocalFrame(regions: readonly CurveRegion2[], vSign: 1 | -1): CurveRegion2[] {
-  if (vSign === 1) return [...regions];
-  return regions.map(r => ({
-    outer: ringToLocalFrame(r.outer, vSign),
-    holes: r.holes.map(h => ringToLocalFrame(h, vSign)),
-  }));
-}
 
 function tagRegions(regions: readonly CurveRegion2[], tag: string): CurveRegion2[] {
   return regions.map((r, ri) => ({

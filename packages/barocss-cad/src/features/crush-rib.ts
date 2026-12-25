@@ -3,13 +3,13 @@
 // any internal cylindrical bore (for dowel pins, shafts, bushings, or bearings), with
 // pointed (triangular) or flat (trapezoidal) crests and tapered entry lead-in ramps.
 import { KernelError } from '../core/barocss-error.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, scale } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
-  buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFaceInput,
+  buildBrep, checkBrep, type Brep, type BrepBuildInput,
 } from '../brep/brep-core.js';
-import { buildPlaneSurface, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
-import type { Curve, Point } from '../types.js';
+import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
+import type { Point } from '../types.js';
 
 export type CrushRibProfile = 'pointed' | 'flat';
 
@@ -151,91 +151,7 @@ export function buildSingleCrushRibBrep(opts: CrushRibBrepOptions): Brep {
     stations.push({ z: z1, protrusion: h });
   }
 
-  const vertices: { id: string; point: Point; tolerance: number }[] = [];
-  const edges: { id: string; curve: Curve; vertices: [string, string]; tolerance: number }[] = [];
-  const edgeMap = new Map<string, { id: string; v0: string; v1: string }>();
-  const faces: BrepFaceInput[] = [];
-
-  const addVertex = (p: Point): number => {
-    const idx = vertices.length;
-    vertices.push({ id: `${id}_v${idx}`, point: p, tolerance: tol });
-    return idx;
-  };
-
-  const getEdge = (a: number, b: number): { edge: string; sense: 'forward' | 'reversed' } => {
-    const va = vertices[a].id;
-    const vb = vertices[b].id;
-    const kFwd = `${va}>${vb}`;
-    const foundFwd = edgeMap.get(kFwd);
-    if (foundFwd) return { edge: foundFwd.id, sense: 'forward' };
-    const kRev = `${vb}>${va}`;
-    const foundRev = edgeMap.get(kRev);
-    if (foundRev) return { edge: foundRev.id, sense: 'reversed' };
-    const eid = `${id}_e${edges.length}`;
-    edges.push({
-      id: eid,
-      curve: lineCurve(eid, vertices[a].point, vertices[b].point),
-      vertices: [va, vb],
-      tolerance: tol,
-    });
-    edgeMap.set(kFwd, { id: eid, v0: va, v1: vb });
-    return { edge: eid, sense: 'forward' };
-  };
-
-  const addPolyFace = (name: string, idxs: readonly number[]) => {
-    const pts = idxs.map(i => vertices[i].point);
-    const p0 = pts[0];
-    let nx = 0; let ny = 0; let nz = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
-      nx += (a[1] - b[1]) * (a[2] + b[2]);
-      ny += (a[2] - b[2]) * (a[0] + b[0]);
-      nz += (a[0] - b[0]) * (a[1] + b[1]);
-    }
-    const nLen = Math.hypot(nx, ny, nz);
-    if (nLen < 1e-12) return;
-    const n: Point = [nx / nLen, ny / nLen, nz / nLen];
-
-    let xAxis = unit(sub(pts[1], p0));
-    if (len(xAxis) < 1e-12) {
-      xAxis = unit(cross(Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], n));
-    }
-    const yAxis = unit(cross(n, xAxis));
-
-    let minU = Infinity; let maxU = -Infinity;
-    let minV = Infinity; let maxV = -Infinity;
-    for (const p of pts) {
-      const d = sub(p, p0);
-      const u = dot(d, xAxis);
-      const v = dot(d, yAxis);
-      if (u < minU) minU = u;
-      if (u > maxU) maxU = u;
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-    }
-    const pad = Math.max(0.5, (maxU - minU + maxV - minV) * 0.2);
-    const fid = `${id}_f${faces.length}`;
-    const { surface, analytic } = buildPlaneSurface(
-      `${fid}_s`,
-      p0,
-      xAxis,
-      yAxis,
-      minU - pad,
-      maxU + pad,
-      minV - pad,
-      maxV + pad,
-    );
-    const uses = idxs.map((vi, k) => getEdge(vi, idxs[(k + 1) % idxs.length]));
-    faces.push({
-      id: fid,
-      name,
-      surface,
-      analytic,
-      sense: 'forward',
-      loops: [{ kind: 'outer', uses }],
-    });
-  };
+  const { vertices, edges, faces, addVertex, addPolyFace } = createPolyhedralSolidBuilder(id, tol, 0.2);
 
   const rings = stations.map(st => sectionPoints(st.z, st.protrusion).map(addVertex));
   const K = rings[0].length;

@@ -1,6 +1,9 @@
 // Layer-1 2D NURBS / B-spline utilities: evaluation, exact derivatives, Gauss-Legendre moments,
 // clamped cubic B-spline interpolation, and exact homogeneous Boehm knot insertion / splitting.
 
+import { findSpan as findSpanCore } from '../../core/math.js';
+import { solveDenseLinearMulti } from '../../core/vec3.js';
+
 export type XY2 = readonly [number, number];
 
 export interface NurbsCurve2 {
@@ -33,15 +36,7 @@ export function nurbs2Weights(c: Pick<NurbsCurve2, 'controlPoints' | 'weights'>)
 export function findSpan(n: number, p: number, u: number, U: readonly number[]): number {
   if (u >= U[n + 1]) return n;
   if (u <= U[p]) return p;
-  let lo = p;
-  let hi = n + 1;
-  let mid = (lo + hi) >>> 1;
-  while (u < U[mid] || u >= U[mid + 1]) {
-    if (u < U[mid]) hi = mid;
-    else lo = mid;
-    mid = (lo + hi) >>> 1;
-  }
-  return mid;
+  return findSpanCore(U, p, n + 1, u, U[n + 1], p);
 }
 
 export function basisFuns(span: number, u: number, p: number, U: readonly number[]): number[] {
@@ -420,25 +415,9 @@ export function transformNurbs2(
 }
 
 function solveLinear2D(A: number[][], B: [number, number][]): [number, number][] {
-  const n = A.length;
-  const M = A.map((row, i) => [...row, B[i][0], B[i][1]]);
-  for (let c = 0; c < n; c++) {
-    let piv = c;
-    for (let r = c + 1; r < n; r++) {
-      if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    }
-    if (Math.abs(M[piv][c]) < 1e-14) throw new RangeError('Singular spline interpolation matrix');
-    if (piv !== c) [M[c], M[piv]] = [M[piv], M[c]];
-    const diag = M[c][c];
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const f = M[r][c] / diag;
-      if (f !== 0) {
-        for (let k = c; k < n + 2; k++) M[r][k] -= f * M[c][k];
-      }
-    }
-  }
-  return M.map((row, i) => [row[n] / row[i], row[n + 1] / row[i]]);
+  const res = solveDenseLinearMulti(A, B, 1e-14);
+  if (!res) throw new RangeError('Singular spline interpolation matrix');
+  return res.map(row => [row[0], row[1]]);
 }
 
 /**

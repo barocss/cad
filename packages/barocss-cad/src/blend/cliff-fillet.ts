@@ -1,6 +1,6 @@
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Geo } from './edge-finish-reach.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { cross, dot, len, scale, signedArea2D as signedArea, sub, unit } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { Point, XY } from '../types.js';
 
@@ -43,16 +43,6 @@ const unit2 = (v: XY): XY => {
   const l = Math.hypot(v[0], v[1]);
   return [v[0] / l, v[1] / l];
 };
-
-function signedArea(pts: readonly XY[]): number {
-  let s = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
-    s += a[0] * b[1] - b[0] * a[1];
-  }
-  return s / 2;
-}
 
 /**
  * Inspect the planar face across `narrowFace`'s far boundary edge (parallel to `edge` at distance `wNarrow`).

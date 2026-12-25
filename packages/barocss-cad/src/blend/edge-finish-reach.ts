@@ -4,7 +4,7 @@ import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, signedArea2D, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 
@@ -476,16 +476,6 @@ interface PlaneItem2D {
   readonly sMin: number;
   readonly sMax: number;
   readonly corridor: readonly HalfPlane2[];
-}
-
-function signedArea2D(poly: readonly XY[]): number {
-  let area = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % poly.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  return area * 0.5;
 }
 
 function clipPolygonHalfPlane(poly: readonly XY[], hp: HalfPlane2): XY[] {

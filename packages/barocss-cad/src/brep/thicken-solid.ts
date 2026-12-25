@@ -10,7 +10,7 @@ import { BrepError, type Brep } from './brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
 import type { Point, Surface } from '../types.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { cross, dot, sub } from '../core/vec3.js';
+import { cross, dot, solveDenseLinear, sub } from '../core/vec3.js';
 
 export interface ThickenSolidRequest {
   readonly id?: string;
@@ -136,30 +136,13 @@ const THICKEN_CREASE_COS = Math.cos((15 * Math.PI) / 180);
 const THICKEN_CLUSTER_COS = Math.cos((10 * Math.PI) / 180);
 
 function solveSymmetric3x3(A: readonly number[], b: readonly number[]): Point | null {
-  // Gaussian elimination with partial pivoting on a 3x3 linear system.
-  const M: number[][] = [
-    [A[0], A[1], A[2], b[0]],
-    [A[3], A[4], A[5], b[1]],
-    [A[6], A[7], A[8], b[2]],
-  ];
-  for (let col = 0; col < 3; col++) {
-    let piv = col;
-    let best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < 3; r++) {
-      const val = Math.abs(M[r][col]);
-      if (val > best) { best = val; piv = r; }
-    }
-    if (!(best > 1e-12)) return null;
-    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
-    const diag = M[col][col];
-    for (let c = col; c < 4; c++) M[col][c] /= diag;
-    for (let r = 0; r < 3; r++) {
-      if (r === col) continue;
-      const f = M[r][col];
-      for (let c = col; c < 4; c++) M[r][c] -= f * M[col][c];
-    }
-  }
-  const out: Point = [M[0][3], M[1][3], M[2][3]];
+  const res = solveDenseLinear(
+    [[A[0], A[1], A[2]], [A[3], A[4], A[5]], [A[6], A[7], A[8]]],
+    [b[0], b[1], b[2]],
+    1e-12,
+  );
+  if (!res) return null;
+  const out: Point = [res[0], res[1], res[2]];
   return Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]) ? out : null;
 }
 

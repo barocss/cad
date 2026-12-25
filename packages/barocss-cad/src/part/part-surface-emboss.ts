@@ -2,7 +2,7 @@
 // (or multi-component glyph sketches) onto curved analytic and freeform faces followed by outward emboss,
 // inward deboss, or clean face splitting into watertight `strict: true` B-rep solids.
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, signedArea2D, sub, unit } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { evaluateNurbs2, nurbs2Domain, reverseNurbs2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import {
@@ -63,15 +63,6 @@ function sampleLoop2D(loop: readonly ProfileSegmentInput[]): [number, number][] 
     }
   }
   return pts;
-}
-
-function signedArea2D(pts: readonly [number, number][]): number {
-  let area = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  return 0.5 * area;
 }
 
 function segsIntersect2D(

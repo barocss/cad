@@ -2,7 +2,7 @@ import { basis, validateCurve, validateSurface, curveDomain, surfaceDomain, eval
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../../core/derivatives.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
+import { curveDecimal, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Surface, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
@@ -45,34 +45,9 @@ export interface RationalRuledSurfaceResult {
 }
 const LABEL = 'Rational ruled Surface';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 1024;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 6, 'input exceeds1024 own values/depth6');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
-function record(input: unknown, fields: string[]): Record<string, unknown> {
-  check(input !== null && typeof input === 'object' && !Array.isArray(input), 'record required');
-  const value = input as Record<string, unknown>; check(Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key)), 'exact fields required: ' + fields.join(',')); return value;
-}
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), 'ASCII ID1..48 required'); return input; }
+const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 1024, 6);
+const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
+const id = (input: unknown): string => requireAsciiId48(input, LABEL);
 function admitCurve(input: unknown): Curve {
   const data = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
   check(data.kind === 'curve', 'original Curve required'); id(data.id);

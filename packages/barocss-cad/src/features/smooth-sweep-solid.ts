@@ -24,7 +24,7 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, sub } from '../core/vec3.js';
+import { cross, dot, solveDenseLinearMulti, sub } from '../core/vec3.js';
 
 export interface SmoothSweepSolidRequest {
   readonly id?: string;
@@ -96,21 +96,9 @@ const lineCurve3 = (id: string, a: Point, b: Point): Curve => ({
 
 /** Solves A x = B via Gaussian elimination with partial pivoting (throws on singular pivot). */
 function solveLinear(A: number[][], B: number[][]): number[][] {
-  const n = A.length, w = B[0].length;
-  const M = A.map((r, i) => [...r, ...B[i]]);
-  for (let c = 0; c < n; c++) {
-    let piv = c;
-    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    if (Math.abs(M[piv][c]) < 1e-14) throw new RangeError('singular clamped interpolation matrix');
-    if (piv !== c) [M[c], M[piv]] = [M[piv], M[c]];
-    const diag = M[c][c];
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const f = M[r][c] / diag;
-      if (f) for (let k = c; k < n + w; k++) M[r][k] -= f * M[c][k];
-    }
-  }
-  return M.map((r, i) => r.slice(n).map(x => x / M[i][i]));
+  const res = solveDenseLinearMulti(A, B, 1e-14);
+  if (!res) throw new RangeError('singular clamped interpolation matrix');
+  return res;
 }
 
 /**

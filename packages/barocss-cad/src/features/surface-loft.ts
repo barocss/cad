@@ -3,9 +3,9 @@
 // rectangle-to-circle duct transitions) into a strict zero-thickness open (or closed-loop) sheet B-rep
 // via Piegl & Tiller global NURBS surface skinning (ruled linear or smooth cubic across sections).
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
+import { averagedKnots, curveDomain, evalBsplineBasisRow as evalBasisRow, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
 import { splitCurveAtParameterExact } from '../io/step-nurbs-split.js';
-import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import {
@@ -130,76 +130,12 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
 
 // ---- Piegl & Tiller global clamped B-spline interpolation -----------------------------------------------
 
-function averagedKnots(params: readonly number[], degree: number): number[] {
-  const n = params.length;
-  const p = Math.min(degree, n - 1);
-  const knots: number[] = [];
-  for (let i = 0; i <= p; i++) knots.push(0);
-  for (let j = 1; j <= n - p - 1; j++) {
-    let sum = 0;
-    for (let i = j; i < j + p; i++) sum += params[i];
-    knots.push(sum / p);
-  }
-  for (let i = 0; i <= p; i++) knots.push(1);
-  return knots;
-}
-
-function evalBasisRow(u: number, degree: number, knots: readonly number[], n: number): number[] {
-  const N = new Array<number>(n).fill(0);
-  if (u <= knots[0]) { N[0] = 1; return N; }
-  if (u >= knots[knots.length - 1]) { N[n - 1] = 1; return N; }
-  let span = degree;
-  for (let i = degree; i < n; i++) {
-    if (u >= knots[i] && u < knots[i + 1]) { span = i; break; }
-  }
-  const left = new Array<number>(degree + 1).fill(0);
-  const right = new Array<number>(degree + 1).fill(0);
-  const b = new Array<number>(degree + 1).fill(0);
-  b[0] = 1;
-  for (let j = 1; j <= degree; j++) {
-    left[j] = u - knots[span + 1 - j];
-    right[j] = knots[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      const denom = right[r + 1] + left[j - r];
-      const temp = denom > 1e-15 ? b[r] / denom : 0;
-      b[r] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    b[j] = saved;
-  }
-  for (let j = 0; j <= degree; j++) {
-    N[span - degree + j] = b[j];
-  }
-  return N;
-}
-
 function solveLinear3D(A: number[][], rhs: readonly Point[]): Point[] {
-  const n = rhs.length;
-  const M = A.map((row, i) => [...row, rhs[i][0], rhs[i][1], rhs[i][2]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    let best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < n; r++) {
-      const v = Math.abs(M[r][col]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (best < 1e-14) {
-      throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across loft sections (duplicate or collinear sections)');
-    }
-    if (piv !== col) {
-      const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
-    }
-    const diag = M[col][col];
-    for (let c = col; c < n + 3; c++) M[col][c] /= diag;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = M[r][col];
-      if (Math.abs(f) < 1e-16) continue;
-      for (let c = col; c < n + 3; c++) M[r][c] -= f * M[col][c];
-    }
+  const solved = solveDenseLinearMulti(A, rhs, 1e-14);
+  if (!solved) {
+    throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across loft sections (duplicate or collinear sections)');
   }
-  return M.map(row => [row[n], row[n + 1], row[n + 2]] as Point);
+  return solved.map(row => [row[0], row[1], row[2]] as Point);
 }
 
 function fitSplinePoles(pts: readonly Point[], params: readonly number[], degree: number): { degree: number; knots: number[]; poles: Point[] } {

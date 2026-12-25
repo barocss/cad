@@ -3,7 +3,7 @@ import { BrepError, buildBrep, type AnalyticSurfaceDescriptor, type Brep } from 
 import { analyticCylinder, analyticTorus } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { basis, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   invertOn, pointOn, sectionAt, sheetOf,
@@ -69,15 +69,7 @@ function splineKnots(spans: number): number[] {
 }
 /** X with A X = B (dense, partial pivoting; A square). */
 export function solveDense(A: number[][], B: number[][]): number[][] {
-  const n = A.length, a = A.map(r => r.slice()), b = B.map(r => r.slice());
-  for (let k = 0; k < n; k++) {
-    let p = k; for (let i = k + 1; i < n; i++) if (Math.abs(a[i][k]) > Math.abs(a[p][k])) p = i;
-    [a[k], a[p]] = [a[p], a[k]]; [b[k], b[p]] = [b[p], b[k]];
-    for (let i = k + 1; i < n; i++) { const f = a[i][k] / a[k][k]; if (!f) continue; for (let j = k; j < n; j++) a[i][j] -= f * a[k][j]; for (let j = 0; j < b[i].length; j++) b[i][j] -= f * b[k][j]; }
-  }
-  const x = b.map(r => r.map(() => 0));
-  for (let i = n - 1; i >= 0; i--) for (let j = 0; j < b[i].length; j++) { let s = b[i][j]; for (let q = i + 1; q < n; q++) s -= a[i][q] * x[q][j]; x[i][j] = s / a[i][i]; }
-  return x;
+  return solveDenseLinearMulti(A, B, 0) ?? B.map(r => r.map(() => Number.NaN));
 }
 
 /** How closely the lofted sections follow the true ones: their largest distance at the stations between, and the worst contact. */

@@ -7,7 +7,7 @@ import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
 import {
-  buildBrep, checkBrep, BrepError, type Brep, type BrepBuildInput,
+  checkBrep, BrepError, type Brep,
 } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
@@ -22,6 +22,7 @@ import {
 import {
   booleanPrismatic, brepFromPrismatic, prismaticFromProfile, type PrismaticSolid,
 } from './prismatic-solid.js';
+import { splitConnectedBrepComponents } from './termination-helpers.js';
 import type { Curve, Point } from '../types.js';
 
 export type ThinExtrudeSolid =
@@ -1232,126 +1233,7 @@ export function buildThinExtrudeSection(input: ThinExtrudeInput): ThinExtrudeSec
   };
 }
 
-// ---- Connected Component Split & Oblique Half-Space Clip for To-Object ---------------------
-
-function splitConnectedBrepComponents(brep: Brep, prefix: string): Brep[] {
-  const faceById = new Map(brep.faces.map(f => [f.id, f]));
-  const loopById = new Map(brep.loops.map(l => [l.id, l]));
-  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  const vtxById = new Map(brep.vertices.map(v => [v.id, v]));
-
-  const facesByEdge = new Map<string, string[]>();
-  for (const face of brep.faces) {
-    for (const lid of face.loops) {
-      const loop = loopById.get(lid);
-      if (!loop) continue;
-      for (const cid of loop.coedges) {
-        const ce = ceById.get(cid);
-        if (!ce) continue;
-        const list = facesByEdge.get(ce.edge) ?? [];
-        list.push(face.id);
-        facesByEdge.set(ce.edge, list);
-      }
-    }
-  }
-
-  const visitedFaces = new Set<string>();
-  const out: Brep[] = [];
-  let compIdx = 0;
-
-  for (const seed of brep.faces) {
-    if (visitedFaces.has(seed.id)) continue;
-    const queue = [seed.id];
-    visitedFaces.add(seed.id);
-    const compFaceIds: string[] = [];
-
-    while (queue.length) {
-      const fid = queue.shift()!;
-      compFaceIds.push(fid);
-      const f = faceById.get(fid)!;
-      for (const lid of f.loops) {
-        const loop = loopById.get(lid);
-        if (!loop) continue;
-        for (const cid of loop.coedges) {
-          const ce = ceById.get(cid);
-          if (!ce) continue;
-          for (const adj of facesByEdge.get(ce.edge) ?? []) {
-            if (!visitedFaces.has(adj)) {
-              visitedFaces.add(adj);
-              queue.push(adj);
-            }
-          }
-        }
-      }
-    }
-
-    const usedEdges = new Map<string, string>();
-    const usedVerts = new Map<string, string>();
-    const vertices: BrepBuildInput['vertices'][number][] = [];
-    const edges: BrepBuildInput['edges'][number][] = [];
-
-    const ensureVert = (vid: string): string => {
-      const hit = usedVerts.get(vid);
-      if (hit) return hit;
-      const v = vtxById.get(vid)!;
-      const nextId = `${prefix}_c${compIdx}_v${vertices.length}`;
-      usedVerts.set(vid, nextId);
-      vertices.push({ id: nextId, point: [...v.point] as Point, tolerance: v.tolerance });
-      return nextId;
-    };
-    const ensureEdge = (eid: string): string => {
-      const hit = usedEdges.get(eid);
-      if (hit) return hit;
-      const e = edgeById.get(eid)!;
-      const nextId = `${prefix}_c${compIdx}_e${edges.length}`;
-      usedEdges.set(eid, nextId);
-      edges.push({
-        id: nextId,
-        curve: { ...e.curve, controlPoints: e.curve.controlPoints.map(p => [...p] as Point), weights: [...e.curve.weights], knots: [...e.curve.knots] },
-        vertices: [ensureVert(e.vertices[0]), ensureVert(e.vertices[1])],
-        tolerance: e.tolerance,
-        ...(e.name ? { name: e.name } : {}),
-      });
-      return nextId;
-    };
-
-    const faces = compFaceIds.map((fid, fi) => {
-      const f = faceById.get(fid)!;
-      return {
-        id: `${prefix}_c${compIdx}_f${fi}`,
-        surface: f.surface,
-        sense: f.sense,
-        ...(f.name ? { name: f.name } : {}),
-        ...(f.analytic ? { analytic: f.analytic } : {}),
-        loops: f.loops.map(lid => {
-          const loop = loopById.get(lid)!;
-          return {
-            kind: loop.kind,
-            uses: loop.coedges.map(cid => {
-              const ce = ceById.get(cid)!;
-              return { edge: ensureEdge(ce.edge), sense: ce.sense, pcurve: ce.pcurve ?? null };
-            }),
-          };
-        }),
-      };
-    });
-
-    out.push(buildBrep({
-      source: brep.source,
-      vertices,
-      edges,
-      bodies: [{
-        id: `${prefix}_b${compIdx}`,
-        kind: 'solid',
-        shells: [{ id: `${prefix}_s${compIdx}`, closed: true, faces }],
-      }],
-    }));
-    compIdx++;
-  }
-
-  return out;
-}
+// ---- Oblique Half-Space Clip for To-Object ---------------------
 
 function halfSpaceForPlane(
   point: Point,

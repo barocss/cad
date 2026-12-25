@@ -2,6 +2,7 @@
 // refuses, SubdError INPUT). Shared by the studio's cage editor, the agent tools and headless use: selection by edge
 // loop and ring, a validation for overlays, moving, extruding faces and boundary edges, inserting an edge loop,
 // deleting faces, bridging two boundary loops, filling a hole, welding, creases, and one mirror plane.
+import { symmetricEigen3 } from '../core/section-properties.js';
 import { limitPosition, polyMesh, refine, SubdError } from './subd-sd2.js';
 
 export interface Cage { readonly positions: readonly number[]; readonly faces: readonly (readonly number[])[]; readonly creases?: readonly (readonly [number, number])[] }
@@ -672,46 +673,8 @@ function smallestEigenvector3x3(
   a00: number, a01: number, a02: number,
   a11: number, a12: number, a22: number,
 ): V3 {
-  const A = [
-    [a00, a01, a02],
-    [a01, a11, a12],
-    [a02, a12, a22],
-  ];
-  const V = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ];
-  for (let sweep = 0; sweep < 32; sweep++) {
-    let p = 0, q = 1, maxOff = Math.abs(A[0][1]);
-    if (Math.abs(A[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(A[0][2]); }
-    if (Math.abs(A[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(A[1][2]); }
-    if (maxOff < 1e-15) break;
-    const app = A[p][p], aqq = A[q][q], apq = A[p][q];
-    const tau = (aqq - app) / (2 * apq);
-    const t = tau >= 0
-      ? 1 / (tau + Math.sqrt(1 + tau * tau))
-      : -1 / (-tau + Math.sqrt(1 + tau * tau));
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
-    A[p][p] = app - t * apq;
-    A[q][q] = aqq + t * apq;
-    A[p][q] = 0;
-    A[q][p] = 0;
-    const r = 3 - p - q;
-    const arp = A[r][p], arq = A[r][q];
-    A[r][p] = A[p][r] = c * arp - s * arq;
-    A[r][q] = A[q][r] = s * arp + c * arq;
-    for (let i = 0; i < 3; i++) {
-      const vip = V[i][p], viq = V[i][q];
-      V[i][p] = c * vip - s * viq;
-      V[i][q] = s * vip + c * viq;
-    }
-  }
-  let minIdx = 0;
-  if (A[1][1] < A[minIdx][minIdx]) minIdx = 1;
-  if (A[2][2] < A[minIdx][minIdx]) minIdx = 2;
-  const nx = V[0][minIdx], ny = V[1][minIdx], nz = V[2][minIdx];
+  const { vectors } = symmetricEigen3([a00, a01, a02, a01, a11, a12, a02, a12, a22]);
+  const nx = vectors[0], ny = vectors[3], nz = vectors[6];
   const l = Math.hypot(nx, ny, nz);
   return l > 1e-12 ? [nx / l, ny / l, nz / l] : [0, 0, 1];
 }

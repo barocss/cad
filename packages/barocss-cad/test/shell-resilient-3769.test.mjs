@@ -12,6 +12,7 @@ import {
   brepMassProperties,
   pruneLocalOffsetSelfIntersections,
   shellSolidResilient,
+  generalShell,
   transformBrep,
   kernelDiagnosticOf,
   BrepError,
@@ -358,23 +359,56 @@ test('6. #3769: auditBrepTrimLoopInversions handles periodic seam-split pcurve l
   assert.equal(invFindings[0].faceName, 'cyl.patch');
 });
 
-test('7. #5035: shellSolidResilient / generalShell honours openFaces face.id on unnamed faces from createBoxBrep', () => {
+test('7. #5035 / #5339: shellSolidResilient & generalShell honour openFaces face.id on both persistent-named createBoxBrep faces and explicitly unnamed faces', () => {
   const box = createBoxBrep(80, 50, 18, { id: 'base', origin: [-40, -25, 0] });
   const bot = box.faces.find(f => f.surface.controlPoints.flat().every(p => Math.abs(p[2]) < 1e-6));
   assert.ok(bot, 'bottom face must exist');
-  assert.equal(bot.name, undefined, 'createBoxBrep faces are unnamed');
+  assert.equal(bot.name, bot.id, 'createBoxBrep assigns persistent face.name === face.id (#5117)');
 
-  const res = shellSolidResilient(box, { thicknessMM: 2.5, openFaces: [bot.id], id: 'sh0' });
-  assert.equal(res.collapseAnalysis.keptFaceCount, 5);
-  assert.equal(res.brep.shells.length, 1, 'open-bottom shell must be a single open-cavity solid shell, not a 2-shell closed cavity');
-  assert.equal(res.brep.faces.length, 11, 'open-bottom box shell must have 11 faces (5 outer + 5 inner + 1 rim)');
-  assert.equal(res.strictValid, true);
-  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
   const expectedOpenVol = 80 * 50 * 18 - 75 * 45 * 15.5; // 19687.5 mm^3
+  const verifyOpenShell = (brep, label) => {
+    assert.equal(brep.shells.length, 1, `${label}: open-bottom shell must be a single open-cavity solid shell, not a 2-shell closed cavity`);
+    assert.equal(brep.faces.length, 11, `${label}: open-bottom box shell must have 11 faces (5 outer + 5 inner + 1 rim)`);
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `${label}: strict B-rep check must pass`);
+    const vol = brepMassProperties(brep, 1).volume;
+    assert.ok(
+      Math.abs(vol - expectedOpenVol) / expectedOpenVol < 1e-2,
+      `${label}: expected open shell volume ${expectedOpenVol}, got ${vol}`,
+    );
+  };
+
+  // (a) Persistent-named createBoxBrep output (`bot.name === bot.id`)
+  const resNamed = shellSolidResilient(box, { thicknessMM: 2.5, openFaces: [bot.id], id: 'sh0_named' });
+  assert.equal(resNamed.collapseAnalysis.keptFaceCount, 5);
+  assert.equal(resNamed.strictValid, true);
+  verifyOpenShell(resNamed.brep, 'shellSolidResilient(named)');
   assert.ok(
-    Math.abs(res.shelledVolumeMM3 - expectedOpenVol) / expectedOpenVol < 1e-2,
-    `expected open shell volume ${expectedOpenVol}, got ${res.shelledVolumeMM3}`,
+    Math.abs(resNamed.shelledVolumeMM3 - expectedOpenVol) / expectedOpenVol < 1e-2,
+    `expected open shell volume ${expectedOpenVol}, got ${resNamed.shelledVolumeMM3}`,
   );
+  const genNamed = generalShell(box, 2.5, new Set([bot.id]), 'gs0_named');
+  verifyOpenShell(genNamed, 'generalShell(named)');
+
+  // (b) Explicitly stripped unnamed faces (`face.name === undefined`) to exercise the `face.name ?? face.id` fallback branch
+  const unnamedBox = {
+    ...box,
+    faces: box.faces.map(({ name: _omit, ...rest }) => rest),
+  };
+  assert.ok(unnamedBox.faces.every(f => f.name === undefined), 'all stripped faces must have face.name === undefined');
+  const botUnnamed = unnamedBox.faces.find(f => f.id === bot.id);
+  assert.ok(botUnnamed, 'stripped bottom face must exist');
+  assert.equal(botUnnamed.name, undefined);
+
+  const resUnnamed = shellSolidResilient(unnamedBox, { thicknessMM: 2.5, openFaces: [botUnnamed.id], id: 'sh0_unnamed' });
+  assert.equal(resUnnamed.collapseAnalysis.keptFaceCount, 5);
+  assert.equal(resUnnamed.strictValid, true);
+  verifyOpenShell(resUnnamed.brep, 'shellSolidResilient(unnamed)');
+  assert.ok(
+    Math.abs(resUnnamed.shelledVolumeMM3 - expectedOpenVol) / expectedOpenVol < 1e-2,
+    `expected unnamed open shell volume ${expectedOpenVol}, got ${resUnnamed.shelledVolumeMM3}`,
+  );
+  const genUnnamed = generalShell(unnamedBox, 2.5, new Set([botUnnamed.id]), 'gs0_unnamed');
+  verifyOpenShell(genUnnamed, 'generalShell(unnamed)');
 });
 
 test('8. #5076: shellSolidResilient on rotated 10-face box minus 2 cylinders (seed=16071) completes well under 5s with strict-valid B-rep', () => {
