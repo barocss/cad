@@ -48,6 +48,20 @@ export function resolveConstraintNumericValue(
   return c.value;
 }
 
+function hasNonFiniteGeometry(state: SketchGraphState): boolean {
+  for (const v of state.vertices) {
+    if (!isFiniteNum(v.x) || !isFiniteNum(v.y)) return true;
+  }
+  for (const e of state.edges) {
+    if (e.kind === 'arc' && e.bulge !== undefined && !isFiniteNum(e.bulge)) return true;
+    if (e.kind === 'bezier') {
+      if (e.cp1 !== undefined && (!isFiniteNum(e.cp1[0]) || !isFiniteNum(e.cp1[1]))) return true;
+      if (e.cp2 !== undefined && (!isFiniteNum(e.cp2[0]) || !isFiniteNum(e.cp2[1]))) return true;
+    }
+  }
+  return false;
+}
+
 function buildGcsFromSketchGraph(
   state: SketchGraphState,
   variables?: Readonly<Record<string, number>>,
@@ -56,10 +70,12 @@ function buildGcsFromSketchGraph(
   readonly arcCenterByEdge: ReadonlyMap<string, { readonly centerPointId: string; readonly prevSign: number }>;
   readonly bezierControlIdsByEdge: ReadonlyMap<string, readonly [string, string]>;
   readonly gcsConstraintToUserId: ReadonlyMap<string, string>;
+  readonly hasInvalidGeometry: boolean;
 } {
   const vMap = new Map(state.vertices.map(v => [v.id, v]));
   const eMap = new Map(state.edges.map(e => [e.id, e]));
   const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
+  let hasInvalidGeometry = false;
 
   const points: GcsPoint2[] = state.vertices.map(v => ({
     id: v.id,
@@ -68,9 +84,32 @@ function buildGcsFromSketchGraph(
     fixed: Boolean(v.fixed),
   }));
 
+  // Detect paired full-circle semicircles (two opposite-direction |bulge|≈1 arcs sharing the
+  // exact same diametric vertices) so both halves share one canonical GcsArc2 & center point
+  // and stay circular across concentric/tangent/diameter sweeps (#5477).
+  const fullCircleMateToPrimary = new Map<string, string>();
+  const fullCirclePrimaryIds = new Set<string>();
+  const unpairedSemiByPair = new Map<string, VectorNetworkEdge>();
+  for (const e of state.edges) {
+    if (e.kind !== 'arc' || e.startVertexId === e.endVertexId) continue;
+    const bulge = e.bulge ?? 0;
+    if (!isFiniteNum(bulge) || Math.abs(Math.abs(bulge) - 1) >= 1e-6) continue;
+    const revKey = `${e.endVertexId}__${e.startVertexId}__${bulge >= 0 ? 1 : -1}`;
+    const mate = unpairedSemiByPair.get(revKey);
+    if (mate) {
+      unpairedSemiByPair.delete(revKey);
+      fullCirclePrimaryIds.add(mate.id);
+      fullCircleMateToPrimary.set(e.id, mate.id);
+    } else {
+      const fwdKey = `${e.startVertexId}__${e.endVertexId}__${bulge >= 0 ? 1 : -1}`;
+      if (!unpairedSemiByPair.has(fwdKey)) unpairedSemiByPair.set(fwdKey, e);
+    }
+  }
+
   const lines: GcsLine2[] = [];
   const lineByEdgeId = new Map<string, string>();
   const arcs: GcsArc2[] = [];
+  const arcIdByEdge = new Map<string, string>();
   const arcCenterByEdge = new Map<string, { readonly centerPointId: string; readonly prevSign: number }>();
   const arcInfoByEdge = new Map<string, { readonly center: P2; readonly radius: number }>();
   const splines: GcsSpline2[] = [];
@@ -85,11 +124,31 @@ function buildGcsFromSketchGraph(
       lineByEdgeId.set(e.id, e.id);
     } else if (e.kind === 'arc') {
       const bulge = e.bulge ?? 0;
+      if (!isFiniteNum(bulge)) {
+        hasInvalidGeometry = true;
+        continue;
+      }
       if (Math.abs(bulge) > 1e-9) {
+        const primaryId = fullCircleMateToPrimary.get(e.id);
+        if (primaryId) {
+          const primaryMeta = arcCenterByEdge.get(primaryId);
+          const primaryInfo = arcInfoByEdge.get(primaryId);
+          if (primaryMeta && primaryInfo) {
+            arcIdByEdge.set(e.id, primaryId);
+            arcCenterByEdge.set(e.id, { centerPointId: primaryMeta.centerPointId, prevSign: bulge >= 0 ? 1 : -1 });
+            arcInfoByEdge.set(e.id, primaryInfo);
+            continue;
+          }
+        }
         const arc = arcOf([va.x, va.y], [vb.x, vb.y], bulge);
+        if (!isFiniteNum(arc.center[0]) || !isFiniteNum(arc.center[1]) || !isFiniteNum(arc.radius) || !(arc.radius > 0)) {
+          hasInvalidGeometry = true;
+          continue;
+        }
         const centerPointId = `__arc_c_${e.id}`;
         points.push({ id: centerPointId, x: arc.center[0], y: arc.center[1] });
         arcs.push({ id: e.id, centerPointId, startPointId: e.startVertexId, endPointId: e.endVertexId, radius: arc.radius });
+        arcIdByEdge.set(e.id, e.id);
         arcCenterByEdge.set(e.id, { centerPointId, prevSign: bulge >= 0 ? 1 : -1 });
         arcInfoByEdge.set(e.id, { center: arc.center, radius: arc.radius });
       } else {
@@ -134,6 +193,23 @@ function buildGcsFromSketchGraph(
     gcsConstraintToUserId.set(c.id, userId);
   };
 
+  // Structural diametric collinearity for paired full circles: keeps center on (start, end)
+  // so both halves stay true semicircles (|bulge| == 1) across concentric/tangent/diameter sweeps (#5477).
+  for (const primaryId of fullCirclePrimaryIds) {
+    const ea = eMap.get(primaryId);
+    const aMeta = arcCenterByEdge.get(primaryId);
+    if (!ea || !aMeta) continue;
+    pushConstraint(
+      {
+        id: `__circle_diam_${primaryId}`,
+        kind: 'point-on-line',
+        pointId: aMeta.centerPointId,
+        lineId: ensureVirtualLine(ea.startVertexId, ea.endVertexId),
+      },
+      `__circle_diam_${primaryId}`,
+    );
+  }
+
   for (const c of state.constraints) {
     // Driven/reference dimensions are live measurement outputs and NEVER enter solver equations.
     if (isDimensionConstraint(c) && c.driven) continue;
@@ -151,7 +227,9 @@ function buildGcsFromSketchGraph(
           );
           // For a 180-degree semicircle arc, keep the fixed center collinear with (start, end)
           // so diametric endpoints expand symmetrically around (cx, cy) when radius is edited (#3657).
-          if (Math.abs(Math.abs(ea.bulge ?? 0) - 1) < 1e-6) {
+          // Paired full circles already have `__circle_diam_*` emitted above.
+          const canonicalArcId = arcIdByEdge.get(c.segmentId) ?? c.segmentId;
+          if (Math.abs(Math.abs(ea.bulge ?? 0) - 1) < 1e-6 && !fullCirclePrimaryIds.has(canonicalArcId)) {
             pushConstraint(
               {
                 id: `${c.id}__semi`,
@@ -344,13 +422,13 @@ function buildGcsFromSketchGraph(
       case 'radius':
         if (arcCenterByEdge.has(c.segmentId)) {
           const val = resolveConstraintNumericValue(c, mergedVars);
-          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: c.segmentId, value: val }, c.id);
+          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: arcIdByEdge.get(c.segmentId) ?? c.segmentId, value: val }, c.id);
         }
         break;
       case 'diameter':
         if (arcCenterByEdge.has(c.segmentId)) {
           const val = resolveConstraintNumericValue(c, mergedVars);
-          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: c.segmentId, value: val * 0.5 }, c.id);
+          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: arcIdByEdge.get(c.segmentId) ?? c.segmentId, value: val * 0.5 }, c.id);
         }
         break;
       case 'arc_angle': {
@@ -392,7 +470,7 @@ function buildGcsFromSketchGraph(
             pushConstraint({ id: c.id, kind: 'perpendicular', lineA: lineEdge.id, lineB: radialLine }, c.id);
           } else {
             // Separated-entity Line–Arc tangency: |dist(center, line)| = radius.
-            pushConstraint({ id: c.id, kind: 'tangent-line-arc', lineId: lineEdge.id, arcId: arcEdge.id }, c.id);
+            pushConstraint({ id: c.id, kind: 'tangent-line-arc', lineId: lineEdge.id, arcId: arcIdByEdge.get(arcEdge.id) ?? arcEdge.id }, c.id);
           }
         } else if (aIsArc && bIsArc) {
           if (detectedShared) {
@@ -414,7 +492,13 @@ function buildGcsFromSketchGraph(
                   : 'external';
               }
             }
-            pushConstraint({ id: c.id, kind: 'tangent-arc-arc', arcA: ea.id, arcB: eb.id, ...(mode ? { mode } : {}) }, c.id);
+            pushConstraint({
+              id: c.id,
+              kind: 'tangent-arc-arc',
+              arcA: arcIdByEdge.get(ea.id) ?? ea.id,
+              arcB: arcIdByEdge.get(eb.id) ?? eb.id,
+              ...(mode ? { mode } : {}),
+            }, c.id);
           }
         } else if (aIsLine && bIsSpline) {
           const sharedStart = detectedShared
@@ -472,12 +556,12 @@ function buildGcsFromSketchGraph(
           const isStart = c.sharedVertexId
             ? eb.startVertexId === c.sharedVertexId
             : (eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId);
-          pushConstraint({ id: c.id, kind: 'curvature-arc-spline', arcId: ea.id, splineId: eb.id, end: isStart ? 'start' : 'end', ...(c.sign ? { sign: c.sign } : {}) }, c.id);
+          pushConstraint({ id: c.id, kind: 'curvature-arc-spline', arcId: arcIdByEdge.get(ea.id) ?? ea.id, splineId: eb.id, end: isStart ? 'start' : 'end', ...(c.sign ? { sign: c.sign } : {}) }, c.id);
         } else if (bIsArc && aIsSpline) {
           const isStart = c.sharedVertexId
             ? ea.startVertexId === c.sharedVertexId
             : (ea.startVertexId === eb.startVertexId || ea.startVertexId === eb.endVertexId);
-          pushConstraint({ id: c.id, kind: 'curvature-arc-spline', arcId: eb.id, splineId: ea.id, end: isStart ? 'start' : 'end', ...(c.sign ? { sign: c.sign } : {}) }, c.id);
+          pushConstraint({ id: c.id, kind: 'curvature-arc-spline', arcId: arcIdByEdge.get(eb.id) ?? eb.id, splineId: ea.id, end: isStart ? 'start' : 'end', ...(c.sign ? { sign: c.sign } : {}) }, c.id);
         } else if (aIsSpline && bIsSpline) {
           const endA = c.sharedVertexId
             ? (ea.endVertexId === c.sharedVertexId ? 'end' : 'start')
@@ -556,6 +640,7 @@ function buildGcsFromSketchGraph(
     arcCenterByEdge,
     bezierControlIdsByEdge,
     gcsConstraintToUserId,
+    hasInvalidGeometry,
   };
 }
 
@@ -564,6 +649,20 @@ export function solveSketchGraphWithGcs(
   drag?: readonly GcsDragTarget2[],
   variables?: Readonly<Record<string, number>>,
 ): InternalGcsSolveOutcome {
+  if (hasNonFiniteGeometry(state)) {
+    return {
+      sketch: state,
+      solved: false,
+      dof: 0,
+      maxResidual: Infinity,
+      redundantConstraintIds: [],
+      conflictingConstraintIds: [],
+      minimalConflictingIds: [],
+      singleRemovalFixes: [],
+      status: 'conflicting',
+    };
+  }
+
   if (state.vertices.length === 0) {
     return {
       sketch: state,
@@ -601,12 +700,41 @@ export function solveSketchGraphWithGcs(
     };
   }
 
-  const { gcsSketch, arcCenterByEdge, bezierControlIdsByEdge, gcsConstraintToUserId } = buildGcsFromSketchGraph(state, variables);
-  const gcs = solveGcs2D(gcsSketch, {
-    tolerance: 1e-7,
-    maxIterations: 80,
-    ...(drag && drag.length > 0 ? { drag } : {}),
-  });
+  const { gcsSketch, arcCenterByEdge, bezierControlIdsByEdge, gcsConstraintToUserId, hasInvalidGeometry } = buildGcsFromSketchGraph(state, variables);
+  if (hasInvalidGeometry) {
+    return {
+      sketch: state,
+      solved: false,
+      dof: 0,
+      maxResidual: Infinity,
+      redundantConstraintIds: [],
+      conflictingConstraintIds: [],
+      minimalConflictingIds: [],
+      singleRemovalFixes: [],
+      status: 'conflicting',
+    };
+  }
+
+  let gcs;
+  try {
+    gcs = solveGcs2D(gcsSketch, {
+      tolerance: 1e-7,
+      maxIterations: 80,
+      ...(drag && drag.length > 0 ? { drag } : {}),
+    });
+  } catch {
+    return {
+      sketch: state,
+      solved: false,
+      dof: 0,
+      maxResidual: Infinity,
+      redundantConstraintIds: [],
+      conflictingConstraintIds: [],
+      minimalConflictingIds: [],
+      singleRemovalFixes: [],
+      status: 'conflicting',
+    };
+  }
 
   const mapIds = (ids: readonly string[]): string[] => {
     const out: string[] = [];
