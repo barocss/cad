@@ -63,17 +63,30 @@ export function autoConstrainPolygon(
   shape: Polygon,
   options: AutoConstrainOptions = {},
 ): AutoConstrainResult {
-  const angleRad = ((options.angleTolDeg ?? 2) * Math.PI) / 180;
-  const sinTol = Math.sin(angleRad);
-  const lengthTolRel = options.lengthTolRel ?? 0.01;
-  const centerTolMM = options.centerTolMM ?? 0.25;
-  const maxAdded = options.maxAdded ?? 64;
+  const rawAngleTolDeg = options.angleTolDeg ?? 2;
+  const rawLengthTolRel = options.lengthTolRel ?? 0.01;
+  const rawCenterTolMM = options.centerTolMM ?? 0.25;
+  const rawMaxAdded = options.maxAdded ?? 64;
 
   const initialSolve = solveGcs2D(polygonToGcsSketch(shape));
   const dofBefore = initialSolve.dof;
-  if (!shape.closed || shape.points.length < 3) {
+  if (
+    !shape.closed
+    || shape.points.length < 3
+    || !Number.isFinite(rawAngleTolDeg) || rawAngleTolDeg < 0 || rawAngleTolDeg > 90
+    || !Number.isFinite(rawLengthTolRel) || rawLengthTolRel < 0
+    || !Number.isFinite(rawCenterTolMM) || rawCenterTolMM < 0
+    || !Number.isFinite(rawMaxAdded) || rawMaxAdded < 0
+    || shape.points.some(pt => !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]))
+  ) {
     return { polygon: shape, added: [], dofBefore, dofAfter: dofBefore, status: initialSolve.status };
   }
+
+  const angleRad = (rawAngleTolDeg * Math.PI) / 180;
+  const sinTol = Math.sin(angleRad);
+  const lengthTolRel = rawLengthTolRel;
+  const centerTolMM = rawCenterTolMM;
+  const maxAdded = Math.floor(rawMaxAdded);
 
   let current: Polygon = {
     ...shape,
@@ -87,7 +100,17 @@ export function autoConstrainPolygon(
   const added: AutoConstraintAdded[] = [];
 
   const n = current.points.length;
-  const isArc = (i: number) => Math.abs(current.bulges?.[i] ?? 0) > 1e-12;
+  const hasBezier = (i: number) => Boolean(current.beziers?.[i]);
+  const finiteBulge = (i: number): number | null => {
+    const b = current.bulges?.[i] ?? 0;
+    return typeof b === 'number' && Number.isFinite(b) ? b : null;
+  };
+  const isArc = (i: number) => {
+    if (hasBezier(i)) return false;
+    const b = finiteBulge(i);
+    return b !== null && Math.abs(b) > 1e-12;
+  };
+  const isStraight = (i: number) => !hasBezier(i) && finiteBulge(i) !== null && !isArc(i);
   const segVec = (i: number): [number, number] => {
     const a = current.points[i], b = current.points[(i + 1) % n];
     return [b[0] - a[0], b[1] - a[1]];
@@ -111,7 +134,7 @@ export function autoConstrainPolygon(
 
   // 1. Horizontal & Vertical straight edges.
   for (let i = 0; i < n; i++) {
-    if (isArc(i)) continue;
+    if (!isStraight(i)) continue;
     const [dx, dy] = segVec(i);
     if (Math.hypot(dx, dy) < 1e-6) continue;
     const isH = angleSin(dx, dy, 1, 0) <= sinTol;
@@ -127,11 +150,11 @@ export function autoConstrainPolygon(
 
   // 2. Parallel & Perpendicular straight edge pairs (skipping pairs both locked H/V).
   for (let i = 0; i < n; i++) {
-    if (isArc(i)) continue;
+    if (!isStraight(i)) continue;
     const [ax, ay] = segVec(i);
     if (Math.hypot(ax, ay) < 1e-6) continue;
     for (let j = i + 1; j < n; j++) {
-      if (isArc(j)) continue;
+      if (!isStraight(j)) continue;
       const [bx, by] = segVec(j);
       if (Math.hypot(bx, by) < 1e-6) continue;
       const iHV = current.hv!.h.includes(i) || current.hv!.v.includes(i);
@@ -149,11 +172,11 @@ export function autoConstrainPolygon(
 
   // 3. Equal-length straight edges.
   for (let i = 0; i < n; i++) {
-    if (isArc(i)) continue;
+    if (!isStraight(i)) continue;
     const lenA = Math.hypot(...segVec(i));
     if (lenA < 1e-6) continue;
     for (let j = i + 1; j < n; j++) {
-      if (isArc(j) || hasRulePair('equal', i, j)) continue;
+      if (!isStraight(j) || hasRulePair('equal', i, j)) continue;
       const lenB = Math.hypot(...segVec(j));
       if (lenB < 1e-6) continue;
       if (Math.abs(lenA - lenB) / Math.max(lenA, lenB) <= lengthTolRel) {
@@ -164,11 +187,13 @@ export function autoConstrainPolygon(
   }
 
   // 4. Tangent line-arc & arc-arc joints.
-  const endTangent = (segIdx: number, atEnd: boolean): [number, number] => {
+  const endTangent = (segIdx: number, atEnd: boolean): [number, number] | null => {
     const a = current.points[segIdx], b = current.points[(segIdx + 1) % n];
-    const bulge = current.bulges?.[segIdx] ?? 0;
+    const bulge = finiteBulge(segIdx);
+    if (bulge === null || hasBezier(segIdx)) return null;
     if (Math.abs(bulge) <= 1e-12) return [b[0] - a[0], b[1] - a[1]];
     const arc = arcOf(a, b, bulge);
+    if (!Number.isFinite(arc.start) || !Number.isFinite(arc.sweep) || !Number.isFinite(arc.radius)) return null;
     const theta = atEnd ? arc.start + arc.sweep : arc.start;
     const sgn = arc.sweep >= 0 ? 1 : -1;
     return [-Math.sin(theta) * sgn, Math.cos(theta) * sgn];
@@ -176,9 +201,11 @@ export function autoConstrainPolygon(
   for (let p = 0; p < n; p++) {
     if (current.tangents!.includes(p)) continue;
     const prevSeg = (p - 1 + n) % n;
+    if (hasBezier(prevSeg) || hasBezier(p) || finiteBulge(prevSeg) === null || finiteBulge(p) === null) continue;
     if (!isArc(prevSeg) && !isArc(p)) continue;
     const tIn = endTangent(prevSeg, true);
     const tOut = endTangent(p, false);
+    if (!tIn || !tOut) continue;
     if (angleSin(tIn[0], tIn[1], tOut[0], tOut[1]) <= sinTol) {
       const next: Polygon = { ...current, tangents: [...current.tangents!, p].sort((a, b) => a - b) };
       tryAccept(next, { kind: 'tangent', point: p });
@@ -189,7 +216,11 @@ export function autoConstrainPolygon(
   const arcGeos = new Map<number, ReturnType<typeof arcOf>>();
   for (let i = 0; i < n; i++) {
     if (!isArc(i)) continue;
-    arcGeos.set(i, arcOf(current.points[i], current.points[(i + 1) % n], current.bulges![i]));
+    const bulge = finiteBulge(i);
+    if (bulge === null) continue;
+    const geo = arcOf(current.points[i], current.points[(i + 1) % n], bulge);
+    if (!Number.isFinite(geo.center[0]) || !Number.isFinite(geo.center[1]) || !Number.isFinite(geo.radius)) continue;
+    arcGeos.set(i, geo);
   }
   const arcIndices = [...arcGeos.keys()];
   for (let ia = 0; ia < arcIndices.length; ia++) {

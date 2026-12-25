@@ -4,9 +4,12 @@ import {
   applyApprovedSketchGraphOps,
   applySketchGraphOps,
   createSketchGraph,
+  measureSketchGraphDimensionValue,
   previewSketchGraphOps,
   type SketchGraphOp,
 } from '../src/sketch/sketchGraphOps';
+import { reflectPointAcrossLine } from '../src/sketch/sketchGraphSolverExtras';
+import { detectStage3TopologyWarnings, detectStage5IntentWarnings } from '../src/sketch/sketchGraphValidation';
 
 describe('Sketch Graph Local Operations Diff API & 5-Stage Validation Ladder (#3557)', () => {
   it('1. Builds a fully constrained 40x20 rectangle from local ops, validates Stage 4 extrude, and edits via set_dimension', () => {
@@ -292,5 +295,83 @@ describe('Sketch Graph Local Operations Diff API & 5-Stage Validation Ladder (#3
     const partial = applyApprovedSketchGraphOps(start, candidateOps, [0, 2]);
     assert.equal(partial.appliedCount, 2);
     assert.deepEqual(partial.sketch.vertices.map(v => v.id), ['a', 'c']);
+  });
+
+  it('6. (#5419) Vertex with both fixed:true and explicit fixed constraint is not double-counted as over-constrained', () => {
+    const g = createSketchGraph({
+      vertices: [
+        { id: 'v0', x: 0, y: 0, fixed: true },
+        { id: 'v1', x: 10, y: 0 },
+      ],
+      edges: [],
+      constraints: [
+        { id: 'cf', kind: 'fixed', vertexId: 'v0', x: 0, y: 0 },
+      ],
+    });
+    const r = applySketchGraphOps(g, [{ type: 'move_point', id: 'v1', x: 12, y: 3 }]);
+    assert.equal(r.opResults[0].ok, true, `move_point must succeed, got: ${r.opResults[0].message}`);
+    assert.equal(r.solved, true);
+    assert.equal(r.conflicts.length, 0);
+    assert.equal(r.dof, 2, 'only v1 has 2 free DOFs');
+    const v1 = r.sketch.vertices.find(v => v.id === 'v1')!;
+    assert.ok(Math.abs(v1.x - 12) < 1e-6 && Math.abs(v1.y - 3) < 1e-6);
+  });
+
+  it('7. (#5414) reflectPointAcrossLine, detectStage3TopologyWarnings, and detectStage5IntentWarnings guard NaN/Infinity', () => {
+    const r1 = reflectPointAcrossLine([3, 4], [Number.NaN, 0], [0, 10]);
+    const r2 = reflectPointAcrossLine([3, 4], [0, 0], [Number.POSITIVE_INFINITY, 0]);
+    const r3 = reflectPointAcrossLine([Number.NaN, 4], [0, 0], [0, 10]);
+    for (const pt of [r1, r2, r3]) {
+      assert.ok(Number.isFinite(pt[0]) && Number.isFinite(pt[1]), `reflected point must be finite, got ${JSON.stringify(pt)}`);
+    }
+    assert.deepEqual(r1, [3, 4]);
+    assert.deepEqual(r2, [3, 4]);
+
+    const gNan = createSketchGraph({
+      vertices: [{ id: 'v0', x: Number.NaN, y: 0 }, { id: 'v1', x: 10, y: 0 }],
+      edges: [{ id: 'e0', startVertexId: 'v0', endVertexId: 'v1', kind: 'line' }],
+    });
+    const w3 = detectStage3TopologyWarnings(gNan, 2);
+    assert.ok(w3.some(w => w.code === 'INVALID_COORDINATE' && w.entityIds.includes('v0')));
+    for (const w of w3) {
+      if (w.location) {
+        assert.ok(Number.isFinite(w.location[0]) && Number.isFinite(w.location[1]), 'Stage 3 warning location must never contain NaN');
+      }
+    }
+
+    const w5 = detectStage5IntentWarnings(gNan, [], [], 'solved');
+    assert.ok(w5.some(w => w.code === 'INVALID_COORDINATE' && w.entityIds.includes('e0')));
+  });
+
+  it('8. (#5413) add_segment rejects NaN vertices and measureSketchGraphDimensionValue("length") computes exact cubic Bézier & arc lengths', () => {
+    const g1 = createSketchGraph({
+      vertices: [
+        { id: 'v0', x: 0, y: 0 },
+        { id: 'v_nan', x: Number.NaN, y: 0 },
+      ],
+    });
+    const r1 = applySketchGraphOps(g1, [
+      { type: 'add_segment', id: 'e_nan_v', startVertexId: 'v0', endVertexId: 'v_nan', kind: 'line' },
+    ]);
+    assert.equal(r1.opResults[0].ok, false);
+    assert.equal(r1.opResults[0].code, 'INVALID_COORDINATE');
+    assert.equal(r1.sketch.edges.length, 0);
+
+    // Cubic Bézier arc length for (0,0) -> (0,10) -> (10,10) -> (10,0) is ~20.0029 (strictly > straight chord 10)
+    const g2 = createSketchGraph({
+      vertices: [{ id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 10, y: 0 }],
+      edges: [
+        { id: 'b0', startVertexId: 'v0', endVertexId: 'v1', kind: 'bezier', cp1: [0, 10], cp2: [10, 10] },
+        { id: 'a0', startVertexId: 'v0', endVertexId: 'v1', kind: 'arc', bulge: 1 }, // semicircle R=5 -> arc length = 5*pi
+      ],
+      constraints: [
+        { id: 'c_len_b', kind: 'length', segmentId: 'b0', value: 10 },
+        { id: 'c_len_a', kind: 'length', segmentId: 'a0', value: 10 },
+      ],
+    });
+    const bezLen = measureSketchGraphDimensionValue(g2, g2.constraints[0] as Extract<typeof g2.constraints[number], { kind: 'length' }>);
+    assert.ok(bezLen !== null && bezLen > 19.9 && bezLen < 20.1, `expected cubic Bézier arc length ~20.00, got ${bezLen}`);
+    const arcLen = measureSketchGraphDimensionValue(g2, g2.constraints[1] as Extract<typeof g2.constraints[number], { kind: 'length' }>);
+    assert.ok(arcLen !== null && Math.abs(arcLen - 5 * Math.PI) < 1e-6, `expected semicircle arc length 5π, got ${arcLen}`);
   });
 });

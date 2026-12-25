@@ -245,16 +245,28 @@ export function evaluateSketchDimensionExpression(
 
 /** Analytically reflects a 2D point `pt` across the infinite line through `axisA -> axisB`. */
 export function reflectPointAcrossLine(pt: P2, axisA: P2, axisB: P2): P2 {
+  const safePt: P2 = [Number.isFinite(pt[0]) ? pt[0] : 0, Number.isFinite(pt[1]) ? pt[1] : 0];
+  if (
+    !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])
+    || !Number.isFinite(axisA[0]) || !Number.isFinite(axisA[1])
+    || !Number.isFinite(axisB[0]) || !Number.isFinite(axisB[1])
+  ) {
+    return safePt;
+  }
   const dx = axisB[0] - axisA[0];
   const dy = axisB[1] - axisA[1];
   const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 1e-18) return [pt[0], pt[1]];
+  if (!Number.isFinite(lenSq) || lenSq <= 1e-18) return safePt;
   const vx = pt[0] - axisA[0];
   const vy = pt[1] - axisA[1];
   const proj = (vx * dx + vy * dy) / lenSq;
+  if (!Number.isFinite(proj)) return safePt;
   const fx = axisA[0] + proj * dx;
   const fy = axisA[1] + proj * dy;
-  return [2 * fx - pt[0], 2 * fy - pt[1]];
+  const rx = 2 * fx - pt[0];
+  const ry = 2 * fy - pt[1];
+  if (!Number.isFinite(rx) || !Number.isFinite(ry)) return safePt;
+  return [rx, ry];
 }
 
 // ---- Exact Analytic Construction Revolve-Axis Crossing Detection --------------------------------------

@@ -73,8 +73,21 @@ function pointToSegmentDist(p: readonly [number, number], a: readonly [number, n
   return Math.hypot(p[0] - (a[0] + dx * t), p[1] - (a[1] + dy * t));
 }
 
+function assertFiniteCubicInputs(p0: P2, c1: P2, c2: P2, p3: P2, t: number, fnName: string): void {
+  if (
+    !Number.isFinite(t)
+    || !Number.isFinite(p0[0]) || !Number.isFinite(p0[1])
+    || !Number.isFinite(c1[0]) || !Number.isFinite(c1[1])
+    || !Number.isFinite(c2[0]) || !Number.isFinite(c2[1])
+    || !Number.isFinite(p3[0]) || !Number.isFinite(p3[1])
+  ) {
+    throw new RangeError(`${fnName}: control points and parameter t must be finite numbers.`);
+  }
+}
+
 /** Evaluate a 2D cubic Bézier curve `[p0, c1, c2, p3]` at parameter `t ∈ [0, 1]`. */
 export function evaluateCubicBezier2D(p0: P2, c1: P2, c2: P2, p3: P2, t: number): P2 {
+  assertFiniteCubicInputs(p0, c1, c2, p3, t, 'evaluateCubicBezier2D');
   const mt = 1 - t;
   const mt2 = mt * mt;
   const t2 = t * t;
@@ -86,6 +99,7 @@ export function evaluateCubicBezier2D(p0: P2, c1: P2, c2: P2, p3: P2, t: number)
 
 /** Evaluate the first derivative `B'(t)` of a 2D cubic Bézier curve at parameter `t`. */
 export function evaluateCubicBezierDerivative2D(p0: P2, c1: P2, c2: P2, p3: P2, t: number): P2 {
+  assertFiniteCubicInputs(p0, c1, c2, p3, t, 'evaluateCubicBezierDerivative2D');
   const mt = 1 - t;
   const a0 = 3 * mt * mt;
   const a1 = 6 * mt * t;
@@ -98,6 +112,7 @@ export function evaluateCubicBezierDerivative2D(p0: P2, c1: P2, c2: P2, p3: P2, 
 
 /** Evaluate the second derivative `B''(t)` of a 2D cubic Bézier curve at parameter `t`. */
 export function evaluateCubicBezierSecondDerivative2D(p0: P2, c1: P2, c2: P2, p3: P2, t: number): P2 {
+  assertFiniteCubicInputs(p0, c1, c2, p3, t, 'evaluateCubicBezierSecondDerivative2D');
   const mt = 1 - t;
   const a0 = 6 * mt;
   const a1 = 6 * t;
@@ -118,6 +133,7 @@ export function splitCubicBezierDeCasteljau(
   p3: P2,
   t: number,
 ): CubicBezierSubdivision {
+  assertFiniteCubicInputs(p0, c1, c2, p3, t, 'splitCubicBezierDeCasteljau');
   const q0: P2 = [p0[0] + (c1[0] - p0[0]) * t, p0[1] + (c1[1] - p0[1]) * t];
   const q1: P2 = [c1[0] + (c2[0] - c1[0]) * t, c1[1] + (c2[1] - c1[1]) * t];
   const q2: P2 = [c2[0] + (p3[0] - c2[0]) * t, c2[1] + (p3[1] - c2[1]) * t];

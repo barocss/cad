@@ -220,6 +220,7 @@ export interface SketchGraphConflict {
 }
 
 export type SketchGraphWarningCode =
+  | 'INVALID_COORDINATE'
   | 'OPEN_ENDPOINT'
   | 'MICRO_GAP'
   | 'SELF_INTERSECTION'

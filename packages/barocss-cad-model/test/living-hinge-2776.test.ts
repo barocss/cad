@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commands, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
-import { starterDoc } from '../src/doc';
+import { emptyDoc, readStudioDoc, starterDoc, withNode } from '../src/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 
 const EMPTY_SEL = { bodies: [], faces: [], edges: [], sketches: [], planes: [], axes: [], points: [], direct: [] };
@@ -59,4 +59,39 @@ test('Plastic -> Openings -> Living Hinge builds staggered/straight/lattice kerf
   const editedEval = evaluateDoc({ ...builtDoc, nodes: nextNodes });
   assert.equal(editedEval.error, undefined);
   assert.equal(editedEval.bodies.length, 1);
+});
+
+test('#5412 readStudioDoc and evaluateDoc reject plastic DFM features missing center/position cleanly without TypeError', () => {
+  const base = withNode(
+    withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20] }),
+    { kind: 'extrude', sketch: 0, height: 10 },
+  );
+
+  const malformedNodes: readonly Record<string, unknown>[] = [
+    { kind: 'living-hinge', parent: { node: 1, side: 'solid' }, face: 'n1.top', hingeLength: 20, hingeWidth: 10, slitWidth: 1, slitPitch: 2.5, bridgeWidth: 2 },
+    { kind: 'plastic-rest', parent: { node: 1, side: 'solid' }, face: 'n1.top', width: 10, height: 4 },
+    { kind: 'snap-groove', parent: { node: 1, side: 'solid' }, face: 'n1.top', width: 8, height: 4 },
+    { kind: 'keyhole-slot', parent: { node: 1, side: 'solid' }, face: 'n1.top', headDiameter: 8, neckWidth: 4, slotLength: 10 },
+    { kind: 'captive-nut-slot', parent: { node: 1, side: 'solid' }, face: 'n1.top', acrossFlats: 6, nutDepth: 3 },
+    { kind: 'panel-cutout', parent: { node: 1, side: 'solid' }, face: 'n1.top', diameter: 10 },
+    { kind: 'cable-grommet', parent: { node: 1, side: 'solid' }, face: 'n1.top', boreDiameter: 6 },
+    { kind: 'mounting-boss', parent: { node: 1, side: 'solid' }, face: 'n1.top', outerDiameter: 8, height: 6 },
+    { kind: 'snap-fit', parent: { node: 1, side: 'solid' }, face: 'n1.top', baseThickness: 2, tipThickness: 1, beamLength: 10, width: 4, hookUndercut: 1 },
+  ];
+
+  for (const badNode of malformedNodes) {
+    const badDoc = withNode(base, badNode as never);
+    // 1) Load-time validation in readStudioDoc rejects malformed plastic node
+    const parsed = readStudioDoc(JSON.stringify(badDoc));
+    assert.ok('error' in parsed, `readStudioDoc must reject malformed ${String(badNode.kind)}`);
+    assert.match(parsed.error, /center|position/i);
+
+    // 2) Defense-in-depth in evaluateDoc / partFeatureModeling returns structured BAD_VALUE refusal (never TypeError)
+    const ev = evaluateDoc(badDoc, 1);
+    assert.equal(ev.ok, false, `evaluateDoc must report structured error for malformed ${String(badNode.kind)}`);
+    if (!ev.ok) {
+      assert.equal(ev.error.code, 'BAD_VALUE');
+      assert.doesNotMatch(ev.error.detail, /Cannot read properties of undefined/i);
+    }
+  }
 });

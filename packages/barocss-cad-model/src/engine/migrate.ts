@@ -3,6 +3,7 @@ import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
 import { dimParameterNames, isValidDimExpr, resolveDim } from '../doc/dim';
 import { evaluateParameterExpressions } from './parameterUsages';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
+import { plasticFeatureFieldsProblem } from './plasticFeatureValidate';
 import { shellCornerDocumentProblem, upgradeLegacyShellCorners } from './shellCornerPolicy';
 import { shellWallFieldsProblem } from './shellWalls';
 import { assertRevolveAxisBindings } from './revolveAxis';
@@ -199,6 +200,10 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
     if (record(node) && node.kind === 'blind-drill-hole') {
       const problem = blindDrillHoleFieldsProblem(node);
       if (problem) return { error: problem };
+    }
+    if (record(node)) {
+      const plasticProblem = plasticFeatureFieldsProblem(node);
+      if (plasticProblem) return { error: plasticProblem };
     }
     if (record(node) && node.kind === 'subd' && Object.hasOwn(node, 'steps') && node.steps !== undefined && node.steps !== 1 && node.steps !== 2) {
       return { error: 'SubD refinement steps must be 1 or 2.' };

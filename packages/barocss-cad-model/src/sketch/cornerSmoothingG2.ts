@@ -152,10 +152,25 @@ export function applyCornerSmoothingG2(
   let baseCorners: P2[];
   let isConstruction = false;
   if (shape.kind === 'rectangle') {
+    if (
+      !Number.isFinite(shape.a[0]) || !Number.isFinite(shape.a[1])
+      || !Number.isFinite(shape.b[0]) || !Number.isFinite(shape.b[1])
+    ) {
+      return { ok: false, reason: 'Rectangle coordinates must be finite.' };
+    }
     const poly = rectangleToPolygon(shape);
     baseCorners = poly.points.map(p => [p[0], p[1]] as P2);
     isConstruction = Boolean(shape.construction);
   } else if (shape.kind === 'polygon' && shape.closed && shape.points.length >= 3) {
+    if (shape.points.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) {
+      return { ok: false, reason: 'Polygon vertices must be finite coordinates.' };
+    }
+    if (shape.beziers?.some(Boolean)) {
+      return { ok: false, reason: 'Corner smoothing does not support polygons with cubic Bézier segments.' };
+    }
+    if (shape.bulges?.some(b => !Number.isFinite(b))) {
+      return { ok: false, reason: 'Polygon bulges must be finite numbers.' };
+    }
     isConstruction = Boolean(shape.construction);
     const cachedBase = g2BaseCornersCache.get(shape);
     if (cachedBase && cachedBase.length >= 3) {
@@ -164,7 +179,7 @@ export function applyCornerSmoothingG2(
       const hasArcs = Boolean(shape.bulges?.some(b => Math.abs(b) > 1e-4));
       if (hasArcs) {
         const bounds = computeShapeBounds(shape);
-        if (!bounds || bounds.width < 1 || bounds.height < 1) {
+        if (!bounds || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height) || bounds.width < 1 || bounds.height < 1) {
           return { ok: false, reason: 'Polygon bounds are too small for corner smoothing.' };
         }
         baseCorners = [
@@ -181,6 +196,10 @@ export function applyCornerSmoothingG2(
     return { ok: false, reason: 'Corner smoothing requires a Rectangle or closed Polygon.' };
   }
 
+  if (baseCorners.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) {
+    return { ok: false, reason: 'Base corner coordinates must be finite.' };
+  }
+
   if (polygonSignedArea(baseCorners) < 0) {
     baseCorners = [...baseCorners].reverse();
   }
@@ -189,6 +208,9 @@ export function applyCornerSmoothingG2(
   let minEdge = Infinity;
   for (let i = 0; i < n; i++) {
     const d = dist2(baseCorners[i], baseCorners[(i + 1) % n]);
+    if (!Number.isFinite(d)) {
+      return { ok: false, reason: 'Polygon edge lengths must be finite.' };
+    }
     if (d < minEdge) minEdge = d;
   }
   if (!Number.isFinite(minEdge) || minEdge < 1) {

@@ -47,6 +47,7 @@ export interface BlendCurve2D {
   readonly controlPoints: readonly P2[];
 }
 
+const isFiniteP2 = (p: P2): boolean => Number.isFinite(p[0]) && Number.isFinite(p[1]);
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
 const dot = (a: P2, b: P2): number => a[0] * b[0] + a[1] * b[1];
 const cross = (a: P2, b: P2): number => a[0] * b[1] - a[1] * b[0];
@@ -113,7 +114,13 @@ function sampledCurveToBiarcOutline(
  * returning point, first derivative, unit tangent, and exact signed curvature.
  */
 export function evaluateConic2D(conic: ConicCurve2D, t: number): Curve2DEval {
-  if (!(conic.rho > 0 && conic.rho < 1)) {
+  if (!Number.isFinite(t)) {
+    throw new RangeError(`ConicCurve2D: parameter t must be finite (got ${String(t)})`);
+  }
+  if (!isFiniteP2(conic.p0) || !isFiniteP2(conic.apex) || !isFiniteP2(conic.p2)) {
+    throw new RangeError('ConicCurve2D: p0, apex, and p2 must have finite coordinates.');
+  }
+  if (!Number.isFinite(conic.rho) || !(conic.rho > 0 && conic.rho < 1)) {
     throw new Error(`ConicCurve2D: rho must lie strictly in (0, 1) (got ${conic.rho})`);
   }
   const u = Math.max(0, Math.min(1, t));
@@ -156,6 +163,9 @@ export function conicToBiarcOutline(
   conic: ConicCurve2D,
   spans = 4,
 ): { readonly points: P2[]; readonly bulges: number[] } {
+  if (!Number.isFinite(spans) || spans < 1) {
+    throw new RangeError(`ConicCurve2D: spans must be a finite number >= 1 (got ${String(spans)})`);
+  }
   return sampledCurveToBiarcOutline(t => evaluateConic2D(conic, t), spans);
 }
 
@@ -164,10 +174,25 @@ export function conicToBiarcOutline(
  * to `(p1, t1, k1)`. In G2 mode, both endpoint tangents AND signed curvatures match analytically.
  */
 export function buildBlendCurve2D(spec: BlendCurve2DSpec): BlendCurve2D {
+  if (!isFiniteP2(spec.p0) || !isFiniteP2(spec.p1) || !isFiniteP2(spec.t0) || !isFiniteP2(spec.t1)) {
+    throw new RangeError('BlendCurve2D: p0, p1, t0, and t1 must have finite coordinates.');
+  }
+  if (spec.k0 !== undefined && !Number.isFinite(spec.k0)) {
+    throw new RangeError(`BlendCurve2D: k0 must be finite (got ${String(spec.k0)})`);
+  }
+  if (spec.k1 !== undefined && !Number.isFinite(spec.k1)) {
+    throw new RangeError(`BlendCurve2D: k1 must be finite (got ${String(spec.k1)})`);
+  }
+  if (spec.tension0 !== undefined && (!Number.isFinite(spec.tension0) || spec.tension0 <= 0)) {
+    throw new RangeError(`BlendCurve2D: tension0 must be a finite positive number (got ${String(spec.tension0)})`);
+  }
+  if (spec.tension1 !== undefined && (!Number.isFinite(spec.tension1) || spec.tension1 <= 0)) {
+    throw new RangeError(`BlendCurve2D: tension1 must be a finite positive number (got ${String(spec.tension1)})`);
+  }
   const t0 = unit(spec.t0);
   const t1 = unit(spec.t1);
   const chord = Math.hypot(spec.p1[0] - spec.p0[0], spec.p1[1] - spec.p0[1]);
-  if (!(chord > 1e-9)) {
+  if (!Number.isFinite(chord) || !(chord > 1e-9)) {
     throw new Error('BlendCurve2D: endpoints p0 and p1 must be distinct.');
   }
   const ten0 = Math.max(0.1, spec.tension0 ?? 1);
@@ -231,6 +256,12 @@ function evalBezier(pts: readonly P2[], t: number): P2 {
 
 /** Evaluates a G1 cubic or G2 quintic `BlendCurve2D` at `t ∈ [0, 1]`, returning point, tangent, and signed curvature. */
 export function evaluateBlendCurve2D(blend: BlendCurve2D, t: number): Curve2DEval {
+  if (!Number.isFinite(t)) {
+    throw new RangeError(`BlendCurve2D: parameter t must be finite (got ${String(t)})`);
+  }
+  if (blend.controlPoints.length < 2 || blend.controlPoints.some(p => !isFiniteP2(p))) {
+    throw new RangeError('BlendCurve2D: controlPoints must contain at least 2 finite points.');
+  }
   const u = Math.max(0, Math.min(1, t));
   const pts = blend.controlPoints;
   const deg = pts.length - 1;
@@ -260,5 +291,8 @@ export function blendCurveToBiarcOutline(
   blend: BlendCurve2D,
   spans = 6,
 ): { readonly points: P2[]; readonly bulges: number[] } {
+  if (!Number.isFinite(spans) || spans < 1) {
+    throw new RangeError(`BlendCurve2D: spans must be a finite number >= 1 (got ${String(spans)})`);
+  }
   return sampledCurveToBiarcOutline(t => evaluateBlendCurve2D(blend, t), spans);
 }
