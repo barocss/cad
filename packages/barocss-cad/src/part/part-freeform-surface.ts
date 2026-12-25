@@ -212,6 +212,9 @@ function requireTargetBrep(f: Record<string, unknown>, t: Tools, label: string, 
   return singleBrepFromRef(t, f.target as string, `${label} target`, consume);
 }
 
+const isStrList = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every(n => typeof n === 'string' && n.length > 0);
+
 const keySet = (extra: string) => new Set(['id', 'kind', 'suppressed', ...extra.split(' ')]);
 
 const PATCH_KEYS = keySet('sides curves sketch continuity bulge expect');
@@ -220,10 +223,7 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
   const { fail, at } = t;
   assertAllowedKeys(f, PATCH_KEYS, 'surface-patch', fail);
   const expect = expectOf(f, fail);
-  const continuity = (f.continuity ?? 'C0') as PatchContinuity;
-  if (continuity !== 'C0' && continuity !== 'G1') {
-    fail('PARAMETER', `surface-patch continuity must be "C0" or "G1"`);
-  }
+  const continuity = optEnum(f, 'continuity', ['C0', 'G1'] as const, 'surface-patch', fail) as PatchContinuity;
   if (f.bulge !== undefined && (typeof f.bulge !== 'number' || !Number.isFinite(f.bulge))) {
     fail('PARAMETER', `surface-patch bulge must be a finite number`);
   }
@@ -240,22 +240,19 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
     }
     const sidesArr = f.sides as unknown[];
     resolvedSides = sidesArr.map((raw, i) => {
-      if (!isRecord(raw) || typeof raw.target !== 'string' || !Array.isArray(raw.edges) || !raw.edges.length) {
+      if (!isRecord(raw) || typeof raw.target !== 'string' || !isStrList(raw.edges)) {
         return fail('INPUT', `surface-patch sides[${i}] must be { target, edges }`);
       }
-      const names = raw.edges as unknown[];
-      if (!names.every(n => typeof n === 'string' && n.length > 0)) {
-        return fail('INPUT', `surface-patch sides[${i}].edges must be non-empty strings`);
-      }
+      const names = raw.edges;
       const brep = singleBrepFromRef(t, raw.target, `surface-patch side ${i}`);
       return {
         side: {
           body: raw.target,
           brep,
-          edges: names as string[],
+          edges: names,
           ...(typeof raw.face === 'string' ? { face: raw.face } : {}),
         },
-        names: names as string[],
+        names,
       };
     });
   } else if (!Array.isArray(f.curves) || (f.curves as unknown[]).length < 2) {
@@ -284,10 +281,7 @@ export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown
   assertAllowedKeys(f, RULED_KEYS, 'ruled-surface', fail);
   const expect = expectOf(f, fail);
   const length = dim(f.length as CadPartDim, 'length', true);
-  const directionMode = (f.directionMode ?? 'normal') as RuledDirectionMode;
-  if (directionMode !== 'normal' && directionMode !== 'tangent' && directionMode !== 'direction') {
-    fail('PARAMETER', `ruled-surface directionMode must be normal, tangent, or direction`);
-  }
+  const directionMode = optEnum(f, 'directionMode', ['normal', 'tangent', 'direction'] as const, 'ruled-surface', fail) as RuledDirectionMode;
   const draftAngle = f.draftAngle === undefined ? 0 : (f.draftAngle as number);
   if (typeof draftAngle !== 'number' || !Number.isFinite(draftAngle)) {
     fail('PARAMETER', 'ruled-surface draftAngle must be a finite number');
@@ -299,11 +293,11 @@ export function ruledSurfaceOperation(f: CadPartFeature & Record<string, unknown
   let chainBrep: Brep | undefined;
   let edgeNames: string[] = [];
   if (typeof f.target === 'string') {
-    if (!Array.isArray(f.edges) || !f.edges.length || !(f.edges as unknown[]).every(e => typeof e === 'string' && e.length > 0)) {
-      fail('INPUT', 'ruled-surface with target requires non-empty edges list');
+    if (!isStrList(f.edges)) {
+      return fail('INPUT', 'ruled-surface with target requires non-empty edges list');
     }
     chainBrep = singleBrepFromRef(t, f.target, 'ruled-surface target');
-    edgeNames = f.edges as string[];
+    edgeNames = f.edges;
   } else if (!Array.isArray(f.curves) || !(f.curves as unknown[]).length) {
     fail('INPUT', 'ruled-surface requires { target, edges } or curves');
   }
@@ -375,10 +369,7 @@ export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknow
   const expect = expectOf(f, fail);
   const targetBrep = requireTargetBrep(f, t, 'extend-surface', true);
   const distance = dim(f.distance as CadPartDim, 'distance', true);
-  const mode = (f.mode ?? 'natural') as ExtendSurfaceMode;
-  if (mode !== 'linear' && mode !== 'natural') {
-    fail('PARAMETER', 'extend-surface mode must be "linear" or "natural"');
-  }
+  const mode = optEnum(f, 'mode', ['natural', 'linear'] as const, 'extend-surface', fail) as ExtendSurfaceMode;
 
   return () => {
     if (Array.isArray(f.edges)) checkSubExpect(targetBrep, expect, f.edges as readonly string[], true, 'extend-surface', fail);
@@ -423,18 +414,8 @@ export function boundaryFillOperation(f: CadPartFeature & Record<string, unknown
   const select: BoundaryFillSelect = (f.select as BoundaryFillSelect | undefined) ?? 'largest';
 
   return () => runSurfaceOp(BoundaryFillError, 'boundaryFill', fail, () => {
-    const out = boundaryFillSolid(resolved, select, { id: at });
-    return {
-      brep: out.brep,
-      report: {
-        selectedCellIndices: out.selectedCellIndices,
-        cells: out.cells,
-        volume: out.volume,
-        surfaceArea: out.surfaceArea,
-        genus: out.genus,
-        strictValid: out.strictValid,
-      },
-    };
+    const { brep, selectedCellIndices, cells, volume, surfaceArea, genus, strictValid } = boundaryFillSolid(resolved, select, { id: at });
+    return { brep, report: { selectedCellIndices, cells, volume, surfaceArea, genus, strictValid } };
   });
 }
 
@@ -445,12 +426,12 @@ export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknow
   assertAllowedKeys(f, OFFSET_SURFACE_KEYS, 'offset-surface', fail);
   const expect = expectOf(f, fail);
   const sourceBrep = requireTargetBrep(f, t, 'offset-surface', false);
-  if (!Array.isArray(f.faces) || !(f.faces as unknown[]).length || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
-    fail('INPUT', 'offset-surface requires non-empty faces array of face names');
+  if (!isStrList(f.faces)) {
+    return fail('INPUT', 'offset-surface requires non-empty faces array of face names');
   }
   const distance = dim(f.distance as CadPartDim, 'distance', false);
   const flip = f.flip === true;
-  const faceNames = f.faces as string[];
+  const faceNames = f.faces;
 
   return () => {
     checkSubExpect(sourceBrep, expect, faceNames, false, 'offset-surface', fail);
@@ -464,31 +445,52 @@ export function offsetSurfaceOperation(f: CadPartFeature & Record<string, unknow
   };
 }
 
+function optFaces(f: Record<string, unknown>, op: string, fail: Tools['fail']): readonly string[] | undefined {
+  if (f.faces === undefined) return undefined;
+  if (!Array.isArray(f.faces) || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
+    fail('INPUT', `${op} faces must be an array of non-empty face names`);
+  }
+  return f.faces as readonly string[];
+}
+function optBool(f: Record<string, unknown>, key: string, op: string, def: boolean, fail: Tools['fail'], code: 'INPUT' | 'PARAMETER' = 'INPUT'): boolean {
+  const v = f[key];
+  if (v === undefined) return def;
+  if (typeof v !== 'boolean') fail(code, `${op} ${key} must be true or false`);
+  return v;
+}
+function optEnum<T extends string>(f: Record<string, unknown>, key: string, vals: readonly T[], op: string, fail: Tools['fail'], code: 'INPUT' | 'PARAMETER' = 'PARAMETER'): T {
+  const v = (f[key] ?? vals[0]) as T;
+  if (!vals.includes(v)) fail(code, `${op} ${key} must be ${vals.join(' | ')}`);
+  return v;
+}
+function optRange(f: Record<string, unknown>, key: string, lo: number, hi: number, op: string, fail: Tools['fail'], def?: number): number | undefined {
+  const v = f[key];
+  const n = v === undefined ? def : Number(v);
+  if (n !== undefined && (!Number.isFinite(n) || n < lo || n > hi)) {
+    fail('PARAMETER', `${op} ${key} must be between ${lo} and ${hi}`);
+  }
+  return n;
+}
+function reqStr(f: Record<string, unknown>, key: string, op: string, fail: Tools['fail']): string {
+  const v = f[key];
+  if (typeof v !== 'string' || !v.length) fail('INPUT', `${op} requires ${key} reference`);
+  return v;
+}
+
 const SURFACE_EXTRUDE_KEYS = keySet('sketch distance direction distance2 draftAngle flip');
 
 export function surfaceExtrudeOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
   assertAllowedKeys(f, SURFACE_EXTRUDE_KEYS, 'surface-extrude', fail);
-  if (typeof f.sketch !== 'string' || !f.sketch.length) {
-    fail('INPUT', 'surface-extrude requires sketch reference');
-  }
-  const sketchRes = requireSketchRef(t, f.sketch as string, 'sketch', `${f.sketch} is not a sketch`);
+  const sketchId = reqStr(f, 'sketch', 'surface-extrude', fail);
+  const sketchRes = requireSketchRef(t, sketchId, 'sketch', `${sketchId} is not a sketch`);
   const distance = dim(f.distance as CadPartDim, 'distance', true);
-  const direction = (f.direction ?? 'one') as SurfaceExtrudeDirection;
-  if (direction !== 'one' && direction !== 'symmetric' && direction !== 'two') {
-    fail('INPUT', 'surface-extrude direction must be one, symmetric, or two');
-  }
+  const direction = optEnum(f, 'direction', ['one', 'symmetric', 'two'] as const, 'surface-extrude', fail, 'INPUT') as SurfaceExtrudeDirection;
   const distance2 = direction === 'two'
     ? (f.distance2 !== undefined ? dim(f.distance2 as CadPartDim, 'distance2', true) : distance)
     : undefined;
-  const draftAngle = f.draftAngle === undefined ? 0 : Number(f.draftAngle);
-  if (!Number.isFinite(draftAngle) || Math.abs(draftAngle) > 45) {
-    fail('PARAMETER', `surface-extrude draftAngle must be between -45° and 45° (got ${draftAngle}°)`);
-  }
-  if (f.flip !== undefined && typeof f.flip !== 'boolean') {
-    fail('INPUT', 'surface-extrude flip must be true or false');
-  }
-  const flip = f.flip === true;
+  const draftAngle = optRange(f, 'draftAngle', -45, 45, 'surface-extrude', fail, 0)!;
+  const flip = optBool(f, 'flip', 'surface-extrude', false, fail);
 
   return () => runSurfaceOp(SurfaceExtrudeError, 'surfaceExtrude', fail, () => extrudeSurfaceSheet({
     id: at,
@@ -507,32 +509,21 @@ const SURFACE_REVOLVE_KEYS = keySet('sketch axis angle direction angle2 flip');
 export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, SURFACE_REVOLVE_KEYS, 'surface-revolve', fail);
-  if (typeof f.sketch !== 'string' || !f.sketch.length) {
-    fail('INPUT', 'surface-revolve requires sketch reference');
-  }
-  const sketchRes = requireSketchRef(t, f.sketch as string, 'sketch', `${f.sketch} is not a sketch`);
+  const sketchId = reqStr(f, 'sketch', 'surface-revolve', fail);
+  const sketchRes = requireSketchRef(t, sketchId, 'sketch', `${sketchId} is not a sketch`);
   const { origin2, dir2 } = parseSketch2DAxis(
     f.axis as { origin?: unknown; direction?: unknown } | undefined,
     'surface-revolve',
     'surface-revolve axis.direction must be "x", "y", or [dx, dy]',
     t,
   );
-  const angle = f.angle === undefined ? 360 : Number(f.angle);
-  if (!Number.isFinite(angle) || angle <= 1e-3 || angle > 360 + 1e-6) {
-    fail('PARAMETER', `surface-revolve angle must be in (0°, 360°] (got ${angle}°)`);
-  }
-  const direction = (f.direction ?? 'one') as SurfaceRevolveDirection;
-  if (direction !== 'one' && direction !== 'symmetric' && direction !== 'two') {
-    fail('INPUT', 'surface-revolve direction must be one, symmetric, or two');
-  }
+  const angle = optRange(f, 'angle', 1e-3, 360 + 1e-6, 'surface-revolve', fail, 360)!;
+  const direction = optEnum(f, 'direction', ['one', 'symmetric', 'two'] as const, 'surface-revolve', fail, 'INPUT') as SurfaceRevolveDirection;
   const angle2 = direction === 'two' ? (f.angle2 === undefined ? 90 : Number(f.angle2)) : undefined;
   if (direction === 'two' && (!Number.isFinite(angle2!) || angle2! <= 1e-3 || angle + angle2! > 360 + 1e-6)) {
     fail('PARAMETER', `surface-revolve angle + angle2 must be in (0°, 360°] (got ${angle}° + ${angle2}°)`);
   }
-  if (f.flip !== undefined && typeof f.flip !== 'boolean') {
-    fail('INPUT', 'surface-revolve flip must be true or false');
-  }
-  const flip = f.flip === true;
+  const flip = optBool(f, 'flip', 'surface-revolve', false, fail);
 
   return () => runSurfaceOp(SurfaceRevolveError, 'surfaceRevolve', fail, () => {
     const fr = sketchRes.frame;
@@ -569,19 +560,15 @@ function mapSketch2DDir(fr: { readonly m: readonly number[] } | undefined, d: re
     : [d[0], d[1], 0];
 }
 
-const RAIL_REVOLVE_KEYS = keySet('profile rail axis scaleMode referenceRadius capEnds solid');
+const RAIL_REVOLVE_KEYS = keySet('profile rail axis scaleMode referenceRadius angle capEnds solid');
 
 export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim, xyz } = t;
   assertAllowedKeys(f, RAIL_REVOLVE_KEYS, 'rail-revolve', fail);
-  if (typeof f.profile !== 'string' || !f.profile.length) {
-    fail('INPUT', 'rail-revolve requires profile sketch reference');
-  }
-  if (typeof f.rail !== 'string' || !f.rail.length) {
-    fail('INPUT', 'rail-revolve requires rail sketch reference');
-  }
-  const profileRes = requireSketchRef(t, f.profile as string, 'profile', `${f.profile} is not a sketch`);
-  const railRes = requireSketchRef(t, f.rail as string, 'rail', `${f.rail} is not a sketch`);
+  const profileId = reqStr(f, 'profile', 'rail-revolve', fail);
+  const railId = reqStr(f, 'rail', 'rail-revolve', fail);
+  const profileRes = requireSketchRef(t, profileId, 'profile', `${profileId} is not a sketch`);
+  const railRes = requireSketchRef(t, railId, 'rail', `${railId} is not a sketch`);
 
   let axisWorldOrigin: Point | undefined;
   let axisWorldDir: Point | undefined;
@@ -607,21 +594,13 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
     }
   }
 
-  const scaleMode = (f.scaleMode ?? 'radial-proportional') as RailRevolveScaleMode;
-  if (scaleMode !== 'radial-proportional' && scaleMode !== 'rigid-offset') {
-    fail('INPUT', 'rail-revolve scaleMode must be "radial-proportional" or "rigid-offset"');
-  }
+  const scaleMode = optEnum(f, 'scaleMode', ['radial-proportional', 'rigid-offset'] as const, 'rail-revolve', fail, 'INPUT') as RailRevolveScaleMode;
   const referenceRadius = f.referenceRadius !== undefined
     ? dim(f.referenceRadius as CadPartDim, 'referenceRadius', true)
     : undefined;
-  if (f.capEnds !== undefined && typeof f.capEnds !== 'boolean') {
-    fail('INPUT', 'rail-revolve capEnds must be true or false');
-  }
-  if (f.solid !== undefined && typeof f.solid !== 'boolean') {
-    fail('INPUT', 'rail-revolve solid must be true or false');
-  }
-  const capEnds = f.capEnds !== false;
-  const solid = f.solid !== false;
+  const angle = optRange(f, 'angle', 1e-3, 360 + 1e-6, 'rail-revolve', fail);
+  const capEnds = optBool(f, 'capEnds', 'rail-revolve', true, fail);
+  const solid = optBool(f, 'solid', 'rail-revolve', true, fail);
 
   return () => runSurfaceOp(RailRevolveError, 'railRevolve', fail, () => {
     const fr = profileRes.frame;
@@ -635,6 +614,7 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
       railCurve: sketchToWorldCurves(`${at}_rail`, railRes),
       scaleMode,
       ...(referenceRadius !== undefined ? { referenceRadius } : {}),
+      ...(angle !== undefined ? { angleDeg: angle } : {}),
       capEnds,
       solid,
     });
@@ -646,17 +626,11 @@ const SURFACE_LOFT_KEYS = keySet('sections smooth closed');
 export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, SURFACE_LOFT_KEYS, 'surface-loft', fail);
-  if (!Array.isArray(f.sections) || f.sections.length < 2 || !(f.sections as unknown[]).every(s => typeof s === 'string' && s.length > 0)) {
+  if (!isStrList(f.sections) || f.sections.length < 2) {
     fail('INPUT', 'surface-loft requires sections: array of at least 2 sketch ids');
   }
-  if (f.smooth !== undefined && typeof f.smooth !== 'boolean') {
-    fail('INPUT', 'surface-loft smooth must be true or false');
-  }
-  if (f.closed !== undefined && typeof f.closed !== 'boolean') {
-    fail('INPUT', 'surface-loft closed must be true or false');
-  }
-  const smooth = f.smooth === true;
-  const closed = f.closed === true;
+  const smooth = optBool(f, 'smooth', 'surface-loft', false, fail);
+  const closed = optBool(f, 'closed', 'surface-loft', false, fail);
   const sectionIds = f.sections as string[];
   if (closed && sectionIds.length < 3) {
     fail('PARAMETER', 'closed surface-loft requires at least 3 sections');
@@ -678,45 +652,22 @@ const SURFACE_SWEEP_KEYS = keySet('profile path orientation twistAngle endScale'
 export function surfaceSweepOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, SURFACE_SWEEP_KEYS, 'surface-sweep', fail);
-  if (typeof f.profile !== 'string' || !f.profile.length) {
-    fail('INPUT', 'surface-sweep requires profile: sketch id');
-  }
-  if (typeof f.path !== 'string' || !f.path.length) {
-    fail('INPUT', 'surface-sweep requires path: sketch id');
-  }
-  if (f.profile === f.path) {
+  const profileId = reqStr(f, 'profile', 'surface-sweep', fail);
+  const pathId = reqStr(f, 'path', 'surface-sweep', fail);
+  if (profileId === pathId) {
     fail('INPUT', 'surface-sweep profile and path must be different sketches');
   }
-  const orientation = (f.orientation ?? 'perpendicular') as SurfaceSweepOrientation;
-  if (orientation !== 'perpendicular' && orientation !== 'parallel') {
-    fail('PARAMETER', 'surface-sweep orientation must be "perpendicular" or "parallel"');
-  }
-  const twistAngle = f.twistAngle === undefined ? 0 : Number(f.twistAngle);
-  if (!Number.isFinite(twistAngle) || Math.abs(twistAngle) > 720 + 1e-6) {
-    fail('PARAMETER', `surface-sweep twistAngle must be in [-720°, 720°] (got ${twistAngle}°)`);
-  }
-  const endScale = f.endScale === undefined ? 1 : Number(f.endScale);
-  if (!Number.isFinite(endScale) || endScale < 0.05 - 1e-9 || endScale > 20 + 1e-9) {
-    fail('PARAMETER', `surface-sweep endScale must be in [0.05, 20] (got ${endScale})`);
-  }
-  const profileRes = requireSketchRef(t, f.profile as string, 'profile', `profile (${f.profile}) is not a sketch`);
-  const pathRes = requireSketchRef(t, f.path as string, 'path', `path (${f.path}) is not a sketch`);
+  const orientation = optEnum(f, 'orientation', ['perpendicular', 'parallel'] as const, 'surface-sweep', fail) as SurfaceSweepOrientation;
+  const twistAngle = optRange(f, 'twistAngle', -720 - 1e-6, 720 + 1e-6, 'surface-sweep', fail, 0)!;
+  const endScale = optRange(f, 'endScale', 0.05 - 1e-9, 20 + 1e-9, 'surface-sweep', fail, 1)!;
+  const profileRes = requireSketchRef(t, profileId, 'profile', `profile (${profileId}) is not a sketch`);
+  const pathRes = requireSketchRef(t, pathId, 'path', `path (${pathId}) is not a sketch`);
 
   return () => runSurfaceOp(SurfaceSweepError, 'surfaceSweep', fail, () => {
     const fr = profileRes.frame;
     const profileFrame = fr
-      ? {
-          origin: [fr.o[0], fr.o[1], fr.o[2]] as Point,
-          uAxis: [fr.m[0], fr.m[3], fr.m[6]] as Point,
-          vAxis: [fr.m[1], fr.m[4], fr.m[7]] as Point,
-          normal: [fr.m[2], fr.m[5], fr.m[8]] as Point,
-        }
-      : {
-          origin: [0, 0, 0] as Point,
-          uAxis: [1, 0, 0] as Point,
-          vAxis: [0, 1, 0] as Point,
-          normal: [0, 0, 1] as Point,
-        };
+      ? { origin: clone3(fr.o), uAxis: [fr.m[0], fr.m[3], fr.m[6]] as Point, vAxis: [fr.m[1], fr.m[4], fr.m[7]] as Point, normal: [fr.m[2], fr.m[5], fr.m[8]] as Point }
+      : { origin: [0, 0, 0] as Point, uAxis: [1, 0, 0] as Point, vAxis: [0, 1, 0] as Point, normal: [0, 0, 1] as Point };
     return sweepSurfaceSheet({
       id: at,
       profile: sketchToWorldCurves(`${at}_prof`, profileRes),
@@ -735,10 +686,7 @@ export function capSurfaceOperation(f: CadPartFeature & Record<string, unknown>,
   const { fail, at } = t;
   assertAllowedKeys(f, CAP_SURFACE_KEYS, 'cap-surface', fail);
   const targetBrep = requireTargetBrep(f, t, 'cap-surface', true);
-  const mode = (f.mode ?? 'solid') as CapSurfaceMode;
-  if (mode !== 'solid' && mode !== 'sheet') {
-    fail('PARAMETER', 'cap-surface mode must be "solid" or "sheet"');
-  }
+  const mode = optEnum(f, 'mode', ['solid', 'sheet'] as const, 'cap-surface', fail) as CapSurfaceMode;
 
   return () => runSurfaceOp(CapSurfaceError, 'capSurface', fail, () => capSurfaceSheet({ id: at, brep: targetBrep, mode }));
 }
@@ -759,13 +707,7 @@ export function unstitchSurfaceOperation(f: CadPartFeature & Record<string, unkn
   const { fail, at } = t;
   assertAllowedKeys(f, UNSTITCH_SURFACE_KEYS, 'unstitch-surface', fail);
   const targetBrep = requireTargetBrep(f, t, 'unstitch-surface', true);
-  let faces: readonly string[] | undefined;
-  if (f.faces !== undefined) {
-    if (!Array.isArray(f.faces) || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
-      fail('INPUT', 'unstitch-surface faces must be an array of non-empty face names');
-    }
-    faces = f.faces as readonly string[];
-  }
+  const faces = optFaces(f, 'unstitch-surface', fail);
 
   return () => {
     try {
@@ -791,23 +733,14 @@ const BLEND_SIDE_NAMES = ['a', 'b'] as const;
 const BLEND_MAX_EDGES = 32;
 
 export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
-  const { fail, ref, at } = t;
+  const { fail, at } = t;
   assertAllowedKeys(f, BLEND_SURFACE_KEYS, 'blend-surface', fail);
-  const continuity = (f.continuity ?? 'g1') as BlendContinuity;
-  if (continuity !== 'g0' && continuity !== 'g1' && continuity !== 'g2') {
-    fail('PARAMETER', 'blend-surface continuity must be "g0", "g1", or "g2"');
-  }
-  const bulge1 = f.bulge1 === undefined ? 1 : Number(f.bulge1);
-  const bulge2 = f.bulge2 === undefined ? 1 : Number(f.bulge2);
-  if (!Number.isFinite(bulge1) || bulge1 < 0.05 || bulge1 > 4) {
-    fail('PARAMETER', 'blend-surface bulge1 must be between 0.05 and 4');
-  }
-  if (!Number.isFinite(bulge2) || bulge2 < 0.05 || bulge2 > 4) {
-    fail('PARAMETER', 'blend-surface bulge2 must be between 0.05 and 4');
-  }
-  if (f.flipA !== undefined && typeof f.flipA !== 'boolean') fail('INPUT', 'blend-surface flipA must be a boolean');
-  if (f.flipB !== undefined && typeof f.flipB !== 'boolean') fail('INPUT', 'blend-surface flipB must be a boolean');
-  if (f.reverse !== undefined && typeof f.reverse !== 'boolean') fail('INPUT', 'blend-surface reverse must be a boolean');
+  const continuity = optEnum(f, 'continuity', ['g1', 'g0', 'g2'] as const, 'blend-surface', fail) as BlendContinuity;
+  const bulge1 = optRange(f, 'bulge1', 0.05, 4, 'blend-surface', fail, 1)!;
+  const bulge2 = optRange(f, 'bulge2', 0.05, 4, 'blend-surface', fail, 1)!;
+  const flipA = optBool(f, 'flipA', 'blend-surface', false, fail);
+  const flipB = optBool(f, 'flipB', 'blend-surface', false, fail);
+  const reverse = optBool(f, 'reverse', 'blend-surface', false, fail);
 
   const expect = expectOf(f, fail);
   const seen = new Set<string>();
@@ -821,23 +754,17 @@ export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown
     if (raw.face !== undefined && (typeof raw.face !== 'string' || !raw.face.length)) {
       return fail('INPUT', `blend-surface ${key}.face must be a non-empty face name`);
     }
-    const edgeNames = raw.edges as unknown[];
-    if (!edgeNames.length || edgeNames.length > BLEND_MAX_EDGES || !edgeNames.every(n => typeof n === 'string' && n.length > 0)) {
+    if (!isStrList(raw.edges) || raw.edges.length > BLEND_MAX_EDGES) {
       return fail('INPUT', `blend-surface ${key}.edges must list 1 to ${BLEND_MAX_EDGES} edge names`);
     }
-    for (const n of edgeNames as string[]) {
+    for (const n of raw.edges) {
       if (seen.has(n)) fail('INPUT', `blend-surface edge ${n} appears on both sides`);
       seen.add(n);
     }
-    const { id, part, result } = ref(raw.target, `blend side ${label}`);
-    if (result.kind !== 'solid') return fail('REFERENCE', `blend side ${label}: ${id} is a sketch, not a body`);
-    const parts = result.parts;
-    const picked = part === null ? parts : [parts[part]];
-    if (picked.length !== 1) return fail('REFERENCE', `blend side ${label}: take one body (name it as id/k)`);
     return {
       body: raw.target,
-      brep: brepOf(picked[0], at),
-      edges: edgeNames as string[],
+      brep: singleBrepFromRef(t, raw.target, `blend side ${label}`),
+      edges: raw.edges,
       ...(typeof raw.face === 'string' ? { referenceFace: raw.face } : {}),
     };
   });
@@ -855,9 +782,9 @@ export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown
       continuity,
       bulge1,
       bulge2,
-      ...(f.flipA === true ? { flipA: true } : {}),
-      ...(f.flipB === true ? { flipB: true } : {}),
-      ...(f.reverse === true ? { reverse: true } : {}),
+      ...(flipA ? { flipA: true } : {}),
+      ...(flipB ? { flipB: true } : {}),
+      ...(reverse ? { reverse: true } : {}),
     }));
   };
 }
@@ -865,25 +792,11 @@ export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown
 export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
   assertAllowedKeys(f, UNTRIM_SURFACE_KEYS, 'untrim-surface', fail);
-  if (typeof f.target !== 'string' || !f.target.length) {
-    fail('INPUT', 'untrim-surface requires target: body id');
-  }
-  let faces: readonly string[] | undefined;
-  if (f.faces !== undefined) {
-    if (!Array.isArray(f.faces) || !(f.faces as unknown[]).every(n => typeof n === 'string' && n.length > 0)) {
-      fail('INPUT', 'untrim-surface faces must be an array of non-empty face names');
-    }
-    faces = f.faces as readonly string[];
-  }
-  if (f.mode !== undefined && f.mode !== 'internal' && f.mode !== 'all') {
-    fail('PARAMETER', 'untrim-surface mode must be "internal" or "all"');
-  }
-  if (f.keepParent !== undefined && typeof f.keepParent !== 'boolean') {
-    fail('PARAMETER', 'untrim-surface keepParent must be a boolean');
-  }
-  const mode = (f.mode as UntrimSurfaceMode | undefined) ?? 'internal';
-  const keepParent = f.keepParent === true;
-  const targetBrep = singleBrepFromRef(t, f.target as string, 'untrim-surface target', !keepParent);
+  const targetId = reqStr(f, 'target', 'untrim-surface', fail);
+  const faces = optFaces(f, 'untrim-surface', fail);
+  const mode = optEnum(f, 'mode', ['internal', 'all'] as const, 'untrim-surface', fail) as UntrimSurfaceMode;
+  const keepParent = optBool(f, 'keepParent', 'untrim-surface', false, fail, 'PARAMETER');
+  const targetBrep = singleBrepFromRef(t, targetId, 'untrim-surface target', !keepParent);
 
   return () => runSurfaceOp(UntrimSurfaceError, 'untrimSurface', fail, () => untrimSurfaceSheet({
     id: at,
@@ -893,11 +806,7 @@ export function untrimSurfaceOperation(f: CadPartFeature & Record<string, unknow
   }));
 }
 
-const NETWORK_SURFACE_KEYS = new Set([
-  'id', 'kind', 'uCurves', 'vCurves', 'uSides', 'vSides', 'intersectionTolerance',
-  'width', 'depth', 'uCrown', 'vCrown', 'centerHeight', 'twist',
-  'origin', 'xAxis', 'normal', 'mode', 'uSamples', 'vSamples', 'flip', 'suppressed',
-]);
+const NETWORK_SURFACE_KEYS = keySet('uCurves vCurves uSides vSides intersectionTolerance width depth uCrown vCrown centerHeight twist origin xAxis normal mode uSamples vSamples flip');
 const NETWORK_SIDE_KEYS = new Set(['target', 'edges']);
 
 function resolveSideCurves(
@@ -915,12 +824,11 @@ function resolveSideCurves(
       return fail('INPUT', `${role} entries must be { target, edges }`);
     }
     assertAllowedKeys(item, NETWORK_SIDE_KEYS, role, fail);
-    const edgeNames = item.edges as unknown[];
-    if (!edgeNames.length || !edgeNames.every(n => typeof n === 'string' && n.length > 0)) {
+    if (!isStrList(item.edges)) {
       return fail('INPUT', `${role}.edges must list non-empty edge names`);
     }
     const brep = singleBrepFromRef(t, item.target, role);
-    for (const en of edgeNames as string[]) {
+    for (const en of item.edges) {
       const edge = brep.edges.find(e => e.name === en || e.id === en);
       if (!edge) return fail('REFERENCE', `${role}: edge ${en} not found on ${item.target}`);
       curves.push(edge.curve);
@@ -932,25 +840,14 @@ function resolveSideCurves(
 export function networkSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, dim, at } = t;
   assertAllowedKeys(f, NETWORK_SURFACE_KEYS, 'network-surface', fail);
-  const mode = (f.mode ?? 'smooth') as NetworkSurfaceMode;
-  if (mode !== 'smooth' && mode !== 'ruled') {
-    fail('PARAMETER', 'network-surface mode must be "smooth" or "ruled"');
-  }
-  if (f.flip !== undefined && typeof f.flip !== 'boolean') {
-    fail('INPUT', 'network-surface flip must be a boolean');
-  }
+  const mode = optEnum(f, 'mode', ['smooth', 'ruled'] as const, 'network-surface', fail) as NetworkSurfaceMode;
+  optBool(f, 'flip', 'network-surface', false, fail);
   const intersectionTolerance = f.intersectionTolerance === undefined ? undefined : Number(f.intersectionTolerance);
   if (intersectionTolerance !== undefined && (!Number.isFinite(intersectionTolerance) || intersectionTolerance < 0)) {
     fail('PARAMETER', 'network-surface intersectionTolerance must be a non-negative finite number');
   }
-  const uSamples = f.uSamples === undefined ? undefined : Number(f.uSamples);
-  if (uSamples !== undefined && (!Number.isFinite(uSamples) || uSamples < 5 || uSamples > 25)) {
-    fail('PARAMETER', 'network-surface uSamples must be between 5 and 25');
-  }
-  const vSamples = f.vSamples === undefined ? undefined : Number(f.vSamples);
-  if (vSamples !== undefined && (!Number.isFinite(vSamples) || vSamples < 5 || vSamples > 25)) {
-    fail('PARAMETER', 'network-surface vSamples must be between 5 and 25');
-  }
+  const uSamples = optRange(f, 'uSamples', 5, 25, 'network-surface', fail);
+  const vSamples = optRange(f, 'vSamples', 5, 25, 'network-surface', fail);
 
   let uCurves: Curve[] | undefined;
   let vCurves: Curve[] | undefined;
@@ -958,29 +855,18 @@ export function networkSurfaceOperation(f: CadPartFeature & Record<string, unkno
     uCurves = resolveSideCurves(f.uSides, 'network-surface uSides', t);
     vCurves = resolveSideCurves(f.vSides, 'network-surface vSides', t);
   } else if (f.uCurves !== undefined || f.vCurves !== undefined) {
-    if (!Array.isArray(f.uCurves) || f.uCurves.length < 2) {
-      fail('INPUT', 'network-surface uCurves must contain at least 2 curves');
-    }
-    if (!Array.isArray(f.vCurves) || f.vCurves.length < 2) {
-      fail('INPUT', 'network-surface vCurves must contain at least 2 curves');
+    if (!Array.isArray(f.uCurves) || f.uCurves.length < 2 || !Array.isArray(f.vCurves) || f.vCurves.length < 2) {
+      fail('INPUT', 'network-surface uCurves/vCurves require >= 2 curves each');
     }
     uCurves = f.uCurves as Curve[];
     vCurves = f.vCurves as Curve[];
   }
 
-  const width = f.width === undefined ? undefined : dim(f.width as CadPartDim, 'network-surface width');
-  const depth = f.depth === undefined ? undefined : dim(f.depth as CadPartDim, 'network-surface depth');
-  const uCrown = f.uCrown === undefined ? undefined : dim(f.uCrown as CadPartDim, 'network-surface uCrown');
-  const vCrown = f.vCrown === undefined ? undefined : dim(f.vCrown as CadPartDim, 'network-surface vCrown');
-  const centerHeight = f.centerHeight === undefined ? undefined : dim(f.centerHeight as CadPartDim, 'network-surface centerHeight');
-  const twist = f.twist === undefined ? undefined : Number(f.twist);
-  if (twist !== undefined && (!Number.isFinite(twist) || Math.abs(twist) > 45)) {
-    fail('PARAMETER', 'network-surface twist must be between -45 and 45 degrees');
-  }
-
-  const origin = f.origin === undefined ? undefined : (isPoint3(f.origin) ? f.origin : fail('INPUT', 'network-surface origin must be [x, y, z]'));
-  const xAxis = f.xAxis === undefined ? undefined : (isPoint3(f.xAxis) ? f.xAxis : fail('INPUT', 'network-surface xAxis must be [x, y, z]'));
-  const normal = f.normal === undefined ? undefined : (isPoint3(f.normal) ? f.normal : fail('INPUT', 'network-surface normal must be [x, y, z]'));
+  const optDim = (k: string) => (f[k] === undefined ? undefined : dim(f[k] as CadPartDim, `network-surface ${k}`));
+  const optPt3 = (k: string) => (f[k] === undefined ? undefined : isPoint3(f[k]) ? f[k] : fail('INPUT', `network-surface ${k} must be [x, y, z]`));
+  const width = optDim('width'), depth = optDim('depth'), uCrown = optDim('uCrown'), vCrown = optDim('vCrown'), centerHeight = optDim('centerHeight');
+  const twist = optRange(f, 'twist', -45, 45, 'network-surface', fail);
+  const origin = optPt3('origin'), xAxis = optPt3('xAxis'), normal = optPt3('normal');
 
   return () => runSurfaceOp(NetworkSurfaceError, 'networkSurface', fail, () => networkSurfaceSheet({
     id: at,

@@ -587,9 +587,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
           brepGeometry(`Curved surface face ${face.id} could not be triangulated in UV domain (holes=${innerIds.length}, ringVertices=[${surfRes.crossingRings.map(r => r.length).join(',')}])`,
           );
         }
-        const { pts, tris, uv, domain, normals: exact } = surfRes;
-        // (A boundary point at a pole stands twice, its normal null at both: the boundary's points come before the interior's.)
-        const poleTwice = exact.reduce((n, x) => x ? n : n + 1, 0) / 2, boundary = rings.reduce((n, r) => n + r.length, 0) + poleTwice;
+        const { pts, tris, uv, domain, normals: exact, boundaryCount: boundary } = surfRes;
         // (A point added there takes the surface's own normal, along Su × Sv, as the others have.)
         let D1: ReturnType<typeof surfaceD1Evaluator> | undefined;
         for (let i = exact.length, n = splitTakenDiagonals(face.id, pts, uv, tris, domain, boundary, surfaceEvaluator(face.surface), segIndex, diagonals, capacity); n && i < pts.length; i++) {

@@ -4,6 +4,7 @@ import {
   booleanAnalytic,
   brepEnclosingBounds,
   brepMassProperties,
+  brepSurfaceArea,
   checkBrep,
   createEllipticalRailCurve,
   createPolygonRailCurves,
@@ -17,9 +18,11 @@ import {
   refusalCodeOf,
   revolveProfile,
   surfaceDomain,
+  tessellateBrep,
   transformBrep,
 } from '../dist/index.js';
 import { closestSurfacePointUV } from '../dist/brep/freeform-surface-utils.js';
+import { thickenSheetBrep } from '../dist/brep/thicken-solid.js';
 
 function lineCurve(id, a, b) {
   return {
@@ -754,5 +757,261 @@ test('#3990 [8]: rigid-offset refuses minOffsetR=0 axis pinch, generates inner b
       solid: true,
     }),
     'RAIL_REVOLVE_SELF_INTERSECTION',
+  );
+});
+
+test('#5465 [9]: non-circular elliptical rail revolve smooth pole has exact G1 limit normals (0° seam kink) on global & tilted frames and thickens without radial wrinkles', () => {
+  const w45 = Math.SQRT1_2;
+  const rx = 30, ry = 18, h = 30;
+  const rail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: rx,
+    radiusMinor: ry,
+  });
+  const domeArc = {
+    kind: 'curve',
+    id: 'dome_arc',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[rx, 0, 0], [rx, 0, h], [0, 0, h]],
+    weights: [1, w45, 1],
+  };
+
+  // 1. Global +Z axis smooth dome
+  const rr = railRevolve({
+    axis: { origin: [0, 0, 0], direction: [0, 0, 1] },
+    profileCurve: domeArc,
+    railCurve: rail,
+    solid: false,
+  });
+  assert.equal(checkBrep(rr.brep, { strict: true }).valid, true);
+  assert.equal(rr.report.poleCount, 1);
+
+  const mesh = tessellateBrep(rr.brep);
+  let poleVerts = 0;
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    if (Math.hypot(mesh.positions[i], mesh.positions[i + 1]) < 1e-6 && Math.abs(mesh.positions[i + 2] - h) < 1e-6) {
+      poleVerts++;
+      const dotAxis = mesh.normals[i + 2];
+      assert.ok(dotAxis >= 1 - 1e-6, `smooth pole normal must align with +Z (got dot=${dotAxis})`);
+    }
+  }
+  assert.ok(poleVerts >= 2, 'expected pole vertices across seam faces');
+
+  // Thicken 2 mm in normal/reverse/both directions: pole stays strictly on-axis & smooth fan (no radial wrinkles).
+  for (const [side, lo, hi] of [['normal', 0, 2], ['reverse', -2, 0], ['both', -1, 1]]) {
+    const th = thickenSheetBrep({ id: `dome_th_${side}`, brep: rr.brep, thickness: 2, side });
+    assert.equal(checkBrep(th, { strict: true }).valid, true);
+    const vol = brepMassProperties(th, 1).volume;
+    const expectedShellVol = (2 / 3) * Math.PI * ((rx + hi) * (ry + hi) * (h + hi) - (rx + lo) * (ry + lo) * (h + lo));
+    assert.ok(
+      Math.abs(vol - expectedShellVol) / expectedShellVol < 0.03,
+      `side=${side} vol=${vol.toFixed(1)} vs closed-form ~${expectedShellVol.toFixed(1)}`,
+    );
+    if (side === 'normal') {
+      const tMesh = tessellateBrep(th);
+      const p = tMesh.positions, idx = tMesh.indices;
+      let foundOuterPole = false;
+      const edgeToN = new Map();
+      let maxDihedralDeg = 0;
+      const keyPt = o => `${p[o].toFixed(4)},${p[o + 1].toFixed(4)},${p[o + 2].toFixed(4)}`;
+      for (let t = 0; t < idx.length; t += 3) {
+        const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+        const isOP = o => Math.hypot(p[o], p[o + 1]) < 0.2 && p[o + 2] > h + 1.5;
+        for (const o of [i0, i1, i2]) {
+          if (isOP(o)) {
+            foundOuterPole = true;
+            assert.ok(Math.hypot(p[o], p[o + 1]) < 1e-4, `outer pole drifted off axis: (${p[o]}, ${p[o + 1]})`);
+            assert.ok(Math.abs(p[o + 2] - (h + 2)) < 1e-3, `outer pole z=${p[o + 2]} != ${h + 2}`);
+          }
+        }
+        if (isOP(i0) || isOP(i1) || isOP(i2)) {
+          const ux = p[i1] - p[i0], uy = p[i1 + 1] - p[i0 + 1], uz = p[i1 + 2] - p[i0 + 2];
+          const vx = p[i2] - p[i0], vy = p[i2 + 1] - p[i0 + 1], vz = p[i2 + 2] - p[i0 + 2];
+          const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const l = Math.hypot(nx, ny, nz);
+          const nn = [nx / l, ny / l, nz / l];
+          assert.ok(nn[2] >= 0.97, `outer dome pole triangle tilted unexpectedly: nz=${nn[2]}`);
+          const ks = [keyPt(i0), keyPt(i1), keyPt(i2)];
+          for (let e = 0; e < 3; e++) {
+            const a = ks[e], b = ks[(e + 1) % 3];
+            const ek = a < b ? `${a}|${b}` : `${b}|${a}`;
+            const prev = edgeToN.get(ek);
+            if (prev) {
+              const ang = Math.acos(Math.max(-1, Math.min(1, prev[0] * nn[0] + prev[1] * nn[1] + prev[2] * nn[2]))) * 180 / Math.PI;
+              if (ang > maxDihedralDeg) maxDihedralDeg = ang;
+            } else edgeToN.set(ek, nn);
+          }
+        }
+      }
+      assert.equal(foundOuterPole, true);
+      assert.ok(maxDihedralDeg < 8, `expected smooth outer pole fan (<8 deg), got ${maxDihedralDeg.toFixed(2)} deg`);
+    }
+  }
+
+  // 2. Tilted off-origin frame: origin=[15, -20, 10], axis=[-0.6, 0, 0.8]
+  const O = [15, -20, 10], D = [-0.6, 0, 0.8], U = [0.8, 0, 0.6];
+  const atFrame = (hr, rr2) => [
+    O[0] + hr * D[0] + rr2 * U[0],
+    O[1] + hr * D[1] + rr2 * U[1],
+    O[2] + hr * D[2] + rr2 * U[2],
+  ];
+  const tiltedRail = createEllipticalRailCurve({ center: O, majorAxis: U, normal: D, radiusMajor: rx, radiusMinor: ry });
+  const tiltedArc = {
+    kind: 'curve',
+    id: 'tilted_dome_arc',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [atFrame(0, rx), atFrame(h, rx), atFrame(h, 0)],
+    weights: [1, w45, 1],
+  };
+  const tiltedRR = railRevolve({ axis: { origin: O, direction: D }, profileCurve: tiltedArc, railCurve: tiltedRail, solid: false });
+  assert.equal(checkBrep(tiltedRR.brep, { strict: true }).valid, true);
+  const tMesh = tessellateBrep(tiltedRR.brep);
+  const polePt = atFrame(h, 0);
+  let tiltedPoleCount = 0;
+  for (let i = 0; i < tMesh.positions.length; i += 3) {
+    if (Math.hypot(tMesh.positions[i] - polePt[0], tMesh.positions[i + 1] - polePt[1], tMesh.positions[i + 2] - polePt[2]) < 1e-5) {
+      tiltedPoleCount++;
+      const dotD = tMesh.normals[i] * D[0] + tMesh.normals[i + 1] * D[1] + tMesh.normals[i + 2] * D[2];
+      assert.ok(dotD >= 1 - 1e-6, `tilted smooth pole normal must align with D (got dot=${dotD})`);
+    }
+  }
+  assert.ok(tiltedPoleCount >= 2);
+});
+
+test('#5465 [10]: exact #5465 repro (60x36 ellipse + R=23.9782 3-pt arc) thickens cleanly with symmetric on-axis pole and exact analytical seam normals', () => {
+  const rail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: 30,
+    radiusMinor: 18,
+  });
+  const R = 23.9782;
+  const d = Math.sqrt(R * R - 450);
+  const cx = 15 - d * Math.SQRT1_2, cz = 15 - d * Math.SQRT1_2;
+  const a0 = Math.atan2(0 - cz, 30 - cx), a1 = Math.atan2(30 - cz, 0 - cx);
+  const dt = (a1 - a0) / 2, wm = Math.cos(dt / 2);
+  const pt = (a, s = 1) => [cx + R * s * Math.cos(a), 0, cz + R * s * Math.sin(a)];
+  const arc5465 = {
+    kind: 'curve',
+    id: 'arc_5465',
+    degree: 2,
+    knots: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+    controlPoints: [[30, 0, 0], pt(a0 + dt / 2, 1 / wm), pt(a0 + dt), pt(a0 + 1.5 * dt, 1 / wm), [0, 0, 30]],
+    weights: [1, wm, 1, wm, 1],
+  };
+
+  const rr = railRevolve({ axis: { origin: [0, 0, 0], direction: [0, 0, 1] }, profileCurve: arc5465, railCurve: rail, solid: false });
+  assert.equal(checkBrep(rr.brep, { strict: true }).valid, true);
+  const area = brepSurfaceArea(rr.brep);
+  assert.ok(Math.abs(area - 5112.8) < 2, `expected #5465 sheet area ~5112.8 mm², got ${area.toFixed(2)}`);
+
+  const th = thickenSheetBrep({ id: 'th_5465', brep: rr.brep, thickness: 2, side: 'normal' });
+  assert.equal(checkBrep(th, { strict: true }).valid, true);
+  const vol = brepMassProperties(th, 1).volume;
+  assert.ok(vol > 10500 && vol < 11500, `expected thickened volume ~10930 mm³, got ${vol.toFixed(1)}`);
+
+  // Outer pole must stay strictly centered on the revolve axis (zero order-dependent lateral skew).
+  const thMesh = tessellateBrep(th);
+  let outerPoleFound = false;
+  for (let i = 0; i < thMesh.positions.length; i += 3) {
+    const r = Math.hypot(thMesh.positions[i], thMesh.positions[i + 1]);
+    const z = thMesh.positions[i + 2];
+    if (r < 0.2 && z > 31.5) {
+      outerPoleFound = true;
+      assert.ok(r < 1e-4, `outer pole must remain strictly on-axis (lateral drift=${r} mm)`);
+    }
+  }
+  assert.equal(outerPoleFound, true);
+});
+
+test('#5465 [11]: partial revolve angleDeg (90°, 180°, 270°, 360°) on closed elliptical rail via API and evaluateCadPart', () => {
+  const w45 = Math.SQRT1_2;
+  const rx = 30, ry = 18, h = 30;
+  const rail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: rx,
+    radiusMinor: ry,
+  });
+  const domeArc = {
+    kind: 'curve',
+    id: 'dome_arc',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[rx, 0, 0], [rx, 0, h], [0, 0, h]],
+    weights: [1, w45, 1],
+  };
+
+  for (const ang of [90, 180, 270, 360]) {
+    const rrSolid = railRevolve({
+      axis: { origin: [0, 0, 0], direction: [0, 0, 1] },
+      profileCurve: domeArc,
+      railCurve: rail,
+      angleDeg: ang,
+      solid: true,
+    });
+    assert.equal(checkBrep(rrSolid.brep, { strict: true }).valid, true);
+    assert.equal(rrSolid.report.closedRail, ang === 360);
+    const expectedVol = (2 / 3) * Math.PI * rx * ry * h * (ang / 360);
+    const actualVol = brepMassProperties(rrSolid.brep, 1).volume;
+    assert.ok(
+      Math.abs(actualVol - expectedVol) / expectedVol < 1e-9,
+      `angleDeg=${ang}: actualVol=${actualVol} vs expectedVol=${expectedVol}`,
+    );
+  }
+
+  // Open 180° half-shell sheet + Thicken 2 mm via evaluateCadPart
+  const snap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'railSk', kind: 'sketch', profile: 'rectangle', min: [-20, -12], max: [20, 12] },
+      {
+        id: 'profSk',
+        kind: 'sketch',
+        plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+        profile: 'loop',
+        closed: false,
+        segments: [
+          { kind: 'line', start: [20, 0], end: [20, 25] },
+          { kind: 'line', start: [20, 25], end: [0, 25] },
+        ],
+      },
+      { id: 'rrHalf', kind: 'rail-revolve', profile: 'profSk', rail: 'railSk', axis: { origin: [0, 0], direction: 'y' }, angle: 180, solid: true },
+    ],
+  });
+  const halfBrep = snap.outputs[0].brep;
+  assert.equal(checkBrep(halfBrep, { strict: true }).valid, true);
+  // Half of 40 x 24 x 25 = 24000 mm³ -> 12000 mm³!
+  const halfVol = brepMassProperties(halfBrep, 1).volume;
+  assert.ok(Math.abs(halfVol - 12000) < 1e-5, `expected 180° half-box volume 12000 mm³, got ${halfVol}`);
+
+  // Invalid angleDeg refusals
+  for (const badAngle of [0, -45, 361, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assertRailRefusal(
+      () => railRevolve({ axis: { origin: [0, 0, 0], direction: [0, 0, 1] }, profileCurve: domeArc, railCurve: rail, angleDeg: badAngle }),
+      'RAIL_REVOLVE_INVALID_INPUT',
+    );
+  }
+  // angleDeg exceeding open rail sweep must refuse
+  const openRail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: rx,
+    radiusMinor: ry,
+    sweepAngle: Math.PI / 2,
+  });
+  assertRailRefusal(
+    () => railRevolve({ axis: { origin: [0, 0, 0], direction: [0, 0, 1] }, profileCurve: domeArc, railCurve: openRail, angleDeg: 120, solid: false }),
+    'RAIL_REVOLVE_INVALID_INPUT',
   );
 });
