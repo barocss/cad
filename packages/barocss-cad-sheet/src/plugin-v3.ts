@@ -146,7 +146,7 @@ export const cadSheetPluginV3: Readonly<CadPluginV3> = defineCadPluginV3({
   apiVersion: 3,
   id: 'com.barocss.cad-sheet',
   name: 'BaroCSS Sheet Metal & Joinery',
-  version: '0.5.100',
+  version: '0.5.101',
   channel: 'stable',
   description: 'Sheet metal forming, flanges, hems, corner reliefs, flat-pattern unfolding, nesting, and CNC joinery.',
   permissions: ['brep:read', 'brep:write', 'catalog:read'],
