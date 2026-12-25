@@ -107,11 +107,24 @@ export function toolingPlan(bodies: readonly BodyResult[], pull: readonly number
   }
   const at = (h: number) => r6(s * h);
   // A shut-off is a closed loop strictly enclosed inside a larger closed parting loop in projection across the pull
-  // (whether coplanar with the outer loop or on a ceiling/floor wall such as a top through-hole in a shelled housing).
+  // AND enclosing an actual through-hole opening (clear of the part along the pull line — never a solid boss!).
+  let bvh: ReturnType<typeof triangleBvh> | null = null;
+  const isThroughOpening = (l: PartingReport['loops'][number]): boolean => {
+    const witness = loopInteriorWitness(l.points, k, at(levelOf.get(l)!));
+    if (!witness) return false;
+    if (!bvh) bvh = triangleBvh(bodies[0].mesh.positions, bodies[0].mesh.indices);
+    const origin: Vec3 = [witness[0], witness[1], witness[2]];
+    const bnd = bodies[0].mesh.bounds;
+    origin[k] = s > 0 ? bnd.min[k] - 1 : bnd.max[k] + 1;
+    return rayHit(bvh, origin, pull) === Infinity;
+  };
   const isShutOffLoop = (l: PartingReport['loops'][number]): boolean =>
-    l.closed && mainLoops.some(o => o !== l && o.closed && loopArea(l.points, k) < loopArea(o.points, k) - tol && inside(l.points[0], o.points, k));
+    l.closed
+    && mainLoops.some(o => o !== l && o.closed && loopArea(l.points, k) < loopArea(o.points, k) - tol && inside(l.points[0], o.points, k))
+    && isThroughOpening(l);
   const shutOffLoops = mainLoops.filter(isShutOffLoop);
-  const outerLoops = mainLoops.filter(l => !isShutOffLoop(l));
+  const shutOffSet = new Set(shutOffLoops);
+  const outerLoops = mainLoops.filter(l => !shutOffSet.has(l));
   const heightSourceLoops = outerLoops.length ? outerLoops : mainLoops;
   const heights: number[] = [];
   for (const h of heightSourceLoops.map(l => levelOf.get(l)!).sort((a, b) => a - b)) if (!heights.length || h - heights[heights.length - 1] > tol) heights.push(h);
@@ -168,6 +181,39 @@ function isSideCoreLoop(points: readonly Vec3[], body: BodyResult, sideCoreMask:
     if (!on) return false;
   }
   return true;
+}
+
+/**
+ * Guaranteed interior witness point of a closed loop in projection across axis k (Pillar 2 safe:
+ * uses area centroid when inside, else scans horizontal chord midpoints for non-convex/L/U loops).
+ */
+function loopInteriorWitness(points: readonly Vec3[], k: number, at: number): Vec3 | null {
+  if (points.length < 3) return null;
+  const c = loopCentroid(points, k, at);
+  if (inside(c, points, k)) return c;
+  const a = (k + 1) % 3, b = (k + 2) % 3;
+  const bs = [...new Set(points.map(p => p[b]))].sort((x, y) => x - y);
+  for (let bi = 0; bi + 1 < bs.length; bi++) {
+    if (bs[bi + 1] - bs[bi] <= 1e-9) continue;
+    const scanB = 0.5 * (bs[bi] + bs[bi + 1]);
+    const xs: number[] = [];
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const pi = points[i], pj = points[j];
+      if ((pi[b] > scanB) !== (pj[b] > scanB)) {
+        xs.push(pi[a] + (pj[a] - pi[a]) * (scanB - pi[b]) / (pj[b] - pi[b]));
+      }
+    }
+    xs.sort((x, y) => x - y);
+    for (let xi = 0; xi + 1 < xs.length; xi += 2) {
+      if (xs[xi + 1] - xs[xi] <= 1e-9) continue;
+      const pt: Vec3 = [0, 0, 0];
+      pt[k] = at;
+      pt[a] = 0.5 * (xs[xi] + xs[xi + 1]);
+      pt[b] = scanB;
+      if (inside(pt, points, k)) return pt;
+    }
+  }
+  return null;
 }
 
 /**

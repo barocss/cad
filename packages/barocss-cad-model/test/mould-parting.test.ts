@@ -101,11 +101,24 @@ test('#5473 toolingPlan excludes side-core undercut loops from main parting plan
   const toolingRule = rep.rules.find(r => r.id === 'tooling')!;
   assert.equal(toolingRule.status, 'pass', `expected tooling rule pass, got ${JSON.stringify(toolingRule)}`);
 
-  // Negative control: a cross cylinder (no side-core undercut, genuinely non-flat parting loop) still reports MOULD_STEPPED or MOULD_STRADDLE
+  // Negative control 1: a cross cylinder (no side-core undercut, genuinely non-flat parting loop) still reports MOULD_STEPPED
   const cylDoc = crossCylinder();
   const cylBodies = bodiesOf(cylDoc);
   const cylParting = partingLine(cylDoc, cylBodies, [0, 0, 1], { 'n1.side0': '+' });
   const cylTp = toolingPlan(cylBodies, [0, 0, 1], cylParting, []);
   assert.equal(cylTp.ok, false, 'non-side-core stepped parting loop must still be refused');
   assert.equal(cylTp.code, 'MOULD_STEPPED');
+
+  // Negative control 2 (Critic counterexample): a +3° drafted 60x40x10 box with a solid vertical cylinder boss (R=12, H=10)
+  // has 0 holes and 0 undercuts; the boss loops are NOT through-hole shut-offs and MUST still be refused with MOULD_STEPPED.
+  let bossDoc = extrude({ kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] }, 10, 3);
+  bossDoc = withNode(bossDoc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12, plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] } });
+  bossDoc = withNode(bossDoc, { kind: 'extrude', sketch: 2, height: 10 });
+  bossDoc = withNode(bossDoc, { kind: 'union', left: { node: 1, side: 'solid' }, right: { node: 3, side: 'solid' } });
+  const bossBodies = bodiesOf(bossDoc);
+  const bossParting = partingLine(bossDoc, bossBodies, [0, 0, 1]);
+  const bossUc = undercuts(bossBodies, [0, 0, 1]);
+  const bossTp = toolingPlan(bossBodies, [0, 0, 1], bossParting, bossUc.regions);
+  assert.equal(bossTp.ok, false, 'solid vertical boss must NOT be misclassified as a shut-off opening');
+  assert.equal(bossTp.code, 'MOULD_STEPPED');
 });
