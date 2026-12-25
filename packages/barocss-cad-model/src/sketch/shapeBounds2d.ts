@@ -5,6 +5,12 @@ import { wellFormedBezierSegment } from './bezier';
 import { evaluateEquationCurveShape } from './equationCurve';
 import { textShapePreviewOutlines } from './explodeText';
 import { arcOf, type P2 } from './profile';
+import {
+  classifyRotationAngle,
+  transformHvForRotation,
+  transformRulesForMirror,
+  transformRulesForRotation,
+} from './internal/transformConstraints';
 import type { SketchBezierSegment, SketchShape } from './types';
 
 export type SketchPolygon = Extract<SketchShape, { kind: 'polygon' }>;
@@ -698,16 +704,16 @@ export function scaleShapeFromBox(
 /** Rotate any `SketchShape` analytically by `angleDeg` around `center`. */
 export function rotateShapeAround(shape: SketchShape, center: P2, angleDeg: number): SketchShape {
   if (!isFinitePt(center) || !Number.isFinite(angleDeg) || Math.abs(angleDeg) < 1e-9) return shape;
+  const rotKind = classifyRotationAngle(angleDeg);
   const rad = (angleDeg * Math.PI) / 180;
-  const cosA = Math.cos(rad);
-  const sinA = Math.sin(rad);
+  const cosA = rotKind === 'identity' ? 1 : rotKind === 'half' ? -1 : rotKind === 'ccw90' || rotKind === 'cw90' ? 0 : Math.cos(rad);
+  const sinA = rotKind === 'ccw90' ? 1 : rotKind === 'cw90' ? -1 : rotKind === 'identity' || rotKind === 'half' ? 0 : Math.sin(rad);
   const rot = (p: readonly [number, number]): [number, number] => {
     const dx = p[0] - center[0];
     const dy = p[1] - center[1];
     return [cleanZero(center[0] + dx * cosA - dy * sinA), cleanZero(center[1] + dx * sinA + dy * cosA)];
   };
-  const mod90 = ((angleDeg % 90) + 90) % 90;
-  const isRightAngle = mod90 < 1e-6 || 90 - mod90 < 1e-6;
+  const isRightAngle = rotKind !== 'oblique';
 
   switch (shape.kind) {
     case 'circle':
@@ -745,18 +751,22 @@ export function rotateShapeAround(shape: SketchShape, center: P2, angleDeg: numb
     }
     case 'slot':
       return { ...shape, a: rot(shape.a), b: rot(shape.b) };
-    case 'polygon':
+    case 'polygon': {
+      const nextHv = transformHvForRotation(shape.hv, angleDeg);
+      const nextRules = transformRulesForRotation(shape.rules, angleDeg, rot);
       return {
         ...shape,
         points: shape.points.map(rot),
         ...(shape.beziers ? { beziers: mapBezierSegments(shape.beziers, rot) } : {}),
-        ...(isRightAngle ? {} : { hv: undefined }),
+        ...(shape.hv !== undefined ? { hv: nextHv } : {}),
+        ...(shape.rules !== undefined ? { rules: nextRules } : {}),
         ...(shape.circles ? { circles: shape.circles.map(c => ({ ...c, c: rot(c.c) })) } : {}),
         ...(shape.spline ? { spline: { ...shape.spline, fit: shape.spline.fit.map(rot) } } : {}),
         ...(shape.ellipse
-          ? { ellipse: { ...shape.ellipse, center: rot(shape.ellipse.center), angle: shape.ellipse.angle + angleDeg } }
+          ? { ellipse: { ...shape.ellipse, center: rot(shape.ellipse.center), angle: cleanZero(shape.ellipse.angle + angleDeg) } }
           : {}),
       };
+    }
     case 'bezier':
       return { ...shape, poles: shape.poles.map(rot) };
     case 'text':
@@ -802,18 +812,29 @@ export function flipShapeAcrossAxis(
     }
     case 'slot':
       return { ...shape, a: flipPt(shape.a), b: flipPt(shape.b) };
-    case 'polygon':
+    case 'polygon': {
+      const mirrorDir: readonly [number, number] = axis === 'horizontal' ? [0, 1] : [1, 0];
+      const nextRules = transformRulesForMirror(shape.rules, 'hv', mirrorDir, flipPt);
       return {
         ...shape,
         points: shape.points.map(flipPt),
         ...(shape.bulges ? { bulges: shape.bulges.map(b => cleanZero(-b)) } : {}),
         ...(shape.beziers ? { beziers: mapBezierSegments(shape.beziers, flipPt) } : {}),
+        ...(shape.hv ? { hv: { h: [...shape.hv.h], v: [...shape.hv.v] } } : {}),
+        ...(shape.rules !== undefined ? { rules: nextRules } : {}),
         ...(shape.circles ? { circles: shape.circles.map(c => ({ ...c, c: flipPt(c.c) })) } : {}),
         ...(shape.spline ? { spline: { ...shape.spline, fit: shape.spline.fit.map(flipPt) } } : {}),
         ...(shape.ellipse
-          ? { ellipse: { ...shape.ellipse, center: flipPt(shape.ellipse.center), angle: cleanZero(-shape.ellipse.angle) } }
+          ? {
+              ellipse: {
+                ...shape.ellipse,
+                center: flipPt(shape.ellipse.center),
+                angle: cleanZero(axis === 'horizontal' ? 180 - shape.ellipse.angle : -shape.ellipse.angle),
+              },
+            }
           : {}),
       };
+    }
     case 'bezier':
       return { ...shape, poles: shape.poles.map(flipPt) };
     case 'text':
