@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.106] - 2026-12-25
+
+### Fixed
+- **SubD Single-Edge Bevel Termination, 100% Crease Chamfer Guard & Exact Linear UV PCurves (#5499, refs #5484, #5475)**: Implemented clean quad+tri open-end termination for SubD single-edge bevel (`0` n-gons, `0` self-intersections), added a shared `isTangentEdge` guard fixing false `TANGENT_FACES` rejections on 100% crease chamfers, and emitted exact linear iso-parameter UV `pcurve`s on all SubD B-Rep coedges for `measureBrepEdgeContinuity`.
+- **Axial Plane-Cylinder `split-line` & Partial-Cylinder Analytic `offset-face` (#5500, refs #5455)**: Added axial plane-cylinder `split-line` (`|dot(n_plane, a_cyl)| <= 1e-6`) via `splitFaceAlongCurvesPartial` alongside exact analytic annular-sector `offset-face` on silhouette and axial-split partial cylindrical sub-faces.
+
 ## [0.5.105] - 2026-12-25
 
 ### Fixed
