@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BarocssError,
   booleanAnalytic,
   brepMassProperties,
   buildSketch3DArcCurve,
@@ -282,4 +283,173 @@ test('skinned circular sweep matches closed-form frustum/torus volumes, outward 
   assert.equal(sheet.brep.faces.length, 4);
   assert.equal(sheet.brep.bodies[0].kind, 'sheet');
   assert.equal(sheet.brep.shells[0].closed, false);
+});
+
+test('buildTwistLawSweepSolid refuses zero-length spines and non-finite/missing twistLaw angles with BarocssError (#5485)', () => {
+  const validSpine = lineCurve('valid_spine', [0, 0, 0], [0, 0, 20]);
+  const validProfile = { kind: 'rectangle', widthMM: 6, heightMM: 4 };
+  const assertInvalidInput = (fn, label) => {
+    assert.throws(
+      fn,
+      (err) => err instanceof BarocssError && err.code === 'INVALID_INPUT' && !(err instanceof TypeError),
+      `Expected BarocssError(INVALID_INPUT) for ${label}`,
+    );
+  };
+
+  // 1. Zero-length & sub-tolerance degenerate spines must refuse as degenerate arc length, never as closed loop
+  const zeroSpine = lineCurve('zero_spine', [5, 5, 5], [5, 5, 5]);
+  assert.throws(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: zeroSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+      }),
+    (err) =>
+      err instanceof BarocssError &&
+      err.code === 'INVALID_INPUT' &&
+      /arc length/i.test(err.message),
+  );
+
+  const microSpine = lineCurve('micro_spine', [0, 0, 0], [0, 0, 1e-8]);
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: microSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+      }),
+    'sub-tolerance 1e-8 mm spine',
+  );
+
+  const nanSpine = lineCurve('nan_spine', [0, 0, 0], [0, NaN, 10]);
+  assert.throws(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: nanSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+      }),
+    (err) => err instanceof BarocssError && !(err instanceof TypeError),
+  );
+
+  // 2. Non-finite & missing twistLaw angles across all twistLaw kinds
+  const badNumbers = [NaN, Infinity, -Infinity, undefined];
+  for (const bad of badNumbers) {
+    assertInvalidInput(
+      () =>
+        buildTwistLawSweepSolid({
+          spineCurve: validSpine,
+          profile: validProfile,
+          twistLaw: { kind: 'constant', angleDeg: bad },
+        }),
+      `constant.angleDeg=${String(bad)}`,
+    );
+    assertInvalidInput(
+      () =>
+        buildTwistLawSweepSolid({
+          spineCurve: validSpine,
+          profile: validProfile,
+          twistLaw: { kind: 'linear', startAngleDeg: bad, endAngleDeg: 90 },
+        }),
+      `linear.startAngleDeg=${String(bad)}`,
+    );
+    assertInvalidInput(
+      () =>
+        buildTwistLawSweepSolid({
+          spineCurve: validSpine,
+          profile: validProfile,
+          twistLaw: { kind: 'linear', startAngleDeg: 0, endAngleDeg: bad },
+        }),
+      `linear.endAngleDeg=${String(bad)}`,
+    );
+    assertInvalidInput(
+      () =>
+        buildTwistLawSweepSolid({
+          spineCurve: validSpine,
+          profile: validProfile,
+          twistLaw: { kind: 'cubic-ease', startAngleDeg: bad, endAngleDeg: 90 },
+        }),
+      `cubic-ease.startAngleDeg=${String(bad)}`,
+    );
+    assertInvalidInput(
+      () =>
+        buildTwistLawSweepSolid({
+          spineCurve: validSpine,
+          profile: validProfile,
+          twistLaw: { kind: 'cubic-ease', startAngleDeg: 0, endAngleDeg: bad },
+        }),
+      `cubic-ease.endAngleDeg=${String(bad)}`,
+    );
+  }
+
+  // 3. Expression evaluating to non-finite value, non-finite parameter, and unknown twistLaw kind
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'expression', expr: '1 / (s - s)' },
+      }),
+    'expression division by zero',
+  );
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'expression', expr: 'k * s', parameters: { k: NaN } },
+      }),
+    'expression NaN parameter',
+  );
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'unknown-law' },
+      }),
+    'unsupported twistLaw kind',
+  );
+
+  // 4. Non-finite scale, stationCount, and rectangle dimensions
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+        startScale: NaN,
+      }),
+    'NaN startScale',
+  );
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+        endScale: Infinity,
+      }),
+    'Infinity endScale',
+  );
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: validProfile,
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+        stationCount: NaN,
+      }),
+    'NaN stationCount',
+  );
+  assertInvalidInput(
+    () =>
+      buildTwistLawSweepSolid({
+        spineCurve: validSpine,
+        profile: { kind: 'rectangle', widthMM: NaN, heightMM: 4 },
+        twistLaw: { kind: 'constant', angleDeg: 0 },
+      }),
+    'NaN rectangle widthMM',
+  );
 });

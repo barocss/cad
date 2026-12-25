@@ -103,3 +103,136 @@ test('cubic guide: original JSON survives save/read and a refused reevaluation p
   assert.deepEqual(outputOf(snapshot, 'L').brep, oldBrep); massOracle(massPropertiesOf(outputOf(snapshot, 'L'), 1), 1);
   // No smooth, multiple rails, unrestricted normal displacement or general surface accuracy claim.
 });
+
+test('cubic guide: IEEE-754 non-dyadic cap fractions h/3 and 2h/3 pass strict checkBrep while off-plane controls still refuse (#5469)', () => {
+  // 1. h = 20 with exact 20/3 and 40/3 on tapered circle (curved-loft)
+  const h20Circle = loftSolid({
+    id: 'L20',
+    name: 'L20',
+    sections: [
+      { frame: flat(0), profile: circle(2) },
+      { frame: flat(20), profile: circle(5) },
+    ],
+    guide: {
+      kind: 'cubic-bezier',
+      controlPoints: [[2, 0, 0], [6, 1, 20 / 3], [3, -1, 40 / 3], [5, 0, 20]],
+    },
+  });
+  const chk20 = checkBrep(h20Circle.brep, { strict: true });
+  assert.equal(chk20.valid, true, JSON.stringify(chk20.issues));
+  const expectedVol20 = (Math.PI * 20 / 3) * (4 + 10 + 25);
+  assert.ok(Math.abs(h20Circle.mass(1).volume - expectedVol20) <= 1e-6);
+
+  // 2. h = 10 with exact 10/3 and 20/3 on tapered circle (curved-loft)
+  const h10Circle = loftSolid({
+    id: 'L10',
+    name: 'L10',
+    sections: [
+      { frame: flat(0), profile: circle(1.5) },
+      { frame: flat(10), profile: circle(3.5) },
+    ],
+    guide: {
+      kind: 'cubic-bezier',
+      controlPoints: [[1.5, 0, 0], [4, 0.5, 10 / 3], [2.5, -0.5, 20 / 3], [3.5, 0, 10]],
+    },
+  });
+  const chk10 = checkBrep(h10Circle.brep, { strict: true });
+  assert.equal(chk10.valid, true, JSON.stringify(chk10.issues));
+  const expectedVol10 = (Math.PI * 10 / 3) * (2.25 + 5.25 + 12.25);
+  assert.ok(Math.abs(h10Circle.mass(1).volume - expectedVol10) <= 1e-6);
+
+  // 3. h = 20 with exact 20/3 and 40/3 on mixed line+arc profile (framed-mixed-loft)
+  const p = stadium();
+  const h20Mixed = loftSolid({
+    id: 'LM20',
+    name: 'LM20',
+    sections: [
+      { frame: flat(0), profile: p },
+      { frame: flat(20), profile: p },
+    ],
+    guide: {
+      kind: 'cubic-bezier',
+      controlPoints: [[-2, -1, 0], [0, -1, 20 / 3], [-3, -1, 40 / 3], [-2, -1, 20]],
+    },
+  });
+  const chkM20 = checkBrep(h20Mixed.brep, { strict: true });
+  assert.equal(chkM20.valid, true, JSON.stringify(chkM20.issues));
+  assert.ok(Math.abs(h20Mixed.mass(1).volume - 20 * (8 + Math.PI)) <= 1e-6);
+
+  // 4. Tilted off-origin frame (normal = [-0.8, 0, 0.6], height = 20) with h/3 and 2h/3
+  const xAxis = [0.6, 0, 0.8];
+  const yAxis = [0, 1, 0];
+  const nAxis = [-0.8, 0, 0.6];
+  const o0 = [5, -3, 2];
+  const o1 = [o0[0] + 20 * nAxis[0], o0[1] + 20 * nAxis[1], o0[2] + 20 * nAxis[2]];
+  const ptOn = (origin, u, v) => [
+    origin[0] + u * xAxis[0] + v * yAxis[0],
+    origin[1] + u * xAxis[1] + v * yAxis[1],
+    origin[2] + u * xAxis[2] + v * yAxis[2],
+  ];
+  const s0 = ptOn(o0, 2, 0);
+  const s1 = ptOn(o1, 4, 0);
+  const c1 = [
+    s0[0] + (s1[0] - s0[0]) * (1 / 3) + 1.5 * xAxis[0],
+    s0[1] + (s1[1] - s0[1]) * (1 / 3) + 1.5 * xAxis[1],
+    s0[2] + (s1[2] - s0[2]) * (1 / 3) + 1.5 * xAxis[2],
+  ];
+  const c2 = [
+    s0[0] + (s1[0] - s0[0]) * (2 / 3) - 1.0 * yAxis[0],
+    s0[1] + (s1[1] - s0[1]) * (2 / 3) - 1.0 * yAxis[1],
+    s0[2] + (s1[2] - s0[2]) * (2 / 3) - 1.0 * yAxis[2],
+  ];
+  const tilted = loftSolid({
+    id: 'LT20',
+    name: 'LT20',
+    sections: [
+      { frame: { origin: o0, xAxis, yAxis }, profile: circle(2) },
+      { frame: { origin: o1, xAxis, yAxis }, profile: circle(4) },
+    ],
+    guide: { kind: 'cubic-bezier', controlPoints: [s0, c1, c2, s1] },
+  });
+  const chkTilted = checkBrep(tilted.brep, { strict: true });
+  assert.equal(chkTilted.valid, true, JSON.stringify(chkTilted.issues));
+  const expectedVolTilted = (Math.PI * 20 / 3) * (4 + 8 + 16);
+  assert.ok(Math.abs(tilted.mass(1).volume - expectedVolTilted) <= 1e-6);
+
+  // 5. Genuinely off-plane control point (+0.1 mm) must still be refused
+  assert.throws(
+    () =>
+      loftSolid({
+        id: 'L20_bad1',
+        name: 'L20_bad1',
+        sections: [
+          { frame: flat(0), profile: circle(2) },
+          { frame: flat(20), profile: circle(5) },
+        ],
+        guide: {
+          kind: 'cubic-bezier',
+          controlPoints: [[2, 0, 0], [6, 0, 20 / 3 + 0.1], [3, 0, 40 / 3], [5, 0, 20]],
+        },
+      }),
+    (e) =>
+      e instanceof BrepError &&
+      e.code === 'INPUT' &&
+      e.message === 'B-rep: loft: cubic guide control 1 must lie exactly on the cap fraction 1/3 plane',
+  );
+  assert.throws(
+    () =>
+      loftSolid({
+        id: 'L20_bad2',
+        name: 'L20_bad2',
+        sections: [
+          { frame: flat(0), profile: circle(2) },
+          { frame: flat(20), profile: circle(5) },
+        ],
+        guide: {
+          kind: 'cubic-bezier',
+          controlPoints: [[2, 0, 0], [6, 0, 20 / 3], [3, 0, 40 / 3 - 0.1], [5, 0, 20]],
+        },
+      }),
+    (e) =>
+      e instanceof BrepError &&
+      e.code === 'INPUT' &&
+      e.message === 'B-rep: loft: cubic guide control 2 must lie exactly on the cap fraction 2/3 plane',
+  );
+});

@@ -1,13 +1,13 @@
 // CG1.1d: admit a positive homothety of one simple line/arc loop, then reuse the legacy
 // exact ruled loft in a rigid common frame. There is no second loft or mass solver here.
-import { BrepError, brepInput } from '../brep/brep-core.js';
+import { brepInput } from '../brep/brep-core.js';
 import { buildProfileLoop, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftGuide, type LoftGuideFactory, type LoftLegacyBuilder } from './loft-guide.js';
 import { admitLoftCommonFrame, loftFrameOffset, loftFramePoint, loftFrameVector, placeLoftInFrame, type LoftFrameBasis } from './loft-common-frame.js';
 import type { LoftInput } from './loft.js';
 import type { Point, XY } from '../types.js';
 
-import { add2 } from '../core/vec3.js';
+import { add2, dist } from '../core/vec3.js';
 
 const fail = (detail: string): never => { brepInput(`loft: framed mixed curves ${detail}`); };
 
@@ -73,13 +73,15 @@ export function framedMixedLoftSolid(input: LoftInput, frames: readonly LoftFram
         if (i === poles.length - 1) return hi;
         const local = localVector(target.map((x, c) => x - a.origin[c]) as Point);
         const z = guide.degree === 2 ? (lo[2] + hi[2]) / 2 : lo[2] + (hi[2] - lo[2]) * (i / guide.degree);
-        if (!worldPoint(local).every((x, c) => x === target[c]) || local[2] !== z) return fail('need an exact transverse guide transform');
-        return local;
+        const tol = 1e-9 * Math.max(1, height, Math.hypot(target[0], target[1], target[2]));
+        if (dist(worldPoint(local), target) > tol || Math.abs(local[2] - z) > tol) return fail('need an exact transverse guide transform');
+        return local[2] === z ? local : [local[0], local[1], z];
       }),
       offset: (t: number): Point => {
         const d = localVector(guide.offset(t));
-        if (d[2] !== 0) return fail('need an exact transverse guide displacement');
-        return d;
+        const tol = 1e-9 * Math.max(1, height);
+        if (Math.abs(d[2]) > tol) return fail('need an exact transverse guide displacement');
+        return d[2] === 0 ? d : [d[0], d[1], 0];
       },
     };
   };
