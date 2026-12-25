@@ -1,37 +1,18 @@
 // Shared types, guards, and kernel diagnostics for B-rep edge fillets and chamfers.
 import { BrepError, type Brep, orientSense } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
-import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
-import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
-import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
-import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
-import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
-import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../brep/prismatic-solid.js';
-import { revolveProfile } from '../brep/revolve.js';
-import { transformBrep } from '../brep/brep-transform.js';
-import { circleOf, planar } from '../brep/brep-tessellate.js';
+import { faceGeometry } from '../brep/analytic-boolean.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
-import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { cross, dot, len, scale, sub, unit, dist, neg } from '../core/vec3.js';
-import { linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface, XY } from '../types.js';
-import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
-
+import type { CliffSectionResult } from './cliff-fillet.js';
+import { refuseFillet } from './fillet-section.js';
+import { invertOn, normalOn, sheetOf, type FilletReport, type RadiusAt, type SectionShape } from './rolling-ball.js';
+import { cross, dot, len, scale, sub, unit, dist } from '../core/vec3.js';
+import type { Point, Surface } from '../types.js';
 import {
-  chamferLegs, concaveSupportTurnAwayIndex, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
-  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
+  geoOf, normalOf,
+  type ChamferProfile, type Geo, type Use,
 } from './edge-finish-reach.js';
-import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 import { indexById, indexFieldById, isFiniteNum } from '../core/kernel-ssot-utils.js';
-
-
 import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type FilletContinuity = 'tangent' | 'g1' | 'curvature' | 'g2';
@@ -184,7 +165,7 @@ export function vertexBlendDiagnostic(edgeName: string | undefined): KernelDiagn
  * Fillets (radius) or chamfers (distance) the named edges of `body` and the edges continuing them
  * tangentially. Tool faces are named `${id}.face` (the fillet or chamfer surface).
  */
-export interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** Fillet cross-section continuity (#3865): `'tangent'`/`'g1'` or `'curvature'`/`'g2'`. */ readonly continuity?: FilletContinuity; /** Internal strict G2 planar-planar gate (no silent G1 fallback). */ readonly strictG2Planar?: boolean; /** 3+ edge corner treatment (#3865): `'ball'` or `'g2'` smooth setback patch. */ readonly corner?: FilletCornerMode; /** Uniform setback distance in mm along incident edges at 3+ edge corners (default `1.5 * radius` when `corner: 'g2'`). */ readonly setback?: number; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii (1:1 array matching `names`, or keyed record by edge name/id). */ readonly edgeRadii?: readonly number[] | Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean; /** Smooth face-consumption overflow past narrow adjacent planar strips or prior bevels (`'auto'` enables, `'none'` default). */ readonly overflow?: 'auto' | 'none'; /** Hard wall-clock budget (ms) for `finishBrepEdges` (default `DEFAULT_FINISH_BUDGET_MS`; `Infinity` disables). */ readonly budgetMs?: number }
+export interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** Fillet cross-section continuity (#3865): `'tangent'`/`'g1'` or `'curvature'`/`'g2'`. */ readonly continuity?: FilletContinuity; /** Internal strict G2 planar-planar gate (no silent G1 fallback). */ readonly strictG2Planar?: boolean; /** 3+ edge corner treatment (#3865): `'ball'` or `'g2'` smooth setback patch. */ readonly corner?: FilletCornerMode; /** Corner blend solution for 6-valent alternating orthogonal corners: `'hollow'` (concave-dominant, default) or `'raised'` (convex-dominant). */ readonly cornerSolution?: 'hollow' | 'raised'; /** Uniform setback distance in mm along incident edges at 3+ edge corners (default `1.5 * radius` when `corner: 'g2'`). */ readonly setback?: number; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii (1:1 array matching `names`, or keyed record by edge name/id). */ readonly edgeRadii?: readonly number[] | Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean; /** Smooth face-consumption overflow past narrow adjacent planar strips or prior bevels (`'auto'` enables, `'none'` default). */ readonly overflow?: 'auto' | 'none'; /** Hard wall-clock budget (ms) for `finishBrepEdges` (default `DEFAULT_FINISH_BUDGET_MS`; `Infinity` disables). */ readonly budgetMs?: number }
 export type Edge = Brep['edges'][number];
 export interface StraightCliffPlan {
   readonly result: CliffSectionResult;

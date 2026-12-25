@@ -1,39 +1,19 @@
 // Multi-wave mixed-convexity vertex DAG blending, local setback stars, and descending unequal-radius phases.
 import { BrepError, type Brep, brepGeometry, isForward } from '../brep/brep-core.js';
-import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
-import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
-import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
-import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
-import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
-import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../brep/prismatic-solid.js';
-import { revolveProfile } from '../brep/revolve.js';
-import { transformBrep } from '../brep/brep-transform.js';
-import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
-import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
-import { cross, unit, dist, neg, unitCross } from '../core/vec3.js';
-import { linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface, XY } from '../types.js';
-import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
-
+import { refuseFillet } from './fillet-section.js';
+import { cross, dist, neg, unitCross } from '../core/vec3.js';
+import type { Point } from '../types.js';
 import {
-  chamferLegs, concaveSupportTurnAwayIndex, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
-  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
+  convexAt, normalOf, onCurve, Overflow,
+  type EdgeFinishKind, type Geo, type Use,
 } from './edge-finish-reach.js';
-import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
-
+import { tryBuildLocalSetbackSolid } from './setback-corner.js';
+import { tryBuildAlternatingCornerSolid } from './alternating-vertex-corner.js';
 import { refuse, validateEdgeNames, validateRadiiSchedule, contactLeavesFaceDiagnostic, vertexBlendDiagnostic, sheetNormal, type Edge, type Ends, type FinishOptions } from './edge-finish-diagnostics.js';
-
 import { isFiniteNum, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
-
 import { makeDiagnostic } from '../core/barocss-error.js';
 
 export type FinishBrepEdgesRunner = (
@@ -68,13 +48,26 @@ export function tryPhasedMixedOrSetbackFillet(params: {
   // multi-corner precedence chains, and constant-radius circular 4+ edge mixed corners) are blended in topological
   // waves so earlier passes create smooth tangent faces that later waves roll across cleanly.
   if (kind === 'fillet' && !options.phased) {
+    const isPlainCircular = !options.radii && !perEdgeRadii && (!options.shape || options.shape.kind === 'circular');
+    const hasCustomSetback = options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length > 0;
+    const hasExplicitSetback = hasCustomSetback || options.corner === 'g2' || options.setback !== undefined;
+    if (isPlainCircular && !hasExplicitSetback) {
+      const alternating = tryBuildAlternatingCornerSolid(
+        body,
+        chain,
+        size,
+        id,
+        { usesOf, atVertex, ends, facesOf, geom, convexAt: sides => convexAt([...sides]) },
+        options.cornerSolution ?? 'hollow',
+        options.reports,
+      );
+      if (alternating) return alternating;
+    }
     const convexOf = new Map<string, boolean>(), convex = (e: Brep['edges'][number]) => {
       let c = convexOf.get(e.id);
       if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unitCross(n, isForward(u) ? E0.out : neg(E0.out)) }; })); convexOf.set(e.id, c); }
       return c;
     };
-    const isPlainCircular = !options.radii && !perEdgeRadii && (!options.shape || options.shape.kind === 'circular');
-    const hasCustomSetback = options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length > 0;
     const afterOf = new Map<string, Set<string>>();
     const inDag = new Set<string>();
     const addOrder = (a: string, b: string) => {
@@ -183,14 +176,43 @@ export function tryPhasedMixedOrSetbackFillet(params: {
         }
         for (const eid of remaining) allWaves[allWaves.length - 1].push(eid);
         const phasedOptions = { ...options, phased: true };
+        const waveMatchTol = Math.max(1e-4, 1e-5 * scaleMM);
+        const isSurvivingWaveEdge = (cand: Brep['edges'][number], orig: Brep['edges'][number]): boolean => {
+          const [u0, u1] = curveDomain(cand.curve);
+          if (!(u1 > u0)) return false;
+          const samples = [0.1, 0.3, 0.5, 0.7, 0.9].map(s => evaluateCurve(cand.curve, u0 + s * (u1 - u0)));
+          const span = Math.max(
+            dist(samples[4], samples[0]),
+            dist(samples[2], samples[0]),
+            dist(samples[4], samples[2]),
+          );
+          if (!(span > 1e-9 * scaleMM)) return false;
+          return samples.every(pt => onCurve(orig.curve, pt, waveMatchTol));
+        };
         let cur = body;
         for (let wi = 0; wi < allWaves.length; wi++) {
           const waveIds = allWaves[wi];
           const waveNames = wi === 0
             ? waveIds.map(x => { const e = body.edges.find(q => q.id === x)!; return e.name ?? e.id; })
             : (() => {
-              const wantedPairs = new Set(waveIds.map(x => { const e = body.edges.find(q => q.id === x)!; return pairOfNames(e.name ?? e.id); }));
-              return cur.edges.filter(e => wantedPairs.has(pairOfNames(e.name ?? e.id))).map(e => e.name ?? e.id);
+              const matched: string[] = [];
+              const seen = new Set<string>();
+              for (const x of waveIds) {
+                const orig = body.edges.find(q => q.id === x)!;
+                const wantedPair = pairOfNames(orig.name ?? orig.id);
+                const byPair = cur.edges.filter(e => pairOfNames(e.name ?? e.id) === wantedPair);
+                const cands = byPair.length > 0
+                  ? byPair
+                  : cur.edges.filter(e => isSurvivingWaveEdge(e, orig));
+                for (const e of cands) {
+                  const nm = e.name ?? e.id;
+                  if (!seen.has(nm)) {
+                    seen.add(nm);
+                    matched.push(nm);
+                  }
+                }
+              }
+              return matched;
             })();
           if (!waveNames.length) continue;
           cur = runFinishBrepEdges(cur, waveNames, size, kind, id, phasedOptions);
@@ -369,6 +391,12 @@ export function runFinishBrepEdgesWithFallback(
     if (kind !== 'fillet') refuse('PARAMETER', 'corner mode applies only to fillets.');
     if (options.corner !== 'ball' && options.corner !== 'g2') {
       refuse('PARAMETER', `corner must be "ball" or "g2" (got ${String(options.corner)}).`);
+    }
+  }
+  if (options.cornerSolution !== undefined) {
+    if (kind !== 'fillet') refuse('PARAMETER', 'cornerSolution applies only to fillets.');
+    if (options.cornerSolution !== 'hollow' && options.cornerSolution !== 'raised') {
+      refuse('PARAMETER', `cornerSolution must be "hollow" or "raised" (got ${String(options.cornerSolution)}).`);
     }
   }
   if (options.setback !== undefined) {
