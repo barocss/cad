@@ -78,4 +78,95 @@ describe('robot-import (#3717)', () => {
     const exported = exportUrdfRobot(importUrdfRobot(SAMPLE_ARM_URDF));
     assert.ok(exported.includes('<mimic joint="shoulder" multiplier="0.5" offset="0.1"/>'));
   });
+
+  it('#5439: rejects kinematic cycles, missing parent/child links, zero-vector joint axes, and negative mass/inertia', () => {
+    const cyclicUrdf = `<robot name="cyclic_bot">
+      <link name="linkA"/>
+      <link name="linkB"/>
+      <joint name="j1" type="revolute"><parent link="linkA"/><child link="linkB"/><axis xyz="0 0 1"/></joint>
+      <joint name="j2" type="revolute"><parent link="linkB"/><child link="linkA"/><axis xyz="0 0 1"/></joint>
+    </robot>`;
+    assert.throws(() => importUrdfRobot(cyclicUrdf), /kinematic cycle/i);
+    assert.throws(() => verifyUrdfRoundTrip(cyclicUrdf), /kinematic cycle/i);
+
+    const attachedCycleUrdf = `<robot name="attached_cycle">
+      <link name="root"/>
+      <link name="a"/>
+      <link name="b"/>
+      <joint name="j0" type="fixed"><parent link="root"/><child link="a"/></joint>
+      <joint name="j1" type="revolute"><parent link="a"/><child link="b"/><axis xyz="0 0 1"/></joint>
+      <joint name="j2" type="revolute"><parent link="b"/><child link="a"/><axis xyz="0 0 1"/></joint>
+    </robot>`;
+    assert.throws(() => importUrdfRobot(attachedCycleUrdf), /kinematic cycle/i);
+
+    const missingLinkUrdf = `<robot name="dangling">
+      <link name="base_link"/>
+      <joint name="j1" type="fixed"><parent link="base_link"/><child link="ghost_link"/></joint>
+    </robot>`;
+    assert.throws(() => importUrdfRobot(missingLinkUrdf), /missing child link/i);
+
+    for (const jType of ['revolute', 'prismatic', 'continuous']) {
+      const zeroAxisUrdf = `<robot name="zero_axis">
+        <link name="base"/>
+        <link name="tip"/>
+        <joint name="j1" type="${jType}"><parent link="base"/><child link="tip"/><axis xyz="0 0 0"/></joint>
+      </robot>`;
+      assert.throws(() => importUrdfRobot(zeroAxisUrdf), /non-zero vector/i);
+    }
+
+    const negMassUrdf = `<robot name="neg_mass">
+      <link name="base"><inertial><mass value="-5.0"/><inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial></link>
+    </robot>`;
+    assert.throws(() => importUrdfRobot(negMassUrdf), /mass/i);
+
+    const negInertiaUrdf = `<robot name="neg_inertia">
+      <link name="base"><inertial><mass value="1.0"/><inertia ixx="-2" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial></link>
+    </robot>`;
+    assert.throws(() => importUrdfRobot(negInertiaUrdf), /inertia/i);
+  });
+
+  it('#5439: escapes XML special characters in exportUrdfRobot attributes and round-trips cleanly', () => {
+    const model = {
+      format: 'urdf',
+      name: 'arm & "claw" <v1>',
+      meshMode: 'reference',
+      rootLink: 'base & <0>',
+      links: [
+        {
+          name: 'base & <0>',
+          meshes: [
+            {
+              kind: 'visual',
+              filename: 'meshes/a&b "test" <1>.stl',
+              scale: { x: 1, y: 1, z: 1 },
+              origin: { xyz: { x: 0, y: 0, z: 0 }, rpy: { x: 0, y: 0, z: 0 } },
+            },
+          ],
+        },
+        { name: 'tip\'s', meshes: [] },
+      ],
+      joints: [
+        {
+          name: 'j"1"',
+          type: 'revolute',
+          parent: 'base & <0>',
+          child: 'tip\'s',
+          origin: { xyz: { x: 0, y: 0, z: 0 }, rpy: { x: 0, y: 0, z: 0 } },
+          axis: { x: 0, y: 0, z: 1 },
+        },
+      ],
+      notes: [],
+    };
+    const xml = exportUrdfRobot(model);
+    assert.ok(xml.includes('name="arm &amp; &quot;claw&quot; &lt;v1&gt;"'));
+    assert.ok(xml.includes('filename="meshes/a&amp;b &quot;test&quot; &lt;1&gt;.stl"'));
+    assert.ok(!xml.includes('<v1>'));
+
+    const roundTripped = importUrdfRobot(xml);
+    assert.equal(roundTripped.name, model.name);
+    assert.equal(roundTripped.links[0].name, 'base & <0>');
+    assert.equal(roundTripped.links[0].meshes[0].filename, 'meshes/a&b "test" <1>.stl');
+    assert.equal(roundTripped.joints[0].name, 'j"1"');
+    assert.equal(roundTripped.joints[0].child, 'tip\'s');
+  });
 });

@@ -58,6 +58,7 @@ export interface LDrawImportOptions {
   readonly missingPartPolicy?: LDrawMissingPartPolicy;
   readonly defaultPlaceholderSizeMm?: LDrawVec3;
   readonly maxRecursionDepth?: number;
+  readonly maxInstances?: number;
 }
 
 export interface LDrawImportResult {
@@ -276,6 +277,18 @@ export function importLDrawAssembly(
   const missingPartPolicy: LDrawMissingPartPolicy = options?.missingPartPolicy ?? 'placeholder';
   const defaultPlaceholderSizeMm: LDrawVec3 = options?.defaultPlaceholderSizeMm ?? [8, 9.6, 8];
   const maxRecursionDepth = options?.maxRecursionDepth ?? 32;
+  if (!Number.isFinite(maxRecursionDepth) || !Number.isInteger(maxRecursionDepth) || maxRecursionDepth < 0) {
+    throw new LDrawFormatError(
+      `importLDrawAssembly: maxRecursionDepth must be a non-negative integer (got ${String(maxRecursionDepth)}).`,
+    );
+  }
+  const maxInstances = options?.maxInstances ?? 100_000;
+  if (!Number.isFinite(maxInstances) || !Number.isInteger(maxInstances) || maxInstances < 1) {
+    throw new LDrawFormatError(
+      `importLDrawAssembly: maxInstances must be a positive integer (got ${String(maxInstances)}).`,
+    );
+  }
+  const maxVisitedRefs = Math.max(maxInstances * 16, 10_000);
   const warnings: string[] = [];
 
   const { models, rootKey, isMultiPart } = parseModelBlocks(content, fallbackRootName, warnings);
@@ -284,6 +297,7 @@ export function importLDrawAssembly(
   const missingCounts = new Map<string, number>();
 
   let instanceSeq = 0;
+  let visitedRefs = 0;
   let maxStepSeen = 1;
 
   const expandModel = (
@@ -301,6 +315,12 @@ export function importLDrawAssembly(
     }
 
     for (const ref of model.refs) {
+      visitedRefs += 1;
+      if (visitedRefs > maxVisitedRefs) {
+        throw new LDrawFormatError(
+          `LDraw submodel expansion exceeded reference budget (${maxVisitedRefs}) at "${model.name}" (possible MPD DAG blowup).`,
+        );
+      }
       const effectiveColor = ref.colorCode === 16 ? inheritedColor : ref.colorCode;
       const worldTransform = multiplyMat4(parentTransform, ref.transformMm);
       const effectiveStep = depth === 0 ? ref.step : parentStep;
@@ -332,6 +352,11 @@ export function importLDrawAssembly(
         }
       }
 
+      if (instanceSeq >= maxInstances) {
+        throw new LDrawFormatError(
+          `LDraw instance count exceeded maxInstances (${maxInstances}) at "${model.name}".`,
+        );
+      }
       instanceSeq += 1;
       instances.push({
         instanceId: `ldraw-${instanceSeq}`,

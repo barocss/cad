@@ -112,4 +112,28 @@ describe('LDraw (.ldr / .mpd) import and export', () => {
     assert.ok(err.maxMatrixElementError < 1e-4, `maxMatrixElementError=${err.maxMatrixElementError}`);
     assert.equal(reimported.stepCount, 3);
   });
+
+  it('#5439: aborts acyclic MPD diamond DAG exponential blowup (2^31) safely via maxInstances budget', () => {
+    const lines = [];
+    for (let i = 0; i < 31; i += 1) {
+      lines.push(`0 FILE m${i}.ldr`);
+      lines.push(`1 16 0 0 0 1 0 0 0 1 0 0 0 1 m${i + 1}.ldr`);
+      lines.push(`1 16 20 0 0 1 0 0 0 1 0 0 0 1 m${i + 1}.ldr`);
+      lines.push('0 NOFILE');
+    }
+    lines.push('0 FILE m31.ldr');
+    lines.push('1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat');
+    lines.push('0 NOFILE');
+    const dagBomb = lines.join('\n');
+
+    // Default placeholder policy hits maxInstances (100_000) immediately without OOM
+    assert.throws(() => importLDrawAssembly(dagBomb), LDrawFormatError);
+    // Custom tight maxInstances budget also triggers cleanly
+    assert.throws(() => importLDrawAssembly(dagBomb, { maxInstances: 64 }), /maxInstances/i);
+    // Even under missingPartPolicy: 'skip' (0 emitted instances), reference budget aborts immediately
+    assert.throws(
+      () => importLDrawAssembly(dagBomb, { missingPartPolicy: 'skip', maxInstances: 64 }),
+      LDrawFormatError,
+    );
+  });
 });

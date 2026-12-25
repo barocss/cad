@@ -58,9 +58,31 @@ function axesOf(n: readonly number[]): [Vec3, Vec3, Vec3] {
 
 /** The package: the tool's whole shape (`tool` given, else a flat end mill of CNC8's diameter, its flute 3 D and shank D, estimates). */
 export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { toolDiameter?: number; tool?: Partial<Omit<ToolShape, 'basis'>> } = {}): CamPackage {
+  if (o.tool?.diameter !== undefined && (!Number.isFinite(o.tool.diameter) || !(o.tool.diameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] tool.diameter must be a finite positive number (got ${String(o.tool.diameter)})`);
+  }
+  if (o.toolDiameter !== undefined && (!Number.isFinite(o.toolDiameter) || !(o.toolDiameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] toolDiameter must be a finite positive number (got ${String(o.toolDiameter)})`);
+  }
+  const rawDiameter = o.tool?.diameter !== undefined ? o.tool.diameter : o.toolDiameter;
   const bodies = madeBodies(doc.nodes, all); // (O160: the stock, the safe height and the cuts are the made part's.)
-  const p = camPreview(doc, bodies, { ...(o.tool?.diameter ?? o.toolDiameter ? { toolDiameter: o.tool?.diameter ?? o.toolDiameter } : {}) });
+  const p = camPreview(doc, bodies, rawDiameter !== undefined ? { toolDiameter: rawDiameter } : {});
   const D = p.tool.diameter, kind = o.tool?.kind ?? 'flat';
+  if (kind !== 'flat' && kind !== 'ball' && kind !== 'bull') {
+    throw new RangeError(`[CAM_INVALID_TOOL] tool.kind must be 'flat', 'ball', or 'bull' (got ${String(kind)})`);
+  }
+  if (o.tool?.cornerRadius !== undefined) {
+    const cr = o.tool.cornerRadius;
+    if (!Number.isFinite(cr) || cr < 0 || cr > D / 2) {
+      throw new RangeError(`[CAM_INVALID_TOOL] tool.cornerRadius (${String(cr)}) must be finite and within [0, ${D / 2}]`);
+    }
+  }
+  if (o.tool?.fluteLength !== undefined && (!Number.isFinite(o.tool.fluteLength) || !(o.tool.fluteLength > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] tool.fluteLength must be a finite positive number (got ${String(o.tool.fluteLength)})`);
+  }
+  if (o.tool?.shankDiameter !== undefined && (!Number.isFinite(o.tool.shankDiameter) || !(o.tool.shankDiameter > 0))) {
+    throw new RangeError(`[CAM_INVALID_TOOL] tool.shankDiameter must be a finite positive number (got ${String(o.tool.shankDiameter)})`);
+  }
   const tool: ToolShape = { kind, diameter: D, cornerRadius: kind === 'ball' ? D / 2 : kind === 'bull' ? o.tool?.cornerRadius ?? D / 4 : 0, fluteLength: o.tool?.fluteLength ?? 3 * D, shankDiameter: o.tool?.shankDiameter ?? D, basis: { diameter: p.tool.basis, shape: o.tool ? 'given' : 'estimate' } };
   const st = chooseStock(doc, bodies, 'cnc-milling');
   const stock: CamPackage['stock'] = st.ok ? ('min' in st.choice.placement ? { kind: 'box', min: [...st.choice.placement.min] as Vec3, max: [...st.choice.placement.max] as Vec3 } : { kind: 'cylinder', start: [...st.choice.placement.start] as Vec3, axis: [...st.choice.placement.axis] as Vec3, length: st.choice.placement.length, diameter: st.choice.placement.diameter }) : { refused: { code: st.code, message: st.message } };

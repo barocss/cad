@@ -100,10 +100,29 @@ const SUPPORTED_JOINT_TYPES: ReadonlySet<string> = new Set([
   'continuous',
 ]);
 
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function unescapeXmlAttr(value: string): string {
+  return value
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
 function readAttr(attrs: string, name: string): string | undefined {
   const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
   const m = re.exec(attrs);
-  return m ? (m[1] ?? m[2]) : undefined;
+  const raw = m ? (m[1] ?? m[2]) : undefined;
+  return raw !== undefined ? unescapeXmlAttr(raw) : undefined;
 }
 
 function parseVec3(raw: string | undefined, fallback: ImportedRobotVec3): ImportedRobotVec3 {
@@ -214,6 +233,17 @@ export function importUrdfRobot(xml: string): ImportedRobotModel {
     if (!name) continue;
     const body = lm[2] ?? '';
     const inertial = parseInertial(body);
+    if (inertial) {
+      if (!Number.isFinite(inertial.massKg) || inertial.massKg < 0) {
+        throw new RangeError(`importUrdfRobot: link "${name}" has invalid negative or non-finite mass (${String(inertial.massKg)})`);
+      }
+      const { ixx, iyy, izz } = inertial.inertia;
+      if (!Number.isFinite(ixx) || ixx < 0 || !Number.isFinite(iyy) || iyy < 0 || !Number.isFinite(izz) || izz < 0) {
+        throw new RangeError(
+          `importUrdfRobot: link "${name}" has negative or non-finite principal inertia (ixx=${String(ixx)}, iyy=${String(iyy)}, izz=${String(izz)})`,
+        );
+      }
+    }
     const meshes = parseMeshRefs(body, name, notes);
     links.push({
       name,
@@ -248,6 +278,14 @@ export function importUrdfRobot(xml: string): ImportedRobotModel {
     if (child) childLinks.add(child);
     const axisMatch = /<axis\b([^>]*)\/?\s*>/i.exec(body);
     const axis = axisMatch ? parseVec3(readAttr(axisMatch[1], 'xyz'), DEFAULT_AXIS) : DEFAULT_AXIS;
+    if (type !== 'fixed') {
+      const axisNorm = Math.hypot(axis.x, axis.y, axis.z);
+      if (!Number.isFinite(axisNorm) || axisNorm <= 1e-12) {
+        throw new RangeError(
+          `importUrdfRobot: joint "${name}" (${type}) axis must be a finite non-zero vector (got ${axis.x} ${axis.y} ${axis.z})`,
+        );
+      }
+    }
     const limitMatch = /<limit\b([^>]*)\/?\s*>/i.exec(body);
     const limit: ImportedRobotJointLimit | undefined = limitMatch
       ? {
@@ -279,7 +317,51 @@ export function importUrdfRobot(xml: string): ImportedRobotModel {
     });
   }
 
-  const rootLink = links.find((l) => !childLinks.has(l.name))?.name ?? links[0]?.name ?? null;
+  const linkNames = new Set(links.map((l) => l.name));
+  const adjacency = new Map<string, string[]>();
+  for (const joint of joints) {
+    if (!joint.parent || !linkNames.has(joint.parent)) {
+      throw new RangeError(
+        `importUrdfRobot: joint "${joint.name}" references missing parent link "${joint.parent}"`,
+      );
+    }
+    if (!joint.child || !linkNames.has(joint.child)) {
+      throw new RangeError(
+        `importUrdfRobot: joint "${joint.name}" references missing child link "${joint.child}"`,
+      );
+    }
+    if (joint.parent === joint.child) {
+      throw new RangeError(
+        `importUrdfRobot: kinematic cycle detected at joint "${joint.name}" (link "${joint.parent}" references itself)`,
+      );
+    }
+    const list = adjacency.get(joint.parent);
+    if (list) list.push(joint.child);
+    else adjacency.set(joint.parent, [joint.child]);
+  }
+
+  // Full 3-color DFS cycle detection across all links (0 = unvisited, 1 = visiting, 2 = done).
+  const visitState = new Map<string, number>();
+  const dfsCheckCycle = (node: string): void => {
+    visitState.set(node, 1);
+    for (const next of adjacency.get(node) ?? []) {
+      const st = visitState.get(next) ?? 0;
+      if (st === 1) {
+        throw new RangeError(
+          `importUrdfRobot: kinematic cycle detected involving link "${node}" -> "${next}"`,
+        );
+      }
+      if (st === 0) dfsCheckCycle(next);
+    }
+    visitState.set(node, 2);
+  };
+  for (const link of links) {
+    if ((visitState.get(link.name) ?? 0) === 0) {
+      dfsCheckCycle(link.name);
+    }
+  }
+
+  const rootLink = links.find((l) => !childLinks.has(l.name))?.name ?? null;
 
   return {
     format: 'urdf',
@@ -297,9 +379,9 @@ function fmtVec(v: ImportedRobotVec3): string {
 }
 
 export function exportUrdfRobot(model: ImportedRobotModel): string {
-  const lines: string[] = [`<?xml version="1.0"?>`, `<robot name="${model.name}">`];
+  const lines: string[] = [`<?xml version="1.0"?>`, `<robot name="${escapeXmlAttr(model.name)}">`];
   for (const link of model.links) {
-    lines.push(`  <link name="${link.name}">`);
+    lines.push(`  <link name="${escapeXmlAttr(link.name)}">`);
     if (link.inertial) {
       const i = link.inertial;
       lines.push(`    <inertial>`);
@@ -313,15 +395,15 @@ export function exportUrdfRobot(model: ImportedRobotModel): string {
     for (const mesh of link.meshes) {
       lines.push(`    <${mesh.kind}>`);
       lines.push(`      <origin xyz="${fmtVec(mesh.origin.xyz)}" rpy="${fmtVec(mesh.origin.rpy)}"/>`);
-      lines.push(`      <geometry><mesh filename="${mesh.filename}" scale="${fmtVec(mesh.scale)}"/></geometry>`);
+      lines.push(`      <geometry><mesh filename="${escapeXmlAttr(mesh.filename)}" scale="${fmtVec(mesh.scale)}"/></geometry>`);
       lines.push(`    </${mesh.kind}>`);
     }
     lines.push(`  </link>`);
   }
   for (const joint of model.joints) {
-    lines.push(`  <joint name="${joint.name}" type="${joint.type}">`);
-    lines.push(`    <parent link="${joint.parent}"/>`);
-    lines.push(`    <child link="${joint.child}"/>`);
+    lines.push(`  <joint name="${escapeXmlAttr(joint.name)}" type="${escapeXmlAttr(joint.type)}">`);
+    lines.push(`    <parent link="${escapeXmlAttr(joint.parent)}"/>`);
+    lines.push(`    <child link="${escapeXmlAttr(joint.child)}"/>`);
     lines.push(`    <origin xyz="${fmtVec(joint.origin.xyz)}" rpy="${fmtVec(joint.origin.rpy)}"/>`);
     lines.push(`    <axis xyz="${fmtVec(joint.axis)}"/>`);
     if (joint.limit) {
@@ -335,7 +417,7 @@ export function exportUrdfRobot(model: ImportedRobotModel): string {
     }
     if (joint.mimic) {
       lines.push(
-        `    <mimic joint="${joint.mimic.joint}" multiplier="${joint.mimic.multiplier}" offset="${joint.mimic.offset}"/>`,
+        `    <mimic joint="${escapeXmlAttr(joint.mimic.joint)}" multiplier="${joint.mimic.multiplier}" offset="${joint.mimic.offset}"/>`,
       );
     }
     lines.push(`  </joint>`);
