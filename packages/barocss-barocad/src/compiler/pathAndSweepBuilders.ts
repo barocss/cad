@@ -1,10 +1,10 @@
 import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import type { DisplayMesh } from '@barocss/cad-model/engine';
-import { evaluateBarocadExpr } from '../expr.js';
 import {
   assertAllowedKvKeys,
   clamp,
   dot3,
+  evalLengthExpr,
   extractLeadingArrayAndRest,
   normalize3,
   parseKvArgs,
@@ -45,9 +45,9 @@ export function parsePipePathPoints3D(
     else if (arity !== coords.length) {
       throw new Error('pipe path points must all be 2D [x,y] or all 3D [x,y,z]');
     }
-    const x = evaluateBarocadExpr(coords[0], env);
-    const y = evaluateBarocadExpr(coords[1], env);
-    const z = arity === 3 ? evaluateBarocadExpr(coords[2], env) : 0;
+    const x = evalLengthExpr(coords[0], env, 'pipe path');
+    const y = evalLengthExpr(coords[1], env, 'pipe path');
+    const z = arity === 3 ? evalLengthExpr(coords[2], env, 'pipe path') : 0;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       throw new Error('pipe path coordinates must be finite');
     }
@@ -74,7 +74,7 @@ export function parsePathSpec(
   const smooth = parseStrictBool(kv.smooth, 'smooth', false);
   let cornerR: number | undefined;
   if (kv.corner_r !== undefined) {
-    const cr = evaluateBarocadExpr(kv.corner_r, env);
+    const cr = evalLengthExpr(kv.corner_r, env, 'path corner_r');
     if (!Number.isFinite(cr) || cr <= 0) {
       throw new Error(`path corner_r must be a positive finite number, got "${kv.corner_r}"`);
     }
@@ -103,15 +103,15 @@ export function parsePathSpec(
       throw new Error('path points must all be 2D [x,y] or all 3D [x,y,z]');
     }
     if (arity === 2) {
-      const x = evaluateBarocadExpr(coords[0], env);
-      const y = evaluateBarocadExpr(coords[1], env);
+      const x = evalLengthExpr(coords[0], env, 'path point');
+      const y = evalLengthExpr(coords[1], env, 'path point');
       if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('path coordinates must be finite');
       points2D.push([x, y]);
       points3D.push(projectSketchPointTo3D([x, y], plane));
     } else {
-      const x = evaluateBarocadExpr(coords[0], env);
-      const y = evaluateBarocadExpr(coords[1], env);
-      const z = evaluateBarocadExpr(coords[2], env);
+      const x = evalLengthExpr(coords[0], env, 'path point');
+      const y = evalLengthExpr(coords[1], env, 'path point');
+      const z = evalLengthExpr(coords[2], env, 'path point');
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
         throw new Error('path coordinates must be finite');
       }

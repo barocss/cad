@@ -26,6 +26,7 @@ import {
 import {
   SHELL_DIR_NAMES,
   createDecompileTransformContext,
+  cross3,
   detectPlaneSpec,
   detectRevolveAxis,
   dot3,
@@ -124,24 +125,29 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         const r = numDim(skNode.radius, params, 5);
         const cx = numDim(skNode.center[0], params, 0);
         const cy = numDim(skNode.center[1], params, 0);
-        const nx = plane ? plane.normal[0] : 0;
-        const ny = plane ? plane.normal[1] : 0;
-        const nz = plane ? plane.normal[2] : 1;
-        let axis: 'x' | 'y' | 'z' = 'z';
-        let localCenter: [number, number, number] = [origin[0] + cx, origin[1] + cy, origin[2] + height / 2];
-        if (Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) >= Math.abs(nz)) {
-          axis = 'x';
-          const dir = nx >= 0 ? 1 : -1;
-          localCenter = [origin[0] + (dir * height) / 2, origin[1] + cx, origin[2] + cy];
-        } else if (Math.abs(ny) >= Math.abs(nx) && Math.abs(ny) >= Math.abs(nz)) {
-          axis = 'y';
-          const dir = ny >= 0 ? 1 : -1;
-          localCenter = [origin[0] + cx, origin[1] + (dir * height) / 2, origin[2] + cy];
-        } else {
-          axis = 'z';
-          const dir = nz >= 0 ? 1 : -1;
-          localCenter = [origin[0] + cx, origin[1] + cy, origin[2] + (dir * height) / 2];
-        }
+        const rawN: [number, number, number] = plane
+          ? [plane.normal[0], plane.normal[1], plane.normal[2]]
+          : [0, 0, 1];
+        const rawX: [number, number, number] = plane
+          ? [plane.xAxis[0], plane.xAxis[1], plane.xAxis[2]]
+          : [1, 0, 0];
+        const nLen = Math.hypot(rawN[0], rawN[1], rawN[2]) || 1;
+        const xLen = Math.hypot(rawX[0], rawX[1], rawX[2]) || 1;
+        const nUnit: [number, number, number] = [rawN[0] / nLen, rawN[1] / nLen, rawN[2] / nLen];
+        const xUnit: [number, number, number] = [rawX[0] / xLen, rawX[1] / xLen, rawX[2] / xLen];
+        const yUnit = cross3(nUnit, xUnit);
+        const [nx, ny, nz] = nUnit;
+        const axis: 'x' | 'y' | 'z' =
+          Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) >= Math.abs(nz)
+            ? 'x'
+            : Math.abs(ny) >= Math.abs(nx) && Math.abs(ny) >= Math.abs(nz)
+              ? 'y'
+              : 'z';
+        const localCenter: [number, number, number] = [
+          origin[0] + cx * xUnit[0] + cy * yUnit[0] + (height / 2) * nx,
+          origin[1] + cx * xUnit[1] + cy * yUnit[1] + (height / 2) * ny,
+          origin[2] + cx * xUnit[2] + cy * yUnit[2] + (height / 2) * nz,
+        ];
         let rotatedCenter = localCenter;
         if (Math.abs(rot[0]) > 1e-6) rotatedCenter = rotateVec3(rotatedCenter, 'x', rot[0]);
         if (Math.abs(rot[1]) > 1e-6) rotatedCenter = rotateVec3(rotatedCenter, 'y', rot[1]);

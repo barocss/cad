@@ -1,5 +1,10 @@
 import type { DocPlane } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr, evaluateBarocadValue } from '../expr.js';
+import {
+  evaluateBarocadExprDetailed,
+  evaluateBarocadValue,
+  formatDimLabel,
+  type ExprDim,
+} from '../expr.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
   SHELL_OPEN_DIRS,
@@ -333,17 +338,74 @@ function isSingleTopLevelBracketLiteral(trimmed: string): boolean {
   return depth === 0;
 }
 
+export type ExpectedSlotDim = 'length' | 'angle' | 'scalar';
+
+export function assertSlotDimCompatible(
+  actualDim: ExprDim,
+  expected: ExpectedSlotDim,
+  label?: string,
+): void {
+  if (actualDim === 'scalar') return;
+  if (expected === 'length' && actualDim === 'length') return;
+  if (expected === 'angle' && actualDim === 'angle') return;
+  const expectedDesc = expected === 'scalar' ? 'dimensionless scalar' : expected;
+  throw new Error(
+    `Dimension mismatch${label ? ` in ${label}` : ''}: expected ${expectedDesc}, got ${formatDimLabel(actualDim)}`,
+  );
+}
+
+export function evalSlotExpr(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  expected: ExpectedSlotDim,
+  label?: string,
+): number {
+  const res = evaluateBarocadExprDetailed(raw, env);
+  assertSlotDimCompatible(res.dim, expected, label);
+  return res.value;
+}
+
+export function evalLengthExpr(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  label?: string,
+): number {
+  return evalSlotExpr(raw, env, 'length', label);
+}
+
+export function evalAngleExpr(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  label?: string,
+): number {
+  return evalSlotExpr(raw, env, 'angle', label);
+}
+
+export function evalScalarExpr(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  label?: string,
+): number {
+  return evalSlotExpr(raw, env, 'scalar', label);
+}
+
 export function parseVec3(
   raw: string | undefined,
   env: Readonly<Record<string, number>>,
   fallback: [number, number, number],
+  expectedDim: ExpectedSlotDim = 'length',
+  label?: string,
 ): [number, number, number] {
   if (!raw) return fallback;
   const trimmed = raw.trim();
   if (isSingleTopLevelBracketLiteral(trimmed)) {
     const parts = splitTopLevelCommas(trimmed.slice(1, -1));
     if (parts.length !== 3) throw new Error(`Expected 3 components in "${raw}"`);
-    return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env), evaluateBarocadExpr(parts[2], env)];
+    return [
+      evalSlotExpr(parts[0], env, expectedDim, label),
+      evalSlotExpr(parts[1], env, expectedDim, label),
+      evalSlotExpr(parts[2], env, expectedDim, label),
+    ];
   }
   const val = evaluateBarocadValue(trimmed, env);
   if (val.kind === 'scalar' && val.isSentinel) {
@@ -352,19 +414,45 @@ export function parseVec3(
   if (val.kind !== 'list' || val.items.length !== 3 || val.items.some((it) => it.kind !== 'scalar' || !Number.isFinite(it.val))) {
     throw new Error(`Expected [x,y,z] (3 finite components), got "${raw}"`);
   }
-  return [
-    (val.items[0] as { val: number }).val,
-    (val.items[1] as { val: number }).val,
-    (val.items[2] as { val: number }).val,
-  ];
+  const [c0, c1, c2] = val.items as readonly { val: number; dim: ExprDim; isSentinel?: boolean }[];
+  if (!c0.isSentinel) assertSlotDimCompatible(c0.dim, expectedDim, label);
+  if (!c1.isSentinel) assertSlotDimCompatible(c1.dim, expectedDim, label);
+  if (!c2.isSentinel) assertSlotDimCompatible(c2.dim, expectedDim, label);
+  return [c0.val, c1.val, c2.val];
 }
 
-export function parseVec2(raw: string, env: Readonly<Record<string, number>>): [number, number] {
+export function parseAngleVec3(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  fallback: [number, number, number],
+  label = 'rot',
+): [number, number, number] {
+  return parseVec3(raw, env, fallback, 'angle', label);
+}
+
+export function parseScalarVec3(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  fallback: [number, number, number],
+  label?: string,
+): [number, number, number] {
+  return parseVec3(raw, env, fallback, 'scalar', label);
+}
+
+export function parseVec2(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  expectedDim: ExpectedSlotDim = 'length',
+  label?: string,
+): [number, number] {
   const trimmed = raw.trim();
   if (isSingleTopLevelBracketLiteral(trimmed)) {
     const parts = splitTopLevelCommas(trimmed.slice(1, -1));
     if (parts.length !== 2) throw new Error(`Expected 2 components in "${raw}"`);
-    return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env)];
+    return [
+      evalSlotExpr(parts[0], env, expectedDim, label),
+      evalSlotExpr(parts[1], env, expectedDim, label),
+    ];
   }
   const val = evaluateBarocadValue(trimmed, env);
   if (val.kind === 'scalar' && val.isSentinel) {
@@ -373,7 +461,18 @@ export function parseVec2(raw: string, env: Readonly<Record<string, number>>): [
   if (val.kind !== 'list' || val.items.length !== 2 || val.items.some((it) => it.kind !== 'scalar' || !Number.isFinite(it.val))) {
     throw new Error(`Expected [a,b] (2 finite components), got "${raw}"`);
   }
-  return [(val.items[0] as { val: number }).val, (val.items[1] as { val: number }).val];
+  const [c0, c1] = val.items as readonly { val: number; dim: ExprDim; isSentinel?: boolean }[];
+  if (!c0.isSentinel) assertSlotDimCompatible(c0.dim, expectedDim, label);
+  if (!c1.isSentinel) assertSlotDimCompatible(c1.dim, expectedDim, label);
+  return [c0.val, c1.val];
+}
+
+export function parseAngleVec2(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  label?: string,
+): [number, number] {
+  return parseVec2(raw, env, 'angle', label);
 }
 
 export function extractLeadingArrayAndRest(raw: string, label: string): { arrRaw: string; restRaw: string } {

@@ -1,5 +1,10 @@
 import type { DocPlane, LoftSection, SweepCurvePath } from '@barocss/cad-model/doc';
-import { cloneEnvWithSymbols, evaluateBarocadExpr, getOrAttachEnvSymbols } from '../expr.js';
+import {
+  cloneEnvWithSymbols,
+  combineAdditiveDim,
+  evaluateBarocadExprDetailed,
+  getOrAttachEnvSymbols,
+} from '../expr.js';
 import type { BarocadCheckResult, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
@@ -10,6 +15,10 @@ import {
   cross3,
   diagnoseStatementIdentifierError,
   dot3,
+  evalAngleExpr,
+  evalLengthExpr,
+  evalScalarExpr,
+  parseAngleVec3,
   parseColor,
   parseIdent,
   parseKvArgs,
@@ -164,10 +173,10 @@ export function emitGeometryLines(
             const wRaw = kv.w ?? kv.width;
             const hRaw = kv.h ?? kv.height;
             if (wRaw === undefined || hRaw === undefined) throw new Error('rect requires w=<mm> and h=<mm>');
-            const w = evaluateBarocadExpr(wRaw, env);
-            const h = evaluateBarocadExpr(hRaw, env);
-            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
-            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            const w = evalLengthExpr(wRaw, env, 'rect w');
+            const h = evalLengthExpr(hRaw, env, 'rect h');
+            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'rect cx') : 0;
+            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'rect cy') : 0;
             if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
               throw new Error('rect requires positive w and h');
             }
@@ -190,12 +199,12 @@ export function emitGeometryLines(
             const kv = parseKvArgs(text.replace(/^circle\b/i, ''));
             assertAllowedKvKeys(kv, VALID_CIRCLE_KEYS, 'circle');
             const r = kv.r ?? kv.radius
-              ? evaluateBarocadExpr(kv.r ?? kv.radius, env)
+              ? evalLengthExpr((kv.r ?? kv.radius)!, env, 'circle r')
               : kv.d
-                ? evaluateBarocadExpr(kv.d, env) / 2
+                ? evalLengthExpr(kv.d, env, 'circle d') / 2
                 : NaN;
-            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
-            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'circle cx') : 0;
+            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'circle cy') : 0;
             if (!Number.isFinite(r) || r <= 0) throw new Error('circle requires positive r');
             sketches.set(activeSketch.id, {
               planeName: activeSketch.planeName,
@@ -212,10 +221,10 @@ export function emitGeometryLines(
             const wRaw = kv.w ?? kv.width;
             const hRaw = kv.h ?? kv.height;
             if (wRaw === undefined || hRaw === undefined) throw new Error('slot requires w=<mm> and h=<mm>');
-            const w = evaluateBarocadExpr(wRaw, env);
-            const h = evaluateBarocadExpr(hRaw, env);
-            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
-            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            const w = evalLengthExpr(wRaw, env, 'slot w');
+            const h = evalLengthExpr(hRaw, env, 'slot h');
+            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'slot cx') : 0;
+            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'slot cy') : 0;
             if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
               throw new Error('slot requires positive w and h');
             }
@@ -234,10 +243,10 @@ export function emitGeometryLines(
             const rxRaw = kv.rx ?? kv.a;
             const ryRaw = kv.ry ?? kv.b;
             if (rxRaw === undefined || ryRaw === undefined) throw new Error('ellipse requires rx=<mm> and ry=<mm>');
-            const rx = evaluateBarocadExpr(rxRaw, env);
-            const ry = evaluateBarocadExpr(ryRaw, env);
-            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
-            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            const rx = evalLengthExpr(rxRaw, env, 'ellipse rx');
+            const ry = evalLengthExpr(ryRaw, env, 'ellipse ry');
+            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'ellipse cx') : 0;
+            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'ellipse cy') : 0;
             if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
               throw new Error('ellipse requires positive rx and ry');
             }
@@ -333,7 +342,7 @@ export function emitGeometryLines(
 
         let metalness: number | undefined;
         if (metalnessRaw !== undefined) {
-          const mVal = evaluateBarocadExpr(metalnessRaw, env);
+          const mVal = evalScalarExpr(metalnessRaw, env, 'material metalness');
           if (!Number.isFinite(mVal) || mVal < 0 || mVal > 1) {
             throw new Error(`Invalid material metalness "${metalnessRaw}" (expected 0..1)`);
           }
@@ -341,7 +350,7 @@ export function emitGeometryLines(
         }
         let roughness: number | undefined;
         if (roughnessRaw !== undefined) {
-          const rVal = evaluateBarocadExpr(roughnessRaw, env);
+          const rVal = evalScalarExpr(roughnessRaw, env, 'material roughness');
           if (!Number.isFinite(rVal) || rVal < 0.02 || rVal > 1) {
             throw new Error(`Invalid material roughness "${roughnessRaw}" (expected 0.02..1)`);
           }
@@ -349,7 +358,7 @@ export function emitGeometryLines(
         }
         let opacity: number | undefined;
         if (opacityRaw !== undefined) {
-          const oVal = evaluateBarocadExpr(opacityRaw, env);
+          const oVal = evalScalarExpr(opacityRaw, env, 'material opacity');
           if (!Number.isFinite(oVal) || oVal < 0.05 || oVal > 1) {
             throw new Error(`Invalid material opacity "${opacityRaw}" (expected 0.05..1)`);
           }
@@ -357,7 +366,7 @@ export function emitGeometryLines(
         }
         let clearcoat: number | undefined;
         if (clearcoatRaw !== undefined) {
-          const cc = evaluateBarocadExpr(clearcoatRaw, env);
+          const cc = evalScalarExpr(clearcoatRaw, env, 'material clearcoat');
           if (!Number.isFinite(cc) || cc < 0 || cc > 1) {
             throw new Error(`Invalid material clearcoat "${clearcoatRaw}" (expected 0..1)`);
           }
@@ -383,8 +392,11 @@ export function emitGeometryLines(
       const checkMatch = text.match(/^check\s+(.+?)\s*(<=|>=|==|!=|<|>)\s*(.+)$/i);
       if (checkMatch) {
         const [, lhsRaw, op, rhsRaw] = checkMatch;
-        const lhs = evaluateBarocadExpr(lhsRaw, env);
-        const rhs = evaluateBarocadExpr(rhsRaw, env);
+        const lhsDet = evaluateBarocadExprDetailed(lhsRaw, env);
+        const rhsDet = evaluateBarocadExprDetailed(rhsRaw, env);
+        combineAdditiveDim(lhsDet.dim, rhsDet.dim, `check ${op}`);
+        const lhs = lhsDet.value;
+        const rhs = rhsDet.value;
         const passed = op === '<'
           ? lhs < rhs
           : op === '<='
@@ -407,9 +419,9 @@ export function emitGeometryLines(
         try {
           const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
           assertAllowedKvKeys(kv, VALID_SKETCH_KEYS, 'sketch');
-          const origin = parseVec3(kv.at, env, [0, 0, 0]);
-          const rot = parseVec3(kv.rot, env, [0, 0, 0]);
-          const tilt = kv.tilt !== undefined ? evaluateBarocadExpr(kv.tilt, env) : 0;
+          const origin = parseVec3(kv.at, env, [0, 0, 0], 'length', 'sketch at');
+          const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'sketch rot');
+          const tilt = kv.tilt !== undefined ? evalAngleExpr(kv.tilt, env, 'sketch tilt') : 0;
           if (!Number.isFinite(tilt)) throw new Error(`Invalid sketch tilt "${kv.tilt}"`);
           const plane = buildSketchPlane(planeName, origin, rot, tilt);
           activeSketch = { id, planeName, origin, rot, tilt, plane, indent };
@@ -443,7 +455,7 @@ export function emitGeometryLines(
         if (depthRaw === undefined) {
           throw new Error('extrude requires depth=<mm>');
         }
-        const depth = evaluateBarocadExpr(depthRaw, env);
+        const depth = evalLengthExpr(depthRaw, env, 'extrude depth');
         if (!Number.isFinite(depth) || depth <= 0) {
           throw new Error('extrude requires positive finite depth');
         }
@@ -466,7 +478,11 @@ export function emitGeometryLines(
           : basePlane;
         const skIdx = sliceCtx.pushNode({ ...sk.profileNode, plane });
         const extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth });
-        const finalIdx = sliceCtx.applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+        const finalIdx = sliceCtx.applyTransforms(
+          extIdx,
+          parseAngleVec3(kv.rot, env, [0, 0, 0], 'extrude rot'),
+          parseVec3(kv.at, env, [0, 0, 0], 'length', 'extrude at'),
+        );
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
         continue;
@@ -480,7 +496,7 @@ export function emitGeometryLines(
         }
         const kv = parseKvArgs(rest);
         assertAllowedKvKeys(kv, VALID_REVOLVE_KEYS, 'revolve');
-        const angle = kv.angle !== undefined ? evaluateBarocadExpr(kv.angle, env) : 360;
+        const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'revolve angle') : 360;
         if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
           throw new Error(`revolve angle must be in (0, 360] degrees, got "${kv.angle}"`);
         }
@@ -493,7 +509,11 @@ export function emitGeometryLines(
         const axis = resolveRevolveAxisForSketch(kv.axis, sk);
         const skIdx = sliceCtx.pushNode(sk.profileNode);
         const revIdx = sliceCtx.pushNode({ kind: 'revolve', sketch: skIdx, axis, angle });
-        const finalIdx = sliceCtx.applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+        const finalIdx = sliceCtx.applyTransforms(
+          revIdx,
+          parseAngleVec3(kv.rot, env, [0, 0, 0], 'revolve rot'),
+          parseVec3(kv.at, env, [0, 0, 0], 'length', 'revolve at'),
+        );
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
         continue;
@@ -612,8 +632,8 @@ export function emitGeometryLines(
         if (Math.abs(baseRot[0]) > 1e-6 || Math.abs(baseRot[1]) > 1e-6 || Math.abs(baseRot[2]) > 1e-6) {
           orientedIdx = sliceCtx.applyTransforms(orientedIdx, baseRot, [0, 0, 0]);
         }
-        const loftRot = parseVec3(kv.rot, env, [0, 0, 0]);
-        const loftAt = parseVec3(kv.at, env, [0, 0, 0]);
+        const loftRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'loft rot');
+        const loftAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'loft at');
         const finalIdx = sliceCtx.applyTransforms(orientedIdx, loftRot, loftAt);
         const look = sliceCtx.resolveAppearance(kv, scope);
         const loftMeta: LoftShellMeta | undefined = allAnalytic
@@ -689,7 +709,11 @@ export function emitGeometryLines(
           name: id,
           path: curvePath,
         });
-        const finalIdx = sliceCtx.applyTransforms(sweepIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+        const finalIdx = sliceCtx.applyTransforms(
+          sweepIdx,
+          parseAngleVec3(kv.rot, env, [0, 0, 0], 'sweep rot'),
+          parseVec3(kv.at, env, [0, 0, 0], 'length', 'sweep at'),
+        );
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
         continue;

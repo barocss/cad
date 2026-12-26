@@ -1,10 +1,13 @@
 import type { LoopSegment } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
 import {
   assertAllowedKvKeys,
   clamp,
+  evalAngleExpr,
+  evalLengthExpr,
+  evalScalarExpr,
   normalizeAngle180,
   normalizeHalfPitchMm,
+  parseAngleVec3,
   parseKvArgs,
   parseStrictBool,
   parseVec3,
@@ -197,7 +200,7 @@ export function tryEmitGearOrRackStatement(
     if (hExpr === undefined) {
       throw new Error('gear requires positive height h=<mm>');
     }
-    const teethRaw = evaluateBarocadExpr(teethExpr, env);
+    const teethRaw = evalScalarExpr(teethExpr, env, 'gear teeth');
     const teeth = Math.round(teethRaw);
     const minTeeth = internal ? 12 : 6;
     if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < minTeeth || teeth > 200) {
@@ -207,16 +210,16 @@ export function tryEmitGearOrRackStatement(
           : 'gear requires integer teeth in [6, 200]',
       );
     }
-    const mod = evaluateBarocadExpr(modExpr, env);
+    const mod = evalLengthExpr(modExpr, env, 'gear module');
     if (!Number.isFinite(mod) || mod < 0.05) {
       throw new Error('gear requires finite module >= 0.05 mm');
     }
-    const h = evaluateBarocadExpr(hExpr, env);
+    const h = evalLengthExpr(hExpr, env, 'gear height');
     if (!Number.isFinite(h) || h <= 0) {
       throw new Error('gear requires positive height h=<mm>');
     }
     const pressureAngle = kv.pressure_angle !== undefined
-      ? evaluateBarocadExpr(kv.pressure_angle, env)
+      ? evalAngleExpr(kv.pressure_angle, env, 'gear pressure_angle')
       : 20;
     if (!Number.isFinite(pressureAngle) || pressureAngle < 5 || pressureAngle > 35) {
       throw new Error('gear pressure_angle must be in [5, 35] degrees');
@@ -224,7 +227,7 @@ export function tryEmitGearOrRackStatement(
     const explicitPhase = kv.phase !== undefined;
     let rawPhaseDeg = 0;
     if (explicitPhase) {
-      rawPhaseDeg = evaluateBarocadExpr(kv.phase, env);
+      rawPhaseDeg = evalAngleExpr(kv.phase, env, 'gear phase');
       if (!Number.isFinite(rawPhaseDeg)) {
         throw new Error('gear phase must be a finite angle in degrees');
       }
@@ -239,7 +242,7 @@ export function tryEmitGearOrRackStatement(
         throw new Error('gear bore cannot be combined with internal=true (use rim=<mm> for outer housing wall)');
       }
       const minRim = Math.min(0.8, 0.8 * mod);
-      rim = kv.rim !== undefined ? evaluateBarocadExpr(kv.rim, env) : Math.max(2.5, 2.5 * mod);
+      rim = kv.rim !== undefined ? evalLengthExpr(kv.rim, env, 'gear rim') : Math.max(2.5, 2.5 * mod);
       if (!Number.isFinite(rim) || rim < minRim) {
         throw new Error(`gear rim (${rim} mm) must be >= ${minRim.toFixed(2)} mm`);
       }
@@ -264,7 +267,7 @@ export function tryEmitGearOrRackStatement(
       }
       const { segments, rootR } = buildInvoluteGearLoopSegments(teeth, mod, pressureAngle, localPhaseDeg);
       if (kv.bore !== undefined) {
-        bore = evaluateBarocadExpr(kv.bore, env);
+        bore = evalLengthExpr(kv.bore, env, 'gear bore');
         if (!Number.isFinite(bore) || bore < 0) {
           throw new Error('gear bore must be a non-negative finite diameter');
         }
@@ -302,7 +305,11 @@ export function tryEmitGearOrRackStatement(
       explicitPhase,
       localPhaseDeg,
     });
-    const finalIdx = ctx.applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      extIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'gear rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'gear at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
     return true;
@@ -328,26 +335,26 @@ export function tryEmitGearOrRackStatement(
     if (hExpr === undefined) {
       throw new Error('rack requires positive height h=<mm>');
     }
-    const teethRaw = evaluateBarocadExpr(teethExpr, env);
+    const teethRaw = evalScalarExpr(teethExpr, env, 'rack teeth');
     const teeth = Math.round(teethRaw);
     if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < 4 || teeth > 200) {
       throw new Error('rack requires integer teeth in [4, 200]');
     }
-    const mod = evaluateBarocadExpr(modExpr, env);
+    const mod = evalLengthExpr(modExpr, env, 'rack module');
     if (!Number.isFinite(mod) || mod < 0.05) {
       throw new Error('rack requires finite module >= 0.05 mm');
     }
-    const h = evaluateBarocadExpr(hExpr, env);
+    const h = evalLengthExpr(hExpr, env, 'rack height');
     if (!Number.isFinite(h) || h <= 0) {
       throw new Error('rack requires positive height h=<mm>');
     }
     const minBaseH = 0.5 * mod;
-    const baseH = kv.base_h !== undefined ? evaluateBarocadExpr(kv.base_h, env) : Math.max(2.0, 2.0 * mod);
+    const baseH = kv.base_h !== undefined ? evalLengthExpr(kv.base_h, env, 'rack base_h') : Math.max(2.0, 2.0 * mod);
     if (!Number.isFinite(baseH) || baseH < minBaseH) {
       throw new Error(`rack base_h (${baseH} mm) must be >= 0.5 * module (${minBaseH.toFixed(2)} mm)`);
     }
     const pressureAngle = kv.pressure_angle !== undefined
-      ? evaluateBarocadExpr(kv.pressure_angle, env)
+      ? evalAngleExpr(kv.pressure_angle, env, 'rack pressure_angle')
       : 20;
     if (!Number.isFinite(pressureAngle) || pressureAngle < 5 || pressureAngle > 35) {
       throw new Error('rack pressure_angle must be in [5, 35] degrees');
@@ -355,7 +362,7 @@ export function tryEmitGearOrRackStatement(
     const explicitPhase = kv.phase !== undefined;
     let rawPhaseMm = 0;
     if (explicitPhase) {
-      rawPhaseMm = evaluateBarocadExpr(kv.phase, env);
+      rawPhaseMm = evalLengthExpr(kv.phase, env, 'rack phase');
       if (!Number.isFinite(rawPhaseMm)) {
         throw new Error('rack phase must be a finite linear shift in mm');
       }
@@ -383,7 +390,11 @@ export function tryEmitGearOrRackStatement(
       explicitPhase,
       localPhaseMm,
     });
-    const finalIdx = ctx.applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      extIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'rack rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'rack at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
     return true;

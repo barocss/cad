@@ -1,8 +1,8 @@
 import type { DocPlane, LoopSegment, ModelNode } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
 import {
   assertAllowedKvKeys,
   clamp,
+  evalLengthExpr,
   extractLeadingArrayAndRest,
   parseKvArgs,
   parseStrictBool,
@@ -45,8 +45,8 @@ export function buildPolygonSketchNode(
     if (!t.startsWith('[') || !t.endsWith(']')) throw new Error(`Expected [x,y] point, got "${item}"`);
     const coords = splitTopLevelCommas(t.slice(1, -1));
     if (coords.length !== 2) throw new Error(`Expected 2 coordinates in "${item}"`);
-    const x = evaluateBarocadExpr(coords[0], env);
-    const y = evaluateBarocadExpr(coords[1], env);
+    const x = evalLengthExpr(coords[0], env, 'polygon point');
+    const y = evalLengthExpr(coords[1], env, 'polygon point');
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error('Polygon coordinates must be finite');
     }
@@ -67,7 +67,7 @@ export function buildPolygonSketchNode(
     return { kind: 'sketch', profile: 'polygon', points, plane };
   }
 
-  const cornerR = evaluateBarocadExpr(kv.corner_r, env);
+  const cornerR = evalLengthExpr(kv.corner_r, env, 'polygon corner_r');
   if (!Number.isFinite(cornerR) || cornerR <= 0) {
     throw new Error(`polygon corner_r must be a positive finite number, got "${kv.corner_r}"`);
   }
@@ -203,8 +203,8 @@ export function buildSplineSketchSpec(
     if (coords.length !== 2) {
       throw new Error(`Expected 2 coordinates in spline point "${item}"`);
     }
-    const x = evaluateBarocadExpr(coords[0], env);
-    const y = evaluateBarocadExpr(coords[1], env);
+    const x = evalLengthExpr(coords[0], env, 'spline point');
+    const y = evalLengthExpr(coords[1], env, 'spline point');
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error('spline coordinates must be finite');
     }

@@ -9,7 +9,6 @@ import {
   type StudioDoc,
   type StudioDocParameterMeta,
 } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
 import type {
   BarocadBodyAppearanceSpec,
   BarocadCheckResult,
@@ -33,8 +32,13 @@ import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
   assertAllowedKvKeys,
   dot3,
+  evalAngleExpr,
+  evalLengthExpr,
+  evalScalarExpr,
+  parseAngleVec2,
   parseColor,
   parseKvArgs,
+  parseScalarVec3,
   parseStrictBool,
   parseVec2,
   parseVec3,
@@ -96,19 +100,19 @@ export function parseRenderSpec(
         }
         look = cand;
       } else if (key === 'exposure') {
-        const val = evaluateBarocadExpr(rawVal, env);
+        const val = evalScalarExpr(rawVal, env, 'render exposure');
         if (!Number.isFinite(val) || val < 0.3 || val > 2.5) {
           throw new Error(`Invalid render exposure "${rawVal}" (expected 0.3..2.5)`);
         }
         exposure = val;
       } else if (key === 'rim') {
-        const val = evaluateBarocadExpr(rawVal, env);
+        const val = evalScalarExpr(rawVal, env, 'render rim');
         if (!Number.isFinite(val) || val < 0 || val > 3) {
           throw new Error(`Invalid render rim "${rawVal}" (expected 0..3)`);
         }
         rim = val;
       } else if (key === 'roughness') {
-        const val = evaluateBarocadExpr(rawVal, env);
+        const val = evalScalarExpr(rawVal, env, 'render roughness');
         if (!Number.isFinite(val) || val < 0.02 || val > 1) {
           throw new Error(`Invalid render roughness "${rawVal}" (expected 0.02..1)`);
         }
@@ -123,14 +127,14 @@ export function parseRenderSpec(
         camera = cand;
         const camKv = parseKvArgs(camMatch[2]);
         assertAllowedKvKeys(camKv, VALID_RENDER_CAMERA_KEYS, 'render camera');
-        if (camKv.pos !== undefined) cameraPos = parseVec3(camKv.pos, env, [0, 0, 0]);
-        if (camKv.target !== undefined) cameraTarget = parseVec3(camKv.target, env, [0, 0, 0]);
+        if (camKv.pos !== undefined) cameraPos = parseVec3(camKv.pos, env, [0, 0, 0], 'length', 'render camera pos');
+        if (camKv.target !== undefined) cameraTarget = parseVec3(camKv.target, env, [0, 0, 0], 'length', 'render camera target');
       } else if (key === 'background') {
         const hex = parseColor(rawVal);
         if (!hex) throw new Error(`Invalid render background "${rawVal}" (expected #hex)`);
         background = hex;
       } else if (key === 'fov') {
-        const val = evaluateBarocadExpr(rawVal, env);
+        const val = evalAngleExpr(rawVal, env, 'render fov');
         if (!Number.isFinite(val) || val < 10 || val > 120) {
           throw new Error(`Invalid render fov "${rawVal}" (expected 10..120)`);
         }
@@ -149,7 +153,7 @@ export function parseRenderSpec(
         if (secKv.offset === undefined) {
           throw new Error('render section requires offset=<mm>');
         }
-        const offset = evaluateBarocadExpr(secKv.offset, env);
+        const offset = evalLengthExpr(secKv.offset, env, 'render section offset');
         if (!Number.isFinite(offset)) {
           throw new Error(`Invalid render section offset "${secKv.offset}"`);
         }
@@ -162,7 +166,7 @@ export function parseRenderSpec(
         assertAllowedKvKeys(ttKv, VALID_RENDER_TURNTABLE_KEYS, 'render turntable');
         let seconds: number | undefined;
         if (ttKv.seconds !== undefined) {
-          const s = evaluateBarocadExpr(ttKv.seconds, env);
+          const s = evalScalarExpr(ttKv.seconds, env, 'render turntable seconds');
           if (!Number.isFinite(s) || s < 1 || s > 60) {
             throw new Error(`Invalid render turntable seconds "${ttKv.seconds}" (expected 1..60)`);
           }
@@ -264,7 +268,7 @@ export function parseMateSpecs(
         }
         axis = parentRot ? rotatePrincipalAxis(a, parentRot) : a;
       }
-      let at = kv.at !== undefined ? parseVec3(kv.at, env, [0, 0, 0]) : undefined;
+      let at = kv.at !== undefined ? parseVec3(kv.at, env, [0, 0, 0], 'length', 'mate at') : undefined;
       if (at && parentRot && parentAt) {
         const rotatedAt = rotateEulerXYZ(at, parentRot);
         at = [rotatedAt[0] + parentAt[0], rotatedAt[1] + parentAt[1], rotatedAt[2] + parentAt[2]];
@@ -274,7 +278,9 @@ export function parseMateSpecs(
         if (kind === 'gear') {
           throw new Error('gear mate does not support limits=[min,max]');
         }
-        const [minVal, maxVal] = parseVec2(kv.limits, env);
+        const [minVal, maxVal] = kind === 'revolute'
+          ? parseAngleVec2(kv.limits, env, 'mate limits')
+          : parseVec2(kv.limits, env, 'length', 'mate limits');
         if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || !(minVal < maxVal)) {
           throw new Error(`Invalid mate limits "${kv.limits}" (expected [min, max] with min < max)`);
         }
@@ -285,7 +291,7 @@ export function parseMateSpecs(
         if (kind !== 'gear') {
           throw new Error(`Option "ratio" is only valid on gear mates (got "${kind}")`);
         }
-        const rVal = evaluateBarocadExpr(kv.ratio, env);
+        const rVal = evalScalarExpr(kv.ratio, env, 'mate ratio');
         if (!Number.isFinite(rVal) || Math.abs(rVal) <= 1e-9) {
           throw new Error(`Invalid gear mate ratio "${kv.ratio}" (expected non-zero finite number)`);
         }
@@ -415,7 +421,7 @@ export function parseStudySpecs(
         const loadMatch = text.match(/^load\s+(.+?)\s+on\s+([A-Za-z]+)\b(.*)$/i);
         if (loadMatch) {
           const [, forceRaw, faceRaw, rest] = loadMatch;
-          const forceN = evaluateBarocadExpr(forceRaw.trim(), env);
+          const forceN = evalScalarExpr(forceRaw.trim(), env, 'study load force');
           if (!Number.isFinite(forceN) || forceN <= 0) {
             throw new Error(`study load requires positive finite forceN, got "${forceRaw.trim()}"`);
           }
@@ -430,7 +436,7 @@ export function parseStudySpecs(
           assertAllowedKvKeys(kv, VALID_STUDY_LOAD_KEYS, 'study load');
           let dir: readonly [number, number, number] | undefined;
           if (kv.dir !== undefined) {
-            const v = parseVec3(kv.dir, env, [0, 0, 0]);
+            const v = parseScalarVec3(kv.dir, env, [0, 0, 0], 'study load dir');
             if (Math.hypot(v[0], v[1], v[2]) <= 1e-9) {
               throw new Error('study load dir=[dx,dy,dz] must be non-zero');
             }
