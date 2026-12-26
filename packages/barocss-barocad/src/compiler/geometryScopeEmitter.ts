@@ -106,13 +106,24 @@ function resolveRevolveAxisForSketch(
   throw new Error(`Invalid revolve axis "${axisRaw}" (expected x | y | z)`);
 }
 
+function recordNodeBudgetError(errors: string[], lineNo?: number): void {
+  if (errors.some((e) => e.includes(`maximum limit of ${MAX_TOTAL_DOC_NODES} geometry nodes`))) {
+    return;
+  }
+  const prefix = lineNo !== undefined ? `Line ${lineNo}: ` : '';
+  errors.push(`${prefix}Model exceeded maximum limit of ${MAX_TOTAL_DOC_NODES} geometry nodes`);
+}
+
 export function emitGeometryLines(
   lines: readonly SourceLine[],
   scope: GeometryScopeSpec,
   state: GeometryEmitterState,
 ): void {
   const { sliceCtx } = state;
-  if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) return;
+  if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
+    recordNodeBudgetError(state.errors, lines[0]?.lineNo);
+    return;
+  }
 
   const env: Record<string, number> = scope.isPartScope ? { ...state.topEnv } : state.topEnv;
   const declaredVars: Set<string> = scope.isPartScope ? new Set(state.declaredTopVars) : state.declaredTopVars;
@@ -133,10 +144,7 @@ export function emitGeometryLines(
   for (const { lineNo, indent, text } of lines) {
     try {
       if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
-        pushUniqueStateError(
-          state.errors,
-          `Line ${lineNo}: Model exceeded maximum limit of ${MAX_TOTAL_DOC_NODES} geometry nodes`,
-        );
+        recordNodeBudgetError(state.errors, lineNo);
         return;
       }
 
@@ -363,8 +371,9 @@ export function emitGeometryLines(
         const [, name, rest] = matMatch;
         const kv = parseKvArgs(rest);
         assertAllowedKvKeys(kv, VALID_MATERIAL_KEYS, 'material');
-        const base = parseColor(kv.base ?? kv.color);
-        if (!base) throw new Error(`material "${name}" requires base="#hex"`);
+        const baseRaw = kv.base ?? kv.color;
+        if (baseRaw === undefined) throw new Error(`material "${name}" requires base="#hex"`);
+        const base = parseColor(baseRaw)!;
         const metalnessRaw = kv.metalness ?? kv.metallic;
         const roughnessRaw = kv.roughness;
         const opacityRaw = kv.opacity;
@@ -403,13 +412,7 @@ export function emitGeometryLines(
           }
           clearcoat = cc;
         }
-        let emissive: string | undefined;
-        if (emissiveRaw !== undefined) {
-          emissive = parseColor(emissiveRaw);
-          if (!emissive) {
-            throw new Error(`Invalid material emissive "${emissiveRaw}" (expected #hex)`);
-          }
-        }
+        const emissive = emissiveRaw !== undefined ? parseColor(emissiveRaw) : undefined;
         const mat: BarocadMaterialDef = {
           name,
           base,
@@ -559,6 +562,11 @@ export function emitGeometryLines(
           .map((s) => s.trim())
           .filter(Boolean);
         if (sketchIds.length < 2) throw new Error('loft requires at least 2 sketch IDs');
+        for (const sid of sketchIds) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(sid)) {
+            throw new Error(`Invalid identifier "${sid}" in loft (expected [A-Za-z_][A-Za-z0-9_]*)`);
+          }
+        }
         if (sketchIds.some((sid) => !sketches.has(sid) && failedSketches.has(sid))) {
           continue;
         }
@@ -775,8 +783,13 @@ export function emitGeometryLines(
     }
   }
 
+  const tailLineNo = lines.length > 0 ? lines[lines.length - 1].lineNo : undefined;
   for (const [childId, rec] of localBodies) {
     if (rec.consumed) continue;
+    if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
+      recordNodeBudgetError(state.errors, tailLineNo);
+      return;
+    }
     const finalIdx = rec.instanceTransformed
       ? rec.nodeIdx
       : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
@@ -788,5 +801,9 @@ export function emitGeometryLines(
       material: rec.material,
       ...(rec.partCount ? { partCount: rec.partCount } : {}),
     });
+    if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
+      recordNodeBudgetError(state.errors, tailLineNo);
+      return;
+    }
   }
 }

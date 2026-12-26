@@ -46,12 +46,17 @@ test('lexer strictness: rejects null bytes, unclosed quotes with Line/Col, and e
   const escapedEmboss = compileBarocad('box b size=[40, 20, 10]\nemboss b text="A\\" #1" depth=0.5 size=4 face=top');
   assert.equal(escapedEmboss.ok, true, escapedEmboss.ok ? '' : escapedEmboss.errors.join('; '));
 
-  // 4. Extra closing brackets and unbalanced brackets / parens
+  // 4. Extra closing brackets, stray flags on material/color, invalid color/ident, and unbalanced brackets / parens
   for (const badSyntax of [
     'box b1 size=[10,20,30]]',
     'box b1 size=[10,20,30] ]',
     'box b1 size=[10, 20], 30]',
     'box b1 size=[10,20,30] stray_flag',
+    'box b1 material=steel stray_flag size=[10,20,30]',
+    'box b1 color=not_a_color size=[10,20,30]',
+    'box b1 material=123bad size=[10,20,30]',
+    'part p color=not_a_color:\n  box b1 size=[10,10,10]',
+    'part p material=123bad:\n  box b1 size=[10,10,10]',
     'box b1 size=10]',
     'box b1 size=(10+5',
     'box b1 color="#ff0000"extra size=[10,10,10]',
@@ -178,7 +183,7 @@ place s3
     assert.match(deepRes.errors[0], /Subassembly nesting depth exceeded maximum limit of 8/);
   }
 
-  // 2b. MAX_TOTAL_DOC_NODES = 4096 guard (80 instances <= 512, each emitting 60+ nodes -> >4,096 nodes)
+  // 2b. MAX_TOTAL_DOC_NODES = 4096 guard (both mid-scope and exact post-loop 4096 -> 4112 transform tail!)
   const heavyPartLines = ['part cluster:'];
   for (let k = 0; k < 24; k++) {
     heavyPartLines.push(`  box b_${k} size=[1, 1, 1] at=[${k * 2}, 0, 0]`);
@@ -188,7 +193,22 @@ place s3
   const nodeBudgetRes = compileBarocad(heavyPartLines.join('\n'));
   assert.equal(nodeBudgetRes.ok, false);
   if (!nodeBudgetRes.ok) {
+    assert.equal(nodeBudgetRes.errors.length, 1);
     assert.match(nodeBudgetRes.errors[0], /maximum limit of 4096 geometry nodes/);
+  }
+
+  // Exact Critic boundary case: 16 boxes/part (32 loop nodes + 16 post-loop transform nodes = 48 nodes/instance)
+  // Instance 86 ends its statement loop at exactly 4096 <= 4096 and crosses 4096 during post-loop transforms!
+  const boundaryNodeLines = ['part cluster:'];
+  for (let k = 0; k < 16; k++) {
+    boundaryNodeLines.push(`  box b_${k} size=[1, 1, 1]`);
+  }
+  boundaryNodeLines.push('repeat 100 linear step=[0, 4, 0]:', '  place cluster as row');
+  const boundaryBudgetRes = compileBarocad(boundaryNodeLines.join('\n'));
+  assert.equal(boundaryBudgetRes.ok, false);
+  if (!boundaryBudgetRes.ok) {
+    assert.equal(boundaryBudgetRes.errors.length, 1);
+    assert.match(boundaryBudgetRes.errors[0], /maximum limit of 4096 geometry nodes/);
   }
 
   // 3. Nested repeat (2x3 2D grid at top-level & circular x linear polar grid inside subassembly) and depth > 3 refusal
@@ -335,6 +355,11 @@ test('statement validation: non-ASCII identifier diagnostics, material PBR bound
     ['param 너비 = 10\nbox b size=[10,10,10]', 'param'],
     ['let 길이 = 20\nbox b size=[10,10,10]', 'let'],
     ['sketch s on xy:\n  rect w=10 h=10\nextrude b from 스케치 depth=5', 'extrude'],
+    ['box b1 size=[10,10,10]\nmirror m1 from 상자 across xy', 'mirror'],
+    ['box b1 size=[10,10,10]\nmirror m1 상자 across xy', 'mirror'],
+    ['box b1 size=[10,10,10]\npattern p1 from 상자 linear count=2 step=[10,0,0]', 'pattern'],
+    ['box b1 size=[10,10,10]\npattern p1 상자 linear count=2 step=[10,0,0]', 'pattern'],
+    ['sketch s1 on xy:\n  circle r=5\nloft l1 from [s1, 스케치2]', 'loft'],
   ] as const) {
     const res = compileBarocad(badIdSrc);
     assert.equal(res.ok, false, `expected invalid identifier failure for: ${badIdSrc}`);

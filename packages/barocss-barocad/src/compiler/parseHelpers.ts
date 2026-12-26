@@ -57,6 +57,19 @@ export function diagnoseStatementIdentifierError(text: string): string | null {
     if (fromM && !STRICT_IDENT_RE.test(fromM[1])) {
       return `Invalid identifier "${fromM[1]}" in ${kw} (expected [A-Za-z_][A-Za-z0-9_]*)`;
     }
+  } else if (kw === 'mirror' || kw === 'pattern') {
+    const mpM = rest.match(/^[A-Za-z_][A-Za-z0-9_]*\s+(?:from\s+)?([^\s]+)/i);
+    if (mpM) {
+      const cand = mpM[1];
+      const lower = cand.toLowerCase();
+      const isModeKeyword =
+        kw === 'mirror'
+          ? lower === 'across' || lower.startsWith('plane=')
+          : lower === 'linear' || lower === 'circular';
+      if (!isModeKeyword && !STRICT_IDENT_RE.test(cand)) {
+        return `Invalid identifier "${cand}" in ${kw} (expected [A-Za-z_][A-Za-z0-9_]*)`;
+      }
+    }
   } else if (kw === 'place') {
     const asM = rest.match(/^[A-Za-z_][A-Za-z0-9_]*\s+as\s+([^\s]+)/i);
     if (asM && !STRICT_IDENT_RE.test(asM[1])) {
@@ -397,15 +410,29 @@ export function parseQuotedString(raw: string | undefined): string | undefined {
 }
 
 export function parseColor(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const unquoted = parseQuotedString(raw)?.trim() ?? raw.trim();
-  return /^#[0-9a-fA-F]{3,8}$/.test(unquoted) ? unquoted : undefined;
+  if (raw === undefined) return undefined;
+  const t = raw.trim();
+  const isQuoted =
+    (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+    (t.startsWith("'") && t.endsWith("'") && t.length >= 2);
+  const unquoted = isQuoted ? (parseQuotedString(t) ?? '').trim() : t;
+  if (!/^#[0-9a-fA-F]{3,8}$/.test(unquoted)) {
+    throw new Error(`Invalid color "${raw}" (expected "#RGB" or "#RRGGBB")`);
+  }
+  return unquoted;
 }
 
 export function parseIdent(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
-  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(cleaned) ? cleaned : undefined;
+  if (raw === undefined) return undefined;
+  const t = raw.trim();
+  const isQuoted =
+    (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+    (t.startsWith("'") && t.endsWith("'") && t.length >= 2);
+  const unquoted = isQuoted ? (parseQuotedString(t) ?? '').trim() : t;
+  if (!DASH_IDENT_RE.test(unquoted)) {
+    throw new Error(`Invalid identifier "${raw}" (expected [A-Za-z_][A-Za-z0-9_-]*)`);
+  }
+  return unquoted;
 }
 
 export function clamp(v: number, lo: number, hi: number): number {
