@@ -366,23 +366,92 @@ export function buildCornerStar(
   // Compute outward average normal across all faces adjacent to these strips at V.
   let sumN: Point = [0, 0, 0];
   const seenFaces = new Set<string>();
+  const faceNormals: Point[] = [];
   for (const a of armDrafts) {
     for (const fid of [a.strip.f0Id, a.strip.f1Id]) {
       if (seenFaces.has(fid)) continue;
       seenFaces.add(fid);
       const n = a.strip.f0Id === fid ? a.strip.n0 : a.strip.n1;
+      faceNormals.push(n);
       sumN = add(sumN, n);
     }
   }
   const sumLen = len(sumN);
   if (!(sumLen > 1e-6)) return null;
   const avgNormal = div3(sumN, sumLen);
+  let sortNormal: Point = avgNormal;
+  // By polar cone duality, `(u_k x u_{k+1}) . w` has the sign of `n_k . w`. When any face normal
+  // approaches or crosses `avgNormal^perp` (`min_k dot(n_k, avgNormal) <= 0.05`), sort arms around
+  // a strictly positive polar-cone axis: the oriented 3-plane circumcone axis for `N = 3`, or the
+  // best oriented triple circumcone axis / normalized sum for convex `N >= 4` cones.
+  const minDotWith = (axis: Point): number => {
+    let minD = Infinity;
+    for (const n of faceNormals) {
+      const d = dot(n, axis);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  };
+  if (minDotWith(avgNormal) <= 0.05) {
+    if (faceNormals.length === 3) {
+      const [n0, n1, n2] = faceNormals;
+      const cRaw = add(add(cross(n1, n2), cross(n2, n0)), cross(n0, n1));
+      const cLen = len(cRaw);
+      const det = dot(n0, cRaw);
+      if (cLen > 1e-8 && Math.abs(det) > 1e-10) {
+        sortNormal = scale(cRaw, (det >= 0 ? 1 : -1) / cLen);
+      }
+    } else if (faceNormals.length >= 4) {
+      const fnLen = faceNormals.length;
+      const candidates: Point[] = [];
+      let sumAxes: Point = [0, 0, 0];
+      const pushTripleAxis = (ni: Point, nj: Point, nk: Point): void => {
+        const cRaw = add(add(cross(nj, nk), cross(nk, ni)), cross(ni, nj));
+        const cLen = len(cRaw);
+        const det = dot(ni, cRaw);
+        if (cLen > 1e-8 && Math.abs(det) > 1e-10) {
+          const axis = scale(cRaw, (det >= 0 ? 1 : -1) / cLen);
+          candidates.push(axis);
+          sumAxes = add(sumAxes, axis);
+        }
+      };
+      if (fnLen <= 12) {
+        for (let i = 0; i < fnLen; i++) {
+          for (let j = i + 1; j < fnLen; j++) {
+            for (let k = j + 1; k < fnLen; k++) {
+              pushTripleAxis(faceNormals[i], faceNormals[j], faceNormals[k]);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < fnLen; i++) {
+          pushTripleAxis(faceNormals[i], faceNormals[(i + 1) % fnLen], faceNormals[(i + 2) % fnLen]);
+        }
+      }
+      const sumAxesLen = len(sumAxes);
+      if (sumAxesLen > 1e-8) {
+        candidates.push(div3(sumAxes, sumAxesLen));
+      }
+      let bestAxis: Point | null = null;
+      let bestMinDot = 1e-3;
+      for (const cand of candidates) {
+        const md = minDotWith(cand);
+        if (md > bestMinDot) {
+          bestMinDot = md;
+          bestAxis = cand;
+        }
+      }
+      if (bestAxis) {
+        sortNormal = bestAxis;
+      }
+    }
+  }
 
-  // Order cyclically around avgNormal using signed planar angles in avgNormal^perp.
-  const ref0 = subScaled(armDrafts[0].uOut, avgNormal, dot(armDrafts[0].uOut, avgNormal));
+  // Order cyclically around sortNormal using signed planar angles in sortNormal^perp.
+  const ref0 = subScaled(armDrafts[0].uOut, sortNormal, dot(armDrafts[0].uOut, sortNormal));
   if (!(len(ref0) > 1e-8)) return null;
   const e1 = unit(ref0);
-  const e2 = unitCross(avgNormal, e1);
+  const e2 = unitCross(sortNormal, e1);
 
   const sortedDrafts = [...armDrafts].sort((a, b) => {
     const aa = Math.atan2(dot(a.uOut, e2), dot(a.uOut, e1));
