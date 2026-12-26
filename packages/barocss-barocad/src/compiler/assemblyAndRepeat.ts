@@ -1,4 +1,3 @@
-import { evaluateBarocadExpr } from '../expr.js';
 import type { BarocadMaterialDef } from '../types.js';
 import {
   assertAllowedKvKeys,
@@ -6,9 +5,12 @@ import {
   composeAffine,
   diagnoseStatementIdentifierError,
   eulerXYZToMat3,
+  evalAngleExpr,
+  evalScalarExpr,
   mat3ToEulerXYZ,
   mulMat3,
   mulMat3Vec3,
+  parseAngleVec3,
   parseColor,
   parseIdent,
   parseKvArgs,
@@ -518,7 +520,7 @@ export function instantiateAssemblyAndRepeats(
   }
 
   const evalRepeatSeeds = (rb: NestedRepeatBlock): RawRepeatSeed[] => {
-    const countRaw = evaluateBarocadExpr(rb.countRaw, env);
+    const countRaw = evalScalarExpr(rb.countRaw, env, 'repeat count');
     const count = Math.round(countRaw);
     if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 128) {
       throw new Error(`repeat requires integer count between 1 and 128, got "${rb.countRaw}" (${countRaw})`);
@@ -540,20 +542,20 @@ export function instantiateAssemblyAndRepeats(
       }
       const spanRaw = rb.kv.span ?? rb.kv.angle;
       if (spanRaw !== undefined) {
-        span = evaluateBarocadExpr(spanRaw, env);
+        span = evalAngleExpr(spanRaw, env, 'repeat circular span');
         if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) {
           throw new Error('repeat circular span must be non-zero and in [-360, 360]');
         }
       }
       if (rb.kv.start !== undefined) {
-        start = evaluateBarocadExpr(rb.kv.start, env);
+        start = evalAngleExpr(rb.kv.start, env, 'repeat circular start');
         if (!Number.isFinite(start)) {
           throw new Error(`Invalid repeat circular start "${rb.kv.start}"`);
         }
       }
-      center = parseVec3(rb.kv.center, env, [0, 0, 0]);
+      center = parseVec3(rb.kv.center, env, [0, 0, 0], 'length', 'repeat circular center');
     } else {
-      step = parseVec3(rb.kv.step, env, [0, 0, 0]);
+      step = parseVec3(rb.kv.step, env, [0, 0, 0], 'length', 'repeat linear step');
       if (!(Math.hypot(step[0], step[1], step[2]) > 1e-6)) {
         throw new Error('repeat linear requires non-zero step=[dx,dy,dz]');
       }
@@ -572,8 +574,8 @@ export function instantiateAssemblyAndRepeats(
       if (child.kind === 'place') {
         childSeeds.push({
           place: child,
-          at: parseVec3(child.atRaw, env, [0, 0, 0]),
-          rot: parseVec3(child.rotRaw, env, [0, 0, 0]),
+          at: parseVec3(child.atRaw, env, [0, 0, 0], 'length', 'place at'),
+          rot: parseAngleVec3(child.rotRaw, env, [0, 0, 0], 'place rot'),
           indices: [],
         });
       } else {
@@ -696,8 +698,8 @@ export function instantiateAssemblyAndRepeats(
     const partTpl = partTemplates.get(targetName);
     if (partTpl) {
       chargeInstanceBudget(refLineNo, 1);
-      const tplAt = parseVec3(partTpl.atRaw, env, [0, 0, 0]);
-      const tplRot = parseVec3(partTpl.rotRaw, env, [0, 0, 0]);
+      const tplAt = parseVec3(partTpl.atRaw, env, [0, 0, 0], 'length', 'part at');
+      const tplRot = parseAngleVec3(partTpl.rotRaw, env, [0, 0, 0], 'part rot');
       const composed = composeAffine(parentRot, parentAt, tplRot, tplAt);
       const tplLook = resolveTemplateMaterial(partTpl, `part "${partTpl.name}"`);
       const finalLook = mergeAppearance(overrideLook, tplLook);
@@ -725,8 +727,8 @@ export function instantiateAssemblyAndRepeats(
         );
       }
       chargeInstanceBudget(refLineNo, 1);
-      const subAt = parseVec3(subTpl.atRaw, env, [0, 0, 0]);
-      const subRot = parseVec3(subTpl.rotRaw, env, [0, 0, 0]);
+      const subAt = parseVec3(subTpl.atRaw, env, [0, 0, 0], 'length', 'subassembly at');
+      const subRot = parseAngleVec3(subTpl.rotRaw, env, [0, 0, 0], 'subassembly rot');
       const composedSub = composeAffine(parentRot, parentAt, subRot, subAt);
       const subLook = resolveTemplateMaterial(subTpl, `subassembly "${subTpl.name}"`);
       const inheritedLook = mergeAppearance(overrideLook, subLook);
@@ -763,8 +765,8 @@ export function instantiateAssemblyAndRepeats(
             throw new Error(`Duplicate placement instance ID "${localId}" inside subassembly "${subTpl.name}"`);
           }
           subUsedIds.add(localId);
-          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0]);
-          const plRot = parseVec3(entry.rotRaw, env, [0, 0, 0]);
+          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
+          const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
           const childAffine = composeAffine(composedSub.rot, composedSub.at, plRot, plAt);
           const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
           const childLook = mergeAppearance(plLook, inheritedLook);
@@ -844,8 +846,8 @@ export function instantiateAssemblyAndRepeats(
             throw new Error(`Duplicate placement instance ID "${instanceId}"`);
           }
           topUsedIds.add(instanceId);
-          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0]);
-          const plRot = parseVec3(entry.rotRaw, env, [0, 0, 0]);
+          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
+          const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
           const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
           instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, [], entry.lineNo);
         } catch (err) {

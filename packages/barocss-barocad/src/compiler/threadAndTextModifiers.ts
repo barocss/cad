@@ -1,10 +1,12 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
 import { layoutVectorTextStrokes } from '../glyphs.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
   assertAllowedKvKeys,
   buildFacePlane,
+  cross3,
+  dot3,
+  evalLengthExpr,
   parseKvArgs,
   parseQuotedString,
   parseVec2,
@@ -43,9 +45,16 @@ export interface AnalyticAabb {
   }[];
 }
 
+function principalAxisOfUnitVec(v: readonly [number, number, number]): 0 | 1 | 2 | -1 {
+  if (Math.abs(Math.abs(v[0]) - 1) <= 1e-6 && Math.abs(v[1]) <= 1e-6 && Math.abs(v[2]) <= 1e-6) return 0;
+  if (Math.abs(Math.abs(v[1]) - 1) <= 1e-6 && Math.abs(v[0]) <= 1e-6 && Math.abs(v[2]) <= 1e-6) return 1;
+  if (Math.abs(Math.abs(v[2]) - 1) <= 1e-6 && Math.abs(v[0]) <= 1e-6 && Math.abs(v[1]) <= 1e-6) return 2;
+  return -1;
+}
+
 /**
  * Computes exact O(1) analytic world AABB for upright axis-aligned box/cylinder primitives
- * composed with translations and interior holes, avoiding unnecessary intermediate `evaluateDoc` calls (#5553).
+ * composed with translations and interior holes, avoiding unnecessary intermediate `evaluateDoc` calls (#5553, #5593).
  */
 export function tryComputeAnalyticTargetBounds(
   nodes: readonly ModelNode[],
@@ -102,74 +111,126 @@ export function tryComputeAnalyticTargetBounds(
       const plane = sk.plane ?? { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
       const [nx, ny, nz] = plane.normal;
       const [xx, xy, xz] = plane.xAxis;
-      const h = node.height;
+      const nLen = Math.hypot(nx, ny, nz);
+      const xLen = Math.hypot(xx, xy, xz);
       if (
-        sk.profile === 'rectangle' &&
-        Math.abs(nz - 1) <= 1e-6 &&
-        Math.abs(nx) <= 1e-6 &&
-        Math.abs(ny) <= 1e-6 &&
-        Math.abs(xx - 1) <= 1e-6 &&
-        Math.abs(xy) <= 1e-6 &&
-        Math.abs(xz) <= 1e-6
+        !Number.isFinite(nLen) ||
+        !Number.isFinite(xLen) ||
+        Math.abs(nLen - 1) > 1e-5 ||
+        Math.abs(xLen - 1) > 1e-5
       ) {
+        return null;
+      }
+      const n: [number, number, number] = [nx / nLen, ny / nLen, nz / nLen];
+      const ex: [number, number, number] = [xx / xLen, xy / xLen, xz / xLen];
+      if (Math.abs(dot3(n, ex)) > 1e-5) return null;
+      const nAxis = principalAxisOfUnitVec(n);
+      if (nAxis < 0) return null;
+      const ey = cross3(n, ex);
+      const h = node.height;
+      const t: readonly [number, number, number] = [tx, ty, tz];
+
+      if (sk.profile === 'rectangle' && principalAxisOfUnitVec(ex) >= 0) {
         const [x0, y0] = sk.min;
         const [x1, y1] = sk.max;
-        if (typeof x0 !== 'number' || typeof y0 !== 'number' || typeof x1 !== 'number' || typeof y1 !== 'number') {
+        if (
+          typeof x0 !== 'number' ||
+          typeof y0 !== 'number' ||
+          typeof x1 !== 'number' ||
+          typeof y1 !== 'number' ||
+          !Number.isFinite(x0) ||
+          !Number.isFinite(y0) ||
+          !Number.isFinite(x1) ||
+          !Number.isFinite(y1)
+        ) {
           return null;
         }
-        const minX = Math.min(x0, x1) + plane.origin[0] + tx;
-        const maxX = Math.max(x0, x1) + plane.origin[0] + tx;
-        const minY = Math.min(y0, y1) + plane.origin[1] + ty;
-        const maxY = Math.max(y0, y1) + plane.origin[1] + ty;
-        const minZ = plane.origin[2] + tz;
-        const maxZ = minZ + h;
+        const uMin = Math.min(x0, x1);
+        const uMax = Math.max(x0, x1);
+        const vMin = Math.min(y0, y1);
+        const vMax = Math.max(y0, y1);
+        const termMin = (c: number, lo: number, hi: number): number => (c >= 0 ? c * lo : c * hi);
+        const termMax = (c: number, lo: number, hi: number): number => (c >= 0 ? c * hi : c * lo);
+        const min: [number, number, number] = [0, 0, 0];
+        const max: [number, number, number] = [0, 0, 0];
+        for (let k = 0; k < 3; k++) {
+          min[k] =
+            plane.origin[k] +
+            t[k] +
+            termMin(ex[k], uMin, uMax) +
+            termMin(ey[k], vMin, vMax) +
+            termMin(n[k], 0, h);
+          max[k] =
+            plane.origin[k] +
+            t[k] +
+            termMax(ex[k], uMin, uMax) +
+            termMax(ey[k], vMin, vMax) +
+            termMax(n[k], 0, h);
+        }
+        for (const ph of prevHoles) {
+          const [minU, maxU, minV, maxV] =
+            ph.axis === 'x'
+              ? [min[1], max[1], min[2], max[2]]
+              : ph.axis === 'y'
+                ? [min[0], max[0], min[2], max[2]]
+                : [min[0], max[0], min[1], max[1]];
+          if (
+            ph.center[0] - ph.outerRadius <= minU + 1e-4 ||
+            ph.center[0] + ph.outerRadius >= maxU - 1e-4 ||
+            ph.center[1] - ph.outerRadius <= minV + 1e-4 ||
+            ph.center[1] + ph.outerRadius >= maxV - 1e-4
+          ) {
+            return null;
+          }
+        }
         return {
-          min: [minX, minY, minZ],
-          max: [maxX, maxY, maxZ],
+          min,
+          max,
           isAxisAlignedBox: true,
           prevHoles,
         };
       }
+
       if (sk.profile === 'circle' && prevHoles.length === 0) {
         const [cx, cy] = sk.center;
         const r = sk.radius;
-        if (typeof cx !== 'number' || typeof cy !== 'number' || typeof r !== 'number') return null;
-        if (Math.abs(Math.abs(nz) - 1) <= 1e-6 && Math.abs(xx - 1) <= 1e-6) {
-          const z0 = plane.origin[2] + tz;
-          const z1 = z0 + (nz >= 0 ? h : -h);
-          const wx = plane.origin[0] + cx + tx;
-          const wy = plane.origin[1] + cy + ty;
-          return {
-            min: [wx - r, wy - r, Math.min(z0, z1)],
-            max: [wx + r, wy + r, Math.max(z0, z1)],
-            isAxisAlignedBox: false,
-            prevHoles,
-          };
+        if (
+          typeof cx !== 'number' ||
+          typeof cy !== 'number' ||
+          typeof r !== 'number' ||
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          !Number.isFinite(r) ||
+          r <= 0
+        ) {
+          return null;
         }
-        if (Math.abs(Math.abs(nx) - 1) <= 1e-6 && Math.abs(xy - 1) <= 1e-6) {
-          const x0 = plane.origin[0] + tx;
-          const x1 = x0 + (nx >= 0 ? h : -h);
-          const wy = plane.origin[1] + cx + ty;
-          const wz = plane.origin[2] + cy + tz;
-          return {
-            min: [Math.min(x0, x1), wy - r, wz - r],
-            max: [Math.max(x0, x1), wy + r, wz + r],
-            isAxisAlignedBox: false,
-            prevHoles,
-          };
-        }
-        if (Math.abs(Math.abs(ny) - 1) <= 1e-6 && Math.abs(xx - 1) <= 1e-6) {
-          const y0 = plane.origin[1] + ty;
-          const y1 = y0 + (ny >= 0 ? h : -h);
-          const wx = plane.origin[0] + cx + tx;
-          const wz = plane.origin[2] + (-cy) + tz;
-          return {
-            min: [wx - r, Math.min(y0, y1), wz - r],
-            max: [wx + r, Math.max(y0, y1), wz + r],
-            isAxisAlignedBox: false,
-            prevHoles,
-          };
-        }
+        const c0: readonly [number, number, number] = [
+          plane.origin[0] + cx * ex[0] + cy * ey[0] + tx,
+          plane.origin[1] + cx * ex[1] + cy * ey[1] + ty,
+          plane.origin[2] + cx * ex[2] + cy * ey[2] + tz,
+        ];
+        const c1: readonly [number, number, number] = [
+          c0[0] + h * n[0],
+          c0[1] + h * n[1],
+          c0[2] + h * n[2],
+        ];
+        const min: [number, number, number] = [
+          nAxis === 0 ? Math.min(c0[0], c1[0]) : c0[0] - r,
+          nAxis === 1 ? Math.min(c0[1], c1[1]) : c0[1] - r,
+          nAxis === 2 ? Math.min(c0[2], c1[2]) : c0[2] - r,
+        ];
+        const max: [number, number, number] = [
+          nAxis === 0 ? Math.max(c0[0], c1[0]) : c0[0] + r,
+          nAxis === 1 ? Math.max(c0[1], c1[1]) : c0[1] + r,
+          nAxis === 2 ? Math.max(c0[2], c1[2]) : c0[2] + r,
+        ];
+        return {
+          min,
+          max,
+          isAxisAlignedBox: false,
+          prevHoles,
+        };
       }
       return null;
     }
@@ -319,9 +380,9 @@ export function tryEmitThreadOrTextModifier(
     if (!target) throw new Error(`Unknown body "${targetId}" in thread`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_THREAD_KEYS, 'thread');
-    const d = evaluateBarocadExpr(kv.d ?? kv.diameter ?? '', env);
-    const pitch = evaluateBarocadExpr(kv.pitch ?? kv.p ?? '', env);
-    const length = evaluateBarocadExpr(kv.length ?? kv.len ?? kv.l ?? '', env);
+    const d = evalLengthExpr(kv.d ?? kv.diameter ?? '', env, 'thread d');
+    const pitch = evalLengthExpr(kv.pitch ?? kv.p ?? '', env, 'thread pitch');
+    const length = evalLengthExpr(kv.length ?? kv.len ?? kv.l ?? '', env, 'thread length');
     if (!Number.isFinite(d) || !Number.isFinite(pitch) || !Number.isFinite(length)) {
       throw new Error('thread requires finite d, pitch, and length');
     }
@@ -355,7 +416,7 @@ export function tryEmitThreadOrTextModifier(
       b = slice.body.mesh.bounds;
     }
     const at: [number, number, number] = kv.at !== undefined
-      ? parseVec3(kv.at, env, [0, 0, 0])
+      ? parseVec3(kv.at, env, [0, 0, 0], 'length', 'thread at')
       : [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
     const halfX = axisRaw === 'x' ? length / 2 : d / 2;
     const halfY = axisRaw === 'y' ? length / 2 : d / 2;
@@ -426,11 +487,11 @@ export function tryEmitThreadOrTextModifier(
     if (!label || label.trim().length === 0) {
       throw new Error(`${op} requires non-empty text="..."`);
     }
-    const depth = evaluateBarocadExpr(kv.depth ?? kv.d ?? '', env);
+    const depth = evalLengthExpr(kv.depth ?? kv.d ?? '', env, `${op} depth`);
     if (!Number.isFinite(depth) || depth <= 0) {
       throw new Error(`${op} requires positive finite depth`);
     }
-    const size = kv.size !== undefined ? evaluateBarocadExpr(kv.size, env) : 6;
+    const size = kv.size !== undefined ? evalLengthExpr(kv.size, env, `${op} size`) : 6;
     if (!Number.isFinite(size) || size <= 0) {
       throw new Error(`${op} requires positive finite size`);
     }
@@ -438,7 +499,7 @@ export function tryEmitThreadOrTextModifier(
     if (!VALID_FACE_DIRECTIONS.has(faceRaw)) {
       throw new Error(`Invalid ${op} face "${kv.face}" (expected top | bottom | front | back | left | right)`);
     }
-    const offset2D: [number, number] = kv.at !== undefined ? parseVec2(kv.at, env) : [0, 0];
+    const offset2D: [number, number] = kv.at !== undefined ? parseVec2(kv.at, env, 'length', `${op} at`) : [0, 0];
     const strokes = layoutVectorTextStrokes(label, size, offset2D);
     if (strokes.length === 0) {
       throw new Error(`${op} text "${label}" produced no drawable strokes`);

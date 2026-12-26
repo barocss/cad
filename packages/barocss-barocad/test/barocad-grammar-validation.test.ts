@@ -502,7 +502,7 @@ test('typed param metadata, failed-param sentinel suppression, pure non-recursiv
     'param holes = 3 [1..8] type=count label="Hole Count"',
     'param k_scale = 0.5 [0.2..1.5] type=ratio',
     'param picked = [12, 24, 36][1] [10..50] type=length unit=mm label="Picked Step"',
-    'box b size=[w, picked, 10 + holes * k_scale + draft_ang * 0.1]',
+    'box b size=[w, picked, 10 + holes * k_scale + deg(draft_ang) * 0.1]',
   ].join('\n');
   const typedRes = compileBarocad(typedSrc);
   assert.equal(typedRes.ok, true, typedRes.ok ? '' : typedRes.errors.join('; '));
@@ -534,7 +534,7 @@ test('typed param metadata, failed-param sentinel suppression, pure non-recursiv
     const fp = verifyBarocadRoundTripFixedPoint(typedSrc, { requireExactTextFixedPoint: true });
     assert.equal(fp.ok, true, fp.errors.join('; '));
     assert.equal(fp.exactTextFixedPoint, true);
-    assert.match(fp.decompiled1, /param w = 40 \[10\.\.100\] type=length unit=cm label="Bracket Width"/);
+    assert.match(fp.decompiled1, /param w = 4 \[1\.\.10\] type=length unit=cm label="Bracket Width"/);
     assert.match(fp.decompiled1, /param holes = 3 \[1\.\.8\] type=count label="Hole Count"/);
 
     // Verify updateBarocadParam preserves trailing metadata even without [min..max]
@@ -903,4 +903,213 @@ box b size=[diag, 10, 10]
     () => evaluateBarocadExpr('1 < 2 ? 10 : (20mm) ^ (1 + 1)', {}),
     /Dimension mismatch/i,
   );
+});
+
+test('param [min..max] heterogeneous unit range validation and unit= scalar scaling & round-trip fixed-point consistency (#5591)', () => {
+  // 1. Heterogeneous [min..max] range dimensions must be rejected with Dimension mismatch (and zero downstream cascade)
+  for (const badRangeSrc of [
+    'param w = 20mm [10deg..50deg]\nbox b size=[w, 10, 10]',
+    'param w = 20mm [10mm..50deg]\nbox b size=[w, 10, 10]',
+    'param a = 30deg [5mm..90deg]\nbox b size=[10, 10, 10] rot=[0, 0, a]',
+    'param c = 4 [10mm..20mm] type=count\nbox b size=[10, 10, 10]',
+    'param c = 4 [0..20deg] type=count\nbox b size=[10, 10, 10]',
+    'param r = 0.5 [0deg..1deg] type=ratio\nbox b size=[10, 10, 10]',
+    'param u = 20 [10mm..50rad]\nbox b size=[u, 10, 10]',
+    'param u2 = 20 [10deg..50deg]\nbox b size=[u2, 10, 10]',
+    'param area = (10mm) ^ 2 [10mm..200mm]\nbox b size=[10, 10, 10]',
+    'param w = 20mm [(5mm) ^ 2..50mm]\nbox b size=[w, 10, 10]',
+    'param x = 20mm unit=deg\nbox b size=[10, 10, 10]',
+    'param y = 30deg unit=cm\nbox b size=[10, 10, 10]',
+    'param z = (10mm) ^ 2 unit=mm\nbox b size=[10, 10, 10]',
+  ]) {
+    const res = compileBarocad(badRangeSrc);
+    assert.equal(res.ok, false, `expected Dimension mismatch for:\n${badRangeSrc}`);
+    if (!res.ok) {
+      assert.equal(res.errors.length, 1, `expected single root-cause error without cascade: ${res.errors.join(' | ')}`);
+      assert.match(res.errors[0] ?? '', /Dimension mismatch/i);
+    }
+  }
+
+  // 2. Unified unit= scalar conversion contract:
+  // `param a = 2cm` and `param b = 2 type=length unit=cm` and `param c = 2 [1..5] unit=cm` all store canonical mm/deg
+  const unifiedUnitsSrc = [
+    'param a = 2cm [1cm..5cm]',
+    'param b = 2 [1..5] type=length unit=cm',
+    'param c = 2 [15mm..45mm] unit=cm',
+    'param d_in = 1.5 [0.5..3] unit=in',
+    'param e_m = 0.04 [0.01..0.1] type=length unit=m',
+    'param ang_rad = 0.5 [0..1.5] type=angle unit=rad',
+    'param stroke = 24 [0..50] type=length unit=mm',
+    'param tilt = 15 [-30..30] type=angle unit=deg',
+    'box blk size=[a + b + c, d_in + e_m, stroke + 10 * sin(ang_rad)] rot=[0, 0, tilt]',
+  ].join('\n');
+  const unifiedRes = compileBarocad(unifiedUnitsSrc);
+  assert.equal(unifiedRes.ok, true, unifiedRes.ok ? '' : unifiedRes.errors.join('; '));
+  if (unifiedRes.ok) {
+    const byName = new Map(unifiedRes.params.map((p) => [p.name, p]));
+    assert.deepEqual(
+      { value: byName.get('a')?.value, min: byName.get('a')?.min, max: byName.get('a')?.max, unit: byName.get('a')?.unit },
+      { value: 20, min: 10, max: 50, unit: 'cm' },
+    );
+    assert.deepEqual(
+      { value: byName.get('b')?.value, min: byName.get('b')?.min, max: byName.get('b')?.max, unit: byName.get('b')?.unit },
+      { value: 20, min: 10, max: 50, unit: 'cm' },
+    );
+    assert.deepEqual(
+      { value: byName.get('c')?.value, min: byName.get('c')?.min, max: byName.get('c')?.max, unit: byName.get('c')?.unit },
+      { value: 20, min: 15, max: 45, unit: 'cm' },
+    );
+    assert.ok(Math.abs((byName.get('d_in')?.value ?? 0) - 38.1) < 1e-9);
+    assert.ok(Math.abs((byName.get('d_in')?.min ?? 0) - 12.7) < 1e-9);
+    assert.ok(Math.abs((byName.get('d_in')?.max ?? 0) - 76.2) < 1e-9);
+    assert.equal(byName.get('e_m')?.value, 40);
+    assert.equal(byName.get('e_m')?.min, 10);
+    assert.equal(byName.get('e_m')?.max, 100);
+    assert.ok(Math.abs((byName.get('ang_rad')?.value ?? 0) - (0.5 * 180) / Math.PI) < 1e-9);
+    assert.ok(Math.abs((byName.get('ang_rad')?.max ?? 0) - (1.5 * 180) / Math.PI) < 1e-9);
+
+    const ev = evaluateDoc(unifiedRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // X = 60, Y = 38.1 + 40 = 78.1, Z = 24 + 10 * sin(0.5 rad)
+      const expectedVol = 60 * 78.1 * (24 + 10 * Math.sin(0.5));
+      assert.ok(
+        Math.abs((ev.bodies[0].volume ?? 0) - expectedVol) / expectedVol < 1e-5,
+        `expected volume ${expectedVol}, got ${ev.bodies[0].volume}`,
+      );
+    }
+
+    // Decompile -> compile -> decompile must be 100% lossless (zero 10x / 25.4x / 1000x drift!)
+    const fp = verifyBarocadRoundTripFixedPoint(unifiedUnitsSrc, { requireExactTextFixedPoint: true });
+    assert.equal(fp.ok, true, fp.errors.join('; '));
+    assert.equal(fp.exactTextFixedPoint, true);
+    assert.match(fp.decompiled1, /param b = 2 \[1\.\.5\] type=length unit=cm/);
+    assert.match(fp.decompiled1, /param d_in = 1\.5 \[0\.5\.\.3\] type=length unit=in/);
+    assert.match(fp.decompiled1, /param e_m = 0\.04 \[0\.01\.\.0\.1\] type=length unit=m/);
+    assert.match(fp.decompiled1, /param ang_rad = 0\.5 \[0\.\.1\.5\] type=angle unit=rad/);
+  }
+
+  // Out-of-range under scaled unit=cm (`6` cm = 60 mm > `5` cm = 50 mm) must be rejected
+  const scaledOutOfRange = compileBarocad('param b = 6 [1..5] type=length unit=cm\nbox blk size=[b, 10, 10]');
+  assert.equal(scaledOutOfRange.ok, false);
+  if (!scaledOutOfRange.ok) {
+    assert.match(scaledOutOfRange.errors[0] ?? '', /outside declared range \[10\.\.50\]/);
+  }
+});
+
+test('call-site expected ExprDim enforcement (length vs angle vs scalar) and heterogeneous list subscript rejection (#5589)', () => {
+  // 1. Angle quantities rejected across length slots
+  for (const angleInLengthSlot of [
+    'param a = 30deg\nbox b1 size=[a, 10, 10]',
+    'param a = 30deg\nbox b1 size=[10, 10, 10] at=[a, 0, 0]',
+    'param a = 30deg\ncylinder c1 r=a h=10',
+    'param a = 30deg\ncylinder c1 r=5 h=a',
+    'param a = 30deg\nsphere s1 r=a',
+    'param a = 30deg\ncone c1 r1=a h=10',
+    'param a = 30deg\ntorus t1 R=20 r=a',
+    'param a = 30deg\nstrut st from=[0,0,0] to=[0,0,20] r=a',
+    'param a = 30deg\npipe p1 path=[[0,0,0],[20,0,0]] r=a',
+    'param a = 30deg\ndome d1 r=a',
+    'param a = 30deg\nhelix h1 r=10 pitch=a turns=3 wire=1',
+    'param a = 30deg\ngear g1 teeth=12 module=a h=8',
+    'param a = 30deg\nrack rk teeth=8 module=2 h=8 phase=a',
+    'param a = 30deg\nsketch s1 on xy:\n  rect w=a h=10\nextrude e1 from s1 depth=5',
+    'param a = 30deg\nsketch s1 on xy:\n  circle r=a\nextrude e1 from s1 depth=5',
+    'param a = 30deg\nsketch s1 on xy:\n  polygon [[0,0],[a,0],[0,10]]\nextrude e1 from s1 depth=5',
+    'param a = 30deg\nsketch s1 on xy:\n  rect w=10 h=10\nextrude e1 from s1 depth=a',
+    'param a = 30deg\nbox b1 size=[20,20,20]\nfillet b1 r=a',
+    'param a = 30deg\nbox b1 size=[20,20,20]\nchamfer b1 d=a',
+    'param a = 30deg\nbox b1 size=[20,20,20]\nshell b1 t=a open=top',
+    'param a = 30deg\nbox b1 size=[20,20,20]\nhole b1 d=a at=[0,0,0]',
+    'param a = 30deg\ncylinder c1 r=6 h=20\nthread c1 d=12 pitch=a length=10',
+    'param a = 30deg\nbox b1 size=[30,20,10]\nemboss b1 text="A" depth=a',
+    'param a = 30deg\nbox b1 size=[10,10,10]\npattern p1 from b1 linear count=3 step=[a, 0, 0]',
+    'param a = 30deg\npart p:\n  box b size=[5,5,5]\nrepeat 3 linear step=[a, 0, 0]:\n  place p',
+    'param a = 30deg\nrender:\n  section z offset=a\nbox b1 size=[10,10,10]',
+    'param a = 30deg\nbox b1 size=[10,10,10]\nbox b2 size=[10,10,10] at=[20,0,0]\nmate m1 slider b1 b2 axis=x limits=[-10, a]',
+  ]) {
+    const res = compileBarocad(angleInLengthSlot);
+    assert.equal(res.ok, false, `expected angle-in-length rejection for:\n${angleInLengthSlot}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Dimension mismatch.*expected length, got angle/i);
+    }
+  }
+
+  // 2. Length quantities rejected across angle slots
+  for (const lengthInAngleSlot of [
+    'param w = 15mm\nbox b1 size=[10, 10, 10] rot=[0, 0, w]',
+    'param w = 15mm\nsketch s1 on xy tilt=w:\n  rect w=10 h=10\nextrude e1 from s1 depth=5',
+    'param w = 90mm\nsketch s1 on xz:\n  rect w=4 h=10 cx=12\nrevolve r1 from s1 axis=z angle=w',
+    'param w = 180mm\ndome d1 r=15 angle=w',
+    'param w = 5mm\nbox b1 size=[20,20,20]\ndraft b1 angle=w axis=z',
+    'param w = 20mm\ngear g1 teeth=12 module=2 h=8 pressure_angle=w',
+    'param w = 10mm\ngear g1 teeth=12 module=2 h=8 phase=w',
+    'param w = 20mm\nrack rk teeth=8 module=2 h=8 pressure_angle=w',
+    'param w = 180mm\nbox b1 size=[4,4,4] at=[15,0,0]\npattern p1 from b1 circular count=3 axis=z angle=w',
+    'param w = 180mm\npart p:\n  box b size=[4,4,4] at=[15,0,0]\nrepeat 3 circular span=w:\n  place p',
+    'param w = 45mm\nrender:\n  fov w\nbox b1 size=[10,10,10]',
+    'param w = 90mm\nbox b1 size=[10,10,10]\nbox b2 size=[10,10,10] at=[20,0,0]\nmate m1 revolute b1 b2 axis=z limits=[-90, w]',
+  ]) {
+    const res = compileBarocad(lengthInAngleSlot);
+    assert.equal(res.ok, false, `expected length-in-angle rejection for:\n${lengthInAngleSlot}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Dimension mismatch.*expected angle, got length/i);
+    }
+  }
+
+  // 3. Length/angle quantities rejected across dimensionless scalar/count/ratio/force/check slots
+  for (const dimInScalarSlot of [
+    'param a = 12deg\ngear g1 teeth=a module=2 h=8',
+    'param w = 12mm\nrack rk teeth=w module=2 h=8',
+    'param a = 3deg\nhelix h1 r=10 pitch=4 turns=a wire=1',
+    'param w = 3mm\nbox b1 size=[5,5,5]\npattern p1 from b1 linear count=w step=[10,0,0]',
+    'param a = 3deg\npart p:\n  box b size=[4,4,4]\nrepeat a linear step=[10,0,0]:\n  place p',
+    'param w = 0.5mm\nmaterial m1 base="#445566" metalness=w\nbox b1 size=[10,10,10] material=m1',
+    'param a = 1deg\nrender:\n  exposure a\nbox b1 size=[10,10,10]',
+    'param w = 2mm\ngear g1 teeth=12 module=2 h=6\ngear g2 teeth=24 module=2 h=6 at=[40,0,0]\nmate mg gear g1 g2 ratio=w',
+    'param w = 100mm\nbox b1 size=[10,10,10]\nstudy s1:\n  fix bottom\n  load w on top',
+    'param a = 1deg\nbox b1 size=[10,10,10]\nstudy s1:\n  fix bottom\n  load 100 on top dir=[0, 0, -a]',
+    'box b1 size=[10,10,10]\ncheck 10mm < 30deg',
+    'box b1 size=[(10mm) ^ 2, 10, 10]',
+  ]) {
+    const res = compileBarocad(dimInScalarSlot);
+    assert.equal(res.ok, false, `expected dimension mismatch for:\n${dimInScalarSlot}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Dimension mismatch/i);
+    }
+  }
+
+  // 4. Wave 5 heterogeneous list subscripting (`[[10 mm, 30 deg][i], 10, 5]` even when `i = 0`),
+  // scalar+angle promotion `[10, 30 deg][0]`, 2D point lists, and vector let/fn bindings
+  for (const badListDimSrc of [
+    'param i = 0 [0..1] type=count\nbox b1 size=[[10 mm, 30 deg][i], 10, 5]',
+    'param i = 0 [0..1] type=count\nlet tbl = [10 mm, 30 deg]\nbox b1 size=[tbl[i], 10, 5]',
+    'fn bad_pick(i) = [10 mm, 30 deg][i]\nbox b1 size=[10, 10, 10]',
+    'param i = 0 [0..1] type=count\nbox b1 size=[[10, 30 deg][i], 10, 5]',
+    'param i = 0 [0..1] type=count\nlet sizes = [[10mm, 20mm, 30mm], [10mm, 30deg, 5mm]]\nbox b1 size=sizes[i]',
+    'param i = 0 [0..1] type=count\nlet sizes = [[10, 20, 30], [10, 30deg, 5]]\nbox b1 size=sizes[i]',
+    'let v = [10mm, 30deg, 5mm]\nbox b1 size=v',
+    'fn make_sz(x) = [x, 30deg, 5mm]\nbox b1 size=make_sz(10mm)',
+  ]) {
+    const res = compileBarocad(badListDimSrc);
+    assert.equal(res.ok, false, `expected list/vector Dimension mismatch for:\n${badListDimSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Dimension mismatch/i);
+    }
+  }
+
+  // 5. Valid physical dimensions (including homogeneous indexed unit lists & algebraically cancelled ratios) pass cleanly
+  const validDimModel = compileBarocad(`
+param i = 0 [0..2] type=count
+let widths = [10mm, 2cm, 35mm]
+let angles = [0, 30deg, 45deg]
+gear g1 teeth=24mm / 2mm module=2mm h=8mm phase=15deg rot=[0, 0, angles[1]] at=[widths[i], 0, 0]
+box plate size=[sqrt((6mm) ^ 2 + (8mm) ^ 2), (100mm * 20mm) / 50mm, 5mm] at=[0, -40mm, 0]
+check widths[1] == 20mm
+`);
+  assert.equal(validDimModel.ok, true, validDimModel.ok ? '' : validDimModel.errors.join('; '));
+  if (validDimModel.ok) {
+    assert.equal(validDimModel.checks[0]?.passed, true);
+    assert.equal(validDimModel.gears[0]?.teeth, 12);
+  }
 });

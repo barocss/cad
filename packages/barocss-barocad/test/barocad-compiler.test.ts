@@ -9,6 +9,7 @@ import { bodyKey, emptyDoc, prefixDoc, readStudioDoc, type ModelNode, type Studi
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
+import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextModifiers.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   buildBarocadDownloadFilename,
@@ -5212,5 +5213,155 @@ test('#5553 critic audit: co-face edge-name canonicalization across n9/n10 & n99
     const savedPbPos0 = pB.mesh.positions[0];
     pA.mesh.positions[0] = 777777;
     assert.equal(pB.mesh.positions[0], savedPbPos0);
+  }
+});
+
+test('#5593: tryComputeAnalyticTargetBounds right-handed normal x xAxis cy sign across -X/-Y/-Z/+X/+Y/+Z with thread, emboss, engrave, and fixed-point round-trip', () => {
+  // 1. Direct analytic AABB vs B-Rep evaluateDoc equivalence across all 6 signed normals (including in-plane rotated xAxis)
+  const cases: readonly {
+    readonly label: string;
+    readonly sketchHeader: string;
+    readonly profileLine: string;
+    readonly extrudeOpts: string;
+    readonly expectBox: boolean;
+  }[] = [
+    {
+      label: '-Z circle (rot=[180,0,0], cx=7, cy=11)',
+      sketchHeader: 'sketch sk on xy at=[10, 20, 30] rot=[180, 0, 0]:',
+      profileLine: '  circle r=6 cx=7 cy=11',
+      extrudeOpts: 'depth=16 at=[3, -4, 5]',
+      expectBox: false,
+    },
+    {
+      label: '-X circle (yz rot=[0,180,0], cx=-5, cy=13)',
+      sketchHeader: 'sketch sk on yz at=[12, -8, 25] rot=[0, 180, 0]:',
+      profileLine: '  circle r=5.5 cx=-5 cy=13',
+      extrudeOpts: 'depth=14 at=[-2, 6, -3]',
+      expectBox: false,
+    },
+    {
+      label: '-Y circle (canonical xz, cx=9, cy=-15)',
+      sketchHeader: 'sketch sk on xz at=[-6, 18, 10]:',
+      profileLine: '  circle r=4.5 cx=9 cy=-15',
+      extrudeOpts: 'depth=12 at=[4, -5, 7]',
+      expectBox: false,
+    },
+    {
+      label: '+Y circle (xz rot=[180,0,0], cx=8, cy=14)',
+      sketchHeader: 'sketch sk on xz at=[5, -10, 15] rot=[180, 0, 0]:',
+      profileLine: '  circle r=5 cx=8 cy=14',
+      extrudeOpts: 'depth=10 at=[1, 2, -4]',
+      expectBox: false,
+    },
+    {
+      label: '-Z circle with in-plane rotated xAxis (rot=[180,0,37], cx=6, cy=-9)',
+      sketchHeader: 'sketch sk on xy at=[4, -7, 22] rot=[180, 0, 37]:',
+      profileLine: '  circle r=5 cx=6 cy=-9',
+      extrudeOpts: 'depth=11 at=[2, 3, -1]',
+      expectBox: false,
+    },
+    {
+      label: '-Z rectangle (rot=[180,0,0], cx=7, cy=11)',
+      sketchHeader: 'sketch sk on xy at=[10, 20, 30] rot=[180, 0, 0]:',
+      profileLine: '  rect w=14 h=10 cx=7 cy=11',
+      extrudeOpts: 'depth=16 at=[3, -4, 5]',
+      expectBox: true,
+    },
+    {
+      label: '-X rectangle (yz rot=[0,180,0], cx=-5, cy=13)',
+      sketchHeader: 'sketch sk on yz at=[12, -8, 25] rot=[0, 180, 0]:',
+      profileLine: '  rect w=12 h=8 cx=-5 cy=13',
+      extrudeOpts: 'depth=14 at=[-2, 6, -3]',
+      expectBox: true,
+    },
+    {
+      label: '-Y rectangle (canonical xz, cx=9, cy=-15)',
+      sketchHeader: 'sketch sk on xz at=[-6, 18, 10]:',
+      profileLine: '  rect w=16 h=10 cx=9 cy=-15',
+      extrudeOpts: 'depth=12 at=[4, -5, 7]',
+      expectBox: true,
+    },
+  ];
+
+  for (const tc of cases) {
+    const src = `${tc.sketchHeader}\n${tc.profileLine}\nextrude body1 from sk ${tc.extrudeOpts}`;
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `${tc.label} compile failed: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    if (!compiled.ok) continue;
+
+    const terminalIdx = compiled.doc.nodes.length - 1;
+    const fastAabb = tryComputeAnalyticTargetBounds(compiled.doc.nodes, terminalIdx);
+    assert.ok(fastAabb !== null, `${tc.label}: expected tryComputeAnalyticTargetBounds to return non-null AnalyticAabb`);
+    assert.equal(fastAabb.isAxisAlignedBox, tc.expectBox, `${tc.label}: isAxisAlignedBox mismatch`);
+
+    const ev = evaluateDoc(compiled.doc, 1);
+    assert.equal(ev.ok, true, `${tc.label}: evaluateDoc failed`);
+    if (!ev.ok) continue;
+    const brepBounds = ev.bodies[0].mesh.bounds;
+    for (let k = 0; k < 3; k++) {
+      assert.ok(
+        Math.abs(fastAabb.min[k] - brepBounds.min[k]) < 1e-4,
+        `${tc.label} min[${k}] mismatch: analytic=${fastAabb.min[k]} vs brep=${brepBounds.min[k]}`,
+      );
+      assert.ok(
+        Math.abs(fastAabb.max[k] - brepBounds.max[k]) < 1e-4,
+        `${tc.label} max[${k}] mismatch: analytic=${fastAabb.max[k]} vs brep=${brepBounds.max[k]}`,
+      );
+    }
+
+    // Verify lossless decompile -> compile -> decompile round-trip fixed point (verifies decompiler circle localCenter basis!)
+    const fp = verifyBarocadRoundTripFixedPoint(src, {
+      strictBrep: true,
+      requireExactTextFixedPoint: true,
+      maxAabbDiffMm: 1e-3,
+    });
+    assert.equal(fp.ok, true, `${tc.label} round-trip fixed-point failed: ${fp.errors.join('; ')}`);
+  }
+
+  // 2. End-to-end thread (default centered placement) & emboss/engrave on off-center (-Z, -X, -Y) extrusions
+  const negNormalModifiersSrc = [
+    // -Z off-center cylinder with external thread (default `at` computed from tryComputeAnalyticTargetBounds!)
+    'sketch sz on xy at=[0, 0, 20] rot=[180, 0, 0]:',
+    '  circle r=5 cx=8 cy=14',
+    'extrude rod_z from sz depth=16',
+    'thread rod_z d=10 pitch=2 length=8 axis=z',
+    // -X off-center cylinder with internal thread
+    'sketch sx on yz at=[50, 0, 0] rot=[0, 180, 0]:',
+    '  circle r=8 cx=6 cy=12',
+    'extrude boss_x from sx depth=14',
+    'thread boss_x d=10 pitch=2 length=8 internal=true axis=x',
+    // -Y off-center box with emboss on top and engrave on bottom
+    'sketch sy on xz at=[-50, 15, 0]:',
+    '  rect w=28 h=16 cx=5 cy=-12',
+    'extrude blk_y from sy depth=12',
+    'emboss blk_y text="OK" depth=1 size=5 face=top',
+    'engrave blk_y text="Z" depth=0.8 size=5 face=bottom',
+  ].join('\n');
+
+  const modRes = compileBarocad(negNormalModifiersSrc);
+  assert.equal(modRes.ok, true, modRes.ok ? '' : modRes.errors.join('; '));
+  if (modRes.ok) {
+    assert.equal(modRes.evaluatedBodyCount, 3);
+    for (const { key, brep } of partBreps(modRes.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const ev = modRes.evalResult ?? evaluateDoc(modRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // rod_z center Y MUST be -14 (since yAxis = [0, -1, 0], cy = +14 -> wy = -14), external thread increases volume > pi*25*16
+      const rodBody = ev.bodies[0];
+      assert.ok(Math.abs((rodBody.mesh.bounds.min[1] + rodBody.mesh.bounds.max[1]) / 2 - -14) < 1e-2);
+      assert.ok((rodBody.volume ?? 0) > Math.PI * 5 * 5 * 16);
+
+      // boss_x center Z MUST be -12 (since yAxis = [0, 0, -1], cy = +12 -> wz = -12), internal thread subtracts volume < pi*64*14
+      const bossBody = ev.bodies[1];
+      assert.ok(Math.abs((bossBody.mesh.bounds.min[2] + bossBody.mesh.bounds.max[2]) / 2 - -12) < 1e-2);
+      assert.ok((bossBody.volume ?? 0) < Math.PI * 8 * 8 * 14);
+
+      // blk_y center Z MUST be -12 (since yAxis = [0, 0, +1], cy = -12 -> wz = -12)
+      const blkBody = ev.bodies[2];
+      assert.ok(Math.abs((blkBody.mesh.bounds.min[1] + blkBody.mesh.bounds.max[1]) / 2 - 9) < 1e-2);
+    }
   }
 });

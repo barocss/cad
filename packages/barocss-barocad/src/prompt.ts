@@ -55,7 +55,7 @@ BaroCAD v10 DSL Grammar:
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=
 
 Robustness rules:
-- Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, 0-indexed list access [a, b, c][idx], units (mm cm m in deg rad), pure non-recursive fn <name>(...) = <expr>, and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\`/\`fn\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
+- Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, 0-indexed list access [a, b, c][idx] (elements must share compatible dimensions), units (mm cm m in deg rad; unit=<uName> on unitless scalar param/bounds converts to canonical mm/deg; length, angle, and count slots reject mismatched dimensions), pure non-recursive fn <name>(...) = <expr>, and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\`/\`fn\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
 - Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z] (\`dome\` spans z=0..r; \`rack\` pitch line is y=0 facing +Y along X). On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
 - Prefer 1-line \`gear\` (external or \`internal=true\`), \`rack\`, \`strut\` (3D round/rect beam or hollow \`wall=\`), \`pipe\`, \`dome\`, \`spline\`, \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.

@@ -1,4 +1,5 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
+import { UNIT_SPECS } from '../expr.js';
 import { fmtNum, fmtVec3 } from './transformFolding.js';
 
 export function emitDecompiledParams(
@@ -13,7 +14,8 @@ export function emitDecompiledParams(
     for (const [k, v] of paramEntries) {
       params[k] = v;
       const meta = doc.parameterMeta?.[k];
-      const parts = [`param ${k} = ${fmtNum(v)}`];
+      const unitScale = meta?.unit ? (UNIT_SPECS.get(meta.unit)?.scale ?? 1) : 1;
+      const parts = [`param ${k} = ${fmtNum(v / unitScale)}`];
       if (
         meta &&
         typeof meta.min === 'number' &&
@@ -24,7 +26,7 @@ export function emitDecompiledParams(
       ) {
         const effMin = Math.min(meta.min, v);
         const effMax = Math.max(meta.max, v);
-        parts.push(`[${fmtNum(effMin)}..${fmtNum(effMax)}]`);
+        parts.push(`[${fmtNum(effMin / unitScale)}..${fmtNum(effMax / unitScale)}]`);
       }
       if (meta?.dimensionType) {
         parts.push(`type=${meta.dimensionType}`);

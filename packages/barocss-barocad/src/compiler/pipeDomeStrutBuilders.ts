@@ -1,9 +1,12 @@
 import type { DocPlane, LoopSegment, SweepCurvePath } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
 import {
   assertAllowedKvKeys,
   axisPlane,
   buildStrutXAxis,
+  evalAngleExpr,
+  evalLengthExpr,
+  evalScalarExpr,
+  parseAngleVec3,
   parseKvArgs,
   parseStrictBool,
   parseVec2,
@@ -67,7 +70,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_BOX_KEYS, 'box');
-    const [w, d, h] = parseVec3(kv.size, env, [0, 0, 0]);
+    const [w, d, h] = parseVec3(kv.size, env, [0, 0, 0], 'length', 'box size');
     if (!Number.isFinite(w) || !Number.isFinite(d) || !Number.isFinite(h) || w <= 0 || d <= 0 || h <= 0) {
       throw new Error('box requires positive size=[w,d,h]');
     }
@@ -79,7 +82,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
     });
     const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: h });
-    const finalIdx = ctx.applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      extIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'box rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'box at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
     return true;
@@ -92,13 +99,13 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_CYLINDER_KEYS, 'cylinder');
     const r = kv.r ?? kv.radius
-      ? evaluateBarocadExpr(kv.r ?? kv.radius, env)
+      ? evalLengthExpr((kv.r ?? kv.radius)!, env, 'cylinder radius')
       : kv.d
-        ? evaluateBarocadExpr(kv.d, env) / 2
+        ? evalLengthExpr(kv.d, env, 'cylinder diameter') / 2
         : NaN;
     const hRaw = kv.h ?? kv.height ?? kv.depth;
     if (hRaw === undefined) throw new Error('cylinder requires positive r and h');
-    const h = evaluateBarocadExpr(hRaw, env);
+    const h = evalLengthExpr(hRaw, env, 'cylinder height');
     if (!Number.isFinite(r) || !Number.isFinite(h) || r <= 0 || h <= 0) {
       throw new Error('cylinder requires positive r and h');
     }
@@ -112,7 +119,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       plane: axisPlane(axis, origin),
     });
     const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: h });
-    const finalIdx = ctx.applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      extIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'cylinder rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'cylinder at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
     return true;
@@ -126,7 +137,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     assertAllowedKvKeys(kv, VALID_SPHERE_KEYS, 'sphere');
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('sphere requires positive r');
-    const r = evaluateBarocadExpr(rRaw, env);
+    const r = evalLengthExpr(rRaw, env, 'sphere radius');
     if (!Number.isFinite(r) || r <= 0) throw new Error('sphere requires positive r');
     const pts: [number, number][] = [[0, -r]];
     for (let s = 1; s < 20; s++) {
@@ -136,7 +147,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     pts.push([0, r]);
     const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'polygon', points: pts, plane: revolvePlaneForAxis('z') });
     const revIdx = ctx.pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
-    const finalIdx = ctx.applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      revIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'sphere rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'sphere at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
     return true;
@@ -153,9 +168,9 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (r1Raw === undefined || hRaw === undefined) {
       throw new Error('cone requires positive r1, h and non-negative r2');
     }
-    const r1 = evaluateBarocadExpr(r1Raw, env);
-    const r2 = kv.r2 ? evaluateBarocadExpr(kv.r2, env) : 0;
-    const h = evaluateBarocadExpr(hRaw, env);
+    const r1 = evalLengthExpr(r1Raw, env, 'cone r1');
+    const r2 = kv.r2 ? evalLengthExpr(kv.r2, env, 'cone r2') : 0;
+    const h = evalLengthExpr(hRaw, env, 'cone height');
     if (!Number.isFinite(r1) || !Number.isFinite(r2) || !Number.isFinite(h) || r1 <= 0 || r2 < 0 || h <= 0) {
       throw new Error('cone requires positive r1, h and non-negative r2');
     }
@@ -165,7 +180,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       : [[0, -h / 2], [r1, -h / 2], [0, h / 2]];
     const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'polygon', points: pts, plane: revolvePlaneForAxis(axis) });
     const revIdx = ctx.pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
-    const finalIdx = ctx.applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      revIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'cone rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'cone at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
     return true;
@@ -180,8 +199,8 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const majorRaw = kv.R ?? kv.major;
     const minorRaw = kv.r ?? kv.minor;
     if (majorRaw === undefined || minorRaw === undefined) throw new Error('torus requires 0 < r < R');
-    const majorR = evaluateBarocadExpr(majorRaw, env);
-    const minorR = evaluateBarocadExpr(minorRaw, env);
+    const majorR = evalLengthExpr(majorRaw, env, 'torus R');
+    const minorR = evalLengthExpr(minorRaw, env, 'torus r');
     if (!Number.isFinite(majorR) || !Number.isFinite(minorR) || majorR <= 0 || minorR <= 0 || minorR >= majorR) {
       throw new Error('torus requires 0 < r < R');
     }
@@ -194,7 +213,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       plane: revolvePlaneForAxis(axis),
     });
     const revIdx = ctx.pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
-    const finalIdx = ctx.applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      revIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'torus rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'torus at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
     return true;
@@ -209,8 +232,8 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (!kv.from || !kv.to) {
       throw new Error('strut requires from=[x1,y1,z1] and to=[x2,y2,z2]');
     }
-    const fromPt = parseVec3(kv.from, env, [0, 0, 0]);
-    const toPt = parseVec3(kv.to, env, [0, 0, 0]);
+    const fromPt = parseVec3(kv.from, env, [0, 0, 0], 'length', 'strut from');
+    const toPt = parseVec3(kv.to, env, [0, 0, 0], 'length', 'strut to');
     if (
       !Number.isFinite(fromPt[0]) || !Number.isFinite(fromPt[1]) || !Number.isFinite(fromPt[2]) ||
       !Number.isFinite(toPt[0]) || !Number.isFinite(toPt[1]) || !Number.isFinite(toPt[2])
@@ -232,7 +255,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const wallRaw = kv.wall ?? kv.t ?? kv.thickness;
     let wall: number | undefined;
     if (wallRaw !== undefined) {
-      wall = evaluateBarocadExpr(wallRaw, env);
+      wall = evalLengthExpr(wallRaw, env, 'strut wall');
       if (!Number.isFinite(wall) || wall <= 0) {
         throw new Error('strut wall must be a positive finite thickness');
       }
@@ -242,7 +265,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const strutPlane: DocPlane = { origin: fromPt, normal: u, xAxis };
     let skIdx: number;
     if (hasR) {
-      const outerR = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
+      const outerR = evalLengthExpr(kv.r ?? kv.radius ?? '', env, 'strut radius');
       if (!Number.isFinite(outerR) || outerR <= 0) {
         throw new Error('strut requires positive finite outer radius r');
       }
@@ -262,7 +285,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
         plane: strutPlane,
       });
     } else {
-      const [w, h] = parseVec2(kv.size!, env);
+      const [w, h] = parseVec2(kv.size!, env, 'length', 'strut size');
       if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
         throw new Error('strut size=[w,h] requires positive finite w and h');
       }
@@ -311,14 +334,14 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     assertAllowedKvKeys(kv, VALID_PIPE_KEYS, 'pipe');
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('pipe requires positive finite outer radius r');
-    const outerR = evaluateBarocadExpr(rRaw, env);
+    const outerR = evalLengthExpr(rRaw, env, 'pipe radius');
     if (!Number.isFinite(outerR) || outerR <= 0) {
       throw new Error('pipe requires positive finite outer radius r');
     }
     const pipeWallRaw = kv.wall ?? kv.t ?? kv.thickness;
     let wall: number | undefined;
     if (pipeWallRaw !== undefined) {
-      wall = evaluateBarocadExpr(pipeWallRaw, env);
+      wall = evalLengthExpr(pipeWallRaw, env, 'pipe wall');
       if (!Number.isFinite(wall) || wall <= 0 || wall >= outerR - 0.1) {
         throw new Error(
           `pipe wall (${wall} mm) must satisfy 0 < wall < r - 0.1 (${(outerR - 0.1).toFixed(2)} mm)`,
@@ -328,7 +351,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const smooth = parseStrictBool(kv.smooth, 'smooth', false);
     let cornerR: number | undefined;
     if (kv.corner_r !== undefined) {
-      cornerR = evaluateBarocadExpr(kv.corner_r, env);
+      cornerR = evalLengthExpr(kv.corner_r, env, 'pipe corner_r');
       if (!Number.isFinite(cornerR) || cornerR <= 0) {
         throw new Error(`pipe corner_r must be a positive finite number, got "${kv.corner_r}"`);
       }
@@ -364,7 +387,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       name: id,
       path: curvePath,
     });
-    const finalIdx = ctx.applyTransforms(sweepIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      sweepIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'pipe rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'pipe at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
     return true;
@@ -378,21 +405,21 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     assertAllowedKvKeys(kv, VALID_DOME_KEYS, 'dome');
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('dome requires positive finite radius r');
-    const r = evaluateBarocadExpr(rRaw, env);
+    const r = evalLengthExpr(rRaw, env, 'dome radius');
     if (!Number.isFinite(r) || r <= 0) {
       throw new Error('dome requires positive finite radius r');
     }
     const wallRaw = kv.wall ?? kv.t ?? kv.thickness;
     let wall: number | undefined;
     if (wallRaw !== undefined) {
-      wall = evaluateBarocadExpr(wallRaw, env);
+      wall = evalLengthExpr(wallRaw, env, 'dome wall');
       if (!Number.isFinite(wall) || wall <= 0 || wall >= r - 0.2) {
         throw new Error(
           `dome wall (${wall} mm) must satisfy 0 < wall < r - 0.2 (${(r - 0.2).toFixed(2)} mm)`,
         );
       }
     }
-    const angle = kv.angle !== undefined ? evaluateBarocadExpr(kv.angle, env) : 360;
+    const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'dome angle') : 360;
     if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
       throw new Error('dome angle must be in (0, 360] degrees');
     }
@@ -416,7 +443,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       plane: domePlane,
     });
     const revIdx = ctx.pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle });
-    const finalIdx = ctx.applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      revIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'dome rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'dome at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
     return true;
@@ -435,10 +466,10 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (majorRaw === undefined || pitchRaw === undefined || turnsRaw === undefined || wireRaw === undefined) {
       throw new Error('helix requires finite r, pitch, turns, and wire');
     }
-    const majorR = evaluateBarocadExpr(majorRaw, env);
-    const pitch = evaluateBarocadExpr(pitchRaw, env);
-    const turns = evaluateBarocadExpr(turnsRaw, env);
-    const wireR = evaluateBarocadExpr(wireRaw, env);
+    const majorR = evalLengthExpr(majorRaw, env, 'helix radius');
+    const pitch = evalLengthExpr(pitchRaw, env, 'helix pitch');
+    const turns = evalScalarExpr(turnsRaw, env, 'helix turns');
+    const wireR = evalLengthExpr(wireRaw, env, 'helix wire');
     if (
       !Number.isFinite(majorR) ||
       !Number.isFinite(pitch) ||
@@ -473,7 +504,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       name: id,
       path: helixPath,
     });
-    const finalIdx = ctx.applyTransforms(sweepIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      sweepIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'helix rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'helix at'),
+    );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
     return true;

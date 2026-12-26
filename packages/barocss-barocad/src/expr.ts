@@ -7,22 +7,23 @@ import {
   combineScalarAdditiveDim,
   combineUnitHint,
   formatDimLabel,
-  isCompoundDim,
   mkScalar,
   mkSentinelScalar,
   scaleDimExponents,
-  type ExprCompoundDim,
   type ExprDim,
   type ExprScalarValue,
 } from './exprDimensions.js';
 
 export {
+  UNIT_SPECS,
+  combineAdditiveDim,
   formatDimLabel,
   isCompoundDim,
   type ExprCompoundDim,
   type ExprDim,
   type ExprScalarValue,
-};
+  type UnitSpec,
+} from './exprDimensions.js';
 
 type ExprToken =
   | { kind: 'num'; value: number }
@@ -109,6 +110,103 @@ function readEnvSymbols(
 ): ExprSymbolTable | undefined {
   if (env instanceof Map) return undefined;
   return (env as Record<symbol, unknown>)[ENV_SYMBOLS_KEY] as ExprSymbolTable | undefined;
+}
+
+function hasAnySentinelValue(v: ExprValue): boolean {
+  if (v.kind === 'scalar') return Boolean(v.isSentinel);
+  return v.items.some(hasAnySentinelValue);
+}
+
+function collectScalarLeaves(v: ExprValue, out: ExprScalarValue[]): void {
+  if (v.kind === 'scalar') {
+    if (!v.isSentinel) out.push(v);
+    return;
+  }
+  for (const it of v.items) collectScalarLeaves(it, out);
+}
+
+function promoteExprValueLeaves(
+  v: ExprValue,
+  dim: ExprDim,
+  unit: BarocadParamUnit | undefined,
+  isDry: boolean,
+): ExprValue {
+  if (v.kind === 'scalar') {
+    if (v.isSentinel) return mkSentinelScalar();
+    const outDim = v.dim === 'scalar' ? dim : v.dim;
+    const outUnit = v.unit ?? (outDim === dim ? unit : undefined);
+    return mkScalar(v.val, outDim, outUnit, isDry || v.isDryParam);
+  }
+  return {
+    kind: 'list',
+    items: v.items.map((it) => promoteExprValueLeaves(it, dim, unit, isDry)),
+  };
+}
+
+/**
+ * Validates and unifies element physical dimensions across all branches of a subscripted list `items[chosenIdx]`,
+ * matching ternary `cond ? a : b` dimension algebra so heterogeneous lists like `[10mm, 30deg][i]` fail
+ * regardless of the runtime index `i` (and `[10, 30deg][0]` promotes to `'angle'`).
+ */
+function unifyIndexedListItems(
+  items: readonly ExprValue[],
+  chosenIdx: number,
+  isDry: boolean,
+): ExprValue {
+  if (items.some(hasAnySentinelValue)) {
+    return mkSentinelScalar();
+  }
+  let sawList = false;
+  let sawScalar = false;
+  for (const it of items) {
+    if (it.kind === 'scalar' && it.isDryParam) continue;
+    if (it.kind === 'list') sawList = true;
+    else sawScalar = true;
+  }
+  if (sawList && sawScalar) {
+    throw new Error('Type mismatch in "list": cannot mix list and scalar elements');
+  }
+  if (sawList) {
+    const allLists = items.every((it) => it.kind === 'list');
+    const firstLen = items[0].kind === 'list' ? items[0].items.length : -1;
+    if (
+      allLists &&
+      firstLen > 0 &&
+      items.every((it) => it.kind === 'list' && it.items.length === firstLen)
+    ) {
+      const unifiedCols: ExprValue[] = [];
+      for (let col = 0; col < firstLen; col++) {
+        unifiedCols.push(
+          unifyIndexedListItems(
+            items.map((it) => (it as ExprListValue).items[col]),
+            chosenIdx,
+            isDry,
+          ),
+        );
+      }
+      return { kind: 'list', items: unifiedCols };
+    }
+    const leaves: ExprScalarValue[] = [];
+    for (const it of items) collectScalarLeaves(it, leaves);
+    if (leaves.length === 0) return items[chosenIdx];
+    let acc = leaves[0];
+    for (let k = 1; k < leaves.length; k++) {
+      const d = combineScalarAdditiveDim(acc, leaves[k], 'list');
+      const u = combineUnitHint(acc, leaves[k], d);
+      acc = mkScalar(0, d, u, acc.isDryParam || leaves[k].isDryParam);
+    }
+    return promoteExprValueLeaves(items[chosenIdx], acc.dim, acc.unit, isDry);
+  }
+  let acc = items[0] as ExprScalarValue;
+  for (let k = 1; k < items.length; k++) {
+    const s = items[k] as ExprScalarValue;
+    const d = combineScalarAdditiveDim(acc, s, 'list');
+    const u = combineUnitHint(acc, s, d);
+    acc = mkScalar(0, d, u, acc.isDryParam || s.isDryParam);
+  }
+  const chosen = items[chosenIdx] as ExprScalarValue;
+  const outUnit = chosen.unit ?? acc.unit;
+  return mkScalar(chosen.val, acc.dim, outUnit, isDry || chosen.isDryParam);
 }
 
 function expectScalar(v: ExprValue, context: string): ExprScalarValue {
@@ -470,7 +568,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       }
       const idxScalar = expectScalar(idxRaw, 'list index');
       if (!idxScalar.isSentinel && idxScalar.dim !== 'scalar') {
-        throw new Error(`Dimension mismatch: list index must be scalar, got ${idxScalar.dim}`);
+        throw new Error(`Dimension mismatch: list index must be scalar, got ${formatDimLabel(idxScalar.dim)}`);
       }
       if (cur.kind === 'scalar') {
         if (cur.isSentinel) {
@@ -487,32 +585,32 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         throw new Error(`Cannot index empty list "[]" in "${raw}"`);
       }
       if (idxScalar.isSentinel) {
+        unifyIndexedListItems(cur.items, 0, true);
         cur = mkSentinelScalar();
         continue;
       }
       if (idxScalar.isDryParam) {
-        const first = cur.items[0];
-        cur = first.kind === 'scalar' ? mkScalar(first.val, first.dim, first.unit, true) : first;
+        cur = unifyIndexedListItems(cur.items, 0, true);
         continue;
       }
+      // Always verify element dimension homogeneity across all list entries before indexing
+      unifyIndexedListItems(cur.items, 0, true);
       const idx = Math.round(idxScalar.val);
       if (!Number.isFinite(idxScalar.val) || Math.abs(idxScalar.val - idx) > 1e-9) {
         if (dryRun) {
-          const first = cur.items[0];
-          cur = first.kind === 'scalar' ? mkScalar(first.val, first.dim, first.unit, true) : first;
+          cur = unifyIndexedListItems(cur.items, 0, true);
           continue;
         }
         throw new Error(`List index must be an integer, got ${idxScalar.val}`);
       }
       if (idx < 0 || idx >= cur.items.length) {
         if (dryRun) {
-          const first = cur.items[0];
-          cur = first.kind === 'scalar' ? mkScalar(first.val, first.dim, first.unit, true) : first;
+          cur = unifyIndexedListItems(cur.items, 0, true);
           continue;
         }
         throw new Error(`List index ${idx} out of bounds [0..${cur.items.length - 1}]`);
       }
-      cur = cur.items[idx];
+      cur = unifyIndexedListItems(cur.items, idx, dryRun);
     }
 
     const next = peek();

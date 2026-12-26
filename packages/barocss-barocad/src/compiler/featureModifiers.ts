@@ -1,10 +1,13 @@
 import type { LoftSection, ModelNode } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
 import {
   assertAllowedKvKeys,
   axisPlane,
   clamp,
   dot3,
+  evalAngleExpr,
+  evalLengthExpr,
+  evalScalarExpr,
+  parseAngleVec3,
   parseKvArgs,
   parseShellOpenTokens,
   parseVec3,
@@ -53,7 +56,7 @@ export function tryEmitBodyModifierStatement(
     if (!target) throw new Error(`Unknown body "${targetId}" in draft`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_DRAFT_KEYS, 'draft');
-    const angle = evaluateBarocadExpr(kv.angle ?? '', env);
+    const angle = evalAngleExpr(kv.angle ?? '', env, 'draft angle');
     if (!Number.isFinite(angle) || Math.abs(angle) <= 1e-6 || angle < -45 || angle > 45) {
       throw new Error('draft requires non-zero angle in [-45, 45] degrees');
     }
@@ -109,7 +112,11 @@ export function tryEmitBodyModifierStatement(
       keep,
     });
     if (keep || id === targetId) target.consumed = true;
-    const finalIdx = ctx.applyTransforms(mirrorIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+    const finalIdx = ctx.applyTransforms(
+      mirrorIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'mirror at'),
+    );
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: target.rootIdx, color: look.color, material: look.material });
     return true;
@@ -150,7 +157,7 @@ export function tryEmitBodyModifierStatement(
     if (!target) throw new Error(`Unknown body "${targetId}" in shell`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SHELL_KEYS, 'shell');
-    const thickness = evaluateBarocadExpr(kv.t ?? kv.thickness ?? '', env);
+    const thickness = evalLengthExpr(kv.t ?? kv.thickness ?? '', env, 'shell thickness');
     if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('shell requires positive t');
     if (kv.open !== undefined && /^\[\s*\]$/.test(kv.open.trim())) {
       ctx.warnings.push(
@@ -289,9 +296,9 @@ export function tryEmitBodyModifierStatement(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_HOLE_KEYS, 'hole');
     const d = kv.d ?? kv.diameter
-      ? evaluateBarocadExpr(kv.d ?? kv.diameter, env)
+      ? evalLengthExpr((kv.d ?? kv.diameter)!, env, 'hole d')
       : kv.r ?? kv.radius
-        ? evaluateBarocadExpr(kv.r ?? kv.radius, env) * 2
+        ? evalLengthExpr((kv.r ?? kv.radius)!, env, 'hole r') * 2
         : NaN;
     if (!Number.isFinite(d) || d <= 0) throw new Error('hole requires positive d');
     const radius = d / 2;
@@ -299,18 +306,18 @@ export function tryEmitBodyModifierStatement(
     if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
       throw new Error(`Invalid hole axis "${kv.axis}" (expected x | y | z)`);
     }
-    const at = parseVec3(kv.at, env, [0, 0, 0]);
+    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'hole at');
     const explicitThrough = parseStrictBoolOption(kv.through, 'through', 'hole');
     const through = explicitThrough === true || (explicitThrough === undefined && kv.depth === undefined);
-    const depth = kv.depth !== undefined ? evaluateBarocadExpr(kv.depth, env) : undefined;
+    const depth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'hole depth') : undefined;
     if (depth !== undefined && (!Number.isFinite(depth) || depth <= 0)) {
       throw new Error('hole requires positive depth');
     }
     if (!through && depth === undefined) {
       throw new Error('hole with through=false requires positive depth=<mm>');
     }
-    const cbD = kv.cb_d !== undefined ? evaluateBarocadExpr(kv.cb_d, env) : undefined;
-    const cbDepth = kv.cb_depth !== undefined ? evaluateBarocadExpr(kv.cb_depth, env) : undefined;
+    const cbD = kv.cb_d !== undefined ? evalLengthExpr(kv.cb_d, env, 'hole cb_d') : undefined;
+    const cbDepth = kv.cb_depth !== undefined ? evalLengthExpr(kv.cb_depth, env, 'hole cb_depth') : undefined;
     if ((cbD !== undefined) !== (cbDepth !== undefined)) {
       throw new Error('hole counterbore requires both cb_d and cb_depth');
     }
@@ -418,18 +425,18 @@ export function tryEmitBodyModifierStatement(
       `pattern ${mode}`,
     );
     const separate = parseStrictBoolOption(kv.separate, 'separate', `pattern ${mode}`) ?? false;
-    const countRaw = evaluateBarocadExpr(kv.count ?? '', env);
+    const countRaw = evalScalarExpr(kv.count ?? '', env, 'pattern count');
     const count = Math.round(countRaw);
     if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 64) {
       throw new Error('pattern requires integer count between 2 and 64');
     }
-    const localRot = parseVec3(kv.rot, env, [0, 0, 0]);
-    const localAt = parseVec3(kv.at, env, [0, 0, 0]);
+    const localRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'pattern rot');
+    const localAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'pattern at');
     let patIdx: number;
     let partCount: number | undefined;
     let instanceTransformed = false;
     if (mode === 'linear') {
-      const rawStep = parseVec3(kv.step, env, [0, 0, 0]);
+      const rawStep = parseVec3(kv.step, env, [0, 0, 0], 'length', 'pattern step');
       let seedNodeIdx = target.nodeIdx;
       let step = rawStep;
       if (separate) {
@@ -465,12 +472,12 @@ export function tryEmitBodyModifierStatement(
       if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
         throw new Error(`Invalid pattern circular axis "${kv.axis}" (expected x | y | z)`);
       }
-      const span = kv.angle !== undefined ? evaluateBarocadExpr(kv.angle, env) : 360;
+      const span = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'pattern circular angle') : 360;
       if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) {
         throw new Error('pattern circular requires angle in (0, 360]');
       }
       const stepAngle = Math.round((Math.abs(span) >= 360 ? (span >= 0 ? 360 : -360) / count : span / (count - 1)) * 1e6) / 1e6;
-      const pivot = kv.center ? parseVec3(kv.center, env, [0, 0, 0]) : undefined;
+      const pivot = kv.center ? parseVec3(kv.center, env, [0, 0, 0], 'length', 'pattern circular center') : undefined;
       patIdx = ctx.pushNode({
         kind: 'circular-pattern',
         parent: { node: target.nodeIdx, side: 'solid' },
@@ -502,8 +509,8 @@ export function tryEmitBodyModifierStatement(
     if (!target) throw new Error(`Unknown body "${targetId}" in transform`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
-    const rot = parseVec3(kv.rot, env, [0, 0, 0]);
-    const at = parseVec3(kv.at, env, [0, 0, 0]);
+    const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'transform rot');
+    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'transform at');
     const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, at);
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
     localBodies.set(targetId, {
@@ -531,7 +538,11 @@ export function tryEmitBodyModifierStatement(
     const kv = parseKvArgs(rest);
     const op = opRaw.toLowerCase();
     assertAllowedKvKeys(kv, op === 'fillet' ? VALID_FILLET_KEYS : VALID_CHAMFER_KEYS, op);
-    const val = evaluateBarocadExpr(op === 'fillet' ? (kv.r ?? kv.radius ?? '') : (kv.d ?? kv.distance ?? ''), env);
+    const val = evalLengthExpr(
+      op === 'fillet' ? (kv.r ?? kv.radius ?? '') : (kv.d ?? kv.distance ?? ''),
+      env,
+      `${op} ${op === 'fillet' ? 'r' : 'd'}`,
+    );
     if (!Number.isFinite(val) || val <= 0) throw new Error(`${op} requires positive ${op === 'fillet' ? 'r' : 'd'}`);
     let edgeFilter: BarocadEdgeFilter = 'all';
     if (kv.edges !== undefined) {

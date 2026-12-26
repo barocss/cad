@@ -1,6 +1,6 @@
 import {
+  UNIT_SPECS,
   cloneEnvWithSymbols,
-  evaluateBarocadExpr,
   evaluateBarocadExprDetailed,
   evaluateBarocadValue,
   formatDimLabel,
@@ -9,6 +9,7 @@ import {
   isReservedExprIdentifier,
   validateBarocadFormulaDeclaration,
   type BarocadFormulaDef,
+  type ExprDim,
 } from '../expr.js';
 import type {
   BarocadParam,
@@ -203,11 +204,86 @@ export function tryEmitParamLetOrFnDeclaration(
     assertAllowedKvKeys(kv, VALID_PARAM_OPTION_KEYS, 'param');
 
     const detailed = evaluateBarocadExprDetailed(exprStr, evalSnapshot);
-    const value = detailed.value;
+
+    let explicitType: BarocadParamDimensionType | undefined;
+    if (kv.type !== undefined) {
+      const tRaw = kv.type.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadParamDimensionType;
+      if (!VALID_PARAM_DIM_TYPES.has(tRaw)) {
+        throw new Error(`Invalid param type "${kv.type}" (expected length | angle | count | ratio)`);
+      }
+      explicitType = tRaw;
+    }
+
+    let explicitUnit: BarocadParamUnit | undefined;
+    if (kv.unit !== undefined) {
+      const uRaw = kv.unit.replace(/^["']|["']$/g, '').trim() as BarocadParamUnit;
+      if (!VALID_PARAM_UNITS.has(uRaw)) {
+        throw new Error(`Invalid param unit "${kv.unit}" (expected mm | cm | m | in | deg | rad)`);
+      }
+      explicitUnit = uRaw;
+    }
+
+    if (explicitUnit !== undefined && explicitType !== undefined) {
+      const unitIsLen = LENGTH_UNITS.has(explicitUnit);
+      const unitIsAng = ANGLE_UNITS.has(explicitUnit);
+      if ((unitIsLen && explicitType !== 'length') || (unitIsAng && explicitType !== 'angle')) {
+        throw new Error(
+          `Incompatible unit="${explicitUnit}" with type=${explicitType} on parameter "${name}"`,
+        );
+      }
+    }
+
+    let dimensionType: BarocadParamDimensionType | undefined = explicitType;
+    if (dimensionType === undefined) {
+      if (explicitUnit !== undefined) {
+        dimensionType = LENGTH_UNITS.has(explicitUnit) ? 'length' : 'angle';
+      } else if (detailed.dim === 'length') {
+        dimensionType = 'length';
+      } else if (detailed.dim === 'angle') {
+        dimensionType = 'angle';
+      }
+    }
+
+    const declaredQualifier = explicitType !== undefined
+      ? `type=${explicitType}`
+      : explicitUnit !== undefined
+        ? `unit=${explicitUnit}`
+        : `type=${dimensionType}`;
+
+    if (isCompoundDim(detailed.dim) && (dimensionType !== undefined || explicitUnit !== undefined)) {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}": ${formatDimLabel(detailed.dim)} expression is incompatible with ${declaredQualifier}`,
+      );
+    }
+    if (detailed.dim === 'length' && dimensionType !== undefined && dimensionType !== 'length') {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}": length expression is incompatible with ${declaredQualifier}`,
+      );
+    }
+    if (detailed.dim === 'angle' && dimensionType !== undefined && dimensionType !== 'angle') {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}": angle expression is incompatible with ${declaredQualifier}`,
+      );
+    }
+
+    const explicitUnitSpec = explicitUnit !== undefined ? UNIT_SPECS.get(explicitUnit) : undefined;
+    const unit: BarocadParamUnit | undefined = explicitUnit ?? detailed.unit;
+    const value =
+      detailed.dim === 'scalar' && explicitUnitSpec !== undefined
+        ? detailed.value * explicitUnitSpec.scale
+        : detailed.value;
+
     if (Number.isFinite(value) && value > 0) {
       env[name] = value;
       paramEnv[name] = value;
     }
+
+    const paramDim: ExprDim =
+      dimensionType === 'length'
+        ? 'length'
+        : dimensionType === 'angle'
+          ? 'angle'
+          : detailed.dim;
 
     let minVal: number | undefined;
     let maxVal: number | undefined;
@@ -216,8 +292,41 @@ export function tryEmitParamLetOrFnDeclaration(
       if (!minRaw || !maxRaw) {
         throw new Error(`Invalid range [${minRaw}..${maxRaw}] for parameter "${name}" (expected finite min <= max)`);
       }
-      minVal = evaluateBarocadExpr(minRaw, evalSnapshot);
-      maxVal = evaluateBarocadExpr(maxRaw, evalSnapshot);
+      const minDet = evaluateBarocadExprDetailed(minRaw, evalSnapshot);
+      const maxDet = evaluateBarocadExprDetailed(maxRaw, evalSnapshot);
+
+      const resolveBoundValue = (
+        boundDet: { readonly value: number; readonly dim: ExprDim },
+        boundLabel: 'min' | 'max',
+      ): number => {
+        if (paramDim === 'length' || paramDim === 'angle') {
+          if (boundDet.dim !== 'scalar' && boundDet.dim !== paramDim) {
+            throw new Error(
+              `Dimension mismatch in ${boundLabel} bound of parameter "${name}": expected ${paramDim}, got ${formatDimLabel(boundDet.dim)}`,
+            );
+          }
+          return boundDet.dim === 'scalar' && explicitUnitSpec !== undefined
+            ? boundDet.value * explicitUnitSpec.scale
+            : boundDet.value;
+        }
+        if (paramDim === 'scalar') {
+          if (boundDet.dim !== 'scalar') {
+            throw new Error(
+              `Dimension mismatch in ${boundLabel} bound of parameter "${name}": expected dimensionless scalar, got ${formatDimLabel(boundDet.dim)}`,
+            );
+          }
+          return boundDet.value;
+        }
+        if (boundDet.dim !== paramDim) {
+          throw new Error(
+            `Dimension mismatch in ${boundLabel} bound of parameter "${name}": expected ${formatDimLabel(paramDim)}, got ${formatDimLabel(boundDet.dim)}`,
+          );
+        }
+        return boundDet.value;
+      };
+
+      minVal = resolveBoundValue(minDet, 'min');
+      maxVal = resolveBoundValue(maxDet, 'max');
       if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
         throw new Error(
           `Invalid range [${minRaw}..${maxRaw}] for parameter "${name}" (expected finite min <= max)`,
@@ -229,59 +338,6 @@ export function tryEmitParamLetOrFnDeclaration(
         paramEnv[name] = env[name];
         throw new Error(
           `Parameter "${name}" value ${value} is outside declared range [${minVal}..${maxVal}]`,
-        );
-      }
-    }
-
-    let dimensionType: BarocadParamDimensionType | undefined;
-    if (kv.type !== undefined) {
-      const tRaw = kv.type.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadParamDimensionType;
-      if (!VALID_PARAM_DIM_TYPES.has(tRaw)) {
-        throw new Error(`Invalid param type "${kv.type}" (expected length | angle | count | ratio)`);
-      }
-      dimensionType = tRaw;
-    } else if (detailed.dim === 'length') {
-      dimensionType = 'length';
-    } else if (detailed.dim === 'angle') {
-      dimensionType = 'angle';
-    }
-
-    if (isCompoundDim(detailed.dim) && dimensionType !== undefined) {
-      throw new Error(
-        `Dimension mismatch on parameter "${name}": ${formatDimLabel(detailed.dim)} expression is incompatible with type=${dimensionType}`,
-      );
-    }
-    if (detailed.dim === 'length' && dimensionType !== undefined && dimensionType !== 'length') {
-      throw new Error(
-        `Dimension mismatch on parameter "${name}": length expression is incompatible with type=${dimensionType}`,
-      );
-    }
-    if (detailed.dim === 'angle' && dimensionType !== undefined && dimensionType !== 'angle') {
-      throw new Error(
-        `Dimension mismatch on parameter "${name}": angle expression is incompatible with type=${dimensionType}`,
-      );
-    }
-
-    let unit: BarocadParamUnit | undefined;
-    if (kv.unit !== undefined) {
-      const uRaw = kv.unit.replace(/^["']|["']$/g, '').trim() as BarocadParamUnit;
-      if (!VALID_PARAM_UNITS.has(uRaw)) {
-        throw new Error(`Invalid param unit "${kv.unit}" (expected mm | cm | m | in | deg | rad)`);
-      }
-      unit = uRaw;
-      if (dimensionType === undefined) {
-        dimensionType = LENGTH_UNITS.has(uRaw) ? 'length' : 'angle';
-      }
-    } else if (detailed.unit) {
-      unit = detailed.unit;
-    }
-
-    if (unit !== undefined && dimensionType !== undefined) {
-      const unitIsLen = LENGTH_UNITS.has(unit);
-      const unitIsAng = ANGLE_UNITS.has(unit);
-      if ((unitIsLen && dimensionType !== 'length') || (unitIsAng && dimensionType !== 'angle')) {
-        throw new Error(
-          `Incompatible unit="${unit}" with type=${dimensionType} on parameter "${name}"`,
         );
       }
     }
