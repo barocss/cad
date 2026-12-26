@@ -257,7 +257,7 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
 
   assert.equal(buildBarocadDownloadFilename('My Bugatti.step'), 'My-Bugatti.barocad');
   assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v4 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v5 DSL Grammar'));
 });
 
 test('refuses invalid syntax, unknown references, and degenerate geometry cleanly', () => {
@@ -1059,4 +1059,292 @@ mate m_draft fastened block base
   assert.equal(rt2.mates[0].kind, 'revolute');
   assert.equal(rt2.mates[0].axis, 'y');
   assert.deepEqual(rt2.mates[0].limits, [-180, 180]);
+});
+
+test('v5: selective edge filtering on fillet and chamfer (top, bottom, vertical, outer, and 0-match diagnostic)', () => {
+  const baseVol = 40 * 30 * 20;
+
+  // 1. fillet edges=top vs edges=all
+  const resTop = compileBarocad(`
+box b size=[40, 30, 20]
+fillet b r=2 edges=top
+`);
+  assert.equal(resTop.ok, true, resTop.ok ? '' : resTop.errors.join('; '));
+  if (!resTop.ok) return;
+  const topFilletNode = resTop.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(topFilletNode && topFilletNode.kind === 'fillet');
+  assert.equal(topFilletNode.edges.length, 4, 'top filter on box must select exactly 4 top edges');
+
+  const resAll = compileBarocad(`
+box b size=[40, 30, 20]
+fillet b r=2 edges=all
+`);
+  assert.equal(resAll.ok, true);
+  if (!resAll.ok) return;
+  const allFilletNode = resAll.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(allFilletNode && allFilletNode.kind === 'fillet');
+  assert.equal(allFilletNode.edges.length, 12, 'all filter on box must select all 12 edges');
+
+  const evalTop = evaluateDoc(resTop.doc, 1);
+  const evalAll = evaluateDoc(resAll.doc, 1);
+  assert.equal(evalTop.ok, true);
+  assert.equal(evalAll.ok, true);
+  if (!evalTop.ok || !evalAll.ok) return;
+  assert.equal(evalTop.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'top-filleted box must be watertight');
+  assert.ok(
+    evalTop.bodies[0].volume > evalAll.bodies[0].volume && evalTop.bodies[0].volume < baseVol,
+    `expected allVol(${evalAll.bodies[0].volume}) < topVol(${evalTop.bodies[0].volume}) < baseVol(${baseVol})`,
+  );
+
+  // 2. fillet edges=vertical exact analytic volume check: (w*d - (4 - pi)*r^2) * h
+  const resVert = compileBarocad(`
+box b size=[40, 30, 20]
+fillet b r=3 edges=vertical
+`);
+  assert.equal(resVert.ok, true, resVert.ok ? '' : resVert.errors.join('; '));
+  if (!resVert.ok) return;
+  const vertFilletNode = resVert.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(vertFilletNode && vertFilletNode.kind === 'fillet');
+  assert.equal(vertFilletNode.edges.length, 4, 'vertical filter on box must select exactly 4 vertical edges');
+  const evalVert = evaluateDoc(resVert.doc, 1);
+  assert.equal(evalVert.ok, true);
+  if (!evalVert.ok) return;
+  const expectedVertVol = (40 * 30 - (4 - Math.PI) * 9) * 20;
+  assert.ok(
+    Math.abs(evalVert.bodies[0].volume - expectedVertVol) < 2.0,
+    `expected vertical-fillet volume ~${expectedVertVol.toFixed(2)}, got ${evalVert.bodies[0].volume.toFixed(2)}`,
+  );
+  assert.equal(evalVert.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+
+  // 3. chamfer edges=bottom
+  const resBot = compileBarocad(`
+box b size=[40, 30, 20]
+chamfer b d=2 edges=bottom
+`);
+  assert.equal(resBot.ok, true, resBot.ok ? '' : resBot.errors.join('; '));
+  if (!resBot.ok) return;
+  const botChamferNode = resBot.doc.nodes.find((n) => n.kind === 'chamfer');
+  assert.ok(botChamferNode && botChamferNode.kind === 'chamfer');
+  assert.equal(botChamferNode.edges.length, 4, 'bottom filter on box must select exactly 4 bottom edges');
+  const evalBot = evaluateDoc(resBot.doc, 1);
+  assert.equal(evalBot.ok, true);
+  if (!evalBot.ok) return;
+  assert.equal(evalBot.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+  assert.ok(evalBot.bodies[0].volume < baseVol && evalBot.bodies[0].volume > baseVol - 500);
+
+  // 4. fillet edges=outer on holed plate excludes inner bore edges
+  const resOuter = compileBarocad(`
+box plate size=[60, 40, 10]
+hole plate d=16 through=true at=[0, 0, 0]
+fillet plate r=1.5 edges=outer
+`);
+  assert.equal(resOuter.ok, true, resOuter.ok ? '' : resOuter.errors.join('; '));
+  if (!resOuter.ok) return;
+  const outerFilletNode = resOuter.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(outerFilletNode && outerFilletNode.kind === 'fillet');
+  assert.equal(outerFilletNode.edges.length, 12, 'outer filter on holed plate must select 12 outer box edges and exclude inner bore rims');
+  const evalOuter = evaluateDoc(resOuter.doc, 1);
+  assert.equal(evalOuter.ok, true);
+  if (!evalOuter.ok) return;
+  assert.equal(evalOuter.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+
+  // 5. 0-match filter emits a clear diagnostic warning instead of silent failure
+  const resZero = compileBarocad(`
+cylinder c r=10 h=20
+fillet c r=1 edges=vertical
+`);
+  assert.equal(resZero.ok, true);
+  if (resZero.ok) {
+    assert.ok(
+      resZero.warnings.some((w) => /edges=vertical matched 0 edges/.test(w)),
+      `expected 0-match warning, got: ${resZero.warnings.join('; ')}`,
+    );
+  }
+
+  // 6. Invalid edges filter is refused cleanly
+  const resBad = compileBarocad(`
+box b size=[20, 20, 20]
+fillet b r=1 edges=diagonal
+`);
+  assert.equal(resBad.ok, false);
+  if (!resBad.ok) {
+    assert.match(resBad.errors[0], /Invalid fillet edges filter/);
+  }
+});
+
+test('v5: smooth 3D path sweep and angled sketch planes (rot & tilt) produce watertight B-Reps with exact bounds', () => {
+  // 1. 3D smooth=true path + sweep
+  const smooth3DSrc = `
+sketch sec on xy:
+  circle r=4
+sketch rail on xy:
+  path [[0, 0, 0], [30, 15, 25], [60, 0, 50]] smooth=true
+sweep tube profile=sec path=rail
+`;
+  const resSweep = compileBarocad(smooth3DSrc);
+  assert.equal(resSweep.ok, true, resSweep.ok ? '' : resSweep.errors.join('; '));
+  if (!resSweep.ok) return;
+  const sweepNode = resSweep.doc.nodes.find((n) => n.kind === 'sweep-curve');
+  assert.ok(sweepNode && sweepNode.kind === 'sweep-curve');
+  assert.equal(sweepNode.path.degree, 3, 'smooth=true path must emit degree-3 cubic NURBS SweepCurvePath');
+  assert.equal(
+    sweepNode.path.knots.length,
+    sweepNode.path.controlPoints.length + sweepNode.path.degree + 1,
+    'NURBS knot vector invariant knots.length === controlPoints.length + degree + 1 must hold',
+  );
+  const evalSweep = evaluateDoc(resSweep.doc, 1);
+  assert.equal(evalSweep.ok, true);
+  if (!evalSweep.ok) return;
+  const tubeBody = evalSweep.bodies[0];
+  assert.equal(tubeBody.mesh.edges.filter((e) => e.boundary).length, 0, '3D smooth sweep must be watertight');
+  assert.ok(tubeBody.volume > 2500 && tubeBody.volume < 6000, `unexpected 3D tube volume: ${tubeBody.volume}`);
+  const b = tubeBody.mesh.bounds;
+  assert.ok(b.max[0] - b.min[0] > 55, `expected X span > 55mm, got ${b.max[0] - b.min[0]}`);
+  assert.ok(b.max[1] - b.min[1] > 15, `expected Y span > 15mm, got ${b.max[1] - b.min[1]}`);
+  assert.ok(b.max[2] - b.min[2] > 45, `expected Z span > 45mm, got ${b.max[2] - b.min[2]}`);
+
+  // Round-trip decompile -> compile parity for 3D smooth sweep
+  const decompiled = decompileStudioDocToBarocad(resSweep.doc);
+  assert.ok(decompiled.includes('smooth=true'), 'decompiled 3D smooth sweep must preserve smooth=true');
+  const recompiled = compileBarocad(decompiled);
+  assert.equal(recompiled.ok, true, recompiled.ok ? '' : recompiled.errors.join('; '));
+
+  // 2. Angled sketch plane with rot=[0, 30, 0]
+  const tiltedRotSrc = `
+sketch s on xy at=[0, 0, 10] rot=[0, 30, 0]:
+  rect w=20 h=10
+extrude bar from s depth=40
+`;
+  const resRot = compileBarocad(tiltedRotSrc);
+  assert.equal(resRot.ok, true, resRot.ok ? '' : resRot.errors.join('; '));
+  if (!resRot.ok) return;
+  const evalRot = evaluateDoc(resRot.doc, 1);
+  assert.equal(evalRot.ok, true);
+  if (!evalRot.ok) return;
+  const barBody = evalRot.bodies[0];
+  assert.equal(barBody.mesh.edges.filter((e) => e.boundary).length, 0, 'tilted extrude must be watertight');
+  assert.ok(Math.abs(barBody.volume - 8000) < 1e-1, `expected exact volume 8000, got ${barBody.volume}`);
+  const expectedZSpan = 40 * Math.cos((30 * Math.PI) / 180) + 20 * Math.sin((30 * Math.PI) / 180);
+  const actualZSpan = barBody.mesh.bounds.max[2] - barBody.mesh.bounds.min[2];
+  assert.ok(
+    Math.abs(actualZSpan - expectedZSpan) < 0.2,
+    `expected rotated Z span ${expectedZSpan.toFixed(2)}, got ${actualZSpan.toFixed(2)}`,
+  );
+
+  // 3. Angled sketch plane with tilt=45 shorthand
+  const tiltSrc = `
+sketch s on xy tilt=45:
+  rect w=20 h=10
+extrude wedge from s depth=30
+`;
+  const resTilt = compileBarocad(tiltSrc);
+  assert.equal(resTilt.ok, true, resTilt.ok ? '' : resTilt.errors.join('; '));
+  if (!resTilt.ok) return;
+  const evalTilt = evaluateDoc(resTilt.doc, 1);
+  assert.equal(evalTilt.ok, true);
+  if (!evalTilt.ok) return;
+  assert.ok(Math.abs(evalTilt.bodies[0].volume - 6000) < 1e-1);
+  const expectedTiltZ = (30 + 10) * Math.SQRT1_2;
+  const actualTiltZ = evalTilt.bodies[0].mesh.bounds.max[2] - evalTilt.bodies[0].mesh.bounds.min[2];
+  assert.ok(Math.abs(actualTiltZ - expectedTiltZ) < 0.2, `expected tilt=45 Z span ${expectedTiltZ.toFixed(2)}, got ${actualTiltZ.toFixed(2)}`);
+
+  // 4. Adversarial: mixed 2D and 3D path points refused cleanly
+  const badMix = compileBarocad(`
+sketch s on xy:
+  path [[0, 0], [10, 10, 10]]
+`);
+  assert.equal(badMix.ok, false);
+  if (!badMix.ok) assert.match(badMix.errors[0], /all be 2D|all 3D/);
+});
+
+test('v5: incremental sub-doc slice evaluation isolates target bodies and surfaces root-cause kernel errors', () => {
+  // 1. Multi-body assembly with draft + selective fillet compiles fast via dependency slices
+  const lines = [
+    ...Array.from({ length: 8 }, (_, i) => `box b_${i} size=[20, 20, 20] at=[${i * 30}, 0, 0]`),
+    'box target size=[40, 30, 20] at=[0, 60, 0]',
+    'draft target angle=5 axis=z',
+    'fillet target r=1.5 edges=top',
+  ];
+  const t0 = performance.now();
+  const res = compileBarocad(lines.join('\n'));
+  const elapsedMs = performance.now() - t0;
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  assert.ok(elapsedMs < 1500, `expected fast incremental slice compile (<1500ms), took ${elapsedMs.toFixed(1)}ms`);
+
+  // 2. When target body has a failing upstream kernel op, draft surfaces the actual root-cause error
+  const badTargetSrc = `
+box good_other size=[20, 20, 20] at=[100, 0, 0]
+box a size=[20, 20, 20]
+box b size=[30, 30, 30]
+subtract a b
+draft a angle=5 axis=z
+`;
+  const resErr = compileBarocad(badTargetSrc);
+  assert.equal(resErr.ok, false);
+  if (!resErr.ok) {
+    assert.match(resErr.errors[0], /Could not evaluate "a" for draft face selection:/);
+    // Must include a real kernel root-cause detail after the colon, not just the bare prefix
+    const detail = resErr.errors[0].split('for draft face selection:')[1]?.trim() ?? '';
+    assert.ok(detail.length > 5, `expected root-cause kernel diagnostic, got "${resErr.errors[0]}"`);
+  }
+});
+
+test('v5: fast watertight shell fallback on 3-section smooth NURBS loft completes in <3s with 0 boundary edges', () => {
+  const outerLoftSrc = `
+sketch s1 on xy at=[0, 0, 0]:
+  circle r=25
+sketch s2 on xy at=[0, 0, 40]:
+  ellipse rx=35 ry=28
+sketch s3 on xy at=[0, 0, 90]:
+  circle r=20
+loft vase from [s1, s2, s3] smooth=true
+`;
+  const shellLoftSrc = `${outerLoftSrc}shell vase t=3.5 open=top\n`;
+
+  const outerRes = compileBarocad(outerLoftSrc);
+  assert.equal(outerRes.ok, true, outerRes.ok ? '' : outerRes.errors.join('; '));
+  if (!outerRes.ok) return;
+  const outerEval = evaluateDoc(outerRes.doc, 1);
+  assert.equal(outerEval.ok, true);
+  if (!outerEval.ok) return;
+  const outerVol = outerEval.bodies[0].volume;
+
+  const t0 = performance.now();
+  const shellRes = compileBarocad(shellLoftSrc);
+  const compileAndEvalMs = performance.now() - t0;
+  assert.equal(shellRes.ok, true, shellRes.ok ? '' : shellRes.errors.join('; '));
+  if (!shellRes.ok) return;
+  assert.ok(
+    compileAndEvalMs < 3000,
+    `smooth NURBS loft shell must complete in <3000ms (was 47.7s failure), took ${compileAndEvalMs.toFixed(1)}ms`,
+  );
+  assert.equal(shellRes.kernelErrors.length, 0);
+
+  const shellEval = evaluateDoc(shellRes.doc, 1);
+  assert.equal(shellEval.ok, true);
+  if (!shellEval.ok) return;
+  const vaseBody = shellEval.bodies[0];
+  const boundaryEdges = vaseBody.mesh.edges.filter((e) => e.boundary).length;
+  assert.equal(boundaryEdges, 0, 'shelled smooth NURBS loft must be 100% watertight (0 boundary edges)');
+  assert.ok(
+    vaseBody.volume > 0 && vaseBody.volume < outerVol * 0.6,
+    `expected hollow loft volume strictly less than outer loft (${outerVol.toFixed(0)}), got ${vaseBody.volume.toFixed(0)}`,
+  );
+
+  // Also verify open=top,bottom (open-ended hollow loft tube)
+  const tubeLoftRes = compileBarocad(`${outerLoftSrc}shell vase t=3 open=top,bottom\n`);
+  assert.equal(tubeLoftRes.ok, true, tubeLoftRes.ok ? '' : tubeLoftRes.errors.join('; '));
+  if (tubeLoftRes.ok) {
+    const tubeEval = evaluateDoc(tubeLoftRes.doc, 1);
+    assert.equal(tubeEval.ok, true);
+    if (tubeEval.ok) {
+      assert.equal(tubeEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+      assert.ok(tubeEval.bodies[0].volume > 0 && tubeEval.bodies[0].volume < vaseBody.volume);
+    }
+  }
+
+  // Adversarial: shell thickness exceeding loft height is refused cleanly
+  const tooThick = compileBarocad(`${outerLoftSrc}shell vase t=95 open=top\n`);
+  assert.equal(tooThick.ok, false);
+  if (!tooThick.ok) assert.match(tooThick.errors[0], /exceeds loft height/);
 });

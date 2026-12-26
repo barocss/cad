@@ -611,31 +611,41 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       lines.push(`sketch ${profId} on ${detectPlaneName(profPlane)}${profAtArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
 
-      const pts3 = node.path.controlPoints;
-      if (pts3.length >= 2) {
+      const rawPts3 = node.path.controlPoints;
+      if (rawPts3.length >= 2) {
         const pathId = `sk_${sketchSeq++}`;
+        const isSmoothCubic = node.path.degree === 3 && (rawPts3.length - 1) % 3 === 0 && rawPts3.length >= 4;
+        const pts3 = isSmoothCubic
+          ? rawPts3.filter((_, idx) => idx % 3 === 0)
+          : rawPts3;
         const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
         const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
         const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
-        let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
-        let pathOrigin: [number, number, number] = [0, 0, 0];
-        let pts2: [number, number][];
-        if (spanZ <= spanX && spanZ <= spanY) {
-          pathPlane = 'xy';
-          pathOrigin = [0, 0, pts3[0][2]];
-          pts2 = pts3.map((p) => [p[0], p[1]]);
-        } else if (spanY <= spanX && spanY <= spanZ) {
-          pathPlane = 'xz';
-          pathOrigin = [0, pts3[0][1], 0];
-          pts2 = pts3.map((p) => [p[0], p[2]]);
+        const smoothArg = isSmoothCubic ? ' smooth=true' : '';
+        if (Math.min(spanX, spanY, spanZ) > 1e-4) {
+          lines.push(`sketch ${pathId} on xy:`);
+          lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${smoothArg}`);
         } else {
-          pathPlane = 'yz';
-          pathOrigin = [pts3[0][0], 0, 0];
-          pts2 = pts3.map((p) => [p[1], p[2]]);
+          let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
+          let pathOrigin: [number, number, number] = [0, 0, 0];
+          let pts2: [number, number][];
+          if (spanZ <= spanX && spanZ <= spanY) {
+            pathPlane = 'xy';
+            pathOrigin = [0, 0, pts3[0][2]];
+            pts2 = pts3.map((p) => [p[0], p[1]]);
+          } else if (spanY <= spanX && spanY <= spanZ) {
+            pathPlane = 'xz';
+            pathOrigin = [0, pts3[0][1], 0];
+            pts2 = pts3.map((p) => [p[0], p[2]]);
+          } else {
+            pathPlane = 'yz';
+            pathOrigin = [pts3[0][0], 0, 0];
+            pts2 = pts3.map((p) => [p[1], p[2]]);
+          }
+          const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
+          lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
+          lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${smoothArg}`);
         }
-        const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
-        lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
-        lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`);
         lines.push(`sweep ${id} profile=${profId} path=${pathId}${transformSuffix(rot, at)}${suffix}`);
       }
       continue;
