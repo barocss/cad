@@ -1,14 +1,17 @@
 import type { Brep } from './brep-core.js';
 import { type CurveRegion2, type CurveSegment2, segAt as segAtAny } from './curved-arrangement.js';
-import { dot, scale, sub, dist, dotSub, dist2 } from '../core/vec3.js';
-import { type Curve3, type P3, type Surf, nurbsParam, wrap } from './analytic-surface.js';
-import { INNER_QUARTERS, curve3, midOf, onCurve, pointOf } from './boolean-geometry.js';
+import { dot, scale, sub, add, cross, dist, dotSub, dist2, len, clamp, unitCross } from '../core/vec3.js';
+import { type Curve3, type P3, type Surf, TWO_PI, nurbsParam, wrap } from './analytic-surface.js';
+import { INNER_QUARTERS, curve3, midOf, offSurface, onCurve, pointOf } from './boolean-geometry.js';
 import { SpatialHash3 } from '../core/bvh.js';
-import type { Curve } from '../types.js';
+import { makeCurve, makeSurface, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { type Revolution, revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
+import { circleOf } from './brep-tessellate.js';
+import type { Curve, Surface, XY } from '../types.js';
 
 import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
-import { isLineCurve, isForward } from './brep-core.js';
+import { isLineCurve, isForward, senseSign } from './brep-core.js';
 import type { PreindexedBrepTopology } from './brep-types-internal.js';
 
 const _ringLengths = new WeakMap<readonly CurveSegment2[], { len: number; first: CurveSegment2 | undefined; last: CurveSegment2 | undefined; val: number }>();
@@ -298,4 +301,340 @@ export function collapseThinLensEdges(
     n++;
   }
   return n;
+}
+
+function pointToSegDist3(x: P3, a: P3, b: P3): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const l2 = dx * dx + dy * dy + dz * dz;
+  const t = l2 > 0 ? clamp(((x[0] - a[0]) * dx + (x[1] - a[1]) * dy + (x[2] - a[2]) * dz) / l2, 0, 1) : 0;
+  return Math.hypot(x[0] - a[0] - t * dx, x[1] - a[1] - t * dy, x[2] - a[2] - t * dz);
+}
+
+function sameRevolutionCarrier(r0: Revolution, r1: Revolution, size: number): boolean {
+  const flip = dot(r0.a, r1.a) < 0 ? -1 : 1;
+  if (Math.abs(Math.abs(dot(r0.a, r1.a)) - 1) > 1e-9) return false;
+  if (len(cross(sub(r1.c, r0.c), r0.a)) > 1e-7 * size) return false;
+  const dh = dotSub(r1.c, r0.c, r0.a);
+  const p0 = r0.profile, p1 = r1.profile;
+  if (p0.kind !== p1.kind) return false;
+  const ptTol = 1e-7 * size;
+  if (p0.kind === 'arc' && p1.kind === 'arc') {
+    const c1: XY = [p1.c[0], dh + flip * p1.c[1]];
+    return Math.hypot(c1[0] - p0.c[0], c1[1] - p0.c[1]) <= ptTol && Math.abs(p1.r - p0.r) <= ptTol;
+  }
+  if (p0.kind === 'line' && p1.kind === 'line') {
+    const a1: XY = [p1.p[0], dh + flip * p1.p[1]];
+    const b1: XY = [p1.q[0], dh + flip * p1.q[1]];
+    const d0 = [p0.q[0] - p0.p[0], p0.q[1] - p0.p[1]];
+    const l0 = Math.hypot(d0[0], d0[1]);
+    if (!(l0 > 1e-12)) return false;
+    const distLine = (q: XY) => Math.abs((q[0] - p0.p[0]) * d0[1] - (q[1] - p0.p[1]) * d0[0]) / l0;
+    const d1 = [b1[0] - a1[0], b1[1] - a1[1]];
+    const l1 = Math.hypot(d1[0], d1[1]);
+    if (!(l1 > 1e-12)) return false;
+    const cosAng = Math.abs((d0[0] * d1[0] + d0[1] * d1[1]) / (l0 * l1));
+    return cosAng >= 1 - 1e-9 && distLine(a1) <= ptTol && distLine(b1) <= ptTol;
+  }
+  return false;
+}
+
+function projectSurfaceUV(S: Surface, pt: P3, grid: number, maxIter: number, hScale: number): { dist: number; normal: P3 | null } {
+  const { u: U, v: V } = surfaceDomain(S);
+  const at = surfaceEvaluator(S);
+  const u0 = U[0], u1 = U[1], v0 = V[0], v1 = V[1];
+  const duSpan = Math.max(1e-12, u1 - u0), dvSpan = Math.max(1e-12, v1 - v0);
+  let bestU = 0.5 * (u0 + u1), bestV = 0.5 * (v0 + v1), bestD2 = Infinity;
+  for (let i = 0; i <= grid; i++) {
+    const u = u0 + (u1 - u0) * (i / grid);
+    for (let j = 0; j <= grid; j++) {
+      const v = v0 + (v1 - v0) * (j / grid);
+      const d2 = dist2(at(u, v), pt);
+      if (d2 < bestD2) { bestD2 = d2; bestU = u; bestV = v; }
+    }
+  }
+  let u = bestU, v = bestV;
+  const hu = hScale * (u1 - u0), hv = hScale * (v1 - v0);
+  for (let it = 0; it < maxIter; it++) {
+    const q = at(u, v), r = sub(pt, q), d2 = dot(r, r);
+    if (d2 < bestD2) bestD2 = d2;
+    const ua = Math.min(u1, u + hu), ub = Math.max(u0, u - hu);
+    const va = Math.min(v1, v + hv), vb = Math.max(v0, v - hv);
+    const du = scale(sub(at(ua, v), at(ub, v)), 1 / (ua - ub));
+    const dv = scale(sub(at(u, va), at(u, vb)), 1 / (va - vb));
+    const g11 = dot(du, du), g12 = dot(du, dv), g22 = dot(dv, dv);
+    const det = g11 * g22 - g12 * g12;
+    if (!(Math.abs(det) > 1e-300)) break;
+    const r1 = dot(r, du), r2 = dot(r, dv);
+    const nu = clamp(u + (r1 * g22 - r2 * g12) / det, u0, u1);
+    const nv = clamp(v + (g11 * r2 - g12 * r1) / det, v0, v1);
+    const step = Math.abs(nu - u) / duSpan + Math.abs(nv - v) / dvSpan;
+    u = nu; v = nv;
+    if (step < 1e-14) break;
+  }
+  const finalD = Math.sqrt(Math.min(bestD2, dist2(at(u, v), pt)));
+  const ua = Math.min(u1, u + hu), ub = Math.max(u0, u - hu);
+  const va = Math.min(v1, v + hv), vb = Math.max(v0, v - hv);
+  const n = cross(sub(at(ua, v), at(ub, v)), sub(at(u, va), at(u, vb)));
+  const nl = len(n);
+  return { dist: finalD, normal: nl > 1e-15 ? scale(n, 1 / nl) : null };
+}
+
+function extendRevolutionSurface(S: Surface, rev: Revolution, size: number, eCutCurve: Curve3): Surface | null {
+  if (!rev.patch) return null;
+  let along: 0 | 1 | -1 = -1;
+  for (const dir of [0, 1] as const) {
+    const deg = dir === 0 ? S.degreeU : S.degreeV;
+    if (deg !== 2) continue;
+    const rows = dir === 0 ? S.controlPoints[0].map((_, j) => S.controlPoints.map(r => r[j])) : S.controlPoints;
+    const wts = dir === 0 ? S.weights[0].map((_, j) => S.weights.map(r => r[j])) : S.weights;
+    const knots = dir === 0 ? S.knotsU : S.knotsV;
+    const circles = rows.map((cps, j) => cps.every(q => len(sub(q as P3, cps[0] as P3)) < 1e-9 * size) ? 'pole' as const
+      : circleOf(makeCurve('r', 2, knots.slice(), cps, wts[j].map(w => w / wts[j][0]))));
+    if (circles.some(c => c === null)) continue;
+    const real = circles.filter((c): c is NonNullable<ReturnType<typeof circleOf>> => !!c && c !== 'pole');
+    if (!real.length) continue;
+    if (real.every(q => len(cross(unitCross(q.e1, q.e2), rev.a)) < 1e-9 && len(cross(sub(q.c, rev.c), rev.a)) < 1e-7 * size)) {
+      along = dir;
+      break;
+    }
+  }
+  if (along < 0) return null;
+  const rows = along === 0 ? S.controlPoints[0].map((_, j) => S.controlPoints.map(r => r[j])) : S.controlPoints;
+  const wts = along === 0 ? S.weights[0].map((_, j) => S.weights.map(r => r[j])) : S.weights;
+  const refRow = rows.findIndex(cps => cps.some(q => len(sub(q as P3, cps[0] as P3)) >= 1e-9 * size));
+  if (refRow < 0) return null;
+  const row0 = rows[refRow];
+  const d0 = sub(row0[0] as P3, rev.c), d1 = sub(row0[1] as P3, rev.c);
+  const perp0 = sub(d0, scale(rev.a, dot(d0, rev.a)));
+  const perp1 = sub(d1, scale(rev.a, dot(d1, rev.a)));
+  const ccw = dot(cross(perp0, perp1), rev.a) >= 0 ? 1 : -1;
+  const thAtCol0 = Math.atan2(dot(perp0, rev.e2), dot(perp0, rev.e1));
+  const thLoOrig = rev.patch.th0;
+  const thHiOrig = rev.patch.th0 + rev.patch.span;
+  const thMid = 0.5 * (thLoOrig + thHiOrig);
+  let newLo = thLoOrig, newHi = thHiOrig;
+  for (let k = 0; k <= 32; k++) {
+    const pt = pointOf(eCutCurve, k / 32);
+    const d = sub(pt, rev.c), pRad = sub(d, scale(rev.a, dot(d, rev.a)));
+    if (len(pRad) <= 1e-9 * size) continue;
+    const raw = Math.atan2(dot(pRad, rev.e2), dot(pRad, rev.e1));
+    const uTh = thMid + wrap(raw - thMid);
+    if (uTh < thMid - Math.PI * 0.99 || uTh > thMid + Math.PI * 0.99) return null;
+    if (uTh < newLo) newLo = uTh;
+    if (uTh > newHi) newHi = uTh;
+  }
+  const margin = 1e-7;
+  if (newLo < thLoOrig) newLo -= margin;
+  if (newHi > thHiOrig) newHi += margin;
+  const totalSpan = newHi - newLo;
+  if (!(totalSpan > 0 && totalSpan < TWO_PI - 1e-5)) return null;
+  const spans = Math.max(1, Math.ceil(totalSpan / (Math.PI / 2) - 1e-12));
+  const startAngle = ccw > 0 ? newLo : newHi;
+  const dt = (ccw * totalSpan) / spans;
+  const wArc = Math.cos(Math.abs(dt) * 0.5);
+  const arcKnots = [0, 0, 0];
+  for (let s = 1; s < spans; s++) arcKnots.push(s / spans, s / spans);
+  arcKnots.push(1, 1, 1);
+  const rotateAboutAxis = (p: P3, angDelta: number, radScale: number): P3 => {
+    const rel = sub(p, rev.c), axial = dot(rel, rev.a), rad = sub(rel, scale(rev.a, axial));
+    const rl = len(rad);
+    if (rl <= 1e-12 * size) return [p[0], p[1], p[2]];
+    const c = Math.cos(angDelta), si = Math.sin(angDelta);
+    const rotRad = add(scale(rad, c), scale(cross(rev.a, rad), si));
+    return add(rev.c, add(scale(rev.a, axial), scale(rotRad, radScale)));
+  };
+  const newRows: P3[][] = new Array(rows.length);
+  const newWts: number[][] = new Array(rows.length);
+  for (let j = 0; j < rows.length; j++) {
+    const pStart = rows[j][0] as P3, wStart = wts[j][0];
+    const rowPts: P3[] = [rotateAboutAxis(pStart, startAngle - thAtCol0, 1)];
+    const rowW: number[] = [wStart];
+    for (let s = 0; s < spans; s++) {
+      const midAng = startAngle + dt * (s + 0.5);
+      const endAng = startAngle + dt * (s + 1);
+      rowPts.push(rotateAboutAxis(pStart, midAng - thAtCol0, 1 / wArc));
+      rowW.push(wStart * wArc);
+      rowPts.push(rotateAboutAxis(pStart, endAng - thAtCol0, 1));
+      rowW.push(wStart);
+    }
+    newRows[j] = rowPts;
+    newWts[j] = rowW;
+  }
+  if (along === 1) {
+    return makeSurface(S.id, S.degreeU, 2, [...S.knotsU], arcKnots, newRows, newWts);
+  }
+  const nArc = newRows[0].length;
+  const cpT: P3[][] = Array.from({ length: nArc }, (_, i) => newRows.map(r => r[i]));
+  const wtT: number[][] = Array.from({ length: nArc }, (_, i) => newWts.map(r => r[i]));
+  return makeSurface(S.id, 2, S.degreeV, arcKnots, [...S.knotsV], cpT, wtT);
+}
+
+/**
+ * Eliminates D102 2-edge seam-lens slivers (e.g. a curved intersection bowing < 1% of its chord across the artificial
+ * π-seam of a cone/sphere/torus/cylinder, #5114) by extending the sibling half-patch across the sliver and moving the
+ * shared seam edge directly onto the exact intersection curve — zero geometry approximation and zero tolerance inflation.
+ */
+export function collapseSameSurfaceSeamLenses(
+  pieces: readonly { readonly face: { readonly surf: Surf }; readonly out: 1 | -1 }[],
+  frozenAt: ({ readonly face: { readonly surface: Surface | unknown; readonly sense: 'forward' | 'reversed' } } | null)[],
+  edges: readonly { readonly id: string; readonly v: readonly [number, number] }[],
+  loops: { edge: string; edgeIndex: number; sense: 'forward' | 'reversed'; index: number }[][][],
+  useCount: Int32Array,
+  usePiece0: Int32Array,
+  usePiece1: Int32Array,
+  useSense0: Int8Array,
+  useSense1: Int8Array,
+  fwdCount: Int32Array,
+  revCount: Int32Array,
+  droppedSpurPieces: Set<number>,
+  extendedSurfaces: Map<number, { surface: Surface; sense: 'forward' | 'reversed' }>,
+  curveOf: (e: number) => Curve3,
+  baseEdgeTol: number,
+  origSurfaceOf: (pi: number) => { surface: Surface; sense: 'forward' | 'reversed' } | null,
+): number {
+  let collapsed = 0;
+  for (let pi = 0; pi < pieces.length; pi++) {
+    if (pieces.length - droppedSpurPieces.size <= 1) break;
+    if (frozenAt[pi] || droppedSpurPieces.has(pi)) continue;
+    const fl = loops[pi];
+    if (fl.length !== 1 || fl[0].length !== 2) continue;
+    const c0 = fl[0][0], c1 = fl[0][1];
+    const eA = c0.index, eB = c1.index;
+    if (eA === eB || useCount[eA] !== 2 || useCount[eB] !== 2) continue;
+    const va0 = edges[eA].v[0], va1 = edges[eA].v[1];
+    if (va0 === va1) continue;
+    const vb0 = edges[eB].v[0], vb1 = edges[eB].v[1];
+    if (!((va0 === vb0 && va1 === vb1) || (va0 === vb1 && va1 === vb0))) continue;
+    const kA = curveOf(eA), kB = curveOf(eB);
+    const p0 = pointOf(kA, 0), p1 = pointOf(kA, 1), chord = dist(p0, p1);
+    if (!(chord > 0)) continue;
+    const polyB: P3[] = new Array(65);
+    for (let s = 0; s <= 64; s++) polyB[s] = pointOf(kB, s / 64);
+    let maxGap = 0;
+    for (let s = 1; s < 16; s++) {
+      const x = pointOf(kA, s / 16);
+      let best = Infinity;
+      for (let j = 0; j < 64; j++) {
+        const d = pointToSegDist3(x, polyB[j], polyB[j + 1]);
+        if (d < best) best = d;
+      }
+      if (best > maxGap) maxGap = best;
+      if (maxGap >= 1e-2 * chord) break;
+    }
+    if (maxGap >= 1e-2 * chord) continue;
+
+    for (const [eSeam, eCut, cutUse] of [[eA, eB, c1], [eB, eA, c0]] as const) {
+      const pSibling = usePiece0[eSeam] === pi ? usePiece1[eSeam] : usePiece0[eSeam];
+      const pOther = usePiece0[eCut] === pi ? usePiece1[eCut] : usePiece0[eCut];
+      if (pSibling === pi || pOther === pi || pSibling === pOther || droppedSpurPieces.has(pSibling)) continue;
+      if (loops[pSibling].some(r => r.some(u => u.index === eCut))) continue;
+      const sSliv = pieces[pi].face.surf, sSib = pieces[pSibling].face.surf;
+      const kCut = curveOf(eCut);
+      let acceptedExt: { surface: Surface; sense: 'forward' | 'reversed' } | null = null;
+      let accepted = false;
+      if (sSliv.kind === 'cylinder' && sSib.kind === 'cylinder') {
+        const size = Math.max(1, sSib.r);
+        if (
+          Math.abs(Math.abs(dot(sSliv.a, sSib.a)) - 1) <= 1e-9
+          && len(cross(sub(sSliv.c, sSib.c), sSib.a)) <= 1e-7 * size
+          && Math.abs(sSliv.r - sSib.r) <= 1e-7 * size
+          && sSliv.s * pieces[pi].out === sSib.s * pieces[pSibling].out
+        ) {
+          let ok = true;
+          for (let s = 0; s <= 16; s++) {
+            if (offSurface(pieces[pSibling].face, pointOf(kCut, s / 16), baseEdgeTol) > baseEdgeTol) { ok = false; break; }
+          }
+          accepted = ok;
+        }
+      } else if (sSliv.kind === 'nurbs' && sSib.kind === 'nurbs') {
+        const curSibInfo = extendedSurfaces.get(pSibling) ?? origSurfaceOf(pSibling);
+        const curSlivInfo = extendedSurfaces.get(pi) ?? origSurfaceOf(pi);
+        if (curSibInfo && curSlivInfo) {
+          const sibSurf = curSibInfo.surface, slivSurf = curSlivInfo.surface;
+          const size = Math.max(1, sSliv.size, sSib.size);
+          const revSliv = sSliv.rev ?? revolutionOf(slivSurf, size + 1);
+          const revSib = revolutionOf(sibSurf, size + 1);
+          if (revSliv && revSib && sameRevolutionCarrier(revSib, revSliv, size)) {
+            const xMid = pointOf(curveOf(eSeam), 0.5);
+            const nSlivRaw = projectSurfaceUV(slivSurf, xMid, 8, 20, 1e-6).normal;
+            const nSibRaw = projectSurfaceUV(sibSurf, xMid, 8, 20, 1e-6).normal;
+            const nSliv = nSlivRaw ? scale(nSlivRaw, curSlivInfo.sense === 'forward' ? 1 : -1) : null;
+            const nSib = nSibRaw ? scale(nSibRaw, curSibInfo.sense === 'forward' ? 1 : -1) : null;
+            if (nSliv && nSib && dot(nSliv, nSib) >= 1 - 1e-6) {
+              const ext = extendRevolutionSurface(sibSurf, revSib, size, kCut);
+              if (ext) {
+                const { u: U0, v: V0 } = surfaceDomain(sibSurf);
+                const pTest = surfaceEvaluator(sibSurf)(0.5 * (U0[0] + U0[1]), 0.5 * (V0[0] + V0[1]));
+                const nOrig = projectSurfaceUV(sibSurf, pTest, 8, 20, 1e-6).normal;
+                const nExt = projectSurfaceUV(ext, pTest, 8, 20, 1e-6).normal;
+                if (revolutionOf(ext, size + 1) && nOrig && nExt && dot(nOrig, nExt) >= 1 - 1e-6) {
+                  let ok = true;
+                  for (let s = 0; s <= 16; s++) {
+                    if (projectSurfaceUV(ext, pointOf(kCut, s / 16), 12, 30, 1e-7).dist > baseEdgeTol) { ok = false; break; }
+                  }
+                  if (ok) {
+                    for (const ring of loops[pSibling]) {
+                      for (const u of ring) {
+                        if (u.index === eSeam) continue;
+                        const kOther = curveOf(u.index);
+                        for (let s = 0; s <= 8; s++) {
+                          if (projectSurfaceUV(ext, pointOf(kOther, s / 8), 12, 30, 1e-7).dist > baseEdgeTol) { ok = false; break; }
+                        }
+                        if (!ok) break;
+                      }
+                      if (!ok) break;
+                    }
+                  }
+                  if (ok) {
+                    acceptedExt = { surface: ext, sense: curSibInfo.sense };
+                    accepted = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!accepted) continue;
+      if (acceptedExt) {
+        extendedSurfaces.set(pSibling, acceptedExt);
+        frozenAt[pSibling] = null;
+      }
+      const newSense = cutUse.sense;
+      const newSgn = senseSign(newSense);
+      let replaced = false;
+      for (const ring of loops[pSibling]) {
+        for (let k = 0; k < ring.length; k++) {
+          if (ring[k].index === eSeam) {
+            ring[k] = { edge: edges[eCut].id, edgeIndex: -1, sense: newSense, index: eCut };
+            replaced = true;
+            break;
+          }
+        }
+        if (replaced) break;
+      }
+      if (!replaced) continue;
+      useCount[eSeam] = 0;
+      fwdCount[eSeam] = 0;
+      revCount[eSeam] = 0;
+      if (usePiece0[eCut] === pi) {
+        const prevSgn = useSense0[eCut];
+        if (prevSgn > 0) fwdCount[eCut]--; else revCount[eCut]--;
+        usePiece0[eCut] = pSibling;
+        useSense0[eCut] = newSgn;
+        if (newSgn > 0) fwdCount[eCut]++; else revCount[eCut]++;
+      } else {
+        const prevSgn = useSense1[eCut];
+        if (prevSgn > 0) fwdCount[eCut]--; else revCount[eCut]--;
+        usePiece1[eCut] = pSibling;
+        useSense1[eCut] = newSgn;
+        if (newSgn > 0) fwdCount[eCut]++; else revCount[eCut]++;
+      }
+      loops[pi].length = 0;
+      droppedSpurPieces.add(pi);
+      collapsed++;
+      break;
+    }
+  }
+  return collapsed;
 }

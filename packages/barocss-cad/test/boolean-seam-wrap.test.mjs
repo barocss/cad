@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, tessellateBrep, checkOutput, massPropertiesOf, revolveProfile, booleanAnalytic, transformBrep, checkBrep, brepMassProperties, finishBrepEdges, filletEdgesResilient } from '../dist/index.js';
+import { evaluateCadPart, tessellateBrep, checkOutput, massPropertiesOf, revolveProfile, sweepSolid, booleanAnalytic, transformBrep, checkBrep, brepMassProperties, finishBrepEdges, filletEdgesResilient } from '../dist/index.js';
 import { createBoxBrep, createCylinderBrep } from '../dist/api/index.js';
 import { oracle } from '../scripts/rb/fuzz-oracle.mjs';
 import { documentOf } from '../scripts/rb/fuzz-gen.mjs';
@@ -835,4 +835,160 @@ test('#5143: deep 5-primitive torus ∪ torus ∪ micro(cone) − sphere ∩ SO(
   const vI = brepMassProperties(i4, 1, { quadratureSegments: 32 }).volume;
   assert.ok(Math.abs((vU + vI) - (vd3 + vbx)) < 1e-3, `#5143 U+I=${vU + vI} vs d3+bx=${vd3 + vbx}`);
   assert.ok(Math.abs((vD + vI) - vd3) < 1e-3, `#5143 D+I=${vD + vI} vs d3=${vd3}`);
+});
+
+test('#5158: explicit neighbor cut seeds past an open SSI chain end stay uncovered and stitch strictly manifold (LCG seed 125)', () => {
+  const makeLcg = (seed) => { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; };
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const rot = (b, rng) => transformBrep(b, { matrix: axisAngleMat([rng() - 0.5 || 1, rng() - 0.5, rng() - 0.5], (rng() - 0.5) * Math.PI), offset: [0, 0, 0] }, '_r');
+  const mir = (b, rng) => transformBrep(b, { matrix: mirrorMat([1, rng() < 0.5 ? 0 : 1, 0]), offset: [0, 0, 0] }, '_m');
+  const tr = (b, ox, oy, oz) => transformBrep(b, { matrix: I, offset: [ox, oy, oz] });
+  const kinds = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve', 'sweep'];
+  const rng = makeLcg(125 * 7919 + 34178);
+  const prim = (id) => {
+    const k = kinds[Math.floor(rng() * kinds.length)];
+    const m = rng() < 0.5 ? Math.pow(10, -4 + rng() * 2) : 0;
+    const cx = (rng() - 0.5) * 10 + m, cy = (rng() - 0.5) * 10 + m, cz = (rng() - 0.5) * 8;
+    let b;
+    if (k === 'box') { const wx = 8 + rng() * 12, wy = 8 + rng() * 12, wz = 8 + rng() * 12; b = tr(createBoxBrep(wx, wy, wz, { id }), cx - wx / 2, cy - wy / 2, cz - wz / 2); }
+    else if (k === 'cyl') { const r = 4 + rng() * 5, h = 10 + rng() * 12; b = tr(createCylinderBrep(r, h, { id }), cx, cy, cz - h / 2); }
+    else { const R = 6 + rng() * 6, r = 1.8 + rng() * 2.5; b = tr(makeRevolvedTorus(R, r, id), cx, cy, cz); }
+    if (rng() < (id === 'o125_0' ? 0.5 : 0.45)) b = mir(b, rng);
+    if (rng() < 0.6) b = rot(b, rng);
+    return b;
+  };
+  const b0 = prim('o125_0');
+  rng();
+  const t1 = prim('o125_1'); const r1 = rng();
+  const s1 = booleanAnalytic(b0, t1, r1 < 0.4 ? 'union' : r1 < 0.75 ? 'difference' : 'intersection', { id: 'o125_s1' });
+  const t2 = prim('o125_2'); rng();
+  const vA = brepMassProperties(s1, 1).volume;
+  const vB = brepMassProperties(t2, 1).volume;
+  const u2 = booleanAnalytic(s1, t2, 'union', { id: 'o125_u2' });
+  const d2 = booleanAnalytic(s1, t2, 'difference', { id: 'o125_d2' });
+  const i2 = booleanAnalytic(s1, t2, 'intersection', { id: 'o125_i2' });
+  for (const [label, b] of [['u2', u2], ['d2', d2], ['i2', i2]]) {
+    const rep = checkBrep(b, { strict: true });
+    assert.equal(rep.valid, true, `#5158 ${label}: ${rep.issues.join('; ')}`);
+    assert.ok(rep.counts.bodies >= 1, `#5158 ${label} bodies`);
+    assert.equal(rep.counts.shells, rep.counts.bodies, `#5158 ${label} shells`);
+    assert.equal(fineMeshStats(b).watertight, true, `#5158 ${label} watertight`);
+  }
+  const vU = brepMassProperties(u2, 1).volume;
+  const vD = brepMassProperties(d2, 1).volume;
+  const vI = brepMassProperties(i2, 1).volume;
+  assert.ok(Math.abs((vU + vI) - (vA + vB)) < 1e-4, `#5158 U+I=${vU + vI} vs A+B=${vA + vB}`);
+  assert.ok(Math.abs((vD + vI) - vA) < 1e-4, `#5158 D+I=${vD + vI} vs A=${vA}`);
+});
+
+test('#5261: pole-adjacent sphere seam Hermite refinement keeps sweep intersections strictly on-surface (sw_6, sw_54) and handles near-pole vertex (mulberry 24011)', () => {
+  const makeLcg = (seed) => { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; };
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const rot = (b, rng) => transformBrep(b, { matrix: axisAngleMat([rng() - 0.5 || 1, rng() - 0.5, rng() - 0.5], (rng() - 0.5) * Math.PI), offset: [0, 0, 0] }, '_r');
+  const mir = (b, rng) => transformBrep(b, { matrix: mirrorMat([1, rng() < 0.5 ? 0 : 1, 0]), offset: [0, 0, 0] }, '_m');
+  const tr = (b, ox, oy, oz) => transformBrep(b, { matrix: I, offset: [ox, oy, oz] });
+  const makeSphere = (rng, id, m = 0) => {
+    const r = 5 + rng() * 6;
+    return tr(revolveProfile({
+      id,
+      profile: [{ kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, r] }],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    }), (rng() - 0.5) * 10 + m, (rng() - 0.5) * 10 + m, (rng() - 0.5) * 8);
+  };
+  const makeSweep = (rng, id, m = 0) => {
+    const r = 2 + rng() * 3, len = 10 + rng() * 12, bend = (rng() - 0.5) * 5;
+    const path = { kind: 'curve', id: `${id}_p`, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[0, 0, 0], [bend, 0, len * 0.5], [0, bend * 0.5, len]], weights: [1, 1, 1] };
+    return tr(sweepSolid({ id, outer: [[-r, -r], [r, -r], [r, r], [-r, r]], path, samples: 6 }), (rng() - 0.5) * 8 + m, (rng() - 0.5) * 8 + m, (rng() - 0.5) * 6 - len * 0.5);
+  };
+  for (const idx of [6, 54]) {
+    const rng = makeLcg(37000 + idx * 73);
+    const m0 = Math.pow(10, -4 + rng() * 2), m1 = Math.pow(10, -4 + rng() * 2); rng();
+    const curved = rot(mir(makeSphere(rng, `s${idx}`, m0), rng), rng);
+    const sw = makeSweep(rng, `sw${idx}`, m1);
+    const res = booleanAnalytic(curved, sw, 'intersection', { id: `sw_${idx}` });
+    const rep = checkBrep(res, { strict: true });
+    assert.equal(rep.valid, true, `#5261 sw_${idx}: ${rep.issues.join('; ')}`);
+    assert.ok(rep.maximumEdgeSurfaceGap <= 1e-6, `#5261 sw_${idx} maxEdgeSurfaceGap=${rep.maximumEdgeSurfaceGap}`);
+    assert.equal(fineMeshStats(res).watertight, true, `#5261 sw_${idx} watertight`);
+    const vA = brepMassProperties(curved, 1).volume, vB = brepMassProperties(sw, 1).volume;
+    const vU = brepMassProperties(booleanAnalytic(curved, sw, 'union', { id: `sw_${idx}_u` }), 1).volume;
+    const vD = brepMassProperties(booleanAnalytic(curved, sw, 'difference', { id: `sw_${idx}_d` }), 1).volume;
+    const vI = brepMassProperties(res, 1).volume;
+    assert.ok(Math.abs((vU + vI) - (vA + vB)) < 1e-3, `#5261 sw_${idx} U+I=${vU + vI} vs A+B=${vA + vB}`);
+    assert.ok(Math.abs((vD + vI) - vA) < 1e-3, `#5261 sw_${idx} D+I=${vD + vI} vs A=${vA}`);
+  }
+
+  // Near-pole stitched vertex (~3.7e-8 mm off pole) keeps exact limit azimuth (mulberry 24011).
+  const mulberry = (a) => () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rng = mulberry(24011);
+  const kinds = ['box', 'cyl', 'cone', 'sphere', 'torus', 'revolve'];
+  const prim = (id) => {
+    const k = kinds[Math.floor(rng() * 6)];
+    const cx = (rng() - 0.5) * 12, cy = (rng() - 0.5) * 12, cz = (rng() - 0.5) * 8;
+    if (k === 'box') { const wx = 8 + rng() * 12, wy = 8 + rng() * 12, wz = 8 + rng() * 12; return tr(createBoxBrep(wx, wy, wz, { id }), cx - wx / 2, cy - wy / 2, cz - wz / 2); }
+    if (k === 'cyl') { const r = 4 + rng() * 5, h = 10 + rng() * 12; return tr(createCylinderBrep(r, h, { id }), cx, cy, cz - h / 2); }
+    if (k === 'cone') { const rb = 5 + rng() * 6, rt = 1 + rng() * 3, h = 10 + rng() * 12; return tr(revolveProfile({ id, profile: [{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [rb, 0] }, { kind: 'line', start: [rt, h] }, { kind: 'line', start: [0, h] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }), cx, cy, cz); }
+    if (k === 'sphere') { const r = 5 + rng() * 6; return tr(revolveProfile({ id, profile: [{ kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, r] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }), cx, cy, cz); }
+    if (k === 'torus') { const R = 6 + rng() * 6, r = 1.8 + rng() * 2.5; return tr(makeRevolvedTorus(R, r, id), cx, cy, cz); }
+    const r1 = 5 + rng() * 5, r2 = 3 + rng() * 4, h = 10 + rng() * 10;
+    return tr(revolveProfile({ id, profile: [{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [r1, 0] }, { kind: 'line', start: [r2, h * 0.6] }, { kind: 'line', start: [r1 * 0.7, h] }, { kind: 'line', start: [0, h] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }), cx, cy, cz);
+  };
+  let cur = prim('s24011_0');
+  const nOps = 2 + Math.floor(rng() * 2);
+  for (let i = 1; i <= nOps; i++) {
+    let tool = prim(`s24011_${i}`);
+    if (rng() < 0.30) tool = rot(tool, rng);
+    else if (rng() < 0.25) tool = mir(tool, rng);
+    const mode = rng() < 0.55 ? 'union' : (rng() < 0.85 ? 'difference' : 'intersection');
+    cur = booleanAnalytic(cur, tool, mode, { id: `s24011_o${i}` });
+    const rep = checkBrep(cur, { strict: true });
+    assert.equal(rep.valid, true, `#5261 mulberry 24011 step ${i}: ${rep.issues.join('; ')}`);
+  }
+});
+
+test('#5114: 2-edge same-surface revolution seam-lens sliver merges into sibling patch without tolerance inflation (rc_59)', () => {
+  const makeLcg = (seed) => { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; };
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const rot = (b, rng) => transformBrep(b, { matrix: axisAngleMat([rng() - 0.5 || 1, rng() - 0.5, rng() - 0.5], (rng() - 0.5) * Math.PI), offset: [0, 0, 0] }, '_r');
+  const mir = (b, rng) => transformBrep(b, { matrix: mirrorMat([1, rng() < 0.5 ? 0 : 1, 0]), offset: [0, 0, 0] }, '_m');
+  const tr = (b, ox, oy, oz) => transformBrep(b, { matrix: I, offset: [ox, oy, oz] });
+  const rng = makeLcg(10000 + 59 * 131);
+  const mA = Math.pow(10, -4 + rng() * 2), mB = Math.pow(10, -4 + rng() * 2);
+  const r1 = 5 + rng() * 5, r2 = 3 + rng() * 4, h = 10 + rng() * 10;
+  const a = rot(mir(tr(revolveProfile({
+    id: 'r59',
+    profile: [{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [r1, 0] }, { kind: 'line', start: [r2, h * 0.6] }, { kind: 'line', start: [r1 * 0.7, h] }, { kind: 'line', start: [0, h] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), (rng() - 0.5) * 10 + mA, (rng() - 0.5) * 10 + mA, (rng() - 0.5) * 8), rng), rng);
+  const rb = 5 + rng() * 6, rt = 1 + rng() * 3, hc = 10 + rng() * 12;
+  const b = rot(mir(tr(revolveProfile({
+    id: 'c59',
+    profile: [{ kind: 'line', start: [0, 0] }, { kind: 'line', start: [rb, 0] }, { kind: 'line', start: [rt, hc] }, { kind: 'line', start: [0, hc] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }), (rng() - 0.5) * 10 + mB, (rng() - 0.5) * 10 + mB, (rng() - 0.5) * 8), rng), rng);
+
+  const vA = brepMassProperties(a, 1).volume, vB = brepMassProperties(b, 1).volume;
+  const vols = {};
+  for (const op of ['union', 'difference', 'intersection']) {
+    const res = booleanAnalytic(a, b, op, { id: `rc59_${op[0]}` });
+    const rep = checkBrep(res, { strict: true });
+    assert.equal(rep.valid, true, `#5114 rc_59 ${op}: ${rep.issues.join('; ')}`);
+    assert.equal(rep.issues.some(iss => iss.includes('sliver')), false, `#5114 rc_59 ${op} sliver`);
+    assert.ok(rep.maximumEdgeSurfaceGap <= 1e-6, `#5114 rc_59 ${op} maxGap=${rep.maximumEdgeSurfaceGap}`);
+    assert.ok(res.edges.every(e => e.tolerance <= 1e-6 + 1e-12), `#5114 rc_59 ${op} edge tol inflated`);
+    const { watertight, volFine } = fineMeshStats(res);
+    assert.equal(watertight, true, `#5114 rc_59 ${op} watertight`);
+    vols[op] = brepMassProperties(res, 1).volume;
+    assert.ok(vols[op] > 0 && Math.abs(volFine - vols[op]) / vols[op] < 1e-2, `#5114 rc_59 ${op} fine=${volFine} vs mp=${vols[op]}`);
+  }
+  assert.ok(Math.abs((vols.union + vols.intersection) - (vA + vB)) < 1e-4, `#5114 U+I=${vols.union + vols.intersection} vs A+B=${vA + vB}`);
+  assert.ok(Math.abs((vols.difference + vols.intersection) - vA) < 1e-4, `#5114 D+I=${vols.difference + vols.intersection} vs A=${vA}`);
 });
