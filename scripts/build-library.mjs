@@ -45,6 +45,7 @@ export const LIBRARIES = Object.freeze([
   { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', deps: ['barocss-cad', 'barocss-cad-solver', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
   { id: 'barocss-cad-drawing', dir: 'packages/barocss-cad-drawing', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-cad-model'] },
   { id: 'barocss-cad-agent', dir: 'packages/barocss-cad-agent', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-drawing'] },
+  { id: 'barocss-barocad', dir: 'packages/barocss-barocad', deps: ['barocss-cad-model'] },
   { id: 'barocss-plugin-runtime', dir: 'packages/barocss-plugin-runtime', deps: ['barocss-cad-model'] },
   { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', deps: ['barocss-cad', 'barocss-cad-solver', 'barocss-cad-cae', 'barocss-cad-projection', 'barocss-cad-model', 'barocss-cad-drawing', 'barocss-cad-agent', 'barocss-plugin-runtime', 'barocss-plugin-ai-diff', 'barocss-plugin-convergent-mesh', 'barocss-plugin-lattice-3mf', 'barocss-plugin-vcarve-text'] },
   { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', deps: ['barocss-cad'] },

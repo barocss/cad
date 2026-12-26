@@ -89,6 +89,18 @@ export default tseslint.config(
       ] }],
     },
   },
+  {
+    files: ['packages/barocss-barocad/**/*.{ts,mjs,js}'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [
+        { group: ['react', 'react/*', 'react-dom', 'react-dom/*'], message: '@barocss/barocad has no UI: React stays in the app.' },
+        { group: ['@barocss/gpu', '@barocss/gpu/*'], message: '@barocss/barocad has no GPU: rendering stays in the app.' },
+        { group: ['**/apps/**', '@barocss/cad-studio-app', '@barocss/cad-studio-app/*'], message: '@barocss/barocad imports nothing of an app.' },
+        { group: ['@barocss/cad-cli', '@barocss/cad-cli/*'], message: '@barocss/barocad sits below @barocss/cad-cli.' },
+        { group: ['@barocss/barocad', '@barocss/barocad/*'], message: 'Inside @barocss/barocad, import its modules by relative path.' },
+      ] }],
+    },
+  },
   // P4 (2026-10-27): in the kernel's hot folders a
   // function made in a loop must not read a variable the loop changes. Bind the value to a const first, or mark a
   // callback that runs at once and gathers into the variable with a reasoned disable comment.

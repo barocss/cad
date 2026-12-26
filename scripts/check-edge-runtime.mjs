@@ -45,6 +45,7 @@ export const EDGE_SAFE_PACKAGES = Object.freeze([
   { name: '@barocss/cad-solver', dir: 'packages/barocss-cad-solver', entry: 'dist/index.js', subpaths: ['dist/sketch.js', 'dist/assembly.js', 'dist/ink.js'] },
   { name: '@barocss/cad-drawing', dir: 'packages/barocss-cad-drawing', entry: 'dist/index.js', subpaths: ['dist/sheets.js', 'dist/views.js', 'dist/issues.js', 'dist/io.js'] },
   { name: '@barocss/cad-agent', dir: 'packages/barocss-cad-agent', entry: 'dist/index.js', subpaths: ['dist/tools.js', 'dist/schemas.js', 'dist/spec.js', 'dist/brief.js', 'dist/timeline.js'] },
+  { name: '@barocss/barocad', dir: 'packages/barocss-barocad', entry: 'dist/index.js' },
   { name: '@barocss/plugin-runtime', dir: 'packages/barocss-plugin-runtime', entry: 'dist/index.js' },
 ]);
 

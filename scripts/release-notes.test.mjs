@@ -31,6 +31,7 @@ const EXPECTED_PUBLIC_SDK_NAMES = Object.freeze([
   '@barocss/cad-model',
   '@barocss/cad-drawing',
   '@barocss/cad-agent',
+  '@barocss/barocad',
   '@barocss/plugin-runtime',
   '@barocss/cad-cli',
 ]);

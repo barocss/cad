@@ -1,0 +1,943 @@
+import { bodyKey, emptyDoc, prefixDoc, type DocPlane, type LoftSection, type ModelNode } from '@barocss/cad-model/doc';
+import { evaluateDoc } from '@barocss/cad-model/engine';
+import { evaluateBarocadExpr } from './expr.js';
+import type {
+  BarocadBodyAppearanceSpec,
+  BarocadCheckResult,
+  BarocadCompileResult,
+  BarocadMaterialDef,
+  BarocadParam,
+  BarocadRenderCamera,
+  BarocadRenderLook,
+  BarocadRenderSpec,
+} from './types.js';
+
+const VALID_RENDER_LOOKS: ReadonlySet<BarocadRenderLook> = new Set([
+  'dark-rim',
+  'studio-white',
+  'matte-black',
+  'warm-hero',
+  'cad-clay',
+]);
+
+const VALID_RENDER_CAMERAS: ReadonlySet<BarocadRenderCamera> = new Set([
+  'iso',
+  'front',
+  'side',
+  'top',
+]);
+
+/** Extracts the first fenced `barocad` / `cad` / `partdown` block from LLM markdown. */
+export function extractBarocadBlock(markdown: string): string | null {
+  const match = markdown.match(/```(?:barocad|cad|partdown)\s*\r?\n([\s\S]*?)```/i);
+  if (!match) return null;
+  const code = match[1].trim();
+  return code.length > 0 ? code : null;
+}
+
+/** Removes the fenced `barocad` block from markdown to keep the chat bubble clean. */
+export function stripBarocadBlock(markdown: string): string {
+  return markdown.replace(/```(?:barocad|cad|partdown)\s*\r?\n[\s\S]*?```/gi, '').trim();
+}
+
+/** Replaces a single `param <name> = <expr>` value in BaroCAD source for instant live edits. */
+export function updateBarocadParam(source: string, name: string, newValue: number): string {
+  if (!Number.isFinite(newValue)) return source;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^(\\s*param\\s+${escaped}\\s*=\\s*)([^\\r\\n]*?)(\\s*(?:\\[|#|\\/\\/)[^\\r\\n]*)?$`, 'm');
+  const formatted = Number.isInteger(newValue) ? String(newValue) : String(Math.round(newValue * 1000) / 1000);
+  return source.replace(re, (_m, prefix: string, _oldVal: string, rest?: string) => `${prefix}${formatted}${rest ? ` ${rest.trimStart()}` : ''}`);
+}
+
+/** Builds a clean `.barocad` download filename from a document name. */
+export function buildBarocadDownloadFilename(fileName: string): string {
+  const base = fileName
+    .trim()
+    .replace(/\.(barocad|bcad|step|stp|stl|3mf|obj)$/i, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${base || 'model'}.barocad`;
+}
+
+function stripComment(line: string): string {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && ch === '#') return line.slice(0, i);
+    else if (!inQuotes && ch === '/' && line[i + 1] === '/') return line.slice(0, i);
+  }
+  return line;
+}
+
+function parseKvArgs(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    while (i < len && /\s/.test(raw[i])) i++;
+    if (i >= len) break;
+    const keyStart = i;
+    while (i < len && /[A-Za-z0-9_]/.test(raw[i])) i++;
+    const key = raw.slice(keyStart, i);
+    while (i < len && /\s/.test(raw[i])) i++;
+    if (!key || raw[i] !== '=') {
+      while (i < len && !/\s/.test(raw[i])) i++;
+      continue;
+    }
+    i++;
+    while (i < len && /\s/.test(raw[i])) i++;
+    const valStart = i;
+    if (raw[i] === '"') {
+      i++;
+      while (i < len && raw[i] !== '"') i++;
+      if (i < len) i++;
+    } else if (raw[i] === '[') {
+      let depth = 0;
+      while (i < len) {
+        if (raw[i] === '[') depth++;
+        else if (raw[i] === ']') { depth--; if (depth === 0) { i++; break; } }
+        i++;
+      }
+    } else {
+      let paren = 0;
+      while (i < len) {
+        const ch = raw[i];
+        if (ch === '(') paren++;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (paren === 0 && /\s/.test(ch)) {
+          const rest = raw.slice(i).trimStart();
+          if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(rest)) break;
+        }
+        i++;
+      }
+    }
+    out[key] = raw.slice(valStart, i).trim();
+  }
+  return out;
+}
+
+function splitTopLevelCommas(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '[' || ch === '(') depth++;
+    else if (ch === ']' || ch === ')') depth--;
+    else if (ch === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function parseVec3(raw: string | undefined, env: Readonly<Record<string, number>>, fallback: [number, number, number]): [number, number, number] {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Expected [x,y,z], got "${raw}"`);
+  const parts = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (parts.length !== 3) throw new Error(`Expected 3 components in "${raw}"`);
+  return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env), evaluateBarocadExpr(parts[2], env)];
+}
+
+function parsePolygon2D(raw: string, env: Readonly<Record<string, number>>): [number, number][] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Expected polygon [[x,y], ...], got "${raw}"`);
+  const items = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (items.length < 3) throw new Error('Polygon requires at least 3 points');
+  return items.map((item) => {
+    const t = item.trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) throw new Error(`Expected [x,y] point, got "${item}"`);
+    const coords = splitTopLevelCommas(t.slice(1, -1));
+    if (coords.length !== 2) throw new Error(`Expected 2 coordinates in "${item}"`);
+    return [evaluateBarocadExpr(coords[0], env), evaluateBarocadExpr(coords[1], env)];
+  });
+}
+
+function planeFor(name: 'xy' | 'xz' | 'yz', origin: [number, number, number] = [0, 0, 0]): DocPlane {
+  if (name === 'xz') return { origin, normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  if (name === 'yz') return { origin, normal: [1, 0, 0], xAxis: [0, 1, 0] };
+  return { origin, normal: [0, 0, 1], xAxis: [1, 0, 0] };
+}
+
+function axisPlane(axis: 'x' | 'y' | 'z', origin: [number, number, number]): DocPlane {
+  if (axis === 'x') return { origin, normal: [1, 0, 0], xAxis: [0, 1, 0] };
+  if (axis === 'y') return { origin, normal: [0, 1, 0], xAxis: [1, 0, 0] };
+  return { origin, normal: [0, 0, 1], xAxis: [1, 0, 0] };
+}
+
+function revolvePlaneForAxis(axis: 'x' | 'y' | 'z'): DocPlane {
+  if (axis === 'x') return { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [0, -1, 0] };
+  if (axis === 'y') return { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  return { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+}
+
+function parseColor(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(cleaned) ? cleaned : undefined;
+}
+
+function parseIdent(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(cleaned) ? cleaned : undefined;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function offsetSketchToXYPlane(
+  profileNode: Extract<ModelNode, { kind: 'sketch' }>,
+  dx: number,
+  dy: number,
+): Extract<ModelNode, { kind: 'sketch' }> {
+  const xyPlane: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  if (profileNode.profile === 'rectangle' && profileNode.min && profileNode.max) {
+    return {
+      ...profileNode,
+      plane: xyPlane,
+      min: [Number(profileNode.min[0]) + dx, Number(profileNode.min[1]) + dy],
+      max: [Number(profileNode.max[0]) + dx, Number(profileNode.max[1]) + dy],
+    };
+  }
+  if (profileNode.profile === 'circle' && profileNode.center) {
+    return {
+      ...profileNode,
+      plane: xyPlane,
+      center: [Number(profileNode.center[0]) + dx, Number(profileNode.center[1]) + dy],
+    };
+  }
+  if (profileNode.profile === 'polygon' && profileNode.points) {
+    return {
+      ...profileNode,
+      plane: xyPlane,
+      points: profileNode.points.map(([x, y]) => [Number(x) + dx, Number(y) + dy]),
+    };
+  }
+  return { ...profileNode, plane: xyPlane };
+}
+
+/** Formats a kernel `FriendlyError` or generic error into a concise diagnostic string. */
+export function formatKernelEvalError(rawErr: unknown): string {
+  if (typeof rawErr === 'string' && rawErr.trim()) return rawErr.trim();
+  if (rawErr && typeof rawErr === 'object') {
+    const obj = rawErr as {
+      detail?: unknown;
+      message?: unknown;
+      title?: unknown;
+      feature?: unknown;
+      code?: unknown;
+    };
+    const detail = typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : undefined;
+    const message = typeof obj.message === 'string' && obj.message.trim() ? obj.message.trim() : undefined;
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined;
+    const feature = typeof obj.feature === 'string' && obj.feature.trim() ? `[${obj.feature.trim()}] ` : '';
+    const primary = detail ?? message ?? title;
+    if (primary) return `${feature}${primary}`;
+  }
+  return 'Script evaluated to 0 solid bodies';
+}
+
+interface SourceLine {
+  readonly lineNo: number;
+  readonly indent: number;
+  readonly text: string;
+}
+
+interface PartTemplate {
+  readonly name: string;
+  readonly lineNo: number;
+  readonly color?: string;
+  readonly materialName?: string;
+  readonly atRaw?: string;
+  readonly rotRaw?: string;
+  readonly bodyLines: SourceLine[];
+}
+
+interface PlaceStatement {
+  readonly lineNo: number;
+  readonly partName: string;
+  readonly alias?: string;
+  readonly atRaw?: string;
+  readonly rotRaw?: string;
+}
+
+interface BodyRecord {
+  nodeIdx: number;
+  rootIdx: number;
+  color?: string;
+  material?: BarocadMaterialDef;
+  consumed?: boolean;
+}
+
+interface SketchRecord {
+  planeName: 'xy' | 'xz' | 'yz';
+  origin: [number, number, number];
+  profileNode: Extract<ModelNode, { kind: 'sketch' }>;
+}
+
+/** Compiles a BaroCAD v2 DSL script (`material`, `render:`, `part`/`place`, `loft`, `mirror`) into a verified `StudioDoc`. */
+export function compileBarocad(source: string, _baseDocName?: string): BarocadCompileResult {
+  const errors: string[] = [];
+  const kernelErrors: string[] = [];
+  const warnings: string[] = [];
+  const params: BarocadParam[] = [];
+  const checks: BarocadCheckResult[] = [];
+  const materialsMap = new Map<string, BarocadMaterialDef>();
+  const materialsList: BarocadMaterialDef[] = [];
+  const env: Record<string, number> = {};
+  const nodes: ModelNode[] = [];
+  const emittedBodies = new Map<string, BodyRecord>();
+  const partsList: string[] = [];
+  const partTemplates = new Map<string, PartTemplate>();
+  const partOrder: PartTemplate[] = [];
+  const places: PlaceStatement[] = [];
+  const renderLines: SourceLine[] = [];
+  const topLevelLines: SourceLine[] = [];
+
+  const pushNode = (node: ModelNode): number => { nodes.push(node); return nodes.length - 1; };
+
+  const applyTransforms = (startIdx: number, rot: [number, number, number], at: [number, number, number]): number => {
+    let cur = startIdx;
+    const axes: readonly ['x' | 'y' | 'z', number][] = [['x', rot[0]], ['y', rot[1]], ['z', rot[2]]];
+    for (const [axis, angle] of axes) {
+      if (Math.abs(angle) > 1e-6) {
+        cur = pushNode({ kind: 'rotate', parent: { node: cur, side: 'solid' }, axis, angle, pivot: [0, 0, 0] });
+      }
+    }
+    if (Math.abs(at[0]) > 1e-6 || Math.abs(at[1]) > 1e-6 || Math.abs(at[2]) > 1e-6) {
+      cur = pushNode({ kind: 'translate', parent: { node: cur, side: 'solid' }, offset: at });
+    }
+    return cur;
+  };
+
+  const resolveAppearance = (
+    kv: Record<string, string>,
+    scope: { defaultColor?: string; defaultMaterial?: BarocadMaterialDef },
+  ): { color?: string; material?: BarocadMaterialDef } => {
+    const matName = parseIdent(kv.material);
+    const mat = matName ? materialsMap.get(matName) : undefined;
+    if (matName && !mat) {
+      throw new Error(`Unknown material "${matName}"`);
+    }
+    const explicitColor = parseColor(kv.color);
+    const resolvedMat = mat ?? scope.defaultMaterial;
+    const color = explicitColor ?? resolvedMat?.base ?? scope.defaultColor;
+    return { color, material: resolvedMat };
+  };
+
+  // Pass 1: Separate top-level declarations, `render:` block, `part <name>:` blocks, and `place` statements.
+  const rawLines = source.split(/\r?\n/);
+  let currentPart: PartTemplate | null = null;
+  let inRenderBlock = false;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const lineNo = i + 1;
+    const uncommented = stripComment(rawLines[i]);
+    const text = uncommented.trim();
+    if (!text) continue;
+    const indent = uncommented.length - uncommented.trimStart().length;
+
+    if (inRenderBlock && indent > 0) {
+      renderLines.push({ lineNo, indent, text });
+      continue;
+    }
+    inRenderBlock = false;
+
+    if (currentPart && indent > 0) {
+      currentPart.bodyLines.push({ lineNo, indent, text });
+      continue;
+    }
+    currentPart = null;
+
+    if (/^render\s*:$/i.test(text)) {
+      inRenderBlock = true;
+      continue;
+    }
+
+    const partMatch = text.match(/^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+    if (partMatch) {
+      const [, name, restRaw] = partMatch;
+      const kv = parseKvArgs(restRaw.replace(/:$/, ''));
+      currentPart = {
+        name,
+        lineNo,
+        color: parseColor(kv.color),
+        materialName: parseIdent(kv.material),
+        atRaw: kv.at,
+        rotRaw: kv.rot,
+        bodyLines: [],
+      };
+      partTemplates.set(name, currentPart);
+      partOrder.push(currentPart);
+      continue;
+    }
+
+    const placeMatch = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i);
+    if (placeMatch) {
+      const [, partName, alias, rest] = placeMatch;
+      const kv = parseKvArgs(rest);
+      places.push({ lineNo, partName, alias, atRaw: kv.at, rotRaw: kv.rot });
+      continue;
+    }
+
+    topLevelLines.push({ lineNo, indent, text });
+  }
+
+  // Helper to emit geometry lines in a local scope (either top-level or inside a `part` / `place` instance).
+  const emitGeometryLines = (
+    lines: readonly SourceLine[],
+    scope: {
+      prefix?: string;
+      defaultColor?: string;
+      defaultMaterial?: BarocadMaterialDef;
+      instanceAt: [number, number, number];
+      instanceRot: [number, number, number];
+    },
+  ) => {
+    const sketches = new Map<string, SketchRecord>();
+    const localBodies = new Map<string, BodyRecord>();
+    let activeSketch: { id: string; planeName: 'xy' | 'xz' | 'yz'; origin: [number, number, number]; indent: number } | null = null;
+
+    for (const { lineNo, indent, text } of lines) {
+      try {
+        if (activeSketch && indent > activeSketch.indent) {
+          const plane = planeFor(activeSketch.planeName, activeSketch.origin);
+          if (/^rect\b/i.test(text)) {
+            const kv = parseKvArgs(text.replace(/^rect\b/i, ''));
+            const w = evaluateBarocadExpr(kv.w ?? kv.width ?? '', env);
+            const h = evaluateBarocadExpr(kv.h ?? kv.height ?? '', env);
+            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
+            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            if (w <= 0 || h <= 0) throw new Error('rect requires positive w and h');
+            sketches.set(activeSketch.id, {
+              planeName: activeSketch.planeName,
+              origin: activeSketch.origin,
+              profileNode: { kind: 'sketch', profile: 'rectangle', min: [cx - w / 2, cy - h / 2], max: [cx + w / 2, cy + h / 2], plane },
+            });
+          } else if (/^circle\b/i.test(text)) {
+            const kv = parseKvArgs(text.replace(/^circle\b/i, ''));
+            const r = kv.r ?? kv.radius ? evaluateBarocadExpr(kv.r ?? kv.radius, env) : kv.d ? evaluateBarocadExpr(kv.d, env) / 2 : NaN;
+            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
+            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            if (!Number.isFinite(r) || r <= 0) throw new Error('circle requires positive r');
+            sketches.set(activeSketch.id, {
+              planeName: activeSketch.planeName,
+              origin: activeSketch.origin,
+              profileNode: { kind: 'sketch', profile: 'circle', center: [cx, cy], radius: r, plane },
+            });
+          } else if (/^polygon\b/i.test(text)) {
+            const points = parsePolygon2D(text.replace(/^polygon\b\s*/i, ''), env);
+            sketches.set(activeSketch.id, {
+              planeName: activeSketch.planeName,
+              origin: activeSketch.origin,
+              profileNode: { kind: 'sketch', profile: 'polygon', points, plane },
+            });
+          } else {
+            throw new Error(`Unknown sketch primitive "${text}"`);
+          }
+          continue;
+        }
+        activeSketch = null;
+
+        const paramMatch = text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
+        if (paramMatch) {
+          const [, name, rhsRaw] = paramMatch;
+          const rangeMatch = rhsRaw.match(/\[\s*([+-]?[0-9.]+)\s*\.\.\s*([+-]?[0-9.]+)\s*\]\s*$/);
+          const exprStr = (rangeMatch ? rhsRaw.slice(0, rangeMatch.index) : rhsRaw).trim();
+          const value = evaluateBarocadExpr(exprStr, env);
+          env[name] = value;
+          params.push({ name, value, expr: exprStr, ...(rangeMatch ? { min: Number(rangeMatch[1]), max: Number(rangeMatch[2]) } : {}) });
+          continue;
+        }
+
+        const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i);
+        if (matMatch) {
+          const [, name, rest] = matMatch;
+          const kv = parseKvArgs(rest);
+          const base = parseColor(kv.base ?? kv.color);
+          if (!base) throw new Error(`material "${name}" requires base="#hex"`);
+          const metalnessRaw = kv.metalness ?? kv.metallic;
+          const roughnessRaw = kv.roughness;
+          const opacityRaw = kv.opacity;
+          const mat: BarocadMaterialDef = {
+            name,
+            base,
+            ...(metalnessRaw !== undefined ? { metalness: clamp(evaluateBarocadExpr(metalnessRaw, env), 0, 1) } : {}),
+            ...(roughnessRaw !== undefined ? { roughness: clamp(evaluateBarocadExpr(roughnessRaw, env), 0.02, 1) } : {}),
+            ...(opacityRaw !== undefined ? { opacity: clamp(evaluateBarocadExpr(opacityRaw, env), 0.05, 1) } : {}),
+          };
+          materialsMap.set(name, mat);
+          const existingIdx = materialsList.findIndex((m) => m.name === name);
+          if (existingIdx >= 0) materialsList[existingIdx] = mat;
+          else materialsList.push(mat);
+          continue;
+        }
+
+        const checkMatch = text.match(/^check\s+(.+?)\s*(<=|>=|==|!=|<|>)\s*(.+)$/i);
+        if (checkMatch) {
+          const [, lhsRaw, op, rhsRaw] = checkMatch;
+          const lhs = evaluateBarocadExpr(lhsRaw, env);
+          const rhs = evaluateBarocadExpr(rhsRaw, env);
+          const passed = op === '<' ? lhs < rhs : op === '<=' ? lhs <= rhs : op === '>' ? lhs > rhs : op === '>=' ? lhs >= rhs : op === '==' ? Math.abs(lhs - rhs) < 1e-6 : Math.abs(lhs - rhs) >= 1e-6;
+          checks.push({ expr: `${lhsRaw.trim()} ${op} ${rhsRaw.trim()}`, passed, lhs, rhs });
+          continue;
+        }
+
+        const sketchMatch = text.match(/^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+(xy|xz|yz)\b(.*)$/i);
+        if (sketchMatch) {
+          const [, id, planeRaw, restRaw] = sketchMatch;
+          const kv = parseKvArgs(restRaw.replace(/:$/, ''));
+          activeSketch = { id, planeName: planeRaw.toLowerCase() as 'xy' | 'xz' | 'yz', origin: parseVec3(kv.at, env, [0, 0, 0]), indent };
+          continue;
+        }
+
+        const extrudeMatch = text.match(/^extrude\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (extrudeMatch) {
+          const [, id, sketchId, rest] = extrudeMatch;
+          const sk = sketches.get(sketchId);
+          if (!sk) throw new Error(`Unknown sketch "${sketchId}"`);
+          const kv = parseKvArgs(rest);
+          const depth = evaluateBarocadExpr(kv.depth ?? kv.h ?? kv.height ?? '', env);
+          if (depth <= 0) throw new Error('extrude requires positive depth');
+          const basePlane = sk.profileNode.plane ?? planeFor(sk.planeName, sk.origin);
+          const plane: DocPlane = kv.symmetric === 'true'
+            ? { ...basePlane, origin: [basePlane.origin[0] - basePlane.normal[0] * (depth / 2), basePlane.origin[1] - basePlane.normal[1] * (depth / 2), basePlane.origin[2] - basePlane.normal[2] * (depth / 2)] }
+            : basePlane;
+          const skIdx = pushNode({ ...sk.profileNode, plane });
+          const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: depth });
+          const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const revolveMatch = text.match(/^revolve\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (revolveMatch) {
+          const [, id, sketchId, rest] = revolveMatch;
+          const sk = sketches.get(sketchId);
+          if (!sk) throw new Error(`Unknown sketch "${sketchId}"`);
+          const kv = parseKvArgs(rest);
+          const axis: 'x' | 'y' = kv.axis?.toLowerCase() === 'x' ? 'x' : 'y';
+          const angle = kv.angle ? evaluateBarocadExpr(kv.angle, env) : 360;
+          const skIdx = pushNode(sk.profileNode);
+          const revIdx = pushNode({ kind: 'revolve', sketch: skIdx, axis, angle });
+          const finalIdx = applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const loftMatch = text.match(/^loft\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+\[([^\]]+)\](.*)$/i);
+        if (loftMatch) {
+          const [, id, listRaw, rest] = loftMatch;
+          const sketchIds = listRaw
+            .split(/[,\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (sketchIds.length < 2) throw new Error('loft requires at least 2 sketch IDs');
+          const records = sketchIds.map((sid) => {
+            const rec = sketches.get(sid);
+            if (!rec) throw new Error(`Unknown sketch "${sid}" in loft`);
+            return rec;
+          });
+          const planeName = records[0].planeName;
+          for (const rec of records) {
+            if (rec.planeName !== planeName) {
+              throw new Error(`loft sketches must share the same plane (${planeName})`);
+            }
+          }
+          const kv = parseKvArgs(rest);
+          const smooth = kv.smooth !== 'false';
+          const sections: LoftSection[] = [];
+          const seenZ: number[] = [];
+          for (const rec of records) {
+            let dx = 0;
+            let dy = 0;
+            let zHeight = 0;
+            if (planeName === 'xy') {
+              dx = rec.origin[0];
+              dy = rec.origin[1];
+              zHeight = rec.origin[2];
+            } else if (planeName === 'xz') {
+              dx = rec.origin[0];
+              dy = rec.origin[2];
+              zHeight = -rec.origin[1];
+            } else {
+              // yz plane: local (u, v) = (Y, Z), loft axis = X
+              dx = rec.origin[1];
+              dy = rec.origin[2];
+              zHeight = rec.origin[0];
+            }
+            if (seenZ.some((prev) => Math.abs(prev - zHeight) < 1e-4)) {
+              throw new Error('loft sections must be placed at distinct offsets along the loft axis');
+            }
+            seenZ.push(zHeight);
+            const skIdx = pushNode(offsetSketchToXYPlane(rec.profileNode, dx, dy));
+            sections.push({ sketch: skIdx, z: zHeight });
+          }
+          const loftIdx = pushNode({ kind: 'loft', sections, ...(smooth ? { smooth: true } : {}) });
+          let orientedIdx = loftIdx;
+          if (planeName === 'xz') {
+            orientedIdx = applyTransforms(loftIdx, [90, 0, 0], [0, 0, 0]);
+          } else if (planeName === 'yz') {
+            orientedIdx = applyTransforms(loftIdx, [90, 0, 90], [0, 0, 0]);
+          }
+          const finalIdx = applyTransforms(orientedIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: loftIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const mirrorMatch = text.match(/^mirror\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:from\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+(?:across|plane=)\s*(xy|xz|yz)\b(.*)$/i);
+        if (mirrorMatch) {
+          const [, id, targetId, planeRaw, rest] = mirrorMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in mirror`);
+          const plane = planeRaw.toLowerCase() as 'xy' | 'xz' | 'yz';
+          const kv = parseKvArgs(rest);
+          const mirrorIdx = pushNode({
+            kind: 'mirror',
+            parent: { node: target.nodeIdx, side: 'solid' },
+            plane,
+            keep: true,
+          });
+          target.consumed = true;
+          const finalIdx = applyTransforms(mirrorIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = kv.color || kv.material ? resolveAppearance(kv, scope) : { color: target.color, material: target.material };
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: target.rootIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const boxMatch = text.match(/^box\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (boxMatch) {
+          const [, id, rest] = boxMatch;
+          const kv = parseKvArgs(rest);
+          const [w, d, h] = parseVec3(kv.size, env, [0, 0, 0]);
+          if (w <= 0 || d <= 0 || h <= 0) throw new Error('box requires positive size=[w,d,h]');
+          const skIdx = pushNode({ kind: 'sketch', profile: 'rectangle', min: [-w / 2, -d / 2], max: [w / 2, d / 2], plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] } });
+          const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: h });
+          const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const cylMatch = text.match(/^cylinder\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (cylMatch) {
+          const [, id, rest] = cylMatch;
+          const kv = parseKvArgs(rest);
+          const r = kv.r ?? kv.radius ? evaluateBarocadExpr(kv.r ?? kv.radius, env) : kv.d ? evaluateBarocadExpr(kv.d, env) / 2 : NaN;
+          const h = evaluateBarocadExpr(kv.h ?? kv.height ?? kv.depth ?? '', env);
+          if (!Number.isFinite(r) || r <= 0 || h <= 0) throw new Error('cylinder requires positive r and h');
+          const axis = (kv.axis?.toLowerCase() as 'x' | 'y' | 'z') || 'z';
+          const origin: [number, number, number] = axis === 'x' ? [-h / 2, 0, 0] : axis === 'y' ? [0, -h / 2, 0] : [0, 0, -h / 2];
+          const skIdx = pushNode({ kind: 'sketch', profile: 'circle', center: [0, 0], radius: r, plane: axisPlane(axis, origin) });
+          const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: h });
+          const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const sphereMatch = text.match(/^sphere\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (sphereMatch) {
+          const [, id, rest] = sphereMatch;
+          const kv = parseKvArgs(rest);
+          const r = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
+          if (r <= 0) throw new Error('sphere requires positive r');
+          const pts: [number, number][] = [[0, -r]];
+          for (let s = 1; s < 20; s++) {
+            const a = -Math.PI / 2 + (Math.PI * s) / 20;
+            pts.push([Math.max(1e-3, r * Math.cos(a)), r * Math.sin(a)]);
+          }
+          pts.push([0, r]);
+          const skIdx = pushNode({ kind: 'sketch', profile: 'polygon', points: pts, plane: revolvePlaneForAxis('z') });
+          const revIdx = pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
+          const finalIdx = applyTransforms(revIdx, [0, 0, 0], parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const coneMatch = text.match(/^cone\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (coneMatch) {
+          const [, id, rest] = coneMatch;
+          const kv = parseKvArgs(rest);
+          const r1 = evaluateBarocadExpr(kv.r1 ?? kv.r ?? '', env);
+          const r2 = kv.r2 ? evaluateBarocadExpr(kv.r2, env) : 0;
+          const h = evaluateBarocadExpr(kv.h ?? kv.height ?? '', env);
+          if (r1 <= 0 || r2 < 0 || h <= 0) throw new Error('cone requires positive r1, h and non-negative r2');
+          const axis = (kv.axis?.toLowerCase() as 'x' | 'y' | 'z') || 'z';
+          const pts: [number, number][] = r2 > 1e-4 ? [[0, -h / 2], [r1, -h / 2], [r2, h / 2], [0, h / 2]] : [[0, -h / 2], [r1, -h / 2], [0, h / 2]];
+          const skIdx = pushNode({ kind: 'sketch', profile: 'polygon', points: pts, plane: revolvePlaneForAxis(axis) });
+          const revIdx = pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
+          const finalIdx = applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const torusMatch = text.match(/^torus\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (torusMatch) {
+          const [, id, rest] = torusMatch;
+          const kv = parseKvArgs(rest);
+          const majorR = evaluateBarocadExpr(kv.R ?? kv.major ?? '', env);
+          const minorR = evaluateBarocadExpr(kv.r ?? kv.minor ?? '', env);
+          if (majorR <= 0 || minorR <= 0 || minorR >= majorR) throw new Error('torus requires 0 < r < R');
+          const axis = (kv.axis?.toLowerCase() as 'x' | 'y' | 'z') || 'z';
+          const skIdx = pushNode({ kind: 'sketch', profile: 'circle', center: [majorR, 0], radius: minorR, plane: revolvePlaneForAxis(axis) });
+          const revIdx = pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
+          const finalIdx = applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const boolMatch = text.match(/^(union|subtract|intersect)\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?$/i);
+        if (boolMatch) {
+          const [, opRaw, aId, bId, asId] = boolMatch;
+          const a = localBodies.get(aId);
+          const b = localBodies.get(bId);
+          if (!a) throw new Error(`Unknown body "${aId}"`);
+          if (!b) throw new Error(`Unknown body "${bId}"`);
+          const op = opRaw.toLowerCase();
+          const nodeIdx = op === 'subtract'
+            ? pushNode({ kind: 'difference', parent: { node: a.nodeIdx, side: 'solid' }, tool: { node: b.nodeIdx, side: 'solid' } })
+            : pushNode({ kind: op === 'union' ? 'union' : 'intersect', left: { node: a.nodeIdx, side: 'solid' }, right: { node: b.nodeIdx, side: 'solid' } });
+          b.consumed = true;
+          if (asId && asId !== aId) a.consumed = true;
+          localBodies.set(asId ?? aId, { nodeIdx, rootIdx: a.rootIdx, color: a.color, material: a.material });
+          continue;
+        }
+
+        const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (edgeOpMatch) {
+          const [, opRaw, targetId, rest] = edgeOpMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}"`);
+          const kv = parseKvArgs(rest);
+          const op = opRaw.toLowerCase();
+          const val = evaluateBarocadExpr(op === 'fillet' ? (kv.r ?? kv.radius ?? '') : (kv.d ?? kv.distance ?? ''), env);
+          if (val <= 0) throw new Error(`${op} requires positive ${op === 'fillet' ? 'r' : 'd'}`);
+          const probeDoc = prefixDoc({ ...emptyDoc(), parameters: { ...env }, nodes: [...nodes] }, nodes.length);
+          const probeEval = evaluateDoc(probeDoc, 1);
+          const targetKey = bodyKey({ node: target.nodeIdx, side: 'solid' }, probeDoc.nodes);
+          const targetBody = probeEval.ok ? probeEval.bodies.find((b) => b.key === targetKey) : undefined;
+          const edgeNames = (targetBody?.mesh.edges ?? [])
+            .map((e) => e.names?.[0])
+            .filter((n): n is string => Boolean(n));
+          if (edgeNames.length === 0) {
+            warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`);
+          } else {
+            const edgeNode: ModelNode = op === 'fillet'
+              ? { kind: 'fillet', parent: { node: target.nodeIdx, side: 'solid' }, edges: edgeNames, radius: val }
+              : { kind: 'chamfer', parent: { node: target.nodeIdx, side: 'solid' }, edges: edgeNames, distance: val };
+            const tryDoc = prefixDoc({ ...emptyDoc(), parameters: { ...env }, nodes: [...nodes, edgeNode] }, nodes.length + 1);
+            if (evaluateDoc(tryDoc, 1).ok) {
+              localBodies.set(targetId, { ...target, nodeIdx: pushNode(edgeNode) });
+            } else {
+              warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (radius/distance ${val} mm too large)`);
+            }
+          }
+          continue;
+        }
+
+        throw new Error(`Unrecognized statement "${text}"`);
+      } catch (err) {
+        errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    for (const [childId, rec] of localBodies) {
+      if (rec.consumed) continue;
+      const finalIdx = applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
+      const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
+      emittedBodies.set(fullName, { nodeIdx: finalIdx, rootIdx: rec.rootIdx, color: rec.color, material: rec.material });
+    }
+  };
+
+  // Pass 2: Evaluate top-level params/materials/checks/flat geometry first so params & materials are available to all parts & render.
+  emitGeometryLines(topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] });
+
+  // Parse `render:` block after params are evaluated.
+  let renderSpec: BarocadRenderSpec | undefined;
+  if (renderLines.length > 0) {
+    let look: BarocadRenderLook | undefined;
+    let exposure: number | undefined;
+    let rim: number | undefined;
+    let roughness: number | undefined;
+    let camera: BarocadRenderCamera | undefined;
+    for (const { lineNo, text } of renderLines) {
+      try {
+        const kvMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\s)\s*(.+)$/);
+        if (!kvMatch) throw new Error(`Invalid render directive "${text}"`);
+        const key = kvMatch[1].toLowerCase();
+        const rawVal = kvMatch[2].replace(/^["']|["']$/g, '').trim();
+        if (key === 'look') {
+          const cand = rawVal.toLowerCase() as BarocadRenderLook;
+          if (!VALID_RENDER_LOOKS.has(cand)) {
+            throw new Error(`Unknown render look "${rawVal}" (expected dark-rim | studio-white | matte-black | warm-hero | cad-clay)`);
+          }
+          look = cand;
+        } else if (key === 'exposure') {
+          exposure = clamp(evaluateBarocadExpr(rawVal, env), 0.3, 2.5);
+        } else if (key === 'rim') {
+          rim = clamp(evaluateBarocadExpr(rawVal, env), 0, 3);
+        } else if (key === 'roughness') {
+          roughness = clamp(evaluateBarocadExpr(rawVal, env), 0.02, 1);
+        } else if (key === 'camera') {
+          const cand = rawVal.toLowerCase() as BarocadRenderCamera;
+          if (!VALID_RENDER_CAMERAS.has(cand)) {
+            throw new Error(`Unknown render camera "${rawVal}" (expected iso | front | side | top)`);
+          }
+          camera = cand;
+        } else {
+          warnings.push(`Line ${lineNo}: ignored unknown render property "${key}"`);
+        }
+      } catch (err) {
+        errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    renderSpec = {
+      ...(look ? { look } : {}),
+      ...(exposure !== undefined ? { exposure } : {}),
+      ...(rim !== undefined ? { rim } : {}),
+      ...(roughness !== undefined ? { roughness } : {}),
+      ...(camera ? { camera } : {}),
+    };
+  }
+
+  const resolvePartMaterial = (part: PartTemplate): { color?: string; material?: BarocadMaterialDef } => {
+    if (part.materialName) {
+      const mat = materialsMap.get(part.materialName);
+      if (!mat) throw new Error(`Unknown material "${part.materialName}" on part "${part.name}"`);
+      return { color: part.color ?? mat.base, material: mat };
+    }
+    return { color: part.color };
+  };
+
+  const placedNames = new Set(places.map((p) => p.partName));
+  for (const part of partOrder) {
+    if (placedNames.has(part.name)) continue;
+    try {
+      const partAt = parseVec3(part.atRaw, env, [0, 0, 0]);
+      const partRot = parseVec3(part.rotRaw, env, [0, 0, 0]);
+      const partLook = resolvePartMaterial(part);
+      partsList.push(part.name);
+      emitGeometryLines(part.bodyLines, {
+        prefix: part.name,
+        defaultColor: partLook.color,
+        defaultMaterial: partLook.material,
+        instanceAt: partAt,
+        instanceRot: partRot,
+      });
+    } catch (err) {
+      errors.push(`Line ${part.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const placeCounts = new Map<string, number>();
+  for (const pl of places) {
+    const tpl = partTemplates.get(pl.partName);
+    if (!tpl) {
+      errors.push(`Line ${pl.lineNo}: Unknown part "${pl.partName}" in place statement`);
+      continue;
+    }
+    try {
+      const n = (placeCounts.get(pl.partName) ?? 0) + 1;
+      placeCounts.set(pl.partName, n);
+      const instanceId = pl.alias ?? `${pl.partName}_${n}`;
+      const tplAt = parseVec3(tpl.atRaw, env, [0, 0, 0]);
+      const tplRot = parseVec3(tpl.rotRaw, env, [0, 0, 0]);
+      const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
+      const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
+      const tplLook = resolvePartMaterial(tpl);
+      partsList.push(instanceId);
+      emitGeometryLines(tpl.bodyLines, {
+        prefix: instanceId,
+        defaultColor: tplLook.color,
+        defaultMaterial: tplLook.material,
+        instanceAt: [tplAt[0] + plAt[0], tplAt[1] + plAt[1], tplAt[2] + plAt[2]],
+        instanceRot: [tplRot[0] + plRot[0], tplRot[1] + plRot[1], tplRot[2] + plRot[2]],
+      });
+    } catch (err) {
+      errors.push(`Line ${pl.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors, kernelErrors };
+  if (nodes.length === 0) {
+    const msg = 'BaroCAD script produced no 3D geometry nodes.';
+    return { ok: false, errors: [msg], kernelErrors: [msg] };
+  }
+
+  const base = emptyDoc();
+  base.parameters = { ...env };
+  base.nodes = nodes;
+  const doc = prefixDoc(base, nodes.length);
+  const bodyLooks: Record<string, { name: string; color?: string }> = {};
+  const bodyAppearances: Record<string, BarocadBodyAppearanceSpec> = {};
+  for (const [id, rec] of emittedBodies) {
+    const key = bodyKey({ node: rec.nodeIdx, side: 'solid' }, doc.nodes);
+    bodyLooks[key] = { name: id, ...(rec.color ? { color: rec.color } : {}) };
+    if (rec.material) {
+      bodyAppearances[key] = {
+        color: rec.color ?? rec.material.base,
+        ...(rec.material.metalness !== undefined ? { metallic: rec.material.metalness } : {}),
+        ...(rec.material.roughness !== undefined ? { roughness: rec.material.roughness } : {}),
+        ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
+      };
+    }
+  }
+  if (Object.keys(bodyLooks).length > 0) doc.bodies = bodyLooks;
+
+  if (Object.keys(bodyAppearances).length > 0) {
+    renderSpec = { ...(renderSpec ?? {}), bodyAppearances };
+  }
+
+  const evalRes = evaluateDoc(doc, 1);
+  if (!evalRes.ok || evalRes.bodies.length === 0) {
+    const evalErr = !evalRes.ok
+      ? formatKernelEvalError(evalRes.error)
+      : 'Script evaluated to 0 solid bodies';
+    kernelErrors.push(evalErr);
+    return { ok: false, errors: [evalErr], kernelErrors };
+  }
+
+  for (const body of evalRes.bodies) {
+    if (!body.mesh || body.mesh.positions.length === 0) {
+      kernelErrors.push(`Body "${body.key}" produced an empty tessellated mesh.`);
+    } else if (typeof body.volume === 'number' && (!Number.isFinite(body.volume) || body.volume <= 0)) {
+      kernelErrors.push(`Body "${body.key}" has non-positive volume (${body.volume}).`);
+    }
+  }
+
+  if (evalRes.bodies.length < emittedBodies.size) {
+    const missing = emittedBodies.size - evalRes.bodies.length;
+    const msg = `Expected ${emittedBodies.size} solid bodies but B-Rep kernel produced ${evalRes.bodies.length} (${missing} missing).`;
+    kernelErrors.push(msg);
+    warnings.push(msg);
+  }
+
+  const finalParts = partsList.length > 0 ? partsList : [...emittedBodies.keys()];
+  return {
+    ok: true,
+    doc,
+    params,
+    parts: finalParts,
+    checks,
+    materials: materialsList,
+    ...(renderSpec ? { render: renderSpec } : {}),
+    nodeCount: doc.nodes.length,
+    evaluatedBodyCount: evalRes.bodies.length,
+    warnings,
+    kernelErrors,
+  };
+}
