@@ -33,7 +33,7 @@ export interface SpurRackSpec {
   readonly faceWidth: number;
   /** From the pitch line to the back of the bar (more than the dedendum 1.25 m plus a rim of m). */
   readonly height: number;
-  /** 20° only in this stage. */
+  /** Standard pressure angle in degrees (default 20°; 12°..35°). */
   readonly pressureAngle?: number;
   /** Circumferential thickness taken off each tooth on the pitch line (the rack's share of the backlash). */
   readonly toothThicknessReduction?: number;
@@ -74,7 +74,7 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
   if (!(Number.isFinite(spec.faceWidth) && spec.faceWidth > 0 && spec.faceWidth <= 10000)) throw gearError('INVALID_INPUT', 'faceWidth must be a number of mm above 0');
   const alphaDeg = spec.pressureAngle ?? 20;
   if (!Number.isFinite(alphaDeg)) throw gearError('INVALID_INPUT', 'pressureAngle must be a finite number');
-  if (alphaDeg !== 20) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: only 20° in this stage`);
+  if (!(alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   // (Helical: the transverse section — pitch π m_t, pressure angle α_t, heights in m_n — sliding along the rack as it
   // rises: −tan β for a right-hand label, +tan β for a left.)
   const cb = Math.cos(beta), alpha = Math.atan(Math.tan(alphaDeg * Math.PI / 180) / cb), ha = m, hf = 1.25 * m, p = Math.PI * m / cb, t = Math.tan(alpha), shear = -Math.tan(beta);
@@ -87,7 +87,7 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
   const filleted = spec.rootPolicy === 'filleted';
   if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-corner' && !filleted) throw gearError('INVALID_INPUT', `root policy ${fmtGearVal(spec.rootPolicy)}: 'schematic-corner' or 'filleted'`);
   if (!filleted && spec.rootFilletRadius !== undefined) throw gearError('INVALID_INPUT', "rootFilletRadius belongs to a filleted root (rootPolicy 'filleted')");
-  const fillet = filleted ? rackFillet(spec.rootFilletRadius ?? 0.38 * m, beta, alpha, hf, root) : undefined;
+  const fillet = filleted ? rackFillet(spec.rootFilletRadius, m, beta, alpha, hf, root) : undefined;
   return { generator: filleted ? 'spur-rack@1' : 'spur-rack@0', length: n * p, pitch: p, toothThickness: s, tipWidth: tip, rootWidth: root, addendum: ha, dedendum: hf,
     ...(fillet ? { rootFillet: { radius: fillet.rho, flankEndDepth: fillet.depth } } : {}),
     diagnostics: fillet ? [] : [{ code: 'ROOT_TRANSITION_UNVALIDATED', severity: 'warning', message: 'the flanks meet the root line at a corner: a schematic root, not the cutting tool\'s' }], alpha, alphaN: alphaDeg * Math.PI / 180, s, mn: m, beta, shear, ...(fillet ? { fillet } : {}) };
@@ -101,9 +101,12 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
  * leave a flat on the root, else refused naming the largest ρ.
  */
 export interface RackFillet { readonly rho: number; readonly a: number; readonly b: number; readonly dx: number; readonly thetaT: number; readonly depth: number }
-function rackFillet(rho: number, beta: number, alpha: number, hf: number, rootWidth: number): RackFillet {
-  const a = beta ? rho / Math.cos(beta) : rho, b = rho, t = Math.tan(alpha), ca = Math.cos(alpha), sa = Math.sin(alpha);
-  const reach = beta ? Math.sqrt(a * a * ca * ca + b * b * sa * sa) : rho, k = reach / rho, rhoMax = rootWidth / (2 * (k / ca - t));
+function rackFillet(rhoIn: number | undefined, m: number, beta: number, alpha: number, hf: number, rootWidth: number): RackFillet {
+  const t = Math.tan(alpha), ca = Math.cos(alpha), sa = Math.sin(alpha);
+  const k = beta ? Math.sqrt((ca / Math.cos(beta)) ** 2 + sa * sa) : 1, rhoMax = rootWidth / (2 * (k / ca - t));
+  // Default 0.38 m matches ISO 53 basic rack at 20°; at higher α (e.g. 25°) where 0.38 m >= rhoMax, cap at 0.8 * rhoMax.
+  const rho = rhoIn ?? (0.38 * m < rhoMax ? 0.38 * m : 0.8 * rhoMax);
+  const a = beta ? rho / Math.cos(beta) : rho, b = rho, reach = k * rho;
   if (!(Number.isFinite(rho) && rho > 0 && rho < rhoMax)) throw gearError('INVALID_INPUT', `rootFilletRadius must be above 0 and below ${rhoMax.toFixed(6)} mm (where the two fillets of a gap meet)`);
   // The centre: b above the root line and, from the flank's foot, along the root by reach / cos α − b tan α.
   const dx = reach / ca - b * t, thetaT = Math.PI + Math.atan(b / a * t);

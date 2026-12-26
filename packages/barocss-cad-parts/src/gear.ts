@@ -164,7 +164,7 @@ export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { a
   if (!(s > 0)) throw gearError('INVALID_INPUT', `a thickness reduction of ${red} mm leaves no tooth (the reference thickness is ${s0.toFixed(4)} mm)`);
   const psi = s / d + inv(alpha), tipHalf = psi - inv(Math.acos(rb / ra));
   if (!(tipHalf > 0)) throw gearError('SELF_INTERSECTION', `the tooth comes to a point below its tip circle${x > 0 ? ` (a shift of ${x} on ${z} teeth)` : ''}`);
-  const root = generated ? rackRoot(m, z, x, red, spec.toolTipRadius ?? 0.38 * m, r, rb, ra, psi, beta ? alpha : alphaN, beta, beta ? mt : m) : undefined;
+  const root = generated ? rackRoot(m, z, x, red, spec.toolTipRadius, r, rb, ra, psi, beta ? alpha : alphaN, beta, beta ? mt : m) : undefined;
   return { referenceDiameter: d, baseDiameter: 2 * rb, tipDiameter: 2 * ra, rootDiameter: 2 * rf, circularPitch: Math.PI * mt, toothThickness: s, tipThickness: 2 * ra * tipHalf, alpha, rb, ra, rf, r, psi, mn: m, mt, beta, alphaN, rs: root ? root.rStart : Math.max(rb, rf), ...(root ? { root } : {}) };
 }
 
@@ -248,11 +248,14 @@ function filletOffInvolute(R: RackRoot, phi: number): number {
  * Helical (D131): in the transverse plane, the ellipse's tangent point with the flank at θ_F = −atan((b / a) tan α_t),
  * hF = r − (yc + b sin θ_F), α the transverse α_t, the tooth π m_t / 2 + Δs.
  */
-function rackRoot(m: number, z: number, x: number, red: number, rho: number, r: number, rb: number, ra: number, psi: number, alpha: number, beta: number, mt: number): RackRoot {
-  const hA = 1.25 * m, ta = Math.tan(alpha), sa = Math.sin(alpha), ca = Math.cos(alpha), a = beta ? rho / Math.cos(beta) : rho, b = rho;
-  // (The ellipse's reach along the flank's normal, √(a² cos² α + b² sin² α): ρ for a circle.)
-  const reach = beta ? Math.sqrt(a * a * ca * ca + b * b * sa * sa) : rho, k = reach / rho;
+function rackRoot(m: number, z: number, x: number, red: number, rhoIn: number | undefined, r: number, rb: number, ra: number, psi: number, alpha: number, beta: number, mt: number): RackRoot {
+  const hA = 1.25 * m, ta = Math.tan(alpha), sa = Math.sin(alpha), ca = Math.cos(alpha);
+  // (The ellipse's reach along the flank's normal, √(a² cos² α + b² sin² α): ρ for a circle — scale-invariant k.)
+  const k = beta ? Math.sqrt((ca / Math.cos(beta)) ** 2 + sa * sa) : 1;
   const rhoMax = (Math.PI * mt / 4 + red / 2 - hA * ta) / (k / ca - ta);
+  // Default 0.38 m matches ISO 53 basic rack at 20°; at higher α (e.g. 25°) where 0.38 m >= rhoMax, cap at 0.8 * rhoMax.
+  const rho = rhoIn ?? (0.38 * m < rhoMax ? 0.38 * m : 0.8 * rhoMax);
+  const a = beta ? rho / Math.cos(beta) : rho, b = rho, reach = k * rho;
   if (!(Number.isFinite(rho) && rho > 0 && rho < rhoMax)) throw gearError('INVALID_INPUT', `toolTipRadius must be above 0 and below ${rhoMax.toFixed(6)} mm (where the rack's two tip rounds meet)`);
   const hc = hA - rho, xc = Math.PI * mt / 4 + red / 2 - hc * ta - reach / ca, yc = r + x * m - hc, phiRoot = xc / r;
   const thetaF = beta ? -Math.atan(b / a * ta) : -alpha;

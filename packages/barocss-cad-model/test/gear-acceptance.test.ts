@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { brepMassProperties, evaluateCadPart, type CadPartSnapshot } from '@barocss/cad';
-import { checkPlacedBevelGears, checkPlacedInternalGears, checkPlacedSpurGears, checkPlacedThroatedPair, internalGear, spurGear } from '@barocss/cad-parts';
+import { brepMassProperties, checkBrep, evaluateCadPart, type CadPartSnapshot } from '@barocss/cad';
+import { checkPlacedBevelGears, checkPlacedInternalGears, checkPlacedSpurGears, checkPlacedSpurRack, checkPlacedThroatedPair, internalGear, spurGear } from '@barocss/cad-parts';
 import { evaluatePart } from '../src/engine/evaluate';
-import { emptyDoc, type StudioDoc } from '../src/engine/doc';
-import { toPartDocument } from '../src/engine/part';
+import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { pressureAngleOf, toPartDocument } from '../src/engine/part';
+import { editFields } from '../src/app/editFields';
+import { insideDistance, meshDistance } from '../src/app/editFieldGearMath';
+import { primitives } from '../src/app/primitives';
 import { dispatchTool, type ChatState } from '../src/chat/tools';
 
 // R12b.7 (D138): the gears' acceptance — a planetary set, a right-angle bevel pair and a worm reducer, each built by the
@@ -160,4 +163,132 @@ test('R12b.7 the worm reducer by the agent: a single-start ZA worm m_x 3 Ø44 an
   caseFile('accept-worm-reducer', state.doc, 'R12b.7 acceptance: the worm reducer the agent builds (apps/cad-studio/test/fixtures/gear-worm-reducer.calls.json) — a single-start right-hand ZA worm, axial module 3, Ø44, bored 12, and its throated wheel of 30 teeth, 20 wide, bored 20: 30 : 1.',
     { outputs: bodies.map((x, k) => ({ volume: { value: r6(x.volume!), relTol: 2e-6 }, centroid: { value: k ? x.centroid!.map(r6) : [0, 0, c], absTol: k ? 1e-5 : 1e-6 }, bodies: 1, topology: [{ shells: 1, genus: 1 }] })) },
     `Closed forms: a = (d1 + m z2)/2 = ${a}, the worm's middle there in the wheel's mid-plane Z ${c}, its axis along Y; γ = atan(z1 m/d1), the lead π m z1; the throat d2 + 2m, R_t = a − d2/2 − m. Volumes by this kernel, as r12b-worm-wheel-pair for its wheel; the worm's centroid by this kernel (off its middle by the thread's ends, 1.6e-3 mm).`);
+});
+
+test('pressureAngle forwards end-to-end across gear, internal-gear, bevel-gear, rack, editFields, and mesh chains', () => {
+  const cmd = (id: string) => { const c = primitives.find(p => p.id === id); assert.ok(c, `primitive ${id}`); return c!; };
+  const ctx = (doc: StudioDoc) => ({ doc, bodies: [], selection: { faces: [], edges: [], bodies: [] } });
+  const evalStrict = (doc: StudioDoc) => {
+    const snap = evaluateCadPart(toPartDocument(doc));
+    const o = out(snap, 'n0');
+    assert.ok(o.brep, 'solid output');
+    assert.equal(checkBrep(o.brep!, { strict: true }).valid, true, JSON.stringify(checkBrep(o.brep!, { strict: true }).issues));
+    return { snap, o, vol: brepMassProperties(o.brep!, 1).volume };
+  };
+  const angles = [14.5, 20, 25] as const;
+
+  // Spur gear (14.5° / 20° / 25°): distinct volumes, exact base diameters, 20° omitted for byte-compatible defaults.
+  const spurVols: number[] = [];
+  for (const pa of angles) {
+    const doc = cmd('gear').build(ctx(emptyDoc()), { m: 2, teeth: 24, b: 10, pa, shift: 0, helix: 0, hand: 'right', bore: 8, backlash: 0, x: 0, y: 0, z: 0 });
+    const node = doc.nodes[0] as Extract<StudioDoc['nodes'][number], { kind: 'gear' }>;
+    assert.equal(node.pressureAngle, pa === 20 ? undefined : pa);
+    const { o, vol } = evalStrict(doc);
+    close(o.gear!.dimensions.baseDiameter, 48 * Math.cos(pa * DEG), 1e-9, `spur db ${pa}°`);
+    spurVols.push(vol);
+  }
+  assert.ok(new Set(spurVols.map(v => v.toFixed(3))).size === 3, `spur volumes must differ: ${spurVols}`);
+
+  // Internal gear (14.5° / 20° / 25°): distinct volumes, exact base diameters and space widths.
+  // Use schematic root (cutter: 0) across all 3 angles (at 14.5°, a 24-tooth pinion cutter triggers involute interference).
+  const ringVols: number[] = [];
+  for (const pa of angles) {
+    const doc = cmd('internal-gear').build(ctx(emptyDoc()), { m: 2, teeth: 60, b: 10, rim: 140, pa, backlash: 0, shift: 0.5, helix: 0, hand: 'right', cutter: 0, x: 0, y: 0, z: 0 });
+    const node = doc.nodes[0] as Extract<StudioDoc['nodes'][number], { kind: 'internal-gear' }>;
+    assert.equal(node.pressureAngle, pa === 20 ? undefined : pa);
+    const { o, vol } = evalStrict(doc);
+    close(o.internalGear!.dimensions.baseDiameter, 120 * Math.cos(pa * DEG), 1e-9, `ring db ${pa}°`);
+    close(o.internalGear!.dimensions.spaceWidth, 2 * (Math.PI / 2 + 2 * 0.5 * Math.tan(pa * DEG)), 1e-9, `ring spaceWidth ${pa}°`);
+    ringVols.push(vol);
+  }
+  assert.ok(new Set(ringVols.map(v => v.toFixed(3))).size === 3, `internal-gear volumes must differ: ${ringVols}`);
+  // Shaper-cut internal gear (cutter: 24) at 20° and 25° also succeeds with distinct volumes.
+  const shaperRing20 = evalStrict(cmd('internal-gear').build(ctx(emptyDoc()), { m: 2, teeth: 60, b: 10, rim: 140, pa: 20, backlash: 0, shift: 0.5, helix: 0, hand: 'right', cutter: 24, x: 0, y: 0, z: 0 })).vol;
+  const shaperRing25 = evalStrict(cmd('internal-gear').build(ctx(emptyDoc()), { m: 2, teeth: 60, b: 10, rim: 140, pa: 25, backlash: 0, shift: 0.5, helix: 0, hand: 'right', cutter: 24, x: 0, y: 0, z: 0 })).vol;
+  assert.ok(Math.abs(shaperRing20 - shaperRing25) > 1, `shaper-cut ring volumes must differ: ${shaperRing20} vs ${shaperRing25}`);
+
+  // Bevel gear (14.5° / 20° / 25°): distinct volumes (z=36/36 avoids undercut at 14.5°); meshed mate inherits driver's 25°.
+  const bevelVols: number[] = [];
+  for (const pa of angles) {
+    const doc = cmd('bevel-gear').build(ctx(emptyDoc()), { m: 2, teeth: 36, mate: 36, sigma: 90, b: 10, pa, bore: 8, backlash: 0, spiral: 0, hand: 'left', rc: 0, x: 0, y: 0, z: 0 });
+    const node = doc.nodes[0] as Extract<StudioDoc['nodes'][number], { kind: 'bevel-gear' }>;
+    assert.equal(node.pressureAngle, pa === 20 ? undefined : pa);
+    bevelVols.push(evalStrict(doc).vol);
+  }
+  assert.ok(new Set(bevelVols.map(v => v.toFixed(3))).size === 3, `bevel-gear volumes must differ: ${bevelVols}`);
+  const bevelPair = withNode(
+    withNode(emptyDoc(), { kind: 'bevel-gear', module: 3, teeth: 20, mateTeeth: 40, faceWidth: 18, pressureAngle: 25, bore: 12, center: [0, 0], generator: 'bevel-gear@0' }),
+    { kind: 'bevel-gear', module: 3, teeth: 40, mateTeeth: 20, faceWidth: 18, bore: 20, center: [0, 0], mesh: { gear: 0 }, generator: 'bevel-gear@0' },
+  );
+  const bevelSnap = evaluateCadPart(toPartDocument(bevelPair));
+  assert.equal(checkPlacedBevelGears(out(bevelSnap, 'n0').bevelGearPlacement!, out(bevelSnap, 'n1').bevelGearPlacement!, { mode: 'report' }).sweep.interference, false);
+  assert.equal(out(bevelSnap, 'n1').bevelGearPlacement!.spec.pressureAngle, 25);
+
+  // Free rack (14.5° / 20° / 25°): distinct volumes and exact tip widths.
+  const rackVols: number[] = [];
+  for (const pa of angles) {
+    const doc = cmd('gear-rack').build(ctx(emptyDoc()), { m: 2, teeth: 10, b: 10, h: 8, pa, backlash: 0, x: 0, y: 0, z: 0 });
+    const node = doc.nodes[0] as Extract<StudioDoc['nodes'][number], { kind: 'rack' }>;
+    assert.equal(node.pressureAngle, pa === 20 ? undefined : pa);
+    const { o, vol } = evalStrict(doc);
+    close(o.rack!.tipWidth, o.rack!.pitch / 2 - 2 * 2 * Math.tan(pa * DEG), 1e-9, `rack tipWidth ${pa}°`);
+    rackVols.push(vol);
+  }
+  assert.ok(new Set(rackVols.map(v => v.toFixed(3))).size === 3, `rack volumes must differ: ${rackVols}`);
+
+  // 3-gear planetary chain (ring 25° -> planet -> sun) and planet -> rack: pressureAngleOf propagates recursively.
+  const alpha25 = 25 * DEG, inv25 = (a: number) => Math.tan(a) - a;
+  let aw25 = alpha25;
+  for (let k = 0; k < 50; k++) aw25 -= (inv25(aw25) - (2 * Math.tan(alpha25) * 0.5 / 42 + inv25(alpha25))) / (Math.tan(aw25) ** 2);
+  const expectedAw25 = 42 * 2 / 2 * Math.cos(alpha25) / Math.cos(aw25);
+  let chain = withNode(emptyDoc(), { kind: 'internal-gear', module: 2, teeth: 60, faceWidth: 10, rim: 140, pressureAngle: 25, profileShift: 0.5, center: [0, 0], generator: 'internal-gear@1', cutter: { teeth: 24 } });
+  chain = withNode(chain, { kind: 'gear', module: 2, teeth: 18, faceWidth: 10, center: [0, 0], mesh: { gear: 0 }, generator: 'spur-gear@1' });
+  chain = withNode(chain, { kind: 'gear', module: 2, teeth: 24, faceWidth: 10, profileShift: 0.5, center: [0, 0], mesh: { gear: 1, direction: 180 }, generator: 'spur-gear@1' });
+  chain = withNode(chain, { kind: 'rack', module: 2, teeth: 10, faceWidth: 10, height: 8, origin: [0, 0], mesh: { gear: 1 }, generator: 'spur-rack@1' });
+  assert.equal(pressureAngleOf(chain.nodes[1] as Extract<StudioDoc['nodes'][number], { kind: 'gear' }>, chain.nodes), 25);
+  assert.equal(pressureAngleOf(chain.nodes[2] as Extract<StudioDoc['nodes'][number], { kind: 'gear' }>, chain.nodes), 25);
+  assert.equal(pressureAngleOf(chain.nodes[3] as Extract<StudioDoc['nodes'][number], { kind: 'rack' }>, chain.nodes), 25);
+  const dimCtx = { num: (v: unknown) => Number(v), expr: (v: unknown) => String(v), params: {} };
+  close(insideDistance(chain.nodes[0] as Extract<StudioDoc['nodes'][number], { kind: 'internal-gear' }>, chain.nodes[1] as Extract<StudioDoc['nodes'][number], { kind: 'gear' }>, chain.nodes, dimCtx), expectedAw25, 1e-9, 'insideDistance 25°');
+  close(meshDistance(chain.nodes[1] as Extract<StudioDoc['nodes'][number], { kind: 'gear' }>, chain.nodes[2] as Extract<StudioDoc['nodes'][number], { kind: 'gear' }>, chain.nodes, dimCtx), expectedAw25, 1e-9, 'meshDistance 25°');
+  const chainSnap = evaluateCadPart(toPartDocument(chain));
+  assert.equal(out(chainSnap, 'n1').gearPlacement!.spec.pressureAngle, 25);
+  assert.equal(out(chainSnap, 'n2').gearPlacement!.spec.pressureAngle, 25);
+  assert.equal(out(chainSnap, 'n3').rackPlacement!.spec.pressureAngle, 25);
+  assert.equal(checkPlacedInternalGears(out(chainSnap, 'n0').internalGearPlacement!, out(chainSnap, 'n1').gearPlacement!, { mode: 'verdict' }).sweep.interference, false);
+  assert.equal(checkPlacedSpurGears(out(chainSnap, 'n1').gearPlacement!, out(chainSnap, 'n2').gearPlacement!, { mode: 'verdict' }).sweep.interference, false);
+  assert.equal(checkPlacedSpurRack(out(chainSnap, 'n1').gearPlacement!, out(chainSnap, 'n3').rackPlacement!, { mode: 'verdict' }).sweep.interference, false);
+
+  // editFields round-trip on free nodes (20 default -> 25 writes pressureAngle -> 20 deletes) and hidden on meshed nodes.
+  for (const [cmdId, values] of [
+    ['gear', { m: 2, teeth: 24, b: 10, pa: 20, shift: 0, helix: 0, hand: 'right', bore: 8, backlash: 0, x: 0, y: 0, z: 0 }],
+    ['internal-gear', { m: 2, teeth: 60, b: 10, rim: 140, pa: 20, backlash: 0, shift: 0.5, helix: 0, hand: 'right', cutter: 24, x: 0, y: 0, z: 0 }],
+    ['bevel-gear', { m: 2, teeth: 20, mate: 40, sigma: 90, b: 10, pa: 20, bore: 8, backlash: 0, spiral: 0, hand: 'left', rc: 0, x: 0, y: 0, z: 0 }],
+    ['gear-rack', { m: 2, teeth: 10, b: 10, h: 8, pa: 20, backlash: 0, x: 0, y: 0, z: 0 }],
+  ] as const) {
+    const doc = cmd(cmdId).build(ctx(emptyDoc()), values);
+    const f = editFields(doc.nodes, 0).find(x => x.key === 'pa');
+    assert.ok(f && f.kind === 'number', `${cmdId} editFields has pa`);
+    assert.equal(f.get(doc.nodes), 20);
+    const next25 = f.set(doc.nodes, 25);
+    assert.equal((next25[0] as { pressureAngle?: number }).pressureAngle, 25);
+    assert.equal(f.get(next25), 25);
+    const back20 = f.set(next25, 20);
+    assert.equal('pressureAngle' in back20[0], false, `${cmdId} resets pressureAngle to undefined at 20°`);
+  }
+  assert.equal(editFields(chain.nodes, 1).some(x => x.key === 'pa'), false, 'meshed gear hides pa');
+  assert.equal(editFields(chain.nodes, 3).some(x => x.key === 'pa'), false, 'meshed rack hides pa');
+  assert.equal(editFields(bevelPair.nodes, 1).some(x => x.key === 'pa'), false, 'meshed bevel hides pa');
+
+  // Out-of-range pressure angles refuse with UNSUPPORTED_GEAR_KIND across all 4 kinds.
+  for (const bad of [10, 40]) {
+    for (const doc of [
+      cmd('gear').build(ctx(emptyDoc()), { m: 2, teeth: 24, b: 10, pa: bad, shift: 0, helix: 0, hand: 'right', bore: 8, backlash: 0, x: 0, y: 0, z: 0 }),
+      cmd('internal-gear').build(ctx(emptyDoc()), { m: 2, teeth: 60, b: 10, rim: 140, pa: bad, backlash: 0, shift: 0.5, helix: 0, hand: 'right', cutter: 24, x: 0, y: 0, z: 0 }),
+      withNode(emptyDoc(), { kind: 'bevel-gear', module: 2, teeth: 20, mateTeeth: 40, faceWidth: 10, pressureAngle: bad, center: [0, 0], generator: 'bevel-gear@0' }),
+      cmd('gear-rack').build(ctx(emptyDoc()), { m: 2, teeth: 10, b: 10, h: 8, pa: bad, backlash: 0, x: 0, y: 0, z: 0 }),
+    ]) {
+      assert.throws(() => evaluateCadPart(toPartDocument(doc)), /UNSUPPORTED_GEAR_KIND/, `bad pa ${bad}°`);
+    }
+  }
 });
