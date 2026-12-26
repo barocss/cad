@@ -81,6 +81,7 @@ export interface SolvedGearRackNetwork {
   readonly resolvedRacks: readonly ResolvedRackInstance[];
   readonly gearAdj: readonly (readonly number[])[];
   findGearForPartRef(partRef: string): ResolvedGearInstance | undefined;
+  findRackForPartRef(partRef: string): ResolvedRackInstance | undefined;
 }
 
 export function solveGearAndRackPhases(
@@ -342,8 +343,6 @@ export function solveGearAndRackPhases(
     const gi = resolvedGears[i];
     for (let j = i + 1; j < resolvedGears.length; j++) {
       const gj = resolvedGears[j];
-      if (gi.internal && gj.internal) continue;
-      if (Math.abs(gi.module - gj.module) > 1e-3 * Math.max(1, gi.module)) continue;
       if (Math.abs(dot3(gi.axis, gj.axis)) < 1 - 1e-4) continue;
       const n = gi.axis;
       const cProjI = dot3(gi.center, n);
@@ -351,8 +350,6 @@ export function solveGearAndRackPhases(
       const axialOverlap =
         Math.min(cProjI + gi.height / 2, cProjJ + gj.height / 2) -
         Math.max(cProjI - gi.height / 2, cProjJ - gj.height / 2);
-      if (axialOverlap < 0.2 * Math.min(gi.height, gj.height)) continue;
-      if (Math.abs(cProjJ - cProjI) > 0.8 * (gi.height + gj.height)) continue;
       const dx = gj.center[0] - gi.center[0];
       const dy = gj.center[1] - gi.center[1];
       const dz = gj.center[2] - gi.center[2];
@@ -361,16 +358,58 @@ export function solveGearAndRackPhases(
       const ipy = dy - axialDelta * n[1];
       const ipz = dz - axialDelta * n[2];
       const dPerp = Math.hypot(ipx, ipy, ipz);
+
+      if (dPerp <= 1e-6 && axialOverlap > 1e-4) {
+        let validConcentricHousing = false;
+        if (gi.internal !== gj.internal) {
+          const rGear = gi.internal ? gi : gj;
+          const pGear = gi.internal ? gj : gi;
+          const rRingInnerTip = rGear.pitchRadius - rGear.module;
+          const rSunOuterTip = pGear.pitchRadius + pGear.module;
+          if (rRingInnerTip > rSunOuterTip + 1e-4) {
+            validConcentricHousing = true;
+          }
+        }
+        if (!validConcentricHousing) {
+          warnings.push(
+            `Concentric gears "${gi.id}" and "${gj.id}" overlap at the same axial height (dPerp=0 mm, axialOverlap=${axialOverlap.toFixed(2)} mm).`,
+          );
+        }
+        continue;
+      }
+
+      if (gi.internal && gj.internal) continue;
+      if (axialOverlap < 0.2 * Math.min(gi.height, gj.height)) continue;
+      if (Math.abs(cProjJ - cProjI) > 0.8 * (gi.height + gj.height)) continue;
+
       let dNominal: number;
       if (gi.internal !== gj.internal) {
         const rGear = gi.internal ? gi : gj;
         const pGear = gi.internal ? gj : gi;
-        if (rGear.teeth <= pGear.teeth + 2) continue;
         dNominal = rGear.pitchRadius - pGear.pitchRadius;
       } else {
         dNominal = gi.pitchRadius + gj.pitchRadius;
       }
-      if (dPerp <= 1e-6 || Math.abs(dPerp - dNominal) > 0.22 * Math.max(gi.module, gj.module)) continue;
+      if (dPerp <= 1e-6 || dNominal <= 0 || Math.abs(dPerp - dNominal) > 0.22 * Math.max(gi.module, gj.module)) {
+        continue;
+      }
+      if (Math.abs(gi.module - gj.module) > 1e-3 * Math.max(1, gi.module)) {
+        warnings.push(
+          `Gear module mismatch between "${gi.id}" (module=${gi.module}) and "${gj.id}" (module=${gj.module}) at pitch-contact distance ${dPerp.toFixed(2)} mm; skipping auto-phase meshing.`,
+        );
+        continue;
+      }
+      if (gi.internal !== gj.internal) {
+        const rGear = gi.internal ? gi : gj;
+        const pGear = gi.internal ? gj : gi;
+        if (rGear.teeth <= pGear.teeth + 2) continue;
+      }
+      if (Math.abs(gi.prim.pressureAngle - gj.prim.pressureAngle) > 0.1) {
+        warnings.push(
+          `Gear pressure_angle mismatch between "${gi.id}" (pressure_angle=${gi.prim.pressureAngle}°) and "${gj.id}" (pressure_angle=${gj.prim.pressureAngle}°); skipping auto-phase meshing.`,
+        );
+        continue;
+      }
       gearAdj[i].push(j);
       gearAdj[j].push(i);
       meshingPairs.push([i, j]);
@@ -383,7 +422,6 @@ export function solveGearAndRackPhases(
     if (g.internal) continue;
     for (let rkIdx = 0; rkIdx < resolvedRacks.length; rkIdx++) {
       const rk = resolvedRacks[rkIdx];
-      if (Math.abs(g.module - rk.module) > 1e-3 * Math.max(1, g.module)) continue;
       if (Math.abs(dot3(g.axis, rk.axis)) < 1 - 1e-4) continue;
       const n = rk.axis;
       const cProjG = dot3(g.center, n);
@@ -401,6 +439,18 @@ export function solveGearAndRackPhases(
       if (Math.abs(dUp - g.pitchRadius) > 0.22 * Math.max(g.module, rk.module)) continue;
       const xProj = dot3(rel, rk.pitchDir);
       if (Math.abs(xProj) > rk.length / 2 + 0.25 * g.pitchRadius) continue;
+      if (Math.abs(g.module - rk.module) > 1e-3 * Math.max(1, g.module)) {
+        warnings.push(
+          `Gear-rack module mismatch between "${g.id}" (module=${g.module}) and "${rk.id}" (module=${rk.module}) at pitch contact; skipping auto-phase meshing.`,
+        );
+        continue;
+      }
+      if (Math.abs(g.prim.pressureAngle - rk.prim.pressureAngle) > 0.1) {
+        warnings.push(
+          `Gear-rack pressure_angle mismatch between "${g.id}" (pressure_angle=${g.prim.pressureAngle}°) and "${rk.id}" (pressure_angle=${rk.prim.pressureAngle}°); skipping auto-phase meshing.`,
+        );
+        continue;
+      }
       meshingGearRackPairs.push([giIdx, rkIdx]);
     }
   }
@@ -737,6 +787,8 @@ export function solveGearAndRackPhases(
     gearAdj,
     findGearForPartRef: (partRef: string) =>
       resolvedGears.find((g) => g.id === partRef || g.partName === partRef || g.bodyId === partRef),
+    findRackForPartRef: (partRef: string) =>
+      resolvedRacks.find((r) => r.id === partRef || r.partName === partRef || r.bodyId === partRef),
   };
 }
 

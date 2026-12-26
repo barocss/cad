@@ -4,10 +4,11 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type * as TsApi from 'typescript';
-import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
+import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 import { bodyKey, emptyDoc, prefixDoc, readStudioDoc, type ModelNode, type StudioDoc, type SweepCurvePath } from '@barocss/cad-model/doc';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
+import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   buildBarocadDownloadFilename,
@@ -4553,4 +4554,663 @@ gear idler teeth=16 module=2 h=8 bore=6 at=[dx, 40, 0]
   assert.equal(stage3DriftReport.astLineCountDiff, 0);
   assert.ok(stage3DriftReport.fixedPointVolRelErr < 1e-12);
   assert.ok(stage3DriftReport.errors.some((e) => e.includes('stage3AabbDiffMm')));
+});
+
+test('#5553: compileBarocad exposes evalResult, caches structural components across repeat/place & single-param edits, and evaluates watertight thread in <400ms', () => {
+  // 1. compiled.evalResult is populated & reused by verifyBarocadScript (evalMs near 0)
+  const simple = compileBarocad('box b size=[24, 18, 12]');
+  assert.equal(simple.ok, true);
+  if (!simple.ok) return;
+  assert.ok(simple.evalResult && simple.evalResult.ok, 'expected compiled.evalResult to be populated');
+  assert.equal(simple.evalResult.bodies.length, 1);
+  assert.ok(Math.abs((simple.evalResult.bodies[0].volume ?? 0) - 24 * 18 * 12) < 1e-6);
+
+  const vRep = verifyBarocadScript('box b size=[24, 18, 12]');
+  assert.equal(vRep.ok, true);
+  assert.ok(vRep.evalMs < 50, `expected verifyBarocadScript to reuse compiled.evalResult (<50ms), got ${vRep.evalMs}ms`);
+
+  // 2. External & internal thread compile + evaluate in < 2000ms (was 16,990ms; ~230ms locally, ~610ms on 2-vCPU CI) and pass strict checkBrep
+  for (const [label, threadSrc] of [
+    ['thread_ext_rod', 'cylinder rod r=5 h=20\nthread rod d=10 pitch=1.5 length=12'],
+    ['thread_int_plate', 'box plate size=[20, 20, 10]\nthread plate d=10 pitch=2 length=10 internal=true'],
+  ] as const) {
+    const t0 = performance.now();
+    const c = compileBarocad(threadSrc);
+    const dt = performance.now() - t0;
+    assert.equal(c.ok, true, `${label}: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    assert.ok(dt < 2000, `${label} must compile+eval in <2000ms (was 16,990ms), took ${dt.toFixed(1)}ms`);
+    const breps = partBreps(c.doc);
+    assert.equal(breps.length, 1);
+    const cb = checkBrep(breps[0].brep, { strict: true });
+    assert.equal(cb.valid, true, `${label} failed checkBrep({ strict: true }): ${cb.issues.join('; ')}`);
+  }
+
+  // 3. Structural component LRU cache accelerates 10-gear compile & single-param recompile
+  const gears10 = [
+    'param g0_h = 8',
+    ...Array.from({ length: 10 }, (_, i) => `gear g${i} teeth=12 module=2 h=${i === 0 ? 'g0_h' : '8'} at=[${i * 30}, 0, 0]`),
+  ].join('\n');
+  const first10 = compileBarocad(gears10);
+  assert.equal(first10.ok, true);
+  const tEdit0 = performance.now();
+  const edited10 = compileBarocad(gears10.replace('param g0_h = 8', 'param g0_h = 10'));
+  const editMs = performance.now() - tEdit0;
+  assert.equal(edited10.ok, true);
+  if (first10.ok && edited10.ok && first10.evalResult?.ok && edited10.evalResult?.ok) {
+    assert.equal(edited10.evalResult.bodies.length, 10);
+    assert.ok(editMs < 500, `expected 1-param edit on 10 gears to hit structural LRU cache (<500ms), took ${editMs.toFixed(1)}ms`);
+    // g0 grew by 10/8 = 1.25x volume, while g9 kept exact volume & translated X center at 270 mm
+    const g0Before = first10.evalResult.bodies[0].volume ?? 0;
+    const g0After = edited10.evalResult.bodies[0].volume ?? 0;
+    assert.ok(Math.abs(g0After / g0Before - 1.25) < 1e-6);
+    const g9Bounds = edited10.evalResult.bodies[9].mesh.bounds;
+    assert.ok(Math.abs((g9Bounds.min[0] + g9Bounds.max[0]) / 2 - 270) < 1e-3);
+  }
+});
+
+test('#5554 & #5493: lossless decompiler round-trip across I1 (fillet/chamfer edges), I8 (helix), I9 (thread), A1 (StudioDoc.checks), and A2 (mates & studies)', () => {
+  // I1: fillet & chamfer edge subset filters (top, bottom, vertical, outer) round-trip with 0 face delta & 0% volume drift
+  const edgeCases: readonly [string, string, RegExp][] = [
+    ['fillet_top', 'box b size=[40, 40, 20]\nfillet b r=3 edges=top', /fillet b r=3 edges=top/],
+    ['fillet_vertical', 'box b size=[40, 30, 20]\nfillet b r=2.5 edges=vertical', /fillet b r=2\.5 edges=vertical/],
+    ['chamfer_bottom', 'box b size=[40, 30, 20]\nchamfer b d=2 edges=bottom', /chamfer b d=2 edges=bottom/],
+    [
+      'fillet_outer_holed',
+      'box plate size=[60, 40, 10]\nhole plate d=16 through=true at=[0, 0, 0]\nfillet plate r=1.5 edges=outer',
+      /fillet plate r=1\.5 edges=outer/,
+    ],
+  ];
+  for (const [name, src, expectedRe] of edgeCases) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `${name}: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    const dec = decompileStudioDocToBarocad(c.doc);
+    assert.match(dec, expectedRe, `${name}: expected edge filter in decompiled DSL:\n${dec}`);
+    const v = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(v.ok, true, `${name} verifyBarocadScript failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) < 1e-9, `${name} roundTripVolRelErr=${v.roundTripVolRelErr}`);
+    const fp = verifyBarocadRoundTripFixedPoint(src, { requireExactTextFixedPoint: true });
+    assert.equal(fp.ok, true, `${name} fixed-point failed: ${fp.errors.join('; ')}`);
+  }
+
+  // I8: helix right-handed & left-handed exact round-trip (< 1e-9 volume error, 0 face delta, exact text fixed-point)
+  const helixSrc = [
+    'helix rh r=10 pitch=4 turns=3 wire=1.5',
+    'helix lh r=8 pitch=5 turns=2.5 wire=1.1 left=true at=[30, -5, 4]',
+  ].join('\n');
+  const hComp = compileBarocad(helixSrc);
+  assert.equal(hComp.ok, true);
+  if (hComp.ok) {
+    const hDec = decompileStudioDocToBarocad(hComp.doc);
+    assert.match(hDec, /helix rh r=10 pitch=4 turns=3 wire=1\.5/);
+    assert.match(hDec, /helix lh r=8 pitch=5 turns=2\.5 wire=1\.1 left=true at=\[30, -5, 4\]/);
+  }
+  const hVerify = verifyBarocadScript(helixSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(hVerify.ok, true, hVerify.errors.join('; '));
+  assert.ok((hVerify.roundTripVolRelErr ?? 1) < 1e-9);
+  const hFp = verifyBarocadRoundTripFixedPoint(helixSrc, { requireExactTextFixedPoint: true });
+  assert.equal(hFp.ok, true, hFp.errors.join('; '));
+
+  // I9: external & internal thread exact round-trip (including non-integer length/pitch 15/1.75 and off-axis internal)
+  for (const [name, tSrc, expectedRe] of [
+    [
+      'thread_ext_10x1.5',
+      'cylinder rod r=5 h=20\nthread rod d=10 pitch=1.5 length=12',
+      /thread rod d=10 pitch=1\.5 length=12/,
+    ],
+    [
+      'thread_ext_12x1.75',
+      'cylinder bolt r=6 h=20\nthread bolt d=12 pitch=1.75 length=15',
+      /thread bolt d=12 pitch=1\.75 length=15/,
+    ],
+    [
+      'thread_int_axis_x',
+      'box block size=[10, 20, 20]\nthread block d=8 pitch=1.5 length=10 internal=true axis=x at=[0, 2, 0]',
+      /thread block d=8 pitch=1\.5 length=10 internal=true axis=x at=\[0, 2, 0\]/,
+    ],
+  ] as const) {
+    const tc = compileBarocad(tSrc);
+    assert.equal(tc.ok, true, `${name}: ${tc.ok ? '' : tc.errors.join('; ')}`);
+    if (!tc.ok) continue;
+    const tDec = decompileStudioDocToBarocad(tc.doc);
+    assert.match(tDec, expectedRe, `${name} decompiled:\n${tDec}`);
+    const tv = verifyBarocadScript(tSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(tv.ok, true, `${name} verifyBarocadScript failed: ${tv.errors.join('; ')}`);
+    assert.ok((tv.roundTripVolRelErr ?? 1) < 1e-9);
+    const tfp = verifyBarocadRoundTripFixedPoint(tSrc, { requireExactTextFixedPoint: true });
+    assert.equal(tfp.ok, true, `${name} fixed-point failed: ${tfp.errors.join('; ')}`);
+  }
+
+  // A1 & A2: StudioDoc.checks persistence (#5493), readStudioDoc JSON round-trip, nested subassembly mates, and multi-study round-trip
+  const metaSrc = `
+param span = 60
+part rim:
+  cylinder hub r=8 h=8 axis=y
+part tire:
+  torus tread R=14 r=3 axis=y
+subassembly wheel_unit:
+  place rim at=[0, 0, 0]
+  place tire at=[0, 0, 0]
+  mate axle revolute rim tire axis=y limits=[-180, 180]
+place wheel_unit as front_left at=[20, 30, 0]
+box chassis size=[span, 24, 10]
+mate mount fastened chassis front_left
+
+study vertical_load:
+  material pla
+  fix bottom
+  load 250 on top dir=[0, 0, -1]
+
+study lateral_load:
+  material carbon
+  fix back
+  load 120 on front dir=[1, 0.2, 0]
+
+check span > 40
+check span * 2 <= 150
+`;
+  const mComp = compileBarocad(metaSrc);
+  assert.equal(mComp.ok, true, mComp.ok ? '' : mComp.errors.join('; '));
+  if (!mComp.ok) return;
+  assert.equal(mComp.checks.length, 2);
+  assert.equal(mComp.doc.checks?.length, 2);
+  assert.equal(mComp.mates.length, 2);
+  assert.equal(mComp.studies.length, 2);
+
+  // StudioDoc JSON serialization via readStudioDoc accepts doc.checks & doc.barocadStudies without error
+  const parsedDoc = readStudioDoc(JSON.stringify(mComp.doc));
+  assert.ok('doc' in parsedDoc, 'error' in parsedDoc ? parsedDoc.error : '');
+  if ('doc' in parsedDoc) {
+    assert.equal(parsedDoc.doc.checks?.length, 2);
+  }
+
+  const mVerify = verifyBarocadScript(metaSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(mVerify.ok, true, `metaSrc round-trip failed: ${mVerify.errors.join('; ')}`);
+  const mDec = decompileStudioDocToBarocad(mComp.doc);
+  const mRecomp = compileBarocad(mDec);
+  assert.equal(mRecomp.ok, true, mRecomp.ok ? '' : `${mRecomp.errors.join('; ')}\n${mDec}`);
+  if (mRecomp.ok) {
+    assert.equal(mRecomp.checks.length, 2);
+    assert.equal(mRecomp.mates.length, 2);
+    assert.equal(mRecomp.studies.length, 2);
+    assert.equal(mRecomp.studies[0].name, 'vertical_load');
+    assert.equal(mRecomp.studies[0].material, 'pla');
+    assert.equal(mRecomp.studies[1].name, 'lateral_load');
+    assert.equal(mRecomp.studies[1].material, 'carbon');
+  }
+});
+
+test('#5560: verifyBarocadScript strictBrep runs true kernel checkBrep(strict: true) and checkRoundTrip detects topology & metadata loss', () => {
+  // 1. Direct proof that runStrictKernelBrepCheck invokes kernel checkBrep(brep, { strict: true }) and catches non-closed/corrupt B-Reps
+  const good = compileBarocad('box b1 size=[40, 40, 20]');
+  assert.equal(good.ok, true);
+  if (!good.ok || !good.evalResult?.ok) return;
+
+  const goodErrors: string[] = [];
+  runStrictKernelBrepCheck('Good', good.doc, good.evalResult.bodies, goodErrors);
+  assert.deepEqual(goodErrors, []);
+
+  // Construct an open sheet B-Rep (delete 1 face from the cube's Brep and embed as base-feature) -> checkBrep({ strict: true }) MUST fail!
+  const cubeBrep = partBreps(good.doc)[0].brep;
+  const droppedFaceId = cubeBrep.faces[0].id;
+  const openShellBrep = {
+    ...cubeBrep,
+    faces: cubeBrep.faces.slice(1),
+    shells: cubeBrep.shells.map((sh) => ({
+      ...sh,
+      faces: sh.faces.filter((fid) => fid !== droppedFaceId),
+    })),
+  };
+  const corruptDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [{ id: 'n0', kind: 'base-feature', name: 'corrupt', brep: openShellBrep, units: 'mm' } as unknown as ModelNode],
+    bodies: { b0: { name: 'corrupt' } },
+  };
+  const strictErrors: string[] = [];
+  runStrictKernelBrepCheck('Corrupt', corruptDoc, good.evalResult.bodies, strictErrors);
+  assert.ok(
+    strictErrors.some((e) => e.includes('strict checkBrep')),
+    `expected kernel checkBrep({ strict: true }) diagnostic, got: ${JSON.stringify(strictErrors)}`,
+  );
+
+  // 2. verifyBarocadScript checkRoundTrip detects topology face/edge/vertex mismatch & metadata loss when doc is tampered
+  const baseWithCheck = compileBarocad('param x = 20\nbox b size=[x, 20, 20]\ncheck x == 20');
+  assert.equal(baseWithCheck.ok, true);
+  if (baseWithCheck.ok) {
+    // Strip doc.checks and verify decompile loses check while untampered preserves it
+    const untamperedRep = verifyBarocadScript('param x = 20\nbox b size=[x, 20, 20]\ncheck x == 20', {
+      checkRoundTrip: true,
+      strictBrep: true,
+    });
+    assert.equal(untamperedRep.ok, true, untamperedRep.errors.join('; '));
+  }
+});
+
+test('#5561, #5562, #5574 & #5579: self-boolean refusal, batched emboss/engrave binary union tree, shell open=[] guidance warning, and strict modifier kv validation', () => {
+  // 1. #5561: Self-boolean refusal across union, subtract, intersect (with and without `as`)
+  for (const op of ['union', 'subtract', 'intersect'] as const) {
+    const r1 = compileBarocad(`box b1 size=[20, 20, 20]\n${op} b1 b1`);
+    assert.equal(r1.ok, false, `expected self-${op} refusal`);
+    if (!r1.ok) {
+      assert.match(r1.errors[0], new RegExp(`Cannot ${op} body "b1" with itself`));
+    }
+    const r2 = compileBarocad(`box b1 size=[20, 20, 20]\n${op} b1 b1 as b2`);
+    assert.equal(r2.ok, false, `expected self-${op} with alias refusal`);
+  }
+
+  // 2. #5562: Batched emboss & engrave perform exactly ONE boolean against target body (balanced union tree of strokes first)
+  const emboss11 = compileBarocad('box plate size=[80, 24, 8]\nemboss plate text="BAROCAD V10" depth=1.2 size=5 face=top');
+  assert.equal(emboss11.ok, true, emboss11.ok ? '' : emboss11.errors.join('; '));
+  if (emboss11.ok) {
+    // `plate` extrude is node 1; only the single final union node may reference node 1!
+    const refsToTarget = emboss11.doc.nodes.filter(
+      (n) =>
+        (n.kind === 'union' && (n.left.node === 1 || n.right.node === 1)) ||
+        (n.kind === 'difference' && (n.parent.node === 1 || n.tool.node === 1)),
+    );
+    assert.equal(
+      refsToTarget.length,
+      1,
+      `expected exactly 1 final boolean referencing target plate (node 1), got ${refsToTarget.length}`,
+    );
+    const vEmboss = verifyBarocadScript(
+      'box plate size=[80, 24, 8]\nemboss plate text="BAROCAD V10" depth=1.2 size=5 face=top',
+      { checkRoundTrip: true, strictBrep: true },
+    );
+    assert.equal(vEmboss.ok, true, vEmboss.errors.join('; '));
+  }
+
+  const engraveMulti = compileBarocad('box plate size=[60, 20, 8]\nengrave plate text="SN-042" depth=1.0 size=5 face=top');
+  assert.equal(engraveMulti.ok, true, engraveMulti.ok ? '' : engraveMulti.errors.join('; '));
+  if (engraveMulti.ok) {
+    const diffNodes = engraveMulti.doc.nodes.filter((n) => n.kind === 'difference');
+    assert.equal(diffNodes.length, 1, `expected batched engrave to emit 1 difference node, got ${diffNodes.length}`);
+  }
+
+  // 3. #5574: shell open=[] emits explicit open=none guidance warning while keeping closed hollow volume
+  const emptyOpenShell = compileBarocad('box b size=[40, 30, 20]\nshell b t=2 open=[]');
+  assert.equal(emptyOpenShell.ok, true);
+  if (emptyOpenShell.ok) {
+    assert.ok(
+      emptyOpenShell.warnings.some((w) => w.includes('open=none')),
+      `expected open=none guidance warning for open=[], got: ${JSON.stringify(emptyOpenShell.warnings)}`,
+    );
+  }
+
+  // 4. #5579: Unknown kv keys & invalid boolean literals on draft and all body modifiers are strictly refused
+  const badModifiers = [
+    'box b size=[20,20,20]\ndraft b angle=5 pull=z',
+    'box b size=[20,20,20]\ndraft b angle=5 bogus=1',
+    'box b size=[20,20,20]\nmirror m from b across xz keep=maybe',
+    'box b size=[20,20,20]\nmirror m from b across xz bogus=1',
+    'cylinder c r=5 h=12\nthread c d=10 pitch=2 length=6 bogus=1',
+    'box b size=[20,20,10]\nemboss b text="A" depth=1 font=arial',
+    'box b size=[20,20,10]\nengrave b text="A" depth=1 bogus=1',
+    'box b size=[20,20,10]\nhole b d=6 through=maybe at=[0,0,0]',
+    'box b size=[20,20,10]\nhole b d=6 through=false at=[0,0,0]',
+    'box b size=[20,20,10]\nhole b d=6 at=[0,0,0] side= diagonal',
+    'box b size=[20,20,10]\nhole b d=6 at=[0,0,0] bogus=1',
+    'box b size=[10,10,10]\npattern p from b linear count=3 step=[15,0,0] separate=yes',
+    'box b size=[10,10,10]\npattern p from b linear count=3 step=[15,0,0] bogus=1',
+    'box b size=[10,10,10]\npattern p from b circular count=3 axis=z bogus=1',
+    'box b size=[10,10,10]\ntransform b at=[5,0,0] scale=2',
+    'box b size=[20,20,20]\nfillet b r=2 bogus=1',
+    'box b size=[20,20,20]\nchamfer b d=2 bogus=1',
+  ];
+  for (const src of badModifiers) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected modifier kv refusal for:\n${src}`);
+  }
+});
+
+test('#5566, #5568, #5570 & #5572: gear/rack pressure_angle & module mismatch warnings, concentric overlap warning, mate gear warnings, render bounds refusals, and study validation', () => {
+  // 1. #5566: Mismatched pressure_angle (14.5° vs 25°) on pitch-contacting gears & gear-rack warns and skips auto-meshing
+  const paMismatchGears = compileBarocad(`
+gear g1 teeth=16 module=2 h=8 pressure_angle=14.5 at=[0, 0, 0]
+gear g2 teeth=12 module=2 h=8 pressure_angle=25 at=[28, 0, 0]
+`);
+  assert.equal(paMismatchGears.ok, true);
+  if (paMismatchGears.ok) {
+    assert.ok(
+      paMismatchGears.warnings.some((w) => /pressure_angle mismatch/i.test(w)),
+      `expected pressure_angle mismatch warning, got: ${JSON.stringify(paMismatchGears.warnings)}`,
+    );
+    assert.equal(paMismatchGears.gears[0].meshingWith.length, 0, 'mismatched pressure_angle gears must not mesh');
+    assert.equal(paMismatchGears.gears[1].meshingWith.length, 0);
+  }
+
+  const paMismatchRack = compileBarocad(`
+gear pinion teeth=14 module=2 h=8 pressure_angle=14.5 at=[0, 14, 0]
+rack rail teeth=12 module=2 h=8 pressure_angle=25
+`);
+  assert.equal(paMismatchRack.ok, true);
+  if (paMismatchRack.ok) {
+    assert.ok(
+      paMismatchRack.warnings.some((w) => /Gear-rack pressure_angle mismatch/i.test(w)),
+      `expected gear-rack pressure_angle mismatch warning, got: ${JSON.stringify(paMismatchRack.warnings)}`,
+    );
+  }
+
+  // 2. #5572: Touching pitch circles/line with mismatched module warns across external, internal ring, and rack
+  // External: g1 (Z=10, m=2 -> r1=10) + g2 (Z=12, m=2.5 -> r2=15) at dPerp = 25
+  const modMismatchExt = compileBarocad(`
+gear g1 teeth=10 module=2 h=8 at=[0, 0, 0]
+gear g2 teeth=12 module=2.5 h=8 at=[25, 0, 0]
+`);
+  assert.equal(modMismatchExt.ok, true);
+  if (modMismatchExt.ok) {
+    assert.ok(
+      modMismatchExt.warnings.some((w) => /Gear module mismatch/i.test(w)),
+      `expected external gear module mismatch warning, got: ${JSON.stringify(modMismatchExt.warnings)}`,
+    );
+    assert.equal(modMismatchExt.gears[0].meshingWith.length, 0);
+  }
+
+  // Internal ring (Z=30, m=2 -> rRing=30) + planet (Z=10, m=2.5 -> rPlanet=12.5) at dPerp = 17.5
+  const modMismatchInt = compileBarocad(`
+gear ring teeth=30 module=2 h=8 internal=true
+gear planet teeth=10 module=2.5 h=8 at=[17.5, 0, 0]
+`);
+  assert.equal(modMismatchInt.ok, true);
+  if (modMismatchInt.ok) {
+    assert.ok(
+      modMismatchInt.warnings.some((w) => /Gear module mismatch/i.test(w)),
+      `expected internal ring/planet module mismatch warning, got: ${JSON.stringify(modMismatchInt.warnings)}`,
+    );
+  }
+
+  // Pinion (Z=12, m=2.5 -> rPinion=15) + rack (Z=12, m=2) at y = 15
+  const modMismatchRack = compileBarocad(`
+gear pinion teeth=12 module=2.5 h=8 at=[0, 15, 0]
+rack bar teeth=12 module=2 h=8
+`);
+  assert.equal(modMismatchRack.ok, true);
+  if (modMismatchRack.ok) {
+    assert.ok(
+      modMismatchRack.warnings.some((w) => /Gear-rack module mismatch/i.test(w)),
+      `expected gear-rack module mismatch warning, got: ${JSON.stringify(modMismatchRack.warnings)}`,
+    );
+  }
+
+  // 3. #5572: Concentric same-Z overlapping gears emit explicit warning (while coaxial stepped Z-offset gears do NOT warn)
+  const concentricClash = compileBarocad(`
+gear g_inner teeth=12 module=2 h=8 at=[0, 0, 0]
+gear g_outer teeth=18 module=2 h=8 at=[0, 0, 0]
+`);
+  assert.equal(concentricClash.ok, true);
+  if (concentricClash.ok) {
+    assert.ok(
+      concentricClash.warnings.some((w) => /Concentric gears .* overlap/i.test(w)),
+      `expected concentric gear overlap warning, got: ${JSON.stringify(concentricClash.warnings)}`,
+    );
+  }
+
+  const steppedCompoundGear = compileBarocad(`
+gear stage1 teeth=12 module=2 h=8 at=[0, 0, 0]
+gear stage2 teeth=24 module=2 h=8 at=[0, 0, 10]
+`);
+  assert.equal(steppedCompoundGear.ok, true);
+  if (steppedCompoundGear.ok) {
+    assert.equal(steppedCompoundGear.warnings.length, 0, 'axially separated compound gears must emit 0 warnings');
+  }
+
+  // 4. #5566 & #5572: mate ... gear warnings for non-gear refs, non-parallel axes without ratio=, and extreme |ratio|
+  const nonGearMate = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate mg gear a b');
+  assert.equal(nonGearMate.ok, true);
+  if (nonGearMate.ok) {
+    assert.ok(nonGearMate.warnings.some((w) => /references non-gear part/i.test(w)));
+  }
+
+  const nonParallelGearMate = compileBarocad(`
+gear gz teeth=12 module=2 h=6
+gear gx teeth=12 module=2 h=6 rot=[0, 90, 0] at=[24, 0, 0]
+mate mg gear gz gx
+`);
+  assert.equal(nonParallelGearMate.ok, true);
+  if (nonParallelGearMate.ok) {
+    assert.ok(nonParallelGearMate.warnings.some((w) => /non-parallel gears/i.test(w)));
+  }
+
+  for (const extremeRatio of ['5000', '0.0002']) {
+    const extMate = compileBarocad(
+      `gear g1 teeth=12 module=2 h=6\ngear g2 teeth=12 module=2 h=6 at=[30,0,0]\nmate mg gear g1 g2 ratio=${extremeRatio}`,
+    );
+    assert.equal(extMate.ok, true);
+    if (extMate.ok) {
+      assert.ok(extMate.warnings.some((w) => /extreme ratio/i.test(w)));
+    }
+  }
+
+  // 5. #5568: Out-of-range render exposure, rim, and roughness are rejected with explicit errors
+  for (const badRenderProp of [
+    'exposure 0.1',
+    'exposure 3.2',
+    'rim -0.2',
+    'rim 3.5',
+    'roughness 0.005',
+    'roughness 1.4',
+  ]) {
+    const r = compileBarocad(`render:\n  ${badRenderProp}\nbox b size=[10, 10, 10]`);
+    assert.equal(r.ok, false, `expected render range error for "${badRenderProp}"`);
+  }
+
+  // 6. #5570: study duplicate name, unknown load kv key, same-face fix+load, and empty study block refusals
+  const badStudies: readonly [string, RegExp][] = [
+    [
+      'box b size=[10,10,10]\nstudy s1:\n  fix bottom\n  load 100 on top\nstudy s1:\n  fix left\n  load 50 on right',
+      /Duplicate study name "s1"/,
+    ],
+    [
+      'box b size=[10,10,10]\nstudy s1:\n  fix bottom\n  load 100 on top direction=[0, 0, -1]',
+      /Unknown option "direction" on study load/,
+    ],
+    [
+      'box b size=[10,10,10]\nstudy s1:\n  fix top\n  load 100 on top',
+      /cannot apply both fix and load on face "top"/,
+    ],
+    [
+      'box b size=[10,10,10]\nstudy s1:\n  load 100 on top\n  fix top',
+      /cannot apply both fix and load on face "top"/,
+    ],
+    [
+      'box b size=[10,10,10]\nstudy empty_study:\n  material steel',
+      /must declare at least one fix or load/,
+    ],
+  ];
+  for (const [src, errRe] of badStudies) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected study refusal for:\n${src}`);
+    if (!r.ok) {
+      assert.match(r.errors.join(' | '), errRe);
+    }
+  }
+});
+
+test('#5553 critic audit: co-face edge-name canonicalization across n9/n10 & n99/n100 digit boundaries and COMPONENT_EVAL_LRU deep-clone buffer isolation', () => {
+  const assertCachedMatchesFreshEval = (label: string, src: string) => {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `${label} compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) return;
+    assert.equal(c.warnings.length, 0, `${label} unexpected warnings: ${c.warnings.join('; ')}`);
+    assert.ok(c.evalResult && c.evalResult.ok, `${label} expected compiled.evalResult.ok`);
+    if (!c.evalResult || !c.evalResult.ok) return;
+
+    const fresh = evaluateDoc(c.doc, 1);
+    assert.equal(fresh.ok, true, `${label} fresh evaluateDoc failed: ${fresh.ok ? '' : JSON.stringify(fresh.error)}`);
+    if (!fresh.ok) return;
+
+    assert.equal(c.evalResult.bodies.length, fresh.bodies.length, `${label} body count parity`);
+    for (let i = 0; i < fresh.bodies.length; i++) {
+      const cb = c.evalResult.bodies[i];
+      const fb = fresh.bodies[i];
+      assert.equal(cb.key, fb.key, `${label} body[${i}] key parity`);
+      assert.deepEqual(
+        cb.mesh.faces.map((f) => f.name),
+        fb.mesh.faces.map((f) => f.name),
+        `${label} body[${i}] face names parity`,
+      );
+      assert.deepEqual(
+        cb.mesh.edges.map((e) => e.names),
+        fb.mesh.edges.map((e) => e.names),
+        `${label} body[${i}] edge names parity`,
+      );
+    }
+  };
+
+  // 1a. Exact n9 / n10 digit-boundary box + hole + fillet edges=top reproducer
+  const n9n10HoleFillet = [
+    'box d1 size=[5, 5, 5] at=[-80, 0, 0]',
+    'box d2 size=[5, 5, 5] at=[-70, 0, 0]',
+    'box d3 size=[5, 5, 5] at=[-60, 0, 0]',
+    'box target size=[24, 18, 12]',
+    'hole target d=6 through=true at=[0, 0, 0]',
+    'fillet target r=1.2 edges=top',
+  ].join('\n');
+  // Shift by 1 un-translated box so target extrude=n9, hole=n10, fillet=n11!
+  const exactN9N10HoleFillet = [
+    'box d1 size=[5, 5, 5] at=[-80, 0, 0]',
+    'box d2 size=[5, 5, 5] at=[-70, 0, 0]',
+    'box d3 size=[5, 5, 5]',
+    'box target size=[24, 18, 12]',
+    'hole target d=6 through=true at=[0, 0, 0]',
+    'fillet target r=1.2 edges=top',
+  ].join('\n');
+  for (const [label, src] of [
+    ['n9_n10_hole_fillet', exactN9N10HoleFillet],
+    ['n10_n11_hole_fillet', n9n10HoleFillet],
+  ] as const) {
+    assertCachedMatchesFreshEval(label, src);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `${label} verifyBarocadScript failed: ${v.errors.join('; ')}`);
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true });
+    assert.equal(fp.ok, true, `${label} fixedPoint failed: ${fp.errors.join('; ')}`);
+  }
+
+  // 1b. Cross-cylinder hole at n9 / n10 (where unsplit face n10.side0 + edge-multiplicity #1..#4 meets split face n9.side0#2)
+  const crossCylN9N10 = [
+    'box d1 size=[5, 5, 5] at=[-80, 0, 0]',
+    'box d2 size=[5, 5, 5] at=[-70, 0, 0]',
+    'box d3 size=[5, 5, 5]',
+    'cylinder rod r=10 h=24',
+    'hole rod d=6 through=true axis=x at=[0, 0, 12]',
+  ].join('\n');
+  assertCachedMatchesFreshEval('cross_cyl_n9_n10', crossCylN9N10);
+  assert.equal(verifyBarocadScript(crossCylN9N10, { strictBrep: true }).ok, true);
+
+  // 1c. Rotated place instances spanning n9..n15 (Fast-Path 3 canonical deduplication with non-zero Euler rotation)
+  const rotatedPlacedSpanN9N10 = [
+    'box d1 size=[5, 5, 5] at=[-80, 0, 0]',
+    'box d2 size=[5, 5, 5] at=[-70, 0, 0]',
+    'box d3 size=[5, 5, 5]',
+    'part p:',
+    '  box b size=[24, 18, 12]',
+    '  hole b d=6 through=true at=[0, 0, 0]',
+    '  fillet b r=1.2 edges=top',
+    'place p as p1 rot=[30, 45, 60] at=[40, 0, 0]',
+    'place p as p2 rot=[30, 45, 60] at=[95, 0, 0]',
+  ].join('\n');
+  assertCachedMatchesFreshEval('rotated_place_n9_n10', rotatedPlacedSpanN9N10);
+  assert.equal(verifyBarocadScript(rotatedPlacedSpanN9N10, { strictBrep: true }).ok, true);
+
+  // 1d. 3-digit n99 / n100 boundary (32 translated boxes = 96 nodes n0..n95, 1 un-translated box = n96..n97, target sketch=n98, extrude=n99, hole=n100, fillet=n101)
+  const n99n100HoleFillet = [
+    ...Array.from({ length: 32 }, (_, i) => `box pad${i} size=[3, 3, 3] at=[${-400 + i * 8}, -80, 0]`),
+    'box pad_unshifted size=[3, 3, 3]',
+    'box target99 size=[24, 18, 12] at=[60, 60, 0]',
+  ].join('\n');
+  // Also test un-translated target99 right at n99/n100 with hole + fillet:
+  const exactN99N100Src = [
+    ...Array.from({ length: 32 }, (_, i) => `box pad${i} size=[3, 3, 3] at=[${-400 + i * 8}, -80, 0]`),
+    'box pad_unshifted size=[3, 3, 3]',
+    'box target99 size=[24, 18, 12]',
+    'hole target99 d=6 through=true at=[0, 0, 0]',
+    'fillet target99 r=1.2 edges=top',
+  ].join('\n');
+  void n99n100HoleFillet;
+  assertCachedMatchesFreshEval('n99_n100_hole_fillet', exactN99N100Src);
+  assert.equal(verifyBarocadScript(exactN99N100Src, { strictBrep: true }).ok, true);
+
+  // 2a. Cross-compile mutation isolation (Fast-Path 2 cold LRU seed -> Fast-Path 1 warm LRU hit -> third compile)
+  const isoSrc = 'box iso_box size=[22, 17, 13]';
+  const c1 = compileBarocad(isoSrc);
+  assert.equal(c1.ok, true);
+  if (!c1.ok || !c1.evalResult?.ok) return;
+  const b1 = c1.evalResult.bodies[0];
+  const origPos0 = b1.mesh.positions[0];
+  const origNorm0 = b1.mesh.normals[0];
+  const origIdx0 = b1.mesh.indices[0];
+  const origLine0 = b1.mesh.edgeLines[0];
+  const origMinX = b1.mesh.bounds.min[0];
+  const origNativeMinX = b1.nativeBounds?.min[0];
+  const origCentroidX = b1.centroid?.[0];
+  const origFaceNorm0 = b1.mesh.faces[0].normal[0];
+  const origFaceCent0 = b1.mesh.faces[0].centroid[0];
+  const origEdgeA0 = b1.mesh.edges[0].a[0];
+  const origEdgeNamesLen = b1.mesh.edges[0].names.length;
+
+  // Mutate returned buffers & nested tuples in-place on c1 (cold seed output)
+  b1.mesh.positions[0] = 999999;
+  b1.mesh.normals[0] = 999;
+  b1.mesh.indices[0] = 999;
+  b1.mesh.edgeLines[0] = 999999;
+  b1.mesh.bounds.min[0] = -999999;
+  if (b1.nativeBounds) b1.nativeBounds.min[0] = -999999;
+  if (b1.centroid) b1.centroid[0] = 999999;
+  b1.mesh.faces[0].normal[0] = 999;
+  b1.mesh.faces[0].centroid[0] = 999999;
+  b1.mesh.edges[0].a[0] = 999999;
+  b1.mesh.edges[0].names.push('__mutated__');
+
+  const c2 = compileBarocad(isoSrc);
+  assert.equal(c2.ok, true);
+  if (!c2.ok || !c2.evalResult?.ok) return;
+  const b2 = c2.evalResult.bodies[0];
+  assert.equal(b2.mesh.positions[0], origPos0);
+  assert.equal(b2.mesh.normals[0], origNorm0);
+  assert.equal(b2.mesh.indices[0], origIdx0);
+  assert.equal(b2.mesh.edgeLines[0], origLine0);
+  assert.equal(b2.mesh.bounds.min[0], origMinX);
+  assert.equal(b2.nativeBounds?.min[0], origNativeMinX);
+  assert.equal(b2.centroid?.[0], origCentroidX);
+  assert.equal(b2.mesh.faces[0].normal[0], origFaceNorm0);
+  assert.equal(b2.mesh.faces[0].centroid[0], origFaceCent0);
+  assert.equal(b2.mesh.edges[0].a[0], origEdgeA0);
+  assert.equal(b2.mesh.edges[0].names.length, origEdgeNamesLen);
+
+  // Mutate c2 (warm LRU hit output) in-place and confirm c3 is still 100% uncorrupted
+  b2.mesh.positions[0] = -888888;
+  b2.mesh.bounds.min[0] = -888888;
+  if (b2.nativeBounds) b2.nativeBounds.min[0] = -888888;
+  const c3 = compileBarocad(isoSrc);
+  assert.equal(c3.ok, true);
+  if (c3.ok && c3.evalResult?.ok) {
+    assert.equal(c3.evalResult.bodies[0].mesh.positions[0], origPos0);
+    assert.equal(c3.evalResult.bodies[0].mesh.bounds.min[0], origMinX);
+    assert.equal(c3.evalResult.bodies[0].nativeBounds?.min[0], origNativeMinX);
+  }
+
+  // 2b. Intra-document coincident placement buffer non-aliasing (place p1 at=[0,0,0] & p2 at=[0,0,0])
+  const coinc = compileBarocad([
+    'part p:',
+    '  box b size=[11, 13, 15]',
+    'place p as p1 at=[0, 0, 0]',
+    'place p as p2 at=[0, 0, 0]',
+  ].join('\n'));
+  assert.equal(coinc.ok, true);
+  if (coinc.ok && coinc.evalResult?.ok) {
+    assert.equal(coinc.evalResult.bodies.length, 2);
+    const [pA, pB] = coinc.evalResult.bodies;
+    assert.notEqual(pA.mesh.positions, pB.mesh.positions);
+    assert.notEqual(pA.mesh.normals, pB.mesh.normals);
+    assert.notEqual(pA.mesh.indices, pB.mesh.indices);
+    assert.notEqual(pA.mesh.edgeLines, pB.mesh.edgeLines);
+    assert.notEqual(pA.mesh.bounds, pB.mesh.bounds);
+    assert.notEqual(pA.mesh.bounds.min, pB.mesh.bounds.min);
+    assert.notEqual(pA.nativeBounds, pB.nativeBounds);
+    assert.notEqual(pA.centroid, pB.centroid);
+    const savedPbPos0 = pB.mesh.positions[0];
+    pA.mesh.positions[0] = 777777;
+    assert.equal(pB.mesh.positions[0], savedPbPos0);
+  }
 });

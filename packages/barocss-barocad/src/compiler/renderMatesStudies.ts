@@ -11,6 +11,7 @@ import {
 import { evaluateBarocadExpr } from '../expr.js';
 import type {
   BarocadBodyAppearanceSpec,
+  BarocadCheckResult,
   BarocadFaceDirection,
   BarocadMateKind,
   BarocadMateSpec,
@@ -29,7 +30,6 @@ import type {
 import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
   assertAllowedKvKeys,
-  clamp,
   dot3,
   parseColor,
   parseKvArgs,
@@ -45,6 +45,7 @@ import {
   VALID_RENDER_FORMATS,
   VALID_RENDER_LOOKS,
   VALID_RENDER_RESOLUTIONS,
+  VALID_STUDY_LOAD_KEYS,
   VALID_STUDY_MATERIALS,
   type BodyRecord,
   type ScopedMateLine,
@@ -87,11 +88,23 @@ export function parseRenderSpec(
         }
         look = cand;
       } else if (key === 'exposure') {
-        exposure = clamp(evaluateBarocadExpr(rawVal, env), 0.3, 2.5);
+        const val = evaluateBarocadExpr(rawVal, env);
+        if (!Number.isFinite(val) || val < 0.3 || val > 2.5) {
+          throw new Error(`Invalid render exposure "${rawVal}" (expected 0.3..2.5)`);
+        }
+        exposure = val;
       } else if (key === 'rim') {
-        rim = clamp(evaluateBarocadExpr(rawVal, env), 0, 3);
+        const val = evaluateBarocadExpr(rawVal, env);
+        if (!Number.isFinite(val) || val < 0 || val > 3) {
+          throw new Error(`Invalid render rim "${rawVal}" (expected 0..3)`);
+        }
+        rim = val;
       } else if (key === 'roughness') {
-        roughness = clamp(evaluateBarocadExpr(rawVal, env), 0.02, 1);
+        const val = evaluateBarocadExpr(rawVal, env);
+        if (!Number.isFinite(val) || val < 0.02 || val > 1) {
+          throw new Error(`Invalid render roughness "${rawVal}" (expected 0.02..1)`);
+        }
+        roughness = val;
       } else if (key === 'camera') {
         const camMatch = rawRest.match(/^([A-Za-z_-]+)(.*)$/);
         if (!camMatch) throw new Error(`Invalid render camera "${rawRest}"`);
@@ -200,17 +213,19 @@ export function parseMateSpecs(
   gearNetwork: SolvedGearRackNetwork,
   env: Readonly<Record<string, number>>,
   errors: string[],
+  warnings: string[] = [],
 ): BarocadMateSpec[] {
   const matesList: BarocadMateSpec[] = [];
   const validPartRefs = new Set<string>([
     ...partsList,
     ...emittedBodies.keys(),
     ...gearNetwork.resolvedGears.map((g) => g.id),
+    ...gearNetwork.resolvedRacks.map((r) => r.id),
   ]);
 
   for (const { lineNo, text, prefix, parentRot, parentAt } of rawMateLines) {
     try {
-      const m = text.match(/^mate\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\b(.*)$/i);
+      const m = text.match(/^mate\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\b(.*)$/i);
       if (!m) {
         throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<expr>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
       }
@@ -270,13 +285,40 @@ export function parseMateSpecs(
       } else if (kind === 'gear') {
         const gA = gearNetwork.findGearForPartRef(partA);
         const gB = gearNetwork.findGearForPartRef(partB);
+        const rkA = gearNetwork.findRackForPartRef(partA);
+        const rkB = gearNetwork.findRackForPartRef(partB);
         if (gA && gB) {
+          if (Math.abs(dot3(gA.axis, gB.axis)) < 1 - 1e-4) {
+            warnings.push(
+              `Line ${lineNo}: gear mate "${id}" connects non-parallel gears "${partA}" and "${partB}" without explicit ratio=.`,
+            );
+          }
           const axisSign = dot3(gA.axis, gB.axis) >= 0 ? 1 : -1;
           const senseSign = gA.internal !== gB.internal ? 1 : -1;
           ratio = senseSign * axisSign * (gA.teeth / gB.teeth);
+        } else if ((gA && rkB) || (rkA && gB)) {
+          const g = gA ?? gB!;
+          const rk = rkB ?? rkA!;
+          if (Math.abs(dot3(g.axis, rk.axis)) < 1 - 1e-4) {
+            warnings.push(
+              `Line ${lineNo}: gear mate "${id}" connects non-parallel gear/rack "${partA}" and "${partB}" without explicit ratio=.`,
+            );
+          }
+          const tA = gA ? gA.teeth : rkA!.teeth;
+          const tB = gB ? gB.teeth : rkB!.teeth;
+          ratio = -(tA / tB);
         } else {
+          const nonGearPart = !gA && !rkA ? partA : partB;
+          warnings.push(
+            `Line ${lineNo}: gear mate "${id}" references non-gear part "${nonGearPart}" without explicit ratio=; defaulting to ratio=-1.`,
+          );
           ratio = -1;
         }
+      }
+      if (kind === 'gear' && ratio !== undefined && (Math.abs(ratio) > 1000 || Math.abs(ratio) < 1e-3)) {
+        warnings.push(
+          `Line ${lineNo}: gear mate "${id}" has extreme ratio ${ratio} (expected magnitude within [0.001, 1000]).`,
+        );
       }
       matesList.push({
         id,
@@ -301,10 +343,17 @@ export function parseStudySpecs(
   errors: string[],
 ): BarocadStudySpec[] {
   const studiesList: BarocadStudySpec[] = [];
+  const seenStudyNames = new Set<string>();
   for (const sb of studyBlocks) {
+    if (seenStudyNames.has(sb.name)) {
+      errors.push(`Line ${sb.lineNo}: Duplicate study name "${sb.name}"`);
+      continue;
+    }
+    seenStudyNames.add(sb.name);
     let material: BarocadStudyMaterial | undefined;
     const fixes: BarocadFaceDirection[] = [];
     const loads: BarocadStudyLoadSpec[] = [];
+    const errCountBefore = errors.length;
     for (const { lineNo, text } of sb.bodyLines) {
       try {
         const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)$/i);
@@ -322,6 +371,9 @@ export function parseStudySpecs(
           if (!VALID_FACE_DIRECTIONS.has(face)) {
             throw new Error(`Invalid study fix face "${fixMatch[1]}" (expected top | bottom | front | back | left | right)`);
           }
+          if (loads.some((ld) => ld.on === face)) {
+            throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${face}"`);
+          }
           if (!fixes.includes(face)) fixes.push(face);
           continue;
         }
@@ -336,7 +388,11 @@ export function parseStudySpecs(
           if (!VALID_FACE_DIRECTIONS.has(on)) {
             throw new Error(`Invalid study load face "${faceRaw}" (expected top | bottom | front | back | left | right)`);
           }
+          if (fixes.includes(on)) {
+            throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${on}"`);
+          }
           const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_STUDY_LOAD_KEYS, 'study load');
           let dir: readonly [number, number, number] | undefined;
           if (kv.dir !== undefined) {
             const v = parseVec3(kv.dir, env, [0, 0, 0]);
@@ -353,6 +409,10 @@ export function parseStudySpecs(
         errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    if (errors.length === errCountBefore && fixes.length === 0 && loads.length === 0) {
+      errors.push(`Line ${sb.lineNo}: study "${sb.name}" must declare at least one fix or load`);
+      continue;
+    }
     studiesList.push({
       name: sb.name,
       ...(material ? { material } : {}),
@@ -368,7 +428,16 @@ export function attachBodiesRenderAndMatesToDoc(
   emittedBodies: ReadonlyMap<string, BodyRecord>,
   initialRenderSpec: BarocadRenderSpec | undefined,
   matesList: readonly BarocadMateSpec[],
+  checksList: readonly BarocadCheckResult[] = [],
 ): { expectedBodyCount: number; renderSpec: BarocadRenderSpec | undefined } {
+  if (checksList.length > 0) {
+    doc.checks = checksList.map((c) => ({
+      expr: c.expr,
+      passed: c.passed,
+      lhs: c.lhs,
+      rhs: c.rhs,
+    }));
+  }
   const bodyLooks: Record<string, { name: string; color?: string }> = {};
   const bodyAppearances: Record<string, BarocadBodyAppearanceSpec> = {};
   let expectedBodyCount = 0;
@@ -546,6 +615,16 @@ export function attachSimulationStudiesToDoc(
   primaryBodyKey: string,
 ): void {
   if (studiesList.length === 0) return;
+  doc.barocadStudies = studiesList.map((st) => ({
+    name: st.name,
+    ...(st.material ? { material: st.material } : {}),
+    fixes: [...st.fixes],
+    loads: st.loads.map((ld) => ({
+      forceN: ld.forceN,
+      on: ld.on,
+      ...(ld.dir ? { dir: [ld.dir[0], ld.dir[1], ld.dir[2]] as const } : {}),
+    })),
+  }));
   const primaryStudy = studiesList[0];
   const simMaterialMap: Record<BarocadStudyMaterial, SimulationMaterialId> = {
     steel: 'steel-a36',
