@@ -406,12 +406,52 @@ test('#5209: doubly-closed full torus (4 corners at one seam point), anti-aliase
     }
   }
 
-  // 3. Admission guards on maxPoints and tolerance (Pillar 3)
+  // 3. Admission guards on maxPoints and tolerance (Pillar 3) & fair multi-component point budgeting (Critic P1-1)
   for (const bad of [...makeNonFiniteValues(), 1, 2.5]) {
     assert.throws(() => surfaceIsoclines(TOP, [1, 0, 0], { maxPoints: bad }), RangeError);
   }
   assert.throws(() => surfaceIsoclines(TOP, [1, 0, 0], { tolerance: Infinity }), RangeError);
   const capped = surfaceIsoclines(torus, [0, 0, 1], { maxPoints: 12 });
   const totalPts = capped.reduce((sum, l) => sum + l.uv.length, 0);
-  assert.ok(totalPts <= 12 && totalPts >= 2, `expected totalPts in 2..12, got ${totalPts}`);
+  assert.equal(capped.length, 3, 'all 3 torus parting curves preserved under maxPoints: 12');
+  assert.ok(totalPts <= 12 && totalPts >= 6, `expected totalPts in 6..12, got ${totalPts}`);
+
+  const capped30 = surfaceIsoclines(torus, [0, 0, 1], { maxPoints: 30 });
+  assert.equal(capped30.length, 3, 'all 3 torus parting curves (1 inner + 2 outer boundary runs) preserved under maxPoints: 30');
+  assert.ok(capped30.every(l => l.uv.length >= 2));
+  assert.ok(capped30.reduce((sum, l) => sum + l.uv.length, 0) <= 30);
+
+  // Tilted pull d = [0.6, 0, 0.8] on rational tori (R = 50, r = 5) and (R = 5000, r = 500) must return all 4 domain curves
+  // (1 inner parting loop + 3 domain branches of the outer parting loop crossing v = 0/1) without starving trailing branches!
+  const makeTorus = (Rm, rm) => ({
+    kind: 'surface',
+    id: `torus_${Rm}_${rm}`,
+    degreeU: 2,
+    degreeV: 2,
+    knotsU: azKnots,
+    knotsV: azKnots,
+    controlPoints: azPts.map(([cu, su]) => azPts.map(([cv, sv]) => [cu * (Rm + rm * cv), su * (Rm + rm * cv), rm * sv])),
+    weights: azW.map(wu => azW.map(wv => wu * wv)),
+  });
+  const tiltedPull = [0.6, 0, 0.8];
+  for (const [Rm, rm] of [[50, 5], [5000, 500]]) {
+    const tSurf = makeTorus(Rm, rm);
+    for (const opts of [{}, { tolerance: 1e-8, maxPoints: 20000 }]) {
+      const branches = surfaceIsoclines(tSurf, tiltedPull, opts);
+      assert.equal(branches.length, 4, `torus (${Rm}, ${rm}) tilted pull must emit all 4 domain curves, got ${branches.length}`);
+      assert.ok(branches.every(b => b.uv.length >= 2));
+      const sumPts = branches.reduce((sum, b) => sum + b.uv.length, 0);
+      assert.ok(sumPts <= (opts.maxPoints ?? 20000), `sumPts ${sumPts} exceeded maxPoints`);
+      for (const br of branches) {
+        for (const [u, v] of br.uv) {
+          const d1 = surfaceD1Near(tSurf, u, v, [0, 1], [0, 1]);
+          const nx = d1.du[1] * d1.dv[2] - d1.du[2] * d1.dv[1];
+          const ny = d1.du[2] * d1.dv[0] - d1.du[0] * d1.dv[2];
+          const nz = d1.du[0] * d1.dv[1] - d1.du[1] * d1.dv[0];
+          const nl = Math.hypot(nx, ny, nz);
+          assert.ok(Math.abs((nx * 0.6 + nz * 0.8) / nl) < 1e-6);
+        }
+      }
+    }
+  }
 });

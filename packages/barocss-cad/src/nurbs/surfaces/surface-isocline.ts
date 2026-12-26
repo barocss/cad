@@ -8,7 +8,7 @@
 import { surfaceDomain, surfaceEvaluator, validateSurface } from '../../core/math.js';
 import { surfaceD1Near } from './surface-closest.js';
 import type { Point, Surface } from '../../types.js';
-import { cross, dot, len, dist, dist2, div3, lerp2, clamp } from '../../core/vec3.js';
+import { cross, dot, len, dist, dist2, div3, lerp2, clamp, expandAabb3 } from '../../core/vec3.js';
 
 import { appendToMapArray } from '../../core/kernel-ssot-utils.js';
 
@@ -114,18 +114,15 @@ function traceFieldZero(
   evalFn: ((u: number, v: number) => number) | undefined,
   options: SurfaceIsoclineOptions,
 ): SurfaceIsocline[] {
-  const N = options.grid ?? 32, tol = options.tolerance ?? 1e-7, maxPoints = options.maxPoints ?? 20000;
+  const N = options.grid ?? 32, rawTol = options.tolerance ?? 1e-7, maxPoints = options.maxPoints ?? 20000;
   if (!Number.isInteger(N) || N < 4 || N > 256) throw new RangeError('surfaceIsoclines: grid must be a whole number from 4 to 256');
-  if (!Number.isFinite(tol) || !(tol > 0)) throw new RangeError('surfaceIsoclines: tolerance must be above 0');
+  if (!Number.isFinite(rawTol) || !(rawTol > 0)) throw new RangeError('surfaceIsoclines: tolerance must be above 0');
   if (!Number.isInteger(maxPoints) || maxPoints < 2) throw new RangeError('surfaceIsoclines: maxPoints must be a whole number of at least 2');
   const D = surfaceDomain(surface), F: Field = { S: surface, d, U: D.u, V: D.v, at: surfaceEvaluator(surface), ...(evalFn ? { eval: evalFn } : {}) };
   const us = gridLine(D.u[0], D.u[1], N), vs = gridLine(D.v[0], D.v[1], N);
-  const lo3 = [Infinity, Infinity, Infinity], hi3 = [-Infinity, -Infinity, -Infinity];
-  for (let a = 0; a <= 4; a++) for (let b = 0; b <= 4; b++) {
-    const p = F.at(us[(a * N) >> 2], vs[(b * N) >> 2]);
-    for (let c = 0; c < 3; c++) { if (p[c] < lo3[c]) lo3[c] = p[c]; if (p[c] > hi3[c]) hi3[c] = p[c]; }
-  }
-  const size = dist(hi3, lo3), PHI = 0.618033988749895, Z = 1e-9;
+  const lo3: Point = [Infinity, Infinity, Infinity], hi3: Point = [-Infinity, -Infinity, -Infinity];
+  for (let a = 0; a <= 4; a++) for (let b = 0; b <= 4; b++) expandAabb3(lo3, hi3, F.at(us[(a * N) >> 2], vs[(b * N) >> 2]));
+  const size = dist(hi3, lo3), tol = options.tolerance === undefined ? Math.max(rawTol, 1e-8 * size) : rawTol, PHI = 0.618033988749895, Z = 1e-9;
   const inspect = (fixed: 0 | 1, at: number, inner: number) => {
     const ts = fixed ? us : vs, pt = (t: number): UV => fixed ? [t, at] : [at, t], o = F.at(...pt(ts[0]));
     const mids = Array.from({ length: N }, (_, k) => ts[k] + PHI * (ts[k + 1] - ts[k]));
@@ -194,19 +191,9 @@ function traceFieldZero(
   };
   for (const [id, l2] of links) if (l2.length === 1 && !used.has(id)) chains.push({ closed: false, ids: walk(id) });
   for (const id of links.keys()) if (!used.has(id)) chains.push({ closed: true, ids: walk(id) });
-  let total = 0;
-  const out: SurfaceIsocline[] = [];
-  const pushCapped = (closed: boolean, P: UV[]) => {
-    const minLen = closed ? 3 : 2, rem = maxPoints - total;
-    if (P.length < minLen || rem < minLen) return;
-    const pts = P.length <= rem ? P : closed
-      ? Array.from({ length: rem }, (_, k) => P[Math.floor((k * P.length) / rem)])
-      : Array.from({ length: rem }, (_, k) => P[Math.round((k * (P.length - 1)) / (rem - 1))]);
-    total += pts.length;
-    out.push({ closed, uv: pts });
-  };
+  const comps: { closed: boolean; P: UV[]; refine: boolean }[] = [];
+  const domSpan = Math.max(F.U[1] - F.U[0], F.V[1] - F.V[0], 1e-9), minInitGap = 1e-7 * domSpan;
   for (const ch of chains) {
-    if (maxPoints - total < (ch.closed ? 3 : 2)) break;
     let P: UV[] = ch.ids.map(crossAt);
     if (P.length < 2) continue;
     if (!ch.closed && P.length >= 3) for (const [e, n1, n2] of [[0, 1, 2], [P.length - 1, P.length - 2, P.length - 3]]) {
@@ -216,7 +203,6 @@ function traceFieldZero(
       if (onV && a[1] !== b[1]) P[e] = [clamp(a[0] + (a[0] - b[0]) * (q[1] - a[1]) / (a[1] - b[1]), D.u[0], D.u[1]), q[1]];
       else if (onU && a[0] !== b[0]) P[e] = [q[0], clamp(a[1] + (a[1] - b[1]) * (q[0] - a[0]) / (a[0] - b[0]), D.v[0], D.v[1])];
     }
-    const domSpan = Math.max(F.U[1] - F.U[0], F.V[1] - F.V[0], 1e-9), minInitGap = 1e-7 * domSpan;
     if (P.length > 2) {
       const dedup: UV[] = [P[0]];
       for (let i = 1; i < P.length - 1; i++) {
@@ -229,16 +215,26 @@ function traceFieldZero(
         else dedup.push(last);
       }
       P = dedup;
-      if (P.length < 2) continue;
     }
-    for (let pass = 0; pass < 12; pass++) {
-      const next: UV[] = [], intervals = ch.closed ? P.length : P.length - 1;
+    if (P.length >= (ch.closed ? 3 : 2)) comps.push({ closed: ch.closed, P, refine: true });
+  }
+  for (const b of [bV0, bV1, bU0, bU1]) for (const run of b.runs) if (run.length >= 2) comps.push({ closed: false, P: run, refine: false });
+  let total = 0, remMin = comps.reduce((acc, c) => acc + (c.closed ? 3 : 2), 0);
+  const out: SurfaceIsocline[] = [];
+  for (let ci = 0; ci < comps.length; ci++) {
+    const comp = comps[ci], minLen = comp.closed ? 3 : 2, avail = maxPoints - total;
+    remMin -= minLen;
+    if (avail < minLen) continue;
+    const cap = avail >= minLen + remMin ? Math.max(minLen, Math.min(avail - remMin, Math.floor(avail / (comps.length - ci)))) : minLen;
+    let P = comp.P;
+    if (comp.refine) for (let pass = 0; pass < 12; pass++) {
+      const next: UV[] = [], intervals = comp.closed ? P.length : P.length - 1;
       let added = 0;
       for (let i = 0; i < P.length; i++) {
         next.push(P[i]);
-        if (i >= intervals || total + P.length + added >= maxPoints) continue;
+        if (i >= intervals || P.length + added >= cap) continue;
         const a = P[i], b = P[(i + 1) % P.length]; if (dist(F.at(a[0], a[1]), F.at(b[0], b[1])) <= 4 * tol) continue;
-        const [p0, p1, p2, p3] = chainNeighbours(P, i, ch.closed), c = catmullRom(p0, p1, p2, p3, 0.5);
+        const [p0, p1, p2, p3] = chainNeighbours(P, i, comp.closed), c = catmullRom(p0, p1, p2, p3, 0.5);
         const m: UV = [clamp(c[0], F.U[0], F.U[1]), clamp(c[1], F.V[0], F.V[1])];
         const abx = b[0] - a[0], aby = b[1] - a[1], ab2 = abx * abx + aby * aby;
         const projOnChord = (pt: UV) => (ab2 > 1e-24 ? ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby) / ab2 : 0.5);
@@ -251,8 +247,11 @@ function traceFieldZero(
       P = next;
       if (!added) break;
     }
-    pushCapped(ch.closed, P);
+    const pts = P.length <= cap ? P : comp.closed
+      ? Array.from({ length: cap }, (_, k) => P[Math.floor((k * P.length) / cap)])
+      : Array.from({ length: cap }, (_, k) => P[Math.round((k * (P.length - 1)) / (cap - 1))]);
+    total += pts.length;
+    out.push({ closed: comp.closed, uv: pts });
   }
-  for (const b of [bV0, bV1, bU0, bU1]) for (const run of b.runs) pushCapped(false, run);
   return out;
 }
