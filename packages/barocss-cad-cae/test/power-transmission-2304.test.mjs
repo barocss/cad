@@ -112,5 +112,58 @@ test('Euler-Eytelwein Flat & V-Belt Drive: exact wrap angle, centrifugal tension
   });
   assert.ok(vbelt.effectiveFrictionMu > flat.effectiveFrictionMu * 3.0);
   assert.ok(vbelt.minRequiredInitialTensionPerBeltN < flat.minRequiredInitialTensionPerBeltN * 0.6);
-  assert.ok(vbelt.slipSafetyFactor > 1.4, `600 N pretension on V-belt should give comfortable slip margin, got ${vbelt.slipSafetyFactor}`);
+  // With fixed-center centrifugal relief (Fi_eff = 600 - 37.78 = 562.22 N), exact SF = 1.3694 > 1.35
+  assert.ok(vbelt.slipSafetyFactor > 1.35, `600 N pretension on V-belt should give comfortable slip margin, got ${vbelt.slipSafetyFactor}`);
+
+  // #5207: high-speed centrifugal tension relief (Fc >> Fi) must collapse slip capacity to 0
+  const lowRpm = analyzeBeltDrive({
+    beltKind: 'flat',
+    driverDiameterMM: 200,
+    drivenDiameterMM: 200,
+    centerDistanceMM: 600,
+    driverRpm: 300,
+    transmittedPowerW: 500,
+    frictionMu: 0.30,
+    beltMassPerMeterKg: 0.50,
+    initialTensionPerBeltN: 300,
+  });
+  const highRpm = analyzeBeltDrive({
+    beltKind: 'flat',
+    driverDiameterMM: 200,
+    drivenDiameterMM: 200,
+    centerDistanceMM: 600,
+    driverRpm: 6000,
+    transmittedPowerW: 500,
+    frictionMu: 0.30,
+    beltMassPerMeterKg: 0.50,
+    initialTensionPerBeltN: 300,
+  });
+  assert.ok(highRpm.centrifugalTensionPerBeltN > 1900);
+  assert.ok(lowRpm.slipPowerCapacityW > 0);
+  assert.equal(highRpm.slipPowerCapacityW, 0, 'centrifugal lift-off Fc >> Fi must yield 0 slip power capacity');
+  assert.equal(highRpm.slipSafetyFactor, 0);
+
+  // #5207: non-finite fields must throw in both analyzeBeltDrive and analyzePowerScrew
+  assert.throws(
+    () => analyzeBeltDrive({
+      beltKind: 'flat',
+      driverDiameterMM: 150,
+      drivenDiameterMM: 300,
+      centerDistanceMM: 600,
+      driverRpm: 1750,
+      transmittedPowerW: 1000,
+      frictionMu: Number.NaN,
+    }),
+    /finite/i,
+  );
+  assert.throws(
+    () => analyzePowerScrew({
+      profile: 'square',
+      majorDiameterMM: 32,
+      pitchMM: 4,
+      axialLoadN: 6400,
+      threadFrictionMu: Number.NaN,
+    }),
+    /finite/i,
+  );
 });

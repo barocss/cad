@@ -215,8 +215,66 @@ test('#3822: analyzeAdhesiveLapJoint rejects invalid poissonRatio & yieldStrengt
   assert.ok(Number.isFinite(auxetic.peakPeelStressMPa) && auxetic.peakPeelStressMPa > 0);
   assert.ok(Number.isFinite(auxetic.peelSafetyFactor) && auxetic.peelSafetyFactor > 0);
 
-  // 5. Symmetric double-lap joint preserves exact zero peel stress & Infinity peelSafetyFactor
-  const doubleLap = analyzeAdhesiveLapJoint({ ...baseInput, jointKind: 'double-lap' });
-  assert.equal(doubleLap.peakPeelStressMPa, 0);
-  assert.equal(doubleLap.peelSafetyFactor, Infinity);
+  // 5. Balanced symmetric double-lap joint (E1*t1 == 2*E2*t2) preserves exact zero peel stress & Infinity peelSafetyFactor
+  const balancedDoubleLap = analyzeAdhesiveLapJoint({
+    ...baseInput,
+    jointKind: 'double-lap',
+    adherend1: { ...baseInput.adherend1, thicknessMM: 4.0 },
+    adherend2: { ...baseInput.adherend2, thicknessMM: 2.0 },
+  });
+  assert.equal(balancedDoubleLap.peakPeelStressMPa, 0);
+  assert.equal(balancedDoubleLap.peelSafetyFactor, Infinity);
+
+  // #5206: Unbalanced double-lap joint (E1*t1 != 2*E2*t2) develops non-zero transverse peel stress
+  const unbalancedDoubleLap = analyzeAdhesiveLapJoint({
+    ...baseInput,
+    jointKind: 'double-lap',
+    adherend1: { modulusMPa: 210000, poissonRatio: 0.3, thicknessMM: 10.0, yieldStrengthMPa: 400 },
+    adherend2: { modulusMPa: 70000, poissonRatio: 0.33, thicknessMM: 1.0, yieldStrengthMPa: 276 },
+  });
+  assert.ok(unbalancedDoubleLap.peakPeelStressMPa > 0);
+  assert.ok(Number.isFinite(unbalancedDoubleLap.peelSafetyFactor));
+
+  // #5206: Dissimilar adherends (Ti-6Al-4V thin high-yield + Al-6063 thick low-yield) evaluate yield SF per adherend
+  const dissimilar = analyzeAdhesiveLapJoint({
+    jointKind: 'single-lap',
+    adherend1: { modulusMPa: 114000, poissonRatio: 0.34, thicknessMM: 1.2, yieldStrengthMPa: 900 },
+    adherend2: { modulusMPa: 69000, poissonRatio: 0.33, thicknessMM: 8.0, yieldStrengthMPa: 150 },
+    adhesive: {
+      modulusMPa: 2500,
+      shearModulusMPa: 900,
+      thicknessMM: 0.2,
+      shearStrengthMPa: 30,
+      peelStrengthMPa: 40,
+    },
+    overlapLengthMM: 25,
+    bondWidthMM: 25,
+    appliedLoadN: 6000,
+  });
+  // Adherend 1 (Ti, Sy=900, stress ~572 MPa -> SF ~1.57) and Adherend 2 (Al, Sy=150, stress <40 MPa -> SF >3.7)
+  // Must NOT divide Al's 150 MPa by Ti's 572 MPa (which falsely gave SF=0.262 -> adherend-yield)!
+  assert.notEqual(dissimilar.governingMode, 'adherend-yield');
+
+  // #5206: Volkersen shear stress profile is continuous across beta = 20 (no 2.00x jump at xi = 0)
+  // beta = (L/2) * sqrt((G_a/t_a) * (2/(E*t))) -> tune L so beta = 19.9998 vs 20.0002
+  const kBeta = Math.sqrt((900 / 0.1) * (2 / (70000 * 1.0))); // 0.50709255 mm^-1
+  const below20 = analyzeAdhesiveLapJoint({
+    ...baseInput,
+    adherend1: { modulusMPa: 70000, poissonRatio: 0.33, thicknessMM: 1.0, yieldStrengthMPa: 500 },
+    adherend2: { modulusMPa: 70000, poissonRatio: 0.33, thicknessMM: 1.0, yieldStrengthMPa: 500 },
+    adhesive: { ...baseInput.adhesive, thicknessMM: 0.1 },
+    overlapLengthMM: (2 * 19.9998) / kBeta,
+  });
+  const above20 = analyzeAdhesiveLapJoint({
+    ...baseInput,
+    adherend1: { modulusMPa: 70000, poissonRatio: 0.33, thicknessMM: 1.0, yieldStrengthMPa: 500 },
+    adherend2: { modulusMPa: 70000, poissonRatio: 0.33, thicknessMM: 1.0, yieldStrengthMPa: 500 },
+    adhesive: { ...baseInput.adhesive, thicknessMM: 0.1 },
+    overlapLengthMM: (2 * 20.0002) / kBeta,
+  });
+  const ratioJump = below20.minVolkersenShearMPa / above20.minVolkersenShearMPa;
+  assert.ok(
+    Math.abs(ratioJump - 1.0) < 0.01,
+    `Volkersen minShear must be continuous across beta=20, got ratio ${ratioJump}`,
+  );
 });

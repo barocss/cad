@@ -211,10 +211,14 @@ export function sizeFilletWeld(input: FilletWeldSizingInput): FilletWeldSizingRe
     assertPositiveFinite(betaW, 'betaW');
     assertPositiveFinite(gammaM2, 'gammaM2');
     designStrengthMpa = fu / (betaW * gammaM2 * Math.sqrt(3));
-  } else {
+  } else if (input.code === 'AWS_D1_1') {
     const fExx = input.electrodeStrengthMpa ?? 490;
     assertPositiveFinite(fExx, 'electrodeStrengthMpa');
     designStrengthMpa = 0.3 * fExx;
+  } else {
+    throw new RangeError(
+      `Unsupported weld design code "${String(input.code)}"; expected one of AISC_360_22, EUROCODE_3, AWS_D1_1`,
+    );
   }
 
   const throatThicknessMm = input.forceN / (designStrengthMpa * input.weldLengthMm);

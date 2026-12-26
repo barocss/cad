@@ -571,3 +571,57 @@ test('#5194: simulateDropSettle tips unstable cantilevered B-Rep using true CoM 
   assert.equal(highFrictionRes.converged, true, 'mu=1.5 B-Rep block on 45-deg ramp must settle stably');
   assert.ok(highFrictionRes.tiltAngleDeg < 0.5);
 });
+
+test('#5205: checkMotionClearance reports negative mesh penetration & swept inter-step tunneling, and checkAssemblyStability projects ramp lever arm', () => {
+  // 1. Two 40 mm B-Rep cubes overlapping by 20 mm along X must report negative penetration depth -20 mm (matching box-box)
+  const cubeA = makeRectBrep('cube_a', -20, -20, 20, 20, -20, 40);
+  const cubeB = makeRectBrep('cube_b', -20, -20, 20, 20, -20, 40);
+  const meshPen = checkMotionClearance({
+    parts: [
+      { id: 'a', geometry: { kind: 'brep', brep: cubeA } },
+      { id: 'b', geometry: { kind: 'brep', brep: cubeB }, initialPose: { positionMM: [20, 0, 0] } },
+    ],
+    steps: [{ t: 0, poses: {} }],
+  });
+  assert.equal(meshPen.collides, true);
+  assert.ok(
+    Math.abs(meshPen.minClearanceMM - (-20)) < 1e-3,
+    `expected -20 mm mesh penetration depth, got ${meshPen.minClearanceMM}`,
+  );
+
+  // 2. Discrete keyframe tunneling: 20 mm carriage translating from x=-40 (t=0) to x=+40 (t=1) through 10 mm pillar at x=0
+  const swept = checkMotionClearance({
+    parts: [
+      { id: 'carriage', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] } },
+      { id: 'pillar', geometry: { kind: 'box', halfExtentsMM: [5, 10, 10] }, initialPose: { positionMM: [0, 0, 0] } },
+    ],
+    steps: [
+      { t: 0, poses: { carriage: { positionMM: [-40, 0, 0] } } },
+      { t: 1, poses: { carriage: { positionMM: [40, 0, 0] } } },
+    ],
+  });
+  assert.equal(swept.collides, true, 'swept inter-step check must catch carriage tunneling through pillar');
+  assert.ok(swept.minClearanceMM <= -9.5, `expected deep negative inter-step penetration, got ${swept.minClearanceMM}`);
+  assert.ok(swept.firstCollision !== null && swept.firstCollision.t > 0 && swept.firstCollision.t < 1);
+
+  // 3. 60-deg inclined ramp: 10 mm in-plane margin -> 10 * cos(60 deg) = 5.000 mm perpendicular gravity restoring lever arm
+  const tiltRad = (60 * Math.PI) / 180;
+  const n60 = [Math.sin(tiltRad), 0, Math.cos(tiltRad)];
+  const u60 = [Math.cos(tiltRad), 0, -Math.sin(tiltRad)];
+  // Support square [-20, 20] x [-20, 20] on the tilted plane; CoM projected 10 mm inside down-slope edge (+20 -> +10 along u60)
+  const ptOnPlane = (u, v) => [u * u60[0], v, u * u60[2]];
+  const ramp = checkAssemblyStability({
+    bodies: [{ id: 'block', massKg: 5, comMM: ptOnPlane(10, 0) }],
+    supportPointsMM: [
+      ptOnPlane(-20, -20),
+      ptOnPlane(20, -20),
+      ptOnPlane(20, 20),
+      ptOnPlane(-20, 20),
+    ],
+    supportPlane: { originMM: [0, 0, 0], normal: n60 },
+    gravityDirection: [0, 0, -1],
+  });
+  assert.equal(ramp.stable, true);
+  assert.ok(Math.abs(ramp.inPlaneMarginMM - 10) < 1e-6, `expected inPlaneMarginMM=10, got ${ramp.inPlaneMarginMM}`);
+  assert.ok(Math.abs(ramp.marginMM - 5) < 1e-6, `expected perpendicular gravity marginMM=5, got ${ramp.marginMM}`);
+});

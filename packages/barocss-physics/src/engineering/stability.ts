@@ -281,6 +281,10 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
     marginMM = -marginMM;
   }
 
+  const inPlaneMarginMM = marginMM;
+  // Project support-plane margin perpendicular to gravity vector: restoring lever arm = inPlaneMarginMM * |g . n|
+  marginMM = inPlaneMarginMM * Math.abs(gravDotNormal);
+
   const stable = supportsAgainstGravity && supportPolygon2D.length >= 3 && marginMM >= minMarginMM - toleranceMM;
 
   return {
@@ -300,6 +304,7 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
     supportPolygon2D,
     supportAreaMM2,
     marginMM,
+    inPlaneMarginMM,
     tippingDirection,
     tippingEdge,
     bodies: bodySummaries,

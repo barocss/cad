@@ -870,7 +870,7 @@ function bOrthonormalize(
 export function solveStructuralModal(input: StructuralModalInput): StructuralModalResult {
   const mat = resolveMaterial(input.material);
   if (!Number.isFinite(mat.youngsModulusMPa) || !(mat.youngsModulusMPa > 0) || !Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio > -1 && mat.poissonsRatio < 0.5) || !Number.isFinite(mat.densityKgPerM3) || !(mat.densityKgPerM3 > 0)) {
-    throw new RangeError('solveStructuralModal: invalid material properties');
+    throw new RangeError('modal-buckling-fea: solveStructuralModal: invalid material properties');
   }
   if (input.modeCount !== undefined && (!Number.isFinite(input.modeCount) || input.modeCount < 1)) {
     throw new RangeError(`solveStructuralModal: modeCount must be finite and >= 1 (got ${String(input.modeCount)})`);
@@ -882,6 +882,9 @@ export function solveStructuralModal(input: StructuralModalInput): StructuralMod
     throw new RangeError(`solveStructuralModal: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
   }
   const { mesh } = input;
+  if (!Array.isArray(input.fixedConstraints) || input.fixedConstraints.length === 0) {
+    throw new RangeError('solveStructuralModal: fixedConstraints must not be empty');
+  }
   const hexFormulation = input.hexFormulation ?? 'sri';
   const massFormulation = input.massFormulation ?? 'consistent';
   const tol = input.tolerance ?? 1e-7;
@@ -1109,7 +1112,7 @@ function accumulateGeometricStiffness(
 export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingResult {
   const mat = resolveMaterial(input.material);
   if (!Number.isFinite(mat.youngsModulusMPa) || !(mat.youngsModulusMPa > 0) || !Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio > -1 && mat.poissonsRatio < 0.5)) {
-    throw new RangeError('solveLinearBuckling: invalid material properties');
+    throw new RangeError('modal-buckling-fea: solveLinearBuckling: invalid material properties');
   }
   if (input.modeCount !== undefined && (!Number.isFinite(input.modeCount) || input.modeCount < 1)) {
     throw new RangeError(`solveLinearBuckling: modeCount must be finite and >= 1 (got ${String(input.modeCount)})`);
@@ -1121,6 +1124,9 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
     throw new RangeError(`solveLinearBuckling: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
   }
   const { mesh } = input;
+  if (!Array.isArray(input.fixedConstraints) || input.fixedConstraints.length === 0) {
+    throw new RangeError('solveLinearBuckling: fixedConstraints must not be empty');
+  }
   const hexFormulation = input.hexFormulation ?? 'sri';
   const tol = input.tolerance ?? 1e-6;
   const maxIter = Math.max(5, Math.floor(input.maxIterations ?? 60));

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   FEA_MATERIALS,
+  analyzeColdFormedSteelCSection,
   analyzeCraneRunwayGirder,
   analyzeCurvedBeamWinklerBach,
   analyzeFlatPlateBending,
@@ -406,4 +407,47 @@ test('#3804: analyzeCraneRunwayGirder wheelsOnGirder=4 evaluates exact 4-wheel m
     () => analyzeCraneRunwayGirder({ ...baseInput, wheelsOnGirder: 3 }),
     /wheelsOnGirder/,
   );
+
+  // #5208: Combined live + dead moment must maximize M_live(x) + M_dead(x) and never drop below empty dead-load moment
+  const heavyDead = analyzeCraneRunwayGirder({
+    ...baseInput,
+    spanM: 24,
+    girderSelfWeightKNPerM: 45,
+    wheelSpacingM: 9.6,
+    maxStaticWheelLoadKN: 2,
+    verticalImpactFactor: 0,
+    wheelsOnGirder: 2,
+  });
+  // Empty midspan dead-load moment = 45 * 24^2 / 8 = 3240.00 kN*m
+  assert.ok(Math.abs(heavyDead.deadLoadMomentXKNM - 3240) < 1e-6);
+  assert.ok(
+    heavyDead.totalMomentXKNM > heavyDead.deadLoadMomentXKNM + 14.0,
+    `expected combined moment > 3254 kN*m (never < deadLoadMoment 3240), got ${heavyDead.totalMomentXKNM}`,
+  );
+  // Closed-form optimum x* = (4/24*(24 - 4.8) + 45*12) / (8/24 + 45) = 11.982353 m -> total = 3254.407059 kN*m
+  assert.ok(Math.abs(heavyDead.totalMomentXKNM - 3254.407059) < 1e-3);
+});
+
+test('#5208: analyzeColdFormedSteelCSection evaluates signed hogging moment & negative FEM axial compression', () => {
+  const pos = analyzeColdFormedSteelCSection({
+    depthMm: 200,
+    flangeWidthMm: 75,
+    lipLengthMm: 20,
+    thicknessMm: 2.0,
+    appliedMomentKnM: 45,
+    appliedAxialKn: 180,
+  });
+  const neg = analyzeColdFormedSteelCSection({
+    depthMm: 200,
+    flangeWidthMm: 75,
+    lipLengthMm: 20,
+    thicknessMm: 2.0,
+    appliedMomentKnM: -45,
+    appliedAxialKn: -180,
+  });
+  assert.ok(Math.abs(neg.flexuralUtilization - pos.flexuralUtilization) < 1e-12);
+  assert.ok(Math.abs(neg.axialUtilization - pos.axialUtilization) < 1e-12);
+  assert.ok(Math.abs(neg.combinedUtilization - pos.combinedUtilization) < 1e-12);
+  assert.ok(neg.combinedUtilization > 4.0, `expected >400% utilization overload, got ${neg.combinedUtilization}`);
+  assert.equal(neg.passesDesign, false);
 });

@@ -301,6 +301,11 @@ function compileCamSegments(segments: readonly MbdCamSegment[]): CompiledSegment
   if (Math.abs(cursorDeg - 360) > 1e-4) {
     throw new RangeError(`Cam segments must sum to 360°, got ${cursorDeg}°`);
   }
+  if (Math.abs(prevLiftMM) > 1e-4) {
+    throw new RangeError(
+      `Cam profile must be periodic across 360°: final lift (${prevLiftMM} mm) must return to initial lift (0 mm)`,
+    );
+  }
   return out;
 }
 
@@ -567,7 +572,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
     }
     const normalForceN = contactVert / cosPhi;
     const frictionForceN = mu * normalForceN;
-    const springForceN = fPreload + kSpring * posY;
+    const springForceN = Math.max(0, fPreload + kSpring * posY);
     return {
       camLiftM: s,
       camVelMPerS: camVel,
@@ -608,6 +613,23 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   let guideDissipatedJ = 0;
   let contactDissipatedJ = 0;
 
+  function springPotentialEnergyJ(posY: number): number {
+    if (kSpring <= 0) {
+      return fPreload * posY;
+    }
+    const yFree = -fPreload / kSpring;
+    if (posY <= yFree) {
+      return (-0.5 * fPreload * fPreload) / kSpring;
+    }
+    return 0.5 * kSpring * posY * posY + fPreload * posY;
+  }
+
+  function hertzPotentialEnergyJ(theta: number, posY: number): number {
+    const [s] = sampleCamProfileMeters(compiled, theta);
+    const delta = s - posY;
+    return delta > 0 ? 0.4 * kHertz * Math.pow(delta, 2.5) : 0;
+  }
+
   const recordStart = (revolutions - 1) * outputSamples;
   let t = 0;
 
@@ -615,7 +637,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
     const recording = outIdx >= recordStart;
     if (outIdx === recordStart) {
       const s0 = y;
-      const pe0 = 0.5 * kSpring * s0 * s0 + fPreload * s0 + m * g * s0;
+      const pe0 = springPotentialEnergyJ(s0) + m * g * s0 + hertzPotentialEnergyJ(omega * t, s0);
       const ke0 = 0.5 * m * v * v;
       startMechEnergyJ = ke0 + pe0;
     }
@@ -638,7 +660,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       const camTorqueNm = c.contactVerticalN * sp + c.frictionForceN * contactArmM;
 
       const ke = 0.5 * m * v * v;
-      const pe = 0.5 * kSpring * y * y + fPreload * y + m * g * y;
+      const pe = springPotentialEnergyJ(y) + m * g * y + hertzPotentialEnergyJ(theta, y);
       if (ke + Math.abs(pe) > peakMechEnergyJ) peakMechEnergyJ = ke + Math.abs(pe);
 
       const sample: MbdCamSample = {
@@ -709,10 +731,10 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       if (recording) {
         const cMid = evalContact(thMid, y2, v2);
         const dyStep = (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
-        camInputWorkJ += cMid.contactVerticalN * dyStep;
+        camInputWorkJ += cMid.contactVerticalN * cMid.camVelMPerS * dt;
         guideDissipatedJ += cGuide * v2 * dyStep;
         const relVel = cMid.camVelMPerS - v2;
-        if (cMid.jumpM === 0) {
+        if (cMid.contactVerticalN > 0 && cMid.jumpM === 0) {
           contactDissipatedJ += Math.max(0, cContact * relVel * relVel) * dt;
         }
       }
@@ -728,8 +750,11 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
     }
   }
 
-  const endMechEnergyJ = 0.5 * m * v * v + 0.5 * kSpring * y * y + fPreload * y + m * g * y;
-  const energyResidualJ = Math.abs((endMechEnergyJ - startMechEnergyJ) - (camInputWorkJ - guideDissipatedJ));
+  const endMechEnergyJ =
+    0.5 * m * v * v + springPotentialEnergyJ(y) + m * g * y + hertzPotentialEnergyJ(omega * t, y);
+  const energyResidualJ = Math.abs(
+    (endMechEnergyJ - startMechEnergyJ) - (camInputWorkJ - guideDissipatedJ - contactDissipatedJ),
+  );
   const energyBalanceErrorPct = Number(
     ((energyResidualJ / Math.max(1e-4, peakMechEnergyJ + Math.abs(camInputWorkJ) + contactDissipatedJ)) * 100).toFixed(4),
   );
@@ -739,7 +764,11 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   const peak = peakContactSample ?? samples[0];
   const peakTq = peakTorqueSample ?? peak;
   const phiRad = (peak.pressureAngleDeg * Math.PI) / 180;
-  const contactPointYMM = baseRadiusMM + rollerRadiusMM + peak.followerLiftMM;
+  const dPrimeMM = Math.sqrt(Math.max(0, (baseRadiusMM + rollerRadiusMM) ** 2 - offsetMM ** 2));
+  const rollerCenterYMM = dPrimeMM + peak.followerLiftMM;
+  // Exact cam-roller contact point under lateral offset: roller center minus rollerRadius along outward cam normal (-sin(phi), cos(phi))
+  const contactPointXMM = offsetMM + rollerRadiusMM * Math.sin(phiRad);
+  const contactPointYMM = rollerCenterYMM - rollerRadiusMM * Math.cos(phiRad);
 
   const peakFeaLoadCase: MbdPeakFeaLoadCase = {
     loadCaseId: `mbd-peak-${Math.round(rpm)}rpm`,
@@ -762,7 +791,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
         magnitude: peak.contactForceN,
         unit: 'N',
         direction: [-Math.sin(phiRad), Math.cos(phiRad), 0],
-        applicationPointMM: [offsetMM, Number(contactPointYMM.toFixed(3)), 0],
+        applicationPointMM: [Number(contactPointXMM.toFixed(3)), Number(contactPointYMM.toFixed(3)), 0],
       },
       {
         loadId: 'cam-follower-friction',
@@ -771,7 +800,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
         magnitude: peak.frictionForceN,
         unit: 'N',
         direction: [-Math.cos(phiRad), -Math.sin(phiRad), 0],
-        applicationPointMM: [offsetMM, Number(contactPointYMM.toFixed(3)), 0],
+        applicationPointMM: [Number(contactPointXMM.toFixed(3)), Number(contactPointYMM.toFixed(3)), 0],
       },
       {
         loadId: 'return-spring-seat',
@@ -780,7 +809,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
         magnitude: peak.springForceN,
         unit: 'N',
         direction: [0, -1, 0],
-        applicationPointMM: [offsetMM, Number((contactPointYMM + 24).toFixed(3)), 0],
+        applicationPointMM: [offsetMM, Number((rollerCenterYMM + 24).toFixed(3)), 0],
       },
       {
         loadId: 'cam-drive-torque',

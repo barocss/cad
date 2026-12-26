@@ -230,7 +230,7 @@ export function analyzeWireRopeHoist(input: WireRopeHoistInput): WireRopeHoistRe
   const drumRatioPass = drumDoverD >= duty.minDrumDoverD;
   const staticSafetyPass = staticSafetyFactor >= duty.minStaticSafetyFactor;
 
-  const drumPitchRadiusM = (input.drumPitchDiameterMm + d) / 2000;
+  const drumPitchRadiusM = input.drumPitchDiameterMm / 2000;
   const drumTorqueNm = leadLineTensionN * drumPitchRadiusM;
   const lineSpeedMs = hookSpeed * parts;
   const drumRpm = (lineSpeedMs / (2 * Math.PI * drumPitchRadiusM)) * 60;
@@ -299,28 +299,31 @@ export function analyzeHoistDrumCapacity(
   const groovePitchMm = d * pitchFactor;
   const turnsPerLayer = Math.max(0, Math.floor(input.drumFaceWidthMm / groovePitchMm));
 
-  // Single-layer reference
-  const firstLayerCircumferenceM = (Math.PI * (input.drumPitchDiameterMm + d)) / 1000;
+  // Single-layer reference (drumPitchDiameterMm is already first-layer centerline pitch diameter)
+  const firstLayerCircumferenceM = (Math.PI * input.drumPitchDiameterMm) / 1000;
   const activeTurnsNeeded = input.activeRopeLengthM / firstLayerCircumferenceM;
   const totalTurnsRequired = activeTurnsNeeded + deadTurns + reserveTurns;
   const requiredSingleLayerWidthMm = Math.ceil(totalTurnsRequired) * groovePitchMm;
 
-  // Multi-layer exact length summation
+  // Multi-layer exact length summation: cannot spool upper layers if Layer 1 has zero usable turns
+  const layer1UsableTurns = Math.max(0, turnsPerLayer - deadTurns - reserveTurns);
   let maxRopeCapacityM = 0;
   let remainingRopeM = input.activeRopeLengthM;
   let layersRequired = 0;
-  for (let layer = 1; layer <= maxLayers; layer++) {
-    const usableTurns = layer === 1 ? Math.max(0, turnsPerLayer - deadTurns - reserveTurns) : turnsPerLayer;
-    const layerPitchDiameterMm = input.drumPitchDiameterMm + (2 * layer - 1) * d;
-    const layerLenM = (usableTurns * Math.PI * layerPitchDiameterMm) / 1000;
-    maxRopeCapacityM += layerLenM;
-    if (remainingRopeM > 0) {
-      layersRequired = layer;
-      remainingRopeM -= layerLenM;
+  if (layer1UsableTurns > 0) {
+    for (let layer = 1; layer <= maxLayers; layer++) {
+      const usableTurns = layer === 1 ? layer1UsableTurns : turnsPerLayer;
+      const layerPitchDiameterMm = input.drumPitchDiameterMm + 2 * (layer - 1) * d;
+      const layerLenM = (usableTurns * Math.PI * layerPitchDiameterMm) / 1000;
+      maxRopeCapacityM += layerLenM;
+      if (remainingRopeM > 0) {
+        layersRequired = layer;
+        remainingRopeM -= layerLenM;
+      }
     }
-  }
-  if (remainingRopeM > 0) {
-    layersRequired = maxLayers + Math.ceil(remainingRopeM / Math.max(1e-6, turnsPerLayer * firstLayerCircumferenceM));
+    if (remainingRopeM > 0) {
+      layersRequired = maxLayers + Math.ceil(remainingRopeM / Math.max(1e-6, turnsPerLayer * firstLayerCircumferenceM));
+    }
   }
 
   // Symmetrical centered sheave fleet angle: atan((W / 2) / L_lead)

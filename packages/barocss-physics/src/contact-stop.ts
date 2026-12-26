@@ -1765,8 +1765,8 @@ export function minDistanceBetweenBvhs(
   if (!Number.isFinite(offsetA[0]) || !Number.isFinite(offsetA[1]) || !Number.isFinite(offsetA[2])) {
     throw new RangeError(`minDistanceBetweenBvhs: offsetA must be finite (got [${offsetA[0]}, ${offsetA[1]}, ${offsetA[2]}])`);
   }
-  if (Number.isNaN(upperBound) || upperBound < 0) {
-    throw new RangeError(`minDistanceBetweenBvhs: upperBound must be non-negative (got ${String(upperBound)})`);
+  if (typeof upperBound !== 'number' || Number.isNaN(upperBound) || upperBound < 0) {
+    throw new RangeError(`minDistanceBetweenBvhs: upperBound must be a non-negative number (got ${String(upperBound)})`);
   }
   minDistanceBetweenBvhsInternal(
     a, offsetA[0], offsetA[1], offsetA[2], b,

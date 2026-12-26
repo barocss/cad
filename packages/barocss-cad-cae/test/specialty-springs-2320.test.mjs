@@ -99,3 +99,54 @@ test('Helical Torsion Spring (Shigley Ch. 10): exact angular rate, Wahl Ki bendi
   assert.equal(binds.clearsArbor, false);
   assert.ok((binds.arborClearanceMM ?? 0) < 0);
 });
+
+test('#5207: bistable Belleville friction hysteresis opposes motion when idealForceN < 0 and torsion spring validates legs & |torque|', () => {
+  // Bistable snap-through regime: h0/t = 3.5 -> negative ideal force at s = 4.4 mm
+  const bistable = analyzeBellevilleDiscSpring({
+    outerDiameterMM: 50,
+    innerDiameterMM: 25,
+    thicknessMM: 1.0,
+    coneHeightMM: 3.5,
+    parallelCount: 3,
+    seriesCount: 1,
+    stackDeflectionMM: 4.4,
+    discFrictionMu: 0.08,
+  });
+  assert.equal(bistable.characteristicRegime, 'snap-through-bistable');
+  assert.ok(bistable.idealForceN < 0, `expected negative snap-through force, got ${bistable.idealForceN}`);
+  assert.ok(
+    bistable.loadingForceWithFrictionN > bistable.idealForceN &&
+    bistable.idealForceN > bistable.unloadingForceWithFrictionN,
+    `friction must oppose motion: loading (${bistable.loadingForceWithFrictionN}) > ideal (${bistable.idealForceN}) > unloading (${bistable.unloadingForceWithFrictionN})`,
+  );
+
+  // Torsion spring rejects negative leg lengths
+  assert.throws(
+    () => analyzeHelicalTorsionSpring({
+      wireDiameterMM: 2.0,
+      meanCoilDiameterMM: 16.0,
+      activeCoilsNb: 6,
+      legLengthsMM: [-10, 20],
+      appliedTorqueNmm: 500,
+    }),
+    /non-negative/,
+  );
+
+  // Negative signed torque uses magnitude |appliedTorqueNmm| instead of clamping to 0 (Infinity SF)
+  const posT = analyzeHelicalTorsionSpring({
+    wireDiameterMM: 2.0,
+    meanCoilDiameterMM: 16.0,
+    activeCoilsNb: 6,
+    appliedTorqueNmm: 500,
+  });
+  const negT = analyzeHelicalTorsionSpring({
+    wireDiameterMM: 2.0,
+    meanCoilDiameterMM: 16.0,
+    activeCoilsNb: 6,
+    appliedTorqueNmm: -500,
+  });
+  assert.equal(negT.torqueNmm, 500);
+  assert.ok(Math.abs(negT.maxBendingStressMPa - posT.maxBendingStressMPa) < 1e-12);
+  assert.ok(Math.abs(negT.yieldSafetyFactor - posT.yieldSafetyFactor) < 1e-12);
+  assert.ok(Number.isFinite(negT.yieldSafetyFactor));
+});

@@ -130,9 +130,11 @@ export function analyzeBellevilleDiscSpring(
   const instantaneousRateNPerMM = (np / ns) * evalSingleRate(sSingle);
 
   // DIN 2092 friction hysteresis factor for nested parallel discs + edge bearing friction
+  // Friction always opposes motion: +|F_ideal|*mu on loading, -|F_ideal|*mu on unloading (even in bistable snap-through F < 0).
   const frictionFrac = Math.min(0.45, (np - 1) * muDisc + 0.02);
-  const loadingForceWithFrictionN = idealForceN * (1 + frictionFrac);
-  const unloadingForceWithFrictionN = idealForceN * (1 - frictionFrac);
+  const frictionLossN = Math.abs(idealForceN) * frictionFrac;
+  const loadingForceWithFrictionN = idealForceN + frictionLossN;
+  const unloadingForceWithFrictionN = idealForceN - frictionLossN;
 
   // DIN 2092 rim stresses at sSingle
   const st = sSingle / t;
@@ -249,7 +251,13 @@ export function analyzeHelicalTorsionSpring(
 
   const E = spec.elasticModulusMPa ?? 207_000;
   const Sy = spec.bendingYieldStrengthMPa ?? 1400;
+  if (!(E > 0) || !(Sy > 0)) {
+    throw new RangeError('HelicalTorsionSpringSpec requires positive elasticModulusMPa and bendingYieldStrengthMPa.');
+  }
   const [L1, L2] = spec.legLengthsMM ?? [0, 0];
+  if (L1 < 0 || L2 < 0) {
+    throw new RangeError('HelicalTorsionSpringSpec legLengthsMM entries must be non-negative.');
+  }
 
   const C = D / d;
   const Ki = (4 * C * C - C - 1) / (4 * C * (C - 1));
@@ -262,10 +270,10 @@ export function analyzeHelicalTorsionSpring(
   let torqueNmm: number;
   let thetaRad: number;
   if (spec.appliedTorqueNmm !== undefined) {
-    torqueNmm = Math.max(0, spec.appliedTorqueNmm);
+    torqueNmm = Math.abs(spec.appliedTorqueNmm);
     thetaRad = torqueNmm / angularRateNmmPerRad;
   } else if (spec.deflectionAngleDeg !== undefined) {
-    thetaRad = (Math.max(0, spec.deflectionAngleDeg) * Math.PI) / 180;
+    thetaRad = (Math.abs(spec.deflectionAngleDeg) * Math.PI) / 180;
     torqueNmm = angularRateNmmPerRad * thetaRad;
   } else {
     throw new Error('HelicalTorsionSpringSpec requires either appliedTorqueNmm or deflectionAngleDeg.');

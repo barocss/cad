@@ -3,6 +3,8 @@
 //
 // Benchmarks Autodesk Inventor Design Accelerator (Power Screw & Belt Drives) and Shigley Ch. 8 & 17.
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type PowerScrewProfileKind = 'square' | 'acme' | 'trapezoidal' | 'ballscrew';
 
 export type ColumnEndCondition = 'fixed-free' | 'pinned-pinned' | 'fixed-pinned' | 'fixed-fixed';
@@ -81,6 +83,7 @@ export interface PowerScrewResult {
  * Analyzes a Square, Acme, ISO Trapezoidal, or Ballscrew power screw per Shigley Ch. 8.
  */
 export function analyzePowerScrew(spec: PowerScrewSpec): PowerScrewResult {
+  assertAllFiniteFields(spec, 'analyzePowerScrew');
   const d = spec.majorDiameterMM;
   const p = spec.pitchMM;
   const starts = Math.max(1, Math.round(spec.starts ?? 1));
@@ -100,7 +103,7 @@ export function analyzePowerScrew(spec: PowerScrewSpec): PowerScrewResult {
     trapezoidal: 15.0,
     ballscrew: 0,
   };
-  const alphaDeg = halfAngleDegMap[spec.profile];
+  const alphaDeg = assertOwnKey(halfAngleDegMap, spec.profile, 'profile');
   const alphaRad = (alphaDeg * Math.PI) / 180;
   const secAlpha = 1 / Math.cos(alphaRad);
 
@@ -280,6 +283,10 @@ export interface BeltDriveResult {
  * with centrifugal belt tension, wedge-groove amplification, slip margin, and shaft hub load.
  */
 export function analyzeBeltDrive(spec: BeltDriveSpec): BeltDriveResult {
+  assertAllFiniteFields(spec, 'analyzeBeltDrive');
+  if (spec.beltKind !== 'flat' && spec.beltKind !== 'v-belt') {
+    throw new RangeError(`Unsupported beltKind "${String(spec.beltKind)}"; expected 'flat' or 'v-belt'.`);
+  }
   const D1 = spec.driverDiameterMM;
   const D2 = spec.drivenDiameterMM;
   const C = spec.centerDistanceMM;
@@ -319,7 +326,13 @@ export function analyzeBeltDrive(spec: BeltDriveSpec): BeltDriveResult {
   const Fc = mPrime * v * v;
 
   const mu = spec.frictionMu ?? 0.30;
+  if (mu <= 0) {
+    throw new RangeError('frictionMu must be positive.');
+  }
   const grooveDeg = spec.beltKind === 'v-belt' ? (spec.grooveAngleDeg ?? 36) : 180;
+  if (grooveDeg <= 0 || grooveDeg > 180) {
+    throw new RangeError('grooveAngleDeg must be in (0, 180].');
+  }
   const sinHalfBeta = Math.sin((grooveDeg * Math.PI) / 360);
   const muEff = mu / Math.max(0.1, sinHalfBeta);
 
@@ -327,15 +340,20 @@ export function analyzeBeltDrive(spec: BeltDriveSpec): BeltDriveResult {
   const Ke = Math.exp(muEff * thetaMin);
 
   const deltaF = v > 1e-12 ? totalPowerW / (beltCount * v) : 0;
-  const minFi = (0.5 * deltaF * (Ke + 1)) / (Ke - 1);
+  // Minimum static pretension at rest required so effective pulley tension (Fi - Fc) prevents slip
+  const minEffectiveFi = (0.5 * deltaF * (Ke + 1)) / (Ke - 1);
+  const minFi = minEffectiveFi + Fc;
   const activeFi = spec.initialTensionPerBeltN !== undefined ? Math.max(0, spec.initialTensionPerBeltN) : minFi;
+  // Fixed-center centrifugal tension relief: effective traction tension on pulley is max(0, Fi - Fc)
+  const effectiveFi = Math.max(0, activeFi - Fc);
 
-  // Shigley Eq. 17-9 / 17-10: T1 = Fi + Fc + deltaF/2, T2 = Fi + Fc - deltaF/2
-  const T1 = activeFi + Fc + 0.5 * deltaF;
-  const T2 = Math.max(0, activeFi + Fc - 0.5 * deltaF);
+  // Shigley Eq. 17-9 / 17-10: T1 = Fi_eff + Fc + deltaF/2, T2 = Fi_eff + Fc - deltaF/2
+  const T1 = effectiveFi + Fc + 0.5 * deltaF;
+  const T2 = Math.max(0, effectiveFi + Fc - 0.5 * deltaF);
 
-  // Max net pull achievable at active pretension Fi before slip: deltaF_max = 2 * Fi * (Ke - 1)/(Ke + 1)
-  const maxDeltaFAtFi = (2 * activeFi * (Ke - 1)) / (Ke + 1);
+  // Max net pull achievable at active pretension Fi before slip after centrifugal relief:
+  // deltaF_max = 2 * max(0, Fi - Fc) * (Ke - 1)/(Ke + 1)
+  const maxDeltaFAtFi = (2 * effectiveFi * (Ke - 1)) / (Ke + 1);
   const slipPowerCapacityW = maxDeltaFAtFi * v * beltCount;
   const slipSafetyFactor = totalPowerW > 1e-12 ? slipPowerCapacityW / totalPowerW : Infinity;
 
