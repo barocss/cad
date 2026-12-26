@@ -24,7 +24,7 @@ export interface InternalGearSpec {
   readonly faceWidth: number;
   /** The rim's outer diameter. */
   readonly rimDiameter: number;
-  /** 20° only in this stage. */
+  /** Standard pressure angle in degrees (default 20°; 12°..35°). */
   readonly pressureAngle?: number;
   /** x2: the tip at r − (1 − x2) m, the spaces 2 x2 m tan α wider; from −0.5 to 0.75. */
   readonly profileShiftCoefficient?: number;
@@ -190,7 +190,8 @@ function spaceSpecOf(spec: InternalGearSpec): SpurGearSpec {
   const helical = spec.helixAngle !== undefined && spec.helixAngle !== 0;
   const mn = (helical ? spec.normalModule : spec.module) as number, cb = helical ? Math.cos(spec.helixAngle! * Math.PI / 180) : 1, x2 = spec.profileShiftCoefficient ?? 0;
   // (The shift's extra 0.25 thickens the tooth by 2·0.25·m_t tan α_n; that, less the ring's reduction, is taken off.)
-  const red = 0.5 * mn / cb * Math.tan(20 * Math.PI / 180) - (spec.toothThicknessReduction ?? 0);
+  const alphaN = (spec.pressureAngle ?? 20) * Math.PI / 180;
+  const red = 0.5 * mn / cb * Math.tan(alphaN) - (spec.toothThicknessReduction ?? 0);
   return { ...(helical ? { normalModule: spec.normalModule, helixAngle: spec.helixAngle, hand: spec.hand } : { module: spec.module }), teeth: spec.teeth, faceWidth: spec.faceWidth,
     ...(spec.pressureAngle === undefined ? {} : { pressureAngle: spec.pressureAngle }), profileShiftCoefficient: x2 + 0.25, toothThicknessReduction: red, ...(spec.profileTolerance === undefined ? {} : { profileTolerance: spec.profileTolerance }) };
 }
@@ -212,6 +213,8 @@ export function internalGearDimensions(spec: InternalGearSpec): {
   if (!(typeof rawModule === 'number' && Number.isFinite(rawModule) && rawModule > 0 && rawModule <= 100)) {
     throw gearError('INVALID_INPUT', `${helical ? 'normalModule' : 'module'} must be a positive finite number up to 100 mm`);
   }
+  const alphaDeg = spec.pressureAngle ?? 20;
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   const space = spaceSpecOf(spec);
   if (!((space.toothThicknessReduction ?? 0) >= 0)) throw gearError('INVALID_INPUT', `a thickness reduction of ${j} mm: at most ${(j + (space.toothThicknessReduction ?? 0)).toFixed(6)} mm in this stage (a quarter of the shift's tan α)`);
   let sd: ReturnType<typeof spurGearDimensions>;

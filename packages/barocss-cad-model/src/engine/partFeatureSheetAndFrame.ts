@@ -8,7 +8,7 @@ import { shellCornerNodeProblem } from './shellCornerPolicy';
 import { shellWallFieldsProblem } from './shellWalls';
 import { keyClasses } from './fits';
 import { refusal } from './refusal';
-import { current, library, bearingRows, fitTables, fitFaces, ringRows, oringRows, connectorRows, params, partsNow, id, ref, sheetK, kernelSection, kernelOverride, expectOf, associationError, meshArrays, repaired } from './partConversionState';
+import { current, library, bearingRows, fitTables, fitFaces, ringRows, oringRows, connectorRows, params, partsNow, id, ref, sheetK, kernelSection, kernelOverride, expectOf, associationError, meshArrays, repaired, pressureAngleOf } from './partConversionState';
 
 export function lowerSheetAndFrameFeature(node: ModelNode, index: number, at: { readonly id: string }): CadPartFeature | undefined {
   switch (node.kind) {
@@ -432,14 +432,15 @@ export function lowerSheetAndFrameFeature(node: ModelNode, index: number, at: { 
     case 'rack': {
       const own = node.mesh ? { mesh: { gear: id(node.mesh.gear), ...(node.mesh.direction !== undefined ? { direction: node.mesh.direction } : {}), ...(node.mesh.centerDistance !== undefined ? { centerDistance: node.mesh.centerDistance } : {}), ...(node.mesh.phase ? { phase: node.mesh.phase } : {}) } }
         : { origin: node.origin, ...(node.from ? { from: node.from } : {}), ...(node.angle ? { angle: node.angle } : {}) };
-      // (Meshing: the module, helix angle and hand from the gear — the opposite hand; the kernel derives them.)
-      return { ...at, kind: 'spur-rack', ...(node.mesh ? {} : { module: node.module }), teeth: node.teeth, faceWidth: node.faceWidth, height: node.height, generator: node.generator, ...own, ...(node.rootFillet !== undefined ? { rootFillet: node.rootFillet } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
+      const pa = pressureAngleOf(node, current);
+      // (Meshing: the module, helix angle, hand (opposite) and pressure angle from the gear; the kernel derives them.)
+      return { ...at, kind: 'spur-rack', ...(node.mesh ? {} : { module: node.module }), teeth: node.teeth, faceWidth: node.faceWidth, height: node.height, ...(pa !== undefined ? { pressureAngle: pa } : {}), generator: node.generator, ...own, ...(node.rootFillet !== undefined ? { rootFillet: node.rootFillet } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'internal-gear': {
       // (R12b.2a, D132: an internal gear; a helical one's `module` the normal module.)
       const own = { center: node.center, ...(node.from ? { from: node.from } : {}), ...(node.rotation ? { rotation: node.rotation } : {}) };
       const modules = node.helixAngle ? { normalModule: node.module, helixAngle: node.helixAngle, hand: node.hand ?? 'right' } : { module: node.module };
-      return { ...at, kind: 'internal-gear', ...modules, teeth: node.teeth, faceWidth: node.faceWidth, rim: node.rim, generator: node.generator, ...(node.cutter ? { cutter: node.cutter } : {}), ...own, ...(node.profileShift ? { profileShift: node.profileShift } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
+      return { ...at, kind: 'internal-gear', ...modules, teeth: node.teeth, faceWidth: node.faceWidth, rim: node.rim, ...(node.pressureAngle !== undefined ? { pressureAngle: node.pressureAngle } : {}), generator: node.generator, ...(node.cutter ? { cutter: node.cutter } : {}), ...own, ...(node.profileShift ? { profileShift: node.profileShift } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'worm-wheel': {
       // (R12b.6, D137: the throated wheel; its worm by the worm's mesh.)

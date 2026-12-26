@@ -189,6 +189,26 @@ export function helixOf(node: Extract<ModelNode, { kind: 'gear' }>, nodes: reado
   return node.helixAngle ? { angle: node.helixAngle, hand: node.hand ?? 'right' } : null;
 }
 
+/** A gear or rack node's pressure angle in degrees, inheriting along mesh chains (cycle-safe). */
+export function pressureAngleOf(
+  node: Extract<ModelNode, { kind: 'gear' | 'internal-gear' | 'bevel-gear' | 'rack' }>,
+  nodes: readonly ModelNode[],
+  seen?: Set<ModelNode>,
+): number | undefined {
+  if (node.kind !== 'internal-gear' && node.mesh) {
+    const visited = seen ?? new Set<ModelNode>();
+    if (visited.has(node)) return node.pressureAngle;
+    visited.add(node);
+    const other = nodes[node.mesh.gear];
+    if (other) {
+      if (node.kind === 'bevel-gear' && other.kind === 'bevel-gear') return pressureAngleOf(other, nodes, visited);
+      if (node.kind === 'gear' && (other.kind === 'gear' || other.kind === 'internal-gear')) return pressureAngleOf(other, nodes, visited);
+      if (node.kind === 'rack' && other.kind === 'gear') return pressureAngleOf(other, nodes, visited);
+    }
+  }
+  return node.pressureAngle;
+}
+
 /** A placed library part's turns (about X, then Y, then Z, through the origin) and move, ending at `<prefix>_placed`. */
 export function placementOf(node: Extract<ModelNode, { kind: 'library' }>): CadPartFeature[] {
   if (!node.placement) return [];

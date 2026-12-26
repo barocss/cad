@@ -63,7 +63,7 @@ registerCadSheetOperations();
 registerCadPartsOperations();
 registerDirectMoveEdgeOperation();
 
-export { beltFeature, bodyKeyOf, helixOf } from './partConversionState';
+export { beltFeature, bodyKeyOf, helixOf, pressureAngleOf } from './partConversionState';
 export { featureOf } from './partFeatureMechanical';
 
 /**
