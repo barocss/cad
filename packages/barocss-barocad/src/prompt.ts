@@ -6,7 +6,7 @@ Organize multi-part models with \`part <name>:\` blocks and instantiate repeated
 
 BaroCAD v10 DSL Grammar:
   param <name> = <expr> [# comment] [min..max] | let <name> = <expr>
-  material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0..1] [clearcoat=0..1] [emissive="#hex"]
+  material <name> base="#hex" [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"]
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
     exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | background "#hex" | fov <10..120> | ground_shadow true|false
@@ -46,7 +46,7 @@ BaroCAD v10 DSL Grammar:
   pipe <id> path=[[x,y,z], ...] r=<e> [wall=<t>] [corner_r=<e> | smooth=true] [at=...] [rot=...] [color=...] [material=...]
   helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...] [color=...] [material=...]
   thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
-  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] | engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]]
+  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] | engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]]   # text supports ASCII A-Z/0-9, Korean Hangul 가-힣, and CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _
   shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
   hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
   transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
@@ -55,7 +55,7 @@ BaroCAD v10 DSL Grammar:
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=
 
 Robustness rules:
-- Expressions support + - * / ( ) unary - and sin cos tan asin acos atan2 sqrt abs min max floor ceil round rad deg PI and declared params/lets (use \`let\` for derived math so UI sliders stay clean).
+- Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, units (mm cm m in deg rad), and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
 - Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z] (\`dome\` spans z=0..r; \`rack\` pitch line is y=0 facing +Y along X). On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
 - Prefer 1-line \`gear\` (external or \`internal=true\`), \`rack\`, \`strut\` (3D round/rect beam or hollow \`wall=\`), \`pipe\`, \`dome\`, \`spline\`, \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.

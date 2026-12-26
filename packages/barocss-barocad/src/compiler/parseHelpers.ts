@@ -9,6 +9,71 @@ import {
   type RepeatBlock,
 } from './types.js';
 
+export type NestedPlacementEntry = ({ readonly kind: 'place' } & PlaceStatement) | NestedRepeatBlock;
+
+export interface NestedRepeatBlock extends RepeatBlock {
+  readonly children?: NestedPlacementEntry[];
+}
+
+const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DASH_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+const STRICT_IDENT_KEYWORDS = new Set([
+  'box', 'cylinder', 'sphere', 'cone', 'torus',
+  'pipe', 'dome', 'strut', 'gear', 'rack', 'helix',
+  'sketch', 'extrude', 'revolve', 'loft', 'sweep',
+  'param', 'let',
+  'fillet', 'chamfer', 'shell', 'hole', 'draft', 'thread',
+  'emboss', 'engrave', 'mirror', 'pattern', 'transform', 'move',
+  'union', 'subtract', 'intersect',
+  'part', 'subassembly', 'place',
+]);
+
+const DASH_IDENT_KEYWORDS = new Set(['material', 'study', 'mate']);
+
+/**
+ * Checks whether `text` starts with a known BaroCAD keyword followed by an invalid/non-ASCII identifier,
+ * returning a targeted diagnostic message instead of falling through to `Unrecognized statement`.
+ */
+export function diagnoseStatementIdentifierError(text: string): string | null {
+  const m = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$/);
+  if (!m) return null;
+  const kw = m[1].toLowerCase();
+  const rest = (m[2] ?? '').trim();
+  const isStrict = STRICT_IDENT_KEYWORDS.has(kw);
+  const isDash = DASH_IDENT_KEYWORDS.has(kw);
+  if (!isStrict && !isDash) return null;
+  if (!rest) {
+    return `Missing identifier in ${kw} statement`;
+  }
+  const firstTok = rest.split(/[\s:=]+/)[0];
+  const re = isDash ? DASH_IDENT_RE : STRICT_IDENT_RE;
+  const expectedDesc = isDash ? '[A-Za-z_][A-Za-z0-9_-]*' : '[A-Za-z_][A-Za-z0-9_]*';
+  if (!firstTok || !re.test(firstTok)) {
+    return `Invalid identifier "${firstTok || rest}" in ${kw} (expected ${expectedDesc})`;
+  }
+  if (kw === 'extrude' || kw === 'revolve') {
+    const fromM = rest.match(/^[A-Za-z_][A-Za-z0-9_]*\s+from\s+([^\s]+)/i);
+    if (fromM && !STRICT_IDENT_RE.test(fromM[1])) {
+      return `Invalid identifier "${fromM[1]}" in ${kw} (expected [A-Za-z_][A-Za-z0-9_]*)`;
+    }
+  } else if (kw === 'place') {
+    const asM = rest.match(/^[A-Za-z_][A-Za-z0-9_]*\s+as\s+([^\s]+)/i);
+    if (asM && !STRICT_IDENT_RE.test(asM[1])) {
+      return `Invalid identifier "${asM[1]}" in place (expected [A-Za-z_][A-Za-z0-9_]*)`;
+    }
+  } else if (kw === 'union' || kw === 'subtract' || kw === 'intersect') {
+    const toks = rest.split(/\s+/);
+    if (toks[1] && !STRICT_IDENT_RE.test(toks[1])) {
+      return `Invalid identifier "${toks[1]}" in ${kw} (expected [A-Za-z_][A-Za-z0-9_]*)`;
+    }
+    if (toks[2]?.toLowerCase() === 'as' && toks[3] && !STRICT_IDENT_RE.test(toks[3])) {
+      return `Invalid identifier "${toks[3]}" in ${kw} (expected [A-Za-z_][A-Za-z0-9_]*)`;
+    }
+  }
+  return null;
+}
+
 /** Extracts the first fenced `barocad` / `cad` / `partdown` block from LLM markdown. */
 export function extractBarocadBlock(markdown: string): string | null {
   const match = markdown.match(/```(?:barocad|cad|partdown)\s*\r?\n([\s\S]*?)```/i);
@@ -31,13 +96,15 @@ export function updateBarocadParam(source: string, name: string, newValue: numbe
   return source.replace(re, (_m, prefix: string, _oldVal: string, rest?: string) => `${prefix}${formatted}${rest ? ` ${rest.trimStart()}` : ''}`);
 }
 
-/** Builds a clean `.barocad` download filename from a document name. */
+/** Builds a clean `.barocad` download filename preserving Unicode/Korean characters while stripping unsafe path chars. */
 export function buildBarocadDownloadFilename(fileName: string): string {
   const base = fileName
+    .normalize('NFC')
     .trim()
     .replace(/\.(barocad|bcad|step|stp|stl|3mf|obj)$/i, '')
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/[<>:"/\\|?*\p{Cc}\s]+/gu, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '');
   return `${base || 'model'}.barocad`;
 }
 
@@ -62,15 +129,39 @@ export function formatKernelEvalError(rawErr: unknown): string {
   return 'Script evaluated to 0 solid bodies';
 }
 
-export function stripComment(line: string): string {
-  let inQuotes = false;
+export function stripCommentWithQuoteCheck(line: string): { text: string; unterminatedCol?: number } {
+  let quote: '"' | "'" | null = null;
+  let quoteStartCol = 0;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (ch === '"') inQuotes = !inQuotes;
-    else if (!inQuotes && ch === '#') return line.slice(0, i);
-    else if (!inQuotes && ch === '/' && line[i + 1] === '/') return line.slice(0, i);
+    if (quote !== null) {
+      if (ch === '\\') {
+        if (i + 1 >= line.length) {
+          return { text: line, unterminatedCol: quoteStartCol };
+        }
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      quoteStartCol = i + 1;
+    } else if (ch === '#') {
+      return { text: line.slice(0, i) };
+    } else if (ch === '/' && line[i + 1] === '/') {
+      return { text: line.slice(0, i) };
+    }
   }
-  return line;
+  if (quote !== null) {
+    return { text: line, unterminatedCol: quoteStartCol };
+  }
+  return { text: line };
+}
+
+export function stripComment(line: string): string {
+  return stripCommentWithQuoteCheck(line).text;
 }
 
 export function parseKvArgs(raw: string): Record<string, string> {
@@ -84,22 +175,59 @@ export function parseKvArgs(raw: string): Record<string, string> {
     while (i < len && /[A-Za-z0-9_]/.test(raw[i])) i++;
     const key = raw.slice(keyStart, i);
     while (i < len && /\s/.test(raw[i])) i++;
-    if (!key || raw[i] !== '=') {
-      while (i < len && !/\s/.test(raw[i])) i++;
-      continue;
+    if (!key || !STRICT_IDENT_RE.test(key) || raw[i] !== '=' || raw[i + 1] === '=') {
+      const badTok = raw.slice(keyStart).split(/\s+/)[0];
+      throw new Error(`Unexpected token "${badTok}" (expected key=value)`);
     }
-    i++;
+    i++; // consume '='
     while (i < len && /\s/.test(raw[i])) i++;
+    if (i >= len) {
+      throw new Error(`Missing value for "${key}="`);
+    }
     const valStart = i;
-    if (raw[i] === '"') {
+    if (raw[i] === '"' || raw[i] === "'") {
+      const quoteCh = raw[i];
       i++;
-      while (i < len && raw[i] !== '"') i++;
-      if (i < len) i++;
+      let closed = false;
+      while (i < len) {
+        if (raw[i] === '\\') {
+          if (i + 1 >= len) {
+            throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=`);
+          }
+          i += 2;
+          continue;
+        }
+        if (raw[i] === quoteCh) {
+          closed = true;
+          i++;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
+      }
+      if (i < len && !/\s/.test(raw[i])) {
+        throw new Error(
+          `Unexpected extra "${raw[i]}" after string literal in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`,
+        );
+      }
     } else if (raw[i] === '[') {
       let depth = 0;
+      let inQuote: '"' | "'" | null = null;
       while (i < len) {
-        if (raw[i] === '[') depth++;
-        else if (raw[i] === ']') {
+        const ch = raw[i];
+        if (inQuote !== null) {
+          if (ch === '\\') {
+            i += 2;
+            continue;
+          }
+          if (ch === inQuote) inQuote = null;
+        } else if (ch === '"' || ch === "'") {
+          inQuote = ch;
+        } else if (ch === '[') {
+          depth++;
+        } else if (ch === ']') {
           depth--;
           if (depth === 0) {
             i++;
@@ -108,17 +236,35 @@ export function parseKvArgs(raw: string): Record<string, string> {
         }
         i++;
       }
+      if (depth !== 0) {
+        throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
+      }
+      if (i < len && !/\s/.test(raw[i])) {
+        throw new Error(`Unexpected extra "${raw[i]}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+      }
     } else {
       let paren = 0;
       while (i < len) {
         const ch = raw[i];
-        if (ch === '(') paren++;
-        else if (ch === ')') paren = Math.max(0, paren - 1);
-        else if (paren === 0 && /\s/.test(ch)) {
+        if (ch === '(') {
+          paren++;
+        } else if (ch === ')') {
+          if (paren === 0) {
+            throw new Error(`Unexpected extra ")" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+          }
+          paren--;
+        } else if (ch === '[' || ch === ']') {
+          throw new Error(`Unexpected "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+        } else if (ch === '"' || ch === "'") {
+          throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+        } else if (paren === 0 && /\s/.test(ch)) {
           const rest = raw.slice(i).trimStart();
-          if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(rest)) break;
+          if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(rest)) break;
         }
         i++;
+      }
+      if (paren !== 0) {
+        throw new Error(`Unterminated "(" in ${key}=${raw.slice(valStart)}`);
       }
     }
     out[key] = raw.slice(valStart, i).trim();
@@ -132,12 +278,20 @@ export function splitTopLevelCommas(inner: string): string[] {
   let start = 0;
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
-    if (ch === '[' || ch === '(') depth++;
-    else if (ch === ']' || ch === ')') depth--;
-    else if (ch === ',' && depth === 0) {
+    if (ch === '[' || ch === '(') {
+      depth++;
+    } else if (ch === ']' || ch === ')') {
+      depth--;
+      if (depth < 0) {
+        throw new Error(`Unbalanced brackets in "[${inner}]"`);
+      }
+    } else if (ch === ',' && depth === 0) {
       parts.push(inner.slice(start, i).trim());
       start = i + 1;
     }
+  }
+  if (depth !== 0) {
+    throw new Error(`Unbalanced brackets in "[${inner}]"`);
   }
   const tail = inner.slice(start).trim();
   if (tail) parts.push(tail);
@@ -182,6 +336,9 @@ export function extractLeadingArrayAndRest(raw: string, label: string): { arrRaw
     }
   }
   if (endIdx < 0) throw new Error(`Unterminated ${label} array in "${raw}"`);
+  if (endIdx + 1 < trimmed.length && !/\s/.test(trimmed[endIdx + 1])) {
+    throw new Error(`Unexpected extra "${trimmed[endIdx + 1]}" after ${label} array in "${raw}"`);
+  }
   return {
     arrRaw: trimmed.slice(0, endIdx + 1),
     restRaw: trimmed.slice(endIdx + 1).trim(),
@@ -200,11 +357,20 @@ export function assertAllowedKvKeys(
   }
 }
 
+export function parseStrictBool(raw: string | undefined, optName: string, defaultVal: boolean): boolean {
+  if (raw === undefined) return defaultVal;
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim().toLowerCase();
+  if (cleaned === 'true') return true;
+  if (cleaned === 'false') return false;
+  throw new Error(`Invalid boolean ${optName}="${raw}" (expected true | false)`);
+}
+
 function canonicalizeSignedHalfPeriod(raw: number, period: number, tol = 1e-5): number {
   const half = period / 2;
+  const effTol = Math.max(tol, tol * half);
   let d = ((raw % period) + period) % period;
   if (d > half) d -= period;
-  if (Math.abs(Math.abs(d) - half) <= tol) return half;
+  if (Math.abs(Math.abs(d) - half) <= effTol) return half;
   if (Math.abs(d) <= tol) return 0;
   return d;
 }
@@ -224,16 +390,16 @@ export function normalizeHalfPitchMm(rawMm: number, pitchMm: number): number {
 export function parseQuotedString(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
   const t = raw.trim();
-  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-    return t.slice(1, -1);
+  if ((t.startsWith('"') && t.endsWith('"') && t.length >= 2) || (t.startsWith("'") && t.endsWith("'") && t.length >= 2)) {
+    return t.slice(1, -1).replace(/\\(["'\\])/g, '$1');
   }
   return t;
 }
 
 export function parseColor(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
-  return /^#[0-9a-fA-F]{3,8}$/.test(cleaned) ? cleaned : undefined;
+  const unquoted = parseQuotedString(raw)?.trim() ?? raw.trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(unquoted) ? unquoted : undefined;
 }
 
 export function parseIdent(raw: string | undefined): string | undefined {
@@ -272,7 +438,11 @@ export function buildStrutXAxis(u: readonly [number, number, number]): [number, 
   return [1, 0, 0];
 }
 
-export function parseShellOpenTokens(rawOpen: string | undefined): string[] {
+export function parseShellOpenTokens(
+  rawOpen: string | undefined,
+  warnings?: string[],
+  lineNo?: number,
+): string[] {
   if (rawOpen === undefined) return [];
   const trimmed = rawOpen.trim().replace(/^["']|["']$/g, '').trim();
   if (trimmed.length === 0) {
@@ -288,6 +458,10 @@ export function parseShellOpenTokens(rawOpen: string | undefined): string[] {
     throw new Error(`Invalid shell open list "${rawOpen}"`);
   }
   if (hasLeft && inner.length === 0) {
+    if (warnings) {
+      const msg = `${lineNo !== undefined ? `Line ${lineNo}: ` : ''}Empty shell open list [] treated as open=none (use open=none for a closed hollow shell)`;
+      if (!warnings.includes(msg)) warnings.push(msg);
+    }
     return [];
   }
   const tokens = inner
@@ -370,10 +544,6 @@ export function projectSketchPointTo3D(pt: readonly [number, number], plane: Doc
   ];
 }
 
-/**
- * Builds a right-handed `DocPlane` (`xAxis × yAxis = normal`) on the specified bounding-box face,
- * shifted along the outward normal by `normalShift` (mm).
- */
 export function buildFacePlane(
   bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] },
   face: BarocadFaceDirection,
@@ -584,8 +754,16 @@ export function parseRepeatHeader(text: string, lineNo: number): Omit<RepeatBloc
 export function collectPlacedPartNames(entries: readonly PlacementEntry[]): PlaceStatement[] {
   const out: PlaceStatement[] = [];
   for (const entry of entries) {
-    if (entry.kind === 'place') out.push(entry);
-    else out.push(...entry.places);
+    if (entry.kind === 'place') {
+      out.push(entry);
+    } else {
+      const nested = entry as NestedRepeatBlock;
+      if (nested.children && nested.children.length > 0) {
+        out.push(...collectPlacedPartNames(nested.children));
+      } else {
+        out.push(...entry.places);
+      }
+    }
   }
   return out;
 }

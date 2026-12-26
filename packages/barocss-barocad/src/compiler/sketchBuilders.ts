@@ -1,9 +1,11 @@
 import type { DocPlane, LoopSegment, ModelNode } from '@barocss/cad-model/doc';
 import { evaluateBarocadExpr } from '../expr.js';
 import {
+  assertAllowedKvKeys,
   clamp,
   extractLeadingArrayAndRest,
   parseKvArgs,
+  parseStrictBool,
   projectSketchPointTo3D,
   splitTopLevelCommas,
 } from './parseHelpers.js';
@@ -189,19 +191,8 @@ export function buildSplineSketchSpec(
 ): BuiltSplineSpec {
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'spline');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
-  for (const key of Object.keys(kv)) {
-    if (key !== 'closed') {
-      throw new Error(`Unknown spline option "${key}" (expected closed=true|false)`);
-    }
-  }
-  let closed = true;
-  if (kv.closed !== undefined) {
-    const cVal = kv.closed.replace(/^["']|["']$/g, '').trim().toLowerCase();
-    if (cVal !== 'true' && cVal !== 'false') {
-      throw new Error(`Invalid spline closed="${kv.closed}" (expected true | false)`);
-    }
-    closed = cVal === 'true';
-  }
+  assertAllowedKvKeys(kv, new Set(['closed']), 'spline');
+  const closed = parseStrictBool(kv.closed, 'closed', true);
 
   const items = splitTopLevelCommas(arrRaw.slice(1, -1));
   if (items.length < 2) {

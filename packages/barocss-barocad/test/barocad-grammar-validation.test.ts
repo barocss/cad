@@ -1,0 +1,430 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { evaluateDoc } from '@barocss/cad-model/engine';
+import {
+  BAROCAD_SYSTEM_PROMPT,
+  buildBarocadDownloadFilename,
+  compileBarocad,
+  evaluateBarocadExpr,
+} from '../src/index.js';
+import { layoutVectorTextStrokes } from '../src/glyphs.js';
+import {
+  parseQuotedString,
+  parseShellOpenTokens,
+  parseStrictBool,
+  stripComment,
+} from '../src/compiler/parseHelpers.js';
+
+test('lexer strictness: rejects null bytes, unclosed quotes with Line/Col, and extra/unbalanced brackets while preserving escaped quotes and Korean filenames', () => {
+  // 1. Null-byte (\0) rejection with exact line and column
+  const nulRes = compileBarocad('box b1 size=[10,10,10]\nbox b2 size=[5,5,5]\0\nbox b3 size=[2,2,2]');
+  assert.equal(nulRes.ok, false);
+  if (!nulRes.ok) {
+    assert.equal(nulRes.errors.length, 1);
+    assert.match(nulRes.errors[0], /Line 2, Col 20:.*null byte/i);
+  }
+
+  // 2. Unclosed double & single quotes and trailing backslash escape
+  for (const [src, lineColRe] of [
+    ['box b size=[10,10,10] color="#ff0000', /Line 1, Col 29:.*unterminated string literal/i],
+    ["box b size=[10,10,10]\nemboss b text='hello depth=0.5", /Line 2, Col 15:.*unterminated string literal/i],
+    ['box b size=[10,10,10]\nemboss b text="abc\\', /Line 2, Col 15:.*unterminated string literal/i],
+  ] as const) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected unclosed quote refusal for: ${src}`);
+    if (!res.ok) {
+      assert.match(res.errors[0], lineColRe);
+    }
+  }
+
+  // 3. Escaped quotes inside stripComment, parseKvArgs, parseQuotedString, and emboss
+  const rawCommentLine = 'material steel base="A\\" #1" metalness=0.9 // real trailing comment';
+  assert.equal(stripComment(rawCommentLine).trim(), 'material steel base="A\\" #1" metalness=0.9');
+  assert.equal(parseQuotedString('"A\\" #1"'), 'A" #1');
+  assert.equal(parseQuotedString("'B\\' //2'"), "B' //2");
+
+  const escapedEmboss = compileBarocad('box b size=[40, 20, 10]\nemboss b text="A\\" #1" depth=0.5 size=4 face=top');
+  assert.equal(escapedEmboss.ok, true, escapedEmboss.ok ? '' : escapedEmboss.errors.join('; '));
+
+  // 4. Extra closing brackets and unbalanced brackets / parens
+  for (const badSyntax of [
+    'box b1 size=[10,20,30]]',
+    'box b1 size=[10,20,30] ]',
+    'box b1 size=[10, 20], 30]',
+    'box b1 size=[10,20,30] stray_flag',
+    'box b1 size=10]',
+    'box b1 size=(10+5',
+    'box b1 color="#ff0000"extra size=[10,10,10]',
+    'sketch s on xy:\n  polygon [[0,0],[10,0],[0,10]]]\nextrude e from s depth=5',
+  ]) {
+    const res = compileBarocad(badSyntax);
+    assert.equal(res.ok, false, `expected syntax refusal for: ${badSyntax}`);
+  }
+
+  // 5. Korean / Unicode download filename preservation
+  assert.equal(buildBarocadDownloadFilename('브래킷_하부.step'), '브래킷_하부.barocad');
+  assert.equal(buildBarocadDownloadFilename('기어박스 조립체 v2.stp'), '기어박스-조립체-v2.barocad');
+  assert.equal(buildBarocadDownloadFilename('part<>:"/\\|?*.stl'), 'part.barocad');
+  assert.equal(buildBarocadDownloadFilename('...'), 'model.barocad');
+  assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
+});
+
+test('expression evaluator: right-associative ^, %, pow, short-circuit ternary ?:, physical unit literals, and param [min..max] bounds', () => {
+  // Exponentiation, modulo, pow
+  assert.equal(evaluateBarocadExpr('2^3', {}), 8);
+  assert.equal(evaluateBarocadExpr('2^3^2', {}), 512);
+  assert.equal(evaluateBarocadExpr('2^-3', {}), 0.125);
+  assert.equal(evaluateBarocadExpr('-2^2', {}), -4);
+  assert.equal(evaluateBarocadExpr('(-2)^2', {}), 4);
+  assert.equal(evaluateBarocadExpr('pow(2, 3) + pow(9, 0.5)', {}), 11);
+  assert.equal(evaluateBarocadExpr('10 % 3', {}), 1);
+  assert.throws(() => evaluateBarocadExpr('10 % 0', {}), /Division by zero in modulo/);
+  assert.throws(() => evaluateBarocadExpr('pow(-2, 0.5)', {}), /Domain error in pow/);
+
+  // Ternary conditional with comparisons, boolean logic, right-associativity, and dry-run short-circuit
+  assert.equal(evaluateBarocadExpr('1 < 2 ? 10 : 20', {}), 10);
+  assert.equal(evaluateBarocadExpr('2 == 2 && !(1 > 3) ? 42 : 0', {}), 42);
+  assert.equal(evaluateBarocadExpr('0 || 5 ? 7 : 9', {}), 7);
+  assert.equal(evaluateBarocadExpr('0 ? 1 : 1 ? 2 : 3', {}), 2);
+  assert.equal(evaluateBarocadExpr('d != 0 ? 10 / d : 99', { d: 0 }), 99);
+  assert.equal(evaluateBarocadExpr('x >= 0 ? sqrt(x) : 7', { x: -9 }), 7);
+  assert.throws(() => evaluateBarocadExpr('1 < 2 ? 10 : unknown_var', {}), /Unknown parameter "unknown_var"/);
+
+  // Physical unit literals & dimensional consistency
+  assert.equal(evaluateBarocadExpr('10mm + 2cm', {}), 30);
+  assert.ok(Math.abs(evaluateBarocadExpr('1in + 4.6mm', {}) - 30) < 1e-9);
+  assert.equal(evaluateBarocadExpr('0.05m - 10mm', {}), 40);
+  assert.ok(Math.abs(evaluateBarocadExpr('45deg + (PI / 4)rad', {}) - 90) < 1e-9);
+  assert.ok(Math.abs(evaluateBarocadExpr('sin(30deg) + cos((PI / 3)rad)', {}) - 1) < 1e-9);
+  assert.equal(evaluateBarocadExpr('20cm / 10mm', {}), 20);
+
+  for (const dimMismatch of [
+    '10mm + 30deg',
+    '30deg - 10mm',
+    '10mm < 30deg',
+    '10mm == 30deg',
+    '1 < 2 ? 10mm : 30deg',
+    'min(10mm, 30deg)',
+    'sin(10mm)',
+    '2^(10mm)',
+    '(10mm)cm',
+  ]) {
+    assert.throws(() => evaluateBarocadExpr(dimMismatch, {}), /Dimension mismatch/i, `expected dim refusal: ${dimMismatch}`);
+  }
+
+  // End-to-end compile with units + ternary with `==` inside unquoted kv value
+  const unitBoxRes = compileBarocad(`
+param mode = 1 [0..2]
+sketch s on xy:
+  rect w=2cm h=1in
+extrude b from s depth=mode == 1 ? 10mm : 20mm at=[0, 0, 0]
+`);
+  assert.equal(unitBoxRes.ok, true, unitBoxRes.ok ? '' : unitBoxRes.errors.join('; '));
+  if (unitBoxRes.ok) {
+    const ev = evaluateDoc(unitBoxRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 20 * 25.4 * 10) < 1e-5);
+    }
+  }
+
+  // param [min..max] runtime bounds validation
+  const outOfRangeHigh = compileBarocad('param w = 500 [10..100]\nbox b size=[w,20,10]');
+  assert.equal(outOfRangeHigh.ok, false);
+  if (!outOfRangeHigh.ok) {
+    assert.match(outOfRangeHigh.errors[0], /outside declared range \[10\.\.100\]/);
+  }
+  const outOfRangeLow = compileBarocad('param w = 5 [10..100]\nbox b size=[w,20,10]');
+  assert.equal(outOfRangeLow.ok, false);
+  const invertedRange = compileBarocad('param w = 50 [100..10]\nbox b size=[w,20,10]');
+  assert.equal(invertedRange.ok, false);
+});
+
+test('assembly budgets, nested repeat <= 3, repeat error deduplication, gear/rack missing-arg messages, and failed-sketch cascade suppression', () => {
+  // 1. Exponential acyclic subassembly + repeat bomb (20^3 = 8,000 > 512) aborts immediately
+  const t0 = performance.now();
+  const dagBombRes = compileBarocad(`
+part p0:
+  box b size=[1, 1, 1]
+subassembly s1:
+  repeat 20 linear step=[2, 0, 0]:
+    place p0
+subassembly s2:
+  repeat 20 linear step=[0, 2, 0]:
+    place s1
+subassembly s3:
+  repeat 20 linear step=[0, 0, 2]:
+    place s2
+place s3
+`);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(dagBombRes.ok, false);
+  assert.ok(elapsedMs < 500, `expected instant budget abort (<500ms), took ${elapsedMs.toFixed(1)}ms`);
+  if (!dagBombRes.ok) {
+    assert.equal(dagBombRes.errors.length, 1);
+    assert.match(dagBombRes.errors[0], /maximum limit of 512 placed instances/);
+  }
+
+  // 2. Subassembly nesting depth > 8 guard
+  const deepLines = ['part p0:', '  box b size=[2, 2, 2]'];
+  for (let d = 1; d <= 9; d++) {
+    deepLines.push(`subassembly s${d}:`);
+    deepLines.push(`  place ${d === 1 ? 'p0' : `s${d - 1}`}`);
+  }
+  deepLines.push('place s9');
+  const deepRes = compileBarocad(deepLines.join('\n'));
+  assert.equal(deepRes.ok, false);
+  if (!deepRes.ok) {
+    assert.match(deepRes.errors[0], /Subassembly nesting depth exceeded maximum limit of 8/);
+  }
+
+  // 2b. MAX_TOTAL_DOC_NODES = 4096 guard (80 instances <= 512, each emitting 60+ nodes -> >4,096 nodes)
+  const heavyPartLines = ['part cluster:'];
+  for (let k = 0; k < 24; k++) {
+    heavyPartLines.push(`  box b_${k} size=[1, 1, 1] at=[${k * 2}, 0, 0]`);
+  }
+  heavyPartLines.push('repeat 80 linear step=[0, 4, 0]:');
+  heavyPartLines.push('  place cluster as row');
+  const nodeBudgetRes = compileBarocad(heavyPartLines.join('\n'));
+  assert.equal(nodeBudgetRes.ok, false);
+  if (!nodeBudgetRes.ok) {
+    assert.match(nodeBudgetRes.errors[0], /maximum limit of 4096 geometry nodes/);
+  }
+
+  // 3. Nested repeat (2x3 2D grid at top-level & circular x linear polar grid inside subassembly) and depth > 3 refusal
+  const polarSubRes = compileBarocad(`
+part post:
+  cylinder c r=1.5 h=8
+subassembly ring_grid:
+  repeat 4 circular axis=z:
+    repeat 2 linear step=[10, 0, 0]:
+      place post as p at=[15, 0, 0]
+place ring_grid as rg
+`);
+  assert.equal(polarSubRes.ok, true, polarSubRes.ok ? '' : polarSubRes.errors.join('; '));
+  if (polarSubRes.ok) {
+    assert.equal(polarSubRes.evaluatedBodyCount, 8);
+  }
+
+  const gridRes = compileBarocad(`
+part pin:
+  box b size=[4, 4, 10]
+repeat 2 linear step=[10, 0, 0]:
+  repeat 3 linear step=[0, 12, 0]:
+    place pin as cell
+`);
+  assert.equal(gridRes.ok, true, gridRes.ok ? '' : gridRes.errors.join('; '));
+  if (gridRes.ok) {
+    assert.equal(gridRes.evaluatedBodyCount, 6);
+    assert.deepEqual(gridRes.parts, ['cell_1_1', 'cell_1_2', 'cell_1_3', 'cell_2_1', 'cell_2_2', 'cell_2_3']);
+    const ev = evaluateDoc(gridRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const totalVol = ev.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(totalVol - 6 * (4 * 4 * 10)) < 1e-6);
+    }
+  }
+
+  const tooDeepRepeat = compileBarocad(`
+part pin:
+  box b size=[2, 2, 2]
+repeat 2 linear step=[5, 0, 0]:
+  repeat 2 linear step=[0, 5, 0]:
+    repeat 2 linear step=[0, 0, 5]:
+      repeat 2 linear step=[5, 5, 0]:
+        place pin as p
+`);
+  assert.equal(tooDeepRepeat.ok, false);
+  if (!tooDeepRepeat.ok) {
+    assert.match(tooDeepRepeat.errors[0], /repeat nesting depth exceeds maximum limit of 3/);
+  }
+
+  // 4. Repeat unknown-part error deduplication (1 error instead of count=3 or 128)
+  const ghostRepeat = compileBarocad('repeat 3 circular axis=z:\n  place ghost as g');
+  assert.equal(ghostRepeat.ok, false);
+  if (!ghostRepeat.ok) {
+    assert.equal(ghostRepeat.errors.length, 1);
+    assert.match(ghostRepeat.errors[0], /Line 2: Unknown part "ghost"/);
+  }
+
+  // 5. Descriptive missing required argument errors on gear & rack
+  for (const [snippet, expectedRe] of [
+    ['gear g teeth=16 module=2', /gear requires positive height h=<mm>/],
+    ['gear g module=2 h=8', /gear requires teeth=<count>/],
+    ['gear g teeth=16 h=8', /gear requires module=<mm>/],
+    ['rack r teeth=12 module=2', /rack requires positive height h=<mm>/],
+    ['rack r module=2 h=8', /rack requires teeth=<count>/],
+    ['rack r teeth=12 h=8', /rack requires module=<mm>/],
+  ] as const) {
+    const res = compileBarocad(snippet);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.match(res.errors[0], expectedRe);
+    }
+  }
+
+  // 6. Failed-sketch sentinel suppresses downstream "Unknown sketch" cascade on extrude, revolve, loft, sweep
+  for (const cascadeSrc of [
+    'sketch s on xy:\n  polygon [[0,0],[10,0],[10,10],[0,10]] corner_r=20\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0,0],[10,0]] closed=true\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0,0]] closed=false\nextrude e from s depth=5',
+    'sketch s on xy typo_opt=1:\n  rect w=10 h=10\nrevolve r from s axis=x angle=180',
+  ]) {
+    const res = compileBarocad(cascadeSrc);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.errors.length, 1, `expected single root-cause error without cascade, got: ${res.errors.join(' | ')}`);
+      assert.doesNotMatch(res.errors[0], /Unknown sketch/);
+    }
+  }
+});
+
+test('Korean Hangul syllables, Compatibility Jamo, and CAD engineering symbols compile into watertight 3D embossed/engraved B-Rep geometry', () => {
+  // Prompt documents Korean Hangul and CAD symbols
+  assert.match(BAROCAD_SYSTEM_PROMPT, /Korean Hangul 가-힣/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /° Ø ± × #/);
+
+  // Stroke synthesis across all 6 Hangul syllable structures + Jamo + CAD symbols
+  const sampleStrokes = layoutVectorTextStrokes('가한브글과뷁ㄲㄳㄱㅎㅏㅢ °Øø±×#()[]=+*,%\'"', 5, [0, 0]);
+  assert.ok(sampleStrokes.length > 60);
+  for (const st of sampleStrokes) {
+    if (st.kind === 'rect') {
+      assert.ok(st.max[0] > st.min[0] + 1e-4 && st.max[1] > st.min[1] + 1e-4);
+    } else {
+      assert.equal(st.points.length, 4);
+      // Verify positive CCW shoelace area
+      let twiceArea = 0;
+      for (let i = 0; i < 4; i++) {
+        const p0 = st.points[i];
+        const p1 = st.points[(i + 1) % 4];
+        twiceArea += p0[0] * p1[1] - p1[0] * p0[1];
+      }
+      assert.ok(twiceArea > 1e-4, `expected positive CCW bar polygon area, got ${twiceArea}`);
+    }
+  }
+
+  // Full 3D B-Rep emboss evaluation with Korean Hangul + CAD symbols
+  const baseVol = 80 * 40 * 10;
+  const res = compileBarocad(`
+box base size=[80, 40, 10]
+emboss base text="브래킷 M6×1.0 (Ø6)" depth=0.6 size=5 face=top
+`);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (res.ok) {
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 1);
+      const body = ev.bodies[0];
+      assert.equal(body.mesh.edges.filter((e) => e.boundary).length, 0, 'Korean+CAD embossed plate must be watertight');
+      assert.ok((body.volume ?? 0) > baseVol + 5, `expected volume > ${baseVol + 5}, got ${body.volume}`);
+      assert.ok(Math.abs(body.mesh.bounds.max[2] - 5.6) < 0.05, `expected maxZ ~ 5.6, got ${body.mesh.bounds.max[2]}`);
+    }
+  }
+});
+
+test('statement validation: non-ASCII identifier diagnostics, material PBR bounds, duplicate body IDs, shell open=[] warning, revolve axis/angle, and strict options/booleans', () => {
+  // 1. Non-ASCII / malformed identifier diagnostics (never "Unrecognized statement")
+  for (const [badIdSrc, kw] of [
+    ['strut 막대기 from=[0,0,0] to=[20,0,0] r=3', 'strut'],
+    ['rack 랙1 teeth=10 module=2 h=6', 'rack'],
+    ['box 123bad size=[10,10,10]', 'box'],
+    ['part 부품:\n  box b size=[10,10,10]', 'part'],
+    ['subassembly 조립:\n  place p', 'subassembly'],
+    ['study 해석:\n  fix bottom', 'study'],
+    ['param 너비 = 10\nbox b size=[10,10,10]', 'param'],
+    ['let 길이 = 20\nbox b size=[10,10,10]', 'let'],
+    ['sketch s on xy:\n  rect w=10 h=10\nextrude b from 스케치 depth=5', 'extrude'],
+  ] as const) {
+    const res = compileBarocad(badIdSrc);
+    assert.equal(res.ok, false, `expected invalid identifier failure for: ${badIdSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0], new RegExp(`Invalid identifier .* in ${kw}`));
+      assert.doesNotMatch(res.errors[0], /Unrecognized statement/);
+    }
+  }
+
+  // 2. Material PBR range validation & unknown option rejection
+  for (const badMat of [
+    'material m1 base="#ffffff" metalness=5\nbox b size=[10,10,10] material=m1',
+    'material m1 base="#ffffff" metalness=-0.1\nbox b size=[10,10,10] material=m1',
+    'material m1 base="#ffffff" roughness=-2\nbox b size=[10,10,10] material=m1',
+    'material m1 base="#ffffff" roughness=0.005\nbox b size=[10,10,10] material=m1',
+    'material m1 base="#ffffff" opacity=9\nbox b size=[10,10,10] material=m1',
+    'material m1 base="#ffffff" opacity=0.01\nbox b size=[10,10,10] material=m1',
+    'material m1 base="#ffffff" shininess=0.5\nbox b size=[10,10,10] material=m1',
+  ]) {
+    assert.equal(compileBarocad(badMat).ok, false, `expected material refusal: ${badMat}`);
+  }
+
+  // 3. Duplicate body ID in same scope rejected; modifiers & distinct part scopes allowed
+  const dupBody = compileBarocad('box b1 size=[10,10,10]\nbox b1 size=[20,20,20]');
+  assert.equal(dupBody.ok, false);
+  if (!dupBody.ok) {
+    assert.match(dupBody.errors[0], /Duplicate body identifier "b1"/);
+  }
+  const separatePartScopes = compileBarocad(`
+part p1:
+  box b1 size=[10, 10, 10]
+part p2:
+  box b1 size=[12, 12, 12] at=[30, 0, 0]
+`);
+  assert.equal(separatePartScopes.ok, true);
+
+  // 4. shell open=[] emits explicit diagnostic warning (and still evaluates to closed hollow volume)
+  const openWarnings: string[] = [];
+  assert.deepEqual(parseShellOpenTokens('[]', openWarnings, 2), []);
+  assert.equal(openWarnings.length, 1);
+  assert.match(openWarnings[0], /Empty shell open list \[\] treated as open=none/);
+
+  const emptyOpenCompile = compileBarocad('box b size=[20, 20, 20]\nshell b t=2 open=[]');
+  assert.equal(emptyOpenCompile.ok, true);
+  if (emptyOpenCompile.ok) {
+    assert.ok(
+      emptyOpenCompile.warnings.some((w) => w.includes('Empty shell open list []')),
+      `expected empty shell open=[] warning, got: ${JSON.stringify(emptyOpenCompile.warnings)}`,
+    );
+  }
+
+  // 5. revolve axis validation (invalid rejected, z on xy rejected, z on xz mapped to world Z) & angle bounds
+  assert.equal(
+    compileBarocad('sketch s1 on xy:\n  rect w=10 h=20 cx=15 cy=10\nrevolve r1 from s1 axis=invalid angle=360').ok,
+    false,
+  );
+  assert.equal(
+    compileBarocad('sketch s1 on xy:\n  rect w=10 h=20 cx=15 cy=10\nrevolve r1 from s1 axis=z angle=360').ok,
+    false,
+  );
+  const revZOnXz = compileBarocad('sketch s1 on xz:\n  rect w=4 h=10 cx=10 cy=0\nrevolve r1 from s1 axis=z angle=360');
+  assert.equal(revZOnXz.ok, true, revZOnXz.ok ? '' : revZOnXz.errors.join('; '));
+  if (revZOnXz.ok) {
+    const ev = evaluateDoc(revZOnXz.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // Hollow cylinder outer R=12, inner R=8, height=10 -> pi * (144 - 64) * 10 = 800 * pi
+      const expectedVol = Math.PI * (12 * 12 - 8 * 8) * 10;
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - expectedVol) / expectedVol < 1e-4);
+    }
+  }
+
+  // 6. parseStrictBool and sketch/extrude/revolve/loft/sweep option validation
+  assert.equal(parseStrictBool('true', 'smooth', false), true);
+  assert.equal(parseStrictBool('FALSE', 'smooth', true), false);
+  assert.throws(() => parseStrictBool('maybe', 'smooth', true), /Invalid boolean smooth="maybe"/);
+
+  for (const badOptSrc of [
+    'sketch s1 on xy typo_opt=123:\n  rect w=20 h=10\nextrude b1 from s1 depth=10',
+    'sketch s1 on xy:\n  rect w=20 h=10\nextrude b1 from s1 depth=10 symetric=true',
+    'sketch s1 on xy:\n  rect w=20 h=10\nextrude b1 from s1 depth=10 symmetric=yes',
+    'sketch s1 on xy:\n  rect w=20 h=10\nextrude b1 from s1 depth=0',
+    'sketch s1 on xy:\n  rect w=20 h=10 cx=15\nrevolve r1 from s1 axis=y angle=-90',
+    'sketch s1 on xy:\n  rect w=20 h=10 cx=15\nrevolve r1 from s1 axis=y angle=400',
+    'sketch s1 on xy:\n  rect w=20 h=10 cx=15\nrevolve r1 from s1 axis=y angle=180 bogus=true',
+    'sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0,0,20]:\n  circle r=5\nloft l1 from [s1, s2] smoth=false',
+    'sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0,0,20]:\n  circle r=5\nloft l2 from [s1, s2] smooth=maybe',
+    'sketch s1 on xy:\n  circle r=2\nsketch p1 on xz:\n  path [[0,0],[0,20],[15,30]]\nsweep w1 profile=s1 path=p1 smooth=yes',
+    'sketch s1 on xy:\n  circle r=2\nsketch p1 on xz:\n  path [[0,0],[0,20],[15,30]]\nsweep w1 profile=s1 path=p1 bogus=1',
+  ]) {
+    assert.equal(compileBarocad(badOptSrc).ok, false, `expected option/bounds refusal for:\n${badOptSrc}`);
+  }
+});

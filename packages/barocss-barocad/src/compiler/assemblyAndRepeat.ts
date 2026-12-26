@@ -1,8 +1,10 @@
 import { evaluateBarocadExpr } from '../expr.js';
 import type { BarocadMaterialDef } from '../types.js';
 import {
+  assertAllowedKvKeys,
   collectPlacedPartNames,
   composeAffine,
+  diagnoseStatementIdentifierError,
   eulerXYZToMat3,
   mat3ToEulerXYZ,
   mulMat3,
@@ -12,19 +14,34 @@ import {
   parseKvArgs,
   parseRepeatHeader,
   parseVec3,
-  stripComment,
+  stripCommentWithQuoteCheck,
+  type NestedPlacementEntry,
+  type NestedRepeatBlock,
 } from './parseHelpers.js';
 import type {
   GeometryScopeSpec,
   PartTemplate,
   PlaceStatement,
   PlacementEntry,
-  RepeatBlock,
   ScopedMateLine,
   SourceLine,
   StudyBlock,
   SubassemblyTemplate,
 } from './types.js';
+
+export const MAX_TOTAL_INSTANCES = 512;
+export const MAX_SUBASSEMBLY_DEPTH = 8;
+export const MAX_REPEAT_NESTING_DEPTH = 3;
+
+const VALID_TEMPLATE_KEYS: ReadonlySet<string> = new Set(['color', 'material', 'at', 'rot']);
+const VALID_PLACE_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'color', 'material']);
+
+class AssemblyBudgetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AssemblyBudgetError';
+  }
+}
 
 export interface PartitionedBarocadSource {
   readonly partTemplates: Map<string, PartTemplate>;
@@ -52,22 +69,48 @@ export function partitionBarocadSourceLines(
   const renderLines: SourceLine[] = [];
   const topLevelLines: SourceLine[] = [];
 
+  const nulIdx = source.indexOf('\0');
+  if (nulIdx >= 0) {
+    const before = source.slice(0, nulIdx);
+    const priorLines = before.split(/\r?\n/);
+    const nulLine = priorLines.length;
+    const nulCol = priorLines[priorLines.length - 1].length + 1;
+    errors.push(`Line ${nulLine}, Col ${nulCol}: Syntax error: null byte (\\0) is not allowed in BaroCAD source`);
+    return {
+      partTemplates,
+      partOrder,
+      subassemblyTemplates,
+      subassemblyOrder,
+      placementEntries,
+      rawMateLines,
+      studyBlocks,
+      renderLines,
+      topLevelLines,
+    };
+  }
+
   const rawLines = source.split(/\r?\n/);
   let currentPart: PartTemplate | null = null;
   let currentSubassembly: SubassemblyTemplate | null = null;
-  let currentSubRepeat: { block: RepeatBlock; indent: number } | null = null;
-  let currentTopRepeat: { block: RepeatBlock; indent: number } | null = null;
+  const subRepeatStack: { block: NestedRepeatBlock; indent: number }[] = [];
+  const topRepeatStack: { block: NestedRepeatBlock; indent: number }[] = [];
   let skipRejectedSubRepeatIndent: number | null = null;
+  let skipRejectedTopRepeatIndent: number | null = null;
   let currentStudy: StudyBlock | null = null;
   let inRenderBlock = false;
   let skipRejectedBlock = false;
-  const allRepeatBlocks: RepeatBlock[] = [];
+  const allRepeatBlocks: NestedRepeatBlock[] = [];
 
   const parsePlaceLine = (lineNo: number, text: string): PlaceStatement | null => {
-    const m = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i);
-    if (!m) return null;
+    if (!/^place\b/i.test(text)) return null;
+    const m = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\s+(.*))?$/i);
+    if (!m) {
+      const idErr = diagnoseStatementIdentifierError(text);
+      throw new Error(idErr ?? `Invalid place syntax "${text}" (expected place <partOrSubasm> [as <alias>] ...)`);
+    }
     const [, partName, alias, rest] = m;
-    const kv = parseKvArgs(rest);
+    const kv = rest ? parseKvArgs(rest) : {};
+    assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
     return {
       lineNo,
       partName,
@@ -81,7 +124,14 @@ export function partitionBarocadSourceLines(
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNo = i + 1;
-    const uncommented = stripComment(rawLines[i]);
+    const { text: uncommented, unterminatedCol } = stripCommentWithQuoteCheck(rawLines[i]);
+    if (unterminatedCol !== undefined) {
+      errors.push(`Line ${lineNo}, Col ${unterminatedCol}: Syntax error: unterminated string literal`);
+      if (rawLines[i].trimEnd().endsWith(':')) {
+        skipRejectedBlock = true;
+      }
+      continue;
+    }
     const text = uncommented.trim();
     if (!text) continue;
     const indent = uncommented.length - uncommented.trimStart().length;
@@ -89,175 +139,248 @@ export function partitionBarocadSourceLines(
     if (skipRejectedBlock && indent > 0) continue;
     skipRejectedBlock = false;
 
-    if (inRenderBlock && indent > 0) {
-      renderLines.push({ lineNo, indent, text });
-      continue;
-    }
-    inRenderBlock = false;
-
-    if (currentStudy && indent > 0) {
-      currentStudy.bodyLines.push({ lineNo, indent, text });
-      continue;
-    }
-    currentStudy = null;
-
-    if (currentPart && indent > 0) {
-      currentPart.bodyLines.push({ lineNo, indent, text });
-      continue;
-    }
-    currentPart = null;
-
-    if (currentTopRepeat && indent > currentTopRepeat.indent) {
-      const pl = parsePlaceLine(lineNo, text);
-      if (pl) {
-        currentTopRepeat.block.places.push(pl);
-      } else {
-        errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside repeat block (expected place ...)`);
-      }
-      continue;
-    }
-    currentTopRepeat = null;
-
-    if (currentSubassembly && indent > 0) {
-      if (skipRejectedSubRepeatIndent !== null && indent > skipRejectedSubRepeatIndent) {
+    try {
+      if (inRenderBlock && indent > 0) {
+        renderLines.push({ lineNo, indent, text });
         continue;
       }
-      skipRejectedSubRepeatIndent = null;
+      inRenderBlock = false;
 
-      if (currentSubRepeat && indent > currentSubRepeat.indent) {
+      if (currentStudy && indent > 0) {
+        currentStudy.bodyLines.push({ lineNo, indent, text });
+        continue;
+      }
+      currentStudy = null;
+
+      if (currentPart && indent > 0) {
+        currentPart.bodyLines.push({ lineNo, indent, text });
+        continue;
+      }
+      currentPart = null;
+
+      if (skipRejectedTopRepeatIndent !== null) {
+        if (indent > skipRejectedTopRepeatIndent) continue;
+        skipRejectedTopRepeatIndent = null;
+      }
+      while (topRepeatStack.length > 0 && indent <= topRepeatStack[topRepeatStack.length - 1].indent) {
+        topRepeatStack.pop();
+      }
+      if (topRepeatStack.length > 0) {
+        const activeTopRepeat = topRepeatStack[topRepeatStack.length - 1];
+        if (/^repeat\b/i.test(text)) {
+          if (topRepeatStack.length >= MAX_REPEAT_NESTING_DEPTH) {
+            errors.push(`Line ${lineNo}: repeat nesting depth exceeds maximum limit of ${MAX_REPEAT_NESTING_DEPTH}`);
+            skipRejectedTopRepeatIndent = indent;
+            continue;
+          }
+          try {
+            const hdr = parseRepeatHeader(text, lineNo);
+            const childBlock: NestedRepeatBlock = { ...hdr, places: [], children: [] };
+            activeTopRepeat.block.children!.push(childBlock);
+            allRepeatBlocks.push(childBlock);
+            topRepeatStack.push({ block: childBlock, indent });
+          } catch (err) {
+            errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+            skipRejectedTopRepeatIndent = indent;
+          }
+          continue;
+        }
         const pl = parsePlaceLine(lineNo, text);
         if (pl) {
-          currentSubRepeat.block.places.push(pl);
+          activeTopRepeat.block.places.push(pl);
+          activeTopRepeat.block.children!.push({ kind: 'place', ...pl });
         } else {
-          errors.push(
-            `Line ${lineNo}: Unrecognized statement "${text}" inside repeat block in subassembly "${currentSubassembly.name}" (expected place ...)`,
-          );
+          errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside repeat block (expected place or repeat)`);
         }
         continue;
       }
-      currentSubRepeat = null;
+
+      if (currentSubassembly && indent > 0) {
+        if (skipRejectedSubRepeatIndent !== null && indent > skipRejectedSubRepeatIndent) {
+          continue;
+        }
+        skipRejectedSubRepeatIndent = null;
+
+        while (subRepeatStack.length > 0 && indent <= subRepeatStack[subRepeatStack.length - 1].indent) {
+          subRepeatStack.pop();
+        }
+        if (subRepeatStack.length > 0) {
+          const activeSubRepeat = subRepeatStack[subRepeatStack.length - 1];
+          if (/^repeat\b/i.test(text)) {
+            if (subRepeatStack.length >= MAX_REPEAT_NESTING_DEPTH) {
+              errors.push(`Line ${lineNo}: repeat nesting depth exceeds maximum limit of ${MAX_REPEAT_NESTING_DEPTH}`);
+              skipRejectedSubRepeatIndent = indent;
+              continue;
+            }
+            try {
+              const hdr = parseRepeatHeader(text, lineNo);
+              const childBlock: NestedRepeatBlock = { ...hdr, places: [], children: [] };
+              activeSubRepeat.block.children!.push(childBlock);
+              allRepeatBlocks.push(childBlock);
+              subRepeatStack.push({ block: childBlock, indent });
+            } catch (err) {
+              errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+              skipRejectedSubRepeatIndent = indent;
+            }
+            continue;
+          }
+          const pl = parsePlaceLine(lineNo, text);
+          if (pl) {
+            activeSubRepeat.block.places.push(pl);
+            activeSubRepeat.block.children!.push({ kind: 'place', ...pl });
+          } else {
+            errors.push(
+              `Line ${lineNo}: Unrecognized statement "${text}" inside repeat block in subassembly "${currentSubassembly.name}" (expected place or repeat)`,
+            );
+          }
+          continue;
+        }
+
+        if (/^repeat\b/i.test(text)) {
+          try {
+            const hdr = parseRepeatHeader(text, lineNo);
+            const block: NestedRepeatBlock = { ...hdr, places: [], children: [] };
+            currentSubassembly.entries.push(block);
+            allRepeatBlocks.push(block);
+            subRepeatStack.push({ block, indent });
+          } catch (err) {
+            errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+            skipRejectedSubRepeatIndent = indent;
+          }
+          continue;
+        }
+
+        const subPl = parsePlaceLine(lineNo, text);
+        if (subPl) {
+          currentSubassembly.entries.push({ kind: 'place', ...subPl });
+          continue;
+        }
+        if (/^mate\s+/i.test(text)) {
+          currentSubassembly.mates.push({ lineNo, indent, text });
+          continue;
+        }
+        errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place, repeat, or mate)`);
+        continue;
+      }
+      currentSubassembly = null;
+      subRepeatStack.length = 0;
+      skipRejectedSubRepeatIndent = null;
+
+      if (/^render\s*:$/i.test(text)) {
+        inRenderBlock = true;
+        continue;
+      }
+
+      if (/^study\b/i.test(text)) {
+        const studyMatch = text.match(/^study\s+([A-Za-z_][A-Za-z0-9_-]*)\s*:$/i);
+        if (!studyMatch) {
+          const idErr = diagnoseStatementIdentifierError(text);
+          errors.push(`Line ${lineNo}: ${idErr ?? `Invalid study header "${text}" (expected study <name>:)`}`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        currentStudy = { name: studyMatch[1], lineNo, bodyLines: [] };
+        studyBlocks.push(currentStudy);
+        continue;
+      }
+
+      if (/^mate\s+/i.test(text)) {
+        rawMateLines.push({ lineNo, text });
+        continue;
+      }
 
       if (/^repeat\b/i.test(text)) {
         try {
           const hdr = parseRepeatHeader(text, lineNo);
-          const block: RepeatBlock = { ...hdr, places: [] };
-          currentSubassembly.entries.push(block);
+          const block: NestedRepeatBlock = { ...hdr, places: [], children: [] };
+          placementEntries.push(block);
           allRepeatBlocks.push(block);
-          currentSubRepeat = { block, indent };
+          topRepeatStack.push({ block, indent });
         } catch (err) {
           errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-          skipRejectedSubRepeatIndent = indent;
+          skipRejectedBlock = true;
         }
         continue;
       }
 
-      const subPl = parsePlaceLine(lineNo, text);
-      if (subPl) {
-        currentSubassembly.entries.push({ kind: 'place', ...subPl });
+      if (/^subassembly\b/i.test(text)) {
+        const subasmMatch = text.match(/^subassembly\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (!subasmMatch || !text.endsWith(':')) {
+          const idErr = diagnoseStatementIdentifierError(text);
+          errors.push(`Line ${lineNo}: ${idErr ?? `Invalid subassembly header "${text}" (expected subassembly <name> ...:)`}`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        const [, name, restRaw] = subasmMatch;
+        if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
+          const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
+          errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
+        assertAllowedKvKeys(kv, VALID_TEMPLATE_KEYS, 'subassembly');
+        currentSubassembly = {
+          name,
+          lineNo,
+          color: parseColor(kv.color),
+          materialName: parseIdent(kv.material),
+          atRaw: kv.at,
+          rotRaw: kv.rot,
+          entries: [],
+          mates: [],
+        };
+        subassemblyTemplates.set(name, currentSubassembly);
+        subassemblyOrder.push(currentSubassembly);
         continue;
       }
-      if (/^mate\s+/i.test(text)) {
-        currentSubassembly.mates.push({ lineNo, indent, text });
+
+      if (/^part\b/i.test(text)) {
+        const partMatch = text.match(/^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (!partMatch || !text.endsWith(':')) {
+          const idErr = diagnoseStatementIdentifierError(text);
+          errors.push(`Line ${lineNo}: ${idErr ?? `Invalid part header "${text}" (expected part <name> ...:)`}`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        const [, name, restRaw] = partMatch;
+        if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
+          const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
+          errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
+        assertAllowedKvKeys(kv, VALID_TEMPLATE_KEYS, 'part');
+        currentPart = {
+          name,
+          lineNo,
+          color: parseColor(kv.color),
+          materialName: parseIdent(kv.material),
+          atRaw: kv.at,
+          rotRaw: kv.rot,
+          bodyLines: [],
+        };
+        partTemplates.set(name, currentPart);
+        partOrder.push(currentPart);
         continue;
       }
-      errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place, repeat, or mate)`);
-      continue;
-    }
-    currentSubassembly = null;
-    currentSubRepeat = null;
-    skipRejectedSubRepeatIndent = null;
 
-    if (/^render\s*:$/i.test(text)) {
-      inRenderBlock = true;
-      continue;
-    }
-
-    const studyMatch = text.match(/^study\s+([A-Za-z_][A-Za-z0-9_-]*)\s*:$/i);
-    if (studyMatch) {
-      currentStudy = { name: studyMatch[1], lineNo, bodyLines: [] };
-      studyBlocks.push(currentStudy);
-      continue;
-    }
-
-    if (/^mate\s+/i.test(text)) {
-      rawMateLines.push({ lineNo, text });
-      continue;
-    }
-
-    if (/^repeat\b/i.test(text)) {
-      try {
-        const hdr = parseRepeatHeader(text, lineNo);
-        const block: RepeatBlock = { ...hdr, places: [] };
-        placementEntries.push(block);
-        allRepeatBlocks.push(block);
-        currentTopRepeat = { block, indent };
-      } catch (err) {
-        errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-        skipRejectedBlock = true;
-      }
-      continue;
-    }
-
-    const subasmMatch = text.match(/^subassembly\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (subasmMatch) {
-      const [, name, restRaw] = subasmMatch;
-      if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
-        const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
-        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
-        skipRejectedBlock = true;
+      const topPl = parsePlaceLine(lineNo, text);
+      if (topPl) {
+        placementEntries.push({ kind: 'place', ...topPl });
         continue;
       }
-      const kv = parseKvArgs(restRaw.replace(/:$/, ''));
-      currentSubassembly = {
-        name,
-        lineNo,
-        color: parseColor(kv.color),
-        materialName: parseIdent(kv.material),
-        atRaw: kv.at,
-        rotRaw: kv.rot,
-        entries: [],
-        mates: [],
-      };
-      subassemblyTemplates.set(name, currentSubassembly);
-      subassemblyOrder.push(currentSubassembly);
-      continue;
-    }
 
-    const partMatch = text.match(/^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (partMatch) {
-      const [, name, restRaw] = partMatch;
-      if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
-        const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
-        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
-        skipRejectedBlock = true;
-        continue;
-      }
-      const kv = parseKvArgs(restRaw.replace(/:$/, ''));
-      currentPart = {
-        name,
-        lineNo,
-        color: parseColor(kv.color),
-        materialName: parseIdent(kv.material),
-        atRaw: kv.at,
-        rotRaw: kv.rot,
-        bodyLines: [],
-      };
-      partTemplates.set(name, currentPart);
-      partOrder.push(currentPart);
-      continue;
+      topLevelLines.push({ lineNo, indent, text });
+    } catch (err) {
+      errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      if (text.endsWith(':')) skipRejectedBlock = true;
     }
-
-    const topPl = parsePlaceLine(lineNo, text);
-    if (topPl) {
-      placementEntries.push({ kind: 'place', ...topPl });
-      continue;
-    }
-
-    topLevelLines.push({ lineNo, indent, text });
   }
 
   for (const rb of allRepeatBlocks) {
-    if (rb.places.length === 0) {
+    if (collectPlacedPartNames([rb]).length === 0) {
       errors.push(`Line ${rb.lineNo}: repeat block requires at least one indented place statement`);
     }
   }
@@ -325,6 +448,13 @@ interface UnrolledPlacement {
   readonly materialName?: string;
 }
 
+interface RawRepeatSeed {
+  readonly place: PlaceStatement;
+  readonly at: [number, number, number];
+  readonly rot: [number, number, number];
+  readonly indices: readonly number[];
+}
+
 export function instantiateAssemblyAndRepeats(
   partitioned: PartitionedBarocadSource,
   env: Readonly<Record<string, number>>,
@@ -341,6 +471,24 @@ export function instantiateAssemblyAndRepeats(
     placementEntries,
     rawMateLines,
   } = partitioned;
+
+  const seenErrors = new Set<string>(errors);
+  const pushUniqueError = (msg: string): void => {
+    if (!seenErrors.has(msg)) {
+      seenErrors.add(msg);
+      errors.push(msg);
+    }
+  };
+
+  let totalExpandedInstances = 0;
+  const chargeInstanceBudget = (lineNo: number, delta = 1): void => {
+    totalExpandedInstances += delta;
+    if (totalExpandedInstances > MAX_TOTAL_INSTANCES) {
+      throw new AssemblyBudgetError(
+        `Line ${lineNo}: Assembly expansion exceeded maximum limit of ${MAX_TOTAL_INSTANCES} placed instances`,
+      );
+    }
+  };
 
   const resolveTemplateMaterial = (
     spec: { readonly name?: string; readonly color?: string; readonly materialName?: string },
@@ -369,11 +517,7 @@ export function instantiateAssemblyAndRepeats(
     }
   }
 
-  const unrollRepeatBlock = (
-    rb: RepeatBlock,
-    unaliasedCounts: Map<string, number>,
-    usedInstanceIds: Set<string>,
-  ): UnrolledPlacement[] => {
+  const evalRepeatSeeds = (rb: NestedRepeatBlock): RawRepeatSeed[] => {
     const countRaw = evaluateBarocadExpr(rb.countRaw, env);
     const count = Math.round(countRaw);
     if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 128) {
@@ -417,55 +561,125 @@ export function instantiateAssemblyAndRepeats(
 
     const isFullTurn = Math.abs(Math.abs(span) - 360) <= 1e-6;
     const stepDeg = span / (isFullTurn ? count : Math.max(1, count - 1));
-    const out: UnrolledPlacement[] = [];
 
-    for (const pl of rb.places) {
-      const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
-      const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
-      const plRotMat = eulerXYZToMat3(plRot);
-      const baseOffset = pl.alias ? 0 : (unaliasedCounts.get(pl.partName) ?? 0);
-      if (!pl.alias) {
-        unaliasedCounts.set(pl.partName, baseOffset + count);
-      }
-      const baseName = pl.alias ?? pl.partName;
+    const children: NestedPlacementEntry[] =
+      rb.children && rb.children.length > 0
+        ? rb.children
+        : rb.places.map((p) => ({ kind: 'place' as const, ...p }));
 
-      for (let i = 0; i < count; i++) {
-        const instanceId = `${baseName}_${baseOffset + i + 1}`;
-        if (usedInstanceIds.has(instanceId)) {
-          throw new Error(`Duplicate placement instance ID "${instanceId}"`);
-        }
-        usedInstanceIds.add(instanceId);
-
-        let instAt: [number, number, number];
-        let instRot: [number, number, number];
-        if (rb.mode === 'circular') {
-          const theta = start + i * stepDeg;
-          const axisRotDeg: [number, number, number] =
-            axis === 'x' ? [theta, 0, 0] : axis === 'y' ? [0, theta, 0] : [0, 0, theta];
-          const axisMat = eulerXYZToMat3(axisRotDeg);
-          const relAt: [number, number, number] = [
-            plAt[0] - center[0],
-            plAt[1] - center[1],
-            plAt[2] - center[2],
-          ];
-          const rotRel = mulMat3Vec3(axisMat, relAt);
-          instAt = [center[0] + rotRel[0], center[1] + rotRel[1], center[2] + rotRel[2]];
-          instRot = mat3ToEulerXYZ(mulMat3(axisMat, plRotMat));
-        } else {
-          instAt = [plAt[0] + i * step[0], plAt[1] + i * step[1], plAt[2] + i * step[2]];
-          instRot = [plRot[0], plRot[1], plRot[2]];
-        }
-
-        out.push({
-          lineNo: pl.lineNo,
-          partName: pl.partName,
-          instanceId,
-          at: instAt,
-          rot: instRot,
-          color: pl.color,
-          materialName: pl.materialName,
+    const childSeeds: RawRepeatSeed[] = [];
+    for (const child of children) {
+      if (child.kind === 'place') {
+        childSeeds.push({
+          place: child,
+          at: parseVec3(child.atRaw, env, [0, 0, 0]),
+          rot: parseVec3(child.rotRaw, env, [0, 0, 0]),
+          indices: [],
         });
+      } else {
+        childSeeds.push(...evalRepeatSeeds(child));
       }
+    }
+
+    if (childSeeds.length * count > MAX_TOTAL_INSTANCES) {
+      throw new AssemblyBudgetError(
+        `Line ${rb.lineNo}: Assembly expansion exceeded maximum limit of ${MAX_TOTAL_INSTANCES} placed instances`,
+      );
+    }
+
+    const out: RawRepeatSeed[] = [];
+    // Group by leaf PlaceStatement so depth-1 multi-place blocks stay grouped per place,
+    // while nested repeats emit natural outer-major lexicographic order (1_1, 1_2, ..., 2_1, ...).
+    const groupsByPlace = new Map<PlaceStatement, RawRepeatSeed[]>();
+    for (const seed of childSeeds) {
+      let grp = groupsByPlace.get(seed.place);
+      if (!grp) {
+        grp = [];
+        groupsByPlace.set(seed.place, grp);
+      }
+      grp.push(seed);
+    }
+    for (const grp of groupsByPlace.values()) {
+      for (let i = 0; i < count; i++) {
+        for (const seed of grp) {
+          const seedRotMat = eulerXYZToMat3(seed.rot);
+          let instAt: [number, number, number];
+          let instRot: [number, number, number];
+          if (rb.mode === 'circular') {
+            const theta = start + i * stepDeg;
+            const axisRotDeg: [number, number, number] =
+              axis === 'x' ? [theta, 0, 0] : axis === 'y' ? [0, theta, 0] : [0, 0, theta];
+            const axisMat = eulerXYZToMat3(axisRotDeg);
+            const relAt: [number, number, number] = [
+              seed.at[0] - center[0],
+              seed.at[1] - center[1],
+              seed.at[2] - center[2],
+            ];
+            const rotRel = mulMat3Vec3(axisMat, relAt);
+            instAt = [center[0] + rotRel[0], center[1] + rotRel[1], center[2] + rotRel[2]];
+            instRot = mat3ToEulerXYZ(mulMat3(axisMat, seedRotMat));
+          } else {
+            instAt = [seed.at[0] + i * step[0], seed.at[1] + i * step[1], seed.at[2] + i * step[2]];
+            instRot = [seed.rot[0], seed.rot[1], seed.rot[2]];
+          }
+          out.push({
+            place: seed.place,
+            at: instAt,
+            rot: instRot,
+            indices: [i, ...seed.indices],
+          });
+        }
+      }
+    }
+    return out;
+  };
+
+  const unrollRepeatBlock = (
+    rb: NestedRepeatBlock,
+    unaliasedCounts: Map<string, number>,
+    usedInstanceIds: Set<string>,
+  ): UnrolledPlacement[] => {
+    const seeds = evalRepeatSeeds(rb);
+    const out: UnrolledPlacement[] = [];
+    const perPlaceOffset = new Map<PlaceStatement, number>();
+    const perPlaceCount = new Map<PlaceStatement, number>();
+    for (const s of seeds) {
+      perPlaceCount.set(s.place, (perPlaceCount.get(s.place) ?? 0) + 1);
+    }
+    for (const [pl, totalForPlace] of perPlaceCount) {
+      if (!pl.alias) {
+        const baseOffset = unaliasedCounts.get(pl.partName) ?? 0;
+        perPlaceOffset.set(pl, baseOffset);
+        unaliasedCounts.set(pl.partName, baseOffset + totalForPlace);
+      }
+    }
+
+    for (const s of seeds) {
+      const pl = s.place;
+      const baseName = pl.alias ?? pl.partName;
+      let instanceId: string;
+      if (s.indices.length <= 1) {
+        const baseOffset = pl.alias ? 0 : (perPlaceOffset.get(pl) ?? 0);
+        const idx = s.indices[0] ?? 0;
+        instanceId = `${baseName}_${baseOffset + idx + 1}`;
+      } else {
+        const baseOffset = pl.alias ? 0 : (perPlaceOffset.get(pl) ?? 0);
+        const suffix = s.indices.map((k, pos) => (pos === 0 ? baseOffset + k + 1 : k + 1)).join('_');
+        instanceId = `${baseName}_${suffix}`;
+      }
+      if (usedInstanceIds.has(instanceId)) {
+        throw new Error(`Duplicate placement instance ID "${instanceId}"`);
+      }
+      usedInstanceIds.add(instanceId);
+      out.push({
+        lineNo: pl.lineNo,
+        partName: pl.partName,
+        instanceId,
+        at: s.at,
+        rot: s.rot,
+        color: pl.color,
+        materialName: pl.materialName,
+      });
     }
     return out;
   };
@@ -477,9 +691,11 @@ export function instantiateAssemblyAndRepeats(
     parentAt: [number, number, number],
     overrideLook: { color?: string; material?: BarocadMaterialDef },
     callStack: readonly string[],
+    refLineNo: number,
   ): void => {
     const partTpl = partTemplates.get(targetName);
     if (partTpl) {
+      chargeInstanceBudget(refLineNo, 1);
       const tplAt = parseVec3(partTpl.atRaw, env, [0, 0, 0]);
       const tplRot = parseVec3(partTpl.rotRaw, env, [0, 0, 0]);
       const composed = composeAffine(parentRot, parentAt, tplRot, tplAt);
@@ -503,6 +719,12 @@ export function instantiateAssemblyAndRepeats(
         const cycle = [...callStack, targetName].join(' -> ');
         throw new Error(`Cyclic subassembly reference detected: ${cycle}`);
       }
+      if (callStack.length + 1 > MAX_SUBASSEMBLY_DEPTH) {
+        throw new AssemblyBudgetError(
+          `Line ${refLineNo}: Subassembly nesting depth exceeded maximum limit of ${MAX_SUBASSEMBLY_DEPTH}`,
+        );
+      }
+      chargeInstanceBudget(refLineNo, 1);
       const subAt = parseVec3(subTpl.atRaw, env, [0, 0, 0]);
       const subRot = parseVec3(subTpl.rotRaw, env, [0, 0, 0]);
       const composedSub = composeAffine(parentRot, parentAt, subRot, subAt);
@@ -515,7 +737,7 @@ export function instantiateAssemblyAndRepeats(
         if (entry.kind === 'place' && !entry.alias) {
           unaliasedTotals.set(entry.partName, (unaliasedTotals.get(entry.partName) ?? 0) + 1);
         } else if (entry.kind === 'repeat') {
-          for (const pl of entry.places) {
+          for (const pl of collectPlacedPartNames([entry])) {
             if (!pl.alias) {
               unaliasedTotals.set(pl.partName, (unaliasedTotals.get(pl.partName) ?? 0) + 2);
             }
@@ -553,9 +775,10 @@ export function instantiateAssemblyAndRepeats(
             childAffine.at,
             childLook,
             nextStack,
+            entry.lineNo,
           );
         } else {
-          const unrolled = unrollRepeatBlock(entry, unaliasedSeen, subUsedIds);
+          const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, unaliasedSeen, subUsedIds);
           for (const up of unrolled) {
             const childAffine = composeAffine(composedSub.rot, composedSub.at, up.rot, up.at);
             const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
@@ -567,6 +790,7 @@ export function instantiateAssemblyAndRepeats(
               childAffine.at,
               childLook,
               nextStack,
+              up.lineNo,
             );
           }
         }
@@ -587,57 +811,70 @@ export function instantiateAssemblyAndRepeats(
     throw new Error(`Unknown part "${targetName}" (no matching part or subassembly) in place statement`);
   };
 
-  for (const part of partOrder) {
-    if (placedNames.has(part.name)) continue;
-    try {
-      instantiateTarget(part.name, part.name, [0, 0, 0], [0, 0, 0], {}, []);
-    } catch (err) {
-      errors.push(`Line ${part.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  for (const sub of subassemblyOrder) {
-    if (placedNames.has(sub.name)) continue;
-    try {
-      instantiateTarget(sub.name, sub.name, [0, 0, 0], [0, 0, 0], {}, []);
-    } catch (err) {
-      errors.push(`Line ${sub.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  const placeCounts = new Map<string, number>();
-  const topUsedIds = new Set<string>(partsList);
-  for (const entry of placementEntries) {
-    if (entry.kind === 'place') {
+  try {
+    for (const part of partOrder) {
+      if (placedNames.has(part.name)) continue;
       try {
-        const n = (placeCounts.get(entry.partName) ?? 0) + 1;
-        placeCounts.set(entry.partName, n);
-        const instanceId = entry.alias ?? `${entry.partName}_${n}`;
-        if (topUsedIds.has(instanceId)) {
-          throw new Error(`Duplicate placement instance ID "${instanceId}"`);
-        }
-        topUsedIds.add(instanceId);
-        const plAt = parseVec3(entry.atRaw, env, [0, 0, 0]);
-        const plRot = parseVec3(entry.rotRaw, env, [0, 0, 0]);
-        const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
-        instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, []);
+        instantiateTarget(part.name, part.name, [0, 0, 0], [0, 0, 0], {}, [], part.lineNo);
       } catch (err) {
-        errors.push(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+        if (err instanceof AssemblyBudgetError) throw err;
+        pushUniqueError(`Line ${part.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
       }
-    } else {
+    }
+
+    for (const sub of subassemblyOrder) {
+      if (placedNames.has(sub.name)) continue;
       try {
-        const unrolled = unrollRepeatBlock(entry, placeCounts, topUsedIds);
-        for (const up of unrolled) {
-          try {
-            const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
-            instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, []);
-          } catch (err) {
-            errors.push(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+        instantiateTarget(sub.name, sub.name, [0, 0, 0], [0, 0, 0], {}, [], sub.lineNo);
+      } catch (err) {
+        if (err instanceof AssemblyBudgetError) throw err;
+        pushUniqueError(`Line ${sub.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    const placeCounts = new Map<string, number>();
+    const topUsedIds = new Set<string>(partsList);
+    for (const entry of placementEntries) {
+      if (entry.kind === 'place') {
+        try {
+          const n = (placeCounts.get(entry.partName) ?? 0) + 1;
+          placeCounts.set(entry.partName, n);
+          const instanceId = entry.alias ?? `${entry.partName}_${n}`;
+          if (topUsedIds.has(instanceId)) {
+            throw new Error(`Duplicate placement instance ID "${instanceId}"`);
           }
+          topUsedIds.add(instanceId);
+          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0]);
+          const plRot = parseVec3(entry.rotRaw, env, [0, 0, 0]);
+          const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
+          instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, [], entry.lineNo);
+        } catch (err) {
+          if (err instanceof AssemblyBudgetError) throw err;
+          pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
         }
-      } catch (err) {
-        errors.push(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      } else {
+        try {
+          const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, placeCounts, topUsedIds);
+          for (const up of unrolled) {
+            try {
+              const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
+              instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo);
+            } catch (err) {
+              if (err instanceof AssemblyBudgetError) throw err;
+              pushUniqueError(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
+        } catch (err) {
+          if (err instanceof AssemblyBudgetError) throw err;
+          pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
+  } catch (err) {
+    if (err instanceof AssemblyBudgetError) {
+      pushUniqueError(err.message);
+      return;
+    }
+    throw err;
   }
 }

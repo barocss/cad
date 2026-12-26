@@ -1,10 +1,12 @@
 import { build } from 'esbuild';
 import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const root = resolve(import.meta.dirname, '..');
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const root = resolve(scriptDir, '..');
 const allTests = readdirSync(join(root, 'test'))
   .filter((name) => name.endsWith('.test.mjs') || name.endsWith('.test.ts'))
   .sort();
@@ -29,7 +31,7 @@ try {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: 'node22',
+    target: 'node18',
     logLevel: 'warning',
   });
   const result = spawnSync(
