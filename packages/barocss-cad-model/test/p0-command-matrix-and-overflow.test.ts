@@ -52,7 +52,7 @@ test('#146 offsetFaceCommand.available pre-qualifies unsupported faces (0% FP) &
   assert.equal(offsetCmd.available(boxCtx as never).ok, true);
 });
 
-test('#146 draftCommand.available rejects holed caps & partial tangent chains, shellCommand rejects double-curved walls', () => {
+test('#146 draftCommand.available rejects holed caps & partial tangent chains, shellCommand rejects opening every face of a sphere', () => {
   // 1. Plate with through-hole: top face has interior loop -> draftCommand.available must reject
   let holed = rectanglePart(40, 30, 10);
   holed = withNode(holed, { kind: 'hole', parent: { node: 1, side: 'solid' }, face: 'n1.top', center: [20, 15], radius: 4 });
@@ -72,13 +72,15 @@ test('#146 draftCommand.available rejects holed caps & partial tangent chains, s
   const partialCtx = { doc: slotDoc, bodies: slotBodies, selection: { faces: [{ body: 0, face: sideIdx }], edges: [], bodies: [] } };
   assert.equal(draftCmd.available(partialCtx as never).ok, false);
 
-  // 3. Sphere: selecting spherical surface -> shellCommand.available must reject double-curved opening
+  // 3. Sphere: selecting the sole grouped spherical face would open every face and leave no wall to thicken
   const sphereCmd = commandById('sphere')!;
   const sphereDoc = sphereCmd.build!({ doc: emptyDoc(), bodies: [], selection: { faces: [], edges: [], bodies: [] } } as never, { r: 12, x: 0, y: 0, z: 0 });
   const sphereBodies = evalBodies(sphereDoc);
   const shellCmd = commandById('shell')!;
   const sphereFaceCtx = { doc: sphereDoc, bodies: sphereBodies, selection: { faces: [{ body: 0, face: 0 }], edges: [], bodies: [] } };
-  assert.equal(shellCmd.available(sphereFaceCtx as never).ok, false);
+  const sphereAvail = shellCmd.available(sphereFaceCtx as never);
+  assert.equal(sphereAvail.ok, false);
+  if (!sphereAvail.ok) assert.match(sphereAvail.reason, /every face open/i);
 });
 
 test('#146 holeCommand.defaults places hole strictly inside annular tube face (never in central void)', () => {

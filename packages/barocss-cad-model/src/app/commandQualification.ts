@@ -214,6 +214,24 @@ export function shellOpenFaceProblem(doc: StudioDoc, body: BodyResult, meshFace:
   return null;
 }
 
+/**
+ * Returns true when opening the selected display faces would remove every B-rep face on the solid,
+ * leaving no surviving wall to thicken.
+ */
+export function shellSelectionLeavesNoWall(doc: StudioDoc, body: BodyResult, selectedFaces: readonly DisplayFace[]): boolean {
+  if (selectedFaces.length === 0) return false;
+  const brep = brepForBody(doc, body);
+  if (!brep || brep.faces.length === 0) return false;
+  const opened = new Set<string>();
+  for (const face of selectedFaces) {
+    for (const name of resolveShellOpenFaceNames(doc, body, face)) {
+      opened.add(name);
+    }
+  }
+  if (opened.size < brep.faces.length) return false;
+  return brep.faces.every(f => typeof f.name === 'string' && opened.has(f.name));
+}
+
 function unit3(v: readonly [number, number, number]): [number, number, number] | null {
   const m = Math.hypot(v[0], v[1], v[2]);
   return m > 1e-12 ? [v[0] / m, v[1] / m, v[2] / m] : null;

@@ -4,7 +4,8 @@ import { refusal } from '../engine/refusal';
 import { canonicalizeShellCornerNode } from '../engine/shellCornerPolicy';
 import { oneBody, refOf, selectedBodies } from './bodyRef';
 import { boxShellSelection, buildBoxWallShell } from './boxShellSelection';
-import { shellOpenFaceProblem } from './commandQualification';
+import { shellOpenFaceProblem, shellSelectionLeavesNoWall } from './commandQualification';
+import type { DisplayFace } from '../engine/mesh';
 import { buildPerFaceWallShell, perFaceShellSelection } from './perFaceShellSelection';
 import type { Command, Field, Values } from './commands';
 import { canSetClosedShellCaps, canSetClosedShellCorner, canSetShellCorner, separateShellCap, shellCornerOptions, shellOpenFaces } from './shellCorner';
@@ -34,12 +35,17 @@ export const shellCommand: Command = {
       return NO_SHELL_SHEET;
     }
     if (body) {
+      const selectedFaces: DisplayFace[] = [];
       for (const faceSel of ctx.selection.faces) {
         if (faceSel.body !== picked[0]) continue;
         const meshFace = body.mesh.faces[faceSel.face];
         if (!meshFace) continue;
         const why = shellOpenFaceProblem(ctx.doc, body, meshFace);
         if (why) return { ok: false as const, reason: why };
+        selectedFaces.push(meshFace);
+      }
+      if (selectedFaces.length > 0 && shellSelectionLeavesNoWall(ctx.doc, body, selectedFaces)) {
+        return { ok: false as const, reason: 'Cannot leave every face open in Shell; keep at least one face to form a wall.' };
       }
     }
     return OK;

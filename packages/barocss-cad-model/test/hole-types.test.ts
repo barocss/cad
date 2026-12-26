@@ -237,13 +237,26 @@ test('Oblique tilted, drafted, curved/SubD holes and double-curved/SubD open-fac
     bodies: sphEv.bodies,
     selection: { bodies: [], faces: [{ body: 0, face: 0 }], edges: [] },
   };
-  assert.deepEqual(shellCommand.available!(sphShellCtx), { ok: true });
-  // Selecting the sole grouped display face of a closed sphere opens every native face -> clean SHELL_NO_HOLLOW refusal
+  const sphAvail = shellCommand.available!(sphShellCtx);
+  assert.equal(sphAvail.ok, false);
+  assert.match(sphAvail.reason, /every face open/i);
+  // Directly executing a shell that opens every native face still refuses cleanly with SHELL_NO_HOLLOW
   const sphOpenAll = evaluatePart(shellCommand.build!(sphShellCtx, { t: 2 }), 1);
   assert.equal(sphOpenAll.ok, false);
   assert.equal(sphOpenAll.error.code, 'SHELL_NO_HOLLOW');
   const sphHoleNoPick = runHole(sphDoc, n => n.includes('side0'), { d: 6 });
   assert.ok(sphHoleNoPick.v0 - sphHoleNoPick.v2 > 500);
+
+  // Box with all 6 faces selected is rejected by shellCommand.available; 5 faces stays allowed
+  const boxDoc = withNode(withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] }), { kind: 'extrude', sketch: 0, height: 10 });
+  const boxEv = evaluatePart(boxDoc, 1);
+  assert.equal(boxEv.ok, true);
+  const allBoxFaces = boxEv.bodies[0].mesh.faces.map((_, face) => ({ body: 0, face }));
+  const boxAllAvail = shellCommand.available!({ doc: boxDoc, bodies: boxEv.bodies, selection: { bodies: [], faces: allBoxFaces, edges: [] } });
+  assert.equal(boxAllAvail.ok, false);
+  assert.match(boxAllAvail.reason, /every face open/i);
+  const boxFiveAvail = shellCommand.available!({ doc: boxDoc, bodies: boxEv.bodies, selection: { bodies: [], faces: allBoxFaces.slice(0, -1), edges: [] } });
+  assert.deepEqual(boxFiveAvail, { ok: true });
 
   let hemiDoc = withNode(emptyDoc(), {
     kind: 'sketch',
