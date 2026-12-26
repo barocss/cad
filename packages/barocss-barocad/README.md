@@ -1,6 +1,6 @@
 # `@barocss/barocad`
 
-BaroCAD v4 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
+BaroCAD v5 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
 
 Zero DOM, zero React, zero Node built-ins — runs identically in browsers, Web Workers, Cloudflare Workers, and Node.js on top of `@barocss/cad-model`.
 
@@ -66,7 +66,7 @@ const updated = updateBarocadParam(source, 'wheel_r', 20);
 const recompiled = compileBarocad(updated);
 ```
 
-## BaroCAD v4 Grammar Summary
+## BaroCAD v5 Grammar Summary
 
 | Construct | Syntax |
 | --- | --- |
@@ -76,11 +76,11 @@ const recompiled = compileBarocad(updated);
 | Part / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:` and `place <partName> [as <alias>] [at=...] [rot=...]` |
 | Assembly Mate | `mate <id> <fastened\|revolute\|slider\|cylindrical> <partA> <partB> [axis=x\|y\|z] [at=[x,y,z]] [limits=[min,max]]` |
 | Simulation Study | `study <name>:` with `material <steel\|aluminum\|pla\|abs\|titanium\|carbon>`, `fix <face>`, `load <forceN> on <face> [dir=[dx,dy,dz]]` |
-| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon`, or `path` (`[[x1,y1], ...]`) |
-| Features | `extrude`, `revolve`, `sweep` (`profile=... path=...`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell`, `hole` |
+| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon`, or `path` (`[[x1,y1[,z1]], ...] [smooth=true]`) |
+| Features | `extrude`, `revolve`, `sweep` (`profile=... path=... [smooth=true]`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell` (fast watertight inner-loft hollowing on analytic lofts), `hole` |
 | Patterns | `pattern <id> from <target> linear count=<n> step=[dx,dy,dz] [separate=true]` and `circular count=<n> [axis=x\|y\|z] [angle=360] [center=...]` |
 | Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus` |
-| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet`, `chamfer`, `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
+| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet` (`edges=all\|top\|bottom\|vertical\|outer`), `chamfer` (`edges=all\|top\|bottom\|vertical\|outer`), `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
 
 ## Public Exports
@@ -93,7 +93,7 @@ const recompiled = compileBarocad(updated);
 - `updateBarocadParam(source, name, newValue)` — rewrites a single `param` declaration in place.
 - `buildBarocadDownloadFilename(fileName)` — normalizes `.barocad` download filenames.
 - `formatKernelEvalError(rawErr)` — formats kernel `FriendlyError` payloads concisely.
-- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 120` lines) canonical LLM system prompt for BaroCAD v4 generation.
+- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 120` lines) canonical LLM system prompt for BaroCAD v5 generation.
 
 ## Verification
 

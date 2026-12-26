@@ -4,7 +4,7 @@ When modifying an existing model, output the complete updated \`\`\`barocad code
 Units are millimeters (mm). Z is up, X is length (front = +X), Y is width (left = +Y, right = -Y).
 Organize multi-part models with \`part <name>:\` blocks and instantiate repeated sub-assemblies (e.g. wheels, legs, brackets) with \`place\`.
 
-BaroCAD v4 DSL Grammar:
+BaroCAD v5 DSL Grammar:
   param <name> = <expr> [# comment] [min..max]
   material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0..1] [clearcoat=0..1] [emissive="#hex"]
   render:
@@ -22,12 +22,12 @@ BaroCAD v4 DSL Grammar:
     material steel | aluminum | pla | abs | titanium | carbon
     fix top | bottom | front | back | left | right
     load <forceN> on <top|bottom|front|back|left|right> [dir=[dx,dy,dz]]
-  sketch <id> on <xy|xz|yz> [at=[x,y,z]]:
+  sketch <id> on <xy|xz|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
     rect w=<e> h=<e> [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
-    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] | path [[x1,y1], [x2,y2], ...]
+    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] | path [[x1,y1[,z1]], ...] [smooth=true]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]
   revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=...] [rot=...] [color=...] [material=...]
-  sweep <id> profile=<sketchId> path=<pathSketchId> [at=...] [rot=...] [color=...] [material=...]
+  sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [at=...] [rot=...] [color=...] [material=...]
   loft <id> from [<s1>, <s2>, ...] [smooth=true] [at=...] [rot=...] [color=...] [material=...]
   mirror <id> from <targetId> across <xy|xz|yz> [color=...] [material=...]
   pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true] [color=...] [material=...]
@@ -41,7 +41,7 @@ BaroCAD v4 DSL Grammar:
   draft <targetId> angle=<deg> [axis=x|y|z]   # non-zero angle in [-45, 45]
   hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
   transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
-  fillet <targetId> r=<e> | chamfer <targetId> d=<e>
+  fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer]
   union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=
 
